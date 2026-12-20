@@ -42,15 +42,15 @@ dind engine (inside Docker-in-Docker)
     `no-new-privileges`, `Sysctls{"net.ipv4.ip_forward":"1"}`,
     `ReadOnlyRootfs:true`, tmpfs `/tmp` (`rw,noexec,nosuid,size=16m`),
     memory 256 MiB/pids 128 CPU 0.25, no host mounts/socket;
-  - env `RT_RTNET_ADMIN_TOKEN`, `RT_RTNET_ADMIN_ADDR=0.0.0.0:<port>`,
-    `RT_RTNET_ADMIN_PORT=<port>` (still passed by `EnsureNet` but ignored by
-    the current `cmd/rtnet` binary), `RT_RTNET_DNS_ADDR=0.0.0.0:53`;
+  - env `PWNIX_RTNET_ADMIN_TOKEN`, `PWNIX_RTNET_ADMIN_ADDR=0.0.0.0:<port>`,
+    `PWNIX_RTNET_ADMIN_PORT=<port>` (still passed by `EnsureNet` but ignored by
+    the current `cmd/rtnet` binary), `PWNIX_RTNET_DNS_ADDR=0.0.0.0:53`;
   - admin port published only on the resolved dind host IP (default **18081**;
     parameterized by `sandbox.Manager.RTNetAdminPort`, default
     `DefaultRTNetAdminPort = 18081`; `cmd/rtnet` derives the admin listener
-    and nft input-rule port solely from `RT_RTNET_ADMIN_ADDR`, default
+    and nft input-rule port solely from `PWNIX_RTNET_ADMIN_ADDR`, default
     `0.0.0.0:18081`, with port `0` falling back to 18081 for tests, and
-    `RT_RTNET_ADMIN_TOKEN` is required);
+    `PWNIX_RTNET_ADMIN_TOKEN` is required);
   - waits for bearer-authenticated `GET /admin/health` before succeeding;
   - removes failed containers; on success, reconnects a freshly started rtnet
     container to every existing `rt.profile=l3` network at static `.2` alias
@@ -153,11 +153,11 @@ default egress `eth0`, admin port 18081):
   fail-closed drop table when none has succeeded, before returning the error;
   the previous snapshot remains current. A post-startup apply failure returns
   500 to the admin client and leaves routing fail-closed.
-- Startup env in `cmd/rtnet`: `RT_RTNET_ADMIN_TOKEN` (required),
-  `RT_RTNET_ADMIN_ADDR` (default `0.0.0.0:18081`; its port supplies both the
+- Startup env in `cmd/rtnet`: `PWNIX_RTNET_ADMIN_TOKEN` (required),
+  `PWNIX_RTNET_ADMIN_ADDR` (default `0.0.0.0:18081`; its port supplies both the
   admin listener and the nft input rules; port `0` falls back to 18081 for
-  tests), `RT_RTNET_DNS_ADDR` (default `0.0.0.0:53`),
-  `RT_RTNET_EGRESS_IFACE` (default `eth0`). `RT_RTNET_ADMIN_PORT` is passed
+  tests), `PWNIX_RTNET_DNS_ADDR` (default `0.0.0.0:53`),
+  `PWNIX_RTNET_EGRESS_IFACE` (default `eth0`). `PWNIX_RTNET_ADMIN_PORT` is passed
   by `EnsureNet` but ignored by the current `cmd/rtnet` binary.
 - `internal/rtnet/client.go` provides the single shared `AdminClient`
   (`Health`, `PushPolicy`, `AuditSince`) used by `toolexec` and reused by V2
@@ -451,13 +451,13 @@ renumber existing migrations.
 ## Lab smoke and current dind limitation
 
 `scripts/m6-lab-smoke.sh` always runs `bash -n` and `docker compose config`
-(+ dind profile) checks. Without `RT_M6_LAB_SMOKE=1` it prints `SKIP` and exits
-0. With `RT_M6_LAB_SMOKE=1` it:
+(+ dind profile) checks. Without `PWNIX_M6_LAB_SMOKE=1` it prints `SKIP` and exits
+0. With `PWNIX_M6_LAB_SMOKE=1` it:
 
 - reuses a running dind (starts only `dind` if absent); never calls
   `docker compose down`/`stop` and never touches running `rtw`/`lab`;
 - runs `go test ./internal/toolexec -run TestL3GatewayLabSmoke -count=1 -v`
-  from `gotool-dind`; the test skips unless `RT_M6_LAB_SMOKE=1`, provisions
+  from `gotool-dind`; the test skips unless `PWNIX_M6_LAB_SMOKE=1`, provisions
   rtnet + a per-engagement L3 network, attaches a target listener **only** to
   the egress network (`rt-egress`, e.g. `172.29.0.10:3000`), runs raw `wget`
   probes through `sandbox.Manager.RunTool(Gateway:true)`, and (only on a
@@ -467,17 +467,17 @@ renumber existing migrations.
   inspection cannot be verified;
 - fails or reports `BLOCKED` with the exact test output; it never claims a
   pass. No external hosts are attacked; all traffic stays inside dind.
-- Optional `RT_M6_APT_SMOKE=1` runs the APT image build/version smoke too.
+- Optional `PWNIX_M6_APT_SMOKE=1` runs the APT image build/version smoke too.
 
 **Actual Task 11 result in this environment:**
 
 - Unguarded (re-run after review fix `93b75a7`):
   ```
   [m6-lab-smoke] PASS: compose config valid (default + dind profile)
-  [m6-lab-smoke] SKIP: RT_M6_LAB_SMOKE not set; live L3 gateway smoke skipped (static checks ran)
+  [m6-lab-smoke] SKIP: PWNIX_M6_LAB_SMOKE not set; live L3 gateway smoke skipped (static checks ran)
   EXIT=0
   ```
-- Guarded (`RT_M6_LAB_SMOKE=1`) against the already-running healthy dind,
+- Guarded (`PWNIX_M6_LAB_SMOKE=1`) against the already-running healthy dind,
   historical run from `4e95912` (guarded flow was not re-run after wording fix
   `93b75a7`; known blocked environment):
   ```
@@ -527,8 +527,8 @@ verified.
 | Approval rejected (`ErrApprovalInvalid`) after policy/cap/scope edit | Expected: L3 policy/caps/scope/image/args are part of the canonical approval hash. Request a fresh approval. Changing an engagement's L3 overrides also breaks stored-policy fingerprint rebuild for other engagements until re-run (fail closed). |
 | `rtnet` container missing after `rtw` restart | Expected lazy behavior: next gateway invocation calls `EnsureNet`, which starts rtnet, reconnects it to existing L3 networks at `.2` alias `rtnet`, then pushes the complete snapshot rebuilt from store + L3 network list. Watch for stale `rtnet` container/token mismatch; `EnsureNet` removes a stale container before restart. |
 | Live smoke `BLOCKED` / `Network unreachable` | Known Docker 29.10.2 dind limitation described above (endpoint gateway override not honored, IPAM gateway `.2` conflict). Do not claim live L3 pass; gateway tools remain fail-closed. Fake/unit suites validate policy/nftables/DNS/audit logic. |
-| Admin API 401/403/404 | All admin endpoints require `Authorization: Bearer <RT_RTNET_ADMIN_TOKEN>`; there is no unauthenticated health endpoint. 404 on unknown path; 405 wrong method. Token is generated/wired in `rtw`, not logged. |
+| Admin API 401/403/404 | All admin endpoints require `Authorization: Bearer <PWNIX_RTNET_ADMIN_TOKEN>`; there is no unauthenticated health endpoint. 404 on unknown path; 405 wrong method. Token is generated/wired in `rtw`, not logged. |
 | Admin API 409 on policy push | Snapshot version is not strictly greater than the current/accepted version. Executor uses `max(last+1, now.UnixNano())`; a restarted executor clock should be newer; inspect duplicate/stale clients. |
-| nft apply failed / fail-closed drop | The applier restored last-good/base drop table. Check `nft` errors in rtnet logs, egress interface name (`RT_RTNET_EGRESS_IFACE`, default `eth0`), admin port consistency (`RT_RTNET_ADMIN_ADDR`; `cmd/rtnet` derives the nft input port from the address port and ignores `RT_RTNET_ADMIN_PORT`), and Docker NET_ADMIN capability/sysctl ip_forward. |
+| nft apply failed / fail-closed drop | The applier restored last-good/base drop table. Check `nft` errors in rtnet logs, egress interface name (`PWNIX_RTNET_EGRESS_IFACE`, default `eth0`), admin port consistency (`PWNIX_RTNET_ADMIN_ADDR`; `cmd/rtnet` derives the nft input port from the address port and ignores `PWNIX_RTNET_ADMIN_PORT`), and Docker NET_ADMIN capability/sysctl ip_forward. |
 | Subnet allocation exhausted | All 256 `/24` candidates in the engagement's bounded probe sequence overlap existing dind networks; remove stale `rt-l3-*` networks or inspect IPAM collisions. Allocation never widens outside `172.30.0.0/16`. |
 | `l3_gateway_enabled` toggle/UI mismatch | `PUT /engagements/{id}/policy` replaces the policy fields and requires valid `approval_mode` (`risk_based`/`strict`); ensure clients send existing fields (the UI preserves cloud/phase3 fields) and check effective preview endpoint/audit events. |

@@ -198,7 +198,7 @@ func TestNiktoBuildArgsStrictAndProxyPlaceholder(t *testing.T) {
 		"-nocheck",
 		"-maxtime", "120",
 		"-Pause", "1",
-		"-useproxy", "{{RT_PROXY_URL}}",
+		"-useproxy", "{{PWNIX_PROXY_URL}}",
 	}, argv)
 	require.NoError(t, ValidateCredentialPlaceholders(argv))
 
@@ -217,7 +217,7 @@ func TestNiktoBuildArgsStrictAndProxyPlaceholder(t *testing.T) {
 		{"control char", map[string]any{"url": "https://example.com/\x00"}},
 		{"newline", map[string]any{"url": "https://example.com/\nHost:evil"}},
 		{"space", map[string]any{"url": "https://example.com/a b"}},
-		{"brace placeholder", map[string]any{"url": "https://example.com/{{RT_PROXY_URL}}"}},
+		{"brace placeholder", map[string]any{"url": "https://example.com/{{PWNIX_PROXY_URL}}"}},
 		{"oversize url", map[string]any{"url": "https://example.com/" + strings.Repeat("a", 2048)}},
 		{"unknown field", map[string]any{"url": "https://example.com/", "headers": "X: y"}},
 		{"url wrong type", map[string]any{"url": 123}},

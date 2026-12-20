@@ -21,6 +21,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"pwnix/internal/envx"
 )
 
 const (
@@ -117,14 +119,14 @@ func normalizeBaseURL(raw string) (string, error) {
 	}
 }
 
-// NewFromEnv creates a client from DOCKER_HOST (falling back to RT_DOCKER_HOST
+// NewFromEnv creates a client from DOCKER_HOST (falling back to PWNIX_DOCKER_HOST
 // and then tcp://dind:2375). It accepts tcp:// (normalized to http:// with
 // default port 2375 when omitted) as well as http:// and https://; unix:// and
 // npipe:// endpoints and other schemes are rejected.
 func NewFromEnv() (*Client, error) {
 	host := strings.TrimSpace(os.Getenv("DOCKER_HOST"))
 	if host == "" {
-		host = strings.TrimSpace(os.Getenv("RT_DOCKER_HOST"))
+		host = strings.TrimSpace(envx.Getenv("PWNIX_DOCKER_HOST"))
 	}
 	if host == "" {
 		host = defaultDockerHost

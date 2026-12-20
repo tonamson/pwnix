@@ -57,7 +57,7 @@ Out of scope:
 ### 4.1 Deployment boundary and single-operator assumption
 
 - The only supported production topology is one trusted operator (or one trusted operator team sharing one bearer token) on a host/network the operator controls, with a loopback-bound API or an authenticating TLS reverse proxy.
-- There is no RBAC, per-user identity, MFA, approval separation of duties or tenant isolation. `RT_DEPLOYMENT_MODE=production` must require an explicit `RT_SINGLE_OPERATOR_ACK=1` acknowledgement and reject settings that imply unsupported multi-operator exposure.
+- There is no RBAC, per-user identity, MFA, approval separation of duties or tenant isolation. `PWNIX_DEPLOYMENT_MODE=production` must require an explicit `PWNIX_SINGLE_OPERATOR_ACK=1` acknowledgement and reject settings that imply unsupported multi-operator exposure.
 - The bearer token, master key, backup passphrase and provider/vault credentials are **operator secrets**. They are never written to reports, datasets, Telegram messages, logs or committed files.
 - Future multi-operator work is a separate milestone; it must not be faked with UI labels or fallback tokens.
 
@@ -66,22 +66,22 @@ Out of scope:
 - Production uses the default control plane (`dind`, `rtd`, `rtw`) with pinned images. Lab, cloud-mock, APT, QEMU, e2e, dev and tool profiles are not part of the production default; starting a lab profile in production is an operator error and must be caught by preflight.
 - Bootstrap is deterministic and non-interactive where possible: validate required directories/permissions, load/create the operator token and master key through the existing `api.LoadOrCreateToken`/`secrets.LoadOrCreate` conventions, start dind/rtd/rtw with `--wait`, verify readiness, and print no secret values.
 - `scripts/rt-docker.sh` remains the primary helper. A thin `scripts/rt-bootstrap.sh` adds production checks and never duplicates build/up logic.
-- API URL/health: `RT_HTTP_ADDR`, loopback binding, `GET /api/v1/health` (liveness) and `GET /api/v1/readyz` (dependency/schema readiness). Readiness replies contain a stable status and sanitized reason code only; no paths, DSNs, keys, worker IDs or table names.
-- `rtw` has no HTTP server today. Production readiness for the worker is a heartbeat file (`RT_READY_PATH`, default `<DataDir>/rtw.ready`) updated on a bounded interval and removed on clean shutdown; compose healthcheck verifies freshness, not just existence.
+- API URL/health: `PWNIX_HTTP_ADDR`, loopback binding, `GET /api/v1/health` (liveness) and `GET /api/v1/readyz` (dependency/schema readiness). Readiness replies contain a stable status and sanitized reason code only; no paths, DSNs, keys, worker IDs or table names.
+- `rtw` has no HTTP server today. Production readiness for the worker is a heartbeat file (`PWNIX_READY_PATH`, default `<DataDir>/rtw.ready`) updated on a bounded interval and removed on clean shutdown; compose healthcheck verifies freshness, not just existence.
 
 ### 4.3 Config validation
 
-Add `RT_DEPLOYMENT_MODE=local|production` (default `local`) and validate before opening the store:
+Add `PWNIX_DEPLOYMENT_MODE=local|production` (default `local`) and validate before opening the store:
 
-- Required: writable `RT_DATA_DIR`, token path, master key path, valid DB path, log dir, positive intervals/limits, no symlinked security-critical paths.
-- Production mode: reject `RT_ALLOW_INSECURE_LAB_ENDPOINTS=true`, debug logging, world-readable token/master-key/backup files, missing single-operator acknowledgement, and an API bound to a non-loopback address without an explicit `RT_TLS_TERMINATED=1` reverse-proxy acknowledgement.
+- Required: writable `PWNIX_DATA_DIR`, token path, master key path, valid DB path, log dir, positive intervals/limits, no symlinked security-critical paths.
+- Production mode: reject `PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS=true`, debug logging, world-readable token/master-key/backup files, missing single-operator acknowledgement, and an API bound to a non-loopback address without an explicit `PWNIX_TLS_TERMINATED=1` reverse-proxy acknowledgement.
 - Validation failures are fatal with a sanitized error; no operator secrets in the message. A `config validate` command supports CI/preflight without starting the server.
 
 ### 4.4 Graceful shutdown and queue-lease drain
 
-- On `SIGTERM`/`SIGINT`, `rtw` stops claiming new jobs, keeps heartbeating the in-flight job, and waits up to `RT_SHUTDOWN_TIMEOUT` (default 45s).
+- On `SIGTERM`/`SIGINT`, `rtw` stops claiming new jobs, keeps heartbeating the in-flight job, and waits up to `PWNIX_SHUTDOWN_TIMEOUT` (default 45s).
 - If the in-flight job finishes, it completes normally. If the timeout expires, the worker releases the lease back to `queued` (attempt count preserved) so another worker can run it; it must not silently abandon a `leased` job.
-- `rtd` stops accepting new requests, cancels SSE streams, and shuts down HTTP within `RT_HTTP_SHUTDOWN_TIMEOUT` (default 10s).
+- `rtd` stops accepting new requests, cancels SSE streams, and shuts down HTTP within `PWNIX_HTTP_SHUTDOWN_TIMEOUT` (default 10s).
 - Compose sets `stop_grace_period` above the worker timeout. Shutdown logs and audit events record drain start/end, in-flight job ID (not payload), release/complete outcome and duration.
 - Idempotency: a released job must not leave duplicate side effects; job handlers remain replay-safe or fail closed.
 
@@ -230,7 +230,7 @@ Tests and scans must assert per class, not “no secrets anywhere”:
 - Metrics include: process/build info, uptime, DB/WAL size, disk free, backup age/last result, retention last result, queue depth/oldest age/expired leases, active runs/jobs, approval age, chain OK, artifact/blob/evidence bytes, capture mode, provider health, rate-limit denials, dind reachability.
 - Alert rules and SLOs are versioned under `ops/prometheus/` and `ops/slo/`: availability, readiness, queue age, run failure rate, approval latency, backup age, retention failure, chain failure, disk low, evidence purge/retention violations. Rules reference real metric names and are validated against the exposition in tests.
 - SLO evaluator (`rtops slo check`) reads metrics/DB within a window and emits a truthful pass/fail report; no synthetic green.
-- Log rotation: verify U6 `RT_LOG_MAX_MB`/`RT_LOG_MAX_FILES`, active log not deleted, rotated file count/age, system/audit log separation, no secret values. Logs remain JSONL; production adds a rotation verification check and alert on write failure.
+- Log rotation: verify U6 `PWNIX_LOG_MAX_MB`/`PWNIX_LOG_MAX_FILES`, active log not deleted, rotated file count/age, system/audit log separation, no secret values. Logs remain JSONL; production adds a rotation verification check and alert on write failure.
 - Resource budgets: CPU/memory/disk/queue/age budgets are documented and enforced (or reported) by `rtops capacity`/alerts; exceeding a hard budget fails the readiness gate only where the operator configured it.
 
 ## 9. Capacity, load and performance

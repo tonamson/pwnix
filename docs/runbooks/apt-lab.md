@@ -47,13 +47,13 @@ scripts/rt-lab-apt.sh up
 scripts/rt-lab-apt.sh status
 scripts/rt-lab-apt.sh down
 
-# Base smoke: syntax + compose always, live only with RT_LAB_APT_LIVE=1
+# Base smoke: syntax + compose always, live only with PWNIX_LAB_APT_LIVE=1
 scripts/lab-apt-smoke.sh
-RT_LAB_APT_LIVE=1 RT_SAMBA_ADMIN_PASSWORD=... scripts/lab-apt-smoke.sh
+PWNIX_LAB_APT_LIVE=1 PWNIX_SAMBA_ADMIN_PASSWORD=... scripts/lab-apt-smoke.sh
 
 # Full validation (always checks; live requires the admin password)
 scripts/lab-apt-validate.sh
-RT_LAB_APT_LIVE=1 RT_SAMBA_ADMIN_PASSWORD=... scripts/lab-apt-validate.sh
+PWNIX_LAB_APT_LIVE=1 PWNIX_SAMBA_ADMIN_PASSWORD=... scripts/lab-apt-validate.sh
 ```
 
 `lab-apt-validate.sh` always checks:
@@ -63,7 +63,7 @@ RT_LAB_APT_LIVE=1 RT_SAMBA_ADMIN_PASSWORD=... scripts/lab-apt-validate.sh
 - `lab-apt`/`qemu-windows` are profile-gated and isolated from
   `control`/`dind-net`;
 - `qemu-windows` keeps `network_mode: none`;
-- `RT_SAMBA_SEED_FIXTURES` defaults to `"0"` and the fixture user password has
+- `PWNIX_SAMBA_SEED_FIXTURES` defaults to `"0"` and the fixture user password has
   no baked-in default;
 - GOAD and QEMU Windows helpers fail closed without an operator checkout or
   image volume.
@@ -98,7 +98,7 @@ The image build test talks to dind and must run on the `gotool-dind` service
 (attached to `dind-net`), not on the default `gotool` service:
 
 ```sh
-RT_APT_IMAGE_LIVE=1 COMPOSE_PROJECT_NAME=pwnix \
+PWNIX_APT_IMAGE_LIVE=1 COMPOSE_PROJECT_NAME=pwnix \
   docker compose --profile dind run --rm gotool-dind \
   go test ./internal/sandbox -run TestAPTToolImagesBuildLive -count=1
 ```
@@ -106,8 +106,8 @@ RT_APT_IMAGE_LIVE=1 COMPOSE_PROJECT_NAME=pwnix \
 It builds `rt-tools-apt:local` into dind, asserts UID 65532, the pinned Nmap
 7.97 and eight NSE scripts, NetExec 1.5.1, Certipy 5.1.0 auth flags, evil-winrm
 4.1, helper `--help`/syntax, the US-ASCII license inventory, and the absence of
-secret echo in helper error JSON. Without `RT_APT_IMAGE_LIVE=1` it logs
-`SKIP: RT_APT_IMAGE_LIVE not set; real dind APT image build not requested` and
+secret echo in helper error JSON. Without `PWNIX_APT_IMAGE_LIVE=1` it logs
+`SKIP: PWNIX_APT_IMAGE_LIVE not set; real dind APT image build not requested` and
 exits 0. It never fakes a pin or a build.
 
 
@@ -115,94 +115,94 @@ exits 0. It never fakes a pin or a build.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `RT_LAB_APT_SUBNET` | `172.33.10.0/24` | `lab-apt-net` subnet |
-| `RT_LAB_APT_IP` | `172.33.10.10` | `samba-ad` static IP |
-| `RT_SAMBA_REALM` | `LAB.RT` | Kerberos realm |
-| `RT_SAMBA_DOMAIN` | `LAB` | NetBIOS domain |
-| `RT_SAMBA_ADMIN_PASSWORD` | unset | required admin/DC password (no default; startup fails clearly) |
-| `RT_SAMBA_USER_PASSWORD` | unset | fixture user password; required when seeding |
-| `RT_SAMBA_SEED_FIXTURES` | `"0"` | seed fixtures only when `"1"` |
-| `RT_KEEP_LAB_APT` | unset | keep containers/network/images after validation |
-| `RT_LAB_APT_ATTACH_DIND` | unset | idempotently connect running `dind` to `lab-apt-net` for gateway reachability |
+| `PWNIX_LAB_APT_SUBNET` | `172.33.10.0/24` | `lab-apt-net` subnet |
+| `PWNIX_LAB_APT_IP` | `172.33.10.10` | `samba-ad` static IP |
+| `PWNIX_SAMBA_REALM` | `LAB.RT` | Kerberos realm |
+| `PWNIX_SAMBA_DOMAIN` | `LAB` | NetBIOS domain |
+| `PWNIX_SAMBA_ADMIN_PASSWORD` | unset | required admin/DC password (no default; startup fails clearly) |
+| `PWNIX_SAMBA_USER_PASSWORD` | unset | fixture user password; required when seeding |
+| `PWNIX_SAMBA_SEED_FIXTURES` | `"0"` | seed fixtures only when `"1"` |
+| `PWNIX_KEEP_LAB_APT` | unset | keep containers/network/images after validation |
+| `PWNIX_LAB_APT_ATTACH_DIND` | unset | idempotently connect running `dind` to `lab-apt-net` for gateway reachability |
 
-Change `RT_LAB_APT_SUBNET` and `RT_LAB_APT_IP` together when the default
+Change `PWNIX_LAB_APT_SUBNET` and `PWNIX_LAB_APT_IP` together when the default
 subnet is already allocated.
 
 ### Deterministic fixtures (opt-in, changes lab state)
 
-With `RT_SAMBA_SEED_FIXTURES=1` and `RT_SAMBA_USER_PASSWORD` set, the DC
+With `PWNIX_SAMBA_SEED_FIXTURES=1` and `PWNIX_SAMBA_USER_PASSWORD` set, the DC
 entrypoint seeds:
 
 - `svc_sql` with SPN `MSSQLSvc/svc_sql.<realm-lowercase>:1433`;
 - `alice`, `bob`;
 - `rt_operator`, added to `Domain Admins` using
-  `RT_SAMBA_ADMIN_PASSWORD`;
+  `PWNIX_SAMBA_ADMIN_PASSWORD`;
 - groups `RT-Lab-Operators` (`alice`, `bob`) and `RT-Lab-SQL` (`svc_sql`).
 
 The seed is idempotent: a second container startup detects existing users,
 groups and the SPN (the validator's seed self-test runs the entrypoint twice
 against a fake `samba-tool` that prints Samba's leading-whitespace SPN output
 and rejects duplicates). If seeding is requested without
-`RT_SAMBA_USER_PASSWORD`, the DC container fails with a clear error instead of
+`PWNIX_SAMBA_USER_PASSWORD`, the DC container fails with a clear error instead of
 inventing a password. `samba-tool user create` still receives the password as
 lab-only argv inside the disposable DC container; never run this profile on a
 host where process argv is shared with untrusted users.
-`lab-apt-validate.sh` explicitly exports `RT_SAMBA_SEED_FIXTURES=1` only for
+`lab-apt-validate.sh` explicitly exports `PWNIX_SAMBA_SEED_FIXTURES=1` only for
 the gated playbook invocation and documents the state change.
 
 ### Live validation details
 
-With `RT_LAB_APT_LIVE=1`, the validator:
+With `PWNIX_LAB_APT_LIVE=1`, the validator:
 
 1. starts only `samba-ad`/`member` and waits for health;
 2. checks LDAP `namingContexts` contains the DN derived from
-   `RT_SAMBA_REALM` (default `LAB.RT` -> `DC=lab,DC=rt`);
+   `PWNIX_SAMBA_REALM` (default `LAB.RT` -> `DC=lab,DC=rt`);
 3. checks TCP 88/389/445 from `member`;
 4. when seeded, checks `kinit alice@<realm>` and an authenticated SMB share
    listing from `member`; otherwise checks an Administrator listing;
 5. optionally attaches/detaches `dind` only when
-   `RT_LAB_APT_ATTACH_DIND=1` (trusted host orchestration; the script records
+   `PWNIX_LAB_APT_ATTACH_DIND=1` (trusted host orchestration; the script records
    whether it attached and detaches only in that case);
 6. removes the lab services/network and unused project images unless
-   `RT_KEEP_LAB_APT=1`. Volumes and the main stack are untouched. A dind
+   `PWNIX_KEEP_LAB_APT=1`. Volumes and the main stack are untouched. A dind
    attachment made by the script is always detached during cleanup, even when
-   `RT_KEEP_LAB_APT=1` keeps the lab services.
+   `PWNIX_KEEP_LAB_APT=1` keeps the lab services.
 
 Exit codes:
 
 - `0`: pass, or a documented skip when the live env flag is unset;
 - `1`: FAIL (a live check or always check failed);
 - `2`: an explicit gate was set but a prerequisite is missing (for example
-  `RT_LAB_APT_PLAYBOOKS=1` without `RT_LAB_APT_LIVE=1`); this is never reported
+  `PWNIX_LAB_APT_PLAYBOOKS=1` without `PWNIX_LAB_APT_LIVE=1`); this is never reported
   as a pass.
 
 ### Samba AD smoke
 
 ```sh
 scripts/lab-apt-smoke.sh                     # syntax + compose only
-RT_LAB_APT_LIVE=1 \
-RT_SAMBA_ADMIN_PASSWORD=... \
+PWNIX_LAB_APT_LIVE=1 \
+PWNIX_SAMBA_ADMIN_PASSWORD=... \
 scripts/lab-apt-smoke.sh
 ```
 
-With seeding enabled, add `RT_SAMBA_SEED_FIXTURES=1
-RT_SAMBA_USER_PASSWORD=...`. The smoke preflights the seed password **before**
+With seeding enabled, add `PWNIX_SAMBA_SEED_FIXTURES=1
+PWNIX_SAMBA_USER_PASSWORD=...`. The smoke preflights the seed password **before**
 starting the lab and exits `2` when it is missing (no partial bring-up). It
 checks LDAP namingContexts, TCP 88/389/445 from the member, and, when seeded,
 `kinit alice@<realm>` plus an authenticated SMB listing. The default
 (non-seeded) path checks the Administrator listing. Cleanup removes only
 `lab-apt` services/network and unused project images unless
-`RT_KEEP_LAB_APT=1`; it never runs a global `docker compose down`.
+`PWNIX_KEEP_LAB_APT=1`; it never runs a global `docker compose down`.
 
 ## Gated playbook suite
 
 ```sh
-RT_LAB_APT_LIVE=1 \
-RT_LAB_APT_PLAYBOOKS=1 \
-RT_SAMBA_SEED_FIXTURES=1 \
-RT_SAMBA_USER_PASSWORD='<lab fixture password>' \
-RT_SAMBA_ADMIN_PASSWORD='<lab admin password>' \
-RT_SAMBA_REALM=LAB.RT RT_SAMBA_DOMAIN=LAB \
+PWNIX_LAB_APT_LIVE=1 \
+PWNIX_LAB_APT_PLAYBOOKS=1 \
+PWNIX_SAMBA_SEED_FIXTURES=1 \
+PWNIX_SAMBA_USER_PASSWORD='<lab fixture password>' \
+PWNIX_SAMBA_ADMIN_PASSWORD='<lab admin password>' \
+PWNIX_SAMBA_REALM=LAB.RT PWNIX_SAMBA_DOMAIN=LAB \
   scripts/lab-apt-validate.sh
 ```
 
@@ -214,9 +214,9 @@ docker compose run --rm gotool \
 ```
 
 The Go test skips with
-`RT_LAB_APT_LIVE and RT_LAB_APT_PLAYBOOKS not set; live lab playbook suite not run`
+`PWNIX_LAB_APT_LIVE and PWNIX_LAB_APT_PLAYBOOKS not set; live lab playbook suite not run`
 unless both gates are set. When gated it requires
-`RT_SAMBA_SEED_FIXTURES=1` and `RT_SAMBA_USER_PASSWORD`; missing prerequisites
+`PWNIX_SAMBA_SEED_FIXTURES=1` and `PWNIX_SAMBA_USER_PASSWORD`; missing prerequisites
 fail as `lab dependency unavailable: ...` (never a skip/pass).
 
 Subtests:
@@ -246,10 +246,10 @@ playbook catalog, vault, ATT&CK hooks, artifacts and cleanup orchestrator are
 real. The credential fixture resolves via the vault and fails when the stored
 secret does not match the env password.
 
-`RT_LAB_APT_REAL_DIND=1` makes the test require a reachable dind endpoint and
+`PWNIX_LAB_APT_REAL_DIND=1` makes the test require a reachable dind endpoint and
 the lab DC ports 88/389/445. The validator starts a dedicated `gotool`
 container attached to both `lab-apt-net` and `dind-net` (it cannot use
-`docker compose run` for two networks), passes `RT_DIND_HOST`, and fails with
+`docker compose run` for two networks), passes `PWNIX_DIND_HOST`, and fails with
 `lab dependency unavailable` instead of skipping when either side is missing.
 Real sandbox tool orchestration is intentionally **not** started from the
 test: production `rtw` owns dind/rtnet provisioning, and a test must not mutate
@@ -268,22 +268,22 @@ drains to done, and the production-shaped empty map escalates honestly.
 ## External GOAD (not bundled)
 
 GOAD is never vendored or added as a compose profile. Clone/provision it
-separately and point `RT_LAB_GOAD_DIR` at the checkout:
+separately and point `PWNIX_LAB_GOAD_DIR` at the checkout:
 
 ```sh
-RT_LAB_GOAD_DIR=/srv/labs/GOAD scripts/rt-lab-goad.sh status
-RT_LAB_GOAD_DIR=/srv/labs/GOAD RT_LAB_GOAD_LIVE=1 scripts/rt-lab-goad.sh up
-RT_LAB_GOAD_DIR=/srv/labs/GOAD RT_LAB_GOAD_LIVE=1 scripts/rt-lab-goad.sh down
+PWNIX_LAB_GOAD_DIR=/srv/labs/GOAD scripts/rt-lab-goad.sh status
+PWNIX_LAB_GOAD_DIR=/srv/labs/GOAD PWNIX_LAB_GOAD_LIVE=1 scripts/rt-lab-goad.sh up
+PWNIX_LAB_GOAD_DIR=/srv/labs/GOAD PWNIX_LAB_GOAD_LIVE=1 scripts/rt-lab-goad.sh down
 ```
 
 - The path must be absolute, a real directory (not a symlink), never `/` or
   `$HOME`, and contain a compose file in the root or `./docker`.
-- `up`/`down` use the dedicated project `RT_LAB_GOAD_PROJECT` (default
+- `up`/`down` use the dedicated project `PWNIX_LAB_GOAD_PROJECT` (default
   `rt-lab-goad`) and never touch the pwnix compose project.
 - Supply an isolated subnet (for example `172.34.10.0/24`) that does not
   overlap `lab-net` (`172.31.240.0/24`), `lab-apt-net` (`172.33.10.0/24`),
   `dind-net`, or the host LAN. The repo does not create that network.
-- Without `RT_LAB_GOAD_LIVE=1`, `up`/`down` print a SKIP and exit 0; `status`
+- Without `PWNIX_LAB_GOAD_LIVE=1`, `up`/`down` print a SKIP and exit 0; `status`
   is read-only.
 
 ## QEMU Windows (U2 preflight, U3 provisioning)
@@ -297,29 +297,29 @@ hostname/domain join and snapshot reset.
 #    docker volume create pwnix_rt-lab-vm-images
 #    copy windows.qcow2 and windows.qcow2.sha256 into the volume
 scripts/rt-lab-windows.sh validate
-RT_LAB_WINDOWS_LIVE=1 scripts/rt-lab-windows.sh up
-RT_LAB_WINDOWS_LIVE=1 scripts/rt-lab-windows.sh down
+PWNIX_LAB_WINDOWS_LIVE=1 scripts/rt-lab-windows.sh up
+PWNIX_LAB_WINDOWS_LIVE=1 scripts/rt-lab-windows.sh down
 ```
 
-- Volume: `RT_LAB_VM_VOLUME` (default
+- Volume: `PWNIX_LAB_VM_VOLUME` (default
   `<COMPOSE_PROJECT_NAME>_rt-lab-vm-images`).
 - Required files: `windows.qcow2` plus `windows.qcow2.sha256` with an explicit
   `windows.qcow2` entry; the helper computes the image digest and compares it
   to that entry (a checksum line for any other filename is rejected). Optional
   `windows.meta.json` (source/license/build) is printed but never uploaded.
 - `up` runs the same image/checksum preflight before booting.
-- Host-path fallback is refused (`RT_LAB_WINDOWS_HOST_PATH`).
+- Host-path fallback is refused (`PWNIX_LAB_WINDOWS_HOST_PATH`).
 - The Windows license/image is operator-supplied; the repo never
   redistributes images or keys.
 - The preflight helper defaults to the digest-pinned Alpine base used by the
-  repo images; override `RT_LAB_WINDOWS_PREFLIGHT_IMAGE` only with another
+  repo images; override `PWNIX_LAB_WINDOWS_PREFLIGHT_IMAGE` only with another
   digest-pinned image.
 - `qemu-windows` is profile-gated, `network_mode: none`, and not on
   `control`/`dind-net`.
 - KVM is used when `/dev/kvm` exists **and** the U3 provider wires the device
   into the service. The U2 skeleton has no KVM device, so it runs TCG
   (software emulation) with much slower boots.
-- `up`/`down` require `RT_LAB_WINDOWS_LIVE=1`; `validate` never starts a VM.
+- `up`/`down` require `PWNIX_LAB_WINDOWS_LIVE=1`; `validate` never starts a VM.
 - Snapshot/reset contract (U3): create a snapshot through the U1 QEMU runtime
   provider, keep the base `windows.qcow2` immutable in the volume, and reset
   by discarding the overlay before the next run.
@@ -351,11 +351,11 @@ U2 does not boot the guest. U3 extends this script and the U1 QEMU runtime with:
 
 ```sh
 scripts/rt-lab-apt.sh down          # samba-ad/member + lab-apt-net only
-scripts/rt-lab-goad.sh down         # only when RT_LAB_GOAD_LIVE=1 was used
-RT_LAB_WINDOWS_LIVE=1 scripts/rt-lab-windows.sh down
+scripts/rt-lab-goad.sh down         # only when PWNIX_LAB_GOAD_LIVE=1 was used
+PWNIX_LAB_WINDOWS_LIVE=1 scripts/rt-lab-windows.sh down
 ```
 
-`RT_KEEP_LAB_APT=1` keeps the lab services for inspection; run the `down`
+`PWNIX_KEEP_LAB_APT=1` keeps the lab services for inspection; run the `down`
 command explicitly afterwards. These helpers do not remove `dind-data`,
 `rt-data`, the operator VM-image volume or any main-stack service. If a dind
 attachment was made by `lab-apt-validate.sh`, it is detached even when keeping
@@ -380,28 +380,28 @@ must stay private.
 
 ## Skip log interpretation
 
-- `SKIP: RT_LAB_APT_LIVE not set` -> always checks passed, no live claim; exit 0.
-- `SKIP: RT_LAB_APT_LIVE and RT_LAB_APT_PLAYBOOKS not set ...` -> the gated
+- `SKIP: PWNIX_LAB_APT_LIVE not set` -> always checks passed, no live claim; exit 0.
+- `SKIP: PWNIX_LAB_APT_LIVE and PWNIX_LAB_APT_PLAYBOOKS not set ...` -> the gated
   playbook suite did not run; exit 0 when live was not requested.
 - `RESULT: SKIP (...)` with exit `2` -> a requested gate was missing a
   prerequisite; not a pass.
-- `SKIP: RT_APT_IMAGE_LIVE not set` -> the real image build test did not run;
+- `SKIP: PWNIX_APT_IMAGE_LIVE not set` -> the real image build test did not run;
   never cite it as a built image.
 - `lab dependency unavailable` / `FAIL` -> a requested live dependency or check
   failed; copy the line and the surrounding log into the report.
 
 ## Troubleshooting
 
-- `SKIP: RT_LAB_APT_LIVE not set`: expected on default runs; only always checks
+- `SKIP: PWNIX_LAB_APT_LIVE not set`: expected on default runs; only always checks
   ran. This is not a pass claim for the live lab.
 - `RESULT: SKIP (...); no pass claim` with exit `2`: an explicit gate was set
   but a prerequisite (env, Docker, seed password) is missing.
 - `container name is already in use`: a previous live run left services
   behind. Run `scripts/rt-lab-apt.sh down`, then retry.
 - `address already in use` / subnet overlap: change
-  `RT_LAB_APT_SUBNET` and `RT_LAB_APT_IP` together.
+  `PWNIX_LAB_APT_SUBNET` and `PWNIX_LAB_APT_IP` together.
 - `kinit` fails: verify the DC is healthy and the fixtures were seeded with the
-  current password; rerun with `RT_KEEP_LAB_APT=1` and inspect `samba-ad`
+  current password; rerun with `PWNIX_KEEP_LAB_APT=1` and inspect `samba-ad`
   logs.
 - QEMU checksum fails: re-copy the operator image and checksum into the
   volume; do not bypass the check.

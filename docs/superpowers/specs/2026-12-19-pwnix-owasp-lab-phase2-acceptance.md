@@ -135,7 +135,7 @@ The script is Docker-only, `set -euo pipefail`, no global compose down, no secre
 ### 5.3 LLM gating
 
 - Harness/loop checks can run with a deterministic fake LLM, but that run is labelled `fake_llm` and **cannot** satisfy the U7/capture/dataset or supervisor/planner acceptance gate.
-- Final acceptance requires at least one real configured provider run (`RT_OWASP_LLM=1` + DB-encrypted provider profile or ephemeral env). If unavailable, the gate is `blocked` with the exact reason and no sign-off; an operator waiver must be explicit in the report.
+- Final acceptance requires at least one real configured provider run (`PWNIX_OWASP_LLM=1` + DB-encrypted provider profile or ephemeral env). If unavailable, the gate is `blocked` with the exact reason and no sign-off; an operator waiver must be explicit in the report.
 - Provider keys are never printed, committed, put in argv or included in screenshots.
 
 ## 6. Security and negative-test matrix

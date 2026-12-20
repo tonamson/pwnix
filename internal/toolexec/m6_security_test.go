@@ -103,7 +103,7 @@ func TestM6ManifestArgvInjectionCorpus(t *testing.T) {
 		"../../../../etc/passwd",
 		"/work/out/../../creds/secret",
 		strings.Repeat("A", 100000),
-		"{{RT_CRED_PASSWORD}}",
+		"{{PWNIX_CRED_PASSWORD}}",
 		"x' OR '1'='1",
 	}
 	for _, manifest := range m6PackManifests(t) {

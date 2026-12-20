@@ -1509,7 +1509,7 @@
     "trainingDefaultHint": "Applied when a campaign or engagement is created without its own setting. It covers the campaign's runs and its Supervisor chat (brainstorming, plans and tool calls). You can still change it per campaign.",
     "trainingAssistantLabel": "Site-wide AI assistant chat",
     "trainingAssistantHint": "Saves conversations with the AI assistant. The assistant can see data from every campaign, so its chats may include details from all of them (after redaction).",
-    "trainingServerCeiling": "The server setting RT_TRACE_CAPTURE is the upper limit: if it is off, nothing is saved; if it is metadata, only metadata is saved.",
+    "trainingServerCeiling": "The server setting PWNIX_TRACE_CAPTURE is the upper limit: if it is off, nothing is saved; if it is metadata, only metadata is saved.",
     "trainingSaved": "Saved.",
     "traceMode_off": "Off — save nothing",
     "traceMode_metadata": "Metadata only — models, tokens and timing, no content",

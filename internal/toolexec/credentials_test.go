@@ -86,16 +86,16 @@ func TestCredentialPlaceholderRuntimeSubstitutionAndRedaction(t *testing.T) {
 	req := packRequest(h, packCredTool, `{"credential_ref":"cred-1"}`, "")
 	are := h.requireApproval(req)
 	approval := are.Approval
-	secrets := []string{packCredUser, packCredDomain, packCredPassword, packCredNTHash, packCredFileContent, "{{RT_CRED_"}
+	secrets := []string{packCredUser, packCredDomain, packCredPassword, packCredNTHash, packCredFileContent, "{{PWNIX_CRED_"}
 
 	require.NotContains(t, approval.ProposedActionJSON, packCredPassword)
 	require.NotContains(t, approval.ProposedActionJSON, packCredNTHash)
-	require.NotContains(t, approval.ProposedActionJSON, "{{RT_CRED_")
+	require.NotContains(t, approval.ProposedActionJSON, "{{PWNIX_CRED_")
 	require.Contains(t, approval.ProposedActionJSON, "<credential_ref>")
 
 	inv, err := h.records.GetToolInvocation(h.ctx, approval.ToolInvocationID)
 	require.NoError(t, err)
-	require.NotContains(t, inv.NormalizedArgvJSON, "{{RT_CRED_")
+	require.NotContains(t, inv.NormalizedArgvJSON, "{{PWNIX_CRED_")
 	require.NotContains(t, inv.NormalizedArgvJSON, packCredPassword)
 	require.Contains(t, inv.NormalizedArgvJSON, "<credential_ref>")
 	require.Contains(t, inv.ArgsJSON, `"credential_ref":"cred-1"`)
@@ -146,14 +146,14 @@ func TestCredentialPlaceholderRuntimeSubstitutionAndRedaction(t *testing.T) {
 	// Stored invocation/approval/events/artifacts/outputs must be secret-free.
 	storedInv, err := h.records.GetToolInvocation(h.ctx, res.Invocation.ID)
 	require.NoError(t, err)
-	require.NotContains(t, storedInv.NormalizedArgvJSON, "{{RT_CRED_")
+	require.NotContains(t, storedInv.NormalizedArgvJSON, "{{PWNIX_CRED_")
 	require.NotContains(t, storedInv.NormalizedArgvJSON, packCredPassword)
 	require.Contains(t, storedInv.NormalizedArgvJSON, "<credential_ref>")
 	require.Contains(t, storedInv.ArgsJSON, `"credential_ref":"cred-1"`)
 
 	storedApproval, err := h.records.GetApproval(h.ctx, approval.ID)
 	require.NoError(t, err)
-	require.NotContains(t, storedApproval.ProposedActionJSON, "{{RT_CRED_")
+	require.NotContains(t, storedApproval.ProposedActionJSON, "{{PWNIX_CRED_")
 	require.NotContains(t, storedApproval.ProposedActionJSON, packCredPassword)
 
 	require.NotContains(t, res.Output, packCredPassword)
@@ -325,12 +325,12 @@ func TestProxyPlaceholderRuntimeOnlyAndRedacted(t *testing.T) {
 		h := newHarness(t)
 		req := packRequest(h, packProxyTool, `{"target":"example.com"}`, "")
 		are := h.requireApproval(req)
-		require.NotContains(t, are.Approval.ProposedActionJSON, "{{RT_PROXY_URL}}")
+		require.NotContains(t, are.Approval.ProposedActionJSON, "{{PWNIX_PROXY_URL}}")
 		require.NotContains(t, are.Approval.ProposedActionJSON, "proxy-secret")
 		require.Contains(t, are.Approval.ProposedActionJSON, "<redacted>")
 		inv, err := h.records.GetToolInvocation(h.ctx, are.Approval.ToolInvocationID)
 		require.NoError(t, err)
-		require.NotContains(t, inv.NormalizedArgvJSON, "{{RT_PROXY_URL}}")
+		require.NotContains(t, inv.NormalizedArgvJSON, "{{PWNIX_PROXY_URL}}")
 		require.NotContains(t, inv.NormalizedArgvJSON, "proxy-secret")
 		require.Contains(t, inv.NormalizedArgvJSON, "<redacted>")
 

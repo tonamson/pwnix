@@ -17,7 +17,7 @@ const (
 	WineImageRef = "rt-lab-wine:local"
 	// WineImageEnv optionally overrides the Wine image reference in explicit
 	// dev/test configuration. It is validated as a local image ref.
-	WineImageEnv = "RT_LAB_WINE_IMAGE"
+	WineImageEnv = "PWNIX_LAB_WINE_IMAGE"
 )
 
 // WineRunner manages the lab-only Windows-native Wine container inside dind.
@@ -52,7 +52,7 @@ func NewWineRunner(engine *dind.Client, images *sandbox.Manager, imageOverride s
 	}, nil
 }
 
-// NewWineRunnerFromEnv reads RT_LAB_WINE_IMAGE (validated local image ref) and
+// NewWineRunnerFromEnv reads PWNIX_LAB_WINE_IMAGE (validated local image ref) and
 // constructs a WineRunner. Empty env uses rt-lab-wine:local.
 func NewWineRunnerFromEnv(engine *dind.Client, images *sandbox.Manager) (*WineRunner, error) {
 	return NewWineRunner(engine, images, os.Getenv(WineImageEnv))

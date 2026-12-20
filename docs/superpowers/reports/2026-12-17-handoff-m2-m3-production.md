@@ -51,7 +51,7 @@ Binding design decisions for M2/M3: `docs/superpowers/specs/2026-12-17-pwnix-m2-
   - `compose.yaml` (NOTE: see discrepancy below about `docker-compose.yaml`), service `lab` under profile `lab` (OWASP Juice Shop digest-pinned, `127.0.0.1:3000:3000`, static IP on `lab-net`), `dind` attached to `lab-net`.
   - Scripts `scripts/rt-lab.sh` (up/down/status) and `scripts/lab-smoke.sh` (provisioning + lab + inner network connectivity).
   - Live M2 smoke passed with subnet overrides because host already has `viags-new-demo_internal` on `172.31.0.0/16`: use
-    `RT_LAB_SUBNET=172.32.42.0/24 RT_LAB_IP=172.32.42.10` for stack/lab commands on this machine.
+    `PWNIX_LAB_SUBNET=172.32.42.0/24 PWNIX_LAB_IP=172.32.42.10` for stack/lab commands on this machine.
 - Validation contract (read addendum section 3): configure local OpenAI-compatible provider profile, active engagement + scope `172.32.42.10` port 3000, risk_based policy, temporary high rate rule, post Supervisor chat goal `http://172.32.42.10:3000`, auto-approve pending approvals via API polling, wait for completion, independently reproduce findings, write honest report `docs/superpowers/reports/2026-12-17-llm-validation-report.md`.
 - User's local LLM provider: base URL `http://localhost:20128/v1` from host or `http://host.docker.internal:20128/v1` from containers; model id `cmd/deepseek/deepseek-v4.1-flash`; API key was supplied by user in chat and **must not be committed/logged** - ask the user for it or use an env var/ignored local file.
 - Planned tooling: `cmd/rtval/main.go` (Go CLI run via `docker compose run --rm gotool go run ./cmd/rtval`) + `scripts/llm-validation.sh`; never print the key.
@@ -74,7 +74,7 @@ Binding design decisions for M2/M3: `docs/superpowers/specs/2026-12-17-pwnix-m2-
   - Go tests: `docker compose run --rm gotool go test ./... -count=1` (last full run green through Task 6; re-run before/after changes).
   - Go vet/format: `docker compose run --rm gotool go vet ./...`; `docker compose run --rm gotool gofmt -l .`
   - Web: `docker compose run --rm web npm test` (EN/VI parity), `docker compose run --rm web npm run build` (static export; next may rewrite `web/tsconfig.json` and `web/next-env.d.ts` - restore with `git checkout -- web/tsconfig.json web/next-env.d.ts` after build).
-  - Live: `docker compose build rtd rtw`; with overrides `RT_LAB_SUBNET=172.32.42.0/24 RT_LAB_IP=172.32.42.10 docker compose up -d --wait dind rtd rtw`; lab profile scripts.
+  - Live: `docker compose build rtd rtw`; with overrides `PWNIX_LAB_SUBNET=172.32.42.0/24 PWNIX_LAB_IP=172.32.42.10 docker compose up -d --wait dind rtd rtw`; lab profile scripts.
 
 ## 6. Key implemented components (M2 + M3 Tasks 1-6)
 
@@ -112,7 +112,7 @@ Highlights:
 - M3 Task 5 API: conflict errors may echo internal text; SSE default replays from seq 0; supervisor messages earliest-200 limit; operator message enqueue ordering; etc.
 - M3 Task 4: checkpoint state stored normalized tables not full scheduler JSON; planner replan not implemented; supervisor context wrapping; event gaps; etc.
 - M3 Task 2/3: minor gateway/agents hardening notes.
-- Task 9 M2: no rtw healthcheck; `RT_LAB_SUBNET`/`IP` validation; dead package runtime var; etc.
+- Task 9 M2: no rtw healthcheck; `PWNIX_LAB_SUBNET`/`IP` validation; dead package runtime var; etc.
 - There is a `docker-compose.yaml`/`compose.yaml` rename discrepancy (section 4) that must be resolved first.
 
 ## 8. After M3 Task 7/8 - remaining production roadmap
@@ -133,6 +133,6 @@ Last known verification before handoff (Task 6 report; Task 7 only brief extract
 - `docker compose run --rm gotool go test ./... -count=1` -> green (all packages).
 - `docker compose run --rm web npm test` -> EN/VI parity 1/1 pass.
 - `docker compose run --rm web npm run build` -> static export success including `en/runs.html`, `vi/runs.html`.
-- Live M2 provisioning smoke passed earlier with `RT_LAB_SUBNET=172.32.42.0/24 RT_LAB_IP=172.32.42.10` (rtw provisioning logs, rtguard running, images built in dind, lab reachable on host `127.0.0.1:3000`, inner `rt-egress` container reached lab).
+- Live M2 provisioning smoke passed earlier with `PWNIX_LAB_SUBNET=172.32.42.0/24 PWNIX_LAB_IP=172.32.42.10` (rtw provisioning logs, rtguard running, images built in dind, lab reachable on host `127.0.0.1:3000`, inner `rt-egress` container reached lab).
 
 Re-run tests before relying on the worktree; no commits were made for M2/M3. Current `git status` also shows the `compose.yaml` -> `docker-compose.yaml` discrepancy noted in section 4.

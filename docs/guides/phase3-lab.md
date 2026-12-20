@@ -59,8 +59,8 @@ Local dind also contains `rt-cloud-tools:local` and
 `rt-cloud-scoutsuite:local` (see Cloud guide). The skipped `rt-lab-wine:local`
 and heavy C2 service images are intentionally absent. See
 [Cloud Pack guide](cloud-pack.md) for task-11/task-12 live smoke status: the
-guarded `RT_TOOLS_BUILD_LIVE=1`, `RT_M7_LAB_SMOKE=1` and
-`RT_LAB_CLOUD_LIVE=1` checks were **not executed** in Tasks 11/12 (env unset;
+guarded `PWNIX_TOOLS_BUILD_LIVE=1`, `PWNIX_M7_LAB_SMOKE=1` and
+`PWNIX_LAB_CLOUD_LIVE=1` checks were **not executed** in Tasks 11/12 (env unset;
 explicit `t.Skip`/script SKIP reasons recorded; no fake pass). No live
 service start or live dind smoke was run in Task 12; this guide's runtime
 claims rest on Task 8's live image rebuild/smoke plus Task 7/9/11 fake
@@ -73,7 +73,7 @@ runner/dind/real SQLite store tests.
 | `hashcat_crack` / `rt-hashcat` | MIT (`hashcat/hashcat` `docs/license.txt`) | `hashcat_crack omitted: no pinned CPU-only hashcat build verified on the pinned Alpine 3.22 image (hashcat is absent from Alpine 3.22 repositories and no verified OpenCL CPU runtime/build smoke passed); no manifest, image wrapper or lazy image registration until verified`. Manifest absent (`toolcatalog.Get` false), policy mapping/parser kept fixture-logic only. |
 | `rubeus_action` / `rt-lab-wine:local` | BSD-3-Clause (`GhostPack/Rubeus` LICENSE) | `rubeus_action omitted: GhostPack/Rubeus 1.6.4 publishes only source archives (no prebuilt Rubeus.exe binary or upstream checksum), and the requested rt-lab-wine:local runtime could not be verified on the arm64 dind baseline; no manifest/wrapper/image registration until verified`. Manifest absent; image unregistered and fail closed. |
 | `mimikatz_action` / `rt-lab-wine:local` | CC-BY-4.0 (`gentilkiwi/mimikatz` README) | `mimikatz_action omitted: rt-lab-wine:local could not be verified on the arm64 dind baseline (Mimikatz 2.2.0-20220919 trunk ships x64/Win32 PE binaries only; no verified arm64/x86_64 Wine runtime smoke passed); no manifest/wrapper/image registration until verified`. Manifest absent. |
-| `rt-lab-wine:local` (Wine runner image) | `Wine` LGPL-2.1-or-later (upstream `winehq.org` COPYING.LIB; not shipped) | Image/wrapper omitted because Rubeus has no prebuilt binary/checksum and a verified Wine runtime able to execute x64 Mimikatz 2.2.0 trunk PE binaries could not be built/smoke-tested on the arm64 dind baseline. `WineRunner` exists and enforces `rt-lab-wine:local` (or validated `RT_LAB_WINE_IMAGE` local ref override), isolated internal network only, no host fallback; `Available()` reports unavailable and `atomic_run.windows_wine` resolves to the skipped image and fails closed. |
+| `rt-lab-wine:local` (Wine runner image) | `Wine` LGPL-2.1-or-later (upstream `winehq.org` COPYING.LIB; not shipped) | Image/wrapper omitted because Rubeus has no prebuilt binary/checksum and a verified Wine runtime able to execute x64 Mimikatz 2.2.0 trunk PE binaries could not be built/smoke-tested on the arm64 dind baseline. `WineRunner` exists and enforces `rt-lab-wine:local` (or validated `PWNIX_LAB_WINE_IMAGE` local ref override), isolated internal network only, no host fallback; `Available()` reports unavailable and `atomic_run.windows_wine` resolves to the skipped image and fails closed. |
 | `responder` / `rt-responder` | GPL-3.0-only (`lgandx/Responder` LICENSE; pinned version 3.2.2.0 commit `fb29fe25db9135a9487c961783254b56a20f58ac`) | `responder omitted: upstream Responder.py exits unless run as root and opens log handlers under root-owned /opt/responder/logs at import; hardened lab containers run as uid 65532 with read-only rootfs and no added capabilities, so no wrapper, payload, license copy, manifest or image registration is provided until a verified non-root-compatible path exists`. Descriptor `responder` remains registered but `UnavailableReason` set; start/actions fail closed before runner/image side effects. Its descriptor still declares the L2 profile/capabilities (`isolated_l2`, `NET_RAW`, `NET_ADMIN`) for contract completeness. |
 | `rt-lab-caldera:local` / `caldera` | Apache-2.0 (`apache/caldera` LICENSE) | `rt-lab-caldera:local skipped: the pinned Apache Caldera 5.0.0 archive excludes required git submodules (plugins/stockpile, sandcat assets) and its unpinned pip dependency/submodule closure was not verified for a hardened single image in the M7 baseline; descriptor remains optional/unavailable and fails closed`. Descriptor `caldera` `UnavailableReason` set, image unregistered. |
 | `rt-lab-mythic:local` / `mythic` | BSD-3-Clause (`its-a-feature/Mythic` LICENSE) | `rt-lab-mythic:local skipped: Mythic v3.4 requires a multi-container Postgres/RabbitMQ/Hasura stack and full installer flow; no single digest-pinned hardened image could be verified in the M7 baseline; optional descriptor remains unavailable and fails closed`. Optional descriptor `mythic` unavailable, image unregistered. |
@@ -270,7 +270,7 @@ Runtime split: `rtd` serves API/UI and, for operator stop, only enqueues a
 `lab_availability`/`lab_services` state. `rtw` owns dind/guard/runners, claims
 queue jobs, executes provisioning/cleanup, persists availability/status/health
 for rtd, runs startup maintenance and a periodic scheduler
-(`RT_LAB_RECONCILE_SECONDS`, default 60; `0` disables only the periodic loop,
+(`PWNIX_LAB_RECONCILE_SECONDS`, default 60; `0` disables only the periodic loop,
 startup maintenance still runs). Maintenance (`runLabMaintenanceOnce`) calls
 `UpdateAvailability`, `CleanupExpired`, then `Reconcile` for every engagement
 (including engagements with no service rows so untracked orphans are swept).
@@ -340,7 +340,7 @@ Startup reconcile failure logs a warning but does not fake availability.
      run and emit run-scoped `lab_service_cleanup`. Works even if rtw's
      scheduler is disabled.
   4. Global sweep: allow `rtw` startup maintenance or wait for the periodic
-     reconcile (`RT_LAB_RECONCILE_SECONDS` default 60), or restart `rtw`
+     reconcile (`PWNIX_LAB_RECONCILE_SECONDS` default 60), or restart `rtw`
      (SIGTERM/SIGINT triggers `CleanupAll(..., "operator_kill")` with a
      detached 30s context). An operator-approved `lab_service_reconcile` tool
      call also sweeps orphans. If `rtw` dies hard, the next startup reconcile
@@ -385,7 +385,7 @@ the API/UI skipped list with license notes.
 
 - **Wine**: `labrunner.WineRunner` wraps `DindRunner` and exists/compiles; it
   only serves `rt-lab-wine:local` (or a validated local override from
-  `RT_LAB_WINE_IMAGE`, local image ref only), enforces isolated internal lab
+  `PWNIX_LAB_WINE_IMAGE`, local image ref only), enforces isolated internal lab
   networks (`CreateContainer`/`RunEphemeral`), collects allowlisted
   `/work/out` files, and fails closed when the image is absent/unregistered
   (`ErrRunnerUnavailable`) with no host fallback. Because `rt-lab-wine:local`
@@ -399,7 +399,7 @@ the API/UI skipped list with license notes.
   installed (V2 U1 runtime adapter)"`, `Available` is always false
   ("qemu runtime not installed"). `toolexec` detects QEMU image refs and
   returns the explicit unavailable error without any host fallback; config
-  validates `RT_LAB_QEMU_IMAGE` as a local image ref when set. Future U3
+  validates `PWNIX_LAB_QEMU_IMAGE` as a local image ref when set. Future U3
   replaces/wraps this adapter with the U1 runtime QEMU provider — no fake VM
   runtime is claimed in M7.
 
@@ -444,7 +444,7 @@ Unified bounds (shared across manifests, descriptors and runners):
 | Memory | `512 MiB` | `64 MiB..4 GiB` | Out-of-range rejected; effective limits exposed in approval/events |
 | CPU (`nano_cpus`) | `0.5` | `0.05..2.0` | Out-of-range rejected |
 | PIDs | `256` | schema `32..2048`; executor rejects `<32`/`>2048`, clamps `>1024` to `1024` | Effective default `256`, cap `1024` |
-| Service TTL | per descriptor (`sliver`/`caldera`/`mythic`/`empire` 30m; `chisel`/`ligolo-ng`/`responder` 15m) | descriptor `60s..7200s` | `CleanupExpired` stops at expiry; maintenance interval `RT_LAB_RECONCILE_SECONDS` default 60 |
+| Service TTL | per descriptor (`sliver`/`caldera`/`mythic`/`empire` 30m; `chisel`/`ligolo-ng`/`responder` 15m) | descriptor `60s..7200s` | `CleanupExpired` stops at expiry; maintenance interval `PWNIX_LAB_RECONCILE_SECONDS` default 60 |
 | Service timeout / health wait | per descriptor 60s | `1s..3600s` | Health polling until timeout; failure cleans up |
 | Ephemeral timeout | manifest max (300s) or request | `1..timeout_max_s` | Container wait timeout kills and force-removes container/volume |
 | Output | manifest max (256 KiB Phase 3 ephemeral); runner default 1 MiB (`labrunner.DefaultLogLimitBytes`) when manifest `MaxOutputBytes` is unset | runner caps output | Bounded logs, redacted, collected files capped (max 8 files, 4 MiB each, 12 MiB total) |
@@ -467,23 +467,23 @@ Environment variables:
 
 | Variable | Default / effect |
 |---|---|
-| `RT_LAB_RECONCILE_SECONDS` | TTL cleanup/orphan reconcile interval in seconds, default `60`; `0` disables periodic scheduler (startup maintenance still runs). |
-| `RT_LAB_WINE_IMAGE` | Optional local image ref override for WineRunner, default `rt-lab-wine:local`; validated as a local ref; override image must still be present/registered, no host fallback. |
-| `RT_LAB_QEMU_IMAGE` | Optional local image ref override validated when set; QEMU adapter remains `notconfigured`. |
-| `RT_M7_LAB_SMOKE=1` | Guarded real-dind smoke env (`TestCloudSecretInjectionRealDind`, `TestM7LabCloudSmoke`, `TestM7RunnerLiveSmoke`); unset prints explicit `t.Skip` reason. |
-| `RT_TOOLS_BUILD_LIVE=1` | Guarded live dind build/label verification (`TestCloudToolsLiveBuild`, `TestM7LabImageLiveBuild`, `TestM7RunnerLiveBuildPrereqs`); unset prints `t.Skip` reason. |
-| `RT_LAB_CLOUD_LIVE=1` / `RT_KEEP_LAB_CLOUD=1` | Optional lab-cloud mock smoke enable/keep-running flags in `scripts/lab-cloud-smoke.sh` (see Cloud guide). |
-| `RT_ALLOW_INSECURE_LAB_ENDPOINTS=1` | Deployment opt-in for HTTP/private lab-cloud endpoints, default false. |
-| `RT_LAB_CLOUD_ENDPOINT` | Endpoint consumed by `TestM7LabCloudSmoke` when gated live; set by the smoke script. |
+| `PWNIX_LAB_RECONCILE_SECONDS` | TTL cleanup/orphan reconcile interval in seconds, default `60`; `0` disables periodic scheduler (startup maintenance still runs). |
+| `PWNIX_LAB_WINE_IMAGE` | Optional local image ref override for WineRunner, default `rt-lab-wine:local`; validated as a local ref; override image must still be present/registered, no host fallback. |
+| `PWNIX_LAB_QEMU_IMAGE` | Optional local image ref override validated when set; QEMU adapter remains `notconfigured`. |
+| `PWNIX_M7_LAB_SMOKE=1` | Guarded real-dind smoke env (`TestCloudSecretInjectionRealDind`, `TestM7LabCloudSmoke`, `TestM7RunnerLiveSmoke`); unset prints explicit `t.Skip` reason. |
+| `PWNIX_TOOLS_BUILD_LIVE=1` | Guarded live dind build/label verification (`TestCloudToolsLiveBuild`, `TestM7LabImageLiveBuild`, `TestM7RunnerLiveBuildPrereqs`); unset prints `t.Skip` reason. |
+| `PWNIX_LAB_CLOUD_LIVE=1` / `PWNIX_KEEP_LAB_CLOUD=1` | Optional lab-cloud mock smoke enable/keep-running flags in `scripts/lab-cloud-smoke.sh` (see Cloud guide). |
+| `PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS=1` | Deployment opt-in for HTTP/private lab-cloud endpoints, default false. |
+| `PWNIX_LAB_CLOUD_ENDPOINT` | Endpoint consumed by `TestM7LabCloudSmoke` when gated live; set by the smoke script. |
 
 `scripts/lab-cloud-smoke.sh` usage (always syntax/compose checks; live mode
 double-gated; `attach_lab_cloud_to_dind` explicit helper; isolated
 `lab-cloud-net` internal default; trap detaches/stops unless
-`RT_KEEP_LAB_CLOUD=1`) is documented in the
+`PWNIX_KEEP_LAB_CLOUD=1`) is documented in the
 [Cloud Pack guide](cloud-pack.md#lab-cloud-mock--localstack-setup-and-smoke-helper).
-With `RT_M7_LAB_SMOKE=1` the script also runs `TestM7LabCloudSmoke` and
+With `PWNIX_M7_LAB_SMOKE=1` the script also runs `TestM7LabCloudSmoke` and
 `TestM7RunnerLiveSmoke` via `gotool-dind`; unset prints SKIP for the Go dind
-smokes. `RT_LAB_CLOUD_LIVE=1` without docker/dind fails nonzero.
+smokes. `PWNIX_LAB_CLOUD_LIVE=1` without docker/dind fails nonzero.
 
 ## Security invariants and tests
 
@@ -580,7 +580,7 @@ names:
 ## Verification record
 
 Historical Task 8 live dind rebuild/smoke (linux/arm64; after final fix
-commit, `gotool-dind`, `RT_TOOLS_BUILD_LIVE=1`):
+commit, `gotool-dind`, `PWNIX_TOOLS_BUILD_LIVE=1`):
 
 ```
 --- PASS: TestM7LabImageLiveBuild (147.38s)
@@ -594,15 +594,15 @@ Unset live env skip (exact printed reasons from Task 11 verification; Task 12
 re-verified the same skip paths without rebuilding images):
 
 ```
-reason: RT_M7_LAB_SMOKE not set; real dind cloud secret injection smoke skipped
-reason: RT_TOOLS_BUILD_LIVE not set; live dind build of rt-cloud-tools:local and rt-cloud-scoutsuite:local skipped
-reason: RT_M7_LAB_SMOKE not set; live lab-cloud dind smoke skipped
-reason: RT_TOOLS_BUILD_LIVE not set; live dind build and version/license label verification of Phase 3 lab images skipped
-reason: RT_M7_LAB_SMOKE not set; real-dind secret injection visibility/mode and service lifecycle smoke skipped (run via scripts/lab-cloud-smoke.sh with RT_LAB_CLOUD_LIVE=1 RT_M7_LAB_SMOKE=1)
-reason: RT_TOOLS_BUILD_LIVE not set; live dind build verification (rt-cloud-tools, rt-cloud-scoutsuite, rt-lab-tools, rt-lab-sliver, rt-lab-pivot) skipped; covered by sandbox TestCloudToolsLiveBuild and TestM7LabImageLiveBuild
+reason: PWNIX_M7_LAB_SMOKE not set; real dind cloud secret injection smoke skipped
+reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build of rt-cloud-tools:local and rt-cloud-scoutsuite:local skipped
+reason: PWNIX_M7_LAB_SMOKE not set; live lab-cloud dind smoke skipped
+reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build and version/license label verification of Phase 3 lab images skipped
+reason: PWNIX_M7_LAB_SMOKE not set; real-dind secret injection visibility/mode and service lifecycle smoke skipped (run via scripts/lab-cloud-smoke.sh with PWNIX_LAB_CLOUD_LIVE=1 PWNIX_M7_LAB_SMOKE=1)
+reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build verification (rt-cloud-tools, rt-cloud-scoutsuite, rt-lab-tools, rt-lab-sliver, rt-lab-pivot) skipped; covered by sandbox TestCloudToolsLiveBuild and TestM7LabImageLiveBuild
 ```
 
-Guard `RT_M7_LAB_SMOKE=1` with dependency absent fails clearly (Task 11:
+Guard `PWNIX_M7_LAB_SMOKE=1` with dependency absent fails clearly (Task 11:
 `TestM7RunnerLiveSmoke` FAIL — dind unreachable at `dind:2375`, not a silent
 pass). Live build/smoke env flags were **not** enabled in Task 11 or Task 12;
 all hardening/lifecycle/cleanup/pivot/security claims run through default
@@ -610,7 +610,7 @@ fake-dind/fake-runner/real-store tests. Default script run:
 
 ```
 [lab-cloud-smoke] PASS: compose config valid (--profile lab-cloud)
-[lab-cloud-smoke] SKIP: RT_LAB_CLOUD_LIVE not set; live lab-cloud smoke skipped (syntax/compose checks ran)
+[lab-cloud-smoke] SKIP: PWNIX_LAB_CLOUD_LIVE not set; live lab-cloud smoke skipped (syntax/compose checks ran)
 ```
 
 Task 12 final Docker-only verification (worktree; shared cached `pwnix`
@@ -622,7 +622,7 @@ COMPOSE_PROJECT_NAME=pwnix docker compose run --rm gotool sh -c \
 COMPOSE_PROJECT_NAME=pwnix docker compose run --rm web sh -c 'npm test && npm run build'
 docker compose --profile lab-cloud config >/dev/null
 bash -n scripts/lab-cloud-smoke.sh
-RT_LAB_CLOUD_LIVE= scripts/lab-cloud-smoke.sh
+PWNIX_LAB_CLOUD_LIVE= scripts/lab-cloud-smoke.sh
 ```
 
 Results: Go exit 0 (all packages `ok`; every package printed `ok`, only
@@ -640,28 +640,28 @@ silently passed):
 
 ```
 === RUN   TestCloudSecretInjectionRealDind
-    cloudrunner_test.go:518: reason: RT_M7_LAB_SMOKE not set; real dind cloud secret injection smoke skipped
+    cloudrunner_test.go:518: reason: PWNIX_M7_LAB_SMOKE not set; real dind cloud secret injection smoke skipped
 --- SKIP: TestCloudSecretInjectionRealDind (0.00s)
 === RUN   TestM7LabCloudSmokeScriptSyntaxHelpAndGates
 --- PASS: TestM7LabCloudSmokeScriptSyntaxHelpAndGates (0.01s)
 === RUN   TestCloudToolsLiveBuild
-    m7_images_test.go:631: reason: RT_TOOLS_BUILD_LIVE not set; live dind build of rt-cloud-tools:local and rt-cloud-scoutsuite:local skipped
+    m7_images_test.go:631: reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build of rt-cloud-tools:local and rt-cloud-scoutsuite:local skipped
 --- SKIP: TestCloudToolsLiveBuild (0.00s)
 === RUN   TestM7LabCloudSmoke
-    m7_images_test.go:706: reason: RT_M7_LAB_SMOKE not set; live lab-cloud dind smoke skipped
+    m7_images_test.go:706: reason: PWNIX_M7_LAB_SMOKE not set; live lab-cloud dind smoke skipped
 --- SKIP: TestM7LabCloudSmoke (0.00s)
 === RUN   TestM7LabImageLiveBuild
-    m7_images_test.go:787: reason: RT_TOOLS_BUILD_LIVE not set; live dind build and version/license label verification of Phase 3 lab images skipped
+    m7_images_test.go:787: reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build and version/license label verification of Phase 3 lab images skipped
 --- SKIP: TestM7LabImageLiveBuild (0.00s)
 === RUN   TestM7RunnerLiveSmoke
-    m7_runner_test.go:349: reason: RT_M7_LAB_SMOKE not set; real-dind secret injection visibility/mode and service lifecycle smoke skipped (run via scripts/lab-cloud-smoke.sh with RT_LAB_CLOUD_LIVE=1 RT_M7_LAB_SMOKE=1)
+    m7_runner_test.go:349: reason: PWNIX_M7_LAB_SMOKE not set; real-dind secret injection visibility/mode and service lifecycle smoke skipped (run via scripts/lab-cloud-smoke.sh with PWNIX_LAB_CLOUD_LIVE=1 PWNIX_M7_LAB_SMOKE=1)
 --- SKIP: TestM7RunnerLiveSmoke (0.00s)
 === RUN   TestM7RunnerLiveBuildPrereqs
-    m7_runner_test.go:485: reason: RT_TOOLS_BUILD_LIVE not set; live dind build verification (rt-cloud-tools, rt-cloud-scoutsuite, rt-lab-tools, rt-lab-sliver, rt-lab-pivot) skipped; covered by sandbox TestCloudToolsLiveBuild and TestM7LabImageLiveBuild
+    m7_runner_test.go:485: reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build verification (rt-cloud-tools, rt-cloud-scoutsuite, rt-lab-tools, rt-lab-sliver, rt-lab-pivot) skipped; covered by sandbox TestCloudToolsLiveBuild and TestM7LabImageLiveBuild
 --- SKIP: TestM7RunnerLiveBuildPrereqs (0.00s)
 ```
 
-Live `RT_TOOLS_BUILD_LIVE=1`, `RT_M7_LAB_SMOKE=1`, `RT_LAB_CLOUD_LIVE=1`
+Live `PWNIX_TOOLS_BUILD_LIVE=1`, `PWNIX_M7_LAB_SMOKE=1`, `PWNIX_LAB_CLOUD_LIVE=1`
 runs were not executed in Task 12; no live service/container cleanup was
 smoked, and optional `docker compose build rtd rtw` was not run (docs/test
 change only). Read-only dind inspection confirmed `rt-lab-tools:local`

@@ -297,8 +297,8 @@ func TestDataPackReadOnlyFileStagingCarries0444UIDGID65532(t *testing.T) {
 }
 
 func TestBuildDataImageInDind(t *testing.T) {
-	if os.Getenv("RT_DIND_IMAGE_BUILD") != "1" {
-		t.Skip("RT_DIND_IMAGE_BUILD=1 not set; skipping real dind rt-data:local build/staging smoke")
+	if os.Getenv("PWNIX_DIND_IMAGE_BUILD") != "1" {
+		t.Skip("PWNIX_DIND_IMAGE_BUILD=1 not set; skipping real dind rt-data:local build/staging smoke")
 	}
 	client := realDindClientForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Minute)

@@ -2,7 +2,7 @@
 # M6 Task 11 guarded L3 gateway lab smoke.
 #
 # Always runs script syntax and compose configuration checks. The live smoke is
-# guarded: it only runs when RT_M6_LAB_SMOKE=1; otherwise it prints an explicit
+# guarded: it only runs when PWNIX_M6_LAB_SMOKE=1; otherwise it prints an explicit
 # SKIP and exits 0.
 #
 # Live flow (documented, non-destructive, NARROWED coverage):
@@ -30,7 +30,7 @@
 #      no-secrets-in-events checks; whatweb_scan/gobuster_scan via proxy (both
 #      manifests are Task 10 skips: proxy env unsupported / no JSON output). A
 #      PASS here is a narrowed raw L3 probe PASS, not full brief coverage.
-#   3. Optional APT image version smoke with RT_M6_APT_SMOKE=1:
+#   3. Optional APT image version smoke with PWNIX_M6_APT_SMOKE=1:
 #        go test ./internal/sandbox -run TestBuildToolImageInDind -count=1 -v
 #      (requires the image build to be available in dind).
 #
@@ -42,8 +42,8 @@
 # reached. No external hosts are attacked; all traffic is inside dind.
 #
 # Environment:
-#   RT_M6_LAB_SMOKE=1    run the live smoke (unset => skip after static checks)
-#   RT_M6_APT_SMOKE=1   additionally run the APT image build/version smoke
+#   PWNIX_M6_LAB_SMOKE=1    run the live smoke (unset => skip after static checks)
+#   PWNIX_M6_APT_SMOKE=1   additionally run the APT image build/version smoke
 #   COMPOSE_PROJECT_NAME compose project (default pwnix)
 
 set -euo pipefail
@@ -62,11 +62,11 @@ Usage: scripts/m6-lab-smoke.sh [--help]
 Static checks (always): bash -n of this script and `docker compose config`
 (plus `--profile dind config` when docker compose is available).
 
-Live smoke only with RT_M6_LAB_SMOKE=1; reuses a running dind, never tears down
+Live smoke only with PWNIX_M6_LAB_SMOKE=1; reuses a running dind, never tears down
 stacks. Live coverage is narrowed to the raw L3 gateway probe (allowed/denied/
 connection rate cap/rtnet audit read) plus cleanup; see the script header for
 the exact flow, the uncovered checks and the documented target placement.
-Optional APT image smoke with RT_M6_APT_SMOKE=1.
+Optional APT image smoke with PWNIX_M6_APT_SMOKE=1.
 EOF
 }
 
@@ -98,13 +98,13 @@ else
   echo "[m6-lab-smoke] SKIP: docker/docker compose unavailable; compose config check skipped"
 fi
 
-if [ "${RT_M6_LAB_SMOKE:-0}" != "1" ]; then
-  echo "[m6-lab-smoke] SKIP: RT_M6_LAB_SMOKE not set; live L3 gateway smoke skipped (static checks ran)"
+if [ "${PWNIX_M6_LAB_SMOKE:-${RT_M6_LAB_SMOKE:-0}}" != "1" ]; then
+  echo "[m6-lab-smoke] SKIP: PWNIX_M6_LAB_SMOKE not set; live L3 gateway smoke skipped (static checks ran)"
   exit 0
 fi
 
-[ "$compose_available" -eq 1 ] || fail "RT_M6_LAB_SMOKE=1 requires docker and docker compose"
-docker info >/dev/null 2>&1 || fail "Docker daemon is not running (required for RT_M6_LAB_SMOKE=1)"
+[ "$compose_available" -eq 1 ] || fail "PWNIX_M6_LAB_SMOKE=1 requires docker and docker compose"
+docker info >/dev/null 2>&1 || fail "Docker daemon is not running (required for PWNIX_M6_LAB_SMOKE=1)"
 
 # --- 1. Reuse a running dind, start only dind when absent -------------------
 dind_id="$(docker compose ps -q dind 2>/dev/null | head -n1 || true)"
@@ -198,11 +198,11 @@ echo "[m6-lab-smoke] PASS: raw L3 gateway probe (allowed/denied/rate-cap/audit)"
 echo "[m6-lab-smoke] NOTE: narrowed coverage only; engine nmap_scan/naabu_scan gateway path, DNS rate cap, rtguard proxy/rate limiting, persistent audit cursor/events and no-secrets-in-events are covered by unit/fake tests, not this live probe; whatweb_scan/gobuster_scan are skipped manifests."
 
 # --- 3. Optional APT image version smoke ------------------------------------
-if [ "${RT_M6_APT_SMOKE:-0}" = "1" ]; then
+if [ "${PWNIX_M6_APT_SMOKE:-${RT_M6_APT_SMOKE:-0}}" = "1" ]; then
   echo "[m6-lab-smoke] running optional APT image build/version smoke"
-  docker compose --profile dind run --rm -e RT_DIND_IMAGE_BUILD=1 gotool-dind \
+  docker compose --profile dind run --rm -e PWNIX_DIND_IMAGE_BUILD=1 gotool-dind \
     go test ./internal/sandbox -run TestBuildToolImageInDind -count=1 -v
   echo "[m6-lab-smoke] PASS: APT image smoke"
 else
-  echo "[m6-lab-smoke] SKIP: RT_M6_APT_SMOKE not set; optional APT image smoke skipped"
+  echo "[m6-lab-smoke] SKIP: PWNIX_M6_APT_SMOKE not set; optional APT image smoke skipped"
 fi

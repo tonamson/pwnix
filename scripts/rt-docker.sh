@@ -174,7 +174,7 @@ cmd_clean() {
     if [ "$keep_data" -eq 0 ]; then
       echo "  - compose named volumes (dind-data, go-mod, web-node-modules, npm-cache)"
     fi
-    echo "  - host data dir (${RT_HOST_DATA_DIR:-./data}) is preserved; back it up with ./scripts/rt-backup.sh"
+    echo "  - host data dir (${PWNIX_HOST_DATA_DIR:-${RT_HOST_DATA_DIR:-./data}}) is preserved; back it up with ./scripts/rt-backup.sh"
     echo "  - locally built images ${COMPOSE_PROJECT_NAME}-rtd / -rtw / -gotool"
     echo "  - Docker build cache (docker builder prune -af) and dangling images"
     if [ "$system" -eq 1 ]; then

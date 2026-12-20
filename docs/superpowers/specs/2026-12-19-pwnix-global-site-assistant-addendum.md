@@ -1161,7 +1161,7 @@ English and Vietnamese are independent copy, same placeholders, non-empty. `fiel
 - i18n parity + exact Assistant/Events/Stats keys and EN≠VI for every key. Fixture-driven test: one `summary_json` per action type with every policy field, playbook param (`fields.playbookParam` `{key}`), model-routing role (`fields.modelRoutingRole` `{role}`), status and consequence; each key resolves EN/VI with matching placeholders, no ellipsis/fallback.
 - API helpers/types exist; build compiles.
 
-Optional `web/tests/browser/global-assistant.spec.mjs` (env-gated `RT_WEB_BROWSER_SMOKE`): serve `web/out`, mock auth/threads/messages/actions/SSE; open from `/en/cve-library?id=CVE-...`, assert context chip, send, see reply + citation; verify action card Confirm sends `{thread_id,payload_hash}` and shows success; Reject; Escape/focus; no console errors. Mock-only result recorded.
+Optional `web/tests/browser/global-assistant.spec.mjs` (env-gated `PWNIX_WEB_BROWSER_SMOKE`): serve `web/out`, mock auth/threads/messages/actions/SSE; open from `/en/cve-library?id=CVE-...`, assert context chip, send, see reply + citation; verify action card Confirm sends `{thread_id,payload_hash}` and shows success; Reject; Escape/focus; no console errors. Mock-only result recorded.
 
 ## 8. Security, privacy and cost
 

@@ -9,5 +9,5 @@ RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-ENV RT_WEB_BROWSER_SMOKE=""
+ENV PWNIX_WEB_BROWSER_SMOKE=""
 CMD ["npm", "run", "test:browser"]

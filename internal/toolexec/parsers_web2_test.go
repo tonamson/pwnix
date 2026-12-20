@@ -443,13 +443,13 @@ func TestNiktoExecutorCollectsRedactedJsonAndProxyPlaceholder(t *testing.T) {
 	require.Contains(t, res.Output, `"parser":"nikto-json"`)
 	require.NotContains(t, res.Output, "sk-abcdef1234567890")
 	inv := res.Invocation
-	require.NotContains(t, inv.NormalizedArgvJSON, "{{RT_PROXY_URL}}")
+	require.NotContains(t, inv.NormalizedArgvJSON, "{{PWNIX_PROXY_URL}}")
 	require.NotContains(t, inv.NormalizedArgvJSON, "proxy-secret-"+testEngagementID)
 	require.Contains(t, inv.NormalizedArgvJSON, "<redacted>")
 	approval, err := h.records.GetApproval(h.ctx, are.ApprovalID)
 	require.NoError(t, err)
 	require.NotContains(t, approval.ProposedActionJSON, "proxy-secret-"+testEngagementID)
-	require.NotContains(t, approval.ProposedActionJSON, "{{RT_PROXY_URL}}")
+	require.NotContains(t, approval.ProposedActionJSON, "{{PWNIX_PROXY_URL}}")
 }
 
 func TestNaabuGatewayScanFixedConnectFlagsAndGatewayPlan(t *testing.T) {
@@ -500,8 +500,8 @@ func TestNaabuGatewayScanFixedConnectFlagsAndGatewayPlan(t *testing.T) {
 }
 
 func TestWeb2PlaceholderStoredArgvNeverContainsRuntimeProxySecret(t *testing.T) {
-	argv := []string{"/usr/local/bin/nikto", "-useproxy", "{{RT_PROXY_URL}}"}
+	argv := []string{"/usr/local/bin/nikto", "-useproxy", "{{PWNIX_PROXY_URL}}"}
 	stored := sanitizeStoredArgv(argv)
 	require.Equal(t, []string{"/usr/local/bin/nikto", "-useproxy", "<redacted>"}, stored)
-	require.False(t, strings.Contains(strings.Join(stored, " "), "{{RT_PROXY_URL}}"))
+	require.False(t, strings.Contains(strings.Join(stored, " "), "{{PWNIX_PROXY_URL}}"))
 }

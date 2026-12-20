@@ -132,8 +132,8 @@ func TestOASTImageLazyBuildAndFailureIsolation(t *testing.T) {
 }
 
 func TestOASTImageBuildInDind(t *testing.T) {
-	if os.Getenv("RT_DIND_IMAGE_BUILD") != "1" {
-		t.Skip("set RT_DIND_IMAGE_BUILD=1 and run from a container attached to dind-net (docker compose run --rm gotool-dind) to build and smoke-test rt-oast:local in real dind")
+	if os.Getenv("PWNIX_DIND_IMAGE_BUILD") != "1" {
+		t.Skip("set PWNIX_DIND_IMAGE_BUILD=1 and run from a container attached to dind-net (docker compose run --rm gotool-dind) to build and smoke-test rt-oast:local in real dind")
 	}
 	client := realDindClientForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)

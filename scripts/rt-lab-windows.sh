@@ -8,7 +8,7 @@
 #
 # The base image is operator-supplied: put windows.qcow2 and
 # windows.qcow2.sha256 into the compose volume <project>_rt-lab-vm-images
-# (RT_LAB_VM_VOLUME overrides). This script never accepts a host filesystem
+# (PWNIX_LAB_VM_VOLUME overrides). This script never accepts a host filesystem
 # path, never redistributes Windows, and never runs a global compose down.
 set -euo pipefail
 
@@ -18,7 +18,7 @@ cd "$ROOT"
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 WINDOWS_SERVICE="qemu-windows"
 WINDOWS_VOLUME="${RT_LAB_VM_VOLUME:-${COMPOSE_PROJECT_NAME}_rt-lab-vm-images}"
-PREFLIGHT_IMAGE="${RT_LAB_WINDOWS_PREFLIGHT_IMAGE:-alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f}"
+PREFLIGHT_IMAGE="${PWNIX_LAB_WINDOWS_PREFLIGHT_IMAGE:-${RT_LAB_WINDOWS_PREFLIGHT_IMAGE:-alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f}}"
 
 usage() {
   cat <<'USAGE'
@@ -29,8 +29,8 @@ Usage: ./scripts/rt-lab-windows.sh <command>
 Commands:
   validate  Check the qemu-windows compose contract and the operator-provided
             windows.qcow2 checksum inside the Docker volume. Never starts a VM.
-  up        Start the qemu-windows compose service (requires RT_LAB_WINDOWS_LIVE=1)
-  down      Stop/remove only the qemu-windows container (requires RT_LAB_WINDOWS_LIVE=1)
+  up        Start the qemu-windows compose service (requires PWNIX_LAB_WINDOWS_LIVE=1)
+  down      Stop/remove only the qemu-windows container (requires PWNIX_LAB_WINDOWS_LIVE=1)
   help      Show this help
 
 Required volume contents:
@@ -40,12 +40,12 @@ Required volume contents:
                          when present and never redistributed by this repo
 
 Environment:
-  RT_LAB_WINDOWS_LIVE=1       gate for up/down (unset => SKIP exit 0)
-  RT_LAB_VM_VOLUME            Docker volume name (default <project>_rt-lab-vm-images)
-  RT_LAB_WINDOWS_PREFLIGHT_IMAGE  small helper image for checksumming
+  PWNIX_LAB_WINDOWS_LIVE=1       gate for up/down (unset => SKIP exit 0)
+  PWNIX_LAB_VM_VOLUME            Docker volume name (default <project>_rt-lab-vm-images)
+  PWNIX_LAB_WINDOWS_PREFLIGHT_IMAGE  small helper image for checksumming
                                   (default alpine:3.22; must already be local
                                   or pullable on the lab host)
-  RT_LAB_WINDOWS_HOST_PATH    refused: host-path fallback is not supported
+  PWNIX_LAB_WINDOWS_HOST_PATH    refused: host-path fallback is not supported
   COMPOSE_PROJECT_NAME        compose project (default pwnix)
 
 Contract / caveats:
@@ -137,8 +137,8 @@ verify_image_volume() {
 }
 
 cmd_validate() {
-  if [ -n "${RT_LAB_WINDOWS_HOST_PATH:-}" ]; then
-    fail "host-path fallback (RT_LAB_WINDOWS_HOST_PATH) is not supported; provision windows.qcow2 into the Docker volume"
+  if [ -n "${PWNIX_LAB_WINDOWS_HOST_PATH:-${RT_LAB_WINDOWS_HOST_PATH:-}}" ]; then
+    fail "host-path fallback (PWNIX_LAB_WINDOWS_HOST_PATH) is not supported; provision windows.qcow2 into the Docker volume"
   fi
   need_docker
   assert_compose_contract
@@ -155,8 +155,8 @@ cmd_validate() {
 
 cmd_up() {
   need_docker
-  if [ "${RT_LAB_WINDOWS_LIVE:-0}" != "1" ]; then
-    echo "[rt-lab-windows] SKIP: RT_LAB_WINDOWS_LIVE not set; qemu-windows not started" >&2
+  if [ "${PWNIX_LAB_WINDOWS_LIVE:-${RT_LAB_WINDOWS_LIVE:-0}}" != "1" ]; then
+    echo "[rt-lab-windows] SKIP: PWNIX_LAB_WINDOWS_LIVE not set; qemu-windows not started" >&2
     exit 0
   fi
   assert_compose_contract
@@ -168,8 +168,8 @@ cmd_up() {
 
 cmd_down() {
   need_docker
-  if [ "${RT_LAB_WINDOWS_LIVE:-0}" != "1" ]; then
-    echo "[rt-lab-windows] SKIP: RT_LAB_WINDOWS_LIVE not set; qemu-windows not stopped" >&2
+  if [ "${PWNIX_LAB_WINDOWS_LIVE:-${RT_LAB_WINDOWS_LIVE:-0}}" != "1" ]; then
+    echo "[rt-lab-windows] SKIP: PWNIX_LAB_WINDOWS_LIVE not set; qemu-windows not stopped" >&2
     exit 0
   fi
   compose --profile qemu-windows stop "$WINDOWS_SERVICE" >/dev/null 2>&1 || true

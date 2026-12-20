@@ -66,7 +66,7 @@ Verified image state:
   update); inspecting them shows the pinned versions/licenses and old wrappers
   (no `proxy-url`/`--account-ref` handling). Embedded copy sync tests pass, but
   a **post-wrapper-change live dind rebuild and live CLI compatibility smoke
-  was not executed** in Task 11 or Task 12 (`RT_TOOLS_BUILD_LIVE` was unset;
+  was not executed** in Task 11 or Task 12 (`PWNIX_TOOLS_BUILD_LIVE` was unset;
   heavy images were not rebuilt). Rebuild the two cloud images before relying
   on live provider/mock execution against the updated wrapper argv contract.
   No live AWS/Azure/GCP call or live wrapper execution was verified.
@@ -121,7 +121,7 @@ the V2 policy fields (`campaign_rules_json`, `caps_json`,
 |---|---|---|
 | `endpoint_allowlist` | `{}` | Object mapping provider (`aws`,`azure`,`gcp`) to host entries; max 16 KiB, max 64 hosts per provider, duplicate/control/invalid hosts rejected. Absent provider uses official defaults; explicit empty list (`{"aws":[]}`) **denies all endpoints** for that provider. |
 | `lab_cloud_enabled` | `false` | Global lab-cloud switch; also required for HTTP/private endpoints and Pacu/Stratus. |
-| `allow_insecure_lab_endpoints` | `false` | Permits explicitly allowlisted `http://` and private/loopback/metadata endpoints; requires `lab_cloud_enabled=true` and deployment `RT_ALLOW_INSECURE_LAB_ENDPOINTS=true` plus engagement `lab-cloud` profile. |
+| `allow_insecure_lab_endpoints` | `false` | Permits explicitly allowlisted `http://` and private/loopback/metadata endpoints; requires `lab_cloud_enabled=true` and deployment `PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS=true` plus engagement `lab-cloud` profile. |
 | `credential_ttl_seconds` | `300` | Lease lifetime; strictly `30..3600` (whole seconds). |
 | `rate_limit.requests_per_minute` | `60` | Strictly `1..600`. |
 | `rate_limit.burst` | `10` | Strictly `1..100`. |
@@ -172,7 +172,7 @@ secret JSON shapes:
 Credential validation is strict (`unknown fields`, wrong types, whitespace
 where disallowed, oversized values rejected; errors never echo secret values
 or raw JSON). The broker encrypts the canonical secret JSON with the shared
-`secrets.Sealer` (AES-256-GCM with the worker master key under `RT_DATA_DIR`)
+`secrets.Sealer` (AES-256-GCM with the worker master key under `PWNIX_DATA_DIR`)
 and stores only ciphertext in `cloud_credentials.secret_encrypted`; the
 database column has no plaintext copy and the encrypted blob is omitted from
 JSON serialization. Masked listings return only credential metadata plus
@@ -351,7 +351,7 @@ the opt-in `lab-cloud` compose profile:
   explicit endpoint allowlist entry (host/IP:port or URL),
   `cloud_settings.lab_cloud_enabled=true`,
   `cloud_settings.allow_insecure_lab_endpoints=true`, deployment
-  `RT_ALLOW_INSECURE_LAB_ENDPOINTS=true`, and engagement `lab_profiles`
+  `PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS=true`, and engagement `lab_profiles`
   containing `lab-cloud`. HTTP/private endpoints are rejected unless **all**
   of those gates are set; never point lab-cloud at production cloud accounts.
 
@@ -375,34 +375,34 @@ scripts/lab-cloud-smoke.sh --help
 
 # Guarded live mock reachability only (requires running dind container in the
 # compose project; starts lab-cloud, attaches dind explicitly, wget from dind,
-# disconnects/stops on exit unless RT_KEEP_LAB_CLOUD=1). Never calls cloud APIs.
-RT_LAB_CLOUD_LIVE=1 scripts/lab-cloud-smoke.sh
+# disconnects/stops on exit unless PWNIX_KEEP_LAB_CLOUD=1). Never calls cloud APIs.
+PWNIX_LAB_CLOUD_LIVE=1 scripts/lab-cloud-smoke.sh
 
 # Guarded live mock + Go dind smokes (secret injection visibility/mode,
 # hardened service lifecycle, lab-cloud reachability) via gotool-dind
-RT_LAB_CLOUD_LIVE=1 RT_M7_LAB_SMOKE=1 scripts/lab-cloud-smoke.sh
+PWNIX_LAB_CLOUD_LIVE=1 PWNIX_M7_LAB_SMOKE=1 scripts/lab-cloud-smoke.sh
 ```
 
 Environment variables:
 
 | Variable | Default / effect |
 |---|---|
-| `RT_LAB_CLOUD_LIVE=1` | Enables live mock smoke; unset prints explicit SKIP and exits 0 after syntax/compose checks. When enabled, missing docker/dind/compose fails nonzero. |
-| `RT_M7_LAB_SMOKE=1` | With live enabled, also runs `TestM7LabCloudSmoke` and `TestM7RunnerLiveSmoke` in `gotool-dind`; unset prints SKIP for Go dind smokes. |
-| `RT_KEEP_LAB_CLOUD=1` | Keeps lab-cloud running/attached after smoke (trap skips detach/stop). |
-| `RT_LAB_CLOUD_PORT` | Port used to build `http://<mock-ip>:<port>` endpoint (default `4566`). The bundled compose mock always listens on 4566; override requires matching mock configuration. |
+| `PWNIX_LAB_CLOUD_LIVE=1` | Enables live mock smoke; unset prints explicit SKIP and exits 0 after syntax/compose checks. When enabled, missing docker/dind/compose fails nonzero. |
+| `PWNIX_M7_LAB_SMOKE=1` | With live enabled, also runs `TestM7LabCloudSmoke` and `TestM7RunnerLiveSmoke` in `gotool-dind`; unset prints SKIP for Go dind smokes. |
+| `PWNIX_KEEP_LAB_CLOUD=1` | Keeps lab-cloud running/attached after smoke (trap skips detach/stop). |
+| `PWNIX_LAB_CLOUD_PORT` | Port used to build `http://<mock-ip>:<port>` endpoint (default `4566`). The bundled compose mock always listens on 4566; override requires matching mock configuration. |
 | `COMPOSE_PROJECT_NAME` | Compose project (script defaults to `pwnix`). |
-| `RT_ALLOW_INSECURE_LAB_ENDPOINTS=1` | Deployment-level opt-in required (in addition to cloud settings and engagement profile) before HTTP/private/metadata endpoints can be allowlisted/used. Default false. |
-| `RT_TOOLS_BUILD_LIVE=1` | Guarded live dind image build/verification tests (`TestCloudToolsLiveBuild`, `TestM7LabImageLiveBuild`, `TestM7RunnerLiveBuildPrereqs`); unset prints `t.Skip` reason. |
-| `RT_M7_LAB_SMOKE=1` | Guarded real-dind smokes (`TestCloudSecretInjectionRealDind`, `TestM7LabCloudSmoke`, `TestM7RunnerLiveSmoke`); unset prints `t.Skip` reason. |
-| `RT_LAB_RECONCILE_SECONDS` | Phase 3 lab TTL/reconcile interval, default `60`; `0` disables periodic scheduler (startup maintenance still runs). |
-| `RT_LAB_WINE_IMAGE` / `RT_LAB_QEMU_IMAGE` | Optional validated local image ref overrides for lab runners; see [Phase 3 Lab guide](phase3-lab.md). |
+| `PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS=1` | Deployment-level opt-in required (in addition to cloud settings and engagement profile) before HTTP/private/metadata endpoints can be allowlisted/used. Default false. |
+| `PWNIX_TOOLS_BUILD_LIVE=1` | Guarded live dind image build/verification tests (`TestCloudToolsLiveBuild`, `TestM7LabImageLiveBuild`, `TestM7RunnerLiveBuildPrereqs`); unset prints `t.Skip` reason. |
+| `PWNIX_M7_LAB_SMOKE=1` | Guarded real-dind smokes (`TestCloudSecretInjectionRealDind`, `TestM7LabCloudSmoke`, `TestM7RunnerLiveSmoke`); unset prints `t.Skip` reason. |
+| `PWNIX_LAB_RECONCILE_SECONDS` | Phase 3 lab TTL/reconcile interval, default `60`; `0` disables periodic scheduler (startup maintenance still runs). |
+| `PWNIX_LAB_WINE_IMAGE` / `PWNIX_LAB_QEMU_IMAGE` | Optional validated local image ref overrides for lab runners; see [Phase 3 Lab guide](phase3-lab.md). |
 
 Security/troubleshooting: live enablement exports only dummy test credentials
 (`AWS_ACCESS_KEY_ID=test`, `AWS_SECRET_ACCESS_KEY=test`,
 `AWS_SESSION_TOKEN=test`, `AWS_DEFAULT_REGION=us-east-1`) and the mock
 endpoint; the trap disconnects `dind` from `lab-cloud-net` and stops the mock
-unless `RT_KEEP_LAB_CLOUD=1`. `RT_LAB_CLOUD_LIVE=1` requires a running `dind`
+unless `PWNIX_KEEP_LAB_CLOUD=1`. `PWNIX_LAB_CLOUD_LIVE=1` requires a running `dind`
 container in the selected compose project and fails clearly otherwise. The
 mock only serves a static root health JSON; reaching it does not validate
 provider SDK behavior inside cloud tools.
@@ -450,17 +450,17 @@ Stratus Red Team is Apache-2.0 with its upstream NOTICE bundled.
   guard profile isolation, API authz/log redaction and license metadata.
 - Live checks are env-gated and print explicit `t.Skip("reason: ...")` when
   unset; a skipped check is never reported as a pass:
-  - `RT_TOOLS_BUILD_LIVE=1`: `go test ./internal/sandbox -run TestCloudToolsLiveBuild -count=1 -v`
+  - `PWNIX_TOOLS_BUILD_LIVE=1`: `go test ./internal/sandbox -run TestCloudToolsLiveBuild -count=1 -v`
     (requires `gotool-dind` / reachable dind; rebuilds and smokes both cloud
     images).
-  - `RT_M7_LAB_SMOKE=1`: `TestCloudSecretInjectionRealDind` (post-start secret
+  - `PWNIX_M7_LAB_SMOKE=1`: `TestCloudSecretInjectionRealDind` (post-start secret
     file visibility/mode 0400, container/volume cleanup) and
     `TestM7LabCloudSmoke` (lab-cloud mock reachability inside dind, wired via
     `scripts/lab-cloud-smoke.sh`).
-  - `RT_LAB_CLOUD_LIVE=1` / `RT_KEEP_LAB_CLOUD=1`: live lab-cloud mock smoke
+  - `PWNIX_LAB_CLOUD_LIVE=1` / `PWNIX_KEEP_LAB_CLOUD=1`: live lab-cloud mock smoke
     in `scripts/lab-cloud-smoke.sh`.
 - M7 Task 12 did not execute live cloud/provider builds or smokes: they were
-  skipped with `RT_TOOLS_BUILD_LIVE`/`RT_M7_LAB_SMOKE`/`RT_LAB_CLOUD_LIVE`
+  skipped with `PWNIX_TOOLS_BUILD_LIVE`/`PWNIX_M7_LAB_SMOKE`/`PWNIX_LAB_CLOUD_LIVE`
   unset (exact skip output is recorded in the Task 12 report and verification
   block below). Task 5 historically passed the live arm64 dind build and
   hardened smoke for both cloud images before the Task 4 wrapper update. No
@@ -471,18 +471,18 @@ Stratus Red Team is Apache-2.0 with its upstream NOTICE bundled.
 | Symptom / error | Likely cause | Fix |
 |---|---|---|
 | `cloud credential unavailable` / `cloud_credential_denied` / 404 on credential | Credential revoked, wrong engagement, disabled account, provider/type mismatch, empty secret, or missing `credential_ref` (stored credentials have no expiry; only the resolved lease has a TTL). Responses never reveal which secret detail is wrong. | Check masked credential list `status`/`credential_type`/`cloud_account_id`, account `enabled` and `provider`, engagement `cloud_enabled`, and re-create/revoke credentials as needed. Inspect audit events `cloud_credential_denied` (reason codes only). |
-| `cloud endpoint denied` / `cloud_endpoint_denied` | Endpoint host not in provider allowlist, explicit empty provider allowlist, invalid scheme/path/userinfo, non-public/HTTP endpoint without all lab-cloud opt-ins, or numeric host alias (`127.1`, `0x7f.1`, `0177.0.0.1`). | Add exact host/wildcard to `endpoint_allowlist`; use HTTPS public endpoint unless intentionally in isolated lab-cloud with `RT_ALLOW_INSECURE_LAB_ENDPOINTS=1` + global flags + explicit allowlist + engagement `lab-cloud`. Remember saved empty list denies all; omit provider key to use defaults. |
+| `cloud endpoint denied` / `cloud_endpoint_denied` | Endpoint host not in provider allowlist, explicit empty provider allowlist, invalid scheme/path/userinfo, non-public/HTTP endpoint without all lab-cloud opt-ins, or numeric host alias (`127.1`, `0x7f.1`, `0177.0.0.1`). | Add exact host/wildcard to `endpoint_allowlist`; use HTTPS public endpoint unless intentionally in isolated lab-cloud with `PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS=1` + global flags + explicit allowlist + engagement `lab-cloud`. Remember saved empty list denies all; omit provider key to use defaults. |
 | `cloud_image_unavailable` / `ensure cloud tool image` / `no lazy builder registered` | Image absent and not registered, dind unavailable, or image skipped/unknown. | Use only `rt-cloud-tools:local` / `rt-cloud-scoutsuite:local`; ensure dind is reachable from rtw; run guarded live build/smoke to rebuild. For the post-Task-4 wrapper mismatch, rebuild both cloud images before live execution. |
 | `lab_cloud_profile_required` / `lab_cloud_disabled` / `lab_profile_not_enabled_globally` | Pacu/Stratus called without full double opt-in; HTTP endpoint missing deployment flag; global lab settings missing `lab-cloud`. | Set global `lab_settings.allowed_lab_profiles` to include `lab-cloud` via Settings → Lab (confirm), set `cloud_settings.lab_cloud_enabled=true`, engagement policy `cloud_enabled=true` and `lab_profiles` includes `lab-cloud`; for app-access set the full opt-in set at Settings → Cloud. |
 | `rate_limit` validation error, 429 from guard, or approval invalid after editing settings | `cloud_rate_limit_json` bounds: rpm 1..600, burst 1..100, max_concurrent 1..16; changing effective rate policy is bound into the approval hash so existing pending approvals become invalid. | Save valid values, restart/retry invocation to get a fresh approval preview; rate policy is also enforced per engagement/principal by rtguard (`cloud_` vs `cloud_osint_` buckets are isolated). |
 | `cloud_scope_denied` / endpoint `http://` rejected | Request used an unallowlisted/private/metadata endpoint, wrong provider/account/region, or engagement policy lacks `cloud_enabled`/tool allowlist. | Check `allowed_packs_tools`, engagement cloud opt-in, account region list, explicit endpoint allowlist, and events (`reason` field). Tool args cannot override account/provider/endpoint. |
-| `scripts/lab-cloud-smoke.sh` fails with `RT_LAB_CLOUD_LIVE=1` | Docker/compose unavailable, no running dind container in the project, or dind cannot reach `http://<mock-ip>:4566/`. | Start the stack/dind first, ensure `COMPOSE_PROJECT_NAME` matches, verify `lab-cloud-net` internal network and attach helper; rerun without `RT_LAB_CLOUD_LIVE=1` for syntax/compose-only checks. |
+| `scripts/lab-cloud-smoke.sh` fails with `PWNIX_LAB_CLOUD_LIVE=1` | Docker/compose unavailable, no running dind container in the project, or dind cannot reach `http://<mock-ip>:4566/`. | Start the stack/dind first, ensure `COMPOSE_PROJECT_NAME` matches, verify `lab-cloud-net` internal network and attach helper; rerun without `PWNIX_LAB_CLOUD_LIVE=1` for syntax/compose-only checks. |
 | `lab-cloud` mock responds on host? | Expected: it intentionally publishes no ports and joins only internal `lab-cloud-net`; access is only from containers explicitly attached (dind via helper, cloud tool containers via rtguard). | Do not publish ports; use the explicit helper/script. |
 
 ## Verification record
 
 Historical Task 5 live dind build (linux/arm64; `gotool-dind`,
-`COMPOSE_PROJECT_NAME=pwnix`, `RT_TOOLS_BUILD_LIVE=1`):
+`COMPOSE_PROJECT_NAME=pwnix`, `PWNIX_TOOLS_BUILD_LIVE=1`):
 
 ```
 --- PASS: TestCloudToolsLiveBuild (294.99s)
@@ -517,25 +517,25 @@ removed.
 ```
 docker compose --profile lab-cloud config >/dev/null                  # exit 0
 bash -n scripts/lab-cloud-smoke.sh                                     # exit 0
-RT_LAB_CLOUD_LIVE= scripts/lab-cloud-smoke.sh                          # exit 0
+PWNIX_LAB_CLOUD_LIVE= scripts/lab-cloud-smoke.sh                          # exit 0
 ```
 
 Default script output:
 
 ```
 [lab-cloud-smoke] PASS: compose config valid (--profile lab-cloud)
-[lab-cloud-smoke] SKIP: RT_LAB_CLOUD_LIVE not set; live lab-cloud smoke skipped (syntax/compose checks ran)
+[lab-cloud-smoke] SKIP: PWNIX_LAB_CLOUD_LIVE not set; live lab-cloud smoke skipped (syntax/compose checks ran)
 ```
 
-Guarded live envs `RT_TOOLS_BUILD_LIVE=1`, `RT_M7_LAB_SMOKE=1`,
-`RT_LAB_CLOUD_LIVE=1` were **not executed** in Task 12; the unset Go tests
+Guarded live envs `PWNIX_TOOLS_BUILD_LIVE=1`, `PWNIX_M7_LAB_SMOKE=1`,
+`PWNIX_LAB_CLOUD_LIVE=1` were **not executed** in Task 12; the unset Go tests
 printed explicit skips (exact text in the
 [Phase 3 Lab guide](phase3-lab.md#verification-record)):
 
 ```
-reason: RT_M7_LAB_SMOKE not set; real dind cloud secret injection smoke skipped
-reason: RT_TOOLS_BUILD_LIVE not set; live dind build of rt-cloud-tools:local and rt-cloud-scoutsuite:local skipped
-reason: RT_M7_LAB_SMOKE not set; live lab-cloud dind smoke skipped
+reason: PWNIX_M7_LAB_SMOKE not set; real dind cloud secret injection smoke skipped
+reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build of rt-cloud-tools:local and rt-cloud-scoutsuite:local skipped
+reason: PWNIX_M7_LAB_SMOKE not set; live lab-cloud dind smoke skipped
 ```
 
 No live cloud/provider call, no live lab-cloud mock smoke, and no live image

@@ -131,7 +131,7 @@ func TestNewValidationAndDefaults(t *testing.T) {
 }
 
 func TestNewFromEnv(t *testing.T) {
-	t.Setenv("RT_DOCKER_HOST", "")
+	t.Setenv("PWNIX_DOCKER_HOST", "")
 
 	t.Setenv("DOCKER_HOST", "tcp://dind:2375")
 	c, err := NewFromEnv()
@@ -166,13 +166,13 @@ func TestNewFromEnv(t *testing.T) {
 	}
 
 	t.Setenv("DOCKER_HOST", "")
-	t.Setenv("RT_DOCKER_HOST", "tcp://rt-dind:2375")
+	t.Setenv("PWNIX_DOCKER_HOST", "tcp://rt-dind:2375")
 	c, err = NewFromEnv()
 	require.NoError(t, err)
 	require.Equal(t, "http://rt-dind:2375", c.baseURL)
 
 	t.Setenv("DOCKER_HOST", "")
-	t.Setenv("RT_DOCKER_HOST", "")
+	t.Setenv("PWNIX_DOCKER_HOST", "")
 	c, err = NewFromEnv()
 	require.NoError(t, err)
 	require.Equal(t, "http://dind:2375", c.baseURL)

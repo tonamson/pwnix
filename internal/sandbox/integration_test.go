@@ -14,13 +14,13 @@ import (
 )
 
 // TestLiveRunToolUploadsFile exercises RunTool against a real dind engine.
-// It is skipped unless RT_DIND_INTEGRATION=1. In Task 9 it runs from a test
+// It is skipped unless PWNIX_DIND_INTEGRATION=1. In Task 9 it runs from a test
 // container attached to dind-net, reaching dind at tcp://dind:2375.
 func TestLiveRunToolUploadsFile(t *testing.T) {
-	if os.Getenv("RT_DIND_INTEGRATION") != "1" {
-		t.Skip("set RT_DIND_INTEGRATION=1 to run live dind integration tests")
+	if os.Getenv("PWNIX_DIND_INTEGRATION") != "1" {
+		t.Skip("set PWNIX_DIND_INTEGRATION=1 to run live dind integration tests")
 	}
-	host := strings.TrimSpace(os.Getenv("RT_DIND_HOST"))
+	host := strings.TrimSpace(os.Getenv("PWNIX_DIND_HOST"))
 	if host == "" {
 		host = "tcp://dind:2375"
 	}

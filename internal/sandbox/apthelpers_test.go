@@ -228,14 +228,14 @@ func TestEnsureToolImageRoutesAPTImage(t *testing.T) {
 }
 
 // TestAPTToolImagesBuildLive is the U2 gated real-dind build and helper smoke.
-// It is skipped unless RT_APT_IMAGE_LIVE=1; it never fakes a pin or success.
+// It is skipped unless PWNIX_APT_IMAGE_LIVE=1; it never fakes a pin or success.
 // It builds a unique temporary tag from the current embedded context so the
 // shared canonical rt-tools-apt:local tag is never removed or disturbed.
 func TestAPTToolImagesBuildLive(t *testing.T) {
-	if os.Getenv("RT_APT_IMAGE_LIVE") != "1" {
-		t.Skip("SKIP: RT_APT_IMAGE_LIVE not set; real dind APT image build not requested")
+	if os.Getenv("PWNIX_APT_IMAGE_LIVE") != "1" {
+		t.Skip("SKIP: PWNIX_APT_IMAGE_LIVE not set; real dind APT image build not requested")
 	}
-	host := strings.TrimSpace(os.Getenv("RT_DIND_HOST"))
+	host := strings.TrimSpace(os.Getenv("PWNIX_DIND_HOST"))
 	if host == "" {
 		host = strings.TrimSpace(os.Getenv("DOCKER_HOST"))
 	}

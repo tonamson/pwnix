@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"pwnix/internal/domain"
+	"pwnix/internal/envx"
 	"pwnix/internal/labrunner"
 	"pwnix/internal/notify"
 )
@@ -30,99 +31,99 @@ type Config struct {
 	AssetsDir     string
 	// CVEWatchTickInterval controls how often the rtw worker scans for due
 	// CVE watch engagements. Zero disables periodic scheduling. Override with
-	// RT_CVE_WATCH_TICK_SECONDS (default 300).
+	// PWNIX_CVE_WATCH_TICK_SECONDS (default 300).
 	CVEWatchTickInterval time.Duration
 	// CuratorTickInterval controls how often the rtw worker checks curator
 	// settings/pending rechecks and enqueues due cve_curate jobs. Zero
-	// disables periodic scheduling. Override with RT_CURATOR_TICK_SECONDS
+	// disables periodic scheduling. Override with PWNIX_CURATOR_TICK_SECONDS
 	// (default 60).
 	CuratorTickInterval time.Duration
 	// KBPacksDir is the offline ATT&CK TTP/detection/playbook pack directory
-	// read by kb_pack_refresh jobs. Override with RT_KB_PACKS_DIR (default
+	// read by kb_pack_refresh jobs. Override with PWNIX_KB_PACKS_DIR (default
 	// empty: offline pack ingest/refresh fail closed).
 	KBPacksDir string
 	// LogDir is the directory for rotating JSONL system logs. Override with
-	// RT_LOG_DIR (default <DataDir>/logs).
+	// PWNIX_LOG_DIR (default <DataDir>/logs).
 	LogDir string
 	// LogMaxBytes is the maximum active system log size before rotation.
-	// Override with RT_LOG_MAX_MB (1..1000 MiB, default 10 MiB).
+	// Override with PWNIX_LOG_MAX_MB (1..1000 MiB, default 10 MiB).
 	LogMaxBytes int64
 	// LogMaxFiles is the maximum total number of rotated system log files
-	// (active plus backups). Override with RT_LOG_MAX_FILES (1..50, default 5).
+	// (active plus backups). Override with PWNIX_LOG_MAX_FILES (1..50, default 5).
 	LogMaxFiles int
 	// AllowInsecureLabEndpoints is the lab-only deployment opt-in required in
 	// addition to cloud_settings.lab_cloud_enabled,
 	// cloud_settings.allow_insecure_lab_endpoints, and the engagement
 	// lab-cloud profile before insecure/private/metadata cloud endpoints are
-	// accepted. Override with RT_ALLOW_INSECURE_LAB_ENDPOINTS (default false).
+	// accepted. Override with PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS (default false).
 	AllowInsecureLabEndpoints bool
 	// LabReconcileInterval controls periodic Phase 3 lab service TTL cleanup
-	// and orphan reconcile. Override with RT_LAB_RECONCILE_SECONDS (default
+	// and orphan reconcile. Override with PWNIX_LAB_RECONCILE_SECONDS (default
 	// 60; zero disables periodic scheduling).
 	LabReconcileInterval time.Duration
 	// LabWineImage is the local Wine runner image reference. Override with
-	// RT_LAB_WINE_IMAGE only for explicit dev/test configuration; validated as
+	// PWNIX_LAB_WINE_IMAGE only for explicit dev/test configuration; validated as
 	// a local image ref (default rt-lab-wine:local).
 	LabWineImage string
 	// LabQEMUImage is an optional local QEMU runner image reference validated
-	// when RT_LAB_QEMU_IMAGE is set. Empty means the baseline notconfigured
+	// when PWNIX_LAB_QEMU_IMAGE is set. Empty means the baseline notconfigured
 	// QEMU adapter.
 	LabQEMUImage string
 	// TraceCaptureMode is the global trajectory capture gate and ceiling
 	// (off|metadata|full). Individual engagements must also opt in via
-	// trace_capture_mode. Override with RT_TRACE_CAPTURE (default off).
+	// trace_capture_mode. Override with PWNIX_TRACE_CAPTURE (default off).
 	TraceCaptureMode string
 	// DatasetDir is the default directory for exported dataset files.
-	// Override with RT_DATASET_DIR (default <DataDir>/datasets).
+	// Override with PWNIX_DATASET_DIR (default <DataDir>/datasets).
 	DatasetDir string
 	// TrajectoryBlobDir is the encrypted capture blob store root; blobs live
 	// at <TrajectoryBlobDir>/objects/<sha256>. Override with
-	// RT_TRAJECTORY_BLOB_DIR (default <DataDir>/blobs).
+	// PWNIX_TRAJECTORY_BLOB_DIR (default <DataDir>/blobs).
 	TrajectoryBlobDir string
 	// TraceMaxBlobBytes is the per-field plaintext capture blob cap. Override
-	// with RT_TRACE_MAX_BLOB_BYTES (default 2 MiB).
+	// with PWNIX_TRACE_MAX_BLOB_BYTES (default 2 MiB).
 	TraceMaxBlobBytes int64
 	// TraceSampleRate is the per-call capture sampling probability in
-	// [0,1] (default 1.0). Override with RT_TRACE_SAMPLE_RATE.
+	// [0,1] (default 1.0). Override with PWNIX_TRACE_SAMPLE_RATE.
 	TraceSampleRate float64
 	// MaxConcurrentNodes bounds concurrently executing DAG nodes in rtw
-	// (V2 U1 parallel scheduler). Override with RT_MAX_CONCURRENT_NODES
+	// (V2 U1 parallel scheduler). Override with PWNIX_MAX_CONCURRENT_NODES
 	// (default 4; must be > 0).
 	MaxConcurrentNodes int
 	// SessionTTL is the default V2 session/VM lifetime. Override with
-	// RT_SESSION_TTL as a positive Go duration (default 60m).
+	// PWNIX_SESSION_TTL as a positive Go duration (default 60m).
 	SessionTTL time.Duration
 	// ReconcileInterval controls how often rtw reconciles orphan runtime
-	// workloads after the startup pass. Override with RT_RECONCILE_INTERVAL
+	// workloads after the startup pass. Override with PWNIX_RECONCILE_INTERVAL
 	// as a positive Go duration (default 60s).
 	ReconcileInterval time.Duration
 	// MinLabReplays is the minimum number of matching lab_replica PoC replay
 	// passes required by the verification gate. Override with
-	// RT_MIN_LAB_REPLAYS (default 1; must be >= 1).
+	// PWNIX_MIN_LAB_REPLAYS (default 1; must be >= 1).
 	MinLabReplays int
 	// QEMUImageDir is the rtw-visible directory where runtime.QEMURuntime
 	// validates base qcow2 images (ImageDir/<ref>). Override with
-	// RT_QEMU_IMAGE_DIR (default <DataDir>/vm-images). Operators must also
+	// PWNIX_QEMU_IMAGE_DIR (default <DataDir>/vm-images). Operators must also
 	// provision the same base image into the dind DataVolume
 	// QEMUDataVolume (/data/<ref>) before creating real QEMU VMs.
 	QEMUImageDir string
 	// QEMURunnerImage is the local QEMU runner/helper image used by
-	// runtime.QEMURuntime. Override with RT_QEMU_RUNNER_IMAGE (default
-	// RT_LAB_QEMU_IMAGE when set, otherwise rt-qemu-runner:local).
+	// runtime.QEMURuntime. Override with PWNIX_QEMU_RUNNER_IMAGE (default
+	// PWNIX_LAB_QEMU_IMAGE when set, otherwise rt-qemu-runner:local).
 	QEMURunnerImage string
 	// QEMUDataVolume is the dind named volume mounted at /data for QEMU
-	// helpers/runners. Override with RT_QEMU_DATA_VOLUME (default
+	// helpers/runners. Override with PWNIX_QEMU_DATA_VOLUME (default
 	// rt-lab-vm-images).
 	QEMUDataVolume string
 	// TelegramBotToken and TelegramChatID configure the optional minimal
 	// pre-U8 campaign trigger Telegram adapter. Override with
-	// RT_V3_TELEGRAM_BOT_TOKEN and RT_V3_TELEGRAM_CHAT_ID; both must be set
+	// PWNIX_V3_TELEGRAM_BOT_TOKEN and PWNIX_V3_TELEGRAM_CHAT_ID; both must be set
 	// together and empty disables notifications (nil notifier). They are
 	// secrets and are redacted by String/GoString and never logged.
 	TelegramBotToken string
 	TelegramChatID   string
 	// LabSourceMaxBytes bounds expanded bytes extracted from an untrusted lab
-	// source archive. Override with RT_LAB_SOURCE_MAX_BYTES (positive integer
+	// source archive. Override with PWNIX_LAB_SOURCE_MAX_BYTES (positive integer
 	// 1..1 GiB, default 64 MiB). Invalid or out-of-range values fail config
 	// load closed.
 	LabSourceMaxBytes int64
@@ -132,7 +133,7 @@ type Config struct {
 const DefaultLabSourceMaxBytes int64 = 64 << 20
 
 // MaxLabSourceMaxBytes is the documented upper bound for
-// RT_LAB_SOURCE_MAX_BYTES (1 GiB), preventing archive input limit overflow.
+// PWNIX_LAB_SOURCE_MAX_BYTES (1 GiB), preventing archive input limit overflow.
 const MaxLabSourceMaxBytes int64 = 1 << 30
 
 // TelegramConfigured reports whether both minimal Telegram adapter values are
@@ -176,7 +177,7 @@ func DefaultDataDir(home string) string {
 }
 
 func Load() (Config, error) {
-	dataDir := strings.TrimSpace(os.Getenv("RT_DATA_DIR"))
+	dataDir := strings.TrimSpace(envx.Getenv("PWNIX_DATA_DIR"))
 	if dataDir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -188,19 +189,19 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("abs data dir: %w", err)
 	}
-	watchTick, err := envSeconds("RT_CVE_WATCH_TICK_SECONDS", 300*time.Second)
+	watchTick, err := envSeconds("PWNIX_CVE_WATCH_TICK_SECONDS", 300*time.Second)
 	if err != nil {
 		return Config{}, err
 	}
-	curatorTick, err := envSeconds("RT_CURATOR_TICK_SECONDS", 60*time.Second)
+	curatorTick, err := envSeconds("PWNIX_CURATOR_TICK_SECONDS", 60*time.Second)
 	if err != nil {
 		return Config{}, err
 	}
-	kbPacksDir := strings.TrimSpace(os.Getenv("RT_KB_PACKS_DIR"))
+	kbPacksDir := strings.TrimSpace(envx.Getenv("PWNIX_KB_PACKS_DIR"))
 	if kbPacksDir != "" && !filepath.IsAbs(kbPacksDir) {
-		return Config{}, fmt.Errorf("RT_KB_PACKS_DIR must be an absolute path")
+		return Config{}, fmt.Errorf("PWNIX_KB_PACKS_DIR must be an absolute path")
 	}
-	logDir := strings.TrimSpace(os.Getenv("RT_LOG_DIR"))
+	logDir := strings.TrimSpace(envx.Getenv("PWNIX_LOG_DIR"))
 	if logDir == "" {
 		logDir = filepath.Join(abs, "logs")
 	} else {
@@ -209,80 +210,80 @@ func Load() (Config, error) {
 			return Config{}, fmt.Errorf("abs log dir: %w", err)
 		}
 	}
-	logMaxMB, err := envIntRange("RT_LOG_MAX_MB", 10, 1, 1000)
+	logMaxMB, err := envIntRange("PWNIX_LOG_MAX_MB", 10, 1, 1000)
 	if err != nil {
 		return Config{}, err
 	}
-	logMaxFiles, err := envIntRange("RT_LOG_MAX_FILES", 5, 1, 50)
+	logMaxFiles, err := envIntRange("PWNIX_LOG_MAX_FILES", 5, 1, 50)
 	if err != nil {
 		return Config{}, err
 	}
-	allowInsecureLabEndpoints, err := envBool("RT_ALLOW_INSECURE_LAB_ENDPOINTS", false)
+	allowInsecureLabEndpoints, err := envBool("PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS", false)
 	if err != nil {
 		return Config{}, err
 	}
-	labReconcile, err := envSeconds("RT_LAB_RECONCILE_SECONDS", 60*time.Second)
+	labReconcile, err := envSeconds("PWNIX_LAB_RECONCILE_SECONDS", 60*time.Second)
 	if err != nil {
 		return Config{}, err
 	}
-	labWineImage := strings.TrimSpace(os.Getenv("RT_LAB_WINE_IMAGE"))
+	labWineImage := strings.TrimSpace(envx.Getenv("PWNIX_LAB_WINE_IMAGE"))
 	if labWineImage == "" {
 		labWineImage = DefaultLabWineImage
 	}
-	if err := validateLocalLabImage("RT_LAB_WINE_IMAGE", labWineImage); err != nil {
+	if err := validateLocalLabImage("PWNIX_LAB_WINE_IMAGE", labWineImage); err != nil {
 		return Config{}, err
 	}
-	labQEMUImage := strings.TrimSpace(os.Getenv("RT_LAB_QEMU_IMAGE"))
+	labQEMUImage := strings.TrimSpace(envx.Getenv("PWNIX_LAB_QEMU_IMAGE"))
 	if labQEMUImage != "" {
-		if err := validateLocalLabImage("RT_LAB_QEMU_IMAGE", labQEMUImage); err != nil {
+		if err := validateLocalLabImage("PWNIX_LAB_QEMU_IMAGE", labQEMUImage); err != nil {
 			return Config{}, err
 		}
 	}
-	traceModeRaw := strings.ToLower(strings.TrimSpace(os.Getenv("RT_TRACE_CAPTURE")))
+	traceModeRaw := strings.ToLower(strings.TrimSpace(envx.Getenv("PWNIX_TRACE_CAPTURE")))
 	if traceModeRaw == "" {
 		traceModeRaw = string(domain.TraceCaptureOff)
 	}
 	traceMode := domain.TraceCaptureMode(traceModeRaw)
 	if !traceMode.Valid() {
-		return Config{}, fmt.Errorf("RT_TRACE_CAPTURE must be one of off, metadata, or full")
+		return Config{}, fmt.Errorf("PWNIX_TRACE_CAPTURE must be one of off, metadata, or full")
 	}
-	datasetDir, err := resolveDataSubdir(abs, "RT_DATASET_DIR", "datasets")
+	datasetDir, err := resolveDataSubdir(abs, "PWNIX_DATASET_DIR", "datasets")
 	if err != nil {
 		return Config{}, err
 	}
-	trajectoryBlobDir, err := resolveDataSubdir(abs, "RT_TRAJECTORY_BLOB_DIR", "blobs")
+	trajectoryBlobDir, err := resolveDataSubdir(abs, "PWNIX_TRAJECTORY_BLOB_DIR", "blobs")
 	if err != nil {
 		return Config{}, err
 	}
-	traceMaxBlobBytes, err := envIntRange("RT_TRACE_MAX_BLOB_BYTES", DefaultTraceMaxBlobBytes, 1, math.MaxInt64)
+	traceMaxBlobBytes, err := envIntRange("PWNIX_TRACE_MAX_BLOB_BYTES", DefaultTraceMaxBlobBytes, 1, math.MaxInt64)
 	if err != nil {
 		return Config{}, err
 	}
-	traceSampleRate, err := envFloatRange("RT_TRACE_SAMPLE_RATE", 1.0, 0, 1)
+	traceSampleRate, err := envFloatRange("PWNIX_TRACE_SAMPLE_RATE", 1.0, 0, 1)
 	if err != nil {
 		return Config{}, err
 	}
-	maxConcurrentNodes, err := envIntRange("RT_MAX_CONCURRENT_NODES", 4, 1, math.MaxInt32)
+	maxConcurrentNodes, err := envIntRange("PWNIX_MAX_CONCURRENT_NODES", 4, 1, math.MaxInt32)
 	if err != nil {
 		return Config{}, err
 	}
-	sessionTTL, err := envPositiveDuration("RT_SESSION_TTL", 60*time.Minute)
+	sessionTTL, err := envPositiveDuration("PWNIX_SESSION_TTL", 60*time.Minute)
 	if err != nil {
 		return Config{}, err
 	}
-	reconcileInterval, err := envPositiveDuration("RT_RECONCILE_INTERVAL", 60*time.Second)
+	reconcileInterval, err := envPositiveDuration("PWNIX_RECONCILE_INTERVAL", 60*time.Second)
 	if err != nil {
 		return Config{}, err
 	}
-	minLabReplays, err := envIntRange("RT_MIN_LAB_REPLAYS", 1, 1, math.MaxInt32)
+	minLabReplays, err := envIntRange("PWNIX_MIN_LAB_REPLAYS", 1, 1, math.MaxInt32)
 	if err != nil {
 		return Config{}, err
 	}
-	qemuImageDir, err := resolveDataSubdir(abs, "RT_QEMU_IMAGE_DIR", "vm-images")
+	qemuImageDir, err := resolveDataSubdir(abs, "PWNIX_QEMU_IMAGE_DIR", "vm-images")
 	if err != nil {
 		return Config{}, err
 	}
-	qemuRunnerImage := strings.TrimSpace(os.Getenv("RT_QEMU_RUNNER_IMAGE"))
+	qemuRunnerImage := strings.TrimSpace(envx.Getenv("PWNIX_QEMU_RUNNER_IMAGE"))
 	if qemuRunnerImage == "" {
 		if labQEMUImage != "" {
 			qemuRunnerImage = labQEMUImage
@@ -290,10 +291,10 @@ func Load() (Config, error) {
 			qemuRunnerImage = DefaultQEMURunnerImage
 		}
 	}
-	if err := validateLocalLabImage("RT_QEMU_RUNNER_IMAGE", qemuRunnerImage); err != nil {
+	if err := validateLocalLabImage("PWNIX_QEMU_RUNNER_IMAGE", qemuRunnerImage); err != nil {
 		return Config{}, err
 	}
-	qemuDataVolume := strings.TrimSpace(os.Getenv("RT_QEMU_DATA_VOLUME"))
+	qemuDataVolume := strings.TrimSpace(envx.Getenv("PWNIX_QEMU_DATA_VOLUME"))
 	if qemuDataVolume == "" {
 		qemuDataVolume = DefaultQEMUDataVolume
 	}
@@ -304,7 +305,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	labSourceMaxBytes, err := envIntRange("RT_LAB_SOURCE_MAX_BYTES", DefaultLabSourceMaxBytes, 1, MaxLabSourceMaxBytes)
+	labSourceMaxBytes, err := envIntRange("PWNIX_LAB_SOURCE_MAX_BYTES", DefaultLabSourceMaxBytes, 1, MaxLabSourceMaxBytes)
 	if err != nil {
 		return Config{}, err
 	}
@@ -313,11 +314,11 @@ func Load() (Config, error) {
 		DBPath:                    filepath.Join(abs, "rt.db"),
 		MasterKeyPath:             filepath.Join(abs, "master.key"),
 		AuthTokenPath:             filepath.Join(abs, "auth.token"),
-		HTTPAddr:                  envOr("RT_HTTP_ADDR", "127.0.0.1:8787"),
-		LogLevel:                  envOr("RT_LOG_LEVEL", "info"),
-		WorkerID:                  envOr("RT_WORKER_ID", defaultWorkerID()),
-		DockerHost:                envOr("RT_DOCKER_HOST", "tcp://dind:2375"),
-		AssetsDir:                 envOr("RT_ASSETS_DIR", "/opt/rt-assets"),
+		HTTPAddr:                  envOr("PWNIX_HTTP_ADDR", "127.0.0.1:8787"),
+		LogLevel:                  envOr("PWNIX_LOG_LEVEL", "info"),
+		WorkerID:                  envOr("PWNIX_WORKER_ID", defaultWorkerID()),
+		DockerHost:                envOr("PWNIX_DOCKER_HOST", "tcp://dind:2375"),
+		AssetsDir:                 envOr("PWNIX_ASSETS_DIR", "/opt/rt-assets"),
 		CVEWatchTickInterval:      watchTick,
 		CuratorTickInterval:       curatorTick,
 		KBPacksDir:                kbPacksDir,
@@ -355,7 +356,7 @@ const DefaultQEMUDataVolume = "rt-lab-vm-images"
 
 func validateQEMUDataVolume(name string) error {
 	if name == "" || len(name) > 255 || name == "." || name == ".." || strings.Contains(name, "..") {
-		return fmt.Errorf("RT_QEMU_DATA_VOLUME must be a valid Docker volume name")
+		return fmt.Errorf("PWNIX_QEMU_DATA_VOLUME must be a valid Docker volume name")
 	}
 	for i := 0; i < len(name); i++ {
 		c := name[i]
@@ -364,10 +365,10 @@ func validateQEMUDataVolume(name string) error {
 		case c >= '0' && c <= '9':
 		case c == '.', c == '_', c == '-':
 			if i == 0 {
-				return fmt.Errorf("RT_QEMU_DATA_VOLUME must be a valid Docker volume name")
+				return fmt.Errorf("PWNIX_QEMU_DATA_VOLUME must be a valid Docker volume name")
 			}
 		default:
-			return fmt.Errorf("RT_QEMU_DATA_VOLUME must be a valid Docker volume name")
+			return fmt.Errorf("PWNIX_QEMU_DATA_VOLUME must be a valid Docker volume name")
 		}
 	}
 	return nil
@@ -376,7 +377,7 @@ func validateQEMUDataVolume(name string) error {
 // resolveDataSubdir resolves an optional path override relative to the
 // current working directory, defaulting to <dataDir>/<fallback>.
 func resolveDataSubdir(dataDir, key, fallback string) (string, error) {
-	raw := strings.TrimSpace(os.Getenv(key))
+	raw := strings.TrimSpace(envx.Getenv(key))
 	if raw == "" {
 		return filepath.Join(dataDir, fallback), nil
 	}
@@ -388,7 +389,7 @@ func resolveDataSubdir(dataDir, key, fallback string) (string, error) {
 }
 
 func envFloatRange(key string, fallback, min, max float64) (float64, error) {
-	raw := strings.TrimSpace(os.Getenv(key))
+	raw := strings.TrimSpace(envx.Getenv(key))
 	if raw == "" {
 		return fallback, nil
 	}
@@ -410,7 +411,7 @@ func validateLocalLabImage(key, ref string) error {
 }
 
 func envBool(key string, fallback bool) (bool, error) {
-	raw := strings.TrimSpace(strings.ToLower(os.Getenv(key)))
+	raw := strings.TrimSpace(strings.ToLower(envx.Getenv(key)))
 	if raw == "" {
 		return fallback, nil
 	}
@@ -425,7 +426,7 @@ func envBool(key string, fallback bool) (bool, error) {
 }
 
 func envIntRange(key string, fallback, min, max int64) (int64, error) {
-	raw := strings.TrimSpace(os.Getenv(key))
+	raw := strings.TrimSpace(envx.Getenv(key))
 	if raw == "" {
 		return fallback, nil
 	}
@@ -440,7 +441,7 @@ func envIntRange(key string, fallback, min, max int64) (int64, error) {
 // "30s"). Zero, negative, or unparseable values fail closed with the env key
 // named in the error.
 func envPositiveDuration(key string, fallback time.Duration) (time.Duration, error) {
-	raw := strings.TrimSpace(os.Getenv(key))
+	raw := strings.TrimSpace(envx.Getenv(key))
 	if raw == "" {
 		return fallback, nil
 	}
@@ -452,7 +453,7 @@ func envPositiveDuration(key string, fallback time.Duration) (time.Duration, err
 }
 
 func envSeconds(key string, fallback time.Duration) (time.Duration, error) {
-	raw := strings.TrimSpace(os.Getenv(key))
+	raw := strings.TrimSpace(envx.Getenv(key))
 	if raw == "" {
 		return fallback, nil
 	}
@@ -465,7 +466,7 @@ func envSeconds(key string, fallback time.Duration) (time.Duration, error) {
 }
 
 func envOr(key, fallback string) string {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+	if v := strings.TrimSpace(envx.Getenv(key)); v != "" {
 		return v
 	}
 	return fallback

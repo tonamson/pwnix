@@ -522,16 +522,16 @@ func (m *mockAPI) handle(w http.ResponseWriter, r *http.Request) {
 
 func testEnv(apiURL, outPath string, extra map[string]string) func(string) string {
 	vals := map[string]string{
-		"RT_API_URL":                apiURL,
-		"RT_AUTH_TOKEN":             testAuthToken,
-		"RT_LLM_API_KEY":            testAPIKey,
-		"RT_LLM_BASE_URL":           defaultLLMBaseURL,
-		"RT_LLM_MODEL":              defaultLLMModel,
-		"RT_LAB_IP":                 defaultLabIP,
-		"RT_LAB_PORT":               defaultLabPort,
-		"RT_VALIDATION_TIMEOUT":     "5",
-		"RT_APPROVAL_POLL_INTERVAL": "2ms",
-		"RT_VALIDATION_OUT":         outPath,
+		"PWNIX_API_URL":                apiURL,
+		"PWNIX_AUTH_TOKEN":             testAuthToken,
+		"PWNIX_LLM_API_KEY":            testAPIKey,
+		"PWNIX_LLM_BASE_URL":           defaultLLMBaseURL,
+		"PWNIX_LLM_MODEL":              defaultLLMModel,
+		"PWNIX_LAB_IP":                 defaultLabIP,
+		"PWNIX_LAB_PORT":               defaultLabPort,
+		"PWNIX_VALIDATION_TIMEOUT":     "5",
+		"PWNIX_APPROVAL_POLL_INTERVAL": "2ms",
+		"PWNIX_VALIDATION_OUT":         outPath,
 	}
 	for k, v := range extra {
 		vals[k] = v
@@ -582,8 +582,8 @@ func assertNoSecret(t *testing.T, label, text string, secrets ...string) {
 func TestConfigDefaultsAndValidation(t *testing.T) {
 	baseEnv := func(extra map[string]string) func(string) string {
 		vals := map[string]string{
-			"RT_AUTH_TOKEN":  testAuthToken,
-			"RT_LLM_API_KEY": testAPIKey,
+			"PWNIX_AUTH_TOKEN":  testAuthToken,
+			"PWNIX_LLM_API_KEY": testAPIKey,
 		}
 		for k, v := range extra {
 			vals[k] = v
@@ -613,13 +613,13 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 	}
 
 	cfg, err = configFromEnv(baseEnv(map[string]string{
-		"RT_BUDGET_TOKENS":          "1234",
-		"RT_VALIDATION_TIMEOUT":     "90",
-		"RT_APPROVAL_POLL_INTERVAL": "250ms",
-		"RT_KEEP_RATE_RULE":         "1",
-		"RT_GOAL":                   "custom goal",
-		"RT_LAB_IP":                 "172.32.42.10",
-		"RT_LAB_PORT":               "3001",
+		"PWNIX_BUDGET_TOKENS":          "1234",
+		"PWNIX_VALIDATION_TIMEOUT":     "90",
+		"PWNIX_APPROVAL_POLL_INTERVAL": "250ms",
+		"PWNIX_KEEP_RATE_RULE":         "1",
+		"PWNIX_GOAL":                   "custom goal",
+		"PWNIX_LAB_IP":                 "172.32.42.10",
+		"PWNIX_LAB_PORT":               "3001",
 	}))
 	if err != nil {
 		t.Fatalf("configFromEnv overrides: %v", err)
@@ -633,40 +633,40 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 
 	// Missing auth token must not echo the API key.
 	_, err = configFromEnv(func(k string) string {
-		if k == "RT_LLM_API_KEY" {
+		if k == "PWNIX_LLM_API_KEY" {
 			return testAPIKey
 		}
 		return ""
 	})
-	if err == nil || !strings.Contains(err.Error(), "RT_AUTH_TOKEN") {
-		t.Fatalf("expected RT_AUTH_TOKEN error, got %v", err)
+	if err == nil || !strings.Contains(err.Error(), "PWNIX_AUTH_TOKEN") {
+		t.Fatalf("expected PWNIX_AUTH_TOKEN error, got %v", err)
 	}
 	assertNoSecret(t, "missing auth token error", err.Error(), testAPIKey)
 
 	// Missing LLM API key is allowed: an existing DB provider profile may be reused.
 	cfg, err = configFromEnv(func(k string) string {
-		if k == "RT_AUTH_TOKEN" {
+		if k == "PWNIX_AUTH_TOKEN" {
 			return testAuthToken
 		}
 		return ""
 	})
 	if err != nil {
-		t.Fatalf("configFromEnv without RT_LLM_API_KEY: %v", err)
+		t.Fatalf("configFromEnv without PWNIX_LLM_API_KEY: %v", err)
 	}
 	if cfg.LLMAPIKey != "" {
 		t.Fatalf("expected empty LLMAPIKey when env unset")
 	}
 
 	badCases := []map[string]string{
-		{"RT_BUDGET_TOKENS": "-1"},
-		{"RT_BUDGET_TOKENS": "abc"},
-		{"RT_VALIDATION_TIMEOUT": "0"},
-		{"RT_VALIDATION_TIMEOUT": "bogus"},
-		{"RT_APPROVAL_POLL_INTERVAL": "-5ms"},
-		{"RT_LAB_IP": "not-an-ip"},
-		{"RT_LAB_PORT": "99999"},
-		{"RT_API_URL": "ftp://example.com"},
-		{"RT_LLM_BASE_URL": "not-a-url"},
+		{"PWNIX_BUDGET_TOKENS": "-1"},
+		{"PWNIX_BUDGET_TOKENS": "abc"},
+		{"PWNIX_VALIDATION_TIMEOUT": "0"},
+		{"PWNIX_VALIDATION_TIMEOUT": "bogus"},
+		{"PWNIX_APPROVAL_POLL_INTERVAL": "-5ms"},
+		{"PWNIX_LAB_IP": "not-an-ip"},
+		{"PWNIX_LAB_PORT": "99999"},
+		{"PWNIX_API_URL": "ftp://example.com"},
+		{"PWNIX_LLM_BASE_URL": "not-a-url"},
 	}
 	for _, extra := range badCases {
 		if _, err := configFromEnv(baseEnv(extra)); err == nil {
@@ -678,7 +678,7 @@ func TestConfigDefaultsAndValidation(t *testing.T) {
 func TestRunMainMissingSecrets(t *testing.T) {
 	var stderr, stdout bytes.Buffer
 	code := runMain(nil, func(k string) string {
-		if k == "RT_LLM_API_KEY" {
+		if k == "PWNIX_LLM_API_KEY" {
 			return testAPIKey
 		}
 		return ""
@@ -686,8 +686,8 @@ func TestRunMainMissingSecrets(t *testing.T) {
 	if code != 2 {
 		t.Fatalf("exit code = %d, want 2", code)
 	}
-	if !strings.Contains(stderr.String(), "RT_AUTH_TOKEN") {
-		t.Fatalf("stderr missing RT_AUTH_TOKEN guidance: %q", stderr.String())
+	if !strings.Contains(stderr.String(), "PWNIX_AUTH_TOKEN") {
+		t.Fatalf("stderr missing PWNIX_AUTH_TOKEN guidance: %q", stderr.String())
 	}
 	assertNoSecret(t, "runMain missing auth stderr", stderr.String(), testAPIKey)
 }
@@ -817,7 +817,7 @@ func TestExistingProviderReusedWithEmptyAPIKey(t *testing.T) {
 	mock := newMockAPI(t, modeHappy, true)
 	outPath := filepath.Join(t.TempDir(), "summary.json")
 	var stderr, stdout bytes.Buffer
-	env := testEnv(mock.srv.URL, outPath, map[string]string{"RT_LLM_API_KEY": ""})
+	env := testEnv(mock.srv.URL, outPath, map[string]string{"PWNIX_LLM_API_KEY": ""})
 	code := runMain([]string{"-out", outPath}, env, &stderr, &stdout)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stderr=%s", code, stderr.String())
@@ -831,7 +831,7 @@ func TestExistingProviderReusedWithEmptyAPIKey(t *testing.T) {
 	if mock.providerCreateCalls != 0 {
 		t.Fatalf("provider create should not be called when profile exists")
 	}
-	if !strings.Contains(stderr.String(), "RT_LLM_API_KEY not provided") {
+	if !strings.Contains(stderr.String(), "PWNIX_LLM_API_KEY not provided") {
 		t.Fatalf("logs missing reuse-without-key notice")
 	}
 }
@@ -840,7 +840,7 @@ func TestNoProviderAndEmptyAPIKeyFailsClearly(t *testing.T) {
 	mock := newMockAPI(t, modeHappy, false)
 	outPath := filepath.Join(t.TempDir(), "summary.json")
 	var stderr, stdout bytes.Buffer
-	env := testEnv(mock.srv.URL, outPath, map[string]string{"RT_LLM_API_KEY": ""})
+	env := testEnv(mock.srv.URL, outPath, map[string]string{"PWNIX_LLM_API_KEY": ""})
 	code := runMain([]string{"-out", outPath}, env, &stderr, &stdout)
 	if code != 1 {
 		t.Fatalf("exit code = %d, want 1", code)
@@ -851,8 +851,8 @@ func TestNoProviderAndEmptyAPIKeyFailsClearly(t *testing.T) {
 	if summary.Completed || summary.Outcome != outcomeError {
 		t.Fatalf("outcome = %q completed=%v, want api_error", summary.Outcome, summary.Completed)
 	}
-	if !strings.Contains(summary.Error, "RT_LLM_API_KEY") || !strings.Contains(summary.Error, defaultProviderName) {
-		t.Fatalf("error should mention RT_LLM_API_KEY and provider name: %q", summary.Error)
+	if !strings.Contains(summary.Error, "PWNIX_LLM_API_KEY") || !strings.Contains(summary.Error, defaultProviderName) {
+		t.Fatalf("error should mention PWNIX_LLM_API_KEY and provider name: %q", summary.Error)
 	}
 	if mock.providerCreateCalls != 0 {
 		t.Fatalf("provider create must not be attempted without a key")
@@ -868,7 +868,7 @@ func TestExistingProviderMismatchReportedInSummary(t *testing.T) {
 	mock.existingModel = "other-model"
 	outPath := filepath.Join(t.TempDir(), "summary.json")
 	var stderr, stdout bytes.Buffer
-	env := testEnv(mock.srv.URL, outPath, map[string]string{"RT_LLM_API_KEY": ""})
+	env := testEnv(mock.srv.URL, outPath, map[string]string{"PWNIX_LLM_API_KEY": ""})
 	code := runMain([]string{"-out", outPath}, env, &stderr, &stdout)
 	if code != 0 {
 		t.Fatalf("exit code = %d, want 0; stderr=%s", code, stderr.String())
@@ -976,8 +976,8 @@ func TestTimeoutNoRunDiagnostics(t *testing.T) {
 	mock := newMockAPI(t, modeNeverRun, false)
 	outPath := filepath.Join(t.TempDir(), "summary.json")
 	env := testEnv(mock.srv.URL, outPath, map[string]string{
-		"RT_VALIDATION_TIMEOUT":     "80ms",
-		"RT_APPROVAL_POLL_INTERVAL": "5ms",
+		"PWNIX_VALIDATION_TIMEOUT":     "80ms",
+		"PWNIX_APPROVAL_POLL_INTERVAL": "5ms",
 	})
 	var stderr, stdout bytes.Buffer
 	code := runMain([]string{"-out", outPath}, env, &stderr, &stdout)

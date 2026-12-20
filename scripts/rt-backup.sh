@@ -5,12 +5,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 
-DATA_DIR="${RT_HOST_DATA_DIR:-$ROOT/data}"
+DATA_DIR="${PWNIX_HOST_DATA_DIR:-${RT_HOST_DATA_DIR:-$ROOT/data}}"
 case "$DATA_DIR" in
   /*) ;;
   *) DATA_DIR="$ROOT/$DATA_DIR" ;;
 esac
-BACKUP_DIR="${RT_BACKUP_DIR:-$ROOT/backups}"
+BACKUP_DIR="${PWNIX_BACKUP_DIR:-${RT_BACKUP_DIR:-$ROOT/backups}}"
 
 usage() {
   cat <<'USAGE'
@@ -24,8 +24,8 @@ Commands:
   restore <archive>    Stop rtd/rtw, move current data dir aside, extract archive into DATA_DIR
 
 Env:
-  RT_HOST_DATA_DIR     Host data dir (default: ./data)
-  RT_BACKUP_DIR        Backup destination (default: ./backups)
+  PWNIX_HOST_DATA_DIR     Host data dir (default: ./data)
+  PWNIX_BACKUP_DIR        Backup destination (default: ./backups)
 USAGE
 }
 

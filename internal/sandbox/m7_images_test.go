@@ -534,9 +534,9 @@ func TestM7LabCloudComposeProfileConfig(t *testing.T) {
 		`docker network connect --alias lab-cloud "$DIND_CONTAINER" "$LAB_CLOUD_NETWORK"`,
 		`docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}'`,
 		"http://",
-		"RT_LAB_CLOUD_LIVE",
-		"RT_M7_LAB_SMOKE",
-		"RT_KEEP_LAB_CLOUD",
+		"PWNIX_LAB_CLOUD_LIVE",
+		"PWNIX_M7_LAB_SMOKE",
+		"PWNIX_KEEP_LAB_CLOUD",
 		"lab-cloud",
 		"--help",
 		"trap ",
@@ -589,36 +589,36 @@ func TestM7LabCloudSmokeScriptSyntaxHelpAndGates(t *testing.T) {
 	require.NoError(t, err, "script syntax check failed: %s", output)
 
 	help := exec.Command(shell, scriptPath, "--help")
-	help.Env = append(os.Environ(), "RT_LAB_CLOUD_LIVE=")
+	help.Env = append(os.Environ(), "PWNIX_LAB_CLOUD_LIVE=")
 	helpOut, err := help.CombinedOutput()
 	require.NoError(t, err, "--help failed: %s", helpOut)
 	helpText := string(helpOut)
 	require.Contains(t, helpText, "Usage:")
-	require.Contains(t, helpText, "RT_LAB_CLOUD_LIVE")
-	require.Contains(t, helpText, "RT_M7_LAB_SMOKE")
-	require.Contains(t, helpText, "RT_KEEP_LAB_CLOUD")
+	require.Contains(t, helpText, "PWNIX_LAB_CLOUD_LIVE")
+	require.Contains(t, helpText, "PWNIX_M7_LAB_SMOKE")
+	require.Contains(t, helpText, "PWNIX_KEEP_LAB_CLOUD")
 	require.Contains(t, helpText, "attach_lab_cloud_to_dind")
 
-	// Without RT_LAB_CLOUD_LIVE the script must skip with a printed reason,
+	// Without PWNIX_LAB_CLOUD_LIVE the script must skip with a printed reason,
 	// even when docker is unavailable (as inside the gotool container).
 	skipEnv := []string{
 		"PATH=/usr/bin:/bin",
 		"HOME=" + t.TempDir(),
-		"RT_LAB_CLOUD_LIVE=",
+		"PWNIX_LAB_CLOUD_LIVE=",
 	}
 	skip := exec.Command(shell, scriptPath)
 	skip.Env = skipEnv
 	skipOut, err := skip.CombinedOutput()
 	require.NoError(t, err, "disabled live smoke must skip cleanly: %s", skipOut)
 	require.Contains(t, strings.ToLower(string(skipOut)), "skip")
-	require.Contains(t, string(skipOut), "RT_LAB_CLOUD_LIVE")
+	require.Contains(t, string(skipOut), "PWNIX_LAB_CLOUD_LIVE")
 
 	// Enabled live smoke with missing docker/dind must fail clearly.
 	failCmd := exec.Command(shell, scriptPath)
 	failCmd.Env = []string{
 		"PATH=/usr/bin:/bin",
 		"HOME=" + t.TempDir(),
-		"RT_LAB_CLOUD_LIVE=1",
+		"PWNIX_LAB_CLOUD_LIVE=1",
 		"COMPOSE_PROJECT_NAME=pwnix",
 	}
 	failOut, err := failCmd.CombinedOutput()
@@ -627,8 +627,8 @@ func TestM7LabCloudSmokeScriptSyntaxHelpAndGates(t *testing.T) {
 }
 
 func TestCloudToolsLiveBuild(t *testing.T) {
-	if os.Getenv("RT_TOOLS_BUILD_LIVE") != "1" {
-		t.Skip("reason: RT_TOOLS_BUILD_LIVE not set; live dind build of rt-cloud-tools:local and rt-cloud-scoutsuite:local skipped")
+	if os.Getenv("PWNIX_TOOLS_BUILD_LIVE") != "1" {
+		t.Skip("reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build of rt-cloud-tools:local and rt-cloud-scoutsuite:local skipped")
 	}
 	client := realDindClientForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Minute)
@@ -702,11 +702,11 @@ rt-cloud-scoutsuite --help >/dev/null
 }
 
 func TestM7LabCloudSmoke(t *testing.T) {
-	if os.Getenv("RT_M7_LAB_SMOKE") != "1" {
-		t.Skip("reason: RT_M7_LAB_SMOKE not set; live lab-cloud dind smoke skipped")
+	if os.Getenv("PWNIX_M7_LAB_SMOKE") != "1" {
+		t.Skip("reason: PWNIX_M7_LAB_SMOKE not set; live lab-cloud dind smoke skipped")
 	}
-	endpoint := strings.TrimSpace(os.Getenv("RT_LAB_CLOUD_ENDPOINT"))
-	require.NotEmpty(t, endpoint, "RT_M7_LAB_SMOKE=1 requires RT_LAB_CLOUD_ENDPOINT=http://<mock-ip>:4566")
+	endpoint := strings.TrimSpace(os.Getenv("PWNIX_LAB_CLOUD_ENDPOINT"))
+	require.NotEmpty(t, endpoint, "PWNIX_M7_LAB_SMOKE=1 requires PWNIX_LAB_CLOUD_ENDPOINT=http://<mock-ip>:4566")
 	require.Regexp(t, regexp.MustCompile(`^http://[0-9.]+:4566/?$`), endpoint)
 
 	client := realDindClientForTest(t)
@@ -755,7 +755,7 @@ func TestM7LabCloudSmoke(t *testing.T) {
 
 func realDindImageLabelsForTest(t *testing.T, imageRef string) map[string]string {
 	t.Helper()
-	host := strings.TrimSpace(os.Getenv("RT_DIND_HOST"))
+	host := strings.TrimSpace(os.Getenv("PWNIX_DIND_HOST"))
 	if host == "" {
 		host = strings.TrimSpace(os.Getenv("DOCKER_HOST"))
 	}
@@ -783,8 +783,8 @@ func realDindImageLabelsForTest(t *testing.T, imageRef string) map[string]string
 }
 
 func TestM7LabImageLiveBuild(t *testing.T) {
-	if os.Getenv("RT_TOOLS_BUILD_LIVE") != "1" {
-		t.Skip("reason: RT_TOOLS_BUILD_LIVE not set; live dind build and version/license label verification of Phase 3 lab images skipped")
+	if os.Getenv("PWNIX_TOOLS_BUILD_LIVE") != "1" {
+		t.Skip("reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build and version/license label verification of Phase 3 lab images skipped")
 	}
 	client := realDindClientForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Minute)

@@ -1002,8 +1002,8 @@ func TestAPTImpacketSmbclientReadOnlyInputStaging(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []string{
 		"/opt/rt/bin/rt-impacket-smbclient-ls.py", "--target", "10.20.30.40",
-		"--share", "C$", "--path", "finance", "--user", "{{RT_CRED_USER}}",
-		"--domain", "{{RT_CRED_DOMAIN}}", "--cred-file", "/work/.rt/cred.json",
+		"--share", "C$", "--path", "finance", "--user", "{{PWNIX_CRED_USER}}",
+		"--domain", "{{PWNIX_CRED_DOMAIN}}", "--cred-file", "/work/.rt/cred.json",
 	}, argv)
 	var argsObj map[string]any
 	require.NoError(t, json.Unmarshal(raw, &argsObj))

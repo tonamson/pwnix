@@ -58,8 +58,8 @@ import (
 )
 
 func TestPhase2BaselineAndMap(t *testing.T) {
-    path := os.Getenv("RT_OWASP_BASELINE")
-    if path == "" { t.Fatal("RT_OWASP_BASELINE is required") }
+    path := os.Getenv("PWNIX_OWASP_BASELINE")
+    if path == "" { t.Fatal("PWNIX_OWASP_BASELINE is required") }
     b, err := os.ReadFile(path)
     if err != nil { t.Fatal(err) }
     for _, section := range []string{"Lab assets", "Map status deltas", "Tool catalog", "U4 report/PoC", "V3 campaign gates", "U7 capture/export", "ATEC contract", "Gap register", "Deviations"} {
@@ -72,7 +72,7 @@ func TestPhase2BaselineAndMap(t *testing.T) {
 - [ ] **Step 2: Run it and confirm failure**
 
 ```bash
-docker compose run --rm gotool sh -c 'RT_OWASP_BASELINE=docs/superpowers/reports/$(date -u +%F)-owasp-phase2-baseline.md go test ./internal/owasplab -run TestPhase2BaselineAndMap -count=1'
+docker compose run --rm gotool sh -c 'PWNIX_OWASP_BASELINE=docs/superpowers/reports/$(date -u +%F)-owasp-phase2-baseline.md go test ./internal/owasplab -run TestPhase2BaselineAndMap -count=1'
 ```
 
 - [ ] **Step 3: Inspect actual post-M11 contracts**
@@ -97,7 +97,7 @@ docker compose config --services
 - [ ] **Step 5: Write the baseline report, re-run tests, commit**
 
 ```bash
-docker compose run --rm gotool sh -c 'RT_OWASP_BASELINE=docs/superpowers/reports/$(date -u +%F)-owasp-phase2-baseline.md go test ./internal/owasplab ./cmd/rtlabmap -count=1'
+docker compose run --rm gotool sh -c 'PWNIX_OWASP_BASELINE=docs/superpowers/reports/$(date -u +%F)-owasp-phase2-baseline.md go test ./internal/owasplab ./cmd/rtlabmap -count=1'
 git add internal/owasplab docs/guides/owasp-top10-lab.map.json docs/guides/owasp-top10-lab.md "docs/superpowers/reports/$(date -u +%F)-owasp-phase2-baseline.md"
 git commit -m "docs(owasp): reconcile phase 2 contracts and map statuses"
 ```
@@ -264,7 +264,7 @@ func (r *Runner) CheckNegatives(ctx context.Context, eng EngagementEvidence) []C
 ```
 Flow:
 1. Create engagement `environment=lab`, profile `web`, scope only lab static IP/ports, allow lab endpoints, `trace_capture_mode=full` (Task 7 verifies), policy/rate limits.
-2. Configure provider via existing API only if `RT_OWASP_PROVIDER_ID` absent; key from file, never log.
+2. Configure provider via existing API only if `PWNIX_OWASP_PROVIDER_ID` absent; key from file, never log.
 3. Create supervisor thread/campaign (V3), confirm brief/plan if required, start run via supervisor tools; verify no direct tool execution from supervisor.
 4. Poll plan/run/nodes; assert strict JSON DAG, role-scoped worker nodes, skills version, tool calls go through policy/scope/approval/L3/rtguard/rtnet.
 5. Approve required actions through API; exercise deny/expire/wrong-hash/replay/step-up/rate-limit/scope negatives; assert no side effects.
@@ -494,7 +494,7 @@ Use the actual U7 tables/columns/BlobStore APIs. Do not copy blob logic. If the 
 - [ ] **Step 4: Run on lab with real LLM (gated)**
 
 ```bash
-RT_OWASP_LLM=1 RT_OWASP_PROVIDER_FILE="$PWD/.superpowers/owasp-provider.json" \
+PWNIX_OWASP_LLM=1 PWNIX_OWASP_PROVIDER_FILE="$PWD/.superpowers/owasp-provider.json" \
   ./scripts/owasp-lab.sh up
 # start stack/provider per script; then:
 docker compose run --rm --no-deps --entrypoint rtaccept rtd -api-url http://rtd:8787 -token-file /data/auth.token -data-dir /data -app wrongsecrets -phase capture -require-live -include-target-evidence -json
@@ -620,7 +620,7 @@ git commit -m "test(owasp): execute phase 2 matrix across lab apps"
 - Modify: `compose.yaml` only if a dedicated acceptance browser service is necessary; prefer `docker compose --profile e2e run` with volume arguments.
 
 **Interfaces:**
-- Env: `RT_OWASP_ACCEPTANCE=1`, `RT_API_URL=http://rtd:8787`, `RT_TOKEN_FILE=/data/auth.token`, `RT_EVIDENCE_DIR=/evidence`, `RT_LOCALE=en|vi`.
+- Env: `PWNIX_OWASP_ACCEPTANCE=1`, `PWNIX_API_URL=http://rtd:8787`, `PWNIX_TOKEN_FILE=/data/auth.token`, `PWNIX_EVIDENCE_DIR=/evidence`, `PWNIX_LOCALE=en|vi`.
 - Auth: read token file, set `localStorage.rt_token` via `addInitScript`; never log it.
 - Capture real pages: readiness/system, run timeline, approvals, evidence viewer (raw target proof reveal), report preview/export, Navigator, EN and VI; assert backend data via API responses, not mocked.
 - Screenshots only from the real stack; no mocked routes. Synthetic lab proof values may appear; operator secrets must not.
@@ -630,7 +630,7 @@ git commit -m "test(owasp): execute phase 2 matrix across lab apps"
 
 ```ts
 test('OWASP phase 2 live evidence and report screenshots', async ({page}) => {
-  test.skip(process.env.RT_OWASP_ACCEPTANCE !== '1', 'live acceptance stack not enabled');
+  test.skip(process.env.PWNIX_OWASP_ACCEPTANCE !== '1', 'live acceptance stack not enabled');
   // set token from file; goto run/report/evidence; expect real data; screenshot.
 });
 ```
@@ -640,9 +640,9 @@ test('OWASP phase 2 live evidence and report screenshots', async ({page}) => {
 ```bash
 docker compose up -d --wait dind rtd rtw
 ./scripts/owasp-lab.sh up
-RT_OWASP_ACCEPTANCE=1 docker compose --profile e2e run --rm \
+PWNIX_OWASP_ACCEPTANCE=1 docker compose --profile e2e run --rm \
   -v rt-data:/data:ro -v "$PWD/.superpowers/validation/owasp-phase2/screenshots:/evidence" \
-  -e RT_OWASP_ACCEPTANCE=1 -e RT_API_URL=http://rtd:8787 -e RT_TOKEN_FILE=/data/auth.token -e RT_EVIDENCE_DIR=/evidence \
+  -e PWNIX_OWASP_ACCEPTANCE=1 -e PWNIX_API_URL=http://rtd:8787 -e PWNIX_TOKEN_FILE=/data/auth.token -e PWNIX_EVIDENCE_DIR=/evidence \
   web-e2e
 ./scripts/owasp-lab.sh down
 ```

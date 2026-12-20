@@ -644,7 +644,7 @@ func TestQEMUCreateValidatesImageRefAndSpec(t *testing.T) {
 			s.SecretBindings = []runtime.SecretBinding{{CredentialID: "cred-1", FilePath: "/work/credentials"}}
 		}, runtime.ErrUnsupported},
 		{"secret env binding", func(s *runtime.WorkloadSpec) {
-			s.SecretBindings = []runtime.SecretBinding{{CredentialID: "cred-1", EnvVar: "RT_PW"}}
+			s.SecretBindings = []runtime.SecretBinding{{CredentialID: "cred-1", EnvVar: "PWNIX_PW"}}
 		}, runtime.ErrUnsupported},
 	}
 	for _, tc := range specCases {

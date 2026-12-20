@@ -4,19 +4,19 @@
 // of the manifest in the capture blob store.
 //
 // Environment:
-//   - RT_DATA_DIR: root data directory (default ~/.pwnix, or ~/.rt-research if only that exists). When unset
-//     and RT_DB_PATH is set, the data dir defaults to the DB file's parent.
-//   - RT_DB_PATH: SQLite database path (default <DataDir>/rt.db).
-//   - RT_MASTER_KEY_PATH: AES-256-GCM master key path (default
+//   - PWNIX_DATA_DIR: root data directory (default ~/.pwnix, or ~/.rt-research if only that exists). When unset
+//     and PWNIX_DB_PATH is set, the data dir defaults to the DB file's parent.
+//   - PWNIX_DB_PATH: SQLite database path (default <DataDir>/rt.db).
+//   - PWNIX_MASTER_KEY_PATH: AES-256-GCM master key path (default
 //     <DataDir>/master.key, loaded with the existing secrets.LoadOrCreate
 //     convention).
-//   - RT_TRAJECTORY_BLOB_DIR: encrypted blob store directory (default
+//   - PWNIX_TRAJECTORY_BLOB_DIR: encrypted blob store directory (default
 //     <DataDir>/blobs; objects are stored at <dir>/objects/<sha256>). The
 //     encrypted manifest artifact is always stored here.
-//   - RT_DATASET_DIR: default directory for relative -out paths (default
+//   - PWNIX_DATASET_DIR: default directory for relative -out paths (default
 //     <DataDir>/datasets). Absolute -out paths are used as-is. Output files
 //     are "<out>.jsonl.gz" and "<out>.manifest.json".
-//   - RT_LLM_API_KEY / RT_AUTH_TOKEN: optional exact secrets registered for
+//   - PWNIX_LLM_API_KEY / PWNIX_AUTH_TOKEN: optional exact secrets registered for
 //     the export-time redaction double-check (values are never logged).
 //
 // Captured blobs are already redacted by the capture pipeline; the exporter
@@ -51,6 +51,7 @@ import (
 
 	"pwnix/internal/config"
 	"pwnix/internal/domain"
+	"pwnix/internal/envx"
 	"pwnix/internal/providers"
 	"pwnix/internal/secrets"
 	"pwnix/internal/store"
@@ -133,7 +134,7 @@ type exportSummary struct {
 }
 
 func main() {
-	os.Exit(runMain(os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
+	os.Exit(runMain(os.Args[1:], envx.Getenv, os.Stdout, os.Stderr))
 }
 
 // runMain is the testable entry point. Writers are optional; when omitted it
@@ -153,7 +154,7 @@ func runMain(args []string, env func(string) string, writers ...io.Writer) int {
 
 	fs := flag.NewFlagSet("rtexport", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	out := fs.String("out", "", "output base path (relative paths resolve under RT_DATASET_DIR)")
+	out := fs.String("out", "", "output base path (relative paths resolve under PWNIX_DATASET_DIR)")
 	format := fs.String("format", "", "dataset format: sft|dpo|rl|raw")
 	since := fs.String("since", "", "include trajectories created at/after this RFC3339 time")
 	until := fs.String("until", "", "include trajectories created at/before this RFC3339 time")
@@ -329,14 +330,14 @@ func buildOptions(getenv func(string) string, in flagInput) (exportOptions, erro
 	}
 
 	// Resolve environment paths following internal/config conventions, with
-	// optional RT_DB_PATH / RT_MASTER_KEY_PATH overrides.
-	dataDirRaw := envValue(getenv, "RT_DATA_DIR")
-	dbPathRaw := envValue(getenv, "RT_DB_PATH")
+	// optional PWNIX_DB_PATH / PWNIX_MASTER_KEY_PATH overrides.
+	dataDirRaw := envValue(getenv, "PWNIX_DATA_DIR")
+	dbPathRaw := envValue(getenv, "PWNIX_DB_PATH")
 	var dataDir string
 	if dataDirRaw == "" && dbPathRaw != "" {
 		absDB, err := filepath.Abs(dbPathRaw)
 		if err != nil {
-			return exportOptions{}, errors.New("resolve RT_DB_PATH")
+			return exportOptions{}, errors.New("resolve PWNIX_DB_PATH")
 		}
 		dataDir = filepath.Dir(absDB)
 	} else {
@@ -349,7 +350,7 @@ func buildOptions(getenv func(string) string, in flagInput) (exportOptions, erro
 		}
 		abs, err := filepath.Abs(dataDirRaw)
 		if err != nil {
-			return exportOptions{}, errors.New("resolve RT_DATA_DIR")
+			return exportOptions{}, errors.New("resolve PWNIX_DATA_DIR")
 		}
 		dataDir = abs
 	}
@@ -368,15 +369,15 @@ func buildOptions(getenv func(string) string, in flagInput) (exportOptions, erro
 	if err != nil {
 		return exportOptions{}, err
 	}
-	keyPath, err := absOrJoin(envValue(getenv, "RT_MASTER_KEY_PATH"), "master.key")
+	keyPath, err := absOrJoin(envValue(getenv, "PWNIX_MASTER_KEY_PATH"), "master.key")
 	if err != nil {
 		return exportOptions{}, err
 	}
-	blobDir, err := absOrJoin(envValue(getenv, "RT_TRAJECTORY_BLOB_DIR"), "blobs")
+	blobDir, err := absOrJoin(envValue(getenv, "PWNIX_TRAJECTORY_BLOB_DIR"), "blobs")
 	if err != nil {
 		return exportOptions{}, err
 	}
-	datasetDir, err := absOrJoin(envValue(getenv, "RT_DATASET_DIR"), "datasets")
+	datasetDir, err := absOrJoin(envValue(getenv, "PWNIX_DATASET_DIR"), "datasets")
 	if err != nil {
 		return exportOptions{}, err
 	}
@@ -392,7 +393,7 @@ func buildOptions(getenv func(string) string, in flagInput) (exportOptions, erro
 	}
 
 	var envSecrets []string
-	for _, key := range []string{"RT_LLM_API_KEY", "RT_AUTH_TOKEN"} {
+	for _, key := range []string{"PWNIX_LLM_API_KEY", "PWNIX_AUTH_TOKEN"} {
 		if v := strings.TrimSpace(getenv(key)); v != "" {
 			envSecrets = append(envSecrets, v)
 		}

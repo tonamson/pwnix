@@ -722,13 +722,13 @@ if [ "$delay_ms" -lt 20 ]; then
     delay_ms=20
 fi
 
-timeout_s=${RT_KERBRUTE_TIMEOUT_S:-$DEFAULT_TIMEOUT_S}
+timeout_s=${PWNIX_KERBRUTE_TIMEOUT_S:-$DEFAULT_TIMEOUT_S}
 case "$timeout_s" in
     ''|*[!0-9]*)
-        die "invalid RT_KERBRUTE_TIMEOUT_S"
+        die "invalid PWNIX_KERBRUTE_TIMEOUT_S"
         ;;
 esac
-[ "$timeout_s" -ge 1 ] || die "invalid RT_KERBRUTE_TIMEOUT_S"
+[ "$timeout_s" -ge 1 ] || die "invalid PWNIX_KERBRUTE_TIMEOUT_S"
 deadline=$(( $(date +%s) + timeout_s ))
 
 tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/rt-kerbrute.XXXXXX") || die "cannot create temporary directory"
@@ -745,8 +745,8 @@ sanitize_stream() {
 redact_stream() {
     if [ -n "${redact_value:-}" ]; then
         redact_value_clean=$(printf '%s' "$redact_value" | sanitize_stream)
-        RT_REDACT="$redact_value" RT_REDACT_CLEAN="$redact_value_clean" awk '
-            BEGIN { raw = ENVIRON["RT_REDACT"]; clean = ENVIRON["RT_REDACT_CLEAN"] }
+        PWNIX_REDACT="$redact_value" PWNIX_REDACT_CLEAN="$redact_value_clean" awk '
+            BEGIN { raw = ENVIRON["PWNIX_REDACT"]; clean = ENVIRON["PWNIX_REDACT_CLEAN"] }
             {
                 line = $0
                 out = ""

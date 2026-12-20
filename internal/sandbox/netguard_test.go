@@ -113,10 +113,10 @@ func TestEnsureNetLazyAndNotAtStartup(t *testing.T) {
 	require.NotContains(t, string(createReqs[0].Body), "docker.sock")
 
 	env := envMap(t, body["Env"])
-	require.Equal(t, "net-token", env["RT_RTNET_ADMIN_TOKEN"])
-	require.Equal(t, "0.0.0.0:28081", env["RT_RTNET_ADMIN_ADDR"])
-	require.Equal(t, "28081", env["RT_RTNET_ADMIN_PORT"])
-	require.Equal(t, "0.0.0.0:53", env["RT_RTNET_DNS_ADDR"])
+	require.Equal(t, "net-token", env["PWNIX_RTNET_ADMIN_TOKEN"])
+	require.Equal(t, "0.0.0.0:28081", env["PWNIX_RTNET_ADMIN_ADDR"])
+	require.Equal(t, "28081", env["PWNIX_RTNET_ADMIN_PORT"])
+	require.Equal(t, "0.0.0.0:53", env["PWNIX_RTNET_DNS_ADDR"])
 
 	portBindings := hc["PortBindings"].(map[string]any)
 	entriesPort := portBindings["28081/tcp"].([]any)
@@ -158,8 +158,8 @@ func TestEnsureNetDefaultAdminPortAndHealthRequiresBearer(t *testing.T) {
 
 	createBody := decodeBodyMap(t, fe.requestsFor("container-create")[0].Body)
 	env := envMap(t, createBody["Env"])
-	require.Equal(t, "0.0.0.0:18081", env["RT_RTNET_ADMIN_ADDR"])
-	require.Equal(t, "18081", env["RT_RTNET_ADMIN_PORT"])
+	require.Equal(t, "0.0.0.0:18081", env["PWNIX_RTNET_ADMIN_ADDR"])
+	require.Equal(t, "18081", env["PWNIX_RTNET_ADMIN_PORT"])
 	hc := hostConfigOf(t, createBody)
 	entry := hc["PortBindings"].(map[string]any)["18081/tcp"].([]any)[0].(map[string]any)
 	require.Equal(t, "172.18.0.9", entry["HostIp"])
@@ -469,13 +469,13 @@ func TestRtnetDockerfileMatchesRepoFile(t *testing.T) {
 
 func TestBuildToolEnvStripsRTNetAndGuardKeys(t *testing.T) {
 	env := buildToolEnv(map[string]string{
-		"SAFE":                 "ok",
-		"RT_GUARD_ADMIN_TOKEN": "guard-secret",
-		"RT_RTNET_ADMIN_TOKEN": "rtnet-secret",
-		"RT_RTNET_ADMIN_ADDR":  "0.0.0.0:18081",
-		"RT_RTNET_DNS_ADDR":    "0.0.0.0:53",
-		"NVD_API_KEY":          "nvd-secret",
-		"HTTP_PROXY":           "http://proxy.invalid:8080",
+		"SAFE":                    "ok",
+		"PWNIX_GUARD_ADMIN_TOKEN": "guard-secret",
+		"PWNIX_RTNET_ADMIN_TOKEN": "rtnet-secret",
+		"PWNIX_RTNET_ADMIN_ADDR":  "0.0.0.0:18081",
+		"PWNIX_RTNET_DNS_ADDR":    "0.0.0.0:53",
+		"NVD_API_KEY":             "nvd-secret",
+		"HTTP_PROXY":              "http://proxy.invalid:8080",
 	}, "")
 	joined := strings.Join(env, "\n")
 	for _, leaked := range []string{"guard-secret", "rtnet-secret", "0.0.0.0:18081", "0.0.0.0:53", "nvd-secret", "proxy.invalid"} {
@@ -502,10 +502,10 @@ func TestRunToolGatewayHardeningAndDNS(t *testing.T) {
 		NetworkName:   "rt-l3-eng-1",
 		Cmd:           []string{"/bin/true"},
 		Env: map[string]string{
-			"SAFE":                 "ok",
-			"RT_GUARD_ADMIN_TOKEN": "guard-secret",
-			"RT_RTNET_ADMIN_TOKEN": "rtnet-secret",
-			"HTTP_PROXY":           "http://proxy.invalid:8080",
+			"SAFE":                    "ok",
+			"PWNIX_GUARD_ADMIN_TOKEN": "guard-secret",
+			"PWNIX_RTNET_ADMIN_TOKEN": "rtnet-secret",
+			"HTTP_PROXY":              "http://proxy.invalid:8080",
 		},
 		Timeout: 5 * time.Second,
 		Gateway: true,

@@ -150,12 +150,12 @@ func (i *Injector) Prepare(ctx context.Context, in PrepareInput) (Prepared, erro
 		return Prepared{}, err
 	}
 
-	env := map[string]string{"RT_CRED_KIND": string(primary.Kind)}
+	env := map[string]string{"PWNIX_CRED_KIND": string(primary.Kind)}
 	if material.User != "" {
-		env["RT_CRED_USER"] = material.User
+		env["PWNIX_CRED_USER"] = material.User
 	}
 	if material.Domain != "" {
-		env["RT_CRED_DOMAIN"] = material.Domain
+		env["PWNIX_CRED_DOMAIN"] = material.Domain
 	}
 	if _, ok := files[ccachePath]; ok {
 		env["KRB5CCNAME"] = ccachePath

@@ -77,7 +77,7 @@ func TestImageRefValidation(t *testing.T) {
 	require.NoError(t, ValidateImageRef("rt-lab-sliver:local"))
 	for _, ref := range []string{
 		"", " docker.io/rt-lab-wine:local", "rt-lab-wine", "rt-lab-wine:", ":local",
-		"rt-lab-wine:local\n", "rt-lab-wine:local/extra", "RT_LAB-wine:local",
+		"rt-lab-wine:local\n", "rt-lab-wine:local/extra", "PWNIX_LAB-wine:local",
 		"rt-lab-wine:local:extra", "rt-lab-wine:local..x",
 	} {
 		require.Error(t, ValidateLocalImageRef(ref), "local ref should reject %q", ref)

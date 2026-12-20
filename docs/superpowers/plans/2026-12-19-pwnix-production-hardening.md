@@ -60,9 +60,9 @@ import (
 )
 
 func TestBaselineReportCoversContracts(t *testing.T) {
-    path := os.Getenv("RT_BASELINE_REPORT")
+    path := os.Getenv("PWNIX_BASELINE_REPORT")
     if path == "" {
-        t.Fatal("RT_BASELINE_REPORT is required (docs/superpowers/reports/<date>-production-hardening-baseline.md)")
+        t.Fatal("PWNIX_BASELINE_REPORT is required (docs/superpowers/reports/<date>-production-hardening-baseline.md)")
     }
     b, err := os.ReadFile(path)
     if err != nil {
@@ -83,7 +83,7 @@ func TestBaselineReportCoversContracts(t *testing.T) {
 - [ ] **Step 2: Run it and confirm failure**
 
 ```bash
-docker compose run --rm gotool sh -c 'RT_BASELINE_REPORT=docs/superpowers/reports/$(date -u +%F)-production-hardening-baseline.md go test ./internal/ops -run TestBaselineReportCoversContracts -count=1'
+docker compose run --rm gotool sh -c 'PWNIX_BASELINE_REPORT=docs/superpowers/reports/$(date -u +%F)-production-hardening-baseline.md go test ./internal/ops -run TestBaselineReportCoversContracts -count=1'
 ```
 
 - [ ] **Step 3: Inspect the actual tree and write the baseline report**
@@ -101,7 +101,7 @@ Record what exists, what U6 renamed, and which task must adapt. If U6 has not la
 - [ ] **Step 4: Re-run the contract test and commit**
 
 ```bash
-docker compose run --rm gotool sh -c 'RT_BASELINE_REPORT=docs/superpowers/reports/$(date -u +%F)-production-hardening-baseline.md go test ./internal/ops -run TestBaselineReportCoversContracts -count=1'
+docker compose run --rm gotool sh -c 'PWNIX_BASELINE_REPORT=docs/superpowers/reports/$(date -u +%F)-production-hardening-baseline.md go test ./internal/ops -run TestBaselineReportCoversContracts -count=1'
 git add internal/ops/doc.go internal/ops/contract_test.go "docs/superpowers/reports/$(date -u +%F)-production-hardening-baseline.md"
 git commit -m "docs(ops): record production hardening baseline and contracts"
 ```
@@ -137,7 +137,7 @@ type ReadyReport struct { OK bool; Reason string; SchemaVersion int64 }
 - `GET /api/v1/health` stays liveness 200. `GET /api/v1/readyz` returns 200 `{"status":"ok"}` or 503 `{"status":"unavailable","reason":"db_unavailable|schema_mismatch|data_dir_unwritable|key_unreadable"}`; no paths/DSNs/table names.
 - `GET /api/v1/version` returns `{"version","commit","date"}` only; build via `-ldflags -X pwnix/internal/buildinfo.*`.
 - `rtw` writes `<ReadyPath>` atomically every 15s with `{worker_id, started_at, heartbeat_at, version}`; removes it on clean shutdown; compose healthcheck requires freshness (`find -mmin -2`), not mere existence.
-- `RT_DEPLOYMENT_MODE`, `RT_SINGLE_OPERATOR_ACK`, `RT_TLS_TERMINATED`, `RT_READY_PATH`, `RT_SHUTDOWN_TIMEOUT` (45s), `RT_HTTP_SHUTDOWN_TIMEOUT` (10s) validated by `config.Load`.
+- `PWNIX_DEPLOYMENT_MODE`, `PWNIX_SINGLE_OPERATOR_ACK`, `PWNIX_TLS_TERMINATED`, `PWNIX_READY_PATH`, `PWNIX_SHUTDOWN_TIMEOUT` (45s), `PWNIX_HTTP_SHUTDOWN_TIMEOUT` (10s) validated by `config.Load`.
 - `scripts/rt-bootstrap.sh --mode production|local [--no-build] [--json]`: validates compose config, file modes/volume, calls `ops-config-check.sh`, `rt-docker.sh deploy`/`up`, waits readiness, prints URL and `./scripts/rt-docker.sh token` hint; never prints token/master key.
 - `cmd/rtops config-check --mode production --json` exits 0/2/3 with sanitized checks.
 
@@ -225,7 +225,7 @@ Behavior:
 - Wait in-flight job up to `ShutdownTimeout`.
 - On timeout: cancel the job context, wait a bounded grace; if the handler returns, `Release`; if it ignores cancellation, leave the lease for expiry/reclaim and exit with a clear log — never run a second handler concurrently.
 - `Release` clears `lease_owner/lease_expires_at`, sets `queued`, preserves attempts/payload, updates `updated_at`; ownership mismatch → `ErrLeaseLost`.
-- `rtd` uses `RT_HTTP_SHUTDOWN_TIMEOUT`; SSE streams cancel; no new requests.
+- `rtd` uses `PWNIX_HTTP_SHUTDOWN_TIMEOUT`; SSE streams cancel; no new requests.
 - Compose `rtw.stop_grace_period` > shutdown timeout (e.g. `60s`).
 
 **Steps:**
@@ -882,8 +882,8 @@ git commit -m "feat(ops): add sbom and release readiness policy"
 **Interfaces:**
 - `offline-bundle.sh --out PATH [--version V]`: verify U6 pins, build/save production + dind + all pinned tool images, copy compose/docs/SBOM/checksums, write `bundle-manifest.json` (images/digests/tags, version/commit, files/SHA256); exclude master key/passphrase/secrets.
 - `offline-install.sh --bundle PATH --confirm`: verify checksums/manifest, `docker load` host images, load tool images into dind, start `docker compose -f compose.yaml -f compose.offline.yaml up -d --no-build --wait dind rtd rtw`, verify pins/readiness/integrity.
-- `compose.offline.yaml` overrides rtd/rtw images (`rt-research-rtd:${RT_VERSION}`, `rt-research-rtw:${RT_VERSION}`) and keeps loopback/security settings; validate with `docker compose config`.
-- Deployment boundary: single operator, no RBAC/MFA/tenant isolation; `RT_DEPLOYMENT_MODE=production` + `RT_SINGLE_OPERATOR_ACK=1`; unsupported multi-operator is explicit.
+- `compose.offline.yaml` overrides rtd/rtw images (`rt-research-rtd:${PWNIX_VERSION}`, `rt-research-rtw:${PWNIX_VERSION}`) and keeps loopback/security settings; validate with `docker compose config`.
+- Deployment boundary: single operator, no RBAC/MFA/tenant isolation; `PWNIX_DEPLOYMENT_MODE=production` + `PWNIX_SINGLE_OPERATOR_ACK=1`; unsupported multi-operator is explicit.
 - Disclosure: private channel, scope, safe harbor, response targets; not a fake bounty program.
 - Offline limits: no CVE feed, package downloads, external LLM, OAST/Internet egress; UI/readiness shows degraded/disabled truthfully; document which checks skip.
 
@@ -924,7 +924,7 @@ docker compose -f compose.yaml -f compose.offline.yaml config >/dev/null
 ./scripts/offline-bundle.sh --help
 ./scripts/offline-install.sh --help
 # Disposable bundle smoke (may be large; record skip if disk insufficient):
-COMPOSE_PROJECT_NAME=rt-ops-offline-test RT_VERSION=test ./scripts/offline-bundle.sh --out .superpowers/offline-bundle-test
+COMPOSE_PROJECT_NAME=rt-ops-offline-test PWNIX_VERSION=test ./scripts/offline-bundle.sh --out .superpowers/offline-bundle-test
 ```
 
 - [ ] **Step 5: Commit**
@@ -940,7 +940,7 @@ git commit -m "feat(ops): add incident disclosure boundaries and offline operati
 
 **Files:**
 - Create: `internal/ops/integrity.go`, `retention_verify.go`, tests; `cmd/rtops/integrity.go`; `internal/engine/integrity_job.go`, tests; `scripts/ops-integrity.sh`; extend `docs/guides/production-readiness.md`.
-- Modify: `internal/config/config.go` (`RT_INTEGRITY_TICK_SECONDS`, default 86400; 0 disables), `cmd/rtw/main.go` scheduler wiring, `cmd/rtops/main.go`, `internal/ops/scripts_contract_test.go`.
+- Modify: `internal/config/config.go` (`PWNIX_INTEGRITY_TICK_SECONDS`, default 86400; 0 disables), `cmd/rtw/main.go` scheduler wiring, `cmd/rtops/main.go`, `internal/ops/scripts_contract_test.go`.
 
 **Interfaces:**
 ```go
@@ -956,7 +956,7 @@ func VerifyRetention(ctx context.Context, opts RetentionVerifyOptions) (Retentio
 func PurgeEvidence(ctx context.Context, opts PurgeOptions) (PurgeReport, error)
 ```
 - Integrity: `PRAGMA integrity_check`, `foreign_key_check`, schema version, required tables, event chain, sampled or full artifact/blob hashes (bounded/cap; report truncation), ATEC decrypt + plaintext hash, dataset/backup manifest hashes, retention references.
-- Scheduled job kind `integrity_check` (no new table): coalesced, writes events/metrics, alerts on failure; never deletes data. `RT_INTEGRITY_TICK_SECONDS=0` disables.
+- Scheduled job kind `integrity_check` (no new table): coalesced, writes events/metrics, alerts on failure; never deletes data. `PWNIX_INTEGRITY_TICK_SECONDS=0` disables.
 - `verify-retention`: U6 retention dry-run + assert every cited evidence/artifact/audit/channel/dataset is preserved; report unsafe deletion candidates.
 - `purge-evidence`: only target evidence, after retention/legal hold release, approval/audit; deletes artifact, marks custody `purged`, keeps hash/audit; operator secrets never touched.
 - Script `ops-integrity.sh` runs CLI, writes JSON evidence, exit nonzero on failure.

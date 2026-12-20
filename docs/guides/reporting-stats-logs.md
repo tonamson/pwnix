@@ -489,9 +489,9 @@ handlers composed with `io.MultiWriter(os.Stdout, RotatingWriter)`:
 
 | Environment variable | Default | Validation | Meaning |
 |---|---|---|---|
-| `RT_LOG_DIR` | `<RT_DATA_DIR>/logs` (default data dir `~/.pwnix`, container `/data/logs`) | trimmed; relative resolved absolute | Directory for rotating system logs. |
-| `RT_LOG_MAX_MB` | `10` | integer 1..1000 | Max active log file size in MiB before rotation. |
-| `RT_LOG_MAX_FILES` | `5` | integer 1..50 | Total files kept including active (`rtd.jsonl`, `rtd.jsonl.1`..`rtd.jsonl.(N-1)`). |
+| `PWNIX_LOG_DIR` | `<PWNIX_DATA_DIR>/logs` (default data dir `~/.pwnix`, container `/data/logs`) | trimmed; relative resolved absolute | Directory for rotating system logs. |
+| `PWNIX_LOG_MAX_MB` | `10` | integer 1..1000 | Max active log file size in MiB before rotation. |
+| `PWNIX_LOG_MAX_FILES` | `5` | integer 1..50 | Total files kept including active (`rtd.jsonl`, `rtd.jsonl.1`..`rtd.jsonl.(N-1)`). |
 
 Rotation semantics (`internal/logging.RotatingWriter`):
 
@@ -603,12 +603,12 @@ The web UI (`/en|vi/reports`, `/stats`, `/logs`) mirrors the APIs:
   the chain; investigate the store and restore from backup. Export still
   writes an `audit_log_exported` event with `verify_ok: false`, keeping the
   broken chain evident.
-- **System log viewer empty or 503**: confirm `RT_LOG_DIR` exists/writable by
+- **System log viewer empty or 503**: confirm `PWNIX_LOG_DIR` exists/writable by
   `rtd`/`rtw` and contains allowlisted `rtd.jsonl`/`rtw.jsonl` files; export
   requires configured `LogDir` and a specific allowlisted file name. A
   `413 too_large` means the file exceeds 16 MiB.
-- **System logs not rotating**: check `RT_LOG_MAX_MB` (1..1000, default 10) and
-  `RT_LOG_MAX_FILES` (1..50, default 5); total files include the active file.
+- **System logs not rotating**: check `PWNIX_LOG_MAX_MB` (1..1000, default 10) and
+  `PWNIX_LOG_MAX_FILES` (1..50, default 5); total files include the active file.
   Invalid env values fail startup with a clear config error.
 - **401 on API/UI**: all M5 routes require the local auth token (`Authorization:
   Bearer <token>` or session cookie from `/api/v1/auth/login`).

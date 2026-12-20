@@ -553,7 +553,7 @@ Result JSON (safe IDs only): engagement actions → `{engagement_id,ui_path}`; s
 - [ ] Run full Go suite: `docker compose run --rm gotool sh -c 'go test ./internal/... ./cmd/... -count=1'`.
 - [ ] Run vet/format: `docker compose run --rm gotool sh -c 'go vet ./... && test -z "$(gofmt -l .)"'`.
 - [ ] Run web: `docker compose run --rm web sh -c 'npm test && npm run build'`; restore/cleanup as Task 8; confirm HTML count.
-- [ ] Optional browser: `docker compose --profile e2e run --rm web-e2e sh -c 'npm ci && npm run test:browser'` with `RT_WEB_BROWSER_SMOKE=1`; otherwise record `SKIP: RT_WEB_BROWSER_SMOKE unset`.
+- [ ] Optional browser: `docker compose --profile e2e run --rm web-e2e sh -c 'npm ci && npm run test:browser'` with `PWNIX_WEB_BROWSER_SMOKE=1`; otherwise record `SKIP: PWNIX_WEB_BROWSER_SMOKE unset`.
 - [ ] Write guide; update roadmap.
 - [ ] Verify docs: `git diff --check`; no unresolved placeholder; counts consistent.
 - [ ] Commit: `git add docs internal web && git commit -m "docs(assistant): add global assistant guide and acceptance"` (split code/test/doc commits if the task reviewer prefers; final docs commit must include guide/roadmap).
@@ -583,7 +583,7 @@ docker compose run --rm gotool sh -c 'go vet ./... && test -z "$(gofmt -l .)"'
 docker compose run --rm web sh -c 'npm test && npm run build'
 
 # Optional browser
-RT_WEB_BROWSER_SMOKE=1 docker compose --profile e2e run --rm web-e2e sh -c 'npm ci && npm run test:browser'
+PWNIX_WEB_BROWSER_SMOKE=1 docker compose --profile e2e run --rm web-e2e sh -c 'npm ci && npm run test:browser'
 ```
 
 Cleanup after web build:

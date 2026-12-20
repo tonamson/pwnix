@@ -266,7 +266,7 @@ set -eu
 export HOME="${HOME:-/tmp}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/tmp/cache}"
 export PYTHONUNBUFFERED=1
-rt_cloud_dir="${RT_CLOUD_DIR:-/run/rt-cloud}"
+rt_cloud_dir="${PWNIX_CLOUD_DIR:-/run/rt-cloud}"
 if [ -r "${rt_cloud_dir}/proxy-url" ]; then
   rt_proxy="$(cat "${rt_cloud_dir}/proxy-url")"
   if [ -n "$rt_proxy" ]; then
@@ -313,7 +313,7 @@ const cloudToolsPacuWrapper = `#!/bin/sh
 set -eu
 export HOME="${HOME:-/tmp}"
 export PYTHONUNBUFFERED=1
-rt_cloud_dir="${RT_CLOUD_DIR:-/run/rt-cloud}"
+rt_cloud_dir="${PWNIX_CLOUD_DIR:-/run/rt-cloud}"
 if [ -r "${rt_cloud_dir}/proxy-url" ]; then
   rt_proxy="$(cat "${rt_cloud_dir}/proxy-url")"
   if [ -n "$rt_proxy" ]; then
@@ -361,7 +361,7 @@ const cloudToolsStratusWrapper = `#!/bin/sh
 # flags are translated to provider environment configuration; credential file
 # paths come from the standard environment variables supplied by the sandbox.
 set -eu
-rt_cloud_dir="${RT_CLOUD_DIR:-/run/rt-cloud}"
+rt_cloud_dir="${PWNIX_CLOUD_DIR:-/run/rt-cloud}"
 if [ -r "${rt_cloud_dir}/proxy-url" ]; then
   rt_proxy="$(cat "${rt_cloud_dir}/proxy-url")"
   if [ -n "$rt_proxy" ]; then
@@ -409,7 +409,7 @@ const cloudToolsCloudEnumWrapper = `#!/bin/sh
 set -eu
 export HOME="${HOME:-/tmp}"
 export PYTHONUNBUFFERED=1
-rt_cloud_dir="${RT_CLOUD_DIR:-/run/rt-cloud}"
+rt_cloud_dir="${PWNIX_CLOUD_DIR:-/run/rt-cloud}"
 if [ -r "${rt_cloud_dir}/proxy-url" ]; then
   rt_proxy="$(cat "${rt_cloud_dir}/proxy-url")"
   if [ -n "$rt_proxy" ]; then
@@ -428,7 +428,7 @@ const cloudToolsWaitScript = `#!/bin/sh
 # that marker exists does this entrypoint exec the fixed wrapper command.
 set -eu
 ready_path="/run/rt-cloud/.ready"
-max_ticks="${RT_CLOUD_WAIT_TICKS:-120}"
+max_ticks="${PWNIX_CLOUD_WAIT_TICKS:-120}"
 tick=0
 while [ ! -e "$ready_path" ]; do
   tick=$((tick + 1))
@@ -711,7 +711,7 @@ const cloudScoutsuiteWrapper = `#!/bin/sh
 set -eu
 export HOME="${HOME:-/tmp}"
 export PYTHONUNBUFFERED=1
-rt_cloud_dir="${RT_CLOUD_DIR:-/run/rt-cloud}"
+rt_cloud_dir="${PWNIX_CLOUD_DIR:-/run/rt-cloud}"
 if [ -r "${rt_cloud_dir}/proxy-url" ]; then
   rt_proxy="$(cat "${rt_cloud_dir}/proxy-url")"
   if [ -n "$rt_proxy" ]; then
@@ -758,7 +758,7 @@ const cloudScoutsuiteWaitScript = `#!/bin/sh
 # that marker exists does this entrypoint exec the fixed wrapper command.
 set -eu
 ready_path="/run/rt-cloud/.ready"
-max_ticks="${RT_CLOUD_WAIT_TICKS:-120}"
+max_ticks="${PWNIX_CLOUD_WAIT_TICKS:-120}"
 tick=0
 while [ ! -e "$ready_path" ]; do
   tick=$((tick + 1))

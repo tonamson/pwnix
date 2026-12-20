@@ -268,19 +268,19 @@ stdout parser, and otherwise returns a sanitized snippet.
 - **Fixed argv per action** (all require `credential_ref`; credential
   placeholders are resolved only at execution):
   - `secretsdump`: `/usr/local/bin/impacket-secretsdump -dc-ip <target>
-    [-just-dc] {{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}@<target>`.
+    [-just-dc] {{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}:{{PWNIX_CRED_PASSWORD}}@<target>`.
   - `GetNPUsers`: `/usr/local/bin/impacket-GetNPUsers -request -dc-ip
-    <target> {{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}@<target>`
+    <target> {{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}:{{PWNIX_CRED_PASSWORD}}@<target>`
     (credential mode only).
   - `GetUserSPNs`: `/usr/local/bin/impacket-GetUserSPNs -request -dc-ip
-    <target> {{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}@<target>`.
+    <target> {{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}:{{PWNIX_CRED_PASSWORD}}@<target>`.
   - `smbclient_ls`: `/usr/local/bin/impacket-smbclient -inputfile
     /work/input/smbclient-ls.txt
-    {{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}@<target>`, where
+    {{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}:{{PWNIX_CRED_PASSWORD}}@<target>`, where
     the executor stages a read-only `0444` file containing
     `use <share>\nls\n`.
   - `wmiexec`: `/usr/local/bin/impacket-wmiexec
-    {{RT_CRED_DOMAIN}}/{{RT_CRED_USER}}:{{RT_CRED_PASSWORD}}@<target>
+    {{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}:{{PWNIX_CRED_PASSWORD}}@<target>
     <command>` (command is one argv element).
 - **Parsers (per-action dispatch):** `impacket-secretsdump` (normalized
   principals/sections/counts with hashes, secrets and session keys masked
@@ -297,8 +297,8 @@ stdout parser, and otherwise returns a sanitized snippet.
   `collection` enum [`Default`, `All`] default `Default`, optional `zip` bool
   default `false`.
 - **Fixed argv / image wrapper:** `/usr/local/bin/bloodhound-collect -d
-  <domain> -c <Default|All> -u {{RT_CRED_USER}}@{{RT_CRED_DOMAIN}} -p
-  {{RT_CRED_PASSWORD}} -op /work/out/bh [-dc <dc>] [--zip]`. The pinned wrapper
+  <domain> -c <Default|All> -u {{PWNIX_CRED_USER}}@{{PWNIX_CRED_DOMAIN}} -p
+  {{PWNIX_CRED_PASSWORD}} -op /work/out/bh [-dc <dc>] [--zip]`. The pinned wrapper
   strips upstream `--zip`, validates the fixed output prefix/collection, and
   normalizes timestamped
   outputs to `/work/out/bh/<kind>.json` (default: users, groups, computers,
@@ -327,7 +327,7 @@ stdout parser, and otherwise returns a sanitized snippet.
   for `ca`, `req` or `account`, and `account` requires positional CRUD
   arguments, so those actions are rejected before a container starts. Fixed
   find/enum argv: `/opt/venv/bin/certipy find -u
-  {{RT_CRED_USER}}@{{RT_CRED_DOMAIN}} -p {{RT_CRED_PASSWORD}} -target <ipv4>
+  {{PWNIX_CRED_USER}}@{{PWNIX_CRED_DOMAIN}} -p {{PWNIX_CRED_PASSWORD}} -target <ipv4>
   -dc-ip <ipv4> -json -output /work/out/certipy [-vulnerable]`. The pinned
   image wrapper rewrites the fixed output prefix to a relative `certipy`
   prefix with cwd `/work/out`, producing `/work/out/certipy_Certipy.json`.
@@ -377,7 +377,7 @@ stdout parser, and otherwise returns a sanitized snippet.
   `credential_ref`, `script` (1–4096 bytes, no NUL) and optional `timeout_s`
   5–120 (default 120; the pinned helper runs at most 120s).
 - **Fixed argv:** `/opt/rt/bin/rt-winrm-ps.py --host <target> --user
-  {{RT_CRED_USER}} --password {{RT_CRED_PASSWORD}} --port 5985 --script-b64
+  {{PWNIX_CRED_USER}} --password {{PWNIX_CRED_PASSWORD}} --port 5985 --script-b64
   <base64(script)>`. Password material only; hash/ccache credentials fail
   closed.
 - **Parser:** `winrm-ps` parses the wrapper's strict JSON
@@ -409,7 +409,7 @@ stdout parser, and otherwise returns a sanitized snippet.
   max 2048 chars, no braces).
 - **Fixed argv:** `/usr/local/bin/nikto -host <url> -Format json -output
   /work/out/nikto.json -nointeractive -nocheck -maxtime 120 -Pause 1 -useproxy
-  {{RT_PROXY_URL}}`. `-nocheck` disables the startup update/telemetry check
+  {{PWNIX_PROXY_URL}}`. `-nocheck` disables the startup update/telemetry check
   verified to contact an external host; the proxy placeholder is resolved at
   execution time only and stored argv/approval show `<redacted>` with outputs
   redacted.
@@ -568,7 +568,7 @@ Tool containers run non-root `65532:65532`, `--cap-drop=ALL`,
 `no-new-privileges`, read-only rootfs, tmpfs `/tmp` (`rw,noexec,nosuid,size=64m`),
 an anonymous `/work` volume (removed together with the container using
 `force=1&v=1` on every path), no host mounts/Docker socket, no secrets in the
-environment (`RT_GUARD_*`, `RT_RTNET_*`, provider/API keys and secret-like env
+environment (`PWNIX_GUARD_*`, `PWNIX_RTNET_*`, provider/API keys and secret-like env
 names are filtered), and proxy env only for proxy-mode tools. Gateway tools
 additionally have no proxy env, no caller-supplied DNS override (DNS is pinned
 to gateway `.2`), and no `NET_RAW`.
@@ -588,9 +588,9 @@ files are stored as untrusted artifacts with provenance
   never `creds_ref`/`cloud_creds_ref`). `uses_credentials:true` manifests
   require a `credential_ref` schema property; raw passwords/hashes/NThashes
   are never accepted as arguments.
-- The only allowlisted runtime placeholders are `{{RT_CRED_USER}}`,
-  `{{RT_CRED_DOMAIN}}`, `{{RT_CRED_PASSWORD}}`, `{{RT_CRED_NTHASH}}` and
-  `{{RT_PROXY_URL}}`; unknown `{{...}}` tokens are rejected. Builders emit
+- The only allowlisted runtime placeholders are `{{PWNIX_CRED_USER}}`,
+  `{{PWNIX_CRED_DOMAIN}}`, `{{PWNIX_CRED_PASSWORD}}`, `{{PWNIX_CRED_NTHASH}}` and
+  `{{PWNIX_PROXY_URL}}`; unknown `{{...}}` tokens are rejected. Builders emit
   placeholders; stored canonical args, normalized/stored argv, proposed
   actions, approvals, events, errors, artifacts, parser outputs and logs
   contain `<credential_ref>`/`<redacted>` or `[REDACTED]`, never the secret.
@@ -600,7 +600,7 @@ files are stored as untrusted artifacts with provenance
   runtime argv/credential files, requires every placeholder-used field,
   fails closed on empty/error material, and fails closed for hash-only material
   (`NTHash` without `Password`) when the runtime argv needs
-  `{{RT_CRED_PASSWORD}}`. Resolver error text is never propagated.
+  `{{PWNIX_CRED_PASSWORD}}`. Resolver error text is never propagated.
 - Resolver-provided files are bounded (≤8 files, ≤1 MiB each, ≤4 MiB total),
   staged at random `/work/creds/<24hex>` paths with mode `0400` uid/gid
   `65532` in the ephemeral container (removed with the container and anonymous
@@ -697,7 +697,7 @@ tests and match manifests.
 |---|---|---|---|---|
 | `rt-tools-apt:local` | `sha256:ff45fc037ef63b64daadb5453550ffccaab0b29ff0b5a5d8a0014755f7c0e861` | nmap 7.97-r0 (+ `nmap-nselibs=7.97-r0`, eight curated NSE scripts); impacket 0.13.1; NetExec 1.5.1 (from pinned GitHub source tarball + oscrypto/pyNfsClient commits); certipy-ad 5.1.0; bloodhound 1.9.0; kerbrute 1.0.3 (amd64 official binary; arm64 built from pinned source with pinned Go 1.24.13-r0); evil-winrm 4.1 + 17 pinned gems; pywinrm 0.5.0 + requests-ntlm 1.3.0; Python 3.12.16 venv; Ruby 3.4.13-r0 | `apt-build-requirements.txt`, `apt-requirements.txt`, `apt-gems.txt`, `bloodhound-collect.py`, `certipy-wrapper.py`, `rt-winrm-ps.py`, `rt-impacket-smbclient-ls.py`, `rt-kerbrute-run.sh`, `rt-certipy-auth.py` | U2 Task 3 extended the canonical image in place; real-dind `TestAPTToolImagesBuildLive` **PASS** on `linux/arm64` (66.41s, unique temp tag; nmap 7.97, nxc 1.5.1, certipy v5.1.0, kerbrute `Version: dev`, evil-winrm v4.1, pywinrm 0.5.0) including 8 NSE/allowlist/licenses/helper smoke. Certipy 5.1.0 `auth` lacks `-stdout`/`-json`; `rt-certipy-auth.py` uses fixed `-pfx`/optional `-password`/`-dc-ip`/`-no-save`/`-no-hash` and sanitized JSON (plan amendment). U2 Task 7 adds build-time `certipy find -h` checks for `-json`/`-output`/`-target`/`-dc-ip`/`-vulnerable`. |
 | `rt-tools-web2:local` | `sha256:48815ea47e1ed02af6fac27dbf840506f87b197da2294944d14ab034940eeced` | naabu 2.8.0; dalfox 3.3.0; interactsh-client 1.4.1; gobuster 3.8.2; amass 5.1.3; proxify 0.0.16; gitleaks 8.30.1; trufflehog 3.100.2; WhatWeb 0.6.4 (commit `d279d93042d034f3fd29d5a893d44ccc0595d3f8`); nikto 2.6.1 (commit `d201dac320fc5187eac75e723dd07a716196ec5a`); Ruby/Perl pinned Alpine packages; 10 CLI tools (only 4 exposed by manifests) | Dockerfile only (embedded) | Task 7 host-Docker arm64 build + hardened runtime smoke **PASS** (all 10 tools versions/help/offline flags; naabu connect without libpcap); Task 10 real-dind `TestWeb2ToolImageBuildInDind` **PASS** (62.47s, rebuilt/reused with anonymous `/work` volume; `/work/out` ownership and gitleaks/nikto output writes verified). |
-| `rt-oast:local` | `sha256:5a626fcf21484743b8d25fa32ba2d2862db89b7dc56c75cb80eb219668344b86` | interactsh-server 1.4.1 (MIT) | Dockerfile only (embedded) | Task 7 host-Docker arm64 build (`rt-oast:verify`) + hardened runtime smoke **PASS** (`-version` 1.4.1, help exit 0, default run prints help and exits, uid 65532, read-only rootfs). Guarded real-dind `TestOASTImageBuildInDind` was not enabled/run (`RT_DIND_IMAGE_BUILD` unset). |
+| `rt-oast:local` | `sha256:5a626fcf21484743b8d25fa32ba2d2862db89b7dc56c75cb80eb219668344b86` | interactsh-server 1.4.1 (MIT) | Dockerfile only (embedded) | Task 7 host-Docker arm64 build (`rt-oast:verify`) + hardened runtime smoke **PASS** (`-version` 1.4.1, help exit 0, default run prints help and exits, uid 65532, read-only rootfs). Guarded real-dind `TestOASTImageBuildInDind` was not enabled/run (`PWNIX_DIND_IMAGE_BUILD` unset). |
 | `rt-data:local` | `sha256:d78c67ea683e328d80972728c2ab8489983637bd013d1e0f86ac1c5f20589038` | SecLists + PayloadsAllTheThings pinned commits above; 57 dataset files | `payloads-index.py` | Task 8 real-dind build + hardened smoke **PASS** (initial ~207.5s; cached 0.79s): uid 65532, read-only rootfs, manifest, 57 files, `payloads.sha256`, licenses; `ReadDataFile` staged all 6 datasets matching catalog SHA-256. |
 | `rt-tools-browser:local` | — | (gowitness/Chromium) | — | **Not built, not registered, no Dockerfile.** See skipped table. |
 
@@ -724,13 +724,13 @@ Docker socket) and set the explicit guard variable:
 
 ```sh
 COMPOSE_PROJECT_NAME=pwnix docker compose --profile dind run --rm \
-  -e RT_DIND_IMAGE_BUILD=1 gotool-dind \
+  -e PWNIX_DIND_IMAGE_BUILD=1 gotool-dind \
   sh -c 'go test ./internal/sandbox -run TestBuildToolImageInDind -count=1 -v'
 ```
 
 Equivalent guards: `TestWeb2ToolImageBuildInDind`,
 `TestOASTImageBuildInDind`, `TestBuildDataImageInDind` in
-`internal/sandbox`. Without `RT_DIND_IMAGE_BUILD=1` they print a clear `SKIP`.
+`internal/sandbox`. Without `PWNIX_DIND_IMAGE_BUILD=1` they print a clear `SKIP`.
 For a real-dind L3 smoke see the [L3 guide](l3-gateway.md). Do not use host
 `go`/`node`/`npm` or host Docker socket for tool runs; all normal verification
 goes through `gotool`/`gotool-dind` compose services.
@@ -827,15 +827,15 @@ conflicts with rtnet static `.2`). Gateway tools remain fail-closed; see
 # Always runs bash -n and docker compose config checks, then SKIP (exit 0):
 scripts/m6-lab-smoke.sh
 
-# Guarded live L3 smoke (requires RT_M6_LAB_SMOKE=1; reuses running dind,
+# Guarded live L3 smoke (requires PWNIX_M6_LAB_SMOKE=1; reuses running dind,
 # never stops other stacks; expected BLOCKED exit 2 on current dind):
-RT_M6_LAB_SMOKE=1 COMPOSE_PROJECT_NAME=pwnix scripts/m6-lab-smoke.sh
+PWNIX_M6_LAB_SMOKE=1 COMPOSE_PROJECT_NAME=pwnix scripts/m6-lab-smoke.sh
 
 # Optional APT image build/version smoke:
-RT_M6_APT_SMOKE=1 RT_M6_LAB_SMOKE=1 scripts/m6-lab-smoke.sh
+PWNIX_M6_APT_SMOKE=1 PWNIX_M6_LAB_SMOKE=1 scripts/m6-lab-smoke.sh
 ```
 
-With `RT_M6_LAB_SMOKE=1` it runs `TestL3GatewayLabSmoke` from `gotool-dind`,
+With `PWNIX_M6_LAB_SMOKE=1` it runs `TestL3GatewayLabSmoke` from `gotool-dind`,
 checks that the rtnet admin token is not leaked in output, inspects dind for
 leftover `rtnet`/`rt-tool-*/rt-lab-target-*` containers and `rt-l3-lab-smoke-*`
 networks, reports `BLOCKED` (exit 2) rather than passing when routing is

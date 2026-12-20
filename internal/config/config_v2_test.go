@@ -10,15 +10,15 @@ import (
 
 func resetV2ConfigEnv(t *testing.T) {
 	t.Helper()
-	t.Setenv("RT_DATA_DIR", filepath.Join(t.TempDir(), "data"))
-	t.Setenv("RT_MAX_CONCURRENT_NODES", "")
-	t.Setenv("RT_SESSION_TTL", "")
-	t.Setenv("RT_RECONCILE_INTERVAL", "")
-	t.Setenv("RT_KB_PACKS_DIR", "")
-	t.Setenv("RT_MIN_LAB_REPLAYS", "")
-	t.Setenv("RT_QEMU_IMAGE_DIR", "")
-	t.Setenv("RT_QEMU_RUNNER_IMAGE", "")
-	t.Setenv("RT_QEMU_DATA_VOLUME", "")
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(t.TempDir(), "data"))
+	t.Setenv("PWNIX_MAX_CONCURRENT_NODES", "")
+	t.Setenv("PWNIX_SESSION_TTL", "")
+	t.Setenv("PWNIX_RECONCILE_INTERVAL", "")
+	t.Setenv("PWNIX_KB_PACKS_DIR", "")
+	t.Setenv("PWNIX_MIN_LAB_REPLAYS", "")
+	t.Setenv("PWNIX_QEMU_IMAGE_DIR", "")
+	t.Setenv("PWNIX_QEMU_RUNNER_IMAGE", "")
+	t.Setenv("PWNIX_QEMU_DATA_VOLUME", "")
 }
 
 func TestConfigV2Defaults(t *testing.T) {
@@ -37,12 +37,12 @@ func TestConfigV2Defaults(t *testing.T) {
 
 func TestConfigV2Overrides(t *testing.T) {
 	resetV2ConfigEnv(t)
-	t.Setenv("RT_MAX_CONCURRENT_NODES", "8")
-	t.Setenv("RT_SESSION_TTL", "90m")
-	t.Setenv("RT_RECONCILE_INTERVAL", "15s")
-	t.Setenv("RT_MIN_LAB_REPLAYS", "3")
+	t.Setenv("PWNIX_MAX_CONCURRENT_NODES", "8")
+	t.Setenv("PWNIX_SESSION_TTL", "90m")
+	t.Setenv("PWNIX_RECONCILE_INTERVAL", "15s")
+	t.Setenv("PWNIX_MIN_LAB_REPLAYS", "3")
 	packsDir := filepath.Join(t.TempDir(), "kb-packs")
-	t.Setenv("RT_KB_PACKS_DIR", packsDir)
+	t.Setenv("PWNIX_KB_PACKS_DIR", packsDir)
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, 8, cfg.MaxConcurrentNodes)
@@ -52,24 +52,24 @@ func TestConfigV2Overrides(t *testing.T) {
 	require.Equal(t, packsDir, cfg.KBPacksDir)
 
 	qemuImages := filepath.Join(t.TempDir(), "qemu-images")
-	t.Setenv("RT_QEMU_IMAGE_DIR", qemuImages)
-	t.Setenv("RT_QEMU_RUNNER_IMAGE", "rt-qemu-runner-dev:local")
-	t.Setenv("RT_QEMU_DATA_VOLUME", "rt-lab-vm-images-dev")
+	t.Setenv("PWNIX_QEMU_IMAGE_DIR", qemuImages)
+	t.Setenv("PWNIX_QEMU_RUNNER_IMAGE", "rt-qemu-runner-dev:local")
+	t.Setenv("PWNIX_QEMU_DATA_VOLUME", "rt-lab-vm-images-dev")
 	cfg, err = Load()
 	require.NoError(t, err)
 	require.Equal(t, qemuImages, cfg.QEMUImageDir)
 	require.Equal(t, "rt-qemu-runner-dev:local", cfg.QEMURunnerImage)
 	require.Equal(t, "rt-lab-vm-images-dev", cfg.QEMUDataVolume)
-	t.Setenv("RT_QEMU_IMAGE_DIR", "")
-	t.Setenv("RT_QEMU_RUNNER_IMAGE", "")
-	t.Setenv("RT_QEMU_DATA_VOLUME", "")
+	t.Setenv("PWNIX_QEMU_IMAGE_DIR", "")
+	t.Setenv("PWNIX_QEMU_RUNNER_IMAGE", "")
+	t.Setenv("PWNIX_QEMU_DATA_VOLUME", "")
 
 	// Boundary values: 1 is allowed for every integer field and sub-minute
 	// positive durations are accepted.
-	t.Setenv("RT_MAX_CONCURRENT_NODES", "1")
-	t.Setenv("RT_SESSION_TTL", "30s")
-	t.Setenv("RT_RECONCILE_INTERVAL", "1m")
-	t.Setenv("RT_MIN_LAB_REPLAYS", "1")
+	t.Setenv("PWNIX_MAX_CONCURRENT_NODES", "1")
+	t.Setenv("PWNIX_SESSION_TTL", "30s")
+	t.Setenv("PWNIX_RECONCILE_INTERVAL", "1m")
+	t.Setenv("PWNIX_MIN_LAB_REPLAYS", "1")
 	cfg, err = Load()
 	require.NoError(t, err)
 	require.Equal(t, 1, cfg.MaxConcurrentNodes)
@@ -83,29 +83,29 @@ func TestConfigV2InvalidValues(t *testing.T) {
 		key   string
 		value string
 	}{
-		{"RT_MAX_CONCURRENT_NODES", "0"},
-		{"RT_MAX_CONCURRENT_NODES", "-1"},
-		{"RT_MAX_CONCURRENT_NODES", "abc"},
-		{"RT_MAX_CONCURRENT_NODES", "1.5"},
-		{"RT_SESSION_TTL", "0"},
-		{"RT_SESSION_TTL", "0s"},
-		{"RT_SESSION_TTL", "-5m"},
-		{"RT_SESSION_TTL", "abc"},
-		{"RT_SESSION_TTL", "60"},
-		{"RT_RECONCILE_INTERVAL", "0"},
-		{"RT_RECONCILE_INTERVAL", "0s"},
-		{"RT_RECONCILE_INTERVAL", "-1s"},
-		{"RT_RECONCILE_INTERVAL", "nope"},
-		{"RT_RECONCILE_INTERVAL", "60"},
-		{"RT_MIN_LAB_REPLAYS", "0"},
-		{"RT_MIN_LAB_REPLAYS", "-2"},
-		{"RT_MIN_LAB_REPLAYS", "abc"},
-		{"RT_MIN_LAB_REPLAYS", "2.5"},
-		{"RT_QEMU_RUNNER_IMAGE", "http://bad:local"},
-		{"RT_QEMU_RUNNER_IMAGE", "rt-qemu-runner"},
-		{"RT_QEMU_DATA_VOLUME", "../escape"},
-		{"RT_QEMU_DATA_VOLUME", "-bad"},
-		{"RT_QEMU_DATA_VOLUME", "bad/name"},
+		{"PWNIX_MAX_CONCURRENT_NODES", "0"},
+		{"PWNIX_MAX_CONCURRENT_NODES", "-1"},
+		{"PWNIX_MAX_CONCURRENT_NODES", "abc"},
+		{"PWNIX_MAX_CONCURRENT_NODES", "1.5"},
+		{"PWNIX_SESSION_TTL", "0"},
+		{"PWNIX_SESSION_TTL", "0s"},
+		{"PWNIX_SESSION_TTL", "-5m"},
+		{"PWNIX_SESSION_TTL", "abc"},
+		{"PWNIX_SESSION_TTL", "60"},
+		{"PWNIX_RECONCILE_INTERVAL", "0"},
+		{"PWNIX_RECONCILE_INTERVAL", "0s"},
+		{"PWNIX_RECONCILE_INTERVAL", "-1s"},
+		{"PWNIX_RECONCILE_INTERVAL", "nope"},
+		{"PWNIX_RECONCILE_INTERVAL", "60"},
+		{"PWNIX_MIN_LAB_REPLAYS", "0"},
+		{"PWNIX_MIN_LAB_REPLAYS", "-2"},
+		{"PWNIX_MIN_LAB_REPLAYS", "abc"},
+		{"PWNIX_MIN_LAB_REPLAYS", "2.5"},
+		{"PWNIX_QEMU_RUNNER_IMAGE", "http://bad:local"},
+		{"PWNIX_QEMU_RUNNER_IMAGE", "rt-qemu-runner"},
+		{"PWNIX_QEMU_DATA_VOLUME", "../escape"},
+		{"PWNIX_QEMU_DATA_VOLUME", "-bad"},
+		{"PWNIX_QEMU_DATA_VOLUME", "bad/name"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
@@ -120,8 +120,8 @@ func TestConfigV2InvalidValues(t *testing.T) {
 
 func TestConfigV2RejectsRelativeKBPacksDir(t *testing.T) {
 	resetV2ConfigEnv(t)
-	t.Setenv("RT_KB_PACKS_DIR", "relative/kb-packs")
+	t.Setenv("PWNIX_KB_PACKS_DIR", "relative/kb-packs")
 	_, err := Load()
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "RT_KB_PACKS_DIR must be an absolute path")
+	require.Contains(t, err.Error(), "PWNIX_KB_PACKS_DIR must be an absolute path")
 }

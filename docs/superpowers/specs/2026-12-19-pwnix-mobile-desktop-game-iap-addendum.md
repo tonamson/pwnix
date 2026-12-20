@@ -468,7 +468,7 @@ State rules:
 - Unit: domain validation, state machines, pins/license/capability fail-closed, evidence classification/encryption/exemption, scope/approval, redaction, parsers, manifest schemas.
 - Fake adapter/runtime/device: REA CLI/MCP fake, ADB/Frida/UI fake, MITM fake, QEMU/Wine fake, IAP fake; assert exact error codes and no host fallback.
 - Store/API: migration up/down, ownership isolation, raw evidence access control/audit, upload hash/size/type, no secret in DB/log/response.
-- Docker-gated live: `RT_V4_LIVE=1` for real REA image build/doctor/static analysis; `RT_V4_ANDROID_LIVE=1` for an authorized emulator/device; `RT_V4_MITM_LIVE=1`; `RT_V4_DESKTOP_LIVE=1`; `RT_V4_IAP_LIVE=1`; skip with exact reason when unavailable.
+- Docker-gated live: `PWNIX_V4_LIVE=1` for real REA image build/doctor/static analysis; `PWNIX_V4_ANDROID_LIVE=1` for an authorized emulator/device; `PWNIX_V4_MITM_LIVE=1`; `PWNIX_V4_DESKTOP_LIVE=1`; `PWNIX_V4_IAP_LIVE=1`; skip with exact reason when unavailable.
 - Fixtures: XenForo-style web/APK fixture and IAP fixture; deterministic seeds, reset, victim browser/device seeds.
 - UI: Playwright EN/VI settings, artifact upload, capability matrix, evidence reveal/audit, lab status; no raw evidence in DOM before reveal.
 - Security: operator secret sentinels absent everywhere; target evidence raw retained/readable via API/verifier/report; no fake evidence; prompt injection cannot change plan/scope; provider/license/capability fail-closed; full `go test ./...`, `go vet`, `gofmt`, web build/tests, Docker compose config.

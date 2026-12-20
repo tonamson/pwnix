@@ -8,7 +8,7 @@ cd "$ROOT"
 # create duplicate volumes/images/networks.
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 
-LAB_IP="${RT_LAB_IP:-172.31.240.10}"
+LAB_IP="${PWNIX_LAB_IP:-${RT_LAB_IP:-172.31.240.10}}"
 LAB_HOST_URL="http://127.0.0.1:3000"
 LAB_SANDBOX_URL="http://${LAB_IP}:3000"
 
@@ -30,8 +30,8 @@ URLs:
 
 Environment overrides (for hosts where 172.31.0.0/16 is already in use by
 another Docker stack; set both together):
-  RT_LAB_SUBNET   lab-net subnet (default 172.31.240.0/24)
-  RT_LAB_IP       static lab IPv4 address (default 172.31.240.10)
+  PWNIX_LAB_SUBNET   lab-net subnet (default 172.31.240.0/24)
+  PWNIX_LAB_IP       static lab IPv4 address (default 172.31.240.10)
 USAGE
 }
 

@@ -326,7 +326,7 @@ func TestSecurityM7RunnerHardeningIsolatedL2AndBounds(t *testing.T) {
 
 func realLabDindClientForTest(t *testing.T) *dind.Client {
 	t.Helper()
-	host := strings.TrimSpace(os.Getenv("RT_DIND_HOST"))
+	host := strings.TrimSpace(os.Getenv("PWNIX_DIND_HOST"))
 	if host == "" {
 		host = strings.TrimSpace(os.Getenv("DOCKER_HOST"))
 	}
@@ -340,24 +340,24 @@ func realLabDindClientForTest(t *testing.T) *dind.Client {
 
 // TestM7RunnerLiveSmoke is the guarded real-dind smoke for post-start secret
 // injection visibility/mode and the hardened service resource lifecycle. It
-// is skipped with an explicit printed reason unless RT_M7_LAB_SMOKE=1 and
+// is skipped with an explicit printed reason unless PWNIX_M7_LAB_SMOKE=1 and
 // fails clearly when set but dind/images are unavailable. The lab-cloud attach
 // check is driven by scripts/lab-cloud-smoke.sh via its
 // attach_lab_cloud_to_dind helper.
 func TestM7RunnerLiveSmoke(t *testing.T) {
-	if os.Getenv("RT_M7_LAB_SMOKE") != "1" {
-		t.Skip("reason: RT_M7_LAB_SMOKE not set; real-dind secret injection visibility/mode and service lifecycle smoke skipped (run via scripts/lab-cloud-smoke.sh with RT_LAB_CLOUD_LIVE=1 RT_M7_LAB_SMOKE=1)")
+	if os.Getenv("PWNIX_M7_LAB_SMOKE") != "1" {
+		t.Skip("reason: PWNIX_M7_LAB_SMOKE not set; real-dind secret injection visibility/mode and service lifecycle smoke skipped (run via scripts/lab-cloud-smoke.sh with PWNIX_LAB_CLOUD_LIVE=1 PWNIX_M7_LAB_SMOKE=1)")
 	}
 	client := realLabDindClientForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	if err := client.Ping(ctx); err != nil {
-		t.Fatalf("RT_M7_LAB_SMOKE=1 but dind is unreachable at %s: %v", os.Getenv("DOCKER_HOST"), err)
+		t.Fatalf("PWNIX_M7_LAB_SMOKE=1 but dind is unreachable at %s: %v", os.Getenv("DOCKER_HOST"), err)
 	}
 	for _, image := range []string{"rt-cloud-tools:local", phase3.ImageLabTools} {
 		present, err := client.ImageInspect(ctx, image)
 		require.NoError(t, err)
-		require.True(t, present, "RT_M7_LAB_SMOKE=1 requires %s built in dind; run RT_TOOLS_BUILD_LIVE=1 live builds first", image)
+		require.True(t, present, "PWNIX_M7_LAB_SMOKE=1 requires %s built in dind; run PWNIX_TOOLS_BUILD_LIVE=1 live builds first", image)
 	}
 
 	t.Run("secret-injection-visibility-mode", func(t *testing.T) {
@@ -477,18 +477,18 @@ func TestM7RunnerLiveSmoke(t *testing.T) {
 }
 
 // TestM7RunnerLiveBuildPrereqs is the guarded live-build prerequisite check.
-// It prints an explicit skip reason unless RT_TOOLS_BUILD_LIVE=1 and never
+// It prints an explicit skip reason unless PWNIX_TOOLS_BUILD_LIVE=1 and never
 // performs builds itself; when enabled it fails clearly if the verified
 // canonical images are missing in dind.
 func TestM7RunnerLiveBuildPrereqs(t *testing.T) {
-	if os.Getenv("RT_TOOLS_BUILD_LIVE") != "1" {
-		t.Skip("reason: RT_TOOLS_BUILD_LIVE not set; live dind build verification (rt-cloud-tools, rt-cloud-scoutsuite, rt-lab-tools, rt-lab-sliver, rt-lab-pivot) skipped; covered by sandbox TestCloudToolsLiveBuild and TestM7LabImageLiveBuild")
+	if os.Getenv("PWNIX_TOOLS_BUILD_LIVE") != "1" {
+		t.Skip("reason: PWNIX_TOOLS_BUILD_LIVE not set; live dind build verification (rt-cloud-tools, rt-cloud-scoutsuite, rt-lab-tools, rt-lab-sliver, rt-lab-pivot) skipped; covered by sandbox TestCloudToolsLiveBuild and TestM7LabImageLiveBuild")
 	}
 	client := realLabDindClientForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if err := client.Ping(ctx); err != nil {
-		t.Fatalf("RT_TOOLS_BUILD_LIVE=1 but dind is unreachable: %v", err)
+		t.Fatalf("PWNIX_TOOLS_BUILD_LIVE=1 but dind is unreachable: %v", err)
 	}
 	for _, ref := range []string{
 		"rt-cloud-tools:local",
@@ -499,7 +499,7 @@ func TestM7RunnerLiveBuildPrereqs(t *testing.T) {
 	} {
 		present, err := client.ImageInspect(ctx, ref)
 		require.NoError(t, err)
-		require.True(t, present, "RT_TOOLS_BUILD_LIVE=1 requires built image %s; run the live build tests with RT_TOOLS_BUILD_LIVE=1", ref)
+		require.True(t, present, "PWNIX_TOOLS_BUILD_LIVE=1 requires built image %s; run the live build tests with PWNIX_TOOLS_BUILD_LIVE=1", ref)
 	}
 	for _, ref := range []string{phase3.ImageLabWine, phase3.ImageCaldera, phase3.ImageMythic, phase3.ImageEmpire} {
 		present, err := client.ImageInspect(ctx, ref)

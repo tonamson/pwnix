@@ -466,8 +466,8 @@ func TestLabReplayStartStopHappyPathAndRuntimeIsolation(t *testing.T) {
 	require.NotEmpty(t, spec.Networks, "lab workload must be attached to an internal lab network")
 	require.Contains(t, spec.Networks[0].SegmentID, "labnet")
 	require.Equal(t, domain.EnvironmentLab, spec.Environment)
-	require.Equal(t, "lab-web", spec.Envs["RT_LAB_SERVICE_NAME"])
-	require.Equal(t, "8080", spec.Envs["RT_LAB_PORT"])
+	require.Equal(t, "lab-web", spec.Envs["PWNIX_LAB_SERVICE_NAME"])
+	require.Equal(t, "8080", spec.Envs["PWNIX_LAB_PORT"])
 	require.Greater(t, spec.Limits.PidsLimit, 0)
 	require.Greater(t, spec.Limits.MemoryBytes, int64(0))
 	require.Greater(t, spec.Limits.NanoCPUs, int64(0))
@@ -913,8 +913,8 @@ func TestLabReplaySeedCredentialValidation(t *testing.T) {
 // runtime), so live victim-browser replay cannot pass in this environment;
 // deterministic tests above use a fake runtime and never fake success.
 func TestLabReplayLiveRuntimeGated(t *testing.T) {
-	if os.Getenv("RT_V3_LIVE_LAB_TEST") != "1" {
-		t.Skip("gated live lab replay test skipped: RT_V3_LIVE_LAB_TEST is not set; requires dind + allowlisted lab runtime + verified victim browser image (rt-tools-browser:local is unavailable/skipped)")
+	if os.Getenv("PWNIX_V3_LIVE_LAB_TEST") != "1" {
+		t.Skip("gated live lab replay test skipped: PWNIX_V3_LIVE_LAB_TEST is not set; requires dind + allowlisted lab runtime + verified victim browser image (rt-tools-browser:local is unavailable/skipped)")
 	}
 	t.Skip("live lab fixture is not provisioned in this environment (no verified victim browser image or dind lab template); refusing to fake success")
 }

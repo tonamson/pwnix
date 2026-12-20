@@ -442,7 +442,7 @@ func TestM7CloudBuildersExactArgv(t *testing.T) {
 		require.NotContains(t, arg, "--provider")
 		require.NotContains(t, arg, "--account")
 		require.NotContains(t, arg, "--credential")
-		require.NotContains(t, arg, "{{RT_")
+		require.NotContains(t, arg, "{{PWNIX_")
 	}
 
 	// No cloud builder argv contains credential placeholders or raw secrets.
@@ -454,7 +454,7 @@ func TestM7CloudBuildersExactArgv(t *testing.T) {
 	} {
 		for _, arg := range argv {
 			require.NotContains(t, arg, "{{")
-			require.NotContains(t, arg, "RT_CRED")
+			require.NotContains(t, arg, "PWNIX_CRED")
 			require.NotContains(t, arg, "AKIA")
 		}
 	}
@@ -496,7 +496,7 @@ func TestM7CloudBuilderRejections(t *testing.T) {
 		{"account injection in args", prowler, `{"cloud_account_id":"acct;id","credential_ref":"cred_abc123"}`, ctx},
 		{"account raw secret in args", prowler, `{"cloud_account_id":"AKIAIOSFODNN7EXAMPLE","credential_ref":"cred_abc123"}`, ctx},
 		{"credential mismatch", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext { c := ctx; c.CredentialRef = "cred_other"; return c }()},
-		{"credential placeholder in args", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"{{RT_CRED_PASSWORD}}"}`, ctx},
+		{"credential placeholder in args", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"{{PWNIX_CRED_PASSWORD}}"}`, ctx},
 		{"credential raw secret", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"AKIAIOSFODNN7EXAMPLE"}`, func() ArgBuildContext { c := ctx; c.CredentialRef = "AKIAIOSFODNN7EXAMPLE"; return c }()},
 		{"missing region context", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext { c := ctx; c.Region = ""; return c }()},
 		{"invalid region context", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext { c := ctx; c.Region = "us-east-1;id"; return c }()},
@@ -508,7 +508,11 @@ func TestM7CloudBuilderRejections(t *testing.T) {
 		{"endpoint query", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext { c := ctx; c.Endpoint = "https://cloud.example.test?token=x"; return c }()},
 		{"endpoint shell", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext { c := ctx; c.Endpoint = "https://cloud.example.test;id"; return c }()},
 		{"endpoint traversal", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext { c := ctx; c.Endpoint = "https://cloud.example.test/../x"; return c }()},
-		{"endpoint placeholder", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext { c := ctx; c.Endpoint = "https://{{RT_CRED_PASSWORD}}.example.test"; return c }()},
+		{"endpoint placeholder", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123"}`, func() ArgBuildContext {
+			c := ctx
+			c.Endpoint = "https://{{PWNIX_CRED_PASSWORD}}.example.test"
+			return c
+		}()},
 		{"prowler unknown service", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123","services":["not-a-service"]}`, ctx},
 		{"prowler dangerous check", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123","checks":["--debug"]}`, ctx},
 		{"prowler check shell", prowler, `{"cloud_account_id":"acct_abc123","credential_ref":"cred_abc123","checks":["ok;id"]}`, ctx},
@@ -577,7 +581,7 @@ func TestM7CloudBuilderRejections(t *testing.T) {
 func TestM7CloudBuildArgsRejectsPlaceholderInCloudFileCredentialArgv(t *testing.T) {
 	name := "m7_test_cloud_placeholder_builder"
 	require.NoError(t, RegisterArgBuilder(name, func(m Manifest, args map[string]any, ctx ArgBuildContext) ([]string, error) {
-		return []string{m.Binary, "{{RT_CRED_PASSWORD}}"}, nil
+		return []string{m.Binary, "{{PWNIX_CRED_PASSWORD}}"}, nil
 	}))
 	m := Manifest{
 		Name: name, Description: "cloud placeholder test", Pack: "cloud", Class: "cloud",

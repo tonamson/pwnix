@@ -46,10 +46,10 @@ func init() {
 		}
 		return []string{
 			m.Binary,
-			"-u", "{{RT_CRED_USER}}",
-			"-d", "{{RT_CRED_DOMAIN}}",
-			"-p", "{{RT_CRED_PASSWORD}}",
-			"-H", "{{RT_CRED_NTHASH}}",
+			"-u", "{{PWNIX_CRED_USER}}",
+			"-d", "{{PWNIX_CRED_DOMAIN}}",
+			"-p", "{{PWNIX_CRED_PASSWORD}}",
+			"-H", "{{PWNIX_CRED_NTHASH}}",
 		}, nil
 	})
 	mustRegisterPackBuilder(packProxyTool, func(m toolcatalog.Manifest, args map[string]any, _ toolcatalog.ArgBuildContext) ([]string, error) {
@@ -57,7 +57,7 @@ func init() {
 		if !ok || strings.TrimSpace(target) == "" {
 			return nil, fmt.Errorf("target is required")
 		}
-		return []string{m.Binary, "--proxy", "{{RT_PROXY_URL}}", "--target", target}, nil
+		return []string{m.Binary, "--proxy", "{{PWNIX_PROXY_URL}}", "--target", target}, nil
 	})
 	mustRegisterPackBuilder(packDataTool, func(m toolcatalog.Manifest, args map[string]any, _ toolcatalog.ArgBuildContext) ([]string, error) {
 		id, ok := args["wordlist_id"].(string)
@@ -78,7 +78,7 @@ func init() {
 		return out, nil
 	})
 	mustRegisterPackBuilder(packCollectTool, func(m toolcatalog.Manifest, args map[string]any, _ toolcatalog.ArgBuildContext) ([]string, error) {
-		return []string{m.Binary, "-u", "{{RT_CRED_USER}}", "-p", "{{RT_CRED_PASSWORD}}"}, nil
+		return []string{m.Binary, "-u", "{{PWNIX_CRED_USER}}", "-p", "{{PWNIX_CRED_PASSWORD}}"}, nil
 	})
 	mustRegisterPackBuilder(packArchiveTool, func(m toolcatalog.Manifest, args map[string]any, _ toolcatalog.ArgBuildContext) ([]string, error) {
 		return []string{m.Binary, "/work/input"}, nil

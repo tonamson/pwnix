@@ -21,9 +21,9 @@ import (
 const (
 	// EnvTelegramBotToken configures the optional minimal Telegram adapter.
 	// When both env variables are unset the adapter is disabled.
-	EnvTelegramBotToken = "RT_V3_TELEGRAM_BOT_TOKEN"
+	EnvTelegramBotToken = "PWNIX_V3_TELEGRAM_BOT_TOKEN"
 	// EnvTelegramChatID configures the single allowlisted target chat.
-	EnvTelegramChatID = "RT_V3_TELEGRAM_CHAT_ID"
+	EnvTelegramChatID = "PWNIX_V3_TELEGRAM_CHAT_ID"
 
 	// DefaultTelegramBaseURL is the Telegram Bot API origin used in production.
 	// Tests may override TelegramSender.BaseURL with an httptest server.
@@ -84,8 +84,8 @@ func redactedValue(v string) string {
 	return `"[REDACTED]"`
 }
 
-// LoadTelegramConfigFromEnv reads RT_V3_TELEGRAM_BOT_TOKEN and
-// RT_V3_TELEGRAM_CHAT_ID. Both unset means disabled (zero config, nil error);
+// LoadTelegramConfigFromEnv reads PWNIX_V3_TELEGRAM_BOT_TOKEN and
+// PWNIX_V3_TELEGRAM_CHAT_ID. Both unset means disabled (zero config, nil error);
 // partial or invalid configuration fails closed with an error that names the
 // env variable but never includes its value.
 func LoadTelegramConfigFromEnv() (TelegramConfig, error) {

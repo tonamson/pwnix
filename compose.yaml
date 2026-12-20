@@ -31,10 +31,10 @@ services:
       CGO_ENABLED: "0"
       GOCACHE: /tmp/go-build
       DOCKER_HOST: tcp://dind:2375
-      RT_DIND_HOST: tcp://dind:2375
-      RT_DIND_INTEGRATION: "1"
-      RT_M6_LAB_SMOKE: "1"
-      RT_ASSETS_DIR: /opt/rt-assets
+      PWNIX_DIND_HOST: tcp://dind:2375
+      PWNIX_DIND_INTEGRATION: "1"
+      PWNIX_M6_LAB_SMOKE: "1"
+      PWNIX_ASSETS_DIR: /opt/rt-assets
     volumes:
       - .:/src
       - go-mod:/go/pkg/mod
@@ -54,8 +54,8 @@ services:
   # Optional browser smoke for the M6 UI. The image is pinned to the same
   # Playwright version as @playwright/test (docker/web-e2e.Dockerfile). Runs
   # against the static export baked into the image with mocked API routes; set
-  # RT_WEB_BROWSER_SMOKE=1 to run, otherwise the spec logs SKIP and exits.
-  # Usage: RT_WEB_BROWSER_SMOKE=1 docker compose --profile e2e run --rm web-e2e \
+  # PWNIX_WEB_BROWSER_SMOKE=1 to run, otherwise the spec logs SKIP and exits.
+  # Usage: PWNIX_WEB_BROWSER_SMOKE=1 docker compose --profile e2e run --rm web-e2e \
   #   sh -c 'npm ci && npm run test:browser'
   web-e2e:
     build:
@@ -64,7 +64,7 @@ services:
     profiles: ["e2e"]
     working_dir: /src/web
     environment:
-      RT_WEB_BROWSER_SMOKE: "${RT_WEB_BROWSER_SMOKE:-}"
+      PWNIX_WEB_BROWSER_SMOKE: "${PWNIX_WEB_BROWSER_SMOKE:-${RT_WEB_BROWSER_SMOKE:-}}"
     command: ["npm", "run", "test:browser"]
     networks: [control]
 
@@ -89,24 +89,24 @@ services:
       context: .
       dockerfile: docker/rtd.Dockerfile
     environment:
-      RT_DATA_DIR: /data
-      RT_HTTP_ADDR: 0.0.0.0:8787
+      PWNIX_DATA_DIR: /data
+      PWNIX_HTTP_ADDR: 0.0.0.0:8787
       # V2 config/tuning/QEMU env vars are passed through with defaults
       # matching config.Load() so host .env/shell overrides reach the daemon.
-      RT_MAX_CONCURRENT_NODES: "${RT_MAX_CONCURRENT_NODES:-4}"
-      RT_SESSION_TTL: "${RT_SESSION_TTL:-60m}"
-      RT_RECONCILE_INTERVAL: "${RT_RECONCILE_INTERVAL:-60s}"
-      RT_MIN_LAB_REPLAYS: "${RT_MIN_LAB_REPLAYS:-1}"
-      RT_QEMU_IMAGE_DIR: "${RT_QEMU_IMAGE_DIR:-/data/vm-images}"
-      RT_QEMU_RUNNER_IMAGE: "${RT_QEMU_RUNNER_IMAGE:-rt-qemu-runner:local}"
-      RT_QEMU_DATA_VOLUME: "${RT_QEMU_DATA_VOLUME:-rt-lab-vm-images}"
-      RT_KB_PACKS_DIR: "${RT_KB_PACKS_DIR:-}"
+      PWNIX_MAX_CONCURRENT_NODES: "${PWNIX_MAX_CONCURRENT_NODES:-${RT_MAX_CONCURRENT_NODES:-4}}"
+      PWNIX_SESSION_TTL: "${PWNIX_SESSION_TTL:-${RT_SESSION_TTL:-60m}}"
+      PWNIX_RECONCILE_INTERVAL: "${PWNIX_RECONCILE_INTERVAL:-${RT_RECONCILE_INTERVAL:-60s}}"
+      PWNIX_MIN_LAB_REPLAYS: "${PWNIX_MIN_LAB_REPLAYS:-${RT_MIN_LAB_REPLAYS:-1}}"
+      PWNIX_QEMU_IMAGE_DIR: "${PWNIX_QEMU_IMAGE_DIR:-${RT_QEMU_IMAGE_DIR:-/data/vm-images}}"
+      PWNIX_QEMU_RUNNER_IMAGE: "${PWNIX_QEMU_RUNNER_IMAGE:-${RT_QEMU_RUNNER_IMAGE:-rt-qemu-runner:local}}"
+      PWNIX_QEMU_DATA_VOLUME: "${PWNIX_QEMU_DATA_VOLUME:-${RT_QEMU_DATA_VOLUME:-rt-lab-vm-images}}"
+      PWNIX_KB_PACKS_DIR: "${PWNIX_KB_PACKS_DIR:-${RT_KB_PACKS_DIR:-}}"
     ports:
       - "127.0.0.1:8787:8787"
     volumes:
       # Host bind mount so the SQLite DB + master.key + artifacts are directly
       # accessible for backup/machine migration. Gitignored; keep private.
-      - ${RT_HOST_DATA_DIR:-./data}:/data
+      - ${PWNIX_HOST_DATA_DIR:-${RT_HOST_DATA_DIR:-./data}}:/data
     networks: [control]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/api/v1/health"]
@@ -119,21 +119,21 @@ services:
       context: .
       dockerfile: docker/rtw.Dockerfile
     environment:
-      RT_DATA_DIR: /data
+      PWNIX_DATA_DIR: /data
       DOCKER_HOST: tcp://dind:2375
-      RT_DOCKER_HOST: tcp://dind:2375
-      RT_ASSETS_DIR: /opt/rt-assets
+      PWNIX_DOCKER_HOST: tcp://dind:2375
+      PWNIX_ASSETS_DIR: /opt/rt-assets
       # V2 runtime tuning/QEMU envs pass through with config.Load() defaults.
-      RT_MAX_CONCURRENT_NODES: "${RT_MAX_CONCURRENT_NODES:-4}"
-      RT_SESSION_TTL: "${RT_SESSION_TTL:-60m}"
-      RT_RECONCILE_INTERVAL: "${RT_RECONCILE_INTERVAL:-60s}"
-      RT_MIN_LAB_REPLAYS: "${RT_MIN_LAB_REPLAYS:-1}"
-      RT_QEMU_IMAGE_DIR: "${RT_QEMU_IMAGE_DIR:-/data/vm-images}"
-      RT_QEMU_RUNNER_IMAGE: "${RT_QEMU_RUNNER_IMAGE:-rt-qemu-runner:local}"
-      RT_QEMU_DATA_VOLUME: "${RT_QEMU_DATA_VOLUME:-rt-lab-vm-images}"
-      RT_KB_PACKS_DIR: "${RT_KB_PACKS_DIR:-}"
+      PWNIX_MAX_CONCURRENT_NODES: "${PWNIX_MAX_CONCURRENT_NODES:-${RT_MAX_CONCURRENT_NODES:-4}}"
+      PWNIX_SESSION_TTL: "${PWNIX_SESSION_TTL:-${RT_SESSION_TTL:-60m}}"
+      PWNIX_RECONCILE_INTERVAL: "${PWNIX_RECONCILE_INTERVAL:-${RT_RECONCILE_INTERVAL:-60s}}"
+      PWNIX_MIN_LAB_REPLAYS: "${PWNIX_MIN_LAB_REPLAYS:-${RT_MIN_LAB_REPLAYS:-1}}"
+      PWNIX_QEMU_IMAGE_DIR: "${PWNIX_QEMU_IMAGE_DIR:-${RT_QEMU_IMAGE_DIR:-/data/vm-images}}"
+      PWNIX_QEMU_RUNNER_IMAGE: "${PWNIX_QEMU_RUNNER_IMAGE:-${RT_QEMU_RUNNER_IMAGE:-rt-qemu-runner:local}}"
+      PWNIX_QEMU_DATA_VOLUME: "${PWNIX_QEMU_DATA_VOLUME:-${RT_QEMU_DATA_VOLUME:-rt-lab-vm-images}}"
+      PWNIX_KB_PACKS_DIR: "${PWNIX_KB_PACKS_DIR:-${RT_KB_PACKS_DIR:-}}"
     volumes:
-      - ${RT_HOST_DATA_DIR:-./data}:/data
+      - ${PWNIX_HOST_DATA_DIR:-${RT_HOST_DATA_DIR:-./data}}:/data
     networks: [control, dind-net]
     depends_on:
       dind:
@@ -153,16 +153,16 @@ services:
   # containers on rt-egress can reach the static lab IPs.
   #
   # lab-net defaults to subnet 172.31.240.0/24 with static IPs:
-  #   lab (Juice Shop)      172.31.240.10  host 127.0.0.1:${RT_LAB_HOST_PORT:-3000}
-  #   lab-webgoat           172.31.240.11  host 127.0.0.1:${RT_OWASP_WEBGOAT_HOST_PORT:-3101}
-  #   lab-wrongsecrets      172.31.240.12  host 127.0.0.1:${RT_OWASP_WRONGSECRETS_HOST_PORT:-3102}
+  #   lab (Juice Shop)      172.31.240.10  host 127.0.0.1:${PWNIX_LAB_HOST_PORT:-${RT_LAB_HOST_PORT:-3000}}
+  #   lab-webgoat           172.31.240.11  host 127.0.0.1:${PWNIX_OWASP_WEBGOAT_HOST_PORT:-${RT_OWASP_WEBGOAT_HOST_PORT:-3101}}
+  #   lab-wrongsecrets      172.31.240.12  host 127.0.0.1:${PWNIX_OWASP_WRONGSECRETS_HOST_PORT:-${RT_OWASP_WRONGSECRETS_HOST_PORT:-3102}}
   # If another Docker stack already occupies 172.31.240.0/24 (Docker IPAM
-  # rejects overlapping bridge pools), override RT_LAB_SUBNET together with
+  # rejects overlapping bridge pools), override PWNIX_LAB_SUBNET together with
   # ALL FOUR static IP variables in the same subnet:
-  #   RT_LAB_SUBNET=172.31.241.0/24
-  #   RT_LAB_IP=172.31.241.10
-  #   RT_OWASP_WEBGOAT_IP=172.31.241.11
-  #   RT_OWASP_WRONGSECRETS_IP=172.31.241.12
+  #   PWNIX_LAB_SUBNET=172.31.241.0/24
+  #   PWNIX_LAB_IP=172.31.241.10
+  #   PWNIX_OWASP_WEBGOAT_IP=172.31.241.11
+  #   PWNIX_OWASP_WRONGSECRETS_IP=172.31.241.12
   # Set them together; mismatched IP/subnet values fail compose validation or
   # container creation. Host ports are published on 127.0.0.1 only; override
   # the *_HOST_PORT variables if a host port is already in use.
@@ -171,9 +171,9 @@ services:
     profiles: ["lab", "lab-owasp10"]
     networks:
       lab-net:
-        ipv4_address: "${RT_LAB_IP:-172.31.240.10}"
+        ipv4_address: "${PWNIX_LAB_IP:-${RT_LAB_IP:-172.31.240.10}}"
     ports:
-      - "127.0.0.1:${RT_LAB_HOST_PORT:-3000}:3000"
+      - "127.0.0.1:${PWNIX_LAB_HOST_PORT:-${RT_LAB_HOST_PORT:-3000}}:3000"
     healthcheck:
       test:
         - CMD
@@ -198,9 +198,9 @@ services:
     profiles: ["lab-owasp10"]
     networks:
       lab-net:
-        ipv4_address: "${RT_OWASP_WEBGOAT_IP:-172.31.240.11}"
+        ipv4_address: "${PWNIX_OWASP_WEBGOAT_IP:-${RT_OWASP_WEBGOAT_IP:-172.31.240.11}}"
     ports:
-      - "127.0.0.1:${RT_OWASP_WEBGOAT_HOST_PORT:-3101}:8080"
+      - "127.0.0.1:${PWNIX_OWASP_WEBGOAT_HOST_PORT:-${RT_OWASP_WEBGOAT_HOST_PORT:-3101}}:8080"
     healthcheck:
       test:
         - CMD-SHELL
@@ -227,9 +227,9 @@ services:
     profiles: ["lab-owasp10"]
     networks:
       lab-net:
-        ipv4_address: "${RT_OWASP_WRONGSECRETS_IP:-172.31.240.12}"
+        ipv4_address: "${PWNIX_OWASP_WRONGSECRETS_IP:-${RT_OWASP_WRONGSECRETS_IP:-172.31.240.12}}"
     ports:
-      - "127.0.0.1:${RT_OWASP_WRONGSECRETS_HOST_PORT:-3102}:8080"
+      - "127.0.0.1:${PWNIX_OWASP_WRONGSECRETS_HOST_PORT:-${RT_OWASP_WRONGSECRETS_HOST_PORT:-3102}}:8080"
     healthcheck:
       test:
         - CMD-SHELL
@@ -268,14 +268,14 @@ services:
   # dind/rtd/rtw-only; never attached to control or dind-net.
   #
   # lab-apt-net defaults to subnet 172.33.10.0/24 with static IP:
-  #   samba-ad  172.33.10.10 (RT_SAMBA_REALM=LAB.RT, RT_SAMBA_DOMAIN=LAB)
-  # Override RT_LAB_APT_SUBNET and RT_LAB_APT_IP together when that subnet is
-  # already allocated. RT_SAMBA_ADMIN_PASSWORD has no default: the entrypoint
+  #   samba-ad  172.33.10.10 (PWNIX_SAMBA_REALM=LAB.RT, PWNIX_SAMBA_DOMAIN=LAB)
+  # Override PWNIX_LAB_APT_SUBNET and PWNIX_LAB_APT_IP together when that subnet is
+  # already allocated. PWNIX_SAMBA_ADMIN_PASSWORD has no default: the entrypoint
   # fails with a clear error when it is unset. Never reuse lab credentials
   # outside the lab or expose this profile to an untrusted network.
-  # RT_SAMBA_SEED_FIXTURES defaults to "0": deterministic fixture principals
+  # PWNIX_SAMBA_SEED_FIXTURES defaults to "0": deterministic fixture principals
   # (svc_sql with an SPN, alice, bob, rt_operator) are seeded only when the
-  # operator explicitly sets it to "1" and supplies RT_SAMBA_USER_PASSWORD.
+  # operator explicitly sets it to "1" and supplies PWNIX_SAMBA_USER_PASSWORD.
   samba-ad:
     build:
       context: .
@@ -283,14 +283,14 @@ services:
     profiles: ["lab-apt"]
     hostname: samba-ad
     environment:
-      RT_SAMBA_REALM: "${RT_SAMBA_REALM:-LAB.RT}"
-      RT_SAMBA_DOMAIN: "${RT_SAMBA_DOMAIN:-LAB}"
-      RT_SAMBA_ADMIN_PASSWORD: "${RT_SAMBA_ADMIN_PASSWORD:-}"
-      RT_SAMBA_USER_PASSWORD: "${RT_SAMBA_USER_PASSWORD:-}"
-      RT_SAMBA_SEED_FIXTURES: "${RT_SAMBA_SEED_FIXTURES:-0}"
+      PWNIX_SAMBA_REALM: "${PWNIX_SAMBA_REALM:-${RT_SAMBA_REALM:-LAB.RT}}"
+      PWNIX_SAMBA_DOMAIN: "${PWNIX_SAMBA_DOMAIN:-${RT_SAMBA_DOMAIN:-LAB}}"
+      PWNIX_SAMBA_ADMIN_PASSWORD: "${PWNIX_SAMBA_ADMIN_PASSWORD:-${RT_SAMBA_ADMIN_PASSWORD:-}}"
+      PWNIX_SAMBA_USER_PASSWORD: "${PWNIX_SAMBA_USER_PASSWORD:-${RT_SAMBA_USER_PASSWORD:-}}"
+      PWNIX_SAMBA_SEED_FIXTURES: "${PWNIX_SAMBA_SEED_FIXTURES:-${RT_SAMBA_SEED_FIXTURES:-0}}"
     networks:
       lab-apt-net:
-        ipv4_address: "${RT_LAB_APT_IP:-172.33.10.10}"
+        ipv4_address: "${PWNIX_LAB_APT_IP:-${RT_LAB_APT_IP:-172.33.10.10}}"
     healthcheck:
       test:
         - CMD-SHELL
@@ -315,9 +315,9 @@ services:
   # Optional QEMU Windows VM profile (V2 U1 skeleton; no host KVM/network
   # privileges). The named volume holds windows.qcow2 and any VM overlays.
   # Base image provisioning contract for runtime.QEMURuntime: Create validates
-  # <DataDir>/vm-images/<ref> (or RT_QEMU_IMAGE_DIR when wired) on the rtw
+  # <DataDir>/vm-images/<ref> (or PWNIX_QEMU_IMAGE_DIR when wired) on the rtw
   # filesystem AND the qemu-img/qemu-system-x86_64 helpers read /data/<ref>
-  # from dind's named DataVolume matching RT_QEMU_DATA_VOLUME (default
+  # from dind's named DataVolume matching PWNIX_QEMU_DATA_VOLUME (default
   # rt-lab-vm-images). Operators must provision the same base qcow2 into both
   # locations before creating a VM; otherwise real helpers fail closed with a
   # missing backing file. QEMU Reset also requires a prior Snapshot and a
@@ -326,10 +326,10 @@ services:
   # NOTE: this compose service builds a host-daemon image named
   # <project>-qemu-windows; it does NOT create rt-qemu-runner:local inside
   # dind. runtime.QEMURuntime talks to dind and launches helper/runner
-  # containers from RT_QEMU_RUNNER_IMAGE (default rt-qemu-runner:local), so
+  # containers from PWNIX_QEMU_RUNNER_IMAGE (default rt-qemu-runner:local), so
   # operators must separately build/load that image into dind. Likewise the
   # rt-lab-vm-images volume below is on the host daemon while the runtime's
-  # RT_QEMU_DATA_VOLUME (default rt-lab-vm-images) is resolved in dind.
+  # PWNIX_QEMU_DATA_VOLUME (default rt-lab-vm-images) is resolved in dind.
   qemu-windows:
     build:
       context: .
@@ -350,13 +350,13 @@ networks:
   lab-net:
     ipam:
       config:
-        - subnet: "${RT_LAB_SUBNET:-172.31.240.0/24}"
+        - subnet: "${PWNIX_LAB_SUBNET:-${RT_LAB_SUBNET:-172.31.240.0/24}}"
   lab-cloud-net:
     internal: true
   lab-apt-net:
     ipam:
       config:
-        - subnet: "${RT_LAB_APT_SUBNET:-172.33.10.0/24}"
+        - subnet: "${PWNIX_LAB_APT_SUBNET:-${RT_LAB_APT_SUBNET:-172.33.10.0/24}}"
 
 volumes:
   go-mod:

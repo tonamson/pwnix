@@ -271,7 +271,7 @@ func TestM7Phase3ArgBuildersFixedArgvAndRejections(t *testing.T) {
 		require.Equal(t, []string{
 			"/usr/local/bin/rt-rubeus", "--action", "asktgt",
 			"--domain", "corp.example", "--dc", "dc01.corp.example",
-			"--credential-ref", "cred-1", "--user", "{{RT_CRED_USER}}", "--password", "{{RT_CRED_PASSWORD}}",
+			"--credential-ref", "cred-1", "--user", "{{PWNIX_CRED_USER}}", "--password", "{{PWNIX_CRED_PASSWORD}}",
 		}, argv)
 		argv, err = buildRubeusArgs(m, map[string]any{
 			"action": "asreproast", "domain": "corp.example", "dc": "dc01.corp.example",

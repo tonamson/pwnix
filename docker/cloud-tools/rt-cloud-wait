@@ -5,7 +5,7 @@
 # that marker exists does this entrypoint exec the fixed wrapper command.
 set -eu
 ready_path="/run/rt-cloud/.ready"
-max_ticks="${RT_CLOUD_WAIT_TICKS:-120}"
+max_ticks="${PWNIX_CLOUD_WAIT_TICKS:-120}"
 tick=0
 while [ ! -e "$ready_path" ]; do
   tick=$((tick + 1))

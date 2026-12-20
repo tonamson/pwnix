@@ -1095,18 +1095,18 @@ func TestIntelToolsDockerfileMatchesRepoFile(t *testing.T) {
 func TestBuildToolEnvStripsSensitiveKeys(t *testing.T) {
 	proxyURL := "http://eng:secret@rtguard:8080"
 	env := buildToolEnv(map[string]string{
-		"SAFE":                 "ok",
-		"GIT_AUTHOR_NAME":      "Dev",
-		"GIT_AUTHOR_EMAIL":     "dev@example.com",
-		"NVD_API_KEY":          "nvd-secret",
-		"BRAVE_API_KEY":        "brave-secret",
-		"GITHUB_TOKEN":         "ghp_secret",
-		"DB_PASSWORD":          "pw",
-		"AWS_SECRET_ACCESS":    "x",
-		"APIKEY":               "y",
-		"AUTH_TOKEN":           "auth-secret",
-		"AUTHORIZATION":        "Bearer z",
-		"RT_GUARD_ADMIN_TOKEN": "admin-secret",
+		"SAFE":                    "ok",
+		"GIT_AUTHOR_NAME":         "Dev",
+		"GIT_AUTHOR_EMAIL":        "dev@example.com",
+		"NVD_API_KEY":             "nvd-secret",
+		"BRAVE_API_KEY":           "brave-secret",
+		"GITHUB_TOKEN":            "ghp_secret",
+		"DB_PASSWORD":             "pw",
+		"AWS_SECRET_ACCESS":       "x",
+		"APIKEY":                  "y",
+		"AUTH_TOKEN":              "auth-secret",
+		"AUTHORIZATION":           "Bearer z",
+		"PWNIX_GUARD_ADMIN_TOKEN": "admin-secret",
 	}, proxyURL)
 	joined := strings.Join(env, "\n")
 	for _, secret := range []string{"nvd-secret", "brave-secret", "ghp_secret", "pw", "admin-secret", "=x", "=y", "auth-secret", "Bearer z"} {
@@ -1396,9 +1396,9 @@ func TestEnsureGuardFlowAndHardening(t *testing.T) {
 	body := decodeBodyMap(t, req.Body)
 	require.Equal(t, "rtguard:local", body["Image"])
 	require.Equal(t, map[string]string{
-		"RT_GUARD_ADMIN_TOKEN": "guard-admin-token",
-		"RT_GUARD_PROXY_ADDR":  ":8080",
-		"RT_GUARD_ADMIN_ADDR":  "172.29.0.2:18080",
+		"PWNIX_GUARD_ADMIN_TOKEN": "guard-admin-token",
+		"PWNIX_GUARD_PROXY_ADDR":  ":8080",
+		"PWNIX_GUARD_ADMIN_ADDR":  "172.29.0.2:18080",
 	}, envMap(t, body["Env"]))
 	require.Equal(t, "65532:65532", body["User"])
 	exposed, ok := body["ExposedPorts"].(map[string]any)
@@ -1742,8 +1742,8 @@ func TestEnsureGuardResolvedBindIPAndConfigurableNetworking(t *testing.T) {
 
 	createBody := decodeBodyMap(t, fe.requestsFor("container-create")[0].Body)
 	env := envMap(t, createBody["Env"])
-	require.Equal(t, "172.30.0.2:18080", env["RT_GUARD_ADMIN_ADDR"])
-	require.Equal(t, ":8080", env["RT_GUARD_PROXY_ADDR"])
+	require.Equal(t, "172.30.0.2:18080", env["PWNIX_GUARD_ADMIN_ADDR"])
+	require.Equal(t, ":8080", env["PWNIX_GUARD_PROXY_ADDR"])
 	hc := hostConfigOf(t, createBody)
 	entries := hc["PortBindings"].(map[string]any)["18080/tcp"].([]any)
 	require.Len(t, entries, 1)

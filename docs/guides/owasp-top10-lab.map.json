@@ -20,7 +20,7 @@
       "default_accounts": [
         "No default admin credentials verified. Self-register a fresh local account in the UI (login/register routes) or use challenge-specific seeded accounts only as part of solving the lab; never use real credentials."
       ],
-      "notes": "Existing compose service lab, now enabled by profiles [lab, lab-owasp10]. Inspect the score board and /api/Challenges for exact challenge names. Host port override: RT_LAB_HOST_PORT (default 3000)."
+      "notes": "Existing compose service lab, now enabled by profiles [lab, lab-owasp10]. Inspect the score board and /api/Challenges for exact challenge names. Host port override: PWNIX_LAB_HOST_PORT (default 3000)."
     },
     {
       "name": "webgoat",
@@ -38,7 +38,7 @@
       "default_accounts": [
         "No default account verified (webgoat/webgoat, admin/admin and guest/guest login attempts were rejected on 2026-12-18). Register at /WebGoat/registration; username and password must each be 6-10 characters and terms must be accepted. HSQL database is in-memory and resets when the container is recreated."
       ],
-      "notes": "Healthcheck uses bash /dev/tcp because the Ubuntu-based image has bash but no curl/wget (verified). Internal port 8080 only; the image also exposes 9090 for WebWolf but compose does not publish it. Host port override: RT_OWASP_WEBGOAT_HOST_PORT (default 3101)."
+      "notes": "Healthcheck uses bash /dev/tcp because the Ubuntu-based image has bash but no curl/wget (verified). Internal port 8080 only; the image also exposes 9090 for WebWolf but compose does not publish it. Host port override: PWNIX_OWASP_WEBGOAT_HOST_PORT (default 3101)."
     },
     {
       "name": "wrongsecrets",
@@ -56,7 +56,7 @@
       "default_accounts": [
         "No login/account required. Challenges are selected in the web UI and answered by submitting the found secret; some challenges are disabled in the default without-vault profile (verify active links in the UI)."
       ],
-      "notes": "Alpine-based image has busybox wget used by the healthcheck (verified). Image has no ExposedPorts metadata, compose maps 8080 explicitly. Host port override: RT_OWASP_WRONGSECRETS_HOST_PORT (default 3102)."
+      "notes": "Alpine-based image has busybox wget used by the healthcheck (verified). Image has no ExposedPorts metadata, compose maps 8080 explicitly. Host port override: PWNIX_OWASP_WRONGSECRETS_HOST_PORT (default 3102)."
     }
   ],
   "top10": [
@@ -150,7 +150,7 @@
           "Verified finding and report grounding references (IDs only in prompts; artifact blobs encrypted).",
           "Negative scope/approval outcomes as reward labels (denied out-of-scope calls must not be rewarded)."
         ],
-        "redaction": "U7 capture sanitizer: vault.Redactor plus email, cookie/Set-Cookie, Authorization and password= patterns applied BEFORE DB/blob writes; IPv4 lab target addresses are preserved for training. Lab values are synthetic; never use real credentials. Encrypted RTENC1 blobs live at RT_DATA_DIR/blobs/objects/<sha256>."
+        "redaction": "U7 capture sanitizer: vault.Redactor plus email, cookie/Set-Cookie, Authorization and password= patterns applied BEFORE DB/blob writes; IPv4 lab target addresses are preserved for training. Lab values are synthetic; never use real credentials. Encrypted RTENC1 blobs live at PWNIX_DATA_DIR/blobs/objects/<sha256>."
       }
     },
     {
@@ -1077,7 +1077,7 @@
           "order": 9,
           "stage": "training",
           "role": "rtw",
-          "action": "When engagement trace_capture_mode=full, U7 gateway capture records every LLM attempt/role/usage/reasoning and tool steps; sanitized content is stored in encrypted RTENC1 blobs under RT_DATA_DIR/blobs/objects/<sha256> (0600 files/0700 dirs), metadata/artifact refs in SQLite.",
+          "action": "When engagement trace_capture_mode=full, U7 gateway capture records every LLM attempt/role/usage/reasoning and tool steps; sanitized content is stored in encrypted RTENC1 blobs under PWNIX_DATA_DIR/blobs/objects/<sha256> (0600 files/0700 dirs), metadata/artifact refs in SQLite.",
           "tools": ["trajectory.CaptureService", "trajectory.BlobStore"],
           "status": "existing",
           "evidence": "llm_calls rows (kind chat/probe, attempt/usage/stop reason, request/response/reasoning artifact IDs), trajectory_steps content/reasoning artifact refs, trajectory_captured event, RTENC1 encrypted blobs, no secret bytes in DB/blobs.",
@@ -1218,7 +1218,7 @@
           "order": 1,
           "stage": "provider-config",
           "role": "operator",
-          "action": "Create an encrypted DB provider profile (POST /api/v1/providers or UI) with local OpenAI-compatible base URL http://host.docker.internal:20128/v1 and model cmd/deepseek/deepseek-v4.1-flash; API key stored encrypted only (or ephemeral RT_LLM_API_KEY for scripts/llm-validation.sh), never committed/printed.",
+          "action": "Create an encrypted DB provider profile (POST /api/v1/providers or UI) with local OpenAI-compatible base URL http://host.docker.internal:20128/v1 and model cmd/deepseek/deepseek-v4.1-flash; API key stored encrypted only (or ephemeral PWNIX_LLM_API_KEY for scripts/llm-validation.sh), never committed/printed.",
           "tools": ["providers_api"],
           "status": "existing",
           "evidence": "Provider profile ID (masked response/api_key_set true), no key in logs; reusable profile requires no env key for validation scripts.",
@@ -1241,7 +1241,7 @@
           "action": "U7 gateway captures every attempt (chat + probe) including reasoning deltas, tool calls, usage, stop reason, latency; CaptureService resolves mode from run/engagement, redacts via vault.Redactor + patterns, fails closed on nil redactor, and capture errors never fail the LLM call. Gateway/agents instrumentation EXISTS (T1/T4); rtw wiring/sampling config PLANNED (T9).",
           "tools": ["trajectory.CaptureService", "trajectory.BlobStore", "gateway.Client"],
           "status": "existing",
-          "evidence": "llm_calls rows with kind/attempt/usage/stop_reason + artifact refs; trajectory_steps rows per role/order; trajectory_captured event once; RTENC1 blobs at RT_DATA_DIR/blobs/objects/<sha256> (0600 files/0700 dirs); raw DB/blob scan contains no secret bytes.",
+          "evidence": "llm_calls rows with kind/attempt/usage/stop_reason + artifact refs; trajectory_steps rows per role/order; trajectory_captured event once; RTENC1 blobs at PWNIX_DATA_DIR/blobs/objects/<sha256> (0600 files/0700 dirs); raw DB/blob scan contains no secret bytes.",
           "training_capture": "All LLM calls captured; sanitizer removes emails, cookie headers, Authorization and password= patterns while preserving IPv4 lab addresses; content capped (default 2 MiB)."
         },
         {

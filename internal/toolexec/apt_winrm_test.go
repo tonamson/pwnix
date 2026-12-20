@@ -162,8 +162,8 @@ func TestWinRMExecRequiresCredsAndScriptSize(t *testing.T) {
 	wantArgv := []string{
 		"/opt/rt/bin/rt-winrm-ps.py",
 		"--host", "10.20.30.40",
-		"--user", "{{RT_CRED_USER}}",
-		"--password", "{{RT_CRED_PASSWORD}}",
+		"--user", "{{PWNIX_CRED_USER}}",
+		"--password", "{{PWNIX_CRED_PASSWORD}}",
 		"--port", "5985",
 		"--script-b64", encoded,
 	}

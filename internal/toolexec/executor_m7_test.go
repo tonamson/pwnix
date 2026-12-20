@@ -1680,7 +1680,7 @@ func TestM7Phase3CredentialResolverMaterialRedacted(t *testing.T) {
 	toolName := fmt.Sprintf("cred_lab_action_%d", time.Now().UnixNano())
 	require.NoError(t, toolcatalog.RegisterArgBuilder(toolName, func(m toolcatalog.Manifest, args map[string]any, _ toolcatalog.ArgBuildContext) ([]string, error) {
 		out := append([]string(nil), m.ArgvPrefix...)
-		return append(out, "{{RT_CRED_PASSWORD}}"), nil
+		return append(out, "{{PWNIX_CRED_PASSWORD}}"), nil
 	}))
 	m := toolcatalog.Manifest{
 		Name: toolName, Description: "cred lab test", Pack: policy.PackPhase3,

@@ -477,7 +477,7 @@ All routes require existing bearer auth, strict JSON (`DisallowUnknownFields`), 
 
 ### 15.2 Gated lab tests
 
-- `RT_CRYPTO_LAB=1` with `docker compose --profile crypto-lab` runs:
+- `PWNIX_CRYPTO_LAB=1` with `docker compose --profile crypto-lab` runs:
   - Anvil/Hardhat: deploy 3 ERC20 + native, generate wallet, write key into fixture target config, scan → inspect → plan → sweep → verify; source balances zero, destination balances equal; before/after evidence; tx hash/receipt/confirmations.
   - `solana-test-validator`: airdrop SOL, create 2 SPL mints/token accounts, fixture key, sweep/verify.
   - `bitcoind -regtest`: generate blocks, fund wallet UTXOs, fixture WIF, sweep/verify.

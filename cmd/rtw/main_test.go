@@ -101,10 +101,10 @@ func TestGenerateAdminToken(t *testing.T) {
 }
 
 func TestRtwConfigDefaultsUsedByV2Wiring(t *testing.T) {
-	t.Setenv("RT_DATA_DIR", filepath.Join(t.TempDir(), "data"))
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(t.TempDir(), "data"))
 	for _, key := range []string{
-		"RT_MAX_CONCURRENT_NODES", "RT_SESSION_TTL", "RT_RECONCILE_INTERVAL", "RT_MIN_LAB_REPLAYS",
-		"RT_QEMU_IMAGE_DIR", "RT_QEMU_RUNNER_IMAGE", "RT_QEMU_DATA_VOLUME",
+		"PWNIX_MAX_CONCURRENT_NODES", "PWNIX_SESSION_TTL", "PWNIX_RECONCILE_INTERVAL", "PWNIX_MIN_LAB_REPLAYS",
+		"PWNIX_QEMU_IMAGE_DIR", "PWNIX_QEMU_RUNNER_IMAGE", "PWNIX_QEMU_DATA_VOLUME",
 	} {
 		t.Setenv(key, "")
 	}

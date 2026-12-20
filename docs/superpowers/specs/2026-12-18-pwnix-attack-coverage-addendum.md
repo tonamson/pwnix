@@ -74,7 +74,7 @@ The harness already owns most offensive primitives. M9 is a *composition and val
   - Cleanup: SMB uploaded file removed through a fixed scoped command and verified; staged artifacts expire by retention; OAST session lifecycle is U5's; C2 uploads are removed by `exfil_c2_send` cleanup. SMB and C2 actions, which mutate target state, each register a `cleanup_actions` row and attestation; HTTP/DNS actions record the U5 OAST session lifecycle and staged-artifact TTL in their result instead of a second cleanup row.
 - **`exfil_c2_send` internal tool**: uploads the staged canary through an existing U3 C2 session (`file_upload`) assigned to the target, approval class `exfiltration`, max 1 MiB, fixed remote path allowlist, canary binding as above, cleanup + attestation, `T1041`.
 - **Explicitly excluded**: physical exfiltration (`T1052`, `T1052.001`), any real third-party service (Dropbox, Pastebin, GitHub, Telegram, webhooks outside the harness), and any real user/target data. The only data is synthetic canaries.
-- Tests use fake HTTP/DNS/SMB/C2 listeners; env-gated live checks run only with `RT_M9_TARGET_SMOKE=1` and an assigned target, and record truthful skips. No fake success.
+- Tests use fake HTTP/DNS/SMB/C2 listeners; env-gated live checks run only with `PWNIX_M9_TARGET_SMOKE=1` and an assigned target, and record truthful skips. No fake success.
 
 ### 2.4 Stealth / Defense impairment (TA0005 / TA0112) — assigned target only
 
@@ -96,7 +96,7 @@ The harness already owns most offensive primitives. M9 is a *composition and val
 
 ### 2.5 Purple-team detection validation
 
-- **Sigma ingestion** into the existing U2 `kb_detection_rules` table + `kb_detection_rules_fts` through the U2 offline pack path (`curator.OfflinePackStore.IngestPack`, invoked by `cmd/rtsigmafetch --ingest`). No new table, no migration, and M9 writes no `RT_KB_PACKS_DIR`.
+- **Sigma ingestion** into the existing U2 `kb_detection_rules` table + `kb_detection_rules_fts` through the U2 offline pack path (`curator.OfflinePackStore.IngestPack`, invoked by `cmd/rtsigmafetch --ingest`). No new table, no migration, and M9 writes no `PWNIX_KB_PACKS_DIR`.
   - Source: pinned `SigmaHQ/sigma` archive (commit + SHA-256 verified at execution), curated allowlist of Windows/Linux/network rules whose logsource maps to M9 telemetry.
   - Strict YAML parse (≤256 KiB/rule), ATT&CK tag mapping from `attack.tXXXX[.YYY]`, required title/id/level/logsource/detection.
   - U2 pack provenance `{source:"sigmahq", source_url, source_version:<commit>, fetched_at}` (the exact envelope fields), license copied verbatim from the pinned upstream LICENSE (expected DRL-1.1 for rules; verified, never guessed), trust `untrusted`; per-rule path/SHA-256 are recorded in the M9 ingest-manifest JSON file because the U2 strict envelope has no per-rule provenance field.
@@ -112,7 +112,7 @@ The harness already owns most offensive primitives. M9 is a *composition and val
 - **Coverage runner**: executes a curated technique list through an M9 assigned-target atomic adapter over U3 `emulation.Catalog` and the target's WinRM/session (not the lab-gated `emulation.Runner`), collects telemetry, loads Sigma rules by technique from the U2 KB, matches, and produces:
   - a coverage report artifact (Markdown + JSON): per technique `detected|missed|no_rule|not_executed|unsupported_rule`, matching rule IDs, telemetry sources, executed test IDs, skip reasons;
   - an ATT&CK Navigator layer produced by reusing U4 `report.BuildAttackNavigatorLayer` over a `report.Document` populated only with executed techniques (detected score 100, missed score 50 following U4's existing verified/partial mapping, unexecuted absent).
-- No fake detections: a technique is `detected` only when a real Sigma rule matches a real collected telemetry event. Deterministic fixtures prove positive and negative cases. Env-gated live runs (`RT_M9_TARGET_PURPLE=1`) record actual results or a truthful skip.
+- No fake detections: a technique is `detected` only when a real Sigma rule matches a real collected telemetry event. Deterministic fixtures prove positive and negative cases. Env-gated live runs (`PWNIX_M9_TARGET_PURPLE=1`) record actual results or a truthful skip.
 
 ### 2.6 Impact simulation (TA0040) — non-destructive by default
 
@@ -288,7 +288,7 @@ Explicitly out of scope for M9, with reasons:
 - Fake HTTP/DNS/SMB/C2 listeners and fake WinRM/dind/atomic runners for deterministic e2e; no real third-party network. These are test fixtures, not a deployed laboratory.
 - Security tests: no arbitrary destination, no real user data, no secret in any persisted surface, scope and fingerprint mismatch denied even with approval, approval replay/double-consume/expiry/tamper rejected, cleanup attestation, no host command; impact default-false, missing owner confirmation, Supervisor self-approval and incomplete preconditions all denied before side effects.
 - Purple-team determinism: positive and negative telemetry fixtures per curated rule; a technique is never `detected` without a matching rule+event pair.
-- Env-gated live checks against the assigned target: `RT_M9_TARGET_SMOKE=1` (collection/exfil/stealth/impact/initial access) and `RT_M9_TARGET_PURPLE=1` (coverage) print explicit skips when the assigned target or its services are absent and record actual results otherwise.
+- Env-gated live checks against the assigned target: `PWNIX_M9_TARGET_SMOKE=1` (collection/exfil/stealth/impact/initial access) and `PWNIX_M9_TARGET_PURPLE=1` (coverage) print explicit skips when the assigned target or its services are absent and record actual results otherwise.
 - Full Docker verification: `docker compose run --rm gotool go test ./... -count=1`, `go vet`, `gofmt`, `go build`, race subset, `docker compose run --rm web npm test` and `npm run build` with config restore, U6 pin verification, M8 CI script.
 - U6 hand-off re-verification: after M9 artifacts/routes/approval kind exist, re-run the U6 retention reference schema-audit, backup/restore/drill, security route and secret scans, metrics required-table checks and certification subset; record actual results or exact skip reasons in the acceptance report.
 - Docs contract test: the ATT&CK matrix in `docs/guides/attack-coverage.md` matches `attcoverage.Techniques()` exactly.

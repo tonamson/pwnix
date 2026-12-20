@@ -371,10 +371,10 @@ func TestWeb2ToolImageCapabilitiesAndSkips(t *testing.T) {
 }
 
 // realDindClientForTest returns a client for the real dind engine used by
-// gated build tests. It is only called after the RT_DIND_IMAGE_BUILD gate.
+// gated build tests. It is only called after the PWNIX_DIND_IMAGE_BUILD gate.
 func realDindClientForTest(t *testing.T) *dind.Client {
 	t.Helper()
-	host := strings.TrimSpace(os.Getenv("RT_DIND_HOST"))
+	host := strings.TrimSpace(os.Getenv("PWNIX_DIND_HOST"))
 	if host == "" {
 		host = strings.TrimSpace(os.Getenv("DOCKER_HOST"))
 	}
@@ -429,8 +429,8 @@ func runHardenedImageSmokeInDind(t *testing.T, client *dind.Client, imageRef, sc
 }
 
 func TestWeb2ToolImageBuildInDind(t *testing.T) {
-	if os.Getenv("RT_DIND_IMAGE_BUILD") != "1" {
-		t.Skip("set RT_DIND_IMAGE_BUILD=1 and run from a container attached to dind-net (docker compose run --rm gotool-dind) to build and smoke-test rt-tools-web2:local in real dind")
+	if os.Getenv("PWNIX_DIND_IMAGE_BUILD") != "1" {
+		t.Skip("set PWNIX_DIND_IMAGE_BUILD=1 and run from a container attached to dind-net (docker compose run --rm gotool-dind) to build and smoke-test rt-tools-web2:local in real dind")
 	}
 	client := realDindClientForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)

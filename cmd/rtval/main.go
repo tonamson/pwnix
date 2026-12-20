@@ -7,7 +7,7 @@
 //
 // It never logs request bodies containing secrets and never writes the
 // provider API key or operator auth token to logs, errors, or the summary.
-// RT_LLM_API_KEY is optional: when a provider profile with the configured name
+// PWNIX_LLM_API_KEY is optional: when a provider profile with the configured name
 // already exists (its key is stored encrypted in the DB), rtval reuses it; the
 // key is only needed to create a new provider profile.
 package main
@@ -30,6 +30,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"pwnix/internal/envx"
 )
 
 const (
@@ -112,63 +114,63 @@ func configFromEnv(getenv func(string) string) (Config, error) {
 		return def
 	}
 	cfg := Config{
-		APIURL:       strings.TrimRight(get("RT_API_URL", defaultAPIURL), "/"),
-		AuthToken:    strings.TrimSpace(getenv("RT_AUTH_TOKEN")),
-		LLMBaseURL:   strings.TrimRight(get("RT_LLM_BASE_URL", defaultLLMBaseURL), "/"),
-		LLMModel:     get("RT_LLM_MODEL", defaultLLMModel),
-		LLMAPIKey:    strings.TrimSpace(getenv("RT_LLM_API_KEY")),
-		ProviderName: get("RT_LLM_PROVIDER_NAME", defaultProviderName),
-		LabIP:        get("RT_LAB_IP", defaultLabIP),
-		LabPort:      get("RT_LAB_PORT", defaultLabPort),
-		Goal:         strings.TrimSpace(getenv("RT_GOAL")),
+		APIURL:       strings.TrimRight(get("PWNIX_API_URL", defaultAPIURL), "/"),
+		AuthToken:    strings.TrimSpace(getenv("PWNIX_AUTH_TOKEN")),
+		LLMBaseURL:   strings.TrimRight(get("PWNIX_LLM_BASE_URL", defaultLLMBaseURL), "/"),
+		LLMModel:     get("PWNIX_LLM_MODEL", defaultLLMModel),
+		LLMAPIKey:    strings.TrimSpace(getenv("PWNIX_LLM_API_KEY")),
+		ProviderName: get("PWNIX_LLM_PROVIDER_NAME", defaultProviderName),
+		LabIP:        get("PWNIX_LAB_IP", defaultLabIP),
+		LabPort:      get("PWNIX_LAB_PORT", defaultLabPort),
+		Goal:         strings.TrimSpace(getenv("PWNIX_GOAL")),
 		Timeout:      defaultTimeout,
 		PollInterval: defaultPollInterval,
 		HTTPTimeout:  defaultHTTPTimeout,
-		KeepRateRule: strings.TrimSpace(getenv("RT_KEEP_RATE_RULE")) == "1",
-		OutPath:      strings.TrimSpace(getenv("RT_VALIDATION_OUT")),
+		KeepRateRule: strings.TrimSpace(getenv("PWNIX_KEEP_RATE_RULE")) == "1",
+		OutPath:      strings.TrimSpace(getenv("PWNIX_VALIDATION_OUT")),
 	}
 	if cfg.AuthToken == "" {
-		return Config{}, errors.New("RT_AUTH_TOKEN is required")
+		return Config{}, errors.New("PWNIX_AUTH_TOKEN is required")
 	}
 	if u, err := url.Parse(cfg.APIURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return Config{}, errors.New("RT_API_URL must be an http(s) URL")
+		return Config{}, errors.New("PWNIX_API_URL must be an http(s) URL")
 	}
 	if u, err := url.Parse(cfg.LLMBaseURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return Config{}, errors.New("RT_LLM_BASE_URL must be an http(s) URL")
+		return Config{}, errors.New("PWNIX_LLM_BASE_URL must be an http(s) URL")
 	}
 	if cfg.ProviderName == "" {
-		return Config{}, errors.New("RT_LLM_PROVIDER_NAME must not be empty")
+		return Config{}, errors.New("PWNIX_LLM_PROVIDER_NAME must not be empty")
 	}
 	if net.ParseIP(cfg.LabIP) == nil {
-		return Config{}, errors.New("RT_LAB_IP must be a valid IP address")
+		return Config{}, errors.New("PWNIX_LAB_IP must be a valid IP address")
 	}
 	port, err := strconv.Atoi(cfg.LabPort)
 	if err != nil || port <= 0 || port > 65535 {
-		return Config{}, errors.New("RT_LAB_PORT must be a valid TCP port")
+		return Config{}, errors.New("PWNIX_LAB_PORT must be a valid TCP port")
 	}
-	if raw := strings.TrimSpace(getenv("RT_BUDGET_TOKENS")); raw != "" {
+	if raw := strings.TrimSpace(getenv("PWNIX_BUDGET_TOKENS")); raw != "" {
 		v, err := strconv.Atoi(raw)
 		if err != nil || v < 0 {
-			return Config{}, errors.New("RT_BUDGET_TOKENS must be a non-negative integer")
+			return Config{}, errors.New("PWNIX_BUDGET_TOKENS must be a non-negative integer")
 		}
 		cfg.BudgetTokens = v
 	}
-	if raw := getenv("RT_VALIDATION_TIMEOUT"); strings.TrimSpace(raw) != "" {
-		d, err := parseDurationSetting("RT_VALIDATION_TIMEOUT", raw, defaultTimeout)
+	if raw := getenv("PWNIX_VALIDATION_TIMEOUT"); strings.TrimSpace(raw) != "" {
+		d, err := parseDurationSetting("PWNIX_VALIDATION_TIMEOUT", raw, defaultTimeout)
 		if err != nil {
 			return Config{}, err
 		}
 		cfg.Timeout = d
 	}
-	if raw := getenv("RT_APPROVAL_POLL_INTERVAL"); strings.TrimSpace(raw) != "" {
-		d, err := parseDurationSetting("RT_APPROVAL_POLL_INTERVAL", raw, defaultPollInterval)
+	if raw := getenv("PWNIX_APPROVAL_POLL_INTERVAL"); strings.TrimSpace(raw) != "" {
+		d, err := parseDurationSetting("PWNIX_APPROVAL_POLL_INTERVAL", raw, defaultPollInterval)
 		if err != nil {
 			return Config{}, err
 		}
 		cfg.PollInterval = d
 	}
-	if raw := getenv("RT_HTTP_TIMEOUT"); strings.TrimSpace(raw) != "" {
-		d, err := parseDurationSetting("RT_HTTP_TIMEOUT", raw, defaultHTTPTimeout)
+	if raw := getenv("PWNIX_HTTP_TIMEOUT"); strings.TrimSpace(raw) != "" {
+		d, err := parseDurationSetting("PWNIX_HTTP_TIMEOUT", raw, defaultHTTPTimeout)
 		if err != nil {
 			return Config{}, err
 		}
@@ -181,17 +183,17 @@ func configFromEnv(getenv func(string) string) (Config, error) {
 }
 
 func main() {
-	os.Exit(runMain(os.Args[1:], os.Getenv, os.Stderr, os.Stdout))
+	os.Exit(runMain(os.Args[1:], envx.Getenv, os.Stderr, os.Stdout))
 }
 
 func runMain(args []string, getenv func(string) string, stderr, stdout io.Writer) int {
 	fs := flag.NewFlagSet("rtval", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	outFlag := fs.String("out", "", "write validation summary JSON to this path (overrides RT_VALIDATION_OUT; empty prints to stdout)")
+	outFlag := fs.String("out", "", "write validation summary JSON to this path (overrides PWNIX_VALIDATION_OUT; empty prints to stdout)")
 	timeoutFlag := fs.String("timeout", "", "poll timeout override in seconds or Go duration (e.g. 1800 or 30m)")
 	keepFlag := fs.Bool("keep-rate-rule", false, "keep the temporary rate limit rule after the run")
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: rtval [flags]\n\nDrives an OWASP lab + local LLM validation run against the Pwnix API.\nConfiguration is read from RT_* environment variables; secrets are never printed.\n\nFlags:\n")
+		fmt.Fprintf(stderr, "Usage: rtval [flags]\n\nDrives an OWASP lab + local LLM validation run against the Pwnix API.\nConfiguration is read from PWNIX_* environment variables; secrets are never printed.\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -1007,7 +1009,7 @@ func execute(ctx context.Context, cfg Config, logw io.Writer) (summary *Summary,
 				log.printf("leaving pre-existing rate rule %s in place (not created by rtval)", summary.RateRuleID)
 			case cfg.KeepRateRule:
 				summary.RateRuleKept = true
-				log.printf("keeping temporary rate rule %s (RT_KEEP_RATE_RULE=1)", summary.RateRuleID)
+				log.printf("keeping temporary rate rule %s (PWNIX_KEEP_RATE_RULE=1)", summary.RateRuleID)
 			default:
 				cleanCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 				err := client.deleteRateRule(cleanCtx, summary.RateRuleID)
@@ -1044,10 +1046,10 @@ func execute(ctx context.Context, cfg Config, logw io.Writer) (summary *Summary,
 			summary.ProviderCreated = false
 			var mismatch []string
 			if p.BaseURL != cfg.LLMBaseURL {
-				mismatch = append(mismatch, "existing provider profile base_url differs from requested RT_LLM_BASE_URL")
+				mismatch = append(mismatch, "existing provider profile base_url differs from requested PWNIX_LLM_BASE_URL")
 			}
 			if p.DefaultModel != cfg.LLMModel {
-				mismatch = append(mismatch, fmt.Sprintf("existing provider profile default_model %q differs from requested RT_LLM_MODEL %q", p.DefaultModel, cfg.LLMModel))
+				mismatch = append(mismatch, fmt.Sprintf("existing provider profile default_model %q differs from requested PWNIX_LLM_MODEL %q", p.DefaultModel, cfg.LLMModel))
 			}
 			if len(mismatch) > 0 {
 				summary.ProviderReusedMismatch = true
@@ -1055,7 +1057,7 @@ func execute(ctx context.Context, cfg Config, logw io.Writer) (summary *Summary,
 				log.printf("WARN: reusing existing provider profile %s with configuration mismatch: %s", p.ID, strings.Join(mismatch, "; "))
 			}
 			if cfg.LLMAPIKey == "" {
-				log.printf("reusing existing provider profile %s (RT_LLM_API_KEY not provided; using the stored encrypted key)", p.ID)
+				log.printf("reusing existing provider profile %s (PWNIX_LLM_API_KEY not provided; using the stored encrypted key)", p.ID)
 			} else {
 				log.printf("reusing existing provider profile %s", p.ID)
 			}
@@ -1064,8 +1066,8 @@ func execute(ctx context.Context, cfg Config, logw io.Writer) (summary *Summary,
 	}
 	if summary.ProviderProfileID == "" {
 		if cfg.LLMAPIKey == "" {
-			err := fmt.Errorf("no existing provider profile named %q and RT_LLM_API_KEY is not set; store the provider profile via the API/UI or set RT_LLM_API_KEY to create it", cfg.ProviderName)
-			log.printf("provider profile not found and RT_LLM_API_KEY is not set")
+			err := fmt.Errorf("no existing provider profile named %q and PWNIX_LLM_API_KEY is not set; store the provider profile via the API/UI or set PWNIX_LLM_API_KEY to create it", cfg.ProviderName)
+			log.printf("provider profile not found and PWNIX_LLM_API_KEY is not set")
 			return fail(outcomeError, err)
 		}
 		created, err := client.createProvider(ctx, providerCreateRequest{

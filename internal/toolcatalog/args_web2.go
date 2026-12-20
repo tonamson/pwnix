@@ -215,7 +215,7 @@ func buildNiktoArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]string
 		"-nocheck",
 		"-maxtime", "120",
 		"-Pause", "1",
-		"-useproxy", "{{RT_PROXY_URL}}",
+		"-useproxy", "{{PWNIX_PROXY_URL}}",
 	}, nil
 }
 

@@ -20,15 +20,16 @@ import (
 	"syscall"
 	"time"
 
+	"pwnix/internal/envx"
 	"pwnix/internal/logging"
 	"pwnix/internal/rtnet"
 )
 
 const (
-	envAdminToken  = "RT_RTNET_ADMIN_TOKEN"
-	envAdminAddr   = "RT_RTNET_ADMIN_ADDR"
-	envDNSAddr     = "RT_RTNET_DNS_ADDR"
-	envEgressIface = "RT_RTNET_EGRESS_IFACE"
+	envAdminToken  = "PWNIX_RTNET_ADMIN_TOKEN"
+	envAdminAddr   = "PWNIX_RTNET_ADMIN_ADDR"
+	envDNSAddr     = "PWNIX_RTNET_DNS_ADDR"
+	envEgressIface = "PWNIX_RTNET_EGRESS_IFACE"
 
 	defaultAdminAddr   = "0.0.0.0:18081"
 	defaultDNSAddr     = "0.0.0.0:53"
@@ -282,10 +283,10 @@ type runtimeDeps struct {
 }
 
 func main() {
-	logger := logging.New(os.Getenv("RT_LOG_LEVEL"), os.Stdout)
+	logger := logging.New(envx.Getenv("PWNIX_LOG_LEVEL"), os.Stdout)
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, logger, os.Getenv, runtimeDeps{}); err != nil {
+	if err := run(ctx, logger, envx.Getenv, runtimeDeps{}); err != nil {
 		logger.Error("rtnet exited", "error", err)
 		os.Exit(1)
 	}

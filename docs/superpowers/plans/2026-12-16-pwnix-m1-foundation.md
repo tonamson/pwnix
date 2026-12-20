@@ -50,10 +50,10 @@ import (
 
 func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
-	t.Setenv("RT_HTTP_ADDR", "")
-	t.Setenv("RT_LOG_LEVEL", "")
-	t.Setenv("RT_WORKER_ID", "w-test")
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_HTTP_ADDR", "")
+	t.Setenv("PWNIX_LOG_LEVEL", "")
+	t.Setenv("PWNIX_WORKER_ID", "w-test")
 
 	cfg, err := Load()
 	require.NoError(t, err)
@@ -217,7 +217,7 @@ type Config struct {
 }
 
 func Load() (Config, error) {
-	dataDir := strings.TrimSpace(os.Getenv("RT_DATA_DIR"))
+	dataDir := strings.TrimSpace(os.Getenv("PWNIX_DATA_DIR"))
 	if dataDir == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
@@ -234,9 +234,9 @@ func Load() (Config, error) {
 		DBPath:        filepath.Join(abs, "rt.db"),
 		MasterKeyPath: filepath.Join(abs, "master.key"),
 		AuthTokenPath: filepath.Join(abs, "auth.token"),
-		HTTPAddr:      envOr("RT_HTTP_ADDR", "127.0.0.1:8787"),
-		LogLevel:      envOr("RT_LOG_LEVEL", "info"),
-		WorkerID:      envOr("RT_WORKER_ID", defaultWorkerID()),
+		HTTPAddr:      envOr("PWNIX_HTTP_ADDR", "127.0.0.1:8787"),
+		LogLevel:      envOr("PWNIX_LOG_LEVEL", "info"),
+		WorkerID:      envOr("PWNIX_WORKER_ID", defaultWorkerID()),
 	}, nil
 }
 
@@ -4495,8 +4495,8 @@ Append `rtd` and `rtw` services to `compose.yaml` under `services:`:
       context: .
       dockerfile: docker/rtd.Dockerfile
     environment:
-      RT_DATA_DIR: /data
-      RT_HTTP_ADDR: 0.0.0.0:8787
+      PWNIX_DATA_DIR: /data
+      PWNIX_HTTP_ADDR: 0.0.0.0:8787
     ports:
       - "127.0.0.1:8787:8787"
     volumes:
@@ -4513,7 +4513,7 @@ Append `rtd` and `rtw` services to `compose.yaml` under `services:`:
       context: .
       dockerfile: docker/rtw.Dockerfile
     environment:
-      RT_DATA_DIR: /data
+      PWNIX_DATA_DIR: /data
       DOCKER_HOST: tcp://dind:2375
     volumes:
       - rt-data:/data

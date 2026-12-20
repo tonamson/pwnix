@@ -445,8 +445,8 @@ func TestCaptureE2E(t *testing.T) {
 
 	exportCmd := exec.CommandContext(ctx, binPath, "-out", "sft-e2e", "-format", "sft")
 	exportCmd.Env = append(os.Environ(),
-		"RT_DATA_DIR="+dataDir,
-		"RT_LLM_API_KEY="+e2eKnownSecret,
+		"PWNIX_DATA_DIR="+dataDir,
+		"PWNIX_LLM_API_KEY="+e2eKnownSecret,
 	)
 	var exportStdout, exportStderr bytes.Buffer
 	exportCmd.Stdout = &exportStdout

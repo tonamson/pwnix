@@ -422,12 +422,12 @@ func TestAPTToolImageBasePullAndInspectFailure(t *testing.T) {
 // TestBuildToolImageInDind is the guarded real-dind verification for Task 6:
 // it lazily builds rt-tools-apt:local in dind, then runs version/import/path
 // smoke inside a hardened non-root read-only-rootfs container with writable
-// tmpfs /tmp and no network. Skipped unless RT_DIND_IMAGE_BUILD=1.
+// tmpfs /tmp and no network. Skipped unless PWNIX_DIND_IMAGE_BUILD=1.
 func TestBuildToolImageInDind(t *testing.T) {
-	if os.Getenv("RT_DIND_IMAGE_BUILD") != "1" {
-		t.Skip("RT_DIND_IMAGE_BUILD=1 not set; skipping real dind APT tool image build smoke")
+	if os.Getenv("PWNIX_DIND_IMAGE_BUILD") != "1" {
+		t.Skip("PWNIX_DIND_IMAGE_BUILD=1 not set; skipping real dind APT tool image build smoke")
 	}
-	host := strings.TrimSpace(os.Getenv("RT_DIND_HOST"))
+	host := strings.TrimSpace(os.Getenv("PWNIX_DIND_HOST"))
 	if host == "" {
 		host = strings.TrimSpace(os.Getenv("DOCKER_HOST"))
 	}

@@ -511,11 +511,11 @@ func TestCloudEnvProjectAndGuardProxyHelpers(t *testing.T) {
 }
 
 // TestCloudSecretInjectionRealDind is the guarded real-dind smoke for the
-// post-start secret injection contract. It is skipped unless RT_M7_LAB_SMOKE=1
+// post-start secret injection contract. It is skipped unless PWNIX_M7_LAB_SMOKE=1
 // and the cloud tools image is already built in dind.
 func TestCloudSecretInjectionRealDind(t *testing.T) {
-	if os.Getenv("RT_M7_LAB_SMOKE") != "1" {
-		t.Skip("reason: RT_M7_LAB_SMOKE not set; real dind cloud secret injection smoke skipped")
+	if os.Getenv("PWNIX_M7_LAB_SMOKE") != "1" {
+		t.Skip("reason: PWNIX_M7_LAB_SMOKE not set; real dind cloud secret injection smoke skipped")
 	}
 	client := realDindClientForTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
@@ -524,7 +524,7 @@ func TestCloudSecretInjectionRealDind(t *testing.T) {
 	present, err := client.ImageInspect(ctx, cloudToolsImage)
 	require.NoError(t, err)
 	if !present {
-		t.Skipf("reason: %s is not built in dind; run TestCloudToolsLiveBuild with RT_TOOLS_BUILD_LIVE=1 first", cloudToolsImage)
+		t.Skipf("reason: %s is not built in dind; run TestCloudToolsLiveBuild with PWNIX_TOOLS_BUILD_LIVE=1 first", cloudToolsImage)
 	}
 
 	pids := int64(64)
@@ -657,7 +657,7 @@ func runCloudWrapper(t *testing.T, repoPath, execPath string, args []string, clo
 	tmp := filepath.Join(t.TempDir(), "wrapper.sh")
 	require.NoError(t, os.WriteFile(tmp, []byte(wrapper), 0o755))
 	cmd := exec.Command("sh", append([]string{tmp}, args...)...)
-	cmd.Env = append(os.Environ(), "RT_CLOUD_DIR="+cloudDir)
+	cmd.Env = append(os.Environ(), "PWNIX_CLOUD_DIR="+cloudDir)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

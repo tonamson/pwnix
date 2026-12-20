@@ -884,9 +884,9 @@ func (m *Manager) EnsureGuard(ctx context.Context, adminToken string) (GuardEndp
 	spec := dind.ContainerSpec{
 		Image: m.guardImage(),
 		Env: []string{
-			"RT_GUARD_ADMIN_TOKEN=" + adminToken,
-			"RT_GUARD_PROXY_ADDR=:" + strconv.Itoa(proxyListenPort),
-			"RT_GUARD_ADMIN_ADDR=" + net.JoinHostPort(staticIP, strconv.Itoa(guardAdminPortInBox)),
+			"PWNIX_GUARD_ADMIN_TOKEN=" + adminToken,
+			"PWNIX_GUARD_PROXY_ADDR=:" + strconv.Itoa(proxyListenPort),
+			"PWNIX_GUARD_ADMIN_ADDR=" + net.JoinHostPort(staticIP, strconv.Itoa(guardAdminPortInBox)),
 		},
 		User: "65532:65532",
 		ExposedPorts: map[string]struct{}{
@@ -1228,7 +1228,11 @@ func isSensitiveEnvKey(key string) bool {
 	if upper == "" {
 		return true
 	}
-	if strings.HasPrefix(upper, "RT_GUARD_") || strings.HasPrefix(upper, "RT_RTNET_") {
+	// PWNIX_GUARD_/PWNIX_RTNET_ carry control-plane admin tokens; the legacy
+	// RT_GUARD_/RT_RTNET_ names are still honored so old operator env never
+	// leaks into tool containers.
+	if strings.HasPrefix(upper, "PWNIX_GUARD_") || strings.HasPrefix(upper, "PWNIX_RTNET_") ||
+		strings.HasPrefix(upper, "RT_GUARD_") || strings.HasPrefix(upper, "RT_RTNET_") {
 		return true
 	}
 	for _, marker := range []string{
@@ -1249,7 +1253,8 @@ func buildToolEnv(base map[string]string, proxyURL string) []string {
 		if k == "" || isSensitiveEnvKey(k) {
 			continue
 		}
-		if strings.HasPrefix(strings.ToUpper(k), "RT_GUARD_") {
+		if strings.HasPrefix(strings.ToUpper(k), "PWNIX_GUARD_") ||
+			strings.HasPrefix(strings.ToUpper(k), "RT_GUARD_") {
 			continue
 		}
 		merged[k] = v

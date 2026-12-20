@@ -556,7 +556,7 @@ func run() error {
 }
 
 // captureModeResolver derives the per-call capture mode from the global
-// RT_TRACE_CAPTURE gate (off|metadata|full), the engagement trace_capture_mode
+// PWNIX_TRACE_CAPTURE gate (off|metadata|full), the engagement trace_capture_mode
 // override, and the TraceSampleRate probability using math/rand/v2 per
 // process. The global mode acts as a ceiling and default-off kill switch: both
 // global and engagement modes must be non-off, so the default configuration
@@ -596,7 +596,7 @@ func captureModeResolver(st *store.Store, global domain.TraceCaptureMode, sample
 	}
 }
 
-// assistantCaptureModeResolver applies the same RT_TRACE_CAPTURE_MODE ceiling
+// assistantCaptureModeResolver applies the same PWNIX_TRACE_CAPTURE_MODE ceiling
 // and sample rate as captureModeResolver to the global
 // assistant_trace_capture_mode setting (the assistant has no engagement).
 func assistantCaptureModeResolver(st *store.Store, global domain.TraceCaptureMode, sampleRate float64, sample func() float64) func(context.Context) domain.TraceCaptureMode {

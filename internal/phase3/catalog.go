@@ -865,7 +865,7 @@ func BuildRubeusArgv(action, domainRaw, dcRaw, credentialRef string) ([]string, 
 		"--dc", dc,
 	}
 	if spec.RequiresCredentials {
-		argv = append(argv, "--credential-ref", credentialRef, "--user", "{{RT_CRED_USER}}", "--password", "{{RT_CRED_PASSWORD}}")
+		argv = append(argv, "--credential-ref", credentialRef, "--user", "{{PWNIX_CRED_USER}}", "--password", "{{PWNIX_CRED_PASSWORD}}")
 	}
 	return argv, nil
 }
@@ -895,7 +895,7 @@ func ResolveRubeusCredential(ctx context.Context, resolver RubeusCredentialResol
 			// material.
 			return RubeusCredential{}, ErrCredentialResolverUnavailable
 		}
-		// BuildRubeusArgv always emits the {{RT_CRED_PASSWORD}} placeholder for
+		// BuildRubeusArgv always emits the {{PWNIX_CRED_PASSWORD}} placeholder for
 		// credentialed actions, so Nthash-only (empty password) material is
 		// rejected rather than silently producing an unusable command.
 		if strings.TrimSpace(mat.User) == "" || strings.TrimSpace(mat.Password) == "" {

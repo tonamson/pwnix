@@ -778,7 +778,7 @@ func (o *OfflinePackStore) Refresh(ctx context.Context) (PackRefreshResult, erro
 	}
 	dir := strings.TrimSpace(o.Dir)
 	if dir == "" {
-		return result, fmt.Errorf("%w: set RT_KB_PACKS_DIR", ErrNoPackDir)
+		return result, fmt.Errorf("%w: set PWNIX_KB_PACKS_DIR", ErrNoPackDir)
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {

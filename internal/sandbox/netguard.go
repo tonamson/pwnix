@@ -176,10 +176,10 @@ func (m *Manager) EnsureNet(ctx context.Context, adminToken string) (GuardEndpoi
 	spec := dind.ContainerSpec{
 		Image: m.rtnetImage(),
 		Env: []string{
-			"RT_RTNET_ADMIN_TOKEN=" + adminToken,
-			"RT_RTNET_ADMIN_ADDR=0.0.0.0:" + portStr,
-			"RT_RTNET_ADMIN_PORT=" + portStr,
-			"RT_RTNET_DNS_ADDR=0.0.0.0:53",
+			"PWNIX_RTNET_ADMIN_TOKEN=" + adminToken,
+			"PWNIX_RTNET_ADMIN_ADDR=0.0.0.0:" + portStr,
+			"PWNIX_RTNET_ADMIN_PORT=" + portStr,
+			"PWNIX_RTNET_DNS_ADDR=0.0.0.0:53",
 		},
 		ExposedPorts: map[string]struct{}{
 			portStr + "/tcp": {},

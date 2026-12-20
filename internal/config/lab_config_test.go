@@ -14,10 +14,10 @@ import (
 
 func TestLoadLabConfigDefaults(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
-	t.Setenv("RT_LAB_RECONCILE_SECONDS", "")
-	t.Setenv("RT_LAB_WINE_IMAGE", "")
-	t.Setenv("RT_LAB_QEMU_IMAGE", "")
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_LAB_RECONCILE_SECONDS", "")
+	t.Setenv("PWNIX_LAB_WINE_IMAGE", "")
+	t.Setenv("PWNIX_LAB_QEMU_IMAGE", "")
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, 60*time.Second, cfg.LabReconcileInterval)
@@ -27,11 +27,11 @@ func TestLoadLabConfigDefaults(t *testing.T) {
 
 func TestLoadLabConfigEnvOverridesAndValidation(t *testing.T) {
 	dir := t.TempDir()
-	t.Setenv("RT_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
 
-	t.Setenv("RT_LAB_RECONCILE_SECONDS", "15")
-	t.Setenv("RT_LAB_WINE_IMAGE", "rt-lab-wine-dev:local")
-	t.Setenv("RT_LAB_QEMU_IMAGE", "rt-lab-qemu:local")
+	t.Setenv("PWNIX_LAB_RECONCILE_SECONDS", "15")
+	t.Setenv("PWNIX_LAB_WINE_IMAGE", "rt-lab-wine-dev:local")
+	t.Setenv("PWNIX_LAB_QEMU_IMAGE", "rt-lab-qemu:local")
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.Equal(t, 15*time.Second, cfg.LabReconcileInterval)
@@ -39,7 +39,7 @@ func TestLoadLabConfigEnvOverridesAndValidation(t *testing.T) {
 	require.Equal(t, "rt-lab-qemu:local", cfg.LabQEMUImage)
 
 	// Zero reconcile interval is allowed (disables periodic scheduling).
-	t.Setenv("RT_LAB_RECONCILE_SECONDS", "0")
+	t.Setenv("PWNIX_LAB_RECONCILE_SECONDS", "0")
 	cfg, err = Load()
 	require.NoError(t, err)
 	require.Zero(t, cfg.LabReconcileInterval)
@@ -48,23 +48,23 @@ func TestLoadLabConfigEnvOverridesAndValidation(t *testing.T) {
 		key string
 		val string
 	}{
-		{"RT_LAB_RECONCILE_SECONDS", "-1"},
-		{"RT_LAB_RECONCILE_SECONDS", "abc"},
-		{"RT_LAB_WINE_IMAGE", "docker.io/rt-lab-wine:local"},
-		{"RT_LAB_WINE_IMAGE", "rt-lab-wine"},
-		{"RT_LAB_WINE_IMAGE", "rt-lab-wine:local:extra"},
-		{"RT_LAB_WINE_IMAGE", "rt-lab-wine:local..x"},
-		{"RT_LAB_WINE_IMAGE", "RT_LAB-wine:local"},
-		{"RT_LAB_WINE_IMAGE", "rt-Lab-wine:local"},
-		{"RT_LAB_WINE_IMAGE", "rt-lab-wine:bad/tag"},
-		{"RT_LAB_QEMU_IMAGE", "http://rt-lab-qemu:local"},
-		{"RT_LAB_QEMU_IMAGE", "rt-lab-qemu:local:extra"},
-		{"RT_LAB_QEMU_IMAGE", "rt-lab-qemu"},
+		{"PWNIX_LAB_RECONCILE_SECONDS", "-1"},
+		{"PWNIX_LAB_RECONCILE_SECONDS", "abc"},
+		{"PWNIX_LAB_WINE_IMAGE", "docker.io/rt-lab-wine:local"},
+		{"PWNIX_LAB_WINE_IMAGE", "rt-lab-wine"},
+		{"PWNIX_LAB_WINE_IMAGE", "rt-lab-wine:local:extra"},
+		{"PWNIX_LAB_WINE_IMAGE", "rt-lab-wine:local..x"},
+		{"PWNIX_LAB_WINE_IMAGE", "PWNIX_LAB-wine:local"},
+		{"PWNIX_LAB_WINE_IMAGE", "rt-Lab-wine:local"},
+		{"PWNIX_LAB_WINE_IMAGE", "rt-lab-wine:bad/tag"},
+		{"PWNIX_LAB_QEMU_IMAGE", "http://rt-lab-qemu:local"},
+		{"PWNIX_LAB_QEMU_IMAGE", "rt-lab-qemu:local:extra"},
+		{"PWNIX_LAB_QEMU_IMAGE", "rt-lab-qemu"},
 	} {
 		t.Run(tc.key+"="+tc.val, func(t *testing.T) {
-			t.Setenv("RT_LAB_RECONCILE_SECONDS", "60")
-			t.Setenv("RT_LAB_WINE_IMAGE", "")
-			t.Setenv("RT_LAB_QEMU_IMAGE", "")
+			t.Setenv("PWNIX_LAB_RECONCILE_SECONDS", "60")
+			t.Setenv("PWNIX_LAB_WINE_IMAGE", "")
+			t.Setenv("PWNIX_LAB_QEMU_IMAGE", "")
 			t.Setenv(tc.key, tc.val)
 			_, err := Load()
 			require.Error(t, err)
@@ -155,24 +155,24 @@ func TestLabConfigComposeAPTAndWindowsProfileContract(t *testing.T) {
 
 	env, ok := samba["environment"].(map[string]any)
 	require.True(t, ok, "samba-ad environment must be a map")
-	require.Equal(t, "${RT_SAMBA_SEED_FIXTURES:-0}", env["RT_SAMBA_SEED_FIXTURES"],
+	require.Equal(t, "${PWNIX_SAMBA_SEED_FIXTURES:-${RT_SAMBA_SEED_FIXTURES:-0}}", env["PWNIX_SAMBA_SEED_FIXTURES"],
 		"fixture seeding must be opt-in with an explicit 0 default")
-	require.Equal(t, "${RT_SAMBA_USER_PASSWORD:-}", env["RT_SAMBA_USER_PASSWORD"],
+	require.Equal(t, "${PWNIX_SAMBA_USER_PASSWORD:-${RT_SAMBA_USER_PASSWORD:-}}", env["PWNIX_SAMBA_USER_PASSWORD"],
 		"fixture user password must have no baked-in default")
-	require.Equal(t, "${RT_SAMBA_ADMIN_PASSWORD:-}", env["RT_SAMBA_ADMIN_PASSWORD"],
+	require.Equal(t, "${PWNIX_SAMBA_ADMIN_PASSWORD:-${RT_SAMBA_ADMIN_PASSWORD:-}}", env["PWNIX_SAMBA_ADMIN_PASSWORD"],
 		"admin password must have no baked-in default")
 	memberDF, err := os.ReadFile(filepath.Join("..", "..", "docker", "lab-apt-member.Dockerfile"))
 	require.NoError(t, err)
 	require.Contains(t, string(memberDF), "FROM alpine:3.22@sha256:",
 		"lab member base image must be digest-pinned")
-	require.Equal(t, "${RT_SAMBA_REALM:-LAB.RT}", env["RT_SAMBA_REALM"])
-	require.Equal(t, "${RT_SAMBA_DOMAIN:-LAB}", env["RT_SAMBA_DOMAIN"])
+	require.Equal(t, "${PWNIX_SAMBA_REALM:-${RT_SAMBA_REALM:-LAB.RT}}", env["PWNIX_SAMBA_REALM"])
+	require.Equal(t, "${PWNIX_SAMBA_DOMAIN:-${RT_SAMBA_DOMAIN:-LAB}}", env["PWNIX_SAMBA_DOMAIN"])
 
 	// Lab env flags are script-side; the daemon must ignore them safely.
-	t.Setenv("RT_DATA_DIR", filepath.Join(t.TempDir(), "data"))
-	t.Setenv("RT_SAMBA_SEED_FIXTURES", "1")
-	t.Setenv("RT_LAB_GOAD_DIR", "/operator/goad-checkout")
-	t.Setenv("RT_LAB_APT_LIVE", "1")
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(t.TempDir(), "data"))
+	t.Setenv("PWNIX_SAMBA_SEED_FIXTURES", "1")
+	t.Setenv("PWNIX_LAB_GOAD_DIR", "/operator/goad-checkout")
+	t.Setenv("PWNIX_LAB_APT_LIVE", "1")
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.NotNil(t, cfg)
@@ -202,24 +202,24 @@ func TestLabConfigValidationHelpersGateAndKeepIsolation(t *testing.T) {
 			"%s must never run a global compose down", name)
 	}
 
-	require.Contains(t, validate, "RT_LAB_APT_LIVE")
-	require.Contains(t, validate, "RT_LAB_APT_PLAYBOOKS")
-	require.Contains(t, validate, "RT_SAMBA_SEED_FIXTURES=1")
+	require.Contains(t, validate, "PWNIX_LAB_APT_LIVE")
+	require.Contains(t, validate, "PWNIX_LAB_APT_PLAYBOOKS")
+	require.Contains(t, validate, "PWNIX_SAMBA_SEED_FIXTURES=1")
 	require.Contains(t, validate, "TestLabAPTPlaybookE2ELive")
-	require.Contains(t, validate, "RT_LAB_APT_ATTACH_DIND")
-	require.Contains(t, validate, "RT_LAB_APT_REAL_DIND")
-	require.Contains(t, validate, "RT_LAB_APT_LIVE and RT_LAB_APT_PLAYBOOKS not set")
+	require.Contains(t, validate, "PWNIX_LAB_APT_ATTACH_DIND")
+	require.Contains(t, validate, "PWNIX_LAB_APT_REAL_DIND")
+	require.Contains(t, validate, "PWNIX_LAB_APT_LIVE and PWNIX_LAB_APT_PLAYBOOKS not set")
 
-	require.Contains(t, goad, "RT_LAB_GOAD_DIR")
-	require.Contains(t, goad, "RT_LAB_GOAD_LIVE")
+	require.Contains(t, goad, "PWNIX_LAB_GOAD_DIR")
+	require.Contains(t, goad, "PWNIX_LAB_GOAD_LIVE")
 	require.NotContains(t, goad, "profiles: [")
 
 	require.Contains(t, windows, "windows.qcow2.sha256")
-	require.Contains(t, windows, "RT_LAB_WINDOWS_LIVE")
+	require.Contains(t, windows, "PWNIX_LAB_WINDOWS_LIVE")
 	require.NotContains(t, windows, "up -d --wait")
 	require.Contains(t, windows, "network_mode: none")
 
-	require.Contains(t, smoke, "RT_SAMBA_SEED_FIXTURES")
+	require.Contains(t, smoke, "PWNIX_SAMBA_SEED_FIXTURES")
 	require.Contains(t, smoke, "kinit")
 
 	entrypoint, err := os.ReadFile(filepath.Join("..", "..", "docker", "lab-samba-ad-entrypoint.sh"))

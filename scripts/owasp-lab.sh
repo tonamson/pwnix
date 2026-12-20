@@ -15,15 +15,15 @@ export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 
 LAB_SERVICES=(lab lab-webgoat lab-wrongsecrets)
 LAB_PROFILE="lab-owasp10"
-SMOKE_TIMEOUT="${RT_OWASP_SMOKE_TIMEOUT:-60}"
+SMOKE_TIMEOUT="${PWNIX_OWASP_SMOKE_TIMEOUT:-${RT_OWASP_SMOKE_TIMEOUT:-60}}"
 
-LAB_IP="${RT_LAB_IP:-172.31.240.10}"
-WEBGOAT_IP="${RT_OWASP_WEBGOAT_IP:-172.31.240.11}"
-WRONGSECRETS_IP="${RT_OWASP_WRONGSECRETS_IP:-172.31.240.12}"
+LAB_IP="${PWNIX_LAB_IP:-${RT_LAB_IP:-172.31.240.10}}"
+WEBGOAT_IP="${PWNIX_OWASP_WEBGOAT_IP:-${RT_OWASP_WEBGOAT_IP:-172.31.240.11}}"
+WRONGSECRETS_IP="${PWNIX_OWASP_WRONGSECRETS_IP:-${RT_OWASP_WRONGSECRETS_IP:-172.31.240.12}}"
 
-LAB_HOST_PORT="${RT_LAB_HOST_PORT:-3000}"
-WEBGOAT_HOST_PORT="${RT_OWASP_WEBGOAT_HOST_PORT:-3101}"
-WRONGSECRETS_HOST_PORT="${RT_OWASP_WRONGSECRETS_HOST_PORT:-3102}"
+LAB_HOST_PORT="${PWNIX_LAB_HOST_PORT:-${RT_LAB_HOST_PORT:-3000}}"
+WEBGOAT_HOST_PORT="${PWNIX_OWASP_WEBGOAT_HOST_PORT:-${RT_OWASP_WEBGOAT_HOST_PORT:-3101}}"
+WRONGSECRETS_HOST_PORT="${PWNIX_OWASP_WRONGSECRETS_HOST_PORT:-${RT_OWASP_WRONGSECRETS_HOST_PORT:-3102}}"
 
 LAB_HOST_URL="http://127.0.0.1:${LAB_HOST_PORT}"
 WEBGOAT_HOST_URL="http://127.0.0.1:${WEBGOAT_HOST_PORT}"
@@ -60,14 +60,14 @@ In-sandbox lab-net targets (reachable from dind rt-egress when configured):
 
 Environment overrides:
   COMPOSE_PROJECT_NAME             default pwnix (never use another project)
-  RT_LAB_HOST_PORT                 default 3000
-  RT_OWASP_WEBGOAT_HOST_PORT       default 3101
-  RT_OWASP_WRONGSECRETS_HOST_PORT  default 3102
-  RT_LAB_SUBNET                    default 172.31.240.0/24 (set with ALL IPs below)
-  RT_LAB_IP                        default 172.31.240.10
-  RT_OWASP_WEBGOAT_IP              default 172.31.240.11
-  RT_OWASP_WRONGSECRETS_IP         default 172.31.240.12
-  RT_OWASP_SMOKE_TIMEOUT           smoke retry window in seconds (default 60)
+  PWNIX_LAB_HOST_PORT                 default 3000
+  PWNIX_OWASP_WEBGOAT_HOST_PORT       default 3101
+  PWNIX_OWASP_WRONGSECRETS_HOST_PORT  default 3102
+  PWNIX_LAB_SUBNET                    default 172.31.240.0/24 (set with ALL IPs below)
+  PWNIX_LAB_IP                        default 172.31.240.10
+  PWNIX_OWASP_WEBGOAT_IP              default 172.31.240.11
+  PWNIX_OWASP_WRONGSECRETS_IP         default 172.31.240.12
+  PWNIX_OWASP_SMOKE_TIMEOUT           smoke retry window in seconds (default 60)
 
 WARNING: lab targets are intentionally vulnerable. Local validation only;
 never publish these ports or run on untrusted networks.

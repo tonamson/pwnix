@@ -17,7 +17,7 @@ LLM: provider profile `localhost` lưu mã hoá trong DB SQLite (`id 058c2fd2-c9
 | Scope rule | `ip 172.32.42.10` ports `3000` (`8be416ef-29be-46e5-9e71-819c308fbbd4`) |
 | Policy | `risk_based`, budget tokens `0` (unlimited), default approval behavior |
 | Rate rule | tạm thời `172.32.42.10` 120 rpm, burst 10, max_concurrent 2, DNS 60 (`3d380100-811c-4f1e-b893-48948ec7cd58`) — tạo và **xoá sau run** |
-| Lab IP override | `RT_LAB_SUBNET=172.32.42.0/24`, `RT_LAB_IP=172.32.42.10` (host đã dùng `172.31.0.0/16` cho stack khác nên phải override; lab host publish `127.0.0.1:3000`) |
+| Lab IP override | `PWNIX_LAB_SUBNET=172.32.42.0/24`, `PWNIX_LAB_IP=172.32.42.10` (host đã dùng `172.31.0.0/16` cho stack khác nên phải override; lab host publish `127.0.0.1:3000`) |
 | Thời gian | 2026-12-17T14:45:53Z → 15:00:43Z (~889.5s / 14m50s) |
 | Nodes | 6/6 done: plan, recon (39 attempts), analyst (4), exploit (16), verifier (19), report (1) |
 | Case items | 133: 74 observation, 30 finding, 28 hypothesis, 1 report note |
@@ -71,7 +71,7 @@ Exploit/verifier workers đã tạo 30 finding case items (gồm cả các findi
 - **Scope guard:** mọi request trong findings/observations đều tới `http://172.32.42.10:3000` (scope IP + port 3000); không thấy out-of-scope target/deny nào trong rtw logs. Tools chạy qua sandbox `rt-sandbox-web:local` trong `dind`, egress qua `rtguard`.
 - **Approval flow:** 74 yêu cầu `http_fetch` (risk medium) được tạo và auto-approved bởi vòng poll của `rtval`; mỗi lần duyệt có audit record trong summary (id, run_id, node_id, tool_invocation_id, proposed_action_json, risk, requested/expires/approved_at, reason, status). Không duyệt approval của engagement/run khác. Approval expiry 15 phút được tôn trọng; tất cả approval của run này đều `approved`.
 - **Rate limit:** rule tạm cho `172.32.42.10` (120 rpm, burst 10, max_concurrent 2) tạo trước run, **deleted=true** sau run; không gặp 429 do trần cao so với 74 request rải rác (~15 phút). Setting/rule API hoạt động; rule không để lại rác.
-- **Provider/key:** `rtval` dùng lại provider profile `localhost` trong DB **không cần `RT_LLM_API_KEY`**; log ghi `reusing existing provider profile ... (using the stored encrypted key)`. Không có key thô trong summary/log/events; provider test và trung tâm redaction hoạt động.
+- **Provider/key:** `rtval` dùng lại provider profile `localhost` trong DB **không cần `PWNIX_LLM_API_KEY`**; log ghi `reusing existing provider profile ... (using the stored encrypted key)`. Không có key thô trong summary/log/events; provider test và trung tâm redaction hoạt động.
 
 ## 4. Caveats & follow-up harness issues
 

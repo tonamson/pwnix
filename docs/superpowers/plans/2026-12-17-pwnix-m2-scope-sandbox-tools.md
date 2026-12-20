@@ -108,7 +108,7 @@ This plan implements the M2 core required for safe, scope-guarded, rate-limited 
 **Files:**
 - Create: `internal/dind/client.go`, `internal/dind/client_test.go`
 - Create: `internal/sandbox/manager.go`, `internal/sandbox/manager_test.go`
-- Modify: `internal/config/config.go` (`DockerHost` from `RT_DOCKER_HOST` default `tcp://dind:2375`; `AssetsDir` from `RT_ASSETS_DIR` default `/opt/rt-assets`)
+- Modify: `internal/config/config.go` (`DockerHost` from `PWNIX_DOCKER_HOST` default `tcp://dind:2375`; `AssetsDir` from `PWNIX_ASSETS_DIR` default `/opt/rt-assets`)
 - Modify: `docker/rtw.Dockerfile` (build stage builds `cmd/rtw`, `cmd/rtguard`, `cmd/rt-fetch`; runtime image copies binaries to `/usr/local/bin/rtw` and assets to `/opt/rt-assets/rtguard`, `/opt/rt-assets/rt-fetch`; keeps `ca-certificates`, non-root 65532, `/data` ownership)
 
 **Interfaces (dind):**
@@ -120,7 +120,7 @@ This plan implements the M2 core required for safe, scope-guarded, rate-limited 
 **Interfaces (sandbox):**
 - `Manager{Engine *dind.Client; AssetsDir, GuardImage, SandboxImage, GuardName string; GuardAdminPort int; Now func() time.Time}`; `NewManager(engine, assetsDir) *Manager` defaults GuardImage `rtguard:local`, SandboxImage `rt-sandbox-web:local`, GuardName `rtguard`, GuardAdminPort 18080.
 - `EnsureImages(ctx) error`: if missing, pull `alpine:3.22`, build `rtguard:local` from in-memory context (Dockerfile COPY `rtguard` binary, entrypoint, non-root user) and `rt-sandbox-web:local` (Dockerfile: alpine 3.22, apk add ca-certificates curl python3 bash, adduser uid 65532, COPY rt-fetch to `/usr/local/bin/rt-fetch`, create `/work` owned by 65532, USER 65532). Skip when ImageInspect reports present.
-- `EnsureGuard(ctx, adminToken) (GuardEndpoint{AdminURL string}, error)`: ensure inner `rt-egress` network; remove stale guard if present; create guard container on `rt-egress` with admin port `18080/tcp` published to `0.0.0.0:18080` (dind-net side), env `RT_GUARD_ADMIN_TOKEN`, hardening flags, start, wait admin `/admin/health` ready within 15s.
+- `EnsureGuard(ctx, adminToken) (GuardEndpoint{AdminURL string}, error)`: ensure inner `rt-egress` network; remove stale guard if present; create guard container on `rt-egress` with admin port `18080/tcp` published to `0.0.0.0:18080` (dind-net side), env `PWNIX_GUARD_ADMIN_TOKEN`, hardening flags, start, wait admin `/admin/health` ready within 15s.
 - `EnsureEngagementNetwork(ctx, engagementID, proxySecret) (NetworkInfo{Name, ProxyURL string}, error)`: create/reuse internal inner network `rt-eng-<shortid>`; connect guard container with alias `rtguard`; return proxy URL `http://<engagementID>:<proxySecret>@rtguard:8080`.
 - `RunTool(ctx, spec ToolRunSpec) (ToolRunResult, error)`: spec has EngagementID, RunID, ContainerName, Image, Cmd []string, Env map[string]string, NetworkName, ProxyURL string, Timeout time.Duration, Files map[string][]byte (paths like `/work/poc`). Creates ephemeral container with hardening (CapDrop ALL, SecurityOpt no-new-privileges, ReadOnlyRootfs true, Tmpfs `/tmp`, Memory 512 MiB, PidsLimit 256, NanoCPUs 500m, User `65532:65532`, NetworkMode internal network, no binds), adds proxy env vars (`HTTP_PROXY/HTTPS_PROXY/ALL_PROXY` and lowercase), uploads files via PutArchive tar, starts, waits with timeout (kill on timeout), reads logs, always removes container force. Result: ExitCode, Stdout, Stderr []byte, Duration.
 - Tests with fake engine: verify hardening flags, env, files tar, timeout kill/remove, cleanup on error, image build tar context presence.
@@ -149,7 +149,7 @@ This plan implements the M2 core required for safe, scope-guarded, rate-limited 
   - Rate limiting: call Limiter.Acquire(ctx, host, engagementID) (DNS acquire when resolving hostname); on `*ratelimit.LimitError` write 429 + `Retry-After` seconds + audit action `rate_limited`/`quota_exceeded`; otherwise release after response completes.
   - Forwarding: HTTP uses a custom transport dialing the validated IP; preserve method/path/body/headers except hop-by-hop/Proxy-Authorization; copy status/headers/body; CONNECT validates + rate limits then dials validated IP and tunnels bytes bidirectionally with 200 response. Do not follow redirects.
   - Audit allow/deny/429 with seq incrementing; thread-safe.
-- `cmd/rtguard/main.go`: env `RT_GUARD_ADMIN_TOKEN` (required), `RT_GUARD_PROXY_ADDR` (default `:8080`), `RT_GUARD_ADMIN_ADDR` (default `:18080`); JSON logging via internal/logging; graceful shutdown.
+- `cmd/rtguard/main.go`: env `PWNIX_GUARD_ADMIN_TOKEN` (required), `PWNIX_GUARD_PROXY_ADDR` (default `:8080`), `PWNIX_GUARD_ADMIN_ADDR` (default `:18080`); JSON logging via internal/logging; graceful shutdown.
 - Dockerfile matches runtime (alpine, non-root, ca-certificates, binary).
 
 **Tests:** httptest upstream with scope allowing `127.0.0.1` and port; allow succeeds through proxy; out-of-scope/excluded/port denied + audit; private IP allowed only with explicit IP rule; fail-closed missing snapshot/bad creds; 429 with Retry-After; admin auth/policy swap/audit paging; CONNECT allow/deny smoke; resolver errors deny.
@@ -208,7 +208,7 @@ This plan implements the M2 core required for safe, scope-guarded, rate-limited 
 ### Task 9: Lab compose + rtw provisioning wiring + real smoke
 
 **Files:**
-- Modify: `compose.yaml`: add `lab` service (profile `lab`, OWASP Juice Shop pinned image, `networks: lab-net` with static IP `172.31.240.10`, ports `127.0.0.1:3000:3000`); add `lab-net` with ipam subnet `172.31.240.0/24`; add `lab-net` to `dind` service networks; add `rtw` env `RT_DOCKER_HOST=tcp://dind:2375`, `RT_ASSETS_DIR=/opt/rt-assets` (already DOCKER_HOST exists).
+- Modify: `compose.yaml`: add `lab` service (profile `lab`, OWASP Juice Shop pinned image, `networks: lab-net` with static IP `172.31.240.10`, ports `127.0.0.1:3000:3000`); add `lab-net` with ipam subnet `172.31.240.0/24`; add `lab-net` to `dind` service networks; add `rtw` env `PWNIX_DOCKER_HOST=tcp://dind:2375`, `PWNIX_ASSETS_DIR=/opt/rt-assets` (already DOCKER_HOST exists).
 - Create: `scripts/rt-lab.sh` (or extend `scripts/rt-docker.sh`) for `lab-up`, `lab-down`, `lab-status`; create `scripts/lab-smoke.sh`.
 - Modify: `cmd/rtw/main.go`: on startup create dind client, `sandbox.NewManager`, ensure images, ensure guard (admin token generated from crypto/rand, pass to guard container + write to local memory), log ready; keep signal wait; exit non-zero on provisioning error.
 - Create: `internal/sandbox/guardclient.go` with `AdminClient{BaseURL, Token}` methods `Health(ctx)`, `PushPolicy(ctx, snapshot)`, `AuditSince(ctx, seq)`; tests with httptest.

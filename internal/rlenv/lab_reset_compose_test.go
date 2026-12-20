@@ -15,8 +15,8 @@ import (
 
 func TestComposeResetterBuildCommandsForLabProfiles(t *testing.T) {
 	t.Setenv("COMPOSE_PROJECT_NAME", "rt-u7-test")
-	t.Setenv("RT_LAB_SUBNET", "172.31.245.0/24")
-	t.Setenv("RT_LAB_IP", "172.31.245.10")
+	t.Setenv("PWNIX_LAB_SUBNET", "172.31.245.0/24")
+	t.Setenv("PWNIX_LAB_IP", "172.31.245.10")
 
 	cases := []struct {
 		lab     string
@@ -51,8 +51,8 @@ func TestComposeResetterBuildCommandsForLabProfiles(t *testing.T) {
 				"up", "-d", "--force-recreate", "--wait",
 			}, commands[1].Args)
 			require.Contains(t, commands[0].Env, "COMPOSE_PROJECT_NAME=rt-u7-test")
-			require.Contains(t, commands[0].Env, "RT_LAB_SUBNET=172.31.245.0/24")
-			require.Contains(t, commands[0].Env, "RT_LAB_IP=172.31.245.10")
+			require.Contains(t, commands[0].Env, "PWNIX_LAB_SUBNET=172.31.245.0/24")
+			require.Contains(t, commands[0].Env, "PWNIX_LAB_IP=172.31.245.10")
 			require.Equal(t, commands[0].Env, commands[1].Env)
 		})
 	}
@@ -60,8 +60,8 @@ func TestComposeResetterBuildCommandsForLabProfiles(t *testing.T) {
 
 func TestComposeResetterOverridesAndValidation(t *testing.T) {
 	t.Setenv("COMPOSE_PROJECT_NAME", "env-project")
-	t.Setenv("RT_LAB_SUBNET", "172.31.240.0/24")
-	t.Setenv("RT_LAB_IP", "172.31.240.10")
+	t.Setenv("PWNIX_LAB_SUBNET", "172.31.240.0/24")
+	t.Setenv("PWNIX_LAB_IP", "172.31.240.10")
 
 	r := &rlenv.ComposeLabResetter{
 		ProjectName: "rt-u7-override",
@@ -77,20 +77,20 @@ func TestComposeResetterOverridesAndValidation(t *testing.T) {
 		"--profile", "lab-apt", "down", "--remove-orphans",
 	}, commands[0].Args)
 	require.Contains(t, commands[0].Env, "COMPOSE_PROJECT_NAME=rt-u7-override")
-	require.Contains(t, commands[0].Env, "RT_LAB_SUBNET=172.31.246.0/24")
-	require.Contains(t, commands[0].Env, "RT_LAB_IP=172.31.246.10")
+	require.Contains(t, commands[0].Env, "PWNIX_LAB_SUBNET=172.31.246.0/24")
+	require.Contains(t, commands[0].Env, "PWNIX_LAB_IP=172.31.246.10")
 	require.NotContains(t, commands[0].Env, "COMPOSE_PROJECT_NAME=env-project")
 	require.Equal(t, "/src", commands[0].Dir)
 	require.Equal(t, "/src", commands[1].Dir)
 
 	t.Setenv("COMPOSE_PROJECT_NAME", "")
-	t.Setenv("RT_LAB_SUBNET", "")
-	t.Setenv("RT_LAB_IP", "")
+	t.Setenv("PWNIX_LAB_SUBNET", "")
+	t.Setenv("PWNIX_LAB_IP", "")
 	defaults, err := (&rlenv.ComposeLabResetter{}).BuildResetCommands(rlenv.ResetSpec{Lab: "lab-web"})
 	require.NoError(t, err)
 	require.Contains(t, defaults[0].Env, "COMPOSE_PROJECT_NAME=pwnix")
-	require.False(t, slices.Contains(defaults[0].Env, "RT_LAB_SUBNET="))
-	require.False(t, slices.Contains(defaults[0].Env, "RT_LAB_IP="))
+	require.False(t, slices.Contains(defaults[0].Env, "PWNIX_LAB_SUBNET="))
+	require.False(t, slices.Contains(defaults[0].Env, "PWNIX_LAB_IP="))
 
 	for _, tc := range []struct {
 		name     string
@@ -149,8 +149,8 @@ func TestComposeResetterResetRunsCommandsInOrder(t *testing.T) {
 }
 
 func TestComposeResetterLiveGuarded(t *testing.T) {
-	if os.Getenv("RT_LAB_RESET_LIVE") == "" {
-		t.Skip("RT_LAB_RESET_LIVE is not set; live compose lab reset skipped (default tests never invoke host Docker)")
+	if os.Getenv("PWNIX_LAB_RESET_LIVE") == "" {
+		t.Skip("PWNIX_LAB_RESET_LIVE is not set; live compose lab reset skipped (default tests never invoke host Docker)")
 	}
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("docker CLI unavailable on this runner; live compose lab reset skipped")

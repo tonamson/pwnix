@@ -801,14 +801,14 @@ func (e *Engine) startLabWorkload(ctx context.Context, svc *LabService, lab doma
 		Timeout:     5 * time.Minute,
 	}
 	envs := map[string]string{
-		"RT_LAB_KIND":         spec.Kind,
-		"RT_LAB_SERVICE_NAME": spec.ServiceName,
-		"RT_LAB_PORT":         strconv.Itoa(spec.Port),
-		"RT_LAB_MODE":         "isolated",
-		"RT_LAB_NETWORK":      networkName,
+		"PWNIX_LAB_KIND":         spec.Kind,
+		"PWNIX_LAB_SERVICE_NAME": spec.ServiceName,
+		"PWNIX_LAB_PORT":         strconv.Itoa(spec.Port),
+		"PWNIX_LAB_MODE":         "isolated",
+		"PWNIX_LAB_NETWORK":      networkName,
 	}
 	if spec.SourcePath != "" {
-		envs["RT_LAB_SOURCE_PATH"] = spec.SourcePath
+		envs["PWNIX_LAB_SOURCE_PATH"] = spec.SourcePath
 	}
 	wSpec := runtime.WorkloadSpec{
 		EngagementID: lab.EngagementID,

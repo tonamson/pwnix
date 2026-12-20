@@ -13,7 +13,7 @@ cd "$ROOT"
 # create duplicate resources.
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 
-LAB_APT_IP="${RT_LAB_APT_IP:-172.33.10.10}"
+LAB_APT_IP="${PWNIX_LAB_APT_IP:-${RT_LAB_APT_IP:-172.33.10.10}}"
 LAB_APT_SERVICE="samba-ad"
 MEMBER_SERVICE="member"
 
@@ -31,14 +31,14 @@ Commands:
 
 Environment overrides (set subnet and static IP together when 172.33.10.0/24
 is already allocated):
-  RT_LAB_APT_SUBNET   lab-apt-net subnet (default 172.33.10.0/24)
-  RT_LAB_APT_IP       samba-ad static IPv4 address (default 172.33.10.10)
-  RT_SAMBA_REALM      Samba realm (default LAB.RT)
-  RT_SAMBA_DOMAIN     Samba NetBIOS domain (default LAB)
-  RT_SAMBA_ADMIN_PASSWORD  required lab-only admin password (no default)
-  RT_SAMBA_SEED_FIXTURES   seed svc_sql/alice/bob/rt_operator when "1"
+  PWNIX_LAB_APT_SUBNET   lab-apt-net subnet (default 172.33.10.0/24)
+  PWNIX_LAB_APT_IP       samba-ad static IPv4 address (default 172.33.10.10)
+  PWNIX_SAMBA_REALM      Samba realm (default LAB.RT)
+  PWNIX_SAMBA_DOMAIN     Samba NetBIOS domain (default LAB)
+  PWNIX_SAMBA_ADMIN_PASSWORD  required lab-only admin password (no default)
+  PWNIX_SAMBA_SEED_FIXTURES   seed svc_sql/alice/bob/rt_operator when "1"
                            (default "0"; changes lab directory state)
-  RT_SAMBA_USER_PASSWORD   required fixture password when seeding is enabled;
+  PWNIX_SAMBA_USER_PASSWORD   required fixture password when seeding is enabled;
                            no default is baked into the repo or image
 
 Networking:
@@ -48,15 +48,15 @@ USAGE
 }
 
 require_seed_env() {
-  if [ -z "${RT_SAMBA_ADMIN_PASSWORD:-}" ]; then
-    echo "[rt-lab-apt] RT_SAMBA_ADMIN_PASSWORD is required (no baked-in default)" >&2
+  if [ -z "${PWNIX_SAMBA_ADMIN_PASSWORD:-${RT_SAMBA_ADMIN_PASSWORD:-}}" ]; then
+    echo "[rt-lab-apt] PWNIX_SAMBA_ADMIN_PASSWORD is required (no baked-in default)" >&2
     exit 2
   fi
-  if [ "${RT_SAMBA_SEED_FIXTURES:-0}" != "1" ]; then
+  if [ "${PWNIX_SAMBA_SEED_FIXTURES:-${RT_SAMBA_SEED_FIXTURES:-0}}" != "1" ]; then
     return 0
   fi
-  if [ -z "${RT_SAMBA_USER_PASSWORD:-}" ]; then
-    echo "[rt-lab-apt] RT_SAMBA_SEED_FIXTURES=1 requires RT_SAMBA_USER_PASSWORD" >&2
+  if [ -z "${PWNIX_SAMBA_USER_PASSWORD:-${RT_SAMBA_USER_PASSWORD:-}}" ]; then
+    echo "[rt-lab-apt] PWNIX_SAMBA_SEED_FIXTURES=1 requires PWNIX_SAMBA_USER_PASSWORD" >&2
     exit 2
   fi
 }

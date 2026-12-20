@@ -349,7 +349,7 @@ Add: `TestEVMAddressChecksumAndChainIDMismatch`, `TestEVMNoMainnetDefault`, `Tes
 **Files:**
 - Create: `internal/cryptoproof/lab/{evm.go,solana.go,bitcoin.go,fixture.go,lab_test.go}`
 - Create: `docker/crypto-lab-target.Dockerfile`, `docker/crypto-lab-target/main.go` or static fixture, `scripts/v5-crypto-lab-smoke.sh`
-- Modify: `compose.yaml` (`crypto-lab`, `crypto-tools` profiles), `internal/config/config.go` (+test for `RT_CRYPTO_LAB`, image refs/timeouts)
+- Modify: `compose.yaml` (`crypto-lab`, `crypto-tools` profiles), `internal/config/config.go` (+test for `PWNIX_CRYPTO_LAB`, image refs/timeouts)
 - Modify: Task 5 adapters only if lab config requires additive fields.
 
 **Interfaces:**
@@ -375,14 +375,14 @@ func TestLabSpecsNeverMainnetAndImagesPinned(t *testing.T) {
     }
 }
 func TestLabEVMEndToEndSweepFixture(t *testing.T) {
-    if os.Getenv("RT_CRYPTO_LAB") != "1" { t.Skip("RT_CRYPTO_LAB not set: Foundry/Anvil lab image not enabled") }
+    if os.Getenv("PWNIX_CRYPTO_LAB") != "1" { t.Skip("PWNIX_CRYPTO_LAB not set: Foundry/Anvil lab image not enabled") }
     // Up Anvil + 3 ERC20 + fixture target; scan fixture key; inspect; plan; sweep; verify.
     // Assert source native/token balances 0, destination balances equal before, tx receipt/confirmations,
     // evidence IDs/custody, verifier independent_rpc or shared_node with reason.
 }
 ```
 Add gated `TestLabSolanaEndToEndSweep`, `TestLabBitcoinEndToEndSweep`, `TestLabHardhatCompatibility` (optional), `TestLabMissingImageSkip` (unavailable image => exact capability skip, no fake), `TestLabIsolationNoEgress` (network internal/no host mount), `TestLabCleanup`.
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptoproof/lab -run "TestLabSpecs|TestLabMissing" -count=1'` → FAIL; then gated `RT_CRYPTO_LAB=1 docker compose run --rm gotool-dind sh -c 'go test ./internal/cryptoproof/lab -run "TestLabEVM|TestLabSolana|TestLabBitcoin" -count=1 -v'` → FAIL.
+- [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptoproof/lab -run "TestLabSpecs|TestLabMissing" -count=1'` → FAIL; then gated `PWNIX_CRYPTO_LAB=1 docker compose run --rm gotool-dind sh -c 'go test ./internal/cryptoproof/lab -run "TestLabEVM|TestLabSolana|TestLabBitcoin" -count=1 -v'` → FAIL.
 - [ ] **Step 3: Implement** provisioners with fixed argv/no shell, internal network, resource caps, non-root, no host mounts/socket; EVM Anvil (chain 31337) + deploy 3 ERC20/test mint; Solana `solana-test-validator --reset` + airdrop + 2 SPL mints; Bitcoin `bitcoind -regtest` + wallet/blocks/UTXOs; fixture target writes generated test key/seed into config/log; execute inside `gotool-dind`; add compose profiles with digest-pinned images (resolve/verify at execution; never guess), lazy build/pull; implement skip paths; cleanup/attestation.
 - [ ] **Step 4: Verify:** default `docker compose run --rm gotool sh -c 'go test ./internal/cryptoproof/lab -count=1'` → PASS with exact skips; gated Docker command above → PASS or recorded skip with reason; `docker compose run --rm gotool sh -c 'go vet ./... && test -z "$(gofmt -l .)"'`.
 - [ ] **Step 5: Commit:** `git add internal/cryptoproof/lab docker/crypto-lab-target.Dockerfile docker/crypto-lab-target scripts/v5-crypto-lab-smoke.sh compose.yaml internal/config/config.go internal/config/config_test.go && git commit -m "feat(v5): add lazy crypto lab chains and fixture target"`.
@@ -777,7 +777,7 @@ Add: `TestNoFakeEvidenceOrTransaction` (hash/receipt mismatch fails; no tx hash 
 - [ ] **Step 4: Full verification (Docker):**
   - `docker compose run --rm gotool sh -c 'go test ./... -count=1 && go vet ./... && go build ./... && test -z "$(gofmt -l .)"'`
   - `docker compose run --rm web sh -c 'npm test && npm run build'` then restore/remove generated files.
-  - `RT_CRYPTO_LAB=1 docker compose --profile crypto-lab run --rm gotool-dind sh -c 'go test ./internal/cryptoproof/lab ./internal/impactproof -run "TestLab|TestAllTokens" -count=1 -v'` (record pass/skip/key reason).
+  - `PWNIX_CRYPTO_LAB=1 docker compose --profile crypto-lab run --rm gotool-dind sh -c 'go test ./internal/cryptoproof/lab ./internal/impactproof -run "TestLab|TestAllTokens" -count=1 -v'` (record pass/skip/key reason).
   - `git diff --check`; `git status --short`; no `.superpowers`, no operator-class secrets or unexempted target raw evidence outside sealed artifacts, no generated web files.
 - [ ] **Step 5: Commit:** `DATE=$(date -u +%F); git add internal/impactproof internal/evidence internal/api docs/guides/crypto-impact-proof.md docs/runbooks/crypto-impact-proof.md "docs/superpowers/reports/${DATE}-pwnix-v5-acceptance.md" docs/superpowers/plans/2026-12-17-pwnix-master-delivery-roadmap.md docs/superpowers/plans/2026-12-18-pwnix-m11-anonymized-egress.md docs/superpowers/specs/2026-12-18-pwnix-anonymized-egress-addendum.md README.md && git commit -m "feat(v5): add m11 reuse adapter, security e2e acceptance and docs"`.
 

@@ -53,7 +53,7 @@ func (p *impacketTestPreparer) Prepare(ctx context.Context, in CredentialPrepare
 	return CredentialPrepared{
 		Material: p.material,
 		Files:    map[string][]byte{"/work/.rt/cred.json": []byte(`{"kind":"password"}`)},
-		Env:      map[string]string{"RT_CRED_KIND": "password"},
+		Env:      map[string]string{"PWNIX_CRED_KIND": "password"},
 		Redactor: redactor,
 	}, nil
 }

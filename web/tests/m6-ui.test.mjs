@@ -818,7 +818,7 @@ test('M6 browser smoke infrastructure is pinned and wired', () => {
   assert.equal(lock.packages['node_modules/@playwright/test'].version, version);
   assert.ok(existsSync(new URL('./browser/m6-ui.spec.mjs', import.meta.url)), 'browser spec exists');
   const spec = read('./browser/m6-ui.spec.mjs');
-  assert.ok(spec.includes('RT_WEB_BROWSER_SMOKE'), 'browser spec honors RT_WEB_BROWSER_SMOKE');
+  assert.ok(spec.includes('PWNIX_WEB_BROWSER_SMOKE'), 'browser spec honors PWNIX_WEB_BROWSER_SMOKE');
   assert.ok(spec.includes('page.route'), 'browser spec mocks API via page.route');
   assert.ok(spec.includes('SKIP'), 'browser spec has clear skip logging');
   for (const expected of [

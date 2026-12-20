@@ -82,7 +82,7 @@ flowchart TB
 
   subgraph TRAIN["U7 LLM capture for private training"]
     CAP["U7 gateway capture all attempts/reasoning<br/>T1/T4 EXISTING; trace_capture_mode API + rtw wiring T9 PLANNED"]
-    BLOB["RT_DATA_DIR/blobs/objects/&lt;sha256&gt;<br/>RTENC1 AES-GCM 0600/0700 (T3 EXISTING)"]
+    BLOB["PWNIX_DATA_DIR/blobs/objects/&lt;sha256&gt;<br/>RTENC1 AES-GCM 0600/0700 (T3 EXISTING)"]
     KL["Knowledge lake FTS5<br/>schema/store T2 EXISTING; service T6 PLANNED"]
     EXP["cmd/rtexport SFT/DPO/RL/raw + manifests<br/>PLANNED T7; rlenv T8 PLANNED"]
   end
@@ -132,9 +132,9 @@ arm64/amd64 trừ khi ghi chú).
 
 | App | Official OWASP project / license | Pinned image digest | lab-net endpoint | Localhost URL | Healthcheck | Default account / ghi chú |
 |---|---|---|---|---|---|---|
-| `juice-shop` (service `lab`) | OWASP Juice Shop (Flagship); MIT (image label + upstream LICENSE verified) | `bkimminich/juice-shop@sha256:4ad6595d7d2163136f8e54aaf6a38dea37aa1d470f46cd4da1160e659f6ccccd` | `http://172.31.240.10:3000` | `http://127.0.0.1:3000` (override `RT_LAB_HOST_PORT`) | `GET /` → HTTP 200, body chứa `OWASP Juice Shop`; node fetch 5s/30 retries/start 15s | Không có default admin xác nhận; tự register account local trong UI hoặc dùng seeded account theo challenge. Version verify `20.5.0` (`GET /rest/admin/application-version`), `/api/Challenges` trả 118 challenge. |
-| `lab-webgoat` | OWASP WebGoat; GPL-2.0-or-later (upstream `LICENSE.txt` SPDX verified) | `webgoat/webgoat@sha256:95c23e70502d0e0e11a826a73889e2ca93f965171202c17c0c59353ba67be86a` | `http://172.31.240.11:8080` (login `/WebGoat/login`) | `http://127.0.0.1:3101/WebGoat/login` (override `RT_OWASP_WEBGOAT_HOST_PORT`) | `GET /WebGoat/actuator/health` → HTTP 200 + `"status":"UP"`; **bash `/dev/tcp`** vì image không có curl/wget; 5s/60 retries/start 40s | Không có default account (đã thử `webgoat/webgoat`, `admin/admin`, `guest/guest` đều bị reject). Register tại `/WebGoat/registration`; username/password **6–10 ký tự**, tick agree. HSQL in-memory reset khi container tạo lại. `/` trả 404, `/WebGoat/login` 200. Data dir `.webgoat-2026.5`. |
-| `lab-wrongsecrets` | OWASP WrongSecrets; AGPL-3.0 (upstream LICENSE verified; copyleft — internal lab use only) | `jeroenwillemsen/wrongsecrets@sha256:5ab30e8d472d7d12ba06bee7a94ea641248b9070373abca2c552391d8e1aaa94` | `http://172.31.240.12:8080` | `http://127.0.0.1:3102` (override `RT_OWASP_WRONGSECRETS_HOST_PORT`) | `GET /` → HTTP 200 + `OWASP WrongSecrets` (busybox `wget`); 5s/60 retries/start 25s | Không cần login. Default Cmd chạy profile `without-vault`; `/api/challenges` trả 78 entry ngày 2026-12-18 (63 active link, 15 disabled do thiếu Vault/extra infra). Image không khai báo `ExposedPorts` metadata nên compose map `8080` tường minh. `/actuator/info` báo git commit `b51290f` (2026-05-03). |
+| `juice-shop` (service `lab`) | OWASP Juice Shop (Flagship); MIT (image label + upstream LICENSE verified) | `bkimminich/juice-shop@sha256:4ad6595d7d2163136f8e54aaf6a38dea37aa1d470f46cd4da1160e659f6ccccd` | `http://172.31.240.10:3000` | `http://127.0.0.1:3000` (override `PWNIX_LAB_HOST_PORT`) | `GET /` → HTTP 200, body chứa `OWASP Juice Shop`; node fetch 5s/30 retries/start 15s | Không có default admin xác nhận; tự register account local trong UI hoặc dùng seeded account theo challenge. Version verify `20.5.0` (`GET /rest/admin/application-version`), `/api/Challenges` trả 118 challenge. |
+| `lab-webgoat` | OWASP WebGoat; GPL-2.0-or-later (upstream `LICENSE.txt` SPDX verified) | `webgoat/webgoat@sha256:95c23e70502d0e0e11a826a73889e2ca93f965171202c17c0c59353ba67be86a` | `http://172.31.240.11:8080` (login `/WebGoat/login`) | `http://127.0.0.1:3101/WebGoat/login` (override `PWNIX_OWASP_WEBGOAT_HOST_PORT`) | `GET /WebGoat/actuator/health` → HTTP 200 + `"status":"UP"`; **bash `/dev/tcp`** vì image không có curl/wget; 5s/60 retries/start 40s | Không có default account (đã thử `webgoat/webgoat`, `admin/admin`, `guest/guest` đều bị reject). Register tại `/WebGoat/registration`; username/password **6–10 ký tự**, tick agree. HSQL in-memory reset khi container tạo lại. `/` trả 404, `/WebGoat/login` 200. Data dir `.webgoat-2026.5`. |
+| `lab-wrongsecrets` | OWASP WrongSecrets; AGPL-3.0 (upstream LICENSE verified; copyleft — internal lab use only) | `jeroenwillemsen/wrongsecrets@sha256:5ab30e8d472d7d12ba06bee7a94ea641248b9070373abca2c552391d8e1aaa94` | `http://172.31.240.12:8080` | `http://127.0.0.1:3102` (override `PWNIX_OWASP_WRONGSECRETS_HOST_PORT`) | `GET /` → HTTP 200 + `OWASP WrongSecrets` (busybox `wget`); 5s/60 retries/start 25s | Không cần login. Default Cmd chạy profile `without-vault`; `/api/challenges` trả 78 entry ngày 2026-12-18 (63 active link, 15 disabled do thiếu Vault/extra infra). Image không khai báo `ExposedPorts` metadata nên compose map `8080` tường minh. `/actuator/info` báo git commit `b51290f` (2026-05-03). |
 
 **Ví dụ kiểm tra:**
 
@@ -145,19 +145,19 @@ curl -sS http://127.0.0.1:3102/ | grep -o '<title>[^<]*</title>'
 ```
 
 **Override IP/subnet (quy tắc bắt buộc):** nếu subnet `172.31.240.0/24` đã bị
-Docker stack khác chiếm, phải set `RT_LAB_SUBNET` **cùng lúc với tất cả IP**
+Docker stack khác chiếm, phải set `PWNIX_LAB_SUBNET` **cùng lúc với tất cả IP**
 trong cùng subnet:
 
 ```bash
-export RT_LAB_SUBNET=172.31.241.0/24
-export RT_LAB_IP=172.31.241.10
-export RT_OWASP_WEBGOAT_IP=172.31.241.11
-export RT_OWASP_WRONGSECRETS_IP=172.31.241.12
+export PWNIX_LAB_SUBNET=172.31.241.0/24
+export PWNIX_LAB_IP=172.31.241.10
+export PWNIX_OWASP_WEBGOAT_IP=172.31.241.11
+export PWNIX_OWASP_WRONGSECRETS_IP=172.31.241.12
 ```
 
 Nếu host port mặc định (3000/3101/3102) đã bận, override
-`RT_LAB_HOST_PORT`, `RT_OWASP_WEBGOAT_HOST_PORT`,
-`RT_OWASP_WRONGSECRETS_HOST_PORT`. Healthcheck và script `owasp-lab.sh` đọc
+`PWNIX_LAB_HOST_PORT`, `PWNIX_OWASP_WEBGOAT_HOST_PORT`,
+`PWNIX_OWASP_WRONGSECRETS_HOST_PORT`. Healthcheck và script `owasp-lab.sh` đọc
 cùng các biến này.
 
 ---
@@ -235,7 +235,7 @@ chạy.
 
 | Workflow | Trạng thái | Cách validate / lệnh | Bằng chứng bắt buộc |
 |---|---|---|---|
-| **Tool call** | EXISTING (20 manifests + internal tools) | `GET /api/v1/tools` (Bearer `$RT_AUTH_TOKEN`); gọi tool qua run/worker hoặc approval; kiểm tra schema strict (`additionalProperties:false`), role allowlist, scope pre-check, output parser/redaction, artifact lưu untrusted. | Tool invocation ID + canonical args/hash, approval ID, artifact metadata/SHA-256, normalized output, denied cases. |
+| **Tool call** | EXISTING (20 manifests + internal tools) | `GET /api/v1/tools` (Bearer `$PWNIX_AUTH_TOKEN`); gọi tool qua run/worker hoặc approval; kiểm tra schema strict (`additionalProperties:false`), role allowlist, scope pre-check, output parser/redaction, artifact lưu untrusted. | Tool invocation ID + canonical args/hash, approval ID, artifact metadata/SHA-256, normalized output, denied cases. |
 | **Harness (sandbox/proxy/L3)** | EXISTING | `scripts/lab-smoke.sh` (dind+rtw+Juice Shop, inner `rt-egress` reachability); `scripts/m6-lab-smoke.sh` (guarded raw L3 gateway: allowed port/denied port/rate cap/audit cleanup); `docker compose --profile lab-owasp10 up -d --wait ...` + `scripts/owasp-lab.sh smoke`. | Exact pass output, container/network inspection và cleanup không còn `rtnet`/`rt-tool-`/`rt-lab-target-`; ghi chú scope hẹp của từng smoke. |
 | **Agents: supervisor/planner/worker** | EXISTING (LLM-backed; cần provider DB/profile) | `scripts/llm-validation.sh` chạy `rtval` → `rtd` với Supervisor thread + goal, Planner DAG, worker loops, auto-approval loop, terminal run + summary JSON. Kiểm tra supervisor chỉ dùng internal tools, planner strict JSON, worker tool-restricted. | Run summary JSON (model, outcome, run/node counts, approvals), run events/nodes/edges, tool calls/artifacts, supervisor/planner/worker messages. |
 | **Engagement / run** | EXISTING | Tạo engagement/activate/scope-rules/policy qua UI (`http://127.0.0.1:8787`) hoặc API; chạy run; pause/resume/stop; xem reports/logs/stats. | IDs/timestamps, scope/policy snapshot, events/audit, run status transitions, report list. |
@@ -245,7 +245,7 @@ chạy.
 | **Script execution / session runtime** | `poc_runner` EXISTING; U1 session/domain/store + `internal/runtime` dind provider primitives EXISTING; session job pipeline + `/api/v1/sessions` API/UI PLANNED (U1 Task 14) | Script trong scope: tạo artifact chứa python3/bash script rồi gọi `poc_runner` (timeout ≤120s, args ≤10, output cap) → kiểm tra ephemeral container cleanup. Session primitives: chạy Go unit tests hiện có; **không** claim session API tồn tại trước khi U1 Task 14 land. | `poc_runner` output/artifact + no leftover sandbox container; với session khi land: session row/actions/approval/cleanup events, caps `sessions`/`actions`. |
 | **Graph / chain mapping** | Run graph/edges/snapshots + report Mermaid EXISTING; `rtlabmap` + JSON map EXISTING (this task); U4 Navigator + M9 coverage PLANNED | `GET /api/v1/runs/{id}/graph`, `/graph-snapshots`, report `graph.json`/`graph.mmd`; query chain map: `docker compose run --rm gotool go run ./cmd/rtlabmap --list`, `--category A03`, `--chain end_to_end_web_validation`. | Graph snapshot seq, nodes/edges IDs, Mermaid source, report graph section; CLI output/JSON map; khi U4/M9 land: Navigator layer JSON + coverage report (không fake). |
 | **OAST / web testing** | `interactsh_poll` + Settings OAST API/UI EXISTING (cần self-hosted interactsh server URL allowlist + token encrypted + callback routing); `http_fetch`/`nikto_scan`/proxy EXISTING; M8 recon tools PLANNED | Cấu hình Settings OAST (UI/`PUT /api/v1/settings/oast`), gọi `interactsh_poll` action `register` → trigger SSRF/blind qua `poc_runner` → action `poll`; nếu callback path không khả dụng, ghi `oast_unavailable`/skip rõ ràng. Web recon: `http_fetch`, `nikto_scan`, `nmap_scan`/`naabu_scan`; planned M8: `httpx`/`katana`/`ffuf`/`nuclei`/`sqlmap` (kiểm tra `/api/v1/tools` trước khi dùng). | OAST register/poll output + redacted interaction artifact/citations, allowlist/encrypted token evidence (không lộ token), explicit unavailable/skip nếu không có callback; tool invocation/approval/artifacts. |
-| **LLM capture / training** | U7 T1–T4 primitives EXISTING (provider reasoning deltas, schema/store/FTS, encrypted blob store + sanitizer, gateway capture + agents prompt version); T6 knowledge service / T7 `cmd/rtexport` / T8 `rlenv` / T9 API+wiring+docs PLANNED | Set engagement `trace_capture_mode=full` (khi U7 T9 land qua API/UI; baseline chỉ domain/store field tồn tại — không claim API đã hỗ trợ). Chạy validation run với provider DB profile. Kiểm tra `llm_calls`, `trajectory_steps`, blob RTENC1 `RT_DATA_DIR/blobs/objects/<sha256>`, không có secret bytes trong DB/blob; khi T6/T7 land: knowledge FTS + `rtexport` (xem §6). | DB rows/artifact refs, encrypted blob files header `RTENC1` mode 0600/dir 0700, raw DB/blob secret scan pass, exported dataset manifest hash/rows + no-secret check (khi rtexport land). |
+| **LLM capture / training** | U7 T1–T4 primitives EXISTING (provider reasoning deltas, schema/store/FTS, encrypted blob store + sanitizer, gateway capture + agents prompt version); T6 knowledge service / T7 `cmd/rtexport` / T8 `rlenv` / T9 API+wiring+docs PLANNED | Set engagement `trace_capture_mode=full` (khi U7 T9 land qua API/UI; baseline chỉ domain/store field tồn tại — không claim API đã hỗ trợ). Chạy validation run với provider DB profile. Kiểm tra `llm_calls`, `trajectory_steps`, blob RTENC1 `PWNIX_DATA_DIR/blobs/objects/<sha256>`, không có secret bytes trong DB/blob; khi T6/T7 land: knowledge FTS + `rtexport` (xem §6). | DB rows/artifact refs, encrypted blob files header `RTENC1` mode 0600/dir 0700, raw DB/blob secret scan pass, exported dataset manifest hash/rows + no-secret check (khi rtexport land). |
 
 ### Lệnh chạy chính (khi stack production-ready)
 
@@ -264,23 +264,23 @@ docker compose up -d --wait dind rtd rtw
 
 ```bash
 # Provider key lưu encrypted trong DB profile (UI/API) là cách khuyến nghị.
-# Nếu cần tạo profile mới: đặt RT_LLM_API_KEY ephemeral (không commit/ghi log),
+# Nếu cần tạo profile mới: đặt PWNIX_LLM_API_KEY ephemeral (không commit/ghi log),
 # hoặc dùng file .env.validation (không commit). Script không echo secret.
-export RT_LLM_BASE_URL=http://host.docker.internal:20128/v1
-export RT_LLM_MODEL=cmd/deepseek/deepseek-v4.1-flash
-# export RT_LLM_API_KEY='...'   # chỉ khi chưa có DB provider profile
+export PWNIX_LLM_BASE_URL=http://host.docker.internal:20128/v1
+export PWNIX_LLM_MODEL=cmd/deepseek/deepseek-v4.1-flash
+# export PWNIX_LLM_API_KEY='...'   # chỉ khi chưa có DB provider profile
 ./scripts/llm-validation.sh
 ```
 
 - Mặc định `scripts/llm-validation.sh`: goal
-  `Test http://<RT_LAB_IP>:<RT_LAB_PORT> for OWASP Top 10 issues` (mặc định
+  `Test http://<PWNIX_LAB_IP>:<PWNIX_LAB_PORT> for OWASP Top 10 issues` (mặc định
   `172.31.240.10:3000`, Juice Shop, profile `lab`), budget unlimited, timeout
   1800s, tự tạo temporary rate rule (120 rpm/burst 10/max_concurrent 2) và
   auto-approve tool approvals có audit trail, ghi summary JSON vào
   `.superpowers/validation/llm-validation-summary-<timestamp>.json` (không ghi
   secret).
 - **Giới hạn hiện tại:** `llm-validation.sh`/`rtval` kiểm tra reachability
-  `http://127.0.0.1:${RT_LAB_HOST_PORT}/` (Juice Shop root 200) và tạo scope
+  `http://127.0.0.1:${PWNIX_LAB_HOST_PORT}/` (Juice Shop root 200) và tạo scope
   1 IP/port; chưa hỗ trợ sẵn multi-target WebGoat/WrongSecrets (cần adapt
   script/rtval hoặc validate qua UI/API/CLI). Không claim đã chạy hết 3 apps
   chỉ từ một lần `llm-validation.sh`.
@@ -336,9 +336,9 @@ spec: `docs/superpowers/specs/2026-12-17-pwnix-training-knowledge-addendum.md`.
 |---|---|---|
 | Provider reasoning capture (T1) | EXISTING | `EventReasoningDelta`: OpenAI chat `reasoning_content`/`reasoning`, Anthropic `thinking_delta`, Responses reasoning summary/text deltas. |
 | Trajectory/knowledge schema + store CRUD + FTS5 (T2) | EXISTING (`00011_v2_trajectory_knowledge.sql`) | `engagements.trace_capture_mode` default `off`, values `off|metadata|full`; tables `llm_calls`, `trajectories`, `trajectory_steps`, `trajectory_rewards`, `knowledge_items`, `knowledge_items_fts`, `dataset_exports`; artifact-ref columns `llm_calls.request_artifact_id/response_artifact_id/reasoning_artifact_id`, `trajectory_steps.content_artifact_id/reasoning_artifact_id`, `knowledge_items.content_artifact_id`, `dataset_exports.manifest_artifact_id`. |
-| Encrypted blob store + sanitizer (T3) | EXISTING | `RT_DATA_DIR/blobs/objects/<sha256>` (0600 files, 0700 dirs; header `RTENC1` + AES-256-GCM nonce/ciphertext; plaintext SHA-256 filename; atomic/dedupe; truncation marker, default cap 2 MiB). `SanitizeForCapture` requires non-nil redactor (fail closed) and applies `vault.Redactor` + email/cookie(`Cookie`/`Set-Cookie`)/`Authorization`/`password=` patterns; IPv4 lab target addresses are preserved. Không ghi raw content/log secret. |
+| Encrypted blob store + sanitizer (T3) | EXISTING | `PWNIX_DATA_DIR/blobs/objects/<sha256>` (0600 files, 0700 dirs; header `RTENC1` + AES-256-GCM nonce/ciphertext; plaintext SHA-256 filename; atomic/dedupe; truncation marker, default cap 2 MiB). `SanitizeForCapture` requires non-nil redactor (fail closed) and applies `vault.Redactor` + email/cookie(`Cookie`/`Set-Cookie`)/`Authorization`/`password=` patterns; IPv4 lab target addresses are preserved. Không ghi raw content/log secret. |
 | Gateway + agents capture (T4) | EXISTING | `gateway.Client.Call` capture mọi **attempt** (kể cả retry), tổng hợp reasoning deltas, lưu request/response/reasoning/usage/stop reason/error latency; `trajectory.CaptureService` mode resolver, nil-redactor fail-closed, `full` writes encrypted blobs + artifact refs, `metadata` chỉ metadata/hash không blob, `trajectory_steps` theo role/thứ tự, event `trajectory_captured` một lần; capture lỗi không làm fail LLM call. `agents.PromptSchemaVersion="u7-v1"` truyền vào request. |
-| Engagement `trace_capture_mode` API/UI + rtw wiring + config (T9) | PLANNED | Baseline domain/store đã có field/enum; API engagement request/response, audit event `engagement_trace_capture_changed`, env `RT_TRACE_CAPTURE` (default off), `RT_TRAJECTORY_BLOB_DIR` (default `DataDir/blobs`), `RT_DATASET_DIR`, `RT_TRACE_MAX_BLOB_BYTES`, `RT_TRACE_SAMPLE_RATE`, và việc gắn `Capturer` vào rtw **chưa land** trong tree baseline — không claim API/UI đã bật được capture cho tới khi T9 land; khi đó đặt engagement `trace_capture_mode=full`. |
+| Engagement `trace_capture_mode` API/UI + rtw wiring + config (T9) | PLANNED | Baseline domain/store đã có field/enum; API engagement request/response, audit event `engagement_trace_capture_changed`, env `PWNIX_TRACE_CAPTURE` (default off), `PWNIX_TRAJECTORY_BLOB_DIR` (default `DataDir/blobs`), `PWNIX_DATASET_DIR`, `PWNIX_TRACE_MAX_BLOB_BYTES`, `PWNIX_TRACE_SAMPLE_RATE`, và việc gắn `Capturer` vào rtw **chưa land** trong tree baseline — không claim API/UI đã bật được capture cho tới khi T9 land; khi đó đặt engagement `trace_capture_mode=full`. |
 | Knowledge lake service ingest/search (T6) | PLANNED | Schema/store FTS5 đã có (T2); `internal/knowledge` service (ingest redacted blob + provenance/license/trust + transaction FTS + `knowledge_item_added`) chưa land. FTS query đã được sanitize (strip quotes/operators). |
 | `cmd/rtexport` dataset exporter (T7) | PLANNED | Dự kiến SFT/DPO/RL/raw JSONL.gz + manifest (manifest lưu encrypted blob qua `dataset_exports.manifest_artifact_id`); split deterministic 80/10/10; redaction double-check; chưa land tại baseline. |
 | RL environment `rlenv` (T8) | PLANNED | reset/step/reward dùng policy.EvaluateV2 + lab reset; chưa land. |
@@ -350,16 +350,16 @@ spec: `docs/superpowers/specs/2026-12-17-pwnix-training-knowledge-addendum.md`.
   Tại baseline, chỉ store/domain hỗ trợ field này (đã có test round-trip);
   không giả vờ gọi API field này thành công.
 - **Provider (OpenAI-compatible local):**
-  - `RT_LLM_BASE_URL=http://host.docker.internal:20128/v1`
-  - `RT_LLM_MODEL=cmd/deepseek/deepseek-v4.1-flash`
+  - `PWNIX_LLM_BASE_URL=http://host.docker.internal:20128/v1`
+  - `PWNIX_LLM_MODEL=cmd/deepseek/deepseek-v4.1-flash`
   - API key **chỉ** lưu trong SQLite DB provider profile (mã hóa
     AES-256-GCM qua `secrets.Sealer`, nhập qua UI `http://127.0.0.1:8787`
-    hoặc `POST /api/v1/providers`), hoặc truyền ephemeral `RT_LLM_API_KEY`
+    hoặc `POST /api/v1/providers`), hoặc truyền ephemeral `PWNIX_LLM_API_KEY`
     (hoặc `.env.validation` không commit) riêng cho `scripts/llm-validation.sh`
     khi cần tạo profile mới. Không commit/echo/print key; không đặt key trong
     docs, compose, `.env` tracked, log, summary, dataset.
 - **Blob layout & redaction:** mọi blob nằm tại
-  `RT_DATA_DIR/blobs/objects/<sha256>` (trong compose `rt-data:/data`), file
+  `PWNIX_DATA_DIR/blobs/objects/<sha256>` (trong compose `rt-data:/data`), file
   `0600`/dir `0700`, header `RTENC1`; DB chỉ giữ metadata + artifact refs.
   Redaction chạy **trước** mọi write; nil redactor → skip/fail closed. Email,
   Cookie/Set-Cookie, Authorization, password= bị scrub; IPv4 target được giữ
@@ -494,23 +494,23 @@ docker compose --profile lab-owasp10 config >/dev/null     # syntax/override val
 
 ```bash
 # Ví dụ tránh port 3000/3101/3102 và subnet 172.31.240.0/24 đang bị stack khác dùng:
-export RT_LAB_SUBNET=172.31.244.0/24
-export RT_LAB_IP=172.31.244.10
-export RT_OWASP_WEBGOAT_IP=172.31.244.11
-export RT_OWASP_WRONGSECRETS_IP=172.31.244.12
-export RT_LAB_HOST_PORT=13100
-export RT_OWASP_WEBGOAT_HOST_PORT=13101
-export RT_OWASP_WRONGSECRETS_HOST_PORT=13102
+export PWNIX_LAB_SUBNET=172.31.244.0/24
+export PWNIX_LAB_IP=172.31.244.10
+export PWNIX_OWASP_WEBGOAT_IP=172.31.244.11
+export PWNIX_OWASP_WRONGSECRETS_IP=172.31.244.12
+export PWNIX_LAB_HOST_PORT=13100
+export PWNIX_OWASP_WEBGOAT_HOST_PORT=13101
+export PWNIX_OWASP_WRONGSECRETS_HOST_PORT=13102
 ./scripts/owasp-lab.sh up
 ./scripts/owasp-lab.sh smoke
 ./scripts/owasp-lab.sh down
 ```
 
-- **Quy tắc:** đổi `RT_LAB_SUBNET` phải đổi **đồng thời** `RT_LAB_IP`,
-  `RT_OWASP_WEBGOAT_IP`, `RT_OWASP_WRONGSECRETS_IP` trong cùng subnet; lệch
+- **Quy tắc:** đổi `PWNIX_LAB_SUBNET` phải đổi **đồng thời** `PWNIX_LAB_IP`,
+  `PWNIX_OWASP_WEBGOAT_IP`, `PWNIX_OWASP_WRONGSECRETS_IP` trong cùng subnet; lệch
   subnet/IP sẽ lỗi IPAM/compose. `scripts/llm-validation.sh` nhận
-  `RT_LAB_SUBNET`, `RT_LAB_IP`, `RT_LAB_PORT`, `RT_LAB_HOST_PORT` cho Juice
-  Shop (nếu override IP lab-net, set cả 3 biến `RT_OWASP_*_IP` khi dùng
+  `PWNIX_LAB_SUBNET`, `PWNIX_LAB_IP`, `PWNIX_LAB_PORT`, `PWNIX_LAB_HOST_PORT` cho Juice
+  Shop (nếu override IP lab-net, set cả 3 biến `PWNIX_OWASP_*_IP` khi dùng
   `owasp-lab.sh`/`compose --profile lab-owasp10`).
 - Khi chạy isolated test trên máy đã có stack `pwnix` khác, dùng
   project name riêng (ví dụ `COMPOSE_PROJECT_NAME=pwnix-owasp-lab-test`)
@@ -521,15 +521,15 @@ export RT_OWASP_WRONGSECRETS_HOST_PORT=13102
 
 | Triệu chứng | Nguyên nhân / cách xử lý |
 |---|---|
-| `up` fail vì port đã allocated | Host port 3000/3101/3102 đang bận (ví dụ stack khác). Override `RT_LAB_HOST_PORT` / `RT_OWASP_WEBGOAT_HOST_PORT` / `RT_OWASP_WRONGSECRETS_HOST_PORT`. |
-| IPAM overlap / invalid subnet | `172.31.240.0/24` đã bị chiếm. Set `RT_LAB_SUBNET` + cả 3 IP như trên (cùng subnet). |
+| `up` fail vì port đã allocated | Host port 3000/3101/3102 đang bận (ví dụ stack khác). Override `PWNIX_LAB_HOST_PORT` / `PWNIX_OWASP_WEBGOAT_HOST_PORT` / `PWNIX_OWASP_WRONGSECRETS_HOST_PORT`. |
+| IPAM overlap / invalid subnet | `172.31.240.0/24` đã bị chiếm. Set `PWNIX_LAB_SUBNET` + cả 3 IP như trên (cùng subnet). |
 | WebGoat `unhealthy` lâu | Image khởi động Java/HSQL chậm; start_period 40s + retries 60 (5s interval). Xem `docker compose --profile lab-owasp10 logs --tail=80 lab-webgoat`. Healthcheck dùng `bash /dev/tcp` (image không có curl/wget) và check `/WebGoat/actuator/health` `"status":"UP"`. |
 | WebGoat login fail | Không có default account; register tại `/WebGoat/registration`; username/password **6–10 ký tự** và tick agree. Container recreate reset HSQL users. |
 | WebGoat `/` trả 404 | Bình thường; app ở `/WebGoat/` (`/WebGoat/login`, `/WebGoat/registration`). |
 | WrongSecrets challenge bị disable | Default `without-vault` profile; một số challenge cần Vault/K8s/Docker extra; kiểm tra link active trong UI/`/api/challenges`. Không thêm secret/volume thật. |
 | Juice Shop không lên / health fail | Kiểm tra log `lab`; health dùng node fetch `/` 30 retries; chờ vài giây hoặc kiểm tra port conflict. |
 | `smoke` fail "container is not present/not running" | Chạy `./scripts/owasp-lab.sh up` (hoặc kiểm tra `COMPOSE_PROJECT_NAME` có khớp lúc `up` không). |
-| `smoke` fail HTTP/timeout | Container vừa start cần thêm thời gian (smoke retry trong `RT_OWASP_SMOKE_TIMEOUT` giây, default 60); tăng timeout hoặc xem health/log. |
+| `smoke` fail HTTP/timeout | Container vừa start cần thêm thời gian (smoke retry trong `PWNIX_OWASP_SMOKE_TIMEOUT` giây, default 60); tăng timeout hoặc xem health/log. |
 | Muốn in-sandbox reachability | Cần `dind` chạy và attach `lab-net`; pattern test `scripts/lab-smoke.sh` (inner container trên `rt-egress` gọi static lab IP). `owasp-lab.sh smoke` chỉ check host. |
 | OAST không có interaction | `interactsh_poll` cần self-hosted interactsh server URL allowlisted + token DB encrypted + callback routing (operator tunnel/port-forward); nếu chưa có hạ tầng, ghi `oast_unavailable`/skip trung thực. |
 

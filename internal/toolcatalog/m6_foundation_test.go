@@ -539,7 +539,7 @@ func TestRegistryArgBuildersDispatchDuplicateAndFallback(t *testing.T) {
 	// Credential placeholders in builder output are allowlisted only.
 	credName := fmt.Sprintf("m6_test_builder_cred_%d", testBuilderSeq.Add(1))
 	require.NoError(t, RegisterArgBuilder(credName, func(man Manifest, args map[string]any, _ ArgBuildContext) ([]string, error) {
-		return []string{man.Binary, "{{RT_CRED_USER}}", "{{RT_CRED_DOMAIN}}", "{{RT_CRED_PASSWORD}}", "{{RT_CRED_NTHASH}}", "{{RT_PROXY_URL}}"}, nil
+		return []string{man.Binary, "{{PWNIX_CRED_USER}}", "{{PWNIX_CRED_DOMAIN}}", "{{PWNIX_CRED_PASSWORD}}", "{{PWNIX_CRED_NTHASH}}", "{{PWNIX_PROXY_URL}}"}, nil
 	}))
 	cm := validHTTPFetch(t)
 	cm.Name = credName
@@ -548,7 +548,7 @@ func TestRegistryArgBuildersDispatchDuplicateAndFallback(t *testing.T) {
 
 	badName := fmt.Sprintf("m6_test_builder_badcred_%d", testBuilderSeq.Add(1))
 	require.NoError(t, RegisterArgBuilder(badName, func(man Manifest, args map[string]any, _ ArgBuildContext) ([]string, error) {
-		return []string{man.Binary, "{{RT_CRED_PASSWORD}}", "{{UNKNOWN_TOKEN}}"}, nil
+		return []string{man.Binary, "{{PWNIX_CRED_PASSWORD}}", "{{UNKNOWN_TOKEN}}"}, nil
 	}))
 	bm := validHTTPFetch(t)
 	bm.Name = badName
@@ -558,7 +558,7 @@ func TestRegistryArgBuildersDispatchDuplicateAndFallback(t *testing.T) {
 
 	unclosedName := fmt.Sprintf("m6_test_builder_unclosed_%d", testBuilderSeq.Add(1))
 	require.NoError(t, RegisterArgBuilder(unclosedName, func(man Manifest, args map[string]any, _ ArgBuildContext) ([]string, error) {
-		return []string{man.Binary, "{{RT_CRED_USER"}, nil
+		return []string{man.Binary, "{{PWNIX_CRED_USER"}, nil
 	}))
 	um := validHTTPFetch(t)
 	um.Name = unclosedName
@@ -580,7 +580,7 @@ func TestBuildArgsUsesCredentialsRequiresCredentialPlaceholder(t *testing.T) {
 
 	proxyOnlyName := fmt.Sprintf("m6_test_builder_proxyonly_%d", testBuilderSeq.Add(1))
 	require.NoError(t, RegisterArgBuilder(proxyOnlyName, func(man Manifest, args map[string]any, _ ArgBuildContext) ([]string, error) {
-		return []string{man.Binary, "{{RT_PROXY_URL}}"}, nil
+		return []string{man.Binary, "{{PWNIX_PROXY_URL}}"}, nil
 	}))
 	proxyOnly := validHTTPFetch(t)
 	proxyOnly.Name = proxyOnlyName
@@ -591,15 +591,15 @@ func TestBuildArgsUsesCredentialsRequiresCredentialPlaceholder(t *testing.T) {
 
 	credName := fmt.Sprintf("m6_test_builder_usescred_%d", testBuilderSeq.Add(1))
 	require.NoError(t, RegisterArgBuilder(credName, func(man Manifest, args map[string]any, _ ArgBuildContext) ([]string, error) {
-		return []string{man.Binary, "-u", "{{RT_CRED_USER}}", "-p", "{{RT_CRED_PASSWORD}}"}, nil
+		return []string{man.Binary, "-u", "{{PWNIX_CRED_USER}}", "-p", "{{PWNIX_CRED_PASSWORD}}"}, nil
 	}))
 	cred := validHTTPFetch(t)
 	cred.Name = credName
 	cred.UsesCredentials = true
 	argv, err := BuildArgs(cred, map[string]any{})
 	require.NoError(t, err)
-	require.Contains(t, argv, "{{RT_CRED_USER}}")
-	require.Contains(t, argv, "{{RT_CRED_PASSWORD}}")
+	require.Contains(t, argv, "{{PWNIX_CRED_USER}}")
+	require.Contains(t, argv, "{{PWNIX_CRED_PASSWORD}}")
 }
 
 func TestValidatorsInjectionCorpus(t *testing.T) {
@@ -818,15 +818,15 @@ func TestDataCatalogSkeleton(t *testing.T) {
 
 func TestCredentialPlaceholderValidation(t *testing.T) {
 	require.NoError(t, ValidateCredentialPlaceholders([]string{
-		"tool", "{{RT_CRED_USER}}", "{{RT_CRED_DOMAIN}}", "{{RT_CRED_PASSWORD}}",
-		"{{RT_CRED_NTHASH}}", "{{RT_PROXY_URL}}",
+		"tool", "{{PWNIX_CRED_USER}}", "{{PWNIX_CRED_DOMAIN}}", "{{PWNIX_CRED_PASSWORD}}",
+		"{{PWNIX_CRED_NTHASH}}", "{{PWNIX_PROXY_URL}}",
 	}))
 	for _, bad := range [][]string{
-		{"{{RT_CRED_SECRET}}"},
+		{"{{PWNIX_CRED_SECRET}}"},
 		{"{{}}"},
-		{"{{RT_CRED_PASSWORD"},
-		{"RT_CRED_PASSWORD}}"},
-		{"{{RT_CRED_PASSWORD}} {{UNKNOWN}}"},
+		{"{{PWNIX_CRED_PASSWORD"},
+		{"PWNIX_CRED_PASSWORD}}"},
+		{"{{PWNIX_CRED_PASSWORD}} {{UNKNOWN}}"},
 		{"{{rt_cred_password}}"},
 	} {
 		require.Error(t, ValidateCredentialPlaceholders(bad), "%v", bad)
