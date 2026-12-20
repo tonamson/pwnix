@@ -244,7 +244,7 @@ func TestV4MigrationUpDown(t *testing.T) {
 	require.True(t, tableExists(t, db, "engagements"), "legacy table must survive V4 down")
 
 	require.NoError(t, goose.UpContext(ctx, db, "migrations"))
-	require.Equal(t, int64(25), assistantMigrationVersion(t, db))
+	require.Equal(t, embeddedLatestMigrationVersion(t), assistantMigrationVersion(t, db))
 	for _, table := range v4MigrationTables() {
 		require.True(t, tableExists(t, db, table), "V4 table %s must exist after re-up", table)
 	}

@@ -1309,22 +1309,48 @@ type EvidenceAccessLog struct {
 	Action      EvidenceAccessAction `json:"action"`
 	RequestHash string               `json:"request_hash"`
 	CreatedAt   time.Time            `json:"created_at"`
+	// Additive V5 audit fields. Zero values preserve V4 row semantics.
+	CaptureID string `json:"capture_id,omitempty"`
+	Purpose   string `json:"purpose,omitempty"`
+	Allowed   bool   `json:"allowed"`
+	Reason    string `json:"reason,omitempty"`
+	V5Action  string `json:"v5_action,omitempty"`
 }
 
 func (l EvidenceAccessLog) Validate() error {
 	if err := v4ValidateOptionalID("evidence access log id", l.ID); err != nil {
 		return err
 	}
-	if err := v4ValidateRequiredID("evidence access log evidence_id", l.EvidenceID); err != nil {
+	if strings.TrimSpace(l.EvidenceID) == "" && strings.TrimSpace(l.CaptureID) == "" {
+		return v4ValidateRequiredID("evidence access log evidence_id", l.EvidenceID)
+	}
+	if err := v4ValidateOptionalID("evidence access log evidence_id", l.EvidenceID); err != nil {
+		return err
+	}
+	if err := v4ValidateOptionalID("evidence access log capture_id", l.CaptureID); err != nil {
 		return err
 	}
 	if err := v4ValidateRequiredText("evidence access log actor", l.Actor, v4MaxNameLen, false); err != nil {
 		return err
 	}
 	if !l.Action.Valid() {
-		return fmt.Errorf("unknown evidence access action %q", l.Action)
+		if strings.TrimSpace(l.V5Action) == "" {
+			return fmt.Errorf("unknown evidence access action %q", l.Action)
+		}
+		if _, ok := MapV5EvidenceAccessAction(l.V5Action); !ok {
+			return fmt.Errorf("unknown evidence access action %q", l.Action)
+		}
 	}
 	if err := v4ValidateText("evidence access log request_hash", l.RequestHash, 256, false); err != nil {
+		return err
+	}
+	if l.Purpose != "" && !ValidEvidencePurpose(l.Purpose) {
+		return fmt.Errorf("unknown evidence access purpose %q", l.Purpose)
+	}
+	if err := v4ValidateText("evidence access log reason", l.Reason, v4MaxReasonLen, false); err != nil {
+		return err
+	}
+	if err := v4ValidateText("evidence access log v5_action", l.V5Action, 64, false); err != nil {
 		return err
 	}
 	return v4ValidateUTC("evidence access log created_at", l.CreatedAt)
