@@ -999,7 +999,7 @@ func (s *Store) ListAutoResearchCandidateCVEs(ctx context.Context, now time.Time
 		LEFT JOIN cve_auto_states s ON s.cve_id=c.cve_id
 		LEFT JOIN cve_distill_docs d ON d.cve_id=c.cve_id
 		WHERE c.status='ready'
-		  AND (d.trust IS NULL OR d.trust<>'verified')
+		  AND (d.trust IS NULL OR d.trust<>'verified' OR s.stage='promotion_pending')
 		  AND NOT EXISTS (
 			SELECT 1 FROM jobs j
 			WHERE j.kind IN ('cve_research','cve_verify')

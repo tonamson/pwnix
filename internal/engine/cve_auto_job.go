@@ -36,6 +36,7 @@ const (
 
 const (
 	cveAutoMaxRunIDLen      = 128
+	researchCacheReason     = "research_cache"
 	cveAutoMaxErrorRunes    = 500
 	cveAutoDefaultBatchSize = 10
 	cveAutoDefaultMaxOutput = 16384
@@ -1154,6 +1155,26 @@ func (e *Engine) executeCVEResearch(ctx context.Context, payload CVEResearchJobP
 	if err != nil {
 		return err
 	}
+	// A research_cache skip returns the existing completed run's ID but the
+	// job may carry a fresh run_id. Copy the source run's claim ledger/evidence
+	// binding and research provenance onto this run row so Verify's
+	// latest-completed-run lookup cannot pick an incomplete row.
+	if result.Skipped && strings.EqualFold(strings.TrimSpace(result.Reason), researchCacheReason) &&
+		strings.TrimSpace(result.RunID) != "" && result.RunID != runID {
+		if source, serr := e.Store.GetResearchRun(ctx, result.RunID); serr == nil && source != nil {
+			run.ClaimsJSON = source.ClaimsJSON
+			run.EvidenceIDsJSON = source.EvidenceIDsJSON
+			run.ResearchProviderProfileID = source.ResearchProviderProfileID
+			run.ResearchModel = source.ResearchModel
+			run.ResearchPromptVersion = source.ResearchPromptVersion
+			run.ResearchSchemaVersion = source.ResearchSchemaVersion
+			run.PromptSHA256 = source.PromptSHA256
+			run.SkillHashesJSON = source.SkillHashesJSON
+			if strings.TrimSpace(run.EvidenceManifestHash) == "" {
+				run.EvidenceManifestHash = source.EvidenceManifestHash
+			}
+		}
+	}
 	inTok, outTok := e.distillUsageTotals(ctx, result.UsageRecordIDs)
 	run.Status = domain.ResearchRunCompleted
 	run.DocID = result.DocID
@@ -1978,6 +1999,11 @@ func (e *Engine) executeCVEVerify(ctx context.Context, payload CVEVerifyJobPaylo
 		} else {
 			switch verdict {
 			case domain.VerificationVerdictRejected:
+				stage = domain.AutoVerifyStageRejected
+			case domain.VerificationVerdictVerified:
+				// The model verdict passed validation but a deterministic gate
+				// invariant/threshold failed (for example a reported
+				// hallucination); the server-owned outcome is rejected.
 				stage = domain.AutoVerifyStageRejected
 			case domain.VerificationVerdictInconclusive:
 				stage = domain.AutoVerifyStageInconclusive

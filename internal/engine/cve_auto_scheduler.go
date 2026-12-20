@@ -539,7 +539,8 @@ func (e *Engine) collectCVEResearchCandidates(ctx context.Context, now time.Time
 			if derr != nil && !errors.Is(derr, store.ErrNotFound) {
 				return nil, fmt.Errorf("engine: load distill doc %s: %w", cveID, derr)
 			}
-			if doc != nil && doc.EffectiveTrust() == domain.KnowledgeTrustVerified {
+			if doc != nil && doc.EffectiveTrust() == domain.KnowledgeTrustVerified &&
+				cand.Action != "retry_promotion" {
 				continue
 			}
 			st, serr := e.loadAutoState(ctx, cveID)
