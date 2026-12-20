@@ -42,6 +42,7 @@ type PlatformEvidenceCaptureRequest struct {
 	ScopeRef      string
 	ArtifactID    string
 	LabID         string
+	LabKind       string
 	Step          int
 	ApprovalID    string
 }
@@ -142,7 +143,7 @@ func (e *Engine) executePlatformLabReplay(ctx context.Context, svc *LabService, 
 // --- Platform internal tool schemas ---
 
 const (
-	platformEvidenceCaptureSchema = `{"type":"object","additionalProperties":false,"required":["capture_source","kind","scope_ref","artifact_id"],"properties":{"capture_source":{"type":"string","enum":["mitm_capture","lab-xenforo","iap_fixture"]},"kind":{"type":"string","enum":["private_key","seed_phrase","keystore","flag","db_dump","source_dump","env_dump","session_token","auth_token","private_message","user_data","crypto_balance","tx_proof","receipt","ledger_state","other"]},"scope_ref":{"type":"string","minLength":1,"maxLength":256},"artifact_id":{"type":"string","minLength":1,"maxLength":128},"lab_id":{"type":"string","minLength":1,"maxLength":128},"step":{"type":"integer","minimum":0,"maximum":64}}}`
+	platformEvidenceCaptureSchema = `{"type":"object","additionalProperties":false,"required":["capture_source","kind","scope_ref","artifact_id"],"properties":{"capture_source":{"type":"string","enum":["mitm_capture","lab-xenforo","iap_fixture","platform_evidence_capture"]},"kind":{"type":"string","enum":["private_key","seed_phrase","keystore","flag","db_dump","source_dump","env_dump","session_token","auth_token","private_message","user_data","crypto_balance","tx_proof","receipt","ledger_state","other"]},"scope_ref":{"type":"string","minLength":1,"maxLength":256},"artifact_id":{"type":"string","minLength":1,"maxLength":128},"lab_id":{"type":"string","minLength":1,"maxLength":128},"lab_kind":{"type":"string","enum":["mobile","desktop","iap","xenforo"]},"step":{"type":"integer","minimum":0,"maximum":64}}}`
 	platformImpactProofSchema     = `{"type":"object","additionalProperties":false,"required":["impact_proof_id","scope_ref"],"properties":{"impact_proof_id":{"type":"string","minLength":1,"maxLength":128},"goal":{"type":"string","minLength":1,"maxLength":64},"scope_ref":{"type":"string","minLength":1,"maxLength":256},"lab_kind":{"type":"string","enum":["mobile","desktop","iap","xenforo"]},"evidence_ids":{"type":"array","maxItems":256,"items":{"type":"string","minLength":1,"maxLength":128}}}}`
 	platformLabPlanSchema         = `{"type":"object","additionalProperties":false,"required":["lab_kind","scope_ref"],"properties":{"lab_kind":{"type":"string","enum":["mobile","desktop","iap","xenforo"]},"profile":{"type":"string","minLength":1,"maxLength":64},"target_id":{"type":"string","minLength":1,"maxLength":128},"app_artifact_id":{"type":"string","minLength":1,"maxLength":128},"iap_fixture_id":{"type":"string","minLength":1,"maxLength":128},"scope_ref":{"type":"string","minLength":1,"maxLength":256},"steps":{"type":"array","maxItems":32,"items":{"type":"object","additionalProperties":false,"required":["role"],"properties":{"role":{"type":"string","enum":["exploit","verifier"]},"tool":{"type":"string","minLength":1,"maxLength":64},"action":{"type":"string","minLength":1,"maxLength":128},"script_id":{"type":"string","minLength":1,"maxLength":128},"flow_id":{"type":"string","minLength":1,"maxLength":128},"evidence_kind":{"type":"string","minLength":1,"maxLength":64},"expect":{"type":"string","minLength":1,"maxLength":512}}}},"required_goals":{"type":"array","maxItems":16,"items":{"type":"string","minLength":1,"maxLength":64}}}}`
 )
@@ -153,6 +154,7 @@ type platformEvidenceCaptureArgs struct {
 	ScopeRef      string `json:"scope_ref"`
 	ArtifactID    string `json:"artifact_id"`
 	LabID         string `json:"lab_id,omitempty"`
+	LabKind       string `json:"lab_kind,omitempty"`
 	Step          int    `json:"step,omitempty"`
 }
 
@@ -290,7 +292,11 @@ func RegisterPlatformInternalTools() error {
 				if err := decodeREAToolArgs(raw, &args); err != nil {
 					return policy.ToolMeta{}, err
 				}
-				return platformToolPolicyMeta(PlatformToolEvidenceCapture, platformApprovalClassForCaptureSource(args.CaptureSource)), nil
+				class := platformApprovalClassForCaptureSource(args.CaptureSource)
+				if strings.TrimSpace(args.CaptureSource) == "platform_evidence_capture" && strings.TrimSpace(args.LabKind) != "" {
+					class = platformApprovalClassForKind(args.LabKind)
+				}
+				return platformToolPolicyMeta(PlatformToolEvidenceCapture, class), nil
 			},
 			Validate: func(raw json.RawMessage) (json.RawMessage, error) {
 				var args platformEvidenceCaptureArgs
@@ -299,9 +305,18 @@ func RegisterPlatformInternalTools() error {
 				}
 				args.CaptureSource = strings.TrimSpace(args.CaptureSource)
 				switch {
-				case args.CaptureSource == "mitm_capture", args.CaptureSource == "lab-xenforo", strings.HasPrefix(args.CaptureSource, "iap_fixture"):
+				case args.CaptureSource == "mitm_capture", args.CaptureSource == "lab-xenforo",
+					strings.HasPrefix(args.CaptureSource, "iap_fixture"),
+					args.CaptureSource == "platform_evidence_capture":
 				default:
 					return nil, platform.Errorf(platform.CodeTargetEvidenceScopeDenied, "capture_source %q is not an allowed lab source", args.CaptureSource)
+				}
+				args.LabKind = strings.TrimSpace(args.LabKind)
+				if args.LabKind != "" && !campaign.ValidPlatformLabKind(args.LabKind) {
+					return nil, platform.Errorf(platform.CodeUnsupportedTargetKind, "lab_kind %q is not supported", args.LabKind)
+				}
+				if args.CaptureSource == "platform_evidence_capture" && args.LabKind == "" {
+					return nil, platform.Errorf(platform.CodeScopeDenied, "platform_evidence_capture requires lab_kind for approval class binding")
 				}
 				args.Kind = strings.TrimSpace(args.Kind)
 				if !domain.EvidenceKind(args.Kind).ValidTargetEvidenceKind() {
@@ -575,6 +590,9 @@ func executePlatformEvidenceCaptureTool(ctx context.Context, req InternalToolReq
 		return InternalToolResult{}, err
 	}
 	class := platformApprovalClassForCaptureSource(args.CaptureSource)
+	if strings.TrimSpace(args.CaptureSource) == "platform_evidence_capture" && strings.TrimSpace(args.LabKind) != "" {
+		class = platformApprovalClassForKind(args.LabKind)
+	}
 	if err := validatePlatformPlanScope(ctx, eng, req.EngagementID, args.ScopeRef); err != nil {
 		return InternalToolResult{}, err
 	}
@@ -608,7 +626,7 @@ func executePlatformEvidenceCaptureTool(ctx context.Context, req InternalToolReq
 		EngagementID: req.EngagementID, RunID: req.RunID, NodeID: req.NodeID,
 		ToolName: req.ToolName, CaptureSource: args.CaptureSource, Kind: kind,
 		ScopeRef: args.ScopeRef, ArtifactID: args.ArtifactID, LabID: args.LabID,
-		Step: args.Step, ApprovalID: req.ApprovalID,
+		LabKind: args.LabKind, Step: args.Step, ApprovalID: req.ApprovalID,
 	})
 	if err != nil {
 		code := platform.Code(err)

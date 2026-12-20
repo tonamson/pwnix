@@ -279,6 +279,79 @@ func parseApprovalExpiresAt(raw string) (time.Time, bool) {
 	return t, true
 }
 
+// ConsumeApprovalForRef atomically consumes an approved, unexpired, unconsumed
+// approval row that has no bound invocation hash (for example manually seeded
+// owner-confirmation rows). It performs the same status/expiry/single-use
+// checks as ConsumeApproval and records consumed_at/consumed_ref so the
+// approval can never be reused. Bindings in ProposedActionJSON are validated
+// by the caller before invoking this method.
+func (s *Store) ConsumeApprovalForRef(ctx context.Context, id, ref string, now time.Time) (*domain.Approval, error) {
+	if strings.TrimSpace(id) == "" {
+		return nil, fmt.Errorf("%w: approval id is required", ErrApprovalInvalid)
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("approval consume: acquire conn: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return nil, fmt.Errorf("approval consume: begin: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
+		}
+	}()
+	row := conn.QueryRowContext(ctx, `SELECT `+approvalCols+` FROM approvals WHERE id=?`, id)
+	a, err := scanApproval(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("%w: approval %s not found", ErrApprovalInvalid, id)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("approval consume: load: %w", err)
+	}
+	switch a.Status {
+	case domain.ApprovalApproved:
+	case domain.ApprovalExpired:
+		return nil, fmt.Errorf("%w: approval %s is expired", ErrApprovalExpired, id)
+	default:
+		return nil, fmt.Errorf("%w: approval %s is %s", ErrApprovalInvalid, id, a.Status)
+	}
+	var rawConsumedAt, rawExpiresAt string
+	if err := conn.QueryRowContext(ctx, `SELECT consumed_at, expires_at FROM approvals WHERE id=?`, id).Scan(&rawConsumedAt, &rawExpiresAt); err != nil {
+		return nil, fmt.Errorf("approval consume: read timestamps: %w", err)
+	}
+	if rawConsumedAt != "" || !a.ConsumedAt.IsZero() || strings.TrimSpace(a.ConsumedRef) != "" {
+		return nil, fmt.Errorf("%w: approval %s", ErrApprovalConsumed, id)
+	}
+	expiresAt, ok := parseApprovalExpiresAt(rawExpiresAt)
+	if !ok {
+		return nil, fmt.Errorf("%w: approval %s has malformed expires_at", ErrApprovalExpired, id)
+	}
+	if !expiresAt.IsZero() && !expiresAt.After(now) {
+		return nil, fmt.Errorf("%w: approval %s", ErrApprovalExpired, id)
+	}
+	consumedAt := now.UTC()
+	res, err := conn.ExecContext(ctx, `UPDATE approvals SET consumed_at=?, consumed_ref=? WHERE id=? AND consumed_at=''`,
+		formatTime(consumedAt), ref, id)
+	if err != nil {
+		return nil, fmt.Errorf("approval consume: update: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return nil, fmt.Errorf("approval consume: rows affected: %w", err)
+	} else if n != 1 {
+		return nil, fmt.Errorf("%w: approval %s was already consumed", ErrApprovalConsumed, id)
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return nil, fmt.Errorf("approval consume: commit: %w", err)
+	}
+	committed = true
+	a.ConsumedAt = consumedAt
+	a.ConsumedRef = ref
+	return &a, nil
+}
+
 // ConsumeApproval atomically validates and consumes an approved approval in a
 // single BEGIN IMMEDIATE SQLite transaction. The row must exist, be approved,
 // not expired, unconsumed, and its invocation hash must match approvalHash in

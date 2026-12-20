@@ -606,3 +606,93 @@ func TestPlatformToolRejectsForeignEngagementAndSecrets(t *testing.T) {
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "OPERATOR_SENTINEL_SECRET")
 }
+
+func TestPlatformCaptureApprovalPreviewMatchesProductionBinder(t *testing.T) {
+	env := newPlatformJobEnv(t)
+	spec, ok := LookupInternalTool(PlatformToolEvidenceCapture)
+	require.True(t, ok)
+	createFromPreview := func(id, canonical string) string {
+		t.Helper()
+		validated, err := spec.Validate(json.RawMessage(canonical))
+		require.NoError(t, err)
+		meta, err := internalToolPolicyMeta(spec, validated)
+		require.NoError(t, err)
+		preview, err := internalToolProposedActionJSON(context.Background(), spec, PlatformToolEvidenceCapture, validated, meta)
+		require.NoError(t, err)
+		hashSum := sha256.Sum256([]byte("preview-approval:" + id))
+		var proposal map[string]any
+		require.NoError(t, json.Unmarshal(preview, &proposal))
+		require.Equal(t, meta.ApprovalClass, proposal["approval_class"])
+		require.NoError(t, env.st.CreateApproval(env.ctx, domain.Approval{
+			ID: id, EngagementID: env.engID, ApprovalKind: domain.ApprovalKindToolInvocation,
+			Risk: "high", Description: "preview-bound capture",
+			ProposedActionJSON: string(preview),
+			InvocationHash:     "sha256:" + hex.EncodeToString(hashSum[:]),
+			Status:             domain.ApprovalApproved,
+			RequestedAt:        env.now, ExpiresAt: env.now.Add(time.Hour), DecidedAt: env.now,
+		}))
+		return id
+	}
+	binder := evidence.NewScopeCaptureBinder(env.st)
+	binder.Now = func() time.Time { return env.now }
+
+	// IAP tool preview uses the iap_fixture family and must authorize the
+	// deterministic chain capture source iap_fixture:platform_chain.
+	iapApproval := createFromPreview("apr-preview-iap",
+		`{"capture_source":"iap_fixture","kind":"ledger_state","scope_ref":"scope-1","artifact_id":"app-1"}`)
+	require.NoError(t, binder.ValidateCaptureBinding(env.ctx, evidence.Capture{
+		EngagementID: env.engID, ArtifactID: env.appID, ScopeRef: env.scope,
+		CaptureSource: "iap_fixture:platform_chain", ApprovalID: iapApproval,
+		Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindLedgerState,
+		Raw: []byte(`{"ledger":[]}`),
+	}))
+
+	// Platform evidence capture preview binds lab_kind to the dynamic approval
+	// class accepted by the production binder for the default source.
+	desktopApproval := createFromPreview("apr-preview-desktop",
+		`{"capture_source":"platform_evidence_capture","kind":"other","scope_ref":"scope-1","artifact_id":"app-1","lab_kind":"desktop"}`)
+	require.NoError(t, binder.ValidateCaptureBinding(env.ctx, evidence.Capture{
+		EngagementID: env.engID, ArtifactID: env.appID, ScopeRef: env.scope,
+		CaptureSource: "platform_evidence_capture", ApprovalID: desktopApproval,
+		Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindOther,
+		Raw: []byte(`{"marker":true}`),
+	}))
+
+	// A mobile_dynamic platform_evidence_capture preview also validates.
+	reaApproval := createFromPreview("apr-preview-mobile",
+		`{"capture_source":"platform_evidence_capture","kind":"other","scope_ref":"scope-1","artifact_id":"app-1","lab_kind":"mobile"}`)
+	err := binder.ValidateCaptureBinding(env.ctx, evidence.Capture{
+		EngagementID: env.engID, ArtifactID: env.appID, ScopeRef: env.scope,
+		CaptureSource: "platform_evidence_capture", ApprovalID: reaApproval,
+		Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindOther,
+		Raw: []byte(`{"marker":true}`),
+	})
+	require.NoError(t, err)
+}
+
+func TestPlatformEvidenceCaptureToolDesktopClassBinding(t *testing.T) {
+	env := newPlatformJobEnv(t)
+	env.seedToolApproval(t, "apr-desktop-tool", PlatformToolEvidenceCapture, "desktop_dynamic", "scope-1", "app-1")
+	backend := &fakePlatformToolBackend{id: "ev_desktop_1"}
+	env.eng.PlatformToolBackend = backend
+	spec, ok := LookupInternalTool(PlatformToolEvidenceCapture)
+	require.True(t, ok)
+	args := `{"capture_source":"platform_evidence_capture","kind":"other","scope_ref":"scope-1","artifact_id":"app-1","lab_kind":"desktop"}`
+	res, err := env.eng.executeRegisteredInternalTool(env.ctx, spec, InternalToolRequest{
+		EngagementID: env.engID, Role: agents.RoleExploit, ToolName: PlatformToolEvidenceCapture,
+		CanonicalArgs: args, ApprovalID: "apr-desktop-tool",
+	})
+	require.NoError(t, err)
+	require.Contains(t, res.Output, "ev_desktop_1")
+	require.Len(t, backend.calls, 1)
+	require.Equal(t, "desktop", backend.calls[0].LabKind)
+	require.Equal(t, "platform_evidence_capture", backend.calls[0].CaptureSource)
+
+	// The same desktop approval cannot authorize a mobile class binding.
+	mobileArgs := strings.Replace(args, `"lab_kind":"desktop"`, `"lab_kind":"mobile"`, 1)
+	_, err = env.eng.executeRegisteredInternalTool(env.ctx, spec, InternalToolRequest{
+		EngagementID: env.engID, Role: agents.RoleExploit, ToolName: PlatformToolEvidenceCapture,
+		CanonicalArgs: mobileArgs, ApprovalID: "apr-desktop-tool",
+	})
+	require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+}

@@ -453,3 +453,111 @@ func TestScopeCaptureBinderIAPReplayApproval(t *testing.T) {
 	iapCapture.ApprovalID = reaApproval
 	require.Error(t, binder.ValidateCaptureBinding(context.Background(), iapCapture))
 }
+
+func TestScopeCaptureBinderPlatformEvidenceSources(t *testing.T) {
+	env := newEvidenceTestEnv(t)
+	appID, scopeID, _, _ := seedBinderFixtures(t, env)
+	binder := NewScopeCaptureBinder(env.records)
+	binder.Now = func() time.Time { return env.clock }
+	createApproval := func(id, proposal string) string {
+		t.Helper()
+		require.NoError(t, env.records.CreateApproval(context.Background(), domain.Approval{
+			ID: id, EngagementID: "eng-1", ApprovalKind: domain.ApprovalKindToolInvocation,
+			Risk: "high", Description: "platform capture approval",
+			ProposedActionJSON: proposal, Status: domain.ApprovalApproved,
+			RequestedAt: env.clock, ExpiresAt: env.clock.Add(time.Hour), DecidedAt: env.clock,
+		}))
+		return id
+	}
+	base := Capture{
+		EngagementID: "eng-1", ArtifactID: appID, ScopeRef: scopeID,
+		Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindLedgerState,
+		Raw: []byte(`{"balance":1}`),
+	}
+
+	// Platform evidence capture supports explicit mobile/desktop dynamic
+	// classes while rejecting static or unrelated classes.
+	for _, tc := range []struct {
+		name   string
+		class  string
+		wantOK bool
+	}{
+		{"mobile_dynamic", "mobile_dynamic", true},
+		{"desktop_dynamic", "desktop_dynamic", true},
+		{"rea_static", "rea_static", false},
+		{"iap_replay", "iap_replay", false},
+	} {
+		t.Run("platform_evidence_capture/"+tc.name, func(t *testing.T) {
+			aprID := createApproval("apr-plat-"+tc.name,
+				`{"tool":"platform_evidence_capture","approval_class":"`+tc.class+`","capture_source":"platform_evidence_capture","artifact_id":"`+
+					appID+`","scope_ref":"`+scopeID+`"}`)
+			capture := base
+			capture.CaptureSource = "platform_evidence_capture"
+			capture.ApprovalID = aprID
+			err := binder.ValidateCaptureBinding(context.Background(), capture)
+			if tc.wantOK {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+				require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+			}
+		})
+	}
+
+	// Missing class, wrong tool, wrong source and wrong artifact still fail.
+	badProposals := []struct {
+		name     string
+		proposal string
+	}{
+		{"missing class", `{"tool":"platform_evidence_capture","capture_source":"platform_evidence_capture","artifact_id":"` + appID + `","scope_ref":"` + scopeID + `"}`},
+		{"wrong tool", `{"tool":"mitm_capture","approval_class":"mobile_dynamic","capture_source":"platform_evidence_capture","artifact_id":"` + appID + `","scope_ref":"` + scopeID + `"}`},
+		{"wrong capture source", `{"tool":"platform_evidence_capture","approval_class":"mobile_dynamic","capture_source":"iap_fixture","artifact_id":"` + appID + `","scope_ref":"` + scopeID + `"}`},
+		{"wrong artifact", `{"tool":"platform_evidence_capture","approval_class":"mobile_dynamic","capture_source":"platform_evidence_capture","artifact_id":"other-app","scope_ref":"` + scopeID + `"}`},
+	}
+	for i, tc := range badProposals {
+		t.Run("bad/"+tc.name, func(t *testing.T) {
+			aprID := createApproval("apr-plat-bad-"+string(rune('a'+i)), tc.proposal)
+			capture := base
+			capture.CaptureSource = "platform_evidence_capture"
+			capture.ApprovalID = aprID
+			err := binder.ValidateCaptureBinding(context.Background(), capture)
+			require.Error(t, err)
+			require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+		})
+	}
+
+	// IAP fixture capture stages share one approval policy family: an approval
+	// preview carrying "iap_fixture" authorizes "iap_fixture:platform_chain".
+	iapApprovalID := createApproval("apr-iap-prefix",
+		`{"tool":"platform_evidence_capture","approval_class":"iap_replay","capture_source":"iap_fixture","lab_profile":"lab-game-iap","artifact_id":"`+
+			appID+`","scope_ref":"`+scopeID+`"}`)
+	iapCapture := base
+	iapCapture.CaptureSource = "iap_fixture:platform_chain"
+	iapCapture.ApprovalID = iapApprovalID
+	require.NoError(t, binder.ValidateCaptureBinding(context.Background(), iapCapture))
+
+	// Exact stage source also matches; mismatched family/class still fail.
+	iapApprovalStage := createApproval("apr-iap-stage",
+		`{"tool":"platform_evidence_capture","approval_class":"iap_replay","capture_source":"iap_fixture:platform_chain","artifact_id":"`+
+			appID+`","scope_ref":"`+scopeID+`"}`)
+	iapCapture.ApprovalID = iapApprovalStage
+	require.NoError(t, binder.ValidateCaptureBinding(context.Background(), iapCapture))
+
+	for _, tc := range []struct {
+		name     string
+		proposal string
+	}{
+		{"wrong family", `{"tool":"platform_evidence_capture","approval_class":"iap_replay","capture_source":"lab-xenforo","artifact_id":"` + appID + `","scope_ref":"` + scopeID + `"}`},
+		{"wrong class", `{"tool":"platform_evidence_capture","approval_class":"mobile_dynamic","capture_source":"iap_fixture","artifact_id":"` + appID + `","scope_ref":"` + scopeID + `"}`},
+		{"wrong lab profile", `{"tool":"platform_evidence_capture","approval_class":"iap_replay","capture_source":"iap_fixture","lab_profile":"lab-xenforo","artifact_id":"` + appID + `","scope_ref":"` + scopeID + `"}`},
+	} {
+		t.Run("iap_bad/"+tc.name, func(t *testing.T) {
+			aprID := createApproval("apr-iap-bad-"+strings.ReplaceAll(tc.name, " ", "_"), tc.proposal)
+			capture := iapCapture
+			capture.ApprovalID = aprID
+			err := binder.ValidateCaptureBinding(context.Background(), capture)
+			require.Error(t, err)
+			require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+		})
+	}
+}

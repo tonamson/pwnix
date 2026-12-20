@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 
@@ -31,11 +32,36 @@ type ScopeCaptureBinder struct {
 // Unknown capture sources fail closed rather than inheriting rea_static.
 type captureApprovalPolicy struct {
 	class                    string
+	allowedClasses           map[string]bool
 	tools                    map[string]bool
 	labProfile               string
 	requireExplicitClass     bool
 	requireSourceBinding     bool
 	requireLabProfileBinding bool
+}
+
+func (p captureApprovalPolicy) matchesClass(value string) bool {
+	if len(p.allowedClasses) > 0 {
+		return p.allowedClasses[strings.ToLower(strings.TrimSpace(value))]
+	}
+	return strings.TrimSpace(value) == p.class
+}
+
+func (p captureApprovalPolicy) classLabel() string {
+	if p.class != "" {
+		return p.class
+	}
+	if len(p.allowedClasses) > 0 {
+		classes := make([]string, 0, len(p.allowedClasses))
+		for class, allowed := range p.allowedClasses {
+			if allowed {
+				classes = append(classes, class)
+			}
+		}
+		sort.Strings(classes)
+		return strings.Join(classes, "|")
+	}
+	return ""
 }
 
 var captureApprovalPolicies = map[string]captureApprovalPolicy{
@@ -54,6 +80,16 @@ var captureApprovalPolicies = map[string]captureApprovalPolicy{
 		class: "mitm_capture",
 		tools: map[string]bool{
 			"mitm_capture":              true,
+			"platform_evidence_capture": true,
+		},
+		requireExplicitClass: true,
+	},
+	"platform_evidence_capture": {
+		allowedClasses: map[string]bool{
+			"mobile_dynamic":  true,
+			"desktop_dynamic": true,
+		},
+		tools: map[string]bool{
 			"platform_evidence_capture": true,
 		},
 		requireExplicitClass: true,
@@ -184,7 +220,7 @@ func (b *ScopeCaptureBinder) ValidateCaptureBinding(ctx context.Context, c Captu
 	}
 	if !approvalTargetsCapture(apr, c, policy, sourceKey) {
 		return scopeBindErr("approval %q is not a bound %s approval (class %s) for capture_source %q artifact %q scope %q",
-			c.ApprovalID, policy.class, policy.class, sourceKey, c.ArtifactID, c.ScopeRef)
+			c.ApprovalID, policy.classLabel(), policy.classLabel(), sourceKey, c.ArtifactID, c.ScopeRef)
 	}
 	_ = run
 	return nil
@@ -263,8 +299,8 @@ func approvalTargetsCapture(apr *domain.Approval, c Capture, policy captureAppro
 	// for dynamic/lab capture sources, explicitly carry the matching approval
 	// class; an offline rea_static approval can never authorize dynamic/lab
 	// evidence capture.
-	classFound, classOK := approvalFieldsMatchObjects(objects,
-		[]string{"approval_class", "approvalClass", "action_class", "actionClass"}, policy.class)
+	classFound, classOK := approvalClassFieldsMatchObjects(objects,
+		[]string{"approval_class", "approvalClass", "action_class", "actionClass"}, policy)
 	if policy.requireExplicitClass && !classFound {
 		return false
 	}
@@ -275,7 +311,7 @@ func approvalTargetsCapture(apr *domain.Approval, c Capture, policy captureAppro
 	if !toolFound || !toolOK {
 		return false
 	}
-	if !approvalOptionalFieldMatches(objects, []string{"capture_source", "captureSource"}, sourceKey, policy.requireSourceBinding) {
+	if !approvalCaptureSourceMatches(objects, []string{"capture_source", "captureSource"}, sourceKey, policy) {
 		return false
 	}
 	if !approvalOptionalFieldMatches(objects, []string{"lab_profile", "labProfile"}, policy.labProfile, policy.requireLabProfileBinding) {
@@ -309,6 +345,60 @@ func approvalToolAllowed(objects []map[string]any, allowed map[string]bool) (fou
 		}
 	}
 	return found, ok
+}
+
+func approvalClassFieldsMatchObjects(objects []map[string]any, fields []string, policy captureApprovalPolicy) (found bool, ok bool) {
+	ok = true
+	for _, obj := range objects {
+		for _, field := range fields {
+			raw, exists := obj[field]
+			if !exists {
+				continue
+			}
+			value, isString := raw.(string)
+			if !isString || strings.TrimSpace(value) == "" {
+				return true, false
+			}
+			found = true
+			if !policy.matchesClass(value) {
+				ok = false
+			}
+		}
+	}
+	return found, ok
+}
+
+func approvalCaptureSourceMatches(objects []map[string]any, fields []string, sourceKey string, policy captureApprovalPolicy) bool {
+	found := false
+	lowerSource := strings.ToLower(strings.TrimSpace(sourceKey))
+	for _, obj := range objects {
+		for _, field := range fields {
+			raw, exists := obj[field]
+			if !exists {
+				continue
+			}
+			value, isString := raw.(string)
+			if !isString || strings.TrimSpace(value) == "" {
+				return false
+			}
+			found = true
+			lowerValue := strings.ToLower(strings.TrimSpace(value))
+			if lowerValue == lowerSource {
+				continue
+			}
+			// IAP fixture capture stages share one approval policy family
+			// (for example approval preview "iap_fixture" authorizes the
+			// deterministic chain capture source "iap_fixture:platform_chain").
+			if strings.HasPrefix(lowerSource, "iap_fixture") && strings.HasPrefix(lowerValue, "iap_fixture") {
+				continue
+			}
+			return false
+		}
+	}
+	if policy.requireSourceBinding && !found {
+		return false
+	}
+	return true
 }
 
 func approvalOptionalFieldMatches(objects []map[string]any, fields []string, want string, required bool) bool {

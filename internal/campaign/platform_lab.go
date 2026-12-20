@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -23,6 +25,7 @@ import (
 	"pwnix/internal/platform"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/policy"
+	"pwnix/internal/scope"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
 )
@@ -626,6 +629,16 @@ func (h *PlatformChainHandler) validateSpecBindings(ctx context.Context, engagem
 	return nil
 }
 
+func (h *PlatformChainHandler) requireLabEngagement(lab *domain.CampaignLab) error {
+	if h == nil || lab == nil {
+		return nil
+	}
+	if bound := strings.TrimSpace(h.EngagementID); bound != "" && lab.EngagementID != bound {
+		return platform.Errorf(platform.CodeScopeDenied, "platform lab %q belongs to another engagement", lab.ID)
+	}
+	return nil
+}
+
 // GetPlatformChain loads the persisted chain view for labID.
 func (h *PlatformChainHandler) GetPlatformChain(ctx context.Context, labID string) (PlatformChain, error) {
 	if h == nil || h.Store == nil {
@@ -636,6 +649,9 @@ func (h *PlatformChainHandler) GetPlatformChain(ctx context.Context, labID strin
 		if errors.Is(err, store.ErrNotFound) {
 			return PlatformChain{}, platform.Errorf(platform.CodeLabReplayUnavailable, "platform lab %q was not found", labID)
 		}
+		return PlatformChain{}, err
+	}
+	if err := h.requireLabEngagement(labPtr); err != nil {
 		return PlatformChain{}, err
 	}
 	spec, err := ParsePlatformLabSpec(labPtr.SpecJSON)
@@ -743,8 +759,8 @@ func (h *PlatformChainHandler) Replay(ctx context.Context, id string) (result Ch
 		return result, err
 	}
 	lab := *labPtr
-	if h.EngagementID != "" && lab.EngagementID != h.EngagementID {
-		return result, platform.Errorf(platform.CodeScopeDenied, "platform lab %q belongs to another engagement", lab.ID)
+	if err := h.requireLabEngagement(&lab); err != nil {
+		return result, err
 	}
 	spec, err := ParsePlatformLabSpec(lab.SpecJSON)
 	if err != nil {
@@ -766,6 +782,14 @@ func (h *PlatformChainHandler) Replay(ctx context.Context, id string) (result Ch
 		result.Status = PlatformChainStatusVerified
 		result.EvidenceIDs = append([]string(nil), state.EvidenceIDs...)
 		result.ImpactProofIDs = append([]string(nil), state.ImpactProofIDs...)
+		if state.CleanupStatus == "succeeded" && state.CleanupErrorCode == "" {
+			return result, nil
+		}
+		// A verified chain without a successful cleanup attestation is not
+		// promotable. Retry cleanup before returning the cached result.
+		if cleanupErr := h.runPlatformCleanup(ctx, &lab, spec, &result); cleanupErr != nil {
+			return result, cleanupErr
+		}
 		return result, nil
 	}
 
@@ -799,7 +823,9 @@ func (h *PlatformChainHandler) Replay(ctx context.Context, id string) (result Ch
 		}
 		cleanupDone = true
 		cleanupErr := h.runPlatformCleanup(ctx, &lab, spec, &result)
-		if cleanupErr != nil && retErr == nil {
+		if cleanupErr != nil {
+			// Cleanup failure is always surfaced; a fail-closed chain must
+			// never report success when cleanup could not be attested.
 			retErr = cleanupErr
 		}
 	}()
@@ -808,6 +834,14 @@ func (h *PlatformChainHandler) Replay(ctx context.Context, id string) (result Ch
 	// runtime tiers skip the chain without fabricating success, and cleanup
 	// still runs through the deferred attestation.
 	skip, skipErr := h.checkRequiredCapabilities(ctx, lab, spec)
+	if skip == nil && skipErr != nil {
+		code := platform.Code(skipErr)
+		if code == "" {
+			code = platform.CodeCapabilityProbeFailed
+		}
+		result = h.failPlatformReplay(ctx, &lab, spec, state, code)
+		return result, skipErr
+	}
 	if skip != nil {
 		result.Status = PlatformChainStatusSkipped
 		result.FailureCode = platform.CodeCapabilitySkip
@@ -1031,10 +1065,22 @@ func (h *PlatformChainHandler) Replay(ctx context.Context, id string) (result Ch
 	result.Status = PlatformChainStatusVerified
 	result.EvidenceIDs = uniqueSortedStrings(capturedIDs)
 	result.ImpactProofIDs = uniqueSortedStrings(proofIDs)
+	// Cleanup must succeed before the chain is marked verified/promotable.
+	cleanupDone = true
+	if cleanupErr := h.runPlatformCleanup(ctx, &lab, spec, &result); cleanupErr != nil {
+		state = loadPlatformChainState(lab)
+		_ = h.failPlatformReplay(ctx, &lab, spec, state, platform.CodeLabReplayUnavailable)
+		result.Status = PlatformChainStatusFailed
+		result.FailureCode = platform.CodeLabReplayUnavailable
+		return result, cleanupErr
+	}
+	state = loadPlatformChainState(lab)
 	state.ChainStatus = PlatformChainStatusVerified
 	state.EvidenceIDs = append([]string(nil), result.EvidenceIDs...)
 	state.ImpactProofIDs = append([]string(nil), result.ImpactProofIDs...)
 	state.FailureCode = ""
+	state.CleanupStatus = "succeeded"
+	state.CleanupErrorCode = ""
 	lab.Status = domain.LabVerified
 	if err := h.persistChainState(ctx, &lab, state); err != nil {
 		result.Status = PlatformChainStatusFailed
@@ -1213,7 +1259,9 @@ func (h *PlatformChainHandler) runPlatformCleanup(ctx context.Context, lab *doma
 		cleaner = c
 	}
 	var cleanupErr error
-	if cleaner != nil {
+	if cleaner == nil {
+		cleanupErr = platform.NewError(platform.CodeLabReplayUnavailable, "platform lab cleaner is not configured")
+	} else {
 		chain := PlatformChain{LabID: lab.ID, EngagementID: lab.EngagementID, Spec: spec, Status: result.Status}
 		cleanupErr = cleaner.CleanupPlatformLab(persistCtx, chain)
 	}
@@ -1228,19 +1276,17 @@ func (h *PlatformChainHandler) runPlatformCleanup(ctx context.Context, lab *doma
 		"proof_count":    len(result.ImpactProofIDs),
 	}
 	if cleanupErr != nil {
-		code := platformSafeCode(cleanupErr)
-		if code == "" || code == platform.CodeLabReplayUnavailable {
-			code = "cleanup_failed"
-		}
 		state.CleanupStatus = "failed"
-		state.CleanupErrorCode = code
+		state.CleanupErrorCode = "cleanup_failed"
+		state.ChainStatus = PlatformChainStatusFailed
+		state.FailureCode = platform.CodeLabReplayUnavailable
+		lab.Status = domain.LabFailed
+		result.Status = PlatformChainStatusFailed
+		result.FailureCode = platform.CodeLabReplayUnavailable
 		payload["cleanup_status"] = "failed"
-		payload["error_code"] = code
+		payload["error_code"] = "cleanup_failed"
 		_ = h.persistChainState(persistCtx, lab, state)
 		_ = h.appendPlatformAuditEvent(persistCtx, notify.EventPlatformLabCleanup, *lab, payload)
-		if result.FailureCode == "" {
-			result.FailureCode = code
-		}
 		return platform.Wrap(platform.CodeLabReplayUnavailable, cleanupErr, "platform lab cleanup failed")
 	}
 	state.CleanupStatus = "succeeded"
@@ -1348,7 +1394,7 @@ func (h *PlatformChainHandler) capturePlatformEvidence(ctx context.Context, lab 
 	// For lab capture sources supported by the shared U1/evidence binder,
 	// enforce the full binder policy as well as the handler checks above.
 	lowerSource := strings.ToLower(captureSource)
-	if strings.HasPrefix(lowerSource, "iap_fixture") || lowerSource == "lab-xenforo" || strings.HasPrefix(lowerSource, "mitm_capture") {
+	if strings.HasPrefix(lowerSource, "iap_fixture") || lowerSource == "lab-xenforo" || strings.HasPrefix(lowerSource, "mitm_capture") || strings.HasPrefix(lowerSource, "platform_evidence_capture") {
 		binder := &evidence.ScopeCaptureBinder{Store: h.Store, Now: h.now}
 		if err := binder.ValidateCaptureBinding(ctx, capture); err != nil {
 			return zero, err
@@ -1642,6 +1688,204 @@ func verifiedIdsSafe(proof *domain.ImpactProof) []string {
 	return proof.EvidenceIDs
 }
 
+func platformScopeAllowCount(rules []domain.ScopeRule) int {
+	allow := 0
+	for _, rule := range rules {
+		switch rule.Type {
+		case domain.ScopeDomain, domain.ScopeWildcard, domain.ScopeURL,
+			domain.ScopeIP, domain.ScopeCIDR:
+			allow++
+		}
+	}
+	return allow
+}
+
+func platformEndpointAllowedByScope(matcher *scope.Matcher, endpoint string) bool {
+	endpoint = strings.TrimSpace(endpoint)
+	if matcher == nil || endpoint == "" {
+		return false
+	}
+	if strings.Contains(endpoint, "://") {
+		return matcher.CheckURL(endpoint).Allowed
+	}
+	host := endpoint
+	if h, p, err := net.SplitHostPort(endpoint); err == nil {
+		host = h
+		if port, perr := strconv.Atoi(p); perr == nil && port > 0 && port <= 65535 {
+			return matcher.CheckHost(host, port).Allowed
+		}
+		return false
+	}
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	return matcher.CheckHost(host, 443).Allowed || matcher.CheckHost(host, 80).Allowed
+}
+
+func platformScopeRulesFromBrief(brief *domain.CampaignBrief, engagementID string, now time.Time) ([]domain.ScopeRule, error) {
+	if brief == nil {
+		return nil, nil
+	}
+	var specs []ScopeRuleSpec
+	if raw := strings.TrimSpace(brief.ScopeJSON); raw != "" {
+		if err := json.Unmarshal([]byte(raw), &specs); err != nil {
+			return nil, err
+		}
+	}
+	rules := make([]domain.ScopeRule, 0, len(specs))
+	for i, spec := range specs {
+		typ := domain.ScopeRuleType(spec.Type)
+		if !typ.Valid() {
+			return nil, fmt.Errorf("approved brief scope rule %d has invalid type", i)
+		}
+		rules = append(rules, domain.ScopeRule{
+			ID: fmt.Sprintf("brief-scope-%d", i), EngagementID: engagementID,
+			Type: typ, Value: spec.Value, Ports: spec.Ports, Note: spec.Note, CreatedAt: now,
+		})
+	}
+	return rules, nil
+}
+
+func (h *PlatformChainHandler) validateLivePromotionScope(ctx context.Context, lab domain.CampaignLab, spec PlatformLabSpec, app *domain.AppArtifact, target *domain.PlatformTarget, brief *domain.CampaignBrief) (string, error) {
+	rules, err := h.Store.ListScopeRules(ctx, lab.EngagementID)
+	if err != nil {
+		return "live promotion scope could not be verified", nil
+	}
+	briefRules, berr := platformScopeRulesFromBrief(brief, lab.EngagementID, h.now())
+	if berr != nil {
+		return "approved brief scope is invalid", nil
+	}
+	allRules := append(append([]domain.ScopeRule(nil), rules...), briefRules...)
+	if platformScopeAllowCount(allRules) == 0 {
+		return "live promotion requires at least one non-exclude approved scope rule", nil
+	}
+	matcher, cerr := scope.Compile(allRules)
+	if cerr != nil {
+		return "approved scope rules are invalid", nil
+	}
+	scopeCorpusParts := []string{}
+	for _, rule := range allRules {
+		scopeCorpusParts = append(scopeCorpusParts, rule.Value, rule.Note)
+	}
+	if brief != nil {
+		scopeCorpusParts = append(scopeCorpusParts, brief.ScopeJSON, brief.BriefJSON)
+	}
+	scopeCorpus := strings.ToLower(strings.Join(scopeCorpusParts, "\n"))
+	if spec.Profile != "" {
+		profile, ok := (&platformapp.ProfileRegistry{}).Get(spec.Profile)
+		if !ok {
+			return "live promotion profile is not a known lazy lab profile", nil
+		}
+		if app != nil && profile.TargetKind != string(app.TargetKind) {
+			return "live promotion profile does not match app artifact target kind", nil
+		}
+		if target != nil && profile.TargetKind != string(target.TargetKind) {
+			return "live promotion profile does not match platform target kind", nil
+		}
+	}
+	if target != nil {
+		if app != nil {
+			if target.TargetKind != app.TargetKind {
+				return "live promotion target kind does not match app artifact", nil
+			}
+			if target.ArtifactID != "" && target.ArtifactID != app.ID {
+				return "live promotion target artifact does not match app artifact", nil
+			}
+			if target.PackageID != "" && app.PackageID != "" && target.PackageID != app.PackageID {
+				return "live promotion target package does not match app artifact", nil
+			}
+			if target.PackageID != "" && app.PackageID == "" && app.BundleID != "" && target.PackageID != app.BundleID {
+				return "live promotion target package does not match app artifact", nil
+			}
+		}
+		if target.PackageID != "" {
+			pkg := strings.ToLower(target.PackageID)
+			matched := strings.Contains(scopeCorpus, pkg) ||
+				(app != nil && (strings.EqualFold(app.PackageID, target.PackageID) || strings.EqualFold(app.BundleID, target.PackageID)))
+			if !matched {
+				return "live promotion target package is outside approved scope/brief bindings", nil
+			}
+		}
+		if spec.Profile != "" {
+			profileNeed := strings.ToLower(spec.Profile)
+			matched := strings.Contains(scopeCorpus, profileNeed) ||
+				(app != nil && app.TargetKind.Valid()) || target.TargetKind.Valid()
+			if !matched {
+				return "live promotion profile is outside approved scope/brief bindings", nil
+			}
+		}
+		if target.DeviceID != "" {
+			dev, derr := h.Store.GetMobileDevice(ctx, target.DeviceID)
+			if derr != nil || dev == nil || dev.EngagementID != lab.EngagementID {
+				return "live promotion target device is not authorized in this engagement", nil
+			}
+			switch dev.Status {
+			case domain.MobileDeviceAuthorized, domain.MobileDeviceActive:
+			default:
+				return "live promotion target device is not authorized", nil
+			}
+			if spec.Profile != "" && dev.Profile != "" && dev.Profile != spec.Profile {
+				return "live promotion target device profile does not match lab profile", nil
+			}
+		}
+		if endpoint := strings.TrimSpace(target.Endpoint); endpoint != "" {
+			if !platformEndpointAllowedByScope(matcher, endpoint) {
+				return "live promotion target endpoint is outside approved scope", nil
+			}
+		}
+	} else if app != nil && spec.Profile != "" {
+		profile, _ := (&platformapp.ProfileRegistry{}).Get(spec.Profile)
+		if profile.TargetKind != string(app.TargetKind) {
+			return "live promotion profile does not match app artifact target kind", nil
+		}
+	}
+	return "", nil
+}
+
+func platformApprovalOwnerMatches(objects []map[string]any, operatorID string) bool {
+	ownerFound := false
+	for _, obj := range objects {
+		for _, field := range []string{"confirmed_by", "confirmedBy", "owner"} {
+			raw, exists := obj[field]
+			if !exists {
+				continue
+			}
+			value, ok := raw.(string)
+			if !ok || strings.TrimSpace(value) == "" {
+				return false
+			}
+			ownerFound = true
+			if !strings.EqualFold(strings.TrimSpace(value), operatorID) {
+				return false
+			}
+		}
+		for _, field := range []string{"operator_id", "operatorId"} {
+			raw, exists := obj[field]
+			if !exists {
+				continue
+			}
+			value, ok := raw.(string)
+			if !ok || strings.TrimSpace(value) == "" {
+				return false
+			}
+			if !strings.EqualFold(strings.TrimSpace(value), operatorID) {
+				return false
+			}
+		}
+	}
+	return ownerFound
+}
+
+func (h *PlatformChainHandler) consumeLivePromotionApproval(ctx context.Context, apr *domain.Approval, ref string) error {
+	if apr == nil {
+		return platform.NewError(platform.CodeApprovalRequired, "live promotion approval is missing")
+	}
+	if strings.TrimSpace(apr.InvocationHash) != "" {
+		_, err := h.Store.ConsumeApproval(ctx, apr.ID, apr.InvocationHash, "campaign", ref, h.now())
+		return err
+	}
+	_, err := h.Store.ConsumeApprovalForRef(ctx, apr.ID, ref, h.now())
+	return err
+}
+
 // Promote is the live promotion gate. It requires a verified lab chain with
 // verified target proof, explicit owner confirmation + approved live_promotion
 // approval, a non-empty OPSEC plan, active authorized scope and caps, and
@@ -1664,6 +1908,9 @@ func (h *PlatformChainHandler) Promote(ctx context.Context, id, operatorID, opse
 		return err
 	}
 	lab := *labPtr
+	if err := h.requireLabEngagement(&lab); err != nil {
+		return err
+	}
 	spec, err := ParsePlatformLabSpec(lab.SpecJSON)
 	if err != nil {
 		return platform.Wrap(platform.CodeLivePromotionDenied, err, "invalid platform lab spec")
@@ -1686,6 +1933,9 @@ func (h *PlatformChainHandler) Promote(ctx context.Context, id, operatorID, opse
 	state := loadPlatformChainState(lab)
 	if state.ChainStatus != PlatformChainStatusVerified || lab.Status != domain.LabVerified {
 		return deny(platform.CodeLivePromotionDenied, "live promotion requires a verified lab pass")
+	}
+	if state.CleanupStatus != "succeeded" || state.CleanupErrorCode != "" {
+		return deny(platform.CodeLivePromotionDenied, "live promotion requires successful cleanup attestation")
 	}
 	if len(state.EvidenceIDs) == 0 || len(state.ImpactProofIDs) == 0 {
 		return deny(platform.CodeLivePromotionDenied, "live promotion requires verified target proof")
@@ -1744,38 +1994,50 @@ func (h *PlatformChainHandler) Promote(ctx context.Context, id, operatorID, opse
 	if !engagement.Authorized(h.now()) {
 		return deny(platform.CodeLivePromotionDenied, "engagement is not active or authorization is invalid")
 	}
-	rules, err := h.Store.ListScopeRules(ctx, lab.EngagementID)
-	if err != nil {
-		return deny(platform.CodeLivePromotionDenied, "scope could not be verified")
-	}
-	hasScope := len(rules) > 0
-	if !hasScope {
-		if brief, berr := h.Store.GetLatestApprovedCampaignBrief(ctx, lab.EngagementID); berr == nil && brief != nil {
-			hasScope = true
+	var app *domain.AppArtifact
+	if spec.AppArtifactID != "" {
+		loadedApp, aerr := h.Store.GetAppArtifact(ctx, spec.AppArtifactID)
+		if aerr != nil || loadedApp == nil || loadedApp.EngagementID != lab.EngagementID || loadedApp.Status != domain.AppArtifactValidated {
+			return deny(platform.CodeLivePromotionDenied, "live promotion app artifact is not authorized")
 		}
+		app = loadedApp
 	}
-	if !hasScope {
-		return deny(platform.CodeLivePromotionDenied, "live promotion requires an approved scope rule")
-	}
+	var target *domain.PlatformTarget
 	if spec.TargetID != "" {
-		target, terr := h.Store.GetPlatformTarget(ctx, spec.TargetID)
-		if terr != nil || target == nil || target.EngagementID != lab.EngagementID {
+		loadedTarget, terr := h.Store.GetPlatformTarget(ctx, spec.TargetID)
+		if terr != nil || loadedTarget == nil || loadedTarget.EngagementID != lab.EngagementID {
 			return deny(platform.CodeLivePromotionDenied, "live promotion target is not authorized in this engagement")
 		}
-		switch target.Status {
+		switch loadedTarget.Status {
 		case domain.PlatformTargetAuthorized, domain.PlatformTargetActive:
 		default:
 			return deny(platform.CodeLivePromotionDenied, "live promotion target is not authorized")
 		}
-		if strings.TrimSpace(target.AuthorizationNote) == "" || strings.TrimSpace(target.AuthorizedBy) == "" {
+		if strings.TrimSpace(loadedTarget.AuthorizationNote) == "" || strings.TrimSpace(loadedTarget.AuthorizedBy) == "" {
 			return deny(platform.CodeLivePromotionDenied, "live promotion target lacks authorization")
 		}
-	}
-	if spec.AppArtifactID != "" {
-		app, aerr := h.Store.GetAppArtifact(ctx, spec.AppArtifactID)
-		if aerr != nil || app == nil || app.EngagementID != lab.EngagementID || app.Status != domain.AppArtifactValidated {
-			return deny(platform.CodeLivePromotionDenied, "live promotion app artifact is not authorized")
+		target = loadedTarget
+		if target.ArtifactID != "" && app == nil {
+			loadedApp, aerr := h.Store.GetAppArtifact(ctx, target.ArtifactID)
+			if aerr != nil || loadedApp == nil || loadedApp.EngagementID != lab.EngagementID || loadedApp.Status != domain.AppArtifactValidated {
+				return deny(platform.CodeLivePromotionDenied, "live promotion target artifact is not authorized")
+			}
+			app = loadedApp
 		}
+	}
+	var brief *domain.CampaignBrief
+	if loadedBrief, berr := h.Store.GetLatestApprovedCampaignBrief(ctx, lab.EngagementID); berr == nil {
+		brief = loadedBrief
+	} else if !errors.Is(berr, store.ErrNotFound) {
+		return deny(platform.CodeLivePromotionDenied, "live promotion approved brief could not be verified")
+	}
+	if detail, serr := h.validateLivePromotionScope(ctx, lab, spec, app, target, brief); serr != nil {
+		if platform.Code(serr) == platform.CodeApprovalRequired {
+			return deny(platform.CodeApprovalRequired, serr.Error())
+		}
+		return deny(platform.CodeLivePromotionDenied, serr.Error())
+	} else if detail != "" {
+		return deny(platform.CodeLivePromotionDenied, detail)
 	}
 	approval, err := h.findLivePromotionApproval(ctx, lab.EngagementID, lab.ID, operatorID)
 	if err != nil {
@@ -1792,6 +2054,9 @@ func (h *PlatformChainHandler) Promote(ctx context.Context, id, operatorID, opse
 	tracker := &policy.CapTracker{Store: h.Store, Now: h.now}
 	if err := tracker.IncrementAndCheck(ctx, lab.EngagementID, "live_promotion:"+lab.ID, domain.CapMetricActions, 1); err != nil {
 		return deny(platform.CodeLivePromotionDenied, "live promotion denied by engagement caps")
+	}
+	if err := h.consumeLivePromotionApproval(ctx, approval, "live_promotion:"+lab.ID); err != nil {
+		return deny(platform.CodeApprovalRequired, "live promotion approval is no longer valid or was already consumed")
 	}
 
 	now := h.now()
@@ -1841,7 +2106,13 @@ func (h *PlatformChainHandler) findLivePromotionApproval(ctx context.Context, en
 		if apr.EngagementID != engagementID {
 			continue
 		}
+		if apr.ApprovalKind != domain.ApprovalKindToolInvocation {
+			continue
+		}
 		if apr.Status != domain.ApprovalApproved {
+			continue
+		}
+		if !apr.ConsumedAt.IsZero() || strings.TrimSpace(apr.ConsumedRef) != "" {
 			continue
 		}
 		if !apr.ExpiresAt.IsZero() && !now.Before(apr.ExpiresAt.UTC()) {
@@ -1877,10 +2148,10 @@ func (h *PlatformChainHandler) findLivePromotionApproval(ctx context.Context, en
 		if !toolOK {
 			continue
 		}
-		if labID != "" && !platformObjectsFieldEquals(objects, []string{"lab_id", "labId"}, labID, false) {
+		if !platformObjectsFieldEquals(objects, []string{"lab_id", "labId"}, labID, true) {
 			continue
 		}
-		if owner := platformObjectsString(objects, []string{"confirmed_by", "owner", "operator_id", "operatorId"}); owner != "" && !strings.EqualFold(owner, operatorID) {
+		if !platformApprovalOwnerMatches(objects, operatorID) {
 			continue
 		}
 		matched := apr
@@ -1922,8 +2193,8 @@ func (h *PlatformChainHandler) Prepare(ctx context.Context, id string) error {
 		return err
 	}
 	lab := *labPtr
-	if h.EngagementID != "" && lab.EngagementID != h.EngagementID {
-		return platform.Errorf(platform.CodeScopeDenied, "platform lab %q belongs to another engagement", lab.ID)
+	if err := h.requireLabEngagement(&lab); err != nil {
+		return err
 	}
 	spec, err := ParsePlatformLabSpec(lab.SpecJSON)
 	if err != nil {
@@ -1943,7 +2214,34 @@ func (h *PlatformChainHandler) Prepare(ctx context.Context, id string) error {
 		return err
 	}
 	state := loadPlatformChainState(lab)
-	if skip, skipErr := h.checkRequiredCapabilities(ctx, lab, spec); skip != nil {
+	skip, skipErr := h.checkRequiredCapabilities(ctx, lab, spec)
+	if skip == nil && skipErr != nil {
+		code := platform.Code(skipErr)
+		if code == "" {
+			code = platform.CodeCapabilityProbeFailed
+		}
+		failRes := ChainResult{Status: PlatformChainStatusFailed, EvidenceIDs: []string{}, ImpactProofIDs: []string{}, FailureCode: code}
+		state.ChainStatus = PlatformChainStatusFailed
+		state.FailureCode = code
+		lab.Status = domain.LabFailed
+		_ = h.persistChainState(ctx, &lab, state)
+		payload := map[string]any{
+			"milestone":      notify.EventPlatformLabReplayFailed,
+			"status":         PlatformChainStatusFailed,
+			"failure_code":   code,
+			"lab_id":         lab.ID,
+			"evidence_count": 0,
+			"proof_count":    0,
+		}
+		_ = h.appendPlatformAuditEvent(ctx, notify.EventPlatformLabReplayFailed, lab, payload)
+		_ = h.emitPlatformTrigger(ctx, lab, spec, domain.TriggerPlatformLabReplayFailed, payload)
+		if cleanupErr := h.runPlatformCleanup(ctx, &lab, spec, &failRes); cleanupErr != nil {
+			return cleanupErr
+		}
+		detail := h.redactor().RedactString(skipErr.Error())
+		return platform.Wrap(code, nil, detail)
+	}
+	if skip != nil {
 		state.ChainStatus = PlatformChainStatusSkipped
 		state.FailureCode = platform.CodeCapabilitySkip
 		lab.Status = domain.LabStopped
@@ -1958,6 +2256,16 @@ func (h *PlatformChainHandler) Prepare(ctx context.Context, id string) error {
 			"capability_error_code": skip.errorCode,
 			"failure_code":          platform.CodeCapabilitySkip,
 		})
+		_ = h.emitPlatformTrigger(ctx, lab, spec, domain.TriggerPlatformLabReplayFailed, map[string]any{
+			"milestone":    notify.EventCapabilitySkip,
+			"status":       PlatformChainStatusSkipped,
+			"failure_code": platform.CodeCapabilitySkip,
+			"capability":   string(skip.capability),
+		})
+		skipRes := ChainResult{Status: PlatformChainStatusSkipped, EvidenceIDs: []string{}, ImpactProofIDs: []string{}, FailureCode: platform.CodeCapabilitySkip}
+		if cleanupErr := h.runPlatformCleanup(ctx, &lab, spec, &skipRes); cleanupErr != nil {
+			return cleanupErr
+		}
 		return skipErr
 	}
 	state.ChainStatus = PlatformChainStatusRunning
@@ -1991,6 +2299,9 @@ func (h *PlatformChainHandler) Stop(ctx context.Context, id string) error {
 		return err
 	}
 	lab := *labPtr
+	if err := h.requireLabEngagement(&lab); err != nil {
+		return err
+	}
 	spec, err := ParsePlatformLabSpec(lab.SpecJSON)
 	if err != nil {
 		return platform.Wrap(platform.CodeLabReplayUnavailable, err, "invalid platform lab spec")
@@ -1999,9 +2310,8 @@ func (h *PlatformChainHandler) Stop(ctx context.Context, id string) error {
 	result := ChainResult{Status: state.ChainStatus, EvidenceIDs: state.EvidenceIDs, ImpactProofIDs: state.ImpactProofIDs, FailureCode: state.FailureCode}
 	cleanupErr := h.runPlatformCleanup(ctx, &lab, spec, &result)
 	state = loadPlatformChainState(lab)
-	if state.ChainStatus == "" || state.ChainStatus == PlatformChainStatusPlanned || state.ChainStatus == PlatformChainStatusRunning {
-		state.ChainStatus = PlatformChainStatusStopped
-	}
+	state.ChainStatus = PlatformChainStatusStopped
+	state.FailureCode = ""
 	lab.Status = domain.LabStopped
 	_ = h.persistChainState(ctx, &lab, state)
 	if cleanupErr != nil {

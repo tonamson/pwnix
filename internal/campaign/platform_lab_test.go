@@ -138,7 +138,7 @@ func newPlatformChainEnv(t *testing.T) *platformChainEnv {
 	}))
 	require.NoError(t, st.CreateValidatedAppArtifact(ctx, domain.AppArtifact{
 		ID: "app-1", EngagementID: "eng-1", ArtifactID: "artifact-1", Kind: "apk",
-		TargetKind: domain.AppTargetGameIAP, Filename: "fixture.apk", SHA256: artifactSHA,
+		TargetKind: domain.AppTargetGameIAP, PackageID: "com.example.app", Filename: "fixture.apk", SHA256: artifactSHA,
 		SizeBytes: 16, Version: "1", Trust: "untrusted", Status: domain.AppArtifactValidated,
 		MetadataJSON: "{}", CreatedAt: now, UpdatedAt: now,
 	}))
@@ -199,12 +199,84 @@ func (env *platformChainEnv) seedApproval(id, class string, extra map[string]any
 	}
 	raw, err := json.Marshal(proposal)
 	require.NoError(env.t, err)
+	hashSum := sha256.Sum256([]byte("platform-approval:" + id))
 	require.NoError(env.t, env.st.CreateApproval(env.ctx, domain.Approval{
 		ID: id, EngagementID: env.engID, ApprovalKind: domain.ApprovalKindToolInvocation,
 		Risk: "high", Description: "platform lab approval", ProposedActionJSON: string(raw),
-		Status: domain.ApprovalApproved, RequestedAt: env.now,
+		InvocationHash: "sha256:" + hex.EncodeToString(hashSum[:]),
+		Status:         domain.ApprovalApproved, RequestedAt: env.now,
 		ExpiresAt: env.now.Add(time.Hour), DecidedAt: env.now,
 	}))
+}
+
+func (env *platformChainEnv) seedApprovalWithKind(id, class string, kind domain.ApprovalKind, extra map[string]any) {
+	env.t.Helper()
+	proposal := map[string]any{
+		"approval_class": class, "artifact_id": "app-1", "scope_ref": "scope-1",
+	}
+	for k, v := range extra {
+		proposal[k] = v
+	}
+	raw, err := json.Marshal(proposal)
+	require.NoError(env.t, err)
+	hashSum := sha256.Sum256([]byte("platform-approval:" + id))
+	require.NoError(env.t, env.st.CreateApproval(env.ctx, domain.Approval{
+		ID: id, EngagementID: env.engID, ApprovalKind: kind,
+		Risk: "high", Description: "platform lab approval", ProposedActionJSON: string(raw),
+		InvocationHash: "sha256:" + hex.EncodeToString(hashSum[:]),
+		Status:         domain.ApprovalApproved, RequestedAt: env.now,
+		ExpiresAt: env.now.Add(time.Hour), DecidedAt: env.now,
+	}))
+}
+
+func (env *platformChainEnv) seedCapability(name platform.CapabilityName, status domain.CapabilityStatus, reason string) {
+	env.t.Helper()
+	capability := domain.Capability{
+		Name: string(name), Status: status, Reason: reason,
+		DetailJSON: "{}", UpdatedAt: env.now,
+	}
+	if status == domain.CapabilityAvailable {
+		capability.ProbeHash = "sha256:" + strings.Repeat("f", 64)
+		capability.VerifiedAt = env.now
+	}
+	require.NoError(env.t, env.st.UpsertCapability(env.ctx, capability))
+}
+
+func (env *platformChainEnv) seedPlatformTarget(id, targetKind, platformName, endpoint, packageID, artifactID string) {
+	env.t.Helper()
+	require.NoError(env.t, env.st.CreatePlatformTarget(env.ctx, domain.PlatformTarget{
+		ID: id, EngagementID: env.engID, TargetKind: domain.AppTargetKind(targetKind),
+		Name: "target " + id, Platform: platformName, Endpoint: endpoint,
+		PackageID: packageID, ArtifactID: artifactID, AuthorizationNote: "owner authorized",
+		AuthorizedBy: "owner", Status: domain.PlatformTargetAuthorized,
+		MetadataJSON: "{}", CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+}
+
+func (env *platformChainEnv) verifiedIAPChain() PlatformChain {
+	env.t.Helper()
+	env.passingIAPRunner([]byte(`{"ledger":[],"balance":0}`))
+	chain := env.start(platformIAPSpec())
+	res, err := env.handler.Replay(env.ctx, chain.LabID)
+	require.NoError(env.t, err)
+	require.Equal(env.t, PlatformChainStatusVerified, res.Status)
+	return chain
+}
+
+type errorCapabilitySource struct {
+	err error
+}
+
+func (s errorCapabilitySource) Capability(context.Context, platform.CapabilityName) (platform.Capability, bool, error) {
+	return platform.Capability{}, false, s.err
+}
+
+type platformRunnerWithoutCleanup struct {
+	inner *fakePlatformRunner
+}
+
+func (r platformRunnerWithoutCleanup) RunPlatformStep(ctx context.Context, req PlatformStepRequest) (PlatformStepResult, error) {
+	return r.inner.RunPlatformStep(ctx, req)
 }
 
 func platformIAPSpec() PlatformLabSpec {
@@ -708,7 +780,14 @@ func TestPlatformLabCleanupAudit(t *testing.T) {
 	res, err := env2.handler.Replay(env2.ctx, env2.labID)
 	require.Error(t, err)
 	require.Equal(t, platform.CodeLabReplayUnavailable, platform.Code(err))
-	require.Equal(t, PlatformChainStatusVerified, res.Status)
+	require.Equal(t, PlatformChainStatusFailed, res.Status)
+	require.Equal(t, platform.CodeLabReplayUnavailable, res.FailureCode)
+	labAfter, lerr := env2.st.GetCampaignLab(env2.ctx, env2.labID)
+	require.NoError(t, lerr)
+	require.Equal(t, domain.LabFailed, labAfter.Status)
+	chainAfter, cerr := env2.handler.GetPlatformChain(env2.ctx, env2.labID)
+	require.NoError(t, cerr)
+	require.Equal(t, PlatformChainStatusFailed, chainAfter.Status)
 	failedEvents := env2.events("platform_lab_cleanup")
 	require.Len(t, failedEvents, 1)
 	var failedPayload map[string]any
@@ -922,4 +1001,439 @@ func TestPlatformTriggerKindNormalizedThroughV3Notify(t *testing.T) {
 	require.Equal(t, "ev_kind_1", payload["evidence_id"])
 	require.NotEmpty(t, env.sender.Texts())
 	require.Contains(t, env.sender.Texts()[0], "evidence: ev_kind_1")
+}
+
+func TestPlatformLabCapabilityProbeErrorFailsClosed(t *testing.T) {
+	t.Run("Replay capability probe error", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		env.passingIAPRunner([]byte(`{"ledger":[],"balance":0}`))
+		env.start(platformIAPSpec())
+		env.handler.CapabilitySource = errorCapabilitySource{err: errors.New("probe failed OPERATOR_SENTINEL_SECRET")}
+		res, err := env.handler.Replay(env.ctx, env.labID)
+		require.Error(t, err)
+		require.Equal(t, platform.CodeCapabilityProbeFailed, platform.Code(err))
+		require.NotContains(t, err.Error(), "OPERATOR_SENTINEL_SECRET")
+		require.Equal(t, PlatformChainStatusFailed, res.Status)
+		require.Equal(t, platform.CodeCapabilityProbeFailed, res.FailureCode)
+		require.Equal(t, 1, env.runner.cleanupCalls)
+		lab, lerr := env.st.GetCampaignLab(env.ctx, env.labID)
+		require.NoError(t, lerr)
+		require.Equal(t, domain.LabFailed, lab.Status)
+		chain, cerr := env.handler.GetPlatformChain(env.ctx, env.labID)
+		require.NoError(t, cerr)
+		require.Equal(t, PlatformChainStatusFailed, chain.Status)
+		var failedEvent *domain.Event
+		for i := range env.events("platform_lab_replay_failed") {
+			ev := env.events("platform_lab_replay_failed")[i]
+			failedEvent = &ev
+		}
+		require.NotNil(t, failedEvent)
+		require.Contains(t, failedEvent.PayloadJSON, platform.CodeCapabilityProbeFailed)
+		require.NotContains(t, failedEvent.PayloadJSON, "OPERATOR_SENTINEL_SECRET")
+	})
+
+	t.Run("Prepare capability probe error", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		env.start(platformIAPSpec())
+		env.handler.CapabilitySource = errorCapabilitySource{err: errors.New("probe transport failed")}
+		err := env.handler.Prepare(env.ctx, env.labID)
+		require.Equal(t, platform.CodeCapabilityProbeFailed, platform.Code(err))
+		require.Equal(t, 1, env.runner.cleanupCalls)
+		lab, lerr := env.st.GetCampaignLab(env.ctx, env.labID)
+		require.NoError(t, lerr)
+		require.Equal(t, domain.LabFailed, lab.Status)
+		chain, cerr := env.handler.GetPlatformChain(env.ctx, env.labID)
+		require.NoError(t, cerr)
+		require.Equal(t, PlatformChainStatusFailed, chain.Status)
+		require.NotEmpty(t, env.events("platform_lab_replay_failed"))
+		require.NotEmpty(t, env.events("platform_lab_cleanup"))
+	})
+}
+
+func TestLivePromotionApprovalBindingAndScopeValidation(t *testing.T) {
+	t.Run("approval binding fields required", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			extra map[string]any
+		}{
+			{"missing lab_id", map[string]any{"tool": "live_promotion", "confirmed_by": "operator-1"}},
+			{"mismatched lab_id", map[string]any{"tool": "live_promotion", "lab_id": "other-lab", "confirmed_by": "operator-1"}},
+			{"missing owner confirmation", map[string]any{"tool": "live_promotion", "lab_id": "CHAIN"}},
+			{"mismatched owner", map[string]any{"tool": "live_promotion", "lab_id": "CHAIN", "confirmed_by": "owner-other"}},
+			{"mismatched operator_id", map[string]any{"tool": "live_promotion", "lab_id": "CHAIN", "confirmed_by": "operator-1", "operator_id": "other"}},
+		}
+		for i, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				env := newPlatformChainEnv(t)
+				chain := env.verifiedIAPChain()
+				extra := map[string]any{}
+				for k, v := range tc.extra {
+					if v == "CHAIN" {
+						extra[k] = chain.LabID
+					} else {
+						extra[k] = v
+					}
+				}
+				env.seedApproval("apr-live-bind-"+string(rune('a'+i)), "live_promotion", extra)
+				err := env.handler.Promote(env.ctx, chain.LabID, "operator-1", "minimal live check")
+				require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+			})
+		}
+	})
+
+	t.Run("wrong approval kind rejected", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		chain := env.verifiedIAPChain()
+		env.seedApprovalWithKind("apr-live-wrong-kind", "live_promotion", domain.ApprovalKindCloudAction, map[string]any{
+			"tool": "live_promotion", "lab_id": chain.LabID, "confirmed_by": "operator-1",
+		})
+		err := env.handler.Promote(env.ctx, chain.LabID, "operator-1", "minimal live check")
+		require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+	})
+
+	t.Run("approval consumed and cannot be reused", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		chain := env.verifiedIAPChain()
+		env.seedApproval("apr-live-once", "live_promotion", map[string]any{
+			"tool": "live_promotion", "lab_id": chain.LabID, "confirmed_by": "operator-1",
+		})
+		require.NoError(t, env.handler.Promote(env.ctx, chain.LabID, "operator-1", "minimal live check"))
+		apr, err := env.st.GetApproval(env.ctx, "apr-live-once")
+		require.NoError(t, err)
+		require.False(t, apr.ConsumedAt.IsZero())
+		require.Equal(t, "live_promotion:"+chain.LabID, apr.ConsumedRef)
+		err = env.handler.Promote(env.ctx, chain.LabID, "operator-1", "minimal live check")
+		require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+		apr, err = env.st.GetApproval(env.ctx, "apr-live-once")
+		require.NoError(t, err)
+		require.False(t, apr.ConsumedAt.IsZero())
+	})
+
+	t.Run("unhashed approval is consumed single use", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		chain := env.verifiedIAPChain()
+		proposal, err := json.Marshal(map[string]any{
+			"tool": "live_promotion", "approval_class": "live_promotion",
+			"artifact_id": "app-1", "scope_ref": "scope-1",
+			"lab_id": chain.LabID, "confirmed_by": "operator-1",
+		})
+		require.NoError(t, err)
+		require.NoError(t, env.st.CreateApproval(env.ctx, domain.Approval{
+			ID: "apr-live-unhashed", EngagementID: env.engID,
+			ApprovalKind: domain.ApprovalKindToolInvocation, Risk: "critical",
+			ProposedActionJSON: string(proposal), Status: domain.ApprovalApproved,
+			RequestedAt: env.now, ExpiresAt: env.now.Add(time.Hour), DecidedAt: env.now,
+		}))
+		require.NoError(t, env.handler.Promote(env.ctx, chain.LabID, "operator-1", "minimal live check"))
+		apr, err := env.st.GetApproval(env.ctx, "apr-live-unhashed")
+		require.NoError(t, err)
+		require.False(t, apr.ConsumedAt.IsZero())
+		err = env.handler.Promote(env.ctx, chain.LabID, "operator-1", "minimal live check")
+		require.Equal(t, platform.CodeApprovalRequired, platform.Code(err))
+	})
+
+	t.Run("lone exclude scope rejected", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		chain := env.verifiedIAPChain()
+		env.seedApproval("apr-live-excl", "live_promotion", map[string]any{
+			"tool": "live_promotion", "lab_id": chain.LabID, "confirmed_by": "operator-1",
+		})
+		require.NoError(t, env.st.DeleteScopeRule(env.ctx, env.scopeRef))
+		require.NoError(t, env.st.AddScopeRule(env.ctx, domain.ScopeRule{
+			ID: "exclude-1", EngagementID: env.engID, Type: domain.ScopeExclude,
+			Value: "127.0.0.1", Note: "excluded only", CreatedAt: env.now,
+		}))
+		err := env.handler.Promote(env.ctx, chain.LabID, "operator-1", "minimal live check")
+		require.Equal(t, platform.CodeLivePromotionDenied, platform.Code(err))
+	})
+
+	t.Run("target endpoint outside scope rejected", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		env.seedPlatformTarget("tgt-out", "game_iap", "ios", "http://out-of-scope.example:8080", "com.example.app", "app-1")
+		spec := platformIAPSpec()
+		spec.TargetID = "tgt-out"
+		chain := env.start(spec)
+		env.passingIAPRunner([]byte(`{"ledger":[],"balance":0}`))
+		res, err := env.handler.Replay(env.ctx, chain.LabID)
+		require.NoError(t, err)
+		require.Equal(t, PlatformChainStatusVerified, res.Status)
+		env.seedApproval("apr-live-out", "live_promotion", map[string]any{
+			"tool": "live_promotion", "lab_id": chain.LabID, "confirmed_by": "operator-1",
+		})
+		err = env.handler.Promote(env.ctx, chain.LabID, "operator-1", "minimal live check")
+		require.Equal(t, platform.CodeLivePromotionDenied, platform.Code(err))
+	})
+
+	t.Run("target package mismatch rejected", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		env.seedPlatformTarget("tgt-pkg", "game_iap", "ios", "http://127.0.0.1:8080", "com.evil.app", "app-1")
+		spec := platformIAPSpec()
+		spec.TargetID = "tgt-pkg"
+		env.passingIAPRunner([]byte(`{"ledger":[],"balance":0}`))
+		chain := env.start(spec)
+		_, err := env.handler.Replay(env.ctx, chain.LabID)
+		require.NoError(t, err)
+		env.seedApproval("apr-live-pkg", "live_promotion", map[string]any{
+			"tool": "live_promotion", "lab_id": chain.LabID, "confirmed_by": "operator-1",
+		})
+		err = env.handler.Promote(env.ctx, chain.LabID, "operator-1", "minimal live check")
+		require.Equal(t, platform.CodeLivePromotionDenied, platform.Code(err))
+	})
+
+	t.Run("valid scoped target promotes", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		env.seedPlatformTarget("tgt-ok", "game_iap", "ios", "http://127.0.0.1:8080", "com.example.app", "app-1")
+		spec := platformIAPSpec()
+		spec.TargetID = "tgt-ok"
+		env.passingIAPRunner([]byte(`{"ledger":[],"balance":0}`))
+		chain := env.start(spec)
+		_, err := env.handler.Replay(env.ctx, chain.LabID)
+		require.NoError(t, err)
+		env.seedApproval("apr-live-ok", "live_promotion", map[string]any{
+			"tool": "live_promotion", "lab_id": chain.LabID, "confirmed_by": "operator-1",
+		})
+		require.NoError(t, env.handler.Promote(env.ctx, chain.LabID, "operator-1", "minimal live check"))
+	})
+}
+
+func TestPlatformLabCleanupGating(t *testing.T) {
+	t.Run("no cleaner fails closed and never reports success", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		env.passingIAPRunner([]byte(`{"ledger":[],"balance":0}`))
+		env.handler.Runner = platformRunnerWithoutCleanup{inner: env.runner}
+		env.handler.Cleaner = nil
+		chain := env.start(platformIAPSpec())
+		res, err := env.handler.Replay(env.ctx, chain.LabID)
+		require.Error(t, err)
+		require.Equal(t, platform.CodeLabReplayUnavailable, platform.Code(err))
+		require.Equal(t, PlatformChainStatusFailed, res.Status)
+		require.Equal(t, platform.CodeLabReplayUnavailable, res.FailureCode)
+		lab, lerr := env.st.GetCampaignLab(env.ctx, chain.LabID)
+		require.NoError(t, lerr)
+		require.Equal(t, domain.LabFailed, lab.Status)
+		for _, ev := range env.events("platform_lab_cleanup") {
+			var payload map[string]any
+			require.NoError(t, json.Unmarshal([]byte(ev.PayloadJSON), &payload))
+			require.Equal(t, "failed", payload["cleanup_status"])
+			require.Equal(t, "cleanup_failed", payload["error_code"])
+		}
+		require.NotEmpty(t, env.events("platform_lab_cleanup"))
+		for _, trig := range env.triggers() {
+			require.NotContains(t, trig.PayloadRedactedJSON, `"event_kind":"platform_lab_replay_passed"`)
+		}
+	})
+
+	t.Run("cleanup failure after verified blocks promotion", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		env.passingIAPRunner([]byte(`{"ledger":[],"balance":0}`))
+		env.runner.cleanupErr = errors.New("cleanup failed")
+		chain := env.start(platformIAPSpec())
+		res, err := env.handler.Replay(env.ctx, chain.LabID)
+		require.Error(t, err)
+		require.Equal(t, platform.CodeLabReplayUnavailable, platform.Code(err))
+		require.Equal(t, PlatformChainStatusFailed, res.Status)
+		env.seedApproval("apr-live-cleanup", "live_promotion", map[string]any{
+			"tool": "live_promotion", "lab_id": chain.LabID, "confirmed_by": "operator-1",
+		})
+		err = env.handler.Promote(env.ctx, chain.LabID, "operator-1", "minimal live check")
+		require.Equal(t, platform.CodeLivePromotionDenied, platform.Code(err))
+	})
+
+	t.Run("verified early return retries incomplete cleanup", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		chain := env.verifiedIAPChain()
+		require.Equal(t, 1, env.runner.cleanupCalls)
+		labPtr, err := env.st.GetCampaignLab(env.ctx, chain.LabID)
+		require.NoError(t, err)
+		state := loadPlatformChainState(*labPtr)
+		state.CleanupStatus = "failed"
+		state.CleanupErrorCode = "cleanup_failed"
+		require.NoError(t, env.handler.persistChainState(env.ctx, labPtr, state))
+		res, err := env.handler.Replay(env.ctx, chain.LabID)
+		require.NoError(t, err)
+		require.Equal(t, PlatformChainStatusVerified, res.Status)
+		require.Equal(t, 2, env.runner.cleanupCalls)
+		labAfter, err := env.st.GetCampaignLab(env.ctx, chain.LabID)
+		require.NoError(t, err)
+		stateAfter := loadPlatformChainState(*labAfter)
+		require.Equal(t, "succeeded", stateAfter.CleanupStatus)
+		require.Empty(t, stateAfter.CleanupErrorCode)
+		require.Equal(t, PlatformChainStatusVerified, stateAfter.ChainStatus)
+	})
+
+	t.Run("Prepare capability skip runs cleanup and emits trigger", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		spec := PlatformLabSpec{
+			Kind: PlatformLabKindMobile, AppArtifactID: "app-1", Profile: "lab-android-device",
+			Steps: []LabStep{
+				{Role: PlatformStepRoleExploit, Tool: "adb_action", Action: "package_info"},
+				{Role: PlatformStepRoleVerifier, Tool: "platform_impact_proof", Action: "verify"},
+			},
+		}
+		chain := env.start(spec)
+		err := env.handler.Prepare(env.ctx, chain.LabID)
+		require.Equal(t, platform.CodeCapabilitySkip, platform.Code(err))
+		require.Equal(t, 1, env.runner.cleanupCalls)
+		require.NotEmpty(t, env.events("platform_lab_cleanup"))
+		var sawSkipTrigger bool
+		for _, trig := range env.triggers() {
+			if strings.Contains(trig.PayloadRedactedJSON, `"event_kind":"platform_lab_replay_failed"`) &&
+				strings.Contains(trig.PayloadRedactedJSON, `"milestone":"capability_skip"`) {
+				sawSkipTrigger = true
+			}
+		}
+		require.True(t, sawSkipTrigger)
+		lab, lerr := env.st.GetCampaignLab(env.ctx, chain.LabID)
+		require.NoError(t, lerr)
+		require.Equal(t, domain.LabStopped, lab.Status)
+		state := loadPlatformChainState(*lab)
+		require.Equal(t, PlatformChainStatusSkipped, state.ChainStatus)
+		require.Equal(t, "succeeded", state.CleanupStatus)
+	})
+}
+
+func TestPlatformLabEngagementBindingConsistency(t *testing.T) {
+	env := newPlatformChainEnv(t)
+	chain := env.verifiedIAPChain()
+	other := *env.handler
+	other.EngagementID = "eng-2"
+
+	_, err := other.GetPlatformChain(env.ctx, chain.LabID)
+	require.Equal(t, platform.CodeScopeDenied, platform.Code(err))
+	_, err = other.Replay(env.ctx, chain.LabID)
+	require.Equal(t, platform.CodeScopeDenied, platform.Code(err))
+	require.Equal(t, platform.CodeScopeDenied, platform.Code(other.Prepare(env.ctx, chain.LabID)))
+	require.Equal(t, platform.CodeScopeDenied, platform.Code(other.Promote(env.ctx, chain.LabID, "operator-1", "minimal live check")))
+	require.Equal(t, platform.CodeScopeDenied, platform.Code(other.Stop(env.ctx, chain.LabID)))
+	// Cross-engagement attempts must not mutate the lab.
+	view, err := env.handler.GetPlatformChain(env.ctx, chain.LabID)
+	require.NoError(t, err)
+	require.Equal(t, PlatformChainStatusVerified, view.Status)
+
+	// Stop updates a verified chain to stopped and is visible through
+	// GetPlatformChain/Promote consistently.
+	require.NoError(t, env.handler.Stop(env.ctx, chain.LabID))
+	view, err = env.handler.GetPlatformChain(env.ctx, chain.LabID)
+	require.NoError(t, err)
+	require.Equal(t, PlatformChainStatusStopped, view.Status)
+	lab, lerr := env.st.GetCampaignLab(env.ctx, chain.LabID)
+	require.NoError(t, lerr)
+	require.Equal(t, domain.LabStopped, lab.Status)
+	env.seedApproval("apr-live-stopped", "live_promotion", map[string]any{
+		"tool": "live_promotion", "lab_id": chain.LabID, "confirmed_by": "operator-1",
+	})
+	err = env.handler.Promote(env.ctx, chain.LabID, "operator-1", "minimal live check")
+	require.Equal(t, platform.CodeLivePromotionDenied, platform.Code(err))
+}
+
+func TestPlatformCaptureDefaultSourcesWithProductionBinder(t *testing.T) {
+	t.Run("default desktop platform_evidence_capture", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		env.seedCapability(platform.CapDesktopLab, domain.CapabilityAvailable, "")
+		env.seedApproval("apr-desktop", "desktop_dynamic", map[string]any{
+			"tool": "platform_evidence_capture", "capture_source": "platform_evidence_capture",
+		})
+		env.handler.ApprovalID = "apr-desktop"
+		raw := []byte(`{"marker":"desktop-rce-proof"}`)
+		env.runner.fn = func(_ context.Context, req PlatformStepRequest) (PlatformStepResult, error) {
+			if req.Step.Role == PlatformStepRoleExploit {
+				return PlatformStepResult{
+					Passed:   true,
+					Evidence: []PlatformEvidenceOutput{{Kind: domain.EvidenceKindOther, Raw: raw}},
+					Proofs: []PlatformProofOutput{{
+						Goal: domain.GoalServerRCE, Kind: "server_marker", TargetRef: "/api/rce",
+						BeforeJSON: `{"marker":false}`, AfterJSON: `{"marker":true}`,
+						ProofSHA256: "sha256:" + strings.Repeat("1", 64),
+					}},
+				}, nil
+			}
+			return PlatformStepResult{Passed: true}, nil
+		}
+		spec := PlatformLabSpec{
+			Kind: PlatformLabKindDesktop, AppArtifactID: "app-1", Profile: "lab-electron",
+			Steps: []LabStep{
+				{Role: PlatformStepRoleExploit, Tool: "electron_cdp_probe", EvidenceKind: string(domain.EvidenceKindOther)},
+				{Role: PlatformStepRoleVerifier, Tool: "platform_impact_proof", Action: "verify"},
+			},
+			RequiredGoals: []string{string(domain.GoalServerRCE)},
+		}
+		chain := env.start(spec)
+		res, err := env.handler.Replay(env.ctx, chain.LabID)
+		require.NoError(t, err)
+		require.Equal(t, PlatformChainStatusVerified, res.Status)
+		ev, err := env.st.GetTargetEvidence(env.ctx, res.EvidenceIDs[0])
+		require.NoError(t, err)
+		require.Equal(t, "platform_evidence_capture", ev.CaptureSource)
+		require.Equal(t, domain.CustodyVerified, ev.Custody)
+	})
+
+	t.Run("default mobile platform_evidence_capture", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		env.seedCapability(platform.CapAndroidDevice, domain.CapabilityAvailable, "")
+		env.seedApproval("apr-mobile", "mobile_dynamic", map[string]any{
+			"tool": "platform_evidence_capture", "capture_source": "platform_evidence_capture",
+		})
+		env.handler.ApprovalID = "apr-mobile"
+		env.runner.fn = func(_ context.Context, req PlatformStepRequest) (PlatformStepResult, error) {
+			if req.Step.Role == PlatformStepRoleExploit {
+				return PlatformStepResult{
+					Passed:   true,
+					Evidence: []PlatformEvidenceOutput{{Kind: domain.EvidenceKindAuthToken, Raw: []byte("target-auth-token-proof")}},
+					Proofs: []PlatformProofOutput{{
+						Goal: domain.GoalATOUser, Kind: "server_session", TargetRef: "/api/account",
+						BeforeJSON: `{"role":"guest"}`, AfterJSON: `{"role":"user"}`,
+						ProofSHA256: "sha256:" + strings.Repeat("2", 64),
+					}},
+				}, nil
+			}
+			return PlatformStepResult{Passed: true}, nil
+		}
+		spec := PlatformLabSpec{
+			Kind: PlatformLabKindMobile, AppArtifactID: "app-1", Profile: "lab-android-device",
+			Steps: []LabStep{
+				{Role: PlatformStepRoleExploit, Tool: "adb_action", EvidenceKind: string(domain.EvidenceKindAuthToken)},
+				{Role: PlatformStepRoleVerifier, Tool: "platform_impact_proof", Action: "verify"},
+			},
+			RequiredGoals: []string{string(domain.GoalATOUser)},
+		}
+		chain := env.start(spec)
+		res, err := env.handler.Replay(env.ctx, chain.LabID)
+		require.NoError(t, err)
+		require.Equal(t, PlatformChainStatusVerified, res.Status)
+		ev, err := env.st.GetTargetEvidence(env.ctx, res.EvidenceIDs[0])
+		require.NoError(t, err)
+		require.Equal(t, "platform_evidence_capture", ev.CaptureSource)
+	})
+
+	t.Run("default iap_fixture stage accepts iap_fixture approval preview", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		env.seedApproval("apr-iap-preview", "iap_replay", map[string]any{
+			"tool": "platform_evidence_capture", "capture_source": "iap_fixture",
+			"lab_profile": "lab-game-iap",
+		})
+		env.handler.ApprovalID = "apr-iap-preview"
+		env.passingIAPRunner([]byte(`{"ledger":[],"balance":5}`))
+		chain := env.start(platformIAPSpec())
+		res, err := env.handler.Replay(env.ctx, chain.LabID)
+		require.NoError(t, err)
+		require.Equal(t, PlatformChainStatusVerified, res.Status)
+		ev, err := env.st.GetTargetEvidence(env.ctx, res.EvidenceIDs[0])
+		require.NoError(t, err)
+		require.Equal(t, "iap_fixture:platform_chain", ev.CaptureSource)
+	})
+
+	t.Run("mismatched approval capture source rejected", func(t *testing.T) {
+		env := newPlatformChainEnv(t)
+		env.seedApproval("apr-iap-wrong-src", "iap_replay", map[string]any{
+			"tool": "platform_evidence_capture", "capture_source": "lab-xenforo",
+		})
+		env.handler.ApprovalID = "apr-iap-wrong-src"
+		env.passingIAPRunner([]byte(`{"ledger":[],"balance":5}`))
+		chain := env.start(platformIAPSpec())
+		res, err := env.handler.Replay(env.ctx, chain.LabID)
+		require.Error(t, err)
+		require.Equal(t, platform.CodeTargetEvidenceScopeDenied, platform.Code(err))
+		require.NotEqual(t, PlatformChainStatusVerified, res.Status)
+		require.NotEmpty(t, env.events("platform_lab_cleanup"))
+	})
 }
