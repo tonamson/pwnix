@@ -464,6 +464,33 @@ func (s *Store) CreateAppArtifact(ctx context.Context, a domain.AppArtifact) err
 	return mapConstraintErr(err)
 }
 
+// CreateValidatedAppArtifact inserts an app artifact already in the validated
+// state inside a single transaction. It is the atomic ingestion path: a failed
+// insert leaves no uploaded row behind, while CreateAppArtifact preserves the
+// explicit uploaded -> validated lifecycle for callers that need it.
+func (s *Store) CreateValidatedAppArtifact(ctx context.Context, a domain.AppArtifact) error {
+	if err := v4RequireStoreID("app artifact id", a.ID); err != nil {
+		return err
+	}
+	if a.Status == "" {
+		a.Status = domain.AppArtifactValidated
+	}
+	if a.Status != domain.AppArtifactValidated {
+		return fmt.Errorf("%w: validated app artifact must be created in validated status, got %s", ErrConflict, a.Status)
+	}
+	a = s.normalizeAppArtifact(a)
+	if err := a.Validate(); err != nil {
+		return err
+	}
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		_, err := conn.ExecContext(ctx, `INSERT INTO app_artifacts (`+appArtifactCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			a.ID, a.EngagementID, a.ArtifactID, a.Kind, string(a.TargetKind), a.Filename,
+			a.SHA256, a.SizeBytes, a.PackageID, a.BundleID, a.Version, a.Trust,
+			string(a.Status), a.MetadataJSON, formatTime(a.CreatedAt), formatTime(a.UpdatedAt))
+		return mapConstraintErr(err)
+	})
+}
+
 func scanAppArtifact(sc scanner) (domain.AppArtifact, error) {
 	var a domain.AppArtifact
 	var targetKind, status, createdAt, updatedAt string

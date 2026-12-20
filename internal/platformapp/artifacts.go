@@ -35,6 +35,7 @@ const (
 	artifactReadBufferBytes          = 32 << 10
 	maxFilenameBytes                 = 255
 	maxAuthorizationNoteBytes        = 2048
+	artifactCleanupTimeout           = 5 * time.Second
 )
 
 var errAppArtifactTooLarge = errors.New("app artifact exceeds size limit")
@@ -137,6 +138,9 @@ func (s *ArtifactService) Ingest(ctx context.Context, engagementID, filename, ta
 				"app artifact with sha256 %s already exists for engagement in status %s",
 				shaHex, existing.Status)
 		}
+		if err := s.Validate(ctx, existing.ID); err != nil {
+			return zero, err
+		}
 		return *existing, nil
 	}
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -146,18 +150,19 @@ func (s *ArtifactService) Ingest(ctx context.Context, engagementID, filename, ta
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return zero, wrapAppArtifactError(err, "rewind artifact spool")
 	}
-	payload, err := io.ReadAll(tmp)
+	rec, err := s.Artifacts.PutReader(ctx, "", "v4:app_artifact:"+engagementID,
+		domain.ArtifactUntrusted, mediaType, tmp, maxBytes)
 	if err != nil {
-		return zero, wrapAppArtifactError(err, "read artifact spool")
-	}
-	if int64(len(payload)) != writer.total {
-		return zero, platform.Errorf(platform.CodeAppArtifactInvalid, "app artifact size changed during ingest")
-	}
-
-	rec, err := s.Artifacts.Put(ctx, "", "v4:app_artifact:"+engagementID,
-		domain.ArtifactUntrusted, mediaType, payload)
-	if err != nil {
+		if errors.Is(err, artifacts.ErrTooLarge) {
+			return zero, platform.Errorf(platform.CodeAppArtifactTooLarge,
+				"app artifact exceeds the %d byte limit", maxBytes)
+		}
 		return zero, wrapAppArtifactError(err, "store app artifact bytes")
+	}
+	if rec.SHA256 != shaHex || rec.Size != writer.total {
+		cleanupBackingArtifact(ctx, s.Artifacts, rec.ID)
+		return zero, platform.Errorf(platform.CodeAppArtifactInvalid,
+			"stored app artifact metadata does not match streamed content")
 	}
 
 	metadataJSON, err := json.Marshal(struct {
@@ -172,7 +177,7 @@ func (s *ArtifactService) Ingest(ctx context.Context, engagementID, filename, ta
 		AuthorizationNote: note,
 	})
 	if err != nil {
-		_, _ = s.Artifacts.DeleteIfUnreferenced(ctx, rec.ID)
+		cleanupBackingArtifact(ctx, s.Artifacts, rec.ID)
 		return zero, wrapAppArtifactError(err, "encode app artifact metadata")
 	}
 
@@ -187,23 +192,36 @@ func (s *ArtifactService) Ingest(ctx context.Context, engagementID, filename, ta
 		SHA256:       shaHex,
 		SizeBytes:    writer.total,
 		Trust:        string(domain.ArtifactUntrusted),
-		Status:       domain.AppArtifactUploaded,
+		Status:       domain.AppArtifactValidated,
 		MetadataJSON: string(metadataJSON),
 		CreatedAt:    now,
 		UpdatedAt:    now,
 	}
-	if err := s.Store.CreateAppArtifact(ctx, app); err != nil {
-		_, _ = s.Artifacts.DeleteIfUnreferenced(ctx, rec.ID)
+	if err := s.Store.CreateValidatedAppArtifact(ctx, app); err != nil {
+		cleanupBackingArtifact(ctx, s.Artifacts, rec.ID)
 		return zero, wrapAppArtifactError(err, "record app artifact")
-	}
-	if err := s.Store.UpdateAppArtifactStatus(ctx, app.ID, domain.AppArtifactValidated); err != nil {
-		return zero, wrapAppArtifactError(err, "validate app artifact")
 	}
 	saved, err := s.Store.GetAppArtifact(ctx, app.ID)
 	if err != nil {
 		return zero, wrapAppArtifactError(err, "reload app artifact")
 	}
 	return *saved, nil
+}
+
+// cleanupBackingArtifact removes an unreferenced artifact record and file
+// after a failed ingest. It detaches from the caller's cancellation so a
+// canceled request context cannot leak partial upload state.
+func cleanupBackingArtifact(parent context.Context, art *artifacts.Store, id string) {
+	if art == nil || strings.TrimSpace(id) == "" {
+		return
+	}
+	base := context.Background()
+	if parent != nil {
+		base = context.WithoutCancel(parent)
+	}
+	ctx, cancel := context.WithTimeout(base, artifactCleanupTimeout)
+	defer cancel()
+	_, _ = art.DeleteIfUnreferenced(ctx, id)
 }
 
 // Validate fails closed unless the app_artifacts row is validated and its

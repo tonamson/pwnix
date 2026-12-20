@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -37,6 +38,10 @@ var (
 	// ErrPathOutsideDir is returned when an artifact record points outside
 	// the configured artifact directory (including via symlinks or "..").
 	ErrPathOutsideDir = errors.New("artifacts: path is outside artifact directory")
+	// ErrTooLarge is returned when PutReader's stream exceeds maxBytes.
+	ErrTooLarge = errors.New("artifacts: content exceeds size limit")
+
+	errStreamTooLarge = errors.New("artifacts: stream exceeds size limit")
 )
 
 // Store manages artifact files on disk and their metadata records.
@@ -120,6 +125,112 @@ func (s *Store) Put(ctx context.Context, runID, provenance, trust, mediaType str
 		return nil, fmt.Errorf("artifacts: record artifact: %w", err)
 	}
 	return &rec, nil
+}
+
+// PutReader streams r into a content-addressed file under Dir while hashing
+// and enforcing maxBytes > 0, then atomically renames it into place and
+// records metadata. Memory use is bounded by the copy buffer, so callers can
+// ingest large files without reading them fully into memory.
+func (s *Store) PutReader(ctx context.Context, runID, provenance, trust, mediaType string, r io.Reader, maxBytes int64) (*domain.Artifact, error) {
+	if s == nil || s.Records == nil {
+		return nil, errors.New("artifacts: records store is not configured")
+	}
+	if strings.TrimSpace(s.Dir) == "" {
+		return nil, errors.New("artifacts: directory is required")
+	}
+	if r == nil {
+		return nil, errors.New("artifacts: reader is required")
+	}
+	if maxBytes <= 0 {
+		return nil, errors.New("artifacts: maxBytes must be positive")
+	}
+	if !domain.ArtifactTrust(trust).Valid() {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidTrust, trust)
+	}
+	dir, err := filepath.Abs(s.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: resolve directory: %w", err)
+	}
+	if err := os.MkdirAll(dir, dirPerm); err != nil {
+		return nil, fmt.Errorf("artifacts: create directory: %w", err)
+	}
+
+	tmp, err := os.CreateTemp(dir, ".artifact-*")
+	if err != nil {
+		return nil, fmt.Errorf("artifacts: create temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = os.Remove(tmpName)
+	}
+	if err := tmp.Chmod(filePerm); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		return nil, fmt.Errorf("artifacts: set temp file permissions: %w", err)
+	}
+
+	hasher := sha256.New()
+	writer := &streamHashWriter{dst: tmp, hash: hasher, max: maxBytes}
+	if _, err := io.CopyBuffer(writer, r, make([]byte, 32*1024)); err != nil {
+		_ = tmp.Close()
+		cleanup()
+		if errors.Is(err, errStreamTooLarge) {
+			return nil, fmt.Errorf("%w: limit %d bytes", ErrTooLarge, maxBytes)
+		}
+		return nil, fmt.Errorf("artifacts: stream content: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("artifacts: close temp file: %w", err)
+	}
+	sha := hex.EncodeToString(hasher.Sum(nil))
+	finalPath := filepath.Join(dir, sha)
+	if err := os.Rename(tmpName, finalPath); err != nil {
+		cleanup()
+		return nil, fmt.Errorf("artifacts: move artifact into place: %w", err)
+	}
+
+	rec := domain.Artifact{
+		ID:         uuid.NewString(),
+		RunID:      runID,
+		Path:       finalPath,
+		MediaType:  mediaType,
+		Size:       writer.total,
+		SHA256:     sha,
+		Provenance: provenance,
+		Trust:      trust,
+		CreatedAt:  s.now(),
+	}
+	if err := s.Records.CreateArtifact(ctx, rec); err != nil {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if count, cerr := s.Records.CountArtifactsBySHA(cleanupCtx, sha); cerr == nil && count == 0 {
+			_ = os.Remove(finalPath)
+		}
+		return nil, fmt.Errorf("artifacts: record artifact: %w", err)
+	}
+	return &rec, nil
+}
+
+type streamHashWriter struct {
+	dst   io.Writer
+	hash  hash.Hash
+	total int64
+	max   int64
+}
+
+func (w *streamHashWriter) Write(p []byte) (int, error) {
+	if int64(len(p)) > w.max-w.total {
+		return 0, errStreamTooLarge
+	}
+	if _, err := w.dst.Write(p); err != nil {
+		return 0, err
+	}
+	if _, err := w.hash.Write(p); err != nil {
+		return 0, err
+	}
+	w.total += int64(len(p))
+	return len(p), nil
 }
 
 // PutOrReuse stores data like Put, but first reuses an existing artifact

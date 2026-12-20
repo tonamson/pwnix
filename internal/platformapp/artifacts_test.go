@@ -265,6 +265,119 @@ func TestAppArtifactValidateFailsClosed(t *testing.T) {
 	require.Equal(t, platform.CodeAppArtifactInvalid, platform.Code(svc.Validate(ctx, "app-uploaded-only")))
 }
 
+func TestAppArtifactIngestAtomicRollbackAndRetry(t *testing.T) {
+	ctx, st, art := newPlatformAppTestStores(t)
+	svc := ArtifactService{Store: st, Artifacts: art, MaxBytes: 32 << 20}
+
+	_, err := st.DB().ExecContext(ctx, `CREATE TRIGGER fail_app_artifact_insert
+		BEFORE INSERT ON app_artifacts
+		WHEN NEW.filename = 'retry.apk'
+		BEGIN SELECT RAISE(ABORT, 'injected app artifact insert failure'); END`)
+	require.NoError(t, err)
+
+	apkBytes := testAPKBytes()
+	_, err = svc.Ingest(ctx, "eng-1", "retry.apk", "mobile_android", bytes.NewReader(apkBytes), "owner authorized")
+	require.Equal(t, platform.CodeAppArtifactInvalid, platform.Code(err))
+
+	apps, err := st.ListAppArtifacts(ctx, "eng-1")
+	require.NoError(t, err)
+	require.Empty(t, apps)
+	var appCount, artifactCount int
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM app_artifacts`).Scan(&appCount))
+	require.Zero(t, appCount)
+	require.NoError(t, st.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM artifacts WHERE provenance=?`, "v4:app_artifact:eng-1").Scan(&artifactCount))
+	require.Zero(t, artifactCount)
+	entries, err := os.ReadDir(art.Dir)
+	require.NoError(t, err)
+	require.Empty(t, entries, "failed ingest must not leave backing files")
+
+	_, err = st.DB().ExecContext(ctx, `DROP TRIGGER fail_app_artifact_insert`)
+	require.NoError(t, err)
+	got, err := svc.Ingest(ctx, "eng-1", "retry.apk", "mobile_android", bytes.NewReader(apkBytes), "owner authorized")
+	require.NoError(t, err)
+	require.Equal(t, domain.AppArtifactValidated, got.Status)
+	require.NoError(t, svc.Validate(ctx, got.ID))
+}
+
+func TestArtifactFailureCleanupSurvivesCanceledContext(t *testing.T) {
+	ctx, st, art := newPlatformAppTestStores(t)
+	rec, err := art.Put(ctx, "", "v4:test", domain.ArtifactUntrusted, "application/octet-stream", []byte("PK\x03\x04orphan"))
+	require.NoError(t, err)
+
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	require.ErrorIs(t, canceled.Err(), context.Canceled)
+	cleanupBackingArtifact(canceled, art, rec.ID)
+
+	_, err = st.GetArtifact(ctx, rec.ID)
+	require.ErrorIs(t, err, store.ErrNotFound)
+	_, err = os.Stat(rec.Path)
+	require.True(t, os.IsNotExist(err), "backing file should be removed despite canceled request context")
+}
+
+func TestAppArtifactDuplicateValidatesBacking(t *testing.T) {
+	cases := []struct {
+		name   string
+		tamper func(string) error
+	}{
+		{
+			name: "tampered backing file",
+			tamper: func(path string) error {
+				return os.WriteFile(path, []byte("tampered"), 0o600)
+			},
+		},
+		{
+			name: "deleted backing file",
+			tamper: func(path string) error {
+				return os.Remove(path)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, st, art := newPlatformAppTestStores(t)
+			svc := ArtifactService{Store: st, Artifacts: art, MaxBytes: 32 << 20}
+			apkBytes := testAPKBytes()
+			got, err := svc.Ingest(ctx, "eng-1", "fixture.apk", "mobile_android", bytes.NewReader(apkBytes), "owner authorized")
+			require.NoError(t, err)
+			rec, err := st.GetArtifact(ctx, got.ArtifactID)
+			require.NoError(t, err)
+			require.NoError(t, tc.tamper(rec.Path))
+
+			_, err = svc.Ingest(ctx, "eng-1", "fixture.apk", "mobile_android", bytes.NewReader(apkBytes), "owner authorized")
+			require.Equal(t, platform.CodeAppArtifactInvalid, platform.Code(err))
+
+			var appCount, artifactCount int
+			require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM app_artifacts`).Scan(&appCount))
+			require.Equal(t, 1, appCount)
+			require.NoError(t, st.DB().QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM artifacts WHERE provenance=?`, "v4:app_artifact:eng-1").Scan(&artifactCount))
+			require.Equal(t, 1, artifactCount)
+		})
+	}
+}
+
+func TestAppArtifactDuplicateReturnsValidatedExisting(t *testing.T) {
+	ctx, st, art := newPlatformAppTestStores(t)
+	svc := ArtifactService{Store: st, Artifacts: art, MaxBytes: 32 << 20}
+	apkBytes := testAPKBytes()
+
+	first, err := svc.Ingest(ctx, "eng-1", "fixture.apk", "mobile_android", bytes.NewReader(apkBytes), "owner authorized")
+	require.NoError(t, err)
+	second, err := svc.Ingest(ctx, "eng-1", "fixture.apk", "mobile_android", bytes.NewReader(apkBytes), "owner authorized")
+	require.NoError(t, err)
+	require.Equal(t, first.ID, second.ID)
+	require.NoError(t, svc.Validate(ctx, second.ID))
+
+	var appCount, artifactCount int
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM app_artifacts`).Scan(&appCount))
+	require.Equal(t, 1, appCount)
+	require.NoError(t, st.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM artifacts WHERE provenance=?`, "v4:app_artifact:eng-1").Scan(&artifactCount))
+	require.Equal(t, 1, artifactCount)
+}
+
 func TestAppArtifactSupportedKinds(t *testing.T) {
 	ctx, st, art := newPlatformAppTestStores(t)
 	svc := ArtifactService{Store: st, Artifacts: art, MaxBytes: 32 << 20}
