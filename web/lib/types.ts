@@ -2509,3 +2509,454 @@ export type CleanupActionView = {
   created_at: string;
   updated_at: string;
 };
+
+// ---------------------------------------------------------------------------
+// V4 platform settings, app artifacts, evidence, labs, MITM and IAP.
+// These mirror the Task 14 operator API response shapes. Raw target evidence
+// is never part of metadata DTOs; it is fetched only through the audited raw
+// endpoint by the evidence viewer after an explicit operator action.
+// ---------------------------------------------------------------------------
+
+export type CapabilityStatus =
+  | 'available'
+  | 'unavailable'
+  | 'license_gated'
+  | 'unverified'
+  | 'skipped';
+
+export type CapabilityRow = {
+  name: string;
+  status: CapabilityStatus;
+  reason: string;
+  detail_json?: unknown;
+  probe_hash?: string;
+  verified_at?: string;
+  updated_at?: string;
+};
+
+export type EvidenceRow = {
+  id: string;
+  engagement_id?: string;
+  run_id?: string;
+  node_id?: string;
+  finding_id?: string;
+  artifact_id?: string;
+  kind: string;
+  secret_class: string;
+  encoding?: string;
+  plaintext_sha256?: string;
+  ciphertext_sha256?: string;
+  size_bytes?: number;
+  capture_source?: string;
+  masked_preview: string;
+  custody: string;
+  access_policy?: string;
+  exempt?: boolean;
+  retention_until?: string;
+  raw_available: boolean;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type REAProviderProfile = {
+  id: string;
+  name: string;
+  kind: string;
+  version: string;
+  node_version: string;
+  image_ref: string;
+  image_digest: string;
+  npm_integrity: string;
+  status: string;
+  reason?: string;
+  capabilities: string[];
+  license: unknown;
+  commercial: boolean;
+  bundled: boolean;
+  license_acknowledged: boolean;
+  verified_at?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type REAPins = {
+  rea_version: string;
+  node_version: string;
+  image_ref: string;
+  image_digest: string;
+  npm_integrity: string;
+  base_image_ref: string;
+  base_image_digest: string;
+};
+
+export type REALabLimits = {
+  max_concurrent_labs: number;
+  max_lab_seconds: number;
+  max_evidence_item_bytes: number;
+  max_evidence_campaign_bytes: number;
+};
+
+export type REASettingsResponse = {
+  providers: REAProviderProfile[];
+  license_gated: REAProviderProfile[];
+  pins: REAPins;
+  capabilities: CapabilityRow[];
+  lab_limits: REALabLimits;
+  acknowledged_commercial_providers: string[];
+  updated_at?: string;
+};
+
+export type REAProviderUpdateInput = {
+  id: string;
+  enabled?: boolean;
+  acknowledge_license?: boolean;
+  commercial_license_acknowledged?: boolean;
+};
+
+export type REASettingsUpdateInput = {
+  providers?: REAProviderUpdateInput[];
+  provider_id?: string;
+  enabled?: boolean;
+  acknowledge_license?: boolean;
+  commercial_license_acknowledged?: boolean;
+  lab_limits?: REALabLimits;
+};
+
+export type CapabilityProbeResponse = {
+  capability?: CapabilityRow;
+  provider_id?: string;
+  status?: string;
+  probe_hash?: string;
+  verified_at?: string;
+};
+
+export type ToolProfile = {
+  name: string;
+  target_kind: string;
+  kind: string;
+  image_ref: string;
+  image_digest: string;
+  status: string;
+  requirements_json?: unknown;
+  capabilities_json?: unknown;
+  verified_at?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type AppArtifact = {
+  id: string;
+  engagement_id: string;
+  artifact_id: string;
+  kind: string;
+  target_kind: string;
+  filename: string;
+  sha256: string;
+  size_bytes: number;
+  package_id: string;
+  bundle_id: string;
+  version: string;
+  trust: string;
+  status: string;
+  metadata_json?: string;
+  metadata?: unknown;
+  provenance?: Record<string, unknown>;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type AppArtifactUploadInput = {
+  engagement_id: string;
+  target_kind: string;
+  authorization_note: string;
+  file: File | Blob;
+  filename?: string;
+  package_id?: string;
+  bundle_id?: string;
+  version?: string;
+};
+
+export type REAAnalysis = {
+  id: string;
+  engagement_id: string;
+  artifact_id: string;
+  provider_id: string;
+  target_kind: string;
+  status: string;
+  request_json?: string;
+  evidence_artifact_id?: string;
+  coverage_json?: string;
+  evidence_ids: string[];
+  limitations: string[];
+  error_code?: string;
+  error_detail?: string;
+  started_at?: string;
+  completed_at?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type REAAnalysisCreateInput = {
+  artifact_id: string;
+  provider_id?: string;
+  target_kind?: string;
+  run_id?: string;
+  node_id?: string;
+  scope_ref?: string;
+  approval_id?: string;
+  finding_id?: string;
+  command?: string;
+  max_bytes?: number;
+  timeout_seconds?: number;
+};
+
+export type REAAnalysisCreateResponse = {
+  analysis_id: string;
+  job_id: string;
+  status: string;
+  engagement_id: string;
+  artifact_id: string;
+  provider_id: string;
+  target_kind: string;
+};
+
+export type PlatformTarget = {
+  id: string;
+  engagement_id: string;
+  target_kind: string;
+  name: string;
+  platform: string;
+  endpoint: string;
+  package_id: string;
+  artifact_id: string;
+  device_id: string;
+  authorization_note: string;
+  authorized_by: string;
+  status: string;
+  metadata_json?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type PlatformTargetInput = {
+  target_kind: string;
+  name: string;
+  platform?: string;
+  endpoint?: string;
+  package_id?: string;
+  artifact_id?: string;
+  device_id?: string;
+  authorization_note: string;
+};
+
+export type MobileDevice = {
+  id: string;
+  engagement_id: string;
+  platform: string;
+  profile: string;
+  endpoint: string;
+  adb_serial: string;
+  device_udid: string;
+  status: string;
+  authorized_by: string;
+  authorization_note: string;
+  metadata_json?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type MobileDeviceInput = {
+  platform: string;
+  profile?: string;
+  endpoint?: string;
+  adb_serial?: string;
+  device_udid?: string;
+  authorization_note: string;
+};
+
+export type MobileAppAuthorization = {
+  id: string;
+  engagement_id: string;
+  artifact_id: string;
+  platform: string;
+  package_id: string;
+  bundle_id: string;
+  sha256: string;
+  status: string;
+  authorized_by: string;
+  authorization_note: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type MobileAppAuthorizationInput = {
+  artifact_id: string;
+  platform: string;
+  package_id?: string;
+  bundle_id?: string;
+  sha256?: string;
+  authorization_note: string;
+};
+
+export type ImpactProof = {
+  id: string;
+  engagement_id: string;
+  goal: string;
+  kind: string;
+  target_ref: string;
+  before_json?: unknown;
+  after_json?: unknown;
+  proof_sha256: string;
+  evidence_ids: string[];
+  exploit_actor: string;
+  verified_by: string;
+  status: string;
+  evidence?: EvidenceRow[];
+  linked_evidence?: EvidenceRow[];
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type MITMSession = {
+  id: string;
+  engagement_id: string;
+  target_id: string;
+  app_artifact_id: string;
+  status: string;
+  profile: string;
+  ca_ref: string;
+  capture_artifact_id?: string;
+  error_code?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type MITMSessionInput = {
+  target_id?: string;
+  app_artifact_id?: string;
+  profile?: string;
+  target_url?: string;
+  approval_id?: string;
+};
+
+export type PlatformLabStep = {
+  role: string;
+  tool?: string;
+  action?: string;
+  script_id?: string;
+  flow_id?: string;
+  evidence_kind?: string;
+  expect?: string;
+};
+
+export type PlatformLabSpec = {
+  kind: string;
+  target_id?: string;
+  app_artifact_id?: string;
+  profile?: string;
+  iap_fixture_id?: string;
+  steps?: PlatformLabStep[];
+  required_goals?: string[];
+};
+
+export type PlatformLab = {
+  id: string;
+  engagement_id: string;
+  plan_id?: string;
+  source_artifact_id?: string;
+  status: string;
+  spec?: Partial<PlatformLabSpec>;
+  spec_json?: string;
+  runtime_refs?: unknown;
+  evidence_refs?: unknown;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type PlatformLabCreateInput = {
+  kind: string;
+  target_id?: string;
+  app_artifact_id?: string;
+  profile?: string;
+  iap_fixture_id?: string;
+  steps?: PlatformLabStep[];
+  required_goals?: string[];
+};
+
+export type PlatformLabActionResponse = {
+  lab_id: string;
+  engagement_id: string;
+  action: string;
+  job_id: string;
+  status: string;
+};
+
+export type IAPFixture = {
+  id: string;
+  engagement_id: string;
+  name: string;
+  status: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type IAPSKU = {
+  id: string;
+  fixture_id: string;
+  sku: string;
+  kind: string;
+  price_cents: number;
+  currency: string;
+  metadata_json?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type IAPOrder = {
+  id: string;
+  fixture_id: string;
+  account_id: string;
+  sku: string;
+  quantity: number;
+  total_cents: number;
+  status: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type IAPReceipt = {
+  id: string;
+  fixture_id: string;
+  account_id: string;
+  sku: string;
+  receipt_hash: string;
+  status: string;
+  issued_at?: string;
+  consumed_at?: string;
+};
+
+export type IAPLedgerEntry = {
+  id: string;
+  fixture_id: string;
+  account_id: string;
+  currency: string;
+  delta: number;
+  balance_after: number;
+  reason: string;
+  created_at?: string;
+};
+
+export type IAPFixtureLedgerResponse = {
+  fixture: IAPFixture;
+  account_id: string;
+  ledger: IAPLedgerEntry[];
+  catalog: IAPSKU[];
+  orders: IAPOrder[];
+  receipts: IAPReceipt[];
+};
+
+export type IAPFixtureResetResponse = {
+  fixture: IAPFixture;
+  reset: boolean;
+  status: string;
+};

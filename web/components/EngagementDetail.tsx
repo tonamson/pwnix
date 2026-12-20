@@ -42,7 +42,12 @@ import {
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import AppArtifactPanel from '@/components/AppArtifactPanel';
 import EngagementFormModal from '@/components/EngagementFormModal';
+import EvidenceViewer from '@/components/EvidenceViewer';
+import IAPLedgerPanel from '@/components/IAPLedgerPanel';
+import MITMPanel from '@/components/MITMPanel';
+import PlatformLabPanel from '@/components/PlatformLabPanel';
 import ScopePolicyPanel from '@/components/ScopePolicyPanel';
 import SupervisorChat from '@/components/SupervisorChat';
 
@@ -586,6 +591,7 @@ export default function EngagementDetail({
           <TabsTrigger value="scope">{t('tabScopePolicy')}</TabsTrigger>
           <TabsTrigger value="supervisor">{t('tabSupervisor')}</TabsTrigger>
           <TabsTrigger value="runs">{t('tabRuns')}</TabsTrigger>
+          <TabsTrigger value="platforms">{t('tabPlatforms')}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview">
@@ -691,6 +697,16 @@ export default function EngagementDetail({
 
         <TabsContent value="runs">
           <EngagementRunsPanel engagementId={engagement.id} />
+        </TabsContent>
+
+        <TabsContent value="platforms">
+          <div className="space-y-6">
+            <AppArtifactPanel engagementId={engagement.id} />
+            <PlatformLabPanel engagementId={engagement.id} />
+            <MITMPanel engagementId={engagement.id} />
+            <IAPLedgerPanel engagementId={engagement.id} />
+            <EvidenceViewer engagementId={engagement.id} />
+          </div>
         </TabsContent>
       </Tabs>
 

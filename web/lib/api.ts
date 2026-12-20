@@ -24,6 +24,8 @@ import {
 import {defaultSystemLogFilename} from '@/lib/logs.mjs';
 import {caseItemStatusPayload} from '@/lib/report.mjs';
 import type {
+  AppArtifact,
+  AppArtifactUploadInput,
   Approval,
   Artifact,
   Asset,
@@ -47,6 +49,8 @@ import type {
   AutoVerifyStatus,
   CampaignPolicy,
   CampaignPolicyInput,
+  CapabilityProbeResponse,
+  CapabilityRow,
   CaseItem,
   CaseStatus,
   CleanupActionView,
@@ -82,9 +86,14 @@ import type {
   EngagementInput,
   EngagementReportResponse,
   Evidence,
+  EvidenceRow,
   Finding,
   GraphSnapshot,
   Health,
+  IAPFixture,
+  IAPFixtureLedgerResponse,
+  IAPFixtureResetResponse,
+  ImpactProof,
   KBEntry,
   LabService,
   LabServiceActions,
@@ -101,6 +110,12 @@ import type {
   LootUpdateInput,
   LogEventsResponse,
   MaskedCredential,
+  MITMSession,
+  MITMSessionInput,
+  MobileAppAuthorization,
+  MobileAppAuthorizationInput,
+  MobileDevice,
+  MobileDeviceInput,
   Node,
   NodeEdge,
   OastSettings,
@@ -109,6 +124,11 @@ import type {
   PlaybookDetail,
   PlaybookRun,
   PlaybookRunInput,
+  PlatformLab,
+  PlatformLabActionResponse,
+  PlatformLabCreateInput,
+  PlatformTarget,
+  PlatformTargetInput,
   PlaybookSummary,
   Policy,
   PolicyInput,
@@ -121,6 +141,12 @@ import type {
   RateLimitRuleInput,
   RateLimitSettings,
   RateLimitSettingsInput,
+  REAAnalysis,
+  REAAnalysisCreateInput,
+  REAAnalysisCreateResponse,
+  REAProviderProfile,
+  REASettingsResponse,
+  REASettingsUpdateInput,
   IntelProvider,
   IntelProviderInput,
   IntelProviderTestResponse,
@@ -142,6 +168,7 @@ import type {
   SupervisorThread,
   SystemLogsResponse,
   Tool,
+  ToolProfile,
   Topology,
   TrainingCaptureSettings,
   UsageBreakdownResponse,
@@ -1477,4 +1504,288 @@ export function listRunCleanupActions(
   options: ApiRequestOptions = {},
 ): Promise<CleanupActionView[]> {
   return apiList<CleanupActionView>(apiPaths.runCleanupActions(runId), options);
+}
+
+// ---------------------------------------------------------------------------
+// V4 platform settings, app artifacts, evidence, labs, MITM and IAP
+// ---------------------------------------------------------------------------
+
+export function getREASettings(
+  options: ApiRequestOptions = {},
+): Promise<REASettingsResponse> {
+  return apiFetch<REASettingsResponse>(apiPaths.reaSettings(), {
+    signal: options.signal,
+  });
+}
+
+export function updateREASettings(
+  input: REASettingsUpdateInput,
+): Promise<REASettingsResponse> {
+  return apiFetch<REASettingsResponse>(apiPaths.reaSettings(), jsonInit('PUT', input));
+}
+
+export function probeREAProvider(
+  providerId: string,
+): Promise<CapabilityProbeResponse> {
+  return apiFetch<CapabilityProbeResponse>(apiPaths.reaProviderProbe(providerId), {
+    method: 'POST',
+  });
+}
+
+export function getCapabilities(
+  options: ApiRequestOptions = {},
+): Promise<CapabilityRow[]> {
+  return apiList<CapabilityRow>(apiPaths.capabilities(), options);
+}
+
+export function probeCapability(
+  name: string,
+  input?: {provider_id?: string; engagement_id?: string},
+): Promise<CapabilityProbeResponse> {
+  return apiFetch<CapabilityProbeResponse>(
+    apiPaths.capabilityProbe(name),
+    input ? jsonInit('POST', input) : {method: 'POST'},
+  );
+}
+
+export function listToolProfiles(
+  options: ApiRequestOptions = {},
+): Promise<ToolProfile[]> {
+  return apiList<ToolProfile>(apiPaths.toolProfiles(), options);
+}
+
+export function verifyToolProfile(name: string): Promise<ToolProfile> {
+  return apiFetch<ToolProfile>(apiPaths.toolProfileVerify(name), {method: 'POST'});
+}
+
+export async function uploadAppArtifact(
+  input: AppArtifactUploadInput,
+  options: ApiRequestOptions = {},
+): Promise<AppArtifact> {
+  const form = new FormData();
+  form.set('engagement_id', input.engagement_id);
+  form.set('target_kind', input.target_kind);
+  form.set('authorization_note', input.authorization_note);
+  if (input.package_id?.trim()) form.set('package_id', input.package_id.trim());
+  if (input.bundle_id?.trim()) form.set('bundle_id', input.bundle_id.trim());
+  if (input.version?.trim()) form.set('version', input.version.trim());
+  const fallbackName =
+    typeof File !== 'undefined' && input.file instanceof File && input.file.name
+      ? input.file.name
+      : 'artifact';
+  form.set('file', input.file, input.filename?.trim() || fallbackName);
+
+  const token = getToken();
+  const headers = new Headers();
+  headers.set('Accept', 'application/json');
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const response = await fetch(`${API_BASE}${apiPaths.appArtifacts()}`, {
+    method: 'POST',
+    headers,
+    body: form,
+    signal: options.signal,
+  });
+  if (!response.ok) {
+    await throwResponseError(response);
+  }
+  const text = await response.text();
+  if (text.trim() === '') {
+    throw new ApiError(response.status, 'invalid_response', 'Server returned invalid JSON');
+  }
+  try {
+    return JSON.parse(text) as AppArtifact;
+  } catch {
+    throw new ApiError(response.status, 'invalid_response', 'Server returned invalid JSON');
+  }
+}
+
+export function getAppArtifact(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<AppArtifact> {
+  return apiFetch<AppArtifact>(apiPaths.appArtifact(id), {signal: options.signal});
+}
+
+export function getREAAnalysis(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<REAAnalysis> {
+  return apiFetch<REAAnalysis>(apiPaths.reaAnalysis(id), {signal: options.signal});
+}
+
+export function listREAAnalysesForEngagement(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<REAAnalysis[]> {
+  return apiList<REAAnalysis>(apiPaths.engagementREAAnalyses(engagementId), options);
+}
+
+export function createREAAnalysis(
+  engagementId: string,
+  input: REAAnalysisCreateInput,
+): Promise<REAAnalysisCreateResponse> {
+  return apiFetch<REAAnalysisCreateResponse>(
+    apiPaths.engagementREAAnalyses(engagementId),
+    jsonInit('POST', input),
+  );
+}
+
+export function listPlatformTargetsForEngagement(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<PlatformTarget[]> {
+  return apiList<PlatformTarget>(apiPaths.engagementAppTargets(engagementId), options);
+}
+
+export function createPlatformTarget(
+  engagementId: string,
+  input: PlatformTargetInput,
+): Promise<PlatformTarget> {
+  return apiFetch<PlatformTarget>(
+    apiPaths.engagementAppTargets(engagementId),
+    jsonInit('POST', input),
+  );
+}
+
+export function createMobileDevice(
+  engagementId: string,
+  input: MobileDeviceInput,
+): Promise<MobileDevice> {
+  return apiFetch<MobileDevice>(
+    apiPaths.engagementDevices(engagementId),
+    jsonInit('POST', input),
+  );
+}
+
+export function createAppAuthorization(
+  engagementId: string,
+  input: MobileAppAuthorizationInput,
+): Promise<MobileAppAuthorization> {
+  return apiFetch<MobileAppAuthorization>(
+    apiPaths.engagementAppAuthorizations(engagementId),
+    jsonInit('POST', input),
+  );
+}
+
+export function listPlatformLabsForEngagement(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<PlatformLab[]> {
+  return apiList<PlatformLab>(apiPaths.engagementPlatformLabs(engagementId), options);
+}
+
+export function createPlatformLab(
+  engagementId: string,
+  input: PlatformLabCreateInput,
+): Promise<PlatformLab> {
+  return apiFetch<PlatformLab>(
+    apiPaths.engagementPlatformLabs(engagementId),
+    jsonInit('POST', input),
+  );
+}
+
+export function platformLabAction(
+  engagementId: string,
+  labId: string,
+  action: 'start' | 'stop' | 'replay',
+): Promise<PlatformLabActionResponse> {
+  return apiFetch<PlatformLabActionResponse>(
+    apiPaths.engagementPlatformLabAction(engagementId, labId, action),
+    {method: 'POST'},
+  );
+}
+
+export function listMITMSessionsForEngagement(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<MITMSession[]> {
+  return apiList<MITMSession>(apiPaths.engagementMITMSessions(engagementId), options);
+}
+
+export function createMITMSession(
+  engagementId: string,
+  input: MITMSessionInput,
+): Promise<MITMSession> {
+  return apiFetch<MITMSession>(
+    apiPaths.engagementMITMSessions(engagementId),
+    jsonInit('POST', input),
+  );
+}
+
+export function stopMITMSession(id: string): Promise<MITMSession> {
+  return apiFetch<MITMSession>(apiPaths.mitmSessionStop(id), {method: 'POST'});
+}
+
+export function listEvidenceForEngagement(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<EvidenceRow[]> {
+  return apiList<EvidenceRow>(apiPaths.engagementEvidence(engagementId), options);
+}
+
+export function getEvidence(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<EvidenceRow> {
+  return apiFetch<EvidenceRow>(apiPaths.evidence(id), {signal: options.signal});
+}
+
+export async function getEvidenceRaw(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<DownloadFile & {headers: Headers}> {
+  const {blob, headers} = await fetchDownload(apiPaths.evidenceRaw(id), options);
+  return {
+    blob,
+    headers,
+    filename: downloadFilenameFromHeaders(headers, `evidence-${id}.bin`),
+  };
+}
+
+export function verifyEvidence(
+  id: string,
+  input: {verifier_id?: string; decision?: string} = {},
+): Promise<EvidenceRow & {verified?: boolean; decision?: string}> {
+  return apiFetch<EvidenceRow & {verified?: boolean; decision?: string}>(
+    apiPaths.evidenceVerify(id),
+    jsonInit('POST', input),
+  );
+}
+
+export function listImpactProofsForEngagement(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<ImpactProof[]> {
+  return apiList<ImpactProof>(apiPaths.engagementImpactProofs(engagementId), options);
+}
+
+export function listIAPFixtures(
+  engagementId?: string,
+  options: ApiRequestOptions = {},
+): Promise<IAPFixture[]> {
+  return apiList<IAPFixture>(
+    apiPaths.iapFixtures({engagement_id: engagementId}),
+    options,
+  );
+}
+
+export function getIAPFixtureLedger(
+  fixtureId: string,
+  accountId?: string,
+  options: ApiRequestOptions = {},
+): Promise<IAPFixtureLedgerResponse> {
+  return apiFetch<IAPFixtureLedgerResponse>(
+    apiPaths.iapFixtureLedger(fixtureId, {account_id: accountId}),
+    {signal: options.signal},
+  );
+}
+
+export function resetIAPFixture(
+  fixtureId: string,
+  approvalId: string,
+): Promise<IAPFixtureResetResponse> {
+  return apiFetch<IAPFixtureResetResponse>(
+    apiPaths.iapFixtureReset(fixtureId),
+    jsonInit('POST', {approval_id: approvalId}),
+  );
 }

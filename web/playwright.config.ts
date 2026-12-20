@@ -6,7 +6,7 @@ import {defineConfig} from '@playwright/test';
 // are never picked up when Playwright is invoked without an explicit path.
 export default defineConfig({
   testDir: '.',
-  testMatch: ['e2e/**/*.spec.ts', 'tests/browser/**/*.spec.mjs'],
+  testMatch: ['e2e/**/*.spec.ts', 'tests/browser/**/*.spec.mjs', 'tests/browser/**/*.spec.ts'],
   fullyParallel: false,
   workers: 1,
   timeout: 45_000,

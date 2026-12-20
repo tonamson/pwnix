@@ -150,6 +150,14 @@ export type AutoVerifyRunsQuery = {
   offset?: number | string;
 };
 
+export type IAPFixturesQuery = {
+  engagement_id?: string;
+};
+
+export type IAPFixtureLedgerQuery = {
+  account_id?: string;
+};
+
 export type ApiPaths = {
   health: () => string;
   providers: () => string;
@@ -268,6 +276,31 @@ export type ApiPaths = {
   autoVerifyRuns: (params?: AutoVerifyRunsQuery) => string;
   autoVerifyRun: (id: string) => string;
   autoVerifyCVE: (cveId: string) => string;
+  reaSettings: () => string;
+  reaProviderProbe: (providerId: string) => string;
+  capabilities: () => string;
+  capabilityProbe: (name: string) => string;
+  toolProfiles: () => string;
+  toolProfileVerify: (name: string) => string;
+  appArtifacts: () => string;
+  appArtifact: (id: string) => string;
+  reaAnalysis: (id: string) => string;
+  evidence: (id: string) => string;
+  evidenceRaw: (id: string) => string;
+  evidenceVerify: (id: string) => string;
+  mitmSessionStop: (id: string) => string;
+  iapFixtures: (params?: IAPFixturesQuery) => string;
+  iapFixtureLedger: (fixtureId: string, params?: IAPFixtureLedgerQuery) => string;
+  iapFixtureReset: (fixtureId: string) => string;
+  engagementAppTargets: (engagementId: string) => string;
+  engagementDevices: (engagementId: string) => string;
+  engagementAppAuthorizations: (engagementId: string) => string;
+  engagementREAAnalyses: (engagementId: string) => string;
+  engagementPlatformLabs: (engagementId: string) => string;
+  engagementPlatformLabAction: (engagementId: string, labId: string, action: string) => string;
+  engagementMITMSessions: (engagementId: string) => string;
+  engagementEvidence: (engagementId: string) => string;
+  engagementImpactProofs: (engagementId: string) => string;
   kbSearch: (params?: KBSearchQuery) => string;
   kbStats: () => string;
   kbRebuildFTS: () => string;

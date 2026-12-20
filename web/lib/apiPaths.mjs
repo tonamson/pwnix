@@ -261,6 +261,56 @@ export const apiPaths = {
   autoVerifyRun: (id) => `/api/v1/cve-auto-verify/runs/${encodeId(id)}`,
   autoVerifyCVE: (cveId) => `/api/v1/cve-auto-verify/cves/${encodeId(cveId)}`,
 
+  // V4 REA settings, capability registry, lazy tool profiles and app artifacts.
+  reaSettings: () => '/api/v1/settings/rea',
+  reaProviderProbe: (providerId) =>
+    `/api/v1/settings/rea/${encodeId(providerId)}/probe`,
+  capabilities: () => '/api/v1/settings/capabilities',
+  capabilityProbe: (name) =>
+    `/api/v1/settings/capabilities/${encodeId(name)}/probe`,
+  toolProfiles: () => '/api/v1/settings/tool-profiles',
+  toolProfileVerify: (name) =>
+    `/api/v1/settings/tool-profiles/${encodeId(name)}/verify`,
+  appArtifacts: () => '/api/v1/app-artifacts',
+  appArtifact: (id) => `/api/v1/app-artifacts/${encodeId(id)}`,
+  reaAnalysis: (id) => `/api/v1/rea-analyses/${encodeId(id)}`,
+
+  // V4 evidence metadata, audited raw reads and verifier decisions.
+  evidence: (id) => `/api/v1/evidence/${encodeId(id)}`,
+  evidenceRaw: (id) => `/api/v1/evidence/${encodeId(id)}/raw`,
+  evidenceVerify: (id) => `/api/v1/evidence/${encodeId(id)}/verify`,
+
+  // V4 MITM session stop and IAP fixture ledger/reset.
+  mitmSessionStop: (id) => `/api/v1/mitm-sessions/${encodeId(id)}/stop`,
+  iapFixtures: (params = {}) =>
+    `/api/v1/iap/fixtures${queryString({engagement_id: params.engagement_id})}`,
+  iapFixtureLedger: (fixtureId, params = {}) =>
+    `/api/v1/iap/fixtures/${encodeId(fixtureId)}/ledger${queryString({
+      account_id: params.account_id,
+    })}`,
+  iapFixtureReset: (fixtureId) =>
+    `/api/v1/iap/fixtures/${encodeId(fixtureId)}/reset`,
+
+  // V4 engagement-scoped platform workspace routes.
+  engagementAppTargets: (engagementId) =>
+    `/api/v1/campaigns/${encodeId(engagementId)}/app-targets`,
+  engagementDevices: (engagementId) =>
+    `/api/v1/campaigns/${encodeId(engagementId)}/devices`,
+  engagementAppAuthorizations: (engagementId) =>
+    `/api/v1/campaigns/${encodeId(engagementId)}/app-authorizations`,
+  engagementREAAnalyses: (engagementId) =>
+    `/api/v1/campaigns/${encodeId(engagementId)}/rea-analyses`,
+  engagementPlatformLabs: (engagementId) =>
+    `/api/v1/campaigns/${encodeId(engagementId)}/labs`,
+  engagementPlatformLabAction: (engagementId, labId, action) =>
+    `/api/v1/campaigns/${encodeId(engagementId)}/labs/${encodeId(labId)}/${encodeId(action)}`,
+  engagementMITMSessions: (engagementId) =>
+    `/api/v1/campaigns/${encodeId(engagementId)}/mitm-sessions`,
+  engagementEvidence: (engagementId) =>
+    `/api/v1/campaigns/${encodeId(engagementId)}/evidence`,
+  engagementImpactProofs: (engagementId) =>
+    `/api/v1/campaigns/${encodeId(engagementId)}/impact-proofs`,
+
   // Knowledge base search, entries, PoC text view and maintenance.
   kbSearch: (params = {}) =>
     `/api/v1/kb/search${queryString({

@@ -38,6 +38,12 @@ const TABS: SettingsTab[] = [
     matches: (pathname) => pathname === '/settings/tools' || pathname.startsWith('/settings/tools/'),
   },
   {
+    href: '/settings/platforms',
+    labelKey: 'tabPlatforms',
+    matches: (pathname) =>
+      pathname === '/settings/platforms' || pathname.startsWith('/settings/platforms/'),
+  },
+  {
     href: '/settings/cloud',
     labelKey: 'tabCloud',
     matches: (pathname) => pathname === '/settings/cloud' || pathname.startsWith('/settings/cloud/'),
