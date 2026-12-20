@@ -17,6 +17,7 @@ import (
 
 	"pwnix/internal/agents"
 	"pwnix/internal/artifacts"
+	"pwnix/internal/attackkb"
 	"pwnix/internal/domain"
 	"pwnix/internal/gateway"
 	"pwnix/internal/kb"
@@ -1037,4 +1038,258 @@ func TestCompileStatusCounts(t *testing.T) {
 	require.NoError(t, err)
 	require.Zero(t, stats.Ready)
 	require.Nil(t, stats.LastRun)
+}
+
+const researchTestManifestHash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+func researchPublishExtraJSON(runID string) string {
+	raw, err := json.Marshal(map[string]any{
+		"research_run_id":         runID,
+		"evidence_manifest_hash":  researchTestManifestHash,
+		"research_schema_version": agents.CVEResearchSchemaVersion,
+		"prompt_sha256":           agents.CVEResearchPromptHash(),
+		"skill_hashes":            []string{},
+		"source_hashes": []map[string]string{{
+			"source_key":  "nvd",
+			"url_hash":    strings.Repeat("b", 64),
+			"raw_sha256":  strings.Repeat("c", 64),
+			"text_sha256": strings.Repeat("d", 64),
+		}},
+		"catalog_hashes": map[string]string{
+			"technique_catalog_hash": strings.Repeat("e", 64),
+			"probe_tools_hash":       strings.Repeat("f", 64),
+		},
+	})
+	if err != nil {
+		panic(err)
+	}
+	return string(raw)
+}
+
+func newResearchPublishInput(cveID, runID, title string) ResearchPublishInput {
+	out := compileOutput(cveID, "https://example.test/advisory/"+cveID, "art_research_"+cveID, strings.Repeat("9", 64), []string{"http_probe"})
+	if title != "" {
+		out.Title = title
+	}
+	return ResearchPublishInput{
+		CVEID:               cveID,
+		SourceHash:          researchTestManifestHash,
+		ProviderProfileID:   "profile-research",
+		Model:               "model-research",
+		PromptVersion:       agents.CVEResearchPromptVersion,
+		RunID:               runID,
+		Output:              out,
+		ProvenanceExtraJSON: researchPublishExtraJSON(runID),
+		Warnings: []domain.AutoWarning{
+			{Code: domain.AutoWarningTruncated, SourceKey: "nvd", Detail: "RAW_EVIDENCE_DETAIL_SHOULD_NOT_LEAK"},
+			{Code: domain.AutoWarningHTTPStatus, SourceKey: "kev", Detail: "status detail should not leak"},
+			{Code: domain.AutoWarningTruncated, SourceKey: "ghsa", Detail: "second truncated detail"},
+		},
+	}
+}
+
+func TestPublishResearchProvenanceWarningsAndIntegrity(t *testing.T) {
+	h := newCompileHarness(t)
+	ctx := context.Background()
+	cveID := "CVE-2025-2101"
+	h.seedCVE(cveID, nil)
+
+	in := newResearchPublishInput(cveID, "cres_research_run_1", "Research grounded command injection")
+	doc, ideas, err := h.svc.PublishResearch(ctx, in)
+	require.NoError(t, err)
+	require.Equal(t, cveID, doc.CVEID)
+	require.Equal(t, domain.DistillStatusReady, doc.Status)
+	require.Equal(t, 1, doc.Version)
+	require.Equal(t, domain.KnowledgeTrustDerived, doc.Trust)
+	require.Empty(t, doc.VerifiedBy)
+	require.True(t, doc.VerifiedAt.IsZero())
+	require.Equal(t, domain.VerifiedByNone, doc.EffectiveVerifiedBy())
+	require.Equal(t, researchTestManifestHash, doc.SourceHash)
+	require.Equal(t, "profile-research", doc.ProviderProfileID)
+	require.Equal(t, "model-research", doc.Model)
+	require.Equal(t, agents.CVEResearchPromptVersion, doc.PromptVersion)
+	require.Equal(t, domain.DistillSchemaVersion, doc.SchemaVersion)
+	require.NotEmpty(t, doc.ID)
+	require.NotEmpty(t, doc.ContentHash)
+	require.NotEmpty(t, doc.KnowledgeItemID)
+	require.Len(t, ideas, 1)
+	require.NotEmpty(t, ideas[0].KnowledgeItemID)
+	require.Equal(t, domain.KnowledgeTrustDerived, ideas[0].Trust)
+	require.Empty(t, ideas[0].VerifiedBy)
+
+	var prov map[string]any
+	require.NoError(t, json.Unmarshal([]byte(doc.ProvenanceJSON), &prov))
+	require.NotContains(t, prov, "warnings", "research provenance must not carry free-form warnings")
+	autoVerify, ok := prov["auto_verify"].(map[string]any)
+	require.True(t, ok)
+	research, ok := autoVerify["research"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "cres_research_run_1", research["research_run_id"])
+	require.Equal(t, researchTestManifestHash, research["evidence_manifest_hash"])
+	require.Equal(t, agents.CVEResearchSchemaVersion, research["research_schema_version"])
+	require.Equal(t, agents.CVEResearchPromptHash(), research["prompt_sha256"])
+	require.Equal(t, []any{"http_status", "truncated"}, research["warning_codes"])
+	require.Equal(t, float64(3), research["warning_count"])
+	require.Len(t, research["source_hashes"], 1)
+	require.NotContains(t, doc.ProvenanceJSON, "RAW_EVIDENCE_DETAIL")
+	require.NotContains(t, doc.ProvenanceJSON, "status detail should not leak")
+	require.NotContains(t, doc.ProvenanceJSON, "second truncated detail")
+	require.NotContains(t, ideas[0].ProvenanceJSON, "RAW_EVIDENCE_DETAIL")
+	require.Contains(t, ideas[0].ProvenanceJSON, `"auto_verify"`)
+
+	// The persisted doc/idea hashes match attackkb's integrity recomputation.
+	persisted := h.doc(cveID)
+	require.NotNil(t, persisted)
+	require.Equal(t, doc.ContentHash, attackkb.ContentHashForDoc(*persisted))
+	require.Len(t, persisted.Ideas, 1)
+	require.Equal(t, persisted.Ideas[0].ContentHash, attackkb.ContentHashForIdeaWithDoc(persisted.Ideas[0], *persisted))
+
+	items, err := h.knowledge.ListByKind(ctx, string(domain.KnowledgeKindKBCVE), 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, domain.KnowledgeVisibilityPublished, items[0].Visibility)
+	require.Equal(t, domain.KnowledgeTrustDerived, items[0].Trust)
+	ideaItems, err := h.knowledge.ListByKind(ctx, string(domain.KnowledgeKindTechniqueNote), 10)
+	require.NoError(t, err)
+	require.Len(t, ideaItems, 1)
+	require.Equal(t, domain.KnowledgeVisibilityPublished, ideaItems[0].Visibility)
+	require.Zero(t, h.provisionalCount())
+	require.Equal(t, 1, h.attackHits("shell"))
+}
+
+func TestPublishResearchAtomicCleanup(t *testing.T) {
+	h := newCompileHarness(t)
+	ctx := context.Background()
+	cveID := "CVE-2025-2102"
+	h.seedCVE(cveID, nil)
+
+	baseline, _, err := h.svc.PublishResearch(ctx, newResearchPublishInput(cveID, "cres_atomic_1", "Baseline research document"))
+	require.NoError(t, err)
+	baselineHash := baseline.ContentHash
+	baselineItems := h.knowledgeCount()
+	require.Equal(t, 2, baselineItems)
+
+	_, err = h.st.DB().Exec(`CREATE TRIGGER fail_research_idea_insert BEFORE INSERT ON cve_attack_ideas
+		BEGIN SELECT RAISE(ABORT, 'forced research publish failure'); END`)
+	require.NoError(t, err)
+	_, _, err = h.svc.PublishResearch(ctx, newResearchPublishInput(cveID, "cres_atomic_2", "Failing research document"))
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrDistillPublishConflict)
+	_, err = h.st.DB().Exec(`DROP TRIGGER fail_research_idea_insert`)
+	require.NoError(t, err)
+
+	doc := h.doc(cveID)
+	require.NotNil(t, doc)
+	require.Equal(t, domain.DistillStatusReady, doc.Status)
+	require.Equal(t, domain.KnowledgeTrustDerived, doc.Trust)
+	require.Equal(t, 1, doc.Version)
+	require.Equal(t, baselineHash, doc.ContentHash)
+	require.Equal(t, "Baseline research document", doc.Title)
+	require.Len(t, doc.Ideas, 1)
+	require.Equal(t, baselineItems, h.knowledgeCount(), "new provisional lake rows must be deleted on publish failure")
+	require.Zero(t, h.provisionalCount())
+	require.Equal(t, 1, h.attackHits("shell"))
+}
+
+func TestPublishResearchForceSupersedesVerifiedTrust(t *testing.T) {
+	h := newCompileHarness(t)
+	ctx := context.Background()
+	cveID := "CVE-2025-2103"
+	h.seedCVE(cveID, nil)
+
+	first, _, err := h.svc.PublishResearch(ctx, newResearchPublishInput(cveID, "cres_supersede_1", "First research version"))
+	require.NoError(t, err)
+	_, err = h.svc.PromoteTrust(ctx, cveID, "verified by operator review")
+	require.NoError(t, err)
+	verified := h.doc(cveID)
+	require.Equal(t, domain.KnowledgeTrustVerified, verified.EffectiveTrust())
+
+	second, ideas, err := h.svc.PublishResearch(ctx, newResearchPublishInput(cveID, "cres_supersede_2", "Second research version"))
+	require.NoError(t, err)
+	require.Equal(t, 2, second.Version)
+	require.Equal(t, domain.KnowledgeTrustDerived, second.Trust)
+	require.Empty(t, second.VerifiedBy)
+	require.True(t, second.VerifiedAt.IsZero())
+	require.NotEqual(t, first.ContentHash, second.ContentHash)
+	require.Len(t, ideas, 1)
+	require.Equal(t, domain.KnowledgeTrustDerived, ideas[0].Trust)
+	require.Empty(t, ideas[0].VerifiedBy)
+
+	var prov map[string]any
+	require.NoError(t, json.Unmarshal([]byte(second.ProvenanceJSON), &prov))
+	require.Equal(t, string(domain.KnowledgeTrustVerified), prov["superseded_trust"])
+	require.Equal(t, float64(1), prov["superseded_version"])
+	require.Equal(t, first.ContentHash, prov["superseded_content_hash"])
+	_, hasAutoVerify := prov["auto_verify"]
+	require.True(t, hasAutoVerify)
+	persisted := h.doc(cveID)
+	require.Equal(t, second.ContentHash, attackkb.ContentHashForDoc(*persisted))
+	require.Len(t, persisted.Ideas, 1)
+	require.Equal(t, persisted.Ideas[0].ContentHash, attackkb.ContentHashForIdeaWithDoc(persisted.Ideas[0], *persisted))
+	require.Equal(t, 2, h.knowledgeCount(), "old lake rows must be replaced by the new version")
+	require.Zero(t, h.provisionalCount())
+	items, err := h.knowledge.ListByKind(ctx, string(domain.KnowledgeKindKBCVE), 10)
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, domain.KnowledgeTrustDerived, items[0].Trust)
+	require.Equal(t, domain.KnowledgeVisibilityPublished, items[0].Visibility)
+}
+
+func TestAcquireCVELockSharedWithCompile(t *testing.T) {
+	h := newCompileHarness(t)
+	ctx := context.Background()
+
+	release, err := h.svc.AcquireCVELock(ctx, "cve-2025-2200")
+	require.NoError(t, err)
+	acquired := make(chan error, 1)
+	go func() {
+		r2, err := h.svc.AcquireCVELock(ctx, "CVE-2025-2200")
+		if err == nil {
+			r2()
+		}
+		acquired <- err
+	}()
+	select {
+	case <-acquired:
+		t.Fatal("second AcquireCVELock must block while the first lock is held")
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	select {
+	case err := <-acquired:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("second AcquireCVELock did not acquire after release")
+	}
+
+	held, err := h.svc.AcquireCVELock(ctx, "CVE-2025-2200")
+	require.NoError(t, err)
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Millisecond)
+	defer cancel()
+	_, err = h.svc.AcquireCVELock(waitCtx, "CVE-2025-2200")
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	held()
+
+	// The same registry serializes D1 Compile for the same CVE.
+	h.seedProvider("profile-main", "active", domain.ProtocolOpenAIChat, []string{"model-a"})
+	h.seedSettings("profile-main", "model-a")
+	source := h.seedFullCVE("CVE-2025-2201")
+	h.gateway.setResult(gateResult(t, compileOutput("CVE-2025-2201", source.URL, source.ArtifactID, source.SHA256, []string{"http_probe"}), 910))
+	blocker, err := h.svc.AcquireCVELock(ctx, "cve-2025-2201")
+	require.NoError(t, err)
+	compileDone := make(chan error, 1)
+	go func() {
+		_, err := h.svc.Compile(ctx, "CVE-2025-2201", CompileOptions{})
+		compileDone <- err
+	}()
+	time.Sleep(50 * time.Millisecond)
+	require.Zero(t, h.gateway.callCount(), "Compile must wait for the shared per-CVE lock")
+	blocker()
+	select {
+	case err := <-compileDone:
+		require.NoError(t, err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("Compile did not finish after shared lock release")
+	}
+	require.Equal(t, 1, h.gateway.callCount())
 }

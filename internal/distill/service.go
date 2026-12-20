@@ -74,6 +74,25 @@ func (s *Service) acquireCompileLock(ctx context.Context, cveID string) (func(),
 	return reg.acquire(ctx, cveID)
 }
 
+// AcquireCVELock acquires the shared in-process per-CVE lock used by D1
+// Compile, PromoteTrust and DeleteDoc. Automated research callers use the same
+// registry on a shared Service instance so research, verification and D1
+// operations for one CVE are serialized. The returned function is idempotent
+// and must be called to release the lock.
+func (s *Service) AcquireCVELock(ctx context.Context, cveID string) (func(), error) {
+	if s == nil {
+		return nil, ErrDistillerUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cveID = normalizeDistillCVE(cveID)
+	if cveID == "" {
+		return nil, fmt.Errorf("distill: cve_id is required")
+	}
+	return s.acquireCompileLock(ctx, cveID)
+}
+
 func (r *compileLockRegistry) acquire(ctx context.Context, key string) (func(), error) {
 	r.mu.Lock()
 	lock := r.entries[key]

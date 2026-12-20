@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -21,33 +22,65 @@ import (
 )
 
 const (
-	distillSQLTimeLayout    = "2006-01-02T15:04:05.000000000Z"
-	distillMaxErrorBytes    = 2048
-	distillMaxMethodology   = 20 * 1024
-	distillMaxDocJSONBytes  = 512 * 1024
-	distillCleanupTimeout   = 5 * time.Second
-	distillMaxPromoteNote   = 500
-	distillMinPromoteNote   = 10
-	distillTrustPromotedEvt = "cve_distill_trust_promoted"
-	distillDeletedEvt       = "cve_distill_deleted"
-	distillCleanupFailedEvt = "cve_distill_cleanup_failed"
+	distillSQLTimeLayout         = "2006-01-02T15:04:05.000000000Z"
+	distillMaxErrorBytes         = 2048
+	distillMaxMethodology        = 20 * 1024
+	distillMaxDocJSONBytes       = 512 * 1024
+	distillCleanupTimeout        = 5 * time.Second
+	distillMaxPromoteNote        = 500
+	distillMinPromoteNote        = 10
+	distillTrustPromotedEvt      = "cve_distill_trust_promoted"
+	distillDeletedEvt            = "cve_distill_deleted"
+	distillCleanupFailedEvt      = "cve_distill_cleanup_failed"
+	researchProvenanceExtraLimit = 16 * 1024
+	researchPublishLicenseNote   = "Fetched public advisory evidence; individual source license notes apply."
 )
 
 type distillProvenance struct {
-	ProviderProfileID     string   `json:"provider_profile_id"`
-	Model                 string   `json:"model"`
-	PromptVersion         string   `json:"prompt_version"`
-	SchemaVersion         string   `json:"schema_version"`
-	SourceHash            string   `json:"source_hash"`
-	ContentHash           string   `json:"content_hash"`
-	SourceCount           int      `json:"source_count"`
-	ReferenceCount        int      `json:"reference_count"`
-	TechniqueIDs          []string `json:"technique_ids,omitempty"`
-	ProbeTools            []string `json:"probe_tools,omitempty"`
-	Warnings              []string `json:"warnings,omitempty"`
-	SupersededTrust       string   `json:"superseded_trust,omitempty"`
-	SupersededVersion     int      `json:"superseded_version,omitempty"`
-	SupersededContentHash string   `json:"superseded_content_hash,omitempty"`
+	ProviderProfileID     string          `json:"provider_profile_id"`
+	Model                 string          `json:"model"`
+	PromptVersion         string          `json:"prompt_version"`
+	SchemaVersion         string          `json:"schema_version"`
+	SourceHash            string          `json:"source_hash"`
+	ContentHash           string          `json:"content_hash"`
+	SourceCount           int             `json:"source_count"`
+	ReferenceCount        int             `json:"reference_count"`
+	TechniqueIDs          []string        `json:"technique_ids,omitempty"`
+	ProbeTools            []string        `json:"probe_tools,omitempty"`
+	Warnings              []string        `json:"warnings,omitempty"`
+	SupersededTrust       string          `json:"superseded_trust,omitempty"`
+	SupersededVersion     int             `json:"superseded_version,omitempty"`
+	SupersededContentHash string          `json:"superseded_content_hash,omitempty"`
+	AutoVerify            json.RawMessage `json:"auto_verify,omitempty"`
+}
+
+// ResearchPublishInput is the bounded input for publishing one validated
+// research result as a D1 derived document. ProvenanceExtraJSON is a bounded
+// JSON object merged into auto_verify.research; only stable IDs/hashes/arrays
+// are accepted. Warnings persist structured details on run/evidence rows while
+// provenance records only sorted unique warning_codes and warning_count.
+type ResearchPublishInput struct {
+	CVEID               string
+	SourceHash          string
+	ProviderProfileID   string
+	Model               string
+	PromptVersion       string
+	RunID               string
+	Output              agents.DistillerOutput
+	ProvenanceExtraJSON string
+	Warnings            []domain.AutoWarning
+}
+
+type researchSourceHashProvenance struct {
+	SourceKey  string `json:"source_key"`
+	URLHash    string `json:"url_hash"`
+	RawSHA256  string `json:"raw_sha256"`
+	TextSHA256 string `json:"text_sha256"`
+}
+
+type researchCatalogHashesProvenance struct {
+	TechniqueCatalogHash string `json:"technique_catalog_hash"`
+	ProbeToolsHash       string `json:"probe_tools_hash"`
 }
 
 type distillOutputHashPayload struct {
@@ -155,6 +188,10 @@ func sanitizeErrorText(redactor *vault.Redactor, apiKey string, headers map[stri
 }
 
 func (s *Service) buildPublishedDoc(existing *domain.DistillDoc, settings domain.DistillSettings, bundle SourceBundle, out agents.DistillerOutput, runID string) (domain.DistillDoc, []domain.AttackIdea, error) {
+	return s.buildPublishedDocWithAutoVerify(existing, settings, bundle, out, runID, nil)
+}
+
+func (s *Service) buildPublishedDocWithAutoVerify(existing *domain.DistillDoc, settings domain.DistillSettings, bundle SourceBundle, out agents.DistillerOutput, runID string, autoVerify json.RawMessage) (domain.DistillDoc, []domain.AttackIdea, error) {
 	now := s.nowUTC()
 	docID := ""
 	if existing != nil {
@@ -192,6 +229,7 @@ func (s *Service) buildPublishedDoc(existing *domain.DistillDoc, settings domain
 		SourceCount:       len(bundle.Sources),
 		ReferenceCount:    len(bundle.References),
 		Warnings:          bundle.Warnings,
+		AutoVerify:        autoVerify,
 	}
 	for _, technique := range bundle.TechniqueCatalog {
 		provenance.TechniqueIDs = append(provenance.TechniqueIDs, technique.ID)
@@ -777,4 +815,389 @@ func (s *Service) appendDistillEvent(ctx context.Context, kind string, payload a
 		return fmt.Errorf("distill: append audit event: %w", err)
 	}
 	return nil
+}
+
+func validResearchRunIDToken(id string) bool {
+	if len(id) <= len("cres_") || len(id) > 128 || !strings.HasPrefix(id, "cres_") {
+		return false
+	}
+	for _, r := range id[len("cres_"):] {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validResearchSourceKey(key string) bool {
+	if len(key) == 0 || len(key) > 64 || key[0] < 'a' || key[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(key); i++ {
+		ch := key[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func validResearchSchemaVersion(v string) bool {
+	if len(v) == 0 || len(v) > 128 || v[0] < 'a' || v[0] > 'z' {
+		return false
+	}
+	for i := 1; i < len(v); i++ {
+		ch := v[i]
+		if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func decodeStrictResearchProvenance(raw json.RawMessage, dst any) error {
+	dec := json.NewDecoder(strings.NewReader(string(raw)))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return errors.New("trailing data")
+	}
+	return nil
+}
+
+func parseResearchProvenanceExtra(raw string) (map[string]json.RawMessage, error) {
+	extra := map[string]json.RawMessage{}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return extra, nil
+	}
+	if len(trimmed) > researchProvenanceExtraLimit {
+		return nil, fmt.Errorf("distill: research provenance extra exceeds %d bytes", researchProvenanceExtraLimit)
+	}
+	if trimmed[0] != '{' || !json.Valid([]byte(trimmed)) {
+		return nil, errors.New("distill: research provenance extra must be a JSON object")
+	}
+	var decoded map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &decoded); err != nil {
+		return nil, errors.New("distill: research provenance extra must be a JSON object")
+	}
+	for key, value := range decoded {
+		switch key {
+		case "research_run_id":
+			var v string
+			if err := json.Unmarshal(value, &v); err != nil || !validResearchRunIDToken(v) {
+				return nil, errors.New("distill: research provenance research_run_id is invalid")
+			}
+		case "evidence_manifest_hash", "prompt_sha256":
+			var v string
+			if err := json.Unmarshal(value, &v); err != nil || !validSHA256(v) {
+				return nil, fmt.Errorf("distill: research provenance %s must be 64 lowercase hex characters", key)
+			}
+		case "research_schema_version":
+			var v string
+			if err := json.Unmarshal(value, &v); err != nil || !validResearchSchemaVersion(v) {
+				return nil, errors.New("distill: research provenance research_schema_version is invalid")
+			}
+		case "skill_hashes":
+			rawTrimmed := strings.TrimSpace(string(value))
+			if len(rawTrimmed) == 0 || rawTrimmed[0] != '[' {
+				return nil, errors.New("distill: research provenance skill_hashes must be an array")
+			}
+			var hashes []string
+			if err := json.Unmarshal(value, &hashes); err != nil {
+				return nil, errors.New("distill: research provenance skill_hashes must be an array of hashes")
+			}
+			if len(hashes) > 32 {
+				return nil, errors.New("distill: research provenance skill_hashes exceeds 32 items")
+			}
+			for _, h := range hashes {
+				if !validSHA256(h) {
+					return nil, errors.New("distill: research provenance skill_hashes items must be 64 lowercase hex characters")
+				}
+			}
+		case "source_hashes":
+			rawTrimmed := strings.TrimSpace(string(value))
+			if len(rawTrimmed) == 0 || rawTrimmed[0] != '[' {
+				return nil, errors.New("distill: research provenance source_hashes must be an array")
+			}
+			var entries []researchSourceHashProvenance
+			if err := decodeStrictResearchProvenance(value, &entries); err != nil {
+				return nil, errors.New("distill: research provenance source_hashes must contain only bounded hash entries")
+			}
+			if len(entries) > 20 {
+				return nil, errors.New("distill: research provenance source_hashes exceeds 20 items")
+			}
+			for _, entry := range entries {
+				if !validResearchSourceKey(entry.SourceKey) || !validSHA256(entry.URLHash) ||
+					!validSHA256(entry.RawSHA256) || !validSHA256(entry.TextSHA256) {
+					return nil, errors.New("distill: research provenance source_hashes entry is invalid")
+				}
+			}
+		case "catalog_hashes":
+			var hashes researchCatalogHashesProvenance
+			if err := decodeStrictResearchProvenance(value, &hashes); err != nil {
+				return nil, errors.New("distill: research provenance catalog_hashes is invalid")
+			}
+			if !validSHA256(hashes.TechniqueCatalogHash) || !validSHA256(hashes.ProbeToolsHash) {
+				return nil, errors.New("distill: research provenance catalog_hashes values must be 64 lowercase hex characters")
+			}
+		default:
+			return nil, fmt.Errorf("distill: unsupported research provenance key %q", key)
+		}
+		extra[key] = append(json.RawMessage(nil), value...)
+	}
+	return extra, nil
+}
+
+func validateResearchPublishWarnings(warnings []domain.AutoWarning) error {
+	if len(warnings) > 64 {
+		return fmt.Errorf("distill: research warnings exceed 64 items")
+	}
+	for i, w := range warnings {
+		if err := w.Validate(); err != nil {
+			return fmt.Errorf("distill: invalid research warning %d: %w", i, err)
+		}
+	}
+	return nil
+}
+
+func researchDistillerRequest(cveID string, out agents.DistillerOutput) agents.DistillerRequest {
+	sources := make([]agents.DistillerSource, 0, len(out.References))
+	seenSources := map[string]bool{}
+	addSource := func(url, title, artifactID, sha, kind string) {
+		url = strings.TrimSpace(url)
+		artifactID = strings.TrimSpace(artifactID)
+		sha = strings.ToLower(strings.TrimSpace(sha))
+		title = strings.TrimSpace(title)
+		if title == "" {
+			title = "Research reference"
+		}
+		key := url + "\x00" + artifactID + "\x00" + sha
+		if url == "" || seenSources[key] {
+			return
+		}
+		seenSources[key] = true
+		sources = append(sources, agents.DistillerSource{
+			URL: url, Title: title, Kind: kind, ArtifactID: artifactID, SHA256: sha,
+		})
+	}
+	for _, ref := range out.References {
+		addSource(ref.URL, ref.Title, ref.ArtifactID, ref.SHA256, "research_reference")
+	}
+	for _, idea := range out.AttackIdeas {
+		for _, citation := range idea.Citations {
+			addSource(citation.URL, citation.Title, citation.ArtifactID, citation.SHA256, "research_citation")
+		}
+	}
+	techniques := []agents.DistillerTechnique{}
+	seenTechniques := map[string]bool{}
+	tools := []string{}
+	seenTools := map[string]bool{}
+	for _, idea := range out.AttackIdeas {
+		for _, id := range idea.AttackTechniqueIDs {
+			id = strings.TrimSpace(id)
+			if id == "" || seenTechniques[id] {
+				continue
+			}
+			seenTechniques[id] = true
+			techniques = append(techniques, agents.DistillerTechnique{ID: id, Name: id})
+		}
+		for _, tool := range idea.Tools {
+			tool = strings.TrimSpace(tool)
+			if tool == "" || seenTools[tool] {
+				continue
+			}
+			seenTools[tool] = true
+			tools = append(tools, tool)
+		}
+		for _, probe := range idea.SuggestedProbes {
+			tool := strings.TrimSpace(probe.Tool)
+			if tool == "" || seenTools[tool] {
+				continue
+			}
+			seenTools[tool] = true
+			tools = append(tools, tool)
+		}
+	}
+	return agents.DistillerRequest{
+		CVEID:            cveID,
+		Sources:          sources,
+		TechniqueCatalog: techniques,
+		ProbeTools:       tools,
+	}
+}
+
+func researchSourceBundle(cveID, sourceHash string, out agents.DistillerOutput) SourceBundle {
+	request := researchDistillerRequest(cveID, out)
+	references := make([]string, 0, len(out.References))
+	seen := map[string]bool{}
+	for _, ref := range out.References {
+		u := strings.TrimSpace(ref.URL)
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		references = append(references, u)
+	}
+	return SourceBundle{
+		CVEID:            cveID,
+		Sources:          request.Sources,
+		References:       references,
+		TechniqueCatalog: request.TechniqueCatalog,
+		ProbeTools:       request.ProbeTools,
+		SourceHash:       sourceHash,
+		LicenseNote:      researchPublishLicenseNote,
+	}
+}
+
+func buildResearchAutoVerifyProvenance(extra map[string]json.RawMessage, warnings []domain.AutoWarning) (json.RawMessage, error) {
+	block := make(map[string]json.RawMessage, len(extra)+2)
+	for k, v := range extra {
+		block[k] = append(json.RawMessage(nil), v...)
+	}
+	codesJSON, err := json.Marshal(domain.WarningCodes(warnings))
+	if err != nil {
+		return nil, fmt.Errorf("distill: encode research warning codes: %w", err)
+	}
+	countJSON, err := json.Marshal(len(warnings))
+	if err != nil {
+		return nil, fmt.Errorf("distill: encode research warning count: %w", err)
+	}
+	block["warning_codes"] = codesJSON
+	block["warning_count"] = countJSON
+	rawBlock, err := json.Marshal(block)
+	if err != nil {
+		return nil, fmt.Errorf("distill: encode research provenance block: %w", err)
+	}
+	outer, err := json.Marshal(map[string]json.RawMessage{"research": json.RawMessage(rawBlock)})
+	if err != nil {
+		return nil, fmt.Errorf("distill: encode auto_verify provenance: %w", err)
+	}
+	return outer, nil
+}
+
+// PublishResearch publishes one validated research result as a D1 derived
+// document. It reuses the D1 build/hash/lake/publish transaction boundary,
+// records superseded trust when replacing a verified document, and stores only
+// stable IDs/hashes/warning codes in provenance. Callers that share a D1
+// Service instance own the per-CVE lock through AcquireCVELock.
+func (s *Service) PublishResearch(ctx context.Context, in ResearchPublishInput) (domain.DistillDoc, []domain.AttackIdea, error) {
+	var zero domain.DistillDoc
+	if s == nil || s.Store == nil || s.Lake == nil || s.Redactor == nil {
+		return zero, nil, ErrDistillerUnavailable
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, nil, err
+	}
+	cveID := normalizeDistillCVE(in.CVEID)
+	if !distillCVEPattern.MatchString(cveID) {
+		return zero, nil, fmt.Errorf("%w: %s", ErrDistillCVENotFound, cveID)
+	}
+	sourceHash := strings.TrimSpace(in.SourceHash)
+	if !validSHA256(sourceHash) {
+		return zero, nil, errors.New("distill: research source hash must be 64 lowercase hex characters")
+	}
+	providerID := strings.TrimSpace(in.ProviderProfileID)
+	model := strings.TrimSpace(in.Model)
+	promptVersion := strings.TrimSpace(in.PromptVersion)
+	if providerID == "" || len(providerID) > 200 {
+		return zero, nil, errors.New("distill: research provider_profile_id is required")
+	}
+	if model == "" || len(model) > 200 {
+		return zero, nil, errors.New("distill: research model is required")
+	}
+	if promptVersion == "" || len(promptVersion) > 200 {
+		return zero, nil, errors.New("distill: research prompt_version is required")
+	}
+	runID := strings.TrimSpace(in.RunID)
+	if err := validateRunID(runID); err != nil {
+		return zero, nil, err
+	}
+	if err := validateResearchPublishWarnings(in.Warnings); err != nil {
+		return zero, nil, err
+	}
+	extra, err := parseResearchProvenanceExtra(in.ProvenanceExtraJSON)
+	if err != nil {
+		return zero, nil, err
+	}
+	if raw, ok := extra["research_run_id"]; ok {
+		var extraRunID string
+		if err := json.Unmarshal(raw, &extraRunID); err == nil && runID != "" && extraRunID != runID {
+			return zero, nil, errors.New("distill: research provenance run id does not match input run id")
+		}
+	}
+	if raw, ok := extra["evidence_manifest_hash"]; ok {
+		var extraManifest string
+		if err := json.Unmarshal(raw, &extraManifest); err == nil && extraManifest != sourceHash {
+			return zero, nil, errors.New("distill: research provenance evidence_manifest_hash does not match source hash")
+		}
+	}
+	sanitizedOut, err := s.sanitizeDistillerOutput(in.Output, "", nil)
+	if err != nil {
+		return zero, nil, fmt.Errorf("distill: sanitize research output: %w", err)
+	}
+	normalizedOut, _, err := agents.ValidateDistillerOutput(sanitizedOut, researchDistillerRequest(cveID, sanitizedOut))
+	if err != nil {
+		return zero, nil, fmt.Errorf("distill: validate research output: %w", err)
+	}
+	autoVerify, err := buildResearchAutoVerifyProvenance(extra, in.Warnings)
+	if err != nil {
+		return zero, nil, err
+	}
+
+	var existing *domain.DistillDoc
+	existingDoc, err := s.Store.GetDistillDocByCVE(ctx, cveID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return zero, nil, fmt.Errorf("distill: load existing document: %w", err)
+	}
+	if existingDoc != nil {
+		existing = existingDoc
+	}
+	settings := domain.DistillSettings{
+		ProviderProfileID: providerID,
+		Model:             model,
+		PromptVersion:     promptVersion,
+	}
+	bundle := researchSourceBundle(cveID, sourceHash, normalizedOut)
+	doc, ideas, err := s.buildPublishedDocWithAutoVerify(existing, settings, bundle, normalizedOut, runID, autoVerify)
+	if err != nil {
+		return zero, nil, err
+	}
+	docItemID, ideaItemIDs, err := s.Lake.IngestDocAndIdeas(ctx, doc, ideas)
+	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return zero, nil, ctxErr
+		}
+		return zero, nil, fmt.Errorf("distill: ingest research document: %w", err)
+	}
+	doc.KnowledgeItemID = docItemID
+	for idx := range ideas {
+		if id := strings.TrimSpace(ideaItemIDs[ideas[idx].ID]); id != "" {
+			ideas[idx].KnowledgeItemID = id
+		}
+	}
+	doc.Ideas = ideas
+	if err := s.Store.PublishDistillDoc(ctx, doc, ideas); err != nil {
+		s.cleanupNewLakeItems(doc, ideas)
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return zero, nil, ctxErr
+		}
+		return zero, nil, fmt.Errorf("%w: %w", ErrDistillPublishConflict, err)
+	}
+	if existing != nil {
+		s.cleanupSupersededLakeItems(existing)
+	}
+	if persisted, err := s.Store.GetDistillDocByCVE(ctx, cveID); err == nil && persisted != nil {
+		return *persisted, persisted.Ideas, nil
+	}
+	return doc, ideas, nil
 }
