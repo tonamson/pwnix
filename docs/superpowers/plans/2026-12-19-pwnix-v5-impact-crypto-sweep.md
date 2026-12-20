@@ -1,6 +1,6 @@
 # Pwnix V5 — Maximum-Damage Impact Proof for Private Keys, Flags & Crypto Wallet Sweep Implementation Plan
 
-> **Status (2026-12-20):** Base `main@622b614` has V4 **COMPLETE / ACCEPTED 16/16 / CLOSED**. V5 Task 1 baseline gate is **implemented/recorded (docs-only) in `docs/superpowers/reports/2026-12-20-pwnix-v5-baseline-gate.md` — pending final independent review**; Task 1 checkboxes remain `[ ]` until reviewer APPROVED and no production V5 code/migration exists yet. Latest applied migration `00025_v4_mobile_desktop.sql`; next free `00026` (V5 Task 2 renumbers the placeholder, expected `00026_v5_crypto_impact.sql`). Base counts: 299 total / 123 done / 176 remaining; if Task 1 is accepted/merged: 299 total / 124 done / 175 remaining.
+> **Status (2026-12-20):** Base `main@622b614` has V4 **COMPLETE / ACCEPTED 16/16 / CLOSED**. V5 Task 1 baseline gate is **ACCEPTED and merged on `main`** (docs-only; initial `16bb269` = branch `d9ec738`, fix `e2f7476` = branch `92364e8`; reviewer APPROVED session `ses_d6baecce3ffe8Kp9W0EA44nCdt`, 2026-12-20). Ledger: `docs/superpowers/reports/2026-12-20-pwnix-v5-baseline-gate.md`. Latest applied migration `00025_v4_mobile_desktop.sql`; next free `00026` (V5 Task 2 renumbers the placeholder, expected `00026_v5_crypto_impact.sql`). Final counts after Task 1 merge: **299 total / 124 done / 175 remaining** (V5 1/14). **Tasks 2–14 remaining.**
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers/subagent-driven-development (recommended) or superpowers/executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -77,6 +77,8 @@ Verified in the V5 worktree; details/signatures are in `docs/superpowers/reports
 
 ### Task 1: Execution-time post-V4 reconciliation and baseline gate
 
+**Status: DONE & reviewer APPROVED — merged on `main` `16bb269` + `e2f7476` (branch `d9ec738` + `92364e8`; reviewer session `ses_d6baecce3ffe8Kp9W0EA44nCdt`, 2026-12-20); docs-only, latest migration remains `00025` (next free `00026`).**
+
 **Files:**
 - Create (committed at execution): `docs/superpowers/reports/2026-12-20-pwnix-v5-baseline-gate.md` (use actual execution UTC date; replace the date in the filename).
 - Modify (only if the gate records a required symbol/path delta): `docs/superpowers/plans/2026-12-19-pwnix-v5-impact-crypto-sweep.md`, `docs/superpowers/specs/2026-12-19-pwnix-impact-crypto-sweep-addendum.md`, `docs/superpowers/plans/2026-12-18-pwnix-m11-anonymized-egress.md`, `docs/superpowers/specs/2026-12-18-pwnix-anonymized-egress-addendum.md`, `docs/superpowers/plans/2026-12-18-pwnix-m9-attack-coverage.md`, `docs/superpowers/plans/2026-12-17-pwnix-master-delivery-roadmap.md`.
@@ -87,7 +89,7 @@ Verified in the V5 worktree; details/signatures are in `docs/superpowers/reports
 - Produces: a dated baseline ledger with exact HEAD/migration numbers, verified symbol signatures, V4 package/evidence paths, M11 reconciliation deltas, and the final migration number. No production code in this task.
 
 **Steps:**
-- [ ] **Step 1: Run the exact gate commands** in the V5 worktree:
+- [x] **Step 1: Run the exact gate commands** in the V5 worktree:
 ```sh
 git log -1 --oneline
 ls internal/store/migrations
@@ -100,10 +102,10 @@ grep -R "type Service struct\|func (s \*Service) Request\|func (s \*Service) Con
 grep -R "func (s \*Store) Put\|func (s \*Store) Read" -n internal/artifacts | head -20
 test -f internal/agents/skills/rea_analyst.md && test -f internal/agents/skills/lab_replay.md
 ```
-- [ ] **Step 2: Verify V4 is landed.** Require a V4 plan/spec commit and at least one V4 artifact/REA package or adapter path. If not present, stop with `v4_not_landed`; do not invent V4 symbols. Record the exact V4 packages, artifact IDs/evidence IDs and any `rea_provider_unavailable` capability semantics in the ledger.
-- [ ] **Step 3: Record the contract ledger** in the dated report: HEAD, applied migrations, next free migration number, exact `campaign.Notifier`/`NotifyService`/`CampaignTrigger` fields, `CoverageService` methods, approval request/consume signatures, artifacts read/put signatures, V4 artifact/REA symbols, M11 plan/addendum sections that must be updated, and any deltas from this plan. Never stage `.superpowers`.
-- [ ] **Step 4: Reconcile docs only where required** (no production code): update the M11 plan/addendum to replace `partner_asset_transfers`/`AssetTransfer`/`AssetService`/`asset_handling` with V5 `crypto_asset_transfers`/`impactproof.TransferService`/`impact_confirmation`+`tool_invocation`; update the M9 plan/addendum to record V5 ownership of `impact_confirmation` if it is absent and M9 reuse; update the roadmap order/status/count truthfully. If the symbols match and no doc change is required, record `no_doc_delta` in the ledger.
-- [ ] **Step 5: Commit the gate** `DATE=$(date -u +%F); git add "docs/superpowers/reports/${DATE}-pwnix-v5-baseline-gate.md"` (plus any reconciled docs) `&& git commit -m "docs(v5): record post-v4 baseline and m9/m11 reconciliation"`. No push/cherry-pick in this docs task.
+- [x] **Step 2: Verify V4 is landed.** Require a V4 plan/spec commit and at least one V4 artifact/REA package or adapter path. If not present, stop with `v4_not_landed`; do not invent V4 symbols. Record the exact V4 packages, artifact IDs/evidence IDs and any `rea_provider_unavailable` capability semantics in the ledger.
+- [x] **Step 3: Record the contract ledger** in the dated report: HEAD, applied migrations, next free migration number, exact `campaign.Notifier`/`NotifyService`/`CampaignTrigger` fields, `CoverageService` methods, approval request/consume signatures, artifacts read/put signatures, V4 artifact/REA symbols, M11 plan/addendum sections that must be updated, and any deltas from this plan. Never stage `.superpowers`.
+- [x] **Step 4: Reconcile docs only where required** (no production code): update the M11 plan/addendum to replace `partner_asset_transfers`/`AssetTransfer`/`AssetService`/`asset_handling` with V5 `crypto_asset_transfers`/`impactproof.TransferService`/`impact_confirmation`+`tool_invocation`; update the M9 plan/addendum to record V5 ownership of `impact_confirmation` if it is absent and M9 reuse; update the roadmap order/status/count truthfully. If the symbols match and no doc change is required, record `no_doc_delta` in the ledger.
+- [x] **Step 5: Commit the gate** `DATE=$(date -u +%F); git add "docs/superpowers/reports/${DATE}-pwnix-v5-baseline-gate.md"` (plus any reconciled docs) `&& git commit -m "docs(v5): record post-v4 baseline and m9/m11 reconciliation"`. No push/cherry-pick in this docs task.
 
 ---
 

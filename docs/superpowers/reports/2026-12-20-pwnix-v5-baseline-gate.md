@@ -4,7 +4,7 @@
 - Worktree/branch: `/Volumes/Code/Opensource/rt-research-wt-v5-t1` on `task/v5-t1`
 - Base HEAD: `main@622b614` (`docs(v4): finalize task 16 accepted 16/16 and sync roadmap`)
 - Scope: V5 Task 1 only — docs-only baseline gate and reconciliation. No production Go/SQL/web/YAML code was changed.
-- Verdict: **V4 landed; baseline gate PASS; Task 1 pending final independent review.** This report records the verified post-V4 contracts and reconciles the M9/M11/V5/roadmap docs. V5 Task 1 checkboxes remain unchecked until a fresh reviewer writes APPROVED.
+- Verdict: **V4 landed; baseline gate PASS; Task 1 ACCEPTED — independent reviewer APPROVED (session `ses_d6baecce3ffe8Kp9W0EA44nCdt`, 2026-12-20); merged on `main` `16bb269` + `e2f7476` (branch `d9ec738` + `92364e8`).** This report records the verified post-V4 contracts and reconciles the M9/M11/V5/roadmap docs. V5 Task 1 checkboxes are marked `[x]`.
 
 ## 1. Gate results (Step 1) and V4 landed check (Step 2)
 
@@ -285,8 +285,8 @@ Reconciliation executed in this Task 1 (docs-only):
 
 - Roadmap §7b V4 remains **COMPLETE / ACCEPTED 16/16 / CLOSED** (reviewer APPROVED session `ses_d6bd58d84ffePdASeYE2CDEoHl`, 2026-12-20); latest migration `00025_v4_mobile_desktop.sql`, next free `00026`.
 - Base counts at `main@622b614` (unchanged): **299 total / 123 done (87 + V3 8 + D1b 12 + V4 16) / 176 remaining**.
-- V5 §7c updated from NOT STARTED to: Task 1 baseline gate implemented/recorded (docs-only) — **pending final independent review**; Task 1 checkboxes remain `[ ]`; no production V5 code/migration added. Conditional counts if/when Task 1 is accepted/merged: **299 total / 124 done / 175 remaining** (V5 1/14; do not count until reviewer approves). Other milestone sections were not altered.
-- V5 plan status note added and stale `00023`/`00024+` note corrected to `00025`/`00026`; V5 spec addendum gets the Post-V4 baseline reconciliation note (§6.1 above). V5 Task 1 boxes remain unchecked pending review.
+- V5 §7c updated from NOT STARTED to: Task 1 baseline gate **ACCEPTED and merged on `main`** (`16bb269` + `e2f7476`; docs-only; reviewer APPROVED session `ses_d6baecce3ffe8Kp9W0EA44nCdt`, 2026-12-20); Task 1 checkboxes marked `[x]`; no production V5 code/migration added. Final counts after Task 1 merge: **299 total / 124 done / 175 remaining** (V5 1/14). Other milestone sections were not altered.
+- V5 plan status note added and stale `00023`/`00024+` note corrected to `00025`/`00026`; V5 spec addendum gets the Post-V4 baseline reconciliation note (§6.1 above). V5 Task 1 boxes are checked `[x]` after reviewer APPROVED.
 
 ## 10. Verification, artifacts and truthful limitations
 
