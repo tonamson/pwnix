@@ -1213,3 +1213,35 @@ test('chat feedback thumbs: api paths, shared component contract and EN/VI copy'
   assert.deepEqual(Object.keys(vi).sort(), keys);
   for (const key of keys) assert.notEqual(en[key], vi[key], `ChatFeedback.${key} is translated`);
 });
+
+test('global assistant paginates message history with a before-cursor', () => {
+  const assistant = read('../components/GlobalAssistant.tsx');
+  // Message history is fetched as pages carrying next_before, not one big list.
+  assert.ok(assistant.includes('async function messagePage('), 'has a message page helper');
+  assert.ok(
+    assistant.includes('apiPaths.assistantThreadMessages(threadId, {limit: 100, before})'),
+    'message page uses limit + before cursor',
+  );
+  assert.ok(!assistant.includes('listAssistantMessages('), 'no longer loads the whole history at once');
+  // "Load older" walks the cursor backwards and prepends.
+  assert.ok(assistant.includes('async function loadOlderMessages('), 'has a load-older handler');
+  assert.ok(assistant.includes('messagePage(threadId, messageCursor)'), 'load-older passes the cursor');
+  assert.ok(assistant.includes("t('loadOlder')") && assistant.includes("t('loadingOlder')"), 'renders the control');
+  assert.ok(assistant.includes('setMessageCursor(page.next_before'), 'advances the cursor from next_before');
+  // Live reloads keep already-loaded older messages instead of dropping them.
+  assert.ok(assistant.includes('mergeMessageHistory(prev, msgPage.data)'), 'live reload merges, not replaces');
+
+  const en = readJSON('../messages/en.json').Assistant;
+  const vi = readJSON('../messages/vi.json').Assistant;
+  for (const key of ['loadOlder', 'loadingOlder']) {
+    assert.equal(typeof en[key], 'string', `en Assistant.${key}`);
+    assert.equal(typeof vi[key], 'string', `vi Assistant.${key}`);
+  }
+
+  // Boundary: the cursor is placed in the query only when present.
+  const first = apiPaths.assistantThreadMessages('th-1', {limit: 100});
+  assert.ok(!first.includes('before='), 'first page has no before cursor');
+  const older = apiPaths.assistantThreadMessages('th-1', {limit: 100, before: 'cur-123'});
+  assert.ok(older.includes('before=cur-123'), 'older page carries the before cursor');
+  assert.ok(older.includes('limit=100'));
+});

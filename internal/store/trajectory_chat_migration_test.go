@@ -115,7 +115,7 @@ func TestChatTrajectoryStoreRoundTrip(t *testing.T) {
 
 	mode, err := st.TraceCaptureModeSetting(ctx, domain.AssistantTraceCaptureModeSetting)
 	require.NoError(t, err)
-	require.Equal(t, domain.TraceCaptureOff, mode)
+	require.Equal(t, domain.TraceCaptureFull, mode) // missing setting defaults to full (always-on)
 	require.NoError(t, st.PutSetting(ctx, domain.AssistantTraceCaptureModeSetting, "full", time.Now()))
 	mode, err = st.TraceCaptureModeSetting(ctx, domain.AssistantTraceCaptureModeSetting)
 	require.NoError(t, err)

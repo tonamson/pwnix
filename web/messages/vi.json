@@ -1667,18 +1667,7 @@
     "linkStats": "Thống kê sử dụng",
     "linkStatsDesc": "Xem mức dùng token theo model và vai trò.",
     "healthDegraded": "Chạy không ổn định",
-    "healthUnhealthy": "Đang lỗi",
-    "trainingTitle": "Dữ liệu huấn luyện AI",
-    "trainingDescription": "Chọn những cuộc trò chuyện AI nào được lưu làm dữ liệu huấn luyện để sau này tinh chỉnh (LoRA) các agent. Nội dung được lọc trước khi lưu: bí mật, khóa API và thông tin đăng nhập đã biết sẽ bị xóa trước khi ghi.",
-    "trainingDefaultLabel": "Mặc định cho chiến dịch mới",
-    "trainingDefaultHint": "Áp dụng khi tạo chiến dịch hoặc engagement mà không chọn riêng. Bao gồm các lượt chạy của chiến dịch và cuộc chat với Supervisor (brainstorm, lên kế hoạch, gọi công cụ). Bạn vẫn có thể đổi riêng cho từng chiến dịch.",
-    "trainingAssistantLabel": "Chat với trợ lý AI toàn trang",
-    "trainingAssistantHint": "Lưu các cuộc trò chuyện với trợ lý AI. Trợ lý xem được dữ liệu của mọi chiến dịch, nên nội dung chat có thể chứa thông tin từ tất cả chiến dịch (sau khi đã lọc).",
-    "trainingServerCeiling": "Biến máy chủ PWNIX_TRACE_CAPTURE là giới hạn trên: nếu là off thì không lưu gì; nếu là metadata thì chỉ lưu siêu dữ liệu.",
-    "trainingSaved": "Đã lưu.",
-    "traceMode_off": "Tắt — không lưu gì",
-    "traceMode_metadata": "Chỉ siêu dữ liệu — mô hình, token, thời gian, không lưu nội dung",
-    "traceMode_full": "Đầy đủ — nội dung hội thoại (đã lọc) để huấn luyện"
+    "healthUnhealthy": "Đang lỗi"
   },
   "Tools": {
     "title": "Danh mục công cụ",
@@ -3037,7 +3026,9 @@
     },
     "roleOperator": "Người vận hành",
     "roleAssistant": "Trợ lý",
-    "messageListLabel": "Cuộc trò chuyện với trợ lý"
+    "messageListLabel": "Cuộc trò chuyện với trợ lý",
+    "loadOlder": "Tải tin nhắn cũ hơn",
+    "loadingOlder": "Đang tải tin nhắn cũ"
   },
   "ChatFeedback": {
     "groupLabel": "Đánh giá câu trả lời này",

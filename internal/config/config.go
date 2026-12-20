@@ -70,8 +70,9 @@ type Config struct {
 	// QEMU adapter.
 	LabQEMUImage string
 	// TraceCaptureMode is the global trajectory capture gate and ceiling
-	// (off|metadata|full). Individual engagements must also opt in via
-	// trace_capture_mode. Override with PWNIX_TRACE_CAPTURE (default off).
+	// (off|metadata|full). Capture is always-on by default; engagements
+	// default to full too. Override with PWNIX_TRACE_CAPTURE (default full);
+	// an operator can still lower it to metadata/off.
 	TraceCaptureMode string
 	// DatasetDir is the default directory for exported dataset files.
 	// Override with PWNIX_DATASET_DIR (default <DataDir>/datasets).
@@ -241,7 +242,7 @@ func Load() (Config, error) {
 	}
 	traceModeRaw := strings.ToLower(strings.TrimSpace(envx.Getenv("PWNIX_TRACE_CAPTURE")))
 	if traceModeRaw == "" {
-		traceModeRaw = string(domain.TraceCaptureOff)
+		traceModeRaw = string(domain.TraceCaptureFull)
 	}
 	traceMode := domain.TraceCaptureMode(traceModeRaw)
 	if !traceMode.Valid() {

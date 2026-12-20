@@ -85,7 +85,7 @@ func TestEngagementCRUD(t *testing.T) {
 	require.ErrorIs(t, st.CreateEngagement(ctx, e), ErrConflict)
 	// Store reads normalize the V2 profile/environment defaults.
 	e = e.Normalize()
-	e.TraceCaptureMode = domain.TraceCaptureOff
+	e.TraceCaptureMode = domain.TraceCaptureFull // capture defaults to full (always-on)
 
 	got, err := st.GetEngagement(ctx, "eng-1")
 	require.NoError(t, err)
@@ -117,7 +117,7 @@ func TestEngagementCRUD(t *testing.T) {
 	}
 	require.NoError(t, st.CreateEngagement(ctx, e2))
 	e2 = e2.Normalize()
-	e2.TraceCaptureMode = domain.TraceCaptureOff
+	e2.TraceCaptureMode = domain.TraceCaptureFull // capture defaults to full (always-on)
 
 	list, err := st.ListEngagements(ctx)
 	require.NoError(t, err)

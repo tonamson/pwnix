@@ -102,11 +102,13 @@ func TestCaptureServiceAssistantChatUsesGlobalSetting(t *testing.T) {
 	h := newCaptureHarness(t, domain.TraceCaptureFull)
 	rec := chatRecord(domain.TrajectorySourceAssistant, "asst-thread-1", "")
 
-	// Default (setting unset) is off.
+	// An explicit operator "off" override still suppresses assistant capture.
+	require.NoError(t, h.st.PutSetting(ctx, domain.AssistantTraceCaptureModeSetting, "off", time.Now()))
 	require.NoError(t, h.svc.CaptureCall(ctx, rec))
 	require.Equal(t, 0, captureCountRows(t, h.st, "trajectories"))
 
-	require.NoError(t, h.st.PutSetting(ctx, domain.AssistantTraceCaptureModeSetting, "full", time.Now()))
+	// Default (setting unset) is full: capture is always-on.
+	require.NoError(t, h.st.DeleteSetting(ctx, domain.AssistantTraceCaptureModeSetting))
 	require.NoError(t, h.svc.CaptureCall(ctx, rec))
 	tr, err := h.st.GetChatTrajectory(ctx, domain.TrajectorySourceAssistant, "asst-thread-1")
 	require.NoError(t, err)

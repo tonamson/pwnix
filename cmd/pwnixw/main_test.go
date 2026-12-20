@@ -786,7 +786,7 @@ func TestAssistantCaptureModeResolverAppliesServerCeiling(t *testing.T) {
 	always := func() float64 { return 0 }
 
 	full := assistantCaptureModeResolver(st, domain.TraceCaptureFull, 1, always)
-	require.Equal(t, domain.TraceCaptureOff, full(ctx), "unset setting defaults to off")
+	require.Equal(t, domain.TraceCaptureFull, full(ctx), "unset setting defaults to full (always-on)")
 	require.NoError(t, st.PutSetting(ctx, domain.AssistantTraceCaptureModeSetting, "full", time.Now()))
 	require.Equal(t, domain.TraceCaptureFull, full(ctx))
 	require.Equal(t, domain.TraceCaptureMetadata, assistantCaptureModeResolver(st, domain.TraceCaptureMetadata, 1, always)(ctx))

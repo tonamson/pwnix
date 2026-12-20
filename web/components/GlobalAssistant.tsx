@@ -10,7 +10,6 @@ import {
   createAssistantThread,
   getAssistantThread,
   listAssistantActions,
-  listAssistantMessages,
   postAssistantMessage,
 } from '@/lib/api';
 import {
@@ -91,6 +90,28 @@ async function threadPage(before?: string) {
   );
 }
 
+async function messagePage(threadId: string, before?: string) {
+  return apiFetch<ListResponse<AssistantMessage> & {next_before?: string | null}>(
+    apiPaths.assistantThreadMessages(threadId, {limit: 100, before}),
+  );
+}
+
+// Merge a freshly fetched latest page into the current list while keeping any
+// older messages the operator already loaded via "load older". Dedupes by id
+// and drops optimistic placeholders the server now echoes back.
+function mergeMessageHistory(
+  prev: AssistantMessage[],
+  latest: AssistantMessage[],
+): AssistantMessage[] {
+  if (latest.length === 0) return prev;
+  const latestIds = new Set(latest.map((m) => m.id));
+  const oldestLatest = latest[0]!.created_at;
+  const older = prev.filter(
+    (m) => !latestIds.has(m.id) && !m.id.startsWith('optimistic-') && m.created_at < oldestLatest,
+  );
+  return [...older, ...latest];
+}
+
 export default function GlobalAssistant() {
   const t = useTranslations('Assistant');
   const locale = useLocale();
@@ -101,6 +122,8 @@ export default function GlobalAssistant() {
   const [expanded, setExpanded] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [cursor, setCursor] = useState<string | null>(null);
+  const [messageCursor, setMessageCursor] = useState<string | null>(null);
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const [images, setImages] = useState<string[]>([]);
   const [encoding, setEncoding] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -166,8 +189,8 @@ export default function GlobalAssistant() {
   }
 
   async function loadConversation(threadId: string, requestId: number) {
-    const [messageList, actionList] = await Promise.all([
-      listAssistantMessages(threadId, {limit: 100}),
+    const [page, actionList] = await Promise.all([
+      messagePage(threadId),
       listAssistantActions(threadId, {limit: 20}),
     ]);
     if (
@@ -180,13 +203,37 @@ export default function GlobalAssistant() {
     ) {
       return;
     }
+    const messageList = page.data;
     setMessages((current) => {
       const pending = current.filter((message) => message.id.startsWith('optimistic-'));
       return pending.length ? [...messageList, ...pending] : messageList;
     });
+    setMessageCursor(page.next_before ?? null);
     if (messageList.at(-1)?.role === 'assistant') setSending(false);
     setActions(actionList);
     setLiveError('');
+  }
+
+  // Prepend the next older page of messages. The latest page loads first; each
+  // click walks the before-cursor backwards until there is nothing older.
+  async function loadOlderMessages() {
+    const threadId = activeThread?.id;
+    if (!threadId || !messageCursor || loadingOlder) return;
+    setLoadingOlder(true);
+    try {
+      const page = await messagePage(threadId, messageCursor);
+      if (threadId !== activeThreadIdRef.current) return;
+      setMessages((current) => {
+        const ids = new Set(current.map((message) => message.id));
+        const older = page.data.filter((message) => !ids.has(message.id));
+        return [...older, ...current];
+      });
+      setMessageCursor(page.next_before ?? null);
+    } catch (err) {
+      setLiveError(errorMessage(err));
+    } finally {
+      setLoadingOlder(false);
+    }
   }
 
   useEffect(() => {
@@ -244,6 +291,7 @@ export default function GlobalAssistant() {
     setImages([]);
     setInput('');
     setCursor(null);
+    setMessageCursor(null);
     setThreads([]);
     setActiveThread(null);
     setMessages([]);
@@ -262,6 +310,7 @@ export default function GlobalAssistant() {
       if (!threadId) {
         setMessages([]);
         setActions([]);
+        setMessageCursor(null);
         setLoadingMessages(false);
       }
       return;
@@ -330,8 +379,8 @@ export default function GlobalAssistant() {
           conversationRequestRef.current = requestId;
           void (async () => {
             try {
-              const [messageList, actionList, page] = await Promise.all([
-                listAssistantMessages(threadId, {limit: 100}),
+              const [msgPage, actionList, page] = await Promise.all([
+                messagePage(threadId),
                 listAssistantActions(threadId, {limit: 20}),
                 threadPage(),
               ]);
@@ -346,7 +395,8 @@ export default function GlobalAssistant() {
               ) {
                 return;
               }
-              setMessages(messageList);
+              // Keep already-loaded older messages; refresh only the tail.
+              setMessages((prev) => mergeMessageHistory(prev, msgPage.data));
               setActions(actionList);
               setCursor(page.next_before ?? null);
               setThreads(page.data);
@@ -437,6 +487,7 @@ export default function GlobalAssistant() {
     writeStoredThreadId(null);
     setActiveThread(null);
     setMessages([]);
+    setMessageCursor(null);
     setActions([]);
     setInput('');
     setSendError('');
@@ -463,6 +514,7 @@ export default function GlobalAssistant() {
     activeThreadIdRef.current = selected.id;
     writeStoredThreadId(selected.id);
     setMessages([]);
+    setMessageCursor(null);
     setActions([]);
     setActiveThread(selected);
     setSendError('');
@@ -475,8 +527,8 @@ export default function GlobalAssistant() {
     const requestId = conversationRequestRef.current + 1;
     conversationRequestRef.current = requestId;
     try {
-      const [messageList, actionList, page] = await Promise.all([
-        listAssistantMessages(threadId, {limit: 100}),
+      const [msgPage, actionList, page] = await Promise.all([
+        messagePage(threadId),
         listAssistantActions(threadId, {limit: 20}),
         threadPage(),
       ]);
@@ -490,7 +542,8 @@ export default function GlobalAssistant() {
       ) {
         return;
       }
-      setMessages(messageList);
+      // Keep already-loaded older messages; refresh only the tail.
+      setMessages((prev) => mergeMessageHistory(prev, msgPage.data));
       setActions(actionList);
       setCursor(page.next_before ?? null);
       setThreads(page.data);
@@ -727,6 +780,19 @@ export default function GlobalAssistant() {
                     aria-live="polite"
                     className="flex flex-col gap-4"
                   >
+                    {messageCursor ? (
+                      <div className="flex justify-center">
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          loading={loadingOlder}
+                          onClick={() => void loadOlderMessages()}
+                        >
+                          {loadingOlder ? t('loadingOlder') : t('loadOlder')}
+                        </Button>
+                      </div>
+                    ) : null}
                     {messages.map((message) => {
                       const content = parseAssistantContent(message.content_json);
                       const isOperator = message.role === 'operator';
