@@ -231,7 +231,7 @@ LABEL org.opencontainers.image.title="rt-lab-tools" \
       org.opencontainers.image.description="Pinned Phase 3 ephemeral lab tools (Atomic Red Team curated Linux subset, Metasploit Framework 6.5.15 internal-only; hashcat and Responder omitted until verified)" \
       org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION}" \
       org.opencontainers.image.licenses="MIT,BSD-3-Clause" \
-      org.rtresearch.license-notes="Atomic Red Team MIT (redcanaryco/atomic-red-team LICENSE); Metasploit Framework BSD-3-Clause (rapid7/metasploit-framework LICENSE; third-party components listed in LICENSE) internal-only, not redistributed; no credentials baked; hashcat and Responder omitted per verified skip policy" \
+      org.pwnix.license-notes="Atomic Red Team MIT (redcanaryco/atomic-red-team LICENSE); Metasploit Framework BSD-3-Clause (rapid7/metasploit-framework LICENSE; third-party components listed in LICENSE) internal-only, not redistributed; no credentials baked; hashcat and Responder omitted per verified skip policy" \
       org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework"
 
 RUN set -eux; \
@@ -814,7 +814,7 @@ LABEL org.opencontainers.image.title="rt-lab-sliver" \
       org.opencontainers.image.description="Pinned Sliver C2 server (GPL-3.0 internal-only, not redistributed)" \
       org.opencontainers.image.version="sliver=${SLIVER_VERSION}" \
       org.opencontainers.image.licenses="GPL-3.0" \
-      org.rtresearch.license-notes="Sliver GPL-3.0 (BishopFox/sliver LICENSE) internal-only, not redistributed by default" \
+      org.pwnix.license-notes="Sliver GPL-3.0 (BishopFox/sliver LICENSE) internal-only, not redistributed by default" \
       org.opencontainers.image.source="https://github.com/BishopFox/sliver"
 
 RUN set -eux; \
@@ -918,7 +918,7 @@ LABEL org.opencontainers.image.title="rt-lab-pivot" \
       org.opencontainers.image.description="Pinned Phase 3 pivot tooling (chisel MIT, ligolo-ng GPL-3.0 internal-only; no TUN/privileged baseline)" \
       org.opencontainers.image.version="chisel=${CHISEL_VERSION},ligolo-ng=${LIGOLO_VERSION}" \
       org.opencontainers.image.licenses="MIT,GPL-3.0" \
-      org.rtresearch.license-notes="chisel MIT (jpillora/chisel LICENSE); ligolo-ng GPL-3.0 (nicocha30/ligolo-ng LICENSE) internal-only, not redistributed; no host TUN/privileged baseline for ligolo-ng" \
+      org.pwnix.license-notes="chisel MIT (jpillora/chisel LICENSE); ligolo-ng GPL-3.0 (nicocha30/ligolo-ng LICENSE) internal-only, not redistributed; no host TUN/privileged baseline for ligolo-ng" \
       org.opencontainers.image.source="https://github.com/jpillora/chisel,https://github.com/nicocha30/ligolo-ng"
 
 RUN set -eux; \

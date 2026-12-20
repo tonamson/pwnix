@@ -6,7 +6,7 @@ cd "$ROOT"
 
 # Pin the compose project so running from a worktree/other path does not
 # create duplicate volumes/images/networks.
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 
 LAB_IP="${RT_LAB_IP:-172.31.240.10}"
 LAB_HOST_URL="http://127.0.0.1:3000"
@@ -14,7 +14,7 @@ LAB_SANDBOX_URL="http://${LAB_IP}:3000"
 
 usage() {
   cat <<USAGE
-RT Research — OWASP Juice Shop lab target helper
+Pwnix — OWASP Juice Shop lab target helper
 
 Usage: ./scripts/rt-lab.sh <command>
 

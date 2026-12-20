@@ -139,7 +139,7 @@ func TestCloudToolsDockerfileSyncAndPins(t *testing.T) {
 		`org.opencontainers.image.title="rt-cloud-tools"`,
 		`org.opencontainers.image.version="prowler=${PROWLER_VERSION},pacu=${PACU_VERSION},stratus-red-team=${STRATUS_VERSION},cloud_enum=${CLOUD_ENUM_VERSION}"`,
 		`org.opencontainers.image.licenses="Apache-2.0,BSD-3-Clause,MIT"`,
-		`org.rtresearch.license-notes=`,
+		`org.pwnix.license-notes=`,
 		`org.opencontainers.image.source="https://github.com/prowler-cloud/prowler,https://github.com/RhinoSecurityLabs/pacu,https://github.com/DataDog/stratus-red-team,https://github.com/initstring/cloud_enum"`,
 		"adduser -D -u 65532 rt",
 		"WORKDIR /work",
@@ -619,7 +619,7 @@ func TestM7LabCloudSmokeScriptSyntaxHelpAndGates(t *testing.T) {
 		"PATH=/usr/bin:/bin",
 		"HOME=" + t.TempDir(),
 		"RT_LAB_CLOUD_LIVE=1",
-		"COMPOSE_PROJECT_NAME=rt-research",
+		"COMPOSE_PROJECT_NAME=pwnix",
 	}
 	failOut, err := failCmd.CombinedOutput()
 	require.Error(t, err, "live smoke without docker/dind must fail clearly: %s", failOut)

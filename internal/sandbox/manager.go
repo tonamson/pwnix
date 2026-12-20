@@ -57,7 +57,7 @@ const (
 	logConfigDriver       = "json-file"
 	workMountTarget       = "/work"
 	workArchivePrefix     = "/work/"
-	researchNetPrefix     = "rt-research-"
+	researchNetPrefix     = "pwnix-"
 	offlineNetPrefix      = "rt-offline-"
 
 	defaultGuardReadyTimeout  = 15 * time.Second

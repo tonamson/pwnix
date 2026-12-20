@@ -617,9 +617,9 @@ Task 12 final Docker-only verification (worktree; shared cached `pwnix`
 volumes; stack services untouched):
 
 ```
-COMPOSE_PROJECT_NAME=rt-research docker compose run --rm gotool sh -c \
+COMPOSE_PROJECT_NAME=pwnix docker compose run --rm gotool sh -c \
   'go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'
-COMPOSE_PROJECT_NAME=rt-research docker compose run --rm web sh -c 'npm test && npm run build'
+COMPOSE_PROJECT_NAME=pwnix docker compose run --rm web sh -c 'npm test && npm run build'
 docker compose --profile lab-cloud config >/dev/null
 bash -n scripts/lab-cloud-smoke.sh
 RT_LAB_CLOUD_LIVE= scripts/lab-cloud-smoke.sh

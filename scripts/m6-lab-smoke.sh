@@ -44,7 +44,7 @@
 # Environment:
 #   RT_M6_LAB_SMOKE=1    run the live smoke (unset => skip after static checks)
 #   RT_M6_APT_SMOKE=1   additionally run the APT image build/version smoke
-#   COMPOSE_PROJECT_NAME compose project (default rt-research)
+#   COMPOSE_PROJECT_NAME compose project (default pwnix)
 
 set -euo pipefail
 
@@ -53,7 +53,7 @@ ROOT="$(cd "${SELF_DIR}/.." && pwd)"
 SELF="${SELF_DIR}/$(basename "$0")"
 cd "$ROOT"
 
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 
 usage() {
   cat <<'EOF'

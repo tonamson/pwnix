@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 
 DATA_DIR="${RT_HOST_DATA_DIR:-$ROOT/data}"
 case "$DATA_DIR" in
@@ -14,7 +14,7 @@ BACKUP_DIR="${RT_BACKUP_DIR:-$ROOT/backups}"
 
 usage() {
   cat <<'USAGE'
-RT Research — host data backup/restore
+Pwnix — host data backup/restore
 
 Usage: ./scripts/rt-backup.sh <backup|restore> [args]
 

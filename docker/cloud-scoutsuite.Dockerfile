@@ -44,7 +44,7 @@ LABEL org.opencontainers.image.title="rt-cloud-scoutsuite" \
       org.opencontainers.image.description="Pinned ScoutSuite (GPL-2.0-only; internal-only, not redistributed; separate optional cloud image)" \
       org.opencontainers.image.version="ScoutSuite=${SCOUTSUITE_VERSION}" \
       org.opencontainers.image.licenses="GPL-2.0-only" \
-      org.rtresearch.license-notes="ScoutSuite GPL-2.0-only internal-only not redistributed by default; separate image never mixed into rt-cloud-tools:local; no credentials baked" \
+      org.pwnix.license-notes="ScoutSuite GPL-2.0-only internal-only not redistributed by default; separate image never mixed into rt-cloud-tools:local; no credentials baked" \
       org.opencontainers.image.source="https://github.com/nccgroup/ScoutSuite"
 
 RUN set -eux; \

@@ -742,7 +742,7 @@ func TestV4NoOperatorSecretLeak(t *testing.T) {
 - [ ] 4. Verify:
   - `docker compose run --rm gotool sh -c 'go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`
   - `docker compose run --rm web sh -c 'npm test && npm run build'`
-  - `COMPOSE_PROJECT_NAME=rt-research docker compose config --services`
+  - `COMPOSE_PROJECT_NAME=pwnix docker compose config --services`
   - `docker compose --profile lab-v4-iap --profile lab-v4-xenforo config >/dev/null`
   - `docker compose --profile dind up -d dind && docker compose --profile dind run --rm gotool-dind sh -c 'RT_V4_LIVE=1 go test ./internal/reaadapter ./internal/sandbox -run TestREAImageLive -count=1'` (exact skip if unavailable)
   - `git diff --check`; race command only if `gotool-race` exists, else record `RACE_SKIP`.

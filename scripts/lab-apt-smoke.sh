@@ -17,7 +17,7 @@ SELF="${SELF_DIR}/$(basename "$0")"
 RT_LAB_APT_SCRIPT="${SELF_DIR}/rt-lab-apt.sh"
 cd "$ROOT"
 
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 LAB_APT_IP="${RT_LAB_APT_IP:-172.33.10.10}"
 
 usage() {
@@ -50,7 +50,7 @@ Environment:
   RT_SAMBA_SEED_FIXTURES=1  seed lab fixtures (default "0"); requires
                             RT_SAMBA_USER_PASSWORD and changes lab state
   RT_SAMBA_REALM        Kerberos realm for kinit (default LAB.RT)
-  COMPOSE_PROJECT_NAME  compose project (default rt-research)
+  COMPOSE_PROJECT_NAME  compose project (default pwnix)
 
 When RT_LAB_APT_LIVE is not 1 the script prints an explicit SKIP reason and
 exits 0 after syntax/compose checks. When enabled and docker/compose are

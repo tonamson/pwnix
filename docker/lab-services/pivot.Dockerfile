@@ -74,7 +74,7 @@ LABEL org.opencontainers.image.title="rt-lab-pivot" \
       org.opencontainers.image.description="Pinned Phase 3 pivot tooling (chisel MIT, ligolo-ng GPL-3.0 internal-only; no TUN/privileged baseline)" \
       org.opencontainers.image.version="chisel=${CHISEL_VERSION},ligolo-ng=${LIGOLO_VERSION}" \
       org.opencontainers.image.licenses="MIT,GPL-3.0" \
-      org.rtresearch.license-notes="chisel MIT (jpillora/chisel LICENSE); ligolo-ng GPL-3.0 (nicocha30/ligolo-ng LICENSE) internal-only, not redistributed; no host TUN/privileged baseline for ligolo-ng" \
+      org.pwnix.license-notes="chisel MIT (jpillora/chisel LICENSE); ligolo-ng GPL-3.0 (nicocha30/ligolo-ng LICENSE) internal-only, not redistributed; no host TUN/privileged baseline for ligolo-ng" \
       org.opencontainers.image.source="https://github.com/jpillora/chisel,https://github.com/nicocha30/ligolo-ng"
 
 RUN set -eux; \

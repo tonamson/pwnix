@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end validation orchestration: start the RT Research stack plus the
+# End-to-end validation orchestration: start the Pwnix stack plus the
 # OWASP Juice Shop lab profile, wait for rtw readiness and lab reachability,
 # then run cmd/rtval against rtd with the local OpenAI-compatible provider.
 #
@@ -35,7 +35,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 
 log() {
   echo "[llm-validation] $*"

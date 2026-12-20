@@ -391,7 +391,7 @@ Environment variables:
 | `RT_M7_LAB_SMOKE=1` | With live enabled, also runs `TestM7LabCloudSmoke` and `TestM7RunnerLiveSmoke` in `gotool-dind`; unset prints SKIP for Go dind smokes. |
 | `RT_KEEP_LAB_CLOUD=1` | Keeps lab-cloud running/attached after smoke (trap skips detach/stop). |
 | `RT_LAB_CLOUD_PORT` | Port used to build `http://<mock-ip>:<port>` endpoint (default `4566`). The bundled compose mock always listens on 4566; override requires matching mock configuration. |
-| `COMPOSE_PROJECT_NAME` | Compose project (script defaults to `rt-research`). |
+| `COMPOSE_PROJECT_NAME` | Compose project (script defaults to `pwnix`). |
 | `RT_ALLOW_INSECURE_LAB_ENDPOINTS=1` | Deployment-level opt-in required (in addition to cloud settings and engagement profile) before HTTP/private/metadata endpoints can be allowlisted/used. Default false. |
 | `RT_TOOLS_BUILD_LIVE=1` | Guarded live dind image build/verification tests (`TestCloudToolsLiveBuild`, `TestM7LabImageLiveBuild`, `TestM7RunnerLiveBuildPrereqs`); unset prints `t.Skip` reason. |
 | `RT_M7_LAB_SMOKE=1` | Guarded real-dind smokes (`TestCloudSecretInjectionRealDind`, `TestM7LabCloudSmoke`, `TestM7RunnerLiveSmoke`); unset prints `t.Skip` reason. |
@@ -482,7 +482,7 @@ Stratus Red Team is Apache-2.0 with its upstream NOTICE bundled.
 ## Verification record
 
 Historical Task 5 live dind build (linux/arm64; `gotool-dind`,
-`COMPOSE_PROJECT_NAME=rt-research`, `RT_TOOLS_BUILD_LIVE=1`):
+`COMPOSE_PROJECT_NAME=pwnix`, `RT_TOOLS_BUILD_LIVE=1`):
 
 ```
 --- PASS: TestCloudToolsLiveBuild (294.99s)
@@ -493,7 +493,7 @@ Task 12 final Docker-only verification (from worktree, shared cached
 `pwnix` project volumes; no stack services were restarted):
 
 ```
-COMPOSE_PROJECT_NAME=rt-research docker compose run --rm gotool sh -c \
+COMPOSE_PROJECT_NAME=pwnix docker compose run --rm gotool sh -c \
   'go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'
 ```
 
@@ -505,7 +505,7 @@ line/table row, skipped tools and exact skip-reason phrases are present, and
 required env/helper strings are documented (no conditional skip).
 
 ```
-COMPOSE_PROJECT_NAME=rt-research docker compose run --rm web sh -c 'npm test && npm run build'
+COMPOSE_PROJECT_NAME=pwnix docker compose run --rm web sh -c 'npm test && npm run build'
 ```
 
 Exit 0: Node tests `126/126` pass (`fail 0`, `skipped 0`); Next.js 15.5.31

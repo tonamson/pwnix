@@ -15,14 +15,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 WINDOWS_SERVICE="qemu-windows"
 WINDOWS_VOLUME="${RT_LAB_VM_VOLUME:-${COMPOSE_PROJECT_NAME}_rt-lab-vm-images}"
 PREFLIGHT_IMAGE="${RT_LAB_WINDOWS_PREFLIGHT_IMAGE:-alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f}"
 
 usage() {
   cat <<'USAGE'
-RT Research — QEMU Windows lab preflight (U2) / provisioning scaffolding (U3)
+Pwnix — QEMU Windows lab preflight (U2) / provisioning scaffolding (U3)
 
 Usage: ./scripts/rt-lab-windows.sh <command>
 
@@ -46,7 +46,7 @@ Environment:
                                   (default alpine:3.22; must already be local
                                   or pullable on the lab host)
   RT_LAB_WINDOWS_HOST_PATH    refused: host-path fallback is not supported
-  COMPOSE_PROJECT_NAME        compose project (default rt-research)
+  COMPOSE_PROJECT_NAME        compose project (default pwnix)
 
 Contract / caveats:
   - qemu-windows is profile "qemu-windows" only, network_mode none, and is

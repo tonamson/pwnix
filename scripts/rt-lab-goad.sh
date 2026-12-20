@@ -5,7 +5,7 @@
 # The operator clones a GOAD release/checkout, provisions its own VMs or Docker
 # provider on an ISOLATED lab network, and points RT_LAB_GOAD_DIR at it.
 # up/down are additionally gated by RT_LAB_GOAD_LIVE=1 and target a dedicated
-# compose project so they can never touch the rt-research dind/rtd/rtw stack.
+# compose project so they can never touch the pwnix dind/rtd/rtw stack.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -15,7 +15,7 @@ GOAD_PROJECT="${RT_LAB_GOAD_PROJECT:-rt-lab-goad}"
 
 usage() {
   cat <<'USAGE'
-RT Research — external GOAD lab helper (no bundled GOAD)
+Pwnix — external GOAD lab helper (no bundled GOAD)
 
 Usage: ./scripts/rt-lab-goad.sh <command>
 
@@ -36,7 +36,7 @@ Gates and scope:
                       explicit SKIP and exits 0 for up/down.
   RT_LAB_GOAD_PROJECT Dedicated compose project name (default rt-lab-goad).
   The GOAD compose file must use an isolated lab subnet supplied by the
-  operator (for example 172.34.10.0/24) that does not overlap rt-research
+  operator (for example 172.34.10.0/24) that does not overlap pwnix
   lab-net (172.31.240.0/24), lab-apt-net (172.33.10.0/24), dind-net, or the
   host LAN. This repo does not create or attach that network.
 
@@ -124,7 +124,7 @@ case "$1" in
   up)
     echo "[rt-lab-goad] starting external GOAD project ${GOAD_PROJECT} (isolated operator network only)"
     docker compose -p "$GOAD_PROJECT" -f "$compose_file" up -d
-    echo "[rt-lab-goad] GOAD start requested; verify its subnet does not overlap rt-research lab networks"
+    echo "[rt-lab-goad] GOAD start requested; verify its subnet does not overlap pwnix lab networks"
     ;;
   down)
     echo "[rt-lab-goad] stopping external GOAD project ${GOAD_PROJECT} only"

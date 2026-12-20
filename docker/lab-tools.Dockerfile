@@ -87,7 +87,7 @@ LABEL org.opencontainers.image.title="rt-lab-tools" \
       org.opencontainers.image.description="Pinned Phase 3 ephemeral lab tools (Atomic Red Team curated Linux subset, Metasploit Framework 6.5.15 internal-only; hashcat and Responder omitted until verified)" \
       org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION}" \
       org.opencontainers.image.licenses="MIT,BSD-3-Clause" \
-      org.rtresearch.license-notes="Atomic Red Team MIT (redcanaryco/atomic-red-team LICENSE); Metasploit Framework BSD-3-Clause (rapid7/metasploit-framework LICENSE; third-party components listed in LICENSE) internal-only, not redistributed; no credentials baked; hashcat and Responder omitted per verified skip policy" \
+      org.pwnix.license-notes="Atomic Red Team MIT (redcanaryco/atomic-red-team LICENSE); Metasploit Framework BSD-3-Clause (rapid7/metasploit-framework LICENSE; third-party components listed in LICENSE) internal-only, not redistributed; no credentials baked; hashcat and Responder omitted per verified skip policy" \
       org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework"
 
 RUN set -eux; \

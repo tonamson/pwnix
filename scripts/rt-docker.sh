@@ -6,11 +6,11 @@ cd "$ROOT"
 
 # Pin the compose project so running from a worktree/other path does not
 # create duplicate volumes/images/networks.
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 
 usage() {
   cat <<'USAGE'
-RT Research — Docker helper
+Pwnix — Docker helper
 
 Usage: ./scripts/rt-docker.sh <command> [args]
 

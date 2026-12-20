@@ -33,7 +33,7 @@ type ComposeCommand struct {
 // logged.
 type ComposeLabResetter struct {
 	// ProjectName overrides COMPOSE_PROJECT_NAME (default env
-	// COMPOSE_PROJECT_NAME, then "rt-research").
+	// COMPOSE_PROJECT_NAME, then "pwnix").
 	ProjectName string
 	// ComposeFile optionally adds `-f <ComposeFile>`.
 	ComposeFile string
@@ -128,7 +128,7 @@ func (r *ComposeLabResetter) BuildResetCommands(spec ResetSpec) ([]ComposeComman
 		project = strings.TrimSpace(os.Getenv("COMPOSE_PROJECT_NAME"))
 	}
 	if project == "" {
-		project = "rt-research"
+		project = "pwnix"
 	}
 	if !composeProjectNamePattern.MatchString(project) {
 		return zero, errors.New("rlenv: COMPOSE_PROJECT_NAME must match [a-z0-9][a-z0-9_-]*")

@@ -21,7 +21,7 @@ SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "${SELF_DIR}/.." && pwd)"
 cd "$ROOT"
 
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 LAB_APT_IP="${RT_LAB_APT_IP:-172.33.10.10}"
 SAMBA_SERVICES=(samba-ad member)
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rt-lab-apt-validate.XXXXXX")"
@@ -81,7 +81,7 @@ Environment:
   RT_KEEP_LAB_APT=1          keep lab containers/network/images after checks
   RT_LAB_APT_IP              samba-ad IP (default 172.33.10.10)
   RT_LAB_APT_SUBNET          lab-apt-net subnet (default 172.33.10.0/24)
-  COMPOSE_PROJECT_NAME       compose project (default rt-research)
+  COMPOSE_PROJECT_NAME       compose project (default pwnix)
 EOF
 }
 

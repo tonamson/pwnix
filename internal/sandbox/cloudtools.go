@@ -217,7 +217,7 @@ LABEL org.opencontainers.image.title="rt-cloud-tools" \
       org.opencontainers.image.description="Pinned cloud CLI tools (Prowler, Pacu, Stratus Red Team, cloud_enum)" \
       org.opencontainers.image.version="prowler=${PROWLER_VERSION},pacu=${PACU_VERSION},stratus-red-team=${STRATUS_VERSION},cloud_enum=${CLOUD_ENUM_VERSION}" \
       org.opencontainers.image.licenses="Apache-2.0,BSD-3-Clause,MIT" \
-      org.rtresearch.license-notes="Prowler Apache-2.0 internal-only; Pacu BSD-3-Clause internal-only; Stratus Red Team Apache-2.0; cloud_enum MIT; all tools pinned by version/commit and SHA-256; no credentials baked" \
+      org.pwnix.license-notes="Prowler Apache-2.0 internal-only; Pacu BSD-3-Clause internal-only; Stratus Red Team Apache-2.0; cloud_enum MIT; all tools pinned by version/commit and SHA-256; no credentials baked" \
       org.opencontainers.image.source="https://github.com/prowler-cloud/prowler,https://github.com/RhinoSecurityLabs/pacu,https://github.com/DataDog/stratus-red-team,https://github.com/initstring/cloud_enum"
 
 RUN set -eux; \
@@ -672,7 +672,7 @@ LABEL org.opencontainers.image.title="rt-cloud-scoutsuite" \
       org.opencontainers.image.description="Pinned ScoutSuite (GPL-2.0-only; internal-only, not redistributed; separate optional cloud image)" \
       org.opencontainers.image.version="ScoutSuite=${SCOUTSUITE_VERSION}" \
       org.opencontainers.image.licenses="GPL-2.0-only" \
-      org.rtresearch.license-notes="ScoutSuite GPL-2.0-only internal-only not redistributed by default; separate image never mixed into rt-cloud-tools:local; no credentials baked" \
+      org.pwnix.license-notes="ScoutSuite GPL-2.0-only internal-only not redistributed by default; separate image never mixed into rt-cloud-tools:local; no credentials baked" \
       org.opencontainers.image.source="https://github.com/nccgroup/ScoutSuite"
 
 RUN set -eux; \

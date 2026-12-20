@@ -11,7 +11,7 @@ cd "$ROOT"
 
 # Pin the compose project so running from a worktree/other path does not
 # create duplicate resources.
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 
 LAB_APT_IP="${RT_LAB_APT_IP:-172.33.10.10}"
 LAB_APT_SERVICE="samba-ad"
@@ -19,7 +19,7 @@ MEMBER_SERVICE="member"
 
 usage() {
   cat <<USAGE
-RT Research — hybrid APT lab helper (Samba AD DC + Linux member)
+Pwnix — hybrid APT lab helper (Samba AD DC + Linux member)
 
 Usage: ./scripts/rt-lab-apt.sh <command>
 

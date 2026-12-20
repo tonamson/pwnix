@@ -391,7 +391,7 @@ func PassiveSourceToken(tool, provider string) string // tool name for sandbox t
 
 **Interfaces:**
 - `.github/workflows/ci.yml`: name CI; triggers `push` and `pull_request`; `permissions: {contents: read}`; concurrency group cancel-in-progress; single job `docker-compose` on `ubuntu-latest` with `timeout-minutes: 45`; steps: `actions/checkout@v4`; run `bash scripts/ci-docker.sh` (host only bash+Docker Compose; no setup-go/setup-node, no host go/node/npm, no secrets, no push/deploy).
-- `scripts/ci-docker.sh` (`set -euo pipefail`, `COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research-ci}"`, `cd` repo root, `trap cleanup EXIT` where cleanup runs `docker compose down --remove-orphans --volumes >/dev/null 2>&1 || true`):
+- `scripts/ci-docker.sh` (`set -euo pipefail`, `COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix-ci}"`, `cd` repo root, `trap cleanup EXIT` where cleanup runs `docker compose down --remove-orphans --volumes >/dev/null 2>&1 || true`):
   1. `docker compose build gotool gotool-race rtw rtd` (the web service uses the pinned Node image; build app images).
   2. Go checks: `docker compose run --rm gotool sh -c 'go build ./... && test -z "$(gofmt -l .)" && go vet ./... && go test ./... -count=1 -timeout 25m'`.
   3. Race: `./scripts/race-tests.sh` (uses `gotool-race`).

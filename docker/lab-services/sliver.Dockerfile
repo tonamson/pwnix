@@ -38,7 +38,7 @@ LABEL org.opencontainers.image.title="rt-lab-sliver" \
       org.opencontainers.image.description="Pinned Sliver C2 server (GPL-3.0 internal-only, not redistributed)" \
       org.opencontainers.image.version="sliver=${SLIVER_VERSION}" \
       org.opencontainers.image.licenses="GPL-3.0" \
-      org.rtresearch.license-notes="Sliver GPL-3.0 (BishopFox/sliver LICENSE) internal-only, not redistributed by default" \
+      org.pwnix.license-notes="Sliver GPL-3.0 (BishopFox/sliver LICENSE) internal-only, not redistributed by default" \
       org.opencontainers.image.source="https://github.com/BishopFox/sliver"
 
 RUN set -eux; \

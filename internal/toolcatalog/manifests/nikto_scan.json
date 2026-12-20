@@ -36,7 +36,7 @@
   "max_output_bytes": 262144,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:537669044d534c6630347d4552ea3eddaabf4ae9a58dd7be27b235bb2549b244",
+  "checksum": "sha256:48815ea47e1ed02af6fac27dbf840506f87b197da2294944d14ab034940eeced",
   "license": "GPL-3.0-only",
   "license_note": "nikto 2.6.1 (sullo/nikto) GPL-3.0-only verified from upstream COPYING; internal-only, not redistributed by default; pinned commit source built into rt-tools-web2:local",
   "approval_class": "web_scan",

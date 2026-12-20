@@ -14,7 +14,7 @@ services.
   their network are stopped/removed by the lab scripts.
 - Do not run the live flows on a shared Docker daemon that also hosts
   unrelated `pwnix-*` workloads unless you have verified the subnet and
-  container names. The scripts pin `COMPOSE_PROJECT_NAME=rt-research` by
+  container names. The scripts pin `COMPOSE_PROJECT_NAME=pwnix` by
   default, matching the main stack.
 - Lab credentials are lab-only. Do not reuse them outside the lab and do not
   expose the `lab-apt` profile to an untrusted network.
@@ -74,16 +74,16 @@ These run in the ordinary `gotool` container and never start lab services:
 
 ```sh
 # Task 15 security matrix across every APT manifest.
-COMPOSE_PROJECT_NAME=rt-research docker compose run --rm gotool \
+COMPOSE_PROJECT_NAME=pwnix docker compose run --rm gotool \
   go test ./internal/toolexec -run TestAPTSecurity -count=1
 
 # Fake-dind/rtnet/runtime playbook e2e: real engine, store, approvals, vault,
 # attack/cleanup hooks and KB ingest; no containers.
-COMPOSE_PROJECT_NAME=rt-research docker compose run --rm gotool \
+COMPOSE_PROJECT_NAME=pwnix docker compose run --rm gotool \
   go test ./internal/engine -run TestPlaybookE2E -count=1
 
 # Playbook validator/compiler/catalog (includes catalog inputs -> real builder).
-COMPOSE_PROJECT_NAME=rt-research docker compose run --rm gotool \
+COMPOSE_PROJECT_NAME=pwnix docker compose run --rm gotool \
   go test ./internal/playbooks -count=1
 ```
 
@@ -98,7 +98,7 @@ The image build test talks to dind and must run on the `gotool-dind` service
 (attached to `dind-net`), not on the default `gotool` service:
 
 ```sh
-RT_APT_IMAGE_LIVE=1 COMPOSE_PROJECT_NAME=rt-research \
+RT_APT_IMAGE_LIVE=1 COMPOSE_PROJECT_NAME=pwnix \
   docker compose --profile dind run --rm gotool-dind \
   go test ./internal/sandbox -run TestAPTToolImagesBuildLive -count=1
 ```

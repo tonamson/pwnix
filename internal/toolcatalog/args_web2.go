@@ -18,7 +18,7 @@ const (
 
 	// Web2ToolsImageChecksum is the sha256 of docker/web2-tools.Dockerfile
 	// (verified against internal/sandbox Web2ToolVersions/rt-tools-web2:local).
-	Web2ToolsImageChecksum = "sha256:537669044d534c6630347d4552ea3eddaabf4ae9a58dd7be27b235bb2549b244"
+	Web2ToolsImageChecksum = "sha256:48815ea47e1ed02af6fac27dbf840506f87b197da2294944d14ab034940eeced"
 )
 
 // Web2SkippedManifest records one Web phase 2 tool that intentionally has no

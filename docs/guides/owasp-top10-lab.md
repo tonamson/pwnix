@@ -253,7 +253,7 @@ chạy.
 
 ```bash
 # Từ repo, pin compose project để không tạo volume/network trùng
-export COMPOSE_PROJECT_NAME=rt-research
+export COMPOSE_PROJECT_NAME=pwnix
 docker compose up -d --wait dind rtd rtw
 ./scripts/owasp-lab.sh up          # chỉ 3 lab service, chờ healthy
 ./scripts/owasp-lab.sh smoke       # PASS/FAIL, exit non-zero nếu fail
@@ -463,7 +463,7 @@ docker compose run --rm gotool go run ./cmd/rtlabmap --chain scope_approval_nega
 
 ```bash
 cd /Volumes/Code/Opensource/rt-research          # hoặc worktree của bạn
-export COMPOSE_PROJECT_NAME=rt-research
+export COMPOSE_PROJECT_NAME=pwnix
 
 ./scripts/owasp-lab.sh --help
 ./scripts/owasp-lab.sh up        # start ONLY lab, lab-webgoat, lab-wrongsecrets + --wait healthy
@@ -473,7 +473,7 @@ export COMPOSE_PROJECT_NAME=rt-research
 ./scripts/owasp-lab.sh down      # stop + rm -f CHỈ 3 container này; không đụng dind/rtd/rtw/volume/network
 ```
 
-`scripts/owasp-lab.sh` giữ `COMPOSE_PROJECT_NAME` default `rt-research`, chỉ
+`scripts/owasp-lab.sh` giữ `COMPOSE_PROJECT_NAME` default `pwnix`, chỉ
 gọi `docker compose --profile lab-owasp10` với explicit services
 `lab lab-webgoat lab-wrongsecrets`, không bao giờ chạy global
 `docker compose down`. `down` kiểm tra lại bằng `compose ps -a -q` sau khi
@@ -513,7 +513,7 @@ export RT_OWASP_WRONGSECRETS_HOST_PORT=13102
   Shop (nếu override IP lab-net, set cả 3 biến `RT_OWASP_*_IP` khi dùng
   `owasp-lab.sh`/`compose --profile lab-owasp10`).
 - Khi chạy isolated test trên máy đã có stack `pwnix` khác, dùng
-  project name riêng (ví dụ `COMPOSE_PROJECT_NAME=rt-research-owasp-lab-test`)
+  project name riêng (ví dụ `COMPOSE_PROJECT_NAME=pwnix-owasp-lab-test`)
   kèm toàn bộ override subnet/IP/port ở trên để không đụng network/port của
   stack đang chạy.
 

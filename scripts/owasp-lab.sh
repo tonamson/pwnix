@@ -11,7 +11,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 
 LAB_SERVICES=(lab lab-webgoat lab-wrongsecrets)
 LAB_PROFILE="lab-owasp10"
@@ -35,7 +35,7 @@ WRONGSECRETS_SANDBOX_URL="http://${WRONGSECRETS_IP}:8080"
 
 usage() {
   cat <<USAGE
-RT Research — OWASP Top 10 validation lab helper (profile "${LAB_PROFILE}")
+Pwnix — OWASP Top 10 validation lab helper (profile "${LAB_PROFILE}")
 
 Usage: ./scripts/owasp-lab.sh <command>
 
@@ -59,7 +59,7 @@ In-sandbox lab-net targets (reachable from dind rt-egress when configured):
   WrongSecrets: ${WRONGSECRETS_SANDBOX_URL}/
 
 Environment overrides:
-  COMPOSE_PROJECT_NAME             default rt-research (never use another project)
+  COMPOSE_PROJECT_NAME             default pwnix (never use another project)
   RT_LAB_HOST_PORT                 default 3000
   RT_OWASP_WEBGOAT_HOST_PORT       default 3101
   RT_OWASP_WRONGSECRETS_HOST_PORT  default 3102

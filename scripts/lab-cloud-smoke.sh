@@ -16,7 +16,7 @@ ROOT="$(cd "${SELF_DIR}/.." && pwd)"
 SELF="${SELF_DIR}/$(basename "$0")"
 cd "$ROOT"
 
-export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-rt-research}"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 LAB_CLOUD_PORT="${RT_LAB_CLOUD_PORT:-4566}"
 
 DIND_CONTAINER=""
@@ -57,7 +57,7 @@ Environment:
   RT_M7_LAB_SMOKE=1     additionally run the Go dind smoke (unset => skip)
   RT_KEEP_LAB_CLOUD=1   keep lab-cloud running/attached after the smoke
   RT_LAB_CLOUD_PORT     mock port (default 4566)
-  COMPOSE_PROJECT_NAME  compose project (default rt-research)
+  COMPOSE_PROJECT_NAME  compose project (default pwnix)
 
 When RT_LAB_CLOUD_LIVE is not 1 the script prints an explicit skip reason and
 exits 0 after syntax/compose checks. When enabled and docker/dind/compose are

@@ -88,7 +88,7 @@ func TestComposeResetterOverridesAndValidation(t *testing.T) {
 	t.Setenv("RT_LAB_IP", "")
 	defaults, err := (&rlenv.ComposeLabResetter{}).BuildResetCommands(rlenv.ResetSpec{Lab: "lab-web"})
 	require.NoError(t, err)
-	require.Contains(t, defaults[0].Env, "COMPOSE_PROJECT_NAME=rt-research")
+	require.Contains(t, defaults[0].Env, "COMPOSE_PROJECT_NAME=pwnix")
 	require.False(t, slices.Contains(defaults[0].Env, "RT_LAB_SUBNET="))
 	require.False(t, slices.Contains(defaults[0].Env, "RT_LAB_IP="))
 

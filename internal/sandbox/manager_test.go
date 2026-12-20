@@ -1879,13 +1879,13 @@ func TestEnsureResearchNetworkIsolated(t *testing.T) {
 
 	info, err := m.EnsureResearchNetwork(context.Background(), engagementID, secret)
 	require.NoError(t, err)
-	require.Equal(t, "rt-research-12345678-123", info.Name)
+	require.Equal(t, "pwnix-12345678-123", info.Name)
 	require.Equal(t, "http://research_"+engagementID+":"+secret+"@rtguard:8080", info.ProxyURL)
 
 	createReqs := fe.requestsFor("network-create")
 	require.Len(t, createReqs, 1)
 	body := decodeBodyMap(t, createReqs[0].Body)
-	require.Equal(t, "rt-research-12345678-123", body["Name"])
+	require.Equal(t, "pwnix-12345678-123", body["Name"])
 	require.Equal(t, true, body["Internal"])
 	require.Equal(t, map[string]any{"rt.research": engagementID}, body["Labels"])
 
