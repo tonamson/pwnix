@@ -5,7 +5,14 @@
     "confirm": "Confirm",
     "retry": "Retry",
     "errorTitle": "Something went wrong",
-    "dismissNotification": "Dismiss notification"
+    "dismissNotification": "Dismiss notification",
+    "loading": "Scanning",
+    "loadingHint": "Establishing secure channel",
+    "notFoundTitle": "Target not found",
+    "notFoundMessage": "The recon path you requested does not exist or has been decommissioned.",
+    "backHome": "Return to console",
+    "errorBoundaryTitle": "Operation failed",
+    "errorBoundaryMessage": "An unexpected fault interrupted this module."
   },
   "Events": {
     "kindRunCreated": "Run created",

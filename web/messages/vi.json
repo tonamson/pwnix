@@ -5,7 +5,14 @@
     "confirm": "Xác nhận",
     "retry": "Thử lại",
     "errorTitle": "Đã xảy ra lỗi",
-    "dismissNotification": "Đóng thông báo"
+    "dismissNotification": "Đóng thông báo",
+    "loading": "Đang quét",
+    "loadingHint": "Đang thiết lập kênh bảo mật",
+    "notFoundTitle": "Không tìm thấy mục tiêu",
+    "notFoundMessage": "Đường dẫn bạn yêu cầu không tồn tại hoặc đã bị gỡ bỏ.",
+    "backHome": "Quay lại bảng điều khiển",
+    "errorBoundaryTitle": "Tác vụ thất bại",
+    "errorBoundaryMessage": "Một lỗi bất ngờ đã làm gián đoạn mô-đun này."
   },
   "Events": {
     "kindRunCreated": "Đã tạo lượt chạy",

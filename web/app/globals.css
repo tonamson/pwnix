@@ -79,3 +79,153 @@
     outline-offset: 2px;
   }
 }
+
+/* --- Status screens (loading / error / not-found): red-team recon vibe --- */
+@keyframes rt-sweep {
+  to { transform: rotate(360deg); }
+}
+@keyframes rt-ping {
+  0% { transform: scale(0.4); opacity: 0.8; }
+  100% { transform: scale(2.4); opacity: 0; }
+}
+@keyframes rt-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.15; }
+}
+@keyframes rt-grid {
+  to { background-position: 0 40px, 40px 0; }
+}
+@keyframes rt-glitch {
+  0%, 92%, 100% { transform: translate(0, 0); clip-path: none; }
+  93% { transform: translate(-3px, 1px); clip-path: inset(10% 0 60% 0); }
+  95% { transform: translate(3px, -1px); clip-path: inset(70% 0 10% 0); }
+  97% { transform: translate(-2px, 0); clip-path: inset(30% 0 40% 0); }
+}
+@keyframes rt-scanline {
+  to { transform: translateY(100%); }
+}
+
+.rt-screen {
+  position: relative;
+  display: flex;
+  min-height: 70vh;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1.25rem;
+  overflow: hidden;
+  padding: 2rem;
+  text-align: center;
+}
+/* animated recon grid backdrop */
+.rt-screen::before {
+  content: '';
+  position: absolute;
+  inset: -40px;
+  z-index: 0;
+  background-image:
+    linear-gradient(var(--border) 1px, transparent 1px),
+    linear-gradient(90deg, var(--border) 1px, transparent 1px);
+  background-size: 40px 40px;
+  opacity: 0.25;
+  mask-image: radial-gradient(ellipse 70% 70% at 50% 45%, #000 0%, transparent 85%);
+  animation: rt-grid 2.4s linear infinite;
+}
+.rt-screen > * { position: relative; z-index: 1; }
+
+/* radar */
+.rt-radar {
+  position: relative;
+  width: 160px;
+  height: 160px;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--primary) 45%, transparent);
+  box-shadow: 0 0 40px -8px color-mix(in srgb, var(--primary) 60%, transparent);
+}
+.rt-radar::after {
+  content: '';
+  position: absolute;
+  inset: 24%;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
+}
+.rt-radar-sweep {
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: conic-gradient(from 0deg, transparent 0deg, color-mix(in srgb, var(--primary) 55%, transparent) 50deg, transparent 60deg);
+  animation: rt-sweep 1.6s linear infinite;
+}
+.rt-radar-core {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 9999px;
+  background: var(--primary);
+  box-shadow: 0 0 12px 2px var(--primary);
+}
+.rt-radar-ping {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border-radius: 9999px;
+  border: 1px solid var(--primary);
+  animation: rt-ping 1.6s ease-out infinite;
+}
+
+.rt-caret { animation: rt-blink 1s step-end infinite; }
+
+/* big glitch code (404 / FATAL) */
+.rt-code {
+  position: relative;
+  font-family: var(--font-mono);
+  font-size: clamp(4rem, 16vw, 9rem);
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.03em;
+  color: var(--text);
+  animation: rt-glitch 4s infinite;
+}
+.rt-code::before,
+.rt-code::after {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+}
+.rt-code::before { color: var(--danger); transform: translate(2px, 0); mix-blend-mode: screen; animation: rt-glitch 2.6s infinite reverse; }
+.rt-code::after { color: var(--primary); transform: translate(-2px, 0); mix-blend-mode: screen; animation: rt-glitch 3.4s infinite; }
+
+/* scanline overlay on panels */
+.rt-panel {
+  position: relative;
+  overflow: hidden;
+  font-family: var(--font-mono);
+}
+.rt-panel::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 40%;
+  background: linear-gradient(transparent, color-mix(in srgb, var(--primary) 8%, transparent), transparent);
+  animation: rt-scanline 3s linear infinite;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rt-screen::before,
+  .rt-radar-sweep,
+  .rt-radar-ping,
+  .rt-caret,
+  .rt-code,
+  .rt-code::before,
+  .rt-code::after,
+  .rt-panel::after { animation: none; }
+}
