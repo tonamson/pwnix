@@ -1,6 +1,6 @@
 'use client';
 
-import {useCallback, useEffect, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import {
   Badge,
@@ -44,6 +44,8 @@ export default function EvidenceViewer({rows: providedRows, engagementId}: Evide
   const locale = useLocale();
   const {toast} = useToast();
   const {token, ready} = useToken();
+  const rawRefs = useRef<Record<string, HTMLPreElement | null>>({});
+  const revealButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
 
   const internal = providedRows === undefined;
   const [loadedRows, setLoadedRows] = useState<EvidenceRow[]>([]);
@@ -57,6 +59,11 @@ export default function EvidenceViewer({rows: providedRows, engagementId}: Evide
   const [revealErrors, setRevealErrors] = useState<Record<string, string>>({});
   const [actionKey, setActionKey] = useState('');
   const [verifyBusyId, setVerifyBusyId] = useState('');
+  const [focusRequest, setFocusRequest] = useState<{
+    rowId: string;
+    target: 'raw' | 'reveal';
+  } | null>(null);
+  const [announcement, setAnnouncement] = useState('');
 
   const rows = providedRows ?? loadedRows;
 
@@ -102,6 +109,16 @@ export default function EvidenceViewer({rows: providedRows, engagementId}: Evide
     return () => controller.abort();
   }, [internal, ready, load, tick]);
 
+  useEffect(() => {
+    if (!focusRequest) return;
+    const node =
+      focusRequest.target === 'raw'
+        ? rawRefs.current[focusRequest.rowId]
+        : revealButtonRefs.current[focusRequest.rowId];
+    if (node) node.focus();
+    setFocusRequest(null);
+  }, [focusRequest, revealed]);
+
   async function revealRow(row: EvidenceRow) {
     if (!evidenceCanReveal(row) || revealingId !== null) return;
     setRevealingId(row.id);
@@ -114,6 +131,8 @@ export default function EvidenceViewer({rows: providedRows, engagementId}: Evide
       const {blob} = await getEvidenceRaw(row.id);
       const text = await blob.text();
       setRevealed((current) => ({...current, [row.id]: text}));
+      setAnnouncement(t('revealAnnouncement'));
+      setFocusRequest({rowId: row.id, target: 'raw'});
     } catch (err) {
       setRevealErrors((current) => ({...current, [row.id]: errorMessage(err)}));
     } finally {
@@ -127,6 +146,8 @@ export default function EvidenceViewer({rows: providedRows, engagementId}: Evide
       delete next[rowId];
       return next;
     });
+    setAnnouncement(t('hideAnnouncement'));
+    setFocusRequest({rowId, target: 'reveal'});
   }
 
   async function copyRaw(row: EvidenceRow) {
@@ -196,6 +217,16 @@ export default function EvidenceViewer({rows: providedRows, engagementId}: Evide
         </h2>
         <p className="text-sm text-muted">{t('hint')}</p>
       </header>
+
+      <p
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+        data-testid="evidence-announcement"
+      >
+        {announcement}
+      </p>
 
       <Card>
         <CardHeader>
@@ -288,6 +319,9 @@ export default function EvidenceViewer({rows: providedRows, engagementId}: Evide
                       <div className="mt-3 flex flex-wrap items-center gap-2">
                         {!isRevealed ? (
                           <Button
+                            ref={(node) => {
+                              revealButtonRefs.current[row.id] = node;
+                            }}
                             variant="secondary"
                             size="sm"
                             loading={revealing}
@@ -344,11 +378,21 @@ export default function EvidenceViewer({rows: providedRows, engagementId}: Evide
                       ) : null}
 
                       {revealed[row.id] !== undefined ? (
-                        <div className="mt-3 space-y-1">
+                        <div
+                          className="mt-3 space-y-1"
+                          role="region"
+                          aria-label={t('rawTitle')}
+                          data-testid={`evidence-raw-region-${row.id}`}
+                        >
                           <div className="text-xs font-medium text-muted">{t('rawTitle')}</div>
                           <pre
+                            ref={(node) => {
+                              rawRefs.current[row.id] = node;
+                            }}
+                            tabIndex={0}
+                            aria-label={t('rawTitle')}
                             data-testid={`evidence-raw-${row.id}`}
-                            className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-bg p-3 font-mono text-xs text-text"
+                            className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-bg p-3 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
                             {revealed[row.id]}
                           </pre>

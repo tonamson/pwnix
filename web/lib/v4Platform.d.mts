@@ -34,3 +34,24 @@ export function labCreatePayload(
   required_goals?: string[];
 };
 export function mitmCanStop(status: unknown): boolean;
+
+export const KNOWN_STATUS_VALUES: readonly string[];
+export const REA_ANALYSIS_COMMANDS: readonly string[];
+export function reaAnalysisValidation(
+  draft: Record<string, unknown> | null | undefined,
+): Record<string, string>;
+export function reaAnalysisCreatePayload(
+  draft: Record<string, unknown> | null | undefined,
+): {
+  artifact_id: string;
+  provider_id?: string;
+  target_kind?: string;
+  run_id?: string;
+  node_id?: string;
+  scope_ref?: string;
+  approval_id?: string;
+  finding_id?: string;
+  command?: string;
+  max_bytes?: number;
+  timeout_seconds?: number;
+};

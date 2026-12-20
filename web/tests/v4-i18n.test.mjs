@@ -32,7 +32,7 @@ const messageAt = (messages, path) =>
 const placeholders = (value) =>
   [...value.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
 
-const V4_NAMESPACES = ['Platforms', 'PlatformLabs', 'PlatformIAP', 'PlatformEvidence'];
+const V4_NAMESPACES = ['Platforms', 'PlatformLabs', 'PlatformIAP', 'PlatformEvidence', 'PlatformREA'];
 
 const V4_EVENT_KINDS = [
   'rea_analysis_queued',
@@ -98,10 +98,11 @@ test('TestV4I18nParity', () => {
 
   // Representative keys carry independent EN/VI translations.
   const independent = {
-    Platforms: ['title', 'subtitle', 'reaTitle', 'capabilitiesTitle', 'toolProfilesTitle', 'statusAvailable', 'statusUnavailable', 'statusLicenseGated', 'statusUnverified', 'statusSkipped', 'uploadErrorTooLarge', 'uploadErrorUnsupported', 'artifactUpload', 'targetsTitle', 'devicesTitle', 'appAuthTitle', 'evidencePolicyTitle'],
+    Platforms: ['title', 'subtitle', 'reaTitle', 'capabilitiesTitle', 'toolProfilesTitle', 'statusAvailable', 'statusUnavailable', 'statusLicenseGated', 'statusUnverified', 'statusSkipped', 'statusUploaded', 'statusValidated', 'statusQuarantined', 'statusPlanned', 'statusBuilding', 'statusStarting', 'statusStopping', 'statusArchived', 'statusInvalid', 'uploadErrorTooLarge', 'uploadErrorUnsupported', 'artifactUpload', 'targetsTitle', 'devicesTitle', 'appAuthTitle', 'evidencePolicyTitle'],
     PlatformLabs: ['title', 'hint', 'labsTitle', 'createLab', 'startLab', 'stopLab', 'replayLab', 'proofsTitle', 'mitmTitle', 'mitmStart', 'mitmStop'],
     PlatformIAP: ['title', 'hint', 'fixturesTitle', 'ledgerTitle', 'resetTitle', 'resetButton'],
-    PlatformEvidence: ['title', 'hint', 'columnPreview', 'maskedNotice', 'reveal', 'hide', 'copy', 'download', 'auditNotice', 'rawUnavailable'],
+    PlatformEvidence: ['title', 'hint', 'columnPreview', 'maskedNotice', 'reveal', 'hide', 'copy', 'download', 'auditNotice', 'rawUnavailable', 'revealAnnouncement', 'hideAnnouncement'],
+    PlatformREA: ['title', 'hint', 'createTitle', 'artifactId', 'artifactIdRequired', 'targetKindDefault', 'commandHint', 'commandInvalid', 'advancedSummary', 'enqueue', 'listTitle', 'listEmpty', 'detailTitle', 'detailLoadError', 'noLimitations', 'noEvidence'],
   };
   for (const [namespace, keys] of Object.entries(independent)) {
     for (const key of keys) {
@@ -148,6 +149,7 @@ test('V4 platform UI files stay static-export safe with no raw HTML or raw evide
     '../app/[locale]/settings/platforms/page.tsx',
     '../components/PlatformSettingsClient.tsx',
     '../components/AppArtifactPanel.tsx',
+    '../components/REAAnalysisPanel.tsx',
     '../components/PlatformLabPanel.tsx',
     '../components/EvidenceViewer.tsx',
     '../components/IAPLedgerPanel.tsx',
@@ -166,6 +168,7 @@ test('V4 platform UI files stay static-export safe with no raw HTML or raw evide
   const componentFiles = [
     'PlatformSettingsClient.tsx',
     'AppArtifactPanel.tsx',
+    'REAAnalysisPanel.tsx',
     'PlatformLabPanel.tsx',
     'EvidenceViewer.tsx',
     'IAPLedgerPanel.tsx',
@@ -181,12 +184,14 @@ test('V4 platform UI files stay static-export safe with no raw HTML or raw evide
   const detail = read('../components/EngagementDetail.tsx');
   for (const marker of [
     "import AppArtifactPanel from '@/components/AppArtifactPanel'",
+    "import REAAnalysisPanel from '@/components/REAAnalysisPanel'",
     "import PlatformLabPanel from '@/components/PlatformLabPanel'",
     "import EvidenceViewer from '@/components/EvidenceViewer'",
     "import IAPLedgerPanel from '@/components/IAPLedgerPanel'",
     "import MITMPanel from '@/components/MITMPanel'",
     "t('tabPlatforms')",
     '<AppArtifactPanel engagementId={engagement.id} />',
+    '<REAAnalysisPanel engagementId={engagement.id} />',
     '<PlatformLabPanel engagementId={engagement.id} />',
     '<EvidenceViewer engagementId={engagement.id} />',
     '<IAPLedgerPanel engagementId={engagement.id} />',

@@ -6,7 +6,9 @@ import {parseErrorEnvelope} from '../lib/apiErrors.mjs';
 import {
   ARTIFACT_TARGET_KINDS,
   CAPABILITY_STATUSES,
+  KNOWN_STATUS_VALUES,
   PLATFORM_LAB_PROFILES,
+  REA_ANALYSIS_COMMANDS,
   artifactUploadErrorKey,
   artifactUploadValidation,
   capabilityStatusKey,
@@ -15,6 +17,8 @@ import {
   labCreatePayload,
   mitmCanStop,
   parseCommaList,
+  reaAnalysisCreatePayload,
+  reaAnalysisValidation,
   statusLabelKey,
 } from '../lib/v4Platform.mjs';
 
@@ -226,6 +230,7 @@ test('TestV4EvidenceMaskedByDefault', () => {
   const nonEvidence = [
     'PlatformSettingsClient.tsx',
     'AppArtifactPanel.tsx',
+    'REAAnalysisPanel.tsx',
     'PlatformLabPanel.tsx',
     'IAPLedgerPanel.tsx',
     'MITMPanel.tsx',
@@ -254,6 +259,22 @@ test('TestV4EvidenceRevealAudited', () => {
   assert.ok(viewer.includes('navigator.clipboard.writeText('), 'copy uses clipboard only after audited read');
   assert.ok(viewer.includes('triggerBlobDownload('), 'download uses blob download helper');
   assert.ok(viewer.includes('delete next[row.id]'), 'hide drops revealed value from state');
+  assert.ok(viewer.includes('useRef<'), 'focus refs are used');
+  assert.ok(viewer.includes('rawRefs'), 'raw block has a focus ref');
+  assert.ok(viewer.includes('revealButtonRefs'), 'reveal button has a return-focus ref');
+  assert.ok(viewer.includes('tabIndex={0}'), 'revealed raw block is keyboard focusable');
+  assert.ok(viewer.includes('role="region"'), 'revealed raw block is a labeled region');
+  assert.ok(viewer.includes('aria-live="polite"'), 'reveal/hide announcement is live');
+  assert.ok(viewer.includes("setAnnouncement(t('revealAnnouncement'))"), 'reveal announcement is localized');
+  assert.ok(viewer.includes("setAnnouncement(t('hideAnnouncement'))"), 'hide announcement is localized');
+  assert.ok(viewer.includes('node.focus()'), 'focus handoff moves focus to the raw block or reveal button');
+  assert.ok(viewer.includes('data-testid="evidence-announcement"'));
+  assert.ok(viewer.includes('setFocusRequest({rowId: row.id, target: \'raw\'})'));
+  assert.ok(viewer.includes('setFocusRequest({rowId, target: \'reveal\'})'));
+  for (const key of ['revealAnnouncement', 'hideAnnouncement']) {
+    assert.ok(en.PlatformEvidence[key] && vi.PlatformEvidence[key], `${key} exists in EN/VI`);
+    assert.notEqual(en.PlatformEvidence[key], vi.PlatformEvidence[key], `${key} translated`);
+  }
   assert.ok(!viewer.includes('localStorage'));
   assert.ok(!viewer.includes('sessionStorage'));
   assert.ok(!viewer.includes('URLSearchParams'));
@@ -271,6 +292,8 @@ test('TestV4EvidenceRevealAudited', () => {
   assert.ok(browserSpec.includes('Reveal'));
   assert.ok(browserSpec.includes('TARGET-EVIDENCE'));
   assert.ok(browserSpec.includes('localStorage'));
+  assert.ok(browserSpec.includes('toBeFocused'), 'browser spec asserts focus handoff');
+  assert.ok(browserSpec.includes('evidence-announcement'), 'browser spec asserts live announcement');
 });
 
 test('TestV4ArtifactUploadErrors', () => {
@@ -389,4 +412,174 @@ test('TestV4ArtifactUploadErrors', () => {
   assert.ok(browserSpec.includes('415'));
   assert.ok(browserSpec.includes('uploadErrorTooLarge'));
   assert.ok(browserSpec.includes('uploadErrorUnsupported'));
+});
+
+test('TestV4StatusLabelsAndTones', () => {
+  const domainStatuses = [
+    'available', 'unavailable', 'license_gated', 'unverified', 'skipped',
+    'verified', 'declared', 'pulling', 'disabled', 'queued', 'running',
+    'completed', 'failed', 'stopped', 'ready', 'reset', 'uploaded',
+    'validated', 'rejected', 'quarantined', 'pending', 'authorized',
+    'active', 'offline', 'revoked', 'expired', 'archived', 'created',
+    'paid', 'granted', 'replayed', 'refunded', 'cancelled', 'issued',
+    'consumed', 'invalid', 'planned', 'building', 'starting', 'stopping',
+    'captured', 'retained', 'report_included', 'purged', 'draft',
+  ];
+  for (const status of domainStatuses) {
+    assert.ok(KNOWN_STATUS_VALUES.includes(status), `${status} is a known domain status`);
+  }
+  const allowedTones = new Set(['success', 'warning', 'danger', 'info', 'neutral']);
+  for (const status of KNOWN_STATUS_VALUES) {
+    const key = statusLabelKey(status);
+    assert.ok(key, `${status} maps to a label key`);
+    assert.equal(capabilityStatusKey(status), key, `${status} palette key matches label key`);
+    assert.ok(en.Platforms[key], `en.Platforms.${key} exists for ${status}`);
+    assert.ok(vi.Platforms[key], `vi.Platforms.${key} exists for ${status}`);
+    assert.ok(en.Platforms[key].trim(), `en.Platforms.${key} non-empty`);
+    assert.ok(vi.Platforms[key].trim(), `vi.Platforms.${key} non-empty`);
+    assert.notEqual(en.Platforms[key], vi.Platforms[key], `${status} label translated in VI`);
+    const tone = capabilityStatusTone(status);
+    assert.ok(allowedTones.has(tone), `${status} has a valid tone`);
+    assert.notEqual(tone, undefined);
+  }
+  assert.equal(statusLabelKey('mystery'), '');
+  assert.equal(capabilityStatusTone('mystery'), 'neutral');
+  assert.equal(capabilityStatusTone('verified'), 'success');
+  assert.equal(capabilityStatusTone('available'), 'success');
+  assert.equal(capabilityStatusTone('unavailable'), 'danger');
+  assert.equal(capabilityStatusTone('license_gated'), 'warning');
+  assert.equal(capabilityStatusTone('unverified'), 'warning');
+  assert.equal(capabilityStatusTone('uploaded'), 'info');
+  assert.equal(capabilityStatusTone('validated'), 'success');
+  assert.equal(capabilityStatusTone('quarantined'), 'warning');
+  assert.equal(capabilityStatusTone('planned'), 'neutral');
+  assert.equal(capabilityStatusTone('building'), 'info');
+  assert.equal(capabilityStatusTone('starting'), 'info');
+  assert.equal(capabilityStatusTone('stopping'), 'warning');
+  assert.equal(capabilityStatusTone('archived'), 'neutral');
+  assert.equal(capabilityStatusTone('invalid'), 'danger');
+
+  const settingsClient = read('../components/PlatformSettingsClient.tsx');
+  assert.ok(settingsClient.includes('capabilityStatusTone(provider.status)'), 'provider status tone is mapped');
+  assert.ok(settingsClient.includes('providerStatusText(provider.status)'), 'provider status label is localized');
+  assert.ok(settingsClient.includes('capabilityStatusTone(row.status)'), 'capability status tone is mapped');
+  assert.ok(settingsClient.includes('capabilityStatusKey(row.status)'), 'capability status label uses helper');
+});
+
+test('TestV4REAAnalysisPanel', () => {
+  assert.deepEqual(REA_ANALYSIS_COMMANDS, [
+    'inspect-artifact',
+    'analyze-javascript-application',
+    'inspect-android-package',
+    'inspect-il2cpp-metadata',
+    'inspect-managed-artifact',
+    'inspect-sqlite-database',
+    'list-electron-targets',
+    'inspect-electron-page',
+  ]);
+  assert.deepEqual(reaAnalysisValidation({artifact_id: ' ', target_kind: '', command: ''}), {
+    artifact_id: 'artifactIdRequired',
+  });
+  assert.deepEqual(
+    reaAnalysisValidation({
+      artifact_id: 'app-1',
+      target_kind: 'toaster',
+      command: 'shell',
+      max_bytes: '0',
+      timeout_seconds: '1.5',
+    }),
+    {
+      target_kind: 'targetKindInvalid',
+      command: 'commandInvalid',
+      max_bytes: 'maxBytesInvalid',
+      timeout_seconds: 'timeoutSecondsInvalid',
+    },
+  );
+  assert.deepEqual(
+    reaAnalysisValidation({
+      artifact_id: 'app-1',
+      target_kind: 'mobile_android',
+      command: 'inspect-android-package',
+      max_bytes: '1024',
+      timeout_seconds: '60',
+    }),
+    {},
+  );
+  assert.deepEqual(
+    reaAnalysisCreatePayload({
+      artifact_id: ' app-1 ',
+      target_kind: 'mobile_android',
+      provider_id: 'rea-1',
+      command: 'inspect-android-package',
+      approval_id: '',
+      scope_ref: 'scope-1',
+      finding_id: '',
+      run_id: '',
+      node_id: '',
+      max_bytes: '1024',
+      timeout_seconds: 60,
+    }),
+    {
+      artifact_id: 'app-1',
+      target_kind: 'mobile_android',
+      provider_id: 'rea-1',
+      command: 'inspect-android-package',
+      scope_ref: 'scope-1',
+      max_bytes: 1024,
+      timeout_seconds: 60,
+    },
+  );
+
+  const panel = read('../components/REAAnalysisPanel.tsx');
+  for (const marker of [
+    "useTranslations('PlatformREA')",
+    'createREAAnalysis(',
+    'listREAAnalysesForEngagement(',
+    'getREAAnalysis(',
+    'REA_ANALYSIS_COMMANDS.map(',
+    'reaAnalysisValidation(',
+    'reaAnalysisCreatePayload(',
+    'id="rea-artifact-id"',
+    'id="rea-target-kind"',
+    'id="rea-provider-id"',
+    'id="rea-command"',
+    'id="rea-approval-id"',
+    'id="rea-scope-ref"',
+    'id="rea-finding-id"',
+    'id="rea-run-id"',
+    'id="rea-node-id"',
+    'id="rea-max-bytes"',
+    'id="rea-timeout-seconds"',
+    'data-testid="rea-analysis-detail"',
+    'data-testid="rea-queued-result"',
+    'role="alert"',
+    'aria-busy="true"',
+    'EmptyState',
+    'ErrorState',
+  ]) {
+    assert.ok(panel.includes(marker), `REAAnalysisPanel includes ${marker}`);
+  }
+  assert.ok(!panel.includes('dangerouslySetInnerHTML'));
+  assert.ok(!panel.includes('localStorage'));
+  assert.ok(!panel.includes('sessionStorage'));
+  assert.ok(!/<h4[\s>]/.test(panel));
+  assert.ok(panel.includes('detail.evidence_ids'), 'list/detail shows evidence IDs');
+  assert.ok(panel.includes('detail.limitations'), 'detail shows limitations');
+  assert.ok(panel.includes('analysis.limitations'), 'list shows limitations');
+
+  const detail = read('../components/EngagementDetail.tsx');
+  assert.ok(detail.includes("import REAAnalysisPanel from '@/components/REAAnalysisPanel'"));
+  assert.ok(detail.includes('<REAAnalysisPanel engagementId={engagement.id} />'));
+
+  const api = read('../lib/api.ts');
+  for (const fn of ['createREAAnalysis', 'listREAAnalysesForEngagement', 'getREAAnalysis']) {
+    assert.ok(new RegExp(`export function ${fn}\\(`).test(api), `api exports ${fn}`);
+  }
+  assert.ok(api.includes('apiPaths.engagementREAAnalyses(engagementId)'));
+  assert.ok(api.includes('apiPaths.reaAnalysis(id)'));
+
+  const browserSpec = read('../tests/browser/v4-platform.spec.ts');
+  assert.ok(browserSpec.includes('/api/v1/campaigns/eng-1/rea-analyses'));
+  assert.ok(browserSpec.includes('/api/v1/rea-analyses/rea-1'));
+  assert.ok(browserSpec.includes('Queue analysis'));
 });

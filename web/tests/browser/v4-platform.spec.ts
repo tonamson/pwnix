@@ -23,6 +23,7 @@ const MESSAGES_DIR = existsSync(resolve(process.cwd(), 'messages', 'en.json'))
   : resolve(process.cwd(), 'web', 'messages');
 const EN = JSON.parse(readFileSync(join(MESSAGES_DIR, 'en.json'), 'utf8')) as {
   Platforms: Record<string, string>;
+  PlatformEvidence: Record<string, string>;
 };
 
 const MIME: Record<string, string> = {
@@ -494,6 +495,22 @@ test.describe('V4 platform settings, evidence and artifact UI', () => {
     const errors = trackErrors(page);
     let rawCalls = 0;
     let uploadCalls = 0;
+    let analyses = [
+      {
+        id: 'rea-1',
+        engagement_id: 'eng-1',
+        artifact_id: 'app-1',
+        provider_id: 'rea-1',
+        target_kind: 'mobile_android',
+        status: 'completed',
+        request_json: '{}',
+        coverage_json: '{}',
+        evidence_ids: ['ev-1'],
+        limitations: ['static analysis only'],
+        created_at: '2026-12-19T00:00:00Z',
+        updated_at: '2026-12-19T00:00:00Z',
+      },
+    ];
     const requests = await mockApi(page, (ctx) => {
       if (ctx.method === 'GET' && ctx.path === '/api/v1/engagements/eng-1') {
         return {
@@ -525,6 +542,53 @@ test.describe('V4 platform settings, evidence and artifact UI', () => {
       }
       if (ctx.method === 'GET' && ctx.path === '/api/v1/campaigns/eng-1/mitm-sessions') {
         return {body: {data: []}};
+      }
+      if (ctx.method === 'GET' && ctx.path === '/api/v1/campaigns/eng-1/rea-analyses') {
+        return {body: {data: analyses}};
+      }
+      if (ctx.method === 'GET' && ctx.path.startsWith('/api/v1/rea-analyses/')) {
+        const id = ctx.path.split('/').pop() ?? '';
+        const found = analyses.find((item) => item.id === id);
+        if (!found) {
+          return {
+            status: 404,
+            body: {error: {code: 'not_found', message: 'analysis not found'}},
+          };
+        }
+        return {body: found};
+      }
+      if (
+        ctx.method === 'POST' &&
+        ctx.path === '/api/v1/campaigns/eng-1/rea-analyses'
+      ) {
+        const body = (ctx.body ?? {}) as Record<string, unknown>;
+        const created = {
+          id: 'rea-2',
+          engagement_id: 'eng-1',
+          artifact_id: String(body.artifact_id ?? ''),
+          provider_id: String(body.provider_id ?? ''),
+          target_kind: String(body.target_kind ?? 'mobile_android'),
+          status: 'queued',
+          request_json: '{}',
+          coverage_json: '{}',
+          evidence_ids: [],
+          limitations: [],
+          created_at: '2026-12-19T00:00:00Z',
+          updated_at: '2026-12-19T00:00:00Z',
+        };
+        analyses = [...analyses, created];
+        return {
+          status: 202,
+          body: {
+            analysis_id: 'rea-2',
+            job_id: 'job-2',
+            status: 'queued',
+            engagement_id: 'eng-1',
+            artifact_id: created.artifact_id,
+            provider_id: created.provider_id,
+            target_kind: created.target_kind,
+          },
+        };
       }
       if (ctx.method === 'GET' && ctx.path === '/api/v1/campaigns/eng-1/evidence') {
         return {
@@ -638,12 +702,57 @@ test.describe('V4 platform settings, evidence and artifact UI', () => {
     await page.getByRole('tab', {name: 'Platforms'}).click();
 
     // Workspace sections and IAP ledger load from the mocked API.
+    await expect(page.getByRole('heading', {name: 'REA artifact analyses'})).toBeVisible();
     await expect(page.getByRole('heading', {name: 'Platform labs'})).toBeVisible();
     await expect(page.getByRole('heading', {name: 'MITM capture sessions'})).toBeVisible();
     await expect(page.getByRole('heading', {name: 'IAP ledger and proof'})).toBeVisible();
     await expect(page.getByRole('heading', {name: 'Target evidence'})).toBeVisible();
     await expect(page.getByRole('cell', {name: 'coins-100', exact: true})).toBeVisible();
     await expect(page.getByRole('cell', {name: 'GEM', exact: true})).toBeVisible();
+
+    // REA analyses list, detail view and enqueue flow.
+    const reaRow = page.getByTestId('rea-analysis-row-rea-1');
+    await expect(reaRow).toContainText('Completed');
+    await expect(reaRow).toContainText('ev-1');
+    await expect(reaRow).toContainText('static analysis only');
+    await reaRow.getByRole('button', {name: 'View details'}).click();
+    await expect(page.getByTestId('rea-analysis-detail')).toContainText('app-1');
+    await expect
+      .poll(() =>
+        requests.some(
+          (req) =>
+            req.method === 'GET' && req.path === '/api/v1/rea-analyses/rea-1',
+        ),
+      )
+      .toBe(true);
+
+    await page.locator('#rea-artifact-id').fill('app-1');
+    await page.locator('#rea-target-kind').selectOption('mobile_android');
+    await page.locator('#rea-provider-id').fill('rea-1');
+    await page.locator('#rea-command').selectOption('inspect-android-package');
+    await page.getByRole('button', {name: 'Queue analysis'}).click();
+    await expect(page.getByTestId('rea-queued-result')).toContainText('rea-2');
+    const queuedRequest = requests.find(
+      (req) =>
+        req.method === 'POST' &&
+        req.path === '/api/v1/campaigns/eng-1/rea-analyses',
+    );
+    expect(queuedRequest?.body).toEqual(
+      expect.objectContaining({
+        artifact_id: 'app-1',
+        target_kind: 'mobile_android',
+        provider_id: 'rea-1',
+        command: 'inspect-android-package',
+      }),
+    );
+    await expect
+      .poll(() =>
+        requests.some(
+          (req) =>
+            req.method === 'GET' && req.path === '/api/v1/rea-analyses/rea-2',
+        ),
+      )
+      .toBe(true);
 
     // Masked evidence by default: raw sentinel is absent from DOM and storage.
     const evidenceRow = page.getByTestId('evidence-row-ev-1');
@@ -668,6 +777,10 @@ test.describe('V4 platform settings, evidence and artifact UI', () => {
     await expect(page.getByTestId('evidence-raw-ev-1')).toContainText(
       'TARGET-EVIDENCE-SENTINEL',
     );
+    await expect(page.getByTestId('evidence-raw-ev-1')).toBeFocused();
+    await expect(page.getByTestId('evidence-announcement')).toHaveText(
+      EN.PlatformEvidence.revealAnnouncement,
+    );
     expect(rawCalls).toBe(1);
     expect(
       requests.filter(
@@ -686,6 +799,17 @@ test.describe('V4 platform settings, evidence and artifact UI', () => {
     expect(JSON.stringify(storageAfter)).not.toContain('TARGET-EVIDENCE-SENTINEL');
     expect(Object.prototype.hasOwnProperty.call(storageAfter, 'ev-1')).toBe(false);
     expect(page.url()).not.toContain('TARGET-EVIDENCE-SENTINEL');
+
+    await evidenceRow.getByRole('button', {name: 'Hide raw'}).click();
+    await expect(
+      evidenceRow.getByRole('button', {name: 'Reveal raw'}),
+    ).toBeFocused();
+    await expect(page.getByTestId('evidence-announcement')).toHaveText(
+      EN.PlatformEvidence.hideAnnouncement,
+    );
+    expect(await page.locator('body').innerText()).not.toContain(
+      'TARGET-EVIDENCE-SENTINEL',
+    );
 
     // Upload 413 and 415 map to localized messages, not raw server bodies.
     const uploadTooLarge = EN.Platforms.uploadErrorTooLarge;

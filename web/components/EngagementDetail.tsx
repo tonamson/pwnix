@@ -48,6 +48,7 @@ import EvidenceViewer from '@/components/EvidenceViewer';
 import IAPLedgerPanel from '@/components/IAPLedgerPanel';
 import MITMPanel from '@/components/MITMPanel';
 import PlatformLabPanel from '@/components/PlatformLabPanel';
+import REAAnalysisPanel from '@/components/REAAnalysisPanel';
 import ScopePolicyPanel from '@/components/ScopePolicyPanel';
 import SupervisorChat from '@/components/SupervisorChat';
 
@@ -702,6 +703,7 @@ export default function EngagementDetail({
         <TabsContent value="platforms">
           <div className="space-y-6">
             <AppArtifactPanel engagementId={engagement.id} />
+            <REAAnalysisPanel engagementId={engagement.id} />
             <PlatformLabPanel engagementId={engagement.id} />
             <MITMPanel engagementId={engagement.id} />
             <IAPLedgerPanel engagementId={engagement.id} />

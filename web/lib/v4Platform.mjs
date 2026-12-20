@@ -46,21 +46,16 @@ export const LAB_KIND_LABEL_KEYS = {
   xenforo: 'labKindXenforo',
 };
 
-const CAPABILITY_STATUS_KEYS = {
-  available: 'statusAvailable',
-  unavailable: 'statusUnavailable',
-  license_gated: 'statusLicenseGated',
-  unverified: 'statusUnverified',
-  skipped: 'statusSkipped',
-};
-
-const CAPABILITY_STATUS_TONES = {
-  available: 'success',
-  unavailable: 'danger',
-  license_gated: 'warning',
-  unverified: 'warning',
-  skipped: 'neutral',
-};
+export const REA_ANALYSIS_COMMANDS = [
+  'inspect-artifact',
+  'analyze-javascript-application',
+  'inspect-android-package',
+  'inspect-il2cpp-metadata',
+  'inspect-managed-artifact',
+  'inspect-sqlite-database',
+  'list-electron-targets',
+  'inspect-electron-page',
+];
 
 const STATUS_LABEL_KEYS = {
   declared: 'statusDeclared',
@@ -69,6 +64,7 @@ const STATUS_LABEL_KEYS = {
   available: 'statusAvailable',
   unavailable: 'statusUnavailable',
   license_gated: 'statusLicenseGated',
+  unverified: 'statusUnverified',
   skipped: 'statusSkipped',
   disabled: 'statusDisabled',
   queued: 'statusQueued',
@@ -98,16 +94,76 @@ const STATUS_LABEL_KEYS = {
   cancelled: 'statusCancelled',
   draft: 'statusDraft',
   reset: 'statusReset',
+  uploaded: 'statusUploaded',
+  validated: 'statusValidated',
+  quarantined: 'statusQuarantined',
+  planned: 'statusPlanned',
+  building: 'statusBuilding',
+  starting: 'statusStarting',
+  stopping: 'statusStopping',
+  archived: 'statusArchived',
+  invalid: 'statusInvalid',
 };
 
+const STATUS_TONES = {
+  available: 'success',
+  verified: 'success',
+  completed: 'success',
+  active: 'success',
+  authorized: 'success',
+  validated: 'success',
+  ready: 'success',
+  paid: 'success',
+  granted: 'success',
+  captured: 'success',
+  retained: 'success',
+  report_included: 'success',
+  unavailable: 'danger',
+  failed: 'danger',
+  rejected: 'danger',
+  invalid: 'danger',
+  revoked: 'danger',
+  quarantined: 'warning',
+  expired: 'warning',
+  license_gated: 'warning',
+  unverified: 'warning',
+  pending: 'warning',
+  queued: 'warning',
+  stopping: 'warning',
+  refunded: 'warning',
+  replayed: 'warning',
+  consumed: 'warning',
+  uploaded: 'info',
+  running: 'info',
+  pulling: 'info',
+  starting: 'info',
+  building: 'info',
+  created: 'info',
+  issued: 'info',
+  declared: 'neutral',
+  skipped: 'neutral',
+  disabled: 'neutral',
+  archived: 'neutral',
+  stopped: 'neutral',
+  offline: 'neutral',
+  draft: 'neutral',
+  reset: 'neutral',
+  cancelled: 'neutral',
+  planned: 'neutral',
+  purged: 'neutral',
+};
+
+export const KNOWN_STATUS_VALUES = Object.keys(STATUS_LABEL_KEYS);
+
 export function capabilityStatusKey(status) {
-  const key = String(status ?? '').trim().toLowerCase();
-  return CAPABILITY_STATUS_KEYS[key] ?? '';
+  return statusLabelKey(status);
 }
 
 export function capabilityStatusTone(status) {
-  const key = capabilityStatusKey(status);
-  return key ? CAPABILITY_STATUS_TONES[String(status ?? '').trim().toLowerCase()] ?? 'neutral' : 'neutral';
+  const key = statusLabelKey(status);
+  if (!key) return 'neutral';
+  const normalized = String(status ?? '').trim().toLowerCase();
+  return STATUS_TONES[normalized] ?? 'neutral';
 }
 
 // statusLabelKey only maps known server enum values to translations. Unknown
@@ -116,6 +172,58 @@ export function capabilityStatusTone(status) {
 export function statusLabelKey(status) {
   const key = String(status ?? '').trim().toLowerCase();
   return STATUS_LABEL_KEYS[key] ?? '';
+}
+
+export function reaAnalysisValidation(draft) {
+  const errors = {};
+  const artifactId = typeof draft?.artifact_id === 'string' ? draft.artifact_id.trim() : '';
+  if (!artifactId) {
+    errors.artifact_id = 'artifactIdRequired';
+  }
+  const targetKind = typeof draft?.target_kind === 'string' ? draft.target_kind.trim() : '';
+  if (targetKind && !ARTIFACT_TARGET_KINDS.includes(targetKind)) {
+    errors.target_kind = 'targetKindInvalid';
+  }
+  const command = typeof draft?.command === 'string' ? draft.command.trim() : '';
+  if (command && !REA_ANALYSIS_COMMANDS.includes(command)) {
+    errors.command = 'commandInvalid';
+  }
+  for (const field of ['max_bytes', 'timeout_seconds']) {
+    const raw = draft?.[field];
+    if (raw === undefined || raw === null || String(raw).trim() === '') continue;
+    const parsed = Number(raw);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      errors[field] = field === 'max_bytes' ? 'maxBytesInvalid' : 'timeoutSecondsInvalid';
+    }
+  }
+  return errors;
+}
+
+export function reaAnalysisCreatePayload(draft) {
+  const artifactId = typeof draft?.artifact_id === 'string' ? draft.artifact_id.trim() : '';
+  const payload = {artifact_id: artifactId};
+  for (const field of [
+    'provider_id',
+    'target_kind',
+    'run_id',
+    'node_id',
+    'scope_ref',
+    'approval_id',
+    'finding_id',
+    'command',
+  ]) {
+    const value = typeof draft?.[field] === 'string' ? draft[field].trim() : '';
+    if (value) payload[field] = value;
+  }
+  for (const field of ['max_bytes', 'timeout_seconds']) {
+    const raw = draft?.[field];
+    if (raw === undefined || raw === null || String(raw).trim() === '') continue;
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed > 0) {
+      payload[field] = parsed;
+    }
+  }
+  return payload;
 }
 
 export function artifactUploadErrorKey(error) {
