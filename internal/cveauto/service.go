@@ -98,6 +98,7 @@ type Service struct {
 	Fetcher    *Fetcher
 	Techniques func(ctx context.Context) ([]agents.DistillerTechnique, error)
 	ProbeTools func() []string
+	Promoter   AIPromoter
 	Now        func() time.Time
 	locks      *cveLockRegistry
 }
