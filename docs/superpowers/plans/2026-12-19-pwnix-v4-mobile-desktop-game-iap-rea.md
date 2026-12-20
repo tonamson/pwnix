@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status: IN PROGRESS — Task 1 merged (`1a144d0`, independent reviewer APPROVED).** Task 1 baseline/contract gate (`internal/v4contract`, baseline report) is on `main`; baseline latest migration `00024_engagement_test_type.sql`, next free `00025`; V3 Tasks 9–13 absence documented as reconciliation gaps. Tasks 2–16 NOT STARTED.
+**Status: IN PROGRESS — Tasks 1–2 merged.** Task 1 baseline/contract gate (`1a144d0`, reviewer APPROVED). Task 2 migration `00025_v4_mobile_desktop.sql`, domain/store and canonical platform errors merged at `aa3a5c5` plus review-fix commit `641bf7c` (reviewer APPROVED after fix loop: V4-only target evidence kinds, validated-artifact binding with FK, REAProvider pin validation fail-closed, creation/terminal state invariants; `go test ./internal/domain ./internal/store ./internal/platform ./internal/v4contract -count=1` PASS). Tasks 3–16 remaining (Task 3/4 in flight).
 
 **Goal:** Deliver phase C: pinned REA static analysis with a dedicated `rea_analyst` role, lazy mobile/Android/desktop/MITM/UI tool tiers, a game/IAP lab fixture, server/API-first impact proof, authorized target evidence capture with scoped raw-evidence exemption, and V3 coverage/lab/trigger/Telegram integration.
 
@@ -136,7 +136,7 @@ func (s *Store) UpdateEvidenceCustody(ctx context.Context, id string, status Cus
 Also: `REAProvider`, `REAAnalysis`, `AppArtifact`, `PlatformTarget`, `MobileDevice`, `MobileAppAuthorization`, `Capability`, `ToolProfile`, `MITMSession`, `IAPFixture/SKU/Order/Receipt/LedgerEntry`, `ImpactProof` with `Validate()`/state transitions.
 
 **Steps:**
-- [ ] 1. Write failing tests: `TestV4MigrationUpDown` (goose up/down/up; all tables and FKs); `TestTargetEvidenceRejectsOperatorClass` (expects `operator_secret_detected`); `TestTargetEvidenceRoundTrip` (raw never in DB plaintext; `secret_class=target_evidence`, custody transitions); `TestV4StateTransitions` (`queued→running→completed`, invalid transition rejected); `TestV4ErrorCodesUnique`.
+- [x] 1. Write failing tests: `TestV4MigrationUpDown` (goose up/down/up; all tables and FKs); `TestTargetEvidenceRejectsOperatorClass` (expects `operator_secret_detected`); `TestTargetEvidenceRoundTrip` (raw never in DB plaintext; `secret_class=target_evidence`, custody transitions); `TestV4StateTransitions` (`queued→running→completed`, invalid transition rejected); `TestV4ErrorCodesUnique`.
 
 ```go
 func TestTargetEvidenceRejectsOperatorClass(t *testing.T) {
@@ -150,10 +150,10 @@ func TestTargetEvidenceRoundTrip(t *testing.T) {
     require.Error(t, st.UpdateEvidenceCustody(ctx, ev.ID, domain.CustodyPurged))
 }
 ```
-- [ ] 2. Run: `docker compose run --rm gotool go test ./internal/domain ./internal/store -run 'TestV4|TestTargetEvidence' -count=1` — expected FAIL.
-- [ ] 3. Implement the migration exactly as spec §12 (all tables/columns/checks/indexes), domain validators, store CRUD/state transitions, and the full canonical error-code set from spec §16.
-- [ ] 4. Verify: `docker compose run --rm gotool go test ./internal/domain ./internal/store -count=1`; full `go test ./internal/... -count=1`; `go vet ./...`; `gofmt -l .` empty.
-- [ ] 5. Commit: `git add internal/store/migrations internal/domain internal/store internal/platform && git commit -m "feat(v4): add mobile desktop evidence schema and store"`
+- [x] 2. Run: `docker compose run --rm gotool go test ./internal/domain ./internal/store -run 'TestV4|TestTargetEvidence' -count=1` — expected FAIL.
+- [x] 3. Implement the migration exactly as spec §12 (all tables/columns/checks/indexes), domain validators, store CRUD/state transitions, and the full canonical error-code set from spec §16.
+- [x] 4. Verify: `docker compose run --rm gotool go test ./internal/domain ./internal/store -count=1`; full `go test ./internal/... -count=1`; `go vet ./...`; `gofmt -l .` empty.
+- [x] 5. Commit: `git add internal/store/migrations internal/domain internal/store internal/platform && git commit -m "feat(v4): add mobile desktop evidence schema and store"`
 
 ---
 
