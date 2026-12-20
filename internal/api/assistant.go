@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 const (
@@ -64,6 +65,8 @@ type assistantMessageResponse struct {
 	ContextJSON   json.RawMessage `json:"context_json"`
 	UsageRecordID string          `json:"usage_record_id"`
 	CreatedAt     time.Time       `json:"created_at"`
+	// FeedbackRating is the operator rating (1, -1) or 0 when unrated.
+	FeedbackRating int `json:"feedback_rating"`
 }
 
 func assistantMessageResponseFrom(m domain.AssistantMessage) assistantMessageResponse {
@@ -212,9 +215,12 @@ func (s *Server) listAssistantMessages(w http.ResponseWriter, r *http.Request) {
 		writeAssistantStoreErr(w, err, "assistant thread not found")
 		return
 	}
+	ratings := s.chatFeedbackRatings(r.Context(), store.ChatSourceAssistant, threadID)
 	out := make([]assistantMessageResponse, 0, len(messages))
 	for _, message := range messages {
-		out = append(out, assistantMessageResponseFrom(message))
+		resp := assistantMessageResponseFrom(message)
+		resp.FeedbackRating = ratings[message.ID]
+		out = append(out, resp)
 	}
 	writeJSON(w, http.StatusOK, assistantMessageListResponse{Data: out, NextBefore: assistantCursorString(next)})
 }
@@ -397,6 +403,7 @@ func (s *Server) listAssistantActions(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
+	s.syncChatRewards(r.Context(), threadID)
 	actions, err := s.deps.Store.ListAssistantActionsByThread(r.Context(), threadID, statuses, limit)
 	if err != nil {
 		writeAssistantStoreErr(w, err, "assistant thread not found")

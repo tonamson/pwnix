@@ -2830,5 +2830,11 @@
     "roleOperator": "Operator",
     "roleAssistant": "Assistant",
     "messageListLabel": "Assistant conversation"
+  },
+  "ChatFeedback": {
+    "groupLabel": "Rate this reply",
+    "thumbsUp": "Helpful reply",
+    "thumbsDown": "Unhelpful reply",
+    "saveError": "Could not save your rating. Please try again."
   }
 }

@@ -509,7 +509,7 @@ func TestSupervisorMessageRoutes(t *testing.T) {
 	require.Equal(t, "job-sup-1", accepted["job_id"])
 	msg, ok := accepted["message"].(map[string]any)
 	require.True(t, ok)
-	require.ElementsMatch(t, []string{"id", "thread_id", "role", "content_json", "agent_run_id", "usage_record_id", "created_at"}, mapKeys(msg))
+	require.ElementsMatch(t, []string{"id", "thread_id", "role", "content_json", "agent_run_id", "usage_record_id", "created_at", "feedback_rating"}, mapKeys(msg))
 	require.NotEmpty(t, msg["id"])
 	require.Equal(t, threadID, msg["thread_id"])
 	require.Equal(t, "operator", msg["role"])

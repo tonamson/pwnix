@@ -32,6 +32,7 @@ import type {
   AssistantMessage,
   AssistantPostResponse,
   AssistantThread,
+  ChatFeedbackRating,
   AttackStep,
   AuditExportResponse,
   CampaignPolicy,
@@ -403,6 +404,24 @@ export function postSupervisorMessage(
     apiPaths.supervisorThreadMessages(threadId),
     jsonInit('POST', {content: payload}),
   );
+}
+
+// Operator thumbs up/down on an assistant reply. rating 0 clears the rating.
+export async function setChatMessageFeedback(
+  kind: 'supervisor' | 'assistant',
+  threadId: string,
+  messageId: string,
+  rating: ChatFeedbackRating,
+): Promise<void> {
+  const path =
+    kind === 'supervisor'
+      ? apiPaths.supervisorMessageFeedback(threadId, messageId)
+      : apiPaths.assistantMessageFeedback(threadId, messageId);
+  if (rating === 0) {
+    await apiFetch<null>(path, {method: 'DELETE'});
+    return;
+  }
+  await apiFetch(path, jsonInit('PUT', {rating}));
 }
 
 // ---------------------------------------------------------------------------

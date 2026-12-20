@@ -2830,5 +2830,11 @@
     "roleOperator": "Người vận hành",
     "roleAssistant": "Trợ lý",
     "messageListLabel": "Cuộc trò chuyện với trợ lý"
+  },
+  "ChatFeedback": {
+    "groupLabel": "Đánh giá câu trả lời này",
+    "thumbsUp": "Câu trả lời hữu ích",
+    "thumbsDown": "Câu trả lời chưa hữu ích",
+    "saveError": "Chưa lưu được đánh giá. Vui lòng thử lại."
   }
 }
