@@ -224,7 +224,7 @@ func TestEVMInspectNativeAndTokens(t *testing.T) {
 	srv, state := newFakeEVM(t, state)
 	defer srv.Close()
 	_, wallet := testWallet(t)
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	ad, err := evm.New(evm.Config{RPC: srv.URL, ChainID: 31337, TokenAllowlist: []string{tokenA, tokenB}, Now: func() time.Time { return now }})
 	require.NoError(t, err)
 	require.Equal(t, impactproof.ChainEVM, ad.Chain())

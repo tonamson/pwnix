@@ -170,7 +170,7 @@ func TestBitcoinInspectUTXOsAndNoTokenAssets(t *testing.T) {
 	}
 	srv, state := newFakeBitcoin(t, state)
 	defer srv.Close()
-	now := time.Date(2026, 12, 21, 14, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	ad, err := bitcoin.New(bitcoin.Config{RPC: srv.URL, ExpectedChain: "regtest", Now: func() time.Time { return now }})
 	require.NoError(t, err)
 	require.Equal(t, impactproof.ChainBitcoin, ad.Chain())

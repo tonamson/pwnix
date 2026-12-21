@@ -209,7 +209,7 @@ func TestSolanaInspectSPLAndToken2022Skip(t *testing.T) {
 	}
 	srv, state := newFakeSolana(t, state)
 	defer srv.Close()
-	now := time.Date(2026, 12, 21, 13, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	ad, err := solana.New(solana.Config{RPC: srv.URL, ExpectedGenesis: "test-genesis", Now: func() time.Time { return now }})
 	require.NoError(t, err)
 	require.Equal(t, impactproof.ChainSolana, ad.Chain())
