@@ -117,11 +117,14 @@ are redacted with the operator redactor.
 | `POST` | `/api/v1/campaigns/{id}/briefs/{version}/confirm` | Operator-only; `200`, `409 campaign_conflict` on stale/tamper/replay. |
 | `GET` | `/api/v1/campaigns/{id}/plans` | Plan/iteration history. |
 | `POST` | `/api/v1/campaigns/{id}/plans/{plan_id}/confirm` | Operator-only; `200` with `run_id`/state; `409` mismatch/stale. |
-| `POST` | `/api/v1/campaigns/{id}/scope-proposals/{proposal_id}/confirm` | Optional `{attestation}` must match stored attestation when provided; `409` on replay/ownership failure. |
+| `POST` | `/api/v1/campaigns/{id}/scope-proposals/{proposal_id}/confirm` | Operator-typed `{attestation}` is required and must match the stored proposal attestation (missing/blank/mismatch `400`); `409` on replay/ownership failure. |
 | `POST` | `/api/v1/campaigns/{id}/report-waiver` | `{reason}` ≥ 10 chars; stores audited waiver; `409` duplicate. |
 | `GET` | `/api/v1/campaigns/{id}/coverage` | Filters `kind`, `status`, `run_id`; invalid filters `400`; returns summary + parsed/redacted items. |
 | `GET` | `/api/v1/campaigns/{id}/iterations` | Iterations/plans with linked run status. |
 | `GET` | `/api/v1/campaigns/{id}/labs` | Labs (V3 + V4 platform rows) with redacted spec and masked seed classes. |
+| `POST` | `/api/v1/campaigns/{id}/labs` | Creates a V3 lab (`kind=source_build\|replica_service\|owner_manual`, `source_artifact_id`, `service_name`, `port`, optional `plan_id`/`source_path`/`seed_accounts`; V3 and V4 request shapes are validated separately); returns `201` with masked credentials refs. |
+| `POST` | `/api/v1/campaigns/{id}/labs/source` | Uploads one untrusted ZIP/tar source archive (multipart `file`, bounded by the lab source limit) to the artifact store and returns `{artifact_id, size, sha256, media_type}` for `source_artifact_id`. |
+| `POST` | `/api/v1/campaigns/{id}/labs/{lab_id}/promote` | Verified V3 lab only; requires `{opsec_plan}` (optional `goal_summary`), proposes a follow-up live plan (`201`, status `proposed`) that still requires normal operator plan confirmation; non-verified lab `409`. |
 | `POST` | `/api/v1/campaigns/{id}/labs/{lab_id}/start\|stop\|replay` | Enqueues `campaign_lab_replay` via the engine enqueuer (202 `{job_id, ...}`); V3 replay requires a ready/running/verified lab and an approved/running plan; ownership is checked (404). |
 | `GET` | `/api/v1/campaigns/{id}/triggers` | Trigger history with redacted payload and Telegram notified/error state. |
 | `GET` | `/api/v1/campaigns/{id}/events` | SSE stream filtered to events whose payload references this `engagement_id` (supports `Last-Event-ID` / `after_seq`). |
@@ -304,14 +307,20 @@ EN and VI; no dynamic `[id]` route). Components:
   text and localized conflict errors, convergence/waiver card, Supervisor chat,
   evidence viewer semantics, version history.
 - `CoveragePanel` — kind/status/run filters, impact ladder, gaps/chains/goals,
-  evidence links, metadata details.
-- `LabReplayPanel` — source artifact reference input, lab status/spec safe
-  fields, masked seed accounts, start/replay/stop actions, promote-to-live
-  gated to `verified` labs with no fake live action.
+  clickable evidence links (each ref is an accessible anchor to the
+  `#evidence-viewer` section that focuses the matching evidence row), metadata
+  details.
+- `LabReplayPanel` — source archive upload (artifact id, masked as untrusted)
+  plus source artifact reference/service/port inputs and a real create-lab
+  action, lab status/spec safe fields, masked seed accounts, start/replay/stop
+  actions; promote-to-live is disabled unless the lab is `verified`, requires
+  an operator-typed live OPSEC plan, and proposes a real follow-up plan for
+  operator confirmation (no fake live action).
 - `TriggerPanel` — lab/live triggers, milestone, Telegram delivery state,
   redacted payload.
 - `CampaignSkillsPanel` + `CampaignSkillsViewer` — read-only embedded skills
-  listing role/version/hash/content.
+  listing role/version/hash/content; the viewer is also mounted in Settings at
+  `/[locale]/settings/skills` (Skills tab).
 - `Sidebar` adds `/campaigns`; `EngagementDetail` adds an additive Campaign tab
   linking to `/campaigns?engagement_id=…`.
 - Security: no raw HTML (`dangerouslySetInnerHTML` banned), no secrets in
@@ -340,9 +349,13 @@ is already merged on main and applied migrations `00001`–`00026` were not edit
   tools cannot confirm briefs/plans/scope, approve, waive or expand scope.
   Tests cover malicious objective/tool output and self-approval attempts.
 - **No plan/prompt/secret leakage**: outbound target-facing payloads/plan
-  prompts follow existing provenance rules; campaign events, coverage
-  metadata, lab/trigger JSON and API responses are redacted; errors are
-  sanitized.
+  prompts follow existing provenance rules; campaign operator text and JSON are
+  redacted before validation/canonical hashing and stored rows, audit events,
+  SSE payloads, coverage metadata, lab/trigger JSON and API responses are
+  redacted; errors are sanitized. Authorized target evidence is retained in the
+  evidence service and remains readable only through authenticated
+  evidence/reveal flows (never blanket-hidden, never persisted as plaintext in
+  campaign rows).
 - **Common errors**:
   - `409 campaign_conflict` — stale/replayed/tampered confirmation, wrong
     snapshot/content hash, proposal not owned, duplicate waiver, or replaying
@@ -363,8 +376,9 @@ is already merged on main and applied migrations `00001`–`00026` were not edit
   authorized metadata event; no C mobile/desktop execution or D crypto sweep
   execution (hooks only); real Docker/XenForo/TELEGRAM live gates are
   documented as skipped unless explicitly provisioned; V3 Tasks 1–8 were
-  merged-verified without a reviewer ledger and Tasks 9–13 were implemented on
-  an isolated branch pending independent review/merge.
+  merged-verified without a reviewer ledger and Tasks 9–13 (including
+  independent-review fixes) remain on an isolated branch pending independent
+  re-review/merge.
 
 ## 14. Verification commands
 

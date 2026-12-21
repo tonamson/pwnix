@@ -78,9 +78,12 @@ curl -fsS http://127.0.0.1:8787/api/v1/health
 
 ## 5. Lab-first replay and live promotion
 
-1. Ensure the lab spec references an owner source artifact (or safe replica)
-   and vault `credential_ref`s for seeded test accounts; never enter plaintext
-   passwords in chat or lab notes.
+1. In the Lab panel, either enter an owner source artifact ID or upload a ZIP/tar
+   source archive (`POST /api/v1/campaigns/{id}/labs/source`, stored as an
+   untrusted artifact) and create the lab (`POST /api/v1/campaigns/{id}/labs`
+   with `source_artifact_id`, `service_name`, `port`); never enter plaintext
+   passwords in chat or lab notes. Seeded accounts reference vault
+   `credential_ref`s and stay masked in the UI/API.
 2. Start the lab from the Lab panel or `POST /api/v1/campaigns/{id}/labs/{lab_id}/start`.
    The engine builds/starts an isolated internal lab workload (no external
    egress).
@@ -90,9 +93,14 @@ curl -fsS http://127.0.0.1:8787/api/v1/health
    with `lab_victim_browser_unavailable`, `lab_victim_interaction_unavailable`
    or `lab_victim_interaction_missing` and never emits a fake trigger.
 4. Stop the lab after replay; cleanup is recorded (`campaign_lab_cleanup`).
-5. **Promote to live** is disabled until a lab is `verified`; it tells the
-   operator to confirm a live plan. Do not bypass lab/live gates; live actions
-   still require approved scope/policy/approvals and OPSEC/caps.
+5. **Promote to live** is disabled until a lab is `verified` with a truthful
+   reason on the control. For a verified lab, type a low-noise live OPSEC plan
+   and click Promote; the UI calls
+   `POST /api/v1/campaigns/{id}/labs/{lab_id}/promote`, which proposes a
+   follow-up live plan (`status=proposed`) with the lab id/OPSEC plan in its
+   plan/reason JSON. The plan still requires the normal operator **Confirm
+   plan** gate before any live run starts. Do not bypass lab/live gates; live
+   actions still require approved scope/policy/approvals and caps.
 
 ## 6. Triggers and Telegram delivery
 
