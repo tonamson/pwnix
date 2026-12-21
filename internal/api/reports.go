@@ -283,7 +283,10 @@ func (s *Server) reportDeps() report.Deps {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	return report.Deps{Store: s.deps.Store, Artifacts: s.deps.Artifacts, Now: nowFn}
+	return report.Deps{
+		Store: s.deps.Store, Artifacts: s.deps.Artifacts,
+		Redactor: s.v4Redactor(), Evidence: s.deps.Evidence, Now: nowFn,
+	}
 }
 
 func parseReportLangParam(raw string) (string, error) {

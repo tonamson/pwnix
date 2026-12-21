@@ -95,6 +95,9 @@ func (s *Server) v4Redactor() *vault.Redactor {
 	if s != nil && s.deps.EvidenceStore != nil && s.deps.EvidenceStore.Base != nil {
 		return s.deps.EvidenceStore.Base.Clone()
 	}
+	if s != nil && s.deps.Evidence != nil && s.deps.Evidence.Redactor != nil {
+		return s.deps.Evidence.Redactor.Clone()
+	}
 	return vault.NewRedactor()
 }
 

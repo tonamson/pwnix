@@ -252,6 +252,47 @@ func (s *Store) UpdateFindingStatusTx(ctx context.Context, conn *sql.Conn, id st
 	return nil
 }
 
+// UpdateFindingMetadata replaces findings.metadata_json after validating it is
+// a bounded JSON object. Traffic evidence binding metadata (IDs, hashes and
+// masked previews only) is persisted through this method; raw evidence is
+// never placed in metadata.
+func (s *Store) UpdateFindingMetadata(ctx context.Context, id, metadataJSON string, updatedAt time.Time) error {
+	if strings.TrimSpace(metadataJSON) == "" {
+		metadataJSON = "{}"
+	}
+	if err := validateFindingJSONColumn("metadata_json", metadataJSON, "object"); err != nil {
+		return err
+	}
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE findings SET metadata_json=?, updated_at=? WHERE id=?`,
+		metadataJSON, formatTime(updatedAt), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// DeleteFinding removes a finding row. It is used only to compensate a failed
+// finding-creation flow (for example when traffic evidence binding fails)
+// before any dependent evidence rows are attached; dependent pocs cascade and
+// evidence.finding_id is set NULL by the schema. Callers must clean up any
+// evidence rows they created first.
+func (s *Store) DeleteFinding(ctx context.Context, id string) error {
+	res, err := s.db.ExecContext(ctx, `DELETE FROM findings WHERE id=?`, id)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // UpdateFindingVerificationTx updates status, verification_record_json and
 // updated_at inside an existing transaction connection.
 func (s *Store) UpdateFindingVerificationTx(ctx context.Context, conn *sql.Conn, id string, status domain.FindingStatus, verificationRecordJSON string, updatedAt time.Time) error {

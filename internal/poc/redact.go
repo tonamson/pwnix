@@ -338,14 +338,22 @@ func sanitizeTextOnceWithRuntime(data []byte, redactor *vault.Redactor, opts San
 		return SanitizeResult{}, ErrRedactorRequired
 	}
 	res := SanitizeResult{Warnings: []string{}}
+	// Strip invalid UTF-8/format characters before attempting JSON decoding so
+	// obfuscated JSON (for example a C1 byte before a quoted key) still enters
+	// the structural JSON sanitizer on the first pass.
+	stripped := []byte(stripFormatChars(string(data)))
+	formatStripped := !bytes.Equal(stripped, data)
 	// JSON-aware structural sanitization comes first: parse valid JSON
 	// documents (any whitespace), recurse through objects/arrays/nested JSON
 	// strings/escaped layers, scrub header values and keep output valid JSON.
-	if root, _, ok := decodeJSONDocumentLayers(data, maxJSONSanitizeLayers); ok {
+	if root, _, ok := decodeJSONDocumentLayers(stripped, maxJSONSanitizeLayers); ok {
 		st := newSanitizeState(redactor, opts)
 		st.runtime = rt
+		if formatStripped {
+			st.count++
+		}
 		sanitized := sanitizeJSONValue(root, st, 0)
-		out := string(data)
+		out := string(stripped)
 		if st.count > 0 {
 			if encoded, err := encodeJSONDocument(sanitized); err == nil {
 				out = string(encoded)
@@ -585,16 +593,12 @@ func sanitizeText(data []byte, redactor *vault.Redactor, opts SanitizeOptions) (
 	if rt.expired() {
 		return failClosedSanitizeResult(res, "sanitize deadline exceeded"), ErrSanitizeDeadlineExceeded
 	}
+	stable := false
 	for pass := 0; pass < 4; pass++ {
-		if !hasResidualCredentialPattern(res.Data, redactor, opts) {
-			if rt.expired() {
-				return failClosedSanitizeResult(res, "sanitize deadline exceeded"), ErrSanitizeDeadlineExceeded
-			}
-			return res, nil
-		}
 		if rt.expired() {
 			return failClosedSanitizeResult(res, "sanitize deadline exceeded"), ErrSanitizeDeadlineExceeded
 		}
+		residual := hasResidualCredentialPattern(res.Data, redactor, opts)
 		next, nerr := sanitizeTextOnceWithRuntime(res.Data, redactor, opts, rt)
 		if nerr != nil {
 			if len(next.Data) == 0 {
@@ -608,11 +612,15 @@ func sanitizeText(data []byte, redactor *vault.Redactor, opts SanitizeOptions) (
 			return failClosedSanitizeResult(res, "sanitize deadline exceeded"), ErrSanitizeDeadlineExceeded
 		}
 		if bytes.Equal(next.Data, res.Data) {
+			stable = true
+			if !residual {
+				return res, nil
+			}
 			break
 		}
 		res.Data = next.Data
 	}
-	if hasResidualCredentialPattern(res.Data, redactor, opts) {
+	if !stable || hasResidualCredentialPattern(res.Data, redactor, opts) {
 		return failClosedSanitizeResult(res, "residual credential pattern blocked"), ErrResidualSecret
 	}
 	if rt.expired() {

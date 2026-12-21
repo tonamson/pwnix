@@ -15,6 +15,7 @@ import (
 
 	"pwnix/internal/artifacts"
 	"pwnix/internal/domain"
+	"pwnix/internal/evidence"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
 	"pwnix/internal/verify"
@@ -22,12 +23,14 @@ import (
 
 // Deps are the dependencies for building grounded reports. Verify and
 // Redactor are required for the U4 canonical/profile report paths and remain
-// optional for legacy M5 builders/exporters.
+// optional for legacy M5 builders/exporters. Evidence is optional and enables
+// authorized target-evidence raw entries in ZIP exports (ATEC).
 type Deps struct {
 	Store     *store.Store
 	Artifacts *artifacts.Store
 	Verify    *verify.Service
 	Redactor  *vault.Redactor
+	Evidence  *evidence.Service
 	Now       func() time.Time
 }
 

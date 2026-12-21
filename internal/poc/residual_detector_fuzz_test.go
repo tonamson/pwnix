@@ -48,6 +48,7 @@ func residualDetectorSeeds() []string {
 		"Authorization\u0080: Basic dXNlcjpwYXNz",
 		"Authorization\x80: Basic dXNlcjpwYXNz",
 		"Authorization\uFFFD: Basic dXNlcjpwYXNz",
+		"{\x9d\"00 pass!0000\":\"0\"}",
 		"Author\u0081ization: Basic dXNlcjpwYXNz",
 		"Author" + strings.Repeat(" ", 65) + "ization: Basic dXNlcjpwYXNz",
 		"Author" + strings.Repeat("\\\n", 65) + "ization: Basic dXNlcjpwYXNz",

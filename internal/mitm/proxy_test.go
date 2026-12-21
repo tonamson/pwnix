@@ -159,6 +159,7 @@ func newRunnableProxy(t *testing.T) (*Proxy, *fakeMITMRuntime, *MemoryCAStore) {
 	rules := mitmTestRules()
 	rt := &fakeMITMRuntime{}
 	certs := NewMemoryCAStore()
+	certs.Now = func() time.Time { return mitmFixedNow }
 	p := &Proxy{
 		ImageRef:     "pwnix-mitm:local",
 		Network:      "lab-v4-mitm",
@@ -596,7 +597,9 @@ func (s *failingDestroyCAStore) Destroy(ctx context.Context, engagementID string
 func TestMITMStopCADestroyFailureRetainsSessionForRetry(t *testing.T) {
 	ctx := context.Background()
 	p, rt, _ := newRunnableProxy(t)
-	certs := &failingDestroyCAStore{MemoryCAStore: NewMemoryCAStore()}
+	baseCAs := NewMemoryCAStore()
+	baseCAs.Now = func() time.Time { return mitmFixedNow }
+	certs := &failingDestroyCAStore{MemoryCAStore: baseCAs}
 	p.CAs = certs
 	sess, err := p.Start(ctx, Session{ID: "mitm-ca-fail", EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm"})
 	require.NoError(t, err)

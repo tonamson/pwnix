@@ -145,3 +145,101 @@ func TestDecodedJSONSecretSanitizeErrorIsFailClosedOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestResidualDetectorClauseAndLineBoundaries(t *testing.T) {
+	red := vault.NewRedactor()
+	opts := SanitizeOptions{RedactPII: true}
+	// A path token like /etc/passwd in an earlier field must not be joined
+	// across ';' or ',' to a later unrelated key's assignment.
+	for _, raw := range []string{
+		"- Artifact ID: `../../etc/passwd`; kind: artifact; provenance: ../../etc/passwd",
+		"- Detection Guidance: Alert on 200 to /admin without session\n- CVE References: CVE-2021-41773",
+		"- Default Budget Tokens: 50000",
+	} {
+		require.Nil(t, ScanCredentialResidual([]byte(raw), red, opts), raw)
+	}
+	// Split keywords and real assignments remain detected.
+	for _, raw := range []string{
+		"pass\nword: Hunter2!",
+		"Author\\\nization: Basic dXNlcjpwYXNz",
+		"foo: password\n: Hunter2!",
+		"id: foo; password: Hunter2!",
+	} {
+		require.NotEmpty(t, ScanCredentialResidual([]byte(raw), red, opts), raw)
+	}
+}
+
+func TestResidualDetectorCompoundSplitKeywordBoundaries(t *testing.T) {
+	red := vault.NewRedactor()
+	opts := SanitizeOptions{RedactPII: true}
+	cases := []struct {
+		name string
+		raw  string
+		leak string
+	}{
+		{"newline password plural", "pass\nwords: Hunter2!", "Hunter2!"},
+		{"newline password underscore suffix", "pass\nword_hash: Hunter2!", "Hunter2!"},
+		{"newline authorization underscore suffix", "Author\nization_header: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"},
+		{"comma split password", "pass,word: Hunter2!", "Hunter2!"},
+		{"semicolon split password", "pass;word: Hunter2!", "Hunter2!"},
+		{"comma split password compound suffix", "pass,word_hash: Hunter2!", "Hunter2!"},
+		{"semicolon split password compound suffix", "pass;word_hash: Hunter2!", "Hunter2!"},
+		{"comma split authorization compound suffix", "Author,ization_header: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"},
+		{"semicolon split authorization compound suffix", "Author;ization_header: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			labels := ScanCredentialResidual([]byte(tc.raw), red, opts)
+			require.Equal(t, []string{"credential_assignment"}, labels, tc.raw)
+			san, err := Sanitize([]byte(tc.raw), red, opts)
+			if err != nil {
+				require.ErrorIs(t, err, ErrResidualSecret, tc.raw)
+				return
+			}
+			require.NotContains(t, string(san.Data), tc.leak, tc.raw)
+			require.False(t, DetectResidualCredentialLeak(san.Data, red, opts), string(san.Data))
+			san2, err2 := Sanitize(san.Data, red, opts)
+			require.NoError(t, err2)
+			require.Equal(t, string(san.Data), string(san2.Data))
+			require.Zero(t, san2.RedactionCount)
+		})
+	}
+
+	for _, raw := range []string{
+		"- Detection Guidance: Alert on 200 to /admin without session\n- CVE References: CVE-2021-41773",
+		"session\nCVE References: CVE-2021-41773",
+		"- Artifact ID: `../../etc/passwd`; kind: artifact; provenance: ../../etc/passwd",
+		"- Default Budget Tokens: 50000",
+	} {
+		require.Nil(t, ScanCredentialResidual([]byte(raw), red, opts), raw)
+	}
+}
+
+func TestSanitizeInvalidUTF8QuotedKeyIdempotent(t *testing.T) {
+	red := vault.NewRedactor()
+	opts := SanitizeOptions{RedactPII: true}
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"leading C1 before sensitive key", "{\x9d\"00 pass!0000\":\"0\"}"},
+		{"leading C1 before authorization key", "{\x80\"00 pass!0000\":\"0\"}"},
+		{"C1 inside sensitive key", "{\"\x9d00 pass!0000\":\"0\"}"},
+		{"leading C1 before authorization header", "{\x9d\"Authorization\":\"Basic dXNlcjpwYXNz\"}"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			san, err := Sanitize([]byte(tc.raw), red, opts)
+			require.NoError(t, err, tc.raw)
+			require.True(t, utf8.Valid(san.Data), "%q => %q", tc.raw, san.Data)
+			require.False(t, DetectResidualCredentialLeak(san.Data, red, opts), "%q => %q", tc.raw, san.Data)
+			require.Contains(t, string(san.Data), redactedSecretPlaceholder, "%q => %q", tc.raw, san.Data)
+			require.NotContains(t, string(san.Data), `:"0"`, "%q => %q", tc.raw, san.Data)
+			require.NotContains(t, string(san.Data), "dXNlcjpwYXNz", "%q => %q", tc.raw, san.Data)
+			san2, err2 := Sanitize(san.Data, red, opts)
+			require.NoError(t, err2, "%q", tc.raw)
+			require.Equal(t, string(san.Data), string(san2.Data), "%q", tc.raw)
+			require.Zero(t, san2.RedactionCount, "%q", tc.raw)
+		})
+	}
+}
