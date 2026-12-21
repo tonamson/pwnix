@@ -6,9 +6,9 @@ import (
 	"bytes"
 	"compress/gzip"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"testing"
 
@@ -348,19 +348,286 @@ func TestExtractArchiveEnforcesLimits(t *testing.T) {
 	})
 }
 
-func TestExtractArchiveDeterministicOrderIndependentOfInputOrder(t *testing.T) {
-	// Extraction keeps member order; callers sort by path. This test documents
-	// that paths are normalized and unique regardless of archive order.
-	data := buildZipBytes(t,
-		zipTestEntry{Name: "z.txt", Body: []byte("z")},
-		zipTestEntry{Name: "a.txt", Body: []byte("a")},
-	)
-	files, _, err := extractTestArchive(t, "order.zip", data, DefaultLimits())
-	require.NoError(t, err)
-	paths := make([]string, 0, len(files))
-	for _, f := range files {
-		paths = append(paths, f.Path)
+func TestExtractArchiveReturnsDeterministicallySortedPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"reverse-input-order", buildZipBytes(t,
+			zipTestEntry{Name: "z.txt", Body: []byte("z")},
+			zipTestEntry{Name: "a.txt", Body: []byte("a")},
+		)},
+		{"forward-input-order", buildZipBytes(t,
+			zipTestEntry{Name: "a.txt", Body: []byte("a")},
+			zipTestEntry{Name: "z.txt", Body: []byte("z")},
+		)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			files, _, err := extractTestArchive(t, "order.zip", tc.data, DefaultLimits())
+			require.NoError(t, err)
+			paths := make([]string, 0, len(files))
+			for _, f := range files {
+				paths = append(paths, f.Path)
+			}
+			require.Equal(t, []string{"a.txt", "z.txt"}, paths)
+		})
 	}
-	sort.Strings(paths)
-	require.Equal(t, []string{"a.txt", "z.txt"}, paths)
+}
+
+// rawTarHeader builds one checksummed 512-byte tar header block so regression
+// tests can craft raw streams with GNU/PAX meta headers that tar.Writer hides.
+func rawTarHeader(name string, typeflag byte, size int64) []byte {
+	h := make([]byte, 512)
+	copy(h[0:100], name)
+	copy(h[100:108], []byte("0000644\x00"))
+	copy(h[108:116], []byte("0000000\x00"))
+	copy(h[116:124], []byte("0000000\x00"))
+	copy(h[124:136], []byte(fmt.Sprintf("%011o\x00", size)))
+	copy(h[136:148], []byte("00000000000\x00"))
+	for i := 148; i < 156; i++ {
+		h[i] = ' '
+	}
+	h[156] = typeflag
+	copy(h[257:263], []byte("ustar\x00"))
+	copy(h[263:265], []byte("00"))
+	var sum int64
+	for _, b := range h {
+		sum += int64(b)
+	}
+	copy(h[148:156], []byte(fmt.Sprintf("%06o\x00 ", sum)))
+	return h
+}
+
+func rawTarEntry(name string, typeflag byte, body []byte) []byte {
+	out := append([]byte{}, rawTarHeader(name, typeflag, int64(len(body)))...)
+	out = append(out, body...)
+	if rem := len(body) % 512; rem != 0 {
+		out = append(out, make([]byte, 512-rem)...)
+	}
+	return out
+}
+
+func rawTarBytes(parts ...[]byte) []byte {
+	out := []byte{}
+	for _, part := range parts {
+		out = append(out, part...)
+	}
+	return append(out, make([]byte, 1024)...)
+}
+
+func rawTarLongName(longPath string) []byte {
+	return rawTarEntry("././@LongLink", tar.TypeGNULongName, []byte(longPath+"\x00"))
+}
+
+func paxRecord(key, value string) []byte {
+	n := len(key) + len(value) + 3
+	for {
+		rec := fmt.Sprintf("%d %s=%s\n", n, key, value)
+		if len(rec) == n {
+			return []byte(rec)
+		}
+		n = len(rec)
+	}
+}
+
+func gzipRawTar(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	_, err := gz.Write(raw)
+	require.NoError(t, err)
+	require.NoError(t, gz.Close())
+	return buf.Bytes()
+}
+
+func TestExtractTarGzMetaHeadersCannotBypassCaps(t *testing.T) {
+	longPath := "pkg/" + strings.Repeat("x", 120) + "/file.go"
+
+	t.Run("entry-count-includes-meta-headers", func(t *testing.T) {
+		raw := rawTarBytes(
+			rawTarLongName(longPath),
+			rawTarLongName(longPath+"2"),
+			rawTarEntry("tiny.go", tar.TypeReg, []byte("package tiny\n")),
+		)
+		data := gzipRawTar(t, raw)
+		require.Less(t, len(data), 4096)
+		_, _, err := extractTestArchive(t, "meta-entries.tar.gz", data, withLimits(func(l *Limits) {
+			l.MaxArchiveEntries = 1
+		}))
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrArchiveRejected)
+		require.Contains(t, err.Error(), "entry_count")
+	})
+
+	t.Run("emitted-byte-stream-capped", func(t *testing.T) {
+		body := strings.Repeat("A", (1<<20)-1) + "\x00" // 1 MiB GNU longname body
+		raw := rawTarBytes(
+			rawTarLongName(strings.TrimSuffix(body, "\x00")),
+			rawTarEntry("tiny.go", tar.TypeReg, []byte("package tiny\n")),
+		)
+		data := gzipRawTar(t, raw)
+		require.Less(t, len(data), 64<<10, "compressed archive must stay small")
+		_, _, err := extractTestArchive(t, "meta-bytes.tar.gz", data, withLimits(func(l *Limits) {
+			l.MaxExtractedBytes = 1 << 20
+			l.MaxArchiveEntries = 100
+			l.MaxFileBytes = 2 << 20
+			l.MaxCompressionRatio = 1 << 20
+		}))
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrArchiveTooLarge)
+		require.Contains(t, err.Error(), "extracted_too_large")
+	})
+
+	t.Run("compression-ratio-covers-meta-headers", func(t *testing.T) {
+		raw := rawTarBytes(
+			rawTarLongName(strings.Repeat("A", 200000)),
+			rawTarEntry("tiny.go", tar.TypeReg, []byte("package tiny\n")),
+		)
+		data := gzipRawTar(t, raw)
+		require.Less(t, len(data), 64<<10)
+		_, _, err := extractTestArchive(t, "meta-ratio.tar.gz", data, withLimits(func(l *Limits) {
+			l.MaxCompressionRatio = 2
+			l.MaxExtractedBytes = 8 << 20
+			l.MaxArchiveEntries = 100
+			l.MaxFileBytes = 2 << 20
+		}))
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrArchiveRejected)
+		require.Contains(t, err.Error(), "compression_ratio")
+	})
+
+	t.Run("meta-header-body-bounded", func(t *testing.T) {
+		raw := rawTarBytes(
+			rawTarLongName(strings.Repeat("A", 128<<10)),
+			rawTarEntry("tiny.go", tar.TypeReg, []byte("package tiny\n")),
+		)
+		data := gzipRawTar(t, raw)
+		_, _, err := extractTestArchive(t, "meta-large.tar.gz", data, withLimits(func(l *Limits) {
+			l.MaxFileBytes = 64 << 10
+			l.MaxExtractedBytes = 8 << 20
+			l.MaxArchiveEntries = 100
+			l.MaxCompressionRatio = 10000
+		}))
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrArchiveRejected)
+		require.Contains(t, err.Error(), "meta_too_large")
+	})
+
+	t.Run("eof-padding-counted-during-drain", func(t *testing.T) {
+		raw := rawTarBytes(rawTarEntry("tiny.go", tar.TypeReg, []byte("package tiny\n")))
+		raw = append(raw, make([]byte, 200000)...)
+		data := gzipRawTar(t, raw)
+		require.Less(t, len(data), 64<<10)
+		_, _, err := extractTestArchive(t, "padding.tar.gz", data, withLimits(func(l *Limits) {
+			l.MaxExtractedBytes = 4096
+			l.MaxArchiveEntries = 100
+			l.MaxFileBytes = 2 << 20
+			l.MaxCompressionRatio = 100000
+		}))
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrArchiveTooLarge)
+	})
+
+	t.Run("legitimate-pax-long-path", func(t *testing.T) {
+		raw := rawTarBytes(
+			rawTarEntry("PaxHeaders/file", tar.TypeXHeader, paxRecord("path", longPath)),
+			rawTarEntry("short.go", tar.TypeReg, []byte("package pax\n")),
+		)
+		data := gzipRawTar(t, raw)
+		files, _, err := extractTestArchive(t, "pax-long.tar.gz", data, DefaultLimits())
+		require.NoError(t, err)
+		require.Len(t, files, 1)
+		require.Equal(t, longPath, files[0].Path)
+		got := readExtracted(t, files)
+		require.Equal(t, "package pax\n", got[longPath])
+	})
+
+	t.Run("legitimate-gnu-long-path", func(t *testing.T) {
+		raw := rawTarBytes(
+			rawTarLongName(longPath),
+			rawTarEntry("short.go", tar.TypeReg, []byte("package gnu\n")),
+		)
+		data := gzipRawTar(t, raw)
+		files, _, err := extractTestArchive(t, "gnu-long.tar.gz", data, DefaultLimits())
+		require.NoError(t, err)
+		require.Len(t, files, 1)
+		require.Equal(t, longPath, files[0].Path)
+		got := readExtracted(t, files)
+		require.Equal(t, "package gnu\n", got[longPath])
+	})
+}
+
+func buildTarGzWithFormat(t *testing.T, format tar.Format, name string, body []byte) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	hdr := &tar.Header{
+		Name: name, Mode: 0o644, Size: int64(len(body)),
+		Typeflag: tar.TypeReg, Format: format,
+	}
+	require.NoError(t, tw.WriteHeader(hdr))
+	_, err := tw.Write(body)
+	require.NoError(t, err)
+	require.NoError(t, tw.Close())
+	require.NoError(t, gz.Close())
+	return buf.Bytes()
+}
+
+func TestExtractTarGzGoWriterPAXAndGNU(t *testing.T) {
+	longPath := "pkg/" + strings.Repeat("w", 120) + "/writer.go"
+	for _, tc := range []struct {
+		name   string
+		format tar.Format
+	}{
+		{"pax", tar.FormatPAX},
+		{"gnu", tar.FormatGNU},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := buildTarGzWithFormat(t, tc.format, longPath, []byte("package writer\n"))
+			files, _, err := extractTestArchive(t, "writer.tar.gz", data, DefaultLimits())
+			require.NoError(t, err)
+			require.Len(t, files, 1)
+			require.Equal(t, longPath, files[0].Path)
+			require.Equal(t, "package writer\n", readExtracted(t, files)[longPath])
+		})
+	}
+}
+
+type infiniteRepeatReader struct {
+	served int64
+}
+
+func (r *infiniteRepeatReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'A'
+	}
+	r.served += int64(len(p))
+	return len(p), nil
+}
+
+func TestLimitedDecompressReaderBoundsReads(t *testing.T) {
+	src := &infiniteRepeatReader{}
+	lr := &limitedDecompressReader{r: src, maxBytes: 1000, archiveSize: 1 << 30, ratio: 100}
+	buf := make([]byte, 256)
+	var delivered int64
+	var err error
+	for i := 0; i < 100; i++ {
+		var n int
+		n, err = lr.Read(buf)
+		delivered += int64(n)
+		if err != nil {
+			break
+		}
+	}
+	require.ErrorIs(t, err, ErrArchiveTooLarge)
+	require.LessOrEqual(t, delivered, int64(1000))
+	require.LessOrEqual(t, src.served, int64(1001))
+
+	src2 := &infiniteRepeatReader{}
+	lr2 := &limitedDecompressReader{r: src2, maxBytes: 1 << 20, archiveSize: 1, ratio: 2}
+	n, err := lr2.Read(make([]byte, 4))
+	require.Zero(t, n)
+	require.ErrorIs(t, err, ErrArchiveRejected)
+	require.Contains(t, err.Error(), "compression_ratio")
 }

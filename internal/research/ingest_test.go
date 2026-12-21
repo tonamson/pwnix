@@ -674,6 +674,110 @@ func TestIngestArchiveRejectsInvalidAuthorizationAndUnsafeInputs(t *testing.T) {
 	})
 }
 
+func TestIngestArchiveDeletesUploadOnEarlyFailures(t *testing.T) {
+	validZip := buildZipBytes(t, zipTestEntry{Name: "src/a.go", Body: []byte("package main\n")})
+
+	t.Run("missing-deps", func(t *testing.T) {
+		env := newIngestEnv(t)
+		path := env.writeUpload("deps.zip", validZip)
+		env.svc.Store = nil
+		_, err := env.svc.IngestArchive(env.ctx, IngestArchiveRequest{
+			EngagementID: env.engID, ArchivePath: path, ArchiveName: "deps.zip",
+			License: "MIT", AuthorizationNote: "authorized",
+		})
+		require.Error(t, err)
+		_, statErr := os.Stat(path)
+		require.True(t, os.IsNotExist(statErr), "upload must be deleted when dependencies are missing")
+	})
+
+	t.Run("canceled-context", func(t *testing.T) {
+		env := newIngestEnv(t)
+		path := env.writeUpload("cancel.zip", validZip)
+		ctx, cancel := context.WithCancel(env.ctx)
+		cancel()
+		_, err := env.svc.IngestArchive(ctx, IngestArchiveRequest{
+			EngagementID: env.engID, ArchivePath: path, ArchiveName: "cancel.zip",
+			License: "MIT", AuthorizationNote: "authorized",
+		})
+		require.Error(t, err)
+		_, statErr := os.Stat(path)
+		require.True(t, os.IsNotExist(statErr), "upload must be deleted when context is canceled")
+	})
+
+	t.Run("upload-dir-invalid", func(t *testing.T) {
+		env := newIngestEnv(t)
+		realDir := filepath.Join(env.root, "real-uploads")
+		require.NoError(t, os.MkdirAll(realDir, 0o700))
+		path := filepath.Join(realDir, "symlink-dir.zip")
+		require.NoError(t, os.WriteFile(path, validZip, 0o600))
+		linkDir := filepath.Join(env.root, "link-uploads")
+		require.NoError(t, os.Symlink(realDir, linkDir))
+		env.svc.UploadTmpDir = linkDir
+		_, err := env.svc.IngestArchive(env.ctx, IngestArchiveRequest{
+			EngagementID: env.engID, ArchivePath: path, ArchiveName: "symlink-dir.zip",
+			License: "MIT", AuthorizationNote: "authorized",
+		})
+		require.Error(t, err)
+		_, statErr := os.Stat(path)
+		require.True(t, os.IsNotExist(statErr), "best-effort cleanup must remove upload after upload dir failure")
+	})
+}
+
+func TestManifestSizeLimitAndLargeLimitsIngestion(t *testing.T) {
+	def := manifestSizeLimit(DefaultLimits())
+	require.Greater(t, def, int64(16<<20))
+	require.LessOrEqual(t, def, maxSourceManifestBytes)
+	big := manifestSizeLimit(Limits{MaxFiles: 20000, MaxPathLen: 4096})
+	require.Equal(t, maxSourceManifestBytes, big)
+	small := manifestSizeLimit(Limits{MaxFiles: 1, MaxPathLen: 1})
+	require.GreaterOrEqual(t, small, minSourceManifestBytes)
+	require.Less(t, small, def)
+
+	env := newIngestEnv(t)
+	env.svc.Limits = Limits{
+		MaxArchiveBytes: 512 << 20, MaxExtractedBytes: 1024 << 20,
+		MaxFileBytes: 16 << 20, MaxFiles: 20000, MaxPathLen: 4096,
+		MaxLineRunes: 10000, MaxArchiveEntries: 10000, MaxCompressionRatio: 1000,
+	}
+	longPath := "src/" + strings.Repeat("d", 300) + "/main.go"
+	data := buildZipBytes(t, zipTestEntry{Name: longPath, Body: []byte("package main\n")})
+	path := env.writeUpload("large-limits.zip", data)
+	asset, err := env.svc.IngestArchive(env.ctx, IngestArchiveRequest{
+		EngagementID: env.engID, ArchivePath: path, ArchiveName: "large-limits.zip",
+		License: "MIT", AuthorizationNote: "authorized",
+	})
+	require.NoError(t, err)
+	manifest, _ := readManifest(t, env, asset)
+	require.Len(t, manifest.Files, 1)
+	require.Equal(t, longPath, manifest.Files[0].Path)
+	require.LessOrEqual(t, manifest.Counts.Bytes, int64(domain.MaxSourceContentBytes))
+}
+
+func TestIngestArchiveManifestCapReturnsTypedErrorAndCleansUp(t *testing.T) {
+	env := newIngestEnv(t)
+	env.svc.manifestCap = 64
+	path := env.writeUpload("manifest-cap.zip", buildZipBytes(t,
+		zipTestEntry{Name: "src/a.go", Body: []byte("package main\n")},
+	))
+	asset, err := env.svc.IngestArchive(env.ctx, IngestArchiveRequest{
+		EngagementID: env.engID, ArchivePath: path, ArchiveName: "manifest-cap.zip",
+		License: "MIT", AuthorizationNote: "authorized",
+	})
+	require.Nil(t, asset)
+	require.ErrorIs(t, err, ErrArchiveTooLarge)
+	require.Contains(t, err.Error(), "manifest_too_large")
+	require.Equal(t, 0, env.assetRows())
+	require.Equal(t, 0, env.artifactRows())
+	require.Equal(t, 0, env.artifactFileCount())
+	rejected := env.eventsByKind("research_source_rejected", env.engID)
+	require.Len(t, rejected, 1)
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(rejected[0].PayloadJSON), &payload))
+	require.Equal(t, "manifest_too_large", payload["reason"])
+	_, statErr := os.Stat(path)
+	require.True(t, os.IsNotExist(statErr))
+}
+
 func TestIngestArchiveCleansUpArtifactsAfterPersistenceFailure(t *testing.T) {
 	env := newIngestEnv(t)
 	// Pre-create an asset with the fixed ID the service will try to insert so
@@ -905,6 +1009,41 @@ func TestIngestRepoRequiresAllowlistAndClonerAvailability(t *testing.T) {
 		require.NotEmpty(t, payload["reason"])
 		require.NotContains(t, events[0].PayloadJSON, testAWSAccessKey)
 		env.assertNoSentinelsUnder(testAWSAccessKey, testPassword)
+	})
+
+	t.Run("repo-path-conflicts", func(t *testing.T) {
+		cases := []struct {
+			name   string
+			files  []CloneFile
+			reason string
+		}{
+			{"duplicate", []CloneFile{{Path: "a.txt", Content: []byte("a")}, {Path: "a.txt", Content: []byte("b")}}, "duplicate_path"},
+			{"case-collision", []CloneFile{{Path: "A.go", Content: []byte("a")}, {Path: "a.go", Content: []byte("b")}}, "case_collision"},
+			{"ancestor-file", []CloneFile{{Path: "dir", Content: []byte("a")}, {Path: "dir/file.go", Content: []byte("b")}}, "path_conflict"},
+			{"descendant-file", []CloneFile{{Path: "A/file.go", Content: []byte("a")}, {Path: "a", Content: []byte("b")}}, "path_conflict"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				env := newIngestEnv(t)
+				env.svc.Allowlist = allow
+				env.svc.Cloner = &fakeCloner{res: CloneResult{RefCommit: "deadbeef", Files: tc.files}}
+				asset, err := env.svc.IngestRepo(env.ctx, RepoRequest{
+					EngagementID: env.engID, URL: "https://github.com/acme/repo",
+					License: "MIT", AuthorizationNote: "authorized",
+				})
+				require.Nil(t, asset)
+				require.Error(t, err)
+				require.Contains(t, err.Error(), tc.reason)
+				require.Equal(t, 0, env.assetRows())
+				require.Equal(t, 0, env.artifactRows())
+				require.Equal(t, 0, env.artifactFileCount())
+				failed := env.eventsByKind("research_source_failed", env.engID)
+				require.Len(t, failed, 1)
+				var payload map[string]any
+				require.NoError(t, json.Unmarshal([]byte(failed[0].PayloadJSON), &payload))
+				require.Equal(t, tc.reason, payload["reason"])
+			})
+		}
 	})
 
 	t.Run("fake-cloner-success-sanitized-and-git-excluded", func(t *testing.T) {

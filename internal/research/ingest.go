@@ -93,7 +93,8 @@ type IngestService struct {
 	UploadTmpDir string
 	Now          func() time.Time
 
-	newID func() string
+	newID       func() string
+	manifestCap int64
 }
 
 func (s *IngestService) nowUTC() time.Time {
@@ -423,7 +424,37 @@ type sourceManifest struct {
 	Counts        manifestCounts `json:"counts"`
 }
 
-const maxSourceManifestBytes int64 = 16 << 20
+const (
+	minSourceManifestBytes int64 = 64 << 10
+	maxSourceManifestBytes int64 = 64 << 20
+)
+
+// manifestSizeLimit derives a bound for the manifest JSON artifact from the
+// configured file/path limits: three path lists (files, skipped_binary,
+// truncated), worst-case JSON escaping (6x for '<', '>', '&'), and per-file
+// metadata, with a 1 MiB base and a hard 64 MiB safety ceiling.
+func manifestSizeLimit(limits Limits) int64 {
+	l := limits.normalized()
+	if l.MaxFiles > 1<<20 || l.MaxPathLen > 1<<20 {
+		return maxSourceManifestBytes
+	}
+	perPath := int64(l.MaxPathLen)*6 + 256
+	derived := int64(1<<20) + int64(l.MaxFiles)*3*perPath
+	if derived < minSourceManifestBytes {
+		derived = minSourceManifestBytes
+	}
+	if derived > maxSourceManifestBytes {
+		return maxSourceManifestBytes
+	}
+	return derived
+}
+
+func (s *IngestService) manifestLimit(limits Limits) int64 {
+	if s != nil && s.manifestCap > 0 {
+		return s.manifestCap
+	}
+	return manifestSizeLimit(limits)
+}
 
 type persistSourceInput struct {
 	engagementID      string
@@ -432,6 +463,7 @@ type persistSourceInput struct {
 	refCommit         string
 	license           string
 	authorizationNote string
+	limits            Limits
 	processed         processedSource
 }
 
@@ -525,10 +557,18 @@ func (s *IngestService) persistIngestedSource(ctx context.Context, in persistSou
 		cleanupArtifacts()
 		return nil, newReasonError(errSourceIngestFailed, "manifest_encode_failed")
 	}
+	manifestLimit := s.manifestLimit(in.limits)
+	if int64(len(manifestJSON)) > manifestLimit {
+		cleanupArtifacts()
+		return nil, newReasonError(ErrArchiveTooLarge, "manifest_too_large")
+	}
 	manifestArt, err := s.Artifacts.PutReader(ctx, "", "source:"+assetID+":manifest",
-		domain.ArtifactUntrusted, "application/json", bytes.NewReader(manifestJSON), maxSourceManifestBytes)
+		domain.ArtifactUntrusted, "application/json", bytes.NewReader(manifestJSON), manifestLimit)
 	if err != nil {
 		cleanupArtifacts()
+		if errors.Is(err, artifacts.ErrTooLarge) {
+			return nil, newReasonError(ErrArchiveTooLarge, "manifest_too_large")
+		}
 		return nil, newReasonError(errSourceIngestFailed, "manifest_write_failed")
 	}
 	writtenArtifactIDs = append(writtenArtifactIDs, manifestArt.ID)
@@ -591,7 +631,12 @@ func (s *IngestService) IngestArchive(ctx context.Context, req IngestArchiveRequ
 	return asset, nil
 }
 
-func (s *IngestService) ingestArchive(ctx context.Context, req IngestArchiveRequest) (*domain.SourceAsset, error) {
+func (s *IngestService) ingestArchive(ctx context.Context, req IngestArchiveRequest) (asset *domain.SourceAsset, err error) {
+	defer func() {
+		if err != nil && s != nil {
+			cleanupUploadFile(s.UploadTmpDir, req.ArchivePath)
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return nil, newReasonError(ErrArchiveRejected, "context_canceled")
 	}
@@ -601,11 +646,9 @@ func (s *IngestService) ingestArchive(ctx context.Context, req IngestArchiveRequ
 	limits := s.limits()
 	license, authNote, err := s.validateAttestation(req.License, req.AuthorizationNote)
 	if err != nil {
-		cleanupUploadFile(s.UploadTmpDir, req.ArchivePath)
 		return nil, err
 	}
 	if err := s.requireAuthorizedEngagement(ctx, req.EngagementID); err != nil {
-		cleanupUploadFile(s.UploadTmpDir, req.ArchivePath)
 		return nil, err
 	}
 	uploadDir, err := s.ensureUploadDir()
@@ -658,6 +701,7 @@ func (s *IngestService) ingestArchive(ctx context.Context, req IngestArchiveRequ
 		uri:               "archive:" + sanitizeArchiveName(req.ArchiveName, target),
 		license:           license,
 		authorizationNote: authNote,
+		limits:            limits,
 		processed:         processed,
 	})
 }
@@ -1027,6 +1071,18 @@ func (s *IngestService) ingestRepo(ctx context.Context, req RepoRequest) (*domai
 			}
 			return nil, newReasonError(errSourceIngestFailed, "case_collision")
 		}
+		parts := strings.Split(lower, "/")
+		for i := 1; i < len(parts); i++ {
+			if _, ok := seen[strings.Join(parts[:i], "/")]; ok {
+				return nil, newReasonError(errSourceIngestFailed, "path_conflict")
+			}
+		}
+		prefix := lower + "/"
+		for existingKey := range seen {
+			if strings.HasPrefix(existingKey, prefix) {
+				return nil, newReasonError(errSourceIngestFailed, "path_conflict")
+			}
+		}
 		seen[lower] = rel
 		if len(extracted)+1 > limits.MaxFiles {
 			return nil, newReasonError(errSourceIngestFailed, "file_count_exceeded")
@@ -1056,6 +1112,7 @@ func (s *IngestService) ingestRepo(ctx context.Context, req RepoRequest) (*domai
 		refCommit:         refCommit,
 		license:           license,
 		authorizationNote: authNote,
+		limits:            limits,
 		processed:         processed,
 	})
 }

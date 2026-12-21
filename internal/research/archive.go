@@ -12,6 +12,8 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -104,6 +106,10 @@ func (ex *archiveExtractionState) writeExtractedFile(r io.Reader, maxFileBytes i
 	closeErr := f.Close()
 	if copyErr != nil {
 		_ = os.Remove(name)
+		var re interface{ Reason() string }
+		if errors.As(copyErr, &re) {
+			return "", 0, copyErr
+		}
 		return "", 0, newReasonError(ErrArchiveRejected, "archive_read_failed")
 	}
 	if closeErr != nil {
@@ -231,14 +237,20 @@ func extractArchive(f *os.File, archiveSize int64, workspace string, limits Limi
 		return nil, newReasonError(ErrArchiveRejected, "archive_read_failed")
 	}
 	header = header[:n]
+	var files []extractedArchiveFile
 	switch {
 	case len(header) >= 4 && bytes.Equal(header[:4], []byte("PK\x03\x04")):
-		return extractZipArchive(f, archiveSize, workspace, limits)
+		files, err = extractZipArchive(f, archiveSize, workspace, limits)
 	case len(header) >= 2 && header[0] == 0x1f && header[1] == 0x8b:
-		return extractTarGzArchive(f, archiveSize, workspace, limits)
+		files, err = extractTarGzArchive(f, archiveSize, workspace, limits)
 	default:
 		return nil, newReasonError(ErrArchiveRejected, "unsupported_format")
 	}
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
+	return files, nil
 }
 
 func extractZipArchive(f *os.File, archiveSize int64, workspace string, limits Limits) ([]extractedArchiveFile, error) {
@@ -334,6 +346,64 @@ func extractZipArchive(f *os.File, archiveSize int64, workspace string, limits L
 	return files, nil
 }
 
+const tarBlockSize = 512
+
+// limitedDecompressReader enforces cumulative decompressed stream byte and
+// compression-ratio limits on every Read. It wraps the gzip output for tar.gz
+// archives so PAX/GNU meta headers, file data, block padding, and EOF padding
+// cannot bypass Limits.
+type limitedDecompressReader struct {
+	r           io.Reader
+	maxBytes    int64
+	archiveSize int64
+	ratio       int
+	read        int64
+}
+
+func (l *limitedDecompressReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if l.maxBytes > 0 && l.read > l.maxBytes {
+		return 0, newReasonError(ErrArchiveTooLarge, "extracted_too_large")
+	}
+	limit := int64(len(p))
+	if l.maxBytes > 0 {
+		remaining := l.maxBytes - l.read
+		if remaining < int64(len(p)) {
+			limit = remaining + 1
+		}
+		if limit > int64(len(p)) {
+			limit = int64(len(p))
+		}
+	}
+	if limit <= 0 {
+		limit = 1
+	}
+	n, err := l.r.Read(p[:limit])
+	if n > 0 {
+		l.read += int64(n)
+		if l.maxBytes > 0 && l.read > l.maxBytes {
+			return 0, newReasonError(ErrArchiveTooLarge, "extracted_too_large")
+		}
+		if exceedsRatio(l.read, l.archiveSize, l.ratio) {
+			return 0, newReasonError(ErrArchiveRejected, "compression_ratio_exceeded")
+		}
+	}
+	return n, err
+}
+
+func reasonErrOr(err error, fallbackReason string) error {
+	if err == nil {
+		return nil
+	}
+	var re interface{ Reason() string }
+	if errors.As(err, &re) {
+		return err
+	}
+	return newReasonError(ErrArchiveRejected, fallbackReason)
+}
+
 func extractTarGzArchive(f *os.File, archiveSize int64, workspace string, limits Limits) ([]extractedArchiveFile, error) {
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return nil, newReasonError(ErrArchiveRejected, "archive_read_failed")
@@ -343,70 +413,270 @@ func extractTarGzArchive(f *os.File, archiveSize int64, workspace string, limits
 		return nil, newReasonError(ErrArchiveRejected, "invalid_archive")
 	}
 	defer gz.Close()
-	tr := tar.NewReader(gz)
+	stream := &limitedDecompressReader{
+		r:           gz,
+		maxBytes:    limits.MaxExtractedBytes,
+		archiveSize: archiveSize,
+		ratio:       limits.MaxCompressionRatio,
+	}
+	metaLimit := limits.MaxFileBytes
+	if metaLimit > 1<<20 {
+		metaLimit = 1 << 20
+	}
+	if metaLimit <= 0 {
+		metaLimit = 1 << 20
+	}
 	ex := newArchiveExtractionState(workspace, archiveSize, limits)
-	files := []extractedArchiveFile{}
-	recognized := false
-	for {
-		hdr, err := tr.Next()
-		if errors.Is(err, io.EOF) {
+	p := &tarStreamExtractor{stream: stream, ex: ex, limits: limits, metaLimit: metaLimit}
+	files, err := p.extract()
+	if err != nil {
+		return nil, err
+	}
+	// Drain remaining decompressed bytes (second EOF block, block/trailer
+	// padding, and gzip trailer) under the same byte/ratio limits and verify
+	// the gzip checksum.
+	if _, err := io.Copy(io.Discard, stream); err != nil {
+		return nil, reasonErrOr(err, "invalid_archive")
+	}
+	return files, nil
+}
+
+type tarStreamExtractor struct {
+	stream          *limitedDecompressReader
+	ex              *archiveExtractionState
+	limits          Limits
+	metaLimit       int64
+	pendingLongName string
+	pendingLongLink string
+	pendingPax      map[string]string
+	pendingMeta     bool
+	recognized      bool
+	files           []extractedArchiveFile
+}
+
+func isZeroTarBlock(block []byte) bool {
+	for _, b := range block {
+		if b != 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func tarCString(b []byte) string {
+	if i := bytes.IndexByte(b, 0); i >= 0 {
+		b = b[:i]
+	}
+	return string(b)
+}
+
+func parseTarNumber(field []byte) (int64, error) {
+	if len(field) == 0 {
+		return 0, errors.New("empty tar number")
+	}
+	if field[0]&0x80 != 0 {
+		if field[0]&0x40 != 0 {
+			return 0, errors.New("negative tar base-256 number")
+		}
+		v := uint64(field[0] & 0x7f)
+		for _, b := range field[1:] {
+			if v > (^uint64(0) >> 8) {
+				return 0, errors.New("tar base-256 overflow")
+			}
+			v = (v << 8) | uint64(b)
+			if v > uint64(math.MaxInt64) {
+				return 0, errors.New("tar base-256 overflow")
+			}
+		}
+		return int64(v), nil
+	}
+	s := strings.Trim(string(field), " \x00")
+	if s == "" {
+		return 0, nil
+	}
+	var v int64
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '7' {
+			return 0, errors.New("invalid tar octal number")
+		}
+		if v > (math.MaxInt64-7)/8 {
+			return 0, errors.New("tar number overflow")
+		}
+		v = v*8 + int64(c-'0')
+	}
+	return v, nil
+}
+
+func validateTarChecksum(header []byte) error {
+	want, err := parseTarNumber(header[148:156])
+	if err != nil || want < 0 {
+		return errors.New("invalid tar checksum field")
+	}
+	var unsigned int64
+	var signed int64
+	for i, b := range header {
+		if i >= 148 && i < 156 {
+			b = ' '
+		}
+		unsigned += int64(b)
+		signed += int64(int8(b))
+	}
+	if want != unsigned && want != signed {
+		return errors.New("tar checksum mismatch")
+	}
+	return nil
+}
+
+func parsePAXRecords(data []byte) (map[string]string, error) {
+	records := map[string]string{}
+	for i := 0; i < len(data); {
+		if data[i] == 0 {
+			for j := i; j < len(data); j++ {
+				if data[j] != 0 {
+					return nil, errors.New("invalid pax padding")
+				}
+			}
 			break
 		}
-		if err != nil {
-			return nil, newReasonError(ErrArchiveRejected, "invalid_archive")
+		sp := bytes.IndexByte(data[i:], ' ')
+		if sp <= 0 {
+			return nil, errors.New("invalid pax record")
 		}
-		recognized = true
-		if err := ex.countEntry(); err != nil {
+		recLen, err := strconv.ParseInt(string(data[i:i+sp]), 10, 64)
+		if err != nil || recLen <= int64(sp) || recLen > int64(len(data)-i) {
+			return nil, errors.New("invalid pax record length")
+		}
+		rec := data[i : i+int(recLen)]
+		if rec[len(rec)-1] != '\n' {
+			return nil, errors.New("invalid pax record terminator")
+		}
+		body := rec[sp+1 : len(rec)-1]
+		eq := bytes.IndexByte(body, '=')
+		if eq <= 0 {
+			return nil, errors.New("invalid pax record key")
+		}
+		records[string(body[:eq])] = string(body[eq+1:])
+		i += int(recLen)
+	}
+	return records, nil
+}
+
+func (p *tarStreamExtractor) extract() ([]extractedArchiveFile, error) {
+	p.files = []extractedArchiveFile{}
+	header := make([]byte, tarBlockSize)
+	for {
+		_, err := io.ReadFull(p.stream, header)
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				if p.pendingMeta {
+					return nil, newReasonError(ErrArchiveRejected, "invalid_archive")
+				}
+				if !p.recognized {
+					return nil, newReasonError(ErrArchiveRejected, "empty_archive")
+				}
+				return p.files, nil
+			}
+			return nil, reasonErrOr(err, "invalid_archive")
+		}
+		if isZeroTarBlock(header) {
+			if p.pendingMeta {
+				return nil, newReasonError(ErrArchiveRejected, "invalid_archive")
+			}
+			if !p.recognized {
+				return nil, newReasonError(ErrArchiveRejected, "empty_archive")
+			}
+			return p.files, nil
+		}
+		p.recognized = true
+		if err := p.ex.countEntry(); err != nil {
 			return nil, err
 		}
-		switch hdr.Typeflag {
+		if err := validateTarChecksum(header); err != nil {
+			return nil, newReasonError(ErrArchiveRejected, "invalid_archive")
+		}
+		size, err := parseTarNumber(header[124:136])
+		if err != nil || size < 0 {
+			return nil, newReasonError(ErrArchiveRejected, "invalid_archive")
+		}
+		typeflag := header[156]
+		switch typeflag {
+		case tar.TypeXHeader, tar.TypeXGlobalHeader, tar.TypeGNULongName, tar.TypeGNULongLink:
+			if err := p.readMetaHeader(typeflag, size); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		name := tarCString(header[0:100])
+		if string(header[257:263]) == "ustar\x00" {
+			if prefix := tarCString(header[345:500]); prefix != "" {
+				name = prefix + "/" + name
+			}
+		}
+		link := tarCString(header[157:257])
+		name, link, size, err = p.applyPending(name, link, size)
+		if err != nil {
+			return nil, err
+		}
+		switch typeflag {
 		case tar.TypeDir:
-			rel, reason := normalizeArchivePath(hdr.Name, true, limits.MaxPathLen)
+			rel, reason := normalizeArchivePath(name, true, p.limits.MaxPathLen)
 			if reason != "" {
 				return nil, rejectArchivePath(reason)
 			}
 			if rel != "" {
-				if err := ex.recordEntry(rel, true); err != nil {
+				if err := p.ex.recordEntry(rel, true); err != nil {
 					return nil, err
 				}
 			}
+			if size > p.limits.MaxFileBytes {
+				return nil, newReasonError(ErrArchiveTooLarge, "file_too_large")
+			}
+			if err := p.discardData(size); err != nil {
+				return nil, err
+			}
 		case tar.TypeReg, tar.TypeRegA:
-			if hdr.Linkname != "" {
+			if link != "" {
 				return nil, newReasonError(ErrArchiveRejected, "hardlink_entry")
 			}
-			rel, reason := normalizeArchivePath(hdr.Name, false, limits.MaxPathLen)
+			rel, reason := normalizeArchivePath(name, false, p.limits.MaxPathLen)
 			if reason != "" {
 				return nil, rejectArchivePath(reason)
 			}
-			if err := ex.recordEntry(rel, false); err != nil {
+			if err := p.ex.recordEntry(rel, false); err != nil {
 				return nil, err
 			}
-			if hdr.Size < 0 {
-				return nil, newReasonError(ErrArchiveRejected, "invalid_archive")
-			}
-			if hdr.Size > limits.MaxFileBytes {
+			if size > p.limits.MaxFileBytes {
 				return nil, newReasonError(ErrArchiveTooLarge, "file_too_large")
 			}
-			if hdr.Size > limits.MaxExtractedBytes-ex.totalBytes {
+			if size > p.limits.MaxExtractedBytes-p.ex.totalBytes {
 				return nil, newReasonError(ErrArchiveTooLarge, "extracted_too_large")
 			}
-			if ex.files+1 > limits.MaxFiles {
+			if p.ex.files+1 > p.limits.MaxFiles {
 				return nil, newReasonError(ErrArchiveRejected, "file_count_exceeded")
 			}
-			out, written, err := ex.writeExtractedFile(tr, limits.MaxFileBytes)
+			out, written, err := p.ex.writeExtractedFile(io.LimitReader(p.stream, size), p.limits.MaxFileBytes)
 			if err != nil {
 				return nil, err
 			}
-			if err := ex.addTotal(written); err != nil {
+			if written != size {
+				_ = os.Remove(out)
+				return nil, newReasonError(ErrArchiveRejected, "invalid_archive")
+			}
+			if err := p.consumePadding(size); err != nil {
 				_ = os.Remove(out)
 				return nil, err
 			}
-			if err := ex.checkCumulativeRatio(); err != nil {
+			if err := p.ex.addTotal(written); err != nil {
 				_ = os.Remove(out)
 				return nil, err
 			}
-			ex.files++
-			files = append(files, extractedArchiveFile{Path: rel, TempPath: out, Size: written})
+			if err := p.ex.checkCumulativeRatio(); err != nil {
+				_ = os.Remove(out)
+				return nil, err
+			}
+			p.ex.files++
+			p.files = append(p.files, extractedArchiveFile{Path: rel, TempPath: out, Size: written})
 		case tar.TypeSymlink:
 			return nil, newReasonError(ErrArchiveRejected, "symlink_entry")
 		case tar.TypeLink:
@@ -417,10 +687,108 @@ func extractTarGzArchive(f *os.File, archiveSize int64, workspace string, limits
 			return nil, newReasonError(ErrArchiveRejected, "special_entry")
 		}
 	}
-	if !recognized {
-		return nil, newReasonError(ErrArchiveRejected, "empty_archive")
+}
+
+func (p *tarStreamExtractor) applyPending(name, link string, size int64) (string, string, int64, error) {
+	if p.pendingLongName != "" {
+		name = p.pendingLongName
 	}
-	return files, nil
+	if p.pendingLongLink != "" {
+		link = p.pendingLongLink
+	}
+	if p.pendingPax != nil {
+		if v, ok := p.pendingPax["path"]; ok {
+			name = v
+		}
+		if v, ok := p.pendingPax["linkpath"]; ok {
+			link = v
+		}
+		if v, ok := p.pendingPax["size"]; ok {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n < 0 {
+				return "", "", 0, newReasonError(ErrArchiveRejected, "invalid_archive")
+			}
+			size = n
+		}
+	}
+	p.pendingLongName = ""
+	p.pendingLongLink = ""
+	p.pendingPax = nil
+	p.pendingMeta = false
+	return name, link, size, nil
+}
+
+func (p *tarStreamExtractor) readMetaHeader(typeflag byte, size int64) error {
+	if size < 0 || size > p.metaLimit {
+		return newReasonError(ErrArchiveRejected, "meta_too_large")
+	}
+	body := make([]byte, size)
+	if size > 0 {
+		if _, err := io.ReadFull(p.stream, body); err != nil {
+			return reasonErrOr(err, "invalid_archive")
+		}
+	}
+	if err := p.consumePadding(size); err != nil {
+		return err
+	}
+	switch typeflag {
+	case tar.TypeGNULongName:
+		name := strings.TrimRight(string(body), "\x00")
+		if strings.ContainsRune(name, 0) {
+			return newReasonError(ErrArchiveRejected, "unsafe_path")
+		}
+		p.pendingLongName = name
+		p.pendingMeta = true
+	case tar.TypeGNULongLink:
+		link := strings.TrimRight(string(body), "\x00")
+		if strings.ContainsRune(link, 0) {
+			return newReasonError(ErrArchiveRejected, "unsafe_path")
+		}
+		p.pendingLongLink = link
+		p.pendingMeta = true
+	case tar.TypeXHeader, tar.TypeXGlobalHeader:
+		records, err := parsePAXRecords(body)
+		if err != nil {
+			return newReasonError(ErrArchiveRejected, "invalid_archive")
+		}
+		for key := range records {
+			if strings.HasPrefix(key, "GNU.sparse.") {
+				return newReasonError(ErrArchiveRejected, "special_entry")
+			}
+		}
+		if typeflag == tar.TypeXGlobalHeader {
+			return nil
+		}
+		if p.pendingPax == nil {
+			p.pendingPax = map[string]string{}
+		}
+		for key, value := range records {
+			p.pendingPax[key] = value
+		}
+		p.pendingMeta = true
+	}
+	return nil
+}
+
+func (p *tarStreamExtractor) consumePadding(size int64) error {
+	pad := (int64(tarBlockSize) - size%int64(tarBlockSize)) % int64(tarBlockSize)
+	if pad == 0 {
+		return nil
+	}
+	var padding [tarBlockSize]byte
+	if _, err := io.ReadFull(p.stream, padding[:pad]); err != nil {
+		return reasonErrOr(err, "invalid_archive")
+	}
+	return nil
+}
+
+func (p *tarStreamExtractor) discardData(size int64) error {
+	if size > 0 {
+		if _, err := io.CopyN(io.Discard, p.stream, size); err != nil {
+			return reasonErrOr(err, "invalid_archive")
+		}
+	}
+	return p.consumePadding(size)
 }
 
 // isBinarySource reports whether bytes are not plain UTF-8 text (any NUL byte
