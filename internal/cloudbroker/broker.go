@@ -326,6 +326,15 @@ func (b *Broker) addVaultAccount(ctx context.Context, account domain.CloudAccoun
 	if account.Labels == nil {
 		account.Labels = map[string]string{}
 	}
+	accounts, err := b.Store.ListCloudAccountsByEngagement(ctx, account.EngagementID)
+	if err != nil {
+		return nil, err
+	}
+	for _, existing := range accounts {
+		if existing.Provider == account.Provider && existing.AccountID == account.AccountID {
+			return nil, store.ErrConflict
+		}
+	}
 	scopes, err := b.Store.ListCloudAccountScopesByEngagement(ctx, account.EngagementID)
 	if err != nil {
 		return nil, err

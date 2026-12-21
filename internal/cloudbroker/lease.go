@@ -254,6 +254,7 @@ func (b *Broker) ResolveLease(ctx context.Context, input ResolveInput) (*Lease, 
 		purpose:         input.Purpose,
 		endpoint:        input.Endpoint,
 		requireActive:   true,
+		write:           input.Write,
 	})
 	if err != nil {
 		return nil, err

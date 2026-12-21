@@ -89,6 +89,9 @@ func (b *Broker) addVaultCredential(ctx context.Context, input AddCredentialInpu
 	if accountID == "" || len(accountID) > 256 || strings.ContainsAny(accountID, " \t\r\n\x00") {
 		return nil, validationErr(errors.New("cloud credential account_id is invalid"))
 	}
+	if legacyAcct != nil && accountID != legacyAcct.AccountID {
+		return nil, fmt.Errorf("%w: cloud credential account_id does not match cloud account", ErrAccountDenied)
+	}
 	credentialType := strings.TrimSpace(input.CredentialType)
 	if credentialType == "" {
 		if s, ok := metadata["credential_type"].(string); ok {
@@ -115,6 +118,17 @@ func (b *Broker) addVaultCredential(ctx context.Context, input AddCredentialInpu
 	for _, r := range regions {
 		if len(r) > 64 || strings.ContainsAny(r, " \t\r\n\x00") {
 			return nil, validationErr(errors.New("cloud credential region is invalid"))
+		}
+	}
+	if legacyAcct != nil {
+		allowed := make(map[string]bool, len(legacyAcct.Regions))
+		for _, r := range legacyAcct.Regions {
+			allowed[r] = true
+		}
+		for _, r := range regions {
+			if !allowed[r] {
+				return nil, fmt.Errorf("%w: cloud credential region is outside cloud account", ErrAccountDenied)
+			}
 		}
 	}
 	projects := sortedUniqueStrings(input.Projects)

@@ -275,6 +275,11 @@ func TestVaultAccountRoutesAfterMigrationMarker(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.NotEmpty(t, acct.ID)
+	// Account-only rows have no cloud_account_scopes rows yet; duplicate
+	// detection must include them instead of scanning scopes only.
+	scopeRows, err := f.st.ListCloudAccountScopesByEngagement(ctx, "eng-a")
+	require.NoError(t, err)
+	require.Empty(t, scopeRows)
 	_, err = f.broker.AddAccount(ctx, domain.CloudAccount{
 		EngagementID: "eng-a", Provider: domain.CloudProviderAWS,
 		AccountID: "123456789012", Enabled: true,
@@ -335,4 +340,143 @@ func TestVaultAccountRoutesAfterMigrationMarker(t *testing.T) {
 	require.ErrorIs(t, err, store.ErrNotFound)
 	_ = errors.Is
 	_ = json.Marshal
+}
+
+func TestVaultCredentialBindsSelectedAccountAndRegions(t *testing.T) {
+	ctx := context.Background()
+	f := newVaultBrokerFixture(t)
+	f.seedCloudTopology(t, "eng-a", "aws", "111111111111", []string{"us-east-1"}, nil)
+	acct, err := f.broker.AddAccount(ctx, domain.CloudAccount{
+		EngagementID: "eng-a", Provider: domain.CloudProviderAWS,
+		AccountID: "111111111111", DisplayName: "Selected vault account",
+		Regions: []string{"us-east-1"}, Enabled: true,
+	})
+	require.NoError(t, err)
+	base := AddCredentialInput{
+		EngagementID: "eng-a", CloudAccountID: acct.ID, Provider: domain.CloudProviderAWS,
+		CredentialType: CredentialTypeAWSAccessKey,
+		SecretJSON:     awsSecretJSON(testAWSAccessKeyID, testAWSSecretKey),
+		Label:          "bound credential", ReadOnly: boolPtr(true),
+	}
+
+	// A metadata account_id that differs from the selected account must be
+	// denied instead of being copied into metadata/scopes.
+	mismatchMeta := base
+	mismatchMeta.MetadataJSON = json.RawMessage(`{"account_id":"222222222222"}`)
+	_, err = f.broker.AddCredential(ctx, mismatchMeta)
+	require.ErrorIs(t, err, ErrAccountDenied)
+	// An explicit input AccountID must also match the selected account.
+	mismatchInput := base
+	mismatchInput.AccountID = "222222222222"
+	_, err = f.broker.AddCredential(ctx, mismatchInput)
+	require.ErrorIs(t, err, ErrAccountDenied)
+	// Regions must stay inside the selected account's allowed regions.
+	for _, regions := range [][]string{{"us-west-2"}, {"us-east-1", "us-west-2"}} {
+		escalated := base
+		escalated.Regions = regions
+		_, err = f.broker.AddCredential(ctx, escalated)
+		require.ErrorIs(t, err, ErrAccountDenied)
+	}
+	scopeRows, err := f.st.ListCloudAccountScopesByEngagement(ctx, "eng-a")
+	require.NoError(t, err)
+	require.Empty(t, scopeRows, "denied credential creation must not persist scope rows")
+	masked, err := f.vaultSvc.ListMasked(ctx, "eng-a")
+	require.NoError(t, err)
+	require.Empty(t, masked, "denied credential creation must not persist vault credentials")
+
+	// Matching account/region succeeds and keeps response, metadata and scope
+	// row on the selected account.
+	matching := base
+	matching.AccountID = "111111111111"
+	matching.Regions = []string{"us-east-1"}
+	matching.MetadataJSON = json.RawMessage(`{"account_id":"111111111111","owner":"lab"}`)
+	cred, err := f.broker.AddCredential(ctx, matching)
+	require.NoError(t, err)
+	require.Equal(t, acct.ID, cred.CloudAccountID)
+
+	scopeRow, err := f.st.GetCloudAccountScope(ctx, cred.ID)
+	require.NoError(t, err)
+	require.Equal(t, "111111111111", scopeRow.AccountID)
+	require.Equal(t, acct.ID, scopeRow.LegacyCloudAccountID)
+	var scopeRegions []string
+	require.NoError(t, json.Unmarshal([]byte(scopeRow.RegionsJSON), &scopeRegions))
+	require.Equal(t, []string{"us-east-1"}, scopeRegions)
+
+	for _, raw := range []json.RawMessage{cred.MetadataJSON, json.RawMessage(mustStoredCredentialMetadata(t, f, cred.ID))} {
+		var meta map[string]any
+		require.NoError(t, json.Unmarshal(raw, &meta))
+		require.Equal(t, "111111111111", meta["account_id"])
+		require.Equal(t, acct.ID, meta["legacy_cloud_account_id"])
+		var regions []string
+		rawRegions, err := json.Marshal(meta["regions"])
+		require.NoError(t, err)
+		require.NoError(t, json.Unmarshal(rawRegions, &regions))
+		require.Equal(t, []string{"us-east-1"}, regions)
+	}
+	resolved, err := f.broker.ResolveScope(ctx, "eng-a", cred.ID, "aws")
+	require.NoError(t, err)
+	require.Equal(t, "111111111111", resolved.AccountID)
+	require.Equal(t, acct.ID, resolved.CloudAccountID)
+	require.Equal(t, []string{"us-east-1"}, resolved.Regions)
+	require.True(t, resolved.ReadOnly)
+}
+
+func mustStoredCredentialMetadata(t *testing.T, f *vaultBrokerFixture, credentialID string) string {
+	t.Helper()
+	cred, err := f.st.GetCredential(context.Background(), credentialID)
+	require.NoError(t, err)
+	return cred.MetadataJSON
+}
+
+func TestLegacyResolveLeaseEnforcesReadOnlyWriteIntent(t *testing.T) {
+	ctx := context.Background()
+	st, _ := newBrokerTestStore(t)
+	sealer := newTestSealer(t)
+	b := newTestBroker(t, st, sealer)
+	createTestEngagement(t, st, "eng-a")
+	acct := addTestAccount(t, b, "eng-a", domain.CloudProviderAWS, "111122223333", "us-east-1")
+	cred, err := b.AddCredential(ctx, AddCredentialInput{
+		EngagementID: "eng-a", CloudAccountID: acct.ID, Label: "legacy read-only",
+		CredentialType: CredentialTypeAWSAccessKey,
+		SecretJSON:     awsSecretJSON(testAWSAccessKeyID, testAWSSecretKey),
+		MetadataJSON:   json.RawMessage(`{"read_only":true}`),
+	})
+	require.NoError(t, err)
+	counted := &countingBackend{inner: newStoreBackend(st, sealer)}
+	b.Backend = counted
+
+	preview, err := b.PreviewScope(ctx, PreviewInput{
+		EngagementID: "eng-a", CloudAccountID: acct.ID, CredentialID: cred.ID,
+		Provider: domain.CloudProviderAWS, RequestedRegion: "us-east-1",
+	})
+	require.NoError(t, err)
+	require.True(t, preview.ReadOnly)
+	require.Equal(t, []string{"cloud_read"}, preview.AllowedActions)
+	_, err = b.PreviewScope(ctx, PreviewInput{
+		EngagementID: "eng-a", CloudAccountID: acct.ID, CredentialID: cred.ID,
+		Provider: domain.CloudProviderAWS, RequestedRegion: "us-east-1", Write: true,
+	})
+	require.ErrorIs(t, err, ErrCloudScopeDenied)
+
+	resolve := ResolveInput{
+		EngagementID: "eng-a", CloudAccountID: acct.ID, CredentialID: cred.ID,
+		Provider: domain.CloudProviderAWS, Region: "us-east-1", Purpose: "pacu_action", Write: true,
+	}
+	lease, err := b.ResolveLease(ctx, resolve)
+	require.ErrorIs(t, err, ErrCloudScopeDenied)
+	require.Nil(t, lease)
+	_, _, decryptCalls, recordCalls := counted.counts()
+	require.Zero(t, decryptCalls, "read-only write denial must fail before decrypt")
+	require.Zero(t, recordCalls, "read-only write denial must fail before recording a use")
+	require.Zero(t, countCredentialUses(t, st, cred.ID))
+
+	resolve.Write = false
+	resolve.Purpose = "prowler_scan"
+	lease, err = b.ResolveLease(ctx, resolve)
+	require.NoError(t, err)
+	require.NotNil(t, lease)
+	_, _, decryptCalls, recordCalls = counted.counts()
+	require.Equal(t, 1, decryptCalls)
+	require.Equal(t, 1, recordCalls)
+	require.Equal(t, 1, countCredentialUses(t, st, cred.ID))
 }
