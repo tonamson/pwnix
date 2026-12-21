@@ -19,7 +19,7 @@ Evolve Pwnix from an impact-proof harness into an **autonomous maximum-impact ac
 
 ### Order (update all roadmap/goal execution-order lines)
 
-`M6 → M7 → U1 → U7 → U2 → GA → D1 → V3 → V4 → V5 → U3 → U4 → U5 → U8 (Tasks 1–9) → AUTONOMOUS-MAX ADDENDUM (A1–A8) → U6 → Production Hardening → M8 → M9 → M10 → M11 → OWASP Phase 2 → UI/UX`.
+`M6 → M7 → U1 → U7 → U2 → GA → D1 → V3 → V4 → V5 → U3 → U4 → U5 → U8 (Tasks 1–9) → TOOLCALL COVERAGE (H1–H10) → AUTONOMOUS-MAX ADDENDUM (A1–A8) → U6 → Production Hardening → M8 → M9 → M10 → M11 → OWASP Phase 2 → UI/UX`.
 
 - **Execution order:** `... U5 → U8 (1–9) → H1–H10 → A1–A8 → U6 → Production Hardening ...`. A1 depends on U8 Task 6 (`internal/chaingraph` graph build/traversal contract); A2 depends on A1 + V3/V4/V5 contracts; A3 depends on A2 + H1 filtered catalog + H5 ToolMatrix (fields aligned: OperatorOnly/PlannerSelectable/roles/schema/approval) + existing registries; A4–A6 depend on A1–A3 + H6 result/gate protocol + U5 Task 11 verification policy + U8 Task 5 chain verification + V5 impactproof; A7 depends on A4–A6 + lab fixtures; A8 after A7.
 - A2–A3 may run in parallel with late U8 tasks only if they reuse the fixed U8 Task 6 `chaingraph` types and do not edit `internal/chaingraph` concurrently with U8; merge order is stable (U8 first, then addendum).
