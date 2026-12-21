@@ -368,9 +368,28 @@ func TestCampaignConfirmScopeProposalTransactional(t *testing.T) {
 
 	confirmedAt := now.Add(3 * time.Minute)
 	require.NoError(t, st.ConfirmCampaignScopeProposal(ctx, CampaignScopeConfirmInput{
-		EngagementID: eng.ID, ProposalID: proposal.ID, Now: confirmedAt,
-		NewID: func() string { return "rule-new-added" },
+		EngagementID: eng.ID, ProposalID: proposal.ID, Attestation: proposal.AttestationText,
+		Now: confirmedAt, NewID: func() string { return "rule-new-added" },
 	}))
+	// Missing, blank and mismatched operator attestation fail closed without side effects.
+	for name, att := range map[string]string{"missing": "", "blank": "   ", "wrong": "different attestation"} {
+		t.Run("attestation "+name, func(t *testing.T) {
+			mut := domain.CampaignScopeProposal{
+				ID: "scope-att-" + name, EngagementID: eng.ID, Status: domain.ScopeProposalProposed,
+				DeltaJSON:       `{"add":[{"type":"domain","value":"att-` + name + `.example.com","ports":"","note":""}],"remove_rule_ids":[]}`,
+				AttestationText: "operator must type this exact attestation", CreatedAt: now,
+			}
+			require.NoError(t, st.CreateCampaignScopeProposal(ctx, mut))
+			err := st.ConfirmCampaignScopeProposal(ctx, CampaignScopeConfirmInput{
+				EngagementID: eng.ID, ProposalID: mut.ID, Attestation: att, Now: confirmedAt,
+				NewID: func() string { return "att-rule-" + name },
+			})
+			require.ErrorIs(t, err, ErrConflict)
+			got, gerr := st.GetCampaignScopeProposal(ctx, mut.ID)
+			require.NoError(t, gerr)
+			require.Equal(t, domain.ScopeProposalProposed, got.Status)
+		})
+	}
 	rules, err := st.ListScopeRules(ctx, eng.ID)
 	require.NoError(t, err)
 	require.Len(t, rules, 2)
@@ -402,7 +421,8 @@ func TestCampaignConfirmScopeProposalTransactional(t *testing.T) {
 	eventsBefore := len(confirmStoreEvents(t, st))
 	rulesBefore, _ := st.ListScopeRules(ctx, eng.ID)
 	err = st.ConfirmCampaignScopeProposal(ctx, CampaignScopeConfirmInput{
-		EngagementID: eng.ID, ProposalID: proposal.ID, Now: confirmedAt.Add(time.Minute),
+		EngagementID: eng.ID, ProposalID: proposal.ID, Attestation: proposal.AttestationText,
+		Now: confirmedAt.Add(time.Minute),
 	})
 	require.ErrorIs(t, err, ErrConflict)
 	rulesAfter, _ := st.ListScopeRules(ctx, eng.ID)
@@ -420,7 +440,7 @@ func TestCampaignConfirmScopeProposalTransactional(t *testing.T) {
 	require.NoError(t, st.CreateCampaignScopeProposal(ctx, foreign))
 	beforeEvents := len(confirmStoreEvents(t, st))
 	err = st.ConfirmCampaignScopeProposal(ctx, CampaignScopeConfirmInput{
-		EngagementID: eng.ID, ProposalID: foreign.ID, Now: confirmedAt,
+		EngagementID: eng.ID, ProposalID: foreign.ID, Attestation: foreign.AttestationText, Now: confirmedAt,
 	})
 	require.ErrorIs(t, err, ErrConflict)
 	require.Equal(t, beforeEvents, len(confirmStoreEvents(t, st)))
@@ -437,7 +457,7 @@ func TestCampaignConfirmScopeProposalTransactional(t *testing.T) {
 	rulesBefore, _ = st.ListScopeRules(ctx, eng.ID)
 	eventsBefore = len(confirmStoreEvents(t, st))
 	err = st.ConfirmCampaignScopeProposal(ctx, CampaignScopeConfirmInput{
-		EngagementID: eng.ID, ProposalID: bad.ID, Now: confirmedAt,
+		EngagementID: eng.ID, ProposalID: bad.ID, Attestation: bad.AttestationText, Now: confirmedAt,
 		NewID: func() string { return "should-not-exist" },
 	})
 	require.Error(t, err)
@@ -455,7 +475,7 @@ func TestCampaignConfirmScopeProposalTransactional(t *testing.T) {
 	}
 	require.NoError(t, st.CreateCampaignScopeProposal(ctx, verify))
 	err = st.ConfirmCampaignScopeProposal(ctx, CampaignScopeConfirmInput{
-		EngagementID: eng.ID, ProposalID: verify.ID, Now: confirmedAt,
+		EngagementID: eng.ID, ProposalID: verify.ID, Attestation: verify.AttestationText, Now: confirmedAt,
 		VerifyStored: func(domain.CampaignScopeProposal) error { return errors.New("delta hash mismatch") },
 	})
 	require.Error(t, err)
@@ -469,7 +489,7 @@ func TestCampaignConfirmScopeProposalTransactional(t *testing.T) {
 	}
 	require.NoError(t, st.CreateCampaignScopeProposal(ctx, noAttestation))
 	err = st.ConfirmCampaignScopeProposal(ctx, CampaignScopeConfirmInput{
-		EngagementID: eng.ID, ProposalID: noAttestation.ID, Now: confirmedAt,
+		EngagementID: eng.ID, ProposalID: noAttestation.ID, Attestation: "", Now: confirmedAt,
 	})
 	require.Error(t, err)
 	noAttestGot, _ := st.GetCampaignScopeProposal(ctx, noAttestation.ID)

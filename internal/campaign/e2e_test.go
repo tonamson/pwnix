@@ -97,7 +97,7 @@ func TestCampaignE2ELifecyclePromptInjectionAndSecrets(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, domain.ScopeProposalProposed, proposal.Status)
-	require.NoError(t, svc.ConfirmScopeProposal(ctx, eng.ID, proposal.ID))
+	require.NoError(t, svc.ConfirmScopeProposal(ctx, eng.ID, proposal.ID, proposal.AttestationText))
 	rules, _ = st.ListScopeRules(ctx, eng.ID)
 	require.Len(t, rules, 1)
 

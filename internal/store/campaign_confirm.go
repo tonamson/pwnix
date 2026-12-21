@@ -64,6 +64,9 @@ type CampaignBriefConfirmInput struct {
 type CampaignScopeConfirmInput struct {
 	EngagementID string
 	ProposalID   string
+	// Attestation is the operator-typed scope attestation and must match the
+	// stored proposal attestation exactly (after trimming).
+	Attestation  string
 	Now          time.Time
 	NewID        func() string
 	VerifyStored func(domain.CampaignScopeProposal) error
@@ -852,10 +855,18 @@ func (s *Store) ConfirmCampaignScopeProposal(ctx context.Context, in CampaignSco
 		if proposal.Status != domain.ScopeProposalProposed {
 			return fmt.Errorf("%w: scope proposal %s is not proposed (got %s)", ErrConflict, in.ProposalID, proposal.Status)
 		}
-		attestation, err := confirmValidText("attestation_text", proposal.AttestationText, 8192, true)
+		storedAttestation, err := confirmValidText("attestation_text", proposal.AttestationText, 8192, true)
 		if err != nil {
 			return err
 		}
+		operatorAttestation, err := confirmValidText("attestation", in.Attestation, 8192, true)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrConflict, err)
+		}
+		if operatorAttestation != storedAttestation {
+			return fmt.Errorf("%w: scope attestation does not match the proposed attestation", ErrConflict)
+		}
+		attestation := operatorAttestation
 		if in.VerifyStored != nil {
 			if err := in.VerifyStored(proposal); err != nil {
 				return err

@@ -671,8 +671,13 @@ func (s *Server) confirmCampaignScopeProposal(w http.ResponseWriter, r *http.Req
 		return
 	}
 	var req confirmCampaignScopeProposalRequest
-	if err := decodeCampaignJSON(w, r, &req, true); err != nil {
+	if err := decodeCampaignJSON(w, r, &req, false); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	attestation := strings.TrimSpace(req.Attestation)
+	if attestation == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "attestation is required")
 		return
 	}
 	proposal, err := s.deps.Store.GetCampaignScopeProposal(r.Context(), proposalID)
@@ -684,11 +689,15 @@ func (s *Server) confirmCampaignScopeProposal(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusConflict, "campaign_conflict", "scope proposal does not belong to this campaign")
 		return
 	}
-	if attestation := strings.TrimSpace(req.Attestation); attestation != "" && attestation != strings.TrimSpace(proposal.AttestationText) {
+	if strings.TrimSpace(proposal.AttestationText) == "" {
+		writeError(w, http.StatusConflict, "campaign_conflict", "scope proposal has no stored attestation")
+		return
+	}
+	if attestation != strings.TrimSpace(proposal.AttestationText) {
 		writeError(w, http.StatusBadRequest, "bad_request", "attestation does not match the proposed scope attestation")
 		return
 	}
-	if err := svc.ConfirmScopeProposal(r.Context(), engagementID, proposalID); err != nil {
+	if err := svc.ConfirmScopeProposal(r.Context(), engagementID, proposalID, attestation); err != nil {
 		s.writeCampaignErr(w, err)
 		return
 	}

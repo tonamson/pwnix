@@ -840,7 +840,7 @@ func TestScopeProposalConfirmUpdatesScopeAudit(t *testing.T) {
 	require.Equal(t, domain.EventActorSupervisor, proposedEvents[0].ActorType)
 	require.Equal(t, proposal.ID, campaignTestEventPayload(t, proposedEvents[0])["proposal_id"])
 
-	require.NoError(t, svc.ConfirmScopeProposal(ctx, eng.ID, proposal.ID))
+	require.NoError(t, svc.ConfirmScopeProposal(ctx, eng.ID, proposal.ID, proposal.AttestationText))
 	rules, _ := st.ListScopeRules(ctx, eng.ID)
 	require.Len(t, rules, 1)
 	require.Equal(t, domain.ScopeDomain, rules[0].Type)
@@ -860,9 +860,32 @@ func TestScopeProposalConfirmUpdatesScopeAudit(t *testing.T) {
 	require.Equal(t, "operator", payload["approved_by"])
 	require.True(t, campaignTestHasEventKind(campaignTestEvents(t, st), "campaign_scope_rule_added"))
 
+	// Missing, blank and mismatched operator attestation fail closed without side effects.
+	for name, att := range map[string][]string{
+		"missing": nil,
+		"blank":   {"   "},
+		"wrong":   {"I confirm adding something else"},
+	} {
+		t.Run("confirm scope attestation "+name, func(t *testing.T) {
+			proposal, err := svc.ProposeScopeUpdate(ctx, eng.ID, ScopeDeltaInput{
+				Add:         []ScopeRuleSpec{{Type: string(domain.ScopeDomain), Value: name + "-att.example.com"}},
+				Attestation: "I confirm the owner authorized " + name + "-att.example.com",
+			})
+			require.NoError(t, err)
+			beforeRules, _ := st.ListScopeRules(ctx, eng.ID)
+			beforeEvs := len(campaignTestEvents(t, st))
+			err = svc.ConfirmScopeProposal(ctx, eng.ID, proposal.ID, att...)
+			require.Error(t, err)
+			afterRules, _ := st.ListScopeRules(ctx, eng.ID)
+			require.Len(t, afterRules, len(beforeRules))
+			require.Equal(t, beforeEvs, len(campaignTestEvents(t, st)))
+			got, _ := st.GetCampaignScopeProposal(ctx, proposal.ID)
+			require.Equal(t, domain.ScopeProposalProposed, got.Status)
+		})
+	}
 	// Replay conflicts without adding another rule or event.
 	eventsAfter := len(campaignTestEvents(t, st))
-	err = svc.ConfirmScopeProposal(ctx, eng.ID, proposal.ID)
+	err = svc.ConfirmScopeProposal(ctx, eng.ID, proposal.ID, proposal.AttestationText)
 	require.ErrorIs(t, err, store.ErrConflict)
 	rulesAgain, _ := st.ListScopeRules(ctx, eng.ID)
 	require.Len(t, rulesAgain, 1)
@@ -880,7 +903,7 @@ func TestScopeProposalConfirmUpdatesScopeAudit(t *testing.T) {
 		Attestation:   "I confirm removing remove.example.com from scope",
 	})
 	require.NoError(t, err)
-	require.NoError(t, svc.ConfirmScopeProposal(ctx, eng.ID, removeProposal.ID))
+	require.NoError(t, svc.ConfirmScopeProposal(ctx, eng.ID, removeProposal.ID, removeProposal.AttestationText))
 	rules, _ = st.ListScopeRules(ctx, eng.ID)
 	require.Len(t, rules, 1)
 	require.Equal(t, "extra.example.com", rules[0].Value)
@@ -942,7 +965,7 @@ func TestScopeProposalValidationOwnershipAndRollback(t *testing.T) {
 	})
 	require.NoError(t, err)
 	beforeEvents := len(campaignTestEvents(t, st))
-	err = svc.ConfirmScopeProposal(ctx, eng1.ID, proposalOther.ID)
+	err = svc.ConfirmScopeProposal(ctx, eng1.ID, proposalOther.ID, proposalOther.AttestationText)
 	require.ErrorIs(t, err, store.ErrConflict)
 	rules1, _ := st.ListScopeRules(ctx, eng1.ID)
 	require.Empty(t, rules1)
@@ -950,7 +973,7 @@ func TestScopeProposalValidationOwnershipAndRollback(t *testing.T) {
 	got, _ := st.GetCampaignScopeProposal(ctx, proposalOther.ID)
 	require.Equal(t, domain.ScopeProposalProposed, got.Status)
 
-	err = svc.ConfirmScopeProposal(ctx, eng1.ID, "missing-proposal")
+	err = svc.ConfirmScopeProposal(ctx, eng1.ID, "missing-proposal", "irrelevant attestation")
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
 

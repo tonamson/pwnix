@@ -296,13 +296,19 @@ func TestCampaignAPIAuthValidationConfirmAndOwnership(t *testing.T) {
 		Attestation: "I confirm adding extra.example.com to scope",
 	})
 	require.NoError(t, err)
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/campaigns/"+engID+"/scope-proposals/"+proposal.ID+"/confirm", token, nil)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/campaigns/"+engID+"/scope-proposals/"+proposal.ID+"/confirm", token, map[string]any{})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/campaigns/"+engID+"/scope-proposals/"+proposal.ID+"/confirm", token, map[string]any{"attestation": "   "})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
 	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/campaigns/"+engID+"/scope-proposals/"+proposal.ID+"/confirm", token, map[string]any{"attestation": "wrong attestation"})
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
 	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/campaigns/"+engID+"/scope-proposals/"+proposal.ID+"/confirm", token, map[string]any{"attestation": proposal.AttestationText})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 	rules, _ = st.ListScopeRules(env.ctx, engID)
 	require.Len(t, rules, 2)
-	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/campaigns/"+engID+"/scope-proposals/"+proposal.ID+"/confirm", token, nil)
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/campaigns/"+engID+"/scope-proposals/"+proposal.ID+"/confirm", token, map[string]any{"attestation": proposal.AttestationText})
 	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
 
 	// Cross-engagement proposal ownership fails closed.
@@ -316,7 +322,7 @@ func TestCampaignAPIAuthValidationConfirmAndOwnership(t *testing.T) {
 		Add: []campaign.ScopeRuleSpec{{Type: "domain", Value: "other.example.com"}}, Attestation: "owner authorized other.example.com",
 	})
 	require.NoError(t, err)
-	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/campaigns/"+engID+"/scope-proposals/"+otherProposal.ID+"/confirm", token, nil)
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/campaigns/"+engID+"/scope-proposals/"+otherProposal.ID+"/confirm", token, map[string]any{"attestation": otherProposal.AttestationText})
 	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
 
 	// Waiver requires >= 10 character reason, records once.

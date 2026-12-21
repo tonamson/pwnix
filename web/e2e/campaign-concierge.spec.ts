@@ -772,9 +772,12 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
     // Scope update card shows attestation and confirms with explicit operator text.
     await expect(page.getByRole('heading', {name: EN.campaign.scopeTitle})).toBeVisible();
     await expect(page.getByText('I confirm adding extra.example.com to scope')).toBeVisible();
-    await page.getByPlaceholder(EN.campaign.scopeConfirmPlaceholder).fill('I confirm the scope update attestation');
+    await page.getByPlaceholder(EN.campaign.scopeConfirmPlaceholder).fill('I confirm the wrong scope attestation');
     await page.getByRole('button', {name: EN.campaign.confirmScope}).click();
-    const scopeReq = state.requests.find((r) => r.path === '/api/v1/campaigns/eng-1/scope-proposals/prop-1/confirm');
+    await expect(page.getByText('attestation mismatch', {exact: false})).toBeVisible();
+    await page.getByPlaceholder(EN.campaign.scopeConfirmPlaceholder).fill('I confirm adding extra.example.com to scope');
+    await page.getByRole('button', {name: EN.campaign.confirmScope}).click();
+    const scopeReq = state.requests.find((r) => r.path === '/api/v1/campaigns/eng-1/scope-proposals/prop-1/confirm' && (r.body as {attestation?: string})?.attestation === 'I confirm adding extra.example.com to scope');
     expect(scopeReq).toBeTruthy();
     await expect(page.getByRole('heading', {name: EN.campaign.scopeTitle})).toHaveCount(0);
 

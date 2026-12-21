@@ -334,7 +334,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
     setActionError('');
     try {
       await confirmCampaignScopeProposal(selectedId, proposal.id, {
-        attestation: proposal.attestation_text,
+        attestation: (scopeConfirmText[proposal.id] ?? '').trim(),
       });
       setScopeConfirmText((current) => ({...current, [proposal.id]: ''}));
       toast({title: t('approved'), tone: 'success'});

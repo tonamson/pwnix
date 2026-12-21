@@ -548,15 +548,41 @@ func (s *Service) ProposeScopeUpdate(ctx context.Context, engagementID string, i
 }
 
 // ConfirmScopeProposal applies a proposed scope delta after operator
-// confirmation and audits the approval.
-func (s *Service) ConfirmScopeProposal(ctx context.Context, engagementID, proposalID string) error {
+// confirmation and audits the approval. The operator must type the exact
+// attestation shown in the proposal; missing, blank or mismatched attestation
+// fails closed before any scope mutation.
+func (s *Service) ConfirmScopeProposal(ctx context.Context, engagementID, proposalID string, attestation ...string) error {
 	st, err := s.requireStore()
 	if err != nil {
 		return err
 	}
+	engID := strings.TrimSpace(engagementID)
+	propID := strings.TrimSpace(proposalID)
+	if len(attestation) != 1 {
+		return errors.New("campaign scope confirmation requires the operator attestation")
+	}
+	typed, err := validServiceText("scope attestation", attestation[0], 8192, true)
+	if err != nil {
+		return err
+	}
+	proposal, err := st.GetCampaignScopeProposal(ctx, propID)
+	if err != nil {
+		return err
+	}
+	if proposal.EngagementID != engID {
+		return fmt.Errorf("%w: scope proposal %s belongs to another engagement", store.ErrConflict, propID)
+	}
+	storedAttestation, err := validServiceText("proposal attestation", proposal.AttestationText, 8192, true)
+	if err != nil {
+		return fmt.Errorf("%w: stored scope proposal attestation is invalid", store.ErrConflict)
+	}
+	if typed != storedAttestation {
+		return fmt.Errorf("%w: scope attestation does not match the proposed attestation", store.ErrConflict)
+	}
 	err = st.ConfirmCampaignScopeProposal(ctx, store.CampaignScopeConfirmInput{
-		EngagementID: strings.TrimSpace(engagementID),
-		ProposalID:   strings.TrimSpace(proposalID),
+		EngagementID: engID,
+		ProposalID:   propID,
+		Attestation:  typed,
 		Now:          s.now(),
 		NewID:        s.newIDFn(),
 	})

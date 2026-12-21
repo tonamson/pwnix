@@ -69,7 +69,9 @@ func TestCampaignEngineE2EFullFlowReportGateAndFollowup(t *testing.T) {
 	scopeID := campaignE2EDecodeSummary(t, rawScope)["proposal_id"].(string)
 	rules, _ = env.st.ListScopeRules(ctx, eng.ID)
 	require.Empty(t, rules)
-	require.NoError(t, env.svc.ConfirmScopeProposal(ctx, eng.ID, scopeID))
+	scopeProposal, err := env.st.GetCampaignScopeProposal(ctx, scopeID)
+	require.NoError(t, err)
+	require.NoError(t, env.svc.ConfirmScopeProposal(ctx, eng.ID, scopeID, scopeProposal.AttestationText))
 	rules, _ = env.st.ListScopeRules(ctx, eng.ID)
 	require.Len(t, rules, 1)
 
