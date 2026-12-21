@@ -2,8 +2,8 @@
 
 - Date: 2026-12-21
 - Scope: V3 Tasks 9–13 plus independent-review follow-up fixes (Tasks 1–8 were already merged on `main` at base `main@2fdfa2e`; reconciled, not redone).
-- Branch: `feat/v3-campaign-finish` (worktree `/Volumes/Code/Opensource/rt-research-wt-v3-campaign-finish`), based on `main@2fdfa2e`.
-- Status: **Implemented and locally gated on branch; branch-only — NOT merged, NOT pushed, NOT independently reviewed/CLOSED.**
+- Branch: `feat/v3-campaign-finish` (worktree `/Volumes/Code/Opensource/rt-research-wt-v3-campaign-finish`), rebased onto `main@a32f842` and merged to `main` via merge commit `c8518b8` (2026-12-21).
+- Status: **ACCEPTED / MERGED — V3 CLOSED 13/13 (2026-12-21); independent reviewer APPROVED session `ses_d6a1b9954ffektgc5rCg5BLs5e`; merged via `c8518b8`; push deferred to supervisor final push.**
 - Base migration state: latest applied on base `00026_v5_crypto_impact.sql`; **V3 Tasks 9–13 add no migration**; no files in `internal/store/migrations/00001`–`00026` were touched.
 
 Related documents:
@@ -25,7 +25,7 @@ Related documents:
 | Playwright? | **EN/VI campaign spec PASS 2/2** in pinned `web-e2e` Docker image (`mcr.microsoft.com/playwright:v1.66.1`) with browser timezone `Asia/Ho_Chi_Minh` (resolved by Chromium as `Asia/Saigon`) while the static build/container TZ is UTC (timezone mismatch); screenshots captured to temp (not committed). Existing baseline specs `e2e/v2-pages.spec.ts` and `e2e/providers-probe.spec.ts` have pre-existing unrelated failures on base (see §5); not claimed pass. |
 | Live Telegram/lab? | **Truthfully skipped**: fake sender/lab runtime tests only; no real Telegram token/chat or real Docker XenForo lab replay was provisioned in this session. |
 | `-race`? | **RACE_SKIP**: no `gotool-race` service in `compose.yaml` (V3 plan allows truthful skip). |
-| Independent review? | **Pending / not claimed**: an independent review produced six findings; all fixes are applied on the branch, but no re-review/approval ledger exists and Tasks 9–13 remain branch-only pending independent re-review + merge. Task 13 Step 4 remains unchecked. V3 Tasks 1–8 are merged-verified (no reviewer ledger per existing plan status). |
+| Independent review? | **APPROVED**: independent review produced findings; all fixes applied and final reviewer APPROVED (session `ses_d6a1b9954ffektgc5rCg5BLs5e`). Merged to `main` via merge commit `c8518b8`; Task 13 Step 4 checked after merge. V3 Tasks 1–8 remain merged-verified (no reviewer ledger). |
 
 ## 2. Task/commit evidence
 
@@ -102,8 +102,8 @@ Truthful baseline note: the task plan also suggested running existing `e2e/v2-pa
 
 ## 5. Truthful skips / residuals / limitations
 
-1. **Independent review**: initial independent review produced six findings; all six are fixed in the follow-up commits listed above, but no independent re-review/approval or cherry-pick/merge to `main` was performed. Tasks 9–13 remain branch-only; plan Task 13 Step 4 stays `[ ]` pending review. V3 remains IN PROGRESS (not CLOSED). Roadmap counts on base remain unchanged (`main@2fdfa2e`: 299 total/129 done/170 remaining in V5 state); merging after review would make 134 done/165 remaining.
-2. **Tasks 1–8**: merged-verified on main with no reviewer ledger (pre-existing status recorded in plan/roadmap); Tasks 9–13 did not redo them and kept their tests green.
+1. **Independent review/merge**: independent review findings were fixed; final re-review APPROVED (session `ses_d6a1b9954ffektgc5rCg5BLs5e`); Tasks 9–13 merged to `main` via merge commit `c8518b8` after rebase onto `main@a32f842` (branch commit hashes after rebase: `97b8193`, `9f98cf6`, `6fb1117`, `4aff8bc`, `c129a4c`, `16faa29`, `759b6e4`, `177997d`, `b857216`, `86870d4`, `a467a7d`, `2b43c7e`, `f87977f`). Task 13 Step 4 checked. V3 is CLOSED 13/13; final counts after V3 merge: **299 total / 136 done / 163 remaining** (V5 Task 8 state + V3 13).
+2. **Tasks 1–8**: merged-verified on main with no reviewer ledger (pre-existing status recorded in plan/roadmap); Tasks 9–13 did not redo them and kept their tests green. Independent review approval applies to Tasks 9–13 and their fix commits.
 3. **Live integrations skipped**: real Telegram delivery (no bot token/chat ID provisioned; fake sender + redacted message tests only); real Docker/isolated XenForo lab replay (fake runtime + scripted real-callback path tests only; `lab_runtime_unavailable`/`lab_victim_browser_unavailable`/`lab_seed_credential_unavailable` fail-closed paths tested); live provider/LLM calls (fake gateway/LLM/queue/store only); no real-target testing.
 4. **U4 report engine**: V3 gates report authorization and records convergence/waiver metadata in `campaign_report_authorized`; no fake U4 generation is claimed. When U4 lands it should consume that metadata.
 5. **Existing Playwright baseline failures**: 10 failures in untouched `v2-pages.spec.ts`/`providers-probe.spec.ts` (8 + 2; existing specs also had 3 passes) are pre-existing base copy/spec drift; not fixed here and not claimed pass.
