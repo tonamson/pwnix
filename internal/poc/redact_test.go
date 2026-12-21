@@ -614,7 +614,12 @@ func TestSanitizeStructuralAdversarialAndFinalGuard(t *testing.T) {
 		"password:\nHunter2!":                                 {"Hunter2!"},
 		"password\n: Hunter2!":                                {"Hunter2!"},
 		"secret\n=\nHunter2!":                                 {"Hunter2!"},
-		"password: \\\nHunter2!":                              {"Hunter2!"},
+		"password: \\\nHunter2!":                              {"Hunter2!"}, "foo: Authorization\n: Basic dXNlcjpwYXNz": {"dXNlcjpwYXNz"},
+		"2026-12-21T12:00:00Z: api_key\n: abcdef123456": {"abcdef123456"},
+		"log: api_key\n: abcdef123456":                  {"abcdef123456"},
+		"foo: authorization_code\n: codevalue":          {"codevalue"},
+		"log: certificate\n: certvalue":                 {"certvalue"},
+		"foo: password\n: Hunter2!":                     {"Hunter2!"},
 	}
 	for raw, leaks := range plainCases {
 		require.True(t, hasPOCSecretPattern(raw), raw)
@@ -688,6 +693,10 @@ func TestSanitizeStructuralAdversarialAndFinalGuard(t *testing.T) {
 	require.True(t, hasResidualCredentialPattern([]byte(`password: \\[REDACTED]Hunter2!`), red, opts))
 	require.False(t, residualPlainCredential("password: [REDACTED_SECRET]"))
 	require.False(t, residualPlainCredential(`password: \\[REDACTED]`))
+	require.True(t, residualPlainCredential("foo: Authorization\n: Basic dXNlcjpwYXNz"))
+	require.True(t, residualPlainCredential("log: api_key\n: abcdef123456"))
+	require.False(t, residualPlainCredential("foo: Authorization\n: [REDACTED_SECRET]"))
+	require.False(t, residualPlainCredential("log: api_key\n: [REDACTED_SECRET]"))
 }
 
 func TestSanitizeLargeEvidenceAndJSONPerformanceBounds(t *testing.T) {

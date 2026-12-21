@@ -388,6 +388,11 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 			raw:             "password:\nHunter2!\npassword\n: Hunter2!\nsecret\n=\nHunter2!",
 			expectValidJSON: false,
 		},
+		{
+			name:            "colon prefixed split credential assignments",
+			raw:             "foo: Authorization\n: Basic dXNlcjpwYXNz\n2026-12-21T12:00:00Z: api_key\n: abcdef123456\nfoo: authorization_code\n: codevalue\nlog: certificate\n: certvalue",
+			expectValidJSON: false,
+		},
 	}
 	for _, tc := range variants {
 		t.Run(tc.name, func(t *testing.T) {
@@ -401,7 +406,7 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 				"tok_abcdefghijk", "refreshtok123", "user@example.com", "+1-555-123-4567", "theme=dark",
 				"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "plainawssecretvalue", "plainkeyidvalue",
 				"opaque", "123456", "Hunter2!secret", "abcdef", "ghijkl", "mnopqr", "stuvwx",
-				"codevalue", "certvalue", "sshkeyvalue", "value3", "yzabcd", "efghij",
+				"codevalue", "certvalue", "sshkeyvalue", "value3", "yzabcd", "efghij", "abcdef123456",
 			} {
 				require.NotContains(t, string(clean), leak)
 			}

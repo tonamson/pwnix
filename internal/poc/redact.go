@@ -331,6 +331,8 @@ func appendPlaceholderWarnings(res *SanitizeResult, out string, opts SanitizeOpt
 	}
 }
 
+var credentialKeywordPattern = regexp.MustCompile(`(?i)(?:authorization[-_ ]?code|proxy[-_ ]?authorization|set[-_ ]?cookie|x[-_ ]?api[-_ ]?key|api[-_ ]?key|aws[-_ ]?secret[-_ ]?access[-_ ]?key|secret[-_ ]?access[-_ ]?key|aws[-_ ]?access[-_ ]?key(?:[-_ ]?id)?|access[-_ ]?key(?:[-_ ]?id)?|secret[-_ ]?key|client[-_ ]?secret|api[-_ ]?secret|private[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|refresh[-_ ]?token|id[-_ ]?token|certificate|ssh[-_ ]?key|passphrase|password|passwd|pwd|pass|pin|bearer|jwt|auth|credential|credentials|secret|token|authorization|cookie|apikey|key)`)
+
 var safePlainCredentialKeys = map[string]bool{
 	"oauth": true, "secretary": true, "credential_id": true, "secret_name": true,
 }
@@ -669,7 +671,12 @@ func scrubSanitizePatternsRuntime(in string, rt *sanitizeRuntime) (string, int) 
 			continue
 		}
 		segEnd := lineEnd
-		if segmentNeedsMoreLines(line) {
+		if lineHasKeywordWithoutSeparator(line) {
+			if nextStart, nextEnd, found := nextNonBlankLine(in, lineEnd); found && lineStartsAssignmentSeparator(in[nextStart:nextEnd]) {
+				segEnd = extendCredentialSegment(in, i, nextEnd)
+			}
+		}
+		if segEnd == lineEnd && segmentNeedsMoreLines(line) {
 			segEnd = extendCredentialSegment(in, i, lineEnd)
 		}
 		segment := in[i:segEnd]
@@ -1000,14 +1007,55 @@ func nextNonBlankLine(in string, start int) (int, int, bool) {
 	return 0, 0, false
 }
 
-func lineHasKeywordWithoutSeparator(line string) bool {
-	if strings.ContainsAny(line, ":=") {
-		return false
+func keywordHasOwnSeparator(line string, keywordEnd int) bool {
+	rest := line[keywordEnd:]
+	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+		rest = rest[:nl]
 	}
-	lower := strings.ToLower(line)
-	return lowerHasAny(lower, "password", "passwd", "passphrase", "pwd", "secret", "token", "authorization", "cookie", "apikey", "credential", "bearer", "jwt", "auth", "key", "pass", "pin", "certificate")
+	pos := 0
+	for pos < len(rest) {
+		advanced := false
+		for pos < len(rest) && (rest[pos] == ' ' || rest[pos] == '\t' || rest[pos] == '\\') {
+			pos++
+			advanced = true
+		}
+		if strings.HasPrefix(rest[pos:], redactedSecretPlaceholder) {
+			pos += len(redactedSecretPlaceholder)
+			advanced = true
+			continue
+		}
+		if strings.HasPrefix(rest[pos:], "[REDACTED]") {
+			pos += len("[REDACTED]")
+			advanced = true
+			continue
+		}
+		if pos < len(rest) && (rest[pos] == '"' || rest[pos] == '\'') {
+			pos++
+			advanced = true
+			continue
+		}
+		if !advanced {
+			break
+		}
+	}
+	return pos < len(rest) && (rest[pos] == ':' || rest[pos] == '=')
 }
 
+func lineHasKeywordWithoutSeparator(line string) bool {
+	if !strings.ContainsAny(line, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+		return false
+	}
+	matches := credentialKeywordPattern.FindAllStringIndex(line, -1)
+	for _, m := range matches {
+		if plainCredentialMatchIsSafeFalsePositive(line, m[0]) {
+			continue
+		}
+		if !keywordHasOwnSeparator(line, m[1]) {
+			return true
+		}
+	}
+	return false
+}
 func residualPlainCredential(s string) bool {
 	if s == "" {
 		return false
@@ -1037,16 +1085,19 @@ func residualPlainCredential(s string) bool {
 			i = lineEnd
 			continue
 		}
-		if _, ok := credentialTriggerLower(line); ok {
-			if residualPlainCredentialRegex(line) {
-				return true
-			}
-		} else if lineHasKeywordWithoutSeparator(line) {
-			// A key and separator can be split across lines; inspect the pair.
+		if lineHasKeywordWithoutSeparator(line) {
+			// A key and its own following separator can be split across lines;
+			// unrelated separators on this line (timestamps/log prefixes) must
+			// not suppress pairing.
 			if nextStart, nextEnd, found := nextNonBlankLine(s, lineEnd); found && lineStartsAssignmentSeparator(s[nextStart:nextEnd]) {
 				if residualPlainCredentialRegex(line + s[nextStart:nextEnd]) {
 					return true
 				}
+			}
+		}
+		if _, ok := credentialTriggerLower(line); ok {
+			if residualPlainCredentialRegex(line) {
+				return true
 			}
 		}
 		i = lineEnd
