@@ -48,6 +48,8 @@ var safeJSONMetadataKeys = map[string]bool{
 	"keyid":          true,
 	"tokentype":      true,
 	"passwordpolicy": true,
+	"credentialid":   true,
+	"secretname":     true,
 }
 
 var keyRedactionMarkerPattern = regexp.MustCompile(`(?i)\[REDACTED(?:_SECRET)?\]`)
@@ -65,9 +67,7 @@ func stripRedactionMarkers(key string) string {
 	return keyRedactionMarkerPattern.ReplaceAllString(key, "")
 }
 
-func markerKeyIsSensitive(key string) bool {
-	replaced := keyRedactionMarkerPattern.ReplaceAllString(key, "_")
-	_, separated := normalizeSensitiveKeyForms(replaced)
+func sensitiveKeyTokensMatch(separated string) bool {
 	tokens := strings.Split(separated, "_")
 	for i, tok := range tokens {
 		if tok == "" {
@@ -81,6 +81,12 @@ func markerKeyIsSensitive(key string) bool {
 		}
 	}
 	return false
+}
+
+func markerKeyIsSensitive(key string) bool {
+	replaced := keyRedactionMarkerPattern.ReplaceAllString(key, "_")
+	_, separated := normalizeSensitiveKeyForms(replaced)
+	return sensitiveKeyTokensMatch(separated)
 }
 
 func normalizeSensitiveKeyForms(key string) (compact, separated string) {
@@ -176,6 +182,12 @@ func isJSONSensitiveKey(key string) bool {
 		// false positives either.
 		return true
 	}
+	if sensitiveKeyTokensMatch(separated) {
+		// Composed/camelCase/separated keys carrying a credential token (for
+		// example someAuthorization, my_api_key, user[password]) are sensitive
+		// even when the token is not a compact suffix.
+		return true
+	}
 	switch compact {
 	case "password", "passwd", "passphrase", "pwd", "pass",
 		"secret", "clientsecret", "secretkey", "apisecret", "secretaccesskey", "awssecretaccesskey",
@@ -199,7 +211,7 @@ func isJSONSensitiveKey(key string) bool {
 		"token", "accesstoken", "refreshtoken", "idtoken", "authtoken",
 		"session", "sessionid", "sessiontoken", "cookie", "setcookie",
 		"privatekey", "mnemonic", "mnemonicphrase", "seed", "seedphrase", "wif", "xprv", "xpriv",
-		"credential", "credentials", "authorizationcode", "certificate", "sshkey",
+		"authorization", "credential", "credentials", "authorizationcode", "certificate", "sshkey",
 	} {
 		if strings.HasSuffix(compact, suffix) {
 			return true

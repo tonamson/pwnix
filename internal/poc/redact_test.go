@@ -756,6 +756,125 @@ func TestSanitizeEscapedSeparatorMarkerNewlineAndIndentedContinuations(t *testin
 	}
 }
 
+var adversarialCredentialReproCases = []struct {
+	name      string
+	raw       string
+	leaks     []string
+	validJSON bool
+}{
+	// Issue 1: ASCII/Unicode whitespace and control runes between keyword and separator.
+	{"CR between keyword and separator", "Authorization\r: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"formfeed between keyword and separator", "Authorization\f: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"vertical tab between keyword and separator", "password\v: Hunter2!", []string{"Hunter2!"}, false},
+	{"paired split separator after CRLF formfeed", "foo: Authorization\r\n\f: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"paired split separator after bare CR", "foo: Authorization\r: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"paired split separator after vertical tab", "foo: Authorization\n\v: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"vertical tab equals password", "password\v=Hunter2!", []string{"Hunter2!"}, false},
+	{"formfeed equals api key", "api_key\f=abcdef123456", []string{"abcdef123456"}, false},
+	{"control noise marker CR split", "foo: Authorization\v\\[REDACTED]\r: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"CRLF controls before separator", "foo: Authorization\r\n\f\v: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+
+	// Issue 2: credential keywords split across lines/escaped newlines.
+	{"split authorization newline", "Author\nization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization escaped newline", "Author\\\nization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split password escaped newline", "pass\\\nword: Hunter2!", []string{"Hunter2!"}, false},
+	{"split authorization CRLF", "Author\r\nization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization escaped CRLF", "Author\\\r\nization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization formfeed", "Author\fization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization space backslash newline", "Author \\\nization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization indented next line", "Author\n  ization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization followed CR separator", "Author\\\nization\r: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split api key newline", "api\nkey: keyvalue123456", []string{"keyvalue123456"}, false},
+	{"split api key escaped newline", "api\\\nkey: keyvalue123456", []string{"keyvalue123456"}, false},
+	{"split authorization code escaped newline with space", "authorization\\\\\n code: codevalue", []string{"codevalue"}, false},
+	{"split password escaped newline equals", "pass\\\nword=Hunter2!", []string{"Hunter2!"}, false},
+	{"split indexed password escaped newline", "user[pass\\\nword]=Hunter2!", []string{"Hunter2!"}, false},
+	{"split secretkey escaped newline", "secret\\\nkey: secval123", []string{"secval123"}, false},
+	{"split compound auth escaped newline", "my_Auth\\\norization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization space", "Author ization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization tab", "Author\tization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split password space", "pass word: Hunter2!", []string{"Hunter2!"}, false},
+	{"split rollback preserves later keyword", "Author token: Hunter2!", []string{"Hunter2!"}, false},
+	{"split rollback preserves matched later keyword", "pass token: Hunter2!", []string{"Hunter2!"}, false},
+
+	// Issue 3: quoted value followed by delimiter + live suffix.
+	{"quoted placeholder colon suffix", "password: \"[REDACTED_SECRET]\": Hunter2!", []string{"Hunter2!"}, false},
+	{"quoted placeholder semicolon suffix", "password: \"[REDACTED_SECRET]\"; Hunter2!", []string{"Hunter2!"}, false},
+	{"quoted secret colon suffix", "password: \"abc\": Hunter2!", []string{"abc", "Hunter2!"}, false},
+	{"quoted redacted marker colon suffix", "password: \"[REDACTED]\": Hunter2!", []string{"Hunter2!"}, false},
+	{"quoted secret semicolon suffix", "password: \"abc\"; Hunter2!", []string{"abc", "Hunter2!"}, false},
+	{"single quoted secret colon suffix", "password: 'abc': Hunter2!", []string{"abc", "Hunter2!"}, false},
+	{"quoted secret spaced colon suffix", "password: \"abc\" : Hunter2!", []string{"abc", "Hunter2!"}, false},
+	{"quoted header placeholder colon suffix", "Authorization: \"[REDACTED_SECRET]\": Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"quoted token colon suffix", "token: \"abc\": suffixsecret42", []string{"abc", "suffixsecret42"}, false},
+	{"quoted secret comma suffix", "password: \"abc\", Hunter2!", []string{"abc", "Hunter2!"}, false},
+	{"quoted secret pipe suffix", "password: \"abc\"|Hunter2!", []string{"abc", "Hunter2!"}, false},
+	{"quoted secret next line separator", "password: \"abc\"\n: Hunter2!", []string{"abc", "Hunter2!"}, false},
+	{"quoted placeholder colon suffix indented continuation", "password: \"[REDACTED_SECRET]\": Hunter2!\n  moresecret", []string{"Hunter2!", "moresecret"}, false},
+
+	// Issue 4: camelCase composed keys and bracketed/indexed wrappers.
+	{"camelCase apiKey equals", "myApiKey=keyvalue123456", []string{"keyvalue123456"}, false},
+	{"camelCase someAuthorization header", "someAuthorization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"bracketed Authorization header", "[Authorization]: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"indexed password assignment", "user[password]=Hunter2!", []string{"Hunter2!"}, false},
+	{"camelCase apiKey colon", "myApiKey: keyvalue123456", []string{"keyvalue123456"}, false},
+	{"camelCase acronym APIKey equals", "myAPIKey=keyvalue123456", []string{"keyvalue123456"}, false},
+	{"camelCase authorizationCode", "someAuthorizationCode: codevalue", []string{"codevalue"}, false},
+	{"camelCase clientSecret", "clientSecret: clientsecretvalue", []string{"clientsecretvalue"}, false},
+	{"camelCase accessToken", "accessToken: accesstok456", []string{"accesstok456"}, false},
+	{"camelCase someAuth", "someAuth: authvalue123", []string{"authvalue123"}, false},
+	{"camelCase somePass", "somePass: passvalue123", []string{"passvalue123"}, false},
+	{"paren password wrapper", "(password): Hunter2!", []string{"Hunter2!"}, false},
+	{"bracketed api key assignment", "[api_key]=keyvalue123456", []string{"keyvalue123456"}, false},
+	{"indexed pin paren", "user(pin): 123456", []string{"123456"}, false},
+	{"indexed camelCase key", "user[myApiKey]=keyvalue123456", []string{"keyvalue123456"}, false},
+	{"json someAuthorization key", `{"someAuthorization":"Basic dXNlcjpwYXNz"}`, []string{"dXNlcjpwYXNz"}, true},
+	{"json camelCase apiKey key", `{"myApiKey":"keyvalue123456"}`, []string{"keyvalue123456"}, true},
+	{"json indexed password key", `{"user[password]":"Hunter2!"}`, []string{"Hunter2!"}, true},
+	{"json bracketed Authorization key", `{"[Authorization]":"Basic dXNlcjpwYXNz"}`, []string{"dXNlcjpwYXNz"}, true},
+	{"json camelCase someApiKey key", `{"someApiKey":"keyvalue123456"}`, []string{"keyvalue123456"}, true},
+	{"json camelCase someAuthorizationCode key", `{"someAuthorizationCode":"codevalue"}`, []string{"codevalue"}, true},
+	{"json camelCase someAuth key", `{"someAuth":"authvalue123"}`, []string{"authvalue123"}, true},
+	{"json camelCase somePass key", `{"somePass":"passvalue123"}`, []string{"passvalue123"}, true},
+	{"quoted secret comma quoted suffix", "password: \"abc\", \"Hunter2!\"", []string{"abc", "Hunter2!"}, false},
+	{"quoted secret close brace live suffix", "password: \"abc\"} Hunter2!", []string{"abc", "Hunter2!"}, false},
+	{"quoted secret close brace colon suffix", "password: \"abc\"}: Hunter2!", []string{"abc", "Hunter2!"}, false},
+	{"curly password wrapper", "{password}: Hunter2!", []string{"Hunter2!"}, false},
+	{"snake authorization key", "some_authorization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"json AuthorizationHeader key", `{"AuthorizationHeader":"Basic dXNlcjpwYXNz"}`, []string{"dXNlcjpwYXNz"}, true},
+	{"json paren indexed password key", `{"user(password)":"Hunter2!"}`, []string{"Hunter2!"}, true},
+}
+
+func TestSanitizeAdversarialControlSplitQuotedComposedRepros(t *testing.T) {
+	red := vault.NewRedactor()
+	opts := SanitizeOptions{RedactPII: true}
+	for _, tc := range adversarialCredentialReproCases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.True(t, hasPOCSecretPattern(tc.raw), tc.raw)
+			if !tc.validJSON {
+				require.True(t, residualPlainCredential(tc.raw), tc.raw)
+			}
+			require.True(t, hasResidualCredentialPattern([]byte(tc.raw), red, opts), tc.raw)
+			san, err := Sanitize([]byte(tc.raw), red, opts)
+			require.NoError(t, err, tc.raw)
+			for _, leak := range tc.leaks {
+				require.NotContains(t, string(san.Data), leak, tc.raw+" => "+string(san.Data))
+			}
+			if tc.validJSON {
+				require.True(t, json.Valid(san.Data), tc.raw+" => "+string(san.Data))
+			}
+			require.Contains(t, string(san.Data), "[REDACTED_SECRET]", tc.raw+" => "+string(san.Data))
+			require.False(t, hasPOCSecretPattern(string(san.Data)), string(san.Data))
+			require.False(t, residualPlainCredential(string(san.Data)), string(san.Data))
+			require.False(t, hasResidualCredentialPattern(san.Data, red, opts), string(san.Data))
+			san2, err := Sanitize(san.Data, red, opts)
+			require.NoError(t, err, tc.name)
+			require.Equal(t, string(san.Data), string(san2.Data), tc.name)
+			require.Zero(t, san2.RedactionCount, tc.name)
+		})
+	}
+}
+
 func TestSanitizeRepeatedSplitPatternsPerformanceBounds(t *testing.T) {
 	const bound = 3 * time.Second
 	red := vault.NewRedactor()

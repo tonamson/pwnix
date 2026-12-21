@@ -347,6 +347,9 @@ func TestValidatePackageStrictExpectedCheckAndRequiredReadme(t *testing.T) {
 		"foo: Authorization\n: Basic\n  dXNlcjpwYXNz",
 		"foo: Authorization\n: Basic\n: dXNlcjpwYXNz",
 	}
+	for _, tc := range adversarialCredentialReproCases {
+		headerVariants = append(headerVariants, tc.raw)
+	}
 	for _, variant := range headerVariants {
 		require.True(t, hasPOCSecretPattern(variant), variant)
 		san, serr := Sanitize([]byte(variant), f.red, SanitizeOptions{RedactPII: true})

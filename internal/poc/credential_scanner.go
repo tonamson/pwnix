@@ -144,6 +144,26 @@ func isASCIIAlpha(b byte) bool {
 	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
 }
 
+func isASCIIUpper(b byte) bool { return b >= 'A' && b <= 'Z' }
+
+func isASCIILower(b byte) bool { return b >= 'a' && b <= 'z' }
+
+func isLineBreakByte(b byte) bool {
+	return b == '\n' || b == '\r' || b == '\f'
+}
+
+// isInlineSpaceControlByte reports ASCII whitespace/control bytes that may
+// appear as noise inside a line (but not line-break delimiters).
+func isInlineSpaceControlByte(b byte) bool {
+	return (b <= 0x20 || b == 0x7f) && !isLineBreakByte(b)
+}
+
+// isNoiseRune reports all ASCII/Unicode whitespace and control/format runes
+// that may separate a credential keyword from its separator.
+func isNoiseRune(r rune) bool {
+	return r < 0x20 || r == 0x7f || unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)
+}
+
 func isTokenIdentByte(b byte) bool {
 	return isASCIIAlpha(b) || (b >= '0' && b <= '9') || b == '_' || b == '-'
 }
@@ -277,81 +297,288 @@ func normalizeShortToken(s string, start, end int, dst []byte) (int, bool) {
 	return n, true
 }
 
-// parseCredentialToken scans one identifier token starting at start. It
-// normalizes the token (case-folding, ignoring _/-/Unicode whitespace/format
-// chars), checks component-boundary suffixes for compound keys such as
-// my_aws_access_key_id, and returns the matched keyword byte span.
-func parseCredentialToken(s string, start, limit int, w *credentialCompactWindow) (end int, matched bool, kwStart int, header bool) {
-	pendingSep := true
-	i := start
-	for i < limit {
-		b := s[i]
-		if b < 0x80 {
-			switch {
-			case isASCIIAlpha(b):
-				if pendingSep {
-					w.addBoundary(i)
-					pendingSep = false
-				}
-				w.appendByte(asciiLower(b))
-				i++
-			case b >= '0' && b <= '9':
-				if pendingSep {
-					w.addBoundary(i)
-					pendingSep = false
-				}
-				w.appendByte(b)
-				i++
-			case b == '_' || b == '-':
-				pendingSep = true
-				i++
-			default:
-				goto done
-			}
-			continue
-		}
-		r, size := utf8.DecodeRuneInString(s[i:limit])
-		if r == utf8.RuneError && size == 1 {
-			break
-		}
-		if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
-			pendingSep = true
-			i += size
-			continue
-		}
-		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			if pendingSep {
-				w.addBoundary(i)
-				pendingSep = false
-			}
-			lower := string(unicode.ToLower(r))
-			for k := 0; k < len(lower); k++ {
-				w.appendByte(lower[k])
-			}
-			i += size
-			continue
-		}
-		break
-	}
-done:
-	end = i
-	if w.n == 0 {
-		return end, false, 0, false
-	}
+func (w *credentialCompactWindow) keywordMatch() (kwStart int, header bool, ok bool) {
 	for idx := 0; idx < w.nb; idx++ {
 		b := w.bounds[idx]
 		suffixLen := w.n - b.compactOff
 		if suffixLen <= 0 || suffixLen > maxCredentialKeywordLen {
 			continue
 		}
-		if hdr, ok := lookupCredentialKeyword(w.buf[b.compactOff:w.n]); ok {
-			return end, true, b.byteOff, hdr
+		if hdr, matched := lookupCredentialKeyword(w.buf[b.compactOff:w.n]); matched {
+			return b.byteOff, hdr, true
 		}
 	}
-	return end, false, 0, false
+	return 0, false, false
 }
 
-func matchCredentialPhrase(s string, firstEnd int, firstCompact []byte, limit int) (end int, header bool, ok bool) {
+var credentialKeywordPrefixes = func() map[string]bool {
+	prefixes := map[string]bool{}
+	for _, specs := range credentialKeywordSpecsByLen {
+		for _, spec := range specs {
+			for n := 1; n < len(spec.compact); n++ {
+				prefixes[spec.compact[:n]] = true
+			}
+		}
+	}
+	return prefixes
+}()
+
+func isCredentialKeywordPrefix(b []byte) bool {
+	if len(b) == 0 || len(b) >= maxCredentialKeywordLen {
+		return false
+	}
+	return credentialKeywordPrefixes[string(b)]
+}
+
+func (w *credentialCompactWindow) hasKeywordPrefix() bool {
+	if w.dropped || w.n == 0 {
+		return false
+	}
+	for idx := 0; idx < w.nb; idx++ {
+		b := w.bounds[idx]
+		suffixLen := w.n - b.compactOff
+		if suffixLen <= 0 || suffixLen >= maxCredentialKeywordLen {
+			continue
+		}
+		if isCredentialKeywordPrefix(w.buf[b.compactOff:w.n]) {
+			return true
+		}
+	}
+	return false
+}
+
+const maxCredentialContinuationGap = 64
+
+func isCredentialFragmentStart(s string, pos int) bool {
+	if pos < 0 || pos >= len(s) {
+		return false
+	}
+	b := s[pos]
+	if b < 0x80 {
+		return isTokenIdentByte(b)
+	}
+	r, size := utf8.DecodeRuneInString(s[pos:])
+	if r == utf8.RuneError && size == 1 {
+		return false
+	}
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// nextCredentialFragment skips inline whitespace/control noise, escaped line
+// breaks, backslashes/quotes/markers and closing wrappers between keyword
+// fragments, bounded by maxCredentialContinuationGap so lookahead stays O(1)
+// per token.
+func nextCredentialFragment(s string, from, lineEnd int) (nextPos int, nextContentEnd int, ok bool) {
+	pos := from
+	curEnd := lineEnd
+	gap := 0
+	for gap <= maxCredentialContinuationGap && pos < len(s) {
+		if pos == curEnd {
+			if !isLineBreakByte(s[pos]) {
+				break
+			}
+			if s[pos] == '\r' && pos+1 < len(s) && s[pos+1] == '\n' {
+				pos += 2
+				gap += 2
+			} else {
+				pos++
+				gap++
+			}
+			curEnd, _ = lineBounds(s, pos)
+			continue
+		}
+		b := s[pos]
+		if b < 0x80 {
+			if isInlineSpaceControlByte(b) || b == '\\' || b == '"' || b == '\'' || b == ']' || b == ')' || b == '}' {
+				pos++
+				gap++
+				continue
+			}
+			if b == '[' {
+				if n := matchRedactionMarkerFold(s, pos, curEnd); n > 0 {
+					pos += n
+					gap += n
+					continue
+				}
+			}
+			break
+		}
+		r, size := utf8.DecodeRuneInString(s[pos:curEnd])
+		if r == utf8.RuneError && size == 1 {
+			break
+		}
+		if isNoiseRune(r) {
+			pos += size
+			gap += size
+			continue
+		}
+		break
+	}
+	if gap == 0 || gap > maxCredentialContinuationGap || !isCredentialFragmentStart(s, pos) {
+		return 0, 0, false
+	}
+	_, contentEnd, _ := lineBoundsContaining(s, pos)
+	return pos, contentEnd, true
+}
+
+// parseCredentialToken scans one identifier token starting at start. It
+// normalizes the token (case-folding, ignoring _/-/camelCase boundaries/
+// whitespace/format/control chars), checks component-boundary suffixes for
+// compound keys such as my_aws_access_key_id or myApiKey, reassembles
+// fragments split across escaped line breaks when they extend a keyword
+// prefix, and returns the matched keyword byte span.
+func parseCredentialToken(s string, start, lineEnd int, w *credentialCompactWindow) (end int, matched bool, kwStart int, header bool) {
+	pendingSep := true
+	prevLowerOrDigit := false
+	continuations := 0
+	i := start
+	var (
+		prevW       credentialCompactWindow
+		prevEnd     int
+		prevMatched bool
+		prevKwStart int
+		prevHeader  bool
+		hasPrev     bool
+	)
+	for {
+	parseChars:
+		for i < lineEnd {
+			b := s[i]
+			if b < 0x80 {
+				switch {
+				case isASCIIAlpha(b):
+					if pendingSep || (isASCIIUpper(b) && prevLowerOrDigit) {
+						w.addBoundary(i)
+					}
+					pendingSep = false
+					w.appendByte(asciiLower(b))
+					prevLowerOrDigit = isASCIILower(b)
+					i++
+				case b >= '0' && b <= '9':
+					if pendingSep {
+						w.addBoundary(i)
+						pendingSep = false
+					}
+					w.appendByte(b)
+					prevLowerOrDigit = true
+					i++
+				case b == '_' || b == '-':
+					pendingSep = true
+					prevLowerOrDigit = false
+					i++
+				case b < 0x20 && !isLineBreakByte(b):
+					pendingSep = true
+					prevLowerOrDigit = false
+					i++
+				default:
+					break parseChars
+				}
+				continue
+			}
+			r, size := utf8.DecodeRuneInString(s[i:lineEnd])
+			if r == utf8.RuneError && size == 1 {
+				break parseChars
+			}
+			if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
+				pendingSep = true
+				prevLowerOrDigit = false
+				i += size
+				continue
+			}
+			if unicode.IsLetter(r) || unicode.IsDigit(r) {
+				if pendingSep || (unicode.IsUpper(r) && prevLowerOrDigit) {
+					w.addBoundary(i)
+				}
+				pendingSep = false
+				lower := string(unicode.ToLower(r))
+				for k := 0; k < len(lower); k++ {
+					w.appendByte(lower[k])
+				}
+				prevLowerOrDigit = unicode.IsLower(r) || unicode.IsDigit(r)
+				i += size
+				continue
+			}
+			break parseChars
+		}
+		end = i
+		if w.n == 0 {
+			return end, false, 0, false
+		}
+		kwStart, header, matched = w.keywordMatch()
+		if hasPrev && !matched && !w.hasKeywordPrefix() {
+			// The speculative continuation fragment did not extend a
+			// keyword; roll back so later keywords on this line/next line
+			// are not skipped.
+			*w = prevW
+			return prevEnd, prevMatched, prevKwStart, prevHeader
+		}
+		if w.dropped || (!matched && !w.hasKeywordPrefix()) {
+			return end, matched, kwStart, header
+		}
+		if matched && !w.hasKeywordPrefix() {
+			return end, true, kwStart, header
+		}
+		if continuations >= maxCredentialKeywordLen {
+			return end, matched, kwStart, header
+		}
+		nextPos, nextEnd, ok := nextCredentialFragment(s, i, lineEnd)
+		if !ok {
+			return end, matched, kwStart, header
+		}
+		prevW = *w
+		prevEnd = end
+		prevMatched = matched
+		prevKwStart = kwStart
+		prevHeader = header
+		hasPrev = true
+		i = nextPos
+		lineEnd = nextEnd
+		continuations++
+		// Continuation fragments are parts of the same token component; do
+		// not start a fresh component boundary at the fragment start.
+		pendingSep = false
+		prevLowerOrDigit = false
+	}
+}
+
+func skipPhraseBoundary(s string, pos int) (int, bool) {
+	start := pos
+	gap := 0
+	for pos < len(s) && gap <= maxCredentialContinuationGap {
+		b := s[pos]
+		if b < 0x80 {
+			if isLineBreakByte(b) || isInlineSpaceControlByte(b) || b == '\\' || b == '"' || b == '\'' || b == ']' || b == ')' || b == '}' {
+				pos++
+				gap++
+				continue
+			}
+			if b == '[' {
+				if n := matchRedactionMarkerFold(s, pos, len(s)); n > 0 {
+					pos += n
+					gap += n
+					continue
+				}
+			}
+			break
+		}
+		r, size := utf8.DecodeRuneInString(s[pos:])
+		if r == utf8.RuneError && size == 1 {
+			break
+		}
+		if isNoiseRune(r) {
+			pos += size
+			gap += size
+			continue
+		}
+		break
+	}
+	if pos == start || gap > maxCredentialContinuationGap {
+		return 0, false
+	}
+	return pos, true
+}
+
+func matchCredentialPhrase(s string, firstEnd int, firstCompact []byte) (end int, header bool, ok bool) {
 	var combined [maxCredentialKeywordLen + 1]byte
 	if len(firstCompact) == 0 || len(firstCompact) > maxCredentialKeywordLen {
 		return 0, false, false
@@ -362,14 +589,12 @@ func matchCredentialPhrase(s string, firstEnd int, firstCompact []byte, limit in
 	bestOK := false
 	pos := firstEnd
 	for count := 2; count <= 4; count++ {
-		p := pos
-		for p < limit && (s[p] == ' ' || s[p] == '\t') {
-			p++
-		}
-		if p == pos || p >= limit || !isTokenStartByte(s[p]) {
+		p, ok := skipPhraseBoundary(s, pos)
+		if !ok || p >= len(s) || !isCredentialFragmentStart(s, p) {
 			break
 		}
-		nextEnd := scanTokenEnd(s, p, limit)
+		_, lineEnd, _ := lineBoundsContaining(s, p)
+		nextEnd := scanTokenEnd(s, p, lineEnd)
 		if nextEnd <= p {
 			break
 		}
@@ -394,7 +619,8 @@ func matchCredentialPhrase(s string, firstEnd int, firstCompact []byte, limit in
 }
 
 // findNextCredentialKeyword finds the next credential keyword token at or after
-// from within [from, limit).
+// from within [from, limit). Keyword fragments split across line breaks are
+// reassembled while their normalized prefix can still form a keyword.
 func findNextCredentialKeyword(s string, from, limit int) (credentialKeywordMatch, bool) {
 	i := from
 	for i < limit {
@@ -422,7 +648,7 @@ func findNextCredentialKeyword(s string, from, limit int) (credentialKeywordMatc
 			continue
 		}
 		if !window.dropped && window.n > 0 && window.n <= maxCredentialKeywordLen && isPhraseFirstToken(window.buf[:window.n]) {
-			if pEnd, pHeader, ok := matchCredentialPhrase(s, end, window.buf[:window.n], limit); ok {
+			if pEnd, pHeader, ok := matchCredentialPhrase(s, end, window.buf[:window.n]); ok {
 				return credentialKeywordMatch{start: i, end: pEnd, header: pHeader}, true
 			}
 		}
@@ -434,18 +660,38 @@ func findNextCredentialKeyword(s string, from, limit int) (credentialKeywordMatc
 	return credentialKeywordMatch{}, false
 }
 
+// lineBreakAfter returns the start of the next line when contentEnd sits on a
+// line-break delimiter. CRLF counts as one break; bare CR, LF and form feed
+// are also line breaks.
+func lineBreakAfter(s string, contentEnd int) (int, bool) {
+	if contentEnd < 0 || contentEnd >= len(s) {
+		return 0, false
+	}
+	switch s[contentEnd] {
+	case '\n':
+		return contentEnd + 1, true
+	case '\r':
+		if contentEnd+1 < len(s) && s[contentEnd+1] == '\n' {
+			return contentEnd + 2, true
+		}
+		return contentEnd + 1, true
+	case '\f':
+		return contentEnd + 1, true
+	default:
+		return 0, false
+	}
+}
+
 func lineBounds(s string, lineStart int) (contentEnd, nextLine int) {
 	i := lineStart
-	for i < len(s) && s[i] != '\n' {
+	for i < len(s) && !isLineBreakByte(s[i]) {
 		i++
 	}
 	contentEnd = i
-	if contentEnd > lineStart && s[contentEnd-1] == '\r' {
-		contentEnd--
-	}
-	nextLine = i
-	if nextLine < len(s) && s[nextLine] == '\n' {
-		nextLine++
+	if next, ok := lineBreakAfter(s, contentEnd); ok {
+		nextLine = next
+	} else {
+		nextLine = contentEnd
 	}
 	return contentEnd, nextLine
 }
@@ -457,24 +703,59 @@ func lineBoundsContaining(s string, pos int) (lineStart, contentEnd, nextLine in
 	if pos > len(s) {
 		pos = len(s)
 	}
-	lineStart = strings.LastIndexByte(s[:pos], '\n') + 1
+	lineStart = pos
+	for lineStart > 0 && !isLineBreakByte(s[lineStart-1]) {
+		lineStart--
+	}
 	contentEnd, nextLine = lineBounds(s, lineStart)
 	return lineStart, contentEnd, nextLine
 }
 
+// skipSpacesTabs skips inline ASCII whitespace/control and Unicode
+// whitespace/format noise without crossing line breaks.
 func skipSpacesTabs(s string, pos, limit int) int {
 	for pos < limit {
 		b := s[pos]
-		if b == ' ' || b == '\t' {
-			pos++
-			continue
-		}
-		if b >= 0x80 {
-			r, size := utf8.DecodeRuneInString(s[pos:limit])
-			if (r != utf8.RuneError || size > 1) && (unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)) {
-				pos += size
+		if b < 0x80 {
+			if isInlineSpaceControlByte(b) {
+				pos++
 				continue
 			}
+			break
+		}
+		r, size := utf8.DecodeRuneInString(s[pos:limit])
+		if r == utf8.RuneError && size == 1 {
+			break
+		}
+		if isNoiseRune(r) && r != '\n' && r != '\r' && r != '\f' {
+			pos += size
+			continue
+		}
+		break
+	}
+	return pos
+}
+
+// lineLeadingWhitespaceEnd returns the first non-whitespace/control byte of a
+// line, used for indentation/continuation detection.
+func lineLeadingWhitespaceEnd(s string, lineStart, contentEnd int) int {
+	pos := lineStart
+	for pos < contentEnd {
+		b := s[pos]
+		if b < 0x80 {
+			if isInlineSpaceControlByte(b) {
+				pos++
+				continue
+			}
+			break
+		}
+		r, size := utf8.DecodeRuneInString(s[pos:contentEnd])
+		if r == utf8.RuneError && size == 1 {
+			break
+		}
+		if isNoiseRune(r) {
+			pos += size
+			continue
 		}
 		break
 	}
@@ -496,9 +777,9 @@ func matchRedactionMarkerFold(s string, pos, limit int) int {
 	return 0
 }
 
-// scanLineLeadingNoise skips leading spaces/tabs/backslashes/quotes/redaction
-// markers/Unicode whitespace on a line. It reports a leading separator, or
-// that the whole line was noise/blank.
+// scanLineLeadingNoise skips leading ASCII/Unicode whitespace/control,
+// backslashes/quotes/closing brackets/redaction markers on a line. It reports
+// a leading separator, or that the whole line was noise/blank.
 func scanLineLeadingNoise(s string, lineStart, contentEnd int) (pos int, hitSep bool, reachedEnd bool) {
 	pos = lineStart
 	for pos < contentEnd {
@@ -506,23 +787,26 @@ func scanLineLeadingNoise(s string, lineStart, contentEnd int) (pos int, hitSep 
 		if b == ':' || b == '=' {
 			return pos, true, false
 		}
-		if b == ' ' || b == '\t' || b == '\\' || b == '"' || b == '\'' {
-			pos++
-			continue
-		}
-		if b == '[' {
-			if n := matchRedactionMarkerFold(s, pos, contentEnd); n > 0 {
-				pos += n
+		if b < 0x80 {
+			if isInlineSpaceControlByte(b) || b == '\\' || b == '"' || b == '\'' || b == ']' || b == ')' || b == '}' {
+				pos++
 				continue
+			}
+			if b == '[' {
+				if n := matchRedactionMarkerFold(s, pos, contentEnd); n > 0 {
+					pos += n
+					continue
+				}
 			}
 			return pos, false, false
 		}
-		if b >= 0x80 {
-			r, size := utf8.DecodeRuneInString(s[pos:contentEnd])
-			if (r != utf8.RuneError || size > 1) && (unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)) {
-				pos += size
-				continue
-			}
+		r, size := utf8.DecodeRuneInString(s[pos:contentEnd])
+		if r == utf8.RuneError && size == 1 {
+			return pos, false, false
+		}
+		if isNoiseRune(r) {
+			pos += size
+			continue
 		}
 		return pos, false, false
 	}
@@ -534,13 +818,51 @@ func findLeadingSeparator(s string, lineStart, contentEnd int) (int, bool) {
 	return pos, hitSep
 }
 
-func isTrailingDelimiterByte(b byte) bool {
-	switch b {
-	case ',', '}', ']', ')':
-		return true
-	default:
-		return false
+// quotedTrailingScrubStart inspects content after a closing quote. Plain
+// delimiters/attributes and bare suffix secrets are part of the credential
+// value (scrub from the returned offset through line end). Structural JSON
+// closers and comma-separated quoted JSON object members are preserved so the
+// inner scanner can still redact sibling fields independently.
+func quotedTrailingScrubStart(s string, closeEnd, contentEnd int) (int, bool) {
+	pos := closeEnd
+	for pos < contentEnd {
+		pos = skipSpacesTabs(s, pos, contentEnd)
+		if pos >= contentEnd {
+			return 0, false
+		}
+		switch s[pos] {
+		case '}', ']', ')':
+			pos++
+			continue
+		case ',':
+			p := skipSpacesTabs(s, pos+1, contentEnd)
+			if p >= contentEnd {
+				return 0, false
+			}
+			if s[p] == '{' || (s[p] == '[' && matchRedactionMarkerFold(s, p, contentEnd) == 0) {
+				return 0, false
+			}
+			if s[p] == '"' || s[p] == '\'' {
+				closePos, _, closed := findClosingQuote(s, p, 0)
+				if closed {
+					after := skipSpacesTabs(s, closePos+1, contentEnd)
+					if after < contentEnd && s[after] == ':' {
+						return 0, false
+					}
+				}
+			}
+			return pos, true
+		case '[':
+			if n := matchRedactionMarkerFold(s, pos, contentEnd); n > 0 {
+				pos += n
+				continue
+			}
+			return pos, true
+		default:
+			return pos, true
+		}
 	}
+	return 0, false
 }
 
 func quoteCloseFollowOK(s string, afterQuote int) bool {
@@ -548,7 +870,7 @@ func quoteCloseFollowOK(s string, afterQuote int) bool {
 		return true
 	}
 	b := s[afterQuote]
-	if b == '\r' || b == '\n' {
+	if isLineBreakByte(b) {
 		return true
 	}
 	p := skipSpacesTabs(s, afterQuote, len(s))
@@ -556,7 +878,7 @@ func quoteCloseFollowOK(s string, afterQuote int) bool {
 		return true
 	}
 	switch s[p] {
-	case '\r', '\n', ',', ';', '}', ']', ')', ':', '|', '&', '#':
+	case '\r', '\n', '\f', ',', ';', '}', ']', ')', ':', '|', '&', '#':
 		return true
 	default:
 		return false
@@ -623,31 +945,38 @@ func (sc *credentialScanner) addEdit(start, end int) bool {
 	return false
 }
 
-func (sc *credentialScanner) findSeparatorAfterKeyword(kw credentialKeywordMatch, lineStart, contentEnd, nextLine int) (credentialSeparator, bool) {
+func (sc *credentialScanner) findSeparatorAfterKeyword(kw credentialKeywordMatch) (credentialSeparator, bool) {
 	s := sc.s
+	sepLineStart, contentEnd, nextLine := lineBoundsContaining(s, kw.end)
 	pos := kw.end
 	for pos < contentEnd {
+		if sc.expired {
+			return credentialSeparator{}, false
+		}
 		b := s[pos]
 		if b == ':' || b == '=' {
-			return credentialSeparator{pos: pos, lineStart: lineStart, contentEnd: contentEnd, nextLine: nextLine}, true
+			return credentialSeparator{pos: pos, lineStart: sepLineStart, contentEnd: contentEnd, nextLine: nextLine}, true
 		}
-		if b == ' ' || b == '\t' || b == '\\' || b == '"' || b == '\'' {
-			pos++
-			continue
-		}
-		if b == '[' {
-			if n := matchRedactionMarkerFold(s, pos, contentEnd); n > 0 {
-				pos += n
+		if b < 0x80 {
+			if isInlineSpaceControlByte(b) || b == '\\' || b == '"' || b == '\'' || b == ']' || b == ')' || b == '}' {
+				pos++
 				continue
+			}
+			if b == '[' {
+				if n := matchRedactionMarkerFold(s, pos, contentEnd); n > 0 {
+					pos += n
+					continue
+				}
 			}
 			return credentialSeparator{}, false
 		}
-		if b >= 0x80 {
-			r, size := utf8.DecodeRuneInString(s[pos:contentEnd])
-			if (r != utf8.RuneError || size > 1) && (unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)) {
-				pos += size
-				continue
-			}
+		r, size := utf8.DecodeRuneInString(s[pos:contentEnd])
+		if r == utf8.RuneError && size == 1 {
+			return credentialSeparator{}, false
+		}
+		if isNoiseRune(r) {
+			pos += size
+			continue
 		}
 		return credentialSeparator{}, false
 	}
@@ -665,6 +994,9 @@ func (sc *credentialScanner) findSeparatorAfterKeyword(kw credentialKeywordMatch
 			return credentialSeparator{pos: p, lineStart: lookStart, contentEnd: cEnd, nextLine: nLine}, true
 		}
 		if reachedEnd {
+			if nLine <= lookStart {
+				break
+			}
 			lookStart = nLine
 			continue
 		}
@@ -673,27 +1005,32 @@ func (sc *credentialScanner) findSeparatorAfterKeyword(kw credentialKeywordMatch
 	return credentialSeparator{}, false
 }
 
-func (sc *credentialScanner) processValueAfterSeparator(sepPos, lineStart, contentEnd, nextLine int, header bool) (credentialValueOutcome, bool) {
+func (sc *credentialScanner) processValueAfterSeparator(sepPos, lineStart, contentEnd, nextLine int) (credentialValueOutcome, bool) {
 	s := sc.s
 	if sc.expired {
 		return credentialValueOutcome{endPos: contentEnd, lineStart: lineStart, contentEnd: contentEnd, nextLine: nextLine}, true
 	}
 	pos := skipSpacesTabs(s, sepPos+1, contentEnd)
-	// If only spaces/backslashes remain before the line break (including
-	// escaped-newline continuation), the value lives on continuation lines.
+	// If only spaces/backslashes/control noise remain before the line break
+	// (including escaped-newline continuation), the value lives on
+	// continuation lines.
 	p := pos
 	for p < contentEnd {
 		b := s[p]
-		if b == ' ' || b == '\t' || b == '\\' {
-			p++
-			continue
-		}
-		if b >= 0x80 {
-			r, size := utf8.DecodeRuneInString(s[p:contentEnd])
-			if (r != utf8.RuneError || size > 1) && (unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)) {
-				p += size
+		if b < 0x80 {
+			if isInlineSpaceControlByte(b) || b == '\\' {
+				p++
 				continue
 			}
+			break
+		}
+		r, size := utf8.DecodeRuneInString(s[p:contentEnd])
+		if r == utf8.RuneError && size == 1 {
+			break
+		}
+		if isNoiseRune(r) {
+			p += size
+			continue
 		}
 		break
 	}
@@ -723,25 +1060,28 @@ func (sc *credentialScanner) processValueAfterSeparator(sepPos, lineStart, conte
 		closeStart := closePos - closeBs
 		closeLineStart, closeContentEnd, closeNextLine := lineBoundsContaining(s, closePos)
 		hasTrailing := closeEnd < closeContentEnd
-		if header && hasTrailing {
-			trail := skipSpacesTabs(s, closeEnd, closeContentEnd)
-			if trail < closeContentEnd && !isTrailingDelimiterByte(s[trail]) {
-				// Header attributes after a quoted value (e.g. Cookie "; Path=/")
-				// belong to the same credential value; scrub the whole span.
-				if !isOnlyPlaceholderValue(s[pos:closeContentEnd]) {
-					if stop := sc.addEdit(pos, closeContentEnd); stop {
-						return credentialValueOutcome{endPos: closeContentEnd, lineStart: closeLineStart, contentEnd: closeContentEnd, nextLine: closeNextLine}, true
-					}
-				}
-				return credentialValueOutcome{endPos: closeContentEnd, lineStart: closeLineStart, contentEnd: closeContentEnd, nextLine: closeNextLine}, false
+		needScrubTrailing := false
+		if hasTrailing {
+			if scrubStart, needScrub := quotedTrailingScrubStart(s, closeEnd, closeContentEnd); needScrub {
+				// Delimiter + suffix or header attributes after a quoted
+				// credential value belong to the same credential value; fail
+				// closed and scrub the whole value span through line end.
+				needScrubTrailing = !isOnlyPlaceholderValue(s[scrubStart:closeContentEnd])
 			}
 		}
-		openEnd := q + 1
-		if closeStart < openEnd {
-			closeStart = openEnd
+		if needScrubTrailing {
+			if stop := sc.addEdit(pos, closeContentEnd); stop {
+				return credentialValueOutcome{endPos: closeContentEnd, lineStart: closeLineStart, contentEnd: closeContentEnd, nextLine: closeNextLine}, true
+			}
+			return credentialValueOutcome{endPos: closeContentEnd, lineStart: closeLineStart, contentEnd: closeContentEnd, nextLine: closeNextLine}, false
 		}
-		if !isOnlyPlaceholderValue(s[openEnd:closeStart]) {
-			if stop := sc.addEdit(openEnd, closeStart); stop {
+		openEnd := q + 1
+		innerStart := closeStart
+		if innerStart < openEnd {
+			innerStart = openEnd
+		}
+		if !isOnlyPlaceholderValue(s[openEnd:innerStart]) {
+			if stop := sc.addEdit(openEnd, innerStart); stop {
 				return credentialValueOutcome{endPos: closeEnd, lineStart: closeLineStart, contentEnd: closeContentEnd, nextLine: closeNextLine, hasTrailing: hasTrailing}, true
 			}
 		}
@@ -767,7 +1107,7 @@ func (sc *credentialScanner) lineStartsCredentialRecord(lineStart, contentEnd, n
 		if !ok {
 			return false
 		}
-		if _, ok := sc.findSeparatorAfterKeyword(kw, lineStart, contentEnd, nextLine); ok {
+		if _, ok := sc.findSeparatorAfterKeyword(kw); ok {
 			return true
 		}
 		if kw.end > cursor {
@@ -791,7 +1131,7 @@ func (sc *credentialScanner) consumeContinuations(start int) (int, bool) {
 			return lineStart, true
 		}
 		line := s[lineStart:contentEnd]
-		if strings.TrimSpace(line) == "" {
+		if lineLeadingWhitespaceEnd(s, lineStart, contentEnd) == contentEnd {
 			return lineStart, false
 		}
 		if _, hitSep, reachedEnd := scanLineLeadingNoise(s, lineStart, contentEnd); !hitSep && reachedEnd {
@@ -799,7 +1139,7 @@ func (sc *credentialScanner) consumeContinuations(start int) (int, bool) {
 			continue
 		}
 		if sepPos, ok := findLeadingSeparator(s, lineStart, contentEnd); ok {
-			outcome, stop := sc.processValueAfterSeparator(sepPos, lineStart, contentEnd, nextLine, false)
+			outcome, stop := sc.processValueAfterSeparator(sepPos, lineStart, contentEnd, nextLine)
 			if stop {
 				return lineStart, true
 			}
@@ -817,11 +1157,8 @@ func (sc *credentialScanner) consumeContinuations(start int) (int, bool) {
 		if sc.lineStartsCredentialRecord(lineStart, contentEnd, nextLine) {
 			return lineStart, false
 		}
-		if len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
-			trimStart := lineStart
-			for trimStart < contentEnd && (s[trimStart] == ' ' || s[trimStart] == '\t') {
-				trimStart++
-			}
+		trimStart := lineLeadingWhitespaceEnd(s, lineStart, contentEnd)
+		if trimStart > lineStart {
 			if trimStart < contentEnd && !isOnlyPlaceholderValue(s[trimStart:contentEnd]) {
 				if stop := sc.addEdit(trimStart, contentEnd); stop {
 					return lineStart, true
@@ -836,10 +1173,6 @@ func (sc *credentialScanner) consumeContinuations(start int) (int, bool) {
 		}
 		if len(trimmed) > 0 && trimmed[0] == '[' && matchRedactionMarkerFold(trimmed, 0, len(trimmed)) > 0 {
 			if !isOnlyPlaceholderValue(trimmed) {
-				trimStart := lineStart
-				for trimStart < contentEnd && (s[trimStart] == ' ' || s[trimStart] == '\t') {
-					trimStart++
-				}
 				if stop := sc.addEdit(trimStart, contentEnd); stop {
 					return lineStart, true
 				}
@@ -848,10 +1181,6 @@ func (sc *credentialScanner) consumeContinuations(start int) (int, bool) {
 			continue
 		}
 		if isBareContinuationToken(trimmed) {
-			trimStart := lineStart
-			for trimStart < contentEnd && (s[trimStart] == ' ' || s[trimStart] == '\t') {
-				trimStart++
-			}
 			if trimStart < contentEnd && !isOnlyPlaceholderValue(s[trimStart:contentEnd]) {
 				if stop := sc.addEdit(trimStart, contentEnd); stop {
 					return lineStart, true
@@ -877,7 +1206,7 @@ func (sc *credentialScanner) scan() {
 			return
 		}
 		if sepPos, ok := findLeadingSeparator(s, lineStart, contentEnd); ok {
-			outcome, stop := sc.processValueAfterSeparator(sepPos, lineStart, contentEnd, nextLine, false)
+			outcome, stop := sc.processValueAfterSeparator(sepPos, lineStart, contentEnd, nextLine)
 			if stop {
 				return
 			}
@@ -907,7 +1236,7 @@ func (sc *credentialScanner) scan() {
 			if !ok {
 				break
 			}
-			sep, sepOK := sc.findSeparatorAfterKeyword(kw, lineStart, contentEnd, nextLine)
+			sep, sepOK := sc.findSeparatorAfterKeyword(kw)
 			if !sepOK {
 				if kw.end > cursor {
 					cursor = kw.end
@@ -917,7 +1246,7 @@ func (sc *credentialScanner) scan() {
 				continue
 			}
 			lineHasRecord = true
-			outcome, stop := sc.processValueAfterSeparator(sep.pos, sep.lineStart, sep.contentEnd, sep.nextLine, kw.header)
+			outcome, stop := sc.processValueAfterSeparator(sep.pos, sep.lineStart, sep.contentEnd, sep.nextLine)
 			if stop {
 				return
 			}
