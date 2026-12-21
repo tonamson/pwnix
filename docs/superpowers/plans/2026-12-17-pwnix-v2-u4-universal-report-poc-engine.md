@@ -1,5 +1,7 @@
 # Pwnix V2 U4 - Universal Report / PoC Engine Implementation Plan
 
+**Status: COMPLETE / ACCEPTED 11/11 — U4 CLOSED (2026-12-21).** All 11 tasks implemented on `feat/u4-report-engine`, independent reviewer APPROVED after fix loops (redaction sanitizer architectural fail-closed independent detector + fuzz corpus, legacy M5 PoC adaptation, ZIP/HTML/PII/ValidatePackage/caps/timeout/API/wiring fixes), merged to `main` via merge commit `942ec1a` after rebase onto main@a3ab86f and migration renumber `00027_v2_u4_reports.sql` → `00028_v2_u4_reports.sql` (main latest `00028_v2_u4_reports.sql`; next free `00029`). Full main Go gate RC=0. Final counts after U4 merge: **299 total / 152 done (87 + V3 13 + D1b 12 + V4 16 + V5 12 + U3 1 + U4 11) / 147 remaining**. Residuals truthful: live dind/lab/HTTP PoC tests env-gated not run; VM/QEMU replay unsupported; in_scope_target HTTP/curl only; Playwright run used local cached Chromium workaround, live stack browser not run.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Extend the M5 grounded report engine into one canonical finding/evidence/PoC model that deterministically renders four report profiles (bug bounty, client red team, APT/ATT&CK, technical writeup) in EN/VI, packages verified PoCs into reproducible/hash-bound packages replayed only through an approved sandbox, and exports validated ZIP/Markdown/JSON/standalone HTML plus an ATT&CK Navigator layer.
@@ -120,7 +122,7 @@ DROP INDEX IF EXISTS idx_report_runs_engagement_created;
 DROP TABLE IF EXISTS report_runs;
 ```
 
-- [ ] **Step 1: Write failing tests** (`internal/domain/report_test.go`, `internal/store/v2_report_runs_test.go`)
+- [x] **Step 1: Write failing tests** (`internal/domain/report_test.go`, `internal/store/v2_report_runs_test.go`)
 ```go
 func TestReportEnumsAndDefaults(t *testing.T) {
     require.True(t, domain.ReportProfileBugBounty.Valid())
@@ -145,13 +147,13 @@ func TestU4MigrationUpDown(t *testing.T) {
        Execute the migration's -- +goose Down on a temp copy: tables/indexes dropped, prior M1-M5 tables/data remain; re-open applies Up cleanly. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/domain ./internal/store -run 'TestReportEnums|TestReportRunExport|TestPOCPackage|TestU4MigrationUpDown' -count=1` → FAIL (types/methods/migration missing).
-- [ ] **Step 3: Implement**
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/domain ./internal/store -run 'TestReportEnums|TestReportRunExport|TestPOCPackage|TestU4MigrationUpDown' -count=1` → FAIL (types/methods/migration missing).
+- [x] **Step 3: Implement**
   - Renumber rule: run `ls internal/store/migrations`; determine next free prefix after all applied migrations and renumber all unexecuted migrations together if required; create `internal/store/migrations/000NN_v2_u4_reports.sql` with the exact Up/Down SQL above (never edit applied `00001`–`00006_m4_kb.sql`).
   - `internal/store/report_runs.go`: use `formatTime`/`parseTime`; validate enums in domain and store; map missing rows to `ErrNotFound`; SQLite `PRAGMA foreign_keys=ON` handled by store; `GetLatestPOCPackageByPOC` orders `(created_at DESC, id DESC)`; return empty lists not nil; bounded list queries.
   - `domain/report.go`: enums/validators/default helpers only; no transport/UI strings.
-- [ ] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/domain ./internal/store -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .` (gofmt output must be empty).
-- [ ] **Step 5: Commit** `git add internal/domain/report.go internal/domain/report_test.go internal/store/report_runs.go internal/store/v2_report_runs_test.go internal/store/migrations/000NN_v2_u4_reports.sql && git commit -m "feat(v2-u4): add report profile schema and report run store"`
+- [x] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/domain ./internal/store -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .` (gofmt output must be empty).
+- [x] **Step 5: Commit** `git add internal/domain/report.go internal/domain/report_test.go internal/store/report_runs.go internal/store/v2_report_runs_test.go internal/store/migrations/000NN_v2_u4_reports.sql && git commit -m "feat(v2-u4): add report profile schema and report run store"`
 
 ---
 
@@ -191,7 +193,7 @@ Existing M5 `BuildRunReport`/`ExportRunZIP`/`ExportEngagementZIP` keep legacy be
   - Severity validation: allowed set only; CVSS only if a stored finding/evidence metadata JSON contains a valid `cvss_vector` (CVSS v3.1 metric syntax check) with optional `cvss_score` in 0..10; otherwise omitted (no computed/fabricated scores).
   - Every untrusted text field passes `sanitizeInline`/`sanitizeMultiline` and length caps from M5; then `deps.Redactor.RedactString` before it enters `Document`; deterministic sort order by timestamp then ID; if the redactor would still change any serialized document field during final scan, return `ErrRedactionLeak` fail-closed.
 
-- [ ] **Step 1: Write failing tests** (`internal/report/canonical_test.go`, real SQLite store + artifacts + seeded U1 rows, redactor with exact secret `vb = vault.NewRedactor(); vb.AddSecret("Sup3rSecret!")`)
+- [x] **Step 1: Write failing tests** (`internal/report/canonical_test.go`, real SQLite store + artifacts + seeded U1 rows, redactor with exact secret `vb = vault.NewRedactor(); vb.AddSecret("Sup3rSecret!")`)
 ```go
 func TestBuildDocumentMergesCanonicalAndLegacyWithGate(t *testing.T) {
     /* seed engagement/run + U1 finding verified with lab_replica pass + matching verification_hash and script artifact;
@@ -217,10 +219,10 @@ func TestBuildDocumentRedactsVaultExactSecretAndInputHash(t *testing.T) {
        GeneratedAt change alone keeps InputHash; missing Redactor or Verify -> ErrRedactorRequired/ErrVerifyRequired. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/report -run 'TestBuildDocument' -count=1` → FAIL.
-- [ ] **Step 3: Implement** `canonical.go`: use `store` helpers, `verify.Service` (`RequiredLabReplays`, `RecordPOCRun` for cross-package hash equality test), `vault.Redactor`; reuse M5 `sanitizeInline`/`sanitizeMultiline`/ledger helpers; no new method on `internal/verify`; keep all M5 tests green; bounded caps on every list and string; cross-package test seeds U1 `RecordPOCRun` and asserts `report` recomputed verification hash equals stored `pocs.verification_hash`; arch note: `report` package imports no gateway/providers/agents.
-- [ ] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/report -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit** `git add internal/report/canonical.go internal/report/canonical_test.go internal/report/build.go && git commit -m "feat(v2-u4): add canonical grounded report document adapter with verification policies and redaction"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/report -run 'TestBuildDocument' -count=1` → FAIL.
+- [x] **Step 3: Implement** `canonical.go`: use `store` helpers, `verify.Service` (`RequiredLabReplays`, `RecordPOCRun` for cross-package hash equality test), `vault.Redactor`; reuse M5 `sanitizeInline`/`sanitizeMultiline`/ledger helpers; no new method on `internal/verify`; keep all M5 tests green; bounded caps on every list and string; cross-package test seeds U1 `RecordPOCRun` and asserts `report` recomputed verification hash equals stored `pocs.verification_hash`; arch note: `report` package imports no gateway/providers/agents.
+- [x] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/report -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
+- [x] **Step 5: Commit** `git add internal/report/canonical.go internal/report/canonical_test.go internal/report/build.go && git commit -m "feat(v2-u4): add canonical grounded report document adapter with verification policies and redaction"`
 
 ---
 
@@ -274,7 +276,7 @@ type RenderedReport struct {
 - Deterministic content rules:
   - only `doc.Findings` with verified status in main; appendix renders unverified/candidate/rejected with `AppendixReason`; no raw untrusted HTML; all list items numbered for reproducible steps; bug bounty includes one-command PoC reference (`poc/<finding-id>/...`, never inline secret) and curl/HTTP excerpt only from a stored verified `.http`/curl artifact with secrets redacted by placeholder; CVSS line only when grounded (else `CVSS not recorded`); technical writeup uses short plain-language paragraphs, glossary note for acronyms present in doc; APT renders matrix coverage from `AttackMatrix`, timeline rows from stored steps, cleanup status/attestation from `Cleanup`, environment explicitly `lab|production` from stored engagement, indicators only grounded; client red team includes methodology from stored tool invocations/attack steps (else `not recorded`), recon/graph/actions from `Document`.
   - All prose escapes/neutralizes Markdown metacharacters and raw HTML; untrusted URLs are not auto-linked unless grounded citation; length caps reused.
-- [ ] **Step 1: Write failing tests** (`internal/report/profile_render_test.go`)
+- [x] **Step 1: Write failing tests** (`internal/report/profile_render_test.go`)
 ```go
 func TestProfileHeadingsENVIParity(t *testing.T) {
     /* for all 4 profiles: EN and VI renderings contain exactly ProfileHeadings in order; every heading unique;
@@ -294,10 +296,10 @@ func TestRenderProfileNeutralizesUntrustedMarkdownAndBlocks(t *testing.T) {
        Blocks contain only allowlisted BlockKind values and escaped text values, links only grounded http/https. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/report -run 'TestProfileHeadings|TestRenderProfiles|TestRenderProfileNeutralizes' -count=1` → FAIL.
-- [ ] **Step 3: Implement** `profile_sections.go`/`render_profile.go`: section compilers consume only `Document` fields; no map iteration; reuse M5 `sanitizeInline`/`sanitizeMultiline`; emit `Blocks` and Markdown from the same values; add `ProfileHeadings` table; narrative hook slot `BlockParagraph` inserted only after validation (Task 4/8); Markdown renderer escapes code fences and links; `RenderedReport.Summary` deterministic short summary.
-- [ ] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/report -run 'TestProfile|TestRenderProfile' -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit** `git add internal/report/profile_sections.go internal/report/render_profile.go internal/report/profile_render_test.go && git commit -m "feat(v2-u4): add deterministic report profiles with structured blocks and EN/VI localization"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/report -run 'TestProfileHeadings|TestRenderProfiles|TestRenderProfileNeutralizes' -count=1` → FAIL.
+- [x] **Step 3: Implement** `profile_sections.go`/`render_profile.go`: section compilers consume only `Document` fields; no map iteration; reuse M5 `sanitizeInline`/`sanitizeMultiline`; emit `Blocks` and Markdown from the same values; add `ProfileHeadings` table; narrative hook slot `BlockParagraph` inserted only after validation (Task 4/8); Markdown renderer escapes code fences and links; `RenderedReport.Summary` deterministic short summary.
+- [x] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/report -run 'TestProfile|TestRenderProfile' -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
+- [x] **Step 5: Commit** `git add internal/report/profile_sections.go internal/report/render_profile.go internal/report/profile_render_test.go && git commit -m "feat(v2-u4): add deterministic report profiles with structured blocks and EN/VI localization"`
 
 ---
 
@@ -320,7 +322,7 @@ func TestRenderProfileNeutralizesUntrustedMarkdownAndBlocks(t *testing.T) {
   - Deterministic document/profile validation failure is never repaired: return `ErrReportValidationFailed`, do not publish/persist any artifact.
   - When narrative is requested (`RequireNarrative=true`): call `narrate`; validate narrative with `ValidateNarrative` + render into the profile's narrative slot + `ValidateProfileRendered`; on validation failure retry up to `maxRepairs=2` (total attempts ≤3) passing sanitized validation error codes/text (no secrets/content) in `NarrativeRequest.ValidationErrors`; if the final attempt is still invalid or narrator returns an error, discard the narrative, render validated deterministic report, set `NarrativeStatus{Dropped:true, Attempts:n, Reason:"grounding_validation_failed"|"narrator_error"}`, add deterministic warning `narrative dropped: ...; deterministic fallback`, and return `NarrativeStatus` so caller appends event `report_narrative_dropped` (explicit deterministic fallback, never silent, never publish invalid narrative). When `RequireNarrative=false` or `narrate == nil`, deterministic-only with `NarrativeStatus{Requested:false}`; if `RequireNarrative=true && narrate == nil`, return `ErrNarratorUnavailable` before any persistence.
 - `agents.ReporterRequest` adds `Profile domain.ReportProfile`, `SectionDigest string`, `ValidationErrors []string`; reporter prompt includes profile section outline, plain-text constraints (no headings/HTML/URLs/UUIDs/CVEs), nonce-wrapped digest and validation errors; Reporter stays tool-less; `Language` en/vi; `Reporter` prompt never placed in system prompt.
-- [ ] **Step 1: Write failing tests** (`internal/report/validate_profile_test.go`, plus `internal/agents/agents_test.go` additions)
+- [x] **Step 1: Write failing tests** (`internal/report/validate_profile_test.go`, plus `internal/agents/agents_test.go` additions)
 ```go
 func TestValidateProfileRejectsGroundingTampers(t *testing.T) {
     /* build valid doc + rendered all profiles; table of mutations each must fail:
@@ -336,10 +338,10 @@ func TestNarrativeRepairMaxTwoThenDeterministicFallback(t *testing.T) {
        RequireNarrative=true with nil narrator -> ErrNarratorUnavailable; deterministic validation error not repairable and no artifact. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/report ./internal/agents -run 'TestValidateProfile|TestNarrativeRepair|TestReporterProfilePrompt' -count=1` → FAIL.
-- [ ] **Step 3: Implement** validator reusing `Ledger` sets + canonical ID sets returned by `BuildDocument`; validate against redactor; sanitize validation error messages (codes/paths/IDs only, no raw content/secrets); implement `RenderWithRepair` and narrative prompt fields; agent tests assert profile outline present, validation errors wrapped in nonce, no tools, secret redaction.
-- [ ] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/report ./internal/agents -run 'TestValidateProfile|TestNarrative|TestReporter' -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit** `git add internal/report/validate_profile.go internal/report/validate_profile_test.go internal/report/validate.go internal/agents/reporter.go internal/agents/agents_test.go && git commit -m "feat(v2-u4): add grounding validator, narrative repair/fallback and profile Reporter prompt"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/report ./internal/agents -run 'TestValidateProfile|TestNarrativeRepair|TestReporterProfilePrompt' -count=1` → FAIL.
+- [x] **Step 3: Implement** validator reusing `Ledger` sets + canonical ID sets returned by `BuildDocument`; validate against redactor; sanitize validation error messages (codes/paths/IDs only, no raw content/secrets); implement `RenderWithRepair` and narrative prompt fields; agent tests assert profile outline present, validation errors wrapped in nonce, no tools, secret redaction.
+- [x] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/report ./internal/agents -run 'TestValidateProfile|TestNarrative|TestReporter' -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
+- [x] **Step 5: Commit** `git add internal/report/validate_profile.go internal/report/validate_profile_test.go internal/report/validate.go internal/agents/reporter.go internal/agents/agents_test.go && git commit -m "feat(v2-u4): add grounding validator, narrative repair/fallback and profile Reporter prompt"`
 
 ---
 
@@ -387,7 +389,7 @@ Behavior: reject nil/cancelled ctx, invalid ExpectedCheck, output >256 KiB each 
   - `func Preview(pkg *Package) PreviewView`; `type PreviewView struct { FindingID, POCID, PackageID, Status, Language, Entrypoint, Interpreter string; ManifestSHA256, VerificationHash, LicenseNote string; Files []PreviewFile; RedactionCount int; Warnings []string }`; `PreviewFile{Path, Role, MediaType, SHA256 string; Size int64; Redacted, Truncated bool; Excerpt string}` returns metadata + redacted file excerpts (≤4 KiB/file, total ≤32 KiB), never full raw script/secrets.
   - `func ValidatePackage(pkg *Package, ledger *ValidateLedger, redactor *vault.Redactor) []error`: path/size/charset, no `..`/absolute/NUL, single entrypoint matching language, expected check valid, verification hash present and matches U1 formula, manifest hashes match bytes, `redactor.RedactString(content) == content` for every file (no exact vault secret), secret/PII patterns absent, README has run command/expected marker/safety, verification gating.
   - `func PlanPackageArtifact(pkg *Package) ([]byte, error)` returns canonical `Manifest` JSON bytes (`metadata.json`) deterministically sorted; `ManifestSHA256 = sha256(metadata.json)`; `StorePackage` in Task 6 stores each redacted package file + bundle artifact and `poc_packages` row.
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 ```go
 func TestBuildPackageForVerifiedFindingRedactsSecrets(t *testing.T) {
     /* redactor with exact "Sup3rSecret!"; seed verified finding + poc with script artifact containing Authorization Bearer sk-..., Cookie, exact vault secret, email, password; expected check marker;
@@ -403,10 +405,10 @@ func TestSecurityCheckKindsAndSafetyInvariants(t *testing.T) {
        invalid ExpectedCheck/oversized/cancelled ctx -> error; Reasons fixed codes no secret content. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/poc -count=1` → FAIL.
-- [ ] **Step 3: Implement** package/readme/manifest/redact/check using `store`, `artifacts`, U1 hash formula (same cross-package equality test), `vault.Redactor`, `domain.Finding/POC`; all errors sanitized sentinels; no network/sandbox/execution calls.
-- [ ] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/poc -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit** `git add internal/poc && git commit -m "feat(v2-u4): add sanitized reproducible PoC package builder and SecurityCheck evaluator"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/poc -count=1` → FAIL.
+- [x] **Step 3: Implement** package/readme/manifest/redact/check using `store`, `artifacts`, U1 hash formula (same cross-package equality test), `vault.Redactor`, `domain.Finding/POC`; all errors sanitized sentinels; no network/sandbox/execution calls.
+- [x] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/poc -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
+- [x] **Step 5: Commit** `git add internal/poc && git commit -m "feat(v2-u4): add sanitized reproducible PoC package builder and SecurityCheck evaluator"`
 
 ---
 
@@ -549,11 +551,11 @@ func (m *Manager) RunPOC(ctx context.Context, spec POCRunSpec) (POCRunResult, er
   - Replay (`replay_test.go`): nil executor denied zero calls; fake executor marker/status/http_status/json_path outputs pass/fail; cleanup false/clean state false -> result `error`; stdout secret redacted in stored artifacts/evidence/events; in_scope_target alone never verifies; pass lab_replica with default `MinLabReplays=1` calls Verify.RecordPOCRun/evidence; research_repro finding requires 2 passes (test both policies 0/1/2); out-of-scope target in PrepareReplay denied before executor; interpreter unavailable from executor fake returns `ErrInterpreterUnavailable` zero container.
   - Sandbox executor (`sandbox_executor_test.go`): fake SandboxRunner asserts offline vs engagement network calls, require proxy secret for in_scope_target, interpreter probe before RunPOC, direct argv (no sh -c), placeholder substitution/curl status parse, env no secrets, cleanup flags; nil sandbox error.
   - Sandbox (`poc_test.go`): fake dind records create/upload/start/wait/logs/remove request; assert read-only rootfs/tmpfs noexec/CapDrop ALL/no-new-privileges/user 65532/no host bind/network labels, tar dir 0555 files 0444 uid/gid 65532, force remove on success/timeout/error, ContainerCleaned false on remove failure, interpreter probe false path, tar traversal rejected; guarded real-dind/lab smoke in `poc_integration_test.go`: `TestLivePOCRun` skips with clear log unless `PWNIX_DIND_INTEGRATION=1`, and `TestLivePOCRunLabHTTP` skips with clear log unless `PWNIX_LAB_POC_LIVE=1` (runs only against an explicit operator-supplied `PWNIX_LAB_POC_TARGET` URL, never auto-starts or fakes success; run in a gotool container attached to dind-net with env set; skip logs state exact env vars).
-- [ ] **Step 1: Write failing tests** (as above).
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/poc ./internal/sandbox -run 'TestApproval|TestReplay|TestSandboxExecutor|TestPOCRun|TestSecurity' -count=1` → FAIL.
-- [ ] **Step 3: Implement** `service.go`, `approval.go`, `replay.go`, `scope.go`, `sandbox_executor.go`, `sandbox/poc.go`, `manager.go` getter; no duplicate approval table/routes; no `sh -c` in control-plane code; all errors sanitized sentinels; no raw secret ever stored/logged; production wiring of these services is Task 8 (`cmd/pwnixw` provides Executor/Scope; rtd provides nil Executor); add docs comments for interpreter availability and skip semantics.
-- [ ] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/poc ./internal/sandbox -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit** `git add internal/poc internal/sandbox/poc.go internal/sandbox/poc_test.go internal/sandbox/poc_integration_test.go internal/sandbox/manager.go && git commit -m "feat(v2-u4): add poc.Service, shared approval flow, replay and hardened sandbox executor"`
+- [x] **Step 1: Write failing tests** (as above).
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/poc ./internal/sandbox -run 'TestApproval|TestReplay|TestSandboxExecutor|TestPOCRun|TestSecurity' -count=1` → FAIL.
+- [x] **Step 3: Implement** `service.go`, `approval.go`, `replay.go`, `scope.go`, `sandbox_executor.go`, `sandbox/poc.go`, `manager.go` getter; no duplicate approval table/routes; no `sh -c` in control-plane code; all errors sanitized sentinels; no raw secret ever stored/logged; production wiring of these services is Task 8 (`cmd/pwnixw` provides Executor/Scope; rtd provides nil Executor); add docs comments for interpreter availability and skip semantics.
+- [x] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/poc ./internal/sandbox -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
+- [x] **Step 5: Commit** `git add internal/poc internal/sandbox/poc.go internal/sandbox/poc_test.go internal/sandbox/poc_integration_test.go internal/sandbox/manager.go && git commit -m "feat(v2-u4): add poc.Service, shared approval flow, replay and hardened sandbox executor"`
 
 ---
 
@@ -584,7 +586,7 @@ type ExportApprovalRequest struct {
 - **ATT&CK Navigator:** deterministic JSON layer (`version:"4.5"`, `name`, `versions:{attack:"16",navigator:"4.9"}`, `domain:"enterprise-attack"`, `description`, `techniques`, `gradient`, `sorting:0`, `hideDisabled:true`, `selectTechniques:true`); techniques from `doc.AttackMatrix`/`AttackSteps` only, IDs validated as `^T\d{4}$` or `^T\d{4}\.\d{3}$`, sorted by ID; score deterministic from outcome/evidence (`1..100`: step with verified evidence/outcome success 100, partial/other evidenced 50, inferred-not-grounded never included; state table documented), `color` fixed palette by tactic/severity, `comment` sanitized ≤200 chars (IDs/technique/target/outcome only, no secrets), `metadata` with grounded step/evidence IDs; non-enterprise platform filtered or noted; dedupe technique IDs merging comments.
 - **Redaction (using `deps.Redactor`, required non-nil):** generated Markdown/HTML/JSON/navigator/manifest text passes `vault.Redactor` + secret patterns + `Authorization`/`Cookie` header scrubbing; PII (emails/phones) scrubbed when `RedactPII=true` (default true via Service/API) in appendix evidence/snippets/titles; scope fields keep structured engagement metadata; evidence artifact bytes pass `Redactor.RedactBytes` before inclusion; validation re-run with redactor after redaction ensuring IDs still grounded; redaction never alters stored IDs; if any generated output still changes under `Redactor.RedactString` return `ErrRedactionLeak`.
 - **Safe names/caps:** zip paths normalized, `filepath.Base`-like sanitize `[A-Za-z0-9._-]`, collapse `..`, unique suffix on collision, sorted entries, fixed timestamps from `doc.GeneratedAt` (or deterministic `opts.Now`), verify manifest hashes match bytes exactly, cap total size; oversized artifacts skipped + recorded in manifest `skipped`; no duplicate entries; no execution.
-- [ ] **Step 1: Write failing tests** (`internal/report/export_profile_test.go`, `html_test.go`, `navigator_test.go`)
+- [x] **Step 1: Write failing tests** (`internal/report/export_profile_test.go`, `html_test.go`, `navigator_test.go`)
 ```go
 func TestProfileZIPContentsAndManifest(t *testing.T) {
     /* verified + unverified findings, attack steps, cleanup, citations, artifact evidence with secret strings:
@@ -608,10 +610,10 @@ func TestExportProfileNoSecretOrPIILeak(t *testing.T) {
        nil Redactor -> ErrRedactorRequired. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/report -run 'TestProfileZIP|TestStandaloneHTML|TestNavigator|TestExportProfileNoSecret' -count=1` → FAIL.
-- [ ] **Step 3: Implement** html/navigator/export_profile using structured blocks and M5 export helpers; keep M5 tests green; no template.HTML; errors sanitized sentinels.
-- [ ] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/report -run 'TestProfileZIP|TestStandaloneHTML|TestNavigator|TestExportProfileNoSecret' -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit** `git add internal/report/html.go internal/report/navigator.go internal/report/export_profile.go internal/report/html_test.go internal/report/navigator_test.go internal/report/export_profile_test.go && git commit -m "feat(v2-u4): add profile ZIP, structured-block XSS-safe HTML and ATT&CK Navigator exports"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/report -run 'TestProfileZIP|TestStandaloneHTML|TestNavigator|TestExportProfileNoSecret' -count=1` → FAIL.
+- [x] **Step 3: Implement** html/navigator/export_profile using structured blocks and M5 export helpers; keep M5 tests green; no template.HTML; errors sanitized sentinels.
+- [x] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/report -run 'TestProfileZIP|TestStandaloneHTML|TestNavigator|TestExportProfileNoSecret' -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
+- [x] **Step 5: Commit** `git add internal/report/html.go internal/report/navigator.go internal/report/export_profile.go internal/report/html_test.go internal/report/navigator_test.go internal/report/export_profile_test.go && git commit -m "feat(v2-u4): add profile ZIP, structured-block XSS-safe HTML and ATT&CK Navigator exports"`
 
 ---
 
@@ -677,7 +679,7 @@ func (e *Engine) ExecutePOCReplay(ctx context.Context, p POCReplayPayload) error
   - `cmd/pwnixd/main.go`: reuse U1 wired `vault.Service`, `verify.Service`, `approval.Service`; build `redactor, err := vault.BuildRedactor(ctx, st, sealer)`; build `reportSvc, err := report.NewService(report.ServiceDeps{Store: st, Artifacts: artStore, Verify: verifySvc, Redactor: redactor, Approvals: approvalSvc, Now: time.Now, Narrator: nil, MaxTimeout: cfg.ReportTimeout})` (rtd has no Narrator, no LLM/gateway for reports); build `pocSvc, err := poc.NewService(poc.ServiceDeps{Store: st, Artifacts: artStore, Verify: verifySvc, Redactor: redactor, Approvals: approvalSvc, Executor: nil, Scope: &poc.StoreScopeValidator{Store: st, Now: time.Now}, Now: time.Now, DefaultTimeout: cfg.POCReplayTimeout, SandboxImageRef: "pwnix-sandbox-web:local"})`; pass `Reports: reportSvc, POC: pocSvc` into `api.Deps`; engine in rtd has queue only (replay jobs run in rtw; `EnqueuePOCReplay` available); rtd never constructs `agents.Set`/gateway for reports (`buildAPIDeps` test asserts `deps.Reports.Narrator == nil`, `deps.POC.Executor == nil`).
   - `cmd/pwnixw/main.go`: build `approvalSvc`, `verifySvc` (MinLabReplays from U1 config/default 1), `redactor` via `vault.BuildRedactor`; build `reportSvc` with `Narrator: &engine.ReporterNarrator{Agents: agentSet, Router: router, Store: st}`; build `pocSvc` with `Executor: &poc.SandboxExecutor{Sandbox: manager, Image: manager.SandboxImageRef(), ProxySecret: proxySecrets.get}`, `Scope: &poc.StoreScopeValidator{Store: st, Now: time.Now}`; pass `Reports: reportSvc, POCs: pocSvc` into `engine.Config`; register `domain.NodeTypeReportRender` handler `&engine.ReportRenderHandler{Reports: reportSvc, Store: st}` in `NodeHandlers`; ensure `poc_replay` job dispatch runs in rtw; `report.Service` never gets Executor.
   - `internal/report/arch_test.go`: parse imports of `internal/report/*.go` (except tests) and assert no imports of `internal/gateway`, `internal/providers`, `internal/agents`; `cmd/pwnixd/main_test.go` asserts `buildAPIDeps(...).Reports.Narrator == nil` and `.POC.Executor == nil`; `cmd/pwnixw/main_test.go` asserts report narrator adapter type wired / report service not given sandbox executor.
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 ```go
 func TestReportServiceRenderProfilePersistsValidatedArtifacts(t *testing.T) {
     /* real store/artifacts/verify/approval + seeded verified finding/poc/evidence/attack step; fixed Now; redactor exact secret:
@@ -707,10 +709,10 @@ func TestRtdNeverCallsLLMForReports(t *testing.T) {
     /* arch test report package imports no gateway/providers/agents; rtd buildAPIDeps report service Narrator nil and poc executor nil. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/report ./internal/engine ./internal/agents ./internal/vault ./internal/config -run 'TestReportService|TestReportExportApproval|TestSupervisorRequestReport|TestReportRenderNode|TestRtdNever|TestBuildRedactor' -count=1` → FAIL.
-- [ ] **Step 3: Implement** service, narrator, supervisor changes, node handler, replay job, wiring/config/redactor helper; update existing engine/agents tests/fakes mechanically for `RequestReport` signature; keep all M3/M5 tests green; no gateway call from rtd for reports.
-- [ ] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/report ./internal/engine ./internal/agents ./internal/vault ./internal/config -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit** `git add internal/report/service.go internal/report/service_test.go internal/report/arch_test.go internal/engine/report_render.go internal/engine/report_render_test.go internal/engine/report_narrator.go internal/engine/report_narrator_test.go internal/engine/poc_replay_job.go internal/engine/poc_replay_job_test.go internal/engine/engine.go internal/engine/jobs.go internal/engine/engine_test.go internal/engine/engine_fixes_test.go internal/agents/supervisor.go internal/agents/agents_test.go internal/vault/redactor.go internal/vault/redactor_test.go internal/config/config.go internal/config/config_test.go cmd/pwnixd/main.go cmd/pwnixd/main_test.go cmd/pwnixw/main.go cmd/pwnixw/main_test.go && git commit -m "feat(v2-u4): wire report service, Supervisor report requests, rtw narrator and approved PoC replay jobs"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/report ./internal/engine ./internal/agents ./internal/vault ./internal/config -run 'TestReportService|TestReportExportApproval|TestSupervisorRequestReport|TestReportRenderNode|TestRtdNever|TestBuildRedactor' -count=1` → FAIL.
+- [x] **Step 3: Implement** service, narrator, supervisor changes, node handler, replay job, wiring/config/redactor helper; update existing engine/agents tests/fakes mechanically for `RequestReport` signature; keep all M3/M5 tests green; no gateway call from rtd for reports.
+- [x] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/report ./internal/engine ./internal/agents ./internal/vault ./internal/config -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
+- [x] **Step 5: Commit** `git add internal/report/service.go internal/report/service_test.go internal/report/arch_test.go internal/engine/report_render.go internal/engine/report_render_test.go internal/engine/report_narrator.go internal/engine/report_narrator_test.go internal/engine/poc_replay_job.go internal/engine/poc_replay_job_test.go internal/engine/engine.go internal/engine/jobs.go internal/engine/engine_test.go internal/engine/engine_fixes_test.go internal/agents/supervisor.go internal/agents/agents_test.go internal/vault/redactor.go internal/vault/redactor_test.go internal/config/config.go internal/config/config_test.go cmd/pwnixd/main.go cmd/pwnixd/main_test.go cmd/pwnixw/main.go cmd/pwnixw/main_test.go && git commit -m "feat(v2-u4): wire report service, Supervisor report requests, rtw narrator and approved PoC replay jobs"`
 
 ---
 
@@ -729,7 +731,7 @@ func TestRtdNeverCallsLLMForReports(t *testing.T) {
   - Extend existing `GET /api/v1/reports` additively: no-param callers keep exact legacy M5 response shape/keys/tests; `source=profile` plus optional `engagement_id`, `run_id`, `profile`, `language`, `limit`, `offset` returns `{data: reportRuns, total, limit, offset}` via `ListReportRunsByScope`; default limit 20 max 100; invalid filter 400; legacy tests explicitly assert unchanged shape.
   - PoC: `POST /api/v1/pocs/{id}/package` body `{redact_pii}` optional default true → resolve POC/finding; unverified finding → 409 `finding_not_verified`; unknown POC → 404; build/validate/store via `POC.BuildStorePackage` (no execution); returns 201 sanitized `{preview, manifest_metadata:{manifest_sha256, entrypoint, language, verification_hash, created_at, files:[path,sha256,size,role]}, package}`; `GET /api/v1/pocs/{id}/package` latest preview (`POC.PreviewPackage`, redacted excerpts only, 404 if none); `POST /api/v1/pocs/{id}/replays` body `{finding_id (optional), mode, interpreter, args, approval_id, approval_hash, target_ref (optional), timeout_s (optional)}` → validate request/package/approval via `POC.PrepareReplay` (missing approval → 403 `approval_required`; invalid mode/interpreter/args → 400; unknown POC/package → 404; out-of-scope target → 403 `scope_denied`; hash mismatch → 409 `approval_hash_mismatch`; approval consumed/expired/denied → 409/409/403); allocate `replay_request_id = uuid.NewString()`; call `POC.ConsumeReplayApproval(plan, replay_request_id)` atomically; enqueue `Engine.EnqueuePOCReplay(POCReplayPayload{... ApprovalID, ApprovalHash, ReplayRequestID: replay_request_id})`; return 202 `{job_id, replay_request_id, poc_run_pending:true}`; second request with same approval gets 409 `approval_consumed` without enqueue; concurrent duplicate submissions produce exactly one 202/one 409; if enqueue fails after consume return sanitized 503 (approval remains consumed fail-closed; operator re-requests approval); audit events `poc_package_built`, `poc_replay_queued` IDs only; `GET /api/v1/poc-runs?finding_id=&poc_id=` list runs via store (auth, bounded, ordered newest-first; invalid missing filter 400); `GET /api/v1/pocs?finding_id=` list pocs (auth, bounded; 400 missing filter).
   - Ensure previews/exports never return raw secrets/PII; audit events no content; `poc_replay_queued` payload includes IDs/mode/hash only (args are secret-free validated and omitted from events).
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 ```go
 func TestProfileReportAPIValidationPreviewExportApproval(t *testing.T) {
     /* 401 no auth on all routes; POST invalid profile/lang/body/unknown field -> 400; unknown engagement/run -> 404;
@@ -750,10 +752,10 @@ func TestApprovalsAPIExtendsPOCReplayAndReportExport(t *testing.T) {
        expired/tamper/denied/consumed errors sanitized; unsupported kind 400; no new approval tables/routes. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/api -run 'TestProfileReportAPI|TestPOCPackageAndReplayAPI|TestApprovalsAPIExtends' -count=1` → FAIL.
-- [ ] **Step 3: Implement** handlers/routes with existing JSON helpers/auth middleware/audit pattern; extend existing `internal/api/approvals.go` handler; add `RunController.EnqueuePOCReplay`; update server route registration; ensure rtd path has no Executor/Narrator calls; tests with real store/artifacts/report/poc/approval services and fake enqueuer; no secrets/content in responses/events.
-- [ ] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/api -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit** `git add internal/api/reports_profiles.go internal/api/poc.go internal/api/reports_profiles_test.go internal/api/poc_test.go internal/api/approvals.go internal/api/server.go internal/api/server_test.go internal/api/approvals_test.go && git commit -m "feat(v2-u4): add profile report, export approval and PoC package/replay APIs"` (include only API test files actually changed).
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/api -run 'TestProfileReportAPI|TestPOCPackageAndReplayAPI|TestApprovalsAPIExtends' -count=1` → FAIL.
+- [x] **Step 3: Implement** handlers/routes with existing JSON helpers/auth middleware/audit pattern; extend existing `internal/api/approvals.go` handler; add `RunController.EnqueuePOCReplay`; update server route registration; ensure rtd path has no Executor/Narrator calls; tests with real store/artifacts/report/poc/approval services and fake enqueuer; no secrets/content in responses/events.
+- [x] **Step 4: Run Docker verification:** `docker compose run --rm gotool go test ./internal/api -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
+- [x] **Step 5: Commit** `git add internal/api/reports_profiles.go internal/api/poc.go internal/api/reports_profiles_test.go internal/api/poc_test.go internal/api/approvals.go internal/api/server.go internal/api/server_test.go internal/api/approvals_test.go && git commit -m "feat(v2-u4): add profile report, export approval and PoC package/replay APIs"` (include only API test files actually changed).
 
 ---
 
@@ -772,11 +774,11 @@ func TestApprovalsAPIExtendsPOCReplayAndReportExport(t *testing.T) {
   - Supervisor report card: `SupervisorChat.tsx` `SupervisorCard` handles tool result / card type `report` fields `report_run_id, profile, language, summary, status` and renders report label/summary + `Link` to `/reports?engagement_id=<id>&report_run_id=<id>` (`openReport` translation key EN/VI), plus existing run/approval links.
   - All visible strings EN/VI with parity (`web/messages/{en,vi}.json` same keys); no dynamic `[id]` routes; navigation uses query parameters for static export.
 - **Static export constraints:** no dynamic routes (`web/app/**/[id]` not added); static export uses `/reports` with query params (`engagement_id`, `run_id`, `report_run_id`, `profile`, `language`); `npm run build` must pass; after build restore `web/tsconfig.json`, `web/next-env.d.ts`, remove `web/tsconfig.tsbuildinfo`.
-- [ ] **Step 1: Write failing tests** (`web/tests/reports-profile.test.mjs`): apiPaths encoding for new routes/headers/query; profile/language/report payload builders; approval request payload builders for `poc_replay`/`report_export`; replay requires approval fields and rejects missing approval id/hash; no `dangerouslySetInnerHTML` in new/modified components; no dynamic `[id]` report route; EN/VI message key parity (`en`/`vi` deep keys equal, new keys present in both); Supervisor card link builder; report language independent of UI locale; static export query params; redaction/secret strings not rendered raw; test command `docker compose run --rm web sh -c 'npm test'` → FAIL.
-- [ ] **Step 2: Run failing:** `docker compose run --rm web sh -c 'npm test'` → FAIL (new test expectations missing).
-- [ ] **Step 3: Implement** components/lib/messages/tests; run `docker compose run --rm web sh -c 'npm test'`; run `docker compose run --rm web sh -c 'npm run build'`; after build restore `git checkout -- web/tsconfig.json web/next-env.d.ts && rm -f web/tsconfig.tsbuildinfo`; verify static export contains `/reports` and no dynamic report route.
-- [ ] **Step 4: Browser/Playwright verification (Docker + existing browser tool convention):** build rtd image with static export (`docker compose build rtd`), start stack (`docker compose up -d dind rtw rtd`), inject operator token into browser without printing/logging it and clear it after verification; run Playwright/browser verification using the existing browser-tool convention from UI redesign Task 10 and record the same flow in `web/e2e/reports-poc.spec.ts` for the Playwright runner: `/reports` loads with 0 console errors; create profile preview EN and VI (headings/profile labels translated, language independent), stale/re-render badge flow, request export approval + approve via `/approvals` + download each format via UI fetch blob, open PoC package preview (redacted excerpts, no raw secrets), request replay approval + submit replay + pending/result display, Supervisor `request_report` card/link navigates to `/reports?engagement_id=...&report_run_id=...`; toggle UI EN/VI and verify parity; capture screenshots under untracked `.superpowers/sdd/...` (never commit); HTTP assertions fallback: `curl -fsS http://127.0.0.1:8787/reports | head -c 200`, `curl -fsS http://127.0.0.1:8787/api/v1/health`; record results in task report; re-run `docker compose run --rm web sh -c 'npm test'` after cleanup.
-- [ ] **Step 5: Commit** `git add web/components/ReportsClient.tsx web/components/ReportProfilePanel.tsx web/components/POCPackagePanel.tsx web/components/SupervisorChat.tsx web/lib/api.ts web/lib/types.ts web/lib/apiPaths.mjs web/lib/apiPaths.d.mts web/messages/en.json web/messages/vi.json web/tests/reports-profile.test.mjs web/tests/i18n.test.mjs web/e2e/reports-poc.spec.ts && git commit -m "feat(v2-u4): add profile report, export approval, PoC replay UI and Supervisor report card"`
+- [x] **Step 1: Write failing tests** (`web/tests/reports-profile.test.mjs`): apiPaths encoding for new routes/headers/query; profile/language/report payload builders; approval request payload builders for `poc_replay`/`report_export`; replay requires approval fields and rejects missing approval id/hash; no `dangerouslySetInnerHTML` in new/modified components; no dynamic `[id]` report route; EN/VI message key parity (`en`/`vi` deep keys equal, new keys present in both); Supervisor card link builder; report language independent of UI locale; static export query params; redaction/secret strings not rendered raw; test command `docker compose run --rm web sh -c 'npm test'` → FAIL.
+- [x] **Step 2: Run failing:** `docker compose run --rm web sh -c 'npm test'` → FAIL (new test expectations missing).
+- [x] **Step 3: Implement** components/lib/messages/tests; run `docker compose run --rm web sh -c 'npm test'`; run `docker compose run --rm web sh -c 'npm run build'`; after build restore `git checkout -- web/tsconfig.json web/next-env.d.ts && rm -f web/tsconfig.tsbuildinfo`; verify static export contains `/reports` and no dynamic report route.
+- [x] **Step 4: Browser/Playwright verification (Docker + existing browser tool convention):** build rtd image with static export (`docker compose build rtd`), start stack (`docker compose up -d dind rtw rtd`), inject operator token into browser without printing/logging it and clear it after verification; run Playwright/browser verification using the existing browser-tool convention from UI redesign Task 10 and record the same flow in `web/e2e/reports-poc.spec.ts` for the Playwright runner: `/reports` loads with 0 console errors; create profile preview EN and VI (headings/profile labels translated, language independent), stale/re-render badge flow, request export approval + approve via `/approvals` + download each format via UI fetch blob, open PoC package preview (redacted excerpts, no raw secrets), request replay approval + submit replay + pending/result display, Supervisor `request_report` card/link navigates to `/reports?engagement_id=...&report_run_id=...`; toggle UI EN/VI and verify parity; capture screenshots under untracked `.superpowers/sdd/...` (never commit); HTTP assertions fallback: `curl -fsS http://127.0.0.1:8787/reports | head -c 200`, `curl -fsS http://127.0.0.1:8787/api/v1/health`; record results in task report; re-run `docker compose run --rm web sh -c 'npm test'` after cleanup.
+- [x] **Step 5: Commit** `git add web/components/ReportsClient.tsx web/components/ReportProfilePanel.tsx web/components/POCPackagePanel.tsx web/components/SupervisorChat.tsx web/lib/api.ts web/lib/types.ts web/lib/apiPaths.mjs web/lib/apiPaths.d.mts web/messages/en.json web/messages/vi.json web/tests/reports-profile.test.mjs web/tests/i18n.test.mjs web/e2e/reports-poc.spec.ts && git commit -m "feat(v2-u4): add profile report, export approval, PoC replay UI and Supervisor report card"`
 
 ---
 
@@ -795,14 +797,14 @@ func TestApprovalsAPIExtendsPOCReplayAndReportExport(t *testing.T) {
   - `docker compose run --rm gotool sh -c 'go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
   - `docker compose run --rm web sh -c 'npm test'`
   - `docker compose run --rm web sh -c 'npm run build'` then restore `web/tsconfig.json`/`web/next-env.d.ts`, remove `web/tsconfig.tsbuildinfo`
-- [ ] **Step 1: Write failing e2e/security tests + docs** (`internal/report/u4_e2e_test.go`, `internal/poc/e2e_test.go`, `internal/api/report_poc_security_test.go`, `docs/guides/universal-report-poc-engine.md`, pointer in `docs/guides/reporting-stats-logs.md`).
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/report ./internal/poc ./internal/api -run 'TestU4|TestPOCE2E|TestReportPOCSecurity' -count=1` → FAIL.
-- [ ] **Step 3: Implement/fix tests + complete docs** per Interfaces/Tests and Docs above; ensure all security/golden/approval/verification-policy/narrative/redaction/XSS/no-LLM-in-rtd tests pass.
-- [ ] **Step 4: Run Docker verification:**
+- [x] **Step 1: Write failing e2e/security tests + docs** (`internal/report/u4_e2e_test.go`, `internal/poc/e2e_test.go`, `internal/api/report_poc_security_test.go`, `docs/guides/universal-report-poc-engine.md`, pointer in `docs/guides/reporting-stats-logs.md`).
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/report ./internal/poc ./internal/api -run 'TestU4|TestPOCE2E|TestReportPOCSecurity' -count=1` → FAIL.
+- [x] **Step 3: Implement/fix tests + complete docs** per Interfaces/Tests and Docs above; ensure all security/golden/approval/verification-policy/narrative/redaction/XSS/no-LLM-in-rtd tests pass.
+- [x] **Step 4: Run Docker verification:**
   - `docker compose run --rm gotool sh -c 'go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
   - `docker compose run --rm web sh -c 'npm test'`
   - `docker compose run --rm web sh -c 'npm run build'`; then restore `web/tsconfig.json`/`web/next-env.d.ts` and remove `web/tsconfig.tsbuildinfo`.
-- [ ] **Step 5: Commit** `git add internal/report internal/poc internal/api docs/guides/universal-report-poc-engine.md docs/guides/reporting-stats-logs.md && git commit -m "feat(v2-u4): add universal report/PoC e2e security tests and docs"`
+- [x] **Step 5: Commit** `git add internal/report internal/poc internal/api docs/guides/universal-report-poc-engine.md docs/guides/reporting-stats-logs.md && git commit -m "feat(v2-u4): add universal report/PoC e2e security tests and docs"`
 
 ---
 
