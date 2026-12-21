@@ -354,3 +354,88 @@ func TestSanitizeJSONCredentialsPIIKeysFoldingAndObfuscation(t *testing.T) {
 		require.Zero(t, san2.RedactionCount, "count=%d", count)
 	}
 }
+
+func TestSanitizeAdditionalCredentialKeysEscapedAssignmentsAndDeepBackslashes(t *testing.T) {
+	red := vault.NewRedactor()
+	idempotent := func(t *testing.T, data []byte) {
+		t.Helper()
+		san2, err := Sanitize(data, red, SanitizeOptions{RedactPII: true})
+		require.NoError(t, err)
+		require.Equal(t, string(data), string(san2.Data))
+		require.Zero(t, san2.RedactionCount)
+	}
+
+	keysJSON := `{"SecretAccessKey":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY","secret_access_key":"plainawssecretvalue","my_aws_access_key_id":"plainkeyidvalue","bearer":"opaque","jwt":"opaque","auth":"opaque","credential":"opaque","pass":"Hunter2!","pin":"123456","Author\u00a0ization":"Basic dXNlcjpwYXNz","token_scope_hash":"scopehashsafe","key_fingerprint":"fpsafe","public_key":"pubkeysafe","key_id":"kidsafe","token_type":"bearsafe","password_policy":"policysafe"}`
+	require.True(t, hasPOCSecretPattern(keysJSON))
+	san, err := Sanitize([]byte(keysJSON), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.True(t, json.Valid(san.Data), string(san.Data))
+	for _, leak := range []string{"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "plainawssecretvalue", "plainkeyidvalue", "opaque", "Hunter2!", "123456", "dXNlcjpwYXNz"} {
+		require.NotContains(t, string(san.Data), leak)
+	}
+	var keyObj map[string]any
+	require.NoError(t, json.Unmarshal(san.Data, &keyObj))
+	for _, key := range []string{"SecretAccessKey", "secret_access_key", "my_aws_access_key_id", "bearer", "jwt", "auth", "credential", "pass", "pin", "Authorization"} {
+		require.Equal(t, "[REDACTED_SECRET]", keyObj[key], key)
+	}
+	require.Equal(t, "scopehashsafe", keyObj["token_scope_hash"])
+	require.Equal(t, "fpsafe", keyObj["key_fingerprint"])
+	require.Equal(t, "pubkeysafe", keyObj["public_key"])
+	require.Equal(t, "kidsafe", keyObj["key_id"])
+	require.Equal(t, "bearsafe", keyObj["token_type"])
+	require.Equal(t, "policysafe", keyObj["password_policy"])
+	require.False(t, hasPOCSecretPattern(string(san.Data)))
+	idempotent(t, san.Data)
+
+	nestedJSON := `{"SecretAccessKey":["a","b"],"credential":{"nested":"c"},"pin":123456}`
+	san, err = Sanitize([]byte(nestedJSON), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.True(t, json.Valid(san.Data), string(san.Data))
+	for _, leak := range []string{`"a"`, `"b"`, `"c"`, "123456"} {
+		require.NotContains(t, string(san.Data), leak)
+	}
+	var nestedObj map[string]any
+	require.NoError(t, json.Unmarshal(san.Data, &nestedObj))
+	require.Equal(t, []any{"[REDACTED_SECRET]", "[REDACTED_SECRET]"}, nestedObj["SecretAccessKey"])
+	credMap, ok := nestedObj["credential"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "[REDACTED_SECRET]", credMap["nested"])
+	require.Equal(t, "[REDACTED_SECRET]", nestedObj["pin"])
+	idempotent(t, san.Data)
+
+	// Escaped non-JSON credential fragments (with backslash-escaped quotes).
+	for _, tc := range []struct {
+		raw       string
+		validJSON bool
+	}{
+		{`log: {\"password\":\"Hunter2!\"}`, false},
+		{`{\"api_key\":\"jsonapikey\"}`, true},
+		{`log: {\"SecretAccessKey\":\"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\"}`, false},
+	} {
+		require.True(t, hasPOCSecretPattern(tc.raw), tc.raw)
+		san, err := Sanitize([]byte(tc.raw), red, SanitizeOptions{RedactPII: true})
+		require.NoError(t, err)
+		for _, leak := range []string{"Hunter2!", "jsonapikey", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"} {
+			require.NotContains(t, string(san.Data), leak, tc.raw)
+		}
+		require.Contains(t, string(san.Data), "[REDACTED_SECRET]", tc.raw)
+		if tc.validJSON {
+			require.True(t, json.Valid(san.Data), string(san.Data))
+		}
+		require.False(t, hasPOCSecretPattern(string(san.Data)), string(san.Data))
+		idempotent(t, san.Data)
+	}
+
+	// 65-backslash layers exceed the JSON peel bound and must still scrub.
+	for _, key := range []string{"password", "api_key"} {
+		bs := strings.Repeat("\\", 65)
+		escaped := "{" + bs + "\"" + key + bs + "\": " + bs + "\"Hunter2!secret\"" + bs + "}"
+		require.True(t, hasPOCSecretPattern(escaped), key)
+		san, err := Sanitize([]byte(escaped), red, SanitizeOptions{RedactPII: true})
+		require.NoError(t, err)
+		require.NotContains(t, string(san.Data), "Hunter2!secret", key)
+		require.Contains(t, string(san.Data), "[REDACTED_SECRET]", key)
+		require.False(t, hasPOCSecretPattern(string(san.Data)), key)
+		idempotent(t, san.Data)
+	}
+}

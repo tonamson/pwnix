@@ -313,6 +313,26 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 			raw:             "{" + strings.Repeat("\\", 7) + "\"Authorization" + strings.Repeat("\\", 7) + "\": " + strings.Repeat("\\", 7) + "\"Basic dXNlcjpwYXNz" + strings.Repeat("\\", 7) + "\"}",
 			expectValidJSON: true,
 		},
+		{
+			name:            "additional credential keys and nbsp",
+			raw:             `{"SecretAccessKey":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY","secret_access_key":"plainawssecretvalue","my_aws_access_key_id":"plainkeyidvalue","bearer":"opaque","jwt":"opaque","auth":"opaque","credential":"opaque","pass":"Hunter2!","pin":"123456","Author\u00a0ization":"Basic dXNlcjpwYXNz","token_scope_hash":"scopehashsafe","key_fingerprint":"fpsafe"}`,
+			expectValidJSON: true,
+		},
+		{
+			name:            "escaped log credential fragment",
+			raw:             `log: {\"password\":\"Hunter2!\"}`,
+			expectValidJSON: false,
+		},
+		{
+			name:            "escaped api key fragment",
+			raw:             `{\"api_key\":\"jsonapikey\"}`,
+			expectValidJSON: true,
+		},
+		{
+			name:            "65 backslash credential layers",
+			raw:             "{" + strings.Repeat("\\", 65) + "\"password" + strings.Repeat("\\", 65) + "\": " + strings.Repeat("\\", 65) + "\"Hunter2!secret\"" + strings.Repeat("\\", 65) + "}",
+			expectValidJSON: false,
+		},
 	}
 	for _, tc := range variants {
 		t.Run(tc.name, func(t *testing.T) {
@@ -324,6 +344,8 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 				"dXNlcjpwYXNz", "session=abc123", "quoted-secret",
 				"Hunter2!", "jsonapikey", "clientsecretvalue", "mysecret",
 				"tok_abcdefghijk", "refreshtok123", "user@example.com", "+1-555-123-4567", "theme=dark",
+				"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "plainawssecretvalue", "plainkeyidvalue",
+				"opaque", "123456", "Hunter2!secret",
 			} {
 				require.NotContains(t, string(clean), leak)
 			}

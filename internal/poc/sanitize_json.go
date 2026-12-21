@@ -38,28 +38,53 @@ func stripFormatChars(s string) string {
 }
 
 // safeJSONMetadataKeys documents keys that look credential-adjacent but are
-// safe metadata identifiers/fingerprints and must stay readable.
+// safe metadata identifiers/fingerprints and must stay readable. Keys are
+// compared after Unicode-whitespace/format stripping and separator removal.
 var safeJSONMetadataKeys = map[string]bool{
-	"token_scope_hash": true,
-	"key_fingerprint":  true,
-	"public_key":       true,
-	"key_id":           true,
-	"token_type":       true,
-	"password_policy":  true,
+	"tokenscopehash": true,
+	"keyfingerprint": true,
+	"publickey":      true,
+	"keyid":          true,
+	"tokentype":      true,
+	"passwordpolicy": true,
 }
 
 func normalizeSensitiveKey(key string) string {
-	clean := strings.ToLower(strings.TrimSpace(stripFormatChars(key)))
-	clean = strings.NewReplacer("-", "_", " ", "_", "\t", "_", "\n", "_", "\r", "_").Replace(clean)
-	for strings.Contains(clean, "__") {
-		clean = strings.ReplaceAll(clean, "__", "_")
+	clean := strings.ToLower(stripFormatChars(key))
+	var b strings.Builder
+	for _, r := range clean {
+		if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
+			continue
+		}
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+		}
 	}
-	return strings.Trim(clean, "_")
+	return b.String()
+}
+
+func stripUnicodeSpaceAndFormat(s string) string {
+	if s == "" {
+		return s
+	}
+	var b strings.Builder
+	changed := false
+	for _, r := range stripFormatChars(s) {
+		if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
+			changed = true
+			continue
+		}
+		b.WriteRune(r)
+	}
+	if !changed {
+		return stripFormatChars(s)
+	}
+	return b.String()
 }
 
 func isJSONHeaderKey(key string) bool {
 	switch normalizeSensitiveKey(key) {
-	case "authorization", "proxy_authorization", "cookie", "set_cookie":
+	case "authorization", "proxyauthorization", "cookie", "setcookie":
 		return true
 	default:
 		return false
@@ -67,34 +92,48 @@ func isJSONHeaderKey(key string) bool {
 }
 
 func isJSONSensitiveKey(key string) bool {
-	norm := normalizeSensitiveKey(key)
-	if norm == "" {
+	// Already-sanitized composed keys such as "Authorization: [REDACTED_SECRET]"
+	// must not be reclassified as credential names on subsequent idempotent
+	// sanitizer passes.
+	if strings.Contains(key, "[REDACTED_SECRET]") || strings.Contains(key, "[REDACTED]") {
 		return false
 	}
-	if safeJSONMetadataKeys[norm] {
+	compact := normalizeSensitiveKey(key)
+	if compact == "" {
 		return false
 	}
-	if isJSONHeaderKey(norm) {
+	if safeJSONMetadataKeys[compact] {
+		return false
+	}
+	if isJSONHeaderKey(compact) {
 		return true
 	}
-	compact := strings.ReplaceAll(norm, "_", "")
 	switch compact {
-	case "password", "passwd", "passphrase", "pwd",
-		"secret", "clientsecret", "secretkey", "apisecret", "awssecretaccesskey",
+	case "password", "passwd", "passphrase", "pwd", "pass",
+		"secret", "clientsecret", "secretkey", "apisecret", "secretaccesskey", "awssecretaccesskey",
 		"apikey", "xapikey", "accesskey", "accesskeyid", "awsaccesskeyid",
 		"token", "accesstoken", "refreshtoken", "idtoken", "authtoken",
 		"session", "sessionid", "sessiontoken", "cookie", "setcookie",
-		"privatekey", "mnemonic", "seed", "seedphrase", "wif", "xprv", "xpriv":
+		"privatekey", "mnemonic", "mnemonicphrase", "seed", "seedphrase", "wif", "xprv", "xpriv",
+		"bearer", "jwt", "auth", "credential", "credentials", "pin":
 		return true
 	}
 	if strings.HasPrefix(compact, "xprv") || strings.HasPrefix(compact, "xpriv") {
 		return true
 	}
+	for _, contains := range []string{
+		"password", "passwd", "passphrase", "secret", "credential", "apikey", "xapikey",
+		"accesskey", "secretaccesskey", "privatekey", "mnemonic", "seedphrase",
+	} {
+		if strings.Contains(compact, contains) {
+			return true
+		}
+	}
 	for _, suffix := range []string{
-		"password", "passwd", "passphrase", "secret", "clientsecret", "secretkey",
-		"apisecret", "apikey", "xapikey", "token", "accesstoken", "refreshtoken",
-		"idtoken", "authtoken", "session", "sessionid", "sessiontoken", "cookie",
-		"setcookie", "privatekey", "mnemonic", "seed", "seedphrase", "wif", "xprv", "xpriv",
+		"token", "accesstoken", "refreshtoken", "idtoken", "authtoken",
+		"session", "sessionid", "sessiontoken", "cookie", "setcookie",
+		"pass", "pin", "bearer", "jwt", "auth",
+		"wif", "seed", "xprv", "xpriv",
 	} {
 		if strings.HasSuffix(compact, suffix) {
 			return true
@@ -245,7 +284,13 @@ func sanitizeJSONValue(v any, st *sanitizeState, depth int) any {
 					st.warn(w)
 				}
 			}
-			if isJSONSensitiveKey(newKey) || isJSONSensitiveKey(key) {
+			sensitive := isJSONSensitiveKey(key) || isJSONSensitiveKey(stripFormatChars(key))
+			if sensitive {
+				normalizedKey := stripUnicodeSpaceAndFormat(newKey)
+				if normalizedKey != "" && normalizedKey != newKey {
+					newKey = normalizedKey
+					st.count++
+				}
 				out[newKey] = scrubHeaderJSONValue(item, st)
 			} else {
 				out[newKey] = sanitizeJSONValue(item, st, depth)

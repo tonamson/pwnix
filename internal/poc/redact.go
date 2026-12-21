@@ -48,10 +48,13 @@ const (
 )
 
 var (
-	apiKeyAssignmentPrefix    = `["']?(?:x-api-key|api[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|refresh[-_ ]?token|client[-_ ]?secret|secret[-_ ]?key|api[-_ ]?secret|private[-_ ]?key|aws[-_ ]?secret[-_ ]?access[-_ ]?key)["']?\s*[:=]\s*`
-	passwordAssignmentPrefix  = `["']?(?:password|passwd|pwd)["']?\s*[:=]\s*`
-	authorizationHeaderPrefix = `(?:[\\]*["'])?(?:proxy-)?authorization(?:[\\]*["'])?\s*[:=]\s*`
-	cookieHeaderPrefix        = `(?:[\\]*["'])?(?:set-)?cookie(?:[\\]*["'])?\s*[:=]\s*`
+	quoteOptional                 = `(?:[\\]*["'])?`
+	assignmentSep                 = `\s*[\\]*[:=][\\]*\s*`
+	apiKeyAssignmentPrefix        = quoteOptional + `(?:x[-_ ]?api[-_ ]?key|api[-_ ]?key|apikey|aws[-_ ]?secret[-_ ]?access[-_ ]?key|secret[-_ ]?access[-_ ]?key|aws[-_ ]?access[-_ ]?key(?:[-_ ]?id)?|access[-_ ]?key(?:[-_ ]?id)?|secret[-_ ]?key|client[-_ ]?secret|api[-_ ]?secret|private[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|refresh[-_ ]?token|id[-_ ]?token)` + quoteOptional + assignmentSep
+	passwordAssignmentPrefix      = quoteOptional + `(?:password|passwd|passphrase|pwd|pass|pin)` + quoteOptional + assignmentSep
+	genericSecretAssignmentPrefix = quoteOptional + `(?:bearer|jwt|auth|credential|credentials)` + quoteOptional + assignmentSep
+	authorizationHeaderPrefix     = `(?:[\\]*["'])?(?:proxy-)?authorization(?:[\\]*["'])?\s*[:=]\s*`
+	cookieHeaderPrefix            = `(?:[\\]*["'])?(?:set-)?cookie(?:[\\]*["'])?\s*[:=]\s*`
 )
 
 var foldedHeaderLinePattern = regexp.MustCompile(`(?i)^[ \t]*(?:(?:[\\]*["'])?(?:proxy-)?authorization(?:[\\]*["'])?|(?:[\\]*["'])?(?:set-)?cookie(?:[\\]*["'])?)[ \t]*[:=]`)
@@ -82,15 +85,28 @@ func foldHeaderContinuations(in string) string {
 
 func headerSanitizePatterns(prefix, kind string) []sanitizePattern {
 	arrayValue := regexp.MustCompile(`(?i)(` + prefix + `)\[\s*(?:[\\]*["'][^\[\]]*)\]`)
-	quotedDouble := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*")((?:\\.|[^"\\])*)([\\]*")`)
-	quotedSingle := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*')((?:\\.|[^'\\])*)([\\]*')`)
-	quotedSegment := regexp.MustCompile(`(?i)(` + prefix + `)([^\s"'\[\r\n](?:\\.|[^"'\[\r\n])*?(?:\s+|\s*[=:]\s*))(?:[\\]*"(?:\\.|[^"\\])*[\\]*"|[\\]*'(?:\\.|[^'\\])*[\\]*')[^\r\n]*`)
-	unquoted := regexp.MustCompile(`(?i)(` + prefix + `)([^\s"'\[\r\n](?:\\.|[^"'\[\r\n])*)`)
+	quotedDouble := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*")((?:\\.|[^"\\\r\n])*)([\\]*")`)
+	quotedSingle := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*')((?:\\.|[^'\\\r\n])*)([\\]*')`)
+	quotedSegment := regexp.MustCompile(`(?i)(` + prefix + `)([^\s"'\[\\](?:\\.|[^"'\[\r\n\\])*?(?:[ \t]+|[ \t]*[=:][ \t]*))(?:[\\]*"(?:\\.|[^"\\\r\n])*[\\]*"|[\\]*'(?:\\.|[^'\\\r\n])*[\\]*')[^\r\n]*`)
+	unquoted := regexp.MustCompile(`(?i)(` + prefix + `)([^\s"'\[\\](?:\\.|[^"'\[\r\n\\])*)`)
 	return []sanitizePattern{
 		{arrayValue, `${1}["` + redactedSecretPlaceholder + `"]`, kind},
 		{quotedDouble, `${1}${2}` + redactedSecretPlaceholder + `${4}`, kind},
 		{quotedSingle, `${1}${2}` + redactedSecretPlaceholder + `${4}`, kind},
 		{quotedSegment, `${1}` + redactedSecretPlaceholder, kind},
+		{unquoted, `${1}` + redactedSecretPlaceholder, kind},
+	}
+}
+
+func assignmentSanitizePatterns(prefix, kind string) []sanitizePattern {
+	arrayValue := regexp.MustCompile(`(?i)(` + prefix + `)\[\s*(?:[\\]*["'][^\[\]]*)\]`)
+	quotedDouble := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*")((?:\\.|[^"\\\r\n])*)([\\]*")`)
+	quotedSingle := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*')((?:\\.|[^'\\\r\n])*)([\\]*')`)
+	unquoted := regexp.MustCompile(`(?i)(` + prefix + `)([^\s,;"'<>\[\]\\]+)`)
+	return []sanitizePattern{
+		{arrayValue, `${1}["` + redactedSecretPlaceholder + `"]`, kind},
+		{quotedDouble, `${1}${2}` + redactedSecretPlaceholder + `${4}`, kind},
+		{quotedSingle, `${1}${2}` + redactedSecretPlaceholder + `${4}`, kind},
 		{unquoted, `${1}` + redactedSecretPlaceholder, kind},
 	}
 }
@@ -102,13 +118,13 @@ var sanitizePatterns = func() []sanitizePattern {
 	// Authorization: Basic "quoted-secret", Cookie: session="...".
 	patterns = append(patterns, headerSanitizePatterns(authorizationHeaderPrefix, "authorization")...)
 	patterns = append(patterns, headerSanitizePatterns(cookieHeaderPrefix, "cookie")...)
+	// Quoted and unquoted password/API-key/credential assignments preserve
+	// surrounding JSON/HTML quote structure while replacing only the secret
+	// value; arbitrary backslash-escaped quote/key/separator layers are allowed.
+	patterns = append(patterns, assignmentSanitizePatterns(passwordAssignmentPrefix, "password")...)
+	patterns = append(patterns, assignmentSanitizePatterns(apiKeyAssignmentPrefix, "api_key_assignment")...)
+	patterns = append(patterns, assignmentSanitizePatterns(genericSecretAssignmentPrefix, "credential_assignment")...)
 	patterns = append(patterns, []sanitizePattern{
-		// Quoted and unquoted password/API-key assignments preserve surrounding
-		// JSON/HTML quote structure while replacing only the secret value.
-		{regexp.MustCompile(`(?i)(` + passwordAssignmentPrefix + `)(["'])([^"'\[\]]*)(["'])`), `${1}${2}` + redactedSecretPlaceholder + `${4}`, "password"},
-		{regexp.MustCompile(`(?i)(` + passwordAssignmentPrefix + `)([^\s,;"'<>\[\]]+)`), `${1}` + redactedSecretPlaceholder, "password"},
-		{regexp.MustCompile(`(?i)(` + apiKeyAssignmentPrefix + `)(["'])([^"'\[\]]*)(["'])`), `${1}${2}` + redactedSecretPlaceholder + `${4}`, "api_key_assignment"},
-		{regexp.MustCompile(`(?i)(` + apiKeyAssignmentPrefix + `)([^\s,;"'<>\[\]]+)`), `${1}` + redactedSecretPlaceholder, "api_key_assignment"},
 		{regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`), `[REDACTED]`, "private_key"},
 		{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`), `[REDACTED]`, "private_key"},
 		{regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`), redactedSecretPlaceholder, "api_key"},

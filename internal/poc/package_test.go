@@ -310,6 +310,7 @@ func TestValidatePackageStrictExpectedCheckAndRequiredReadme(t *testing.T) {
 	// escaped forms) are detected and scrubbed in package files.
 	bs6 := strings.Repeat("\\", 6)
 	bs7 := strings.Repeat("\\", 7)
+	bs65 := strings.Repeat("\\", 65)
 	headerVariants := []string{
 		"{\n \"Authorization\":\n  \"Basic dXNlcjpwYXNz\"\n}",
 		`{"Cookie": ["session=abc123"]}`,
@@ -322,12 +323,17 @@ func TestValidatePackageStrictExpectedCheckAndRequiredReadme(t *testing.T) {
 		"{\"Authorization\u200b\":\"Basic dXNlcjpwYXNz\",\"pass\u200bword\":\"Hunter2!\"}",
 		"{" + bs6 + "\"Authorization" + bs6 + "\": " + bs6 + "\"Basic dXNlcjpwYXNz\"}",
 		"{" + bs7 + "\"Authorization" + bs7 + "\": " + bs7 + "\"Basic dXNlcjpwYXNz\"}",
+		`{"SecretAccessKey":"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY","secret_access_key":"plainawssecretvalue","my_aws_access_key_id":"plainkeyidvalue","bearer":"opaque","jwt":"opaque","auth":"opaque","credential":"opaque","pass":"Hunter2!","pin":"123456","Author\u00a0ization":"Basic dXNlcjpwYXNz"}`,
+		`log: {\"password\":\"Hunter2!\"}`,
+		`{\"api_key\":\"jsonapikey\"}`,
+		"{" + bs65 + "\"password" + bs65 + "\": " + bs65 + "\"Hunter2!secret\"" + bs65 + "}",
 	}
 	for _, variant := range headerVariants {
 		require.True(t, hasPOCSecretPattern(variant), variant)
 		san, serr := Sanitize([]byte(variant), f.red, SanitizeOptions{RedactPII: true})
 		require.NoError(t, serr)
 		require.False(t, hasPOCSecretPattern(string(san.Data)), string(san.Data))
+		require.Equal(t, string(san.Data), f.red.RedactString(string(san.Data)))
 		badHeader := *pkg
 		badHeader.Files = append([]PackageFile{}, pkg.Files...)
 		for i := range badHeader.Files {
