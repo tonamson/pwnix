@@ -572,9 +572,9 @@ func TestLabAPTPlaybookE2ELive(t *testing.T) {
 		t.Logf("cleanup run: run=%s playbook_run=%s actions=%d executor_calls=%d", run.ID, playbookRun.ID, len(actions), cleanupExec.calls)
 	})
 
-	// Production rtw (Task 11 residual risk) wires no persistence/account
-	// cleanup executor yet: the orchestrator must escalate honestly instead of
-	// pretending cleanup succeeded. U3 owns real rollback executors.
+	// A production-shaped empty executor map must escalate honestly instead of
+	// pretending cleanup succeeded; production rtw wires U3 rollback executors
+	// separately via RegisterCleanupExecutors.
 	t.Run("missing production cleanup executor escalates honestly", func(t *testing.T) {
 		l := newLabPlaybookHarness(t, dcIP, realm, domainName, password, "")
 		l.h.gw.script = l.workerScript(t, false)

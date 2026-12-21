@@ -91,6 +91,7 @@ type pivotRoute struct {
 func handlePivotAction(ctx context.Context, ac *actionContext) (map[string]any, error) {
 	switch ac.action {
 	case "start":
+		ac.recordTechnique("T1219", "Remote Access Software", "success")
 		return map[string]any{"status": "running"}, nil
 	case "stop":
 		ac.stopAfter = true

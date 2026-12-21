@@ -19,9 +19,10 @@ import (
 	"github.com/google/uuid"
 
 	"pwnix/internal/domain"
-	"pwnix/internal/inteltools"
 	"pwnix/internal/playbooks"
+	"pwnix/internal/policy"
 	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // Valid outcome values recorded on an ATT&CK step.
@@ -43,9 +44,13 @@ var validOutcomes = map[string]bool{
 
 // Recorder persists ATT&CK steps, detection/TTP knowledge and persistence
 // cleanup obligations. It is safe for concurrent use; Store owns transactions.
+// Caps and Redactor are optional for the legacy U2 registration path but are
+// required/fail-closed for RecordPersistence (U3) and service hooks.
 type Recorder struct {
-	Store *store.Store
-	Now   func() time.Time
+	Store    *store.Store
+	Now      func() time.Time
+	Caps     *policy.CapTracker
+	Redactor *vault.Redactor
 }
 
 // NewRecorder builds a recorder. A nil clock falls back to time.Now.
@@ -107,7 +112,11 @@ func (r *Recorder) RecordStep(ctx context.Context, step domain.AttackStep) error
 	if !validOutcomes[step.Outcome] {
 		return fmt.Errorf("attack: invalid outcome %q", step.Outcome)
 	}
-	refs, err := normalizeEvidenceRefs(step.EvidenceRefJSON)
+	red := r.redactor()
+	step.Target = sanitizeCleanupText(red, step.Target, 2048)
+	step.TechniqueName = sanitizeCleanupText(red, step.TechniqueName, 256)
+	step.Platform = sanitizeCleanupText(red, step.Platform, 64)
+	refs, err := normalizeEvidenceRefs(step.EvidenceRefJSON, red)
 	if err != nil {
 		return err
 	}
@@ -166,12 +175,16 @@ var cleanupKindsAllowed = map[domain.CleanupKind]bool{
 	domain.CleanupKindFile:          true,
 	domain.CleanupKindSession:       true,
 	domain.CleanupKindCloudResource: true,
+	domain.CleanupKindDNS:           true,
+	domain.CleanupKindOther:         true,
 }
 
-// RegisterCleanupForPersistence creates the pending cleanup action first, then
-// the persistence item linked to it. A persistence item can never be stored
-// without a pending cleanup action; validation fails closed before either row
-// is written.
+// RegisterCleanupForPersistence is the single U2/U3 persistence registration
+// API. It validates the cleanup rollback spec (required, bounded, redacted,
+// fail-closed for unknown kinds or missing specs), creates the pending cleanup
+// action first, then the persistence item linked to it in one transaction and
+// appends the persistence_registered audit event. A persistence item can never
+// be stored without a pending cleanup action.
 func (r *Recorder) RegisterCleanupForPersistence(ctx context.Context, item domain.PersistenceItem, action domain.CleanupAction) error {
 	if r == nil || r.Store == nil {
 		return errors.New("attack: store is not configured")
@@ -214,13 +227,22 @@ func (r *Recorder) RegisterCleanupForPersistence(ctx context.Context, item domai
 	if strings.TrimSpace(action.TargetRef) == "" {
 		action.TargetRef = item.Target
 	}
+	red := r.redactor()
+	item.Target = sanitizeCleanupText(red, item.Target, 2048)
+	item.Description = sanitizeCleanupText(red, item.Description, 4096)
+	item.DetectionGuidance = sanitizeCleanupText(red, item.DetectionGuidance, 4096)
+	action.TargetRef = sanitizeCleanupText(red, action.TargetRef, 2048)
+	commandJSON, err := prepareCleanupCommandJSON(action.Kind, action.CommandJSON, red)
+	if err != nil {
+		return err
+	}
+	action.CommandJSON = commandJSON
 	action.Status = domain.CleanupStatusPending
-	if strings.TrimSpace(action.CommandJSON) == "" {
-		action.CommandJSON = "{}"
+	attestationJSON, err := sanitizeCleanupAttestationJSON(action.AttestationJSON, red)
+	if err != nil {
+		return err
 	}
-	if strings.TrimSpace(action.AttestationJSON) == "" {
-		action.AttestationJSON = "{}"
-	}
+	action.AttestationJSON = attestationJSON
 	if action.CreatedAt.IsZero() {
 		action.CreatedAt = now
 	}
@@ -234,6 +256,19 @@ func (r *Recorder) RegisterCleanupForPersistence(ctx context.Context, item domai
 	}
 	if err := r.Store.CreatePersistenceItemWithCleanup(ctx, item, action); err != nil {
 		return fmt.Errorf("attack: create persistence item with cleanup: %w", err)
+	}
+	payload := map[string]any{
+		"engagement_id":       item.EngagementID,
+		"run_id":              item.RunID,
+		"persistence_item_id": item.ID,
+		"cleanup_action_id":   action.ID,
+		"kind":                string(action.Kind),
+		"technique_id":        item.TechniqueID,
+		"target":              item.Target,
+		"rollback_status":     string(domain.RollbackStatusPending),
+	}
+	if err := r.appendEvent(ctx, item.RunID, "", "persistence_registered", payload); err != nil {
+		return err
 	}
 	return nil
 }
@@ -264,10 +299,10 @@ func (r *Recorder) appendEvent(ctx context.Context, runID, nodeID, kind string, 
 }
 
 // normalizeEvidenceRefs accepts an empty column, a JSON array of strings or a
-// JSON null, redacts secret-like content from each reference, and returns the
-// canonical array JSON. Raw target evidence stays readable; only credentials
-// and known secret patterns are redacted.
-func normalizeEvidenceRefs(raw string) (string, error) {
+// JSON null, redacts exact secrets and secret-like content from each reference,
+// and returns the canonical array JSON. Raw target evidence stays readable;
+// only credentials and known secret patterns are redacted.
+func normalizeEvidenceRefs(raw string, red *vault.Redactor) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.EqualFold(trimmed, "null") {
 		return "[]", nil
@@ -281,11 +316,7 @@ func normalizeEvidenceRefs(raw string) (string, error) {
 	}
 	out := make([]string, 0, len(refs))
 	for _, ref := range refs {
-		ref = inteltools.RedactText(strings.TrimSpace(ref))
-		if len(ref) > 512 {
-			ref = truncateUTF8(ref, 512)
-		}
-		out = append(out, ref)
+		out = append(out, sanitizeCleanupText(red, strings.TrimSpace(ref), 512))
 	}
 	b, err := json.Marshal(out)
 	if err != nil {

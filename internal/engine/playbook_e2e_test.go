@@ -774,9 +774,9 @@ func TestPlaybookE2ECapsStopBeforeSandbox(t *testing.T) {
 	require.NoError(t, h.st.VerifyEventChain(h.ctx))
 }
 
-// The tool executor is real; the cleanup executor is a fake because
-// production has no non-session cleanup executor yet. The assertion is on the
-// real orchestrator/attestation path, not on the fake's side effect.
+// The tool executor is real; this test injects a fake cleanup executor map to
+// assert the real orchestrator/attestation path (independent of the production
+// rtw U3 cleanup executor wiring), not the fake's side effect.
 func TestPlaybookE2ECleanupAttestationWithOrchestrator(t *testing.T) {
 	h := newPlaybookE2EHarness(t)
 	h.scriptSandbox(t)

@@ -491,7 +491,9 @@ const labToolsMSFHelper = `#!/usr/bin/env python3
 Only allowlisted module IDs and per-module scalar options are accepted. The
 wrapper writes a small resource script (no shell interpolation, no payload or
 listener options) and runs msfconsole with that script, returning a bounded
-JSON summary for the Go parser.
+JSON summary for the Go parser. Bounded maintenance flags --list-jobs and
+--kill-jobs run fixed msfconsole resource commands and fail closed when the
+console or its JSON job output is unavailable.
 """
 import json
 import ipaddress
@@ -502,7 +504,10 @@ import sys
 import urllib.parse
 
 MSF_ROOT = "/opt/metasploit"
-USAGE = "usage: pwnix-msf --module-id <ID> --target <host|url> [--option KEY=VALUE ...]"
+USAGE = (
+    "usage: pwnix-msf --version | --help | --list-jobs | --kill-jobs | "
+    "--module-id <ID> --target <host|url> [--option KEY=VALUE ...]"
+)
 
 # module_id -> {option: (kind, min, max/pattern)}
 ALLOWLIST = {
@@ -549,20 +554,23 @@ def fail(message, code=64):
     sys.exit(code)
 
 
-def run_msfconsole(extra_args, env):
+def run_msfconsole(extra_args, env, timeout=280):
     try:
         return subprocess.run(
             ["bundle", "exec", "./msfconsole"] + extra_args,
             cwd=MSF_ROOT,
             env=env,
             capture_output=True,
-            timeout=280,
+            timeout=timeout,
             check=False,
         )
     except subprocess.TimeoutExpired:
         fail("msfconsole timed out", 124)
     except Exception:
         fail("failed to execute msfconsole", 70)
+
+
+JOBS_TIMEOUT = 120
 
 
 def base_env():
@@ -576,6 +584,131 @@ def base_env():
         "MSF_LOGFILE": os.path.join(home, "msf.log"),
     }
     return env
+
+
+def bounded_evidence(stdout, stderr, limit=100):
+    evidence = []
+    for raw in (stdout, stderr):
+        for line in raw.decode("utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if line:
+                evidence.append(line[:512])
+            if len(evidence) >= limit:
+                break
+        if len(evidence) >= limit:
+            break
+    return evidence
+
+
+def jobs_resource_script(mode):
+    if mode == "list":
+        return "jobs -J\nexit\n"
+    if mode == "kill":
+        return "jobs -K\nexit\n"
+    fail("invalid jobs mode")
+
+
+def run_jobs_resource(mode):
+    script = jobs_resource_script(mode)
+    workdir = "/tmp/pwnix-msf"
+    try:
+        os.makedirs(workdir, exist_ok=True)
+        rc_path = os.path.join(workdir, "jobs.rc")
+        with open(rc_path, "w", encoding="utf-8") as handle:
+            handle.write(script)
+    except Exception:
+        fail("failed to prepare jobs resource script", 70)
+    env = base_env()
+    completed = run_msfconsole(["-q", "-r", rc_path], env, timeout=JOBS_TIMEOUT)
+    return completed
+
+
+def parse_jobs_json(stdout, stderr):
+    text = stdout.decode("utf-8", errors="replace")
+    candidates = [text.strip()] + [
+        line.strip() for line in reversed(text.splitlines()) if line.strip()
+    ]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            data = json.loads(candidate)
+        except Exception:
+            continue
+        if isinstance(data, list):
+            return data
+        if isinstance(data, dict):
+            if "jobs" in data:
+                jobs = data["jobs"]
+                if jobs is None:
+                    return []
+                if isinstance(jobs, list):
+                    return jobs
+                fail("msfconsole jobs JSON shape is invalid", 70)
+            if len(data) == 0:
+                return []
+            if all(isinstance(value, dict) for value in data.values()):
+                return [dict(value, id=key) for key, value in data.items()]
+            fail("msfconsole jobs JSON shape is invalid", 70)
+        fail("msfconsole jobs JSON shape is invalid", 70)
+    detail = (text + "\n" + stderr.decode("utf-8", errors="replace")).strip()
+    first_line = detail.splitlines()[0][:200] if detail else "no output"
+    fail("msfconsole jobs JSON output unavailable: " + first_line, 70)
+
+
+def fail_on_console_command_error(completed):
+    combined = (
+        completed.stdout + b"\n" + completed.stderr
+    ).decode("utf-8", errors="replace").lower()
+    for marker in (
+        "unknown command",
+        "invalid command",
+        "usage: jobs",
+        "jobs: unknown",
+        "unrecognized command",
+    ):
+        if marker in combined:
+            fail("msfconsole job command unavailable: " + marker, 70)
+
+
+def console_json_result(action, completed, jobs=None):
+    stdout = completed.stdout[:131072]
+    stderr = completed.stderr[:65536]
+    result = {
+        "tool": "metasploit-json",
+        "action": action,
+        "status": "completed" if completed.returncode == 0 else "failed",
+        "exit_code": completed.returncode,
+        "evidence": bounded_evidence(stdout, stderr),
+        "redacted": False,
+    }
+    if action == "list_jobs":
+        result["jobs"] = jobs or []
+        result["count"] = len(result["jobs"])
+    if action == "kill_jobs":
+        result["jobs_killed"] = True
+    return result
+
+
+def run_list_jobs():
+    completed = run_jobs_resource("list")
+    if completed.returncode != 0:
+        fail("list jobs failed with exit %d" % completed.returncode, 70)
+    fail_on_console_command_error(completed)
+    jobs = parse_jobs_json(completed.stdout[:131072], completed.stderr[:65536])
+    result = console_json_result("list_jobs", completed, jobs)
+    print(json.dumps(result, separators=(",", ":")))
+    sys.exit(0)
+
+
+def run_kill_jobs():
+    completed = run_jobs_resource("kill")
+    if completed.returncode != 0:
+        fail("kill jobs failed with exit %d" % completed.returncode, 70)
+    fail_on_console_command_error(completed)
+    result = console_json_result("kill_jobs", completed)
+    print(json.dumps(result, separators=(",", ":")))
+    sys.exit(0)
 
 
 def validate_allowed_addr(addr):
@@ -723,7 +856,12 @@ def parse_args(argv):
 
 
 def main():
-    module_id, target, host, options = parse_args(sys.argv[1:])
+    argv = sys.argv[1:]
+    if argv == ["--list-jobs"]:
+        run_list_jobs()
+    if argv == ["--kill-jobs"]:
+        run_kill_jobs()
+    module_id, target, host, options = parse_args(argv)
     workdir = "/tmp/pwnix-msf"
     os.makedirs(workdir, exist_ok=True)
     rc_path = os.path.join(workdir, "msf.rc")

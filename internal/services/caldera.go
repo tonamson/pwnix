@@ -171,6 +171,7 @@ func handleCalderaAction(ctx context.Context, ac *actionContext) (map[string]any
 			return nil, fmt.Errorf("services: caldera operation start exited %d", res.ExitCode)
 		}
 		operationID := fmt.Sprintf("op-%s", safeToken(adversary))
+		ac.recordTechnique("T1219", "Remote Access Software", "success")
 		for _, id := range abilityIDs {
 			a := calderaAbilities[id]
 			ac.recordTechnique(a.Technique, "", "success")

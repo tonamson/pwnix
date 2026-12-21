@@ -256,14 +256,18 @@ test: production `rtw` owns dind/rtnet provisioning, and a test must not mutate
 a shared running dind. The mode therefore proves the real dependencies are
 reachable while tool execution remains fixture-backed.
 
-### Known limitation: production cleanup executors
+### Production cleanup executors (U3 Task 11)
 
-Task 11 left a residual risk: production `rtw` registers no non-session
-cleanup executor for `persistence`, `account`, `file` or `cloud_resource`
-kinds yet. A live persistence run will register/attest cleanup obligations but
-they become `cleanup_failed` until U3 (or operator tooling) registers real
-rollback executors. The gated suite proves both paths: an injected executor
-drains to done, and the production-shaped empty map escalates honestly.
+Production `rtw` now wires U3 `attack.CleanupExecutors` for non-session
+cleanup kinds (`persistence`, `account`, `file`, `dns`, `other`); cloud
+resource cleanup delegates to the U3 Task 10 cloud executor, and the built-in
+session cleanup executor remains authoritative (including QEMU KindVM
+overlay removal and `remove:false` retention plus rich service teardown
+attestations). Cleanup still fails closed and escalates honestly
+(`cleanup_failed`, `all_done=false`) when a rollback spec has no runnable
+session command runner, scope/verification fails, or a delegate is missing.
+The gated suite proves both paths: an injected executor drains to done, and a
+production-shaped empty executor map escalates honestly.
 
 ## External GOAD (not bundled)
 

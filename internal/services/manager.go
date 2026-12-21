@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -1747,6 +1749,12 @@ func (m *Manager) Stop(ctx context.Context, sessionID, reason string) error {
 			}
 		}
 	}
+	// C2 teardown verification: stop listeners/operations/jobs and verify no
+	// lingering sessions/agents before the workload is removed.
+	teardownFields, teardownErrs := m.teardownServiceBeforeStop(ctx, s, profileName, doc)
+	if len(teardownErrs) > 0 {
+		cleanupErrs = append(cleanupErrs, teardownErrs...)
+	}
 	// Stop/cleanup runtime workload with one retry.
 	if s.ContainerID != "" || s.VMID != "" {
 		rt, rerr := m.runtimeFor(s.Provider)
@@ -1767,18 +1775,39 @@ func (m *Manager) Stop(ctx context.Context, sessionID, reason string) error {
 		}
 	}
 	action := m.findCleanupAction(ctx, *s)
+	if action == nil && profileName != "" && m.Store != nil {
+		now := m.now()
+		created := domain.CleanupAction{
+			ID: uuid.NewString(), EngagementID: s.EngagementID, RunID: s.RunID,
+			Kind: domain.CleanupKindSession, TargetRef: "session:" + s.ID,
+			CommandJSON: fmt.Sprintf(`{"session_id":%q,"provider":%q,"image_ref":%q,"service_profile":%q}`, s.ID, s.Provider, s.ImageRef, profileName),
+			Status:      domain.CleanupStatusPending, AttestationJSON: "{}", CreatedAt: now, UpdatedAt: now,
+		}
+		if err := m.registerCleanupAction(ctx, created); err != nil {
+			cleanupErrs = append(cleanupErrs, fmt.Errorf("services: register cleanup action: %w", err))
+		} else {
+			action = &created
+		}
+	}
+	ownedCleanupAttestation := action == nil || action.Status == domain.CleanupStatusPending
 	if action != nil && action.Status == domain.CleanupStatusPending {
 		_ = m.Store.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusRunning, "", "{}")
 		action.Status = domain.CleanupStatusRunning
 	}
 	attestation := map[string]any{
+		"executor": "session_service", "kind": "session",
 		"session_id": s.ID, "service_profile": profileName, "provider": string(s.Provider),
 		"container_id": s.ContainerID, "status": "cleaned", "verified": true,
 		"routes_removed": routesRemoved, "reason": reason,
 	}
+	for k, v := range teardownFields {
+		attestation[k] = v
+	}
 	if len(cleanupErrs) > 0 {
 		safe := m.redactor().RedactString(errors.Join(cleanupErrs...).Error())
 		attestation["status"] = "failed"
+		attestation["verified"] = false
+		attestation["routes_cleaned"] = false
 		attestation["error"] = safe
 		attJSON, _ := json.Marshal(attestation)
 		if action != nil {
@@ -1793,6 +1822,8 @@ func (m *Manager) Stop(ctx context.Context, sessionID, reason string) error {
 		return errors.Join(cleanupErrs...)
 	}
 	now := m.now()
+	attestation["routes_cleaned"] = true
+	attestation["verified_at"] = now.Format(time.RFC3339Nano)
 	s.Status = domain.SessionStatusCleaned
 	s.StoppedAt = now
 	s.UpdatedAt = now
@@ -1814,7 +1845,9 @@ func (m *Manager) Stop(ctx context.Context, sessionID, reason string) error {
 		"engagement_id": s.EngagementID, "session_id": s.ID, "service_profile": profileName,
 		"status": string(s.Status), "cleanup_action_id": cleanupID(action),
 	})
-	_ = m.appendEvent(ctx, s, "cleanup_attestation", attestation)
+	if ownedCleanupAttestation {
+		_ = m.appendEvent(ctx, s, "cleanup_attestation", attestation)
+	}
 	return nil
 }
 
@@ -2156,21 +2189,279 @@ func (ac *actionContext) recordTechnique(techniqueID, name, outcome string) {
 	if outcome == "" {
 		outcome = attack.OutcomeSuccess
 	}
-	step := domain.AttackStep{
-		EngagementID:    ac.session.EngagementID,
-		RunID:           ac.session.RunID,
-		NodeID:          ac.session.NodeID,
-		SessionID:       ac.session.ID,
-		TechniqueID:     techniqueID,
-		TechniqueName:   name,
-		Platform:        "linux",
-		Target:          ac.session.SegmentID,
-		Outcome:         outcome,
-		EvidenceRefJSON: "[]",
+	target := ac.session.SegmentID
+	if target == "" {
+		target = ac.session.ID
 	}
-	if err := ac.m.Attack.RecordStep(context.Background(), step); err != nil {
+	err := ac.m.Attack.RecordServiceStep(context.Background(), attack.ServiceStepInput{
+		EngagementID:  ac.session.EngagementID,
+		RunID:         ac.session.RunID,
+		NodeID:        ac.session.NodeID,
+		SessionID:     ac.session.ID,
+		InvocationID:  ac.actionID,
+		TechniqueID:   techniqueID,
+		TechniqueName: name,
+		Platform:      "linux",
+		Target:        target,
+		Outcome:       outcome,
+	})
+	if err != nil {
 		ac.recordErr = errors.Join(ac.recordErr, err)
 	}
+}
+
+// teardownServiceBeforeStop performs C2-specific teardown verification before
+// the runtime workload is force-removed: Sliver listener stop + no lingering
+// sessions, Caldera operation stop + no lingering agents, Metasploit job kill
+// + no lingering jobs. Failures are returned and escalate through the normal
+// cleanup failure attestation/event path.
+func (m *Manager) teardownServiceBeforeStop(ctx context.Context, s *domain.Session, profileName string, doc *metaDoc) (map[string]any, []error) {
+	fields := map[string]any{"teardown_verified": true}
+	var errs []error
+	if profileName != "sliver" && profileName != "caldera" && profileName != "metasploit" {
+		return fields, nil
+	}
+	if doc == nil {
+		doc = &metaDoc{raw: map[string]any{}}
+	}
+	if s.ContainerID == "" && s.VMID == "" {
+		return fields, nil
+	}
+	rt, err := m.runtimeFor(s.Provider)
+	if err != nil {
+		fields["teardown_verified"] = false
+		return fields, []error{err}
+	}
+	ref := m.workloadRef(*s, nil)
+	exec := func(argv []string) (runtime.ExecResult, error) {
+		return rt.Exec(ctx, ref, argv, runtime.ExecOptions{Timeout: 10 * time.Second, MaxBytes: 1 << 20})
+	}
+	switch profileName {
+	case "sliver":
+		if listener, ok := doc.raw["listener"].(map[string]any); ok && listener != nil {
+			lid, _ := listener["listener_id"].(string)
+			lid = safeToken(strings.TrimSpace(lid))
+			if lid != "" {
+				res, xerr := exec([]string{"/usr/local/bin/sliver-server", "operator", "--listener-stop", lid})
+				if xerr != nil {
+					errs = append(errs, fmt.Errorf("services: sliver listener stop: %w", xerr))
+				} else if res.ExitCode != 0 {
+					errs = append(errs, fmt.Errorf("services: sliver listener stop exited %d", res.ExitCode))
+				} else {
+					fields["listeners_removed"] = 1
+				}
+			}
+		}
+		res, xerr := exec([]string{"/usr/local/bin/sliver-server", "operator", "--list-sessions"})
+		if xerr != nil {
+			errs = append(errs, fmt.Errorf("services: sliver verify sessions: %w", xerr))
+		} else if res.ExitCode != 0 {
+			errs = append(errs, fmt.Errorf("services: sliver verify sessions exited %d", res.ExitCode))
+		} else if lingeringC2Output(res.Stdout) {
+			errs = append(errs, errors.New("services: sliver teardown verification found lingering sessions/agents"))
+		} else {
+			fields["sessions_cleared"] = true
+			fields["agents_checked"] = true
+		}
+		if len(errs) == 0 {
+			delete(doc.raw, "listener")
+		}
+	case "caldera":
+		if op, ok := doc.raw["operation"].(map[string]any); ok && op != nil {
+			opID, _ := op["operation_id"].(string)
+			opID = safeToken(strings.TrimSpace(opID))
+			if opID != "" {
+				res, xerr := exec([]string{"/usr/local/bin/caldera-server", "operation", "stop", "--id", opID})
+				if xerr != nil {
+					errs = append(errs, fmt.Errorf("services: caldera operation stop: %w", xerr))
+				} else if res.ExitCode != 0 {
+					errs = append(errs, fmt.Errorf("services: caldera operation stop exited %d", res.ExitCode))
+				} else {
+					fields["operation_stopped"] = 1
+				}
+			}
+		}
+		res, xerr := exec([]string{"/usr/local/bin/caldera-server", "list", "agents"})
+		if xerr != nil {
+			errs = append(errs, fmt.Errorf("services: caldera verify agents: %w", xerr))
+		} else if res.ExitCode != 0 {
+			errs = append(errs, fmt.Errorf("services: caldera verify agents exited %d", res.ExitCode))
+		} else if lingeringC2Output(res.Stdout) {
+			errs = append(errs, errors.New("services: caldera teardown verification found lingering agents"))
+		} else {
+			fields["agents_cleared"] = true
+		}
+		if len(errs) == 0 {
+			delete(doc.raw, "operation")
+		}
+	case "metasploit":
+		killOK := false
+		res, xerr := exec([]string{"/usr/local/bin/pwnix-msf", "--kill-jobs"})
+		if xerr != nil {
+			errs = append(errs, fmt.Errorf("services: metasploit kill jobs: %w", xerr))
+		} else if res.ExitCode != 0 {
+			errs = append(errs, fmt.Errorf("services: metasploit kill jobs exited %d", res.ExitCode))
+		} else {
+			fields["jobs_killed"] = true
+			killOK = true
+		}
+		res, xerr = exec([]string{"/usr/local/bin/pwnix-msf", "--list-jobs"})
+		if xerr != nil {
+			errs = append(errs, fmt.Errorf("services: metasploit verify jobs: %w", xerr))
+		} else if res.ExitCode != 0 {
+			errs = append(errs, fmt.Errorf("services: metasploit verify jobs exited %d", res.ExitCode))
+		} else if lingeringC2Output(res.Stdout) {
+			errs = append(errs, errors.New("services: metasploit teardown verification found lingering jobs/sessions"))
+		} else if killOK {
+			fields["jobs_cleared"] = true
+		}
+	}
+	if len(errs) > 0 {
+		fields["teardown_verified"] = false
+	}
+	return fields, errs
+}
+
+var (
+	lingeringCountPattern    = regexp.MustCompile(`\b[1-9][0-9]*\s+(?:active\s+|lingering\s+)?(?:sessions?|agents?|jobs?|implants?|listeners?)\b`)
+	lingeringKeyCountPattern = regexp.MustCompile(`\b(?:sessions?|agents?|jobs?|implants?|listeners?)\s*(?:[:=]|count)\s*[1-9][0-9]*\b`)
+	lingeringTokenPattern    = regexp.MustCompile(`\b(?:session|agent|listener|implant)-[A-Za-z0-9._:-]+`)
+	lingeringNoneLinePattern = regexp.MustCompile(`\b(?:no|none|zero|0)\b.*\b(?:active\s+|lingering\s+)?(?:sessions?|agents?|jobs?|implants?|listeners?)\b`)
+	lingeringZeroLinePattern = regexp.MustCompile(`\b(?:sessions?|agents?|jobs?|implants?|listeners?)\s*(?:[:=]|count)\s*0\b`)
+)
+
+// lingeringC2Output reports whether C2 list/kill output indicates lingering
+// sessions, agents, listeners or jobs. Structured JSON output (the msf wrapper)
+// is inspected by field name first; plain-text output ignores explicit
+// none/zero lines so messages such as "No active sessions or jobs." are not
+// false positives while nonzero counts and named session/agent tokens still
+// fail closed.
+func lingeringC2Output(stdout []byte) bool {
+	text := strings.TrimSpace(string(stdout))
+	if text == "" {
+		return false
+	}
+	if lingering, ok := lingeringJSONOutput(text); ok {
+		return lingering
+	}
+	for _, raw := range strings.Split(text, "\n") {
+		l := strings.ToLower(strings.TrimSpace(raw))
+		if l == "" {
+			continue
+		}
+		hasPositive := lingeringCountPattern.MatchString(l) ||
+			lingeringKeyCountPattern.MatchString(l) ||
+			lingeringTokenPattern.MatchString(l)
+		noneLine := lingeringNoneLinePattern.MatchString(l) || lingeringZeroLinePattern.MatchString(l)
+		if noneLine && !hasPositive {
+			continue
+		}
+		if hasPositive {
+			return true
+		}
+		if strings.Contains(l, "still active") || strings.Contains(l, "lingering") {
+			return true
+		}
+		if (strings.Contains(l, "active session") || strings.Contains(l, "active job") || strings.Contains(l, "active agent")) &&
+			!noneLine {
+			return true
+		}
+	}
+	return false
+}
+
+func lingeringJSONOutput(text string) (bool, bool) {
+	candidates := []string{text}
+	for _, line := range strings.Split(text, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			candidates = append(candidates, line)
+		}
+	}
+	var parsed any
+	decoded := false
+	for _, candidate := range candidates {
+		dec := json.NewDecoder(strings.NewReader(candidate))
+		dec.UseNumber()
+		var value any
+		if err := dec.Decode(&value); err != nil {
+			continue
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
+			continue
+		}
+		parsed = value
+		decoded = true
+		break
+	}
+	if !decoded {
+		return false, false
+	}
+	return lingeringJSONValue(parsed)
+}
+
+func lingeringJSONValue(value any) (bool, bool) {
+	switch v := value.(type) {
+	case []any:
+		return len(v) > 0, true
+	case map[string]any:
+		known := false
+		for _, key := range []string{"jobs", "sessions", "agents", "listeners", "implants", "operations"} {
+			raw, ok := v[key]
+			if !ok {
+				continue
+			}
+			known = true
+			switch entries := raw.(type) {
+			case nil:
+			case []any:
+				if len(entries) > 0 {
+					return true, true
+				}
+			case map[string]any:
+				if len(entries) > 0 {
+					return true, true
+				}
+			case json.Number:
+				if n, err := entries.Int64(); err != nil || n > 0 {
+					return true, true
+				}
+			default:
+				return true, true
+			}
+		}
+		for _, key := range []string{"count", "active", "active_jobs", "active_sessions", "active_agents", "active_listeners"} {
+			raw, ok := v[key]
+			if !ok {
+				continue
+			}
+			known = true
+			switch count := raw.(type) {
+			case json.Number:
+				if n, err := count.Int64(); err != nil || n > 0 {
+					return true, true
+				}
+			case bool:
+				if count {
+					return true, true
+				}
+			default:
+				return true, true
+			}
+		}
+		if status, ok := v["status"].(string); ok {
+			known = true
+			switch strings.ToLower(strings.TrimSpace(status)) {
+			case "", "completed", "success", "ok":
+			default:
+				return true, true
+			}
+		}
+		if known {
+			return false, true
+		}
+	}
+	return false, false
 }
 
 func (ac *actionContext) requireCredentialMaterial(ctx context.Context, ref string, requirePassword bool) error {

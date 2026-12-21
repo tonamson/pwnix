@@ -57,7 +57,7 @@ var (
 	}
 	validCleanupKinds = map[string]bool{
 		"persistence": true, "account": true, "file": true,
-		"session": true, "cloud_resource": true,
+		"session": true, "cloud_resource": true, "dns": true, "other": true,
 	}
 )
 

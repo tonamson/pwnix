@@ -44,6 +44,7 @@ type fakeRuntime struct {
 	createErr    error
 	execErr      error
 	execExitCode int
+	execHook     func(cmd []string) (runtime.ExecResult, error)
 	statsRunning bool
 }
 
@@ -81,6 +82,9 @@ func (f *fakeRuntime) Exec(_ context.Context, ref runtime.WorkloadRef, cmd []str
 	defer f.mu.Unlock()
 	f.execs = append(f.execs, append([]string(nil), cmd...))
 	f.execRefs = append(f.execRefs, ref)
+	if f.execHook != nil {
+		return f.execHook(append([]string(nil), cmd...))
+	}
 	if f.execErr != nil {
 		return runtime.ExecResult{}, f.execErr
 	}
