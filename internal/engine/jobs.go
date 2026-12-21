@@ -37,6 +37,7 @@ const (
 	JobKindCampaignLabReplay   = "campaign_lab_replay"
 	JobKindREAAnalysis         = "rea_analysis"
 	JobKindCampaignReview      = "campaign_review"
+	JobKindCryptoProof         = "crypto_proof"
 )
 
 // LabServiceJobPayload is the payload shared by Phase 3 lab service queue
@@ -421,6 +422,12 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 			return err
 		}
 		return e.executeCampaignReview(ctx, p)
+	case JobKindCryptoProof:
+		p, err := decodeCryptoProofJobPayload(job.Payload)
+		if err != nil {
+			return fmt.Errorf("engine: decode crypto_proof job payload: %w", err)
+		}
+		return e.executeCryptoProofJob(ctx, p)
 	default:
 		return fmt.Errorf("engine: unknown job kind %q", job.Kind)
 	}

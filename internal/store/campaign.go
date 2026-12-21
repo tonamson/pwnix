@@ -570,6 +570,12 @@ func (s *Store) GetCampaignCoverageItemByDedupe(ctx context.Context, engagementI
 	return &item, nil
 }
 
+// GetCampaignCoverageItemByKey is an additive string-kind alias for
+// GetCampaignCoverageItemByDedupe used by V5 crypto coverage integration.
+func (s *Store) GetCampaignCoverageItemByKey(ctx context.Context, engagementID, kind, dedupeKey string) (*domain.CampaignCoverageItem, error) {
+	return s.GetCampaignCoverageItemByDedupe(ctx, engagementID, domain.CoverageKind(kind), dedupeKey)
+}
+
 func (s *Store) ListCampaignCoverageItems(ctx context.Context, engagementID string) ([]domain.CampaignCoverageItem, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+campaignCoverageCols+` FROM campaign_coverage_items WHERE engagement_id=? ORDER BY created_at ASC, id ASC`, engagementID)

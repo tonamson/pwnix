@@ -14,6 +14,7 @@ import (
 	"pwnix/internal/approval"
 	"pwnix/internal/approvalhash"
 	"pwnix/internal/domain"
+	"pwnix/internal/impactproof"
 	"pwnix/internal/intel"
 	"pwnix/internal/inteltools"
 	"pwnix/internal/policy"
@@ -284,6 +285,42 @@ func resolveTargetSegment(assets []domain.Asset, target string) (string, bool, e
 func assertTargetEqual(a, b string) bool {
 	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
 	return a != "" && b != "" && strings.EqualFold(a, b)
+}
+
+// validateCryptoProofWorkerRole is the V5 crypto_proof worker role/lab gate
+// hook. When a proof run is bound to a worker node, the node's resolved role
+// and lab context are checked before any crypto_proof action runs: lab_replay is
+// restricted to isolated lab_local proofs, verifier-only actions require the
+// verifier role, and LLM/supervisor roles never gain approve/execute/verify
+// authority.
+func (e *Engine) validateCryptoProofWorkerRole(ctx context.Context, proof *domain.CryptoProofRun, action string) error {
+	if e == nil || e.Store == nil || proof == nil {
+		return nil
+	}
+	nodeID := strings.TrimSpace(proof.NodeID)
+	if nodeID == "" {
+		return nil
+	}
+	node, err := e.Store.GetNode(ctx, nodeID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil
+		}
+		return fmt.Errorf("engine: load crypto proof worker node: %w", err)
+	}
+	var run *domain.Run
+	if runID := strings.TrimSpace(proof.RunID); runID != "" {
+		if r, rerr := e.Store.GetRun(ctx, runID); rerr == nil {
+			run = r
+		}
+	}
+	if run == nil && strings.TrimSpace(node.RunID) != "" {
+		if r, rerr := e.Store.GetRun(ctx, node.RunID); rerr == nil {
+			run = r
+		}
+	}
+	rc := e.workerRoleContexts(ctx, run, node)
+	return CryptoProofRoleGate(node.AgentRole, impactproof.Network(proof.Network), action, rc.HasLabContext)
 }
 
 func (e *Engine) isInternalTool(name string) bool {

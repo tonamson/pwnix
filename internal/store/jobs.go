@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 	"time"
 )
 
@@ -32,6 +33,42 @@ func (s *Store) ListActiveJobsByKind(ctx context.Context, kind string) ([]Active
 		out = append(out, j)
 	}
 	return out, rows.Err()
+}
+
+// HasJob reports whether a job row with id exists. It is a convenience lookup
+// for idempotent enqueue and worker tests; errors are treated as not found.
+func (s *Store) HasJob(ctx context.Context, id string) bool {
+	if s == nil || s.db == nil {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM jobs WHERE id=?`, id).Scan(&count); err != nil {
+		return false
+	}
+	return count > 0
+}
+
+// JobCountByKind returns the total number of persisted jobs of kind. It is used
+// to assert idempotent enqueue does not create duplicate jobs; errors return 0.
+func (s *Store) JobCountByKind(ctx context.Context, kind string) int {
+	if s == nil || s.db == nil {
+		return 0
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var count int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM jobs WHERE kind=?`, strings.TrimSpace(kind)).Scan(&count); err != nil {
+		return 0
+	}
+	return count
 }
 
 // CancelQueuedJobsByKind marks queued (not yet leased) jobs of kind as failed

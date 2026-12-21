@@ -25,11 +25,13 @@ import (
 	"pwnix/internal/attack"
 	"pwnix/internal/attackkb"
 	"pwnix/internal/campaign"
+	"pwnix/internal/cryptoproof"
 	"pwnix/internal/curator"
 	"pwnix/internal/datatools"
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
 	"pwnix/internal/gateway"
+	"pwnix/internal/impactproof"
 	"pwnix/internal/inteltools"
 	"pwnix/internal/kbtools"
 	"pwnix/internal/labservice"
@@ -266,6 +268,23 @@ type Config struct {
 	// capture for the platform_evidence_capture internal tool. Nil fails closed
 	// with lab_replay_unavailable after approval/scope gates pass.
 	PlatformToolBackend PlatformToolBackend
+	// CryptoProof is the V5 impactproof approval/execution service used by
+	// crypto_proof jobs. Nil fails execute/preview/approval-gated actions closed.
+	CryptoProof *impactproof.Service
+	// CryptoExecutor is the V5 sweep/verifier executor used by crypto_proof
+	// jobs (inspect/plan/sign/verify). Nil fails those actions closed.
+	CryptoExecutor *impactproof.Executor
+	// CryptoScanner is the V5 key/flag scanner used by the discover action.
+	CryptoScanner *cryptoproof.Scanner
+	// CryptoKeyProvider optionally supplies ephemeral signing key material for
+	// the crypto_proof sign action. Nil falls back to CryptoProof.KeyProvider.
+	CryptoKeyProvider func(ctx context.Context, proof domain.CryptoProofRun, plan impactproof.SweepPlan) (impactproof.KeyMaterial, error)
+	// CoverageSink receives verifier-backed crypto impact goal updates from
+	// crypto_proof jobs. Nil disables coverage dispatch.
+	CoverageSink impactproof.CoverageSink
+	// Metrics receives neutral V5 crypto metric hooks. Nil defaults to
+	// impactproof.NopMetrics.
+	Metrics impactproof.Metrics
 }
 
 // Engine is the durable run engine.
@@ -367,6 +386,19 @@ type Engine struct {
 	// PlatformToolBackend performs server-side target evidence capture for
 	// platform_evidence_capture when configured.
 	PlatformToolBackend PlatformToolBackend
+	// CryptoProof is the V5 impactproof approval/execution service.
+	CryptoProof *impactproof.Service
+	// CryptoExecutor is the V5 sweep/verifier executor.
+	CryptoExecutor *impactproof.Executor
+	// CryptoScanner is the V5 key/flag scanner for crypto_proof discover jobs.
+	CryptoScanner *cryptoproof.Scanner
+	// CryptoKeyProvider optionally supplies ephemeral signing key material for
+	// crypto_proof sign jobs.
+	CryptoKeyProvider func(ctx context.Context, proof domain.CryptoProofRun, plan impactproof.SweepPlan) (impactproof.KeyMaterial, error)
+	// CoverageSink receives verifier-backed crypto impact goal updates.
+	CoverageSink impactproof.CoverageSink
+	// Metrics receives neutral V5 crypto metric hooks.
+	Metrics impactproof.Metrics
 
 	// stateMu serializes run/node durable state transitions (checkpoints,
 	// pause/stop/fail/finalize and control mutations) while parallel node
@@ -415,6 +447,10 @@ type Engine struct {
 	// cve_verify enqueue check+insert; the SQLite queue provides an atomic
 	// transaction.
 	cveAutoEnqueueMu sync.Mutex
+
+	// cryptoEnqueueMu serializes the fallback non-atomic crypto_proof enqueue
+	// check+insert; the SQLite queue provides an atomic transaction.
+	cryptoEnqueueMu sync.Mutex
 }
 
 // New constructs an Engine with production clock/worker defaults.
@@ -475,6 +511,15 @@ func New(cfg Config) *Engine {
 		PlatformRunner:      cfg.PlatformRunner,
 		PlatformCleaner:     cfg.PlatformCleaner,
 		PlatformToolBackend: cfg.PlatformToolBackend,
+		CryptoProof:         cfg.CryptoProof,
+		CryptoExecutor:      cfg.CryptoExecutor,
+		CryptoScanner:       cfg.CryptoScanner,
+		CryptoKeyProvider:   cfg.CryptoKeyProvider,
+		CoverageSink:        cfg.CoverageSink,
+		Metrics:             cfg.Metrics,
+	}
+	if e.Metrics == nil {
+		e.Metrics = impactproof.NopMetrics{}
 	}
 	if e.Caps == nil {
 		e.Caps = cfg.CapTracker
