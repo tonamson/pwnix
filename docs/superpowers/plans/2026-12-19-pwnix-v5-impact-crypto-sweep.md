@@ -1,6 +1,6 @@
 # Pwnix V5 — Maximum-Damage Impact Proof for Private Keys, Flags & Crypto Wallet Sweep Implementation Plan
 
-> **Status (2026-12-21):** Base `main@622b614` has V4 **COMPLETE / ACCEPTED 16/16 / CLOSED**. V5 Tasks 1–5 **ACCEPTED/merged** (Task 1 `16bb269`+`e2f7476`; Task 2 `dca1a03`+`4cda3d0` migration `00026_v5_crypto_impact.sql`; Task 3 `3fbb220`+ fixes `2f2ddec`/`c66d07d`/`a47373f`; Task 4 `f4cce99`+`26d477c`; Task 5 `e0845a7`+ fixes `44edd9d`/`108aa9e`). Task 6 lazy lab chains/fixture/compose/config **ACCEPTED/merged** (`8097010`, docs sync `2fdfa2e`). Task 7 intent-bound sweep planner/signing/broadcast/verifier **ACCEPTED/merged** (`e794ade` + fix `27fee4e`; reviewer APPROVED session `ses_d6a656967ffesi4iCMin5roVzi`, 2026-12-21). Task 8 two-key approvals/crypto policy caps/custody/live gate **in independent review** (`da0562f` on task/v5-t8 rebased main; pending). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 7 merge: **299 total / 130 done / 169 remaining** (V5 7/14). **Tasks 8–14 remaining.**
+> **Status (2026-12-21):** Base `main@622b614` has V4 **COMPLETE / ACCEPTED 16/16 / CLOSED**. V5 Tasks 1–5 **ACCEPTED/merged** (Task 1 `16bb269`+`e2f7476`; Task 2 `dca1a03`+`4cda3d0` migration `00026_v5_crypto_impact.sql`; Task 3 `3fbb220`+ fixes `2f2ddec`/`c66d07d`/`a47373f`; Task 4 `f4cce99`+`26d477c`; Task 5 `e0845a7`+ fixes `44edd9d`/`108aa9e`). Task 6 merged `8097010` (docs sync `2fdfa2e`); Task 7 merged `e794ade`+ fix `27fee4e` (docs sync `2ea401c`). Task 8 two-key approvals/crypto policy caps/custody/live gate **ACCEPTED/merged** (`ba9b55d` + fixes `ea33781`/`bc50a1b`/`b9b2f2c`; reviewer APPROVED session `ses_d6a33e72affejIKBQyVGQibCAI`, 2026-12-21). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 8 merge: **299 total / 131 done / 168 remaining** (V5 8/14). **Tasks 9–14 remaining.**
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers/subagent-driven-development (recommended) or superpowers/executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -486,6 +486,8 @@ Add: `TestDryRunNeverBroadcasts`, `TestFeeCapRejected`, `TestSimulationFailureSk
 
 ### Task 8: Two-key approvals, policy/caps, custody and mainnet gate
 
+**Status: DONE & reviewer APPROVED — merged on `main` `ba9b55d` + fixes `ea33781`/`bc50a1b`/`b9b2f2c` (reviewer session `ses_d6a33e72affejIKBQyVGQibCAI`, 2026-12-21); no migration edits (`00026` latest, next free `00027`). Fix loops wired engagement policy evaluation/re-evaluation, custody/exemption fail-closed verification, strict custody metadata binding/secret rejection, real caps accounting (plans/day, bytes, chains, RPC), scope target binding/port rules/classifier, and non-spoofable legacy approval-kind mapping for `impact_confirmation`.**
+
 **Files:**
 - Create: `internal/impactproof/approval.go`, `internal/impactproof/custody.go`, `internal/impactproof/livegate.go`
 - Create: `internal/impactproof/approval_test.go`, `internal/impactproof/livegate_test.go`, `internal/impactproof/custody_test.go`
@@ -505,7 +507,7 @@ func (s *Service) CheckLiveGate(ctx, proofID string) error
 - Policy `crypto` pack/classes; `ApprovalKindImpactConfirmation = "impact_confirmation"` if absent; no duplicate if M9 present.
 
 **Steps:**
-- [ ] **Step 1: Write failing tests**:
+- [x] **Step 1: Write failing tests**:
 ```go
 func TestLabOnlyNeedsToolApprovalButLiveNeedsTwoKeys(t *testing.T) {
     svc, st, eng := newApprovalEnv(t)
@@ -528,10 +530,10 @@ func TestTwoKeyPartialConsumeFailsClosedNoBroadcast(t *testing.T) {
 }
 ```
 Add: `TestApprovalTamperReplayExpiry`, `TestMainnetRequiresVerifiedLabProofSameChainKey`, `TestDestinationMustBeRegisteredAndMatchIntent`, `TestFromMustMatchFinding`, `TestCapsAmountFeeTimeScope`, `TestMainnetDisabledByDefault`, `TestNoThirdPartyWallet`, `TestCustodyHashChain/Exemption`, `TestLLMToolSurfaceHasNoApprove`.
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/impactproof ./internal/policy ./internal/domain -run "TestLabOnly|TestTwoKey|TestApproval|TestMainnet|TestDestination|TestCaps|TestCustody|TestNoThirdParty" -count=1'` → FAIL.
-- [ ] **Step 3: Implement** `impact_confirmation` kind if absent, crypto policy pack/step-up/caps, hash-bound approval request/finalize/consume (validate read-only both, consume impact then tool, partial fail closed), live gate (lab proof verified same chain/key/token class, destination registry, scope, caps, mainnet enabled, independent verifier), custody entries for sealed/signed/broadcast/transferred, evidence exemption checks, no LLM approval surface, destination/from validation.
-- [ ] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/impactproof ./internal/policy ./internal/domain ./internal/approval -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
-- [ ] **Step 5: Commit:** `git add internal/impactproof internal/policy/policy_crypto.go internal/policy/policy_crypto_test.go internal/policy/policy.go internal/domain/security.go internal/domain/security_test.go && git commit -m "feat(v5): add two-key approvals, crypto policy caps and custody"`.
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/impactproof ./internal/policy ./internal/domain -run "TestLabOnly|TestTwoKey|TestApproval|TestMainnet|TestDestination|TestCaps|TestCustody|TestNoThirdParty" -count=1'` → FAIL.
+- [x] **Step 3: Implement** `impact_confirmation` kind if absent, crypto policy pack/step-up/caps, hash-bound approval request/finalize/consume (validate read-only both, consume impact then tool, partial fail closed), live gate (lab proof verified same chain/key/token class, destination registry, scope, caps, mainnet enabled, independent verifier), custody entries for sealed/signed/broadcast/transferred, evidence exemption checks, no LLM approval surface, destination/from validation.
+- [x] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/impactproof ./internal/policy ./internal/domain ./internal/approval -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
+- [x] **Step 5: Commit:** `git add internal/impactproof internal/policy/policy_crypto.go internal/policy/policy_crypto_test.go internal/policy/policy.go internal/domain/security.go internal/domain/security_test.go && git commit -m "feat(v5): add two-key approvals, crypto policy caps and custody"`.
 
 ---
 
