@@ -5,11 +5,103 @@ import (
 	"encoding/json"
 	"io"
 	"strings"
+	"unicode"
 
 	"pwnix/internal/vault"
 )
 
-const maxJSONSanitizeLayers = 5
+const maxJSONSanitizeLayers = 64
+
+// stripFormatChars removes Unicode format/zero-width characters so invisible
+// key/header obfuscation cannot bypass credential detection.
+func stripFormatChars(s string) string {
+	if s == "" {
+		return s
+	}
+	var b strings.Builder
+	changed := false
+	for _, r := range s {
+		if unicode.Is(unicode.Cf, r) ||
+			(r >= 0x200B && r <= 0x200F) ||
+			(r >= 0x202A && r <= 0x202E) ||
+			(r >= 0x2060 && r <= 0x206F) ||
+			r == 0xFEFF || r == 0x00AD || r == 0x180E {
+			changed = true
+			continue
+		}
+		b.WriteRune(r)
+	}
+	if !changed {
+		return s
+	}
+	return b.String()
+}
+
+// safeJSONMetadataKeys documents keys that look credential-adjacent but are
+// safe metadata identifiers/fingerprints and must stay readable.
+var safeJSONMetadataKeys = map[string]bool{
+	"token_scope_hash": true,
+	"key_fingerprint":  true,
+	"public_key":       true,
+	"key_id":           true,
+	"token_type":       true,
+	"password_policy":  true,
+}
+
+func normalizeSensitiveKey(key string) string {
+	clean := strings.ToLower(strings.TrimSpace(stripFormatChars(key)))
+	clean = strings.NewReplacer("-", "_", " ", "_", "\t", "_", "\n", "_", "\r", "_").Replace(clean)
+	for strings.Contains(clean, "__") {
+		clean = strings.ReplaceAll(clean, "__", "_")
+	}
+	return strings.Trim(clean, "_")
+}
+
+func isJSONHeaderKey(key string) bool {
+	switch normalizeSensitiveKey(key) {
+	case "authorization", "proxy_authorization", "cookie", "set_cookie":
+		return true
+	default:
+		return false
+	}
+}
+
+func isJSONSensitiveKey(key string) bool {
+	norm := normalizeSensitiveKey(key)
+	if norm == "" {
+		return false
+	}
+	if safeJSONMetadataKeys[norm] {
+		return false
+	}
+	if isJSONHeaderKey(norm) {
+		return true
+	}
+	compact := strings.ReplaceAll(norm, "_", "")
+	switch compact {
+	case "password", "passwd", "passphrase", "pwd",
+		"secret", "clientsecret", "secretkey", "apisecret", "awssecretaccesskey",
+		"apikey", "xapikey", "accesskey", "accesskeyid", "awsaccesskeyid",
+		"token", "accesstoken", "refreshtoken", "idtoken", "authtoken",
+		"session", "sessionid", "sessiontoken", "cookie", "setcookie",
+		"privatekey", "mnemonic", "seed", "seedphrase", "wif", "xprv", "xpriv":
+		return true
+	}
+	if strings.HasPrefix(compact, "xprv") || strings.HasPrefix(compact, "xpriv") {
+		return true
+	}
+	for _, suffix := range []string{
+		"password", "passwd", "passphrase", "secret", "clientsecret", "secretkey",
+		"apisecret", "apikey", "xapikey", "token", "accesstoken", "refreshtoken",
+		"idtoken", "authtoken", "session", "sessionid", "sessiontoken", "cookie",
+		"setcookie", "privatekey", "mnemonic", "seed", "seedphrase", "wif", "xprv", "xpriv",
+	} {
+		if strings.HasSuffix(compact, suffix) {
+			return true
+		}
+	}
+	return false
+}
 
 type sanitizeState struct {
 	redactor    *vault.Redactor
@@ -111,15 +203,6 @@ func encodeJSONDocument(v any) ([]byte, error) {
 	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
-func isJSONHeaderKey(key string) bool {
-	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "authorization", "proxy-authorization", "cookie", "set-cookie":
-		return true
-	default:
-		return false
-	}
-}
-
 func scrubHeaderJSONValue(v any, st *sanitizeState) any {
 	switch t := v.(type) {
 	case string:
@@ -150,13 +233,19 @@ func sanitizeJSONValue(v any, st *sanitizeState, depth int) any {
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for key, item := range t {
-			newKey := key
-			if redacted := st.redactor.RedactString(key); redacted != key {
-				newKey = redacted
+			newKey := stripFormatChars(key)
+			if newKey != key {
 				st.count++
-				st.warn("redacted operator vault secret")
 			}
-			if isJSONHeaderKey(key) {
+			cleanKey, keyCount, keyWarnings := sanitizePlainRules(newKey, st.redactor, st.opts)
+			if cleanKey != newKey {
+				newKey = st.mergePlain(cleanKey, keyCount, keyWarnings)
+			} else {
+				for _, w := range keyWarnings {
+					st.warn(w)
+				}
+			}
+			if isJSONSensitiveKey(newKey) || isJSONSensitiveKey(key) {
 				out[newKey] = scrubHeaderJSONValue(item, st)
 			} else {
 				out[newKey] = sanitizeJSONValue(item, st, depth)
@@ -180,41 +269,54 @@ func sanitizeNestedJSONString(s string, st *sanitizeState, depth int) string {
 	if depth >= maxJSONSanitizeLayers {
 		return st.plainString(s)
 	}
-	trimmed := strings.TrimSpace(s)
-	if trimmed != "" && (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) {
-		if v, ok := decodeJSONStrict([]byte(trimmed)); ok {
-			before := st.count
-			sanitized := sanitizeJSONValue(v, st, depth+1)
-			if st.count > before {
-				if encoded, err := encodeJSONDocument(sanitized); err == nil {
-					return string(encoded)
-				}
-			}
-			return s
-		}
+	maxLayers := len(s) + 1
+	if maxLayers > maxJSONSanitizeLayers {
+		maxLayers = maxJSONSanitizeLayers
 	}
-	if trimmed != "" && strings.HasPrefix(trimmed, `"`) {
-		if v, ok := decodeJSONStrict([]byte(trimmed)); ok {
-			if inner, ok := v.(string); ok {
+	current := s
+	for layer := 0; layer < maxLayers; layer++ {
+		trimmed := strings.TrimSpace(current)
+		if trimmed != "" && (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) {
+			if v, ok := decodeJSONStrict([]byte(trimmed)); ok {
 				before := st.count
-				sanInner := sanitizeNestedJSONString(inner, st, depth+1)
+				sanitized := sanitizeJSONValue(v, st, depth+1)
 				if st.count > before {
-					if encoded, err := encodeJSONDocument(sanInner); err == nil {
+					if encoded, err := encodeJSONDocument(sanitized); err == nil {
 						return string(encoded)
 					}
-					return sanInner
 				}
 				return s
 			}
 		}
-	}
-	if decoded, ok := decodeEscapedStringLayer([]byte(s)); ok {
-		before := st.count
-		sanInner := sanitizeNestedJSONString(string(decoded), st, depth+1)
-		if st.count > before {
-			return sanInner
+		if trimmed != "" && strings.HasPrefix(trimmed, `"`) {
+			if v, ok := decodeJSONStrict([]byte(trimmed)); ok {
+				if inner, ok := v.(string); ok {
+					before := st.count
+					sanInner := sanitizeNestedJSONString(inner, st, depth+1)
+					if st.count > before {
+						if encoded, err := encodeJSONDocument(sanInner); err == nil {
+							return string(encoded)
+						}
+						return sanInner
+					}
+					return s
+				}
+			}
 		}
-		return s
+		decoded, ok := decodeEscapedStringLayer([]byte(current))
+		if !ok {
+			break
+		}
+		next := strings.TrimSpace(string(decoded))
+		if next == "" || next == current {
+			break
+		}
+		current = next
 	}
-	return st.plainString(s)
+	before := st.count
+	san := st.plainString(current)
+	if st.count > before {
+		return san
+	}
+	return s
 }

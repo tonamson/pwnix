@@ -308,12 +308,20 @@ func TestValidatePackageStrictExpectedCheckAndRequiredReadme(t *testing.T) {
 	require.Contains(t, errorText(errs), "stored expected check is required")
 	// JSON/quoted Authorization/Cookie headers (newline, array and nested
 	// escaped forms) are detected and scrubbed in package files.
+	bs6 := strings.Repeat("\\", 6)
+	bs7 := strings.Repeat("\\", 7)
 	headerVariants := []string{
 		"{\n \"Authorization\":\n  \"Basic dXNlcjpwYXNz\"\n}",
 		`{"Cookie": ["session=abc123"]}`,
 		`{"note":"{\"Authorization\": \"Basic dXNlcjpwYXNz\"}"}`,
 		`{"note":"{\\\"Authorization\\\": \\\"Basic dXNlcjpwYXNz\\\"}"}`,
 		`{\"Authorization\": \"Basic dXNlcjpwYXNz\", \"Cookie\": [\"session=abc123\"]}`,
+		`{"password":"Hunter2!","api_key":"jsonapikey","client_secret":"clientsecretvalue","secret":"mysecret","token":"tok_abcdefghijk","refresh_token":"refreshtok123","token_scope_hash":"scopehashsafe","key_fingerprint":"fpsafe"}`,
+		`{"user@example.com":"value","+1-555-123-4567":"value2","Authorization: Basic dXNlcjpwYXNz":"value3","api_key":"value4"}`,
+		"Authorization: Basic\n  dXNlcjpwYXNz\nCookie: session=abc123\n  ; theme=dark",
+		"{\"Authorization\u200b\":\"Basic dXNlcjpwYXNz\",\"pass\u200bword\":\"Hunter2!\"}",
+		"{" + bs6 + "\"Authorization" + bs6 + "\": " + bs6 + "\"Basic dXNlcjpwYXNz\"}",
+		"{" + bs7 + "\"Authorization" + bs7 + "\": " + bs7 + "\"Basic dXNlcjpwYXNz\"}",
 	}
 	for _, variant := range headerVariants {
 		require.True(t, hasPOCSecretPattern(variant), variant)
@@ -333,6 +341,26 @@ func TestValidatePackageStrictExpectedCheckAndRequiredReadme(t *testing.T) {
 		require.NotEmpty(t, errs)
 		require.Contains(t, errorText(errs), "secret or PII pattern")
 	}
+	// PII-only keys are caught by the package PII floor and scrubbed to valid
+	// JSON without relying on a secret pattern.
+	piiOnly := `{"user@example.com":"value","+1-555-123-4567":"value2"}`
+	badPII := *pkg
+	badPII.Files = append([]PackageFile{}, pkg.Files...)
+	for i := range badPII.Files {
+		if badPII.Files[i].Path == "poc.py" {
+			badPII.Files[i].Data = []byte(piiOnly)
+			badPII.Files[i].SHA256 = sha256Hex(badPII.Files[i].Data)
+			badPII.Files[i].Size = int64(len(badPII.Files[i].Data))
+		}
+	}
+	errs = ValidatePackage(&badPII, ledger, f.red)
+	require.NotEmpty(t, errs)
+	require.Contains(t, errorText(errs), "secret or PII pattern")
+	piiSan, serr := Sanitize([]byte(piiOnly), f.red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, serr)
+	require.True(t, json.Valid(piiSan.Data), string(piiSan.Data))
+	require.NotContains(t, string(piiSan.Data), "user@example.com")
+	require.NotContains(t, string(piiSan.Data), "+1-555-123-4567")
 	// Tampered manifest expected check must fail even if verification hash is
 	// unchanged and package ExpectedCheckJSON is blank.
 	tampered := *pkg

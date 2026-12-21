@@ -230,3 +230,127 @@ func TestSanitizeRecursiveJSONAndEscapedHeaderForms(t *testing.T) {
 	require.False(t, hasPOCSecretPattern(string(san.Data)))
 	idempotent(t, san.Data)
 }
+
+func TestSanitizeJSONCredentialsPIIKeysFoldingAndObfuscation(t *testing.T) {
+	red := vault.NewRedactor()
+	idempotent := func(t *testing.T, data []byte) {
+		t.Helper()
+		san2, err := Sanitize(data, red, SanitizeOptions{RedactPII: true})
+		require.NoError(t, err)
+		require.Equal(t, string(data), string(san2.Data))
+		require.Zero(t, san2.RedactionCount)
+	}
+
+	// JSON credential fields and safe metadata allowlist.
+	credJSON := `{"password":"Hunter2!","api_key":"jsonapikey","client_secret":"clientsecretvalue","secret":"mysecret","token":"tok_abcdefghijk","refresh_token":"refreshtok123","access_token":"accesstok456","id_token":"idtok789","auth_token":"authtok012","mnemonic":"abandon ability","seed":"seedvalue","wif":"wifvalue","xprv":"xprvvalue","private_key":"privkeyvalue","token_scope_hash":"scopehashsafe","key_fingerprint":"fpsafe","public_key":"pubkeysafe","key_id":"kidsafe","token_type":"bearsafe"}`
+	require.True(t, hasPOCSecretPattern(credJSON))
+	san, err := Sanitize([]byte(credJSON), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.True(t, json.Valid(san.Data), string(san.Data))
+	for _, leak := range []string{"Hunter2!", "jsonapikey", "clientsecretvalue", "mysecret", "tok_abcdefghijk", "refreshtok123", "accesstok456", "idtok789", "authtok012", "abandon ability", "seedvalue", "wifvalue", "xprvvalue", "privkeyvalue"} {
+		require.NotContains(t, string(san.Data), leak)
+	}
+	var credObj map[string]any
+	require.NoError(t, json.Unmarshal(san.Data, &credObj))
+	for _, key := range []string{"password", "api_key", "client_secret", "secret", "token", "refresh_token", "access_token", "id_token", "auth_token", "mnemonic", "seed", "wif", "xprv", "private_key"} {
+		require.Equal(t, "[REDACTED_SECRET]", credObj[key], key)
+	}
+	require.Equal(t, "scopehashsafe", credObj["token_scope_hash"])
+	require.Equal(t, "fpsafe", credObj["key_fingerprint"])
+	require.Equal(t, "pubkeysafe", credObj["public_key"])
+	require.Equal(t, "kidsafe", credObj["key_id"])
+	require.Equal(t, "bearsafe", credObj["token_type"])
+	require.False(t, hasPOCSecretPattern(string(san.Data)))
+	idempotent(t, san.Data)
+
+	// Sensitive key with array/nested values preserves JSON structure.
+	nestedCred := `{"token":["tok_one","tok_two"],"password":{"nested":"Hunter2!"},"client_secret":["cs1","cs2"]}`
+	san, err = Sanitize([]byte(nestedCred), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.True(t, json.Valid(san.Data), string(san.Data))
+	for _, leak := range []string{"tok_one", "tok_two", "Hunter2!", "cs1", "cs2"} {
+		require.NotContains(t, string(san.Data), leak)
+	}
+	var nestedCredObj map[string]any
+	require.NoError(t, json.Unmarshal(san.Data, &nestedCredObj))
+	require.Equal(t, []any{"[REDACTED_SECRET]", "[REDACTED_SECRET]"}, nestedCredObj["token"])
+	require.Equal(t, []any{"[REDACTED_SECRET]", "[REDACTED_SECRET]"}, nestedCredObj["client_secret"])
+	nestedPassword, ok := nestedCredObj["password"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "[REDACTED_SECRET]", nestedPassword["nested"])
+	idempotent(t, san.Data)
+
+	// JSON map keys containing PII/header text and credential names.
+	keyJSON := `{"user@example.com":"value1","+1-555-123-4567":"value2","Authorization: Basic dXNlcjpwYXNz":"value3","api_key":"value4"}`
+	san, err = Sanitize([]byte(keyJSON), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.True(t, json.Valid(san.Data), string(san.Data))
+	for _, leak := range []string{"user@example.com", "+1-555-123-4567", "dXNlcjpwYXNz", "value4"} {
+		require.NotContains(t, string(san.Data), leak)
+	}
+	var keyObj map[string]any
+	require.NoError(t, json.Unmarshal(san.Data, &keyObj))
+	require.Equal(t, "value1", keyObj["[USER_EMAIL]"])
+	require.Equal(t, "value2", keyObj["[PHONE]"])
+	require.Equal(t, "value3", keyObj["Authorization: [REDACTED_SECRET]"])
+	require.Equal(t, "[REDACTED_SECRET]", keyObj["api_key"])
+	require.False(t, hasPOCSecretPattern(string(san.Data)))
+	idempotent(t, san.Data)
+
+	// Folded/multiline HTTP header continuation leaks are fully scrubbed.
+	folded := "Authorization: Basic\n  dXNlcjpwYXNz\nCookie: session=abc123\n  ; theme=dark"
+	require.True(t, hasPOCSecretPattern(folded))
+	san, err = Sanitize([]byte(folded), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	for _, leak := range []string{"dXNlcjpwYXNz", "session=abc123", "theme=dark"} {
+		require.NotContains(t, string(san.Data), leak)
+	}
+	require.Contains(t, string(san.Data), "[REDACTED_SECRET]")
+	require.False(t, hasPOCSecretPattern(string(san.Data)))
+	idempotent(t, san.Data)
+
+	// Zero-width format characters in JSON keys and plain headers.
+	zeroJSON := "{\"Authorization\u200b\":\"Basic dXNlcjpwYXNz\",\"pass\u200bword\":\"Hunter2!\",\"token\u200b_scope_hash\":\"semantic-safe\",\"key_fingerprint\u200b\":\"fpsafe\"}"
+	require.True(t, hasPOCSecretPattern(zeroJSON))
+	san, err = Sanitize([]byte(zeroJSON), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.True(t, json.Valid(san.Data), string(san.Data))
+	require.NotContains(t, string(san.Data), "dXNlcjpwYXNz")
+	require.NotContains(t, string(san.Data), "Hunter2!")
+	var zeroObj map[string]any
+	require.NoError(t, json.Unmarshal(san.Data, &zeroObj))
+	require.Equal(t, "[REDACTED_SECRET]", zeroObj["Authorization"])
+	require.Equal(t, "[REDACTED_SECRET]", zeroObj["password"])
+	require.Equal(t, "semantic-safe", zeroObj["token_scope_hash"])
+	require.Equal(t, "fpsafe", zeroObj["key_fingerprint"])
+	require.False(t, hasPOCSecretPattern(string(san.Data)))
+	idempotent(t, san.Data)
+
+	zeroPlain := "Auth\u200borization: Basic dXNlcjpwYXNz\nCookie\u200b: session=abc123"
+	require.True(t, hasPOCSecretPattern(zeroPlain))
+	san, err = Sanitize([]byte(zeroPlain), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.NotContains(t, string(san.Data), "dXNlcjpwYXNz")
+	require.NotContains(t, string(san.Data), "session=abc123")
+	require.False(t, hasPOCSecretPattern(string(san.Data)))
+	idempotent(t, san.Data)
+
+	// 6- and 7-backslash layers around header quotes.
+	for _, count := range []int{6, 7} {
+		bs := strings.Repeat("\\", count)
+		escaped := "{" + bs + "\"Authorization" + bs + "\": " + bs + "\"Basic dXNlcjpwYXNz" + bs + "\"}"
+		require.True(t, hasPOCSecretPattern(escaped), "count=%d", count)
+		san, err = Sanitize([]byte(escaped), red, SanitizeOptions{RedactPII: true})
+		require.NoError(t, err)
+		require.NotContains(t, string(san.Data), "dXNlcjpwYXNz", "count=%d", count)
+		require.Contains(t, string(san.Data), "[REDACTED_SECRET]", "count=%d", count)
+		require.False(t, hasPOCSecretPattern(string(san.Data)), "count=%d", count)
+		if count == 7 {
+			require.True(t, json.Valid(san.Data), string(san.Data))
+		}
+		san2, err := Sanitize(san.Data, red, SanitizeOptions{RedactPII: true})
+		require.NoError(t, err)
+		require.Equal(t, string(san.Data), string(san2.Data), "count=%d", count)
+		require.Zero(t, san2.RedactionCount, "count=%d", count)
+	}
+}

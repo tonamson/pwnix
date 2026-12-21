@@ -138,6 +138,19 @@ and `http` (`poc.http`/`curl`); any other language returns
   optional PII placeholders. Placeholders are plain text (`[REDACTED_SECRET]`,
   `[USER_EMAIL]`, `[PHONE]`) so they can never become raw tags in HTML; the
   sanitizer is idempotent for final leak scans and never mutates input.
+  Structured JSON documents are sanitized recursively: arrays/objects and
+  nested/escaped JSON strings are walked (accepting all JSON whitespace and
+  bounded multi-layer escapes); credential/header keys (case-insensitive,
+  trimmed, with Unicode format/zero-width characters stripped) such as
+  `password`/`passwd`/`secret`/`client_secret`/`api_key`/`token`/`session`/
+  `cookie`/`authorization`/`private_key`/`mnemonic`/`seed`/`wif`/`xprv` have
+  scalar, array and nested values replaced by `[REDACTED_SECRET]` while
+  preserving valid JSON; JSON keys also pass through header/PII/redactor
+  rules. Safe metadata keys allowlisted from credential redaction are
+  `token_scope_hash`, `key_fingerprint`, `public_key`, `key_id`, `token_type`
+  and `password_policy`. Non-JSON header fallback folds SP/HTAB continuation
+  lines and accepts newline separators, arrays, quoted/unquoted values and
+  arbitrary backslash escapes.
 - `Preview(pkg)` returns bounded redacted metadata/excerpts (≤4 KiB/file,
   ≤32 KiB total), redaction count and warnings.
 - `ValidatePackage(pkg, ledger, redactor)` checks path safety (relative clean

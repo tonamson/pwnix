@@ -283,6 +283,36 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 			raw:             `Authorization: Basic "quoted-secret"`,
 			expectValidJSON: false,
 		},
+		{
+			name:            "json credential fields",
+			raw:             `{"password":"Hunter2!","api_key":"jsonapikey","client_secret":"clientsecretvalue","secret":"mysecret","token":"tok_abcdefghijk","refresh_token":"refreshtok123","token_scope_hash":"scopehashsafe","key_fingerprint":"fpsafe"}`,
+			expectValidJSON: true,
+		},
+		{
+			name:            "json pii header keys",
+			raw:             `{"user@example.com":"value","+1-555-123-4567":"value2","Authorization: Basic dXNlcjpwYXNz":"value3","api_key":"value4"}`,
+			expectValidJSON: true,
+		},
+		{
+			name:            "folded header continuation",
+			raw:             "Authorization: Basic\n  dXNlcjpwYXNz\nCookie: session=abc123\n  ; theme=dark",
+			expectValidJSON: false,
+		},
+		{
+			name:            "zero width json key",
+			raw:             "{\"Authorization\u200b\":\"Basic dXNlcjpwYXNz\",\"pass\u200bword\":\"Hunter2!\",\"token\u200b_scope_hash\":\"safe\"}",
+			expectValidJSON: true,
+		},
+		{
+			name:            "six backslash layers",
+			raw:             "{" + strings.Repeat("\\", 6) + "\"Authorization" + strings.Repeat("\\", 6) + "\": " + strings.Repeat("\\", 6) + "\"Basic dXNlcjpwYXNz" + strings.Repeat("\\", 6) + "\"}",
+			expectValidJSON: false,
+		},
+		{
+			name:            "seven backslash layers",
+			raw:             "{" + strings.Repeat("\\", 7) + "\"Authorization" + strings.Repeat("\\", 7) + "\": " + strings.Repeat("\\", 7) + "\"Basic dXNlcjpwYXNz" + strings.Repeat("\\", 7) + "\"}",
+			expectValidJSON: true,
+		},
 	}
 	for _, tc := range variants {
 		t.Run(tc.name, func(t *testing.T) {
@@ -290,7 +320,11 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 			require.ErrorIs(t, validateExportEntry("evidence/headers.txt", []byte(tc.raw), f.red, true), ErrRedactionLeak)
 			clean, err := scrubExportOutput([]byte(tc.raw), f.red, true)
 			require.NoError(t, err)
-			for _, leak := range []string{"dXNlcjpwYXNz", "session=abc123", "quoted-secret"} {
+			for _, leak := range []string{
+				"dXNlcjpwYXNz", "session=abc123", "quoted-secret",
+				"Hunter2!", "jsonapikey", "clientsecretvalue", "mysecret",
+				"tok_abcdefghijk", "refreshtok123", "user@example.com", "+1-555-123-4567", "theme=dark",
+			} {
 				require.NotContains(t, string(clean), leak)
 			}
 			if tc.expectValidJSON {
@@ -304,29 +338,58 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 		})
 	}
 
-	// ValidateDocument on a forged document containing deeply nested escaped
-	// JSON headers detects the secret pattern.
-	raw := []byte(variants[3].raw)
+	// PII-only JSON keys are detected by the PII floor (not the secret
+	// pattern floor) and scrubbed to valid JSON.
+	piiKeys := []byte(`{"user@example.com":"value","+1-555-123-4567":"value2"}`)
+	require.False(t, hasSecretPattern(string(piiKeys)))
+	require.True(t, hasPIIPattern(string(piiKeys)))
+	require.ErrorIs(t, validateExportEntry("evidence/pii.json", piiKeys, f.red, true), ErrRedactionLeak)
+	piiClean, err := scrubExportOutput(piiKeys, f.red, true)
+	require.NoError(t, err)
+	require.True(t, json.Valid(piiClean), string(piiClean))
+	require.NotContains(t, string(piiClean), "user@example.com")
+	require.NotContains(t, string(piiClean), "+1-555-123-4567")
+	require.NoError(t, validateExportEntry("evidence/pii.json", piiClean, f.red, true))
+
+	// ValidateDocument detects every secret/PII variant in a forged document.
 	doc, ledger, err := BuildDocument(f.ctx, f.deps, BuildDocumentOptions{EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileBugBounty})
 	require.NoError(t, err)
 	rawDoc, err := json.Marshal(doc)
 	require.NoError(t, err)
-	var forged Document
-	require.NoError(t, json.Unmarshal(rawDoc, &forged))
-	forged.ground = doc.ground
-	forged.redactor = doc.redactor
-	for i := range forged.Findings {
-		if len(forged.Findings[i].Evidence) > 0 {
-			forged.Findings[i].Evidence[0].Excerpt = string(raw)
+	for _, tc := range variants {
+		var forged Document
+		require.NoError(t, json.Unmarshal(rawDoc, &forged))
+		forged.ground = doc.ground
+		forged.redactor = doc.redactor
+		for i := range forged.Findings {
+			if len(forged.Findings[i].Evidence) > 0 {
+				forged.Findings[i].Evidence[0].Excerpt = tc.raw
+				break
+			}
+		}
+		var joined strings.Builder
+		for _, e := range ValidateDocument(&forged, ledger, f.red) {
+			joined.WriteString(e.Error())
+			joined.WriteByte('\n')
+		}
+		require.Contains(t, joined.String(), "secret pattern detected", tc.name)
+	}
+	var forgedPII Document
+	require.NoError(t, json.Unmarshal(rawDoc, &forgedPII))
+	forgedPII.ground = doc.ground
+	forgedPII.redactor = doc.redactor
+	for i := range forgedPII.Findings {
+		if len(forgedPII.Findings[i].Evidence) > 0 {
+			forgedPII.Findings[i].Evidence[0].Excerpt = string(piiKeys)
 			break
 		}
 	}
-	var joined strings.Builder
-	for _, e := range ValidateDocument(&forged, ledger, f.red) {
-		joined.WriteString(e.Error())
-		joined.WriteByte('\n')
+	var piiJoined strings.Builder
+	for _, e := range ValidateDocument(&forgedPII, ledger, f.red) {
+		piiJoined.WriteString(e.Error())
+		piiJoined.WriteByte('\n')
 	}
-	require.Contains(t, joined.String(), "secret pattern detected")
+	require.Contains(t, piiJoined.String(), "PII pattern detected")
 }
 
 func TestExportProfileFileCapsAndUniqueFolderHelpers(t *testing.T) {

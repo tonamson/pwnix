@@ -50,15 +50,41 @@ const (
 var (
 	apiKeyAssignmentPrefix    = `["']?(?:x-api-key|api[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|refresh[-_ ]?token|client[-_ ]?secret|secret[-_ ]?key|api[-_ ]?secret|private[-_ ]?key|aws[-_ ]?secret[-_ ]?access[-_ ]?key)["']?\s*[:=]\s*`
 	passwordAssignmentPrefix  = `["']?(?:password|passwd|pwd)["']?\s*[:=]\s*`
-	authorizationHeaderPrefix = `(?:[\\]{0,5}["'])?(?:proxy-)?authorization(?:[\\]{0,5}["'])?\s*[:=]\s*`
-	cookieHeaderPrefix        = `(?:[\\]{0,5}["'])?(?:set-)?cookie(?:[\\]{0,5}["'])?\s*[:=]\s*`
+	authorizationHeaderPrefix = `(?:[\\]*["'])?(?:proxy-)?authorization(?:[\\]*["'])?\s*[:=]\s*`
+	cookieHeaderPrefix        = `(?:[\\]*["'])?(?:set-)?cookie(?:[\\]*["'])?\s*[:=]\s*`
 )
 
+var foldedHeaderLinePattern = regexp.MustCompile(`(?i)^[ \t]*(?:(?:[\\]*["'])?(?:proxy-)?authorization(?:[\\]*["'])?|(?:[\\]*["'])?(?:set-)?cookie(?:[\\]*["'])?)[ \t]*[:=]`)
+
+// foldHeaderContinuations joins HTTP header continuation lines (lines starting
+// with SP/HTAB after a header line) into the header line so the secret on the
+// continuation line is scrubbed with the header value.
+func foldHeaderContinuations(in string) string {
+	if !strings.ContainsAny(in, "\r\n") {
+		return in
+	}
+	parts := strings.Split(in, "\n")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		line := strings.TrimSuffix(part, "\r")
+		if len(out) > 0 && len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
+			prevRaw := out[len(out)-1]
+			prev := strings.TrimSuffix(prevRaw, "\r")
+			if foldedHeaderLinePattern.MatchString(prev) {
+				out[len(out)-1] = strings.TrimRight(prev, " \t") + " " + strings.TrimSpace(line)
+				continue
+			}
+		}
+		out = append(out, part)
+	}
+	return strings.Join(out, "\n")
+}
+
 func headerSanitizePatterns(prefix, kind string) []sanitizePattern {
-	arrayValue := regexp.MustCompile(`(?i)(` + prefix + `)\[\s*(?:[\\]{0,5}["'][^\[\]]*)\]`)
-	quotedDouble := regexp.MustCompile(`(?i)(` + prefix + `)([\\]{0,5}")((?:\\.|[^"\\])*)([\\]{0,5}")`)
-	quotedSingle := regexp.MustCompile(`(?i)(` + prefix + `)([\\]{0,5}')((?:\\.|[^'\\])*)([\\]{0,5}')`)
-	quotedSegment := regexp.MustCompile(`(?i)(` + prefix + `)([^\s"'\[\r\n](?:\\.|[^"'\[\r\n])*?(?:\s+|\s*[=:]\s*))(?:[\\]{0,5}"(?:\\.|[^"\\])*[\\]{0,5}"|[\\]{0,5}'(?:\\.|[^'\\])*[\\]{0,5}')[^\r\n]*`)
+	arrayValue := regexp.MustCompile(`(?i)(` + prefix + `)\[\s*(?:[\\]*["'][^\[\]]*)\]`)
+	quotedDouble := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*")((?:\\.|[^"\\])*)([\\]*")`)
+	quotedSingle := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*')((?:\\.|[^'\\])*)([\\]*')`)
+	quotedSegment := regexp.MustCompile(`(?i)(` + prefix + `)([^\s"'\[\r\n](?:\\.|[^"'\[\r\n])*?(?:\s+|\s*[=:]\s*))(?:[\\]*"(?:\\.|[^"\\])*[\\]*"|[\\]*'(?:\\.|[^'\\])*[\\]*')[^\r\n]*`)
 	unquoted := regexp.MustCompile(`(?i)(` + prefix + `)([^\s"'\[\r\n](?:\\.|[^"'\[\r\n])*)`)
 	return []sanitizePattern{
 		{arrayValue, `${1}["` + redactedSecretPlaceholder + `"]`, kind},
@@ -112,7 +138,14 @@ func appendPlaceholderWarnings(res *SanitizeResult, out string, opts SanitizeOpt
 func sanitizePlainRules(in string, redactor *vault.Redactor, opts SanitizeOptions) (string, int, []string) {
 	count := 0
 	warnings := []string{}
-	out := in
+	out := stripFormatChars(in)
+	if out != in {
+		count++
+	}
+	if folded := foldHeaderContinuations(out); folded != out {
+		out = folded
+		count++
+	}
 	redacted := redactor.RedactString(out)
 	if redacted != out {
 		count++

@@ -128,3 +128,12 @@ func TestRedactorConcurrentUse(t *testing.T) {
 	wg.Wait()
 	require.Equal(t, "a "+RedactionMarker+" b", r.RedactString("a secret-value b"))
 }
+
+func TestRedactorProtectsSecretPlaceholder(t *testing.T) {
+	r := NewRedactor()
+	r.AddSecret("VaultExact!42")
+	in := `{"password":"[REDACTED_SECRET]","api_key":"[REDACTED_SECRET]","Authorization":"[REDACTED_SECRET]","leak":"VaultExact!42"}`
+	out := r.RedactString(in)
+	require.Equal(t, `{"password":"[REDACTED_SECRET]","api_key":"[REDACTED_SECRET]","Authorization":"[REDACTED_SECRET]","leak":"`+RedactionMarker+`"}`, out)
+	require.Equal(t, out, r.RedactString(out))
+}

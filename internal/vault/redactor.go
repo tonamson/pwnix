@@ -16,15 +16,20 @@ import (
 // RedactionMarker replaces every redacted value.
 const RedactionMarker = "[REDACTED]"
 
+// secretPlaceholderMarker is the U4 structured-secret placeholder. Existing
+// occurrences are protected from pattern re-redaction just like
+// RedactionMarker so sanitized JSON floats remain idempotent.
+const secretPlaceholderMarker = "[REDACTED_SECRET]"
+
 // Redactor removes known exact secrets and secret-shaped substrings from text
 // before it is persisted, logged or returned by an API. It is safe for
 // concurrent use; Clone gives a session/run its own copy so adding secrets
 // never mutates a shared redactor.
 //
-// Existing RedactionMarker occurrences are protected: the input is split on
-// the marker, each chunk is redacted independently, and the marker is
-// reassembled, so a short secret such as "RED" can never corrupt an
-// already-redacted value.
+// Existing RedactionMarker and [REDACTED_SECRET] placeholder occurrences are
+// protected: the input is split on those markers, each chunk is redacted
+// independently, and the markers are reassembled, so a short secret such as
+// "RED" can never corrupt an already-redacted value.
 type Redactor struct {
 	mu       sync.RWMutex
 	secrets  map[string]struct{}
@@ -138,11 +143,27 @@ func (r *Redactor) RedactString(s string) string {
 	if s == "" {
 		return s
 	}
-	chunks := strings.Split(s, RedactionMarker)
-	for i, chunk := range chunks {
-		chunks[i] = r.redactChunk(chunk)
+	var b strings.Builder
+	for len(s) > 0 {
+		iMarker := strings.Index(s, RedactionMarker)
+		iSecret := strings.Index(s, secretPlaceholderMarker)
+		idx, markerLen := -1, 0
+		if iMarker >= 0 && (iSecret < 0 || iMarker <= iSecret) {
+			idx, markerLen = iMarker, len(RedactionMarker)
+		} else if iSecret >= 0 {
+			idx, markerLen = iSecret, len(secretPlaceholderMarker)
+		}
+		if idx < 0 {
+			b.WriteString(r.redactChunk(s))
+			break
+		}
+		if idx > 0 {
+			b.WriteString(r.redactChunk(s[:idx]))
+		}
+		b.WriteString(s[idx : idx+markerLen])
+		s = s[idx+markerLen:]
 	}
-	return strings.Join(chunks, RedactionMarker)
+	return b.String()
 }
 
 // RedactBytes is RedactString for raw bytes; the input slice is not mutated.
