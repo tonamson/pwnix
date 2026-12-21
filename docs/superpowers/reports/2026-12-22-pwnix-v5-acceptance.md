@@ -50,7 +50,7 @@ Prior V5 tasks accepted/merged on `main` (from roadmap/plan status):
 | T11 wallet milestones/V3 notifier/no raw evidence | `8f11cda` |
 | T12 crypto proof API/Supervisor/raw evidence endpoints | `88bdef6` + fixes `fbafaa2`/`3a547ca` |
 | T13 crypto proof/raw evidence UI/settings/EN-VI | `64d85ad` + `8fd9c7e`, merge `f2bd8ba` |
-| T14 M11 reuse adapter, security/e2e acceptance, docs and final verification | implementation commit `da14f9e` (`da14f9e3b1a76395911134bf2bb712708e666af6`, code/tests/guides/runbooks/M11-V5 reconciliation) + docs/acceptance commit (parent `da14f9e`; contains this report, V5 plan and roadmap reconciliation) + review-fix docs commit at branch HEAD; pending reviewer APPROVED/merge |
+| T14 M11 reuse adapter, security/e2e acceptance, docs and final verification | implementation commit `da14f9e` (`da14f9e3b1a76395911134bf2bb712708e666af6`, code/tests/guides/runbooks/M11-V5 reconciliation) + docs/acceptance commit `54d5062` (`54d5062eacbfef16fd5d969985f83d66317b71c1`, contains this report, V5 plan and roadmap reconciliation) + review-fix docs commit `a2f684f` (`a2f684f4f988f3ae817cab4238948823bcacf9ab`) + final hash-sync docs commit at HEAD; pending reviewer APPROVED/merge |
 
 ## 3. Files added/changed in Task 14
 
@@ -168,7 +168,8 @@ After the final docs/acceptance commit on `task/v5-t14`:
 
 - `git diff --check` → no output (RC=0).
 - `git status --short` → no output (clean worktree).
-- `git log --oneline -3` → rebased implementation commit `da14f9e` (`feat(v5): add m11 reuse adapter and security e2e tests`), followed by the docs/acceptance commit and review-fix docs commit at branch HEAD (final hashes recorded in the Task 14 completion report).
+- Rebase onto `main@c4cdff6`: the only conflict was roadmap lines 140–141; resolved preserving main U3 Task 11 status/counts (154 done / 145 remaining, U3 2/13) plus Task 14 branch additions; no code changes.
+- `git log --oneline` → rebased implementation `da14f9e` (`feat(v5): add m11 reuse adapter and security e2e tests`), docs/acceptance `54d5062` (`docs(v5): add task 14 acceptance evidence and reconciliation`), review-fix `a2f684f` (`docs(v5): fix task 14 review blockers and permission names`), followed by the final hash-sync docs commit at branch HEAD (full hashes in the Task 14 completion report).
 - No `.superpowers` file was staged; no `web/out`, `web/.next`, `web/test-results`, `web/tsconfig.tsbuildinfo` or other generated file was added; no `README.md` exists or was staged.
 - No migration file was added or modified: `internal/store/migrations` ends at `00028_v2_u4_reports.sql`; next free is `00029`.
 
