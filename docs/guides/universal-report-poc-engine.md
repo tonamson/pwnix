@@ -447,8 +447,9 @@ bilingual with EN/VI key parity; no `dangerouslySetInnerHTML`, no dynamic
 
 ## 9. Migration, retention and caps
 
-U4 owns one goose migration: `internal/store/migrations/00027_v2_u4_reports.sql`
-(previous main latest `00026_v5_crypto_impact.sql`), creating `report_runs`,
+U4 owns one goose migration: `internal/store/migrations/00028_v2_u4_reports.sql`
+(after main's `00027_v2_cloud.sql`; originally authored as branch-local 00027
+and renumbered on rebase), creating `report_runs`,
 `report_exports`, `poc_packages` + three indexes; `-- +goose Down` drops them in
 reverse order. No applied migration was edited; the IAP embedded build context
 was refreshed for the additive store file. Caps: report builder/validator list

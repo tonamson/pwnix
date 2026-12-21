@@ -11,7 +11,7 @@ import (
 	"pwnix/internal/domain"
 )
 
-// U4 report run/export/PoC package persistence (migration 00027).
+// U4 report run/export/PoC package persistence (migration 00028).
 
 const reportRunCols = `id, engagement_id, run_id, profile, language, input_hash, status, artifact_id, created_at, updated_at`
 const reportExportCols = `id, report_run_id, format, artifact_id, sha256, size_bytes, created_at`

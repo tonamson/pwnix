@@ -12,9 +12,28 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func embeddedCloudMigrationVersion(t *testing.T) int64 {
+	t.Helper()
+	entries, err := migrationsFS.ReadDir("migrations")
+	require.NoError(t, err)
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), "_v2_cloud.sql") {
+			continue
+		}
+		match := migrationFilenamePattern.FindStringSubmatch(entry.Name())
+		require.NotNil(t, match, entry.Name())
+		var version int64
+		_, err := fmt.Sscanf(match[1], "%d", &version)
+		require.NoError(t, err, entry.Name())
+		return version
+	}
+	require.FailNow(t, "U3 v2_cloud migration must exist in the embedded migration set")
+	return 0
+}
+
 func TestCloudMigrationUpDown(t *testing.T) {
 	ctx := context.Background()
-	latest := embeddedLatestMigrationVersion(t)
+	cloudVersion := embeddedCloudMigrationVersion(t)
 	entries, err := migrationsFS.ReadDir("migrations")
 	require.NoError(t, err)
 	foundU3 := false
@@ -65,7 +84,9 @@ func TestCloudMigrationUpDown(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `INSERT INTO secret_uses (id, credential_id, engagement_id, used_at) VALUES ('use-keep','cred-keep','eng-u3',?)`, ts)
 	require.NoError(t, err)
-	require.NoError(t, goose.DownToContext(ctx, db, "migrations", latest-1))
+	// Down through the cloud migration (and any later additive migrations)
+	// brings the database back to the pre-U3 schema boundary.
+	require.NoError(t, goose.DownToContext(ctx, db, "migrations", cloudVersion-1))
 	for _, table := range []string{"cloud_resources", "cloud_account_scopes", "cloud_legacy_migration", "rtnet_segment_policies", "lab_service_migrations"} {
 		require.False(t, tableExists(t, db, table), "table %s must be dropped by Down", table)
 	}
@@ -90,9 +111,10 @@ func TestCloudMigrationUpDown(t *testing.T) {
 func TestCloudMigrationUpgradeFromExisting(t *testing.T) {
 	ctx := context.Background()
 	latest := embeddedLatestMigrationVersion(t)
-	require.Greater(t, latest-1, int64(6))
+	cloudVersion := embeddedCloudMigrationVersion(t)
+	require.Greater(t, cloudVersion-1, int64(6))
 	db := openL3MigrationDB(t)
-	require.NoError(t, goose.UpToContext(ctx, db, "migrations", latest-1))
+	require.NoError(t, goose.UpToContext(ctx, db, "migrations", cloudVersion-1))
 
 	ts := formatTime(time.Date(2026, 12, 21, 4, 0, 0, 0, time.UTC))
 	_, err := db.ExecContext(ctx, `INSERT INTO engagements (id, name, client, status, created_at, updated_at) VALUES ('eng-up','Existing','Acme','active',?,?)`, ts, ts)

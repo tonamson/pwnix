@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"pwnix/internal/campaign"
 	"pwnix/internal/domain"
+	"pwnix/internal/report"
 	"pwnix/internal/store"
 )
 
@@ -134,7 +136,7 @@ func TestCampaignEngineE2EFullFlowReportGateAndFollowup(t *testing.T) {
 	runRow.Status = domain.RunCompleted
 	runRow.EndedAt = *env.now
 	require.NoError(t, env.st.UpdateRun(ctx, *runRow))
-	err = tools.RequestReport(ctx, runID)
+	_, err = tools.RequestReport(ctx, runID, "bug_bounty", "en")
 	require.ErrorIs(t, err, ErrCampaignReportBlocked)
 	require.Contains(t, err.Error(), "impact_goal_open")
 	require.Zero(t, jobKindCounts(t, env.harness)[JobKindReport])
@@ -169,7 +171,8 @@ func TestCampaignEngineE2EFullFlowReportGateAndFollowup(t *testing.T) {
 	require.NotEmpty(t, env.eventsByKind(t, EventCampaignReview))
 
 	// Report gate now authorizes the existing report job with convergence metadata.
-	require.NoError(t, tools.RequestReport(ctx, runID))
+	_, err = tools.RequestReport(ctx, runID, "bug_bounty", "en")
+	require.NoError(t, err)
 	require.Equal(t, 1, jobKindCounts(t, env.harness)[JobKindReport])
 	authorized := env.eventsByKind(t, eventCampaignReportAuthorized)
 	require.Len(t, authorized, 1)
@@ -225,13 +228,14 @@ func TestCampaignEngineE2EReportWaiverPath(t *testing.T) {
 	})
 	require.NoError(t, err)
 	tools := env.tools(eng.ID)
-	err = tools.RequestReport(env.ctx, run.ID)
+	_, err = tools.RequestReport(env.ctx, run.ID, "bug_bounty", "en")
 	require.ErrorIs(t, err, ErrCampaignReportBlocked)
 	require.Contains(t, err.Error(), item.ID)
 	require.Zero(t, jobKindCounts(t, env.harness)[JobKindReport])
 	require.Error(t, env.svc.WaiveReport(env.ctx, eng.ID, "short"))
 	require.NoError(t, env.svc.WaiveReport(env.ctx, eng.ID, "owner accepts partial report due to time cap"))
-	require.NoError(t, tools.RequestReport(env.ctx, run.ID))
+	_, err = tools.RequestReport(env.ctx, run.ID, "bug_bounty", "en")
+	require.NoError(t, err)
 	require.Equal(t, 1, jobKindCounts(t, env.harness)[JobKindReport])
 	events := env.eventsByKind(t, eventCampaignReportAuthorized)
 	require.Len(t, events, 1)
@@ -336,8 +340,20 @@ func TestCampaignEngineE2ELegacyUnaffected(t *testing.T) {
 	state, err := env.st.GetCampaignState(env.ctx, testEngagementID)
 	require.ErrorIs(t, err, store.ErrNotFound)
 	require.Nil(t, state)
-	require.NoError(t, tools.RequestReport(env.ctx, runID))
-	require.Equal(t, 1, jobKindCounts(t, env.harness)[JobKindReport])
+	_, err = tools.RequestReport(env.ctx, runID, "bug_bounty", "en")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "report service is not configured")
+	require.Zero(t, jobKindCounts(t, env.harness)[JobKindReport])
+	require.Empty(t, env.eventsByKind(t, eventCampaignReportAuthorized))
+	svc, _ := newTestReportService(t, env.harness, func(ctx context.Context, req report.NarrativeRequest) (report.NarrativeResult, error) {
+		return report.NarrativeResult{Narrative: "Persistence and evasion activity was not performed.", Summary: "summary"}, nil
+	})
+	env.eng.Reports = svc
+	summary, err := tools.RequestReport(env.ctx, runID, "bug_bounty", "en")
+	require.NoError(t, err)
+	require.Equal(t, "rendered", summary.Status)
+	require.NotEmpty(t, summary.ReportRunID)
+	require.Zero(t, jobKindCounts(t, env.harness)[JobKindReport])
 	require.Empty(t, env.eventsByKind(t, eventCampaignReportAuthorized))
 	require.Zero(t, jobKindCounts(t, env.harness)[JobKindCampaignReview])
 	// Legacy terminal run cleanup never enqueues campaign review.
