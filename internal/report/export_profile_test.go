@@ -393,6 +393,31 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 			raw:             "foo: Authorization\n: Basic dXNlcjpwYXNz\n2026-12-21T12:00:00Z: api_key\n: abcdef123456\nfoo: authorization_code\n: codevalue\nlog: certificate\n: certvalue",
 			expectValidJSON: false,
 		},
+		{
+			name:            "escaped separator split header",
+			raw:             "foo: Authorization\n\\: Basic dXNlcjpwYXNz",
+			expectValidJSON: false,
+		},
+		{
+			name:            "escaped marker before split separator",
+			raw:             "foo: Authorization \\[REDACTED]\n: Basic dXNlcjpwYXNz",
+			expectValidJSON: false,
+		},
+		{
+			name:            "escaped newline between keyword and separator",
+			raw:             "foo: Authorization \\\n: Basic dXNlcjpwYXNz\npassword \\\n: Hunter2!\napi_key \\\n= abcdef123456",
+			expectValidJSON: false,
+		},
+		{
+			name:            "indented continuation after paired split header",
+			raw:             "foo: Authorization\n: Basic\n  dXNlcjpwYXNz",
+			expectValidJSON: false,
+		},
+		{
+			name:            "standalone separator continuation after paired split header",
+			raw:             "foo: Authorization\n: Basic\n: dXNlcjpwYXNz",
+			expectValidJSON: false,
+		},
 	}
 	for _, tc := range variants {
 		t.Run(tc.name, func(t *testing.T) {

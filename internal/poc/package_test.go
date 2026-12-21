@@ -339,6 +339,13 @@ func TestValidatePackageStrictExpectedCheckAndRequiredReadme(t *testing.T) {
 		"password: \\[REDACTED]Hunter2!\npassword: \\[REDACTED_SECRET]Hunter2!",
 		"password:\nHunter2!\npassword\n: Hunter2!\nsecret\n=\nHunter2!",
 		"foo: Authorization\n: Basic dXNlcjpwYXNz\n2026-12-21T12:00:00Z: api_key\n: abcdef123456\nfoo: authorization_code\n: codevalue\nlog: certificate\n: certvalue",
+		"foo: Authorization\n\\: Basic dXNlcjpwYXNz",
+		"foo: Authorization \\[REDACTED]\n: Basic dXNlcjpwYXNz",
+		"foo: Authorization \\\n: Basic dXNlcjpwYXNz",
+		"password \\\n: Hunter2!",
+		"api_key \\\n= abcdef123456",
+		"foo: Authorization\n: Basic\n  dXNlcjpwYXNz",
+		"foo: Authorization\n: Basic\n: dXNlcjpwYXNz",
 	}
 	for _, variant := range headerVariants {
 		require.True(t, hasPOCSecretPattern(variant), variant)

@@ -699,6 +699,95 @@ func TestSanitizeStructuralAdversarialAndFinalGuard(t *testing.T) {
 	require.False(t, residualPlainCredential("log: api_key\n: [REDACTED_SECRET]"))
 }
 
+func TestSanitizeEscapedSeparatorMarkerNewlineAndIndentedContinuations(t *testing.T) {
+	red := vault.NewRedactor()
+	opts := SanitizeOptions{RedactPII: true}
+	cases := []struct {
+		name  string
+		raw   string
+		leaks []string
+	}{
+		{"escaped separator split line", "foo: Authorization\n\\: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}},
+		{"double escaped separator split line", "foo: Authorization\n\\\\: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}},
+		{"escaped separator same line", "foo: Authorization \\: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}},
+		{"escaped marker before split separator", "foo: Authorization \\[REDACTED]\n: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}},
+		{"double escaped marker before split separator", "foo: Authorization \\\\[REDACTED]\n: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}},
+		{"escaped secret marker before split separator", "foo: Authorization \\[REDACTED_SECRET]\n: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}},
+		{"escaped marker and escaped separator same line", "foo: Authorization \\[REDACTED] \\: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}},
+		{"marker noise line before split separator", "foo: Authorization\n\\[REDACTED]\n: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}},
+		{"escaped newline header keyword separator", "foo: Authorization \\\n: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}},
+		{"escaped newline password keyword separator", "password \\\n: Hunter2!", []string{"Hunter2!"}},
+		{"escaped newline api key keyword equals", "api_key \\\n= abcdef123456", []string{"abcdef123456"}},
+		{"escaped crlf newline password keyword separator", "password \\\r\n: Hunter2!", []string{"Hunter2!"}},
+		{"escaped newline after split equals", "secret \\\n=\nHunter2!", []string{"Hunter2!"}},
+		{"indented continuation after paired split header", "foo: Authorization\n: Basic\n  dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}},
+		{"tab indented continuation after paired split header", "foo: Authorization\n: Basic\n\tdXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}},
+		{"multiple indented continuations after paired split header", "foo: Authorization\n: Basic\n  dXNlcjpwYXNz\n  moresecret", []string{"dXNlcjpwYXNz", "moresecret"}},
+		{"standalone separator continuation after paired split header", "foo: Authorization\n: Basic\n: dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}},
+		{"quoted paired split header with indented continuation", "foo: Authorization\n: \"Basic\"\n  dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}},
+		{"escaped marker indented continuation after paired split header", "foo: Authorization\n: Basic\n  \\[REDACTED] dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}},
+		{"unicode whitespace keyword", "Author\u00a0ization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}},
+		{"unicode zero width keyword", "pass\u200bword: Hunter2!", []string{"Hunter2!"}},
+		{"space separated api key phrase", "api key: keyvalue123456", []string{"keyvalue123456"}},
+		{"space separated authorization code phrase", "authorization code: codevalue", []string{"codevalue"}},
+		{"compound suffix aws access key id", "my_aws_access_key_id: plainkeyidvalue", []string{"plainkeyidvalue"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.True(t, hasPOCSecretPattern(tc.raw), tc.raw)
+			require.True(t, residualPlainCredential(tc.raw), tc.raw)
+			san, err := Sanitize([]byte(tc.raw), red, opts)
+			for _, leak := range tc.leaks {
+				require.NotContains(t, string(san.Data), leak, tc.raw+" => "+string(san.Data))
+			}
+			if err != nil {
+				require.Contains(t, string(san.Data), "[REDACTED]", tc.raw)
+				return
+			}
+			require.Contains(t, string(san.Data), "[REDACTED_SECRET]", tc.raw)
+			require.False(t, hasPOCSecretPattern(string(san.Data)), string(san.Data))
+			require.False(t, residualPlainCredential(string(san.Data)), string(san.Data))
+			require.False(t, hasResidualCredentialPattern(san.Data, red, opts), string(san.Data))
+			san2, err := Sanitize(san.Data, red, opts)
+			require.NoError(t, err)
+			require.Equal(t, string(san.Data), string(san2.Data))
+			require.Zero(t, san2.RedactionCount)
+		})
+	}
+}
+
+func TestSanitizeRepeatedSplitPatternsPerformanceBounds(t *testing.T) {
+	const bound = 3 * time.Second
+	red := vault.NewRedactor()
+	opts := SanitizeOptions{RedactPII: true}
+	cases := []struct {
+		name  string
+		input string
+		bad   string
+	}{
+		{"repeated split token", strings.Repeat("token\n: ", 100000), ": token"},
+		{"repeated split authorization", strings.Repeat("Authorization\n: x\n", 100000), ": x"},
+	}
+	for _, tc := range cases {
+		start := time.Now()
+		san, err := Sanitize([]byte(tc.input), red, opts)
+		elapsed := time.Since(start)
+		require.NoError(t, err, tc.name)
+		require.Less(t, elapsed, bound, "%s sanitize took %s for %d bytes", tc.name, elapsed, len(tc.input))
+		require.NotContains(t, string(san.Data), tc.bad, tc.name)
+		require.Contains(t, string(san.Data), "[REDACTED_SECRET]", tc.name)
+		require.False(t, hasResidualCredentialPattern(san.Data, red, opts), tc.name)
+		startSecond := time.Now()
+		san2, err2 := Sanitize(san.Data, red, opts)
+		second := time.Since(startSecond)
+		require.NoError(t, err2, tc.name)
+		require.Less(t, second, bound, "%s second pass took %s", tc.name, second)
+		require.Equal(t, string(san.Data), string(san2.Data), tc.name)
+		require.Zero(t, san2.RedactionCount, tc.name)
+		t.Logf("%s len=%d sanitize=%s idempotent=%s", tc.name, len(tc.input), elapsed, second)
+	}
+}
+
 func TestSanitizeLargeEvidenceAndJSONPerformanceBounds(t *testing.T) {
 	const bound = 3 * time.Second
 	red := vault.NewRedactor()

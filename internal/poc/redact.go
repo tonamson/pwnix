@@ -90,48 +90,6 @@ const (
 	redactedPhonePlaceholder  = "[PHONE]"
 )
 
-var (
-	quoteOptional                 = `(?:[\\]*["'])?`
-	keyMarkerOptional             = `(?:\s*\[REDACTED(?:_SECRET)?\])*`
-	assignmentSep                 = `\s*[\\]*[:=][\\]*\s*`
-	apiKeyAssignmentPrefix        = quoteOptional + `(?:x[-_ ]?api[-_ ]?key|api[-_ ]?key|apikey|aws[-_ ]?secret[-_ ]?access[-_ ]?key|secret[-_ ]?access[-_ ]?key|aws[-_ ]?access[-_ ]?key(?:[-_ ]?id)?|access[-_ ]?key(?:[-_ ]?id)?|secret[-_ ]?key|client[-_ ]?secret|api[-_ ]?secret|private[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|refresh[-_ ]?token|id[-_ ]?token|authorization[-_ ]?code|certificate|ssh[-_ ]?key)` + keyMarkerOptional + quoteOptional + keyMarkerOptional + assignmentSep
-	passwordAssignmentPrefix      = quoteOptional + `(?:password|passwd|passphrase|pwd|pass|pin)` + keyMarkerOptional + quoteOptional + keyMarkerOptional + assignmentSep
-	genericSecretAssignmentPrefix = quoteOptional + `(?:bearer|jwt|auth|credential|credentials|secret|token)` + keyMarkerOptional + quoteOptional + keyMarkerOptional + assignmentSep
-	authorizationHeaderPrefix     = `(?:[\\]*["'])?(?:proxy-)?authorization` + keyMarkerOptional + `(?:[\\]*["'])?` + keyMarkerOptional + `\s*[:=]\s*`
-	cookieHeaderPrefix            = `(?:[\\]*["'])?(?:set-)?cookie` + keyMarkerOptional + `(?:[\\]*["'])?` + keyMarkerOptional + `\s*[:=]\s*`
-	combinedHeaderPrefix          = `(?:` + authorizationHeaderPrefix + `|` + cookieHeaderPrefix + `)`
-	combinedAssignmentPrefix      = `(?:` + passwordAssignmentPrefix + `|` + apiKeyAssignmentPrefix + `|` + genericSecretAssignmentPrefix + `)`
-)
-
-var foldedHeaderLinePattern = regexp.MustCompile(`(?i)^[ \t]*(?:(?:[\\]*["'])?(?:proxy-)?authorization` + keyMarkerOptional + `(?:[\\]*["'])?|(?:[\\]*["'])?(?:set-)?cookie` + keyMarkerOptional + `(?:[\\]*["'])?)[ \t]*[:=]`)
-
-// foldHeaderContinuations joins HTTP header continuation lines (lines starting
-// with SP/HTAB after a header line) into the header line so the secret on the
-// continuation line is scrubbed with the header value.
-func foldHeaderContinuations(in string) string {
-	if !strings.ContainsAny(in, "\r\n") {
-		return in
-	}
-	parts := strings.Split(in, "\n")
-	out := make([]string, 0, len(parts))
-	for _, part := range parts {
-		line := strings.TrimSuffix(part, "\r")
-		if len(out) > 0 && len(line) > 0 && (line[0] == ' ' || line[0] == '\t') {
-			prevRaw := out[len(out)-1]
-			prev := strings.TrimSuffix(prevRaw, "\r")
-			if foldedHeaderLinePattern.MatchString(prev) {
-				out[len(out)-1] = strings.TrimRight(prev, " \t") + " " + strings.TrimSpace(line)
-				continue
-			}
-		}
-		out = append(out, part)
-	}
-	return strings.Join(out, "\n")
-}
-
-var credentialLineStartPattern = regexp.MustCompile(`(?i)^[ \t]*(?:` + authorizationHeaderPrefix + `|` + cookieHeaderPrefix + `|` + passwordAssignmentPrefix + `|` + apiKeyAssignmentPrefix + `|` + genericSecretAssignmentPrefix + `)`)
-var unquotedAssignmentLinePattern = regexp.MustCompile(`(?i)^[ \t]*(?:` + authorizationHeaderPrefix + `|` + cookieHeaderPrefix + `|` + passwordAssignmentPrefix + `|` + apiKeyAssignmentPrefix + `|` + genericSecretAssignmentPrefix + `)(?:[^\s"'\[\r\n\\]|\[REDACTED(?:_SECRET)?\]|\\)`)
-
 func isBareContinuationToken(s string) bool {
 	if len(s) < 2 {
 		return false
@@ -159,108 +117,8 @@ func looksLikeKeyValueLine(trimmed string) bool {
 	return strings.Contains(unpadded, "=")
 }
 
-func isUnquotedContinuationLine(line string) bool {
-	trimmed := strings.TrimSpace(line)
-	if trimmed == "" || credentialLineStartPattern.MatchString(line) {
-		return false
-	}
-	if strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "\"") || strings.HasPrefix(trimmed, "'") ||
-		strings.HasPrefix(trimmed, "}") || strings.HasPrefix(trimmed, "]") || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, "//") {
-		return false
-	}
-	if looksLikeKeyValueLine(trimmed) {
-		return false
-	}
-	if line[0] == ' ' || line[0] == '\t' {
-		return true
-	}
-	return isBareContinuationToken(trimmed)
-}
-
-// scrubUnquotedAssignmentContinuations fails closed on unquoted credential
-// assignment values continued on following lines (indented or bare-token
-// continuation lines) before vault default patterns can strip the key.
-func scrubUnquotedAssignmentContinuations(in string) (string, int) {
-	return scrubUnquotedAssignmentContinuationsRuntime(in, nil)
-}
-
-func scrubUnquotedAssignmentContinuationsRuntime(in string, rt *sanitizeRuntime) (string, int) {
-	if !strings.Contains(in, "\n") {
-		return in, 0
-	}
-	if _, ok := credentialTriggerLower(in); !ok {
-		return in, 0
-	}
-	if rt != nil && rt.charge(len(in)) {
-		return in, 0
-	}
-	parts := strings.Split(in, "\n")
-	count := 0
-	active := false
-	for i, part := range parts {
-		line := strings.TrimSuffix(part, "\r")
-		cr := strings.HasSuffix(part, "\r")
-		if active && isUnquotedContinuationLine(line) {
-			trimmed := strings.TrimLeft(line, " \t")
-			prefix := line[:len(line)-len(trimmed)]
-			repl := prefix + redactedSecretPlaceholder
-			if cr {
-				repl += "\r"
-			}
-			if repl != part {
-				parts[i] = repl
-				count++
-			}
-			continue
-		}
-		active = false
-		if unquotedAssignmentLinePattern.MatchString(line) {
-			active = true
-		}
-	}
-	return strings.Join(parts, "\n"), count
-}
-
-func headerSanitizePatterns(prefix, kind string) []sanitizePattern {
-	arrayValue := regexp.MustCompile(`(?i)(` + prefix + `)\[\s*(?:[\\]*["'][^\[\]]*)\]`)
-	quotedDouble := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*")((?:\\.|[^"\\\r\n])*)([\\]*")`)
-	quotedSingle := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*')((?:\\.|[^'\\\r\n])*)([\\]*')`)
-	quotedSegment := regexp.MustCompile(`(?i)(` + prefix + `)([^\s"'\[\\](?:\\.|[^"'\[\r\n\\])*?(?:[ \t]+|[ \t]*[=:][ \t]*))(?:[\\]*"(?:\\.|[^"\\\r\n])*[\\]*"|[\\]*'(?:\\.|[^'\\\r\n])*[\\]*')[^\r\n]*`)
-	unquoted := regexp.MustCompile(`(?i)(` + prefix + `)([^\s"'\[\\](?:\\.|[^"'\[\r\n\\])*)`)
-	placeholderPrefix := regexp.MustCompile(`(?i)(` + prefix + `)[ \t\\"']*(?:\[[ \t\\"']*)?\[REDACTED(?:_SECRET)?\](?:[ \t\\"'\]]*)(?:[^\s,;}\]\\"'][^\r\n]*)`)
-	return []sanitizePattern{
-		{arrayValue, `${1}["` + redactedSecretPlaceholder + `"]`, kind, "["},
-		{quotedDouble, `${1}${2}` + redactedSecretPlaceholder + `${4}`, kind, `"`},
-		{quotedSingle, `${1}${2}` + redactedSecretPlaceholder + `${4}`, kind, "'"},
-		{quotedSegment, `${1}` + redactedSecretPlaceholder, kind, `"'`},
-		{unquoted, `${1}` + redactedSecretPlaceholder, kind, ""},
-		{placeholderPrefix, `${1}` + redactedSecretPlaceholder, kind, "["},
-	}
-}
-
-func assignmentSanitizePatterns(prefix, kind string) []sanitizePattern {
-	arrayValue := regexp.MustCompile(`(?i)(` + prefix + `)\[\s*(?:[\\]*["'][^\[\]]*)\]`)
-	quotedDouble := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*")((?:\\.|[^"\\])*)([\\]*")`)
-	quotedSingle := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*')((?:\\.|[^'\\])*)([\\]*')`)
-	unclosedDouble := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*")((?:\\.|[^"\\])*)\z`)
-	unclosedSingle := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*')((?:\\.|[^'\\])*)\z`)
-	unquoted := regexp.MustCompile(`(?i)(` + prefix + `)([^\s,;"'<>\[\]\\]+)`)
-	placeholderPrefix := regexp.MustCompile(`(?i)(` + prefix + `)[ \t\\"']*(?:\[[ \t\\"']*)?\[REDACTED(?:_SECRET)?\](?:[ \t\\"'\]]*)(?:[^\s,;}\]\\"'][^\r\n]*)`)
-	return []sanitizePattern{
-		{arrayValue, `${1}["` + redactedSecretPlaceholder + `"]`, kind, "["},
-		{quotedDouble, `${1}${2}` + redactedSecretPlaceholder + `${4}`, kind, `"`},
-		{quotedSingle, `${1}${2}` + redactedSecretPlaceholder + `${4}`, kind, "'"},
-		{unclosedDouble, `${1}${2}` + redactedSecretPlaceholder, kind, `"`},
-		{unclosedSingle, `${1}${2}` + redactedSecretPlaceholder, kind, "'"},
-		{unquoted, `${1}` + redactedSecretPlaceholder, kind, ""},
-		{placeholderPrefix, `${1}` + redactedSecretPlaceholder, kind, "["},
-	}
-}
-
 var (
-	headerSanitizePatternList     = headerSanitizePatterns(combinedHeaderPrefix, "header")
-	assignmentSanitizePatternList = assignmentSanitizePatterns(combinedAssignmentPrefix, "credential_assignment")
-	tokenSanitizePatternList      = []sanitizePattern{
+	tokenSanitizePatternList = []sanitizePattern{
 		{regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`), `[REDACTED]`, "private_key", ""},
 		{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`), `[REDACTED]`, "private_key", ""},
 		{regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`), redactedSecretPlaceholder, "api_key", ""},
@@ -272,12 +130,6 @@ var (
 	}
 )
 
-type sanitizePatternGroup struct {
-	patterns       []sanitizePattern
-	matches        func(lower string) bool
-	needsSeparator bool
-}
-
 func lowerHasAny(lower string, needles ...string) bool {
 	for _, needle := range needles {
 		if strings.Contains(lower, needle) {
@@ -287,36 +139,13 @@ func lowerHasAny(lower string, needles ...string) bool {
 	return false
 }
 
-var sanitizePatternGroups = []sanitizePatternGroup{
-	{
-		patterns:       headerSanitizePatternList,
-		needsSeparator: true,
-		matches: func(lower string) bool {
-			return lowerHasAny(lower, "authorization", "cookie")
-		},
-	},
-	{
-		patterns:       assignmentSanitizePatternList,
-		needsSeparator: true,
-		matches: func(lower string) bool {
-			return lowerHasAny(lower, "pass", "pwd", "pin", "key", "secret", "token", "certificate", "bearer", "jwt", "auth", "credential",
-				"authorization_", "authorization-", "authorizationcode", "authorization code")
-		},
-	},
-	{
-		patterns: tokenSanitizePatternList,
-		matches: func(lower string) bool {
-			return lowerHasAny(lower, "-----begin", "sk-", "akia", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xox", "eyj")
-		},
-	},
+var tokenPatternLowerNeedles = []string{
+	"-----begin", "sk-", "akia", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "xox", "eyj",
 }
-var sanitizePatterns = func() []sanitizePattern {
-	out := []sanitizePattern{}
-	for _, group := range sanitizePatternGroups {
-		out = append(out, group.patterns...)
-	}
-	return out
-}()
+
+func tokenPatternsMatchLower(lower string) bool {
+	return lowerHasAny(lower, tokenPatternLowerNeedles...)
+}
 
 var (
 	piiEmailPattern = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
@@ -330,8 +159,6 @@ func appendPlaceholderWarnings(res *SanitizeResult, out string, opts SanitizeOpt
 		}
 	}
 }
-
-var credentialKeywordPattern = regexp.MustCompile(`(?i)(?:authorization[-_ ]?code|proxy[-_ ]?authorization|set[-_ ]?cookie|x[-_ ]?api[-_ ]?key|api[-_ ]?key|aws[-_ ]?secret[-_ ]?access[-_ ]?key|secret[-_ ]?access[-_ ]?key|aws[-_ ]?access[-_ ]?key(?:[-_ ]?id)?|access[-_ ]?key(?:[-_ ]?id)?|secret[-_ ]?key|client[-_ ]?secret|api[-_ ]?secret|private[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|refresh[-_ ]?token|id[-_ ]?token|certificate|ssh[-_ ]?key|passphrase|password|passwd|pwd|pass|pin|bearer|jwt|auth|credential|credentials|secret|token|authorization|cookie|apikey|key)`)
 
 var safePlainCredentialKeys = map[string]bool{
 	"oauth": true, "secretary": true, "credential_id": true, "secret_name": true,
@@ -390,312 +217,35 @@ func applySanitizePattern(p sanitizePattern, out string) (string, int) {
 	return b.String(), count
 }
 
-func simpleAssignmentKeyByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
-}
-
-func isSimplePlaceholderExact(s string) bool {
-	s = strings.TrimSpace(s)
-	return s == redactedSecretPlaceholder || s == "[REDACTED]"
-}
-
-// fastScrubSimpleCredentialLine handles the common one-assignment-per-line
-// case (including multiline simple quoted values) without invoking the heavy
-// structural regex groups. Anything with escapes, prefixes, markers, arrays,
-// trailing clauses or multiple assignments falls back to the regex path.
-func fastScrubSimpleCredentialLine(in string, start, lineEnd int) (string, int, int, bool) {
-	line := in[start:lineEnd]
-	contentLen := len(line)
-	for contentLen > 0 && (line[contentLen-1] == '\n' || line[contentLen-1] == '\r') {
-		contentLen--
-	}
-	content := line[:contentLen]
-	lineEnding := line[contentLen:]
-	pos := 0
-	for pos < len(content) && (content[pos] == ' ' || content[pos] == '\t') {
-		pos++
-	}
-	keyStart := pos
-	if pos >= len(content) || !((content[pos] >= 'a' && content[pos] <= 'z') || (content[pos] >= 'A' && content[pos] <= 'Z')) {
-		return "", 0, 0, false
-	}
-	for pos < len(content) && simpleAssignmentKeyByte(content[pos]) {
-		pos++
-	}
-	key := content[keyStart:pos]
-	for pos < len(content) && (content[pos] == ' ' || content[pos] == '\t') {
-		pos++
-	}
-	if pos >= len(content) || (content[pos] != ':' && content[pos] != '=') {
-		return "", 0, 0, false
-	}
-	if !isJSONSensitiveKey(key) {
-		return "", 0, 0, false
-	}
-	pos++
-	for pos < len(content) && (content[pos] == ' ' || content[pos] == '\t') {
-		pos++
-	}
-	if pos >= len(content) {
-		return "", 0, 0, false
-	}
-	valueStart := pos
-	if isSimplePlaceholderExact(content[valueStart:]) {
-		return line, 0, lineEnd, true
-	}
-	quote := content[valueStart]
-	if quote == '\'' || quote == '"' {
-		absQuote := start + valueStart
-		i := absQuote + 1
-		for i < len(in) {
-			if in[i] == '\\' {
-				return "", 0, 0, false
-			}
-			if in[i] == quote {
-				break
-			}
-			i++
-		}
-		if i >= len(in) {
-			return "", 0, 0, false
-		}
-		closeAbs := i
-		closeLineEnd := len(in)
-		if j := strings.IndexByte(in[closeAbs+1:], '\n'); j >= 0 {
-			closeLineEnd = closeAbs + 1 + j + 1
-		}
-		trailing := in[closeAbs+1 : closeLineEnd]
-		if strings.TrimRight(trailing, " \t\r\n") != "" {
-			return "", 0, 0, false
-		}
-		inner := in[absQuote+1 : closeAbs]
-		if isSimplePlaceholderExact(inner) {
-			return in[start:closeLineEnd], 0, closeLineEnd, true
-		}
-		out := content[:valueStart] + string(quote) + redactedSecretPlaceholder + string(quote) + in[closeAbs+1:closeLineEnd]
-		return out, 1, closeLineEnd, true
-	}
-	// Unquoted simple token to end of line (only trailing spaces).
-	tokenEnd := valueStart
-	for tokenEnd < contentLen && content[tokenEnd] != ' ' && content[tokenEnd] != '\t' {
-		ch := content[tokenEnd]
-		if ch == '"' || ch == '\'' || ch == '[' || ch == ']' || ch == '\\' || ch == ',' || ch == ';' || ch == '<' || ch == '>' {
-			return "", 0, 0, false
-		}
-		tokenEnd++
-	}
-	if strings.TrimSpace(content[tokenEnd:]) != "" {
-		return "", 0, 0, false
-	}
-	if tokenEnd == valueStart {
-		return "", 0, 0, false
-	}
-	out := content[:valueStart] + redactedSecretPlaceholder + content[tokenEnd:] + lineEnding
-	return out, 1, lineEnd, true
-}
-
-func credentialTriggerLower(s string) (string, bool) {
-	if len(s) < 3 {
-		return "", false
-	}
-	lower := strings.ToLower(s)
-	hasSeparator := strings.ContainsAny(s, ":=")
-	for _, group := range sanitizePatternGroups {
-		if group.needsSeparator && !hasSeparator {
-			continue
-		}
-		if group.matches(lower) {
-			return lower, true
-		}
-	}
-	return lower, false
-}
-
-func applyPatternGroupsToSegment(segment, lower string) (string, int) {
-	count := 0
-	hasSeparator := strings.ContainsAny(segment, ":=")
-	for _, group := range sanitizePatternGroups {
-		if group.needsSeparator && !hasSeparator {
-			continue
-		}
-		if !group.matches(lower) {
-			continue
-		}
-		for _, p := range group.patterns {
-			next, n := applySanitizePattern(p, segment)
-			if n > 0 {
-				count += n
-				segment = next
-			}
-		}
-	}
-	return segment, count
-}
-
-func quoteClosedAfter(s string, quote byte) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' {
-			i++
-			continue
-		}
-		if s[i] == quote {
-			return true
-		}
-	}
-	return false
-}
-
-func hasUnclosedQuotedAssignment(segment string) bool {
-	if !strings.ContainsAny(segment, `"'`) {
-		return false
-	}
-	matches := credentialPrefixPattern.FindAllStringIndex(segment, -1)
-	for _, m := range matches {
-		if plainCredentialMatchIsSafeFalsePositive(segment, m[0]) {
-			continue
-		}
-		rest := segment[m[1]:]
-		pos := 0
-		for pos < len(rest) && (rest[pos] == ' ' || rest[pos] == '\t' || rest[pos] == '\r' || rest[pos] == '\n' || rest[pos] == '\\' || rest[pos] == '[') {
-			pos++
-		}
-		if pos >= len(rest) {
-			continue
-		}
-		quote := rest[pos]
-		if quote != '\'' && quote != '"' {
-			continue
-		}
-		if !quoteClosedAfter(rest[pos+1:], quote) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasIncompleteAssignmentPrefix(segment string) bool {
-	matches := credentialPrefixPattern.FindAllStringIndex(segment, -1)
-	for _, m := range matches {
-		if plainCredentialMatchIsSafeFalsePositive(segment, m[0]) {
-			continue
-		}
-		rest := strings.Trim(segment[m[1]:], " \t\r\n\\")
-		if rest == "" {
-			return true
-		}
-	}
-	return false
-}
-
-func segmentNeedsMoreLines(segment string) bool {
-	return hasUnclosedQuotedAssignment(segment) || hasIncompleteAssignmentPrefix(segment)
-}
-
-func extendCredentialSegment(in string, start, end int) int {
-	for end < len(in) {
-		if !segmentNeedsMoreLines(in[start:end]) {
-			return end
-		}
-		j := strings.IndexByte(in[end:], '\n')
-		if j < 0 {
-			return len(in)
-		}
-		end += j + 1
-	}
-	return end
-}
-
-// scrubSanitizePatterns applies the structural header/assignment/token regex
-// groups only to lines (and multiline quoted assignment spans) carrying a
-// cheap credential trigger. Benign bulk text pays one case-folded trigger scan
-// instead of dozens of full-document regex passes.
-func scrubSanitizePatterns(in string) (string, int) {
-	return scrubSanitizePatternsRuntime(in, nil)
-}
-
-func scrubSanitizePatternsRuntime(in string, rt *sanitizeRuntime) (string, int) {
+func scrubTokenPatternsRuntime(in string, rt *sanitizeRuntime) (string, int) {
 	if in == "" {
 		return in, 0
 	}
 	if rt != nil && rt.charge(len(in)) {
 		return in, 0
 	}
-	if !strings.Contains(in, "\n") {
-		lower, ok := credentialTriggerLower(in)
-		if !ok {
-			return in, 0
-		}
-		return applyPatternGroupsToSegment(in, lower)
-	}
-	if _, ok := credentialTriggerLower(in); !ok {
+	lower := strings.ToLower(in)
+	if !tokenPatternsMatchLower(lower) {
 		return in, 0
 	}
-	var b strings.Builder
-	b.Grow(len(in))
-	total := 0
-	for i := 0; i < len(in); {
-		lineEnd := len(in)
-		if j := strings.IndexByte(in[i:], '\n'); j >= 0 {
-			lineEnd = i + j + 1
+	count := 0
+	for _, p := range tokenSanitizePatternList {
+		next, n := applySanitizePattern(p, in)
+		if n > 0 {
+			in = next
+			count += n
 		}
-		if rt != nil && rt.charge(lineEnd-i) {
-			return in, 0
-		}
-		if outLine, n, nextEnd, ok := fastScrubSimpleCredentialLine(in, i, lineEnd); ok {
-			if n > 0 {
-				total += n
-			}
-			b.WriteString(outLine)
-			i = nextEnd
-			continue
-		}
-		line := in[i:lineEnd]
-		lineLower, ok := credentialTriggerLower(line)
-		if !ok {
-			if lineHasKeywordWithoutSeparator(line) {
-				if nextStart, nextEnd, found := nextNonBlankLine(in, lineEnd); found && lineStartsAssignmentSeparator(in[nextStart:nextEnd]) {
-					segEnd := extendCredentialSegment(in, i, nextEnd)
-					segment := in[i:segEnd]
-					if scrubbed, n := applyPatternGroupsToSegment(segment, strings.ToLower(segment)); n > 0 {
-						total += n
-						b.WriteString(scrubbed)
-					} else {
-						b.WriteString(segment)
-					}
-					i = segEnd
-					continue
-				}
-			}
-			b.WriteString(line)
-			i = lineEnd
-			continue
-		}
-		segEnd := lineEnd
-		if lineHasKeywordWithoutSeparator(line) {
-			if nextStart, nextEnd, found := nextNonBlankLine(in, lineEnd); found && lineStartsAssignmentSeparator(in[nextStart:nextEnd]) {
-				segEnd = extendCredentialSegment(in, i, nextEnd)
-			}
-		}
-		if segEnd == lineEnd && segmentNeedsMoreLines(line) {
-			segEnd = extendCredentialSegment(in, i, lineEnd)
-		}
-		segment := in[i:segEnd]
-		lower := lineLower
-		if segEnd != lineEnd {
-			lower = strings.ToLower(segment)
-		}
-		if scrubbed, n := applyPatternGroupsToSegment(segment, lower); n > 0 {
-			total += n
-			b.WriteString(scrubbed)
-		} else {
-			b.WriteString(segment)
-		}
-		i = segEnd
 	}
-	if total == 0 {
-		return in, 0
+	return in, count
+}
+
+func scrubSanitizePatterns(in string) (string, int) {
+	scrubbed, count := scrubCredentialTextRuntime(in, nil)
+	if next, n := scrubTokenPatternsRuntime(scrubbed, nil); n > 0 {
+		scrubbed = next
+		count += n
 	}
-	return b.String(), total
+	return scrubbed, count
 }
 
 func digitCountAtLeast(s string, want int) bool {
@@ -712,7 +262,7 @@ func digitCountAtLeast(s string, want int) bool {
 }
 
 // sanitizePlainRules applies the non-JSON text redaction floor: vault exact
-// secrets plus regex header/credential/PII scrubbing.
+// secrets plus the structural credential scanner and PII scrubbing.
 func sanitizePlainRules(in string, redactor *vault.Redactor, opts SanitizeOptions) (string, int, []string) {
 	return sanitizePlainRulesWithRuntime(in, redactor, opts, nil)
 }
@@ -724,23 +274,17 @@ func sanitizePlainRulesWithRuntime(in string, redactor *vault.Redactor, opts San
 	if out != in {
 		count++
 	}
-	if strings.ContainsAny(out, "\r\n") {
-		if folded := foldHeaderContinuations(out); folded != out {
-			out = folded
-			count++
-		}
-		if scrubbed, n := scrubUnquotedAssignmentContinuationsRuntime(out, rt); n > 0 {
-			out = scrubbed
-			count += n
-		}
+	// Apply the shared structural credential scanner BEFORE the vault
+	// redactor's default assignment patterns can strip a key and orphan
+	// continuation lines.
+	if scrubbed, n := scrubCredentialTextRuntime(out, rt); n > 0 {
+		out = scrubbed
+		count += n
 	}
 	if rt != nil && rt.expired() {
 		return out, count, warnings
 	}
-	// Apply our structural header/credential/multiline patterns BEFORE the
-	// vault redactor's default assignment patterns can strip a key and orphan
-	// continuation lines.
-	if scrubbed, n := scrubSanitizePatternsRuntime(out, rt); n > 0 {
+	if scrubbed, n := scrubTokenPatternsRuntime(out, rt); n > 0 {
 		out = scrubbed
 		count += n
 	}
@@ -754,7 +298,11 @@ func sanitizePlainRulesWithRuntime(in string, redactor *vault.Redactor, opts San
 		out = redacted
 		// Re-scan after the vault redactor only when it actually rewrote text:
 		// its default assignment patterns may have exposed a nested variant.
-		if scrubbed, n := scrubSanitizePatternsRuntime(out, rt); n > 0 {
+		if scrubbed, n := scrubCredentialTextRuntime(out, rt); n > 0 {
+			out = scrubbed
+			count += n
+		}
+		if scrubbed, n := scrubTokenPatternsRuntime(out, rt); n > 0 {
 			out = scrubbed
 			count += n
 		}
@@ -822,8 +370,6 @@ func sanitizeTextOnceWithRuntime(data []byte, redactor *vault.Redactor, opts San
 	return res, nil
 }
 
-var credentialPrefixPattern = regexp.MustCompile(`(?i)(?:` + authorizationHeaderPrefix + `|` + cookieHeaderPrefix + `|` + passwordAssignmentPrefix + `|` + apiKeyAssignmentPrefix + `|` + genericSecretAssignmentPrefix + `)`)
-
 var residualPlaceholderOnlyPattern = regexp.MustCompile(`(?i)^[\s\\"'\[\]]*$`)
 
 func isOnlyPlaceholderValue(s string) bool {
@@ -834,276 +380,10 @@ func isOnlyPlaceholderValue(s string) bool {
 	return residualPlaceholderOnlyPattern.MatchString(cleaned)
 }
 
-func findArrayValueEnd(line string) int {
-	depth := 0
-	var quote byte
-	for i := 0; i < len(line); i++ {
-		ch := line[i]
-		if quote != 0 {
-			if ch == quote {
-				quote = 0
-			}
-			continue
-		}
-		switch ch {
-		case '"', '\'':
-			quote = ch
-		case '[':
-			depth++
-		case ']':
-			depth--
-			if depth == 0 {
-				return i + 1
-			}
-		}
-	}
-	return -1
-}
-
-func residualAssignmentValueOK(rest string) bool {
-	if idx := strings.IndexAny(rest, "\r\n"); idx >= 0 {
-		rest = rest[:idx]
-	}
-	line := strings.TrimLeft(rest, " \t")
-	if line == "" || strings.Trim(line, " \t\\") == "" {
-		return true
-	}
-	// Quoted value: inspect only the value span so sibling JSON/object
-	// fields after a comma are checked independently.
-	probe := 0
-	for probe < len(line) && line[probe] == '\\' {
-		probe++
-	}
-	if probe < len(line) && (line[probe] == '"' || line[probe] == '\'') {
-		quote := line[probe]
-		if closeRel := strings.IndexByte(line[probe+1:], quote); closeRel >= 0 {
-			end := probe + 1 + closeRel + 1
-			for end < len(line) && line[end] == '\\' {
-				end++
-			}
-			if !isOnlyPlaceholderValue(line[:end]) {
-				return false
-			}
-			tail := strings.TrimSpace(line[end:])
-			return tail == "" || tail[0] == ',' || tail[0] == ';' || tail[0] == '}' || tail[0] == ']'
-		}
-		return isOnlyPlaceholderValue(line)
-	}
-	if line[0] == '[' {
-		if end := findArrayValueEnd(line); end > 0 {
-			for end < len(line) && line[end] == '\\' {
-				end++
-			}
-			if !isOnlyPlaceholderValue(line[:end]) {
-				return false
-			}
-			tail := strings.TrimSpace(line[end:])
-			return tail == "" || tail[0] == ',' || tail[0] == ';' || tail[0] == '}' || tail[0] == ']'
-		}
-	}
-	return isOnlyPlaceholderValue(line)
-}
-func residualPlainCredentialRegex(s string) bool {
-	matches := credentialPrefixPattern.FindAllStringIndex(s, -1)
-	for _, m := range matches {
-		if plainCredentialMatchIsSafeFalsePositive(s, m[0]) {
-			continue
-		}
-		if residualAssignmentValueOK(s[m[1]:]) {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
-func residualSimpleLine(line string) (residual bool, handled bool) {
-	content := strings.TrimRight(line, "\r\n")
-	pos := 0
-	for pos < len(content) && (content[pos] == ' ' || content[pos] == '\t') {
-		pos++
-	}
-	keyStart := pos
-	if pos >= len(content) || !((content[pos] >= 'a' && content[pos] <= 'z') || (content[pos] >= 'A' && content[pos] <= 'Z')) {
-		return false, false
-	}
-	for pos < len(content) && simpleAssignmentKeyByte(content[pos]) {
-		pos++
-	}
-	key := content[keyStart:pos]
-	for pos < len(content) && (content[pos] == ' ' || content[pos] == '\t') {
-		pos++
-	}
-	if pos >= len(content) || (content[pos] != ':' && content[pos] != '=') {
-		return false, false
-	}
-	if !isJSONSensitiveKey(key) {
-		return false, false
-	}
-	pos++
-	for pos < len(content) && (content[pos] == ' ' || content[pos] == '\t') {
-		pos++
-	}
-	if pos >= len(content) {
-		return false, false
-	}
-	valueStart := pos
-	rest := content[valueStart:]
-	if isSimplePlaceholderExact(rest) {
-		return false, true
-	}
-	if rest[0] == '\'' || rest[0] == '"' {
-		quote := rest[0]
-		closeRel := strings.IndexByte(rest[1:], quote)
-		if closeRel < 0 {
-			return false, false
-		}
-		end := 1 + closeRel + 1
-		inner := rest[1 : end-1]
-		if strings.ContainsAny(inner, "\\") {
-			return false, false
-		}
-		if isSimplePlaceholderExact(inner) {
-			tail := strings.TrimSpace(rest[end:])
-			if tail == "" || tail[0] == ',' || tail[0] == ';' || tail[0] == '}' || tail[0] == ']' {
-				return false, true
-			}
-		}
-		return true, true
-	}
-	for i := 0; i < len(rest); i++ {
-		ch := rest[i]
-		if ch == ' ' || ch == '\t' {
-			continue
-		}
-		if ch == '[' || ch == ']' || ch == '\\' || ch == ',' || ch == ';' || ch == '<' || ch == '>' {
-			return false, false
-		}
-		break
-	}
-	if isSimplePlaceholderExact(rest) {
-		return false, true
-	}
-	return true, true
-}
-
-func lineStartsAssignmentSeparator(line string) bool {
-	trimmed := strings.TrimSpace(line)
-	trimmed = strings.TrimLeft(trimmed, "\\")
-	return len(trimmed) > 0 && (trimmed[0] == ':' || trimmed[0] == '=')
-}
-
-func nextNonBlankLine(in string, start int) (int, int, bool) {
-	for start < len(in) {
-		lineEnd := len(in)
-		if j := strings.IndexByte(in[start:], '\n'); j >= 0 {
-			lineEnd = start + j + 1
-		}
-		if strings.TrimSpace(in[start:lineEnd]) != "" {
-			return start, lineEnd, true
-		}
-		start = lineEnd
-	}
-	return 0, 0, false
-}
-
-func keywordHasOwnSeparator(line string, keywordEnd int) bool {
-	rest := line[keywordEnd:]
-	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
-		rest = rest[:nl]
-	}
-	pos := 0
-	for pos < len(rest) {
-		advanced := false
-		for pos < len(rest) && (rest[pos] == ' ' || rest[pos] == '\t' || rest[pos] == '\\') {
-			pos++
-			advanced = true
-		}
-		if strings.HasPrefix(rest[pos:], redactedSecretPlaceholder) {
-			pos += len(redactedSecretPlaceholder)
-			advanced = true
-			continue
-		}
-		if strings.HasPrefix(rest[pos:], "[REDACTED]") {
-			pos += len("[REDACTED]")
-			advanced = true
-			continue
-		}
-		if pos < len(rest) && (rest[pos] == '"' || rest[pos] == '\'') {
-			pos++
-			advanced = true
-			continue
-		}
-		if !advanced {
-			break
-		}
-	}
-	return pos < len(rest) && (rest[pos] == ':' || rest[pos] == '=')
-}
-
-func lineHasKeywordWithoutSeparator(line string) bool {
-	if !strings.ContainsAny(line, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") {
-		return false
-	}
-	matches := credentialKeywordPattern.FindAllStringIndex(line, -1)
-	for _, m := range matches {
-		if plainCredentialMatchIsSafeFalsePositive(line, m[0]) {
-			continue
-		}
-		if !keywordHasOwnSeparator(line, m[1]) {
-			return true
-		}
-	}
-	return false
-}
 func residualPlainCredential(s string) bool {
-	if s == "" {
-		return false
-	}
-	if !strings.Contains(s, "\n") {
-		if _, ok := credentialTriggerLower(s); !ok {
-			return false
-		}
-		if res, ok := residualSimpleLine(s); ok {
-			return res
-		}
-		return residualPlainCredentialRegex(s)
-	}
-	if _, ok := credentialTriggerLower(s); !ok && !strings.Contains(s, ":") && !strings.Contains(s, "=") {
-		return false
-	}
-	for i := 0; i < len(s); {
-		lineEnd := len(s)
-		if j := strings.IndexByte(s[i:], '\n'); j >= 0 {
-			lineEnd = i + j + 1
-		}
-		line := s[i:lineEnd]
-		if res, ok := residualSimpleLine(line); ok {
-			if res {
-				return true
-			}
-			i = lineEnd
-			continue
-		}
-		if lineHasKeywordWithoutSeparator(line) {
-			// A key and its own following separator can be split across lines;
-			// unrelated separators on this line (timestamps/log prefixes) must
-			// not suppress pairing.
-			if nextStart, nextEnd, found := nextNonBlankLine(s, lineEnd); found && lineStartsAssignmentSeparator(s[nextStart:nextEnd]) {
-				if residualPlainCredentialRegex(line + s[nextStart:nextEnd]) {
-					return true
-				}
-			}
-		}
-		if _, ok := credentialTriggerLower(line); ok {
-			if residualPlainCredentialRegex(line) {
-				return true
-			}
-		}
-		i = lineEnd
-	}
-	return false
+	return credentialTextHasResidual(s)
 }
+
 func residualPII(s string, opts SanitizeOptions) bool {
 	if !opts.RedactPII || s == "" {
 		return false
@@ -1119,7 +399,7 @@ func residualTokenPattern(s string) bool {
 		return false
 	}
 	lower := strings.ToLower(s)
-	if !sanitizePatternGroups[2].matches(lower) {
+	if !tokenPatternsMatchLower(lower) {
 		return false
 	}
 	for _, p := range tokenSanitizePatternList {
@@ -1136,14 +416,6 @@ func residualPlainText(s string, opts SanitizeOptions) bool {
 	}
 	if stripFormatChars(s) != s {
 		return true
-	}
-	if folded := foldHeaderContinuations(s); folded != s {
-		return true
-	}
-	if strings.Contains(s, "\n") {
-		if _, n := scrubUnquotedAssignmentContinuations(s); n > 0 {
-			return true
-		}
 	}
 	if residualPII(s, opts) || residualTokenPattern(s) {
 		return true
