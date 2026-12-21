@@ -99,13 +99,36 @@ export const apiPaths = {
     `/api/v1/runs/${encodeId(id)}/report/export${queryString({lang: params.lang})}`,
   runEvents: (id) => `/api/v1/runs/${encodeId(id)}/events`,
 
-  // Generated report listing.
+  // Generated report listing (legacy M5 list + U4 profile list filters).
   reportsList: (params = {}) =>
     `/api/v1/reports${queryString({
       engagement_id: params.engagement_id,
       limit: params.limit,
       offset: params.offset,
+      source: params.source,
+      run_id: params.run_id,
+      profile: params.profile,
+      language: params.language,
     })}`,
+  reportsCreate: () => '/api/v1/reports',
+  reportProfile: (id) => `/api/v1/reports/${encodeId(id)}`,
+  reportProfileExport: (id, params = {}) =>
+    `/api/v1/reports/${encodeId(id)}/export${queryString({
+      format: params.format,
+      lang: params.lang,
+      include_evidence: params.include_evidence,
+      redact_pii: params.redact_pii,
+    })}`,
+  pocPackage: (id) => `/api/v1/pocs/${encodeId(id)}/package`,
+  pocReplays: (id) => `/api/v1/pocs/${encodeId(id)}/replays`,
+  pocRuns: (params = {}) =>
+    `/api/v1/poc-runs${queryString({
+      finding_id: params.finding_id,
+      poc_id: params.poc_id,
+      limit: params.limit,
+    })}`,
+  pocs: (params = {}) =>
+    `/api/v1/pocs${queryString({finding_id: params.finding_id, limit: params.limit})}`,
 
   // V2 topology, assets and segments.
   engagementTopology: (id) => `/api/v1/engagements/${encodeId(id)}/topology`,

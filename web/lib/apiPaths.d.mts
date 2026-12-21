@@ -44,6 +44,23 @@ export type ReportsListQuery = {
   engagement_id?: string;
   limit?: number | string;
   offset?: number | string;
+  source?: string;
+  run_id?: string;
+  profile?: string;
+  language?: string;
+};
+
+export type ReportProfileExportQuery = {
+  format?: string;
+  lang?: string;
+  include_evidence?: boolean | string;
+  redact_pii?: boolean | string;
+};
+
+export type POCListQuery = {
+  finding_id?: string;
+  poc_id?: string;
+  limit?: number | string;
 };
 
 export type ReportExportQuery = {
@@ -210,6 +227,13 @@ export type ApiPaths = {
   runReportExport: (id: string, params?: ReportExportQuery) => string;
   runEvents: (id: string) => string;
   reportsList: (params?: ReportsListQuery) => string;
+  reportsCreate: () => string;
+  reportProfile: (id: string) => string;
+  reportProfileExport: (id: string, params?: ReportProfileExportQuery) => string;
+  pocPackage: (id: string) => string;
+  pocReplays: (id: string) => string;
+  pocRuns: (params?: POCListQuery) => string;
+  pocs: (params?: POCListQuery) => string;
   engagementTopology: (id: string) => string;
   engagementAssets: (id: string) => string;
   engagementSegments: (id: string) => string;
