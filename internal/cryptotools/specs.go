@@ -9,6 +9,9 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"sync"
+
+	"github.com/tyler-smith/go-bip39"
 
 	"pwnix/internal/cryptoproof/lab"
 	"pwnix/internal/domain"
@@ -203,42 +206,94 @@ func DecodeStrict(raw json.RawMessage, dst any) error {
 }
 
 var (
-	evmKeyPattern       = regexp.MustCompile(`0[xX][0-9a-fA-F]{64}`)
-	sha256HashPattern   = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	approvalHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	knownIDPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
-	passwordRefPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$`)
+	evmKeyPattern             = regexp.MustCompile(`0[xX][0-9a-fA-F]{64}`)
+	bareHexSecretPattern      = regexp.MustCompile(`\b[0-9a-fA-F]{64}\b`)
+	xprvSecretPattern         = regexp.MustCompile(`(?i)\b[xtyz]prv[1-9A-HJ-NP-Za-km-z]{20,}\b`)
+	wifSecretPattern          = regexp.MustCompile(`\b[5KL][1-9A-HJ-NP-Za-km-z]{50,52}\b`)
+	solanaSecretPattern       = regexp.MustCompile(`\b[1-9A-HJ-NP-Za-km-z]{80,120}\b`)
+	solanaKeypairArrayPattern = regexp.MustCompile(`\[\s*(?:[0-9]{1,3}\s*,\s*){31,}[0-9]{1,3}\s*\]`)
+	flagValuePattern          = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]{1,31}\{[^{}\r\n]{1,512}\})`)
+	base64SecretPattern       = regexp.MustCompile(`\b[A-Za-z0-9+/]{86,}={0,2}\b`)
+	secretAssignmentPattern   = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])(private_key|seed_phrase|mnemonic|password|secret)\s*[:=]`)
+	wordTokenPattern          = regexp.MustCompile(`[A-Za-z]+`)
+	sha256HashPattern         = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	approvalHashPattern       = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	knownIDPattern            = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	passwordRefPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$`)
+
+	bip39WordOnce sync.Once
+	bip39Words    map[string]struct{}
 )
+
+func isBIP39WordToken(word string) bool {
+	bip39WordOnce.Do(func() {
+		bip39Words = map[string]struct{}{}
+		for _, w := range bip39.GetWordList() {
+			bip39Words[w] = struct{}{}
+		}
+	})
+	_, ok := bip39Words[strings.ToLower(word)]
+	return ok
+}
+
+// mnemonicRuns returns byte spans of 12+ consecutive BIP39 words separated by
+// whitespace. It is used for both strict rejection and error redaction.
+func mnemonicRuns(value string) [][2]int {
+	locs := wordTokenPattern.FindAllStringIndex(value, -1)
+	var out [][2]int
+	runStart := -1
+	runWords := 0
+	runLastEnd := -1
+	flush := func() {
+		if runWords >= 12 {
+			out = append(out, [2]int{runStart, runLastEnd})
+		}
+		runStart = -1
+		runWords = 0
+		runLastEnd = -1
+	}
+	for _, loc := range locs {
+		token := value[loc[0]:loc[1]]
+		isWord := isBIP39WordToken(token)
+		if isWord && runWords > 0 {
+			between := value[runLastEnd:loc[0]]
+			if strings.Trim(between, " \t\r\n") != "" {
+				flush()
+			}
+		}
+		if isWord {
+			if runWords == 0 {
+				runStart = loc[0]
+			}
+			runWords++
+			runLastEnd = loc[1]
+			continue
+		}
+		flush()
+	}
+	flush()
+	return out
+}
+
+func containsMnemonicRun(value string) bool {
+	return len(mnemonicRuns(value)) > 0
+}
 
 func isSecretLike(value string) bool {
 	if value == "" {
 		return false
 	}
-	if evmKeyPattern.MatchString(value) {
+	if evmKeyPattern.MatchString(value) || bareHexSecretPattern.MatchString(value) ||
+		xprvSecretPattern.MatchString(value) || wifSecretPattern.MatchString(value) ||
+		solanaSecretPattern.MatchString(value) || solanaKeypairArrayPattern.MatchString(value) ||
+		flagValuePattern.MatchString(value) || base64SecretPattern.MatchString(value) ||
+		secretAssignmentPattern.MatchString(value) || containsMnemonicRun(value) {
 		return true
 	}
 	lower := strings.ToLower(value)
-	if strings.HasPrefix(lower, "xprv") || strings.HasPrefix(lower, "yprv") || strings.HasPrefix(lower, "zprv") {
+	if strings.Contains(lower, "-----begin") || strings.Contains(lower, "mnemonic=") ||
+		strings.Contains(lower, "seed_phrase=") || strings.Contains(lower, "private_key=") {
 		return true
-	}
-	if strings.Contains(lower, "private_key=") || strings.Contains(lower, "-----begin") ||
-		strings.Contains(lower, "flag{") || strings.Contains(lower, "ctf{") ||
-		strings.Contains(lower, "seed_phrase=") ||
-		strings.Contains(lower, "password=") || strings.Contains(lower, "secret=") {
-		return true
-	}
-	// WIF-like base58 secret (51/52 chars starting with 5/K/L).
-	if len(value) >= 50 && len(value) <= 53 && (value[0] == '5' || value[0] == 'K' || value[0] == 'L') {
-		allBase58 := true
-		for _, r := range value {
-			if !(r >= '1' && r <= '9' || r >= 'A' && r <= 'H' || r >= 'J' && r <= 'N' || r >= 'P' && r <= 'Z' || r >= 'a' && r <= 'k' || r >= 'm' && r <= 'z') {
-				allBase58 = false
-				break
-			}
-		}
-		if allBase58 {
-			return true
-		}
 	}
 	return false
 }

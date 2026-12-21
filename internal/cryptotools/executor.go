@@ -41,8 +41,21 @@ type KeyScanSource interface {
 // can inject a runtime checker to fail closed on missing images.
 type ImageStatusFunc func(ctx context.Context, chain impactproof.Chain) (available bool, reason string)
 
-// LabContextFunc optionally resolves specialist lab context for lab_replay.
-type LabContextFunc func(ctx context.Context, req engine.InternalToolRequest) bool
+// LabVerifier verifies that labID is an active, isolated lab record bound to
+// the engagement and run. Task 10 can inject a verifier backed by the Task 6
+// crypto lab provisioner; when nil, the executor verifies the persisted
+// campaign_labs record (status, engagement, run and isolation markers).
+type LabVerifier interface {
+	VerifyLabContext(ctx context.Context, labID, engagementID, runID string) error
+}
+
+// LabVerifierFunc adapts a function to LabVerifier.
+type LabVerifierFunc func(ctx context.Context, labID, engagementID, runID string) error
+
+// VerifyLabContext implements LabVerifier.
+func (f LabVerifierFunc) VerifyLabContext(ctx context.Context, labID, engagementID, runID string) error {
+	return f(ctx, labID, engagementID, runID)
+}
 
 // SecretResolver resolves a non-secret password_ref to a transient passphrase.
 // The resolved value is never placed in args, output or errors.
@@ -64,13 +77,15 @@ type Executor struct {
 	Now            func() time.Time
 	SecretResolver SecretResolver
 	ImageStatus    ImageStatusFunc
-	LabContext     LabContextFunc
+	LabVerifier    LabVerifier
 }
 
 type labContextKey struct{}
 type labContextValue struct{ labID string }
 
-// WithLabContext marks ctx as an isolated lab context for lab_replay.
+// WithLabContext attaches an untrusted lab_id hint to ctx. The hint is never
+// sufficient by itself: handleKeyScan must verify it through LabVerifier or the
+// persisted isolated lab record before lab_replay can scan.
 func WithLabContext(ctx context.Context, labID string) context.Context {
 	if ctx == nil {
 		ctx = context.Background()
@@ -101,14 +116,114 @@ func (e *Executor) nowUTC() time.Time {
 	return time.Now().UTC()
 }
 
-func (e *Executor) labContext(ctx context.Context, req engine.InternalToolRequest) (bool, string) {
-	if id, ok := LabContextID(ctx); ok {
-		return true, id
+func labContextError(reason string) error {
+	if strings.TrimSpace(reason) == "" {
+		reason = "lab_replay requires a verified isolated lab context"
 	}
-	if e != nil && e.LabContext != nil && e.LabContext(ctx, req) {
-		return true, "lab-context"
+	return &engine.RolePolicyError{
+		Role:   agents.RoleLabReplay,
+		Code:   engine.RolePolicyCodeLabContextRequired,
+		Reason: reason,
 	}
-	return false, ""
+}
+
+func (e *Executor) verifyStoredLabContext(ctx context.Context, labID, engagementID, runID string) error {
+	if e == nil || e.Store == nil {
+		return errors.New("lab store is not configured")
+	}
+	lab, err := e.Store.GetCampaignLab(ctx, labID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errors.New("lab record not found")
+		}
+		return err
+	}
+	if lab.EngagementID != engagementID {
+		return errors.New("lab belongs to a foreign engagement")
+	}
+	switch lab.Status {
+	case domain.LabReady, domain.LabRunning, domain.LabVerified:
+	default:
+		return fmt.Errorf("lab status %s is not ready/running/verified", lab.Status)
+	}
+	var spec map[string]any
+	if err := json.Unmarshal([]byte(lab.SpecJSON), &spec); err != nil || spec == nil {
+		return errors.New("lab spec is not a valid JSON object")
+	}
+	refs := map[string]any{}
+	if strings.TrimSpace(lab.RuntimeRefsJSON) != "" {
+		if err := json.Unmarshal([]byte(lab.RuntimeRefsJSON), &refs); err != nil {
+			return errors.New("lab runtime refs are malformed")
+		}
+	}
+	internalNet, ok := refs["internal_network"].(bool)
+	if !ok || !internalNet {
+		return errors.New("lab record is not marked internal_network=true")
+	}
+	egress, ok := refs["external_egress"].(bool)
+	if !ok || egress {
+		return errors.New("lab record is not marked external_egress=false")
+	}
+	if env, ok := refs["environment"].(string); ok && env != "lab" {
+		return errors.New("lab record environment is not lab")
+	}
+	isolatedNetwork := false
+	if network, ok := refs["network"].(string); ok && strings.TrimSpace(network) != "" {
+		isolatedNetwork = true
+	}
+	if labels, ok := refs["labels"].(map[string]any); ok {
+		if iso, ok := labels["lab.isolation"].(string); ok && iso == "internal" {
+			isolatedNetwork = true
+		}
+	}
+	if !isolatedNetwork {
+		return errors.New("lab record has no isolated internal network")
+	}
+	boundRun := ""
+	if v, ok := refs["run_id"].(string); ok {
+		boundRun = strings.TrimSpace(v)
+	}
+	if boundRun == "" && strings.TrimSpace(lab.PlanID) != "" {
+		plan, perr := e.Store.GetCampaignPlan(ctx, lab.PlanID)
+		if perr != nil {
+			if !errors.Is(perr, store.ErrNotFound) {
+				return perr
+			}
+		} else {
+			if plan.EngagementID != engagementID {
+				return errors.New("lab plan belongs to a foreign engagement")
+			}
+			boundRun = strings.TrimSpace(plan.RunID)
+		}
+	}
+	if strings.TrimSpace(runID) == "" || boundRun == "" || boundRun != strings.TrimSpace(runID) {
+		return errors.New("lab run binding does not match")
+	}
+	return nil
+}
+
+func (e *Executor) verifyLabContext(ctx context.Context, req engine.InternalToolRequest, args KeyScanArgs) (string, error) {
+	labID, ok := LabContextID(ctx)
+	if !ok || strings.TrimSpace(labID) == "" {
+		return "", labContextError("lab_replay requires an isolated lab context hint")
+	}
+	runID := strings.TrimSpace(args.RunID)
+	if runID == "" {
+		runID = strings.TrimSpace(req.RunID)
+	}
+	if strings.TrimSpace(args.EngagementID) == "" || runID == "" {
+		return "", labContextError("lab_replay requires a verified lab engagement and run binding")
+	}
+	if e != nil && e.LabVerifier != nil {
+		if err := e.LabVerifier.VerifyLabContext(ctx, labID, args.EngagementID, runID); err != nil {
+			return "", labContextError("lab_replay lab verifier rejected context: " + sanitizeErrorText(err.Error()))
+		}
+		return labID, nil
+	}
+	if err := e.verifyStoredLabContext(ctx, labID, args.EngagementID, runID); err != nil {
+		return "", labContextError("lab_replay requires a verified isolated lab context: " + sanitizeErrorText(err.Error()))
+	}
+	return labID, nil
 }
 
 func roleAllowed(toolName, role string) bool {
@@ -130,16 +245,19 @@ func (e *Executor) Execute(ctx context.Context, req engine.InternalToolRequest) 
 }
 
 func (e *Executor) execute(ctx context.Context, toolName string, req engine.InternalToolRequest) (engine.InternalToolResult, error) {
-	if strings.TrimSpace(toolName) == "" {
-		toolName = req.ToolName
+	toolName = strings.TrimSpace(toolName)
+	if toolName == "" {
+		toolName = strings.TrimSpace(req.ToolName)
 	}
-	if strings.TrimSpace(toolName) == "" {
+	if toolName == "" {
 		return engine.InternalToolResult{}, errors.New("cryptotools: tool name is required")
 	}
 	role := strings.TrimSpace(req.Role)
 	if role == "" {
 		return engine.InternalToolResult{}, errors.New("cryptotools: role is required")
 	}
+	req.Role = role
+	req.ToolName = toolName
 	if !roleAllowed(toolName, role) {
 		return engine.InternalToolResult{}, fmt.Errorf("cryptotools: tool %q is not allowed for role %q", toolName, role)
 	}
@@ -248,12 +366,23 @@ func capabilityReason(err error) (string, bool) {
 
 var (
 	redactHexPattern = regexp.MustCompile(`[0-9a-fA-F]{64,}`)
-	redactWIFPattern = regexp.MustCompile(`\b[5KL][1-9A-HJ-NP-Za-km-z]{50,52}\b`)
 )
 
 func sanitizeErrorText(msg string) string {
+	msg = evmKeyPattern.ReplaceAllString(msg, "[REDACTED]")
 	msg = redactHexPattern.ReplaceAllString(msg, "[REDACTED]")
-	msg = redactWIFPattern.ReplaceAllString(msg, "[REDACTED]")
+	msg = xprvSecretPattern.ReplaceAllString(msg, "[REDACTED]")
+	msg = wifSecretPattern.ReplaceAllString(msg, "[REDACTED]")
+	msg = solanaSecretPattern.ReplaceAllString(msg, "[REDACTED]")
+	msg = solanaKeypairArrayPattern.ReplaceAllString(msg, "[REDACTED]")
+	msg = flagValuePattern.ReplaceAllString(msg, "[REDACTED]")
+	msg = base64SecretPattern.ReplaceAllString(msg, "[REDACTED]")
+	msg = secretAssignmentPattern.ReplaceAllString(msg, "[REDACTED]")
+	// Redact BIP39 mnemonic runs from the end so byte spans stay valid.
+	runs := mnemonicRuns(msg)
+	for i := len(runs) - 1; i >= 0; i-- {
+		msg = msg[:runs[i][0]] + "[REDACTED]" + msg[runs[i][1]:]
+	}
 	return msg
 }
 
@@ -430,25 +559,26 @@ type keyScanOutput struct {
 }
 
 func (e *Executor) handleKeyScan(ctx context.Context, req engine.InternalToolRequest, args KeyScanArgs) (engine.InternalToolResult, error) {
+	if e == nil || e.Store == nil {
+		return engine.InternalToolResult{}, errors.New("cryptotools: store is not configured")
+	}
+	if strings.TrimSpace(req.EngagementID) == "" || strings.TrimSpace(req.EngagementID) != strings.TrimSpace(args.EngagementID) {
+		return engine.InternalToolResult{}, errors.New("cryptotools: crypto_key_scan engagement_id does not match the active request engagement")
+	}
+	if _, err := e.loadAuthorizedEngagement(ctx, args.EngagementID); err != nil {
+		return engine.InternalToolResult{}, err
+	}
 	var labID string
-	isLabReplay := req.Role == agents.RoleLabReplay
+	isLabReplay := strings.TrimSpace(req.Role) == agents.RoleLabReplay
 	if isLabReplay {
-		ok, id := e.labContext(ctx, req)
-		if !ok {
-			return engine.InternalToolResult{}, &engine.RolePolicyError{
-				Role: agents.RoleLabReplay, Code: engine.RolePolicyCodeLabContextRequired,
-				Reason: "crypto_key_scan requires an isolated lab context for lab_replay",
-			}
+		id, err := e.verifyLabContext(ctx, req, args)
+		if err != nil {
+			return engine.InternalToolResult{}, err
 		}
 		labID = id
 	}
-	if e == nil || e.Scanner == nil {
+	if e.Scanner == nil {
 		return capabilitySkipResult("scanner", SkipScannerUnavailable), nil
-	}
-	if e.Store != nil {
-		if _, err := e.loadAuthorizedEngagement(ctx, args.EngagementID); err != nil {
-			return engine.InternalToolResult{}, err
-		}
 	}
 	password := ""
 	if args.PasswordRef != "" {
@@ -1003,6 +1133,17 @@ type capabilityProbeOutput struct {
 	Skipped      []probeSkipped    `json:"skipped"`
 }
 
+var registryCapabilityNames = []string{
+	"rpc", "signer", "token_enum", "keystore_decrypt", "frida",
+	"anvil", "hardhat", "solana_validator", "bitcoind",
+	"verifier", "independent_rpc", "token2022", "wallet_dat_parser",
+}
+
+// RegistryCapabilities returns the canonical §14 capability registry names.
+func RegistryCapabilities() []string {
+	return append([]string(nil), registryCapabilityNames...)
+}
+
 func normalizeCapabilityReason(reason string) string {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
@@ -1024,6 +1165,9 @@ func (e *Executor) chainImageStatus(ctx context.Context, chain impactproof.Chain
 func (e *Executor) handleCapabilityProbe(ctx context.Context, req engine.InternalToolRequest, args CapabilityProbeArgs) (engine.InternalToolResult, error) {
 	if e == nil || e.Store == nil {
 		return engine.InternalToolResult{}, errors.New("cryptotools: store is not configured")
+	}
+	if strings.TrimSpace(req.EngagementID) == "" || strings.TrimSpace(req.EngagementID) != strings.TrimSpace(args.EngagementID) {
+		return engine.InternalToolResult{}, errors.New("cryptotools: crypto_capability_probe engagement_id does not match the active request engagement")
 	}
 	eng, err := e.loadAuthorizedEngagement(ctx, args.EngagementID)
 	if err != nil {
@@ -1078,6 +1222,16 @@ func (e *Executor) handleCapabilityProbe(ctx context.Context, req engine.Interna
 			if status != "available" {
 				reason = normalizeCapabilityReason(reason)
 				out.Skipped = append(out.Skipped, probeSkipped{Chain: string(chain), Capability: name, Reason: reason})
+				if eerr := e.appendEvent(ctx, "crypto_capability_skip", eng.ID, "", map[string]any{
+					"engagement_id": eng.ID,
+					"chain":         string(chain),
+					"network":       string(network),
+					"capability":    name,
+					"status":        status,
+					"reason":        reason,
+				}); eerr != nil && persistErr == nil {
+					persistErr = eerr
+				}
 			}
 			out.Capabilities = append(out.Capabilities, probeCapability{
 				Chain: string(chain), Name: name, Status: status, Reason: reason,
@@ -1101,22 +1255,36 @@ func (e *Executor) handleCapabilityProbe(ctx context.Context, req engine.Interna
 			add("rpc", "unavailable", CapabilityUnavailable(SkipRPCNotConfigured))
 		} else {
 			for _, c := range insp.Capabilities() {
+				name := c.Name
+				if name == "solana_token2022" {
+					name = "token2022"
+				}
 				status := c.Status
 				if status == "" {
 					status = "unavailable"
 				}
-				add(c.Name, status, c.Reason)
+				add(name, status, c.Reason)
+			}
+			if !seen["rpc"] {
+				add("rpc", "unavailable", CapabilityUnavailable("rpc_capability_not_reported"))
 			}
 			probeCtx := impactproof.WithAdapterContext(cryptoproof.WithEngagementID(ctx, eng.ID), impactproof.AdapterContext{EngagementID: eng.ID, Chain: chain, Network: network})
 			if tv, ok := insp.(impactproof.TransactionVerifier); ok {
 				mode := tv.VerifierMode(probeCtx, network)
-				if mode == "" || mode == impactproof.VerificationModeDecodeOnly {
-					add("verifier", "unavailable", CapabilityUnavailable(SkipVerifierUnavailable))
-				} else {
+				switch mode {
+				case impactproof.VerificationModeIndependentRPC:
 					add("verifier", "available", mode)
+					add("independent_rpc", "available", mode)
+				case "", impactproof.VerificationModeDecodeOnly:
+					add("verifier", "unavailable", CapabilityUnavailable(SkipVerifierUnavailable))
+					add("independent_rpc", "unavailable", CapabilityUnavailable("independent_rpc_unavailable"))
+				default:
+					add("verifier", "available", mode)
+					add("independent_rpc", "unavailable", CapabilityUnavailable("independent_rpc_unavailable"))
 				}
 			} else {
 				add("verifier", "unavailable", CapabilityUnavailable(SkipVerifierUnavailable))
+				add("independent_rpc", "unavailable", CapabilityUnavailable("independent_rpc_unavailable"))
 			}
 		}
 		switch chain {
@@ -1150,6 +1318,102 @@ func (e *Executor) handleCapabilityProbe(ctx context.Context, req engine.Interna
 					reason = SkipBitcoindImageUnavailable
 				}
 				add("bitcoind", "unavailable", reason)
+			}
+		}
+		// Record the full §14 registry per chain with truthful fallbacks.
+		for _, name := range registryCapabilityNames {
+			if seen[name] {
+				continue
+			}
+			switch name {
+			case "rpc":
+				add("rpc", "unavailable", CapabilityUnavailable(SkipRPCNotConfigured))
+			case "signer":
+				add("signer", "unavailable", CapabilityUnavailable("signer_unavailable"))
+			case "token_enum":
+				if chain == impactproof.ChainBitcoin {
+					add("token_enum", "skipped", "skipped:non_bitcoin_asset")
+				} else if insp == nil {
+					add("token_enum", "unavailable", CapabilityUnavailable(SkipRPCNotConfigured))
+				} else {
+					add("token_enum", "unavailable", CapabilityUnavailable("token_enum_unavailable"))
+				}
+			case "keystore_decrypt":
+				if chain == impactproof.ChainEVM {
+					add("keystore_decrypt", "available", "builtin_go_keystore_decrypt")
+				} else {
+					add("keystore_decrypt", "skipped", "skipped:keystore_not_applicable")
+				}
+			case "frida":
+				if e.Scanner != nil && e.Scanner.Frida != nil {
+					add("frida", "available", "frida_adapter_configured")
+				} else {
+					add("frida", "unavailable", CapabilityUnavailable("frida_unavailable"))
+				}
+			case "anvil":
+				if chain != impactproof.ChainEVM {
+					add("anvil", "skipped", "skipped:not_applicable_chain")
+				} else {
+					ok, reason := e.chainImageStatus(ctx, chain)
+					if ok {
+						add("anvil", "available", "")
+					} else {
+						if strings.TrimSpace(reason) == "" {
+							reason = SkipAnvilImageUnavailable
+						}
+						add("anvil", "unavailable", reason)
+					}
+				}
+			case "hardhat":
+				if chain != impactproof.ChainEVM {
+					add("hardhat", "skipped", "skipped:not_applicable_chain")
+				} else {
+					add("hardhat", "skipped", CapabilityUnavailable(SkipHardhatImageUnavailable))
+				}
+			case "solana_validator":
+				if chain != impactproof.ChainSolana {
+					add("solana_validator", "skipped", "skipped:not_applicable_chain")
+				} else {
+					ok, reason := e.chainImageStatus(ctx, chain)
+					if ok {
+						add("solana_validator", "available", "")
+					} else {
+						if strings.TrimSpace(reason) == "" {
+							reason = SkipSolanaValidatorImageUnavailable
+						}
+						add("solana_validator", "unavailable", reason)
+					}
+				}
+			case "bitcoind":
+				if chain != impactproof.ChainBitcoin {
+					add("bitcoind", "skipped", "skipped:not_applicable_chain")
+				} else {
+					ok, reason := e.chainImageStatus(ctx, chain)
+					if ok {
+						add("bitcoind", "available", "")
+					} else {
+						if strings.TrimSpace(reason) == "" {
+							reason = SkipBitcoindImageUnavailable
+						}
+						add("bitcoind", "unavailable", reason)
+					}
+				}
+			case "verifier":
+				add("verifier", "unavailable", CapabilityUnavailable(SkipVerifierUnavailable))
+			case "independent_rpc":
+				add("independent_rpc", "unavailable", CapabilityUnavailable("independent_rpc_unavailable"))
+			case "token2022":
+				if chain == impactproof.ChainSolana {
+					add("token2022", "skipped", "skipped:token2022_unsupported")
+				} else {
+					add("token2022", "skipped", "skipped:not_applicable_chain")
+				}
+			case "wallet_dat_parser":
+				if chain == impactproof.ChainBitcoin {
+					add("wallet_dat_parser", "skipped", "skipped:wallet_dat_parser_unavailable")
+				} else {
+					add("wallet_dat_parser", "skipped", "skipped:not_applicable_chain")
+				}
 			}
 		}
 		if network == impactproof.NetworkMainnet {

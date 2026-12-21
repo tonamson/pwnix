@@ -3,8 +3,11 @@ package cryptotools
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -109,14 +112,152 @@ func newToolTestEnv(t *testing.T) *toolTestEnv {
 
 func (e *toolTestEnv) seedProof(id string, chain impactproof.Chain, network impactproof.Network, wallet string) domain.CryptoProofRun {
 	e.t.Helper()
+	return e.seedProofFull(id, chain, network, wallet, "", "", "")
+}
+
+func (e *toolTestEnv) seedProofFull(id string, chain impactproof.Chain, network impactproof.Network, wallet, findingID, destID, destAddr string) domain.CryptoProofRun {
+	e.t.Helper()
+	kind := domain.ProofLabSweep
+	if network == impactproof.NetworkMainnet {
+		kind = domain.ProofLiveSweep
+	}
 	run := domain.CryptoProofRun{
-		ID: id, EngagementID: e.eng.ID, Kind: domain.ProofLabSweep,
+		ID: id, EngagementID: e.eng.ID, Kind: kind,
 		Status: domain.ProofRequested, Chain: domain.Chain(chain), Network: domain.Network(network),
 		SourceKind: domain.SourceLab, SourceRef: "lab-1", WalletAddress: wallet,
+		KeyFindingID: findingID, DestinationID: destID, DestinationAddress: destAddr,
 		CreatedBy: "operator", CreatedAt: e.now, UpdatedAt: e.now,
 	}
 	require.NoError(e.t, e.st.CreateCryptoProofRun(e.ctx, run))
 	return run
+}
+
+func (e *toolTestEnv) enableMainnetCaps() {
+	e.t.Helper()
+	cfg, err := e.st.GetCryptoProofConfig(e.ctx, e.eng.ID)
+	require.NoError(e.t, err)
+	cfg.MainnetEnabled = true
+	cfg.CapsJSON = `{"amount_caps":{"mainnet":{"evm":"5000000000000000000"}},"fee_caps":{"evm":{"mainnet":{"max_fee_atomic":"100000000000","max_priority_fee_atomic":"10000000000","max_total_fee_atomic":"100000000000000000"}}}}`
+	cfg.UpdatedAt = e.now
+	require.NoError(e.t, e.st.UpsertCryptoProofConfig(e.ctx, *cfg))
+}
+
+func (e *toolTestEnv) seedMainnetRPCs() {
+	e.t.Helper()
+	for _, ep := range []domain.CryptoRPCEndpoint{
+		{ID: "rpc_v5_t9_exec", EngagementID: e.eng.ID, Chain: domain.ChainEVM, Network: domain.NetworkMainnet,
+			Kind: domain.RPCEndpointExecution, URLRef: "vault:exec-mainnet", ExpectedChainID: "1", Enabled: true, CreatedAt: e.now, UpdatedAt: e.now},
+		{ID: "rpc_v5_t9_verify", EngagementID: e.eng.ID, Chain: domain.ChainEVM, Network: domain.NetworkMainnet,
+			Kind: domain.RPCEndpointVerifier, URLRef: "vault:verify-mainnet", ExpectedChainID: "1", Enabled: true, CreatedAt: e.now, UpdatedAt: e.now},
+	} {
+		require.NoError(e.t, e.st.CreateCryptoRPCEndpoint(e.ctx, ep))
+	}
+}
+
+func (e *toolTestEnv) newPositiveExecutor(adapter *fakeChainAdapter, keyRaw []byte) (*Executor, *impactproof.Service, *approval.Service, *impactproof.Executor) {
+	e.t.Helper()
+	approvals := &approval.Service{Store: e.st, Now: e.nowFn}
+	sweep := &impactproof.Executor{
+		Store: e.st, Adapters: map[impactproof.Chain]impactproof.ChainAdapter{impactproof.ChainEVM: adapter},
+		Evidence: e.ev, Now: e.nowFn, ReceiptPollAttempts: 1, ReceiptPollInterval: time.Millisecond,
+	}
+	rawCopy := append([]byte(nil), keyRaw...)
+	impact := &impactproof.Service{
+		Store: e.st, Executor: sweep, Approvals: approvals, Evidence: e.ev,
+		Now: e.nowFn, Actor: "operator",
+		KeyProvider: func(context.Context, domain.CryptoProofRun, impactproof.SweepPlan) (impactproof.KeyMaterial, error) {
+			return impactproof.KeyMaterial{Format: "evm_private_key", Bytes: append([]byte(nil), rawCopy...)}, nil
+		},
+	}
+	ex := &Executor{
+		Store: e.st, Evidence: e.ev, Sweep: sweep, Impact: impact, Approvals: approvals,
+		Adapters: map[impactproof.Chain]impactproof.ChainAdapter{impactproof.ChainEVM: adapter},
+		Now:      e.nowFn,
+	}
+	return ex, impact, approvals, sweep
+}
+
+func (e *toolTestEnv) planWithHandler(ex *Executor, proofID, destID string) domain.CryptoProofRun {
+	e.t.Helper()
+	res, err := ex.Execute(e.ctx, engine.InternalToolRequest{
+		EngagementID: e.eng.ID, Role: agents.RoleExploit, ToolName: ToolSweepPlan,
+		CanonicalArgs: `{"proof_id":"` + proofID + `","destination_id":"` + destID + `"}`,
+	})
+	require.NoError(e.t, err)
+	out := decodeOutput(e.t, res)
+	require.Equal(e.t, "ok", out["status"])
+	proof, err := e.st.GetCryptoProofRun(e.ctx, proofID)
+	require.NoError(e.t, err)
+	plans, err := e.st.ListCryptoSweepPlansByProofRun(e.ctx, proofID)
+	require.NoError(e.t, err)
+	require.Len(e.t, plans, 1)
+	return *proof
+}
+
+func executeHandlerArgs(proof domain.CryptoProofRun, planID string) map[string]any {
+	return map[string]any{
+		"proof_id": proof.ID, "plan_id": planID, "intent_hash": proof.IntentHash,
+	}
+}
+
+func (e *toolTestEnv) planIDForProof(proofID string) string {
+	e.t.Helper()
+	plans, err := e.st.ListCryptoSweepPlansByProofRun(e.ctx, proofID)
+	require.NoError(e.t, err)
+	require.NotEmpty(e.t, plans)
+	return plans[len(plans)-1].ID
+}
+
+func (e *toolTestEnv) seedFinding(proofID, address string, raw []byte, chain domain.Chain) domain.CryptoWalletFinding {
+	e.t.Helper()
+	rawCopy := append([]byte(nil), raw...)
+	sum := sha256.Sum256(rawCopy)
+	rawSHA := "sha256:" + hex.EncodeToString(sum[:])
+	fp := hex.EncodeToString(sum[:])[:32]
+	sourceRef := fmt.Sprintf("https://target.example/findings/%s/key", proofID)
+	cap, err := e.ev.Capture(e.ctx, evidence.CaptureRequest{
+		EngagementID: e.eng.ID, RunID: proofID, Class: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindPrivateKey, Format: string(domain.KeyFormatEVMPrivateKey),
+		Chain: string(chain), Address: address, Source: "test.config", SourceRef: sourceRef,
+		Data: rawCopy, ProvenanceJSON: json.RawMessage(`{"test":"v5-t9"}`),
+		RequestExemptionScopes: []string{domain.EvidenceScopeVerifier},
+		CapturedBy:             "operator", KeyFingerprint: fp,
+	})
+	require.NoError(e.t, err)
+	finding := domain.CryptoWalletFinding{
+		ID: "find_" + proofID, EngagementID: e.eng.ID,
+		ProofRunID: proofID, EvidenceID: cap.ID, SourceKind: domain.SourceLab,
+		SourceRef: sourceRef, Format: domain.KeyFormatEVMPrivateKey, Chain: chain,
+		Address: address, KeyFingerprint: fp, RawSHA256: rawSHA,
+		MaskedPreview: cap.MaskedPreview, Confidence: 1, Validated: true,
+		ProvenanceJSON: `{"test":"v5-t9"}`, CreatedAt: e.now,
+	}
+	require.NoError(e.t, finding.Validate())
+	require.NoError(e.t, e.st.UpsertCryptoWalletFinding(e.ctx, finding))
+	loaded, err := e.st.GetCryptoWalletFinding(e.ctx, finding.ID)
+	require.NoError(e.t, err)
+	return *loaded
+}
+
+func (e *toolTestEnv) seedLabRecord(id, engagementID, status, runID string, isolated bool) domain.CampaignLab {
+	e.t.Helper()
+	refs := map[string]any{
+		"internal_network": isolated,
+		"external_egress":  !isolated,
+		"environment":      "lab",
+		"network":          "pwnix-crypto-lab-" + id,
+		"run_id":           runID,
+	}
+	refsJSON, err := json.Marshal(refs)
+	require.NoError(e.t, err)
+	lab := domain.CampaignLab{
+		ID: id, EngagementID: engagementID, Status: domain.LabStatus(status),
+		SpecJSON:            `{"kind":"source_build","source_artifact_id":"art-1","service_name":"fixture","port":8080}`,
+		CredentialsRefsJSON: "[]", RuntimeRefsJSON: string(refsJSON), EvidenceRefsJSON: "[]",
+		CreatedAt: e.now, UpdatedAt: e.now,
+	}
+	require.NoError(e.t, e.st.CreateCampaignLab(e.ctx, lab))
+	return lab
 }
 
 func (e *toolTestEnv) seedDestination(id string, chain impactproof.Chain, addr string) domain.CryptoDestination {
@@ -222,6 +363,11 @@ type fakeChainAdapter struct {
 	broadcastCalls int
 	receiptCalls   int
 	planErr        error
+	broadcastErr   error
+	signErr        error
+	signSeq        int
+	verifierMode   string
+	signedByHash   map[string]impactproof.DecodedTransaction
 	planSweepFn    func(context.Context, impactproof.SweepRequest) (impactproof.SweepPlan, error)
 }
 
@@ -259,19 +405,90 @@ func (f *fakeChainAdapter) PlanSweep(ctx context.Context, req impactproof.SweepR
 	}, nil
 }
 
-func (f *fakeChainAdapter) Sign(context.Context, impactproof.SweepPlan, impactproof.KeyMaterial) (impactproof.SignedTransaction, error) {
+func fakeTxHash(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return "0x" + hex.EncodeToString(sum[:])
+}
+
+func (f *fakeChainAdapter) Sign(_ context.Context, plan impactproof.SweepPlan, _ impactproof.KeyMaterial) (impactproof.SignedTransaction, error) {
 	f.signCalls++
-	return impactproof.SignedTransaction{}, errors.New("fake adapter: sign must not be called")
+	if f.signErr != nil {
+		return impactproof.SignedTransaction{}, f.signErr
+	}
+	var item impactproof.PlanItem
+	for _, it := range plan.Items {
+		if it.Transferable {
+			item = it
+			break
+		}
+	}
+	if item.AssetKind == "" {
+		return impactproof.SignedTransaction{}, errors.New("fake adapter: no transferable item")
+	}
+	f.signSeq++
+	fee := "1000"
+	nonce := fmt.Sprintf("%d", f.signSeq)
+	raw := []byte(fmt.Sprintf("fake-signed-tx|%s|%s|%s|%s|%s|%s|%s|%s|%s", plan.IntentHash, plan.FromAddress, plan.ToAddress, item.AssetKind, item.AssetID, item.AmountAtomic, fee, nonce, string(plan.Network)))
+	hash := fakeTxHash(raw)
+	decoded := impactproof.DecodedTransaction{
+		Chain: plan.Chain, Hash: hash, From: plan.FromAddress, To: plan.ToAddress,
+		Destination: plan.ToAddress, AssetKind: item.AssetKind, AssetID: item.AssetID,
+		AmountAtomic: item.AmountAtomic, FeeAtomic: fee, NonceOrBlockhash: nonce,
+		Method: "native_transfer",
+	}
+	if f.signedByHash == nil {
+		f.signedByHash = map[string]impactproof.DecodedTransaction{}
+	}
+	f.signedByHash[hash] = decoded
+	return impactproof.SignedTransaction{
+		Raw: raw, Hash: hash, NonceOrBlockhash: nonce, FeeAtomic: fee, IntentHash: plan.IntentHash,
+	}, nil
 }
 
-func (f *fakeChainAdapter) Broadcast(context.Context, impactproof.SignedTransaction) (impactproof.TxHash, error) {
+func (f *fakeChainAdapter) Broadcast(_ context.Context, signed impactproof.SignedTransaction) (impactproof.TxHash, error) {
 	f.broadcastCalls++
-	return "", errors.New("fake adapter: broadcast must not be called")
+	if f.broadcastErr != nil {
+		return "", f.broadcastErr
+	}
+	if len(signed.Raw) == 0 {
+		return "", impactproof.ErrTxConflict
+	}
+	return impactproof.TxHash(fakeTxHash(signed.Raw)), nil
 }
 
-func (f *fakeChainAdapter) Receipt(context.Context, impactproof.TxHash) (impactproof.TxReceipt, error) {
+func (f *fakeChainAdapter) Receipt(_ context.Context, hash impactproof.TxHash) (impactproof.TxReceipt, error) {
 	f.receiptCalls++
-	return impactproof.TxReceipt{}, errors.New("fake adapter: receipt must not be called")
+	return impactproof.TxReceipt{
+		TxHash: hash, BlockNumber: 1, BlockHash: "0xblock", Confirmations: 1,
+		Status: "success", FeeAtomic: "1000", RawResponseSHA256: testSHA(1),
+	}, nil
+}
+
+func (f *fakeChainAdapter) DecodeRawTransaction(_ context.Context, _ impactproof.Network, raw []byte) (impactproof.DecodedTransaction, error) {
+	hash := fakeTxHash(raw)
+	decoded, ok := f.signedByHash[hash]
+	if !ok {
+		return impactproof.DecodedTransaction{}, errors.New("fake adapter: unknown raw transaction")
+	}
+	return decoded, nil
+}
+
+func (f *fakeChainAdapter) VerifyTransaction(_ context.Context, req impactproof.VerifyTransactionRequest) (impactproof.OnChainVerification, error) {
+	return impactproof.OnChainVerification{
+		Receipt: impactproof.TxReceipt{
+			TxHash: impactproof.TxHash(req.TxHash), BlockNumber: 1, BlockHash: "0xblock",
+			Confirmations: 1, Status: "success", FeeAtomic: "1000", RawResponseSHA256: testSHA(1),
+		},
+		AfterBalances:     []impactproof.BalanceObservation{},
+		RawResponseSHA256: testSHA(1),
+	}, nil
+}
+
+func (f *fakeChainAdapter) VerifierMode(_ context.Context, _ impactproof.Network) string {
+	if f.verifierMode != "" {
+		return f.verifierMode
+	}
+	return impactproof.VerificationModeIndependentRPC
 }
 
 func decodeOutput(t *testing.T, res engine.InternalToolResult) map[string]any {
@@ -333,18 +550,61 @@ func TestLabReplayOnlyLabContext(t *testing.T) {
 	scanner := &cryptoproof.Scanner{Evidence: env.ev, Now: env.nowFn}
 	ex := &Executor{Store: env.st, Evidence: env.ev, Scanner: scanner, KeyScanSource: source, Now: env.nowFn}
 
-	args := `{"engagement_id":"` + env.eng.ID + `","source":"config","path":"config/key.env"}`
+	args := `{"engagement_id":"` + env.eng.ID + `","run_id":"run-lab-1","source":"config","path":"config/key.env"}`
 	_, err := ex.Execute(env.ctx, engine.InternalToolRequest{
-		EngagementID: env.eng.ID, Role: agents.RoleLabReplay, ToolName: ToolKeyScan, CanonicalArgs: args,
+		EngagementID: env.eng.ID, RunID: "run-lab-1", Role: agents.RoleLabReplay, ToolName: ToolKeyScan, CanonicalArgs: args,
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "lab_context_required")
 	require.Zero(t, source.calls, "lab_replay without lab context must not scan")
 
-	findings, err := env.st.ListCryptoWalletFindings(env.ctx, env.eng.ID)
-	require.NoError(t, err)
-	require.Empty(t, findings)
+	// A bare marker without a verified lab record must fail closed (no
+	// marker-only bypass).
+	markerOnly := WithLabContext(env.ctx, "lab-v5-t9")
+	_, err = ex.Execute(markerOnly, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, RunID: "run-lab-1", Role: " lab_replay ", ToolName: ToolKeyScan, CanonicalArgs: args,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "lab_context_required")
+	require.Zero(t, source.calls)
 
+	// Mismatched run, stopped status, non-isolated record, foreign engagement
+	// and wrong role all fail closed.
+	env.seedLabRecord("lab-wrong-run", env.eng.ID, string(domain.LabReady), "run-other", true)
+	_, err = ex.Execute(WithLabContext(env.ctx, "lab-wrong-run"), engine.InternalToolRequest{
+		EngagementID: env.eng.ID, RunID: "run-lab-1", Role: agents.RoleLabReplay, ToolName: ToolKeyScan, CanonicalArgs: args,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "lab_context_required")
+
+	env.seedLabRecord("lab-stopped", env.eng.ID, string(domain.LabStopped), "run-lab-1", true)
+	_, err = ex.Execute(WithLabContext(env.ctx, "lab-stopped"), engine.InternalToolRequest{
+		EngagementID: env.eng.ID, RunID: "run-lab-1", Role: agents.RoleLabReplay, ToolName: ToolKeyScan, CanonicalArgs: args,
+	})
+	require.Error(t, err)
+
+	env.seedLabRecord("lab-open", env.eng.ID, string(domain.LabReady), "run-lab-1", false)
+	_, err = ex.Execute(WithLabContext(env.ctx, "lab-open"), engine.InternalToolRequest{
+		EngagementID: env.eng.ID, RunID: "run-lab-1", Role: agents.RoleLabReplay, ToolName: ToolKeyScan, CanonicalArgs: args,
+	})
+	require.Error(t, err)
+
+	foreignEng := domain.Engagement{
+		ID: "eng-other", Name: "Foreign", Client: "owner", ContractRef: "contract-other",
+		AuthorizedBy: "owner", Status: domain.EngagementActive,
+		ValidFrom: env.now.Add(-time.Hour), ValidTo: env.now.Add(24 * time.Hour),
+		CreatedAt: env.now, UpdatedAt: env.now,
+	}
+	require.NoError(t, env.st.CreateEngagement(env.ctx, foreignEng))
+	env.seedLabRecord("lab-foreign", "eng-other", string(domain.LabReady), "run-lab-1", true)
+	_, err = ex.Execute(WithLabContext(env.ctx, "lab-foreign"), engine.InternalToolRequest{
+		EngagementID: env.eng.ID, RunID: "run-lab-1", Role: agents.RoleLabReplay, ToolName: ToolKeyScan, CanonicalArgs: args,
+	})
+	require.Error(t, err)
+
+	// Verified stored lab record (status ready/running/verified, engagement/run
+	// match, internal isolation) allows lab_replay even for a padded role.
+	env.seedLabRecord("lab-v5-t9", env.eng.ID, string(domain.LabReady), "run-lab-1", true)
 	labCtx := WithLabContext(env.ctx, "lab-v5-t9")
 	require.NoError(t, EnsureRegistered())
 	spec, ok := engine.LookupInternalTool(ToolKeyScan)
@@ -352,7 +612,7 @@ func TestLabReplayOnlyLabContext(t *testing.T) {
 	canonical, err := spec.Validate(json.RawMessage(args))
 	require.NoError(t, err)
 	res, err := ex.Execute(labCtx, engine.InternalToolRequest{
-		EngagementID: env.eng.ID, Role: agents.RoleLabReplay, ToolName: ToolKeyScan, CanonicalArgs: string(canonical),
+		EngagementID: env.eng.ID, RunID: "run-lab-1", Role: " lab_replay ", ToolName: ToolKeyScan, CanonicalArgs: string(canonical),
 	})
 	require.NoError(t, err)
 	out := decodeOutput(t, res)
@@ -369,6 +629,30 @@ func TestLabReplayOnlyLabContext(t *testing.T) {
 	require.Equal(t, "lab-v5-t9", capRow.LabID)
 	require.NotContains(t, res.Output, testEVMPrivateKeySentinel)
 
+	// Injected LabVerifier is a real verification hook and is called with the
+	// normalized lab/engagement/run tuple; false result fails closed.
+	verifierCalled := false
+	verEx := &Executor{Store: env.st, Evidence: env.ev, Scanner: scanner, KeyScanSource: source, Now: env.nowFn,
+		LabVerifier: LabVerifierFunc(func(_ context.Context, labID, engagementID, runID string) error {
+			verifierCalled = true
+			if labID == "lab-hook" && engagementID == env.eng.ID && runID == "run-lab-1" {
+				return nil
+			}
+			return errors.New("rejected")
+		})}
+	source.calls = 0
+	res, err = verEx.Execute(WithLabContext(env.ctx, "lab-hook"), engine.InternalToolRequest{
+		EngagementID: env.eng.ID, RunID: "run-lab-1", Role: agents.RoleLabReplay, ToolName: ToolKeyScan, CanonicalArgs: string(canonical),
+	})
+	require.NoError(t, err)
+	require.True(t, verifierCalled)
+	require.Equal(t, 1, source.calls)
+	_, err = verEx.Execute(WithLabContext(env.ctx, "lab-rejected"), engine.InternalToolRequest{
+		EngagementID: env.eng.ID, RunID: "run-lab-1", Role: agents.RoleLabReplay, ToolName: ToolKeyScan, CanonicalArgs: string(canonical),
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "lab_context_required")
+
 	// Non-specialist roles can scan target evidence without a lab context.
 	sourceTarget := &fakeKeyScanSource{data: []byte("EVM_PRIVATE_KEY=" + testEVMPrivateKeySentinel + "\n")}
 	exTarget := &Executor{Store: env.st, Evidence: env.ev, Scanner: scanner, KeyScanSource: sourceTarget, Now: env.nowFn}
@@ -379,6 +663,61 @@ func TestLabReplayOnlyLabContext(t *testing.T) {
 	out = decodeOutput(t, res)
 	require.Equal(t, "ok", out["status"])
 	require.NotContains(t, res.Output, testEVMPrivateKeySentinel)
+}
+
+func TestEngagementBindingAndNilStoreFailClosed(t *testing.T) {
+	env := newToolTestEnv(t)
+	source := &fakeKeyScanSource{data: []byte("EVM_PRIVATE_KEY=" + testEVMPrivateKeySentinel + "\n")}
+	scanner := &cryptoproof.Scanner{Evidence: env.ev, Now: env.nowFn}
+	ex := &Executor{Store: env.st, Evidence: env.ev, Scanner: scanner, KeyScanSource: source, Now: env.nowFn}
+	args := `{"engagement_id":"` + env.eng.ID + `","source":"config"}`
+	_, err := ex.Execute(env.ctx, engine.InternalToolRequest{
+		EngagementID: "eng-other", Role: agents.RoleExploit, ToolName: ToolKeyScan, CanonicalArgs: args,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "does not match")
+	require.Zero(t, source.calls)
+
+	// Whitespace-only role is invalid; padded valid role is normalized once.
+	_, err = ex.Execute(env.ctx, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, Role: "   ", ToolName: ToolKeyScan, CanonicalArgs: args,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "role is required")
+	res, err := ex.Execute(env.ctx, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, Role: " exploit ", ToolName: ToolKeyScan, CanonicalArgs: args,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "ok", decodeOutput(t, res)["status"])
+	require.Equal(t, 1, source.calls)
+
+	// Cross-engagement capability probe is rejected before any capability write.
+	probeEx := &Executor{Store: env.st, Now: env.nowFn}
+	probeArgs := `{"engagement_id":"` + env.eng.ID + `","chain":"evm","network":"lab_local"}`
+	_, err = probeEx.Execute(env.ctx, engine.InternalToolRequest{
+		EngagementID: "eng-other", Role: agents.RoleRecon, ToolName: ToolCapabilityProbe, CanonicalArgs: probeArgs,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "does not match")
+	caps, err := env.st.ListCryptoCapabilities(env.ctx, env.eng.ID)
+	require.NoError(t, err)
+	require.Empty(t, caps)
+
+	// Nil store fails closed for scan and probe (no auth bypass / skip path).
+	noStore := &Executor{Evidence: env.ev, Scanner: scanner, KeyScanSource: source, Now: env.nowFn}
+	_, err = noStore.Execute(env.ctx, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, Role: agents.RoleExploit, ToolName: ToolKeyScan, CanonicalArgs: args,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "store is not configured")
+	require.Equal(t, 1, source.calls)
+
+	noStoreProbe := &Executor{Now: env.nowFn}
+	_, err = noStoreProbe.Execute(env.ctx, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, Role: agents.RoleRecon, ToolName: ToolCapabilityProbe, CanonicalArgs: probeArgs,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "store is not configured")
 }
 
 func TestKeyScanHandlerLocalFixture(t *testing.T) {
@@ -710,6 +1049,15 @@ func TestCryptoCapabilityProbe(t *testing.T) {
 	require.Equal(t, "available", gotCaps["anvil"]["status"])
 	require.Equal(t, "skipped", gotCaps["hardhat"]["status"])
 	require.Equal(t, "capability_unavailable:hardhat_image_unavailable", gotCaps["hardhat"]["reason"])
+	require.Equal(t, "unavailable", gotCaps["frida"]["status"])
+	require.Equal(t, "capability_unavailable:frida_unavailable", gotCaps["frida"]["reason"])
+	require.Equal(t, "available", gotCaps["keystore_decrypt"]["status"])
+	require.Equal(t, "skipped", gotCaps["wallet_dat_parser"]["status"])
+	require.Equal(t, "available", gotCaps["independent_rpc"]["status"])
+	require.Equal(t, "skipped", gotCaps["token2022"]["status"])
+	for _, name := range RegistryCapabilities() {
+		require.Contains(t, gotCaps, name, "probe must record full §14 registry capability %s", name)
+	}
 	skipped := mapsField(t, out, "skipped")
 	hardhatSkip := false
 	for _, s := range skipped {
@@ -728,6 +1076,46 @@ func TestCryptoCapabilityProbe(t *testing.T) {
 	}
 	require.Equal(t, domain.CapabilityAvailable, names["anvil"])
 	require.Equal(t, domain.CapabilitySkipped, names["hardhat"])
+	for _, name := range RegistryCapabilities() {
+		_, ok := names[name]
+		require.True(t, ok, "persisted capability missing %s", name)
+	}
+	skipEvents, err := env.st.ListEventsFiltered(env.ctx, store.EventFilter{Kind: "crypto_capability_skip", Limit: 500})
+	require.NoError(t, err)
+	require.NotEmpty(t, skipEvents)
+	foundHardhatEvent := false
+	for _, ev := range skipEvents {
+		require.NotContains(t, ev.PayloadJSON, testEVMPrivateKeySentinel)
+		require.NotContains(t, ev.PayloadJSON, testFromAddress)
+		if strings.Contains(ev.PayloadJSON, `"capability":"hardhat"`) &&
+			strings.Contains(ev.PayloadJSON, "capability_unavailable:hardhat_image_unavailable") {
+			foundHardhatEvent = true
+		}
+	}
+	require.True(t, foundHardhatEvent, "skip event missing for hardhat")
+
+	// Solana token2022 capability is mapped into the canonical registry name.
+	solAdapter := &fakeChainAdapter{fakeInspector: &fakeInspector{
+		chain: impactproof.ChainSolana,
+		caps: []impactproof.Capability{
+			{Name: "rpc", Status: "available"},
+			{Name: "solana_token2022", Status: "skipped", Reason: "skipped:token2022_unsupported"},
+		},
+	}}
+	solEx := &Executor{Store: env.st, Adapters: map[impactproof.Chain]impactproof.ChainAdapter{impactproof.ChainSolana: solAdapter}, Now: env.nowFn}
+	res, err = solEx.Execute(env.ctx, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, Role: agents.RoleRecon, ToolName: ToolCapabilityProbe,
+		CanonicalArgs: `{"engagement_id":"` + env.eng.ID + `","chain":"solana","network":"lab_local"}`,
+	})
+	require.NoError(t, err)
+	out = decodeOutput(t, res)
+	solCaps := map[string]map[string]any{}
+	for _, c := range mapsField(t, out, "capabilities") {
+		solCaps[c["name"].(string)] = c
+	}
+	require.Equal(t, "skipped", solCaps["token2022"]["status"])
+	require.Equal(t, "skipped:token2022_unsupported", solCaps["token2022"]["reason"])
+	require.NotContains(t, solCaps, "solana_token2022")
 
 	// Missing adapter reports rpc_not_configured, never a fake available RPC.
 	noAdapter := &Executor{Store: env.st, Now: env.nowFn}
@@ -774,6 +1162,202 @@ func TestCryptoCapabilityProbe(t *testing.T) {
 	})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "not allowed for role")
+}
+
+func TestSweepExecuteHandlerSuccessConsumesApprovalAndIsIdempotent(t *testing.T) {
+	env := newToolTestEnv(t)
+	rawSum := sha256.Sum256([]byte("pwnix-v5-t9-positive-lab-key"))
+	rawKey := rawSum[:]
+	finding := env.seedFinding("proof-lab-pos", testFromAddress, rawKey, domain.ChainEVM)
+	dest := env.seedDestination("dst-lab-pos", impactproof.ChainEVM, testDestAddress)
+	env.seedProofFull("proof-lab-pos", impactproof.ChainEVM, impactproof.NetworkLabLocal, testFromAddress, finding.ID, dest.ID, dest.Address)
+	snap := validSnapshot(impactproof.ChainEVM, impactproof.NetworkLabLocal, testFromAddress, "1000000000000000000")
+	snap.RPCRef = "vault:lab-exec"
+	adapter := &fakeChainAdapter{fakeInspector: &fakeInspector{chain: impactproof.ChainEVM, snapshot: snap}}
+	adapter.verifierMode = impactproof.VerificationModeSharedNode
+	ex, impact, approvals, _ := env.newPositiveExecutor(adapter, rawKey)
+	proof := env.planWithHandler(ex, "proof-lab-pos", dest.ID)
+	planID := env.planIDForProof(proof.ID)
+
+	req, err := impact.RequestApprovals(env.ctx, proof.ID, impactproof.ApprovalBinding{
+		IntentHash: proof.IntentHash, PlanHash: proof.PlanHash,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, req.ToolApprovalID)
+	require.NotEmpty(t, req.ToolHash)
+	require.Empty(t, req.ImpactApprovalID)
+	_, err = approvals.Decide(env.ctx, req.ToolApprovalID, domain.ApprovalApproved, "owner approved")
+	require.NoError(t, err)
+
+	args := executeHandlerArgs(proof, planID)
+	args["approval_id"] = req.ToolApprovalID
+	args["approval_hash"] = req.ToolHash
+	rawArgs, err := json.Marshal(args)
+	require.NoError(t, err)
+	res, err := ex.Execute(env.ctx, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, Role: agents.RoleExploit, ToolName: ToolSweepExecute, CanonicalArgs: string(rawArgs),
+	})
+	require.NoError(t, err, "tool output: %s", res.Output)
+	out := decodeOutput(t, res)
+	require.Equal(t, "ok", out["status"])
+	transfer, ok := out["transfer"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "broadcast", transfer["status"])
+	txHash, _ := transfer["tx_hash"].(string)
+	require.NotEmpty(t, txHash)
+	require.Equal(t, 1, adapter.broadcastCalls)
+	require.Equal(t, 1, adapter.signCalls)
+	require.NotContains(t, res.Output, hex.EncodeToString(rawKey))
+
+	apRow, err := env.st.GetApproval(env.ctx, req.ToolApprovalID)
+	require.NoError(t, err)
+	require.False(t, apRow.ConsumedAt.IsZero(), "tool approval must be consumed by execute")
+	require.NotEmpty(t, apRow.ConsumedRef)
+	loaded, err := env.st.GetCryptoProofRun(env.ctx, proof.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ProofBroadcast, loaded.Status)
+	require.Contains(t, loaded.ResultJSON, req.ToolApprovalID)
+
+	// Idempotent repeat returns the same broadcast state without a second send.
+	res2, err := ex.Execute(env.ctx, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, Role: agents.RoleExploit, ToolName: ToolSweepExecute, CanonicalArgs: string(rawArgs),
+	})
+	require.NoError(t, err)
+	out2 := decodeOutput(t, res2)
+	transfer2, ok := out2["transfer"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, txHash, transfer2["tx_hash"])
+	require.Equal(t, 1, adapter.broadcastCalls, "repeat execute must not broadcast again")
+
+	// The consumed approval is single-use and rejected on another proof intent.
+	env.seedProofFull("proof-lab-pos2", impactproof.ChainEVM, impactproof.NetworkLabLocal, testFromAddress, finding.ID, dest.ID, dest.Address)
+	proof2 := env.planWithHandler(ex, "proof-lab-pos2", dest.ID)
+	args2 := executeHandlerArgs(proof2, env.planIDForProof(proof2.ID))
+	args2["approval_id"] = req.ToolApprovalID
+	args2["approval_hash"] = req.ToolHash
+	rawArgs2, err := json.Marshal(args2)
+	require.NoError(t, err)
+	_, err = ex.Execute(env.ctx, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, Role: agents.RoleExploit, ToolName: ToolSweepExecute, CanonicalArgs: string(rawArgs2),
+	})
+	require.Error(t, err)
+	require.ErrorIs(t, err, approval.ErrApprovalConsumed)
+	require.Equal(t, 1, adapter.broadcastCalls)
+}
+
+func TestSweepExecuteHandlerMainnetTwoKeyBinding(t *testing.T) {
+	env := newToolTestEnv(t)
+	rawSum := sha256.Sum256([]byte("pwnix-v5-t9-positive-live-key"))
+	rawKey := rawSum[:]
+	env.enableMainnetCaps()
+	env.seedMainnetRPCs()
+
+	labFinding := env.seedFinding("proof-lab-gate", testFromAddress, rawKey, domain.ChainEVM)
+	dest := env.seedDestination("dst-live-gate", impactproof.ChainEVM, testDestAddress)
+	labSnap := validSnapshot(impactproof.ChainEVM, impactproof.NetworkLabLocal, testFromAddress, "1000000000000000000")
+	labAdapter := &fakeChainAdapter{fakeInspector: &fakeInspector{chain: impactproof.ChainEVM, snapshot: labSnap}}
+	labAdapter.verifierMode = impactproof.VerificationModeIndependentRPC
+	labEx, _, _, _ := env.newPositiveExecutor(labAdapter, rawKey)
+	env.seedProofFull("proof-lab-gate", impactproof.ChainEVM, impactproof.NetworkLabLocal, testFromAddress, labFinding.ID, dest.ID, dest.Address)
+	labProof := env.planWithHandler(labEx, "proof-lab-gate", dest.ID)
+	labProof.Status = domain.ProofVerified
+	labProof.VerifierStatus = impactproof.VerificationModeIndependentRPC
+	labProof.UpdatedAt = env.now
+	require.NoError(t, env.st.UpdateCryptoProofRun(env.ctx, labProof))
+
+	liveFinding := env.seedFinding("proof-live-gate", testFromAddress, rawKey, domain.ChainEVM)
+	env.seedProofFull("proof-live-gate", impactproof.ChainEVM, impactproof.NetworkMainnet, testFromAddress, liveFinding.ID, dest.ID, dest.Address)
+	liveSnap := validSnapshot(impactproof.ChainEVM, impactproof.NetworkMainnet, testFromAddress, "1000000000000000000")
+	liveSnap.RPCRef = "vault:exec-mainnet"
+	mainAdapter := &fakeChainAdapter{fakeInspector: &fakeInspector{chain: impactproof.ChainEVM, snapshot: liveSnap}}
+	mainAdapter.verifierMode = impactproof.VerificationModeIndependentRPC
+	ex, impact, approvals, _ := env.newPositiveExecutor(mainAdapter, rawKey)
+	liveProof := env.planWithHandler(ex, "proof-live-gate", dest.ID)
+	planID := env.planIDForProof(liveProof.ID)
+
+	// Dry-run preview is required before mainnet approvals can be finalized.
+	preview, err := impact.Preview(env.ctx, liveProof.ID)
+	require.NoError(t, err)
+	require.Equal(t, impactproof.TransferSigned, preview.Status)
+	require.Equal(t, "dry_run", preview.SkipReason)
+	require.Equal(t, 0, mainAdapter.broadcastCalls)
+
+	req, err := impact.RequestApprovals(env.ctx, liveProof.ID, impactproof.ApprovalBinding{
+		IntentHash: liveProof.IntentHash, PlanHash: liveProof.PlanHash,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, req.ImpactApprovalID)
+	require.NotEmpty(t, req.ToolApprovalID)
+	require.NotEqual(t, req.ImpactApprovalID, req.ToolApprovalID)
+	_, err = approvals.Decide(env.ctx, req.ImpactApprovalID, domain.ApprovalApproved, "owner impact confirmation")
+	require.NoError(t, err)
+	_, err = approvals.Decide(env.ctx, req.ToolApprovalID, domain.ApprovalApproved, "owner tool approval")
+	require.NoError(t, err)
+
+	args := executeHandlerArgs(liveProof, planID)
+	args["approval_id"] = req.ToolApprovalID
+	args["approval_hash"] = req.ToolHash
+	raw, err := json.Marshal(args)
+	require.NoError(t, err)
+	_, err = ex.Execute(env.ctx, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, Role: agents.RoleExploit, ToolName: ToolSweepExecute, CanonicalArgs: string(raw),
+	})
+	require.ErrorIs(t, err, impactproof.ErrImpactConfirmationRequired)
+	require.Equal(t, 0, mainAdapter.broadcastCalls)
+
+	// Reusing the tool approval as confirmation fails distinct-approval binding.
+	argsDup := map[string]any{}
+	for k, v := range args {
+		argsDup[k] = v
+	}
+	argsDup["confirmation_approval_id"] = req.ToolApprovalID
+	argsDup["confirmation_hash"] = req.ToolHash
+	rawDup, _ := json.Marshal(argsDup)
+	_, err = ex.Execute(env.ctx, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, Role: agents.RoleExploit, ToolName: ToolSweepExecute, CanonicalArgs: string(rawDup),
+	})
+	require.Error(t, err)
+	require.ErrorIs(t, err, approval.ErrApprovalInvalid)
+	require.Equal(t, 0, mainAdapter.broadcastCalls)
+
+	args["confirmation_approval_id"] = req.ImpactApprovalID
+	args["confirmation_hash"] = req.ImpactHash
+	raw, err = json.Marshal(args)
+	require.NoError(t, err)
+	res, err := ex.Execute(env.ctx, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, Role: agents.RoleExploit, ToolName: ToolSweepExecute, CanonicalArgs: string(raw),
+	})
+	require.NoError(t, err, "tool output: %s", res.Output)
+	out := decodeOutput(t, res)
+	require.Equal(t, "ok", out["status"])
+	transfer, ok := out["transfer"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "broadcast", transfer["status"])
+	txHash, _ := transfer["tx_hash"].(string)
+	require.NotEmpty(t, txHash)
+	require.Equal(t, 1, mainAdapter.broadcastCalls)
+	require.Equal(t, 0, labAdapter.broadcastCalls)
+	for _, id := range []string{req.ImpactApprovalID, req.ToolApprovalID} {
+		ap, gerr := env.st.GetApproval(env.ctx, id)
+		require.NoError(t, gerr)
+		require.False(t, ap.ConsumedAt.IsZero(), "approval %s must be consumed", id)
+	}
+	loaded, err := env.st.GetCryptoProofRun(env.ctx, liveProof.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ProofBroadcast, loaded.Status)
+	require.Contains(t, loaded.ResultJSON, req.ImpactApprovalID)
+	require.Contains(t, loaded.ResultJSON, req.ToolApprovalID)
+
+	// Idempotent repeat on live returns the same state without re-broadcast.
+	res2, err := ex.Execute(env.ctx, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, Role: agents.RoleExploit, ToolName: ToolSweepExecute, CanonicalArgs: string(raw),
+	})
+	require.NoError(t, err)
+	transfer2, ok := decodeOutput(t, res2)["transfer"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, txHash, transfer2["tx_hash"])
+	require.Equal(t, 1, mainAdapter.broadcastCalls)
+	require.NotContains(t, res.Output, hex.EncodeToString(rawKey))
 }
 
 // TestKeyScanErrorNeverLeaksSecrets guards provider errors and validation

@@ -193,18 +193,59 @@ func TestDecodeStrictRejectsUnknownFields(t *testing.T) {
 	require.Error(t, err)
 
 	// Raw key material and passphrases are rejected without echoing the value.
+	bareHex := strings.Repeat("ab", 32)
+	solanaSecret := strings.Repeat("Base58", 16)
+	solanaKeypair := "[" + strings.Repeat("1,", 63) + "1]"
+	xprv := "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi"
+	wif := "5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ"
+	mnemonic := "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+	sentinels := []string{
+		testEVMPrivateKeySentinel, bareHex, solanaSecret, solanaKeypair, xprv, wif, mnemonic,
+		"PROD{v5_t9_synthetic_product_flag}", "ACME{v5_t9_synthetic_hint_flag}", "127.0.0.1",
+	}
 	for _, raw := range []string{
 		`{"engagement_id":"eng-1","source":"config","path":"` + testEVMPrivateKeySentinel + `"}`,
-		`{"engagement_id":"eng-1","source":"config","kind_hint":"abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"}`,
-		`{"engagement_id":"eng-1","source":"config","password_ref":"` + testEVMPrivateKeySentinel + `"}`,
+		`{"engagement_id":"eng-1","source":"config","path":"config/` + bareHex + `"}`,
+		`{"engagement_id":"eng-1","source":"config","password_ref":"` + solanaSecret + `"}`,
+		`{"engagement_id":"eng-1","source":"config","kind_hint":"` + solanaKeypair + `"}`,
+		`{"engagement_id":"eng-1","source":"config","password_ref":"` + xprv + `"}`,
+		`{"engagement_id":"eng-1","source":"config","path":"` + wif + `"}`,
+		`{"engagement_id":"eng-1","source":"config","kind_hint":"` + mnemonic + `"}`,
+		`{"engagement_id":"eng-1","source":"config","kind_hint":"PROD{v5_t9_synthetic_product_flag}"}`,
+		`{"engagement_id":"eng-1","source":"config","kind_hint":"ACME{v5_t9_synthetic_hint_flag}"}`,
 		`{"engagement_id":"eng-1","source":"http://127.0.0.1:8545"}`,
 	} {
 		_, err := spec.Validate(json.RawMessage(raw))
 		require.Error(t, err)
-		require.NotContains(t, err.Error(), testEVMPrivateKeySentinel)
-		require.NotContains(t, err.Error(), "abandon abandon")
-		require.NotContains(t, err.Error(), "127.0.0.1")
+		for _, sentinel := range sentinels {
+			require.NotContains(t, err.Error(), sentinel)
+		}
 	}
+	// Product flag formats in any string field fail without echoing.
+	for _, flag := range []string{"PROD{v5_t9_synthetic_product_flag}", "ACME{v5_t9_synthetic_hint_flag}"} {
+		raw := `{"engagement_id":"eng-1","source":"` + flag + `"}`
+		_, err := spec.Validate(json.RawMessage(raw))
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), flag)
+	}
+
+	// sanitizeErrorText redacts all secret/flag classes from provider errors.
+	dirty := strings.Join([]string{
+		"evm=" + testEVMPrivateKeySentinel,
+		"hex=" + bareHex,
+		"solana=" + solanaSecret,
+		"keypair=" + solanaKeypair,
+		"xprv=" + xprv,
+		"wif=" + wif,
+		"mnemonic=" + mnemonic,
+		"flag=PROD{v5_t9_synthetic_product_flag}",
+		"hint=ACME{v5_t9_synthetic_hint_flag}",
+	}, " ")
+	clean := sanitizeErrorText(dirty)
+	for _, sentinel := range sentinels {
+		require.NotContains(t, clean, sentinel)
+	}
+	require.Contains(t, clean, "[REDACTED]")
 
 	// The execute tool requires all approval and intent-hash bindings.
 	execSpec, _ := engine.LookupInternalTool(ToolSweepExecute)
