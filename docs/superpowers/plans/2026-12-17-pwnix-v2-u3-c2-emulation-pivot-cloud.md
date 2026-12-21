@@ -220,6 +220,8 @@ func TestCloudMigrationUpDown(t *testing.T) { /* fresh + upgrade from applied mi
 
 ### Task 2: Canonical pinned phase-3, Windows-native and cloud images (extend M7 builders; lazy in-dind builds)
 
+**Status: DONE & reviewer APPROVED — merged on `main` `c7c30fe` (branch `feat/u3-ws1-services`: `606d0a6`+fixes `9c423ec`/`be80857`; reviewer round 2 APPROVED session `ses_d66654c41ffe5JKAVGVZEaVoun`). Includes pinned images + /opt/pwnix-atomic builder/checksum, lab-tools chmod, compose PWNIX_ATOMIC_DIR, docs accurate six-technique Linux subset; no migration edits (`00028` latest, next free `00029`).**
+
 **Files:**
 - Create: `docker/lab-sliver.Dockerfile`, `docker/lab-caldera.Dockerfile`, `docker/lab-pivot.Dockerfile`, `docker/cloud-scoutsuite.Dockerfile`, `internal/sandbox/phasetools.go`, `internal/sandbox/phasetools_test.go`
 - Modify: M7 `docker/lab-tools.Dockerfile` (add Responder per verified build), `docker/lab-wine-runner.Dockerfile` (add SharpHound + pinned `rt-winrm-helper`), `docker/cloud-tools.Dockerfile` (remove ScoutSuite to separate image), `internal/sandbox/labtools.go`, `internal/sandbox/cloudtools.go`, `internal/sandbox/manager.go`, `docker/pwnixw.Dockerfile` (embed `/opt/pwnix-assets/windows-tools` asset bundle synchronized with `pwnix-lab-wine:local`), `docs/guides/v2-c2-emulation-pivot-cloud.md` (version/license/skip table seed)
@@ -230,15 +232,17 @@ func TestCloudMigrationUpDown(t *testing.T) { /* fresh + upgrade from applied mi
 - Shared bounds: `sandbox_limits.pids_limit` 32..2048 manifest schema, executor default 256, hard runtime cap 1024 (values >1024 fail closed at execution); memory 64MiB..4GiB; cpu 0.05..2.0. `pwnix-lab-wine:local` binaries also embedded into rtw `/opt/pwnix-assets/windows-tools` with same SHA-256 sync test for WinRM upload source.
 - Tests `phasetools_test.go` + updates to `labtools_test.go`/`cloudtools_test.go`: embedded constants equal repo Dockerfiles; base digest-pinned; non-empty version pins; SHA-256 64 hex format; license labels/comments; non-root 65532 where applicable; no unpinned downloads/`curl|sh`; manifests' image refs match canonical registry; fake dind lazy build routing/cache/isolated failure; pids bounds test; capability/skip table test; gated `PWNIX_TOOLS_BUILD_LIVE=1` live build test prints verified versions and reports skips honestly.
 
-- [ ] **Step 1: Write failing tests** (`internal/sandbox/phasetools_test.go` and M7 builder test updates).
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/sandbox -run 'TestPhaseToolImages|TestEnsureToolImageRoutesPhase|TestCloudTools|TestLabTools|TestPidsBounds' -count=1` -> FAIL.
-- [ ] **Step 3: Implement** canonical Dockerfiles/embedded constants/manager routing/M7 builder extensions; document verified version/license/skip table; run `PWNIX_TOOLS_BUILD_LIVE=1` live build when Docker permits and record actual versions/checksums honestly (skipped if unavailable).
-- [ ] **Step 4: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/sandbox -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`.
-- [ ] **Step 5: Commit** `git add docker/lab-sliver.Dockerfile docker/lab-caldera.Dockerfile docker/lab-pivot.Dockerfile docker/cloud-scoutsuite.Dockerfile docker/lab-tools.Dockerfile docker/lab-wine-runner.Dockerfile docker/cloud-tools.Dockerfile docker/pwnixw.Dockerfile internal/sandbox/phasetools.go internal/sandbox/phasetools_test.go internal/sandbox/labtools.go internal/sandbox/cloudtools.go internal/sandbox/manager.go docs/guides/v2-c2-emulation-pivot-cloud.md && git commit -m "feat(v2-u3): add canonical pinned C2, emulation, pivot and Windows tool images"`
+- [x] **Step 1: Write failing tests** (`internal/sandbox/phasetools_test.go` and M7 builder test updates).
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/sandbox -run 'TestPhaseToolImages|TestEnsureToolImageRoutesPhase|TestCloudTools|TestLabTools|TestPidsBounds' -count=1` -> FAIL.
+- [x] **Step 3: Implement** canonical Dockerfiles/embedded constants/manager routing/M7 builder extensions; document verified version/license/skip table; run `PWNIX_TOOLS_BUILD_LIVE=1` live build when Docker permits and record actual versions/checksums honestly (skipped if unavailable).
+- [x] **Step 4: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/sandbox -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`.
+- [x] **Step 5: Commit** `git add docker/lab-sliver.Dockerfile docker/lab-caldera.Dockerfile docker/lab-pivot.Dockerfile docker/cloud-scoutsuite.Dockerfile docker/lab-tools.Dockerfile docker/lab-wine-runner.Dockerfile docker/cloud-tools.Dockerfile docker/pwnixw.Dockerfile internal/sandbox/phasetools.go internal/sandbox/phasetools_test.go internal/sandbox/labtools.go internal/sandbox/cloudtools.go internal/sandbox/manager.go docs/guides/v2-c2-emulation-pivot-cloud.md && git commit -m "feat(v2-u3): add canonical pinned C2, emulation, pivot and Windows tool images"`
 
 ---
 
 ### Task 3: Sliver C2 service profile + approved actions
+
+**Status: DONE & reviewer APPROVED — merged on `main` `c7c30fe` (WS1 same commits; reviewer round 2 APPROVED). Hardened Sliver exec/path/listener/bind/credential guards preserved with WS4/main Task1 guards; parseSliverSessions tests.**
 
 **Files:**
 - Create: `internal/services/sliver.go`, `internal/services/sliver_test.go`
@@ -255,15 +259,17 @@ func TestCloudMigrationUpDown(t *testing.T) { /* fresh + upgrade from applied mi
 - Caps/approvals: `actions` cap increment before listener/exec/file actions; `cap_reached` event/test; step-up approval single-use/hash/tamper/expired tests. M7 `lab_service_*` internal tools delegate here via shared registry (no duplicate tool names/edit to `kbtools.go`).
 - Tests fake runtime/admin/vault/approvals: lifecycle; listener start requires step-up approval (request -> approve -> consume -> replay rejected; double-consume/expired/tamper); response has `approval_id`/`approval_hash`/classes; production without explicit campaign rule denied, with rule + step-up approval allowed; host/public bind rejected; out-of-scope segment rejected; secrets redacted from action output/artifacts/events; teardown removes listener+container+attestation; capability/ops enum unchanged.
 
-- [ ] **Step 1: Write failing tests** (`internal/services/sliver_test.go`).
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/services -run TestSliver -count=1` -> FAIL.
-- [ ] **Step 3: Implement** profile/actions/parsers/cleanup/audit mapping; register profile; wire M7 descriptor/tool adapter.
-- [ ] **Step 4: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/services -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`.
-- [ ] **Step 5: Commit** `git add internal/services/sliver.go internal/services/sliver_test.go internal/services/registry.go internal/domain/service.go internal/labservice/descriptors.go internal/phase3tools/executor.go && git commit -m "feat(v2-u3): add Sliver C2 service profile and approved actions"`
+- [x] **Step 1: Write failing tests** (`internal/services/sliver_test.go`).
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/services -run TestSliver -count=1` -> FAIL.
+- [x] **Step 3: Implement** profile/actions/parsers/cleanup/audit mapping; register profile; wire M7 descriptor/tool adapter.
+- [x] **Step 4: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/services -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`.
+- [x] **Step 5: Commit** `git add internal/services/sliver.go internal/services/sliver_test.go internal/services/registry.go internal/domain/service.go internal/labservice/descriptors.go internal/phase3tools/executor.go && git commit -m "feat(v2-u3): add Sliver C2 service profile and approved actions"`
 
 ---
 
 ### Task 4: MITRE Caldera service + Atomic Red Team catalog/runner (extend M7 `atomic_run` in place; shared experiment dispatcher)
+
+**Status: DONE & reviewer APPROVED — merged on `main` `c7c30fe` (WS1 same commits; reviewer round 2 APPROVED). Atomic nested catalog loader + recursive bounds, cleanup on all failures, shared policy.ExplicitPermitRule, full Vault/Redactor/Artifacts/Catalog wiring, StepUp pause/resume approval flow, synchronized RegisterExperimentKind, Caldera T1219 reconciliation with WS4.**
 
 **Files:**
 - Create: `internal/services/caldera.go`, `internal/services/caldera_test.go`, `internal/emulation/atomic.go`, `internal/emulation/catalog.go`, `internal/emulation/stratus.go`, `internal/emulation/atomic_test.go`, `internal/emulation/stratus_test.go`, `internal/emulation/testdata/atomics/*.yaml|json`, `internal/engine/experiment_dispatch.go`, `internal/engine/experiment_dispatch_test.go`
@@ -278,17 +284,17 @@ func TestCloudMigrationUpDown(t *testing.T) { /* fresh + upgrade from applied mi
   - Shared experiment node dispatcher (U2/U3/U5 extension contract): `internal/engine/experiment_dispatch.go` defines `type ExperimentKindHandler interface{ HandleExperiment(ctx context.Context, run domain.Run, node domain.Node, kind string, inputJSON string) error }` and registry `RegisterExperimentKind(kind string, h ExperimentKindHandler)` on Engine; `experiment` node handler (U1 Task 12/U2 engine) parses `InputJSON.kind` and dispatches to registered handler, unknown kind fails node clearly. U3 Task 4 registers `atomic`; U5 later registers `differential`, `oast`, `replica`, `generic` through the same registry (no scheduler rewrite/duplicate node handler). Tests register both `atomic` and fake `differential` handlers and assert both dispatch independently, unknown kind fails, concurrent runs safe; engine wiring tests in Task 11/13.
 - Cleanup: after atomic run, cleanup command via session action; cleanup action row done/failed; teardown session as needed; attestation.
 
-- [ ] **Step 1: Write failing tests**:
+- [x] **Step 1: Write failing tests**:
 ```go
 func TestAtomicCatalogRejectsDownloadsAndUnknownTechniques(t *testing.T) { /* download_uri rejected; unknown TID rejected; valid recon + persistence fixture loads with cleanup_command */ }
 func TestAtomicRunnerRequiresApprovalCleanupAndRecordsAttackStep(t *testing.T) { /* persistence atom without cleanup_command denied pre-approval; with cleanup -> attack_steps + cleanup_action pending->done; input substitution no shell injection; out-of-scope target rejected; LabOnly destructive denied in production; recon RequiresLabDefault needs rule+approval */ }
 func TestCalderaOperationAllowlistAndApproval(t *testing.T) { /* unknown ability/planner/adversary rejected; operation maps attack_steps; approval request->approve->consume->replay rejected; teardown cleans */ }
 func TestExperimentKindRegistryCoexists(t *testing.T) { /* atomic + fake differential/oast/replica/generic handlers registered; dispatch by kind; unknown kind fails */ }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/emulation ./internal/services ./internal/engine -run 'TestAtomic|TestCaldera|TestExperimentKind' -count=1` -> FAIL.
-- [ ] **Step 3: Implement** Caldera profile/actions/parse + Atomic/Stratus catalog/runner + M7 `atomic_run` manifest/builder/parser extension + shared experiment dispatcher + hooks; dependencies (yaml.v3) updated via Docker `go mod tidy`.
-- [ ] **Step 4: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/emulation ./internal/services ./internal/engine -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`.
-- [ ] **Step 5: Commit** `git add internal/services/caldera.go internal/services/caldera_test.go internal/services/registry.go internal/emulation internal/engine/experiment_dispatch.go internal/engine/experiment_dispatch_test.go internal/engine/worker.go internal/engine/scheduler.go internal/engine/engine.go internal/toolcatalog/manifests/atomic_run.json internal/toolcatalog/args_phase3.go internal/toolcatalog/actionpolicy.go internal/phase3/catalog.go internal/toolexec/parsers_phase3.go internal/attack/hooks.go go.mod go.sum && git commit -m "feat(v2-u3): add Caldera service and Atomic Red Team catalog/runner with shared experiment dispatcher"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/emulation ./internal/services ./internal/engine -run 'TestAtomic|TestCaldera|TestExperimentKind' -count=1` -> FAIL.
+- [x] **Step 3: Implement** Caldera profile/actions/parse + Atomic/Stratus catalog/runner + M7 `atomic_run` manifest/builder/parser extension + shared experiment dispatcher + hooks; dependencies (yaml.v3) updated via Docker `go mod tidy`.
+- [x] **Step 4: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/emulation ./internal/services ./internal/engine -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`.
+- [x] **Step 5: Commit** `git add internal/services/caldera.go internal/services/caldera_test.go internal/services/registry.go internal/emulation internal/engine/experiment_dispatch.go internal/engine/experiment_dispatch_test.go internal/engine/worker.go internal/engine/scheduler.go internal/engine/engine.go internal/toolcatalog/manifests/atomic_run.json internal/toolcatalog/args_phase3.go internal/toolcatalog/actionpolicy.go internal/phase3/catalog.go internal/toolexec/parsers_phase3.go internal/attack/hooks.go go.mod go.sum && git commit -m "feat(v2-u3): add Caldera service and Atomic Red Team catalog/runner with shared experiment dispatcher"`
 
 ---
 
