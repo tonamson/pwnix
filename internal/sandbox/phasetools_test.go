@@ -95,13 +95,14 @@ func TestPhaseToolImagesCanonicalManifestRefsAndSkips(t *testing.T) {
 		_, registered := LookupToolImage(skip.ImageRef)
 		require.False(t, registered, "skipped image %s must not be registered", skip.ImageRef)
 	}
-	require.Contains(t, byImage, phase3.ImageLabWine)
+	require.NotContains(t, byImage, phase3.ImageLabWine, "pwnix-lab-wine is now a registered U3 helper image")
+	_, wineRegistered := LookupToolImage(phase3.ImageLabWine)
+	require.True(t, wineRegistered, "pwnix-lab-wine:local must be registered")
 	require.Contains(t, byImage, phase3.ImageCaldera)
 	require.Contains(t, byImage, phase3.ImageMythic)
 	require.Contains(t, byImage, phase3.ImageEmpire)
 	require.Contains(t, byImage[phase3.ImageCaldera].Reason, "plugins/stockpile")
-	require.Contains(t, byImage[phase3.ImageLabWine].Reason, "Rubeus")
-	require.Contains(t, phase3.ResponderUnavailableReason, "uid 65532")
+	require.Empty(t, phase3.ResponderUnavailableReason, "Responder is implemented by the real lab wrapper")
 	require.Contains(t, phase3.HashcatUnavailableReason, "CPU-only")
 
 	// Shared sandbox limits schema bounds remain 32..2048 and effective pids
