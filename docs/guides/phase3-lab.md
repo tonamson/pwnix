@@ -28,10 +28,10 @@ See also:
 
 | Area | Planned | Shipped / verified | Skipped / unavailable |
 |---|---|---|---|
-| Ephemeral manifests | 5 | **4 available**: `metasploit_run`, `atomic_run` (Linux; `windows_wine` fails closed), `rubeus_action` (BSD-3-Clause), `mimikatz_action` (CC-BY-4.0), `sharphound_collect` (GPL-3.0) | `hashcat_crack` (omitted; no manifest) |
+| Ephemeral manifests | 5 | **5 available**: `metasploit_run`, `atomic_run` (Linux; legacy `windows_wine` variant fails closed), `rubeus_action` (BSD-3-Clause), `mimikatz_action` (CC-BY-4.0), `sharphound_collect` (GPL-3.0) | `hashcat_crack` (omitted; no manifest) |
 | Service descriptors | 7 | **3 start-capable**: `sliver`, `chisel` (record-only pending baseline), `responder` (real upstream wrapper) | `caldera`, `mythic`, `empire` unavailable descriptors; `ligolo-ng` fails closed (privileged network/TUN unavailable) |
 | Lazy lab images registered | 7 canonical images | `pwnix-lab-tools:local`, `pwnix-lab-sliver:local`, `pwnix-lab-pivot:local`, `pwnix-lab-wine:local` (U3 Windows WinRM helper/tool transfer image) | `pwnix-lab-caldera:local`, `pwnix-lab-mythic:local`, `pwnix-lab-empire:local` omitted; hashcat omitted |
-| Runner adapters | dind, Wine, QEMU | DindRunner (services + ephemeral), WineRunner (enforces canonical/override image and isolated internal network; image skipped) | QEMU `notconfigured` adapter (never available; host fallback forbidden) |
+| Runner adapters | dind, Wine, QEMU | DindRunner (services + ephemeral), WineRunner (enforces canonical/override image and isolated internal network; legacy Wine runtime fails closed), WindowsRunner/WinRM helper (QEMU Windows VM) | QEMU `notconfigured` adapter (never available; host fallback forbidden) |
 
 **Skip policy (exact):** *keep a manifest/descriptor/image only if the pinned
 image build and version/help/hardened smoke are verified in dind; otherwise
@@ -51,7 +51,7 @@ Task 8 forced-rebuilt the tools/sliver images after the final fix commit):
 
 | Image | Contents / labels | Local dind image ID / size | Live verification |
 |---|---|---|---|
-| `pwnix-lab-tools:local` | Atomic Red Team pinned commit `a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6`; Metasploit Framework `6.5.15` (204 runtime gems from pinned `Gemfile.lock`; internal-only); Responder 3.2.2.0 real upstream wrapper `/usr/local/bin/rt-responder`; wrappers `/usr/local/bin/pwnix-atomic`, `/usr/local/bin/pwnix-msf`; hashcat omitted | `sha256:511c95c0cf2f295372f37d87d48f9cafa58e8424a9895d7d225cffb333f627c5` | Task 8 live forced rebuild + hardened smoke PASS 147.38s (version/help/license/atomic-discovery/rejection, Responder version/wrapper smoke, Python loopback/metadata rejections under uid 65532) |
+| `pwnix-lab-tools:local` | Atomic Red Team pinned commit `a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6`; Metasploit Framework `6.5.15` (204 runtime gems from pinned `Gemfile.lock`; internal-only); Responder 3.2.2.0 real upstream wrapper `/usr/local/bin/rt-responder`; wrappers `/usr/local/bin/pwnix-atomic`, `/usr/local/bin/pwnix-msf`; hashcat omitted | Not re-measured after the U3 Responder wrapper change (historical M7 digest `sha256:511c95c0c...` superseded; rebuild with `PWNIX_TOOLS_BUILD_LIVE=1`) | Historical Task 8 live forced rebuild + hardened smoke PASS 147.38s (pre-U3 Responder wrapper; U3 wrapper behavior covered by locked Docker Python wrapper tests below) |
 | `pwnix-lab-sliver:local` | Sliver `1.6.0` (GPL-3.0 internal-only); `/usr/local/bin/sliver-server`; passwd home `/tmp`, `ENV HOME=/tmp` | `sha256:7e75a115f8290936faf926f93f92426fb606acd84edaadb3f12ba1d723c93ef8` (`370,419,230` bytes) | Task 8 live rebuild + hardened daemon smoke PASS (`sliver-server daemon` stayed alive ~20.76s beyond first-run extraction under uid 65532, read-only rootfs, tmpfs `/tmp` 768m, `/work` 256m, cap-drop ALL, 1GiB memory) |
 | `pwnix-lab-pivot:local` | chisel `1.10.1` (MIT); ligolo-ng `0.9.3` proxy/agent (GPL-3.0 internal-only); no TUN/privileged baseline | `sha256:e92cafe09b59614fb75d71e745f8d099f1819cb97fe6518b53d411a34e8aa439` (`64,934,191` bytes) | Task 8 live rebuild/version smoke PASS |
 
@@ -104,7 +104,8 @@ Base image for all three shipped Phase 3 images:
 GPL/CC/internal-only notes: `sliver` (GPL-3.0), `ligolo-ng` (GPL-3.0) and
 `responder` (GPL-3.0-only) are internal-only and not redistributed; Sliver and
 ligolo-ng binaries are isolated in their canonical separate service images,
-and Responder is not shipped at all. Metasploit Framework (BSD-3-Clause)
+and Responder is shipped only inside the isolated `pwnix-lab-tools:local`
+service image for lab-only L2 use. Metasploit Framework (BSD-3-Clause)
 includes third-party components per its upstream LICENSE; Atomic Red Team is
 MIT; chisel is MIT. Skipped `wine` (LGPL-2.1-or-later), `rubeus` (BSD-3-Clause),
 `mimikatz` (CC-BY-4.0) and `hashcat` (MIT) are recorded for metadata/planning
@@ -230,9 +231,10 @@ ports/host bind mounts/host socket/privileged).
 `isolated`/`isolated_l2` networks are internal bridges with IP masquerade
 disabled and gateway mode `none` for IPv4/IPv6. `multi` creates two isolated
 segments. Network capabilities are allowlisted strictly to `NET_RAW` and
-`NET_ADMIN` (only the unavailable Responder descriptor declares them;
-`DindRunner.SupportsCapabilities` validates the allowlist and rejects unsafe
-caps/non-internal networks; privileged mode is never allowed).
+`NET_ADMIN` (declared by the available Responder service descriptor for its
+isolated L2 profile; `DindRunner.SupportsCapabilities` validates the allowlist
+and rejects unsafe caps/non-internal networks; privileged mode is never
+allowed).
 
 ### Internal service tools and queue/runtime behavior
 
@@ -449,10 +451,11 @@ Unified bounds (shared across manifests, descriptors and runners):
 | Output | manifest max (256 KiB Phase 3 ephemeral); runner default 1 MiB (`labrunner.DefaultLogLimitBytes`) when manifest `MaxOutputBytes` is unset | runner caps output | Bounded logs, redacted, collected files capped (max 8 files, 4 MiB each, 12 MiB total) |
 
 Capabilities: only `NET_RAW` and `NET_ADMIN` are allowlisted
-(`labrunner.CapabilityNetRaw`, `CapabilityNetAdmin`), declared only by the
-unavailable Responder descriptor for its `isolated_l2` profile; the runner
-validates capabilities and rejects every non-allowlisted cap, non-internal
-network and privileged mode. All other lab containers add no capabilities
+(`labrunner.CapabilityNetRaw`, `CapabilityNetAdmin`), declared by the
+Responder descriptor for its `isolated_l2` profile (descriptor is available;
+start/actions remain approval-gated); the runner validates capabilities and
+rejects every non-allowlisted cap, non-internal network and privileged mode.
+All other lab containers add no capabilities
 (`cap-drop ALL`, `no-new-privileges`). The shared `isolated_l2` network
 disables IP masquerade (`enable_ip_masquerade=false`) and gateway mode
 (`gateway_mode_ipv4/ipv6=none`). Future extension notes: responder-like L2
@@ -663,10 +666,21 @@ silently passed):
 Live `PWNIX_TOOLS_BUILD_LIVE=1`, `PWNIX_M7_LAB_SMOKE=1`, `PWNIX_LAB_CLOUD_LIVE=1`
 runs were not executed in Task 12; no live service/container cleanup was
 smoked, and optional `docker compose build rtd rtw` was not run (docs/test
-change only). Read-only dind inspection confirmed `pwnix-lab-tools:local`
-(`511c95c0cf2f`), `pwnix-lab-sliver:local` (`7e75a115f829`) and
-`pwnix-lab-pivot:local` (`e92cafe09b59`) labels/versions/licenses, no Responder
-in `pwnix-lab-tools`, and both cloud images present.
+change only). Historical M7 Task 12 read-only dind inspection confirmed
+`pwnix-lab-tools:local` (`511c95c0cf2f`, pre-U3 Responder wrapper),
+`pwnix-lab-sliver:local` (`7e75a115f829`) and `pwnix-lab-pivot:local`
+(`e92cafe09b59`) labels/versions/licenses, no Responder in the old M7 image,
+and both cloud images present. The U3 `pwnix-lab-tools:local` Responder
+wrapper and `pwnix-lab-wine:local` helper image require a fresh
+`PWNIX_TOOLS_BUILD_LIVE=1` rebuild before recording new digests.
+
+U3 Python wrapper/helper gate (run in the locked Docker `gotool` image; not a
+fake pass):
+
+```
+python3 docker/lab-tools/test_wrappers.py
+python3 docker/windows-tools/test_rt_winrm_helper.py
+```
 
 Browser/Playwright evidence from Tasks 10/11 exists under the SDD ledger
 `browser/` directory (`m7-en-cloud.png`, `m7-en-lab-before-stop.png`,

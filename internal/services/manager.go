@@ -1015,6 +1015,48 @@ func (m *Manager) rotateSessionToken(ctx context.Context, s *domain.Session, pro
 	return cred.ID, nil
 }
 
+func (m *Manager) cleanupFailedServiceStart(ctx context.Context, s *domain.Session, l2Provisioned, windowsNetworkProvisioned bool, cause error) error {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	errs := []error{cause}
+	if l2Provisioned {
+		if _, rerr := removeL2ProviderNetwork(cleanupCtx, m.L2Provider, s.EngagementID, s.SegmentID); rerr != nil {
+			errs = append(errs, fmt.Errorf("services: cleanup L2 segment network after failed start: %w", rerr))
+		}
+	}
+	if windowsNetworkProvisioned {
+		if _, rerr := removeWindowsNetworkProvider(cleanupCtx, m.WindowsNetwork, s.EngagementID); rerr != nil {
+			errs = append(errs, fmt.Errorf("services: cleanup lab-windows network after failed start: %w", rerr))
+		}
+		if terr := RemoveWindowsVMTopology(cleanupCtx, m.Store, s.EngagementID); terr != nil {
+			errs = append(errs, fmt.Errorf("services: cleanup lab-windows topology after failed start: %w", terr))
+		}
+	}
+	if l2Provisioned || windowsNetworkProvisioned {
+		cleanupDoc, perr := parseMeta(s.MetadataJSON)
+		if perr != nil {
+			if row, gerr := m.Store.GetSession(cleanupCtx, s.ID); gerr == nil {
+				cleanupDoc, perr = parseMeta(row.MetadataJSON)
+				if perr == nil {
+					s.MetadataJSON = row.MetadataJSON
+					s.UpdatedAt = row.UpdatedAt
+				}
+			}
+		}
+		if perr == nil {
+			delete(cleanupDoc.raw, "l2_network_id")
+			delete(cleanupDoc.raw, "l2_segment_id")
+			delete(cleanupDoc.raw, "windows_network")
+			if uerr := m.updateMeta(cleanupCtx, s, cleanupDoc); uerr != nil {
+				errs = append(errs, fmt.Errorf("services: cleanup start session metadata: %w", uerr))
+			}
+		} else {
+			errs = append(errs, fmt.Errorf("services: cleanup start session metadata: %w", perr))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // Start creates/starts the hardened runtime workload for a service session,
 // injects the sealed service token through SecretBindings, waits for health
 // and records the running state. It re-verifies policy/approval/caps and uses
@@ -1104,47 +1146,29 @@ func (m *Manager) Start(ctx context.Context, sessionID string) error {
 		return err
 	}
 	l2Network := ""
+	l2Provisioned := false
+	windowsNetworkProvisioned := false
+	// Detach cleanup from the start context: a timeout/cancel that aborts Start
+	// must not also abort removal of already-created networks or metadata
+	// rollback. Every early error after network creation funnels here.
+	cleanupStartNetworks := func(cause error) error {
+		return m.cleanupFailedServiceStart(ctx, s, l2Provisioned, windowsNetworkProvisioned, cause)
+	}
 	if profileUsesL2(profile) {
 		l2Name, lerr := ensureL2ProviderNetwork(ctx, m.L2Provider, s.EngagementID, s.SegmentID, eng.Environment.Effective())
 		if lerr != nil {
-			return fmt.Errorf("services: ensure L2 segment network: %w", lerr)
+			return cleanupStartNetworks(fmt.Errorf("services: ensure L2 segment network: %w", lerr))
 		}
-		if strings.TrimSpace(l2Name) == "" {
-			return fmt.Errorf("%w: L2 segment provider returned an empty network", ErrLabOnlyDenied)
-		}
+		l2Provisioned = true
 		l2Network = l2Name
+		if strings.TrimSpace(l2Name) == "" {
+			return cleanupStartNetworks(fmt.Errorf("%w: L2 segment provider returned an empty network", ErrLabOnlyDenied))
+		}
 		doc.raw["l2_network_id"] = l2Network
 		doc.raw["l2_segment_id"] = s.SegmentID
 		if err := m.updateMeta(ctx, s, doc); err != nil {
-			return err
+			return cleanupStartNetworks(err)
 		}
-	}
-	windowsNetworkProvisioned := false
-	cleanupStartNetworks := func(cause error) error {
-		errs := []error{cause}
-		if l2Network != "" {
-			if _, rerr := removeL2ProviderNetwork(ctx, m.L2Provider, s.EngagementID, s.SegmentID); rerr != nil {
-				errs = append(errs, fmt.Errorf("services: cleanup L2 segment network after failed start: %w", rerr))
-			}
-		}
-		if windowsNetworkProvisioned {
-			if _, rerr := removeWindowsNetworkProvider(ctx, m.WindowsNetwork, s.EngagementID); rerr != nil {
-				errs = append(errs, fmt.Errorf("services: cleanup lab-windows network after failed start: %w", rerr))
-			}
-			if terr := RemoveWindowsVMTopology(ctx, m.Store, s.EngagementID); terr != nil {
-				errs = append(errs, fmt.Errorf("services: cleanup lab-windows topology after failed start: %w", terr))
-			}
-		}
-		if l2Network != "" || windowsNetworkProvisioned {
-			cleanupDoc, perr := parseMeta(s.MetadataJSON)
-			if perr == nil {
-				delete(cleanupDoc.raw, "l2_network_id")
-				delete(cleanupDoc.raw, "l2_segment_id")
-				delete(cleanupDoc.raw, "windows_network")
-				_ = m.updateMeta(ctx, s, cleanupDoc)
-			}
-		}
-		return errors.Join(errs...)
 	}
 	rt, err := m.runtimeFor(provider)
 	if err != nil {
@@ -1155,11 +1179,11 @@ func (m *Manager) Start(ctx context.Context, sessionID string) error {
 		refs := doc.secretRefs()
 		if len(refs) == 0 {
 			if _, terr := m.rotateSessionToken(ctx, s, profile, "start"); terr != nil {
-				return terr
+				return cleanupStartNetworks(terr)
 			}
 			doc, err = parseMeta(s.MetadataJSON)
 			if err != nil {
-				return err
+				return cleanupStartNetworks(err)
 			}
 		}
 		bindings = doc.secretBindings()
@@ -1171,7 +1195,7 @@ func (m *Manager) Start(ctx context.Context, sessionID string) error {
 	if !profileUsesL2(profile) && m.NetworkResolver != nil {
 		resolved, rerr := m.NetworkResolver(ctx, s.EngagementID, s.SegmentID)
 		if rerr != nil {
-			return fmt.Errorf("services: resolve segment network: %w", rerr)
+			return cleanupStartNetworks(fmt.Errorf("services: resolve segment network: %w", rerr))
 		}
 		networkName = resolved
 	}
@@ -2115,9 +2139,10 @@ func (m *Manager) removeRouteFromGateway(ctx context.Context, engagementID, sess
 	}
 	existing, gerr := m.Store.GetRTNetSegmentPolicy(ctx, engagementID, route.ToSegmentID)
 	if errors.Is(gerr, store.ErrNotFound) {
-		// No persisted policy row means no gateway snapshot rule exists for
-		// this segment; teardown is already satisfied.
-		return nil
+		// The per-segment DB row is the only authoritative copy of allow
+		// rules. Without it we cannot prove the gateway snapshot has no stale
+		// rule for this route, so fail closed and surface unverified teardown.
+		return fmt.Errorf("services: segment policy for route cleanup is missing; cannot verify gateway allow-rule removal: %w", store.ErrNotFound)
 	}
 	if gerr != nil {
 		return fmt.Errorf("services: load segment policy for route cleanup: %w", gerr)

@@ -127,6 +127,53 @@ class TestResponderWrapper(unittest.TestCase):
             RESP.launch("eth0", True, True)
         self.assertIn("runpy.run_path", captured["argv"][2])
         self.assertEqual(captured["argv"][-4:], ["-I", "eth0", "-w", "-A"])
+
+    def test_status_pid1_and_distinct_pid_semantics(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            state = td / "state.json"
+            proc = td / "proc"
+            (proc / "1").mkdir(parents=True)
+            with mock.patch.object(RESP, "STATE_PATH", str(state)), \
+                    mock.patch.object(RESP, "PROC_ROOT", str(proc)):
+                # PID 1 container main process (exec'd wrapper/upstream Responder).
+                (proc / "1" / "cmdline").write_bytes(
+                    b"/usr/local/bin/python3\x00-c\x00import os, runpy; runpy.run_path('/work/.responder/Responder.py')\x00-I\x00eth0"
+                )
+                with mock.patch.object(RESP.os, "getpid", return_value=1):
+                    RESP.write_state("eth0", False, True)
+                payload = RESP.status_payload()
+                self.assertEqual(payload["status"], "running")
+                self.assertEqual(payload["pid"], 1)
+                self.assertEqual(payload["interface"], "eth0")
+                buf = io.StringIO()
+                with mock.patch.object(sys, "argv", ["rt-responder", "--status"]), redirect_stdout(buf):
+                    with self.assertRaises(SystemExit) as cm:
+                        RESP.main()
+                self.assertEqual(cm.exception.code, 0)
+                self.assertEqual(json.loads(buf.getvalue())["status"], "running")
+
+                # PID 1 with unrelated cmdline is not treated as running.
+                (proc / "1" / "cmdline").write_bytes(b"/sbin/init\x00")
+                self.assertEqual(RESP.status_payload(), {"status": "stopped"})
+                buf = io.StringIO()
+                with mock.patch.object(sys, "argv", ["rt-responder", "--status"]), redirect_stdout(buf):
+                    with self.assertRaises(SystemExit) as cm:
+                        RESP.main()
+                self.assertEqual(cm.exception.code, 3)
+                self.assertEqual(json.loads(buf.getvalue()), {"status": "stopped"})
+
+                # Distinct PID: live via os.kill(pid, 0); dead -> stopped.
+                with mock.patch.object(RESP.os, "getpid", return_value=4242):
+                    RESP.write_state("eth1", True, False)
+                with mock.patch.object(RESP.os, "kill", return_value=None) as kill:
+                    self.assertEqual(RESP.status_payload()["status"], "running")
+                    kill.assert_called_with(4242, 0)
+                with mock.patch.object(RESP.os, "kill", side_effect=ProcessLookupError):
+                    self.assertEqual(RESP.status_payload(), {"status": "stopped"})
+                with mock.patch.object(RESP.os, "kill", side_effect=PermissionError):
+                    self.assertEqual(RESP.status_payload()["status"], "running")
+
         self.assertNotIn("socket", HERE.joinpath("rt-responder.py").read_text())
         self.assertNotIn("5355", HERE.joinpath("rt-responder.py").read_text())
 

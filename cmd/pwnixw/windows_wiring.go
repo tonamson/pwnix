@@ -21,7 +21,8 @@ func (a windowsNativeRunnerAdapter) RunApproved(ctx context.Context, tool string
 		EngagementID: in.EngagementID, RunID: in.RunID, NodeID: in.NodeID, SessionID: in.SessionID,
 		Target: in.Target, Action: in.Action, Domain: in.Domain, DC: in.DC, Service: in.Service,
 		Username: in.Username, User: in.User, TicketRef: in.TicketRef, CredentialRef: in.CredentialRef,
-		Collection: in.Collection, Zip: in.Zip, TimeoutS: in.TimeoutS, ImageDigest: in.ImageDigest,
+		WinRMCredentialRef: in.WinRMCredentialRef,
+		Collection:         in.Collection, Zip: in.Zip, TimeoutS: in.TimeoutS, ImageDigest: in.ImageDigest,
 	})
 	if res == nil {
 		return nil, err

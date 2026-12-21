@@ -368,7 +368,7 @@ func TestPivotRouteRemovalEventAndTeardownErrors(t *testing.T) {
 		require.NotContains(t, rules, rtnet.AllowRule{CIDR: "10.20.0.0/24", Port: "445", Protocol: "tcp"})
 	})
 
-	t.Run("missing policy row on teardown is idempotent success", func(t *testing.T) {
+	t.Run("missing policy row fails teardown closed as unverified", func(t *testing.T) {
 		f, _, _ := newPivotFixture(t)
 		require.NoError(t, f.st.AddScopeRule(f.ctx, domain.ScopeRule{
 			ID: "route-scope", EngagementID: "eng-lab", Type: domain.ScopeCIDR,
@@ -379,10 +379,19 @@ func TestPivotRouteRemovalEventAndTeardownErrors(t *testing.T) {
 		add := `{"op":"add","from_segment_id":"seg-eng-lab","to_segment_id":"seg-eng-lab-2","cidr":"10.20.0.0/24","port":445,"protocol":"tcp"}`
 		require.NoError(t, approveRoute(t, f, sess.ID, "act-add", add))
 		require.NoError(t, f.st.DeleteRTNetSegmentPolicy(f.ctx, "eng-lab", "seg-eng-lab-2"))
-		require.NoError(t, f.manager.Stop(f.ctx, sess.ID, "teardown_missing"))
-		row, err := f.st.GetSession(f.ctx, sess.ID)
-		require.NoError(t, err)
-		require.Equal(t, domain.SessionStatusCleaned, row.Status)
+		err := f.manager.Stop(f.ctx, sess.ID, "teardown_missing")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "segment policy for route cleanup is missing")
+		row, gerr := f.st.GetSession(f.ctx, sess.ID)
+		require.NoError(t, gerr)
+		require.Equal(t, domain.SessionStatusFailed, row.Status)
+		verified, verr := f.st.ListEventsFiltered(f.ctx, store.EventFilter{Kind: "cleanup_attestation"})
+		require.NoError(t, verr)
+		require.Empty(t, verified, "missing policy must not emit verified cleanup attestation")
+		failed, ferr := f.st.ListEventsFiltered(f.ctx, store.EventFilter{Kind: "cleanup_failed"})
+		require.NoError(t, ferr)
+		require.NotEmpty(t, failed)
+		require.Contains(t, failed[len(failed)-1].PayloadJSON, `"escalation":true`)
 	})
 
 	t.Run("store read error fails teardown closed without verified attestation", func(t *testing.T) {

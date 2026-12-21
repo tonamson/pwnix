@@ -56,27 +56,28 @@ func DefaultWindowsToolSpecs() map[string]WindowsToolSpec {
 
 // WindowsToolInput is one approved Windows-native tool run.
 type WindowsToolInput struct {
-	EngagementID  string
-	RunID         string
-	NodeID        string
-	SessionID     string
-	Target        winrm.Target
-	Action        string
-	Domain        string
-	DC            string
-	Service       string
-	Username      string
-	User          string
-	TicketRef     string
-	CredentialRef string
-	Collection    string
-	Zip           bool
-	TimeoutS      int
-	ApprovalID    string
-	ApprovalHash  string
-	ResetVM       bool
-	Snapshot      string
-	ImageDigest   string
+	EngagementID       string
+	RunID              string
+	NodeID             string
+	SessionID          string
+	Target             winrm.Target
+	Action             string
+	Domain             string
+	DC                 string
+	Service            string
+	Username           string
+	User               string
+	TicketRef          string
+	CredentialRef      string
+	WinRMCredentialRef string
+	Collection         string
+	Zip                bool
+	TimeoutS           int
+	ApprovalID         string
+	ApprovalHash       string
+	ResetVM            bool
+	Snapshot           string
+	ImageDigest        string
 }
 
 // WindowsToolResult is the bounded, redacted result of a Windows-native run.
@@ -175,7 +176,8 @@ func windowsApprovalHash(w *WindowsRunner, tool string, class string, input Wind
 		"tool": tool, "action": input.Action, "domain": input.Domain, "dc": input.DC,
 		"service": input.Service, "username": input.Username, "user": input.User,
 		"ticket_ref": input.TicketRef, "credential_ref": input.CredentialRef,
-		"collection": input.Collection, "zip": input.Zip,
+		"winrm_credential_ref": input.WinRMCredentialRef,
+		"collection":           input.Collection, "zip": input.Zip,
 		"engagement_id": input.EngagementID,
 		"run_id":        input.RunID, "node_id": input.NodeID, "session_id": input.SessionID,
 		"target_engagement_id": input.Target.EngagementID,
@@ -206,12 +208,13 @@ func windowsApprovalHash(w *WindowsRunner, tool string, class string, input Wind
 		ImageRef:        runtime.WindowsBaseImage,
 		ImageDigest:     input.ImageDigest,
 		NetworkMode:     "lab_windows",
-		CredentialScope: input.CredentialRef,
+		CredentialScope: firstNonEmpty(input.WinRMCredentialRef, input.CredentialRef),
 		ServiceRefs:     []string{"windows", input.SessionID},
 		ActionRefs:      []string{input.Action},
 		Extra: map[string]string{
 			"tool": tool, "action": input.Action, "domain": input.Domain, "dc": input.DC,
 			"service": input.Service, "username": input.Username, "user": input.User,
+			"credential_ref": input.CredentialRef, "winrm_credential_ref": input.WinRMCredentialRef,
 			"target_host": input.Target.Host, "target_segment": input.Target.SegmentID,
 			"target_engagement_id": input.Target.EngagementID,
 			"profile":              "lab-windows", "collection": input.Collection,
@@ -294,7 +297,11 @@ func validateWindowsToolInput(tool string, input *WindowsToolInput) error {
 			return &DeniedError{Reason: "windows tool " + val.name + " is invalid"}
 		}
 	}
-	for _, ref := range []struct{ name, value string }{{"credential_ref", input.CredentialRef}, {"ticket_ref", input.TicketRef}} {
+	for _, ref := range []struct{ name, value string }{
+		{"credential_ref", input.CredentialRef},
+		{"winrm_credential_ref", input.WinRMCredentialRef},
+		{"ticket_ref", input.TicketRef},
+	} {
 		if ref.value != "" {
 			if !windowsRefPattern.MatchString(ref.value) || phase3.LooksLikeSecretValue(ref.value) {
 				return &DeniedError{Reason: "windows tool " + ref.name + " is invalid"}
@@ -303,6 +310,9 @@ func validateWindowsToolInput(tool string, input *WindowsToolInput) error {
 	}
 	if input.TicketRef != "" && tool != "rubeus" {
 		return &DeniedError{Reason: "ticket_ref is only supported for rubeus"}
+	}
+	if strings.TrimSpace(input.WinRMCredentialRef) == "" && strings.TrimSpace(input.CredentialRef) == "" {
+		return &DeniedError{Reason: "windows tool winrm_credential_ref or credential_ref transport credential is required"}
 	}
 	if input.ResetVM {
 		if input.Snapshot == "" {
@@ -451,7 +461,7 @@ func (w *WindowsRunner) run(ctx context.Context, tool string, input WindowsToolI
 		BinaryName:    spec.BinaryName,
 		BinarySHA256:  strings.ToLower(spec.SHA256),
 		Command:       command,
-		CredentialRef: input.CredentialRef,
+		CredentialRef: firstNonEmpty(input.WinRMCredentialRef, input.CredentialRef),
 		Timeout:       time.Duration(defaultWindowsTimeout(input.TimeoutS)) * time.Second,
 	}
 	if tool == "sharphound" {

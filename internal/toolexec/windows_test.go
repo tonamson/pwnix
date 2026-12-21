@@ -281,3 +281,39 @@ func TestWindowsNativeManifestRoutesThroughWindowsRunnerNotWine(t *testing.T) {
 	approvals, _ := ph2.records.ListApprovalsByRun(ph2.ctx, testRunID)
 	require.Empty(t, approvals)
 }
+
+func TestWindowsNativeManifestWinRMCredentialRouting(t *testing.T) {
+	ph := newPhase3Harness(t)
+	ph.scopeRules = append(ph.scopeRules,
+		domain.ScopeRule{ID: "scope-win-domain", EngagementID: testEngagementID, Type: domain.ScopeDomain, Value: "corp.example", Ports: "88", CreatedAt: ph.clock.Now()},
+		domain.ScopeRule{ID: "scope-win-dc", EngagementID: testEngagementID, Type: domain.ScopeIP, Value: "10.20.0.10", Ports: "88", CreatedAt: ph.clock.Now()},
+	)
+	runner := &fakeWindowsNativeRunner{result: &WindowsNativeResult{
+		Tool: "rubeus", Action: "kerberoast", ExitCode: 0,
+		Output: string(readWindowsFixture(t, "rubeus_kerberoast.txt")), CleanupDone: true,
+	}}
+	ph.ex.WindowsRunner = runner
+	args := map[string]any{
+		"action": "kerberoast", "domain": "corp.example", "dc": "10.20.0.10",
+		"winrm_credential_ref": "cred-win",
+	}
+	are := ph.requireApproval(ph.request("", "rubeus_action", args))
+	require.Contains(t, are.Approval.ProposedActionJSON, `"winrm_credential_ref":"cred-win"`)
+	require.NotContains(t, are.Approval.ProposedActionJSON, "{PWNIX_CRED")
+	ph.approve(are.ApprovalID)
+	res, err := ph.ex.Execute(ph.ctx, ph.request(are.ApprovalID, "rubeus_action", args))
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+	require.Len(t, runner.calls, 1)
+	call := runner.calls[0]
+	require.Equal(t, "rubeus", call.tool)
+	require.Equal(t, "kerberoast", call.input.Action)
+	require.Equal(t, "cred-win", call.input.WinRMCredentialRef)
+	require.Empty(t, call.input.CredentialRef, "WinRM transport credential must not become target credential_ref")
+	for _, arg := range []string{res.Invocation.ArgsJSON, res.Invocation.NormalizedArgvJSON} {
+		require.NotContains(t, arg, "{PWNIX_CRED")
+		require.NotContains(t, arg, "--credential-ref")
+	}
+	_, _, _, runs := ph.runner.snapshot()
+	require.Zero(t, runs, "Wine/lab container path must not run")
+}

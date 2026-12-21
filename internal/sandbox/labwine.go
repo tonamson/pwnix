@@ -83,7 +83,13 @@ import uuid
 MAX_UPLOAD = 64 * 1024 * 1024
 MAX_DOWNLOAD = 32 * 1024 * 1024
 MAX_OUTPUT = 1024 * 1024
-MAX_CHUNK_B64 = 768 * 1024
+# PyWinRM Session.run_ps sends the script as base64(UTF-16LE) inside a WSMan
+# CommandLine SOAP envelope whose default MaxEnvelopeSize is 153600 bytes.
+# Bound each upload PowerShell request well below that limit, including a
+# conservative SOAP/XML envelope allowance.
+MAX_ENVELOPE_BYTES = 153600
+SOAP_ENVELOPE_OVERHEAD_BYTES = 16 * 1024
+MAX_UPLOAD_CHUNK_BYTES = 16 * 1024
 TOOL_ROOT = "/opt/rt-windows-tools"
 WORK_ROOT = r"C:\ProgramData\rt"
 DEFAULT_TIMEOUT = 120
@@ -252,23 +258,43 @@ def ps_single_quote(value):
     return value.replace("'", "''")
 
 
+def run_ps_envelope_bytes(script):
+    """Estimate the WSMan request envelope bytes for a run_ps script.
+
+    pywinrm encodes PowerShell scripts as base64 UTF-16 little-endian in the
+    powershell.exe CommandLine argument. Add conservative SOAP/XML overhead
+    so callers can prove every request stays below MaxEnvelopeSize.
+    """
+    encoded_ps = base64.b64encode(script.encode("utf-16-le"))
+    return len(encoded_ps) + SOAP_ENVELOPE_OVERHEAD_BYTES
+
+
+def upload_chunk_script(remote_path, chunk, first):
+    encoded = base64.b64encode(chunk).decode("ascii")
+    parent = remote_path.rsplit("\\", 1)[0]
+    if first:
+        writer = "New-Item -ItemType Directory -Force -Path '%s' | Out-Null; [IO.File]::WriteAllBytes('%s', [Convert]::FromBase64String('%s'))" % (
+            ps_single_quote(parent), ps_single_quote(remote_path), encoded)
+    else:
+        writer = "$b=[Convert]::FromBase64String('%s'); $fs=[IO.File]::Open('%s',[IO.FileMode]::Append); try { $fs.Write($b,0,$b.Length) } finally { $fs.Close() }" % (
+            encoded, ps_single_quote(remote_path))
+    script = "$ErrorActionPreference='Stop'; " + writer
+    if run_ps_envelope_bytes(script) >= MAX_ENVELOPE_BYTES:
+        raise RuntimeError("winrm upload chunk exceeds WSMan envelope limit")
+    return script
+
+
 def upload_bytes(session, remote_path, data, timeout_s):
+    chunk_size = MAX_UPLOAD_CHUNK_BYTES
+    if chunk_size <= 0:
+        raise RuntimeError("winrm upload chunk size is invalid")
     chunks = []
-    chunk_size = MAX_CHUNK_B64 // 4 * 3
     for offset in range(0, len(data), chunk_size):
         chunks.append(data[offset:offset + chunk_size])
     if not chunks:
         chunks = [b""]
-    parent = remote_path.rsplit("\\", 1)[0]
     for index, chunk in enumerate(chunks):
-        encoded = base64.b64encode(chunk).decode("ascii")
-        if index == 0:
-            writer = "New-Item -ItemType Directory -Force -Path '%s' | Out-Null; [IO.File]::WriteAllBytes('%s', [Convert]::FromBase64String('%s'))" % (
-                ps_single_quote(parent), ps_single_quote(remote_path), encoded)
-        else:
-            writer = "$b=[Convert]::FromBase64String('%s'); $fs=[IO.File]::Open('%s',[IO.FileMode]::Append); try { $fs.Write($b,0,$b.Length) } finally { $fs.Close() }" % (
-                encoded, ps_single_quote(remote_path))
-        script = "$ErrorActionPreference='Stop'; " + writer
+        script = upload_chunk_script(remote_path, chunk, index == 0)
         status, _, stderr = response_parts(run_ps(session, script, timeout_s))
         if status != 0:
             raise RuntimeError("upload failed: " + stderr.decode("utf-8", "replace")[:200])
@@ -367,7 +393,8 @@ def main():
         binary_src = os.path.join(TOOL_ROOT, req["binary_sha256"], req["binary_name"])
         if not os.path.isfile(binary_src):
             fail("pinned tool binary unavailable", 68)
-        data = open(binary_src, "rb").read()
+        with open(binary_src, "rb") as handle:
+            data = handle.read()
         if hashlib.sha256(data).hexdigest() != req["binary_sha256"]:
             fail("pinned tool binary checksum mismatch", 68)
     result = {
@@ -387,7 +414,8 @@ def main():
         if status != 0:
             raise RuntimeError("prepare remote directory failed: " + stderr.decode("utf-8", "replace")[:200])
         if binary_src:
-            binary_data = open(binary_src, "rb").read()
+            with open(binary_src, "rb") as handle:
+                binary_data = handle.read()
             remote_binary = remote_dir + "\\" + req["binary_name"]
             upload_bytes(session, remote_binary, binary_data, req["timeout_s"])
             remote_sha = remote_file_sha256(session, remote_binary, req["timeout_s"])

@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"pwnix/internal/runtime"
 	"pwnix/internal/sandbox"
 	"pwnix/internal/store"
+	"pwnix/internal/toolcatalog"
 	"pwnix/internal/vault"
 	"pwnix/internal/winrm"
 )
@@ -250,4 +252,94 @@ func TestEnsureWindowsVMTopologyRequiresOperatorScopeAndStopCleans(t *testing.T)
 	require.NoError(t, err)
 	require.NotEmpty(t, att)
 	require.Contains(t, att[len(att)-1].PayloadJSON, `"windows_network_removed":true`)
+}
+
+func TestWindowsRunnerManifestWinRMCredentialSeparation(t *testing.T) {
+	ctx := context.Background()
+	f := newWindowsSecurityFixture(t)
+	m, ok := toolcatalog.Get("rubeus_action")
+	require.True(t, ok)
+	require.NoError(t, toolcatalog.Validate(m))
+	rawArgs, err := json.Marshal(map[string]any{
+		"action": "kerberoast", "domain": "corp.example", "dc": "10.20.0.10",
+		"winrm_credential_ref": f.cred.ID,
+	})
+	require.NoError(t, err)
+	argv, err := m.BuildArgs(rawArgs)
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		"/usr/local/bin/rt-rubeus", "--action", "kerberoast",
+		"--domain", "corp.example", "--dc", "10.20.0.10",
+	}, argv)
+	for _, arg := range argv {
+		require.NotContains(t, arg, f.cred.ID)
+		require.NotContains(t, arg, "GuestPass123!")
+		require.NotContains(t, arg, "{PWNIX_CRED")
+	}
+
+	input := validWindowsToolInput(f)
+	input.Action = "kerberoast"
+	input.CredentialRef = ""
+	input.WinRMCredentialRef = f.cred.ID
+	input.Service = ""
+	input.Username = ""
+	res, err := f.runner.RunApproved(ctx, "rubeus", input)
+	require.NoError(t, err)
+	require.True(t, res.CleanupDone)
+	require.Len(t, f.transport.reqs, 1)
+	req := f.transport.reqs[0]
+	require.Equal(t, f.cred.ID, req.CredentialRef, "WinRM transport must use winrm_credential_ref")
+	require.Equal(t, "labuser", req.Username)
+	require.Equal(t, "CORP", req.Domain)
+	require.Equal(t, []string{"Rubeus.exe", "kerberoast", "/domain:corp.example", "/dc:10.20.0.10"}, req.Command)
+	joined := strings.Join(req.Command, " ") + " " + req.Script
+	require.NotContains(t, joined, "GuestPass123!")
+	require.NotContains(t, joined, "credential_ref")
+	require.NotContains(t, joined, "{PWNIX_CRED")
+	require.NotContains(t, res.Output, "GuestPass123!")
+
+	// Approval hash binds the distinct WinRM transport credential.
+	resolved := winrm.ResolvedTarget{Target: input.Target, AssetID: "asset-winvm", SegmentCIDR: "172.32.0.0/24"}
+	scopeRules, err := f.svc.st.ListScopeRules(ctx, "eng-lab")
+	require.NoError(t, err)
+	scopeHash := canonicalScopeRulesHash(scopeRules)
+	spec := DefaultWindowsToolSpecs()["rubeus"]
+	h0, canonical0, err := windowsApprovalHash(f.runner, "rubeus", "kerberos_abuse", input, resolved, spec, scopeHash)
+	require.NoError(t, err)
+	require.Contains(t, canonical0, `"winrm_credential_ref":"`+f.cred.ID+`"`)
+	require.NotContains(t, canonical0, "GuestPass123!")
+	other := input
+	other.WinRMCredentialRef = "cred-other"
+	h1, _, err := windowsApprovalHash(f.runner, "rubeus", "kerberos_abuse", other, resolved, spec, scopeHash)
+	require.NoError(t, err)
+	require.NotEqual(t, h0, h1)
+
+	// Invalid WinRM credential ref fails before transport.
+	bad := input
+	bad.WinRMCredentialRef = "bad ref"
+	_, err = f.runner.RunApproved(ctx, "rubeus", bad)
+	require.Error(t, err)
+	require.Len(t, f.transport.reqs, 1)
+
+	// Mimikatz optional credential_ref fallback still supplies WinRM transport.
+	mim, ok := toolcatalog.Get("mimikatz_action")
+	require.True(t, ok)
+	rawMim, err := json.Marshal(map[string]any{
+		"action": "sekurlsa_logonpasswords", "winrm_credential_ref": f.cred.ID,
+	})
+	require.NoError(t, err)
+	mimArgv, err := mim.BuildArgs(rawMim)
+	require.NoError(t, err)
+	require.Equal(t, []string{"/usr/local/bin/rt-mimikatz", "--action", "sekurlsa_logonpasswords"}, mimArgv)
+	mimInput := input
+	mimInput.Action = "sekurlsa_logonpasswords"
+	mimInput.Domain = ""
+	mimInput.DC = ""
+	mimInput.Username = ""
+	mimInput.Service = ""
+	_, err = f.runner.RunApproved(ctx, "mimikatz", mimInput)
+	require.NoError(t, err)
+	require.Len(t, f.transport.reqs, 2)
+	require.Equal(t, f.cred.ID, f.transport.reqs[1].CredentialRef)
+	require.Equal(t, []string{"Mimikatz.exe", "sekurlsa::logonpasswords"}, f.transport.reqs[1].Command)
 }

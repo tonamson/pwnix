@@ -1,6 +1,6 @@
 {
   "name": "rubeus_action",
-  "description": "Run one curated Rubeus Kerberos action on the isolated QEMU Windows VM (lab-windows profile) via the internal WinRM transport. Fixed wrapper argv, credential_ref only, no arbitrary flags.",
+  "description": "Run one curated Rubeus Kerberos action on the isolated QEMU Windows VM (lab-windows profile) via the internal WinRM transport. Fixed wrapper argv; credential_ref is target material (only for credentialed actions), optional winrm_credential_ref is the WinRM guest transport credential; no arbitrary flags.",
   "pack": "phase3",
   "class": "windows_native",
   "image": "pwnix-lab-wine:local",
@@ -55,6 +55,12 @@
         "maxLength": 256
       },
       "credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "winrm_credential_ref": {
         "type": "string",
         "minLength": 1,
         "maxLength": 128,

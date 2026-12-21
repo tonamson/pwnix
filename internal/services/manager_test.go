@@ -47,6 +47,7 @@ type fakeRuntime struct {
 	execErr      error
 	execExitCode int
 	execHook     func(cmd []string) (runtime.ExecResult, error)
+	execQueue    []runtime.ExecResult
 	statsRunning bool
 }
 
@@ -89,6 +90,11 @@ func (f *fakeRuntime) Exec(_ context.Context, ref runtime.WorkloadRef, cmd []str
 	}
 	if f.execErr != nil {
 		return runtime.ExecResult{}, f.execErr
+	}
+	if len(f.execQueue) > 0 {
+		res := f.execQueue[0]
+		f.execQueue = f.execQueue[1:]
+		return res, nil
 	}
 	return runtime.ExecResult{ExitCode: f.execExitCode, Stdout: append([]byte(nil), f.stdout...)}, nil
 }
@@ -1249,4 +1255,103 @@ func TestStartProvisionedNetworkCleanupOnFailures(t *testing.T) {
 		})
 	}
 	_ = l2
+}
+
+type cancelDuringL2EnsureProvider struct {
+	*fakeL2Provider
+	cancel context.CancelFunc
+}
+
+func (p *cancelDuringL2EnsureProvider) EnsureL2Network(ctx context.Context, engagementID, segmentID string) (string, error) {
+	id, err := p.fakeL2Provider.EnsureL2Network(ctx, engagementID, segmentID)
+	if p.cancel != nil {
+		p.cancel()
+	}
+	return id, err
+}
+
+type cancelDuringCreateRuntime struct {
+	*fakeRuntime
+	cancel context.CancelFunc
+	err    error
+}
+
+func (r *cancelDuringCreateRuntime) Create(_ context.Context, _ runtime.WorkloadSpec) (runtime.WorkloadRef, error) {
+	if r.cancel != nil {
+		r.cancel()
+	}
+	return runtime.WorkloadRef{}, r.err
+}
+
+func TestStartEarlyFailureCleanupDetachedAndRollback(t *testing.T) {
+	t.Run("updateMeta failure after L2 create removes L2 and rolls back metadata", func(t *testing.T) {
+		f := newSvcFixture(t)
+		baseL2 := f.manager.L2Provider.(*fakeL2Provider)
+		ctx, cancel := context.WithCancel(f.ctx)
+		defer cancel()
+		f.manager.L2Provider = &cancelDuringL2EnsureProvider{fakeL2Provider: baseL2, cancel: cancel}
+		sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-b8-updatemeta", NodeID: "n", Profile: "responder", SegmentID: "seg-eng-lab"})
+		err := f.manager.Start(ctx, sess.ID)
+		require.Error(t, err)
+		require.Contains(t, strings.ToLower(err.Error()), "context canceled")
+		require.Equal(t, []string{"eng-lab:seg-eng-lab"}, baseL2.removed)
+		require.Equal(t, []error{nil}, baseL2.removeCtxErrs, "cleanup must use a detached context")
+		require.NotContains(t, err.Error(), "cleanup start session metadata")
+		row, gerr := f.st.GetSession(f.ctx, sess.ID)
+		require.NoError(t, gerr)
+		require.NotContains(t, row.MetadataJSON, "l2_network_id")
+		require.Empty(t, f.rt.created)
+	})
+
+	t.Run("rotateSessionToken failure after L2 create removes L2", func(t *testing.T) {
+		f := newSvcFixture(t)
+		l2 := f.manager.L2Provider.(*fakeL2Provider)
+		sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-b8-rotate", NodeID: "n", Profile: "responder", SegmentID: "seg-eng-lab"})
+		f.manager.Vault = nil
+		err := f.manager.Start(f.ctx, sess.ID)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "vault is not configured")
+		require.Equal(t, []string{"eng-lab:seg-eng-lab"}, l2.removed)
+		require.Equal(t, []error{nil}, l2.removeCtxErrs)
+		row, gerr := f.st.GetSession(f.ctx, sess.ID)
+		require.NoError(t, gerr)
+		require.NotContains(t, row.MetadataJSON, "l2_network_id")
+		require.Empty(t, f.rt.created)
+	})
+
+	t.Run("parseMeta failure cleanup removes L2 and surfaces metadata error", func(t *testing.T) {
+		f := newSvcFixture(t)
+		l2 := f.manager.L2Provider.(*fakeL2Provider)
+		sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-b8-parsemeta", NodeID: "n", Profile: "responder", SegmentID: "seg-eng-lab"})
+		sess.MetadataJSON = "{bad-meta"
+		_, err := f.st.DB().ExecContext(f.ctx, `UPDATE sessions SET metadata_json=? WHERE id=?`, "{bad-meta", sess.ID)
+		require.NoError(t, err)
+		err = f.manager.cleanupFailedServiceStart(f.ctx, sess, true, false, errors.New("start parse failure"))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "start parse failure")
+		require.Contains(t, err.Error(), "cleanup start session metadata")
+		require.Contains(t, err.Error(), "session metadata is invalid")
+		require.Equal(t, []string{"eng-lab:seg-eng-lab"}, l2.removed)
+		require.Equal(t, []error{nil}, l2.removeCtxErrs)
+	})
+
+	t.Run("canceled ctx during create cleanup removes L2 with detached context", func(t *testing.T) {
+		f := newSvcFixture(t)
+		l2 := f.manager.L2Provider.(*fakeL2Provider)
+		ctx, cancel := context.WithCancel(f.ctx)
+		defer cancel()
+		runtimeWrapper := &cancelDuringCreateRuntime{fakeRuntime: f.rt, cancel: cancel, err: errors.New("create boom after cancel")}
+		f.manager.Runtimes = map[string]runtime.RuntimeProvider{"dind": runtimeWrapper, "qemu": f.rt}
+		sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-b8-canceled", NodeID: "n", Profile: "responder", SegmentID: "seg-eng-lab"})
+		err := f.manager.Start(ctx, sess.ID)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "create boom after cancel")
+		require.Equal(t, []string{"eng-lab:seg-eng-lab"}, l2.removed)
+		require.Equal(t, []error{nil}, l2.removeCtxErrs, "L2 cleanup must not inherit the canceled start context")
+		require.NotContains(t, err.Error(), "cleanup start session metadata", "metadata rollback must succeed under detached context")
+		row, gerr := f.st.GetSession(f.ctx, sess.ID)
+		require.NoError(t, gerr)
+		require.NotContains(t, row.MetadataJSON, "l2_network_id")
+		require.Equal(t, domain.SessionStatusFailed, row.Status)
+	})
 }

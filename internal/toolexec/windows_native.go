@@ -14,23 +14,24 @@ import (
 // Windows-native runner (implemented by an adapter over services.WindowsRunner
 // in cmd/pwnixw to avoid a package import cycle).
 type WindowsNativeInput struct {
-	EngagementID  string
-	RunID         string
-	NodeID        string
-	SessionID     string
-	Target        winrm.Target
-	Action        string
-	Domain        string
-	DC            string
-	Service       string
-	Username      string
-	User          string
-	TicketRef     string
-	CredentialRef string
-	Collection    string
-	Zip           bool
-	TimeoutS      int
-	ImageDigest   string
+	EngagementID       string
+	RunID              string
+	NodeID             string
+	SessionID          string
+	Target             winrm.Target
+	Action             string
+	Domain             string
+	DC                 string
+	Service            string
+	Username           string
+	User               string
+	TicketRef          string
+	CredentialRef      string
+	WinRMCredentialRef string
+	Collection         string
+	Zip                bool
+	TimeoutS           int
+	ImageDigest        string
 }
 
 // WindowsNativeResult is the bounded, already-redacted result from the
@@ -114,17 +115,18 @@ func windowsNativeInputFromArgs(req ExecuteRequest, manifestName string, argsObj
 			NetworkName:  "rt-labwin-" + req.Engagement.ID,
 			Port:         5985,
 		},
-		Action:        action,
-		Domain:        str("domain"),
-		DC:            dc,
-		Service:       str("service"),
-		Username:      str("username"),
-		User:          str("user"),
-		TicketRef:     str("ticket_ref"),
-		CredentialRef: str("credential_ref"),
-		Collection:    collection,
-		Zip:           zipFlag,
-		TimeoutS:      timeoutS,
+		Action:             action,
+		Domain:             str("domain"),
+		DC:                 dc,
+		Service:            str("service"),
+		Username:           str("username"),
+		User:               str("user"),
+		TicketRef:          str("ticket_ref"),
+		CredentialRef:      str("credential_ref"),
+		WinRMCredentialRef: str("winrm_credential_ref"),
+		Collection:         collection,
+		Zip:                zipFlag,
+		TimeoutS:           timeoutS,
 	}
 	return tool, input, nil
 }

@@ -1742,7 +1742,7 @@ func (e *Executor) executePhase3(ctx context.Context, req ExecuteRequest, manife
 			e.appendPhase3Event(ctx, req, nil, "phase3_credential_denied", "credential_ref_missing", nil)
 			return ExecuteResult{}, fmt.Errorf("%w: %w: credential_ref is required", ErrDenied, phase3.ErrCredentialResolverUnavailable)
 		}
-		if e.CredentialResolver == nil {
+		if e.effectiveCredentialResolver() == nil {
 			e.appendPhase3Event(ctx, req, nil, "phase3_credential_denied", "credential_resolver_unavailable", nil)
 			return ExecuteResult{}, fmt.Errorf("%w: %w: credentialed phase3 action requires a configured credential resolver", ErrDenied, phase3.ErrCredentialResolverUnavailable)
 		}

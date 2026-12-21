@@ -25,7 +25,7 @@ func buildSharpHoundArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]s
 	if m.Binary != windowsSharpHoundBin || len(m.ArgvPrefix) != 1 || m.ArgvPrefix[0] != windowsSharpHoundBin {
 		return nil, fmt.Errorf("windows manifest %s binary and argv_prefix must be %s", windowsToolSharpHound, windowsSharpHoundBin)
 	}
-	if err := validatePhase3ObjectFields(obj, "domain", "dc", "credential_ref", "collection", "zip", "timeout_s"); err != nil {
+	if err := validatePhase3ObjectFields(obj, "domain", "dc", "credential_ref", "winrm_credential_ref", "collection", "zip", "timeout_s"); err != nil {
 		return nil, err
 	}
 	if err := phase3.RejectSecretArgs(obj); err != nil {

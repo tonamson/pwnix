@@ -1144,11 +1144,33 @@ def parse_args(argv):
     return ("run", [iface, analyze, write_logs])
 
 
+PROC_ROOT = "/proc"
+PID1_CMDLINE_MARKERS = ("rt-responder", "Responder.py", "runpy.run_path", "/opt/responder")
+
+
+def read_proc_cmdline(pid):
+    try:
+        with open(os.path.join(PROC_ROOT, str(pid), "cmdline"), "rb") as handle:
+            raw = handle.read()
+    except OSError:
+        return ""
+    return raw.replace(b"\x00", b" ").decode("utf-8", "replace")
+
+
 def pid_alive(pid):
-    if not isinstance(pid, int) or pid <= 1:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
         return False
+    if pid == 1:
+        # Container main process may be PID 1 (rt-responder execs Python +
+        # upstream Responder.py). Validate /proc/1/cmdline identity instead of
+        # treating PID 1 as permanently dead; arbitrary PID 1 in a foreign
+        # namespace does not match.
+        cmdline = read_proc_cmdline(1)
+        return any(marker in cmdline for marker in PID1_CMDLINE_MARKERS)
     try:
         os.kill(pid, 0)
+    except PermissionError:
+        return True
     except OSError:
         return False
     return True
@@ -1261,8 +1283,9 @@ def main():
         delegate_upstream(parsed)
         return
     if mode == "status":
-        print(json.dumps(status_payload(), separators=(",", ":")))
-        sys.exit(0 if status_payload().get("status") == "running" else 3)
+        payload = status_payload()
+        print(json.dumps(payload, separators=(",", ":")))
+        sys.exit(0 if payload.get("status") == "running" else 3)
     iface, analyze, write_logs = parsed
     launch(iface, analyze, write_logs)
 

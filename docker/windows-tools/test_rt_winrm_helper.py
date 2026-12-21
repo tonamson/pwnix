@@ -6,6 +6,7 @@ import importlib.machinery
 import importlib.util
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -40,6 +41,8 @@ class FakeSession:
             return FakeResponse(self.expected_sha.encode())
         if "[IO.File]::WriteAllBytes" in script or "[IO.File]::Open" in script:
             self.uploads.append(script)
+            if HELPER.run_ps_envelope_bytes(script) >= HELPER.MAX_ENVELOPE_BYTES:
+                raise AssertionError("upload script exceeds WSMan MaxEnvelopeSize")
             return FakeResponse()
         if "ToBase64String" in script and "ReadAllBytes" in script:
             return FakeResponse(base64.b64encode(b"collected-output"))
@@ -118,6 +121,31 @@ class HelperTests(unittest.TestCase):
             self.assertIn("Test-Path -LiteralPath", joined)
             self.assertGreaterEqual(len(fake_session.uploads), 2, "tool binary + input file uploads expected")
             self.assertNotIn("requires the verified pwnix-lab-wine image", HERE.joinpath("rt-winrm-helper").read_text())
+
+
+    def test_upload_chunks_fit_wsman_envelope_for_pinned_binaries(self):
+        # Largest pinned image binaries (Rubeus 474112 bytes; Mimikatz/SharpHound
+        # ~1.35/1.37 MB) must transfer in bounded run_ps requests, not one huge
+        # encoded command that exceeds PyWinRM/WSMan MaxEnvelopeSize=153600.
+        self.assertEqual(HELPER.MAX_ENVELOPE_BYTES, 153600)
+        self.assertLessEqual(HELPER.MAX_UPLOAD_CHUNK_BYTES, 24 * 1024)
+        for size in (474112, 1350000, 1370000):
+            with self.subTest(size=size):
+                data = bytes((i * 131 + 17) % 256 for i in range(size))
+                expected_sha = hashlib.sha256(data).hexdigest()
+                fake = FakeSession(expected_sha)
+                HELPER.upload_bytes(fake, r"C:\ProgramData\rt\hash\Rubeus.exe", data, 30)
+                self.assertGreaterEqual(len(fake.uploads), (size + HELPER.MAX_UPLOAD_CHUNK_BYTES - 1) // HELPER.MAX_UPLOAD_CHUNK_BYTES)
+                reconstructed = bytearray()
+                for script in fake.uploads:
+                    self.assertLess(HELPER.run_ps_envelope_bytes(script), HELPER.MAX_ENVELOPE_BYTES)
+                    matches = re.findall(r"FromBase64String\('([A-Za-z0-9+/=]*)'\)", script)
+                    self.assertEqual(len(matches), 1)
+                    chunk = base64.b64decode(matches[0], validate=True)
+                    self.assertLessEqual(len(chunk), HELPER.MAX_UPLOAD_CHUNK_BYTES)
+                    reconstructed.extend(chunk)
+                self.assertEqual(bytes(reconstructed), data)
+                self.assertEqual(len(fake.uploads[0].encode("utf-16-le")), len(fake.uploads[0]) * 2)
 
     def test_missing_pinned_binary_fails_closed(self):
         with tempfile.TemporaryDirectory() as td:

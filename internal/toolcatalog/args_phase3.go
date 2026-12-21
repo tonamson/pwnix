@@ -251,7 +251,7 @@ func buildRubeusArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]strin
 	if err := requirePhase3ToolIdentity(m, phase3ToolRubeus, phase3RubeusBinary); err != nil {
 		return nil, err
 	}
-	if err := validatePhase3ObjectFields(obj, "action", "domain", "dc", "target", "username", "user", "service", "credential_ref", "ticket_ref", "timeout_s"); err != nil {
+	if err := validatePhase3ObjectFields(obj, "action", "domain", "dc", "target", "username", "user", "service", "credential_ref", "winrm_credential_ref", "ticket_ref", "timeout_s"); err != nil {
 		return nil, err
 	}
 	if err := phase3.RejectSecretArgs(obj); err != nil {
@@ -322,7 +322,7 @@ func buildMimikatzArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]str
 	if err := requirePhase3ToolIdentity(m, phase3ToolMimikatz, phase3MimikatzBinary); err != nil {
 		return nil, err
 	}
-	if err := validatePhase3ObjectFields(obj, "action", "target", "domain", "credential_ref", "timeout_s"); err != nil {
+	if err := validatePhase3ObjectFields(obj, "action", "target", "domain", "credential_ref", "winrm_credential_ref", "timeout_s"); err != nil {
 		return nil, err
 	}
 	if err := phase3.RejectSecretArgs(obj); err != nil {

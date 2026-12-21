@@ -16,13 +16,14 @@ import (
 )
 
 type fakeL2Provider struct {
-	mu      sync.Mutex
-	id      string
-	calls   []string
-	envs    []domain.Environment
-	removed []string
-	err     error
-	remErr  error
+	mu            sync.Mutex
+	id            string
+	calls         []string
+	envs          []domain.Environment
+	removed       []string
+	removeCtxErrs []error
+	err           error
+	remErr        error
 }
 
 func (f *fakeL2Provider) EnsureL2Network(_ context.Context, engagementID, segmentID string) (string, error) {
@@ -53,10 +54,11 @@ func (f *fakeL2Provider) EnsureL2Segment(_ context.Context, engagementID, segmen
 	return f.id, nil
 }
 
-func (f *fakeL2Provider) RemoveL2Segment(_ context.Context, engagementID, segmentID string) error {
+func (f *fakeL2Provider) RemoveL2Segment(ctx context.Context, engagementID, segmentID string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.removed = append(f.removed, engagementID+":"+segmentID)
+	f.removeCtxErrs = append(f.removeCtxErrs, ctx.Err())
 	return f.remErr
 }
 
@@ -136,7 +138,10 @@ func TestResponderProfileLabOnlyCapabilitiesL2AndHashExtraction(t *testing.T) {
 	// from output, events and action rows.
 	ntlmv2Line := "ALICE::CORP:1122334455667788:0123456789abcdef0123456789abcdef:fedcba9876543210fedcba9876543210fedcba9876543210"
 	ntlmv1Line := "BOB:::1122334455667788:11223344556677881122334455667788:00112233445566778899aabbccddeeff"
-	f.rt.stdout = []byte("starting responder\n" + ntlmv2Line + "\n" + ntlmv1Line + "\n")
+	f.rt.execQueue = []runtime.ExecResult{
+		{ExitCode: 3, Stdout: []byte(`{"status":"stopped"}`)},
+		{ExitCode: 0, Stdout: []byte("starting responder\n" + ntlmv2Line + "\n" + ntlmv1Line + "\n")},
+	}
 	err = f.manager.Action(f.ctx, ActionRequest{SessionID: sess.ID, ActionID: "act-resp-start", Action: "start", InputJSON: `{"interface":"eth0","analyze":true}`})
 	require.ErrorAs(t, err, &step)
 	require.Equal(t, "l2_poisoning", step.Class)
@@ -247,4 +252,71 @@ func TestResponderStartIdempotentAndDoesNotRebind(t *testing.T) {
 	err := approveStart("act-resp-idem-conflict", `{"interface":"eth1"}`)
 	require.Error(t, err)
 	require.Contains(t, strings.ToLower(err.Error()), "already running")
+}
+
+func TestResponderStatusParseBranchesAndFailClosedStart(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		exitCode int
+		raw      string
+		want     string
+		wantErr  bool
+	}{
+		{"running", 0, `{"status":"running","interface":"eth1","analyze":true,"write_logs":false}` + "\n", "running", false},
+		{"stopped", 3, `{"status":"stopped"}` + "\n", "stopped", false},
+		{"exit0 malformed", 0, "{bad", "", true},
+		{"exit0 empty", 0, "", "", true},
+		{"exit0 wrong status", 0, `{"status":"stopped"}`, "", true},
+		{"exit3 malformed", 3, "{bad", "", true},
+		{"exit3 wrong status", 3, `{"status":"running"}`, "", true},
+		{"unknown exit", 1, `{"status":"running"}`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := parseResponderStatus(tc.exitCode, tc.raw)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, st.Status)
+		})
+	}
+
+	approveStart := func(t *testing.T, f *svcFixture, sessionID, actionID, input string) error {
+		t.Helper()
+		err := f.manager.Action(f.ctx, ActionRequest{SessionID: sessionID, ActionID: actionID, Action: "start", InputJSON: input})
+		var step *StepUpRequiredError
+		if errors.As(err, &step) {
+			_, derr := f.approvals.Decide(f.ctx, step.ApprovalID, domain.ApprovalApproved, "ok")
+			require.NoError(t, derr)
+			return f.manager.Action(f.ctx, ActionRequest{SessionID: sessionID, ActionID: actionID, Action: "start", InputJSON: input, ApprovalID: step.ApprovalID, ApprovalHash: step.ApprovalHash})
+		}
+		return err
+	}
+
+	// Wrapper reports stopped (exit 3): start proceeds with the fixed bind argv.
+	f := newSvcFixture(t)
+	sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-resp-stopped", NodeID: "n", Profile: "responder", SegmentID: "seg-eng-lab"})
+	require.NoError(t, f.manager.Start(f.ctx, sess.ID))
+	f.rt.execQueue = []runtime.ExecResult{
+		{ExitCode: 3, Stdout: []byte(`{"status":"stopped"}`)},
+		{ExitCode: 0, Stdout: []byte("started\n")},
+	}
+	before := len(f.rt.execs)
+	require.NoError(t, approveStart(t, f, sess.ID, "act-resp-stopped", `{"interface":"eth0"}`))
+	require.Len(t, f.rt.execs, before+2)
+	require.Contains(t, strings.Join(f.rt.execs[before], " "), "rt-responder --status")
+	require.Contains(t, strings.Join(f.rt.execs[before+1], " "), "rt-responder -I eth0 -w")
+
+	// Malformed/unknown status output fails closed without a second bind.
+	f2 := newSvcFixture(t)
+	sess2 := f2.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-resp-malformed", NodeID: "n", Profile: "responder", SegmentID: "seg-eng-lab"})
+	require.NoError(t, f2.manager.Start(f2.ctx, sess2.ID))
+	f2.rt.execQueue = []runtime.ExecResult{{ExitCode: 0, Stdout: []byte("{bad")}}
+	before = len(f2.rt.execs)
+	err := approveStart(t, f2, sess2.ID, "act-resp-malformed", `{"interface":"eth0"}`)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "invalid running status")
+	require.Len(t, f2.rt.execs, before+1)
+	require.NotContains(t, strings.Join(f2.rt.execs[before], " "), "-I eth0")
 }

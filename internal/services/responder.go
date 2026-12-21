@@ -43,6 +43,30 @@ type responderStatus struct {
 	WriteLogs bool   `json:"write_logs"`
 }
 
+// parseResponderStatus enforces the wrapper's exact --status contract:
+// exit 0 + {"status":"running",...} or exit 3 + {"status":"stopped"}.
+// Malformed/unknown probe output fails closed instead of falling through to a
+// second Responder bind.
+func parseResponderStatus(exitCode int, rawOutput string) (responderStatus, error) {
+	line := firstLine(rawOutput)
+	switch exitCode {
+	case 0:
+		var st responderStatus
+		if err := json.Unmarshal([]byte(line), &st); err != nil || st.Status != "running" {
+			return responderStatus{}, fmt.Errorf("services: responder status probe returned invalid running status")
+		}
+		return st, nil
+	case 3:
+		var st responderStatus
+		if err := json.Unmarshal([]byte(line), &st); err != nil || st.Status != "stopped" {
+			return responderStatus{}, fmt.Errorf("services: responder status probe returned invalid stopped status")
+		}
+		return st, nil
+	default:
+		return responderStatus{}, fmt.Errorf("services: responder status probe exited %d", exitCode)
+	}
+}
+
 func (ac *actionContext) responderListenerState(iface string, analyze bool) (bool, error) {
 	doc, err := parseMeta(ac.session.MetadataJSON)
 	if err != nil {
@@ -91,18 +115,19 @@ func handleResponderAction(ctx context.Context, ac *actionContext) (map[string]a
 		if statusErr != nil {
 			return nil, statusErr
 		}
-		if statusRes.ExitCode == 0 {
-			var st responderStatus
-			if jerr := json.Unmarshal([]byte(firstLine(ac.rawOutput)), &st); jerr == nil && st.Status == "running" {
-				if st.Interface != "" && st.Interface != iface {
-					return nil, fmt.Errorf("services: responder already running on interface %q; stop before switching to %q", st.Interface, iface)
-				}
-				if st.Interface != "" && st.Analyze != analyze {
-					return nil, fmt.Errorf("services: responder already running with analyze=%t; stop before changing mode", st.Analyze)
-				}
-				ac.setServiceField("listener", map[string]any{"interface": iface, "status": "running", "l2": true, "analyze": analyze})
-				return map[string]any{"status": "running", "interface": iface, "analyze": analyze, "already_running": true}, nil
+		st, serr := parseResponderStatus(statusRes.ExitCode, ac.rawOutput)
+		if serr != nil {
+			return nil, serr
+		}
+		if st.Status == "running" {
+			if st.Interface != "" && st.Interface != iface {
+				return nil, fmt.Errorf("services: responder already running on interface %q; stop before switching to %q", st.Interface, iface)
 			}
+			if st.Interface != "" && st.Analyze != analyze {
+				return nil, fmt.Errorf("services: responder already running with analyze=%t; stop before changing mode", st.Analyze)
+			}
+			ac.setServiceField("listener", map[string]any{"interface": iface, "status": "running", "l2": true, "analyze": analyze})
+			return map[string]any{"status": "running", "interface": iface, "analyze": analyze, "already_running": true}, nil
 		}
 		argv := []string{"/usr/local/bin/rt-responder", "-I", iface, "-w"}
 		if analyze {

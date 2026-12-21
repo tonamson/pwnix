@@ -283,10 +283,23 @@ func TestM7Phase3ArgBuildersFixedArgvAndRejections(t *testing.T) {
 			"/usr/local/bin/rt-rubeus", "--action", "asreproast",
 			"--domain", "corp.example", "--dc", "dc01.corp.example",
 		}, argv)
+		// WinRM guest transport credential is distinct from target credential_ref:
+		// non-credential actions accept it with no Rubeus credential args/placeholders.
+		argv, err = buildRubeusArgs(m, map[string]any{
+			"action": "kerberoast", "domain": "corp.example", "dc": "dc01.corp.example",
+			"winrm_credential_ref": "cred-winrm-1",
+		}, ArgBuildContext{})
+		require.NoError(t, err)
+		require.Equal(t, []string{
+			"/usr/local/bin/rt-rubeus", "--action", "kerberoast",
+			"--domain", "corp.example", "--dc", "dc01.corp.example",
+		}, argv)
 
 		for _, args := range []map[string]any{
 			{"action": "asktgt", "domain": "corp.example", "dc": "dc01.corp.example"},
 			{"action": "asreproast", "domain": "corp.example", "dc": "dc01.corp.example", "credential_ref": "cred-1"},
+			{"action": "kerberoast", "domain": "corp.example", "dc": "dc01.corp.example", "winrm_credential_ref": "../bad"},
+			{"action": "kerberoast", "domain": "corp.example", "dc": "dc01.corp.example", "winrm_credential_ref": "password=hunter2"},
 			{"action": "asktgs", "domain": "corp.example", "dc": "dc01.corp.example"},
 			{"action": "asktgt", "domain": "corp.example", "dc": "dc01.corp.example", "credential_ref": "cred-1", "password": "hunter2"},
 			{"action": "asktgt", "domain": "corp;id", "dc": "dc01.corp.example", "credential_ref": "cred-1"},
@@ -307,11 +320,17 @@ func TestM7Phase3ArgBuildersFixedArgvAndRejections(t *testing.T) {
 		argv, err := buildMimikatzArgs(m, map[string]any{"action": "sekurlsa_logonpasswords", "timeout_s": float64(60)}, ArgBuildContext{})
 		require.NoError(t, err)
 		require.Equal(t, []string{"/usr/local/bin/rt-mimikatz", "--action", "sekurlsa_logonpasswords"}, argv)
+		argv, err = buildMimikatzArgs(m, map[string]any{
+			"action": "sekurlsa_logonpasswords", "winrm_credential_ref": "cred-winrm-1",
+		}, ArgBuildContext{})
+		require.NoError(t, err)
+		require.Equal(t, []string{"/usr/local/bin/rt-mimikatz", "--action", "sekurlsa_logonpasswords"}, argv)
 		for _, args := range []map[string]any{
 			{"action": "privilege_debug"},
 			{"action": "lsadump::sam"},
 			{"action": "sekurlsa_logonpasswords", "flags": "--x"},
 			{"action": "sekurlsa_logonpasswords", "password": "hunter2"},
+			{"action": "sekurlsa_logonpasswords", "winrm_credential_ref": "bad ref"},
 			{"action": "sekurlsa_logonpasswords", "timeout_s": float64(121)},
 		} {
 			_, err := buildMimikatzArgs(m, args, ArgBuildContext{})

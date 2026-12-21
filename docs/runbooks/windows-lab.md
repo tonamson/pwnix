@@ -53,9 +53,18 @@ host WinRM fallback.
   `allowed_roles=["recon","analyst","exploit","verifier"]`,
   `requires_capabilities=["winrm","qemu_windows"]`) routed through
   `toolexec.WindowsNativeRunner` -> `services.WindowsRunner.RunApproved`.
-  The legacy `atomic_run.windows_wine` Wine variant fails closed explicitly
-  because `pwnix-lab-wine:local` is the WinRM helper/transfer image without
-  Wine.
+  `credential_ref` remains target credential material (only for credentialed
+  Rubeus actions / SharpHound). Optional `winrm_credential_ref` is the
+  distinct WinRM guest transport credential (strict ID-only reference bound in
+  approval hashes/args, resolved transiently by `winrm.Client` into the 0400
+  helper secret file; never included in tool argv/command/logs/events). For
+  non-credential Rubeus actions (`kerberoast`, `asreproast`, `tgtdeleg`,
+  `dump`) supply `winrm_credential_ref` only; no `/creduser`, password,
+  placeholder, or target credential args are sent to Rubeus. Mimikatz's
+  optional `credential_ref` still falls back as the WinRM transport credential
+  when `winrm_credential_ref` is omitted. The legacy
+  `atomic_run.windows_wine` Wine variant fails closed explicitly because
+  `pwnix-lab-wine:local` is the WinRM helper/transfer image without Wine.
 - `internal/winrm` is internal-only (not an agent-facing tool): it validates
   the registered qemu-windows asset, scope, global lab settings, policy and
   lab environment, then runs the short-lived helper container from
@@ -92,6 +101,17 @@ host WinRM fallback.
   are rejected before any approval/transport side effect.
 
 ## Live gated check
+
+Python wrapper/helper checks (run in the locked Docker `gotool` image):
+
+```
+python3 docker/lab-tools/test_wrappers.py
+python3 docker/windows-tools/test_rt_winrm_helper.py
+```
+
+The WinRM helper uploads binaries in bounded 16 KiB chunks and asserts every
+PowerShell `run_ps` request stays below the PyWinRM/WSMan `MaxEnvelopeSize`
+(153600 bytes including a conservative SOAP envelope allowance).
 
 Live QEMU/Windows checks are skipped unless `PWNIX_LAB_WINDOWS_LIVE=1` is set
 and the operator-supplied `windows.qcow2` / runner / helper assets exist;

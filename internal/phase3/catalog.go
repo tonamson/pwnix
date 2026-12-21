@@ -106,13 +106,13 @@ func LooksLikeSecretValue(s string) bool {
 // strict JSON schemas and builders.
 func RejectSecretArgs(args map[string]any) error {
 	for key, value := range args {
-		if key == "credential_ref" {
+		if key == "credential_ref" || key == "winrm_credential_ref" {
 			s, ok := value.(string)
 			if !ok || !credentialRefPattern.MatchString(s) {
-				return fmt.Errorf("%w: credential_ref must be an ID-only reference", ErrPlaintextCredentialRejected)
+				return fmt.Errorf("%w: %s must be an ID-only reference", ErrPlaintextCredentialRejected, key)
 			}
 			if LooksLikeSecretValue(s) {
-				return fmt.Errorf("%w: credential_ref must not contain secret-like material", ErrPlaintextCredentialRejected)
+				return fmt.Errorf("%w: %s must not contain secret-like material", ErrPlaintextCredentialRejected, key)
 			}
 			continue
 		}
