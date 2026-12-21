@@ -587,13 +587,19 @@ func ValidatePackage(pkg *Package, ledger *ValidateLedger, redactor *vault.Redac
 			}
 			scriptID = ledger.ScriptArtifactID
 		}
-		if storedRaw := strings.TrimSpace(ledger.ExpectedCheckJSON); storedRaw != "" {
+		storedRaw := strings.TrimSpace(ledger.ExpectedCheckJSON)
+		if storedRaw == "" {
+			// When a ledger is supplied it must carry the stored expected
+			// check; otherwise the manifest/package could self-certify a
+			// tampered expected check while reusing a verification hash.
+			add("poc: stored expected check is required")
+		} else {
 			if storedEC, lerr := parseExpectedCheckJSON(storedRaw); lerr != nil {
 				add("poc: stored expected check is invalid")
 			} else if storedEC != manifestEC {
 				add("poc: manifest expected check does not match stored expected check")
 			}
-			if hasExpectedRaw && expectedRaw != storedRaw {
+			if !hasExpectedRaw || expectedRaw != storedRaw {
 				add("poc: expected check binding mismatch")
 			}
 			expectedRaw = storedRaw
@@ -765,7 +771,19 @@ func hasPOCSecretPattern(s string) bool {
 	if s == "" {
 		return false
 	}
-	red := vault.NewRedactor()
-	san, err := sanitizeText([]byte(s), red, SanitizeOptions{RedactPII: false})
-	return err != nil || string(san.Data) != s
+	candidates := []string{s}
+	if strings.Contains(s, `\"`) {
+		candidates = append(candidates, strings.ReplaceAll(s, `\"`, `"`))
+	}
+	if strings.Contains(s, `\'`) {
+		candidates = append(candidates, strings.ReplaceAll(s, `\'`, `'`))
+	}
+	for _, candidate := range candidates {
+		red := vault.NewRedactor()
+		san, err := sanitizeText([]byte(candidate), red, SanitizeOptions{RedactPII: false})
+		if err != nil || string(san.Data) != candidate {
+			return true
+		}
+	}
+	return false
 }

@@ -198,29 +198,92 @@ func TestExportProfileZIPPCFolderCollisionUsesUniqueSuffix(t *testing.T) {
 	check := `{"kind":"marker","value":"PWNED"}`
 	for i, id := range []string{"f/slash", "f slash"} {
 		f.seedFinding(t, id, "Collision finding", domain.FindingStatusCandidate, domain.VerificationPolicyStandard)
+		_, err := f.st.DB().ExecContext(f.ctx, `UPDATE findings SET affected_asset_ids_json=? WHERE id=?`, `["app.example.test"]`, id)
+		require.NoError(t, err)
 		art, err := f.arts.Put(f.ctx, f.runID, "poc_script", domain.ArtifactUntrusted, "text/x-python", []byte("print('PWNED')\n"))
 		require.NoError(t, err)
+		require.NoError(t, f.st.CreateEvidence(f.ctx, domain.Evidence{
+			ID: "ev-collision-" + string(rune('a'+i)), EngagementID: f.engID, RunID: f.runID, FindingID: id,
+			Kind: domain.EvidenceKindArtifact, Title: "collision evidence", ArtifactID: art.ID, SHA256: art.SHA256,
+			ProvenanceJSON: "{}", Trust: domain.EvidenceTrustDerived, CreatedAt: f.now,
+		}))
 		p := f.seedPOC(t, "poc-collision-"+string(rune('a'+i)), id, art.ID, check)
 		f.replayPass(t, p, domain.POCRunModeLabReplica)
 	}
-	zipBytes, _, err := ExportProfileZIP(f.ctx, f.deps, ProfileExportOptions{
-		EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileClientRedteam,
-		Language: "en", IncludeEvidence: false, RedactPII: true, Now: func() time.Time { return f.now },
-	})
-	require.NoError(t, err)
-	z := readProfileZip(t, zipBytes)
-	folders := map[string]bool{}
-	for name := range z {
-		if strings.HasPrefix(name, "poc/") {
-			parts := strings.SplitN(strings.TrimPrefix(name, "poc/"), "/", 2)
-			if len(parts) == 2 {
-				folders[parts[0]] = true
+	// Sorted finding IDs "f slash" then "f/slash": first gets base folder,
+	// second gets deterministic -2 suffix in both rendering and ZIP export.
+	for _, profile := range []domain.ReportProfile{domain.ReportProfileBugBounty, domain.ReportProfileTechnicalWriteup, domain.ReportProfileClientRedteam} {
+		opts := ProfileExportOptions{
+			EngagementID: f.engID, RunID: f.runID, Profile: profile,
+			Language: "en", IncludeEvidence: false, RedactPII: true, Now: func() time.Time { return f.now },
+		}
+		zipBytes, _, err := ExportProfileZIP(f.ctx, f.deps, opts)
+		require.NoError(t, err, profile)
+		z := readProfileZip(t, zipBytes)
+		folders := map[string]bool{}
+		for name := range z {
+			if strings.HasPrefix(name, "poc/") {
+				parts := strings.SplitN(strings.TrimPrefix(name, "poc/"), "/", 2)
+				if len(parts) == 2 {
+					folders[parts[0]] = true
+				}
+			}
+		}
+		require.Len(t, folders, 2, profile)
+		require.Contains(t, folders, "f_slash")
+		require.Contains(t, folders, "f_slash-2")
+		if profile == domain.ReportProfileBugBounty || profile == domain.ReportProfileTechnicalWriteup {
+			doc, _, err := BuildDocument(f.ctx, f.deps, BuildDocumentOptions{EngagementID: f.engID, RunID: f.runID, Profile: profile})
+			require.NoError(t, err)
+			rr, err := RenderProfile(doc, "en")
+			require.NoError(t, err)
+			for _, want := range []string{"f slash: poc/f_slash/poc.py", "f/slash: poc/f_slash-2/poc.py"} {
+				require.Contains(t, rr.Markdown, want, profile)
+				require.Contains(t, string(z["report.md"]), want, profile)
+				require.Contains(t, string(z["report.html"]), want, profile)
 			}
 		}
 	}
-	require.Len(t, folders, 2)
-	require.Contains(t, folders, "f_slash")
-	require.Contains(t, folders, "f_slash-2")
+}
+
+func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
+	f := seedProfileFixture(t)
+	raw := []byte(`{"Authorization": "Basic dXNlcjpwYXNz", "Proxy-Authorization": "Digest username=\"alice\", response=abcdef123456", "Cookie": "session=abc123"}`)
+	require.True(t, hasSecretPattern(string(raw)))
+	require.ErrorIs(t, validateExportEntry("evidence/headers.json", raw, f.red, true), ErrRedactionLeak)
+	clean, err := scrubExportOutput(raw, f.red, true)
+	require.NoError(t, err)
+	require.True(t, json.Valid(clean))
+	require.False(t, hasSecretPattern(string(clean)))
+	require.NoError(t, validateExportEntry("evidence/headers.json", clean, f.red, true))
+	quoted := []byte(`Authorization: Basic "quoted-secret"`)
+	require.True(t, hasSecretPattern(string(quoted)))
+	require.ErrorIs(t, validateExportEntry("evidence/headers.txt", quoted, f.red, true), ErrRedactionLeak)
+	cleanQuoted, err := scrubExportOutput(quoted, f.red, true)
+	require.NoError(t, err)
+	require.NotContains(t, string(cleanQuoted), "quoted-secret")
+	require.NoError(t, validateExportEntry("evidence/headers.txt", cleanQuoted, f.red, true))
+
+	doc, ledger, err := BuildDocument(f.ctx, f.deps, BuildDocumentOptions{EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileBugBounty})
+	require.NoError(t, err)
+	rawDoc, err := json.Marshal(doc)
+	require.NoError(t, err)
+	var forged Document
+	require.NoError(t, json.Unmarshal(rawDoc, &forged))
+	forged.ground = doc.ground
+	forged.redactor = doc.redactor
+	for i := range forged.Findings {
+		if len(forged.Findings[i].Evidence) > 0 {
+			forged.Findings[i].Evidence[0].Excerpt = string(raw)
+			break
+		}
+	}
+	var joined strings.Builder
+	for _, e := range ValidateDocument(&forged, ledger, f.red) {
+		joined.WriteString(e.Error())
+		joined.WriteByte('\n')
+	}
+	require.Contains(t, joined.String(), "secret pattern detected")
 }
 
 func TestExportProfileFileCapsAndUniqueFolderHelpers(t *testing.T) {

@@ -58,3 +58,63 @@ func TestSanitizeScrubsAllAuthorizationSchemesAPIKeysAndPII(t *testing.T) {
 	require.Equal(t, string(san.Data), string(san2.Data))
 	require.Zero(t, san2.RedactionCount)
 }
+
+func TestSanitizeQuotedAndJSONHeaders(t *testing.T) {
+	red := vault.NewRedactor()
+	jsonInput := `{"Authorization":"Basic dXNlcjpwYXNz","Proxy-Authorization":"Digest username=\"alice\", response=abcdef123456","Cookie":"session=abc123; theme=dark"}`
+	require.True(t, hasPOCSecretPattern(jsonInput))
+	san, err := Sanitize([]byte(jsonInput), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	out := string(san.Data)
+	for _, leak := range []string{"dXNlcjpwYXNz", "Digest username", "abcdef123456", "session=abc123", "theme=dark"} {
+		require.NotContains(t, out, leak)
+	}
+	require.True(t, json.Valid(san.Data), out)
+	var parsed map[string]string
+	require.NoError(t, json.Unmarshal(san.Data, &parsed))
+	require.Equal(t, "[REDACTED_SECRET]", parsed["Authorization"])
+	require.Equal(t, "[REDACTED_SECRET]", parsed["Proxy-Authorization"])
+	require.Equal(t, "[REDACTED_SECRET]", parsed["Cookie"])
+	require.False(t, hasPOCSecretPattern(out))
+	san2, err := Sanitize(san.Data, red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.Equal(t, out, string(san2.Data))
+	require.Zero(t, san2.RedactionCount)
+
+	singleQuoted := `{ 'Authorization': 'Basic dXNlcjpwYXNz', 'Proxy-Authorization': 'Digest username=alice', 'Cookie': 'session=abc123' }`
+	san, err = Sanitize([]byte(singleQuoted), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	out = string(san.Data)
+	for _, leak := range []string{"dXNlcjpwYXNz", "Digest username", "session=abc123"} {
+		require.NotContains(t, out, leak)
+	}
+	require.Contains(t, out, `'Authorization': '[REDACTED_SECRET]'`)
+	require.Contains(t, out, `'Proxy-Authorization': '[REDACTED_SECRET]'`)
+	require.Contains(t, out, `'Cookie': '[REDACTED_SECRET]'`)
+	san2, err = Sanitize(san.Data, red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.Equal(t, out, string(san2.Data))
+
+	quotedValues := "Authorization: Basic \"quoted-secret\"\nProxy-Authorization: Digest \"digest-secret\"\nCookie: session=\"cookie-secret\"; path=/\nAuthorization = Basic \"equals-secret\""
+	require.True(t, hasPOCSecretPattern(quotedValues))
+	san, err = Sanitize([]byte(quotedValues), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	out = string(san.Data)
+	for _, leak := range []string{"quoted-secret", "digest-secret", "cookie-secret", "equals-secret"} {
+		require.NotContains(t, out, leak)
+	}
+	require.Contains(t, out, "[REDACTED_SECRET]")
+	require.False(t, hasPOCSecretPattern(out))
+	san2, err = Sanitize(san.Data, red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.Equal(t, out, string(san2.Data))
+	require.Zero(t, san2.RedactionCount)
+
+	// JSON string field containing an unquoted header does not corrupt the
+	// surrounding JSON quote structure.
+	jsonNote := `{"note":"Authorization: Basic abc123secret","x":1}`
+	san, err = Sanitize([]byte(jsonNote), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.True(t, json.Valid(san.Data), string(san.Data))
+	require.NotContains(t, string(san.Data), "abc123secret")
+}

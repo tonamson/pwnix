@@ -48,32 +48,50 @@ const (
 )
 
 var (
-	apiKeyAssignmentPrefix   = `["']?(?:x-api-key|api[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|refresh[-_ ]?token|client[-_ ]?secret|secret[-_ ]?key|api[-_ ]?secret|private[-_ ]?key|aws[-_ ]?secret[-_ ]?access[-_ ]?key)["']?\s*[:=]\s*`
-	passwordAssignmentPrefix = `["']?(?:password|passwd|pwd)["']?\s*[:=]\s*`
+	apiKeyAssignmentPrefix    = `["']?(?:x-api-key|api[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|refresh[-_ ]?token|client[-_ ]?secret|secret[-_ ]?key|api[-_ ]?secret|private[-_ ]?key|aws[-_ ]?secret[-_ ]?access[-_ ]?key)["']?\s*[:=]\s*`
+	passwordAssignmentPrefix  = `["']?(?:password|passwd|pwd)["']?\s*[:=]\s*`
+	authorizationHeaderPrefix = `["']?(?:proxy-)?authorization["']?[ \t]*[:=][ \t]*`
+	cookieHeaderPrefix        = `["']?(?:set-)?cookie["']?[ \t]*[:=][ \t]*`
 )
 
-var sanitizePatterns = []sanitizePattern{
-	// Authorization covers every scheme (Bearer, Basic, Digest, NTLM, token,
-	// etc.); never leave any credential value behind. Placeholder values are
-	// idempotent so final leak scans can re-run Sanitize safely.
-	{regexp.MustCompile(`(?i)((?:proxy-)?authorization\s*:\s*)([^\s\[\r\n"][^\[\r\n"]*)`), `${1}` + redactedSecretPlaceholder, "authorization"},
-	{regexp.MustCompile(`(?i)((?:set-)?cookie\s*:\s*)([^\s\[\r\n"][^\[\r\n"]*)`), `${1}` + redactedSecretPlaceholder, "cookie"},
-	// Quoted and unquoted password/API-key assignments preserve surrounding
-	// JSON/HTML quote structure while replacing only the secret value.
-	{regexp.MustCompile(`(?i)(` + passwordAssignmentPrefix + `)(["'])([^"'\[\]]*)(["'])`), `${1}${2}` + redactedSecretPlaceholder + `${4}`, "password"},
-	{regexp.MustCompile(`(?i)(` + passwordAssignmentPrefix + `)([^\s,;"'<>\[\]]+)`), `${1}` + redactedSecretPlaceholder, "password"},
-	{regexp.MustCompile(`(?i)(` + apiKeyAssignmentPrefix + `)(["'])([^"'\[\]]*)(["'])`), `${1}${2}` + redactedSecretPlaceholder + `${4}`, "api_key_assignment"},
-	{regexp.MustCompile(`(?i)(` + apiKeyAssignmentPrefix + `)([^\s,;"'<>\[\]]+)`), `${1}` + redactedSecretPlaceholder, "api_key_assignment"},
-	{regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`), `[REDACTED]`, "private_key"},
-	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`), `[REDACTED]`, "private_key"},
-	{regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`), redactedSecretPlaceholder, "api_key"},
-	{regexp.MustCompile(`AKIA[0-9A-Z]{16}`), redactedSecretPlaceholder, "aws_key"},
-	{regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`), redactedSecretPlaceholder, "github_token"},
-	{regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`), redactedSecretPlaceholder, "github_token"},
-	{regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`), redactedSecretPlaceholder, "slack_token"},
-	{regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), redactedSecretPlaceholder, "jwt"},
+func headerSanitizePatterns(prefix, kind string) []sanitizePattern {
+	quotedDouble := regexp.MustCompile(`(?i)(` + prefix + `)"((?:\\.|[^"\\])*)"`)
+	quotedSingle := regexp.MustCompile(`(?i)(` + prefix + `)'((?:\\.|[^'\\])*)'`)
+	quotedSegment := regexp.MustCompile(`(?i)(` + prefix + `)([^\s"'\r\n](?:\\.|[^"'\r\n])*?(?:[ \t]+|[ \t]*=[ \t]*|[ \t]*:[ \t]*))(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')[^\r\n]*`)
+	unquoted := regexp.MustCompile(`(?i)(` + prefix + `)([^\s"'\r\n](?:\\.|[^"'\r\n])*)`)
+	return []sanitizePattern{
+		{quotedDouble, `${1}"` + redactedSecretPlaceholder + `"`, kind},
+		{quotedSingle, `${1}'` + redactedSecretPlaceholder + `'`, kind},
+		{quotedSegment, `${1}` + redactedSecretPlaceholder, kind},
+		{unquoted, `${1}` + redactedSecretPlaceholder, kind},
+	}
 }
 
+var sanitizePatterns = func() []sanitizePattern {
+	patterns := []sanitizePattern{}
+	// Authorization/Proxy-Authorization/Cookie headers cover all schemes and
+	// quoted/JSON forms: {"Authorization": "Basic ..."}, 'Cookie': '...',
+	// Authorization: Basic "quoted-secret", Cookie: session="...".
+	patterns = append(patterns, headerSanitizePatterns(authorizationHeaderPrefix, "authorization")...)
+	patterns = append(patterns, headerSanitizePatterns(cookieHeaderPrefix, "cookie")...)
+	patterns = append(patterns, []sanitizePattern{
+		// Quoted and unquoted password/API-key assignments preserve surrounding
+		// JSON/HTML quote structure while replacing only the secret value.
+		{regexp.MustCompile(`(?i)(` + passwordAssignmentPrefix + `)(["'])([^"'\[\]]*)(["'])`), `${1}${2}` + redactedSecretPlaceholder + `${4}`, "password"},
+		{regexp.MustCompile(`(?i)(` + passwordAssignmentPrefix + `)([^\s,;"'<>\[\]]+)`), `${1}` + redactedSecretPlaceholder, "password"},
+		{regexp.MustCompile(`(?i)(` + apiKeyAssignmentPrefix + `)(["'])([^"'\[\]]*)(["'])`), `${1}${2}` + redactedSecretPlaceholder + `${4}`, "api_key_assignment"},
+		{regexp.MustCompile(`(?i)(` + apiKeyAssignmentPrefix + `)([^\s,;"'<>\[\]]+)`), `${1}` + redactedSecretPlaceholder, "api_key_assignment"},
+		{regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`), `[REDACTED]`, "private_key"},
+		{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`), `[REDACTED]`, "private_key"},
+		{regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`), redactedSecretPlaceholder, "api_key"},
+		{regexp.MustCompile(`AKIA[0-9A-Z]{16}`), redactedSecretPlaceholder, "aws_key"},
+		{regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`), redactedSecretPlaceholder, "github_token"},
+		{regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`), redactedSecretPlaceholder, "github_token"},
+		{regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`), redactedSecretPlaceholder, "slack_token"},
+		{regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), redactedSecretPlaceholder, "jwt"},
+	}...)
+	return patterns
+}()
 var (
 	piiEmailPattern = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	piiPhonePattern = regexp.MustCompile(`(?:\+?\d{1,3}[ .-])?(?:\(\d{3}\)[ .-]?|\d{3}[ .-])\d{3}[ .-]\d{4}`)
@@ -92,10 +110,11 @@ func sanitizeText(data []byte, redactor *vault.Redactor, opts SanitizeOptions) (
 	}
 	out = redacted
 	for _, p := range sanitizePatterns {
-		matches := p.re.FindAllStringIndex(out, -1)
-		if len(matches) > 0 {
+		next := p.re.ReplaceAllString(out, p.repl)
+		if next != out {
+			matches := p.re.FindAllStringIndex(out, -1)
 			res.RedactionCount += len(matches)
-			out = p.re.ReplaceAllString(out, p.repl)
+			out = next
 		}
 	}
 	if opts.RedactPII {

@@ -387,9 +387,21 @@ func hasSecretPattern(s string) bool {
 	if s == "" {
 		return false
 	}
-	red := vault.NewRedactor()
-	san, err := poc.Sanitize([]byte(s), red, poc.SanitizeOptions{RedactPII: false})
-	return err != nil || string(san.Data) != s
+	candidates := []string{s}
+	if strings.Contains(s, `\"`) {
+		candidates = append(candidates, strings.ReplaceAll(s, `\"`, `"`))
+	}
+	if strings.Contains(s, `\'`) {
+		candidates = append(candidates, strings.ReplaceAll(s, `\'`, `'`))
+	}
+	for _, candidate := range candidates {
+		red := vault.NewRedactor()
+		san, err := poc.Sanitize([]byte(candidate), red, poc.SanitizeOptions{RedactPII: false})
+		if err != nil || string(san.Data) != candidate {
+			return true
+		}
+	}
+	return false
 }
 
 func hasPIIPattern(s string) bool {

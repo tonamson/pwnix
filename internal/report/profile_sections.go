@@ -195,7 +195,39 @@ func appendixFindings(doc *Document) []DocumentFinding {
 	return out
 }
 
+func pocFolderBase(id string) string {
+	base := sanitizeExportNamePart(id)
+	if base == "" {
+		base = "finding"
+	}
+	return base
+}
+
+// pocFolderMapping assigns one deterministic, collision-suffixed PoC folder per
+// main verified finding. Rendering and ExportProfileZIP both use this mapping
+// so report.md/report.html paths always match actual ZIP entries.
+func pocFolderMapping(doc *Document) map[string]string {
+	mapping := map[string]string{}
+	if doc == nil {
+		return mapping
+	}
+	main := mainFindings(doc)
+	sort.SliceStable(main, func(i, j int) bool { return main[i].ID < main[j].ID })
+	used := map[string]bool{}
+	for _, f := range main {
+		if f.POC == nil {
+			continue
+		}
+		mapping[f.ID] = uniqueExportFolder(pocFolderBase(f.ID), used)
+	}
+	return mapping
+}
+
 func findingPOCPath(f DocumentFinding) string {
+	return findingPOCPathWithFolder(f, pocFolderBase(f.ID))
+}
+
+func findingPOCPathWithFolder(f DocumentFinding, folder string) string {
 	if f.POC == nil {
 		return ""
 	}
@@ -210,12 +242,11 @@ func findingPOCPath(f DocumentFinding) string {
 			entry = "poc.py"
 		}
 	}
-	base := sanitizeExportNamePart(f.ID)
-	if base == "" {
-		base = "finding"
+	if folder == "" {
+		folder = pocFolderBase(f.ID)
 	}
 	entryClean := safePOCEntrypoint(entry)
-	return "poc/" + base + "/" + entryClean
+	return "poc/" + folder + "/" + entryClean
 }
 
 func safePOCEntrypoint(entry string) string {
@@ -342,6 +373,7 @@ func persistenceSectionBlocks(doc *Document, lang string, ids *[]string) []Block
 func sectionBlocksBugBounty(doc *Document, lang string) []ProfileSection {
 	headingList := ProfileHeadings(domain.ReportProfileBugBounty, lang)
 	main := mainFindings(doc)
+	pocFolders := pocFolderMapping(doc)
 	build := func(idx int, id string, blocks []Block, ids []string) ProfileSection {
 		return sectionFromBlocks(id, headingList[idx], blocks, ids)
 	}
@@ -418,7 +450,7 @@ func sectionBlocksBugBounty(doc *Document, lang string) []ProfileSection {
 			return []Block{paraBlock(fmt.Sprintf("%s: %s", f.ID, pickLang(lang, "No verified PoC package recorded.", "Không có gói PoC đã xác minh.")))}
 		}
 		appendID(ids, f.POC.ID)
-		path := findingPOCPath(f)
+		path := findingPOCPathWithFolder(f, pocFolders[f.ID])
 		text := fmt.Sprintf("%s: %s (%s) — %s", f.ID, path, f.POC.Language, pickLang(lang, "replay only through approved sandbox", "chỉ chạy lại qua sandbox đã phê duyệt"))
 		return []Block{paraBlock(text)}
 	}, noMain)
@@ -730,6 +762,7 @@ func sectionBlocksTechnical(doc *Document, lang string) []ProfileSection {
 	h := ProfileHeadings(domain.ReportProfileTechnicalWriteup, lang)
 	sections := make([]ProfileSection, 0, len(h))
 	main := mainFindings(doc)
+	pocFolders := pocFolderMapping(doc)
 	noMain := pickLang(lang, "No verified findings.", "Không có phát hiện đã xác minh.")
 	makePerFinding := func(fn func(DocumentFinding, *[]string) []Block) ([]Block, []string) {
 		blocks := []Block{}
@@ -771,7 +804,7 @@ func sectionBlocksTechnical(doc *Document, lang string) []ProfileSection {
 		}
 		if f.POC != nil {
 			appendID(ids, f.POC.ID)
-			out = append(out, paraBlock(fmt.Sprintf("%s: %s (%s)", f.ID, findingPOCPath(f), f.POC.Language)))
+			out = append(out, paraBlock(fmt.Sprintf("%s: %s (%s)", f.ID, findingPOCPathWithFolder(f, pocFolders[f.ID]), f.POC.Language)))
 		}
 		if len(out) == 0 {
 			out = append(out, paraBlock(fmt.Sprintf("%s: %s", f.ID, pickLang(lang, "No PoC walkthrough recorded.", "Không có hướng dẫn PoC."))))

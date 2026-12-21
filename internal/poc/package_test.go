@@ -302,12 +302,29 @@ func TestValidatePackageStrictExpectedCheckAndRequiredReadme(t *testing.T) {
 		}
 		return b.String()
 	}
+	// Ledger supplied without a stored expected check fails closed.
+	errs := ValidatePackage(pkg, &ValidateLedger{FindingVerified: true}, f.red)
+	require.NotEmpty(t, errs)
+	require.Contains(t, errorText(errs), "stored expected check is required")
+	// JSON/quoted Authorization headers are detected in package files.
+	badHeader := *pkg
+	badHeader.Files = append([]PackageFile{}, pkg.Files...)
+	for i := range badHeader.Files {
+		if badHeader.Files[i].Path == "poc.py" {
+			badHeader.Files[i].Data = []byte(`{"Authorization": "Basic dXNlcjpwYXNz", "Cookie": "session=abc123"}`)
+			badHeader.Files[i].SHA256 = sha256Hex(badHeader.Files[i].Data)
+			badHeader.Files[i].Size = int64(len(badHeader.Files[i].Data))
+		}
+	}
+	errs = ValidatePackage(&badHeader, ledger, f.red)
+	require.NotEmpty(t, errs)
+	require.Contains(t, errorText(errs), "secret or PII pattern")
 	// Tampered manifest expected check must fail even if verification hash is
 	// unchanged and package ExpectedCheckJSON is blank.
 	tampered := *pkg
 	tampered.ExpectedCheckJSON = ""
 	tampered.Manifest.ExpectedCheck.Value = "TAMPERED"
-	errs := ValidatePackage(&tampered, ledger, f.red)
+	errs = ValidatePackage(&tampered, ledger, f.red)
 	require.NotEmpty(t, errs)
 	text := errorText(errs)
 	require.Contains(t, text, "expected_check_json")

@@ -290,8 +290,9 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 	skip := func(target, reason string) {
 		manifest.Skipped = append(manifest.Skipped, ExportSkipped{ArtifactID: target, Reason: reason})
 	}
-	// Verified PoC packages (main verified findings only).
-	usedPOCFolders := map[string]bool{}
+	// Verified PoC packages (main verified findings only). Folder names come
+	// from the shared deterministic mapping used by profile rendering.
+	pocFolders := pocFolderMapping(doc)
 	pocFileCount := 0
 	for _, f := range mainFindings(doc) {
 		if f.POC == nil {
@@ -321,11 +322,10 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 		if verrs := poc.ValidatePackage(pkg, pLedger, deps.Redactor); len(verrs) > 0 {
 			return nil, ExportManifest{}, errExportValidationFailed
 		}
-		folderBase := sanitizeExportNamePart(f.ID)
-		if folderBase == "" {
-			folderBase = "finding"
+		folder := pocFolders[f.ID]
+		if folder == "" {
+			folder = pocFolderBase(f.ID)
 		}
-		folder := uniqueExportFolder(folderBase, usedPOCFolders)
 		for _, pf := range pkg.Files {
 			if pf.Path == "" || strings.Contains(pf.Path, "..") || strings.HasPrefix(pf.Path, "/") || strings.Contains(pf.Path, "\\") {
 				return nil, ExportManifest{}, errExportValidationFailed
