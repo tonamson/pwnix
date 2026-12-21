@@ -4,8 +4,12 @@ This guide covers the M5 operator and API surface for grounded run/engagement
 reports, verification gating, PoC/evidence ZIP export, token statistics,
 append-only audit export/verification, and rotating system logs.
 
-Related guides: [CVE Research](cve-research.md) and
-[CVE Curator and Knowledge Base](cve-curator-kb.md).
+Related guides: [CVE Research](cve-research.md),
+[CVE Curator and Knowledge Base](cve-curator-kb.md) and
+[Universal Report / PoC Engine (V2 U4)](universal-report-poc-engine.md) — the
+canonical four-profile report/PoC engine, shared `report_export`/`poc_replay`
+approvals, sanitized reproducible PoC packages and sandbox replay layered on
+this M5 baseline.
 
 ## Grounded reports
 
