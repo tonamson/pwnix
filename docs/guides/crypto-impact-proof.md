@@ -207,8 +207,9 @@ Global routes: `GET /api/v1/crypto/capabilities`,
 `POST /api/v1/evidence/{id}/verify`.
 
 Scoped tokens default-deny: `crypto:read`, `crypto:write`,
-`evidence:read`, `evidence:raw:read`, `evidence:verify` (see
-`internal/api/cryptoproof_test.go`/`crypto_security_test.go`). Operator
+`evidence:read` (metadata reads; derived in `requiredPermissionForRequest`,
+no exported constant), `evidence_raw:read`, `evidence:verify` (see
+`internal/api/auth.go` and `internal/api/cryptoproof_test.go`/`crypto_security_test.go`). Operator
 identity is server-derived from the bearer token; strict JSON rejects unknown
 fields such as `actor`, `approved_by`, `scope_rules`, `destination_address` or
 `approve`.

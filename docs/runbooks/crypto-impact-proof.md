@@ -183,7 +183,7 @@ class and the owner explicitly accepts irreversible impact:
 
 | Symptom | Check / action |
 |---|---|
-| `401 unauthorized` / `403 forbidden` | Missing invalid bearer token or missing scoped permission (`crypto:read/write`, `evidence:raw:read`, `evidence:verify`). Raw evidence also needs active exemption scope + explicit purpose. |
+| `401 unauthorized` / `403 forbidden` | Missing invalid bearer token or missing scoped permission (`crypto:read/write`, `evidence:read` for metadata, `evidence_raw:read`, `evidence:verify`). Raw evidence also needs active exemption scope + explicit purpose. |
 | `409 crypto_mainnet_disabled` | Mainnet disabled in settings/engagement config or caps blank; use lab/testnet or explicitly enable with confirmation + valid non-blank mainnet RPC refs/caps. |
 | `409 crypto_capability_unavailable` | Chain adapter/RPC ref/image unavailable; configure valid vaulted RPC ref or accept truthful skip. Check capability probe/events. |
 | `409 crypto_destination_not_registered` / `_mismatch` | Destination missing/revoked/wrong engagement+chain, or proof/destination address changed after planning. Re-register/confirm correct destination and re-preview. |
