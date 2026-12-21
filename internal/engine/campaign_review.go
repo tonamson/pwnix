@@ -230,8 +230,7 @@ func (e *Engine) executeCampaignReview(ctx context.Context, payload CampaignRevi
 	}
 	engagementID := strings.TrimSpace(payload.EngagementID)
 	runID := strings.TrimSpace(payload.RunID)
-	state, err := e.validateCampaignReviewTarget(ctx, engagementID, runID)
-	if err != nil {
+	if _, err := e.validateCampaignReviewTarget(ctx, engagementID, runID); err != nil {
 		return err
 	}
 	cov := e.effectiveCoverageService()
@@ -250,27 +249,20 @@ func (e *Engine) executeCampaignReview(ctx context.Context, payload CampaignRevi
 	if err != nil {
 		return err
 	}
-	previous := state.State
-	transitionedTo := ""
 	if len(recordJSON) > 64*1024 {
 		return errors.New("engine: campaign convergence snapshot exceeds size limit")
 	}
-	state.ConvergenceJSON = recordJSON
-	if state.State == domain.CampaignIterating && audit.Passed {
-		state.State = domain.CampaignConverged
-		transitionedTo = string(domain.CampaignConverged)
-	} else if state.State == domain.CampaignConverged && !audit.Passed {
-		// A new unresolved coverage/impact gap reopens the campaign loop until
-		// it is resolved or an audited operator waiver/report decision is made.
-		state.State = domain.CampaignIterating
-		transitionedTo = string(domain.CampaignIterating)
-	}
-	state.UpdatedAt = e.now()
-	if err := state.Validate(); err != nil {
+	// The store re-reads the latest state inside a write transaction and only
+	// updates state/convergence_json, so concurrent waivers, plan links or
+	// brief changes are never clobbered by a stale review snapshot.
+	updated, err := e.Store.ApplyCampaignReviewState(ctx, engagementID, recordJSON, audit.Passed, e.now())
+	if err != nil {
 		return err
 	}
-	if err := e.Store.UpdateCampaignState(ctx, *state); err != nil {
-		return err
+	previous := updated.PreviousState
+	transitionedTo := ""
+	if updated.TransitionedTo != "" {
+		transitionedTo = string(updated.TransitionedTo)
 	}
 
 	gaps := audit.Gaps
@@ -279,7 +271,7 @@ func (e *Engine) executeCampaignReview(ctx context.Context, payload CampaignRevi
 	}
 	payloadOut := map[string]any{
 		"engagement_id":          engagementID,
-		"state":                  string(state.State),
+		"state":                  string(updated.State),
 		"findings_verified":      review.FindingsVerified,
 		"findings_unverified":    review.FindingsUnverified,
 		"coverage_by_status":     review.CoverageByStatus,

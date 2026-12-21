@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -879,4 +881,82 @@ func TestCampaignMigrationUpDownUp(t *testing.T) {
 	for _, index := range campaignV3Indexes() {
 		require.True(t, objectExists(t, db, "index", index), "index %s should be recreated", index)
 	}
+}
+
+func TestApplyCampaignReviewStatePreservesConcurrentFields(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	eng := seedEngagement(t, st)
+	t0 := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
+	waiver := `{"reason":"operator waiver preserved during review","waived_at":"2026-12-20T12:00:00Z","waived_by":"operator","incomplete":true,"state":"iterating"}`
+	require.NoError(t, st.CreateCampaignState(ctx, domain.CampaignState{
+		EngagementID: eng.ID, State: domain.CampaignIterating,
+		CurrentBriefID: "brief-keep", CurrentPlanID: "plan-keep",
+		ConvergenceJSON: `{"passed":false}`, WaiverJSON: waiver, UpdatedAt: t0,
+	}))
+
+	// Simulate concurrent operator waiver/plan-link writes landing after a
+	// review loaded its stale state. The targeted review write must preserve
+	// those fields.
+	_, err := st.GetCampaignState(ctx, eng.ID)
+	require.NoError(t, err)
+	_, err = st.DB().ExecContext(ctx,
+		`UPDATE campaign_states SET waiver_json=?, current_brief_id=?, current_plan_id=? WHERE engagement_id=?`,
+		waiver, "brief-concurrent", "plan-concurrent", eng.ID)
+	require.NoError(t, err)
+
+	updated, err := st.ApplyCampaignReviewState(ctx, eng.ID, `{"audit_hash":"sha256:`+strings.Repeat("a", 64)+`","passed":true,"gaps":[]}`, true, t0.Add(time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, domain.CampaignIterating, updated.PreviousState)
+	require.Equal(t, domain.CampaignConverged, updated.State)
+	require.Equal(t, domain.CampaignConverged, updated.TransitionedTo)
+
+	got, err := st.GetCampaignState(ctx, eng.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.CampaignConverged, got.State)
+	require.Equal(t, waiver, got.WaiverJSON, "review must not clobber operator waiver")
+	require.Equal(t, "brief-concurrent", got.CurrentBriefID, "review must not clobber concurrent brief link")
+	require.Equal(t, "plan-concurrent", got.CurrentPlanID, "review must not clobber concurrent plan link")
+	require.Contains(t, got.ConvergenceJSON, `"passed":true`)
+	require.True(t, t0.Add(time.Minute).Equal(got.UpdatedAt))
+
+	// A new gap reopens converged -> iterating using the current stored state.
+	reopened, err := st.ApplyCampaignReviewState(ctx, eng.ID, `{"passed":false,"gaps":[{"kind":"endpoint_open"}]}`, false, t0.Add(2*time.Minute))
+	require.NoError(t, err)
+	require.Equal(t, domain.CampaignConverged, reopened.PreviousState)
+	require.Equal(t, domain.CampaignIterating, reopened.State)
+	require.Equal(t, domain.CampaignIterating, reopened.TransitionedTo)
+	got, err = st.GetCampaignState(ctx, eng.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.CampaignIterating, got.State)
+	require.Equal(t, waiver, got.WaiverJSON)
+
+	// Concurrent review updates serialize without errors or clobbered fields.
+	var wg sync.WaitGroup
+	errCh := make(chan error, 8)
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, uerr := st.ApplyCampaignReviewState(ctx, eng.ID, `{"passed":false,"gaps":[]}`, false, t0.Add(time.Duration(i+3)*time.Minute))
+			errCh <- uerr
+		}(i)
+	}
+	wg.Wait()
+	close(errCh)
+	for eerr := range errCh {
+		require.NoError(t, eerr)
+	}
+	got, err = st.GetCampaignState(ctx, eng.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.CampaignIterating, got.State)
+	require.Equal(t, waiver, got.WaiverJSON)
+	require.Equal(t, "brief-concurrent", got.CurrentBriefID)
+	require.Equal(t, "plan-concurrent", got.CurrentPlanID)
+
+	// Invalid snapshots and missing states fail closed.
+	_, err = st.ApplyCampaignReviewState(ctx, eng.ID, `{`, false, t0)
+	require.Error(t, err)
+	_, err = st.ApplyCampaignReviewState(ctx, "missing-engagement", `{}`, false, t0)
+	require.ErrorIs(t, err, ErrNotFound)
 }

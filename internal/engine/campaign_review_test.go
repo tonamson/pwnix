@@ -281,3 +281,27 @@ func TestPlanUpdateOnlyMutatesPendingNodesAndFollowupCreatesNewRun(t *testing.T)
 	require.NoError(t, legacy.eng.enqueueTerminalCampaignReview(legacy.ctx, testEngagementID, legacyRun.ID))
 	require.Zero(t, jobKindCounts(t, legacy.harness)[JobKindCampaignReview])
 }
+
+func TestCampaignReviewPreservesOperatorWaiverAndCurrentPlan(t *testing.T) {
+	env := newCampaignToolsEnv(t)
+	eng, run, plan := env.seedReviewCampaign(t, "rce_code_execution")
+	waiver := `{"reason":"operator waiver preserved across review","waived_at":"2026-12-20T12:00:00Z","waived_by":"operator","incomplete":true,"state":"iterating"}`
+	state, err := env.st.GetCampaignState(env.ctx, eng.ID)
+	require.NoError(t, err)
+	state.WaiverJSON = waiver
+	state.CurrentPlanID = plan.ID
+	state.CurrentBriefID = "brief-review-keep"
+	state.UpdatedAt = env.now.Add(time.Minute)
+	require.NoError(t, env.st.UpdateCampaignState(env.ctx, *state))
+
+	_, err = env.eng.EnqueueCampaignReview(env.ctx, eng.ID, run.ID)
+	require.NoError(t, err)
+	env.drainEngineQueue(t)
+
+	got, err := env.st.GetCampaignState(env.ctx, eng.ID)
+	require.NoError(t, err)
+	require.Equal(t, waiver, got.WaiverJSON, "review must preserve recorded waiver")
+	require.Equal(t, plan.ID, got.CurrentPlanID, "review must preserve current plan")
+	require.Equal(t, "brief-review-keep", got.CurrentBriefID, "review must preserve current brief")
+	require.Contains(t, got.ConvergenceJSON, "audit_hash")
+}

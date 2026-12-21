@@ -124,6 +124,89 @@ func (s *Store) UpdateCampaignState(ctx context.Context, state domain.CampaignSt
 	return nil
 }
 
+// CampaignReviewUpdateResult reports the state observed and written by
+// ApplyCampaignReviewState.
+type CampaignReviewUpdateResult struct {
+	PreviousState  domain.CampaignStatus
+	State          domain.CampaignStatus
+	TransitionedTo domain.CampaignStatus
+	UpdatedAt      time.Time
+}
+
+// ApplyCampaignReviewState atomically stores a campaign review convergence
+// snapshot and applies iterating<->converged transitions against the current
+// stored state inside one BEGIN IMMEDIATE transaction. Only state,
+// convergence_json and updated_at are written: concurrent changes to
+// waiver_json, current_brief_id and current_plan_id are preserved.
+func (s *Store) ApplyCampaignReviewState(ctx context.Context, engagementID, convergenceJSON string, auditPassed bool, now time.Time) (CampaignReviewUpdateResult, error) {
+	var result CampaignReviewUpdateResult
+	engagementID = strings.TrimSpace(engagementID)
+	if engagementID == "" {
+		return result, fmt.Errorf("campaign state engagement_id is required")
+	}
+	convergenceJSON = campaignJSONOr(convergenceJSON, "{}")
+	if now.IsZero() {
+		now = s.nowUTC()
+	}
+	now = now.UTC()
+	err := s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		var state domain.CampaignState
+		var rawState, updatedAt string
+		err := conn.QueryRowContext(ctx,
+			`SELECT `+campaignStateCols+` FROM campaign_states WHERE engagement_id=?`, engagementID).
+			Scan(&state.EngagementID, &rawState, &state.CurrentBriefID, &state.CurrentPlanID,
+				&state.ConvergenceJSON, &state.WaiverJSON, &updatedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		state.State = domain.CampaignStatus(rawState)
+		if !state.State.Valid() {
+			return fmt.Errorf("stored campaign state for %s is invalid %q", state.EngagementID, rawState)
+		}
+		state.UpdatedAt = parseTime(updatedAt)
+		previous := state.State
+		next := previous
+		transitioned := domain.CampaignStatus("")
+		if previous == domain.CampaignIterating && auditPassed {
+			next = domain.CampaignConverged
+			transitioned = next
+		} else if previous == domain.CampaignConverged && !auditPassed {
+			next = domain.CampaignIterating
+			transitioned = next
+		}
+		updated := state
+		updated.State = next
+		updated.ConvergenceJSON = convergenceJSON
+		updated.UpdatedAt = now
+		if err := updated.Validate(); err != nil {
+			return err
+		}
+		res, err := conn.ExecContext(ctx,
+			`UPDATE campaign_states SET state=?, convergence_json=?, updated_at=? WHERE engagement_id=?`,
+			string(next), convergenceJSON, formatTime(now), engagementID)
+		if err != nil {
+			return mapConstraintErr(err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		result = CampaignReviewUpdateResult{
+			PreviousState:  previous,
+			State:          next,
+			TransitionedTo: transitioned,
+			UpdatedAt:      now,
+		}
+		return nil
+	})
+	if err != nil {
+		return CampaignReviewUpdateResult{}, err
+	}
+	return result, nil
+}
+
 // --- Campaign briefs ---
 
 func (s *Store) CreateCampaignBrief(ctx context.Context, brief domain.CampaignBrief) error {
