@@ -38,6 +38,7 @@ import (
 	"pwnix/internal/dind"
 	"pwnix/internal/distill"
 	"pwnix/internal/domain"
+	"pwnix/internal/emulation"
 	"pwnix/internal/engine"
 	"pwnix/internal/evidence"
 	"pwnix/internal/gateway"
@@ -141,6 +142,68 @@ func configurePhase3Executor(ex *toolexec.Executor, lab toolexec.Phase3ToolRunne
 // specs bound to exec in the shared engine registry.
 func registerPhase3InternalTools(exec *phase3tools.Executor) error {
 	return phase3tools.RegisterInternalTools(exec)
+}
+
+// buildAtomicRunner assembles the production U3 atomic experiment runner with
+// the pinned catalog, shared vault/redactor, artifact store, attack recorder,
+// approval service and cap tracker. A missing/invalid pinned catalog fails
+// closed instead of exposing a runner that can only error at execution time.
+func buildAtomicRunner(
+	st *store.Store,
+	attackRec *attack.Recorder,
+	sessions emulation.SessionExecutor,
+	caps *policy.CapTracker,
+	approvals *approval.Service,
+	vaultSvc *vault.Service,
+	redactor *vault.Redactor,
+	artStore *artifacts.Store,
+	cfg config.Config,
+) (*emulation.Runner, error) {
+	if st == nil {
+		return nil, errors.New("rtw: atomic runner store is not configured")
+	}
+	if attackRec == nil {
+		return nil, errors.New("rtw: atomic runner attack recorder is not configured")
+	}
+	if sessions == nil {
+		return nil, errors.New("rtw: atomic runner session executor is not configured")
+	}
+	if caps == nil {
+		return nil, errors.New("rtw: atomic runner cap tracker is not configured")
+	}
+	if approvals == nil {
+		return nil, errors.New("rtw: atomic runner approval service is not configured")
+	}
+	if vaultSvc == nil || vaultSvc.Store == nil || vaultSvc.Sealer == nil {
+		return nil, errors.New("rtw: atomic runner vault is not configured")
+	}
+	if redactor == nil {
+		return nil, errors.New("rtw: atomic runner redactor is not configured")
+	}
+	if artStore == nil || artStore.Records == nil {
+		return nil, errors.New("rtw: atomic runner artifact store is not configured")
+	}
+	dir := strings.TrimSpace(cfg.AtomicCatalogDir)
+	if dir == "" {
+		dir = config.DefaultAtomicCatalogDir
+	}
+	catalog, err := emulation.LoadCatalog(dir)
+	if err != nil {
+		return nil, fmt.Errorf("rtw: load pinned atomic catalog %q: %w", dir, err)
+	}
+	return &emulation.Runner{
+		Store:      st,
+		Attack:     attackRec,
+		Sessions:   sessions,
+		Caps:       caps,
+		Approvals:  approvals,
+		Catalog:    catalog,
+		CatalogDir: dir,
+		Artifacts:  artStore,
+		Vault:      vaultSvc,
+		Redactor:   redactor,
+		Now:        time.Now,
+	}, nil
 }
 
 // preparePlaybookRuntime registers internal-tool roles for playbook validation
@@ -564,6 +627,18 @@ func run() error {
 			domain.NodeReportRender: &engine.ReportRenderHandler{Reports: reportSvc, Store: st, Now: time.Now},
 		},
 	}, v2Wiring)
+	atomicRunner, err := buildAtomicRunner(
+		st, attackRecorder, &engine.AtomicSessionExecutor{Engine: eng},
+		v2Wiring.Caps, v2Wiring.Approvals, vaultSvc, redactor, artStore, cfg,
+	)
+	if err != nil {
+		logger.Error("build atomic experiment runner", "error", err)
+		return err
+	}
+	if err := eng.RegisterExperimentKind("atomic", &engine.AtomicExperimentHandler{Runner: atomicRunner}); err != nil {
+		logger.Error("register atomic experiment handler", "error", err)
+		return err
+	}
 	campaignSvc := campaign.NewService(st, redactor)
 	campaignSvc.Now = time.Now
 	campaignSvc.Executor = eng

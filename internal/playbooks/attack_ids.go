@@ -76,6 +76,9 @@ var verifiedTechniques = map[string]Technique{
 	"T1537":     {ID: "T1537", Tactic: "exfiltration", Name: "Transfer Data to Cloud Account"},
 	"T1580":     {ID: "T1580", Tactic: "discovery", Name: "Cloud Infrastructure Discovery"},
 	"T1619":     {ID: "T1619", Tactic: "discovery", Name: "Cloud Storage Object Discovery"},
+	// U3 Phase 3 Atomic/Caldera discovery mapping additions.
+	"T1016": {ID: "T1016", Tactic: "discovery", Name: "System Network Configuration Discovery"},
+	"T1083": {ID: "T1083", Tactic: "discovery", Name: "File and Directory Discovery"},
 }
 
 // LookupTechnique returns the verified ATT&CK metadata for id.

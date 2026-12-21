@@ -15,6 +15,7 @@ func resetV2ConfigEnv(t *testing.T) {
 	t.Setenv("PWNIX_SESSION_TTL", "")
 	t.Setenv("PWNIX_RECONCILE_INTERVAL", "")
 	t.Setenv("PWNIX_KB_PACKS_DIR", "")
+	t.Setenv("PWNIX_ATOMIC_DIR", "")
 	t.Setenv("PWNIX_MIN_LAB_REPLAYS", "")
 	t.Setenv("PWNIX_QEMU_IMAGE_DIR", "")
 	t.Setenv("PWNIX_QEMU_RUNNER_IMAGE", "")
@@ -29,6 +30,7 @@ func TestConfigV2Defaults(t *testing.T) {
 	require.Equal(t, 60*time.Minute, cfg.SessionTTL)
 	require.Equal(t, 60*time.Second, cfg.ReconcileInterval)
 	require.Empty(t, cfg.KBPacksDir)
+	require.Equal(t, DefaultAtomicCatalogDir, cfg.AtomicCatalogDir)
 	require.Equal(t, 1, cfg.MinLabReplays)
 	require.Equal(t, filepath.Join(cfg.DataDir, "vm-images"), cfg.QEMUImageDir)
 	require.Equal(t, "pwnix-qemu-runner:local", cfg.QEMURunnerImage)
@@ -50,6 +52,12 @@ func TestConfigV2Overrides(t *testing.T) {
 	require.Equal(t, 15*time.Second, cfg.ReconcileInterval)
 	require.Equal(t, 3, cfg.MinLabReplays)
 	require.Equal(t, packsDir, cfg.KBPacksDir)
+	atomicDir := filepath.Join(t.TempDir(), "atomic")
+	t.Setenv("PWNIX_ATOMIC_DIR", atomicDir)
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, atomicDir, cfg.AtomicCatalogDir)
+	t.Setenv("PWNIX_ATOMIC_DIR", "")
 
 	qemuImages := filepath.Join(t.TempDir(), "qemu-images")
 	t.Setenv("PWNIX_QEMU_IMAGE_DIR", qemuImages)
@@ -124,4 +132,12 @@ func TestConfigV2RejectsRelativeKBPacksDir(t *testing.T) {
 	_, err := Load()
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "PWNIX_KB_PACKS_DIR must be an absolute path")
+}
+
+func TestConfigV2RejectsRelativeAtomicDir(t *testing.T) {
+	resetV2ConfigEnv(t)
+	t.Setenv("PWNIX_ATOMIC_DIR", "relative/atomic")
+	_, err := Load()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "PWNIX_ATOMIC_DIR must be an absolute path")
 }

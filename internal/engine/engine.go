@@ -434,6 +434,10 @@ type Engine struct {
 	// goroutines execute. Node execution itself runs outside this lock.
 	stateMu sync.Mutex
 
+	// experimentKindMu guards lazy initialization and registration on
+	// ExperimentKinds so concurrent RegisterExperimentKind calls are race-free.
+	experimentKindMu sync.Mutex
+
 	// HeartbeatInterval and LeaseTTL are optional overrides used by HandleJob
 	// when it heartbeats a leased job and by ExecuteRun when it holds a run
 	// execution lease. Zero means the 5s/30s defaults.

@@ -1,0 +1,12 @@
+technique_id: T1547.001
+display_name: Registry Run Keys / Startup Folder
+description: Lab persistence fixture missing cleanup command
+atomic_tests:
+  - name: Persistence without cleanup
+    auto_generated_guid: 33333333-3333-4333-8333-333333333333
+    supported_platforms:
+      - linux
+    executor:
+      name: sh
+      command: "echo persistence"
+      elevation_required: false

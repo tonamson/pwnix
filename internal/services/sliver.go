@@ -134,7 +134,7 @@ func handleSliverAction(ctx context.Context, ac *actionContext) (map[string]any,
 		if res.ExitCode != 0 {
 			return nil, fmt.Errorf("services: sliver list_sessions exited %d", res.ExitCode)
 		}
-		return map[string]any{"sessions": []any{}, "exit_code": res.ExitCode}, nil
+		return map[string]any{"sessions": parseSliverSessions(string(res.Stdout)), "exit_code": res.ExitCode}, nil
 	case "version":
 		ac.execArgv = []string{"/usr/local/bin/sliver-server", "version"}
 		res, err := ac.exec(ctx, ac.execArgv)
@@ -216,17 +216,154 @@ func validateSliverExecCommand(cmd []string) error {
 	if len(cmd) == 0 {
 		return errors.New("services: empty command")
 	}
+	joined := strings.Join(cmd, " ")
 	// Strict fixed allowlist of read-only argv forms. Arbitrary operator flags
 	// (including --lhost/--lport/network bind options) are never accepted from
-	// action input; listener setup uses the fixed internal handler argv.
-	switch strings.Join(cmd, " ") {
-	case "/usr/local/bin/sliver-server version",
-		"/usr/local/bin/sliver-server help",
-		"/usr/local/bin/sliver-server operator --list-sessions",
-		"version", "help", "list sessions", "list listeners":
+	// action input; listener setup uses the fixed internal handler argv. The
+	// additional alias forms stay fixed read-only commands with no free args.
+	allowed := map[string]bool{
+		"list sessions":                        true,
+		"list listeners":                       true,
+		"version":                              true,
+		"help":                                 true,
+		"/usr/local/bin/sliver-server version": true,
+		"/usr/local/bin/sliver-server help":    true,
+		"/usr/local/bin/sliver-server list sessions":             true,
+		"/usr/local/bin/sliver-server list listeners":            true,
+		"/usr/local/bin/sliver-server operator --list-sessions":  true,
+		"/usr/local/bin/sliver-server operator --list-listeners": true,
+		"sliver-server version":                                  true,
+		"sliver-server help":                                     true,
+		"sliver-server list sessions":                            true,
+		"sliver-server list listeners":                           true,
+		"sliver-server operator --list-sessions":                 true,
+		"sliver-server operator --list-listeners":                true,
+	}
+	if allowed[joined] {
 		return nil
 	}
-	return fmt.Errorf("services: command %q is not in the fixed sliver allowlist", strings.Join(cmd, " "))
+	return fmt.Errorf("services: command %q is not in the fixed sliver allowlist", joined)
+}
+
+// parseSliverSessions normalizes `sliver-server operator --list-sessions`
+// output into bounded JSON-friendly maps. It accepts JSON output when the CLI
+// emits it and otherwise parses the simple whitespace/tab table emitted by
+// Sliver, dropping headers and empty lines. Secrets are already redacted by
+// the caller before this parser sees the output.
+func parseSliverSessions(output string) []any {
+	trimmed := strings.TrimSpace(output)
+	if trimmed == "" {
+		return []any{}
+	}
+	if strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "{") {
+		var value any
+		if err := json.Unmarshal([]byte(trimmed), &value); err == nil {
+			switch v := value.(type) {
+			case []any:
+				if len(v) > 256 {
+					return v[:256]
+				}
+				return v
+			case map[string]any:
+				if arr, ok := v["sessions"].([]any); ok {
+					if len(arr) > 256 {
+						return arr[:256]
+					}
+					return arr
+				}
+			}
+		}
+		return []any{}
+	}
+	lines := strings.Split(trimmed, "\n")
+	var header []string
+	headerDetected := false
+	out := []any{}
+	for _, line := range lines {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) == 0 {
+			continue
+		}
+		if !headerDetected && len(header) == 0 {
+			if keys, ok := sliverHeaderFields(fields); ok {
+				header = keys
+				headerDetected = true
+				continue
+			}
+		}
+		row := map[string]any{}
+		if len(header) > 0 {
+			for i, v := range fields {
+				if i >= len(header) {
+					break
+				}
+				if token := safeToken(v); token != "" {
+					row[header[i]] = token
+				}
+			}
+		} else if token := safeToken(fields[0]); token != "" {
+			row["value"] = token
+		}
+		if len(row) > 0 {
+			out = append(out, row)
+		}
+		if len(out) >= 256 {
+			break
+		}
+	}
+	return out
+}
+
+var sliverHeaderNames = map[string]bool{
+	"id": true, "name": true, "session": true, "sessions": true,
+	"transport": true, "hostname": true, "host": true, "username": true,
+	"user": true, "pid": true, "os": true, "arch": true, "remote": true,
+	"local": true, "last": true, "status": true, "active": true, "cwd": true,
+}
+
+func validSliverHeaderToken(token string) bool {
+	if token == "" || len(token) > 32 {
+		return false
+	}
+	for _, r := range token {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// sliverHeaderFields recognizes a table header only when every field is a
+// simple token and at least two fields are known Sliver column names (or the
+// single field is a known column). This keeps a headerless first data row
+// containing values like "session-1" from being dropped as a header.
+func sliverHeaderFields(fields []string) ([]string, bool) {
+	if len(fields) == 0 {
+		return nil, false
+	}
+	keys := make([]string, 0, len(fields))
+	hits := 0
+	for _, field := range fields {
+		token := strings.ToLower(strings.Trim(field, "|:"))
+		if !validSliverHeaderToken(token) {
+			return nil, false
+		}
+		if sliverHeaderNames[token] {
+			hits++
+		}
+		keys = append(keys, token)
+	}
+	if len(fields) == 1 {
+		if hits == 1 {
+			return keys, true
+		}
+		return nil, false
+	}
+	if hits >= 2 {
+		return keys, true
+	}
+	return nil, false
 }
 
 func safeToken(v string) string {

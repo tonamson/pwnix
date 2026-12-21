@@ -235,7 +235,7 @@ func readyParallelCandidates(nodes []domain.Node, edges []domain.NodeEdge, activ
 		if active[n.ID] {
 			continue
 		}
-		eligible := n.Status == domain.NodeReady || (n.Status == domain.NodeWaitingApproval && n.Type == domain.NodeAgent)
+		eligible := n.Status == domain.NodeReady || (n.Status == domain.NodeWaitingApproval && (n.Type == domain.NodeAgent || n.Type == domain.NodeExperiment))
 		if !eligible {
 			continue
 		}
@@ -285,7 +285,7 @@ func (e *Engine) parallelCandidates(ctx context.Context, nodes []domain.Node, ed
 	}
 	for i := range nodes {
 		n := &nodes[i]
-		if n.Type != domain.NodeAgent || n.Status != domain.NodeWaitingApproval || active[n.ID] || !depsSatisfied(n.ID) {
+		if (n.Type != domain.NodeAgent && n.Type != domain.NodeExperiment) || n.Status != domain.NodeWaitingApproval || active[n.ID] || !depsSatisfied(n.ID) {
 			continue
 		}
 		var st workerNodeState

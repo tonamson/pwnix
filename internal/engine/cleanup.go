@@ -12,6 +12,7 @@ import (
 
 	"pwnix/internal/attack"
 	"pwnix/internal/domain"
+	"pwnix/internal/emulation"
 	"pwnix/internal/inteltools"
 	"pwnix/internal/policy"
 	"pwnix/internal/runtime"
@@ -1064,6 +1065,72 @@ func validateNodeInputJSON(node *domain.Node) error {
 	return nil
 }
 
+func experimentApprovalToolName(call *workerStateToolCall, kind string) string {
+	if call != nil && strings.TrimSpace(call.Name) != "" {
+		return strings.TrimSpace(call.Name)
+	}
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		return "atomic_experiment"
+	}
+	return "atomic_experiment:" + kind
+}
+
+func withExperimentApprovalInput(raw, approvalID, approvalHash string) (string, error) {
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(raw), &obj); err != nil {
+		return "", err
+	}
+	if obj == nil {
+		obj = map[string]any{}
+	}
+	obj["approval_id"] = approvalID
+	obj["approval_hash"] = approvalHash
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+// handleExperimentStepUp persists the shared approval binding on an experiment
+// node and pauses until the operator decides, matching the worker-node
+// approval flow instead of reporting a generic node failure.
+func (e *Engine) handleExperimentStepUp(ctx context.Context, run *domain.Run, node *domain.Node, kind string, stepErr *emulation.StepUpRequiredError) error {
+	if stepErr == nil || strings.TrimSpace(stepErr.ApprovalID) == "" || strings.TrimSpace(stepErr.ApprovalHash) == "" {
+		return e.failNode(ctx, run, node.ID, errors.New("engine: experiment step-up response is missing approval_id or approval_hash"))
+	}
+	toolName := experimentApprovalToolName(nil, kind)
+	st := workerNodeState{
+		Phase:                "awaiting_approval",
+		ApprovalID:           strings.TrimSpace(stepErr.ApprovalID),
+		ApprovalHash:         strings.TrimSpace(stepErr.ApprovalHash),
+		ApprovalEventPending: isParallelNodeContext(ctx),
+		ToolCall:             &workerStateToolCall{ID: node.ID, Name: toolName, Arguments: "{}"},
+	}
+	b, err := json.Marshal(st)
+	if err != nil {
+		return fmt.Errorf("engine: encode awaiting approval experiment state: %w", err)
+	}
+	node.Status = domain.NodeWaitingApproval
+	node.OutputJSON = string(b)
+	node.UpdatedAt = e.now()
+	if err := e.Store.UpdateNode(ctx, *node); err != nil {
+		return fmt.Errorf("engine: persist awaiting approval experiment node: %w", err)
+	}
+	if isParallelNodeContext(ctx) {
+		return &parallelApprovalPause{nodeID: node.ID, approvalID: st.ApprovalID, approvalHash: st.ApprovalHash, toolName: toolName}
+	}
+	info := approvalWaitInfo{NodeID: node.ID, ApprovalID: st.ApprovalID, ApprovalHash: st.ApprovalHash, ToolName: toolName}
+	if err := e.appendApprovalRequestedEvent(ctx, run.ID, info); err != nil {
+		return err
+	}
+	if err := e.saveCheckpoint(ctx, run, "awaiting_approval", approvalCheckpointExtra([]approvalWaitInfo{info})); err != nil {
+		return err
+	}
+	return errWaitingApproval
+}
+
 func (e *Engine) markNodeRunning(ctx context.Context, run *domain.Run, node *domain.Node) error {
 	node.Status = domain.NodeRunning
 	node.Attempts++
@@ -1311,10 +1378,67 @@ func (e *Engine) executeHandlerNode(ctx context.Context, run *domain.Run, node *
 		if err := json.Unmarshal([]byte(node.InputJSON), &input); err != nil {
 			return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: decode experiment input: %w", err))
 		}
-		if err := e.markNodeRunning(ctx, run, node); err != nil {
+		dispatchInput := node.InputJSON
+		if node.Status == domain.NodeWaitingApproval {
+			// A step-up-gated experiment (for example an Atomic atom) returns
+			// StepUpRequiredError and waits on its shared approval row. Pending
+			// approvals keep the node waiting; approved decisions retry with
+			// approval_id/approval_hash injected into the handler input; denied
+			// or expired decisions fail the node with the explicit reason.
+			var st workerNodeState
+			if strings.TrimSpace(node.OutputJSON) == "" {
+				return e.failNode(ctx, run, node.ID, errors.New("engine: awaiting-approval experiment node is missing approval state"))
+			}
+			if err := json.Unmarshal([]byte(node.OutputJSON), &st); err != nil || st.Phase != "awaiting_approval" || strings.TrimSpace(st.ApprovalID) == "" {
+				return e.failNode(ctx, run, node.ID, errors.New("engine: awaiting-approval experiment node is missing approval state"))
+			}
+			if err := e.Store.ExpireApprovals(ctx, e.now()); err != nil {
+				return fmt.Errorf("engine: expire approvals: %w", err)
+			}
+			apr, err := e.Store.GetApproval(ctx, st.ApprovalID)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: experiment approval %q not found", st.ApprovalID))
+				}
+				return fmt.Errorf("engine: load experiment approval: %w", err)
+			}
+			switch apr.Status {
+			case domain.ApprovalPending:
+				if isParallelNodeContext(ctx) {
+					return &parallelApprovalPause{nodeID: node.ID, approvalID: apr.ID, approvalHash: st.ApprovalHash, toolName: experimentApprovalToolName(st.ToolCall, input.Kind)}
+				}
+				return errWaitingApproval
+			case domain.ApprovalApproved:
+				merged, merr := withExperimentApprovalInput(dispatchInput, apr.ID, st.ApprovalHash)
+				if merr != nil {
+					return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: inject experiment approval: %w", merr))
+				}
+				dispatchInput = merged
+				node.InputJSON = merged
+				if err := e.markNodeRunning(ctx, run, node); err != nil {
+					return err
+				}
+			case domain.ApprovalDenied, domain.ApprovalExpired:
+				reason := strings.TrimSpace(apr.Reason)
+				if reason == "" {
+					if apr.Status == domain.ApprovalExpired {
+						reason = "approval expired"
+					} else {
+						reason = "approval denied by operator"
+					}
+				}
+				return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: experiment approval %q was %s: %s", apr.ID, apr.Status, reason))
+			default:
+				return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: experiment approval %q has unsupported status %q", apr.ID, apr.Status))
+			}
+		} else if err := e.markNodeRunning(ctx, run, node); err != nil {
 			return err
 		}
-		if err := e.ExperimentKinds.Dispatch(ctx, input.Kind, run, node, node.InputJSON); err != nil {
+		if err := e.ExperimentKinds.Dispatch(ctx, input.Kind, run, node, dispatchInput); err != nil {
+			var stepErr *emulation.StepUpRequiredError
+			if errors.As(err, &stepErr) && stepErr != nil {
+				return e.handleExperimentStepUp(ctx, run, node, input.Kind, stepErr)
+			}
 			return e.handleNodeExecutionError(ctx, run, node, err)
 		}
 		return e.markNodeDone(ctx, run, node, `{"status":"done","node_type":"experiment"}`, map[string]any{

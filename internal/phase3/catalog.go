@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 )
 
@@ -1013,4 +1014,91 @@ func SkipReasonForManifest(name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// ---------------------------------------------------------------------------
+// Emulation catalog registry
+// ---------------------------------------------------------------------------
+
+// EmulationCatalogInfo is the single registry entry recording one pinned
+// emulation catalog (Atomic Red Team, Stratus Red Team). The full catalog
+// data lives in internal/emulation; this registry prevents duplicate catalog
+// definitions and allows callers to discover registered catalogs without
+// importing the runtime runner dependencies.
+type EmulationCatalogInfo struct {
+	Name         string
+	Source       string
+	Version      string
+	License      string
+	TechniqueIDs []string
+}
+
+var (
+	emulationCatalogMu sync.Mutex
+	emulationCatalogs  = map[string]EmulationCatalogInfo{}
+	emulationIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+)
+
+// RegisterEmulationCatalog registers one pinned emulation catalog. Empty or
+// malformed entries and duplicate names fail closed.
+func RegisterEmulationCatalog(info EmulationCatalogInfo) error {
+	if info.Name == "" || strings.TrimSpace(info.Name) != info.Name || strings.ContainsAny(info.Name, " \t\r\n/\\") {
+		return errors.New("phase3: emulation catalog name is invalid")
+	}
+	if strings.TrimSpace(info.Source) == "" {
+		return fmt.Errorf("phase3: emulation catalog %q source is required", info.Name)
+	}
+	if strings.TrimSpace(info.Version) == "" {
+		return fmt.Errorf("phase3: emulation catalog %q version is required", info.Name)
+	}
+	if strings.TrimSpace(info.License) == "" {
+		return fmt.Errorf("phase3: emulation catalog %q license is required", info.Name)
+	}
+	if len(info.TechniqueIDs) == 0 || len(info.TechniqueIDs) > 512 {
+		return fmt.Errorf("phase3: emulation catalog %q technique list is invalid", info.Name)
+	}
+	seen := map[string]bool{}
+	ids := make([]string, 0, len(info.TechniqueIDs))
+	for _, id := range info.TechniqueIDs {
+		if !emulationIDPattern.MatchString(id) {
+			return fmt.Errorf("phase3: emulation catalog %q contains invalid technique ID %q", info.Name, id)
+		}
+		if seen[id] {
+			return fmt.Errorf("phase3: emulation catalog %q contains duplicate technique ID %q", info.Name, id)
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	info.TechniqueIDs = ids
+	emulationCatalogMu.Lock()
+	defer emulationCatalogMu.Unlock()
+	if _, exists := emulationCatalogs[info.Name]; exists {
+		return fmt.Errorf("phase3: duplicate emulation catalog %q", info.Name)
+	}
+	emulationCatalogs[info.Name] = info
+	return nil
+}
+
+// LookupEmulationCatalog returns the registered catalog metadata.
+func LookupEmulationCatalog(name string) (EmulationCatalogInfo, bool) {
+	emulationCatalogMu.Lock()
+	defer emulationCatalogMu.Unlock()
+	info, ok := emulationCatalogs[name]
+	if !ok {
+		return EmulationCatalogInfo{}, false
+	}
+	info.TechniqueIDs = append([]string(nil), info.TechniqueIDs...)
+	return info, true
+}
+
+// EmulationCatalogNames returns registered catalog names sorted.
+func EmulationCatalogNames() []string {
+	emulationCatalogMu.Lock()
+	defer emulationCatalogMu.Unlock()
+	out := make([]string, 0, len(emulationCatalogs))
+	for name := range emulationCatalogs {
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out
 }

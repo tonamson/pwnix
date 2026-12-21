@@ -24,6 +24,7 @@ func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	t.Setenv("PWNIX_CVE_WATCH_TICK_SECONDS", "")
 	t.Setenv("PWNIX_CURATOR_TICK_SECONDS", "")
 	t.Setenv("PWNIX_KB_PACKS_DIR", "")
+	t.Setenv("PWNIX_ATOMIC_DIR", "")
 	t.Setenv("PWNIX_LOG_DIR", "")
 	t.Setenv("PWNIX_LOG_MAX_MB", "")
 	t.Setenv("PWNIX_LOG_MAX_FILES", "")
@@ -50,6 +51,7 @@ func TestLoadUsesEnvAndDefaults(t *testing.T) {
 	require.Equal(t, 300*time.Second, cfg.CVEWatchTickInterval)
 	require.Equal(t, 60*time.Second, cfg.CuratorTickInterval)
 	require.Empty(t, cfg.KBPacksDir)
+	require.Equal(t, DefaultAtomicCatalogDir, cfg.AtomicCatalogDir)
 	require.False(t, cfg.AllowInsecureLabEndpoints)
 	require.Equal(t, "full", cfg.TraceCaptureMode) // capture is always-on by default
 	require.Equal(t, filepath.Join(dir, "data", "datasets"), cfg.DatasetDir)

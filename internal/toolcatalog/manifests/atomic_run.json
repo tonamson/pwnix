@@ -86,5 +86,9 @@
     "T1057",
     "T1082",
     "T1083"
-  ]
+  ],
+  "action_classes": {
+    "_default": "exploit"
+  },
+  "uses_credentials": false
 }

@@ -58,6 +58,11 @@ func (d *ExperimentNodeDispatcher) Register(kind string, h ExperimentKindHandler
 	return nil
 }
 
+// RegisterExperimentKind is an alias for Register used by task wiring.
+func (d *ExperimentNodeDispatcher) RegisterExperimentKind(kind string, h ExperimentKindHandler) error {
+	return d.Register(kind, h)
+}
+
 // Dispatch runs the handler registered for kind. Unknown kinds fail closed.
 func (d *ExperimentNodeDispatcher) Dispatch(ctx context.Context, kind string, run *domain.Run, node *domain.Node, inputJSON string) error {
 	if d == nil {
@@ -74,4 +79,19 @@ func (d *ExperimentNodeDispatcher) Dispatch(ctx context.Context, kind string, ru
 		return fmt.Errorf("engine: unknown experiment kind %q", kind)
 	}
 	return h.ExecuteExperiment(ctx, run, node, inputJSON)
+}
+
+// RegisterExperimentKind registers one experiment kind on the shared engine
+// dispatcher. It creates the dispatcher on first use and fails closed on
+// duplicate/invalid registrations.
+func (e *Engine) RegisterExperimentKind(kind string, h ExperimentKindHandler) error {
+	if e == nil {
+		return errors.New("engine: engine is nil")
+	}
+	e.experimentKindMu.Lock()
+	defer e.experimentKindMu.Unlock()
+	if e.ExperimentKinds == nil {
+		e.ExperimentKinds = NewExperimentNodeDispatcher()
+	}
+	return e.ExperimentKinds.Register(kind, h)
 }

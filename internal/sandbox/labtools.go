@@ -267,6 +267,7 @@ RUN set -eux; \
     chmod 1777 /tmp
 
 COPY --from=builder /out/atomic-red-team /opt/atomic-red-team
+COPY --from=builder /out/atomic-red-team /opt/pwnix-atomic
 COPY --from=builder /out/licenses/ /usr/share/licenses/pwnix-lab-tools/
 COPY --from=msf-builder /opt/metasploit /opt/metasploit
 COPY --from=msf-builder /opt/msf-bundle /opt/msf-bundle
@@ -279,8 +280,10 @@ COPY lab-tools/pwnix-msf.py /opt/pwnix-lab-tools/rt_msf.py
 RUN set -eux; \
     chmod 0755 /usr/local/bin/pwnix-atomic /usr/local/bin/pwnix-msf; \
     chmod 0644 /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py; \
-    chmod -R a+rX /opt/atomic-red-team /opt/pwnix-lab-tools /usr/share/licenses/pwnix-lab-tools; \
+    chmod -R a+rX /opt/atomic-red-team /opt/pwnix-atomic /opt/pwnix-lab-tools /usr/share/licenses/pwnix-lab-tools; \
     chmod 0644 /opt/metasploit/.bundle/config; \
+    test -f /opt/pwnix-atomic/atomics/T1016/T1016.yaml; \
+    test -r /opt/pwnix-atomic/atomics/T1016/T1016.yaml; \
     python3 -m py_compile /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py; \
     python3 -c 'import yaml; print("lab-tools-python-ok")'; \
     pwnix-atomic --version; \
