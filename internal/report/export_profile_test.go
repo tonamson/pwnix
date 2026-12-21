@@ -358,6 +358,26 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 			raw:             `{"authorization_code":"codevalue","certificate":"certvalue","ssh_key":"sshkeyvalue"}`,
 			expectValidJSON: true,
 		},
+		{
+			name:            "composed shape keys with live values",
+			raw:             `{"Authorization: [REDACTED_SECRET]":"Basic dXNlcjpwYXNz","password: [REDACTED]":"Hunter2!"}`,
+			expectValidJSON: true,
+		},
+		{
+			name:            "single quoted multiline assignments",
+			raw:             "password: 'abcdef\nghijkl'\nsecret: 'mnopqr\nstuvwx'\ntoken: 'yzabcd\nefghij'",
+			expectValidJSON: false,
+		},
+		{
+			name:            "unquoted multiline assignments",
+			raw:             "password: abcdef\nghijkl\nsecret: mnopqr\nstuvwx\ntoken: yzabcd\nefghij",
+			expectValidJSON: false,
+		},
+		{
+			name:            "placeholder prefix live suffix",
+			raw:             "password: [REDACTED]Hunter2!\nAuthorization: [REDACTED_SECRET] Basic dXNlcjpwYXNz",
+			expectValidJSON: false,
+		},
 	}
 	for _, tc := range variants {
 		t.Run(tc.name, func(t *testing.T) {
@@ -371,7 +391,7 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 				"tok_abcdefghijk", "refreshtok123", "user@example.com", "+1-555-123-4567", "theme=dark",
 				"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "plainawssecretvalue", "plainkeyidvalue",
 				"opaque", "123456", "Hunter2!secret", "abcdef", "ghijkl", "mnopqr", "stuvwx",
-				"codevalue", "certvalue", "sshkeyvalue",
+				"codevalue", "certvalue", "sshkeyvalue", "value3", "yzabcd", "efghij",
 			} {
 				require.NotContains(t, string(clean), leak)
 			}

@@ -771,19 +771,7 @@ func hasPOCSecretPattern(s string) bool {
 	if s == "" {
 		return false
 	}
-	candidates := []string{s}
-	if strings.Contains(s, `\"`) {
-		candidates = append(candidates, strings.ReplaceAll(s, `\"`, `"`))
-	}
-	if strings.Contains(s, `\'`) {
-		candidates = append(candidates, strings.ReplaceAll(s, `\'`, `'`))
-	}
-	for _, candidate := range candidates {
-		red := vault.NewRedactor()
-		san, err := sanitizeText([]byte(candidate), red, SanitizeOptions{RedactPII: false})
-		if err != nil || string(san.Data) != candidate {
-			return true
-		}
-	}
-	return false
+	red := vault.NewRedactor()
+	san, err := sanitizeText([]byte(s), red, SanitizeOptions{RedactPII: false})
+	return err != nil || string(san.Data) != s
 }

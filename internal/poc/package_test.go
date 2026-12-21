@@ -332,6 +332,10 @@ func TestValidatePackageStrictExpectedCheckAndRequiredReadme(t *testing.T) {
 		"SecretAccessKey: \"abcdef\nghijkl\"\napi_key: \"mnopqr\nstuvwx\"",
 		"api_key: \"abcdef\nghijkl",
 		`{"authorization_code":"codevalue","certificate":"certvalue","ssh_key":"sshkeyvalue"}`,
+		`{"Authorization: [REDACTED_SECRET]":"Basic dXNlcjpwYXNz","password: [REDACTED]":"Hunter2!"}`,
+		"password: 'abcdef\nghijkl'\nsecret: 'mnopqr\nstuvwx'\ntoken: 'yzabcd\nefghij'",
+		"password: abcdef\nghijkl\nsecret: mnopqr\nstuvwx\ntoken: yzabcd\nefghij",
+		"password: [REDACTED]Hunter2!\nAuthorization: [REDACTED_SECRET] Basic dXNlcjpwYXNz",
 	}
 	for _, variant := range headerVariants {
 		require.True(t, hasPOCSecretPattern(variant), variant)

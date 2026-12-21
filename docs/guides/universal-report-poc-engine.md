@@ -143,14 +143,29 @@ and `http` (`poc.http`/`curl`); any other language returns
   bounded multi-layer escapes); credential/header keys (case-insensitive,
   trimmed, with Unicode format/zero-width characters stripped) such as
   `password`/`passwd`/`secret`/`client_secret`/`api_key`/`token`/`session`/
-  `cookie`/`authorization`/`private_key`/`mnemonic`/`seed`/`wif`/`xprv` have
-  scalar, array and nested values replaced by `[REDACTED_SECRET]` while
-  preserving valid JSON; JSON keys also pass through header/PII/redactor
-  rules. Safe metadata keys allowlisted from credential redaction are
-  `token_scope_hash`, `key_fingerprint`, `public_key`, `key_id`, `token_type`
-  and `password_policy`. Non-JSON header fallback folds SP/HTAB continuation
-  lines and accepts newline separators, arrays, quoted/unquoted values and
-  arbitrary backslash escapes.
+  `cookie`/`authorization`/`private_key`/`mnemonic`/`seed`/`wif`/`xprv`/
+  `authorization_code`/`certificate`/`ssh_key` have scalar, array and nested
+  values replaced by `[REDACTED_SECRET]` while preserving valid JSON and key
+  formatting; a value is skipped only when it is already exactly a
+  `[REDACTED_SECRET]`/`[REDACTED]` placeholder (never based on key shape
+  alone), including attacker-composed keys that mimic sanitized key/value
+  pairs. JSON keys also pass through header/PII/redactor rules. Safe metadata
+  keys allowlisted from credential redaction are `token_scope_hash`,
+  `key_fingerprint`, `public_key`, `key_id`, `token_type` and
+  `password_policy`; benign lookalikes such as `secretary`, `credential_id`,
+  `secret_name` and `oauth` are not redacted. Non-JSON header/credential
+  fallback folds SP/HTAB continuation lines, handles single/double-quoted
+  multiline values and unclosed quotes fail-closed, scrubs unquoted multiline
+  continuations, accepts newline separators, arrays, quoted/unquoted values
+  and arbitrary backslash escapes, and applies structural patterns before the
+  vault default assignment patterns so a key is never removed before its
+  continuation span is scrubbed. After sanitization a conservative final
+  detector recursively strips format chars/escape layers (bounded by input
+  length and a work budget), re-checks credential keys/headers/assignments
+  and JSON placeholder shapes, sanitizes again when needed, and otherwise
+  fails closed with `ErrResidualSecret` and a `[REDACTED]` result; validators
+  (`hasPOCSecretPattern`, `hasSecretPattern`, `hasPIIPattern`,
+  `validateExportEntry`) share the same invariant.
 - `Preview(pkg)` returns bounded redacted metadata/excerpts (≤4 KiB/file,
   ≤32 KiB total), redaction count and warnings.
 - `ValidatePackage(pkg, ledger, redactor)` checks path safety (relative clean

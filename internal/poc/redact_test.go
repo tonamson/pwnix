@@ -285,14 +285,14 @@ func TestSanitizeJSONCredentialsPIIKeysFoldingAndObfuscation(t *testing.T) {
 	san, err = Sanitize([]byte(keyJSON), red, SanitizeOptions{RedactPII: true})
 	require.NoError(t, err)
 	require.True(t, json.Valid(san.Data), string(san.Data))
-	for _, leak := range []string{"user@example.com", "+1-555-123-4567", "dXNlcjpwYXNz", "value4"} {
+	for _, leak := range []string{"user@example.com", "+1-555-123-4567", "dXNlcjpwYXNz", "value3", "value4"} {
 		require.NotContains(t, string(san.Data), leak)
 	}
 	var keyObj map[string]any
 	require.NoError(t, json.Unmarshal(san.Data, &keyObj))
 	require.Equal(t, "value1", keyObj["[USER_EMAIL]"])
 	require.Equal(t, "value2", keyObj["[PHONE]"])
-	require.Equal(t, "value3", keyObj["Authorization: [REDACTED_SECRET]"])
+	require.Equal(t, "[REDACTED_SECRET]", keyObj["Authorization: [REDACTED_SECRET]"])
 	require.Equal(t, "[REDACTED_SECRET]", keyObj["api_key"])
 	require.False(t, hasPOCSecretPattern(string(san.Data)))
 	idempotent(t, san.Data)
@@ -455,7 +455,7 @@ func TestSanitizePlaceholderKeyMarkersMultilineAssignmentsAndKeyPrecision(t *tes
 	san, err := Sanitize([]byte(markerJSON), red, SanitizeOptions{RedactPII: true})
 	require.NoError(t, err)
 	require.True(t, json.Valid(san.Data), string(san.Data))
-	for _, leak := range []string{"Hunter2!", "opaque", "dXNlcjpwYXNz"} {
+	for _, leak := range []string{"Hunter2!", "opaque", "dXNlcjpwYXNz", "value3"} {
 		require.NotContains(t, string(san.Data), leak)
 	}
 	var markerObj map[string]any
@@ -463,9 +463,15 @@ func TestSanitizePlaceholderKeyMarkersMultilineAssignmentsAndKeyPrecision(t *tes
 	require.Equal(t, "[REDACTED_SECRET]", markerObj["password[REDACTED]evil"])
 	require.Equal(t, "[REDACTED_SECRET]", markerObj["token[REDACTED_SECRET]"])
 	require.Equal(t, "[REDACTED_SECRET]", markerObj["Authorization[REDACTED]"])
-	require.Equal(t, "value3", markerObj["Authorization: [REDACTED_SECRET]"])
+	require.Equal(t, "[REDACTED_SECRET]", markerObj["Authorization: [REDACTED_SECRET]"])
 	require.False(t, hasPOCSecretPattern(string(san.Data)))
 	idempotent(t, san.Data)
+
+	alreadySanitizedComposed := `{"Authorization: [REDACTED_SECRET]":"[REDACTED_SECRET]","password: [REDACTED]":"[REDACTED]"}`
+	san, err = Sanitize([]byte(alreadySanitizedComposed), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.Equal(t, alreadySanitizedComposed, string(san.Data))
+	require.Zero(t, san.RedactionCount)
 
 	markerPlain := "Authorization[REDACTED]: Basic dXNlcjpwYXNz\npassword[REDACTED]=Hunter2!"
 	require.True(t, hasPOCSecretPattern(markerPlain))
@@ -520,4 +526,150 @@ func TestSanitizePlaceholderKeyMarkersMultilineAssignmentsAndKeyPrecision(t *tes
 	require.NoError(t, err)
 	require.Equal(t, safeJSON, string(san.Data))
 	require.Zero(t, san.RedactionCount)
+}
+
+func TestSanitizeStructuralAdversarialAndFinalGuard(t *testing.T) {
+	red := vault.NewRedactor()
+	opts := SanitizeOptions{RedactPII: true}
+	jsonCases := map[string][]string{
+		`{"Authorization: [REDACTED_SECRET]":"Basic dXNlcjpwYXNz"}`: {"dXNlcjpwYXNz"},
+		`{"password: [REDACTED]":"Hunter2!"}`:                       {"Hunter2!"},
+		`{"password[REDACTED]evil":"Hunter2!","token[REDACTED_SECRET]":"opaque","pass[REDACTED]word":"othersecret","Authorization[REDACTED]":"Basic dXNlcjpwYXNz"}`: {"Hunter2!", "opaque", "othersecret", "dXNlcjpwYXNz"},
+		`{"outer":{"inner":[{"secret":"nestedsecret","token":"nestedtoken"}]}}`:                                                                                     {"nestedsecret", "nestedtoken"},
+		`{"note":"{\"password\":\"Hunter2!\"}"}`:        {"Hunter2!"},
+		`{"note":"{\\\"token\\\":\\\"deepsecret\\\"}"}`: {"deepsecret"},
+		"{\"Author\u00a0ization\":\"Basic dXNlcjpwYXNz\",\"pass\u200bword\":\"Hunter2!\",\"secret\u200bary\":\"secretaryvalue\",\"credential\u200b_id\":\"credentialidvalue\",\"oauth\u200b\":\"oauthvalue\"}": {"dXNlcjpwYXNz", "Hunter2!"},
+		`{"authorization_code":"codevalue","certificate":"certvalue","ssh_key":"sshkeyvalue"}`:                                                                                                                 {"codevalue", "certvalue", "sshkeyvalue"},
+	}
+	for raw, leaks := range jsonCases {
+		san, err := Sanitize([]byte(raw), red, opts)
+		require.NoError(t, err, raw)
+		require.True(t, json.Valid(san.Data), raw+" => "+string(san.Data))
+		for _, leak := range leaks {
+			require.NotContains(t, string(san.Data), leak, raw)
+		}
+		require.False(t, hasPOCSecretPattern(string(san.Data)), string(san.Data))
+		require.False(t, hasResidualCredentialPattern(san.Data, red, opts), string(san.Data))
+		san2, err := Sanitize(san.Data, red, opts)
+		require.NoError(t, err, raw)
+		require.Equal(t, string(san.Data), string(san2.Data), raw)
+		require.Zero(t, san2.RedactionCount, raw)
+	}
+
+	// False-positive keys remain readable, including under Unicode format chars.
+	safeJSON := `{"secretary":"secretaryvalue","credential_id":"credentialidvalue","secret_name":"secretnamevalue","oauth":"oauthvalue","token_scope_hash":"scopehash","key_fingerprint":"fpsafe","public_key":"pubkeysafe","key_id":"kidsafe","token_type":"bearsafe","password_policy":"policysafe"}`
+	san, err := Sanitize([]byte(safeJSON), red, opts)
+	require.NoError(t, err)
+	require.Equal(t, safeJSON, string(san.Data))
+	require.Zero(t, san.RedactionCount)
+	require.False(t, hasPOCSecretPattern(safeJSON))
+	safeUnicode := "{\"secret\u200bary\":\"secretaryvalue\",\"credential\u200b_id\":\"credentialidvalue\",\"oauth\u200b\":\"oauthvalue\"}"
+	san, err = Sanitize([]byte(safeUnicode), red, opts)
+	require.NoError(t, err)
+	require.True(t, json.Valid(san.Data), string(san.Data))
+	var safeUnicodeObj map[string]string
+	require.NoError(t, json.Unmarshal(san.Data, &safeUnicodeObj))
+	require.Equal(t, "secretaryvalue", safeUnicodeObj["secretary"])
+	require.Equal(t, "credentialidvalue", safeUnicodeObj["credential_id"])
+	require.Equal(t, "oauthvalue", safeUnicodeObj["oauth"])
+	require.NotContains(t, string(san.Data), "[REDACTED_SECRET]")
+	san2, err := Sanitize(san.Data, red, opts)
+	require.NoError(t, err)
+	require.Equal(t, string(san.Data), string(san2.Data))
+	require.Zero(t, san2.RedactionCount)
+	for _, safePlain := range []string{"oauth: oauthvalue", "OAuth = oauthvalue", "secretary: secretaryvalue", "credential_id: credentialidvalue", "secret_name: secretnamevalue"} {
+		san, err = Sanitize([]byte(safePlain), red, opts)
+		require.NoError(t, err, safePlain)
+		require.Equal(t, safePlain, string(san.Data), safePlain)
+		require.Zero(t, san.RedactionCount, safePlain)
+		require.False(t, hasPOCSecretPattern(safePlain), safePlain)
+	}
+
+	plainCases := map[string][]string{
+		"password: 'abcdef\nghijkl'":                          {"abcdef", "ghijkl"},
+		"secret: 'abcdef\nghijkl'":                            {"abcdef", "ghijkl"},
+		"token: 'abcdef\nghijkl'":                             {"abcdef", "ghijkl"},
+		"password: 'abcdef\nghijkl":                           {"abcdef", "ghijkl"},
+		"secret: 'abcdef\nghijkl":                             {"abcdef", "ghijkl"},
+		"token: 'abcdef\nghijkl":                              {"abcdef", "ghijkl"},
+		"password: abcdef\nghijkl":                            {"abcdef", "ghijkl"},
+		"secret: abcdef\nghijkl":                              {"abcdef", "ghijkl"},
+		"token: abcdef\nghijkl":                               {"abcdef", "ghijkl"},
+		"password: abcdef\n  ghijkl\n  mnopqr":                {"abcdef", "ghijkl", "mnopqr"},
+		"secret=abcdef\nghijkl\nmnopqr":                       {"abcdef", "ghijkl", "mnopqr"},
+		"authorization_code: abcdef\nghijkl":                  {"abcdef", "ghijkl"},
+		"certificate: 'abcdef\nghijkl'":                       {"abcdef", "ghijkl"},
+		"ssh_key: abcdef\nghijkl":                             {"abcdef", "ghijkl"},
+		"password: abcdef\nYWJjZA==":                          {"abcdef", "YWJjZA=="},
+		"Authorization: [REDACTED_SECRET] Basic dXNlcjpwYXNz": {"dXNlcjpwYXNz"},
+		"password: [REDACTED]Hunter2!":                        {"Hunter2!"},
+		"password=[REDACTED_SECRET]Hunter2!":                  {"Hunter2!"},
+		"password: [REDACTED]\nHunter2!":                      {"Hunter2!"},
+	}
+	for raw, leaks := range plainCases {
+		require.True(t, hasPOCSecretPattern(raw), raw)
+		san, err := Sanitize([]byte(raw), red, opts)
+		require.NoError(t, err, raw)
+		for _, leak := range leaks {
+			require.NotContains(t, string(san.Data), leak, raw)
+		}
+		require.False(t, hasPOCSecretPattern(string(san.Data)), string(san.Data))
+		require.False(t, hasResidualCredentialPattern(san.Data, red, opts), string(san.Data))
+		san2, err := Sanitize(san.Data, red, opts)
+		require.NoError(t, err, raw)
+		require.Equal(t, string(san.Data), string(san2.Data), raw)
+		require.Zero(t, san2.RedactionCount, raw)
+	}
+
+	// Arbitrary escaped quote/backslash layers.
+	for _, depth := range []int{0, 1, 2, 3, 4, 5, 6, 7, 15, 31, 63, 64, 65} {
+		bs := strings.Repeat("\\", depth)
+		raw := "{" + bs + "\"password" + bs + "\": " + bs + "\"Hunter2!secret" + bs + "\"}"
+		san, err := Sanitize([]byte(raw), red, opts)
+		require.NoError(t, err, "depth=%d", depth)
+		require.NotContains(t, string(san.Data), "Hunter2!secret", "depth=%d data=%s", depth, san.Data)
+		require.False(t, hasPOCSecretPattern(string(san.Data)), "depth=%d data=%s", depth, san.Data)
+		require.False(t, hasResidualCredentialPattern(san.Data, red, opts), "depth=%d data=%s", depth, san.Data)
+		san2, err := Sanitize(san.Data, red, opts)
+		require.NoError(t, err, "depth=%d", depth)
+		require.Equal(t, string(san.Data), string(san2.Data), "depth=%d", depth)
+		require.Zero(t, san2.RedactionCount, "depth=%d", depth)
+	}
+
+	// Huge repetitions stay bounded and fully scrubbed.
+	var repeated strings.Builder
+	for i := 0; i < 400; i++ {
+		repeated.WriteString("password: Hunter2!\n")
+		repeated.WriteString("token: 'abcdef\nghijkl'\n")
+	}
+	san, err = Sanitize([]byte(repeated.String()), red, opts)
+	require.NoError(t, err)
+	require.NotContains(t, string(san.Data), "Hunter2!")
+	require.NotContains(t, string(san.Data), "abcdef")
+	require.NotContains(t, string(san.Data), "ghijkl")
+	require.False(t, hasResidualCredentialPattern(san.Data, red, opts))
+	san2, err = Sanitize(san.Data, red, opts)
+	require.NoError(t, err)
+	require.Equal(t, string(san.Data), string(san2.Data))
+	require.Zero(t, san2.RedactionCount)
+
+	// Independent final detector catches raw/residual patterns and accepts
+	// exact placeholder output.
+	for _, raw := range []string{
+		`{"Authorization: [REDACTED_SECRET]":"Basic dXNlcjpwYXNz"}`,
+		`{"password: [REDACTED]":"Hunter2!"}`,
+		"password: 'abcdef\nghijkl'",
+		"password: [REDACTED]Hunter2!",
+	} {
+		require.True(t, hasResidualCredentialPattern([]byte(raw), red, opts), raw)
+	}
+	require.False(t, hasResidualCredentialPattern([]byte(`{"Authorization: [REDACTED_SECRET]":"[REDACTED_SECRET]"}`), red, opts))
+	require.False(t, hasResidualCredentialPattern([]byte("password: [REDACTED_SECRET]\n[REDACTED_SECRET]"), red, opts))
+
+	// Direct structural invariants used by the final guard.
+	require.True(t, residualJSONValue(map[string]any{"Authorization: [REDACTED_SECRET]": "Basic dXNlcjpwYXNz"}, red, opts, 0, 16))
+	require.False(t, residualJSONValue(map[string]any{"Authorization: [REDACTED_SECRET]": "[REDACTED_SECRET]"}, red, opts, 0, 16))
+	require.True(t, residualPlainCredential("Authorization: Basic dXNlcjpwYXNz"))
+	require.False(t, residualPlainCredential("Authorization: [REDACTED_SECRET]"))
+	require.False(t, residualPlainCredential("oauth: oauthvalue"))
 }

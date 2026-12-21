@@ -50,13 +50,37 @@ var safeJSONMetadataKeys = map[string]bool{
 	"passwordpolicy": true,
 }
 
-var (
-	keyRedactionMarkerPattern   = regexp.MustCompile(`(?i)\[REDACTED(?:_SECRET)?\]`)
-	sanitizedComposedKeyPattern = regexp.MustCompile(`(?i)^\s*["']?(?:(?:proxy-)?authorization|(?:set-)?cookie|password|passwd|passphrase|pwd|pass|pin|secret|client[_-]?secret|secret[_-]?key|api[_-]?secret|api[_-]?key|apikey|access[_-]?key(?:[_-]?id)?|secret[_-]?access[_-]?key|bearer|jwt|auth|credential|credentials|token|access[_-]?token|refresh[_-]?token|id[_-]?token|session(?:[_-]?(?:id|token))?|private[_-]?key|mnemonic|seed|wif|xprv|authorization[_-]?code|certificate|ssh[_-]?key)["']?[ \t]*[:=][ \t]*["']?\[REDACTED(?:_SECRET)?\]["']?\s*$`)
-)
+var keyRedactionMarkerPattern = regexp.MustCompile(`(?i)\[REDACTED(?:_SECRET)?\]`)
+
+var markerSensitiveKeyTokens = map[string]bool{
+	"password": true, "passwd": true, "passphrase": true, "pwd": true, "pass": true, "pin": true,
+	"secret": true, "token": true, "auth": true, "credential": true, "credentials": true,
+	"bearer": true, "jwt": true, "apikey": true, "accesskey": true, "privatekey": true,
+	"mnemonic": true, "seed": true, "seedphrase": true, "authorization": true,
+	"certificate": true, "sshkey": true, "session": true, "cookie": true, "wif": true,
+	"xprv": true, "xpriv": true,
+}
 
 func stripRedactionMarkers(key string) string {
 	return keyRedactionMarkerPattern.ReplaceAllString(key, "")
+}
+
+func markerKeyIsSensitive(key string) bool {
+	replaced := keyRedactionMarkerPattern.ReplaceAllString(key, "_")
+	_, separated := normalizeSensitiveKeyForms(replaced)
+	tokens := strings.Split(separated, "_")
+	for i, tok := range tokens {
+		if tok == "" {
+			continue
+		}
+		if markerSensitiveKeyTokens[tok] {
+			return true
+		}
+		if i+1 < len(tokens) && markerSensitiveKeyTokens[tok+tokens[i+1]] {
+			return true
+		}
+	}
+	return false
 }
 
 func normalizeSensitiveKeyForms(key string) (compact, separated string) {
@@ -103,21 +127,22 @@ func normalizeSensitiveKey(key string) string {
 	return compact
 }
 
-func stripUnicodeSpaceAndFormat(s string) string {
-	if s == "" {
-		return s
+func stripKeyInvisibles(s string) string {
+	clean := stripFormatChars(s)
+	if clean == "" {
+		return clean
 	}
 	var b strings.Builder
 	changed := false
-	for _, r := range stripFormatChars(s) {
-		if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
+	for _, r := range clean {
+		if r > 0x7F && (unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)) {
 			changed = true
 			continue
 		}
 		b.WriteRune(r)
 	}
 	if !changed {
-		return stripFormatChars(s)
+		return clean
 	}
 	return b.String()
 }
@@ -135,9 +160,6 @@ func isJSONHeaderKey(key string) bool {
 func isJSONSensitiveKey(key string) bool {
 	trimmed := strings.TrimSpace(stripFormatChars(key))
 	markerPresent := keyRedactionMarkerPattern.MatchString(trimmed)
-	if markerPresent && sanitizedComposedKeyPattern.MatchString(trimmed) {
-		return false
-	}
 	compact, separated := normalizeSensitiveKeyForms(trimmed)
 	if compact == "" {
 		return false
@@ -148,18 +170,11 @@ func isJSONSensitiveKey(key string) bool {
 	if isJSONHeaderKey(trimmed) {
 		return true
 	}
-	if markerPresent {
-		// An attacker-inserted redaction marker inside a key must never disable
-		// credential detection; use aggressive matching only for this case.
-		for _, needle := range []string{
-			"password", "passwd", "passphrase", "secret", "credential", "apikey", "xapikey",
-			"accesskey", "privatekey", "mnemonic", "seed", "token", "auth", "bearer", "jwt",
-			"pin", "pass", "certificate", "sshkey", "authorization",
-		} {
-			if strings.Contains(compact, needle) {
-				return true
-			}
-		}
+	if markerPresent && markerKeyIsSensitive(trimmed) {
+		// Attacker-inserted redaction markers must never disable credential
+		// detection, but must not turn benign keys such as secretary/oauth into
+		// false positives either.
+		return true
 	}
 	switch compact {
 	case "password", "passwd", "passphrase", "pwd", "pass",
@@ -301,9 +316,10 @@ func encodeJSONDocument(v any) ([]byte, error) {
 func scrubHeaderJSONValue(v any, st *sanitizeState) any {
 	switch t := v.(type) {
 	case string:
-		if t != redactedSecretPlaceholder {
-			st.count++
+		if t == redactedSecretPlaceholder || t == "[REDACTED]" {
+			return t
 		}
+		st.count++
 		return redactedSecretPlaceholder
 	case []any:
 		out := make([]any, len(t))
@@ -328,7 +344,7 @@ func sanitizeJSONValue(v any, st *sanitizeState, depth int) any {
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for key, item := range t {
-			newKey := stripFormatChars(key)
+			newKey := stripKeyInvisibles(key)
 			if newKey != key {
 				st.count++
 			}
@@ -340,13 +356,8 @@ func sanitizeJSONValue(v any, st *sanitizeState, depth int) any {
 					st.warn(w)
 				}
 			}
-			sensitive := isJSONSensitiveKey(key) || isJSONSensitiveKey(stripFormatChars(key))
+			sensitive := isJSONSensitiveKey(key) || isJSONSensitiveKey(newKey)
 			if sensitive {
-				normalizedKey := stripUnicodeSpaceAndFormat(newKey)
-				if normalizedKey != "" && normalizedKey != newKey {
-					newKey = normalizedKey
-					st.count++
-				}
 				out[newKey] = scrubHeaderJSONValue(item, st)
 			} else {
 				out[newKey] = sanitizeJSONValue(item, st, depth)
