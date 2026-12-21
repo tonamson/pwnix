@@ -693,7 +693,7 @@ func (s *Server) confirmCampaignScopeProposal(w http.ResponseWriter, r *http.Req
 		writeError(w, http.StatusConflict, "campaign_conflict", "scope proposal has no stored attestation")
 		return
 	}
-	if attestation != strings.TrimSpace(proposal.AttestationText) {
+	if s.campaignRedact(attestation) != s.campaignRedact(strings.TrimSpace(proposal.AttestationText)) {
 		writeError(w, http.StatusBadRequest, "bad_request", "attestation does not match the proposed scope attestation")
 		return
 	}
@@ -901,7 +901,15 @@ func (s *Server) campaignEvents(w http.ResponseWriter, r *http.Request) {
 	s.streamEvents(w, r, func(ev domain.Event) bool {
 		return campaignEventEngagementID(ev) == engagementID
 	}, func(ctx context.Context, after int64, limit int) ([]domain.Event, error) {
-		return s.deps.Store.ListEvents(ctx, nil, after, limit)
+		events, err := s.deps.Store.ListEvents(ctx, nil, after, limit)
+		if err != nil {
+			return nil, err
+		}
+		red := s.v4Redactor()
+		for i := range events {
+			events[i].PayloadJSON = redactJSONRaw(events[i].PayloadJSON, red)
+		}
+		return events, nil
 	}, afterSeq)
 }
 

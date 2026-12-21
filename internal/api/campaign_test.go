@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -100,7 +102,7 @@ func newCampaignAPITestServer(t *testing.T) (*httptest.Server, *store.Store, str
 	redactor.AddSecret("Sup3rSecret!")
 	vaultSvc := &vault.Service{Store: st, Sealer: sealer, Redactor: redactor, Now: nowFn}
 	exec := &fakeCampaignPlanExecutor{nextRunID: "run-api-1"}
-	svc := campaign.NewService(st)
+	svc := campaign.NewService(st, redactor)
 	svc.Now = nowFn
 	svc.Executor = exec
 	cov := campaign.NewCoverageService(st, redactor)
@@ -535,7 +537,7 @@ func TestCampaignAPISecretScanAndTargetEvidenceReadable(t *testing.T) {
 	var svc *campaign.Service
 	var covSvc *campaign.CoverageService
 	env := newV4TestEnvWithMutate(t, func(deps *Deps) {
-		svc = campaign.NewService(deps.Store)
+		svc = campaign.NewService(deps.Store, deps.Vault.Redactor)
 		svc.Now = deps.Now
 		svc.Executor = &fakeCampaignPlanExecutor{nextRunID: "run-secret"}
 		covSvc = campaign.NewCoverageService(deps.Store, deps.Vault.Redactor)
@@ -564,6 +566,42 @@ func TestCampaignAPISecretScanAndTargetEvidenceReadable(t *testing.T) {
 	resp, data = env.do(http.MethodPost, "/api/v1/campaigns/"+engID+"/briefs/1/confirm", map[string]any{
 		"confirmation_text":    "I confirm " + v4TestOperatorSecret,
 		"target_snapshot_hash": brief.TargetSnapshotHash,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+
+	// Scope proposal/confirmation, plan proposal/confirmation and waiver with
+	// operator secrets in every user-controlled field must persist redacted.
+	scopeProposal, err := svc.ProposeScopeUpdate(env.ctx, engID, campaign.ScopeDeltaInput{
+		Add: []campaign.ScopeRuleSpec{{
+			Type: string(domain.ScopeDomain), Value: "extra.example.com",
+			Note: "scope note " + v4TestOperatorSecret + " " + v4TelegramSentinel,
+		}},
+		Attestation: "I confirm scope " + v4TestOperatorSecret,
+	})
+	require.NoError(t, err)
+	require.NotContains(t, scopeProposal.DeltaJSON+scopeProposal.AttestationText, v4TestOperatorSecret)
+	resp, data = env.do(http.MethodPost, "/api/v1/campaigns/"+engID+"/scope-proposals/"+scopeProposal.ID+"/confirm", map[string]any{
+		"attestation": "I confirm scope " + v4TestOperatorSecret,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.NotContains(t, string(data), v4TestOperatorSecret)
+
+	plan, err := svc.ProposePlan(env.ctx, engID, campaign.PlanInput{
+		Kind: domain.CampaignPlanInitial, BriefID: brief.ID,
+		GoalSummary: "goal " + v4TestOperatorSecret + " " + v4TelegramSentinel,
+		PlanJSON:    json.RawMessage(`{"steps":["recon","` + v4TestOperatorSecret + `"],"objective":"` + v4TelegramSentinel + `"}`),
+		ReasonJSON:  json.RawMessage(`{"why":"reason ` + v4TestOperatorSecret + ` "}`),
+	})
+	require.NoError(t, err)
+	require.NotContains(t, plan.PlanJSON+plan.ReasonJSON, v4TestOperatorSecret)
+	resp, data = env.do(http.MethodPost, "/api/v1/campaigns/"+engID+"/plans/"+plan.ID+"/confirm", map[string]any{
+		"content_hash": plan.ContentHash,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.NotContains(t, string(data), v4TestOperatorSecret)
+
+	resp, data = env.do(http.MethodPost, "/api/v1/campaigns/"+engID+"/report-waiver", map[string]any{
+		"reason": "owner accepts partial report " + v4TestOperatorSecret + " " + v4TelegramSentinel,
 	})
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 
@@ -626,7 +664,108 @@ func TestCampaignAPISecretScanAndTargetEvidenceReadable(t *testing.T) {
 	for _, sentinel := range sentinels {
 		require.NotContains(t, string(data), sentinel)
 	}
+
+	// Stored campaign rows, events and the raw SQLite files contain no
+	// operator or Telegram sentinel.
+	assertSQLiteContainsNoSentinel(t, env.st, sentinels...)
+	events, err := env.st.ListEvents(env.ctx, nil, 0, 1000)
+	require.NoError(t, err)
+	require.NotEmpty(t, events)
+	for _, ev := range events {
+		for _, sentinel := range sentinels {
+			require.NotContains(t, ev.PayloadJSON, sentinel, "campaign event leaked secret: %s", ev.Kind)
+		}
+	}
+
+	// Campaign SSE streams stored events with secret payloads redacted.
+	cursor := events[len(events)-1].Seq
+	added := appendRunEvent(t, env.st, nil, "campaign_review", `{"engagement_id":"`+engID+`","state":"iterating","detail":"`+v4TestOperatorSecret+` `+v4TelegramSentinel+`"}`)
+	require.Greater(t, added.Seq, cursor)
+	respSSE, cancel := openSSE(t, env.ts, "/api/v1/campaigns/"+engID+"/events?after_seq="+strconv.FormatInt(cursor, 10), env.token, nil)
+	defer closeSSEResponse(respSSE, cancel)
+	require.Equal(t, http.StatusOK, respSSE.StatusCode)
+	frame := nextSSEFrame(t, startSSEReader(respSSE.Body), 3*time.Second)
+	require.Equal(t, strconv.FormatInt(added.Seq, 10), frame.ID)
+	for _, sentinel := range sentinels {
+		require.NotContains(t, frame.Data, sentinel)
+	}
 	require.NoError(t, env.st.VerifyEventChain(env.ctx))
+}
+
+// assertSQLiteContainsNoSentinel scans every user table cell and the raw
+// SQLite database/WAL/SHM files for each sentinel.
+func assertSQLiteContainsNoSentinel(t *testing.T, st *store.Store, sentinels ...string) {
+	t.Helper()
+	rows, err := st.DB().Query(`SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+	require.NoError(t, err)
+	var tables []string
+	for rows.Next() {
+		var name string
+		require.NoError(t, rows.Scan(&name))
+		tables = append(tables, name)
+	}
+	require.NoError(t, rows.Err())
+	require.NoError(t, rows.Close())
+	for _, table := range tables {
+		colRows, err := st.DB().Query(`PRAGMA table_info("` + strings.ReplaceAll(table, `"`, `""`) + `")`)
+		require.NoError(t, err)
+		var cols []string
+		for colRows.Next() {
+			var cid, notnull, pk int
+			var name, typ string
+			var dflt any
+			require.NoError(t, colRows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk))
+			cols = append(cols, name)
+		}
+		require.NoError(t, colRows.Err())
+		require.NoError(t, colRows.Close())
+		dataRows, err := st.DB().Query(`SELECT * FROM "` + strings.ReplaceAll(table, `"`, `""`) + `"`)
+		require.NoError(t, err)
+		for dataRows.Next() {
+			vals := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			require.NoError(t, dataRows.Scan(ptrs...))
+			for i, value := range vals {
+				var text string
+				switch v := value.(type) {
+				case nil:
+					continue
+				case []byte:
+					text = string(v)
+				case string:
+					text = v
+				default:
+					text = fmt.Sprint(v)
+				}
+				for _, sentinel := range sentinels {
+					require.NotContains(t, text, sentinel, "SQLite table %s column %s leaked secret", table, cols[i])
+				}
+			}
+		}
+		require.NoError(t, dataRows.Err())
+		require.NoError(t, dataRows.Close())
+	}
+	// Also check raw database/WAL bytes.
+	for _, suffix := range []string{"rt.db", "rt.db-wal", "rt.db-shm"} {
+		path := filepath.Join(filepath.Dir(dbFilePath(t, st)), suffix)
+		if data, err := os.ReadFile(path); err == nil {
+			for _, sentinel := range sentinels {
+				require.NotContains(t, string(data), sentinel, "raw SQLite file %s leaked secret", path)
+			}
+		}
+	}
+}
+
+func dbFilePath(t *testing.T, st *store.Store) string {
+	t.Helper()
+	var seq int
+	var name, file string
+	require.NoError(t, st.DB().QueryRow(`PRAGMA database_list`).Scan(&seq, &name, &file))
+	require.NotEmpty(t, file)
+	return file
 }
 
 func TestCampaignEventsSSE(t *testing.T) {

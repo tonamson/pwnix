@@ -166,6 +166,7 @@ func insertEventTx(ctx context.Context, conn *sql.Conn, ev domain.Event, prevHas
 }
 
 func (s *Store) AppendEvent(ctx context.Context, ev domain.Event) (domain.Event, error) {
+	ev.PayloadJSON = s.redactJSONDocument(ev.PayloadJSON)
 	s.eventMu.Lock()
 	defer s.eventMu.Unlock()
 

@@ -166,6 +166,7 @@ func (s *Store) appendCampaignEventTx(ctx context.Context, conn *sql.Conn, kind,
 	if err != nil {
 		return err
 	}
+	body = s.redactJSONDocument(body)
 	_, err = s.AppendEventTx(ctx, conn, domain.Event{
 		Ts:          ts.UTC(),
 		Kind:        kind,
@@ -479,6 +480,9 @@ func applyScopeDeltaTx(ctx context.Context, s *Store, conn *sql.Conn, engagement
 		if err != nil {
 			return nil, nil, err
 		}
+		normalized.Value = s.redactString(normalized.Value)
+		normalized.Ports = s.redactString(normalized.Ports)
+		normalized.Note = s.redactString(normalized.Note)
 		key := normalized.Type + "\x00" + normalized.Value + "\x00" + normalized.Ports
 		if _, exists := byKey[key]; exists {
 			continue
@@ -582,7 +586,7 @@ func (s *Store) ConfirmCampaignBrief(ctx context.Context, in CampaignBriefConfir
 	if in.Version < 1 {
 		return domain.CampaignBrief{}, errors.New("campaign brief version must be >= 1")
 	}
-	confirmationText, err := confirmValidText("confirmation_text", in.ConfirmationText, 8192, true)
+	confirmationText, err := confirmValidText("confirmation_text", s.redactString(in.ConfirmationText), 8192, true)
 	if err != nil {
 		return domain.CampaignBrief{}, err
 	}
@@ -855,11 +859,11 @@ func (s *Store) ConfirmCampaignScopeProposal(ctx context.Context, in CampaignSco
 		if proposal.Status != domain.ScopeProposalProposed {
 			return fmt.Errorf("%w: scope proposal %s is not proposed (got %s)", ErrConflict, in.ProposalID, proposal.Status)
 		}
-		storedAttestation, err := confirmValidText("attestation_text", proposal.AttestationText, 8192, true)
+		storedAttestation, err := confirmValidText("attestation_text", s.redactString(proposal.AttestationText), 8192, true)
 		if err != nil {
 			return err
 		}
-		operatorAttestation, err := confirmValidText("attestation", in.Attestation, 8192, true)
+		operatorAttestation, err := confirmValidText("attestation", s.redactString(in.Attestation), 8192, true)
 		if err != nil {
 			return fmt.Errorf("%w: %v", ErrConflict, err)
 		}
@@ -1265,7 +1269,7 @@ func (s *Store) WaiveCampaignReport(ctx context.Context, engagementID, reason st
 	if err := requireConfirmID("engagement_id", engagementID); err != nil {
 		return err
 	}
-	reason, err := confirmValidText("reason", reason, 8192, true)
+	reason, err := confirmValidText("reason", s.redactString(reason), 8192, true)
 	if err != nil {
 		return err
 	}
@@ -1309,7 +1313,7 @@ func (s *Store) WaiveCampaignReport(ctx context.Context, engagementID, reason st
 		if err != nil {
 			return err
 		}
-		state.WaiverJSON = string(raw)
+		state.WaiverJSON = s.redactJSONDocument(string(raw))
 		state.UpdatedAt = now
 		if err := state.Validate(); err != nil {
 			return err
@@ -1361,6 +1365,14 @@ func (s *Store) CreateCampaignDraft(ctx context.Context, eng domain.Engagement, 
 	if state.State != domain.CampaignDraft {
 		return fmt.Errorf("campaign draft state must be draft, got %s", state.State)
 	}
+	eng.Name = s.redactString(eng.Name)
+	eng.Client = s.redactString(eng.Client)
+	eng.ContractRef = s.redactString(eng.ContractRef)
+	eng.AuthorizedBy = s.redactString(eng.AuthorizedBy)
+	eng.Notes = s.redactString(eng.Notes)
+	eng.SourceRef = s.redactString(eng.SourceRef)
+	thread.Title = s.redactString(thread.Title)
+	state = s.redactCampaignState(state)
 	now := s.nowUTC()
 	if eng.CreatedAt.IsZero() {
 		eng.CreatedAt = now
@@ -1444,6 +1456,7 @@ func (s *Store) CreateCampaignBriefProposal(ctx context.Context, brief domain.Ca
 	}
 	brief.ScopeJSON = campaignJSONOr(brief.ScopeJSON, "[]")
 	brief.ImpactGoalsJSON = campaignJSONOr(brief.ImpactGoalsJSON, "[]")
+	brief = s.redactCampaignBrief(brief)
 	if brief.CreatedAt.IsZero() {
 		brief.CreatedAt = s.nowUTC()
 	}
@@ -1483,6 +1496,7 @@ func (s *Store) CreateCampaignScopeProposalRecord(ctx context.Context, proposal 
 	if proposal.Status != domain.ScopeProposalProposed {
 		return fmt.Errorf("campaign scope proposal status must be proposed, got %s", proposal.Status)
 	}
+	proposal = s.redactCampaignScopeProposal(proposal)
 	if proposal.CreatedAt.IsZero() {
 		proposal.CreatedAt = s.nowUTC()
 	}
@@ -1524,6 +1538,7 @@ func (s *Store) CreateCampaignPlanProposal(ctx context.Context, plan domain.Camp
 		return fmt.Errorf("campaign plan proposal status must be proposed, got %s", plan.Status)
 	}
 	plan.ReasonJSON = campaignJSONOr(plan.ReasonJSON, "{}")
+	plan = s.redactCampaignPlan(plan)
 	if plan.CreatedAt.IsZero() {
 		plan.CreatedAt = s.nowUTC()
 	}

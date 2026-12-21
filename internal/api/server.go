@@ -140,6 +140,13 @@ func New(deps Deps) *Server {
 	if deps.Now == nil {
 		deps.Now = time.Now
 	}
+	if deps.Store != nil {
+		if deps.Vault != nil && deps.Vault.Redactor != nil {
+			deps.Store.SetRedactor(deps.Vault.Redactor)
+		} else if deps.EvidenceStore != nil && deps.EvidenceStore.Base != nil {
+			deps.Store.SetRedactor(deps.EvidenceStore.Base)
+		}
+	}
 	if deps.KB == nil && deps.Store != nil {
 		deps.KB = kb.NewService(deps.Store, deps.Artifacts, deps.Now)
 	}

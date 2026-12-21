@@ -27,6 +27,11 @@ type Store struct {
 	// without a caller-supplied timestamp. Tests may replace it; production
 	// leaves it nil and uses time.Now.
 	now func() time.Time
+	// redactor is the optional defensive operator redaction floor used for
+	// campaign rows and audit events. It is stored as an interface to avoid an
+	// import cycle with vault (which imports store).
+	redactorMu sync.RWMutex
+	redactor   StringRedactor
 }
 
 func (s *Store) nowUTC() time.Time {

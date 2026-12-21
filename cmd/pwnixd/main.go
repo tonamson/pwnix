@@ -201,7 +201,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		EvidenceStore:     evidenceStore,
 		LabSourceMaxBytes: cfg.LabSourceMaxBytes,
 	})
-	campaignSvc := campaign.NewService(st)
+	campaignSvc := campaign.NewService(st, redactor)
 	campaignSvc.Now = time.Now
 	campaignSvc.Executor = runEngine
 	coverageSvc := campaign.NewCoverageService(st, redactor)

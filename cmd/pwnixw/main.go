@@ -480,7 +480,7 @@ func run() error {
 		REAAnalyzer:         reaAnalyzer,
 		EvidenceStore:       evidenceStore,
 	}, v2Wiring)
-	campaignSvc := campaign.NewService(st)
+	campaignSvc := campaign.NewService(st, redactor)
 	campaignSvc.Now = time.Now
 	campaignSvc.Executor = eng
 	coverageSvc := campaign.NewCoverageService(st, redactor)

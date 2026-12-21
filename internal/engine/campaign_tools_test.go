@@ -35,7 +35,7 @@ func newCampaignToolsEnv(t *testing.T) *campaignToolsEnv {
 	h := newHarness(t)
 	red := vault.NewRedactor()
 	h.eng.Redactor = red
-	svc := campaign.NewService(h.st)
+	svc := campaign.NewService(h.st, red)
 	svc.Now = func() time.Time { return *h.now }
 	svc.NewID = uuid.NewString
 	svc.Executor = h.eng

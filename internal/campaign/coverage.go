@@ -88,6 +88,9 @@ type CoverageService struct {
 // ExtractFromToolInvocation); nil fails closed with
 // ErrCoverageRedactorUnavailable.
 func NewCoverageService(st *store.Store, redactor *vault.Redactor) *CoverageService {
+	if st != nil && redactor != nil {
+		st.SetRedactor(redactor)
+	}
 	return &CoverageService{
 		Store: st, Now: time.Now, NewID: uuid.NewString, Redactor: redactor,
 	}
