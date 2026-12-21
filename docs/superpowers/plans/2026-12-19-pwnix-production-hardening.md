@@ -1086,3 +1086,28 @@ git commit -m "docs(ops): add production readiness runbooks and acceptance evide
 - All Go/web/script/integration verification is Docker-only; gated live/scan checks must state reasons.
 - No migration is assumed; Task 1 reconciles and any new migration is a coordinated placeholder, not an applied edit.
 - Report filename is computed with `date -u +%F`; no hardcoded execution date or fake evidence.
+
+---
+
+## Appendix — Optional Priority 3 (Landlock) proposal (DEFERRED; operator threat-model decision required)
+
+> **Status: PROPOSAL ONLY — not part of the 14-task baseline and not approved for implementation.** Add as a future task only if the operator confirms container escape (from the sandbox/tool container to host/dind) is in the threat model. ARTEX is AGPL-3.0: no ARTEX code/dependencies; implement independently.
+
+### Scope if approved
+
+- Linux-only kernel confinement for sandboxed tool/runner processes using Landlock LSM (filesystem access rights; network confinement only if the running kernel supports Landlock network rules, otherwise explicitly out of scope).
+- Apply inside the hardened sandbox/tool container (and/or `pwnix-argv-runner` child before `execve`) to:
+  - restrict writes to `/work/out` and an ephemeral per-run temp dir (if needed);
+  - restrict reads to allowlisted system runtime paths (`/usr`, `/lib`, `/etc` minimal needed files, `/bin`), `/work/input`, `/work/.rt` credential files (read-only), and `/work/plan.json` (read-only);
+  - deny access to host/dind mounts, `/proc` sensitive paths where feasible, other containers, and any path not explicitly allowlisted.
+- No-op fallback when Landlock is unavailable (e.g., non-Linux dev hosts or kernels without Landlock): must be explicit and configurable:
+  - `PWNIX_LANDLOCK_MODE=off|best_effort|require` (default `off` until approved);
+  - `best_effort` logs a structured non-secret event with ABI/kernel detection result and applies when available;
+  - `require` fails closed before starting any tool container/process when Landlock cannot be applied (no silent fallback).
+- Detection: probe Landlock ABI version via syscall; never crash on older kernels; report exact ABI/decision in events/logs without secrets. Pin/respect the container's seccomp profile if Landlock syscalls require allowance; do not weaken existing container hardening (non-root, read-only rootfs, cap-drop, no-new-privileges, resource caps).
+- Tests: unit tests with fake ABI/syscall seams for supported/unsupported/require-mode fail-closed; Linux Docker integration test that verifies read/write denial boundaries when kernel supports Landlock and truthfully skips with exact reason when unsupported; regression test that `require` mode refuses to execute when unsupported; no host fallback; no migration required.
+- Threat-model questions for operator:
+  1. Is container escape from the sandbox/tool container to host/dind in scope?
+  2. Should the default be `off`, `best_effort`, or `require`?
+  3. Which filesystem paths must remain readable/writable for tools (e.g., `/tmp`, credential files, lab fixtures)?
+  4. Does network confinement need to be in scope too (kernel-dependent), or filesystem only?
