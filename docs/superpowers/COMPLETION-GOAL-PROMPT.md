@@ -17,8 +17,9 @@ SOURCE OF TRUTH
   (see its "RECONCILE (2026-12-20)" note for what is already merged).
   Execution order (skip/reconcile what is already merged on main):
   V3 (reconcile only — code merged) → V4 → V5 → U3 → U4 → U5 → U8 →
-  AUTONOMOUS-MAX ADDENDUM (A1–A8) → U6 → Production Hardening → M8 → M9 → M10 → M11 →
-  OWASP Top 10 Validation Lab Phase 2 → UI/UX Clean & Clear Overhaul.
+  TOOLCALL COVERAGE ADDENDUM (H1–H10) → AUTONOMOUS-MAX ADDENDUM (A1–A8) → U6 →
+  Production Hardening → M8 → M9 → M10 → M11 → OWASP Top 10 Validation Lab Phase 2 →
+  UI/UX Clean & Clear Overhaul.
 - Each item names its own plan file under docs/superpowers/plans/. Read that plan and
   its spec/addendum before touching code. Follow the plan's own task list and gates.
 
@@ -128,7 +129,7 @@ CADENCE & PARALLELISM (spawn agents in parallel wherever work is independent)
 
 START: reconcile V3 against main (close its task/count status), then proceed in order to
 the next unstarted work — D1b CVE auto-verify Tasks 2+, then V4, V5, U3, U4, U5, U8,
-AUTONOMOUS-MAX ADDENDUM (A1–A8), U6, Production Hardening, M8–M11, OWASP Phase 2, UI/UX Overhaul.
+TOOLCALL COVERAGE ADDENDUM (H1–H10), AUTONOMOUS-MAX ADDENDUM (A1–A8), U6, Production Hardening, M8–M11, OWASP Phase 2, UI/UX Overhaul.
 ```
 
 ---
@@ -137,10 +138,16 @@ AUTONOMOUS-MAX ADDENDUM (A1–A8), U6, Production Hardening, M8–M11, OWASP Pha
 
 Add to the active goal (outside the 299-task baseline; track separately):
 
-- **Plan:** `docs/superpowers/plans/2026-12-22-pwnix-autonomous-impact-maximization.md` (Tasks A1–A8 = 8 tasks, 0 done / 8 remaining; combined scope **307 tasks / 167 done / 140 remaining**).
-- **Execution order:** insert **after U8 Tasks 1–9 and before U6/Production Hardening**: `... U5 → U8 (1–9) → A1–A8 → U6 → Production Hardening → M8–M11 → OWASP Phase 2 → UI/UX`. A1 depends on U8 Task 6 `internal/chaingraph`; A2 depends on A1+V3/V4/V5; A3 depends on A2+registries; A4–A6 depend on A1–A3+U5 Task 11 verification policy+U8 Task 5+V5 impactproof; A7–A8 after A4–A6. Addendum counts tracked separately from 299 baseline.
+- **Plan:** `docs/superpowers/plans/2026-12-22-pwnix-autonomous-impact-maximization.md` (Tasks A1–A8 = 8 tasks, 0 done / 8 remaining). Tool-call coverage addendum `docs/superpowers/plans/2026-12-22-pwnix-harness-toolcall-coverage.md` (H1–H10 = 10 tasks, 0 done / 10 remaining) executes before A1–A8. Combined scope: **317 tracked tasks (299 baseline + 8 A + 10 H) / 167 done / 150 remaining**; ARTEX P2 separate.
+- **Execution order:** insert **after U8 Tasks 1–9 and before U6/Production Hardening**: `... U5 → U8 (1–9) → H1–H10 → A1–A8 → U6 → Production Hardening → M8–M11 → OWASP Phase 2 → UI/UX`. H1–H10 supply agent-callable tools/structured result protocol/operator-only matrix consumed by A3/A4; A1–A2 may start once U8 Task 6 `chaingraph` contract lands; H tasks can run in parallel with U5/U8 integration as dependencies permit. A1 depends on U8 Task 6 `internal/chaingraph`; A2 depends on A1+V3/V4/V5; A3 depends on A2+registries; A4–A6 depend on A1–A3+U5 Task 11 verification policy+U8 Task 5+V5 impactproof; A7–A8 after A4–A6. Addendum counts tracked separately from 299 baseline.
 - **Canonical reuse (no duplicates):** extend U8 `internal/chaingraph` (single impact/attack graph + canonical state hash); reuse V3 `campaign.ImpactGoalLadder`/`ValidImpactGoal`/`CoverageService`/`ConvergenceAudit` + V4 `domain.ImpactGoalV4`/`RequireProof`/`platformGoalProofState`; consume V5 `impactproof` verified proof records (no re-verification/duplicate asset/transfer tables); `impactverify` is evaluation-only and delegates all verified transitions to `verify.Service`/U8 `verify.ChainService`/V5 verifier; Action Registry adapts existing registries incl. V4/V5 and excludes operator-only/non-plannable actions (approvals, brief/scope/plan confirmations, V5 approve/execute/destination/mainnet/waiver, destructive/two-key).
 - **Anti-hallucination invariants (no fake bugs):** candidate ≠ verified; LLM never verifies/approves; every finding/impact claim binds sealed evidence/artifact hashes and reproducible PoC/replay (use `evidence.ErrEvidenceHashMismatch`/`ErrEvidenceScopeRequired`/`ErrEvidencePurged` or explicit new `impactverify` sentinels); deterministic tool-output cross-check rejects wrong target/URL/file-line/exit/hash/engagement/forged artifact; required claim fields missing → reject (only optional narrative stripped); strict schema + cited graph/evidence IDs + registry-only actions; nonce-wrapped untrusted content; dedupe fingerprint includes `engagement_id`; no tx hash without broadcast, no receipt/balance from model text; honest capability skips; API/UI/report separate candidate vs verified.
 - **Anti-loop invariants:** operator-confirmed fixed goal set (planner cannot create goals/subgoals); **campaign aggregate budget across all goals** (iterations/actions/time_box_minutes/tokens/caps/timeouts) fail-closed pause with `campaign_budget_exhausted`; progress resets ONLY on sealed-evidence-backed verified finding/chain upgrade/approved impact proof/new evidenced credential-access — candidate graph/claim additions and LLM proposals never reset; canonical state hash includes `engagement_id`+node/edge verified/evidence hashes, excludes volatile timestamps/random IDs, stable across restart; state-hash dedupe/retry cap; no-progress threshold → `campaign_stalled`; cycle/oscillation prune; U8 exact bounds (depth 2–5, ≤10 members, ≤20 candidates) + utility pruning; bounded advisory LLM calls (strict schema/cited IDs/registry/policy/max calls/aggregate cap/repeat reject); approval pauses/operator checkpoints/kill switch; stop/stall invokes cleanup orchestrator and refuses completion if cleanup pending; iteration ledger via existing events/run checkpoints (no new schema unless explicit approval); no secrets in traces/events.
 - **U6/Production Hardening handoff:** A8 + U6 must include all durable addendum refs in U6 artifact-reference registry/schema audit (graph/ledger/plan/result/claim/evidence/verification/scorecard refs), metrics/SLOs, backup/restore/DR refs, ATEC/security scan, certification tests, docs/runbooks; any unmapped ref fails U6 audit.
 - **Safety:** authorized scope/approval/caps/ATEC/cleanup/rollback unchanged; "maximum damage" means maximum verified evidenced impact, never uncontrolled destructive behavior or out-of-scope targets; ARTEX no code/deps.
+
+### Tool-Call Coverage Addendum (2026-12-22, H1–H10)
+
+- **Plan:** `docs/superpowers/plans/2026-12-22-pwnix-harness-toolcall-coverage.md` (H1–H10 = 10 tasks, 0 done / 10 remaining; outside 299 baseline).
+- **Why:** current tool-call surface lacks filtered discovery, U3 session/service/pivot/cloud/cleanup action tools, U5 research tool registration, U8 chain tools, U4/V4/V5 coverage matrix/operator-only exclusions, uniform structured result/error envelope + worker duplicate-loop guard, uniform tool-result evidence/ATEC binding, operator-approved gated-bash rule-pack extension, and role tool guidance/coverage evaluation.
+- **Invariants:** every tool call uses existing scope/policy/approval pause/caps/rate/L3/credential/ATEC/cleanup; declarative OperatorOnly/PlannerSelectable matrix (approvals/confirmations/V5 mainnet execute/operator settings never agent-callable); structured untrusted result envelope + nonce + bounded output/artifact refs; worker loop max turns/duplicate-call guard/retry classification/timeout; tool result artifact/evidence hash binding; no secrets/raw operator values; no migration by default; truthful unavailable/skips; no ARTEX code/deps.
