@@ -867,7 +867,7 @@ func (d *residualDetector) scanJSONValue(v any, depth int) {
 				d.scanJSONValue(val, depth+1)
 				continue
 			}
-			if detectorKeyHasCredential(keyCompact) {
+			if detectorKeyHasCredential(keyCompact) || isJSONSensitiveKey(key) {
 				if !detectorJSONPlaceholderOnly(val) {
 					d.addFinding("json_credential_key")
 					return

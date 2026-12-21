@@ -214,3 +214,32 @@ func TestResidualDetectorCompoundSplitKeywordBoundaries(t *testing.T) {
 		require.Nil(t, ScanCredentialResidual([]byte(raw), red, opts), raw)
 	}
 }
+
+func TestSanitizeInvalidUTF8QuotedKeyIdempotent(t *testing.T) {
+	red := vault.NewRedactor()
+	opts := SanitizeOptions{RedactPII: true}
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"leading C1 before sensitive key", "{\x9d\"00 pass!0000\":\"0\"}"},
+		{"leading C1 before authorization key", "{\x80\"00 pass!0000\":\"0\"}"},
+		{"C1 inside sensitive key", "{\"\x9d00 pass!0000\":\"0\"}"},
+		{"leading C1 before authorization header", "{\x9d\"Authorization\":\"Basic dXNlcjpwYXNz\"}"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			san, err := Sanitize([]byte(tc.raw), red, opts)
+			require.NoError(t, err, tc.raw)
+			require.True(t, utf8.Valid(san.Data), "%q => %q", tc.raw, san.Data)
+			require.False(t, DetectResidualCredentialLeak(san.Data, red, opts), "%q => %q", tc.raw, san.Data)
+			require.Contains(t, string(san.Data), redactedSecretPlaceholder, "%q => %q", tc.raw, san.Data)
+			require.NotContains(t, string(san.Data), `:"0"`, "%q => %q", tc.raw, san.Data)
+			require.NotContains(t, string(san.Data), "dXNlcjpwYXNz", "%q => %q", tc.raw, san.Data)
+			san2, err2 := Sanitize(san.Data, red, opts)
+			require.NoError(t, err2, "%q", tc.raw)
+			require.Equal(t, string(san.Data), string(san2.Data), "%q", tc.raw)
+			require.Zero(t, san2.RedactionCount, "%q", tc.raw)
+		})
+	}
+}
