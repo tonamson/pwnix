@@ -1,6 +1,6 @@
 # Pwnix V5 — Maximum-Damage Impact Proof for Private Keys, Flags & Crypto Wallet Sweep Implementation Plan
 
-> **Status (2026-12-21):** V4 **COMPLETE / ACCEPTED 16/16 — CLOSED**; V3 **COMPLETE / ACCEPTED 13/13 — CLOSED** (`c8518b8`, docs `c2021d4`). V5 Tasks 1–8 **ACCEPTED/merged** (Task 1 `16bb269`; Task 2 `dca1a03`+`4cda3d0` migration `00026_v5_crypto_impact.sql`; Task 3 `3fbb220`+ fixes; Task 4 `f4cce99`+`26d477c`; Task 5 `e0845a7`+ fixes; Task 6 `8097010`; Task 7 `e794ade`+`27fee4e`; Task 8 `ba9b55d`+ fixes `ea33781`/`bc50a1b`/`b9b2f2c`; docs syncs `2fdfa2e`/`2ea401c`/`a32f842`). Task 9 internal tools/lazy images/capability skips **ACCEPTED/merged** (`4fbad1d` + fixes `3d9a648`/`297ce0b`/`58148b1`/`4a8e0f1`; reviewer APPROVED session `ses_d696c0243ffeleERpBjj0ynSEY`, 2026-12-21). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 9 merge: **299 total / 137 done / 162 remaining** (V5 9/14). **Tasks 10–14 remaining.**
+> **Status (2026-12-21):** V4 **COMPLETE / ACCEPTED 16/16 — CLOSED**; V3 **COMPLETE / ACCEPTED 13/13 — CLOSED** (`c8518b8`, docs `c2021d4`). V5 Tasks 1–9 **ACCEPTED/merged** (Task 1 `16bb269`; Task 2 `dca1a03`+`4cda3d0` migration `00026_v5_crypto_impact.sql`; Task 3 `3fbb220`+fixes; Task 4 `f4cce99`+`26d477c`; Task 5 `e0845a7`+fixes; Task 6 `8097010`; Task 7 `e794ade`+`27fee4e`; Task 8 `ba9b55d`+fixes; Task 9 `4fbad1d`+fixes; docs syncs `2fdfa2e`/`2ea401c`/`a32f842`/`301e2b3`). Task 10 crypto_proof jobs/V3 coverage impact integration **ACCEPTED/merged** (`4c011c1` + fix `81b36ee`; reviewer APPROVED session `ses_d67fb8a18ffejZGrwgO19Jc8PA`, 2026-12-21). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 10 merge: **299 total / 138 done / 161 remaining** (V5 10/14). **Tasks 11–14 remaining.**
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers/subagent-driven-development (recommended) or superpowers/executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -583,6 +583,8 @@ Add: `TestDecodeStrictRejectsUnknownFields`, `TestLabReplayOnlyLabContext`, `Tes
 
 ### Task 10: Engine jobs, V3 coverage/impact goals, lab_replay gate and V4 source integration
 
+**Status: DONE & reviewer APPROVED — merged on `main` `4c011c1` + fix `81b36ee` (reviewer session `ses_d67fb8a18ffejZGrwgO19Jc8PA`, 2026-12-21); no migration edits (`00026` latest, next free `00027`). crypto_proof job lifecycle/idempotency/actions/role-lab gate; campaign.CryptoSink V3 impact-goal mapping verified-only/zero-balance-with-evidence/fixed skips; metrics labels safe; review-fix commit added real zero-balance evidence path, strict role/worker/REA gates, trusted zero-balance evidence/custody checks, strict skip-reason allowlist, sanitized action event labels, atomic status downgrade guards, gated SignApproved; context tar refreshed for store change.**
+
 **Files:**
 - Create: `internal/engine/crypto_impact.go`, `internal/engine/crypto_impact_test.go`
 - Create: `internal/campaign/crypto_sink.go`, `internal/campaign/crypto_sink_test.go`
@@ -605,7 +607,7 @@ type NopMetrics struct{}
 - Metrics are emitted to the injected `Metrics` sink (Nop default until U6 provides the real registry); tests use a fake counter sink and assert the names/statuses; no metric label contains a key/address.
 
 **Steps:**
-- [ ] **Step 1: Write failing tests**:
+- [x] **Step 1: Write failing tests**:
 ```go
 func TestCryptoProofJobLifecycleAndIdempotency(t *testing.T) {
     e, st, eng := newCryptoEngine(t); proof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, impactproof.ProofRequested)
@@ -626,10 +628,10 @@ func TestCoverageSinkVerifiedOnlyFromVerifier(t *testing.T) {
 }
 ```
 Add: `TestCryptoMetricsEmitted` (fake sink sees run/finding/sweep/evidence/mainnet-blocked/verifier/skip names; no key/address label), `TestLabReplayRoleRejectedForLive`, `TestLabReplayAllowedForLab`, `TestV4ArtifactSourceIntegration`, `TestSweepNotVerifiedOnVerifierFailure`, `TestZeroBalanceNotVulnerable`, `TestJobFailureRecordsReasonNoFake`.
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/engine ./internal/campaign -run "TestCryptoProofJob|TestCoverageSink|TestLabReplay|TestV4Artifact|TestSweepNotVerified|TestZeroBalance" -count=1'` → FAIL.
-- [ ] **Step 3: Implement** `crypto_proof` job dispatch/actions, deps wiring, idempotent enqueue, worker role/lab gate, coverage sink adapter (impact goal dedupe keys from V3 ladder), verifier-only verified, `not_vulnerable` zero balance with evidence, fixed skip reasons, V4 artifact/REA source adapter, job failure events, no LLM verification.
-- [ ] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/engine ./internal/campaign ./internal/impactproof -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
-- [ ] **Step 5: Commit:** `git add internal/engine internal/campaign/crypto_sink.go internal/campaign/crypto_sink_test.go internal/impactproof/metrics.go internal/impactproof/metrics_test.go internal/cryptoproof/artifactsource.go internal/cryptoproof/artifactsource_test.go && git commit -m "feat(v5): add crypto proof jobs and v3 coverage impact integration"`.
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/engine ./internal/campaign -run "TestCryptoProofJob|TestCoverageSink|TestLabReplay|TestV4Artifact|TestSweepNotVerified|TestZeroBalance" -count=1'` → FAIL.
+- [x] **Step 3: Implement** `crypto_proof` job dispatch/actions, deps wiring, idempotent enqueue, worker role/lab gate, coverage sink adapter (impact goal dedupe keys from V3 ladder), verifier-only verified, `not_vulnerable` zero balance with evidence, fixed skip reasons, V4 artifact/REA source adapter, job failure events, no LLM verification.
+- [x] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/engine ./internal/campaign ./internal/impactproof -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
+- [x] **Step 5: Commit:** `git add internal/engine internal/campaign/crypto_sink.go internal/campaign/crypto_sink_test.go internal/impactproof/metrics.go internal/impactproof/metrics_test.go internal/cryptoproof/artifactsource.go internal/cryptoproof/artifactsource_test.go && git commit -m "feat(v5): add crypto proof jobs and v3 coverage impact integration"`.
 
 ---
 
