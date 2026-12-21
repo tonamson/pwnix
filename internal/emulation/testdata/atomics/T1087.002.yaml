@@ -1,0 +1,19 @@
+technique_id: T1087.002
+display_name: Domain Account
+description: Lab discovery atom fixture
+atomic_tests:
+  - name: Enumerate domain accounts in lab
+    auto_generated_guid: 11111111-1111-4111-8111-111111111111
+    description: Read-only discovery fixture
+    supported_platforms:
+      - linux
+    input_arguments:
+      target:
+        description: In-scope target host
+        type: string
+        default: 10.10.0.5
+    executor:
+      name: sh
+      command: "getent passwd #{target}"
+      cleanup_command: "true"
+      elevation_required: false

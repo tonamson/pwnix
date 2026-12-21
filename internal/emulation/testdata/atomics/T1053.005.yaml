@@ -1,0 +1,20 @@
+technique_id: T1053.005
+display_name: Scheduled Task
+description: Lab persistence atom fixture
+atomic_tests:
+  - name: Create lab scheduled task marker
+    auto_generated_guid: 22222222-2222-4222-8222-222222222222
+    description: Persistence fixture with pinned cleanup
+    supported_platforms:
+      - linux
+      - windows
+    input_arguments:
+      task_name:
+        description: Marker file name
+        type: string
+        default: rt-atomic-lab-task
+    executor:
+      name: sh
+      command: "printf '%s' '#{task_name}' > /work/#{task_name}"
+      cleanup_command: "rm -f /work/#{task_name}"
+      elevation_required: false

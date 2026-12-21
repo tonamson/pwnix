@@ -1828,8 +1828,8 @@ func (m *Manager) Stop(ctx context.Context, sessionID, reason string) error {
 	s.StoppedAt = now
 	s.UpdatedAt = now
 	doc.raw["health"] = map[string]any{"status": "unhealthy", "checked_at": now.Format(time.RFC3339Nano), "detail": "stopped"}
-	doc.raw["listener"] = nil
-	doc.raw["operation"] = nil
+	delete(doc.raw, "listener")
+	delete(doc.raw, "operation")
 	delete(doc.raw, "routes")
 	s.MetadataJSON = doc.encode()
 	if err := m.Store.UpdateSession(ctx, *s); err != nil {
@@ -2712,6 +2712,18 @@ func preValidateServiceAction(m *Manager, s *domain.Session, profile domain.Serv
 			if _, ok := args["port"]; !ok {
 				return &DeniedError{Reason: "listener start requires port"}
 			}
+		}
+	case profile.Name == "sliver" && action == "exec":
+		cmd, err := cmdArg(args)
+		if err != nil {
+			return &DeniedError{Reason: err.Error()}
+		}
+		if err := validateSliverExecCommand(cmd); err != nil {
+			return &DeniedError{Reason: err.Error()}
+		}
+	case profile.Name == "sliver" && (action == "file_upload" || action == "file_download"):
+		if _, err := validateServiceRelPath(args["path"]); err != nil {
+			return &DeniedError{Reason: err.Error()}
 		}
 	case (profile.Name == "chisel" || profile.Name == "ligolo-ng") && action == "route":
 		if from, _ := args["from_segment_id"].(string); from != s.SegmentID {

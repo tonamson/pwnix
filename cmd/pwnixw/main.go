@@ -38,6 +38,7 @@ import (
 	"pwnix/internal/dind"
 	"pwnix/internal/distill"
 	"pwnix/internal/domain"
+	"pwnix/internal/emulation"
 	"pwnix/internal/engine"
 	"pwnix/internal/evidence"
 	"pwnix/internal/gateway"
@@ -564,6 +565,15 @@ func run() error {
 			domain.NodeReportRender: &engine.ReportRenderHandler{Reports: reportSvc, Store: st, Now: time.Now},
 		},
 	}, v2Wiring)
+	atomicRunner := &emulation.Runner{
+		Store: st, Attack: attackRecorder,
+		Sessions: &engine.AtomicSessionExecutor{Engine: eng},
+		Caps:     v2Wiring.Caps, Now: time.Now,
+	}
+	if err := eng.RegisterExperimentKind("atomic", &engine.AtomicExperimentHandler{Runner: atomicRunner}); err != nil {
+		logger.Error("register atomic experiment handler", "error", err)
+		return err
+	}
 	campaignSvc := campaign.NewService(st, redactor)
 	campaignSvc.Now = time.Now
 	campaignSvc.Executor = eng

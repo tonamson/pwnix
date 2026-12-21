@@ -123,6 +123,7 @@ RUN set -eux; \
     chmod 1777 /tmp
 
 COPY --from=builder /out/atomic-red-team /opt/atomic-red-team
+COPY --from=builder /out/atomic-red-team /opt/pwnix-atomic
 COPY --from=builder /out/licenses/ /usr/share/licenses/pwnix-lab-tools/
 COPY --from=msf-builder /opt/metasploit /opt/metasploit
 COPY --from=msf-builder /opt/msf-bundle /opt/msf-bundle
