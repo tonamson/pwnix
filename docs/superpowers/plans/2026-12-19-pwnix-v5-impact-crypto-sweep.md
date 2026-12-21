@@ -1,6 +1,6 @@
 # Pwnix V5 — Maximum-Damage Impact Proof for Private Keys, Flags & Crypto Wallet Sweep Implementation Plan
 
-> **Status (2026-12-21):** V4 **COMPLETE / ACCEPTED 16/16 — CLOSED**; V3 **COMPLETE / ACCEPTED 13/13 — CLOSED** (`c8518b8`, docs `c2021d4`). V5 Tasks 1–11 **ACCEPTED/merged** (Task 1 `16bb269`; Task 2 `dca1a03`+`4cda3d0` migration `00026_v5_crypto_impact.sql`; Task 3 `3fbb220`+fixes; Task 4 `f4cce99`+`26d477c`; Task 5 `e0845a7`+fixes; Task 6 `8097010`; Task 7 `e794ade`+`27fee4e`; Task 8 `ba9b55d`+fixes; Task 9 `4fbad1d`+fixes; Task 10 `4c011c1`+`81b36ee`; Task 11 `8f11cda`; test clock fixes `bfa21be`/`cda6fc0`). Task 12 crypto proof API/Supervisor tools/raw evidence endpoints **ACCEPTED/merged** (`88bdef6` + fixes `fbafaa2`/`3a547ca`; 2-round review: blockers fixed, final context-propagation blocker fixed with production-wiring tests; full main Go gate RC=0). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 12 + U3 Task 1 + U4 merges: **299 total / 152 done / 147 remaining** (V5 12/14; U3 1/13; U4 11/11). **Tasks 13–14 remaining (Task 13 web UI, Task 14 security/e2e/docs/acceptance).**
+> **Status (2026-12-21):** V4 **COMPLETE / ACCEPTED 16/16 — CLOSED**; V3 **COMPLETE / ACCEPTED 13/13 — CLOSED** (`c8518b8`, docs `c2021d4`). V5 Tasks 1–11 **ACCEPTED/merged** (Task 1 `16bb269`; Task 2 `dca1a03`+`4cda3d0` migration `00026_v5_crypto_impact.sql`; Task 3 `3fbb220`+fixes; Task 4 `f4cce99`+`26d477c`; Task 5 `e0845a7`+fixes; Task 6 `8097010`; Task 7 `e794ade`+`27fee4e`; Task 8 `ba9b55d`+fixes; Task 9 `4fbad1d`+fixes; Task 10 `4c011c1`+`81b36ee`; Task 11 `8f11cda`; test clock fixes `bfa21be`/`cda6fc0`). Task 12 crypto proof API/Supervisor tools/raw evidence endpoints **ACCEPTED/merged** (`88bdef6` + fixes `fbafaa2`/`3a547ca`; 2-round review: blockers fixed, final context-propagation blocker fixed with production-wiring tests; full main Go gate RC=0). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Task 13 crypto proof/raw evidence UI/settings **ACCEPTED/merged** (`64d85ad` + fix `8fd9c7e`; merge `f2bd8ba`; reviewer round 2 APPROVED session `ses_d66954edaffeYd3YCzjuCN8Fqz`; static export 63 pages, web tests 320 pass, Playwright 3 passed; blockers fixed: sign-only dry-run preview before mainnet finalize, persisted fee_policy_json render, EN/VI format+denied localization). Final counts after Task 12 + U3 Task 1 + U4 + V5 Task 13 merges: **299 total / 153 done / 147 remaining** (V5 13/14; U3 1/13; U4 11/11). **Task 14 remaining (security/e2e/gated acceptance, docs, final verification).**
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers/subagent-driven-development (recommended) or superpowers/executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -725,6 +725,8 @@ Add: `TestCryptoAPIAuthOwnershipAndStrictJSON`, `TestMainnetExecuteRequiresTwoAp
 
 ### Task 13: Web crypto proof/evidence UI, settings and EN/VI Playwright flow
 
+**Status: DONE & reviewer APPROVED — merged on `main` `f2bd8ba` (commits `64d85ad` + `8fd9c7e`; reviewer session `ses_d66954edaffeYd3YCzjuCN8Fqz`, round 2 APPROVED 2026-12-21); no migration edits (`00028_v2_u4_reports.sql` latest, next free `00029`). Fake API used task reference API path: `signPreviewCryptoProof` (`/preview/sign`) added for mainnet finalize; residual spec gaps RPC test-connection and evidence retention/exemption defaults not rendered because Task 12 exposes no API route/DTO (documented, no fake controls).**
+
 **Files:**
 - Create: `web/app/[locale]/crypto/page.tsx`, `web/app/[locale]/settings/crypto/page.tsx`
 - Create: `web/components/CryptoProofClient.tsx`, `web/components/EvidencePanel.tsx`, `web/components/CryptoSettingsClient.tsx`
@@ -737,7 +739,7 @@ Add: `TestCryptoAPIAuthOwnershipAndStrictJSON`, `TestMainnetExecuteRequiresTwoAp
 - Produces: proof list/detail, source findings masked/reveal, wallet/token snapshot, preview (assets/fees/skips/intent hash), approval status, destination selector, execute/dry-run, tx evidence/verifier mode, Telegram status, capabilities; settings crypto; evidence panel; EN/VI parity; no raw in DOM/localStorage/console/URL by default.
 
 **Steps:**
-- [ ] **Step 1: Write failing node/Playwright tests**:
+- [x] **Step 1: Write failing node/Playwright tests**:
 ```js
 test('crypto proof preview renders masked evidence and explicit reveal', async () => {
   render(<CryptoProofClient engagementId="eng-1" api={fakeApi({findings:[{id:'f1',masked_preview:'0x4c08…2318',format:'evm_private_key'}]})} />)
@@ -758,10 +760,10 @@ test('EN/VI crypto flow request-preview-approve-execute-evidence', async ({ page
 })
 ```
 Add: `TestNoRawInLocalStorageOrConsole`, `TestMainnetConfirmationCopy`, `TestEvidenceRawRevealRequiresClickAndNoStore`, `TestENVIKeyParity`, `TestStaticExportRoutes`, `TestTelegramStatusDisplay`, `TestCapabilitySkipDisplay`.
-- [ ] **Step 2: Run failing:** `docker compose run --rm web npm test -- --test-name-pattern='crypto|evidence'` → FAIL; Playwright mocked `docker compose run --rm web npm run test:browser -- --grep crypto` → FAIL.
-- [ ] **Step 3: Implement** pages/components/hooks, API clients, typed DTOs, EN/VI messages exact parity, masked-by-default rendering, explicit reveal (no-store, audit trigger), settings forms with mainnet confirmation, destination registry, caps/RPC refs masked, preview/approve/execute/dry-run/verify/waiver, tx/evidence/trigger/capability panels; static export query params only; no `dangerouslySetInnerHTML`; restore generated web files after build.
-- [ ] **Step 4: Verify:** `docker compose run --rm web sh -c 'npm test && npm run build'` → PASS; Playwright browser flow → PASS with screenshots in `/tmp`/validation only; `git checkout -- web/tsconfig.json web/next-env.d.ts` if changed; remove `web/tsconfig.tsbuildinfo`/`web/out`/`web/.next`/`web/test-results`.
-- [ ] **Step 5: Commit:** `git add web/app web/components web/lib web/messages web/tests web/package.json && git commit -m "feat(v5): add crypto proof and raw evidence ui with en vi"`.
+- [x] **Step 2: Run failing:** `docker compose run --rm web npm test -- --test-name-pattern='crypto|evidence'` → FAIL; Playwright mocked `docker compose run --rm web npm run test:browser -- --grep crypto` → FAIL.
+- [x] **Step 3: Implement** pages/components/hooks, API clients, typed DTOs, EN/VI messages exact parity, masked-by-default rendering, explicit reveal (no-store, audit trigger), settings forms with mainnet confirmation, destination registry, caps/RPC refs masked, preview/approve/execute/dry-run/verify/waiver, tx/evidence/trigger/capability panels; static export query params only; no `dangerouslySetInnerHTML`; restore generated web files after build.
+- [x] **Step 4: Verify:** `docker compose run --rm web sh -c 'npm test && npm run build'` → PASS; Playwright browser flow → PASS with screenshots in `/tmp`/validation only; `git checkout -- web/tsconfig.json web/next-env.d.ts` if changed; remove `web/tsconfig.tsbuildinfo`/`web/out`/`web/.next`/`web/test-results`.
+- [x] **Step 5: Commit:** `git add web/app web/components web/lib web/messages web/tests web/package.json && git commit -m "feat(v5): add crypto proof and raw evidence ui with en vi"`.
 
 ---
 
