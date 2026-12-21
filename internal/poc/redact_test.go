@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/stretchr/testify/require"
 
@@ -579,7 +580,12 @@ func TestSanitizeStructuralAdversarialAndFinalGuard(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, string(san.Data), string(san2.Data))
 	require.Zero(t, san2.RedactionCount)
-	for _, safePlain := range []string{"oauth: oauthvalue", "OAuth = oauthvalue", "secretary: secretaryvalue", "credential_id: credentialidvalue", "secret_name: secretnamevalue"} {
+	for _, safePlain := range []string{
+		"oauth: oauthvalue", "OAuth = oauthvalue", "secretary: secretaryvalue",
+		"credential_id: credentialidvalue", "secret_name: secretnamevalue", "passing=1",
+		"token_scope_hash: scopehashsafe", "key_fingerprint: fpsafe", "public_key: pubkeysafe",
+		"key_id: kidsafe", "token_type: bearsafe", "password_policy: policysafe",
+	} {
 		san, err = Sanitize([]byte(safePlain), red, opts)
 		require.NoError(t, err, safePlain)
 		require.Equal(t, safePlain, string(san.Data), safePlain)
@@ -843,6 +849,69 @@ var adversarialCredentialReproCases = []struct {
 	{"snake authorization key", "some_authorization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
 	{"json AuthorizationHeader key", `{"AuthorizationHeader":"Basic dXNlcjpwYXNz"}`, []string{"dXNlcjpwYXNz"}, true},
 	{"json paren indexed password key", `{"user(password)":"Hunter2!"}`, []string{"Hunter2!"}, true},
+
+	// Issue 1: plain composed keys with credential component not only suffix.
+	{"plain AuthorizationHeader", "AuthorizationHeader: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"plain authorization_header", "authorization_header: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"plain passwordHash", "passwordHash: Hunter2!", []string{"Hunter2!"}, false},
+	{"plain x-api-key-header", "x-api-key-header: keyvalue123456", []string{"keyvalue123456"}, false},
+	{"plain AuthorizationHeader equals", "AuthorizationHeader=Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"plain password_hash", "password_hash=Hunter2!", []string{"Hunter2!"}, false},
+	{"plain secretValue", "secretValue: secval123", []string{"secval123"}, false},
+	{"plain credentialBlob", "credentialBlob: credval123", []string{"credval123"}, false},
+	{"plain proxyAuthorizationHeader", "proxyAuthorizationHeader: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"plain authorizationCodeHeader", "authorizationCodeHeader: codevalue", []string{"codevalue"}, false},
+	{"plain my-api-key-header", "my-api-key-header: keyvalue123456", []string{"keyvalue123456"}, false},
+	{"json AuthorizationHeader hash key", `{"AuthorizationHeader":"Basic dXNlcjpwYXNz","passwordHash":"Hunter2!"}`, []string{"dXNlcjpwYXNz", "Hunter2!"}, true},
+	{"json x-api-key-header key", `{"x-api-key-header":"keyvalue123456"}`, []string{"keyvalue123456"}, true},
+
+	// Issue 2: lowercase/uppercase concatenated composed keys.
+	{"concat myapikey equals", "myapikey=keyvalue123456", []string{"keyvalue123456"}, false},
+	{"concat MYAPIKEY equals", "MYAPIKEY=keyvalue123456", []string{"keyvalue123456"}, false},
+	{"concat someauthorization", "someauthorization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"concat myauthorization", "myauthorization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"concat myapikey colon", "myapikey: keyvalue123456", []string{"keyvalue123456"}, false},
+	{"concat MYAUTHORIZATION", "MYAUTHORIZATION: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"concat somepassword", "somepassword=Hunter2!", []string{"Hunter2!"}, false},
+	{"concat xapikey", "xapikey=keyvalue123456", []string{"keyvalue123456"}, false},
+	{"concat awssecretaccesskey", "awssecretaccesskey: awssecretvalue123", []string{"awssecretvalue123"}, false},
+	{"json concat myapikey", `{"myapikey":"keyvalue123456"}`, []string{"keyvalue123456"}, true},
+	{"json concat MYAPIKEY", `{"MYAPIKEY":"keyvalue123456"}`, []string{"keyvalue123456"}, true},
+	{"json concat someauthorization", `{"someauthorization":"Basic dXNlcjpwYXNz"}`, []string{"dXNlcjpwYXNz"}, true},
+	{"json concat myauthorization", `{"myauthorization":"Basic dXNlcjpwYXNz"}`, []string{"dXNlcjpwYXNz"}, true},
+
+	// Issue 3: C1 controls, U+FFFD and invalid UTF-8.
+	{"C1 U+0080 between keyword and separator", "Authorization\u0080: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"C1 U+009F between keyword and separator", "password\u009f: Hunter2!", []string{"Hunter2!"}, false},
+	{"C1 U+0081 inside keyword", "Author\u0081ization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"invalid UTF-8 between keyword and separator", "Authorization\x80: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"U+FFFD between keyword and separator", "Authorization\uFFFD: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"invalid UTF-8 inside keyword", "Author\x80ization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"U+FFFD inside keyword", "Author\uFFFDization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"C1 equals password", "password\u009f=Hunter2!", []string{"Hunter2!"}, false},
+	{"C1 after split keyword and separator", "foo: Authorization\u0080\\[REDACTED]\n: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"invalid UTF-8 with escaped split keyword", "Author\x80\\\nization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"json C1 key", "{\"Authorization\u0080\":\"Basic dXNlcjpwYXNz\"}", []string{"dXNlcjpwYXNz"}, true},
+	{"json C1 passwordHash key", "{\"passwordHash\u009f\":\"Hunter2!\"}", []string{"Hunter2!"}, true},
+	{"json U+FFFD key", "{\"Authorization\uFFFD\":\"Basic dXNlcjpwYXNz\"}", []string{"dXNlcjpwYXNz"}, true},
+	{"json invalid UTF-8 key", "{\"Authorization\x80\":\"Basic dXNlcjpwYXNz\"}", []string{"dXNlcjpwYXNz"}, true},
+
+	// Issue 4: keyword split continuation beyond 64 noise bytes and wrappers.
+	{"split authorization 65 spaces", "Author" + strings.Repeat(" ", 65) + "ization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization 65 newlines", "Author" + strings.Repeat("\n", 65) + "ization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization 65 backslashes", "Author" + strings.Repeat("\\", 65) + "ization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization 65 escaped newlines", "Author" + strings.Repeat("\\\n", 65) + "ization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization 512 spaces", "Author" + strings.Repeat(" ", 512) + "ization: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization bracket wrapper", "Author[ization]: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization bracket wrapper newline", "Author\n[ization]: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization paren wrapper", "Author(ization): Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization brace wrapper", "Author{ization}: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization nested wrappers", "Author[({ization})]: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization space bracket wrapper", "Author [ization]: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split authorization long gap bracket wrapper", "Author" + strings.Repeat(" ", 65) + "[ization]: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
+	{"split password bracket wrapper", "pass[word]: Hunter2!", []string{"Hunter2!"}, false},
+	{"split password paren wrapper", "pass(word)=Hunter2!", []string{"Hunter2!"}, false},
+	{"wrapper around authorization before separator", "Authorization[: Basic dXNlcjpwYXNz", []string{"dXNlcjpwYXNz"}, false},
 }
 
 func TestSanitizeAdversarialControlSplitQuotedComposedRepros(t *testing.T) {
@@ -857,6 +926,7 @@ func TestSanitizeAdversarialControlSplitQuotedComposedRepros(t *testing.T) {
 			require.True(t, hasResidualCredentialPattern([]byte(tc.raw), red, opts), tc.raw)
 			san, err := Sanitize([]byte(tc.raw), red, opts)
 			require.NoError(t, err, tc.raw)
+			require.True(t, utf8.Valid(san.Data), "sanitized output must be valid UTF-8: %q", san.Data)
 			for _, leak := range tc.leaks {
 				require.NotContains(t, string(san.Data), leak, tc.raw+" => "+string(san.Data))
 			}
@@ -886,6 +956,7 @@ func TestSanitizeRepeatedSplitPatternsPerformanceBounds(t *testing.T) {
 	}{
 		{"repeated split token", strings.Repeat("token\n: ", 100000), ": token"},
 		{"repeated split authorization", strings.Repeat("Authorization\n: x\n", 100000), ": x"},
+		{"long gap split authorization", "Author" + strings.Repeat(" ", 200000) + "ization: dXNlcjpwYXNz", "dXNlcjpwYXNz"},
 	}
 	for _, tc := range cases {
 		start := time.Now()

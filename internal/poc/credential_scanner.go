@@ -95,6 +95,72 @@ var credentialKeywordSpecsByLen = func() [maxCredentialKeywordLen + 1][]credenti
 	return table
 }()
 
+type credentialACNode struct {
+	next      [26]int
+	fail      int
+	out       bool
+	outHeader bool
+}
+
+// credentialKeywordAC is an Aho-Corasick automaton over normalized lowercase
+// compact tokens so any credential keyword substring/component is matched in
+// O(1) amortized time per appended byte.
+var credentialKeywordAC = func() []credentialACNode {
+	nodes := make([]credentialACNode, 1)
+	for i := range nodes[0].next {
+		nodes[0].next[i] = -1
+	}
+	for _, specs := range credentialKeywordSpecsByLen {
+		for _, spec := range specs {
+			state := 0
+			for i := 0; i < len(spec.compact); i++ {
+				ci := int(spec.compact[i] - 'a')
+				if ci < 0 || ci >= 26 {
+					panic("credential keyword must be lowercase ASCII")
+				}
+				if nodes[state].next[ci] == -1 {
+					nodes = append(nodes, credentialACNode{})
+					next := len(nodes) - 1
+					for k := range nodes[next].next {
+						nodes[next].next[k] = -1
+					}
+					nodes[state].next[ci] = next
+				}
+				state = nodes[state].next[ci]
+			}
+			nodes[state].out = true
+			nodes[state].outHeader = spec.header
+		}
+	}
+	queue := make([]int, 0, len(nodes))
+	for c := 0; c < 26; c++ {
+		child := nodes[0].next[c]
+		if child == -1 {
+			nodes[0].next[c] = 0
+		} else {
+			nodes[child].fail = 0
+			queue = append(queue, child)
+		}
+	}
+	for head := 0; head < len(queue); head++ {
+		v := queue[head]
+		for c := 0; c < 26; c++ {
+			u := nodes[v].next[c]
+			if u == -1 {
+				nodes[v].next[c] = nodes[nodes[v].fail].next[c]
+				continue
+			}
+			nodes[u].fail = nodes[nodes[v].fail].next[c]
+			if !nodes[u].out && nodes[nodes[u].fail].out {
+				nodes[u].out = true
+				nodes[u].outHeader = nodes[nodes[u].fail].outHeader
+			}
+			queue = append(queue, u)
+		}
+	}
+	return nodes
+}()
+
 var credentialPhraseFirstTokens = []string{
 	"authorization", "proxy", "set", "x", "api", "aws", "secret",
 	"access", "client", "private", "ssh", "auth", "refresh", "id",
@@ -159,9 +225,10 @@ func isInlineSpaceControlByte(b byte) bool {
 }
 
 // isNoiseRune reports all ASCII/Unicode whitespace and control/format runes
-// that may separate a credential keyword from its separator.
+// (including C0/C1 controls and U+FFFD) that may separate a credential
+// keyword from its separator or split keyword fragments.
 func isNoiseRune(r rune) bool {
-	return r < 0x20 || r == 0x7f || unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)
+	return r < 0x20 || r == 0x7f || r == utf8.RuneError || unicode.IsControl(r) || unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)
 }
 
 func isTokenIdentByte(b byte) bool {
@@ -186,12 +253,29 @@ const (
 // form plus component boundaries so even pathological megabyte-length tokens
 // are scanned in O(n) with constant memory.
 type credentialCompactWindow struct {
-	buf     [credentialCompactWindowSize]byte
-	n       int
-	dropped bool
-	bounds  [64]tokenBoundary
-	nb      int
+	buf          [credentialCompactWindowSize]byte
+	n            int
+	dropped      bool
+	bounds       [64]tokenBoundary
+	nb           int
+	acState      int
+	substrMatch  bool
+	substrHeader bool
 }
+
+var safePlainCompactKeys = func() map[string]bool {
+	keys := map[string]bool{}
+	for key := range safePlainCredentialKeys {
+		compact, _ := normalizeSensitiveKeyForms(key)
+		if compact != "" {
+			keys[compact] = true
+		}
+	}
+	for key := range safeJSONMetadataKeys {
+		keys[key] = true
+	}
+	return keys
+}()
 
 func (w *credentialCompactWindow) addBoundary(byteOff int) {
 	if w.nb == len(w.bounds) {
@@ -221,6 +305,15 @@ func (w *credentialCompactWindow) appendByte(b byte) {
 	}
 	w.buf[w.n] = b
 	w.n++
+	if b >= 'a' && b <= 'z' {
+		w.acState = credentialKeywordAC[w.acState].next[b-'a']
+		if node := credentialKeywordAC[w.acState]; node.out {
+			w.substrMatch = true
+			w.substrHeader = node.outHeader
+		}
+	} else {
+		w.acState = 0
+	}
 }
 
 func scanTokenEnd(s string, start, limit int) int {
@@ -298,6 +391,9 @@ func normalizeShortToken(s string, start, end int, dst []byte) (int, bool) {
 }
 
 func (w *credentialCompactWindow) keywordMatch() (kwStart int, header bool, ok bool) {
+	if !w.dropped && w.n > 0 && safePlainCompactKeys[string(w.buf[:w.n])] {
+		return 0, false, false
+	}
 	for idx := 0; idx < w.nb; idx++ {
 		b := w.bounds[idx]
 		suffixLen := w.n - b.compactOff
@@ -307,6 +403,12 @@ func (w *credentialCompactWindow) keywordMatch() (kwStart int, header bool, ok b
 		if hdr, matched := lookupCredentialKeyword(w.buf[b.compactOff:w.n]); matched {
 			return b.byteOff, hdr, true
 		}
+	}
+	if w.substrMatch {
+		if w.nb > 0 {
+			kwStart = w.bounds[0].byteOff
+		}
+		return kwStart, w.substrHeader, true
 	}
 	return 0, false, false
 }
@@ -347,8 +449,6 @@ func (w *credentialCompactWindow) hasKeywordPrefix() bool {
 	return false
 }
 
-const maxCredentialContinuationGap = 64
-
 func isCredentialFragmentStart(s string, pos int) bool {
 	if pos < 0 || pos >= len(s) {
 		return false
@@ -365,56 +465,59 @@ func isCredentialFragmentStart(s string, pos int) bool {
 }
 
 // nextCredentialFragment skips inline whitespace/control noise, escaped line
-// breaks, backslashes/quotes/markers and closing wrappers between keyword
-// fragments, bounded by maxCredentialContinuationGap so lookahead stays O(1)
-// per token.
+// breaks, backslashes/quotes/markers and opening/closing wrappers between
+// keyword fragments. There is no fixed byte-gap cap: scanning is linear over
+// skipped noise and bounded by the input length.
 func nextCredentialFragment(s string, from, lineEnd int) (nextPos int, nextContentEnd int, ok bool) {
 	pos := from
 	curEnd := lineEnd
-	gap := 0
-	for gap <= maxCredentialContinuationGap && pos < len(s) {
+	skipped := 0
+	for pos < len(s) {
 		if pos == curEnd {
 			if !isLineBreakByte(s[pos]) {
 				break
 			}
 			if s[pos] == '\r' && pos+1 < len(s) && s[pos+1] == '\n' {
 				pos += 2
-				gap += 2
+				skipped += 2
 			} else {
 				pos++
-				gap++
+				skipped++
 			}
 			curEnd, _ = lineBounds(s, pos)
 			continue
 		}
 		b := s[pos]
 		if b < 0x80 {
-			if isInlineSpaceControlByte(b) || b == '\\' || b == '"' || b == '\'' || b == ']' || b == ')' || b == '}' {
-				pos++
-				gap++
-				continue
-			}
-			if b == '[' {
-				if n := matchRedactionMarkerFold(s, pos, curEnd); n > 0 {
-					pos += n
-					gap += n
-					continue
+			if isInlineSpaceControlByte(b) || b == '\\' || b == '"' || b == '\'' ||
+				b == '[' || b == '(' || b == '{' || b == ']' || b == ')' || b == '}' {
+				if b == '[' {
+					if n := matchRedactionMarkerFold(s, pos, curEnd); n > 0 {
+						pos += n
+						skipped += n
+						continue
+					}
 				}
+				pos++
+				skipped++
+				continue
 			}
 			break
 		}
 		r, size := utf8.DecodeRuneInString(s[pos:curEnd])
 		if r == utf8.RuneError && size == 1 {
-			break
+			pos++
+			skipped++
+			continue
 		}
 		if isNoiseRune(r) {
 			pos += size
-			gap += size
+			skipped += size
 			continue
 		}
 		break
 	}
-	if gap == 0 || gap > maxCredentialContinuationGap || !isCredentialFragmentStart(s, pos) {
+	if skipped == 0 || !isCredentialFragmentStart(s, pos) {
 		return 0, 0, false
 	}
 	_, contentEnd, _ := lineBoundsContaining(s, pos)
@@ -477,9 +580,12 @@ func parseCredentialToken(s string, start, lineEnd int, w *credentialCompactWind
 			}
 			r, size := utf8.DecodeRuneInString(s[i:lineEnd])
 			if r == utf8.RuneError && size == 1 {
-				break parseChars
+				pendingSep = true
+				prevLowerOrDigit = false
+				i++
+				continue
 			}
-			if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
+			if isNoiseRune(r) {
 				pendingSep = true
 				prevLowerOrDigit = false
 				i += size
@@ -543,36 +649,34 @@ func parseCredentialToken(s string, start, lineEnd int, w *credentialCompactWind
 
 func skipPhraseBoundary(s string, pos int) (int, bool) {
 	start := pos
-	gap := 0
-	for pos < len(s) && gap <= maxCredentialContinuationGap {
+	for pos < len(s) {
 		b := s[pos]
 		if b < 0x80 {
-			if isLineBreakByte(b) || isInlineSpaceControlByte(b) || b == '\\' || b == '"' || b == '\'' || b == ']' || b == ')' || b == '}' {
-				pos++
-				gap++
-				continue
-			}
-			if b == '[' {
-				if n := matchRedactionMarkerFold(s, pos, len(s)); n > 0 {
-					pos += n
-					gap += n
-					continue
+			if isLineBreakByte(b) || isInlineSpaceControlByte(b) || b == '\\' || b == '"' || b == '\'' ||
+				b == '[' || b == '(' || b == '{' || b == ']' || b == ')' || b == '}' {
+				if b == '[' {
+					if n := matchRedactionMarkerFold(s, pos, len(s)); n > 0 {
+						pos += n
+						continue
+					}
 				}
+				pos++
+				continue
 			}
 			break
 		}
 		r, size := utf8.DecodeRuneInString(s[pos:])
 		if r == utf8.RuneError && size == 1 {
-			break
+			pos++
+			continue
 		}
 		if isNoiseRune(r) {
 			pos += size
-			gap += size
 			continue
 		}
 		break
 	}
-	if pos == start || gap > maxCredentialContinuationGap {
+	if pos == start {
 		return 0, false
 	}
 	return pos, true
@@ -725,7 +829,8 @@ func skipSpacesTabs(s string, pos, limit int) int {
 		}
 		r, size := utf8.DecodeRuneInString(s[pos:limit])
 		if r == utf8.RuneError && size == 1 {
-			break
+			pos++
+			continue
 		}
 		if isNoiseRune(r) && r != '\n' && r != '\r' && r != '\f' {
 			pos += size
@@ -751,7 +856,8 @@ func lineLeadingWhitespaceEnd(s string, lineStart, contentEnd int) int {
 		}
 		r, size := utf8.DecodeRuneInString(s[pos:contentEnd])
 		if r == utf8.RuneError && size == 1 {
-			break
+			pos++
+			continue
 		}
 		if isNoiseRune(r) {
 			pos += size
@@ -788,21 +894,23 @@ func scanLineLeadingNoise(s string, lineStart, contentEnd int) (pos int, hitSep 
 			return pos, true, false
 		}
 		if b < 0x80 {
-			if isInlineSpaceControlByte(b) || b == '\\' || b == '"' || b == '\'' || b == ']' || b == ')' || b == '}' {
+			if isInlineSpaceControlByte(b) || b == '\\' || b == '"' || b == '\'' ||
+				b == '[' || b == '(' || b == '{' || b == ']' || b == ')' || b == '}' {
+				if b == '[' {
+					if n := matchRedactionMarkerFold(s, pos, contentEnd); n > 0 {
+						pos += n
+						continue
+					}
+				}
 				pos++
 				continue
-			}
-			if b == '[' {
-				if n := matchRedactionMarkerFold(s, pos, contentEnd); n > 0 {
-					pos += n
-					continue
-				}
 			}
 			return pos, false, false
 		}
 		r, size := utf8.DecodeRuneInString(s[pos:contentEnd])
 		if r == utf8.RuneError && size == 1 {
-			return pos, false, false
+			pos++
+			continue
 		}
 		if isNoiseRune(r) {
 			pos += size
@@ -958,21 +1066,23 @@ func (sc *credentialScanner) findSeparatorAfterKeyword(kw credentialKeywordMatch
 			return credentialSeparator{pos: pos, lineStart: sepLineStart, contentEnd: contentEnd, nextLine: nextLine}, true
 		}
 		if b < 0x80 {
-			if isInlineSpaceControlByte(b) || b == '\\' || b == '"' || b == '\'' || b == ']' || b == ')' || b == '}' {
+			if isInlineSpaceControlByte(b) || b == '\\' || b == '"' || b == '\'' ||
+				b == '[' || b == '(' || b == '{' || b == ']' || b == ')' || b == '}' {
+				if b == '[' {
+					if n := matchRedactionMarkerFold(s, pos, contentEnd); n > 0 {
+						pos += n
+						continue
+					}
+				}
 				pos++
 				continue
-			}
-			if b == '[' {
-				if n := matchRedactionMarkerFold(s, pos, contentEnd); n > 0 {
-					pos += n
-					continue
-				}
 			}
 			return credentialSeparator{}, false
 		}
 		r, size := utf8.DecodeRuneInString(s[pos:contentEnd])
 		if r == utf8.RuneError && size == 1 {
-			return credentialSeparator{}, false
+			pos++
+			continue
 		}
 		if isNoiseRune(r) {
 			pos += size
@@ -1026,7 +1136,8 @@ func (sc *credentialScanner) processValueAfterSeparator(sepPos, lineStart, conte
 		}
 		r, size := utf8.DecodeRuneInString(s[p:contentEnd])
 		if r == utf8.RuneError && size == 1 {
-			break
+			p++
+			continue
 		}
 		if isNoiseRune(r) {
 			p += size

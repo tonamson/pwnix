@@ -7,22 +7,33 @@ import (
 	"regexp"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"pwnix/internal/vault"
 )
 
 const maxJSONSanitizeLayers = 64
 
-// stripFormatChars removes Unicode format/zero-width characters so invisible
-// key/header obfuscation cannot bypass credential detection.
+// stripFormatChars removes Unicode format/zero-width characters, C1 controls,
+// U+FFFD and invalid UTF-8 bytes so invisible key/header obfuscation cannot
+// bypass credential detection and output remains valid UTF-8.
 func stripFormatChars(s string) string {
 	if s == "" {
 		return s
 	}
 	var b strings.Builder
 	changed := false
-	for _, r := range s {
-		if unicode.Is(unicode.Cf, r) ||
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			changed = true
+			i++
+			continue
+		}
+		i += size
+		if r == utf8.RuneError ||
+			(r >= 0x80 && r <= 0x9f) ||
+			unicode.Is(unicode.Cf, r) ||
 			(r >= 0x200B && r <= 0x200F) ||
 			(r >= 0x202A && r <= 0x202E) ||
 			(r >= 0x2060 && r <= 0x206F) ||
@@ -141,7 +152,8 @@ func stripKeyInvisibles(s string) string {
 	var b strings.Builder
 	changed := false
 	for _, r := range clean {
-		if r > 0x7F && (unicode.IsSpace(r) || unicode.Is(unicode.Cf, r)) {
+		if unicode.IsControl(r) || r == utf8.RuneError ||
+			(r > 0x7F && (unicode.IsSpace(r) || unicode.Is(unicode.Cf, r))) {
 			changed = true
 			continue
 		}

@@ -161,7 +161,7 @@ func appendPlaceholderWarnings(res *SanitizeResult, out string, opts SanitizeOpt
 }
 
 var safePlainCredentialKeys = map[string]bool{
-	"oauth": true, "secretary": true, "credential_id": true, "secret_name": true,
+	"oauth": true, "secretary": true, "credential_id": true, "secret_name": true, "passing": true,
 }
 
 func isWordByte(b byte) bool {
