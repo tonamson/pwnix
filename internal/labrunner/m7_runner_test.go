@@ -61,7 +61,6 @@ func TestSecurityM7RunnerUnavailableFailClosed(t *testing.T) {
 	images := sandbox.NewManager(client, "")
 	lazyRunner := NewDindRunner(client, images)
 	for _, ref := range []string{
-		phase3.ImageLabWine,
 		phase3.ImageCaldera,
 		phase3.ImageMythic,
 		phase3.ImageEmpire,
@@ -75,9 +74,20 @@ func TestSecurityM7RunnerUnavailableFailClosed(t *testing.T) {
 	require.Empty(t, engine.imageBuilds)
 	require.Empty(t, engine.imagePulls)
 
-	// Skipped Wine image fails closed in WineRunner; no container is created.
-	engine.images[phase3.ImageLabTools] = true
-	wine, err := NewWineRunner(client, sandbox.NewManager(client, ""), "")
+	// Registered Wine image builder still fails closed when the fake dind
+	// cannot provide verified provenance labels; success is never reported.
+	_, err = lazyRunner.EnsureImage(ctx, phase3.ImageLabWine)
+	require.Error(t, err)
+	require.True(t, IsRunnerUnavailable(err))
+	require.NotContains(t, err.Error(), "no lazy builder registered")
+	require.Contains(t, engine.imageBuilds, phase3.ImageLabWine)
+
+	// Wine runner fails closed when the image cannot be built/verified; no
+	// container is created.
+	wineEngine, wineClient := newFakeLabDind(t)
+	wineEngine.failBuild = true
+	wineEngine.images[phase3.ImageLabTools] = true
+	wine, err := NewWineRunner(wineClient, sandbox.NewManager(wineClient, ""), "")
 	require.NoError(t, err)
 	avail, err = wine.Available(ctx)
 	require.NoError(t, err)
@@ -90,7 +100,7 @@ func TestSecurityM7RunnerUnavailableFailClosed(t *testing.T) {
 	})
 	require.Error(t, err)
 	require.True(t, IsRunnerUnavailable(err))
-	require.Empty(t, engine.containerCreates)
+	require.Empty(t, wineEngine.containerCreates)
 
 	// QEMU adapter is explicitly notconfigured, never available.
 	qemu := NewQEMURunnerAdapter()
@@ -501,7 +511,7 @@ func TestM7RunnerLiveBuildPrereqs(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, present, "PWNIX_TOOLS_BUILD_LIVE=1 requires built image %s; run the live build tests with PWNIX_TOOLS_BUILD_LIVE=1", ref)
 	}
-	for _, ref := range []string{phase3.ImageLabWine, phase3.ImageCaldera, phase3.ImageMythic, phase3.ImageEmpire} {
+	for _, ref := range []string{phase3.ImageCaldera, phase3.ImageMythic, phase3.ImageEmpire} {
 		present, err := client.ImageInspect(ctx, ref)
 		require.NoError(t, err)
 		require.False(t, present, "skipped image %s must not exist/build (skip policy)", ref)
