@@ -11,12 +11,32 @@ import (
 
 	"pwnix/internal/domain"
 	"pwnix/internal/inteltools"
+	"pwnix/internal/playbooks"
 )
 
 const (
 	defaultAttackStepLimit = 100
 	maxAttackStepLimit     = 200
 )
+
+var validAttackTactics = map[string]bool{
+	"reconnaissance": true, "resource-development": true, "initial-access": true,
+	"execution": true, "persistence": true, "privilege-escalation": true,
+	"defense-evasion": true, "credential-access": true, "discovery": true,
+	"lateral-movement": true, "collection": true, "command-and-control": true,
+	"exfiltration": true, "impact": true,
+}
+
+var validAttackOutcomes = map[string]bool{
+	"success": true, "failure": true, "denied": true, "partial": true, "unknown": true,
+}
+
+type attackStepFilters struct {
+	Technique string
+	Tactic    string
+	Outcome   string
+	Limit     int
+}
 
 func attackStepLimit(r *http.Request) (int, error) {
 	raw := strings.TrimSpace(r.URL.Query().Get("limit"))
@@ -35,11 +55,11 @@ func (s *Server) listRunAttackSteps(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	technique, limit, ok := attackStepQuery(w, r)
+	filters, ok := attackStepQuery(w, r)
 	if !ok {
 		return
 	}
-	steps, err := s.deps.Store.ListAttackStepsByRunFiltered(r.Context(), run.ID, technique, limit)
+	steps, err := s.deps.Store.ListAttackStepsByRunFilteredAll(r.Context(), run.ID, filters.Technique, filters.Tactic, filters.Outcome, filters.Limit)
 	if err != nil {
 		writeStoreErr(w, err, "run not found")
 		return
@@ -57,11 +77,11 @@ func (s *Server) listEngagementAttackSteps(w http.ResponseWriter, r *http.Reques
 		writeStoreErr(w, err, "engagement not found")
 		return
 	}
-	technique, limit, ok := attackStepQuery(w, r)
+	filters, ok := attackStepQuery(w, r)
 	if !ok {
 		return
 	}
-	steps, err := s.deps.Store.ListAttackStepsByEngagementFiltered(r.Context(), engagementID, technique, limit)
+	steps, err := s.deps.Store.ListAttackStepsByEngagementFilteredAll(r.Context(), engagementID, filters.Technique, filters.Tactic, filters.Outcome, filters.Limit)
 	if err != nil {
 		writeStoreErr(w, err, "engagement not found")
 		return
@@ -83,18 +103,29 @@ func (s *Server) listEngagementAttackSteps(w http.ResponseWriter, r *http.Reques
 	s.writeAttackSteps(w, steps, links)
 }
 
-func attackStepQuery(w http.ResponseWriter, r *http.Request) (string, int, bool) {
-	technique := strings.ToUpper(strings.TrimSpace(r.URL.Query().Get("technique")))
+func attackStepQuery(w http.ResponseWriter, r *http.Request) (attackStepFilters, bool) {
+	q := r.URL.Query()
+	technique := strings.ToUpper(strings.TrimSpace(q.Get("technique")))
 	if technique != "" && !domain.ValidAttackTechniqueID(technique) {
 		writeError(w, http.StatusBadRequest, "bad_request", "technique must be a MITRE ATT&CK technique ID (T#### or T####.###)")
-		return "", 0, false
+		return attackStepFilters{}, false
+	}
+	tactic := strings.ToLower(strings.TrimSpace(q.Get("tactic")))
+	if tactic != "" && !validAttackTactics[tactic] {
+		writeError(w, http.StatusBadRequest, "bad_request", "tactic is not a known MITRE ATT&CK tactic")
+		return attackStepFilters{}, false
+	}
+	outcome := strings.ToLower(strings.TrimSpace(q.Get("outcome")))
+	if outcome != "" && !validAttackOutcomes[outcome] {
+		writeError(w, http.StatusBadRequest, "bad_request", "outcome must be success, failure, denied, partial or unknown")
+		return attackStepFilters{}, false
 	}
 	limit, err := attackStepLimit(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return "", 0, false
+		return attackStepFilters{}, false
 	}
-	return technique, limit, true
+	return attackStepFilters{Technique: technique, Tactic: tactic, Outcome: outcome, Limit: limit}, true
 }
 
 func (s *Server) writeAttackSteps(w http.ResponseWriter, steps []domain.AttackStep, playbookRunIDs map[string]string) {
@@ -106,6 +137,7 @@ func (s *Server) writeAttackSteps(w http.ResponseWriter, steps []domain.AttackSt
 }
 
 func attackStepView(step domain.AttackStep, playbookRunID string) map[string]any {
+	tactic := inteltools.RedactText(step.Tactic)
 	return map[string]any{
 		"id":              step.ID,
 		"engagement_id":   step.EngagementID,
@@ -115,7 +147,7 @@ func attackStepView(step domain.AttackStep, playbookRunID string) map[string]any
 		"event_id":        step.EventID,
 		"invocation_id":   step.InvocationID,
 		"session_id":      step.SessionID,
-		"tactic":          inteltools.RedactText(step.Tactic),
+		"tactic":          tactic,
 		"technique_id":    step.TechniqueID,
 		"technique_name":  inteltools.RedactText(step.TechniqueName),
 		"platform":        inteltools.RedactText(step.Platform),
@@ -123,6 +155,7 @@ func attackStepView(step domain.AttackStep, playbookRunID string) map[string]any
 		"outcome":         inteltools.RedactText(step.Outcome),
 		"timestamp":       step.Timestamp,
 		"evidence_refs":   evidenceRefIDs(step.EvidenceRefJSON),
+		"defense_evasion": strings.EqualFold(tactic, "defense-evasion"),
 	}
 }
 
@@ -156,23 +189,70 @@ func (s *Server) listRunPersistence(w http.ResponseWriter, r *http.Request) {
 	}
 	views := make([]map[string]any, 0, len(items))
 	for _, item := range items {
+		tactic, techniqueName := "", ""
+		if tech, found := playbooks.LookupTechnique(item.TechniqueID); found {
+			tactic = tech.Tactic
+			techniqueName = tech.Name
+		}
+		rules := make([]map[string]any, 0)
+		if drs, derr := s.deps.Store.ListDetectionRulesByTechnique(r.Context(), item.TechniqueID); derr == nil {
+			for _, rule := range drs {
+				rules = append(rules, map[string]any{
+					"id":          rule.ID,
+					"source":      inteltools.RedactText(rule.Source),
+					"name":        inteltools.RedactText(rule.Name),
+					"description": inteltools.RedactText(rule.Description),
+					"trust":       string(rule.EffectiveTrust()),
+				})
+			}
+		}
+		cleanupStatus := ""
+		cleanupAttestation := map[string]any{}
+		if strings.TrimSpace(item.CleanupActionID) != "" {
+			if action, aerr := s.deps.Store.GetCleanupAction(r.Context(), item.CleanupActionID); aerr == nil && action != nil {
+				cleanupStatus = string(action.Status)
+				cleanupAttestation = redactedJSONObject(action.AttestationJSON)
+			}
+		}
 		views = append(views, map[string]any{
-			"id":                 item.ID,
-			"engagement_id":      item.EngagementID,
-			"run_id":             item.RunID,
-			"technique_id":       item.TechniqueID,
-			"target":             inteltools.RedactText(item.Target),
-			"description":        inteltools.RedactText(item.Description),
-			"artifact_id":        item.ArtifactID,
-			"installed_at":       item.InstalledAt,
-			"cleanup_action_id":  item.CleanupActionID,
-			"rollback_status":    string(item.RollbackStatus),
-			"detection_guidance": inteltools.RedactText(item.DetectionGuidance),
-			"created_at":         item.CreatedAt,
-			"updated_at":         item.UpdatedAt,
+			"id":                    item.ID,
+			"engagement_id":         item.EngagementID,
+			"run_id":                item.RunID,
+			"technique_id":          item.TechniqueID,
+			"technique_name":        inteltools.RedactText(techniqueName),
+			"tactic":                tactic,
+			"evasion":               strings.EqualFold(tactic, "defense-evasion"),
+			"target":                inteltools.RedactText(item.Target),
+			"description":           inteltools.RedactText(item.Description),
+			"artifact_id":           item.ArtifactID,
+			"installed_at":          item.InstalledAt,
+			"cleanup_action_id":     item.CleanupActionID,
+			"cleanup_action_status": cleanupStatus,
+			"cleanup_attestation":   cleanupAttestation,
+			"rollback_status":       string(item.RollbackStatus),
+			"detection_guidance":    inteltools.RedactText(item.DetectionGuidance),
+			"detection_rules":       rules,
+			"created_at":            item.CreatedAt,
+			"updated_at":            item.UpdatedAt,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": views})
+}
+
+func cleanupActionView(action domain.CleanupAction) map[string]any {
+	return map[string]any{
+		"id":                 action.ID,
+		"engagement_id":      action.EngagementID,
+		"run_id":             action.RunID,
+		"kind":               string(action.Kind),
+		"target_ref":         inteltools.RedactText(action.TargetRef),
+		"command":            redactedJSONObject(action.CommandJSON),
+		"status":             string(action.Status),
+		"result_artifact_id": action.ResultArtifactID,
+		"attestation":        redactedJSONObject(action.AttestationJSON),
+		"created_at":         action.CreatedAt,
+		"updated_at":         action.UpdatedAt,
+	}
 }
 
 func (s *Server) listRunCleanupActions(w http.ResponseWriter, r *http.Request) {
@@ -187,19 +267,59 @@ func (s *Server) listRunCleanupActions(w http.ResponseWriter, r *http.Request) {
 	}
 	views := make([]map[string]any, 0, len(actions))
 	for _, action := range actions {
-		views = append(views, map[string]any{
-			"id":                 action.ID,
-			"engagement_id":      action.EngagementID,
-			"run_id":             action.RunID,
-			"kind":               string(action.Kind),
-			"target_ref":         inteltools.RedactText(action.TargetRef),
-			"command":            redactedJSONObject(action.CommandJSON),
-			"status":             string(action.Status),
-			"result_artifact_id": action.ResultArtifactID,
-			"attestation":        redactedJSONObject(action.AttestationJSON),
-			"created_at":         action.CreatedAt,
-			"updated_at":         action.UpdatedAt,
-		})
+		views = append(views, cleanupActionView(action))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": views})
+}
+
+// getRunCleanup returns the run's cleanup actions plus a computed cleanup
+// attestation summary. Existing run stop/kill-switch paths drive the cleanup
+// orchestrator; this read endpoint never triggers side effects.
+func (s *Server) getRunCleanup(w http.ResponseWriter, r *http.Request) {
+	run, ok := s.loadRun(w, r)
+	if !ok {
+		return
+	}
+	actions, err := s.deps.Store.ListCleanupActionsByRun(r.Context(), run.ID)
+	if err != nil {
+		writeStoreErr(w, err, "run not found")
+		return
+	}
+	views := make([]map[string]any, 0, len(actions))
+	summary := make([]map[string]any, 0, len(actions))
+	counts := map[string]int{}
+	allDone := true
+	for _, action := range actions {
+		views = append(views, cleanupActionView(action))
+		status := string(action.Status)
+		counts[status]++
+		if action.Status != domain.CleanupStatusDone && action.Status != domain.CleanupStatusSkipped {
+			allDone = false
+		}
+		summary = append(summary, map[string]any{
+			"id":     action.ID,
+			"kind":   string(action.Kind),
+			"status": status,
+		})
+	}
+	attestation := map[string]any{
+		"run_id":        run.ID,
+		"engagement_id": run.EngagementID,
+		"all_done":      allDone,
+		"total":         len(actions),
+		"pending":       counts[string(domain.CleanupStatusPending)],
+		"running":       counts[string(domain.CleanupStatusRunning)],
+		"done":          counts[string(domain.CleanupStatusDone)],
+		"failed":        counts[string(domain.CleanupStatusFailed)],
+		"skipped":       counts[string(domain.CleanupStatusSkipped)],
+		"actions":       summary,
+		"generated_at":  s.deps.Now().UTC(),
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"run_id":        run.ID,
+		"engagement_id": run.EngagementID,
+		"all_done":      allDone,
+		"actions":       views,
+		"attestation":   attestation,
+	})
 }

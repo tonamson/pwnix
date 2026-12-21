@@ -76,6 +76,10 @@ func (s *Store) listAttackSteps(ctx context.Context, where, arg string) ([]domai
 }
 
 func (s *Store) listAttackStepsFiltered(ctx context.Context, where, arg, technique string, limit int) ([]domain.AttackStep, error) {
+	return s.listAttackStepsFilteredAll(ctx, where, arg, technique, "", "", limit)
+}
+
+func (s *Store) listAttackStepsFilteredAll(ctx context.Context, where, arg, technique, tactic, outcome string, limit int) ([]domain.AttackStep, error) {
 	if limit < 0 {
 		return nil, fmt.Errorf("attack step limit must be non-negative")
 	}
@@ -84,6 +88,14 @@ func (s *Store) listAttackStepsFiltered(ctx context.Context, where, arg, techniq
 	if technique != "" {
 		q += ` AND technique_id=?`
 		args = append(args, technique)
+	}
+	if tactic != "" {
+		q += ` AND tactic=?`
+		args = append(args, tactic)
+	}
+	if outcome != "" {
+		q += ` AND outcome=?`
+		args = append(args, outcome)
 	}
 	q += ` ORDER BY timestamp, id`
 	if limit > 0 {
@@ -128,6 +140,18 @@ func (s *Store) ListAttackStepsByEngagement(ctx context.Context, engagementID st
 // with an optional technique filter and SQL LIMIT.
 func (s *Store) ListAttackStepsByEngagementFiltered(ctx context.Context, engagementID, technique string, limit int) ([]domain.AttackStep, error) {
 	return s.listAttackStepsFiltered(ctx, "engagement_id=?", engagementID, technique, limit)
+}
+
+// ListAttackStepsByRunFilteredAll lists a run's attack steps filtered by
+// optional technique, tactic and outcome with a bounded SQL LIMIT.
+func (s *Store) ListAttackStepsByRunFilteredAll(ctx context.Context, runID, technique, tactic, outcome string, limit int) ([]domain.AttackStep, error) {
+	return s.listAttackStepsFilteredAll(ctx, "run_id=?", runID, technique, tactic, outcome, limit)
+}
+
+// ListAttackStepsByEngagementFilteredAll lists an engagement's attack steps
+// filtered by optional technique, tactic and outcome with a bounded SQL LIMIT.
+func (s *Store) ListAttackStepsByEngagementFilteredAll(ctx context.Context, engagementID, technique, tactic, outcome string, limit int) ([]domain.AttackStep, error) {
+	return s.listAttackStepsFilteredAll(ctx, "engagement_id=?", engagementID, technique, tactic, outcome, limit)
 }
 
 // ListAttackStepsForAssistant returns newest-first bounded attack steps for the

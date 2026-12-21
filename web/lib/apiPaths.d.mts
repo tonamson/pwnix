@@ -116,7 +116,18 @@ export type AssistantActionsQuery = {
 
 export type AttackStepsQuery = {
   technique?: string;
+  tactic?: string;
+  outcome?: string;
   limit?: number | string;
+};
+
+export type CloudResourcesQuery = {
+  status?: string;
+  provider?: string;
+};
+
+export type SessionsQuery = {
+  engagement_id?: string;
 };
 
 export type KBSearchQuery = {
@@ -280,6 +291,16 @@ export type ApiPaths = {
   labServices: (engagementId: string) => string;
   labServiceStop: (engagementId: string, serviceId: string) => string;
   labServiceActions: (engagementId: string, serviceId: string) => string;
+  serviceProfiles: () => string;
+  sessions: (params?: SessionsQuery) => string;
+  session: (id: string) => string;
+  sessionStop: (id: string) => string;
+  sessionRotate: (id: string) => string;
+  sessionActions: (id: string) => string;
+  sessionLogs: (id: string) => string;
+  cloudResources: (engagementId: string, params?: CloudResourcesQuery) => string;
+  cloudCredentialsVault: (engagementId: string) => string;
+  runCleanup: (runId: string) => string;
   oastSettings: () => string;
   trainingCaptureSettings: () => string;
   cveResearchSettings: () => string;

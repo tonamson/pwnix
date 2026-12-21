@@ -539,17 +539,28 @@ export default function LabClient() {
         <p className="text-sm text-muted">{t('subtitle')}</p>
       </div>
       {ready && token ? (
-        <Button
-          variant="secondary"
-          size="sm"
-          loading={settingsLoading || servicesLoading}
-          onClick={() => {
-            setRetryTick((value) => value + 1);
-            setReloadTick((value) => value + 1);
-          }}
-        >
-          {t('refresh')}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href={{
+              pathname: '/sessions',
+              query: selectedEngagementId ? {engagement_id: selectedEngagementId} : undefined,
+            }}
+            className="inline-flex items-center text-sm font-medium text-primary hover:underline"
+          >
+            {t('openSessionsC2')}
+          </Link>
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={settingsLoading || servicesLoading}
+            onClick={() => {
+              setRetryTick((value) => value + 1);
+              setReloadTick((value) => value + 1);
+            }}
+          >
+            {t('refresh')}
+          </Button>
+        </div>
       ) : null}
     </header>
   );
@@ -1007,6 +1018,24 @@ export default function LabClient() {
                             <div className="break-all font-mono text-xs text-muted">
                               {service.id}
                             </div>
+                            <div className="mt-1 flex flex-wrap gap-1">
+                              {service.lab_only ? (
+                                <Badge tone="danger">{t('badgeLabOnly')}</Badge>
+                              ) : null}
+                              {service.requires_lab_default ? (
+                                <Badge tone="warning">{t('badgeLabDefault')}</Badge>
+                              ) : null}
+                              {(service.capabilities ?? []).map((cap) => (
+                                <Badge key={cap} tone="warning">
+                                  {cap}
+                                </Badge>
+                              ))}
+                            </div>
+                            {service.credential_ref ? (
+                              <div className="mt-1 break-all font-mono text-[11px] text-muted">
+                                {t('credentialRef')}: {service.credential_ref}
+                              </div>
+                            ) : null}
                             {service.last_error ? (
                               <div className="mt-1 max-w-xs break-words text-xs text-danger">
                                 {service.last_error}

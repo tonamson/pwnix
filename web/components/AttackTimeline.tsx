@@ -8,20 +8,29 @@ import {
   Button,
   EmptyState,
   ErrorState,
+  Select,
   Skeleton,
   type BadgeTone,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
 import {
+  getRunCleanup,
   listRunAttackSteps,
   listRunCleanupActions,
   listRunPersistence,
   listRunPlaybookRuns,
 } from '@/lib/api';
+import {ATTACK_TACTICS, tacticKey} from '@/lib/servicesCloudUi.mjs';
 import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage, prettyJSON} from '@/lib/run';
 import {useToken} from '@/lib/token';
-import type {AttackStep, CleanupActionView, PersistenceItem, PlaybookRun} from '@/lib/types';
+import type {
+  AttackStep,
+  CleanupActionView,
+  PersistenceItem,
+  PlaybookRun,
+  RunCleanupReport,
+} from '@/lib/types';
 
 type TimelineData = {
   playbookRuns: PlaybookRun[];
@@ -133,6 +142,8 @@ export default function AttackTimeline({runId}: {runId: string}) {
   const locale = useLocale();
   const {token, ready} = useToken();
   const [data, setData] = useState<TimelineData>(EMPTY);
+  const [cleanupReport, setCleanupReport] = useState<RunCleanupReport | null>(null);
+  const [tacticFilter, setTacticFilter] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [retryTick, setRetryTick] = useState(0);
@@ -140,6 +151,7 @@ export default function AttackTimeline({runId}: {runId: string}) {
   useEffect(() => {
     if (!ready || !token || !runId) {
       setData(EMPTY);
+      setCleanupReport(null);
       setLoading(false);
       setLoadError('');
       return;
@@ -150,24 +162,32 @@ export default function AttackTimeline({runId}: {runId: string}) {
     setLoadError('');
     void Promise.all([
       listRunPlaybookRuns(runId, {signal}),
-      listRunAttackSteps(runId, {}, {signal}),
+      listRunAttackSteps(runId, tacticFilter ? {tactic: tacticFilter} : {}, {signal}),
       listRunPersistence(runId, {signal}),
       listRunCleanupActions(runId, {signal}),
+      getRunCleanup(runId, {signal}),
     ])
-      .then(([playbookRuns, attackSteps, persistence, cleanup]) => {
+      .then(([playbookRuns, attackSteps, persistence, cleanup, cleanupData]) => {
         if (signal.aborted) return;
         setData({playbookRuns, attackSteps, persistence, cleanup});
+        setCleanupReport(cleanupData);
       })
       .catch((err) => {
         if (signal.aborted) return;
         setLoadError(errorMessage(err));
         setData(EMPTY);
+        setCleanupReport(null);
       })
       .finally(() => {
         if (!signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [ready, token, runId, retryTick]);
+  }, [ready, token, runId, tacticFilter, retryTick]);
+
+  const tacticText = (tactic: string) => {
+    const key = tacticKey(tactic);
+    return key ? t(key as 'tacticDiscovery') : humanizeEnum(tactic);
+  };
 
   const hasData = useMemo(
     () =>
@@ -200,7 +220,24 @@ export default function AttackTimeline({runId}: {runId: string}) {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-end gap-2">
+      <div className="flex flex-wrap items-end justify-end gap-2">
+        <div className="min-w-44 space-y-1">
+          <label htmlFor="attack-tactic-filter" className="block text-xs font-medium text-muted">
+            {t('filterTactic')}
+          </label>
+          <Select
+            id="attack-tactic-filter"
+            value={tacticFilter}
+            onChange={(event) => setTacticFilter(event.target.value)}
+          >
+            <option value="">{t('allTactics')}</option>
+            {ATTACK_TACTICS.map((tactic) => (
+              <option key={tactic} value={tactic}>
+                {tacticText(tactic)}
+              </option>
+            ))}
+          </Select>
+        </div>
         <Link
           href={{pathname: '/runs', query: {id: runId}}}
           className="text-sm text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -314,11 +351,14 @@ export default function AttackTimeline({runId}: {runId: string}) {
                             <Badge tone={outcomeTone(step.outcome)}>
                               {outcomeLabel(t, step.outcome)}
                             </Badge>
+                            {step.defense_evasion || step.tactic === 'defense-evasion' ? (
+                              <Badge tone="warning">{t('evasion')}</Badge>
+                            ) : null}
                           </div>
                           <dl className="mt-1 grid gap-x-4 gap-y-1 text-xs sm:grid-cols-3">
                             <div>
                               <dt className="inline text-muted">{t('tactic')}: </dt>
-                              <dd className="inline break-words text-text">{step.tactic}</dd>
+                              <dd className="inline break-words text-text">{tacticText(step.tactic)}</dd>
                             </div>
                             <div>
                               <dt className="inline text-muted">{t('target')}: </dt>
@@ -355,10 +395,24 @@ export default function AttackTimeline({runId}: {runId: string}) {
                   <li key={item.id} className="rounded-card border border-border bg-surface-2/40 px-3 py-2.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs text-primary">{item.technique_id}</span>
+                      {item.technique_name ? (
+                        <span className="break-words text-xs text-muted">{item.technique_name}</span>
+                      ) : null}
                       <span className="break-words text-sm text-text">{item.target}</span>
+                      {item.tactic ? (
+                        <Badge tone={item.evasion ? 'warning' : 'neutral'}>
+                          {tacticText(item.tactic)}
+                        </Badge>
+                      ) : null}
+                      {item.evasion ? <Badge tone="warning">{t('evasion')}</Badge> : null}
                       <Badge tone={statusTone(item.rollback_status)}>
                         {t('rollbackStatus')}: {rollbackLabel(t, item.rollback_status)}
                       </Badge>
+                      {item.cleanup_action_status ? (
+                        <Badge tone={statusTone(item.cleanup_action_status)}>
+                          {t('cleanupActionStatus')}: {cleanupStatusLabel(t, item.cleanup_action_status)}
+                        </Badge>
+                      ) : null}
                     </div>
                     {item.description ? (
                       <p className="mt-1 break-words text-xs text-muted">{item.description}</p>
@@ -367,6 +421,22 @@ export default function AttackTimeline({runId}: {runId: string}) {
                       <p className="mt-1 break-words text-xs text-muted">
                         {item.detection_guidance}
                       </p>
+                    ) : null}
+                    {(item.detection_rules ?? []).length > 0 ? (
+                      <div className="mt-1">
+                        <p className="text-xs font-medium uppercase tracking-wide text-muted">
+                          {t('detectionRules')}
+                        </p>
+                        <ul className="mt-0.5 space-y-1 text-xs text-muted">
+                          {(item.detection_rules ?? []).map((rule) => (
+                            <li key={rule.id} className="break-words">
+                              <span className="font-mono text-text">{rule.source}</span>:{' '}
+                              {rule.name}
+                              {rule.description ? ` — ${rule.description}` : ''}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
                     ) : null}
                   </li>
                 ))}
@@ -379,6 +449,22 @@ export default function AttackTimeline({runId}: {runId: string}) {
               <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
                 {t('cleanup')}
               </h3>
+              {cleanupReport ? (
+                <div className="flex flex-wrap items-center gap-2 rounded-card border border-border bg-surface-2/40 px-3 py-2 text-xs">
+                  <Badge tone={cleanupReport.all_done ? 'success' : 'warning'}>
+                    {cleanupReport.all_done ? t('cleanupAllDone') : t('cleanupIncomplete')}
+                  </Badge>
+                  <span className="text-muted">
+                    {t('cleanupSummary')}: {t('cleanupTotal')} {cleanupReport.attestation?.total ?? data.cleanup.length}
+                  </span>
+                  <span className="text-muted">
+                    {t('cleanupDoneCount')} {cleanupReport.attestation?.done ?? 0}
+                  </span>
+                  <span className="text-muted">
+                    {t('cleanupFailedCount')} {cleanupReport.attestation?.failed ?? 0}
+                  </span>
+                </div>
+              ) : null}
               <ul className="space-y-2">
                 {data.cleanup.map((action) => (
                   <li key={action.id} className="rounded-card border border-border bg-surface-2/40 px-3 py-2.5">

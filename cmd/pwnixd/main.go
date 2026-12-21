@@ -47,6 +47,7 @@ import (
 	"pwnix/internal/reaadapter"
 	"pwnix/internal/report"
 	"pwnix/internal/secrets"
+	"pwnix/internal/services"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
 	"pwnix/internal/verify"
@@ -274,6 +275,14 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	if _, err := cloudBroker.MigrateLegacyCloudCredentials(context.Background()); err != nil {
 		return api.Deps{}, fmt.Errorf("rtd: migrate cloud credentials: %w", err)
 	}
+	// rtd-side services.Manager handles profile validation, shared step-up
+	// approval request/consume, caps and service session enrollment; runtime
+	// workloads are dispatched by rtw through queued session_op jobs.
+	servicesManager := &services.Manager{
+		Store: st, Vault: vaultSvc, Redactor: redactor, Caps: capTracker,
+		Approvals: services.NewSharedApprovals(approvalSvc, time.Now),
+		Registry:  services.BuiltinRegistry(), Now: time.Now,
+	}
 	// rtd only reads/promotes/deletes the distiller corpus and enqueues compile
 	// jobs; rtw owns the provider gateway and actual compilation.
 	distillSvc := &distill.Service{
@@ -310,6 +319,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		// rtd enqueues lab_service_stop jobs on the same SQLite queue that rtw
 		// claims from; it never touches dind or lab runners.
 		LabCommander:        runEngine,
+		Services:            servicesManager,
 		Vault:               vaultSvc,
 		Verify:              verifySvc,
 		Approvals:           approvalSvc,

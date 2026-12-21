@@ -104,6 +104,9 @@ import type {
   CloudCredential,
   CloudCredentialInput,
   CloudCredentialRevokeResponse,
+  CloudCredentialVaultView,
+  CloudResource,
+  CloudResourcesQuery,
   CloudSettings,
   CloudSettingsInput,
   CredentialInput,
@@ -188,6 +191,15 @@ import type {
   RateLimitSettingsInput,
   REAAnalysis,
   REAAnalysisCreateInput,
+  RunCleanupReport,
+  ServiceProfile,
+  ServiceSession,
+  ServiceSessionAction,
+  ServiceSessionActionInput,
+  ServiceSessionActionResponse,
+  ServiceSessionCreateInput,
+  ServiceSessionResponse,
+  SessionRotateResponse,
   REAAnalysisCreateResponse,
   REAProviderProfile,
   REASettingsResponse,
@@ -1143,6 +1155,107 @@ export function getLabServiceActions(
 export const listLabServiceActions = getLabServiceActions;
 
 // ---------------------------------------------------------------------------
+// V2 U3 service profiles, sessions/C2 actions, cloud resources and cleanup
+// ---------------------------------------------------------------------------
+
+export function listServiceProfiles(
+  options: ApiRequestOptions = {},
+): Promise<ServiceProfile[]> {
+  return apiList<ServiceProfile>(apiPaths.serviceProfiles(), options);
+}
+
+export function listSessions(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<ServiceSession[]> {
+  return apiList<ServiceSession>(apiPaths.sessions({engagement_id: engagementId}), options);
+}
+
+export function createServiceSession(
+  input: ServiceSessionCreateInput,
+): Promise<ServiceSessionResponse> {
+  return apiFetch<ServiceSessionResponse>(apiPaths.sessions(), jsonInit('POST', input));
+}
+
+export function createSessionAction(
+  sessionId: string,
+  input: ServiceSessionActionInput,
+): Promise<ServiceSessionActionResponse> {
+  return apiFetch<ServiceSessionActionResponse>(
+    apiPaths.sessionActions(sessionId),
+    jsonInit('POST', input),
+  );
+}
+
+export function stopSession(
+  sessionId: string,
+  input: {approval_id?: string; approval_hash?: string} = {},
+): Promise<ServiceSessionResponse> {
+  return apiFetch<ServiceSessionResponse>(
+    apiPaths.sessionStop(sessionId),
+    jsonInit('POST', input),
+  );
+}
+
+export function rotateSession(
+  sessionId: string,
+  input: {approval_id?: string; approval_hash?: string} = {},
+): Promise<SessionRotateResponse> {
+  return apiFetch<SessionRotateResponse>(apiPaths.sessionRotate(sessionId), jsonInit('POST', input));
+}
+
+export function listSessionActions(
+  sessionId: string,
+  options: ApiRequestOptions = {},
+): Promise<ServiceSessionAction[]> {
+  return apiList<ServiceSessionAction>(apiPaths.sessionActions(sessionId), options);
+}
+
+export function getSessionLogs(
+  sessionId: string,
+  options: ApiRequestOptions = {},
+): Promise<string> {
+  const token = getToken();
+  const headers = new Headers();
+  headers.set('Accept', 'text/plain');
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const request = fetch(`${API_BASE}${apiPaths.sessionLogs(sessionId)}`, {
+    headers,
+    signal: options.signal,
+  }).then(async (response) => {
+    if (!response.ok) {
+      let text = '';
+      try {
+        text = await response.text();
+      } catch {
+        // ignore unreadable body
+      }
+      throw parseErrorEnvelope(response.status, text);
+    }
+    return response.text();
+  });
+  return request;
+}
+
+export function listCloudResources(
+  engagementId: string,
+  params: CloudResourcesQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<CloudResource[]> {
+  return apiList<CloudResource>(apiPaths.cloudResources(engagementId, params), options);
+}
+
+export function listCloudCredentialsVault(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<CloudCredentialVaultView[]> {
+  return apiList<CloudCredentialVaultView>(
+    apiPaths.cloudCredentialsVault(engagementId),
+    options,
+  );
+}
+
+// ---------------------------------------------------------------------------
 // V3 Campaign Concierge
 // ---------------------------------------------------------------------------
 
@@ -1730,6 +1843,13 @@ export function listRunCleanupActions(
   options: ApiRequestOptions = {},
 ): Promise<CleanupActionView[]> {
   return apiList<CleanupActionView>(apiPaths.runCleanupActions(runId), options);
+}
+
+export function getRunCleanup(
+  runId: string,
+  options: ApiRequestOptions = {},
+): Promise<RunCleanupReport> {
+  return apiFetch<RunCleanupReport>(apiPaths.runCleanup(runId), {signal: options.signal});
 }
 
 // ---------------------------------------------------------------------------
