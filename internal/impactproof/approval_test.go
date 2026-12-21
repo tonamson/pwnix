@@ -395,6 +395,27 @@ func (e *approvalEnv) deleteScopeRule(t *testing.T, id string) {
 	require.NoError(t, e.st.DeleteScopeRule(e.ctx, id))
 }
 
+func (e *approvalEnv) setFindingEvidenceScope(t *testing.T, lab *labSetup, sourceRef, findingProv, captureProv string) {
+	t.Helper()
+	_, err := e.st.DB().ExecContext(e.ctx,
+		`UPDATE crypto_wallet_findings SET source_ref=?, provenance_json=? WHERE id=?`,
+		sourceRef, findingProv, lab.finding.ID)
+	require.NoError(t, err)
+	_, err = e.st.DB().ExecContext(e.ctx,
+		`UPDATE target_evidence SET source_ref=?, provenance_json=? WHERE id=?`,
+		sourceRef, captureProv, lab.finding.EvidenceID)
+	require.NoError(t, err)
+}
+
+func (e *approvalEnv) setProofSourceRef(t *testing.T, proofID, sourceRef string) {
+	t.Helper()
+	proof, err := e.st.GetCryptoProofRun(e.ctx, proofID)
+	require.NoError(t, err)
+	proof.SourceRef = sourceRef
+	proof.UpdatedAt = e.now
+	require.NoError(t, e.st.UpdateCryptoProofRun(e.ctx, *proof))
+}
+
 func requireEventKind(t *testing.T, st *store.Store, kind string) []domain.Event {
 	t.Helper()
 	evs, err := st.ListEventsFiltered(context.Background(), store.EventFilter{Kind: kind, Limit: 100})
@@ -847,6 +868,142 @@ func TestScopeBindsProofTargetAndUsesMatcher(t *testing.T) {
 		_, err = env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
 		require.ErrorIs(t, err, impactproof.ErrScopeDenied)
 	})
+
+	t.Run("out-of-scope finding with in-scope proof source rejected", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.setFindingEvidenceScope(t, lab,
+			"https://evil.example/finding", `{"url":"https://evil.example/finding"}`, `{"url":"https://evil.example/finding"}`)
+		env.setProofSourceRef(t, lab.proof.ID, "https://target.example/in-scope")
+		_, err := env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrScopeDenied)
+	})
+
+	t.Run("conflicting in-scope provenance hosts rejected", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		require.NoError(t, env.st.AddScopeRule(env.ctx, domain.ScopeRule{
+			ID: "scope-other", EngagementID: env.eng.ID, Type: domain.ScopeDomain,
+			Value: "other.example", CreatedAt: env.now,
+		}))
+		env.setFindingEvidenceScope(t, lab,
+			lab.finding.SourceRef, `{"url":"https://other.example/claim"}`, `{"test":"v5-t8"}`)
+		_, err := env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrScopeDenied)
+	})
+
+	t.Run("consistent in-scope finding and provenance pass", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.setFindingEvidenceScope(t, lab,
+			"https://target.example/finding",
+			`{"url":"https://target.example/claim","target":"target.example"}`,
+			`{"url":"https://target.example/evidence"}`)
+		res := env.requestApprovals(t, lab.proof, impactproof.ApprovalBinding{})
+		require.NotEmpty(t, res.ToolApprovalID)
+	})
+
+	t.Run("explicit port 8443 does not match port 443 rule", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.deleteScopeRule(t, "scope-v5-t8")
+		require.NoError(t, env.st.AddScopeRule(env.ctx, domain.ScopeRule{
+			ID: "scope-443", EngagementID: env.eng.ID, Type: domain.ScopeDomain,
+			Value: "target.example", Ports: "443", CreatedAt: env.now,
+		}))
+		env.setFindingEvidenceScope(t, lab,
+			"https://target.example:8443/finding", `{}`, `{}`)
+		_, err := env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrScopeDenied)
+	})
+
+	t.Run("explicit host:port 8443 does not match port 443 rule", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.deleteScopeRule(t, "scope-v5-t8")
+		require.NoError(t, env.st.AddScopeRule(env.ctx, domain.ScopeRule{
+			ID: "scope-443", EngagementID: env.eng.ID, Type: domain.ScopeDomain,
+			Value: "target.example", Ports: "443", CreatedAt: env.now,
+		}))
+		env.setFindingEvidenceScope(t, lab, "target.example:8443", `{}`, `{}`)
+		_, err := env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrScopeDenied)
+	})
+
+	t.Run("no-port host matches default https/http ports", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.deleteScopeRule(t, "scope-v5-t8")
+		require.NoError(t, env.st.AddScopeRule(env.ctx, domain.ScopeRule{
+			ID: "scope-443", EngagementID: env.eng.ID, Type: domain.ScopeDomain,
+			Value: "target.example", Ports: "443", CreatedAt: env.now,
+		}))
+		env.setFindingEvidenceScope(t, lab, "target.example", `{}`, `{}`)
+		res := env.requestApprovals(t, lab.proof, impactproof.ApprovalBinding{})
+		require.NotEmpty(t, res.ToolApprovalID)
+	})
+
+	t.Run("scanner/lab artifact finding passes with authorized engagement scope", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.setFindingEvidenceScope(t, lab,
+			"app_artifact:res/config.json",
+			`{"source":"app_artifact","path":"res/config.json","artifact_id":"art-1"}`,
+			`{"source":"app_artifact","path":"res/config.json","artifact_id":"art-1"}`)
+		res := env.requestApprovals(t, lab.proof, impactproof.ApprovalBinding{})
+		require.NotEmpty(t, res.ToolApprovalID)
+	})
+
+	t.Run("injected matcher denying engagement scope fails for artifact proof", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.setFindingEvidenceScope(t, lab,
+			"app_artifact:res/config.json",
+			`{"source":"app_artifact","path":"res/config.json"}`, `{}`)
+		matcher, err := scope.Compile([]domain.ScopeRule{{
+			ID: "injected-deny", EngagementID: env.eng.ID, Type: domain.ScopeDomain, Value: "other.example",
+		}})
+		require.NoError(t, err)
+		env.svc.Scope = matcher
+		_, err = env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrScopeDenied)
+	})
+
+	t.Run("injected matcher allowing engagement scope passes artifact proof", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.setFindingEvidenceScope(t, lab,
+			"app_artifact:res/config.json",
+			`{"source":"app_artifact","path":"res/config.json"}`, `{}`)
+		matcher, err := scope.Compile([]domain.ScopeRule{{
+			ID: "injected-allow", EngagementID: env.eng.ID, Type: domain.ScopeDomain, Value: "target.example",
+		}})
+		require.NoError(t, err)
+		env.svc.Scope = matcher
+		res := env.requestApprovals(t, lab.proof, impactproof.ApprovalBinding{})
+		require.NotEmpty(t, res.ToolApprovalID)
+	})
+
+	t.Run("proof source ref cannot introduce network target for artifact proof", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.setFindingEvidenceScope(t, lab,
+			"app_artifact:res/config.json",
+			`{"source":"app_artifact","path":"res/config.json"}`, `{}`)
+		env.setProofSourceRef(t, lab.proof.ID, "https://target.example/injected")
+		_, err := env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrScopeDenied)
+	})
+
+	t.Run("out-of-scope network candidate rejected", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.setFindingEvidenceScope(t, lab,
+			"app_artifact:res/config.json",
+			`{"url":"https://evil.example/exfil"}`, `{}`)
+		_, err := env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrScopeDenied)
+	})
 }
 
 func TestCryptoCapsAccountingAndInvalidation(t *testing.T) {
@@ -874,6 +1031,29 @@ func TestCryptoCapsAccountingAndInvalidation(t *testing.T) {
 		require.NoError(t, gerr)
 		require.True(t, still.ConsumedAt.IsZero())
 		require.Equal(t, 0, first.state.sendRawCallsCount())
+	})
+
+	t.Run("unrelated unlinked capture excluded from caps", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		unrelated, err := env.ev.Capture(env.ctx, evidence.CaptureRequest{
+			EngagementID: env.eng.ID, Class: domain.SecretClassTargetEvidence,
+			Kind: domain.EvidenceKindTxProof, Format: "json",
+			Source: "unrelated.config", SourceRef: "https://other.example/unrelated-capture",
+			Data: bytes.Repeat([]byte("U"), 256), ProvenanceJSON: json.RawMessage(`{}`),
+			CapturedBy: "operator",
+		})
+		require.NoError(t, err)
+		require.Equal(t, int64(256), unrelated.SizeBytes)
+		// Linked finding capture is 32 bytes; the 256-byte unlinked capture with
+		// empty RunID must not trip the per-proof capture/run caps.
+		env.setCapsJSON(t, `{"max_capture_bytes":64,"max_run_evidence_bytes":64}`)
+		res := env.requestApprovals(t, lab.proof, impactproof.ApprovalBinding{})
+		require.NotEmpty(t, res.ToolApprovalID)
+		// Lowering the cap below the linked capture size still blocks.
+		env.setCapsJSON(t, `{"max_capture_bytes":16}`)
+		_, err = env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrCapsExceeded)
 	})
 
 	t.Run("max capture bytes cap enforced and invalidates approval", func(t *testing.T) {

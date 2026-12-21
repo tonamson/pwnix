@@ -68,14 +68,14 @@ func TestCustodyHashChainExemption(t *testing.T) {
 	// key values never enter metadata.
 	err = env.svc.AppendCustodyEntry(env.ctx, lab.proof.ID, captureID, domain.EvidenceCustodySigned,
 		"tr_custody_test", "approval-tool-1", map[string]any{
-			"plan_id":      lab.plan.ID,
-			"intent_hash":  lab.plan.IntentHash,
-			"plan_hash":    lab.plan.PlanHash,
-			"signing_mode": "test",
-			"tx_hash":      "0x" + strings.Repeat("ab", 32),
-			"created_at":   env.now.Format(time.RFC3339Nano),
-			"attempt":      1,
-			"dry_run":      false,
+			"plan_id":          lab.plan.ID,
+			"intent_hash":      lab.plan.IntentHash,
+			"plan_hash":        lab.plan.PlanHash,
+			"plaintext_sha256": lab.finding.RawSHA256,
+			"signing_mode":     "test",
+			"created_at":       env.now.Format(time.RFC3339Nano),
+			"attempt":          1,
+			"dry_run":          false,
 		})
 	require.NoError(t, err)
 	entries, err = env.svc.ReadCustody(env.ctx, captureID)
@@ -85,20 +85,32 @@ func TestCustodyHashChainExemption(t *testing.T) {
 	require.Equal(t, entries[1].Hash, entries[2].HashPrev)
 	require.Contains(t, entries[2].MetadataJSON, lab.proof.ID)
 	require.Contains(t, entries[2].MetadataJSON, "tr_custody_test")
+	require.Contains(t, entries[2].MetadataJSON, lab.finding.RawSHA256)
 	require.NotContains(t, entries[2].MetadataJSON, string(env.rawKey))
 	require.NotContains(t, entries[2].MetadataJSON, hex.EncodeToString(env.rawKey))
 
 	// Disallowed metadata fields/actions and raw/sensitive values under any key
 	// fail closed without appending a custody entry.
 	rawKeyHex := "0x" + hex.EncodeToString(env.rawKey)
+	plainKeyHex := hex.EncodeToString(env.rawKey)
+	wifP2PKH := "5" + strings.Repeat("Hn", 25)
+	wifCompressed := "K" + strings.Repeat("L", 51)
+	base64URLKey := "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abc"
 	for name, metadata := range map[string]map[string]any{
-		"unknown key":                 {"note": "details"},
-		"raw private key hex in id":   {"plan_id": rawKeyHex},
-		"raw private key hex in hash": {"intent_hash": rawKeyHex},
-		"seed phrase in token":        {"signing_mode": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"},
-		"operator sentinel in reason": {"reason": operatorSentinel},
-		"raw capture bytes in id":     {"plan_id": string(env.rawKey)},
-		"private key pem":             {"reason": "-----BEGIN PRIVATE KEY-----"},
+		"unknown key":                     {"note": "details"},
+		"raw private key hex in id":       {"plan_id": rawKeyHex},
+		"plain 64-hex key in intent hash": {"intent_hash": plainKeyHex},
+		"plain 64-hex key in plan hash":   {"plan_hash": plainKeyHex},
+		"raw private key 0x in hash":      {"intent_hash": rawKeyHex},
+		"removed tx_hash field":           {"tx_hash": "0x" + strings.Repeat("ab", 32)},
+		"removed signed_tx_sha field":     {"signed_tx_sha": strings.Repeat("cd", 32)},
+		"WIF P2PKH in id":                 {"plan_id": wifP2PKH},
+		"WIF compressed in reason":        {"reason": wifCompressed},
+		"base64url key in id":             {"plan_id": base64URLKey},
+		"seed phrase in token":            {"signing_mode": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"},
+		"operator sentinel in reason":     {"reason": operatorSentinel},
+		"raw capture bytes in id":         {"plan_id": string(env.rawKey)},
+		"private key pem":                 {"reason": "-----BEGIN PRIVATE KEY-----"},
 	} {
 		t.Run("reject "+name, func(t *testing.T) {
 			err := env.svc.AppendCustodyEntry(env.ctx, lab.proof.ID, captureID, domain.EvidenceCustodyRetained,

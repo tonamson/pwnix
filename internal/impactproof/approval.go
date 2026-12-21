@@ -10,6 +10,7 @@ import (
 	"math/big"
 	"net"
 	"net/url"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
@@ -365,50 +366,142 @@ func validateApprovalBinding(pc *proofContext, binding ApprovalBinding) (bool, e
 	return mainnet, nil
 }
 
-func scopeTargetCandidates(pc *proofContext, finding *domain.CryptoWalletFinding, cap *domain.EvidenceCapture) []string {
-	var out []string
+var nonNetworkFileExts = map[string]bool{
+	".json": true, ".go": true, ".txt": true, ".pem": true, ".env": true,
+	".yaml": true, ".yml": true, ".xml": true, ".properties": true,
+	".conf": true, ".cfg": true, ".ini": true, ".db": true, ".sqlite": true,
+	".sql": true, ".zip": true, ".tar": true, ".gz": true, ".apk": true,
+	".ipa": true, ".js": true, ".mjs": true, ".cjs": true, ".ts": true,
+	".tsx": true, ".html": true, ".css": true, ".so": true, ".dll": true,
+	".dylib": true, ".bin": true, ".dat": true, ".key": true, ".keystore": true,
+	".log": true, ".md": true, ".sh": true, ".py": true, ".rb": true,
+	".java": true, ".class": true, ".dex": true, ".plist": true, ".p12": true,
+	".pfx": true, ".cer": true, ".crt": true, ".der": true, ".wif": true,
+	".backup": true, ".bak": true, ".tmp": true, ".lock": true, ".sum": true,
+	".mod": true, ".proto": true,
+}
+
+// isNetworkTargetLike classifies whether a candidate value is a network
+// target (URL/IP/CIDR/domain/host:port) that must be scope-authorized, as
+// opposed to a scanner/lab artifact ref or file path that is not a scope
+// target.
+func isNetworkTargetLike(raw string) bool {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return false
+	}
+	lower := strings.ToLower(t)
+	if strings.Contains(lower, "://") {
+		return true
+	}
+	if _, _, err := net.ParseCIDR(t); err == nil {
+		return true
+	}
+	if strings.ContainsAny(t, "/\\?#") {
+		return false
+	}
+	stripped := strings.TrimPrefix(strings.TrimSuffix(t, "]"), "[")
+	if net.ParseIP(stripped) != nil {
+		return true
+	}
+	if strings.Contains(t, ":") {
+		h, p, err := net.SplitHostPort(t)
+		if err != nil || strings.TrimSpace(h) == "" {
+			return false
+		}
+		pn, perr := strconv.Atoi(p)
+		return perr == nil && pn > 0 && pn <= 65535
+	}
+	if strings.ContainsAny(t, " \t\r\n") {
+		return false
+	}
+	if strings.HasPrefix(t, ".") || strings.HasSuffix(t, ".") || !strings.Contains(t, ".") {
+		return false
+	}
+	if nonNetworkFileExts[strings.ToLower(path.Ext(lower))] {
+		return false
+	}
+	labels := strings.Split(lower, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		for i, r := range label {
+			ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-'
+			if !ok || (r == '-' && (i == 0 || i == len(label)-1)) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func normalizeScopeCandidateHost(raw string) string {
+	host := scopeTargetHost(raw)
+	if host == "" {
+		return ""
+	}
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if ip := net.ParseIP(strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")); ip != nil {
+		return ip.String()
+	}
+	return host
+}
+
+type scopeCandidate struct {
+	Source string
+	Value  string
+	Host   string
+}
+
+func provenanceNetworkValues(raw string) []struct{ Key, Value string } {
+	var out []struct{ Key, Value string }
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+		return out
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return out
+	}
+	for _, key := range []string{"target", "url", "host", "domain", "source_url", "source_host"} {
+		if value, ok := obj[key].(string); ok && strings.TrimSpace(value) != "" {
+			out = append(out, struct{ Key, Value string }{Key: key, Value: strings.TrimSpace(value)})
+		}
+	}
+	return out
+}
+
+func collectEvidenceScopeCandidates(finding *domain.CryptoWalletFinding, cap *domain.EvidenceCapture) []scopeCandidate {
+	var out []scopeCandidate
 	seen := map[string]bool{}
-	add := func(v string) {
-		v = strings.TrimSpace(v)
-		if v == "" || seen[v] || len(v) > 2048 {
+	add := func(source, value string, forceNetwork bool) {
+		value = strings.TrimSpace(value)
+		if value == "" || len(value) > 2048 {
 			return
 		}
-		seen[v] = true
-		out = append(out, v)
+		if !forceNetwork && !isNetworkTargetLike(value) {
+			return
+		}
+		key := source + "\x00" + value
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, scopeCandidate{
+			Source: source, Value: value, Host: normalizeScopeCandidateHost(value),
+		})
 	}
 	if finding != nil {
-		add(finding.SourceRef)
+		add("finding.source_ref", finding.SourceRef, false)
+		for _, item := range provenanceNetworkValues(finding.ProvenanceJSON) {
+			add("finding.provenance."+item.Key, item.Value, true)
+		}
 	}
-	add(pc.proof.SourceRef)
 	if cap != nil {
-		add(cap.SourceRef)
-	}
-	for _, raw := range []string{
-		func() string {
-			if finding == nil {
-				return ""
-			}
-			return finding.ProvenanceJSON
-		}(),
-		func() string {
-			if cap == nil {
-				return ""
-			}
-			return cap.ProvenanceJSON
-		}(),
-	} {
-		trimmed := strings.TrimSpace(raw)
-		if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
-			continue
-		}
-		var obj map[string]any
-		if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
-			continue
-		}
-		for _, key := range []string{"target", "url", "host", "domain", "source_url", "source_host", "source_ref"} {
-			if s, ok := obj[key].(string); ok {
-				add(s)
-			}
+		add("capture.source_ref", cap.SourceRef, false)
+		for _, item := range provenanceNetworkValues(cap.ProvenanceJSON) {
+			add("capture.provenance."+item.Key, item.Value, true)
 		}
 	}
 	return out
@@ -426,12 +519,11 @@ func matchScopeTarget(m *scope.Matcher, raw string) bool {
 		return m.CheckURL(target).Allowed
 	}
 	if strings.ContainsAny(target, "/?#") {
-		if m.CheckURL("https://"+target).Allowed || m.CheckURL("http://"+target).Allowed {
-			return true
-		}
+		return m.CheckURL("https://"+target).Allowed || m.CheckURL("http://"+target).Allowed
 	}
 	host := target
 	port := 443
+	explicitPort := false
 	if h, p, err := net.SplitHostPort(target); err == nil {
 		pn, perr := strconv.Atoi(p)
 		if perr != nil || pn < 1 || pn > 65535 {
@@ -439,15 +531,23 @@ func matchScopeTarget(m *scope.Matcher, raw string) bool {
 		}
 		host = h
 		port = pn
+		explicitPort = true
+	} else if strings.Contains(target, ":") {
+		// Bracketed IPv6 literal without a port is not a host:port pair.
+		stripped := strings.TrimPrefix(strings.TrimSuffix(target, "]"), "[")
+		if net.ParseIP(stripped) == nil {
+			return false
+		}
+		host = stripped
 	}
 	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
-	if m.CheckHost(host, port).Allowed {
+	if explicitPort {
+		return m.CheckHost(host, port).Allowed
+	}
+	if m.CheckHost(host, 443).Allowed {
 		return true
 	}
-	if port != 443 && m.CheckHost(host, 443).Allowed {
-		return true
-	}
-	if port != 80 && m.CheckHost(host, 80).Allowed {
+	if m.CheckHost(host, 80).Allowed {
 		return true
 	}
 	return false
@@ -474,10 +574,76 @@ func scopeTargetHost(raw string) string {
 	return strings.TrimPrefix(strings.TrimSuffix(target, "]"), "[")
 }
 
-// validateScopeForProof binds the proof's evidence-backed finding/source to the
-// engagement scope matcher. It uses the injected Service.Scope matcher when
-// provided and requires an actual allow match for a proof target; unrelated
-// allow rules, empty scope and non-matchable proof sources fail closed.
+func firstScopeRulePort(raw string) string {
+	for _, part := range strings.Split(raw, ",") {
+		token := strings.TrimSpace(part)
+		if token == "" {
+			continue
+		}
+		if n, err := strconv.Atoi(token); err == nil && n > 0 && n <= 65535 {
+			return token
+		}
+	}
+	return ""
+}
+
+func scopeRuleProbeTarget(rule domain.ScopeRule) (string, bool) {
+	port := firstScopeRulePort(rule.Ports)
+	withPort := func(host string) string {
+		if port != "" {
+			return net.JoinHostPort(strings.TrimPrefix(strings.TrimSuffix(host, "]"), "["), port)
+		}
+		return host
+	}
+	switch rule.Type {
+	case domain.ScopeDomain:
+		value := strings.TrimSpace(rule.Value)
+		if value == "" {
+			return "", false
+		}
+		return withPort(value), true
+	case domain.ScopeWildcard:
+		value := strings.ToLower(strings.TrimSpace(rule.Value))
+		suffix := strings.TrimPrefix(value, "*.")
+		if suffix == "" || suffix == value {
+			return "", false
+		}
+		return withPort("scope-probe." + suffix), true
+	case domain.ScopeURL:
+		u, err := url.Parse(strings.TrimSpace(rule.Value))
+		if err != nil || u.Scheme == "" || u.Hostname() == "" {
+			return "", false
+		}
+		if port != "" {
+			u.Host = net.JoinHostPort(u.Hostname(), port)
+		}
+		return u.String(), true
+	case domain.ScopeIP:
+		value := strings.TrimSpace(rule.Value)
+		if net.ParseIP(value) == nil {
+			return "", false
+		}
+		return withPort(value), true
+	case domain.ScopeCIDR:
+		_, network, err := net.ParseCIDR(strings.TrimSpace(rule.Value))
+		if err != nil || network == nil || network.IP == nil {
+			return "", false
+		}
+		return withPort(network.IP.String()), true
+	default:
+		return "", false
+	}
+}
+
+// validateScopeForProof binds the proof's evidence-backed finding/capture and
+// source to the engagement scope matcher. All network target-like candidates
+// (finding/capture source refs, explicit provenance target/url/host/domain,
+// and network-like proof.SourceRef) must be consistent and in-scope. Non-network
+// scanner/lab artifact refs/file paths are not scope targets; for artifact/lab
+// proofs scope is authorized via the engagement's compiled valid allow rules
+// and same-engagement bound finding/evidence provenance. Proof.SourceRef can
+// never introduce or override a network scope target. Injected Service.Scope
+// is honored; unrelated/empty/contradictory scope fails closed.
 func (s *Service) validateScopeForProof(ctx context.Context, pc *proofContext, finding *domain.CryptoWalletFinding, cap *domain.EvidenceCapture) (string, error) {
 	st, err := s.requireStore()
 	if err != nil {
@@ -501,16 +667,70 @@ func (s *Service) validateScopeForProof(ctx context.Context, pc *proofContext, f
 	if matcher == nil {
 		return "", fmt.Errorf("%w: engagement requires approved scope rules or an injected matcher", ErrScopeDenied)
 	}
-	targets := scopeTargetCandidates(pc, finding, cap)
-	if len(targets) == 0 {
-		return "", fmt.Errorf("%w: proof has no scope-matchable target/source", ErrScopeDenied)
+	if finding == nil || cap == nil ||
+		finding.EngagementID != pc.proof.EngagementID ||
+		cap.EngagementID != pc.proof.EngagementID {
+		return "", fmt.Errorf("%w: finding/evidence scope binding is incomplete or crosses engagements", ErrScopeDenied)
 	}
-	for _, target := range targets {
-		if matchScopeTarget(matcher, target) {
-			return target, nil
+	candidates := collectEvidenceScopeCandidates(finding, cap)
+	proofSourceRef := strings.TrimSpace(pc.proof.SourceRef)
+	proofSourceNetwork := isNetworkTargetLike(proofSourceRef)
+
+	if len(candidates) > 0 {
+		boundHost := ""
+		boundValue := ""
+		for _, cand := range candidates {
+			if !matchScopeTarget(matcher, cand.Value) {
+				return "", fmt.Errorf("%w: network target candidate from %s is out of scope", ErrScopeDenied, cand.Source)
+			}
+			if cand.Host == "" {
+				return "", fmt.Errorf("%w: network target candidate from %s is invalid", ErrScopeDenied, cand.Source)
+			}
+			if boundHost == "" {
+				boundHost = cand.Host
+				boundValue = cand.Value
+				continue
+			}
+			if cand.Host != boundHost {
+				return "", fmt.Errorf("%w: conflicting scope target hosts", ErrScopeDenied)
+			}
+		}
+		if proofSourceNetwork {
+			if !matchScopeTarget(matcher, proofSourceRef) {
+				return "", fmt.Errorf("%w: proof source_ref network target is out of scope", ErrScopeDenied)
+			}
+			if normalizeScopeCandidateHost(proofSourceRef) != boundHost {
+				return "", fmt.Errorf("%w: proof source_ref conflicts with evidence scope target", ErrScopeDenied)
+			}
+		}
+		return boundValue, nil
+	}
+	if proofSourceNetwork {
+		return "", fmt.Errorf("%w: proof source_ref cannot introduce or override a network scope target", ErrScopeDenied)
+	}
+	// Non-network artifact/lab proof: authorize via the engagement's validated
+	// allow rules and same-engagement bound finding/evidence provenance.
+	sortedRules := append([]domain.ScopeRule(nil), rules...)
+	sort.SliceStable(sortedRules, func(i, j int) bool { return sortedRules[i].ID < sortedRules[j].ID })
+	type ruleProbe struct {
+		id     string
+		target string
+	}
+	var probes []ruleProbe
+	for _, r := range sortedRules {
+		if probe, ok := scopeRuleProbeTarget(r); ok {
+			probes = append(probes, ruleProbe{id: r.ID, target: probe})
 		}
 	}
-	return "", fmt.Errorf("%w: proof target/source is not authorized by engagement scope", ErrScopeDenied)
+	if len(probes) == 0 {
+		return "", fmt.Errorf("%w: artifact/lab proof requires a valid engagement scope allow rule", ErrScopeDenied)
+	}
+	for _, probe := range probes {
+		if matchScopeTarget(matcher, probe.target) {
+			return probe.target, nil
+		}
+	}
+	return "", fmt.Errorf("%w: engagement scope allow rules are not authorized by the active matcher", ErrScopeDenied)
 }
 
 // validateEngagementPolicy evaluates the engagement policy for the crypto
@@ -598,6 +818,53 @@ func proofRPCCalls(ctx context.Context, s *Service, proof domain.CryptoProofRun)
 		}
 	}
 	return 0, nil
+}
+
+func captureLinkedToProof(c domain.EvidenceCapture, proof *domain.CryptoProofRun, finding *domain.CryptoWalletFinding, findingCap *domain.EvidenceCapture) bool {
+	if proof == nil {
+		return false
+	}
+	if findingCap != nil && c.ID == findingCap.ID {
+		return true
+	}
+	if proof.RunID != "" && c.RunID == proof.RunID {
+		return true
+	}
+	if c.RunID != "" && c.RunID == proof.ID {
+		return true
+	}
+	if c.FindingID != "" && (c.FindingID == proof.KeyFindingID ||
+		(finding != nil && c.FindingID == finding.ID)) {
+		return true
+	}
+	if finding != nil {
+		if finding.SourceRef != "" && c.SourceRef == finding.SourceRef {
+			return true
+		}
+		if finding.ArtifactID != "" && (c.ArtifactID == finding.ArtifactID || c.SourceRef == finding.ArtifactID) {
+			return true
+		}
+	}
+	if proof.SourceRef != "" && (c.SourceRef == proof.SourceRef || c.ArtifactID == proof.SourceRef) {
+		return true
+	}
+	if findingCap != nil && findingCap.ArtifactID != "" && c.ArtifactID == findingCap.ArtifactID {
+		return true
+	}
+	return false
+}
+
+func linkedCaptureUsage(captures []domain.EvidenceCapture, proof *domain.CryptoProofRun, finding *domain.CryptoWalletFinding, findingCap *domain.EvidenceCapture) (maxCaptureBytes, totalBytes int64) {
+	for _, c := range captures {
+		if !c.PurgedAt.IsZero() || !captureLinkedToProof(c, proof, finding, findingCap) {
+			continue
+		}
+		if c.SizeBytes > maxCaptureBytes {
+			maxCaptureBytes = c.SizeBytes
+		}
+		totalBytes += c.SizeBytes
+	}
+	return maxCaptureBytes, totalBytes
 }
 
 func sumNativeAssets(chain Chain, assets []AssetAmount) (string, error) {
@@ -703,29 +970,11 @@ func (s *Service) validatePreconditions(ctx context.Context, pc *proofContext, n
 		return err
 	}
 	// Caps and time/allowlist snapshot re-evaluation.
-	runID := strings.TrimSpace(proof.RunID)
-	if runID == "" {
-		runID = proof.ID
-	}
 	captures, err := st.ListEvidenceCaptures(ctx, proof.EngagementID)
 	if err != nil {
 		return fmt.Errorf("%w: list evidence captures: %v", ErrCapsExceeded, err)
 	}
-	var maxCaptureBytes int64
-	var runEvidenceBytes int64
-	for _, c := range captures {
-		if !c.PurgedAt.IsZero() {
-			continue
-		}
-		if c.RunID != runID && c.RunID != proof.ID && c.RunID != "" &&
-			(proof.RunID == "" || c.RunID != proof.RunID) {
-			continue
-		}
-		if c.SizeBytes > maxCaptureBytes {
-			maxCaptureBytes = c.SizeBytes
-		}
-		runEvidenceBytes += c.SizeBytes
-	}
+	maxCaptureBytes, runEvidenceBytes := linkedCaptureUsage(captures, proof, finding, cap)
 	proofRuns, err := st.ListCryptoProofRuns(ctx, proof.EngagementID)
 	if err != nil {
 		return err

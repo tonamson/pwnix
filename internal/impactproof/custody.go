@@ -15,12 +15,11 @@ import (
 )
 
 var (
-	custodyIDPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
-	custodyTokenPattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9_:-]{0,63}$`)
-	custodyReasonPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$`)
-	custodyHex64Pattern    = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
-	custodyHashRefPattern  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	custodyBase58TxPattern = regexp.MustCompile(`^[1-9A-HJ-NP-Za-km-z]{64,128}$`)
+	custodyIDPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
+	custodyTokenPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9_:-]{0,63}$`)
+	custodyReasonPattern  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$`)
+	custodyHex64Pattern   = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	custodyHashRefPattern = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 )
 
 // custodyMetadataKeySpec is the strict allowlist of custody metadata fields.
@@ -35,15 +34,11 @@ var custodyMetadataKeySpec = map[string]string{
 	"evidence_id":       "id",
 	"approval_id":       "id",
 	"artifact_id":       "id",
-	"intent_hash":       "hash",
-	"plan_hash":         "hash",
-	"artifact_sha256":   "hash",
-	"plaintext_sha256":  "hash",
-	"ciphertext_sha256": "hash",
-	"custody_hash":      "hash",
-	"signed_tx_sha":     "hash",
-	"local_tx_hash":     "hash",
-	"tx_hash":           "txhash",
+	"intent_hash":       "derivedhash",
+	"plan_hash":         "derivedhash",
+	"artifact_sha256":   "derivedhash",
+	"plaintext_sha256":  "derivedhash",
+	"ciphertext_sha256": "derivedhash",
 	"signing_mode":      "token",
 	"mode":              "token",
 	"action":            "token",
@@ -72,6 +67,49 @@ func isAllHex(s string) bool {
 		}
 	}
 	return true
+}
+
+func isBase58Charset(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= '1' && r <= '9':
+		case r >= 'A' && r <= 'H':
+		case r >= 'J' && r <= 'N':
+		case r >= 'P' && r <= 'Z':
+		case r >= 'a' && r <= 'k':
+		case r >= 'm' && r <= 'z':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func looksLikeWIF(s string) bool {
+	if len(s) != 51 && len(s) != 52 {
+		return false
+	}
+	switch s[0] {
+	case '5', '9', 'K', 'L', 'c':
+		return isBase58Charset(s)
+	}
+	return false
+}
+
+func hasMixedCase(s string) bool {
+	upper, lower := false, false
+	for _, r := range s {
+		if r >= 'A' && r <= 'Z' {
+			upper = true
+		}
+		if r >= 'a' && r <= 'z' {
+			lower = true
+		}
+	}
+	return upper && lower
 }
 
 func (s *Service) scanCustodyMetadataString(key, value, captureSHA string, allowHashLike bool) error {
@@ -103,6 +141,12 @@ func (s *Service) scanCustodyMetadataString(key, value, captureSHA string, allow
 	if strings.Count(strings.TrimSpace(value), " ") >= 7 {
 		return fmt.Errorf("%w: custody metadata field %q contains a phrase/seed-like value", ErrCustodyInvalid, key)
 	}
+	if looksLikeWIF(value) {
+		return fmt.Errorf("%w: custody metadata field %q contains WIF/key-like material", ErrCustodyInvalid, key)
+	}
+	if hasMixedCase(value) && len(value) >= 32 {
+		return fmt.Errorf("%w: custody metadata field %q contains high-entropy/mixed-case key-like material", ErrCustodyInvalid, key)
+	}
 	if !allowHashLike {
 		stripped := value
 		if strings.HasPrefix(stripped, "0x") || strings.HasPrefix(stripped, "0X") {
@@ -111,6 +155,9 @@ func (s *Service) scanCustodyMetadataString(key, value, captureSHA string, allow
 		if len(stripped) >= 32 && isAllHex(stripped) {
 			return fmt.Errorf("%w: custody metadata field %q contains raw key-like hex material", ErrCustodyInvalid, key)
 		}
+		if len(value) >= 40 && isBase58Charset(value) {
+			return fmt.Errorf("%w: custody metadata field %q contains base58/key-like material", ErrCustodyInvalid, key)
+		}
 		if len(value) >= 64 {
 			return fmt.Errorf("%w: custody metadata field %q contains high-entropy/key-like material", ErrCustodyInvalid, key)
 		}
@@ -118,7 +165,15 @@ func (s *Service) scanCustodyMetadataString(key, value, captureSHA string, allow
 	return nil
 }
 
-func (s *Service) validateCustodyMetadata(metadata map[string]any, captureSHA string) error {
+func (s *Service) validateCustodyMetadata(metadata map[string]any, proof *domain.CryptoProofRun, cap *domain.EvidenceCapture) error {
+	expectedHashes := map[string]string{
+		"intent_hash":       proof.IntentHash,
+		"plan_hash":         proof.PlanHash,
+		"plaintext_sha256":  cap.PlaintextSHA256,
+		"ciphertext_sha256": cap.CiphertextSHA256,
+		"artifact_sha256":   cap.CiphertextSHA256,
+	}
+	captureSHA := cap.PlaintextSHA256
 	for key, value := range metadata {
 		spec, ok := custodyMetadataKeySpec[key]
 		if !ok {
@@ -133,29 +188,18 @@ func (s *Service) validateCustodyMetadata(metadata map[string]any, captureSHA st
 			if err := s.scanCustodyMetadataString(key, v, captureSHA, false); err != nil {
 				return err
 			}
-		case "hash":
+		case "derivedhash":
 			v, ok := value.(string)
 			if !ok {
-				return fmt.Errorf("%w: custody metadata field %q must be a hash string", ErrCustodyInvalid, key)
+				return fmt.Errorf("%w: custody metadata field %q must be a server-derived hash string", ErrCustodyInvalid, key)
+			}
+			expected, ok := expectedHashes[key]
+			if !ok || expected == "" || v != expected {
+				return fmt.Errorf("%w: custody metadata field %q must match the server-derived hash", ErrCustodyInvalid, key)
 			}
 			valid := custodyHashRefPattern.MatchString(v) || custodyHex64Pattern.MatchString(v)
 			if !valid {
 				return fmt.Errorf("%w: custody metadata field %q must be sha256:<64 hex> or 64 hex", ErrCustodyInvalid, key)
-			}
-			if err := s.scanCustodyMetadataString(key, v, captureSHA, true); err != nil {
-				return err
-			}
-		case "txhash":
-			v, ok := value.(string)
-			if !ok {
-				return fmt.Errorf("%w: custody metadata field %q must be a transaction hash string", ErrCustodyInvalid, key)
-			}
-			valid := custodyHex64Pattern.MatchString(v) || custodyBase58TxPattern.MatchString(v)
-			if strings.HasPrefix(v, "0x") || strings.HasPrefix(v, "0X") {
-				valid = custodyHex64Pattern.MatchString(v[2:])
-			}
-			if !valid {
-				return fmt.Errorf("%w: custody metadata field %q is not a supported transaction hash", ErrCustodyInvalid, key)
 			}
 			if err := s.scanCustodyMetadataString(key, v, captureSHA, true); err != nil {
 				return err
@@ -251,17 +295,21 @@ func (s *Service) AppendCustodyEntry(ctx context.Context, proofID, captureID str
 	}
 	// Validate caller-supplied values before adding server-owned linkage keys so
 	// a caller cannot smuggle raw material under a key later overwritten.
-	if err := s.validateCustodyMetadata(meta, cap.PlaintextSHA256); err != nil {
+	if err := s.validateCustodyMetadata(meta, proof, cap); err != nil {
 		return err
 	}
 	meta["proof_run_id"] = proof.ID
-	meta["intent_hash"] = proof.IntentHash
-	meta["plan_hash"] = proof.PlanHash
+	if strings.TrimSpace(proof.IntentHash) != "" {
+		meta["intent_hash"] = proof.IntentHash
+	}
+	if strings.TrimSpace(proof.PlanHash) != "" {
+		meta["plan_hash"] = proof.PlanHash
+	}
 	meta["engagement_id"] = proof.EngagementID
 	if strings.TrimSpace(transferID) != "" {
 		meta["transfer_id"] = transferID
 	}
-	if err := s.validateCustodyMetadata(meta, cap.PlaintextSHA256); err != nil {
+	if err := s.validateCustodyMetadata(meta, proof, cap); err != nil {
 		return err
 	}
 	metaJSON, err := json.Marshal(meta)
