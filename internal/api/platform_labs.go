@@ -417,6 +417,15 @@ type platformLabCreateRequest struct {
 	IAPFixtureID  string             `json:"iap_fixture_id,omitempty"`
 	Steps         []campaign.LabStep `json:"steps,omitempty"`
 	RequiredGoals []string           `json:"required_goals,omitempty"`
+	// Additive V3 lab spec fields (when kind is one of campaign.LabKind*).
+	SourceArtifactID      string                 `json:"source_artifact_id,omitempty"`
+	SourcePath            string                 `json:"source_path,omitempty"`
+	ServiceName           string                 `json:"service_name,omitempty"`
+	Port                  *int                   `json:"port,omitempty"`
+	SeedAccounts          []campaign.SeedAccount `json:"seed_accounts,omitempty"`
+	VictimBrowserRequired bool                   `json:"victim_browser_required,omitempty"`
+	Notes                 string                 `json:"notes,omitempty"`
+	PlanID                string                 `json:"plan_id,omitempty"`
 }
 
 func (s *Server) prevalidatePlatformLabBindings(r *http.Request, engagementID string, spec campaign.PlatformLabSpec) error {
@@ -477,6 +486,10 @@ func (s *Server) postPlatformLab(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	if campaign.ValidLabKind(req.Kind) {
+		s.postV3CampaignLab(w, r, engagementID, req)
+		return
+	}
 	spec := campaign.PlatformLabSpec{
 		Kind: req.Kind, TargetID: req.TargetID, AppArtifactID: req.AppArtifactID,
 		Profile: req.Profile, IAPFixtureID: req.IAPFixtureID,
@@ -531,18 +544,25 @@ func (s *Server) listPlatformLabs(w http.ResponseWriter, r *http.Request) {
 	red := s.v4Redactor()
 	out := make([]map[string]any, 0, len(labs))
 	for _, lab := range labs {
+		specView, specJSONView := campaignLabResponseSpec(lab.SpecJSON, red)
+		credRefs := parseJSONStringList(lab.CredentialsRefsJSON, red)
+		masked := make([]string, len(credRefs))
+		for i := range masked {
+			masked[i] = "[MASKED:lab_seed]"
+		}
 		out = append(out, map[string]any{
-			"id":                 lab.ID,
-			"engagement_id":      lab.EngagementID,
-			"plan_id":            lab.PlanID,
-			"source_artifact_id": lab.SourceArtifactID,
-			"status":             string(lab.Status),
-			"spec":               redactJSONValueForResponse(lab.SpecJSON, red),
-			"spec_json":          redactJSONRaw(lab.SpecJSON, red),
-			"runtime_refs":       redactJSONValueForResponse(lab.RuntimeRefsJSON, red),
-			"evidence_refs":      redactJSONValueForResponse(lab.EvidenceRefsJSON, red),
-			"created_at":         lab.CreatedAt,
-			"updated_at":         lab.UpdatedAt,
+			"id":                      lab.ID,
+			"engagement_id":           lab.EngagementID,
+			"plan_id":                 lab.PlanID,
+			"source_artifact_id":      lab.SourceArtifactID,
+			"status":                  string(lab.Status),
+			"spec":                    specView,
+			"spec_json":               specJSONView,
+			"credentials_refs_masked": masked,
+			"runtime_refs":            redactJSONValueForResponse(lab.RuntimeRefsJSON, red),
+			"evidence_refs":           redactJSONValueForResponse(lab.EvidenceRefsJSON, red),
+			"created_at":              lab.CreatedAt,
+			"updated_at":              lab.UpdatedAt,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": out})
@@ -582,8 +602,13 @@ func (s *Server) postPlatformLabAction(action string) http.HandlerFunc {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
-		enq, ok := s.deps.Engine.(CampaignLabEnqueuer)
-		if !ok || s.deps.Engine == nil {
+		enq := s.deps.CampaignLabEnqueuer
+		if enq == nil {
+			if candidate, ok := s.deps.Engine.(CampaignLabEnqueuer); ok {
+				enq = candidate
+			}
+		}
+		if enq == nil {
 			writeError(w, http.StatusServiceUnavailable, "unavailable", "platform lab enqueuer is not configured")
 			return
 		}
@@ -591,7 +616,9 @@ func (s *Server) postPlatformLabAction(action string) http.HandlerFunc {
 			EngagementID: engagementID, LabID: lab.ID,
 			PlanID: strings.TrimSpace(req.PlanID), Action: action,
 		}
+		platformSpec := false
 		if spec, perr := campaign.ParsePlatformLabSpec(lab.SpecJSON); perr == nil {
+			platformSpec = true
 			canonical, merr := campaign.MarshalPlatformLabSpec(spec)
 			if merr != nil {
 				writeV4Err(w, platform.Wrap(platform.CodeLabReplayUnavailable, merr, "invalid platform lab spec"), "platform lab not found")
@@ -599,6 +626,42 @@ func (s *Server) postPlatformLabAction(action string) http.HandlerFunc {
 			}
 			payload.LabKind = spec.Kind
 			payload.PlatformSpecJSON = canonical
+		}
+		// V3 lab replay requires an approved/running plan and a ready lab. V4
+		// platform labs keep their own chain preconditions inside the engine.
+		if action == "replay" && !platformSpec {
+			switch lab.Status {
+			case domain.LabReady, domain.LabRunning, domain.LabVerified:
+			default:
+				writeError(w, http.StatusConflict, "campaign_conflict", "campaign lab replay requires a ready lab")
+				return
+			}
+			planID := strings.TrimSpace(lab.PlanID)
+			if requested := strings.TrimSpace(req.PlanID); requested != "" {
+				if planID != "" && planID != requested {
+					writeError(w, http.StatusConflict, "campaign_conflict", "campaign lab plan_id does not match the stored lab plan")
+					return
+				}
+				planID = requested
+			}
+			if planID == "" {
+				writeError(w, http.StatusConflict, "campaign_conflict", "campaign lab replay requires an approved plan")
+				return
+			}
+			plan, perr := s.deps.Store.GetCampaignPlan(r.Context(), planID)
+			if errors.Is(perr, store.ErrNotFound) {
+				writeError(w, http.StatusConflict, "campaign_conflict", "campaign lab replay requires an approved plan")
+				return
+			}
+			if perr != nil {
+				writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+				return
+			}
+			if plan.EngagementID != engagementID || (plan.Status != domain.CampaignPlanApproved && plan.Status != domain.CampaignPlanRunning) {
+				writeError(w, http.StatusConflict, "campaign_conflict", "campaign lab replay requires an approved plan")
+				return
+			}
+			payload.PlanID = planID
 		}
 		jobID, err := enq.EnqueueCampaignLab(r.Context(), payload)
 		if err != nil {

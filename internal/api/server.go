@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"pwnix/internal/approval"
 	"pwnix/internal/artifacts"
+	"pwnix/internal/campaign"
 	"pwnix/internal/cloudbroker"
 	"pwnix/internal/curator"
 	"pwnix/internal/cveauto"
@@ -108,6 +109,13 @@ type Deps struct {
 	// Playbooks backs the U2 playbook catalog/run routes. Nil fails closed
 	// with 503 for catalog reads and run creation.
 	Playbooks *playbooks.Service
+	// V3 campaign concierge services. Nil campaign/coverage fails closed with
+	// 503 on campaign routes; legacy engagement routes remain unchanged.
+	Campaign            *campaign.Service
+	Coverage            *campaign.CoverageService
+	CampaignLab         *engine.LabService
+	CampaignNotify      *campaign.NotifyService
+	CampaignLabEnqueuer CampaignLabEnqueuer
 
 	// V4 platform/evidence operator APIs. Nil optional services fail closed
 	// or are derived from Store/Artifacts/Sealer where safe.
@@ -131,6 +139,13 @@ type Server struct {
 func New(deps Deps) *Server {
 	if deps.Now == nil {
 		deps.Now = time.Now
+	}
+	if deps.Store != nil {
+		if deps.Vault != nil && deps.Vault.Redactor != nil {
+			deps.Store.SetRedactor(deps.Vault.Redactor)
+		} else if deps.EvidenceStore != nil && deps.EvidenceStore.Base != nil {
+			deps.Store.SetRedactor(deps.EvidenceStore.Base)
+		}
 	}
 	if deps.KB == nil && deps.Store != nil {
 		deps.KB = kb.NewService(deps.Store, deps.Artifacts, deps.Now)
@@ -341,8 +356,24 @@ func New(deps Deps) *Server {
 			pr.Get("/fixtures/{id}/ledger", s.getIAPFixtureLedger)
 			pr.Post("/fixtures/{id}/reset", s.postIAPFixtureReset)
 		})
+		pr.Route("/api/v1/agents", func(pr chi.Router) {
+			pr.Get("/skills", s.listAgentSkills)
+		})
 		pr.Route("/api/v1/campaigns", func(pr chi.Router) {
+			pr.Get("/", s.listCampaigns)
+			pr.Post("/", s.createCampaign)
 			pr.Route("/{id}", func(pr chi.Router) {
+				pr.Get("/", s.getCampaign)
+				pr.Get("/briefs", s.listCampaignBriefs)
+				pr.Post("/briefs/{version}/confirm", s.confirmCampaignBrief)
+				pr.Get("/plans", s.listCampaignPlans)
+				pr.Post("/plans/{plan_id}/confirm", s.confirmCampaignPlan)
+				pr.Post("/scope-proposals/{proposal_id}/confirm", s.confirmCampaignScopeProposal)
+				pr.Post("/report-waiver", s.waiveCampaignReport)
+				pr.Get("/coverage", s.listCampaignCoverage)
+				pr.Get("/iterations", s.listCampaignIterations)
+				pr.Get("/triggers", s.listCampaignTriggers)
+				pr.Get("/events", s.campaignEvents)
 				pr.Get("/app-targets", s.listAppTargets)
 				pr.Post("/app-targets", s.postAppTarget)
 				pr.Post("/devices", s.postDevice)
@@ -351,6 +382,8 @@ func New(deps Deps) *Server {
 				pr.Post("/rea-analyses", s.postREAAnalysis)
 				pr.Get("/labs", s.listPlatformLabs)
 				pr.Post("/labs", s.postPlatformLab)
+				pr.Post("/labs/source", s.postCampaignLabSource)
+				pr.Post("/labs/{lab_id}/promote", s.promoteCampaignLabLive)
 				pr.Post("/labs/{lab_id}/start", s.postPlatformLabAction("start"))
 				pr.Post("/labs/{lab_id}/stop", s.postPlatformLabAction("stop"))
 				pr.Post("/labs/{lab_id}/replay", s.postPlatformLabAction("replay"))

@@ -20,7 +20,7 @@ func (s *Store) CreateEngagement(ctx context.Context, e domain.Engagement) error
 		return err
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO engagements (`+engagementCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		e.ID, e.Name, e.Client, e.ContractRef, e.AuthorizedBy, e.Notes,
+		e.ID, s.redactString(e.Name), s.redactString(e.Client), s.redactString(e.ContractRef), s.redactString(e.AuthorizedBy), s.redactString(e.Notes),
 		formatTime(e.ValidFrom), formatTime(e.ValidTo), string(e.Status),
 		formatTime(e.CreatedAt), formatTime(e.UpdatedAt),
 		string(e.Profile), string(e.Environment), string(e.TraceCaptureMode),
@@ -99,7 +99,7 @@ func (s *Store) UpdateEngagement(ctx context.Context, e domain.Engagement) error
 		return err
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE engagements SET name=?, client=?, contract_ref=?, authorized_by=?, notes=?, valid_from=?, valid_to=?, status=?, updated_at=?, profile=?, environment=?, trace_capture_mode=?, test_type=?, source_ref=? WHERE id=?`,
-		e.Name, e.Client, e.ContractRef, e.AuthorizedBy, e.Notes,
+		s.redactString(e.Name), s.redactString(e.Client), s.redactString(e.ContractRef), s.redactString(e.AuthorizedBy), s.redactString(e.Notes),
 		formatTime(e.ValidFrom), formatTime(e.ValidTo), string(e.Status),
 		formatTime(e.UpdatedAt), string(e.Profile), string(e.Environment), string(e.TraceCaptureMode),
 		string(e.TestType), e.SourceRef, e.ID)
@@ -126,6 +126,9 @@ func (s *Store) DeleteEngagement(ctx context.Context, id string) error {
 const scopeRuleCols = `id, engagement_id, type, value, ports, note, created_at`
 
 func (s *Store) AddScopeRule(ctx context.Context, r domain.ScopeRule) error {
+	r.Value = s.redactString(r.Value)
+	r.Ports = s.redactString(r.Ports)
+	r.Note = s.redactString(r.Note)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO scope_rules (`+scopeRuleCols+`) VALUES (?,?,?,?,?,?,?)`,
 		r.ID, r.EngagementID, string(r.Type), r.Value, r.Ports, r.Note, formatTime(r.CreatedAt))
 	return mapConstraintErr(err)

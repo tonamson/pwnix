@@ -42,7 +42,7 @@ func (e *Engine) CleanupRun(ctx context.Context, runID string) error {
 }
 
 func (e *Engine) cleanupPhase3Run(parent context.Context, runID, trigger string) error {
-	if e == nil || (e.Phase3Tools == nil && e.LabServices == nil && e.Cleanup == nil && e.Playbooks == nil) {
+	if e == nil {
 		return nil
 	}
 	if parent == nil {
@@ -51,6 +51,14 @@ func (e *Engine) cleanupPhase3Run(parent context.Context, runID, trigger string)
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(parent), phase3RunCleanupTimeout)
 	defer cancel()
 	var errs []error
+	if e.Store != nil && (trigger == "run_completed" || trigger == "run_failed" || trigger == "run_stopped") {
+		if run, err := e.Store.GetRun(cleanupCtx, runID); err == nil && isTerminalRun(run.Status) {
+			e.notifyCampaignReviewAfterTerminal(cleanupCtx, run.EngagementID, run.ID)
+		}
+	}
+	if e.Phase3Tools == nil && e.LabServices == nil && e.Cleanup == nil && e.Playbooks == nil {
+		return nil
+	}
 	if e.Phase3Tools != nil || e.LabServices != nil {
 		var cleanupErr error
 		switch {

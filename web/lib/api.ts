@@ -4,6 +4,7 @@ import {ApiError, parseErrorEnvelope} from '@/lib/apiErrors.mjs';
 import type {ApiErrorDetails} from '@/lib/apiErrors.mjs';
 import type {
   AutoVerifyRunsQuery,
+  CampaignCoverageQuery,
   CuratorRunsQuery,
   DistillDocsQuery,
   DistillIdeasQuery,
@@ -27,6 +28,27 @@ import type {
   AppArtifact,
   AppArtifactUploadInput,
   Approval,
+  CampaignBrief,
+  CampaignBriefConfirmInput,
+  CampaignConfirmResponse,
+  CampaignCoverageResponse,
+  CampaignCreateInput,
+  CampaignCreateResponse,
+  CampaignDetail,
+  CampaignIteration,
+  CampaignLab,
+  CampaignPlan,
+  CampaignPlanConfirmInput,
+  CampaignScopeConfirmInput,
+  CampaignSkillsResponse,
+  CampaignSummary,
+  CampaignLabCreateInput,
+  CampaignLabCreateResponse,
+  CampaignLabPromoteInput,
+  CampaignLabPromoteResponse,
+  CampaignLabSourceResponse,
+  CampaignTrigger,
+  CampaignWaiverInput,
   Artifact,
   Asset,
   AssetInput,
@@ -179,6 +201,7 @@ export {getToken, setToken};
 export {apiPaths};
 export type {
   AutoVerifyRunsQuery,
+  CampaignCoverageQuery,
   CuratorRunsQuery,
   DistillDocsQuery,
   DistillIdeasQuery,
@@ -1081,6 +1104,172 @@ export function getLabServiceActions(
 }
 
 export const listLabServiceActions = getLabServiceActions;
+
+// ---------------------------------------------------------------------------
+// V3 Campaign Concierge
+// ---------------------------------------------------------------------------
+
+export function listCampaigns(options: ApiRequestOptions = {}): Promise<CampaignSummary[]> {
+  return apiList<CampaignSummary>(apiPaths.campaigns(), options);
+}
+
+export function createCampaign(input: CampaignCreateInput): Promise<CampaignCreateResponse> {
+  return apiFetch<CampaignCreateResponse>(apiPaths.campaigns(), jsonInit('POST', input));
+}
+
+export function getCampaign(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<CampaignDetail> {
+  return apiFetch<CampaignDetail>(apiPaths.campaign(id), {signal: options.signal});
+}
+
+export function listCampaignBriefs(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<CampaignBrief[]> {
+  return apiList<CampaignBrief>(apiPaths.campaignBriefs(id), options);
+}
+
+export function confirmCampaignBrief(
+  id: string,
+  version: number,
+  input: CampaignBriefConfirmInput,
+): Promise<CampaignConfirmResponse> {
+  return apiFetch<CampaignConfirmResponse>(
+    apiPaths.campaignBriefConfirm(id, version),
+    jsonInit('POST', input),
+  );
+}
+
+export function listCampaignPlans(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<CampaignPlan[]> {
+  return apiList<CampaignPlan>(apiPaths.campaignPlans(id), options);
+}
+
+export function confirmCampaignPlan(
+  id: string,
+  planId: string,
+  input: CampaignPlanConfirmInput,
+): Promise<CampaignConfirmResponse> {
+  return apiFetch<CampaignConfirmResponse>(
+    apiPaths.campaignPlanConfirm(id, planId),
+    jsonInit('POST', input),
+  );
+}
+
+export function confirmCampaignScopeProposal(
+  id: string,
+  proposalId: string,
+  input: CampaignScopeConfirmInput = {},
+): Promise<CampaignConfirmResponse> {
+  return apiFetch<CampaignConfirmResponse>(
+    apiPaths.campaignScopeProposalConfirm(id, proposalId),
+    jsonInit('POST', input),
+  );
+}
+
+export function waiveCampaignReport(
+  id: string,
+  input: CampaignWaiverInput,
+): Promise<CampaignConfirmResponse> {
+  return apiFetch<CampaignConfirmResponse>(
+    apiPaths.campaignReportWaiver(id),
+    jsonInit('POST', input),
+  );
+}
+
+export function listCampaignCoverage(
+  id: string,
+  params: CampaignCoverageQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<CampaignCoverageResponse> {
+  return apiFetch<CampaignCoverageResponse>(apiPaths.campaignCoverage(id, params), {
+    signal: options.signal,
+  });
+}
+
+export function listCampaignIterations(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<CampaignIteration[]> {
+  return apiList<CampaignIteration>(apiPaths.campaignIterations(id), options);
+}
+
+export function listCampaignLabs(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<CampaignLab[]> {
+  return apiList<CampaignLab>(apiPaths.campaignLabs(id), options);
+}
+
+export function createCampaignLab(
+  id: string,
+  input: CampaignLabCreateInput,
+): Promise<CampaignLabCreateResponse> {
+  return apiFetch<CampaignLabCreateResponse>(apiPaths.campaignLabs(id), jsonInit('POST', input));
+}
+
+export async function uploadCampaignLabSource(
+  id: string,
+  file: File,
+): Promise<CampaignLabSourceResponse> {
+  const token = getToken();
+  const headers = new Headers();
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const form = new FormData();
+  form.append('file', file);
+  const response = await fetch(`${API_BASE}${apiPaths.campaignLabSource(id)}`, {
+    method: 'POST',
+    headers,
+    body: form,
+  });
+  if (!response.ok) {
+    await throwResponseError(response);
+  }
+  return (await response.json()) as CampaignLabSourceResponse;
+}
+
+export function promoteCampaignLab(
+  id: string,
+  labId: string,
+  input: CampaignLabPromoteInput,
+): Promise<CampaignLabPromoteResponse> {
+  return apiFetch<CampaignLabPromoteResponse>(
+    apiPaths.campaignLabPromote(id, labId),
+    jsonInit('POST', input),
+  );
+}
+
+export function campaignLabAction(
+  id: string,
+  labId: string,
+  action: 'start' | 'stop' | 'replay',
+): Promise<PlatformLabActionResponse> {
+  return apiFetch<PlatformLabActionResponse>(
+    apiPaths.campaignLabAction(id, labId, action),
+    jsonInit('POST', {}),
+  );
+}
+
+export function listCampaignTriggers(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<CampaignTrigger[]> {
+  return apiList<CampaignTrigger>(apiPaths.campaignTriggers(id), options);
+}
+
+export function listAgentSkills(
+  options: ApiRequestOptions = {},
+): Promise<CampaignSkillsResponse> {
+  return apiFetch<CampaignSkillsResponse>(apiPaths.agentSkills(), {
+    signal: options.signal,
+  });
+}
 
 // ---------------------------------------------------------------------------
 // Tools, artifacts, stats, logs

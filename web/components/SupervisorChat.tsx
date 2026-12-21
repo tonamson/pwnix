@@ -15,6 +15,7 @@ import {
 import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {subscribeSSE} from '@/lib/sse';
+import {closeSSESubscription} from '@/lib/campaign.mjs';
 import {useToken} from '@/lib/token';
 import type {Run, SupervisorMessage, SupervisorThread} from '@/lib/types';
 import {
@@ -306,7 +307,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     return () => {
       cancelled = true;
       if (timer) clearTimeout(timer);
-      subscription.close();
+      closeSSESubscription(subscription);
     };
   }, [thread?.id, engagementId, token, ready]);
 

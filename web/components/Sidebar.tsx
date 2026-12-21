@@ -8,6 +8,7 @@ import {Input, Modal} from '@/components/ui';
 export type NavIconName =
   | 'dashboard'
   | 'engagements'
+  | 'campaigns'
   | 'runs'
   | 'playbooks'
   | 'topology'
@@ -45,6 +46,7 @@ export const NAV_GROUPS: NavGroup[] = [
     key: 'groupOperations',
     items: [
       {href: '/engagements', labelKey: 'engagements', icon: 'engagements'},
+      {href: '/campaigns', labelKey: 'campaigns', icon: 'campaigns'},
       {href: '/runs', labelKey: 'runs', icon: 'runs'},
       {href: '/playbooks', labelKey: 'playbooks', icon: 'playbooks'},
       {href: '/topology', labelKey: 'topology', icon: 'topology'},
@@ -153,6 +155,14 @@ function NavIcon({name}: {name: NavIconName}) {
           <rect x="14" y="3" width="7" height="7" rx="1.5" />
           <rect x="3" y="14" width="7" height="7" rx="1.5" />
           <rect x="14" y="14" width="7" height="7" rx="1.5" />
+        </svg>
+      );
+    case 'campaigns':
+      return (
+        <svg {...common}>
+          <path d="M5 21V4" />
+          <path d="M5 4h11l-2 4 2 4H5" />
+          <circle cx="5" cy="21" r="1" />
         </svg>
       );
     case 'engagements':

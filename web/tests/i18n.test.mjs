@@ -136,3 +136,15 @@ test('auto-verify settings and verification provenance copy have EN/VI parity', 
     );
   }
 });
+
+test('campaign concierge namespace and nav keys have EN/VI parity', () => {
+  const en = JSON.parse(readFileSync(new URL('../messages/en.json', import.meta.url), 'utf8'));
+  const vi = JSON.parse(readFileSync(new URL('../messages/vi.json', import.meta.url), 'utf8'));
+  assert.ok(en.campaign && typeof en.campaign === 'object');
+  assert.ok(vi.campaign && typeof vi.campaign === 'object');
+  assert.deepEqual(flatten(vi.campaign).sort(), flatten(en.campaign).sort());
+  assert.ok(en.Nav.campaigns && vi.Nav.campaigns);
+  assert.notEqual(en.Nav.campaigns, vi.Nav.campaigns);
+  assert.ok(en.Engagements.tabCampaign && vi.Engagements.tabCampaign);
+  assert.notEqual(en.Engagements.tabCampaign, vi.Engagements.tabCampaign);
+});

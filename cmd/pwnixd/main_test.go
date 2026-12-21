@@ -57,6 +57,13 @@ func TestBuildAPIDepsWiresArtifactStore(t *testing.T) {
 	require.Same(t, sealer, deps.CloudBroker.Sealer)
 	require.False(t, deps.CloudBroker.AllowInsecureLabEndpoints)
 	require.NotNil(t, deps.LabCommander)
+	require.NotNil(t, deps.Campaign)
+	require.NotNil(t, deps.Coverage)
+	require.NotNil(t, deps.CampaignLab)
+	require.NotNil(t, deps.CampaignLabEnqueuer)
+	require.Same(t, st, deps.Campaign.Store)
+	require.Same(t, st, deps.Coverage.Store)
+	require.Nil(t, deps.CampaignNotify)
 
 	rec, err := deps.Artifacts.Put(ctx, "run-wire", "wiring-test", domain.ArtifactUntrusted, "text/plain", []byte("wired artifact"))
 	require.NoError(t, err)

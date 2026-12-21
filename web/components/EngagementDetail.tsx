@@ -593,6 +593,7 @@ export default function EngagementDetail({
           <TabsTrigger value="supervisor">{t('tabSupervisor')}</TabsTrigger>
           <TabsTrigger value="runs">{t('tabRuns')}</TabsTrigger>
           <TabsTrigger value="platforms">{t('tabPlatforms')}</TabsTrigger>
+          <TabsTrigger value="campaign">{t('tabCampaign')}</TabsTrigger>
         </TabsList>
 
         <TabsContent value="overview">
@@ -709,6 +710,23 @@ export default function EngagementDetail({
             <IAPLedgerPanel engagementId={engagement.id} />
             <EvidenceViewer engagementId={engagement.id} />
           </div>
+        </TabsContent>
+
+        <TabsContent value="campaign">
+          <Card>
+            <CardHeader>
+              <CardTitle as="h3">{t('tabCampaign')}</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3 text-sm">
+              <p className="text-muted">{t('campaignTabHint')}</p>
+              <Link
+                href={{pathname: '/campaigns', query: {engagement_id: engagement.id}}}
+                className="inline-flex items-center rounded-card bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {t('openCampaignConcierge')}
+              </Link>
+            </CardContent>
+          </Card>
         </TabsContent>
       </Tabs>
 

@@ -16,7 +16,7 @@ const supervisorThreadCols = `id, engagement_id, title, created_at, updated_at`
 
 func (s *Store) CreateSupervisorThread(ctx context.Context, t domain.SupervisorThread) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO supervisor_threads (`+supervisorThreadCols+`) VALUES (?,?,?,?,?)`,
-		t.ID, t.EngagementID, t.Title, formatTime(t.CreatedAt), formatTime(t.UpdatedAt))
+		t.ID, t.EngagementID, s.redactString(t.Title), formatTime(t.CreatedAt), formatTime(t.UpdatedAt))
 	return mapConstraintErr(err)
 }
 

@@ -34,6 +34,12 @@ export type SystemLogsQuery = {
   level?: string;
 };
 
+export type CampaignCoverageQuery = {
+  kind?: string;
+  status?: string;
+  run_id?: string;
+};
+
 export type ReportsListQuery = {
   engagement_id?: string;
   limit?: number | string;
@@ -301,6 +307,23 @@ export type ApiPaths = {
   engagementMITMSessions: (engagementId: string) => string;
   engagementEvidence: (engagementId: string) => string;
   engagementImpactProofs: (engagementId: string) => string;
+  campaigns: () => string;
+  campaign: (id: string) => string;
+  campaignBriefs: (id: string) => string;
+  campaignBriefConfirm: (id: string, version: number | string) => string;
+  campaignPlans: (id: string) => string;
+  campaignPlanConfirm: (id: string, planId: string) => string;
+  campaignScopeProposalConfirm: (id: string, proposalId: string) => string;
+  campaignReportWaiver: (id: string) => string;
+  campaignCoverage: (id: string, params?: CampaignCoverageQuery) => string;
+  campaignIterations: (id: string) => string;
+  campaignLabs: (id: string) => string;
+  campaignLabSource: (id: string) => string;
+  campaignLabPromote: (id: string, labId: string) => string;
+  campaignLabAction: (id: string, labId: string, action: string) => string;
+  campaignTriggers: (id: string) => string;
+  campaignEvents: (id: string) => string;
+  agentSkills: () => string;
   kbSearch: (params?: KBSearchQuery) => string;
   kbStats: () => string;
   kbRebuildFTS: () => string;

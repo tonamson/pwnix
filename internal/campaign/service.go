@@ -16,6 +16,7 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/policy"
 	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // ErrPlanExecutorUnavailable is returned when a plan confirmation needs an
@@ -41,12 +42,23 @@ type Service struct {
 	Now      func() time.Time
 	NewID    func() string
 	Executor PlanExecutor
+	// Redactor is the operator redaction floor applied to all user/operator
+	// text and JSON before validation, canonical hashing and persistence.
+	Redactor *vault.Redactor
 }
 
 // NewService returns a Service backed by st with production defaults for Now
-// and NewID. Executor remains nil until wired by the engine.
-func NewService(st *store.Store) *Service {
-	return &Service{Store: st, Now: time.Now, NewID: uuid.NewString}
+// and NewID. Executor remains nil until wired by the engine. When redactor is
+// provided it is also installed as the store's defensive redaction floor.
+func NewService(st *store.Store, redactor ...*vault.Redactor) *Service {
+	r := vault.NewRedactor()
+	if len(redactor) > 0 && redactor[0] != nil {
+		r = redactor[0]
+		if st != nil {
+			st.SetRedactor(r)
+		}
+	}
+	return &Service{Store: st, Now: time.Now, NewID: uuid.NewString, Redactor: r}
 }
 
 // TargetSpec is an operator-visible target in a brief.
@@ -193,14 +205,14 @@ func (s *Service) CreateDraft(ctx context.Context, name, notes string) (domain.E
 	if err != nil {
 		return domain.Engagement{}, domain.SupervisorThread{}, err
 	}
-	name = strings.TrimSpace(name)
+	name = strings.TrimSpace(s.redactText(name))
 	if name == "" {
 		name = "untitled campaign"
 	}
 	if err := validateServiceOptionalText("name", name, 255); err != nil {
 		return domain.Engagement{}, domain.SupervisorThread{}, err
 	}
-	notes = strings.TrimSpace(notes)
+	notes = strings.TrimSpace(s.redactText(notes))
 	if err := validateServiceOptionalText("notes", notes, 8192); err != nil {
 		return domain.Engagement{}, domain.SupervisorThread{}, err
 	}
@@ -266,19 +278,19 @@ func (s *Service) ProposeBrief(ctx context.Context, engagementID string, in Brie
 	if state.State == domain.CampaignCompleted || state.State == domain.CampaignStopped {
 		return domain.CampaignBrief{}, fmt.Errorf("%w: campaign brief cannot be proposed in state %s", store.ErrConflict, state.State)
 	}
-	name, err := validServiceText("brief name", in.Name, 255, true)
+	name, err := validServiceText("brief name", s.redactText(in.Name), 255, true)
 	if err != nil {
 		return domain.CampaignBrief{}, err
 	}
-	objective, err := validServiceText("brief objective", in.Objective, 8192, true)
+	objective, err := validServiceText("brief objective", s.redactText(in.Objective), 8192, true)
 	if err != nil {
 		return domain.CampaignBrief{}, err
 	}
-	normalizedTargets, err := normalizeTargetSpecs(in.Targets)
+	normalizedTargets, err := normalizeTargetSpecs(s.redactTargets(in.Targets))
 	if err != nil {
 		return domain.CampaignBrief{}, err
 	}
-	normalizedRules, err := normalizeScopeRuleSpecs(in.ScopeDelta)
+	normalizedRules, err := normalizeScopeRuleSpecs(s.redactScopeRules(in.ScopeDelta))
 	if err != nil {
 		return domain.CampaignBrief{}, err
 	}
@@ -315,14 +327,14 @@ func (s *Service) ProposeBrief(ctx context.Context, engagementID string, in Brie
 
 	labSpec := "{}"
 	if len(strings.TrimSpace(string(in.LabSpec))) > 0 {
-		labSpec, err = canonicalCampaignObject("lab_spec", in.LabSpec, false)
+		labSpec, err = canonicalCampaignObject("lab_spec", s.redactJSONRaw(in.LabSpec), false)
 		if err != nil {
 			return domain.CampaignBrief{}, err
 		}
 	}
 	constraints := "{}"
 	if len(strings.TrimSpace(string(in.Constraints))) > 0 {
-		constraints, err = canonicalCampaignObject("constraints", in.Constraints, false)
+		constraints, err = canonicalCampaignObject("constraints", s.redactJSONRaw(in.Constraints), false)
 		if err != nil {
 			return domain.CampaignBrief{}, err
 		}
@@ -441,7 +453,7 @@ func (s *Service) ConfirmBrief(ctx context.Context, engagementID string, version
 	brief, err := st.ConfirmCampaignBrief(ctx, store.CampaignBriefConfirmInput{
 		EngagementID:       strings.TrimSpace(engagementID),
 		Version:            version,
-		ConfirmationText:   confirmationText,
+		ConfirmationText:   s.redactText(confirmationText),
 		TargetSnapshotHash: targetSnapshotHash,
 		ScopeProposalIDs:   scopeProposalIDs,
 		Now:                s.now(),
@@ -484,11 +496,11 @@ func (s *Service) ProposeScopeUpdate(ctx context.Context, engagementID string, i
 	default:
 		return domain.CampaignScopeProposal{}, fmt.Errorf("%w: scope update is not allowed in state %s", store.ErrConflict, state.State)
 	}
-	attestation, err := validServiceText("scope attestation", in.Attestation, 8192, true)
+	attestation, err := validServiceText("scope attestation", s.redactText(in.Attestation), 8192, true)
 	if err != nil {
 		return domain.CampaignScopeProposal{}, err
 	}
-	normalizedAdds, err := normalizeScopeRuleSpecs(in.Add)
+	normalizedAdds, err := normalizeScopeRuleSpecs(s.redactScopeRules(in.Add))
 	if err != nil {
 		return domain.CampaignScopeProposal{}, err
 	}
@@ -548,15 +560,41 @@ func (s *Service) ProposeScopeUpdate(ctx context.Context, engagementID string, i
 }
 
 // ConfirmScopeProposal applies a proposed scope delta after operator
-// confirmation and audits the approval.
-func (s *Service) ConfirmScopeProposal(ctx context.Context, engagementID, proposalID string) error {
+// confirmation and audits the approval. The operator must type the exact
+// attestation shown in the proposal; missing, blank or mismatched attestation
+// fails closed before any scope mutation.
+func (s *Service) ConfirmScopeProposal(ctx context.Context, engagementID, proposalID string, attestation ...string) error {
 	st, err := s.requireStore()
 	if err != nil {
 		return err
 	}
+	engID := strings.TrimSpace(engagementID)
+	propID := strings.TrimSpace(proposalID)
+	if len(attestation) != 1 {
+		return errors.New("campaign scope confirmation requires the operator attestation")
+	}
+	typed, err := validServiceText("scope attestation", s.redactText(attestation[0]), 8192, true)
+	if err != nil {
+		return err
+	}
+	proposal, err := st.GetCampaignScopeProposal(ctx, propID)
+	if err != nil {
+		return err
+	}
+	if proposal.EngagementID != engID {
+		return fmt.Errorf("%w: scope proposal %s belongs to another engagement", store.ErrConflict, propID)
+	}
+	storedAttestation, err := validServiceText("proposal attestation", s.redactText(proposal.AttestationText), 8192, true)
+	if err != nil {
+		return fmt.Errorf("%w: stored scope proposal attestation is invalid", store.ErrConflict)
+	}
+	if typed != storedAttestation {
+		return fmt.Errorf("%w: scope attestation does not match the proposed attestation", store.ErrConflict)
+	}
 	err = st.ConfirmCampaignScopeProposal(ctx, store.CampaignScopeConfirmInput{
-		EngagementID: strings.TrimSpace(engagementID),
-		ProposalID:   strings.TrimSpace(proposalID),
+		EngagementID: engID,
+		ProposalID:   propID,
+		Attestation:  typed,
 		Now:          s.now(),
 		NewID:        s.newIDFn(),
 	})
@@ -609,16 +647,16 @@ func (s *Service) ProposePlan(ctx context.Context, engagementID string, in PlanI
 			return domain.CampaignPlan{}, fmt.Errorf("%w: campaign plan requires an approved brief", store.ErrConflict)
 		}
 	}
-	planJSON, err := canonicalCampaignObject("plan_json", in.PlanJSON, true)
+	planJSON, err := canonicalCampaignObject("plan_json", s.redactJSONRaw(in.PlanJSON), true)
 	if err != nil {
 		return domain.CampaignPlan{}, err
 	}
-	reasonJSON, err := canonicalCampaignObject("reason_json", in.ReasonJSON, true)
+	reasonJSON, err := canonicalCampaignObject("reason_json", s.redactJSONRaw(in.ReasonJSON), true)
 	if err != nil {
 		return domain.CampaignPlan{}, err
 	}
 	if in.GoalSummary != "" {
-		goalSummary, err := validServiceText("plan goal_summary", in.GoalSummary, 8192, true)
+		goalSummary, err := validServiceText("plan goal_summary", s.redactText(in.GoalSummary), 8192, true)
 		if err != nil {
 			return domain.CampaignPlan{}, err
 		}
@@ -712,13 +750,49 @@ func (s *Service) ProposePlan(ctx context.Context, engagementID string, in PlanI
 			maxIteration = plan.Iteration
 		}
 	}
+	iteration := maxIteration + 1
+	if in.Kind == domain.CampaignPlanFollowup {
+		parentRunID := ""
+		if state.CurrentPlanID != "" {
+			if activePlan, perr := st.GetCampaignPlan(ctx, state.CurrentPlanID); perr == nil && strings.TrimSpace(activePlan.RunID) != "" {
+				parentRunID = strings.TrimSpace(activePlan.RunID)
+			}
+		}
+		if parentRunID == "" {
+			for i := len(plans) - 1; i >= 0; i-- {
+				if rid := strings.TrimSpace(plans[i].RunID); rid != "" {
+					parentRunID = rid
+					break
+				}
+			}
+		}
+		var reasonObj map[string]any
+		dec := json.NewDecoder(strings.NewReader(reasonJSON))
+		dec.UseNumber()
+		if derr := dec.Decode(&reasonObj); derr != nil {
+			return domain.CampaignPlan{}, fmt.Errorf("campaign reason_json: %w", derr)
+		}
+		if parentRunID != "" {
+			if _, exists := reasonObj["parent_run_id"]; !exists {
+				reasonObj["parent_run_id"] = parentRunID
+			}
+		}
+		if _, exists := reasonObj["iteration"]; !exists {
+			reasonObj["iteration"] = iteration
+		}
+		reasonBytes, rerr := policy.CanonicalApprovalJSON(reasonObj)
+		if rerr != nil {
+			return domain.CampaignPlan{}, fmt.Errorf("campaign reason_json: %w", rerr)
+		}
+		reasonJSON = string(reasonBytes)
+	}
 	planID := strings.TrimSpace(s.newID())
 	if planID == "" {
 		return domain.CampaignPlan{}, errors.New("campaign: id generator returned an empty plan id")
 	}
 	plan := domain.CampaignPlan{
 		ID: planID, EngagementID: engagementID, BriefID: briefID,
-		Iteration: maxIteration + 1, RunID: runID, Kind: in.Kind,
+		Iteration: iteration, RunID: runID, Kind: in.Kind,
 		Status: domain.CampaignPlanProposed, PlanJSON: planJSON, ReasonJSON: reasonJSON,
 		ContentHash: contentHash, CreatedAt: s.now(),
 	}
@@ -789,7 +863,7 @@ func (s *Service) WaiveReport(ctx context.Context, engagementID, reason string) 
 	if engagementID == "" {
 		return errors.New("campaign engagement_id is required")
 	}
-	reason, err = validServiceText("report waiver reason", reason, 8192, true)
+	reason, err = validServiceText("report waiver reason", s.redactText(reason), 8192, true)
 	if err != nil {
 		return err
 	}

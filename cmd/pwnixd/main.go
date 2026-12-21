@@ -19,6 +19,7 @@ import (
 	"pwnix/internal/api"
 	"pwnix/internal/approval"
 	"pwnix/internal/artifacts"
+	"pwnix/internal/campaign"
 	"pwnix/internal/cloudbroker"
 	"pwnix/internal/config"
 	"pwnix/internal/curator"
@@ -29,6 +30,7 @@ import (
 	"pwnix/internal/kb"
 	"pwnix/internal/knowledge"
 	"pwnix/internal/logging"
+	"pwnix/internal/notify"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/playbooks"
 	"pwnix/internal/policy"
@@ -183,21 +185,39 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	}
 	reaAnalyzer := reaadapter.NewCLI(nil)
 	runEngine := engine.New(engine.Config{
-		Store:         st,
-		Queue:         queue.NewSQLite(st.DB()),
-		WorkerID:      "rtd",
-		Artifacts:     artStore,
-		Vault:         vaultSvc,
-		Redactor:      redactor,
-		Verify:        verifySvc,
-		Approvals:     approvalSvc,
-		Caps:          capTracker,
-		Playbooks:     playbookSvc,
-		CVEResearch:   cveAutoSvc,
-		CVEVerify:     cveAutoSvc,
-		REAAnalyzer:   reaAnalyzer,
-		EvidenceStore: evidenceStore,
+		Store:             st,
+		Queue:             queue.NewSQLite(st.DB()),
+		WorkerID:          "rtd",
+		Artifacts:         artStore,
+		Vault:             vaultSvc,
+		Redactor:          redactor,
+		Verify:            verifySvc,
+		Approvals:         approvalSvc,
+		Caps:              capTracker,
+		Playbooks:         playbookSvc,
+		CVEResearch:       cveAutoSvc,
+		CVEVerify:         cveAutoSvc,
+		REAAnalyzer:       reaAnalyzer,
+		EvidenceStore:     evidenceStore,
+		LabSourceMaxBytes: cfg.LabSourceMaxBytes,
 	})
+	campaignSvc := campaign.NewService(st, redactor)
+	campaignSvc.Now = time.Now
+	campaignSvc.Executor = runEngine
+	coverageSvc := campaign.NewCoverageService(st, redactor)
+	coverageSvc.Now = time.Now
+	labSvc := &engine.LabService{Store: st, Artifacts: artStore, Redactor: redactor, Now: time.Now}
+	runEngine.CampaignService = campaignSvc
+	runEngine.CoverageService = coverageSvc
+	runEngine.LabService = labSvc
+	var campaignNotify *campaign.NotifyService
+	if cfg.TelegramConfigured() {
+		campaignNotify = &campaign.NotifyService{
+			Store: st, Redactor: redactor, Now: time.Now,
+			Sender: notify.NewTelegramSender(cfg.TelegramBotToken, cfg.TelegramChatID, nil),
+		}
+		runEngine.Notifier = campaignNotify
+	}
 	logDir := strings.TrimSpace(cfg.LogDir)
 	if logDir == "" && strings.TrimSpace(cfg.DataDir) != "" {
 		logDir = filepath.Join(cfg.DataDir, "logs")
@@ -237,16 +257,21 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		AutoVerifyEnqueuer: runEngine,
 		// rtd enqueues lab_service_stop jobs on the same SQLite queue that rtw
 		// claims from; it never touches dind or lab runners.
-		LabCommander:      runEngine,
-		Vault:             vaultSvc,
-		Verify:            verifySvc,
-		Approvals:         approvalSvc,
-		Caps:              capTracker,
-		LogDir:            logDir,
-		PlatformArtifacts: &platformapp.ArtifactService{Store: st, Artifacts: artStore},
-		PlatformTargets:   &platformapp.TargetService{Store: st},
-		Profiles:          &platformapp.ProfileRegistry{},
-		EvidenceStore:     evidenceStore,
-		REAAdapter:        reaAnalyzer,
+		LabCommander:        runEngine,
+		Vault:               vaultSvc,
+		Verify:              verifySvc,
+		Approvals:           approvalSvc,
+		Caps:                capTracker,
+		LogDir:              logDir,
+		PlatformArtifacts:   &platformapp.ArtifactService{Store: st, Artifacts: artStore},
+		PlatformTargets:     &platformapp.TargetService{Store: st},
+		Profiles:            &platformapp.ProfileRegistry{},
+		EvidenceStore:       evidenceStore,
+		REAAdapter:          reaAnalyzer,
+		Campaign:            campaignSvc,
+		Coverage:            coverageSvc,
+		CampaignLab:         labSvc,
+		CampaignNotify:      campaignNotify,
+		CampaignLabEnqueuer: runEngine,
 	}, nil
 }

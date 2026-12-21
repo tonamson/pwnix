@@ -651,6 +651,7 @@ func (s *Store) WithImmediateTx(ctx context.Context, fn func(conn *sql.Conn) err
 // Callers must hold an immediate write transaction so the chain stays linear
 // with Store.AppendEvent.
 func (s *Store) AppendEventTx(ctx context.Context, conn *sql.Conn, ev domain.Event) (domain.Event, error) {
+	ev.PayloadJSON = s.redactJSONDocument(ev.PayloadJSON)
 	prevHash, err := readLastEventHash(ctx, conn)
 	if err != nil {
 		return domain.Event{}, err

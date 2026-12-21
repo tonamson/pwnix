@@ -62,6 +62,7 @@ func requireCampaignStoreID(field, id string) error {
 func (s *Store) CreateCampaignState(ctx context.Context, state domain.CampaignState) error {
 	state.ConvergenceJSON = campaignJSONOr(state.ConvergenceJSON, "{}")
 	state.WaiverJSON = campaignJSONOr(state.WaiverJSON, "{}")
+	state = s.redactCampaignState(state)
 	if state.UpdatedAt.IsZero() {
 		state.UpdatedAt = s.nowUTC()
 	}
@@ -105,6 +106,7 @@ func (s *Store) GetCampaignState(ctx context.Context, engagementID string) (*dom
 func (s *Store) UpdateCampaignState(ctx context.Context, state domain.CampaignState) error {
 	state.ConvergenceJSON = campaignJSONOr(state.ConvergenceJSON, "{}")
 	state.WaiverJSON = campaignJSONOr(state.WaiverJSON, "{}")
+	state = s.redactCampaignState(state)
 	if state.UpdatedAt.IsZero() {
 		state.UpdatedAt = s.nowUTC()
 	}
@@ -124,6 +126,89 @@ func (s *Store) UpdateCampaignState(ctx context.Context, state domain.CampaignSt
 	return nil
 }
 
+// CampaignReviewUpdateResult reports the state observed and written by
+// ApplyCampaignReviewState.
+type CampaignReviewUpdateResult struct {
+	PreviousState  domain.CampaignStatus
+	State          domain.CampaignStatus
+	TransitionedTo domain.CampaignStatus
+	UpdatedAt      time.Time
+}
+
+// ApplyCampaignReviewState atomically stores a campaign review convergence
+// snapshot and applies iterating<->converged transitions against the current
+// stored state inside one BEGIN IMMEDIATE transaction. Only state,
+// convergence_json and updated_at are written: concurrent changes to
+// waiver_json, current_brief_id and current_plan_id are preserved.
+func (s *Store) ApplyCampaignReviewState(ctx context.Context, engagementID, convergenceJSON string, auditPassed bool, now time.Time) (CampaignReviewUpdateResult, error) {
+	var result CampaignReviewUpdateResult
+	engagementID = strings.TrimSpace(engagementID)
+	if engagementID == "" {
+		return result, fmt.Errorf("campaign state engagement_id is required")
+	}
+	convergenceJSON = s.redactJSONDocument(campaignJSONOr(convergenceJSON, "{}"))
+	if now.IsZero() {
+		now = s.nowUTC()
+	}
+	now = now.UTC()
+	err := s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		var state domain.CampaignState
+		var rawState, updatedAt string
+		err := conn.QueryRowContext(ctx,
+			`SELECT `+campaignStateCols+` FROM campaign_states WHERE engagement_id=?`, engagementID).
+			Scan(&state.EngagementID, &rawState, &state.CurrentBriefID, &state.CurrentPlanID,
+				&state.ConvergenceJSON, &state.WaiverJSON, &updatedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		state.State = domain.CampaignStatus(rawState)
+		if !state.State.Valid() {
+			return fmt.Errorf("stored campaign state for %s is invalid %q", state.EngagementID, rawState)
+		}
+		state.UpdatedAt = parseTime(updatedAt)
+		previous := state.State
+		next := previous
+		transitioned := domain.CampaignStatus("")
+		if previous == domain.CampaignIterating && auditPassed {
+			next = domain.CampaignConverged
+			transitioned = next
+		} else if previous == domain.CampaignConverged && !auditPassed {
+			next = domain.CampaignIterating
+			transitioned = next
+		}
+		updated := state
+		updated.State = next
+		updated.ConvergenceJSON = convergenceJSON
+		updated.UpdatedAt = now
+		if err := updated.Validate(); err != nil {
+			return err
+		}
+		res, err := conn.ExecContext(ctx,
+			`UPDATE campaign_states SET state=?, convergence_json=?, updated_at=? WHERE engagement_id=?`,
+			string(next), convergenceJSON, formatTime(now), engagementID)
+		if err != nil {
+			return mapConstraintErr(err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		result = CampaignReviewUpdateResult{
+			PreviousState:  previous,
+			State:          next,
+			TransitionedTo: transitioned,
+			UpdatedAt:      now,
+		}
+		return nil
+	})
+	if err != nil {
+		return CampaignReviewUpdateResult{}, err
+	}
+	return result, nil
+}
+
 // --- Campaign briefs ---
 
 func (s *Store) CreateCampaignBrief(ctx context.Context, brief domain.CampaignBrief) error {
@@ -132,6 +217,7 @@ func (s *Store) CreateCampaignBrief(ctx context.Context, brief domain.CampaignBr
 	}
 	brief.ScopeJSON = campaignJSONOr(brief.ScopeJSON, "[]")
 	brief.ImpactGoalsJSON = campaignJSONOr(brief.ImpactGoalsJSON, "[]")
+	brief = s.redactCampaignBrief(brief)
 	if brief.CreatedAt.IsZero() {
 		brief.CreatedAt = s.nowUTC()
 	}
@@ -227,11 +313,12 @@ func (s *Store) UpdateCampaignBriefStatus(ctx context.Context, id string, status
 	if len(confirmationText) > 1 {
 		return fmt.Errorf("campaign brief status update accepts at most one confirmation_text")
 	}
+	approvedBy = s.redactString(approvedBy)
 	query := `UPDATE campaign_briefs SET status=?, approved_by=?, approved_at=?`
 	args := []any{string(status), approvedBy, formatCampaignOptionalTime(approvedAt)}
 	if len(confirmationText) == 1 {
 		query += `, confirmation_text=?`
-		args = append(args, confirmationText[0])
+		args = append(args, s.redactString(confirmationText[0]))
 	}
 	query += ` WHERE id=?`
 	args = append(args, id)
@@ -252,6 +339,7 @@ func (s *Store) CreateCampaignPlan(ctx context.Context, plan domain.CampaignPlan
 		return err
 	}
 	plan.ReasonJSON = campaignJSONOr(plan.ReasonJSON, "{}")
+	plan = s.redactCampaignPlan(plan)
 	if plan.CreatedAt.IsZero() {
 		plan.CreatedAt = s.nowUTC()
 	}
@@ -350,6 +438,7 @@ func (s *Store) UpdateCampaignPlanStatus(ctx context.Context, id string, status 
 	if len(runID) > 1 {
 		return fmt.Errorf("campaign plan status update accepts at most one run_id")
 	}
+	approvedBy = s.redactString(approvedBy)
 	query := `UPDATE campaign_plans SET status=?, approved_by=?, approved_at=?`
 	args := []any{string(status), approvedBy, formatCampaignOptionalTime(approvedAt)}
 	if len(runID) == 1 {
@@ -372,6 +461,7 @@ func (s *Store) UpdateCampaignPlanStatus(ctx context.Context, id string, status 
 // created_at.
 func (s *Store) UpdateCampaignPlan(ctx context.Context, plan domain.CampaignPlan) error {
 	plan.ReasonJSON = campaignJSONOr(plan.ReasonJSON, "{}")
+	plan = s.redactCampaignPlan(plan)
 	if err := plan.Validate(); err != nil {
 		return err
 	}
@@ -414,6 +504,7 @@ func (s *Store) UpsertCampaignCoverageItem(ctx context.Context, item domain.Camp
 	if err := requireCampaignStoreID("campaign coverage id", item.ID); err != nil {
 		return err
 	}
+	item = s.redactCampaignCoverageItem(item)
 	item = normalizeCampaignCoverageForUpsert(item, s.nowUTC())
 	if err := item.Validate(); err != nil {
 		return err
@@ -499,6 +590,7 @@ func (s *Store) ListCampaignCoverageItems(ctx context.Context, engagementID stri
 
 // UpdateCampaignCoverageItemStatus updates status/reason and stamps updated_at.
 func (s *Store) UpdateCampaignCoverageItemStatus(ctx context.Context, id string, status domain.CoverageStatus, reason string) error {
+	reason = s.redactString(reason)
 	if err := domain.ValidateCoverageStatusReason(status, reason); err != nil {
 		return err
 	}
@@ -524,6 +616,7 @@ func (s *Store) UpdateCampaignCoverageItem(ctx context.Context, item domain.Camp
 	item.EvidenceRefsJSON = campaignJSONOr(item.EvidenceRefsJSON, "[]")
 	item.FindingIDsJSON = campaignJSONOr(item.FindingIDsJSON, "[]")
 	item.MetadataJSON = campaignJSONOr(item.MetadataJSON, "{}")
+	item = s.redactCampaignCoverageItem(item)
 	if item.UpdatedAt.IsZero() {
 		item.UpdatedAt = s.nowUTC()
 	}
@@ -609,6 +702,7 @@ func (s *Store) CreateCampaignLab(ctx context.Context, lab domain.CampaignLab) e
 	if err := requireCampaignStoreID("campaign lab id", lab.ID); err != nil {
 		return err
 	}
+	lab = s.redactCampaignLab(lab)
 	lab = normalizeCampaignLabCreate(lab, s.nowUTC())
 	if err := lab.Validate(); err != nil {
 		return err
@@ -671,6 +765,7 @@ func (s *Store) ListCampaignLabsByEngagement(ctx context.Context, engagementID s
 // UpdateCampaignLab replaces the mutable fields of a lab while preserving
 // created_at.
 func (s *Store) UpdateCampaignLab(ctx context.Context, lab domain.CampaignLab) error {
+	lab = s.redactCampaignLab(lab)
 	lab = normalizeCampaignLabUpdate(lab, s.nowUTC())
 	if err := lab.Validate(); err != nil {
 		return err
@@ -693,6 +788,7 @@ func (s *Store) UpdateCampaignLab(ctx context.Context, lab domain.CampaignLab) e
 
 func (s *Store) CreateCampaignTrigger(ctx context.Context, trig domain.CampaignTrigger) error {
 	trig.PayloadRedactedJSON = campaignJSONOr(trig.PayloadRedactedJSON, "{}")
+	trig = s.redactCampaignTrigger(trig)
 	if trig.CreatedAt.IsZero() {
 		trig.CreatedAt = s.nowUTC()
 	}
@@ -771,6 +867,7 @@ func (s *Store) ListCampaignTriggersByEngagement(ctx context.Context, engagement
 }
 
 func (s *Store) UpdateCampaignTriggerNotification(ctx context.Context, id string, notifiedAt time.Time, notifyError string) error {
+	notifyError = s.redactString(notifyError)
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE campaign_triggers SET notified_at=?, notify_error=? WHERE id=?`,
 		formatCampaignOptionalTime(notifiedAt), notifyError, id)
@@ -789,6 +886,7 @@ func (s *Store) CreateCampaignScopeProposal(ctx context.Context, proposal domain
 	if err := requireCampaignStoreID("campaign scope proposal id", proposal.ID); err != nil {
 		return err
 	}
+	proposal = s.redactCampaignScopeProposal(proposal)
 	if proposal.CreatedAt.IsZero() {
 		proposal.CreatedAt = s.nowUTC()
 	}
@@ -859,6 +957,7 @@ func (s *Store) UpdateCampaignScopeProposalStatus(ctx context.Context, id string
 	if !status.Valid() {
 		return fmt.Errorf("unknown scope proposal status %q", status)
 	}
+	approvedBy = s.redactString(approvedBy)
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE campaign_scope_proposals SET status=?, approved_by=?, approved_at=? WHERE id=?`,
 		string(status), approvedBy, formatCampaignOptionalTime(approvedAt), id)
@@ -874,6 +973,7 @@ func (s *Store) UpdateCampaignScopeProposalStatus(ctx context.Context, id string
 // UpdateCampaignScopeProposal replaces the mutable fields of a proposal while
 // preserving created_at.
 func (s *Store) UpdateCampaignScopeProposal(ctx context.Context, proposal domain.CampaignScopeProposal) error {
+	proposal = s.redactCampaignScopeProposal(proposal)
 	if err := proposal.Validate(); err != nil {
 		return err
 	}

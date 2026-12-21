@@ -311,6 +311,35 @@ export const apiPaths = {
   engagementImpactProofs: (engagementId) =>
     `/api/v1/campaigns/${encodeId(engagementId)}/impact-proofs`,
 
+  // V3 campaign concierge routes.
+  campaigns: () => '/api/v1/campaigns',
+  campaign: (id) => `/api/v1/campaigns/${encodeId(id)}`,
+  campaignBriefs: (id) => `/api/v1/campaigns/${encodeId(id)}/briefs`,
+  campaignBriefConfirm: (id, version) =>
+    `/api/v1/campaigns/${encodeId(id)}/briefs/${encodeId(version)}/confirm`,
+  campaignPlans: (id) => `/api/v1/campaigns/${encodeId(id)}/plans`,
+  campaignPlanConfirm: (id, planId) =>
+    `/api/v1/campaigns/${encodeId(id)}/plans/${encodeId(planId)}/confirm`,
+  campaignScopeProposalConfirm: (id, proposalId) =>
+    `/api/v1/campaigns/${encodeId(id)}/scope-proposals/${encodeId(proposalId)}/confirm`,
+  campaignReportWaiver: (id) => `/api/v1/campaigns/${encodeId(id)}/report-waiver`,
+  campaignCoverage: (id, params = {}) =>
+    `/api/v1/campaigns/${encodeId(id)}/coverage${queryString({
+      kind: params.kind,
+      status: params.status,
+      run_id: params.run_id,
+    })}`,
+  campaignIterations: (id) => `/api/v1/campaigns/${encodeId(id)}/iterations`,
+  campaignLabs: (id) => `/api/v1/campaigns/${encodeId(id)}/labs`,
+  campaignLabSource: (id) => `/api/v1/campaigns/${encodeId(id)}/labs/source`,
+  campaignLabPromote: (id, labId) =>
+    `/api/v1/campaigns/${encodeId(id)}/labs/${encodeId(labId)}/promote`,
+  campaignLabAction: (id, labId, action) =>
+    `/api/v1/campaigns/${encodeId(id)}/labs/${encodeId(labId)}/${encodeId(action)}`,
+  campaignTriggers: (id) => `/api/v1/campaigns/${encodeId(id)}/triggers`,
+  campaignEvents: (id) => `/api/v1/campaigns/${encodeId(id)}/events`,
+  agentSkills: () => '/api/v1/agents/skills',
+
   // Knowledge base search, entries, PoC text view and maintenance.
   kbSearch: (params = {}) =>
     `/api/v1/kb/search${queryString({
