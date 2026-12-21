@@ -1,6 +1,6 @@
 # Pwnix Harness Tool-Call Coverage & Control Addendum
 
-> **Status: PLANNED — addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 0 done / 10 remaining; combined with Autonomous Max A1–A8: 317 tracked tasks / 167 done / 150 remaining). Execute after U3 Task 13, U5 Tasks 3–13, U8 Tasks 1–9, ARTEX P2 (runner/manifest) and in parallel with Autonomous Max A1–A8 where independent; before U6/Production Hardening acceptance.**
+> **Status: PLANNED — addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 0 done / 10 remaining; combined with Autonomous Max A1–A8: 317 tracked tasks / 168 done / 149 remaining). Execute after U3 Task 13, U5 Tasks 3–13, U8 Tasks 1–9, ARTEX P2 (runner/manifest) and in parallel with Autonomous Max A1–A8 where independent; before U6/Production Hardening acceptance.**
 >
 > **Constraint:** authorized pentest/red-team harness only. All tool calls flow through existing policy/scope/approval/caps/rate/ATEC/redaction/cleanup invariants; no secrets in schemas/results/events/traces; no ARTEX code/deps. Do not duplicate existing registries (`toolcatalog`, M6 `InternalToolSpec`, U3/U4/U5/U8/V4/V5 surfaces); add adapters/registration and close coverage gaps.
 
@@ -113,5 +113,5 @@ func AvailableToolCatalog(ctx context.Context, st *store.Store, engagementID, ro
 ## 4. Counts / tracking
 
 - H1–H10 = 10 tasks outside 299 baseline (0 done / 10 remaining).
-- Combined with baseline + A1–A8: 299 + 8 + 10 = **317 tasks / 167 done / 150 remaining** (ARTEX P2 6 tasks tracked separately; P3 optional).
+- Combined with baseline + A1–A8: 299 + 8 + 10 = **317 tasks / 168 done / 149 remaining** (ARTEX P2 6 tasks tracked separately; P3 optional).
 - Migration rule: no migration by default; if H work proves a needed durable field/table, stop and request explicit approval for one named migration at execution next free (never edit applied migrations; one allocator lock).

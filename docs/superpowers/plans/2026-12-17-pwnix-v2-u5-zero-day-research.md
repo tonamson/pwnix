@@ -363,6 +363,9 @@ func TestSecretScanMasksAndRedactsDeterministically(t *testing.T) {
 
 ### Task 3: Deterministic source indexer (files/symbols/callgraph/routes/sinks/deps/FTS) + local `source_*` query tools
 
+**Status: DONE & reviewer APPROVED — merged on `main` `bdb8d45` (branch `task/u5-t3` commit `016c62f`; reviewer `ses_d65112575ffeG7Z18ul2E28eVQ` APPROVED no blockers; deterministic indexer IDs/order/FTS/stale replace/warnings; extractors/symbols/routes/sinks/deps bounded; 7 source_* tools strict schema/role allowlist/scope/output cap/trust; 33 files, fixture multi-language; targeted research/researchtools/sandbox pass; full branch gate 88 ok+3 no-test 0 fail; no migration/context/engine changes).**
+
+
 **Files:**
 - Create: `internal/research/index.go`, `lang.go`, `symbols.go`, `routes.go`, `sinks.go`, `deps.go`, `query.go`, `internal/researchtools/specs.go`, `internal/researchtools/executor.go`, tests `index_test.go`, `query_test.go`, `internal/researchtools/executor_test.go`
 - Test fixtures: `internal/research/testdata/src-fixture/` (multi-language tree: Go, Python, JS/TS, C, Java, PHP small files + `go.mod`, `package.json`, `requirements.txt`, `pom.xml`, `composer.json`, `Gemfile.lock`, `Cargo.toml`).
@@ -413,7 +416,7 @@ type Default struct {
   - `Default.Execute` verifies `req.EngagementID` matches asset's engagement (out-of-scope source asset → `ErrScopeDenied`), enforces role allowlist in engine registry/spec, returns JSON `{"trust":"untrusted","data":...}` plain strings bounded ≤64KiB (`MaxOutputBytes`); content resolves from sanitized file artifacts (path must exist in `source_files`/index, no traversal), never raw HTML (`<`/`>` escaped only by JSON encoding; UI uses text nodes), secrets already redacted; `source_search` uses sanitized FTS query snippet ≤240 chars; `source_callgraph` depth ≤2/nodes ≤100; `source_secret_scan` returns masked findings only. Role allowlist: `code_analyst`, `vuln_researcher`, `exploit_dev` allowed read/search tools; supervisor/planner/reporter/curator/poc_verifier denied; tests check denied roles and unknown tool.
 - Engine registry registration happens in Task 11 (M6 shared `InternalToolSpec` in `internal/engine/internal_tools.go`); Task 3 specs are self-contained and unit-tested with fake executor wiring.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 ```go
 func TestIndexerBuildsDeterministicSymbolsRoutesSinksDeps(t *testing.T) {
     /* real store/artifacts + fixture files ingested via helper (sanitized artifacts + manifest):
@@ -427,10 +430,10 @@ func TestSourceQueryToolsBoundsAndAllowlist(t *testing.T) {
        executor denies supervisor role/disallowed tool, requires engagement scope match, output marks trust untrusted and caps size; no secret appears. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research ./internal/researchtools -run 'TestIndexer|TestSourceQuery' -count=1` → FAIL.
-- [ ] **Step 3: Implement** indexer/query/tools; keep pure functions exported for tests; ensure no raw untrusted HTML in outputs (plain text JSON); spec role allowlist table exists now (engine wiring Task 11 registers with M6 shared registry).
-- [ ] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research ./internal/researchtools -run "TestIndexer|TestSourceQuery" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
-- [ ] **Step 5: Commit** `git add internal/research/index.go internal/research/lang.go internal/research/symbols.go internal/research/routes.go internal/research/sinks.go internal/research/deps.go internal/research/query.go internal/research/index_test.go internal/research/query_test.go internal/research/testdata internal/researchtools && git commit -m "feat(v2-u5): add deterministic source indexer and local source query tools"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research ./internal/researchtools -run 'TestIndexer|TestSourceQuery' -count=1` → FAIL.
+- [x] **Step 3: Implement** indexer/query/tools; keep pure functions exported for tests; ensure no raw untrusted HTML in outputs (plain text JSON); spec role allowlist table exists now (engine wiring Task 11 registers with M6 shared registry).
+- [x] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research ./internal/researchtools -run "TestIndexer|TestSourceQuery" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
+- [x] **Step 5: Commit** `git add internal/research/index.go internal/research/lang.go internal/research/symbols.go internal/research/routes.go internal/research/sinks.go internal/research/deps.go internal/research/query.go internal/research/index_test.go internal/research/query_test.go internal/research/testdata internal/researchtools && git commit -m "feat(v2-u5): add deterministic source indexer and local source query tools"`
 
 ---
 
