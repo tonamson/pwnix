@@ -53,6 +53,9 @@
 
 ### Task 1: Research domain/store/schema (source index, target bindings, fuzz, OAST, kb_patches) + FTS5
 
+**Status: DONE & reviewer findings fixed — merged on `main` `840635d` (branch `task/u5-t1`: `51b0db1`+fix `7560163`, rebased onto `4694d97`; reviewer session `ses_d65829f45ffeWsOjZpgTI1IBAF` found 1 blocker: stale context tar comment mismatch fixed; nits removed; migration `00029_v2_u5_research.sql` contiguous 00001–00029; 152-entry deterministic context tar; Terraform IAP tests pass; tests domain 195/store 308 pass, build/vet/gofmt clean). No ARTEX code/deps.**
+
+
 **Files:**
 - Create: `internal/domain/source.go`, `internal/domain/fuzz.go`, `internal/domain/oast.go`, `internal/domain/patch.go`, `internal/store/migrations/000NN_v2_u5_research.sql`, `internal/store/sources.go`, `internal/store/target_bindings.go`, `internal/store/fuzz.go`, `internal/store/oast.go`, `internal/store/patches.go`
 - Test: `internal/store/v2_research_test.go`, `internal/domain/research_types_test.go`
@@ -138,7 +141,7 @@ type OASTInteraction struct { ID, SessionID, CorrelationID, Protocol, RemoteAddr
 - `SearchSourceFilesFTS`/`SearchPatchesFTS` share FTS5 tokenizer `unicode61 remove_diacritics 2`; `source_fts` rows maintained by Go in `ReplaceSourceIndex`; `kb_patches_fts` maintained by SQL triggers on `kb_patches`; both FTS virtual tables are untrusted content storage, returned only sanitized plain text, capped and escaped by API/UI.
 - `kb_patches` schema aligns spec §3.9/§6.1 and U2 KB conventions: `id PK`, `cve_id`, `source`, `title`, `repo_url`, `license`, `license_note`, `trust CHECK(trust IN ('untrusted','curated','verified')) DEFAULT 'untrusted'`, `patch_ref`, `diff_sha256`, `diff_artifact_id`, `provenance_json DEFAULT '{}'`; indexes `(cve_id)`, non-unique `(diff_sha256)` plus `ImportPatchIfNew` dedupe lookup, `(source, trust)`, `(updated_at)`. U2 owns `kb_ttps`, `kb_detection_rules`, `kb_playbooks` in `000NN_v2_playbooks.sql` (same provenance/license/trust/FTS5 conventions; U5 never creates or alters those tables); U5 tests verify migration applies cleanly after U2 migration and `kb_patches` rows carry license/provenance/trust.
 
-- [ ] **Step 1: Write failing tests** (`internal/store/v2_research_test.go`, `internal/domain/research_types_test.go`)
+- [x] **Step 1: Write failing tests** (`internal/store/v2_research_test.go`, `internal/domain/research_types_test.go`)
 ```go
 func TestSourceIndexRoundTripAndFTS(t *testing.T) {
     st := newTestStore(t); engID := seedV2Engagement(t, st)
@@ -169,8 +172,8 @@ func TestFuzzCrashDedupeAndOASTInteractionIdempotency(t *testing.T) {
 }
 func TestPatchAndTargetBindingRoundTrip(t *testing.T) { /* patch import new/duplicate/lookup by CVE; target binding by source/engagement; cascade. */ }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/domain ./internal/store -run 'TestSourceIndex|TestPatchFTS|TestFuzzCrash|TestPatchAndTarget' -count=1` → FAIL.
-- [ ] **Step 3: Implement** migration `000NN_v2_u5_research.sql` (next free number after all migrations applied through U4; never edit applied migrations) with explicit `-- +goose Up`/`-- +goose Down` SQL:
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/domain ./internal/store -run 'TestSourceIndex|TestPatchFTS|TestFuzzCrash|TestPatchAndTarget' -count=1` → FAIL.
+- [x] **Step 3: Implement** migration `000NN_v2_u5_research.sql` (next free number after all migrations applied through U4; never edit applied migrations) with explicit `-- +goose Up`/`-- +goose Down` SQL:
 ```sql
 -- +goose Up
 CREATE TABLE source_assets (id TEXT PRIMARY KEY, engagement_id TEXT NOT NULL REFERENCES engagements(id) ON DELETE CASCADE, kind TEXT NOT NULL CHECK (kind IN ('repo','archive')), uri TEXT NOT NULL DEFAULT '', artifact_id TEXT NOT NULL DEFAULT '', ref_commit TEXT NOT NULL DEFAULT '', license TEXT NOT NULL DEFAULT '', authorization_note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'uploaded' CHECK (status IN ('uploaded','indexed','build_ok','build_failed')), metadata_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
@@ -254,9 +257,9 @@ DROP INDEX IF EXISTS idx_source_assets_engagement;
 DROP TABLE IF EXISTS source_assets;
 ```
   - Implement store CRUD/validation/FTS sanitizer/transactional replace/migration up/down tests; UTC timestamps; invalid enum/trust/empty path rejected; cascade deletes; `source_findings` remains intact across index replacement.
-- [ ] **Step 4: Run failing then verify** focus + full Docker suite:
+- [x] **Step 4: Run failing then verify** focus + full Docker suite:
   - `docker compose run --rm gotool sh -c 'go test ./internal/domain ./internal/store -run "TestSourceIndex|TestPatchFTS|TestFuzzCrash|TestPatchAndTarget" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
-- [ ] **Step 5: Commit** `git add internal/domain/source.go internal/domain/fuzz.go internal/domain/oast.go internal/domain/patch.go internal/domain/research_types_test.go internal/store/sources.go internal/store/target_bindings.go internal/store/fuzz.go internal/store/oast.go internal/store/patches.go internal/store/v2_research_test.go internal/store/migrations/000NN_v2_u5_research.sql && git commit -m "feat(v2-u5): add source index, fuzz, OAST and patch schema with FTS5"`
+- [x] **Step 5: Commit** `git add internal/domain/source.go internal/domain/fuzz.go internal/domain/oast.go internal/domain/patch.go internal/domain/research_types_test.go internal/store/sources.go internal/store/target_bindings.go internal/store/fuzz.go internal/store/oast.go internal/store/patches.go internal/store/v2_research_test.go internal/store/migrations/000NN_v2_u5_research.sql && git commit -m "feat(v2-u5): add source index, fuzz, OAST and patch schema with FTS5"`
 
 ---
 
