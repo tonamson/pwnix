@@ -1409,6 +1409,13 @@ func (m *Manager) Rotate(ctx context.Context, sessionID string) error {
 }
 
 func (m *Manager) RotateWithApproval(ctx context.Context, sessionID, approvalID, approvalHash string) error {
+	return m.rotateWithApproval(ctx, sessionID, approvalID, approvalHash, "")
+}
+
+// rotateWithApproval performs rotate policy/approval/consume/rotation. When
+// actionID is non-empty (the session actions endpoint), the approval may have
+// been pre-consumed by the API with consumed_ref session_action:<actionID>.
+func (m *Manager) rotateWithApproval(ctx context.Context, sessionID, approvalID, approvalHash, actionID string) error {
 	if err := m.requireStore(); err != nil {
 		return err
 	}
@@ -1484,11 +1491,24 @@ func (m *Manager) RotateWithApproval(ctx context.Context, sessionID, approvalID,
 		if ah != hash {
 			return approval.ErrApprovalHashMismatch
 		}
-		if m.Approvals == nil {
-			return errors.New("services: approval service is not configured")
+		consumeRef := "service_rotate:" + s.ID
+		preConsumed := false
+		if strings.TrimSpace(actionID) != "" {
+			consumeRef = "session_action:" + actionID
+			if pre, perr := m.approvalPreConsumed(ctx, s.EngagementID, aid, ah, consumeRef); perr == nil && pre {
+				if err := m.ensureActionDispatchable(ctx, s.ID, actionID); err != nil {
+					return err
+				}
+				preConsumed = true
+			}
 		}
-		if _, cerr := m.Approvals.ConsumeApproval(ctx, aid, ah, "service", "service_rotate:"+s.ID); cerr != nil {
-			return cerr
+		if !preConsumed {
+			if m.Approvals == nil {
+				return errors.New("services: approval service is not configured")
+			}
+			if _, cerr := m.Approvals.ConsumeApproval(ctx, aid, ah, "service", consumeRef); cerr != nil {
+				return cerr
+			}
 		}
 	}
 	tokenRef, err := m.rotateSessionToken(ctx, s, profile, "rotate")
@@ -1776,13 +1796,23 @@ func (m *Manager) Action(ctx context.Context, req ActionRequest) error {
 		}
 	}
 	if approvalID != "" {
-		if m.Approvals == nil {
-			releaseCap()
-			return errors.New("services: approval service is not configured")
+		preConsumed := false
+		if pre, perr := m.approvalPreConsumed(ctx, s.EngagementID, approvalID, approvalHash, "session_action:"+actionID); perr == nil && pre {
+			if err := m.ensureActionDispatchable(ctx, s.ID, actionID); err != nil {
+				releaseCap()
+				return err
+			}
+			preConsumed = true
 		}
-		if _, cerr := m.Approvals.ConsumeApproval(ctx, approvalID, approvalHash, "service", "session_action:"+actionID); cerr != nil {
-			releaseCap()
-			return cerr
+		if !preConsumed {
+			if m.Approvals == nil {
+				releaseCap()
+				return errors.New("services: approval service is not configured")
+			}
+			if _, cerr := m.Approvals.ConsumeApproval(ctx, approvalID, approvalHash, "service", "session_action:"+actionID); cerr != nil {
+				releaseCap()
+				return cerr
+			}
 		}
 		// Re-evaluate policy after approval consumption so deny rules or
 		// policy changes fail closed before any side effect.
@@ -2304,7 +2334,7 @@ func (m *Manager) HandleOp(ctx context.Context, req OpRequest) error {
 		_, err := m.CheckHealth(ctx, req.SessionID)
 		return err
 	case "rotate":
-		return m.RotateWithApproval(ctx, req.SessionID, req.ApprovalID, req.ApprovalHash)
+		return m.rotateWithApproval(ctx, req.SessionID, req.ApprovalID, req.ApprovalHash, req.ActionID)
 	case "stop":
 		return m.Stop(ctx, req.SessionID, "op_stop")
 	}

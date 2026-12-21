@@ -711,8 +711,19 @@ export type CloudAccountInput = {
 
 export type CloudCredentialStatus = 'active' | 'revoked';
 
+export type CloudCredentialScope = {
+  credential_ref: string;
+  provider: CloudProvider | string;
+  account_id: string;
+  regions: string[];
+  projects: string[];
+  scopes: string[];
+  read_only: boolean;
+};
+
 export type CloudCredential = {
   id: string;
+  credential_ref?: string;
   engagement_id: string;
   cloud_account_id: string;
   provider: CloudProvider | string;
@@ -722,6 +733,7 @@ export type CloudCredential = {
   secret_set: boolean;
   secret_masked: string;
   metadata_json?: unknown;
+  scope?: CloudCredentialScope;
   created_at: string;
   updated_at: string;
 };
@@ -732,6 +744,57 @@ export type CloudCredentialInput = {
   credential_type: string;
   secret: Record<string, unknown>;
   metadata?: Record<string, unknown>;
+  provider?: CloudProvider;
+  account_id?: string;
+  regions?: string[];
+  projects?: string[];
+  scopes?: string[];
+  read_only?: boolean;
+};
+
+export type CloudCredentialVaultView = {
+  id: string;
+  credential_ref: string;
+  engagement_id: string;
+  kind: string;
+  principal: string;
+  domain: string;
+  target: string;
+  metadata_json: string;
+  status: string;
+  valid_until?: string;
+  has_secret: boolean;
+  secret_masked: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type CloudResourceStatus = 'discovered' | 'created' | 'deleted' | 'orphaned';
+
+export type CloudResource = {
+  id: string;
+  engagement_id: string;
+  run_id: string;
+  provider: string;
+  account: string;
+  region: string;
+  resource_id: string;
+  arn: string;
+  kind: string;
+  name: string;
+  tags: Record<string, unknown>;
+  status: CloudResourceStatus | string;
+  cleanup_action_id: string;
+  cleanup_action_status: string;
+  first_seen: string;
+  last_seen: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type CloudResourcesQuery = {
+  status?: string;
+  provider?: string;
 };
 
 export type CloudCredentialRevokeResponse = {
@@ -831,6 +894,10 @@ export type LabService = {
   updated_at: string;
   stopped_at: string;
   labels: Record<string, string>;
+  credential_ref?: string;
+  lab_only?: boolean;
+  requires_lab_default?: boolean;
+  capabilities?: string[];
 };
 
 export type LabServiceStopResponse = {
@@ -2254,6 +2321,7 @@ export type CredentialStatus = 'active' | 'expired' | 'revoked';
 
 export type MaskedCredential = {
   id: string;
+  credential_ref?: string;
   engagement_id: string;
   kind: CredentialKind | string;
   principal: string;
@@ -2479,6 +2547,15 @@ export type AttackStep = {
   outcome: string;
   timestamp: string;
   evidence_refs: string[];
+  defense_evasion?: boolean;
+};
+
+export type DetectionRuleView = {
+  id: string;
+  source: string;
+  name: string;
+  description: string;
+  trust: string;
 };
 
 export type PersistenceItem = {
@@ -2486,13 +2563,19 @@ export type PersistenceItem = {
   engagement_id: string;
   run_id: string;
   technique_id: string;
+  technique_name?: string;
+  tactic?: string;
+  evasion?: boolean;
   target: string;
   description: string;
   artifact_id: string;
   installed_at: string;
   cleanup_action_id: string;
+  cleanup_action_status?: string;
+  cleanup_attestation?: Record<string, unknown>;
   rollback_status: string;
   detection_guidance: string;
+  detection_rules?: DetectionRuleView[];
   created_at: string;
   updated_at: string;
 };
@@ -2509,6 +2592,126 @@ export type CleanupActionView = {
   attestation: Record<string, unknown>;
   created_at: string;
   updated_at: string;
+};
+
+export type CleanupAttestationSummary = {
+  run_id: string;
+  engagement_id: string;
+  all_done: boolean;
+  total: number;
+  pending: number;
+  running: number;
+  done: number;
+  failed: number;
+  skipped: number;
+  actions: Array<{id: string; kind: string; status: string}>;
+  generated_at: string;
+};
+
+export type RunCleanupReport = {
+  run_id: string;
+  engagement_id: string;
+  all_done: boolean;
+  actions: CleanupActionView[];
+  attestation: CleanupAttestationSummary;
+};
+
+// V2 U3 service profiles, sessions/C2 actions.
+export type ServiceProfile = {
+  name: string;
+  kind: 'c2' | 'pivot' | 'service' | string;
+  image_ref: string;
+  lab_only: boolean;
+  requires_lab_default: boolean;
+  requires_capabilities: string[];
+  step_up_class: string;
+  allowed_actions: string[];
+  ttl_minutes: number;
+  license_note: string;
+};
+
+export type ServiceSession = {
+  id: string;
+  engagement_id: string;
+  run_id: string;
+  node_id: string;
+  provider: string;
+  kind: string;
+  status: string;
+  network_id: string;
+  segment_id: string;
+  image_ref: string;
+  container_id: string;
+  vm_id: string;
+  expires_at: string;
+  cleanup_spec_json: string;
+  metadata_json: string;
+  logs_artifact_id: string;
+  created_at: string;
+  updated_at: string;
+  stopped_at: string;
+};
+
+export type ServiceSessionAction = {
+  id: string;
+  session_id: string;
+  run_id: string;
+  node_id: string;
+  approval_id: string;
+  action: string;
+  input_json: string;
+  output_artifact_id: string;
+  status: string;
+  error: string;
+  started_at: string;
+  ended_at: string;
+  created_at: string;
+};
+
+export type ServiceSessionCreateInput = {
+  engagement_id: string;
+  service_profile: string;
+  segment_id: string;
+  kind?: string;
+  image_ref?: string;
+  run_id?: string;
+  node_id?: string;
+  approval_id?: string;
+  approval_hash?: string;
+};
+
+export type ServiceSessionResponse = {
+  session: ServiceSession;
+  job_id: string;
+  idempotent?: boolean;
+};
+
+export type ServiceSessionActionInput = {
+  op: string;
+  action?: string;
+  input?: Record<string, unknown>;
+  credential_ref?: string;
+  approval_id?: string;
+  approval_hash?: string;
+};
+
+export type ServiceSessionActionResponse = {
+  action: ServiceSessionAction;
+  session_action?: ServiceSessionAction;
+  action_id: string;
+  job_id: string;
+  op?: string;
+  session_id?: string;
+};
+
+export type SessionRotateResponse = {
+  session: ServiceSession;
+  session_id: string;
+  rotated: boolean;
+};
+
+export type ServiceSessionLogsResponse = {
+  text: string;
 };
 
 // ---------------------------------------------------------------------------

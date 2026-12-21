@@ -654,17 +654,28 @@ export default function CloudLabClient() {
         <p className="text-sm text-muted">{t('subtitle')}</p>
       </div>
       {ready && token ? (
-        <Button
-          variant="secondary"
-          size="sm"
-          loading={settingsLoading}
-          onClick={() => {
-            setRetryTick((value) => value + 1);
-            setReloadTick((value) => value + 1);
-          }}
-        >
-          {t('refresh')}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href={{
+              pathname: '/cloud',
+              query: selectedEngagementId ? {engagement_id: selectedEngagementId} : undefined,
+            }}
+            className="inline-flex items-center text-sm font-medium text-primary hover:underline"
+          >
+            {t('openCloudPage')}
+          </Link>
+          <Button
+            variant="secondary"
+            size="sm"
+            loading={settingsLoading}
+            onClick={() => {
+              setRetryTick((value) => value + 1);
+              setReloadTick((value) => value + 1);
+            }}
+          >
+            {t('refresh')}
+          </Button>
+        </div>
       ) : null}
     </header>
   );
@@ -1190,6 +1201,7 @@ export default function CloudLabClient() {
                 <CardHeader>
                   <CardTitle as="h3">{t('credentialsTitle')}</CardTitle>
                   <p className="text-xs text-muted">{t('credentialsHint')}</p>
+                  <p className="text-xs text-muted">{t('vaultHint')}</p>
                 </CardHeader>
                 <CardContent className="space-y-5">
                   {accountsLoading || !accountsLoaded ? (
@@ -1353,6 +1365,7 @@ export default function CloudLabClient() {
                     <Table>
                       <TableHeader>
                         <TableRow>
+                          <TableHead>{t('credentialRef')}</TableHead>
                           <TableHead>{t('label')}</TableHead>
                           <TableHead>{t('type')}</TableHead>
                           <TableHead>{t('account')}</TableHead>
@@ -1365,6 +1378,9 @@ export default function CloudLabClient() {
                       <TableBody>
                         {credentials.map((credential) => (
                           <TableRow key={credential.id}>
+                            <TableCell className="break-all font-mono text-[11px]">
+                              {credential.credential_ref || credential.id}
+                            </TableCell>
                             <TableCell className="text-xs">{credential.label || '—'}</TableCell>
                             <TableCell className="font-mono text-xs">
                               {credential.credential_type}

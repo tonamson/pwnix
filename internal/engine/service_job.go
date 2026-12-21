@@ -133,11 +133,16 @@ func (e *Engine) executeServiceSessionOp(ctx context.Context, op SessionOpPayloa
 		InputJSON: inputJSON, CredentialRef: op.CredentialRef,
 	}
 	err := e.Services.HandleOp(ctx, req)
-	if err != nil && strings.TrimSpace(op.ActionID) != "" {
-		red := e.redactor()
-		safe := red.RedactString(err.Error())
-		status := domain.SessionActionFailed
-		_ = e.finishSessionActionFromID(ctx, op.SessionID, op.ActionID, status, "", safe, red)
+	if strings.TrimSpace(op.ActionID) != "" {
+		if err != nil {
+			red := e.redactor()
+			safe := red.RedactString(err.Error())
+			_ = e.finishSessionActionFromID(ctx, op.SessionID, op.ActionID, domain.SessionActionFailed, "", safe, red)
+		} else if op.Op == SessionOpStart || op.Op == SessionOpHealth || op.Op == SessionOpRotate || op.Op == SessionOpStop {
+			// Control ops do not go through services.Manager.Action, so finalize
+			// the pending session_action row here.
+			_ = e.finishSessionActionFromID(ctx, op.SessionID, op.ActionID, domain.SessionActionDone, "", "", e.redactor())
+		}
 	}
 	return err
 }

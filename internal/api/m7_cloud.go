@@ -427,6 +427,13 @@ type cloudCredentialRequest struct {
 	CredentialType string          `json:"credential_type"`
 	Secret         json.RawMessage `json:"secret"`
 	Metadata       json.RawMessage `json:"metadata"`
+	// Optional U3 vault scope fields. M7 request bodies remain valid.
+	Provider  string   `json:"provider"`
+	AccountID string   `json:"account_id"`
+	Regions   []string `json:"regions"`
+	Projects  []string `json:"projects"`
+	Scopes    []string `json:"scopes"`
+	ReadOnly  *bool    `json:"read_only"`
 }
 
 func maskedCredentialResponse(cred cloudbroker.MaskedCredential) cloudbroker.MaskedCredential {
@@ -448,7 +455,12 @@ func (s *Server) listCloudCredentials(w http.ResponseWriter, r *http.Request) {
 		writeCloudAPIErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": credentials})
+	scopes := cloudScopeViews(r.Context(), s, engagementID)
+	views := make([]cloudCredentialView, 0, len(credentials))
+	for _, cred := range credentials {
+		views = append(views, s.cloudCredentialViewFrom(cred, scopes))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": views})
 }
 
 func (s *Server) createCloudCredential(w http.ResponseWriter, r *http.Request) {
@@ -472,6 +484,7 @@ func (s *Server) createCloudCredential(w http.ResponseWriter, r *http.Request) {
 	if len(strings.TrimSpace(string(metadata))) == 0 {
 		metadata = json.RawMessage(`{}`)
 	}
+	provider := domain.CloudProvider(strings.TrimSpace(req.Provider))
 	cred, err := s.deps.CloudBroker.AddCredential(r.Context(), cloudbroker.AddCredentialInput{
 		EngagementID:   engagementID,
 		CloudAccountID: strings.TrimSpace(req.CloudAccountID),
@@ -479,6 +492,12 @@ func (s *Server) createCloudCredential(w http.ResponseWriter, r *http.Request) {
 		CredentialType: strings.TrimSpace(req.CredentialType),
 		SecretJSON:     req.Secret,
 		MetadataJSON:   metadata,
+		Provider:       provider,
+		AccountID:      strings.TrimSpace(req.AccountID),
+		Regions:        req.Regions,
+		Projects:       req.Projects,
+		Scopes:         req.Scopes,
+		ReadOnly:       req.ReadOnly,
 	})
 	if err != nil {
 		writeCloudAPIErr(w, err)
@@ -504,7 +523,8 @@ func (s *Server) createCloudCredential(w http.ResponseWriter, r *http.Request) {
 		CreatedAt:      cred.CreatedAt,
 		UpdatedAt:      cred.UpdatedAt,
 	})
-	writeJSON(w, http.StatusCreated, masked)
+	scopes := cloudScopeViews(r.Context(), s, engagementID)
+	writeJSON(w, http.StatusCreated, s.cloudCredentialViewFrom(masked, scopes))
 }
 
 func (s *Server) revokeCloudCredential(w http.ResponseWriter, r *http.Request) {

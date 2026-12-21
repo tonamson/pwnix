@@ -18,6 +18,7 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/engine"
 	"pwnix/internal/policy"
+	"pwnix/internal/services"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
 )
@@ -135,17 +136,18 @@ func rejectGenericSessionServiceMetadata(metadataJSON string) error {
 }
 
 type sessionCreateRequest struct {
-	EngagementID string             `json:"engagement_id"`
-	Kind         domain.SessionKind `json:"kind"`
-	ImageRef     string             `json:"image_ref"`
-	SegmentID    string             `json:"segment_id"`
-	Provider     string             `json:"provider"`
-	Metadata     json.RawMessage    `json:"metadata"`
-	MetadataJSON string             `json:"metadata_json"`
-	RunID        string             `json:"run_id"`
-	NodeID       string             `json:"node_id"`
-	ApprovalID   string             `json:"approval_id"`
-	ApprovalHash string             `json:"approval_hash"`
+	EngagementID   string             `json:"engagement_id"`
+	ServiceProfile string             `json:"service_profile"`
+	Kind           domain.SessionKind `json:"kind"`
+	ImageRef       string             `json:"image_ref"`
+	SegmentID      string             `json:"segment_id"`
+	Provider       string             `json:"provider"`
+	Metadata       json.RawMessage    `json:"metadata"`
+	MetadataJSON   string             `json:"metadata_json"`
+	RunID          string             `json:"run_id"`
+	NodeID         string             `json:"node_id"`
+	ApprovalID     string             `json:"approval_id"`
+	ApprovalHash   string             `json:"approval_hash"`
 }
 
 func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
@@ -159,6 +161,10 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	var req sessionCreateRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if strings.TrimSpace(req.ServiceProfile) != "" {
+		s.createServiceSession(w, r, req)
 		return
 	}
 	engagementID := strings.TrimSpace(req.EngagementID)
@@ -368,6 +374,15 @@ func (s *Server) stopSession(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err, "session not found")
 		return
 	}
+	if services.IsManagedSessionMetadata(session.MetadataJSON) && session.Status == domain.SessionStatusCleaned {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"session":    session,
+			"session_id": session.ID,
+			"job_id":     "",
+			"idempotent": true,
+		})
+		return
+	}
 	var req sessionStopRequest
 	if derr := decodeJSON(w, r, &req); derr != nil && !errors.Is(derr, io.EOF) {
 		writeError(w, http.StatusBadRequest, "bad_request", derr.Error())
@@ -436,14 +451,17 @@ func (s *Server) stopSession(w http.ResponseWriter, r *http.Request) {
 }
 
 type sessionActionRequest struct {
-	Action       string          `json:"action"`
-	Command      json.RawMessage `json:"command"`
-	Cmd          json.RawMessage `json:"cmd"`
-	Path         string          `json:"path"`
-	ArtifactID   string          `json:"artifact_id"`
-	Content      *string         `json:"content"`
-	ApprovalID   string          `json:"approval_id"`
-	ApprovalHash string          `json:"approval_hash"`
+	Op            string          `json:"op"`
+	Action        string          `json:"action"`
+	Input         json.RawMessage `json:"input"`
+	CredentialRef string          `json:"credential_ref"`
+	Command       json.RawMessage `json:"command"`
+	Cmd           json.RawMessage `json:"cmd"`
+	Path          string          `json:"path"`
+	ArtifactID    string          `json:"artifact_id"`
+	Content       *string         `json:"content"`
+	ApprovalID    string          `json:"approval_id"`
+	ApprovalHash  string          `json:"approval_hash"`
 }
 
 func validateRelativeActionPath(raw string) (string, error) {
@@ -551,6 +569,15 @@ func (s *Server) createSessionAction(w http.ResponseWriter, r *http.Request) {
 	var req sessionActionRequest
 	if err := decodeJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if services.IsManagedSessionMetadata(session.MetadataJSON) {
+		s.createServiceSessionAction(w, r, session, req)
+		return
+	}
+	if strings.TrimSpace(req.Op) != "" || strings.TrimSpace(req.CredentialRef) != "" ||
+		(len(bytes.TrimSpace(req.Input)) > 0 && string(bytes.TrimSpace(req.Input)) != "null") {
+		writeError(w, http.StatusBadRequest, "bad_request", "op, input and credential_ref require a service session")
 		return
 	}
 	action := strings.TrimSpace(req.Action)
@@ -779,10 +806,11 @@ func (s *Server) listSessionActions(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err, "session not found")
 		return
 	}
-	if actions == nil {
-		actions = []domain.SessionAction{}
+	redacted := make([]domain.SessionAction, 0, len(actions))
+	for _, action := range actions {
+		redacted = append(redacted, s.redactedSessionAction(action))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": actions})
+	writeJSON(w, http.StatusOK, map[string]any{"data": redacted})
 }
 
 func (s *Server) getSessionLogs(w http.ResponseWriter, r *http.Request) {

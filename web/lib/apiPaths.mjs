@@ -164,12 +164,13 @@ export const apiPaths = {
   engagementPlaybookRuns: (engagementId) =>
     `/api/v1/engagements/${encodeId(engagementId)}/playbook-runs`,
   engagementAttackSteps: (engagementId, params = {}) =>
-    `/api/v1/engagements/${encodeId(engagementId)}/attack-steps${queryString({technique: params.technique, limit: params.limit})}`,
+    `/api/v1/engagements/${encodeId(engagementId)}/attack-steps${queryString({technique: params.technique, tactic: params.tactic, outcome: params.outcome, limit: params.limit})}`,
   runPlaybookRuns: (runId) => `/api/v1/runs/${encodeId(runId)}/playbook-runs`,
   runAttackSteps: (runId, params = {}) =>
-    `/api/v1/runs/${encodeId(runId)}/attack-steps${queryString({technique: params.technique, limit: params.limit})}`,
+    `/api/v1/runs/${encodeId(runId)}/attack-steps${queryString({technique: params.technique, tactic: params.tactic, outcome: params.outcome, limit: params.limit})}`,
   runPersistence: (runId) => `/api/v1/runs/${encodeId(runId)}/persistence`,
   runCleanupActions: (runId) => `/api/v1/runs/${encodeId(runId)}/cleanup-actions`,
+  runCleanup: (runId) => `/api/v1/runs/${encodeId(runId)}/cleanup`,
 
   // Rate limits.
   rateLimitSettings: () => '/api/v1/settings/rate-limits',
@@ -197,6 +198,20 @@ export const apiPaths = {
     `/api/v1/engagements/${encodeId(engagementId)}/lab/services/${encodeId(serviceId)}/stop`,
   labServiceActions: (engagementId, serviceId) =>
     `/api/v1/engagements/${encodeId(engagementId)}/lab/services/${encodeId(serviceId)}/actions`,
+
+  // V2 U3 service profiles, sessions/C2 actions and cloud resources/cleanup.
+  serviceProfiles: () => '/api/v1/service-profiles',
+  sessions: (params = {}) =>
+    `/api/v1/sessions${queryString({engagement_id: params.engagement_id})}`,
+  session: (id) => `/api/v1/sessions/${encodeId(id)}`,
+  sessionStop: (id) => `/api/v1/sessions/${encodeId(id)}/stop`,
+  sessionRotate: (id) => `/api/v1/sessions/${encodeId(id)}/rotate`,
+  sessionActions: (id) => `/api/v1/sessions/${encodeId(id)}/actions`,
+  sessionLogs: (id) => `/api/v1/sessions/${encodeId(id)}/logs`,
+  cloudResources: (engagementId, params = {}) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/cloud-resources${queryString({status: params.status, provider: params.provider})}`,
+  cloudCredentialsVault: (engagementId) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/cloud-credentials`,
 
   // OAST / Interactsh settings (token is write-only and never returned).
   oastSettings: () => '/api/v1/settings/oast',

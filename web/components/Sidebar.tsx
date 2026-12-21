@@ -23,6 +23,8 @@ export type NavIconName =
   | 'curator'
   | 'providers'
   | 'crypto'
+  | 'sessions'
+  | 'cloud'
   | 'settings';
 
 export interface NavItem {
@@ -49,6 +51,8 @@ export const NAV_GROUPS: NavGroup[] = [
       {href: '/engagements', labelKey: 'engagements', icon: 'engagements'},
       {href: '/campaigns', labelKey: 'campaigns', icon: 'campaigns'},
       {href: '/runs', labelKey: 'runs', icon: 'runs'},
+      {href: '/sessions', labelKey: 'sessionsC2', icon: 'sessions'},
+      {href: '/cloud', labelKey: 'cloud', icon: 'cloud'},
       {href: '/playbooks', labelKey: 'playbooks', icon: 'playbooks'},
       {href: '/topology', labelKey: 'topology', icon: 'topology'},
       {href: '/vault', labelKey: 'vault', icon: 'vault'},
@@ -275,6 +279,19 @@ function NavIcon({name}: {name: NavIconName}) {
           <rect x="3" y="4" width="18" height="6" rx="2" />
           <rect x="3" y="14" width="18" height="6" rx="2" />
           <path d="M7 7h.01M7 17h.01M11 7h6M11 17h6" />
+        </svg>
+      );
+    case 'sessions':
+      return (
+        <svg {...common}>
+          <rect x="3" y="4" width="18" height="12" rx="2" />
+          <path d="M7 9l2.5 2L7 13M12 13h5M8 20h8M12 16v4" />
+        </svg>
+      );
+    case 'cloud':
+      return (
+        <svg {...common}>
+          <path d="M7 18h10a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.2 9 4.5 4.5 0 0 0 7 18z" />
         </svg>
       );
     case 'settings':

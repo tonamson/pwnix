@@ -705,6 +705,28 @@ export default function RunView({runId}: RunViewProps) {
         <CardHeader>
           <CardTitle>{t('attackTitle')}</CardTitle>
           <p className="text-sm text-muted">{t('attackSubtitle')}</p>
+          {run?.engagement_id ? (
+            <div className="flex flex-wrap items-center gap-3 pt-1">
+              <Link
+                href={{
+                  pathname: '/sessions',
+                  query: {engagement_id: run.engagement_id, run_id: runId},
+                }}
+                className="text-xs font-medium text-primary hover:underline"
+              >
+                {t('openSessionsC2')}
+              </Link>
+              <Link
+                href={{
+                  pathname: '/cloud',
+                  query: {engagement_id: run.engagement_id, run_id: runId},
+                }}
+                className="text-xs font-medium text-primary hover:underline"
+              >
+                {t('openCloudResources')}
+              </Link>
+            </div>
+          ) : null}
         </CardHeader>
         <CardContent>
           <AttackTimeline runId={runId} />

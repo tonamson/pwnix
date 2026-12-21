@@ -29,6 +29,7 @@ import (
 	"pwnix/internal/reaadapter"
 	"pwnix/internal/report"
 	"pwnix/internal/secrets"
+	"pwnix/internal/services"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
 	"pwnix/internal/verify"
@@ -87,6 +88,10 @@ type Deps struct {
 	// LabCommander enqueues lab_service_stop jobs for the Phase 3 services API.
 	// Stop routes fail closed with 503 when it is not wired.
 	LabCommander LabCommander
+	// Services is the U3 service profile Manager backing /service-profiles,
+	// service-profile session creation, service session action authorization
+	// and rotation. Nil fails closed with 503 on those routes.
+	Services *services.Manager
 	// V2 U1 shared services. Routes requiring a nil service fail closed with
 	// 503; legacy approval reads/decisions fall back to Store+Now.
 	Vault     *vault.Service
@@ -238,6 +243,11 @@ func New(deps Deps) *Server {
 				pr.Post("/credentials", s.createCloudCredential)
 				pr.Post("/credentials/{credID}/revoke", s.revokeCloudCredential)
 			})
+			pr.Get("/{id}/cloud-resources", s.listCloudResources)
+			// Vault-backed cloud-kind masked list alias (documented in
+			// internal/api/cloud.go): the M7 broker route remains
+			// /{id}/cloud/credentials and U1 vault list is /{id}/credentials.
+			pr.Get("/{id}/cloud-credentials", s.listCloudCredentialsVault)
 			pr.Route("/{id}/lab", func(pr chi.Router) {
 				pr.Get("/services", s.listLabServices)
 				pr.Post("/services/{serviceID}/stop", s.stopLabService)
@@ -304,6 +314,7 @@ func New(deps Deps) *Server {
 			pr.Get("/{id}/attack-steps", s.listRunAttackSteps)
 			pr.Get("/{id}/persistence", s.listRunPersistence)
 			pr.Get("/{id}/cleanup-actions", s.listRunCleanupActions)
+			pr.Get("/{id}/cleanup", s.getRunCleanup)
 		})
 		pr.Route("/api/v1/playbooks", func(pr chi.Router) {
 			pr.Get("/", s.listPlaybooks)
@@ -509,10 +520,12 @@ func New(deps Deps) *Server {
 			pr.Post("/", s.createLoot)
 			pr.Put("/{id}", s.updateLoot)
 		})
+		pr.Get("/api/v1/service-profiles", s.listServiceProfiles)
 		pr.Route("/api/v1/sessions", func(pr chi.Router) {
 			pr.Get("/", s.listSessions)
 			pr.Post("/", s.createSession)
 			pr.Post("/{id}/stop", s.stopSession)
+			pr.Post("/{id}/rotate", s.rotateSession)
 			pr.Post("/{id}/actions", s.createSessionAction)
 			pr.Get("/{id}/actions", s.listSessionActions)
 			pr.Get("/{id}/logs", s.getSessionLogs)

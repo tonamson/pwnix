@@ -13,8 +13,10 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"pwnix/internal/domain"
+	"pwnix/internal/engine"
 	"pwnix/internal/labservice"
 	"pwnix/internal/phase3"
+	"pwnix/internal/services"
 	"pwnix/internal/store"
 )
 
@@ -420,23 +422,27 @@ func (s *Server) updateLabSettings(w http.ResponseWriter, r *http.Request) {
 // ---------------------------------------------------------------------------
 
 type labServiceResponse struct {
-	ID           string            `json:"id"`
-	EngagementID string            `json:"engagement_id"`
-	RunID        string            `json:"run_id"`
-	NodeID       string            `json:"node_id"`
-	ServiceName  string            `json:"service_name"`
-	ImageRef     string            `json:"image_ref"`
-	Status       string            `json:"status"`
-	Health       string            `json:"health"`
-	CleanupState string            `json:"cleanup_state"`
-	LastError    string            `json:"last_error"`
-	LabProfile   string            `json:"lab_profile"`
-	ContainerID  string            `json:"container_id"`
-	ExpiresAt    time.Time         `json:"expires_at"`
-	CreatedAt    time.Time         `json:"created_at"`
-	UpdatedAt    time.Time         `json:"updated_at"`
-	StoppedAt    time.Time         `json:"stopped_at"`
-	Labels       map[string]string `json:"labels"`
+	ID                 string            `json:"id"`
+	EngagementID       string            `json:"engagement_id"`
+	RunID              string            `json:"run_id"`
+	NodeID             string            `json:"node_id"`
+	ServiceName        string            `json:"service_name"`
+	ImageRef           string            `json:"image_ref"`
+	Status             string            `json:"status"`
+	Health             string            `json:"health"`
+	CleanupState       string            `json:"cleanup_state"`
+	LastError          string            `json:"last_error"`
+	LabProfile         string            `json:"lab_profile"`
+	ContainerID        string            `json:"container_id"`
+	ExpiresAt          time.Time         `json:"expires_at"`
+	CreatedAt          time.Time         `json:"created_at"`
+	UpdatedAt          time.Time         `json:"updated_at"`
+	StoppedAt          time.Time         `json:"stopped_at"`
+	Labels             map[string]string `json:"labels"`
+	CredentialRef      string            `json:"credential_ref,omitempty"`
+	LabOnly            bool              `json:"lab_only"`
+	RequiresLabDefault bool              `json:"requires_lab_default"`
+	Capabilities       []string          `json:"capabilities"`
 }
 
 func labServiceLabels(svc domain.LabService) map[string]string {
@@ -453,25 +459,159 @@ func labServiceLabels(svc domain.LabService) map[string]string {
 	return labels
 }
 
-func labServiceResponseFrom(svc domain.LabService) labServiceResponse {
+func (s *Server) labProfileForService(name string) (domain.ServiceProfile, bool) {
+	if strings.TrimSpace(name) == "" {
+		return domain.ServiceProfile{}, false
+	}
+	if p, ok := s.serviceRegistry().Get(name); ok {
+		return p, true
+	}
+	return domain.ServiceProfile{}, false
+}
+
+func (s *Server) labServiceResponseFrom(svc domain.LabService) labServiceResponse {
+	caps := []string{}
+	labOnly, requiresLabDefault := false, false
+	if p, ok := s.labProfileForService(svc.ServiceName); ok {
+		labOnly = p.LabOnly
+		requiresLabDefault = p.RequiresLabDefault
+		if len(p.RequiresCapabilities) > 0 {
+			caps = append(caps, p.RequiresCapabilities...)
+		}
+	}
 	return labServiceResponse{
-		ID:           svc.ID,
-		EngagementID: svc.EngagementID,
-		RunID:        svc.RunID,
-		NodeID:       svc.NodeID,
-		ServiceName:  svc.ServiceName,
-		ImageRef:     svc.ImageRef,
-		Status:       string(svc.Status),
-		Health:       string(svc.Health),
-		CleanupState: string(svc.CleanupState),
-		LastError:    svc.LastError,
-		LabProfile:   string(svc.LabProfile),
-		ContainerID:  svc.ContainerID,
-		ExpiresAt:    svc.ExpiresAt,
-		CreatedAt:    svc.CreatedAt,
-		UpdatedAt:    svc.UpdatedAt,
-		StoppedAt:    svc.StoppedAt,
-		Labels:       labServiceLabels(svc),
+		ID:                 svc.ID,
+		EngagementID:       svc.EngagementID,
+		RunID:              svc.RunID,
+		NodeID:             svc.NodeID,
+		ServiceName:        svc.ServiceName,
+		ImageRef:           svc.ImageRef,
+		Status:             string(svc.Status),
+		Health:             string(svc.Health),
+		CleanupState:       string(svc.CleanupState),
+		LastError:          svc.LastError,
+		LabProfile:         string(svc.LabProfile),
+		ContainerID:        svc.ContainerID,
+		ExpiresAt:          svc.ExpiresAt,
+		CreatedAt:          svc.CreatedAt,
+		UpdatedAt:          svc.UpdatedAt,
+		StoppedAt:          svc.StoppedAt,
+		Labels:             labServiceLabels(svc),
+		LabOnly:            labOnly,
+		RequiresLabDefault: requiresLabDefault,
+		Capabilities:       caps,
+	}
+}
+
+func parseSessionMetaMap(raw string) map[string]any {
+	out := map[string]any{}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return out
+	}
+	if err := json.Unmarshal([]byte(trimmed), &out); err != nil || out == nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+func metadataHealth(meta map[string]any) (string, string) {
+	raw, ok := meta["health"].(map[string]any)
+	if !ok {
+		return "unknown", ""
+	}
+	status, _ := raw["status"].(string)
+	if strings.TrimSpace(status) == "" {
+		status = "unknown"
+	}
+	detail, _ := raw["detail"].(string)
+	return status, strings.TrimSpace(detail)
+}
+
+func metadataCredentialRef(meta map[string]any) string {
+	if rot, ok := meta["rotation"].(map[string]any); ok {
+		if ref, ok := rot["token_ref"].(string); ok && strings.TrimSpace(ref) != "" {
+			return strings.TrimSpace(ref)
+		}
+	}
+	if refs, ok := meta["secret_refs"].([]any); ok && len(refs) > 0 {
+		if first, ok := refs[0].(string); ok {
+			return strings.TrimSpace(first)
+		}
+	}
+	return ""
+}
+
+func (s *Server) labServiceResponseFromSession(sess domain.Session, pendingCleanup map[string]bool) labServiceResponse {
+	meta := parseSessionMetaMap(sess.MetadataJSON)
+	profileName := domain.ServiceProfileFromSessionMetadata(sess.MetadataJSON)
+	profile, profileOK := s.labProfileForService(profileName)
+	health, detail := metadataHealth(meta)
+	cleanupState := "none"
+	switch sess.Status {
+	case domain.SessionStatusCleaned:
+		cleanupState = "done"
+	case domain.SessionStatusFailed:
+		cleanupState = "failed"
+	default:
+		if pendingCleanup["session:"+sess.ID] {
+			cleanupState = "requested"
+		}
+	}
+	labProfile := ""
+	caps := []string{}
+	labOnly, requiresLabDefault := false, false
+	if profileOK {
+		labProfile = profile.LabProfile
+		labOnly = profile.LabOnly
+		requiresLabDefault = profile.RequiresLabDefault
+		if len(profile.RequiresCapabilities) > 0 {
+			caps = append(caps, profile.RequiresCapabilities...)
+		}
+	}
+	redactor := s.apiRedactor()
+	lastError := detail
+	if len(lastError) > 512 {
+		lastError = lastError[:512]
+	}
+	lastError = redactor.RedactString(lastError)
+	labels := map[string]string{
+		"service_id":      sess.ID,
+		"service_name":    profileName,
+		"service_managed": "true",
+	}
+	if sess.RunID != "" {
+		labels["run_id"] = sess.RunID
+	}
+	if labProfile != "" {
+		labels["lab_profile"] = labProfile
+	}
+	containerID := sess.ContainerID
+	if containerID == "" {
+		containerID = sess.VMID
+	}
+	return labServiceResponse{
+		ID:                 sess.ID,
+		EngagementID:       sess.EngagementID,
+		RunID:              sess.RunID,
+		NodeID:             sess.NodeID,
+		ServiceName:        profileName,
+		ImageRef:           sess.ImageRef,
+		Status:             string(sess.Status),
+		Health:             health,
+		CleanupState:       cleanupState,
+		LastError:          lastError,
+		LabProfile:         labProfile,
+		ContainerID:        containerID,
+		ExpiresAt:          sess.ExpiresAt,
+		CreatedAt:          sess.CreatedAt,
+		UpdatedAt:          sess.UpdatedAt,
+		StoppedAt:          sess.StoppedAt,
+		Labels:             labels,
+		CredentialRef:      metadataCredentialRef(meta),
+		LabOnly:            labOnly,
+		RequiresLabDefault: requiresLabDefault,
+		Capabilities:       caps,
 	}
 }
 
@@ -543,28 +683,60 @@ func (s *Server) listLabServices(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	services, err := s.deps.Store.ListLabServicesByEngagement(r.Context(), engagementID)
+	legacyServices, err := s.deps.Store.ListLabServicesByEngagement(r.Context(), engagementID)
 	if err != nil {
 		writeLabStoreErr(w, err, "lab services not found")
 		return
 	}
-	start, end := labPageBounds(len(services), limit, offset)
-	out := make([]labServiceResponse, 0, end-start)
-	for _, svc := range services[start:end] {
-		out = append(out, labServiceResponseFrom(svc))
+	combined := make([]labServiceResponse, 0, len(legacyServices))
+	for _, svc := range legacyServices {
+		combined = append(combined, s.labServiceResponseFrom(svc))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"data": out, "limit": limit, "offset": offset, "truncated": end < len(services),
+	pendingCleanup := map[string]bool{}
+	if pending, perr := s.deps.Store.ListPendingCleanupActionsByEngagement(r.Context(), engagementID); perr == nil {
+		for _, action := range pending {
+			pendingCleanup[action.TargetRef] = true
+		}
+	}
+	sessions, serr := s.deps.Store.ListSessionsByEngagement(r.Context(), engagementID)
+	if serr == nil {
+		for _, sess := range sessions {
+			if !services.IsManagedSessionMetadata(sess.MetadataJSON) {
+				continue
+			}
+			combined = append(combined, s.labServiceResponseFromSession(sess, pendingCleanup))
+		}
+	}
+	sort.SliceStable(combined, func(i, j int) bool {
+		if !combined[i].CreatedAt.Equal(combined[j].CreatedAt) {
+			return combined[i].CreatedAt.Before(combined[j].CreatedAt)
+		}
+		return combined[i].ID < combined[j].ID
 	})
+	start, end := labPageBounds(len(combined), limit, offset)
+	out := append([]labServiceResponse{}, combined[start:end]...)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"data": out, "limit": limit, "offset": offset, "truncated": end < len(combined),
+	})
+}
+
+func (s *Server) findServiceSessionInEngagement(ctx context.Context, engagementID, serviceID string) (*domain.Session, error) {
+	sessions, err := s.deps.Store.ListSessionsByEngagement(ctx, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	for i := range sessions {
+		if sessions[i].ID == serviceID && services.IsManagedSessionMetadata(sessions[i].MetadataJSON) {
+			cp := sessions[i]
+			return &cp, nil
+		}
+	}
+	return nil, store.ErrNotFound
 }
 
 func (s *Server) stopLabService(w http.ResponseWriter, r *http.Request) {
 	engagementID, ok := s.requireLabEngagement(w, r)
 	if !ok {
-		return
-	}
-	if s.deps.LabCommander == nil {
-		writeError(w, http.StatusServiceUnavailable, "unavailable", "lab commander is not configured")
 		return
 	}
 	serviceID := strings.TrimSpace(chi.URLParam(r, "serviceID"))
@@ -573,12 +745,25 @@ func (s *Server) stopLabService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	svc, err := s.deps.Store.GetLabService(r.Context(), serviceID)
+	if errors.Is(err, store.ErrNotFound) {
+		sess, serr := s.findServiceSessionInEngagement(r.Context(), engagementID, serviceID)
+		if serr != nil {
+			writeError(w, http.StatusNotFound, "not_found", "lab service not found")
+			return
+		}
+		s.stopServiceSessionLab(w, r, engagementID, sess)
+		return
+	}
 	if err != nil {
 		writeLabStoreErr(w, err, "lab service not found")
 		return
 	}
 	if svc.EngagementID != engagementID {
 		writeError(w, http.StatusNotFound, "not_found", "lab service not found")
+		return
+	}
+	if s.deps.LabCommander == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "lab commander is not configured")
 		return
 	}
 
@@ -657,6 +842,59 @@ func (s *Server) stopLabService(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (s *Server) stopServiceSessionLab(w http.ResponseWriter, r *http.Request, engagementID string, sess *domain.Session) {
+	now := s.deps.Now().UTC()
+	if sess.Status == domain.SessionStatusCleaned {
+		s.recordOperatorAuditEvent(r, labAuditServiceStoppedByOperator, map[string]any{
+			"engagement_id": engagementID,
+			"service_id":    sess.ID,
+			"service_name":  domain.ServiceProfileFromSessionMetadata(sess.MetadataJSON),
+			"run_id":        sess.RunID,
+			"status":        string(domain.SessionStatusCleaned),
+			"cleanup_state": "done",
+			"job_id":        "",
+			"idempotent":    true,
+		}, now)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"job_id":     "",
+			"status":     string(domain.SessionStatusCleaned),
+			"service_id": sess.ID,
+			"session_id": sess.ID,
+			"idempotent": true,
+		})
+		return
+	}
+	if s.deps.Engine == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "engine is not configured")
+		return
+	}
+	profileName := domain.ServiceProfileFromSessionMetadata(sess.MetadataJSON)
+	jobID, err := s.deps.Engine.EnqueueSessionOp(r.Context(), engine.SessionOpPayload{
+		Op:        engine.SessionOpStop,
+		SessionID: sess.ID,
+	})
+	if err != nil || strings.TrimSpace(jobID) == "" {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "lab service stop job could not be queued")
+		return
+	}
+	s.recordOperatorAuditEvent(r, labAuditServiceStoppedByOperator, map[string]any{
+		"engagement_id": engagementID,
+		"service_id":    sess.ID,
+		"service_name":  profileName,
+		"run_id":        sess.RunID,
+		"status":        "stopping",
+		"cleanup_state": "requested",
+		"job_id":        jobID,
+		"idempotent":    false,
+	}, now)
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"job_id":     jobID,
+		"status":     "stopping",
+		"service_id": sess.ID,
+		"session_id": sess.ID,
+	})
+}
+
 // ---------------------------------------------------------------------------
 // Service action metadata
 // ---------------------------------------------------------------------------
@@ -694,6 +932,15 @@ func (s *Server) listLabServiceActions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	svc, err := s.deps.Store.GetLabService(r.Context(), serviceID)
+	if errors.Is(err, store.ErrNotFound) {
+		sess, serr := s.findServiceSessionInEngagement(r.Context(), engagementID, serviceID)
+		if serr != nil {
+			writeError(w, http.StatusNotFound, "not_found", "lab service not found")
+			return
+		}
+		s.listServiceSessionActions(w, r, engagementID, sess)
+		return
+	}
 	if err != nil {
 		writeLabStoreErr(w, err, "lab service not found")
 		return
@@ -736,6 +983,59 @@ func (s *Server) listLabServiceActions(w http.ResponseWriter, r *http.Request) {
 		LabProfile:        string(descriptor.LabProfile),
 		ApprovalClass:     descriptor.ApprovalClass,
 		Actions:           labDescriptorActions(descriptor),
+		RecordedActions:   history,
+		RecordedLimit:     limit,
+		RecordedOffset:    offset,
+		RecordedTruncated: end < len(recorded),
+	})
+}
+
+func (s *Server) listServiceSessionActions(w http.ResponseWriter, r *http.Request, engagementID string, sess *domain.Session) {
+	profileName := domain.ServiceProfileFromSessionMetadata(sess.MetadataJSON)
+	profile, ok := s.labProfileForService(profileName)
+	if !ok {
+		writeError(w, http.StatusNotFound, "not_found", "lab service profile not found")
+		return
+	}
+	limit, offset, err := parseLabListPage(r)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	recorded, err := s.deps.Store.ListSessionActionsBySession(r.Context(), sess.ID)
+	if err != nil {
+		writeLabStoreErr(w, err, "lab service actions not found")
+		return
+	}
+	start, end := labPageBounds(len(recorded), limit, offset)
+	history := make([]labRecordedServiceActionResponse, 0, end-start)
+	for _, action := range recorded[start:end] {
+		history = append(history, labRecordedServiceActionResponse{
+			ID:               action.ID,
+			Action:           action.Action,
+			Status:           string(action.Status),
+			ApprovalID:       action.ApprovalID,
+			OutputArtifactID: action.OutputArtifactID,
+			CreatedAt:        action.CreatedAt,
+			EndedAt:          action.EndedAt,
+		})
+	}
+	descActions := make([]labDescriptorActionResponse, 0, len(profile.Actions))
+	for _, spec := range profile.Actions {
+		descActions = append(descActions, labDescriptorActionResponse{
+			Name:             spec.Name,
+			Risk:             spec.Risk,
+			RequiresApproval: spec.RequiresApproval,
+			Mutating:         spec.RequiresApproval || spec.Risk == "high" || spec.Risk == "critical",
+			InputSchema:      append(json.RawMessage(nil), spec.InputSchema...),
+		})
+	}
+	writeJSON(w, http.StatusOK, labServiceActionsResponse{
+		ServiceID:         sess.ID,
+		ServiceName:       profile.Name,
+		LabProfile:        profile.LabProfile,
+		ApprovalClass:     profile.StepUpClass,
+		Actions:           descActions,
 		RecordedActions:   history,
 		RecordedLimit:     limit,
 		RecordedOffset:    offset,
