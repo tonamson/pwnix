@@ -216,6 +216,8 @@ func isJSONSensitiveKey(key string) bool {
 type sanitizeState struct {
 	redactor    *vault.Redactor
 	opts        SanitizeOptions
+	runtime     *sanitizeRuntime
+	ticks       int
 	count       int
 	warnings    []string
 	warningSeen map[string]bool
@@ -223,6 +225,17 @@ type sanitizeState struct {
 
 func newSanitizeState(redactor *vault.Redactor, opts SanitizeOptions) *sanitizeState {
 	return &sanitizeState{redactor: redactor, opts: opts, warningSeen: map[string]bool{}}
+}
+
+func (s *sanitizeState) expired() bool {
+	if s.runtime == nil {
+		return false
+	}
+	s.ticks++
+	if s.ticks&0xFF != 0 {
+		return s.runtime.exceeded
+	}
+	return s.runtime.expired()
 }
 
 func (s *sanitizeState) warn(w string) {
@@ -242,7 +255,7 @@ func (s *sanitizeState) mergePlain(out string, count int, warnings []string) str
 }
 
 func (s *sanitizeState) plainString(in string) string {
-	out, count, warnings := sanitizePlainRules(in, s.redactor, s.opts)
+	out, count, warnings := sanitizePlainRulesWithRuntime(in, s.redactor, s.opts, s.runtime)
 	return s.mergePlain(out, count, warnings)
 }
 
@@ -265,7 +278,7 @@ func decodeJSONStrict(data []byte) (any, bool) {
 // succeeds when all quotes/control characters are correctly escaped, which is
 // the shape produced by escaped JSON embedded in text or nested strings.
 func decodeEscapedStringLayer(data []byte) ([]byte, bool) {
-	if len(data) == 0 {
+	if len(data) == 0 || bytes.IndexByte(data, '\\') < 0 {
 		return nil, false
 	}
 	wrapped := make([]byte, 0, len(data)+2)
@@ -340,15 +353,21 @@ func scrubHeaderJSONValue(v any, st *sanitizeState) any {
 }
 
 func sanitizeJSONValue(v any, st *sanitizeState, depth int) any {
+	if st.expired() {
+		return v
+	}
 	switch t := v.(type) {
 	case map[string]any:
 		out := make(map[string]any, len(t))
 		for key, item := range t {
+			if st.expired() {
+				return v
+			}
 			newKey := stripKeyInvisibles(key)
 			if newKey != key {
 				st.count++
 			}
-			cleanKey, keyCount, keyWarnings := sanitizePlainRules(newKey, st.redactor, st.opts)
+			cleanKey, keyCount, keyWarnings := sanitizePlainRulesWithRuntime(newKey, st.redactor, st.opts, st.runtime)
 			if cleanKey != newKey {
 				newKey = st.mergePlain(cleanKey, keyCount, keyWarnings)
 			} else {
@@ -387,6 +406,9 @@ func sanitizeNestedJSONString(s string, st *sanitizeState, depth int) string {
 	}
 	current := s
 	for layer := 0; layer < maxLayers; layer++ {
+		if st.expired() {
+			return s
+		}
 		trimmed := strings.TrimSpace(current)
 		if trimmed != "" && (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) {
 			if v, ok := decodeJSONStrict([]byte(trimmed)); ok {

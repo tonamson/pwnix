@@ -162,10 +162,18 @@ and `http` (`poc.http`/`curl`); any other language returns
   continuation span is scrubbed. After sanitization a conservative final
   detector recursively strips format chars/escape layers (bounded by input
   length and a work budget), re-checks credential keys/headers/assignments
-  and JSON placeholder shapes, sanitizes again when needed, and otherwise
-  fails closed with `ErrResidualSecret` and a `[REDACTED]` result; validators
-  (`hasPOCSecretPattern`, `hasSecretPattern`, `hasPIIPattern`,
-  `validateExportEntry`) share the same invariant.
+  and JSON placeholder shapes, requires placeholder values to have no live
+  suffix (including escaped/backslash-prefixed placeholders), sanitizes again
+  when needed, and otherwise fails closed with `ErrResidualSecret` and a
+  `[REDACTED]` result; validators (`hasPOCSecretPattern`, `hasSecretPattern`,
+  `hasPIIPattern`, `validateExportEntry`) share the same invariant.
+  Plain-text structural scrubbing is line/trigger-prefiltered with a fast
+  path for simple assignments and avoids duplicate full-document scans;
+  sanitizer calls are bounded by `MaxSanitizeInputBytes` (16 MiB) and a
+  10-second cooperative deadline (`ErrSanitizeInputTooLarge`/
+  `ErrSanitizeDeadlineExceeded`), failing closed rather than stalling. The
+  report sanitizer also preserves fail-closed `[REDACTED]` data on sanitizer
+  errors and never reintroduces raw input.
 - `Preview(pkg)` returns bounded redacted metadata/excerpts (≤4 KiB/file,
   ≤32 KiB total), redaction count and warnings.
 - `ValidatePackage(pkg, ledger, redactor)` checks path safety (relative clean

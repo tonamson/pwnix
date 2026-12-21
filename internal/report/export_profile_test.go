@@ -378,6 +378,16 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 			raw:             "password: [REDACTED]Hunter2!\nAuthorization: [REDACTED_SECRET] Basic dXNlcjpwYXNz",
 			expectValidJSON: false,
 		},
+		{
+			name:            "escaped placeholder prefix live suffix",
+			raw:             "password: \\[REDACTED]Hunter2!\npassword: \\[REDACTED_SECRET]Hunter2!",
+			expectValidJSON: false,
+		},
+		{
+			name:            "cross line credential assignments",
+			raw:             "password:\nHunter2!\npassword\n: Hunter2!\nsecret\n=\nHunter2!",
+			expectValidJSON: false,
+		},
 	}
 	for _, tc := range variants {
 		t.Run(tc.name, func(t *testing.T) {

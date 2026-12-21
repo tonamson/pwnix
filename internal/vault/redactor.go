@@ -143,27 +143,55 @@ func (r *Redactor) RedactString(s string) string {
 	if s == "" {
 		return s
 	}
+	secrets, patterns := r.snapshot()
+	const markerPrefix = "[REDACTED"
 	var b strings.Builder
+	b.Grow(len(s))
 	for len(s) > 0 {
-		iMarker := strings.Index(s, RedactionMarker)
-		iSecret := strings.Index(s, secretPlaceholderMarker)
-		idx, markerLen := -1, 0
-		if iMarker >= 0 && (iSecret < 0 || iMarker <= iSecret) {
-			idx, markerLen = iMarker, len(RedactionMarker)
-		} else if iSecret >= 0 {
-			idx, markerLen = iSecret, len(secretPlaceholderMarker)
-		}
+		idx := strings.Index(s, markerPrefix)
 		if idx < 0 {
-			b.WriteString(r.redactChunk(s))
+			b.WriteString(redactChunkWith(s, secrets, patterns))
 			break
 		}
 		if idx > 0 {
-			b.WriteString(r.redactChunk(s[:idx]))
+			b.WriteString(redactChunkWith(s[:idx], secrets, patterns))
 		}
-		b.WriteString(s[idx : idx+markerLen])
-		s = s[idx+markerLen:]
+		rest := s[idx:]
+		switch {
+		case strings.HasPrefix(rest, secretPlaceholderMarker):
+			b.WriteString(secretPlaceholderMarker)
+			s = rest[len(secretPlaceholderMarker):]
+		case strings.HasPrefix(rest, RedactionMarker):
+			b.WriteString(RedactionMarker)
+			s = rest[len(RedactionMarker):]
+		default:
+			b.WriteString(redactChunkWith(rest[:len(markerPrefix)], secrets, patterns))
+			s = rest[len(markerPrefix):]
+		}
 	}
 	return b.String()
+}
+func (r *Redactor) snapshot() ([]string, []redactionPattern) {
+	if r == nil {
+		return nil, defaultRedactionPatterns
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(r.ordered) == 0 {
+		return nil, r.patterns
+	}
+	return append([]string(nil), r.ordered...), r.patterns
+}
+
+func couldMatchDefaultRedactionPatterns(s string) bool {
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	return strings.Contains(lower, "bearer") || strings.Contains(lower, "sk-") ||
+		strings.Contains(lower, "akia") || strings.Contains(lower, "password") ||
+		strings.Contains(lower, "passwd") || strings.Contains(lower, "pwd") ||
+		strings.Contains(lower, "secret") || strings.Contains(lower, "token")
 }
 
 // RedactBytes is RedactString for raw bytes; the input slice is not mutated.
@@ -259,21 +287,17 @@ func (r *Redactor) ExactSecretSpans(s string) [][2]int {
 	return merged
 }
 
-// redactChunk finds every exact-secret and pattern span, merges overlaps
-// (longest wins) and rewrites the chunk in one pass.
+// redactChunkWith finds every exact-secret and pattern span, merges overlaps
+// (longest wins) and rewrites the chunk in one pass. Callers pass a snapshot
+// so marker-delimited bulk text does not copy the redactor state per chunk.
 func (r *Redactor) redactChunk(s string) string {
+	secrets, patterns := r.snapshot()
+	return redactChunkWith(s, secrets, patterns)
+}
+
+func redactChunkWith(s string, secrets []string, patterns []redactionPattern) string {
 	if s == "" {
 		return s
-	}
-	var secrets []string
-	var patterns []redactionPattern
-	if r == nil {
-		patterns = defaultRedactionPatterns
-	} else {
-		r.mu.RLock()
-		secrets = append([]string(nil), r.ordered...)
-		patterns = append([]redactionPattern(nil), r.patterns...)
-		r.mu.RUnlock()
 	}
 
 	type span struct{ start, end int }
@@ -288,6 +312,9 @@ func (r *Redactor) redactChunk(s string) string {
 			spans = append(spans, span{start, start + len(secret)})
 			offset = start + 1
 		}
+	}
+	if len(spans) == 0 && !couldMatchDefaultRedactionPatterns(s) {
+		return s
 	}
 	for _, pattern := range patterns {
 		for _, m := range pattern.re.FindAllStringSubmatchIndex(s, -1) {

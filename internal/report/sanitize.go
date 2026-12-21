@@ -20,13 +20,19 @@ func newReportSanitizer(redactor *vault.Redactor, redactPII bool) reportSanitize
 	return reportSanitizer{redactor: redactor, redactPII: redactPII}
 }
 
+var sanitizeReportText = poc.Sanitize
+
 func (s reportSanitizer) sanitize(input string) string {
 	if s.redactor == nil {
 		return input
 	}
-	san, err := poc.Sanitize([]byte(input), s.redactor, poc.SanitizeOptions{RedactPII: s.redactPII})
+	san, err := sanitizeReportText([]byte(input), s.redactor, poc.SanitizeOptions{RedactPII: s.redactPII})
 	if err != nil {
-		return s.redactor.RedactString(input)
+		// Fail closed: never fall back to raw input or a weaker redactor.
+		if len(san.Data) > 0 {
+			return string(san.Data)
+		}
+		return "[REDACTED]"
 	}
 	return string(san.Data)
 }

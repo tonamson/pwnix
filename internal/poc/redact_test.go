@@ -2,8 +2,10 @@ package poc
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -605,6 +607,14 @@ func TestSanitizeStructuralAdversarialAndFinalGuard(t *testing.T) {
 		"password: [REDACTED]Hunter2!":                        {"Hunter2!"},
 		"password=[REDACTED_SECRET]Hunter2!":                  {"Hunter2!"},
 		"password: [REDACTED]\nHunter2!":                      {"Hunter2!"},
+		`password: \\[REDACTED]Hunter2!`:                      {"Hunter2!"},
+		`password: \\[REDACTED_SECRET]Hunter2!`:               {"Hunter2!"},
+		`password: \\[REDACTED] Hunter2!`:                     {"Hunter2!"},
+		`password: \[REDACTED]Hunter2!`:                       {"Hunter2!"},
+		"password:\nHunter2!":                                 {"Hunter2!"},
+		"password\n: Hunter2!":                                {"Hunter2!"},
+		"secret\n=\nHunter2!":                                 {"Hunter2!"},
+		"password: \\\nHunter2!":                              {"Hunter2!"},
 	}
 	for raw, leaks := range plainCases {
 		require.True(t, hasPOCSecretPattern(raw), raw)
@@ -672,4 +682,84 @@ func TestSanitizeStructuralAdversarialAndFinalGuard(t *testing.T) {
 	require.True(t, residualPlainCredential("Authorization: Basic dXNlcjpwYXNz"))
 	require.False(t, residualPlainCredential("Authorization: [REDACTED_SECRET]"))
 	require.False(t, residualPlainCredential("oauth: oauthvalue"))
+	require.True(t, residualPlainCredential(`password: \\[REDACTED]Hunter2!`))
+	require.True(t, residualPlainCredential(`password: \\[REDACTED_SECRET]Hunter2!`))
+	require.True(t, residualPlainCredential("password: [REDACTED]Hunter2!"))
+	require.True(t, hasResidualCredentialPattern([]byte(`password: \\[REDACTED]Hunter2!`), red, opts))
+	require.False(t, residualPlainCredential("password: [REDACTED_SECRET]"))
+	require.False(t, residualPlainCredential(`password: \\[REDACTED]`))
+}
+
+func TestSanitizeLargeEvidenceAndJSONPerformanceBounds(t *testing.T) {
+	const bound = 3 * time.Second
+	red := vault.NewRedactor()
+	opts := SanitizeOptions{RedactPII: true}
+
+	repeated := strings.Repeat("password: Hunter2!\ntoken: 'abcdef\nghijkl'\n", 25000)
+	benign := strings.Repeat("This is benign evidence text with some words and 12345 numbers. No credentials here today.\n", 12000)
+	var jsonBuilder strings.Builder
+	jsonBuilder.WriteByte('[')
+	for i := 0; i < 9000; i++ {
+		if i > 0 {
+			jsonBuilder.WriteByte(',')
+		}
+		num := strconv.Itoa(i)
+		jsonBuilder.WriteString(`{"id":"item-`)
+		jsonBuilder.WriteString(num)
+		jsonBuilder.WriteString(`","description":"ordinary evidence narrative with no credential values","count":`)
+		jsonBuilder.WriteString(num)
+		jsonBuilder.WriteString(`,"nested":{"alpha":"value alpha","beta":"value beta"}}`)
+	}
+	jsonBuilder.WriteByte(']')
+	cases := []struct {
+		name  string
+		input string
+	}{
+		{"repeated-credentials", repeated},
+		{"benign-text", benign},
+		{"large-json", jsonBuilder.String()},
+	}
+	for _, tc := range cases {
+		start := time.Now()
+		san, err := Sanitize([]byte(tc.input), red, opts)
+		elapsed := time.Since(start)
+		require.NoError(t, err, tc.name)
+		require.Less(t, elapsed, bound, "%s sanitize took %s for %d bytes", tc.name, elapsed, len(tc.input))
+		require.False(t, hasResidualCredentialPattern(san.Data, red, opts), tc.name)
+		startSecond := time.Now()
+		san2, err2 := Sanitize(san.Data, red, opts)
+		second := time.Since(startSecond)
+		require.NoError(t, err2, tc.name)
+		require.Less(t, second, bound, "%s second pass took %s", tc.name, second)
+		require.Equal(t, string(san.Data), string(san2.Data), tc.name)
+		require.Zero(t, san2.RedactionCount, tc.name)
+		t.Logf("%s len=%d sanitize=%s idempotent=%s", tc.name, len(tc.input), elapsed, second)
+	}
+	repeatedClean := mustSanitize(t, repeated, red, opts)
+	require.NotContains(t, string(repeatedClean), "Hunter2!")
+	require.NotContains(t, string(repeatedClean), "abcdef")
+	require.NotContains(t, string(repeatedClean), "ghijkl")
+}
+
+func mustSanitize(t *testing.T, input string, red *vault.Redactor, opts SanitizeOptions) []byte {
+	t.Helper()
+	san, err := Sanitize([]byte(input), red, opts)
+	require.NoError(t, err)
+	return san.Data
+}
+
+func TestSanitizeInputSizeAndDeadlineLimitsFailClosed(t *testing.T) {
+	red := vault.NewRedactor()
+	oversized := strings.Repeat("a", MaxSanitizeInputBytes+1)
+	san, err := Sanitize([]byte(oversized), red, SanitizeOptions{RedactPII: true})
+	require.ErrorIs(t, err, ErrSanitizeInputTooLarge)
+	require.Equal(t, "[REDACTED]", string(san.Data))
+	require.Greater(t, san.RedactionCount, 0)
+	require.Contains(t, san.Warnings, "sanitize input exceeds size limit")
+
+	expired := &sanitizeRuntime{deadline: time.Now().Add(-time.Second), nextCheck: 1}
+	require.True(t, expired.expired())
+	require.True(t, expired.charge(1))
+	live := newSanitizeRuntime()
+	require.False(t, live.expired())
 }

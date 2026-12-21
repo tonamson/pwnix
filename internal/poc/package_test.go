@@ -336,6 +336,8 @@ func TestValidatePackageStrictExpectedCheckAndRequiredReadme(t *testing.T) {
 		"password: 'abcdef\nghijkl'\nsecret: 'mnopqr\nstuvwx'\ntoken: 'yzabcd\nefghij'",
 		"password: abcdef\nghijkl\nsecret: mnopqr\nstuvwx\ntoken: yzabcd\nefghij",
 		"password: [REDACTED]Hunter2!\nAuthorization: [REDACTED_SECRET] Basic dXNlcjpwYXNz",
+		"password: \\[REDACTED]Hunter2!\npassword: \\[REDACTED_SECRET]Hunter2!",
+		"password:\nHunter2!\npassword\n: Hunter2!\nsecret\n=\nHunter2!",
 	}
 	for _, variant := range headerVariants {
 		require.True(t, hasPOCSecretPattern(variant), variant)
