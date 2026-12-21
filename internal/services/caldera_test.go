@@ -156,11 +156,12 @@ func TestCalderaOperationAllowlistAndApproval(t *testing.T) {
 	require.False(t, consumed.ConsumedAt.IsZero())
 	require.Equal(t, "session_action:act-start-op", consumed.ConsumedRef)
 
-	// Operation results map to ATT&CK steps through the U2 recorder.
+	// Operation results map to ATT&CK steps through the U2 recorder, including
+	// the shared WS4 service hook for remote-access software (T1219).
 	steps, err := f.st.ListAttackStepsByRun(f.ctx, "run-caldera")
 	require.NoError(t, err)
-	require.Len(t, steps, 2)
-	require.ElementsMatch(t, []string{"T1033", "T1071"}, []string{steps[0].TechniqueID, steps[1].TechniqueID})
+	require.Len(t, steps, 3)
+	require.ElementsMatch(t, []string{"T1033", "T1071", "T1219"}, []string{steps[0].TechniqueID, steps[1].TechniqueID, steps[2].TechniqueID})
 	for _, s := range steps {
 		require.Equal(t, "success", s.Outcome)
 		require.Equal(t, sess.ID, s.SessionID)
