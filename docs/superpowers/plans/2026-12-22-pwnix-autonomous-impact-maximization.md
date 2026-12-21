@@ -1,6 +1,6 @@
 # Pwnix Autonomous Maximum-Damage Impact Goal Addendum
 
-> **Status: PLANNED — addendum beyond the 299-task baseline (A1–A8 = 8 tasks, 0 done / 8 remaining; combined scope 307 tasks / 167 done / 140 remaining). Execute between U8 Tasks 1–9 and U6/Production Hardening (see §2); parallel A1–A3 only after the U8 Task 6 `internal/chaingraph` contract lands.**
+> **Status: REVIEWED & APPROVED (round 2, session `ses_d651b6bebffebrlwnAd79P3xkp`, commit `f247548`) — addendum beyond the 299-task baseline (A1–A8 = 8 tasks, 0 done / 8 remaining; combined scope 307 tasks / 167 done / 140 remaining). Execute between U8 Tasks 1–9 and U6/Production Hardening (see §2); parallel A1–A3 only after the U8 Task 6 `internal/chaingraph` contract lands.**
 >
 > **Constraint:** authorized pentest/red-team harness only. "Maximum damage" means maximum **verified, evidenced impact** inside an authorized engagement/lab with rollback/cleanup and audit — never uncontrolled destructive behavior, never out-of-scope targets. ARTEX is AGPL-3.0: no copied code/deps/schemas/tests. Do not duplicate existing V3/V4/V5/U8 tables, types, graphs, verification state machines, or migration files. Never edit applied migrations; only one agent allocates a migration number at a time.
 
