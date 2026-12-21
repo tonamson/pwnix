@@ -146,6 +146,27 @@ func TestPayloadLookupRegistryMetadataAndRoles(t *testing.T) {
 	require.Same(t, svc, eng.PayloadLookup)
 }
 
+func TestRoleEnumRippleKeepsPayloadLookupDeniedToSpecialists(t *testing.T) {
+	// V5 crypto internal tools reuse the existing worker role vocabulary
+	// (exploit/verifier/recon/lab_replay/rea_analyst); the additive role ripple
+	// must not widen existing curated-data tool visibility.
+	for _, role := range []string{"recon", agents.RoleExploit, agents.RoleVerifier, agents.RoleLabReplay, agents.RoleREAAnalyst} {
+		require.True(t, agents.ValidWorkerRole(role), role)
+	}
+	for _, role := range []string{agents.RoleLabReplay, agents.RoleREAAnalyst} {
+		require.False(t, toolCatalogRoleAllows(role, datatools.ToolName), "%s must stay denied payload_lookup", role)
+	}
+}
+
+func toolCatalogRoleAllows(role, tool string) bool {
+	for _, ts := range toolSpecsForRole(role) {
+		if ts.Name == tool {
+			return true
+		}
+	}
+	return false
+}
+
 func TestPayloadLookupRiskBasedAutoExecutesWithoutSandbox(t *testing.T) {
 	h := newHarness(t)
 	seedIntelPolicy(t, h, func(p *domain.EngagementPolicy) {

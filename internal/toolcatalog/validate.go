@@ -56,6 +56,10 @@ var (
 		"phase3":         true,
 		"windows_native": true,
 		"intrusive":      true,
+		// V5 crypto impact proof classes (additive): read-only discovery and
+		// explicit-approval transfer manifests.
+		"crypto_discovery": true,
+		"crypto_transfer":  true,
 	}
 	validRisks = map[string]bool{
 		"low":      true,
@@ -119,7 +123,7 @@ func isNewPack(pack string) bool {
 	switch pack {
 	case policy.PackAPTInternal, policy.PackWebPhase2, policy.PackCuratedData,
 		policy.PackCloud, policy.PackPhase3, policy.PackMobile, policy.PackDesktop,
-		policy.PackV4Platform, policy.PackGameIAP:
+		policy.PackV4Platform, policy.PackGameIAP, policy.PackCrypto:
 		return true
 	}
 	return false

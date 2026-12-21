@@ -39,14 +39,24 @@ const (
 // tool (CVE/web research, KB, payload lookup, OAST poll, future lab/research
 // tools). Internal tools never use the sandbox manifest pipeline.
 type InternalToolSpec struct {
-	Name         string
-	Description  string
-	Roles        []string
+	Name        string
+	Description string
+	Roles       []string
+	// AllowedRoles is an additive alias mirrored with Roles for V5 crypto
+	// tool specs and callers that use the manifest naming. Registration keeps
+	// both in sync fail-closed.
+	AllowedRoles []string
 	Schema       json.RawMessage
-	PolicyMeta   func(validatedArgs json.RawMessage) (policy.ToolMeta, error)
-	Validate     func(raw json.RawMessage) (json.RawMessage, error)
-	Sanitize     func(canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error)
-	ApprovalHash func(engagementID string, validatedArgs json.RawMessage, meta policy.ToolMeta) (string, error)
+	// AdditionalProperties mirrors the strict schema contract and must always
+	// be false (registration rejects true and schemas declare false).
+	AdditionalProperties bool
+	// RequiresApproval mirrors the policy metadata approval requirement for
+	// callers that inspect the registered spec directly.
+	RequiresApproval bool
+	PolicyMeta       func(validatedArgs json.RawMessage) (policy.ToolMeta, error)
+	Validate         func(raw json.RawMessage) (json.RawMessage, error)
+	Sanitize         func(canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error)
+	ApprovalHash     func(engagementID string, validatedArgs json.RawMessage, meta policy.ToolMeta) (string, error)
 	// ApprovalPayload optionally returns extra canonical payload fields bound
 	// by approval.ComputeInvocationHash, sharing the U2 sandbox invocation hash
 	// structure for internal tools (e.g. pinned dataset digest metadata).
@@ -99,8 +109,25 @@ func RegisterInternalTool(spec InternalToolSpec) error {
 	if strings.TrimSpace(spec.Description) == "" {
 		return fmt.Errorf("engine: internal tool %q description is required", spec.Name)
 	}
-	if len(spec.Roles) == 0 {
+	if spec.Roles == nil && len(spec.AllowedRoles) > 0 {
+		spec.Roles = append([]string(nil), spec.AllowedRoles...)
+	}
+	if spec.AllowedRoles == nil && len(spec.Roles) > 0 {
+		spec.AllowedRoles = append([]string(nil), spec.Roles...)
+	}
+	if len(spec.Roles) == 0 && len(spec.AllowedRoles) == 0 {
 		return fmt.Errorf("engine: internal tool %q roles must not be empty", spec.Name)
+	}
+	if len(spec.Roles) != len(spec.AllowedRoles) {
+		return fmt.Errorf("engine: internal tool %q roles and allowed_roles must match", spec.Name)
+	}
+	for i := range spec.Roles {
+		if spec.Roles[i] != spec.AllowedRoles[i] {
+			return fmt.Errorf("engine: internal tool %q roles and allowed_roles must match", spec.Name)
+		}
+	}
+	if spec.AdditionalProperties {
+		return fmt.Errorf("engine: internal tool %q additionalProperties must be false", spec.Name)
 	}
 	seenRoles := map[string]bool{}
 	for _, role := range spec.Roles {
@@ -218,6 +245,11 @@ func cloneInternalToolSpec(spec InternalToolSpec) InternalToolSpec {
 		roles := make([]string, len(spec.Roles))
 		copy(roles, spec.Roles)
 		spec.Roles = roles
+	}
+	if spec.AllowedRoles != nil {
+		roles := make([]string, len(spec.AllowedRoles))
+		copy(roles, spec.AllowedRoles)
+		spec.AllowedRoles = roles
 	}
 	if spec.Schema != nil {
 		spec.Schema = append(json.RawMessage(nil), spec.Schema...)

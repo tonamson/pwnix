@@ -51,6 +51,9 @@ var (
 		"cloud_write":     true,
 		"l2_poisoning":    true,
 		"pivot_tunnel":    true,
+		// V5 Task 8 appends crypto_transfer to the binding default step-up
+		// classes; toolcatalog mirrors that additive class here.
+		policy.ApprovalClassCryptoTransfer: true,
 	}
 	aptAllowedRoles = map[string]bool{
 		"recon":    true,

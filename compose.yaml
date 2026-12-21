@@ -608,11 +608,19 @@ services:
     networks: [crypto-lab-net]
 
   # V5 crypto-tools one-shot verification helpers (profile "crypto-tools").
-  # Independent chain CLI images/processes, pinned by digest, run only when an
+  # Independent chain CLI images/processes, built locally from digest-pinned
+  # Dockerfiles (Task 9; base digests resolved in Task 6), run only when an
   # approved lab verification needs them. They share the isolated internal
-  # crypto-lab network and have no host mounts/socket/privileges.
+  # crypto-lab network and have no host mounts/socket/privileges. Hardhat and a
+  # separate verifier-tool image are documented skips
+  # (capability_unavailable:hardhat_image_unavailable,
+  # capability_unavailable:verifier_tool_image_unavailable).
   crypto-tools-evm:
-    image: ghcr.io/foundry-rs/foundry:v1.4.1@sha256:629bebb49d1ba44a52a9fc14229dd58930e3193b4b206ae43ad00089e9ead95b
+    build:
+      context: .
+      dockerfile: docker/crypto-evm.Dockerfile
+      tags:
+        - pwnix-tools-crypto-evm:local
     profiles: ["crypto-tools"]
     entrypoint: ["cast"]
     command: ["--version"]
@@ -632,7 +640,11 @@ services:
     networks: [crypto-lab-net]
 
   crypto-tools-solana:
-    image: solanalabs/solana:v1.18.26@sha256:098806e64d44bccdbedbf07c2edabd1c850b92c8a4a0f81eba9c789034813db6
+    build:
+      context: .
+      dockerfile: docker/crypto-solana.Dockerfile
+      tags:
+        - pwnix-tools-crypto-solana:local
     platform: linux/amd64
     profiles: ["crypto-tools"]
     entrypoint: ["solana"]
@@ -653,7 +665,11 @@ services:
     networks: [crypto-lab-net]
 
   crypto-tools-bitcoin:
-    image: bitcoin/bitcoin:28.0@sha256:45002e8f1e4abde81dc92117e91972352b5d2df171126a4a6a827f7eccb10d5b
+    build:
+      context: .
+      dockerfile: docker/crypto-btc.Dockerfile
+      tags:
+        - pwnix-tools-crypto-btc:local
     profiles: ["crypto-tools"]
     entrypoint: ["bitcoin-cli"]
     command: ["--version"]
