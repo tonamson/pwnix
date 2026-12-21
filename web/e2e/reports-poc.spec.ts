@@ -281,7 +281,7 @@ test.describe('Reports profile and PoC UI (EN/VI)', () => {
       if (msg.type() === 'error') errors.push(msg.text());
     });
     await page.addInitScript(() => {
-      window.localStorage.setItem('rt_auth_token', 'test-token');
+      window.localStorage.setItem('rt_token', 'test-token');
     });
     await mockAPI(page);
     await page.goto(`${baseURL}/en/reports`);
