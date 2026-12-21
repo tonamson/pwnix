@@ -3,10 +3,12 @@ package store
 import (
 	"context"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/require"
 
 	"pwnix/internal/domain"
@@ -156,20 +158,12 @@ func TestU4MigrationUpDown(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, u4Migration)
-	raw, err := migrationsFS.ReadFile("migrations/" + u4Migration)
+	u4Prefix := strings.SplitN(u4Migration, "_", 2)[0]
+	u4Version, err := strconv.Atoi(u4Prefix)
 	require.NoError(t, err)
-	text := string(raw)
-	downIdx := strings.Index(text, "-- +goose Down")
-	require.Greater(t, downIdx, 0)
-	down := text[downIdx+len("-- +goose Down"):]
-	for _, stmt := range strings.Split(down, ";") {
-		s := strings.TrimSpace(stmt)
-		if s == "" {
-			continue
-		}
-		_, err := st.DB().ExecContext(ctx, s)
-		require.NoError(t, err, s)
-	}
+	require.NoError(t, goose.DownToContext(ctx, st.DB(), "migrations", int64(u4Version-1)))
+	// Later migrations (e.g. U5) are rolled back with U4 down; U4's tables must
+	// be gone and prior data intact before reopening runs the full Up chain.
 	for _, table := range []string{"report_runs", "report_exports", "poc_packages"} {
 		var n int
 		require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&n))
@@ -178,9 +172,7 @@ func TestU4MigrationUpDown(t *testing.T) {
 	var engCount int
 	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM engagements WHERE id=?`, engID).Scan(&engCount))
 	require.Equal(t, 1, engCount)
-	// Remove the latest goose version and reopen to apply Up cleanly.
-	_, err = st.DB().ExecContext(ctx, `DELETE FROM goose_db_version WHERE version_id=?`, latest)
-	require.NoError(t, err)
+	// Reopen to apply Up cleanly through the current latest migration.
 	require.NoError(t, st.Close())
 	st, err = Open(ctx, path)
 	require.NoError(t, err)
