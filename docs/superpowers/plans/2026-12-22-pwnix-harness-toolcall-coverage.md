@@ -1,117 +1,163 @@
 # Pwnix Harness Tool-Call Coverage & Control Addendum
 
-> **Status: PLANNED — addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 0 done / 10 remaining; combined with Autonomous Max A1–A8: 317 tracked tasks / 168 done / 149 remaining). Execute after U3 Task 13, U5 Tasks 3–13, U8 Tasks 1–9, ARTEX P2 (runner/manifest) and in parallel with Autonomous Max A1–A8 where independent; before U6/Production Hardening acceptance.**
+> **Status: PLANNED — addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 0 done / 10 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 168 done / 149 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
 >
-> **Constraint:** authorized pentest/red-team harness only. All tool calls flow through existing policy/scope/approval/caps/rate/ATEC/redaction/cleanup invariants; no secrets in schemas/results/events/traces; no ARTEX code/deps. Do not duplicate existing registries (`toolcatalog`, M6 `InternalToolSpec`, U3/U4/U5/U8/V4/V5 surfaces); add adapters/registration and close coverage gaps.
+> **Constraint:** authorized pentest/red-team harness only. All tool calls flow through existing policy/scope/approval/caps/rate/L3/ATEC/redaction/cleanup invariants; no secrets in schemas/results/events/traces; no ARTEX code/deps. Never duplicate existing registries/routes/tables/types (`toolcatalog`, M6 `InternalToolSpec`, existing `/api/v1/tools`, GA `list_tools`, U3/U4/U5/U8/V4/V5 surfaces); extend/adapt them. Never edit applied migrations; one allocator at a time; no migration by default (explicit approval if a durable field/table is proven necessary).
 
-## 1. Why this addendum (current tool-call audit)
+## 1. Tool-call audit (current main baseline `4d637ae` + later U8/P2 merges)
 
-Current LLM tool-call surface is strong for manifest-pinned tools (M6/manifests), supervisor orchestration, GA assistant read/propose tools, REA/V4 internal tools, and V5 crypto request/status; but **not yet enough for autonomous maximum impact**:
-
-| Capability | Current state | Gap |
+| Surface | Actual current mechanism | Gap for maximum-impact autonomy |
 |---|---|---|
-| Tool discovery/catalog | `toolSpecsForRole` returns manifests + internal tools per role; no agent-facing filtered catalog | Agents cannot query allowed tools/policy/approval hints per engagement; discovery/role drift |
-| U3 sessions/C2/pivot/cloud/cleanup actions | API/UI + playbooks/manifests; no dedicated agent tool-call bridge for session ops/service actions/listeners/routes/cloud resources/cleanup attestation | Autonomous agent cannot invoke U3 service/session/cloud actions under policy/approval pause/caps via tool calls |
-| U5 research tools | Task 3 implements source_* specs; Task 11 registers engine tools (in progress) | Not merged; no source/build/static/patch/variant/fuzz/crash/hypothesis/differential/OAST/replica/verify tools yet |
-| U8 chains | Task 1 store started; Tasks 2–9 pending | No chain propose/list/get/analyze/verify tools for agents/planner |
-| U4/V4/V5 tool coverage | Manifest tools, REA tools, V5 request/status supervisor tools; some operator-only | Audit missing worker-facing safe tools (report/PoC status/request, V4 platform, V5 preview/key info) while keeping operator-only actions unexposed |
-| Flexible gated bash | P2 plan approved; Tasks 1–3 in progress; runner/manifest Tasks 4–6 pending; allowlist curl+openssl | Runner not done; allowlist narrow; no operator-approved rule-pack extension mechanism |
-| Tool result protocol | Existing worker loop, nonce wrapping, approval pause for manifests/internal tools | No uniform structured result envelope/error taxonomy/retry hints; duplicate-call/loop guard in worker loop; uniform artifact/evidence binding; output caps/truncation metadata |
-| Operator-only action protection | Some operator-only endpoints/tools exist | Need declarative registry matrix enforcing `OperatorOnly`/`PlannerSelectable=false` across tools/registry/planner (ties to A3) |
+| Worker LLM tools | `toolSpecsForRole(role)` = `toolcatalog.List()` filtered by `AllowedRoles` + `InternalToolSpecsForRole(role)`; dispatch via engine internal-tool execution / `toolexec` manifest path | Internal-tool path does **not** run full scope/target/rate/L3/EvalV2 scanning gates (scope check hardcoded "sandbox scope rules not applied"); no tool catalog metadata/operator-only matrix; new domains lack tools |
+| Supervisor | Fixed `SupervisorToolSpecs` (orchestration/read/propose-only tools: start run, run playbook, findings/topology/list, request report, propose run control/cleanup/brief/scope/plan, review/convergence, request_crypto_proof/crypto_proof_status) | No U3 session/service/pivot/cloud/cleanup action tools; no U5 research read tools beyond knowledge; no chain read tools; proposal-only surfaces must remain non-planner-executing |
+| GA Assistant | `AssistantToolSpecs` (36 read + 12 propose + 2 action-read; includes global `list_tools` and `/api/v1/tools`) | Already has global discovery; worker/supervisor role/engagement-scoped catalog needs metadata reuse not a duplicate global tool |
+| Planner | Planner passes nil tool specs (`internal/agents/planner.go`); planning is structured model output, not tool calls | Needs compact tool/action catalog context from H1/H5 matrix (no new planner tool dispatch assumed) |
+| U3 sessions/services/cloud/cleanup | API/UI (Task 12) + playbooks/manifests; `services.Manager` methods and async `session_op` jobs | No agent-callable tool bridge for session/service/pivot/cloud/cleanup; approval model is `service_action` vs engine `tool_invocation`; API handlers HTTP-coupled |
+| U4 report/PoC | Manifest `poc_runner`, `report_render` node, supervisor request_report, U4 APIs | Missing worker-facing safe status/request tools; operator-only PoC approval/execute must stay out |
+| U5 research | Task 3 merged (`internal/researchtools/{specs.go,executor.go}` source_* specs/executor); Task 11 **not started**; Task 4 in progress | Source_* not registered to engine until Task 11; build/static/patch/variant/fuzz/crash/hypothesis/differential/OAST/replica/verify tools/schemas/roles/approval not defined |
+| U8 chains | Plan Tasks 1–9 (Task 1 in progress); Task 4 explicitly no new `chain_propose` internal tool; worker `AgentReport.chains` persisted by Task 5; Task 6 `chain_analysis` experiment node kind (no planner tool) | Must not add duplicate proposal/extend-registry path; chain read/status exposure and experiment wiring need precise integration |
+| V4/V5 tools | V4 REA internal tools/platform manifests; V5 six crypto tools (`crypto_key_scan`, `crypto_wallet_inspect`, `crypto_sweep_plan`, `crypto_sweep_execute`, `crypto_sweep_verify`, `crypto_capability_probe`) + supervisor request/status | `crypto_sweep_execute` is accepted agent-callable critical approval-gated tool (role exploit) with two-key approvals in args, not OperatorOnly; needs PlannerSelectable=false matrix, not hiding; V4/V5 coverage audit needed |
+| ARTEX P2 gated bash | Plan approved; Tasks 1–3 core in progress; runner/manifest Tasks 4–6 pending; default allowlist curl+openssl | Runner/manifest not merged; rule-pack extension must be compiled code rules + operator enablement only (no config-defined validators/catch-all) |
+| Internal tool execution gates | Manifest path has scope/target/segment/rate/L3/credential/EvalV2; internal path lacks | Need shared internal-tool gate adapter + single approval bridge (below) before exposing action tools |
+| Tool-call result protocol/loop | Worker max iterations exists; outcomes `done|failed|needs_approval|denied`; nonce wrapping; sequential multiple calls | No uniform structured error envelope/retryability/truncation/artifact refs; no duplicate canonical-call guard; no uniform tool-result artifact/evidence provenance; no tool metrics/catalog parity test |
 
-## 2. Non-negotiable invariants
+## 2. Dependency / parallel matrix (one canonical order)
 
-- **Uniform gates:** every H tool call uses existing `policy.Evaluate`/V2 policy, scope matcher, approval workflow (request -> operator approve -> single-use consume; in-run `needs_approval` pause/resume), caps (`action`/hosts/accounts/sessions/vms/cloud_resources/time_box/tokens), rate limits, L3/gateway/network mode, credential staging (`credential_ref` only), ATEC/redaction, cleanup/rollback, audit events.
-- **Operator-only matrix:** approvals/decisions/confirmations, scope/brief/plan confirm actions, V5 approve/execute/destination/mainnet/waiver, destructive/two-key/critical-only actions, provider/key settings, raw evidence access are **never** agent tool-callable; declarative `OperatorOnly/PlannerSelectable` metadata + tests (including planner/LLM attempting them).
-- **Structured result envelope (untrusted data):** `{"trust":"untrusted","status":"ok|denied|needs_approval|failed|unavailable","error_code":"...","retryable":bool,"hint":"...","output":...,"truncated":bool,"artifact_refs":[...],"evidence_refs":[...],"approval":{...}}`; bounded output (≤64KiB default, explicit artifact for larger), per-run nonce wrapping; no secrets/raw operator values; errors redact.
-- **Loop protection in worker tool loop:** max tool turns/calls per node, duplicate identical tool+canonical args call detection (reject repeated unchanged calls after bounded retries), per-call timeout, error retry classification (only retryable codes), no infinite tool loop; budget/caps fail-closed; approval wait counts separately; kill/stop cancels.
-- **Idempotency & evidence binding:** tool invocation ID/canonical args hash persisted; retry of approved action uses existing invocation/approval binding; result artifact bound to run/node/tool/invocation hash; findings/evidence created from results link sealed evidence/artifact hashes (P1 traffic/evidence mechanisms); no raw target/operator secret leaks.
-- **Strict schemas & role allowlists:** JSON schema `additionalProperties:false`, bounded lengths/enums; role allowlist per tool; unknown tool/arg/out-of-scope denied before side effects; tests per role/negative auth.
-- **Truthful capability:** missing tool/image/lab returns `unavailable` with reason (never fake success); live/gated skips exact reasons; context tar refresh only if embedded roots change; no migration by default (next free at execution if proven necessary; never edit applied migrations).
-- **No duplicate registries/routes/tables:** reuse `internal/engine/internal_tools.go` `InternalToolSpec`, `toolcatalog`, U3/U5/U8/V4/V5 packages; H tools register via central registry with metadata; adapters only.
+Execution order: `... U5 → U8 (1–9) → TOOLCALL (H1–H10) → AUTONOMOUS-MAX (A1–A8) → U6 → Production Hardening ...` (H1–H10 before A1–A8; A1 may start once U8 Task 6 `internal/chaingraph` exists; A3 additionally depends on H5).
 
-## 3. Tasks (implementation-ready)
+| Task | Depends on | Can run in parallel with |
+|---|---|---|
+| H1 ToolMatrix + filtered catalog | current main; U3 Task 12 merged contract; existing `/api/v1/tools` + GA `list_tools` | U8 U5 (read-only integration; re-register later as tools land) |
+| H2 U3 action tools | U3 Task 12 contract merged; H1 matrix; H6 gate/approval bridge (implement bridge interface first in H6 or shared in H1) | U5/U8/P2 |
+| H3 U5 additional research tools | U5 Tasks 4–12 + Task 11 (source_* registry merged); U5-owned `researchtools`; H1/H6 | U8/P2 |
+| H4 U8 chain integration | U8 Tasks 1–7 (Task 9 for rtw wiring if needed); H1/H6 | U5/P2 |
+| H5 U4/V4/V5 audit + operator-only matrix | H1 ToolMatrix; U4/V4/V5 merged (yes) | H2/H3/H4 |
+| H6 Internal-tool gate adapter + approval bridge + result/loop protocol | H1 matrix; existing engine approval/tool_invocation; U3/U5/U8 approval kinds understood | H5 |
+| H7 Tool-result evidence/artifact provenance | H6; existing artifacts/invocation/evidence (P1 traffic binding is NOT a generic provenance store) | H2/H3/H4 |
+| H8 gated-bash rule-pack extension | ARTEX P2 Tasks 1–6 merged (runner/manifest/fuzz/review); operator approval recorded | H2–H7 |
+| H9 role tool-choice guidance + coverage tests + metrics | H1–H7; existing registries; A3 adds its own ActionRegistry↔ToolMatrix parity test (H9 does not depend on A3) | H8 |
+| H10 gates/review/docs/acceptance | H1–H9 | — |
 
-### Task H1: Filtered tool catalog & discovery tool
+Do not claim H3 before U5 Task 11, H4 before U8, H8 before P2; H2 depends on U3 Task 12 contract (merged), **not** U3 Task 13.
 
-**Files:** Create `internal/engine/tool_catalog.go`, `internal/engine/tool_catalog_test.go`; modify `internal/agents/{supervisor.go,worker.go,assistant.go}` prompts/tool exposure only if needed; reuse `toolSpecsForRole`/`InternalToolSpecsForRole`/`toolcatalog.List`.
+## 3. Non-negotiable invariants
+
+- **Uniform gates via shared internal-tool gate adapter (H6):** every internal tool call (existing + H2/H3/H4) runs declared gate pipeline before side effects: target/segment extraction from validated args (spec-declared extractor; fail closed if network/pivot/cloud tool has no extractor), scope matcher, `policy.EvaluateV2` / research action policy, rate limits, caps, network/L3/gateway mode, credential staging (`credential_ref` ONLY, never raw), audit/cleanup hooks. Manifest tools keep existing `toolexec` gates; shared adapter must not weaken them. Tests prove out-of-scope target/internal tool denied before side effect.
+- **Single approval/resume bridge, no model-supplied approval IDs:** extend `InternalToolSpec` with explicit `ApprovalBinding`/`ApprovalKind` + `BuildApprovalPayload` so the engine requests/records the correct shared approval kind (`tool_invocation` for normal internal tools, `service_action` for U3 manager actions, `research_action` for research actions, `poc_replay` for chain verification) and links the ToolInvocation; on resume engine validates approval status/kind/hash/expiry/run/node and passes a server-held `ApprovalGrant` (context/struct field, never JSON args) to the spec/service; underlying service/verifier consumes that same approval once via `approval.Service` (no second approval creation/consumption). Model JSON schemas for new tools must not accept `approval_id`/`approval_hash` as model-supplied args; tests request→approve→resume→consume→replay/expired/tamper/non-burn. Existing accepted V5 `crypto_sweep_execute` contract (approval args required by V5 tests) is preserved untouched and marked `PlannerSelectable=false` in matrix.
+- **Operator-only/PlannerSelectable matrix (H1/H5):** concrete `ToolMatrix` covers manifests, internal tools, supervisor tools, assistant tools, U3 actions, U4 report/PoC, U5 research, U8 chains, V4/V5, P2 gated-bash. Operator-only/never agent-callable: approval decisions, scope/brief/plan/engagement confirmations, destination registration/settings, mainnet enablement/settings, waivers, provider/auth/secret settings, raw evidence reads. `crypto_sweep_execute`: agent-callable (role exploit) critical approval-gated, `OperatorOnly=false`, `PlannerSelectable=false` (preserve V5 tests). Destructive/critical/two-key actions generally `PlannerSelectable=false`. Tests every operator-only route/tool has no agent spec and planner/LLM attempt denied before side effects.
+- **Structured untrusted result envelope + backward compatibility (H6):** existing outcome statuses `done|failed|needs_approval|denied` remain authoritative; extend result payload with `trust:"untrusted"`, `error_code`, `retryable`, `hint`, `truncated`, `artifact_refs`, `evidence_refs`, `approval_required` metadata mapped from existing outcome; bounded output ≤64KiB default with artifact ref for larger; per-run nonce wrapper; no secrets/raw operator values. Duplicate canonical tool+args call guard applies only to repeated identical calls on unchanged state (must not block approval resume or legitimate changed-state retry); worker max-iteration/kill/timeout/approval accounting preserved; multiple calls per turn execute sequentially with preflight approval accounting.
+- **Tool result provenance/evidence (H7):** `artifacts.Store.Put` provenance is a string; encode structured JSON `ToolResultProvenance{RunID,NodeID,ToolName,InvocationID,CanonicalArgsHash,ExitCode,SHA256}` into provenance string and existing `domain.ToolInvocation` fields (no migration); shared writer for manifest+internal tools; findings/evidence link sealed artifact/evidence hashes via existing evidence service (target evidence ATEC classes/exemptions; operator-class absent); tests tamper/missing hash fail closed; if a new column is proven unavoidable stop and request explicit migration approval.
+- **Strict schemas/roles:** `additionalProperties:false`, bounded lengths/enums; exact role lists from `toolcatalog.validRoles`/`agents.Role*` and U5 Task 11 additions (`code_analyst`, `vuln_researcher`, `exploit_dev`, `poc_verifier`, etc. as defined by U5); unknown tool/arg/role/scope denied; no role widening without tests.
+- **Truthful capability/skips:** missing image/tool/lab returns unavailable/skip with exact reason; no fake success; live-gated skips honest; no migration by default; context tar refresh only if embedded roots change.
+- **No ARTEX code/deps.**
+
+## 4. Tasks (implementation-ready)
+
+### Task H1: Concrete ToolMatrix + filtered catalog (reuse existing surfaces)
+
+**Files:** Create `internal/engine/tool_matrix.go`, `internal/engine/tool_catalog.go`, `internal/engine/tool_matrix_test.go`, `internal/engine/tool_catalog_test.go`; modify `internal/api/tools.go` additively (reuse `/api/v1/tools` fields); modify `internal/agents/assistant.go` only if `list_tools` output enriched; supervisor tool addition only if needed in `SupervisorToolSpecs` + dispatch.
 
 **Interfaces:**
 ```go
-type ToolCatalogEntry struct { Name, Description, Source, RoleListJSON string; InputSchema json.RawMessage; Risk, ApprovalClass string; RequiresApproval bool; PlannerSelectable, OperatorOnly bool; Modes []string; Available bool; UnavailableReason string }
-func AvailableToolCatalog(ctx context.Context, st *store.Store, engagementID, role string) ([]ToolCatalogEntry, error)
+type ToolSource string // manifest, internal, supervisor, assistant, u3, u4, u5, u8, v4, v5, gated_bash
+type ToolMatrixEntry struct {
+    Name, Source, Description string
+    InputSchema json.RawMessage
+    Roles []string
+    Risk, ApprovalClass string
+    RequiresApproval, OperatorOnly, PlannerSelectable bool
+    Capabilities []string
+    CapMetric string // optional caps metric
+    Available bool
+    UnavailableReason string
+}
+type ToolMatrix struct { /* immutable registry built from adapters */ }
+func BuildToolMatrix(st *store.Store, engagement *domain.Engagement, policy domain.EngagementPolicy, role string, now time.Time, imageProbe func(context.Context, string) error) ([]ToolMatrixEntry, error)
 ```
-- Internal read-only tool `list_available_tools` (allowed roles: supervisor/planner/recon/analyst/exploit/verifier/code_analyst/vuln_researcher/exploit_dev? per role allowlist; strict schema `{engagement_id}`); returns policy/role-filtered tool list (manifest + internal + U3/U5/U8/V4/V5 registered adapters) without secrets, marks operator-only/unavailable; no side effects. Also helper for UI/tool catalog.
-- Tests: role allowlist/denied roles, unknown engagement/out-of-scope, operator-only omitted/marked, unavailable tool reason, schema completeness parity with `InternalToolSpecsForRole`, no secret; `go test ./internal/engine ./internal/agents`.
+- Reuse: `toolcatalog.List()` + `toolSpecsForRole`; `InternalToolSpecsForRole`; `agents.SupervisorToolSpecs()`; `agents.AssistantToolSpecs()`; existing `/api/v1/tools` listing logic; U3/U4/U5/U8/V4/V5 source adapters registered via explicit `ToolMatrixSource` interface (extensible for later tools, no duplicate names). Worker internal read tool `list_available_tools` (registered via internal registry, roles: worker roles only; exact allowlist from `validRoles` including `recon`, `analyst`, `exploit`, `verifier`, `lab_replay`, `rea_analyst`, `reporter`, `curator`, `code_analyst`, `vuln_researcher`, `exploit_dev`, `poc_verifier` — subject to U5 Task11/role registry; specialist roles remain restricted). Supervisor gets `list_available_tools` only if added to `SupervisorToolSpecs` + dispatch; Assistant keeps/reuses `list_tools` (do not add duplicate global tool); Planner receives matrix summary via prompt context (no planner tool dispatch). Available/policy computed from actual engagement validity/allowed packs/lab/cloud flags, `toolcatalog.ActionPolicyForManifest`, image availability; marks operator-only/unavailable with reason; no secrets; tests parity for every surface, specialist role restrictions, operator-only marks, no duplicate registration, API/GA reuse.
 
-### Task H2: U3 session/service/pivot/cloud/cleanup agent tools
+### Task H2: U3 session/service/cleanup/cloud tools (governed, no API coupling)
 
-**Files:** Create `internal/engine/u3_action_tools.go`, `internal/engine/u3_action_tools_test.go`; modify `internal/engine/worker.go`/`internal_tools.go` registration (no duplicate registry); reuse U3 `services.Manager`/API handlers/cloudbroker/attack cleanup.
+**Files:** Create `internal/engine/u3_action_tools.go`, `internal/engine/u3_action_tools_test.go`; modify `internal/engine/internal_tools.go`/worker gate wiring; export minimal reusable helper from `internal/engine/cleanup.go` (`BuildCleanupAttestation` / read query method) if needed; no duplicate registry/routes.
 
-**Tools (strict schema, role allowlists, policy/approval/caps):**
-- `service_profiles_list` (read): engagement/role-filtered profiles/actions/capabilities.
-- `session_create` (write/approval per profile step-up, 409-style needs_approval envelope): engagement_id, service_profile, kind/image_ref/segment_id optional, approval_id/hash; delegates services.Manager create path.
-- `session_action` (governed): session_id + op enum `start|health|rotate|stop|exec|file_upload|file_download|service_action|listener|route`, action/input/credential_ref/approval_id/hash; delegates API/manager; file upload/download bounded artifact refs; pause/needs_approval; replay/expired/tamper rejected.
-- `session_stop` (idempotent, cleanup attestation), `session_rotate` (approval policy), `session_actions_list` (redacted bounded).
-- `pivot_route_add`/`pivot_route_remove` (scope/CIDR/L3), `cloud_resources_list` (read), `cleanup_attestation_get` (read run cleanup/persistence/ATT&CK refs).
-- Never expose operator-only approve/scope/plan/mainnet confirmations; no raw secrets/service tokens; all results envelope + nonce-wrapped; caps `actions`/`sessions`/`cloud_resources`; ATEC refs only; tests real temp store/services/cloudbroker/httptest + role/scope/approval/replay/cap/redaction/loop-safe.
-- **Depends:** U3 Task 12/13 merged (API/manager stable); register in central tool registry with `OperatorOnly=false` only for safe/approved actions.
+**Tools (strict schema, launch via services.Manager/engine session job service directly, never HTTP handlers):**
+- `service_profiles_list` (read; engagement/role-filtered profiles/actions/capabilities).
+- `session_create` (engagement_id, service_profile, kind/image_ref/segment_id; approval via ApprovalBridge/service_action flow when profile policy step-up; never model-supplied approval IDs).
+- `session_action` unified op enum `start|health|rotate|stop|exec|file_upload|file_download|service_action|listener|route` (no separate `session_stop`/`session_rotate`/`pivot_route_add` tools; route covered by op `route`); async `session_op` jobs return job id/status; file upload/download artifact refs bounded; replay/expired/tamper rejected; stop idempotent.
+- `session_get`/`session_actions_list` (read, redacted bounded).
+- `cloud_resources_list` (read, engagement/status/provider filter, no secrets); `cleanup_attestation_get` (read run cleanup/persistence/ATT&CK refs) via exported engine/store helper, not API handler.
+- Gate: ApprovalBridge + H6 internal gate adapter (scope/target/segment, EvaluateV2/research action policy, rate, caps `actions/sessions/cloud_resources`, network/L3/gateway, credentials); ATEC refs only; tests real temp store/services/cloudbroker/fake runtime + approval request→approve→resume→consume→replay/expired/tamper/non-burn; role/scope/cap/secret/loop tests.
+- **Depends:** U3 Task 12 contract merged (not Task 13); H1/H6.
 
-### Task H3: U5 research tool registration & role wiring
+### Task H3: U5 additional research tools (extend U5-owned `researchtools`, do not re-register source_*)
 
-**Files:** Modify `internal/engine/internal_tools.go`/`worker.go`/new `internal/engine/research_tools.go`, tests `internal/engine/research_tools_test.go`; consume `internal/researchtools` specs/executor (U5 Task 3), U5 Tasks 4–12 services.
+**Files:** Modify U5-owned `internal/researchtools/{specs.go,executor.go}` + tests (coordinate after U5 Task 11 merge), create `internal/engine/research_tools_adapter.go`/tests if engine bridge needed; no duplicate `RegisterInternalTool` for source_* (Task 11 owns source_* registration).
 
-- Register U5 `source_search/source_read/source_symbol/source_callgraph/source_routes/source_sbom/source_secret_scan/source_diff/source_patch_variant` plus build/static/patch/variant/fuzz/crash/hypothesis/differential/OAST/replica/verify tools as they land; exact role allowlists (`code_analyst`, `vuln_researcher`, `exploit_dev`, `poc_verifier` as appropriate; supervisor/planner/reporter/curator restrictions); strict schemas/args sanitization via shared registry; approval classes/share U1 for `research_action`/`fuzz_run`/`oast_listener`/`experiment_run`/`live_verification`; caps (`actions`/`hosts`/`accounts`/`sessions`/`vms`/`cloud_resources`/time_box/tokens); unavailable image/tool returns typed status/reason; untrusted output nonce/trust envelope; no secrets.
-- Tests: role allowlist/unknown tool/args rejection; source scope engagement match; fuzz campaign approval/caps; research verification policy integration (research_repro ≥2 lab_replica, in_scope never verifies research); no duplicate registry; real temp store/artifacts/fake experiment.
-- **Depends:** U5 Task 3 (specs) + U5 Tasks 4–12.
+- Scope **only additional tools after U5 Tasks 4–12**: build/static/SARIF/taint, patch import/variant/patch-pack refresh, fuzz harness/campaign/crash triage/minimize, hypothesis/differential/OAST/replica, research verify/report candidate; exact strict schemas/roles/caps/approval from U5 plan Tasks 4–12; U5 Task 11 role matrix preserved (code_analyst/vuln_researcher/exploit_dev allowed for source_*; supervisor/planner/reporter/curator/poc_verifier denied for source_*; additional-tool roles exactly as U5 Task 11/12 define—no weakening). Internal tool invocations use `tool_invocation` through shared registry; research non-tool actions use `research_action`; ApprovalBridge single consent, no model-supplied approval IDs; caps via research Caps (`actions/hosts/accounts/sessions/vms/cloud_resources/time_box_minutes/max_tokens`); unavailable image/tool typed status/reason; untrusted nonce envelope; no secrets.
+- Extend `researchtools.Default` with service interfaces for build/static/fuzz/etc., nil-safe fail-closed; per-tool tests in `internal/researchtools` + engine integration; verification policy research_repro ≥2 lab_replica / in_scope never verifies research / U8 chain verification untouched.
+- **Depends:** U5 Tasks 4–12 + Task 11 merged (not Task 13); H1/H6.
 
-### Task H4: U8 chain/gadget tool-call coverage
+### Task H4: U8 chain integration (no duplicate proposal/analysis tools)
 
-**Files:** Create `internal/engine/chain_tools.go`/tests; reuse U8 `internal/chaingraph`, `verify.ChainService`, U8 APIs/Task 7.
+**Files:** Create `internal/engine/chain_read_tools.go`/`chain_read_tools_test.go` only for safe read/status exposure if U8 Task 7 API lacks read access for agents; modify engine wiring only as needed; reuse `internal/chaingraph`, `verify.ChainService`, U8 Task 4 `AgentReport.chains` persistence, Task 5 `VerifyChain`, Task 6 `chain_analysis` experiment handler, Task 7 API.
 
-- Tools: `chain_list/get` (read, same-engagement bounded), `chain_analysis_run` (experiment/action governed, bounded depth 2–5/≤10 members/≤20 candidates, candidate-only), `chain_propose` (LLM proposal strict schema cites existing finding/evidence IDs; candidate only; never verifies/escalates), `chain_verify_request` (request/approval-governed verification, consumes shared approval; delegates U8 verification gate), never expose direct verified/severity mutation/operator confirmation.
-- Rules: candidate ≠ verified; severity escalation evidence-gated; cross-engagement rejected; untrusted/redacted output; caps/approval; tests real store/verify fakes (no duplicate state machine).
-- **Depends:** U8 Tasks 1–7.
+- **Do not add `chain_propose` or `chain_analysis_run` internal/planner tools** (U8 Task 4 explicitly forbids new `chain_propose`; Task 6 is experiment node kind, no planner tool). H4 ensures: (a) worker `AgentReport.chains` persists candidates through existing engine/U8 Task 5 path under same gates; (b) `chain_analysis` experiment node runs via existing experiment dispatcher with U8 exact bounds depth 2–5/≤10 members/≤20 candidates and same-engagement isolation; (c) read-only agent tool(s) `chain_get`/`chain_list` via existing store/ChainService (strict schema, same-engagement, bounded, no raw evidence/secrets, untrusted envelope) if needed; (d) verification/severity escalation/approval remains U8 Task 5/7 API + shared approval (`poc_replay`/`research_action` via ApprovalBridge when engine-triggered), never agent-mutated verified state.
+- Tests: no duplicate proposal path/registry; candidate never escalates without evidence/approval/replay; cross-engagement denied; experiment handler bounds; read tools redacted/bounded; no new approval kind.
+- **Depends:** U8 Tasks 1–7 (Task 9 wiring if rtw), not just Task 1–6.
 
-### Task H5: U4/V4/V5 tool coverage & operator-only matrix
+### Task H5: U4/V4/V5 coverage audit + declarative operator-only matrix
 
-**Files:** Create `internal/engine/tool_matrix.go`/tests or extend `internal/engine/internal_tools.go`; audit/modify U4/V4/V5 internal tools registration; tests `internal/engine/tool_matrix_test.go`.
+**Files:** Modify `internal/engine/tool_matrix.go` adapters/source registration as needed; create `internal/engine/tool_matrix_audit_test.go`; audit existing U4/V4/V5 tool registrations (no behavior changes except missing safe tools specified below if needed); tests.
 
-- Audit every manifest/internal tool/registered action across U4 report/PoC, V4 REA/platform, V5 cryptotools/impactproof; identify missing safe worker-facing tool calls: e.g. `report_status/get` (safe read; report request already supervisor), `poc_package_status`/`poc_replay_request` (approval-governed, never operator-only execute), V4 platform/REA read/analyze tools as merged, V5 `crypto_proof_preview`/`crypto_key_inspect` safe reads + proposal request/status (already); operator-only actions (`approve_crypto_proof`, `execute_crypto_proof`, destination/mainnet/settings/waiver) must never be exposed.
-- Declarative `ToolMatrix` metadata (`OperatorOnly`, `PlannerSelectable`, approval kind, role allowlist, capabilities) consumed by H1/A3; tests assert every operator-only route/tool has no agent spec and planner/LLM attempt denied before side effect; no secret in schemas/results; cross-engagement denied.
+- Use H1 `ToolMatrix` concrete type/registry (no second ToolMatrix). Audit exact current names: U4 report/PoC (`report_render`/request_report/poc_runner/status APIs), V4 REA internal tools/platform manifests, V5 six `crypto_*` tools + supervisor `request_crypto_proof`/`crypto_proof_status`; list supervisor/assistant/V3 proposal tools; verify every agent-callable tool has roles/schema/risk/approval/operator flags; add missing safe worker read tools only if concrete gap (e.g. safe report status/PoC package status reads) with strict schema/roles; never add operator-only action tools.
+- Operator-only/PlannerSelectable rules: operator-only = approvals/confirmations/scope/brief/plan/engagement confirmations/destination registration/mainnet enablement/settings/waiver/provider-auth settings/raw evidence; V5 `crypto_sweep_execute` explicitly `OperatorOnly=false` (existing role exploit, critical, RequiresApproval=true, two-key args) and `PlannerSelectable=false`; destructive/critical/two-key generally PlannerSelectable=false. Tests every operator-only API/tool has no agent spec; planner/LLM attempt denied before side effect; existing V5 crypto tests unchanged/pass; no duplicate tools.
+- **Depends:** H1; U4/V4/V5 merged.
 
-### Task H6: Tool-call protocol hardening, structured errors & worker loop guard
+### Task H6: Internal-tool gate adapter, approval bridge, result protocol & worker loop guard
 
-**Files:** Modify `internal/engine/{worker.go,internal_tools.go,tool_result.go?}`, `internal/agents/worker.go`; tests `internal/engine/tool_protocol_test.go`, `internal/agents/worker_loop_test.go`.
+**Files:** Create `internal/engine/tool_protocol.go`, `internal/engine/tool_gate.go`, `internal/engine/tool_approval_bridge.go`, tests `tool_protocol_test.go`, `tool_gate_test.go`, `tool_approval_bridge_test.go`; modify `internal/engine/{worker.go,internal_tools.go}`, `internal/agents/worker.go` compatibility mapping.
 
-- Uniform result envelope + error taxonomy (`invalid_args`, `denied`, `scope_denied`, `needs_approval`, `approval_invalid`, `cap_reached`, `unavailable`, `timeout`, `tool_error`, `internal_error`; retryable bool; hint safe); bounded output ≤64KiB default + artifact ref for larger; per-run nonce wrap; no secrets.
-- Worker loop: max tool turns/calls per node; duplicate identical canonical tool call guard (same tool+args on unchanged state → reject/return hint after bounded retry); timeout per call; only retryable errors retried; approval pause/resume preserves invocation/approval hash; kill/stop cancels; no silent truncation; tests duplicate-loop stops, prompt-injection result, secret redaction, approval resume, cap pause.
+**Interfaces:**
+```go
+type InternalToolGate struct { /* scope matcher, policy, rate, caps, network, credential, audit deps */ }
+type InternalToolGateRequest struct { Engagement domain.Engagement; Policy domain.EngagementPolicy; ScopeRules []domain.ScopeRule; RateRules []domain.RateLimitRule; RunID, NodeID, Role string; Args json.RawMessage; Spec InternalToolSpec }
+func (g *InternalToolGate) Authorize(ctx context.Context, req InternalToolGateRequest) (GateResult, error)
+type ApprovalBinding struct { Kind string; BuildPayload func(ctx context.Context, req InternalToolGateRequest, canonicalArgs json.RawMessage) (json.RawMessage, error) }
+type ApprovalGrant struct { ApprovalID, ApprovalHash, Kind, RunID, NodeID string; /* server-held only */ }
+```
+- `InternalToolSpec` additive fields: `ApprovalKind`, `ApprovalPayloadBuilder`, `TargetExtractor`, `NetworkMode`, `CapMetric`, `OperatorOnly`, `PlannerSelectable`, `GateMode`; existing specs default to current behavior but internal tools that declare targets/network/caps must pass gate; no weakening manifest path. ApprovalBridge flows request→approval→engine pause/resume→grant passed in Go request struct/context (never JSON args)→service/verifier consumes same approval once; tests service_action/research_action/poc_replay/tool_invocation kinds, replay/expired/tamper/non-burn, wrong run/node.
+- Result protocol: extend existing `ToolCallOutcome` mapping (`done|failed|needs_approval|denied` preserved) with envelope fields `trust/error_code/retryable/hint/truncated/artifact_refs/evidence_refs/approval`; bounded output ≤64KiB default + artifact refs; nonce wrap; duplicate canonical `(tool, canonical args, state hash)` guard only after retry budget and not across approval resume/changed state; existing worker max iterations preserved; sequential multi-call preflight approval accounting; kill/stop cancels; tests loop/duplicate/approval-resume/retry-classification/prompt-injection/secret redaction.
+- **Depends:** H1; existing engine.
 
-### Task H7: Tool result evidence binding & artifact refs
+### Task H7: Tool-result artifact/evidence provenance
 
-**Files:** Modify `internal/engine/worker.go`/`internal/tools/*` result handling, `internal/evidence/*` or `internal/artifacts` integration; tests `internal/engine/tool_evidence_test.go` (or reuse P1 evidence binding).
+**Files:** Create `internal/engine/tool_result_provenance.go`, tests `tool_result_provenance_test.go`; integrate `internal/artifacts`, `internal/domain/invocation.go` existing fields, `internal/evidence`; no new `internal/tools` package.
 
-- Every tool result artifact stored with provenance `{run_id,node_id,tool_name,invocation_id,canonical_args_hash,exit_code,sha256}`; tool outputs that create findings link sealed evidence/artifact SHA-256; raw target evidence via existing ATEC class/exemption only; operator-class secrets never stored; findings link evidence refs not raw bytes; tests tamper/missing evidence fail closed, no raw secret in DB/events/logs/artifacts.
+- `ToolResultProvenance` JSON encoded into `artifacts.Store.Put` provenance string (existing `RunID/NodeID/ToolName/InvocationID/CanonicalArgsHash/ExitCode/SHA256` in provenance; no migration) + existing `domain.ToolInvocation` fields; shared writer for manifest and internal tool results; findings/evidence link sealed artifact/evidence hashes via existing `evidence.Service` ATEC/traffic binding mechanisms (P1 traffic binding is request/response-specific, not generic); raw target evidence only scoped ATEC; operator-class secrets never; tests provenance round-trip, tamper/missing hash fail closed, no raw secrets in artifacts/DB/events, finding evidence refs.
+- If schema/migration truly required: stop and request explicit approval for one named migration at execution (Up/Down/guard/next-free); default no migration.
+- **Depends:** H6; P1/evidence.
 
-### Task H8: Gated bash rule-pack extension (operator-approved)
+### Task H8: Gated-bash compiled rule-pack extension (operator-enabled, no config validators)
 
-**Files:** Modify P2 `internal/argvgate/registry.go`/rules if needed + operator config/CLI script; tests `internal/argvgate/rulepack_test.go`; docs.
+**Files:** Modify P2 `internal/argvgate/{registry.go,rules.go}` + tests `internal/argvgate/rulepack_test.go`; operator config enablement file/schema in `internal/config` if needed; docs; depends on P2 Tasks 1–6 fully merged.
 
-- After P2 runner/manifest merged: implement operator-configured rule-pack allowlist (strict schema, startup validation, default remains curl+openssl; rule pack cannot override operator-only/forbidden commands; each rule includes validator/target extractor/risk/approval/network/redirect rules + bypass tests). Proposed initial safe pack for operator approval: `rg`/`grep` (bounded `/work` paths), `jq`, `file`, `sha256sum`, `head`/`tail`, `sed` read-only (no in-place), `dig`? (network rule/scope), `whois`? Each rule needs tests; no interpreters `-c`/`-e`, no `bash/sh`, no `xargs/find -exec/sudo/env`, no writes outside `/work/out`. If operator has not approved additional commands, ship mechanism + default pack unchanged + docs; tests verify unapproved command remains denied.
+- Only **code-defined compiled rules** (Go validators/target extractors per rule); operator config may select/enable built-in rule names only (strict startup validation, unknown/disabled rejects), never supplies validators/command strings/catch-all. Default remains curl (GET/HEAD strict) + openssl (`x509`/`s_client` strict); additional rule pack requires explicit operator approval recorded in P2 plan/ledger and tests. Proposed future rules must be individually specified with exact flag allowlists/path bounds before addition; do not ship placeholder `dig?`/`whois?`; must exclude executing flags (`rg --pre/--hostname-bin`), jq `-f/--slurpfile/--argfile/env/$ENV`, sed `e/w/r` and in-place, `file -m/-f`, `dig -f`, arbitrary reads outside `/work`/`/work/input` read-only; no interpreters/shell/xargs/find -exec/sudo/env; writes only `/work/out`; network commands need scope/L3/rule target extraction; tests deny bypasses and unapproved commands.
+- **Depends:** P2 Tasks 1–6 merged + operator approval gate recorded (check P2 plan line 279).
 
-### Task H9: Role prompts/tool-choice guidance & coverage evaluation
+### Task H9: Role tool-choice guidance, coverage tests, metrics
 
-**Files:** Modify agent prompt builders/skills to include compact tool catalog/usage rules; tests; coverage test ensuring every A3 Action Registry entry maps to an agent-callable tool or explicit operator-only/unavailable; benchmark metrics (tool success/error rate, loop stops, approval pauses, evidence-bound results).
+**Files:** Modify agent prompt/skills builders (exact files from `internal/agents/{worker.go,planner.go,supervisor.go,assistant.go}`/skills), create `internal/engine/tool_coverage_test.go`, metrics fields/events in `internal/engine` (no duplicate A7 scorecard; A7 consumes these metrics); tests.
 
-- Generate concise per-role tool guidance from registry (no huge prompt bloat); ensure planner/worker know approval flow, untrusted outputs, no operator-only attempts; coverage test prevents registry/tool drift; docs.
+- Generate compact per-role tool/action guidance from H1 ToolMatrix (no huge prompt bloat): approval pause flow, untrusted output, operator-only forbidden, unavailable/skip; worker/supervisor/assistant/planner context as appropriate (planner receives summary context, not tool dispatch). Coverage tests compare registries↔ToolMatrix for existing tools across worker (`toolSpecsForRole`), `SupervisorToolSpecs`, `AssistantToolSpecs`, U3/U4/U5/U8/V4/V5 adapters; A3 later adds ActionRegistry↔ToolMatrix parity (H9 test doesn't depend on A3). Define tool metrics (success/error/approval pause/loop stop/evidence-bound result) consumed by A7/U6; tests no drift/secret.
+- **Depends:** H1–H7.
 
 ### Task H10: Full gates, independent review, docs/acceptance
 
-- Docker-only gates: targeted engine/agents/tool packages; full Go gate `go build ./... && go vet ./... && test -z "$(gofmt -l .)" && go test -p 1 ./... -count=1` once (truthful ok/no-test/flake reruns/skips); `gotool-race` focused tool loop/concurrency; web tests/build if UI touched; `git diff --check`; clean status; context tar + IAP tests if embedded roots change; no migration edits (latest at execution; next free re-check).
-- Independent security review 2 rounds max (no secret/raw leaks, scope/approval/caps/ATEC/cleanup preserved, operator-only matrix, loop guard, tool result untrusted); fix blockers; docs `docs/guides/harness-tool-calls.md`, runbook; acceptance report with actual commands/counts/skips/limitations; update roadmap/ledger counts only after review/gates/merge.
+- Docker-only: targeted engine/agents/researchtools/argvgate; full Go gate `go build ./... && go vet ./... && test -z "$(gofmt -l .)" && go test -p 1 ./... -count=1` once (honest ok/no-test/skips/flake reruns); `gotool-race` focused tool loop/gate/approval concurrency; web tests/build if UI/API touched; `git diff --check`; clean status; context tar + IAP only if embedded roots change; no migration edits by default; update Autonomous plan §1/§2/§7 + roadmap §18/§19 + goal prompt counts/order after actual merges only.
+- Independent security review 2 rounds max (scope/policy/approval bridge/caps/ATEC/redaction/cleanup, operator-only matrix, loop guard, tool result untrusted, no secrets/ARTEX); fix blockers; docs `docs/guides/harness-tool-calls.md`, runbook; acceptance report actual commands/counts/skips/limitations; counts only after review/gates/merge.
 
-## 4. Counts / tracking
+## 5. Counts / tracking
 
 - H1–H10 = 10 tasks outside 299 baseline (0 done / 10 remaining).
-- Combined with baseline + A1–A8: 299 + 8 + 10 = **317 tasks / 168 done / 149 remaining** (ARTEX P2 6 tasks tracked separately; P3 optional).
-- Migration rule: no migration by default; if H work proves a needed durable field/table, stop and request explicit approval for one named migration at execution next free (never edit applied migrations; one allocator lock).
+- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 168 done / 149 remaining** (ARTEX P2 6 tasks separate; P3 optional).
+- Execution order: `... U5 → U8 (1–9) → H1–H10 → A1–A8 → U6 → Production Hardening ...`; A3 depends on H5; A1 may start once U8 Task 6 `internal/chaingraph` contract lands.

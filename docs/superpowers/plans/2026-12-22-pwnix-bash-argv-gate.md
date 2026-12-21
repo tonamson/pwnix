@@ -276,4 +276,4 @@ func Gate(ctx GateContext, command string, args map[string]any) (GateResult, err
 
 ## Operator approval gate
 
-- [ ] **Operator approves this plan (or returns requested changes).** No implementation commits before approval. On approval, record approval in roadmap/ledger and execute tasks in order with TDD, Docker lock, independent review, gates, merge/push.
+- [x] **Operator approved this plan 2026-12-22** (allowlist curl GET/HEAD + openssl x509/s_client; default-deny via engagement allowed tools/pack; Go no-shell runner in sandbox image; live Docker integration skip with exact reason if dind unavailable). Recorded in roadmap/ledger; implementation follows TDD/Docker lock/independent review/gates/merge.
