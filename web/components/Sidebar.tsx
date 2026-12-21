@@ -22,6 +22,7 @@ export type NavIconName =
   | 'cveLibrary'
   | 'curator'
   | 'providers'
+  | 'crypto'
   | 'settings';
 
 export interface NavItem {
@@ -55,6 +56,7 @@ export const NAV_GROUPS: NavGroup[] = [
       {href: '/approvals', labelKey: 'approvals', icon: 'approvals'},
       {href: '/policy', labelKey: 'policy', icon: 'policy'},
       {href: '/curator', labelKey: 'curator', icon: 'curator'},
+      {href: '/crypto', labelKey: 'crypto', icon: 'crypto', matchPrefix: '/crypto'},
     ],
   },
   {
@@ -257,6 +259,14 @@ function NavIcon({name}: {name: NavIconName}) {
           <path d="M4 7h10M4 12h7M4 17h9" />
           <path d="M17 3l1.2 2.8L21 7l-2.8 1.2L17 11l-1.2-2.8L13 7l2.8-1.2z" />
           <path d="M18 15l.8 1.7L20.5 18l-1.7.8L18 20.5l-.8-1.7L15.5 18l1.7-.8z" />
+        </svg>
+      );
+    case 'crypto':
+      return (
+        <svg {...common}>
+          <circle cx="12" cy="12" r="8" />
+          <path d="M12 4v3M12 17v3M4 12h3M17 12h3" />
+          <path d="M9.5 14.5L14.5 9.5M9.5 9.5l5 5" />
         </svg>
       );
     case 'providers':

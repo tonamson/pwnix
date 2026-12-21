@@ -28,6 +28,16 @@ export type LogEventsQuery = {
 
 export type LogAuditExportQuery = LogEventsQuery;
 
+export type CryptoCapabilitiesQuery = {
+  engagement_id?: string;
+  chain?: string;
+  network?: string;
+};
+
+export type EvidenceRawPurposeQuery = {
+  purpose?: string;
+};
+
 export type SystemLogsQuery = {
   file?: string;
   limit?: number | string;
@@ -317,7 +327,27 @@ export type ApiPaths = {
   reaAnalysis: (id: string) => string;
   evidence: (id: string) => string;
   evidenceRaw: (id: string) => string;
+  evidenceRawPurpose: (id: string, purpose?: string) => string;
   evidenceVerify: (id: string) => string;
+  settingsCrypto: () => string;
+  engagementCryptoProofs: (engagementId: string) => string;
+  cryptoProof: (proofId: string) => string;
+  cryptoProofFindings: (proofId: string) => string;
+  cryptoProofPlans: (proofId: string) => string;
+  cryptoProofTransfers: (proofId: string) => string;
+  cryptoProofStatus: (proofId: string) => string;
+  cryptoProofPreview: (proofId: string) => string;
+  cryptoProofSignPreview: (proofId: string) => string;
+  cryptoProofApprovals: (proofId: string) => string;
+  cryptoProofApprove: (proofId: string) => string;
+  cryptoProofExecute: (proofId: string) => string;
+  cryptoProofVerify: (proofId: string) => string;
+  cryptoProofWaiver: (proofId: string) => string;
+  cryptoCapabilities: (params?: CryptoCapabilitiesQuery) => string;
+  engagementCryptoConfig: (engagementId: string) => string;
+  engagementCryptoDestinations: (engagementId: string) => string;
+  engagementCryptoDestination: (engagementId: string, destinationId: string) => string;
+  engagementCryptoEvidence: (engagementId: string) => string;
   mitmSessionStop: (id: string) => string;
   iapFixtures: (params?: IAPFixturesQuery) => string;
   iapFixtureLedger: (fixtureId: string, params?: IAPFixtureLedgerQuery) => string;
