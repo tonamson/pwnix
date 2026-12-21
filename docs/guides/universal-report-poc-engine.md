@@ -24,10 +24,13 @@ rows only:
 - KB/CVE citations grounded in stored metadata only (`http`/`https` only).
 
 Document strings are sanitized (control characters removed, raw HTML/unsafe
-URIs neutralized), redacted with the shared `vault.Redactor`, bounded and
-deterministically ordered. `BuildDocument` fails closed unless Store, Verify and
-Redactor are non-nil; a final serialized-document redaction scan returns
-`ErrRedactionLeak` if any registered secret still changes the output.
+URIs neutralized), redacted with the shared `vault.Redactor` plus the U4
+secret/Authorization/API-key/password patterns, PII-scrubbed by default
+(emails/phones become plain-text `[USER_EMAIL]`/`[PHONE]`; `IncludePII: true`
+explicitly opts out for direct callers), bounded and deterministically ordered.
+`BuildDocument` fails closed unless Store, Verify and Redactor are non-nil; a
+final serialized-document scan returns `ErrRedactionLeak` if any vault secret,
+pattern, header or (by default) PII still changes the output.
 
 **Verification gate:** a canonical finding enters main sections only when
 `findings.status = verified`, the latest PoC is `verified` with matching
@@ -129,15 +132,20 @@ and `http` (`poc.http`/`curl`); any other language returns
   never wall clock; `ManifestSHA256 = sha256(metadata.json)`; file SHA-256/size
   match bytes; two builds are byte-identical.
 - `Sanitize(data, redactor, opts)` applies vault exact-secret redaction plus
-  pattern scrubbing (Authorization bearer, Cookie/Set-Cookie, password,
-  API keys `sk-`/`AKIA`/`ghp_`/JWT, private-key blocks, optional PII email/phone
-  placeholders) and never mutates input or weakens the redaction floor.
+  pattern scrubbing for all Authorization schemes (Bearer/Basic/Digest/token/
+  etc.), Proxy-Authorization, Cookie/Set-Cookie, password/API-key assignments,
+  provider tokens (`sk-`/`AKIA`/GitHub/Slack/JWT), private-key blocks and
+  optional PII placeholders. Placeholders are plain text (`[REDACTED_SECRET]`,
+  `[USER_EMAIL]`, `[PHONE]`) so they can never become raw tags in HTML; the
+  sanitizer is idempotent for final leak scans and never mutates input.
 - `Preview(pkg)` returns bounded redacted metadata/excerpts (≤4 KiB/file,
   ≤32 KiB total), redaction count and warnings.
 - `ValidatePackage(pkg, ledger, redactor)` checks path safety (relative clean
   `[A-Za-z0-9._/-]`, no `..`/absolute/NUL), roles, single entrypoint, caps,
-  hashes/manifest identity, README required sections, U1 verification-hash
-  formula, verification gating and absence of secrets/PII patterns.
+  hashes/manifest identity, mandatory README content/sections, strict
+  manifest/`expected_check_json`/stored expected-check equality, U1
+  verification-hash formula, verification gating and absence of
+  secrets/PII patterns.
 
 ## 5. poc.Service, shared approvals and replay
 
@@ -303,8 +311,12 @@ deterministic ZIP (fixed timestamps from `doc.GeneratedAt`) with:
   ID/SHA, ≤2 MiB/artifact and ≤32 MiB total), and `manifest.json` schema 2
   (`kind=profile_report`, profile/language/input_hash, files with
   path/sha256/size/kind/trust/provenance, skipped reasons). PII is scrubbed
-  when `RedactPII=true`; every generated file is checked against the redactor
-  (`ErrRedactionLeak` fail-closed). Legacy `ExportRunZIP`/
+  by default (direct callers opt out with `IncludePII: true`), every generated
+  file is re-scanned for vault secrets, Authorization/Cookie/API-key patterns,
+  PII and standalone HTML safety (`ErrRedactionLeak` fail-closed), PoC folders
+  with colliding sanitized finding IDs receive deterministic `-2`/`-3` suffixes
+  instead of erroring, and file caps `MaxExportPackageFiles=500` /
+  `MaxExportProfileZIPFiles=1000` fail closed with `errExportTooLarge`. Legacy `ExportRunZIP`/
   `ExportEngagementZIP` remain schema 1 and output-compatible. Single-format
   exports (md/json/html/zip) run through `report.Service.ExportReport` with the
   same redaction/validation and `report_export` approval.
@@ -400,15 +412,22 @@ never execute PoC content or call an LLM in rtd.
 Tests live in `internal/domain/report_test.go`,
 `internal/store/{v2_report_runs_test.go}`, `internal/report/{canonical_test.go,
 profile_render_test.go,validate_profile_test.go,html_test.go,navigator_test.go,
-export_profile_test.go,service_test.go,arch_test.go,u4_e2e_test.go}`,
-`internal/poc/{package_test.go,service_test.go,sandbox_executor_test.go,
-scope_test.go,e2e_test.go}`,
+export_profile_test.go,service_test.go,arch_test.go,legacy_poc_test.go,
+u4_e2e_test.go}`,
+`internal/poc/{package_test.go,redact_test.go,service_test.go,
+sandbox_executor_test.go,scope_test.go,e2e_test.go}`,
 `internal/engine/{report_render_test.go,poc_replay_job_test.go,
 report_narrator_test.go}`, `internal/sandbox/{poc_test.go,
 poc_integration_test.go}`, `internal/vault/{build_redactor_test.go}`,
 `internal/api/{reports_profiles_test.go,report_poc_security_test.go}`,
 `internal/config/report_timeout_test.go`, `web/tests/reports-profile.test.mjs`,
-`web/e2e/reports-poc.spec.ts`.
+`web/tests/browser/reports-poc.spec.ts`.
+
+Browser check command (included in `npm run test:browser`):
+`PWNIX_WEB_BROWSER_SMOKE=1 docker compose --profile e2e run --rm web-e2e
+sh -c 'npm ci && npm run test:browser'`, or locally `npm run build &&
+npx playwright test tests/browser/reports-poc.spec.ts` (the spec skips with an
+explicit reason when the static export has not been built).
 
 Troubleshooting:
 
