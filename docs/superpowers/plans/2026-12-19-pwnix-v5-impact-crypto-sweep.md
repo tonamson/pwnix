@@ -1,6 +1,6 @@
 # Pwnix V5 — Maximum-Damage Impact Proof for Private Keys, Flags & Crypto Wallet Sweep Implementation Plan
 
-> **Status (2026-12-21):** V4 **COMPLETE / ACCEPTED 16/16 — CLOSED**; V3 **COMPLETE / ACCEPTED 13/13 — CLOSED** (`c8518b8`, docs `c2021d4`). V5 Tasks 1–9 **ACCEPTED/merged** (Task 1 `16bb269`; Task 2 `dca1a03`+`4cda3d0` migration `00026_v5_crypto_impact.sql`; Task 3 `3fbb220`+fixes; Task 4 `f4cce99`+`26d477c`; Task 5 `e0845a7`+fixes; Task 6 `8097010`; Task 7 `e794ade`+`27fee4e`; Task 8 `ba9b55d`+fixes; Task 9 `4fbad1d`+fixes; docs syncs `2fdfa2e`/`2ea401c`/`a32f842`/`301e2b3`). Task 10 crypto_proof jobs/V3 coverage impact integration **ACCEPTED/merged** (`4c011c1` + fix `81b36ee`; reviewer APPROVED session `ses_d67fb8a18ffejZGrwgO19Jc8PA`, 2026-12-21). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 10 merge: **299 total / 138 done / 161 remaining** (V5 10/14). **Tasks 11–14 remaining.**
+> **Status (2026-12-21):** V4 **COMPLETE / ACCEPTED 16/16 — CLOSED**; V3 **COMPLETE / ACCEPTED 13/13 — CLOSED** (`c8518b8`, docs `c2021d4`). V5 Tasks 1–10 **ACCEPTED/merged** (Task 1 `16bb269`; Task 2 `dca1a03`+`4cda3d0` migration `00026_v5_crypto_impact.sql`; Task 3 `3fbb220`+fixes; Task 4 `f4cce99`+`26d477c`; Task 5 `e0845a7`+fixes; Task 6 `8097010`; Task 7 `e794ade`+`27fee4e`; Task 8 `ba9b55d`+fixes; Task 9 `4fbad1d`+fixes; Task 10 `4c011c1`+`81b36ee`; docs syncs through `2439c5c`). Task 11 wallet milestone triggers through V3 notifier **ACCEPTED/merged** (`8f11cda`; reviewer APPROVED session `ses_d678253caffecEMqOItRVCeLJf`, 2026-12-21; test clock fix `bfa21be`). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 11 merge: **299 total / 139 done / 160 remaining** (V5 11/14). **Tasks 12–14 remaining.**
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers/subagent-driven-development (recommended) or superpowers/executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -637,6 +637,8 @@ Add: `TestCryptoMetricsEmitted` (fake sink sees run/finding/sweep/evidence/mainn
 
 ### Task 11: Wallet milestone triggers through V3 notifier (no raw evidence)
 
+**Status: DONE & reviewer APPROVED — merged on `main` `8f11cda` (reviewer session `ses_d678253caffecEMqOItRVCeLJf`, 2026-12-21); no migration edits (`00026` latest, next free `00027`). impactproof TriggerEvent/TriggerSink/MilestoneSink closed milestones/allowlist/sha256-only/masked-summary; campaign.CryptoTriggerSink reuses V3 NotifyService.Enqueue/RedactAll chain_milestone triggers with dedupe and failure recording no rollback; engine emits all milestones nil-safe; no new notifier/trigger table; test clock fix `bfa21be` on main.**
+
 **Files:**
 - Create: `internal/impactproof/triggers.go`, `internal/impactproof/triggers_test.go`
 - Create: `internal/campaign/crypto_trigger.go`, `internal/campaign/crypto_trigger_test.go`
@@ -655,7 +657,7 @@ func (m *MilestoneSink) Emit(ctx context.Context, ev TriggerEvent) error
 - Milestones: `wallet_key_found`, `wallet_balance_checked`, `sweep_planned`, `sweep_approved`, `sweep_broadcast`, `sweep_confirmed`, `sweep_skipped`, `verification_failed`.
 
 **Steps:**
-- [ ] **Step 1: Write failing tests**:
+- [x] **Step 1: Write failing tests**:
 ```go
 func TestWalletMilestonesDedupeAndRedactRawEvidence(t *testing.T) {
     st, sender, eng := newMilestoneEnv(t); n := &campaign.NotifyService{Store: st, Redactor: vault.NewRedactor(), Sender: sender}
@@ -670,10 +672,10 @@ func TestWalletMilestonesDedupeAndRedactRawEvidence(t *testing.T) {
 }
 ```
 Add: `TestMilestoneNoRawInTelegram` (fake sender captures message; raw key/seed/flag sentinel absent), `TestMilestoneAllPhases` (lab/live), `TestMilestoneNotificationFailureDoesNotRollbackProof`, `TestMilestoneNoNewNotifierTable`.
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/impactproof -run "TestWalletMilestone|TestMilestone" -count=1'` → FAIL.
-- [ ] **Step 3: Implement** `impactproof.MilestoneSink` emitting through `TriggerSink` with dedupe and an explicit payload allowlist (IDs/hashes/masked summary only); `campaign.CryptoTriggerSink` converts to `domain.CampaignTrigger` and calls the V3 `NotifyService.Enqueue` with `RedactAll`; failure recording on trigger row; no new Telegram client/table, no raw evidence.
-- [ ] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/impactproof ./internal/campaign -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
-- [ ] **Step 5: Commit:** `git add internal/impactproof/triggers.go internal/impactproof/triggers_test.go internal/campaign/crypto_trigger.go internal/campaign/crypto_trigger_test.go internal/engine/crypto_impact.go && git commit -m "feat(v5): add wallet milestone triggers through v3 notifier"`.
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/impactproof -run "TestWalletMilestone|TestMilestone" -count=1'` → FAIL.
+- [x] **Step 3: Implement** `impactproof.MilestoneSink` emitting through `TriggerSink` with dedupe and an explicit payload allowlist (IDs/hashes/masked summary only); `campaign.CryptoTriggerSink` converts to `domain.CampaignTrigger` and calls the V3 `NotifyService.Enqueue` with `RedactAll`; failure recording on trigger row; no new Telegram client/table, no raw evidence.
+- [x] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/impactproof ./internal/campaign -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
+- [x] **Step 5: Commit:** `git add internal/impactproof/triggers.go internal/impactproof/triggers_test.go internal/campaign/crypto_trigger.go internal/campaign/crypto_trigger_test.go internal/engine/crypto_impact.go && git commit -m "feat(v5): add wallet milestone triggers through v3 notifier"`.
 
 ---
 
