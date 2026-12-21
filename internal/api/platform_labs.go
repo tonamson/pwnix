@@ -545,18 +545,24 @@ func (s *Server) listPlatformLabs(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, len(labs))
 	for _, lab := range labs {
 		specView, specJSONView := campaignLabResponseSpec(lab.SpecJSON, red)
+		credRefs := parseJSONStringList(lab.CredentialsRefsJSON, red)
+		masked := make([]string, len(credRefs))
+		for i := range masked {
+			masked[i] = "[MASKED:lab_seed]"
+		}
 		out = append(out, map[string]any{
-			"id":                 lab.ID,
-			"engagement_id":      lab.EngagementID,
-			"plan_id":            lab.PlanID,
-			"source_artifact_id": lab.SourceArtifactID,
-			"status":             string(lab.Status),
-			"spec":               specView,
-			"spec_json":          specJSONView,
-			"runtime_refs":       redactJSONValueForResponse(lab.RuntimeRefsJSON, red),
-			"evidence_refs":      redactJSONValueForResponse(lab.EvidenceRefsJSON, red),
-			"created_at":         lab.CreatedAt,
-			"updated_at":         lab.UpdatedAt,
+			"id":                      lab.ID,
+			"engagement_id":           lab.EngagementID,
+			"plan_id":                 lab.PlanID,
+			"source_artifact_id":      lab.SourceArtifactID,
+			"status":                  string(lab.Status),
+			"spec":                    specView,
+			"spec_json":               specJSONView,
+			"credentials_refs_masked": masked,
+			"runtime_refs":            redactJSONValueForResponse(lab.RuntimeRefsJSON, red),
+			"evidence_refs":           redactJSONValueForResponse(lab.EvidenceRefsJSON, red),
+			"created_at":              lab.CreatedAt,
+			"updated_at":              lab.UpdatedAt,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": out})

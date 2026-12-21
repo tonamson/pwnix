@@ -87,6 +87,23 @@ func TestCampaignV3LabCreateSourceUploadAndPromoteLive(t *testing.T) {
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
 	_ = resp.Body.Close()
 
+	// Non-archive filenames/media types are rejected before artifact storage.
+	var badBuf bytes.Buffer
+	badMW := multipart.NewWriter(&badBuf)
+	badFW, err := badMW.CreateFormFile("file", "notes.txt")
+	require.NoError(t, err)
+	_, err = badFW.Write([]byte("plain text is not a lab archive"))
+	require.NoError(t, err)
+	require.NoError(t, badMW.Close())
+	req, err = http.NewRequest(http.MethodPost, ts.URL+"/api/v1/campaigns/"+engID+"/labs/source", &badBuf)
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", badMW.FormDataContentType())
+	badResp, err := http.DefaultClient.Do(req)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusUnsupportedMediaType, badResp.StatusCode)
+	_ = badResp.Body.Close()
+
 	// Create brief + approved plan so lab creation can link the current plan.
 	brief, err := env.svc.ProposeBrief(ctx, engID, campaign.BriefInput{
 		Name: "lab brief", Objective: "prove impact via lab",
@@ -145,6 +162,38 @@ func TestCampaignV3LabCreateSourceUploadAndPromoteLive(t *testing.T) {
 	spec, err := campaign.ParseLabSpec(storedLab.SpecJSON)
 	require.NoError(t, err)
 	require.Equal(t, "web", spec.ServiceName)
+
+	// Both the lists and the detail endpoint mask seeded credential refs in
+	// spec/spec_json (never expose the raw vault reference ID).
+	for _, path := range []string{
+		"/api/v1/campaigns/" + engID,
+		"/api/v1/campaigns/" + engID + "/labs",
+	} {
+		resp, payload := doJSON(t, http.MethodGet, ts.URL+path, token, nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode, path+": "+string(payload))
+		require.NotContains(t, string(payload), "cred-admin", path+" leaked raw seed credential_ref")
+		var doc map[string]any
+		require.NoError(t, json.Unmarshal(payload, &doc), string(payload))
+		var labs []any
+		if path == "/api/v1/campaigns/"+engID {
+			labs, _ = doc["labs"].([]any)
+		} else {
+			labs, _ = doc["data"].([]any)
+		}
+		require.NotEmpty(t, labs, path+" should include the lab")
+		view, ok := labs[0].(map[string]any)
+		require.True(t, ok, path+" lab view should be an object")
+		require.Equal(t, labID, view["id"])
+		require.Equal(t, []any{"[MASKED:lab_seed]"}, view["credentials_refs_masked"])
+		specView, ok := view["spec"].(map[string]any)
+		require.True(t, ok, path+" lab spec view should be an object")
+		seeds, ok := specView["seed_accounts"].([]any)
+		require.True(t, ok && len(seeds) == 1, path+" should include one seed account")
+		seed, ok := seeds[0].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, "[MASKED:lab_seed]", seed["credential_ref"])
+		require.NotContains(t, string(payload), "cred-admin")
+	}
 
 	// Promotion gates: non-verified lab, cross-engagement, missing OPSEC plan.
 	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/campaigns/"+engID+"/labs/"+labID+"/promote", token, map[string]any{

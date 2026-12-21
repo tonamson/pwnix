@@ -226,14 +226,15 @@ func (s *Server) campaignLabView(lab domain.CampaignLab) map[string]any {
 	for i := range credRefs {
 		masked[i] = "[MASKED:lab_seed]"
 	}
+	specView, specJSONView := campaignLabResponseSpec(lab.SpecJSON, red)
 	return map[string]any{
 		"id":                      lab.ID,
 		"engagement_id":           lab.EngagementID,
 		"plan_id":                 lab.PlanID,
 		"source_artifact_id":      lab.SourceArtifactID,
 		"status":                  string(lab.Status),
-		"spec":                    s.campaignRedactJSONValue(lab.SpecJSON),
-		"spec_json":               s.campaignRedactJSONRaw(lab.SpecJSON),
+		"spec":                    specView,
+		"spec_json":               specJSONView,
 		"credentials_refs_masked": masked,
 		"runtime_refs":            s.campaignRedactJSONValue(lab.RuntimeRefsJSON),
 		"evidence_refs":           s.campaignRedactJSONValue(lab.EvidenceRefsJSON),

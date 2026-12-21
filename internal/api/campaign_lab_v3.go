@@ -236,6 +236,22 @@ type campaignLabSourceResponse struct {
 	MediaType    string `json:"media_type"`
 }
 
+func campaignLabSourceUploadAllowed(filename, contentType string) bool {
+	lower := strings.ToLower(strings.TrimSpace(filename))
+	if !(strings.HasSuffix(lower, ".zip") || strings.HasSuffix(lower, ".tar") ||
+		strings.HasSuffix(lower, ".tar.gz") || strings.HasSuffix(lower, ".tgz")) {
+		return false
+	}
+	mt := strings.ToLower(strings.TrimSpace(strings.Split(contentType, ";")[0]))
+	switch mt {
+	case "", "application/octet-stream", "application/zip", "application/x-zip-compressed",
+		"application/x-tar", "application/gzip", "application/x-gzip", "application/x-tgz":
+		return true
+	default:
+		return false
+	}
+}
+
 func campaignLabSourceMediaType(filename, fallback string) string {
 	lower := strings.ToLower(strings.TrimSpace(filename))
 	switch {
@@ -300,6 +316,10 @@ func (s *Server) postCampaignLabSource(w http.ResponseWriter, r *http.Request) {
 	}
 	if len(fileHeader) != 1 {
 		writeError(w, http.StatusBadRequest, "bad_request", "exactly one source archive file is required")
+		return
+	}
+	if !campaignLabSourceUploadAllowed(fileHeader[0].Filename, fileHeader[0].Header.Get("Content-Type")) {
+		writeError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "source archive must be a ZIP or tar archive")
 		return
 	}
 	file, err := fileHeader[0].Open()
