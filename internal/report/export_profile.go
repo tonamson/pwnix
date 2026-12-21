@@ -110,6 +110,9 @@ func validateExportEntry(name string, data []byte, redactor *vault.Redactor, red
 	if err := validateNoLeak(data, redactor); err != nil {
 		return ErrRedactionLeak
 	}
+	if poc.DetectResidualCredentialLeak(data, redactor, poc.SanitizeOptions{RedactPII: redactPII}) {
+		return ErrRedactionLeak
+	}
 	if hasSecretPattern(string(data)) {
 		return ErrRedactionLeak
 	}

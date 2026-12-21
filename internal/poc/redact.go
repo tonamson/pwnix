@@ -381,7 +381,7 @@ func isOnlyPlaceholderValue(s string) bool {
 }
 
 func residualPlainCredential(s string) bool {
-	return credentialTextHasResidual(s)
+	return DetectResidualCredentialLeak([]byte(s), nil, SanitizeOptions{RedactPII: false})
 }
 
 func residualPII(s string, opts SanitizeOptions) bool {
@@ -542,46 +542,7 @@ type residualGuardView struct {
 }
 
 func hasResidualCredentialPattern(data []byte, redactor *vault.Redactor, opts SanitizeOptions) bool {
-	if len(data) == 0 {
-		return false
-	}
-	root := string(data)
-	maxDepth := len(data) + 1
-	if maxDepth < 8 {
-		maxDepth = 8
-	}
-	budget := int64(len(data))*8 + (1 << 20)
-	if budget > 64<<20 {
-		budget = 64 << 20
-	}
-	seen := map[string]bool{root: true}
-	queue := []residualGuardView{{data: root}}
-	for len(queue) > 0 {
-		cur := queue[0]
-		queue = queue[1:]
-		if int64(len(cur.data)) > budget {
-			return true
-		}
-		budget -= int64(len(cur.data))
-		if detectResidualView(cur.data, redactor, opts, cur.depth, maxDepth) {
-			return true
-		}
-		if cur.depth >= maxDepth || len(seen) > maxDepth*2 {
-			continue
-		}
-		if stripped := stripFormatChars(cur.data); stripped != cur.data && !seen[stripped] {
-			seen[stripped] = true
-			queue = append(queue, residualGuardView{data: stripped, depth: cur.depth + 1})
-		}
-		if decoded, ok := decodeEscapedStringLayer([]byte(cur.data)); ok {
-			next := string(decoded)
-			if next != "" && !seen[next] {
-				seen[next] = true
-				queue = append(queue, residualGuardView{data: next, depth: cur.depth + 1})
-			}
-		}
-	}
-	return false
+	return DetectResidualCredentialLeak(data, redactor, opts)
 }
 
 func failClosedSanitizeResult(res SanitizeResult, warning string) SanitizeResult {

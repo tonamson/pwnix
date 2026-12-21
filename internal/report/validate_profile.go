@@ -388,6 +388,9 @@ func hasSecretPattern(s string) bool {
 		return false
 	}
 	red := vault.NewRedactor()
+	if poc.DetectResidualCredentialLeak([]byte(s), red, poc.SanitizeOptions{RedactPII: false}) {
+		return true
+	}
 	san, err := poc.Sanitize([]byte(s), red, poc.SanitizeOptions{RedactPII: false})
 	return err != nil || string(san.Data) != s
 }
@@ -397,6 +400,9 @@ func hasPIIPattern(s string) bool {
 		return false
 	}
 	red := vault.NewRedactor()
+	if poc.DetectResidualCredentialLeak([]byte(s), red, poc.SanitizeOptions{RedactPII: true}) {
+		return true
+	}
 	san, err := poc.Sanitize([]byte(s), red, poc.SanitizeOptions{RedactPII: true})
 	return err != nil || string(san.Data) != s
 }

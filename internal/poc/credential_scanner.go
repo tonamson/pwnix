@@ -1316,26 +1316,6 @@ func (sc *credentialScanner) scan() {
 		if sc.charge(contentEnd - lineStart + 1) {
 			return
 		}
-		if sepPos, ok := findLeadingSeparator(s, lineStart, contentEnd); ok {
-			outcome, stop := sc.processValueAfterSeparator(sepPos, lineStart, contentEnd, nextLine)
-			if stop {
-				return
-			}
-			if outcome.hasTrailing {
-				trailStart := skipSpacesTabs(s, outcome.endPos, contentEnd)
-				if trailStart < contentEnd && !isOnlyPlaceholderValue(s[trailStart:contentEnd]) {
-					if stop := sc.addEdit(trailStart, contentEnd); stop {
-						return
-					}
-				}
-			}
-			nextPos, stop := sc.consumeContinuations(outcome.nextLine)
-			if stop {
-				return
-			}
-			lineStart = nextPos
-			continue
-		}
 		cursor := lineStart
 		lineHasRecord := false
 		movedToNextLine := false

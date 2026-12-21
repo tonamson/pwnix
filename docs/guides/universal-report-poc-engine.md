@@ -159,21 +159,48 @@ and `http` (`poc.http`/`curl`); any other language returns
   continuations, accepts newline separators, arrays, quoted/unquoted values
   and arbitrary backslash escapes, and applies structural patterns before the
   vault default assignment patterns so a key is never removed before its
-  continuation span is scrubbed. After sanitization a conservative final
-  detector recursively strips format chars/escape layers (bounded by input
-  length and a work budget), re-checks credential keys/headers/assignments
-  and JSON placeholder shapes, requires placeholder values to have no live
-  suffix (including escaped/backslash-prefixed placeholders), sanitizes again
-  when needed, and otherwise fails closed with `ErrResidualSecret` and a
-  `[REDACTED]` result; validators (`hasPOCSecretPattern`, `hasSecretPattern`,
-  `hasPIIPattern`, `validateExportEntry`) share the same invariant.
-  Plain-text structural scrubbing is line/trigger-prefiltered with a fast
-  path for simple assignments and avoids duplicate full-document scans;
-  sanitizer calls are bounded by `MaxSanitizeInputBytes` (16 MiB) and a
-  10-second cooperative deadline (`ErrSanitizeInputTooLarge`/
-  `ErrSanitizeDeadlineExceeded`), failing closed rather than stalling. The
-  report sanitizer also preserves fail-closed `[REDACTED]` data on sanitizer
-  errors and never reintroduces raw input.
+  continuation span is scrubbed. Sanitization is followed by an **independent
+  over-approximate residual detector** (`DetectResidualCredentialLeak` /
+  `ScanCredentialResidual`) that shares no matching/scanner code with the
+  sanitizer: it normalizes Unicode format/C0/C1 controls, U+FFFD and invalid
+  UTF-8, tokenizes camelCase/separator/compact credential components
+  anywhere, recursively decodes JSON/backslash/HTML-unescape layers, flags
+  placeholder suffixes and credential-looking JSON keys/values, and checks
+  vault exact secrets, token patterns and optional PII. False positives are
+  accepted deliberately; explicit safe metadata allowlist keys and
+  placeholder-only values stay clean. `Sanitize` runs the detector on every
+  scrub/layer output, retries bounded passes, and if suspicious residual
+  content remains returns `ErrResidualSecret` with fail-closed `[REDACTED]`
+  data (never raw input). Validators (`hasPOCSecretPattern`,
+  `hasSecretPattern`, `hasPIIPattern`, `validateExportEntry`,
+  `ValidatePackage`, `ValidateDocument`) and report/PoC/HTML/ZIP export paths
+  invoke the independent detector on raw and final artifact/entry content
+  (including JSON decode/unescape/HTML boundaries) and refuse to write on a
+  detector hit, not merely on sanitizer edits. Plain-text structural
+  scrubbing is line/trigger-prefiltered and avoids duplicate full-document
+  scans; sanitizer and detector calls are bounded by
+  `MaxSanitizeInputBytes` (16 MiB), a 10-second cooperative sanitizer
+  deadline (`ErrSanitizeInputTooLarge`/`ErrSanitizeDeadlineExceeded`), a
+  maximum JSON/escape nesting depth (64) and a view/work budget (bounded
+  views, depth and byte work), failing closed rather than stalling or
+  silently succeeding on budget exhaustion. The report sanitizer preserves
+  fail-closed `[REDACTED]` data on sanitizer errors and never reintroduces raw
+  input.
+- **Threat model / residual risk:** the invariant is fail-closed handling of
+  credential-like text that the system can parse as UTF-8 text, JSON,
+  escaped/backslash layers, HTML entities/tags, headers, assignments, quoted
+  or continuation values, or structured JSON keys/values. Control/C1/U+FFFD
+  obfuscation, invalid UTF-8 bytes, split keywords/noise/wrappers, composed
+  keys and placeholder suffixes are normalized before detection; parser
+  failures, depth/budget/size/deadline exhaustion and detector hits always
+  fail closed. Non-goals / residual risk: arbitrary binary/media streams,
+  compressed/encrypted/steganographic or otherwise unparseable payloads,
+  secrets not registered in the vault and not matching token/PII patterns,
+  and semantic secrets expressed only in natural-language prose without a
+  credential-like structure cannot be proven absent by text scanning; such
+  opaque content must be rejected, capped, excluded or handled by separate
+  byte-level policy rather than assumed clean. A detector hit is a hard
+  refusal to export, not a warning.
 - `Preview(pkg)` returns bounded redacted metadata/excerpts (≤4 KiB/file,
   ≤32 KiB total), redaction count and warnings.
 - `ValidatePackage(pkg, ledger, redactor)` checks path safety (relative clean
@@ -450,8 +477,8 @@ Tests live in `internal/domain/report_test.go`,
 profile_render_test.go,validate_profile_test.go,html_test.go,navigator_test.go,
 export_profile_test.go,service_test.go,arch_test.go,legacy_poc_test.go,
 u4_e2e_test.go}`,
-`internal/poc/{package_test.go,redact_test.go,service_test.go,
-sandbox_executor_test.go,scope_test.go,e2e_test.go}`,
+`internal/poc/{package_test.go,redact_test.go,residual_detector_fuzz_test.go,
+service_test.go,sandbox_executor_test.go,scope_test.go,e2e_test.go}`,
 `internal/engine/{report_render_test.go,poc_replay_job_test.go,
 report_narrator_test.go}`, `internal/sandbox/{poc_test.go,
 poc_integration_test.go}`, `internal/vault/{build_redactor_test.go}`,
