@@ -239,20 +239,26 @@ func (e *toolTestEnv) seedFinding(proofID, address string, raw []byte, chain dom
 	return *loaded
 }
 
+const testLabSpecJSON = `{"kind":"source_build","source_artifact_id":"art-1","service_name":"fixture","port":8080}`
+
 func (e *toolTestEnv) seedLabRecord(id, engagementID, status, runID string, isolated bool) domain.CampaignLab {
 	e.t.Helper()
-	refs := map[string]any{
+	return e.seedLabRecordWith(id, engagementID, status, "", testLabSpecJSON, map[string]any{
 		"internal_network": isolated,
 		"external_egress":  !isolated,
 		"environment":      "lab",
 		"network":          "pwnix-crypto-lab-" + id,
 		"run_id":           runID,
-	}
+	})
+}
+
+func (e *toolTestEnv) seedLabRecordWith(id, engagementID, status, planID, specJSON string, refs map[string]any) domain.CampaignLab {
+	e.t.Helper()
 	refsJSON, err := json.Marshal(refs)
 	require.NoError(e.t, err)
 	lab := domain.CampaignLab{
-		ID: id, EngagementID: engagementID, Status: domain.LabStatus(status),
-		SpecJSON:            `{"kind":"source_build","source_artifact_id":"art-1","service_name":"fixture","port":8080}`,
+		ID: id, EngagementID: engagementID, PlanID: planID, Status: domain.LabStatus(status),
+		SpecJSON:            specJSON,
 		CredentialsRefsJSON: "[]", RuntimeRefsJSON: string(refsJSON), EvidenceRefsJSON: "[]",
 		CreatedAt: e.now, UpdatedAt: e.now,
 	}
@@ -629,6 +635,33 @@ func TestLabReplayOnlyLabContext(t *testing.T) {
 	require.Equal(t, "lab-v5-t9", capRow.LabID)
 	require.NotContains(t, res.Output, testEVMPrivateKeySentinel)
 
+	// Authoritative request run_id wins: a request for run A cannot borrow the
+	// verified lab run B by putting run B in args.run_id.
+	callsBefore := source.calls
+	_, err = ex.Execute(labCtx, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, RunID: "run-authoritative-A", Role: agents.RoleLabReplay,
+		ToolName: ToolKeyScan, CanonicalArgs: string(canonical),
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "lab_context_required")
+	require.Equal(t, callsBefore, source.calls)
+	// Missing authoritative request run_id is rejected even when args carries
+	// the lab's run id.
+	_, err = ex.Execute(labCtx, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, Role: agents.RoleLabReplay,
+		ToolName: ToolKeyScan, CanonicalArgs: string(canonical),
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "lab_context_required")
+	require.Equal(t, callsBefore, source.calls)
+	// Padded request run_id is normalized and matches args/record.
+	res, err = ex.Execute(labCtx, engine.InternalToolRequest{
+		EngagementID: env.eng.ID, RunID: " run-lab-1 ", Role: agents.RoleLabReplay,
+		ToolName: ToolKeyScan, CanonicalArgs: string(canonical),
+	})
+	require.NoError(t, err)
+	require.Equal(t, "ok", decodeOutput(t, res)["status"])
+
 	// Injected LabVerifier is a real verification hook and is called with the
 	// normalized lab/engagement/run tuple; false result fails closed.
 	verifierCalled := false
@@ -663,6 +696,81 @@ func TestLabReplayOnlyLabContext(t *testing.T) {
 	out = decodeOutput(t, res)
 	require.Equal(t, "ok", out["status"])
 	require.NotContains(t, res.Output, testEVMPrivateKeySentinel)
+}
+
+func TestStoredLabContextStrictValidation(t *testing.T) {
+	env := newToolTestEnv(t)
+	source := &fakeKeyScanSource{data: []byte("EVM_PRIVATE_KEY=" + testEVMPrivateKeySentinel + "\n")}
+	scanner := &cryptoproof.Scanner{Evidence: env.ev, Now: env.nowFn}
+	ex := &Executor{Store: env.st, Evidence: env.ev, Scanner: scanner, KeyScanSource: source, Now: env.nowFn}
+	args := `{"engagement_id":"` + env.eng.ID + `","run_id":"run-lab-1","source":"config"}`
+	tryLab := func(id string) error {
+		_, err := ex.Execute(WithLabContext(env.ctx, id), engine.InternalToolRequest{
+			EngagementID: env.eng.ID, RunID: "run-lab-1", Role: agents.RoleLabReplay,
+			ToolName: ToolKeyScan, CanonicalArgs: args,
+		})
+		return err
+	}
+	baseRefs := func() map[string]any {
+		return map[string]any{
+			"internal_network": true,
+			"external_egress":  false,
+			"environment":      "lab",
+			"network":          "pwnix-crypto-lab-ok",
+			"run_id":           "run-lab-1",
+		}
+	}
+
+	// Public/default/host network names are rejected even with internal flags.
+	for _, network := range []string{"public", "default", "host", "bridge", "my-public-net"} {
+		refs := baseRefs()
+		refs["network"] = network
+		env.seedLabRecordWith("lab-net-"+network, env.eng.ID, string(domain.LabReady), "", testLabSpecJSON, refs)
+		err := tryLab("lab-net-" + network)
+		require.Error(t, err, network)
+		require.Contains(t, err.Error(), "lab_context_required")
+	}
+
+	// Missing/non-string/wrong environment is rejected.
+	refs := baseRefs()
+	delete(refs, "environment")
+	env.seedLabRecordWith("lab-no-env", env.eng.ID, string(domain.LabReady), "", testLabSpecJSON, refs)
+	require.ErrorContains(t, tryLab("lab-no-env"), "lab_context_required")
+
+	refs = baseRefs()
+	refs["environment"] = "production"
+	env.seedLabRecordWith("lab-prod-env", env.eng.ID, string(domain.LabReady), "", testLabSpecJSON, refs)
+	require.ErrorContains(t, tryLab("lab-prod-env"), "lab_context_required")
+
+	refs = baseRefs()
+	refs["environment"] = true
+	env.seedLabRecordWith("lab-bool-env", env.eng.ID, string(domain.LabReady), "", testLabSpecJSON, refs)
+	require.ErrorContains(t, tryLab("lab-bool-env"), "lab_context_required")
+
+	// Invalid or incomplete lab specs are rejected.
+	env.seedLabRecordWith("lab-bad-spec", env.eng.ID, string(domain.LabReady), "",
+		`{"kind":"source_build"}`, baseRefs())
+	require.ErrorContains(t, tryLab("lab-bad-spec"), "lab_context_required")
+
+	env.seedLabRecordWith("lab-unknown-spec", env.eng.ID, string(domain.LabReady), "",
+		`{"foo":"bar"}`, baseRefs())
+	require.ErrorContains(t, tryLab("lab-unknown-spec"), "lab_context_required")
+
+	// refs.run_id and plan.RunID must agree when both exist.
+	plan := domain.CampaignPlan{
+		ID: "plan-lab-conflict", EngagementID: env.eng.ID, Iteration: 1, RunID: "run-plan-2",
+		Kind: domain.CampaignPlanInitial, Status: domain.CampaignPlanApproved,
+		PlanJSON: `{}`, ReasonJSON: `{}`, ContentHash: testSHA(0),
+		ApprovedBy: "owner", ApprovedAt: env.now, CreatedAt: env.now,
+	}
+	require.NoError(t, env.st.CreateCampaignPlan(env.ctx, plan))
+	refs = baseRefs()
+	env.seedLabRecordWith("lab-run-conflict", env.eng.ID, string(domain.LabReady), plan.ID, testLabSpecJSON, refs)
+	require.ErrorContains(t, tryLab("lab-run-conflict"), "lab_context_required")
+
+	// A valid isolated record still passes.
+	env.seedLabRecordWith("lab-valid-strict", env.eng.ID, string(domain.LabReady), "", testLabSpecJSON, baseRefs())
+	require.NoError(t, tryLab("lab-valid-strict"))
 }
 
 func TestEngagementBindingAndNilStoreFailClosed(t *testing.T) {

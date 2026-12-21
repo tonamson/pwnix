@@ -206,20 +206,22 @@ func DecodeStrict(raw json.RawMessage, dst any) error {
 }
 
 var (
-	evmKeyPattern             = regexp.MustCompile(`0[xX][0-9a-fA-F]{64}`)
-	bareHexSecretPattern      = regexp.MustCompile(`\b[0-9a-fA-F]{64}\b`)
-	xprvSecretPattern         = regexp.MustCompile(`(?i)\b[xtyz]prv[1-9A-HJ-NP-Za-km-z]{20,}\b`)
-	wifSecretPattern          = regexp.MustCompile(`\b[5KL][1-9A-HJ-NP-Za-km-z]{50,52}\b`)
-	solanaSecretPattern       = regexp.MustCompile(`\b[1-9A-HJ-NP-Za-km-z]{80,120}\b`)
-	solanaKeypairArrayPattern = regexp.MustCompile(`\[\s*(?:[0-9]{1,3}\s*,\s*){31,}[0-9]{1,3}\s*\]`)
-	flagValuePattern          = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]{1,31}\{[^{}\r\n]{1,512}\})`)
-	base64SecretPattern       = regexp.MustCompile(`\b[A-Za-z0-9+/]{86,}={0,2}\b`)
-	secretAssignmentPattern   = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])(private_key|seed_phrase|mnemonic|password|secret)\s*[:=]`)
-	wordTokenPattern          = regexp.MustCompile(`[A-Za-z]+`)
-	sha256HashPattern         = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	approvalHashPattern       = regexp.MustCompile(`^[0-9a-f]{64}$`)
-	knownIDPattern            = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
-	passwordRefPattern        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$`)
+	evmKeyPattern                = regexp.MustCompile(`0[xX][0-9a-fA-F]{64}`)
+	bareHexSecretPattern         = regexp.MustCompile(`\b[0-9a-fA-F]{64}\b`)
+	xprvSecretPattern            = regexp.MustCompile(`(?i)\b[xtyz]prv[1-9A-HJ-NP-Za-km-z]{20,}\b`)
+	wifSecretPattern             = regexp.MustCompile(`\b[5KL][1-9A-HJ-NP-Za-km-z]{50,52}\b`)
+	solanaSecretPattern          = regexp.MustCompile(`\b[1-9A-HJ-NP-Za-km-z]{80,120}\b`)
+	solanaKeypairArrayPattern    = regexp.MustCompile(`\[\s*(?:[0-9]{1,3}\s*,\s*){31,}[0-9]{1,3}\s*\]`)
+	flagValuePattern             = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]{1,31}\{[^{}\r\n]{1,512}\})`)
+	base64SecretPattern          = regexp.MustCompile(`[A-Za-z0-9+/]{43}=|[A-Za-z0-9+/]{64,}={0,2}`)
+	secretLabelPattern           = `(?:[a-z0-9_-]*(?:password|passwd|pwd|secret|token)[a-z0-9_-]*|api[_-]?key|access[_-]?key|authorization|auth|credential|credentials|private_key|seed_phrase|mnemonic)`
+	secretAssignmentPattern      = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])["']?` + secretLabelPattern + `["']?\s*[:=]`)
+	secretAssignmentValuePattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])["']?` + secretLabelPattern + `["']?\s*[:=]\s*(?:(?:bearer|basic)\s+[^\s,;]+|"[^"]*"|'[^']*'|[^\s,;]+)`)
+	wordTokenPattern             = regexp.MustCompile(`[A-Za-z]+`)
+	sha256HashPattern            = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	approvalHashPattern          = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	knownIDPattern               = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+	passwordRefPattern           = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,255}$`)
 
 	bip39WordOnce sync.Once
 	bip39Words    map[string]struct{}

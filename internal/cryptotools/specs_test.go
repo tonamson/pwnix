@@ -1,6 +1,7 @@
 package cryptotools
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -199,20 +200,28 @@ func TestDecodeStrictRejectsUnknownFields(t *testing.T) {
 	xprv := "xprv9s21ZrQH143K3QTDL4LXw2F7HEK3wJUD2nW2nRk4stbPy6cq3jPPqjiChkVvvNKmPGJxWUtg6LnF5kejMRNNU3TGtRBeJgk33yuGBxrMPHi"
 	wif := "5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ"
 	mnemonic := "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
+	b64Key := base64.StdEncoding.EncodeToString(bytesOf(0x41, 32))
+	require.Len(t, b64Key, 44)
+	require.True(t, isSecretLike(b64Key), "44-char base64 32-byte key must be detected")
+	require.True(t, isSecretLike("password=hunter2"))
+	require.True(t, isSecretLike("Authorization: Bearer bearer-secret-token"))
 	sentinels := []string{
-		testEVMPrivateKeySentinel, bareHex, solanaSecret, solanaKeypair, xprv, wif, mnemonic,
+		testEVMPrivateKeySentinel, bareHex, solanaSecret, solanaKeypair, xprv, wif, mnemonic, b64Key,
 		"PROD{v5_t9_synthetic_product_flag}", "ACME{v5_t9_synthetic_hint_flag}", "127.0.0.1",
+		"hunter2", "supersecret-value", "tok-abc123", "ak-123456", "bearer-secret-token",
 	}
 	for _, raw := range []string{
 		`{"engagement_id":"eng-1","source":"config","path":"` + testEVMPrivateKeySentinel + `"}`,
 		`{"engagement_id":"eng-1","source":"config","path":"config/` + bareHex + `"}`,
 		`{"engagement_id":"eng-1","source":"config","password_ref":"` + solanaSecret + `"}`,
+		`{"engagement_id":"eng-2","source":"config","password_ref":"` + xprv + `"}`,
 		`{"engagement_id":"eng-1","source":"config","kind_hint":"` + solanaKeypair + `"}`,
-		`{"engagement_id":"eng-1","source":"config","password_ref":"` + xprv + `"}`,
 		`{"engagement_id":"eng-1","source":"config","path":"` + wif + `"}`,
 		`{"engagement_id":"eng-1","source":"config","kind_hint":"` + mnemonic + `"}`,
+		`{"engagement_id":"eng-1","source":"config","kind_hint":"` + b64Key + `"}`,
 		`{"engagement_id":"eng-1","source":"config","kind_hint":"PROD{v5_t9_synthetic_product_flag}"}`,
 		`{"engagement_id":"eng-1","source":"config","kind_hint":"ACME{v5_t9_synthetic_hint_flag}"}`,
+		`{"engagement_id":"eng-1","source":"config","password_ref":"password=hunter2"}`,
 		`{"engagement_id":"eng-1","source":"http://127.0.0.1:8545"}`,
 	} {
 		_, err := spec.Validate(json.RawMessage(raw))
@@ -229,7 +238,8 @@ func TestDecodeStrictRejectsUnknownFields(t *testing.T) {
 		require.NotContains(t, err.Error(), flag)
 	}
 
-	// sanitizeErrorText redacts all secret/flag classes from provider errors.
+	// sanitizeErrorText redacts all secret/flag classes from provider errors,
+	// including whole assignment values (password=hunter2) and 44-char base64.
 	dirty := strings.Join([]string{
 		"evm=" + testEVMPrivateKeySentinel,
 		"hex=" + bareHex,
@@ -240,6 +250,13 @@ func TestDecodeStrictRejectsUnknownFields(t *testing.T) {
 		"mnemonic=" + mnemonic,
 		"flag=PROD{v5_t9_synthetic_product_flag}",
 		"hint=ACME{v5_t9_synthetic_hint_flag}",
+		"blob=" + b64Key,
+		"password=hunter2",
+		"secret=supersecret-value",
+		"token=tok-abc123",
+		"api_key=ak-123456",
+		"Authorization: Bearer bearer-secret-token",
+		`{"password":"hunter2"}`,
 	}, " ")
 	clean := sanitizeErrorText(dirty)
 	for _, sentinel := range sentinels {
@@ -353,4 +370,12 @@ func mustReadFile(t *testing.T, path string) []byte {
 	data, err := os.ReadFile(path)
 	require.NoError(t, err, path)
 	return data
+}
+
+func bytesOf(b byte, n int) []byte {
+	out := make([]byte, n)
+	for i := range out {
+		out[i] = b
+	}
+	return out
 }

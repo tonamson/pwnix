@@ -11,6 +11,7 @@ import (
 
 	"pwnix/internal/agents"
 	"pwnix/internal/approval"
+	"pwnix/internal/campaign"
 	"pwnix/internal/cryptoproof"
 	"pwnix/internal/domain"
 	"pwnix/internal/engine"
@@ -138,6 +139,9 @@ func (e *Executor) verifyStoredLabContext(ctx context.Context, labID, engagement
 		}
 		return err
 	}
+	if err := lab.Validate(); err != nil {
+		return errors.New("stored lab record is invalid")
+	}
 	if lab.EngagementID != engagementID {
 		return errors.New("lab belongs to a foreign engagement")
 	}
@@ -146,9 +150,8 @@ func (e *Executor) verifyStoredLabContext(ctx context.Context, labID, engagement
 	default:
 		return fmt.Errorf("lab status %s is not ready/running/verified", lab.Status)
 	}
-	var spec map[string]any
-	if err := json.Unmarshal([]byte(lab.SpecJSON), &spec); err != nil || spec == nil {
-		return errors.New("lab spec is not a valid JSON object")
+	if _, err := campaign.ParseLabSpec(lab.SpecJSON); err != nil {
+		return errors.New("stored lab spec is invalid: " + sanitizeErrorText(err.Error()))
 	}
 	refs := map[string]any{}
 	if strings.TrimSpace(lab.RuntimeRefsJSON) != "" {
@@ -164,26 +167,39 @@ func (e *Executor) verifyStoredLabContext(ctx context.Context, labID, engagement
 	if !ok || egress {
 		return errors.New("lab record is not marked external_egress=false")
 	}
-	if env, ok := refs["environment"].(string); ok && env != "lab" {
-		return errors.New("lab record environment is not lab")
+	env, ok := refs["environment"].(string)
+	if !ok || strings.TrimSpace(env) != "lab" {
+		return errors.New("lab record environment must be explicitly lab")
 	}
-	isolatedNetwork := false
-	if network, ok := refs["network"].(string); ok && strings.TrimSpace(network) != "" {
-		isolatedNetwork = true
-	}
-	if labels, ok := refs["labels"].(map[string]any); ok {
-		if iso, ok := labels["lab.isolation"].(string); ok && iso == "internal" {
-			isolatedNetwork = true
-		}
-	}
-	if !isolatedNetwork {
+	network, ok := refs["network"].(string)
+	network = strings.TrimSpace(network)
+	if !ok || network == "" || strings.ContainsAny(network, " \t\r\n") {
 		return errors.New("lab record has no isolated internal network")
 	}
-	boundRun := ""
-	if v, ok := refs["run_id"].(string); ok {
-		boundRun = strings.TrimSpace(v)
+	lowerNetwork := strings.ToLower(network)
+	if lowerNetwork == "public" || lowerNetwork == "default" || lowerNetwork == "host" ||
+		lowerNetwork == "bridge" || strings.Contains(lowerNetwork, "public") ||
+		strings.Contains(lowerNetwork, "://") {
+		return errors.New("lab record network is not an isolated internal network")
 	}
-	if boundRun == "" && strings.TrimSpace(lab.PlanID) != "" {
+	if labels, ok := refs["labels"].(map[string]any); ok {
+		if rawIso, exists := labels["lab.isolation"]; exists {
+			iso, ok := rawIso.(string)
+			if !ok || iso != "internal" {
+				return errors.New("lab record isolation label is not internal")
+			}
+		}
+	}
+	boundRun := ""
+	if rawRun, exists := refs["run_id"]; exists {
+		s, ok := rawRun.(string)
+		if !ok {
+			return errors.New("lab run_id binding is malformed")
+		}
+		boundRun = strings.TrimSpace(s)
+	}
+	planRun := ""
+	if strings.TrimSpace(lab.PlanID) != "" {
 		plan, perr := e.Store.GetCampaignPlan(ctx, lab.PlanID)
 		if perr != nil {
 			if !errors.Is(perr, store.ErrNotFound) {
@@ -193,8 +209,14 @@ func (e *Executor) verifyStoredLabContext(ctx context.Context, labID, engagement
 			if plan.EngagementID != engagementID {
 				return errors.New("lab plan belongs to a foreign engagement")
 			}
-			boundRun = strings.TrimSpace(plan.RunID)
+			planRun = strings.TrimSpace(plan.RunID)
 		}
+	}
+	if boundRun != "" && planRun != "" && boundRun != planRun {
+		return errors.New("lab runtime run_id does not match plan run_id")
+	}
+	if boundRun == "" {
+		boundRun = planRun
 	}
 	if strings.TrimSpace(runID) == "" || boundRun == "" || boundRun != strings.TrimSpace(runID) {
 		return errors.New("lab run binding does not match")
@@ -207,10 +229,15 @@ func (e *Executor) verifyLabContext(ctx context.Context, req engine.InternalTool
 	if !ok || strings.TrimSpace(labID) == "" {
 		return "", labContextError("lab_replay requires an isolated lab context hint")
 	}
-	runID := strings.TrimSpace(args.RunID)
-	if runID == "" {
-		runID = strings.TrimSpace(req.RunID)
+	reqRunID := strings.TrimSpace(req.RunID)
+	argsRunID := strings.TrimSpace(args.RunID)
+	if reqRunID == "" {
+		return "", labContextError("lab_replay requires the authoritative request run_id")
 	}
+	if argsRunID != "" && argsRunID != reqRunID {
+		return "", labContextError("lab_replay run_id does not match the authoritative request run")
+	}
+	runID := reqRunID
 	if strings.TrimSpace(args.EngagementID) == "" || runID == "" {
 		return "", labContextError("lab_replay requires a verified lab engagement and run binding")
 	}
@@ -369,6 +396,8 @@ var (
 )
 
 func sanitizeErrorText(msg string) string {
+	msg = secretAssignmentValuePattern.ReplaceAllString(msg, "[REDACTED]")
+	msg = secretAssignmentPattern.ReplaceAllString(msg, "[REDACTED]")
 	msg = evmKeyPattern.ReplaceAllString(msg, "[REDACTED]")
 	msg = redactHexPattern.ReplaceAllString(msg, "[REDACTED]")
 	msg = xprvSecretPattern.ReplaceAllString(msg, "[REDACTED]")
@@ -377,7 +406,6 @@ func sanitizeErrorText(msg string) string {
 	msg = solanaKeypairArrayPattern.ReplaceAllString(msg, "[REDACTED]")
 	msg = flagValuePattern.ReplaceAllString(msg, "[REDACTED]")
 	msg = base64SecretPattern.ReplaceAllString(msg, "[REDACTED]")
-	msg = secretAssignmentPattern.ReplaceAllString(msg, "[REDACTED]")
 	// Redact BIP39 mnemonic runs from the end so byte spans stay valid.
 	runs := mnemonicRuns(msg)
 	for i := len(runs) - 1; i >= 0; i-- {
