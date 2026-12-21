@@ -1280,6 +1280,11 @@ func (e *Engine) cryptoActionVerify(ctx context.Context, proof *domain.CryptoPro
 	if proof.Status != domain.ProofBroadcast && proof.Status != domain.ProofVerified {
 		return "", fmt.Errorf("crypto_verify_status_invalid: proof status %s cannot be verified; broadcast stage required", proof.Status)
 	}
+	ctx = impactproof.WithAdapterContext(ctx, impactproof.AdapterContext{
+		EngagementID: proof.EngagementID,
+		Chain:        impactproof.Chain(proof.Chain),
+		Network:      impactproof.Network(proof.Network),
+	})
 	executor := e.cryptoExecutor()
 	if executor == nil {
 		return "", errors.New("crypto_service_unavailable: impactproof executor is not configured")

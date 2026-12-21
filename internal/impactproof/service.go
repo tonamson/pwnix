@@ -231,6 +231,10 @@ func hashEqual(chain Chain, a, b string) bool {
 
 func (e *Executor) reconstructSignedTransaction(ctx context.Context, plan *domain.CryptoSweepPlan, doc planDocument, adapter ChainAdapter, transfer domain.CryptoAssetTransfer) (SignedTransaction, error) {
 	var zero SignedTransaction
+	if plan == nil {
+		return zero, fmt.Errorf("%w: plan is required", ErrIntentMismatch)
+	}
+	ctx = verifyAdapterContext(ctx, plan.EngagementID, Chain(plan.Chain), Network(plan.Network))
 	if strings.TrimSpace(transfer.EvidenceID) == "" {
 		return zero, fmt.Errorf("%w: transfer %s has no signed evidence capture", ErrIntentMismatch, transfer.ID)
 	}

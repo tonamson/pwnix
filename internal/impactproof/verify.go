@@ -225,7 +225,33 @@ func (e *Executor) captureVerifyFailure(ctx context.Context, plan *domain.Crypto
 	return cap.ID, nil
 }
 
+// verifyAdapterContext enriches ctx with non-secret engagement/chain/network
+// routing context from the proof, plan or verifier request. Adapter endpoint
+// provider resolution and per-engagement mainnet enablement depend on this
+// context; callers that only pass a bare job context still resolve configured
+// endpoints.
+func verifyAdapterContext(ctx context.Context, engagementID string, chain Chain, network Network) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ac, _ := AdapterContextFromContext(ctx)
+	if trimmed := strings.TrimSpace(engagementID); trimmed != "" {
+		ac.EngagementID = trimmed
+	}
+	if chain != "" {
+		ac.Chain = chain
+	}
+	if network != "" {
+		ac.Network = network
+	}
+	if strings.TrimSpace(ac.EngagementID) == "" && ac.Chain == "" && ac.Network == "" {
+		return ctx
+	}
+	return WithAdapterContext(ctx, ac)
+}
+
 func (e *Executor) fetchVerifierCheck(ctx context.Context, tv TransactionVerifier, req VerifyTransactionRequest) (OnChainVerification, error) {
+	ctx = verifyAdapterContext(ctx, req.EngagementID, req.Chain, req.Network)
 	attempts := e.receiptAttempts()
 	interval := e.receiptInterval()
 	required := e.requiredConfirmations()
@@ -259,6 +285,7 @@ func (e *Executor) fetchVerifierCheck(ctx context.Context, tv TransactionVerifie
 
 func (e *Executor) verifyTransfer(ctx context.Context, plan *domain.CryptoSweepPlan, doc planDocument, proof *domain.CryptoProofRun, adapter ChainAdapter, tv TransactionVerifier, mode string, item PlanItem, tr *domain.CryptoAssetTransfer, allTransfers []domain.CryptoAssetTransfer, now time.Time) (transferVerifyOutcome, error) {
 	chain := Chain(plan.Chain)
+	ctx = verifyAdapterContext(ctx, plan.EngagementID, chain, Network(plan.Network))
 	fail := func(reason string, details map[string]any) (transferVerifyOutcome, error) {
 		evID, err := e.captureVerifyFailure(ctx, plan, proof, tr.ID, tr.TxHash, reason, details, now)
 		if err != nil {
@@ -299,8 +326,7 @@ func (e *Executor) verifyTransfer(ctx context.Context, plan *domain.CryptoSweepP
 	if err := e.Store.VerifyEvidenceCustodyChain(ctx, tr.EvidenceID); err != nil {
 		return fail("custody_chain_invalid", nil)
 	}
-	ctxAdapter := WithAdapterContext(ctx, AdapterContext{EngagementID: plan.EngagementID, Chain: chain, Network: Network(plan.Network)})
-	decoded, err := tv.DecodeRawTransaction(ctxAdapter, Network(plan.Network), raw)
+	decoded, err := tv.DecodeRawTransaction(ctx, Network(plan.Network), raw)
 	if err != nil {
 		return fail("decode_mismatch: "+sanitizeReason(err.Error()), nil)
 	}
@@ -364,7 +390,7 @@ func (e *Executor) verifyTransfer(ctx context.Context, plan *domain.CryptoSweepP
 		return transferVerifyOutcome{Verified: false, Status: "broadcast", Reason: "unconfirmed", EvidenceID: evID}, nil
 	}
 	if mode == VerificationModeIndependentRPC {
-		execReceipt, err := adapter.Receipt(ctxAdapter, TxHash(tr.TxHash))
+		execReceipt, err := adapter.Receipt(ctx, TxHash(tr.TxHash))
 		if err != nil {
 			return fail("executor_receipt_unavailable", nil)
 		}
@@ -681,7 +707,7 @@ func (e *Executor) Verify(ctx context.Context, proofID string) (VerificationResu
 		_ = e.updateProofOutcome(ctx, proof, domain.ProofBlocked, result.Mode, result.Reason, result, nil, nil, now)
 		return result, nil
 	}
-	ctxAdapter := WithAdapterContext(ctx, AdapterContext{EngagementID: plan.EngagementID, Chain: Chain(plan.Chain), Network: Network(plan.Network)})
+	ctxAdapter := verifyAdapterContext(ctx, plan.EngagementID, Chain(plan.Chain), Network(plan.Network))
 	mode := tv.VerifierMode(ctxAdapter, Network(plan.Network))
 	result.Mode = mode
 	if Network(plan.Network) == NetworkMainnet && mode != VerificationModeIndependentRPC {
@@ -760,7 +786,7 @@ func (e *Executor) Verify(ctx context.Context, proofID string) (VerificationResu
 			continue
 		}
 		lastTransferID = tr.ID
-		outcome, err := e.verifyTransfer(ctx, plan, doc, proof, adapter, tv, mode, item, tr, transfers, now)
+		outcome, err := e.verifyTransfer(ctxAdapter, plan, doc, proof, adapter, tv, mode, item, tr, transfers, now)
 		if err != nil {
 			return zero, err
 		}

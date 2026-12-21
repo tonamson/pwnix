@@ -50,6 +50,34 @@ func solProviderContext(ctx context.Context) context.Context {
 	return ctx
 }
 
+// solRequestContext enriches ctx with request routing context when a direct
+// caller did not attach an engagement ID. Existing explicit context values
+// win.
+func solRequestContext(ctx context.Context, engagementID string, chain impactproof.Chain, network impactproof.Network) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if cryptoproof.EngagementIDFromContext(ctx) != "" {
+		return ctx
+	}
+	ac, _ := impactproof.AdapterContextFromContext(ctx)
+	if strings.TrimSpace(ac.EngagementID) != "" {
+		return ctx
+	}
+	id := strings.TrimSpace(engagementID)
+	if id == "" {
+		return ctx
+	}
+	ac.EngagementID = id
+	if ac.Chain == "" {
+		ac.Chain = chain
+	}
+	if ac.Network == "" {
+		ac.Network = network
+	}
+	return impactproof.WithAdapterContext(ctx, ac)
+}
+
 func (a *Adapter) openSweepRPC(ctx context.Context, network impactproof.Network, kind cryptoproof.EndpointKind) (cryptoproof.JSONRPC, func(), error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -512,6 +540,7 @@ func (a *Adapter) PlanSweep(ctx context.Context, req impactproof.SweepRequest) (
 	if a == nil {
 		return zero, errors.New("solana: adapter is not configured")
 	}
+	ctx = solRequestContext(ctx, req.Intent.EngagementID, req.Intent.Chain, req.Intent.Network)
 	if req.Intent.Chain != impactproof.ChainSolana || req.Snapshot.Chain != impactproof.ChainSolana {
 		return zero, fmt.Errorf("solana: cannot plan sweep for chain %q/%q", req.Intent.Chain, req.Snapshot.Chain)
 	}
@@ -1541,6 +1570,7 @@ func (a *Adapter) VerifyTransaction(ctx context.Context, req impactproof.VerifyT
 	if req.Chain != impactproof.ChainSolana {
 		return zero, fmt.Errorf("solana: cannot verify chain %q", req.Chain)
 	}
+	ctx = solRequestContext(ctx, req.EngagementID, req.Chain, req.Network)
 	mode := a.verifierMode(ctx, req.Network)
 	if mode == impactproof.VerificationModeDecodeOnly {
 		return zero, fmt.Errorf("%w: verifier RPC not configured", impactproof.ErrVerifierRequired)
