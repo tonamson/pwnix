@@ -1,0 +1,133 @@
+{
+  "name": "rubeus_action",
+  "description": "Run one curated Rubeus Kerberos action on the isolated QEMU Windows VM (lab-windows profile) via the internal WinRM transport. Fixed wrapper argv; credential_ref is target material (only for credentialed actions), optional winrm_credential_ref is the WinRM guest transport credential; no arbitrary flags.",
+  "pack": "phase3",
+  "class": "windows_native",
+  "image": "pwnix-lab-wine:local",
+  "binary": "/usr/local/bin/rt-rubeus",
+  "argv_prefix": [
+    "/usr/local/bin/rt-rubeus"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "action": {
+        "type": "string",
+        "enum": [
+          "asktgt",
+          "kerberoast",
+          "asreproast",
+          "s4u",
+          "ptt",
+          "tgtdeleg",
+          "dump"
+        ]
+      },
+      "target": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 253
+      },
+      "dc": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 253
+      },
+      "domain": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 253
+      },
+      "username": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "user": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "service": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 256
+      },
+      "credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "winrm_credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "ticket_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 120
+      }
+    },
+    "required": [
+      "action"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "lab_windows",
+  "output_parser": "rubeus-json",
+  "allowed_roles": [
+    "recon",
+    "analyst",
+    "exploit",
+    "verifier"
+  ],
+  "timeout_max_s": 120,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1",
+  "license": "BSD-3-Clause",
+  "license_note": "Rubeus upstream GhostPack/Rubeus LICENSE (BSD-3-Clause); internal-only, not redistributed; pinned binary SHA-256 verified in pwnix-lab-wine:local image labels",
+  "approval_class": "credential_dump",
+  "action_classes": {
+    "asktgt": "kerberos_abuse",
+    "kerberoast": "kerberos_abuse",
+    "asreproast": "kerberos_abuse",
+    "s4u": "kerberos_abuse",
+    "ptt": "kerberos_abuse",
+    "tgtdeleg": "kerberos_abuse",
+    "dump": "credential_dump",
+    "_default": "credential_dump"
+  },
+  "platform": "windows",
+  "requires_capabilities": [
+    "winrm",
+    "qemu_windows"
+  ],
+  "lab_profile": "lab-windows",
+  "lab_only": true,
+  "uses_credentials": true,
+  "credentials_optional": true,
+  "secret_extractors": [
+    "kerberos-hashes"
+  ],
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "attack_technique_ids": [
+    "T1558.003",
+    "T1558.004",
+    "T1550.003"
+  ]
+}

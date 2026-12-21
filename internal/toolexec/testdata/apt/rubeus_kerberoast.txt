@@ -1,0 +1,12 @@
+{
+  "tool": "rubeus-json",
+  "action": "kerberoast",
+  "domain": "corp.example",
+  "dc": "10.20.0.10",
+  "status": "completed",
+  "exit_code": 0,
+  "actions": ["kerberoast"],
+  "hashes": ["$krb5tgs$23$*svc_sql$CORP.EXAMPLE$MSSQLSvc/sql01.corp.example:1433*$0123456789abcdef0123456789abcdef$deadbeefdeadbeefdeadbeefdeadbeef"],
+  "evidence": ["Kerberoasting: svc_sql@CORP.EXAMPLE hash=$krb5tgs$23$secretmaterial"],
+  "redacted": true
+}

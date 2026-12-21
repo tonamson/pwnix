@@ -4,56 +4,86 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"pwnix/internal/domain"
 	"pwnix/internal/phase3"
 )
 
-// Curated lab exploit modules for the U3 Metasploit service. The M7 ephemeral
-// scanner allowlist stays authoritative for module_check; exploit_run is
-// limited to these documented modules and fixed option keys (no arbitrary
-// console commands, payload drivers or listeners).
-var curatedExploitModules = map[string]string{
-	"exploit/multi/http/log4shell_header_injection": "Log4Shell HTTP Header Injection (lab)",
-	"exploit/unix/ftp/vsftpd_234_backdoor":          "VSFTPD 2.3.4 Backdoor (lab)",
-	"exploit/windows/smb/ms17_010_eternalblue":      "MS17-010 EternalBlue (lab)",
-}
-
-var curatedExploitPayloads = map[string]bool{
-	"windows/x64/meterpreter/reverse_tcp": true,
-	"windows/x64/shell/reverse_tcp":       true,
-	"linux/x64/meterpreter/reverse_tcp":   true,
-	"linux/x64/shell/reverse_tcp":         true,
-}
-
-var curatedExploitOptions = map[string]bool{
-	"RPORT": true, "LHOST": true, "LPORT": true, "TARGETURI": true, "SSL": true,
-	"THREADS": true, "TIMEOUT": true, "VERBOSE": true,
-}
-
-var msfQueryRe = regexp.MustCompile(`^[A-Za-z0-9 _./-]{1,128}$`)
-
-func MetasploitExploitModules() []string {
-	out := make([]string, 0, len(curatedExploitModules))
-	for id := range curatedExploitModules {
-		out = append(out, id)
-	}
-	sort.Strings(out)
-	return out
-}
+// MetasploitExploitModules returns the curated lab exploit allowlist shared
+// with the phase3 catalog.
+func MetasploitExploitModules() []string { return phase3.MSFExploitModuleIDs() }
 
 func metasploitModuleEnum() string {
-	all := append(phase3.MSFModuleIDs(), MetasploitExploitModules()...)
+	all := append(phase3.MSFModuleIDs(), phase3.MSFExploitModuleIDs()...)
 	sort.Strings(all)
 	b, _ := json.Marshal(all)
 	return string(b)
 }
 
+func metasploitPayloadEnum() string {
+	b, _ := json.Marshal(phase3.MSFExploitPayloadIDs())
+	return string(b)
+}
+
+func metasploitOptionKeys() []string {
+	keys := map[string]bool{}
+	for _, id := range phase3.MSFModuleIDs() {
+		if mod, ok := phase3.LookupMSFModule(id); ok {
+			for k := range mod.AllowedOptions {
+				keys[k] = true
+			}
+		}
+	}
+	for _, id := range phase3.MSFExploitModuleIDs() {
+		if mod, ok := phase3.LookupMSFExploitModule(id); ok {
+			for k := range mod.AllowedOptions {
+				keys[k] = true
+			}
+		}
+	}
+	out := make([]string, 0, len(keys))
+	for k := range keys {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func metasploitOptionsSchema() string {
+	keys := metasploitOptionKeys()
+	props := map[string]any{}
+	for _, k := range keys {
+		switch k {
+		case "PORTS":
+			props[k] = map[string]any{"type": "string", "minLength": 1, "maxLength": 64, "pattern": `^[0-9]{1,5}(-[0-9]{1,5})?(,[0-9]{1,5}(-[0-9]{1,5})?){0,15}$`}
+		case "SSL", "VERBOSE":
+			props[k] = map[string]any{"type": "boolean"}
+		case "RPORT", "LPORT":
+			props[k] = map[string]any{"type": "integer", "minimum": 1, "maximum": 65535}
+		case "THREADS":
+			props[k] = map[string]any{"type": "integer", "minimum": 1, "maximum": 16}
+		case "TIMEOUT":
+			props[k] = map[string]any{"type": "integer", "minimum": 1, "maximum": 60}
+		default:
+			props[k] = map[string]any{"type": "string", "minLength": 1, "maxLength": 256}
+		}
+	}
+	obj := map[string]any{"type": "object", "additionalProperties": false, "properties": props}
+	b, _ := json.Marshal(obj)
+	return string(b)
+}
+
+var msfQueryRe = regexp.MustCompile(`^[A-Za-z0-9 _./-]{1,128}$`)
+
 func newMetasploitProfile() domain.ServiceProfile {
 	modules := metasploitModuleEnum()
+	payloads := metasploitPayloadEnum()
+	optionsSchema := metasploitOptionsSchema()
 	return domain.ServiceProfile{
 		Name:               "metasploit",
 		Kind:               domain.ServiceKindC2,
@@ -76,26 +106,26 @@ func newMetasploitProfile() domain.ServiceProfile {
 			{Name: "health", Risk: "low", RequiresApproval: false, InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`)},
 			{Name: "rotate", Risk: "medium", RequiresApproval: true, ApprovalClass: "c2_listener", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`)},
 			{Name: "stop", Risk: "low", RequiresApproval: false, InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"reason":{"type":"string","maxLength":256}}}`)},
-			{Name: "module_search", Risk: "low", RequiresApproval: true, InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"query":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9 _./-]{1,128}$"}},"required":["query"]}`)},
-			{Name: "module_info", Risk: "low", RequiresApproval: true, InputSchema: json.RawMessage(fmt.Sprintf(`{"type":"object","additionalProperties":false,"properties":{"module":{"type":"string","enum":%s}},"required":["module"]}`, modules))},
-			{Name: "module_check", Risk: "high", RequiresApproval: true, ApprovalClass: "c2_listener", InputSchema: json.RawMessage(fmt.Sprintf(`{
+			{Name: "module_search", Risk: "low", RequiresApproval: false, InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"query":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9 _./-]{1,128}$"}},"required":["query"]}`)},
+			{Name: "module_info", Risk: "low", RequiresApproval: false, InputSchema: json.RawMessage(fmt.Sprintf(`{"type":"object","additionalProperties":false,"properties":{"module":{"type":"string","enum":%s}},"required":["module"]}`, modules))},
+			{Name: "module_check", Risk: "high", RequiresApproval: true, ApprovalClass: "credential_access", InputSchema: json.RawMessage(fmt.Sprintf(`{
   "type":"object","additionalProperties":false,
   "properties":{
     "module":{"type":"string","enum":%s},
     "target":{"type":"string","minLength":1,"maxLength":255},
-    "options":{"type":"object","additionalProperties":true},
+    "options":%s,
     "credential_ref":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"}
-  },"required":["module","target"]}`, modules))},
+  },"required":["module","target"]}`, modules, optionsSchema))},
 			{Name: "exploit_run", Risk: "critical", RequiresApproval: true, ApprovalClass: "destructive", InputSchema: json.RawMessage(fmt.Sprintf(`{
   "type":"object","additionalProperties":false,
   "properties":{
     "module":{"type":"string","enum":%s},
     "target":{"type":"string","minLength":1,"maxLength":255},
-    "options":{"type":"object","additionalProperties":true},
-    "payload":{"type":"string","enum":["windows/x64/meterpreter/reverse_tcp","windows/x64/shell/reverse_tcp","linux/x64/meterpreter/reverse_tcp","linux/x64/shell/reverse_tcp"]},
+    "options":%s,
+    "payload":{"type":"string","enum":%s},
     "credential_ref":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"},
     "run_as_job":{"type":"boolean"}
-  },"required":["module","target"]}`, modules))},
+  },"required":["module","target"]}`, modules, optionsSchema, payloads))},
 		},
 		RotationJSON: `{"kind":"token","rotate_seconds":3600}`,
 		LicenseNote:  "Metasploit Framework upstream rapid7/metasploit-framework LICENSE (BSD-3-Clause; third-party components listed in upstream LICENSE)",
@@ -126,7 +156,7 @@ func handleMetasploitAction(ctx context.Context, ac *actionContext) (map[string]
 				matches = append(matches, id)
 			}
 		}
-		for _, id := range MetasploitExploitModules() {
+		for _, id := range phase3.MSFExploitModuleIDs() {
 			if strings.Contains(strings.ToLower(id), strings.ToLower(q)) {
 				matches = append(matches, id)
 			}
@@ -146,8 +176,14 @@ func handleMetasploitAction(ctx context.Context, ac *actionContext) (map[string]
 			}
 			sort.Strings(options)
 			info["options"] = options
-		} else {
-			info["title"] = curatedExploitModules[module]
+		} else if mod, ok := phase3.LookupMSFExploitModule(module); ok {
+			info["title"] = mod.Title
+			options := make([]string, 0, len(mod.AllowedOptions))
+			for k := range mod.AllowedOptions {
+				options = append(options, k)
+			}
+			sort.Strings(options)
+			info["options"] = options
 		}
 		return info, nil
 	case "module_check", "exploit_run":
@@ -161,10 +197,81 @@ func validateServiceModule(module string) error {
 	if _, ok := phase3.LookupMSFModule(module); ok {
 		return nil
 	}
-	if _, ok := curatedExploitModules[module]; ok {
+	if _, ok := phase3.LookupMSFExploitModule(module); ok {
 		return nil
 	}
 	return fmt.Errorf("services: metasploit module %q is not in the curated allowlist", module)
+}
+
+func msfModuleAllowsOption(module, option string) bool {
+	if mod, ok := phase3.LookupMSFModule(module); ok {
+		_, ok = mod.AllowedOptions[option]
+		return ok
+	}
+	if mod, ok := phase3.LookupMSFExploitModule(module); ok {
+		_, ok = mod.AllowedOptions[option]
+		return ok
+	}
+	return false
+}
+
+// resolveMetasploitEffectiveTarget normalizes an http(s) URL target and
+// resolves the effective target port/SSL against explicit RPORT/SSL options.
+// Scheme/port/RPORT/SSL conflicts fail closed before scope validation or
+// approval; the wrapper independently applies the same rules.
+func resolveMetasploitEffectiveTarget(module, rawTarget string, options map[string]any) (string, int, error) {
+	effectivePort := 80
+	hasRPORT := false
+	if rawRPORT, ok := options["RPORT"]; ok && rawRPORT != nil {
+		n, err := intFromAny(rawRPORT)
+		if err != nil || n < 1 || n > 65535 {
+			return "", 0, fmt.Errorf("services: metasploit RPORT must be between 1 and 65535")
+		}
+		effectivePort = int(n)
+		hasRPORT = true
+	}
+	if strings.Contains(rawTarget, "://") {
+		u, err := url.Parse(rawTarget)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			return "", 0, fmt.Errorf("services: metasploit target URL is invalid")
+		}
+		if !msfModuleAllowsOption(module, "RPORT") {
+			return "", 0, fmt.Errorf("services: metasploit target URL is unsupported for module %q", module)
+		}
+		schemePort := 80
+		if u.Scheme == "https" {
+			schemePort = 443
+		}
+		urlPort := schemePort
+		if rawPort := u.Port(); rawPort != "" {
+			n, perr := strconv.Atoi(rawPort)
+			if perr != nil || n < 1 || n > 65535 {
+				return "", 0, fmt.Errorf("services: metasploit target URL port is invalid")
+			}
+			urlPort = n
+		}
+		if hasRPORT && effectivePort != urlPort {
+			return "", 0, fmt.Errorf("services: metasploit RPORT %d conflicts with target URL port %d", effectivePort, urlPort)
+		}
+		effectivePort = urlPort
+		expectedSSL := u.Scheme == "https"
+		if rawSSL, ok := options["SSL"]; ok && rawSSL != nil {
+			b, ok := rawSSL.(bool)
+			if !ok {
+				return "", 0, fmt.Errorf("services: metasploit SSL option must be a boolean")
+			}
+			if b != expectedSSL {
+				return "", 0, fmt.Errorf("services: metasploit SSL option conflicts with target URL scheme")
+			}
+		} else if !msfModuleAllowsOption(module, "SSL") && expectedSSL {
+			return "", 0, fmt.Errorf("services: metasploit target URL scheme is unsupported for module %q", module)
+		}
+		return u.Hostname(), effectivePort, nil
+	}
+	if strings.ContainsAny(rawTarget, "/?#@") {
+		return "", 0, fmt.Errorf("services: metasploit target must be a host, IP address or http(s) URL")
+	}
+	return rawTarget, effectivePort, nil
 }
 
 func handleMetasploitRun(ctx context.Context, ac *actionContext) (map[string]any, error) {
@@ -184,7 +291,6 @@ func handleMetasploitRun(ctx context.Context, ac *actionContext) (map[string]any
 		}
 		options = m
 	}
-	port := 80
 	var optionEntries []string
 	_, scanner := phase3.LookupMSFModule(module)
 	if scanner {
@@ -192,40 +298,40 @@ func handleMetasploitRun(ctx context.Context, ac *actionContext) (map[string]any
 		if err != nil {
 			return nil, err
 		}
-		if rawPort, ok := options["RPORT"]; ok {
-			if p, perr := intFromAny(rawPort); perr == nil && p > 0 {
-				port = int(p)
-			}
-		}
 	} else {
-		optionEntries, port, err = validateExploitOptions(options)
+		optionEntries, _, err = phase3.ValidateMSFExploitOptions(module, options)
 		if err != nil {
 			return nil, err
 		}
 	}
-	if ac.action == "exploit_run" {
-		payload := ""
-		if raw, ok := ac.args["payload"]; ok && raw != nil {
-			payload, _ = raw.(string)
-			if payload == "" || !curatedExploitPayloads[payload] {
-				return nil, fmt.Errorf("services: metasploit payload %q is not in the curated lab allowlist", payload)
-			}
+	scopeHost, port, err := resolveMetasploitEffectiveTarget(module, target, options)
+	if err != nil {
+		return nil, err
+	}
+	payload := ""
+	if raw, ok := ac.args["payload"]; ok && raw != nil {
+		payload, _ = raw.(string)
+		if err := phase3.ValidateMSFExploitPayload(payload); err != nil {
+			return nil, fmt.Errorf("services: %w", err)
 		}
-		_ = payload
 	}
 	// Target must be in engagement scope with an explicit allow rule; exclude wins.
-	if err := validateTargetInScope(ctx, ac.m, ac.session.EngagementID, target, port); err != nil {
+	if err := validateTargetInScope(ctx, ac.m, ac.session.EngagementID, scopeHost, port); err != nil {
 		return nil, err
 	}
 	// Credentialed actions resolve transient vault material. Hash-only material
 	// fails closed when a password is required (never silently ignored).
 	credRef := ac.credentialRef
 	if credRef != "" {
-		if err := ac.requireCredentialMaterial(ctx, credRef, true); err != nil {
+		requirePassword := ac.action == "exploit_run"
+		if err := ac.requireCredentialMaterial(ctx, credRef, requirePassword); err != nil {
 			return nil, err
 		}
 	}
 	argv := []string{"/usr/local/bin/pwnix-msf", "--module-id", module, "--target", target}
+	if payload != "" {
+		argv = append(argv, "--payload", payload)
+	}
 	for _, entry := range optionEntries {
 		argv = append(argv, "--option", entry)
 	}
@@ -242,54 +348,4 @@ func handleMetasploitRun(ctx context.Context, ac *actionContext) (map[string]any
 		ac.recordTechnique("T1071", "Application Layer Protocol", "success")
 	}
 	return map[string]any{"module_id": module, "target": target, "exit_code": res.ExitCode, "status": "completed"}, nil
-}
-
-func validateExploitOptions(options map[string]any) ([]string, int, error) {
-	if len(options) > 16 {
-		return nil, 0, fmt.Errorf("services: metasploit options exceed 16 entries")
-	}
-	keys := make([]string, 0, len(options))
-	for k := range options {
-		if !curatedExploitOptions[k] {
-			return nil, 0, fmt.Errorf("services: metasploit option %q is not allowlisted", k)
-		}
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	out := make([]string, 0, len(keys))
-	port := 80
-	for _, key := range keys {
-		val := options[key]
-		switch key {
-		case "RPORT", "LPORT", "THREADS", "TIMEOUT":
-			n, err := intFromAny(val)
-			if err != nil {
-				return nil, 0, fmt.Errorf("services: metasploit option %q must be an integer", key)
-			}
-			if key == "RPORT" || key == "LPORT" {
-				if n < 1 || n > 65535 {
-					return nil, 0, fmt.Errorf("services: metasploit option %q out of range", key)
-				}
-				if key == "RPORT" {
-					port = int(n)
-				}
-			} else if n < 1 || n > 60 {
-				return nil, 0, fmt.Errorf("services: metasploit option %q out of range", key)
-			}
-			out = append(out, fmt.Sprintf("%s=%d", key, n))
-		case "SSL", "VERBOSE":
-			b, ok := val.(bool)
-			if !ok {
-				return nil, 0, fmt.Errorf("services: metasploit option %q must be a boolean", key)
-			}
-			out = append(out, fmt.Sprintf("%s=%t", key, b))
-		case "LHOST", "TARGETURI":
-			s, ok := val.(string)
-			if !ok || s == "" || len(s) > 256 || strings.ContainsAny(s, " \t\r\n;|&`$<>\"'\\") {
-				return nil, 0, fmt.Errorf("services: metasploit option %q is invalid", key)
-			}
-			out = append(out, key+"="+s)
-		}
-	}
-	return out, port, nil
 }

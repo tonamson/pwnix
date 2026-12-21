@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -354,6 +355,60 @@ func scanRTNetSegmentPolicy(sc scanner) (domain.RTNetSegmentPolicy, error) {
 	}
 	p.UpdatedAt = parseTime(updatedAt)
 	return p, nil
+}
+
+const rtnetSnapshotVersionSettingKey = "rtnet_snapshot_version"
+
+// AdvanceRTNetSegmentPolicyVersions records the latest successfully pushed
+// global snapshot version on every stored segment policy so restart/removal
+// version continuity never regresses when the newest row is deleted.
+func (s *Store) AdvanceRTNetSegmentPolicyVersions(ctx context.Context, version int64, updatedAt time.Time) error {
+	if version <= 0 {
+		return fmt.Errorf("rtnet segment policy version must be positive")
+	}
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE rtnet_segment_policies SET version=?, updated_at=? WHERE version < ?`, version, formatTime(updatedAt), version)
+	return err
+}
+
+// GetRTNetSnapshotVersion returns the persisted global gateway snapshot
+// version. It survives removal of the final segment policy row so a later
+// PushSegment continues above the rtnet high-water mark instead of restarting
+// at version 1. Missing state returns 0.
+func (s *Store) GetRTNetSnapshotVersion(ctx context.Context) (int64, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=?`, rtnetSnapshotVersionSettingKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	version, perr := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	if perr != nil || version < 0 {
+		return 0, fmt.Errorf("rtnet snapshot version setting is invalid")
+	}
+	return version, nil
+}
+
+// AdvanceRTNetSnapshotVersion atomically advances the persisted global
+// gateway snapshot version high-water mark. Versions are monotonic: a stale
+// lower value never regresses the recorded version.
+func (s *Store) AdvanceRTNetSnapshotVersion(ctx context.Context, version int64, updatedAt time.Time) error {
+	if version <= 0 {
+		return fmt.Errorf("rtnet snapshot version must be positive")
+	}
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO settings (key, value, updated_at) VALUES (?,?,?)
+		ON CONFLICT(key) DO UPDATE SET
+		  value=CASE WHEN CAST(excluded.value AS INTEGER) > CAST(settings.value AS INTEGER) THEN excluded.value ELSE settings.value END,
+		  updated_at=CASE WHEN CAST(excluded.value AS INTEGER) > CAST(settings.value AS INTEGER) THEN excluded.updated_at ELSE settings.updated_at END`,
+		rtnetSnapshotVersionSettingKey, strconv.FormatInt(version, 10), formatTime(updatedAt))
+	return err
 }
 
 func (s *Store) GetRTNetSegmentPolicy(ctx context.Context, engagementID, segmentID string) (*domain.RTNetSegmentPolicy, error) {

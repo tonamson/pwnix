@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Strict fixed wrapper for the curated Metasploit auxiliary/scanner subset.
+"""Strict fixed wrapper for the curated Metasploit module subset.
 
-Only allowlisted module IDs and per-module scalar options are accepted. The
-wrapper writes a small resource script (no shell interpolation, no payload or
-listener options) and runs msfconsole with that script, returning a bounded
-JSON summary for the Go parser. Bounded maintenance flags --list-jobs and
---kill-jobs run fixed msfconsole resource commands and fail closed when the
-console or its JSON job output is unavailable.
+Only allowlisted auxiliary/scanner and curated lab exploit modules, validated
+scalar options and curated exploit payloads are accepted. Targets may be a
+host, IP address or http(s) URL; URL scheme/port defaults are resolved and
+cross-checked against RPORT/SSL options (never silently overriding an
+out-of-scope port). The wrapper writes a small resource script (no shell
+interpolation, no arbitrary console commands or listeners) and runs msfconsole,
+returning a bounded JSON summary for the Go parser. Bounded maintenance flags
+--list-jobs and --kill-jobs run fixed msfconsole resource commands and fail
+closed when the console or its JSON job output is unavailable.
 """
-import json
 import ipaddress
+import json
 import os
 import re
 import subprocess
@@ -19,43 +22,84 @@ import urllib.parse
 MSF_ROOT = "/opt/metasploit"
 USAGE = (
     "usage: pwnix-msf --version | --help | --list-jobs | --kill-jobs | "
-    "--module-id <ID> --target <host|url> [--option KEY=VALUE ...]"
+    "--module-id <ID> --target <host|url> [--payload <PAYLOAD>] "
+    "[--option KEY=VALUE ...]"
 )
 
-# module_id -> {option: (kind, min, max/pattern)}
+INT = "int"
+BOOL = "bool"
+STRING = "string"
+PORTS = "ports"
+
+# Curated allowlist, kept in sync with internal/phase3/catalog.go by the Go
+# sync test. Each option carries an explicit type and strict bounds.
 ALLOWLIST = {
     "auxiliary/scanner/http/http_version": {
-        "RPORT": ("int", 1, 65535),
-        "SSL": ("bool", None, None),
-        "THREADS": ("int", 1, 16),
-        "TIMEOUT": ("int", 1, 60),
-        "VERBOSE": ("bool", None, None),
+        "RPORT": {"type": INT, "min": 1, "max": 65535},
+        "SSL": {"type": BOOL},
+        "THREADS": {"type": INT, "min": 1, "max": 16},
+        "TIMEOUT": {"type": INT, "min": 1, "max": 60},
+        "VERBOSE": {"type": BOOL},
     },
     "auxiliary/scanner/smb/smb_version": {
-        "RPORT": ("int", 1, 65535),
-        "THREADS": ("int", 1, 16),
-        "TIMEOUT": ("int", 1, 60),
-        "VERBOSE": ("bool", None, None),
+        "RPORT": {"type": INT, "min": 1, "max": 65535},
+        "THREADS": {"type": INT, "min": 1, "max": 16},
+        "TIMEOUT": {"type": INT, "min": 1, "max": 60},
+        "VERBOSE": {"type": BOOL},
     },
     "auxiliary/scanner/ssh/ssh_version": {
-        "RPORT": ("int", 1, 65535),
-        "THREADS": ("int", 1, 16),
-        "TIMEOUT": ("int", 1, 60),
-        "VERBOSE": ("bool", None, None),
+        "RPORT": {"type": INT, "min": 1, "max": 65535},
+        "THREADS": {"type": INT, "min": 1, "max": 16},
+        "TIMEOUT": {"type": INT, "min": 1, "max": 60},
+        "VERBOSE": {"type": BOOL},
     },
     "auxiliary/scanner/ftp/ftp_version": {
-        "RPORT": ("int", 1, 65535),
-        "THREADS": ("int", 1, 16),
-        "TIMEOUT": ("int", 1, 60),
-        "VERBOSE": ("bool", None, None),
+        "RPORT": {"type": INT, "min": 1, "max": 65535},
+        "THREADS": {"type": INT, "min": 1, "max": 16},
+        "TIMEOUT": {"type": INT, "min": 1, "max": 60},
+        "VERBOSE": {"type": BOOL},
     },
     "auxiliary/scanner/portscan/tcp": {
-        "PORTS": ("ports", None, None),
-        "THREADS": ("int", 1, 16),
-        "TIMEOUT": ("int", 1, 60),
-        "VERBOSE": ("bool", None, None),
+        "PORTS": {"type": PORTS},
+        "THREADS": {"type": INT, "min": 1, "max": 16},
+        "TIMEOUT": {"type": INT, "min": 1, "max": 60},
+        "VERBOSE": {"type": BOOL},
+    },
+    "exploit/multi/http/log4shell_header_injection": {
+        "RPORT": {"type": INT, "min": 1, "max": 65535},
+        "LHOST": {"type": STRING, "max_len": 255, "host": True},
+        "LPORT": {"type": INT, "min": 1, "max": 65535},
+        "TARGETURI": {"type": STRING, "max_len": 256},
+        "SSL": {"type": BOOL},
+        "VERBOSE": {"type": BOOL},
+    },
+    "exploit/unix/ftp/vsftpd_234_backdoor": {
+        "RPORT": {"type": INT, "min": 1, "max": 65535},
+        "LHOST": {"type": STRING, "max_len": 255, "host": True},
+        "LPORT": {"type": INT, "min": 1, "max": 65535},
+        "SSL": {"type": BOOL},
+        "VERBOSE": {"type": BOOL},
+    },
+    "exploit/windows/smb/ms17_010_eternalblue": {
+        "RPORT": {"type": INT, "min": 1, "max": 65535},
+        "LHOST": {"type": STRING, "max_len": 255, "host": True},
+        "LPORT": {"type": INT, "min": 1, "max": 65535},
+        "THREADS": {"type": INT, "min": 1, "max": 16},
+        "TIMEOUT": {"type": INT, "min": 1, "max": 60},
+        "VERBOSE": {"type": BOOL},
     },
 }
+EXPLOIT_MODULES = frozenset(
+    module_id
+    for module_id in ALLOWLIST
+    if module_id.startswith("exploit/")
+)
+PAYLOADS = (
+    "windows/x64/meterpreter/reverse_tcp",
+    "windows/x64/shell/reverse_tcp",
+    "linux/x64/meterpreter/reverse_tcp",
+    "linux/x64/shell/reverse_tcp",
+)
 PORTS_RE = re.compile(r"^[0-9]{1,5}(-[0-9]{1,5})?(,[0-9]{1,5}(-[0-9]{1,5})?){0,15}$")
 FORBIDDEN_TARGET_CHARS = " \t\r\n;|&$<>\"'\\{}" + chr(96)
 HOST_LABEL_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
@@ -280,6 +324,37 @@ def validate_host(host):
     return host.lower()
 
 
+def validate_option_value(module_id, key, value):
+    spec = ALLOWLIST[module_id][key]
+    kind = spec["type"]
+    if kind == INT:
+        if not value.isdigit():
+            fail("option must be an integer")
+        n = int(value)
+        if n < spec["min"] or n > spec["max"]:
+            fail("option out of range")
+        return str(n)
+    if kind == BOOL:
+        if value not in ("true", "false"):
+            fail("option must be true or false")
+        return value
+    if kind == PORTS:
+        if len(value) > 64 or not PORTS_RE.match(value):
+            fail("ports option is not allowlisted")
+        return value
+    if kind == STRING:
+        if not value or len(value) > spec["max_len"]:
+            fail("option has invalid length")
+        if any(ord(ch) > 127 or ord(ch) < 32 or ch.isspace() for ch in value):
+            fail("option contains unsupported characters")
+        if any(ch in value for ch in FORBIDDEN_TARGET_CHARS):
+            fail("option contains unsupported characters")
+        if spec.get("host") and any(ch in value for ch in " /?#@" ):
+            fail("option must be a plain host or IP")
+        return value
+    fail("option type is invalid")
+
+
 def parse_args(argv):
     if argv == ["--version"]:
         env = base_env()
@@ -303,12 +378,26 @@ def parse_args(argv):
     if module_id not in ALLOWLIST:
         fail("module_id is not in the curated allowlist")
     rest = argv[4:]
-    if len(rest) % 2 != 0:
-        fail("options must be --option KEY=VALUE pairs")
     options = {}
-    for i in range(0, len(rest), 2):
+    payload = None
+    i = 0
+    while i < len(rest):
+        if rest[i] == "--payload":
+            if i + 1 >= len(rest):
+                fail("payload value is required")
+            if module_id not in EXPLOIT_MODULES:
+                fail("payload is only allowed for curated exploit modules")
+            if payload is not None:
+                fail("duplicate payload")
+            payload = rest[i + 1]
+            if payload not in PAYLOADS:
+                fail("payload is not in the curated lab allowlist")
+            i += 2
+            continue
         if rest[i] != "--option":
-            fail("only --option KEY=VALUE arguments are accepted")
+            fail("only --payload or --option KEY=VALUE arguments are accepted")
+        if i + 1 >= len(rest):
+            fail("option value is required")
         entry = rest[i + 1]
         if "=" not in entry:
             fail("option must be KEY=VALUE")
@@ -317,28 +406,13 @@ def parse_args(argv):
             fail("option is not allowlisted for module")
         if key in options:
             fail("duplicate option")
-        kind, low, high = ALLOWLIST[module_id][key]
-        if kind == "int":
-            if not value.isdigit():
-                fail("option must be an integer")
-            n = int(value)
-            if n < low or n > high:
-                fail("option out of range")
-            value = str(n)
-        elif kind == "bool":
-            if value not in ("true", "false"):
-                fail("option must be true or false")
-        elif kind == "ports":
-            if len(value) > 64 or not PORTS_RE.match(value):
-                fail("ports option is not allowlisted")
-        options[key] = value
+        options[key] = validate_option_value(module_id, key, value)
+        i += 2
     if len(options) > MAX_OPTIONS:
         fail("too many options")
     if any(ch in target for ch in FORBIDDEN_TARGET_CHARS):
         fail("target contains unsupported characters")
     host = target
-    url_rport = None
-    url_ssl = None
     if "://" in target:
         try:
             parsed = urllib.parse.urlparse(target)
@@ -351,21 +425,34 @@ def parse_args(argv):
                 fail("target URL is invalid")
             if parsed.fragment:
                 fail("target URL must not contain a fragment")
-            port = parsed.port
+            explicit_port = parsed.port
         except ValueError:
             fail("target URL is invalid")
+        if explicit_port is not None and not (1 <= explicit_port <= 65535):
+            fail("target URL port is invalid")
         host = validate_host(parsed.hostname)
-        url_rport = port or (443 if parsed.scheme == "https" else 80)
-        url_ssl = "true" if parsed.scheme == "https" else "false"
+        scheme_port = 443 if parsed.scheme == "https" else 80
+        effective_port = explicit_port if explicit_port is not None else scheme_port
+        if "RPORT" not in ALLOWLIST[module_id]:
+            fail("target URL is unsupported for this module")
+        if "RPORT" in options:
+            if int(options["RPORT"]) != effective_port:
+                fail("RPORT option conflicts with target URL port")
+        else:
+            options["RPORT"] = str(effective_port)
+        expected_ssl = "true" if parsed.scheme == "https" else "false"
+        if "SSL" in options:
+            if options["SSL"] != expected_ssl:
+                fail("SSL option conflicts with target URL scheme")
+        elif "SSL" in ALLOWLIST[module_id]:
+            options["SSL"] = expected_ssl
+        elif parsed.scheme == "https":
+            fail("target URL scheme is unsupported for this module")
     else:
         if any(ch in target for ch in "/?#@"):
             fail("target must be a host, IP address or http(s) URL")
         host = validate_host(target)
-    if url_rport is not None and "RPORT" not in options:
-        options["RPORT"] = str(url_rport)
-    if url_ssl is not None and "SSL" not in options and "SSL" in ALLOWLIST[module_id]:
-        options["SSL"] = url_ssl
-    return module_id, target, host, options
+    return module_id, target, host, options, payload
 
 
 def main():
@@ -374,11 +461,13 @@ def main():
         run_list_jobs()
     if argv == ["--kill-jobs"]:
         run_kill_jobs()
-    module_id, target, host, options = parse_args(argv)
+    module_id, target, host, options, payload = parse_args(argv)
     workdir = "/tmp/pwnix-msf"
     os.makedirs(workdir, exist_ok=True)
     rc_path = os.path.join(workdir, "msf.rc")
     lines = ["use " + module_id, "set RHOSTS " + host]
+    if payload is not None:
+        lines.append("set PAYLOAD " + payload)
     for key in sorted(options):
         lines.append("set " + key + " " + options[key])
     lines.extend(["run", "exit"])
@@ -406,6 +495,7 @@ def main():
         "tool": "metasploit-json",
         "module_id": module_id,
         "target": target,
+        "payload": payload,
         "status": "completed" if completed.returncode == 0 else "failed",
         "exit_code": completed.returncode,
         "actions": ["module_run"],
@@ -414,6 +504,7 @@ def main():
             "target": target,
             "exit_code": completed.returncode,
             "options": option_summary,
+            "payload": payload,
         },
         "evidence": evidence,
         "redacted": False,

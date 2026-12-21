@@ -4,16 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"pwnix/internal/domain"
 	"pwnix/internal/phase3"
-)
-
-var (
-	ntlmv2HashRe = regexp.MustCompile(`(?m)^([A-Za-z0-9._-]+)::([^:\s]+):([0-9A-Fa-f]{16}):([0-9A-Fa-f]{32}):([0-9A-Fa-f]+)$`)
-	ntlmv1HashRe = regexp.MustCompile(`(?m)^([A-Za-z0-9._-]+):::([0-9A-Fa-f]{16}):([0-9A-Fa-f]{32}):([0-9A-Fa-f]+)$`)
 )
 
 func newResponderProfile() domain.ServiceProfile {
@@ -38,8 +32,63 @@ func newResponderProfile() domain.ServiceProfile {
 			{Name: "status", Risk: "low", RequiresApproval: true, ApprovalClass: "l2_poisoning", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`)},
 		},
 		RotationJSON: `{"kind":"none"}`,
-		LicenseNote:  "Responder upstream lgandx/Responder LICENSE (GPL-3.0-only); internal-only, not redistributed",
+		LicenseNote:  "Responder upstream lgandx/Responder LICENSE (GPL-3.0-only); internal-only, not redistributed; pinned v3.2.2.0 source verified in image labels",
 	}
+}
+
+type responderStatus struct {
+	Status    string `json:"status"`
+	Interface string `json:"interface"`
+	Analyze   bool   `json:"analyze"`
+	WriteLogs bool   `json:"write_logs"`
+}
+
+// parseResponderStatus enforces the wrapper's exact --status contract:
+// exit 0 + {"status":"running",...} or exit 3 + {"status":"stopped"}.
+// Malformed/unknown probe output fails closed instead of falling through to a
+// second Responder bind.
+func parseResponderStatus(exitCode int, rawOutput string) (responderStatus, error) {
+	line := firstLine(rawOutput)
+	switch exitCode {
+	case 0:
+		var st responderStatus
+		if err := json.Unmarshal([]byte(line), &st); err != nil || st.Status != "running" {
+			return responderStatus{}, fmt.Errorf("services: responder status probe returned invalid running status")
+		}
+		return st, nil
+	case 3:
+		var st responderStatus
+		if err := json.Unmarshal([]byte(line), &st); err != nil || st.Status != "stopped" {
+			return responderStatus{}, fmt.Errorf("services: responder status probe returned invalid stopped status")
+		}
+		return st, nil
+	default:
+		return responderStatus{}, fmt.Errorf("services: responder status probe exited %d", exitCode)
+	}
+}
+
+func (ac *actionContext) responderListenerState(iface string, analyze bool) (bool, error) {
+	doc, err := parseMeta(ac.session.MetadataJSON)
+	if err != nil {
+		return false, err
+	}
+	raw, ok := doc.raw["listener"].(map[string]any)
+	if !ok || raw == nil {
+		return false, nil
+	}
+	status, _ := raw["status"].(string)
+	if status != "running" {
+		return false, nil
+	}
+	runningIface, _ := raw["interface"].(string)
+	runningAnalyze, _ := raw["analyze"].(bool)
+	if runningIface != "" && runningIface != iface {
+		return false, fmt.Errorf("services: responder already running on interface %q; stop before switching to %q", runningIface, iface)
+	}
+	if runningAnalyze != analyze {
+		return false, fmt.Errorf("services: responder already running with analyze=%t; stop before changing mode", runningAnalyze)
+	}
+	return true, nil
 }
 
 func handleResponderAction(ctx context.Context, ac *actionContext) (map[string]any, error) {
@@ -52,8 +101,36 @@ func handleResponderAction(ctx context.Context, ac *actionContext) (map[string]a
 			}
 			iface = v
 		}
+		analyze, _ := ac.args["analyze"].(bool)
+		if already, err := ac.responderListenerState(iface, analyze); err != nil {
+			return nil, err
+		} else if already {
+			return map[string]any{"status": "running", "interface": iface, "analyze": analyze, "already_running": true}, nil
+		}
+		// The session container starts rt-responder as its main process. Query
+		// the wrapper's real process state first so a start action is
+		// idempotent and never attempts a second bind in the same container.
+		statusArgv := []string{"/usr/local/bin/rt-responder", "--status"}
+		statusRes, statusErr := ac.exec(ctx, statusArgv)
+		if statusErr != nil {
+			return nil, statusErr
+		}
+		st, serr := parseResponderStatus(statusRes.ExitCode, ac.rawOutput)
+		if serr != nil {
+			return nil, serr
+		}
+		if st.Status == "running" {
+			if st.Interface != "" && st.Interface != iface {
+				return nil, fmt.Errorf("services: responder already running on interface %q; stop before switching to %q", st.Interface, iface)
+			}
+			if st.Interface != "" && st.Analyze != analyze {
+				return nil, fmt.Errorf("services: responder already running with analyze=%t; stop before changing mode", st.Analyze)
+			}
+			ac.setServiceField("listener", map[string]any{"interface": iface, "status": "running", "l2": true, "analyze": analyze})
+			return map[string]any{"status": "running", "interface": iface, "analyze": analyze, "already_running": true}, nil
+		}
 		argv := []string{"/usr/local/bin/rt-responder", "-I", iface, "-w"}
-		if analyze, _ := ac.args["analyze"].(bool); analyze {
+		if analyze {
 			argv = append(argv, "-A")
 		}
 		ac.execArgv = argv
@@ -64,8 +141,12 @@ func handleResponderAction(ctx context.Context, ac *actionContext) (map[string]a
 		if res.ExitCode != 0 {
 			return nil, fmt.Errorf("services: responder start exited %d", res.ExitCode)
 		}
-		ac.setServiceField("listener", map[string]any{"interface": iface, "status": "running", "l2": true})
-		hashes := extractResponderHashes(ac.redactedOutput)
+		ac.setServiceField("listener", map[string]any{"interface": iface, "status": "running", "l2": true, "analyze": analyze})
+		// Extract NTLM hashes from the raw (pre-redaction) upstream logs, seal
+		// them in the vault and register every secret with the redactor before
+		// any output/event/action persistence. Any extraction/vault failure
+		// fails the action closed.
+		hashes := phase3.ExtractResponderHashes(ac.rawOutput)
 		vaultRefs := []string{}
 		for _, h := range hashes {
 			ref, verr := ac.storeExtractedHash(ctx, h)
@@ -74,7 +155,7 @@ func handleResponderAction(ctx context.Context, ac *actionContext) (map[string]a
 			}
 			vaultRefs = append(vaultRefs, ref)
 		}
-		return map[string]any{"status": "running", "interface": iface, "hashes_extracted": len(vaultRefs), "vault_refs": vaultRefs, "exit_code": res.ExitCode}, nil
+		return map[string]any{"status": "running", "interface": iface, "analyze": analyze, "hashes_extracted": len(vaultRefs), "vault_refs": vaultRefs, "exit_code": res.ExitCode}, nil
 	case "stop":
 		ac.stopAfter = true
 		ac.setServiceField("listener", nil)
@@ -86,40 +167,29 @@ func handleResponderAction(ctx context.Context, ac *actionContext) (map[string]a
 	}
 }
 
-type extractedHash struct {
-	User    string
-	Domain  string
-	Format  string
-	RawHash string
-	Value   string
-}
-
-func extractResponderHashes(output string) []extractedHash {
-	var out []extractedHash
-	for _, m := range ntlmv2HashRe.FindAllStringSubmatch(output, 32) {
-		raw := strings.Join([]string{m[1], m[2], m[3], m[4], m[5]}, ":")
-		out = append(out, extractedHash{
-			User: m[1], Domain: m[2], Format: "netntlmv2",
-			RawHash: raw,
-			Value:   strings.Join([]string{m[1], m[2], m[3], m[4], m[5]}, ":::"),
-		})
-	}
-	for _, m := range ntlmv1HashRe.FindAllStringSubmatch(output, 32) {
-		raw := strings.Join([]string{m[1], m[2], m[3], m[4]}, ":")
-		out = append(out, extractedHash{User: m[1], Format: "netntlm", RawHash: raw, Value: raw})
-	}
-	return out
-}
-
-func (ac *actionContext) storeExtractedHash(ctx context.Context, h extractedHash) (string, error) {
+func (ac *actionContext) storeExtractedHash(ctx context.Context, h phase3.ResponderHash) (string, error) {
 	if ac.m.Vault == nil {
 		return "", fmt.Errorf("services: vault is not configured for captured hash extraction")
 	}
-	meta := fmt.Sprintf(`{"format":%q,"source":"responder","user":%q,"domain":%q}`, h.Format, h.User, h.Domain)
-	cred, err := ac.m.Vault.AddCredential(ctx, vaultCredentialInputFromService(ac.session.EngagementID, domain.CredentialNTLMHash, h.User, h.Domain, h.RawHash, meta, ac.session.RunID))
+	meta := fmt.Sprintf(`{"format":%q,"source":"responder","user":%q,"domain":%q,"provenance_session_id":%q}`,
+		h.Format, h.User, h.Domain, ac.session.ID)
+	cred, err := ac.m.Vault.AddCredential(ctx, vaultCredentialInputFromService(
+		ac.session.EngagementID, domain.CredentialNTLMHash, h.User, h.Domain, h.RawHash, meta, ac.session.RunID))
 	if err != nil {
 		return "", fmt.Errorf("services: store captured hash in vault failed")
 	}
+	// Register the secret immediately so logs, events, action output and
+	// artifacts redact every captured hash string.
+	ac.redactor.AddSecret(h.RawHash)
 	ac.vaultRecorded = append(ac.vaultRecorded, cred.ID)
 	return cred.ID, nil
+}
+
+func vaultHashSecretForTest(h phase3.ResponderHash) string { return strings.TrimSpace(h.RawHash) }
+
+func firstLine(raw string) string {
+	if i := strings.IndexAny(raw, "\r\n"); i >= 0 {
+		return raw[:i]
+	}
+	return raw
 }

@@ -23,6 +23,7 @@ import (
 	"pwnix/internal/policy"
 	"pwnix/internal/rtnet"
 	"pwnix/internal/runtime"
+	"pwnix/internal/sandbox"
 	"pwnix/internal/secrets"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
@@ -42,9 +43,11 @@ type fakeRuntime struct {
 	health       string
 	createID     string
 	createErr    error
+	startErr     error
 	execErr      error
 	execExitCode int
 	execHook     func(cmd []string) (runtime.ExecResult, error)
+	execQueue    []runtime.ExecResult
 	statsRunning bool
 }
 
@@ -74,7 +77,7 @@ func (f *fakeRuntime) Start(_ context.Context, ref runtime.WorkloadRef) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.started = append(f.started, ref.ID)
-	return nil
+	return f.startErr
 }
 
 func (f *fakeRuntime) Exec(_ context.Context, ref runtime.WorkloadRef, cmd []string, _ runtime.ExecOptions) (runtime.ExecResult, error) {
@@ -87,6 +90,11 @@ func (f *fakeRuntime) Exec(_ context.Context, ref runtime.WorkloadRef, cmd []str
 	}
 	if f.execErr != nil {
 		return runtime.ExecResult{}, f.execErr
+	}
+	if len(f.execQueue) > 0 {
+		res := f.execQueue[0]
+		f.execQueue = f.execQueue[1:]
+		return res, nil
 	}
 	return runtime.ExecResult{ExitCode: f.execExitCode, Stdout: append([]byte(nil), f.stdout...)}, nil
 }
@@ -178,6 +186,7 @@ func newSvcFixture(t *testing.T) *svcFixture {
 		Store: st, Runtimes: map[string]runtime.RuntimeProvider{"dind": rt, "qemu": rt},
 		Vault: vaultSvc, Redactor: redactor, Caps: caps, Approvals: adapter,
 		Registry: BuiltinRegistry(), Now: clock, HealthTimeout: 200 * time.Millisecond,
+		L2Provider: &fakeL2Provider{id: "l2-net-eng-lab"},
 	}
 	mkEng := func(id string, env domain.Environment, profile domain.EngagementProfile) *domain.Engagement {
 		eng := &domain.Engagement{
@@ -203,6 +212,9 @@ func newSvcFixture(t *testing.T) *svcFixture {
 		require.NoError(t, st.CreateSegment(ctx, seg))
 		return eng
 	}
+	require.NoError(t, st.UpsertLabSettings(ctx, domain.LabSettings{
+		AllowedLabProfiles: []string{"lab-isolated", "lab-windows"}, UpdatedAt: now,
+	}))
 	engLab := mkEng("eng-lab", domain.EnvironmentLab, domain.EngagementProfileAPTInternal)
 	engProd := mkEng("eng-prod", domain.EnvironmentProduction, domain.EngagementProfileAPTInternal)
 	seg := &domain.Segment{ID: "seg-eng-lab", EngagementID: "eng-lab", Name: "rt-lab-eng-lab", Zone: domain.ZoneInternal, CIDR: "10.10.0.0/24", Profile: domain.SegmentProfileL3}
@@ -899,6 +911,10 @@ func TestProductionRuleConstraints(t *testing.T) {
 
 func TestActionPolicyDenyAndApprovalClass(t *testing.T) {
 	f := newSvcFixture(t)
+	require.NoError(t, f.st.AddScopeRule(f.ctx, domain.ScopeRule{
+		ID: "scope-msf", EngagementID: "eng-lab", Type: domain.ScopeIP,
+		Value: "10.10.0.5", Ports: "80", CreatedAt: f.now,
+	}))
 	msf := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-msf", NodeID: "n", Profile: "metasploit", SegmentID: "seg-eng-lab"})
 	require.NoError(t, f.manager.Start(f.ctx, msf.ID))
 	exploitInput := `{"module":"exploit/windows/smb/ms17_010_eternalblue","target":"10.10.0.5"}`
@@ -1139,4 +1155,203 @@ func TestServicePolicySafetyDetails(t *testing.T) {
 	count, err := f2.st.GetCapCounter(f2.ctx, "eng-lab", "run-exit", domain.CapMetricActions)
 	require.NoError(t, err)
 	require.Zero(t, count, "failed action must release the reserved actions cap")
+}
+
+func TestLowRiskReadOnlyAutoAllowMatrix(t *testing.T) {
+	f := newSvcFixture(t)
+	// Read-only metasploit queries auto-allow; side-effecting start/stop keep
+	// hardened step-up even when their spec risk is low/false.
+	msf := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-ro", NodeID: "n", Profile: "metasploit", SegmentID: "seg-eng-lab"})
+	require.NoError(t, f.manager.Start(f.ctx, msf.ID))
+	require.NoError(t, f.manager.Action(f.ctx, ActionRequest{SessionID: msf.ID, ActionID: "ro-search", Action: "module_search", InputJSON: `{"query":"http"}`}))
+	require.NoError(t, f.manager.Action(f.ctx, ActionRequest{SessionID: msf.ID, ActionID: "ro-info", Action: "module_info", InputJSON: `{"module":"auxiliary/scanner/http/http_version"}`}))
+	err := f.manager.Action(f.ctx, ActionRequest{SessionID: msf.ID, ActionID: "ro-start", Action: "start", InputJSON: `{}`})
+	var step *StepUpRequiredError
+	require.ErrorAs(t, err, &step, "start is a side-effect action and must not auto-allow")
+	err = f.manager.Action(f.ctx, ActionRequest{SessionID: msf.ID, ActionID: "ro-stop", Action: "stop", InputJSON: `{}`})
+	require.ErrorAs(t, err, &step, "stop is a side-effect action and must not auto-allow")
+
+	// Pivot status auto-allows; start/stop do not.
+	chisel := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-piv-ro", NodeID: "n", Profile: "chisel", SegmentID: "seg-eng-lab"})
+	require.NoError(t, f.manager.Start(f.ctx, chisel.ID))
+	require.NoError(t, f.manager.Action(f.ctx, ActionRequest{SessionID: chisel.ID, ActionID: "ro-status", Action: "status", InputJSON: `{}`}))
+	err = f.manager.Action(f.ctx, ActionRequest{SessionID: chisel.ID, ActionID: "ro-piv-start", Action: "start", InputJSON: `{}`})
+	require.ErrorAs(t, err, &step)
+	err = f.manager.Action(f.ctx, ActionRequest{SessionID: chisel.ID, ActionID: "ro-piv-stop", Action: "stop", InputJSON: `{}`})
+	require.ErrorAs(t, err, &step)
+
+	// Responder has only approval-gated actions (no read-only auto-allow).
+	for _, a := range []string{"start", "stop", "status"} {
+		require.False(t, serviceActionIsReadOnly("responder", a), a)
+	}
+}
+
+func TestStartProvisionedNetworkCleanupOnFailures(t *testing.T) {
+	// Responder L2 network created before runtime create/start/health must be
+	// persisted and removed on every failure path; cleanup errors surface.
+	for _, tc := range []struct {
+		name  string
+		setup func(*svcFixture)
+		want  string
+	}{
+		{"createErr", func(f *svcFixture) { f.rt.createErr = errors.New("create boom") }, "create workload"},
+		{"startErr", func(f *svcFixture) { f.rt.startErr = errors.New("start boom") }, "start workload"},
+		{"healthErr", func(f *svcFixture) { f.rt.health = "unhealthy" }, "unhealthy"},
+	} {
+		t.Run("responder/"+tc.name, func(t *testing.T) {
+			f := newSvcFixture(t)
+			l2 := f.manager.L2Provider.(*fakeL2Provider)
+			sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-b8-" + tc.name, NodeID: "n", Profile: "responder", SegmentID: "seg-eng-lab"})
+			tc.setup(f)
+			err := f.manager.Start(f.ctx, sess.ID)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.want)
+			require.Equal(t, []string{"eng-lab:seg-eng-lab"}, l2.removed, "failed start must remove L2 network")
+			row, gerr := f.st.GetSession(f.ctx, sess.ID)
+			require.NoError(t, gerr)
+			require.NotContains(t, row.MetadataJSON, "l2_network_id")
+		})
+	}
+	// Cleanup error joined with cause.
+	f := newSvcFixture(t)
+	l2 := f.manager.L2Provider.(*fakeL2Provider)
+	l2.remErr = errors.New("remove failed")
+	sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-b8-cleanerr", NodeID: "n", Profile: "responder", SegmentID: "seg-eng-lab"})
+	f.rt.createErr = errors.New("create boom")
+	err := f.manager.Start(f.ctx, sess.ID)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "create boom")
+	require.Contains(t, err.Error(), "cleanup L2 segment network")
+
+	// Windows lab network + topology removed on create/start/health failures.
+	for _, tc := range []struct {
+		name  string
+		setup func(*svcFixture)
+		want  string
+	}{
+		{"createErr", func(f *svcFixture) { f.rt.createErr = errors.New("vm create boom") }, "create workload"},
+		{"startErr", func(f *svcFixture) { f.rt.startErr = errors.New("vm start boom") }, "start workload"},
+		{"healthErr", func(f *svcFixture) { f.rt.health = "unhealthy" }, "unhealthy"},
+	} {
+		t.Run("windows/"+tc.name, func(t *testing.T) {
+			f := newSvcFixture(t)
+			pol, _ := f.st.GetEngagementPolicy(f.ctx, "eng-lab")
+			pol.LabProfiles = []string{"lab-isolated", "lab-windows"}
+			require.NoError(t, f.st.UpsertEngagementPolicy(f.ctx, *pol))
+			require.NoError(t, f.st.AddScopeRule(f.ctx, domain.ScopeRule{
+				ID: "scope-b8", EngagementID: "eng-lab", Type: domain.ScopeIP,
+				Value: "172.32.0.10", Ports: "5985", CreatedAt: f.now,
+			}))
+			winNet := &fakeWindowsNetwork{net: sandbox.LabWindowsNetwork{Name: "rt-labwin-eng-lab", Subnet: "172.32.0.0/24", RunnerIP: "172.32.0.10"}}
+			f.manager.WindowsNetwork = winNet
+			sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-b8w-" + tc.name, NodeID: "n", Profile: "windows", SegmentID: "seg-eng-lab"})
+			tc.setup(f)
+			err := f.manager.Start(f.ctx, sess.ID)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.want)
+			require.Equal(t, 1, winNet.removeCalls, "failed windows start must remove lab-windows network")
+			_, gerr := f.st.GetSegment(f.ctx, windowsTopologyID("seg-labwin-", "eng-lab"))
+			require.ErrorIs(t, gerr, store.ErrNotFound, "failed windows start must remove topology segment")
+		})
+	}
+	_ = l2
+}
+
+type cancelDuringL2EnsureProvider struct {
+	*fakeL2Provider
+	cancel context.CancelFunc
+}
+
+func (p *cancelDuringL2EnsureProvider) EnsureL2Network(ctx context.Context, engagementID, segmentID string) (string, error) {
+	id, err := p.fakeL2Provider.EnsureL2Network(ctx, engagementID, segmentID)
+	if p.cancel != nil {
+		p.cancel()
+	}
+	return id, err
+}
+
+type cancelDuringCreateRuntime struct {
+	*fakeRuntime
+	cancel context.CancelFunc
+	err    error
+}
+
+func (r *cancelDuringCreateRuntime) Create(_ context.Context, _ runtime.WorkloadSpec) (runtime.WorkloadRef, error) {
+	if r.cancel != nil {
+		r.cancel()
+	}
+	return runtime.WorkloadRef{}, r.err
+}
+
+func TestStartEarlyFailureCleanupDetachedAndRollback(t *testing.T) {
+	t.Run("updateMeta failure after L2 create removes L2 and rolls back metadata", func(t *testing.T) {
+		f := newSvcFixture(t)
+		baseL2 := f.manager.L2Provider.(*fakeL2Provider)
+		ctx, cancel := context.WithCancel(f.ctx)
+		defer cancel()
+		f.manager.L2Provider = &cancelDuringL2EnsureProvider{fakeL2Provider: baseL2, cancel: cancel}
+		sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-b8-updatemeta", NodeID: "n", Profile: "responder", SegmentID: "seg-eng-lab"})
+		err := f.manager.Start(ctx, sess.ID)
+		require.Error(t, err)
+		require.Contains(t, strings.ToLower(err.Error()), "context canceled")
+		require.Equal(t, []string{"eng-lab:seg-eng-lab"}, baseL2.removed)
+		require.Equal(t, []error{nil}, baseL2.removeCtxErrs, "cleanup must use a detached context")
+		require.NotContains(t, err.Error(), "cleanup start session metadata")
+		row, gerr := f.st.GetSession(f.ctx, sess.ID)
+		require.NoError(t, gerr)
+		require.NotContains(t, row.MetadataJSON, "l2_network_id")
+		require.Empty(t, f.rt.created)
+	})
+
+	t.Run("rotateSessionToken failure after L2 create removes L2", func(t *testing.T) {
+		f := newSvcFixture(t)
+		l2 := f.manager.L2Provider.(*fakeL2Provider)
+		sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-b8-rotate", NodeID: "n", Profile: "responder", SegmentID: "seg-eng-lab"})
+		f.manager.Vault = nil
+		err := f.manager.Start(f.ctx, sess.ID)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "vault is not configured")
+		require.Equal(t, []string{"eng-lab:seg-eng-lab"}, l2.removed)
+		require.Equal(t, []error{nil}, l2.removeCtxErrs)
+		row, gerr := f.st.GetSession(f.ctx, sess.ID)
+		require.NoError(t, gerr)
+		require.NotContains(t, row.MetadataJSON, "l2_network_id")
+		require.Empty(t, f.rt.created)
+	})
+
+	t.Run("parseMeta failure cleanup removes L2 and surfaces metadata error", func(t *testing.T) {
+		f := newSvcFixture(t)
+		l2 := f.manager.L2Provider.(*fakeL2Provider)
+		sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-b8-parsemeta", NodeID: "n", Profile: "responder", SegmentID: "seg-eng-lab"})
+		sess.MetadataJSON = "{bad-meta"
+		_, err := f.st.DB().ExecContext(f.ctx, `UPDATE sessions SET metadata_json=? WHERE id=?`, "{bad-meta", sess.ID)
+		require.NoError(t, err)
+		err = f.manager.cleanupFailedServiceStart(f.ctx, sess, true, false, errors.New("start parse failure"))
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "start parse failure")
+		require.Contains(t, err.Error(), "cleanup start session metadata")
+		require.Contains(t, err.Error(), "session metadata is invalid")
+		require.Equal(t, []string{"eng-lab:seg-eng-lab"}, l2.removed)
+		require.Equal(t, []error{nil}, l2.removeCtxErrs)
+	})
+
+	t.Run("canceled ctx during create cleanup removes L2 with detached context", func(t *testing.T) {
+		f := newSvcFixture(t)
+		l2 := f.manager.L2Provider.(*fakeL2Provider)
+		ctx, cancel := context.WithCancel(f.ctx)
+		defer cancel()
+		runtimeWrapper := &cancelDuringCreateRuntime{fakeRuntime: f.rt, cancel: cancel, err: errors.New("create boom after cancel")}
+		f.manager.Runtimes = map[string]runtime.RuntimeProvider{"dind": runtimeWrapper, "qemu": f.rt}
+		sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-b8-canceled", NodeID: "n", Profile: "responder", SegmentID: "seg-eng-lab"})
+		err := f.manager.Start(ctx, sess.ID)
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "create boom after cancel")
+		require.Equal(t, []string{"eng-lab:seg-eng-lab"}, l2.removed)
+		require.Equal(t, []error{nil}, l2.removeCtxErrs, "L2 cleanup must not inherit the canceled start context")
+		require.NotContains(t, err.Error(), "cleanup start session metadata", "metadata rollback must succeed under detached context")
+		row, gerr := f.st.GetSession(f.ctx, sess.ID)
+		require.NoError(t, gerr)
+		require.NotContains(t, row.MetadataJSON, "l2_network_id")
+		require.Equal(t, domain.SessionStatusFailed, row.Status)
+	})
 }

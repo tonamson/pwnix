@@ -52,11 +52,13 @@ var (
 
 func init() {
 	parsers := map[string]string{
-		"metasploit-json": "metasploit-json",
-		"hashcat-json":    "hashcat-json",
-		"atomic-json":     "atomic-json",
-		"rubeus-json":     "rubeus-json",
-		"mimikatz-json":   "mimikatz-json",
+		"metasploit-json":    "metasploit-json",
+		"hashcat-json":       "hashcat-json",
+		"atomic-json":        "atomic-json",
+		"rubeus-json":        "rubeus-json",
+		"mimikatz-json":      "mimikatz-json",
+		"sharphound-json":    "sharphound-json",
+		"sharphound-summary": "sharphound-json",
 	}
 	for parserName, tool := range parsers {
 		name, toolName := parserName, tool
@@ -296,6 +298,8 @@ func normalizePhase3Output(tool string, value any) (Phase3NormalizedOutput, erro
 		return normalizeRubeusOutput(obj)
 	case "mimikatz-json":
 		return normalizeMimikatzOutput(obj)
+	case "sharphound-json":
+		return normalizeSharpHoundOutput(obj)
 	default:
 		return Phase3NormalizedOutput{}, fmt.Errorf("unknown phase3 parser %q", tool)
 	}

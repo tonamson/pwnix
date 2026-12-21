@@ -8,16 +8,14 @@
 #   - Metasploit Framework 6.5.15 (rapid7/metasploit-framework,
 #     BSD-3-Clause; third-party components listed in upstream LICENSE;
 #     internal-only, not redistributed; Gemfile.lock pins runtime gems)
+#   - Responder 3.2.2.0 pinned commit fb29fe25db9135a9487c961783254b56a20f58ac
+#     (lgandx/Responder, GPL-3.0-only; internal-only, not redistributed;
+#     bounded non-root wrapper rt-responder for isolated L2 lab networks)
 #
 # Skipped tools (see phase3 skip metadata and docs):
 #   - hashcat: no pinned CPU-only hashcat build verified on Alpine 3.22
 #     (hashcat is absent from the pinned repositories and no CPU OpenCL runtime
 #     smoke passed); omitted from this image, manifest and lazy registration.
-#   - Responder v3.2.2.0: upstream Responder.py exits immediately unless run as
-#     root and opens log handlers under its root-owned /opt/responder/logs at
-#     import; it cannot run under the hardened uid 65532 + read-only rootfs
-#     contract, so the source, wrapper and license copy are omitted and the
-#     Responder descriptor fails closed unavailable until a verified path exists.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS builder
 
 ARG ATOMIC_COMMIT=a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6
@@ -78,17 +76,38 @@ RUN set -eux; \
     rm -rf /root/.bundle /root/.cache /tmp/* /root/.local; \
     bundle exec ./msfconsole --version 2>&1 | grep -q "${MSF_VERSION}"
 
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS responder-builder
+
+ARG RESPONDER_COMMIT=fb29fe25db9135a9487c961783254b56a20f58ac
+ARG RESPONDER_VERSION=3.2.2.0
+ARG RESPONDER_SHA256=9c3bd347018652d1ab3f4552d798018586a2d406198808b108b2e7c783904a54
+ARG RESPONDER_LICENSE_SHA256=8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903
+
+RUN set -eux; \
+    apk add --no-cache ca-certificates=20261020-r0 tar=1.35-r3 wget=1.25.0-r1; \
+    mkdir -p /out/responder /out/licenses /tmp/dl; \
+    wget -qO /tmp/dl/responder.tar.gz "https://github.com/lgandx/Responder/archive/${RESPONDER_COMMIT}.tar.gz"; \
+    echo "${RESPONDER_SHA256}  /tmp/dl/responder.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/dl/responder.tar.gz -C /out/responder --strip-components=1; \
+    echo "${RESPONDER_LICENSE_SHA256}  /out/responder/LICENSE" | sha256sum -c -; \
+    cp /out/responder/LICENSE /out/licenses/responder-LICENSE.txt; \
+    chmod 0644 /out/licenses/responder-LICENSE.txt; \
+    rm -rf /tmp/dl; \
+    test -f /out/responder/Responder.py
+
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS final
 
 ARG ATOMIC_COMMIT=a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6
 ARG MSF_VERSION=6.5.15
+ARG RESPONDER_COMMIT=fb29fe25db9135a9487c961783254b56a20f58ac
+ARG RESPONDER_VERSION=3.2.2.0
 
 LABEL org.opencontainers.image.title="pwnix-lab-tools" \
-      org.opencontainers.image.description="Pinned Phase 3 ephemeral lab tools (Atomic Red Team curated Linux subset, Metasploit Framework 6.5.15 internal-only; hashcat and Responder omitted until verified)" \
-      org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION}" \
-      org.opencontainers.image.licenses="MIT,BSD-3-Clause" \
-      org.pwnix.license-notes="Atomic Red Team MIT (redcanaryco/atomic-red-team LICENSE); Metasploit Framework BSD-3-Clause (rapid7/metasploit-framework LICENSE; third-party components listed in LICENSE) internal-only, not redistributed; no credentials baked; hashcat and Responder omitted per verified skip policy" \
-      org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework"
+      org.opencontainers.image.description="Pinned Phase 3 lab tools (Atomic Red Team curated Linux subset, Metasploit Framework 6.5.15 internal-only, Responder 3.2.2.0 bounded lab wrapper; hashcat omitted until verified)" \
+      org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION},responder=${RESPONDER_VERSION}" \
+      org.opencontainers.image.licenses="MIT,BSD-3-Clause,GPL-3.0-only" \
+      org.pwnix.license-notes="Atomic Red Team MIT (redcanaryco/atomic-red-team LICENSE); Metasploit Framework BSD-3-Clause (rapid7/metasploit-framework LICENSE; third-party components listed in LICENSE) internal-only, not redistributed; Responder 3.2.2.0 GPL-3.0-only (lgandx/Responder LICENSE) internal-only, not redistributed; no credentials baked; hashcat omitted per verified skip policy" \
+      org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework,https://github.com/lgandx/Responder"
 
 RUN set -eux; \
     apk add --no-cache \
@@ -128,23 +147,29 @@ COPY --from=builder /out/licenses/ /usr/share/licenses/pwnix-lab-tools/
 COPY --from=msf-builder /opt/metasploit /opt/metasploit
 COPY --from=msf-builder /opt/msf-bundle /opt/msf-bundle
 COPY --from=msf-builder /out/licenses/metasploit-LICENSE.txt /usr/share/licenses/pwnix-lab-tools/metasploit-LICENSE.txt
+COPY --from=responder-builder /out/responder /opt/responder
+COPY --from=responder-builder /out/licenses/responder-LICENSE.txt /usr/share/licenses/pwnix-lab-tools/responder-LICENSE.txt
 COPY lab-tools/pwnix-atomic /usr/local/bin/pwnix-atomic
 COPY lab-tools/pwnix-atomic.py /opt/pwnix-lab-tools/rt_atomic.py
 COPY lab-tools/pwnix-msf /usr/local/bin/pwnix-msf
 COPY lab-tools/pwnix-msf.py /opt/pwnix-lab-tools/rt_msf.py
+COPY lab-tools/rt-responder /usr/local/bin/rt-responder
+COPY lab-tools/rt-responder.py /opt/pwnix-lab-tools/rt_responder.py
 
 RUN set -eux; \
-    chmod 0755 /usr/local/bin/pwnix-atomic /usr/local/bin/pwnix-msf; \
-    chmod 0644 /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py; \
-    chmod -R a+rX /opt/atomic-red-team /opt/pwnix-atomic /opt/pwnix-lab-tools /usr/share/licenses/pwnix-lab-tools; \
+    chmod 0755 /usr/local/bin/pwnix-atomic /usr/local/bin/pwnix-msf /usr/local/bin/rt-responder; \
+    chmod 0644 /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py /opt/pwnix-lab-tools/rt_responder.py; \
+    chmod -R a+rX /opt/atomic-red-team /opt/pwnix-atomic /opt/responder /opt/pwnix-lab-tools /usr/share/licenses/pwnix-lab-tools; \
     chmod 0644 /opt/metasploit/.bundle/config; \
     test -f /opt/pwnix-atomic/atomics/T1016/T1016.yaml; \
     test -r /opt/pwnix-atomic/atomics/T1016/T1016.yaml; \
-    python3 -m py_compile /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py; \
+    python3 -m py_compile /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py /opt/pwnix-lab-tools/rt_responder.py; \
     python3 -c 'import yaml; print("lab-tools-python-ok")'; \
     pwnix-atomic --version; \
     pwnix-msf --version | grep -q "${MSF_VERSION}"; \
     pwnix-msf --help >/dev/null; \
+    rt-responder --version | grep -q "${RESPONDER_VERSION}"; \
+    rt-responder --help >/dev/null; \
     pwnix-atomic --technique-id T1082 --target-profile linux | grep -q '"technique_id":"T1082"'; \
     rm -rf /opt/pwnix-lab-tools/__pycache__ /tmp/.cache /tmp/.config /tmp/pwnix-msf-home
 

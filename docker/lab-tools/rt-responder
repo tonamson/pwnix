@@ -1,0 +1,6 @@
+#!/bin/sh
+# Fixed-path wrapper for the pinned Responder (lgandx/Responder 3.2.2.0)
+# lab service. Only allowlisted flags and interfaces are accepted; no shell
+# interpolation, arbitrary flags or host network bindings are possible.
+set -eu
+exec python3 /opt/pwnix-lab-tools/rt_responder.py "$@"

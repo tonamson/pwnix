@@ -28,6 +28,8 @@ const (
 
 var phase3HashArtifactPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`)
 
+var phase3CredentialRefPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
+
 func init() {
 	mustRegisterPhase3ArgBuilder(phase3ToolMetasploit, buildMetasploitArgs)
 	mustRegisterPhase3ArgBuilder(phase3ToolHashcat, buildHashcatArgs)
@@ -99,11 +101,17 @@ func buildMetasploitArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]s
 	if err := requirePhase3ToolIdentity(m, phase3ToolMetasploit, phase3MSFBinary); err != nil {
 		return nil, err
 	}
-	if err := validatePhase3ObjectFields(obj, "module_id", "target", "options", "timeout_s"); err != nil {
+	if err := validatePhase3ObjectFields(obj, "module_id", "target", "options", "timeout_s", "credential_ref"); err != nil {
 		return nil, err
 	}
 	if err := phase3.RejectSecretArgs(obj); err != nil {
 		return nil, err
+	}
+	if raw, ok := obj["credential_ref"]; ok {
+		ref, ok := raw.(string)
+		if !ok || !phase3CredentialRefPattern.MatchString(ref) || phase3.LooksLikeSecretValue(ref) {
+			return nil, fmt.Errorf("%w: credential_ref must be an ID-only reference", phase3.ErrPlaintextCredentialRejected)
+		}
 	}
 	moduleID, err := phase3RequiredString(obj, "module_id")
 	if err != nil {
@@ -243,7 +251,7 @@ func buildRubeusArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]strin
 	if err := requirePhase3ToolIdentity(m, phase3ToolRubeus, phase3RubeusBinary); err != nil {
 		return nil, err
 	}
-	if err := validatePhase3ObjectFields(obj, "action", "domain", "dc", "credential_ref", "timeout_s"); err != nil {
+	if err := validatePhase3ObjectFields(obj, "action", "domain", "dc", "target", "username", "user", "service", "credential_ref", "winrm_credential_ref", "ticket_ref", "timeout_s"); err != nil {
 		return nil, err
 	}
 	if err := phase3.RejectSecretArgs(obj); err != nil {
@@ -257,9 +265,20 @@ func buildRubeusArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]strin
 	if err != nil {
 		return nil, err
 	}
-	dc, err := phase3RequiredString(obj, "dc")
-	if err != nil {
-		return nil, err
+	dc := ""
+	if raw, ok := obj["dc"]; ok {
+		dc, _ = raw.(string)
+	}
+	if strings.TrimSpace(dc) == "" {
+		if raw, ok := obj["target"]; ok {
+			dc, _ = raw.(string)
+		}
+	}
+	if strings.TrimSpace(dc) == "" {
+		return nil, fmt.Errorf("dc is required")
+	}
+	if strings.TrimSpace(dc) != dc {
+		return nil, fmt.Errorf("dc must not have surrounding whitespace")
 	}
 	credentialRef := ""
 	if raw, ok := obj["credential_ref"]; ok {
@@ -268,6 +287,26 @@ func buildRubeusArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]strin
 			return nil, fmt.Errorf("credential_ref must be a string")
 		}
 		credentialRef = s
+	}
+	if raw, ok := obj["ticket_ref"]; ok {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("ticket_ref must be a string")
+		}
+		if !phase3CredentialRefPattern.MatchString(s) || phase3.LooksLikeSecretValue(s) {
+			return nil, fmt.Errorf("%w: ticket_ref must be an ID-only reference", phase3.ErrPlaintextCredentialRejected)
+		}
+		if credentialRef == "" && action == "ptt" {
+			credentialRef = s
+		}
+	}
+	for _, field := range []string{"username", "user", "service"} {
+		if raw, ok := obj[field]; ok {
+			s, ok := raw.(string)
+			if !ok || s == "" || len(s) > 256 || strings.ContainsAny(s, " \t\r\n;|&$`\"'\\") {
+				return nil, fmt.Errorf("%s is invalid", field)
+			}
+		}
 	}
 	argv, err := phase3.BuildRubeusArgv(action, domain, dc, credentialRef)
 	if err != nil {
@@ -283,7 +322,7 @@ func buildMimikatzArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]str
 	if err := requirePhase3ToolIdentity(m, phase3ToolMimikatz, phase3MimikatzBinary); err != nil {
 		return nil, err
 	}
-	if err := validatePhase3ObjectFields(obj, "action", "timeout_s"); err != nil {
+	if err := validatePhase3ObjectFields(obj, "action", "target", "domain", "credential_ref", "winrm_credential_ref", "timeout_s"); err != nil {
 		return nil, err
 	}
 	if err := phase3.RejectSecretArgs(obj); err != nil {
@@ -296,6 +335,33 @@ func buildMimikatzArgs(m Manifest, obj map[string]any, _ ArgBuildContext) ([]str
 	argv, err := phase3.BuildMimikatzArgv(action)
 	if err != nil {
 		return nil, err
+	}
+	if raw, ok := obj["target"]; ok {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("target must be a string")
+		}
+		if _, err := phase3.ValidateTarget(s); err != nil {
+			return nil, err
+		}
+		argv = append(argv, "--target", s)
+	}
+	if raw, ok := obj["domain"]; ok {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("domain must be a string")
+		}
+		if _, err := phase3.ValidateDomain(s); err != nil {
+			return nil, err
+		}
+		argv = append(argv, "--domain", s)
+	}
+	if raw, ok := obj["credential_ref"]; ok {
+		ref, ok := raw.(string)
+		if !ok || !phase3CredentialRefPattern.MatchString(ref) || phase3.LooksLikeSecretValue(ref) {
+			return nil, fmt.Errorf("%w: credential_ref must be an ID-only reference", phase3.ErrPlaintextCredentialRejected)
+		}
+		argv = append(argv, "--credential-ref", ref, "--user", "{{PWNIX_CRED_USER}}", "--password", "{{PWNIX_CRED_PASSWORD}}")
 	}
 	if err := validatePhase3Timeout(obj, m); err != nil {
 		return nil, err

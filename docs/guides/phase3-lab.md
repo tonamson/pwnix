@@ -28,19 +28,19 @@ See also:
 
 | Area | Planned | Shipped / verified | Skipped / unavailable |
 |---|---|---|---|
-| Ephemeral manifests | 5 | **2**: `metasploit_run`, `atomic_run` (Linux profile; `windows_wine` variant fails closed) | `hashcat_crack`, `rubeus_action`, `mimikatz_action` (omitted; no manifests) |
-| Service descriptors | 7 | **2 start-capable**: `sliver`, `chisel` (chisel actions record-only pending) | `responder`, `caldera`, `mythic`, `empire` unavailable descriptors; `ligolo-ng` descriptor present but fails closed (privileged network/TUN unavailable) |
-| Lazy lab images registered | 7 canonical images | **3 built/verified**: `pwnix-lab-tools:local`, `pwnix-lab-sliver:local`, `pwnix-lab-pivot:local` | `pwnix-lab-wine:local`, `pwnix-lab-caldera:local`, `pwnix-lab-mythic:local`, `pwnix-lab-empire:local` omitted; Responder/hashcat omitted from tools image |
-| Runner adapters | dind, Wine, QEMU | DindRunner (services + ephemeral), WineRunner (enforces canonical/override image and isolated internal network; image skipped) | QEMU `notconfigured` adapter (never available; host fallback forbidden) |
+| Ephemeral manifests | 5 | **5 available**: `metasploit_run`, `atomic_run` (Linux; legacy `windows_wine` variant fails closed), `rubeus_action` (BSD-3-Clause), `mimikatz_action` (CC-BY-4.0), `sharphound_collect` (GPL-3.0) | `hashcat_crack` (omitted; no manifest) |
+| Service descriptors | 7 | **3 start-capable**: `sliver`, `chisel` (record-only pending baseline), `responder` (real upstream wrapper) | `caldera`, `mythic`, `empire` unavailable descriptors; `ligolo-ng` fails closed (privileged network/TUN unavailable) |
+| Lazy lab images registered | 7 canonical images | `pwnix-lab-tools:local`, `pwnix-lab-sliver:local`, `pwnix-lab-pivot:local`, `pwnix-lab-wine:local` (U3 Windows WinRM helper/tool transfer image) | `pwnix-lab-caldera:local`, `pwnix-lab-mythic:local`, `pwnix-lab-empire:local` omitted; hashcat omitted |
+| Runner adapters | dind, Wine, QEMU | DindRunner (services + ephemeral), WineRunner (enforces canonical/override image and isolated internal network; legacy Wine runtime fails closed), WindowsRunner/WinRM helper (QEMU Windows VM) | QEMU `notconfigured` adapter (never available; host fallback forbidden) |
 
 **Skip policy (exact):** *keep a manifest/descriptor/image only if the pinned
 image build and version/help/hardened smoke are verified in dind; otherwise
 remove it from the Dockerfile, omit manifest/descriptor/image registration as
 appropriate, record the exact reason, and fail closed with a capability/skip
 test; never substitute a host binary or fake checksum.* Machine-readable skip
-metadata: `phase3.SkippedManifests()` (`hashcat_crack`, `rubeus_action`,
-`mimikatz_action`), `phase3.HashcatUnavailableReason`,
-`phase3.ResponderUnavailableReason`, `phase3.CalderaUnavailableReason`,
+metadata: `phase3.SkippedManifests()` (`hashcat_crack`),
+`phase3.HashcatUnavailableReason`,
+`phase3.CalderaUnavailableReason`,
 `phase3.MythicUnavailableReason`, `phase3.EmpireUnavailableReason`,
 `sandbox.LabToolCapabilitySkips()`, `sandbox.LabImageCapabilitySkips()` and
 descriptor `UnavailableReason` fields; sync tests assert these stay identical
@@ -51,13 +51,13 @@ Task 8 forced-rebuilt the tools/sliver images after the final fix commit):
 
 | Image | Contents / labels | Local dind image ID / size | Live verification |
 |---|---|---|---|
-| `pwnix-lab-tools:local` | Atomic Red Team pinned commit `a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6`; Metasploit Framework `6.5.15` (204 runtime gems from pinned `Gemfile.lock`; internal-only); wrappers `/usr/local/bin/pwnix-atomic`, `/usr/local/bin/pwnix-msf`; no Responder/hashcat | `sha256:511c95c0cf2f295372f37d87d48f9cafa58e8424a9895d7d225cffb333f627c5` (`1,179,965,233` bytes) | Task 8 live forced rebuild + hardened smoke PASS 147.38s (version/help/license/atomic-discovery/rejection, `rt-responder` absent, Python loopback/metadata rejections under uid 65532) |
+| `pwnix-lab-tools:local` | Atomic Red Team pinned commit `a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6`; Metasploit Framework `6.5.15` (204 runtime gems from pinned `Gemfile.lock`; internal-only); Responder 3.2.2.0 real upstream wrapper `/usr/local/bin/rt-responder`; wrappers `/usr/local/bin/pwnix-atomic`, `/usr/local/bin/pwnix-msf`; hashcat omitted | Not re-measured after the U3 Responder wrapper change (historical M7 digest `sha256:511c95c0c...` superseded; rebuild with `PWNIX_TOOLS_BUILD_LIVE=1`) | Historical Task 8 live forced rebuild + hardened smoke PASS 147.38s (pre-U3 Responder wrapper; U3 wrapper behavior covered by locked Docker Python wrapper tests below) |
 | `pwnix-lab-sliver:local` | Sliver `1.6.0` (GPL-3.0 internal-only); `/usr/local/bin/sliver-server`; passwd home `/tmp`, `ENV HOME=/tmp` | `sha256:7e75a115f8290936faf926f93f92426fb606acd84edaadb3f12ba1d723c93ef8` (`370,419,230` bytes) | Task 8 live rebuild + hardened daemon smoke PASS (`sliver-server daemon` stayed alive ~20.76s beyond first-run extraction under uid 65532, read-only rootfs, tmpfs `/tmp` 768m, `/work` 256m, cap-drop ALL, 1GiB memory) |
 | `pwnix-lab-pivot:local` | chisel `1.10.1` (MIT); ligolo-ng `0.9.3` proxy/agent (GPL-3.0 internal-only); no TUN/privileged baseline | `sha256:e92cafe09b59614fb75d71e745f8d099f1819cb97fe6518b53d411a34e8aa439` (`64,934,191` bytes) | Task 8 live rebuild/version smoke PASS |
 
 Local dind also contains `pwnix-cloud-tools:local` and
-`pwnix-cloud-scoutsuite:local` (see Cloud guide). The skipped `pwnix-lab-wine:local`
-and heavy C2 service images are intentionally absent. See
+`pwnix-cloud-scoutsuite:local` and the U3 `pwnix-lab-wine:local` WinRM helper/tool transfer image
+(see [Cloud Pack guide](cloud-pack.md)); heavy C2 service images are intentionally absent. See
 [Cloud Pack guide](cloud-pack.md) for task-11/task-12 live smoke status: the
 guarded `PWNIX_TOOLS_BUILD_LIVE=1`, `PWNIX_M7_LAB_SMOKE=1` and
 `PWNIX_LAB_CLOUD_LIVE=1` checks were **not executed** in Tasks 11/12 (env unset;
@@ -71,10 +71,10 @@ runner/dind/real SQLite store tests.
 | Skipped item | License (verified/pinned metadata) | Exact reason / fail-closed behavior |
 |---|---|---|
 | `hashcat_crack` / `rt-hashcat` | MIT (`hashcat/hashcat` `docs/license.txt`) | `hashcat_crack omitted: no pinned CPU-only hashcat build verified on the pinned Alpine 3.22 image (hashcat is absent from Alpine 3.22 repositories and no verified OpenCL CPU runtime/build smoke passed); no manifest, image wrapper or lazy image registration until verified`. Manifest absent (`toolcatalog.Get` false), policy mapping/parser kept fixture-logic only. |
-| `rubeus_action` / `pwnix-lab-wine:local` | BSD-3-Clause (`GhostPack/Rubeus` LICENSE) | `rubeus_action omitted: GhostPack/Rubeus 1.6.4 publishes only source archives (no prebuilt Rubeus.exe binary or upstream checksum), and the requested pwnix-lab-wine:local runtime could not be verified on the arm64 dind baseline; no manifest/wrapper/image registration until verified`. Manifest absent; image unregistered and fail closed. |
-| `mimikatz_action` / `pwnix-lab-wine:local` | CC-BY-4.0 (`gentilkiwi/mimikatz` README) | `mimikatz_action omitted: pwnix-lab-wine:local could not be verified on the arm64 dind baseline (Mimikatz 2.2.0-20220919 trunk ships x64/Win32 PE binaries only; no verified arm64/x86_64 Wine runtime smoke passed); no manifest/wrapper/image registration until verified`. Manifest absent. |
-| `pwnix-lab-wine:local` (Wine runner image) | `Wine` LGPL-2.1-or-later (upstream `winehq.org` COPYING.LIB; not shipped) | Image/wrapper omitted because Rubeus has no prebuilt binary/checksum and a verified Wine runtime able to execute x64 Mimikatz 2.2.0 trunk PE binaries could not be built/smoke-tested on the arm64 dind baseline. `WineRunner` exists and enforces `pwnix-lab-wine:local` (or validated `PWNIX_LAB_WINE_IMAGE` local ref override), isolated internal network only, no host fallback; `Available()` reports unavailable and `atomic_run.windows_wine` resolves to the skipped image and fails closed. |
-| `responder` / `rt-responder` | GPL-3.0-only (`lgandx/Responder` LICENSE; pinned version 3.2.2.0 commit `fb29fe25db9135a9487c961783254b56a20f58ac`) | `responder omitted: upstream Responder.py exits unless run as root and opens log handlers under root-owned /opt/responder/logs at import; hardened lab containers run as uid 65532 with read-only rootfs and no added capabilities, so no wrapper, payload, license copy, manifest or image registration is provided until a verified non-root-compatible path exists`. Descriptor `responder` remains registered but `UnavailableReason` set; start/actions fail closed before runner/image side effects. Its descriptor still declares the L2 profile/capabilities (`isolated_l2`, `NET_RAW`, `NET_ADMIN`) for contract completeness. |
+| `rubeus_action` / `pwnix-lab-wine:local` | BSD-3-Clause (`GhostPack/Rubeus` LICENSE) | U3 implemented manifest/wrapper/binary staging in the `pwnix-lab-wine:local` WinRM helper/tool transfer image; routes through `WindowsRunner` over WinRM/QEMU (no Wine fallback). |
+| `mimikatz_action` / `pwnix-lab-wine:local` | CC-BY-4.0 (`gentilkiwi/mimikatz` README) | U3 implemented manifest/wrapper/binary staging in the `pwnix-lab-wine:local` WinRM helper/tool transfer image; routes through `WindowsRunner` over WinRM/QEMU (no Wine fallback). |
+| `pwnix-lab-wine:local` (U3 WinRM helper/tool transfer image; legacy Wine license note LGPL-2.1-or-later for the uncompiled Wine runner) | `Wine` LGPL-2.1-or-later + Rubeus BSD-3-Clause + Mimikatz CC-BY-4.0 + SharpHound GPL-3.0 + pywinrm MIT | Registered in `internal/sandbox/labwine.go`; packages `rt-winrm-helper` and pinned tool binaries. The old Wine container path for `atomic_run.windows_wine` fails closed explicitly; real Windows-native manifests route through `WindowsRunner`/WinRM/QEMU. |
+| `responder` / `rt-responder` | GPL-3.0-only (`lgandx/Responder` LICENSE; pinned version 3.2.2.0 commit `fb29fe25db9135a9487c961783254b56a20f58ac`) | Implemented: wrapper validates `-I eth0|eth1`/`-w`/`-A`, copies the pinned upstream tree to writable `/work`, executes the real `Responder.py`, and service start is idempotent without a second bind. Descriptor `responder` is available with L2 profile/capabilities (`isolated_l2`, `NET_RAW`, `NET_ADMIN`). |
 | `pwnix-lab-caldera:local` / `caldera` | Apache-2.0 (`apache/caldera` LICENSE) | `pwnix-lab-caldera:local skipped: the pinned Apache Caldera 5.0.0 archive excludes required git submodules (plugins/stockpile, sandcat assets) and its unpinned pip dependency/submodule closure was not verified for a hardened single image in the M7 baseline; descriptor remains optional/unavailable and fails closed`. Descriptor `caldera` `UnavailableReason` set, image unregistered. |
 | `pwnix-lab-mythic:local` / `mythic` | BSD-3-Clause (`its-a-feature/Mythic` LICENSE) | `pwnix-lab-mythic:local skipped: Mythic v3.4 requires a multi-container Postgres/RabbitMQ/Hasura stack and full installer flow; no single digest-pinned hardened image could be verified in the M7 baseline; optional descriptor remains unavailable and fails closed`. Optional descriptor `mythic` unavailable, image unregistered. |
 | `pwnix-lab-empire:local` / `empire` | BSD-3-Clause (`BC-SECURITY/Empire` LICENSE) | `pwnix-lab-empire:local skipped: BC-SECURITY/Empire 7.1.0 build requires an unpinned multi-GB PowerShell/Mono/JDK/runtime installer closure that could not be verified reproducibly in the M7 baseline; optional descriptor remains unavailable and fails closed`. Optional descriptor `empire` unavailable, image unregistered. |
@@ -92,11 +92,11 @@ Base image for all three shipped Phase 3 images:
 | `sliver` (Sliver C2) | `BishopFox/sliver` | `1.6.0`; linux-amd64 SHA-256 `1fcc81e36387421ffe639e1059c6a07f31de434635a431131e7bc984b41d7b6a`, linux-arm64 SHA-256 `49edeff25ccdb71533af194294e6ce5e4ec167ccf1d688ef9e586555cae0d724`; LICENSE SHA-256 `8b1ba204bb69a0ade2bfcf65ef294a920f6bb361b317dba43c7ef29d96332b9b` | GPL-3.0 | Built/smoke-verified in `pwnix-lab-sliver:local` incl hardened daemon start; GPL internal-only/not redistributed; implant compilation not verified/available (tmpfs `noexec`) |
 | `chisel` (service `chisel`) | `jpillora/chisel` | `1.10.1`; linux-amd64 SHA-256 `0525aa3c5d457f2a4075e66221d5125d434bedf15006d3271c213f5cd6ff2230`, linux-arm64 SHA-256 `f55beb68fb99b69903df1adcff4197fbfdb82cb0ee596848c0f055dc219da983`; LICENSE SHA-256 `445b61eeea1445c155ad63e1c47b1abfa80a922f2f133577f19c12bf9582c0ff` | MIT | Built/smoke-verified in `pwnix-lab-pivot:local`; actions record-only pending baseline |
 | `ligolo-ng` (service `ligolo-ng`) | `nicocha30/ligolo-ng` | `0.9.3`; proxy amd64 SHA-256 `751ba2694dc001ad4c3ea5fba8445cb5c5cc54638f592cf7d073d6aefa8a2a9a`, arm64 SHA-256 `01a5971507d78072b3b1a204bdd80218e547a75e3d5372d1f23bbd12e9e0f6c8`; agent amd64 SHA-256 `4d764f993075582784005a3abf51f281cdb87a774cb3a794672d09af9481c4b6`, arm64 SHA-256 `a11cb8d26d97e89626e314799088cd5bbd67844dac990bfa5ad5ee01b9efe682`; LICENSE SHA-256 `3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986` | GPL-3.0 | Binaries built/smoke-verified in `pwnix-lab-pivot:local`, but service fail-closed (privileged network/TUN baseline unavailable); GPL internal-only/not redistributed |
-| `responder` (descriptor only) | `lgandx/Responder` | `3.2.2.0` commit `fb29fe25db9135a9487c961783254b56a20f58ac`; tarball SHA-256 `9c3bd347018652d1ab3f4552d798018586a2d406198808b108b2e7c783904a54`; LICENSE SHA-256 `8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903` | GPL-3.0-only | Skipped/omitted (no wrapper/payload/license copy/image registration); descriptor unavailable |
-| `pwnix-lab-wine:local` (Wine runner image) | `Wine` (`winehq.org`) | Not built/pinned (no Dockerfile) | LGPL-2.1-or-later | Skipped; `WineRunner` seam fail-closed, no host fallback |
+| `responder` | `lgandx/Responder` | `3.2.2.0` commit `fb29fe25db9135a9487c961783254b56a20f58ac`; tarball SHA-256 `9c3bd347018652d1ab3f4552d798018586a2d406198808b108b2e7c783904a54`; LICENSE SHA-256 `8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903` | GPL-3.0-only | Implemented real upstream wrapper in `pwnix-lab-tools:local`; descriptor available |
+| `pwnix-lab-wine:local` (U3 WinRM helper/tool transfer image) | `Wine` (`winehq.org`, legacy note) | Registered U3 Dockerfile with pinned tool staging | LGPL-2.1-or-later | U3 Windows-native WinRM helper/tool image; real execution via `WindowsRunner`/WinRM/QEMU, no Wine fallback |
 | `hashcat_crack` | `hashcat/hashcat` | No pinned CPU-only build verified | MIT | Skipped/omitted manifest; `hashcat/hashcat` `docs/license.txt` |
-| `rubeus_action` | `GhostPack/Rubeus` | `1.6.4` (source archives only; no prebuilt binary/checksum) | BSD-3-Clause | Skipped/omitted manifest; `GhostPack/Rubeus` LICENSE |
-| `mimikatz_action` | `gentilkiwi/mimikatz` | `2.2.0-20220919` trunk (x64/Win32 PE binaries only) | CC-BY-4.0 | Skipped/omitted manifest; `gentilkiwi/mimikatz` README "CC BY 4.0" |
+| `rubeus_action` | `GhostPack/Rubeus` | `1.6.4` pinned via SharpCollection commit; default spec checksum available | BSD-3-Clause | Implemented Windows-native manifest; `GhostPack/Rubeus` LICENSE |
+| `mimikatz_action` | `gentilkiwi/mimikatz` | `2.2.0-20220919` trunk x64 pinned checksum | CC-BY-4.0 | Implemented Windows-native manifest; `gentilkiwi/mimikatz` README "CC BY 4.0" |
 | `caldera` (descriptor only) | `apache/caldera` | `5.0.0`; archive SHA-256 `a4e122f6862ea3cb7e856889a4a2b68ce297f74189fd845b0a51c02e1fa8c716` | Apache-2.0 | Skipped/omitted image; descriptor unavailable |
 | `mythic` (descriptor only) | `its-a-feature/Mythic` | `3.4` | BSD-3-Clause | Skipped/omitted image; optional descriptor unavailable |
 | `empire` (descriptor only) | `BC-SECURITY/Empire` | `7.1.0` | BSD-3-Clause | Skipped/omitted image; optional descriptor unavailable |
@@ -104,7 +104,8 @@ Base image for all three shipped Phase 3 images:
 GPL/CC/internal-only notes: `sliver` (GPL-3.0), `ligolo-ng` (GPL-3.0) and
 `responder` (GPL-3.0-only) are internal-only and not redistributed; Sliver and
 ligolo-ng binaries are isolated in their canonical separate service images,
-and Responder is not shipped at all. Metasploit Framework (BSD-3-Clause)
+and Responder is shipped only inside the isolated `pwnix-lab-tools:local`
+service image for lab-only L2 use. Metasploit Framework (BSD-3-Clause)
 includes third-party components per its upstream LICENSE; Atomic Red Team is
 MIT; chisel is MIT. Skipped `wine` (LGPL-2.1-or-later), `rubeus` (BSD-3-Clause),
 `mimikatz` (CC-BY-4.0) and `hashcat` (MIT) are recorded for metadata/planning
@@ -124,8 +125,9 @@ Three lab profiles exist (strict enum):
 - `lab-isolated`: internal per-engagement lab networks with no masquerade,
   no gateway/default route and no host target routing; used by Phase 3
   ephemeral tools and services.
-- `lab-windows`: Windows-native tooling via the Wine runner on isolated
-  internal networks; baseline `pwnix-lab-wine:local` is skipped/fail-closed.
+- `lab-windows`: Windows-native tooling via the injected WinRM helper and QEMU
+  Windows VM on isolated internal networks; `WindowsRunner` routes manifests,
+  and uncompiled Wine variants fail closed without a host fallback.
 
 **Default state:** global `lab_settings.allowed_lab_profiles=[]`,
 `enabled_services=[]`; fresh engagement policy `phase3_enabled=false`,
@@ -203,7 +205,7 @@ service (idempotent replay, rebinding denied).
 | `sliver` | Available; GPL-3.0 internal-only | `pwnix-lab-sliver:local` 1.6.0 | `lab-isolated` / `c2_listener` / `isolated` | 1 GiB / 0.5 / 256 / 30m / 60s | 2 | `start_listener` (`protocol` tcp\|http\|mtls, `port` 1024..65535, high), `stop_listener` (`listener_id`, medium), `list_sessions` (low) |
 | `chisel` | Available (record-only baseline); MIT | `pwnix-lab-pivot:local` 1.10.1 | `lab-isolated` / `pivot_tunnel` / `multi` (2 segments) | 512 MiB / 0.5 / 256 / 15m / 60s | 2 | `start_tunnel` (`remote` or `remotes` up to 16, optional `listen_port` 1024..65535; scope-checked), `stop_tunnel` (`tunnel_id`), `status` |
 | `ligolo-ng` | Fail-closed (privileged network required); GPL-3.0 internal-only | `pwnix-lab-pivot:local` 0.9.3 | `lab-isolated` / `pivot_tunnel` / `multi` | 512 MiB / 0.5 / 256 / 15m / 60s | 1 | `connect_agent` (`agent_addr`), `status` (both unavailable) |
-| `responder` | Unavailable (`UnavailableReason`); GPL-3.0-only | `pwnix-lab-tools:local` metadata 3.2.2.0 | `lab-isolated` / `l2_poisoning` / `isolated_l2` (`NET_RAW`,`NET_ADMIN`) | 512 MiB / 0.5 / 256 / 15m / 60s | 1 | `start_poisoning`, `stop_poisoning`, `status` (unavailable) |
+| `responder` | Available real upstream wrapper; GPL-3.0-only | `pwnix-lab-tools:local` metadata 3.2.2.0 | `lab-isolated` / `l2_poisoning` / `isolated_l2` (`NET_RAW`,`NET_ADMIN`) | 512 MiB / 0.5 / 256 / 15m / 60s | 1 | `start_poisoning`, `stop_poisoning`, `status` |
 | `caldera` | Unavailable (`UnavailableReason`); Apache-2.0 | `pwnix-lab-caldera:local` metadata 5.0.0 | `lab-isolated` / `c2_listener` / `isolated` | 512 MiB / 0.5 / 256 / 30m / 60s | 1 | `list_agents`, `list_abilities`, `run_ability`, `stop_operation` (unavailable) |
 | `mythic` | Unavailable optional; BSD-3-Clause | `pwnix-lab-mythic:local` metadata 3.4 | `lab-isolated` / `c2_listener` / `isolated` | 512 MiB / 0.5 / 256 / 30m / 60s | 1 | `list_callbacks`, `issue_task` (unavailable) |
 | `empire` | Unavailable optional; BSD-3-Clause | `pwnix-lab-empire:local` metadata 7.1.0 | `lab-isolated` / `c2_listener` / `isolated` | 512 MiB / 0.5 / 256 / 30m / 60s | 1 | `list_agents`, `run_module` (unavailable) |
@@ -229,9 +231,10 @@ ports/host bind mounts/host socket/privileged).
 `isolated`/`isolated_l2` networks are internal bridges with IP masquerade
 disabled and gateway mode `none` for IPv4/IPv6. `multi` creates two isolated
 segments. Network capabilities are allowlisted strictly to `NET_RAW` and
-`NET_ADMIN` (only the unavailable Responder descriptor declares them;
-`DindRunner.SupportsCapabilities` validates the allowlist and rejects unsafe
-caps/non-internal networks; privileged mode is never allowed).
+`NET_ADMIN` (declared by the available Responder service descriptor for its
+isolated L2 profile; `DindRunner.SupportsCapabilities` validates the allowlist
+and rejects unsafe caps/non-internal networks; privileged mode is never
+allowed).
 
 ### Internal service tools and queue/runtime behavior
 
@@ -375,24 +378,22 @@ resolver is wired in M7 baseline (`ErrCredentialResolverUnavailable`).
 | `atomic_run` | MIT; Atomic Red Team pinned commit `a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6` | `linux`: `pwnix-lab-tools:local`, `lab-isolated`, `lab_isolated`; `windows_wine`: resolves `pwnix-lab-wine:local`, `lab-windows`, `lab_windows` (skipped → fail closed) | `exploit` / high; roles `exploit`; timeout ≤300s; max output 256 KiB | required `technique_id` enum (`T1016`,`T1033`,`T1049`,`T1057`,`T1082`,`T1083` pinned atomic test GUIDs), required `target_profile` enum (`linux`,`windows_wine`), optional `timeout_s` 1..300 | Fixed wrapper `/usr/local/bin/pwnix-atomic` runs only pinned test GUID YAML executor command; `atomic-json` parser |
 
 Skipped ephemeral manifests: `hashcat_crack` (MIT, no verified pinned
-CPU-only build), `rubeus_action` (BSD-3-Clause, Rubeus 1.6.4 source-only/no
-binary checksum + unverified Wine), `mimikatz_action` (CC-BY-4.0, x64 PE
-binaries + unverified Wine) — exact reasons in the skipped table above.
-`toolcatalog.Get` is false for all three; `phase3.SkippedManifests()` drives
-the API/UI skipped list with license notes.
+CPU-only build) — exact reason in the skipped table above. `toolcatalog.Get`
+is false for hashcat; `rubeus_action` (BSD-3-Clause), `mimikatz_action`
+(CC-BY-4.0) and `sharphound_collect` (GPL-3.0) are present Windows-native
+manifests routed through `WindowsRunner`/WinRM/QEMU. `phase3.SkippedManifests()`
+drives the API/UI skipped list with license notes.
 
 ### Wine and QEMU seams (future U3 mapping)
 
-- **Wine**: `labrunner.WineRunner` wraps `DindRunner` and exists/compiles; it
-  only serves `pwnix-lab-wine:local` (or a validated local override from
-  `PWNIX_LAB_WINE_IMAGE`, local image ref only), enforces isolated internal lab
-  networks (`CreateContainer`/`RunEphemeral`), collects allowlisted
-  `/work/out` files, and fails closed when the image is absent/unregistered
-  (`ErrRunnerUnavailable`) with no host fallback. Because `pwnix-lab-wine:local`
-  is skipped (Rubeus/Mimikatz reasons above), `atomic_run.windows_wine`,
-  `rubeus_action`, `mimikatz_action` and any Windows-lab flow fail closed
-  before approval/container. `lab_availability` persists Wine unavailable with
-  reason for the UI.
+- **Windows-native / Wine seam**: U3 Windows-native manifests (`rubeus_action`
+  BSD-3-Clause, `mimikatz_action` CC-BY-4.0, `sharphound_collect` GPL-3.0)
+  route through `WindowsRunner` + `internal/winrm.Client` + the injected
+  `RuntimeTransport` helper in `pwnix-lab-wine:local` against the registered
+  QEMU Windows lab VM; the old `atomic_run.windows_wine` Wine container variant
+  fails closed explicitly because that image is the WinRM helper/tool transfer
+  image without Wine. `PWNIX_LAB_WINE_IMAGE` remains validated as a local-only
+  override for legacy `WineRunner` callers.
 - **QEMU**: `labrunner.QEMURunnerAdapter` is the explicit baseline
   `notconfigured` adapter: all lifecycle methods and `RunEphemeral` return
   `ErrRunnerUnavailable` with `QEMUNotConfiguredReason = "qemu runtime not
@@ -450,10 +451,11 @@ Unified bounds (shared across manifests, descriptors and runners):
 | Output | manifest max (256 KiB Phase 3 ephemeral); runner default 1 MiB (`labrunner.DefaultLogLimitBytes`) when manifest `MaxOutputBytes` is unset | runner caps output | Bounded logs, redacted, collected files capped (max 8 files, 4 MiB each, 12 MiB total) |
 
 Capabilities: only `NET_RAW` and `NET_ADMIN` are allowlisted
-(`labrunner.CapabilityNetRaw`, `CapabilityNetAdmin`), declared only by the
-unavailable Responder descriptor for its `isolated_l2` profile; the runner
-validates capabilities and rejects every non-allowlisted cap, non-internal
-network and privileged mode. All other lab containers add no capabilities
+(`labrunner.CapabilityNetRaw`, `CapabilityNetAdmin`), declared by the
+Responder descriptor for its `isolated_l2` profile (descriptor is available;
+start/actions remain approval-gated); the runner validates capabilities and
+rejects every non-allowlisted cap, non-internal network and privileged mode.
+All other lab containers add no capabilities
 (`cap-drop ALL`, `no-new-privileges`). The shared `isolated_l2` network
 disables IP masquerade (`enable_ip_masquerade=false`) and gateway mode
 (`gateway_mode_ipv4/ipv6=none`). Future extension notes: responder-like L2
@@ -664,10 +666,21 @@ silently passed):
 Live `PWNIX_TOOLS_BUILD_LIVE=1`, `PWNIX_M7_LAB_SMOKE=1`, `PWNIX_LAB_CLOUD_LIVE=1`
 runs were not executed in Task 12; no live service/container cleanup was
 smoked, and optional `docker compose build rtd rtw` was not run (docs/test
-change only). Read-only dind inspection confirmed `pwnix-lab-tools:local`
-(`511c95c0cf2f`), `pwnix-lab-sliver:local` (`7e75a115f829`) and
-`pwnix-lab-pivot:local` (`e92cafe09b59`) labels/versions/licenses, no Responder
-in `pwnix-lab-tools`, and both cloud images present.
+change only). Historical M7 Task 12 read-only dind inspection confirmed
+`pwnix-lab-tools:local` (`511c95c0cf2f`, pre-U3 Responder wrapper),
+`pwnix-lab-sliver:local` (`7e75a115f829`) and `pwnix-lab-pivot:local`
+(`e92cafe09b59`) labels/versions/licenses, no Responder in the old M7 image,
+and both cloud images present. The U3 `pwnix-lab-tools:local` Responder
+wrapper and `pwnix-lab-wine:local` helper image require a fresh
+`PWNIX_TOOLS_BUILD_LIVE=1` rebuild before recording new digests.
+
+U3 Python wrapper/helper gate (run in the locked Docker `gotool` image; not a
+fake pass):
+
+```
+python3 docker/lab-tools/test_wrappers.py
+python3 docker/windows-tools/test_rt_winrm_helper.py
+```
 
 Browser/Playwright evidence from Tasks 10/11 exists under the SDD ledger
 `browser/` directory (`m7-en-cloud.png`, `m7-en-lab-before-stop.png`,

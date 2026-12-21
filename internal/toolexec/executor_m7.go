@@ -1735,12 +1735,14 @@ func (e *Executor) executePhase3(ctx context.Context, req ExecuteRequest, manife
 		return ExecuteResult{}, fmt.Errorf("toolexec: invalid args for %s: %w", manifest.Name, err)
 	}
 	credentialRef, _ := argsObj["credential_ref"].(string)
-	if manifest.UsesCredentials || argvUsesCredentialPlaceholder(finalArgv) {
+	credentialRequired := strings.TrimSpace(credentialRef) != "" || argvUsesCredentialPlaceholder(finalArgv) ||
+		(manifest.UsesCredentials && !manifest.CredentialsOptional)
+	if credentialRequired {
 		if strings.TrimSpace(credentialRef) == "" {
 			e.appendPhase3Event(ctx, req, nil, "phase3_credential_denied", "credential_ref_missing", nil)
 			return ExecuteResult{}, fmt.Errorf("%w: %w: credential_ref is required", ErrDenied, phase3.ErrCredentialResolverUnavailable)
 		}
-		if e.CredentialResolver == nil {
+		if e.effectiveCredentialResolver() == nil {
 			e.appendPhase3Event(ctx, req, nil, "phase3_credential_denied", "credential_resolver_unavailable", nil)
 			return ExecuteResult{}, fmt.Errorf("%w: %w: credentialed phase3 action requires a configured credential resolver", ErrDenied, phase3.ErrCredentialResolverUnavailable)
 		}
@@ -1770,6 +1772,7 @@ func (e *Executor) executePhase3(ctx context.Context, req ExecuteRequest, manife
 	if effective.ImageRef != "" {
 		imageRef = effective.ImageRef
 	}
+	windowsNative := manifest.Class == string(policy.ClassWindowsNative)
 	// QEMU baseline seam: explicit notconfigured error, never host fallback.
 	qemuRequested := strings.Contains(strings.ToLower(imageRef), "qemu")
 	if !qemuRequested {
@@ -1805,23 +1808,17 @@ func (e *Executor) executePhase3(ctx context.Context, req ExecuteRequest, manife
 		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "image_skipped_unavailable", map[string]any{"image_ref": imageRef})
 		return ExecuteResult{}, phase3UnavailableError(fmt.Sprintf("phase3 image %q unavailable (skipped): %s", imageRef, skip.Reason))
 	}
-	if effective.LabProfile == string(domain.LabProfileWindows) {
-		if e.WineRunner == nil {
-			e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "wine_runner_unavailable", map[string]any{"image_ref": imageRef})
-			return ExecuteResult{}, phase3UnavailableError(fmt.Sprintf("wine runner is not configured for image %q", imageRef))
+	if windowsNative {
+		if e.WindowsRunner == nil {
+			e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "windows_runner_unavailable", map[string]any{"image_ref": imageRef})
+			return ExecuteResult{}, phase3UnavailableError(fmt.Sprintf("windows-native runner is not configured for image %q", imageRef))
 		}
-		avail, availErr := e.WineRunner.Available(ctx)
-		if availErr != nil || !avail.Available {
-			reason := avail.Reason
-			if availErr != nil {
-				reason = availErr.Error()
-			}
-			if strings.TrimSpace(reason) == "" {
-				reason = "wine runner unavailable"
-			}
-			e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "wine_runner_unavailable", map[string]any{"image_ref": imageRef})
-			return ExecuteResult{}, phase3UnavailableError(fmt.Sprintf("wine runner unavailable: %s", reason))
-		}
+	} else if effective.LabProfile == string(domain.LabProfileWindows) {
+		// The canonical pwnix-lab-wine image is now the U3 WinRM helper/tool
+		// transfer image, not a Wine runtime. Keep the uncompiled Wine atomic
+		// variant fail-closed with an explicit reason.
+		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "wine_runner_unavailable", map[string]any{"image_ref": imageRef})
+		return ExecuteResult{}, phase3UnavailableError(fmt.Sprintf("phase3 image %q unavailable (skipped): atomic windows_wine requires a verified Wine runtime; pwnix-lab-wine is the Windows WinRM helper image without Wine", imageRef))
 	}
 	if ensurer, ok := e.Sandbox.(ToolImageEnsurer); ok {
 		if err := ensurer.EnsureToolImage(ctx, imageRef); err != nil {
@@ -1834,9 +1831,11 @@ func (e *Executor) executePhase3(ctx context.Context, req ExecuteRequest, manife
 		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "image_unavailable", map[string]any{"image_ref": imageRef})
 		return ExecuteResult{}, phase3UnavailableError(fmt.Sprintf("resolve phase3 image %q id: %v", imageRef, err))
 	}
-	if enabledRunner := e.resolveLabRunner(); enabledRunner == nil {
-		e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "lab_runner_not_configured", nil)
-		return ExecuteResult{}, phase3UnavailableError("phase3 lab runner is not configured")
+	if !windowsNative {
+		if enabledRunner := e.resolveLabRunner(); enabledRunner == nil {
+			e.appendPhase3Event(ctx, req, nil, "phase3_policy_denied", "lab_runner_not_configured", nil)
+			return ExecuteResult{}, phase3UnavailableError("phase3 lab runner is not configured")
+		}
 	}
 	scopeHashJSON, err := canonicalScopeRulesJSON(req.ScopeRules)
 	if err != nil {
@@ -1894,7 +1893,7 @@ func (e *Executor) executePhase3(ctx context.Context, req ExecuteRequest, manife
 
 	runtimeArgv := append([]string(nil), finalArgv...)
 	var credentialRedactSecrets []string
-	if manifest.UsesCredentials {
+	if manifest.UsesCredentials && !windowsNative {
 		prep, prepErr := e.prepareRun(ctx, manifest, argsObj, finalArgv, credentialRef, req.Engagement.ID, inv, req.SessionID)
 		if prepErr != nil {
 			e.appendPhase3Event(ctx, req, &inv, "phase3_credential_denied", "credential_prepare_failed", nil)
@@ -1951,18 +1950,44 @@ func (e *Executor) executePhase3(ctx context.Context, req ExecuteRequest, manife
 		"argv_count":    len(runtimeArgv),
 	}, redactor)
 
-	labRunner := e.resolveLabRunner()
-	network, netErr := labRunner.EnsureLabNetwork(ctx, req.Engagement.ID, effective.LabProfile)
-	if netErr != nil {
-		e.appendPhase3Event(ctx, req, &inv, "phase3_policy_denied", "lab_network_unavailable", nil)
-		return e.failPhase3Invocation(ctx, inv, fmt.Errorf("%w: phase3 lab network unavailable: %v", ErrDenied, netErr))
+	var labRunner Phase3ToolRunner
+	var network sandbox.NetworkInfo
+	if !windowsNative {
+		labRunner = e.resolveLabRunner()
+		var netErr error
+		network, netErr = labRunner.EnsureLabNetwork(ctx, req.Engagement.ID, effective.LabProfile)
+		if netErr != nil {
+			e.appendPhase3Event(ctx, req, &inv, "phase3_policy_denied", "lab_network_unavailable", nil)
+			return e.failPhase3Invocation(ctx, inv, fmt.Errorf("%w: phase3 lab network unavailable: %v", ErrDenied, netErr))
+		}
 	}
 	started := e.now()
 	var (
 		result sandbox.ToolRunResult
 		runErr error
 	)
-	if effective.LabProfile == string(domain.LabProfileWindows) {
+	if windowsNative {
+		tool, winInput, ierr := windowsNativeInputFromArgs(req, manifest.Name, argsObj, timeout)
+		if ierr != nil {
+			e.appendPhase3Event(ctx, req, &inv, "phase3_policy_denied", "windows_tool_mapping_failed", nil)
+			return e.failPhase3Invocation(ctx, inv, fmt.Errorf("%w: %v", ErrDenied, ierr))
+		}
+		wres, werr := e.WindowsRunner.RunApproved(ctx, tool, winInput)
+		runErr = werr
+		if wres != nil {
+			collected := make([]sandbox.CollectedFile, 0, len(wres.Files))
+			for name, data := range wres.Files {
+				collected = append(collected, sandbox.CollectedFile{Path: "/work/out/" + strings.TrimPrefix(name, "/"), Data: data})
+			}
+			result = sandbox.ToolRunResult{
+				ExitCode:       wres.ExitCode,
+				Stdout:         []byte(wres.Output),
+				Stderr:         []byte(wres.Stderr),
+				CollectedFiles: collected,
+				Duration:       e.now().Sub(started),
+			}
+		}
+	} else if effective.LabProfile == string(domain.LabProfileWindows) {
 		execRes, execErr := e.WineRunner.RunEphemeral(ctx, labrunner.EphemeralSpec{
 			EngagementID: req.Engagement.ID,
 			RunID:        inv.RunID,

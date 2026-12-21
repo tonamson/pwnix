@@ -160,6 +160,9 @@ type Config struct {
 	// Services is the U3 long-lived service manager over U1 sessions. Nil
 	// fails closed for U3 session ops and service-profile sessions.
 	Services *services.Manager
+	// WindowsRunner is the U3 Windows-native WinRM/QEMU runner for
+	// rubeus_action/mimikatz_action/sharphound_collect toolexec routing.
+	WindowsRunner *services.WindowsRunner
 	// MaxConcurrentNodes bounds concurrently executing DAG nodes. Zero or
 	// negative is treated as 1 and preserves the M3 serial scheduler; values
 	// >= 2 enable resource-lock-aware parallel dispatch.
@@ -328,6 +331,7 @@ type Engine struct {
 	Phase3Tools    Phase3ToolRuntime
 	LabServices    *labservice.Manager
 	Services       *services.Manager
+	WindowsRunner  *services.WindowsRunner
 
 	// MaxConcurrentNodes bounds concurrent ready-node execution. 0 or 1 uses
 	// the serial M3 scheduler.
@@ -510,6 +514,7 @@ func New(cfg Config) *Engine {
 		Phase3Tools:         cfg.Phase3Tools,
 		LabServices:         cfg.LabServices,
 		Services:            cfg.Services,
+		WindowsRunner:       cfg.WindowsRunner,
 		MaxConcurrentNodes:  cfg.MaxConcurrentNodes,
 		Cleanup:             cfg.Cleanup,
 		VerificationRunner:  cfg.VerificationRunner,

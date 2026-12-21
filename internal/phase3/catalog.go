@@ -106,13 +106,13 @@ func LooksLikeSecretValue(s string) bool {
 // strict JSON schemas and builders.
 func RejectSecretArgs(args map[string]any) error {
 	for key, value := range args {
-		if key == "credential_ref" {
+		if key == "credential_ref" || key == "winrm_credential_ref" {
 			s, ok := value.(string)
 			if !ok || !credentialRefPattern.MatchString(s) {
-				return fmt.Errorf("%w: credential_ref must be an ID-only reference", ErrPlaintextCredentialRejected)
+				return fmt.Errorf("%w: %s must be an ID-only reference", ErrPlaintextCredentialRejected, key)
 			}
 			if LooksLikeSecretValue(s) {
-				return fmt.Errorf("%w: credential_ref must not contain secret-like material", ErrPlaintextCredentialRejected)
+				return fmt.Errorf("%w: %s must not contain secret-like material", ErrPlaintextCredentialRejected, key)
 			}
 			continue
 		}
@@ -338,6 +338,9 @@ func formatMSFOption(key string, spec MSFOptionSpec, raw any) (string, error) {
 				return "", fmt.Errorf("metasploit option %q contains unsupported characters", key)
 			}
 		}
+		if strings.ContainsAny(s, ";|&$<>\"'\\`{}") {
+			return "", fmt.Errorf("metasploit option %q contains unsupported characters", key)
+		}
 		if spec.Pattern != "" {
 			re, err := regexp.Compile(spec.Pattern)
 			if err != nil {
@@ -351,6 +354,202 @@ func formatMSFOption(key string, spec MSFOptionSpec, raw any) (string, error) {
 	default:
 		return "", fmt.Errorf("metasploit option %q has unknown type", key)
 	}
+}
+
+// MSFExploitModule describes one curated lab-only Metasploit exploit module.
+// Exploit modules are restricted to the U3 long-lived service; the ephemeral
+// metasploit_run scanner manifest keeps its narrower auxiliary-only allowlist.
+type MSFExploitModule struct {
+	ID             string
+	Title          string
+	AllowedOptions map[string]MSFOptionSpec
+}
+
+var msfExploitModules = []MSFExploitModule{
+	{
+		ID:    "exploit/multi/http/log4shell_header_injection",
+		Title: "Log4Shell HTTP Header Injection (lab)",
+		AllowedOptions: map[string]MSFOptionSpec{
+			"RPORT":     {Type: MSFOptionInt, Min: 1, Max: 65535},
+			"LHOST":     {Type: MSFOptionString, MaxLen: 255},
+			"LPORT":     {Type: MSFOptionInt, Min: 1, Max: 65535},
+			"TARGETURI": {Type: MSFOptionString, MaxLen: 256},
+			"SSL":       {Type: MSFOptionBool},
+			"VERBOSE":   {Type: MSFOptionBool},
+		},
+	},
+	{
+		ID:    "exploit/unix/ftp/vsftpd_234_backdoor",
+		Title: "VSFTPD 2.3.4 Backdoor (lab)",
+		AllowedOptions: map[string]MSFOptionSpec{
+			"RPORT":   {Type: MSFOptionInt, Min: 1, Max: 65535},
+			"LHOST":   {Type: MSFOptionString, MaxLen: 255},
+			"LPORT":   {Type: MSFOptionInt, Min: 1, Max: 65535},
+			"SSL":     {Type: MSFOptionBool},
+			"VERBOSE": {Type: MSFOptionBool},
+		},
+	},
+	{
+		ID:    "exploit/windows/smb/ms17_010_eternalblue",
+		Title: "MS17-010 EternalBlue (lab)",
+		AllowedOptions: map[string]MSFOptionSpec{
+			"RPORT":   {Type: MSFOptionInt, Min: 1, Max: 65535},
+			"LHOST":   {Type: MSFOptionString, MaxLen: 255},
+			"LPORT":   {Type: MSFOptionInt, Min: 1, Max: 65535},
+			"THREADS": {Type: MSFOptionInt, Min: 1, Max: 16},
+			"TIMEOUT": {Type: MSFOptionInt, Min: 1, Max: 60},
+			"VERBOSE": {Type: MSFOptionBool},
+		},
+	},
+}
+
+var msfExploitModuleMap = func() map[string]MSFExploitModule {
+	m := make(map[string]MSFExploitModule, len(msfExploitModules))
+	for _, mod := range msfExploitModules {
+		m[mod.ID] = mod
+	}
+	return m
+}()
+
+var msfExploitPayloads = []string{
+	"windows/x64/meterpreter/reverse_tcp",
+	"windows/x64/shell/reverse_tcp",
+	"linux/x64/meterpreter/reverse_tcp",
+	"linux/x64/shell/reverse_tcp",
+}
+
+// MSFExploitModuleIDs returns the curated lab exploit module enum in sorted order.
+func MSFExploitModuleIDs() []string {
+	out := make([]string, 0, len(msfExploitModules))
+	for _, mod := range msfExploitModules {
+		out = append(out, mod.ID)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// LookupMSFExploitModule resolves a curated lab exploit module.
+func LookupMSFExploitModule(id string) (MSFExploitModule, bool) {
+	if id == "" || strings.HasPrefix(id, "-") || strings.ContainsAny(id, " \t\r\n;|&$`\"'\\") {
+		return MSFExploitModule{}, false
+	}
+	mod, ok := msfExploitModuleMap[id]
+	if !ok {
+		return MSFExploitModule{}, false
+	}
+	cp := mod
+	cp.AllowedOptions = make(map[string]MSFOptionSpec, len(mod.AllowedOptions))
+	for k, v := range mod.AllowedOptions {
+		cp.AllowedOptions[k] = v
+	}
+	return cp, true
+}
+
+// MSFExploitPayloadIDs returns the curated lab payload allowlist.
+func MSFExploitPayloadIDs() []string {
+	return append([]string(nil), msfExploitPayloads...)
+}
+
+// MSFExploitPayloads is an alias for MSFExploitPayloadIDs.
+func MSFExploitPayloads() []string { return MSFExploitPayloadIDs() }
+
+// LookupMSFExploitPayload reports whether payload is in the curated allowlist.
+func LookupMSFExploitPayload(payload string) bool {
+	return ValidateMSFExploitPayload(payload) == nil
+}
+
+// ValidateMSFExploitPayload validates a curated lab payload name.
+func ValidateMSFExploitPayload(payload string) error {
+	for _, allowed := range msfExploitPayloads {
+		if payload == allowed {
+			return nil
+		}
+	}
+	return fmt.Errorf("metasploit payload %q is not in the curated lab allowlist", payload)
+}
+
+// ValidateMSFExploitOptions validates options for a curated lab exploit module
+// and returns deterministic sorted KEY=value entries plus the effective target
+// port (RPORT, default 80).
+func ValidateMSFExploitOptions(moduleID string, options map[string]any) ([]string, int, error) {
+	mod, ok := LookupMSFExploitModule(moduleID)
+	if !ok {
+		return nil, 0, fmt.Errorf("metasploit module %q is not in the curated allowlist", moduleID)
+	}
+	if len(options) > 16 {
+		return nil, 0, fmt.Errorf("metasploit options exceed 16 entries")
+	}
+	keys := make([]string, 0, len(options))
+	for k := range options {
+		if _, ok := mod.AllowedOptions[k]; !ok {
+			return nil, 0, fmt.Errorf("metasploit option %q is not allowlisted for module %q", k, moduleID)
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]string, 0, len(keys))
+	port := 80
+	for _, key := range keys {
+		formatted, err := formatMSFOption(key, mod.AllowedOptions[key], options[key])
+		if err != nil {
+			return nil, 0, err
+		}
+		if LooksLikeSecretValue(formatted) {
+			return nil, 0, fmt.Errorf("%w: metasploit option %q contains secret-like material", ErrPlaintextCredentialRejected, key)
+		}
+		if key == "RPORT" {
+			n, _ := intValue(options[key])
+			port = int(n)
+		}
+		if key == "LHOST" {
+			host, ok := options[key].(string)
+			if !ok || strings.ContainsAny(host, " /?#@") {
+				return nil, 0, fmt.Errorf("metasploit option %q must be a plain host or IP", key)
+			}
+		}
+		out = append(out, key+"="+formatted)
+	}
+	return out, port, nil
+}
+
+// ResponderInterfaceNames returns the allowlisted capture interfaces for the
+// Responder service profile.
+func ResponderInterfaceNames() []string { return []string{"eth0", "eth1"} }
+
+// ParseResponderHashes is an alias for ExtractResponderHashes.
+func ParseResponderHashes(output string) []ResponderHash { return ExtractResponderHashes(output) }
+
+// ResponderHash is one NTLM hash extracted from Responder output.
+type ResponderHash struct {
+	User    string
+	Domain  string
+	Format  string // netntlmv2 | netntlm
+	RawHash string
+}
+
+var (
+	responderNTLMv2Re = regexp.MustCompile(`([A-Za-z0-9._-]+)::([^:\s]+):([0-9A-Fa-f]{16}):([0-9A-Fa-f]{32}):([0-9A-Fa-f]+(?::[0-9A-Fa-f]+)*)`)
+	responderNTLMv1Re = regexp.MustCompile(`([A-Za-z0-9._-]+):::([0-9A-Fa-f]{16}):([0-9A-Fa-f]{32}):([0-9A-Fa-f]+)`)
+)
+
+// ExtractResponderHashes extracts bounded NTLMv2/NTLMv1 logon hashes from
+// Responder log output. The raw hash lines are returned for transient vault
+// storage and must be redacted from all persisted logs/artifacts/events.
+func ExtractResponderHashes(output string) []ResponderHash {
+	var out []ResponderHash
+	for _, m := range responderNTLMv2Re.FindAllStringSubmatch(output, 32) {
+		out = append(out, ResponderHash{
+			User: m[1], Domain: m[2], Format: "netntlmv2",
+			RawHash: fmt.Sprintf("%s::%s:%s:%s:%s", m[1], m[2], m[3], m[4], m[5]),
+		})
+	}
+	for _, m := range responderNTLMv1Re.FindAllStringSubmatch(output, 32) {
+		out = append(out, ResponderHash{
+			User: m[1], Format: "netntlm",
+			RawHash: fmt.Sprintf("%s:::%s:%s:%s", m[1], m[2], m[3], m[4]),
+		})
+	}
+	return out
 }
 
 func intValue(v any) (int64, error) {
@@ -614,12 +813,11 @@ func ValidateAtomicTargetProfile(profile string) (string, error) {
 // HashcatUnavailableReason records why hashcat_crack/rt-hashcat is omitted.
 const HashcatUnavailableReason = "hashcat_crack omitted: no pinned CPU-only hashcat build verified on the pinned Alpine 3.22 image (hashcat is absent from Alpine 3.22 repositories and no verified OpenCL CPU runtime/build smoke passed); no manifest, image wrapper or lazy image registration until verified"
 
-// ResponderUnavailableReason records why Responder is omitted from Phase 3
-// images/descriptors. Upstream Responder.py refuses to run as non-root and
-// opens log handlers under its root-owned install tree at import, which is
-// incompatible with hardened lab containers (uid 65532, read-only rootfs, no
-// added capabilities).
-const ResponderUnavailableReason = "responder omitted: upstream Responder.py exits unless run as root and opens log handlers under root-owned /opt/responder/logs at import; hardened lab containers run as uid 65532 with read-only rootfs and no added capabilities, so no wrapper, payload, license copy, manifest or image registration is provided until a verified non-root-compatible path exists"
+// ResponderUnavailableReason is empty: the pinned Responder 3.2.2.0 upstream
+// tree is shipped with a real non-root wrapper (writes its logs/DB in /work and
+// delegates to the real Responder.py) in pwnix-lab-tools:local. Kept as an
+// exported symbol for legacy descriptor compatibility.
+const ResponderUnavailableReason = ""
 
 // Unavailable image reasons shared by sandbox image skip metadata and
 // labservice descriptors so skipped services fail closed with matching text.
@@ -776,6 +974,7 @@ var rubeusActions = []RubeusAction{
 	{Action: "asreproast", ApprovalClass: "credential_dump", RequiresCredentials: false, Description: "AS-REP roast accounts without preauth"},
 	{Action: "s4u", ApprovalClass: "credential_dump", RequiresCredentials: true, Description: "S4U constrained delegation abuse"},
 	{Action: "ptt", ApprovalClass: "credential_dump", RequiresCredentials: true, Description: "Pass-the-ticket"},
+	{Action: "tgtdeleg", ApprovalClass: "credential_dump", RequiresCredentials: false, Description: "TGT delegation abuse"},
 	{Action: "dump", ApprovalClass: "credential_dump", RequiresCredentials: false, Description: "Dump Kerberos tickets from logon sessions"},
 }
 
@@ -985,16 +1184,6 @@ var skippedManifests = []SkippedManifest{
 		Name:     "hashcat_crack",
 		ImageRef: ImageLabTools,
 		Reason:   HashcatUnavailableReason,
-	},
-	{
-		Name:     "rubeus_action",
-		ImageRef: ImageLabWine,
-		Reason:   "rubeus_action omitted: GhostPack/Rubeus 1.6.4 publishes only source archives (no prebuilt Rubeus.exe binary or upstream checksum), and the requested pwnix-lab-wine:local runtime could not be verified on the arm64 dind baseline; no manifest/wrapper/image registration until verified",
-	},
-	{
-		Name:     "mimikatz_action",
-		ImageRef: ImageLabWine,
-		Reason:   "mimikatz_action omitted: pwnix-lab-wine:local could not be verified on the arm64 dind baseline (Mimikatz 2.2.0-20220919 trunk ships x64/Win32 PE binaries only; no verified arm64/x86_64 Wine runtime smoke passed); no manifest/wrapper/image registration until verified",
 	},
 }
 

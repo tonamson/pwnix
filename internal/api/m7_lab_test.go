@@ -253,7 +253,7 @@ func TestM7LabSettingsDefaultsCatalogAndFailClosedAvailability(t *testing.T) {
 	require.Equal(t, "GPL-3.0-only", responder["license"])
 	require.Contains(t, responder["license_note"], "Responder")
 	require.Equal(t, false, responder["availability"])
-	require.Equal(t, phase3.ResponderUnavailableReason, responder["availability_reason"])
+	require.Contains(t, responder["availability_reason"], "availability unknown: no persisted lab_availability row for image pwnix-lab-tools:local")
 
 	for name, reason := range map[string]string{
 		"caldera": phase3.CalderaUnavailableReason,
@@ -297,8 +297,10 @@ func TestM7LabSettingsDefaultsCatalogAndFailClosedAvailability(t *testing.T) {
 	require.Equal(t, phase3.HashcatUnavailableReason, bySkipped["hashcat_crack"]["reason"])
 	require.Equal(t, "MIT", bySkipped["hashcat_crack"]["license"])
 	require.Contains(t, bySkipped["hashcat_crack"]["license_note"], "hashcat")
-	require.Contains(t, bySkipped["rubeus_action"]["reason"], "Rubeus")
-	require.Contains(t, bySkipped["mimikatz_action"]["reason"], "Mimikatz")
+	_, rubeusSkipped := bySkipped["rubeus_action"]
+	require.False(t, rubeusSkipped, "U3 windows-native manifest is no longer skipped")
+	_, mimikatzSkipped := bySkipped["mimikatz_action"]
+	require.False(t, mimikatzSkipped, "U3 windows-native manifest is no longer skipped")
 
 	// Persisted availability overlays override missing rows while descriptor
 	// unavailable reasons and fail-closed privileged/runner rules still win.
@@ -323,8 +325,8 @@ func TestM7LabSettingsDefaultsCatalogAndFailClosedAvailability(t *testing.T) {
 	seedLabAvailability(t, env.Store, domain.LabAvailabilityKindImage, "pwnix-lab-tools:local", true, "")
 	resp, data = doJSON(t, http.MethodGet, base, env.Token, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
-	require.Equal(t, false, labDescriptorByName(t, data, "responder")["availability"])
-	require.Equal(t, phase3.ResponderUnavailableReason, labDescriptorByName(t, data, "responder")["availability_reason"])
+	require.Equal(t, true, labDescriptorByName(t, data, "responder")["availability"])
+	require.Equal(t, "", labDescriptorByName(t, data, "responder")["availability_reason"])
 	ligolo = labDescriptorByName(t, data, "ligolo-ng")
 	require.Equal(t, false, ligolo["availability"])
 	require.Contains(t, ligolo["availability_reason"], "privileged network")

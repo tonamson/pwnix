@@ -43,6 +43,11 @@ type Controller struct {
 
 var safeIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
+// gatewayVersionMu serializes snapshot version allocation/persistence across
+// Controller instances in this process; rtnet rejects non-increasing versions,
+// so concurrent restarted/parallel controllers must not reuse a version.
+var gatewayVersionMu sync.Mutex
+
 func (c *Controller) now() time.Time {
 	if c != nil && c.Now != nil {
 		return c.Now().UTC()
@@ -116,6 +121,15 @@ func (c *Controller) loadAllPolicies(ctx context.Context) (map[string]SegmentPol
 			maxVersion = row.Version
 		}
 	}
+	// Include the persisted global high-water mark so version continuity
+	// survives deleting the final segment policy row and process restarts.
+	globalVersion, err := c.Store.GetRTNetSnapshotVersion(ctx)
+	if err != nil {
+		return nil, 0, fmt.Errorf("gateway: load snapshot version: %w", err)
+	}
+	if globalVersion > maxVersion {
+		maxVersion = globalVersion
+	}
 	return out, maxVersion, nil
 }
 
@@ -166,13 +180,19 @@ func buildSnapshot(policies map[string]SegmentPolicy, version int64) (rtnet.Poli
 
 // PushSegment stores/replaces one engagement segment policy and pushes the
 // complete merged snapshot. On push failure no new row/version is persisted
-// so the last-good snapshot remains authoritative.
+// so the last-good snapshot remains authoritative. The HTTP push precedes the
+// local SQLite commit; if the DB write fails after a successful push the
+// controller returns an error and fails closed (the next push recomputes
+// version from the persisted high-water mark, which requires operator
+// reconciliation against the rtnet instance rather than silently regressing).
 func (c *Controller) PushSegment(ctx context.Context, p SegmentPolicy) (int64, error) {
 	if err := c.requireDeps(); err != nil {
 		return 0, err
 	}
 	c.Mu.Lock()
 	defer c.Mu.Unlock()
+	gatewayVersionMu.Lock()
+	defer gatewayVersionMu.Unlock()
 	if p.Rate == (rtnet.RatePolicy{}) {
 		d := l3policy.Defaults()
 		p.Rate = rtnet.RatePolicy{
@@ -216,6 +236,12 @@ func (c *Controller) PushSegment(ctx context.Context, p SegmentPolicy) (int64, e
 	}); err != nil {
 		return 0, fmt.Errorf("gateway: persist segment policy: %w", err)
 	}
+	if err := c.Store.AdvanceRTNetSegmentPolicyVersions(ctx, version, c.now()); err != nil {
+		return 0, fmt.Errorf("gateway: record pushed policy version: %w", err)
+	}
+	if err := c.Store.AdvanceRTNetSnapshotVersion(ctx, version, c.now()); err != nil {
+		return 0, fmt.Errorf("gateway: record snapshot version: %w", err)
+	}
 	return version, nil
 }
 
@@ -232,6 +258,8 @@ func (c *Controller) RemoveSegment(ctx context.Context, engagementID, segmentID 
 	}
 	c.Mu.Lock()
 	defer c.Mu.Unlock()
+	gatewayVersionMu.Lock()
+	defer gatewayVersionMu.Unlock()
 	policies, maxVersion, err := c.loadAllPolicies(ctx)
 	if err != nil {
 		return 0, err
@@ -267,6 +295,12 @@ func (c *Controller) RemoveSegment(ctx context.Context, engagementID, segmentID 
 	if err := c.Store.DeleteRTNetSegmentPolicy(ctx, engagementID, segmentID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return 0, fmt.Errorf("gateway: delete segment policy: %w", err)
 	}
+	if err := c.Store.AdvanceRTNetSegmentPolicyVersions(ctx, version, c.now()); err != nil {
+		return 0, fmt.Errorf("gateway: record pushed policy version: %w", err)
+	}
+	if err := c.Store.AdvanceRTNetSnapshotVersion(ctx, version, c.now()); err != nil {
+		return 0, fmt.Errorf("gateway: record snapshot version: %w", err)
+	}
 	return version, nil
 }
 
@@ -280,56 +314,73 @@ func (c *Controller) DrainAudit(ctx context.Context, engagementID string) (int, 
 	if !safeIDRe.MatchString(engagementID) {
 		return 0, errors.New("gateway: invalid engagement id")
 	}
-	cursor, err := c.Store.GetRTNetAuditCursor(ctx, engagementID)
-	if err != nil {
-		return 0, err
-	}
-	entries, nextSeq, err := c.Admin.AuditSince(ctx, cursor)
-	if err != nil {
-		_, _ = c.Store.AppendEvent(ctx, domain.Event{
-			Ts: c.now(), Kind: "l3_audit_read_failed", ActorType: domain.EventActorSystem,
-			ActorID: engagementID, PayloadJSON: fmt.Sprintf(`{"engagement_id":%q,"error":"audit_read_failed"}`, engagementID),
-		})
-		return 0, fmt.Errorf("gateway: read rtnet audit: %w", err)
-	}
+	// Serialize drains with other controller mutations so concurrent callers
+	// for the same engagement cannot duplicate events or interleave cursor
+	// reads. The store CAS below also protects multiple Controller instances
+	// sharing the same SQLite store.
+	c.Mu.Lock()
+	defer c.Mu.Unlock()
 	redactor := vault.NewRedactor()
 	if c.Redactor != nil {
 		redactor = c.Redactor.Clone()
 	}
-	events := make([]domain.Event, 0, len(entries))
-	for _, entry := range entries {
-		if entry.EngagementID != "" && entry.EngagementID != engagementID {
-			continue
+	for attempt := 0; attempt < 8; attempt++ {
+		cursor, err := c.Store.GetRTNetAuditCursor(ctx, engagementID)
+		if err != nil {
+			return 0, err
 		}
-		payload := map[string]any{
-			"engagement_id": entry.EngagementID,
-			"segment":       entry.Segment,
-			"src_ip":        entry.SrcIP,
-			"dst_ip":        entry.DstIP,
-			"dst_port":      entry.DstPort,
-			"protocol":      entry.Protocol,
-			"action":        entry.Action,
-			"reason":        entry.Reason,
-			"rule":          entry.Rule,
-			"seq":           entry.Seq,
+		entries, nextSeq, err := c.Admin.AuditSince(ctx, cursor)
+		if err != nil {
+			_, _ = c.Store.AppendEvent(ctx, domain.Event{
+				Ts: c.now(), Kind: "l3_audit_read_failed", ActorType: domain.EventActorSystem,
+				ActorID: engagementID, PayloadJSON: fmt.Sprintf(`{"engagement_id":%q,"error":"audit_read_failed"}`, engagementID),
+			})
+			return 0, fmt.Errorf("gateway: read rtnet audit: %w", err)
 		}
-		raw, _ := json.Marshal(payload)
-		events = append(events, domain.Event{
-			Ts:          c.now(),
-			Kind:        "network_flow",
-			ActorType:   domain.EventActorSystem,
-			ActorID:     "rtnet",
-			PayloadJSON: redactor.RedactString(string(raw)),
-		})
+		events := make([]domain.Event, 0, len(entries))
+		seenSeq := map[int64]bool{}
+		for _, entry := range entries {
+			if entry.EngagementID != "" && entry.EngagementID != engagementID {
+				continue
+			}
+			if entry.Seq <= cursor || seenSeq[entry.Seq] {
+				continue
+			}
+			seenSeq[entry.Seq] = true
+			payload := map[string]any{
+				"engagement_id": entry.EngagementID,
+				"segment":       entry.Segment,
+				"src_ip":        entry.SrcIP,
+				"dst_ip":        entry.DstIP,
+				"dst_port":      entry.DstPort,
+				"protocol":      entry.Protocol,
+				"action":        entry.Action,
+				"reason":        entry.Reason,
+				"rule":          entry.Rule,
+				"seq":           entry.Seq,
+			}
+			raw, _ := json.Marshal(payload)
+			events = append(events, domain.Event{
+				Ts:          c.now(),
+				Kind:        "network_flow",
+				ActorType:   domain.EventActorSystem,
+				ActorID:     "rtnet",
+				PayloadJSON: redactor.RedactString(string(raw)),
+			})
+		}
+		if len(events) == 0 && nextSeq == cursor {
+			return 0, nil
+		}
+		if nextSeq < cursor {
+			nextSeq = cursor
+		}
+		if err := c.Store.AppendEventsAndAdvanceRTNetCursorCAS(ctx, engagementID, cursor, events, nextSeq); err != nil {
+			if errors.Is(err, store.ErrConflict) {
+				continue
+			}
+			return 0, fmt.Errorf("gateway: append audit events: %w", err)
+		}
+		return len(events), nil
 	}
-	if len(events) == 0 && nextSeq == cursor {
-		return 0, nil
-	}
-	if nextSeq < cursor {
-		nextSeq = cursor
-	}
-	if err := c.Store.AppendEventsAndAdvanceRTNetCursor(ctx, engagementID, events, nextSeq); err != nil {
-		return 0, fmt.Errorf("gateway: append audit events: %w", err)
-	}
-	return len(events), nil
+	return 0, errors.New("gateway: drain audit cursor contention")
 }

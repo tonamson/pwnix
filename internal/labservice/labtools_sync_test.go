@@ -58,15 +58,14 @@ func TestDescriptorImageAvailabilitySyncWithLabToolsRegistry(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, phase3.PivotLigoloVersion, ligolo.Version)
 
-	// Skipped descriptors fail closed with metadata aligned to phase3 skip
-	// reasons; Responder is omitted from the tools image/wrapper and marked
-	// unavailable with its verified license.
+	// Responder is now backed by the real pinned wrapper and upstream source.
 	responder, ok := LookupDescriptor("responder")
 	require.True(t, ok)
 	require.Equal(t, phase3.ResponderPinnedVersion, responder.Version)
 	require.Equal(t, "GPL-3.0-only", responder.License)
-	require.Equal(t, phase3.ResponderUnavailableReason, responder.UnavailableReason)
-	require.Contains(t, responder.UnavailableReason, "root")
+	require.Empty(t, responder.UnavailableReason)
+	require.Contains(t, responder.Capabilities, "NET_RAW")
+	require.Contains(t, responder.Capabilities, "NET_ADMIN")
 	for name, want := range map[string]string{
 		"caldera": phase3.CalderaUnavailableReason,
 		"mythic":  phase3.MythicUnavailableReason,
@@ -79,10 +78,11 @@ func TestDescriptorImageAvailabilitySyncWithLabToolsRegistry(t *testing.T) {
 		require.True(t, skipped, name)
 		require.Equal(t, skip.Reason, d.UnavailableReason, name)
 	}
-	// Responder wrapper/payload are absent from the verified tools image spec.
+	// U3 extended the canonical tools image with the bounded Responder wrapper
+	// while the legacy M7 descriptor remains unavailable for its own adapter.
 	toolsSpec, ok := sandbox.LookupToolImage(phase3.ImageLabTools)
 	require.True(t, ok)
-	require.NotContains(t, toolsSpec.BuildFiles, "lab-tools/rt-responder")
+	require.Contains(t, toolsSpec.BuildFiles, "lab-tools/rt-responder")
 	_, manifestPresent := toolcatalog.Get("responder_action")
 	require.False(t, manifestPresent, "Responder must not be registered as a manifest")
 }

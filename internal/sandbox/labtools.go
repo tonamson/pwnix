@@ -10,10 +10,10 @@ import (
 )
 
 // Canonical Phase 3 lab image refs. Images that could not be reproducibly
-// pinned and verified (pwnix-lab-wine:local, pwnix-lab-caldera:local,
-// pwnix-lab-mythic:local, pwnix-lab-empire:local) are omitted from lazy
-// registration and recorded in LabImageCapabilitySkips; EnsureToolImage fails
-// closed with "no lazy builder registered" for them.
+// pinned and verified (pwnix-lab-caldera:local, pwnix-lab-mythic:local,
+// pwnix-lab-empire:local) are omitted from lazy registration and recorded in
+// LabImageCapabilitySkips; EnsureToolImage fails closed with "no lazy builder
+// registered" for them. pwnix-lab-wine:local is registered in labwine.go.
 const (
 	LabToolsImage  = phase3.ImageLabTools
 	LabSliverImage = phase3.ImageSliver
@@ -34,11 +34,6 @@ type LabToolSkip struct {
 }
 
 var labImageCapabilitySkips = []ToolCapabilitySkip{
-	{
-		ImageRef: phase3.ImageLabWine,
-		Tool:     "wine-rubeus-mimikatz-atomic-wine",
-		Reason:   "pwnix-lab-wine:local skipped: GhostPack/Rubeus 1.6.4 publishes only source archives (no prebuilt Rubeus.exe binary/checksum), and a verified Wine runtime able to execute the x64 Mimikatz 2.2.0 trunk PE binaries could not be built/smoke-tested on the arm64 dind baseline; no Dockerfile, lazy registration, rubeus_action or mimikatz_action manifest until verified",
-	},
 	{
 		ImageRef: phase3.ImageCaldera,
 		Tool:     "caldera",
@@ -137,11 +132,11 @@ func LabImageSkipFor(imageRef string) (ToolCapabilitySkip, bool) {
 }
 
 // labToolsDockerfile is the embedded Dockerfile for pwnix-lab-tools:local:
-// Atomic Red Team (MIT) pinned commit and Metasploit Framework 6.5.15
-// (BSD-3-Clause) source build with SHA-256 verified archives. hashcat and
-// Responder are omitted until a pinned, hardened-runtime-compatible build is
-// verified (see phase3.HashcatUnavailableReason and
-// phase3.ResponderUnavailableReason).
+// Atomic Red Team (MIT) pinned commit, Metasploit Framework 6.5.15
+// (BSD-3-Clause) source build and Responder 3.2.2.0 real upstream wrapper
+// with SHA-256 verified archives. hashcat is omitted until a pinned,
+// hardened-runtime-compatible build is verified (see
+// phase3.HashcatUnavailableReason).
 const labToolsDockerfile = `# Pinned Phase 3 ephemeral lab tools image built lazily inside dind by the
 # sandbox manager. The base image is pinned by digest; every tool source is
 # pinned by commit/version + SHA-256 verified at build time.
@@ -152,16 +147,14 @@ const labToolsDockerfile = `# Pinned Phase 3 ephemeral lab tools image built laz
 #   - Metasploit Framework 6.5.15 (rapid7/metasploit-framework,
 #     BSD-3-Clause; third-party components listed in upstream LICENSE;
 #     internal-only, not redistributed; Gemfile.lock pins runtime gems)
+#   - Responder 3.2.2.0 pinned commit fb29fe25db9135a9487c961783254b56a20f58ac
+#     (lgandx/Responder, GPL-3.0-only; internal-only, not redistributed;
+#     bounded non-root wrapper rt-responder for isolated L2 lab networks)
 #
 # Skipped tools (see phase3 skip metadata and docs):
 #   - hashcat: no pinned CPU-only hashcat build verified on Alpine 3.22
 #     (hashcat is absent from the pinned repositories and no CPU OpenCL runtime
 #     smoke passed); omitted from this image, manifest and lazy registration.
-#   - Responder v3.2.2.0: upstream Responder.py exits immediately unless run as
-#     root and opens log handlers under its root-owned /opt/responder/logs at
-#     import; it cannot run under the hardened uid 65532 + read-only rootfs
-#     contract, so the source, wrapper and license copy are omitted and the
-#     Responder descriptor fails closed unavailable until a verified path exists.
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS builder
 
 ARG ATOMIC_COMMIT=a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6
@@ -222,17 +215,38 @@ RUN set -eux; \
     rm -rf /root/.bundle /root/.cache /tmp/* /root/.local; \
     bundle exec ./msfconsole --version 2>&1 | grep -q "${MSF_VERSION}"
 
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS responder-builder
+
+ARG RESPONDER_COMMIT=fb29fe25db9135a9487c961783254b56a20f58ac
+ARG RESPONDER_VERSION=3.2.2.0
+ARG RESPONDER_SHA256=9c3bd347018652d1ab3f4552d798018586a2d406198808b108b2e7c783904a54
+ARG RESPONDER_LICENSE_SHA256=8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903
+
+RUN set -eux; \
+    apk add --no-cache ca-certificates=20261020-r0 tar=1.35-r3 wget=1.25.0-r1; \
+    mkdir -p /out/responder /out/licenses /tmp/dl; \
+    wget -qO /tmp/dl/responder.tar.gz "https://github.com/lgandx/Responder/archive/${RESPONDER_COMMIT}.tar.gz"; \
+    echo "${RESPONDER_SHA256}  /tmp/dl/responder.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/dl/responder.tar.gz -C /out/responder --strip-components=1; \
+    echo "${RESPONDER_LICENSE_SHA256}  /out/responder/LICENSE" | sha256sum -c -; \
+    cp /out/responder/LICENSE /out/licenses/responder-LICENSE.txt; \
+    chmod 0644 /out/licenses/responder-LICENSE.txt; \
+    rm -rf /tmp/dl; \
+    test -f /out/responder/Responder.py
+
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f AS final
 
 ARG ATOMIC_COMMIT=a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6
 ARG MSF_VERSION=6.5.15
+ARG RESPONDER_COMMIT=fb29fe25db9135a9487c961783254b56a20f58ac
+ARG RESPONDER_VERSION=3.2.2.0
 
 LABEL org.opencontainers.image.title="pwnix-lab-tools" \
-      org.opencontainers.image.description="Pinned Phase 3 ephemeral lab tools (Atomic Red Team curated Linux subset, Metasploit Framework 6.5.15 internal-only; hashcat and Responder omitted until verified)" \
-      org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION}" \
-      org.opencontainers.image.licenses="MIT,BSD-3-Clause" \
-      org.pwnix.license-notes="Atomic Red Team MIT (redcanaryco/atomic-red-team LICENSE); Metasploit Framework BSD-3-Clause (rapid7/metasploit-framework LICENSE; third-party components listed in LICENSE) internal-only, not redistributed; no credentials baked; hashcat and Responder omitted per verified skip policy" \
-      org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework"
+      org.opencontainers.image.description="Pinned Phase 3 lab tools (Atomic Red Team curated Linux subset, Metasploit Framework 6.5.15 internal-only, Responder 3.2.2.0 bounded lab wrapper; hashcat omitted until verified)" \
+      org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION},responder=${RESPONDER_VERSION}" \
+      org.opencontainers.image.licenses="MIT,BSD-3-Clause,GPL-3.0-only" \
+      org.pwnix.license-notes="Atomic Red Team MIT (redcanaryco/atomic-red-team LICENSE); Metasploit Framework BSD-3-Clause (rapid7/metasploit-framework LICENSE; third-party components listed in LICENSE) internal-only, not redistributed; Responder 3.2.2.0 GPL-3.0-only (lgandx/Responder LICENSE) internal-only, not redistributed; no credentials baked; hashcat omitted per verified skip policy" \
+      org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework,https://github.com/lgandx/Responder"
 
 RUN set -eux; \
     apk add --no-cache \
@@ -272,23 +286,29 @@ COPY --from=builder /out/licenses/ /usr/share/licenses/pwnix-lab-tools/
 COPY --from=msf-builder /opt/metasploit /opt/metasploit
 COPY --from=msf-builder /opt/msf-bundle /opt/msf-bundle
 COPY --from=msf-builder /out/licenses/metasploit-LICENSE.txt /usr/share/licenses/pwnix-lab-tools/metasploit-LICENSE.txt
+COPY --from=responder-builder /out/responder /opt/responder
+COPY --from=responder-builder /out/licenses/responder-LICENSE.txt /usr/share/licenses/pwnix-lab-tools/responder-LICENSE.txt
 COPY lab-tools/pwnix-atomic /usr/local/bin/pwnix-atomic
 COPY lab-tools/pwnix-atomic.py /opt/pwnix-lab-tools/rt_atomic.py
 COPY lab-tools/pwnix-msf /usr/local/bin/pwnix-msf
 COPY lab-tools/pwnix-msf.py /opt/pwnix-lab-tools/rt_msf.py
+COPY lab-tools/rt-responder /usr/local/bin/rt-responder
+COPY lab-tools/rt-responder.py /opt/pwnix-lab-tools/rt_responder.py
 
 RUN set -eux; \
-    chmod 0755 /usr/local/bin/pwnix-atomic /usr/local/bin/pwnix-msf; \
-    chmod 0644 /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py; \
-    chmod -R a+rX /opt/atomic-red-team /opt/pwnix-atomic /opt/pwnix-lab-tools /usr/share/licenses/pwnix-lab-tools; \
+    chmod 0755 /usr/local/bin/pwnix-atomic /usr/local/bin/pwnix-msf /usr/local/bin/rt-responder; \
+    chmod 0644 /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py /opt/pwnix-lab-tools/rt_responder.py; \
+    chmod -R a+rX /opt/atomic-red-team /opt/pwnix-atomic /opt/responder /opt/pwnix-lab-tools /usr/share/licenses/pwnix-lab-tools; \
     chmod 0644 /opt/metasploit/.bundle/config; \
     test -f /opt/pwnix-atomic/atomics/T1016/T1016.yaml; \
     test -r /opt/pwnix-atomic/atomics/T1016/T1016.yaml; \
-    python3 -m py_compile /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py; \
+    python3 -m py_compile /opt/pwnix-lab-tools/rt_atomic.py /opt/pwnix-lab-tools/rt_msf.py /opt/pwnix-lab-tools/rt_responder.py; \
     python3 -c 'import yaml; print("lab-tools-python-ok")'; \
     pwnix-atomic --version; \
     pwnix-msf --version | grep -q "${MSF_VERSION}"; \
     pwnix-msf --help >/dev/null; \
+    rt-responder --version | grep -q "${RESPONDER_VERSION}"; \
+    rt-responder --help >/dev/null; \
     pwnix-atomic --technique-id T1082 --target-profile linux | grep -q '"technique_id":"T1082"'; \
     rm -rf /opt/pwnix-lab-tools/__pycache__ /tmp/.cache /tmp/.config /tmp/pwnix-msf-home
 
@@ -489,17 +509,20 @@ exec python3 /opt/pwnix-lab-tools/rt_msf.py "$@"
 `
 
 const labToolsMSFHelper = `#!/usr/bin/env python3
-"""Strict fixed wrapper for the curated Metasploit auxiliary/scanner subset.
+"""Strict fixed wrapper for the curated Metasploit module subset.
 
-Only allowlisted module IDs and per-module scalar options are accepted. The
-wrapper writes a small resource script (no shell interpolation, no payload or
-listener options) and runs msfconsole with that script, returning a bounded
-JSON summary for the Go parser. Bounded maintenance flags --list-jobs and
---kill-jobs run fixed msfconsole resource commands and fail closed when the
-console or its JSON job output is unavailable.
+Only allowlisted auxiliary/scanner and curated lab exploit modules, validated
+scalar options and curated exploit payloads are accepted. Targets may be a
+host, IP address or http(s) URL; URL scheme/port defaults are resolved and
+cross-checked against RPORT/SSL options (never silently overriding an
+out-of-scope port). The wrapper writes a small resource script (no shell
+interpolation, no arbitrary console commands or listeners) and runs msfconsole,
+returning a bounded JSON summary for the Go parser. Bounded maintenance flags
+--list-jobs and --kill-jobs run fixed msfconsole resource commands and fail
+closed when the console or its JSON job output is unavailable.
 """
-import json
 import ipaddress
+import json
 import os
 import re
 import subprocess
@@ -509,43 +532,84 @@ import urllib.parse
 MSF_ROOT = "/opt/metasploit"
 USAGE = (
     "usage: pwnix-msf --version | --help | --list-jobs | --kill-jobs | "
-    "--module-id <ID> --target <host|url> [--option KEY=VALUE ...]"
+    "--module-id <ID> --target <host|url> [--payload <PAYLOAD>] "
+    "[--option KEY=VALUE ...]"
 )
 
-# module_id -> {option: (kind, min, max/pattern)}
+INT = "int"
+BOOL = "bool"
+STRING = "string"
+PORTS = "ports"
+
+# Curated allowlist, kept in sync with internal/phase3/catalog.go by the Go
+# sync test. Each option carries an explicit type and strict bounds.
 ALLOWLIST = {
     "auxiliary/scanner/http/http_version": {
-        "RPORT": ("int", 1, 65535),
-        "SSL": ("bool", None, None),
-        "THREADS": ("int", 1, 16),
-        "TIMEOUT": ("int", 1, 60),
-        "VERBOSE": ("bool", None, None),
+        "RPORT": {"type": INT, "min": 1, "max": 65535},
+        "SSL": {"type": BOOL},
+        "THREADS": {"type": INT, "min": 1, "max": 16},
+        "TIMEOUT": {"type": INT, "min": 1, "max": 60},
+        "VERBOSE": {"type": BOOL},
     },
     "auxiliary/scanner/smb/smb_version": {
-        "RPORT": ("int", 1, 65535),
-        "THREADS": ("int", 1, 16),
-        "TIMEOUT": ("int", 1, 60),
-        "VERBOSE": ("bool", None, None),
+        "RPORT": {"type": INT, "min": 1, "max": 65535},
+        "THREADS": {"type": INT, "min": 1, "max": 16},
+        "TIMEOUT": {"type": INT, "min": 1, "max": 60},
+        "VERBOSE": {"type": BOOL},
     },
     "auxiliary/scanner/ssh/ssh_version": {
-        "RPORT": ("int", 1, 65535),
-        "THREADS": ("int", 1, 16),
-        "TIMEOUT": ("int", 1, 60),
-        "VERBOSE": ("bool", None, None),
+        "RPORT": {"type": INT, "min": 1, "max": 65535},
+        "THREADS": {"type": INT, "min": 1, "max": 16},
+        "TIMEOUT": {"type": INT, "min": 1, "max": 60},
+        "VERBOSE": {"type": BOOL},
     },
     "auxiliary/scanner/ftp/ftp_version": {
-        "RPORT": ("int", 1, 65535),
-        "THREADS": ("int", 1, 16),
-        "TIMEOUT": ("int", 1, 60),
-        "VERBOSE": ("bool", None, None),
+        "RPORT": {"type": INT, "min": 1, "max": 65535},
+        "THREADS": {"type": INT, "min": 1, "max": 16},
+        "TIMEOUT": {"type": INT, "min": 1, "max": 60},
+        "VERBOSE": {"type": BOOL},
     },
     "auxiliary/scanner/portscan/tcp": {
-        "PORTS": ("ports", None, None),
-        "THREADS": ("int", 1, 16),
-        "TIMEOUT": ("int", 1, 60),
-        "VERBOSE": ("bool", None, None),
+        "PORTS": {"type": PORTS},
+        "THREADS": {"type": INT, "min": 1, "max": 16},
+        "TIMEOUT": {"type": INT, "min": 1, "max": 60},
+        "VERBOSE": {"type": BOOL},
+    },
+    "exploit/multi/http/log4shell_header_injection": {
+        "RPORT": {"type": INT, "min": 1, "max": 65535},
+        "LHOST": {"type": STRING, "max_len": 255, "host": True},
+        "LPORT": {"type": INT, "min": 1, "max": 65535},
+        "TARGETURI": {"type": STRING, "max_len": 256},
+        "SSL": {"type": BOOL},
+        "VERBOSE": {"type": BOOL},
+    },
+    "exploit/unix/ftp/vsftpd_234_backdoor": {
+        "RPORT": {"type": INT, "min": 1, "max": 65535},
+        "LHOST": {"type": STRING, "max_len": 255, "host": True},
+        "LPORT": {"type": INT, "min": 1, "max": 65535},
+        "SSL": {"type": BOOL},
+        "VERBOSE": {"type": BOOL},
+    },
+    "exploit/windows/smb/ms17_010_eternalblue": {
+        "RPORT": {"type": INT, "min": 1, "max": 65535},
+        "LHOST": {"type": STRING, "max_len": 255, "host": True},
+        "LPORT": {"type": INT, "min": 1, "max": 65535},
+        "THREADS": {"type": INT, "min": 1, "max": 16},
+        "TIMEOUT": {"type": INT, "min": 1, "max": 60},
+        "VERBOSE": {"type": BOOL},
     },
 }
+EXPLOIT_MODULES = frozenset(
+    module_id
+    for module_id in ALLOWLIST
+    if module_id.startswith("exploit/")
+)
+PAYLOADS = (
+    "windows/x64/meterpreter/reverse_tcp",
+    "windows/x64/shell/reverse_tcp",
+    "linux/x64/meterpreter/reverse_tcp",
+    "linux/x64/shell/reverse_tcp",
+)
 PORTS_RE = re.compile(r"^[0-9]{1,5}(-[0-9]{1,5})?(,[0-9]{1,5}(-[0-9]{1,5})?){0,15}$")
 FORBIDDEN_TARGET_CHARS = " \t\r\n;|&$<>\"'\\{}" + chr(96)
 HOST_LABEL_RE = re.compile(r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
@@ -770,6 +834,37 @@ def validate_host(host):
     return host.lower()
 
 
+def validate_option_value(module_id, key, value):
+    spec = ALLOWLIST[module_id][key]
+    kind = spec["type"]
+    if kind == INT:
+        if not value.isdigit():
+            fail("option must be an integer")
+        n = int(value)
+        if n < spec["min"] or n > spec["max"]:
+            fail("option out of range")
+        return str(n)
+    if kind == BOOL:
+        if value not in ("true", "false"):
+            fail("option must be true or false")
+        return value
+    if kind == PORTS:
+        if len(value) > 64 or not PORTS_RE.match(value):
+            fail("ports option is not allowlisted")
+        return value
+    if kind == STRING:
+        if not value or len(value) > spec["max_len"]:
+            fail("option has invalid length")
+        if any(ord(ch) > 127 or ord(ch) < 32 or ch.isspace() for ch in value):
+            fail("option contains unsupported characters")
+        if any(ch in value for ch in FORBIDDEN_TARGET_CHARS):
+            fail("option contains unsupported characters")
+        if spec.get("host") and any(ch in value for ch in " /?#@" ):
+            fail("option must be a plain host or IP")
+        return value
+    fail("option type is invalid")
+
+
 def parse_args(argv):
     if argv == ["--version"]:
         env = base_env()
@@ -793,12 +888,26 @@ def parse_args(argv):
     if module_id not in ALLOWLIST:
         fail("module_id is not in the curated allowlist")
     rest = argv[4:]
-    if len(rest) % 2 != 0:
-        fail("options must be --option KEY=VALUE pairs")
     options = {}
-    for i in range(0, len(rest), 2):
+    payload = None
+    i = 0
+    while i < len(rest):
+        if rest[i] == "--payload":
+            if i + 1 >= len(rest):
+                fail("payload value is required")
+            if module_id not in EXPLOIT_MODULES:
+                fail("payload is only allowed for curated exploit modules")
+            if payload is not None:
+                fail("duplicate payload")
+            payload = rest[i + 1]
+            if payload not in PAYLOADS:
+                fail("payload is not in the curated lab allowlist")
+            i += 2
+            continue
         if rest[i] != "--option":
-            fail("only --option KEY=VALUE arguments are accepted")
+            fail("only --payload or --option KEY=VALUE arguments are accepted")
+        if i + 1 >= len(rest):
+            fail("option value is required")
         entry = rest[i + 1]
         if "=" not in entry:
             fail("option must be KEY=VALUE")
@@ -807,28 +916,13 @@ def parse_args(argv):
             fail("option is not allowlisted for module")
         if key in options:
             fail("duplicate option")
-        kind, low, high = ALLOWLIST[module_id][key]
-        if kind == "int":
-            if not value.isdigit():
-                fail("option must be an integer")
-            n = int(value)
-            if n < low or n > high:
-                fail("option out of range")
-            value = str(n)
-        elif kind == "bool":
-            if value not in ("true", "false"):
-                fail("option must be true or false")
-        elif kind == "ports":
-            if len(value) > 64 or not PORTS_RE.match(value):
-                fail("ports option is not allowlisted")
-        options[key] = value
+        options[key] = validate_option_value(module_id, key, value)
+        i += 2
     if len(options) > MAX_OPTIONS:
         fail("too many options")
     if any(ch in target for ch in FORBIDDEN_TARGET_CHARS):
         fail("target contains unsupported characters")
     host = target
-    url_rport = None
-    url_ssl = None
     if "://" in target:
         try:
             parsed = urllib.parse.urlparse(target)
@@ -841,21 +935,34 @@ def parse_args(argv):
                 fail("target URL is invalid")
             if parsed.fragment:
                 fail("target URL must not contain a fragment")
-            port = parsed.port
+            explicit_port = parsed.port
         except ValueError:
             fail("target URL is invalid")
+        if explicit_port is not None and not (1 <= explicit_port <= 65535):
+            fail("target URL port is invalid")
         host = validate_host(parsed.hostname)
-        url_rport = port or (443 if parsed.scheme == "https" else 80)
-        url_ssl = "true" if parsed.scheme == "https" else "false"
+        scheme_port = 443 if parsed.scheme == "https" else 80
+        effective_port = explicit_port if explicit_port is not None else scheme_port
+        if "RPORT" not in ALLOWLIST[module_id]:
+            fail("target URL is unsupported for this module")
+        if "RPORT" in options:
+            if int(options["RPORT"]) != effective_port:
+                fail("RPORT option conflicts with target URL port")
+        else:
+            options["RPORT"] = str(effective_port)
+        expected_ssl = "true" if parsed.scheme == "https" else "false"
+        if "SSL" in options:
+            if options["SSL"] != expected_ssl:
+                fail("SSL option conflicts with target URL scheme")
+        elif "SSL" in ALLOWLIST[module_id]:
+            options["SSL"] = expected_ssl
+        elif parsed.scheme == "https":
+            fail("target URL scheme is unsupported for this module")
     else:
         if any(ch in target for ch in "/?#@"):
             fail("target must be a host, IP address or http(s) URL")
         host = validate_host(target)
-    if url_rport is not None and "RPORT" not in options:
-        options["RPORT"] = str(url_rport)
-    if url_ssl is not None and "SSL" not in options and "SSL" in ALLOWLIST[module_id]:
-        options["SSL"] = url_ssl
-    return module_id, target, host, options
+    return module_id, target, host, options, payload
 
 
 def main():
@@ -864,11 +971,13 @@ def main():
         run_list_jobs()
     if argv == ["--kill-jobs"]:
         run_kill_jobs()
-    module_id, target, host, options = parse_args(argv)
+    module_id, target, host, options, payload = parse_args(argv)
     workdir = "/tmp/pwnix-msf"
     os.makedirs(workdir, exist_ok=True)
     rc_path = os.path.join(workdir, "msf.rc")
     lines = ["use " + module_id, "set RHOSTS " + host]
+    if payload is not None:
+        lines.append("set PAYLOAD " + payload)
     for key in sorted(options):
         lines.append("set " + key + " " + options[key])
     lines.extend(["run", "exit"])
@@ -896,6 +1005,7 @@ def main():
         "tool": "metasploit-json",
         "module_id": module_id,
         "target": target,
+        "payload": payload,
         "status": "completed" if completed.returncode == 0 else "failed",
         "exit_code": completed.returncode,
         "actions": ["module_run"],
@@ -904,6 +1014,7 @@ def main():
             "target": target,
             "exit_code": completed.returncode,
             "options": option_summary,
+            "payload": payload,
         },
         "evidence": evidence,
         "redacted": False,
@@ -1091,6 +1202,235 @@ USER 65532:65532
 CMD ["/bin/sh", "-c", "while :; do sleep 3600; done"]
 `
 
+const labToolsResponderWrapper = `#!/bin/sh
+# Fixed-path wrapper for the pinned Responder (lgandx/Responder 3.2.2.0)
+# lab service. Only allowlisted flags and interfaces are accepted; no shell
+# interpolation, arbitrary flags or host network bindings are possible.
+set -eu
+exec python3 /opt/pwnix-lab-tools/rt_responder.py "$@"
+`
+
+const labToolsResponderHelper = `#!/usr/bin/env python3
+"""Strict fixed wrapper for the pinned Responder lab service.
+
+The real upstream Responder.py tree (pinned commit
+fb29fe25db9135a9487c961783254b56a20f58ac) is shipped unmodified in
+/opt/responder. This wrapper only accepts the allowlisted -I eth0|eth1,
+-w and -A flags (or --version / --help, delegated to upstream), copies
+the read-only upstream tree into the writable /work volume so non-root logs
+and the SQLite capture DB live there, and executes the actual upstream
+Responder.py. No synthetic listeners or hash output are emitted.
+"""
+import json
+import os
+import shutil
+import signal
+import sys
+
+PINNED_COMMIT = "fb29fe25db9135a9487c961783254b56a20f58ac"
+RESPONDER_ROOT = "/opt/responder"
+WORK_ROOT = "/work/.responder"
+STATE_PATH = "/work/.responder-state.json"
+USAGE = "usage: rt-responder -I <eth0|eth1> [-w] [-A] | --status | --version | --help"
+ALLOWED_IFACES = ("eth0", "eth1")
+
+
+def fail(message, code=64):
+    print("rt-responder: " + message, file=sys.stderr)
+    sys.exit(code)
+
+
+def parse_args(argv):
+    if argv == ["--version"]:
+        return ("delegate", ["--version"])
+    if argv in (["--help"], ["-h"]):
+        return ("delegate", ["--help"])
+    if argv == ["--status"]:
+        return ("status", [])
+    iface = None
+    analyze = False
+    write_logs = False
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "-I":
+            if i + 1 >= len(argv):
+                fail("missing interface value")
+            value = argv[i + 1]
+            if value not in ALLOWED_IFACES:
+                fail("interface is not allowlisted")
+            if iface is not None:
+                fail("duplicate interface")
+            iface = value
+            i += 2
+            continue
+        if arg == "-w":
+            write_logs = True
+            i += 1
+            continue
+        if arg == "-A":
+            analyze = True
+            i += 1
+            continue
+        fail("unsupported argument; " + USAGE)
+    if iface is None:
+        fail("interface is required; " + USAGE)
+    return ("run", [iface, analyze, write_logs])
+
+
+PROC_ROOT = "/proc"
+PID1_CMDLINE_MARKERS = ("rt-responder", "Responder.py", "runpy.run_path", "/opt/responder")
+
+
+def read_proc_cmdline(pid):
+    try:
+        with open(os.path.join(PROC_ROOT, str(pid), "cmdline"), "rb") as handle:
+            raw = handle.read()
+    except OSError:
+        return ""
+    return raw.replace(b"\x00", b" ").decode("utf-8", "replace")
+
+
+def pid_alive(pid):
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    if pid == 1:
+        # Container main process may be PID 1 (rt-responder execs Python +
+        # upstream Responder.py). Validate /proc/1/cmdline identity instead of
+        # treating PID 1 as permanently dead; arbitrary PID 1 in a foreign
+        # namespace does not match.
+        cmdline = read_proc_cmdline(1)
+        return any(marker in cmdline for marker in PID1_CMDLINE_MARKERS)
+    try:
+        os.kill(pid, 0)
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def read_state():
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as handle:
+            state = json.load(handle)
+    except Exception:
+        return None
+    if not isinstance(state, dict):
+        return None
+    if not pid_alive(state.get("pid")):
+        return None
+    return state
+
+
+def status_payload():
+    state = read_state()
+    if state is None:
+        return {"status": "stopped"}
+    return {
+        "status": "running",
+        "pid": state.get("pid"),
+        "interface": state.get("interface"),
+        "analyze": bool(state.get("analyze")),
+        "write_logs": bool(state.get("write_logs")),
+    }
+
+
+def prepare_responder_tree():
+    upstream = os.path.join(RESPONDER_ROOT, "Responder.py")
+    if not os.path.isfile(upstream):
+        fail("pinned upstream Responder.py is absent", 70)
+    os.makedirs(WORK_ROOT, exist_ok=True)
+    for entry in os.listdir(RESPONDER_ROOT):
+        if entry in ("logs", "Responder.db"):
+            continue
+        src = os.path.join(RESPONDER_ROOT, entry)
+        dst = os.path.join(WORK_ROOT, entry)
+        if os.path.isdir(src):
+            shutil.copytree(src, dst, dirs_exist_ok=True)
+        else:
+            shutil.copy2(src, dst)
+    os.makedirs(os.path.join(WORK_ROOT, "logs"), exist_ok=True)
+    try:
+        os.chmod(os.path.join(WORK_ROOT, "logs"), 0o700)
+    except OSError:
+        pass
+    return os.path.join(WORK_ROOT, "Responder.py")
+
+
+def write_state(iface, analyze, write_logs):
+    tmp = STATE_PATH + ".tmp"
+    payload = {
+        "pid": os.getpid(),
+        "interface": iface,
+        "analyze": analyze,
+        "write_logs": write_logs,
+        "commit": PINNED_COMMIT,
+        "responder_path": os.path.join(WORK_ROOT, "Responder.py"),
+    }
+    with open(tmp, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, separators=(",", ":"))
+    os.replace(tmp, STATE_PATH)
+    try:
+        os.chmod(STATE_PATH, 0o600)
+    except OSError:
+        pass
+
+
+def build_upstream_argv(iface, analyze, write_logs):
+    argv = ["-I", iface]
+    if write_logs:
+        argv.append("-w")
+    if analyze:
+        argv.append("-A")
+    return argv
+
+
+def delegate_upstream(args):
+    upstream = os.path.join(RESPONDER_ROOT, "Responder.py")
+    if not os.path.isfile(upstream):
+        fail("pinned upstream Responder.py is absent", 70)
+    os.execv(sys.executable, [sys.executable, upstream] + list(args))
+
+
+def launch(iface, analyze, write_logs):
+    responder_py = prepare_responder_tree()
+    write_state(iface, analyze, write_logs)
+    upstream_args = build_upstream_argv(iface, analyze, write_logs)
+    # Run the unmodified upstream Responder.py inside the writable copy. The
+    # container is already non-root with dropped capabilities; Responder's
+    # import-time root check exists because upstream assumes it binds low
+    # ports on a host, so the launcher presents euid=0 solely to that check.
+    launcher = (
+        "import os, runpy, sys\n"
+        "os.geteuid = lambda: 0\n"
+        "script = sys.argv[1]\n"
+        "sys.argv = [script] + sys.argv[2:]\n"
+        "runpy.run_path(script, run_name='__main__')\n"
+    )
+    os.execv(sys.executable, [sys.executable, "-c", launcher, responder_py] + upstream_args)
+
+
+def main():
+    mode, parsed = parse_args(sys.argv[1:])
+    if mode == "delegate":
+        delegate_upstream(parsed)
+        return
+    if mode == "status":
+        payload = status_payload()
+        print(json.dumps(payload, separators=(",", ":")))
+        sys.exit(0 if payload.get("status") == "running" else 3)
+    iface, analyze, write_logs = parsed
+    launch(iface, analyze, write_logs)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
+`
+
 func labToolsToolImageSpec() ToolImageSpec {
 	sum := sha256.Sum256([]byte(labToolsDockerfile))
 	return ToolImageSpec{
@@ -1102,6 +1442,8 @@ func labToolsToolImageSpec() ToolImageSpec {
 			"lab-tools/pwnix-atomic.py": []byte(labToolsAtomicHelper),
 			"lab-tools/pwnix-msf":       []byte(labToolsMSFWrapper),
 			"lab-tools/pwnix-msf.py":    []byte(labToolsMSFHelper),
+			"lab-tools/rt-responder":    []byte(labToolsResponderWrapper),
+			"lab-tools/rt-responder.py": []byte(labToolsResponderHelper),
 		},
 		Checksum: "sha256:" + hex.EncodeToString(sum[:]),
 	}

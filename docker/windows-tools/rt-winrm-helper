@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""Bounded internal WinRM helper for the U3 QEMU Windows lab VM.
+
+Invoked only by internal/winrm inside a short-lived hardened helper container
+on the isolated rt-labwin-<engagementID> network. Reads the transient 0400
+credential file mounted by runtime SecretBindings (never argv/env secrets),
+uses pywinrm's WSMan Send/Receive transport over HTTP 5985 with bounded
+chunking, uploads the pinned tool binary from /opt/rt-windows-tools/<sha256>/
+and declared input files, runs the fixed command in the remote work dir,
+downloads declared output files, and verifies remote cleanup in a finally
+block.
+"""
+import base64
+import hashlib
+import json
+import os
+import sys
+import uuid
+
+MAX_UPLOAD = 64 * 1024 * 1024
+MAX_DOWNLOAD = 32 * 1024 * 1024
+MAX_OUTPUT = 1024 * 1024
+# PyWinRM Session.run_ps sends the script as base64(UTF-16LE) inside a WSMan
+# CommandLine SOAP envelope whose default MaxEnvelopeSize is 153600 bytes.
+# Bound each upload PowerShell request well below that limit, including a
+# conservative SOAP/XML envelope allowance.
+MAX_ENVELOPE_BYTES = 153600
+SOAP_ENVELOPE_OVERHEAD_BYTES = 16 * 1024
+MAX_UPLOAD_CHUNK_BYTES = 16 * 1024
+TOOL_ROOT = "/opt/rt-windows-tools"
+WORK_ROOT = r"C:\ProgramData\rt"
+DEFAULT_TIMEOUT = 120
+
+
+def fail(message, code=64):
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+
+def validate_rel_path(raw):
+    if not isinstance(raw, str) or not raw or len(raw) > 256:
+        fail("invalid work path", 67)
+    if raw != raw.strip() or raw.startswith("/") or raw.startswith("\\"):
+        fail("invalid work path", 67)
+    if ".." in raw or "\\" in raw or ":" in raw or "\x00" in raw or "\r" in raw or "\n" in raw:
+        fail("invalid work path", 67)
+    parts = raw.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        fail("invalid work path", 67)
+    return "/".join(parts)
+
+
+def validate_request(req):
+    if not isinstance(req, dict):
+        fail("invalid request", 65)
+    host = req.get("host")
+    if not isinstance(host, str) or not host or any(c in host for c in " \t\r\n/\\:?#@"):
+        fail("invalid host", 67)
+    port = req.get("port")
+    if not isinstance(port, int) or isinstance(port, bool) or port != 5985:
+        fail("invalid winrm port", 67)
+    action = req.get("action")
+    if not isinstance(action, str) or not action or len(action) > 64:
+        fail("invalid action", 67)
+    username = req.get("username")
+    if not isinstance(username, str) or not username or len(username) > 256 or any(c in username for c in "\x00\r\n"):
+        fail("invalid username", 67)
+    domain = req.get("domain", "")
+    if domain is None:
+        domain = ""
+    if not isinstance(domain, str) or len(domain) > 256 or any(c in domain for c in "\x00\r\n"):
+        fail("invalid domain", 67)
+    timeout_ms = req.get("timeout_ms", DEFAULT_TIMEOUT * 1000)
+    if timeout_ms is None:
+        timeout_ms = DEFAULT_TIMEOUT * 1000
+    if not isinstance(timeout_ms, int) or timeout_ms <= 0 or timeout_ms > 600000:
+        fail("invalid timeout", 67)
+    binary_name = req.get("binary_name", "") or ""
+    binary_sha = req.get("binary_sha256", "") or ""
+    if not isinstance(binary_name, str) or not isinstance(binary_sha, str):
+        fail("invalid binary", 67)
+    if binary_name:
+        validate_rel_path(binary_name)
+        if "/" in binary_name:
+            fail("invalid binary name", 67)
+        if len(binary_sha) != 64 or any(c not in "0123456789abcdef" for c in binary_sha):
+            fail("invalid binary sha256", 67)
+    command = req.get("command") or []
+    if not isinstance(command, list) or len(command) > 32:
+        fail("invalid command", 67)
+    for arg in command:
+        if not isinstance(arg, str) or len(arg) > 4096 or any(c in arg for c in "\x00\r\n"):
+            fail("invalid command argument", 67)
+    input_files = req.get("input_files") or {}
+    if not isinstance(input_files, dict) or len(input_files) > 16:
+        fail("invalid input files", 67)
+    decoded_inputs = {}
+    total = 0
+    for raw_path, encoded in input_files.items():
+        rel = validate_rel_path(raw_path)
+        if not isinstance(encoded, str):
+            fail("invalid input file encoding", 67)
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except Exception:
+            fail("invalid input file encoding", 67)
+        total += len(data)
+        if len(data) > MAX_UPLOAD or total > MAX_UPLOAD:
+            fail("upload size limit exceeded", 67)
+        decoded_inputs[rel] = data
+    download_paths = req.get("download_paths") or []
+    if not isinstance(download_paths, list) or len(download_paths) > 16:
+        fail("invalid download paths", 67)
+    downloads = []
+    for raw_path in download_paths:
+        path = validate_rel_path(raw_path)
+        if path not in downloads:
+            downloads.append(path)
+    max_output = req.get("max_output_bytes", MAX_OUTPUT)
+    if max_output is None or not isinstance(max_output, int) or max_output <= 0:
+        max_output = MAX_OUTPUT
+    max_output = min(max_output, MAX_OUTPUT)
+    return {
+        "host": host,
+        "port": port,
+        "action": action,
+        "username": username,
+        "domain": domain,
+        "timeout_s": max(1, min(600, timeout_ms // 1000)),
+        "binary_name": binary_name,
+        "binary_sha256": binary_sha,
+        "command": command,
+        "inputs": decoded_inputs,
+        "downloads": downloads,
+        "max_output": max_output,
+    }
+
+
+def read_credential(path):
+    if not isinstance(path, str) or not path or not os.path.isfile(path):
+        fail("credential file unavailable", 66)
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            value = handle.read().strip("\r\n")
+    except Exception:
+        fail("credential file unavailable", 66)
+    if not value:
+        fail("credential file empty", 66)
+    return value
+
+
+def make_session(req, password):
+    try:
+        import winrm
+    except Exception:
+        fail("pywinrm unavailable in helper image", 70)
+    user = req["username"]
+    if req["domain"] and "\\" not in user and "@" not in user:
+        user = req["domain"] + "\\" + user
+    endpoint = "http://%s:%d/wsman" % (req["host"], req["port"])
+    try:
+        return winrm.Session(
+            endpoint,
+            auth=(user, password),
+            transport="ntlm",
+            read_timeout_sec=req["timeout_s"],
+            operation_timeout_sec=req["timeout_s"],
+        )
+    except TypeError:
+        return winrm.Session(endpoint, auth=(user, password), transport="ntlm")
+
+
+def run_ps(session, script, timeout_s):
+    try:
+        response = session.run_ps(script)
+    except Exception as exc:
+        raise RuntimeError("winrm WSMan operation failed: " + exc.__class__.__name__)
+    return response
+
+
+def response_parts(response):
+    status = getattr(response, "status_code", None)
+    if not isinstance(status, int):
+        status = 1
+    stdout = getattr(response, "std_out", b"") or b""
+    stderr = getattr(response, "std_err", b"") or b""
+    if isinstance(stdout, str):
+        stdout = stdout.encode("utf-8", "replace")
+    if isinstance(stderr, str):
+        stderr = stderr.encode("utf-8", "replace")
+    return status, stdout, stderr
+
+
+def ps_single_quote(value):
+    return value.replace("'", "''")
+
+
+def run_ps_envelope_bytes(script):
+    """Estimate the WSMan request envelope bytes for a run_ps script.
+
+    pywinrm encodes PowerShell scripts as base64 UTF-16 little-endian in the
+    powershell.exe CommandLine argument. Add conservative SOAP/XML overhead
+    so callers can prove every request stays below MaxEnvelopeSize.
+    """
+    encoded_ps = base64.b64encode(script.encode("utf-16-le"))
+    return len(encoded_ps) + SOAP_ENVELOPE_OVERHEAD_BYTES
+
+
+def upload_chunk_script(remote_path, chunk, first):
+    encoded = base64.b64encode(chunk).decode("ascii")
+    parent = remote_path.rsplit("\\", 1)[0]
+    if first:
+        writer = "New-Item -ItemType Directory -Force -Path '%s' | Out-Null; [IO.File]::WriteAllBytes('%s', [Convert]::FromBase64String('%s'))" % (
+            ps_single_quote(parent), ps_single_quote(remote_path), encoded)
+    else:
+        writer = "$b=[Convert]::FromBase64String('%s'); $fs=[IO.File]::Open('%s',[IO.FileMode]::Append); try { $fs.Write($b,0,$b.Length) } finally { $fs.Close() }" % (
+            encoded, ps_single_quote(remote_path))
+    script = "$ErrorActionPreference='Stop'; " + writer
+    if run_ps_envelope_bytes(script) >= MAX_ENVELOPE_BYTES:
+        raise RuntimeError("winrm upload chunk exceeds WSMan envelope limit")
+    return script
+
+
+def upload_bytes(session, remote_path, data, timeout_s):
+    chunk_size = MAX_UPLOAD_CHUNK_BYTES
+    if chunk_size <= 0:
+        raise RuntimeError("winrm upload chunk size is invalid")
+    chunks = []
+    for offset in range(0, len(data), chunk_size):
+        chunks.append(data[offset:offset + chunk_size])
+    if not chunks:
+        chunks = [b""]
+    for index, chunk in enumerate(chunks):
+        script = upload_chunk_script(remote_path, chunk, index == 0)
+        status, _, stderr = response_parts(run_ps(session, script, timeout_s))
+        if status != 0:
+            raise RuntimeError("upload failed: " + stderr.decode("utf-8", "replace")[:200])
+
+
+def remote_file_sha256(session, remote_path, timeout_s):
+    script = "$ErrorActionPreference='Stop'; (Get-FileHash -Algorithm SHA256 -LiteralPath '%s').Hash.ToLowerInvariant()" % ps_single_quote(remote_path)
+    status, stdout, stderr = response_parts(run_ps(session, script, timeout_s))
+    if status != 0:
+        raise RuntimeError("remote checksum failed: " + stderr.decode("utf-8", "replace")[:200])
+    return stdout.decode("utf-8", "replace").strip().lower()
+
+
+def build_command_script(remote_exe, args, work_dir):
+    encoded_exe = base64.b64encode(remote_exe.encode("utf-8")).decode("ascii")
+    arg_b64 = [base64.b64encode(a.encode("utf-8")).decode("ascii") for a in args]
+    lines = [
+        "$ErrorActionPreference='Stop'",
+        "Set-Location -LiteralPath '%s'" % ps_single_quote(work_dir),
+        "$exe = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s'))" % encoded_exe,
+        "$decoded = @()",
+    ]
+    for encoded in arg_b64:
+        lines.append("$decoded += [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('%s'))" % encoded)
+    lines.append("& $exe @decoded")
+    lines.append("exit $LASTEXITCODE")
+    return "\n".join(lines)
+
+
+def download_bytes(session, remote_path, timeout_s, size_limit):
+    script = "$ErrorActionPreference='Stop'; $p='%s'; if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { exit 3 }; $len=(Get-Item -LiteralPath $p).Length; if ($len -gt %d) { exit 4 }; [Convert]::ToBase64String([IO.File]::ReadAllBytes($p))" % (
+        ps_single_quote(remote_path), size_limit)
+    status, stdout, stderr = response_parts(run_ps(session, script, timeout_s))
+    if status != 0:
+        if status == 3:
+            raise FileNotFoundError(remote_path)
+        raise RuntimeError("download failed: " + stderr.decode("utf-8", "replace")[:200])
+    try:
+        data = base64.b64decode(b"".join(stdout.split()), validate=True)
+    except Exception:
+        raise RuntimeError("download encoding invalid")
+    if len(data) > size_limit:
+        raise RuntimeError("download size limit exceeded")
+    return data
+
+
+def cleanup_remote(session, remote_dir, timeout_s):
+    script = "$ErrorActionPreference='Stop'; $p='%s'; if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction Stop }; if (Test-Path -LiteralPath $p) { exit 1 }; exit 0" % ps_single_quote(remote_dir)
+    try:
+        status, _, _ = response_parts(run_ps(session, script, timeout_s))
+    except Exception:
+        return False
+    return status == 0
+
+
+def sanitize_text(data, password, limit):
+    text = data.decode("utf-8", "replace")
+    if password:
+        text = text.replace(password, "[REDACTED]")
+    encoded = text.encode("utf-8")
+    if len(encoded) > limit:
+        encoded = encoded[:limit]
+        return encoded.decode("utf-8", "ignore"), True
+    return text, False
+
+
+def main():
+    args = sys.argv[1:]
+    request_b64 = None
+    credential_file = None
+    i = 0
+    while i < len(args):
+        if args[i] == "--request-b64" and i + 1 < len(args):
+            request_b64 = args[i + 1]
+            i += 2
+            continue
+        if args[i] == "--credential-file" and i + 1 < len(args):
+            credential_file = args[i + 1]
+            i += 2
+            continue
+        fail("unsupported argument")
+    if not request_b64 or not credential_file:
+        fail("missing arguments")
+    try:
+        req = json.loads(base64.b64decode(request_b64, validate=True))
+    except Exception:
+        fail("invalid request", 65)
+    req = validate_request(req)
+    password = read_credential(credential_file)
+    session = make_session(req, password)
+
+    remote_dir = WORK_ROOT + "\\" + (req["binary_sha256"] or "script")
+    work_dir = remote_dir + "\\work"
+    binary_src = ""
+    if req["binary_name"]:
+        binary_src = os.path.join(TOOL_ROOT, req["binary_sha256"], req["binary_name"])
+        if not os.path.isfile(binary_src):
+            fail("pinned tool binary unavailable", 68)
+        with open(binary_src, "rb") as handle:
+            data = handle.read()
+        if hashlib.sha256(data).hexdigest() != req["binary_sha256"]:
+            fail("pinned tool binary checksum mismatch", 68)
+    result = {
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "",
+        "files": {},
+        "truncated": False,
+        "cleanup_verified": False,
+    }
+    cleanup_verified = False
+    try:
+        # Create remote dir and work dir.
+        script = "$ErrorActionPreference='Stop'; New-Item -ItemType Directory -Force -Path '%s' | Out-Null; New-Item -ItemType Directory -Force -Path '%s' | Out-Null" % (
+            ps_single_quote(remote_dir), ps_single_quote(work_dir))
+        status, _, stderr = response_parts(run_ps(session, script, req["timeout_s"]))
+        if status != 0:
+            raise RuntimeError("prepare remote directory failed: " + stderr.decode("utf-8", "replace")[:200])
+        if binary_src:
+            with open(binary_src, "rb") as handle:
+                binary_data = handle.read()
+            remote_binary = remote_dir + "\\" + req["binary_name"]
+            upload_bytes(session, remote_binary, binary_data, req["timeout_s"])
+            remote_sha = remote_file_sha256(session, remote_binary, req["timeout_s"])
+            if remote_sha != req["binary_sha256"]:
+                raise RuntimeError("remote tool binary checksum mismatch")
+        for rel, data in sorted(req["inputs"].items()):
+            remote_path = work_dir + "\\" + rel.replace("/", "\\")
+            upload_bytes(session, remote_path, data, req["timeout_s"])
+        if binary_src:
+            remote_binary = remote_dir + "\\" + req["binary_name"]
+            cmd = req["command"]
+            if not cmd:
+                raise RuntimeError("command is required")
+            if cmd[0] != req["binary_name"] and cmd[0].rsplit("\\", 1)[-1] != req["binary_name"]:
+                raise RuntimeError("command must invoke the uploaded tool binary")
+            script = build_command_script(remote_binary, cmd[1:], work_dir)
+        else:
+            raise RuntimeError("binary_name is required for execution")
+        response = run_ps(session, script, req["timeout_s"])
+        exit_code, stdout, stderr = response_parts(response)
+        out_text, out_trunc = sanitize_text(stdout, password, req["max_output"])
+        err_text, err_trunc = sanitize_text(stderr, password, req["max_output"])
+        result["exit_code"] = exit_code
+        result["stdout"] = out_text
+        result["stderr"] = err_text
+        result["truncated"] = bool(out_trunc or err_trunc)
+        total_download = 0
+        for rel in req["downloads"]:
+            remote_path = work_dir + "\\" + rel.replace("/", "\\")
+            data = download_bytes(session, remote_path, req["timeout_s"], MAX_DOWNLOAD)
+            total_download += len(data)
+            if total_download > MAX_DOWNLOAD:
+                raise RuntimeError("download size limit exceeded")
+            result["files"][rel] = base64.b64encode(data).decode("ascii")
+    except FileNotFoundError as exc:
+        result["stderr"] = "declared output missing: " + str(exc)
+        result["exit_code"] = 3
+    except Exception as exc:
+        safe = str(exc)
+        if password:
+            safe = safe.replace(password, "[REDACTED]")
+        result["stderr"] = safe[:1024]
+        result["exit_code"] = 1
+    finally:
+        cleanup_verified = cleanup_remote(session, remote_dir, req["timeout_s"])
+        result["cleanup_verified"] = cleanup_verified
+    sys.stdout.write(json.dumps(result, ensure_ascii=True, separators=(",", ":")) + "\n")
+    if not cleanup_verified:
+        return 71
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

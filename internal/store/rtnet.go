@@ -28,6 +28,22 @@ func (s *Store) GetRTNetAuditCursor(ctx context.Context, engagementID string) (i
 // events logic and upserts the engagement's rtnet audit cursor in one SQLite
 // transaction. Any failure rolls back both events and cursor.
 func (s *Store) AppendEventsAndAdvanceRTNetCursor(ctx context.Context, engagementID string, events []domain.Event, nextSeq int64) error {
+	return s.appendEventsAndAdvanceCursor(ctx, engagementID, events, nextSeq, -1)
+}
+
+// AppendEventsAndAdvanceRTNetCursorCAS atomically appends events and advances
+// the cursor only when the persisted cursor still equals expectedCursor. A
+// concurrent drain that already advanced the cursor fails with ErrConflict so
+// callers can re-read and avoid duplicate events. A negative expectedCursor
+// disables the compare-and-swap check (used by the legacy wrapper above).
+func (s *Store) AppendEventsAndAdvanceRTNetCursorCAS(ctx context.Context, engagementID string, expectedCursor int64, events []domain.Event, nextSeq int64) error {
+	if expectedCursor < 0 {
+		return errors.New("rtnet audit cursor: expected cursor must not be negative")
+	}
+	return s.appendEventsAndAdvanceCursor(ctx, engagementID, events, nextSeq, expectedCursor)
+}
+
+func (s *Store) appendEventsAndAdvanceCursor(ctx context.Context, engagementID string, events []domain.Event, nextSeq int64, expectedCursor int64) error {
 	if nextSeq < 0 {
 		return errors.New("rtnet audit cursor: next_seq must not be negative")
 	}
@@ -50,6 +66,19 @@ func (s *Store) AppendEventsAndAdvanceRTNetCursor(ctx context.Context, engagemen
 		}
 	}()
 
+	if expectedCursor >= 0 {
+		var current int64
+		err := conn.QueryRowContext(ctx, `SELECT last_seq FROM rtnet_audit_cursors WHERE engagement_id=?`, engagementID).Scan(&current)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("rtnet audit cursor: read current cursor: %w", err)
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			current = 0
+		}
+		if current != expectedCursor {
+			return fmt.Errorf("%w: rtnet audit cursor changed from %d to %d", ErrConflict, expectedCursor, current)
+		}
+	}
 	prevHash, err := readLastEventHash(ctx, conn)
 	if err != nil {
 		return fmt.Errorf("rtnet audit cursor: %w", err)

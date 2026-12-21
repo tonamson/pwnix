@@ -58,7 +58,7 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 	require.Equal(t, "sha256:"+hex.EncodeToString(sum[:]), spec.Checksum)
 	require.Regexp(t, regexp.MustCompile(`^sha256:[0-9a-f]{64}$`), spec.Checksum)
 
-	expectedBuildFiles := []string{"lab-tools/pwnix-atomic", "lab-tools/pwnix-atomic.py", "lab-tools/pwnix-msf", "lab-tools/pwnix-msf.py"}
+	expectedBuildFiles := []string{"lab-tools/pwnix-atomic", "lab-tools/pwnix-atomic.py", "lab-tools/pwnix-msf", "lab-tools/pwnix-msf.py", "lab-tools/rt-responder", "lab-tools/rt-responder.py"}
 	require.ElementsMatch(t, expectedBuildFiles, mapKeys(spec.BuildFiles))
 	for _, name := range expectedBuildFiles {
 		require.Equal(t, string(m7RepoFile(t, "docker/"+name)), string(spec.BuildFiles[name]), "embedded %s must match repo", name)
@@ -71,13 +71,18 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 		"ARG MSF_VERSION=" + phase3.MetasploitPinnedVersion,
 		"ARG MSF_SHA256=" + phase3.MetasploitPinnedTarballSHA256,
 		"ARG MSF_LICENSE_SHA256=" + phase3.MetasploitLicenseSHA256,
+		"ARG RESPONDER_COMMIT=" + phase3.ResponderPinnedCommit,
+		"ARG RESPONDER_VERSION=" + phase3.ResponderPinnedVersion,
+		"ARG RESPONDER_SHA256=" + phase3.ResponderPinnedTarballSHA256,
+		"ARG RESPONDER_LICENSE_SHA256=" + phase3.ResponderLicenseSHA256,
 		"redcanaryco/atomic-red-team/archive/${ATOMIC_COMMIT}.tar.gz",
 		"rapid7/metasploit-framework/archive/refs/tags/${MSF_VERSION}.tar.gz",
+		"lgandx/Responder/archive/${RESPONDER_COMMIT}.tar.gz",
 		`org.opencontainers.image.title="pwnix-lab-tools"`,
-		`org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION}"`,
-		`org.opencontainers.image.licenses="MIT,BSD-3-Clause"`,
+		`org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION},responder=${RESPONDER_VERSION}"`,
+		`org.opencontainers.image.licenses="MIT,BSD-3-Clause,GPL-3.0-only"`,
 		"internal-only, not redistributed",
-		`org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework"`,
+		`org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework,https://github.com/lgandx/Responder"`,
 		"adduser -D -u 65532",
 		"WORKDIR /work",
 		"USER 65532:65532",
@@ -85,6 +90,9 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 		"/usr/local/bin/pwnix-msf",
 		"/opt/pwnix-lab-tools/rt_atomic.py",
 		"/opt/pwnix-lab-tools/rt_msf.py",
+		"/usr/local/bin/rt-responder",
+		"/opt/pwnix-lab-tools/rt_responder.py",
+		"/opt/responder",
 		"/opt/metasploit",
 		"/opt/msf-bundle",
 		"/usr/share/licenses/pwnix-lab-tools",
@@ -97,18 +105,21 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 		require.NotContains(t, strings.ToLower(instructions), forbidden,
 			"unverified artifact %q must be omitted from pwnix-lab-tools:local", forbidden)
 	}
-	// Responder is omitted: no wrapper, payload, license copy, args or
-	// registry metadata pointing at an unavailable runtime.
-	for _, forbidden := range []string{
-		"lab-tools/rt-responder", "/usr/local/bin/rt-responder", "rt-responder",
-		"/out/responder", "COPY --from=builder /out/responder",
-		"RESPONDER_", "lgandx/Responder", "responder-LICENSE.txt",
-		"GPL-3.0-only", "py3-aioquic", "py3-netifaces",
+	// Responder 3.2.2.0 is pinned into the canonical lab tools image with a
+	// bounded non-root wrapper and verified license copy.
+	for _, want := range []string{
+		"COPY --from=responder-builder /out/responder /opt/responder",
+		"responder-LICENSE.txt",
+		"rt-responder --version",
 	} {
-		require.NotContains(t, instructions, forbidden,
-			"omitted Responder artifact %q must not be present in pwnix-lab-tools:local", forbidden)
+		require.Contains(t, instructions, want)
 	}
-	require.NotContains(t, spec.BuildFiles, "lab-tools/rt-responder")
+	require.Contains(t, spec.BuildFiles, "lab-tools/rt-responder")
+	require.Contains(t, spec.BuildFiles, "lab-tools/rt-responder.py")
+	responderWrapper := string(spec.BuildFiles["lab-tools/rt-responder"])
+	require.True(t, strings.HasPrefix(responderWrapper, "#!/bin/sh\n"))
+	require.Contains(t, responderWrapper, "exec python3 /opt/pwnix-lab-tools/rt_responder.py")
+	require.Contains(t, string(spec.BuildFiles["lab-tools/rt-responder.py"]), phase3.ResponderPinnedCommit)
 	labAssertNoPlaceholdersOrSecrets(t, labToolsDockerfile, instructions)
 
 	atomicWrapper := string(spec.BuildFiles["lab-tools/pwnix-atomic"])
@@ -143,7 +154,28 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 	for _, opt := range []string{"RPORT", "SSL", "THREADS", "TIMEOUT", "VERBOSE", "PORTS"} {
 		require.Contains(t, msfHelper, opt)
 	}
-	for _, forbidden := range []string{"PAYLOAD", "LHOST", "LPORT", "EXITFUNC"} {
+	for _, want := range []string{"PAYLOAD", "LHOST", "LPORT", "TARGETURI", "--payload"} {
+		require.Contains(t, msfHelper, want)
+	}
+	for _, mod := range phase3.MSFExploitModuleIDs() {
+		require.Contains(t, msfHelper, mod)
+		if m, ok := phase3.LookupMSFExploitModule(mod); ok {
+			for opt := range m.AllowedOptions {
+				require.Contains(t, msfHelper, `"`+opt+`"`, "MSF wrapper allowlist missing %s for %s", opt, mod)
+			}
+		}
+	}
+	for _, mod := range phase3.MSFModuleIDs() {
+		if m, ok := phase3.LookupMSFModule(mod); ok {
+			for opt := range m.AllowedOptions {
+				require.Contains(t, msfHelper, `"`+opt+`"`, "MSF wrapper allowlist missing %s for %s", opt, mod)
+			}
+		}
+	}
+	for _, payload := range phase3.MSFExploitPayloadIDs() {
+		require.Contains(t, msfHelper, payload)
+	}
+	for _, forbidden := range []string{"EXITFUNC", "msfconsole -x", "shell=True"} {
 		require.NotContains(t, msfHelper, forbidden)
 	}
 }
@@ -336,9 +368,6 @@ func TestLabToolCapabilitiesAndSkips(t *testing.T) {
 	licenses := LabToolLicenses()
 	require.Equal(t, "MIT", licenses["atomic-red-team"])
 	require.Equal(t, "GPL-3.0-only", licenses["responder"])
-	require.Contains(t, phase3.ResponderUnavailableReason, "Responder")
-	require.Contains(t, phase3.ResponderUnavailableReason, "root")
-	require.Contains(t, phase3.ResponderUnavailableReason, "65532")
 	require.Equal(t, "GPL-3.0", licenses["sliver"])
 	require.Equal(t, "MIT", licenses["chisel"])
 	require.Equal(t, "GPL-3.0", licenses["ligolo-ng"])
@@ -372,12 +401,14 @@ func TestLabToolCapabilitiesAndSkips(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, strings.ToLower(err.Error()), "no lazy builder")
 	}
-	for _, ref := range []string{phase3.ImageLabWine, phase3.ImageCaldera, phase3.ImageMythic, phase3.ImageEmpire} {
+	for _, ref := range []string{phase3.ImageCaldera, phase3.ImageMythic, phase3.ImageEmpire} {
 		require.Contains(t, byImage, ref)
 	}
-	if _, skipped := LabImageSkipFor(phase3.ImageLabWine); !skipped {
-		t.Fatal("pwnix-lab-wine skip entry missing")
-	}
+	_, wineSkipped := LabImageSkipFor(phase3.ImageLabWine)
+	require.False(t, wineSkipped, "pwnix-lab-wine is now a registered U3 helper image")
+	wineSpec, wineOK := LookupToolImage(phase3.ImageLabWine)
+	require.True(t, wineOK, "pwnix-lab-wine:local must be registered")
+	require.Contains(t, wineSpec.BuildFiles, "windows-tools/rt-winrm-helper")
 	imageSkips[0].Reason = "tampered"
 	require.NotEqual(t, "tampered", LabImageCapabilitySkips()[0].Reason)
 
@@ -394,15 +425,20 @@ func TestLabToolCapabilitiesAndSkips(t *testing.T) {
 		_, present := toolcatalog.Get(skip.Manifest)
 		require.False(t, present, "skipped manifest %s must be absent", skip.Manifest)
 	}
-	for _, name := range []string{"hashcat_crack", "rubeus_action", "mimikatz_action"} {
+	for _, name := range []string{"hashcat_crack"} {
 		require.True(t, seen[name], "expected skip entry for %s", name)
+	}
+	for _, name := range []string{"metasploit_run", "rubeus_action", "mimikatz_action", "sharphound_collect"} {
+		require.False(t, seen[name], "verified manifest %s must not be skipped", name)
+		_, present := toolcatalog.Get(name)
+		require.True(t, present, "verified manifest %s must be present", name)
 	}
 	require.False(t, seen["metasploit_run"], "verified metasploit_run must not be skipped")
 	for _, name := range []string{"atomic_run", "metasploit_run"} {
 		_, present := toolcatalog.Get(name)
 		require.True(t, present, "verified manifest %s must be present", name)
 	}
-	for _, ref := range []string{LabToolsImage, LabSliverImage, LabPivotImage} {
+	for _, ref := range []string{LabToolsImage, LabSliverImage, LabPivotImage, LabWineImage} {
 		spec, ok := LookupToolImage(ref)
 		require.True(t, ok, "verified image %s must be registered", ref)
 		require.NotEmpty(t, spec.BaseImageRef)
