@@ -118,6 +118,16 @@ type Service struct {
 	// for cap evaluation. When nil, the count is read from
 	// proof.CapabilityJSON["rpc_calls"] (or rpc_call_count), defaulting to 0.
 	RPCCallsForProof func(ctx context.Context, proof domain.CryptoProofRun) (int, error)
+
+	// PartnerFlags is the M11 PartnerFlagSource adapter. CreateFromPartnerFlag
+	// requires a non-nil source and validates assigned operation/flag metadata
+	// plus raw-capture hash binding before creating V5 findings/proofs.
+	PartnerFlags PartnerFlagSource
+	// PartnerDestinationID optionally selects the operator-registered custody
+	// destination bound by CreateFromPartnerFlag. When empty the adapter binds
+	// the unique active registered destination for the chain, failing closed on
+	// zero or multiple destinations.
+	PartnerDestinationID string
 }
 
 func (s *Service) nowUTC() time.Time {
