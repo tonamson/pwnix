@@ -10,10 +10,12 @@ import (
 	"sync"
 	"time"
 
+	"pwnix/internal/attack"
 	"pwnix/internal/domain"
 	"pwnix/internal/inteltools"
 	"pwnix/internal/policy"
 	"pwnix/internal/runtime"
+	"pwnix/internal/services"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
 	"pwnix/internal/verify"
@@ -85,11 +87,58 @@ type CleanupOrchestrator struct {
 	Store     *store.Store
 	Runtimes  map[string]runtime.RuntimeProvider
 	Executors map[domain.CleanupKind]CleanupExecutor
-	Now       func() time.Time
+	// Services is the U3 service manager used to extend the default session
+	// executor to service/pivot teardown (routes/listeners removed, session
+	// verified cleaned).
+	Services *services.Manager
+	Now      func() time.Time
 
 	// mu serializes RunForRun calls on this orchestrator instance so two
 	// terminal hooks cannot execute the same pending action concurrently.
 	mu sync.Mutex
+}
+
+type cleanupExecutorCloudDelegate struct {
+	inner CleanupExecutor
+}
+
+func (d *cleanupExecutorCloudDelegate) Execute(ctx context.Context, action domain.CleanupAction) (string, string, error) {
+	if d == nil || d.inner == nil {
+		return "", "", errors.New("cleanup: delegated cloud cleanup executor is not configured")
+	}
+	return d.inner.Execute(ctx, action)
+}
+
+// RegisterCleanupExecutors registers the U3 attack cleanup registry for all
+// domain.CleanupKind values without overriding an already registered
+// executor. An existing cloud_resource executor (for example Task 10's cloud
+// cleanup executor) is wrapped as the registry's cloud delegate instead.
+func (o *CleanupOrchestrator) RegisterCleanupExecutors(ex *attack.CleanupExecutors) error {
+	if o == nil {
+		return errors.New("cleanup: orchestrator is nil")
+	}
+	if ex == nil {
+		return errors.New("cleanup: cleanup executors are not configured")
+	}
+	execs, err := ex.Executors()
+	if err != nil {
+		return err
+	}
+	if o.Executors == nil {
+		o.Executors = map[domain.CleanupKind]CleanupExecutor{}
+	}
+	for kind, executor := range execs {
+		if existing := o.Executors[kind]; existing != nil {
+			if kind == domain.CleanupKindCloudResource && ex.CloudCleanup == nil {
+				if _, ours := existing.(*attack.CleanupExecutorBinding); !ours {
+					ex.CloudCleanup = &cleanupExecutorCloudDelegate{inner: existing}
+				}
+			}
+			continue
+		}
+		o.Executors[kind] = executor
+	}
+	return nil
 }
 
 func (o *CleanupOrchestrator) now() time.Time {
@@ -236,12 +285,13 @@ func (o *CleanupOrchestrator) RunForRun(ctx context.Context, runID string) (Clea
 		report.Actions = actions
 		errs = append(errs, fmt.Errorf("%w: action %s (%s): %s", ErrCleanupFailed, action.ID, action.Kind, safeErr))
 		payload := map[string]any{
-			"run_id":    runID,
-			"action_id": action.ID,
-			"kind":      string(action.Kind),
-			"status":    string(domain.CleanupStatusFailed),
-			"attempts":  cleanupMaxAttempts,
-			"error":     safeErr,
+			"run_id":     runID,
+			"action_id":  action.ID,
+			"kind":       string(action.Kind),
+			"status":     string(domain.CleanupStatusFailed),
+			"attempts":   cleanupMaxAttempts,
+			"error":      safeErr,
+			"escalation": true,
 		}
 		if eerr := o.appendEvent(ctx, runID, "cleanup_failed", payload); eerr != nil {
 			errs = append(errs, eerr)
@@ -328,6 +378,46 @@ func (o *CleanupOrchestrator) executeDefaultSessionCleanup(ctx context.Context, 
 				return "", "", errors.New("cleanup: session action metadata has trailing data")
 			}
 			return "", "", fmt.Errorf("cleanup: decode session action metadata: %w", err)
+		}
+	}
+	sessionID := strings.TrimSpace(meta.SessionID)
+	if sessionID == "" && strings.HasPrefix(strings.TrimSpace(action.TargetRef), "session:") {
+		sessionID = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(action.TargetRef), "session:"))
+	}
+	if sessionID != "" && o.Store != nil {
+		if sess, serr := o.Store.GetSession(ctx, sessionID); serr == nil && sess != nil {
+			if action.EngagementID != "" && sess.EngagementID != action.EngagementID {
+				return "", "", fmt.Errorf("cleanup: session %s does not belong to engagement %s", sessionID, action.EngagementID)
+			}
+			if profile := domain.ServiceProfileFromSessionMetadata(sess.MetadataJSON); profile != "" {
+				if o.Services == nil {
+					return "", "", fmt.Errorf("cleanup: service manager is not configured for service session %s (%s)", sess.ID, profile)
+				}
+				if err := o.Services.Stop(ctx, sess.ID, "cleanup"); err != nil {
+					return "", "", fmt.Errorf("cleanup: stop service session %s: %w", sess.ID, err)
+				}
+				after, gerr := o.Store.GetSession(ctx, sess.ID)
+				if gerr != nil {
+					return "", "", fmt.Errorf("cleanup: verify service session %s: %w", sess.ID, gerr)
+				}
+				if after.Status != domain.SessionStatusCleaned && after.Status != domain.SessionStatusStopped {
+					return "", "", fmt.Errorf("cleanup: service session %s not cleaned (status %s)", sess.ID, after.Status)
+				}
+				attestation, err := json.Marshal(map[string]any{
+					"executor":          "session_service",
+					"provider":          string(after.Provider),
+					"session_id":        after.ID,
+					"service_profile":   profile,
+					"status":            string(after.Status),
+					"routes_cleaned":    true,
+					"teardown_verified": true,
+					"verified":          true,
+				})
+				if err != nil {
+					return "", "", fmt.Errorf("cleanup: encode session attestation: %w", err)
+				}
+				return "", string(attestation), nil
+			}
 		}
 	}
 	containerID := strings.TrimSpace(meta.ContainerID)
@@ -639,6 +729,167 @@ func (e *Engine) syncPersistenceRollbackStatuses(ctx context.Context, runID stri
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// OrphanPersistenceSweepReport summarizes Engine.SweepOrphanPersistence.
+type OrphanPersistenceSweepReport struct {
+	RunsProcessed  int
+	ItemsRepaired  int
+	ItemsEscalated int
+	ActionsDrained int
+}
+
+// SweepOrphanPersistence reconciles persistence_items that are out of sync
+// with their cleanup actions on terminal runs, escalates orphan persistence
+// items with no registered cleanup action, and drains pending/running cleanup
+// actions for terminal runs through the cleanup orchestrator (retry once,
+// failed escalation, attestation). Active (non-terminal) runs are left alone
+// because their actions execute on the normal terminal path. Empty
+// engagementID sweeps all engagements.
+func (e *Engine) SweepOrphanPersistence(ctx context.Context, engagementID string) (OrphanPersistenceSweepReport, error) {
+	report := OrphanPersistenceSweepReport{}
+	if e == nil || e.Store == nil {
+		return report, errors.New("engine: store is not configured")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var engagements []domain.Engagement
+	if strings.TrimSpace(engagementID) != "" {
+		eng, err := e.Store.GetEngagement(ctx, strings.TrimSpace(engagementID))
+		if err != nil {
+			return report, fmt.Errorf("engine: load engagement for persistence sweep: %w", err)
+		}
+		engagements = []domain.Engagement{*eng}
+	} else {
+		all, err := e.Store.ListEngagements(ctx)
+		if err != nil {
+			return report, fmt.Errorf("engine: list engagements for persistence sweep: %w", err)
+		}
+		engagements = all
+	}
+	var errs []error
+	appendFailure := func(runID, itemID, message string) error {
+		payload := map[string]any{
+			"run_id":              runID,
+			"persistence_item_id": itemID,
+			"kind":                "persistence",
+			"status":              string(domain.CleanupStatusFailed),
+			"escalation":          true,
+			"error":               sanitizeCleanupText(message),
+		}
+		return e.appendEvent(ctx, &runID, "", "cleanup_failed", domain.EventActorSystem, cleanupEventActor, payload)
+	}
+	for _, eng := range engagements {
+		runs, err := e.Store.ListRunsByEngagement(ctx, eng.ID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("engine: list runs for persistence sweep engagement %s: %w", eng.ID, err))
+			continue
+		}
+		for _, run := range runs {
+			report.RunsProcessed++
+			items, err := e.Store.ListPersistenceItemsByRun(ctx, run.ID)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("engine: list persistence items for run %s: %w", run.ID, err))
+				continue
+			}
+			actions, err := e.Store.ListCleanupActionsByRun(ctx, run.ID)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("engine: list cleanup actions for run %s: %w", run.ID, err))
+				continue
+			}
+			byID := make(map[string]domain.CleanupAction, len(actions))
+			pendingActions := 0
+			for _, action := range actions {
+				byID[action.ID] = action
+				if action.Status == domain.CleanupStatusPending || action.Status == domain.CleanupStatusRunning {
+					pendingActions++
+				}
+			}
+			for _, item := range items {
+				if item.RollbackStatus.Terminal() {
+					continue
+				}
+				if strings.TrimSpace(item.CleanupActionID) == "" {
+					if item.RollbackStatus == domain.RollbackStatusFailed {
+						continue
+					}
+					if item.RollbackStatus.CanTransitionTo(domain.RollbackStatusFailed) {
+						if uerr := e.Store.UpdatePersistenceRollbackStatus(ctx, item.ID, domain.RollbackStatusFailed); uerr != nil {
+							errs = append(errs, uerr)
+						} else {
+							report.ItemsEscalated++
+						}
+					}
+					if eerr := appendFailure(run.ID, item.ID, "orphan persistence item has no registered cleanup action"); eerr != nil {
+						errs = append(errs, eerr)
+					}
+					continue
+				}
+				action, ok := byID[item.CleanupActionID]
+				if !ok {
+					if item.RollbackStatus == domain.RollbackStatusFailed {
+						continue
+					}
+					if item.RollbackStatus.CanTransitionTo(domain.RollbackStatusFailed) {
+						if uerr := e.Store.UpdatePersistenceRollbackStatus(ctx, item.ID, domain.RollbackStatusFailed); uerr != nil {
+							errs = append(errs, uerr)
+						} else {
+							report.ItemsEscalated++
+						}
+					}
+					if eerr := appendFailure(run.ID, item.ID, "persistence item references a missing cleanup action"); eerr != nil {
+						errs = append(errs, eerr)
+					}
+					continue
+				}
+				switch action.Status {
+				case domain.CleanupStatusDone:
+					if item.RollbackStatus != domain.RollbackStatusDone && item.RollbackStatus.CanTransitionTo(domain.RollbackStatusDone) {
+						if uerr := e.Store.UpdatePersistenceRollbackStatus(ctx, item.ID, domain.RollbackStatusDone); uerr != nil {
+							errs = append(errs, uerr)
+						} else {
+							report.ItemsRepaired++
+						}
+					}
+				case domain.CleanupStatusFailed, domain.CleanupStatusSkipped:
+					if item.RollbackStatus != domain.RollbackStatusFailed && item.RollbackStatus.CanTransitionTo(domain.RollbackStatusFailed) {
+						if uerr := e.Store.UpdatePersistenceRollbackStatus(ctx, item.ID, domain.RollbackStatusFailed); uerr != nil {
+							errs = append(errs, uerr)
+						} else {
+							report.ItemsRepaired++
+						}
+					}
+				}
+			}
+			if !isTerminalRun(run.Status) {
+				continue
+			}
+			if pendingActions > 0 {
+				if e.Cleanup == nil {
+					// Fail closed: escalate failed actions/items without
+					// silently skipping or pretending cleanup succeeded.
+					payload := map[string]any{
+						"run_id": run.ID, "kind": "persistence", "escalation": true,
+						"error": "cleanup orchestrator is not configured for terminal run persistence sweep",
+					}
+					if eerr := e.appendEvent(ctx, &run.ID, "", "cleanup_failed", domain.EventActorSystem, cleanupEventActor, payload); eerr != nil {
+						errs = append(errs, eerr)
+					}
+					errs = append(errs, fmt.Errorf("engine: cleanup orchestrator is not configured for run %s", run.ID))
+					continue
+				}
+				report.ActionsDrained += pendingActions
+				if _, cerr := e.Cleanup.RunForRun(ctx, run.ID); cerr != nil {
+					errs = append(errs, cerr)
+				}
+			}
+			if serr := e.syncPersistenceRollbackStatuses(ctx, run.ID); serr != nil {
+				errs = append(errs, serr)
+			}
+		}
+	}
+	return report, errors.Join(errs...)
 }
 
 func validateNodeInputJSON(node *domain.Node) error {

@@ -187,6 +187,7 @@ func handleSliverAction(ctx context.Context, ac *actionContext) (map[string]any,
 			return nil, err
 		}
 		ac.execArgv = []string{"test", "-f", "/work/" + rel}
+		ac.recordTechnique("T1570", "Lateral Tool Transfer", "success")
 		return map[string]any{"uploaded": true, "path": rel, "size": len(content)}, nil
 	case "file_download":
 		rel, err := validateServiceRelPath(ac.args["path"])
@@ -204,6 +205,7 @@ func handleSliverAction(ctx context.Context, ac *actionContext) (map[string]any,
 		if len(res.Stdout) > 1<<20 {
 			return nil, errors.New("services: download exceeds 1MiB")
 		}
+		ac.recordTechnique("T1570", "Lateral Tool Transfer", "success")
 		return map[string]any{"path": rel, "content": string(res.Stdout)}, nil
 	default:
 		return nil, fmt.Errorf("services: unsupported sliver action %q", ac.action)

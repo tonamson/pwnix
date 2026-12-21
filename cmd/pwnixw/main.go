@@ -462,12 +462,25 @@ func run() error {
 		logger.Error("build v2 runtime wiring", "error", err)
 		return err
 	}
+	attackRecorder.Caps = v2Wiring.Caps
+	attackRecorder.Redactor = redactor
 	servicesManager := &services.Manager{
 		Store: st, Runtimes: v2Wiring.Runtimes, Vault: vaultSvc, Redactor: redactor,
 		Caps: v2Wiring.Caps, Approvals: services.NewSharedApprovals(v2Wiring.Approvals, time.Now),
 		Registry: services.BuiltinRegistry(), Runner: labRuntime.Runner, Artifacts: artStore,
 		Attack: attackRecorder, Now: time.Now, HealthInterval: cfg.ServiceHealthInterval,
 		ServiceTTL: cfg.ServiceTTL,
+	}
+	v2Wiring.Cleanup.Services = servicesManager
+	cleanupExecs := &attack.CleanupExecutors{
+		Store: st, Redactor: redactor, Now: time.Now, Artifacts: artStore,
+		SessionStopper: servicesManager,
+		CommandRunner:  &attack.RuntimeCommandRunner{Store: st, Runtimes: v2Wiring.Runtimes},
+		Runtimes:       v2Wiring.Runtimes,
+	}
+	if err := v2Wiring.Cleanup.RegisterCleanupExecutors(cleanupExecs); err != nil {
+		logger.Error("register cleanup executors", "error", err)
+		return err
 	}
 	if mapped, aerr := servicesManager.AdaptLegacyLabServices(ctx); aerr != nil {
 		logger.Error("legacy lab service adaptation failed", "error", aerr)
@@ -588,6 +601,11 @@ func run() error {
 	}
 	if err := runOrphanReconcileOnce(ctx, st, v2Wiring.Runtimes, logger); err != nil {
 		logger.Warn("startup orphan reconcile failed", "error", err)
+	}
+	if rep, serr := eng.SweepOrphanPersistence(ctx, ""); serr != nil {
+		logger.Warn("startup orphan persistence sweep failed", "error", serr)
+	} else if rep.ActionsDrained > 0 || rep.ItemsRepaired > 0 || rep.ItemsEscalated > 0 {
+		logger.Info("startup orphan persistence sweep", "runs", rep.RunsProcessed, "actions_drained", rep.ActionsDrained, "items_repaired", rep.ItemsRepaired, "items_escalated", rep.ItemsEscalated)
 	}
 	logger.Info("rtguard ready", "admin_url", guard.AdminURL, "container_id", guard.ContainerID)
 	if netErr == nil && netAdminClient != nil {
