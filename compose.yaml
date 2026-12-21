@@ -20,6 +20,23 @@ services:
     # external egress.
     networks: [control, lab-v4-iap, lab-v4-xenforo]
 
+  # Race-detector test runner. Not in the default/dev profiles so normal gates
+  # stay CGO-free; invoke via `--profile race` (scripts/race-tests.sh wraps it).
+  gotool-race:
+    build:
+      context: .
+      dockerfile: docker/gotool-race.Dockerfile
+    profiles: ["race"]
+    working_dir: /src
+    environment:
+      CGO_ENABLED: "1"
+      # Ephemeral build cache inside the container layer (removed with --rm).
+      GOCACHE: /tmp/go-build-race
+    volumes:
+      - .:/src
+      - go-mod:/go/pkg/mod
+    networks: [control]
+
   # Optional real-dind integration test runner (no host Docker socket). This
   # service is attached to dind-net in addition to control so guarded tests can
   # reach dind at tcp://dind:2375. Default `gotool` stays on control only.
