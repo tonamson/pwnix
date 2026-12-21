@@ -5,62 +5,207 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
+	"time"
 
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
 	"pwnix/internal/store"
 )
 
-func validateCustodyMetadata(value any, depth int) error {
-	if depth > 6 {
-		return fmt.Errorf("%w: custody metadata nesting is too deep", ErrCustodyInvalid)
+var (
+	custodyIDPattern       = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
+	custodyTokenPattern    = regexp.MustCompile(`^[a-z0-9][a-z0-9_:-]{0,63}$`)
+	custodyReasonPattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,255}$`)
+	custodyHex64Pattern    = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
+	custodyHashRefPattern  = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	custodyBase58TxPattern = regexp.MustCompile(`^[1-9A-HJ-NP-Za-km-z]{64,128}$`)
+)
+
+// custodyMetadataKeySpec is the strict allowlist of custody metadata fields.
+// Only IDs, hashes, timestamps, modes, counts and flags are accepted; arbitrary
+// notes/details or raw proof values are rejected fail-closed.
+var custodyMetadataKeySpec = map[string]string{
+	"proof_run_id":      "id",
+	"engagement_id":     "id",
+	"plan_id":           "id",
+	"transfer_id":       "id",
+	"capture_id":        "id",
+	"evidence_id":       "id",
+	"approval_id":       "id",
+	"artifact_id":       "id",
+	"intent_hash":       "hash",
+	"plan_hash":         "hash",
+	"artifact_sha256":   "hash",
+	"plaintext_sha256":  "hash",
+	"ciphertext_sha256": "hash",
+	"custody_hash":      "hash",
+	"signed_tx_sha":     "hash",
+	"local_tx_hash":     "hash",
+	"tx_hash":           "txhash",
+	"signing_mode":      "token",
+	"mode":              "token",
+	"action":            "token",
+	"status":            "token",
+	"reason":            "reason",
+	"created_at":        "time",
+	"updated_at":        "time",
+	"block_number":      "int",
+	"confirmations":     "int",
+	"attempt":           "int",
+	"entry_count":       "int",
+	"dry_run":           "bool",
+}
+
+func isAllHex(s string) bool {
+	if s == "" {
+		return false
 	}
-	switch v := value.(type) {
-	case nil, bool, float64, json.Number:
-		return nil
-	case int, int64, uint64:
-		return nil
-	case string:
-		if len(v) > 512 {
-			return fmt.Errorf("%w: custody metadata string value exceeds maximum length", ErrCustodyInvalid)
+	for _, r := range s {
+		switch {
+		case r >= '0' && r <= '9':
+		case r >= 'a' && r <= 'f':
+		case r >= 'A' && r <= 'F':
+		default:
+			return false
 		}
-		for _, r := range v {
-			if r < 0x20 || r == 0x7f {
-				return fmt.Errorf("%w: custody metadata contains control characters", ErrCustodyInvalid)
+	}
+	return true
+}
+
+func (s *Service) scanCustodyMetadataString(key, value, captureSHA string, allowHashLike bool) error {
+	if len(value) > 256 {
+		return fmt.Errorf("%w: custody metadata field %q exceeds maximum length", ErrCustodyInvalid, key)
+	}
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("%w: custody metadata field %q contains control characters", ErrCustodyInvalid, key)
+		}
+	}
+	if captureSHA != "" && sha256RefBytes([]byte(value)) == captureSHA {
+		return fmt.Errorf("%w: custody metadata field %q contains raw evidence value", ErrCustodyInvalid, key)
+	}
+	if ev := s.evidenceService(); ev != nil {
+		if ev.Redactor != nil {
+			if ev.Redactor.ContainsExactSecret(value) || ev.Redactor.RedactString(value) != value {
+				return fmt.Errorf("%w: custody metadata field %q contains an operator secret", ErrCustodyInvalid, key)
 			}
 		}
-		return nil
-	case []any:
-		for _, item := range v {
-			if err := validateCustodyMetadata(item, depth+1); err != nil {
+		if ev.Registry != nil && ev.Registry.RedactAll(value, nil) != value {
+			return fmt.Errorf("%w: custody metadata field %q contains a registered target/operator secret", ErrCustodyInvalid, key)
+		}
+	}
+	lower := strings.ToLower(value)
+	if strings.Contains(lower, "private key") || strings.Contains(lower, "begin ") && strings.Contains(lower, "key") {
+		return fmt.Errorf("%w: custody metadata field %q contains key material", ErrCustodyInvalid, key)
+	}
+	if strings.Count(strings.TrimSpace(value), " ") >= 7 {
+		return fmt.Errorf("%w: custody metadata field %q contains a phrase/seed-like value", ErrCustodyInvalid, key)
+	}
+	if !allowHashLike {
+		stripped := value
+		if strings.HasPrefix(stripped, "0x") || strings.HasPrefix(stripped, "0X") {
+			stripped = stripped[2:]
+		}
+		if len(stripped) >= 32 && isAllHex(stripped) {
+			return fmt.Errorf("%w: custody metadata field %q contains raw key-like hex material", ErrCustodyInvalid, key)
+		}
+		if len(value) >= 64 {
+			return fmt.Errorf("%w: custody metadata field %q contains high-entropy/key-like material", ErrCustodyInvalid, key)
+		}
+	}
+	return nil
+}
+
+func (s *Service) validateCustodyMetadata(metadata map[string]any, captureSHA string) error {
+	for key, value := range metadata {
+		spec, ok := custodyMetadataKeySpec[key]
+		if !ok {
+			return fmt.Errorf("%w: custody metadata field %q is not permitted", ErrCustodyInvalid, key)
+		}
+		switch spec {
+		case "id":
+			v, ok := value.(string)
+			if !ok || !custodyIDPattern.MatchString(v) {
+				return fmt.Errorf("%w: custody metadata field %q must be a safe identifier", ErrCustodyInvalid, key)
+			}
+			if err := s.scanCustodyMetadataString(key, v, captureSHA, false); err != nil {
 				return err
 			}
-		}
-		return nil
-	case []string:
-		for _, item := range v {
-			if err := validateCustodyMetadata(item, depth+1); err != nil {
+		case "hash":
+			v, ok := value.(string)
+			if !ok {
+				return fmt.Errorf("%w: custody metadata field %q must be a hash string", ErrCustodyInvalid, key)
+			}
+			valid := custodyHashRefPattern.MatchString(v) || custodyHex64Pattern.MatchString(v)
+			if !valid {
+				return fmt.Errorf("%w: custody metadata field %q must be sha256:<64 hex> or 64 hex", ErrCustodyInvalid, key)
+			}
+			if err := s.scanCustodyMetadataString(key, v, captureSHA, true); err != nil {
 				return err
 			}
-		}
-		return nil
-	case map[string]any:
-		for key, item := range v {
-			lower := strings.ToLower(key)
-			for _, forbidden := range []string{"private", "secret", "raw", "mnemonic", "seed", "passphrase", "keypair", "wif"} {
-				if strings.Contains(lower, forbidden) {
-					return fmt.Errorf("%w: custody metadata field %q is not permitted", ErrCustodyInvalid, key)
+		case "txhash":
+			v, ok := value.(string)
+			if !ok {
+				return fmt.Errorf("%w: custody metadata field %q must be a transaction hash string", ErrCustodyInvalid, key)
+			}
+			valid := custodyHex64Pattern.MatchString(v) || custodyBase58TxPattern.MatchString(v)
+			if strings.HasPrefix(v, "0x") || strings.HasPrefix(v, "0X") {
+				valid = custodyHex64Pattern.MatchString(v[2:])
+			}
+			if !valid {
+				return fmt.Errorf("%w: custody metadata field %q is not a supported transaction hash", ErrCustodyInvalid, key)
+			}
+			if err := s.scanCustodyMetadataString(key, v, captureSHA, true); err != nil {
+				return err
+			}
+		case "token":
+			v, ok := value.(string)
+			if !ok || !custodyTokenPattern.MatchString(v) {
+				return fmt.Errorf("%w: custody metadata field %q must be a safe token", ErrCustodyInvalid, key)
+			}
+			if err := s.scanCustodyMetadataString(key, v, captureSHA, false); err != nil {
+				return err
+			}
+		case "reason":
+			v, ok := value.(string)
+			if !ok || !custodyReasonPattern.MatchString(v) {
+				return fmt.Errorf("%w: custody metadata field %q must be a safe reason token", ErrCustodyInvalid, key)
+			}
+			if err := s.scanCustodyMetadataString(key, v, captureSHA, false); err != nil {
+				return err
+			}
+		case "time":
+			v, ok := value.(string)
+			if !ok {
+				return fmt.Errorf("%w: custody metadata field %q must be an RFC3339 timestamp", ErrCustodyInvalid, key)
+			}
+			if _, err := time.Parse(time.RFC3339Nano, v); err != nil {
+				return fmt.Errorf("%w: custody metadata field %q must be an RFC3339 timestamp", ErrCustodyInvalid, key)
+			}
+			if err := s.scanCustodyMetadataString(key, v, captureSHA, false); err != nil {
+				return err
+			}
+		case "int":
+			switch tv := value.(type) {
+			case int, int64, uint64:
+			case json.Number:
+				if _, err := tv.Int64(); err != nil {
+					return fmt.Errorf("%w: custody metadata field %q must be an integer", ErrCustodyInvalid, key)
 				}
+			default:
+				return fmt.Errorf("%w: custody metadata field %q must be an integer", ErrCustodyInvalid, key)
 			}
-			if err := validateCustodyMetadata(item, depth+1); err != nil {
-				return err
+		case "bool":
+			if _, ok := value.(bool); !ok {
+				return fmt.Errorf("%w: custody metadata field %q must be a boolean", ErrCustodyInvalid, key)
 			}
+		default:
+			return fmt.Errorf("%w: custody metadata field %q has unsupported schema", ErrCustodyInvalid, key)
 		}
-		return nil
-	default:
-		return fmt.Errorf("%w: custody metadata contains unsupported value type", ErrCustodyInvalid)
 	}
+	return nil
 }
 
 // AppendCustodyEntry appends a hash-chained custody entry for an evidence
@@ -104,6 +249,11 @@ func (s *Service) AppendCustodyEntry(ctx context.Context, proofID, captureID str
 	for k, v := range metadata {
 		meta[k] = v
 	}
+	// Validate caller-supplied values before adding server-owned linkage keys so
+	// a caller cannot smuggle raw material under a key later overwritten.
+	if err := s.validateCustodyMetadata(meta, cap.PlaintextSHA256); err != nil {
+		return err
+	}
 	meta["proof_run_id"] = proof.ID
 	meta["intent_hash"] = proof.IntentHash
 	meta["plan_hash"] = proof.PlanHash
@@ -111,7 +261,7 @@ func (s *Service) AppendCustodyEntry(ctx context.Context, proofID, captureID str
 	if strings.TrimSpace(transferID) != "" {
 		meta["transfer_id"] = transferID
 	}
-	if err := validateCustodyMetadata(meta, 0); err != nil {
+	if err := s.validateCustodyMetadata(meta, cap.PlaintextSHA256); err != nil {
 		return err
 	}
 	metaJSON, err := json.Marshal(meta)
@@ -261,6 +411,8 @@ func (s *Service) RequireEvidenceExemption(ctx context.Context, captureID, scope
 
 // VerifyCustodyExemptions verifies the custody chain and active verifier
 // exemption for the proof's linked key-finding capture and transfer evidence.
+// Missing/dangling/wrong-engagement findings, empty evidence linkage, DB
+// errors and missing exemptions fail closed.
 func (s *Service) VerifyCustodyExemptions(ctx context.Context, proofID string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -271,12 +423,15 @@ func (s *Service) VerifyCustodyExemptions(ctx context.Context, proofID string) e
 	}
 	proof, err := st.GetCryptoProofRun(ctx, proofID)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: load proof run: %v", ErrCustodyInvalid, err)
 	}
 	seen := map[string]bool{}
 	verifyCapture := func(captureID, scope string) error {
 		captureID = strings.TrimSpace(captureID)
-		if captureID == "" || seen[captureID] {
+		if captureID == "" {
+			return fmt.Errorf("%w: empty evidence capture linkage", ErrCustodyInvalid)
+		}
+		if seen[captureID] {
 			return nil
 		}
 		seen[captureID] = true
@@ -285,12 +440,21 @@ func (s *Service) VerifyCustodyExemptions(ctx context.Context, proofID string) e
 		}
 		return s.RequireEvidenceExemption(ctx, captureID, scope)
 	}
-	if strings.TrimSpace(proof.KeyFindingID) != "" {
-		if finding, ferr := st.GetCryptoWalletFinding(ctx, proof.KeyFindingID); ferr == nil {
-			if err := verifyCapture(finding.EvidenceID, domain.EvidenceScopeVerifier); err != nil {
-				return err
-			}
-		}
+	if strings.TrimSpace(proof.KeyFindingID) == "" {
+		return fmt.Errorf("%w: proof has no key finding", ErrCustodyInvalid)
+	}
+	finding, ferr := st.GetCryptoWalletFinding(ctx, proof.KeyFindingID)
+	if ferr != nil {
+		return fmt.Errorf("%w: load key finding: %v", ErrCustodyInvalid, ferr)
+	}
+	if finding.EngagementID != proof.EngagementID {
+		return fmt.Errorf("%w: key finding belongs to another engagement", ErrCustodyInvalid)
+	}
+	if strings.TrimSpace(finding.EvidenceID) == "" {
+		return fmt.Errorf("%w: key finding has no evidence capture linkage", ErrCustodyInvalid)
+	}
+	if err := verifyCapture(finding.EvidenceID, domain.EvidenceScopeVerifier); err != nil {
+		return err
 	}
 	if refs := strings.TrimSpace(proof.EvidenceRefsJSON); refs != "" && refs != "[]" {
 		var ids []string
@@ -305,12 +469,9 @@ func (s *Service) VerifyCustodyExemptions(ctx context.Context, proofID string) e
 	}
 	transfers, err := st.ListCryptoTransfersByProofRun(ctx, proof.ID)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: list transfers: %v", ErrCustodyInvalid, err)
 	}
 	for _, t := range transfers {
-		if strings.TrimSpace(t.EvidenceID) == "" {
-			continue
-		}
 		if err := verifyCapture(t.EvidenceID, domain.EvidenceScopeVerifier); err != nil {
 			return err
 		}

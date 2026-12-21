@@ -16,6 +16,8 @@ import (
 
 func TestCustodyHashChainExemption(t *testing.T) {
 	env := newApprovalEnv(t)
+	const operatorSentinel = "OPERATOR_SECRET_SENTINEL_T8_CUSTODY"
+	env.redactor.AddSecret(operatorSentinel)
 	lab := env.seedLabProof()
 	captureID := lab.finding.EvidenceID
 	require.NotEmpty(t, captureID)
@@ -70,6 +72,10 @@ func TestCustodyHashChainExemption(t *testing.T) {
 			"intent_hash":  lab.plan.IntentHash,
 			"plan_hash":    lab.plan.PlanHash,
 			"signing_mode": "test",
+			"tx_hash":      "0x" + strings.Repeat("ab", 32),
+			"created_at":   env.now.Format(time.RFC3339Nano),
+			"attempt":      1,
+			"dry_run":      false,
 		})
 	require.NoError(t, err)
 	entries, err = env.svc.ReadCustody(env.ctx, captureID)
@@ -82,13 +88,33 @@ func TestCustodyHashChainExemption(t *testing.T) {
 	require.NotContains(t, entries[2].MetadataJSON, string(env.rawKey))
 	require.NotContains(t, entries[2].MetadataJSON, hex.EncodeToString(env.rawKey))
 
-	// Disallowed metadata fields/actions fail closed.
+	// Disallowed metadata fields/actions and raw/sensitive values under any key
+	// fail closed without appending a custody entry.
+	rawKeyHex := "0x" + hex.EncodeToString(env.rawKey)
+	for name, metadata := range map[string]map[string]any{
+		"unknown key":                 {"note": "details"},
+		"raw private key hex in id":   {"plan_id": rawKeyHex},
+		"raw private key hex in hash": {"intent_hash": rawKeyHex},
+		"seed phrase in token":        {"signing_mode": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"},
+		"operator sentinel in reason": {"reason": operatorSentinel},
+		"raw capture bytes in id":     {"plan_id": string(env.rawKey)},
+		"private key pem":             {"reason": "-----BEGIN PRIVATE KEY-----"},
+	} {
+		t.Run("reject "+name, func(t *testing.T) {
+			err := env.svc.AppendCustodyEntry(env.ctx, lab.proof.ID, captureID, domain.EvidenceCustodyRetained,
+				"", "", metadata)
+			require.ErrorIs(t, err, impactproof.ErrCustodyInvalid)
+		})
+	}
 	err = env.svc.AppendCustodyEntry(env.ctx, lab.proof.ID, captureID, domain.EvidenceCustodyRetained,
 		"", "", map[string]any{"private_key": "sentinel"})
 	require.ErrorIs(t, err, impactproof.ErrCustodyInvalid)
 	err = env.svc.AppendCustodyEntry(env.ctx, lab.proof.ID, captureID, domain.EvidenceCustodyAction("not_a_custody_action"),
 		"", "", nil)
 	require.ErrorIs(t, err, impactproof.ErrCustodyInvalid)
+	afterRejected, err := env.svc.ReadCustody(env.ctx, captureID)
+	require.NoError(t, err)
+	require.Len(t, afterRejected, 3, "rejected metadata must not append custody entries")
 
 	// crypto_custody_updated audit event uses IDs/hashes only.
 	evs := requireEventKind(t, env.st, "crypto_custody_updated")
@@ -113,4 +139,68 @@ func TestCustodyHashChainExemption(t *testing.T) {
 	require.ErrorIs(t, err, impactproof.ErrCustodyInvalid)
 	_, err = env.svc.ReadCustody(env.ctx, captureID)
 	require.ErrorIs(t, err, impactproof.ErrCustodyInvalid)
+}
+
+func TestCustodyExemptionsFailClosed(t *testing.T) {
+	seed := func(t *testing.T) (*approvalEnv, *labSetup) {
+		t.Helper()
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		require.NoError(t, env.svc.VerifyCustodyExemptions(env.ctx, lab.proof.ID))
+		return env, lab
+	}
+
+	t.Run("missing key finding rejected", func(t *testing.T) {
+		env, lab := seed(t)
+		proof, err := env.st.GetCryptoProofRun(env.ctx, lab.proof.ID)
+		require.NoError(t, err)
+		proof.KeyFindingID = ""
+		proof.UpdatedAt = env.now
+		require.NoError(t, env.st.UpdateCryptoProofRun(env.ctx, *proof))
+		err = env.svc.VerifyCustodyExemptions(env.ctx, lab.proof.ID)
+		require.ErrorIs(t, err, impactproof.ErrCustodyInvalid)
+	})
+
+	t.Run("dangling key finding rejected", func(t *testing.T) {
+		env, lab := seed(t)
+		proof, err := env.st.GetCryptoProofRun(env.ctx, lab.proof.ID)
+		require.NoError(t, err)
+		proof.KeyFindingID = "find_does_not_exist"
+		proof.UpdatedAt = env.now
+		require.NoError(t, env.st.UpdateCryptoProofRun(env.ctx, *proof))
+		err = env.svc.VerifyCustodyExemptions(env.ctx, lab.proof.ID)
+		require.ErrorIs(t, err, impactproof.ErrCustodyInvalid)
+	})
+
+	t.Run("empty finding evidence linkage rejected", func(t *testing.T) {
+		env, lab := seed(t)
+		_, err := env.st.DB().ExecContext(env.ctx,
+			`UPDATE crypto_wallet_findings SET evidence_id=NULL WHERE id=?`, lab.finding.ID)
+		require.NoError(t, err)
+		err = env.svc.VerifyCustodyExemptions(env.ctx, lab.proof.ID)
+		require.ErrorIs(t, err, impactproof.ErrCustodyInvalid)
+	})
+
+	t.Run("wrong engagement finding rejected", func(t *testing.T) {
+		env, lab := seed(t)
+		require.NoError(t, env.st.CreateEngagement(env.ctx, domain.Engagement{
+			ID: "other-custody-eng", Name: "other", Client: "owner", ContractRef: "c",
+			AuthorizedBy: "owner", Status: domain.EngagementActive,
+			ValidFrom: env.now.Add(-time.Hour), ValidTo: env.now.Add(time.Hour),
+			CreatedAt: env.now, UpdatedAt: env.now,
+		}))
+		_, err := env.st.DB().ExecContext(env.ctx,
+			`UPDATE crypto_wallet_findings SET engagement_id=? WHERE id=?`, "other-custody-eng", lab.finding.ID)
+		require.NoError(t, err)
+		err = env.svc.VerifyCustodyExemptions(env.ctx, lab.proof.ID)
+		require.ErrorIs(t, err, impactproof.ErrCustodyInvalid)
+	})
+
+	t.Run("db error rejected", func(t *testing.T) {
+		env, lab := seed(t)
+		_, err := env.st.DB().ExecContext(env.ctx, `DROP TABLE crypto_wallet_findings`)
+		require.NoError(t, err)
+		err = env.svc.VerifyCustodyExemptions(env.ctx, lab.proof.ID)
+		require.ErrorIs(t, err, impactproof.ErrCustodyInvalid)
+	})
 }

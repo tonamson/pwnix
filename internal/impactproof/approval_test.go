@@ -23,6 +23,7 @@ import (
 	"pwnix/internal/evidence"
 	"pwnix/internal/impactproof"
 	"pwnix/internal/policy"
+	"pwnix/internal/scope"
 	"pwnix/internal/secrets"
 	"pwnix/internal/store"
 	"pwnix/internal/toolcatalog"
@@ -100,6 +101,11 @@ func newApprovalEnv(t *testing.T) *approvalEnv {
 		ID: "scope-v5-t8", EngagementID: eng.ID, Type: domain.ScopeDomain,
 		Value: "target.example", Note: "owner authorized scope", CreatedAt: env.now,
 	}))
+	require.NoError(t, st.UpsertEngagementPolicy(ctx, domain.EngagementPolicy{
+		EngagementID: eng.ID, ApprovalMode: domain.ApprovalModeRiskBased,
+		AllowedPacksTools: []string{policy.PackCrypto},
+		CapsJSON:          "{}", UpdatedAt: env.now,
+	}))
 	require.NoError(t, st.UpsertCryptoProofConfig(ctx, domain.CryptoProofConfig{
 		EngagementID:       eng.ID,
 		FingerprintSalt:    bytes.Repeat([]byte{0x42}, 32),
@@ -142,7 +148,7 @@ func (e *approvalEnv) seedFinding(proofID, address string, raw []byte, chain dom
 	rawCopy := append([]byte(nil), raw...)
 	rawSHA := sha256Ref(rawCopy)
 	fp := strings.TrimPrefix(rawSHA, "sha256:")
-	sourceRef := fmt.Sprintf("test/%s/key-%d", proofID, e.findSeq)
+	sourceRef := fmt.Sprintf("https://target.example/findings/%s/key-%d", proofID, e.findSeq)
 	cap, err := e.ev.Capture(e.ctx, evidence.CaptureRequest{
 		EngagementID: e.eng.ID, RunID: proofID, Class: domain.SecretClassTargetEvidence,
 		Kind: domain.EvidenceKindPrivateKey, Format: string(domain.KeyFormatEVMPrivateKey),
@@ -356,6 +362,37 @@ func (e *approvalEnv) approve(t *testing.T, id string) *domain.Approval {
 	a, err := e.approvals.Decide(e.ctx, id, domain.ApprovalApproved, "owner approved")
 	require.NoError(t, err)
 	return a
+}
+
+func (e *approvalEnv) setPolicy(t *testing.T, p domain.EngagementPolicy) {
+	t.Helper()
+	p.EngagementID = e.eng.ID
+	if p.UpdatedAt.IsZero() {
+		p.UpdatedAt = e.now
+	}
+	require.NoError(t, e.st.UpsertEngagementPolicy(e.ctx, p))
+}
+
+func (e *approvalEnv) allowCryptoPolicy() domain.EngagementPolicy {
+	return domain.EngagementPolicy{
+		ApprovalMode:      domain.ApprovalModeRiskBased,
+		AllowedPacksTools: []string{policy.PackCrypto},
+		CapsJSON:          "{}",
+	}
+}
+
+func (e *approvalEnv) setCapsJSON(t *testing.T, raw string) {
+	t.Helper()
+	cfg, err := e.st.GetCryptoProofConfig(e.ctx, e.eng.ID)
+	require.NoError(t, err)
+	cfg.CapsJSON = raw
+	cfg.UpdatedAt = e.now
+	require.NoError(t, e.st.UpsertCryptoProofConfig(e.ctx, *cfg))
+}
+
+func (e *approvalEnv) deleteScopeRule(t *testing.T, id string) {
+	t.Helper()
+	require.NoError(t, e.st.DeleteScopeRule(e.ctx, id))
 }
 
 func requireEventKind(t *testing.T, st *store.Store, kind string) []domain.Event {
@@ -623,12 +660,8 @@ func TestCapsAmountFeeTimeScope(t *testing.T) {
 		lab := env.seedLabProof()
 		req := env.requestApprovals(t, lab.proof, impactproof.ApprovalBinding{})
 		env.approve(t, req.ToolApprovalID)
-		cfg, err := env.st.GetCryptoProofConfig(env.ctx, env.eng.ID)
-		require.NoError(t, err)
-		cfg.CapsJSON = `{"amount_caps":{"lab_local":{"evm":"1"}}}`
-		cfg.UpdatedAt = env.now
-		require.NoError(t, env.st.UpsertCryptoProofConfig(env.ctx, *cfg))
-		_, err = env.svc.FinalizeApproval(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{
+		env.setCapsJSON(t, `{"amount_caps":{"lab_local":{"evm":"1"}}}`)
+		_, err := env.svc.FinalizeApproval(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{
 			ToolApprovalID: req.ToolApprovalID, ToolHash: req.ToolHash, IntentHash: lab.proof.IntentHash,
 		})
 		require.ErrorIs(t, err, impactproof.ErrCapsExceeded)
@@ -636,6 +669,274 @@ func TestCapsAmountFeeTimeScope(t *testing.T) {
 		require.NoError(t, gerr)
 		require.True(t, still.ConsumedAt.IsZero(), "cap change must fail before consume")
 		require.Equal(t, 0, lab.state.sendRawCallsCount())
+	})
+
+	t.Run("cap change after finalize blocks execute", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		req := env.requestApprovals(t, lab.proof, impactproof.ApprovalBinding{})
+		env.approve(t, req.ToolApprovalID)
+		_, err := env.svc.FinalizeApproval(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{
+			ToolApprovalID: req.ToolApprovalID, ToolHash: req.ToolHash, IntentHash: lab.proof.IntentHash,
+		})
+		require.NoError(t, err)
+		env.setCapsJSON(t, `{"amount_caps":{"lab_local":{"evm":"1"}}}`)
+		_, err = env.svc.Execute(env.ctx, lab.proof.ID, false)
+		require.ErrorIs(t, err, impactproof.ErrCapsExceeded)
+		require.Equal(t, 0, lab.state.sendRawCallsCount())
+		requireEventKind(t, env.st, "crypto_sweep_blocked")
+	})
+}
+
+func TestPolicyEvaluationForCryptoApprovals(t *testing.T) {
+	t.Run("allowed crypto policy works", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		res := env.requestApprovals(t, lab.proof, impactproof.ApprovalBinding{})
+		require.NotEmpty(t, res.ToolApprovalID)
+	})
+
+	t.Run("removed crypto pack blocks request", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.setPolicy(t, domain.EngagementPolicy{
+			ApprovalMode: domain.ApprovalModeRiskBased, AllowedPacksTools: []string{"web-mvp"},
+			CapsJSON: "{}",
+		})
+		_, err := env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrPolicyDenied)
+	})
+
+	t.Run("deny crypto_transfer campaign rule blocks request", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		p := env.allowCryptoPolicy()
+		p.CampaignRulesJSON = `[{"id":"deny-crypto","action_class":"crypto_transfer","decision":"deny"}]`
+		env.setPolicy(t, p)
+		_, err := env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrPolicyDenied)
+	})
+
+	t.Run("invalid or missing policy blocks request", func(t *testing.T) {
+		for name, mutate := range map[string]func(*domain.EngagementPolicy){
+			"invalid approval mode":     func(p *domain.EngagementPolicy) { p.ApprovalMode = "bogus" },
+			"malformed campaign rules":  func(p *domain.EngagementPolicy) { p.CampaignRulesJSON = `{` },
+			"malformed step-up classes": func(p *domain.EngagementPolicy) { p.StepUpClassesJSON = `["unknown_class"]` },
+			"malformed caps":            func(p *domain.EngagementPolicy) { p.CapsJSON = `{` },
+		} {
+			t.Run(name, func(t *testing.T) {
+				env := newApprovalEnv(t)
+				lab := env.seedLabProof()
+				p := env.allowCryptoPolicy()
+				mutate(&p)
+				env.setPolicy(t, p)
+				_, err := env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+				require.ErrorIs(t, err, impactproof.ErrPolicyDenied)
+			})
+		}
+		t.Run("missing policy", func(t *testing.T) {
+			env := newApprovalEnv(t)
+			lab := env.seedLabProof()
+			_, err := env.st.DB().ExecContext(env.ctx, `DELETE FROM engagement_policies WHERE engagement_id=?`, env.eng.ID)
+			require.NoError(t, err)
+			_, err = env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+			require.ErrorIs(t, err, impactproof.ErrPolicyDenied)
+		})
+	})
+
+	t.Run("policy change invalidates approval before consume", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		req := env.requestApprovals(t, lab.proof, impactproof.ApprovalBinding{})
+		env.approve(t, req.ToolApprovalID)
+		p := env.allowCryptoPolicy()
+		p.CampaignRulesJSON = `[{"id":"deny-crypto","action_class":"crypto_transfer","decision":"deny"}]`
+		env.setPolicy(t, p)
+		_, err := env.svc.FinalizeApproval(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{
+			ToolApprovalID: req.ToolApprovalID, ToolHash: req.ToolHash, IntentHash: lab.proof.IntentHash,
+		})
+		require.ErrorIs(t, err, impactproof.ErrPolicyDenied)
+		still, gerr := env.st.GetApproval(env.ctx, req.ToolApprovalID)
+		require.NoError(t, gerr)
+		require.True(t, still.ConsumedAt.IsZero(), "policy change must fail before consume")
+		require.Equal(t, 0, lab.state.sendRawCallsCount())
+	})
+
+	t.Run("policy change blocks execute", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		req := env.requestApprovals(t, lab.proof, impactproof.ApprovalBinding{})
+		env.approve(t, req.ToolApprovalID)
+		_, err := env.svc.FinalizeApproval(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{
+			ToolApprovalID: req.ToolApprovalID, ToolHash: req.ToolHash, IntentHash: lab.proof.IntentHash,
+		})
+		require.NoError(t, err)
+		env.setPolicy(t, domain.EngagementPolicy{
+			ApprovalMode: domain.ApprovalModeRiskBased, AllowedPacksTools: []string{"web-mvp"},
+			CapsJSON: "{}",
+		})
+		_, err = env.svc.Execute(env.ctx, lab.proof.ID, false)
+		require.ErrorIs(t, err, impactproof.ErrPolicyDenied)
+		require.Equal(t, 0, lab.state.sendRawCallsCount())
+		requireEventKind(t, env.st, "crypto_sweep_blocked")
+	})
+
+	t.Run("policy change blocks live gate", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		live := env.seedLiveProof(t)
+		env.setPolicy(t, domain.EngagementPolicy{
+			ApprovalMode: domain.ApprovalModeRiskBased, AllowedPacksTools: []string{"web-mvp"},
+			CapsJSON: "{}",
+		})
+		err := env.svc.CheckLiveGate(env.ctx, live.liveProof.ID)
+		require.ErrorIs(t, err, impactproof.ErrPolicyDenied)
+		require.Equal(t, 0, live.mainState.sendRawCallsCount())
+	})
+}
+
+func TestScopeBindsProofTargetAndUsesMatcher(t *testing.T) {
+	t.Run("matching allow rule passes", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		res := env.requestApprovals(t, lab.proof, impactproof.ApprovalBinding{})
+		require.NotEmpty(t, res.ToolApprovalID)
+	})
+
+	t.Run("unrelated allow rule denied", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.deleteScopeRule(t, "scope-v5-t8")
+		require.NoError(t, env.st.AddScopeRule(env.ctx, domain.ScopeRule{
+			ID: "scope-other", EngagementID: env.eng.ID, Type: domain.ScopeDomain,
+			Value: "other.example", CreatedAt: env.now,
+		}))
+		_, err := env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrScopeDenied)
+	})
+
+	t.Run("empty rules fail closed", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.deleteScopeRule(t, "scope-v5-t8")
+		_, err := env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrScopeDenied)
+	})
+
+	t.Run("injected matcher allows bound proof target without stored rules", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.deleteScopeRule(t, "scope-v5-t8")
+		matcher, err := scope.Compile([]domain.ScopeRule{{
+			ID: "injected-allow", EngagementID: env.eng.ID, Type: domain.ScopeDomain, Value: "target.example",
+		}})
+		require.NoError(t, err)
+		env.svc.Scope = matcher
+		res := env.requestApprovals(t, lab.proof, impactproof.ApprovalBinding{})
+		require.NotEmpty(t, res.ToolApprovalID)
+	})
+
+	t.Run("injected matcher denying bound target fails", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.deleteScopeRule(t, "scope-v5-t8")
+		matcher, err := scope.Compile([]domain.ScopeRule{{
+			ID: "injected-deny", EngagementID: env.eng.ID, Type: domain.ScopeDomain, Value: "other.example",
+		}})
+		require.NoError(t, err)
+		env.svc.Scope = matcher
+		_, err = env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrScopeDenied)
+	})
+}
+
+func TestCryptoCapsAccountingAndInvalidation(t *testing.T) {
+	t.Run("plans per day counted across proof runs", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		env.seedLabProof()
+		second := env.seedLabProof()
+		env.setCapsJSON(t, `{"max_plans_per_day":1}`)
+		_, err := env.svc.RequestApprovals(env.ctx, second.proof.ID, impactproof.ApprovalBinding{IntentHash: second.proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrCapsExceeded)
+	})
+
+	t.Run("plans per day cap change invalidates approval", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		first := env.seedLabProof()
+		req := env.requestApprovals(t, first.proof, impactproof.ApprovalBinding{})
+		env.approve(t, req.ToolApprovalID)
+		env.seedLabProof()
+		env.setCapsJSON(t, `{"max_plans_per_day":1}`)
+		_, err := env.svc.FinalizeApproval(env.ctx, first.proof.ID, impactproof.ApprovalBinding{
+			ToolApprovalID: req.ToolApprovalID, ToolHash: req.ToolHash, IntentHash: first.proof.IntentHash,
+		})
+		require.ErrorIs(t, err, impactproof.ErrCapsExceeded)
+		still, gerr := env.st.GetApproval(env.ctx, req.ToolApprovalID)
+		require.NoError(t, gerr)
+		require.True(t, still.ConsumedAt.IsZero())
+		require.Equal(t, 0, first.state.sendRawCallsCount())
+	})
+
+	t.Run("max capture bytes cap enforced and invalidates approval", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		req := env.requestApprovals(t, lab.proof, impactproof.ApprovalBinding{})
+		env.approve(t, req.ToolApprovalID)
+		env.setCapsJSON(t, `{"max_capture_bytes":1}`)
+		_, err := env.svc.FinalizeApproval(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{
+			ToolApprovalID: req.ToolApprovalID, ToolHash: req.ToolHash, IntentHash: lab.proof.IntentHash,
+		})
+		require.ErrorIs(t, err, impactproof.ErrCapsExceeded)
+		still, gerr := env.st.GetApproval(env.ctx, req.ToolApprovalID)
+		require.NoError(t, gerr)
+		require.True(t, still.ConsumedAt.IsZero())
+	})
+
+	t.Run("max run evidence bytes enforced", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		env.setCapsJSON(t, `{"max_run_evidence_bytes":1}`)
+		_, err := env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrCapsExceeded)
+	})
+
+	t.Run("rpc calls per run enforced and invalidates approval", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		req := env.requestApprovals(t, lab.proof, impactproof.ApprovalBinding{})
+		env.approve(t, req.ToolApprovalID)
+		proof, err := env.st.GetCryptoProofRun(env.ctx, lab.proof.ID)
+		require.NoError(t, err)
+		proof.CapabilityJSON = `{"rpc_calls":7}`
+		proof.UpdatedAt = env.now
+		require.NoError(t, env.st.UpdateCryptoProofRun(env.ctx, *proof))
+		env.setCapsJSON(t, `{"max_rpc_calls_per_run":5}`)
+		_, err = env.svc.FinalizeApproval(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{
+			ToolApprovalID: req.ToolApprovalID, ToolHash: req.ToolHash, IntentHash: lab.proof.IntentHash,
+		})
+		require.ErrorIs(t, err, impactproof.ErrCapsExceeded)
+		still, gerr := env.st.GetApproval(env.ctx, req.ToolApprovalID)
+		require.NoError(t, gerr)
+		require.True(t, still.ConsumedAt.IsZero())
+	})
+
+	t.Run("chains per run enforced from run proof runs", func(t *testing.T) {
+		env := newApprovalEnv(t)
+		lab := env.seedLabProof()
+		proof, err := env.st.GetCryptoProofRun(env.ctx, lab.proof.ID)
+		require.NoError(t, err)
+		proof.RunID = "run-multi-chain"
+		proof.UpdatedAt = env.now
+		require.NoError(t, env.st.UpdateCryptoProofRun(env.ctx, *proof))
+		require.NoError(t, env.st.CreateCryptoProofRun(env.ctx, domain.CryptoProofRun{
+			ID: "proof_other_chain", EngagementID: env.eng.ID, RunID: "run-multi-chain",
+			Kind: domain.ProofLabSweep, Status: domain.ProofRequested,
+			Chain: domain.ChainSolana, Network: domain.NetworkLabLocal,
+			SourceKind: domain.SourceLab, SourceRef: "lab-sol", CreatedBy: "operator",
+			CreatedAt: env.now, UpdatedAt: env.now,
+		}))
+		env.setCapsJSON(t, `{"max_chains":1}`)
+		_, err = env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: proof.IntentHash})
+		require.ErrorIs(t, err, impactproof.ErrCapsExceeded)
 	})
 }
 

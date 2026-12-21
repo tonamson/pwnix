@@ -711,6 +711,28 @@ func (s *Store) ListCryptoSweepPlansByProofRun(ctx context.Context, proofRunID s
 	return out, rows.Err()
 }
 
+// ListCryptoSweepPlansByEngagement returns all sweep plans for an engagement
+// (additive V5 Task 8 query used for per-engagement daily plan cap
+// accounting; no schema change).
+func (s *Store) ListCryptoSweepPlansByEngagement(ctx context.Context, engagementID string) ([]domain.CryptoSweepPlan, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT `+cryptoSweepPlanCols+` FROM crypto_sweep_plans WHERE engagement_id=? ORDER BY created_at, id`,
+		engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.CryptoSweepPlan{}
+	for rows.Next() {
+		p, err := scanCryptoSweepPlan(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
 const cryptoSweepPlanItemCols = `id, plan_id, asset_kind, asset_id, symbol, decimals,
 	amount_atomic, balance_before_atomic, transferable, skip_reason, created_at`
 

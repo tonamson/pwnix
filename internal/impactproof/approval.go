@@ -8,7 +8,10 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
+	"net/url"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -40,6 +43,7 @@ var (
 	ErrCustodyInvalid             = errors.New("impactproof: crypto_custody_invalid")
 	ErrCustodyExemptionRequired   = errors.New("impactproof: crypto_custody_exemption_required")
 	ErrProofMismatch              = errors.New("impactproof: crypto_proof_mismatch")
+	ErrPolicyDenied               = errors.New("impactproof: crypto_policy_denied")
 )
 
 // ApprovalBinding binds the proof-level finalization request to the canonical
@@ -109,6 +113,10 @@ type Service struct {
 	ApprovalConsumer ApprovalConsumer
 	// ApprovalTTL defaults to 15m and must not exceed 60m.
 	ApprovalTTL time.Duration
+	// RPCCallsForProof optionally supplies a runtime-observed RPC call count
+	// for cap evaluation. When nil, the count is read from
+	// proof.CapabilityJSON["rpc_calls"] (or rpc_call_count), defaulting to 0.
+	RPCCallsForProof func(ctx context.Context, proof domain.CryptoProofRun) (int, error)
 }
 
 func (s *Service) nowUTC() time.Time {
@@ -357,37 +365,239 @@ func validateApprovalBinding(pc *proofContext, binding ApprovalBinding) (bool, e
 	return mainnet, nil
 }
 
-func (s *Service) validateScopeForProof(ctx context.Context, pc *proofContext) error {
+func scopeTargetCandidates(pc *proofContext, finding *domain.CryptoWalletFinding, cap *domain.EvidenceCapture) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(v string) {
+		v = strings.TrimSpace(v)
+		if v == "" || seen[v] || len(v) > 2048 {
+			return
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	if finding != nil {
+		add(finding.SourceRef)
+	}
+	add(pc.proof.SourceRef)
+	if cap != nil {
+		add(cap.SourceRef)
+	}
+	for _, raw := range []string{
+		func() string {
+			if finding == nil {
+				return ""
+			}
+			return finding.ProvenanceJSON
+		}(),
+		func() string {
+			if cap == nil {
+				return ""
+			}
+			return cap.ProvenanceJSON
+		}(),
+	} {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+			continue
+		}
+		var obj map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+			continue
+		}
+		for _, key := range []string{"target", "url", "host", "domain", "source_url", "source_host", "source_ref"} {
+			if s, ok := obj[key].(string); ok {
+				add(s)
+			}
+		}
+	}
+	return out
+}
+
+func matchScopeTarget(m *scope.Matcher, raw string) bool {
+	if m == nil {
+		return false
+	}
+	target := strings.TrimSpace(raw)
+	if target == "" {
+		return false
+	}
+	if strings.Contains(target, "://") {
+		return m.CheckURL(target).Allowed
+	}
+	if strings.ContainsAny(target, "/?#") {
+		if m.CheckURL("https://"+target).Allowed || m.CheckURL("http://"+target).Allowed {
+			return true
+		}
+	}
+	host := target
+	port := 443
+	if h, p, err := net.SplitHostPort(target); err == nil {
+		pn, perr := strconv.Atoi(p)
+		if perr != nil || pn < 1 || pn > 65535 {
+			return false
+		}
+		host = h
+		port = pn
+	}
+	host = strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	if m.CheckHost(host, port).Allowed {
+		return true
+	}
+	if port != 443 && m.CheckHost(host, 443).Allowed {
+		return true
+	}
+	if port != 80 && m.CheckHost(host, 80).Allowed {
+		return true
+	}
+	return false
+}
+
+func scopeTargetHost(raw string) string {
+	target := strings.TrimSpace(raw)
+	if target == "" {
+		return ""
+	}
+	if strings.Contains(target, "://") {
+		if u, err := url.Parse(target); err == nil {
+			return u.Hostname()
+		}
+	}
+	if strings.ContainsAny(target, "/?#") {
+		if u, err := url.Parse("https://" + target); err == nil {
+			return u.Hostname()
+		}
+	}
+	if h, _, err := net.SplitHostPort(target); err == nil {
+		return strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+	}
+	return strings.TrimPrefix(strings.TrimSuffix(target, "]"), "[")
+}
+
+// validateScopeForProof binds the proof's evidence-backed finding/source to the
+// engagement scope matcher. It uses the injected Service.Scope matcher when
+// provided and requires an actual allow match for a proof target; unrelated
+// allow rules, empty scope and non-matchable proof sources fail closed.
+func (s *Service) validateScopeForProof(ctx context.Context, pc *proofContext, finding *domain.CryptoWalletFinding, cap *domain.EvidenceCapture) (string, error) {
+	st, err := s.requireStore()
+	if err != nil {
+		return "", err
+	}
+	rules, err := st.ListScopeRules(ctx, pc.proof.EngagementID)
+	if err != nil {
+		return "", fmt.Errorf("%w: load scope rules: %v", ErrScopeDenied, err)
+	}
+	var compiled *scope.Matcher
+	if len(rules) > 0 {
+		compiled, err = scope.Compile(rules)
+		if err != nil {
+			return "", fmt.Errorf("%w: invalid scope rules", ErrScopeDenied)
+		}
+	}
+	matcher := compiled
+	if s.Scope != nil {
+		matcher = s.Scope
+	}
+	if matcher == nil {
+		return "", fmt.Errorf("%w: engagement requires approved scope rules or an injected matcher", ErrScopeDenied)
+	}
+	targets := scopeTargetCandidates(pc, finding, cap)
+	if len(targets) == 0 {
+		return "", fmt.Errorf("%w: proof has no scope-matchable target/source", ErrScopeDenied)
+	}
+	for _, target := range targets {
+		if matchScopeTarget(matcher, target) {
+			return target, nil
+		}
+	}
+	return "", fmt.Errorf("%w: proof target/source is not authorized by engagement scope", ErrScopeDenied)
+}
+
+// validateEngagementPolicy evaluates the engagement policy for the crypto
+// transfer tool both with legacy Evaluate (pack/tool allowlist, mode, risk) and
+// EvaluateV2 (campaign deny rules, malformed policy JSON, step-up floor).
+// Missing, malformed or denying policy fails closed.
+func (s *Service) validateEngagementPolicy(ctx context.Context, pc *proofContext, targetHost string, now time.Time) error {
 	st, err := s.requireStore()
 	if err != nil {
 		return err
 	}
-	rules, err := st.ListScopeRules(ctx, pc.proof.EngagementID)
+	p, err := st.GetEngagementPolicy(ctx, pc.proof.EngagementID)
 	if err != nil {
-		return fmt.Errorf("%w: load scope rules: %v", ErrScopeDenied, err)
-	}
-	allow := 0
-	for _, r := range rules {
-		switch r.Type {
-		case domain.ScopeDomain, domain.ScopeWildcard, domain.ScopeURL, domain.ScopeIP, domain.ScopeCIDR:
-			allow++
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("%w: engagement policy is required", ErrPolicyDenied)
 		}
+		return fmt.Errorf("%w: load engagement policy: %v", ErrPolicyDenied, err)
 	}
-	if len(rules) > 0 {
-		if _, err := scope.Compile(rules); err != nil {
-			return fmt.Errorf("%w: invalid scope rules", ErrScopeDenied)
-		}
+	if p.EngagementID != "" && p.EngagementID != pc.proof.EngagementID {
+		return fmt.Errorf("%w: engagement policy belongs to another engagement", ErrPolicyDenied)
 	}
-	if s.Scope == nil && allow == 0 {
-		return fmt.Errorf("%w: engagement requires at least one approved scope allow rule", ErrScopeDenied)
+	if _, err := policy.EffectiveCaps(*p); err != nil {
+		return fmt.Errorf("%w: malformed engagement policy caps: %v", ErrPolicyDenied, err)
 	}
-	if s.Scope != nil && len(rules) == 0 {
-		// An explicitly injected precompiled matcher is accepted only when it
-		// is non-nil; empty matchers are caller misconfiguration and are
-		// rejected by the caller's target check.
-		return nil
+	tool := policy.ToolMeta{
+		Name: "crypto_sweep_execute", Pack: policy.PackCrypto,
+		Class: policy.ClassCryptoTransfer, Risk: "critical",
+		ApprovalClass: policy.ApprovalClassCryptoTransfer, RequiresApproval: true,
+	}
+	if d := policy.Evaluate(pc.engagement, *p, tool, now); d.Kind == policy.DecisionDeny {
+		return fmt.Errorf("%w: %s", ErrPolicyDenied, sanitizeReason(d.Reason))
+	}
+	action := policy.ActionContext{
+		Tool: "crypto_sweep_execute", ActionClass: policy.ApprovalClassCryptoTransfer,
+		Risk: "critical", Engagement: pc.engagement, Policy: *p,
+		TargetHost: targetHost, Now: now,
+	}
+	if d := policy.EvaluateV2(action); d.Decision == policy.DecisionDeny {
+		return fmt.Errorf("%w: %s", ErrPolicyDenied, sanitizeReason(d.Reason))
 	}
 	return nil
+}
+
+func proofRPCCalls(ctx context.Context, s *Service, proof domain.CryptoProofRun) (int, error) {
+	if s != nil && s.RPCCallsForProof != nil {
+		n, err := s.RPCCallsForProof(ctx, proof)
+		if err != nil {
+			return 0, fmt.Errorf("%w: rpc call counter: %v", ErrCapsExceeded, err)
+		}
+		if n < 0 {
+			return 0, fmt.Errorf("%w: negative rpc call count", ErrCapsExceeded)
+		}
+		return n, nil
+	}
+	raw := strings.TrimSpace(proof.CapabilityJSON)
+	if raw == "" || raw == "{}" {
+		return 0, nil
+	}
+	dec := json.NewDecoder(strings.NewReader(raw))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil {
+		return 0, fmt.Errorf("%w: malformed proof capability_json", ErrCapsExceeded)
+	}
+	for _, key := range []string{"rpc_calls", "rpc_call_count", "rpcCalls"} {
+		v, ok := obj[key]
+		if !ok {
+			continue
+		}
+		switch tv := v.(type) {
+		case json.Number:
+			n, err := strconv.Atoi(tv.String())
+			if err != nil || n < 0 {
+				return 0, fmt.Errorf("%w: invalid rpc call count", ErrCapsExceeded)
+			}
+			return n, nil
+		case string:
+			n, err := strconv.Atoi(strings.TrimSpace(tv))
+			if err != nil || n < 0 {
+				return 0, fmt.Errorf("%w: invalid rpc call count", ErrCapsExceeded)
+			}
+			return n, nil
+		default:
+			return 0, fmt.Errorf("%w: invalid rpc call count type", ErrCapsExceeded)
+		}
+	}
+	return 0, nil
 }
 
 func sumNativeAssets(chain Chain, assets []AssetAmount) (string, error) {
@@ -461,8 +671,8 @@ func parsePlanAllowlist(raw string) ([]string, error) {
 }
 
 // validatePreconditions evaluates authorization, scope, destination, finding
-// linkage, caps (counts/time/amount/fee/token allowlist) and proof/intent
-// identity before approval request, consume and execution.
+// linkage, engagement policy, caps (counts/time/amount/fee/token allowlist) and
+// proof/intent identity before approval request, consume and execution.
 func (s *Service) validatePreconditions(ctx context.Context, pc *proofContext, now time.Time) error {
 	st, err := s.requireStore()
 	if err != nil {
@@ -475,13 +685,21 @@ func (s *Service) validatePreconditions(ctx context.Context, pc *proofContext, n
 	if strings.TrimSpace(pc.engagement.AuthorizedBy) == "" || strings.TrimSpace(pc.engagement.ContractRef) == "" {
 		return fmt.Errorf("%w: engagement authorization record is incomplete", ErrScopeDenied)
 	}
-	if err := s.validateScopeForProof(ctx, pc); err != nil {
-		return err
-	}
 	if err := s.validateDestination(ctx, pc); err != nil {
 		return err
 	}
-	if err := s.validateFromFinding(ctx, pc); err != nil {
+	finding, cap, err := s.loadProofFinding(ctx, proof)
+	if err != nil {
+		return err
+	}
+	if err := validateFromFindingIntent(pc, finding); err != nil {
+		return err
+	}
+	matchedTarget, err := s.validateScopeForProof(ctx, pc, finding, cap)
+	if err != nil {
+		return err
+	}
+	if err := s.validateEngagementPolicy(ctx, pc, scopeTargetHost(matchedTarget), now); err != nil {
 		return err
 	}
 	// Caps and time/allowlist snapshot re-evaluation.
@@ -489,20 +707,46 @@ func (s *Service) validatePreconditions(ctx context.Context, pc *proofContext, n
 	if runID == "" {
 		runID = proof.ID
 	}
-	_, runEvidenceBytes, err := st.EvidenceCaptureUsageByRun(ctx, proof.EngagementID, runID)
+	captures, err := st.ListEvidenceCaptures(ctx, proof.EngagementID)
 	if err != nil {
-		return fmt.Errorf("%w: count run evidence: %v", ErrCapsExceeded, err)
+		return fmt.Errorf("%w: list evidence captures: %v", ErrCapsExceeded, err)
+	}
+	var maxCaptureBytes int64
+	var runEvidenceBytes int64
+	for _, c := range captures {
+		if !c.PurgedAt.IsZero() {
+			continue
+		}
+		if c.RunID != runID && c.RunID != proof.ID && c.RunID != "" &&
+			(proof.RunID == "" || c.RunID != proof.RunID) {
+			continue
+		}
+		if c.SizeBytes > maxCaptureBytes {
+			maxCaptureBytes = c.SizeBytes
+		}
+		runEvidenceBytes += c.SizeBytes
 	}
 	proofRuns, err := st.ListCryptoProofRuns(ctx, proof.EngagementID)
 	if err != nil {
 		return err
 	}
 	proofRunsToday := 0
+	chainSet := map[string]bool{}
 	for _, r := range proofRuns {
 		if r.CreatedAt.UTC().Year() == now.UTC().Year() && r.CreatedAt.UTC().YearDay() == now.UTC().YearDay() {
 			proofRunsToday++
 		}
+		if strings.TrimSpace(proof.RunID) != "" && r.RunID == proof.RunID {
+			chainSet[string(r.Chain)] = true
+		}
 	}
+	if strings.TrimSpace(proof.RunID) == "" {
+		chainSet[string(proof.Chain)] = true
+	}
+	if len(chainSet) == 0 {
+		chainSet[string(proof.Chain)] = true
+	}
+	chainsForRun := len(chainSet)
 	findings, err := st.ListCryptoWalletFindings(ctx, proof.EngagementID)
 	if err != nil {
 		return err
@@ -513,7 +757,7 @@ func (s *Service) validatePreconditions(ctx context.Context, pc *proofContext, n
 			findingsForProof++
 		}
 	}
-	plans, err := st.ListCryptoSweepPlansByProofRun(ctx, proof.ID)
+	plans, err := st.ListCryptoSweepPlansByEngagement(ctx, proof.EngagementID)
 	if err != nil {
 		return err
 	}
@@ -539,6 +783,10 @@ func (s *Service) validatePreconditions(ctx context.Context, pc *proofContext, n
 			activeDestinations++
 		}
 	}
+	rpcCalls, err := proofRPCCalls(ctx, s, *proof)
+	if err != nil {
+		return err
+	}
 	nativeSwept, err := sumNativeAssets(Chain(pc.plan.Chain), pc.doc.Intent.Assets)
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrCapsExceeded, err)
@@ -550,8 +798,8 @@ func (s *Service) validatePreconditions(ctx context.Context, pc *proofContext, n
 		MainnetEnabled: mainnetEnabled, Now: now, ProofCreatedAt: proof.CreatedAt,
 		ProofRunsToday: proofRunsToday, FindingsForProof: findingsForProof,
 		PlansToday: plansToday, TransfersForPlan: transfersForPlan,
-		RPCCallsForRun: 0, CaptureBytes: 0, RunEvidenceBytes: runEvidenceBytes,
-		DestinationsForEngagement: activeDestinations, ChainsForRun: 1,
+		RPCCallsForRun: rpcCalls, CaptureBytes: maxCaptureBytes, RunEvidenceBytes: runEvidenceBytes,
+		DestinationsForEngagement: activeDestinations, ChainsForRun: chainsForRun,
 		NativeSweptAtomic: nativeSwept,
 		FeePolicy: policy.CryptoFeePolicy{
 			MaxFeeAtomic:         pc.doc.Intent.FeePolicy.MaxFeeAtomic,
@@ -680,11 +928,7 @@ func (s *Service) loadProofFinding(ctx context.Context, proof *domain.CryptoProo
 	return finding, cap, nil
 }
 
-func (s *Service) validateFromFinding(ctx context.Context, pc *proofContext) error {
-	finding, _, err := s.loadProofFinding(ctx, pc.proof)
-	if err != nil {
-		return err
-	}
+func validateFromFindingIntent(pc *proofContext, finding *domain.CryptoWalletFinding) error {
 	chain := Chain(pc.plan.Chain)
 	if !addressEqual(chain, finding.Address, pc.doc.Intent.FromAddress) {
 		return fmt.Errorf("%w: %w: intent from address does not match finding address", ErrFromMismatch, ErrIntentMismatch)
@@ -695,6 +939,14 @@ func (s *Service) validateFromFinding(ctx context.Context, pc *proofContext) err
 		return fmt.Errorf("%w: %w: proof wallet address does not match finding/intent", ErrFromMismatch, ErrIntentMismatch)
 	}
 	return nil
+}
+
+func (s *Service) validateFromFinding(ctx context.Context, pc *proofContext) error {
+	finding, _, err := s.loadProofFinding(ctx, pc.proof)
+	if err != nil {
+		return err
+	}
+	return validateFromFindingIntent(pc, finding)
 }
 
 // --- Canonical approval payloads and hashes ---
@@ -1584,7 +1836,8 @@ func (s *Service) Execute(ctx context.Context, proofID string, dryRun bool) (Tra
 	now := s.nowUTC()
 	if err := s.validatePreconditions(ctx, pc, now); err != nil {
 		blocked := errors.Is(err, ErrScopeDenied) || errors.Is(err, ErrCapsExceeded) ||
-			errors.Is(err, ErrMainnetDisabled) || errors.Is(err, ErrCustodyExemptionRequired)
+			errors.Is(err, ErrMainnetDisabled) || errors.Is(err, ErrCustodyExemptionRequired) ||
+			errors.Is(err, ErrPolicyDenied)
 		return zero, s.executeDenial(ctx, pc.proof, err, blocked)
 	}
 	transfers, err := s.Store.ListCryptoTransfersByPlan(ctx, pc.plan.ID)
