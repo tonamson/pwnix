@@ -1004,6 +1004,26 @@ func TestScopeBindsProofTargetAndUsesMatcher(t *testing.T) {
 		_, err := env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
 		require.ErrorIs(t, err, impactproof.ErrScopeDenied)
 	})
+
+	for _, ref := range []string{"evil.example/path", "evil.example?x", "evil.example#x"} {
+		t.Run("scheme-less host source ref rejected "+ref, func(t *testing.T) {
+			env := newApprovalEnv(t)
+			lab := env.seedLabProof()
+			env.setFindingEvidenceScope(t, lab, ref, `{}`, `{}`)
+			_, err := env.svc.RequestApprovals(env.ctx, lab.proof.ID, impactproof.ApprovalBinding{IntentHash: lab.proof.IntentHash})
+			require.ErrorIs(t, err, impactproof.ErrScopeDenied)
+		})
+	}
+
+	for _, ref := range []string{"app_artifact:res/config.json", "artifact:config.json", "source:path/res/config.json", "res/config.json", "config.json"} {
+		t.Run("legitimate artifact ref authorized "+ref, func(t *testing.T) {
+			env := newApprovalEnv(t)
+			lab := env.seedLabProof()
+			env.setFindingEvidenceScope(t, lab, ref, `{"source":"app_artifact","path":"res/config.json"}`, `{}`)
+			res := env.requestApprovals(t, lab.proof, impactproof.ApprovalBinding{})
+			require.NotEmpty(t, res.ToolApprovalID)
+		})
+	}
 }
 
 func TestCryptoCapsAccountingAndInvalidation(t *testing.T) {

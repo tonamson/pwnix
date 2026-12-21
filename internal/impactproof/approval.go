@@ -381,41 +381,9 @@ var nonNetworkFileExts = map[string]bool{
 	".mod": true, ".proto": true,
 }
 
-// isNetworkTargetLike classifies whether a candidate value is a network
-// target (URL/IP/CIDR/domain/host:port) that must be scope-authorized, as
-// opposed to a scanner/lab artifact ref or file path that is not a scope
-// target.
-func isNetworkTargetLike(raw string) bool {
-	t := strings.TrimSpace(raw)
-	if t == "" {
-		return false
-	}
-	lower := strings.ToLower(t)
-	if strings.Contains(lower, "://") {
-		return true
-	}
-	if _, _, err := net.ParseCIDR(t); err == nil {
-		return true
-	}
-	if strings.ContainsAny(t, "/\\?#") {
-		return false
-	}
-	stripped := strings.TrimPrefix(strings.TrimSuffix(t, "]"), "[")
-	if net.ParseIP(stripped) != nil {
-		return true
-	}
-	if strings.Contains(t, ":") {
-		h, p, err := net.SplitHostPort(t)
-		if err != nil || strings.TrimSpace(h) == "" {
-			return false
-		}
-		pn, perr := strconv.Atoi(p)
-		return perr == nil && pn > 0 && pn <= 65535
-	}
-	if strings.ContainsAny(t, " \t\r\n") {
-		return false
-	}
-	if strings.HasPrefix(t, ".") || strings.HasSuffix(t, ".") || !strings.Contains(t, ".") {
+func validScopeHostLabels(host string) bool {
+	lower := strings.ToLower(strings.TrimSuffix(host, "."))
+	if !strings.Contains(lower, ".") {
 		return false
 	}
 	if nonNetworkFileExts[strings.ToLower(path.Ext(lower))] {
@@ -434,6 +402,99 @@ func isNetworkTargetLike(raw string) bool {
 		}
 	}
 	return true
+}
+
+func validNetworkHostPart(raw string) bool {
+	t := strings.TrimSpace(raw)
+	if t == "" || strings.ContainsAny(t, " \t\r\n") {
+		return false
+	}
+	if h, p, err := net.SplitHostPort(t); err == nil {
+		host := strings.TrimPrefix(strings.TrimSuffix(strings.TrimSpace(h), "]"), "[")
+		if host == "" {
+			return false
+		}
+		pn, perr := strconv.Atoi(p)
+		if perr != nil || pn < 1 || pn > 65535 {
+			return false
+		}
+		return net.ParseIP(host) != nil || validScopeHostLabels(host)
+	}
+	stripped := strings.TrimPrefix(strings.TrimSuffix(t, "]"), "[")
+	if net.ParseIP(stripped) != nil {
+		return true
+	}
+	if strings.Contains(t, ":") {
+		return false
+	}
+	return validScopeHostLabels(t)
+}
+
+func looksLikeHostWithNumericPort(raw string) bool {
+	i := strings.LastIndex(raw, ":")
+	if i <= 0 || i == len(raw)-1 {
+		return false
+	}
+	port := raw[i+1:]
+	for _, r := range port {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	host := raw[:i]
+	stripped := strings.TrimPrefix(strings.TrimSuffix(host, "]"), "[")
+	return net.ParseIP(stripped) != nil || validScopeHostLabels(host)
+}
+
+// isNetworkTargetLike classifies whether a candidate value is a network
+// target (URL/IP/CIDR/domain/host:port, including scheme-less host/path,
+// host?query and host#fragment forms) that must be scope-authorized, as
+// opposed to a scanner/lab artifact ref or file path that is not a scope
+// target.
+func isNetworkTargetLike(raw string) bool {
+	t := strings.TrimSpace(raw)
+	if t == "" {
+		return false
+	}
+	lower := strings.ToLower(t)
+	if strings.Contains(lower, "://") {
+		return true
+	}
+	if _, _, err := net.ParseCIDR(t); err == nil {
+		return true
+	}
+	if sep := strings.IndexAny(t, "/\\?#"); sep >= 0 {
+		if sep == 0 {
+			return false
+		}
+		hostPart := t[:sep]
+		if validNetworkHostPart(hostPart) || looksLikeHostWithNumericPort(hostPart) {
+			return true
+		}
+		// Preserve known artifact refs such as source:path, app_artifact:path
+		// and file paths: the host portion before /?# is not a valid host.
+		return false
+	}
+	stripped := strings.TrimPrefix(strings.TrimSuffix(t, "]"), "[")
+	if net.ParseIP(stripped) != nil {
+		return true
+	}
+	if strings.Contains(t, ":") {
+		if looksLikeHostWithNumericPort(t) {
+			return true
+		}
+		h, p, err := net.SplitHostPort(t)
+		if err != nil || strings.TrimSpace(h) == "" {
+			return false
+		}
+		pn, perr := strconv.Atoi(p)
+		if perr != nil || pn < 1 || pn > 65535 {
+			return false
+		}
+		host := strings.TrimPrefix(strings.TrimSuffix(h, "]"), "[")
+		return net.ParseIP(host) != nil || validScopeHostLabels(host)
+	}
+	return validScopeHostLabels(t)
 }
 
 func normalizeScopeCandidateHost(raw string) string {

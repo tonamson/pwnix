@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"pwnix/internal/approval"
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
 	"pwnix/internal/impactproof"
@@ -64,15 +65,38 @@ func TestCustodyHashChainExemption(t *testing.T) {
 		require.ErrorIs(t, err, impactproof.ErrCustodyExemptionRequired, scope)
 	}
 
+	// Create server-known transfer and approval rows for metadata binding tests.
+	require.NoError(t, env.st.ReserveCryptoTransfer(env.ctx, domain.CryptoAssetTransfer{
+		ID: "tr_custody_test", PlanID: lab.plan.ID, ProofRunID: lab.proof.ID,
+		EngagementID: env.eng.ID, Chain: domain.ChainEVM, Network: domain.NetworkLabLocal,
+		FromAddress: env.from, ToAddress: env.to, AssetKind: domain.AssetNative,
+		AssetIDsJSON: "[]", AmountAtomic: "1", Decimals: 18, FeeAmountAtomic: "0",
+		Status: domain.TransferPlanned, IdempotencyKey: "idem-tr-custody-test",
+		Attempt: 1, CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	custodyApproval, err := env.approvals.Request(env.ctx, approval.RequestInput{
+		ID: "apr-custody-1", EngagementID: env.eng.ID,
+		ApprovalKind: domain.ApprovalKindToolInvocation, InvocationHash: "hash-custody",
+	})
+	require.NoError(t, err)
+
 	// Append a signed custody lifecycle entry linked to proof/transfer; raw
 	// key values never enter metadata.
 	err = env.svc.AppendCustodyEntry(env.ctx, lab.proof.ID, captureID, domain.EvidenceCustodySigned,
-		"tr_custody_test", "approval-tool-1", map[string]any{
+		"tr_custody_test", custodyApproval.ID, map[string]any{
+			"proof_run_id":     lab.proof.ID,
+			"engagement_id":    env.eng.ID,
+			"capture_id":       captureID,
+			"evidence_id":      captureID,
+			"artifact_id":      entries[0].ArtifactID,
 			"plan_id":          lab.plan.ID,
+			"transfer_id":      "tr_custody_test",
+			"approval_id":      custodyApproval.ID,
 			"intent_hash":      lab.plan.IntentHash,
 			"plan_hash":        lab.plan.PlanHash,
 			"plaintext_sha256": lab.finding.RawSHA256,
 			"signing_mode":     "test",
+			"reason":           "owner_approved",
 			"created_at":       env.now.Format(time.RFC3339Nano),
 			"attempt":          1,
 			"dry_run":          false,
@@ -96,6 +120,9 @@ func TestCustodyHashChainExemption(t *testing.T) {
 	wifP2PKH := "5" + strings.Repeat("Hn", 25)
 	wifCompressed := "K" + strings.Repeat("L", 51)
 	base64URLKey := "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abc"
+	lowerBase36Key := "0abcdefghijklmnopqrstuvwxyz0123456789abcdef"
+	lowerBase32Key := "abcdefghijklmnopqrstuvwxyz234567abcdefghijk"
+	lowerBase64URLZeroKey := "0abcdefghijklmnopqrstuvwxyz_-0123456789abcd"
 	for name, metadata := range map[string]map[string]any{
 		"unknown key":                     {"note": "details"},
 		"raw private key hex in id":       {"plan_id": rawKeyHex},
@@ -107,10 +134,18 @@ func TestCustodyHashChainExemption(t *testing.T) {
 		"WIF P2PKH in id":                 {"plan_id": wifP2PKH},
 		"WIF compressed in reason":        {"reason": wifCompressed},
 		"base64url key in id":             {"plan_id": base64URLKey},
+		"lowercase base36 key in plan_id": {"plan_id": lowerBase36Key},
+		"lowercase base32 key in reason":  {"reason": lowerBase32Key},
+		"base64url zero key in plan_id":   {"plan_id": lowerBase64URLZeroKey},
+		"lowercase key in signing_mode":   {"signing_mode": lowerBase36Key},
+		"freeform reason rejected":        {"reason": "freeform_reason"},
 		"seed phrase in token":            {"signing_mode": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"},
 		"operator sentinel in reason":     {"reason": operatorSentinel},
 		"raw capture bytes in id":         {"plan_id": string(env.rawKey)},
 		"private key pem":                 {"reason": "-----BEGIN PRIVATE KEY-----"},
+		"unknown plan_id rejected":        {"plan_id": "plan_00000000-0000-0000-0000-000000000000"},
+		"unknown transfer_id rejected":    {"transfer_id": "tr_00000000-0000-0000-0000-000000000000"},
+		"unknown approval_id rejected":    {"approval_id": "apr_00000000-0000-0000-0000-000000000000"},
 	} {
 		t.Run("reject "+name, func(t *testing.T) {
 			err := env.svc.AppendCustodyEntry(env.ctx, lab.proof.ID, captureID, domain.EvidenceCustodyRetained,

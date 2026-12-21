@@ -53,6 +53,34 @@ var custodyMetadataKeySpec = map[string]string{
 	"dry_run":           "bool",
 }
 
+var allowedCustodyTokenValues = map[string]map[string]bool{
+	"signing_mode": {
+		"test": true, "live": true, "dry_run": true, "sign_only": true,
+		"preview": true, "lab_local": true, "testnet": true, "mainnet": true,
+	},
+	"mode": {
+		"test": true, "live": true, "dry_run": true, "sign_only": true,
+		"preview": true, "lab_local": true, "testnet": true, "mainnet": true,
+	},
+	"action": {
+		"captured": true, "sealed": true, "accessed": true, "exported": true,
+		"signed": true, "broadcast": true, "transferred": true, "returned": true,
+		"retained": true, "destroyed": true, "purged": true,
+	},
+	"status": {
+		"planned": true, "signed": true, "broadcast": true, "confirmed": true,
+		"failed": true, "skipped": true, "reverted": true,
+	},
+}
+
+var allowedCustodyReasons = map[string]bool{
+	"captured": true, "sealed": true, "signed": true, "broadcast": true,
+	"transferred": true, "confirmed": true, "retained": true, "returned": true,
+	"exported": true, "purged": true, "dry_run": true, "owner_approved": true,
+	"approval_finalized": true, "lab_teardown": true, "attestation": true,
+	"reconciliation": true, "test_reason": true,
+}
+
 func isAllHex(s string) bool {
 	if s == "" {
 		return false
@@ -165,7 +193,89 @@ func (s *Service) scanCustodyMetadataString(key, value, captureSHA string, allow
 	return nil
 }
 
-func (s *Service) validateCustodyMetadata(metadata map[string]any, proof *domain.CryptoProofRun, cap *domain.EvidenceCapture) error {
+func (s *Service) validateCustodyIDField(ctx context.Context, key, value string, proof *domain.CryptoProofRun, cap *domain.EvidenceCapture, transferID, approvalID string) error {
+	st := s.Store
+	invalid := fmt.Errorf("%w: custody metadata field %q is not a server-known identifier", ErrCustodyInvalid, key)
+	switch key {
+	case "proof_run_id":
+		if value != proof.ID {
+			return invalid
+		}
+	case "engagement_id":
+		if value != proof.EngagementID {
+			return invalid
+		}
+	case "capture_id":
+		if value != cap.ID {
+			return invalid
+		}
+	case "plan_id":
+		plans, err := st.ListCryptoSweepPlansByProofRun(ctx, proof.ID)
+		if err != nil {
+			return invalid
+		}
+		found := false
+		for _, p := range plans {
+			if p.ID == value && p.EngagementID == proof.EngagementID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return invalid
+		}
+	case "transfer_id":
+		transfers, err := st.ListCryptoTransfersByProofRun(ctx, proof.ID)
+		if err != nil {
+			return invalid
+		}
+		found := false
+		for _, t := range transfers {
+			if t.ID == value && t.EngagementID == proof.EngagementID {
+				found = true
+				break
+			}
+		}
+		if !found || (transferID != "" && value != strings.TrimSpace(transferID)) {
+			return invalid
+		}
+	case "evidence_id":
+		if value == cap.ID {
+			return nil
+		}
+		if strings.TrimSpace(proof.KeyFindingID) != "" {
+			if finding, err := st.GetCryptoWalletFinding(ctx, proof.KeyFindingID); err == nil &&
+				finding.EngagementID == proof.EngagementID && finding.EvidenceID == value {
+				return nil
+			}
+		}
+		return invalid
+	case "artifact_id":
+		if value == cap.ArtifactID {
+			return nil
+		}
+		if strings.TrimSpace(proof.KeyFindingID) != "" {
+			if finding, err := st.GetCryptoWalletFinding(ctx, proof.KeyFindingID); err == nil &&
+				finding.EngagementID == proof.EngagementID && finding.ArtifactID != "" && finding.ArtifactID == value {
+				return nil
+			}
+		}
+		return invalid
+	case "approval_id":
+		a, err := st.GetApproval(ctx, value)
+		if err != nil || a.EngagementID != proof.EngagementID {
+			return invalid
+		}
+		if strings.TrimSpace(approvalID) != "" && value != strings.TrimSpace(approvalID) {
+			return invalid
+		}
+	default:
+		return invalid
+	}
+	return nil
+}
+
+func (s *Service) validateCustodyMetadata(ctx context.Context, metadata map[string]any, proof *domain.CryptoProofRun, cap *domain.EvidenceCapture, transferID, approvalID string) error {
 	expectedHashes := map[string]string{
 		"intent_hash":       proof.IntentHash,
 		"plan_hash":         proof.PlanHash,
@@ -184,6 +294,9 @@ func (s *Service) validateCustodyMetadata(metadata map[string]any, proof *domain
 			v, ok := value.(string)
 			if !ok || !custodyIDPattern.MatchString(v) {
 				return fmt.Errorf("%w: custody metadata field %q must be a safe identifier", ErrCustodyInvalid, key)
+			}
+			if err := s.validateCustodyIDField(ctx, key, v, proof, cap, transferID, approvalID); err != nil {
+				return err
 			}
 			if err := s.scanCustodyMetadataString(key, v, captureSHA, false); err != nil {
 				return err
@@ -206,16 +319,16 @@ func (s *Service) validateCustodyMetadata(metadata map[string]any, proof *domain
 			}
 		case "token":
 			v, ok := value.(string)
-			if !ok || !custodyTokenPattern.MatchString(v) {
-				return fmt.Errorf("%w: custody metadata field %q must be a safe token", ErrCustodyInvalid, key)
+			if !ok || !custodyTokenPattern.MatchString(v) || !allowedCustodyTokenValues[key][v] {
+				return fmt.Errorf("%w: custody metadata field %q must be an allowlisted token for that field", ErrCustodyInvalid, key)
 			}
 			if err := s.scanCustodyMetadataString(key, v, captureSHA, false); err != nil {
 				return err
 			}
 		case "reason":
 			v, ok := value.(string)
-			if !ok || !custodyReasonPattern.MatchString(v) {
-				return fmt.Errorf("%w: custody metadata field %q must be a safe reason token", ErrCustodyInvalid, key)
+			if !ok || !custodyReasonPattern.MatchString(v) || !allowedCustodyReasons[v] {
+				return fmt.Errorf("%w: custody metadata field %q must be an allowlisted reason", ErrCustodyInvalid, key)
 			}
 			if err := s.scanCustodyMetadataString(key, v, captureSHA, false); err != nil {
 				return err
@@ -289,13 +402,37 @@ func (s *Service) AppendCustodyEntry(ctx context.Context, proofID, captureID str
 	if !cap.PurgedAt.IsZero() && action != domain.EvidenceCustodyPurged && action != domain.EvidenceCustodyDestroyed {
 		return fmt.Errorf("%w: evidence capture is purged", ErrCustodyInvalid)
 	}
+	transferID = strings.TrimSpace(transferID)
+	approvalID = strings.TrimSpace(approvalID)
+	if transferID != "" {
+		transfers, terr := st.ListCryptoTransfersByProofRun(ctx, proof.ID)
+		if terr != nil {
+			return fmt.Errorf("%w: load proof transfers: %v", ErrCustodyInvalid, terr)
+		}
+		found := false
+		for _, tr := range transfers {
+			if tr.ID == transferID && tr.EngagementID == proof.EngagementID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("%w: transfer_id is not a server-known transfer for this proof", ErrCustodyInvalid)
+		}
+	}
+	if approvalID != "" {
+		a, aerr := st.GetApproval(ctx, approvalID)
+		if aerr != nil || a.EngagementID != proof.EngagementID {
+			return fmt.Errorf("%w: approval_id is not a server-known approval for this engagement", ErrCustodyInvalid)
+		}
+	}
 	meta := map[string]any{}
 	for k, v := range metadata {
 		meta[k] = v
 	}
 	// Validate caller-supplied values before adding server-owned linkage keys so
 	// a caller cannot smuggle raw material under a key later overwritten.
-	if err := s.validateCustodyMetadata(meta, proof, cap); err != nil {
+	if err := s.validateCustodyMetadata(ctx, meta, proof, cap, transferID, approvalID); err != nil {
 		return err
 	}
 	meta["proof_run_id"] = proof.ID
@@ -306,10 +443,10 @@ func (s *Service) AppendCustodyEntry(ctx context.Context, proofID, captureID str
 		meta["plan_hash"] = proof.PlanHash
 	}
 	meta["engagement_id"] = proof.EngagementID
-	if strings.TrimSpace(transferID) != "" {
+	if transferID != "" {
 		meta["transfer_id"] = transferID
 	}
-	if err := s.validateCustodyMetadata(meta, proof, cap); err != nil {
+	if err := s.validateCustodyMetadata(ctx, meta, proof, cap, transferID, approvalID); err != nil {
 		return err
 	}
 	metaJSON, err := json.Marshal(meta)
@@ -322,7 +459,7 @@ func (s *Service) AppendCustodyEntry(ctx context.Context, proofID, captureID str
 		CaptureID:      cap.ID,
 		Action:         action,
 		Actor:          s.actor(),
-		ApprovalID:     strings.TrimSpace(approvalID),
+		ApprovalID:     approvalID,
 		ArtifactID:     cap.ArtifactID,
 		ArtifactSHA256: cap.CiphertextSHA256,
 		MetadataJSON:   string(metaJSON),
