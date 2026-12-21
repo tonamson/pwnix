@@ -59,6 +59,12 @@ const TABS: SettingsTab[] = [
     matches: (pathname) =>
       pathname === '/settings/skills' || pathname.startsWith('/settings/skills/'),
   },
+  {
+    href: '/settings/crypto',
+    labelKey: 'tabCrypto',
+    matches: (pathname) =>
+      pathname === '/settings/crypto' || pathname.startsWith('/settings/crypto/'),
+  },
 ];
 
 function isSettingsTabActive(pathname: string, tab: SettingsTab): boolean {

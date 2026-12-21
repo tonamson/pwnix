@@ -49,6 +49,29 @@ import type {
   CampaignLabSourceResponse,
   CampaignTrigger,
   CampaignWaiverInput,
+  CryptoAssetTransfer,
+  CryptoCapabilitiesResponse,
+  CryptoCapabilityRow,
+  CryptoCreateProofInput,
+  CryptoDestination,
+  CryptoDestinationInput,
+  CryptoEngagementConfig,
+  CryptoEngagementConfigUpdateInput,
+  CryptoEvidenceRow,
+  CryptoProofApprovalsResponse,
+  CryptoProofApproveInput,
+  CryptoProofExecuteInput,
+  CryptoProofExecuteResponse,
+  CryptoProofPreviewResponse,
+  CryptoProofRun,
+  CryptoProofStatusResponse,
+  CryptoProofVerifyResponse,
+  CryptoRPCEndpoint,
+  CryptoSettings,
+  CryptoSettingsUpdateInput,
+  CryptoSweepPlan,
+  CryptoTxEvidence,
+  CryptoWalletFinding,
   Artifact,
   Asset,
   AssetInput,
@@ -237,6 +260,7 @@ export const API_BASE = process.env.NEXT_PUBLIC_API_BASE ?? '';
 
 export type ApiRequestOptions = {
   signal?: AbortSignal;
+  cache?: RequestCache;
 };
 
 export type ApprovalListOptions = ApiRequestOptions & {
@@ -267,6 +291,7 @@ async function fetchDownload(
     method: 'GET',
     headers,
     signal: options.signal,
+    cache: options.cache,
   });
   if (!response.ok) {
     await throwResponseError(response);
@@ -2014,6 +2039,7 @@ async function fetchDownloadWithHeaders(
     method: 'GET',
     headers,
     signal: options.signal,
+    cache: options.cache,
   });
   if (!response.ok) {
     await throwResponseError(response);
@@ -2176,4 +2202,246 @@ export function listPOCs(
     apiPaths.pocs({finding_id: findingId}),
     {signal: options.signal},
   );
+}
+
+// ---------------------------------------------------------------------------
+// V5 crypto impact proof, settings, destinations, capabilities and evidence
+// ---------------------------------------------------------------------------
+
+export function getCryptoSettings(
+  options: ApiRequestOptions = {},
+): Promise<CryptoSettings> {
+  return apiFetch<CryptoSettings>(apiPaths.settingsCrypto(), {
+    signal: options.signal,
+  });
+}
+
+export function updateCryptoSettings(
+  input: CryptoSettingsUpdateInput,
+): Promise<CryptoSettings> {
+  return apiFetch<CryptoSettings>(
+    apiPaths.settingsCrypto(),
+    jsonInit('PUT', input),
+  );
+}
+
+export function getCryptoConfig(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<CryptoEngagementConfig> {
+  return apiFetch<CryptoEngagementConfig>(apiPaths.engagementCryptoConfig(engagementId), {
+    signal: options.signal,
+  });
+}
+
+export function updateCryptoConfig(
+  engagementId: string,
+  input: CryptoEngagementConfigUpdateInput,
+): Promise<CryptoEngagementConfig> {
+  return apiFetch<CryptoEngagementConfig>(
+    apiPaths.engagementCryptoConfig(engagementId),
+    jsonInit('PUT', input),
+  );
+}
+
+export function listCryptoDestinations(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<CryptoDestination[]> {
+  return apiList<CryptoDestination>(
+    apiPaths.engagementCryptoDestinations(engagementId),
+    options,
+  );
+}
+
+export function createCryptoDestination(
+  engagementId: string,
+  input: CryptoDestinationInput,
+): Promise<CryptoDestination> {
+  return apiFetch<CryptoDestination>(
+    apiPaths.engagementCryptoDestinations(engagementId),
+    jsonInit('POST', input),
+  );
+}
+
+export function deleteCryptoDestination(
+  engagementId: string,
+  destinationId: string,
+): Promise<CryptoDestination> {
+  return apiFetch<CryptoDestination>(
+    apiPaths.engagementCryptoDestination(engagementId, destinationId),
+    {method: 'DELETE'},
+  );
+}
+
+export function listCryptoProofsForEngagement(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<CryptoProofRun[]> {
+  return apiList<CryptoProofRun>(
+    apiPaths.engagementCryptoProofs(engagementId),
+    options,
+  );
+}
+
+export function createCryptoProof(
+  engagementId: string,
+  input: CryptoCreateProofInput,
+): Promise<CryptoProofRun> {
+  return apiFetch<CryptoProofRun>(
+    apiPaths.engagementCryptoProofs(engagementId),
+    jsonInit('POST', input),
+  );
+}
+
+export function getCryptoProof(
+  proofId: string,
+  options: ApiRequestOptions = {},
+): Promise<CryptoProofRun> {
+  return apiFetch<CryptoProofRun>(apiPaths.cryptoProof(proofId), {
+    signal: options.signal,
+  });
+}
+
+export function listCryptoProofFindings(
+  proofId: string,
+  options: ApiRequestOptions = {},
+): Promise<CryptoWalletFinding[]> {
+  return apiList<CryptoWalletFinding>(
+    apiPaths.cryptoProofFindings(proofId),
+    options,
+  );
+}
+
+export function listCryptoProofPlans(
+  proofId: string,
+  options: ApiRequestOptions = {},
+): Promise<CryptoSweepPlan[]> {
+  return apiList<CryptoSweepPlan>(
+    apiPaths.cryptoProofPlans(proofId),
+    options,
+  );
+}
+
+export function listCryptoProofTransfers(
+  proofId: string,
+  options: ApiRequestOptions = {},
+): Promise<CryptoAssetTransfer[]> {
+  return apiList<CryptoAssetTransfer>(
+    apiPaths.cryptoProofTransfers(proofId),
+    options,
+  );
+}
+
+export function getCryptoProofStatus(
+  proofId: string,
+  options: ApiRequestOptions = {},
+): Promise<CryptoProofStatusResponse> {
+  return apiFetch<CryptoProofStatusResponse>(apiPaths.cryptoProofStatus(proofId), {
+    signal: options.signal,
+  });
+}
+
+export function previewCryptoProof(
+  proofId: string,
+  input: {sign_only?: boolean} = {},
+): Promise<CryptoProofPreviewResponse> {
+  return apiFetch<CryptoProofPreviewResponse>(
+    apiPaths.cryptoProofPreview(proofId),
+    jsonInit('POST', input),
+  );
+}
+
+export function signPreviewCryptoProof(
+  proofId: string,
+): Promise<CryptoProofPreviewResponse> {
+  return apiFetch<CryptoProofPreviewResponse>(
+    apiPaths.cryptoProofSignPreview(proofId),
+    jsonInit('POST', {}),
+  );
+}
+
+export function requestCryptoProofApprovals(
+  proofId: string,
+  input: {plan_id?: string; intent_hash?: string; plan_hash?: string} = {},
+): Promise<CryptoProofApprovalsResponse> {
+  return apiFetch<CryptoProofApprovalsResponse>(
+    apiPaths.cryptoProofApprovals(proofId),
+    jsonInit('POST', input),
+  );
+}
+
+export function approveCryptoProof(
+  proofId: string,
+  input: CryptoProofApproveInput,
+): Promise<CryptoProofRun> {
+  return apiFetch<CryptoProofRun>(
+    apiPaths.cryptoProofApprove(proofId),
+    jsonInit('POST', input),
+  );
+}
+
+export function executeCryptoProof(
+  proofId: string,
+  input: CryptoProofExecuteInput = {},
+): Promise<CryptoProofExecuteResponse> {
+  return apiFetch<CryptoProofExecuteResponse>(
+    apiPaths.cryptoProofExecute(proofId),
+    jsonInit('POST', input),
+  );
+}
+
+export function verifyCryptoProof(
+  proofId: string,
+): Promise<CryptoProofVerifyResponse> {
+  return apiFetch<CryptoProofVerifyResponse>(
+    apiPaths.cryptoProofVerify(proofId),
+    jsonInit('POST', {}),
+  );
+}
+
+export function waiveCryptoProof(
+  proofId: string,
+  reason: string,
+): Promise<CryptoProofRun> {
+  return apiFetch<CryptoProofRun>(
+    apiPaths.cryptoProofWaiver(proofId),
+    jsonInit('POST', {reason}),
+  );
+}
+
+export function listCryptoCapabilities(
+  params: {engagement_id?: string; chain?: string; network?: string},
+  options: ApiRequestOptions = {},
+): Promise<CryptoCapabilitiesResponse> {
+  return apiFetch<CryptoCapabilitiesResponse>(
+    apiPaths.cryptoCapabilities(params),
+    {signal: options.signal},
+  );
+}
+
+export function listCryptoEvidenceForEngagement(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<CryptoEvidenceRow[]> {
+  return apiList<CryptoEvidenceRow>(
+    apiPaths.engagementCryptoEvidence(engagementId),
+    options,
+  );
+}
+
+export async function getEvidenceRawForPurpose(
+  id: string,
+  purpose = 'ui_reveal',
+  options: ApiRequestOptions = {},
+): Promise<DownloadFile & {headers: Headers}> {
+  const {blob, headers} = await fetchDownload(
+    apiPaths.evidenceRawPurpose(id, purpose),
+    {...options, cache: 'no-store'},
+  );
+  return {
+    blob,
+    headers,
+    filename: downloadFilenameFromHeaders(headers, `evidence-${id}.bin`),
+  };
 }

@@ -514,7 +514,8 @@ export type ApprovalKind =
   | 'service_action'
   | 'poc_replay'
   | 'research_action'
-  | 'report_export';
+  | 'report_export'
+  | 'impact_confirmation';
 
 export type Approval = {
   id: string;
@@ -3421,4 +3422,474 @@ export type SupervisorReportSummary = {
   language?: string;
   summary?: string;
   link?: string;
+};
+
+// ---------------------------------------------------------------------------
+// V5 crypto impact proof, destinations, settings, capabilities and evidence
+// metadata. Raw target evidence is never part of these DTOs; it is fetched
+// only through the audited raw endpoint with purpose=ui_reveal after an
+// explicit operator click.
+// ---------------------------------------------------------------------------
+
+export type CryptoChain = 'evm' | 'solana' | 'bitcoin' | string;
+export type CryptoNetwork = 'lab_local' | 'testnet' | 'mainnet' | string;
+
+export type CryptoFeeCap = {
+  max_fee_atomic?: string;
+  max_priority_fee_atomic?: string;
+  max_total_fee_atomic?: string;
+  max_fee_percent?: number;
+  max_sat_per_vbyte?: number;
+};
+
+export type CryptoCaps = {
+  max_proof_runs_per_day: number;
+  max_findings_per_proof: number;
+  max_plans_per_day: number;
+  max_transfers_per_plan: number;
+  max_rpc_calls_per_run: number;
+  max_run_minutes: number;
+  max_capture_bytes: number;
+  max_run_evidence_bytes: number;
+  max_destinations_per_engagement: number;
+  max_chains: number;
+  amount_caps?: Record<string, Record<string, string>>;
+  fee_caps?: Record<string, Record<string, CryptoFeeCap>>;
+};
+
+export type CryptoSettings = {
+  default_network: CryptoNetwork;
+  mainnet_enabled: boolean;
+  caps: CryptoCaps;
+  updated_by?: string;
+  updated_at?: string;
+};
+
+export type CryptoSettingsUpdateInput = {
+  default_network?: string;
+  mainnet_enabled?: boolean;
+  confirm_mainnet?: string;
+  caps?: Partial<CryptoCaps> & Record<string, unknown>;
+};
+
+export type CryptoRPCEndpoint = {
+  id: string;
+  engagement_id?: string;
+  chain: CryptoChain;
+  network: CryptoNetwork;
+  kind: string;
+  url_ref: string;
+  url_ref_masked?: string;
+  expected_chain_id?: string;
+  enabled?: boolean;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type CryptoRPCConfigInput = {
+  chain: string;
+  network: string;
+  kind: string;
+  url_ref: string;
+  expected_chain_id?: string;
+  enabled?: boolean;
+};
+
+export type CryptoDestination = {
+  id: string;
+  engagement_id?: string;
+  chain: CryptoChain;
+  address: string;
+  label?: string;
+  registered_by?: string;
+  created_at?: string;
+  revoked_at?: string;
+};
+
+export type CryptoDestinationInput = {
+  chain: string;
+  address: string;
+  label?: string;
+};
+
+export type CryptoEngagementConfig = {
+  engagement_id: string;
+  configured: boolean;
+  default_network: CryptoNetwork;
+  mainnet_enabled: boolean;
+  token_allowlist: string[];
+  caps: CryptoCaps;
+  rpc_endpoints: CryptoRPCEndpoint[];
+  destinations: CryptoDestination[];
+  updated_by?: string;
+  updated_at?: string;
+};
+
+export type CryptoEngagementConfigUpdateInput = {
+  default_network?: string;
+  token_allowlist?: string[];
+  caps?: Partial<CryptoCaps> & Record<string, unknown>;
+  rpc_endpoints?: CryptoRPCConfigInput[];
+  mainnet_enabled?: boolean;
+  confirm_mainnet?: string;
+};
+
+export type CryptoProofRun = {
+  id: string;
+  proof_id?: string;
+  engagement_id: string;
+  run_id?: string;
+  node_id?: string;
+  kind: string;
+  status: string;
+  state?: string;
+  chain: CryptoChain;
+  network: CryptoNetwork;
+  source_kind: string;
+  source_ref?: string;
+  key_finding_id?: string;
+  wallet_address?: string;
+  destination_id?: string;
+  destination_address?: string;
+  lab_proof_run_id?: string;
+  intent_hash?: string;
+  plan_hash?: string;
+  capability_json?: unknown;
+  caps_json?: unknown;
+  result_json?: unknown;
+  evidence_refs_json?: string[];
+  verifier_status?: string;
+  skip_reason?: string;
+  created_by?: string;
+  approved_by?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type CryptoCreateProofInput = {
+  kind: string;
+  chain: string;
+  network?: string;
+  source_kind: string;
+  source_ref?: string;
+  key_finding_id?: string;
+  destination_id?: string;
+  dry_run?: boolean;
+};
+
+export type CryptoWalletFinding = {
+  id: string;
+  engagement_id?: string;
+  proof_run_id?: string;
+  node_id?: string;
+  evidence_id?: string;
+  source_kind?: string;
+  source_ref?: string;
+  artifact_id?: string;
+  path?: string;
+  line?: number;
+  format: string;
+  chain?: CryptoChain;
+  address?: string;
+  derivation_path?: string;
+  key_fingerprint?: string;
+  raw_sha256?: string;
+  masked_preview: string;
+  confidence?: number;
+  validated?: boolean;
+  validation_error?: string;
+  provenance_json?: unknown;
+  created_at?: string;
+  purged_at?: string;
+};
+
+export type CryptoSweepPlanItem = {
+  id?: string;
+  plan_id?: string;
+  asset_kind: string;
+  asset_id?: string;
+  symbol?: string;
+  decimals: number;
+  amount_atomic: string;
+  balance_before_atomic?: string;
+  transferable?: boolean;
+  skip_reason?: string;
+  created_at?: string;
+};
+
+export type CryptoSweepFeePolicy = {
+  max_fee_atomic?: string;
+  max_priority_fee_atomic?: string;
+  max_total_fee_atomic?: string;
+  max_fee_percent?: number;
+  max_sat_per_vbyte?: number;
+};
+
+export type CryptoSweepPlan = {
+  id: string;
+  proof_run_id?: string;
+  engagement_id?: string;
+  chain: CryptoChain;
+  network: CryptoNetwork;
+  from_address?: string;
+  destination_address?: string;
+  token_scope_json?: unknown;
+  discovered_tokens_json?: unknown;
+  fee_policy_json?: unknown;
+  gas_policy_json?: unknown;
+  plan_json?: unknown;
+  intent_hash?: string;
+  plan_hash?: string;
+  status?: string;
+  skip_reason?: string;
+  items?: CryptoSweepPlanItem[];
+  fee_policy?: CryptoSweepFeePolicy;
+  fees?: CryptoSweepFeePolicy;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type CryptoPreviewAsset = {
+  asset_kind: string;
+  asset_id?: string;
+  symbol?: string;
+  decimals: number;
+  amount_atomic: string;
+  balance_before_atomic?: string;
+  transferable: boolean;
+  skip_reason?: string;
+};
+
+export type CryptoPreviewSkip = {
+  asset_kind?: string;
+  asset_id?: string;
+  symbol?: string;
+  capability?: string;
+  reason?: string;
+};
+
+export type CryptoProofPreviewResponse = {
+  proof_id: string;
+  engagement_id: string;
+  status: string;
+  plan_id: string;
+  chain: CryptoChain;
+  network: CryptoNetwork;
+  from_address?: string;
+  to_address?: string;
+  destination_id?: string;
+  findings: CryptoWalletFinding[];
+  assets: CryptoPreviewAsset[];
+  items?: CryptoPreviewAsset[];
+  fees: CryptoSweepFeePolicy;
+  fee_policy?: CryptoSweepFeePolicy;
+  skips: CryptoPreviewSkip[];
+  intent_hash: string;
+  plan_hash: string;
+  dry_run: boolean;
+  sign_only?: boolean;
+  transfer_id?: string;
+  transfer_state?: Record<string, unknown>;
+  tx_hash?: string;
+};
+
+export type CryptoProofApprovalsResponse = {
+  proof_run_id: string;
+  engagement_id: string;
+  plan_id: string;
+  intent_hash: string;
+  plan_hash: string;
+  chain: CryptoChain;
+  network: CryptoNetwork;
+  mainnet: boolean;
+  approval_ids: Record<string, string>;
+  hashes: Record<string, string>;
+  impact_approval_id?: string;
+  impact_hash?: string;
+  tool_approval_id: string;
+  tool_hash: string;
+  pending: boolean;
+  expires_at?: string;
+};
+
+export type CryptoProofApproveInput = {
+  impact_approval_id?: string;
+  impact_hash?: string;
+  tool_approval_id: string;
+  tool_hash: string;
+  intent_hash: string;
+};
+
+export type CryptoProofExecuteInput = {
+  action?: string;
+  dry_run?: boolean;
+  plan_id?: string;
+  intent_hash?: string;
+  plan_hash?: string;
+  impact_approval_id?: string;
+  impact_hash?: string;
+  tool_approval_id?: string;
+  tool_hash?: string;
+};
+
+export type CryptoProofExecuteResponse = {
+  proof_id: string;
+  engagement_id: string;
+  status: string;
+  action: string;
+  job_id: string;
+  dry_run: boolean;
+  plan_id?: string;
+  intent_hash?: string;
+  plan_hash?: string;
+  transfers?: CryptoAssetTransfer[];
+};
+
+export type CryptoProofVerifyResponse = {
+  proof_id: string;
+  engagement_id: string;
+  status: string;
+  job_id: string;
+  action: string;
+  verifier_status?: string;
+};
+
+export type CryptoTxEvidence = {
+  id: string;
+  transfer_id?: string;
+  proof_run_id?: string;
+  chain?: CryptoChain;
+  network?: CryptoNetwork;
+  tx_hash?: string;
+  block_number?: number;
+  block_hash?: string;
+  confirmations?: number;
+  receipt_json?: unknown;
+  before_balances?: unknown;
+  after_balances?: unknown;
+  raw_response_sha256?: string;
+  verification_mode?: string;
+  verifier_actor?: string;
+  verified_at?: string;
+  evidence_id?: string;
+  created_at?: string;
+};
+
+export type CryptoAssetTransfer = {
+  id: string;
+  plan_id?: string;
+  proof_run_id?: string;
+  engagement_id?: string;
+  chain?: CryptoChain;
+  network?: CryptoNetwork;
+  from_address?: string;
+  to_address?: string;
+  asset_kind?: string;
+  asset_id?: string;
+  asset_ids_json?: unknown;
+  amount_atomic?: string;
+  decimals?: number;
+  fee_amount_atomic?: string;
+  fee_asset?: string;
+  nonce_or_blockhash?: string;
+  raw_signed_artifact_id?: string;
+  signed_tx_sha256?: string;
+  tx_hash?: string;
+  status: string;
+  block_number?: number;
+  confirmations?: number;
+  idempotency_key?: string;
+  attempt?: number;
+  approval_confirmation_id?: string;
+  approval_tool_id?: string;
+  evidence_id?: string;
+  skip_reason?: string;
+  tx_evidence?: CryptoTxEvidence[];
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type CryptoProofStatusResponse = {
+  proof_id: string;
+  engagement_id: string;
+  status: string;
+  chain: CryptoChain;
+  network: CryptoNetwork;
+  intent_hash?: string;
+  plan_hash?: string;
+  latest_plan_id?: string;
+  plan_count: number;
+  transfer_count: number;
+  broadcast_count: number;
+  confirmed_count: number;
+  failed_count: number;
+  verifier_status?: string;
+  skip_reason?: string;
+  evidence_refs: string[];
+  approved_by?: string;
+  created_by?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type CryptoEvidenceRow = {
+  id: string;
+  engagement_id?: string;
+  run_id?: string;
+  node_id?: string;
+  finding_id?: string;
+  lab_id?: string;
+  operation_id?: string;
+  class?: string;
+  secret_class?: string;
+  origin_class?: string;
+  kind: string;
+  format?: string;
+  chain?: string;
+  address?: string;
+  source?: string;
+  source_ref?: string;
+  artifact_id?: string;
+  media_type?: string;
+  plaintext_sha256?: string;
+  ciphertext_sha256?: string;
+  size_bytes?: number;
+  masked_preview: string;
+  key_fingerprint?: string;
+  raw_readable?: boolean;
+  raw_available: boolean;
+  custody?: string;
+  access_policy?: string;
+  exempt?: boolean;
+  provenance_json?: unknown;
+  retention_until?: string;
+  captured_by?: string;
+  captured_at?: string;
+  purged_at?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type CryptoCapabilityRow = {
+  id?: string;
+  engagement_id?: string;
+  chain?: string;
+  network?: string;
+  capability: string;
+  status: string;
+  reason?: string;
+  detail_json?: unknown;
+  checked_at?: string;
+};
+
+export type CryptoCapabilitiesResponse = {
+  engagement_id: string;
+  chain?: string;
+  network?: string;
+  mainnet_enabled: boolean;
+  data: CryptoCapabilityRow[];
+  capabilities?: CryptoCapabilityRow[];
+  skipped: CryptoCapabilityRow[];
+  skips?: CryptoCapabilityRow[];
+  registry: string[];
 };

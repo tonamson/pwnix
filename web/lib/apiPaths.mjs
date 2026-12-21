@@ -303,6 +303,50 @@ export const apiPaths = {
   evidenceRaw: (id) => `/api/v1/evidence/${encodeId(id)}/raw`,
   evidenceVerify: (id) => `/api/v1/evidence/${encodeId(id)}/verify`,
 
+  // V5 crypto impact proof, destinations, settings and capability routes.
+  settingsCrypto: () => '/api/v1/settings/crypto',
+  engagementCryptoProofs: (engagementId) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/crypto-proofs`,
+  cryptoProof: (proofId) => `/api/v1/crypto-proofs/${encodeId(proofId)}`,
+  cryptoProofFindings: (proofId) =>
+    `/api/v1/crypto-proofs/${encodeId(proofId)}/findings`,
+  cryptoProofPlans: (proofId) =>
+    `/api/v1/crypto-proofs/${encodeId(proofId)}/plans`,
+  cryptoProofTransfers: (proofId) =>
+    `/api/v1/crypto-proofs/${encodeId(proofId)}/transfers`,
+  cryptoProofStatus: (proofId) =>
+    `/api/v1/crypto-proofs/${encodeId(proofId)}/status`,
+  cryptoProofPreview: (proofId) =>
+    `/api/v1/crypto-proofs/${encodeId(proofId)}/preview`,
+  cryptoProofSignPreview: (proofId) =>
+    `/api/v1/crypto-proofs/${encodeId(proofId)}/preview/sign`,
+  cryptoProofApprovals: (proofId) =>
+    `/api/v1/crypto-proofs/${encodeId(proofId)}/approvals`,
+  cryptoProofApprove: (proofId) =>
+    `/api/v1/crypto-proofs/${encodeId(proofId)}/approve`,
+  cryptoProofExecute: (proofId) =>
+    `/api/v1/crypto-proofs/${encodeId(proofId)}/execute`,
+  cryptoProofVerify: (proofId) =>
+    `/api/v1/crypto-proofs/${encodeId(proofId)}/verify`,
+  cryptoProofWaiver: (proofId) =>
+    `/api/v1/crypto-proofs/${encodeId(proofId)}/waiver`,
+  cryptoCapabilities: (params = {}) =>
+    `/api/v1/crypto/capabilities${queryString({
+      engagement_id: params.engagement_id,
+      chain: params.chain,
+      network: params.network,
+    })}`,
+  engagementCryptoConfig: (engagementId) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/crypto-config`,
+  engagementCryptoDestinations: (engagementId) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/crypto-destinations`,
+  engagementCryptoDestination: (engagementId, destinationId) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/crypto-destinations/${encodeId(destinationId)}`,
+  engagementCryptoEvidence: (engagementId) =>
+    `/api/v1/engagements/${encodeId(engagementId)}/evidence`,
+  evidenceRawPurpose: (id, purpose = 'ui_reveal') =>
+    `/api/v1/evidence/${encodeId(id)}/raw${queryString({purpose})}`,
+
   // V4 MITM session stop and IAP fixture ledger/reset.
   mitmSessionStop: (id) => `/api/v1/mitm-sessions/${encodeId(id)}/stop`,
   iapFixtures: (params = {}) =>
