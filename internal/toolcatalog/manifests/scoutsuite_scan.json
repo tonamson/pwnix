@@ -56,6 +56,9 @@
   "license_note": "ScoutSuite upstream nccgroup/ScoutSuite LICENSE (GPL-2.0); internal-only, not redistributed; separate optional image; manifest present only when image pin/build verified, else omitted and documented skip",
   "uses_credentials": true,
   "approval_class": "cloud_read",
+  "action_classes": {
+    "_default": "cloud_read"
+  },
   "sandbox_limits": {
     "memory_bytes": 536870912,
     "nano_cpus": 0.5,

@@ -80,7 +80,7 @@ func TestV2PlaybooksAPIAuthValidationAndCatalog(t *testing.T) {
 	}
 
 	rows := listPlaybookRows(t, env)
-	require.Len(t, rows, 4)
+	require.Len(t, rows, 5)
 	for _, row := range rows {
 		for _, key := range []string{"id", "name", "version", "profile", "description", "enabled", "license", "license_note", "trust", "technique_count"} {
 			require.Contains(t, row, key)

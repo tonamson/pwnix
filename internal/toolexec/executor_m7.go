@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -59,6 +60,33 @@ func isCloudToolManifest(manifest toolcatalog.Manifest) bool {
 	return manifest.Pack == policy.PackCloud ||
 		manifest.Class == string(policy.ClassCloud) ||
 		manifest.Class == string(policy.ClassCloudOSINT)
+}
+
+// cloudCredentialMetadataReader is implemented by the cloud broker to expose
+// non-secret credential metadata for both vault-backed and legacy paths.
+type cloudCredentialMetadataReader interface {
+	CredentialMetadataFor(ctx context.Context, engagementID, credentialID string) (*cloudbroker.CredentialMetadata, error)
+}
+
+// cloudProviderForCredential resolves the provider and non-secret cloud
+// account reference from broker metadata first (vault-backed path) and falls
+// back to the legacy cloud_accounts row for existing M7 tests/callers.
+func (e *Executor) cloudProviderForCredential(ctx context.Context, engagementID, accountID, credentialRef string) (domain.CloudProvider, string, error) {
+	if reader, ok := e.CloudBroker.(cloudCredentialMetadataReader); ok {
+		meta, err := reader.CredentialMetadataFor(ctx, engagementID, credentialRef)
+		if err == nil && meta != nil && meta.Provider.Valid() &&
+			(meta.CloudAccountID == "" || meta.CloudAccountID == accountID) {
+			return meta.Provider, meta.CloudAccountID, nil
+		}
+		if err == nil && meta != nil && meta.CloudAccountID != "" && meta.CloudAccountID != accountID {
+			return "", "", ErrCredentialUnavailable
+		}
+	}
+	account, err := e.Store.GetCloudAccount(ctx, accountID)
+	if err != nil || account == nil || account.EngagementID != engagementID {
+		return "", "", ErrCredentialUnavailable
+	}
+	return account.Provider, account.ID, nil
 }
 
 func (e *Executor) resolveCloudRunner() CloudRunner {
@@ -180,6 +208,10 @@ func computeCloudApprovalHash(in cloudApprovalBindingInput) (string, error) {
 		extra["endpoint"] = in.Preview.Endpoint
 		extra["credential_ref"] = in.Preview.CredentialID
 		extra["lab_cloud_required"] = strconv.FormatBool(in.Preview.LabCloudRequired)
+		extra["read_only"] = strconv.FormatBool(in.Preview.ReadOnly)
+		extra["allowed_actions"] = strings.Join(in.Preview.AllowedActions, ",")
+		extra["projects"] = strings.Join(in.Preview.Projects, ",")
+		extra["scopes"] = strings.Join(in.Preview.Scopes, ",")
 	} else {
 		if v, ok := in.ArgsObj["credential_ref"].(string); ok {
 			credentialScope = v
@@ -221,6 +253,11 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 	if err != nil {
 		e.appendCloudEvent(ctx, req, nil, "cloud_scope_denied", map[string]any{"reason": "invalid_action_policy"})
 		return ExecuteResult{}, fmt.Errorf("%w: invalid action policy for %s: %v", ErrDenied, manifest.Name, err)
+	}
+	writeIntent, err := cloudActionWriteIntent(manifest, effective, argsObj)
+	if err != nil {
+		e.appendCloudEvent(ctx, req, nil, "cloud_scope_denied", map[string]any{"reason": "invalid_action_write_policy"})
+		return ExecuteResult{}, fmt.Errorf("%w: invalid action write intent for %s: %v", ErrDenied, manifest.Name, err)
 	}
 	limits, err := effectiveLimitsForManifest(manifest)
 	if err != nil {
@@ -328,27 +365,31 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 			e.appendCloudEvent(ctx, req, nil, "cloud_credential_denied", map[string]any{"reason": "credential_ref_missing"})
 			return ExecuteResult{}, fmt.Errorf("%w: %w: cloud_account_id and credential_ref are required", ErrDenied, ErrCredentialUnavailable)
 		}
-		account, err := e.Store.GetCloudAccount(ctx, accountID)
-		if err != nil || account == nil || account.EngagementID != req.Engagement.ID {
+		provider, metaAccountID, metaErr := e.cloudProviderForCredential(ctx, req.Engagement.ID, accountID, credentialRef)
+		if metaErr != nil || !provider.Valid() {
 			e.appendCloudEvent(ctx, req, nil, "cloud_credential_denied", map[string]any{
 				"reason": "cloud_account_unavailable", "cloud_account_id": accountID,
 			})
 			return ExecuteResult{}, fmt.Errorf("%w: %w: cloud account is unavailable for this engagement", ErrDenied, ErrCredentialUnavailable)
 		}
+		_ = metaAccountID
 		requestedRegion, _ := argsObj["region"].(string)
 		preview, err = e.CloudBroker.PreviewScope(ctx, cloudbroker.PreviewInput{
 			EngagementID:    req.Engagement.ID,
 			CloudAccountID:  accountID,
 			CredentialID:    credentialRef,
-			Provider:        account.Provider,
+			Provider:        provider,
 			RequestedRegion: requestedRegion,
 			Purpose:         purpose,
 			Tool:            manifest.Name,
+			Write:           writeIntent,
 		})
 		if err != nil {
 			kind := "cloud_credential_denied"
 			reason := "cloud_credential_preview_failed"
 			switch {
+			case errors.Is(err, cloudbroker.ErrCloudScopeDenied):
+				kind, reason = "cloud_scope_denied", "cloud_scope_read_only"
 			case errors.Is(err, cloudbroker.ErrEndpointDenied):
 				kind, reason = "cloud_scope_denied", "cloud_endpoint_denied"
 			case errors.Is(err, cloudbroker.ErrScopePreviewInvalid):
@@ -361,6 +402,9 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 			e.appendCloudEvent(ctx, req, nil, kind, map[string]any{
 				"reason": reason, "cloud_account_id": accountID, "credential_id": credentialRef,
 			})
+			if errors.Is(err, cloudbroker.ErrCloudScopeDenied) {
+				return ExecuteResult{}, fmt.Errorf("%w: %w: cloud scope preview denied", ErrDenied, err)
+			}
 			return ExecuteResult{}, fmt.Errorf("%w: %w: cloud scope preview denied", ErrDenied, ErrCredentialUnavailable)
 		}
 		if preview == nil || preview.CloudAccountID != accountID || preview.CredentialID != credentialRef ||
@@ -372,17 +416,45 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 			})
 			return ExecuteResult{}, fmt.Errorf("%w: %w: cloud preview context mismatch", ErrDenied, ErrCredentialUnavailable)
 		}
-		cred, err := e.Store.GetCloudCredential(ctx, credentialRef)
-		if err != nil || cred == nil || cred.EngagementID != req.Engagement.ID ||
-			cred.CloudAccountID != account.ID || cred.Provider != account.Provider {
-			e.appendCloudEvent(ctx, req, nil, "cloud_credential_denied", map[string]any{
-				"reason": "credential_metadata_unavailable", "cloud_account_id": accountID, "credential_id": credentialRef,
+		if writeIntent {
+			if preview.ReadOnly || !containsString(preview.AllowedActions, "cloud_write") {
+				e.appendCloudEvent(ctx, req, nil, "cloud_scope_denied", map[string]any{
+					"reason": "cloud_scope_read_only", "cloud_account_id": accountID, "credential_id": credentialRef,
+				})
+				return ExecuteResult{}, fmt.Errorf("%w: %w: cloud credential scope is read-only or disallows cloud_write", ErrDenied, cloudbroker.ErrCloudScopeDenied)
+			}
+		} else if len(preview.AllowedActions) > 0 && !containsString(preview.AllowedActions, "cloud_read") {
+			e.appendCloudEvent(ctx, req, nil, "cloud_scope_denied", map[string]any{
+				"reason": "cloud_scope_action_denied", "cloud_account_id": accountID, "credential_id": credentialRef,
 			})
-			return ExecuteResult{}, fmt.Errorf("%w: %w: cloud credential metadata is unavailable", ErrDenied, ErrCredentialUnavailable)
+			return ExecuteResult{}, fmt.Errorf("%w: %w: cloud credential scope disallows cloud_read", ErrDenied, cloudbroker.ErrCloudScopeDenied)
 		}
-		credentialType = cred.CredentialType
-		credentialVersion = strconv.FormatInt(cred.UpdatedAt.UTC().UnixNano(), 10)
-		credentialUpdatedAt = cred.UpdatedAt.UTC().Format(time.RFC3339Nano)
+		credentialType = preview.CredentialType
+		if strings.TrimSpace(preview.CredentialVersion) != "" {
+			credentialVersion = preview.CredentialVersion
+		}
+		if !preview.CredentialUpdatedAt.IsZero() {
+			credentialUpdatedAt = preview.CredentialUpdatedAt.UTC().Format(time.RFC3339Nano)
+		}
+		if credentialType == "" || credentialVersion == "" {
+			// Legacy M7 compatibility path when the preview did not carry
+			// vault metadata fields (legacy sealed broker only).
+			cred, credErr := e.Store.GetCloudCredential(ctx, credentialRef)
+			if credErr != nil || cred == nil || cred.EngagementID != req.Engagement.ID ||
+				cred.Provider != preview.Provider {
+				e.appendCloudEvent(ctx, req, nil, "cloud_credential_denied", map[string]any{
+					"reason": "credential_metadata_unavailable", "cloud_account_id": accountID, "credential_id": credentialRef,
+				})
+				return ExecuteResult{}, fmt.Errorf("%w: %w: cloud credential metadata is unavailable", ErrDenied, ErrCredentialUnavailable)
+			}
+			if credentialType == "" {
+				credentialType = cred.CredentialType
+			}
+			if credentialVersion == "" {
+				credentialVersion = strconv.FormatInt(cred.UpdatedAt.UTC().UnixNano(), 10)
+				credentialUpdatedAt = cred.UpdatedAt.UTC().Format(time.RFC3339Nano)
+			}
+		}
 		buildCtx = toolcatalog.ArgBuildContext{
 			CloudProvider:          string(preview.Provider),
 			CloudProviderAccountID: preview.ProviderAccountID,
@@ -507,6 +579,53 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 		}
 	}
 
+	if e.Caps != nil {
+		checkCap := func(metric string, delta int) error {
+			var cerr error
+			if metric == "" {
+				cerr = e.Caps.Check(ctx, req.Engagement.ID, req.RunID)
+				if cerr == nil {
+					return nil
+				}
+			} else {
+				cerr = e.Caps.IncrementAndCheck(ctx, req.Engagement.ID, req.RunID, metric, delta)
+				if cerr == nil {
+					return nil
+				}
+			}
+			eventMetric := metric
+			limit := 0
+			var capErr *policy.CapExceededError
+			if errors.As(cerr, &capErr) {
+				if eventMetric == "" {
+					eventMetric = capErr.Metric
+				}
+				limit = capErr.Limit
+			}
+			_ = e.appendGatewayEventRedacted(ctx, req, &inv, "cap_reached", map[string]any{
+				"engagement_id": req.Engagement.ID,
+				"run_id":        req.RunID,
+				"node_id":       req.NodeID,
+				"metric":        eventMetric,
+				"limit":         limit,
+			}, nil)
+			return cerr
+		}
+		if cerr := checkCap("", 0); cerr != nil {
+			return e.failCloudInvocation(ctx, inv, fmt.Errorf("%w: cloud cap check failed: %v", ErrDenied, cerr))
+		}
+		if writeIntent {
+			if cerr := checkCap(domain.CapMetricCloudResource, 1); cerr != nil {
+				return e.failCloudInvocation(ctx, inv, fmt.Errorf("%w: cloud resource cap failed: %v", ErrDenied, cerr))
+			}
+		}
+		if !req.CapsActionsReserved {
+			if cerr := checkCap(domain.CapMetricActions, 1); cerr != nil {
+				return e.failCloudInvocation(ctx, inv, fmt.Errorf("%w: cloud actions cap failed: %v", ErrDenied, cerr))
+			}
+		}
+	}
+
 	cloudSecret := deriveCloudProxySecret(req.Engagement.ID, baseSecret)
 	osintSecret := deriveCloudOSINTProxySecret(req.Engagement.ID, baseSecret)
 	proxySecret := cloudSecret
@@ -559,6 +678,7 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 			Provider:         preview.Provider,
 			Region:           preview.Region,
 			Endpoint:         preview.Endpoint,
+			Write:            writeIntent,
 		})
 		if err != nil || lease == nil {
 			e.appendCloudEvent(ctx, req, &inv, "cloud_credential_denied", map[string]any{"reason": "lease_resolution_failed"})
@@ -656,6 +776,7 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 	spec := sandbox.CloudToolRunSpec{
 		EngagementID:     req.Engagement.ID,
 		RunID:            inv.RunID,
+		NodeID:           req.NodeID,
 		ToolInvocationID: inv.ID,
 		ContainerName:    "pwnix-cloud-" + shortID(inv.ID),
 		Image:            imageRef,
@@ -731,6 +852,11 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 		created = append(created, extra...)
 	}
 	postErr := errors.Join(artErr, formatErr)
+	if postErr == nil && result.ExitCode == 0 {
+		if hookErr := e.recordCloudFindings(ctx, req, &inv, manifest, argsObj, output, created, preview, writeIntent); hookErr != nil {
+			postErr = hookErr
+		}
+	}
 	if postErr != nil {
 		inv.Status = domain.InvocationFailed
 		inv.UpdatedAt = e.now()
@@ -750,6 +876,67 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, redactError(fmt.Errorf("toolexec: update cloud invocation: %w", err), redactor)
 	}
 	return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, nil
+}
+
+func (e *Executor) recordCloudFindings(
+	ctx context.Context,
+	req ExecuteRequest,
+	inv *domain.ToolInvocation,
+	manifest toolcatalog.Manifest,
+	argsObj map[string]any,
+	output string,
+	created []domain.Artifact,
+	preview *cloudbroker.ScopePreview,
+	writeIntent bool,
+) error {
+	if e.CloudFindings == nil {
+		e.appendCloudEvent(ctx, req, inv, "cloud_findings_failed", map[string]any{"reason": "cloud_findings_hook_not_configured"})
+		return fmt.Errorf("toolexec: cloud findings recorder is not configured")
+	}
+	var parsed CloudNormalizedOutput
+	if err := json.Unmarshal([]byte(output), &parsed); err != nil {
+		e.appendCloudEvent(ctx, req, inv, "cloud_findings_failed", map[string]any{"reason": "cloud_normalized_output_invalid"})
+		return fmt.Errorf("toolexec: cloud normalized output is invalid: %w", err)
+	}
+	techniqueID, _ := argsObj["technique_id"].(string)
+	if techniqueID == "" {
+		techniqueID, _ = argsObj["action"].(string)
+	}
+	provider, account, region := "", "", ""
+	if preview != nil {
+		provider = string(preview.Provider)
+		account = preview.ProviderAccountID
+		region = preview.Region
+	}
+	if account == "" {
+		account, _ = argsObj["account_id"].(string)
+	}
+	reserved := 0
+	if writeIntent && e.Caps != nil {
+		reserved = 1
+	}
+	in := CloudFindingsInput{
+		EngagementID:           req.Engagement.ID,
+		RunID:                  inv.RunID,
+		NodeID:                 inv.NodeID,
+		InvocationID:           inv.ID,
+		ArtifactID:             cloudFindingArtifactID(created, inv.StdoutArtifactID),
+		Tool:                   manifest.Name,
+		TechniqueID:            techniqueID,
+		Provider:               provider,
+		Account:                account,
+		Region:                 region,
+		Parsed:                 &parsed,
+		ParsedJSON:             []byte(output),
+		Write:                  writeIntent,
+		TrackCreated:           writeIntent,
+		ReservedCloudResources: reserved,
+	}
+	if err := e.CloudFindings.RecordCloudFindings(ctx, in); err != nil {
+		e.appendCloudEvent(ctx, req, inv, "cloud_findings_failed", map[string]any{"reason": "cloud_findings_record_failed"})
+		return fmt.Errorf("toolexec: record cloud findings: %w", err)
+	}
+	return nil
 }
 
 type cloudRequestPreview struct {
@@ -1015,11 +1202,18 @@ func convertLeaseSecretFiles(files []cloudbroker.SecretFile) ([]sandbox.CloudSec
 	return out, nil
 }
 
+var cloudLeaseRegionRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+func validCloudLeaseRegion(v string) bool {
+	return cloudLeaseRegionRe.MatchString(v)
+}
+
 func validateCloudLeaseEnv(env map[string]string) error {
 	allowed := map[string]func(string) bool{
 		"AWS_SHARED_CREDENTIALS_FILE":    func(v string) bool { return v == sandbox.CloudRunDir+"/credentials" },
 		"AWS_CONFIG_FILE":                func(v string) bool { return v == sandbox.CloudRunDir+"/config" },
-		"AWS_PROFILE":                    func(v string) bool { return v == "pwnix-cloud" },
+		"AWS_PROFILE":                    func(v string) bool { return v == "pwnix-cloud" || v == "rt" },
+		"AWS_DEFAULT_REGION":             validCloudLeaseRegion,
 		"AWS_EC2_METADATA_DISABLED":      func(v string) bool { return v == "true" },
 		"AZURE_CONFIG_DIR":               func(v string) bool { return v == sandbox.CloudRunDir },
 		"GOOGLE_APPLICATION_CREDENTIALS": func(v string) bool { return v == sandbox.CloudRunDir+"/gcp.json" },

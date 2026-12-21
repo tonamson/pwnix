@@ -241,12 +241,11 @@ func TestSecurityM7ScopeBypassAccountEndpointAndLabCloudGates(t *testing.T) {
 		}
 	})
 
-	t.Run("pacu and stratus denied outside lab-cloud", func(t *testing.T) {
+	t.Run("pacu mutating and stratus denied outside lab-cloud; pacu read allowed", func(t *testing.T) {
 		cases := []struct {
 			name string
 			run  func(*cloudHarness) ExecuteRequest
 		}{
-			{"pacu read", func(ch *cloudHarness) ExecuteRequest { return ch.pacuRequest("", "whoami") }},
 			{"pacu write", func(ch *cloudHarness) ExecuteRequest { return ch.pacuRequest("", "iam_backdoor_users_keys") }},
 			{"stratus", func(ch *cloudHarness) ExecuteRequest { return ch.stratusRequest("") }},
 		}
@@ -282,6 +281,19 @@ func TestSecurityM7ScopeBypassAccountEndpointAndLabCloudGates(t *testing.T) {
 				m7RequireNoCloudSideEffects(t, ch)
 			})
 		}
+		t.Run("pacu read allowed without lab-cloud profile and requests cloud_read approval", func(t *testing.T) {
+			ch := newCloudHarness(t)
+			_, err := ch.ex.Execute(ch.ctx, ch.pacuRequest("", "whoami"))
+			var are *ApprovalRequiredError
+			require.ErrorAs(t, err, &are)
+			proposed := m7MustProposed(t, are.Approval.ProposedActionJSON)
+			require.Equal(t, "cloud_read", proposed["approval_class"])
+			require.NotContains(t, proposed, "lab_profile")
+			require.NotContains(t, proposed, "lab_only")
+			decrypts, uses := ch.counter.counts()
+			require.Zero(t, decrypts)
+			require.Zero(t, uses)
+		})
 	})
 }
 

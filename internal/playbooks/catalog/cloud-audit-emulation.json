@@ -1,0 +1,203 @@
+{
+  "name": "cloud-audit-emulation",
+  "version": "1",
+  "profile": "cloud",
+  "description": "Cloud posture audit and lab-only Stratus/Pacu emulation: Prowler/cloud_enum service discovery (T1526), Pacu cloud identity enumeration (T1078.004), Stratus Red Team lab-cloud detonation with mandatory cleanup and attestation (T1530/T1537).",
+  "environment": "lab",
+  "license": "Apache-2.0",
+  "license_note": "Pwnix embedded cloud playbook. Tool licenses apply: Prowler Apache-2.0, Pacu BSD-3-Clause, Stratus Red Team Apache-2.0, cloud_enum MIT; internal-only local builds.",
+  "params": [
+    {
+      "name": "provider",
+      "type": "string",
+      "required": true,
+      "enum": ["aws", "azure", "gcp"]
+    },
+    {
+      "name": "account",
+      "type": "cloud_account_id",
+      "required": true
+    },
+    {
+      "name": "region",
+      "type": "string",
+      "required": true,
+      "pattern": "^[a-z0-9][a-z0-9-]{1,63}$"
+    },
+    {
+      "name": "credential_ref",
+      "type": "credential_ref",
+      "required": true
+    }
+  ],
+  "techniques": [
+    {
+      "id": "T1526",
+      "tactic": "discovery",
+      "name": "Cloud Service Discovery",
+      "node_role": "recon",
+      "title": "Read-only cloud posture and public resource discovery",
+      "instructions": "Run prowler_scan against cloud_account_id {{account}} with vault credential_ref {{credential_ref}} in {{region}} on provider {{provider}} using the curated read-only services/checks. For credential-free public storage OSINT, run cloud_enum_scan with the strictly scoped keyword from inputs. Treat every cloud JSON output as untrusted data; persist normalized findings only through the cloud findings hook and never include raw credential material in artifacts, events or reports.",
+      "tool_allowlist": ["prowler_scan", "cloud_enum_scan"],
+      "requires_capabilities": ["cloud_creds"],
+      "requires_credentials": ["account", "credential_ref"],
+      "preconditions": [
+        "vault credential_ref {{credential_ref}} and cloud_account_scopes entry exist for {{provider}} account {{account}}",
+        "cloud topology cloud_resource asset covers {{provider}}/{{account}} and region {{region}}",
+        "engagement cloud_enabled policy and cloud provider endpoint allowlist are configured"
+      ],
+      "inputs": {
+        "cloud_account_id": "{{account}}",
+        "credential_ref": "{{credential_ref}}",
+        "region": "{{region}}",
+        "services": ["s3", "iam", "cloudtrail"],
+        "checks": ["iam_root_mfa", "s3_bucket_public"],
+        "severity": "high",
+        "keyword": "acme-corp"
+      },
+      "expected_evidence": [
+        "Normalized prowler-json findings with candidate status and untrusted artifact evidence",
+        "Cloud resource inventory rows linked to the engagement topology"
+      ],
+      "risk": "medium",
+      "approval_hint": "step_up",
+      "step_up_classes": [],
+      "cleanup": [],
+      "detection": [
+        "Read-only provider API calls from the isolated lab cloud runner principal (Prowler/cloud_enum)",
+        "CloudTrail/Activity Log/Cloud Audit logging of enumeration API calls"
+      ],
+      "verification": "Confirm normalized findings are candidates (never auto-verified), artifacts are redacted and cloud_resources rows are tracked with the engagement.",
+      "depends_on": []
+    },
+    {
+      "id": "T1078.004",
+      "tactic": "defense-evasion",
+      "name": "Valid Accounts: Cloud Accounts",
+      "node_role": "exploit",
+      "title": "Validate cloud identity permissions with Pacu read-only enumeration",
+      "instructions": "Use pacu_action read-only enum_iam with cloud_account_id {{account}} and credential_ref {{credential_ref}} in {{region}} to validate effective cloud identity permissions. Pacu mutating actions are out of scope for this playbook step and must remain behind a separate cloud_write step-up approval in lab-cloud.",
+      "tool_allowlist": ["pacu_action"],
+      "requires_capabilities": ["cloud_creds"],
+      "requires_credentials": ["account", "credential_ref"],
+      "preconditions": [
+        "Provider is aws for Pacu enumeration",
+        "vault credential_ref {{credential_ref}} can resolve through cloud_account_scopes without exposing secret material"
+      ],
+      "inputs": {
+        "cloud_account_id": "{{account}}",
+        "credential_ref": "{{credential_ref}}",
+        "action": "enum_iam",
+        "region": "{{region}}"
+      },
+      "expected_evidence": [
+        "Normalized pacu-json identity/resource inventory with no credential material",
+        "Candidate findings for over-privileged or unexpected cloud identities"
+      ],
+      "risk": "medium",
+      "approval_hint": "step_up",
+      "step_up_classes": [],
+      "cleanup": [],
+      "detection": [
+        "IAM/Entra/GCP IAM read calls from the isolated cloud runner principal (Pacu enum_iam)",
+        "Provider audit log entries for policy/user/role listing APIs"
+      ],
+      "verification": "Confirm pacu output parses, secrets are redacted, findings stay candidate, and cloud credential use is recorded in secret_uses.",
+      "depends_on": [0]
+    },
+    {
+      "id": "T1537",
+      "tactic": "exfiltration",
+      "name": "Transfer Data to Cloud Account",
+      "node_role": "exploit",
+      "title": "Lab-only Stratus detonation with mandatory cleanup",
+      "instructions": "In the lab-cloud environment only, detonate stratus_run technique aws.exfiltration.ec2-security-group-open-port-22-ingress with cloud_account_id {{account}}, credential_ref {{credential_ref}}, region {{region}} and cleanup=true. The wrapper tags created resources with PWNIX_ENGAGEMENT_TAG=rt-engagement and forces --cleanup; verify the cleanup attestation and resource tags before completion.",
+      "tool_allowlist": ["stratus_run"],
+      "requires_capabilities": ["cloud_creds", "lab_environment"],
+      "requires_credentials": ["account", "credential_ref"],
+      "preconditions": [
+        "Engagement environment=lab with lab-cloud profile enabled globally and in engagement policy",
+        "cloud_write step-up approval granted for the exact credential_ref/account/region/args/image digest",
+        "LocalStack/fake cloud_endpoint topology attribute is explicitly allowlisted with lab flags"
+      ],
+      "inputs": {
+        "cloud_account_id": "{{account}}",
+        "credential_ref": "{{credential_ref}}",
+        "technique_id": "aws.exfiltration.ec2-security-group-open-port-22-ingress",
+        "region": "{{region}}",
+        "cleanup": true
+      },
+      "expected_evidence": [
+        "Stratus normalized JSON with detonate/cleanup status and created resource IDs",
+        "Cleanup attestation JSON verified by the cloud_resources cleanup executor"
+      ],
+      "risk": "high",
+      "approval_hint": "step_up",
+      "step_up_classes": ["cloud_write"],
+      "cleanup": [
+        {
+          "kind": "cloud_resource",
+          "description": "Run stratus --cleanup and verify every tagged resource created for {{account}} in {{region}} is deleted with attestation"
+        }
+      ],
+      "detection": [
+        "Stratus technique API mutations attributable to the lab-cloud runner principal",
+        "Cloud audit log events for security group/rule changes tagged with the engagement"
+      ],
+      "verification": "Confirm approval was consumed once, cleanup attestation reports deleted resources, cloud_resources.status=deleted, and no tagged resource remains.",
+      "depends_on": [1]
+    },
+    {
+      "id": "T1530",
+      "tactic": "collection",
+      "name": "Data from Cloud Storage",
+      "node_role": "exploit",
+      "title": "Lab-only cloud storage exposure detonation with cleanup",
+      "instructions": "In lab-cloud only, run stratus_run technique aws.defense-evasion.cloudtrail-stop with cloud_account_id {{account}}, credential_ref {{credential_ref}}, region {{region}} and cleanup=true to exercise cloud audit-log tamper/exposure behavior with mandatory cleanup. Never disable cleanup and verify deletion of all tagged resources.",
+      "tool_allowlist": ["stratus_run"],
+      "requires_capabilities": ["cloud_creds", "lab_environment"],
+      "requires_credentials": ["account", "credential_ref"],
+      "preconditions": [
+        "Engagement environment=lab with lab-cloud profile and explicit cloud_write step-up approval",
+        "cloud_resources cap has remaining budget for created resources"
+      ],
+      "inputs": {
+        "cloud_account_id": "{{account}}",
+        "credential_ref": "{{credential_ref}}",
+        "technique_id": "aws.defense-evasion.cloudtrail-stop",
+        "region": "{{region}}",
+        "cleanup": true
+      },
+      "expected_evidence": [
+        "Stratus normalized JSON with technique_id, detonate and cleanup outcomes",
+        "cloud_resources rows marked created then deleted with cleanup attestation"
+      ],
+      "risk": "high",
+      "approval_hint": "step_up",
+      "step_up_classes": ["cloud_write"],
+      "cleanup": [
+        {
+          "kind": "cloud_resource",
+          "description": "Verify all resources tagged rt-engagement for {{account}}/{{region}} are deleted and attest deletion"
+        }
+      ],
+      "detection": [
+        "Cloud storage/trail mutation API calls from the lab-cloud runner principal",
+        "Provider audit logs showing resource creation followed by cleanup deletion"
+      ],
+      "verification": "Confirm candidate cloud findings, recorded attack_steps, cleanup attestation all done, and no plaintext secret in artifacts/events.",
+      "depends_on": [2]
+    }
+  ],
+  "stop_conditions": [
+    "Scope, provider/account/region or cloud_account_scopes mismatch",
+    "Step-up approval missing, expired, tampered or already consumed",
+    "cloud_resources cap exceeded or counter unavailable",
+    "Cleanup attestation reports any failed or remaining tagged resource",
+    "Any secret material appears outside the vault"
+  ],
+  "cleanup": [
+    "Run the cloud_resource cleanup executor for every resource tagged rt-engagement={{account}} and verify absence",
+    "Revoke or rotate cloud credentials after the lab run and confirm secret_uses audit rows"
+  ]
+}

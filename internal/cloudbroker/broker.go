@@ -17,6 +17,7 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/secrets"
 	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // Broker sentinel errors. Callers and tests match them with errors.Is; error
@@ -81,15 +82,53 @@ var (
 	gcpPrivateKeyPattern   = regexp.MustCompile(`(?s)^-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*-----END [A-Z0-9 ]*PRIVATE KEY-----$`)
 )
 
-// Broker is the M7 sealed cloud credential broker. PreviewScope never
-// decrypts or records use; ResolveLease is called only after single-use
-// approval consumption (the caller/toolexec enforces that ordering).
+// Broker is the cloud credential broker. When Vault is configured the broker
+// is vault-backed: credentials live in U1 vault (kind cloud) with metadata in
+// cloud_account_scopes, and the M7 sealed tables are retired after migration.
+// NewBroker retains the legacy sealed-table compatibility path for existing
+// M7 callers/tests when Vault is nil.
 type Broker struct {
 	Store                     *store.Store
+	Vault                     *vault.Service
+	Redactor                  *vault.Redactor
 	Sealer                    *secrets.Sealer
 	Now                       func() time.Time
 	AllowInsecureLabEndpoints bool
 	Backend                   CredentialBackend
+}
+
+// NewVaultBroker constructs a vault-backed broker with the shared U1 vault
+// service and redactor.
+func NewVaultBroker(st *store.Store, vaultSvc *vault.Service, redactor *vault.Redactor) *Broker {
+	b := &Broker{Store: st, Vault: vaultSvc, Redactor: redactor, Now: time.Now}
+	if vaultSvc != nil {
+		b.Sealer = vaultSvc.Sealer
+		if redactor == nil {
+			b.Redactor = vaultSvc.Redactor
+		}
+	}
+	return b
+}
+
+func (b *Broker) vaultMode() bool {
+	return b != nil && b.Vault != nil
+}
+
+func (b *Broker) legacyRetired(ctx context.Context) (bool, error) {
+	if b == nil || b.Store == nil {
+		return false, nil
+	}
+	return b.Store.IsCloudLegacyMigrated(ctx)
+}
+
+// CredentialMetadataFor returns non-secret credential metadata for both
+// vault-backed and legacy brokers. It never decrypts secret material.
+func (b *Broker) CredentialMetadataFor(ctx context.Context, engagementID, credentialID string) (*CredentialMetadata, error) {
+	backend, err := b.credentialBackend()
+	if err != nil {
+		return nil, err
+	}
+	return backend.PreviewCredentialMetadata(ctx, engagementID, credentialID)
 }
 
 // NewBroker constructs a broker over the sealed SQLite M7 tables. The
@@ -115,11 +154,22 @@ func (b *Broker) credentialBackend() (CredentialBackend, error) {
 	if b == nil {
 		return nil, errors.New("cloud broker is not configured")
 	}
-	if b.Backend != nil {
-		return b.Backend, nil
-	}
 	if b.Store == nil {
 		return nil, errors.New("cloud broker store is not configured")
+	}
+	if b.vaultMode() {
+		if b.Backend != nil {
+			return b.Backend, nil
+		}
+		return newVaultBackend(b), nil
+	}
+	if retired, err := b.Store.IsCloudLegacyMigrated(context.Background()); err != nil {
+		return nil, err
+	} else if retired {
+		return nil, store.ErrLegacyCloudStoreRetired
+	}
+	if b.Backend != nil {
+		return b.Backend, nil
 	}
 	if b.Sealer == nil {
 		return nil, errors.New("cloud broker sealer is not configured")
@@ -128,6 +178,8 @@ func (b *Broker) credentialBackend() (CredentialBackend, error) {
 }
 
 // AddCredentialInput is the write-only credential creation request.
+// Provider/AccountID/Regions/Projects/Scopes/ReadOnly are optional non-secret
+// scope fields for the vault-backed path; the M7 request body remains valid.
 type AddCredentialInput struct {
 	EngagementID   string
 	CloudAccountID string
@@ -135,6 +187,12 @@ type AddCredentialInput struct {
 	CredentialType string
 	SecretJSON     json.RawMessage
 	MetadataJSON   json.RawMessage
+	Provider       domain.CloudProvider
+	AccountID      string
+	Regions        []string
+	Projects       []string
+	Scopes         []string
+	ReadOnly       *bool
 }
 
 // MaskedCredential is the safe list response shape; it never carries secret
@@ -211,6 +269,9 @@ func (b *Broker) AddAccount(ctx context.Context, account domain.CloudAccount) (*
 	if b == nil || b.Store == nil {
 		return nil, errors.New("cloud broker store is not configured")
 	}
+	if b.vaultMode() {
+		return b.addVaultAccount(ctx, account)
+	}
 	if err := validateRequiredField("engagement_id", account.EngagementID, maxIDFieldLen); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrScopePreviewInvalid, err)
 	}
@@ -241,6 +302,180 @@ func (b *Broker) AddAccount(ctx context.Context, account domain.CloudAccount) (*
 	return &account, nil
 }
 
+func (b *Broker) addVaultAccount(ctx context.Context, account domain.CloudAccount) (*domain.CloudAccount, error) {
+	if err := validateRequiredField("engagement_id", account.EngagementID, maxIDFieldLen); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrScopePreviewInvalid, err)
+	}
+	if err := validateCloudAccountInput(account); err != nil {
+		return nil, validationErr(err)
+	}
+	if account.ID == "" {
+		account.ID = uuid.NewString()
+	} else if err := validateRequiredField("cloud account id", account.ID, maxIDFieldLen); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrScopePreviewInvalid, err)
+	}
+	if _, err := b.Store.GetEngagement(ctx, account.EngagementID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, fmt.Errorf("%w: engagement not found", ErrAccountDenied)
+		}
+		return nil, err
+	}
+	if account.Regions == nil {
+		account.Regions = []string{}
+	}
+	if account.Labels == nil {
+		account.Labels = map[string]string{}
+	}
+	accounts, err := b.Store.ListCloudAccountsByEngagement(ctx, account.EngagementID)
+	if err != nil {
+		return nil, err
+	}
+	for _, existing := range accounts {
+		if existing.Provider == account.Provider && existing.AccountID == account.AccountID {
+			return nil, store.ErrConflict
+		}
+	}
+	scopes, err := b.Store.ListCloudAccountScopesByEngagement(ctx, account.EngagementID)
+	if err != nil {
+		return nil, err
+	}
+	for _, sc := range scopes {
+		if sc.Provider == string(account.Provider) && sc.AccountID == account.AccountID {
+			return nil, store.ErrConflict
+		}
+	}
+	now := b.now()
+	if account.CreatedAt.IsZero() {
+		account.CreatedAt = now
+	}
+	if account.UpdatedAt.IsZero() {
+		account.UpdatedAt = account.CreatedAt
+	}
+	if err := b.Store.CreateVaultCloudAccount(ctx, account); err != nil {
+		return nil, err
+	}
+	copied := account
+	copied.Regions = append([]string(nil), account.Regions...)
+	return &copied, nil
+}
+
+func (b *Broker) listVaultAccounts(ctx context.Context, engagementID string) ([]domain.CloudAccount, error) {
+	scopes, err := b.Store.ListCloudAccountScopesByEngagement(ctx, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	accounts, err := b.Store.ListCloudAccountsByEngagement(ctx, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	byID := map[string]domain.CloudAccount{}
+	byProviderAccount := map[string]domain.CloudAccount{}
+	for _, acct := range accounts {
+		cp := acct
+		cp.Regions = append([]string(nil), acct.Regions...)
+		if cp.Labels == nil {
+			cp.Labels = map[string]string{}
+		}
+		byID[cp.ID] = cp
+		byProviderAccount[string(cp.Provider)+"\x00"+cp.AccountID] = cp
+	}
+	seen := map[string]bool{}
+	out := []domain.CloudAccount{}
+	for _, sc := range scopes {
+		id := sc.LegacyCloudAccountID
+		if strings.TrimSpace(id) == "" {
+			id = sc.AccountID
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		var regions []string
+		_ = json.Unmarshal([]byte(sc.RegionsJSON), &regions)
+		if acct, ok := byID[id]; ok {
+			if len(acct.Regions) == 0 {
+				acct.Regions = regions
+			}
+			out = append(out, acct)
+			continue
+		}
+		if acct, ok := byProviderAccount[sc.Provider+"\x00"+sc.AccountID]; ok {
+			seen[acct.ID] = true
+			if len(acct.Regions) == 0 {
+				acct.Regions = regions
+			}
+			out = append(out, acct)
+			continue
+		}
+		out = append(out, domain.CloudAccount{
+			ID: id, EngagementID: sc.EngagementID, Provider: domain.CloudProvider(sc.Provider),
+			AccountID: sc.AccountID, Regions: regions, Labels: map[string]string{}, Enabled: true,
+			CreatedAt: sc.CreatedAt, UpdatedAt: sc.UpdatedAt,
+		})
+	}
+	for _, acct := range accounts {
+		if seen[acct.ID] {
+			continue
+		}
+		seen[acct.ID] = true
+		out = append(out, byID[acct.ID])
+	}
+	return out, nil
+}
+
+func (b *Broker) deleteVaultAccount(ctx context.Context, engagementID, accountID string) error {
+	if err := validateRequiredField("engagement_id", engagementID, maxIDFieldLen); err != nil {
+		return fmt.Errorf("%w: %v", ErrScopePreviewInvalid, err)
+	}
+	if err := validateRequiredField("account_id", accountID, maxIDFieldLen); err != nil {
+		return fmt.Errorf("%w: %v", ErrScopePreviewInvalid, err)
+	}
+	var acct *domain.CloudAccount
+	if existing, err := b.Store.GetCloudAccount(ctx, accountID); err == nil && existing != nil {
+		acct = existing
+	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	if acct != nil && acct.EngagementID != engagementID {
+		return fmt.Errorf("%w: %w: cloud account not found in engagement", ErrAccountDenied, store.ErrNotFound)
+	}
+	scopes, err := b.Store.ListCloudAccountScopesByEngagement(ctx, engagementID)
+	if err != nil {
+		return err
+	}
+	matched := []domain.CloudAccountScope{}
+	for _, sc := range scopes {
+		switch {
+		case sc.LegacyCloudAccountID == accountID:
+			matched = append(matched, sc)
+		case acct != nil && sc.LegacyCloudAccountID == "" && sc.Provider == string(acct.Provider) && sc.AccountID == acct.AccountID:
+			matched = append(matched, sc)
+		case acct == nil && sc.LegacyCloudAccountID == "" && sc.AccountID == accountID:
+			matched = append(matched, sc)
+		}
+	}
+	if acct == nil && len(matched) == 0 {
+		return fmt.Errorf("%w: %w: cloud account not found in engagement", ErrAccountDenied, store.ErrNotFound)
+	}
+	for _, sc := range matched {
+		cred, cerr := b.Store.GetCredential(ctx, sc.CredentialRef)
+		if cerr == nil && cred != nil && cred.Status == domain.CredentialStatusActive {
+			if rerr := b.Vault.Revoke(ctx, sc.CredentialRef); rerr != nil {
+				return fmt.Errorf("%w: cloud credential revoke failed", ErrCredentialUnavailable)
+			}
+		}
+		if derr := b.Store.DeleteCloudAccountScope(ctx, sc.CredentialRef); derr != nil && !errors.Is(derr, store.ErrNotFound) {
+			return derr
+		}
+	}
+	if acct != nil {
+		if err := b.Store.DeleteVaultCloudAccount(ctx, accountID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
 // ListAccounts lists cloud accounts belonging to an engagement.
 func (b *Broker) ListAccounts(ctx context.Context, engagementID string) ([]domain.CloudAccount, error) {
 	if b == nil || b.Store == nil {
@@ -248,6 +483,9 @@ func (b *Broker) ListAccounts(ctx context.Context, engagementID string) ([]domai
 	}
 	if err := validateRequiredField("engagement_id", engagementID, maxIDFieldLen); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrScopePreviewInvalid, err)
+	}
+	if b.vaultMode() {
+		return b.listVaultAccounts(ctx, engagementID)
 	}
 	accounts, err := b.Store.ListCloudAccountsByEngagement(ctx, engagementID)
 	if err != nil {
@@ -269,6 +507,9 @@ func (b *Broker) ListAccounts(ctx context.Context, engagementID string) ([]domai
 func (b *Broker) DeleteAccount(ctx context.Context, engagementID, accountID string) error {
 	if b == nil || b.Store == nil {
 		return errors.New("cloud broker store is not configured")
+	}
+	if b.vaultMode() {
+		return b.deleteVaultAccount(ctx, engagementID, accountID)
 	}
 	if err := validateRequiredField("engagement_id", engagementID, maxIDFieldLen); err != nil {
 		return fmt.Errorf("%w: %v", ErrScopePreviewInvalid, err)
@@ -685,6 +926,9 @@ func (b *Broker) AddCredential(ctx context.Context, input AddCredentialInput) (*
 	if b == nil || b.Store == nil {
 		return nil, errors.New("cloud broker store is not configured")
 	}
+	if b.vaultMode() {
+		return b.addVaultCredential(ctx, input)
+	}
 	if b.Sealer == nil {
 		return nil, errors.New("cloud broker sealer is not configured")
 	}
@@ -770,6 +1014,9 @@ func (b *Broker) ListCredentialsMasked(ctx context.Context, engagementID string)
 	if err := validateRequiredField("engagement_id", engagementID, maxIDFieldLen); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrScopePreviewInvalid, err)
 	}
+	if b.vaultMode() {
+		return b.listVaultCredentialsMasked(ctx, engagementID)
+	}
 	creds, err := b.Store.ListCloudCredentialsByEngagement(ctx, engagementID)
 	if err != nil {
 		return nil, err
@@ -806,6 +1053,13 @@ func (b *Broker) RevokeCredential(ctx context.Context, engagementID, credentialI
 	}
 	if err := validateRequiredField("credential_id", credentialID, maxIDFieldLen); err != nil {
 		return fmt.Errorf("%w: %v", ErrScopePreviewInvalid, err)
+	}
+	if b.vaultMode() {
+		cred, err := b.Store.GetCredential(ctx, credentialID)
+		if err != nil || cred == nil || cred.EngagementID != engagementID || cred.Kind != domain.CredentialCloud {
+			return fmt.Errorf("%w: %w: cloud credential not found in engagement", ErrCredentialUnavailable, store.ErrNotFound)
+		}
+		return b.Revoke(ctx, credentialID, engagementID)
 	}
 	cred, err := b.Store.GetCloudCredential(ctx, credentialID)
 	if err != nil {

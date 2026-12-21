@@ -55,6 +55,8 @@ func TestBuildAPIDepsWiresArtifactStore(t *testing.T) {
 	require.NotNil(t, deps.CloudBroker)
 	require.Same(t, st, deps.CloudBroker.Store)
 	require.Same(t, sealer, deps.CloudBroker.Sealer)
+	require.NotNil(t, deps.CloudBroker.Vault)
+	require.Same(t, st, deps.CloudBroker.Vault.Store)
 	require.False(t, deps.CloudBroker.AllowInsecureLabEndpoints)
 	require.NotNil(t, deps.LabCommander)
 	require.NotNil(t, deps.Campaign)
@@ -273,7 +275,7 @@ func TestBuildAPIDepsWiresAndSyncsPlaybooks(t *testing.T) {
 	require.NotNil(t, deps.Playbooks)
 	books, err := deps.Playbooks.List(ctx, "", nil)
 	require.NoError(t, err)
-	require.Len(t, books, 4)
+	require.Len(t, books, 5)
 }
 
 func TestBuildAPIDepsFailsWhenPlaybookCatalogCannotSync(t *testing.T) {
@@ -308,4 +310,61 @@ func TestBuildAPIDepsWiresU4ReportAndPOCServicesDeterministic(t *testing.T) {
 	require.NotNil(t, deps.POC.Scope)
 	require.Equal(t, time.Duration(30*time.Second), deps.Reports.MaxTimeout)
 	require.Equal(t, time.Duration(120*time.Second), deps.POC.DefaultTimeout)
+}
+
+func TestBuildAPIDepsVaultCloudAccountRoutesAfterMigration(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := config.Config{DataDir: dir}
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	sealer, err := secrets.New(bytes.Repeat([]byte{9}, 32))
+	require.NoError(t, err)
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{
+		ID: "eng-rtd-cloud", Name: "RTD cloud", Status: domain.EngagementActive,
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	const token = "rtd-cloud-wiring-token"
+	deps := buildTestAPIDeps(t, cfg, st, sealer, token)
+	migrated, err := st.IsCloudLegacyMigrated(ctx)
+	require.NoError(t, err)
+	require.True(t, migrated)
+	ts := httptest.NewServer(api.New(deps).Handler())
+	t.Cleanup(ts.Close)
+	base := ts.URL + "/api/v1/engagements/eng-rtd-cloud/cloud/accounts"
+	do := func(method, path string, body any) (int, []byte) {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			raw, merr := json.Marshal(body)
+			require.NoError(t, merr)
+			reader = bytes.NewReader(raw)
+		}
+		req, rerr := http.NewRequest(method, path, reader)
+		require.NoError(t, rerr)
+		req.Header.Set("Authorization", "Bearer "+token)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		resp, derr := http.DefaultClient.Do(req)
+		require.NoError(t, derr)
+		defer resp.Body.Close()
+		data, rerr := io.ReadAll(resp.Body)
+		require.NoError(t, rerr)
+		return resp.StatusCode, data
+	}
+	status, data := do(http.MethodPost, base, map[string]any{
+		"provider": "aws", "account_id": "123456789012", "regions": []string{"us-east-1"},
+	})
+	require.Equal(t, http.StatusCreated, status, string(data))
+	var created map[string]any
+	require.NoError(t, json.Unmarshal(data, &created))
+	accountID, _ := created["id"].(string)
+	require.NotEmpty(t, accountID)
+	status, data = do(http.MethodGet, base, nil)
+	require.Equal(t, http.StatusOK, status, string(data))
+	status, data = do(http.MethodDelete, base+"/"+accountID, nil)
+	require.Equal(t, http.StatusNoContent, status, string(data))
 }

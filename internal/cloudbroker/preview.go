@@ -2,6 +2,7 @@ package cloudbroker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -20,21 +21,30 @@ type PreviewInput struct {
 	RequestedRegion string
 	Purpose         string
 	Tool            string
+	// Write requests validation for a mutating cloud action. Read-only
+	// vault scopes fail closed when Write is true.
+	Write bool
 }
 
 // ResolvedCloudContext is the non-secret cloud context bound into approval
 // previews and hashes. It never contains credential material.
 type ResolvedCloudContext struct {
-	CloudAccountID    string               `json:"cloud_account_id"`
-	Provider          domain.CloudProvider `json:"provider"`
-	ProviderAccountID string               `json:"provider_account_id"`
-	Regions           []string             `json:"regions"`
-	Region            string               `json:"region"`
-	Endpoint          string               `json:"endpoint"`
-	CredentialID      string               `json:"credential_id"`
-	CredentialType    string               `json:"credential_type"`
-	SecretSet         bool                 `json:"secret_set"`
-	LabCloudRequired  bool                 `json:"lab_cloud_required"`
+	CloudAccountID      string               `json:"cloud_account_id"`
+	Provider            domain.CloudProvider `json:"provider"`
+	ProviderAccountID   string               `json:"provider_account_id"`
+	Regions             []string             `json:"regions"`
+	Region              string               `json:"region"`
+	Endpoint            string               `json:"endpoint"`
+	CredentialID        string               `json:"credential_id"`
+	CredentialType      string               `json:"credential_type"`
+	CredentialVersion   string               `json:"credential_version,omitempty"`
+	CredentialUpdatedAt time.Time            `json:"credential_updated_at,omitempty"`
+	SecretSet           bool                 `json:"secret_set"`
+	LabCloudRequired    bool                 `json:"lab_cloud_required"`
+	ReadOnly            bool                 `json:"read_only"`
+	AllowedActions      []string             `json:"allowed_actions,omitempty"`
+	Projects            []string             `json:"projects,omitempty"`
+	Scopes              []string             `json:"scopes,omitempty"`
 }
 
 // ScopePreview is the result of PreviewScope: resolved non-secret context and
@@ -55,6 +65,7 @@ type scopeRequest struct {
 	tool            string
 	endpoint        string
 	requireActive   bool
+	write           bool
 }
 
 type resolvedScope struct {
@@ -145,6 +156,9 @@ func resolveScope(ctx context.Context, b *Broker, req scopeRequest) (*resolvedSc
 
 	backend, err := b.credentialBackend()
 	if err != nil {
+		if errors.Is(err, store.ErrLegacyCloudStoreRetired) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("%w: credential backend unavailable", ErrCredentialUnavailable)
 	}
 	meta, err := backend.PreviewCredentialMetadata(ctx, req.engagementID, req.credentialID)
@@ -161,6 +175,10 @@ func resolveScope(ctx context.Context, b *Broker, req scopeRequest) (*resolvedSc
 		!meta.HasSecret ||
 		!credentialTypeValidForProvider(account.Provider, meta.CredentialType) {
 		return nil, fmt.Errorf("%w: credential is unavailable for this scope", ErrCredentialUnavailable)
+	}
+	legacyReadOnly, legacyProjects, legacyScopes := parseLegacyScopeMetadata(meta.MetadataJSON)
+	if req.write && legacyReadOnly {
+		return nil, fmt.Errorf("%w: cloud credential scope is read-only", ErrCloudScopeDenied)
 	}
 	if req.requireActive {
 		if err := backend.CheckCredentialActive(ctx, req.engagementID, req.credentialID); err != nil {
@@ -200,6 +218,10 @@ func resolveScope(ctx context.Context, b *Broker, req scopeRequest) (*resolvedSc
 	if meta.ID != "" {
 		credentialID = meta.ID
 	}
+	allowedActions := []string{"cloud_read", "cloud_write"}
+	if legacyReadOnly {
+		allowedActions = []string{"cloud_read"}
+	}
 	preview := ScopePreview{
 		ResolvedCloudContext: ResolvedCloudContext{
 			CloudAccountID:    account.ID,
@@ -212,6 +234,10 @@ func resolveScope(ctx context.Context, b *Broker, req scopeRequest) (*resolvedSc
 			CredentialType:    meta.CredentialType,
 			SecretSet:         meta.HasSecret,
 			LabCloudRequired:  labRequired,
+			ReadOnly:          legacyReadOnly,
+			AllowedActions:    allowedActions,
+			Projects:          append([]string(nil), legacyProjects...),
+			Scopes:            append([]string(nil), legacyScopes...),
 		},
 		RatePolicy: rate,
 	}
@@ -227,6 +253,9 @@ func resolveScope(ctx context.Context, b *Broker, req scopeRequest) (*resolvedSc
 // a non-secret ScopePreview. It never decrypts secrets (no DecryptCredential
 // or Sealer.Open call) and never writes cloud_credential_uses.
 func (b *Broker) PreviewScope(ctx context.Context, input PreviewInput) (*ScopePreview, error) {
+	if b != nil && b.vaultMode() {
+		return b.previewVaultScope(ctx, input)
+	}
 	scope, err := resolveScope(ctx, b, scopeRequest{
 		engagementID:    input.EngagementID,
 		cloudAccountID:  input.CloudAccountID,
@@ -235,13 +264,30 @@ func (b *Broker) PreviewScope(ctx context.Context, input PreviewInput) (*ScopePr
 		requestedRegion: input.RequestedRegion,
 		purpose:         input.Purpose,
 		tool:            input.Tool,
+		write:           input.Write,
 	})
 	if err != nil {
 		return nil, err
 	}
 	preview := scope.preview
 	preview.Regions = append([]string(nil), scope.preview.Regions...)
+	preview.AllowedActions = append([]string(nil), scope.preview.AllowedActions...)
+	preview.Projects = append([]string(nil), scope.preview.Projects...)
+	preview.Scopes = append([]string(nil), scope.preview.Scopes...)
 	return &preview, nil
+}
+
+func parseLegacyScopeMetadata(raw json.RawMessage) (bool, []string, []string) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "{}" {
+		return false, nil, nil
+	}
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+		return false, nil, nil
+	}
+	readOnly, _ := obj["read_only"].(bool)
+	return readOnly, metaStringSlice(obj["projects"]), metaStringSlice(obj["scopes"])
 }
 
 func leaseTTL(settings domain.CloudSettings) (time.Duration, error) {

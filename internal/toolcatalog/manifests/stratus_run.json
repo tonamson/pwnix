@@ -45,6 +45,10 @@
         "type": "string",
         "pattern": "^(us|eu|ap|sa|ca|me|af|il|cn|gov|au|br|jp|sg|uk|de|fr|in|kr|europe|asia|australia|southamerica|northamerica)-(east|west|north|south|central|northeast|northwest|southeast|southwest)([0-9]|-[0-9])$|^(eastus|eastus2|westus|westus2|westus3|centralus|northcentralus|southcentralus|westcentralus|canadacentral|canadaeast|brazilsouth|northeurope|westeurope|uksouth|ukwest|francecentral|germanywestcentral|switzerlandnorth|norwayeast|swedencentral|uaenorth|qatarcentral|southafricanorth|centralindia|southindia|westindia|japaneast|japanwest|koreacentral|koreasouth|australiaeast|australiasoutheast|southeastasia|eastasia)$"
       },
+      "cleanup": {
+        "type": "boolean",
+        "default": true
+      },
       "timeout_s": {
         "type": "integer",
         "minimum": 1,
@@ -71,6 +75,9 @@
   "license_note": "Stratus Red Team upstream DataDog/stratus-red-team LICENSE (Apache-2.0); pinned release version recorded in image labels",
   "uses_credentials": true,
   "approval_class": "cloud_write",
+  "action_classes": {
+    "_default": "cloud_write"
+  },
   "lab_profile": "lab-cloud",
   "lab_only": true,
   "sandbox_limits": {

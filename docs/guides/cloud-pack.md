@@ -3,7 +3,8 @@
 The M7 Cloud pack adds opt-in cloud security assessment, adversary emulation
 and public cloud-storage OSINT to pwnix. It is **default-denied**: all
 cloud tools require global settings, an engagement `cloud_enabled` opt-in,
-per-invocation approval, and (for Pacu/Stratus) the `lab-cloud` profile. Cloud
+per-invocation approval, and (for mutating Pacu actions/Stratus) the
+`lab-cloud` profile. Cloud
 credentials are write-only inputs encrypted at rest, never placed in argv/env
 or container create bodies, and injected only after the container starts into a
 per-run tmpfs. Normal tests never call live cloud providers.
@@ -28,7 +29,7 @@ pack):
 |---|---|---|---|---|
 | `prowler_scan` | Prowler in `pwnix-cloud-tools:local` | 5.55.0 | Apache-2.0 | Shipped; lazy image |
 | `scoutsuite_scan` | ScoutSuite in separate `pwnix-cloud-scoutsuite:local` | 5.14.0 | GPL-2.0-only | Shipped; optional separate internal-only image |
-| `pacu_action` | Pacu in `pwnix-cloud-tools:local` | 1.7.0 | BSD-3-Clause | Shipped; `lab-cloud` only |
+| `pacu_action` | Pacu in `pwnix-cloud-tools:local` | 1.7.0 | BSD-3-Clause | Shipped; reads `cloud_read`, mutating actions `lab-cloud` only |
 | `stratus_run` | Stratus Red Team in `pwnix-cloud-tools:local` | 2.39.0 | Apache-2.0 | Shipped; `lab-cloud` only |
 | `cloud_enum_scan` | cloud_enum in `pwnix-cloud-tools:local` | 0.9 (commit `21af4f9b0899bebb8f0b6dd4c0839eec33d2bb19`) | MIT | Shipped; credential-free OSINT |
 
@@ -78,13 +79,16 @@ Cloud tools are denied until **all** of these gates pass:
 1. Engagement is active/authorized and `allowed_packs_tools` is empty or
    includes pack `cloud` (or the exact tool name).
 2. Engagement policy `cloud_enabled=true`.
-3. Tool-specific lab/OSINT gate: Pacu (all actions, including read actions) and
-   Stratus require `network_mode: cloud_lab`, descriptor `lab-profile
-   lab-cloud`, `lab_only:true`, engagement `lab_profiles` containing
-   `lab-cloud`, global lab settings `allowed_lab_profiles` containing
-   `lab-cloud`, **and** `cloud_settings.lab_cloud_enabled=true`. `cloud_enum`
-   uses `network_mode: research` on the dedicated CloudOSINT guard principal
-   and needs no lab setting, but still requires `cloud_enabled`.
+3. Tool-specific lab/OSINT gate: Pacu mutating actions (`iam_backdoor_*`,
+   `lambda_backdoor_new_roles`) and all Stratus techniques require
+   `network_mode: cloud_lab`, descriptor `lab-profile lab-cloud`,
+   `lab_only:true`, engagement `lab_profiles` containing `lab-cloud`, global
+   lab settings `allowed_lab_profiles` containing `lab-cloud`, **and**
+   `cloud_settings.lab_cloud_enabled=true`. Pacu read actions resolve
+   `cloud_read`/`medium` with `lab_only:false` and `network_mode: cloud` (still
+   requiring per-invocation approval and a read-allowed credential scope).
+   `cloud_enum` uses `network_mode: research` on the dedicated CloudOSINT guard
+   principal and needs no lab setting, but still requires `cloud_enabled`.
 4. Account/endpoint/credential scope resolution through the broker
    (`PreviewScope`) and the effective rate policy validation pass.
 5. Per-invocation approval (all manifests set `requires_approval:true`;
@@ -120,7 +124,7 @@ the V2 policy fields (`campaign_rules_json`, `caps_json`,
 | Setting (`PUT` JSON key) | Default | Validation / meaning |
 |---|---|---|
 | `endpoint_allowlist` | `{}` | Object mapping provider (`aws`,`azure`,`gcp`) to host entries; max 16 KiB, max 64 hosts per provider, duplicate/control/invalid hosts rejected. Absent provider uses official defaults; explicit empty list (`{"aws":[]}`) **denies all endpoints** for that provider. |
-| `lab_cloud_enabled` | `false` | Global lab-cloud switch; also required for HTTP/private endpoints and Pacu/Stratus. |
+| `lab_cloud_enabled` | `false` | Global lab-cloud switch; also required for HTTP/private endpoints, mutating Pacu actions and Stratus. |
 | `allow_insecure_lab_endpoints` | `false` | Permits explicitly allowlisted `http://` and private/loopback/metadata endpoints; requires `lab_cloud_enabled=true` and deployment `PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS=true` plus engagement `lab-cloud` profile. |
 | `credential_ttl_seconds` | `300` | Lease lifetime; strictly `30..3600` (whole seconds). |
 | `rate_limit.requests_per_minute` | `60` | Strictly `1..600`. |
@@ -236,7 +240,7 @@ prefix `--provider <p> --account-id <provider-account-id> --account-ref
 |---|---|---|---|---|---|---|
 | `prowler_scan` | `cloud` / `medium` / `cloud_read` | `cloud`; no lab-cloud | recon, analyst, exploit, verifier | `pwnix-cloud-tools:local`; 1800s; 1 MiB | required `cloud_account_id`, `credential_ref`; optional `services[]` (max 30, curated 30-service enum), `checks[]` (max 50, `^[a-z0-9_-]{1,64}$`, no leading hyphen), `severity` enum (`critical/high/medium/low/informational`), `region` (strict AWS/Azure region pattern), `timeout_s` 1..1800 | Apache-2.0 |
 | `scoutsuite_scan` | `cloud` / `medium` / `cloud_read` | `cloud`; no lab-cloud | recon, analyst, exploit, verifier | separate `pwnix-cloud-scoutsuite:local`; 1800s; 1 MiB | required `cloud_account_id`, `credential_ref`; optional `region` (strict pattern), `timeout_s` 1..1800; writes reports under `/work/out` (collected-file parser) | GPL-2.0-only |
-| `pacu_action` | `cloud` / `medium` default (`high` for mutating) / `cloud_read` default (`cloud_write` for mutating) | `cloud_lab`; `lab-cloud`; `lab_only:true` | exploit | `pwnix-cloud-tools:local`; 900s; 512 KiB | required `cloud_account_id`, `credential_ref`, `action`; optional `region`, `timeout_s` 1..900; action enum below; fixed argv `--module <module> --session pwnix-cloud` after context flags | BSD-3-Clause |
+| `pacu_action` | `cloud` / `medium` default (`high` for mutating) / `cloud_read` default (`cloud_write` for mutating) | reads: `cloud`, no lab-cloud; mutating actions resolve `cloud_lab`, `lab-cloud`, `lab_only:true` | exploit | `pwnix-cloud-tools:local`; 900s; 512 KiB | required `cloud_account_id`, `credential_ref`, `action`; optional `region`, `timeout_s` 1..900; action enum below; fixed argv `--module <module> --session pwnix-cloud` after context flags | BSD-3-Clause |
 | `stratus_run` | `cloud` / `high` / `cloud_write` | `cloud_lab`; `lab-cloud`; `lab_only:true` | exploit | `pwnix-cloud-tools:local`; 900s; 512 KiB | required `cloud_account_id`, `credential_ref`, `technique_id`; optional `region`, `timeout_s` 1..900; fixed `--technique <id> --detonate --cleanup`; provider of technique must match account provider | Apache-2.0 |
 | `cloud_enum_scan` | `cloud_osint` / `medium` / `cloud_read` | `research`; CloudOSINT guard principal; credential-free | recon, analyst | `pwnix-cloud-tools:local`; 300s; 512 KiB | required `keyword` matching `^[a-z0-9][a-z0-9-]{1,62}$`; optional `timeout_s` 1..300; no credential/account/region fields | MIT |
 
@@ -248,9 +252,10 @@ Pacu action allowlist (11 actions):
 - **Mutating (`cloud_write`, `high`, always step-up approval) — 3:**
   `iam_backdoor_users_keys` (`iam__backdoor_users_keys`),
   `iam_backdoor_assume_role` (`iam__backdoor_assume_role`),
-  `lambda_backdoor_new_roles` (`lambda__backdoor_new_roles`). Despite the name
-  the Pacu manifest keeps `lab-cloud` gating for **all** actions, including
-  reads.
+  `lambda_backdoor_new_roles` (`lambda__backdoor_new_roles`). Read actions are
+  not lab-only; mutating actions resolve the `lab-cloud` profile and
+  `lab_only:true` through `action_policy`, and the executor classifies write
+  intent per tool/args (not from a single manifest boolean).
 
 Stratus technique allowlist (12 techniques; all `cloud_write` high,
 `lab-cloud` only, detonate + cleanup always requested):
@@ -459,6 +464,16 @@ Stratus Red Team is Apache-2.0 with its upstream NOTICE bundled.
     `scripts/lab-cloud-smoke.sh`).
   - `PWNIX_LAB_CLOUD_LIVE=1` / `PWNIX_KEEP_LAB_CLOUD=1`: live lab-cloud mock smoke
     in `scripts/lab-cloud-smoke.sh`.
+- Credential scopes: `ScopePreview` carries `read_only` and `allowed_actions`;
+  read-only scopes deny `Write:true` at `PreviewScope`, `ResolveLease` and
+  `Materialize` before any decrypt/use/approval. Mutating cloud tool intents
+  (`pacu_action` mutating actions, `stratus_run`) fail closed for read-only
+  credentials before sandbox execution.
+- Resource cleanup provider: `HTTPProviderClient` is a loopback-only fake
+  provider used by tests; production cloud provider cleanup has no
+  authenticated AWS/Azure/GCP API implementation and fails closed unless an
+  explicit authenticated `ProviderClient` is wired. `ListTaggedOrphan` is
+  metadata-only (no decrypt/secret_uses) and works with read-only scopes.
 - M7 Task 12 did not execute live cloud/provider builds or smokes: they were
   skipped with `PWNIX_TOOLS_BUILD_LIVE`/`PWNIX_M7_LAB_SMOKE`/`PWNIX_LAB_CLOUD_LIVE`
   unset (exact skip output is recorded in the Task 12 report and verification
@@ -473,7 +488,7 @@ Stratus Red Team is Apache-2.0 with its upstream NOTICE bundled.
 | `cloud credential unavailable` / `cloud_credential_denied` / 404 on credential | Credential revoked, wrong engagement, disabled account, provider/type mismatch, empty secret, or missing `credential_ref` (stored credentials have no expiry; only the resolved lease has a TTL). Responses never reveal which secret detail is wrong. | Check masked credential list `status`/`credential_type`/`cloud_account_id`, account `enabled` and `provider`, engagement `cloud_enabled`, and re-create/revoke credentials as needed. Inspect audit events `cloud_credential_denied` (reason codes only). |
 | `cloud endpoint denied` / `cloud_endpoint_denied` | Endpoint host not in provider allowlist, explicit empty provider allowlist, invalid scheme/path/userinfo, non-public/HTTP endpoint without all lab-cloud opt-ins, or numeric host alias (`127.1`, `0x7f.1`, `0177.0.0.1`). | Add exact host/wildcard to `endpoint_allowlist`; use HTTPS public endpoint unless intentionally in isolated lab-cloud with `PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS=1` + global flags + explicit allowlist + engagement `lab-cloud`. Remember saved empty list denies all; omit provider key to use defaults. |
 | `cloud_image_unavailable` / `ensure cloud tool image` / `no lazy builder registered` | Image absent and not registered, dind unavailable, or image skipped/unknown. | Use only `pwnix-cloud-tools:local` / `pwnix-cloud-scoutsuite:local`; ensure dind is reachable from rtw; run guarded live build/smoke to rebuild. For the post-Task-4 wrapper mismatch, rebuild both cloud images before live execution. |
-| `lab_cloud_profile_required` / `lab_cloud_disabled` / `lab_profile_not_enabled_globally` | Pacu/Stratus called without full double opt-in; HTTP endpoint missing deployment flag; global lab settings missing `lab-cloud`. | Set global `lab_settings.allowed_lab_profiles` to include `lab-cloud` via Settings → Lab (confirm), set `cloud_settings.lab_cloud_enabled=true`, engagement policy `cloud_enabled=true` and `lab_profiles` includes `lab-cloud`; for app-access set the full opt-in set at Settings → Cloud. |
+| `lab_cloud_profile_required` / `lab_cloud_disabled` / `lab_profile_not_enabled_globally` | Pacu mutating action or Stratus called without full double opt-in; HTTP endpoint missing deployment flag; global lab settings missing `lab-cloud`. | Set global `lab_settings.allowed_lab_profiles` to include `lab-cloud` via Settings → Lab (confirm), set `cloud_settings.lab_cloud_enabled=true`, engagement policy `cloud_enabled=true` and `lab_profiles` includes `lab-cloud`; for app-access set the full opt-in set at Settings → Cloud. |
 | `rate_limit` validation error, 429 from guard, or approval invalid after editing settings | `cloud_rate_limit_json` bounds: rpm 1..600, burst 1..100, max_concurrent 1..16; changing effective rate policy is bound into the approval hash so existing pending approvals become invalid. | Save valid values, restart/retry invocation to get a fresh approval preview; rate policy is also enforced per engagement/principal by rtguard (`cloud_` vs `cloud_osint_` buckets are isolated). |
 | `cloud_scope_denied` / endpoint `http://` rejected | Request used an unallowlisted/private/metadata endpoint, wrong provider/account/region, or engagement policy lacks `cloud_enabled`/tool allowlist. | Check `allowed_packs_tools`, engagement cloud opt-in, account region list, explicit endpoint allowlist, and events (`reason` field). Tool args cannot override account/provider/endpoint. |
 | `scripts/lab-cloud-smoke.sh` fails with `PWNIX_LAB_CLOUD_LIVE=1` | Docker/compose unavailable, no running dind container in the project, or dind cannot reach `http://<mock-ip>:4566/`. | Start the stack/dind first, ensure `COMPOSE_PROJECT_NAME` matches, verify `lab-cloud-net` internal network and attach helper; rerun without `PWNIX_LAB_CLOUD_LIVE=1` for syntax/compose-only checks. |

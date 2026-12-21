@@ -266,9 +266,14 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		logDir = filepath.Join(cfg.DataDir, "logs")
 	}
 	// The broker reads cloud settings lazily from the store at call time; no
-	// dind/network access happens at construction.
-	cloudBroker := cloudbroker.NewBroker(st, sealer)
+	// dind/network access happens at construction. rtd uses the same
+	// vault-backed broker as rtw so M7 cloud account/credential routes keep
+	// working after the shared legacy migration marker is present.
+	cloudBroker := cloudbroker.NewVaultBroker(st, vaultSvc, redactor)
 	cloudBroker.AllowInsecureLabEndpoints = cfg.AllowInsecureLabEndpoints
+	if _, err := cloudBroker.MigrateLegacyCloudCredentials(context.Background()); err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: migrate cloud credentials: %w", err)
+	}
 	// rtd only reads/promotes/deletes the distiller corpus and enqueues compile
 	// jobs; rtw owns the provider gateway and actual compilation.
 	distillSvc := &distill.Service{

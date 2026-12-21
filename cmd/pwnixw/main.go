@@ -25,6 +25,7 @@ import (
 	"pwnix/internal/attack"
 	"pwnix/internal/attackkb"
 	"pwnix/internal/campaign"
+	cloudpkg "pwnix/internal/cloud"
 	"pwnix/internal/cloudbroker"
 	"pwnix/internal/config"
 	"pwnix/internal/credinject"
@@ -436,7 +437,11 @@ func run() error {
 	proxySecrets := &proxySecretStore{}
 	tools := buildToolExecutor(st, artStore, manager, adminClient, netAdminClient, proxySecrets.get, netAdminToken)
 	configureCredentialExecutor(tools, vaultSvc, redactor)
-	cloudBroker := buildCloudBroker(st, sealer, cfg.AllowInsecureLabEndpoints)
+	cloudBroker := buildCloudBroker(st, sealer, cfg.AllowInsecureLabEndpoints, vaultSvc)
+	if _, merr := cloudBroker.MigrateLegacyCloudCredentials(ctx); merr != nil {
+		logger.Error("legacy cloud credential migration failed", "error", merr)
+		return merr
+	}
 	configureCloudExecutor(tools, cloudBroker, manager, st)
 	intelClient := &intel.Client{}
 	intelSvc := intel.NewService(st, sealer, intelClient, nil)
@@ -527,6 +532,17 @@ func run() error {
 	}
 	attackRecorder.Caps = v2Wiring.Caps
 	attackRecorder.Redactor = redactor
+	cloudFindings := &cloudpkg.FindingsHook{
+		Store: st, Verify: v2Wiring.Verify, Attack: attackRecorder,
+		Redactor: redactor, Caps: v2Wiring.Caps, Now: time.Now,
+	}
+	configureCloudV2Executor(tools, v2Wiring.Caps, cloudFindings)
+	cloudRuntime := &cloudpkg.Runtime{
+		Store: st, Broker: cloudBroker, Runner: manager, Guard: adminClient,
+		Provider: v2Wiring.Runtimes[runtimepkg.ProviderDind],
+		Caps:     v2Wiring.Caps, Redactor: redactor, Now: time.Now, ProxySecret: proxySecrets.get,
+	}
+	v2Wiring.CloudRuntime = cloudRuntime
 	servicesManager := &services.Manager{
 		Store: st, Runtimes: v2Wiring.Runtimes, Vault: vaultSvc, Redactor: redactor,
 		Caps: v2Wiring.Caps, Approvals: services.NewSharedApprovals(v2Wiring.Approvals, time.Now),
@@ -540,6 +556,9 @@ func run() error {
 		SessionStopper: servicesManager,
 		CommandRunner:  &attack.RuntimeCommandRunner{Store: st, Runtimes: v2Wiring.Runtimes},
 		Runtimes:       v2Wiring.Runtimes,
+		CloudCleanup: &cloudpkg.CleanupExecutor{
+			Store: st, Broker: cloudBroker, Redactor: redactor, Caps: v2Wiring.Caps, Now: time.Now,
+		},
 	}
 	if err := v2Wiring.Cleanup.RegisterCleanupExecutors(cleanupExecs); err != nil {
 		logger.Error("register cleanup executors", "error", err)
@@ -1057,10 +1076,17 @@ func buildPayloadLookupService(manager *sandbox.Manager) *datatools.Service {
 	return datatools.NewService(manager)
 }
 
-// buildCloudBroker constructs the M7 sealed cloud credential broker over the
-// shared store and sealer. Construction performs no dind or network calls.
-func buildCloudBroker(st *store.Store, sealer *secrets.Sealer, allowInsecureLabEndpoints bool) *cloudbroker.Broker {
-	broker := cloudbroker.NewBroker(st, sealer)
+// buildCloudBroker constructs the cloud credential broker. When a U1 vault
+// service is supplied it returns the vault-backed broker; otherwise the legacy
+// M7 sealed-table broker compatibility path is retained for existing callers.
+// Construction performs no dind or network calls.
+func buildCloudBroker(st *store.Store, sealer *secrets.Sealer, allowInsecureLabEndpoints bool, vaults ...*vault.Service) *cloudbroker.Broker {
+	var broker *cloudbroker.Broker
+	if len(vaults) > 0 && vaults[0] != nil {
+		broker = cloudbroker.NewVaultBroker(st, vaults[0], vaults[0].Redactor)
+	} else {
+		broker = cloudbroker.NewBroker(st, sealer)
+	}
 	broker.AllowInsecureLabEndpoints = allowInsecureLabEndpoints
 	return broker
 }
@@ -1082,16 +1108,27 @@ func configureCloudExecutor(
 	ex.CloudSettings = settings
 }
 
+// configureCloudV2Executor wires the shared V2 cap tracker and cloud findings
+// hook into the production tool executor after buildV2Wiring initializes them.
+func configureCloudV2Executor(ex *toolexec.Executor, caps *policy.CapTracker, findings toolexec.CloudFindingsRecorder) {
+	if ex == nil {
+		return
+	}
+	ex.Caps = caps
+	ex.CloudFindings = findings
+}
+
 // v2Wiring groups the V2 U1 runtime, cleanup and verification services shared
 // by the rtw worker engine and periodic orphan reconciler.
 type v2Wiring struct {
-	Vault     *vault.Service
-	Redactor  *vault.Redactor
-	Approvals *approval.Service
-	Verify    *verify.Service
-	Caps      *policy.CapTracker
-	Runtimes  map[string]runtimepkg.RuntimeProvider
-	Cleanup   *engine.CleanupOrchestrator
+	Vault        *vault.Service
+	Redactor     *vault.Redactor
+	Approvals    *approval.Service
+	Verify       *verify.Service
+	Caps         *policy.CapTracker
+	Runtimes     map[string]runtimepkg.RuntimeProvider
+	Cleanup      *engine.CleanupOrchestrator
+	CloudRuntime *cloudpkg.Runtime
 }
 
 // newRTNetAdminClient builds the single rtnet AdminClient for a validated
@@ -1198,6 +1235,14 @@ func newWorkerEngine(cfg config.Config, ec engine.Config, wiring *v2Wiring) *eng
 	ec.SessionTTL = cfg.SessionTTL
 	if wiring != nil {
 		ec.Runtimes = wiring.Runtimes
+		if wiring.CloudRuntime != nil {
+			runtimes := make(map[string]runtimepkg.RuntimeProvider, len(wiring.Runtimes)+1)
+			for k, v := range wiring.Runtimes {
+				runtimes[k] = v
+			}
+			runtimes[string(domain.SessionProviderCloud)] = wiring.CloudRuntime
+			ec.Runtimes = runtimes
+		}
 		ec.Cleanup = wiring.Cleanup
 		ec.Caps = wiring.Caps
 		ec.Approvals = wiring.Approvals

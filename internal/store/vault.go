@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"pwnix/internal/domain"
@@ -33,17 +35,72 @@ func normalizeCredential(c domain.Credential) domain.Credential {
 	return c
 }
 
-func (s *Store) CreateCredential(ctx context.Context, c domain.Credential) error {
+func insertCredential(ctx context.Context, exec execContexter, c domain.Credential) error {
 	c = normalizeCredential(c)
 	if err := c.Validate(); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO credentials (`+credentialCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := exec.ExecContext(ctx, `INSERT INTO credentials (`+credentialCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		c.ID, c.EngagementID, string(c.Kind), c.Principal, c.Domain, c.Target,
 		c.SecretEncrypted, c.MetadataJSON, c.ProvenanceInvocationID, c.ProvenanceArtifactID,
 		c.SourceHost, c.Confidence, formatOptionalTime(c.ValidUntil), string(c.Status),
 		formatTime(c.CreatedAt), formatTime(c.UpdatedAt))
 	return mapConstraintErr(err)
+}
+
+func (s *Store) CreateCredential(ctx context.Context, c domain.Credential) error {
+	return insertCredential(ctx, s.db, c)
+}
+
+// CreateCredentialTx inserts a credential on an existing transaction
+// connection. It is used by atomic migration/rotation paths that must commit
+// or roll back together with related rows.
+func (s *Store) CreateCredentialTx(ctx context.Context, conn *sql.Conn, c domain.Credential) error {
+	if conn == nil {
+		return fmt.Errorf("store: credential tx connection is required")
+	}
+	return insertCredential(ctx, conn, c)
+}
+
+// UpdateCredentialSecret replaces the sealed secret, metadata and updated_at
+// for an existing active credential. Revoked credentials are immutable
+// (ErrConflict). It is the storage primitive used by vault credential
+// rotation; callers must seal the secret before calling.
+func (s *Store) UpdateCredentialSecret(ctx context.Context, id string, secretEncrypted []byte, metadataJSON string, now time.Time) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("credential id is required")
+	}
+	if len(secretEncrypted) == 0 {
+		return fmt.Errorf("credential secret_encrypted is required")
+	}
+	metadataJSON = normalizeVaultMetadata(metadataJSON)
+	trimmedMeta := strings.TrimSpace(metadataJSON)
+	if !strings.HasPrefix(trimmedMeta, "{") || !json.Valid([]byte(trimmedMeta)) {
+		return fmt.Errorf("credential metadata_json must be a JSON object")
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	var status string
+	err := s.db.QueryRowContext(ctx, `SELECT status FROM credentials WHERE id=?`, id).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if domain.CredentialStatus(status) != domain.CredentialStatusActive {
+		return fmt.Errorf("%w: credential %s is not active", ErrConflict, id)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE credentials SET secret_encrypted=?, metadata_json=?, updated_at=? WHERE id=?`,
+		secretEncrypted, metadataJSON, formatTime(now.UTC()), id)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func scanCredential(sc scanner) (domain.Credential, error) {

@@ -40,6 +40,9 @@
   "license": "MIT",
   "license_note": "cloud_enum upstream initstring/cloud_enum LICENSE (MIT); pinned release version recorded in image labels",
   "approval_class": "cloud_read",
+  "action_classes": {
+    "_default": "cloud_read"
+  },
   "research_hosts": [
     "s3.amazonaws.com",
     "*.s3.amazonaws.com",
