@@ -253,6 +253,18 @@ func (g *m7E2EGuard) snapshotList() []rtguard.PolicySnapshot {
 	return append([]rtguard.PolicySnapshot(nil), g.snapshots...)
 }
 
+type m7E2ECloudFindings struct {
+	mu     sync.Mutex
+	inputs []toolexec.CloudFindingsInput
+}
+
+func (r *m7E2ECloudFindings) RecordCloudFindings(_ context.Context, in toolexec.CloudFindingsInput) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.inputs = append(r.inputs, in)
+	return nil
+}
+
 type m7CloudE2E struct {
 	h        *harness
 	dind     *m7E2EDind
@@ -319,6 +331,7 @@ func newM7CloudE2E(t *testing.T) *m7CloudE2E {
 		CloudRunner:   mgr,
 		CloudSettings: h.st,
 		CloudBroker:   broker,
+		CloudFindings: &m7E2ECloudFindings{},
 		Guard:         guard,
 		Now:           func() time.Time { return *h.now },
 		ProxySecret:   func(engagementID string) string { return m7E2EProxyBase + "-" + engagementID },
@@ -714,7 +727,7 @@ func TestM7CloudE2ELabCloudDoubleOptIn(t *testing.T) {
 	})
 
 	e := newM7CloudE2E(t)
-	args := fmt.Sprintf(`{"cloud_account_id":%q,"credential_ref":%q,"region":"us-east-1","action":"whoami"}`, e.account.ID, e.cred.ID)
+	args := fmt.Sprintf(`{"cloud_account_id":%q,"credential_ref":%q,"region":"us-east-1","action":"iam_backdoor_users_keys"}`, e.account.ID, e.cred.ID)
 	call := e.call("pacu_action", args)
 
 	// Default: no engagement lab-cloud profile -> denied before approval,

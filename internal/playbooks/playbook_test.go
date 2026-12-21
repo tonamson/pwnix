@@ -10,7 +10,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"pwnix/internal/cloudtools"
 	"pwnix/internal/toolcatalog"
 )
 
@@ -628,6 +627,10 @@ func TestCatalogTechniqueInputsBuildValidArgv(t *testing.T) {
 				params[p.Name] = "10.0.0.10"
 			case "lab_user":
 				params[p.Name] = "rtlabuser"
+			case "provider":
+				params[p.Name] = "aws"
+			case "region":
+				params[p.Name] = "us-east-1"
 			default:
 				switch p.Type {
 				case "ip":
@@ -645,53 +648,73 @@ func TestCatalogTechniqueInputsBuildValidArgv(t *testing.T) {
 			t.Run(spec.Name+"/"+tech.ID, func(t *testing.T) {
 				rendered, err := renderInputsJSON(i, tech.Inputs, params)
 				require.NoError(t, err)
+				var renderedObj map[string]any
+				require.NoError(t, json.Unmarshal([]byte(rendered), &renderedObj))
+				usedInputKeys := map[string]bool{}
 				for _, tool := range tech.ToolAllowlist {
 					manifest, ok := toolcatalog.Get(tool)
 					require.True(t, ok, "unknown tool %q", tool)
+					schema := map[string]any{}
+					require.NoError(t, json.Unmarshal(manifest.InputSchema, &schema))
+					props, _ := schema["properties"].(map[string]any)
 					if manifest.Pack == "cloud" {
-						// Cloud builders require non-secret resolved context
-						// and strict per-tool schemas; adapt the rendered
-						// technique inputs to the selected allowlisted tool.
-						var raw map[string]any
-						require.NoError(t, json.Unmarshal([]byte(rendered), &raw))
-						schema := map[string]any{}
-						require.NoError(t, json.Unmarshal(manifest.InputSchema, &schema))
-						props, _ := schema["properties"].(map[string]any)
-						filtered := map[string]any{}
-						for k, v := range raw {
+						// Cloud techniques can list tools with disjoint strict
+						// schemas. Project only keys declared by the tool schema
+						// WITHOUT injecting or rewriting values, require every
+						// schema-required field to come from the playbook, and
+						// run the real strict ValidateArgs + BuildArgs path.
+						for k := range props {
+							usedInputKeys[k] = true
+						}
+						projected := map[string]any{}
+						for k, v := range renderedObj {
 							if _, ok := props[k]; ok {
-								filtered[k] = v
+								projected[k] = v
 							}
 						}
-						if _, ok := props["cloud_account_id"]; ok {
-							filtered["cloud_account_id"] = "123456789012"
-						}
-						if _, ok := props["credential_ref"]; ok {
-							filtered["credential_ref"] = "cred-1"
-						}
-						if _, ok := props["region"]; ok {
-							if r, _ := filtered["region"].(string); !cloudtools.ValidRegion(r) {
-								filtered["region"] = "us-east-1"
+						if required, ok := schema["required"].([]any); ok {
+							for _, reqRaw := range required {
+								req, _ := reqRaw.(string)
+								_, present := projected[req]
+								require.True(t, present, "%s %s missing required %s input for %s", spec.Name, tech.ID, req, tool)
 							}
 						}
-						if _, ok := props["keyword"]; ok {
-							if _, exists := filtered["keyword"]; !exists {
-								filtered["keyword"] = "acme-corp"
-							}
-						}
-						adapted, merr := json.Marshal(filtered)
+						adapted, merr := json.Marshal(projected)
 						require.NoError(t, merr)
+						_, verr := manifest.ValidateArgs(adapted)
+						require.NoError(t, verr)
 						ctx := toolcatalog.ArgBuildContext{
 							CloudProvider: "aws", CloudProviderAccountID: "123456789012",
-							CloudAccountID: "123456789012", Region: "us-east-1",
-							Endpoint: "https://sts.amazonaws.com", CredentialRef: "cred-1",
+							CloudAccountID: params["account"], Region: params["region"],
+							Endpoint: "https://sts.amazonaws.com", CredentialRef: params["credential_ref"],
+						}
+						if v, ok := projected["cloud_account_id"].(string); ok {
+							ctx.CloudAccountID = v
+						}
+						if v, ok := projected["region"].(string); ok {
+							ctx.Region = v
+						}
+						if v, ok := projected["credential_ref"].(string); ok {
+							ctx.CredentialRef = v
 						}
 						_, err := manifest.BuildArgs(adapted, ctx)
 						require.NoError(t, err, "%s %s inputs do not build valid %s argv: %s", spec.Name, tech.ID, tool, adapted)
 						continue
 					}
+					usedInputKeys = map[string]bool{}
 					_, err := manifest.BuildArgs([]byte(rendered))
 					require.NoError(t, err, "%s %s inputs do not build valid %s argv: %s", spec.Name, tech.ID, tool, rendered)
+				}
+				if len(tech.ToolAllowlist) > 0 {
+					for _, tool := range tech.ToolAllowlist {
+						manifest, _ := toolcatalog.Get(tool)
+						if manifest.Pack == "cloud" {
+							for k := range renderedObj {
+								require.True(t, usedInputKeys[k], "%s %s input %q is not accepted by any allowlisted cloud tool schema", spec.Name, tech.ID, k)
+							}
+							break
+						}
+					}
 				}
 			})
 		}

@@ -310,6 +310,13 @@ services:
   lab-cloud-localstack:
     image: localstack/localstack:4.0.3@sha256:17c2f79ca4e1f804eb912291a19713d4134806325ef0d21d4c1053161dfa72d0
     profiles: ["lab-cloud"]
+    # Run as the image's non-root localstack user (uid/gid 1000) with all
+    # capabilities dropped; LocalStack only needs unprivileged tmp/state dirs.
+    user: "1000:1000"
+    cap_drop:
+      - ALL
+    security_opt:
+      - "no-new-privileges:true"
     environment:
       SERVICES: "${PWNIX_LAB_CLOUD_SERVICES:-s3,iam,sts,ec2,cloudtrail}"
       EDGE_PORT: "4566"

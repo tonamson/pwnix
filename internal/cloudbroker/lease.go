@@ -33,6 +33,9 @@ type ResolveInput struct {
 	Provider         domain.CloudProvider
 	Region           string
 	Endpoint         string
+	// Write requests materialization for a mutating cloud action. Read-only
+	// vault scopes fail closed before decryption or secret_uses recording.
+	Write bool
 }
 
 // SecretFile is one ephemeral runtime credential/config file to be injected

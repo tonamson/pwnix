@@ -4,12 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"pwnix/internal/cloudbroker"
 	"pwnix/internal/domain"
 	"pwnix/internal/policy"
+	"pwnix/internal/ratelimit"
+	"pwnix/internal/rtguard"
 	"pwnix/internal/runtime"
 	"pwnix/internal/sandbox"
 	"pwnix/internal/store"
@@ -35,6 +41,12 @@ type CleanupBroker interface {
 type CloudRunner interface {
 	EnsureCloudNetwork(ctx context.Context, engagementID, proxySecret string) (sandbox.NetworkInfo, error)
 	RunCloudTool(ctx context.Context, spec sandbox.CloudToolRunSpec) (sandbox.ToolRunResult, error)
+}
+
+// GuardPusher publishes the rtguard cloud policy/allowlist snapshot before a
+// cloud tool run. *rtguard.AdminClient satisfies it.
+type GuardPusher interface {
+	PushPolicy(ctx context.Context, snapshot rtguard.PolicySnapshot) (int64, error)
 }
 
 // RunInput is one cloud tool execution through the cloud runtime adapter.
@@ -63,6 +75,8 @@ type RunInput struct {
 	MaxOutputBytes int64
 	Timeout        time.Duration
 	Limits         *sandbox.EffectiveLimits
+	LabProfile     string
+	LabOnly        bool
 }
 
 // RunResult is the redacted outcome of a cloud runtime execution. It never
@@ -88,11 +102,19 @@ type Runtime struct {
 	Store       *store.Store
 	Broker      Broker
 	Runner      CloudRunner
+	Guard       GuardPusher
 	Provider    runtime.RuntimeProvider
 	Redactor    *vault.Redactor
 	Caps        *policy.CapTracker
 	Now         func() time.Time
 	ProxySecret func(engagementID string) string
+
+	mu              sync.Mutex
+	known           map[string]rtguard.EngagementGuard
+	knownResearch   map[string]rtguard.EngagementGuard
+	knownCloud      map[string]rtguard.EngagementGuard
+	knownCloudOSINT map[string]rtguard.EngagementGuard
+	version         int64
 }
 
 func (r *Runtime) now() time.Time {
@@ -114,6 +136,9 @@ func (r *Runtime) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 	}
 	if r.Runner == nil {
 		return nil, errors.New("cloud: cloud runner is not configured")
+	}
+	if r.Guard == nil {
+		return nil, errors.New("cloud: guard policy pusher is not configured")
 	}
 	if r.ProxySecret == nil {
 		return nil, errors.New("cloud: proxy secret provider is not configured")
@@ -149,21 +174,33 @@ func (r *Runtime) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 		ImageDigest:    in.ImageDigest,
 		NetworkMode:    in.NetworkMode,
 		SegmentID:      in.SegmentID,
+		LabProfile:     in.LabProfile,
+		LabOnly:        in.LabOnly,
 		ArgsJSON:       in.ArgsJSON,
 		ApprovalID:     in.ApprovalID,
 		ApprovalHash:   in.ApprovalHash,
 	}
 	// Preview/validate scope before any approval/cap/decrypt side effect.
-	if _, err := r.Broker.ValidateMaterialize(ctx, matInput); err != nil {
+	preview, err := r.Broker.ValidateMaterialize(ctx, matInput)
+	if err != nil {
 		return nil, err
 	}
-	// Reject already-consumed/expired/non-approved approvals before touching
-	// caps. The broker Materialize call still performs the atomic single-use
+	if preview == nil {
+		return nil, errors.New("cloud: broker returned no scope preview")
+	}
+	// Validate every approval binding/lifecycle field before touching caps.
+	// The broker Materialize call still performs the atomic single-use
 	// consume immediately before decryption.
 	if strings.TrimSpace(matInput.ApprovalID) != "" {
 		appr, aerr := r.Store.GetApproval(ctx, strings.TrimSpace(matInput.ApprovalID))
 		if aerr != nil {
-			return nil, fmt.Errorf("%w: %w", store.ErrApprovalInvalid, aerr)
+			if errors.Is(aerr, store.ErrNotFound) {
+				return nil, fmt.Errorf("%w: approval not found", store.ErrApprovalInvalid)
+			}
+			return nil, fmt.Errorf("%w: load approval", store.ErrApprovalInvalid)
+		}
+		if appr == nil {
+			return nil, fmt.Errorf("%w: approval not found", store.ErrApprovalInvalid)
 		}
 		if !appr.ConsumedAt.IsZero() || strings.TrimSpace(appr.ConsumedRef) != "" {
 			return nil, store.ErrApprovalConsumed
@@ -177,6 +214,14 @@ func (r *Runtime) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 		}
 		if !appr.ExpiresAt.IsZero() && !appr.ExpiresAt.After(r.now()) {
 			return nil, store.ErrApprovalExpired
+		}
+		if appr.ApprovalKind != domain.ApprovalKindCloudAction ||
+			appr.EngagementID != in.EngagementID || appr.RunID != in.RunID || appr.NodeID != in.NodeID {
+			return nil, store.ErrApprovalInvalid
+		}
+		if preview.ApprovalHash == "" || appr.InvocationHash != preview.ApprovalHash ||
+			strings.TrimSpace(matInput.ApprovalHash) != preview.ApprovalHash {
+			return nil, store.ErrApprovalHashMismatch
 		}
 	}
 	// Caps before side effect: check all usage caps (time/tokens/counters) and
@@ -192,6 +237,34 @@ func (r *Runtime) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 			return nil, err
 		}
 	}
+	network, err := r.Runner.EnsureCloudNetwork(ctx, in.EngagementID, proxySecret)
+	if err != nil {
+		return nil, fmt.Errorf("cloud: cloud network unavailable: %w", err)
+	}
+	proxyURL := strings.TrimSpace(network.ProxyURL)
+	if proxyURL == "" {
+		proxyURL = sandbox.GuardProxyURL(rtguard.CloudPrincipal(in.EngagementID), proxySecret)
+	}
+	scopeRules, proxyHosts, err := cloudRuntimeScopeRules(preview.Scope.Endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("cloud: cloud scope rules invalid: %w", err)
+	}
+	ratePolicy := preview.RatePolicy
+	if ratePolicy.IsZero() {
+		ratePolicy = domain.DefaultCloudRatePolicy()
+	}
+	guard := rtguard.EngagementGuard{
+		ScopeRules:  scopeRules,
+		ProxySecret: proxySecret,
+		RateSettings: ratelimit.Settings{
+			DefaultRequestsPerMinute: ratePolicy.RequestsPerMinute,
+			DefaultBurst:             ratePolicy.Burst,
+			DefaultMaxConcurrent:     ratePolicy.MaxConcurrent,
+		},
+	}
+	if err := r.pushCloudGuard(ctx, in.EngagementID, guard); err != nil {
+		return nil, fmt.Errorf("cloud: push cloud guard policy failed: %w", err)
+	}
 	mat, err := r.Broker.Materialize(ctx, matInput)
 	if err != nil {
 		return nil, err
@@ -203,8 +276,9 @@ func (r *Runtime) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 	if err := validateMaterialEnv(mat); err != nil {
 		return nil, err
 	}
-	secretFiles := make([]sandbox.CloudSecretFile, 0, len(mat.Files))
+	secretFiles := make([]sandbox.CloudSecretFile, 0, len(mat.Files)+1)
 	redactTokens := append([]string(nil), mat.RedactTokens...)
+	redactTokens = append(redactTokens, proxyURL, proxySecret)
 	for _, file := range mat.Files {
 		mode := file.Mode
 		if mode == 0 {
@@ -217,6 +291,9 @@ func (r *Runtime) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 		if gid == 0 {
 			gid = sandbox.SandboxFileGID
 		}
+		if file.Path == sandbox.CloudProxyURLFile {
+			return nil, errors.New("cloud: broker material collides with proxy-url secret file")
+		}
 		secretFiles = append(secretFiles, sandbox.CloudSecretFile{
 			Path: file.Path,
 			Data: append([]byte(nil), file.Data...),
@@ -228,6 +305,15 @@ func (r *Runtime) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 			redactTokens = append(redactTokens, string(file.Data))
 		}
 	}
+	proxyFile := sandbox.CloudSecretFile{
+		Path: sandbox.CloudProxyURLFile,
+		Data: []byte(proxyURL),
+		Mode: sandbox.CredentialFileMode,
+		UID:  sandbox.SandboxFileUID,
+		GID:  sandbox.SandboxFileGID,
+	}
+	secretFiles = append(secretFiles, proxyFile)
+	redactTokens = append(redactTokens, string(proxyFile.Data))
 	for i := range secretFiles {
 		defer func(d []byte) {
 			for j := range d {
@@ -235,18 +321,15 @@ func (r *Runtime) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 			}
 		}(secretFiles[i].Data)
 	}
-	network, err := r.Runner.EnsureCloudNetwork(ctx, in.EngagementID, proxySecret)
-	if err != nil {
-		return nil, fmt.Errorf("cloud: cloud network unavailable: %w", err)
-	}
 	spec := sandbox.CloudToolRunSpec{
 		EngagementID:     in.EngagementID,
 		RunID:            in.RunID,
+		NodeID:           in.NodeID,
 		ToolInvocationID: in.InvocationID,
 		ContainerName:    "pwnix-cloud-" + shortCloudID(in.InvocationID),
 		Image:            imageRef,
 		CloudNetwork:     network.Name,
-		NodeID:           in.NodeID,
+		ProxyHosts:       append([]string(nil), proxyHosts...),
 		Cmd:              append([]string(nil), in.Cmd...),
 		SecretFiles:      secretFiles,
 		Env:              copyEnv(mat.Env),
@@ -279,6 +362,77 @@ func (r *Runtime) Run(ctx context.Context, in RunInput) (*RunResult, error) {
 		})
 	}
 	return out, nil
+}
+
+func cloudRuntimeScopeRules(endpoint string) ([]rtguard.ScopeRule, []string, error) {
+	if strings.TrimSpace(endpoint) == "" {
+		return nil, nil, errors.New("cloud profile has no resolved endpoint")
+	}
+	parsed, err := url.Parse(endpoint)
+	if err != nil || parsed.Hostname() == "" {
+		return nil, nil, errors.New("cloud resolved endpoint is invalid")
+	}
+	host := strings.ToLower(parsed.Hostname())
+	port := parsed.Port()
+	if port == "" {
+		if strings.EqualFold(parsed.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	if _, err := strconv.Atoi(port); err != nil {
+		return nil, nil, errors.New("cloud resolved endpoint port is invalid")
+	}
+	rule := rtguard.ScopeRule{Type: string(domain.ScopeDomain), Value: host, Ports: port}
+	if net.ParseIP(host) != nil {
+		rule.Type = string(domain.ScopeIP)
+	}
+	return []rtguard.ScopeRule{rule}, []string{host}, nil
+}
+
+func (r *Runtime) pushCloudGuard(ctx context.Context, engagementID string, guard rtguard.EngagementGuard) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.known == nil {
+		r.known = map[string]rtguard.EngagementGuard{}
+	}
+	if r.knownResearch == nil {
+		r.knownResearch = map[string]rtguard.EngagementGuard{}
+	}
+	if r.knownCloud == nil {
+		r.knownCloud = map[string]rtguard.EngagementGuard{}
+	}
+	if r.knownCloudOSINT == nil {
+		r.knownCloudOSINT = map[string]rtguard.EngagementGuard{}
+	}
+	nextVersion := r.version + 1
+	copyMap := func(in map[string]rtguard.EngagementGuard) map[string]rtguard.EngagementGuard {
+		out := make(map[string]rtguard.EngagementGuard, len(in))
+		for id, g := range in {
+			out[id] = g
+		}
+		return out
+	}
+	engagements := copyMap(r.known)
+	research := copyMap(r.knownResearch)
+	cloud := copyMap(r.knownCloud)
+	cloudOSINT := copyMap(r.knownCloudOSINT)
+	cloud[engagementID] = guard
+	snapshot := rtguard.PolicySnapshot{
+		Version: nextVersion, Engagements: engagements, Research: research,
+		Cloud: cloud, CloudOSINT: cloudOSINT,
+	}
+	returnedVersion, err := r.Guard.PushPolicy(ctx, snapshot)
+	if err != nil {
+		return fmt.Errorf("cloud: push guard policy snapshot: %w", err)
+	}
+	r.knownCloud[engagementID] = guard
+	r.version = nextVersion
+	if returnedVersion > r.version {
+		r.version = returnedVersion
+	}
+	return nil
 }
 
 func shortCloudID(id string) string {
@@ -378,6 +532,71 @@ func redactCloudError(err error, tokens []string, base *vault.Redactor) error {
 	return errors.New(r.redactString(err.Error()))
 }
 
+// Create implements runtime.RuntimeProvider for KindCloud workloads.
+func (r *Runtime) Create(ctx context.Context, spec runtime.WorkloadSpec) (runtime.WorkloadRef, error) {
+	return r.CreateWorkload(ctx, spec)
+}
+
+func (r *Runtime) requireProvider() error {
+	if r == nil || r.Provider == nil {
+		return errors.New("cloud: runtime provider is not configured")
+	}
+	return nil
+}
+
+// Start starts a KindCloud workload created by CreateWorkload.
+func (r *Runtime) Start(ctx context.Context, ref runtime.WorkloadRef) error {
+	if err := r.requireProvider(); err != nil {
+		return err
+	}
+	return r.Provider.Start(ctx, ref)
+}
+
+// Logs returns redacted bounded workload logs.
+func (r *Runtime) Logs(ctx context.Context, ref runtime.WorkloadRef, limit int64) ([]byte, error) {
+	if err := r.requireProvider(); err != nil {
+		return nil, err
+	}
+	data, err := r.Provider.Logs(ctx, ref, limit)
+	if err != nil {
+		return nil, redactCloudError(err, nil, r.Redactor)
+	}
+	redactor := newCloudRedactor(nil, r.Redactor)
+	return redactor.redactBytes(data), nil
+}
+
+// Snapshot delegates snapshot creation to the configured runtime provider.
+func (r *Runtime) Snapshot(ctx context.Context, ref runtime.WorkloadRef, name string) error {
+	if err := r.requireProvider(); err != nil {
+		return err
+	}
+	return r.Provider.Snapshot(ctx, ref, name)
+}
+
+// Reset delegates snapshot reset to the configured runtime provider.
+func (r *Runtime) Reset(ctx context.Context, ref runtime.WorkloadRef, snapshot string) error {
+	if err := r.requireProvider(); err != nil {
+		return err
+	}
+	return r.Provider.Reset(ctx, ref, snapshot)
+}
+
+// Stop delegates stop to the configured runtime provider.
+func (r *Runtime) Stop(ctx context.Context, ref runtime.WorkloadRef, force bool) error {
+	if err := r.requireProvider(); err != nil {
+		return err
+	}
+	return r.Provider.Stop(ctx, ref, force)
+}
+
+// Stats delegates stats lookup to the configured runtime provider.
+func (r *Runtime) Stats(ctx context.Context, ref runtime.WorkloadRef) (runtime.WorkloadStats, error) {
+	if err := r.requireProvider(); err != nil {
+		return runtime.WorkloadStats{}, err
+	}
+	return r.Provider.Stats(ctx, ref)
+}
+
 // CreateWorkload creates a U1 runtime KindCloud workload spec through the
 // configured RuntimeProvider. It is used for adapter/reconcile paths that do
 // not need the one-shot cloud runner secret upload sequence.
@@ -452,3 +671,5 @@ func (r *Runtime) Reconcile(ctx context.Context, engagementID string) ([]runtime
 	}
 	return out, nil
 }
+
+var _ runtime.RuntimeProvider = (*Runtime)(nil)

@@ -528,6 +528,14 @@ func TestM7LabCloudComposeProfileConfig(t *testing.T) {
 	lsImage, _ := lsSvc["image"].(string)
 	require.Regexp(t, regexp.MustCompile(`^localstack/localstack:4\.0\.3@sha256:[0-9a-f]{64}$`), lsImage)
 	require.Equal(t, []string{"lab-cloud-net"}, stringList(lsSvc["networks"]))
+	lsUser, _ := lsSvc["user"].(string)
+	require.NotEmpty(t, lsUser, "lab-cloud-localstack must run as a non-root user")
+	require.NotContains(t, []string{"root", "0", "0:0"}, lsUser)
+	require.Equal(t, []string{"ALL"}, stringList(lsSvc["cap_drop"]), "lab-cloud-localstack must drop all capabilities")
+	require.Equal(t, []string{"no-new-privileges:true"}, stringList(lsSvc["security_opt"]), "lab-cloud-localstack must disallow privilege escalation")
+	require.NotNil(t, lsSvc["mem_limit"])
+	require.NotNil(t, lsSvc["cpus"])
+	require.NotNil(t, lsSvc["pids_limit"])
 
 	// Existing default profile services stay intact.
 	for _, name := range []string{"dind", "rtw", "rtd", "gotool"} {
@@ -982,4 +990,24 @@ func runHardenedSliverDaemonSmokeInDind(t *testing.T, client *dind.Client) {
 	require.NoError(t, err)
 	require.True(t, running, "sliver daemon must remain running under hardened config: %s", logs)
 	require.NoError(t, client.ContainerKill(ctx, id))
+}
+
+func TestPwnixLabCloudSmokeDefaultsM7SmokeAndSyntax(t *testing.T) {
+	scriptPath := filepath.Join("..", "..", "scripts", "pwnix-lab-cloud.sh")
+	scriptBytes, err := os.ReadFile(scriptPath)
+	require.NoError(t, err)
+	script := string(scriptBytes)
+	require.Contains(t, script, `PWNIX_M7_LAB_SMOKE="${PWNIX_M7_LAB_SMOKE:-1}"`)
+	require.Contains(t, script, "PWNIX_LAB_CLOUD_LIVE=1")
+	require.Contains(t, script, "PWNIX_LAB_CLOUD_LOCALSTACK=1")
+	shell := "sh"
+	if bash, lookErr := exec.LookPath("bash"); lookErr == nil {
+		shell = bash
+	}
+	out, err := exec.Command(shell, "-n", scriptPath).CombinedOutput()
+	require.NoError(t, err, "pwnix-lab-cloud.sh syntax check failed: %s", out)
+	helpOut, err := exec.Command(shell, scriptPath, "--help").CombinedOutput()
+	require.NoError(t, err, "pwnix-lab-cloud.sh --help failed: %s", helpOut)
+	require.Contains(t, string(helpOut), "PWNIX_M7_LAB_SMOKE")
+	require.Contains(t, string(helpOut), "real provider resource cleanup APIs are not implemented")
 }

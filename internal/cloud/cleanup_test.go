@@ -257,3 +257,127 @@ func TestCloudCleanupRetryEscalationAndReadOnlyScopeDenied(t *testing.T) {
 	require.Error(t, err)
 	require.Zero(t, state3.deleteCalls["i-ro"])
 }
+
+func TestCloudCleanupFailsClosedWithoutProviderAndRejectsNonLoopback(t *testing.T) {
+	ctx := context.Background()
+	f, state, _, exec := setupCleanupFixture(t, false)
+	state.resources["i-provider"] = ProviderResource{
+		ID: "i-provider", Type: "instance", Region: testRegion,
+		Tags: map[string]string{"rt-engagement": testEngagement},
+	}
+	action := cleanupActionJSON(f, "cleanup-no-provider", "run-np")
+	exec.Provider = nil
+	_, _, err := exec.Execute(ctx, action)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "provider backend is not configured")
+	require.Zero(t, state.deleteCalls["i-provider"])
+	_, err = exec.ListTaggedOrphan(ctx, action)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "provider backend is not configured")
+
+	client := &HTTPProviderClient{}
+	q := ProviderQuery{EngagementID: testEngagement, Provider: "aws", Account: testAccountID, Endpoint: "https://s3.amazonaws.com"}
+	_, err = client.ListByTag(ctx, q, "rt-engagement", testEngagement)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "unsupported for non-loopback")
+	require.ErrorContains(t, client.Delete(ctx, q, ProviderResource{ID: "bucket-1"}), "unsupported for non-loopback")
+	_, err = client.Exists(ctx, q, ProviderResource{ID: "bucket-1"})
+	require.ErrorContains(t, err, "unsupported for non-loopback")
+}
+
+func TestCloudCleanupListTaggedOrphanMetadataOnlyNoCredentialUse(t *testing.T) {
+	ctx := context.Background()
+	for _, readOnly := range []bool{false, true} {
+		f, state, _, exec := setupCleanupFixture(t, readOnly)
+		state.resources["i-orphan"] = ProviderResource{
+			ID: "i-orphan", Type: "bucket", Name: "orphan", Region: testRegion,
+			Tags: map[string]string{"rt-engagement": testEngagement},
+		}
+		action := cleanupActionJSON(f, "cleanup-orphan", "run-orphan")
+		rows, err := exec.ListTaggedOrphan(ctx, action)
+		require.NoError(t, err, "readOnly=%v", readOnly)
+		require.Len(t, rows, 1)
+		require.Equal(t, domain.CloudResourceStatusOrphaned, rows[0].Status)
+		require.Equal(t, "i-orphan", rows[0].ResourceID)
+		var uses int
+		require.NoError(t, f.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM secret_uses WHERE credential_id=?`, f.cred.ID).Scan(&uses))
+		require.Zero(t, uses, "ListTaggedOrphan must not decrypt/record secret_uses")
+		events, err := f.st.ListEventsFiltered(ctx, store.EventFilter{Kind: "cloud_credential_used", Limit: 10})
+		require.NoError(t, err)
+		require.Empty(t, events)
+	}
+}
+
+func TestCloudCleanupMarkDeletedExactMatchNewRowLinkAndRedaction(t *testing.T) {
+	ctx := context.Background()
+	f, state, _, exec := setupCleanupFixture(t, false)
+	// Unrelated tracked resource sharing the same Name must not be touched.
+	other, err := f.st.UpsertCloudResource(ctx, domain.CloudResource{
+		ID: "cr-other-same-name", EngagementID: testEngagement, RunID: "run-other",
+		Provider: "aws", Account: testAccountID, Region: testRegion,
+		ResourceID: "i-unrelated", Name: "same-name", Status: domain.CloudResourceStatusCreated,
+		TagsJSON:  `{"rt-engagement":"` + testEngagement + `","owner":"keep"}`,
+		FirstSeen: testNow, LastSeen: testNow, CreatedAt: testNow, UpdatedAt: testNow,
+	})
+	require.NoError(t, err)
+	state.resources["i-new"] = ProviderResource{
+		ID: "i-new", ARN: "arn:aws:ec2:us-east-1:123456789012:instance/i-new",
+		Type: "instance", Name: "same-name", Region: testRegion,
+		Tags: map[string]string{
+			"rt-engagement": testEngagement,
+			"note":          "password=hunter2-secret-value",
+			"token":         "AKIAIOSFODNN7EXAMPLE",
+		},
+	}
+	action := cleanupActionJSON(f, "cleanup-exact", "run-exact")
+	_, attJSON, err := exec.Execute(ctx, action)
+	require.NoError(t, err)
+	require.Contains(t, attJSON, `"deleted":1`)
+
+	unrelated, err := f.st.GetCloudResource(ctx, other.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.CloudResourceStatusCreated, unrelated.Status)
+	require.Empty(t, unrelated.CleanupActionID)
+
+	rows, err := f.st.ListCloudResourcesByEngagement(ctx, testEngagement)
+	require.NoError(t, err)
+	var deleted *domain.CloudResource
+	for i := range rows {
+		if rows[i].ResourceID == "i-new" {
+			deleted = &rows[i]
+			break
+		}
+	}
+	require.NotNil(t, deleted)
+	require.Equal(t, domain.CloudResourceStatusDeleted, deleted.Status)
+	require.Equal(t, action.ID, deleted.CleanupActionID, "new deleted row must link CleanupActionID")
+	require.Contains(t, deleted.TagsJSON, "rt-engagement")
+	require.NotContains(t, deleted.TagsJSON, "hunter2-secret-value")
+	require.NotContains(t, deleted.TagsJSON, "AKIAIOSFODNN7EXAMPLE")
+	require.NotContains(t, deleted.TagsJSON, testAccessKey)
+	require.NotContains(t, deleted.TagsJSON, testSecretKey)
+	// Existing unrelated tag set is untouched (not overwritten by new row).
+	require.Contains(t, unrelated.TagsJSON, `"owner":"keep"`)
+
+	// Resource fields with secret-like values are redacted on new deleted rows.
+	state.resources["i-secret-name"] = ProviderResource{
+		ID: "i-secret-name", Type: "instance",
+		Name: "token=AKIAIOSFODNN7EXAMPLE", Region: testRegion,
+		Tags: map[string]string{"rt-engagement": testEngagement},
+	}
+	action2 := cleanupActionJSON(f, "cleanup-secret-name", "run-secret-name")
+	_, _, err = exec.Execute(ctx, action2)
+	require.NoError(t, err)
+	rows, err = f.st.ListCloudResourcesByEngagement(ctx, testEngagement)
+	require.NoError(t, err)
+	found := false
+	for _, row := range rows {
+		if row.ResourceID == "i-secret-name" || row.Name != "" {
+			if row.ResourceID == "i-secret-name" || row.ARN == "i-secret-name" {
+				found = true
+				require.NotContains(t, row.Name, "AKIAIOSFODNN7EXAMPLE")
+			}
+		}
+	}
+	require.True(t, found)
+}

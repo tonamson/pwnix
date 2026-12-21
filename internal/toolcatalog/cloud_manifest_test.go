@@ -51,6 +51,7 @@ func TestCloudManifestUnifiedActionClassesAndStrictSchemas(t *testing.T) {
 	require.Equal(t, "lab-cloud", pol.LabProfile)
 	require.Equal(t, "high", pol.Risk)
 
+	require.Equal(t, "cloud_lab", pol.NetworkMode)
 	pacu, _ := Get("pacu_action")
 	for _, action := range cloudtools.PacuReadActions() {
 		pol, err := ActionPolicyForManifest(pacu, map[string]any{
@@ -58,6 +59,9 @@ func TestCloudManifestUnifiedActionClassesAndStrictSchemas(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.Equal(t, "cloud_read", pol.ApprovalClass, action)
+		require.False(t, pol.LabOnly, "pacu read actions are not lab-only per spec: %s", action)
+		require.Empty(t, pol.LabProfile, action)
+		require.Equal(t, "cloud", pol.NetworkMode, action)
 	}
 	for _, action := range cloudtools.PacuMutatingActions() {
 		pol, err := ActionPolicyForManifest(pacu, map[string]any{
@@ -67,6 +71,9 @@ func TestCloudManifestUnifiedActionClassesAndStrictSchemas(t *testing.T) {
 		require.Equal(t, "cloud_write", pol.ApprovalClass, action)
 		require.Equal(t, "high", pol.Risk, action)
 		require.True(t, pol.RequiresApproval, action)
+		require.True(t, pol.LabOnly, action)
+		require.Equal(t, "lab-cloud", pol.LabProfile, action)
+		require.Equal(t, "cloud_lab", pol.NetworkMode, action)
 	}
 }
 

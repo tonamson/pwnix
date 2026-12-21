@@ -532,9 +532,15 @@ func run() error {
 	}
 	attackRecorder.Caps = v2Wiring.Caps
 	attackRecorder.Redactor = redactor
+	cloudFindings := &cloudpkg.FindingsHook{
+		Store: st, Verify: v2Wiring.Verify, Attack: attackRecorder,
+		Redactor: redactor, Caps: v2Wiring.Caps, Now: time.Now,
+	}
+	configureCloudV2Executor(tools, v2Wiring.Caps, cloudFindings)
 	cloudRuntime := &cloudpkg.Runtime{
-		Store: st, Broker: cloudBroker, Runner: manager, Caps: v2Wiring.Caps,
-		Redactor: redactor, Now: time.Now, ProxySecret: proxySecrets.get,
+		Store: st, Broker: cloudBroker, Runner: manager, Guard: adminClient,
+		Provider: v2Wiring.Runtimes[runtimepkg.ProviderDind],
+		Caps:     v2Wiring.Caps, Redactor: redactor, Now: time.Now, ProxySecret: proxySecrets.get,
 	}
 	v2Wiring.CloudRuntime = cloudRuntime
 	servicesManager := &services.Manager{
@@ -1102,6 +1108,16 @@ func configureCloudExecutor(
 	ex.CloudSettings = settings
 }
 
+// configureCloudV2Executor wires the shared V2 cap tracker and cloud findings
+// hook into the production tool executor after buildV2Wiring initializes them.
+func configureCloudV2Executor(ex *toolexec.Executor, caps *policy.CapTracker, findings toolexec.CloudFindingsRecorder) {
+	if ex == nil {
+		return
+	}
+	ex.Caps = caps
+	ex.CloudFindings = findings
+}
+
 // v2Wiring groups the V2 U1 runtime, cleanup and verification services shared
 // by the rtw worker engine and periodic orphan reconciler.
 type v2Wiring struct {
@@ -1219,6 +1235,14 @@ func newWorkerEngine(cfg config.Config, ec engine.Config, wiring *v2Wiring) *eng
 	ec.SessionTTL = cfg.SessionTTL
 	if wiring != nil {
 		ec.Runtimes = wiring.Runtimes
+		if wiring.CloudRuntime != nil {
+			runtimes := make(map[string]runtimepkg.RuntimeProvider, len(wiring.Runtimes)+1)
+			for k, v := range wiring.Runtimes {
+				runtimes[k] = v
+			}
+			runtimes[string(domain.SessionProviderCloud)] = wiring.CloudRuntime
+			ec.Runtimes = runtimes
+		}
 		ec.Cleanup = wiring.Cleanup
 		ec.Caps = wiring.Caps
 		ec.Approvals = wiring.Approvals

@@ -83,11 +83,18 @@ func (e *CleanupExecutor) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (e *CleanupExecutor) providerClient() ProviderClient {
+func (e *CleanupExecutor) providerClient() (ProviderClient, error) {
 	if e != nil && e.Provider != nil {
-		return e.Provider
+		return e.Provider, nil
 	}
-	return &HTTPProviderClient{}
+	return nil, errors.New("cloud cleanup provider backend is not configured: real cloud provider cleanup API is unsupported; wire an explicit ProviderClient (loopback fake provider in tests)")
+}
+
+func (e *CleanupExecutor) redactor() *vault.Redactor {
+	if e != nil && e.Redactor != nil {
+		return e.Redactor.Clone()
+	}
+	return vault.NewRedactor()
 }
 
 func (e *CleanupExecutor) resolveCleanupScope(ctx context.Context, action domain.CleanupAction) (cleanupCommand, cloudbroker.Scope, *cloudbroker.CloudMaterial, error) {
@@ -134,6 +141,21 @@ func (e *CleanupExecutor) resolveCleanupScope(ctx context.Context, action domain
 	if cloudAccountID == "" {
 		cloudAccountID = scope.CloudAccountID
 	}
+	// Validate the resolved target scope rules/topology BEFORE materializing
+	// any credential so a denied target causes no decrypt/secret_uses.
+	rules, rerr := e.Store.ListScopeRules(ctx, action.EngagementID)
+	if rerr != nil {
+		return cleanupCommand{}, cloudbroker.Scope{}, nil, fmt.Errorf("%w: engagement scope rules unavailable", cloudbroker.ErrCloudScopeDenied)
+	}
+	assets, aerr := e.Store.ListAssetsByEngagement(ctx, action.EngagementID)
+	if aerr != nil {
+		return cleanupCommand{}, cloudbroker.Scope{}, nil, fmt.Errorf("%w: cloud topology unavailable", cloudbroker.ErrCloudScopeDenied)
+	}
+	if verr := cloudbroker.ValidateTargets(rules, assets, []cloudbroker.MaterializeTarget{{
+		Provider: cmd.Provider, Account: scope.AccountID, Region: region, Endpoint: scope.Endpoint,
+	}}); verr != nil {
+		return cleanupCommand{}, cloudbroker.Scope{}, nil, verr
+	}
 	mat, err := e.Broker.MaterializeForCleanup(ctx, cloudbroker.MaterializeInput{
 		EngagementID:   action.EngagementID,
 		RunID:          action.RunID,
@@ -156,7 +178,8 @@ func (e *CleanupExecutor) resolveCleanupScope(ctx context.Context, action domain
 	}
 	defer mat.Zero()
 	// Validate the materialized endpoint/account against the resolved scope.
-	if !strings.EqualFold(mat.AccountID, scope.AccountID) || mat.Endpoint == "" {
+	if !strings.EqualFold(mat.AccountID, scope.AccountID) || strings.TrimSpace(mat.Endpoint) == "" ||
+		strings.TrimSpace(mat.Endpoint) != strings.TrimSpace(scope.Endpoint) {
 		return cleanupCommand{}, cloudbroker.Scope{}, nil, fmt.Errorf("%w: cleanup material scope mismatch", cloudbroker.ErrCloudScopeDenied)
 	}
 	return cmd, scope, mat, nil
@@ -179,7 +202,10 @@ func (e *CleanupExecutor) Execute(ctx context.Context, action domain.CleanupActi
 		Region:       region,
 		Endpoint:     mat.Endpoint,
 	}
-	client := e.providerClient()
+	client, cerr := e.providerClient()
+	if cerr != nil {
+		return "", "", cerr
+	}
 	resources, err := client.ListByTag(ctx, q, engagementTagKey, action.EngagementID)
 	if err != nil {
 		return "", "", fmt.Errorf("cloud cleanup list tagged resources: %w", err)
@@ -305,7 +331,7 @@ func (e *CleanupExecutor) markDeleted(ctx context.Context, action domain.Cleanup
 		if row.Provider != cmd.Provider || row.Account != scope.AccountID {
 			continue
 		}
-		if row.ResourceID == id || (res.ARN != "" && (row.ARN == res.ARN || row.ResourceID == res.ARN)) || (res.Name != "" && row.Name == res.Name) {
+		if row.ResourceID == id || (res.ARN != "" && (row.ARN == res.ARN || row.ResourceID == res.ARN)) {
 			if uerr := e.Store.UpdateCloudResourceStatus(ctx, row.ID, domain.CloudResourceStatusDeleted); uerr != nil {
 				return fmt.Errorf("cloud cleanup update resource %s deleted: %w", row.ID, uerr)
 			}
@@ -318,31 +344,35 @@ func (e *CleanupExecutor) markDeleted(ctx context.Context, action domain.Cleanup
 	if matched {
 		return nil
 	}
-	tags := map[string]any{engagementTagKey: action.EngagementID}
+	redactor := e.redactor()
+	tags := map[string]any{}
 	if res.Tags != nil {
 		for k, v := range res.Tags {
-			tags[k] = v
+			tags[k] = redactor.RedactString(v)
 		}
 	}
+	// The engagement tag is authoritative and cannot be overwritten by provider data.
+	tags[engagementTagKey] = action.EngagementID
 	tagsJSON, _ := json.Marshal(tags)
 	now := e.now()
 	_, err = e.Store.UpsertCloudResource(ctx, domain.CloudResource{
-		ID:           uuid.NewString(),
-		EngagementID: action.EngagementID,
-		RunID:        action.RunID,
-		Provider:     cmd.Provider,
-		Account:      scope.AccountID,
-		Region:       region,
-		ResourceID:   id,
-		ARN:          res.ARN,
-		Kind:         res.Type,
-		Name:         res.Name,
-		TagsJSON:     string(tagsJSON),
-		Status:       domain.CloudResourceStatusDeleted,
-		FirstSeen:    now,
-		LastSeen:     now,
-		CreatedAt:    now,
-		UpdatedAt:    now,
+		ID:              uuid.NewString(),
+		EngagementID:    action.EngagementID,
+		RunID:           action.RunID,
+		Provider:        cmd.Provider,
+		Account:         scope.AccountID,
+		Region:          region,
+		ResourceID:      redactor.RedactString(id),
+		ARN:             redactor.RedactString(res.ARN),
+		Kind:            redactor.RedactString(res.Type),
+		Name:            redactor.RedactString(res.Name),
+		TagsJSON:        string(tagsJSON),
+		Status:          domain.CloudResourceStatusDeleted,
+		CleanupActionID: action.ID,
+		FirstSeen:       now,
+		LastSeen:        now,
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	})
 	if err != nil {
 		return fmt.Errorf("cloud cleanup record deleted resource: %w", err)
@@ -373,31 +403,88 @@ func (e *CleanupExecutor) createResultArtifact(ctx context.Context, action domai
 }
 
 // ListTaggedOrphan lists provider resources tagged for the engagement that are
-// still tracked as non-deleted/orphaned in cloud_resources. It is used by
-// reconcile sweeps and is read-only.
+// still tracked as non-deleted/orphaned in cloud_resources. It is read/metadata
+// only: it resolves the non-secret scope and never decrypts credentials or
+// records secret_uses. Used by reconcile sweeps and tests.
 func (e *CleanupExecutor) ListTaggedOrphan(ctx context.Context, action domain.CleanupAction) ([]domain.CloudResource, error) {
-	cmd, scope, mat, err := e.resolveCleanupScope(ctx, action)
+	if e == nil || e.Store == nil || e.Broker == nil {
+		return nil, errors.New("cloud cleanup executor is not configured")
+	}
+	if action.Kind != domain.CleanupKindCloudResource {
+		return nil, fmt.Errorf("cloud cleanup executor does not support kind %q", action.Kind)
+	}
+	cmd, err := parseCleanupCommand(action.CommandJSON)
 	if err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(action.EngagementID) == "" {
+		return nil, errors.New("cloud cleanup action requires engagement_id")
+	}
+	scope, err := e.Broker.ResolveScope(ctx, action.EngagementID, cmd.CredentialRef, cmd.Provider)
+	if err != nil {
+		return nil, err
+	}
+	if cmd.Account != "" && cmd.Account != scope.AccountID && cmd.Account != scope.CloudAccountID {
+		return nil, fmt.Errorf("%w: cloud cleanup account is out of scope", cloudbroker.ErrCloudScopeDenied)
+	}
+	if cmd.CloudAccountID != "" && cmd.CloudAccountID != scope.CloudAccountID && cmd.CloudAccountID != scope.AccountID {
+		return nil, fmt.Errorf("%w: cloud cleanup cloud_account_id is out of scope", cloudbroker.ErrCloudScopeDenied)
 	}
 	region := cmd.Region
 	if region == "" {
 		region = scope.Regions[0]
+	} else {
+		found := false
+		for _, r := range scope.Regions {
+			if r == region {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("%w: cloud cleanup region is out of scope", cloudbroker.ErrCloudScopeDenied)
+		}
 	}
-	client := e.providerClient()
+	rules, rerr := e.Store.ListScopeRules(ctx, action.EngagementID)
+	if rerr != nil {
+		return nil, fmt.Errorf("%w: engagement scope rules unavailable", cloudbroker.ErrCloudScopeDenied)
+	}
+	assets, aerr := e.Store.ListAssetsByEngagement(ctx, action.EngagementID)
+	if aerr != nil {
+		return nil, fmt.Errorf("%w: cloud topology unavailable", cloudbroker.ErrCloudScopeDenied)
+	}
+	if verr := cloudbroker.ValidateTargets(rules, assets, []cloudbroker.MaterializeTarget{{
+		Provider: cmd.Provider, Account: scope.AccountID, Region: region, Endpoint: scope.Endpoint,
+	}}); verr != nil {
+		return nil, verr
+	}
+	client, cerr := e.providerClient()
+	if cerr != nil {
+		return nil, cerr
+	}
 	resources, err := client.ListByTag(ctx, ProviderQuery{
 		EngagementID: action.EngagementID,
 		Provider:     cmd.Provider,
 		Account:      scope.AccountID,
 		Region:       region,
-		Endpoint:     mat.Endpoint,
+		Endpoint:     scope.Endpoint,
 	}, engagementTagKey, action.EngagementID)
 	if err != nil {
 		return nil, err
 	}
+	if len(resources) > cleanupMaxList {
+		return nil, fmt.Errorf("cloud cleanup list exceeds %d resources", cleanupMaxList)
+	}
+	redactor := e.redactor()
 	out := make([]domain.CloudResource, 0, len(resources))
 	now := e.now()
 	for _, res := range resources {
+		if res.Provider != "" && res.Provider != cmd.Provider {
+			return nil, fmt.Errorf("cloud cleanup resource %q provider out of scope", redactor.RedactString(res.ID))
+		}
+		if res.Account != "" && res.Account != scope.AccountID {
+			return nil, fmt.Errorf("cloud cleanup resource %q account out of scope", redactor.RedactString(res.ID))
+		}
 		if res.Tags[engagementTagKey] != action.EngagementID {
 			continue
 		}
@@ -408,11 +495,17 @@ func (e *CleanupExecutor) ListTaggedOrphan(ctx context.Context, action domain.Cl
 		if id == "" {
 			continue
 		}
-		tagsJSON, _ := json.Marshal(res.Tags)
+		tags := map[string]any{}
+		for k, v := range res.Tags {
+			tags[k] = redactor.RedactString(v)
+		}
+		tags[engagementTagKey] = action.EngagementID
+		tagsJSON, _ := json.Marshal(tags)
 		out = append(out, domain.CloudResource{
 			ID: uuid.NewString(), EngagementID: action.EngagementID, RunID: action.RunID,
 			Provider: cmd.Provider, Account: scope.AccountID, Region: region,
-			ResourceID: id, ARN: res.ARN, Kind: res.Type, Name: res.Name,
+			ResourceID: redactor.RedactString(id), ARN: redactor.RedactString(res.ARN),
+			Kind: redactor.RedactString(res.Type), Name: redactor.RedactString(res.Name),
 			TagsJSON: string(tagsJSON), Status: domain.CloudResourceStatusOrphaned,
 			FirstSeen: now, LastSeen: now, CreatedAt: now, UpdatedAt: now,
 		})

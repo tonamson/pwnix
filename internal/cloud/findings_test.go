@@ -201,3 +201,44 @@ func TestCloudFindingsHookCapsAndCounterErrorFailClosed(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, findings)
 }
+
+func TestCloudFindingsHookMergesTagsAndRedactsResourceFields(t *testing.T) {
+	ctx := context.Background()
+	f := newCloudFixture(t, false, "", "", "")
+	redactor := newTestRedactor("secret-resource-token")
+	hook := &FindingsHook{
+		Store: f.st, Redactor: redactor, Caps: f.caps,
+		Verify: &verify.Service{Store: f.st, Now: func() time.Time { return testNow }},
+		Attack: attack.NewRecorder(f.st, func() time.Time { return testNow }),
+		Now:    func() time.Time { return testNow },
+	}
+	_, err := f.st.UpsertCloudResource(ctx, domain.CloudResource{
+		ID: "cr-existing", EngagementID: testEngagement, RunID: "run-old",
+		Provider: "aws", Account: testAccountID, Region: testRegion,
+		ResourceID: "r-existing", Kind: "bucket", Name: "old", TagsJSON: `{"owner":"keep","note":"secret-resource-token"}`,
+		Status: domain.CloudResourceStatusDiscovered, FirstSeen: testNow, LastSeen: testNow,
+		CreatedAt: testNow, UpdatedAt: testNow,
+	})
+	require.NoError(t, err)
+	parsed := &toolexec.CloudNormalizedOutput{
+		Tool: "stratus-json", Provider: "aws", AccountRef: testAccountID,
+		Resources: []toolexec.CloudResource{{
+			ID: "r-existing", Name: "secret-resource-token", Type: "bucket", Region: testRegion,
+		}},
+	}
+	res, err := hook.Record(ctx, FindingsInput{
+		EngagementID: testEngagement, RunID: "run-new", NodeID: "node-new", InvocationID: "inv-new",
+		ArtifactID: "art-new", Tool: "stratus_run", Provider: "aws", Account: testAccountID,
+		Region: testRegion, Parsed: parsed, Write: true,
+	})
+	require.NoError(t, err)
+	require.Len(t, res.Resources, 1)
+	row := res.Resources[0]
+	require.Equal(t, "cr-existing", row.ID)
+	require.Equal(t, "run-new", row.RunID)
+	require.Equal(t, domain.CloudResourceStatusCreated, row.Status)
+	require.Contains(t, row.TagsJSON, `"owner":"keep"`)
+	require.Contains(t, row.TagsJSON, `"rt-engagement":"`+testEngagement+`"`)
+	require.NotContains(t, row.TagsJSON, "secret-resource-token")
+	require.NotContains(t, row.Name, "secret-resource-token")
+}

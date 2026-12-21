@@ -12,6 +12,7 @@ import (
 	"pwnix/internal/cloudbroker"
 	"pwnix/internal/domain"
 	"pwnix/internal/policy"
+	"pwnix/internal/rtguard"
 	"pwnix/internal/runtime"
 	"pwnix/internal/sandbox"
 	"pwnix/internal/store"
@@ -27,7 +28,7 @@ type fakeCloudRunner struct {
 	netCalls    int
 }
 
-func (f *fakeCloudRunner) EnsureCloudNetwork(_ context.Context, engagementID, _ string) (sandbox.NetworkInfo, error) {
+func (f *fakeCloudRunner) EnsureCloudNetwork(_ context.Context, engagementID, proxySecret string) (sandbox.NetworkInfo, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.netCalls++
@@ -38,13 +39,23 @@ func (f *fakeCloudRunner) EnsureCloudNetwork(_ context.Context, engagementID, _ 
 	if name == "" {
 		name = "pwnix-cloud-" + engagementID
 	}
-	return sandbox.NetworkInfo{Name: name}, nil
+	return sandbox.NetworkInfo{
+		Name: name,
+		ProxyURL: sandbox.GuardProxyURL(
+			rtguard.CloudPrincipal(engagementID), proxySecret),
+	}, nil
 }
 
 func (f *fakeCloudRunner) RunCloudTool(_ context.Context, spec sandbox.CloudToolRunSpec) (sandbox.ToolRunResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.specs = append(f.specs, spec)
+	copied := spec
+	copied.SecretFiles = make([]sandbox.CloudSecretFile, len(spec.SecretFiles))
+	for i, sf := range spec.SecretFiles {
+		sf.Data = append([]byte(nil), sf.Data...)
+		copied.SecretFiles[i] = sf
+	}
+	f.specs = append(f.specs, copied)
 	return f.result, f.runErr
 }
 
@@ -58,6 +69,42 @@ func (f *fakeCloudRunner) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.specs)
+}
+
+type fakeCloudGuard struct {
+	mu        sync.Mutex
+	snapshots []rtguard.PolicySnapshot
+	err       error
+}
+
+func (g *fakeCloudGuard) PushPolicy(_ context.Context, snapshot rtguard.PolicySnapshot) (int64, error) {
+	if err := snapshot.Validate(); err != nil {
+		return 0, err
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.err != nil {
+		return 0, g.err
+	}
+	copied := rtguard.PolicySnapshot{
+		Version: snapshot.Version, Engagements: map[string]rtguard.EngagementGuard{},
+		Research: map[string]rtguard.EngagementGuard{}, Cloud: map[string]rtguard.EngagementGuard{},
+		CloudOSINT: map[string]rtguard.EngagementGuard{},
+	}
+	for k, v := range snapshot.Engagements {
+		copied.Engagements[k] = v
+	}
+	for k, v := range snapshot.Research {
+		copied.Research[k] = v
+	}
+	for k, v := range snapshot.Cloud {
+		copied.Cloud[k] = v
+	}
+	for k, v := range snapshot.CloudOSINT {
+		copied.CloudOSINT[k] = v
+	}
+	g.snapshots = append(g.snapshots, copied)
+	return snapshot.Version, nil
 }
 
 func cloudRunInput(credRef string, write bool) RunInput {
@@ -82,8 +129,9 @@ func TestCloudRuntimeInjectsBrokerMaterialTransientlyAndRedacts(t *testing.T) {
 			Stderr: []byte("secret_access_key = " + testSecretKey),
 		},
 	}
+	guard := &fakeCloudGuard{}
 	rt := &Runtime{
-		Store: f.st, Broker: f.broker, Runner: runner, Caps: f.caps,
+		Store: f.st, Broker: f.broker, Runner: runner, Guard: guard, Caps: f.caps,
 		Now:         func() time.Time { return testNow },
 		ProxySecret: func(string) string { return "proxy-secret-value" },
 	}
@@ -102,12 +150,25 @@ func TestCloudRuntimeInjectsBrokerMaterialTransientlyAndRedacts(t *testing.T) {
 		require.NotContains(t, v, testAccessKey, k)
 		require.NotContains(t, v, testSecretKey, k)
 	}
-	require.Len(t, spec.SecretFiles, 2)
+	require.Equal(t, []string{"sts.amazonaws.com"}, spec.ProxyHosts)
+	require.Len(t, spec.SecretFiles, 3)
+	byPath := map[string]sandbox.CloudSecretFile{}
 	for _, file := range spec.SecretFiles {
 		require.Equal(t, int64(0o400), file.Mode)
 		require.Equal(t, sandbox.SandboxFileUID, file.UID)
 		require.Equal(t, sandbox.SandboxFileGID, file.GID)
+		byPath[file.Path] = file
 	}
+	proxyFile, ok := byPath[sandbox.CloudProxyURLFile]
+	require.True(t, ok, "proxy-url secret file must be injected")
+	require.Contains(t, string(proxyFile.Data), "proxy-secret-value")
+	require.NotContains(t, string(res.Stdout), "proxy-secret-value")
+	require.NotEmpty(t, guard.snapshots)
+	snap := guard.snapshots[len(guard.snapshots)-1]
+	cloudGuard, ok := snap.Cloud[testEngagement]
+	require.True(t, ok, "cloud guard snapshot must be pushed")
+	require.Equal(t, []rtguard.ScopeRule{{Type: "domain", Value: "sts.amazonaws.com", Ports: "443"}}, cloudGuard.ScopeRules)
+	require.NotEmpty(t, cloudGuard.ProxySecret)
 	require.NotContains(t, string(res.Stdout), testAccessKey)
 	require.NotContains(t, string(res.Stdout), testSecretKey)
 	require.NotContains(t, string(res.Stderr), testSecretKey)
@@ -130,7 +191,7 @@ func TestCloudRuntimeWriteApprovalFlowReplayTamperAndCaps(t *testing.T) {
 	f := newCloudFixture(t, false, `{"max_cloud_resources":1}`, "", "")
 	runner := &fakeCloudRunner{result: sandbox.ToolRunResult{ContainerID: "cid-w", ExitCode: 0, Stdout: []byte("ok")}}
 	rt := &Runtime{
-		Store: f.st, Broker: f.broker, Runner: runner, Caps: f.caps,
+		Store: f.st, Broker: f.broker, Runner: runner, Guard: &fakeCloudGuard{}, Caps: f.caps,
 		Now:         func() time.Time { return testNow },
 		ProxySecret: func(string) string { return "proxy-secret-value" },
 	}
@@ -187,7 +248,7 @@ func TestCloudRuntimeFailClosedMissingBrokerScopeAndCounterErrors(t *testing.T) 
 	ctx := context.Background()
 	f := newCloudFixture(t, true, "", "", "")
 	runner := &fakeCloudRunner{}
-	rt := &Runtime{Store: f.st, Runner: runner, Caps: f.caps, Now: func() time.Time { return testNow }, ProxySecret: func(string) string { return "proxy" }}
+	rt := &Runtime{Store: f.st, Runner: runner, Guard: &fakeCloudGuard{}, Caps: f.caps, Now: func() time.Time { return testNow }, ProxySecret: func(string) string { return "proxy" }}
 	// Missing broker fails closed.
 	_, err := rt.Run(ctx, cloudRunInput(f.cred.ID, false))
 	require.Error(t, err)
@@ -203,7 +264,7 @@ func TestCloudRuntimeFailClosedMissingBrokerScopeAndCounterErrors(t *testing.T) 
 	// Re-seed topology and verify counter error fails closed (nil tracker store).
 	f2 := newCloudFixture(t, true, "", "", "")
 	rt2 := &Runtime{
-		Store: f2.st, Broker: f2.broker, Runner: runner,
+		Store: f2.st, Broker: f2.broker, Runner: runner, Guard: &fakeCloudGuard{},
 		Caps: &policy.CapTracker{}, Now: func() time.Time { return testNow },
 		ProxySecret: func(string) string { return "proxy" },
 	}
@@ -215,7 +276,7 @@ func TestCloudRuntimeFailClosedMissingBrokerScopeAndCounterErrors(t *testing.T) 
 	f3 := newCloudFixture(t, true, `{"time_box_minutes":1,"max_tokens":1,"max_hosts":1,"max_accounts":1}`, "", "")
 	require.NoError(t, f3.caps.Increment(ctx, testEngagement, "run-time", domain.CapMetricTimeBox, 2))
 	rt3 := &Runtime{
-		Store: f3.st, Broker: f3.broker, Runner: runner, Caps: f3.caps,
+		Store: f3.st, Broker: f3.broker, Runner: runner, Guard: &fakeCloudGuard{}, Caps: f3.caps,
 		Now: func() time.Time { return testNow }, ProxySecret: func(string) string { return "proxy" },
 	}
 	inTime := cloudRunInput(f3.cred.ID, false)
@@ -308,3 +369,144 @@ func TestCloudRuntimeAdapterKindCloudExecCleanupReconcile(t *testing.T) {
 }
 
 var _ = errors.Is
+
+func TestCloudRuntimeApprovalBindingAndInvalidRejectedBeforeConsume(t *testing.T) {
+	ctx := context.Background()
+	f := newCloudFixture(t, false, "", "", "")
+	runner := &fakeCloudRunner{result: sandbox.ToolRunResult{ContainerID: "cid", ExitCode: 0, Stdout: []byte("ok")}}
+	rt := &Runtime{
+		Store: f.st, Broker: f.broker, Runner: runner, Guard: &fakeCloudGuard{}, Caps: f.caps,
+		Now:         func() time.Time { return testNow },
+		ProxySecret: func(string) string { return "proxy-secret-value" },
+	}
+	base := cloudRunInput(f.cred.ID, true)
+	base.LabProfile = "lab-cloud"
+	base.LabOnly = true
+	// Compute the expected approval hash for a mutated request without
+	// consuming/creating any approval row via the broker preview helper.
+	basePreview, berr := f.broker.ValidateMaterialize(ctx, cloudbroker.MaterializeInput{
+		EngagementID: base.EngagementID, RunID: base.RunID, NodeID: base.NodeID,
+		InvocationID: base.InvocationID, CredentialRef: base.CredentialRef,
+		CloudAccountID: base.CloudAccountID, Provider: base.Provider, Write: base.Write,
+		Region: base.Region, Account: base.Account, Tool: base.Tool, ActionKey: base.ActionKey,
+		ImageRef: base.ImageRef, ImageDigest: base.ImageDigest, NetworkMode: base.NetworkMode,
+		SegmentID: base.SegmentID, LabProfile: base.LabProfile, LabOnly: base.LabOnly,
+		ArgsJSON: base.ArgsJSON,
+	})
+	var baseStep *cloudbroker.StepUpRequiredError
+	require.ErrorAs(t, berr, &baseStep)
+	require.NotNil(t, basePreview)
+	baseHash := baseStep.ApprovalHash
+
+	// Wrong run/node approval with matching hash must fail field validation
+	// before consume and never run.
+	mutRun := base
+	mutRun.RunID = "run-other"
+	mutPreview, merr := f.broker.ValidateMaterialize(ctx, cloudbroker.MaterializeInput{
+		EngagementID: mutRun.EngagementID, RunID: mutRun.RunID, NodeID: mutRun.NodeID,
+		InvocationID: mutRun.InvocationID, CredentialRef: mutRun.CredentialRef,
+		CloudAccountID: mutRun.CloudAccountID, Provider: mutRun.Provider, Write: mutRun.Write,
+		Region: mutRun.Region, Account: mutRun.Account, Tool: mutRun.Tool, ActionKey: mutRun.ActionKey,
+		ImageRef: mutRun.ImageRef, ImageDigest: mutRun.ImageDigest, NetworkMode: mutRun.NetworkMode,
+		SegmentID: mutRun.SegmentID, LabProfile: mutRun.LabProfile, LabOnly: mutRun.LabOnly,
+		ArgsJSON: mutRun.ArgsJSON,
+	})
+	var mutStep *cloudbroker.StepUpRequiredError
+	require.ErrorAs(t, merr, &mutStep)
+	require.NotNil(t, mutPreview)
+	require.NotEqual(t, baseHash, mutStep.ApprovalHash, "run_id must be bound into the canonical approval hash")
+
+	cases := []struct {
+		name     string
+		approval domain.Approval
+		input    RunInput
+		want     error
+	}{
+		{
+			name: "wrong-run",
+			approval: domain.Approval{
+				ID: "rt-wrong-run", EngagementID: testEngagement, ApprovalKind: domain.ApprovalKindCloudAction,
+				RunID: "run-A", NodeID: mutRun.NodeID, InvocationHash: mutStep.ApprovalHash,
+				Status: domain.ApprovalApproved, RequestedAt: testNow, ExpiresAt: testNow.Add(15 * time.Minute),
+			},
+			input: mutRun, want: store.ErrApprovalInvalid,
+		},
+		{
+			name: "wrong-node",
+			approval: domain.Approval{
+				ID: "rt-wrong-node", EngagementID: testEngagement, ApprovalKind: domain.ApprovalKindCloudAction,
+				RunID: mutRun.RunID, NodeID: "node-other", InvocationHash: mutStep.ApprovalHash,
+				Status: domain.ApprovalApproved, RequestedAt: testNow, ExpiresAt: testNow.Add(15 * time.Minute),
+			},
+			input: mutRun, want: store.ErrApprovalInvalid,
+		},
+		{
+			name: "wrong-kind",
+			approval: domain.Approval{
+				ID: "rt-wrong-kind", EngagementID: testEngagement, ApprovalKind: domain.ApprovalKindToolInvocation,
+				RunID: mutRun.RunID, NodeID: mutRun.NodeID, InvocationHash: mutStep.ApprovalHash,
+				Status: domain.ApprovalApproved, RequestedAt: testNow, ExpiresAt: testNow.Add(15 * time.Minute),
+			},
+			input: mutRun, want: store.ErrApprovalInvalid,
+		},
+		{
+			name: "pending",
+			approval: domain.Approval{
+				ID: "rt-pending", EngagementID: testEngagement, ApprovalKind: domain.ApprovalKindCloudAction,
+				RunID: mutRun.RunID, NodeID: mutRun.NodeID, InvocationHash: mutStep.ApprovalHash,
+				Status: domain.ApprovalPending, RequestedAt: testNow, ExpiresAt: testNow.Add(15 * time.Minute),
+			},
+			input: mutRun, want: store.ErrApprovalInvalid,
+		},
+		{
+			name: "expired",
+			approval: domain.Approval{
+				ID: "rt-expired", EngagementID: testEngagement, ApprovalKind: domain.ApprovalKindCloudAction,
+				RunID: mutRun.RunID, NodeID: mutRun.NodeID, InvocationHash: mutStep.ApprovalHash,
+				Status: domain.ApprovalApproved, RequestedAt: testNow, ExpiresAt: testNow.Add(-time.Second),
+			},
+			input: mutRun, want: store.ErrApprovalExpired,
+		},
+		{
+			name: "consumed",
+			approval: domain.Approval{
+				ID: "rt-consumed", EngagementID: testEngagement, ApprovalKind: domain.ApprovalKindCloudAction,
+				RunID: mutRun.RunID, NodeID: mutRun.NodeID, InvocationHash: mutStep.ApprovalHash,
+				Status: domain.ApprovalApproved, RequestedAt: testNow, ExpiresAt: testNow.Add(15 * time.Minute),
+				ConsumedAt: testNow, ConsumedRef: "inv-old",
+			},
+			input: mutRun, want: store.ErrApprovalConsumed,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, f.st.RequestApproval(ctx, tc.approval))
+			in := tc.input
+			in.ApprovalID = tc.approval.ID
+			in.ApprovalHash = mutStep.ApprovalHash
+			_, err := rt.Run(ctx, in)
+			require.ErrorIs(t, err, tc.want)
+			require.Zero(t, runner.count())
+			row, gerr := f.st.GetApproval(ctx, tc.approval.ID)
+			require.NoError(t, gerr)
+			if tc.name != "consumed" {
+				require.True(t, row.ConsumedAt.IsZero())
+			}
+		})
+	}
+	var uses int
+	require.NoError(t, f.st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM secret_uses WHERE credential_id=?`, f.cred.ID).Scan(&uses))
+	require.Zero(t, uses)
+}
+
+func TestCloudRuntimeNilGuardFailsClosed(t *testing.T) {
+	ctx := context.Background()
+	f := newCloudFixture(t, true, "", "", "")
+	rt := &Runtime{
+		Store: f.st, Broker: f.broker, Runner: &fakeCloudRunner{}, Caps: f.caps,
+		Now: func() time.Time { return testNow }, ProxySecret: func(string) string { return "proxy" },
+	}
+	_, err := rt.Run(ctx, cloudRunInput(f.cred.ID, false))
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "guard policy pusher is not configured")
+}

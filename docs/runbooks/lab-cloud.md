@@ -11,7 +11,9 @@ internal `lab-cloud-net` bridge, and never uses production cloud accounts.
 - `lab-cloud-localstack` (V2 U3): digest-pinned
   `localstack/localstack:4.0.3@sha256:17c2f79ca4e1f804eb912291a19713d4134806325ef0d21d4c1053161dfa72d0`
   with S3/IAM/STS/EC2/CloudTrail services enabled, region `us-east-1`
-  (`PWNIX_LAB_CLOUD_REGION`), internal port 4566 only.
+  (`PWNIX_LAB_CLOUD_REGION`), internal port 4566 only. Runs as non-root
+  uid/gid `1000:1000` (image `localstack` user), `cap_drop: ALL`,
+  `security_opt: no-new-privileges:true`, with memory/CPU/PID limits.
 - `lab-cloud-net`: `internal: true`, subnet
   `PWNIX_LAB_CLOUD_SUBNET` (default `172.34.10.0/24`).
 
@@ -26,7 +28,8 @@ scripts/pwnix-lab-cloud.sh status
 
 # Full gated smoke: mock reachability + LocalStack seeding (S3 bucket
 # pwnix-lab-smoke, IAM user pwnix-lab-smoke via awslocal) + Go vault
-# materialization/cleanup attestation smoke
+# materialization smoke (PWNIX_M7_LAB_SMOKE defaults to 1 for this subcommand;
+# real provider cleanup APIs are unsupported and fail closed)
 scripts/pwnix-lab-cloud.sh smoke
 
 # Stop and detach any optional dind attach
@@ -41,9 +44,10 @@ Live execution is double-gated:
 
 - `PWNIX_LAB_CLOUD_LIVE=1` enables the live mock reachability smoke.
 - `PWNIX_LAB_CLOUD_LOCALSTACK=1` additionally starts and seeds LocalStack and
-  runs `TestCloudLabLiveSmoke` (vault-backed broker materialization against the
-  allowlisted lab endpoint + tagged cleanup attestation) when
-  `PWNIX_M7_LAB_SMOKE=1`.
+  runs `TestCloudLabLiveSmoke` (LocalStack health + vault-backed broker
+  materialization against the allowlisted lab endpoint) when
+  `PWNIX_M7_LAB_SMOKE=1`. `scripts/pwnix-lab-cloud.sh smoke` sets
+  `PWNIX_M7_LAB_SMOKE=1` by default.
 - `PWNIX_KEEP_LAB_CLOUD=1` keeps containers attached/running; otherwise the
   trap detaches dind and stops lab-cloud services.
 
@@ -67,10 +71,17 @@ attribute) only when **all** gates are set:
 Credentials are stored only in U1 vault (`credentials.kind=cloud`) with
 `cloud_account_scopes`; no plaintext appears in argv/env/events/logs/artifacts.
 Materialization records `secret_uses` and `cloud_credential_used` audit events.
-Read-write scopes require `cloud_write` shared approval for agent writes;
-mandatory cleanup actions require a read-write scope and delete only resources
-tagged `rt-engagement=<engagement>` (or recorded created for the engagement),
-verifying absence and returning `{provider,account,checked,deleted,failed,verified_at}`.
+Read-only scopes fail closed for write preview/lease/materialize and mutating
+cloud tools (`stratus_run`, mutating `pacu_action` actions); read-write scopes
+require `cloud_write` shared approval bound to engagement/run/node and the
+effective lab policy. Mandatory cleanup actions require a read-write scope and
+delete only resources tagged `rt-engagement=<engagement>` (or recorded created
+for the engagement), verifying absence and returning
+`{provider,account,checked,deleted,failed,verified_at}`. Cleanup uses an
+explicit `ProviderClient`: production has no authenticated AWS/Azure/GCP
+cleanup API and fails closed, while `HTTPProviderClient` is a loopback-only
+fake-provider client for tests. `ListTaggedOrphan` is metadata-only and does
+not decrypt credentials or record `secret_uses`.
 
 ## Cleanup and Attestation
 
@@ -84,9 +95,12 @@ cleanup but no host ports or OAST callback exposure are added by U3.
 ## Skips / Limitations
 
 - LocalStack live smoke is skipped unless
-  `PWNIX_LAB_CLOUD_LIVE=1 PWNIX_LAB_CLOUD_LOCALSTACK=1`; normal tests use
-  httptest fake providers and never dial live cloud/provider networks.
-- The Go live test validates broker materialization and cleanup attestation
-  offline; script-level reachability checks LocalStack from dind.
+  `PWNIX_LAB_CLOUD_LIVE=1 PWNIX_LAB_CLOUD_LOCALSTACK=1` (`PWNIX_M7_LAB_SMOKE=1`
+  for the Go test, defaulted by `scripts/pwnix-lab-cloud.sh smoke`); normal
+  tests use httptest fake providers and never dial live cloud/provider
+  networks.
+- The Go live test validates LocalStack health and broker materialization
+  only; tagged cleanup attestation is covered by unit tests with an injected
+  fake provider. No real provider cleanup API is claimed.
 - No host Docker socket or host path is mounted by lab-cloud services; do not
   add host port publications.

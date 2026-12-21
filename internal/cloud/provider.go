@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -45,8 +46,11 @@ type ProviderClient interface {
 	Exists(ctx context.Context, q ProviderQuery, resource ProviderResource) (bool, error)
 }
 
-// HTTPProviderClient implements the cleanup provider contract over a fake or
-// allowlisted HTTP endpoint. It performs no retries and never logs request
+// HTTPProviderClient is a TEST/FAKE-PROVIDER-ONLY implementation of the
+// cleanup provider contract over a loopback httptest-style endpoint. It is not
+// an AWS/Azure/GCP API client and never dials non-loopback provider endpoints:
+// production cleanup must wire an explicit authenticated ProviderClient or
+// fail closed as unsupported. It performs no retries and never logs request
 // bodies or credentials.
 type HTTPProviderClient struct {
 	Client *http.Client
@@ -73,6 +77,14 @@ func validateProviderEndpoint(endpoint string) (string, error) {
 	}
 	if u.Path != "" && u.Path != "/" {
 		return "", errors.New("cloud provider endpoint must not include a path")
+	}
+	host := strings.ToLower(u.Hostname())
+	loopback := host == "localhost"
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		loopback = true
+	}
+	if !loopback {
+		return "", errors.New("cloud provider cleanup API unsupported for non-loopback endpoints: fake HTTPProviderClient is loopback-only; wire an explicit ProviderClient")
 	}
 	return strings.TrimRight(trimmed, "/"), nil
 }

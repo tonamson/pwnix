@@ -39,6 +39,11 @@ type FindingsInput struct {
 	ParsedJSON   []byte
 	Write        bool
 	TrackCreated bool
+	// ReservedCloudResources is the number of cloud_resources cap slots the
+	// caller already charged before detonation (for example toolexec cloud
+	// execution). The hook still enforces hosts/accounts and any remaining
+	// cloud_resources delta without double-counting.
+	ReservedCloudResources int
 }
 
 // FindingsResult summarizes canonical findings, evidence, tracked resources
@@ -75,6 +80,37 @@ func (h *FindingsHook) redactor() *vault.Redactor {
 	}
 	return vault.NewRedactor()
 }
+
+// RecordCloudFindings implements toolexec.CloudFindingsRecorder for the
+// production toolexec cloud execution path.
+func (h *FindingsHook) RecordCloudFindings(ctx context.Context, in toolexec.CloudFindingsInput) error {
+	if h == nil {
+		return errors.New("cloud findings hook is not configured")
+	}
+	if in.Parsed == nil {
+		return errors.New("cloud findings hook parsed output is required")
+	}
+	_, err := h.Record(ctx, FindingsInput{
+		EngagementID:           in.EngagementID,
+		RunID:                  in.RunID,
+		NodeID:                 in.NodeID,
+		InvocationID:           in.InvocationID,
+		ArtifactID:             in.ArtifactID,
+		Tool:                   in.Tool,
+		TechniqueID:            in.TechniqueID,
+		Provider:               in.Provider,
+		Account:                in.Account,
+		Region:                 in.Region,
+		Parsed:                 in.Parsed,
+		ParsedJSON:             in.ParsedJSON,
+		Write:                  in.Write,
+		TrackCreated:           in.TrackCreated,
+		ReservedCloudResources: in.ReservedCloudResources,
+	})
+	return err
+}
+
+var _ toolexec.CloudFindingsRecorder = (*FindingsHook)(nil)
 
 type cloudTechniqueRef struct {
 	ID     string
@@ -236,46 +272,45 @@ func (h *FindingsHook) Record(ctx context.Context, in FindingsInput) (*FindingsR
 		if rid == "" {
 			continue
 		}
+		rid = redactor.RedactString(rid)
 		rp := provider
 		if strings.TrimSpace(r.Provider) != "" {
 			rp = strings.ToLower(strings.TrimSpace(r.Provider))
 		}
-		rr := strings.TrimSpace(r.Region)
+		rr := redactor.RedactString(strings.TrimSpace(r.Region))
 		if rr == "" {
 			rr = region
 		}
+		kind := redactor.RedactString(strings.TrimSpace(r.Type))
+		name := redactor.RedactString(firstNonEmpty(r.Name, rid))
 		key := rp + "\x00" + account + "\x00" + rid
 		row, exists := existingByResource[key]
 		status := domain.CloudResourceStatusDiscovered
 		if in.Write {
 			status = domain.CloudResourceStatusCreated
 		}
-		tags := map[string]any{}
-		if in.Write {
-			tags[engagementTagKey] = in.EngagementID
-		}
-		tagsJSON, _ := json.Marshal(tags)
 		if exists {
 			row.RunID = firstNonEmpty(in.RunID, row.RunID)
 			row.Region = firstNonEmpty(rr, row.Region)
-			row.Kind = firstNonEmpty(r.Type, row.Kind)
-			row.Name = firstNonEmpty(r.Name, rid, row.Name)
-			row.TagsJSON = string(tagsJSON)
+			row.Kind = firstNonEmpty(kind, row.Kind)
+			row.Name = firstNonEmpty(name, rid, row.Name)
+			row.TagsJSON = mergeCloudResourceTags(row.TagsJSON, in.EngagementID, in.Write, redactor)
 			if in.Write {
 				row.Status = domain.CloudResourceStatusCreated
 			}
 			row.LastSeen = now
 			row.UpdatedAt = now
 		} else {
+			tagsJSON := mergeCloudResourceTags("", in.EngagementID, in.Write, redactor)
 			row = domain.CloudResource{
 				ID: uuid.NewString(), EngagementID: in.EngagementID, RunID: in.RunID,
 				Provider: rp, Account: account, Region: rr, ResourceID: rid,
-				Kind: r.Type, Name: firstNonEmpty(r.Name, rid), TagsJSON: string(tagsJSON),
+				Kind: kind, Name: name, TagsJSON: tagsJSON,
 				Status: status, FirstSeen: now, LastSeen: now, CreatedAt: now, UpdatedAt: now,
 			}
 			if in.Write {
 				newCreatedCount++
-				lt := strings.ToLower(r.Type)
+				lt := strings.ToLower(kind)
 				if strings.Contains(lt, "user") || strings.Contains(lt, "role") || strings.Contains(lt, "account") {
 					newAccountLikeCount++
 				}
@@ -293,12 +328,19 @@ func (h *FindingsHook) Record(ctx context.Context, in FindingsInput) (*FindingsR
 	} else if newCreatedCount > 0 && in.TrackCreated {
 		capDelta = newCreatedCount
 	}
-	if capDelta > 0 {
+	reserved := in.ReservedCloudResources
+	if reserved < 0 {
+		reserved = 0
+	}
+	if capDelta > 0 || reserved > 0 {
 		if err := CheckCloudUsageCaps(ctx, h.Store, h.Caps, in.EngagementID, in.RunID, in.NodeID); err != nil {
 			return nil, err
 		}
-		if err := IncrementCloudResourcesCap(ctx, h.Store, h.Caps, in.EngagementID, in.RunID, in.NodeID, capDelta); err != nil {
-			return nil, err
+		remaining := capDelta - reserved
+		if remaining > 0 {
+			if err := IncrementCloudResourcesCap(ctx, h.Store, h.Caps, in.EngagementID, in.RunID, in.NodeID, remaining); err != nil {
+				return nil, err
+			}
 		}
 		if in.Write && newCreatedCount > 0 {
 			if err := IncrementCloudCapMetric(ctx, h.Store, h.Caps, in.EngagementID, in.RunID, in.NodeID, domain.CapMetricHosts, newCreatedCount); err != nil {
@@ -434,6 +476,29 @@ func (h *FindingsHook) Record(ctx context.Context, in FindingsInput) (*FindingsR
 		}
 	}
 	return result, nil
+}
+
+func mergeCloudResourceTags(existingJSON, engagementID string, write bool, redactor *vault.Redactor) string {
+	tags := map[string]any{}
+	if strings.TrimSpace(existingJSON) != "" {
+		_ = json.Unmarshal([]byte(existingJSON), &tags)
+	}
+	if tags == nil {
+		tags = map[string]any{}
+	}
+	for k, v := range tags {
+		if s, ok := v.(string); ok && redactor != nil {
+			tags[k] = redactor.RedactString(s)
+		}
+	}
+	if write {
+		tags[engagementTagKey] = engagementID
+	}
+	encoded, err := json.Marshal(tags)
+	if err != nil {
+		return "{}"
+	}
+	return string(encoded)
 }
 
 func firstNonEmpty(values ...string) string {

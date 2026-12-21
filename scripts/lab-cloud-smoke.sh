@@ -56,8 +56,9 @@ Environment:
   PWNIX_LAB_CLOUD_LIVE=1   enable the live mock smoke (unset => skip with reason)
   PWNIX_M7_LAB_SMOKE=1     additionally run the Go dind smoke (unset => skip)
   PWNIX_LAB_CLOUD_LOCALSTACK=1  start/seed pinned LocalStack lab-cloud-localstack
-                                and validate vault-backed materialization +
-                                tagged cleanup attestation (live only)
+                                and validate vault-backed materialization
+                                (live only; real provider cleanup API is
+                                unsupported and fails closed)
   PWNIX_LAB_CLOUD_SUBNET   lab-cloud-net subnet (default 172.34.10.0/24)
   PWNIX_KEEP_LAB_CLOUD=1   keep lab-cloud running/attached after the smoke
   PWNIX_LAB_CLOUD_PORT     mock port (default 4566)
@@ -226,19 +227,19 @@ if [ "${PWNIX_LAB_CLOUD_LOCALSTACK:-${RT_LAB_CLOUD_LOCALSTACK:-0}}" = "1" ] || [
   [ -n "$ls_body" ] || fail "dind could not reach LocalStack health at ${LS_ENDPOINT}/_localstack/health (network ${LS_NETWORK})"
   echo "[lab-cloud-smoke] PASS: dind reached LocalStack health at ${LS_ENDPOINT}/_localstack/health"
   if [ "${PWNIX_M7_LAB_SMOKE:-${RT_M7_LAB_SMOKE:-0}}" = "1" ]; then
-    echo "[lab-cloud-smoke] running Go cloud vault materialization + tagged cleanup attestation smoke (PWNIX_LAB_CLOUD_LIVE=1)"
+    echo "[lab-cloud-smoke] running Go cloud vault materialization smoke (PWNIX_LAB_CLOUD_LIVE=1; fake-provider cleanup attestation is unit-tested only)"
     if ! docker compose --profile dind run --rm \
         -e PWNIX_LAB_CLOUD_LIVE=1 \
         -e PWNIX_LAB_CLOUD_ENDPOINT="$LS_ENDPOINT" \
         -e PWNIX_TOOLS_BUILD_LIVE= \
         gotool-dind go test ./internal/cloud -run 'TestCloudLabLiveSmoke' -count=1 -v; then
-      fail "Go cloud live vault materialization/cleanup attestation smoke failed (requires PWNIX_LAB_CLOUD_LIVE=1 and LocalStack seed)"
+      fail "Go cloud live vault materialization smoke failed (requires PWNIX_LAB_CLOUD_LIVE=1 and LocalStack seed)"
     fi
   else
-    echo "[lab-cloud-smoke] SKIP: PWNIX_M7_LAB_SMOKE not set; Go cloud vault materialization + tagged cleanup attestation smoke skipped"
+    echo "[lab-cloud-smoke] SKIP: PWNIX_M7_LAB_SMOKE not set; Go cloud vault materialization smoke skipped"
   fi
 else
-  echo "[lab-cloud-smoke] SKIP: PWNIX_LAB_CLOUD_LOCALSTACK not set; LocalStack seeding and vault/cleanup attestation smoke skipped (mock reachability ran)"
+  echo "[lab-cloud-smoke] SKIP: PWNIX_LAB_CLOUD_LOCALSTACK not set; LocalStack seeding and vault materialization smoke skipped (mock reachability ran)"
 fi
 
 echo "[lab-cloud-smoke] PASS: lab-cloud smoke completed (endpoint=${ENDPOINT})"

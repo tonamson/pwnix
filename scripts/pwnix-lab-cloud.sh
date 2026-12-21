@@ -27,15 +27,19 @@ Commands:
   down    Stop/remove the lab-cloud profile services and detach dind if this
           script attached it.
   status  Show compose containers/networks and published-port assertion.
-  smoke   Run scripts/lab-cloud-smoke.sh with PWNIX_LAB_CLOUD_LIVE=1 and
-          PWNIX_LAB_CLOUD_LOCALSTACK=1 (seeds S3 bucket/IAM user, validates
-          vault-backed materialization and tagged cleanup attestation).
+  smoke   Run scripts/lab-cloud-smoke.sh with PWNIX_LAB_CLOUD_LIVE=1,
+          PWNIX_LAB_CLOUD_LOCALSTACK=1 and PWNIX_M7_LAB_SMOKE=1 (default;
+          seeds S3 bucket/IAM user and validates vault-backed materialization;
+          real provider resource cleanup APIs are not implemented and fail
+          closed).
 
 Environment:
   COMPOSE_PROJECT_NAME          compose project (default pwnix)
   PWNIX_LAB_CLOUD_SUBNET        lab-cloud-net subnet (default 172.34.10.0/24)
   PWNIX_LAB_CLOUD_ATTACH_DIND   set to 1 to explicitly attach dind (lab-only)
   PWNIX_LAB_CLOUD_LOCALSTACK    set to 1 for LocalStack live smoke
+  PWNIX_M7_LAB_SMOKE            set to 1 to run the Go live cloud/vault smoke
+                                (smoke subcommand defaults it to 1)
   PWNIX_LAB_CLOUD_REGION        AWS region for LocalStack (default us-east-1)
   PWNIX_KEEP_LAB_CLOUD          keep services running after smoke (default off)
 
@@ -127,7 +131,7 @@ case "$ACTION" in
     ;;
   smoke)
     compose_ok || fail "docker compose is required"
-    PWNIX_LAB_CLOUD_LIVE=1 PWNIX_LAB_CLOUD_LOCALSTACK=1 PWNIX_LAB_CLOUD_ATTACH_DIND="${PWNIX_LAB_CLOUD_ATTACH_DIND:-0}" \
+    PWNIX_LAB_CLOUD_LIVE=1 PWNIX_LAB_CLOUD_LOCALSTACK=1 PWNIX_M7_LAB_SMOKE="${PWNIX_M7_LAB_SMOKE:-1}" PWNIX_LAB_CLOUD_ATTACH_DIND="${PWNIX_LAB_CLOUD_ATTACH_DIND:-0}" \
       bash "${SELF_DIR}/lab-cloud-smoke.sh"
     ;;
 esac

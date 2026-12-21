@@ -69,6 +69,17 @@ func (s *Store) CreateCloudAccount(ctx context.Context, a domain.CloudAccount) e
 	} else if migrated {
 		return ErrLegacyCloudStoreRetired
 	}
+	return s.createCloudAccount(ctx, a)
+}
+
+// CreateVaultCloudAccount stores vault-backed M7 account metadata after the
+// legacy credential migration marker is present. Legacy credential table
+// writes remain retired; account metadata stays usable for M7 account routes.
+func (s *Store) CreateVaultCloudAccount(ctx context.Context, a domain.CloudAccount) error {
+	return s.createCloudAccount(ctx, a)
+}
+
+func (s *Store) createCloudAccount(ctx context.Context, a domain.CloudAccount) error {
 	if a.ID == "" || a.EngagementID == "" || strings.TrimSpace(a.AccountID) == "" {
 		return fmt.Errorf("cloud account id, engagement_id, and account_id are required")
 	}
@@ -168,6 +179,16 @@ func (s *Store) DeleteCloudAccount(ctx context.Context, id string) error {
 	} else if migrated {
 		return ErrLegacyCloudStoreRetired
 	}
+	return s.deleteCloudAccount(ctx, id)
+}
+
+// DeleteVaultCloudAccount removes vault-backed account metadata after legacy
+// credential migration while preserving legacy credential retirement guards.
+func (s *Store) DeleteVaultCloudAccount(ctx context.Context, id string) error {
+	return s.deleteCloudAccount(ctx, id)
+}
+
+func (s *Store) deleteCloudAccount(ctx context.Context, id string) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM cloud_accounts WHERE id=?`, id)
 	if err != nil {
 		return err

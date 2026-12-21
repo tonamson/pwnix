@@ -78,14 +78,31 @@ Sharing the `pwnix-lab-tools:local` image requires verifying the `PWNIX_TOOLS_BU
   `cloudbroker.MigrateLegacyCloudCredentials` and then retired read-only
   (`store.ErrLegacyCloudStoreRetired`).
 - `ResolveScope` intersects topology `cloud_resource` assets, vault metadata +
-  scope row, and engagement campaign policy; missing/ambiguous scope, provider
+  scope row, and engagement campaign policy (including engagement scope-rule
+  validation against the resolved endpoint); missing/ambiguous scope, provider
   mismatch, revoked/expired credentials, read-only write attempts, and
   unallowlisted endpoints fail closed.
+- `ScopePreview` exposes `read_only`, `allowed_actions`, `projects` and
+  `scopes`; read-only scopes fail closed for `Write:true` at `PreviewScope`,
+  `ResolveLease` and `Materialize` before decrypt/use. The production toolexec
+  cloud path classifies mutating intent per tool/manifest/args (Pacu curated
+  action read/write map, Stratus always `cloud_write`) and denies read-only
+  credentials before approval or sandbox execution.
 - `ValidateMaterialize`/`Materialize` record `secret_uses` and
   `cloud_credential_used` audit events with no secret material. Writes require
   single-use `cloud_action`/`cloud_write` approval via the U1 shared approval
-  store; replay/tamper/expired approvals fail. `Rotate` bumps version/updated_at
-  (invalidating prior approval hashes); `Revoke` revokes via vault + audit.
+  store; the canonical payload binds engagement/run/node, effective lab policy,
+  scope/credential version and args; approval fields/lifecycle are validated
+  before `ConsumeApproval` so invalid/expired/consumed/wrong-run/node/kind
+  approvals are never burned. Replay/tamper/expired approvals fail. `Rotate`
+  bumps version/updated_at (invalidating prior approval hashes); `Revoke`
+  revokes via vault + audit; both enforce engagement/scope ownership.
+- M7 account routes remain usable in vault mode (both `rtw` and `rtd` build
+  the vault-backed broker and run the idempotent legacy migration at startup):
+  account metadata uses `cloud_accounts` via vault-account paths while legacy
+  credential tables stay retired (`ErrLegacyCloudStoreRetired`);
+  `ListAccounts` merges vault scopes and account metadata; delete revokes
+  scoped credentials and removes scopes.
 - Credential material is transient: mode 0400 files under `/run/pwnix-cloud`
   uploaded post-start; env contains only allowlisted non-secret paths/region/
   profile values (`AWS_PROFILE=rt`, `AWS_DEFAULT_REGION`, etc.).
@@ -96,7 +113,7 @@ Sharing the `pwnix-lab-tools:local` image requires verifying the `PWNIX_TOOLS_BU
 |---|---|---|---|---|
 | `prowler_scan` | `pwnix-cloud-tools:local` (alpine 3.22@sha256:49340b34...) | 5.55.0 | Apache-2.0 | Shipped |
 | `scoutsuite_scan` | `pwnix-cloud-scoutsuite:local` (alpine 3.22@sha256:49340b34...) | 5.14.0 | GPL-2.0-only | Shipped separate internal-only |
-| `pacu_action` | `pwnix-cloud-tools:local` | 1.7.0 | BSD-3-Clause | Shipped; lab-cloud |
+| `pacu_action` | `pwnix-cloud-tools:local` | 1.7.0 | BSD-3-Clause | Shipped; reads `cloud_read`, mutating actions lab-cloud |
 | `stratus_run` | `pwnix-cloud-tools:local` | 2.39.0 | Apache-2.0 | Shipped; lab-cloud, always `--cleanup` |
 | `cloud_enum_scan` | `pwnix-cloud-tools:local` | 0.9 | MIT | Shipped; credential-free OSINT |
 
@@ -110,16 +127,27 @@ ScoutSuite.
 
 ## Cloud Runtime, Findings, Cleanup and Playbook
 
-- `internal/cloud.Runtime` validates broker scope/approval, enforces caps
+- `internal/cloud.Runtime` validates broker scope/approval (all approval
+  binding fields prevalidated before consume), enforces caps
   (`cloud_resources`, `actions`, usage check; `cap_reached` + fail-closed counter
-  errors), injects broker material transiently through the M7 cloud runner,
-  redacts output, and adapts `KindCloud` runtime lifecycle/reconcile.
-- `internal/cloud.FindingsHook` converts normalized parser output into
-  candidate canonical findings, untrusted evidence, `cloud_resources` rows, and
-  (for write actions) ATT&CK steps via `attack.Recorder`; it never auto-verifies.
+  errors), pushes the rtguard cloud scope/allowlist snapshot, injects broker
+  material plus the `proxy-url` secret file and ProxyHosts metadata transiently
+  through the M7 cloud runner, redacts output, and implements the U1
+  `KindCloud` runtime lifecycle/reconcile; production `rtw` wires it as
+  `Runtimes["cloud"]` and fails closed on missing guard/broker/runner.
+- Production `toolexec.Executor` wires shared V2 `Caps` + `CloudFindings`;
+  `executeCloud` records canonical candidate findings, untrusted evidence,
+  `cloud_resources` and (write) ATT&CK steps through
+  `cloud.FindingsHook.RecordCloudFindings` and fails closed when the hook is
+  absent. `CloudToolRunSpec` carries `NodeID` for `rt.node` labels.
 - `internal/cloud.CleanupExecutor` implements `CleanupKindCloudResource`,
-  deletes only tagged/tracked resources, verifies absence, updates status
-  `deleted`, and returns a redacted attestation artifact.
+  deletes only tagged/tracked resources by exact ID/ARN, verifies absence,
+  updates status `deleted` with `CleanupActionID`, redacts persisted resource
+  fields/tags, and returns a redacted attestation artifact. Provider backend is
+  an explicit authenticated `ProviderClient` contract; production wiring has no
+  real AWS/Azure/GCP implementation and fails closed, while
+  `HTTPProviderClient` is loopback fake-provider only. `ListTaggedOrphan` is
+  metadata-only (no decrypt/`secret_uses`).
 - Playbook `cloud-audit-emulation` maps T1526/T1078.004/T1530/T1537 with
   cloud tool allowlists, cleanup/detection guidance, and runtime
   `provider/account/region/credential_ref` parameters (vault IDs only).
@@ -130,6 +158,9 @@ ScoutSuite.
 - Live LocalStack smoke and live dind tool builds remain gated by
   `PWNIX_LAB_CLOUD_LIVE=1`, `PWNIX_LAB_CLOUD_LOCALSTACK=1`,
   `PWNIX_M7_LAB_SMOKE=1`, `PWNIX_TOOLS_BUILD_LIVE=1`; unset tests print
-  explicit `t.Skip` reasons and are never reported as passed.
+  explicit `t.Skip` reasons and are never reported as passed. The live Go test
+  validates LocalStack health + vault materialization only; real provider
+  cleanup remains unsupported/fail-closed (fake-provider cleanup attestation is
+  unit-tested).
 - Normal Go tests use httptest fake providers and in-process fixtures; no live
   AWS/Azure/GCP calls are made.

@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"pwnix/internal/cloudtools"
 	"pwnix/internal/domain"
 	"pwnix/internal/policy"
 	"pwnix/internal/scope"
@@ -386,9 +388,24 @@ func (b *Broker) resolveVaultScope(ctx context.Context, engagementID, credential
 		return out, nil, fmt.Errorf("%w: %s", ErrCloudScopeDenied, dec.Reason)
 	}
 	rules, err := b.Store.ListScopeRules(ctx, engagementID)
-	if err == nil && len(rules) > 0 {
-		if _, cerr := scope.Compile(rules); cerr != nil {
+	if err != nil {
+		return out, nil, fmt.Errorf("%w: engagement scope rules unavailable", ErrCloudScopeDenied)
+	}
+	if len(rules) > 0 {
+		matcher, cerr := scope.Compile(rules)
+		if cerr != nil {
 			return out, nil, fmt.Errorf("%w: engagement scope rules are invalid", ErrCloudScopeDenied)
+		}
+		parsedEndpoint, perr := parseEndpointURL(endpoint)
+		if perr != nil {
+			return out, nil, fmt.Errorf("%w: resolved endpoint is invalid for scope rules", ErrEndpointDenied)
+		}
+		portNum, aerr := strconv.Atoi(endpointPort(parsedEndpoint))
+		if aerr != nil {
+			return out, nil, fmt.Errorf("%w: resolved endpoint port is invalid", ErrEndpointDenied)
+		}
+		if res := matcher.CheckHost(parsedEndpoint.hostLower, portNum); !res.Allowed || res.Excluded || res.PortDenied {
+			return out, nil, fmt.Errorf("%w: resolved endpoint is not allowed by engagement scope rules", ErrEndpointDenied)
 		}
 	}
 	cloudAccountID := scopeRow.LegacyCloudAccountID
@@ -463,8 +480,12 @@ func ValidateTargets(rules []domain.ScopeRule, assets []domain.Asset, targets []
 		}
 	}
 	for _, target := range targets {
-		if !domain.CloudProvider(target.Provider).Valid() || strings.TrimSpace(target.Account) == "" {
+		if !domain.CloudProvider(target.Provider).Valid() || strings.TrimSpace(target.Account) == "" ||
+			target.Account != strings.TrimSpace(target.Account) {
 			return fmt.Errorf("%w: target provider/account is invalid", ErrCloudScopeDenied)
+		}
+		if !cloudtools.ValidRegion(target.Region) {
+			return fmt.Errorf("%w: target region is invalid", ErrCloudScopeDenied)
 		}
 		matchedAsset := false
 		for _, asset := range assets {
@@ -504,6 +525,9 @@ func ValidateTargets(rules []domain.ScopeRule, assets []domain.Asset, targets []
 		if !matchedAsset {
 			return fmt.Errorf("%w: target is not in cloud topology scope", ErrCloudScopeDenied)
 		}
+		if matcher != nil && strings.TrimSpace(target.Endpoint) == "" {
+			return fmt.Errorf("%w: target endpoint is required when engagement scope rules exist", ErrEndpointDenied)
+		}
 		if target.Endpoint != "" {
 			parsed, err := parseEndpointURL(target.Endpoint)
 			if err != nil {
@@ -512,12 +536,11 @@ func ValidateTargets(rules []domain.ScopeRule, assets []domain.Asset, targets []
 			if matcher != nil {
 				allowed := false
 				port := endpointPort(parsed)
-				portNum := 0
-				for _, r := range port {
-					portNum = portNum*10 + int(r-'0')
-				}
-				if res := matcher.CheckHost(parsed.hostLower, portNum); res.Allowed && !res.Excluded && !res.PortDenied {
-					allowed = true
+				portNum, convErr := strconv.Atoi(port)
+				if convErr == nil {
+					if res := matcher.CheckHost(parsed.hostLower, portNum); res.Allowed && !res.Excluded && !res.PortDenied {
+						allowed = true
+					}
 				}
 				if !allowed {
 					return fmt.Errorf("%w: target endpoint is not in scope rules", ErrCloudScopeDenied)

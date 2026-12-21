@@ -71,6 +71,34 @@ func (c *countingCloudBackend) setFailDecrypt(v bool) {
 	c.mu.Unlock()
 }
 
+type fakeCloudFindingsRecorder struct {
+	mu     sync.Mutex
+	inputs []CloudFindingsInput
+	err    error
+}
+
+func (f *fakeCloudFindingsRecorder) RecordCloudFindings(_ context.Context, in CloudFindingsInput) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	copied := in
+	if in.Parsed != nil {
+		cp := *in.Parsed
+		copied.Parsed = &cp
+	}
+	copied.ParsedJSON = append([]byte(nil), in.ParsedJSON...)
+	f.inputs = append(f.inputs, copied)
+	return nil
+}
+
+func (f *fakeCloudFindingsRecorder) recorded() []CloudFindingsInput {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]CloudFindingsInput(nil), f.inputs...)
+}
+
 type fakeCloudRunner struct {
 	mu           sync.Mutex
 	networkCalls []networkCall
@@ -189,6 +217,7 @@ func newCloudHarness(t *testing.T) *cloudHarness {
 	h.ex.CloudBroker = broker
 	h.ex.CloudRunner = runner
 	h.ex.CloudSettings = h.records
+	h.ex.CloudFindings = &fakeCloudFindingsRecorder{}
 	ch := &cloudHarness{
 		harness: h, broker: broker, counter: counter, runner: runner,
 		sealer: sealer, account: account, cred: cred, settings: settings,
@@ -437,6 +466,8 @@ func TestM7CloudApprovalPreviewAndHashBinding(t *testing.T) {
 			CredentialID:      ch.cred.ID,
 			CredentialType:    cloudbroker.CredentialTypeAWSAccessKey,
 			SecretSet:         true,
+			ReadOnly:          false,
+			AllowedActions:    []string{"cloud_read", "cloud_write"},
 		},
 		RatePolicy: ch.settings.RateLimit,
 	}
@@ -525,6 +556,12 @@ func TestM7CloudApprovalPreviewAndHashBinding(t *testing.T) {
 		"image_digest": func(in *cloudApprovalBindingInput) { in.ImageDigest = "sha256:other" },
 		"rate_policy":  func(in *cloudApprovalBindingInput) { in.RatePolicy.Burst = 21 },
 		"proxy_hosts":  func(in *cloudApprovalBindingInput) { in.ProxyHosts = []string{"iam.amazonaws.com"} },
+		"read_only_scope": func(in *cloudApprovalBindingInput) {
+			copyP := *in.Preview
+			copyP.ReadOnly = true
+			copyP.AllowedActions = []string{"cloud_read"}
+			in.Preview = &copyP
+		},
 	}
 	for name, mutate := range mutators {
 		t.Run("hash/"+name, func(t *testing.T) {
@@ -569,6 +606,10 @@ func TestM7CloudApprovalPreviewAndHashBinding(t *testing.T) {
 			"endpoint":              "https://sts.amazonaws.com",
 			"credential_ref":        ch.cred.ID,
 			"lab_cloud_required":    "false",
+			"read_only":             "false",
+			"allowed_actions":       "cloud_read,cloud_write",
+			"projects":              "",
+			"scopes":                "",
 		},
 	})
 	require.NoError(t, err)
@@ -1116,9 +1157,9 @@ func cloudtoolsResearchHosts() []string {
 }
 
 func TestM7CloudLabProfileAndSettingsGates(t *testing.T) {
-	t.Run("pacu denied without lab profile in engagement policy", func(t *testing.T) {
+	t.Run("pacu mutating denied without lab profile in engagement policy", func(t *testing.T) {
 		ch := newCloudHarness(t)
-		_, err := ch.ex.Execute(ch.ctx, ch.pacuRequest("", "whoami"))
+		_, err := ch.ex.Execute(ch.ctx, ch.pacuRequest("", "iam_backdoor_users_keys"))
 		require.ErrorIs(t, err, ErrDenied)
 		decrypts, uses := ch.counter.counts()
 		require.Zero(t, decrypts)
@@ -1127,13 +1168,13 @@ func TestM7CloudLabProfileAndSettingsGates(t *testing.T) {
 		require.NotEmpty(t, events)
 		require.Contains(t, events[len(events)-1].PayloadJSON, "policy_denied")
 	})
-	t.Run("pacu denied when global lab settings missing profile", func(t *testing.T) {
+	t.Run("pacu mutating denied when global lab settings missing profile", func(t *testing.T) {
 		ch := newCloudHarness(t)
 		ch.policy.LabProfiles = []string{"lab-cloud"}
 		ch.settings.LabCloudEnabled = true
 		require.NoError(t, ch.records.UpsertCloudSettings(ch.ctx, ch.settings))
 		// AllowedLabProfiles default [] -> fail closed.
-		_, err := ch.ex.Execute(ch.ctx, ch.pacuRequest("", "whoami"))
+		_, err := ch.ex.Execute(ch.ctx, ch.pacuRequest("", "iam_backdoor_users_keys"))
 		require.ErrorIs(t, err, ErrDenied)
 		events := ch.eventsByKind(t, "cloud_scope_denied")
 		require.NotEmpty(t, events)
@@ -1142,7 +1183,7 @@ func TestM7CloudLabProfileAndSettingsGates(t *testing.T) {
 		require.Zero(t, decrypts)
 		require.Zero(t, uses)
 	})
-	t.Run("pacu denied when cloud lab_cloud_enabled false", func(t *testing.T) {
+	t.Run("pacu mutating denied when cloud lab_cloud_enabled false", func(t *testing.T) {
 		ch := newCloudHarness(t)
 		ch.policy.LabProfiles = []string{"lab-cloud"}
 		ch.settings.LabCloudEnabled = false
@@ -1150,7 +1191,7 @@ func TestM7CloudLabProfileAndSettingsGates(t *testing.T) {
 		require.NoError(t, ch.records.UpsertLabSettings(ch.ctx, domain.LabSettings{
 			AllowedLabProfiles: []string{"lab-cloud"}, UpdatedAt: ch.clock.Now(),
 		}))
-		_, err := ch.ex.Execute(ch.ctx, ch.pacuRequest("", "whoami"))
+		_, err := ch.ex.Execute(ch.ctx, ch.pacuRequest("", "iam_backdoor_users_keys"))
 		require.ErrorIs(t, err, ErrDenied)
 		events := ch.eventsByKind(t, "cloud_scope_denied")
 		require.NotEmpty(t, events)
@@ -1161,7 +1202,8 @@ func TestM7CloudLabProfileAndSettingsGates(t *testing.T) {
 	})
 	t.Run("pacu read and mutating policies resolve", func(t *testing.T) {
 		ch := newCloudHarness(t)
-		ch.enableLabCloud(t)
+		// Pacu read actions are not lab-only per spec; they resolve cloud_read
+		// without requiring the lab-cloud profile.
 		_, err := ch.ex.Execute(ch.ctx, ch.pacuRequest("", "whoami"))
 		var are *ApprovalRequiredError
 		require.ErrorAs(t, err, &are)
@@ -1169,9 +1211,10 @@ func TestM7CloudLabProfileAndSettingsGates(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(are.Approval.ProposedActionJSON), &proposed))
 		require.Equal(t, "cloud_read", proposed["approval_class"])
 		require.Equal(t, "medium", proposed["risk"])
-		require.Equal(t, "lab-cloud", proposed["lab_profile"])
-		require.Equal(t, true, proposed["lab_only"])
+		require.NotContains(t, proposed, "lab_profile")
+		require.NotContains(t, proposed, "lab_only")
 
+		ch.enableLabCloud(t)
 		_, err = ch.ex.Execute(ch.ctx, ch.pacuRequest("", "iam_backdoor_users_keys"))
 		require.ErrorAs(t, err, &are)
 		require.NoError(t, json.Unmarshal([]byte(are.Approval.ProposedActionJSON), &proposed))
@@ -1179,6 +1222,7 @@ func TestM7CloudLabProfileAndSettingsGates(t *testing.T) {
 		require.Equal(t, "high", proposed["risk"])
 		require.Equal(t, "lab-cloud", proposed["lab_profile"])
 		require.Equal(t, true, proposed["lab_only"])
+		require.Equal(t, "cloud_lab", proposed["network_mode"])
 
 		_, err = ch.ex.Execute(ch.ctx, ch.stratusRequest(""))
 		require.ErrorAs(t, err, &are)

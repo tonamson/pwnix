@@ -259,6 +259,10 @@ type Executor struct {
 	// CloudSettings reads global cloud settings (fail-closed when unavailable).
 	// When nil, the executor store is used.
 	CloudSettings CloudSettingsReader
+	// CloudFindings persists canonical findings/evidence/cloud_resources/ATT&CK
+	// steps from normalized cloud output. Nil fails closed after a successful
+	// cloud tool run.
+	CloudFindings CloudFindingsRecorder
 	// LabRunner runs hardened ephemeral Phase 3 lab tool containers on
 	// internal lab networks. When nil, the sandbox runner is asserted to
 	// Phase3ToolRunner.

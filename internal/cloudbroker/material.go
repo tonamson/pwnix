@@ -59,9 +59,13 @@ type MaterializeInput struct {
 	ImageDigest    string
 	NetworkMode    string
 	SegmentID      string
-	ArgsJSON       []byte
-	ApprovalID     string
-	ApprovalHash   string
+	// LabProfile/LabOnly carry the effective tool action policy bound into
+	// the cloud_action approval payload hash.
+	LabProfile   string
+	LabOnly      bool
+	ArgsJSON     []byte
+	ApprovalID   string
+	ApprovalHash string
 }
 
 // MaterializePreview is the non-secret preview returned by ValidateMaterialize
@@ -177,7 +181,23 @@ func (b *Broker) resolveMaterialScope(ctx context.Context, input MaterializeInpu
 		}
 	}
 	sc.Regions = append([]string(nil), sc.Regions...)
+	if input.Write {
+		if sc.ReadOnly || !containsScopeAction(sc.AllowedActions, "cloud_write") {
+			return Scope{}, fmt.Errorf("%w: cloud credential scope is read-only", ErrCloudScopeDenied)
+		}
+	} else if len(sc.AllowedActions) > 0 && !containsScopeAction(sc.AllowedActions, "cloud_read") {
+		return Scope{}, fmt.Errorf("%w: cloud credential scope does not allow cloud_read", ErrCloudScopeDenied)
+	}
 	return sc, nil
+}
+
+func containsScopeAction(actions []string, want string) bool {
+	for _, action := range actions {
+		if action == want {
+			return true
+		}
+	}
+	return false
 }
 
 func materialApprovalPayload(input MaterializeInput, sc Scope, actionClass, risk, region string) (map[string]any, error) {
@@ -193,11 +213,15 @@ func materialApprovalPayload(input MaterializeInput, sc Scope, actionClass, risk
 	}
 	return map[string]any{
 		"engagement_id":         input.EngagementID,
+		"run_id":                input.RunID,
+		"node_id":               input.NodeID,
 		"tool":                  input.Tool,
 		"action_key":            input.ActionKey,
 		"action_class":          actionClass,
 		"risk":                  risk,
 		"write":                 input.Write,
+		"lab_profile":           input.LabProfile,
+		"lab_only":              input.LabOnly,
 		"credential_ref":        sc.CredentialRef,
 		"cloud_account_id":      sc.CloudAccountID,
 		"provider":              string(sc.Provider),
@@ -208,6 +232,7 @@ func materialApprovalPayload(input MaterializeInput, sc Scope, actionClass, risk
 		"projects":              sc.Projects,
 		"scopes":                sc.Scopes,
 		"read_only":             sc.ReadOnly,
+		"allowed_actions":       sc.AllowedActions,
 		"credential_type":       sc.CredentialType,
 		"credential_version":    sc.Version,
 		"credential_updated_at": sc.UpdatedAt.UTC().Format(time.RFC3339Nano),
@@ -353,6 +378,59 @@ func (b *Broker) ValidateMaterialize(ctx context.Context, input MaterializeInput
 	return b.prepareMaterialPreview(ctx, input, true)
 }
 
+// validateMaterialApproval performs all ownership/binding/lifecycle checks
+// before ConsumeApproval so an invalid, wrong-run/node, expired, pending,
+// consumed or kind-mismatched approval is rejected without burning the row.
+func validateMaterialApproval(ctx context.Context, b *Broker, input MaterializeInput, expectedHash string) error {
+	approvalID := strings.TrimSpace(input.ApprovalID)
+	if approvalID == "" {
+		return fmt.Errorf("%w: approval id is required", store.ErrApprovalInvalid)
+	}
+	approval, err := b.Store.GetApproval(ctx, approvalID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("%w: approval %s not found", store.ErrApprovalInvalid, approvalID)
+		}
+		return fmt.Errorf("%w: load approval: %v", store.ErrApprovalInvalid, err)
+	}
+	if approval == nil {
+		return fmt.Errorf("%w: approval %s not found", store.ErrApprovalInvalid, approvalID)
+	}
+	switch approval.Status {
+	case domain.ApprovalApproved:
+	case domain.ApprovalExpired:
+		return fmt.Errorf("%w: approval %s is expired", store.ErrApprovalExpired, approvalID)
+	default:
+		return fmt.Errorf("%w: approval %s is %s", store.ErrApprovalInvalid, approvalID, approval.Status)
+	}
+	if !approval.ConsumedAt.IsZero() || strings.TrimSpace(approval.ConsumedRef) != "" {
+		return fmt.Errorf("%w: approval %s", store.ErrApprovalConsumed, approvalID)
+	}
+	if !approval.ExpiresAt.IsZero() && !approval.ExpiresAt.After(b.now()) {
+		return fmt.Errorf("%w: approval %s", store.ErrApprovalExpired, approvalID)
+	}
+	if approval.ApprovalKind != domain.ApprovalKindCloudAction {
+		return fmt.Errorf("%w: approval kind mismatch", store.ErrApprovalInvalid)
+	}
+	if approval.EngagementID != input.EngagementID {
+		return fmt.Errorf("%w: approval engagement mismatch", store.ErrApprovalInvalid)
+	}
+	if approval.RunID != input.RunID {
+		return fmt.Errorf("%w: approval run mismatch", store.ErrApprovalInvalid)
+	}
+	if approval.NodeID != input.NodeID {
+		return fmt.Errorf("%w: approval node mismatch", store.ErrApprovalInvalid)
+	}
+	expectedHash = strings.TrimSpace(expectedHash)
+	if expectedHash == "" || approval.InvocationHash == "" || approval.InvocationHash != expectedHash {
+		return fmt.Errorf("%w: approval hash mismatch", store.ErrApprovalHashMismatch)
+	}
+	if submitted := strings.TrimSpace(input.ApprovalHash); submitted == "" || submitted != expectedHash {
+		return fmt.Errorf("%w: approval hash mismatch", store.ErrApprovalHashMismatch)
+	}
+	return nil
+}
+
 // Materialize consumes any required single-use approval atomically, resolves
 // the credential from U1 vault at execution time, records secret_uses and an
 // audit event, and returns transient runtime-only material. On every failure
@@ -400,6 +478,9 @@ func (b *Broker) Materialize(ctx context.Context, input MaterializeInput) (*Clou
 		if strings.TrimSpace(input.ApprovalHash) == "" || strings.TrimSpace(input.ApprovalHash) != preview.ApprovalHash {
 			return nil, fmt.Errorf("%w: cloud materialize approval hash mismatch", store.ErrApprovalHashMismatch)
 		}
+		if err := validateMaterialApproval(ctx, b, input, preview.ApprovalHash); err != nil {
+			return nil, err
+		}
 		ref := strings.TrimSpace(input.InvocationID)
 		if ref == "" {
 			ref = "cloud_materialize:" + input.CredentialRef
@@ -410,6 +491,9 @@ func (b *Broker) Materialize(ctx context.Context, input MaterializeInput) (*Clou
 		}
 		if approval.EngagementID != "" && approval.EngagementID != input.EngagementID {
 			return nil, fmt.Errorf("%w: approval engagement mismatch", store.ErrApprovalInvalid)
+		}
+		if approval.RunID != input.RunID || approval.NodeID != input.NodeID {
+			return nil, fmt.Errorf("%w: approval run/node mismatch", store.ErrApprovalInvalid)
 		}
 		if approval.ApprovalKind != domain.ApprovalKindCloudAction {
 			return nil, fmt.Errorf("%w: approval kind mismatch", store.ErrApprovalInvalid)
@@ -624,7 +708,8 @@ func (b *Broker) appendCloudAuditEvent(ctx context.Context, runID, nodeID, kind 
 }
 
 // Revoke revokes a vault-backed cloud credential and emits an audit event.
-func (b *Broker) Revoke(ctx context.Context, credentialRef string) error {
+// Optional engagementID scopes the ownership check to the caller engagement.
+func (b *Broker) Revoke(ctx context.Context, credentialRef string, engagementIDs ...string) error {
 	if b == nil || b.Store == nil || b.Vault == nil {
 		return errors.New("vault-backed cloud broker is not configured")
 	}
@@ -634,6 +719,13 @@ func (b *Broker) Revoke(ctx context.Context, credentialRef string) error {
 	cred, err := b.Store.GetCredential(ctx, credentialRef)
 	if err != nil || cred == nil || cred.Kind != domain.CredentialCloud {
 		return fmt.Errorf("%w: cloud credential unavailable", ErrCredentialUnavailable)
+	}
+	if len(engagementIDs) > 0 && strings.TrimSpace(engagementIDs[0]) != cred.EngagementID {
+		return fmt.Errorf("%w: cloud credential unavailable", ErrCredentialUnavailable)
+	}
+	scopeRow, serr := b.Store.GetCloudAccountScope(ctx, credentialRef)
+	if serr != nil || scopeRow == nil || scopeRow.EngagementID != cred.EngagementID {
+		return fmt.Errorf("%w: cloud account scope unavailable", ErrCredentialUnavailable)
 	}
 	if cred.Status != domain.CredentialStatusRevoked {
 		if err := b.Vault.Revoke(ctx, credentialRef); err != nil {
@@ -654,14 +746,15 @@ func (b *Broker) Revoke(ctx context.Context, credentialRef string) error {
 
 // Rotate re-seals the existing secret and bumps metadata version/updated_at,
 // invalidating prior approval hashes bound to the old version/timestamp.
-func (b *Broker) Rotate(ctx context.Context, credentialRef string) (*RotationResult, error) {
-	return b.RotateWithSecret(ctx, credentialRef, nil)
+// Optional engagementID scopes the ownership check to the caller engagement.
+func (b *Broker) Rotate(ctx context.Context, credentialRef string, engagementIDs ...string) (*RotationResult, error) {
+	return b.RotateWithSecret(ctx, credentialRef, nil, engagementIDs...)
 }
 
 // RotateWithSecret rotates with an optional replacement secret JSON. When
 // newSecretJSON is nil the existing validated secret is re-sealed with a fresh
 // nonce and a new version.
-func (b *Broker) RotateWithSecret(ctx context.Context, credentialRef string, newSecretJSON []byte) (*RotationResult, error) {
+func (b *Broker) RotateWithSecret(ctx context.Context, credentialRef string, newSecretJSON []byte, engagementIDs ...string) (*RotationResult, error) {
 	if b == nil || b.Store == nil || b.Vault == nil {
 		return nil, errors.New("vault-backed cloud broker is not configured")
 	}
@@ -672,16 +765,22 @@ func (b *Broker) RotateWithSecret(ctx context.Context, credentialRef string, new
 	if err != nil || cred == nil || cred.Kind != domain.CredentialCloud {
 		return nil, fmt.Errorf("%w: cloud credential unavailable", ErrCredentialUnavailable)
 	}
+	if len(engagementIDs) > 0 && strings.TrimSpace(engagementIDs[0]) != cred.EngagementID {
+		return nil, fmt.Errorf("%w: cloud credential unavailable", ErrCredentialUnavailable)
+	}
 	if cred.Status != domain.CredentialStatusActive {
 		return nil, fmt.Errorf("%w: cloud credential is not active", ErrCredentialUnavailable)
 	}
 	scopeRow, err := b.Store.GetCloudAccountScope(ctx, credentialRef)
-	if err != nil || scopeRow == nil {
+	if err != nil || scopeRow == nil || scopeRow.EngagementID != cred.EngagementID {
 		return nil, fmt.Errorf("%w: cloud account scope unavailable", ErrCredentialUnavailable)
 	}
 	meta, err := parseVaultCredentialMetadata(cred.MetadataJSON)
 	if err != nil {
 		return nil, fmt.Errorf("%w: cloud credential metadata is invalid", ErrCredentialUnavailable)
+	}
+	if meta.Provider != domain.CloudProvider(scopeRow.Provider) || meta.AccountID != scopeRow.AccountID {
+		return nil, fmt.Errorf("%w: cloud credential metadata does not match scope", ErrCredentialUnavailable)
 	}
 	secret := newSecretJSON
 	if secret == nil {

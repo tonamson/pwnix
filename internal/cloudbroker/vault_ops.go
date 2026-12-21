@@ -44,12 +44,20 @@ func (b *Broker) addVaultCredential(ctx context.Context, input AddCredentialInpu
 	}
 	var legacyAcct *domain.CloudAccount
 	if input.CloudAccountID != "" {
-		if acct, err := b.Store.GetCloudAccount(ctx, input.CloudAccountID); err == nil && acct != nil && acct.EngagementID == input.EngagementID {
-			if !acct.Enabled {
-				return nil, fmt.Errorf("%w: cloud account is disabled", ErrAccountDenied)
+		acct, err := b.Store.GetCloudAccount(ctx, input.CloudAccountID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, fmt.Errorf("%w: %w: cloud account not found", ErrAccountDenied, store.ErrNotFound)
 			}
-			legacyAcct = acct
+			return nil, err
 		}
+		if acct == nil || acct.EngagementID != input.EngagementID {
+			return nil, fmt.Errorf("%w: %w: cloud account does not belong to engagement", ErrAccountDenied, store.ErrNotFound)
+		}
+		if !acct.Enabled {
+			return nil, fmt.Errorf("%w: cloud account is disabled", ErrAccountDenied)
+		}
+		legacyAcct = acct
 	}
 	provider := input.Provider
 	if provider == "" {
@@ -62,6 +70,9 @@ func (b *Broker) addVaultCredential(ctx context.Context, input AddCredentialInpu
 	}
 	if !provider.Valid() {
 		return nil, validationErr(errors.New("cloud credential provider is required"))
+	}
+	if legacyAcct != nil && provider != legacyAcct.Provider {
+		return nil, fmt.Errorf("%w: cloud account provider does not match credential", ErrAccountDenied)
 	}
 	accountID := strings.TrimSpace(input.AccountID)
 	if accountID == "" {
@@ -288,6 +299,7 @@ func (b *Broker) previewVaultScope(ctx context.Context, input PreviewInput) (*Sc
 		Provider:       input.Provider,
 		Region:         input.RequestedRegion,
 		Tool:           input.Tool,
+		Write:          input.Write,
 	})
 	if err != nil {
 		return nil, err
@@ -310,6 +322,10 @@ func (b *Broker) previewVaultScope(ctx context.Context, input PreviewInput) (*Sc
 			CredentialUpdatedAt: sc.UpdatedAt,
 			SecretSet:           true,
 			LabCloudRequired:    sc.LabCloudRequired,
+			ReadOnly:            sc.ReadOnly,
+			AllowedActions:      append([]string(nil), sc.AllowedActions...),
+			Projects:            append([]string(nil), sc.Projects...),
+			Scopes:              append([]string(nil), sc.Scopes...),
 		},
 		RatePolicy: sc.RatePolicy,
 	}, nil
@@ -331,7 +347,7 @@ func (b *Broker) resolveVaultLease(ctx context.Context, input ResolveInput) (*Le
 		CloudAccountID: input.CloudAccountID,
 		Provider:       input.Provider,
 		Region:         input.Region,
-		Write:          false,
+		Write:          input.Write,
 		Tool:           input.Purpose,
 	})
 	if err != nil {

@@ -89,11 +89,11 @@ func TestM7CloudManifestsPresentFieldsAndLicenses(t *testing.T) {
 			usesCreds: true, approval: "cloud_read",
 		},
 		"pacu_action": {
-			class: "cloud", risk: "medium", network: "cloud_lab",
+			class: "cloud", risk: "medium", network: "cloud",
 			image: "pwnix-cloud-tools:local", binary: "/usr/local/bin/pwnix-pacu",
 			parser: "pacu-json", roles: []string{"exploit"},
 			license: "BSD-3-Clause", licenseNote: "Pacu upstream RhinoSecurityLabs/pacu LICENSE (BSD-3-Clause); pinned release version recorded in image labels",
-			usesCreds: true, approval: "cloud_read", labProfile: "lab-cloud", labOnly: true,
+			usesCreds: true, approval: "cloud_read",
 		},
 		"stratus_run": {
 			class: "cloud", risk: "high", network: "cloud_lab",
@@ -305,17 +305,20 @@ func TestM7CloudActionPolicyResolution(t *testing.T) {
 		require.NoError(t, err, action)
 		require.Equal(t, action, got.ActionKey)
 		require.Equal(t, "cloud", got.Class)
-		require.Equal(t, "lab-cloud", got.LabProfile, action)
-		require.True(t, got.LabOnly, action)
-		require.Equal(t, "cloud_lab", got.NetworkMode, action)
 		require.Equal(t, "pwnix-cloud-tools:local", got.ImageRef, action)
 		require.True(t, got.RequiresApproval, action)
 		if cloudtools.IsPacuMutating(action) {
 			require.Equal(t, "cloud_write", got.ApprovalClass, action)
 			require.Equal(t, "high", got.Risk, action)
+			require.Equal(t, "lab-cloud", got.LabProfile, action)
+			require.True(t, got.LabOnly, action)
+			require.Equal(t, "cloud_lab", got.NetworkMode, action)
 		} else {
 			require.Equal(t, "cloud_read", got.ApprovalClass, action)
 			require.Equal(t, "medium", got.Risk, action)
+			require.Empty(t, got.LabProfile, action)
+			require.False(t, got.LabOnly, action)
+			require.Equal(t, "cloud", got.NetworkMode, action)
 		}
 	}
 

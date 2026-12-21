@@ -57,7 +57,7 @@
     ]
   },
   "risk": "medium",
-  "network_mode": "cloud_lab",
+  "network_mode": "cloud",
   "output_parser": "pacu-json",
   "allowed_roles": [
     "exploit"
@@ -86,19 +86,26 @@
   "action_policy": {
     "iam_backdoor_users_keys": {
       "approval_class": "cloud_write",
-      "risk": "high"
+      "risk": "high",
+      "lab_profile": "lab-cloud",
+      "lab_only": true,
+      "network_mode": "cloud_lab"
     },
     "iam_backdoor_assume_role": {
       "approval_class": "cloud_write",
-      "risk": "high"
+      "risk": "high",
+      "lab_profile": "lab-cloud",
+      "lab_only": true,
+      "network_mode": "cloud_lab"
     },
     "lambda_backdoor_new_roles": {
       "approval_class": "cloud_write",
-      "risk": "high"
+      "risk": "high",
+      "lab_profile": "lab-cloud",
+      "lab_only": true,
+      "network_mode": "cloud_lab"
     }
   },
-  "lab_profile": "lab-cloud",
-  "lab_only": true,
   "sandbox_limits": {
     "memory_bytes": 536870912,
     "nano_cpus": 0.5,

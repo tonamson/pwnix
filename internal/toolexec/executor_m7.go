@@ -208,6 +208,10 @@ func computeCloudApprovalHash(in cloudApprovalBindingInput) (string, error) {
 		extra["endpoint"] = in.Preview.Endpoint
 		extra["credential_ref"] = in.Preview.CredentialID
 		extra["lab_cloud_required"] = strconv.FormatBool(in.Preview.LabCloudRequired)
+		extra["read_only"] = strconv.FormatBool(in.Preview.ReadOnly)
+		extra["allowed_actions"] = strings.Join(in.Preview.AllowedActions, ",")
+		extra["projects"] = strings.Join(in.Preview.Projects, ",")
+		extra["scopes"] = strings.Join(in.Preview.Scopes, ",")
 	} else {
 		if v, ok := in.ArgsObj["credential_ref"].(string); ok {
 			credentialScope = v
@@ -249,6 +253,11 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 	if err != nil {
 		e.appendCloudEvent(ctx, req, nil, "cloud_scope_denied", map[string]any{"reason": "invalid_action_policy"})
 		return ExecuteResult{}, fmt.Errorf("%w: invalid action policy for %s: %v", ErrDenied, manifest.Name, err)
+	}
+	writeIntent, err := cloudActionWriteIntent(manifest, effective, argsObj)
+	if err != nil {
+		e.appendCloudEvent(ctx, req, nil, "cloud_scope_denied", map[string]any{"reason": "invalid_action_write_policy"})
+		return ExecuteResult{}, fmt.Errorf("%w: invalid action write intent for %s: %v", ErrDenied, manifest.Name, err)
 	}
 	limits, err := effectiveLimitsForManifest(manifest)
 	if err != nil {
@@ -373,11 +382,14 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 			RequestedRegion: requestedRegion,
 			Purpose:         purpose,
 			Tool:            manifest.Name,
+			Write:           writeIntent,
 		})
 		if err != nil {
 			kind := "cloud_credential_denied"
 			reason := "cloud_credential_preview_failed"
 			switch {
+			case errors.Is(err, cloudbroker.ErrCloudScopeDenied):
+				kind, reason = "cloud_scope_denied", "cloud_scope_read_only"
 			case errors.Is(err, cloudbroker.ErrEndpointDenied):
 				kind, reason = "cloud_scope_denied", "cloud_endpoint_denied"
 			case errors.Is(err, cloudbroker.ErrScopePreviewInvalid):
@@ -390,6 +402,9 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 			e.appendCloudEvent(ctx, req, nil, kind, map[string]any{
 				"reason": reason, "cloud_account_id": accountID, "credential_id": credentialRef,
 			})
+			if errors.Is(err, cloudbroker.ErrCloudScopeDenied) {
+				return ExecuteResult{}, fmt.Errorf("%w: %w: cloud scope preview denied", ErrDenied, err)
+			}
 			return ExecuteResult{}, fmt.Errorf("%w: %w: cloud scope preview denied", ErrDenied, ErrCredentialUnavailable)
 		}
 		if preview == nil || preview.CloudAccountID != accountID || preview.CredentialID != credentialRef ||
@@ -400,6 +415,19 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 				"reason": "cloud_preview_mismatch", "cloud_account_id": accountID, "credential_id": credentialRef,
 			})
 			return ExecuteResult{}, fmt.Errorf("%w: %w: cloud preview context mismatch", ErrDenied, ErrCredentialUnavailable)
+		}
+		if writeIntent {
+			if preview.ReadOnly || !containsString(preview.AllowedActions, "cloud_write") {
+				e.appendCloudEvent(ctx, req, nil, "cloud_scope_denied", map[string]any{
+					"reason": "cloud_scope_read_only", "cloud_account_id": accountID, "credential_id": credentialRef,
+				})
+				return ExecuteResult{}, fmt.Errorf("%w: %w: cloud credential scope is read-only or disallows cloud_write", ErrDenied, cloudbroker.ErrCloudScopeDenied)
+			}
+		} else if len(preview.AllowedActions) > 0 && !containsString(preview.AllowedActions, "cloud_read") {
+			e.appendCloudEvent(ctx, req, nil, "cloud_scope_denied", map[string]any{
+				"reason": "cloud_scope_action_denied", "cloud_account_id": accountID, "credential_id": credentialRef,
+			})
+			return ExecuteResult{}, fmt.Errorf("%w: %w: cloud credential scope disallows cloud_read", ErrDenied, cloudbroker.ErrCloudScopeDenied)
 		}
 		credentialType = preview.CredentialType
 		if strings.TrimSpace(preview.CredentialVersion) != "" {
@@ -586,8 +614,7 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 		if cerr := checkCap("", 0); cerr != nil {
 			return e.failCloudInvocation(ctx, inv, fmt.Errorf("%w: cloud cap check failed: %v", ErrDenied, cerr))
 		}
-		needsWrite := effective.ApprovalClass == "cloud_write" || manifest.Name == "stratus_run"
-		if needsWrite {
+		if writeIntent {
 			if cerr := checkCap(domain.CapMetricCloudResource, 1); cerr != nil {
 				return e.failCloudInvocation(ctx, inv, fmt.Errorf("%w: cloud resource cap failed: %v", ErrDenied, cerr))
 			}
@@ -651,6 +678,7 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 			Provider:         preview.Provider,
 			Region:           preview.Region,
 			Endpoint:         preview.Endpoint,
+			Write:            writeIntent,
 		})
 		if err != nil || lease == nil {
 			e.appendCloudEvent(ctx, req, &inv, "cloud_credential_denied", map[string]any{"reason": "lease_resolution_failed"})
@@ -748,6 +776,7 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 	spec := sandbox.CloudToolRunSpec{
 		EngagementID:     req.Engagement.ID,
 		RunID:            inv.RunID,
+		NodeID:           req.NodeID,
 		ToolInvocationID: inv.ID,
 		ContainerName:    "pwnix-cloud-" + shortID(inv.ID),
 		Image:            imageRef,
@@ -823,6 +852,11 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 		created = append(created, extra...)
 	}
 	postErr := errors.Join(artErr, formatErr)
+	if postErr == nil && result.ExitCode == 0 {
+		if hookErr := e.recordCloudFindings(ctx, req, &inv, manifest, argsObj, output, created, preview, writeIntent); hookErr != nil {
+			postErr = hookErr
+		}
+	}
 	if postErr != nil {
 		inv.Status = domain.InvocationFailed
 		inv.UpdatedAt = e.now()
@@ -842,6 +876,67 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, redactError(fmt.Errorf("toolexec: update cloud invocation: %w", err), redactor)
 	}
 	return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, nil
+}
+
+func (e *Executor) recordCloudFindings(
+	ctx context.Context,
+	req ExecuteRequest,
+	inv *domain.ToolInvocation,
+	manifest toolcatalog.Manifest,
+	argsObj map[string]any,
+	output string,
+	created []domain.Artifact,
+	preview *cloudbroker.ScopePreview,
+	writeIntent bool,
+) error {
+	if e.CloudFindings == nil {
+		e.appendCloudEvent(ctx, req, inv, "cloud_findings_failed", map[string]any{"reason": "cloud_findings_hook_not_configured"})
+		return fmt.Errorf("toolexec: cloud findings recorder is not configured")
+	}
+	var parsed CloudNormalizedOutput
+	if err := json.Unmarshal([]byte(output), &parsed); err != nil {
+		e.appendCloudEvent(ctx, req, inv, "cloud_findings_failed", map[string]any{"reason": "cloud_normalized_output_invalid"})
+		return fmt.Errorf("toolexec: cloud normalized output is invalid: %w", err)
+	}
+	techniqueID, _ := argsObj["technique_id"].(string)
+	if techniqueID == "" {
+		techniqueID, _ = argsObj["action"].(string)
+	}
+	provider, account, region := "", "", ""
+	if preview != nil {
+		provider = string(preview.Provider)
+		account = preview.ProviderAccountID
+		region = preview.Region
+	}
+	if account == "" {
+		account, _ = argsObj["account_id"].(string)
+	}
+	reserved := 0
+	if writeIntent && e.Caps != nil {
+		reserved = 1
+	}
+	in := CloudFindingsInput{
+		EngagementID:           req.Engagement.ID,
+		RunID:                  inv.RunID,
+		NodeID:                 inv.NodeID,
+		InvocationID:           inv.ID,
+		ArtifactID:             cloudFindingArtifactID(created, inv.StdoutArtifactID),
+		Tool:                   manifest.Name,
+		TechniqueID:            techniqueID,
+		Provider:               provider,
+		Account:                account,
+		Region:                 region,
+		Parsed:                 &parsed,
+		ParsedJSON:             []byte(output),
+		Write:                  writeIntent,
+		TrackCreated:           writeIntent,
+		ReservedCloudResources: reserved,
+	}
+	if err := e.CloudFindings.RecordCloudFindings(ctx, in); err != nil {
+		e.appendCloudEvent(ctx, req, inv, "cloud_findings_failed", map[string]any{"reason": "cloud_findings_record_failed"})
+		return fmt.Errorf("toolexec: record cloud findings: %w", err)
+	}
+	return nil
 }
 
 type cloudRequestPreview struct {
