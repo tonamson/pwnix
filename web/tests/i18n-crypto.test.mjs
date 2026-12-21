@@ -126,6 +126,14 @@ test('TestENVIKeyParity', () => {
     'waiverHint',
     'transfersHint',
     'verificationMode',
+    'signPreviewTitle',
+    'signPreviewHint',
+    'signPreviewButton',
+    'signPreviewError',
+    'signPreviewNotReady',
+    'signPreviewNoBroadcast',
+    'mainnetSignPreviewRequired',
+    'rawBinaryNotice',
   ]) {
     assert.ok(en.Crypto[key] && vi.Crypto[key], `Crypto.${key} exists`);
     assert.notEqual(en.Crypto[key], vi.Crypto[key], `Crypto.${key} translated`);
@@ -170,13 +178,32 @@ test('TestENVIKeyParity', () => {
     assert.notEqual(en.Platforms[key], vi.Platforms[key], `${status} label translated`);
     assert.ok(['success', 'warning', 'danger', 'info', 'neutral'].includes(capabilityStatusTone(status)));
   }
-  for (const status of ['signed', 'confirmed', 'partial', 'reverted']) {
+  for (const status of ['signed', 'confirmed', 'partial', 'reverted', 'denied']) {
     const key = statusLabelKey(status);
     assert.ok(key && en.Platforms[key] && vi.Platforms[key], `${status} label exists`);
     assert.notEqual(en.Platforms[key], vi.Platforms[key], `${status} label translated`);
   }
+  assert.equal(statusLabelKey('denied'), 'statusDenied');
+  assert.equal(capabilityStatusTone('denied'), 'danger');
+  // Every known status label resolves in both locales and never exposes a raw
+  // snake_case enum value.
+  for (const status of KNOWN_STATUS_VALUES) {
+    const key = statusLabelKey(status);
+    assert.ok(key, `${status} has a label key`);
+    assert.ok(en.Platforms[key] && vi.Platforms[key], `Platforms.${key} exists`);
+    assert.ok(!en.Platforms[key].includes('_'), `en.Platforms.${key} is localized`);
+    assert.ok(!vi.Platforms[key].includes('_'), `vi.Platforms.${key} is localized`);
+  }
   for (const status of CAPABILITY_STATUSES) {
     assert.ok(statusLabelKey(status), `${status} stays mapped`);
+  }
+
+  // Every evidence/key format label resolves in both locales.
+  for (const [format, key] of Object.entries(CRYPTO_KEY_FORMAT_LABEL_KEYS)) {
+    assert.ok(en.Crypto[key], `en.Crypto.${key} exists for ${format}`);
+    assert.ok(vi.Crypto[key], `vi.Crypto.${key} exists for ${format}`);
+    assert.ok(en.Crypto[key].trim().length > 0, `en.Crypto.${key} non-empty`);
+    assert.ok(vi.Crypto[key].trim().length > 0, `vi.Crypto.${key} non-empty`);
   }
 
   // V5 event labels exist in run.ts and both locales.

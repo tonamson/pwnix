@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {apiPaths} from '../lib/apiPaths.mjs';
 import {
+  CRYPTO_KEY_FORMAT_LABEL_KEYS,
   CRYPTO_SECRET_CLASSES,
+  decodeRawEvidenceBytes,
   evidenceCanReveal,
   evidenceClassOf,
   evidenceDisplayPreview,
@@ -42,27 +44,35 @@ test('TestEvidenceRawRevealRequiresClickAndNoStore', () => {
 
   const panel = read('../components/EvidencePanel.tsx');
   for (const marker of [
-    "export function EvidenceRevealControl({row, announce}: EvidenceRevealControlProps)",
-    "const [raw, setRaw] = useState<string | null>(null);",
+    'export function EvidenceRevealControl({',
+    'testIdPrefix = \'evidence\'',
+    'const [raw, setRaw] = useState<DecodedRawEvidence | null>(null);',
     'const canReveal = evidenceCanReveal(row);',
     'disabled={!canReveal || busy}',
     'onClick={() => void reveal()}',
     "getEvidenceRawForPurpose(row.id, 'ui_reveal')",
-    'const text = await blob.text();',
-    'setRaw(text);',
+    'const buffer = await blob.arrayBuffer();',
+    'decodeRawEvidenceBytes(new Uint8Array(buffer))',
+    'setRaw(decoded);',
     'raw === null ?',
     'raw !== null ?',
     'setRaw(null);',
     "t('rawTargetEvidence')",
     "t('rawPurposeNote')",
     "t('rawNoStoreNote')",
+    "t('rawBinaryNotice')",
     "t('evidenceAuditNotice')",
     "t('evidenceMaskedNotice')",
     "t('promotedLabSeed')",
     'evidenceRawNoticeKey(row)',
+    'CRYPTO_KEY_FORMAT_LABEL_KEYS',
+    'function formatText(value: string): string {',
+    'formatText(row.format)',
   ]) {
     assert.ok(panel.includes(marker), `EvidencePanel includes ${marker}`);
   }
+  assert.ok(!panel.includes('await blob.text()'), 'raw bytes are not decoded as lossy text');
+  assert.ok(!panel.includes('{row.format || \'N/A\'}'), 'evidence format is localized');
   assert.ok(!panel.includes('useEffect(() => {\n    void reveal'), 'reveal is never automatic');
   assert.ok(!panel.includes('autoReveal'));
   assert.ok(!panel.includes('localStorage'));
@@ -76,8 +86,42 @@ test('TestEvidenceRawRevealRequiresClickAndNoStore', () => {
   // Masked by default in list rows and explicit reveal control.
   assert.ok(panel.includes('const preview = evidenceDisplayPreview(row);'));
   assert.ok(panel.includes('data-testid={`evidence-masked-preview-${row.id}`}'));
-  assert.ok(panel.includes('data-testid={`evidence-reveal-${row.id}`}'));
-  assert.ok(panel.includes('data-testid={`evidence-raw-region-${row.id}`}'));
+  assert.ok(panel.includes('data-testid={`${testIdPrefix}-reveal-${row.id}`}'));
+  assert.ok(panel.includes('data-testid={`${testIdPrefix}-raw-region-${row.id}`}'));
+  assert.ok(panel.includes('data-testid={`${testIdPrefix}-raw-binary-${row.id}`}'));
+
+  // Duplicate reveal controls use distinct testids between findings and panel,
+  // and the notice is rendered once inside the control only.
+  const client = read('../components/CryptoProofClient.tsx');
+  assert.ok(client.includes('testIdPrefix="finding-evidence"'));
+  assert.ok(client.includes('<EvidencePanel\n                  engagementId={engagementId}'));
+  assert.ok(panel.includes('testIdPrefix="evidence"'));
+  assert.ok(!panel.includes('noticeKey ? (\n                        <p'), 'EvidencePanel does not repeat the notice');
+
+  // Every evidence format label resolves in EN and VI.
+  for (const [format, key] of Object.entries(CRYPTO_KEY_FORMAT_LABEL_KEYS)) {
+    assert.ok(en.Crypto[key], `en.Crypto.${key} exists for ${format}`);
+    assert.ok(vi.Crypto[key], `vi.Crypto.${key} exists for ${format}`);
+    assert.ok(en.Crypto[key].trim() && vi.Crypto[key].trim(), `${key} non-empty`);
+    assert.ok(!en.Crypto[key].includes('_'), `${key} is localized, not raw`);
+  }
+  assert.equal(en.Crypto.keyFormatEvmPrivateKey, 'EVM private key');
+  assert.equal(en.Crypto.formatBinary, 'Binary');
+  assert.ok(vi.Crypto.formatBinary !== en.Crypto.formatBinary);
+
+  // Binary bytes decode to lowercase hex; text bytes decode as UTF-8.
+  assert.deepEqual(decodeRawEvidenceBytes(new Uint8Array([0x00, 0x01, 0xff])), {
+    kind: 'binary',
+    encoding: 'hex',
+    text: '0001ff',
+  });
+  assert.deepEqual(decodeRawEvidenceBytes(new TextEncoder().encode('RAW TARGET EVIDENCE')), {
+    kind: 'text',
+    encoding: 'utf-8',
+    text: 'RAW TARGET EVIDENCE',
+  });
+  assert.equal(en.Crypto.rawBinaryNotice.length > 0, true);
+  assert.notEqual(en.Crypto.rawBinaryNotice, vi.Crypto.rawBinaryNotice);
 
   // Messages carry the audit/no-store copy and raw label.
   assert.equal(en.Crypto.revealRaw, 'Reveal raw evidence');

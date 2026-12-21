@@ -16,16 +16,19 @@ import {
   capabilityLabelKey,
   capabilitySkipRows,
   cryptoTriggersForProof,
+  decodeRawEvidenceBytes,
   evidenceCanReveal,
   evidenceClassOf,
   evidenceDisplayPreview,
   evidenceRawNoticeKey,
   findingEvidenceRow,
   isPromotedLabSeed,
+  mainnetSignPreviewComplete,
   previewFromPlan,
   previewSkipRows,
   proofActionAvailability,
   proofResultField,
+  signPreviewSummary,
   telegramDeliveryState,
   triggerMilestone,
 } from '../lib/cryptoUi.mjs';
@@ -72,6 +75,9 @@ test('TestPreviewMaskedEvidenceAndExplicitReveal', () => {
     "t('verificationMode')",
     "t('previewTitle')",
     'previewCryptoProof(',
+    'previewFromPlan(latestPlan)',
+    'planPreview?.fees',
+    'testIdPrefix="finding-evidence"',
   ]) {
     assert.ok(client.includes(marker), `CryptoProofClient includes ${marker}`);
   }
@@ -84,7 +90,7 @@ test('TestPreviewMaskedEvidenceAndExplicitReveal', () => {
   for (const marker of [
     'export function EvidenceRevealControl',
     "useTranslations('Crypto')",
-    'const [raw, setRaw] = useState<string | null>(null);',
+    'const [raw, setRaw] = useState<DecodedRawEvidence | null>(null);',
     'evidenceCanReveal(row)',
     'disabled={!canReveal || busy}',
     'onClick={() => void reveal()}',
@@ -96,6 +102,8 @@ test('TestPreviewMaskedEvidenceAndExplicitReveal', () => {
     "t('hideRaw')",
     'setRaw(null)',
     'evidenceDisplayPreview(row)',
+    'testIdPrefix = \'evidence\'',
+    'data-testid={`${testIdPrefix}-reveal-${row.id}`}',
   ]) {
     assert.ok(panel.includes(marker), `EvidencePanel includes ${marker}`);
   }
@@ -128,6 +136,30 @@ test('TestPreviewMaskedEvidenceAndExplicitReveal', () => {
   assert.equal(derived.assets.length, 2);
   assert.equal(derived.skips[0].reason, 'zero_balance');
   assert.equal(derived.intent_hash, plan.intent_hash);
+  assert.equal(derived.fees.max_fee_atomic, '100');
+
+  // Persisted API plans carry fee caps in fee_policy_json (object or JSON
+  // string) and must still render the Fees card after a page reload.
+  assert.equal(
+    previewFromPlan({
+      id: 'plan-json',
+      fee_policy_json: JSON.stringify({max_fee_atomic: '123', max_fee_percent: 7}),
+      items: [],
+    }).fees.max_fee_atomic,
+    '123',
+  );
+  assert.equal(
+    previewFromPlan({
+      id: 'plan-obj',
+      fee_policy_json: {max_fee_atomic: '456', max_sat_per_vbyte: 9},
+      items: [],
+    }).fees.max_sat_per_vbyte,
+    9,
+  );
+  assert.equal(
+    previewFromPlan({id: 'plan-none', fee_policy_json: 'not-json', items: []}).fees.max_fee_atomic,
+    undefined,
+  );
   assert.deepEqual(
     previewSkipRows({
       assets: [{asset_kind: 'erc20', asset_id: '0xbb', transferable: false, skip_reason: 'zero_balance'}],
@@ -166,7 +198,10 @@ test('TestNoRawInLocalStorageOrConsole', () => {
     }
   }
   const panel = read('../components/EvidencePanel.tsx');
-  assert.ok(panel.includes("const [raw, setRaw] = useState<string | null>(null);"), 'raw starts empty');
+  assert.ok(
+    panel.includes('const [raw, setRaw] = useState<DecodedRawEvidence | null>(null);'),
+    'raw starts empty',
+  );
   assert.ok(!panel.includes('history.replaceState'), 'raw is never written to the URL');
   assert.ok(!panel.includes('URLSearchParams'), 'evidence panel never reads/writes raw through URL params');
   assert.ok(!panel.includes('window.location'), 'evidence panel never writes location');
@@ -422,6 +457,13 @@ test('crypto proof api paths, clients, types and static pages are wired', () => 
   // Pure action gating keeps execute/verify/waive disabled until the API state allows them.
   assert.equal(proofActionAvailability({status: 'requested', intent_hash: '', plan_hash: ''}).canPreview, true);
   assert.equal(proofActionAvailability({status: 'requested'}).canExecute, false);
+  assert.equal(proofActionAvailability({status: 'requested'}).canSignPreview, false);
+  assert.equal(
+    proofActionAvailability({status: 'previewed', intent_hash: 'sha256:a', plan_hash: 'sha256:b'})
+      .canSignPreview,
+    true,
+  );
+  assert.equal(proofActionAvailability({status: 'previewed', intent_hash: '', plan_hash: ''}).canSignPreview, false);
   assert.equal(proofActionAvailability({status: 'previewed', intent_hash: 'sha256:a', plan_hash: 'sha256:b'}).canRequestApprovals, true);
   assert.equal(proofActionAvailability({status: 'approved', intent_hash: 'sha256:a', plan_hash: 'sha256:b'}).canExecute, true);
   assert.equal(proofActionAvailability({status: 'broadcast'}).canVerify, true);
@@ -432,6 +474,28 @@ test('crypto proof api paths, clients, types and static pages are wired', () => 
     'appr-1',
   );
   assert.equal(proofResultField({result_json: '{"plan_id":"plan-1"}'}, 'plan_id'), 'plan-1');
+
+  // Binary raw evidence is decoded as hex rather than lossy text.
+  assert.deepEqual(decodeRawEvidenceBytes(new TextEncoder().encode('hello')), {
+    kind: 'text',
+    encoding: 'utf-8',
+    text: 'hello',
+  });
+  assert.deepEqual(decodeRawEvidenceBytes(new Uint8Array([0x00, 0xff, 0x01])), {
+    kind: 'binary',
+    encoding: 'hex',
+    text: '00ff01',
+  });
+  assert.deepEqual(decodeRawEvidenceBytes(new Uint8Array([0xff, 0xfe])), {
+    kind: 'binary',
+    encoding: 'hex',
+    text: 'fffe',
+  });
+  assert.deepEqual(decodeRawEvidenceBytes(new Uint8Array([])), {
+    kind: 'text',
+    encoding: 'utf-8',
+    text: '',
+  });
 
   // Static routes and component boundaries.
   assert.ok(exists('../app/[locale]/crypto/page.tsx'));
@@ -469,4 +533,111 @@ test('crypto proof api paths, clients, types and static pages are wired', () => 
   assert.equal(evidenceRawNoticeKey({class: 'operator'}), 'operatorNotRendered');
   assert.equal(evidenceRawNoticeKey({class: 'lab_seed'}), 'labSeedMasked');
   assert.equal(evidenceRawNoticeKey({class: 'target_evidence', raw_available: false}), 'rawUnavailable');
+});
+
+test('TestSignPreviewAndMainnetFinalizeGating', () => {
+  const signResult = {
+    proof_id: 'proof-mainnet',
+    status: 'previewed',
+    sign_only: true,
+    dry_run: true,
+    transfer_id: 'tr-dry-1',
+    tx_hash: '0x' + 'a'.repeat(64),
+    transfer_state: {
+      transfer_id: 'tr-dry-1',
+      status: 'signed',
+      tx_hash: '0x' + 'a'.repeat(64),
+      raw_signed_artifact_id: 'art-1',
+      signed_tx_sha256: 'sha256:' + 'b'.repeat(64),
+      dry_run: true,
+      skip_reason: 'dry_run',
+    },
+  };
+  assert.deepEqual(signPreviewSummary(signResult), {
+    transferId: 'tr-dry-1',
+    status: 'signed',
+    txHash: '0x' + 'a'.repeat(64),
+    rawSignedArtifactId: 'art-1',
+    signedTxSha256: 'sha256:' + 'b'.repeat(64),
+    dryRun: true,
+    signOnly: true,
+  });
+  assert.equal(mainnetSignPreviewComplete({network: 'lab_local'}, null), true);
+  assert.equal(mainnetSignPreviewComplete({network: 'mainnet'}, null), false);
+  assert.equal(mainnetSignPreviewComplete({network: 'mainnet'}, signResult), true);
+  assert.equal(
+    mainnetSignPreviewComplete(
+      {network: 'mainnet'},
+      {...signResult, dry_run: false, transfer_state: {...signResult.transfer_state, dry_run: false}},
+    ),
+    false,
+  );
+  assert.equal(
+    mainnetSignPreviewComplete(
+      {network: 'mainnet'},
+      {...signResult, transfer_state: {...signResult.transfer_state, status: 'planned'}},
+    ),
+    false,
+  );
+  assert.equal(
+    mainnetSignPreviewComplete(
+      {network: 'mainnet'},
+      {...signResult, sign_only: false, transfer_state: {...signResult.transfer_state, sign_only: false}},
+    ),
+    false,
+  );
+
+  const client = read('../components/CryptoProofClient.tsx');
+  for (const marker of [
+    'signPreviewCryptoProof',
+    'async function runSignPreview()',
+    'signPreviewSummary(signPreviewResult)',
+    'mainnetSignPreviewComplete(proof, signPreviewResult)',
+    'data-testid="sign-preview-button"',
+    'data-testid="sign-preview-result"',
+    "t('signPreviewTitle')",
+    "t('signPreviewError')",
+    "t('signPreviewNoBroadcast')",
+    "t('mainnetSignPreviewRequired')",
+    'isMainnetProof && !signPreviewOk',
+    'disabled={signPreviewBusy || !availability.canSignPreview}',
+  ]) {
+    assert.ok(client.includes(marker), `CryptoProofClient includes ${marker}`);
+  }
+  const api = read('../lib/api.ts');
+  assert.ok(api.includes('export function signPreviewCryptoProof('));
+  assert.ok(api.includes('apiPaths.cryptoProofSignPreview(proofId)'));
+  assert.ok(api.includes("jsonInit('POST', {})"));
+
+  // Evidence list refreshes after preview, sign preview, execute and verify.
+  const count = (client.match(/setEvidenceTick\(\(value\) => value \+ 1\)/g) ?? []).length;
+  assert.ok(count >= 5, `evidence refresh after preview/execute/verify (count=${count})`);
+  const runPreview = client.slice(client.indexOf('async function runPreview()'), client.indexOf('async function runSignPreview()'));
+  assert.ok(runPreview.includes('setEvidenceTick((value) => value + 1)'), 'preview refreshes evidence');
+  const runSign = client.slice(client.indexOf('async function runSignPreview()'), client.indexOf('async function requestApprovals()'));
+  assert.ok(runSign.includes('signPreviewCryptoProof(proof.id)'), 'sign preview calls API');
+  assert.ok(runSign.includes('setEvidenceTick((value) => value + 1)'), 'sign preview refreshes evidence');
+  const runExecute = client.slice(client.indexOf('async function runExecute('), client.indexOf('async function runVerify()'));
+  assert.ok(runExecute.includes('setEvidenceTick((value) => value + 1)'), 'execute refreshes evidence');
+  const runVerify = client.slice(client.indexOf('async function runVerify()'), client.indexOf('async function runWaiver()'));
+  assert.ok(runVerify.includes('setEvidenceTick((value) => value + 1)'), 'verify refreshes evidence');
+
+  // Engagement switches clear config/form state and adopt default_network into
+  // the create draft only when the draft is not initialized yet.
+  assert.ok(client.includes('function initialCreateDraft(): CreateDraft'));
+  const draftBlock = client.slice(client.indexOf('function initialCreateDraft()'), client.indexOf('export default function CryptoProofClient'));
+  assert.ok(draftBlock.includes("network: ''"), 'initial draft network starts empty');
+  assert.ok(client.includes('setCreateDraft(initialCreateDraft())'), 'engagement switch resets draft');
+  assert.ok(client.includes('cfg.default_network || \'lab_local\''), 'config adopts default_network');
+  assert.ok(client.includes('setCreateDraft((current) => ({...current, network: \'\'}));') || client.includes('setCreateDraft((current) => ({...current, network: \'\'}))'), 'load start clears draft network');
+  const settingsClient = read('../components/CryptoSettingsClient.tsx');
+  assert.ok(settingsClient.includes('}, [engagementId]);'), 'settings resets on engagement change');
+  assert.ok(settingsClient.includes('setRpcRows([])'), 'settings clears rpc rows on engagement switch');
+  assert.ok(settingsClient.includes('setDestinationAddress(\'\')'), 'settings clears destination form');
+  assert.ok(settingsClient.includes('setConfig(null);\n      setDestinations([]);\n      setConfigError(\'\');\n      setConfigLoaded(false);'), 'settings clears config at load start/failure');
+
+  const browserSpec = read('../tests/browser/crypto-impact.spec.mjs');
+  assert.ok(browserSpec.includes('/api/v1/crypto-proofs/proof-mainnet/preview/sign'));
+  assert.ok(browserSpec.includes('Sign-only dry-run preview'));
+  assert.ok(browserSpec.includes('TestMainnetSignPreviewBeforeFinalize'));
 });

@@ -47,6 +47,7 @@ import {
   listEngagements,
   previewCryptoProof,
   requestCryptoProofApprovals,
+  signPreviewCryptoProof,
   verifyCryptoProof,
   waiveCryptoProof,
 } from '@/lib/api';
@@ -82,9 +83,12 @@ import {
   evidenceDisplayPreview,
   findingEvidenceRow,
   labelKeyFor,
+  mainnetSignPreviewComplete,
+  previewFromPlan,
   previewSkipRows,
   proofActionAvailability,
   proofResultField,
+  signPreviewSummary,
   telegramDeliveryState,
   triggerMilestone,
   validateCreateProofDraft,
@@ -126,7 +130,7 @@ function initialCreateDraft(): CreateDraft {
   return {
     kind: 'lab_sweep',
     chain: 'evm',
-    network: 'lab_local',
+    network: '',
     source_kind: 'lab',
     source_ref: '',
     key_finding_id: '',
@@ -172,6 +176,12 @@ export default function CryptoProofClient() {
   const [preview, setPreview] = useState<CryptoProofPreviewResponse | null>(null);
   const [previewBusy, setPreviewBusy] = useState(false);
   const [previewError, setPreviewError] = useState('');
+
+  const [signPreviewResult, setSignPreviewResult] = useState<CryptoProofPreviewResponse | null>(
+    null,
+  );
+  const [signPreviewBusy, setSignPreviewBusy] = useState(false);
+  const [signPreviewError, setSignPreviewError] = useState('');
 
   const [approvalRequest, setApprovalRequest] = useState<CryptoProofApprovalsResponse | null>(null);
   const [approvalStates, setApprovalStates] = useState<Record<string, string>>({});
@@ -268,6 +278,50 @@ export default function CryptoProofClient() {
   }, [queryLoaded, queryEngagement, engagements, engagementId]);
 
   useEffect(() => {
+    setConfig(null);
+    setDestinations([]);
+    setConfigLoading(false);
+    setConfigError('');
+    setCreateDraft(initialCreateDraft());
+    setCreateErrors({});
+    setCreateError('');
+    setProofs([]);
+    setProofsLoading(false);
+    setProofsError('');
+    setSelectedProofId('');
+    setProof(null);
+    setFindings([]);
+    setPlans([]);
+    setTransfers([]);
+    setStatusData(null);
+    setProofLoading(false);
+    setProofError('');
+    setPreview(null);
+    setPreviewError('');
+    setSignPreviewResult(null);
+    setSignPreviewError('');
+    setApprovalRequest(null);
+    setApprovalStates({});
+    setApprovalError('');
+    setExecuteResult(null);
+    setExecuteError('');
+    setVerifyResult(null);
+    setVerifyError('');
+    setWaiverReason('');
+    setWaiverError('');
+    setEvidenceRows([]);
+    setEvidenceLoaded(false);
+    setEvidenceLoading(false);
+    setEvidenceError('');
+    setCapabilities(null);
+    setCapabilitiesLoading(false);
+    setCapabilitiesError('');
+    setTriggers([]);
+    setTriggersLoading(false);
+    setTriggersError('');
+  }, [engagementId]);
+
+  useEffect(() => {
     if (!ready || !token || !engagementId) {
       setConfig(null);
       setDestinations([]);
@@ -277,6 +331,10 @@ export default function CryptoProofClient() {
     }
     let active = true;
     const controller = new AbortController();
+    setConfig(null);
+    setDestinations([]);
+    setConfigError('');
+    setCreateDraft((current) => ({...current, network: ''}));
     setConfigLoading(true);
     Promise.all([
       getCryptoConfig(engagementId, {signal: controller.signal}),
@@ -295,6 +353,8 @@ export default function CryptoProofClient() {
       .catch((err) => {
         if (!active) return;
         if ((err as {name?: string})?.name === 'AbortError') return;
+        setConfig(null);
+        setDestinations([]);
         setConfigError(errorMessage(err));
       })
       .finally(() => {
@@ -389,8 +449,16 @@ export default function CryptoProofClient() {
   }, [ready, loadProof, proofTick]);
 
   useEffect(() => {
+    setProof(null);
+    setFindings([]);
+    setPlans([]);
+    setTransfers([]);
+    setStatusData(null);
+    setProofError('');
     setPreview(null);
     setPreviewError('');
+    setSignPreviewResult(null);
+    setSignPreviewError('');
     setApprovalRequest(null);
     setApprovalStates({});
     setApprovalError('');
@@ -504,6 +572,7 @@ export default function CryptoProofClient() {
   }, [ready, token, engagementId, triggersTick]);
 
   const latestPlan = plans.length > 0 ? plans[plans.length - 1] : null;
+  const planPreview = useMemo(() => previewFromPlan(latestPlan), [latestPlan]);
 
   const displayFindings = useMemo(() => {
     if (preview?.findings && preview.findings.length > 0) return preview.findings;
@@ -513,23 +582,19 @@ export default function CryptoProofClient() {
   const displayAssets = useMemo(() => {
     if (preview?.assets) return preview.assets;
     if (preview?.items) return preview.items;
-    return latestPlan?.items ?? [];
-  }, [preview, latestPlan]);
+    const persistedAssets = (planPreview?.assets as CryptoPreviewAsset[] | undefined) ?? [];
+    return persistedAssets.length > 0 ? persistedAssets : latestPlan?.items ?? [];
+  }, [preview, planPreview, latestPlan]);
 
   const displayFees = useMemo(() => {
-    const planFees = (latestPlan as (CryptoSweepPlan & {fees?: CryptoSweepFeePolicy}) | null)
-      ?.fees;
-    const candidate =
-      preview?.fees ??
-      preview?.fee_policy ??
-      latestPlan?.fee_policy ??
-      planFees ??
-      null;
+    const persistedFees = (planPreview?.fees as CryptoSweepFeePolicy | undefined) ?? {};
+    const candidate = preview?.fees ?? preview?.fee_policy ?? persistedFees;
     return (candidate && typeof candidate === 'object' ? candidate : {}) as CryptoSweepFeePolicy;
-  }, [preview, latestPlan]);
+  }, [preview, planPreview]);
 
   const displaySkips = useMemo(() => {
     if (preview) return previewSkipRows(preview) as CryptoPreviewSkip[];
+    if (planPreview) return previewSkipRows(planPreview) as CryptoPreviewSkip[];
     const items = latestPlan?.items ?? [];
     return items
       .filter((item) => item.transferable === false || item.skip_reason)
@@ -539,7 +604,7 @@ export default function CryptoProofClient() {
         symbol: item.symbol,
         reason: item.skip_reason,
       })) as CryptoPreviewSkip[];
-  }, [preview, latestPlan]);
+  }, [preview, planPreview, latestPlan]);
 
   const activeIntentHash =
     preview?.intent_hash || proof?.intent_hash || latestPlan?.intent_hash || '';
@@ -548,6 +613,9 @@ export default function CryptoProofClient() {
   const activePlanId =
     preview?.plan_id || latestPlan?.id || proofResultField(proof, 'plan_id');
   const availability = proofActionAvailability(proof);
+  const signSummary = useMemo(() => signPreviewSummary(signPreviewResult), [signPreviewResult]);
+  const isMainnetProof = String(proof?.network ?? '').trim().toLowerCase() === 'mainnet';
+  const signPreviewOk = mainnetSignPreviewComplete(proof, signPreviewResult);
   const filteredTriggers = useMemo<CampaignTrigger[]>(
     () => cryptoTriggersForProof(triggers, proof?.id || '') as CampaignTrigger[],
     [triggers, proof?.id],
@@ -678,10 +746,28 @@ export default function CryptoProofClient() {
       setPreview(response);
       setProofTick((value) => value + 1);
       setCapabilitiesTick((value) => value + 1);
+      setEvidenceTick((value) => value + 1);
     } catch (err) {
       setPreviewError(`${t('previewError')}: ${errorMessage(err)}`);
     } finally {
       setPreviewBusy(false);
+    }
+  }
+
+  async function runSignPreview() {
+    if (!proof || !availability.canSignPreview) return;
+    setSignPreviewBusy(true);
+    setSignPreviewError('');
+    try {
+      const response = await signPreviewCryptoProof(proof.id);
+      setSignPreviewResult(response);
+      setProofTick((value) => value + 1);
+      setEvidenceTick((value) => value + 1);
+      toast({title: t('signPreviewComplete'), tone: 'success'});
+    } catch (err) {
+      setSignPreviewError(`${t('signPreviewError')}: ${errorMessage(err)}`);
+    } finally {
+      setSignPreviewBusy(false);
     }
   }
 
@@ -735,6 +821,10 @@ export default function CryptoProofClient() {
 
   async function finalizeApproval() {
     if (!proof || !availability.canFinalizeApproval) return;
+    if (!signPreviewOk) {
+      setApprovalError(t('mainnetSignPreviewRequired'));
+      return;
+    }
     const payload = buildApprovePayload(proof, approvalRequest);
     if (!payload.tool_approval_id || !payload.tool_hash || !payload.intent_hash) {
       setApprovalError(t('approvalsError'));
@@ -765,6 +855,7 @@ export default function CryptoProofClient() {
       toast({title: dryRun ? t('dryRunQueued') : t('executeQueued'), tone: 'success'});
       setProofTick((value) => value + 1);
       setTriggersTick((value) => value + 1);
+      setEvidenceTick((value) => value + 1);
     } catch (err) {
       setExecuteError(`${t('executeError')}: ${errorMessage(err)}`);
     } finally {
@@ -782,6 +873,7 @@ export default function CryptoProofClient() {
       toast({title: t('verifyQueued'), tone: 'success'});
       setProofTick((value) => value + 1);
       setTriggersTick((value) => value + 1);
+      setEvidenceTick((value) => value + 1);
     } catch (err) {
       setVerifyError(`${t('verifyError')}: ${errorMessage(err)}`);
     } finally {
@@ -1007,6 +1099,9 @@ export default function CryptoProofClient() {
                     }
                     aria-invalid={createErrors.network ? 'true' : undefined}
                   >
+                    <option value="" disabled>
+                      {t('selectNetwork')}
+                    </option>
                     {CRYPTO_NETWORKS.map((network) => (
                       <option
                         key={network}
@@ -1095,7 +1190,7 @@ export default function CryptoProofClient() {
                 <Button
                   type="button"
                   loading={createBusy}
-                  disabled={createBusy || !engagementId}
+                  disabled={createBusy || !engagementId || !config}
                   onClick={() => void submitCreateProof()}
                 >
                   {createBusy ? t('creating') : t('createProof')}
@@ -1413,6 +1508,76 @@ export default function CryptoProofClient() {
                     </p>
                   ) : null}
 
+                  <div className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3">
+                    <h3 className="text-sm font-semibold text-text">{t('signPreviewTitle')}</h3>
+                    <p className="text-xs text-muted">{t('signPreviewHint')}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        loading={signPreviewBusy}
+                        disabled={signPreviewBusy || !availability.canSignPreview}
+                        onClick={() => void runSignPreview()}
+                        data-testid="sign-preview-button"
+                      >
+                        {signPreviewBusy ? t('signPreviewing') : t('signPreviewButton')}
+                      </Button>
+                      {!availability.canSignPreview ? (
+                        <span className="text-xs text-muted">{t('signPreviewNotReady')}</span>
+                      ) : null}
+                    </div>
+                    {signPreviewError ? (
+                      <p role="alert" className="break-words text-xs text-danger">
+                        {signPreviewError}
+                      </p>
+                    ) : null}
+                    {signSummary ? (
+                      <dl
+                        className="grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4"
+                        data-testid="sign-preview-result"
+                      >
+                        <div className="sm:col-span-2">
+                          <dt className="text-muted">{t('signPreviewResultTitle')}</dt>
+                          <dd className="flex flex-wrap items-center gap-2">
+                            <Badge tone={statusBadgeTone(signSummary.status)}>
+                              {statusText(signSummary.status)}
+                            </Badge>
+                            {signSummary.dryRun ? (
+                              <Badge tone="info">{t('signPreviewDryRun')}</Badge>
+                            ) : null}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-muted">{t('transferId')}</dt>
+                          <dd className="break-all font-mono text-text">
+                            {signSummary.transferId || 'N/A'}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-muted">{t('txHash')}</dt>
+                          <dd className="break-all font-mono text-text">
+                            {signSummary.txHash || 'N/A'}
+                          </dd>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <dt className="text-muted">{t('signPreviewRawSignedArtifact')}</dt>
+                          <dd className="break-all font-mono text-text">
+                            {signSummary.rawSignedArtifactId || 'N/A'}
+                          </dd>
+                        </div>
+                        <div className="sm:col-span-2">
+                          <dt className="text-muted">{t('signPreviewSignedTxSha')}</dt>
+                          <dd className="break-all font-mono text-text">
+                            {signSummary.signedTxSha256 || 'N/A'}
+                          </dd>
+                        </div>
+                        <div className="sm:col-span-4 text-[11px] text-muted">
+                          {t('signPreviewNoBroadcast')}
+                        </div>
+                      </dl>
+                    ) : null}
+                  </div>
+
                   <div className="space-y-2">
                     <h3 className="text-sm font-semibold text-text">{t('findingsTitle')}</h3>
                     <p className="text-xs text-muted">{t('findingsHint')}</p>
@@ -1509,7 +1674,10 @@ export default function CryptoProofClient() {
                                   >
                                     {t('openEvidence')}
                                   </Button>
-                                  <EvidenceRevealControl row={evidenceRow} />
+                                  <EvidenceRevealControl
+                                    row={evidenceRow}
+                                    testIdPrefix="finding-evidence"
+                                  />
                                 </div>
                               ) : (
                                 <p className="mt-2 text-[11px] text-muted">{t('rawUnavailable')}</p>
@@ -1745,7 +1913,7 @@ export default function CryptoProofClient() {
                           );
                         })}
                       </ul>
-                      <div>
+                      <div className="space-y-1">
                         <Button
                           type="button"
                           loading={finalizeBusy}
@@ -1754,12 +1922,18 @@ export default function CryptoProofClient() {
                             !availability.canFinalizeApproval ||
                             !approvalRequest.tool_approval_id ||
                             !approvalRequest.tool_hash ||
-                            !approvalRequest.intent_hash
+                            !approvalRequest.intent_hash ||
+                            (isMainnetProof && !signPreviewOk)
                           }
                           onClick={() => void finalizeApproval()}
                         >
                           {finalizeBusy ? t('finalizingApproval') : t('finalizeApproval')}
                         </Button>
+                        {isMainnetProof && !signPreviewOk ? (
+                          <p className="text-xs text-warning">
+                            {t('mainnetSignPreviewRequired')}
+                          </p>
+                        ) : null}
                       </div>
                     </div>
                   ) : proof.status === 'approved' || proofResultField(proof, 'approval_tool_id') ? (

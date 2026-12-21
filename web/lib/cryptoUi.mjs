@@ -103,6 +103,28 @@ export const CRYPTO_KEY_FORMAT_LABEL_KEYS = {
   ctf_flag: 'keyFormatCtfFlag',
   product_flag: 'keyFormatProductFlag',
   generic_secret: 'keyFormatGenericSecret',
+  // Generic evidence formats accepted by the closed evidence kind/format map.
+  credential: 'formatCredential',
+  session_token: 'formatSessionToken',
+  db_dump: 'formatDbDump',
+  sql_dump: 'formatSqlDump',
+  sqlite: 'formatSqlite',
+  source_dump: 'formatSourceDump',
+  source_archive: 'formatSourceArchive',
+  archive: 'formatArchive',
+  env_dump: 'formatEnvDump',
+  dotenv: 'formatDotenv',
+  message: 'formatMessage',
+  text: 'formatText',
+  json: 'formatJson',
+  wallet_balance: 'formatWalletBalance',
+  decimal: 'formatDecimal',
+  tx_proof: 'formatTxProof',
+  tx_hash: 'formatTxHash',
+  receipt: 'formatReceipt',
+  raw_tx: 'formatRawTx',
+  other: 'formatOther',
+  binary: 'formatBinary',
 };
 
 export const CRYPTO_ASSET_KIND_LABEL_KEYS = {
@@ -442,8 +464,10 @@ export function proofActionAvailability(proof) {
   const hasHashes = Boolean(
     String(proof?.intent_hash ?? '').trim() && String(proof?.plan_hash ?? '').trim(),
   );
+  const canSignPreviewStatus = ['planned', 'previewed', 'approval_pending'].includes(status);
   return {
     canPreview: ['requested', 'discovering', 'planned', 'previewed'].includes(status),
+    canSignPreview: canSignPreviewStatus && hasHashes,
     canRequestApprovals:
       ['planned', 'previewed', 'approval_pending'].includes(status) && hasHashes,
     canFinalizeApproval: ['planned', 'previewed', 'approval_pending'].includes(status),
@@ -460,6 +484,42 @@ export function proofActionAvailability(proof) {
       'failed',
     ].includes(status),
   };
+}
+
+export function signPreviewSummary(result) {
+  if (!result || typeof result !== 'object') return null;
+  const state = parseMaybeObject(result.transfer_state);
+  const transferId = String(result.transfer_id ?? state.transfer_id ?? '').trim();
+  const status = String(state.status ?? '').trim().toLowerCase();
+  const txHash = String(result.tx_hash ?? state.tx_hash ?? '').trim();
+  const rawSignedArtifactId = String(state.raw_signed_artifact_id ?? '').trim();
+  const signedTxSha256 = String(state.signed_tx_sha256 ?? '').trim();
+  const dryRun = result.dry_run === true || state.dry_run === true;
+  const signOnly = result.sign_only === true || state.sign_only === true;
+  return {
+    transferId,
+    status,
+    txHash,
+    rawSignedArtifactId,
+    signedTxSha256,
+    dryRun,
+    signOnly,
+  };
+}
+
+// Mainnet approval finalization requires a completed sign-only dry-run preview
+// transfer on the backend (CheckLiveGate -> crypto_dry_run_required). The UI
+// uses this helper to keep finalization disabled until that preview succeeds.
+export function mainnetSignPreviewComplete(proof, signPreview) {
+  if (String(proof?.network ?? '').trim().toLowerCase() !== 'mainnet') return true;
+  const summary = signPreviewSummary(signPreview);
+  if (!summary) return false;
+  return Boolean(
+    summary.dryRun &&
+      summary.signOnly &&
+      summary.transferId &&
+      summary.status === 'signed',
+  );
 }
 
 export function buildApprovePayload(proof, approvalRequest) {
@@ -585,7 +645,11 @@ export function previewFromPlan(plan) {
       symbol: item.symbol,
       reason: item.skip_reason,
     }));
-  const fees = plan.fee_policy || plan.fees || plan.fee_policy_json || {};
+  const rawFees = plan.fee_policy ?? plan.fees ?? plan.fee_policy_json ?? {};
+  const feeObject =
+    rawFees && typeof rawFees === 'object' && !Array.isArray(rawFees)
+      ? rawFees
+      : parseMaybeObject(rawFees);
   return {
     plan_id: plan.id,
     chain: plan.chain,
@@ -594,7 +658,7 @@ export function previewFromPlan(plan) {
     to_address: plan.destination_address,
     assets,
     items: assets,
-    fees: fees && typeof fees === 'object' ? fees : {},
+    fees: feeObject,
     skips,
     findings: [],
     intent_hash: plan.intent_hash || '',
@@ -602,6 +666,42 @@ export function previewFromPlan(plan) {
     status: plan.status || '',
     dry_run: true,
   };
+}
+
+export function decodeRawEvidenceBytes(value) {
+  let bytes;
+  if (value instanceof Uint8Array) {
+    bytes = value;
+  } else if (value instanceof ArrayBuffer) {
+    bytes = new Uint8Array(value);
+  } else if (ArrayBuffer.isView(value)) {
+    bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  } else if (Array.isArray(value)) {
+    bytes = Uint8Array.from(value);
+  } else {
+    return {kind: 'text', encoding: 'utf-8', text: ''};
+  }
+  if (bytes.length === 0) return {kind: 'text', encoding: 'utf-8', text: ''};
+  let binary = false;
+  for (const byte of bytes) {
+    if (byte === 0 || (byte < 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0d)) {
+      binary = true;
+      break;
+    }
+  }
+  let text = '';
+  try {
+    text = new TextDecoder('utf-8', {fatal: true}).decode(bytes);
+  } catch {
+    binary = true;
+  }
+  if (binary) {
+    const hex = Array.from(bytes)
+      .map((byte) => byte.toString(16).padStart(2, '0'))
+      .join('');
+    return {kind: 'binary', encoding: 'hex', text: hex};
+  }
+  return {kind: 'text', encoding: 'utf-8', text};
 }
 
 export function previewSkipRows(preview) {

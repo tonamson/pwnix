@@ -317,6 +317,7 @@ test.describe('V5 crypto proof, raw evidence and settings UI', () => {
     const approveRequests = [];
     const verifyRequests = [];
     const waiverRequests = [];
+    let evidenceListCalls = 0;
 
     function makeProofOne() {
       return {
@@ -518,6 +519,7 @@ test.describe('V5 crypto proof, raw evidence and settings UI', () => {
         return {body: {data: [makeProofOne(), makeProofTwo()]}};
       }
       if (method === 'GET' && path === '/api/v1/engagements/eng-1/evidence') {
+        evidenceListCalls += 1;
         return {body: {data: [evidenceRow]}};
       }
       if (method === 'GET' && path === '/api/v1/crypto/capabilities') {
@@ -628,7 +630,7 @@ test.describe('V5 crypto proof, raw evidence and settings UI', () => {
           intent_hash: intentHash,
           plan_hash: planHash,
           status: 'previewed',
-          fee_policy: previewResponse.fees,
+          fee_policy_json: previewResponse.fees,
           items: previewResponse.assets,
           created_at: NOW,
           updated_at: NOW,
@@ -825,12 +827,27 @@ test.describe('V5 crypto proof, raw evidence and settings UI', () => {
     await expect(page.getByText(intentHash).first()).toBeVisible();
     await expect(page.getByText(planHash).first()).toBeVisible();
     expect(requests.some((req) => req.method === 'POST' && req.path === '/api/v1/crypto-proofs/proof-1/preview')).toBe(true);
+    await expect.poll(() => evidenceListCalls).toBeGreaterThan(1);
 
-    const revealButtons = page.getByRole('button', {name: 'Reveal raw evidence'});
-    await expect(revealButtons.first()).toBeVisible();
+    // Reload clears local preview state; persisted plan fee caps come from
+    // fee_policy_json and evidence formats stay localized.
+    await page.reload({waitUntil: 'domcontentloaded'});
+    await expect(page.getByRole('heading', {name: 'Crypto impact proof'})).toBeVisible();
+    await expect(page.getByText('100000000000', {exact: true}).first()).toBeVisible();
+    await expect(page.getByText('EVM private key').first()).toBeVisible();
+    await expect(page.locator('body')).not.toContainText('evm_private_key');
+    await expect(page.locator('[data-testid="evidence-reveal-ev-1"]')).toHaveCount(1);
+    await expect(page.locator('[data-testid="finding-evidence-reveal-ev-1"]')).toHaveCount(1);
     expect(rawRequests.length).toBe(0);
-    await revealButtons.first().click();
-    await expect(page.getByTestId('evidence-raw-region-ev-1').first()).toContainText('SENTINEL_RAW_TARGET_EVIDENCE_9f3a');
+
+    await expect(page.getByRole('button', {name: 'Reveal raw evidence'}).first()).toBeVisible();
+    const revealButton = page.getByTestId('finding-evidence-reveal-ev-1');
+    await expect(revealButton).toBeVisible();
+    expect(rawRequests.length).toBe(0);
+    await revealButton.click();
+    await expect(page.getByTestId('finding-evidence-raw-region-ev-1')).toContainText(
+      'SENTINEL_RAW_TARGET_EVIDENCE_9f3a',
+    );
     await expect(page.getByText('RAW TARGET EVIDENCE').first()).toBeVisible();
     expect(rawRequests.length).toBe(1);
     expect(rawRequests[0].search).toContain('purpose=ui_reveal');
@@ -841,7 +858,7 @@ test.describe('V5 crypto proof, raw evidence and settings UI', () => {
     expect(await page.evaluate(() => JSON.stringify(window.sessionStorage))).not.toContain('SENTINEL_RAW_TARGET');
     expect(await page.evaluate(() => window.location.href)).not.toContain('SENTINEL_RAW_TARGET');
 
-    await page.getByRole('button', {name: 'Hide raw evidence'}).first().click();
+    await page.getByTestId('finding-evidence-hide-ev-1').click();
     await expect(page.locator('body')).not.toContainText('SENTINEL_RAW_TARGET_EVIDENCE_9f3a');
 
     await page.getByRole('button', {name: 'Request approvals'}).click();
@@ -860,6 +877,7 @@ test.describe('V5 crypto proof, raw evidence and settings UI', () => {
     expect(executeRequests.length).toBe(1);
     expect(executeRequests[0].dry_run).toBe(true);
 
+    const evidenceCallsBeforeExecute = evidenceListCalls;
     await page.getByRole('button', {name: 'Execute sweep'}).click();
     await expect(page.getByText('Execution job queued').first()).toBeVisible();
     expect(executeRequests.length).toBe(2);
@@ -867,10 +885,13 @@ test.describe('V5 crypto proof, raw evidence and settings UI', () => {
     await expect(page.getByTestId('tx-evidence-txev-1')).toBeVisible();
     await expect(page.getByTestId('tx-evidence-txev-1')).toContainText('Independent RPC');
     await expect(page.getByTestId('tx-evidence-txev-1')).toContainText('0x' + 'f'.repeat(64));
+    await expect.poll(() => evidenceListCalls).toBeGreaterThan(evidenceCallsBeforeExecute);
 
+    const evidenceCallsBeforeVerify = evidenceListCalls;
     await page.getByRole('button', {name: 'Verify proof'}).click();
     await expect(page.getByText('Verification job queued').first()).toBeVisible();
     expect(verifyRequests.length).toBe(1);
+    await expect.poll(() => evidenceListCalls).toBeGreaterThan(evidenceCallsBeforeVerify);
 
     await page.getByRole('button', {name: /proof-2/}).click();
     await expect(page.getByRole('button', {name: 'Waive proof'})).toBeVisible();
@@ -888,6 +909,382 @@ test.describe('V5 crypto proof, raw evidence and settings UI', () => {
     await expect(page.getByText('Xem trước quét ví')).toBeVisible();
     await expect(page.getByText('Mainnet đang tắt').first()).toBeVisible();
     expect(await page.locator('body').innerText()).not.toContain('SENTINEL_RAW_TARGET_EVIDENCE_9f3a');
+  });
+
+  test('TestMainnetSignPreviewBeforeFinalize', async ({page}) => {
+    const {errors} = trackErrors(page);
+    const intentHash = 'sha256:' + '6'.repeat(64);
+    const planHash = 'sha256:' + '7'.repeat(64);
+    const toolApprovalId = 'appr-mtool';
+    const toolApprovalHash = 'sha256:' + '8'.repeat(64);
+    const impactApprovalId = 'appr-mimpact';
+    const impactApprovalHash = 'sha256:' + '9'.repeat(64);
+    const signTxHash = '0x' + 'a'.repeat(64);
+    const signArtifactId = 'art-dry-1';
+    const signTxSha = 'sha256:' + 'b'.repeat(64);
+    const finding = {
+      id: 'finding-m1',
+      engagement_id: 'eng-1',
+      proof_run_id: 'proof-mainnet',
+      evidence_id: 'ev-m1',
+      source_kind: 'lab',
+      source_ref: 'lab-mainnet',
+      format: 'evm_private_key',
+      chain: 'evm',
+      address: EVM_ADDRESS,
+      key_fingerprint: 'sha256:' + 'c'.repeat(64),
+      raw_sha256: 'sha256:' + 'd'.repeat(64),
+      masked_preview: MASKED_PREVIEW,
+      confidence: 1,
+      validated: true,
+      created_at: NOW,
+    };
+    const evidenceRow = {
+      id: 'ev-m1',
+      engagement_id: 'eng-1',
+      finding_id: 'finding-m1',
+      class: 'target_evidence',
+      secret_class: 'target_evidence',
+      origin_class: 'target_evidence',
+      kind: 'private_key',
+      format: 'evm_private_key',
+      chain: 'evm',
+      address: EVM_ADDRESS,
+      source: 'test.config',
+      masked_preview: MASKED_PREVIEW,
+      raw_available: true,
+      raw_readable: true,
+      custody: 'captured',
+      exempt: true,
+      size_bytes: 96,
+      captured_at: NOW,
+      created_at: NOW,
+      updated_at: NOW,
+    };
+    const plan = {
+      id: 'plan-m1',
+      proof_run_id: 'proof-mainnet',
+      engagement_id: 'eng-1',
+      chain: 'evm',
+      network: 'mainnet',
+      from_address: EVM_ADDRESS,
+      destination_address: DEST_ADDRESS,
+      intent_hash: intentHash,
+      plan_hash: planHash,
+      status: 'previewed',
+      fee_policy_json: {max_fee_atomic: '200000000000', max_priority_fee_atomic: '10000000000', max_total_fee_atomic: '200000000000000000', max_fee_percent: 10, max_sat_per_vbyte: 0},
+      items: [
+        {
+          asset_kind: 'native',
+          asset_id: '',
+          symbol: 'ETH',
+          decimals: 18,
+          amount_atomic: '800000000000000000',
+          balance_before_atomic: '1000000000000000000',
+          transferable: true,
+          skip_reason: '',
+        },
+      ],
+      created_at: NOW,
+      updated_at: NOW,
+    };
+    let proofStatus = 'previewed';
+    let proofResult = {
+      plan_id: 'plan-m1',
+      intent_hash: intentHash,
+      plan_hash: planHash,
+    };
+    let signSuccess = false;
+    let signCalls = 0;
+    const signPreviewRequests = [];
+    const approveRecordRequests = [];
+    const approveRequests = [];
+    const executeRequests = [];
+
+    function makeProofMainnet() {
+      return {
+        id: 'proof-mainnet',
+        proof_id: 'proof-mainnet',
+        engagement_id: 'eng-1',
+        kind: 'live_sweep',
+        status: proofStatus,
+        state: proofStatus,
+        chain: 'evm',
+        network: 'mainnet',
+        source_kind: 'lab',
+        source_ref: 'lab-mainnet',
+        key_finding_id: 'finding-m1',
+        wallet_address: EVM_ADDRESS,
+        destination_id: 'dst-m1',
+        destination_address: DEST_ADDRESS,
+        lab_proof_run_id: 'proof-lab-1',
+        intent_hash: intentHash,
+        plan_hash: planHash,
+        result_json: proofResult,
+        evidence_refs_json: [],
+        verifier_status: '',
+        skip_reason: '',
+        created_by: 'operator',
+        approved_by: proofStatus === 'approved' ? 'operator' : '',
+        created_at: NOW,
+        updated_at: NOW,
+      };
+    }
+
+    await mockApi(page, (ctx) => {
+      const {method, path, body} = ctx;
+      if (method === 'GET' && path === '/api/v1/engagements') {
+        return {body: {data: [{id: 'eng-1', name: 'Eng Mainnet', status: 'active'}]}};
+      }
+      if (method === 'GET' && path === '/api/v1/engagements/eng-1/crypto-config') {
+        return {
+          body: {
+            engagement_id: 'eng-1',
+            configured: true,
+            default_network: 'lab_local',
+            mainnet_enabled: true,
+            token_allowlist: [],
+            caps: {},
+            rpc_endpoints: [],
+            destinations: [
+              {id: 'dst-m1', engagement_id: 'eng-1', chain: 'evm', address: DEST_ADDRESS, label: 'custody', registered_by: 'operator', created_at: NOW},
+            ],
+            updated_by: 'operator',
+            updated_at: NOW,
+          },
+        };
+      }
+      if (method === 'GET' && path === '/api/v1/engagements/eng-1/crypto-destinations') {
+        return {body: {data: [{id: 'dst-m1', engagement_id: 'eng-1', chain: 'evm', address: DEST_ADDRESS, label: 'custody', registered_by: 'operator', created_at: NOW}]}};
+      }
+      if (method === 'GET' && path === '/api/v1/engagements/eng-1/crypto-proofs') {
+        return {body: {data: [makeProofMainnet()]}};
+      }
+      if (method === 'GET' && path === '/api/v1/engagements/eng-1/evidence') {
+        return {body: {data: [evidenceRow]}};
+      }
+      if (method === 'GET' && path === '/api/v1/crypto/capabilities') {
+        return {
+          body: {
+            engagement_id: 'eng-1',
+            chain: 'evm',
+            network: 'mainnet',
+            mainnet_enabled: true,
+            data: [],
+            capabilities: [],
+            skipped: [],
+            skips: [],
+            registry: ['rpc', 'signer'],
+          },
+        };
+      }
+      if (method === 'GET' && path === '/api/v1/campaigns/eng-1/triggers') {
+        return {body: {data: []}};
+      }
+      if (method === 'GET' && path === '/api/v1/crypto-proofs/proof-mainnet') {
+        return {body: makeProofMainnet()};
+      }
+      if (method === 'GET' && path === '/api/v1/crypto-proofs/proof-mainnet/findings') {
+        return {body: {data: [finding]}};
+      }
+      if (method === 'GET' && path === '/api/v1/crypto-proofs/proof-mainnet/plans') {
+        return {body: {data: [plan]}};
+      }
+      if (method === 'GET' && path === '/api/v1/crypto-proofs/proof-mainnet/transfers') {
+        return {body: {data: []}};
+      }
+      if (method === 'GET' && path === '/api/v1/crypto-proofs/proof-mainnet/status') {
+        return {
+          body: {
+            proof_id: 'proof-mainnet',
+            engagement_id: 'eng-1',
+            status: proofStatus,
+            chain: 'evm',
+            network: 'mainnet',
+            intent_hash: intentHash,
+            plan_hash: planHash,
+            latest_plan_id: 'plan-m1',
+            plan_count: 1,
+            transfer_count: 0,
+            broadcast_count: 0,
+            confirmed_count: 0,
+            failed_count: 0,
+            verifier_status: '',
+            skip_reason: '',
+            evidence_refs: [],
+            approved_by: proofStatus === 'approved' ? 'operator' : '',
+            created_by: 'operator',
+            created_at: NOW,
+            updated_at: NOW,
+          },
+        };
+      }
+      if (method === 'POST' && path === '/api/v1/crypto-proofs/proof-mainnet/preview/sign') {
+        signCalls += 1;
+        signPreviewRequests.push(body ?? {});
+        if (!signSuccess) {
+          return {
+            status: 409,
+            body: {error: {code: 'crypto_capability_unavailable', message: 'signer unavailable'}},
+          };
+        }
+        return {
+          body: {
+            proof_id: 'proof-mainnet',
+            engagement_id: 'eng-1',
+            status: proofStatus,
+            plan_hash: planHash,
+            intent_hash: intentHash,
+            sign_only: true,
+            dry_run: true,
+            transfer_id: 'tr-dry-1',
+            transfer_state: {
+              transfer_id: 'tr-dry-1',
+              status: 'signed',
+              tx_hash: signTxHash,
+              raw_signed_artifact_id: signArtifactId,
+              signed_tx_sha256: signTxSha,
+              skip_reason: 'dry_run',
+              dry_run: true,
+              confirmations: 0,
+            },
+            tx_hash: signTxHash,
+          },
+        };
+      }
+      if (method === 'POST' && path === '/api/v1/crypto-proofs/proof-mainnet/approvals') {
+        return {
+          status: 201,
+          body: {
+            proof_run_id: 'proof-mainnet',
+            engagement_id: 'eng-1',
+            plan_id: 'plan-m1',
+            intent_hash: intentHash,
+            plan_hash: planHash,
+            chain: 'evm',
+            network: 'mainnet',
+            mainnet: true,
+            approval_ids: {
+              tool_invocation: toolApprovalId,
+              impact_confirmation: impactApprovalId,
+            },
+            hashes: {
+              tool_invocation: toolApprovalHash,
+              impact_confirmation: impactApprovalHash,
+            },
+            impact_approval_id: impactApprovalId,
+            impact_hash: impactApprovalHash,
+            tool_approval_id: toolApprovalId,
+            tool_hash: toolApprovalHash,
+            pending: true,
+            expires_at: '2026-12-21T12:15:00Z',
+          },
+        };
+      }
+      if (
+        method === 'POST' &&
+        (path === `/api/v1/approvals/${toolApprovalId}/approve` ||
+          path === `/api/v1/approvals/${impactApprovalId}/approve`)
+      ) {
+        const id = path.includes(toolApprovalId) ? toolApprovalId : impactApprovalId;
+        approveRecordRequests.push(id);
+        return {
+          body: {
+            id,
+            approval_id: id,
+            approval_kind: id === toolApprovalId ? 'tool_invocation' : 'impact_confirmation',
+            status: 'approved',
+            invocation_hash: id === toolApprovalId ? toolApprovalHash : impactApprovalHash,
+            approval_hash: id === toolApprovalId ? toolApprovalHash : impactApprovalHash,
+            reason: 'owner approved',
+          },
+        };
+      }
+      if (method === 'POST' && path === '/api/v1/crypto-proofs/proof-mainnet/approve') {
+        if (!signSuccess) {
+          return {
+            status: 409,
+            body: {error: {code: 'crypto_dry_run_required', message: 'dry run required'}},
+          };
+        }
+        approveRequests.push(body ?? {});
+        proofStatus = 'approved';
+        proofResult = {
+          plan_id: 'plan-m1',
+          intent_hash: intentHash,
+          plan_hash: planHash,
+          approval_tool_id: toolApprovalId,
+          tool_approval_hash: toolApprovalHash,
+          approval_confirmation_id: impactApprovalId,
+          impact_approval_hash: impactApprovalHash,
+        };
+        return {body: makeProofMainnet()};
+      }
+      if (method === 'POST' && path === '/api/v1/crypto-proofs/proof-mainnet/execute') {
+        executeRequests.push(body ?? {});
+        return {status: 202, body: {proof_id: 'proof-mainnet', engagement_id: 'eng-1', status: proofStatus, action: 'execute', job_id: 'should-not-run', dry_run: Boolean(body?.dry_run)}};
+      }
+      return undefined;
+    });
+
+    await gotoOperator(page, '/en/crypto?engagement=eng-1');
+    await expect(page.getByRole('heading', {name: 'Crypto impact proof'})).toBeVisible();
+    await expect(page.getByText('Mainnet enabled').first()).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Sign-only dry-run preview'})).toBeVisible();
+    await expect(page.getByText('Sign-only dry-run preview').first()).toBeVisible();
+
+    await page.getByRole('button', {name: 'Request approvals'}).click();
+    await expect(page.getByText(toolApprovalId).first()).toBeVisible();
+    await expect(page.getByText(impactApprovalId).first()).toBeVisible();
+    const approveButtons = page.getByRole('button', {name: 'Approve approval record'});
+    await expect(approveButtons).toHaveCount(2);
+    await approveButtons.nth(0).click();
+    await expect(approveButtons.nth(0)).toBeDisabled();
+    await approveButtons.nth(1).click();
+    await expect(approveButtons.nth(1)).toBeDisabled();
+    expect(approveRecordRequests.sort()).toEqual([impactApprovalId, toolApprovalId].sort());
+
+    const finalizeButton = page.getByRole('button', {name: 'Finalize proof approval'});
+    await expect(finalizeButton).toBeDisabled();
+    await expect(
+      page.getByText('Run the sign-only dry-run preview before finalizing mainnet approval.').first(),
+    ).toBeVisible();
+    expect(signPreviewRequests.length).toBe(0);
+    expect(executeRequests.length).toBe(0);
+
+    // First sign-preview attempt fails: error is shown, finalization stays
+    // disabled, and no approval finalize or broadcast request is made.
+    await page.getByRole('button', {name: 'Sign-only dry-run preview'}).click();
+    await expect(page.getByText(/Sign-only dry-run preview failed/).first()).toBeVisible();
+    expect(signCalls).toBe(1);
+    expect(signPreviewRequests.length).toBe(1);
+    await expect(finalizeButton).toBeDisabled();
+    expect(approveRequests.length).toBe(0);
+    expect(executeRequests.length).toBe(0);
+
+    // Second attempt returns a signed dry-run transfer without broadcasting.
+    signSuccess = true;
+    await page.getByRole('button', {name: 'Sign-only dry-run preview'}).click();
+    await expect(page.getByTestId('sign-preview-result')).toBeVisible();
+    await expect(page.getByTestId('sign-preview-result')).toContainText('tr-dry-1');
+    await expect(page.getByTestId('sign-preview-result')).toContainText('Signed');
+    await expect(page.getByTestId('sign-preview-result')).toContainText(signTxHash);
+    await expect(page.getByTestId('sign-preview-result')).toContainText(signArtifactId);
+    await expect(page.getByTestId('sign-preview-result')).toContainText(signTxSha);
+    expect(signCalls).toBe(2);
+    expect(executeRequests.length).toBe(0);
+    await expect(finalizeButton).toBeEnabled();
+
+    await finalizeButton.click();
+    await expect(page.getByText('Proof approval finalized').first()).toBeVisible();
+    expect(approveRequests.length).toBe(1);
+    expect(approveRequests[0].tool_approval_id).toBe(toolApprovalId);
+    expect(approveRequests[0].tool_hash).toBe(toolApprovalHash);
+    expect(approveRequests[0].impact_approval_id).toBe(impactApprovalId);
+    expect(approveRequests[0].impact_hash).toBe(impactApprovalHash);
+    expect(approveRequests[0].intent_hash).toBe(intentHash);
+    expect(executeRequests.length).toBe(0);
+    expect(errors, errors.join('\n')).toEqual([]);
   });
 
   test('TestCryptoSettingsMainnetCopyAndMasks', async ({page}) => {

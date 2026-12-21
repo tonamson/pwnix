@@ -88,12 +88,23 @@ export function proofResultField(proof: unknown, key: string): string;
 export function proofResultFieldOr(proof: unknown, key: string, fallback?: string): string;
 export function proofActionAvailability(proof: unknown): {
   canPreview: boolean;
+  canSignPreview: boolean;
   canRequestApprovals: boolean;
   canFinalizeApproval: boolean;
   canExecute: boolean;
   canVerify: boolean;
   canWaive: boolean;
 };
+export function signPreviewSummary(result: unknown): {
+  transferId: string;
+  status: string;
+  txHash: string;
+  rawSignedArtifactId: string;
+  signedTxSha256: string;
+  dryRun: boolean;
+  signOnly: boolean;
+} | null;
+export function mainnetSignPreviewComplete(proof: unknown, signPreview: unknown): boolean;
 export function buildApprovePayload(
   proof: unknown,
   approvalRequest: unknown,
@@ -120,6 +131,11 @@ export function capabilitySkipRows(rows: unknown): Array<Record<string, unknown>
 export function capabilityLabelKey(name: unknown): string;
 export function previewFromPlan(plan: unknown): Record<string, unknown> | null;
 export function previewSkipRows(preview: unknown): Array<Record<string, unknown>>;
+export function decodeRawEvidenceBytes(value: unknown): {
+  kind: 'text' | 'binary';
+  encoding: 'utf-8' | 'hex';
+  text: string;
+};
 export function findingEvidenceRow(
   finding: unknown,
   evidenceRows: unknown,

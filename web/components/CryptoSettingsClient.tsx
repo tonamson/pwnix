@@ -225,6 +225,26 @@ export default function CryptoSettingsClient() {
     setEngagementId(engagements[0].id);
   }, [queryLoaded, engagementId, engagements]);
 
+  useEffect(() => {
+    setConfig(null);
+    setDestinations([]);
+    setConfigLoading(false);
+    setConfigLoaded(false);
+    setConfigError('');
+    setConfigDefaultNetwork('lab_local');
+    setTokenAllowlistText('');
+    setConfigCapsDraft({});
+    setConfigFormError('');
+    setRpcRows([]);
+    setRpcError('');
+    setDestinationChain('evm');
+    setDestinationAddress('');
+    setDestinationLabel('');
+    setDestinationBusy('');
+    setDestinationError('');
+    setDestinationFieldErrors({});
+  }, [engagementId]);
+
   const loadConfig = useCallback(
     async (signal?: AbortSignal) => {
       if (!token || !engagementId) {
@@ -235,6 +255,10 @@ export default function CryptoSettingsClient() {
         setConfigError('');
         return;
       }
+      setConfig(null);
+      setDestinations([]);
+      setConfigError('');
+      setConfigLoaded(false);
       setConfigLoading(true);
       try {
         const [cfg, destRows] = await Promise.all([
@@ -254,6 +278,8 @@ export default function CryptoSettingsClient() {
       } catch (err) {
         if (signal?.aborted) return;
         if ((err as {name?: string})?.name === 'AbortError') return;
+        setConfig(null);
+        setDestinations([]);
         setConfigError(errorMessage(err));
         setConfigLoaded(true);
       } finally {

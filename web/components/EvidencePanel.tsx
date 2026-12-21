@@ -23,7 +23,9 @@ import {statusLabelKey} from '@/lib/v4Platform.mjs';
 import {
   CRYPTO_CHAIN_LABEL_KEYS,
   CRYPTO_EVIDENCE_KIND_LABEL_KEYS,
+  CRYPTO_KEY_FORMAT_LABEL_KEYS,
   CRYPTO_SECRET_CLASS_LABEL_KEYS,
+  decodeRawEvidenceBytes,
   evidenceCanReveal,
   evidenceClassOf,
   evidenceDisplayPreview,
@@ -36,14 +38,25 @@ import type {CryptoEvidenceRow} from '@/lib/types';
 type EvidenceRevealControlProps = {
   row: CryptoEvidenceRow;
   announce?: (message: string) => void;
+  testIdPrefix?: string;
+};
+
+type DecodedRawEvidence = {
+  kind: 'text' | 'binary';
+  encoding: 'utf-8' | 'hex';
+  text: string;
 };
 
 // The only place in the web UI that fetches raw evidence. Raw bytes stay in
 // component state, are rendered only after an explicit click and are never
 // persisted in browser storage, console output or the URL.
-export function EvidenceRevealControl({row, announce}: EvidenceRevealControlProps) {
+export function EvidenceRevealControl({
+  row,
+  announce,
+  testIdPrefix = 'evidence',
+}: EvidenceRevealControlProps) {
   const t = useTranslations('Crypto');
-  const [raw, setRaw] = useState<string | null>(null);
+  const [raw, setRaw] = useState<DecodedRawEvidence | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -64,8 +77,9 @@ export function EvidenceRevealControl({row, announce}: EvidenceRevealControlProp
     setError('');
     try {
       const {blob} = await getEvidenceRawForPurpose(row.id, 'ui_reveal');
-      const text = await blob.text();
-      setRaw(text);
+      const buffer = await blob.arrayBuffer();
+      const decoded = decodeRawEvidenceBytes(new Uint8Array(buffer));
+      setRaw(decoded);
       announce?.(t('revealedAnnouncement'));
     } catch (err) {
       setError(errorMessage(err));
@@ -93,7 +107,7 @@ export function EvidenceRevealControl({row, announce}: EvidenceRevealControlProp
             loading={busy}
             disabled={!canReveal || busy}
             onClick={() => void reveal()}
-            data-testid={`evidence-reveal-${row.id}`}
+            data-testid={`${testIdPrefix}-reveal-${row.id}`}
           >
             {busy ? t('revealing') : t('revealRaw')}
           </Button>
@@ -104,7 +118,7 @@ export function EvidenceRevealControl({row, announce}: EvidenceRevealControlProp
             variant="secondary"
             size="sm"
             onClick={hide}
-            data-testid={`evidence-hide-${row.id}`}
+            data-testid={`${testIdPrefix}-hide-${row.id}`}
           >
             {t('hideRaw')}
           </Button>
@@ -125,19 +139,24 @@ export function EvidenceRevealControl({row, announce}: EvidenceRevealControlProp
           className="space-y-1"
           role="region"
           aria-label={t('rawTargetEvidence')}
-          data-testid={`evidence-raw-region-${row.id}`}
+          data-testid={`${testIdPrefix}-raw-region-${row.id}`}
         >
           <div className="font-mono text-[11px] font-semibold uppercase tracking-wider text-danger">
             {t('rawTargetEvidence')}
           </div>
+          {raw.kind === 'binary' ? (
+            <p className="text-[11px] text-muted" data-testid={`${testIdPrefix}-raw-binary-${row.id}`}>
+              {t('rawBinaryNotice')}
+            </p>
+          ) : null}
           <pre
             ref={rawRef}
             tabIndex={0}
             aria-label={t('rawTargetEvidence')}
-            data-testid={`evidence-raw-${row.id}`}
+            data-testid={`${testIdPrefix}-raw-${row.id}`}
             className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-md border border-danger/40 bg-bg p-3 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            {raw}
+            {raw.text}
           </pre>
           <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted">
             <span>{t('rawPurposeNote')}</span>
@@ -259,6 +278,11 @@ export default function EvidencePanel({
 
   function kindText(value: string): string {
     const key = labelKeyFor(CRYPTO_EVIDENCE_KIND_LABEL_KEYS, value);
+    return key ? t(key) : humanizeEnum(value);
+  }
+
+  function formatText(value: string): string {
+    const key = labelKeyFor(CRYPTO_KEY_FORMAT_LABEL_KEYS, value);
     return key ? t(key) : humanizeEnum(value);
   }
 
@@ -390,7 +414,6 @@ export default function EvidencePanel({
                 {filteredRows.map((row) => {
                   const cls = evidenceClassOf(row);
                   const preview = evidenceDisplayPreview(row);
-                  const noticeKey = evidenceRawNoticeKey(row);
                   return (
                     <div
                       key={row.id}
@@ -416,8 +439,8 @@ export default function EvidencePanel({
                         </div>
                         <div>
                           <dt className="text-muted">{t('evidenceFormat')}</dt>
-                          <dd className="break-all font-mono text-text">
-                            {row.format || 'N/A'}
+                          <dd className="break-all text-text">
+                            {row.format ? formatText(row.format) : 'N/A'}
                           </dd>
                         </div>
                         <div>
@@ -486,11 +509,12 @@ export default function EvidencePanel({
                         </div>
                       ) : null}
                       <div className="mt-3">
-                        <EvidenceRevealControl row={row} announce={setAnnouncement} />
+                        <EvidenceRevealControl
+                          row={row}
+                          announce={setAnnouncement}
+                          testIdPrefix="evidence"
+                        />
                       </div>
-                      {noticeKey ? (
-                        <p className="mt-2 text-[11px] text-muted">{t(noticeKey)}</p>
-                      ) : null}
                     </div>
                   );
                 })}
