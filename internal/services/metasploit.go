@@ -234,6 +234,9 @@ func handleMetasploitRun(ctx context.Context, ac *actionContext) (map[string]any
 	if err != nil {
 		return nil, err
 	}
+	if res.ExitCode != 0 {
+		return nil, fmt.Errorf("services: metasploit %s exited %d", ac.action, res.ExitCode)
+	}
 	if ac.action == "exploit_run" {
 		ac.recordTechnique("T1219", "Remote Access Software", "success")
 		ac.recordTechnique("T1071", "Application Layer Protocol", "success")

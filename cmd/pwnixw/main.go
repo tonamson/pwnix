@@ -461,9 +461,11 @@ func run() error {
 		Caps: v2Wiring.Caps, Approvals: services.NewSharedApprovals(v2Wiring.Approvals, time.Now),
 		Registry: services.BuiltinRegistry(), Runner: labRuntime.Runner, Artifacts: artStore,
 		Attack: attackRecorder, Now: time.Now, HealthInterval: cfg.ServiceHealthInterval,
+		ServiceTTL: cfg.ServiceTTL,
 	}
 	if mapped, aerr := servicesManager.AdaptLegacyLabServices(ctx); aerr != nil {
-		logger.Warn("legacy lab service adaptation failed", "error", aerr)
+		logger.Error("legacy lab service adaptation failed", "error", aerr)
+		return aerr
 	} else if mapped > 0 {
 		logger.Info("legacy lab services adapted", "mapped", mapped)
 	}
@@ -549,6 +551,9 @@ func run() error {
 	if err := runLabMaintenanceOnce(ctx, st, labRuntime.Manager); err != nil {
 		logger.Warn("startup lab reconcile failed", "error", err)
 	}
+	if _, err := servicesManager.Reconcile(ctx, time.Now()); err != nil {
+		logger.Warn("startup service reconcile failed", "error", err)
+	}
 	if err := runOrphanReconcileOnce(ctx, st, v2Wiring.Runtimes, logger); err != nil {
 		logger.Warn("startup orphan reconcile failed", "error", err)
 	}
@@ -611,6 +616,26 @@ func run() error {
 	} else {
 		close(labSchedDone)
 	}
+	servicesSchedDone := make(chan struct{})
+	if cfg.LabReconcileInterval > 0 {
+		go func() {
+			defer close(servicesSchedDone)
+			ticker := time.NewTicker(cfg.LabReconcileInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-schedCtx.Done():
+					return
+				case <-ticker.C:
+					if _, err := servicesManager.Reconcile(schedCtx, time.Now()); err != nil && schedCtx.Err() == nil {
+						logger.Warn("service reconcile pass failed", "error", err)
+					}
+				}
+			}
+		}()
+	} else {
+		close(servicesSchedDone)
+	}
 	reconcileDone := make(chan struct{})
 	if cfg.ReconcileInterval > 0 {
 		go func() {
@@ -645,6 +670,7 @@ func run() error {
 	<-distillSchedDone
 	<-cveAutoSchedDone
 	<-labSchedDone
+	<-servicesSchedDone
 	<-reconcileDone
 	if labRuntime != nil {
 		if cleanupErr := cleanupLabServicesOnShutdown(ctx, labRuntime.Manager); cleanupErr != nil {

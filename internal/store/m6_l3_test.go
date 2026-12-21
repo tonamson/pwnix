@@ -19,6 +19,10 @@ func openL3MigrationDB(t *testing.T) *sql.DB {
 	path := filepath.Join(t.TempDir(), "migrate.db")
 	db, err := sql.Open("sqlite", fmt.Sprintf("file:%s?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)", path))
 	require.NoError(t, err)
+	// Pin migration tests to one connection so PRAGMA foreign_keys /
+	// legacy_alter_table in NO TRANSACTION migrations stay effective.
+	db.SetMaxOpenConns(1)
+	db.SetMaxIdleConns(1)
 	t.Cleanup(func() { _ = db.Close() })
 	goose.SetBaseFS(migrationsFS)
 	require.NoError(t, goose.SetDialect("sqlite3"))

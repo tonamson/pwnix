@@ -118,6 +118,22 @@ func normalizeSessionMetadata(reqMetadata json.RawMessage, metadataJSON string) 
 	return normalizeJSONField(json.RawMessage(raw), "metadata", "object")
 }
 
+// rejectGenericSessionServiceMetadata prevents the generic U1 session API
+// from forging service-managed session metadata. Service sessions must be
+// created through services.Manager (profile policy, step-up approval, caps).
+func rejectGenericSessionServiceMetadata(metadataJSON string) error {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(metadataJSON), &obj); err != nil {
+		return nil
+	}
+	for _, key := range []string{"service_profile", "service_managed", "service_approval_id", "service_approval_hash"} {
+		if _, present := obj[key]; present {
+			return errors.New("service sessions must be created through the service profile API; metadata " + key + " is reserved")
+		}
+	}
+	return nil
+}
+
 type sessionCreateRequest struct {
 	EngagementID string             `json:"engagement_id"`
 	Kind         domain.SessionKind `json:"kind"`
@@ -170,6 +186,10 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 	}
 	metadata, err := normalizeSessionMetadata(req.Metadata, req.MetadataJSON)
 	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if err := rejectGenericSessionServiceMetadata(metadata); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}

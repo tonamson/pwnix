@@ -85,6 +85,9 @@ func handleSliverAction(ctx context.Context, ac *actionContext) (map[string]any,
 			if err != nil {
 				return nil, err
 			}
+			if res.ExitCode != 0 {
+				return nil, fmt.Errorf("services: sliver listener stop exited %d", res.ExitCode)
+			}
 			ac.setListener(nil)
 			ac.recordTechnique("T1571", "Non-Standard Port", "success")
 			return map[string]any{"op": "stop", "listener_id": listenerID, "exit_code": res.ExitCode}, nil
@@ -111,6 +114,9 @@ func handleSliverAction(ctx context.Context, ac *actionContext) (map[string]any,
 		if err != nil {
 			return nil, err
 		}
+		if res.ExitCode != 0 {
+			return nil, fmt.Errorf("services: sliver listener start exited %d", res.ExitCode)
+		}
 		listenerID := fmt.Sprintf("listener-%s-%d", safeToken(protocol), port)
 		ac.setListener(map[string]any{
 			"listener_id": listenerID, "protocol": protocol, "port": port,
@@ -125,12 +131,18 @@ func handleSliverAction(ctx context.Context, ac *actionContext) (map[string]any,
 		if err != nil {
 			return nil, err
 		}
+		if res.ExitCode != 0 {
+			return nil, fmt.Errorf("services: sliver list_sessions exited %d", res.ExitCode)
+		}
 		return map[string]any{"sessions": []any{}, "exit_code": res.ExitCode}, nil
 	case "version":
 		ac.execArgv = []string{"/usr/local/bin/sliver-server", "version"}
 		res, err := ac.exec(ctx, ac.execArgv)
 		if err != nil {
 			return nil, err
+		}
+		if res.ExitCode != 0 {
+			return nil, fmt.Errorf("services: sliver version exited %d", res.ExitCode)
 		}
 		return map[string]any{"version_output": string(res.Stdout), "exit_code": res.ExitCode}, nil
 	case "exec":
@@ -186,6 +198,9 @@ func handleSliverAction(ctx context.Context, ac *actionContext) (map[string]any,
 		if err != nil {
 			return nil, err
 		}
+		if res.ExitCode != 0 {
+			return nil, fmt.Errorf("services: sliver file_download exited %d", res.ExitCode)
+		}
 		if len(res.Stdout) > 1<<20 {
 			return nil, errors.New("services: download exceeds 1MiB")
 		}
@@ -199,31 +214,17 @@ func validateSliverExecCommand(cmd []string) error {
 	if len(cmd) == 0 {
 		return errors.New("services: empty command")
 	}
-	allowedFirst := map[string]bool{
-		"/usr/local/bin/sliver-server": true, "sliver-server": true,
-	}
-	if allowedFirst[cmd[0]] {
-		if len(cmd) < 2 {
-			return errors.New("services: sliver command requires an allowed subcommand")
-		}
-		switch cmd[1] {
-		case "version", "help", "operator":
-			if len(cmd) <= 8 {
-				return nil
-			}
-		case "list":
-			if len(cmd) == 3 && (cmd[2] == "sessions" || cmd[2] == "listeners") {
-				return nil
-			}
-		}
-		return fmt.Errorf("services: sliver subcommand %q is not allowlisted", strings.Join(cmd[1:], " "))
-	}
-	// Allow the small fixed read-only command set used by operators/tests.
+	// Strict fixed allowlist of read-only argv forms. Arbitrary operator flags
+	// (including --lhost/--lport/network bind options) are never accepted from
+	// action input; listener setup uses the fixed internal handler argv.
 	switch strings.Join(cmd, " ") {
-	case "list sessions", "list listeners", "version", "help":
+	case "/usr/local/bin/sliver-server version",
+		"/usr/local/bin/sliver-server help",
+		"/usr/local/bin/sliver-server operator --list-sessions",
+		"version", "help", "list sessions", "list listeners":
 		return nil
 	}
-	return fmt.Errorf("services: command %q is not in the sliver allowlist", strings.Join(cmd, " "))
+	return fmt.Errorf("services: command %q is not in the fixed sliver allowlist", strings.Join(cmd, " "))
 }
 
 func safeToken(v string) string {

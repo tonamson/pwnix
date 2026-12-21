@@ -3,12 +3,14 @@ package services
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -147,8 +149,11 @@ type Manager struct {
 	Now             func() time.Time
 	HealthInterval  time.Duration
 	HealthTimeout   time.Duration
+	ServiceTTL      time.Duration
 	NetworkResolver func(ctx context.Context, engagementID, segmentID string) (string, error)
 	L2Provider      L2Provider
+
+	startMu sync.Mutex
 }
 
 type L2Provider interface {
@@ -307,6 +312,20 @@ func (m *Manager) reserveCap(ctx context.Context, s *domain.Session, metric stri
 	return fmt.Errorf("services: cap check failed for %s: %w", metric, err)
 }
 
+func (m *Manager) releaseCap(ctx context.Context, s *domain.Session, metric string) error {
+	if m == nil || m.Caps == nil || m.Caps.Store == nil {
+		return errors.New("services: cap tracker is not configured for release")
+	}
+	if err := m.Caps.Store.ReleaseCapCounter(ctx, s.EngagementID, s.RunID, metric, 1, m.now()); err != nil {
+		_ = m.appendEvent(ctx, s, "cap_counter_error", map[string]any{
+			"engagement_id": s.EngagementID, "run_id": s.RunID, "node_id": s.NodeID,
+			"metric": metric, "error": "release error",
+		})
+		return fmt.Errorf("services: release cap %s: %w", metric, err)
+	}
+	return nil
+}
+
 func parseAllowedCapabilitiesJSON(raw string) ([]string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || trimmed == "null" {
@@ -347,46 +366,94 @@ func validateProfileCapabilities(eng domain.Engagement, pol domain.EngagementPol
 	return nil
 }
 
-type campaignRuleWire struct {
-	ID          string `json:"id"`
-	ActionClass string `json:"action_class"`
-	Tool        string `json:"tool"`
-	Environment string `json:"environment"`
-	Decision    string `json:"decision"`
+// effectiveApprovalClass resolves the step-up/approval class for one action.
+// An explicit ServiceActionSpec.ApprovalClass is authoritative (for example
+// metasploit exploit_run -> destructive); otherwise the profile class applies.
+func effectiveApprovalClass(profile domain.ServiceProfile, spec domain.ServiceActionSpec) string {
+	if strings.TrimSpace(spec.ApprovalClass) != "" {
+		return strings.TrimSpace(spec.ApprovalClass)
+	}
+	return profile.StepUpClass
 }
 
-func explicitProductionRule(pol domain.EngagementPolicy, profile domain.ServiceProfile) bool {
-	raw := strings.TrimSpace(pol.CampaignRulesJSON)
-	if raw == "" {
+func findActionSpec(profile domain.ServiceProfile, action string) (domain.ServiceActionSpec, bool) {
+	for _, a := range profile.Actions {
+		if a.Name == action {
+			return a, true
+		}
+	}
+	return domain.ServiceActionSpec{}, false
+}
+
+// explicitProductionRule uses the shared U1 policy.EvaluateV2 campaign-rule
+// evaluator (including constraints, scope_constraint, risk_min/risk_max and
+// environment) to decide whether an explicit non-deny rule permits the
+// profile/action class in production. A forced step-up with no matched rule
+// (empty RuleID) never qualifies; unrelated/constrained-to-other-scope rules
+// fail closed.
+func explicitProductionRule(eng *domain.Engagement, pol domain.EngagementPolicy, profile domain.ServiceProfile, class, risk, segmentID, targetHost string, now time.Time) bool {
+	if eng == nil {
 		return false
 	}
-	if err := policy.ValidateCampaignRulesJSON(raw); err != nil {
-		return false
+	if class == "" {
+		class = profile.StepUpClass
 	}
-	var rules []campaignRuleWire
-	if err := json.Unmarshal([]byte(raw), &rules); err != nil {
-		return false
+	if risk == "" {
+		risk = "high"
 	}
-	for _, r := range rules {
-		dec := strings.ToLower(strings.TrimSpace(r.Decision))
-		if dec != policy.DecisionAutoAllow && dec != policy.DecisionStepUp {
-			continue
-		}
-		env := strings.ToLower(strings.TrimSpace(r.Environment))
-		if env != "" && env != string(domain.EnvironmentProduction) {
-			continue
-		}
-		toolMatch := strings.TrimSpace(r.Tool) == "" || strings.TrimSpace(r.Tool) == profile.Name
-		classMatch := strings.TrimSpace(r.ActionClass) == "" || strings.TrimSpace(r.ActionClass) == profile.StepUpClass
-		if !toolMatch || !classMatch {
-			continue
-		}
-		if strings.TrimSpace(r.Tool) == "" && strings.TrimSpace(r.ActionClass) == "" {
-			continue
-		}
-		return true
+	ok, _ := policy.ExplicitPermitRule(*eng, pol, profile.Name, class, risk, targetHost, segmentID, now)
+	return ok
+}
+
+// evaluateServicePolicy runs the shared U1 policy gate plus the service
+// Phase3Enabled/LabOnly/RequiresLabDefault production-rule and capability
+// checks. It fails closed before approvals or side effects.
+func (m *Manager) evaluateServicePolicy(eng *domain.Engagement, pol domain.EngagementPolicy, profile domain.ServiceProfile, class, risk, segmentID, targetHost string) (policy.DecisionV2, error) {
+	if eng == nil {
+		return policy.DecisionV2{Decision: policy.DecisionDeny, Reason: "engagement is required"}, &DeniedError{Reason: "engagement is required"}
 	}
-	return false
+	if !pol.Phase3Enabled {
+		return policy.DecisionV2{Decision: policy.DecisionDeny, Reason: "phase3 is not enabled for this engagement"}, &DeniedError{Reason: "phase3 is not enabled for this engagement"}
+	}
+	env := eng.Environment.Effective()
+	if profile.LabOnly && env != domain.EnvironmentLab {
+		return policy.DecisionV2{Decision: policy.DecisionDeny, Reason: "lab-only service denied outside lab"}, fmt.Errorf("%w: service %q is lab-only and cannot run in environment %s", ErrLabOnlyDenied, profile.Name, env)
+	}
+	if profile.RequiresLabDefault && env != domain.EnvironmentLab {
+		if !explicitProductionRule(eng, pol, profile, class, risk, segmentID, targetHost, m.now()) {
+			reason := fmt.Sprintf("service %q requires an explicit production campaign rule", profile.Name)
+			return policy.DecisionV2{Decision: policy.DecisionDeny, Reason: reason}, &DeniedError{Reason: reason}
+		}
+	}
+	if err := validateProfileCapabilities(*eng, pol, profile); err != nil {
+		return policy.DecisionV2{Decision: policy.DecisionDeny, Reason: err.Error()}, err
+	}
+	if class == "" {
+		class = profile.StepUpClass
+	}
+	if risk == "" {
+		risk = "high"
+	}
+	dec := policy.EvaluateToolV2(policy.ToolV2Context{
+		Tool:             profile.Name,
+		Pack:             "phase3",
+		ActionClass:      class,
+		ApprovalClass:    class,
+		Risk:             risk,
+		LabProfile:       profile.LabProfile,
+		LabOnly:          profile.LabOnly,
+		NetworkMode:      "lab_isolated",
+		RequiresApproval: true,
+		Engagement:       *eng,
+		Policy:           pol,
+		TargetHost:       targetHost,
+		SegmentID:        segmentID,
+		Now:              m.now(),
+	})
+	if dec.Decision == policy.DecisionDeny {
+		return dec, &DeniedError{Reason: dec.Reason}
+	}
+	return dec, nil
 }
 
 func canonicalJSONRaw(v any) (json.RawMessage, string, error) {
@@ -397,9 +464,12 @@ func canonicalJSONRaw(v any) (json.RawMessage, string, error) {
 	return json.RawMessage(b), string(b), nil
 }
 
-func (m *Manager) effectivePolicyFor(profile domain.ServiceProfile, actionKey, risk string) toolcatalog.ResolvedActionPolicy {
+func (m *Manager) effectivePolicyFor(profile domain.ServiceProfile, actionKey, risk, approvalClass string) toolcatalog.ResolvedActionPolicy {
+	if approvalClass == "" {
+		approvalClass = profile.StepUpClass
+	}
 	return toolcatalog.ResolvedActionPolicy{
-		ApprovalClass:    profile.StepUpClass,
+		ApprovalClass:    approvalClass,
 		ActionKey:        actionKey,
 		Risk:             risk,
 		Class:            "phase3",
@@ -412,15 +482,20 @@ func (m *Manager) effectivePolicyFor(profile domain.ServiceProfile, actionKey, r
 }
 
 func (m *Manager) createApprovalHash(profile domain.ServiceProfile, input CreateInput, ttlMinutes int) (string, string, error) {
+	override := ""
+	if input.ExpiresAtOverride != nil && !input.ExpiresAtOverride.IsZero() {
+		override = input.ExpiresAtOverride.UTC().Format(time.RFC3339Nano)
+	}
 	args := map[string]any{
-		"service_profile": profile.Name,
-		"operation":       "create",
-		"engagement_id":   input.EngagementID,
-		"run_id":          input.RunID,
-		"node_id":         input.NodeID,
-		"segment_id":      input.SegmentID,
-		"ttl_minutes":     ttlMinutes,
-		"capabilities":    append([]string(nil), profile.RequiresCapabilities...),
+		"service_profile":     profile.Name,
+		"operation":           "create",
+		"engagement_id":       input.EngagementID,
+		"run_id":              input.RunID,
+		"node_id":             input.NodeID,
+		"segment_id":          input.SegmentID,
+		"ttl_minutes":         ttlMinutes,
+		"expires_at_override": override,
+		"capabilities":        append([]string(nil), profile.RequiresCapabilities...),
 	}
 	raw, canonical, err := canonicalJSONRaw(args)
 	if err != nil {
@@ -431,18 +506,19 @@ func (m *Manager) createApprovalHash(profile domain.ServiceProfile, input Create
 		EngagementID:    input.EngagementID,
 		ToolName:        "service:" + profile.Name,
 		ValidatedArgs:   raw,
-		EffectivePolicy: m.effectivePolicyFor(profile, "create", "high"),
+		EffectivePolicy: m.effectivePolicyFor(profile, "create", "high", profile.StepUpClass),
 		ImageRef:        profile.ImageRef,
 		NetworkMode:     "lab_isolated",
 		ServiceRefs:     []string{profile.Name},
 		Extra: map[string]string{
-			"operation":    "create",
-			"profile":      profile.Name,
-			"segment_id":   input.SegmentID,
-			"ttl_minutes":  fmt.Sprint(ttlMinutes),
-			"lab_only":     fmt.Sprint(profile.LabOnly),
-			"requires_lab": fmt.Sprint(profile.RequiresLabDefault),
-			"capabilities": strings.Join(profile.RequiresCapabilities, ","),
+			"operation":           "create",
+			"profile":             profile.Name,
+			"segment_id":          input.SegmentID,
+			"ttl_minutes":         fmt.Sprint(ttlMinutes),
+			"expires_at_override": override,
+			"lab_only":            fmt.Sprint(profile.LabOnly),
+			"requires_lab":        fmt.Sprint(profile.RequiresLabDefault),
+			"capabilities":        strings.Join(profile.RequiresCapabilities, ","),
 		},
 	})
 	if err != nil {
@@ -477,13 +553,6 @@ func (m *Manager) Create(ctx context.Context, input CreateInput) (*domain.Sessio
 		return nil, fmt.Errorf("services: engagement policy is required: %w", err)
 	}
 	pol := *polPtr
-	env := eng.Environment.Effective()
-	if profile.LabOnly && env != domain.EnvironmentLab {
-		return nil, fmt.Errorf("%w: service %q is lab-only and cannot run in environment %s", ErrLabOnlyDenied, profile.Name, env)
-	}
-	if profile.RequiresLabDefault && env != domain.EnvironmentLab && !explicitProductionRule(pol, profile) {
-		return nil, &DeniedError{Reason: fmt.Sprintf("service %q requires an explicit production campaign rule", profile.Name)}
-	}
 	if strings.TrimSpace(input.SegmentID) == "" {
 		return nil, &DeniedError{Reason: "segment_id is required"}
 	}
@@ -491,26 +560,9 @@ func (m *Manager) Create(ctx context.Context, input CreateInput) (*domain.Sessio
 	if err != nil || seg.EngagementID != input.EngagementID {
 		return nil, &DeniedError{Reason: "segment_id is not in engagement"}
 	}
-	if err := validateProfileCapabilities(*eng, pol, profile); err != nil {
+	decision, err := m.evaluateServicePolicy(eng, pol, profile, profile.StepUpClass, "high", input.SegmentID, "")
+	if err != nil {
 		return nil, err
-	}
-	decision := policy.EvaluateToolV2(policy.ToolV2Context{
-		Tool:             profile.Name,
-		Pack:             "phase3",
-		ActionClass:      profile.StepUpClass,
-		ApprovalClass:    profile.StepUpClass,
-		Risk:             "high",
-		LabProfile:       profile.LabProfile,
-		LabOnly:          profile.LabOnly,
-		NetworkMode:      "lab_isolated",
-		RequiresApproval: true,
-		Engagement:       *eng,
-		Policy:           pol,
-		SegmentID:        input.SegmentID,
-		Now:              m.now(),
-	})
-	if decision.Decision == policy.DecisionDeny {
-		return nil, &DeniedError{Reason: decision.Reason}
 	}
 	sessionID := m.sessionIDNew()
 	hash, canonical, err := m.createApprovalHash(profile, input, profile.TTLMinutes)
@@ -521,55 +573,72 @@ func (m *Manager) Create(ctx context.Context, input CreateInput) (*domain.Sessio
 	if stepUpReason == "" {
 		stepUpReason = fmt.Sprintf("step-up class %q requires explicit approval", profile.StepUpClass)
 	}
-	if decision.Decision == policy.DecisionStepUp || decision.Decision == "" {
-		approvalID := strings.TrimSpace(input.ApprovalID)
-		approvalHash := strings.TrimSpace(input.ApprovalHash)
-		if (approvalID == "") != (approvalHash == "") {
-			return nil, errors.New("services: approval_id and approval_hash must be provided together")
-		}
-		if approvalID == "" {
-			if m.Approvals == nil {
-				return nil, errors.New("services: approval service is not configured")
-			}
-			pending, rerr := m.Approvals.RequestApproval(ctx, ApprovalRequest{
-				ApprovalKind:       domain.ApprovalKindServiceAction,
-				EngagementID:       input.EngagementID,
-				RunID:              input.RunID,
-				NodeID:             input.NodeID,
-				Description:        fmt.Sprintf("create service %s in segment %s", profile.Name, input.SegmentID),
-				Risk:               "high",
-				ProposedActionJSON: canonical,
-				BlastRadiusJSON:    fmt.Sprintf(`{"sessions":1,"vms":%d,"capabilities":%d}`, boolInt(profile.Provider == domain.SessionProviderQemu), len(profile.RequiresCapabilities)),
-				CleanupPlanJSON:    `{"cleanup_kind":"session"}`,
-				ApprovalHash:       hash,
-			})
-			if rerr != nil {
-				return nil, rerr
-			}
-			return nil, &StepUpRequiredError{Class: profile.StepUpClass, ApprovalID: pending.ID, ApprovalHash: hash, RequiredClasses: []string{profile.StepUpClass}, Reason: stepUpReason}
-		}
-		if approvalHash != hash {
-			return nil, approval.ErrApprovalHashMismatch
-		}
+	approvalID := strings.TrimSpace(input.ApprovalID)
+	approvalHash := strings.TrimSpace(input.ApprovalHash)
+	if (approvalID == "") != (approvalHash == "") {
+		return nil, errors.New("services: approval_id and approval_hash must be provided together")
+	}
+	approvalRequired := decision.Decision == policy.DecisionStepUp || decision.Decision == ""
+	if approvalRequired && approvalID == "" {
 		if m.Approvals == nil {
 			return nil, errors.New("services: approval service is not configured")
 		}
-		if _, cerr := m.Approvals.ConsumeApproval(ctx, approvalID, approvalHash, "service", "service_create:"+sessionID); cerr != nil {
-			return nil, cerr
+		pending, rerr := m.Approvals.RequestApproval(ctx, ApprovalRequest{
+			ApprovalKind:       domain.ApprovalKindServiceAction,
+			EngagementID:       input.EngagementID,
+			RunID:              input.RunID,
+			NodeID:             input.NodeID,
+			Description:        fmt.Sprintf("create service %s in segment %s", profile.Name, input.SegmentID),
+			Risk:               "high",
+			ProposedActionJSON: canonical,
+			BlastRadiusJSON:    fmt.Sprintf(`{"sessions":1,"vms":%d,"capabilities":%d}`, boolInt(profile.Provider == domain.SessionProviderQemu), len(profile.RequiresCapabilities)),
+			CleanupPlanJSON:    `{"cleanup_kind":"session"}`,
+			ApprovalHash:       hash,
+		})
+		if rerr != nil {
+			return nil, rerr
 		}
+		return nil, &StepUpRequiredError{Class: profile.StepUpClass, ApprovalID: pending.ID, ApprovalHash: hash, RequiredClasses: []string{profile.StepUpClass}, Reason: stepUpReason}
+	}
+	if approvalID != "" && approvalHash != hash {
+		return nil, approval.ErrApprovalHashMismatch
 	}
 	// Caps are checked and incremented before any row/container side effect.
 	probe := &domain.Session{EngagementID: input.EngagementID, RunID: input.RunID, NodeID: input.NodeID}
 	if err := m.reserveCap(ctx, probe, domain.CapMetricSessions); err != nil {
 		return nil, err
 	}
+	capsReserved := []string{domain.CapMetricSessions}
+	releaseAll := func() {
+		for _, metric := range capsReserved {
+			_ = m.releaseCap(ctx, probe, metric)
+		}
+	}
 	if profile.Provider == domain.SessionProviderQemu {
 		if err := m.reserveCap(ctx, probe, domain.CapMetricVMs); err != nil {
+			releaseAll()
 			return nil, err
+		}
+		capsReserved = append(capsReserved, domain.CapMetricVMs)
+	}
+	if approvalID != "" {
+		if m.Approvals == nil {
+			releaseAll()
+			return nil, errors.New("services: approval service is not configured")
+		}
+		if _, cerr := m.Approvals.ConsumeApproval(ctx, approvalID, approvalHash, "service", "service_create:"+sessionID); cerr != nil {
+			releaseAll()
+			return nil, cerr
 		}
 	}
 	now := m.now()
 	ttl := time.Duration(profile.TTLMinutes) * time.Minute
+	if m.ServiceTTL > 0 {
+		ttl = m.ServiceTTL
+	}
+	if ttl <= 0 {
+		ttl = 60 * time.Minute
+	}
 	expires := now.Add(ttl)
 	if input.ExpiresAtOverride != nil && !input.ExpiresAtOverride.IsZero() {
 		expires = input.ExpiresAtOverride.UTC()
@@ -579,12 +648,15 @@ func (m *Manager) Create(ctx context.Context, input CreateInput) (*domain.Sessio
 		provider = domain.SessionProviderDind
 	}
 	meta := map[string]any{
-		"service_profile": profile.Name,
-		"health":          map[string]any{"status": "starting", "checked_at": now.Format(time.RFC3339Nano)},
-		"ports":           []string{},
-		"rotation":        map[string]any{"enabled": true},
-		"secret_refs":     []string{},
-		"capabilities":    profile.RequiresCapabilities,
+		"service_profile":       profile.Name,
+		"service_managed":       true,
+		"service_approval_id":   approvalID,
+		"service_approval_hash": hash,
+		"health":                map[string]any{"status": "starting", "checked_at": now.Format(time.RFC3339Nano)},
+		"ports":                 []string{},
+		"rotation":              map[string]any{"enabled": true},
+		"secret_refs":           []string{},
+		"capabilities":          append([]string(nil), profile.RequiresCapabilities...),
 	}
 	metaJSON, _ := json.Marshal(meta)
 	session := domain.Session{
@@ -605,9 +677,11 @@ func (m *Manager) Create(ctx context.Context, input CreateInput) (*domain.Sessio
 		UpdatedAt:       now,
 	}
 	if err := session.Validate(); err != nil {
+		releaseAll()
 		return nil, err
 	}
 	if err := m.Store.CreateSession(ctx, session); err != nil {
+		releaseAll()
 		return nil, fmt.Errorf("services: create session: %w", err)
 	}
 	cleanup := domain.CleanupAction{
@@ -623,13 +697,14 @@ func (m *Manager) Create(ctx context.Context, input CreateInput) (*domain.Sessio
 		UpdatedAt:       now,
 	}
 	if err := m.registerCleanupAction(ctx, cleanup); err != nil {
+		releaseAll()
 		return nil, fmt.Errorf("services: register cleanup action: %w", err)
 	}
 	_ = m.appendEvent(ctx, &session, "session_created", map[string]any{
 		"engagement_id": session.EngagementID, "session_id": session.ID, "service_profile": profile.Name,
 		"provider": string(provider), "kind": string(session.Kind), "image_ref": profile.ImageRef,
 		"segment_id": input.SegmentID, "status": string(session.Status),
-		"capabilities": profile.RequiresCapabilities,
+		"capabilities": profile.RequiresCapabilities, "approval_id": approvalID,
 	})
 	return &session, nil
 }
@@ -815,34 +890,52 @@ func (m *Manager) rotateSessionToken(ctx context.Context, s *domain.Session, pro
 	if err != nil {
 		return "", err
 	}
-	refs := doc.secretRefs()
-	found := false
-	for _, r := range refs {
-		if r == cred.ID {
-			found = true
+	oldRefs := map[string]bool{}
+	if rot, ok := doc.raw["rotation"].(map[string]any); ok {
+		if old, _ := rot["token_ref"].(string); strings.TrimSpace(old) != "" {
+			oldRefs[old] = true
 		}
 	}
-	if !found {
-		refs = append(refs, cred.ID)
+	refs := doc.secretRefs()
+	kept := make([]string, 0, len(refs)+1)
+	for _, r := range refs {
+		if oldRefs[r] {
+			continue
+		}
+		kept = append(kept, r)
 	}
-	doc.setSecretRefs(refs)
+	kept = append(kept, cred.ID)
+	doc.setSecretRefs(kept)
 	files := doc.secretFiles()
+	for old := range oldRefs {
+		delete(files, old)
+	}
 	files[cred.ID] = fmt.Sprintf("/work/.pwnix/secrets/token-%s", cred.ID[:8])
 	doc.setSecretFiles(files)
 	doc.raw["rotation"] = map[string]any{"enabled": true, "token_ref": cred.ID, "rotated_at": m.now().Format(time.RFC3339Nano)}
 	if err := m.updateMeta(ctx, s, doc); err != nil {
 		return "", err
 	}
+	for old := range oldRefs {
+		if old != cred.ID {
+			if err := m.Vault.Revoke(ctx, old); err != nil && !errors.Is(err, store.ErrNotFound) {
+				return "", fmt.Errorf("services: revoke previous service token: %w", err)
+			}
+		}
+	}
 	return cred.ID, nil
 }
 
 // Start creates/starts the hardened runtime workload for a service session,
 // injects the sealed service token through SecretBindings, waits for health
-// and records the running state. Failures mark the session failed and clean up.
+// and records the running state. It re-verifies policy/approval/caps and uses
+// only the registered profile image/config (never client-supplied values).
 func (m *Manager) Start(ctx context.Context, sessionID string) error {
 	if err := m.requireStore(); err != nil {
 		return err
 	}
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
 	s, err := m.Store.GetSession(ctx, sessionID)
 	if err != nil {
 		return err
@@ -857,44 +950,83 @@ func (m *Manager) Start(ctx context.Context, sessionID string) error {
 	if !ok {
 		return &DeniedError{Reason: "session has no registered service profile"}
 	}
+	doc, err := parseMeta(s.MetadataJSON)
+	if err != nil {
+		return err
+	}
+	if managed, _ := doc.raw["service_managed"].(bool); !managed {
+		return &DeniedError{Reason: "service session was not created through services.Manager"}
+	}
+	approvalID, _ := doc.raw["service_approval_id"].(string)
+	storedHash, _ := doc.raw["service_approval_hash"].(string)
+	if strings.TrimSpace(approvalID) == "" || strings.TrimSpace(storedHash) == "" {
+		return &DeniedError{Reason: "service session has no bound creation approval"}
+	}
+	appr, aerr := m.Store.GetApproval(ctx, approvalID)
+	if aerr != nil || appr == nil {
+		return &DeniedError{Reason: "service creation approval is unavailable"}
+	}
+	if appr.EngagementID != s.EngagementID || appr.Status != domain.ApprovalApproved ||
+		appr.ConsumedAt.IsZero() || appr.ConsumedRef != "service_create:"+s.ID ||
+		appr.InvocationHash != storedHash {
+		return &DeniedError{Reason: "service creation approval is not bound/consumed for this session"}
+	}
+	provider := profile.Provider
+	if provider == "" {
+		provider = domain.SessionProviderDind
+	}
+	if s.Provider != provider {
+		return &DeniedError{Reason: fmt.Sprintf("session provider %q does not match profile provider %q", s.Provider, provider)}
+	}
+	if s.ImageRef != profile.ImageRef {
+		return &DeniedError{Reason: "session image_ref does not match the registered service profile image"}
+	}
 	eng, err := m.Store.GetEngagement(ctx, s.EngagementID)
 	if err != nil {
 		return err
 	}
-	pol, err := m.Store.GetEngagementPolicy(ctx, s.EngagementID)
+	polPtr, err := m.Store.GetEngagementPolicy(ctx, s.EngagementID)
 	if err != nil {
 		return fmt.Errorf("services: engagement policy required: %w", err)
 	}
-	if profile.LabOnly && eng.Environment.Effective() != domain.EnvironmentLab {
-		return fmt.Errorf("%w: service %q is lab-only", ErrLabOnlyDenied, profile.Name)
+	pol := *polPtr
+	if _, err := m.evaluateServicePolicy(eng, pol, profile, profile.StepUpClass, "high", s.SegmentID, ""); err != nil {
+		return err
 	}
-	if err := validateProfileCapabilities(*eng, *pol, profile); err != nil {
+	if m.Caps == nil || m.Caps.Store == nil {
+		return errors.New("services: cap tracker is not configured for start")
+	}
+	if err := m.Caps.Check(ctx, s.EngagementID, s.RunID); err != nil {
+		if errors.Is(err, policy.ErrCapExceeded) {
+			var ce *policy.CapExceededError
+			metric, limit, value := "sessions", 0, 0
+			if errors.As(err, &ce) && ce != nil {
+				metric, limit, value = ce.Metric, ce.Limit, ce.Value
+			}
+			_ = m.appendEvent(ctx, s, "cap_reached", map[string]any{
+				"engagement_id": s.EngagementID, "run_id": s.RunID, "node_id": s.NodeID,
+				"metric": metric, "limit": limit, "value": value,
+			})
+		}
 		return err
 	}
 	allowedCaps, err := parseAllowedCapabilitiesJSON(pol.AllowedCapabilitiesJSON)
 	if err != nil {
 		return err
 	}
-	rt, err := m.runtimeFor(s.Provider)
-	if err != nil {
-		return err
-	}
-	doc, err := parseMeta(s.MetadataJSON)
+	rt, err := m.runtimeFor(provider)
 	if err != nil {
 		return err
 	}
 	refs := doc.secretRefs()
 	if len(refs) == 0 {
-		tokenRef, terr := m.rotateSessionToken(ctx, s, profile, "start")
-		if terr != nil {
+		if _, terr := m.rotateSessionToken(ctx, s, profile, "start"); terr != nil {
 			return terr
 		}
 		doc, err = parseMeta(s.MetadataJSON)
 		if err != nil {
 			return err
 		}
-		refs = doc.secretRefs()
-		_ = tokenRef
 	}
 	bindings := doc.secretBindings()
 	networkName := strings.TrimSpace(s.NetworkID)
@@ -908,9 +1040,15 @@ func (m *Manager) Start(ctx context.Context, sessionID string) error {
 	if networkName == "" {
 		networkName = s.SegmentID
 	}
+	now := m.now()
 	ttl := time.Duration(profile.TTLMinutes) * time.Minute
-	if !s.ExpiresAt.IsZero() && time.Until(s.ExpiresAt) > 0 && time.Until(s.ExpiresAt) < ttl {
-		ttl = time.Until(s.ExpiresAt)
+	if m.ServiceTTL > 0 {
+		ttl = m.ServiceTTL
+	}
+	if s.ExpiresAt.IsZero() || !s.ExpiresAt.After(now) {
+		s.ExpiresAt = now.Add(ttl)
+	} else if remaining := time.Until(s.ExpiresAt); remaining > 0 && remaining < ttl {
+		ttl = remaining
 	}
 	spec := runtime.WorkloadSpec{
 		EngagementID:        s.EngagementID,
@@ -918,7 +1056,7 @@ func (m *Manager) Start(ctx context.Context, sessionID string) error {
 		NodeID:              s.NodeID,
 		SessionID:           s.ID,
 		Kind:                runtime.KindSession,
-		ImageRef:            s.ImageRef,
+		ImageRef:            profile.ImageRef,
 		Cmd:                 append([]string(nil), profile.Cmd...),
 		Networks:            []runtime.NetworkAttachment{{SegmentID: networkName}},
 		Envs:                cloneStringMap(profile.Env),
@@ -930,7 +1068,7 @@ func (m *Manager) Start(ctx context.Context, sessionID string) error {
 		Capabilities:        append([]string(nil), profile.RequiresCapabilities...),
 		Labels:              map[string]string{"service_profile": profile.Name},
 	}
-	if s.Provider == domain.SessionProviderQemu {
+	if provider == domain.SessionProviderQemu {
 		spec.Kind = runtime.KindVM
 		spec.Networks = []runtime.NetworkAttachment{{SegmentID: "rt-labwin-" + s.EngagementID}}
 	}
@@ -955,14 +1093,16 @@ func (m *Manager) Start(ctx context.Context, sessionID string) error {
 		_ = m.failSession(ctx, s, err)
 		return err
 	}
-	now := m.now()
+	now = m.now()
 	s.ContainerID = ref.ID
-	if s.Provider == domain.SessionProviderQemu {
+	if provider == domain.SessionProviderQemu {
 		s.VMID = ref.ID
 	}
 	s.NetworkID = networkName
 	s.Status = domain.SessionStatusRunning
-	s.ExpiresAt = now.Add(ttl)
+	if s.ExpiresAt.IsZero() || !s.ExpiresAt.After(now) {
+		s.ExpiresAt = now.Add(ttl)
+	}
 	s.UpdatedAt = now
 	doc.raw["health"] = map[string]any{"status": "healthy", "checked_at": now.Format(time.RFC3339Nano)}
 	if err := m.updateMeta(ctx, s, doc); err != nil {
@@ -970,7 +1110,7 @@ func (m *Manager) Start(ctx context.Context, sessionID string) error {
 	}
 	_ = m.appendEvent(ctx, s, "session_started", map[string]any{
 		"engagement_id": s.EngagementID, "session_id": s.ID, "service_profile": profile.Name,
-		"provider": string(s.Provider), "container_id": ref.ID, "network": networkName,
+		"provider": string(provider), "container_id": ref.ID, "network": networkName,
 		"status": string(s.Status), "capabilities": profile.RequiresCapabilities,
 		"expires_at": s.ExpiresAt.UTC().Format(time.RFC3339Nano),
 	})
@@ -1104,6 +1244,19 @@ func (m *Manager) RotateWithApproval(ctx context.Context, sessionID, approvalID,
 	if err != nil {
 		return fmt.Errorf("services: policy required: %w", err)
 	}
+	if !pol.Phase3Enabled {
+		return &DeniedError{Reason: "phase3 is not enabled for this engagement"}
+	}
+	if profile.LabOnly && eng.Environment.Effective() != domain.EnvironmentLab {
+		return fmt.Errorf("%w: service %q is lab-only", ErrLabOnlyDenied, profile.Name)
+	}
+	if profile.RequiresLabDefault && eng.Environment.Effective() != domain.EnvironmentLab &&
+		!explicitProductionRule(eng, *pol, profile, profile.StepUpClass, "medium", s.SegmentID, "", m.now()) {
+		return &DeniedError{Reason: fmt.Sprintf("service %q requires an explicit production campaign rule", profile.Name)}
+	}
+	if err := validateProfileCapabilities(*eng, *pol, profile); err != nil {
+		return err
+	}
 	dec := policy.EvaluateV2(policy.ActionContext{
 		Tool: "service_rotate", ActionClass: "session_action", Risk: "medium",
 		Engagement: *eng, Policy: *pol, SegmentID: s.SegmentID, Now: m.now(),
@@ -1111,7 +1264,12 @@ func (m *Manager) RotateWithApproval(ctx context.Context, sessionID, approvalID,
 	if dec.Decision == policy.DecisionDeny {
 		return &DeniedError{Reason: dec.Reason}
 	}
-	hash, canonical, herr := m.actionApprovalHash(profile, s, "rotate", "{}", "")
+	spec, _ := findActionSpec(profile, "rotate")
+	if spec.Name == "" {
+		spec = domain.ServiceActionSpec{Name: "rotate", Risk: "medium", RequiresApproval: true, ApprovalClass: profile.StepUpClass}
+	}
+	class := effectiveApprovalClass(profile, spec)
+	hash, canonical, herr := m.actionApprovalHash(profile, s, "rotate", "{}", "", spec)
 	if herr != nil {
 		return herr
 	}
@@ -1128,13 +1286,13 @@ func (m *Manager) RotateWithApproval(ctx context.Context, sessionID, approvalID,
 			pending, rerr := m.Approvals.RequestApproval(ctx, ApprovalRequest{
 				ApprovalKind: domain.ApprovalKindServiceAction, EngagementID: s.EngagementID,
 				RunID: s.RunID, NodeID: s.NodeID, SessionID: s.ID,
-				Description: "rotate service token " + profile.Name, Risk: "medium",
+				Description: "rotate service token " + profile.Name, Risk: spec.Risk,
 				ProposedActionJSON: canonical, ApprovalHash: hash,
 			})
 			if rerr != nil {
 				return rerr
 			}
-			return &StepUpRequiredError{Class: profile.StepUpClass, ApprovalID: pending.ID, ApprovalHash: hash, RequiredClasses: []string{profile.StepUpClass}, Reason: dec.Reason}
+			return &StepUpRequiredError{Class: class, ApprovalID: pending.ID, ApprovalHash: hash, RequiredClasses: []string{class}, Reason: dec.Reason}
 		}
 		if ah != hash {
 			return approval.ErrApprovalHashMismatch
@@ -1156,7 +1314,7 @@ func (m *Manager) RotateWithApproval(ctx context.Context, sessionID, approvalID,
 	return nil
 }
 
-func (m *Manager) actionApprovalHash(profile domain.ServiceProfile, s *domain.Session, action, inputJSON, credentialRef string) (string, string, error) {
+func (m *Manager) actionApprovalHash(profile domain.ServiceProfile, s *domain.Session, action, inputJSON, credentialRef string, spec domain.ServiceActionSpec) (string, string, error) {
 	if strings.TrimSpace(inputJSON) == "" {
 		inputJSON = "{}"
 	}
@@ -1178,19 +1336,18 @@ func (m *Manager) actionApprovalHash(profile domain.ServiceProfile, s *domain.Se
 	if err != nil {
 		return "", "", err
 	}
-	risk := "high"
-	for _, spec := range profile.Actions {
-		if spec.Name == action {
-			risk = spec.Risk
-		}
+	risk := spec.Risk
+	if risk == "" {
+		risk = "high"
 	}
+	class := effectiveApprovalClass(profile, spec)
 	hash, err := approvalhash.Compute(approvalhash.Binding{
 		Kind:            string(domain.ApprovalKindServiceAction),
 		EngagementID:    s.EngagementID,
 		ToolName:        "service:" + profile.Name,
 		ValidatedArgs:   raw,
-		EffectivePolicy: m.effectivePolicyFor(profile, action, risk),
-		ImageRef:        s.ImageRef,
+		EffectivePolicy: m.effectivePolicyFor(profile, action, risk, class),
+		ImageRef:        profile.ImageRef,
 		NetworkMode:     "lab_isolated",
 		CredentialScope: credentialRef,
 		ServiceRefs:     []string{s.ID},
@@ -1201,12 +1358,342 @@ func (m *Manager) actionApprovalHash(profile domain.ServiceProfile, s *domain.Se
 			"session_id":     s.ID,
 			"segment_id":     s.SegmentID,
 			"credential_ref": credentialRef,
+			"approval_class": class,
+			"risk":           risk,
 		},
 	})
 	if err != nil {
 		return "", "", err
 	}
 	return hash, canonical, nil
+}
+
+func schemaHasCredentialRef(raw json.RawMessage) bool {
+	var doc struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return false
+	}
+	_, ok := doc.Properties["credential_ref"]
+	return ok
+}
+
+func sanitizeActionArgs(input map[string]any) (map[string]any, error) {
+	red := vault.NewRedactor()
+	var cleanAny func(v any, key string) any
+	cleanAny = func(v any, key string) any {
+		switch x := v.(type) {
+		case string:
+			if key == "content" {
+				sum := sha256.Sum256([]byte(x))
+				return fmt.Sprintf("[REDACTED sha256=%s bytes=%d]", hex.EncodeToString(sum[:]), len(x))
+			}
+			if key == "credential_ref" || key == "token_ref" || key == "ticket_ref" {
+				return x
+			}
+			return red.RedactString(x)
+		case map[string]any:
+			out := make(map[string]any, len(x))
+			for k, item := range x {
+				out[k] = cleanAny(item, k)
+			}
+			return out
+		case []any:
+			out := make([]any, len(x))
+			for i, item := range x {
+				out[i] = cleanAny(item, key)
+			}
+			return out
+		default:
+			return v
+		}
+	}
+	out, ok := cleanAny(input, "").(map[string]any)
+	if !ok {
+		return nil, errors.New("services: action input must be an object")
+	}
+	return out, nil
+}
+
+func actionTargetHost(args map[string]any) string {
+	for _, k := range []string{"target", "dc", "hostname", "domain"} {
+		if s, ok := args[k].(string); ok && strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+// Action validates the action schema, evaluates U1 policy (campaign deny,
+// Phase3Enabled, allowed packs/tools, lab rules) before approval, enforces the
+// shared single-use hash-bound step-up approval using the action's effective
+// approval class, sanitizes all persisted/approval payloads, injects a
+// transient secret binding when the action schema declares credential_ref,
+// increments actions cap before side effects and dispatches the handler.
+func (m *Manager) Action(ctx context.Context, req ActionRequest) error {
+	if err := m.requireStore(); err != nil {
+		return err
+	}
+	s, err := m.Store.GetSession(ctx, req.SessionID)
+	if err != nil {
+		return err
+	}
+	profileName := domain.ServiceProfileFromSessionMetadata(s.MetadataJSON)
+	if profileName == "" {
+		return &DeniedError{Reason: "session is not a service session"}
+	}
+	if req.ProfileHint != "" && req.ProfileHint != profileName {
+		return &DeniedError{Reason: "service profile mismatch"}
+	}
+	profile, ok := m.registry().Get(profileName)
+	if !ok {
+		return &DeniedError{Reason: "session service profile is not registered"}
+	}
+	if s.Status != domain.SessionStatusRunning && req.Action != "stop" {
+		return fmt.Errorf("%w: session %s is %s", store.ErrConflict, s.ID, s.Status)
+	}
+	spec, found := findActionSpec(profile, req.Action)
+	if !found {
+		return &DeniedError{Reason: fmt.Sprintf("action %q is not allowlisted for profile %q", req.Action, profile.Name)}
+	}
+	inputJSON := strings.TrimSpace(req.InputJSON)
+	if inputJSON == "" {
+		inputJSON = "{}"
+	}
+	args, err := ValidateActionInput(spec.InputSchema, inputJSON)
+	if err != nil {
+		return &DeniedError{Reason: err.Error()}
+	}
+	for k := range args {
+		lk := strings.ToLower(k)
+		if k == "credential_ref" || k == "token_ref" || k == "ticket_ref" {
+			continue
+		}
+		for _, forbidden := range []string{"password", "passwd", "secret", "token", "nthash", "hash", "ticket", "ccache", "private_key", "api_key"} {
+			if strings.Contains(lk, forbidden) {
+				return &DeniedError{Reason: fmt.Sprintf("argument %q is not allowed", k)}
+			}
+		}
+	}
+	if err := phase3.RejectSecretArgs(args); err != nil {
+		return &DeniedError{Reason: err.Error()}
+	}
+	credRef := strings.TrimSpace(req.CredentialRef)
+	if v, ok := args["credential_ref"].(string); ok && strings.TrimSpace(v) != "" {
+		if credRef != "" && credRef != v {
+			return &DeniedError{Reason: "credential_ref mismatch between request and input"}
+		}
+		credRef = v
+	}
+	if credRef != "" {
+		if !schemaHasCredentialRef(spec.InputSchema) {
+			return &DeniedError{Reason: fmt.Sprintf("credential_ref is not declared for action %q", req.Action)}
+		}
+		if err := phase3.RejectSecretArgs(map[string]any{"credential_ref": credRef}); err != nil {
+			return &DeniedError{Reason: err.Error()}
+		}
+	}
+	if err := preValidateServiceAction(m, s, profile, req.Action, args); err != nil {
+		return err
+	}
+	sanitizedArgs, err := sanitizeActionArgs(args)
+	if err != nil {
+		return err
+	}
+	sanitizedBytes, err := json.Marshal(sanitizedArgs)
+	if err != nil {
+		return err
+	}
+	sanitizedInput := string(sanitizedBytes)
+	actionID := strings.TrimSpace(req.ActionID)
+	if actionID == "" {
+		actionID = uuid.NewString()
+	}
+	class := effectiveApprovalClass(profile, spec)
+	risk := spec.Risk
+	if risk == "" {
+		risk = "high"
+	}
+	// Evaluate U1 policy before any approval request/consumption or side effect.
+	eng, err := m.Store.GetEngagement(ctx, s.EngagementID)
+	if err != nil {
+		return err
+	}
+	polPtr, err := m.Store.GetEngagementPolicy(ctx, s.EngagementID)
+	if err != nil {
+		return fmt.Errorf("services: engagement policy required: %w", err)
+	}
+	decision, err := m.evaluateServicePolicy(eng, *polPtr, profile, class, risk, s.SegmentID, actionTargetHost(args))
+	if err != nil {
+		return err
+	}
+	hash, canonical, err := m.actionApprovalHash(profile, s, req.Action, sanitizedInput, credRef, spec)
+	if err != nil {
+		return err
+	}
+	approvalRequired := decision.Decision == policy.DecisionStepUp || decision.Decision == "" || spec.RequiresApproval
+	approvalID := strings.TrimSpace(req.ApprovalID)
+	approvalHash := strings.TrimSpace(req.ApprovalHash)
+	if (approvalID == "") != (approvalHash == "") {
+		return errors.New("services: approval_id and approval_hash must be provided together")
+	}
+	if approvalRequired && approvalID == "" {
+		if m.Approvals == nil {
+			return errors.New("services: approval service is not configured")
+		}
+		pending, rerr := m.Approvals.RequestApproval(ctx, ApprovalRequest{
+			ApprovalKind: domain.ApprovalKindServiceAction,
+			EngagementID: s.EngagementID, RunID: s.RunID, NodeID: s.NodeID,
+			SessionID: s.ID, SessionActionID: actionID,
+			Description: fmt.Sprintf("service %s action %s", profile.Name, req.Action),
+			Risk:        risk, ProposedActionJSON: canonical,
+			BlastRadiusJSON: fmt.Sprintf(`{"actions":1,"profile":%q,"approval_class":%q}`, profile.Name, class),
+			CleanupPlanJSON: `{"cleanup_kind":"session"}`,
+			ApprovalHash:    hash,
+		})
+		if rerr != nil {
+			return rerr
+		}
+		reason := decision.Reason
+		if reason == "" {
+			reason = fmt.Sprintf("step-up class %q requires explicit approval", class)
+		}
+		return &StepUpRequiredError{Class: class, ApprovalID: pending.ID, ApprovalHash: hash, RequiredClasses: []string{class}, Reason: reason}
+	}
+	if approvalID != "" && approvalHash != hash {
+		return approval.ErrApprovalHashMismatch
+	}
+	// Check/increment actions cap before consuming approval and side effects;
+	// release on approval/policy/handler failure.
+	if err := m.reserveCap(ctx, s, domain.CapMetricActions); err != nil {
+		return err
+	}
+	capReserved := true
+	releaseCap := func() {
+		if capReserved {
+			capReserved = false
+			_ = m.releaseCap(ctx, s, domain.CapMetricActions)
+		}
+	}
+	if approvalID != "" {
+		if m.Approvals == nil {
+			releaseCap()
+			return errors.New("services: approval service is not configured")
+		}
+		if _, cerr := m.Approvals.ConsumeApproval(ctx, approvalID, approvalHash, "service", "session_action:"+actionID); cerr != nil {
+			releaseCap()
+			return cerr
+		}
+		// Re-evaluate policy after approval consumption so deny rules or
+		// policy changes fail closed before any side effect.
+		eng2, eerr := m.Store.GetEngagement(ctx, s.EngagementID)
+		if eerr != nil {
+			releaseCap()
+			return eerr
+		}
+		pol2, perr := m.Store.GetEngagementPolicy(ctx, s.EngagementID)
+		if perr != nil {
+			releaseCap()
+			return fmt.Errorf("services: engagement policy required: %w", perr)
+		}
+		if _, derr := m.evaluateServicePolicy(eng2, *pol2, profile, class, risk, s.SegmentID, actionTargetHost(args)); derr != nil {
+			releaseCap()
+			return derr
+		}
+	}
+	rt, rtErr := m.runtimeFor(s.Provider)
+	if rtErr != nil {
+		releaseCap()
+		return rtErr
+	}
+	redactor := m.redactor()
+	bindings := secretBindingsFromMeta(s.MetadataJSON)
+	actionSecretFile := ""
+	if credRef != "" {
+		acPre := &actionContext{m: m, session: s, profile: profile, action: req.Action, redactor: redactor, actionID: actionID}
+		if err := acPre.requireCredentialMaterial(ctx, credRef, false); err != nil {
+			releaseCap()
+			return err
+		}
+		actionSecretFile = "/work/.pwnix/secrets/action-" + safeToken(actionID)
+		bindings = append(bindings, runtime.SecretBinding{
+			CredentialID: credRef, FilePath: actionSecretFile, FileMode: 0o400,
+		})
+	}
+	ac := &actionContext{
+		m: m, session: s, profile: profile, action: req.Action, args: args,
+		credentialRef: credRef, approvalID: approvalID, actionID: actionID,
+		segmentID: s.SegmentID, runtime: rt, redactor: redactor,
+		actionSecretFile:   actionSecretFile,
+		credentialResolved: credRef != "",
+	}
+	ac.ref = m.workloadRef(*s, bindings)
+	var out map[string]any
+	switch profile.Name {
+	case "sliver":
+		out, err = handleSliverAction(ctx, ac)
+	case "caldera":
+		out, err = handleCalderaAction(ctx, ac)
+	case "metasploit":
+		out, err = handleMetasploitAction(ctx, ac)
+	case "responder":
+		out, err = handleResponderAction(ctx, ac)
+	case "chisel", "ligolo-ng":
+		out, err = handlePivotAction(ctx, ac)
+	default:
+		err = fmt.Errorf("services: profile %q has no action handler", profile.Name)
+	}
+	if err == nil && ac.recordErr != nil {
+		err = ac.recordErr
+	}
+	if actionSecretFile != "" {
+		if cerr := ac.cleanupActionSecret(ctx); cerr != nil {
+			if err == nil {
+				err = cerr
+			} else {
+				err = errors.Join(err, cerr)
+			}
+		}
+	}
+	status := domain.SessionActionDone
+	errMsg := ""
+	if err != nil {
+		status = domain.SessionActionFailed
+		errMsg = redactor.RedactString(err.Error())
+		releaseCap()
+	}
+	outJSON := "{}"
+	if out != nil {
+		safeOut := map[string]any{}
+		for k, v := range out {
+			safeOut[k] = redactAny(v, redactor)
+		}
+		b, _ := json.Marshal(safeOut)
+		outJSON = redactor.RedactString(string(b))
+	}
+	actRow := domain.SessionAction{
+		ID: actionID, SessionID: s.ID, RunID: s.RunID, NodeID: s.NodeID,
+		ApprovalID: approvalID, Action: req.Action, InputJSON: sanitizedInput,
+		Status: status, Error: errMsg, CreatedAt: m.now(), StartedAt: m.now(), EndedAt: m.now(),
+	}
+	if err := ac.createActionRecord(ctx, actRow); err != nil {
+		return err
+	}
+	_ = m.appendEvent(ctx, s, "session_action", map[string]any{
+		"engagement_id": s.EngagementID, "session_id": s.ID, "action_id": actionID,
+		"service_profile": profile.Name, "action": req.Action, "status": string(status),
+		"approval_id": approvalID, "approval_class": class, "output": truncateString(outJSON, 500),
+	})
+	if err != nil {
+		return err
+	}
+	if ac.stopAfter {
+		if serr := m.Stop(ctx, s.ID, "action_stop"); serr != nil {
+			return serr
+		}
+	}
+	return nil
 }
 
 // Stop tears down the runtime workload, removes pivot routes/listeners, retries
@@ -1235,8 +1722,14 @@ func (m *Manager) Stop(ctx context.Context, sessionID, reason string) error {
 		doc = &metaDoc{raw: map[string]any{}}
 	}
 	if routesRaw, ok := doc.raw["routes"]; ok {
-		if arr, ok := routesRaw.([]any); ok && len(arr) > 0 && m.Gateway != nil {
+		if arr, ok := routesRaw.([]any); ok && len(arr) > 0 {
+			if m.Gateway == nil {
+				cleanupErrs = append(cleanupErrs, errors.New("services: gateway is not configured for pivot route cleanup"))
+			}
 			for _, item := range arr {
+				if m.Gateway == nil {
+					break
+				}
 				obj, ok := item.(map[string]any)
 				if !ok {
 					continue
@@ -1526,23 +2019,25 @@ func (m *Manager) HandleOp(ctx context.Context, req OpRequest) error {
 }
 
 type actionContext struct {
-	m              *Manager
-	session        *domain.Session
-	profile        domain.ServiceProfile
-	action         string
-	args           map[string]any
-	credentialRef  string
-	approvalID     string
-	actionID       string
-	segmentID      string
-	runtime        runtime.RuntimeProvider
-	ref            runtime.WorkloadRef
-	redactor       *vault.Redactor
-	execArgv       []string
-	redactedOutput string
-	stopAfter      bool
-	vaultRecorded  []string
-	recordErr      error
+	m                  *Manager
+	session            *domain.Session
+	profile            domain.ServiceProfile
+	action             string
+	args               map[string]any
+	credentialRef      string
+	approvalID         string
+	actionID           string
+	segmentID          string
+	runtime            runtime.RuntimeProvider
+	ref                runtime.WorkloadRef
+	redactor           *vault.Redactor
+	execArgv           []string
+	redactedOutput     string
+	stopAfter          bool
+	actionSecretFile   string
+	credentialResolved bool
+	vaultRecorded      []string
+	recordErr          error
 }
 
 func (ac *actionContext) exec(ctx context.Context, argv []string) (runtime.ExecResult, error) {
@@ -1558,6 +2053,19 @@ func (ac *actionContext) exec(ctx context.Context, argv []string) (runtime.ExecR
 	res.Stderr = ac.redactor.RedactBytes(res.Stderr)
 	ac.redactedOutput = string(res.Stdout) + "\n" + string(res.Stderr)
 	return res, nil
+}
+
+func (ac *actionContext) cleanupActionSecret(ctx context.Context) error {
+	if ac == nil || ac.actionSecretFile == "" || ac.runtime == nil {
+		return nil
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, err := ac.runtime.Exec(cleanupCtx, ac.ref, []string{"rm", "-f", ac.actionSecretFile}, runtime.ExecOptions{MaxBytes: 1024})
+	if err != nil {
+		return fmt.Errorf("services: cleanup transient credential file: %w", err)
+	}
+	return nil
 }
 
 func (ac *actionContext) validateListenerSegment() error {
@@ -1683,6 +2191,9 @@ func (ac *actionContext) requireCredentialMaterial(ctx context.Context, ref stri
 			return fmt.Errorf("services: hash-only credential material cannot be used where a password is required")
 		}
 	}
+	if ac.credentialResolved && ac.credentialRef == ref {
+		return nil
+	}
 	plain, err := ac.m.Vault.Resolve(ctx, ref, ac.session.EngagementID)
 	if err != nil || len(plain) == 0 {
 		return fmt.Errorf("services: credential_ref resolution failed")
@@ -1695,6 +2206,8 @@ func (ac *actionContext) requireCredentialMaterial(ctx context.Context, ref stri
 	}); err != nil {
 		return fmt.Errorf("services: record credential use: %w", err)
 	}
+	ac.credentialResolved = true
+	ac.credentialRef = ref
 	return nil
 }
 
@@ -1703,210 +2216,6 @@ func vaultCredentialInputFromService(engagementID string, kind domain.Credential
 		EngagementID: engagementID, Kind: kind, Principal: principal, Domain: dom,
 		Secret: []byte(secretValue), MetadataJSON: metadata,
 	}
-}
-
-// Action validates the action schema, enforces shared step-up approval (single
-// use, hash-bound), increments actions cap before side effects, dispatches the
-// handler, records session_action and ATT&CK steps and redacts output.
-func (m *Manager) Action(ctx context.Context, req ActionRequest) error {
-	if err := m.requireStore(); err != nil {
-		return err
-	}
-	s, err := m.Store.GetSession(ctx, req.SessionID)
-	if err != nil {
-		return err
-	}
-	profileName := domain.ServiceProfileFromSessionMetadata(s.MetadataJSON)
-	if profileName == "" {
-		return &DeniedError{Reason: "session is not a service session"}
-	}
-	if req.ProfileHint != "" && req.ProfileHint != profileName {
-		return &DeniedError{Reason: "service profile mismatch"}
-	}
-	profile, ok := m.registry().Get(profileName)
-	if !ok {
-		return &DeniedError{Reason: "session service profile is not registered"}
-	}
-	if s.Status != domain.SessionStatusRunning && req.Action != "stop" {
-		return fmt.Errorf("%w: session %s is %s", store.ErrConflict, s.ID, s.Status)
-	}
-	var spec domain.ServiceActionSpec
-	found := false
-	for _, a := range profile.Actions {
-		if a.Name == req.Action {
-			spec = a
-			found = true
-			break
-		}
-	}
-	if !found {
-		return &DeniedError{Reason: fmt.Sprintf("action %q is not allowlisted for profile %q", req.Action, profile.Name)}
-	}
-	inputJSON := strings.TrimSpace(req.InputJSON)
-	if inputJSON == "" {
-		inputJSON = "{}"
-	}
-	args, err := ValidateActionInput(spec.InputSchema, inputJSON)
-	if err != nil {
-		return &DeniedError{Reason: err.Error()}
-	}
-	// Reject any plaintext secret-like keys/values (credential_ref ID only).
-	for k := range args {
-		lk := strings.ToLower(k)
-		if k == "credential_ref" || k == "token_ref" || k == "ticket_ref" {
-			continue
-		}
-		for _, forbidden := range []string{"password", "passwd", "secret", "token", "nthash", "hash", "ticket", "ccache", "private_key", "api_key"} {
-			if strings.Contains(lk, forbidden) {
-				return &DeniedError{Reason: fmt.Sprintf("argument %q is not allowed", k)}
-			}
-		}
-	}
-	if err := phase3.RejectSecretArgs(args); err != nil {
-		return &DeniedError{Reason: err.Error()}
-	}
-	credRef := strings.TrimSpace(req.CredentialRef)
-	if v, ok := args["credential_ref"].(string); ok && strings.TrimSpace(v) != "" {
-		if credRef != "" && credRef != v {
-			return &DeniedError{Reason: "credential_ref mismatch between request and input"}
-		}
-		credRef = v
-	}
-	if credRef != "" {
-		if err := phase3.RejectSecretArgs(map[string]any{"credential_ref": credRef}); err != nil {
-			return &DeniedError{Reason: err.Error()}
-		}
-	}
-	if err := preValidateServiceAction(m, s, profile, req.Action, args); err != nil {
-		return err
-	}
-	actionID := strings.TrimSpace(req.ActionID)
-	if actionID == "" {
-		actionID = uuid.NewString()
-	}
-	hash, canonical, err := m.actionApprovalHash(profile, s, req.Action, inputJSON, credRef)
-	if err != nil {
-		return err
-	}
-	approvalRequired := spec.RequiresApproval || spec.ApprovalClass != ""
-	if approvalRequired {
-		aid := strings.TrimSpace(req.ApprovalID)
-		ah := strings.TrimSpace(req.ApprovalHash)
-		if (aid == "") != (ah == "") {
-			return errors.New("services: approval_id and approval_hash must be provided together")
-		}
-		class := spec.ApprovalClass
-		if class == "" {
-			class = profile.StepUpClass
-		}
-		if aid == "" {
-			if m.Approvals == nil {
-				return errors.New("services: approval service is not configured")
-			}
-			pending, rerr := m.Approvals.RequestApproval(ctx, ApprovalRequest{
-				ApprovalKind: domain.ApprovalKindServiceAction,
-				EngagementID: s.EngagementID, RunID: s.RunID, NodeID: s.NodeID,
-				SessionID: s.ID, SessionActionID: actionID,
-				Description: fmt.Sprintf("service %s action %s", profile.Name, req.Action),
-				Risk:        spec.Risk, ProposedActionJSON: canonical,
-				BlastRadiusJSON: fmt.Sprintf(`{"actions":1,"profile":%q}`, profile.Name),
-				CleanupPlanJSON: `{"cleanup_kind":"session"}`,
-				ApprovalHash:    hash,
-			})
-			if rerr != nil {
-				return rerr
-			}
-			return &StepUpRequiredError{Class: class, ApprovalID: pending.ID, ApprovalHash: hash, RequiredClasses: []string{class}, Reason: fmt.Sprintf("step-up class %q requires explicit approval", class)}
-		}
-		if ah != hash {
-			return approval.ErrApprovalHashMismatch
-		}
-		if m.Approvals == nil {
-			return errors.New("services: approval service is not configured")
-		}
-		if _, cerr := m.Approvals.ConsumeApproval(ctx, aid, ah, "service", "session_action:"+actionID); cerr != nil {
-			return cerr
-		}
-	}
-	if err := m.reserveCap(ctx, s, domain.CapMetricActions); err != nil {
-		return err
-	}
-	rt, rtErr := m.runtimeFor(s.Provider)
-	redactor := m.redactor()
-	ac := &actionContext{
-		m: m, session: s, profile: profile, action: req.Action, args: args,
-		credentialRef: credRef, approvalID: req.ApprovalID, actionID: actionID,
-		segmentID: s.SegmentID, runtime: rt, redactor: redactor,
-	}
-	ac.ref = m.workloadRef(*s, secretBindingsFromMeta(s.MetadataJSON))
-	if rtErr != nil {
-		return rtErr
-	}
-	if credRef != "" {
-		if err := ac.requireCredentialMaterial(ctx, credRef, false); err != nil {
-			return err
-		}
-	}
-	var out map[string]any
-	switch profile.Name {
-	case "sliver":
-		out, err = handleSliverAction(ctx, ac)
-	case "caldera":
-		out, err = handleCalderaAction(ctx, ac)
-	case "metasploit":
-		out, err = handleMetasploitAction(ctx, ac)
-	case "responder":
-		out, err = handleResponderAction(ctx, ac)
-	case "chisel", "ligolo-ng":
-		out, err = handlePivotAction(ctx, ac)
-	default:
-		err = fmt.Errorf("services: profile %q has no action handler", profile.Name)
-	}
-	if err == nil && ac.recordErr != nil {
-		err = ac.recordErr
-	}
-	status := domain.SessionActionDone
-	errMsg := ""
-	if err != nil {
-		status = domain.SessionActionFailed
-		errMsg = redactor.RedactString(err.Error())
-	}
-	outJSON := "{}"
-	if out != nil {
-		safeOut := map[string]any{}
-		for k, v := range out {
-			safeOut[k] = redactAny(v, redactor)
-		}
-		b, _ := json.Marshal(safeOut)
-		outJSON = redactor.RedactString(string(b))
-	}
-	// Record session action row (redacted input/error; no secrets).
-	safeInput := redactor.RedactString(inputJSON)
-	actRow := domain.SessionAction{
-		ID: actionID, SessionID: s.ID, RunID: s.RunID, NodeID: s.NodeID,
-		ApprovalID: req.ApprovalID, Action: req.Action, InputJSON: safeInput,
-		Status: domain.SessionActionDone, Error: errMsg, CreatedAt: m.now(), StartedAt: m.now(), EndedAt: m.now(),
-	}
-	if status == domain.SessionActionFailed {
-		actRow.Status = domain.SessionActionFailed
-	}
-	if err := ac.createActionRecord(ctx, actRow); err != nil {
-		return err
-	}
-	_ = m.appendEvent(ctx, s, "session_action", map[string]any{
-		"engagement_id": s.EngagementID, "session_id": s.ID, "action_id": actionID,
-		"service_profile": profile.Name, "action": req.Action, "status": string(status),
-		"approval_id": req.ApprovalID, "output": truncateString(outJSON, 500),
-	})
-	if err != nil {
-		return err
-	}
-	if ac.stopAfter {
-		if serr := m.Stop(ctx, s.ID, "action_stop"); serr != nil {
-			return serr
-		}
-	}
-	return nil
 }
 
 func (ac *actionContext) createActionRecord(ctx context.Context, row domain.SessionAction) error {
@@ -1928,6 +2237,22 @@ func (ac *actionContext) createActionRecord(ctx context.Context, row domain.Sess
 		return err
 	}
 	return nil
+}
+
+// IsManagedSessionMetadata reports whether session metadata identifies a
+// service session created through services.Manager (service_managed marker and
+// registered service_profile present). Engine routing uses this predicate so
+// arbitrary client metadata cannot redirect generic U1 session ops.
+func IsManagedSessionMetadata(raw string) bool {
+	if domain.ServiceProfileFromSessionMetadata(raw) == "" {
+		return false
+	}
+	doc, err := parseMeta(raw)
+	if err != nil {
+		return false
+	}
+	managed, _ := doc.raw["service_managed"].(bool)
+	return managed
 }
 
 func secretBindingsFromMeta(raw string) []runtime.SecretBinding {

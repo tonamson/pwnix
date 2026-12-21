@@ -64,6 +64,11 @@ func validateCloudRegions(regions []string) error {
 }
 
 func (s *Store) CreateCloudAccount(ctx context.Context, a domain.CloudAccount) error {
+	if migrated, err := s.IsCloudLegacyMigrated(ctx); err != nil {
+		return err
+	} else if migrated {
+		return ErrLegacyCloudStoreRetired
+	}
 	if a.ID == "" || a.EngagementID == "" || strings.TrimSpace(a.AccountID) == "" {
 		return fmt.Errorf("cloud account id, engagement_id, and account_id are required")
 	}
@@ -158,6 +163,11 @@ func (s *Store) ListCloudAccountsByEngagement(ctx context.Context, engagementID 
 }
 
 func (s *Store) DeleteCloudAccount(ctx context.Context, id string) error {
+	if migrated, err := s.IsCloudLegacyMigrated(ctx); err != nil {
+		return err
+	} else if migrated {
+		return ErrLegacyCloudStoreRetired
+	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM cloud_accounts WHERE id=?`, id)
 	if err != nil {
 		return err
@@ -837,6 +847,11 @@ func (s *Store) UpdateLabService(ctx context.Context, svc domain.LabService) err
 // returns ErrConflict when a concurrent stop or reconcile already changed the
 // row, so a late starter can never overwrite a stop request.
 func (s *Store) UpdateLabServiceRunningIfCreating(ctx context.Context, id string, now, expiresAt time.Time) error {
+	if migrated, err := s.HasLabServiceMigrations(ctx); err != nil {
+		return err
+	} else if migrated {
+		return ErrLegacyLabServiceRetired
+	}
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE lab_services SET status='running', health='healthy', cleanup_state='none',
 			last_error='', expires_at=?, updated_at=?
@@ -860,6 +875,11 @@ func (s *Store) UpdateLabServiceRunningIfCreating(ctx context.Context, id string
 }
 
 func (s *Store) UpdateLabServiceStatus(ctx context.Context, id string, status domain.LabServiceStatus, now time.Time) error {
+	if migrated, err := s.HasLabServiceMigrations(ctx); err != nil {
+		return err
+	} else if migrated {
+		return ErrLegacyLabServiceRetired
+	}
 	if !status.Valid() {
 		return fmt.Errorf("unknown lab service status %q", status)
 	}
@@ -885,6 +905,11 @@ func (s *Store) UpdateLabServiceStatus(ctx context.Context, id string, status do
 // RequestLabServiceStop atomically transitions creating/running services to
 // stopping with cleanup requested.
 func (s *Store) RequestLabServiceStop(ctx context.Context, id string, now time.Time) error {
+	if migrated, err := s.HasLabServiceMigrations(ctx); err != nil {
+		return err
+	} else if migrated {
+		return ErrLegacyLabServiceRetired
+	}
 	res, err := s.db.ExecContext(ctx, `
 		UPDATE lab_services SET status='stopping', cleanup_state='requested', updated_at=?
 		WHERE id=? AND status IN ('creating','running')`, formatTime(now), id)
@@ -911,6 +936,11 @@ func (s *Store) RequestLabServiceStop(ctx context.Context, id string, now time.T
 // so a concurrent reconcile/stop that already advanced the row is never
 // overwritten. It returns false when the row no longer matches.
 func (s *Store) RollbackLabServiceStop(ctx context.Context, id string, status domain.LabServiceStatus, cleanupState domain.LabServiceCleanupState, requestedAt, now time.Time) (bool, error) {
+	if migrated, err := s.HasLabServiceMigrations(ctx); err != nil {
+		return false, err
+	} else if migrated {
+		return false, ErrLegacyLabServiceRetired
+	}
 	if status != domain.LabServiceStatusCreating && status != domain.LabServiceStatusRunning {
 		return false, fmt.Errorf("lab service rollback status must be creating or running, got %q", status)
 	}

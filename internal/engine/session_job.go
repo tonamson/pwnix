@@ -15,6 +15,7 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/policy"
 	"pwnix/internal/runtime"
+	"pwnix/internal/services"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
 )
@@ -196,7 +197,7 @@ func (e *Engine) ExecuteSessionOp(ctx context.Context, op SessionOpPayload) erro
 		return e.executeServiceSessionOp(ctx, op)
 	}
 	if e.Services != nil && e.Store != nil {
-		if sess, err := e.Store.GetSession(ctx, op.SessionID); err == nil && domain.ServiceProfileFromSessionMetadata(sess.MetadataJSON) != "" {
+		if sess, err := e.Store.GetSession(ctx, op.SessionID); err == nil && services.IsManagedSessionMetadata(sess.MetadataJSON) {
 			return e.executeServiceSessionOp(ctx, op)
 		}
 	}

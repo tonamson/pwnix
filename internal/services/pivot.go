@@ -238,6 +238,30 @@ func hasAllowRule(rules []rtnet.AllowRule, want rtnet.AllowRule) bool {
 	return false
 }
 
+func prefixLastAddr(prefix netip.Prefix) netip.Addr {
+	prefix = prefix.Masked()
+	a := prefix.Addr()
+	if !a.IsValid() {
+		return a
+	}
+	bytes := a.AsSlice()
+	bits := prefix.Bits()
+	for i := bits; i < len(bytes)*8; i++ {
+		bytes[i/8] |= 1 << (7 - uint(i%8))
+	}
+	last, _ := netip.AddrFromSlice(bytes)
+	return last
+}
+
+func singleRuleAllowsHostPort(rule domain.ScopeRule, host string, port int) bool {
+	m, err := scope.Compile([]domain.ScopeRule{rule})
+	if err != nil {
+		return false
+	}
+	res := m.CheckHost(host, port)
+	return res.Allowed && !res.Excluded
+}
+
 func validatePivotScope(ctx context.Context, m *Manager, engagementID string, prefix netip.Prefix, port int) error {
 	if m == nil || m.Store == nil {
 		return fmt.Errorf("services: store is not configured for scope validation")
@@ -246,11 +270,10 @@ func validatePivotScope(ctx context.Context, m *Manager, engagementID string, pr
 	if err != nil {
 		return fmt.Errorf("services: load scope rules: %w", err)
 	}
-	matcher, err := scope.Compile(rules)
-	if err != nil {
-		return fmt.Errorf("services: invalid scope rules: %w", err)
-	}
-	// Exclude rules always win if they overlap the requested prefix.
+	prefix = prefix.Masked()
+	base := prefix.Addr()
+	last := prefixLastAddr(prefix)
+	// Exclude rules always win if they overlap any address in the prefix.
 	for _, r := range rules {
 		if r.Type != domain.ScopeExclude {
 			continue
@@ -262,36 +285,53 @@ func validatePivotScope(ctx context.Context, m *Manager, engagementID string, pr
 			return fmt.Errorf("services: pivot cidr %s is excluded by scope rule %s", prefix, r.ID)
 		}
 	}
-	base := prefix.Addr().String()
-	res := matcher.CheckHost(base, port)
-	if !res.Allowed {
+	matcher, err := scope.Compile(rules)
+	if err != nil {
+		return fmt.Errorf("services: invalid scope rules: %w", err)
+	}
+	if r := matcher.CheckHost(base.String(), port); !r.Allowed || r.Excluded {
 		return fmt.Errorf("services: pivot cidr %s:%d is not allowed by engagement scope", prefix, port)
 	}
+	if r := matcher.CheckHost(last.String(), port); !r.Allowed || r.Excluded {
+		return fmt.Errorf("services: pivot cidr %s:%d is not allowed by engagement scope", prefix, port)
+	}
+	// Require the ENTIRE requested prefix to be covered by a single allowed
+	// CIDR rule (or an exact single-IP rule for /32 / /128). A scope rule for
+	// one IP inside a wider requested CIDR never covers the wider CIDR.
 	covered := false
 	for _, r := range rules {
-		if r.Type == domain.ScopeExclude {
+		if r.Type != domain.ScopeCIDR && r.Type != domain.ScopeIP {
 			continue
 		}
 		if r.Type == domain.ScopeCIDR {
-			allowed, perr := netip.ParsePrefix(r.Value)
+			allowed, perr := netip.ParsePrefix(strings.TrimSpace(r.Value))
 			if perr != nil {
 				continue
 			}
-			if allowed.Bits() <= prefix.Bits() && allowed.Contains(prefix.Addr()) {
+			allowed = allowed.Masked()
+			if allowed.Addr().Is4() != prefix.Addr().Is4() {
+				continue
+			}
+			if allowed.Bits() <= prefix.Bits() && allowed.Contains(base) && allowed.Contains(last) &&
+				singleRuleAllowsHostPort(r, base.String(), port) && singleRuleAllowsHostPort(r, last.String(), port) {
 				covered = true
 				break
 			}
+			continue
 		}
 		if r.Type == domain.ScopeIP {
-			addr, aerr := netip.ParseAddr(r.Value)
-			if aerr == nil && prefix.Contains(addr) {
+			addr, aerr := netip.ParseAddr(strings.TrimSpace(r.Value))
+			if aerr != nil {
+				continue
+			}
+			if prefix.IsSingleIP() && addr == base && singleRuleAllowsHostPort(r, base.String(), port) {
 				covered = true
 				break
 			}
 		}
 	}
 	if !covered {
-		return fmt.Errorf("services: pivot cidr %s is not covered by an explicit allow cidr/ip scope rule", prefix)
+		return fmt.Errorf("services: pivot cidr %s is not fully covered by an explicit allow cidr/ip scope rule", prefix)
 	}
 	return nil
 }

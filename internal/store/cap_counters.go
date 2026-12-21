@@ -100,3 +100,59 @@ func (s *Store) IncrementCapCounter(ctx context.Context, engagementID, runID, me
 	committed = true
 	return next, nil
 }
+
+// ReleaseCapCounter atomically decrements a persisted cap counter by delta,
+// clamped at zero, inside one BEGIN IMMEDIATE transaction. It is used to roll
+// back a reservation when a subsequent pre-side-effect gate (for example
+// approval consumption) fails.
+func (s *Store) ReleaseCapCounter(ctx context.Context, engagementID, runID, metric string, delta int, now time.Time) error {
+	if !domain.ValidCapMetric(metric) {
+		return fmt.Errorf("cap counter: unknown metric %q", metric)
+	}
+	if delta < 0 {
+		return fmt.Errorf("cap counter: release delta must not be negative (got %d)", delta)
+	}
+	if delta == 0 {
+		return nil
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return fmt.Errorf("cap counter: acquire conn: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
+		return fmt.Errorf("cap counter: begin: %w", err)
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_, _ = conn.ExecContext(context.Background(), `ROLLBACK`)
+		}
+	}()
+	var current int
+	err = conn.QueryRowContext(ctx,
+		`SELECT value FROM cap_counters WHERE engagement_id=? AND run_id=? AND metric=?`,
+		engagementID, runID, metric).Scan(&current)
+	if errors.Is(err, sql.ErrNoRows) {
+		current = 0
+	} else if err != nil {
+		return fmt.Errorf("cap counter: read: %w", err)
+	}
+	next := current - delta
+	if next < 0 {
+		next = 0
+	}
+	if _, err := conn.ExecContext(ctx, `INSERT INTO cap_counters (engagement_id, run_id, metric, value, updated_at)
+		VALUES (?,?,?,?,?)
+		ON CONFLICT(engagement_id, run_id, metric) DO UPDATE SET
+		  value=excluded.value,
+		  updated_at=excluded.updated_at`,
+		engagementID, runID, metric, next, formatTime(now)); err != nil {
+		return fmt.Errorf("cap counter: release upsert: %w", mapConstraintErr(err))
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		return fmt.Errorf("cap counter: commit: %w", err)
+	}
+	committed = true
+	return nil
+}

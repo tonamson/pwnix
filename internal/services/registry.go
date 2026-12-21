@@ -17,6 +17,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
 	"pwnix/internal/domain"
+	"pwnix/internal/phase3"
 )
 
 // Registry holds the built-in service profiles. Profiles are immutable once
@@ -135,6 +136,9 @@ func ValidateProfile(p domain.ServiceProfile) error {
 		if spec.Risk != "low" && spec.Risk != "medium" && spec.Risk != "high" && spec.Risk != "critical" {
 			return fmt.Errorf("service profile %q action %q has invalid risk %q", p.Name, spec.Name, spec.Risk)
 		}
+		if spec.Risk == "critical" && !spec.RequiresApproval {
+			return fmt.Errorf("service profile %q critical action %q must require approval", p.Name, spec.Name)
+		}
 		if err := ValidateActionSchema(spec.InputSchema); err != nil {
 			return fmt.Errorf("service profile %q action %q: %w", p.Name, spec.Name, err)
 		}
@@ -142,6 +146,17 @@ func ValidateProfile(p domain.ServiceProfile) error {
 	for action := range allowed {
 		if !specs[action] {
 			return fmt.Errorf("service profile %q action %q has no strict schema", p.Name, action)
+		}
+	}
+	for k, v := range p.Env {
+		lk := strings.ToLower(k)
+		for _, forbidden := range []string{"secret", "password", "passwd", "token", "api_key", "private_key", "credential", "nthash"} {
+			if strings.Contains(lk, forbidden) {
+				return fmt.Errorf("service profile %q env key %q is not allowed (non-secret env only)", p.Name, k)
+			}
+		}
+		if phase3.LooksLikeSecretValue(v) {
+			return fmt.Errorf("service profile %q env value for %q looks secret", p.Name, k)
 		}
 	}
 	if p.HealthCheckJSON != "" {

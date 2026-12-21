@@ -61,6 +61,9 @@ func handleResponderAction(ctx context.Context, ac *actionContext) (map[string]a
 		if err != nil {
 			return nil, err
 		}
+		if res.ExitCode != 0 {
+			return nil, fmt.Errorf("services: responder start exited %d", res.ExitCode)
+		}
 		ac.setServiceField("listener", map[string]any{"interface": iface, "status": "running", "l2": true})
 		hashes := extractResponderHashes(ac.redactedOutput)
 		vaultRefs := []string{}

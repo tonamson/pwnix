@@ -584,3 +584,57 @@ func requireJSONEOF(dec *json.Decoder) error {
 	}
 	return fmt.Errorf("unexpected trailing JSON content")
 }
+
+// ExplicitPermitRule reports whether an explicit non-deny campaign rule
+// (with a concrete tool or action_class selector and matching environment,
+// risk bounds, scope_constraint and constraints) permits the given action in
+// the engagement. Any matching deny rule fails closed. This helper evaluates
+// exact rule matching including constraints without the default step-up class
+// forcing that EvaluateV2 applies.
+func ExplicitPermitRule(eng domain.Engagement, pol domain.EngagementPolicy, tool, class, risk, targetHost, segmentID string, now time.Time) (bool, string) {
+	if eng.Status != domain.EngagementActive {
+		return false, ""
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if !eng.Authorized(now) {
+		return false, ""
+	}
+	if err := domain.ValidateLabProfiles(pol.LabProfiles); err != nil {
+		return false, ""
+	}
+	rules, err := parseCampaignRules(pol.CampaignRulesJSON)
+	if err != nil {
+		return false, ""
+	}
+	env := eng.Environment.Effective()
+	if !env.Valid() {
+		return false, ""
+	}
+	class = normalizeToken(class)
+	risk = normalizeToken(risk)
+	ctx := ActionContext{
+		Tool: tool, ActionClass: class, Risk: risk, Engagement: eng, Policy: pol,
+		TargetHost: targetHost, SegmentID: segmentID, Now: now,
+	}
+	permitID := ""
+	for i := range rules {
+		r := &rules[i]
+		if r.Tool == "" && r.ActionClass == "" {
+			continue
+		}
+		if !campaignRuleMatches(r, ctx, env, risk, class) {
+			continue
+		}
+		switch normalizeToken(r.Decision) {
+		case DecisionDeny:
+			return false, r.ID
+		case DecisionAutoAllow, DecisionStepUp:
+			if permitID == "" {
+				permitID = r.ID
+			}
+		}
+	}
+	return permitID != "", permitID
+}

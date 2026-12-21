@@ -167,6 +167,9 @@ func handleCalderaAction(ctx context.Context, ac *actionContext) (map[string]any
 		if err != nil {
 			return nil, err
 		}
+		if res.ExitCode != 0 {
+			return nil, fmt.Errorf("services: caldera operation start exited %d", res.ExitCode)
+		}
 		operationID := fmt.Sprintf("op-%s", safeToken(adversary))
 		for _, id := range abilityIDs {
 			a := calderaAbilities[id]
@@ -188,6 +191,9 @@ func handleCalderaAction(ctx context.Context, ac *actionContext) (map[string]any
 		if err != nil {
 			return nil, err
 		}
+		if res.ExitCode != 0 {
+			return nil, fmt.Errorf("services: caldera operation stop exited %d", res.ExitCode)
+		}
 		ac.setServiceField("operation", nil)
 		return map[string]any{"operation_id": opID, "stopped": true, "exit_code": res.ExitCode}, nil
 	case "list_agents":
@@ -195,6 +201,9 @@ func handleCalderaAction(ctx context.Context, ac *actionContext) (map[string]any
 		res, err := ac.exec(ctx, ac.execArgv)
 		if err != nil {
 			return nil, err
+		}
+		if res.ExitCode != 0 {
+			return nil, fmt.Errorf("services: caldera list_agents exited %d", res.ExitCode)
 		}
 		return map[string]any{"agents": []any{}, "exit_code": res.ExitCode}, nil
 	case "list_abilities":

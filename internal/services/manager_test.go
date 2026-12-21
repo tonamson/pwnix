@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -32,6 +33,8 @@ type fakeRuntime struct {
 	created      []runtime.WorkloadSpec
 	started      []string
 	execs        [][]string
+	execRefs     []runtime.WorkloadRef
+	putRefs      []runtime.WorkloadRef
 	stopped      []string
 	cleaned      []string
 	files        map[string][]byte
@@ -40,6 +43,7 @@ type fakeRuntime struct {
 	createID     string
 	createErr    error
 	execErr      error
+	execExitCode int
 	statsRunning bool
 }
 
@@ -72,14 +76,15 @@ func (f *fakeRuntime) Start(_ context.Context, ref runtime.WorkloadRef) error {
 	return nil
 }
 
-func (f *fakeRuntime) Exec(_ context.Context, _ runtime.WorkloadRef, cmd []string, _ runtime.ExecOptions) (runtime.ExecResult, error) {
+func (f *fakeRuntime) Exec(_ context.Context, ref runtime.WorkloadRef, cmd []string, _ runtime.ExecOptions) (runtime.ExecResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.execs = append(f.execs, append([]string(nil), cmd...))
+	f.execRefs = append(f.execRefs, ref)
 	if f.execErr != nil {
 		return runtime.ExecResult{}, f.execErr
 	}
-	return runtime.ExecResult{ExitCode: 0, Stdout: append([]byte(nil), f.stdout...)}, nil
+	return runtime.ExecResult{ExitCode: f.execExitCode, Stdout: append([]byte(nil), f.stdout...)}, nil
 }
 
 func (f *fakeRuntime) Logs(context.Context, runtime.WorkloadRef, int64) ([]byte, error) {
@@ -107,9 +112,10 @@ func (f *fakeRuntime) Stats(_ context.Context, ref runtime.WorkloadRef) (runtime
 func (f *fakeRuntime) Reconcile(context.Context, string) ([]runtime.WorkloadRef, error) {
 	return nil, nil
 }
-func (f *fakeRuntime) PutFile(_ context.Context, _ runtime.WorkloadRef, destDir, filename string, data []byte, mode int64) error {
+func (f *fakeRuntime) PutFile(_ context.Context, ref runtime.WorkloadRef, destDir, filename string, data []byte, mode int64) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.putRefs = append(f.putRefs, ref)
 	f.files[destDir+"/"+filename] = append([]byte(nil), data...)
 	return nil
 }
@@ -281,7 +287,11 @@ func TestServiceLifecycleHealthRotateStop(t *testing.T) {
 	var meta2 map[string]any
 	require.NoError(t, json.Unmarshal([]byte(rotated.MetadataJSON), &meta2))
 	refs2, _ := meta2["secret_refs"].([]any)
-	require.Len(t, refs2, 2, "rotation should add a new token ref")
+	require.Len(t, refs2, 1, "rotation must replace the old token ref")
+	require.NotEqual(t, tokenRef, refs2[0].(string))
+	oldCred, err := f.st.GetCredential(f.ctx, tokenRef)
+	require.NoError(t, err)
+	require.Equal(t, domain.CredentialStatusRevoked, oldCred.Status, "rotation must revoke the previous token")
 
 	require.NoError(t, f.manager.Stop(f.ctx, sess.ID, "test"))
 	require.NotEmpty(t, f.rt.stopped)
@@ -509,12 +519,21 @@ func TestSessionOpsDispatchAndSecretInjection(t *testing.T) {
 	require.Equal(t, "healthy", h.Status)
 	require.NoError(t, f.manager.HandleOp(f.ctx, OpRequest{Op: "rotate", SessionID: sess.ID}))
 
+	cred, err := f.vaultSvc.AddCredential(f.ctx, vault.AddCredentialInput{
+		EngagementID: "eng-lab", Kind: domain.CredentialPassword, Principal: "svc-user",
+		Secret: []byte("SuperSecretValue123!"), MetadataJSON: `{"source":"test"}`,
+	})
+	require.NoError(t, err)
+	f.rt.stdout = []byte("listener-started token=SuperSecretValue123!\n")
+
 	// Listener start: requires step-up via shared flow, consumes once, records
-	// segment alias argv (never 0.0.0.0/host bind), persists listener metadata.
-	listenerInput := `{"op":"start","protocol":"https","port":8443,"segment_id":"seg-eng-lab"}`
+	// segment alias argv (never 0.0.0.0/host bind), injects a transient 0400
+	// secret binding for credential_ref, persists listener metadata and redacts
+	// the exact vault secret from output/events.
+	listenerInput := `{"op":"start","protocol":"https","port":8443,"segment_id":"seg-eng-lab","credential_ref":"` + cred.ID + `"}`
 	err = f.manager.HandleOp(f.ctx, OpRequest{Op: "listener", SessionID: sess.ID, ActionID: "act-listener", InputJSON: listenerInput})
 	var step *StepUpRequiredError
-	require.ErrorAs(t, err, &step, "handle op err: %v", err)
+	require.ErrorAs(t, err, &step)
 	require.Equal(t, "c2_listener", step.Class)
 	require.NotEmpty(t, step.ApprovalID)
 	require.Len(t, step.ApprovalHash, 64)
@@ -526,15 +545,42 @@ func TestSessionOpsDispatchAndSecretInjection(t *testing.T) {
 	require.Contains(t, sessNow.MetadataJSON, `"listener"`)
 	require.Contains(t, sessNow.MetadataJSON, `8443`)
 	sawSegmentBind := false
-	for _, argv := range f.rt.execs {
+	sawActionBinding := false
+	for i, argv := range f.rt.execs {
 		joined := strings.Join(argv, " ")
 		require.NotContains(t, joined, "0.0.0.0")
 		require.NotContains(t, joined, "127.0.0.1")
 		if strings.Contains(joined, "segment:seg-eng-lab") {
 			sawSegmentBind = true
+			if i < len(f.rt.execRefs) {
+				for _, b := range f.rt.execRefs[i].SecretBindings {
+					if b.CredentialID == cred.ID && strings.HasPrefix(b.FilePath, "/work/.pwnix/secrets/action-") && b.FileMode == 0o400 {
+						sawActionBinding = true
+					}
+				}
+			}
 		}
 	}
 	require.True(t, sawSegmentBind, "listener must bind the engagement segment alias")
+	require.True(t, sawActionBinding, "runtime Exec ref must include the transient credential binding")
+	// Secret use recorded and exact secret never persisted.
+	uses, err := f.st.ListSecretUses(f.ctx, cred.ID)
+	require.NoError(t, err)
+	require.Len(t, uses, 1)
+	events, err := f.st.ListEventsFiltered(f.ctx, store.EventFilter{Kind: "session_action"})
+	require.NoError(t, err)
+	require.NotEmpty(t, events)
+	for _, ev := range events {
+		require.NotContains(t, ev.PayloadJSON, "SuperSecretValue123!")
+	}
+	// Cleanup command removed the transient secret file.
+	sawCleanup := false
+	for _, argv := range f.rt.execs {
+		if len(argv) == 3 && argv[0] == "rm" && argv[1] == "-f" && strings.HasPrefix(argv[2], "/work/.pwnix/secrets/action-") {
+			sawCleanup = true
+		}
+	}
+	require.True(t, sawCleanup, "transient action credential file must be cleaned up")
 	// Replay rejected.
 	err = f.manager.HandleOp(f.ctx, OpRequest{Op: "listener", SessionID: sess.ID, ActionID: "act-listener-replay", InputJSON: listenerInput, ApprovalID: step.ApprovalID, ApprovalHash: step.ApprovalHash})
 	require.ErrorIs(t, err, approval.ErrApprovalConsumed)
@@ -546,50 +592,40 @@ func TestSessionOpsDispatchAndSecretInjection(t *testing.T) {
 
 	// Listener stop (requires approval).
 	stopInput := `{"op":"stop","listener_id":"listener-https-8443"}`
+	f.rt.stdout = []byte("ok\n")
 	err = f.manager.HandleOp(f.ctx, OpRequest{Op: "listener", SessionID: sess.ID, ActionID: "act-listener-stop", InputJSON: stopInput})
 	require.ErrorAs(t, err, &step)
 	_, derr = f.approvals.Decide(f.ctx, step.ApprovalID, domain.ApprovalApproved, "ok")
 	require.NoError(t, derr)
 	require.NoError(t, f.manager.HandleOp(f.ctx, OpRequest{Op: "listener", SessionID: sess.ID, ActionID: "act-listener-stop", InputJSON: stopInput, ApprovalID: step.ApprovalID, ApprovalHash: step.ApprovalHash}))
 
-	// Vault password credential resolved transiently and redacted from output.
-	cred, err := f.vaultSvc.AddCredential(f.ctx, vault.AddCredentialInput{
-		EngagementID: "eng-lab", Kind: domain.CredentialPassword, Principal: "svc-user",
-		Secret: []byte("SuperSecretValue123!"), MetadataJSON: `{"source":"test"}`,
-	})
-	require.NoError(t, err)
-	f.rt.stdout = []byte("sliver-1.6.0 token=SuperSecretValue123! ok\n")
+	// Exec with a credential_ref that the schema does not declare is rejected
+	// before approval/side effects.
+	err = f.manager.HandleOp(f.ctx, OpRequest{Op: "service_action", SessionID: sess.ID, ActionID: "act-exec-cred", Action: "exec", InputJSON: `{"cmd":["/usr/local/bin/sliver-server","version"]}`, CredentialRef: cred.ID})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not declared")
+	// Arbitrary sliver operator flags/binds rejected at validation/handler.
+	require.Error(t, validateSliverExecCommand([]string{"/usr/local/bin/sliver-server", "operator", "--lhost", "0.0.0.0", "--lport", "4444"}), "arbitrary operator bind flags must be rejected")
+	require.Error(t, validateSliverExecCommand([]string{"/usr/local/bin/sliver-server", "operator", "--share"}))
+	require.NoError(t, validateSliverExecCommand([]string{"/usr/local/bin/sliver-server", "version"}))
+	require.NoError(t, validateSliverExecCommand([]string{"/usr/local/bin/sliver-server", "operator", "--list-sessions"}))
+
+	// Exec with allowed fixed command + approval succeeds.
 	execInput := `{"cmd":["/usr/local/bin/sliver-server","version"]}`
-	err = f.manager.HandleOp(f.ctx, OpRequest{Op: "service_action", SessionID: sess.ID, ActionID: "act-exec", Action: "exec", InputJSON: execInput, CredentialRef: cred.ID})
+	err = f.manager.HandleOp(f.ctx, OpRequest{Op: "service_action", SessionID: sess.ID, ActionID: "act-exec", Action: "exec", InputJSON: execInput})
 	require.ErrorAs(t, err, &step)
 	_, derr = f.approvals.Decide(f.ctx, step.ApprovalID, domain.ApprovalApproved, "ok")
 	require.NoError(t, derr)
-	require.NoError(t, f.manager.HandleOp(f.ctx, OpRequest{Op: "service_action", SessionID: sess.ID, ActionID: "act-exec", Action: "exec", InputJSON: execInput, CredentialRef: cred.ID, ApprovalID: step.ApprovalID, ApprovalHash: step.ApprovalHash}))
-	evs, err := f.st.ListEventsFiltered(f.ctx, store.EventFilter{Kind: "session_action"})
-	require.NoError(t, err)
-	require.NotEmpty(t, evs)
-	for _, ev := range evs {
-		require.NotContains(t, ev.PayloadJSON, "SuperSecretValue123!")
-	}
-	actions, err := f.st.ListSessionActionsBySession(f.ctx, sess.ID)
-	require.NoError(t, err)
-	for _, act := range actions {
-		require.NotContains(t, act.InputJSON, "SuperSecretValue123!")
-		require.NotContains(t, act.Error, "SuperSecretValue123!")
-	}
-	// Secret use recorded without plaintext.
-	uses, err := f.st.ListSecretUses(f.ctx, cred.ID)
-	require.NoError(t, err)
-	require.Len(t, uses, 1)
+	require.NoError(t, f.manager.HandleOp(f.ctx, OpRequest{Op: "service_action", SessionID: sess.ID, ActionID: "act-exec", Action: "exec", InputJSON: execInput, ApprovalID: step.ApprovalID, ApprovalHash: step.ApprovalHash}))
 
-	// Arbitrary command rejected.
-	err = f.manager.HandleOp(f.ctx, OpRequest{Op: "service_action", SessionID: sess.ID, ActionID: "act-badcmd", Action: "exec", InputJSON: `{"cmd":["/bin/sh","-c","id"]}`})
-	require.Error(t, err)
-
-	// file_upload / file_download require approval, path allowlist, redaction.
+	// file_upload / file_download require approval, path allowlist, redaction,
+	// and approval payloads must never contain the raw content secret.
 	uploadInput := `{"path":"notes/out.txt","content":"value SuperSecretValue123! end"}`
 	err = f.manager.HandleOp(f.ctx, OpRequest{Op: "file_upload", SessionID: sess.ID, ActionID: "act-upload", InputJSON: uploadInput, CredentialRef: cred.ID})
 	require.ErrorAs(t, err, &step)
+	rawApproval, err := f.st.GetApproval(f.ctx, step.ApprovalID)
+	require.NoError(t, err)
+	require.NotContains(t, rawApproval.ProposedActionJSON, "SuperSecretValue123!", "approval proposal must be sanitized before persistence")
 	_, derr = f.approvals.Decide(f.ctx, step.ApprovalID, domain.ApprovalApproved, "ok")
 	require.NoError(t, derr)
 	require.NoError(t, f.manager.HandleOp(f.ctx, OpRequest{Op: "file_upload", SessionID: sess.ID, ActionID: "act-upload", InputJSON: uploadInput, CredentialRef: cred.ID, ApprovalID: step.ApprovalID, ApprovalHash: step.ApprovalHash}))
@@ -599,15 +635,32 @@ func TestSessionOpsDispatchAndSecretInjection(t *testing.T) {
 			require.Contains(t, string(data), "[REDACTED]")
 		}
 	}
+	// Approval rows/DB/actions must not contain the raw sentinel.
+	allApprovals, err := f.st.ListApprovals(f.ctx, "", "eng-lab")
+	require.NoError(t, err)
+	for _, a := range allApprovals {
+		require.NotContains(t, a.ProposedActionJSON, "SuperSecretValue123!")
+	}
+	actions, err := f.st.ListSessionActionsBySession(f.ctx, sess.ID)
+	require.NoError(t, err)
+	for _, act := range actions {
+		require.NotContains(t, act.InputJSON, "SuperSecretValue123!")
+		require.NotContains(t, act.Error, "SuperSecretValue123!")
+	}
 	err = f.manager.HandleOp(f.ctx, OpRequest{Op: "file_upload", SessionID: sess.ID, ActionID: "act-upload-bad", InputJSON: `{"path":"../escape","content":"x"}`})
 	require.Error(t, err)
-	f.rt.stdout = []byte("secret=SuperSecretValue123!\n")
+	// file_download requires approval; output redacted by default patterns.
+	f.rt.stdout = []byte("token=SuperSecretValue123!\n")
 	downloadInput := `{"path":"notes/out.txt"}`
-	err = f.manager.HandleOp(f.ctx, OpRequest{Op: "file_download", SessionID: sess.ID, ActionID: "act-download", InputJSON: downloadInput, CredentialRef: cred.ID})
+	err = f.manager.HandleOp(f.ctx, OpRequest{Op: "file_download", SessionID: sess.ID, ActionID: "act-download", InputJSON: downloadInput})
 	require.ErrorAs(t, err, &step)
+	// file_download schema does not declare credential_ref -> undeclared ref rejected.
+	err = f.manager.HandleOp(f.ctx, OpRequest{Op: "file_download", SessionID: sess.ID, ActionID: "act-download-cred", InputJSON: downloadInput, CredentialRef: cred.ID})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not declared")
 	_, derr = f.approvals.Decide(f.ctx, step.ApprovalID, domain.ApprovalApproved, "ok")
 	require.NoError(t, derr)
-	require.NoError(t, f.manager.HandleOp(f.ctx, OpRequest{Op: "file_download", SessionID: sess.ID, ActionID: "act-download", InputJSON: downloadInput, CredentialRef: cred.ID, ApprovalID: step.ApprovalID, ApprovalHash: step.ApprovalHash}))
+	require.NoError(t, f.manager.HandleOp(f.ctx, OpRequest{Op: "file_download", SessionID: sess.ID, ActionID: "act-download", InputJSON: downloadInput, ApprovalID: step.ApprovalID, ApprovalHash: step.ApprovalHash}))
 
 	// service_action list_sessions.
 	listReq := ActionRequest{SessionID: sess.ID, ActionID: "act-list", Action: "list_sessions", InputJSON: `{}`}
@@ -622,7 +675,6 @@ func TestSessionOpsDispatchAndSecretInjection(t *testing.T) {
 	}))
 	defer srv.Close()
 	f.manager.Gateway = &gateway.Controller{Store: f.st, Admin: rtnet.NewAdminClient(srv.URL, "tok", srv.Client()), Now: func() time.Time { return f.now }}
-	// Register second segment and scope rules for route target.
 	now := f.now
 	require.NoError(t, f.st.CreateSegment(f.ctx, domain.Segment{ID: "seg-eng-lab-2", EngagementID: "eng-lab", Name: "rt-lab-two", Zone: domain.ZoneInternal, CIDR: "10.20.0.0/24", Profile: domain.SegmentProfileL3, AttributesJSON: "{}", CreatedAt: now, UpdatedAt: now}))
 	require.NoError(t, f.st.AddScopeRule(f.ctx, domain.ScopeRule{ID: "rule-cidr", EngagementID: "eng-lab", Type: domain.ScopeCIDR, Value: "10.20.0.0/24", Ports: "445", CreatedAt: now}))
@@ -807,3 +859,280 @@ func TestLegacyM7LabServiceAdaptation(t *testing.T) {
 }
 
 func formatTestTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000000Z") }
+
+func TestProductionRuleConstraints(t *testing.T) {
+	f := newSvcFixture(t)
+	pol, err := f.st.GetEngagementPolicy(f.ctx, "eng-prod")
+	require.NoError(t, err)
+	cases := []struct {
+		name string
+		rule string
+	}{
+		{"segment constraint mismatch", `[{"id":"r1","tool":"sliver","environment":"production","decision":"auto_allow","constraints":{"segments":["seg-other"]}}]`},
+		{"scope constraint mismatch", `[{"id":"r2","tool":"sliver","environment":"production","decision":"auto_allow","scope_constraint":"10.99.0.0/24"}]`},
+		{"risk_max excludes create risk", `[{"id":"r3","tool":"sliver","environment":"production","decision":"auto_allow","risk_max":"medium"}]`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			pol.CampaignRulesJSON = tc.rule
+			require.NoError(t, f.st.UpsertEngagementPolicy(f.ctx, *pol))
+			in := CreateInput{EngagementID: "eng-prod", RunID: "run-prod", NodeID: "n", Profile: "sliver", SegmentID: "seg-eng-prod"}
+			_, err := f.manager.Create(f.ctx, in)
+			var denied *DeniedError
+			require.ErrorAs(t, err, &denied)
+			require.NotErrorIs(t, err, approval.ErrApprovalConsumed)
+			rows, _ := f.st.ListSessionsByEngagement(f.ctx, "eng-prod")
+			require.Empty(t, rows)
+		})
+	}
+	// Matching constraint permits and yields step-up (not denied).
+	pol.CampaignRulesJSON = `[{"id":"ok","tool":"sliver","environment":"production","decision":"auto_allow","constraints":{"segments":["seg-eng-prod"]},"risk_min":"high","risk_max":"critical"}]`
+	require.NoError(t, f.st.UpsertEngagementPolicy(f.ctx, *pol))
+	_, err = f.manager.Create(f.ctx, CreateInput{EngagementID: "eng-prod", RunID: "run-prod", NodeID: "n", Profile: "sliver", SegmentID: "seg-eng-prod"})
+	var step *StepUpRequiredError
+	require.ErrorAs(t, err, &step)
+}
+
+func TestActionPolicyDenyAndApprovalClass(t *testing.T) {
+	f := newSvcFixture(t)
+	msf := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-msf", NodeID: "n", Profile: "metasploit", SegmentID: "seg-eng-lab"})
+	require.NoError(t, f.manager.Start(f.ctx, msf.ID))
+	exploitInput := `{"module":"exploit/windows/smb/ms17_010_eternalblue","target":"10.10.0.5"}`
+	err := f.manager.Action(f.ctx, ActionRequest{SessionID: msf.ID, ActionID: "act-exploit", Action: "exploit_run", InputJSON: exploitInput})
+	var step *StepUpRequiredError
+	require.ErrorAs(t, err, &step)
+	require.Equal(t, "destructive", step.Class, "exploit_run must use its action approval class")
+	require.Equal(t, []string{"destructive"}, step.RequiredClasses)
+	_, derr := f.approvals.Decide(f.ctx, step.ApprovalID, domain.ApprovalApproved, "ok")
+	require.NoError(t, derr)
+
+	// Campaign deny rule added before retry fails closed without consuming approval.
+	pol, err := f.st.GetEngagementPolicy(f.ctx, "eng-lab")
+	require.NoError(t, err)
+	pol.CampaignRulesJSON = `[{"id":"deny-msf","tool":"metasploit","action_class":"destructive","decision":"deny"}]`
+	require.NoError(t, f.st.UpsertEngagementPolicy(f.ctx, *pol))
+	err = f.manager.Action(f.ctx, ActionRequest{SessionID: msf.ID, ActionID: "act-exploit", Action: "exploit_run", InputJSON: exploitInput, ApprovalID: step.ApprovalID, ApprovalHash: step.ApprovalHash})
+	var denied *DeniedError
+	require.ErrorAs(t, err, &denied)
+	appr, err := f.st.GetApproval(f.ctx, step.ApprovalID)
+	require.NoError(t, err)
+	require.True(t, appr.ConsumedAt.IsZero(), "deny rule must fail closed before approval consumption")
+
+	// AllowedPacksTools mismatch denied before approval.
+	pol.CampaignRulesJSON = ""
+	pol.AllowedPacksTools = []string{"nmap_scan"}
+	require.NoError(t, f.st.UpsertEngagementPolicy(f.ctx, *pol))
+	err = f.manager.Action(f.ctx, ActionRequest{SessionID: msf.ID, ActionID: "act-exploit-2", Action: "exploit_run", InputJSON: exploitInput})
+	require.ErrorAs(t, err, &denied)
+	require.Contains(t, err.Error(), "outside the engagement allowed packs/tools")
+
+	// Phase3Enabled false denies (on a fresh fixture so lab setup remains valid).
+	f2 := newSvcFixture(t)
+	sliver := f2.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-s", NodeID: "n", Profile: "sliver", SegmentID: "seg-eng-lab"})
+	require.NoError(t, f2.manager.Start(f2.ctx, sliver.ID))
+	pol2, _ := f2.st.GetEngagementPolicy(f2.ctx, "eng-lab")
+	pol2.Phase3Enabled = false
+	require.NoError(t, f2.st.UpsertEngagementPolicy(f2.ctx, *pol2))
+	err = f2.manager.Action(f2.ctx, ActionRequest{SessionID: sliver.ID, ActionID: "act-list", Action: "list_sessions", InputJSON: `{}`})
+	require.ErrorAs(t, err, &denied)
+	require.Contains(t, err.Error(), "phase3 is not enabled")
+}
+
+func TestStartRejectsForgedServiceSession(t *testing.T) {
+	f := newSvcFixture(t)
+	// Insert a forged row with service profile metadata directly (no managed
+	// Create/approval/consumed approval).
+	now := f.now
+	sess := domain.Session{
+		ID: "forged-sess", EngagementID: "eng-lab", Provider: domain.SessionProviderDind,
+		Kind: domain.SessionKindC2, Status: domain.SessionStatusCreating,
+		NetworkID: "seg-eng-lab", SegmentID: "seg-eng-lab", ImageRef: "pwnix-lab-sliver:local",
+		CleanupSpecJSON: `{}`, MetadataJSON: `{"service_profile":"sliver"}`,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, f.st.CreateSession(f.ctx, sess))
+	err := f.manager.Start(f.ctx, sess.ID)
+	var denied *DeniedError
+	require.ErrorAs(t, err, &denied)
+	require.Empty(t, f.rt.created, "forged session must never create a workload")
+
+	// Even with service_managed marker but no consumed approval, Start fails.
+	sess.ID = "forged-sess-2"
+	sess.MetadataJSON = `{"service_profile":"sliver","service_managed":true,"service_approval_id":"missing","service_approval_hash":"` + strings.Repeat("a", 64) + `"}`
+	require.NoError(t, f.st.CreateSession(f.ctx, sess))
+	err = f.manager.Start(f.ctx, sess.ID)
+	require.ErrorAs(t, err, &denied)
+	require.Empty(t, f.rt.created)
+
+	// Client-supplied image_ref mismatch fails closed.
+	good := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-good", NodeID: "n", Profile: "sliver", SegmentID: "seg-eng-lab"})
+	good.ImageRef = "evil/image:latest"
+	require.NoError(t, f.st.UpdateSession(f.ctx, *good))
+	err = f.manager.Start(f.ctx, good.ID)
+	require.ErrorAs(t, err, &denied)
+	require.Contains(t, err.Error(), "image_ref")
+	require.Empty(t, f.rt.created)
+}
+
+func TestLegacyRetirementGlobalMarkerBlocksAllWrites(t *testing.T) {
+	f := newSvcFixture(t)
+	// Zero legacy rows still records the global retirement marker.
+	mapped, err := f.manager.AdaptLegacyLabServices(f.ctx)
+	require.NoError(t, err)
+	require.Zero(t, mapped)
+	has, err := f.st.HasLabServiceMigrations(f.ctx)
+	require.NoError(t, err)
+	require.True(t, has, "global retirement marker must exist even with zero legacy rows")
+	base := domain.LabService{
+		ID: "new-svc", EngagementID: "eng-lab", ServiceName: "sliver", ImageRef: "pwnix-lab-sliver:local",
+		Status: domain.LabServiceStatusCreating, Health: domain.LabServiceHealthUnknown,
+		CleanupState: domain.LabServiceCleanupStateNone, LimitsJSON: []byte(`{}`),
+		CleanupSpecJSON: []byte(`{}`), MetadataJSON: []byte(`{}`), CreatedAt: f.now, UpdatedAt: f.now,
+	}
+	require.ErrorIs(t, f.st.CreateLabService(f.ctx, base), store.ErrLegacyLabServiceRetired)
+	require.ErrorIs(t, f.st.UpdateLabService(f.ctx, base), store.ErrLegacyLabServiceRetired)
+	_, _, err = f.st.CreateLabServiceOnce(f.ctx, base)
+	require.ErrorIs(t, err, store.ErrLegacyLabServiceRetired)
+	require.ErrorIs(t, f.st.UpdateLabServiceRunningIfCreating(f.ctx, "x", f.now, f.now), store.ErrLegacyLabServiceRetired)
+	require.ErrorIs(t, f.st.UpdateLabServiceStatus(f.ctx, "x", domain.LabServiceStatusStopped, f.now), store.ErrLegacyLabServiceRetired)
+	require.ErrorIs(t, f.st.RequestLabServiceStop(f.ctx, "x", f.now), store.ErrLegacyLabServiceRetired)
+	_, err = f.st.RollbackLabServiceStop(f.ctx, "x", domain.LabServiceStatusRunning, domain.LabServiceCleanupStateNone, f.now, f.now)
+	require.ErrorIs(t, err, store.ErrLegacyLabServiceRetired)
+	require.ErrorIs(t, f.st.CreateLabServiceAction(f.ctx, domain.LabServiceAction{
+		ID: "a1", ServiceID: "x", EngagementID: "eng-lab", Action: "status", Status: domain.LabServiceActionStatusPending, CreatedAt: f.now,
+	}, []byte(`{"type":"object","additionalProperties":false}`)), store.ErrLegacyLabServiceRetired)
+	require.ErrorIs(t, f.st.UpdateLabServiceAction(f.ctx, domain.LabServiceAction{
+		ID: "a1", ServiceID: "x", EngagementID: "eng-lab", Action: "status", Status: domain.LabServiceActionStatusDone, CreatedAt: f.now,
+	}), store.ErrLegacyLabServiceRetired)
+
+	// Cloud legacy account/credential writes retire after the marker too.
+	require.NoError(t, f.st.PutCloudLegacyMigration(f.ctx, domain.CloudLegacyMigration{MigratedAt: f.now}))
+	err = f.st.CreateCloudAccount(f.ctx, domain.CloudAccount{
+		ID: "acct", EngagementID: "eng-lab", Provider: domain.CloudProviderAWS,
+		AccountID: "123456789012", CreatedAt: f.now, UpdatedAt: f.now,
+	})
+	require.ErrorIs(t, err, store.ErrLegacyCloudStoreRetired)
+	require.ErrorIs(t, f.st.DeleteCloudAccount(f.ctx, "acct"), store.ErrLegacyCloudStoreRetired)
+	require.ErrorIs(t, f.st.UpdateCloudCredentialStatus(f.ctx, "cred", domain.CloudCredentialStatusRevoked, f.now), store.ErrLegacyCloudStoreRetired)
+}
+
+func TestProfileValidationRejectsSecretEnvAndUnapprovedCritical(t *testing.T) {
+	p := newSliverProfile()
+	p.Env = map[string]string{"API_SECRET": "value"}
+	require.Error(t, ValidateProfile(p))
+	p = newSliverProfile()
+	p.Env = map[string]string{"PWNIX_SERVICE": "token=abcdef123456"}
+	require.Error(t, ValidateProfile(p))
+	p = newSliverProfile()
+	for i := range p.Actions {
+		if p.Actions[i].Name == "exec" {
+			p.Actions[i].Risk = "critical"
+			p.Actions[i].RequiresApproval = false
+		}
+	}
+	require.Error(t, ValidateProfile(p))
+}
+
+func TestPivotScopeRequiresEntireCIDRCoverage(t *testing.T) {
+	f := newSvcFixture(t)
+	now := f.now
+	require.NoError(t, f.st.CreateSegment(f.ctx, domain.Segment{
+		ID: "seg-target", EngagementID: "eng-lab", Name: "rt-target", Zone: domain.ZoneInternal,
+		CIDR: "10.20.0.0/24", Profile: domain.SegmentProfileL3,
+		AttributesJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, f.st.AddScopeRule(f.ctx, domain.ScopeRule{
+		ID: "rule-ip", EngagementID: "eng-lab", Type: domain.ScopeIP,
+		Value: "10.20.0.1", Ports: "445", CreatedAt: now,
+	}))
+	wide := netip.MustParsePrefix("10.20.0.0/25")
+	require.Error(t, validatePivotScope(f.ctx, f.manager, "eng-lab", wide, 445), "single-IP scope rule must not authorize a wider CIDR")
+	require.Error(t, validatePivotScope(f.ctx, f.manager, "eng-lab", netip.MustParsePrefix("10.20.0.0/24"), 445))
+	require.NoError(t, validatePivotScope(f.ctx, f.manager, "eng-lab", netip.MustParsePrefix("10.20.0.1/32"), 445))
+	require.Error(t, validatePivotScope(f.ctx, f.manager, "eng-lab", netip.MustParsePrefix("10.20.0.1/32"), 446), "port must be allowed by the rule")
+	// Add a CIDR rule that covers the whole /24; narrower and exact CIDRs pass.
+	require.NoError(t, f.st.AddScopeRule(f.ctx, domain.ScopeRule{
+		ID: "rule-cidr", EngagementID: "eng-lab", Type: domain.ScopeCIDR,
+		Value: "10.20.0.0/24", Ports: "445", CreatedAt: now,
+	}))
+	require.NoError(t, validatePivotScope(f.ctx, f.manager, "eng-lab", wide, 445))
+	require.NoError(t, validatePivotScope(f.ctx, f.manager, "eng-lab", netip.MustParsePrefix("10.20.0.0/24"), 445))
+	require.Error(t, validatePivotScope(f.ctx, f.manager, "eng-lab", netip.MustParsePrefix("10.20.0.0/16"), 445))
+}
+
+func TestConcurrentStartCreatesSingleWorkload(t *testing.T) {
+	f := newSvcFixture(t)
+	sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-conc", NodeID: "n", Profile: "sliver", SegmentID: "seg-eng-lab"})
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			errs[i] = f.manager.Start(f.ctx, sess.ID)
+		}(i)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		require.NoError(t, err)
+	}
+	require.Len(t, f.rt.created, 1, "concurrent Start must create exactly one workload")
+	require.Len(t, f.rt.started, 1)
+}
+
+func TestServicePolicySafetyDetails(t *testing.T) {
+	f := newSvcFixture(t)
+	// Approval hash binds ExpiresAtOverride.
+	p := mustSliverProfile(t)
+	in := CreateInput{EngagementID: "eng-lab", RunID: "run-e", NodeID: "n", Profile: "sliver", SegmentID: "seg-eng-lab"}
+	h1, _, err := f.manager.createApprovalHash(p, in, p.TTLMinutes)
+	require.NoError(t, err)
+	override := f.now.Add(90 * time.Minute)
+	in2 := in
+	in2.ExpiresAtOverride = &override
+	h2, _, err := f.manager.createApprovalHash(p, in2, p.TTLMinutes)
+	require.NoError(t, err)
+	require.NotEqual(t, h1, h2, "approval hash must bind expires_at_override")
+
+	// Stop propagates pivot route cleanup errors when gateway is unavailable.
+	sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-stop-route", NodeID: "n", Profile: "chisel", SegmentID: "seg-eng-lab"})
+	require.NoError(t, f.manager.Start(f.ctx, sess.ID))
+	doc, err := parseMeta(sess.MetadataJSON)
+	require.NoError(t, err)
+	doc.raw["routes"] = []any{map[string]any{
+		"from_segment_id": "seg-eng-lab", "to_segment_id": "seg-eng-lab-2",
+		"cidr": "10.20.0.0/24", "port": 445, "protocol": "tcp",
+	}}
+	require.NoError(t, f.manager.updateMeta(f.ctx, sess, doc))
+	err = f.manager.Stop(f.ctx, sess.ID, "test")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "gateway is not configured")
+	stopped, err := f.st.GetSession(f.ctx, sess.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.SessionStatusFailed, stopped.Status)
+
+	// Handler exit codes fail closed (fake runtime exits non-zero).
+	f2 := newSvcFixture(t)
+	s2 := f2.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-exit", NodeID: "n", Profile: "sliver", SegmentID: "seg-eng-lab"})
+	require.NoError(t, f2.manager.Start(f2.ctx, s2.ID))
+	f2.rt.execExitCode = 2
+	input := `{"op":"start","protocol":"https","port":8443,"segment_id":"seg-eng-lab"}`
+	err = f2.manager.HandleOp(f2.ctx, OpRequest{Op: "listener", SessionID: s2.ID, ActionID: "act-exit", InputJSON: input})
+	var step *StepUpRequiredError
+	require.ErrorAs(t, err, &step)
+	_, derr := f2.approvals.Decide(f2.ctx, step.ApprovalID, domain.ApprovalApproved, "ok")
+	require.NoError(t, derr)
+	err = f2.manager.HandleOp(f2.ctx, OpRequest{Op: "listener", SessionID: s2.ID, ActionID: "act-exit", InputJSON: input, ApprovalID: step.ApprovalID, ApprovalHash: step.ApprovalHash})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "exited 2")
+	// Cap was released on the failed action.
+	actions, err := f2.st.ListSessionActionsBySession(f2.ctx, s2.ID)
+	require.NoError(t, err)
+	for _, a := range actions {
+		require.Equal(t, domain.SessionActionFailed, a.Status)
+	}
+	// Stop should also release... just verify counter remains 0 after failed action.
+	count, err := f2.st.GetCapCounter(f2.ctx, "eng-lab", "run-exit", domain.CapMetricActions)
+	require.NoError(t, err)
+	require.Zero(t, count, "failed action must release the reserved actions cap")
+}

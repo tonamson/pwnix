@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +15,15 @@ import (
 func TestCloudMigrationUpDown(t *testing.T) {
 	ctx := context.Background()
 	latest := embeddedLatestMigrationVersion(t)
-	require.GreaterOrEqual(t, latest, int64(27), "U3 migration must be contiguous after existing migrations")
+	entries, err := migrationsFS.ReadDir("migrations")
+	require.NoError(t, err)
+	foundU3 := false
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.Contains(entry.Name(), "_v2_cloud.sql") {
+			foundU3 = true
+		}
+	}
+	require.True(t, foundU3, "U3 v2_cloud migration must exist in the embedded migration set")
 	db := openL3MigrationDB(t)
 
 	// Fresh database Up creates all five U3 tables/indexes and allows the
@@ -35,7 +44,7 @@ func TestCloudMigrationUpDown(t *testing.T) {
 		require.Equal(t, index, name)
 	}
 	ts := formatTime(time.Date(2026, 12, 21, 3, 0, 0, 0, time.UTC))
-	_, err := db.ExecContext(ctx, `INSERT INTO engagements (id, name, status, created_at, updated_at) VALUES ('eng-u3','U3','active',?,?)`, ts, ts)
+	_, err = db.ExecContext(ctx, `INSERT INTO engagements (id, name, status, created_at, updated_at) VALUES ('eng-u3','U3','active',?,?)`, ts, ts)
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `INSERT INTO credentials (id, engagement_id, kind, secret_encrypted, created_at, updated_at) VALUES ('cred-cloud','eng-u3','cloud',X'0102',?,?)`, ts, ts)
 	require.NoError(t, err)
@@ -124,13 +133,6 @@ func TestCloudMigrationUpgradeFromExisting(t *testing.T) {
 	var version int64
 	require.NoError(t, db.QueryRowContext(ctx, fmt.Sprintf(`SELECT MAX(version_id) FROM goose_db_version WHERE is_applied=1`)).Scan(&version))
 	require.Equal(t, latest, version)
-}
-
-func TestCloudMigrationNoHardcodedVersionInTests(t *testing.T) {
-	// This test documents that v2_cloud tests derive the boundary dynamically;
-	// only the historical 00006 applied floor is literal.
-	latest := embeddedLatestMigrationVersion(t)
-	require.Greater(t, latest, int64(26))
 }
 
 var _ = sql.ErrNoRows

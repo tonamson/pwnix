@@ -191,6 +191,11 @@ func (m *Manager) AdaptLegacyLabServices(ctx context.Context) (int, error) {
 		}
 		mapped++
 	}
+	// Always record the global retirement marker, even when there were zero
+	// legacy rows, so legacy M7 labservice writes are permanently retired.
+	if _, err := m.Store.DB().ExecContext(ctx, `INSERT INTO lab_service_migrations (legacy_service_id, session_id, outcome, migrated_at) VALUES ('__services_manager_retired__','','complete',?) ON CONFLICT(legacy_service_id) DO UPDATE SET outcome=excluded.outcome, migrated_at=excluded.migrated_at`, formatLegacyTime(m.now())); err != nil {
+		return mapped, fmt.Errorf("services: record global legacy retirement marker: %w", err)
+	}
 	return mapped, nil
 }
 
