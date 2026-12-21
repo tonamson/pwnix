@@ -168,3 +168,49 @@ func TestResidualDetectorClauseAndLineBoundaries(t *testing.T) {
 		require.NotEmpty(t, ScanCredentialResidual([]byte(raw), red, opts), raw)
 	}
 }
+
+func TestResidualDetectorCompoundSplitKeywordBoundaries(t *testing.T) {
+	red := vault.NewRedactor()
+	opts := SanitizeOptions{RedactPII: true}
+	cases := []struct {
+		name string
+		raw  string
+		leak string
+	}{
+		{"newline password plural", "pass\nwords: Hunter2!", "Hunter2!"},
+		{"newline password underscore suffix", "pass\nword_hash: Hunter2!", "Hunter2!"},
+		{"newline authorization underscore suffix", "Author\nization_header: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"},
+		{"comma split password", "pass,word: Hunter2!", "Hunter2!"},
+		{"semicolon split password", "pass;word: Hunter2!", "Hunter2!"},
+		{"comma split password compound suffix", "pass,word_hash: Hunter2!", "Hunter2!"},
+		{"semicolon split password compound suffix", "pass;word_hash: Hunter2!", "Hunter2!"},
+		{"comma split authorization compound suffix", "Author,ization_header: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"},
+		{"semicolon split authorization compound suffix", "Author;ization_header: Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			labels := ScanCredentialResidual([]byte(tc.raw), red, opts)
+			require.Equal(t, []string{"credential_assignment"}, labels, tc.raw)
+			san, err := Sanitize([]byte(tc.raw), red, opts)
+			if err != nil {
+				require.ErrorIs(t, err, ErrResidualSecret, tc.raw)
+				return
+			}
+			require.NotContains(t, string(san.Data), tc.leak, tc.raw)
+			require.False(t, DetectResidualCredentialLeak(san.Data, red, opts), string(san.Data))
+			san2, err2 := Sanitize(san.Data, red, opts)
+			require.NoError(t, err2)
+			require.Equal(t, string(san.Data), string(san2.Data))
+			require.Zero(t, san2.RedactionCount)
+		})
+	}
+
+	for _, raw := range []string{
+		"- Detection Guidance: Alert on 200 to /admin without session\n- CVE References: CVE-2021-41773",
+		"session\nCVE References: CVE-2021-41773",
+		"- Artifact ID: `../../etc/passwd`; kind: artifact; provenance: ../../etc/passwd",
+		"- Default Budget Tokens: 50000",
+	} {
+		require.Nil(t, ScanCredentialResidual([]byte(raw), red, opts), raw)
+	}
+}

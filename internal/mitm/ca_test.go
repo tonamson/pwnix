@@ -241,14 +241,19 @@ func TestMITMCAFileStorePermissionsAndFailClosed(t *testing.T) {
 	_, err = store.Ensure(ctx, "eng-1")
 	require.NoError(t, err)
 
-	// Unsafe key permissions fail closed.
+	// Unsafe key permissions fail closed and remove invalid material.
 	require.NoError(t, os.Chmod(keyPath, 0o644))
 	_, err = store.Ensure(ctx, "eng-1")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "private key")
-	require.NoError(t, os.Chmod(keyPath, 0o600))
-	_, err = store.Ensure(ctx, "eng-1")
+	_, keyErr := os.Lstat(keyPath)
+	require.True(t, errors.Is(keyErr, os.ErrNotExist))
+	_, certErr := os.Lstat(certPath)
+	require.True(t, errors.Is(certErr, os.ErrNotExist))
+	// The next Ensure generates fresh material rather than reusing unsafe files.
+	ca, err = store.Ensure(ctx, "eng-1")
 	require.NoError(t, err)
+	require.NoError(t, ValidateCA(ca, "eng-1", now))
 
 	// Symlink directory is rejected.
 	symlinkDir := filepath.Join(t.TempDir(), "ca-link")
@@ -259,11 +264,15 @@ func TestMITMCAFileStorePermissionsAndFailClosed(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "symlink")
 
-	// Incomplete material fails closed.
+	// Incomplete material fails closed and removes the leftover file.
 	require.NoError(t, os.Remove(certPath))
 	_, err = store.Ensure(ctx, "eng-1")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "incomplete")
+	_, incompleteKeyErr := os.Lstat(keyPath)
+	require.True(t, errors.Is(incompleteKeyErr, os.ErrNotExist))
+	_, incompleteCertErr := os.Lstat(certPath)
+	require.True(t, errors.Is(incompleteCertErr, os.ErrNotExist))
 
 	// Windows permission-bit check is an honest no-op; symlink/regular checks
 	// still apply. On non-Windows unsafe modes are rejected.
@@ -272,13 +281,15 @@ func TestMITMCAFileStorePermissionsAndFailClosed(t *testing.T) {
 	require.Error(t, enforceCAPerm("linux", "mitm CA directory", 0o755, 0o700))
 	require.Error(t, checkCACertPerm("linux", "mitm CA certificate", 0o644))
 
-	// Proxy start with unsafe CA store permissions fails closed before runtime.
+	// Proxy start with an unsafe CA store directory fails closed before runtime.
+	require.NoError(t, os.Chmod(dir, 0o755))
 	p, rt, _ := newRunnableProxy(t)
-	p.CAs = NewFileCAStore(dir) // now incomplete in this dir
+	p.CAs = NewFileCAStore(dir)
 	_, err = p.Start(ctx, Session{EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm"})
 	require.Error(t, err)
 	require.Equal(t, platform.CodeMITMProxyUnavailable, platform.Code(err))
 	require.Empty(t, rt.startSpecs())
+	require.NoError(t, os.Chmod(dir, 0o700))
 
 	// Destroy removes key/cert files.
 	dir2 := filepath.Join(t.TempDir(), "ca-destroy")
@@ -501,10 +512,42 @@ func TestMITMCAFileStoreRejectsSymlinkNonRegularCertPermAndExpired(t *testing.T)
 		_, err = store.Ensure(ctx, "eng-1")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "symlink")
-		// Rejecting a symlink must not remove the attacker-controlled target
-		// or follow it; unused cert path remains owner-only.
+		// Ensure unlinks the symlink itself and removes the invalid material
+		// without following or deleting the attacker-controlled target.
 		require.FileExists(t, extKey)
-		require.FileExists(t, certPath)
+		targetBytes, readErr := os.ReadFile(extKey)
+		require.NoError(t, readErr)
+		require.Equal(t, ca.PrivateKeyPEM, targetBytes)
+		_, keyErr := os.Lstat(keyPath)
+		require.True(t, errors.Is(keyErr, os.ErrNotExist))
+		_, certErr := os.Lstat(certPath)
+		require.True(t, errors.Is(certErr, os.ErrNotExist))
+	})
+
+	t.Run("symlink certificate file removed without following target", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "ca")
+		store := NewFileCAStore(dir)
+		store.Now = func() time.Time { return now }
+		ca, err := store.Ensure(ctx, "eng-1")
+		require.NoError(t, err)
+		base := caFileBase("eng-1")
+		certPath := filepath.Join(dir, base+".cert.pem")
+		keyPath := filepath.Join(dir, base+".key.pem")
+		extKey := filepath.Join(t.TempDir(), "external.cert")
+		require.NoError(t, os.WriteFile(extKey, ca.CertificatePEM, 0o600))
+		require.NoError(t, os.Remove(certPath))
+		require.NoError(t, os.Symlink(extKey, certPath))
+		_, err = store.Ensure(ctx, "eng-1")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "symlink")
+		require.FileExists(t, extKey)
+		targetBytes, readErr := os.ReadFile(extKey)
+		require.NoError(t, readErr)
+		require.Equal(t, ca.CertificatePEM, targetBytes)
+		_, certErr := os.Lstat(certPath)
+		require.True(t, errors.Is(certErr, os.ErrNotExist))
+		_, keyErr := os.Lstat(keyPath)
+		require.True(t, errors.Is(keyErr, os.ErrNotExist))
 	})
 
 	t.Run("non-regular key path rejected", func(t *testing.T) {
@@ -521,7 +564,10 @@ func TestMITMCAFileStoreRejectsSymlinkNonRegularCertPermAndExpired(t *testing.T)
 		_, err = store.Ensure(ctx, "eng-1")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "regular file")
-		require.FileExists(t, certPath)
+		_, keyErr := os.Lstat(keyPath)
+		require.True(t, errors.Is(keyErr, os.ErrNotExist))
+		_, certErr := os.Lstat(certPath)
+		require.True(t, errors.Is(certErr, os.ErrNotExist))
 	})
 
 	t.Run("unsafe certificate permissions rejected", func(t *testing.T) {
@@ -532,13 +578,19 @@ func TestMITMCAFileStoreRejectsSymlinkNonRegularCertPermAndExpired(t *testing.T)
 		require.NoError(t, err)
 		base := caFileBase("eng-1")
 		certPath := filepath.Join(dir, base+".cert.pem")
+		keyPath := filepath.Join(dir, base+".key.pem")
 		require.NoError(t, os.Chmod(certPath, 0o644))
 		_, err = store.Ensure(ctx, "eng-1")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "permissions")
-		require.NoError(t, os.Chmod(certPath, 0o600))
-		_, err = store.Ensure(ctx, "eng-1")
+		_, certErr := os.Lstat(certPath)
+		require.True(t, errors.Is(certErr, os.ErrNotExist))
+		_, keyErr := os.Lstat(keyPath)
+		require.True(t, errors.Is(keyErr, os.ErrNotExist))
+		// Regenerating fresh material after fail-closed removal succeeds.
+		ca, err := store.Ensure(ctx, "eng-1")
 		require.NoError(t, err)
+		require.NoError(t, ValidateCA(ca, "eng-1", now))
 	})
 
 	t.Run("expired on-disk CA removed fail-closed", func(t *testing.T) {

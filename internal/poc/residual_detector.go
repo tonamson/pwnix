@@ -1008,16 +1008,35 @@ func detectorCombinedHasCredential(combined string) bool {
 	return false
 }
 
-func detectorPotentialSplitKeyword(p string) bool {
-	if p == "" || len(p) > maxCredentialKeywordLen {
+// detectorSplitKeywordBoundary reports whether joining left and right across
+// a clause or line boundary forms a credential keyword that actually spans
+// that boundary (possibly with a compound suffix such as password_hash). A
+// complete credential keyword contained wholly on one side of the boundary
+// (for example session before a newline or passwd before a semicolon) must
+// not be joined to an unrelated next key.
+func detectorSplitKeywordBoundary(left, right string) bool {
+	if left == "" || right == "" {
 		return false
 	}
-	if detectorSafeKeyCompact(p) {
+	potential := left + right
+	if detectorSafeKeyCompact(potential) {
 		return true
 	}
+	boundary := len(left)
 	for _, kw := range detectorCredentialKeywords {
-		if strings.HasPrefix(kw, p) || strings.HasSuffix(kw, p) || strings.Contains(kw, p) {
-			return true
+		if len(kw) > len(potential) {
+			continue
+		}
+		for off := 0; off+len(kw) <= len(potential); {
+			idx := strings.Index(potential[off:], kw)
+			if idx < 0 {
+				break
+			}
+			start := off + idx
+			if start < boundary && start+len(kw) > boundary {
+				return true
+			}
+			off = start + 1
 		}
 	}
 	return false
@@ -1180,10 +1199,8 @@ func (d *residualDetector) scanPlainText(clean string, depth int) {
 			potential := tokens[k].compact + combined
 			if nextStart >= 0 {
 				gap := clean[tokens[k].end:nextStart]
-				if strings.ContainsAny(gap, ";,") {
-					break
-				}
-				if strings.Contains(gap, "\n") && !detectorPotentialSplitKeyword(potential) {
+				if (strings.ContainsAny(gap, ";,") || strings.Contains(gap, "\n")) &&
+					!detectorSplitKeywordBoundary(tokens[k].compact, combined) {
 					break
 				}
 			}

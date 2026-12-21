@@ -321,6 +321,25 @@ func writeCAFilePrivate(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+// removeCAStoreEntries unlinks the exact store-local paths without following
+// a final symlink (os.Remove unlinks the symlink itself) and never recurses.
+func removeCAStoreEntries(paths ...string) error {
+	var errs []error
+	for _, path := range paths {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, fmt.Errorf("remove invalid CA material %s: %w", filepath.Base(path), err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func failClosedCA(err error, paths ...string) error {
+	if cleanupErr := removeCAStoreEntries(paths...); cleanupErr != nil {
+		return errors.Join(err, cleanupErr)
+	}
+	return err
+}
+
 func (s *FileCAStore) Ensure(ctx context.Context, engagementID string) (CA, error) {
 	if s == nil {
 		return CA{}, errors.New("CA store is nil")
@@ -358,36 +377,29 @@ func (s *FileCAStore) Ensure(ctx context.Context, engagementID string) (CA, erro
 		return CA{}, fmt.Errorf("inspect CA key file: %w", err)
 	}
 	if certExists != keyExists {
-		for _, p := range []string{certPath, keyPath} {
-			if info, lerr := os.Lstat(p); lerr == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
-				_ = os.Remove(p)
-			}
-		}
-		return CA{}, errors.New("mitm CA material is incomplete")
+		return CA{}, failClosedCA(errors.New("mitm CA material is incomplete"), certPath, keyPath)
 	}
 	if certExists {
 		if err := checkCARegularFile(certPath, "certificate", goos, 0); err != nil {
-			return CA{}, err
+			return CA{}, failClosedCA(err, certPath, keyPath)
 		}
 		if err := checkCARegularFile(keyPath, "private key", goos, caKeyFilePerm); err != nil {
-			return CA{}, err
+			return CA{}, failClosedCA(err, certPath, keyPath)
 		}
 		certPEM, err := os.ReadFile(certPath)
 		if err != nil {
-			return CA{}, fmt.Errorf("read CA certificate: %w", err)
+			return CA{}, failClosedCA(fmt.Errorf("read CA certificate: %w", err), certPath, keyPath)
 		}
 		keyPEM, err := os.ReadFile(keyPath)
 		if err != nil {
-			return CA{}, fmt.Errorf("read CA private key: %w", err)
+			return CA{}, failClosedCA(fmt.Errorf("read CA private key: %w", err), certPath, keyPath)
 		}
 		ca, err := caPEMFromFiles(engagementID, certPEM, keyPEM, s.now())
 		if err != nil {
 			// Existing material that fails validation (expired, malformed,
 			// mismatched cert/key) is unsafe; remove it fail-closed so the
 			// next operation cannot keep trusting/reusing broken state.
-			_ = os.Remove(keyPath)
-			_ = os.Remove(certPath)
-			return CA{}, err
+			return CA{}, failClosedCA(err, certPath, keyPath)
 		}
 		return ca, nil
 	}
@@ -396,16 +408,13 @@ func (s *FileCAStore) Ensure(ctx context.Context, engagementID string) (CA, erro
 		return CA{}, err
 	}
 	if err := writeCAFilePrivate(keyPath, ca.PrivateKeyPEM, caKeyFilePerm); err != nil {
-		return CA{}, fmt.Errorf("write CA private key: %w", err)
+		return CA{}, failClosedCA(fmt.Errorf("write CA private key: %w", err), certPath, keyPath)
 	}
 	if err := writeCAFilePrivate(certPath, ca.CertificatePEM, caCertFilePerm); err != nil {
-		_ = os.Remove(keyPath)
-		return CA{}, fmt.Errorf("write CA certificate: %w", err)
+		return CA{}, failClosedCA(fmt.Errorf("write CA certificate: %w", err), certPath, keyPath)
 	}
 	if err := ValidateCA(ca, engagementID, s.now()); err != nil {
-		_ = os.Remove(keyPath)
-		_ = os.Remove(certPath)
-		return CA{}, err
+		return CA{}, failClosedCA(err, certPath, keyPath)
 	}
 	return ca, nil
 }
