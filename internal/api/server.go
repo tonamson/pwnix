@@ -382,6 +382,8 @@ func New(deps Deps) *Server {
 				pr.Post("/rea-analyses", s.postREAAnalysis)
 				pr.Get("/labs", s.listPlatformLabs)
 				pr.Post("/labs", s.postPlatformLab)
+				pr.Post("/labs/source", s.postCampaignLabSource)
+				pr.Post("/labs/{lab_id}/promote", s.promoteCampaignLabLive)
 				pr.Post("/labs/{lab_id}/start", s.postPlatformLabAction("start"))
 				pr.Post("/labs/{lab_id}/stop", s.postPlatformLabAction("stop"))
 				pr.Post("/labs/{lab_id}/replay", s.postPlatformLabAction("replay"))
