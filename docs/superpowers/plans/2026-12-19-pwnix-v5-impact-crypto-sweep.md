@@ -1,6 +1,6 @@
 # Pwnix V5 — Maximum-Damage Impact Proof for Private Keys, Flags & Crypto Wallet Sweep Implementation Plan
 
-> **Status (2026-12-21):** V4 **COMPLETE / ACCEPTED 16/16 — CLOSED**; V3 **COMPLETE / ACCEPTED 13/13 — CLOSED** (`c8518b8`, docs `c2021d4`). V5 Tasks 1–10 **ACCEPTED/merged** (Task 1 `16bb269`; Task 2 `dca1a03`+`4cda3d0` migration `00026_v5_crypto_impact.sql`; Task 3 `3fbb220`+fixes; Task 4 `f4cce99`+`26d477c`; Task 5 `e0845a7`+fixes; Task 6 `8097010`; Task 7 `e794ade`+`27fee4e`; Task 8 `ba9b55d`+fixes; Task 9 `4fbad1d`+fixes; Task 10 `4c011c1`+`81b36ee`; docs syncs through `2439c5c`). Task 11 wallet milestone triggers through V3 notifier **ACCEPTED/merged** (`8f11cda`; reviewer APPROVED session `ses_d678253caffecEMqOItRVCeLJf`, 2026-12-21; test clock fix `bfa21be`). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 11 merge: **299 total / 139 done / 160 remaining** (V5 11/14). **Tasks 12–14 remaining.**
+> **Status (2026-12-21):** V4 **COMPLETE / ACCEPTED 16/16 — CLOSED**; V3 **COMPLETE / ACCEPTED 13/13 — CLOSED** (`c8518b8`, docs `c2021d4`). V5 Tasks 1–11 **ACCEPTED/merged** (Task 1 `16bb269`; Task 2 `dca1a03`+`4cda3d0` migration `00026_v5_crypto_impact.sql`; Task 3 `3fbb220`+fixes; Task 4 `f4cce99`+`26d477c`; Task 5 `e0845a7`+fixes; Task 6 `8097010`; Task 7 `e794ade`+`27fee4e`; Task 8 `ba9b55d`+fixes; Task 9 `4fbad1d`+fixes; Task 10 `4c011c1`+`81b36ee`; Task 11 `8f11cda`; test clock fixes `bfa21be`/`cda6fc0`). Task 12 crypto proof API/Supervisor tools/raw evidence endpoints **ACCEPTED/merged** (`88bdef6` + fixes `fbafaa2`/`3a547ca`; 2-round review: blockers fixed, final context-propagation blocker fixed with production-wiring tests; full main Go gate RC=0). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 12 merge: **299 total / 140 done / 159 remaining** (V5 12/14). **Tasks 13–14 remaining (Task 13 web UI, Task 14 security/e2e/docs/acceptance).**
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers/subagent-driven-development (recommended) or superpowers/executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -681,6 +681,8 @@ Add: `TestMilestoneNoRawInTelegram` (fake sender captures message; raw key/seed/
 
 ### Task 12: REST API, Supervisor tools, settings, destinations and raw evidence endpoints
 
+**Status: DONE & ACCEPTED — merged on `main` `88bdef6` + fixes `fbafaa2`/`3a547ca` (2026-12-21); no migration edits (`00026` latest, next free `00027`). Exact crypto proof API routes + scoped token permissions, V4/V5 raw evidence integration with startup LoadExemptions fail-closed, destination/settings mainnet confirmation, Supervisor tools request/status only, production wiring endpoint/chain/network/verifier resolution with adapter context propagation, sign-only preview path; review blockers fixed and production-wiring tests added; full main Go gate RC=0.**
+
 **Files:**
 - Create: `internal/api/cryptoproof.go`, `internal/api/cryptoproof_test.go`
 - Create: `internal/api/evidence.go`, `internal/api/evidence_test.go`
@@ -692,7 +694,7 @@ Add: `TestMilestoneNoRawInTelegram` (fake sender captures message; raw key/seed/
 - `Deps` additive fields: `Evidence *evidence.Service`, `ImpactProof *impactproof.Service`, `CryptoEngine CryptoProofEnqueuer`, `CryptoSettings`, no nil success.
 
 **Steps:**
-- [ ] **Step 1: Write failing tests**:
+- [x] **Step 1: Write failing tests**:
 ```go
 func TestCryptoAPIRequestPreviewApproveExecute(t *testing.T) {
     srv, st, eng := newCryptoAPIServer(t); proof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, impactproof.ProofPreviewed)
@@ -714,10 +716,10 @@ func TestRawEvidenceRequiresScopeAndAudits(t *testing.T) {
 }
 ```
 Add: `TestCryptoAPIAuthOwnershipAndStrictJSON`, `TestMainnetExecuteRequiresTwoApprovals`, `TestSettingsMainnetConfirmationAndNoSecrets`, `TestDestinationCRUDValidation`, `TestSupervisorCryptoSurfaceHasNoApproveExecute`, `TestLLMCannotSelfApprove`, `TestEvidenceListMasksRaw`, `TestCapabilitiesEndpoint`, `TestAPIErrorNoSecrets`.
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/api ./internal/agents -run "TestCryptoAPI|TestRawEvidence|TestMainnetExecute|TestSettingsMainnet|TestDestination|TestSupervisorCrypto|TestEvidenceList|TestCapabilities" -count=1'` → FAIL.
-- [ ] **Step 3: Implement** routes/handlers with strict JSON/auth/ownership/status codes, DTOs, settings/mainnet confirmation, destination registry, raw evidence scope/audit/no-store, Supervisor tools only request/status, engine enqueuer, wiring in cmd, config defaults mainnet off, no operator-class secrets or unexempted target raw evidence in errors/list.
-- [ ] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/api ./internal/agents ./internal/config -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
-- [ ] **Step 5: Commit:** `git add internal/api internal/agents/supervisor.go internal/agents/supervisor_test.go cmd/pwnixd/main.go cmd/pwnixw/main.go internal/config/config.go internal/config/config_test.go && git commit -m "feat(v5): add crypto proof api, supervisor tools and raw evidence endpoints"`.
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/api ./internal/agents -run "TestCryptoAPI|TestRawEvidence|TestMainnetExecute|TestSettingsMainnet|TestDestination|TestSupervisorCrypto|TestEvidenceList|TestCapabilities" -count=1'` → FAIL.
+- [x] **Step 3: Implement** routes/handlers with strict JSON/auth/ownership/status codes, DTOs, settings/mainnet confirmation, destination registry, raw evidence scope/audit/no-store, Supervisor tools only request/status, engine enqueuer, wiring in cmd, config defaults mainnet off, no operator-class secrets or unexempted target raw evidence in errors/list.
+- [x] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/api ./internal/agents ./internal/config -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
+- [x] **Step 5: Commit:** `git add internal/api internal/agents/supervisor.go internal/agents/supervisor_test.go cmd/pwnixd/main.go cmd/pwnixw/main.go internal/config/config.go internal/config/config_test.go && git commit -m "feat(v5): add crypto proof api, supervisor tools and raw evidence endpoints"`.
 
 ---
 
