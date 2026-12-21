@@ -1,93 +1,199 @@
 # Pwnix Autonomous Maximum-Damage Impact Goal Addendum
 
-> **Status: PLANNED — addendum beyond the 299-task baseline. Execute after U3 Task 13, U5 core/verification and U8 chain tasks (or in parallel where independent), before final U6/Production Hardening acceptance.**
+> **Status: PLANNED — addendum beyond the 299-task baseline (A1–A8 = 8 tasks, 0 done / 8 remaining; combined scope 307 tasks / 167 done / 140 remaining). Execute between U8 Tasks 1–9 and U6/Production Hardening (see §2); parallel A1–A3 only after the U8 Task 6 `internal/chaingraph` contract lands.**
 >
-> **Constraint:** authorized pentest/red-team harness only. "Maximum damage" means maximum **verified, evidenced impact** inside an authorized engagement/lab with rollback/cleanup and audit — never uncontrolled destructive behavior, never out-of-scope targets. ARTEX remains AGPL: no copied code/deps.
+> **Constraint:** authorized pentest/red-team harness only. "Maximum damage" means maximum **verified, evidenced impact** inside an authorized engagement/lab with rollback/cleanup and audit — never uncontrolled destructive behavior, never out-of-scope targets. ARTEX is AGPL-3.0: no copied code/deps/schemas/tests. Do not duplicate existing V3/V4/V5/U8 tables, types, graphs, verification state machines, or migration files. Never edit applied migrations; only one agent allocates a migration number at a time.
 
 ## 1. Goal
 
-Turn Pwnix from an impact-proof harness (strong at crypto + post-exploitation) into an **autonomous maximum-impact actor**:
+Evolve Pwnix from an impact-proof harness into an **autonomous maximum-impact actor** inside authorized scope:
 
-1. Maintain a live **impact/attack graph** of the engagement.
-2. Accept explicit **engagement impact goals** (domain admin, cloud admin, data access, persistence, crypto/funds sweep proof, code exec, etc.).
-3. Use a bounded **goal planner** to choose next actions from an **action registry** with preconditions/effects and policy metadata.
-4. Execute, observe, update the graph, pause for approvals, re-plan, and stop when the goal is achieved, budget is exhausted, or the run is stuck.
-5. Only count **verified, evidence-backed** findings/chains/impact; LLM claims are advisory and can never mark verified.
-6. Produce a clear **impact scorecard + evidence bundle + cleanup attestation**.
+1. Maintain one live **impact/attack graph** (extending U8 `internal/chaingraph`, not a second graph).
+2. Consume **operator-confirmed engagement impact goals** from existing V3 brief/coverage and V4 `ImpactGoalV4` contracts (no new goal enum; planner cannot create goals/subgoals).
+3. Choose next actions only from an **Action Registry** built from existing shared registries (manifests, M6 internal tools, U3/U5/U8/V4/V5 actions, P2 gated-bash when merged) with explicit operator-only exclusions.
+4. Run a bounded **plan/execute/observe/re-plan loop** with durable iteration ledger (derived from existing events/run state, no new schema), budget/caps/timeouts, anti-loop detectors, approval pauses, and kill switch/cleanup.
+5. Count only **verified, evidence-backed** findings/chains/impact from existing verification/impactproof sources; LLM proposals are advisory and can never mark verified.
+6. Produce **impact scorecard + evidence refs + cleanup attestation**, and hand off durable refs to U6/Production Hardening.
 
-## 2. Non-negotiable anti-hallucination invariants ("no fake bugs")
+## 2. Execution order, ownership, U6/PH handoff
 
-These are hard product/security invariants, not prompt suggestions:
+### Order (update all roadmap/goal execution-order lines)
 
-- **Candidate ≠ Verified.** LLM/planner may create `candidate` hypotheses only. `verified` requires deterministic evidence: bound artifact/request-response hash (P1 traffic binding), reproducible PoC/replay, expected-vs-actual observation, and the existing verification gate.
-- **LLM never verifies.** `verify.Service`/verification handlers own state transitions. Severity/impact escalation for chains uses U8 Task 5 evidence-gated rules (all member findings verified + end-to-end `lab_replica` replay from clean state + impact record + shared approval consumed). Research-origin findings/chains with `verification_policy=research_repro` require ≥2 matching `lab_replica` replays; `in_scope_target` passes never verify a research finding.
-- **No evidence, no finding.** Every finding/impact claim must link to a sealed evidence artifact or tool output artifact with SHA-256 binding; missing/hash-mismatch/tampered evidence is rejected fail-closed (`ErrEvidenceMissing`/`ErrEvidenceMismatch`). No transaction hash without broadcast; no receipt/balance/tx proof from model text; `TestNoFakeEvidenceOrTransaction` pattern applies to all impact types.
-- **Claims must match deterministic tool output.** Verifier cross-checks planner/LLM claim fields (target, file/line, URL, credential ref, hash, exit code, parsed JSON) against actual tool result artifacts/schema. Unsupported/free-text assertions are stripped; contradictions reject the candidate.
-- **Strict schemas & grounded references.** Planner/LLM output must be strict JSON matching schema, cite existing graph node IDs/finding IDs/evidence IDs, and name actions only from the Action Registry. Unknown action/target/out-of-scope or uncited claim → reject before any side effect.
-- **Untrusted content isolation.** Tool outputs, source files, HTTP pages, crash logs, KB text and model outputs are wrapped in per-run nonce delimiters in prompts; never placed in system prompts; prompt injection cannot change scope/approval/destination or mark verified (existing P1/V5 tests + new planner tests).
-- **Dedupe & corroboration.** Findings are fingerprinted (e.g., target+class+location+normalized evidence hash) so duplicates merge rather than inflate counts. Repeating the same claim without new evidence is rejected; independent verification is required for impact claims.
-- **Honest capability skips.** Missing tool/image/lab/chain adapter returns typed unavailable/skip with reason and is never counted as a finding or success. Lab-gated tests report truthful skip reasons.
-- **Reporting honesty.** Reports/UI/API always show candidate/unverified vs verified and evidence provenance; no "critical" label without the verified chain record.
+`M6 → M7 → U1 → U7 → U2 → GA → D1 → V3 → V4 → V5 → U3 → U4 → U5 → U8 (Tasks 1–9) → AUTONOMOUS-MAX ADDENDUM (A1–A8) → U6 → Production Hardening → M8 → M9 → M10 → M11 → OWASP Phase 2 → UI/UX`.
 
-## 3. Non-negotiable anti-loop / anti-tangent invariants
+- **A1 depends on U8 Task 6** (`internal/chaingraph` graph build/traversal contract). Do not start A1 before that contract; A2 depends on A1 + V3/V4/V5 contracts; A3 depends on A2 + existing registries; A4–A6 depend on A1–A3 + U5 Task 11 verification policy + U8 Task 5 chain verification + V5 impactproof; A7 depends on A4–A6 + lab fixtures; A8 after A7.
+- A2–A3 may run in parallel with late U8 tasks only if they reuse the fixed U8 Task 6 `chaingraph` types and do not edit `internal/chaingraph` concurrently with U8; merge order is stable (U8 first, then addendum).
+- Addendum tasks are tracked **outside** the 299-task baseline (combined counts only: 307/167/140); never inflate existing plan counts.
 
-- **Bounded budget per goal:** max planner iterations, max actions, wall-clock `time_box_minutes`, `max_tokens`/model cost budget, caps (`actions|hosts|accounts|sessions|vms|cloud_resources`), per-action timeout. Enforced fail-closed via existing `policy.CapTracker`/research Caps; exhausted budget pauses the campaign with `campaign_budget_exhausted`, no runaway loop.
-- **Action-plan state hash & dedupe:** canonical hash of `(action, canonical args, target, relevant graph state, approval/policy context)`. Same action/args attempted against unchanged state is refused after 1 retry; a changed state requires new evidence/precondition proof.
-- **No-progress detector:** per-goal counter of consecutive iterations that add no new verified evidence, graph node/edge, credential/access, finding status upgrade, or impact metric. At threshold (default 5, configurable bounded) emit `campaign_stalled`, stop and surface candidate next steps/operator question instead of looping.
-- **Loop/oscillation detection:** detect repeated state cycles (A→B→A) and repeated identical tool outputs; abort the branch, mark it `pruned`, and require a materially different plan/hypothesis to re-enter.
-- **Bounded search:** planner frontier/search depth bounded (e.g., chain depth ≤5 members, ≤10 members U8, candidate cap), utility/pruning threshold (expected impact gain vs cost/risk); deterministic tie-breaking; no unbounded recursive self-call.
-- **LLM planner is bounded and advisory:** max planning calls per iteration/goal, strict schema validation, action allowlist filter, policy filter, timeout; repeated identical proposals are rejected; LLM cannot self-approve or skip verification. Planner failure falls back to deterministic playbook/graph planner or stops with clear error.
-- **Human checkpoints, not infinite autonomy:** approval pauses (existing U1 flow), operator input needed for ambiguity/contradiction/stall; kill switch / run stop cancels in-flight work; no automatic external submission/payment/mainnet broadcast without the existing two-key gates.
-- **Observability:** every iteration records plan, action chosen, reason, budget remaining, result hash, progress delta, stop reason; trace/events no secrets; dashboard shows stuck/looping/budget states.
-- **Regression tests:** simulated hallucinated finding, repeated failing action, cycle state, token-budget exhaustion, prompt injection, fake evidence all prove the system stops/rejects instead of looping.
+### U6/Production Hardening handoff checklist (must be implemented in A8 + verified by U6/PH)
 
-## 4. Architecture / Files (proposed)
+- U6 artifact-reference registry/schema audit must include every durable reference created/reused by addendum: graph node/edge source refs, iteration ledger event/artifact refs, plan/result hashes, claim/evidence refs, verification record/approval refs, scorecard/impact proof refs. If the addendum introduces zero new tables, still register all event/artifact refs in U6's existing registry; any unmapped ref fails U6 audit.
+- Metrics/SLOs: planner iterations, actions, no-progress/cycle stalls, budget exhaustion, fake-claim rejects, verified-impact count, cleanup attestation.
+- Backup/restore/DR: addendum durable event/checkpoint/artifact refs included; restore test proves budget/iteration state and verified refs survive.
+- ATEC/security scan: raw target evidence only via existing scoped evidence reader/audit; operator-class secrets absent; no raw in graph/ledger/prompts/events/UI.
+- U6 certification task list + docs/runbook references updated; acceptance report records actual commands/results/honest skips.
 
-- Create `internal/impactgraph/{graph.go,store.go,statehash.go,query.go,graph_test.go}` — engagement-scoped impact/attack graph nodes/edges (assets, identities, credentials, sessions, services, routes, findings, cloud resources, crypto assets, data stores) and canonical state hashes; reuses existing stores/events where possible; additive migration only if truly unavoidable (next free at execution).
-- Create `internal/impactgoals/{goal.go,score.go,policy.go,goal_test.go}` — goal definitions, impact value model (asset criticality/sensitivity/financial value/blast radius), verified-impact scoring, gap analysis, bounded utility/pruning.
-- Create `internal/impactplanner/{registry.go,planner.go,loop.go,budget.go,planner_test.go}` — Action Registry with preconditions/effects/policy metadata (wraps existing manifests/playbooks/internal tools), bounded deterministic planner + LLM proposal adapter, dedupe/state hash, no-progress/cycle/stall detectors, budget and pause/resume.
-- Create `internal/impactverify/{claim.go,crosscheck.go,verify_test.go}` — strict claim schema, evidence/hash binding, tool-output cross-check, dedupe fingerprint, contradiction rejection, verified-only state transitions; integrates `internal/verify` + U8 `verify.ChainService`.
-- Modify `internal/engine/{jobs.go,worker.go,engine.go,scheduler.go}` — goal campaign nodes/jobs, iteration ledger, pause/resume/checkpoint, budget/cap enforcement, cancellation/kill switch; integrate U8 `chain_analysis` experiment node.
-- Modify `internal/campaign/*` and U4 report/API/UI — goal/impact scorecard, candidate vs verified display, planner progress/stall/budget UI, evidence bundle links; EN/VI parity, static export safe.
-- Create fixtures/benchmarks under `internal/impactmax/testdata` + lab fixtures reuse (U3/U4/V5/U5 labs) and gated live acceptance tests.
-- Docs: `docs/guides/autonomous-impact-planner.md`, `docs/runbooks/impact-campaign.md`, acceptance report.
+## 3. Canonical data model & reuse (no duplicates)
 
-## 5. Task list (addendum)
+| Concern | Canonical owner (reuse) | Addendum rule |
+|---|---|---|
+| Same-engagement finding/prereq/impact graph + bounded search | U8 Task 6 `internal/chaingraph` | A1 **extends** `internal/chaingraph` (add files/types in same package); no second graph package or parallel state hash; A4 uses `chaingraph` state hash including chain graph edits |
+| Impact goal vocabulary/ladder | V3 `campaign.ImpactGoalLadder()`, `campaign.ValidImpactGoal`, `domain.CampaignBrief`, `CoverageService`, `ConvergenceAudit`; V4 `domain.ImpactGoalV4`, `campaign.ImpactGoalV4`, `CoverageService.AddPlatformGoals`/`RequireProof`, `platformGoalProofState` | A2 adds additive scoring/gap read-model only; no new goal enum; operator-confirmed goals only |
+| Crypto proof state | V5 `internal/impactproof` (`CryptoProofRun`/`CryptoTxEvidence`/verified transfer records, `Campaign.CryptoSink`) | A2/A5 read verified proof records as source of truth; do not re-verify tx/receipts or duplicate asset/transfer tables |
+| Finding/chain verification state transitions | `verify.Service` (standard/research policy: standard `lab_replica` ≥1; `research_repro` ≥2; `in_scope_target` never verifies research), U8 `verify.ChainService`, V5 impactproof verifier | A5 `impactverify` is **evaluation-only**; never writes verified status; delegates all transitions to these services |
+| Evidence/ATEC | `internal/evidence` (`EvidenceCapture`, `OpenRaw` scoped reader/audit, actual sentinels `ErrEvidenceHashMismatch`, `ErrEvidenceScopeRequired`, `ErrEvidencePurged`) | Graph/ledger/claim store refs/hashes/masked metadata only; raw only via scoped audited reader; operator-class secrets never; define new `impactverify` sentinels only for new claim errors |
+| Actions | Existing toolcatalog manifests, M6 shared `InternalToolSpec` registry, V3/V4/V5/U3/U5/U8 action surfaces, P2 gated-bash | A3 registry is a read-model adapter over these; never re-declares tools; operator-only/planner_selectable=false entries excluded; future M8–M11 register through adapter interface |
 
-### Task A1: Impact graph and canonical state hash
-- Define node/edge types, engagement isolation, incremental update hooks from findings/assets/credentials/sessions/cloud/crypto events; query/gap primitives; canonical state hash deterministic; tests for cross-engagement denial, stale update, deterministic hash.
-- No fake data: graph nodes only from persisted evidence/objects; tests prove no node created from LLM text without evidence.
+## 4. Non-negotiable anti-hallucination invariants ("no fake bugs")
 
-### Task A2: Goal model, impact scoring and verified-impact accounting
-- Goal definitions + value model + scorecard; only `verified` findings/chains/impact count; candidates listed separately; caps/budget fields; gap analysis returns ranked missing capabilities.
-- Tests: candidate never counts as impact; fake tx/hash/balance claims rejected; severity escalation requires U8 verification record; deterministic scoring; unknown goal rejected.
+- **Candidate ≠ Verified.** Planner/LLM may create candidate hypotheses/chains only. `verified` transitions occur only through existing `verify.Service`, U8 `verify.ChainService`, and V5 `impactproof` verifier. Research-origin requires ≥2 matching `lab_replica` replays; standard requires ≥1; `in_scope_target` never verifies a research finding; U8 chain severity requires all members verified + end-to-end `lab_replica` replay + impact record + shared approval consumed.
+- **LLM never verifies/approves.** No model output can mark verified, escalate severity, approve, or bypass policy/scope. Verification is deterministic replay/verification gate, not a new second-model verifier.
+- **Evidence required, fail-closed.** Every finding/impact claim must reference sealed evidence/artifact hash (`internal/evidence` sentinels `ErrEvidenceHashMismatch`, `ErrEvidenceScopeRequired`, `ErrEvidencePurged`, or explicit `impactverify` sentinels for missing claim/evidence). Missing/hash-mismatch/tampered/expired evidence rejects. No tx hash without broadcast; receipt/balance/tx proof from model text rejected; consume V5 verified proof records instead of re-verifying.
+- **Cross-check deterministic tool output.** Verifier checks claim fields (engagement_id, target, URL, file/line, exit code, parsed JSON, artifact hash) against actual tool result artifacts/schema; wrong target/URL/file-line/exit/hash or forged tool artifact or wrong engagement rejects. Required claim fields missing → **reject** (only optional narrative fields may be stripped).
+- **Strict schemas & grounded IDs.** Planner/LLM output strict JSON with schema version; must cite existing graph node/finding/evidence IDs; action only from Action Registry; unknown/out-of-scope/uncited/operator-only rejects before side effects.
+- **Dedupe includes engagement.** Fingerprint `sha256(engagement_id|target|class|location|normalized-evidence-hash)`; duplicates merge within engagement; cross-engagement findings cannot merge.
+- **Untrusted isolation.** Tool output/source/HTTP/crash/KB/model text wrapped in per-run nonce delimiters; never in system prompts; prompt injection cannot change scope/approval/destination, close nonce delimiters, cite cross-engagement IDs, or mark verified.
+- **Honest skips & reporting.** Missing capability/image/lab returns typed unavailable/skip reason and never counts as finding/success. API/UI/report/scorecard always separate candidate vs verified with evidence provenance; no "critical" without verified record.
 
-### Task A3: Action Registry with preconditions/effects and policy metadata
-- Map existing manifest tools, playbooks, U3 service actions, U5 research actions, U8 chain analysis, and P2 gated bash rules into registry entries with preconditions/effects, risk/approval class, caps, network/L3, credential rules; unknown action/out-of-scope denied before planner/approval.
-- Tests: precondition/effect validation, policy filter, no action outside registry, scope target derivation fail-closed, secret-free metadata.
+## 5. Non-negotiable anti-loop / anti-tangent invariants
 
-### Task A4: Bounded planner loop + anti-loop guards
-- Deterministic planner + optional LLM proposal adapter (strict JSON, cited graph/evidence IDs, max calls); iteration ledger; state-hash dedupe; retry cap; no-progress/cycle/stall detectors; budget/time/token/caps enforcement; pause/resume/kill switch; checkpoint persistence.
-- Tests (simulated): repeated failing tool triggers stalled after threshold; A→B→A cycle pruned; same action+args rejected on unchanged state; budget exhaustion pauses; LLM repeated proposals rejected; restart resume preserves budget/iteration state; no fake progress.
+- **Operator-confirmed fixed goal set:** goals come from existing V3/V4 brief/coverage; planner cannot create goals/subgoals or switch goals outside operator-confirmed set. Multiple goals bounded by **campaign aggregate budget** across all goals (iterations/actions/wall-clock/tokens/caps), not per-goal only; aggregate exhaustion pauses campaign with `campaign_budget_exhausted`.
+- **Budget fail-closed:** max iterations, actions, `time_box_minutes`, `max_tokens`/model cost, caps `actions|hosts|accounts|sessions|vms|cloud_resources`, per-action timeout via existing `policy.CapTracker`/research Caps; approval-wait time counted separately/does not grant infinite loop; exhaustion pauses with no side effect.
+- **Canonical state hash:** preimage = sorted `engagement_id`, goal-set IDs, verified state only? No — graph snapshot fields: node IDs/kinds/source refs/verified flags/evidence hashes + edge IDs/from/to/kind/verified/evidence hashes + verified impact/chain/credential/access refs. **Excludes** volatile timestamps/random IDs/updated_at. Stable across restart. Candidate-only graph/claim additions do **not** count as progress.
+- **Progress definition:** no-progress resets ONLY on new sealed-evidence-backed verified finding/chain upgrade, approved impact proof (V4 `RequireProof`/V5 verified proof), new evidenced credential/access, or new verified graph node/edge. Candidate additions and LLM proposals never reset counter. Threshold default 5 → `campaign_stalled`, stop and surface gaps/operator question.
+- **State-hash dedupe/retry:** canonical `(action, canonical args, target, state hash, policy/approval context)`; same action+args unchanged state refused after 1 retry; changed state needs new evidence/precondition.
+- **Cycle/oscillation pruning:** repeated state cycles A→B→A or identical tool output prune branch; require materially different hypothesis/plan to re-enter.
+- **Bounds:** cite U8 exact bounds: chain depth 2–5, ≤10 members, ≤20 candidate chains; additional planner frontier/depth caps configurable bounded; deterministic tie-break; utility pruning expected verified impact gain vs cost/risk.
+- **Bounded advisory LLM planner:** strict schema, max calls per iteration/goal + campaign aggregate cap, cited IDs/registry filter/policy filter, timeout, repeated identical proposal rejected; failure falls back to deterministic planner or stops.
+- **Control/kill/cleanup:** approval pauses use U1; operator checkpoints; run stop/kill switch cancels in-flight; budget-stall/stop invokes existing cleanup orchestrator and refuses completion if cleanup pending; state survives restart.
+- **Observability:** iteration ledger records plan hash, action, reason, result hash, progress delta, budget remaining, stop reason, evidence refs, no secrets; tests simulate candidate-spam, repeated failing action, cycle, budget exhaustion, self-approval/operator-only attempts, prompt-injection/nonce close, cross-engagement IDs.
 
-### Task A5: Claim/evidence verifier and no-fake-bug gate
-- Strict claim schema + cross-check against tool result artifacts/hashes; evidence missing/mismatch/contradiction rejects; dedupe fingerprints; candidate→verified only via existing verify/U8 gates; prompt-injection and forged-output tests; reports/UI cannot mark verified from LLM.
-- Tests: hallucinated finding rejected; evidence hash tamper rejected; fake tx/receipt/balance rejected; duplicate claims merge; research-origin requires ≥2 lab_replica replays; in_scope_target cannot verify research finding.
+## 6. Tasks (implementation-ready)
 
-### Task A6: Chain composition + impact maximization integration
-- Integrate U8 graph-aware `chain_analysis`, chain proposal/verification, severity escalation and impact score; planner selects chains/goals using verified-only impact; bounded member/depth/candidate limits; approval flow reuse; cleanup/retention/attestation.
-- Tests: low/medium findings compose to verified high/critical chain only with replays+impact record+approval; unverified/partial chain never escalates; cross-engagement graph rejection; cleanup attestation.
+### Task A1: Extend `internal/chaingraph` with impact graph + canonical state hash
+
+**Files:** Modify `internal/chaingraph/*.go` (U8 Task 6 owns base) + add `internal/chaingraph/impact.go`, `statehash.go`, `impact_test.go`, `statehash_test.go`; no new package.
+
+**Interfaces (concrete):**
+```go
+type NodeKind string // asset,host,identity,credential,session,service,route,segment,finding,chain,cloud_resource,crypto_asset,data_store,impact_goal
+type EdgeKind string // can_access,trusts,pivot_to,exploitable_by,has_credential,controls,impacts,member_of,requires,verifies
+type ImpactNode struct { ID, EngagementID string; Kind NodeKind; RefID, Label string; Verified bool; EvidenceRefs []string; MetadataJSON string }
+type ImpactEdge struct { ID, EngagementID, FromNodeID, ToNodeID string; Kind EdgeKind; Verified bool; EvidenceRefs []string; MetadataJSON string }
+type GraphDeps struct { Store *store.Store; Evidence *evidence.Service; Now func() time.Time }
+type GraphView struct { EngagementID string; Nodes []ImpactNode; Edges []ImpactEdge }
+type StateHashInput struct { EngagementID string; Nodes []ImpactNode; Edges []ImpactEdge; VerifiedImpactRefs []string }
+func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) (GraphView, error)
+func CanonicalStateHash(in StateHashInput) (string, error)
+```
+- **Consumes:** U8 `internal/chaingraph`; V3/V4/V5/U8 store records; evidence refs/hashes only. Derived read-model from existing tables/events/artifacts — **no migration**; if implementation finds a required durable cursor, stop and request explicit migration approval (one named migration Up/Down/guard/next-free at execution; no applied edits).
+- **Rules:** engagement filter on every query; cross-engagement IDs reject; candidate nodes excluded from verified refs; deterministic sorted IDs; hash preimage spec documented; no raw evidence/secret in nodes/edges; ATEC refs only.
+- **Tests (Docker):** `TestImpactGraphCrossEngagementDenied`, `TestImpactGraphDeterministicAndRestartStable`, `TestStateHashIgnoresVolatileAndCandidateSpamChanges` (candidate-only changes keep verified impact/progress hash behavior documented), `TestImpactGraphNoRawOperatorSecrets`; targeted `go test ./internal/chaingraph -count=1`; build/vet/gofmt.
+- **Commit:** `feat(impact): extend chaingraph with impact graph and canonical state hash`.
+
+### Task A2: Goal/impact scoring read-model reusing V3/V4/V5
+
+**Files:** Add `internal/campaign/impact_score.go`, `internal/campaign/impact_score_test.go`; optionally additive `internal/domain/campaign.go` types if needed (no new goal enum, no migration).
+
+**Interfaces:**
+```go
+type ImpactValueModel struct { AssetCriticality map[string]float64; DataSensitivity map[string]float64; FinancialValue map[string]float64 }
+type ImpactComponent struct { RefID, Kind, Source string; Verified bool; Weight float64; EvidenceRefs []string }
+type ImpactScore struct { EngagementID string; Goals []string; VerifiedImpact, CandidateImpact float64; Components []ImpactComponent; Missing []GoalGap; ComputedAt time.Time }
+type GoalGap struct { Goal, Reason string; BackingRefs []string }
+func (s *CoverageService) ComputeImpactScore(ctx context.Context, engagementID string, model ImpactValueModel) (ImpactScore, error)
+func (s *CoverageService) GoalGaps(ctx context.Context, engagementID string, model ImpactValueModel) ([]GoalGap, error)
+```
+- **Consumes:** `campaign.ImpactGoalLadder`/`ValidImpactGoal`, `domain.CampaignBrief`, `CoverageService`, `ConvergenceAudit`, V4 `ImpactGoalV4`/`RequireProof`/`platformGoalProofState`, V5 `impactproof` verified proof records, U8 verified `FindingChain` records; candidate items listed separately, never in VerifiedImpact.
+- **Tests:** `TestImpactScoreCountsOnlyVerifiedAndRequiresProof`, `TestImpactScoreV5VerifiedProofNotReverified`, `TestGoalGapsMatchOperatorBriefOnly`, `TestImpactScoreCrossEngagementAndCandidateExcluded`; candidate/fake/proposed never count; deterministic.
+- **Gates:** `go test ./internal/campaign -count=1`; build/vet/gofmt; commit `feat(campaign): add verified-impact scoring and goal gap read model`.
+
+### Task A3: Action Registry read-model with operator-only exclusions
+
+**Files:** Create `internal/impactplanner/{registry.go,registry_adapters.go,registry_test.go}` (or U8-approved package if shared); no duplicate tool definitions.
+
+**Interfaces:**
+```go
+type ActionEntry struct { ID, Source, ToolName, ActionClass string; Preconditions []Precondition; Effects []Effect; Risk, ApprovalClass string; RequiresApproval, LabOnly bool; Caps []string; NetworkMode string; PlannerSelectable, OperatorOnly bool; ApprovalKind string }
+type Precondition struct { Kind, RefID string; Required bool; Description string }
+type Effect struct { Kind string; NodeKind NodeKind; TargetRef string; VerifiedOnly bool }
+type ActionSourceAdapter interface { Source() string; List(ctx context.Context, engagementID string) ([]ActionEntry, error) }
+type Registry struct { /* adapters + policy/scope read deps */ }
+func (r *Registry) ListForEngagement(ctx context.Context, engagementID string) ([]ActionEntry, error)
+func (r *Registry) Get(ctx context.Context, engagementID, actionID string) (ActionEntry, error)
+```
+- **Adapters (reuse only):** toolcatalog manifests, M6 shared `InternalToolSpec`, U3 service actions, U5 research actions, U8 `chain_analysis`, V4 platform/REA tools, V5 `cryptotools`/`impactproof`, P2 gated-bash rules only if P2 merged (else typed unavailable/skip). `RegisterSourceAdapter` extension path for M8–M11.
+- **Operator-only/planner_selectable=false:** approvals/decisions, V3 brief/plan/scope confirmations, V5 approve/execute/destination/mainnet/waiver, destructive/critical/two-key actions, any `OperatorOnly`/approval-required-only surfaces; registry wrapping must never re-expose internal tool surfaces; tests planner/LLM proposal for them fails before side effects/approval.
+- **Tests:** unknown/out-of-scope/unlisted denied; operator-only excluded; gated-bash conditional; adapter precedence; no secret metadata; policy filter.
+- **Gates:** targeted `go test ./internal/impactplanner -count=1`; build/vet/gofmt; commit `feat(impact): add planner action registry adapters`.
+
+### Task A4: Bounded planner loop, durable iteration ledger, anti-loop guards
+
+**Files:** Create `internal/impactplanner/{planner.go,loop.go,budget.go,ledger.go,llm.go,planner_test.go,loop_test.go}`; modify `internal/engine/{jobs.go,worker.go,engine.go}` if campaign node/job wiring needed.
+
+**Interfaces:**
+```go
+type PlanStep struct { ID, ActionID string; Params map[string]string; ExpectedEffects []string; Rationale string; CitedNodeIDs, CitedEvidenceIDs []string }
+type Plan struct { Goal string; Steps []PlanStep; Hash, Source string } // Source deterministic|llm
+type Iteration struct { ID, CampaignID, Goal, StateHashBefore, StateHashAfter, PlanHash, ActionID, ResultHash, ProgressDelta, BudgetAfterJSON, StopReason string; EvidenceRefs []string; CreatedAt time.Time }
+type PlannerConfig struct { MaxIterations, MaxActions, MaxNoProgress, MaxLLMCallsPerIteration, MaxLLMCallsPerGoal, MaxLLMCallsPerCampaign int; MaxWallClockSeconds, MaxTokens int64; UtilityThreshold float64 }
+type RunGoalRequest struct { EngagementID, RunID, NodeID string; Goals []string /* subset of operator-confirmed */; ApprovalID string }
+type RunSummary struct { CampaignID string; Iterations int; VerifiedImpact float64; StopReason string; CleanupAttestationRef string }
+func (p *Planner) RunGoal(ctx context.Context, req RunGoalRequest) (RunSummary, error)
+func (p *Planner) Stop(ctx context.Context, campaignID, reason string) error
+```
+- **Storage:** durable iteration ledger as existing `events` append (`impact_planner_iteration` payload refs/hashes only, no secrets) + existing run state/checkpoint; derive budget/iteration/no-progress state on restart. **No new migration**; if existing event/checkpoint cannot provide restart-safe aggregates, stop and request explicit migration approval rather than inventing schema.
+- **Loop rules:** operator-confirmed goal subset only (reject new/subgoal); aggregate campaign budget/day/tokens/wall-clock; state hash dedupe; no-progress only verified-state progress; cycle prune; bounded search (U8 bounds depth 2–5, ≤10 members, ≤20 candidates); ULID/time excludes from hash; approval wait accounting; stop/kill calls cleanup orchestrator and refuses completion if pending; LLM schema/cited IDs/registry/policy/max calls/repeat reject.
+- **Tests:** candidate-spam never resets no-progress; repeated failing action stalls; cycle pruned; multi-goal aggregate budget exhaustion; restart state stable; approval wait counted; self-approval/operator-only rejected; kill/stop cleanup attestation; prompt injection/nonce/cross-engagement IDs; no secrets in ledger/events.
+- **Gates:** targeted `go test ./internal/impactplanner ./internal/engine -count=1`; `gotool-race` focused concurrency/ledger tests; build/vet/gofmt; commit `feat(impact): add bounded planner loop and anti-loop ledger`.
+
+### Task A5: Evaluation-only claim/evidence verifier (no fake bugs)
+
+**Files:** Create `internal/impactverify/{claim.go,crosscheck.go,dedupe.go,errors.go,verify_test.go}`.
+
+**Interfaces:**
+```go
+type Claim struct { ID, EngagementID, Kind string; TargetRef, FindingRef, ChainRef, EvidenceRef, ToolResultRef, ArtifactSHA256 string; Fields map[string]string; RequiredFields []string; Status string } // Status candidate only; never writes verified
+type Verdict struct { ClaimID string; Accepted bool; Verified bool; Reasons []string; DedupeKey string; DelegatedTo string }
+func Evaluate(ctx context.Context, deps Deps, claim Claim) (Verdict, error)
+func DedupeKey(engagementID, target, class, location, normalizedEvidenceHash string) string
+```
+- **Evaluation-only:** `Evaluate` verifies schema/required fields/evidence hash + scope/engagement + tool-output cross-check + dedupe; returns verdict/reasons; any transition to verified is delegated to existing `verify.Service`/U8 `verify.ChainService`/V5 verifier with their policy (standard lab_replica ≥1, research_repro ≥2, in_scope never research, U8 chain rules).
+- **Errors:** new impactverify sentinels for claim errors; reuse evidence sentinels `evidence.ErrEvidenceHashMismatch`/`ErrEvidenceScopeRequired`/`ErrEvidencePurged` where applicable; wrap errors so `errors.Is` works; no secrets in errors.
+- **Rules:** missing required fields reject; optional narrative only stripped; evidence missing/mismatch/tamper/purged/expired reject; wrong target/URL/file-line/exit-code/hash/engagement reject; forged tool artifact reject; cross-engagement dedupe isolated; ATEC refs/hashes/masked metadata only; operator secret absent.
+- **Tests:** `TestEvaluateRejectsHallucinatedClaim`, `TestEvaluateEvidenceHashTamper/Missing/WrongEngagement`, `TestEvaluateWrongTargetURLLineExit`, `TestEvaluateForgedToolArtifact`, `TestDedupeIncludesEngagement`, `TestEvaluateNeverWritesVerifiedAndDelegatesToVerify`, `TestFakeTxReceiptBalanceRejected`; prompt-injection claim tests.
+- **Gates:** `go test ./internal/impactverify ./internal/verify -count=1`; build/vet/gofmt; commit `feat(impact): add evaluation-only claim evidence verifier`.
+
+### Task A6: Chain/severity/impact integration (U8 + V5)
+
+**Files:** Modify `internal/impactplanner/*` integration + `internal/engine/jobs.go` as needed; reuse U8 `internal/chaingraph`/`verify.ChainService`/chain API; tests `internal/impactplanner/chain_integration_test.go`, `internal/campaign/impact_chain_test.go`.
+
+- Planner actions include U8 `chain_analysis` as registry action (bounded U8 bounds); chain proposals only candidate; verified chain/severity only via U8 Task 5 gate (all member verified + end-to-end lab_replica replay + impact record + approval consumed); research_repro ≥2; `in_scope_target` never verifies research; V5 verified proof records consumed for crypto impact, operator-only mainnet/approve/execute never planner-selectable.
+- Tests: low/medium findings → verified high/critical only with evidence/approval; candidate/partial chain never escalates or counts; cross-engagement chain rejected; cleanup attestation; no duplicate tables/state machines.
+- Gates: targeted `go test ./internal/impactplanner ./internal/verify ./internal/campaign ./internal/impactproof -count=1`; build/vet/gofmt; commit `feat(impact): integrate chain verification and impact scoring`.
 
 ### Task A7: Benchmark lab + autonomous scorecard + gated live acceptance
-- Lab campaign fixtures/scorecard (time to impact, ATT&CK coverage, verified impact value, cleanup, intervention count, hallucination/loop counters); run live when labs available; honest skip reasons; regression thresholds.
-- Tests: benchmark deterministic scoring; fake evidence/loop attempts fail benchmark; live gated tests skip honestly if dind/localstack/QEMU/crypto lab unavailable.
 
-### Task A8: API/UI/observability/docs/acceptance
-- API/UI for goals, campaign progress, budget, candidate/verified separation, stall/loop alerts, evidence links; EN/VI parity, static export; docs/runbook; final acceptance report; update roadmap counts (addendum separate from 299 baseline) and ledger.
-- Full Docker gates (Go/web, race where relevant, live gated honest); independent security review (no secret/raw leaks, scope/approval/caps/ATEC preserved, no test weakening).
+**Files:** `internal/impactmax/{benchmark.go,scorecard.go,benchmark_test.go}` (name avoids conflict) + reuse existing labs/fixtures; docs report.
 
-## 6. Execution order / dependencies
+- **Scorecard fields:** `iterations`, `actions`, `verified_impact`, `candidate_impact` (must not count), `verified_chains`, `attack_coverage`, `time_to_impact`, `interventions`, `cleanup_attestation_complete`, `fake_claim_rejects`, `loop_stalls`, `budget_exhausted`, `live_skips[]`.
+- **Measurable acceptance thresholds:** 0 candidate counted as verified; 0 fake findings/tx/receipt verified; 0 operator-secret leaks in graph/ledger/prompts/events/UI; 100% simulated fake/loop/budget/cross-engagement tests stop/reject; cleanup attestation complete for executed lab run; gated live tests truthfully skip with exact reason if dind/localstack/QEMU/crypto lab unavailable (no fake pass). Thresholds documented and asserted as regression gates (no arbitrary numeric score claim without run).
+- **Tests:** deterministic scoring; fake evidence/loop attempts fail benchmark; live gated skip honest; no migration; context tar only if embedded roots changed.
+- **Gates:** targeted `go test ./internal/impactmax -count=1`; build/vet/gofmt; commit `feat(impact): add autonomous impact benchmark scorecard`.
 
-- After U3 Task 13 + U5 Tasks 3–13 (verification policy) + U8 Tasks 1–9 (chain/verification), U6/Production Hardening dependencies as applicable.
-- A1–A3 can start in parallel with late U5/U8 tasks once schemas/verification interfaces are stable; A4–A6 depend on A1–A3; A7–A8 after A4–A6.
-- Addendum tasks are **outside** the 299-task baseline; track separately in roadmap/ledger, never inflate existing plan counts.
+### Task A8: API/UI/observability/docs/acceptance + U6/PH handoff
+
+**Files:** Create `internal/api/impact.go`, `internal/api/impact_security_test.go`; web `web/app/[locale]/impact/page.tsx`, `web/components/ImpactCampaignClient.tsx`, `web/components/ImpactScorecard.tsx`, `web/lib/*`, `web/messages/{en,vi}.json`, `web/tests/impact.test.mjs`, `web/tests/browser/impact.spec.mjs`; docs `docs/guides/autonomous-impact-planner.md`, `docs/runbooks/impact-campaign.md`, acceptance report `docs/superpowers/reports/<date>-pwnix-impact-max-acceptance.md` (actual UTC date); modify roadmap/ledger.
+
+- **API routes (auth Bearer, strict JSON, ownership/engagement):** `GET /api/v1/engagements/{id}/impact-goals` (operator-confirmed goals/gaps), `POST /api/v1/engagements/{id}/impact-campaigns` (start with goal subset + approval id/hash where policy requires; request->approve->consume->replay/expired/tamper tests), `GET /api/v1/impact-campaigns/{id}` (progress/budget/stop reason/scorecard), `GET /api/v1/impact-campaigns/{id}/iterations` (paged refs/hashes only), `GET /api/v1/impact-campaigns/{id}/scorecard`, `POST /api/v1/impact-campaigns/{id}/stop` (kill switch/cleanup attestation); no secrets/raw evidence in responses; cross-engagement 403/404.
+- **UI:** operator goal selection/confirmation, campaign progress/budget/stop/loop-stall alerts, candidate vs verified separation, evidence refs only (raw via existing evidence UI scoped reveal), scorecard; EN/VI parity, static export safe query params, no raw HTML/localStorage/console/URL leaks; no fake controls.
+- **U6/PH handoff:** implement §2 checklist (artifact-ref registry mapping, metrics, backup/restore/DR refs, ATEC scan, docs/runbook, certification tests), update roadmap §18 counts only after gates + review; addendum task counts separate.
+- **Verification:** targeted Go packages; full Go gate `go build ./... && go vet ./... && test -z "$(gofmt -l .)" && go test -p 1 ./... -count=1` once (record ok/no-test/fails/skips honest); web `npm test` with repo-root ro mount, `npx tsc --noEmit -p .` only tolerated `e2e/v2-pages.ts:466`, `npm run build`, Playwright if feasible; `git diff --check`; clean status; if embedded IAP roots change refresh context tar + IAP tests; no migration edits.
+- **Commit:** `feat(impact): add autonomous impact campaign API UI and acceptance docs`.
+
+## 7. Counts / tracking
+
+- Addendum A1–A8: 8 tasks outside 299 baseline (0 done / 8 remaining).
+- Combined tracked at planning: 307 tasks / 167 done / 140 remaining.
+- ARTEX Priority 2 (6 tasks) tracked separately; Priority 3 Landlock optional/deferred.
+- Update counts only after independent review + gates + merge; never fake pass.

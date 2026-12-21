@@ -16,9 +16,9 @@ SOURCE OF TRUTH
 - Master roadmap: docs/superpowers/plans/2026-12-17-pwnix-master-delivery-roadmap.md
   (see its "RECONCILE (2026-12-20)" note for what is already merged).
   Execution order (skip/reconcile what is already merged on main):
-  V3 (reconcile only — code merged) → V4 → V5 → U3 → U4 → U5 → U8 → U6 →
-  Production Hardening → M8 → M9 → M10 → M11 → OWASP Top 10 Validation Lab Phase 2 →
-  UI/UX Clean & Clear Overhaul.
+  V3 (reconcile only — code merged) → V4 → V5 → U3 → U4 → U5 → U8 →
+  AUTONOMOUS-MAX ADDENDUM (A1–A8) → U6 → Production Hardening → M8 → M9 → M10 → M11 →
+  OWASP Top 10 Validation Lab Phase 2 → UI/UX Clean & Clear Overhaul.
 - Each item names its own plan file under docs/superpowers/plans/. Read that plan and
   its spec/addendum before touching code. Follow the plan's own task list and gates.
 
@@ -39,7 +39,7 @@ ALREADY MERGED (do NOT redo; reconcile status only):
   blackbox|whitebox + source_ref). Create form asks "what to test": blackbox target (auto scope
   rule) or whitebox source_ref (git URL/path); advanced fields collapsed. AI tool
   propose_create_engagement carries test_type/source_ref. Latest migration on main is now
-  00024 → the NEXT free number is 00025 (assign at execution; never edit applied ones).
+  00024 was the historical snapshot; current migration list includes 00029_v2_u5_research.sql (U5 Task 1) and next free at planning is 00030 — always re-check `ls internal/store/migrations` at execution and assign the next free number; never edit applied ones.
 - Settings end-user simplification: rate-limits/cve-research/cloud/lab pages lead with
   plain-language defaults; low-level knobs moved behind Advanced <details>. No capability removed.
 - Brand loading effects + skeletons: shared ui/Spinner + ui/Skeleton primitives on brand tokens.
@@ -62,9 +62,7 @@ BEFORE STARTING ANY PLAN
    snippet still says rtresearch, treat it as pwnix.
 
 INVARIANTS (apply to every task)
-- Migrations: latest applied on main is 00024 (engagement test_type); the NEXT free number is
-  00025. Assign the next free number AT EXECUTION, never edit an already-applied
-  migration, keep goose Up/Down, and respect internal/store/migrations_guard_test.go.
+- Migrations: latest applied on main at planning is `00029_v2_u5_research.sql`; next free is `00030` (re-check `ls internal/store/migrations` at execution; never edit an already-applied migration, keep goose Up/Down, respect internal/store/migrations_guard_test.go, only one agent allocates a number at a time).
 - Canonical storage is English (docs/superpowers/specs/2026-12-19-pwnix-english-canonical-
   storage-policy.md): persist canonical content in English only; render Vietnamese on
   demand. UI message strings stay bilingual with en/vi key parity (web/tests/i18n.test.mjs).
@@ -129,8 +127,8 @@ CADENCE & PARALLELISM (spawn agents in parallel wherever work is independent)
   or any real-world egress/purchase a plan marks as operator-only.
 
 START: reconcile V3 against main (close its task/count status), then proceed in order to
-the next unstarted work — D1b CVE auto-verify Tasks 2+, then V4, V5, U3, U4, U5, U8, U6,
-Production Hardening, M8–M11, OWASP Phase 2, UI/UX Overhaul.
+the next unstarted work — D1b CVE auto-verify Tasks 2+, then V4, V5, U3, U4, U5, U8,
+AUTONOMOUS-MAX ADDENDUM (A1–A8), U6, Production Hardening, M8–M11, OWASP Phase 2, UI/UX Overhaul.
 ```
 
 ---
@@ -139,9 +137,10 @@ Production Hardening, M8–M11, OWASP Phase 2, UI/UX Overhaul.
 
 Add to the active goal (outside the 299-task baseline; track separately):
 
-- **Plan:** `docs/superpowers/plans/2026-12-22-pwnix-autonomous-impact-maximization.md` (Tasks A1–A8).
-- **Objective:** evolve Pwnix from impact-proof harness to autonomous maximum-impact actor inside authorized scope: live impact/attack graph, explicit engagement impact goals, bounded goal planner + action registry (preconditions/effects/policy), execute/observe/re-plan, verified-only impact scorecard, evidence bundle + cleanup attestation.
-- **Anti-hallucination invariants (no fake bugs):** candidate ≠ verified; LLM never verifies; every finding/impact claim must bind sealed evidence/artifact hashes and reproducible PoC/replay; claims cross-checked against deterministic tool output; strict schemas + cited graph/evidence IDs + actions only from registry; untrusted content nonce-wrapped; dedupe fingerprints; missing/mismatch/tampered evidence rejected fail-closed; no tx hash without broadcast, no receipt/balance from model text; honest capability skips; reports/UI separate candidate vs verified.
-- **Anti-loop invariants:** bounded budget per goal (iterations, actions, time_box_minutes, tokens, caps, timeouts) fail-closed pause on exhaustion; canonical state-hash dedupe refuses identical action+args on unchanged state; no-progress counter pauses with `campaign_stalled`; cycle/oscillation detector prunes looped branches; bounded search depth/members/utility pruning; bounded advisory LLM planner calls (strict schema/allowlist/policy validation, repeated proposals rejected); approval pauses and operator checkpoints/kill switch; iteration ledger/traces no secrets; regression simulations for fake findings/loops/budget exhaustion.
-- **Execution order:** after U3 Task 13, U5 core/verification (Tasks 3–13), U8 chain tasks (1–9); A1–A3 may run in parallel once schemas/verification interfaces stable; A4–A6 depend on A1–A3; A7–A8 after A4–A6. Addendum task counts are tracked separately from 299 baseline.
-- **Safety:** authorized scope/approval/caps/ATEC/cleanup/rollback unchanged; "maximum damage" means maximum verified evidenced impact, never uncontrolled destructive behavior or out-of-scope targets.
+- **Plan:** `docs/superpowers/plans/2026-12-22-pwnix-autonomous-impact-maximization.md` (Tasks A1–A8 = 8 tasks, 0 done / 8 remaining; combined scope **307 tasks / 167 done / 140 remaining**).
+- **Execution order:** insert **after U8 Tasks 1–9 and before U6/Production Hardening**: `... U5 → U8 (1–9) → A1–A8 → U6 → Production Hardening → M8–M11 → OWASP Phase 2 → UI/UX`. A1 depends on U8 Task 6 `internal/chaingraph`; A2 depends on A1+V3/V4/V5; A3 depends on A2+registries; A4–A6 depend on A1–A3+U5 Task 11 verification policy+U8 Task 5+V5 impactproof; A7–A8 after A4–A6. Addendum counts tracked separately from 299 baseline.
+- **Canonical reuse (no duplicates):** extend U8 `internal/chaingraph` (single impact/attack graph + canonical state hash); reuse V3 `campaign.ImpactGoalLadder`/`ValidImpactGoal`/`CoverageService`/`ConvergenceAudit` + V4 `domain.ImpactGoalV4`/`RequireProof`/`platformGoalProofState`; consume V5 `impactproof` verified proof records (no re-verification/duplicate asset/transfer tables); `impactverify` is evaluation-only and delegates all verified transitions to `verify.Service`/U8 `verify.ChainService`/V5 verifier; Action Registry adapts existing registries incl. V4/V5 and excludes operator-only/non-plannable actions (approvals, brief/scope/plan confirmations, V5 approve/execute/destination/mainnet/waiver, destructive/two-key).
+- **Anti-hallucination invariants (no fake bugs):** candidate ≠ verified; LLM never verifies/approves; every finding/impact claim binds sealed evidence/artifact hashes and reproducible PoC/replay (use `evidence.ErrEvidenceHashMismatch`/`ErrEvidenceScopeRequired`/`ErrEvidencePurged` or explicit new `impactverify` sentinels); deterministic tool-output cross-check rejects wrong target/URL/file-line/exit/hash/engagement/forged artifact; required claim fields missing → reject (only optional narrative stripped); strict schema + cited graph/evidence IDs + registry-only actions; nonce-wrapped untrusted content; dedupe fingerprint includes `engagement_id`; no tx hash without broadcast, no receipt/balance from model text; honest capability skips; API/UI/report separate candidate vs verified.
+- **Anti-loop invariants:** operator-confirmed fixed goal set (planner cannot create goals/subgoals); **campaign aggregate budget across all goals** (iterations/actions/time_box_minutes/tokens/caps/timeouts) fail-closed pause with `campaign_budget_exhausted`; progress resets ONLY on sealed-evidence-backed verified finding/chain upgrade/approved impact proof/new evidenced credential-access — candidate graph/claim additions and LLM proposals never reset; canonical state hash includes `engagement_id`+node/edge verified/evidence hashes, excludes volatile timestamps/random IDs, stable across restart; state-hash dedupe/retry cap; no-progress threshold → `campaign_stalled`; cycle/oscillation prune; U8 exact bounds (depth 2–5, ≤10 members, ≤20 candidates) + utility pruning; bounded advisory LLM calls (strict schema/cited IDs/registry/policy/max calls/aggregate cap/repeat reject); approval pauses/operator checkpoints/kill switch; stop/stall invokes cleanup orchestrator and refuses completion if cleanup pending; iteration ledger via existing events/run checkpoints (no new schema unless explicit approval); no secrets in traces/events.
+- **U6/Production Hardening handoff:** A8 + U6 must include all durable addendum refs in U6 artifact-reference registry/schema audit (graph/ledger/plan/result/claim/evidence/verification/scorecard refs), metrics/SLOs, backup/restore/DR refs, ATEC/security scan, certification tests, docs/runbooks; any unmapped ref fails U6 audit.
+- **Safety:** authorized scope/approval/caps/ATEC/cleanup/rollback unchanged; "maximum damage" means maximum verified evidenced impact, never uncontrolled destructive behavior or out-of-scope targets; ARTEX no code/deps.
