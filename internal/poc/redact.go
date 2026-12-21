@@ -50,18 +50,20 @@ const (
 var (
 	apiKeyAssignmentPrefix    = `["']?(?:x-api-key|api[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|refresh[-_ ]?token|client[-_ ]?secret|secret[-_ ]?key|api[-_ ]?secret|private[-_ ]?key|aws[-_ ]?secret[-_ ]?access[-_ ]?key)["']?\s*[:=]\s*`
 	passwordAssignmentPrefix  = `["']?(?:password|passwd|pwd)["']?\s*[:=]\s*`
-	authorizationHeaderPrefix = `["']?(?:proxy-)?authorization["']?[ \t]*[:=][ \t]*`
-	cookieHeaderPrefix        = `["']?(?:set-)?cookie["']?[ \t]*[:=][ \t]*`
+	authorizationHeaderPrefix = `(?:[\\]{0,5}["'])?(?:proxy-)?authorization(?:[\\]{0,5}["'])?\s*[:=]\s*`
+	cookieHeaderPrefix        = `(?:[\\]{0,5}["'])?(?:set-)?cookie(?:[\\]{0,5}["'])?\s*[:=]\s*`
 )
 
 func headerSanitizePatterns(prefix, kind string) []sanitizePattern {
-	quotedDouble := regexp.MustCompile(`(?i)(` + prefix + `)"((?:\\.|[^"\\])*)"`)
-	quotedSingle := regexp.MustCompile(`(?i)(` + prefix + `)'((?:\\.|[^'\\])*)'`)
-	quotedSegment := regexp.MustCompile(`(?i)(` + prefix + `)([^\s"'\r\n](?:\\.|[^"'\r\n])*?(?:[ \t]+|[ \t]*=[ \t]*|[ \t]*:[ \t]*))(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')[^\r\n]*`)
-	unquoted := regexp.MustCompile(`(?i)(` + prefix + `)([^\s"'\r\n](?:\\.|[^"'\r\n])*)`)
+	arrayValue := regexp.MustCompile(`(?i)(` + prefix + `)\[\s*(?:[\\]{0,5}["'][^\[\]]*)\]`)
+	quotedDouble := regexp.MustCompile(`(?i)(` + prefix + `)([\\]{0,5}")((?:\\.|[^"\\])*)([\\]{0,5}")`)
+	quotedSingle := regexp.MustCompile(`(?i)(` + prefix + `)([\\]{0,5}')((?:\\.|[^'\\])*)([\\]{0,5}')`)
+	quotedSegment := regexp.MustCompile(`(?i)(` + prefix + `)([^\s"'\[\r\n](?:\\.|[^"'\[\r\n])*?(?:\s+|\s*[=:]\s*))(?:[\\]{0,5}"(?:\\.|[^"\\])*[\\]{0,5}"|[\\]{0,5}'(?:\\.|[^'\\])*[\\]{0,5}')[^\r\n]*`)
+	unquoted := regexp.MustCompile(`(?i)(` + prefix + `)([^\s"'\[\r\n](?:\\.|[^"'\[\r\n])*)`)
 	return []sanitizePattern{
-		{quotedDouble, `${1}"` + redactedSecretPlaceholder + `"`, kind},
-		{quotedSingle, `${1}'` + redactedSecretPlaceholder + `'`, kind},
+		{arrayValue, `${1}["` + redactedSecretPlaceholder + `"]`, kind},
+		{quotedDouble, `${1}${2}` + redactedSecretPlaceholder + `${4}`, kind},
+		{quotedSingle, `${1}${2}` + redactedSecretPlaceholder + `${4}`, kind},
 		{quotedSegment, `${1}` + redactedSecretPlaceholder, kind},
 		{unquoted, `${1}` + redactedSecretPlaceholder, kind},
 	}
@@ -97,44 +99,82 @@ var (
 	piiPhonePattern = regexp.MustCompile(`(?:\+?\d{1,3}[ .-])?(?:\(\d{3}\)[ .-]?|\d{3}[ .-])\d{3}[ .-]\d{4}`)
 )
 
-func sanitizeText(data []byte, redactor *vault.Redactor, opts SanitizeOptions) (SanitizeResult, error) {
-	if redactor == nil {
-		return SanitizeResult{}, ErrRedactorRequired
+func appendPlaceholderWarnings(res *SanitizeResult, out string, opts SanitizeOptions) {
+	for key := range opts.Placeholders {
+		if key != "" && !strings.Contains(out, key) {
+			res.Warnings = append(res.Warnings, "missing required placeholder: "+key)
+		}
 	}
-	out := string(data)
-	res := SanitizeResult{Warnings: []string{}}
+}
+
+// sanitizePlainRules applies the non-JSON text redaction floor: vault exact
+// secrets plus regex header/credential/PII scrubbing.
+func sanitizePlainRules(in string, redactor *vault.Redactor, opts SanitizeOptions) (string, int, []string) {
+	count := 0
+	warnings := []string{}
+	out := in
 	redacted := redactor.RedactString(out)
 	if redacted != out {
-		res.RedactionCount++
-		res.Warnings = append(res.Warnings, "redacted operator vault secret")
+		count++
+		warnings = append(warnings, "redacted operator vault secret")
 	}
 	out = redacted
 	for _, p := range sanitizePatterns {
 		next := p.re.ReplaceAllString(out, p.repl)
 		if next != out {
 			matches := p.re.FindAllStringIndex(out, -1)
-			res.RedactionCount += len(matches)
+			count += len(matches)
 			out = next
 		}
 	}
 	if opts.RedactPII {
 		if n := len(piiEmailPattern.FindAllStringIndex(out, -1)); n > 0 {
-			res.RedactionCount += n
+			count += n
 			out = piiEmailPattern.ReplaceAllString(out, redactedEmailPlaceholder)
-			res.Warnings = append(res.Warnings, "redacted PII email placeholder")
+			warnings = append(warnings, "redacted PII email placeholder")
 		}
 		if n := len(piiPhonePattern.FindAllStringIndex(out, -1)); n > 0 {
-			res.RedactionCount += n
+			count += n
 			out = piiPhonePattern.ReplaceAllString(out, redactedPhonePlaceholder)
-			res.Warnings = append(res.Warnings, "redacted PII phone placeholder")
+			warnings = append(warnings, "redacted PII phone placeholder")
 		}
 	}
-	for key := range opts.Placeholders {
-		if key != "" && !strings.Contains(out, key) {
-			res.Warnings = append(res.Warnings, "missing required placeholder: "+key)
-		}
+	return out, count, warnings
+}
+
+func sanitizeText(data []byte, redactor *vault.Redactor, opts SanitizeOptions) (SanitizeResult, error) {
+	if redactor == nil {
+		return SanitizeResult{}, ErrRedactorRequired
 	}
+	res := SanitizeResult{Warnings: []string{}}
+	// JSON-aware structural sanitization comes first: parse valid JSON
+	// documents (any whitespace), recurse through objects/arrays/nested JSON
+	// strings/escaped layers, scrub header values and keep output valid JSON.
+	if root, _, ok := decodeJSONDocumentLayers(data, maxJSONSanitizeLayers); ok {
+		st := newSanitizeState(redactor, opts)
+		sanitized := sanitizeJSONValue(root, st, 0)
+		out := string(data)
+		if st.count > 0 {
+			if encoded, err := encodeJSONDocument(sanitized); err == nil {
+				out = string(encoded)
+				res.RedactionCount = st.count
+				res.Warnings = append(res.Warnings, st.warnings...)
+			} else {
+				plainOut, count, warnings := sanitizePlainRules(string(data), redactor, opts)
+				out = plainOut
+				res.RedactionCount = count
+				res.Warnings = append(res.Warnings, warnings...)
+			}
+		}
+		res.Data = []byte(out)
+		appendPlaceholderWarnings(&res, out, opts)
+		return res, nil
+	}
+	out, count, warnings := sanitizePlainRules(string(data), redactor, opts)
+	res.RedactionCount = count
+	res.Warnings = append(res.Warnings, warnings...)
 	res.Data = []byte(out)
+	appendPlaceholderWarnings(&res, out, opts)
 	return res, nil
 }
 

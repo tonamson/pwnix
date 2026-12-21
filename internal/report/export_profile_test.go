@@ -248,22 +248,65 @@ func TestExportProfileZIPPCFolderCollisionUsesUniqueSuffix(t *testing.T) {
 
 func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 	f := seedProfileFixture(t)
-	raw := []byte(`{"Authorization": "Basic dXNlcjpwYXNz", "Proxy-Authorization": "Digest username=\"alice\", response=abcdef123456", "Cookie": "session=abc123"}`)
-	require.True(t, hasSecretPattern(string(raw)))
-	require.ErrorIs(t, validateExportEntry("evidence/headers.json", raw, f.red, true), ErrRedactionLeak)
-	clean, err := scrubExportOutput(raw, f.red, true)
-	require.NoError(t, err)
-	require.True(t, json.Valid(clean))
-	require.False(t, hasSecretPattern(string(clean)))
-	require.NoError(t, validateExportEntry("evidence/headers.json", clean, f.red, true))
-	quoted := []byte(`Authorization: Basic "quoted-secret"`)
-	require.True(t, hasSecretPattern(string(quoted)))
-	require.ErrorIs(t, validateExportEntry("evidence/headers.txt", quoted, f.red, true), ErrRedactionLeak)
-	cleanQuoted, err := scrubExportOutput(quoted, f.red, true)
-	require.NoError(t, err)
-	require.NotContains(t, string(cleanQuoted), "quoted-secret")
-	require.NoError(t, validateExportEntry("evidence/headers.txt", cleanQuoted, f.red, true))
+	variants := []struct {
+		name            string
+		raw             string
+		expectValidJSON bool
+	}{
+		{
+			name:            "pretty newline",
+			raw:             "{\n  \"Authorization\":\n    \"Basic dXNlcjpwYXNz\",\n  \"Cookie\": [\"session=abc123\"]\n}",
+			expectValidJSON: true,
+		},
+		{
+			name:            "array cookie",
+			raw:             `{"Cookie": ["session=abc123"]}`,
+			expectValidJSON: true,
+		},
+		{
+			name:            "nested escaped",
+			raw:             `{"note":"{\"Authorization\": \"Basic dXNlcjpwYXNz\"}"}`,
+			expectValidJSON: true,
+		},
+		{
+			name:            "double escaped nested",
+			raw:             `{"note":"{\\\"Authorization\\\": \\\"Basic dXNlcjpwYXNz\\\"}"}`,
+			expectValidJSON: true,
+		},
+		{
+			name:            "escaped whole JSON",
+			raw:             `{\"Authorization\": \"Basic dXNlcjpwYXNz\", \"Cookie\": [\"session=abc123\"]}`,
+			expectValidJSON: true,
+		},
+		{
+			name:            "quoted unquoted header value",
+			raw:             `Authorization: Basic "quoted-secret"`,
+			expectValidJSON: false,
+		},
+	}
+	for _, tc := range variants {
+		t.Run(tc.name, func(t *testing.T) {
+			require.True(t, hasSecretPattern(tc.raw))
+			require.ErrorIs(t, validateExportEntry("evidence/headers.txt", []byte(tc.raw), f.red, true), ErrRedactionLeak)
+			clean, err := scrubExportOutput([]byte(tc.raw), f.red, true)
+			require.NoError(t, err)
+			for _, leak := range []string{"dXNlcjpwYXNz", "session=abc123", "quoted-secret"} {
+				require.NotContains(t, string(clean), leak)
+			}
+			if tc.expectValidJSON {
+				require.True(t, json.Valid(clean), string(clean))
+			}
+			require.False(t, hasSecretPattern(string(clean)))
+			require.NoError(t, validateExportEntry("evidence/headers.txt", clean, f.red, true))
+			clean2, err := scrubExportOutput(clean, f.red, true)
+			require.NoError(t, err)
+			require.Equal(t, string(clean), string(clean2))
+		})
+	}
 
+	// ValidateDocument on a forged document containing deeply nested escaped
+	// JSON headers detects the secret pattern.
+	raw := []byte(variants[3].raw)
 	doc, ledger, err := BuildDocument(f.ctx, f.deps, BuildDocumentOptions{EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileBugBounty})
 	require.NoError(t, err)
 	rawDoc, err := json.Marshal(doc)

@@ -306,19 +306,33 @@ func TestValidatePackageStrictExpectedCheckAndRequiredReadme(t *testing.T) {
 	errs := ValidatePackage(pkg, &ValidateLedger{FindingVerified: true}, f.red)
 	require.NotEmpty(t, errs)
 	require.Contains(t, errorText(errs), "stored expected check is required")
-	// JSON/quoted Authorization headers are detected in package files.
-	badHeader := *pkg
-	badHeader.Files = append([]PackageFile{}, pkg.Files...)
-	for i := range badHeader.Files {
-		if badHeader.Files[i].Path == "poc.py" {
-			badHeader.Files[i].Data = []byte(`{"Authorization": "Basic dXNlcjpwYXNz", "Cookie": "session=abc123"}`)
-			badHeader.Files[i].SHA256 = sha256Hex(badHeader.Files[i].Data)
-			badHeader.Files[i].Size = int64(len(badHeader.Files[i].Data))
-		}
+	// JSON/quoted Authorization/Cookie headers (newline, array and nested
+	// escaped forms) are detected and scrubbed in package files.
+	headerVariants := []string{
+		"{\n \"Authorization\":\n  \"Basic dXNlcjpwYXNz\"\n}",
+		`{"Cookie": ["session=abc123"]}`,
+		`{"note":"{\"Authorization\": \"Basic dXNlcjpwYXNz\"}"}`,
+		`{"note":"{\\\"Authorization\\\": \\\"Basic dXNlcjpwYXNz\\\"}"}`,
+		`{\"Authorization\": \"Basic dXNlcjpwYXNz\", \"Cookie\": [\"session=abc123\"]}`,
 	}
-	errs = ValidatePackage(&badHeader, ledger, f.red)
-	require.NotEmpty(t, errs)
-	require.Contains(t, errorText(errs), "secret or PII pattern")
+	for _, variant := range headerVariants {
+		require.True(t, hasPOCSecretPattern(variant), variant)
+		san, serr := Sanitize([]byte(variant), f.red, SanitizeOptions{RedactPII: true})
+		require.NoError(t, serr)
+		require.False(t, hasPOCSecretPattern(string(san.Data)), string(san.Data))
+		badHeader := *pkg
+		badHeader.Files = append([]PackageFile{}, pkg.Files...)
+		for i := range badHeader.Files {
+			if badHeader.Files[i].Path == "poc.py" {
+				badHeader.Files[i].Data = []byte(variant)
+				badHeader.Files[i].SHA256 = sha256Hex(badHeader.Files[i].Data)
+				badHeader.Files[i].Size = int64(len(badHeader.Files[i].Data))
+			}
+		}
+		errs = ValidatePackage(&badHeader, ledger, f.red)
+		require.NotEmpty(t, errs)
+		require.Contains(t, errorText(errs), "secret or PII pattern")
+	}
 	// Tampered manifest expected check must fail even if verification hash is
 	// unchanged and package ExpectedCheckJSON is blank.
 	tampered := *pkg
