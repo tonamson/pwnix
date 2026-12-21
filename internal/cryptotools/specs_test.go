@@ -202,13 +202,21 @@ func TestDecodeStrictRejectsUnknownFields(t *testing.T) {
 	mnemonic := "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
 	b64Key := base64.StdEncoding.EncodeToString(bytesOf(0x41, 32))
 	require.Len(t, b64Key, 44)
-	require.True(t, isSecretLike(b64Key), "44-char base64 32-byte key must be detected")
+	b64Key48 := base64.StdEncoding.EncodeToString(bytesOf(0x42, 36))
+	require.Len(t, b64Key48, 48)
+	b64Key52 := base64.StdEncoding.EncodeToString(bytesOf(0x43, 38))
+	require.Len(t, b64Key52, 52)
+	for _, tok := range []string{b64Key, b64Key48, b64Key52} {
+		require.True(t, isSecretLike(tok), "base64 secret %d chars must be detected", len(tok))
+	}
 	require.True(t, isSecretLike("password=hunter2"))
 	require.True(t, isSecretLike("Authorization: Bearer bearer-secret-token"))
 	sentinels := []string{
-		testEVMPrivateKeySentinel, bareHex, solanaSecret, solanaKeypair, xprv, wif, mnemonic, b64Key,
+		testEVMPrivateKeySentinel, bareHex, solanaSecret, solanaKeypair, xprv, wif, mnemonic,
+		b64Key, b64Key48, b64Key52,
 		"PROD{v5_t9_synthetic_product_flag}", "ACME{v5_t9_synthetic_hint_flag}", "127.0.0.1",
 		"hunter2", "supersecret-value", "tok-abc123", "ak-123456", "bearer-secret-token",
+		"suffix-token", "correct", "horse", "battery", "staple",
 	}
 	for _, raw := range []string{
 		`{"engagement_id":"eng-1","source":"config","path":"` + testEVMPrivateKeySentinel + `"}`,
@@ -219,6 +227,8 @@ func TestDecodeStrictRejectsUnknownFields(t *testing.T) {
 		`{"engagement_id":"eng-1","source":"config","path":"` + wif + `"}`,
 		`{"engagement_id":"eng-1","source":"config","kind_hint":"` + mnemonic + `"}`,
 		`{"engagement_id":"eng-1","source":"config","kind_hint":"` + b64Key + `"}`,
+		`{"engagement_id":"eng-1","source":"config","kind_hint":"` + b64Key48 + `"}`,
+		`{"engagement_id":"eng-1","source":"config","kind_hint":"` + b64Key52 + `"}`,
 		`{"engagement_id":"eng-1","source":"config","kind_hint":"PROD{v5_t9_synthetic_product_flag}"}`,
 		`{"engagement_id":"eng-1","source":"config","kind_hint":"ACME{v5_t9_synthetic_hint_flag}"}`,
 		`{"engagement_id":"eng-1","source":"config","password_ref":"password=hunter2"}`,
@@ -263,6 +273,60 @@ func TestDecodeStrictRejectsUnknownFields(t *testing.T) {
 		require.NotContains(t, clean, sentinel)
 	}
 	require.Contains(t, clean, "[REDACTED]")
+
+	// Unquoted multi-word assignment values (including mnemonic suffixes) are
+	// redacted completely up to newline/delimiter; quoted values and separate
+	// standalone base64 secrets are also fully redacted.
+	for _, tc := range []struct {
+		name string
+		in   string
+		want []string
+		keep string
+	}{
+		{
+			name: "unquoted mnemonic suffix",
+			in:   "provider error: mnemonic=" + mnemonic + " suffix-token\nnext line",
+			want: []string{"abandon", "about", "suffix-token"},
+			keep: "next line",
+		},
+		{
+			name: "unquoted multiword password",
+			in:   "login failed password=correct horse battery staple\nnext line",
+			want: []string{"correct", "horse", "battery", "staple"},
+			keep: "next line",
+		},
+		{
+			name: "quoted multiword password",
+			in:   `login failed password="correct horse battery staple"` + "\nnext line",
+			want: []string{"correct", "horse", "battery", "staple"},
+			keep: "next line",
+		},
+		{
+			name: "standalone 48 char base64",
+			in:   "blob " + b64Key48 + " end",
+			want: []string{b64Key48},
+			keep: "end",
+		},
+		{
+			name: "standalone 52 char base64",
+			in:   "blob " + b64Key52 + " end",
+			want: []string{b64Key52},
+			keep: "end",
+		},
+	} {
+		got := sanitizeErrorText(tc.in)
+		for _, secret := range tc.want {
+			require.NotContains(t, got, secret, tc.name)
+		}
+		require.Contains(t, got, "[REDACTED]", tc.name)
+		if tc.keep != "" {
+			require.Contains(t, got, tc.keep, tc.name)
+		}
+	}
+
+	// Sanity: ordinary long lowercase words are not treated as base64 secrets.
+	require.False(t, isSecretLike("supercalifragilisticexpialidocious"))
+	require.False(t, isSecretLike("So11111111111111111111111111111111111111112"))
 
 	// The execute tool requires all approval and intent-hash bindings.
 	execSpec, _ := engine.LookupInternalTool(ToolSweepExecute)

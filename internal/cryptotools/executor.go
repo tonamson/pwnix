@@ -171,24 +171,47 @@ func (e *Executor) verifyStoredLabContext(ctx context.Context, labID, engagement
 	if !ok || strings.TrimSpace(env) != "lab" {
 		return errors.New("lab record environment must be explicitly lab")
 	}
-	network, ok := refs["network"].(string)
-	network = strings.TrimSpace(network)
-	if !ok || network == "" || strings.ContainsAny(network, " \t\r\n") {
+	rawNetwork, ok := refs["network"].(string)
+	network := strings.TrimSpace(rawNetwork)
+	if !ok || network == "" || rawNetwork != network || len(network) > 128 {
 		return errors.New("lab record has no isolated internal network")
 	}
-	lowerNetwork := strings.ToLower(network)
-	if lowerNetwork == "public" || lowerNetwork == "default" || lowerNetwork == "host" ||
-		lowerNetwork == "bridge" || strings.Contains(lowerNetwork, "public") ||
-		strings.Contains(lowerNetwork, "://") {
-		return errors.New("lab record network is not an isolated internal network")
-	}
-	if labels, ok := refs["labels"].(map[string]any); ok {
-		if rawIso, exists := labels["lab.isolation"]; exists {
-			iso, ok := rawIso.(string)
-			if !ok || iso != "internal" {
-				return errors.New("lab record isolation label is not internal")
-			}
+	for i, r := range network {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case (r == '-' || r == '_' || r == '.') && i > 0 && i < len(network)-1:
+		default:
+			return errors.New("lab record network name is malformed")
 		}
+	}
+	lowerNetwork := strings.ToLower(network)
+	for _, bad := range []string{"public", "default", "host", "bridge", "nat", "egress", "external"} {
+		if strings.Contains(lowerNetwork, bad) {
+			return errors.New("lab record network is not an isolated internal network")
+		}
+	}
+	if !strings.HasPrefix(lowerNetwork, "pwnix-") &&
+		!strings.Contains(lowerNetwork, "lab") &&
+		!strings.Contains(lowerNetwork, "isolated") &&
+		!strings.Contains(lowerNetwork, "internal") &&
+		!strings.Contains(lowerNetwork, "private") {
+		return errors.New("lab record network name is not an explicit isolated lab network")
+	}
+	rawLabels, labelsPresent := refs["labels"]
+	if !labelsPresent {
+		return errors.New("lab record isolation labels are missing")
+	}
+	labels, ok := rawLabels.(map[string]any)
+	if !ok || labels == nil {
+		return errors.New("lab record isolation labels are malformed")
+	}
+	rawIso, isoPresent := labels["lab.isolation"]
+	if !isoPresent {
+		return errors.New("lab record isolation label is missing")
+	}
+	iso, ok := rawIso.(string)
+	if !ok || iso != "internal" {
+		return errors.New("lab record isolation label is not internal")
 	}
 	boundRun := ""
 	if rawRun, exists := refs["run_id"]; exists {
@@ -405,7 +428,7 @@ func sanitizeErrorText(msg string) string {
 	msg = solanaSecretPattern.ReplaceAllString(msg, "[REDACTED]")
 	msg = solanaKeypairArrayPattern.ReplaceAllString(msg, "[REDACTED]")
 	msg = flagValuePattern.ReplaceAllString(msg, "[REDACTED]")
-	msg = base64SecretPattern.ReplaceAllString(msg, "[REDACTED]")
+	msg = redactBase64Secrets(msg)
 	// Redact BIP39 mnemonic runs from the end so byte spans stay valid.
 	runs := mnemonicRuns(msg)
 	for i := len(runs) - 1; i >= 0; i-- {

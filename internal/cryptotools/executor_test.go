@@ -248,6 +248,7 @@ func (e *toolTestEnv) seedLabRecord(id, engagementID, status, runID string, isol
 		"external_egress":  !isolated,
 		"environment":      "lab",
 		"network":          "pwnix-crypto-lab-" + id,
+		"labels":           map[string]any{"lab.isolation": "internal"},
 		"run_id":           runID,
 	})
 }
@@ -717,22 +718,55 @@ func TestStoredLabContextStrictValidation(t *testing.T) {
 			"external_egress":  false,
 			"environment":      "lab",
 			"network":          "pwnix-crypto-lab-ok",
+			"labels":           map[string]any{"lab.isolation": "internal"},
 			"run_id":           "run-lab-1",
 		}
 	}
 
-	// Public/default/host network names are rejected even with internal flags.
-	for _, network := range []string{"public", "default", "host", "bridge", "my-public-net"} {
+	// Public/default/host/bridge/nat/egress/external network names (including
+	// prefix/suffix variants) are rejected even with internal flags.
+	for _, network := range []string{
+		"public", "default", "host", "bridge", "my-public-net",
+		"host-net", "bridge-net", "default-net", "nat-net", "egress-net", "external-net",
+		"-malformed", "bad space",
+	} {
 		refs := baseRefs()
 		refs["network"] = network
-		env.seedLabRecordWith("lab-net-"+network, env.eng.ID, string(domain.LabReady), "", testLabSpecJSON, refs)
-		err := tryLab("lab-net-" + network)
+		id := "lab-net-" + strings.NewReplacer(" ", "-").Replace(network)
+		env.seedLabRecordWith(id, env.eng.ID, string(domain.LabReady), "", testLabSpecJSON, refs)
+		err := tryLab(id)
 		require.Error(t, err, network)
 		require.Contains(t, err.Error(), "lab_context_required")
 	}
 
-	// Missing/non-string/wrong environment is rejected.
+	// Missing/non-map/missing-key/wrong isolation labels fail closed.
 	refs := baseRefs()
+	delete(refs, "labels")
+	env.seedLabRecordWith("lab-no-labels", env.eng.ID, string(domain.LabReady), "", testLabSpecJSON, refs)
+	require.ErrorContains(t, tryLab("lab-no-labels"), "lab_context_required")
+
+	refs = baseRefs()
+	refs["labels"] = "internal"
+	env.seedLabRecordWith("lab-bad-labels", env.eng.ID, string(domain.LabReady), "", testLabSpecJSON, refs)
+	require.ErrorContains(t, tryLab("lab-bad-labels"), "lab_context_required")
+
+	refs = baseRefs()
+	refs["labels"] = map[string]any{"other": "internal"}
+	env.seedLabRecordWith("lab-missing-iso", env.eng.ID, string(domain.LabReady), "", testLabSpecJSON, refs)
+	require.ErrorContains(t, tryLab("lab-missing-iso"), "lab_context_required")
+
+	refs = baseRefs()
+	refs["labels"] = map[string]any{"lab.isolation": "public"}
+	env.seedLabRecordWith("lab-wrong-iso", env.eng.ID, string(domain.LabReady), "", testLabSpecJSON, refs)
+	require.ErrorContains(t, tryLab("lab-wrong-iso"), "lab_context_required")
+
+	refs = baseRefs()
+	refs["labels"] = map[string]any{"lab.isolation": true}
+	env.seedLabRecordWith("lab-bool-iso", env.eng.ID, string(domain.LabReady), "", testLabSpecJSON, refs)
+	require.ErrorContains(t, tryLab("lab-bool-iso"), "lab_context_required")
+
+	// Missing/non-string/wrong environment is rejected.
+	refs = baseRefs()
 	delete(refs, "environment")
 	env.seedLabRecordWith("lab-no-env", env.eng.ID, string(domain.LabReady), "", testLabSpecJSON, refs)
 	require.ErrorContains(t, tryLab("lab-no-env"), "lab_context_required")

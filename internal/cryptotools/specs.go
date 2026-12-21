@@ -3,6 +3,7 @@ package cryptotools
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -213,10 +214,10 @@ var (
 	solanaSecretPattern          = regexp.MustCompile(`\b[1-9A-HJ-NP-Za-km-z]{80,120}\b`)
 	solanaKeypairArrayPattern    = regexp.MustCompile(`\[\s*(?:[0-9]{1,3}\s*,\s*){31,}[0-9]{1,3}\s*\]`)
 	flagValuePattern             = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])([A-Za-z][A-Za-z0-9_]{1,31}\{[^{}\r\n]{1,512}\})`)
-	base64SecretPattern          = regexp.MustCompile(`[A-Za-z0-9+/]{43}=|[A-Za-z0-9+/]{64,}={0,2}`)
+	base64CandidatePattern       = regexp.MustCompile(`[A-Za-z0-9+/_-][A-Za-z0-9+/_=-]{31,}`)
 	secretLabelPattern           = `(?:[a-z0-9_-]*(?:password|passwd|pwd|secret|token)[a-z0-9_-]*|api[_-]?key|access[_-]?key|authorization|auth|credential|credentials|private_key|seed_phrase|mnemonic)`
 	secretAssignmentPattern      = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])["']?` + secretLabelPattern + `["']?\s*[:=]`)
-	secretAssignmentValuePattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])["']?` + secretLabelPattern + `["']?\s*[:=]\s*(?:(?:bearer|basic)\s+[^\s,;]+|"[^"]*"|'[^']*'|[^\s,;]+)`)
+	secretAssignmentValuePattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])["']?` + secretLabelPattern + `["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\r\n,;|]+)`)
 	wordTokenPattern             = regexp.MustCompile(`[A-Za-z]+`)
 	sha256HashPattern            = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	approvalHashPattern          = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -281,6 +282,128 @@ func containsMnemonicRun(value string) bool {
 	return len(mnemonicRuns(value)) > 0
 }
 
+func isBase64AlphaNum(r rune) bool {
+	return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9'
+}
+
+func looksLikeUUID(tok string) bool {
+	if len(tok) != 36 {
+		return false
+	}
+	for i, r := range tok {
+		switch i {
+		case 8, 13, 18, 23:
+			if r != '-' {
+				return false
+			}
+		default:
+			if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f' || r >= 'A' && r <= 'F') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func validBase64SecretToken(tok string) bool {
+	if len(tok) < 32 || len(tok) > 1024 {
+		return false
+	}
+	pad := 0
+	for i := len(tok) - 1; i >= 0 && tok[i] == '='; i-- {
+		pad++
+	}
+	if pad > 2 {
+		return false
+	}
+	body := tok[:len(tok)-pad]
+	if len(body) == 0 || strings.ContainsRune(body, '=') {
+		return false
+	}
+	stdSymbols := strings.ContainsAny(body, "+/")
+	urlSymbols := strings.ContainsAny(body, "-_")
+	if stdSymbols && urlSymbols {
+		return false
+	}
+	hasUpper, hasLower, hasDigit := false, false, false
+	for _, r := range body {
+		switch {
+		case r >= 'A' && r <= 'Z':
+			hasUpper = true
+		case r >= 'a' && r <= 'z':
+			hasLower = true
+		case r >= '0' && r <= '9':
+			hasDigit = true
+		case stdSymbols && (r == '+' || r == '/'):
+		case urlSymbols && (r == '-' || r == '_'):
+		default:
+			return false
+		}
+	}
+	if hasUpper && hasLower && hasDigit {
+		// mixed classes are typical of base64 secrets
+	} else if !hasUpper && !hasDigit && !stdSymbols && !urlSymbols && pad == 0 {
+		// all-lowercase alphabetic tokens are ordinary words, not secrets
+		return false
+	}
+	if pad > 0 {
+		if len(tok)%4 != 0 || len(body)%4 == 0 || len(body)%4+pad != 4 {
+			return false
+		}
+	} else if len(tok)%4 == 1 {
+		return false
+	}
+	if len(tok) < 45 && pad == 0 && !stdSymbols && !urlSymbols {
+		// Avoid false positives on 32-44 char base58 addresses/identifiers
+		// unless the token carries base64-only characters.
+		if !strings.ContainsAny(body, "0OIl") {
+			return false
+		}
+	}
+	if urlSymbols {
+		if !hasUpper || !hasDigit || looksLikeUUID(tok) {
+			return false
+		}
+	}
+	var err error
+	switch {
+	case urlSymbols:
+		if pad > 0 {
+			_, err = base64.URLEncoding.DecodeString(tok)
+		} else {
+			_, err = base64.RawURLEncoding.DecodeString(tok)
+		}
+	case pad > 0:
+		_, err = base64.StdEncoding.DecodeString(tok)
+	default:
+		_, err = base64.RawStdEncoding.DecodeString(tok)
+	}
+	return err == nil
+}
+
+func base64SecretSpans(value string) [][2]int {
+	locs := base64CandidatePattern.FindAllStringIndex(value, -1)
+	var out [][2]int
+	for _, loc := range locs {
+		if validBase64SecretToken(value[loc[0]:loc[1]]) {
+			out = append(out, [2]int{loc[0], loc[1]})
+		}
+	}
+	return out
+}
+
+func containsBase64Secret(value string) bool {
+	return len(base64SecretSpans(value)) > 0
+}
+
+func redactBase64Secrets(value string) string {
+	spans := base64SecretSpans(value)
+	for i := len(spans) - 1; i >= 0; i-- {
+		value = value[:spans[i][0]] + "[REDACTED]" + value[spans[i][1]:]
+	}
+	return value
+}
+
 func isSecretLike(value string) bool {
 	if value == "" {
 		return false
@@ -288,7 +411,7 @@ func isSecretLike(value string) bool {
 	if evmKeyPattern.MatchString(value) || bareHexSecretPattern.MatchString(value) ||
 		xprvSecretPattern.MatchString(value) || wifSecretPattern.MatchString(value) ||
 		solanaSecretPattern.MatchString(value) || solanaKeypairArrayPattern.MatchString(value) ||
-		flagValuePattern.MatchString(value) || base64SecretPattern.MatchString(value) ||
+		flagValuePattern.MatchString(value) || containsBase64Secret(value) ||
 		secretAssignmentPattern.MatchString(value) || containsMnemonicRun(value) {
 		return true
 	}
