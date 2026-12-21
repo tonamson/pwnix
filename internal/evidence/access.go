@@ -129,6 +129,15 @@ func normalizeRegistryScopes(scopes []string) ([]string, error) {
 }
 
 func (s *Service) actorName(actor Actor) (string, error) {
+	// Raw target evidence is readable only by authenticated operator,
+	// verifier and report-builder actors. LLM/worker/assistant and other
+	// automation kinds are never allowed raw access, even with an exemption.
+	kind := strings.ToLower(strings.TrimSpace(actor.Kind))
+	switch kind {
+	case "operator", "verifier", "report":
+	default:
+		return "", fmt.Errorf("%w: raw evidence requires an operator, verifier or report actor", ErrEvidenceScopeRequired)
+	}
 	name := actor.String()
 	if err := validateActor(name); err != nil {
 		return "", err
