@@ -130,15 +130,7 @@ func sanitizeResearchSnippet(s string) string {
 	if len(runes) > researchSnippetMaxRunes {
 		runes = runes[:researchSnippetMaxRunes]
 	}
-	out = string(runes)
-	for len(out) > researchSnippetMaxRunes {
-		runes = []rune(out)
-		if len(runes) <= 1 {
-			break
-		}
-		out = string(runes[:len(runes)-1])
-	}
-	return strings.TrimSpace(out)
+	return strings.TrimSpace(string(runes))
 }
 
 func normalizeSourceAssetForCreate(a domain.SourceAsset, now time.Time) domain.SourceAsset {

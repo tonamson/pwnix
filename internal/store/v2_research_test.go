@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"database/sql"
 	"io/fs"
 	"path"
 	"strconv"
@@ -899,6 +898,4 @@ func TestPatchAndTargetBindingRoundTrip(t *testing.T) {
 	require.Error(t, err)
 	_, err = st.DB().ExecContext(ctx, `INSERT INTO source_assets (id, engagement_id, kind, status, created_at, updated_at) VALUES ('bad-sql-status', ?, 'archive', 'done', ?, ?)`, otherEng, ts, ts)
 	require.Error(t, err)
-	var _ sql.NullString
-	_ = sql.ErrNoRows
 }
