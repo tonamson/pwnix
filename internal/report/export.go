@@ -46,12 +46,16 @@ const (
 
 // Export skip reasons recorded in the manifest.
 const (
-	ExportSkipMissing           = "missing"
-	ExportSkipUnreadable        = "unreadable"
-	ExportSkipTooLarge          = "too_large"
-	ExportSkipTotalCapReached   = "total_cap_reached"
-	ExportSkipDuplicate         = "duplicate"
-	ExportSkipIntegrityMismatch = "integrity_mismatch"
+	ExportSkipMissing            = "missing"
+	ExportSkipUnreadable         = "unreadable"
+	ExportSkipTooLarge           = "too_large"
+	ExportSkipTotalCapReached    = "total_cap_reached"
+	ExportSkipDuplicate          = "duplicate"
+	ExportSkipIntegrityMismatch  = "integrity_mismatch"
+	ExportSkipScopeRequired      = "scope_required"
+	ExportSkipLabSeedMasked      = "lab_seed_masked"
+	ExportSkipOperatorClass      = "operator_class"
+	ExportSkipCaptureUnavailable = "capture_unavailable"
 )
 
 var (
@@ -87,19 +91,37 @@ type ExportSkipped struct {
 	Reason     string `json:"reason"`
 }
 
+// ExportEvidenceRef records one authorized target-evidence capture packaged
+// raw into the ZIP evidence/ folder. It carries IDs, hashes and masked preview
+// metadata only (never raw evidence bytes).
+type ExportEvidenceRef struct {
+	CaptureID     string `json:"capture_id"`
+	FindingID     string `json:"finding_id,omitempty"`
+	ArtifactID    string `json:"artifact_id,omitempty"`
+	Role          string `json:"role,omitempty"`
+	Class         string `json:"class"`
+	Kind          string `json:"kind"`
+	Path          string `json:"path"`
+	SHA256        string `json:"sha256"`
+	SizeBytes     int64  `json:"size_bytes"`
+	MaskedPreview string `json:"masked_preview,omitempty"`
+	Purpose       string `json:"purpose,omitempty"`
+}
+
 // ExportManifest is the machine-readable manifest embedded at manifest.json
 // in every report ZIP export.
 type ExportManifest struct {
-	SchemaVersion int             `json:"schema_version"`
-	GeneratedAt   time.Time       `json:"generated_at"`
-	Kind          string          `json:"kind"` // "run_report" | "engagement_report" | "profile_report"
-	RunID         string          `json:"run_id,omitempty"`
-	EngagementID  string          `json:"engagement_id,omitempty"`
-	Profile       string          `json:"profile,omitempty"`
-	InputHash     string          `json:"input_hash,omitempty"`
-	Language      string          `json:"language"`
-	Files         []ExportFile    `json:"files"`
-	Skipped       []ExportSkipped `json:"skipped"`
+	SchemaVersion int                 `json:"schema_version"`
+	GeneratedAt   time.Time           `json:"generated_at"`
+	Kind          string              `json:"kind"` // "run_report" | "engagement_report" | "profile_report"
+	RunID         string              `json:"run_id,omitempty"`
+	EngagementID  string              `json:"engagement_id,omitempty"`
+	Profile       string              `json:"profile,omitempty"`
+	InputHash     string              `json:"input_hash,omitempty"`
+	Language      string              `json:"language"`
+	Files         []ExportFile        `json:"files"`
+	Skipped       []ExportSkipped     `json:"skipped"`
+	Evidence      []ExportEvidenceRef `json:"evidence,omitempty"`
 }
 
 // ReportJSON renders a report model or engagement rollup as deterministic,
@@ -290,9 +312,10 @@ type exportInput struct {
 }
 
 type exportEntry struct {
-	name string
-	data []byte
-	dir  bool
+	name           string
+	data           []byte
+	dir            bool
+	targetEvidence bool
 }
 
 type artifactCandidate struct {
@@ -314,7 +337,7 @@ func packageExport(ctx context.Context, deps Deps, limits exportLimits, in expor
 	entries := map[string]exportEntry{}
 	usedPaths := map[string]bool{}
 
-	addContent := func(path, kind, trust, provenance string, data []byte) {
+	addContent := func(path, kind, trust, provenance string, data []byte, targetEvidence bool) {
 		sum := sha256.Sum256(data)
 		manifest.Files = append(manifest.Files, ExportFile{
 			Path:       path,
@@ -324,13 +347,13 @@ func packageExport(ctx context.Context, deps Deps, limits exportLimits, in expor
 			Trust:      trust,
 			Provenance: provenance,
 		})
-		entries[path] = exportEntry{name: path, data: append([]byte(nil), data...)}
+		entries[path] = exportEntry{name: path, data: append([]byte(nil), data...), targetEvidence: targetEvidence}
 		usedPaths[path] = true
 	}
-	addContent("report.md", ExportKindReport, ExportTrustGenerated, ExportProvenanceBuild, in.markdown)
-	addContent("report.json", ExportKindModel, ExportTrustGenerated, ExportProvenanceBuild, in.modelJSON)
-	addContent("graph.json", ExportKindGraphJSON, ExportTrustGenerated, ExportProvenanceBuild, in.graphJSON)
-	addContent("graph.mmd", ExportKindGraphMMD, ExportTrustGenerated, ExportProvenanceBuild, in.graphMMD)
+	addContent("report.md", ExportKindReport, ExportTrustGenerated, ExportProvenanceBuild, in.markdown, false)
+	addContent("report.json", ExportKindModel, ExportTrustGenerated, ExportProvenanceBuild, in.modelJSON, false)
+	addContent("graph.json", ExportKindGraphJSON, ExportTrustGenerated, ExportProvenanceBuild, in.graphJSON, false)
+	addContent("graph.mmd", ExportKindGraphMMD, ExportTrustGenerated, ExportProvenanceBuild, in.graphMMD, false)
 
 	for _, d := range []string{"poc/", "evidence/"} {
 		entries[d] = exportEntry{name: d, dir: true}
@@ -446,6 +469,13 @@ func packageExport(ctx context.Context, deps Deps, limits exportLimits, in expor
 		totalEvidence += int64(len(data))
 	}
 
+	bundle, err := collectEvidenceBundle(ctx, deps, in.engagementID, in.runID, limits, limits.maxTotalBytes-totalEvidence)
+	if err != nil {
+		return nil, ExportManifest{}, err
+	}
+	redactor := evidenceExportRedactor(deps)
+	bundle.appendToManifest(&manifest, entries, usedPaths, addContent, redactor)
+
 	sort.SliceStable(manifest.Files, func(i, j int) bool {
 		return manifest.Files[i].Path < manifest.Files[j].Path
 	})
@@ -454,6 +484,12 @@ func packageExport(ctx context.Context, deps Deps, limits exportLimits, in expor
 			return manifest.Skipped[i].ArtifactID < manifest.Skipped[j].ArtifactID
 		}
 		return manifest.Skipped[i].Reason < manifest.Skipped[j].Reason
+	})
+	sort.SliceStable(manifest.Evidence, func(i, j int) bool {
+		if manifest.Evidence[i].Path != manifest.Evidence[j].Path {
+			return manifest.Evidence[i].Path < manifest.Evidence[j].Path
+		}
+		return manifest.Evidence[i].CaptureID < manifest.Evidence[j].CaptureID
 	})
 	manifestJSON, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {

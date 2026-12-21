@@ -215,6 +215,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	if err != nil {
 		return api.Deps{}, fmt.Errorf("rtd: load crypto evidence registry: %w", err)
 	}
+	reportSvc.Evidence = cryptoEvidenceSvc
 	cryptoAdapters := buildCryptoAdapters(cfg, st, vaultSvc, time.Now)
 	cryptoImpactSvc := buildCryptoImpactService(st, cryptoEvidenceSvc, approvalSvc, cryptoAdapters, time.Now)
 	cryptoScanner := &cryptoproof.Scanner{

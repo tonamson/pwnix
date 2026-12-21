@@ -5,11 +5,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -159,34 +156,16 @@ func (r *MITMRuntime) SessionCAFingerprint(sessionID string) (string, bool) {
 	return state.caFingerprint, true
 }
 
-func verifyMITMCertificatePair(certPEM, keyPEM []byte, ref, fingerprint string, now time.Time) error {
+func verifyMITMCertificatePair(engagementID string, certPEM, keyPEM []byte, ref, fingerprint string, now time.Time) error {
 	if len(certPEM) == 0 || len(keyPEM) == 0 {
 		return errors.New("sandbox: mitm per-engagement CA certificate and key are required")
 	}
-	block, _ := pem.Decode(certPEM)
-	if block == nil || block.Type != "CERTIFICATE" {
-		return errors.New("sandbox: mitm CA certificate PEM is invalid")
+	ca := mitm.CA{
+		Ref: ref, EngagementID: engagementID, FingerprintSHA256: fingerprint,
+		CertificatePEM: certPEM, PrivateKeyPEM: keyPEM,
 	}
-	cert, err := x509.ParseCertificate(block.Bytes)
-	if err != nil {
-		return errors.New("sandbox: mitm CA certificate is invalid")
-	}
-	if !cert.IsCA {
-		return errors.New("sandbox: mitm CA certificate is not a CA")
-	}
-	if now.Before(cert.NotBefore) || !now.Before(cert.NotAfter) {
-		return errors.New("sandbox: mitm CA certificate is not currently valid")
-	}
-	sum := sha256.Sum256(cert.Raw)
-	actual := "sha256:" + hex.EncodeToString(sum[:])
-	if strings.TrimSpace(fingerprint) == "" || actual != fingerprint {
-		return errors.New("sandbox: mitm CA certificate fingerprint does not match the active session CA")
-	}
-	if ref == "" || ref != "ca_"+hex.EncodeToString(sum[:8]) {
-		return errors.New("sandbox: mitm CA reference does not match the active CA fingerprint")
-	}
-	if _, err := tls.X509KeyPair(certPEM, keyPEM); err != nil {
-		return errors.New("sandbox: mitm CA certificate and private key do not match")
+	if err := mitm.ValidateCA(ca, engagementID, now); err != nil {
+		return fmt.Errorf("sandbox: %w", err)
 	}
 	return nil
 }
@@ -375,7 +354,7 @@ func (r *MITMRuntime) Start(ctx context.Context, spec mitm.RuntimeSpec) error {
 	if spec.MaxBytes > 64<<20 {
 		return errors.New("sandbox: mitm capture byte bound is too large")
 	}
-	if err := verifyMITMCertificatePair(spec.CACertificatePEM, spec.CAPrivateKeyPEM, spec.CARef, spec.CAFingerprint, r.now()); err != nil {
+	if err := verifyMITMCertificatePair(spec.EngagementID, spec.CACertificatePEM, spec.CAPrivateKeyPEM, spec.CARef, spec.CAFingerprint, r.now()); err != nil {
 		return err
 	}
 	listenHost, listenPort, err := mitmListenArgs(spec.Listen)

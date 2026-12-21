@@ -560,6 +560,30 @@ func rawEvidenceKey(kind domain.EvidenceKind, raw []byte) string {
 	return string(kind) + "\x00sha256:" + hex.EncodeToString(sum[:])
 }
 
+// TrafficPayloadPair converts one bounded HTTP capture record into the exact
+// request/response payload inputs accepted by
+// evidence.Service.CaptureFindingTraffic. Header maps and bodies are copied so
+// the caller's record is never mutated; operator secrets remain present in the
+// payloads and are rejected fail-closed by the evidence service.
+func TrafficPayloadPair(rec HTTPRecord) (evidence.TrafficPayload, evidence.TrafficPayload, error) {
+	if strings.TrimSpace(rec.Method) == "" || strings.TrimSpace(rec.URL) == "" {
+		return evidence.TrafficPayload{}, evidence.TrafficPayload{},
+			platform.Errorf(platform.CodeMITMCaptureUntrusted, "HTTP record requires method and URL")
+	}
+	req := evidence.TrafficPayload{
+		Method:  rec.Method,
+		URL:     rec.URL,
+		Headers: copyStringSets(rec.ReqHeaders),
+		Body:    rec.ReqBody,
+	}
+	resp := evidence.TrafficPayload{
+		Status:  rec.Status,
+		Headers: copyStringSets(rec.RespHeaders),
+		Body:    rec.RespBody,
+	}
+	return req, resp, nil
+}
+
 // CaptureTargetProofs scope-filters the capture, scans it for credential
 // headers and token/session/receipt JSON values, and captures each unique raw
 // value through the Task 5 evidence store (encrypted target evidence). The

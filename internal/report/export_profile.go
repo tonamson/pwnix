@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"pwnix/internal/domain"
+	"pwnix/internal/evidence"
 	"pwnix/internal/poc"
 	"pwnix/internal/policy"
 	"pwnix/internal/store"
@@ -274,21 +275,21 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 	usedPaths := map[string]bool{}
 	entries["poc/"] = exportEntry{name: "poc/", dir: true}
 	entries["evidence/"] = exportEntry{name: "evidence/", dir: true}
-	addContent := func(path, kind, trust, provenance string, data []byte) {
+	addContent := func(path, kind, trust, provenance string, data []byte, targetEvidence bool) {
 		sum := sha256.Sum256(data)
 		manifest.Files = append(manifest.Files, ExportFile{
 			Path: path, SHA256: hex.EncodeToString(sum[:]), Size: int64(len(data)),
 			Kind: kind, Trust: trust, Provenance: provenance,
 		})
-		entries[path] = exportEntry{name: path, data: append([]byte(nil), data...)}
+		entries[path] = exportEntry{name: path, data: append([]byte(nil), data...), targetEvidence: targetEvidence}
 		usedPaths[path] = true
 	}
-	addContent("report.md", ExportKindReport, ExportTrustGenerated, ExportProvenanceBuild, mdData)
-	addContent("report.html", ExportKindHTML, ExportTrustGenerated, ExportProvenanceBuild, htmlData)
-	addContent("report.json", ExportKindModel, ExportTrustGenerated, ExportProvenanceBuild, jsonData)
-	addContent("graph.json", ExportKindGraphJSON, ExportTrustGenerated, ExportProvenanceBuild, graphJSONData)
-	addContent("graph.mmd", ExportKindGraphMMD, ExportTrustGenerated, ExportProvenanceBuild, graphMMDData)
-	addContent("attack-navigator.json", ExportKindNavigator, ExportTrustGenerated, ExportProvenanceBuild, navData)
+	addContent("report.md", ExportKindReport, ExportTrustGenerated, ExportProvenanceBuild, mdData, false)
+	addContent("report.html", ExportKindHTML, ExportTrustGenerated, ExportProvenanceBuild, htmlData, false)
+	addContent("report.json", ExportKindModel, ExportTrustGenerated, ExportProvenanceBuild, jsonData, false)
+	addContent("graph.json", ExportKindGraphJSON, ExportTrustGenerated, ExportProvenanceBuild, graphJSONData, false)
+	addContent("graph.mmd", ExportKindGraphMMD, ExportTrustGenerated, ExportProvenanceBuild, graphMMDData, false)
+	addContent("attack-navigator.json", ExportKindNavigator, ExportTrustGenerated, ExportProvenanceBuild, navData, false)
 
 	skip := func(target, reason string) {
 		manifest.Skipped = append(manifest.Skipped, ExportSkipped{ArtifactID: target, Reason: reason})
@@ -344,7 +345,7 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 			if err := checkExportProfileFileCaps(pocFileCount, 0); err != nil {
 				return nil, ExportManifest{}, err
 			}
-			addContent(path, ExportKindPOCFile, "derived", "poc_package:"+f.ID, pf.Data)
+			addContent(path, ExportKindPOCFile, "derived", "poc_package:"+f.ID, pf.Data, false)
 		}
 	}
 	// Evidence artifacts (sanitized, capped, deduped by ID/SHA).
@@ -387,6 +388,12 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 				}
 				continue
 			}
+			// Sealed V5 evidence ciphertext artifacts are handled by the
+			// authorized evidence bundle below; never package the opaque
+			// ciphertext as a duplicate evidence entry.
+			if meta.MediaType == evidence.SealedEvidenceMediaType {
+				continue
+			}
 			data, rec, err := deps.Artifacts.Read(ctx, id, limits.maxArtifactBytes+1)
 			if err != nil {
 				if errors.Is(err, store.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
@@ -424,10 +431,15 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 			}
 			base := buildExportBaseName(ExportKindEvidence, id, prov)
 			path := uniqueExportPath("evidence/", base, usedPaths)
-			addContent(path, ExportKindEvidenceFile, sanitizeExportTrust(meta.Trust), prov, clean)
+			addContent(path, ExportKindEvidenceFile, sanitizeExportTrust(meta.Trust), prov, clean, false)
 			seenSHA[origSHA] = true
 			totalEvidence += int64(len(clean))
 		}
+		bundle, berr := collectEvidenceBundle(ctx, deps, opts.EngagementID, opts.RunID, limits, limits.maxTotalBytes-totalEvidence)
+		if berr != nil {
+			return nil, ExportManifest{}, berr
+		}
+		bundle.appendToManifest(&manifest, entries, usedPaths, addContent, deps.Redactor)
 	}
 	sort.SliceStable(manifest.Files, func(i, j int) bool { return manifest.Files[i].Path < manifest.Files[j].Path })
 	sort.SliceStable(manifest.Skipped, func(i, j int) bool {
@@ -435,6 +447,12 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 			return manifest.Skipped[i].ArtifactID < manifest.Skipped[j].ArtifactID
 		}
 		return manifest.Skipped[i].Reason < manifest.Skipped[j].Reason
+	})
+	sort.SliceStable(manifest.Evidence, func(i, j int) bool {
+		if manifest.Evidence[i].Path != manifest.Evidence[j].Path {
+			return manifest.Evidence[i].Path < manifest.Evidence[j].Path
+		}
+		return manifest.Evidence[i].CaptureID < manifest.Evidence[j].CaptureID
 	})
 	manifestJSON, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
@@ -457,6 +475,12 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 			continue
 		}
 		totalFiles++
+		if entry.targetEvidence {
+			if err := validateTargetEvidenceEntry(name, entry.data, deps.Redactor); err != nil {
+				return nil, ExportManifest{}, err
+			}
+			continue
+		}
 		if err := validateExportEntry(name, entry.data, deps.Redactor, redactPII); err != nil {
 			return nil, ExportManifest{}, err
 		}

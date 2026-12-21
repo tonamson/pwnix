@@ -165,6 +165,8 @@ func New(deps Deps) *Server {
 			deps.Store.SetRedactor(deps.Vault.Redactor)
 		} else if deps.EvidenceStore != nil && deps.EvidenceStore.Base != nil {
 			deps.Store.SetRedactor(deps.EvidenceStore.Base)
+		} else if deps.Evidence != nil && deps.Evidence.Redactor != nil {
+			deps.Store.SetRedactor(deps.Evidence.Redactor)
 		}
 	}
 	if deps.KB == nil && deps.Store != nil {
@@ -517,6 +519,7 @@ func New(deps Deps) *Server {
 		})
 		pr.Route("/api/v1/findings", func(pr chi.Router) {
 			pr.Post("/", s.createFinding)
+			pr.Get("/{id}", s.getFinding)
 			pr.Get("/{id}/evidence", s.listFindingEvidence)
 			pr.Post("/{id}/evidence", s.createFindingEvidence)
 		})

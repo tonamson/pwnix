@@ -2,18 +2,9 @@ package mitm
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/hex"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
-	"math/big"
 	"net"
 	"net/url"
 	"reflect"
@@ -145,50 +136,12 @@ func (s *MemoryCAStore) Ensure(ctx context.Context, engagementID string) (CA, er
 	if existing, ok := s.entries[engagementID]; ok {
 		return cloneCA(*existing), nil
 	}
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	entry, err := generateEngagementCA(engagementID, s.now())
 	if err != nil {
-		return CA{}, fmt.Errorf("generate CA key: %w", err)
+		return CA{}, err
 	}
-	serialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
-	serial, err := rand.Int(rand.Reader, serialLimit)
-	if err != nil {
-		return CA{}, fmt.Errorf("generate CA serial: %w", err)
-	}
-	now := s.now()
-	template := &x509.Certificate{
-		SerialNumber: serial,
-		Subject: pkix.Name{
-			CommonName:   "Pwnix MITM CA " + engagementID,
-			Organization: []string{"Pwnix Lab"},
-		},
-		NotBefore:             now.Add(-time.Minute),
-		NotAfter:              now.Add(24 * time.Hour),
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
-		BasicConstraintsValid: true,
-		IsCA:                  true,
-		MaxPathLenZero:        true,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-	if err != nil {
-		return CA{}, fmt.Errorf("create CA certificate: %w", err)
-	}
-	keyDER, err := x509.MarshalECPrivateKey(key)
-	if err != nil {
-		return CA{}, fmt.Errorf("marshal CA key: %w", err)
-	}
-	sum := sha256.Sum256(der)
-	fingerprint := "sha256:" + hex.EncodeToString(sum[:])
-	ref := "ca_" + hex.EncodeToString(sum[:8])
-	entry := &CA{
-		Ref:               ref,
-		EngagementID:      engagementID,
-		FingerprintSHA256: fingerprint,
-		CertificatePEM:    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}),
-		PrivateKeyPEM:     pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}),
-		CreatedAt:         now,
-	}
-	s.entries[engagementID] = entry
-	return cloneCA(*entry), nil
+	s.entries[engagementID] = &entry
+	return cloneCA(entry), nil
 }
 
 // Destroy removes and zeroes the per-engagement CA material.
@@ -907,24 +860,33 @@ func (p *Proxy) Start(ctx context.Context, s Session) (Session, error) {
 		return Session{}, platform.Errorf(platform.CodeApprovalRequired,
 			"consumer-backed approval is missing its invocation hash")
 	}
-	p.usedApprovals[s.ApprovalID] = struct{}{}
-	approvalConsumed := false
-	if consumer, ok := p.Approvals.(ApprovalConsumer); ok {
-		if _, err := consumer.ConsumeApproval(ctx, approval.ID, expectedApprovalHash, "mitm_capture", s.ID, now); err != nil {
-			delete(p.usedApprovals, s.ApprovalID)
-			return Session{}, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval could not be consumed")
-		}
-		approvalConsumed = true
-	}
 	if p.CAs == nil {
 		p.CAs = NewMemoryCAStore()
 	}
 	ca, err := p.CAs.Ensure(ctx, s.EngagementID)
 	if err != nil {
-		if !approvalConsumed {
-			delete(p.usedApprovals, s.ApprovalID)
-		}
 		return Session{}, platform.Errorf(platform.CodeMITMProxyUnavailable, "per-engagement CA generation failed")
+	}
+	// Fail closed before the approval is consumed or the proxy runtime starts:
+	// a missing, expired, mismatched, malformed or weakly-typed CA must never
+	// be trusted for traffic capture.
+	if err := ValidateCA(ca, s.EngagementID, now); err != nil {
+		if !p.hasEngagementSessionLocked(s.EngagementID) {
+			_ = p.CAs.Destroy(ctx, s.EngagementID)
+		}
+		return Session{}, platform.Errorf(platform.CodeMITMProxyUnavailable, "per-engagement CA validation failed: %v", err)
+	}
+	p.usedApprovals[s.ApprovalID] = struct{}{}
+	approvalConsumed := false
+	if consumer, ok := p.Approvals.(ApprovalConsumer); ok {
+		if _, err := consumer.ConsumeApproval(ctx, approval.ID, expectedApprovalHash, "mitm_capture", s.ID, now); err != nil {
+			delete(p.usedApprovals, s.ApprovalID)
+			if !p.hasEngagementSessionLocked(s.EngagementID) {
+				_ = p.CAs.Destroy(ctx, s.EngagementID)
+			}
+			return Session{}, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval could not be consumed")
+		}
+		approvalConsumed = true
 	}
 	s.CARef = ca.Ref
 	s.CAFingerprint = ca.FingerprintSHA256

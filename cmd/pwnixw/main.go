@@ -513,6 +513,7 @@ func run() error {
 		logger.Error("build report service", "error", err)
 		return err
 	}
+	reportSvc.Evidence = cryptoEvidenceSvc
 	pocSvc, err := poc.NewService(poc.ServiceDeps{
 		Store: st, Artifacts: artStore, Verify: v2Wiring.Verify, Redactor: redactor,
 		Approvals: v2Wiring.Approvals,

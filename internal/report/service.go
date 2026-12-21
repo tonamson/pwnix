@@ -17,6 +17,7 @@ import (
 	"pwnix/internal/approval"
 	"pwnix/internal/artifacts"
 	"pwnix/internal/domain"
+	"pwnix/internal/evidence"
 	"pwnix/internal/poc"
 	"pwnix/internal/policy"
 	"pwnix/internal/store"
@@ -40,6 +41,7 @@ type Service struct {
 	Artifacts  *artifacts.Store
 	Verify     *verify.Service
 	Redactor   *vault.Redactor
+	Evidence   *evidence.Service
 	Approvals  *approval.Service
 	Now        func() time.Time
 	Narrator   NarrativeFunc
@@ -51,6 +53,7 @@ type ServiceDeps struct {
 	Artifacts  *artifacts.Store
 	Verify     *verify.Service
 	Redactor   *vault.Redactor
+	Evidence   *evidence.Service
 	Approvals  *approval.Service
 	Now        func() time.Time
 	Narrator   NarrativeFunc
@@ -83,7 +86,7 @@ func NewService(deps ServiceDeps) (*Service, error) {
 	}
 	return &Service{
 		Store: deps.Store, Artifacts: deps.Artifacts, Verify: deps.Verify, Redactor: deps.Redactor,
-		Approvals: deps.Approvals, Now: now, Narrator: deps.Narrator, MaxTimeout: maxTimeout,
+		Evidence: deps.Evidence, Approvals: deps.Approvals, Now: now, Narrator: deps.Narrator, MaxTimeout: maxTimeout,
 	}, nil
 }
 
@@ -95,7 +98,7 @@ func (s *Service) nowUTC() time.Time {
 }
 
 func (s *Service) deps() Deps {
-	return Deps{Store: s.Store, Artifacts: s.Artifacts, Verify: s.Verify, Redactor: s.Redactor, Now: s.Now}
+	return Deps{Store: s.Store, Artifacts: s.Artifacts, Verify: s.Verify, Redactor: s.Redactor, Evidence: s.Evidence, Now: s.Now}
 }
 
 func (s *Service) effectiveTimeout() time.Duration {
@@ -643,8 +646,8 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 		return ExportResult{}, ErrInvalidExportFormat
 	}
 	if format == "zip" {
-		if err := validateNoLeak(data, s.Redactor); err != nil {
-			return ExportResult{}, ErrRedactionLeak
+		if err := ValidateExportZip(data, manifest, s.Redactor, redactPII); err != nil {
+			return ExportResult{}, err
 		}
 	} else {
 		entryName := "report." + format
