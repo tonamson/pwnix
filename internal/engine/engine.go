@@ -285,6 +285,13 @@ type Config struct {
 	// Metrics receives neutral V5 crypto metric hooks. Nil defaults to
 	// impactproof.NopMetrics.
 	Metrics impactproof.Metrics
+	// TriggerSink receives V5 wallet milestone trigger events through the V3
+	// campaign notifier boundary. Nil disables milestone emission.
+	TriggerSink impactproof.TriggerSink
+	// MilestoneSink optionally supplies a preconfigured milestone sink. When
+	// nil and TriggerSink is set, the engine wraps TriggerSink with
+	// Store/Now for validation and dedupe.
+	MilestoneSink *impactproof.MilestoneSink
 }
 
 // Engine is the durable run engine.
@@ -399,6 +406,12 @@ type Engine struct {
 	CoverageSink impactproof.CoverageSink
 	// Metrics receives neutral V5 crypto metric hooks.
 	Metrics impactproof.Metrics
+	// TriggerSink receives V5 wallet milestone trigger events through the
+	// V3 campaign notifier boundary. Nil disables milestone emission.
+	TriggerSink impactproof.TriggerSink
+	// MilestoneSink optionally supplies a preconfigured milestone sink;
+	// when nil TriggerSink is wrapped with Store/Now.
+	MilestoneSink *impactproof.MilestoneSink
 
 	// stateMu serializes run/node durable state transitions (checkpoints,
 	// pause/stop/fail/finalize and control mutations) while parallel node
@@ -517,6 +530,8 @@ func New(cfg Config) *Engine {
 		CryptoKeyProvider:   cfg.CryptoKeyProvider,
 		CoverageSink:        cfg.CoverageSink,
 		Metrics:             cfg.Metrics,
+		TriggerSink:         cfg.TriggerSink,
+		MilestoneSink:       cfg.MilestoneSink,
 	}
 	if e.Metrics == nil {
 		e.Metrics = impactproof.NopMetrics{}

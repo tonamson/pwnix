@@ -1328,3 +1328,289 @@ func TestCryptoProofPayloadDecodeStrict(t *testing.T) {
 	// Make sure test sentinels stay out of error text.
 	require.NotContains(t, cryptoTestRedaction, "4c0883a69102937d")
 }
+
+// --- V5 Task 11 engine milestone emission tests ---
+
+type recordingTriggerSink struct {
+	mu     sync.Mutex
+	store  *store.Store
+	events []impactproof.TriggerEvent
+	err    error
+}
+
+func (s *recordingTriggerSink) EnqueueCryptoMilestone(ctx context.Context, ev impactproof.TriggerEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.err != nil {
+		return s.err
+	}
+	if s.store != nil {
+		dedupe := impactproof.CryptoMilestoneDedupeKey(ev.ProofRunID, ev.Milestone)
+		if existing, err := s.store.GetCampaignTriggerByDedupe(ctx, ev.EngagementID, dedupe); err == nil && existing != nil {
+			return nil
+		}
+		payload, _ := json.Marshal(map[string]any{
+			"milestone": ev.Milestone, "proof_run_id": ev.ProofRunID,
+		})
+		trig := domain.CampaignTrigger{
+			ID: uuid.NewString(), EngagementID: ev.EngagementID,
+			Phase: domain.TriggerPhase(ev.Phase), Kind: domain.TriggerChainMilestone,
+			DedupeKey: dedupe, PayloadRedactedJSON: string(payload),
+			CreatedAt: cryptoTestNow,
+		}
+		if err := s.store.CreateCampaignTrigger(ctx, trig); err != nil {
+			return err
+		}
+	}
+	s.events = append(s.events, ev)
+	return nil
+}
+
+func (s *recordingTriggerSink) snapshot() []impactproof.TriggerEvent {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]impactproof.TriggerEvent(nil), s.events...)
+}
+
+func (s *recordingTriggerSink) milestones() []string {
+	out := []string{}
+	for _, ev := range s.snapshot() {
+		out = append(out, ev.Milestone)
+	}
+	return out
+}
+
+func (s *recordingTriggerSink) forProof(proofRunID string) []impactproof.TriggerEvent {
+	out := []impactproof.TriggerEvent{}
+	for _, ev := range s.snapshot() {
+		if ev.ProofRunID == proofRunID {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func newMilestoneCryptoEngineSetup(t *testing.T, e *Engine, st *store.Store, eng domain.Engagement) (domain.CryptoProofRun, *fakeCryptoAdapter) {
+	t.Helper()
+	ctx := context.Background()
+	ev, _ := newCryptoEvidence(t, st)
+	proof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofRequested)
+	proof.SourceRef = cryptoTestArtifact
+	proof.SourceKind = domain.SourceConfig
+	dst := seedCryptoDestination(t, st, eng.ID)
+	proof.DestinationID = dst.ID
+	proof.DestinationAddress = dst.Address
+	proof.UpdatedAt = cryptoTestNow
+	require.NoError(t, st.UpdateCryptoProofRun(ctx, proof))
+	bindCryptoProofNode(t, st, &proof, agents.RoleExploit)
+
+	adapter := &fakeCryptoAdapter{
+		chain: impactproof.ChainEVM,
+		snapshot: impactproof.WalletSnapshot{
+			Chain: impactproof.ChainEVM, Network: impactproof.NetworkLabLocal,
+			NativeAtomic: "1000",
+		},
+	}
+	exec := &impactproof.Executor{
+		Store: st, Adapters: map[impactproof.Chain]impactproof.ChainAdapter{impactproof.ChainEVM: adapter},
+		Evidence: ev, Now: e.Now, ReceiptPollAttempts: 1, ReceiptPollInterval: time.Millisecond,
+	}
+	e.CryptoScanner = &cryptoproof.Scanner{
+		Evidence: ev, Now: e.Now,
+		ArtifactSource: &fakeCryptoArtifactSource{
+			refs: []cryptoproof.ArtifactRef{{
+				ID: cryptoTestArtifact, SourceKind: string(domain.SourceAppArtifact),
+				SourceRef: cryptoTestArtifact, Path: "config/app.env",
+			}},
+			data: map[string][]byte{
+				cryptoTestArtifact: []byte("EVM_PRIVATE_KEY=" + cryptoTestRawKey + "\n"),
+			},
+		},
+	}
+	e.CryptoExecutor = exec
+	e.CryptoProof = &impactproof.Service{
+		Store: st, Executor: exec, Evidence: ev, Now: e.Now, Actor: "operator",
+		KeyProvider: func(context.Context, domain.CryptoProofRun, impactproof.SweepPlan) (impactproof.KeyMaterial, error) {
+			return impactproof.KeyMaterial{Format: "evm_private_key", Bytes: []byte("test-key-bytes")}, nil
+		},
+	}
+	e.CoverageSink = &recordingCoverageSink{}
+	e.Metrics = &recordingMetrics{}
+	return proof, adapter
+}
+
+func TestCryptoProofJobEmitsMilestones(t *testing.T) {
+	ctx := context.Background()
+	e, st, eng := newCryptoEngine(t)
+	proof, _ := newMilestoneCryptoEngineSetup(t, e, st, eng)
+	rec := &recordingTriggerSink{store: st}
+	e.TriggerSink = rec
+
+	// discover -> wallet_key_found
+	_, err := e.EnqueueCryptoProof(ctx, proof.ID, "discover", false)
+	require.NoError(t, err)
+	errs := drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.NoError(t, errs[0])
+	require.Equal(t, []string{"wallet_key_found"}, rec.milestones())
+
+	// inspect -> wallet_balance_checked
+	_, err = e.EnqueueCryptoProof(ctx, proof.ID, "inspect", false)
+	require.NoError(t, err)
+	errs = drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.NoError(t, errs[0])
+	require.Equal(t, []string{"wallet_key_found", "wallet_balance_checked"}, rec.milestones())
+
+	// plan -> sweep_planned (the plan-time balance check dedupes against the
+	// inspect milestone through the same store dedupe key).
+	_, err = e.EnqueueCryptoProof(ctx, proof.ID, "plan", false)
+	require.NoError(t, err)
+	errs = drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.NoError(t, errs[0])
+	require.Equal(t, []string{"wallet_key_found", "wallet_balance_checked", "sweep_planned"}, rec.milestones())
+
+	events := rec.forProof(proof.ID)
+	require.Len(t, events, 3)
+	updated, err := st.GetCryptoProofRun(ctx, proof.ID)
+	require.NoError(t, err)
+	for _, ev := range events {
+		require.Equal(t, eng.ID, ev.EngagementID)
+		require.Equal(t, proof.ID, ev.ProofRunID)
+		require.Equal(t, "lab", ev.Phase)
+		require.Equal(t, "evm", ev.Chain)
+		require.Equal(t, "lab_local", ev.Network)
+		raw, merr := json.Marshal(ev)
+		require.NoError(t, merr)
+		require.NotContains(t, string(raw), cryptoTestRawKey)
+		require.NotContains(t, string(raw), "4c0883a69102937d")
+		if updated.WalletAddress != "" {
+			require.NotContains(t, string(raw), updated.WalletAddress)
+		}
+	}
+	require.NotEmpty(t, events[0].CaptureIDs, "wallet_key_found must carry capture IDs")
+	require.NotEmpty(t, events[0].Hashes)
+	require.Contains(t, events[0].Hashes[0], "sha256:")
+	require.NotEmpty(t, events[1].Hashes)
+	require.NotEmpty(t, events[2].Hashes)
+	require.Len(t, events[2].Hashes, 2)
+
+	trigs, err := st.ListCampaignTriggersByEngagement(ctx, eng.ID)
+	require.NoError(t, err)
+	require.Len(t, trigs, 3)
+	for _, trig := range trigs {
+		require.Equal(t, domain.TriggerChainMilestone, trig.Kind)
+		require.Contains(t, trig.DedupeKey, "crypto:"+proof.ID+":")
+		require.NotContains(t, trig.PayloadRedactedJSON, cryptoTestRawKey)
+		require.NotContains(t, trig.PayloadRedactedJSON, "4c0883a69102937d")
+	}
+
+	// Approved proof observed by the sign action emits sweep_approved even when
+	// the subsequent approval/consumption gate fails closed.
+	approved, err := st.GetCryptoProofRun(ctx, proof.ID)
+	require.NoError(t, err)
+	approved.Status = domain.ProofApproved
+	approved.ApprovedBy = "operator"
+	approved.UpdatedAt = cryptoTestNow
+	require.NoError(t, st.UpdateCryptoProofRun(ctx, *approved))
+	_, err = e.EnqueueCryptoProof(ctx, proof.ID, CryptoActionSign, false)
+	require.NoError(t, err)
+	errs = drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.Error(t, errs[0])
+	require.Contains(t, rec.milestones(), "sweep_approved")
+	approvedEvents := rec.forProof(proof.ID)
+	require.Equal(t, "sweep_approved", approvedEvents[len(approvedEvents)-1].Milestone)
+
+	// Capability skip (missing chain adapter) -> sweep_skipped.
+	skipProof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofRequested)
+	skipProof.Chain = domain.ChainSolana
+	skipProof.WalletAddress = "So11111111111111111111111111111111111111112"
+	skipProof.UpdatedAt = cryptoTestNow
+	require.NoError(t, st.UpdateCryptoProofRun(ctx, skipProof))
+	bindCryptoProofNode(t, st, &skipProof, agents.RoleExploit)
+	_, err = e.EnqueueCryptoProof(ctx, skipProof.ID, "inspect", false)
+	require.NoError(t, err)
+	errs = drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.NoError(t, errs[0])
+	skipEvents := rec.forProof(skipProof.ID)
+	require.Len(t, skipEvents, 1)
+	require.Equal(t, "sweep_skipped", skipEvents[0].Milestone)
+	require.Contains(t, skipEvents[0].MaskedSummary, "capability_unavailable:rpc_not_configured")
+
+	// Verification failure (no plan) -> verification_failed.
+	failProof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofBroadcast)
+	bindCryptoProofNode(t, st, &failProof, agents.RoleVerifier)
+	_, err = e.EnqueueCryptoProof(ctx, failProof.ID, "verify", false)
+	require.NoError(t, err)
+	errs = drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.Error(t, errs[0])
+	failEvents := rec.forProof(failProof.ID)
+	require.Len(t, failEvents, 1)
+	require.Equal(t, "verification_failed", failEvents[0].Milestone)
+	require.Contains(t, failEvents[0].MaskedSummary, "no_plan")
+}
+
+func TestCryptoProofMilestoneNotificationFailureDoesNotRollbackProof(t *testing.T) {
+	ctx := context.Background()
+	e, st, eng := newCryptoEngine(t)
+	proof, _ := newMilestoneCryptoEngineSetup(t, e, st, eng)
+	rec := &recordingTriggerSink{store: st, err: errors.New("milestone sink unavailable")}
+	e.TriggerSink = rec
+
+	_, err := e.EnqueueCryptoProof(ctx, proof.ID, "discover", false)
+	require.NoError(t, err)
+	errs := drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.NoError(t, errs[0], "milestone notification failure must not fail the proof job")
+	require.Empty(t, rec.snapshot())
+
+	got, err := st.GetCryptoProofRun(ctx, proof.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, domain.ProofFailed, got.Status)
+	require.NotEmpty(t, got.KeyFindingID, "proof discovery state must remain persisted")
+	require.NotEmpty(t, got.WalletAddress)
+	trigs, err := st.ListCampaignTriggersByEngagement(ctx, eng.ID)
+	require.NoError(t, err)
+	require.Empty(t, trigs)
+}
+
+func TestCryptoProofMilestoneBroadcastAndConfirmedEmission(t *testing.T) {
+	ctx := context.Background()
+	e, st, eng := newCryptoEngine(t)
+	proof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofRequested)
+	rec := &recordingTriggerSink{store: st}
+	// Explicit MilestoneSink injection (Store/Now filled from the engine).
+	e.MilestoneSink = &impactproof.MilestoneSink{Sink: rec}
+	hashA := "sha256:" + strings.Repeat("a", 64)
+	hashB := "sha256:" + strings.Repeat("b", 64)
+
+	e.emitCryptoMilestone(ctx, &proof, impactproof.MilestoneSweepBroadcast, "sweep broadcast", []string{"cap-tx-1"}, []string{hashA})
+	e.emitCryptoMilestone(ctx, &proof, impactproof.MilestoneSweepBroadcast, "sweep broadcast", []string{"cap-tx-1"}, []string{hashA})
+	e.emitCryptoMilestone(ctx, &proof, impactproof.MilestoneSweepConfirmed, "sweep confirmed", []string{"cap-tx-1", "cap-tx-2"}, []string{hashA, hashB})
+	require.Equal(t, []string{"sweep_broadcast", "sweep_confirmed"}, rec.milestones())
+	evs := rec.forProof(proof.ID)
+	require.Len(t, evs, 2)
+	require.Equal(t, "lab", evs[0].Phase)
+	require.Contains(t, evs[0].CaptureIDs, "cap-tx-1")
+	require.Contains(t, evs[1].Hashes, hashB)
+
+	// Live network emits phase=live.
+	live := seedProofRun(t, st, eng.ID, impactproof.NetworkMainnet, domain.ProofRequested)
+	e.emitCryptoMilestone(ctx, &live, impactproof.MilestoneSweepSkipped, "mainnet_disabled", nil, nil)
+	liveEvs := rec.forProof(live.ID)
+	require.Len(t, liveEvs, 1)
+	require.Equal(t, "live", liveEvs[0].Phase)
+	require.Equal(t, "mainnet", liveEvs[0].Network)
+
+	// Nil trigger sink is a safe no-op even with a proof configured.
+	noopEngine, noopStore, noopEng := newCryptoEngine(t)
+	noopProof := seedProofRun(t, noopStore, noopEng.ID, impactproof.NetworkLabLocal, domain.ProofRequested)
+	noopEngine.emitCryptoMilestone(ctx, &noopProof, impactproof.MilestoneWalletKeyFound, "0x4c08…2318", []string{"cap-1"}, nil)
+	trigs, err := noopStore.ListCampaignTriggersByEngagement(ctx, noopEng.ID)
+	require.NoError(t, err)
+	require.Empty(t, trigs)
+}

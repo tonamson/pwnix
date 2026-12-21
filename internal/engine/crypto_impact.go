@@ -67,6 +67,74 @@ func (e *Engine) metricsSink() impactproof.Metrics {
 	return impactproof.NopMetrics{}
 }
 
+func (e *Engine) cryptoMilestoneSink() *impactproof.MilestoneSink {
+	if e == nil {
+		return nil
+	}
+	if e.MilestoneSink != nil {
+		cp := *e.MilestoneSink
+		if cp.Store == nil {
+			cp.Store = e.Store
+		}
+		if cp.Now == nil {
+			cp.Now = func() time.Time { return e.now() }
+		}
+		if cp.Sink == nil {
+			return nil
+		}
+		return &cp
+	}
+	if e.Store == nil || e.TriggerSink == nil {
+		return nil
+	}
+	return &impactproof.MilestoneSink{
+		Sink: e.TriggerSink, Store: e.Store,
+		Now: func() time.Time { return e.now() },
+	}
+}
+
+func cryptoMilestonePhase(network domain.Network) string {
+	if network == domain.NetworkLabLocal {
+		return impactproof.MilestoneTriggerPhaseLab
+	}
+	return impactproof.MilestoneTriggerPhaseLive
+}
+
+func cryptoMilestoneSafeHashes(values ...string) []string {
+	out := make([]string, 0, len(values))
+	seen := map[string]bool{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" || seen[value] || !impactproof.ValidCryptoMilestoneHash(value) {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
+}
+
+// emitCryptoMilestone is best-effort: milestone validation/notification
+// failures never fail or roll back the crypto_proof job or proof run.
+func (e *Engine) emitCryptoMilestone(ctx context.Context, proof *domain.CryptoProofRun, milestone, summary string, captureIDs, hashes []string) {
+	sink := e.cryptoMilestoneSink()
+	if sink == nil || proof == nil {
+		return
+	}
+	ev := impactproof.TriggerEvent{
+		EngagementID:  proof.EngagementID,
+		ProofRunID:    proof.ID,
+		Phase:         cryptoMilestonePhase(proof.Network),
+		Milestone:     milestone,
+		Chain:         string(proof.Chain),
+		Network:       string(proof.Network),
+		MaskedSummary: summary,
+		CaptureIDs:    captureIDs,
+		Hashes:        cryptoMilestoneSafeHashes(hashes...),
+	}
+	_ = sink.Emit(ctx, ev)
+}
+
 func normalizeCryptoProofAction(action string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case CryptoActionDiscover, CryptoActionInspect, CryptoActionPlan, CryptoActionSign,
@@ -696,6 +764,9 @@ func (e *Engine) cryptoCapabilitySkip(ctx context.Context, proof *domain.CryptoP
 			proof.SkipReason = safeReason
 		}
 	}
+	if updated {
+		e.emitCryptoMilestone(ctx, proof, impactproof.MilestoneSweepSkipped, safeReason, nil, nil)
+	}
 	if updated && e.CoverageSink != nil && goal != "" {
 		if err := e.CoverageSink.RecordSkip(ctx, impactproof.SkipEvidence{
 			EngagementID: proof.EngagementID, RunID: proof.RunID, NodeID: proof.NodeID,
@@ -736,6 +807,26 @@ func (e *Engine) cryptoActionDiscover(ctx context.Context, proof *domain.CryptoP
 			captureIDs = append(captureIDs, cap.ID)
 		}
 		e.metricsSink().EvidenceCapture(impactproof.SafeMetricLabel(string(cap.Class)), impactproof.SafeMetricLabel(string(cap.Kind)))
+	}
+	keyCaptureIDs := append([]string(nil), captureIDs...)
+	keyHashes := make([]string, 0, len(res.Findings))
+	keySummary := ""
+	for _, finding := range res.Findings {
+		if strings.TrimSpace(finding.EvidenceID) != "" {
+			keyCaptureIDs = append(keyCaptureIDs, finding.EvidenceID)
+		}
+		if strings.TrimSpace(finding.RawSHA256) != "" {
+			keyHashes = append(keyHashes, finding.RawSHA256)
+		}
+		if keySummary == "" {
+			if preview := strings.TrimSpace(finding.MaskedPreview); preview != "" {
+				keySummary = preview
+			} else if finding.Format.Valid() {
+				keySummary = string(finding.Format) + " key found"
+			} else {
+				keySummary = "key found"
+			}
+		}
 	}
 	var firstFindingID, firstAddress string
 	for _, finding := range res.Findings {
@@ -827,6 +918,17 @@ func (e *Engine) cryptoActionDiscover(ctx context.Context, proof *domain.CryptoP
 			}
 		}
 	}
+	if len(res.Findings) > 0 {
+		if keySummary == "" {
+			keySummary = "key found"
+		}
+		e.emitCryptoMilestone(ctx, proof, impactproof.MilestoneWalletKeyFound,
+			keySummary, keyCaptureIDs, cryptoMilestoneSafeHashes(keyHashes...))
+	}
+	if skipped && proof.Status == domain.ProofSkipped && len(res.Findings) == 0 {
+		e.emitCryptoMilestone(ctx, proof, impactproof.MilestoneSweepSkipped,
+			safeSkipReason, captureIDs, nil)
+	}
 	return string(proof.Status), nil
 }
 
@@ -885,6 +987,9 @@ func (e *Engine) cryptoActionInspect(ctx context.Context, proof *domain.CryptoPr
 		"native_atomic": snapshot.NativeAtomic, "token_count": len(snapshot.Tokens),
 		"skipped_count": len(snapshot.Skipped), "raw_response_sha256": snapshot.RawResponseSHA256,
 	})
+	e.emitCryptoMilestone(ctx, proof, impactproof.MilestoneWalletBalanceChecked,
+		fmt.Sprintf("wallet balance checked: tokens=%d skipped=%d", len(snapshot.Tokens), len(snapshot.Skipped)),
+		nil, cryptoMilestoneSafeHashes(snapshot.RawResponseSHA256))
 	return string(proof.Status), nil
 }
 
@@ -946,6 +1051,9 @@ func (e *Engine) cryptoActionPlan(ctx context.Context, proof *domain.CryptoProof
 	if err := snapshot.Validate(); err != nil {
 		return "", errors.New("engine: crypto wallet adapter returned an invalid snapshot")
 	}
+	e.emitCryptoMilestone(ctx, proof, impactproof.MilestoneWalletBalanceChecked,
+		fmt.Sprintf("wallet balance checked: tokens=%d skipped=%d", len(snapshot.Tokens), len(snapshot.Skipped)),
+		nil, cryptoMilestoneSafeHashes(snapshot.RawResponseSHA256))
 	plan, err := executor.Plan(ctx, impactproof.PlanRequest{
 		EngagementID: proof.EngagementID, ProofRunID: proof.ID,
 		Chain: chain, Network: network, From: address, To: dst.Address,
@@ -970,6 +1078,15 @@ func (e *Engine) cryptoActionPlan(ctx context.Context, proof *domain.CryptoProof
 		return "", err
 	}
 	*proof = *fresh
+	transferable := 0
+	for _, item := range plan.Items {
+		if item.Transferable {
+			transferable++
+		}
+	}
+	e.emitCryptoMilestone(ctx, proof, impactproof.MilestoneSweepPlanned,
+		fmt.Sprintf("sweep plan created: items=%d transferable=%d", len(plan.Items), transferable),
+		nil, cryptoMilestoneSafeHashes(plan.IntentHash, plan.PlanHash))
 	return string(proof.Status), nil
 }
 
@@ -1041,6 +1158,10 @@ func (e *Engine) cryptoActionSign(ctx context.Context, proof *domain.CryptoProof
 		e.emitCryptoSweepMetricsForTransfer(ctx, proof, state.Status, state.TransferID)
 		return string(proof.Status), nil
 	}
+	if proof.Status == domain.ProofApproved || proof.Status == domain.ProofExecuting {
+		e.emitCryptoMilestone(ctx, proof, impactproof.MilestoneSweepApproved,
+			"sweep approved", nil, cryptoMilestoneSafeHashes(proof.IntentHash, proof.PlanHash))
+	}
 	// Non-dry-run signing enforces the same approved proof + consumed
 	// approvals + live gate/lab proof + policy/caps gates as Execute and never
 	// broadcasts.
@@ -1092,11 +1213,45 @@ func (e *Engine) cryptoActionExecute(ctx context.Context, proof *domain.CryptoPr
 	if service == nil {
 		return "", errors.New("crypto_service_unavailable: impactproof service is not configured")
 	}
+	if !payload.DryRun && (proof.Status == domain.ProofApproved || proof.Status == domain.ProofExecuting) {
+		e.emitCryptoMilestone(ctx, proof, impactproof.MilestoneSweepApproved,
+			"sweep approved", nil, cryptoMilestoneSafeHashes(proof.IntentHash, proof.PlanHash))
+	}
 	state, err := service.Execute(ctx, proof.ID, payload.DryRun)
 	if err != nil {
 		return "", err
 	}
 	e.emitCryptoSweepMetricsForTransfer(ctx, proof, state.Status, state.TransferID)
+	if !payload.DryRun {
+		transfers, _ := e.Store.ListCryptoTransfersByProofRun(ctx, proof.ID)
+		broadcast := 0
+		captureIDs := []string{}
+		hashes := []string{proof.IntentHash, proof.PlanHash}
+		for _, tr := range transfers {
+			if tr.Status == domain.TransferBroadcast || tr.Status == domain.TransferConfirmed {
+				broadcast++
+				if strings.TrimSpace(tr.EvidenceID) != "" {
+					captureIDs = append(captureIDs, tr.EvidenceID)
+				}
+				hashes = append(hashes, tr.SignedTxSHA256)
+			}
+		}
+		if broadcast == 0 && (state.Status == impactproof.TransferBroadcast || state.Status == impactproof.TransferConfirmed) &&
+			strings.TrimSpace(state.TransferID) != "" {
+			if tr, terr := e.Store.GetCryptoTransfer(ctx, state.TransferID); terr == nil && tr != nil {
+				broadcast++
+				if strings.TrimSpace(tr.EvidenceID) != "" {
+					captureIDs = append(captureIDs, tr.EvidenceID)
+				}
+				hashes = append(hashes, tr.SignedTxSHA256)
+			}
+		}
+		if broadcast > 0 || state.Status == impactproof.TransferBroadcast || state.Status == impactproof.TransferConfirmed {
+			e.emitCryptoMilestone(ctx, proof, impactproof.MilestoneSweepBroadcast,
+				fmt.Sprintf("sweep broadcast: transfers=%d", broadcast),
+				captureIDs, cryptoMilestoneSafeHashes(hashes...))
+		}
+	}
 	return string(proof.Status), nil
 }
 
@@ -1141,6 +1296,8 @@ func (e *Engine) cryptoActionVerify(ctx context.Context, proof *domain.CryptoPro
 	}
 	result, err := executor.Verify(ctx, proof.ID)
 	if err != nil {
+		e.emitCryptoMilestone(ctx, proof, impactproof.MilestoneVerificationFailed,
+			e.cryptoRedactText(err.Error()), nil, nil)
 		return "", err
 	}
 	e.emitCryptoSweepMetricsForProof(ctx, proof, result.Status)
@@ -1152,6 +1309,8 @@ func (e *Engine) cryptoActionVerify(ctx context.Context, proof *domain.CryptoPro
 		transfers, _ := e.Store.ListCryptoTransfersByProofRun(ctx, proof.ID)
 		transferIDs := make([]string, 0, len(transfers))
 		txHashes := make([]string, 0, len(transfers))
+		confirmedCaps := append([]string(nil), refs...)
+		confirmedHashes := []string{proof.IntentHash, proof.PlanHash}
 		for _, tr := range transfers {
 			if strings.TrimSpace(tr.ID) != "" {
 				transferIDs = append(transferIDs, tr.ID)
@@ -1159,7 +1318,16 @@ func (e *Engine) cryptoActionVerify(ctx context.Context, proof *domain.CryptoPro
 			if strings.TrimSpace(tr.TxHash) != "" {
 				txHashes = append(txHashes, tr.TxHash)
 			}
+			if strings.TrimSpace(tr.EvidenceID) != "" {
+				confirmedCaps = append(confirmedCaps, tr.EvidenceID)
+			}
+			if strings.TrimSpace(tr.SignedTxSHA256) != "" {
+				confirmedHashes = append(confirmedHashes, tr.SignedTxSHA256)
+			}
 		}
+		e.emitCryptoMilestone(ctx, proof, impactproof.MilestoneSweepConfirmed,
+			fmt.Sprintf("sweep confirmed: transfers=%d", len(transferIDs)),
+			confirmedCaps, cryptoMilestoneSafeHashes(confirmedHashes...))
 		var findingIDs []string
 		if strings.TrimSpace(proof.KeyFindingID) != "" {
 			findingIDs = append(findingIDs, proof.KeyFindingID)
@@ -1204,6 +1372,8 @@ func (e *Engine) cryptoActionVerify(ctx context.Context, proof *domain.CryptoPro
 		// Zero balance is truthful non-success and only becomes not_vulnerable
 		// when balance-check evidence is retained.
 		refs := parseProofEvidenceRefs(proof.EvidenceRefsJSON)
+		e.emitCryptoMilestone(ctx, proof, impactproof.MilestoneSweepSkipped,
+			"no_sweepable_assets", refs, nil)
 		if len(refs) > 0 && e.CoverageSink != nil {
 			if err := e.CoverageSink.RecordSweepEvidence(ctx, impactproof.SweepEvidence{
 				EngagementID: proof.EngagementID, RunID: proof.RunID, NodeID: proof.NodeID,
@@ -1219,6 +1389,8 @@ func (e *Engine) cryptoActionVerify(ctx context.Context, proof *domain.CryptoPro
 	}
 	if result.Status == "blocked" && (result.Reason == "verifier_required" || result.Reason == "verifier_unavailable" || strings.Contains(result.Reason, "independent_verifier")) {
 		e.metricsSink().CapabilitySkip("verifier")
+		e.emitCryptoMilestone(ctx, proof, impactproof.MilestoneSweepSkipped,
+			"capability_unavailable:verifier_unavailable", parseProofEvidenceRefs(proof.EvidenceRefsJSON), nil)
 		e.appendCryptoProofEvent(ctx, proof, "crypto_capability_skip", domain.EventActorSystem, map[string]any{
 			"proof_run_id": proof.ID, "action": CryptoActionVerify,
 			"chain": string(proof.Chain), "network": string(proof.Network),
@@ -1238,6 +1410,12 @@ func (e *Engine) cryptoActionVerify(ctx context.Context, proof *domain.CryptoPro
 	}
 	e.metricsSink().VerifierFailure()
 	refs := parseProofEvidenceRefs(proof.EvidenceRefsJSON)
+	failSummary := strings.TrimSpace(result.Reason)
+	if failSummary == "" {
+		failSummary = "verification_failed"
+	}
+	e.emitCryptoMilestone(ctx, proof, impactproof.MilestoneVerificationFailed,
+		e.cryptoRedactText(failSummary), refs, nil)
 	if e.CoverageSink != nil {
 		status := result.Status
 		if status == "" || status == "broadcast" {
