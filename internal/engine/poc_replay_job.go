@@ -14,22 +14,7 @@ import (
 
 const JobKindPOCReplay = "poc_replay"
 
-type POCReplayPayload struct {
-	EngagementID    string   `json:"engagement_id"`
-	RunID           string   `json:"run_id"`
-	NodeID          string   `json:"node_id"`
-	FindingID       string   `json:"finding_id"`
-	POCID           string   `json:"poc_id"`
-	PackageID       string   `json:"package_id"`
-	Mode            string   `json:"mode"`
-	Interpreter     string   `json:"interpreter"`
-	Args            []string `json:"args"`
-	TargetRef       string   `json:"target_ref"`
-	TimeoutSeconds  int      `json:"timeout_seconds"`
-	ApprovalID      string   `json:"approval_id"`
-	ApprovalHash    string   `json:"approval_hash"`
-	ReplayRequestID string   `json:"replay_request_id"`
-}
+type POCReplayPayload = poc.POCReplayPayload
 
 func validatePOCReplayPayload(p POCReplayPayload) error {
 	if strings.TrimSpace(p.EngagementID) == "" || strings.TrimSpace(p.FindingID) == "" || strings.TrimSpace(p.POCID) == "" {

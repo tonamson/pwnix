@@ -616,6 +616,14 @@ func parseReportListContent(content string) (summary string, verified, unverifie
 // optionally filtered by engagement, ordered by latest report updated_at desc
 // then run_id asc, with bounded pagination.
 func (s *Server) listReports(w http.ResponseWriter, r *http.Request) {
+	if source := strings.TrimSpace(r.URL.Query().Get("source")); source != "" {
+		if source != "profile" {
+			writeError(w, http.StatusBadRequest, "bad_request", "source must be profile")
+			return
+		}
+		s.listProfileReports(w, r)
+		return
+	}
 	engagementID, limit, offset, err := parseReportListQuery(r)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())

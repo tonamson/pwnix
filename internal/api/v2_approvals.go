@@ -38,6 +38,20 @@ type approvalCreateRequest struct {
 	ValidatedArgs      json.RawMessage     `json:"validated_args"`
 	RequestedAt        string              `json:"requested_at"`
 	ExpiresAt          string              `json:"expires_at"`
+	// U4 shared-approval request fields (poc_replay / report_export).
+	FindingID       string   `json:"finding_id"`
+	POCID           string   `json:"poc_id"`
+	PackageID       string   `json:"package_id"`
+	Mode            string   `json:"mode"`
+	Interpreter     string   `json:"interpreter"`
+	Args            []string `json:"args"`
+	TargetRef       string   `json:"target_ref"`
+	TimeoutS        int      `json:"timeout_s"`
+	ReportRunID     string   `json:"report_run_id"`
+	Format          string   `json:"format"`
+	Language        string   `json:"language"`
+	IncludeEvidence *bool    `json:"include_evidence"`
+	RedactPII       *bool    `json:"redact_pii"`
 }
 
 func rawJSONOrString(raw json.RawMessage, field string) (string, error) {
@@ -137,7 +151,15 @@ func (s *Server) createApproval(w http.ResponseWriter, r *http.Request) {
 		kind = domain.ApprovalKindToolInvocation
 	}
 	if !kind.Valid() {
-		writeError(w, http.StatusBadRequest, "bad_request", "unknown approval_kind")
+		writeError(w, http.StatusBadRequest, "unsupported_approval_kind", "unsupported approval_kind")
+		return
+	}
+	if kind == domain.ApprovalKindPocReplay {
+		s.createPOCReplayApproval(w, r, req)
+		return
+	}
+	if kind == domain.ApprovalKindReportExport {
+		s.createReportExportApproval(w, r, req)
 		return
 	}
 	engagementID := strings.TrimSpace(req.EngagementID)

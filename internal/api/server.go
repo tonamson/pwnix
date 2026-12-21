@@ -55,6 +55,7 @@ type RunController interface {
 	// The API never auto-approves tool actions; per-node policy and approvals
 	// stay enforced by the worker.
 	StartPlaybookRun(ctx context.Context, engagementID, playbookName, version, paramsJSON, origin string) (*domain.Run, *domain.PlaybookRun, error)
+	EnqueuePOCReplay(ctx context.Context, p poc.POCReplayPayload) (string, error)
 }
 
 // LabCommander enqueues Phase 3 lab service stop jobs on rtd's SQLite queue.
@@ -307,7 +308,15 @@ func New(deps Deps) *Server {
 			pr.Get("/{id}", s.getPlaybook)
 			pr.Put("/{id}/enabled", s.setPlaybookEnabled)
 		})
+		pr.Post("/api/v1/reports", s.createProfileReport)
 		pr.Get("/api/v1/reports", s.listReports)
+		pr.Get("/api/v1/reports/{id}", s.getProfileReport)
+		pr.Get("/api/v1/reports/{id}/export", s.exportProfileReport)
+		pr.Get("/api/v1/poc-runs", s.listPOCruns)
+		pr.Get("/api/v1/pocs", s.listPOCs)
+		pr.Post("/api/v1/pocs/{id}/package", s.postPOCPackage)
+		pr.Get("/api/v1/pocs/{id}/package", s.getPOCPackage)
+		pr.Post("/api/v1/pocs/{id}/replays", s.postPOCReplay)
 		pr.Route("/api/v1/settings/rate-limits", func(pr chi.Router) {
 			pr.Get("/", s.getRateLimitSettings)
 			pr.Put("/", s.updateRateLimitSettings)

@@ -327,24 +327,7 @@ func (s *Service) CheckFresh(ctx context.Context, reportRunID string) (bool, err
 	return doc.InputHash == row.InputHash, nil
 }
 
-func (s *Service) EnsureFresh(ctx context.Context, reportRunID string) (RenderResult, error) {
-	if s == nil || s.Store == nil {
-		return RenderResult{}, ErrStoreRequired
-	}
-	row, err := s.Store.GetReportRun(ctx, reportRunID)
-	if err != nil {
-		return RenderResult{}, err
-	}
-	fresh, err := s.CheckFresh(ctx, reportRunID)
-	if err != nil {
-		return RenderResult{}, err
-	}
-	if !fresh {
-		return s.RenderProfileReport(ctx, RenderRequest{
-			EngagementID: row.EngagementID, RunID: row.RunID, Profile: row.Profile,
-			Language: string(row.Language), RequireNarrative: false, Persist: true,
-		})
-	}
+func (s *Service) loadStoredReport(ctx context.Context, row *domain.ReportRun) (RenderResult, error) {
 	if strings.TrimSpace(row.ArtifactID) == "" {
 		return RenderResult{}, fmt.Errorf("%w: stored document artifact missing", ErrReportValidationFailed)
 	}
@@ -371,6 +354,49 @@ func (s *Service) EnsureFresh(ctx context.Context, reportRunID string) (RenderRe
 		ReportRun: row, Document: &doc, Rendered: rr, Preview: preview, Summary: rr.Summary,
 		NarrativeStatus: "deterministic_only", InputHash: row.InputHash, ArtifactIDs: []string{row.ArtifactID},
 	}, nil
+}
+
+// GetProfileReport loads a persisted report run and its stored canonical
+// document artifact without rebuilding or writing anything, returning the
+// rendered preview plus freshness status.
+func (s *Service) GetProfileReport(ctx context.Context, reportRunID string) (RenderResult, bool, error) {
+	if s == nil || s.Store == nil || s.Artifacts == nil || s.Redactor == nil {
+		return RenderResult{}, false, errors.New("report: service is not configured")
+	}
+	row, err := s.Store.GetReportRun(ctx, reportRunID)
+	if err != nil {
+		return RenderResult{}, false, err
+	}
+	fresh, err := s.CheckFresh(ctx, reportRunID)
+	if err != nil {
+		return RenderResult{}, false, err
+	}
+	res, err := s.loadStoredReport(ctx, row)
+	if err != nil {
+		return RenderResult{}, false, err
+	}
+	return res, fresh, nil
+}
+
+func (s *Service) EnsureFresh(ctx context.Context, reportRunID string) (RenderResult, error) {
+	if s == nil || s.Store == nil {
+		return RenderResult{}, ErrStoreRequired
+	}
+	row, err := s.Store.GetReportRun(ctx, reportRunID)
+	if err != nil {
+		return RenderResult{}, err
+	}
+	fresh, err := s.CheckFresh(ctx, reportRunID)
+	if err != nil {
+		return RenderResult{}, err
+	}
+	if !fresh {
+		return s.RenderProfileReport(ctx, RenderRequest{
+			EngagementID: row.EngagementID, RunID: row.RunID, Profile: row.Profile,
+			Language: string(row.Language), RequireNarrative: false, Persist: true,
+		})
+	}
+	return s.loadStoredReport(ctx, row)
 }
 
 func (s *Service) RequestExportApproval(ctx context.Context, req ExportApprovalRequest) (*domain.Approval, error) {

@@ -11,6 +11,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"pwnix/internal/approval"
 	"pwnix/internal/domain"
+	"pwnix/internal/poc"
+	"pwnix/internal/report"
 	"pwnix/internal/store"
 )
 
@@ -248,4 +250,89 @@ func (s *Server) recordApprovalDecisionEvent(r *http.Request, a domain.Approval,
 		NodeID:      a.NodeID,
 		PayloadJSON: string(payload),
 	})
+}
+
+func (s *Server) createPOCReplayApproval(w http.ResponseWriter, r *http.Request, req approvalCreateRequest) {
+	if s.deps.POC == nil || s.deps.POC.Store == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "poc service is not configured")
+		return
+	}
+	engagementID := strings.TrimSpace(req.EngagementID)
+	findingID := strings.TrimSpace(req.FindingID)
+	pocID := strings.TrimSpace(req.POCID)
+	runID := strings.TrimSpace(req.RunID)
+	if findingID == "" && pocID != "" {
+		p, err := s.deps.Store.GetPOC(r.Context(), pocID)
+		if err != nil {
+			writeStoreErr(w, err, "poc not found")
+			return
+		}
+		findingID = p.FindingID
+	}
+	if engagementID == "" && findingID != "" {
+		f, err := s.deps.Store.GetFinding(r.Context(), findingID)
+		if err != nil {
+			writeStoreErr(w, err, "finding not found")
+			return
+		}
+		engagementID = f.EngagementID
+	}
+	if engagementID == "" && runID != "" {
+		run, err := s.deps.Store.GetRun(r.Context(), runID)
+		if err != nil {
+			writeStoreErr(w, err, "run not found")
+			return
+		}
+		engagementID = run.EngagementID
+	}
+	if engagementID == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "engagement_id, finding_id, poc_id or run_id is required")
+		return
+	}
+	timeout := time.Duration(req.TimeoutS) * time.Second
+	appr, err := s.deps.POC.RequestReplayApproval(r.Context(), poc.ReplayApprovalRequest{
+		EngagementID: engagementID, RunID: runID, NodeID: strings.TrimSpace(req.NodeID),
+		FindingID: findingID, POCID: pocID, PackageID: strings.TrimSpace(req.PackageID),
+		Mode: domain.POCRunMode(strings.TrimSpace(req.Mode)), Interpreter: strings.TrimSpace(req.Interpreter),
+		Args: append([]string{}, req.Args...), TargetRef: strings.TrimSpace(req.TargetRef), Timeout: timeout,
+	})
+	if err != nil {
+		writePOCServiceErr(w, err, "poc or package not found")
+		return
+	}
+	writeJSON(w, http.StatusCreated, approvalResponseFrom(*appr))
+}
+
+func (s *Server) createReportExportApproval(w http.ResponseWriter, r *http.Request, req approvalCreateRequest) {
+	if s.deps.Reports == nil || s.deps.Reports.Store == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "report service is not configured")
+		return
+	}
+	reportRunID := strings.TrimSpace(req.ReportRunID)
+	if reportRunID == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "report_run_id is required")
+		return
+	}
+	format := strings.ToLower(strings.TrimSpace(req.Format))
+	if format == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "format is required")
+		return
+	}
+	includeEvidence := true
+	if req.IncludeEvidence != nil {
+		includeEvidence = *req.IncludeEvidence
+	}
+	redactPII := true
+	if req.RedactPII != nil {
+		redactPII = *req.RedactPII
+	}
+	appr, err := s.deps.Reports.RequestExportApproval(r.Context(), report.ExportApprovalRequest{
+		ReportRunID: reportRunID, Format: format, Language: strings.TrimSpace(req.Language),
+		IncludeEvidence: includeEvidence, RedactPII: redactPII,
+	})
+	if err != nil {
+		writeReportServiceErr(w, err, "report not found")
+		return
+	}
+	writeJSON(w, http.StatusCreated, approvalResponseFrom(*appr))
 }

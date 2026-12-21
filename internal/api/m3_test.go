@@ -21,6 +21,7 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/engine"
 	"pwnix/internal/playbooks"
+	"pwnix/internal/poc"
 	"pwnix/internal/policy"
 	"pwnix/internal/queue"
 	"pwnix/internal/secrets"
@@ -65,6 +66,7 @@ type fakeRunController struct {
 	enqueueCalls   []enqueueSupervisorCall
 	assistantCalls []enqueueSupervisorCall
 	reportCalls    []string
+	pocReplayCalls []poc.POCReplayPayload
 	sessionCalls   []sessionOpCall
 
 	startResult    *domain.Run
@@ -79,6 +81,8 @@ type fakeRunController struct {
 	assistantErr   error
 	reportErr      error
 	reportJobID    string
+	pocReplayErr   error
+	pocReplayJobID string
 }
 
 func (f *fakeRunController) StartRun(_ context.Context, engagementID, goal, origin, modelRouting string) (*domain.Run, error) {
@@ -1290,4 +1294,20 @@ func TestRunCreateInactiveEngagementRealEngine(t *testing.T) {
 	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/missing/runs", token, map[string]any{"goal": "assess"})
 	require.Equal(t, http.StatusNotFound, resp.StatusCode, string(data))
 	require.Equal(t, "not_found", errorCode(t, data))
+}
+
+func (f *fakeRunController) EnqueuePOCReplay(_ context.Context, p poc.POCReplayPayload) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.pocReplayCalls = append(f.pocReplayCalls, p)
+	if f.pocReplayErr != nil {
+		return "", f.pocReplayErr
+	}
+	if f.pocReplayJobID != "" {
+		return f.pocReplayJobID, nil
+	}
+	if f.jobID != "" {
+		return f.jobID, nil
+	}
+	return "poc-replay-job-1", nil
 }

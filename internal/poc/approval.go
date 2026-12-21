@@ -277,9 +277,13 @@ func (s *Service) buildReplayPayload(ctx context.Context, in *loadedReplayInputs
 	timeout := normalizeReplayTimeout(req.Timeout, s.DefaultTimeout)
 	args := make([]string, len(req.Args))
 	copy(args, req.Args)
+	runID := strings.TrimSpace(req.RunID)
+	if runID == "" {
+		runID = in.Finding.RunID
+	}
 	return ReplayApprovalPayload{
 		Kind:         string(domain.ApprovalKindPocReplay),
-		EngagementID: req.EngagementID, RunID: req.RunID, FindingID: in.Finding.ID,
+		EngagementID: req.EngagementID, RunID: runID, FindingID: in.Finding.ID,
 		POCID: in.POC.ID, PackageID: in.Row.ID, PackageArtifactID: in.Row.PackageArtifactID,
 		ManifestSHA256: in.Row.ManifestSHA256, Entrypoint: in.Package.Entrypoint,
 		Interpreter: interpreter, Args: args, Mode: string(req.Mode),
@@ -313,7 +317,7 @@ func (s *Service) RequestReplayApproval(ctx context.Context, req ReplayApprovalR
 	now := s.nowUTC()
 	created, err := s.Approvals.Request(ctx, approval.RequestInput{
 		EngagementID: in.Finding.EngagementID, ApprovalKind: domain.ApprovalKindPocReplay,
-		RunID: req.RunID, NodeID: req.NodeID, Description: desc, Risk: "high",
+		RunID: payload.RunID, NodeID: req.NodeID, Description: desc, Risk: "high",
 		ProposedActionJSON: string(proposed), InvocationHash: hash,
 		RequestedAt: now, ExpiresAt: now.Add(15 * time.Minute),
 	})

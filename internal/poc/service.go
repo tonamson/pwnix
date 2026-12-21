@@ -277,3 +277,22 @@ func (s *Service) BuildStorePackage(ctx context.Context, in BuildInput) (*Packag
 	view.ManifestSHA256 = row.ManifestSHA256
 	return pkg, *row, view, nil
 }
+
+// POCReplayPayload is the queue payload for an approved PoC replay job. The
+// engine package aliases this type so API/engine callers share one contract.
+type POCReplayPayload struct {
+	EngagementID    string   `json:"engagement_id"`
+	RunID           string   `json:"run_id"`
+	NodeID          string   `json:"node_id"`
+	FindingID       string   `json:"finding_id"`
+	POCID           string   `json:"poc_id"`
+	PackageID       string   `json:"package_id"`
+	Mode            string   `json:"mode"`
+	Interpreter     string   `json:"interpreter"`
+	Args            []string `json:"args"`
+	TargetRef       string   `json:"target_ref"`
+	TimeoutSeconds  int      `json:"timeout_seconds"`
+	ApprovalID      string   `json:"approval_id"`
+	ApprovalHash    string   `json:"approval_hash"`
+	ReplayRequestID string   `json:"replay_request_id"`
+}
