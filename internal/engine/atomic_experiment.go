@@ -143,6 +143,24 @@ func (x *AtomicSessionExecutor) ExecAtomic(ctx context.Context, req emulation.Se
 				res.ExitCode = 0
 			} else if act.Status == domain.SessionActionFailed {
 				res.ExitCode = 1
+				var code int
+				if n, _ := fmt.Sscanf(strings.TrimSpace(act.Error), "exit code %d", &code); n == 1 && code != 0 {
+					res.ExitCode = code
+				}
+			}
+			// The session exec pipeline already stores the real bounded,
+			// redacted stdout/stderr artifact and sets OutputArtifactID.
+			// Read those bytes back so the Atomic runner can redact/store
+			// them without overwriting the real artifact with an empty one.
+			if strings.TrimSpace(res.ArtifactID) != "" {
+				if e.Artifacts == nil || e.Artifacts.Records == nil {
+					return res, errors.Join(execErr, errors.New("engine: artifact store is not configured for atomic session output"))
+				}
+				data, _, rerr := e.Artifacts.Read(ctx, res.ArtifactID, maxSessionExecBytes)
+				if rerr != nil {
+					return res, errors.Join(execErr, fmt.Errorf("engine: read atomic session output artifact: %w", rerr))
+				}
+				res.Stdout = data
 			}
 			break
 		}

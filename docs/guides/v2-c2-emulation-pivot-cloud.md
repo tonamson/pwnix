@@ -10,7 +10,7 @@ startup: images are built lazily inside dind on first authorized use.
 
 | Image | Tools / versions | License | Lazy builder | Notes |
 | --- | --- | --- | --- | --- |
-| `pwnix-lab-tools:local` | Metasploit Framework 6.5.15, Atomic Red Team commit `a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6` | BSD-3-Clause (Metasploit), MIT (Atomic) | yes | Curated Atomic Linux/Windows subset baked at `/opt/pwnix-atomic/atomics` and `/opt/atomic-red-team/atomics`. No host ports/privileged mode. |
+| `pwnix-lab-tools:local` | Metasploit Framework 6.5.15, Atomic Red Team commit `a0e3f9bc69fed2fd711bd1f1aa87a40c33482fe6` | BSD-3-Clause (Metasploit), MIT (Atomic) | yes | Curated 6-technique Linux Atomic subset (T1016, T1033, T1049, T1057, T1082, T1083) baked at `/opt/pwnix-atomic/atomics/<technique>/<technique>.yaml` (also `/opt/atomic-red-team/atomics`), image runs `chmod -R a+rX /opt/pwnix-atomic` so uid 65532 can read it. No host ports/privileged mode. |
 | `pwnix-lab-sliver:local` | Sliver 1.6.0 (linux amd64/arm64 release binaries + license SHA-256 pinned) | GPL-3.0 (internal-only, not redistributed) | yes | Runs as uid 65532 with `/work` volume; admin listeners bound only on the engagement segment alias. |
 | `pwnix-lab-pivot:local` | chisel 1.10.1, ligolo-ng 0.9.3 | MIT (chisel), GPL-3.0 (ligolo-ng) | yes | No host TUN device, host network or privileged mode. Ligolo-ng descriptor requires privileged network/TUN and fails closed in this baseline. |
 | `pwnix-cloud-tools:local` | Prowler 5.55.0, Pacu 1.7.0, Stratus Red Team 2.39.0, cloud_enum 0.9 commit `21af4f9b0899bebb8f0b6dd4c0839eec33d2bb19` | Apache-2.0, BSD-3-Clause, Apache-2.0, MIT | yes | ScoutSuite intentionally excluded to keep GPL code in a separate image. |
@@ -43,11 +43,21 @@ in `internal/sandbox` are byte-synced with `docker/` by tests.
   `crypto/rand`, sealed in the U1 vault and injected at execution via
   `runtime.SecretBindings`; metadata/events/artifacts store only
   `credential_ref` IDs and redacted output.
-- Atomic Red Team atoms are loaded strictly from the pinned YAML/JSON catalog;
-  downloads/URLs/external fetches, unknown techniques, arbitrary executors,
-  undeclared inputs and shell-injection inputs fail closed. Destructive,
-  persistence and evasion atoms are hard lab-only and require a pinned
-  `cleanup_command` before any approval is requested. Runs record ATT&CK steps,
+- Atomic Red Team atoms are loaded strictly from the pinned YAML/JSON catalog
+  baked into both `pwnix-lab-tools:local` and the `rtw` worker image at
+  `/opt/pwnix-atomic/atomics` (override with absolute `PWNIX_ATOMIC_DIR`). The
+  loader recursively walks nested `<technique>/<technique>.yaml` directories
+  with bounded depth/file count/bytes, deterministic ordering, symlink
+  rejection and root confinement. The pinned image subset contains the six
+  Linux discovery techniques T1016, T1033, T1049, T1057, T1082 and T1083;
+  persistence/execution test fixtures under `internal/emulation/testdata` are
+  test-only and are not baked into images. Downloads/URLs/external fetches,
+  unknown techniques, arbitrary executors, undeclared inputs and shell-injection
+  inputs fail closed. Destructive, persistence and evasion atoms are hard
+  lab-only and require a pinned `cleanup_command` before any approval is
+  requested. Cleanup registration/execution is attempted even when the main
+  command, artifact store or attack recorder fails, with fail-closed error
+  aggregation and cleanup status attestation. Runs record ATT&CK steps,
   untrusted/redacted artifacts and persistence cleanup actions with
   attestation.
 

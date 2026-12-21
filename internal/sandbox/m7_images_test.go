@@ -814,6 +814,7 @@ if [ ! -d /work ] || [ "$(stat -c %u /work)" != "65532" ]; then echo bad-work; e
 if ! touch /work/.rt-smoke; then echo work-unwritable; exit 5; fi
 rm -f /work/.rt-smoke
 if ! test -f /usr/share/licenses/pwnix-lab-tools/atomic-LICENSE.txt; then echo no-atomic-license; exit 4; fi
+if ! test -r /opt/pwnix-atomic/atomics/T1016/T1016.yaml; then echo no-atomic-catalog; exit 19; fi
 if ! test -f /usr/share/licenses/pwnix-lab-tools/metasploit-LICENSE.txt; then echo no-msf-license; exit 3; fi
 if [ -e /usr/local/bin/rt-hashcat ]; then echo skipped-hashcat-present; exit 2; fi
 if command -v rt-responder >/dev/null 2>&1 || [ -e /usr/local/bin/rt-responder ] || [ -e /opt/responder ] || [ -e /usr/share/licenses/pwnix-lab-tools/responder-LICENSE.txt ]; then echo responder-present; exit 13; fi

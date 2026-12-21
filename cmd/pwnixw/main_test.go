@@ -16,11 +16,13 @@ import (
 	"pwnix/internal/agents"
 	"pwnix/internal/approval"
 	"pwnix/internal/artifacts"
+	"pwnix/internal/attack"
 	"pwnix/internal/cloudbroker"
 	"pwnix/internal/config"
 	"pwnix/internal/datatools"
 	"pwnix/internal/dind"
 	"pwnix/internal/domain"
+	"pwnix/internal/emulation"
 	"pwnix/internal/engine"
 	"pwnix/internal/intel"
 	"pwnix/internal/kb"
@@ -29,6 +31,7 @@ import (
 	"pwnix/internal/phase3tools"
 	"pwnix/internal/playbooks"
 	"pwnix/internal/poc"
+	"pwnix/internal/policy"
 	"pwnix/internal/report"
 	"pwnix/internal/rtguard"
 	"pwnix/internal/rtnet"
@@ -837,4 +840,58 @@ func TestWorkerEngineWiresU4ReportAndPOCServices(t *testing.T) {
 	require.Contains(t, string(src), "ReporterNarrator")
 	require.Contains(t, string(src), "SandboxExecutor")
 	require.Contains(t, string(src), "domain.NodeReportRender")
+}
+
+func TestBuildAtomicRunnerWiresProductionDependencies(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	sealer, err := secrets.New(bytes.Repeat([]byte{0x71}, 32))
+	require.NoError(t, err)
+	redactor := vault.NewRedactor()
+	vaultSvc := &vault.Service{Store: st, Sealer: sealer, Redactor: redactor, Now: time.Now}
+	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(dir, "artifacts"), Now: time.Now}
+	rec := attack.NewRecorder(st, time.Now)
+	caps := &policy.CapTracker{Store: st, Now: time.Now}
+	approvals := &approval.Service{Store: st, Now: time.Now}
+
+	atomicsDir := filepath.Join(dir, "atomics")
+	require.NoError(t, os.MkdirAll(filepath.Join(atomicsDir, "T1016"), 0o755))
+	yaml := "technique_id: T1016\ndisplay_name: System Network Configuration Discovery\nsupported_platforms: [linux]\natomic_tests:\n  - name: Lab network discovery\n    supported_platforms: [linux]\n    executor:\n      name: sh\n      command: \"echo ok\"\n      cleanup_command: \"true\"\n"
+	require.NoError(t, os.WriteFile(filepath.Join(atomicsDir, "T1016", "T1016.yaml"), []byte(yaml), 0o600))
+
+	sessions := emulation.SessionFunc(func(_ context.Context, _ emulation.SessionExecRequest) (emulation.SessionExecResult, error) {
+		return emulation.SessionExecResult{}, nil
+	})
+	runner, err := buildAtomicRunner(st, rec, sessions, caps, approvals, vaultSvc, redactor, artStore, config.Config{AtomicCatalogDir: atomicsDir})
+	require.NoError(t, err)
+	require.Same(t, st, runner.Store)
+	require.Same(t, rec, runner.Attack)
+	require.Same(t, caps, runner.Caps)
+	require.Same(t, approvals, runner.Approvals)
+	require.Same(t, vaultSvc, runner.Vault)
+	require.Same(t, redactor, runner.Redactor)
+	require.Same(t, artStore, runner.Artifacts)
+	require.NotNil(t, runner.Catalog)
+	require.Equal(t, atomicsDir, runner.CatalogDir)
+	require.Equal(t, []string{"T1016"}, runner.Catalog.TechniqueIDs())
+	require.NotNil(t, runner.Sessions)
+	require.NotNil(t, runner.Now)
+
+	// Missing pinned catalog fails closed at construction.
+	_, err = buildAtomicRunner(st, rec, sessions, caps, approvals, vaultSvc, redactor, artStore, config.Config{AtomicCatalogDir: filepath.Join(dir, "missing")})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "load pinned atomic catalog")
+	// Missing redactor/vault/artifacts/approval/caps dependencies fail closed.
+	_, err = buildAtomicRunner(st, rec, sessions, caps, approvals, vaultSvc, nil, artStore, config.Config{AtomicCatalogDir: atomicsDir})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "redactor")
+	_, err = buildAtomicRunner(st, rec, sessions, caps, approvals, nil, redactor, artStore, config.Config{AtomicCatalogDir: atomicsDir})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "vault")
+	_, err = buildAtomicRunner(st, rec, sessions, caps, approvals, vaultSvc, redactor, nil, config.Config{AtomicCatalogDir: atomicsDir})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "artifact store")
 }

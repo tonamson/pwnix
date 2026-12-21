@@ -277,28 +277,32 @@ func parseSliverSessions(output string) []any {
 	}
 	lines := strings.Split(trimmed, "\n")
 	var header []string
+	headerDetected := false
 	out := []any{}
 	for _, line := range lines {
 		fields := strings.Fields(strings.TrimSpace(line))
 		if len(fields) == 0 {
 			continue
 		}
-		joined := strings.ToLower(strings.Join(fields, " "))
-		if header == nil && (strings.Contains(joined, "session") || strings.Contains(joined, "id") && strings.Contains(joined, "name")) {
-			for _, f := range fields {
-				header = append(header, strings.ToLower(strings.Trim(f, "|:")))
+		if !headerDetected && len(header) == 0 {
+			if keys, ok := sliverHeaderFields(fields); ok {
+				header = keys
+				headerDetected = true
+				continue
 			}
-			continue
 		}
 		row := map[string]any{}
 		if len(header) > 0 {
 			for i, v := range fields {
-				if i < len(header) {
-					row[header[i]] = safeToken(v)
+				if i >= len(header) {
+					break
+				}
+				if token := safeToken(v); token != "" {
+					row[header[i]] = token
 				}
 			}
-		} else {
-			row["value"] = safeToken(fields[0])
+		} else if token := safeToken(fields[0]); token != "" {
+			row["value"] = token
 		}
 		if len(row) > 0 {
 			out = append(out, row)
@@ -308,6 +312,58 @@ func parseSliverSessions(output string) []any {
 		}
 	}
 	return out
+}
+
+var sliverHeaderNames = map[string]bool{
+	"id": true, "name": true, "session": true, "sessions": true,
+	"transport": true, "hostname": true, "host": true, "username": true,
+	"user": true, "pid": true, "os": true, "arch": true, "remote": true,
+	"local": true, "last": true, "status": true, "active": true, "cwd": true,
+}
+
+func validSliverHeaderToken(token string) bool {
+	if token == "" || len(token) > 32 {
+		return false
+	}
+	for _, r := range token {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// sliverHeaderFields recognizes a table header only when every field is a
+// simple token and at least two fields are known Sliver column names (or the
+// single field is a known column). This keeps a headerless first data row
+// containing values like "session-1" from being dropped as a header.
+func sliverHeaderFields(fields []string) ([]string, bool) {
+	if len(fields) == 0 {
+		return nil, false
+	}
+	keys := make([]string, 0, len(fields))
+	hits := 0
+	for _, field := range fields {
+		token := strings.ToLower(strings.Trim(field, "|:"))
+		if !validSliverHeaderToken(token) {
+			return nil, false
+		}
+		if sliverHeaderNames[token] {
+			hits++
+		}
+		keys = append(keys, token)
+	}
+	if len(fields) == 1 {
+		if hits == 1 {
+			return keys, true
+		}
+		return nil, false
+	}
+	if hits >= 2 {
+		return keys, true
+	}
+	return nil, false
 }
 
 func safeToken(v string) string {

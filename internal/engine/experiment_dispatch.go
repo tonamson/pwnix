@@ -88,6 +88,8 @@ func (e *Engine) RegisterExperimentKind(kind string, h ExperimentKindHandler) er
 	if e == nil {
 		return errors.New("engine: engine is nil")
 	}
+	e.experimentKindMu.Lock()
+	defer e.experimentKindMu.Unlock()
 	if e.ExperimentKinds == nil {
 		e.ExperimentKinds = NewExperimentNodeDispatcher()
 	}

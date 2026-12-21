@@ -3,6 +3,8 @@ package emulation
 import (
 	"context"
 	"crypto/rand"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,12 +26,14 @@ import (
 )
 
 type fakeAtomicSessions struct {
-	mu       sync.Mutex
-	requests []SessionExecRequest
-	stdout   string
-	stderr   string
-	exitCode int
-	err      error
+	mu                sync.Mutex
+	requests          []SessionExecRequest
+	stdout            string
+	stderr            string
+	exitCode          int
+	err               error
+	exitCodeByPurpose map[string]int
+	errByPurpose      map[string]error
 }
 
 func (f *fakeAtomicSessions) ExecAtomic(_ context.Context, req SessionExecRequest) (SessionExecResult, error) {
@@ -38,12 +42,19 @@ func (f *fakeAtomicSessions) ExecAtomic(_ context.Context, req SessionExecReques
 	f.requests = append(f.requests, SessionExecRequest{
 		ActionID: req.ActionID, Purpose: req.Purpose, Command: req.Command,
 		Argv: append([]string(nil), req.Argv...), ApprovalID: req.ApprovalID,
-		ApprovalHash: req.ApprovalHash, TechniqueID: req.TechniqueID,
+		ApprovalHash: req.ApprovalHash, CredentialRef: req.CredentialRef, TechniqueID: req.TechniqueID,
 	})
+	res := SessionExecResult{ExitCode: f.exitCode, Stdout: []byte(f.stdout), Stderr: []byte(f.stderr)}
+	if code, ok := f.exitCodeByPurpose[req.Purpose]; ok {
+		res.ExitCode = code
+	}
+	if byErr := f.errByPurpose[req.Purpose]; byErr != nil {
+		return res, byErr
+	}
 	if f.err != nil {
 		return SessionExecResult{}, f.err
 	}
-	return SessionExecResult{ExitCode: f.exitCode, Stdout: []byte(f.stdout), Stderr: []byte(f.stderr)}, nil
+	return res, nil
 }
 
 type atomicFixture struct {
@@ -432,4 +443,194 @@ func TestAtomicRunnerRejectsUnknownTechniqueIndexAndPlatform(t *testing.T) {
 	badCred.CredentialRef = "password=hunter2"
 	_, err = f.runner.Run(f.ctx, badCred)
 	require.Error(t, err)
+}
+
+func TestAtomicCatalogNestedLayoutAndBounds(t *testing.T) {
+	writeNested := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		for _, name := range []string{"T1053.005.yaml", "T1059.001.json", "T1087.002.yaml", "T1547.001.yaml"} {
+			data, err := os.ReadFile(filepath.Join("testdata", "atomics", name))
+			require.NoError(t, err)
+			techDir := strings.TrimSuffix(name, filepath.Ext(name))
+			require.NoError(t, os.MkdirAll(filepath.Join(dir, techDir), 0o755))
+			require.NoError(t, os.WriteFile(filepath.Join(dir, techDir, name), data, 0o600))
+		}
+		return dir
+	}
+	nested := writeNested(t)
+	cat, err := LoadCatalog(nested)
+	require.NoError(t, err)
+	require.Equal(t, []string{"T1053.005", "T1059.001", "T1087.002", "T1547.001"}, cat.TechniqueIDs())
+	_, _, err = cat.FindTest("T1087.002", 0)
+	require.NoError(t, err)
+
+	// Symlinks anywhere under the catalog fail closed (no traversal outside root).
+	outside := t.TempDir()
+	data, err := os.ReadFile(filepath.Join("testdata", "atomics", "T1087.002.yaml"))
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(outside, "T1087.002.yaml"), data, 0o600))
+	linkDir := t.TempDir()
+	require.NoError(t, os.MkdirAll(filepath.Join(linkDir, "T1016"), 0o755))
+	require.NoError(t, os.Symlink(outside, filepath.Join(linkDir, "T1016", "escape")))
+	_, err = LoadCatalog(linkDir)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "symlink")
+
+	// Excess nesting depth fails closed.
+	deep := t.TempDir()
+	cur := deep
+	for i := 0; i < maxAtomicCatalogDepth+1; i++ {
+		cur = filepath.Join(cur, "d")
+		require.NoError(t, os.MkdirAll(cur, 0o755))
+	}
+	_, err = LoadCatalog(deep)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "max depth")
+
+	// Excess file count fails closed before parsing.
+	many := t.TempDir()
+	for i := 0; i < maxAtomicCatalogFiles+1; i++ {
+		name := filepath.Join(many, fmt.Sprintf("f%04d.yaml", i))
+		require.NoError(t, os.WriteFile(name, []byte("technique_id: T1016\n"), 0o600))
+	}
+	_, err = LoadCatalog(many)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "exceeds")
+
+	// Env override loads the nested production-like layout.
+	t.Setenv(atomicDirEnv, nested)
+	envCat, err := DefaultCatalog()
+	require.NoError(t, err)
+	require.Equal(t, []string{"T1053.005", "T1059.001", "T1087.002", "T1547.001"}, envCat.TechniqueIDs())
+}
+
+func TestAtomicRunnerCleanupAlwaysRunsOnFailures(t *testing.T) {
+	runPersistence := func(t *testing.T, setup func(*atomicFixture)) (*atomicFixture, *RunResult, error) {
+		t.Helper()
+		f := newAtomicFixture(t, "")
+		if setup != nil {
+			setup(f)
+		}
+		in := baseAtomicInput("eng-lab", "T1053.005", 0)
+		_, err := f.runner.Run(f.ctx, in)
+		var step *StepUpRequiredError
+		require.ErrorAs(t, err, &step)
+		approved, derr := f.approvals.Decide(f.ctx, step.ApprovalID, domain.ApprovalApproved, "ok")
+		require.NoError(t, derr)
+		in.ApprovalID = approved.ID
+		in.ApprovalHash = step.ApprovalHash
+		res, runErr := f.runner.Run(f.ctx, in)
+		require.NotNil(t, res)
+		require.Error(t, runErr)
+		// Both main and cleanup were attempted regardless of the main failure.
+		require.Len(t, f.sessions.requests, 2)
+		require.Equal(t, "atomic_exec", f.sessions.requests[0].Purpose)
+		require.Equal(t, "atomic_cleanup", f.sessions.requests[1].Purpose)
+		actions, aerr := f.st.ListCleanupActionsByRun(f.ctx, "run-eng-lab")
+		require.NoError(t, aerr)
+		require.Len(t, actions, 1)
+		require.Equal(t, domain.CleanupStatusDone, actions[0].Status)
+		require.Contains(t, actions[0].AttestationJSON, `"verified":true`)
+		persistence, perr := f.st.ListPersistenceItemsByRun(f.ctx, "run-eng-lab")
+		require.NoError(t, perr)
+		require.Len(t, persistence, 1)
+		return f, res, runErr
+	}
+
+	t.Run("non-zero exit", func(t *testing.T) {
+		_, res, err := runPersistence(t, func(f *atomicFixture) {
+			f.sessions.exitCodeByPurpose = map[string]int{"atomic_exec": 7, "atomic_cleanup": 0}
+		})
+		require.Equal(t, 7, res.ExitCode)
+		require.Contains(t, err.Error(), "atomic command exited 7")
+	})
+
+	t.Run("exec error", func(t *testing.T) {
+		_, _, err := runPersistence(t, func(f *atomicFixture) {
+			f.sessions.errByPurpose = map[string]error{"atomic_exec": errors.New("runtime exec failed")}
+		})
+		require.Contains(t, err.Error(), "runtime exec failed")
+	})
+
+	t.Run("artifact store failure", func(t *testing.T) {
+		_, _, err := runPersistence(t, func(f *atomicFixture) {
+			f.runner.Artifacts = &artifacts.Store{}
+		})
+		require.Contains(t, err.Error(), "store untrusted atomic output")
+	})
+
+	t.Run("attack step failure", func(t *testing.T) {
+		_, _, err := runPersistence(t, func(f *atomicFixture) {
+			_, terr := f.st.DB().ExecContext(f.ctx, `CREATE TRIGGER fail_attack_steps BEFORE INSERT ON attack_steps BEGIN SELECT RAISE(ABORT, 'attack step boom'); END;`)
+			require.NoError(t, terr)
+		})
+		require.Contains(t, err.Error(), "record attack step")
+		require.Contains(t, err.Error(), "attack step boom")
+	})
+
+	t.Run("cleanup failure surfaces and marks cleanup failed", func(t *testing.T) {
+		f := newAtomicFixture(t, "")
+		f.sessions.exitCodeByPurpose = map[string]int{"atomic_exec": 0, "atomic_cleanup": 5}
+		in := baseAtomicInput("eng-lab", "T1053.005", 0)
+		_, err := f.runner.Run(f.ctx, in)
+		var step *StepUpRequiredError
+		require.ErrorAs(t, err, &step)
+		approved, derr := f.approvals.Decide(f.ctx, step.ApprovalID, domain.ApprovalApproved, "ok")
+		require.NoError(t, derr)
+		in.ApprovalID, in.ApprovalHash = approved.ID, step.ApprovalHash
+		res, runErr := f.runner.Run(f.ctx, in)
+		require.NotNil(t, res)
+		require.Error(t, runErr)
+		require.Contains(t, runErr.Error(), "cleanup command exited 5")
+		actions, aerr := f.st.ListCleanupActionsByRun(f.ctx, "run-eng-lab")
+		require.NoError(t, aerr)
+		require.Len(t, actions, 1)
+		require.Equal(t, domain.CleanupStatusFailed, actions[0].Status)
+		require.Contains(t, actions[0].AttestationJSON, `"verified":false`)
+	})
+}
+
+func TestAtomicProductionRuleUsesSharedConstraints(t *testing.T) {
+	f := newAtomicFixture(t, "")
+	pol, err := f.st.GetEngagementPolicy(f.ctx, "eng-prod")
+	require.NoError(t, err)
+	setRule := func(rule string) {
+		pol.CampaignRulesJSON = rule
+		require.NoError(t, f.st.UpsertEngagementPolicy(f.ctx, *pol))
+	}
+	denied := []struct {
+		name string
+		rule string
+	}{
+		{"alias tool atomic", `[{"id":"alias-atomic","tool":"atomic","action_class":"exploit","environment":"production","decision":"auto_allow"}]`},
+		{"alias tool phase3", `[{"id":"alias-phase3","tool":"phase3","action_class":"exploit","environment":"production","decision":"auto_allow"}]`},
+		{"scope constraint mismatch", `[{"id":"bad-scope","tool":"atomic_run","action_class":"exploit","environment":"production","decision":"auto_allow","scope_constraint":"10.99.0.0/24"}]`},
+		{"constraints cidr mismatch", `[{"id":"bad-cidrs","tool":"atomic_run","action_class":"exploit","environment":"production","decision":"auto_allow","constraints":{"cidrs":["10.99.0.0/24"]}}]`},
+		{"constraints segment mismatch", `[{"id":"bad-seg","tool":"atomic_run","action_class":"exploit","environment":"production","decision":"auto_allow","constraints":{"segments":["seg-other"]}}]`},
+		{"risk max excludes high", `[{"id":"bad-risk","tool":"atomic_run","action_class":"exploit","environment":"production","decision":"auto_allow","risk_max":"medium"}]`},
+		{"risk min excludes high", `[{"id":"bad-risk-min","tool":"atomic_run","action_class":"exploit","environment":"production","decision":"auto_allow","risk_min":"critical"}]`},
+	}
+	for i, tc := range denied {
+		t.Run(tc.name, func(t *testing.T) {
+			setRule(tc.rule)
+			in := baseAtomicInput("eng-prod", "T1087.002", 0)
+			in.ActionID = "act-prod-deny-" + string(rune('a'+i))
+			_, err := f.runner.Run(f.ctx, in)
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "explicit production campaign rule")
+			require.Empty(t, f.sessions.requests)
+		})
+	}
+	// Matching constrained rule with exact tool + risk bounds allows the
+	// production RequiresLabDefault recon atom with shared step-up approval.
+	setRule(`[{"id":"ok-prod","tool":"atomic_run","action_class":"exploit","environment":"production","decision":"auto_allow","scope_constraint":"10.10.0.0/24","constraints":{"cidrs":["10.10.0.0/24"],"segments":["seg-eng-prod"]},"risk_min":"high","risk_max":"high"}]`)
+	in := baseAtomicInput("eng-prod", "T1087.002", 0)
+	in.ActionID = "act-prod-match"
+	_, err = f.runner.Run(f.ctx, in)
+	approved, hash := approveAtomic(t, f, err)
+	in.ApprovalID, in.ApprovalHash = approved.ID, hash
+	res, err := f.runner.Run(f.ctx, in)
+	require.NoError(t, err)
+	require.NotNil(t, res)
 }

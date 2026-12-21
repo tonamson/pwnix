@@ -148,3 +148,43 @@ func TestEngineRegisterExperimentKind(t *testing.T) {
 	var nilEng *Engine
 	require.Error(t, nilEng.RegisterExperimentKind("atomic", ExperimentNodeHandlerFunc(func(context.Context, *domain.Run, *domain.Node, string) error { return nil })))
 }
+
+func TestEngineRegisterExperimentKindConcurrentInitialization(t *testing.T) {
+	h := newHarness(t)
+	h.eng.ExperimentKinds = nil
+	kinds := []string{"atomic", "differential", "oast", "replica", "generic"}
+	const perKind = 8
+	var wg sync.WaitGroup
+	type result struct {
+		kind string
+		err  error
+	}
+	results := make(chan result, perKind*len(kinds))
+	for i := 0; i < perKind; i++ {
+		for _, kind := range kinds {
+			k := kind
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				results <- result{kind: k, err: h.eng.RegisterExperimentKind(k, ExperimentNodeHandlerFunc(func(context.Context, *domain.Run, *domain.Node, string) error { return nil }))}
+			}()
+		}
+	}
+	wg.Wait()
+	close(results)
+	okCount := map[string]int{}
+	for res := range results {
+		if res.err == nil {
+			okCount[res.kind]++
+		} else {
+			require.Contains(t, res.err.Error(), "duplicate")
+		}
+	}
+	for _, kind := range kinds {
+		require.Equal(t, 1, okCount[kind], "exactly one concurrent registration for %s must succeed", kind)
+	}
+	require.NotNil(t, h.eng.ExperimentKinds)
+	for _, kind := range kinds {
+		require.NoError(t, h.eng.ExperimentKinds.Dispatch(context.Background(), kind, &domain.Run{ID: "r"}, &domain.Node{ID: "n"}, `{"kind":"`+kind+`"}`))
+	}
+}

@@ -472,58 +472,6 @@ func parsePort(s string) (int, error) {
 	return n, nil
 }
 
-type campaignRuleWire struct {
-	ID              string          `json:"id"`
-	ActionClass     string          `json:"action_class"`
-	Tool            string          `json:"tool"`
-	Environment     string          `json:"environment"`
-	Decision        string          `json:"decision"`
-	ScopeConstraint json.RawMessage `json:"scope_constraint"`
-	Constraints     json.RawMessage `json:"constraints"`
-}
-
-func explicitProductionRule(pol domain.EngagementPolicy, profile string, classes ...string) bool {
-	raw := strings.TrimSpace(pol.CampaignRulesJSON)
-	if raw == "" {
-		return false
-	}
-	if err := policy.ValidateCampaignRulesJSON(raw); err != nil {
-		return false
-	}
-	var rules []campaignRuleWire
-	if err := json.Unmarshal([]byte(raw), &rules); err != nil {
-		return false
-	}
-	classSet := map[string]bool{}
-	for _, c := range classes {
-		if c != "" {
-			classSet[c] = true
-		}
-	}
-	for _, rule := range rules {
-		dec := strings.ToLower(strings.TrimSpace(rule.Decision))
-		if dec != policy.DecisionAutoAllow && dec != policy.DecisionStepUp {
-			continue
-		}
-		env := strings.ToLower(strings.TrimSpace(rule.Environment))
-		if env != "" && env != string(domain.EnvironmentProduction) {
-			continue
-		}
-		tool := strings.TrimSpace(rule.Tool)
-		toolMatch := tool == "" || tool == profile || tool == "atomic" || tool == "phase3"
-		class := strings.TrimSpace(rule.ActionClass)
-		classMatch := class == "" || classSet[class]
-		if !toolMatch || !classMatch {
-			continue
-		}
-		if tool == "" && class == "" {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
 func (r *Runner) loadCatalog() (*Catalog, error) {
 	if r != nil && r.Catalog != nil {
 		return r.Catalog, nil
@@ -668,12 +616,26 @@ func (r *Runner) Run(ctx context.Context, input RunInput) (*RunResult, error) {
 		return nil, fmt.Errorf("emulation: engagement policy is required: %w", err)
 	}
 	pol := *polPtr
+	sess, err := r.Store.GetSession(ctx, input.SessionID)
+	if err != nil {
+		return nil, err
+	}
+	if sess.EngagementID != input.EngagementID {
+		return nil, &DeniedError{Reason: "session does not belong to engagement"}
+	}
+	if sess.Status != domain.SessionStatusRunning {
+		return nil, fmt.Errorf("emulation: session %s is %s and not running", sess.ID, sess.Status)
+	}
 	env := eng.Environment.Effective()
 	if class.labOnly && env != domain.EnvironmentLab {
 		return nil, fmt.Errorf("%w: %s atom %q cannot run in environment %s", ErrLabOnlyDenied, class.tactic, test.Name, env)
 	}
 	if class.requiresLabDefault && env != domain.EnvironmentLab {
-		if !explicitProductionRule(pol, "atomic_run", class.actionClass, class.approvalClass) {
+		// Use the shared U1 policy.ExplicitPermitRule evaluator exactly like
+		// services.Manager: exact tool/action selectors, risk bounds,
+		// scope_constraint and constraints, with deny rules failing closed.
+		ok, _ := policy.ExplicitPermitRule(*eng, pol, "atomic_run", class.actionClass, class.risk, target, sess.SegmentID, r.now())
+		if !ok {
 			return nil, &DeniedError{Reason: "atomic requires an explicit production campaign rule"}
 		}
 	}
@@ -690,6 +652,7 @@ func (r *Runner) Run(ctx context.Context, input RunInput) (*RunResult, error) {
 		Engagement:       *eng,
 		Policy:           pol,
 		TargetHost:       target,
+		SegmentID:        sess.SegmentID,
 		Now:              r.now(),
 	})
 	if decision.Decision == policy.DecisionDeny {
@@ -768,16 +731,6 @@ func (r *Runner) Run(ctx context.Context, input RunInput) (*RunResult, error) {
 	if r.Attack == nil {
 		return nil, errors.New("emulation: attack recorder is not configured")
 	}
-	sess, err := r.Store.GetSession(ctx, input.SessionID)
-	if err != nil {
-		return nil, err
-	}
-	if sess.EngagementID != input.EngagementID {
-		return nil, &DeniedError{Reason: "session does not belong to engagement"}
-	}
-	if sess.Status != domain.SessionStatusRunning {
-		return nil, fmt.Errorf("emulation: session %s is %s and not running", sess.ID, sess.Status)
-	}
 	exec, err := r.sessionExecutor()
 	if err != nil {
 		return nil, err
@@ -825,15 +778,21 @@ func (r *Runner) Run(ctx context.Context, input RunInput) (*RunResult, error) {
 		combined = append(combined, mainRes.Stderr...)
 	}
 	output := redactor.RedactString(intel.RedactSecrets(string(combined), nil))
-	if r.Artifacts != nil {
+	var runErrs []error
+	if execErr != nil {
+		runErrs = append(runErrs, redactorError(redactor, execErr))
+	}
+	artifactFailed := false
+	if r.Artifacts != nil && strings.TrimSpace(mainRes.ArtifactID) == "" {
 		if art, aerr := r.Artifacts.Put(ctx, input.RunID, "atomic:"+tech.TechniqueID+":"+test.Name, domain.ArtifactUntrusted, "text/plain", []byte(output)); aerr == nil && art != nil {
 			mainRes.ArtifactID = art.ID
 		} else if aerr != nil {
-			return nil, fmt.Errorf("emulation: store untrusted atomic output: %w", aerr)
+			artifactFailed = true
+			runErrs = append(runErrs, fmt.Errorf("emulation: store untrusted atomic output: %w", aerr))
 		}
 	}
 	outcome := attack.OutcomeSuccess
-	if execErr != nil || mainRes.ExitCode != 0 {
+	if execErr != nil || mainRes.ExitCode != 0 || artifactFailed {
 		outcome = attack.OutcomeFailure
 	}
 	evidence := []string{}
@@ -849,28 +808,21 @@ func (r *Runner) Run(ctx context.Context, input RunInput) (*RunResult, error) {
 		Platform: platform, Target: targetLabel, Outcome: outcome,
 		Timestamp: r.now(), EvidenceRefJSON: string(evJSON),
 	}
+	recordedStepID := stepID
 	if rerr := r.Attack.RecordStep(ctx, step); rerr != nil {
-		if execErr != nil {
-			return nil, redactorError(redactor, execErr)
-		}
-		return nil, fmt.Errorf("emulation: record attack step: %w", rerr)
+		recordedStepID = ""
+		runErrs = append(runErrs, fmt.Errorf("emulation: record attack step: %w", rerr))
 	}
 	result := &RunResult{
 		TechniqueID: tech.TechniqueID, Tactic: techInfo.Tactic, TechniqueName: techInfo.Name,
 		TestName: test.Name, TestGUID: test.GUID, AtomicIndex: input.AtomicIndex,
 		Platform: platform, Target: target, ExitCode: mainRes.ExitCode,
-		AttackStepID: stepID, ArtifactID: mainRes.ArtifactID, Output: output,
-	}
-	if execErr != nil {
-		_ = r.appendEvent(ctx, input.EngagementID, input.RunID, input.NodeID, "atomic_failed", map[string]any{
-			"engagement_id": input.EngagementID, "run_id": input.RunID, "node_id": input.NodeID,
-			"technique_id": tech.TechniqueID, "atomic_index": input.AtomicIndex,
-			"error": redactor.RedactString(execErr.Error()),
-		})
-		return result, redactorError(redactor, execErr)
+		AttackStepID: recordedStepID, ArtifactID: mainRes.ArtifactID, Output: output,
 	}
 	// Cleanup registration and execution for atoms that declare a cleanup
-	// command. Registration uses the single U2 persistence/cleanup recorder.
+	// command. Persistence/cleanup is always attempted after an atom was
+	// attempted even when the main command, artifact store or attack recorder
+	// fails; all cleanup and post-exec errors are aggregated fail-closed.
 	if strings.TrimSpace(cleanupCommand) != "" {
 		now := r.now()
 		cmdJSON, _ := json.Marshal(map[string]any{
@@ -890,70 +842,94 @@ func (r *Runner) Run(ctx context.Context, input RunInput) (*RunResult, error) {
 			CommandJSON: string(cmdJSON), Status: domain.CleanupStatusPending,
 			AttestationJSON: "{}", CreatedAt: now, UpdatedAt: now,
 		}
+		registered := false
 		if rerr := r.Attack.RegisterCleanupForPersistence(ctx, item, action); rerr != nil {
-			return result, fmt.Errorf("emulation: register cleanup: %w", rerr)
+			runErrs = append(runErrs, fmt.Errorf("emulation: register cleanup: %w", rerr))
+		} else {
+			registered = true
+			result.PersistenceItemID = item.ID
+			result.CleanupActionID = action.ID
 		}
-		result.PersistenceItemID = item.ID
-		result.CleanupActionID = action.ID
-		if uerr := r.Store.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusRunning, "", "{}"); uerr != nil {
-			return result, fmt.Errorf("emulation: mark cleanup running: %w", uerr)
+		if registered {
+			if uerr := r.Store.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusRunning, "", "{}"); uerr != nil {
+				runErrs = append(runErrs, fmt.Errorf("emulation: mark cleanup running: %w", uerr))
+			}
 		}
 		cleanupArgv, aerr := executorArgv(test.Executor.Name, cleanupCommand)
 		if aerr != nil {
-			_ = r.Store.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusFailed, "", `{"verified":false,"reason":"executor"}`)
-			return result, aerr
-		}
-		cleanupRes, cerr := exec.ExecAtomic(ctx, SessionExecRequest{
-			EngagementID: input.EngagementID, RunID: input.RunID, NodeID: input.NodeID,
-			SessionID: input.SessionID, ActionID: input.ActionID + "-cleanup",
-			ApprovalID: aid, ApprovalHash: ah, CredentialRef: strings.TrimSpace(input.CredentialRef),
-			Purpose: "atomic_cleanup", TechniqueID: tech.TechniqueID, Command: cleanupCommand, Argv: cleanupArgv,
-		})
-		cleanupCombined := append([]byte(nil), cleanupRes.Stdout...)
-		if len(cleanupRes.Stderr) > 0 {
-			if len(cleanupCombined) > 0 {
-				cleanupCombined = append(cleanupCombined, '\n')
+			if registered {
+				_ = r.Store.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusFailed, "", `{"verified":false,"reason":"executor"}`)
 			}
-			cleanupCombined = append(cleanupCombined, cleanupRes.Stderr...)
-		}
-		result.CleanupOutput = redactor.RedactString(intel.RedactSecrets(string(cleanupCombined), nil))
-		result.CleanupExitCode = cleanupRes.ExitCode
-		att := map[string]any{
-			"verified": cerr == nil && cleanupRes.ExitCode == 0, "technique_id": tech.TechniqueID,
-			"atomic_index": input.AtomicIndex, "session_id": sess.ID,
-			"cleanup_exit_code": cleanupRes.ExitCode,
-		}
-		if cerr != nil {
-			att["error"] = redactor.RedactString(cerr.Error())
-		}
-		attJSON, _ := json.Marshal(att)
-		if cerr != nil || cleanupRes.ExitCode != 0 {
-			_ = r.Store.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusFailed, cleanupRes.ArtifactID, string(attJSON))
-			_ = r.appendEvent(ctx, input.EngagementID, input.RunID, input.NodeID, "cleanup_failed", map[string]any{
-				"engagement_id": input.EngagementID, "session_id": sess.ID,
-				"cleanup_action_id": action.ID, "technique_id": tech.TechniqueID,
+			runErrs = append(runErrs, fmt.Errorf("emulation: build cleanup command: %w", aerr))
+		} else {
+			cleanupRes, cerr := exec.ExecAtomic(ctx, SessionExecRequest{
+				EngagementID: input.EngagementID, RunID: input.RunID, NodeID: input.NodeID,
+				SessionID: input.SessionID, ActionID: input.ActionID + "-cleanup",
+				ApprovalID: aid, ApprovalHash: ah, CredentialRef: strings.TrimSpace(input.CredentialRef),
+				Purpose: "atomic_cleanup", TechniqueID: tech.TechniqueID, Command: cleanupCommand, Argv: cleanupArgv,
 			})
-			if cerr != nil {
-				return result, fmt.Errorf("emulation: cleanup command failed: %w", redactorError(redactor, cerr))
+			cleanupCombined := append([]byte(nil), cleanupRes.Stdout...)
+			if len(cleanupRes.Stderr) > 0 {
+				if len(cleanupCombined) > 0 {
+					cleanupCombined = append(cleanupCombined, '\n')
+				}
+				cleanupCombined = append(cleanupCombined, cleanupRes.Stderr...)
 			}
-			return result, fmt.Errorf("emulation: cleanup command exited %d", cleanupRes.ExitCode)
+			result.CleanupOutput = redactor.RedactString(intel.RedactSecrets(string(cleanupCombined), nil))
+			result.CleanupExitCode = cleanupRes.ExitCode
+			att := map[string]any{
+				"verified": cerr == nil && cleanupRes.ExitCode == 0, "technique_id": tech.TechniqueID,
+				"atomic_index": input.AtomicIndex, "session_id": sess.ID,
+				"cleanup_exit_code": cleanupRes.ExitCode,
+			}
+			if cerr != nil {
+				att["error"] = redactor.RedactString(cerr.Error())
+			}
+			attJSON, _ := json.Marshal(att)
+			cleanupFailed := cerr != nil || cleanupRes.ExitCode != 0
+			if cerr != nil {
+				runErrs = append(runErrs, fmt.Errorf("emulation: cleanup command failed: %w", redactorError(redactor, cerr)))
+			} else if cleanupRes.ExitCode != 0 {
+				runErrs = append(runErrs, fmt.Errorf("emulation: cleanup command exited %d", cleanupRes.ExitCode))
+			}
+			if registered {
+				if cleanupFailed {
+					if uerr := r.Store.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusFailed, cleanupRes.ArtifactID, string(attJSON)); uerr != nil {
+						runErrs = append(runErrs, fmt.Errorf("emulation: mark cleanup failed: %w", uerr))
+					}
+					_ = r.appendEvent(ctx, input.EngagementID, input.RunID, input.NodeID, "cleanup_failed", map[string]any{
+						"engagement_id": input.EngagementID, "session_id": sess.ID,
+						"cleanup_action_id": action.ID, "technique_id": tech.TechniqueID,
+					})
+				} else if uerr := r.Store.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusDone, cleanupRes.ArtifactID, string(attJSON)); uerr != nil {
+					runErrs = append(runErrs, fmt.Errorf("emulation: mark cleanup done: %w", uerr))
+				} else {
+					_ = r.appendEvent(ctx, input.EngagementID, input.RunID, input.NodeID, "cleanup_attestation", map[string]any{
+						"engagement_id": input.EngagementID, "session_id": sess.ID,
+						"cleanup_action_id": action.ID, "technique_id": tech.TechniqueID, "verified": true,
+					})
+				}
+			}
 		}
-		if uerr := r.Store.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusDone, cleanupRes.ArtifactID, string(attJSON)); uerr != nil {
-			return result, fmt.Errorf("emulation: mark cleanup done: %w", uerr)
-		}
-		_ = r.appendEvent(ctx, input.EngagementID, input.RunID, input.NodeID, "cleanup_attestation", map[string]any{
-			"engagement_id": input.EngagementID, "session_id": sess.ID,
-			"cleanup_action_id": action.ID, "technique_id": tech.TechniqueID, "verified": true,
+	}
+	if execErr != nil {
+		_ = r.appendEvent(ctx, input.EngagementID, input.RunID, input.NodeID, "atomic_failed", map[string]any{
+			"engagement_id": input.EngagementID, "run_id": input.RunID, "node_id": input.NodeID,
+			"technique_id": tech.TechniqueID, "atomic_index": input.AtomicIndex,
+			"error": redactor.RedactString(execErr.Error()),
 		})
 	}
 	_ = r.appendEvent(ctx, input.EngagementID, input.RunID, input.NodeID, "atomic_completed", map[string]any{
 		"engagement_id": input.EngagementID, "run_id": input.RunID, "node_id": input.NodeID,
 		"session_id": sess.ID, "technique_id": tech.TechniqueID, "atomic_index": input.AtomicIndex,
-		"platform": platform, "outcome": outcome, "attack_step_id": stepID,
+		"platform": platform, "outcome": outcome, "attack_step_id": result.AttackStepID,
 		"artifact_id": mainRes.ArtifactID, "cleanup_action_id": result.CleanupActionID,
 	})
 	if mainRes.ExitCode != 0 {
-		return result, fmt.Errorf("emulation: atomic command exited %d", mainRes.ExitCode)
+		runErrs = append(runErrs, fmt.Errorf("emulation: atomic command exited %d", mainRes.ExitCode))
+	}
+	if len(runErrs) > 0 {
+		return result, errors.Join(runErrs...)
 	}
 	return result, nil
 }

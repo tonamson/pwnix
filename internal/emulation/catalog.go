@@ -19,6 +19,7 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"pwnix/internal/cloudtools"
+	"pwnix/internal/envx"
 	"pwnix/internal/phase3"
 )
 
@@ -32,12 +33,17 @@ const (
 
 	atomicDirEnv = "PWNIX_ATOMIC_DIR"
 
-	maxAtomicCommandBytes = 8192
-	maxAtomicDisplayName  = 256
-	maxAtomicTests        = 64
-	maxAtomicInputs       = 32
-	maxAtomicArgKeyLen    = 64
-	maxAtomicArgValueLen  = 1024
+	maxAtomicCommandBytes     = 8192
+	maxAtomicDisplayName      = 256
+	maxAtomicTests            = 64
+	maxAtomicInputs           = 32
+	maxAtomicArgKeyLen        = 64
+	maxAtomicArgValueLen      = 1024
+	maxAtomicFileBytes        = 4 << 20
+	maxAtomicCatalogFiles     = 512
+	maxAtomicCatalogDepth     = 4
+	maxAtomicCatalogEntries   = 4096
+	maxAtomicCatalogTotalSize = 32 << 20
 )
 
 var (
@@ -143,40 +149,119 @@ type yamlAtomicTechnique struct {
 	AtomicTests        []yamlAtomicTest `yaml:"atomic_tests"`
 }
 
-// LoadCatalog loads and strictly validates every .yaml/.yml/.json file in dir.
-// Any malformed file, unknown field, invalid technique ID, unsupported
-// executor, download/URL reference or over-limit command fails closed.
+type atomicCatalogFile struct {
+	rel  string
+	full string
+}
+
+// collectAtomicCatalogFiles performs a bounded recursive walk of root. It
+// follows the pinned upstream layout atomics/<technique>/<technique>.yaml as
+// well as flat directories, rejects symlinks (no traversal outside root) and
+// caps depth, entries, file count and total bytes. Results are sorted by
+// relative path for deterministic loading.
+func collectAtomicCatalogFiles(root string) ([]atomicCatalogFile, error) {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return nil, fmt.Errorf("emulation: resolve atomic catalog %q: %w", root, err)
+	}
+	realRoot, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("emulation: read atomic catalog %q: %w", root, err)
+	}
+	info, err := os.Stat(realRoot)
+	if err != nil {
+		return nil, fmt.Errorf("emulation: read atomic catalog %q: %w", root, err)
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("emulation: atomic catalog %q is not a directory", root)
+	}
+	var files []atomicCatalogFile
+	var totalBytes int64
+	entriesSeen := 0
+	var walk func(dir string, depth int) error
+	walk = func(dir string, depth int) error {
+		if depth > maxAtomicCatalogDepth {
+			return fmt.Errorf("emulation: atomic catalog %q exceeds max depth %d", root, maxAtomicCatalogDepth)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return fmt.Errorf("emulation: read atomic catalog %q: %w", root, err)
+		}
+		sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+		for _, entry := range entries {
+			entriesSeen++
+			if entriesSeen > maxAtomicCatalogEntries {
+				return fmt.Errorf("emulation: atomic catalog %q exceeds %d entries", root, maxAtomicCatalogEntries)
+			}
+			full := filepath.Join(dir, entry.Name())
+			rel, err := filepath.Rel(realRoot, full)
+			if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+				return fmt.Errorf("emulation: atomic catalog path %q is outside catalog root %q", full, root)
+			}
+			linfo, err := os.Lstat(full)
+			if err != nil {
+				return fmt.Errorf("emulation: stat atomic catalog file %q: %w", filepath.ToSlash(rel), err)
+			}
+			if linfo.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("emulation: atomic catalog %q contains symlink %q", root, filepath.ToSlash(rel))
+			}
+			if linfo.IsDir() {
+				if err := walk(full, depth+1); err != nil {
+					return err
+				}
+				continue
+			}
+			if !linfo.Mode().IsRegular() {
+				continue
+			}
+			ext := strings.ToLower(filepath.Ext(entry.Name()))
+			if ext != ".yaml" && ext != ".yml" && ext != ".json" {
+				continue
+			}
+			if len(files) >= maxAtomicCatalogFiles {
+				return fmt.Errorf("emulation: atomic catalog %q exceeds %d files", root, maxAtomicCatalogFiles)
+			}
+			if linfo.Size() > maxAtomicFileBytes {
+				return fmt.Errorf("emulation: atomic file %q exceeds 4MiB", filepath.ToSlash(rel))
+			}
+			totalBytes += linfo.Size()
+			if totalBytes > maxAtomicCatalogTotalSize {
+				return fmt.Errorf("emulation: atomic catalog %q exceeds %d total bytes", root, maxAtomicCatalogTotalSize)
+			}
+			files = append(files, atomicCatalogFile{rel: filepath.ToSlash(rel), full: full})
+		}
+		return nil
+	}
+	if err := walk(realRoot, 0); err != nil {
+		return nil, err
+	}
+	sort.Slice(files, func(i, j int) bool { return files[i].rel < files[j].rel })
+	return files, nil
+}
+
+// LoadCatalog loads and strictly validates every .yaml/.yml/.json file under
+// dir (recursively, matching the pinned atomics/<technique>/<technique>.yaml
+// layout). Any malformed file, unknown field, invalid technique ID,
+// unsupported executor, download/URL reference, symlink, over-limit file/depth
+// or over-limit command fails closed.
 func LoadCatalog(dir string) (*Catalog, error) {
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("emulation: atomic catalog directory is required")
 	}
-	entries, err := os.ReadDir(dir)
+	files, err := collectAtomicCatalogFiles(dir)
 	if err != nil {
-		return nil, fmt.Errorf("emulation: read atomic catalog %q: %w", dir, err)
+		return nil, err
 	}
-	cat := &Catalog{Dir: dir, techniques: map[string]AtomicTechnique{}}
-	var files []string
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		ext := strings.ToLower(filepath.Ext(entry.Name()))
-		if ext != ".yaml" && ext != ".yml" && ext != ".json" {
-			continue
-		}
-		files = append(files, entry.Name())
-	}
-	sort.Strings(files)
 	if len(files) == 0 {
 		return nil, fmt.Errorf("emulation: atomic catalog %q contains no YAML/JSON files", dir)
 	}
-	for _, name := range files {
-		path := filepath.Join(dir, name)
-		data, err := os.ReadFile(path)
+	cat := &Catalog{Dir: dir, techniques: map[string]AtomicTechnique{}}
+	for _, file := range files {
+		data, err := os.ReadFile(file.full)
 		if err != nil {
-			return nil, fmt.Errorf("emulation: read atomic catalog file %q: %w", name, err)
+			return nil, fmt.Errorf("emulation: read atomic catalog file %q: %w", file.rel, err)
 		}
-		tech, err := parseAtomicTechniqueFile(name, data)
+		tech, err := parseAtomicTechniqueFile(file.rel, data)
 		if err != nil {
 			return nil, err
 		}
@@ -214,7 +299,7 @@ func parseCatalogBytes(name string, data []byte) (*Catalog, error) {
 // the canonical path; otherwise /opt/pwnix-atomic/atomics is tried first and
 // the M7 /opt/atomic-red-team/atomics path is used only if present.
 func DefaultCatalog() (*Catalog, error) {
-	if env := strings.TrimSpace(os.Getenv(atomicDirEnv)); env != "" {
+	if env := strings.TrimSpace(envx.Getenv(atomicDirEnv)); env != "" {
 		return LoadCatalog(env)
 	}
 	if info, err := os.Stat(DefaultAtomicDir); err == nil && info.IsDir() {
@@ -230,7 +315,7 @@ func parseAtomicTechniqueFile(name string, data []byte) (AtomicTechnique, error)
 	if len(bytes.TrimSpace(data)) == 0 {
 		return AtomicTechnique{}, fmt.Errorf("emulation: atomic file %q is empty", name)
 	}
-	if len(data) > 4<<20 {
+	if len(data) > maxAtomicFileBytes {
 		return AtomicTechnique{}, fmt.Errorf("emulation: atomic file %q exceeds 4MiB", name)
 	}
 	lowerRaw := strings.ToLower(string(data))

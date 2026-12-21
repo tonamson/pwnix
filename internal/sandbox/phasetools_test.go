@@ -34,6 +34,28 @@ func TestPhaseToolImagesCanonicalManifestRefsAndSkips(t *testing.T) {
 	require.Contains(t, spec.Dockerfile, "COPY --from=builder /out/atomic-red-team /opt/pwnix-atomic")
 	require.Contains(t, string(m7RepoFile(t, "docker/lab-tools.Dockerfile")), "COPY --from=builder /out/atomic-red-team /opt/pwnix-atomic")
 	require.Equal(t, spec.Dockerfile, string(m7RepoFile(t, "docker/lab-tools.Dockerfile")))
+	require.Contains(t, spec.Dockerfile, "chmod -R a+rX /opt/atomic-red-team /opt/pwnix-atomic")
+	require.Contains(t, spec.Dockerfile, "test -f /opt/pwnix-atomic/atomics/T1016/T1016.yaml")
+	require.Contains(t, spec.Dockerfile, "test -r /opt/pwnix-atomic/atomics/T1016/T1016.yaml")
+
+	// The rtw worker image also bakes the same pinned six-technique Linux
+	// Atomic catalog at /opt/pwnix-atomic with readable permissions, and
+	// compose passes PWNIX_ATOMIC_DIR to the worker.
+	pwnixwDockerfile := string(m7RepoFile(t, "docker/pwnixw.Dockerfile"))
+	for _, want := range []string{
+		"ARG ATOMIC_COMMIT=" + phase3.AtomicPinnedCommit,
+		"ARG ATOMIC_SHA256=" + phase3.AtomicPinnedTarballSHA256,
+		"ARG ATOMIC_LICENSE_SHA256=" + phase3.AtomicLicenseSHA256,
+		"for t in T1016 T1033 T1049 T1057 T1082 T1083; do",
+		"COPY --from=atomic-builder /out/atomic-red-team /opt/pwnix-atomic",
+		"chmod -R a+rX /opt/pwnix-atomic",
+		"test -f /opt/pwnix-atomic/atomics/T1016/T1016.yaml",
+		"test -r /opt/pwnix-atomic/atomics/T1016/T1016.yaml",
+	} {
+		require.Contains(t, pwnixwDockerfile, want)
+	}
+	compose := string(m7RepoFile(t, "compose.yaml"))
+	require.Contains(t, compose, `PWNIX_ATOMIC_DIR: "${PWNIX_ATOMIC_DIR:-${RT_ATOMIC_DIR:-/opt/pwnix-atomic/atomics}}"`)
 
 	// Canonical pinned cloud images (including separate GPL ScoutSuite image).
 	for _, ref := range []string{cloudToolsImage, cloudScoutsuiteImage} {

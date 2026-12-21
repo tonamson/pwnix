@@ -659,7 +659,7 @@ func pickReadyNode(nodes []domain.Node, edges []domain.NodeEdge) *domain.Node {
 		if n.Type == domain.NodePlan {
 			continue
 		}
-		eligible := n.Status == domain.NodeReady || (n.Status == domain.NodeWaitingApproval && n.Type == domain.NodeAgent)
+		eligible := n.Status == domain.NodeReady || (n.Status == domain.NodeWaitingApproval && (n.Type == domain.NodeAgent || n.Type == domain.NodeExperiment))
 		if !eligible {
 			continue
 		}
@@ -709,7 +709,7 @@ func (e *Engine) pickSerialNode(ctx context.Context, runID string, nodes []domai
 	waitingPending := false
 	for i := range nodes {
 		n := &nodes[i]
-		if n.Status != domain.NodeWaitingApproval || n.Type != domain.NodeAgent || !depsSatisfied(n.ID) {
+		if n.Status != domain.NodeWaitingApproval || (n.Type != domain.NodeAgent && n.Type != domain.NodeExperiment) || !depsSatisfied(n.ID) {
 			continue
 		}
 		var st workerNodeState

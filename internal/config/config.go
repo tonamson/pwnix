@@ -43,6 +43,11 @@ type Config struct {
 	// read by kb_pack_refresh jobs. Override with PWNIX_KB_PACKS_DIR (default
 	// empty: offline pack ingest/refresh fail closed).
 	KBPacksDir string
+	// AtomicCatalogDir is the pinned Atomic Red Team atomics directory loaded by
+	// the U3 atomic experiment runner. Override with PWNIX_ATOMIC_DIR (absolute
+	// path; default /opt/pwnix-atomic/atomics baked into the rtw and
+	// pwnix-lab-tools images).
+	AtomicCatalogDir string
 	// LogDir is the directory for rotating JSONL system logs. Override with
 	// PWNIX_LOG_DIR (default <DataDir>/logs).
 	LogDir string
@@ -209,6 +214,10 @@ func (c Config) GoString() string { return c.String() }
 // DefaultLabWineImage is the canonical local Wine runner image ref.
 const DefaultLabWineImage = "pwnix-lab-wine:local"
 
+// DefaultAtomicCatalogDir is the canonical pinned Atomic Red Team atomics path
+// baked into the pwnix-lab-tools and rtw images.
+const DefaultAtomicCatalogDir = "/opt/pwnix-atomic/atomics"
+
 // DefaultDataDir is ~/.pwnix. Installs from before the rename keep using
 // ~/.rt-research until ~/.pwnix exists, so existing data is never orphaned.
 func DefaultDataDir(home string) string {
@@ -246,6 +255,15 @@ func Load() (Config, error) {
 	kbPacksDir := strings.TrimSpace(envx.Getenv("PWNIX_KB_PACKS_DIR"))
 	if kbPacksDir != "" && !filepath.IsAbs(kbPacksDir) {
 		return Config{}, fmt.Errorf("PWNIX_KB_PACKS_DIR must be an absolute path")
+	}
+	atomicCatalogDir := strings.TrimSpace(envx.Getenv("PWNIX_ATOMIC_DIR"))
+	if atomicCatalogDir == "" {
+		atomicCatalogDir = DefaultAtomicCatalogDir
+	} else {
+		if !filepath.IsAbs(atomicCatalogDir) {
+			return Config{}, fmt.Errorf("PWNIX_ATOMIC_DIR must be an absolute path")
+		}
+		atomicCatalogDir = filepath.Clean(atomicCatalogDir)
 	}
 	logDir := strings.TrimSpace(envx.Getenv("PWNIX_LOG_DIR"))
 	if logDir == "" {
@@ -442,6 +460,7 @@ func Load() (Config, error) {
 		CVEWatchTickInterval:        watchTick,
 		CuratorTickInterval:         curatorTick,
 		KBPacksDir:                  kbPacksDir,
+		AtomicCatalogDir:            atomicCatalogDir,
 		LogDir:                      logDir,
 		LogMaxBytes:                 logMaxMB * 1024 * 1024,
 		LogMaxFiles:                 int(logMaxFiles),

@@ -153,6 +153,9 @@ services:
       DOCKER_HOST: tcp://dind:2375
       PWNIX_DOCKER_HOST: tcp://dind:2375
       PWNIX_ASSETS_DIR: /opt/pwnix-assets
+      # Pinned Atomic Red Team catalog baked into the rtw image (same commit
+      # and curated six-technique Linux subset as pwnix-lab-tools:local).
+      PWNIX_ATOMIC_DIR: "${PWNIX_ATOMIC_DIR:-${RT_ATOMIC_DIR:-/opt/pwnix-atomic/atomics}}"
       # V2 runtime tuning/QEMU envs pass through with config.Load() defaults.
       PWNIX_MAX_CONCURRENT_NODES: "${PWNIX_MAX_CONCURRENT_NODES:-${RT_MAX_CONCURRENT_NODES:-4}}"
       PWNIX_SESSION_TTL: "${PWNIX_SESSION_TTL:-${RT_SESSION_TTL:-60m}}"
