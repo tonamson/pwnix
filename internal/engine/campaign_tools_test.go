@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"regexp"
@@ -17,6 +18,7 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/gateway"
 	"pwnix/internal/providers"
+	"pwnix/internal/report"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
 )
@@ -213,12 +215,30 @@ func TestStartRunPlanLegacyEngagementUnchanged(t *testing.T) {
 	_, err = env.st.GetCampaignState(env.ctx, testEngagementID)
 	require.ErrorIs(t, err, store.ErrNotFound)
 
-	{
-		_, reqErr := tools.RequestReport(env.ctx, runID, "bug_bounty", "en")
-		require.NoError(t, reqErr)
-	}
-	require.Equal(t, 1, jobKindCounts(t, env.harness)[JobKindReport])
+	// U4: legacy non-campaign report requests require the report service and
+	// render directly instead of enqueueing the legacy report job.
+	_, err = tools.RequestReport(env.ctx, runID, "bug_bounty", "en")
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "report service is not configured")
+	require.Zero(t, jobKindCounts(t, env.harness)[JobKindReport])
 	require.Empty(t, env.eventsByKind(t, eventCampaignReportAuthorized))
+
+	// Wire the report service with a deterministic narrator and verify the
+	// legacy engagement still renders via the profile engine.
+	svc, _ := newTestReportService(t, env.harness, func(ctx context.Context, req report.NarrativeRequest) (report.NarrativeResult, error) {
+		return report.NarrativeResult{Narrative: "Persistence and evasion activity was not performed.", Summary: "summary"}, nil
+	})
+	env.eng.Reports = svc
+	summary, err := tools.RequestReport(env.ctx, runID, "bug_bounty", "en")
+	require.NoError(t, err)
+	require.Equal(t, "rendered", summary.Status)
+	require.NotEmpty(t, summary.ReportRunID)
+	require.Contains(t, summary.Link, "report_run_id="+summary.ReportRunID)
+	require.Zero(t, jobKindCounts(t, env.harness)[JobKindReport])
+	require.Empty(t, env.eventsByKind(t, eventCampaignReportAuthorized))
+	reportEvents, err := env.st.ListEventsFiltered(env.ctx, store.EventFilter{Kind: "report_requested", Limit: 100})
+	require.NoError(t, err)
+	require.Len(t, reportEvents, 1)
 
 	terminal := domain.Run{
 		ID: "legacy-terminal", EngagementID: testEngagementID, Goal: "done",
@@ -229,7 +249,7 @@ func TestStartRunPlanLegacyEngagementUnchanged(t *testing.T) {
 		_, reqErr := tools.RequestReport(env.ctx, terminal.ID, "bug_bounty", "en")
 		return reqErr
 	}(), store.ErrConflict)
-	require.Equal(t, 1, jobKindCounts(t, env.harness)[JobKindReport])
+	require.Zero(t, jobKindCounts(t, env.harness)[JobKindReport])
 }
 
 func TestStartRunPlanCampaignRequiresApprovedPlan(t *testing.T) {
