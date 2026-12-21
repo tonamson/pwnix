@@ -145,7 +145,7 @@ func (a *Adapter) VerifierMode(ctx context.Context, network impactproof.Network)
 }
 
 func (a *Adapter) verifyBtcChain(ctx context.Context, rpc cryptoproof.JSONRPC, network impactproof.Network) error {
-	expected, err := a.expectedChainFor(network)
+	expected, err := a.expectedChainForNetwork(ctx, btcEngagementIDFromContext(ctx), network)
 	if err != nil {
 		return err
 	}
@@ -392,6 +392,9 @@ func (a *Adapter) PlanSweep(ctx context.Context, req impactproof.SweepRequest) (
 	if req.Intent.ToAddress != req.Destination {
 		return zero, fmt.Errorf("%w: request destination does not match intent", impactproof.ErrIntentMismatch)
 	}
+	if _, err := a.expectedChainForNetwork(ctx, btcEngagementIDFromContext(ctx), req.Intent.Network); err != nil {
+		return zero, err
+	}
 	policy, err := impactproof.NormalizeFeePolicy(req.FeePolicy)
 	if err != nil {
 		return zero, err
@@ -586,7 +589,11 @@ func (a *Adapter) Sign(ctx context.Context, plan impactproof.SweepPlan, material
 	if err != nil {
 		return zero, fmt.Errorf("bitcoin: build source script failed")
 	}
-	ctxAdapter := impactproof.WithAdapterContext(ctx, impactproof.AdapterContext{Chain: impactproof.ChainBitcoin, Network: plan.Network})
+	ctxAdapter := impactproof.WithAdapterContext(ctx, impactproof.AdapterContext{
+		EngagementID: btcEngagementIDFromContext(ctx),
+		Chain:        impactproof.ChainBitcoin,
+		Network:      plan.Network,
+	})
 	rpc, closeRPC, err := a.openSweepRPC(ctxAdapter, plan.Network, cryptoproof.EndpointExecution)
 	if err != nil {
 		return zero, err

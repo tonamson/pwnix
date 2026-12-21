@@ -168,7 +168,7 @@ func encodeERC20Transfer(dest string, amount *big.Int) ([]byte, error) {
 }
 
 func (a *Adapter) verifyChainID(ctx context.Context, rpc cryptoproof.JSONRPC, network impactproof.Network) (int64, error) {
-	expected, err := a.expectedChainID(network)
+	expected, err := a.expectedChainIDFor(ctx, evmEngagementIDFromContext(ctx), network)
 	if err != nil {
 		return 0, err
 	}
@@ -562,7 +562,9 @@ func (a *Adapter) Sign(ctx context.Context, plan impactproof.SweepPlan, material
 		return zero, err
 	}
 	ctxAdapter := impactproof.WithAdapterContext(ctx, impactproof.AdapterContext{
-		Chain: impactproof.ChainEVM, Network: plan.Network,
+		EngagementID: evmEngagementIDFromContext(ctx),
+		Chain:        impactproof.ChainEVM,
+		Network:      plan.Network,
 	})
 	rpc, closeRPC, err := a.openSweepRPC(ctxAdapter, plan.Network, cryptoproof.EndpointExecution)
 	if err != nil {
@@ -686,7 +688,7 @@ func (a *Adapter) DecodeRawTransaction(ctx context.Context, network impactproof.
 	if err := tx.UnmarshalBinary(raw); err != nil {
 		return zero, fmt.Errorf("evm: invalid signed transaction encoding")
 	}
-	expectedChainID, err := a.expectedChainID(network)
+	expectedChainID, err := a.expectedChainIDFor(ctx, evmEngagementIDFromContext(ctx), network)
 	if err != nil {
 		return zero, err
 	}

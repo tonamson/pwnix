@@ -39,9 +39,13 @@ type Config struct {
 	VerifierEndpointProvider cryptoproof.EndpointProvider
 	VerifierRPC              string
 	VerifierRPCClient        cryptoproof.JSONRPC
-	Timeout                  time.Duration
-	MaxCalls                 int
-	Now                      func() time.Time
+	// MainnetEnabledFunc optionally supplies the per-engagement runtime mainnet
+	// enablement (for example from the engagement crypto proof config) instead
+	// of the static process default MainnetEnabled.
+	MainnetEnabledFunc func(ctx context.Context, engagementID string) bool
+	Timeout            time.Duration
+	MaxCalls           int
+	Now                func() time.Time
 }
 
 // Adapter implements impactproof.ChainAdapter for EVM chains.

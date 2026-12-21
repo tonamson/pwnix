@@ -288,7 +288,7 @@ func assetEqual(chain Chain, kind AssetKind, a, b string) bool {
 	return strings.TrimSpace(a) == strings.TrimSpace(b)
 }
 
-func validatePlanRequest(req PlanRequest, adapter ChainAdapter) error {
+func validatePlanRequest(ctx context.Context, req PlanRequest, adapter ChainAdapter) error {
 	if strings.TrimSpace(req.EngagementID) == "" {
 		return fmt.Errorf("impactproof: plan engagement_id is required")
 	}
@@ -310,10 +310,16 @@ func validatePlanRequest(req PlanRequest, adapter ChainAdapter) error {
 	if strings.TrimSpace(req.From) == "" || strings.TrimSpace(req.To) == "" {
 		return fmt.Errorf("impactproof: plan from and to addresses are required")
 	}
-	if err := adapter.ValidateAddress(req.From); err != nil {
+	validateAddress := func(address string) error {
+		if nv, ok := adapter.(NetworkAddressValidator); ok {
+			return nv.ValidateAddressForNetwork(ctx, req.Network, address)
+		}
+		return adapter.ValidateAddress(address)
+	}
+	if err := validateAddress(req.From); err != nil {
 		return err
 	}
-	if err := adapter.ValidateAddress(req.To); err != nil {
+	if err := validateAddress(req.To); err != nil {
 		return err
 	}
 	if addressEqual(req.Chain, req.From, req.To) {
@@ -431,7 +437,8 @@ func (e *Executor) Plan(ctx context.Context, req PlanRequest) (SweepPlan, error)
 		return zero, err
 	}
 	adapter := e.Adapters[req.Chain]
-	if err := validatePlanRequest(req, adapter); err != nil {
+	ctxWithAdapter := WithAdapterContext(ctx, AdapterContext{EngagementID: req.EngagementID, Chain: req.Chain, Network: req.Network})
+	if err := validatePlanRequest(ctxWithAdapter, req, adapter); err != nil {
 		return zero, err
 	}
 	if _, err := e.Store.GetEngagement(ctx, req.EngagementID); err != nil {
@@ -480,7 +487,6 @@ func (e *Executor) Plan(ctx context.Context, req PlanRequest) (SweepPlan, error)
 		TokenScopeHash:      tokenScopeHash,
 		CreatedAt:           now,
 	}
-	ctxWithAdapter := WithAdapterContext(ctx, AdapterContext{EngagementID: req.EngagementID, Chain: req.Chain, Network: req.Network})
 	adapterPlan, err := adapter.PlanSweep(ctxWithAdapter, SweepRequest{
 		PlanID:       planID,
 		Intent:       prelim,

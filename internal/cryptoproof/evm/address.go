@@ -16,6 +16,12 @@ import (
 // case must match the checksum; all-lowercase and all-uppercase addresses are
 // accepted as non-checksummed forms. The zero address is rejected.
 func (a *Adapter) ValidateAddress(address string) error {
+	return ValidateAddress(address)
+}
+
+// ValidateAddress validates an EVM address with the same checksum/zero-address
+// rules as Adapter.ValidateAddress. It is safe to call without an adapter.
+func ValidateAddress(address string) error {
 	_, err := normalizeAddress(address)
 	return err
 }

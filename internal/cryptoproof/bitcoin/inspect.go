@@ -161,7 +161,7 @@ func (a *Adapter) Inspect(ctx context.Context, req impactproof.InspectRequest) (
 	if err := validateBitcoinAddress(req.Address, params); err != nil {
 		return zero, err
 	}
-	expectedChain, err := a.expectedChainFor(req.Network)
+	expectedChain, err := a.expectedChainForNetwork(ctx, req.EngagementID, req.Network)
 	if err != nil {
 		return zero, err
 	}

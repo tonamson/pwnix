@@ -46,14 +46,17 @@ const (
 var cryptoAPITestNow = time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 
 type fakeCryptoAPIAdapter struct {
-	mu           sync.Mutex
-	chain        impactproof.Chain
-	snapshot     impactproof.WalletSnapshot
-	inspectErr   error
-	planSweepErr error
-	inspectCalls int
-	planCalls    int
-	signCalls    int
+	mu             sync.Mutex
+	chain          impactproof.Chain
+	snapshot       impactproof.WalletSnapshot
+	inspectErr     error
+	planSweepErr   error
+	signErr        error
+	signRaw        []byte
+	inspectCalls   int
+	planCalls      int
+	signCalls      int
+	broadcastCalls int
 }
 
 func (f *fakeCryptoAPIAdapter) Chain() impactproof.Chain {
@@ -139,14 +142,27 @@ func (f *fakeCryptoAPIAdapter) PlanSweep(_ context.Context, req impactproof.Swee
 	}, nil
 }
 
-func (f *fakeCryptoAPIAdapter) Sign(context.Context, impactproof.SweepPlan, impactproof.KeyMaterial) (impactproof.SignedTransaction, error) {
+func (f *fakeCryptoAPIAdapter) Sign(_ context.Context, plan impactproof.SweepPlan, _ impactproof.KeyMaterial) (impactproof.SignedTransaction, error) {
 	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.signCalls++
-	f.mu.Unlock()
-	return impactproof.SignedTransaction{}, errors.New("fake signer not configured")
+	if f.signErr != nil {
+		return impactproof.SignedTransaction{}, f.signErr
+	}
+	raw := append([]byte(nil), f.signRaw...)
+	if len(raw) == 0 {
+		raw = []byte("signed-dry-run-raw-" + plan.ID)
+	}
+	return impactproof.SignedTransaction{
+		Raw: raw, Hash: "0x" + strings.Repeat("ab", 32),
+		NonceOrBlockhash: "0", FeeAtomic: "0", IntentHash: plan.IntentHash,
+	}, nil
 }
 
 func (f *fakeCryptoAPIAdapter) Broadcast(context.Context, impactproof.SignedTransaction) (impactproof.TxHash, error) {
+	f.mu.Lock()
+	f.broadcastCalls++
+	f.mu.Unlock()
 	return "", errors.New("fake broadcaster not configured")
 }
 
@@ -172,6 +188,7 @@ type cryptoAPIEnv struct {
 	auth       *Auth
 	token      string
 	readToken  string
+	writeToken string
 	noPermTkn  string
 	rawToken   string
 	evidenceRd string
@@ -286,6 +303,9 @@ func newCryptoAPIServer(t *testing.T) *cryptoAPIEnv {
 	impactSvc := &impactproof.Service{
 		Store: st, Executor: executor, Approvals: approvals, Evidence: ev,
 		Now: nowFn, Actor: "operator",
+		KeyProvider: func(context.Context, domain.CryptoProofRun, impactproof.SweepPlan) (impactproof.KeyMaterial, error) {
+			return impactproof.KeyMaterial{Format: "evm_private_key", Bytes: []byte("test-key-bytes")}, nil
+		},
 	}
 	q := queue.NewSQLite(st.DB(), queue.WithClock(nowFn))
 	runEngine := engine.New(engine.Config{
@@ -296,6 +316,8 @@ func newCryptoAPIServer(t *testing.T) *cryptoAPIEnv {
 	auth := NewAuth(token)
 	readToken := "crypto-api-scoped-read-token-0123456789abcdef"
 	require.NoError(t, auth.AddScopedTokenFor(readToken, "scoped-reader", "crypto:read"))
+	writeToken := "crypto-api-scoped-write-token-0123456789abcdef"
+	require.NoError(t, auth.AddScopedTokenFor(writeToken, "scoped-writer", PermissionCryptoWrite))
 	noPermTkn := "crypto-api-scoped-no-perm-token-0123456789"
 	require.NoError(t, auth.AddScopedTokenFor(noPermTkn, "scoped-none"))
 	rawToken := "crypto-api-scoped-raw-token-0123456789abcdef"
@@ -324,7 +346,7 @@ func newCryptoAPIServer(t *testing.T) *cryptoAPIEnv {
 		t: t, ctx: ctx, now: now, nowFn: nowFn, dir: dir,
 		st: st, art: art, sealer: sealer, redactor: redactor, ev: ev,
 		approvals: approvals, adapter: adapter, impact: impactSvc,
-		eng: runEngine, auth: auth, token: token, readToken: readToken,
+		eng: runEngine, auth: auth, token: token, readToken: readToken, writeToken: writeToken,
 		noPermTkn: noPermTkn, rawToken: rawToken, evidenceRd: evidenceRd,
 		ts: ts, engRow: engRow, dest: dest, finding: finding, capture: capture,
 		rawKey: cryptoAPIRawKey,
@@ -649,6 +671,42 @@ func TestCryptoAPIAuthOwnershipAndStrictJSON(t *testing.T) {
 	})
 	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
 
+	// Scoped evidence:read token may list engagement evidence metadata but is
+	// denied crypto proof/settings/config routes (default deny).
+	resp, data = env.doToken(env.evidenceRd, http.MethodGet, "/api/v1/engagements/"+env.engRow.ID+"/evidence", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.NotContains(t, string(data), cryptoAPIRawKey)
+	for _, path := range []string{
+		"/api/v1/crypto-proofs/missing",
+		"/api/v1/settings/crypto",
+		"/api/v1/engagements/" + env.engRow.ID + "/crypto-config",
+		"/api/v1/crypto/capabilities?engagement_id=" + env.engRow.ID,
+	} {
+		resp, data = env.doToken(env.evidenceRd, http.MethodGet, path, nil)
+		require.Equal(t, http.StatusForbidden, resp.StatusCode, path+": "+string(data))
+	}
+
+	// crypto:read token may read settings/config/capabilities but cannot write;
+	// crypto:write token may update settings without the confirm phrase when
+	// disabling mainnet.
+	for _, path := range []string{
+		"/api/v1/settings/crypto",
+		"/api/v1/engagements/" + env.engRow.ID + "/crypto-config",
+		"/api/v1/engagements/" + env.engRow.ID + "/crypto-destinations",
+		"/api/v1/crypto/capabilities?engagement_id=" + env.engRow.ID,
+	} {
+		resp, data = env.doToken(env.readToken, http.MethodGet, path, nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode, path+": "+string(data))
+	}
+	resp, data = env.doToken(env.readToken, http.MethodPut, "/api/v1/settings/crypto", map[string]any{"mainnet_enabled": false})
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+	resp, data = env.doToken(env.readToken, http.MethodPut, "/api/v1/engagements/"+env.engRow.ID+"/crypto-config", map[string]any{"default_network": "lab_local"})
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+	resp, data = env.doToken(env.writeToken, http.MethodPut, "/api/v1/settings/crypto", map[string]any{"mainnet_enabled": false})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	resp, data = env.doToken(env.writeToken, http.MethodPut, "/api/v1/engagements/"+env.engRow.ID+"/crypto-config", map[string]any{"default_network": "lab_local"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+
 	// Strict JSON: unknown/actor fields and malformed bodies are rejected.
 	resp, data = env.doRaw(http.MethodPost, "/api/v1/engagements/"+env.engRow.ID+"/crypto-proofs", env.token,
 		`{"kind":"lab_sweep","chain":"evm","source_kind":"lab","actor":"forged"}`)
@@ -762,6 +820,64 @@ func TestCryptoAPIAuthOwnershipAndStrictJSON(t *testing.T) {
 	}
 }
 
+func TestCryptoAPISignOnlyPreviewNoBroadcast(t *testing.T) {
+	env := newCryptoAPIServer(t)
+
+	created := env.createProofViaAPI()
+	proofID := fmt.Sprint(created["proof_id"])
+	resp, data := env.do(http.MethodPost, "/api/v1/crypto-proofs/"+proofID+"/preview/sign", nil)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Contains(t, string(data), "crypto_proof_not_ready")
+
+	preview := env.previewProofViaAPI(proofID)
+	planID := fmt.Sprint(preview["plan_id"])
+	require.NotEmpty(t, planID)
+	require.Equal(t, 0, env.adapter.broadcastCalls)
+
+	resp, data = env.do(http.MethodPost, "/api/v1/crypto-proofs/"+proofID+"/preview/sign", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	signed := mustJSONBody(t, data)
+	require.Equal(t, true, signed["sign_only"])
+	require.Equal(t, true, signed["dry_run"])
+	transferState := signed["transfer_state"].(map[string]any)
+	require.Equal(t, "signed", transferState["status"])
+	require.Equal(t, "dry_run", transferState["skip_reason"])
+	require.Empty(t, transferState["tx_hash"])
+	transferID := fmt.Sprint(signed["transfer_id"])
+	require.NotEmpty(t, transferID)
+	require.Equal(t, 1, env.adapter.signCalls)
+	require.Equal(t, 0, env.adapter.broadcastCalls, "sign-only preview must never broadcast")
+
+	stored, err := env.st.GetCryptoTransfer(env.ctx, transferID)
+	require.NoError(t, err)
+	require.Equal(t, domain.TransferSigned, stored.Status)
+	require.Equal(t, "dry_run", stored.SkipReason)
+	require.Empty(t, stored.TxHash)
+	require.NotEmpty(t, stored.EvidenceID)
+	require.NotEmpty(t, stored.SignedTxSHA256)
+
+	// Repeated sign-only preview is idempotent and uses the existing dry-run.
+	resp, data = env.do(http.MethodPost, "/api/v1/crypto-proofs/"+proofID+"/preview", map[string]any{"sign_only": true})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	again := mustJSONBody(t, data)
+	require.Equal(t, transferID, fmt.Sprint(again["transfer_id"]))
+	require.Equal(t, 1, env.adapter.signCalls)
+	require.Equal(t, 0, env.adapter.broadcastCalls)
+
+	// Once approved, normal preview is rejected before any RPC/plan creation.
+	approvedID, _, _, _, _ := env.approvedLabProofViaAPI()
+	plansBefore, err := env.st.ListCryptoSweepPlansByProofRun(env.ctx, approvedID)
+	require.NoError(t, err)
+	inspectBefore := env.adapter.inspectCalls
+	resp, data = env.do(http.MethodPost, "/api/v1/crypto-proofs/"+approvedID+"/preview", nil)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Contains(t, string(data), "crypto_proof_not_editable")
+	plansAfter, err := env.st.ListCryptoSweepPlansByProofRun(env.ctx, approvedID)
+	require.NoError(t, err)
+	require.Len(t, plansAfter, len(plansBefore), "rejected preview must not create an orphan plan")
+	require.Equal(t, inspectBefore, env.adapter.inspectCalls, "rejected preview must not issue RPC inspection")
+}
+
 func TestMainnetExecuteRequiresTwoApprovals(t *testing.T) {
 	env := newCryptoAPIServer(t)
 
@@ -788,6 +904,8 @@ func TestMainnetExecuteRequiresTwoApprovals(t *testing.T) {
 	proofID := "proof-mainnet-two-key"
 	intent := "sha256:" + strings.Repeat("a", 64)
 	planHash := "sha256:" + strings.Repeat("b", 64)
+	toolHashA := "sha256:" + strings.Repeat("d", 64)
+	impactHashA := "sha256:" + strings.Repeat("e", 64)
 	proof := domain.CryptoProofRun{
 		ID: proofID, EngagementID: env.engRow.ID, Kind: domain.ProofLiveSweep,
 		Status: domain.ProofApproved, Chain: domain.ChainEVM, Network: domain.NetworkMainnet,
@@ -795,36 +913,105 @@ func TestMainnetExecuteRequiresTwoApprovals(t *testing.T) {
 		KeyFindingID: env.finding.ID, WalletAddress: cryptoAPIFromAddress,
 		DestinationID: env.dest.ID, DestinationAddress: env.dest.Address,
 		LabProofRunID: "lab-proof-1", IntentHash: intent, PlanHash: planHash,
-		ResultJSON: `{"approval_tool_id":"appr-tool-mainnet","tool_approval_hash":"` + "sha256:" + strings.Repeat("d", 64) + `"}`,
+		ResultJSON: "{}",
 		CreatedBy:  "operator", ApprovedBy: "operator", CreatedAt: env.now, UpdatedAt: env.now,
 	}
 	require.NoError(t, env.st.CreateCryptoProofRun(env.ctx, proof))
+	seedConsumed := func(id string, kind domain.ApprovalKind, hash string) {
+		t.Helper()
+		_, rerr := env.approvals.Request(env.ctx, approval.RequestInput{
+			ID: id, EngagementID: env.engRow.ID, ApprovalKind: kind,
+			Description: "mainnet api approval", Risk: "critical",
+			ProposedActionJSON: "{}", InvocationHash: hash,
+		})
+		require.NoError(t, rerr)
+		_, derr := env.approvals.Decide(env.ctx, id, domain.ApprovalApproved, "owner approved")
+		require.NoError(t, derr)
+		_, cerr := env.approvals.Consume(env.ctx, id, hash, "operator", "crypto_proof:"+id)
+		require.NoError(t, cerr)
+	}
+	seedApprovedOnly := func(id string, kind domain.ApprovalKind, hash string) {
+		t.Helper()
+		_, rerr := env.approvals.Request(env.ctx, approval.RequestInput{
+			ID: id, EngagementID: env.engRow.ID, ApprovalKind: kind,
+			Description: "unconsumed approval", Risk: "critical",
+			ProposedActionJSON: "{}", InvocationHash: hash,
+		})
+		require.NoError(t, rerr)
+		_, derr := env.approvals.Decide(env.ctx, id, domain.ApprovalApproved, "owner approved")
+		require.NoError(t, derr)
+	}
+	setResult := func(toolID, toolHash, impactID, impactHash string) {
+		t.Helper()
+		obj := map[string]any{
+			"approval_tool_id": toolID, "tool_approval_hash": toolHash,
+		}
+		if impactID != "" || impactHash != "" {
+			obj["approval_confirmation_id"] = impactID
+			obj["impact_approval_hash"] = impactHash
+		}
+		data, merr := json.Marshal(obj)
+		require.NoError(t, merr)
+		proof.ResultJSON = string(data)
+		proof.UpdatedAt = env.now
+		require.NoError(t, env.st.UpdateCryptoProofRun(env.ctx, proof))
+	}
+	execute := func() (*http.Response, []byte) {
+		t.Helper()
+		return env.do(http.MethodPost, "/api/v1/crypto-proofs/"+proofID+"/execute", map[string]any{
+			"intent_hash": intent,
+		})
+	}
 
-	resp, data = env.do(http.MethodPost, "/api/v1/crypto-proofs/"+proofID+"/execute", map[string]any{
-		"intent_hash": intent,
-	})
+	// A real consumed tool_invocation approval without impact_confirmation is
+	// rejected for live mainnet.
+	seedConsumed("appr-tool-only", domain.ApprovalKindToolInvocation, toolHashA)
+	setResult("appr-tool-only", toolHashA, "", "")
+	resp, data = execute()
 	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
 	require.Contains(t, string(data), "crypto_impact_confirmation_required")
 
-	// Same id used for both approvals must fail closed.
-	proof.ResultJSON = `{"approval_tool_id":"appr-both","tool_approval_hash":"` + "sha256:" + strings.Repeat("d", 64) + `","approval_confirmation_id":"appr-both","impact_approval_hash":"` + "sha256:" + strings.Repeat("e", 64) + `"}`
-	proof.UpdatedAt = env.now
-	require.NoError(t, env.st.UpdateCryptoProofRun(env.ctx, proof))
-	resp, data = env.do(http.MethodPost, "/api/v1/crypto-proofs/"+proofID+"/execute", map[string]any{
-		"intent_hash": intent,
-	})
+	// Fabricated approval IDs not present in the DB fail closed.
+	setResult("appr-missing-tool", toolHashA, "appr-missing-impact", impactHashA)
+	resp, data = execute()
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Contains(t, string(data), "crypto_tool_approval_required")
+
+	// Same approval id used for both kinds fails closed after the tool record
+	// validates.
+	setResult("appr-tool-only", toolHashA, "appr-tool-only", toolHashA)
+	resp, data = execute()
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Contains(t, string(data), "crypto_approval_mismatch")
+
+	// Approved-but-unconsumed impact approval fails closed.
+	seedApprovedOnly("appr-impact-unconsumed", domain.ApprovalKindImpactConfirmation, impactHashA)
+	setResult("appr-tool-only", toolHashA, "appr-impact-unconsumed", impactHashA)
+	resp, data = execute()
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.NotContains(t, string(data), "approval_consumed")
+
+	// Unconsumed tool approval fails closed too.
+	seedApprovedOnly("appr-tool-unconsumed", domain.ApprovalKindToolInvocation, toolHashA)
+	setResult("appr-tool-unconsumed", toolHashA, "", "")
+	resp, data = execute()
 	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
 
-	// Distinct impact_confirmation + tool_invocation approvals allow execute.
-	proof.ResultJSON = `{"approval_tool_id":"appr-tool-mainnet","tool_approval_hash":"` + "sha256:" + strings.Repeat("d", 64) + `","approval_confirmation_id":"appr-impact-mainnet","impact_approval_hash":"` + "sha256:" + strings.Repeat("e", 64) + `"}`
-	proof.UpdatedAt = env.now
-	require.NoError(t, env.st.UpdateCryptoProofRun(env.ctx, proof))
-	resp, data = env.do(http.MethodPost, "/api/v1/crypto-proofs/"+proofID+"/execute", map[string]any{
-		"intent_hash": intent,
-	})
+	// Distinct, approved and consumed impact_confirmation + tool_invocation
+	// approvals allow execute; replay of execute is idempotent.
+	toolHashB := "sha256:" + strings.Repeat("f", 64)
+	impactHashB := "sha256:" + strings.Repeat("1", 64)
+	seedConsumed("appr-tool-mainnet", domain.ApprovalKindToolInvocation, toolHashB)
+	seedConsumed("appr-impact-mainnet", domain.ApprovalKindImpactConfirmation, impactHashB)
+	setResult("appr-tool-mainnet", toolHashB, "appr-impact-mainnet", impactHashB)
+	resp, data = execute()
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
 	firstJob := fmt.Sprint(mustJSONBody(t, data)["job_id"])
 	require.NotEmpty(t, firstJob)
+	resp, data = execute()
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+	require.Equal(t, firstJob, fmt.Sprint(mustJSONBody(t, data)["job_id"]))
+	require.Equal(t, 1, env.st.JobCountByKind(env.ctx, engine.JobKindCryptoProof))
 }
 
 func TestSettingsMainnetConfirmationAndNoSecrets(t *testing.T) {
@@ -927,10 +1114,22 @@ func TestDestinationCRUDValidation(t *testing.T) {
 		{"chain": "cosmos", "address": cryptoAPISecondTo},
 		{"chain": "evm", "address": "not-an-address"},
 		{"chain": "evm", "address": "0x0000000000000000000000000000000000000000"},
+		{"chain": "solana", "address": "0OIl"},
+		{"chain": "solana", "address": "short"},
+		{"chain": "bitcoin", "address": "not-a-bitcoin-address"},
 		{"chain": "evm", "address": cryptoAPISecondTo, "registered_by": "spoofed"},
 	} {
 		resp, data = env.do(http.MethodPost, "/api/v1/engagements/"+env.engRow.ID+"/crypto-destinations", body)
 		require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	}
+	// Real Solana base58 pubkey and Bitcoin addresses pass chain-specific
+	// validation.
+	for _, valid := range []map[string]any{
+		{"chain": "solana", "address": "11111111111111111111111111111111", "label": "sol custody"},
+		{"chain": "bitcoin", "address": "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", "label": "btc custody"},
+	} {
+		resp, data = env.do(http.MethodPost, "/api/v1/engagements/"+env.engRow.ID+"/crypto-destinations", valid)
+		require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
 	}
 	resp, data = env.do(http.MethodPost, "/api/v1/engagements/"+env.engRow.ID+"/crypto-destinations", map[string]any{
 		"chain": "evm", "address": cryptoAPISecondTo, "label": "duplicate",

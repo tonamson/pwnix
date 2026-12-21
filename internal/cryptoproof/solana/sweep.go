@@ -149,12 +149,16 @@ func (a *Adapter) VerifierMode(ctx context.Context, network impactproof.Network)
 	return a.verifierMode(ctx, network)
 }
 
-func (a *Adapter) verifyGenesis(ctx context.Context, rpc cryptoproof.JSONRPC) error {
+func (a *Adapter) verifyGenesis(ctx context.Context, rpc cryptoproof.JSONRPC, network impactproof.Network) error {
+	expected, err := a.expectedGenesisFor(ctx, solanaEngagementIDFromContext(ctx), network)
+	if err != nil {
+		return err
+	}
 	var genesis string
 	if err := rpc.Call(ctx, "getGenesisHash", nil, &genesis); err != nil {
 		return fmt.Errorf("%w: %v", impactproof.ErrInspectionIncomplete, err)
 	}
-	if strings.TrimSpace(genesis) != strings.TrimSpace(a.cfg.ExpectedGenesis) {
+	if strings.TrimSpace(genesis) != strings.TrimSpace(expected) {
 		return fmt.Errorf("solana: rpc genesis hash does not match expected genesis")
 	}
 	return nil
@@ -529,8 +533,11 @@ func (a *Adapter) PlanSweep(ctx context.Context, req impactproof.SweepRequest) (
 	if req.Intent.ToAddress != req.Destination {
 		return zero, fmt.Errorf("%w: request destination does not match intent", impactproof.ErrIntentMismatch)
 	}
-	if req.Intent.Network == impactproof.NetworkMainnet && !a.cfg.MainnetEnabled {
+	if req.Intent.Network == impactproof.NetworkMainnet && !a.mainnetEnabled(ctx, solanaEngagementIDFromContext(ctx)) {
 		return zero, fmt.Errorf("solana: mainnet is disabled by default; explicit enablement required")
+	}
+	if _, gerr := a.expectedGenesisFor(ctx, solanaEngagementIDFromContext(ctx), req.Intent.Network); gerr != nil {
+		return zero, gerr
 	}
 	policy, err := impactproof.NormalizeFeePolicy(req.FeePolicy)
 	if err != nil {
@@ -541,7 +548,7 @@ func (a *Adapter) PlanSweep(ctx context.Context, req impactproof.SweepRequest) (
 		return zero, err
 	}
 	defer closeRPC()
-	if err := a.verifyGenesis(ctx, rpc); err != nil {
+	if err := a.verifyGenesis(ctx, rpc, req.Intent.Network); err != nil {
 		return zero, err
 	}
 	var tokenAccountRent uint64
@@ -866,14 +873,16 @@ func (a *Adapter) Sign(ctx context.Context, plan impactproof.SweepPlan, material
 		return zero, err
 	}
 	ctxAdapter := impactproof.WithAdapterContext(ctx, impactproof.AdapterContext{
-		Chain: impactproof.ChainSolana, Network: plan.Network,
+		EngagementID: solanaEngagementIDFromContext(ctx),
+		Chain:        impactproof.ChainSolana,
+		Network:      plan.Network,
 	})
 	rpc, closeRPC, err := a.openSweepRPC(ctxAdapter, plan.Network, cryptoproof.EndpointExecution)
 	if err != nil {
 		return zero, err
 	}
 	defer closeRPC()
-	if err := a.verifyGenesis(ctxAdapter, rpc); err != nil {
+	if err := a.verifyGenesis(ctxAdapter, rpc, plan.Network); err != nil {
 		return zero, err
 	}
 	blockhashStr, err := a.getLatestBlockhash(ctxAdapter, rpc)
@@ -1317,7 +1326,7 @@ func (a *Adapter) Broadcast(ctx context.Context, signed impactproof.SignedTransa
 		return "", err
 	}
 	defer closeRPC()
-	if err := a.verifyGenesis(ctx, rpc); err != nil {
+	if err := a.verifyGenesis(ctx, rpc, network); err != nil {
 		return "", err
 	}
 	b64 := base64.StdEncoding.EncodeToString(signed.Raw)
@@ -1467,7 +1476,7 @@ func (a *Adapter) Receipt(ctx context.Context, hash impactproof.TxHash) (impactp
 		return impactproof.TxReceipt{}, err
 	}
 	defer closeRPC()
-	if err := a.verifyGenesis(ctx, rpc); err != nil {
+	if err := a.verifyGenesis(ctx, rpc, network); err != nil {
 		return impactproof.TxReceipt{}, err
 	}
 	fetched, err := fetchSolanaReceiptRaw(ctx, rpc, string(hash))
@@ -1545,7 +1554,7 @@ func (a *Adapter) VerifyTransaction(ctx context.Context, req impactproof.VerifyT
 		return zero, err
 	}
 	defer closeRPC()
-	if err := a.verifyGenesis(ctx, rpc); err != nil {
+	if err := a.verifyGenesis(ctx, rpc, req.Network); err != nil {
 		return zero, err
 	}
 	fetched, err := fetchSolanaReceiptRaw(ctx, rpc, req.TxHash)

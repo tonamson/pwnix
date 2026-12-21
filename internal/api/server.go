@@ -135,9 +135,8 @@ type Deps struct {
 	ToolProfileVerifier ToolProfileVerifier
 	MITMSessionManager  MITMSessionManager
 
-	// V5 crypto proof API raw-evidence/settings/proof dependencies. Nil
-	// dependencies fail closed (503) on the routes that require them; no route
-	// treats a nil dependency as success.
+	// V5 crypto proof API raw-evidence/settings/proof dependencies (nil fails
+	// closed with 503).
 	Evidence       *evidence.Service
 	ImpactProof    *impactproof.Service
 	CryptoEngine   CryptoProofEnqueuer
@@ -380,6 +379,7 @@ func New(deps Deps) *Server {
 			pr.Get("/{proofID}/transfers", s.listCryptoProofTransfers)
 			pr.Get("/{proofID}/status", s.getCryptoProofStatus)
 			pr.Post("/{proofID}/preview", s.previewCryptoProof)
+			pr.Post("/{proofID}/preview/sign", s.signPreviewCryptoProof)
 			pr.Post("/{proofID}/approvals", s.requestCryptoProofApprovals)
 			pr.Post("/{proofID}/approve", s.approveCryptoProof)
 			pr.Post("/{proofID}/execute", s.executeCryptoProof)

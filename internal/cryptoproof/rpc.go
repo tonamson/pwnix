@@ -91,6 +91,39 @@ func (p StaticEndpointProvider) Resolve(context.Context, string, impactproof.Cha
 	return p.Endpoint, nil
 }
 
+// ResolveProviderEndpoint resolves an engagement/chain/network/kind endpoint
+// from provider, deriving the engagement ID from ctx or AdapterContext when not
+// passed explicitly. Missing provider/engagement/endpoint fails closed with
+// ErrRPCNotConfigured and never returns a fabricated default endpoint.
+func ResolveProviderEndpoint(ctx context.Context, provider EndpointProvider, engagementID string, chain impactproof.Chain, network impactproof.Network, kind EndpointKind) (Endpoint, error) {
+	if provider == nil {
+		return Endpoint{}, fmt.Errorf("%w: endpoint provider is not configured", ErrRPCNotConfigured)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	engagementID = strings.TrimSpace(engagementID)
+	if engagementID == "" {
+		engagementID = EngagementIDFromContext(ctx)
+	}
+	if engagementID == "" {
+		if ac, ok := impactproof.AdapterContextFromContext(ctx); ok {
+			engagementID = strings.TrimSpace(ac.EngagementID)
+		}
+	}
+	if engagementID != "" && EngagementIDFromContext(ctx) == "" {
+		ctx = WithEngagementID(ctx, engagementID)
+	}
+	if err := ctx.Err(); err != nil {
+		return Endpoint{}, err
+	}
+	ep, err := provider.Resolve(ctx, engagementID, chain, network, kind)
+	if err != nil {
+		return Endpoint{}, fmt.Errorf("%w: endpoint resolution failed", ErrRPCNotConfigured)
+	}
+	return ep, nil
+}
+
 // JSONRPC is the minimal JSON-RPC 2.0 client contract used by inspectors.
 type JSONRPC interface {
 	Call(ctx context.Context, method string, params any, out any) error

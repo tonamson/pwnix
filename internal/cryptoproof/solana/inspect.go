@@ -151,8 +151,12 @@ func (a *Adapter) Inspect(ctx context.Context, req impactproof.InspectRequest) (
 	if err := validateSolanaAddress(req.Address); err != nil {
 		return zero, err
 	}
-	if req.Network == impactproof.NetworkMainnet && !a.cfg.MainnetEnabled {
+	if req.Network == impactproof.NetworkMainnet && !a.mainnetEnabled(ctx, req.EngagementID) {
 		return zero, fmt.Errorf("solana: mainnet is disabled by default; explicit enablement required")
+	}
+	expectedGenesis, err := a.expectedGenesisFor(ctx, req.EngagementID, req.Network)
+	if err != nil {
+		return zero, err
 	}
 	maxCalls, err := a.resolveMaxCalls(req.MaxCalls)
 	if err != nil {
@@ -175,7 +179,7 @@ func (a *Adapter) Inspect(ctx context.Context, req impactproof.InspectRequest) (
 	if err := budget.Call(inspectCtx, "getGenesisHash", nil, &genesis); err != nil {
 		return zero, incompleteErr(err)
 	}
-	if strings.TrimSpace(genesis) != a.cfg.ExpectedGenesis {
+	if strings.TrimSpace(genesis) != expectedGenesis {
 		return zero, fmt.Errorf("solana: rpc genesis hash does not match expected genesis")
 	}
 

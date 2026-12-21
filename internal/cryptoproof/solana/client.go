@@ -4,6 +4,7 @@ package solana
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -33,9 +34,12 @@ type Config struct {
 	VerifierEndpointProvider cryptoproof.EndpointProvider
 	VerifierRPC              string
 	VerifierRPCClient        cryptoproof.JSONRPC
-	Timeout                  time.Duration
-	MaxCalls                 int
-	Now                      func() time.Time
+	// MainnetEnabledFunc optionally supplies per-engagement runtime mainnet
+	// enablement instead of the static process default.
+	MainnetEnabledFunc func(ctx context.Context, engagementID string) bool
+	Timeout            time.Duration
+	MaxCalls           int
+	Now                func() time.Time
 }
 
 // Adapter implements impactproof.ChainAdapter for Solana.
@@ -50,7 +54,7 @@ var _ impactproof.TransactionVerifier = (*Adapter)(nil)
 
 func New(cfg Config) (*Adapter, error) {
 	cfg.ExpectedGenesis = strings.TrimSpace(cfg.ExpectedGenesis)
-	if cfg.ExpectedGenesis == "" {
+	if cfg.ExpectedGenesis == "" && cfg.EndpointProvider == nil {
 		return nil, fmt.Errorf("solana: expected genesis hash is required")
 	}
 	if cfg.RPCClient == nil && cfg.EndpointProvider == nil && cfg.RPC == "" {
@@ -77,6 +81,55 @@ func (a *Adapter) Networks() []impactproof.Network {
 		impactproof.NetworkTestnet,
 		impactproof.NetworkMainnet,
 	}
+}
+
+func solanaEngagementIDFromContext(ctx context.Context) string {
+	if id := cryptoproof.EngagementIDFromContext(ctx); id != "" {
+		return id
+	}
+	if ac, ok := impactproof.AdapterContextFromContext(ctx); ok {
+		return strings.TrimSpace(ac.EngagementID)
+	}
+	return ""
+}
+
+func (a *Adapter) mainnetEnabled(ctx context.Context, engagementID string) bool {
+	if a == nil {
+		return false
+	}
+	if a.cfg.MainnetEnabledFunc != nil {
+		return a.cfg.MainnetEnabledFunc(ctx, engagementID)
+	}
+	return a.cfg.MainnetEnabled
+}
+
+// expectedGenesisFor resolves the expected Solana genesis hash for the
+// requested network. When an EndpointProvider is configured it is authoritative
+// and must carry a non-empty GenesisHash (or expected_chain_id via ChainID);
+// missing configuration fails closed before any RPC call.
+func (a *Adapter) expectedGenesisFor(ctx context.Context, engagementID string, network impactproof.Network) (string, error) {
+	if a == nil {
+		return "", errors.New("solana: adapter is not configured")
+	}
+	if a.cfg.EndpointProvider != nil {
+		ep, err := cryptoproof.ResolveProviderEndpoint(ctx, a.cfg.EndpointProvider, engagementID, impactproof.ChainSolana, network, cryptoproof.EndpointExecution)
+		if err != nil {
+			return "", err
+		}
+		genesis := strings.TrimSpace(ep.GenesisHash)
+		if genesis == "" {
+			genesis = strings.TrimSpace(ep.ChainID)
+		}
+		if genesis == "" {
+			return "", fmt.Errorf("solana: endpoint expected genesis hash is not configured for %s", network)
+		}
+		return genesis, nil
+	}
+	genesis := strings.TrimSpace(a.cfg.ExpectedGenesis)
+	if genesis == "" {
+		return "", fmt.Errorf("solana: expected genesis hash is required")
+	}
+	return genesis, nil
 }
 
 func (a *Adapter) nowUTC() time.Time {

@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,6 +18,9 @@ import (
 
 	"pwnix/internal/approval"
 	"pwnix/internal/cryptoproof"
+	"pwnix/internal/cryptoproof/bitcoin"
+	"pwnix/internal/cryptoproof/evm"
+	"pwnix/internal/cryptoproof/solana"
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
 	"pwnix/internal/impactproof"
@@ -300,6 +302,38 @@ func (s *Server) saveCryptoGlobalState(ctx context.Context, state cryptoGlobalSt
 	return s.deps.Store.PutSetting(ctx, cryptoGlobalSettingsKey, string(data), now)
 }
 
+func (s *Server) snapshotEngagementCryptoConfigs(ctx context.Context) ([]domain.CryptoProofConfig, error) {
+	if s.deps.Store == nil {
+		return nil, errors.New("store is not configured")
+	}
+	engagements, err := s.deps.Store.ListEngagements(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]domain.CryptoProofConfig, 0, len(engagements))
+	for _, eng := range engagements {
+		cfg, gerr := s.deps.Store.GetCryptoProofConfig(ctx, eng.ID)
+		if gerr != nil {
+			if errors.Is(gerr, store.ErrNotFound) {
+				continue
+			}
+			return nil, gerr
+		}
+		out = append(out, *cfg)
+	}
+	return out, nil
+}
+
+func (s *Server) restoreEngagementCryptoConfigs(ctx context.Context, configs []domain.CryptoProofConfig) error {
+	var firstErr error
+	for _, cfg := range configs {
+		if err := s.deps.Store.UpsertCryptoProofConfig(ctx, cfg); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
 func (s *Server) syncEngagementMainnetFlag(ctx context.Context, enabled bool, actor string, now time.Time) error {
 	if s.deps.Store == nil {
 		return errors.New("store is not configured")
@@ -419,15 +453,30 @@ func (s *Server) updateCryptoSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	now := s.v4Now()
 	actor := requestActor(r)
-	if err := s.saveCryptoGlobalState(r.Context(), state, actor, now); err != nil {
-		writeError(w, http.StatusInternalServerError, "internal_error", "failed to store crypto settings")
-		return
+	var configSnapshot []domain.CryptoProofConfig
+	restoreConfigs := func() error {
+		if len(configSnapshot) == 0 {
+			return nil
+		}
+		return s.restoreEngagementCryptoConfigs(r.Context(), configSnapshot)
 	}
 	if req.MainnetEnabled != nil {
+		snapshot, serr := s.snapshotEngagementCryptoConfigs(r.Context())
+		if serr != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error", "failed to snapshot crypto mainnet state")
+			return
+		}
+		configSnapshot = snapshot
 		if err := s.syncEngagementMainnetFlag(r.Context(), state.MainnetEnabled, actor, now); err != nil {
+			_ = restoreConfigs()
 			writeError(w, http.StatusInternalServerError, "internal_error", "failed to synchronize crypto mainnet state")
 			return
 		}
+	}
+	if err := s.saveCryptoGlobalState(r.Context(), state, actor, now); err != nil {
+		_ = restoreConfigs()
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to store crypto settings")
+		return
 	}
 	state.UpdatedBy = actor
 	state.UpdatedAt = now
@@ -906,12 +955,6 @@ func (s *Server) applyCryptoRPCEndpoints(ctx context.Context, engagementID strin
 	return nil
 }
 
-var (
-	cryptoEVMAddressRE     = regexp.MustCompile(`^0x[0-9a-fA-F]{40}$`)
-	cryptoSolanaAddressRE  = regexp.MustCompile(`^[1-9A-HJ-NP-Za-km-z]{32,44}$`)
-	cryptoBitcoinAddressRE = regexp.MustCompile(`^[A-Za-z0-9]{14,90}$`)
-)
-
 func validateCryptoDestinationAddress(chain domain.Chain, address string) error {
 	address = strings.TrimSpace(address)
 	if address == "" || len(address) > 256 || containsCryptoControl(address) {
@@ -919,22 +962,14 @@ func validateCryptoDestinationAddress(chain domain.Chain, address string) error 
 	}
 	switch chain {
 	case domain.ChainEVM:
-		if !cryptoEVMAddressRE.MatchString(address) ||
-			strings.EqualFold(address, "0x0000000000000000000000000000000000000000") {
-			return errors.New("invalid evm address")
-		}
+		return evm.ValidateAddress(address)
 	case domain.ChainSolana:
-		if !cryptoSolanaAddressRE.MatchString(address) {
-			return errors.New("invalid solana address")
-		}
+		return solana.ValidateAddress(address)
 	case domain.ChainBitcoin:
-		if !cryptoBitcoinAddressRE.MatchString(address) {
-			return errors.New("invalid bitcoin address")
-		}
+		return bitcoin.ValidateDestinationAddress(address)
 	default:
 		return errors.New("invalid chain")
 	}
-	return nil
 }
 
 func (s *Server) activeCryptoDestinations(ctx context.Context, engagementID string) ([]domain.CryptoDestination, error) {
@@ -1592,6 +1627,11 @@ func (s *Server) getCryptoProofStatus(w http.ResponseWriter, r *http.Request) {
 	if len(plans) > 0 {
 		latestPlanID = plans[len(plans)-1].ID
 	}
+	evidenceRefs := parseJSONStringArray(proof.EvidenceRefsJSON)
+	cleanRefs := make([]string, 0, len(evidenceRefs))
+	for _, ref := range evidenceRefs {
+		cleanRefs = append(cleanRefs, s.cryptoRedactText(ref))
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"proof_id":        proof.ID,
 		"engagement_id":   proof.EngagementID,
@@ -1608,7 +1648,7 @@ func (s *Server) getCryptoProofStatus(w http.ResponseWriter, r *http.Request) {
 		"failed_count":    failed,
 		"verifier_status": s.cryptoRedactText(proof.VerifierStatus),
 		"skip_reason":     s.cryptoRedactText(proof.SkipReason),
-		"evidence_refs":   parseJSONStringArray(proof.EvidenceRefsJSON),
+		"evidence_refs":   cleanRefs,
 		"approved_by":     s.cryptoRedactText(proof.ApprovedBy),
 		"created_by":      s.cryptoRedactText(proof.CreatedBy),
 		"created_at":      proof.CreatedAt,
@@ -1679,14 +1719,28 @@ func (s *Server) cryptoFeePolicy(caps policy.CryptoCaps, chain domain.Chain, net
 	}, nil
 }
 
+type cryptoProofPreviewRequest struct {
+	SignOnly bool `json:"sign_only,omitempty"`
+}
+
 func (s *Server) previewCryptoProof(w http.ResponseWriter, r *http.Request) {
-	var empty struct{}
-	if err := decodeOptionalJSON(w, r, &empty); err != nil {
+	var req cryptoProofPreviewRequest
+	if err := decodeOptionalJSON(w, r, &req); err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid request body")
 		return
 	}
 	proof, ok := s.loadCryptoProof(w, r)
 	if !ok {
+		return
+	}
+	if req.SignOnly {
+		s.runCryptoSignOnlyPreview(w, r, proof)
+		return
+	}
+	switch proof.Status {
+	case domain.ProofRequested, domain.ProofDiscovering, domain.ProofPlanned, domain.ProofPreviewed:
+	default:
+		writeError(w, http.StatusConflict, "crypto_proof_not_editable", "proof status cannot be previewed")
 		return
 	}
 	if s.deps.ImpactProof == nil || s.deps.ImpactProof.Executor == nil {
@@ -1817,12 +1871,6 @@ func (s *Server) previewCryptoProof(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "crypto proof is unavailable")
 		return
 	}
-	switch fresh.Status {
-	case domain.ProofRequested, domain.ProofDiscovering, domain.ProofPlanned, domain.ProofPreviewed:
-	default:
-		writeError(w, http.StatusConflict, "crypto_proof_not_editable", "proof status cannot be previewed")
-		return
-	}
 	now := s.v4Now()
 	fresh.DestinationID = dest.ID
 	fresh.DestinationAddress = dest.Address
@@ -1835,8 +1883,14 @@ func (s *Server) previewCryptoProof(w http.ResponseWriter, r *http.Request) {
 		"dry_run": true,
 	})
 	fresh.UpdatedAt = now
-	if err := s.deps.Store.UpdateCryptoProofRun(r.Context(), *fresh); err != nil {
-		s.writeCryptoErr(w, err)
+	updated, uerr := s.deps.Store.UpdateCryptoProofRunIfStatus(r.Context(), *fresh,
+		domain.ProofRequested, domain.ProofDiscovering, domain.ProofPlanned, domain.ProofPreviewed)
+	if uerr != nil {
+		s.writeCryptoErr(w, uerr)
+		return
+	}
+	if !updated {
+		writeError(w, http.StatusConflict, "crypto_proof_not_editable", "proof status cannot be previewed")
 		return
 	}
 	s.appendCryptoAuditEvent(r, "crypto_proof_previewed", map[string]any{
@@ -1896,6 +1950,86 @@ func (s *Server) previewCryptoProof(w http.ResponseWriter, r *http.Request) {
 		"intent_hash":    plan.IntentHash,
 		"plan_hash":      plan.PlanHash,
 		"dry_run":        true,
+	})
+}
+
+// signPreviewCryptoProof creates a sign-only dry-run preview transfer for the
+// proof's existing plan without broadcasting. It is additive to POST preview
+// (which remains read-only plan inspection), and is required before live
+// mainnet approval finalization can satisfy CheckLiveGate's dry-run preview
+// check. Signed raw bytes remain sealed evidence (only IDs/hashes are returned).
+func (s *Server) signPreviewCryptoProof(w http.ResponseWriter, r *http.Request) {
+	var empty struct{}
+	if err := decodeOptionalJSON(w, r, &empty); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid request body")
+		return
+	}
+	proof, ok := s.loadCryptoProof(w, r)
+	if !ok {
+		return
+	}
+	s.runCryptoSignOnlyPreview(w, r, proof)
+}
+
+func (s *Server) runCryptoSignOnlyPreview(w http.ResponseWriter, r *http.Request, proof *domain.CryptoProofRun) {
+	switch proof.Status {
+	case domain.ProofPlanned, domain.ProofPreviewed, domain.ProofApprovalPending:
+	default:
+		writeError(w, http.StatusConflict, "crypto_proof_not_ready", "proof status cannot be sign-previewed")
+		return
+	}
+	if strings.TrimSpace(proof.IntentHash) == "" || strings.TrimSpace(proof.PlanHash) == "" {
+		writeError(w, http.StatusConflict, "crypto_proof_not_ready", "preview a sweep plan before sign-only preview")
+		return
+	}
+	if s.deps.ImpactProof == nil || s.deps.ImpactProof.Executor == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "impact proof engine is not configured")
+		return
+	}
+	if s.deps.ImpactProof.KeyProvider == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "crypto signing key provider is not configured")
+		return
+	}
+	svc := *s.deps.ImpactProof
+	svc.Actor = requestActor(r)
+	state, err := svc.Preview(r.Context(), proof.ID)
+	if err != nil {
+		s.writeCryptoErr(w, err)
+		return
+	}
+	s.appendCryptoAuditEvent(r, "crypto_proof_sign_preview", map[string]any{
+		"proof_run_id": proof.ID, "engagement_id": proof.EngagementID,
+		"intent_hash": proof.IntentHash, "plan_hash": proof.PlanHash,
+		"transfer_id": state.TransferID, "status": state.Status,
+		"dry_run": true,
+	})
+	transferResp := map[string]any{
+		"transfer_id":            state.TransferID,
+		"status":                 state.Status,
+		"tx_hash":                state.TxHash,
+		"raw_signed_artifact_id": state.RawSignedArtifactID,
+		"confirmations":          state.Confirmations,
+		"skip_reason":            state.SkipReason,
+		"dry_run":                true,
+	}
+	if tr, terr := s.deps.Store.GetCryptoTransfer(r.Context(), state.TransferID); terr == nil && tr != nil {
+		transferResp["signed_tx_sha256"] = tr.SignedTxSHA256
+		transferResp["evidence_id"] = tr.EvidenceID
+		transferResp["amount_atomic"] = tr.AmountAtomic
+		transferResp["fee_amount_atomic"] = tr.FeeAmountAtomic
+		transferResp["asset_kind"] = string(tr.AssetKind)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"proof_id":       proof.ID,
+		"engagement_id":  proof.EngagementID,
+		"status":         string(proof.Status),
+		"plan_hash":      proof.PlanHash,
+		"intent_hash":    proof.IntentHash,
+		"sign_only":      true,
+		"dry_run":        true,
+		"transfer_id":    state.TransferID,
+		"transfer_state": transferResp,
+		"tx_hash":        state.TxHash,
 	})
 }
 
@@ -2043,9 +2177,7 @@ func (s *Server) validateCryptoApprovalRecord(ctx context.Context, proof *domain
 	a, err := s.deps.Store.GetApproval(ctx, id)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			// Proof-level finalization already validated and recorded this
-			// approval binding; execution re-validates records when present.
-			return nil
+			return fmt.Errorf("%w: %w: approval record %s not found", impactproof.ErrApprovalMismatch, impactproof.ErrApprovalInvalid, id)
 		}
 		return err
 	}
@@ -2053,8 +2185,8 @@ func (s *Server) validateCryptoApprovalRecord(ctx context.Context, proof *domain
 		a.InvocationHash != hash || a.Status != domain.ApprovalApproved {
 		return impactproof.ErrApprovalMismatch
 	}
-	if a.ConsumedAt.IsZero() && strings.TrimSpace(a.ConsumedRef) == "" {
-		return impactproof.ErrApprovalConsumed
+	if a.ConsumedAt.IsZero() || strings.TrimSpace(a.ConsumedRef) == "" {
+		return fmt.Errorf("%w: approval %s was not consumed by final authorization", impactproof.ErrApprovalInvalid, id)
 	}
 	return nil
 }
@@ -2250,23 +2382,25 @@ func (s *Server) waiveCryptoProof(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	switch proof.Status {
-	case domain.ProofRequested, domain.ProofDiscovering, domain.ProofPlanned,
-		domain.ProofPreviewed, domain.ProofApprovalPending, domain.ProofBlocked,
-		domain.ProofSkipped, domain.ProofFailed:
-	default:
-		writeError(w, http.StatusConflict, "crypto_proof_not_waivable", "proof status cannot be waived")
-		return
-	}
 	sanitized := s.cryptoRedactText(reason)
 	now := s.v4Now()
-	proof.Status = domain.ProofWaived
-	proof.SkipReason = sanitized
-	proof.UpdatedAt = now
-	if err := s.deps.Store.UpdateCryptoProofRun(r.Context(), *proof); err != nil {
+	updated := *proof
+	updated.Status = domain.ProofWaived
+	updated.SkipReason = sanitized
+	updated.UpdatedAt = now
+	changed, err := s.deps.Store.UpdateCryptoProofRunIfStatus(r.Context(), updated,
+		domain.ProofRequested, domain.ProofDiscovering, domain.ProofPlanned,
+		domain.ProofPreviewed, domain.ProofApprovalPending, domain.ProofBlocked,
+		domain.ProofSkipped, domain.ProofFailed)
+	if err != nil {
 		s.writeCryptoErr(w, err)
 		return
 	}
+	if !changed {
+		writeError(w, http.StatusConflict, "crypto_proof_not_waivable", "proof status cannot be waived")
+		return
+	}
+	proof = &updated
 	s.appendCryptoAuditEvent(r, "crypto_sweep_skipped", map[string]any{
 		"proof_run_id": proof.ID, "engagement_id": proof.EngagementID,
 		"chain": string(proof.Chain), "network": string(proof.Network),

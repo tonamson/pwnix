@@ -74,7 +74,31 @@ func incompleteErr(err error) error {
 	return fmt.Errorf("%w: %w", impactproof.ErrInspectionIncomplete, err)
 }
 
+func evmEngagementIDFromContext(ctx context.Context) string {
+	if id := cryptoproof.EngagementIDFromContext(ctx); id != "" {
+		return id
+	}
+	if ac, ok := impactproof.AdapterContextFromContext(ctx); ok {
+		return strings.TrimSpace(ac.EngagementID)
+	}
+	return ""
+}
+
+func (a *Adapter) mainnetEnabled(ctx context.Context, engagementID string) bool {
+	if a == nil {
+		return false
+	}
+	if a.cfg.MainnetEnabledFunc != nil {
+		return a.cfg.MainnetEnabledFunc(ctx, engagementID)
+	}
+	return a.cfg.MainnetEnabled
+}
+
 func (a *Adapter) expectedChainID(network impactproof.Network) (int64, error) {
+	return a.expectedChainIDFor(context.Background(), "", network)
+}
+
+func (a *Adapter) expectedChainIDStatic(network impactproof.Network) (int64, error) {
 	switch network {
 	case impactproof.NetworkLabLocal:
 		if a.cfg.ChainID != 0 && a.cfg.ChainID != evmLabChainID {
@@ -90,7 +114,7 @@ func (a *Adapter) expectedChainID(network impactproof.Network) (int64, error) {
 		}
 		return a.cfg.ChainID, nil
 	case impactproof.NetworkMainnet:
-		if !a.cfg.MainnetEnabled {
+		if !a.mainnetEnabled(context.Background(), "") {
 			return 0, fmt.Errorf("evm: mainnet is disabled by default; explicit enablement required")
 		}
 		if a.cfg.ChainID != evmMainnetChainID {
@@ -100,6 +124,79 @@ func (a *Adapter) expectedChainID(network impactproof.Network) (int64, error) {
 	default:
 		return 0, fmt.Errorf("evm: unknown network %q", network)
 	}
+}
+
+func (a *Adapter) expectedChainIDFor(ctx context.Context, engagementID string, network impactproof.Network) (int64, error) {
+	if a == nil {
+		return 0, errors.New("evm: adapter is not configured")
+	}
+	if a.cfg.EndpointProvider == nil {
+		// Static adapter configuration keeps the existing behavior. Mainnet
+		// runtime override still applies when provided.
+		if network == impactproof.NetworkMainnet && !a.mainnetEnabled(ctx, engagementID) {
+			return 0, fmt.Errorf("evm: mainnet is disabled by default; explicit enablement required")
+		}
+		if network == impactproof.NetworkMainnet {
+			if a.cfg.ChainID != evmMainnetChainID {
+				return 0, fmt.Errorf("evm: mainnet requires configured chain id %d", evmMainnetChainID)
+			}
+			return evmMainnetChainID, nil
+		}
+		if network == impactproof.NetworkLabLocal {
+			if a.cfg.ChainID != 0 && a.cfg.ChainID != evmLabChainID {
+				return 0, fmt.Errorf("evm: configured chain id %d does not match lab_local chain id %d", a.cfg.ChainID, evmLabChainID)
+			}
+			return evmLabChainID, nil
+		}
+		if network == impactproof.NetworkTestnet {
+			if a.cfg.ChainID <= 0 {
+				return 0, fmt.Errorf("evm: testnet requires an explicitly configured expected chain id")
+			}
+			if a.cfg.ChainID == evmMainnetChainID {
+				return 0, fmt.Errorf("evm: chain id 1 is mainnet and cannot be used as testnet")
+			}
+			return a.cfg.ChainID, nil
+		}
+		return 0, fmt.Errorf("evm: unknown network %q", network)
+	}
+	if network == impactproof.NetworkMainnet && !a.mainnetEnabled(ctx, engagementID) {
+		return 0, fmt.Errorf("evm: mainnet is disabled by default; explicit enablement required")
+	}
+	ep, err := cryptoproof.ResolveProviderEndpoint(ctx, a.cfg.EndpointProvider, engagementID, impactproof.ChainEVM, network, cryptoproof.EndpointExecution)
+	if err != nil {
+		return 0, err
+	}
+	configured := strings.TrimSpace(ep.ChainID)
+	if configured == "" {
+		if network == impactproof.NetworkLabLocal {
+			return a.expectedChainIDStatic(network)
+		}
+		return 0, fmt.Errorf("evm: %s endpoint expected_chain_id is not configured", network)
+	}
+	parsed, err := strconv.ParseInt(configured, 10, 64)
+	if err != nil || parsed <= 0 {
+		return 0, fmt.Errorf("evm: endpoint expected chain id is invalid")
+	}
+	if a.cfg.ChainID > 0 && a.cfg.ChainID != parsed {
+		return 0, fmt.Errorf("evm: configured chain id %d does not match endpoint expected chain id %d", a.cfg.ChainID, parsed)
+	}
+	switch network {
+	case impactproof.NetworkLabLocal:
+		if parsed != evmLabChainID {
+			return 0, fmt.Errorf("evm: configured chain id %d does not match lab_local chain id %d", parsed, evmLabChainID)
+		}
+	case impactproof.NetworkTestnet:
+		if parsed == evmMainnetChainID {
+			return 0, fmt.Errorf("evm: chain id 1 is mainnet and cannot be used as testnet")
+		}
+	case impactproof.NetworkMainnet:
+		if parsed != evmMainnetChainID {
+			return 0, fmt.Errorf("evm: mainnet requires configured chain id %d", evmMainnetChainID)
+		}
+	default:
+		return 0, fmt.Errorf("evm: unknown network %q", network)
+	}
+	return parsed, nil
 }
 
 // Inspect performs a bounded read-only EVM wallet inspection through the
@@ -120,7 +217,7 @@ func (a *Adapter) Inspect(ctx context.Context, req impactproof.InspectRequest) (
 	if err != nil {
 		return zero, err
 	}
-	expectedChainID, err := a.expectedChainID(req.Network)
+	expectedChainID, err := a.expectedChainIDFor(ctx, req.EngagementID, req.Network)
 	if err != nil {
 		return zero, err
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -189,7 +190,10 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Binder:          evidence.NewScopeCaptureBinder(st),
 		Exempt:          evidence.NewExemptor(redactor),
 	}
-	cryptoEvidenceSvc := buildCryptoEvidenceService(st, artStore, sealer, verifySvc, redactor, time.Now)
+	cryptoEvidenceSvc, err := buildCryptoEvidenceService(context.Background(), st, artStore, sealer, verifySvc, redactor, time.Now)
+	if err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: load crypto evidence registry: %w", err)
+	}
 	cryptoAdapters := buildCryptoAdapters(cfg, st, vaultSvc, time.Now)
 	cryptoImpactSvc := buildCryptoImpactService(st, cryptoEvidenceSvc, approvalSvc, cryptoAdapters, time.Now)
 	cryptoScanner := &cryptoproof.Scanner{
@@ -305,15 +309,49 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	}, nil
 }
 
-func buildCryptoEvidenceService(st *store.Store, artStore *artifacts.Store, sealer *secrets.Sealer, verifySvc *verify.Service, redactor *vault.Redactor, now func() time.Time) *evidence.Service {
+func buildCryptoEvidenceService(ctx context.Context, st *store.Store, artStore *artifacts.Store, sealer *secrets.Sealer, verifySvc *verify.Service, redactor *vault.Redactor, now func() time.Time) (*evidence.Service, error) {
 	registry := evidence.NewRegistry(st, redactor)
 	registry.Artifacts = artStore
 	registry.Sealer = sealer
 	registry.Redactor = redactor
 	registry.Now = now
+	if err := registry.LoadExemptions(ctx); err != nil {
+		return nil, fmt.Errorf("load persisted evidence exemptions: %w", err)
+	}
 	return &evidence.Service{
 		Store: st, Artifacts: artStore, Sealer: sealer, Verify: verifySvc,
 		Redactor: redactor, Registry: registry, Now: now,
+	}, nil
+}
+
+const cryptoGlobalSettingsStoreKey = "v5_crypto_settings"
+
+// cryptoEngagementMainnetEnabled resolves mainnet enablement at request time
+// from the engagement crypto proof config (and the persisted global settings
+// fallback when no engagement row exists). It never enables mainnet by default.
+func cryptoEngagementMainnetEnabled(st *store.Store) func(context.Context, string) bool {
+	return func(ctx context.Context, engagementID string) bool {
+		if st == nil || strings.TrimSpace(engagementID) == "" {
+			return false
+		}
+		cfg, err := st.GetCryptoProofConfig(ctx, engagementID)
+		if err == nil && cfg != nil {
+			return cfg.MainnetEnabled
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return false
+		}
+		raw, err := st.GetSetting(ctx, cryptoGlobalSettingsStoreKey)
+		if err != nil {
+			return false
+		}
+		var rec struct {
+			MainnetEnabled bool `json:"mainnet_enabled"`
+		}
+		if json.Unmarshal([]byte(raw), &rec) != nil {
+			return false
+		}
+		return rec.MainnetEnabled
 	}
 }
 
@@ -356,29 +394,48 @@ func (p cryptoStoreEndpointProvider) Resolve(ctx context.Context, engagementID s
 		if url == "" {
 			return cryptoproof.Endpoint{}, fmt.Errorf("%w: endpoint resolved empty", cryptoproof.ErrRPCNotConfigured)
 		}
-		return cryptoproof.Endpoint{URL: url, ChainID: ep.ExpectedChainID, Ref: ref}, nil
+		expected := strings.TrimSpace(ep.ExpectedChainID)
+		endpoint := cryptoproof.Endpoint{URL: url, Ref: ref}
+		switch chain {
+		case impactproof.ChainEVM:
+			endpoint.ChainID = expected
+		case impactproof.ChainSolana:
+			endpoint.GenesisHash = expected
+		case impactproof.ChainBitcoin:
+			endpoint.ExpectedChain = expected
+		}
+		return endpoint, nil
 	}
 	return cryptoproof.Endpoint{}, fmt.Errorf("%w: endpoint not configured", cryptoproof.ErrRPCNotConfigured)
 }
 
 func buildCryptoAdapters(cfg config.Config, st *store.Store, vaultSvc *vault.Service, now func() time.Time) map[impactproof.Chain]impactproof.ChainAdapter {
+	return buildCryptoAdaptersWithHTTPClient(cfg, st, vaultSvc, now, nil)
+}
+
+func buildCryptoAdaptersWithHTTPClient(cfg config.Config, st *store.Store, vaultSvc *vault.Service, now func() time.Time, httpClient *http.Client) map[impactproof.Chain]impactproof.ChainAdapter {
 	provider := cryptoStoreEndpointProvider{Store: st, Vault: vaultSvc}
+	mainnetEnabled := cryptoEngagementMainnetEnabled(st)
 	adapters := map[impactproof.Chain]impactproof.ChainAdapter{}
 	if adapter, err := evm.New(evm.Config{
-		EndpointProvider: provider, MainnetEnabled: cfg.CryptoLiveEnabled, Now: now,
+		EndpointProvider: provider, VerifierEndpointProvider: provider,
+		MainnetEnabled: cfg.CryptoLiveEnabled, MainnetEnabledFunc: mainnetEnabled,
+		HTTPClient: httpClient, Now: now,
 	}); err == nil {
 		adapters[impactproof.ChainEVM] = adapter
 	}
-	if genesis := strings.TrimSpace(cfg.CryptoSolanaExpectedGenesis); genesis != "" {
-		if adapter, err := solana.New(solana.Config{
-			EndpointProvider: provider, ExpectedGenesis: genesis,
-			MainnetEnabled: cfg.CryptoLiveEnabled, Now: now,
-		}); err == nil {
-			adapters[impactproof.ChainSolana] = adapter
-		}
+	if adapter, err := solana.New(solana.Config{
+		EndpointProvider: provider, VerifierEndpointProvider: provider,
+		ExpectedGenesis: strings.TrimSpace(cfg.CryptoSolanaExpectedGenesis),
+		MainnetEnabled:  cfg.CryptoLiveEnabled, MainnetEnabledFunc: mainnetEnabled,
+		HTTPClient: httpClient, Now: now,
+	}); err == nil {
+		adapters[impactproof.ChainSolana] = adapter
 	}
 	if adapter, err := bitcoin.New(bitcoin.Config{
-		EndpointProvider: provider, MainnetEnabled: cfg.CryptoLiveEnabled, Now: now,
+		EndpointProvider: provider, VerifierEndpointProvider: provider,
+		MainnetEnabled: cfg.CryptoLiveEnabled, MainnetEnabledFunc: mainnetEnabled,
+		HTTPClient: httpClient, Now: now,
 	}); err == nil {
 		adapters[impactproof.ChainBitcoin] = adapter
 	}

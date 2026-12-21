@@ -378,6 +378,20 @@ type Inspector interface {
 	Capabilities() []Capability
 }
 
+// NetworkAddressValidator is an optional ChainAdapter capability for adapters
+// whose address rules depend on the requested network/engagement context (for
+// example Bitcoin network prefixes). Callers prefer this over the static
+// ValidateAddress method when implemented.
+type NetworkAddressValidator interface {
+	ValidateAddressForNetwork(ctx context.Context, network Network, address string) error
+}
+
+// NetworkKeyDeriver is an optional ChainAdapter capability for deriving an
+// address using the requested network/engagement context.
+type NetworkKeyDeriver interface {
+	DeriveAddressForNetwork(ctx context.Context, network Network, material KeyMaterial) (string, error)
+}
+
 // --- Task 7 sweep/sign/broadcast/receipt/verifier contracts (additive) ---
 
 var (

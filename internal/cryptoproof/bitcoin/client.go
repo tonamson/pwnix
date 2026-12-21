@@ -40,9 +40,12 @@ type Config struct {
 	VerifierRPC              string
 	VerifierRPCClient        cryptoproof.JSONRPC
 	FeeRateSatPerVB          string
-	Timeout                  time.Duration
-	MaxCalls                 int
-	Now                      func() time.Time
+	// MainnetEnabledFunc optionally supplies per-engagement runtime mainnet
+	// enablement instead of the static process default.
+	MainnetEnabledFunc func(ctx context.Context, engagementID string) bool
+	Timeout            time.Duration
+	MaxCalls           int
+	Now                func() time.Time
 }
 
 // Adapter implements impactproof.ChainAdapter for Bitcoin.
@@ -174,7 +177,34 @@ func (a *Adapter) endpointRef(rpc cryptoproof.JSONRPC) string {
 	return ref
 }
 
-func (a *Adapter) expectedChainFor(network impactproof.Network) (string, error) {
+func btcEngagementIDFromContext(ctx context.Context) string {
+	if id := cryptoproof.EngagementIDFromContext(ctx); id != "" {
+		return id
+	}
+	if ac, ok := impactproof.AdapterContextFromContext(ctx); ok {
+		return strings.TrimSpace(ac.EngagementID)
+	}
+	return ""
+}
+
+func (a *Adapter) mainnetEnabled(ctx context.Context, engagementID string) bool {
+	if a == nil {
+		return false
+	}
+	if a.cfg.MainnetEnabledFunc != nil {
+		return a.cfg.MainnetEnabledFunc(ctx, engagementID)
+	}
+	return a.cfg.MainnetEnabled
+}
+
+// expectedChainForNetwork resolves the expected chain for the requested
+// network. With an EndpointProvider configured, the per-engagement endpoint's
+// expected_chain_id (Endpoint.ExpectedChain or ChainID) is authoritative and
+// missing/mismatched configuration fails closed before any RPC call.
+func (a *Adapter) expectedChainForNetwork(ctx context.Context, engagementID string, network impactproof.Network) (string, error) {
+	if a == nil {
+		return "", fmt.Errorf("bitcoin: adapter is not configured")
+	}
 	var expected string
 	switch network {
 	case impactproof.NetworkLabLocal:
@@ -182,7 +212,7 @@ func (a *Adapter) expectedChainFor(network impactproof.Network) (string, error) 
 	case impactproof.NetworkTestnet:
 		expected = "test"
 	case impactproof.NetworkMainnet:
-		if !a.cfg.MainnetEnabled {
+		if !a.mainnetEnabled(ctx, engagementID) {
 			return "", fmt.Errorf("bitcoin: mainnet is disabled by default; explicit enablement required")
 		}
 		expected = "main"
@@ -197,6 +227,27 @@ func (a *Adapter) expectedChainFor(network impactproof.Network) (string, error) 
 		if normalized == "" || normalized != expected {
 			return "", fmt.Errorf("bitcoin: configured expected chain %q does not match requested network %s", a.cfg.ExpectedChain, network)
 		}
+	}
+	if a.cfg.EndpointProvider != nil {
+		ep, err := cryptoproof.ResolveProviderEndpoint(ctx, a.cfg.EndpointProvider, engagementID, impactproof.ChainBitcoin, network, cryptoproof.EndpointExecution)
+		if err != nil {
+			return "", err
+		}
+		raw := strings.TrimSpace(ep.ExpectedChain)
+		if raw == "" {
+			raw = strings.TrimSpace(ep.ChainID)
+		}
+		if raw == "" {
+			return "", fmt.Errorf("bitcoin: %s endpoint expected_chain_id is not configured", network)
+		}
+		normalized := normalizeBitcoinChain(raw)
+		if normalized == "" {
+			return "", fmt.Errorf("bitcoin: endpoint expected_chain_id is invalid")
+		}
+		if normalized != expected {
+			return "", fmt.Errorf("bitcoin: endpoint expected chain %q does not match requested network %s", raw, network)
+		}
+		return normalized, nil
 	}
 	return expected, nil
 }

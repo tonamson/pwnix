@@ -36,6 +36,12 @@ func validateSolanaAddress(address string) error {
 
 // ValidateAddress validates a base58 32-byte ed25519 public key.
 func (a *Adapter) ValidateAddress(address string) error {
+	return ValidateAddress(address)
+}
+
+// ValidateAddress validates a canonical base58 32-byte ed25519 public key
+// without requiring a configured adapter.
+func ValidateAddress(address string) error {
 	return validateSolanaAddress(address)
 }
 
