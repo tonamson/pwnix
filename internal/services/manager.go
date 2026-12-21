@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -1781,7 +1783,9 @@ func (m *Manager) Stop(ctx context.Context, sessionID, reason string) error {
 			CommandJSON: fmt.Sprintf(`{"session_id":%q,"provider":%q,"image_ref":%q,"service_profile":%q}`, s.ID, s.Provider, s.ImageRef, profileName),
 			Status:      domain.CleanupStatusPending, AttestationJSON: "{}", CreatedAt: now, UpdatedAt: now,
 		}
-		if err := m.registerCleanupAction(ctx, created); err == nil {
+		if err := m.registerCleanupAction(ctx, created); err != nil {
+			cleanupErrs = append(cleanupErrs, fmt.Errorf("services: register cleanup action: %w", err))
+		} else {
 			action = &created
 		}
 	}
@@ -1791,6 +1795,7 @@ func (m *Manager) Stop(ctx context.Context, sessionID, reason string) error {
 		action.Status = domain.CleanupStatusRunning
 	}
 	attestation := map[string]any{
+		"executor": "session_service", "kind": "session",
 		"session_id": s.ID, "service_profile": profileName, "provider": string(s.Provider),
 		"container_id": s.ContainerID, "status": "cleaned", "verified": true,
 		"routes_removed": routesRemoved, "reason": reason,
@@ -1801,6 +1806,8 @@ func (m *Manager) Stop(ctx context.Context, sessionID, reason string) error {
 	if len(cleanupErrs) > 0 {
 		safe := m.redactor().RedactString(errors.Join(cleanupErrs...).Error())
 		attestation["status"] = "failed"
+		attestation["verified"] = false
+		attestation["routes_cleaned"] = false
 		attestation["error"] = safe
 		attJSON, _ := json.Marshal(attestation)
 		if action != nil {
@@ -1815,6 +1822,8 @@ func (m *Manager) Stop(ctx context.Context, sessionID, reason string) error {
 		return errors.Join(cleanupErrs...)
 	}
 	now := m.now()
+	attestation["routes_cleaned"] = true
+	attestation["verified_at"] = now.Format(time.RFC3339Nano)
 	s.Status = domain.SessionStatusCleaned
 	s.StoppedAt = now
 	s.UpdatedAt = now
@@ -2220,6 +2229,7 @@ func (m *Manager) teardownServiceBeforeStop(ctx context.Context, s *domain.Sessi
 	}
 	rt, err := m.runtimeFor(s.Provider)
 	if err != nil {
+		fields["teardown_verified"] = false
 		return fields, []error{err}
 	}
 	ref := m.workloadRef(*s, nil)
@@ -2285,6 +2295,7 @@ func (m *Manager) teardownServiceBeforeStop(ctx context.Context, s *domain.Sessi
 			delete(doc.raw, "operation")
 		}
 	case "metasploit":
+		killOK := false
 		res, xerr := exec([]string{"/usr/local/bin/pwnix-msf", "--kill-jobs"})
 		if xerr != nil {
 			errs = append(errs, fmt.Errorf("services: metasploit kill jobs: %w", xerr))
@@ -2292,6 +2303,7 @@ func (m *Manager) teardownServiceBeforeStop(ctx context.Context, s *domain.Sessi
 			errs = append(errs, fmt.Errorf("services: metasploit kill jobs exited %d", res.ExitCode))
 		} else {
 			fields["jobs_killed"] = true
+			killOK = true
 		}
 		res, xerr = exec([]string{"/usr/local/bin/pwnix-msf", "--list-jobs"})
 		if xerr != nil {
@@ -2300,7 +2312,7 @@ func (m *Manager) teardownServiceBeforeStop(ctx context.Context, s *domain.Sessi
 			errs = append(errs, fmt.Errorf("services: metasploit verify jobs exited %d", res.ExitCode))
 		} else if lingeringC2Output(res.Stdout) {
 			errs = append(errs, errors.New("services: metasploit teardown verification found lingering jobs/sessions"))
-		} else {
+		} else if killOK {
 			fields["jobs_cleared"] = true
 		}
 	}
@@ -2310,18 +2322,146 @@ func (m *Manager) teardownServiceBeforeStop(ctx context.Context, s *domain.Sessi
 	return fields, errs
 }
 
+var (
+	lingeringCountPattern    = regexp.MustCompile(`\b[1-9][0-9]*\s+(?:active\s+|lingering\s+)?(?:sessions?|agents?|jobs?|implants?|listeners?)\b`)
+	lingeringKeyCountPattern = regexp.MustCompile(`\b(?:sessions?|agents?|jobs?|implants?|listeners?)\s*(?:[:=]|count)\s*[1-9][0-9]*\b`)
+	lingeringTokenPattern    = regexp.MustCompile(`\b(?:session|agent|listener|implant)-[A-Za-z0-9._:-]+`)
+	lingeringNoneLinePattern = regexp.MustCompile(`\b(?:no|none|zero|0)\b.*\b(?:active\s+|lingering\s+)?(?:sessions?|agents?|jobs?|implants?|listeners?)\b`)
+	lingeringZeroLinePattern = regexp.MustCompile(`\b(?:sessions?|agents?|jobs?|implants?|listeners?)\s*(?:[:=]|count)\s*0\b`)
+)
+
+// lingeringC2Output reports whether C2 list/kill output indicates lingering
+// sessions, agents, listeners or jobs. Structured JSON output (the msf wrapper)
+// is inspected by field name first; plain-text output ignores explicit
+// none/zero lines so messages such as "No active sessions or jobs." are not
+// false positives while nonzero counts and named session/agent tokens still
+// fail closed.
 func lingeringC2Output(stdout []byte) bool {
-	for _, line := range strings.Split(string(stdout), "\n") {
-		l := strings.ToLower(strings.TrimSpace(line))
+	text := strings.TrimSpace(string(stdout))
+	if text == "" {
+		return false
+	}
+	if lingering, ok := lingeringJSONOutput(text); ok {
+		return lingering
+	}
+	for _, raw := range strings.Split(text, "\n") {
+		l := strings.ToLower(strings.TrimSpace(raw))
 		if l == "" {
 			continue
 		}
-		if strings.Contains(l, "session-") || strings.Contains(l, "agent-") || strings.Contains(l, "implant") ||
-			strings.Contains(l, "active session") || strings.Contains(l, "active job") || strings.Contains(l, "listener-") {
+		hasPositive := lingeringCountPattern.MatchString(l) ||
+			lingeringKeyCountPattern.MatchString(l) ||
+			lingeringTokenPattern.MatchString(l)
+		noneLine := lingeringNoneLinePattern.MatchString(l) || lingeringZeroLinePattern.MatchString(l)
+		if noneLine && !hasPositive {
+			continue
+		}
+		if hasPositive {
+			return true
+		}
+		if strings.Contains(l, "still active") || strings.Contains(l, "lingering") {
+			return true
+		}
+		if (strings.Contains(l, "active session") || strings.Contains(l, "active job") || strings.Contains(l, "active agent")) &&
+			!noneLine {
 			return true
 		}
 	}
 	return false
+}
+
+func lingeringJSONOutput(text string) (bool, bool) {
+	candidates := []string{text}
+	for _, line := range strings.Split(text, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			candidates = append(candidates, line)
+		}
+	}
+	var parsed any
+	decoded := false
+	for _, candidate := range candidates {
+		dec := json.NewDecoder(strings.NewReader(candidate))
+		dec.UseNumber()
+		var value any
+		if err := dec.Decode(&value); err != nil {
+			continue
+		}
+		var trailing any
+		if err := dec.Decode(&trailing); err != io.EOF {
+			continue
+		}
+		parsed = value
+		decoded = true
+		break
+	}
+	if !decoded {
+		return false, false
+	}
+	return lingeringJSONValue(parsed)
+}
+
+func lingeringJSONValue(value any) (bool, bool) {
+	switch v := value.(type) {
+	case []any:
+		return len(v) > 0, true
+	case map[string]any:
+		known := false
+		for _, key := range []string{"jobs", "sessions", "agents", "listeners", "implants", "operations"} {
+			raw, ok := v[key]
+			if !ok {
+				continue
+			}
+			known = true
+			switch entries := raw.(type) {
+			case nil:
+			case []any:
+				if len(entries) > 0 {
+					return true, true
+				}
+			case map[string]any:
+				if len(entries) > 0 {
+					return true, true
+				}
+			case json.Number:
+				if n, err := entries.Int64(); err != nil || n > 0 {
+					return true, true
+				}
+			default:
+				return true, true
+			}
+		}
+		for _, key := range []string{"count", "active", "active_jobs", "active_sessions", "active_agents", "active_listeners"} {
+			raw, ok := v[key]
+			if !ok {
+				continue
+			}
+			known = true
+			switch count := raw.(type) {
+			case json.Number:
+				if n, err := count.Int64(); err != nil || n > 0 {
+					return true, true
+				}
+			case bool:
+				if count {
+					return true, true
+				}
+			default:
+				return true, true
+			}
+		}
+		if status, ok := v["status"].(string); ok {
+			known = true
+			switch strings.ToLower(strings.TrimSpace(status)) {
+			case "", "completed", "success", "ok":
+			default:
+				return true, true
+			}
+		}
+		if known {
+			return false, true
+		}
+	}
+	return false, false
 }
 
 func (ac *actionContext) requireCredentialMaterial(ctx context.Context, ref string, requirePassword bool) error {

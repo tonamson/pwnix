@@ -37,6 +37,10 @@ var verifiedTechniques = map[string]Technique{
 	"T1078":     {ID: "T1078", Tactic: "defense-evasion", Name: "Valid Accounts"},
 	"T1018":     {ID: "T1018", Tactic: "discovery", Name: "Remote System Discovery"},
 	// U3 service/C2/pivot/persistence hooks.
+	"T1033": {ID: "T1033", Tactic: "discovery", Name: "System Owner/User Discovery"},
+	"T1082": {ID: "T1082", Tactic: "discovery", Name: "System Information Discovery"},
+	"T1057": {ID: "T1057", Tactic: "discovery", Name: "Process Discovery"},
+	"T1049": {ID: "T1049", Tactic: "discovery", Name: "System Network Connections Discovery"},
 	"T1071": {ID: "T1071", Tactic: "command-and-control", Name: "Application Layer Protocol"},
 	"T1571": {ID: "T1571", Tactic: "command-and-control", Name: "Non-Standard Port"},
 	"T1572": {ID: "T1572", Tactic: "command-and-control", Name: "Protocol Tunneling"},

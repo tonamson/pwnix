@@ -529,9 +529,11 @@ a dedicated gotool container attached to both `lab-apt-net` and `dind-net` and
 fails with `lab dependency unavailable` instead of skipping when either side is
 absent. The test does not start sandbox tools itself: production `rtw` owns
 dind/rtnet provisioning and a test must not mutate shared dind. Production
-`rtw` also has no non-session cleanup executor yet (Task 11 residual risk);
-live persistence cleanup will attest `cleanup_failed` until U3 registers
-rollback executors.
+U3 Task 11 wires production `rtw` non-session cleanup executors
+(`persistence`, `account`, `file`, `dns`, `other`, with cloud delegated to Task
+10 and session left to the built-in default executor); cleanup still fails
+closed with `cleanup_failed` when a rollback spec, session runner, scope or
+verification is unavailable.
 
 Task 15 additionally ships a fake-dind/rtnet/runtime suite
 (`internal/engine/playbook_e2e_test.go`) that runs the real engine, playbook
@@ -617,9 +619,10 @@ boot/WinRM/domain join/snapshot reset are U3 work.
 - The gated live playbook suite is fixture-backed by default and was not run in
   this task (no live lab). Real dind/tool orchestration remains owned by
   production `rtw`.
-- Production `rtw` has no persistence/account cleanup executor yet; real
-  cleanup escalates honestly (`cleanup_failed`, `all_done=false`) until U3
-  registers rollback executors.
+- Production `rtw` now wires U3 persistence/account/file/dns/other cleanup
+  executors; real cleanup still escalates honestly (`cleanup_failed`,
+  `all_done=false`) when a rollback spec has no runnable session command
+  runner, scope/verification fails, or a delegate is missing.
 - Fake-dind e2e tests prove engine/service/approval/audit/cursor wiring, not
   real container/nftables behavior. The real L3 gateway remains covered by
   `TestL3GatewayLabSmoke` (`PWNIX_M6_LAB_SMOKE=1`); `scripts/lab-apt-validate.sh`

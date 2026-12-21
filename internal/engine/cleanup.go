@@ -109,9 +109,12 @@ func (d *cleanupExecutorCloudDelegate) Execute(ctx context.Context, action domai
 	return d.inner.Execute(ctx, action)
 }
 
-// RegisterCleanupExecutors registers the U3 attack cleanup registry for all
-// domain.CleanupKind values without overriding an already registered
-// executor. An existing cloud_resource executor (for example Task 10's cloud
+// RegisterCleanupExecutors registers the U3 attack cleanup registry for
+// non-session domain.CleanupKind values without overriding an already
+// registered executor. The built-in default session executor is intentionally
+// preserved (including QEMU KindVM/remove:false retention and rich service
+// attestations); registering an attack session executor would bypass those
+// semantics. An existing cloud_resource executor (for example Task 10's cloud
 // cleanup executor) is wrapped as the registry's cloud delegate instead.
 func (o *CleanupOrchestrator) RegisterCleanupExecutors(ex *attack.CleanupExecutors) error {
 	if o == nil {
@@ -128,6 +131,9 @@ func (o *CleanupOrchestrator) RegisterCleanupExecutors(ex *attack.CleanupExecuto
 		o.Executors = map[domain.CleanupKind]CleanupExecutor{}
 	}
 	for kind, executor := range execs {
+		if kind == domain.CleanupKindSession {
+			continue
+		}
 		if existing := o.Executors[kind]; existing != nil {
 			if kind == domain.CleanupKindCloudResource && ex.CloudCleanup == nil {
 				if _, ours := existing.(*attack.CleanupExecutorBinding); !ours {
@@ -364,6 +370,83 @@ type sessionCleanupMetadata struct {
 	Remove      *bool  `json:"remove"`
 }
 
+func validateCleanupSessionBinding(action domain.CleanupAction, sess *domain.Session) error {
+	if sess == nil {
+		return nil
+	}
+	if action.EngagementID != "" && sess.EngagementID != action.EngagementID {
+		return fmt.Errorf("cleanup: session %s does not belong to engagement %s", sess.ID, action.EngagementID)
+	}
+	if action.RunID != "" && sess.RunID != "" && action.RunID != sess.RunID {
+		return fmt.Errorf("cleanup: session %s belongs to run %s, not action run %s", sess.ID, sess.RunID, action.RunID)
+	}
+	return nil
+}
+
+func decodeEngineCleanupAttestation(raw string) (map[string]any, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("attestation is empty")
+	}
+	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil {
+		return nil, err
+	}
+	if obj == nil {
+		return nil, errors.New("attestation must be an object")
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, errors.New("attestation must be a single object")
+	}
+	return obj, nil
+}
+
+func (o *CleanupOrchestrator) serviceSessionCleanupAttestation(ctx context.Context, action domain.CleanupAction, after *domain.Session, profile string) (string, error) {
+	stored, err := o.Store.GetCleanupAction(ctx, action.ID)
+	if err != nil {
+		return "", fmt.Errorf("cleanup: load service cleanup action %s: %w", action.ID, err)
+	}
+	att, err := decodeEngineCleanupAttestation(stored.AttestationJSON)
+	if err != nil {
+		return "", fmt.Errorf("cleanup: service cleanup attestation for action %s is invalid: %w", action.ID, err)
+	}
+	verified, _ := att["verified"].(bool)
+	if !verified {
+		return "", fmt.Errorf("cleanup: service session %s cleanup action %s is not verified", after.ID, action.ID)
+	}
+	if tv, ok := att["teardown_verified"].(bool); ok && !tv {
+		return "", fmt.Errorf("cleanup: service session %s cleanup teardown is not verified", after.ID)
+	}
+	if sid, ok := att["session_id"].(string); ok && sid != "" && sid != after.ID {
+		return "", fmt.Errorf("cleanup: service cleanup attestation session %s does not match %s", sid, after.ID)
+	}
+	att["executor"] = "session_service"
+	att["kind"] = "session"
+	if _, ok := att["target_ref"]; !ok {
+		att["target_ref"] = action.TargetRef
+	}
+	if _, ok := att["session_id"]; !ok {
+		att["session_id"] = after.ID
+	}
+	if _, ok := att["service_profile"]; !ok && profile != "" {
+		att["service_profile"] = profile
+	}
+	if _, ok := att["provider"]; !ok && after.Provider != "" {
+		att["provider"] = string(after.Provider)
+	}
+	if _, ok := att["status"]; !ok {
+		att["status"] = string(after.Status)
+	}
+	b, err := json.Marshal(att)
+	if err != nil {
+		return "", fmt.Errorf("cleanup: encode session attestation: %w", err)
+	}
+	return string(b), nil
+}
+
 func (o *CleanupOrchestrator) executeDefaultSessionCleanup(ctx context.Context, action domain.CleanupAction) (string, string, error) {
 	raw := strings.TrimSpace(action.CommandJSON)
 	var meta sessionCleanupMetadata
@@ -384,11 +467,14 @@ func (o *CleanupOrchestrator) executeDefaultSessionCleanup(ctx context.Context, 
 	if sessionID == "" && strings.HasPrefix(strings.TrimSpace(action.TargetRef), "session:") {
 		sessionID = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(action.TargetRef), "session:"))
 	}
+	var sess *domain.Session
 	if sessionID != "" && o.Store != nil {
-		if sess, serr := o.Store.GetSession(ctx, sessionID); serr == nil && sess != nil {
-			if action.EngagementID != "" && sess.EngagementID != action.EngagementID {
-				return "", "", fmt.Errorf("cleanup: session %s does not belong to engagement %s", sessionID, action.EngagementID)
+		loaded, serr := o.Store.GetSession(ctx, sessionID)
+		if serr == nil && loaded != nil {
+			if berr := validateCleanupSessionBinding(action, loaded); berr != nil {
+				return "", "", berr
 			}
+			sess = loaded
 			if profile := domain.ServiceProfileFromSessionMetadata(sess.MetadataJSON); profile != "" {
 				if o.Services == nil {
 					return "", "", fmt.Errorf("cleanup: service manager is not configured for service session %s (%s)", sess.ID, profile)
@@ -403,21 +489,14 @@ func (o *CleanupOrchestrator) executeDefaultSessionCleanup(ctx context.Context, 
 				if after.Status != domain.SessionStatusCleaned && after.Status != domain.SessionStatusStopped {
 					return "", "", fmt.Errorf("cleanup: service session %s not cleaned (status %s)", sess.ID, after.Status)
 				}
-				attestation, err := json.Marshal(map[string]any{
-					"executor":          "session_service",
-					"provider":          string(after.Provider),
-					"session_id":        after.ID,
-					"service_profile":   profile,
-					"status":            string(after.Status),
-					"routes_cleaned":    true,
-					"teardown_verified": true,
-					"verified":          true,
-				})
-				if err != nil {
-					return "", "", fmt.Errorf("cleanup: encode session attestation: %w", err)
+				attestation, aerr := o.serviceSessionCleanupAttestation(ctx, action, after, profile)
+				if aerr != nil {
+					return "", "", aerr
 				}
-				return "", string(attestation), nil
+				return "", attestation, nil
 			}
+		} else if serr != nil && !errors.Is(serr, store.ErrNotFound) {
+			return "", "", fmt.Errorf("cleanup: load session %s: %w", sessionID, serr)
 		}
 	}
 	containerID := strings.TrimSpace(meta.ContainerID)
@@ -438,31 +517,51 @@ func (o *CleanupOrchestrator) executeDefaultSessionCleanup(ctx context.Context, 
 		case strings.HasPrefix(target, "cid:"):
 			containerID = strings.TrimSpace(strings.TrimPrefix(target, "cid:"))
 		case strings.HasPrefix(target, "session:") && o.Store != nil:
-			sessionID := strings.TrimSpace(strings.TrimPrefix(target, "session:"))
-			if sessionID != "" {
-				sess, serr := o.Store.GetSession(ctx, sessionID)
-				if serr == nil && sess != nil {
-					if action.EngagementID != "" && sess.EngagementID != action.EngagementID {
-						return "", "", fmt.Errorf("cleanup: session %s does not belong to engagement %s", sessionID, action.EngagementID)
+			sid := strings.TrimSpace(strings.TrimPrefix(target, "session:"))
+			if sid != "" && sess == nil {
+				loaded, serr := o.Store.GetSession(ctx, sid)
+				if serr == nil && loaded != nil {
+					if berr := validateCleanupSessionBinding(action, loaded); berr != nil {
+						return "", "", berr
 					}
-					containerID = strings.TrimSpace(sess.ContainerID)
-					if containerID == "" {
-						containerID = strings.TrimSpace(sess.VMID)
-					}
-					if strings.TrimSpace(meta.Provider) == "" && strings.TrimSpace(meta.Runtime) == "" {
-						meta.Provider = string(sess.Provider)
-					}
-					if strings.TrimSpace(meta.SessionID) == "" {
-						meta.SessionID = sess.ID
-					}
-					if strings.TrimSpace(meta.NodeID) == "" {
-						meta.NodeID = sess.NodeID
-					}
-					if strings.TrimSpace(meta.ImageRef) == "" {
-						meta.ImageRef = sess.ImageRef
-					}
+					sess = loaded
+				} else if serr != nil && !errors.Is(serr, store.ErrNotFound) {
+					return "", "", fmt.Errorf("cleanup: load session %s: %w", sid, serr)
 				}
 			}
+		}
+	}
+	if sess != nil {
+		if containerID == "" {
+			containerID = strings.TrimSpace(sess.ContainerID)
+			if containerID == "" {
+				containerID = strings.TrimSpace(sess.VMID)
+			}
+		}
+		if nodeID := strings.TrimSpace(meta.NodeID); nodeID != "" && sess.NodeID != "" && nodeID != sess.NodeID {
+			return "", "", fmt.Errorf("cleanup: session %s node_id mismatch (%s != %s)", sess.ID, nodeID, sess.NodeID)
+		}
+		if imageRef := strings.TrimSpace(meta.ImageRef); imageRef != "" && sess.ImageRef != "" && imageRef != sess.ImageRef {
+			return "", "", fmt.Errorf("cleanup: session %s image_ref mismatch", sess.ID)
+		}
+		metaProvider := strings.TrimSpace(meta.Provider)
+		if metaProvider == "" {
+			metaProvider = strings.TrimSpace(meta.Runtime)
+		}
+		if metaProvider != "" && sess.Provider != "" && metaProvider != string(sess.Provider) {
+			return "", "", fmt.Errorf("cleanup: session %s provider mismatch (%s != %s)", sess.ID, metaProvider, sess.Provider)
+		}
+		if strings.TrimSpace(meta.Provider) == "" && strings.TrimSpace(meta.Runtime) == "" {
+			meta.Provider = string(sess.Provider)
+		}
+		if strings.TrimSpace(meta.SessionID) == "" {
+			meta.SessionID = sess.ID
+		}
+		if strings.TrimSpace(meta.NodeID) == "" {
+			meta.NodeID = sess.NodeID
+		}
+		if strings.TrimSpace(meta.ImageRef) == "" {
+			meta.ImageRef = sess.ImageRef
 		}
 	}
 	if containerID == "" || strings.ContainsAny(containerID, "\x00\r\n") {
@@ -495,29 +594,88 @@ func (o *CleanupOrchestrator) executeDefaultSessionCleanup(ctx context.Context, 
 		remove = *meta.Remove
 	}
 	kind := runtime.KindSession
-	if providerName == "qemu" {
+	if providerName == runtime.ProviderQEMU {
 		kind = runtime.KindVM
+	}
+	engID := strings.TrimSpace(action.EngagementID)
+	runID := strings.TrimSpace(action.RunID)
+	nodeID := strings.TrimSpace(meta.NodeID)
+	refSessionID := strings.TrimSpace(meta.SessionID)
+	if refSessionID == "" {
+		refSessionID = sessionID
+	}
+	imageRef := strings.TrimSpace(meta.ImageRef)
+	if sess != nil {
+		if engID == "" {
+			engID = sess.EngagementID
+		}
+		if runID == "" {
+			runID = sess.RunID
+		}
+		if nodeID == "" {
+			nodeID = sess.NodeID
+		}
+		if refSessionID == "" {
+			refSessionID = sess.ID
+		}
+		if imageRef == "" {
+			imageRef = sess.ImageRef
+		}
+	}
+	if providerName == runtime.ProviderQEMU && remove {
+		var missing []string
+		if engID == "" {
+			missing = append(missing, "engagement_id")
+		}
+		if runID == "" {
+			missing = append(missing, "run_id")
+		}
+		if nodeID == "" {
+			missing = append(missing, "node_id")
+		}
+		if refSessionID == "" {
+			missing = append(missing, "session_id")
+		}
+		if imageRef == "" {
+			missing = append(missing, "image_ref")
+		}
+		if len(missing) > 0 {
+			return "", "", fmt.Errorf("cleanup: qemu session cleanup requires complete workload identity (missing %s)", strings.Join(missing, ", "))
+		}
 	}
 	ref := runtime.WorkloadRef{
 		ID:           containerID,
 		Provider:     providerName,
-		EngagementID: action.EngagementID,
-		RunID:        action.RunID,
-		NodeID:       strings.TrimSpace(meta.NodeID),
-		SessionID:    strings.TrimSpace(meta.SessionID),
+		EngagementID: engID,
+		RunID:        runID,
+		NodeID:       nodeID,
+		SessionID:    refSessionID,
 		Kind:         kind,
-		ImageRef:     strings.TrimSpace(meta.ImageRef),
+		ImageRef:     imageRef,
 		Cleanup:      runtime.CleanupSpec{Remove: remove},
 	}
 	if err := provider.Cleanup(ctx, ref); err != nil {
 		return "", "", fmt.Errorf("cleanup: session runtime cleanup %s: %w", containerID, err)
 	}
-	attestation, err := json.Marshal(map[string]any{
+	att := map[string]any{
 		"executor":     "session_runtime",
 		"provider":     providerName,
 		"container_id": containerID,
+		"kind":         string(kind),
+		"remove":       remove,
 		"status":       string(domain.CleanupStatusDone),
-	})
+		"verified":     true,
+	}
+	if nodeID != "" {
+		att["node_id"] = nodeID
+	}
+	if refSessionID != "" {
+		att["session_id"] = refSessionID
+	}
+	if imageRef != "" {
+		att["image_ref"] = imageRef
+	}
+	attestation, err := json.Marshal(att)
 	if err != nil {
 		return "", "", fmt.Errorf("cleanup: encode session attestation: %w", err)
 	}
@@ -787,6 +945,9 @@ func (e *Engine) SweepOrphanPersistence(ctx context.Context, engagementID string
 			continue
 		}
 		for _, run := range runs {
+			if !isTerminalRun(run.Status) {
+				continue
+			}
 			report.RunsProcessed++
 			items, err := e.Store.ListPersistenceItemsByRun(ctx, run.ID)
 			if err != nil {
@@ -861,9 +1022,6 @@ func (e *Engine) SweepOrphanPersistence(ctx context.Context, engagementID string
 						}
 					}
 				}
-			}
-			if !isTerminalRun(run.Status) {
-				continue
 			}
 			if pendingActions > 0 {
 				if e.Cleanup == nil {

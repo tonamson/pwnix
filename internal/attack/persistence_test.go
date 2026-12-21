@@ -327,7 +327,7 @@ func TestRecordEvasionRecordsStepDetectionAndStateChange(t *testing.T) {
 }
 
 func TestServiceTechniqueIDsAreVerified(t *testing.T) {
-	want := []string{"T1071", "T1571", "T1572", "T1570", "T1219", "T1053", "T1136", "T1547"}
+	want := []string{"T1071", "T1571", "T1572", "T1570", "T1219", "T1053", "T1136", "T1547", "T1033", "T1082", "T1057", "T1049"}
 	got := map[string]bool{}
 	for _, id := range ServiceTechniqueIDs {
 		got[id] = true
@@ -338,6 +338,12 @@ func TestServiceTechniqueIDsAreVerified(t *testing.T) {
 	}
 	for _, id := range want {
 		require.True(t, got[id], "missing service ATT&CK ID %s", id)
+	}
+	// Caldera discovery abilities resolve verified metadata.
+	for _, id := range []string{"T1033", "T1082", "T1057", "T1049"} {
+		tech, ok := playbooks.LookupTechnique(id)
+		require.True(t, ok, id)
+		require.Equal(t, "discovery", tech.Tactic)
 	}
 	// Defense-evasion hooks resolve verified metadata.
 	for _, id := range []string{"T1070", "T1564", "T1036", "T1112", "T1562"} {

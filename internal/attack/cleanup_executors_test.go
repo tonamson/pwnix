@@ -396,6 +396,12 @@ func TestCleanupExecutorsCloudDelegateAndSessionStopper(t *testing.T) {
 		MetadataJSON: `{"service_profile":"sliver"}`,
 		CreatedAt:    now, UpdatedAt: now,
 	}))
+	action := domain.CleanupAction{
+		ID: "clean-sess-1", EngagementID: "eng-1", RunID: "run-1", Kind: domain.CleanupKindSession,
+		TargetRef: "session:sess-svc-1", CommandJSON: `{"session_id":"sess-svc-1","service_profile":"sliver"}`,
+		Status: domain.CleanupStatusPending, AttestationJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}
+	require.NoError(t, st.CreateCleanupAction(ctx, action))
 	stopper := &fakeSessionStopper{onStop: func(ctx context.Context, sessionID string) error {
 		sess, gerr := st.GetSession(ctx, sessionID)
 		if gerr != nil {
@@ -404,14 +410,21 @@ func TestCleanupExecutorsCloudDelegateAndSessionStopper(t *testing.T) {
 		sess.Status = domain.SessionStatusCleaned
 		sess.StoppedAt = now
 		sess.UpdatedAt = now
-		return st.UpdateSession(ctx, *sess)
+		if uerr := st.UpdateSession(ctx, *sess); uerr != nil {
+			return uerr
+		}
+		require.NoError(t, st.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusRunning, "", "{}"))
+		rich, merr := json.Marshal(map[string]any{
+			"executor": "session_service", "kind": "session", "target_ref": action.TargetRef,
+			"provider": "dind", "container_id": "cid-1", "session_id": "sess-svc-1",
+			"service_profile": "sliver", "status": "cleaned", "routes_removed": 0,
+			"routes_cleaned": true, "teardown_verified": true, "sessions_cleared": true,
+			"agents_checked": true, "verified": true, "verified_at": now.Format(time.RFC3339Nano),
+		})
+		require.NoError(t, merr)
+		return st.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusDone, "", string(rich))
 	}}
 	execs.SessionStopper = stopper
-	action := domain.CleanupAction{
-		ID: "clean-sess-1", EngagementID: "eng-1", RunID: "run-1", Kind: domain.CleanupKindSession,
-		TargetRef: "session:sess-svc-1", CommandJSON: `{"session_id":"sess-svc-1","service_profile":"sliver"}`,
-		Status: domain.CleanupStatusPending, AttestationJSON: "{}", CreatedAt: now, UpdatedAt: now,
-	}
 	artID, attJSON, err := execs.Execute(ctx, action)
 	require.NoError(t, err)
 	require.NotEmpty(t, artID)
@@ -419,6 +432,8 @@ func TestCleanupExecutorsCloudDelegateAndSessionStopper(t *testing.T) {
 	require.Contains(t, stopper.calls[0], "sess-svc-1:")
 	require.Contains(t, attJSON, `"executor":"session_service"`)
 	require.Contains(t, attJSON, `"routes_cleaned":true`)
+	require.Contains(t, attJSON, `"teardown_verified":true`)
+	require.Contains(t, attJSON, `"sessions_cleared":true`)
 	require.Contains(t, attJSON, `"verified":true`)
 	_, att2, err := execs.Execute(ctx, action)
 	require.NoError(t, err)

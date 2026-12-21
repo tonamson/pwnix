@@ -19,7 +19,6 @@ import (
 	"github.com/google/uuid"
 
 	"pwnix/internal/domain"
-	"pwnix/internal/inteltools"
 	"pwnix/internal/playbooks"
 	"pwnix/internal/policy"
 	"pwnix/internal/store"
@@ -113,7 +112,11 @@ func (r *Recorder) RecordStep(ctx context.Context, step domain.AttackStep) error
 	if !validOutcomes[step.Outcome] {
 		return fmt.Errorf("attack: invalid outcome %q", step.Outcome)
 	}
-	refs, err := normalizeEvidenceRefs(step.EvidenceRefJSON)
+	red := r.redactor()
+	step.Target = sanitizeCleanupText(red, step.Target, 2048)
+	step.TechniqueName = sanitizeCleanupText(red, step.TechniqueName, 256)
+	step.Platform = sanitizeCleanupText(red, step.Platform, 64)
+	refs, err := normalizeEvidenceRefs(step.EvidenceRefJSON, red)
 	if err != nil {
 		return err
 	}
@@ -296,10 +299,10 @@ func (r *Recorder) appendEvent(ctx context.Context, runID, nodeID, kind string, 
 }
 
 // normalizeEvidenceRefs accepts an empty column, a JSON array of strings or a
-// JSON null, redacts secret-like content from each reference, and returns the
-// canonical array JSON. Raw target evidence stays readable; only credentials
-// and known secret patterns are redacted.
-func normalizeEvidenceRefs(raw string) (string, error) {
+// JSON null, redacts exact secrets and secret-like content from each reference,
+// and returns the canonical array JSON. Raw target evidence stays readable;
+// only credentials and known secret patterns are redacted.
+func normalizeEvidenceRefs(raw string, red *vault.Redactor) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" || strings.EqualFold(trimmed, "null") {
 		return "[]", nil
@@ -313,11 +316,7 @@ func normalizeEvidenceRefs(raw string) (string, error) {
 	}
 	out := make([]string, 0, len(refs))
 	for _, ref := range refs {
-		ref = inteltools.RedactText(strings.TrimSpace(ref))
-		if len(ref) > 512 {
-			ref = truncateUTF8(ref, 512)
-		}
-		out = append(out, ref)
+		out = append(out, sanitizeCleanupText(red, strings.TrimSpace(ref), 512))
 	}
 	b, err := json.Marshal(out)
 	if err != nil {

@@ -421,16 +421,19 @@ func (r *Recorder) RecordPersistence(ctx context.Context, input PersistenceInput
 	if !domain.ValidCapMetric(metric) {
 		return "", fmt.Errorf("attack: unknown cap metric %q", metric)
 	}
-	if err := r.reservePersistenceCap(ctx, engID, runID, nodeID, metric); err != nil {
-		return "", err
+	if input.CleanupAction != nil {
+		if input.CleanupAction.EngagementID != "" && input.CleanupAction.EngagementID != engID {
+			return "", fmt.Errorf("attack: cleanup action engagement %q does not match %q", input.CleanupAction.EngagementID, engID)
+		}
+		if input.CleanupAction.RunID != "" && runID != "" && input.CleanupAction.RunID != runID {
+			return "", fmt.Errorf("attack: cleanup action run %q does not match %q", input.CleanupAction.RunID, runID)
+		}
 	}
-
+	now := r.now()
 	actionID := uuid.NewString()
 	targetRef := sanitizeCleanupText(red, strings.TrimSpace(input.TargetRef), 2048)
-	if targetRef == "" {
-		if input.CleanupAction != nil {
-			targetRef = sanitizeCleanupText(red, strings.TrimSpace(input.CleanupAction.TargetRef), 2048)
-		}
+	if targetRef == "" && input.CleanupAction != nil {
+		targetRef = sanitizeCleanupText(red, strings.TrimSpace(input.CleanupAction.TargetRef), 2048)
 	}
 	if targetRef == "" {
 		targetRef = target
@@ -451,6 +454,9 @@ func (r *Recorder) RecordPersistence(ctx context.Context, input PersistenceInput
 	if item.Description == "" {
 		item.Description = fmt.Sprintf("%s persistence on %s", tech.ID, target)
 	}
+	if item.InstalledAt.IsZero() {
+		item.InstalledAt = now
+	}
 	action := domain.CleanupAction{
 		ID:              actionID,
 		EngagementID:    engID,
@@ -460,20 +466,41 @@ func (r *Recorder) RecordPersistence(ctx context.Context, input PersistenceInput
 		CommandJSON:     commandJSON,
 		Status:          domain.CleanupStatusPending,
 		AttestationJSON: "{}",
+		CreatedAt:       now,
+		UpdatedAt:       now,
 	}
-	if input.CleanupAction != nil {
-		if input.CleanupAction.EngagementID != "" && input.CleanupAction.EngagementID != engID {
-			return "", fmt.Errorf("attack: cleanup action engagement %q does not match %q", input.CleanupAction.EngagementID, engID)
-		}
-		if input.CleanupAction.RunID != "" && runID != "" && input.CleanupAction.RunID != runID {
-			return "", fmt.Errorf("attack: cleanup action run %q does not match %q", input.CleanupAction.RunID, runID)
-		}
+	if err := action.Validate(); err != nil {
+		return "", fmt.Errorf("attack: invalid cleanup action: %w", err)
+	}
+	if err := item.Validate(); err != nil {
+		return "", fmt.Errorf("attack: invalid persistence item: %w", err)
+	}
+	if err := r.reservePersistenceCap(ctx, engID, runID, nodeID, metric); err != nil {
+		return "", err
 	}
 	if err := r.RegisterCleanupForPersistence(ctx, item, action); err != nil {
+		if rerr := r.releasePersistenceCap(ctx, engID, runID, nodeID, metric); rerr != nil {
+			return "", errors.Join(err, rerr)
+		}
 		return "", err
 	}
 	_ = tech
 	return actionID, nil
+}
+
+func (r *Recorder) releasePersistenceCap(ctx context.Context, engagementID, runID, nodeID, metric string) error {
+	if r == nil || r.Caps == nil || r.Caps.Store == nil {
+		return errors.New("attack: cap tracker is not configured for release")
+	}
+	if err := r.Caps.Store.ReleaseCapCounter(ctx, engagementID, runID, metric, 1, r.now()); err != nil {
+		safeErr := sanitizeCleanupText(r.redactor(), err.Error(), 512)
+		_ = r.appendEvent(ctx, runID, nodeID, "cap_counter_error", map[string]any{
+			"engagement_id": engagementID, "run_id": runID, "node_id": nodeID,
+			"metric": metric, "error": safeErr,
+		})
+		return fmt.Errorf("attack: release persistence cap %s: %w", metric, err)
+	}
+	return nil
 }
 
 func (r *Recorder) reservePersistenceCap(ctx context.Context, engagementID, runID, nodeID, metric string) error {
@@ -566,11 +593,11 @@ func (r *Recorder) RecordEvasion(ctx context.Context, input EvasionInput) error 
 	if strings.TrimSpace(input.ArtifactID) != "" {
 		refs = append(refs, strings.TrimSpace(input.ArtifactID))
 	}
-	refJSON, err := normalizeEvasionEvidenceRefs(refs, input.EvidenceRefJSON)
+	refJSON, err := normalizeEvasionEvidenceRefs(refs, input.EvidenceRefJSON, red)
 	if err != nil {
 		return err
 	}
-	platform := strings.TrimSpace(input.Platform)
+	platform := sanitizeCleanupText(red, strings.TrimSpace(input.Platform), 64)
 	if platform == "" {
 		platform = "host"
 	}
@@ -674,10 +701,10 @@ func (r *Recorder) RecordEvasion(ctx context.Context, input EvasionInput) error 
 	return nil
 }
 
-func normalizeEvasionEvidenceRefs(refs []string, rawJSON string) (string, error) {
+func normalizeEvasionEvidenceRefs(refs []string, rawJSON string, red *vault.Redactor) (string, error) {
 	flat := make([]string, 0, len(refs))
 	if trimmed := strings.TrimSpace(rawJSON); trimmed != "" {
-		normalized, err := normalizeEvidenceRefs(trimmed)
+		normalized, err := normalizeEvidenceRefs(trimmed, red)
 		if err != nil {
 			return "", err
 		}
@@ -697,7 +724,7 @@ func normalizeEvasionEvidenceRefs(refs []string, rawJSON string) (string, error)
 	if err != nil {
 		return "", fmt.Errorf("attack: encode evidence refs: %w", err)
 	}
-	return normalizeEvidenceRefs(string(b))
+	return normalizeEvidenceRefs(string(b), red)
 }
 
 // validatePersistenceScope enforces engagement scope for host-like targets.

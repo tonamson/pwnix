@@ -9,7 +9,6 @@ import (
 	"github.com/google/uuid"
 
 	"pwnix/internal/domain"
-	"pwnix/internal/inteltools"
 	"pwnix/internal/playbooks"
 )
 
@@ -20,6 +19,7 @@ import (
 var ServiceTechniqueIDs = []string{
 	"T1071", "T1571", "T1572", "T1570", "T1219",
 	"T1053", "T1053.005", "T1136", "T1136.001", "T1547", "T1547.001",
+	"T1033", "T1082", "T1057", "T1049",
 }
 
 // ServiceStepInput is one non-tool ATT&CK observation emitted by U3 service
@@ -63,11 +63,11 @@ func (r *Recorder) RecordServiceStep(ctx context.Context, in ServiceStepInput) e
 	if !validOutcomes[outcome] {
 		return fmt.Errorf("attack: invalid outcome %q", outcome)
 	}
-	refJSON, err := normalizeEvasionEvidenceRefs(in.EvidenceRefs, in.EvidenceRefJSON)
+	refJSON, err := normalizeEvasionEvidenceRefs(in.EvidenceRefs, in.EvidenceRefJSON, red)
 	if err != nil {
 		return err
 	}
-	platform := strings.TrimSpace(in.Platform)
+	platform := sanitizeCleanupText(red, strings.TrimSpace(in.Platform), 64)
 	if platform == "" {
 		platform = "linux"
 	}
@@ -84,7 +84,7 @@ func (r *Recorder) RecordServiceStep(ctx context.Context, in ServiceStepInput) e
 		SessionID:       strings.TrimSpace(in.SessionID),
 		Tactic:          tech.Tactic,
 		TechniqueID:     tech.ID,
-		TechniqueName:   truncateUTF8(inteltools.RedactText(name), 256),
+		TechniqueName:   sanitizeCleanupText(red, name, 256),
 		Platform:        platform,
 		Target:          target,
 		Outcome:         outcome,
