@@ -88,7 +88,7 @@ func newV5EvidenceEnv(t *testing.T) *v5EvidenceEnv {
 	t.Cleanup(func() { _ = st.Close() })
 	sealer, err := secrets.New(bytes.Repeat([]byte{0x73}, 32))
 	require.NoError(t, err)
-	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	now := time.Now().UTC()
 	sentinels := loadV5Sentinels(t)
 	redactor := vault.NewRedactor()
 	redactor.AddSecret(sentinels.OperatorSecret)
