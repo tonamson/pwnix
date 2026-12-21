@@ -4,6 +4,12 @@ import {useCallback, useEffect, useState} from 'react';
 import {useTranslations} from 'next-intl';
 import {listCampaignCoverage} from '@/lib/api';
 import {humanizeEnum, statusTone} from '@/lib/format';
+import {
+  coverageCounts,
+  createAbortableTask,
+  filterCoverageItems,
+  isAbortError,
+} from '@/lib/campaign.mjs';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {CampaignCoverageItem, CampaignCoverageResponse} from '@/lib/types';
@@ -28,6 +34,7 @@ import {
 
 type CoveragePanelProps = {
   engagementId: string;
+  onEvidenceSelect?: (evidenceId: string) => void;
 };
 
 const KINDS = [
@@ -65,7 +72,7 @@ function pretty(value: unknown): string {
   }
 }
 
-export default function CoveragePanel({engagementId}: CoveragePanelProps) {
+export default function CoveragePanel({engagementId, onEvidenceSelect}: CoveragePanelProps) {
   const t = useTranslations('campaign');
   const {token, ready} = useToken();
 
@@ -107,7 +114,7 @@ export default function CoveragePanel({engagementId}: CoveragePanelProps) {
         setError('');
       } catch (err) {
         if (signal?.aborted) return;
-        if ((err as {name?: string})?.name === 'AbortError') return;
+        if (isAbortError(err, signal)) return;
         setError(errorMessage(err));
       } finally {
         if (!signal?.aborted) setLoading(false);
@@ -118,12 +125,11 @@ export default function CoveragePanel({engagementId}: CoveragePanelProps) {
 
   useEffect(() => {
     if (!ready) return;
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
+    const task = createAbortableTask((signal) => load(signal));
+    return () => task.abort();
   }, [ready, load, tick]);
 
-  const rows: CampaignCoverageItem[] = data.data;
+  const rows: CampaignCoverageItem[] = filterCoverageItems(data.data, applied);
 
   function applyFilters(event: React.FormEvent) {
     event.preventDefault();
@@ -132,6 +138,7 @@ export default function CoveragePanel({engagementId}: CoveragePanelProps) {
   }
 
   const summary = data.summary;
+  const counts = coverageCounts(rows);
   const openGaps = rows.filter((row) => ['untested', 'in_progress', 'blocked'].includes(row.status));
 
   return (
@@ -204,19 +211,19 @@ export default function CoveragePanel({engagementId}: CoveragePanelProps) {
           <div className="rounded-card border border-border bg-surface-2/40 p-2 text-xs">
             <div className="text-muted">{t('coverageChains')}</div>
             <div className="text-lg font-semibold text-text">
-              {rows.filter((row) => row.kind === 'chain_candidate').length}
+              {counts.chains}
             </div>
           </div>
           <div className="rounded-card border border-border bg-surface-2/40 p-2 text-xs">
             <div className="text-muted">{t('coverageGoals')}</div>
             <div className="text-lg font-semibold text-text">
-              {rows.filter((row) => row.kind === 'impact_goal').length}
+              {counts.goals}
             </div>
           </div>
           <div className="rounded-card border border-border bg-surface-2/40 p-2 text-xs">
             <div className="text-muted">{t('coverageLeads')}</div>
             <div className="text-lg font-semibold text-text">
-              {rows.filter((row) => row.kind === 'recon_lead').length}
+              {counts.leads}
             </div>
           </div>
         </div>
@@ -284,9 +291,14 @@ export default function CoveragePanel({engagementId}: CoveragePanelProps) {
                     <TableCell>
                       <div className="space-y-1 font-mono text-[11px]">
                         {(row.evidence_refs ?? []).map((ref) => (
-                          <div key={ref} className="break-all text-primary">
+                          <a
+                            key={ref}
+                            href="#evidence-viewer"
+                            className="block break-all rounded text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            onClick={() => onEvidenceSelect?.(ref)}
+                          >
                             {ref}
-                          </div>
+                          </a>
                         ))}
                         {(row.finding_ids ?? []).map((id) => (
                           <div key={id} className="break-all text-muted">

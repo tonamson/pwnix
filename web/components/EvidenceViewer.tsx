@@ -36,9 +36,10 @@ import type {EvidenceRow} from '@/lib/types';
 type EvidenceViewerProps = {
   rows?: EvidenceRow[];
   engagementId?: string;
+  focusEvidenceId?: string;
 };
 
-export default function EvidenceViewer({rows: providedRows, engagementId}: EvidenceViewerProps) {
+export default function EvidenceViewer({rows: providedRows, engagementId, focusEvidenceId}: EvidenceViewerProps) {
   const t = useTranslations('PlatformEvidence');
   const tPlatforms = useTranslations('Platforms');
   const locale = useLocale();
@@ -118,6 +119,15 @@ export default function EvidenceViewer({rows: providedRows, engagementId}: Evide
     if (node) node.focus();
     setFocusRequest(null);
   }, [focusRequest, revealed]);
+
+  useEffect(() => {
+    if (!focusEvidenceId) return;
+    const container = document.querySelector(`[data-testid="evidence-row-${CSS.escape(focusEvidenceId)}"]`);
+    if (!container) return;
+    container.scrollIntoView({block: 'center', behavior: 'smooth'});
+    const revealButton = revealButtonRefs.current[focusEvidenceId];
+    if (revealButton) revealButton.focus();
+  }, [focusEvidenceId, rows]);
 
   async function revealRow(row: EvidenceRow) {
     if (!evidenceCanReveal(row) || revealingId !== null) return;
@@ -210,7 +220,7 @@ export default function EvidenceViewer({rows: providedRows, engagementId}: Evide
   }
 
   return (
-    <section className="space-y-4" aria-labelledby="platform-evidence-heading" data-testid="evidence-viewer">
+    <section id="evidence-viewer" className="space-y-4" aria-labelledby="platform-evidence-heading" data-testid="evidence-viewer">
       <header className="space-y-1">
         <h2 id="platform-evidence-heading" className="text-lg font-semibold text-text">
           {t('title')}
@@ -279,6 +289,8 @@ export default function EvidenceViewer({rows: providedRows, engagementId}: Evide
                     <div
                       key={row.id}
                       className="rounded-card border border-border bg-surface-2/30 p-3"
+                      id={`evidence-row-${row.id}`}
+                      tabIndex={-1}
                       data-testid={`evidence-row-${row.id}`}
                     >
                       <div className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-5">

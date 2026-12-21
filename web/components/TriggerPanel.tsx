@@ -3,7 +3,8 @@
 import {useCallback, useEffect, useState} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import {listCampaignTriggers} from '@/lib/api';
-import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
+import {formatDateTimeUTC, humanizeEnum, statusTone} from '@/lib/format';
+import {createAbortableTask, isAbortError} from '@/lib/campaign.mjs';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {CampaignTrigger} from '@/lib/types';
@@ -55,7 +56,7 @@ export default function TriggerPanel({engagementId}: TriggerPanelProps) {
         setError('');
       } catch (err) {
         if (signal?.aborted) return;
-        if ((err as {name?: string})?.name === 'AbortError') return;
+        if (isAbortError(err, signal)) return;
         setError(errorMessage(err));
       } finally {
         if (!signal?.aborted) setLoading(false);
@@ -66,9 +67,8 @@ export default function TriggerPanel({engagementId}: TriggerPanelProps) {
 
   useEffect(() => {
     if (!ready) return;
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
+    const task = createAbortableTask((signal) => load(signal));
+    return () => task.abort();
   }, [ready, load, tick]);
 
   return (
@@ -111,7 +111,7 @@ export default function TriggerPanel({engagementId}: TriggerPanelProps) {
                     </Badge>
                     <span className="font-medium text-text">{milestone}</span>
                     <span className="text-muted">
-                      {formatDateTimeLocal(trig.created_at, locale)}
+                      {formatDateTimeUTC(trig.created_at, locale)}
                     </span>
                   </div>
                   <div className="mt-2 grid gap-1 text-[11px] text-muted sm:grid-cols-2">

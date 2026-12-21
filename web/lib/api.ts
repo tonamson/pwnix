@@ -42,6 +42,11 @@ import type {
   CampaignScopeConfirmInput,
   CampaignSkillsResponse,
   CampaignSummary,
+  CampaignLabCreateInput,
+  CampaignLabCreateResponse,
+  CampaignLabPromoteInput,
+  CampaignLabPromoteResponse,
+  CampaignLabSourceResponse,
   CampaignTrigger,
   CampaignWaiverInput,
   Artifact,
@@ -1198,6 +1203,46 @@ export function listCampaignLabs(
   options: ApiRequestOptions = {},
 ): Promise<CampaignLab[]> {
   return apiList<CampaignLab>(apiPaths.campaignLabs(id), options);
+}
+
+export function createCampaignLab(
+  id: string,
+  input: CampaignLabCreateInput,
+): Promise<CampaignLabCreateResponse> {
+  return apiFetch<CampaignLabCreateResponse>(apiPaths.campaignLabs(id), jsonInit('POST', input));
+}
+
+export async function uploadCampaignLabSource(
+  id: string,
+  file: File,
+): Promise<CampaignLabSourceResponse> {
+  const token = getToken();
+  const headers = new Headers();
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const form = new FormData();
+  form.append('file', file);
+  const response = await fetch(`${API_BASE}${apiPaths.campaignLabSource(id)}`, {
+    method: 'POST',
+    headers,
+    body: form,
+  });
+  if (!response.ok) {
+    await throwResponseError(response);
+  }
+  return (await response.json()) as CampaignLabSourceResponse;
+}
+
+export function promoteCampaignLab(
+  id: string,
+  labId: string,
+  input: CampaignLabPromoteInput,
+): Promise<CampaignLabPromoteResponse> {
+  return apiFetch<CampaignLabPromoteResponse>(
+    apiPaths.campaignLabPromote(id, labId),
+    jsonInit('POST', input),
+  );
 }
 
 export function campaignLabAction(

@@ -16,7 +16,14 @@ import {
   listCampaigns,
   waiveCampaignReport,
 } from '@/lib/api';
-import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
+import {formatDateTimeUTC, humanizeEnum, statusTone} from '@/lib/format';
+import {
+  briefField,
+  convergenceSummary,
+  createAbortableTask,
+  isAbortError,
+  planGoalText,
+} from '@/lib/campaign.mjs';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {
@@ -78,29 +85,6 @@ function pretty(value: unknown): string {
   }
 }
 
-function briefField(brief: CampaignBrief, key: string): string {
-  const record = asRecord(brief.brief);
-  if (!record) return '';
-  const value = record[key];
-  if (typeof value === 'string') return value;
-  if (Array.isArray(value)) return value.map((item) => (typeof item === 'string' ? item : pretty(item))).join(', ');
-  if (value !== null && value !== undefined) return pretty(value);
-  return '';
-}
-
-function planGoalText(plan: CampaignPlan): string {
-  const reason = asRecord(plan.reason);
-  const direct = asRecord(plan.plan);
-  for (const record of [reason, direct]) {
-    if (!record) continue;
-    for (const key of ['goal_summary', 'goal', 'objective', 'summary', 'title']) {
-      const value = record[key];
-      if (typeof value === 'string' && value.trim() !== '') return value;
-    }
-  }
-  return '';
-}
-
 function readQueryEngagementId(): string | null {
   if (typeof window === 'undefined') return null;
   try {
@@ -109,16 +93,6 @@ function readQueryEngagementId(): string | null {
   } catch {
     return null;
   }
-}
-
-function convergenceSummary(value: unknown): {passed: boolean; gaps: number; hash: string} | null {
-  const record = asRecord(value);
-  if (!record || Object.keys(record).length === 0) return null;
-  return {
-    passed: record.passed === true,
-    gaps: Array.isArray(record.gaps) ? record.gaps.length : 0,
-    hash: typeof record.audit_hash === 'string' ? record.audit_hash : '',
-  };
 }
 
 export default function CampaignChat({mode = 'list', initialEngagementId = null}: CampaignChatProps) {
@@ -155,6 +129,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
   const [waiverReason, setWaiverReason] = useState('');
   const [waiverBusy, setWaiverBusy] = useState(false);
   const [waiverError, setWaiverError] = useState('');
+  const [focusEvidenceId, setFocusEvidenceId] = useState<string>('');
 
   const refresh = useCallback(() => setTick((value) => value + 1), []);
 
@@ -179,6 +154,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
     setScopeConfirmText({});
     setWaiverReason('');
     setWaiverError('');
+    setFocusEvidenceId('');
     if (typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       if (nextId) params.set('engagement_id', nextId);
@@ -206,7 +182,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
         setListError('');
       } catch (err) {
         if (signal?.aborted) return;
-        if ((err as {name?: string})?.name === 'AbortError') return;
+        if (isAbortError(err, signal)) return;
         setListError(errorMessage(err));
       } finally {
         if (!signal?.aborted) setListLoading(false);
@@ -217,9 +193,8 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
 
   useEffect(() => {
     if (!ready) return;
-    const controller = new AbortController();
-    void loadList(controller.signal);
-    return () => controller.abort();
+    const task = createAbortableTask((signal) => loadList(signal));
+    return () => task.abort();
   }, [ready, loadList, tick]);
 
   const loadDetail = useCallback(
@@ -239,7 +214,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
         setDetailError('');
       } catch (err) {
         if (signal?.aborted) return;
-        if ((err as {name?: string})?.name === 'AbortError') return;
+        if (isAbortError(err, signal)) return;
         setDetailError(errorMessage(err));
       } finally {
         if (!signal?.aborted) setDetailLoading(false);
@@ -250,9 +225,8 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
 
   useEffect(() => {
     if (!ready || !token || !selectedId) return;
-    const controller = new AbortController();
-    void loadDetail(selectedId, controller.signal);
-    return () => controller.abort();
+    const task = createAbortableTask((signal) => loadDetail(selectedId, signal));
+    return () => task.abort();
   }, [ready, token, selectedId, loadDetail, tick]);
 
   async function handleCreateDraft(event: FormEvent) {
@@ -616,7 +590,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
                 </div>
                 <div>
                   <dt className="text-muted">{t('updated')}</dt>
-                  <dd className="text-text">{formatDateTimeLocal(detail.updated_at, locale)}</dd>
+                  <dd className="text-text">{formatDateTimeUTC(detail.updated_at, locale)}</dd>
                 </div>
                 {detail.notes ? (
                   <div className="sm:col-span-2">
@@ -887,7 +861,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
             </CardContent>
           </Card>
 
-          <CoveragePanel engagementId={selectedId} />
+          <CoveragePanel engagementId={selectedId} onEvidenceSelect={setFocusEvidenceId} />
           <LabReplayPanel engagementId={selectedId} />
           <TriggerPanel engagementId={selectedId} />
 
@@ -918,7 +892,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
                   ))}
                 </div>
               </div>
-              <EvidenceViewer engagementId={selectedId} />
+              <EvidenceViewer engagementId={selectedId} focusEvidenceId={focusEvidenceId} />
             </CardContent>
           </Card>
 

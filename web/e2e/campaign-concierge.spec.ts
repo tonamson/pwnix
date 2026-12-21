@@ -3,6 +3,8 @@ import {createServer, type Server} from 'node:http';
 import {existsSync, mkdirSync, readFileSync, statSync} from 'node:fs';
 import {extname, join, normalize, resolve} from 'node:path';
 
+test.use({timezoneId: 'Asia/Ho_Chi_Minh'});
+
 const SMOKE_RAW = process.env.PWNIX_WEB_BROWSER_SMOKE ?? process.env.RT_WEB_BROWSER_SMOKE;
 const SMOKE_ENABLED = typeof SMOKE_RAW === 'string' && SMOKE_RAW.trim() !== '';
 
@@ -104,6 +106,7 @@ type CampaignMockState = {
   waiverRecorded: boolean;
   requests: Array<{method: string; path: string; body: unknown}>;
   created: Array<{engagement_id: string; thread_id: string; state: string}>;
+  createdLabs: Array<Record<string, unknown>>;
 };
 
 function makeState(name = 'XenForo audit'): CampaignMockState {
@@ -117,6 +120,7 @@ function makeState(name = 'XenForo audit'): CampaignMockState {
     waiverRecorded: false,
     requests: [],
     created: [],
+    createdLabs: [],
   };
 }
 
@@ -221,7 +225,7 @@ function coverageItems() {
   ];
 }
 
-function labsPayload() {
+function labsPayload(state?: CampaignMockState) {
   const spec = {
     source_artifact_id: 'artifact-src-1',
     kind: 'replica_service',
@@ -262,6 +266,7 @@ function labsPayload() {
       created_at: NOW,
       updated_at: NOW,
     },
+    ...(state?.createdLabs ?? []),
   ];
 }
 
@@ -396,7 +401,7 @@ function detailPayload(state: CampaignMockState, engagementId: string, name: str
     coverage_summary: {total: 3, by_status: {untested: 1, verified: 1, in_progress: 1}, by_kind: {endpoint: 1, impact_goal: 1, chain_candidate: 1}},
     convergence: {passed: false, gaps: [{kind: 'impact_goal_open', item_id: 'cov-endpoint', reason: 'open'}], audit_hash: AUDIT_HASH},
     waiver: {recorded: state.waiverRecorded, incomplete: state.waiverRecorded},
-    labs: labsPayload(),
+    labs: labsPayload(state),
     recent_triggers: triggersPayload(),
   };
 }
@@ -641,8 +646,74 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
           ],
         });
       }
+      if (method === 'POST' && /^\/api\/v1\/campaigns\/[^/]+\/labs\/source$/.test(url.pathname)) {
+        return json(201, {
+          artifact_id: 'artifact-upload-1',
+          id: 'artifact-upload-1',
+          engagement_id: 'eng-1',
+          size: 128,
+          sha256: 'a'.repeat(64),
+          media_type: 'application/zip',
+        });
+      }
       if (method === 'GET' && /^\/api\/v1\/campaigns\/[^/]+\/labs$/.test(url.pathname)) {
-        return json(200, {data: labsPayload()});
+        return json(200, {data: labsPayload(state)});
+      }
+      if (method === 'POST' && /^\/api\/v1\/campaigns\/[^/]+\/labs$/.test(url.pathname)) {
+        const payload = (body ?? {}) as {source_artifact_id?: string; service_name?: string; port?: number; kind?: string};
+        if (!payload.source_artifact_id || !payload.service_name || !payload.port) {
+          return json(400, {error: {code: 'bad_request', message: 'invalid lab spec'}});
+        }
+        const labId = `lab-created-${state.createdLabs.length + 1}`;
+        const createdLab = {
+          id: labId,
+          engagement_id: 'eng-1',
+          plan_id: 'plan-1',
+          source_artifact_id: payload.source_artifact_id,
+          status: 'planned',
+          spec: {
+            kind: payload.kind ?? 'source_build',
+            source_artifact_id: payload.source_artifact_id,
+            service_name: payload.service_name,
+            port: payload.port,
+          },
+          spec_json: '{}',
+          credentials_refs_masked: [],
+          runtime_refs: {},
+          evidence_refs: [],
+          created_at: NOW,
+          updated_at: NOW,
+        };
+        state.createdLabs.push(createdLab);
+        return json(201, {
+          id: labId,
+          lab_id: labId,
+          engagement_id: 'eng-1',
+          plan_id: 'plan-1',
+          source_artifact_id: payload.source_artifact_id,
+          status: 'planned',
+          spec: createdLab.spec,
+          credentials_refs_masked: [],
+          created_at: NOW,
+          updated_at: NOW,
+        });
+      }
+      if (method === 'POST' && /^\/api\/v1\/campaigns\/[^/]+\/labs\/lab-verified\/promote$/.test(url.pathname)) {
+        const payload = (body ?? {}) as {opsec_plan?: string};
+        if (!payload.opsec_plan || !payload.opsec_plan.trim()) {
+          return json(400, {error: {code: 'bad_request', message: 'opsec_plan is required'}});
+        }
+        return json(201, {
+          engagement_id: 'eng-1',
+          lab_id: 'lab-verified',
+          plan_id: 'plan-live-1',
+          brief_id: 'brief-1',
+          kind: 'followup',
+          iteration: 2,
+          status: 'proposed',
+          content_hash: PLAN_HASH,
+          state: state.campaignState,
+        });
       }
       if (method === 'POST' && /^\/api\/v1\/campaigns\/[^/]+\/labs\/[^/]+\/(start|stop|replay)$/.test(url.pathname)) {
         const parts = url.pathname.split('/');
@@ -737,6 +808,8 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
     const state = makeState();
     await installCampaignMock(page, state);
     await gotoOperator(page, '/en/campaigns?engagement_id=eng-1');
+    const browserTimeZone = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+    expect(['Asia/Ho_Chi_Minh', 'Asia/Saigon']).toContain(browserTimeZone);
 
     await expect(page.getByRole('heading', {level: 1, name: EN.campaign.title})).toBeVisible();
     await expect(page.getByRole('heading', {name: EN.campaign.briefTitle})).toBeVisible();
@@ -786,15 +859,30 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
     await expect(page.getByText('XSS to admin ATO to RCE')).toBeVisible();
     await expect(page.getByText('account_takeover_admin', {exact: true})).toBeVisible();
 
-    // Lab panel masks seeded credential refs and gates promotion on verified labs.
+    // Lab panel masks seeded credential refs, creates a lab from source
+    // artifact, gates promotion on verified labs and proposes a real live plan.
     await expect(page.getByRole('heading', {name: EN.campaign.labTitle})).toBeVisible();
     await expect(page.locator('body')).not.toContainText(SEED_SENTINEL);
     await expect(page.getByText('[MASKED:lab_seed]').first()).toBeVisible();
+    await expect(page.getByRole('button', {name: EN.campaign.createLab})).toBeDisabled();
+    await page.getByPlaceholder(EN.campaign.sourceArtifactPlaceholder).fill('artifact-src-1');
+    await expect(page.getByRole('button', {name: EN.campaign.createLab})).toBeEnabled();
+    await page.getByRole('button', {name: EN.campaign.createLab}).click();
+    const createLabReq = state.requests.find((r) => r.method === 'POST' && r.path === '/api/v1/campaigns/eng-1/labs');
+    expect((createLabReq?.body as {source_artifact_id?: string})?.source_artifact_id).toBe('artifact-src-1');
+    expect((createLabReq?.body as {kind?: string})?.kind).toBe('source_build');
+    await expect(page.locator('main li', {hasText: 'lab-created-1'}).first()).toBeVisible();
     const labCards = page.locator('main li', {hasText: 'lab-ready'});
     const readyCard = labCards.filter({hasText: 'lab-ready'}).first();
     await expect(readyCard.getByRole('button', {name: EN.campaign.labPromoteLive})).toBeDisabled();
+    await expect(readyCard.getByRole('button', {name: EN.campaign.labPromoteLive})).toHaveAttribute('title', EN.campaign.labPromoteRequiresVerified);
     const verifiedCard = page.locator('main li', {hasText: 'lab-verified'}).first();
     await expect(verifiedCard.getByRole('button', {name: EN.campaign.labPromoteLive})).toBeEnabled();
+    await page.getByPlaceholder(EN.campaign.labPromoteOpsecPlaceholder).fill('single low-noise request, stop on unexpected state');
+    await verifiedCard.getByRole('button', {name: EN.campaign.labPromoteLive}).click();
+    const promoteReq = state.requests.find((r) => r.path === '/api/v1/campaigns/eng-1/labs/lab-verified/promote');
+    expect((promoteReq?.body as {opsec_plan?: string})?.opsec_plan).toBe('single low-noise request, stop on unexpected state');
+    await expect(page.getByText(EN.campaign.labPromoteQueued).first()).toBeVisible();
     await readyCard.getByRole('button', {name: EN.campaign.labReplay}).click();
     const replayReq = state.requests.find((r) => r.path === '/api/v1/campaigns/eng-1/labs/lab-ready/replay');
     expect(replayReq).toBeTruthy();
@@ -825,8 +913,12 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
     await expect(page.getByRole('button', {name: EN.campaign.waiverSubmit})).toBeDisabled();
     await waiverInput.fill('owner accepts partial report due to time cap');
     await page.getByRole('button', {name: EN.campaign.waiverSubmit}).click();
-    const waiverReq = state.requests.find((r) => r.path === '/api/v1/campaigns/eng-1/report-waiver');
-    expect((waiverReq?.body as {reason?: string})?.reason).toBe('owner accepts partial report due to time cap');
+    await expect
+      .poll(() =>
+        (state.requests.find((r) => r.path === '/api/v1/campaigns/eng-1/report-waiver')?.body as {reason?: string})
+          ?.reason,
+      )
+      .toBe('owner accepts partial report due to time cap');
     await expect(page.getByText(EN.campaign.waiverIncomplete).first()).toBeVisible();
 
     // No secret ever reaches localStorage or the console.
@@ -848,6 +940,12 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
     await expect(page.getByRole('heading', {name: EN.campaign.briefTitle})).toBeVisible();
     await expect(page.getByRole('heading', {name: EN.campaign.chatTitle}).first()).toBeVisible();
     expect(errors).toEqual([]);
+
+    // Read-only skills viewer is also mounted in Settings -> Skills.
+    await gotoOperator(page, '/en/settings/skills');
+    await expect(page.getByRole('heading', {name: EN.campaign.skillsTitle})).toBeVisible();
+    await expect(page.getByText('supervisor', {exact: true})).toBeVisible();
+    expect(errors).toEqual([]);
   });
 
   test('VI locale renders localized campaign labels and controls', async ({page}) => {
@@ -859,6 +957,8 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
     await expect(page.getByRole('heading', {name: VI.campaign.briefTitle})).toBeVisible();
     await expect(page.getByRole('heading', {name: VI.campaign.coverageTitle})).toBeVisible();
     await expect(page.getByRole('heading', {name: VI.campaign.labTitle})).toBeVisible();
+    await expect(page.getByPlaceholder(VI.campaign.labPromoteOpsecPlaceholder)).toBeVisible();
+    await expect(page.getByRole('button', {name: VI.campaign.createLab})).toBeVisible();
     await expect(page.getByRole('heading', {name: VI.campaign.triggersTitle})).toBeVisible();
     await expect(page.getByRole('heading', {name: VI.campaign.skillsTitle})).toBeVisible();
     await expect(page.getByPlaceholder(VI.campaign.confirmationTextPlaceholder).first()).toBeVisible();

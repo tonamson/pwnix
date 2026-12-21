@@ -331,6 +331,9 @@ export const apiPaths = {
     })}`,
   campaignIterations: (id) => `/api/v1/campaigns/${encodeId(id)}/iterations`,
   campaignLabs: (id) => `/api/v1/campaigns/${encodeId(id)}/labs`,
+  campaignLabSource: (id) => `/api/v1/campaigns/${encodeId(id)}/labs/source`,
+  campaignLabPromote: (id, labId) =>
+    `/api/v1/campaigns/${encodeId(id)}/labs/${encodeId(labId)}/promote`,
   campaignLabAction: (id, labId, action) =>
     `/api/v1/campaigns/${encodeId(id)}/labs/${encodeId(labId)}/${encodeId(action)}`,
   campaignTriggers: (id) => `/api/v1/campaigns/${encodeId(id)}/triggers`,

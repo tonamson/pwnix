@@ -1,9 +1,23 @@
 'use client';
 
 import {useCallback, useEffect, useState} from 'react';
+import type {ChangeEvent} from 'react';
 import {useTranslations} from 'next-intl';
-import {campaignLabAction, listCampaignLabs} from '@/lib/api';
-import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
+import {
+  campaignLabAction,
+  createCampaignLab,
+  listCampaignLabs,
+  promoteCampaignLab,
+  uploadCampaignLabSource,
+} from '@/lib/api';
+import {formatDateTimeUTC, humanizeEnum, statusTone} from '@/lib/format';
+import {
+  buildLabPromotePayload,
+  createAbortableTask,
+  isAbortError,
+  maskSeedRows,
+  validateLabCreateInput,
+} from '@/lib/campaign.mjs';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import {useLocale} from 'next-intl';
@@ -19,14 +33,13 @@ import {
   ErrorState,
   Input,
   Skeleton,
+  Textarea,
   useToast,
 } from '@/components/ui';
 
 type LabReplayPanelProps = {
   engagementId: string;
 };
-
-const MASKED_SEED = '[MASKED:lab_seed]';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
@@ -44,17 +57,6 @@ function specField(spec: unknown, key: string): string {
   return '';
 }
 
-function maskedSeedRows(spec: unknown): Array<{role: string; username: string; credential: string}> {
-  const record = asRecord(spec);
-  const accounts = record && Array.isArray(record.seed_accounts) ? record.seed_accounts : [];
-  return accounts.flatMap((raw) => {
-    const account = asRecord(raw);
-    if (!account) return [];
-    const role = typeof account.role === 'string' ? account.role : 'user';
-    return [{role, username: MASKED_SEED, credential: MASKED_SEED}];
-  });
-}
-
 export default function LabReplayPanel({engagementId}: LabReplayPanelProps) {
   const t = useTranslations('campaign');
   const locale = useLocale();
@@ -66,6 +68,10 @@ export default function LabReplayPanel({engagementId}: LabReplayPanelProps) {
   const [error, setError] = useState('');
   const [tick, setTick] = useState(0);
   const [sourceArtifactId, setSourceArtifactId] = useState('');
+  const [serviceName, setServiceName] = useState('web');
+  const [servicePort, setServicePort] = useState('8080');
+  const [sourceUploading, setSourceUploading] = useState(false);
+  const [opsecPlan, setOpsecPlan] = useState('');
   const [busy, setBusy] = useState('');
   const [promoteNotice, setPromoteNotice] = useState('');
 
@@ -85,7 +91,7 @@ export default function LabReplayPanel({engagementId}: LabReplayPanelProps) {
         setError('');
       } catch (err) {
         if (signal?.aborted) return;
-        if ((err as {name?: string})?.name === 'AbortError') return;
+        if (isAbortError(err, signal)) return;
         setError(errorMessage(err));
       } finally {
         if (!signal?.aborted) setLoading(false);
@@ -96,9 +102,8 @@ export default function LabReplayPanel({engagementId}: LabReplayPanelProps) {
 
   useEffect(() => {
     if (!ready) return;
-    const controller = new AbortController();
-    void load(controller.signal);
-    return () => controller.abort();
+    const task = createAbortableTask((signal) => load(signal));
+    return () => task.abort();
   }, [ready, load, tick]);
 
   async function runAction(lab: CampaignLab, action: 'start' | 'stop' | 'replay') {
@@ -114,13 +119,68 @@ export default function LabReplayPanel({engagementId}: LabReplayPanelProps) {
     }
   }
 
-  function promote(lab: CampaignLab) {
-    if (lab.status !== 'verified') {
-      setPromoteNotice(t('labPromoteRequiresVerified'));
+  async function handleSourceUpload(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file || !token) return;
+    setSourceUploading(true);
+    try {
+      const uploaded = await uploadCampaignLabSource(engagementId, file);
+      setSourceArtifactId(uploaded.artifact_id);
+      toast({title: t('sourceUploaded'), tone: 'success'});
+    } catch (err) {
+      toast({title: t('sourceUploadError'), description: errorMessage(err), tone: 'danger'});
+    } finally {
+      setSourceUploading(false);
+    }
+  }
+
+  async function createLab() {
+    if (!token || busy !== '') return;
+    const validated = validateLabCreateInput({sourceArtifactId, serviceName, port: servicePort});
+    if (!validated.ok) {
+      toast({title: t('labCreateError'), description: t(validated.errorKey), tone: 'danger'});
       return;
     }
-    setPromoteNotice(t('labPromoteRequiresVerified'));
-    toast({title: t('labPromoteRequiresVerified'), tone: 'info'});
+    setBusy('create');
+    try {
+      await createCampaignLab(engagementId, validated.payload);
+      setSourceArtifactId('');
+      toast({title: t('labCreated'), tone: 'success'});
+      setTick((value) => value + 1);
+    } catch (err) {
+      toast({title: t('labCreateError'), description: errorMessage(err), tone: 'danger'});
+    } finally {
+      setBusy('');
+    }
+  }
+
+  async function promote(lab: CampaignLab) {
+    if (lab.status !== 'verified') {
+      setPromoteNotice(t('labPromoteRequiresVerified'));
+      toast({title: t('labPromoteRequiresVerified'), tone: 'info'});
+      return;
+    }
+    const payload = buildLabPromotePayload(opsecPlan);
+    if (!payload) {
+      setPromoteNotice(t('labPromoteOpsecRequired'));
+      toast({title: t('labPromoteOpsecRequired'), tone: 'info'});
+      return;
+    }
+    setBusy(`${lab.id}:promote`);
+    setPromoteNotice('');
+    try {
+      await promoteCampaignLab(engagementId, lab.id, payload);
+      setOpsecPlan('');
+      toast({title: t('labPromoteQueued'), tone: 'success'});
+      setTick((value) => value + 1);
+    } catch (err) {
+      const message = errorMessage(err);
+      setPromoteNotice(message);
+      toast({title: t('labPromoteError'), description: message, tone: 'danger'});
+    } finally {
+      setBusy('');
+    }
   }
 
   return (
@@ -130,14 +190,71 @@ export default function LabReplayPanel({engagementId}: LabReplayPanelProps) {
         <p className="text-xs text-muted">{t('labHint')}</p>
       </CardHeader>
       <CardContent className="space-y-4">
+        <div className="space-y-3 rounded-card border border-border bg-surface-2/30 p-3">
+          <label className="block space-y-1 text-xs text-muted">
+            <span>{t('sourceArtifactId')}</span>
+            <Input
+              value={sourceArtifactId}
+              placeholder={t('sourceArtifactPlaceholder')}
+              onChange={(event) => setSourceArtifactId(event.target.value)}
+              disabled={!token || busy !== ''}
+            />
+            <span className="block text-[11px]">{t('sourceArtifactHint')}</span>
+          </label>
+          <div className="grid gap-2 sm:grid-cols-3">
+            <label className="block space-y-1 text-xs text-muted">
+              <span>{t('serviceName')}</span>
+              <Input
+                value={serviceName}
+                onChange={(event) => setServiceName(event.target.value)}
+                disabled={!token || busy !== ''}
+              />
+            </label>
+            <label className="block space-y-1 text-xs text-muted">
+              <span>{t('servicePort')}</span>
+              <Input
+                value={servicePort}
+                inputMode="numeric"
+                onChange={(event) => setServicePort(event.target.value)}
+                disabled={!token || busy !== ''}
+              />
+            </label>
+            <label className="block space-y-1 text-xs text-muted">
+              <span>{t('sourceUpload')}</span>
+              <input
+                type="file"
+                accept=".zip,.tar,.tar.gz,.tgz"
+                aria-label={t('sourceUpload')}
+                className="block w-full text-xs text-text file:mr-2 file:rounded-card file:border file:border-border file:bg-surface file:px-2 file:py-1 file:text-xs file:text-text"
+                onChange={(event) => void handleSourceUpload(event)}
+                disabled={!token || sourceUploading || busy !== ''}
+              />
+              <span className="block text-[11px]">{t('sourceUploadHint')}</span>
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="sm"
+              loading={busy === 'create'}
+              disabled={!token || busy !== '' || sourceArtifactId.trim() === ''}
+              onClick={() => void createLab()}
+            >
+              {busy === 'create' ? t('creatingLab') : t('createLab')}
+            </Button>
+            {sourceUploading ? <span className="text-[11px] text-muted">{t('sourceUploading')}</span> : null}
+          </div>
+        </div>
+
         <label className="block space-y-1 text-xs text-muted">
-          <span>{t('sourceArtifactId')}</span>
-          <Input
-            value={sourceArtifactId}
-            placeholder={t('sourceArtifactPlaceholder')}
-            onChange={(event) => setSourceArtifactId(event.target.value)}
+          <span>{t('labPromoteOpsecLabel')}</span>
+          <Textarea
+            rows={2}
+            value={opsecPlan}
+            placeholder={t('labPromoteOpsecPlaceholder')}
+            onChange={(event) => setOpsecPlan(event.target.value)}
+            disabled={!token || busy !== ''}
           />
-          <span className="block text-[11px]">{t('sourceArtifactHint')}</span>
+          <span className="block text-[11px]">{t('labPromoteOpsecHint')}</span>
         </label>
 
         {promoteNotice ? (
@@ -164,7 +281,7 @@ export default function LabReplayPanel({engagementId}: LabReplayPanelProps) {
         ) : (
           <ul className="space-y-3">
             {labs.map((lab) => {
-              const seeds = maskedSeedRows(lab.spec);
+              const seeds = maskSeedRows(lab.spec);
               const canReplay = ['ready', 'running', 'verified'].includes(lab.status);
               return (
                 <li key={lab.id} className="rounded-card border border-border bg-surface-2/30 p-3">
@@ -180,7 +297,7 @@ export default function LabReplayPanel({engagementId}: LabReplayPanelProps) {
                       </div>
                       {lab.created_at ? (
                         <div className="text-[11px] text-muted">
-                          {t('updated')}: {formatDateTimeLocal(lab.updated_at || lab.created_at, locale)}
+                          {t('updated')}: {formatDateTimeUTC(lab.updated_at || lab.created_at, locale)}
                         </div>
                       ) : null}
                     </div>
@@ -215,8 +332,9 @@ export default function LabReplayPanel({engagementId}: LabReplayPanelProps) {
                         size="sm"
                         variant="secondary"
                         disabled={lab.status !== 'verified' || busy !== ''}
-                        title={t('labPromoteRequiresVerified')}
-                        onClick={() => promote(lab)}
+                        loading={busy === `${lab.id}:promote`}
+                        title={lab.status !== 'verified' ? t('labPromoteRequiresVerified') : undefined}
+                        onClick={() => void promote(lab)}
                       >
                         {t('labPromoteLive')}
                       </Button>

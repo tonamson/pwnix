@@ -3059,6 +3059,49 @@ export type CampaignLab = {
   updated_at?: string;
 };
 
+export type CampaignLabCreateInput = {
+  kind?: 'source_build' | 'replica_service' | 'owner_manual' | string;
+  source_artifact_id?: string;
+  service_name?: string;
+  port?: number;
+  source_path?: string;
+  seed_accounts?: Array<{role: string; username: string; credential_ref: string}>;
+  victim_browser_required?: boolean;
+  notes?: string;
+  plan_id?: string;
+};
+
+export type CampaignLabCreateResponse = CampaignLab & {
+  lab_id?: string;
+  credentials_refs_masked?: string[];
+};
+
+export type CampaignLabSourceResponse = {
+  artifact_id: string;
+  id?: string;
+  engagement_id?: string;
+  size: number;
+  sha256: string;
+  media_type: string;
+};
+
+export type CampaignLabPromoteInput = {
+  opsec_plan: string;
+  goal_summary?: string;
+};
+
+export type CampaignLabPromoteResponse = {
+  engagement_id: string;
+  lab_id: string;
+  plan_id: string;
+  brief_id?: string;
+  kind: string;
+  iteration: number;
+  status: string;
+  content_hash: string;
+  state: string;
+};
+
 export type CampaignTrigger = {
   id: string;
   engagement_id: string;
