@@ -265,6 +265,9 @@ DROP TABLE IF EXISTS source_assets;
 
 ### Task 2: Source ingestion — authorized local archive + allowlisted repo clone, bounded streaming extraction, sanitize, secret scan
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged on `main` `28b2495` (branch `task/u5-t2`: `154b45e`+fix `21396a6`; reviewer `ses_d65582a21ffe1Kmamrez6dfRxQ` found blocker: tar.gz PAX/GNU meta headers bypassed caps; fixed with bounded streaming tar parser + limitedDecompressReader enforcing incremental cumulative bytes/ratio/entry caps on all reads incl meta/EOF padding, crafted raw-tar regression tests, raw upload cleanup all failure paths, derived manifest cap, repo ancestor/collision checks, deterministic sorted extraction; research/config/sandbox tests pass, full branch Go gate 87 ok+3 no-test 0 fail; no migration/schema/context changes).**
+
+
 **Files:**
 - Create: `internal/research/limits.go`, `internal/research/ingest.go`, `internal/research/archive.go`, `internal/research/secretscan.go`, tests `internal/research/ingest_test.go`, `archive_test.go`, `secretscan_test.go`
 - Modify: `internal/config/config.go`, `internal/config/config_test.go` for research limits/allowlist/temp dir; `internal/domain/source.go` only if typed errors/constants needed (no store schema changes; availability.go is NOT created here, Task 4 owns it).
@@ -332,7 +335,7 @@ func ScanSecrets(content string, path string) []SecretFinding
 - **Repo ingest:** allow only `https://` URLs (reject `http://`, `ssh://`, `git://`, userinfo `user:pass@`, query/fragment credentials, localhost/private/link-local/metadata IP hosts, and hosts/paths not matching `RepoAllowlist`); invalid → `ErrRepoNotAllowed`. `Cloner == nil` → `ErrClonerUnavailable`, no asset row created, event `research_source_failed` reason only. Production `GitCloner` executes a pinned `alpine/git`-style image inside dind on an isolated network with allowlisted egress/mirror only (never host git); clone container/volume deleted after copying bounded files back. Tests use fake cloner.
 - **ScanSecrets tests scan raw DB/artifact bytes:** sentinel AWS key/JWT/password strings must not appear in artifact files, SQLite DB bytes (non-encrypted tables), events, findings, or manifest; sanitized artifact content contains `[REDACTED_SECRET:...]`; masked preview ≤6 secret chars.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 ```go
 func TestIngestArchiveBoundedSanitizedAndLocalOnly(t *testing.T) {
     /* temp store+artifacts+upload tmp dir; in-memory zip with a.go containing sentinel AWS key + password and nested dir:
@@ -351,10 +354,10 @@ func TestSecretScanMasksAndRedactsDeterministically(t *testing.T) {
        redacted content reproducible; no raw values in findings. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research ./internal/config -run 'TestIngestArchive|TestIngestRepo|TestSecretScan' -count=1` → FAIL.
-- [ ] **Step 3: Implement** limits/config validation, streaming zip/tar.gz extractor with all caps/traversal/symlink/ratio checks, path normalizer/sanitizer, secret scanner/masker + redactor pass, artifact/manifest persistence with compensating cleanup, repo allowlist/URL validator, cloner fake-shot tests, audit events; update Task 1 domain/store only if needed before commit; tests use temp dirs/real store/artifacts; no host shell/network.
-- [ ] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research ./internal/config -run "TestIngestArchive|TestIngestRepo|TestSecretScan" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
-- [ ] **Step 5: Commit** `git add internal/research/limits.go internal/research/ingest.go internal/research/archive.go internal/research/secretscan.go internal/research/ingest_test.go internal/research/archive_test.go internal/research/secretscan_test.go internal/config/config.go internal/config/config_test.go && git commit -m "feat(v2-u5): add bounded sanitized source ingestion and secret redaction"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research ./internal/config -run 'TestIngestArchive|TestIngestRepo|TestSecretScan' -count=1` → FAIL.
+- [x] **Step 3: Implement** limits/config validation, streaming zip/tar.gz extractor with all caps/traversal/symlink/ratio checks, path normalizer/sanitizer, secret scanner/masker + redactor pass, artifact/manifest persistence with compensating cleanup, repo allowlist/URL validator, cloner fake-shot tests, audit events; update Task 1 domain/store only if needed before commit; tests use temp dirs/real store/artifacts; no host shell/network.
+- [x] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research ./internal/config -run "TestIngestArchive|TestIngestRepo|TestSecretScan" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
+- [x] **Step 5: Commit** `git add internal/research/limits.go internal/research/ingest.go internal/research/archive.go internal/research/secretscan.go internal/research/ingest_test.go internal/research/archive_test.go internal/research/secretscan_test.go internal/config/config.go internal/config/config_test.go && git commit -m "feat(v2-u5): add bounded sanitized source ingestion and secret redaction"`
 
 ---
 
