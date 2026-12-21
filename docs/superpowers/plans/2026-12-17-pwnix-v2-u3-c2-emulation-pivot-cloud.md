@@ -471,6 +471,8 @@ func (c *Controller) DrainAudit(ctx context.Context, engagementID string) (int, 
 
 ### Task 11: Persistence/evasion/cleanup rollback executors + ATT&CK integration (extend U2 `attack.Recorder`; no duplicate recorder)
 
+**Status: DONE & reviewer APPROVED — merged on `main` `5e33e66` (commits `30f3d5b` + fix `4a2aa92`; reviewer round 2 APPROVED session `ses_d6669bab8ffebS3DwJ0IBW4F0H`, 2026-12-22); no migration edits (`00028_v2_u4_reports.sql` latest, next free `00029`). Review-fix loop fixed Metasploit `--list-jobs/--kill-jobs` wrapper contract, built-in session cleanup override/QEMU retention preservation, `Manager.Stop` cleanup registration error propagation, engagement+run cleanup binding, cap reservation ordering, active-run orphan sweep, Caldera ATT&CK IDs, lingering heuristic, exact-secret redaction, rich attestation; full main Go gate RC=0.**
+
 **Files:**
 - Create: `internal/attack/persistence.go`, `internal/attack/cleanup_executors.go`, `internal/attack/hooks_services.go`, tests `internal/attack/persistence_test.go`, `internal/attack/cleanup_executors_test.go`, `internal/engine/cleanup_integration_test.go`
 - Modify: U2 `internal/attack/recorder.go` and `internal/attack/hooks.go` (extend `Recorder` and `RegisterCleanupForPersistence`; no parallel recorder type), `internal/engine/cleanup.go`, `internal/engine/scheduler.go`/`service_job.go` (register hooks), `internal/services/{sliver,caldera,metasploit}.go` (record c2/listener ATT&CK steps), `cmd/pwnixw/main.go` (wire executors/recorder), U1/M7 `labservice` cleanup adapter reuse
@@ -490,11 +492,11 @@ func (c *Controller) DrainAudit(ctx context.Context, engagementID string) (int, 
 - Detection guidance: reuse U2 `kb_detection_rules`/U2 KB tables/store or attack metadata; no new migration; report/API surfaces them (Task 12); verified ATT&CK IDs no unresolved placeholders.
 - Tests: fake session/Windows/cloud executors: persistence rollback success/failure/retry/escalation; rollback_status transitions; account/cloud/file/dns cleanup verified; idempotent double-run; orphan persistence sweep; cleanup attestation event chain valid; C2/teardown cleanup coverage; evasion/ATT&CK step fields recorded; U2 and U3 hook paths both use same `RegisterCleanupForPersistence`; caps `cap_reached`; no secrets in cleanup command JSON/output/attestation; fail-closed unknown kind/missing spec.
 
-- [ ] **Step 1: Write failing tests** (`persistence_test.go`, `cleanup_executors_test.go`, `cleanup_integration_test.go`).
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/attack ./internal/engine -run 'TestPersistence|TestEvasion|TestCleanupExecutor|TestCleanupIntegration' -count=1` -> FAIL.
-- [ ] **Step 3: Implement** Recorder extensions/executors/hooks + wiring; tests.
-- [ ] **Step 4: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/attack ./internal/engine -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`.
-- [ ] **Step 5: Commit** `git add internal/attack internal/engine/cleanup.go internal/engine/cleanup_integration_test.go internal/engine/scheduler.go internal/engine/service_job.go internal/services/sliver.go internal/services/caldera.go internal/services/metasploit.go cmd/pwnixw/main.go && git commit -m "feat(v2-u3): add persistence, evasion and cleanup rollback executors"`
+- [x] **Step 1: Write failing tests** (`persistence_test.go`, `cleanup_executors_test.go`, `cleanup_integration_test.go`).
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/attack ./internal/engine -run 'TestPersistence|TestEvasion|TestCleanupExecutor|TestCleanupIntegration' -count=1` -> FAIL.
+- [x] **Step 3: Implement** Recorder extensions/executors/hooks + wiring; tests.
+- [x] **Step 4: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/attack ./internal/engine -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`.
+- [x] **Step 5: Commit** `git add internal/attack internal/engine/cleanup.go internal/engine/cleanup_integration_test.go internal/engine/scheduler.go internal/engine/service_job.go internal/services/sliver.go internal/services/caldera.go internal/services/metasploit.go cmd/pwnixw/main.go && git commit -m "feat(v2-u3): add persistence, evasion and cleanup rollback executors"`
 
 ---
 
