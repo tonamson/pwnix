@@ -1012,7 +1012,7 @@ func detectorPotentialSplitKeyword(p string) bool {
 	if p == "" || len(p) > maxCredentialKeywordLen {
 		return false
 	}
-	if detectorCombinedHasCredential(p) || detectorSafeKeyCompact(p) {
+	if detectorSafeKeyCompact(p) {
 		return true
 	}
 	for _, kw := range detectorCredentialKeywords {
@@ -1178,9 +1178,14 @@ func (d *residualDetector) scanPlainText(clean string, depth int) {
 		nextStart := -1
 		for k := si - 1; k >= 0 && tokens[k].kind == 'w'; k-- {
 			potential := tokens[k].compact + combined
-			if nextStart >= 0 && strings.Contains(clean[tokens[k].end:nextStart], "\n") &&
-				!detectorPotentialSplitKeyword(potential) {
-				break
+			if nextStart >= 0 {
+				gap := clean[tokens[k].end:nextStart]
+				if strings.ContainsAny(gap, ";,") {
+					break
+				}
+				if strings.Contains(gap, "\n") && !detectorPotentialSplitKeyword(potential) {
+					break
+				}
 			}
 			cand = append(cand, tokens[k])
 			combined = potential

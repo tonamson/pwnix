@@ -22,6 +22,61 @@ import (
 	"pwnix/internal/verify"
 )
 
+func TestProfileExportZIPExpiredExemptionSkipsTargetEvidence(t *testing.T) {
+	f := newCanonicalFixture(t, 1)
+	current := f.now
+	sealer, err := secrets.New(bytes.Repeat([]byte{0x74}, 32))
+	require.NoError(t, err)
+	svc := &evidence.Service{
+		Store: f.st, Artifacts: f.arts, Sealer: sealer, Verify: f.ver,
+		Redactor: f.red, Now: func() time.Time { return current },
+	}
+	f.deps.Evidence = svc
+	f.deps.Now = func() time.Time { return current }
+	finding := f.seedFinding(t, "f-expired-exemption", "Expired exemption finding", domain.FindingStatusCandidate, domain.VerificationPolicyStandard)
+	traffic, err := svc.CaptureFindingTraffic(f.ctx, evidence.TrafficBindingRequest{
+		EngagementID: f.engID, RunID: f.runID, NodeID: "node-1", FindingID: finding.ID,
+		Request:         evidence.TrafficPayload{Payload: "GET /expired HTTP/1.1\r\n\r\n" + reportTrafficTargetSentinel},
+		Response:        evidence.TrafficPayload{Payload: "HTTP/1.1 200 OK\r\n\r\n" + reportTrafficTargetSentinel},
+		ExemptionScopes: []string{domain.EvidenceScopeVerifier},
+	})
+	require.NoError(t, err)
+	_, err = svc.GrantExemption(f.ctx, traffic.Request.EvidenceID, domain.EvidenceScopeReport, "operator", "short lived report scope", current.Add(time.Hour))
+	require.NoError(t, err)
+	_, err = svc.GrantExemption(f.ctx, traffic.Response.EvidenceID, domain.EvidenceScopeReport, "operator", "short lived report scope", current.Add(time.Hour))
+	require.NoError(t, err)
+	opts := ProfileExportOptions{
+		EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileBugBounty,
+		Language: "en", IncludeEvidence: true, RedactPII: true,
+		Now: func() time.Time { return current },
+	}
+	zipBefore, manBefore, err := ExportProfileZIP(f.ctx, f.deps, opts)
+	require.NoError(t, err)
+	require.Len(t, manBefore.Evidence, 2)
+	zBefore := readReportZip(t, zipBefore)
+	for _, ev := range manBefore.Evidence {
+		require.Equal(t, string(evidence.PurposeReport), ev.Purpose)
+		require.Contains(t, string(zBefore[ev.Path]), reportTrafficTargetSentinel)
+	}
+
+	// Advance beyond exemption expiry: raw evidence must not be included and
+	// the export records a scope_required skip instead of leaking.
+	current = current.Add(2 * time.Hour)
+	zipAfter, manAfter, err := ExportProfileZIP(f.ctx, f.deps, opts)
+	require.NoError(t, err)
+	require.Empty(t, manAfter.Evidence)
+	zAfter := readReportZip(t, zipAfter)
+	for name, data := range zAfter {
+		require.NotContains(t, string(data), reportTrafficTargetSentinel, name)
+	}
+	skipped := map[string]string{}
+	for _, s := range manAfter.Skipped {
+		skipped[s.ArtifactID] = s.Reason
+	}
+	require.Equal(t, ExportSkipScopeRequired, skipped[traffic.Request.EvidenceID])
+	require.Equal(t, ExportSkipScopeRequired, skipped[traffic.Response.EvidenceID])
+}
+
 const (
 	reportTrafficOperatorSecret = "REPORT_TRAFFIC_OPERATOR_SENTINEL_2b7d"
 	reportTrafficTargetSentinel = "REPORT_TRAFFIC_TARGET_PROOF_SENTINEL_a1b2c3"

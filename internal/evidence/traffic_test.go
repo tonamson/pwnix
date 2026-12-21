@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -421,4 +422,152 @@ func TestFindingTrafficEvidenceStructuredPayloadConcurrentCapture(t *testing.T) 
 	captures, err := env.st.ListEvidenceCaptures(env.ctx, env.engID)
 	require.NoError(t, err)
 	require.Len(t, captures, workers*2)
+}
+
+func countTableRows(t *testing.T, env *trafficTestEnv, table string) int {
+	t.Helper()
+	var n int
+	require.NoError(t, env.st.DB().QueryRow(`SELECT COUNT(*) FROM `+table).Scan(&n))
+	return n
+}
+
+func TestFindingTrafficEvidenceOwnershipArtifactAndMetadataFailureRollback(t *testing.T) {
+	env := newTrafficTestEnv(t)
+	finding := env.seedFinding(t, "finding-ownership", "{}")
+
+	// Wrong engagement (finding belongs to eng-traffic-1) fails closed before
+	// any capture/artifact side effect.
+	_, err := env.svc.CaptureFindingTraffic(env.ctx, evidence.TrafficBindingRequest{
+		EngagementID: "eng-wrong", RunID: env.runID, FindingID: finding.ID,
+		Request:  evidence.TrafficPayload{Payload: "GET /x HTTP/1.1\r\n\r\n"},
+		Response: evidence.TrafficPayload{Payload: "HTTP/1.1 200 OK\r\n\r\n"},
+	})
+	require.Error(t, err)
+	require.True(t, errors.Is(err, evidence.ErrEvidenceScopeRequired), err)
+	captures, err := env.st.ListEvidenceCaptures(env.ctx, env.engID)
+	require.NoError(t, err)
+	require.Empty(t, captures)
+	artifactsBefore, err := env.st.ListArtifactsByRun(env.ctx, env.runID)
+	require.NoError(t, err)
+	require.Empty(t, artifactsBefore)
+
+	// Valid source artifact binding is validated and recorded in provenance.
+	sourceArt, err := env.art.Put(env.ctx, env.runID, "mitm_capture", domain.ArtifactUntrusted, "text/plain", []byte("raw mitm capture artifact"))
+	require.NoError(t, err)
+	traffic, err := env.svc.CaptureFindingTraffic(env.ctx, evidence.TrafficBindingRequest{
+		EngagementID: env.engID, RunID: env.runID, FindingID: finding.ID,
+		ArtifactID: sourceArt.ID,
+		Request:    evidence.TrafficPayload{Payload: "GET /artifact HTTP/1.1\r\n\r\n"},
+		Response:   evidence.TrafficPayload{Payload: "HTTP/1.1 200 OK\r\n\r\nok"},
+	})
+	require.NoError(t, err)
+	require.Len(t, traffic.EvidenceIDs, 2)
+	reqCap, err := env.st.GetEvidenceCapture(env.ctx, traffic.Request.EvidenceID)
+	require.NoError(t, err)
+	var prov map[string]any
+	require.NoError(t, json.Unmarshal([]byte(reqCap.ProvenanceJSON), &prov))
+	require.Equal(t, sourceArt.ID, prov["source_artifact_id"])
+	require.Equal(t, sourceArt.SHA256, prov["source_artifact_sha256"])
+
+	// Unknown source artifact is rejected without silent ignore, and no capture
+	// is created for that finding.
+	badFinding := env.seedFinding(t, "finding-bad-artifact", "{}")
+	capturesBefore, err := env.st.ListEvidenceCaptures(env.ctx, env.engID)
+	require.NoError(t, err)
+	_, err = env.svc.CaptureFindingTraffic(env.ctx, evidence.TrafficBindingRequest{
+		EngagementID: env.engID, RunID: env.runID, FindingID: badFinding.ID,
+		ArtifactID: "artifact-does-not-exist",
+		Request:    evidence.TrafficPayload{Payload: "GET /bad HTTP/1.1\r\n\r\n"},
+		Response:   evidence.TrafficPayload{Payload: "HTTP/1.1 200 OK\r\n\r\n"},
+	})
+	require.Error(t, err)
+	require.True(t, errors.Is(err, evidence.ErrEvidenceScopeRequired), err)
+	capturesAfter, err := env.st.ListEvidenceCaptures(env.ctx, env.engID)
+	require.NoError(t, err)
+	require.Len(t, capturesAfter, len(capturesBefore))
+	badEv, err := env.st.ListEvidenceByFinding(env.ctx, badFinding.ID)
+	require.NoError(t, err)
+	require.Empty(t, badEv)
+	badLoaded, err := env.st.GetFinding(env.ctx, badFinding.ID)
+	require.NoError(t, err)
+	_, hasTraffic := evidence.ParseTrafficEvidenceMetadata(badLoaded.MetadataJSON)
+	require.False(t, hasTraffic)
+
+	// Cross-engagement source artifact is rejected.
+	require.NoError(t, env.st.CreateEngagement(env.ctx, domain.Engagement{
+		ID: "eng-other", Name: "Other", Client: "owner", AuthorizedBy: "owner",
+		Status: domain.EngagementActive, Profile: domain.EngagementProfileWeb,
+		Environment: domain.EnvironmentLab,
+		ValidFrom:   env.now.Add(-time.Hour), ValidTo: env.now.Add(24 * time.Hour),
+		CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	require.NoError(t, env.st.CreateRun(env.ctx, domain.Run{
+		ID: "run-other", EngagementID: "eng-other", Goal: "other", Origin: domain.OriginAPI,
+		Status: domain.RunRunning, ModelRoutingJSON: "{}", CreatedAt: env.now,
+	}))
+	otherArt, err := env.art.Put(env.ctx, "run-other", "mitm_capture", domain.ArtifactUntrusted, "text/plain", []byte("other engagement artifact"))
+	require.NoError(t, err)
+	// Finding in eng-traffic-1 bound to an artifact from eng-other/run-other is
+	// rejected (cross-run and cross-engagement).
+	crossFinding := env.seedFinding(t, "finding-cross-artifact", "{}")
+	_, err = env.svc.CaptureFindingTraffic(env.ctx, evidence.TrafficBindingRequest{
+		EngagementID: env.engID, RunID: env.runID, FindingID: crossFinding.ID,
+		ArtifactID: otherArt.ID,
+		Request:    evidence.TrafficPayload{Payload: "GET /x HTTP/1.1\r\n\r\n"},
+		Response:   evidence.TrafficPayload{Payload: "HTTP/1.1 200 OK\r\n\r\n"},
+	})
+	require.Error(t, err)
+	require.True(t, errors.Is(err, evidence.ErrEvidenceScopeRequired), err)
+	_, err = env.svc.CaptureFindingTraffic(env.ctx, evidence.TrafficBindingRequest{
+		EngagementID: env.engID, RunID: "", FindingID: crossFinding.ID,
+		ArtifactID: otherArt.ID,
+		Request:    evidence.TrafficPayload{Payload: "GET /x HTTP/1.1\r\n\r\n"},
+		Response:   evidence.TrafficPayload{Payload: "HTTP/1.1 200 OK\r\n\r\n"},
+	})
+	require.Error(t, err)
+	require.True(t, errors.Is(err, evidence.ErrEvidenceScopeRequired), err)
+	// Finding in another engagement is rejected as well.
+	otherFinding := domain.Finding{
+		ID: "finding-other", EngagementID: "eng-other", RunID: "run-other", NodeID: "node-1",
+		Title: "Other", Severity: domain.SeverityHigh, VulnClass: "web",
+		Status: domain.FindingStatusCandidate, Summary: "s", Impact: "i", Remediation: "r",
+		Confidence: 0.5, ProvenanceAgent: "a", ProvenanceNode: "n",
+		VerificationPolicy: domain.VerificationPolicyStandard, MetadataJSON: "{}",
+		CreatedAt: env.now, UpdatedAt: env.now,
+	}
+	require.NoError(t, env.st.CreateFinding(env.ctx, otherFinding))
+	_, err = env.svc.CaptureFindingTraffic(env.ctx, evidence.TrafficBindingRequest{
+		EngagementID: env.engID, RunID: env.runID, FindingID: otherFinding.ID,
+		Request:  evidence.TrafficPayload{Payload: "GET /x HTTP/1.1\r\n\r\n"},
+		Response: evidence.TrafficPayload{Payload: "HTTP/1.1 200 OK\r\n\r\n"},
+	})
+	require.Error(t, err)
+	require.True(t, errors.Is(err, evidence.ErrEvidenceScopeRequired), err)
+
+	// Metadata update failure after both captures are persisted triggers a
+	// rollback that removes captures, custody/exemptions/access rows, evidence
+	// metadata rows and artifacts; the finding remains without traffic binding.
+	metaFailureFinding := env.seedFinding(t, "finding-meta-failure", "{}")
+	_, err = env.st.DB().ExecContext(env.ctx, `UPDATE findings SET metadata_json=? WHERE id=?`, `[]`, metaFailureFinding.ID)
+	require.NoError(t, err)
+	capturesBefore, err = env.st.ListEvidenceCaptures(env.ctx, env.engID)
+	require.NoError(t, err)
+	artifactsCountBefore := countTableRows(t, env, "artifacts")
+	_, err = env.svc.CaptureFindingTraffic(env.ctx, evidence.TrafficBindingRequest{
+		EngagementID: env.engID, RunID: env.runID, FindingID: metaFailureFinding.ID,
+		Request:  evidence.TrafficPayload{Payload: "POST /meta HTTP/1.1\r\n\r\n" + trafficTestTargetSentinel},
+		Response: evidence.TrafficPayload{Payload: "HTTP/1.1 200 OK\r\n\r\n" + trafficTestTargetSentinel},
+	})
+	require.Error(t, err)
+	require.False(t, errors.Is(err, evidence.ErrTrafficRollbackFailed), err)
+	capturesAfter, err = env.st.ListEvidenceCaptures(env.ctx, env.engID)
+	require.NoError(t, err)
+	require.Len(t, capturesAfter, len(capturesBefore), "failed metadata update must roll back both captures")
+	metaEv, err := env.st.ListEvidenceByFinding(env.ctx, metaFailureFinding.ID)
+	require.NoError(t, err)
+	require.Empty(t, metaEv)
+	require.Equal(t, artifactsCountBefore, countTableRows(t, env, "artifacts"), "failed metadata update must roll back sealed artifacts")
+	stillThere, err := env.st.GetFinding(env.ctx, metaFailureFinding.ID)
+	require.NoError(t, err)
+	require.Equal(t, "[]", stillThere.MetadataJSON)
 }

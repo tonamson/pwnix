@@ -865,14 +865,19 @@ func (p *Proxy) Start(ctx context.Context, s Session) (Session, error) {
 	}
 	ca, err := p.CAs.Ensure(ctx, s.EngagementID)
 	if err != nil {
+		if destroyErr := p.destroyFailedEngagementCALocked(ctx, s.EngagementID); destroyErr != nil {
+			return Session{}, platform.Errorf(platform.CodeMITMProxyUnavailable,
+				"per-engagement CA generation failed and invalid CA cleanup failed")
+		}
 		return Session{}, platform.Errorf(platform.CodeMITMProxyUnavailable, "per-engagement CA generation failed")
 	}
 	// Fail closed before the approval is consumed or the proxy runtime starts:
 	// a missing, expired, mismatched, malformed or weakly-typed CA must never
 	// be trusted for traffic capture.
 	if err := ValidateCA(ca, s.EngagementID, now); err != nil {
-		if !p.hasEngagementSessionLocked(s.EngagementID) {
-			_ = p.CAs.Destroy(ctx, s.EngagementID)
+		if destroyErr := p.destroyFailedEngagementCALocked(ctx, s.EngagementID); destroyErr != nil {
+			return Session{}, platform.Errorf(platform.CodeMITMProxyUnavailable,
+				"per-engagement CA validation failed and invalid CA cleanup failed")
 		}
 		return Session{}, platform.Errorf(platform.CodeMITMProxyUnavailable, "per-engagement CA validation failed: %v", err)
 	}
@@ -881,9 +886,7 @@ func (p *Proxy) Start(ctx context.Context, s Session) (Session, error) {
 	if consumer, ok := p.Approvals.(ApprovalConsumer); ok {
 		if _, err := consumer.ConsumeApproval(ctx, approval.ID, expectedApprovalHash, "mitm_capture", s.ID, now); err != nil {
 			delete(p.usedApprovals, s.ApprovalID)
-			if !p.hasEngagementSessionLocked(s.EngagementID) {
-				_ = p.CAs.Destroy(ctx, s.EngagementID)
-			}
+			_ = p.destroyFailedEngagementCALocked(ctx, s.EngagementID)
 			return Session{}, platform.Errorf(platform.CodeApprovalRequired, "mitm_capture approval could not be consumed")
 		}
 		approvalConsumed = true
@@ -909,9 +912,7 @@ func (p *Proxy) Start(ctx context.Context, s Session) (Session, error) {
 		MaxBytes:         p.maxBytes(),
 	}
 	if err := p.Runtime.Start(ctx, spec); err != nil {
-		if !p.hasEngagementSessionLocked(s.EngagementID) {
-			_ = p.CAs.Destroy(ctx, s.EngagementID)
-		}
+		_ = p.destroyFailedEngagementCALocked(ctx, s.EngagementID)
 		if !approvalConsumed {
 			delete(p.usedApprovals, s.ApprovalID)
 		}
@@ -963,6 +964,19 @@ func (p *Proxy) Stop(ctx context.Context, id string) error {
 	}
 	delete(p.sessions, id)
 	return nil
+}
+
+// destroyFailedEngagementCALocked destroys an invalid/failed per-engagement
+// CA when no active session for that engagement still depends on it. The
+// caller must hold p.mu. Cleanup runs on a detached bounded context so a
+// canceled Start request cannot leave invalid CA material behind.
+func (p *Proxy) destroyFailedEngagementCALocked(ctx context.Context, engagementID string) error {
+	if p == nil || p.CAs == nil || p.hasEngagementSessionLocked(engagementID) {
+		return nil
+	}
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mitmCleanupTimeout)
+	defer cancel()
+	return p.CAs.Destroy(cleanupCtx, engagementID)
 }
 
 func (p *Proxy) hasOtherEngagementSessionLocked(excludeID, engagementID string) bool {

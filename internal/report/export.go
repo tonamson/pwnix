@@ -16,6 +16,7 @@ import (
 
 	"pwnix/internal/domain"
 	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // ExportManifestSchemaVersion is the schema version of the ZIP export
@@ -324,6 +325,10 @@ type artifactCandidate struct {
 }
 
 func packageExport(ctx context.Context, deps Deps, limits exportLimits, in exportInput) ([]byte, ExportManifest, error) {
+	redactor := evidenceExportRedactor(deps)
+	if redactor == nil {
+		redactor = vault.NewRedactor()
+	}
 	manifest := ExportManifest{
 		SchemaVersion: ExportManifestSchemaVersion,
 		GeneratedAt:   in.generatedAt,
@@ -473,7 +478,6 @@ func packageExport(ctx context.Context, deps Deps, limits exportLimits, in expor
 	if err != nil {
 		return nil, ExportManifest{}, err
 	}
-	redactor := evidenceExportRedactor(deps)
 	bundle.appendToManifest(&manifest, entries, usedPaths, addContent, redactor)
 
 	sort.SliceStable(manifest.Files, func(i, j int) bool {
@@ -504,6 +508,9 @@ func packageExport(ctx context.Context, deps Deps, limits exportLimits, in expor
 	}
 	if int64(len(zipBytes)) > limits.maxZipBytes {
 		return nil, ExportManifest{}, errExportTooLarge
+	}
+	if err := ValidateExportZip(zipBytes, manifest, redactor, true); err != nil {
+		return nil, ExportManifest{}, err
 	}
 	return zipBytes, manifest, nil
 }

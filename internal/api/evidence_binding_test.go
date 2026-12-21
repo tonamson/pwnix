@@ -460,6 +460,84 @@ func TestFindingTrafficEvidenceAPIBindingRawAndReportExportATEC(t *testing.T) {
 	}
 }
 
+func TestFindingTrafficEvidenceAPIArtifactBindingValidated(t *testing.T) {
+	env := newEvidenceBindingAPIEnv(t)
+	art, err := env.art.Put(env.ctx, env.runID, "mitm_capture", domain.ArtifactUntrusted, "text/plain", []byte("raw mitm capture artifact"))
+	require.NoError(t, err)
+	reqPayload := "GET /artifact HTTP/1.1\r\n\r\n" + apiBindingTargetSentinel
+	respPayload := "HTTP/1.1 200 OK\r\n\r\n" + apiBindingTargetSentinel
+	resp, data := env.do(http.MethodPost, "/api/v1/findings", map[string]any{
+		"engagement_id": env.engID, "run_id": env.runID, "title": "Artifact bound traffic",
+		"severity": "high", "traffic_evidence": map[string]any{
+			"request":     map[string]any{"payload": reqPayload},
+			"response":    map[string]any{"payload": respPayload},
+			"artifact_id": art.ID,
+		},
+	})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	traffic := decodeObject(t, data)["traffic_evidence"].(map[string]any)
+	reqID := traffic["request"].(map[string]any)["evidence_id"].(string)
+	cap, err := env.st.GetEvidenceCapture(env.ctx, reqID)
+	require.NoError(t, err)
+	var prov map[string]any
+	require.NoError(t, json.Unmarshal([]byte(cap.ProvenanceJSON), &prov))
+	require.Equal(t, art.ID, prov["source_artifact_id"])
+	require.Equal(t, art.SHA256, prov["source_artifact_sha256"])
+
+	// Unknown artifact_id is rejected fail-closed, finding rolled back, no
+	// silent ignore and no new capture created.
+	capturesBefore, err := env.st.ListEvidenceCaptures(env.ctx, env.engID)
+	require.NoError(t, err)
+	resp, data = env.do(http.MethodPost, "/api/v1/findings", map[string]any{
+		"engagement_id": env.engID, "run_id": env.runID, "title": "Unknown artifact traffic",
+		"severity": "high", "traffic_evidence": map[string]any{
+			"request":     map[string]any{"payload": "GET /bad HTTP/1.1\r\n\r\n"},
+			"response":    map[string]any{"payload": "HTTP/1.1 200 OK\r\n\r\nok"},
+			"artifact_id": "artifact-missing",
+		},
+	})
+	require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+	require.Equal(t, "target_evidence_unauthorized", errorCode(t, data))
+	require.NotContains(t, string(data), apiBindingTargetSentinel)
+	findings, err := env.st.ListFindingsByRun(env.ctx, env.runID)
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	capturesAfter, err := env.st.ListEvidenceCaptures(env.ctx, env.engID)
+	require.NoError(t, err)
+	require.Len(t, capturesAfter, len(capturesBefore))
+}
+
+func TestFindingTrafficEvidenceAPIRollbackFailureRetainsFindingAndFailsClosed(t *testing.T) {
+	env := newEvidenceBindingAPIEnv(t)
+	_, err := env.st.DB().ExecContext(env.ctx, `CREATE TRIGGER fail_finding_metadata_update BEFORE UPDATE OF metadata_json ON findings BEGIN SELECT RAISE(ABORT, 'metadata update blocked'); END`)
+	require.NoError(t, err)
+	_, err = env.st.DB().ExecContext(env.ctx, `CREATE TRIGGER fail_target_evidence_rollback BEFORE DELETE ON target_evidence BEGIN SELECT RAISE(ABORT, 'rollback blocked'); END`)
+	require.NoError(t, err)
+	resp, data := env.do(http.MethodPost, "/api/v1/findings", map[string]any{
+		"engagement_id": env.engID, "run_id": env.runID, "title": "Rollback failure traffic",
+		"severity": "high", "traffic_evidence": map[string]any{
+			"request":  map[string]any{"payload": "POST /rollback HTTP/1.1\r\n\r\n" + apiBindingTargetSentinel},
+			"response": map[string]any{"payload": "HTTP/1.1 200 OK\r\n\r\n" + apiBindingTargetSentinel},
+		},
+	})
+	require.Equal(t, http.StatusInternalServerError, resp.StatusCode, string(data))
+	require.Equal(t, "traffic_evidence_rollback_failed", errorCode(t, data))
+	require.NotContains(t, string(data), apiBindingTargetSentinel)
+	require.NotContains(t, string(data), apiBindingOperatorSecret)
+	// Finding is retained so the evidence linkage is not silently lost.
+	findings, err := env.st.ListFindingsByRun(env.ctx, env.runID)
+	require.NoError(t, err)
+	require.Len(t, findings, 1)
+	// Raw target payload never appears in finding metadata or error/events.
+	require.NotContains(t, findings[0].MetadataJSON, apiBindingTargetSentinel)
+	events, err := env.st.ListEvents(env.ctx, nil, 0, 1000)
+	require.NoError(t, err)
+	for _, ev := range events {
+		require.NotContains(t, ev.PayloadJSON, apiBindingTargetSentinel, ev.Kind)
+		require.NotContains(t, ev.PayloadJSON, apiBindingOperatorSecret, ev.Kind)
+	}
+}
+
 func TestFindingTrafficEvidenceAPIOperatorSecretRejectedAndRawAudit(t *testing.T) {
 	env := newEvidenceBindingAPIEnv(t)
 	resp, data := env.do(http.MethodPost, "/api/v1/findings", map[string]any{

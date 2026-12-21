@@ -33,7 +33,13 @@ const (
 	trafficCaptureSourceDefault = "finding_traffic"
 	trafficRoleRequest          = "request"
 	trafficRoleResponse         = "response"
+	trafficRollbackTimeout      = 5 * time.Second
 )
+
+// ErrTrafficRollbackFailed reports that compensating a failed traffic evidence
+// binding did not complete; callers must retain the finding so evidence
+// linkage is not silently lost and operator remediation stays possible.
+var ErrTrafficRollbackFailed = errors.New("evidence: traffic capture rollback failed")
 
 // TrafficPayload describes one side of a captured HTTP request/response pair.
 // When Payload is non-empty its exact bytes (UTF-8 string) are captured
@@ -206,6 +212,41 @@ func (s *Service) CaptureFindingTraffic(ctx context.Context, in TrafficBindingRe
 	if capturedBy == "" {
 		capturedBy = "operator"
 	}
+	sourceArtifactID := in.ArtifactID
+	sourceArtifactSHA := ""
+	if sourceArtifactID != "" {
+		if strings.TrimSpace(sourceArtifactID) != sourceArtifactID {
+			return zero, fmt.Errorf("%w: traffic source artifact id is malformed", ErrEvidenceScopeRequired)
+		}
+		art, aerr := s.Store.GetArtifact(ctx, sourceArtifactID)
+		if aerr != nil {
+			if errors.Is(aerr, store.ErrNotFound) {
+				return zero, fmt.Errorf("%w: traffic source artifact %q is not bound to engagement %q", ErrEvidenceScopeRequired, sourceArtifactID, in.EngagementID)
+			}
+			return zero, aerr
+		}
+		if strings.TrimSpace(art.RunID) == "" {
+			return zero, fmt.Errorf("%w: traffic source artifact %q is not bound to a run", ErrEvidenceScopeRequired, sourceArtifactID)
+		}
+		expectedRunID := strings.TrimSpace(in.RunID)
+		if expectedRunID == "" {
+			expectedRunID = strings.TrimSpace(finding.RunID)
+		}
+		if expectedRunID != "" && art.RunID != expectedRunID {
+			return zero, fmt.Errorf("%w: traffic source artifact %q belongs to another run", ErrEvidenceScopeRequired, sourceArtifactID)
+		}
+		run, rerr := s.Store.GetRun(ctx, art.RunID)
+		if rerr != nil {
+			if errors.Is(rerr, store.ErrNotFound) {
+				return zero, fmt.Errorf("%w: traffic source artifact run is not authorized", ErrEvidenceScopeRequired)
+			}
+			return zero, rerr
+		}
+		if run.EngagementID != in.EngagementID {
+			return zero, fmt.Errorf("%w: traffic source artifact %q belongs to another engagement", ErrEvidenceScopeRequired, sourceArtifactID)
+		}
+		sourceArtifactSHA = art.SHA256
+	}
 	prov := map[string]any{
 		"traffic_binding": true,
 		"traffic_role":    trafficRoleRequest,
@@ -213,6 +254,10 @@ func (s *Service) CaptureFindingTraffic(ctx context.Context, in TrafficBindingRe
 		"request_sha256":  reqHash,
 		"response_sha256": respHash,
 		"capture_source":  source,
+	}
+	if sourceArtifactID != "" {
+		prov["source_artifact_id"] = sourceArtifactID
+		prov["source_artifact_sha256"] = sourceArtifactSHA
 	}
 	if strings.TrimSpace(in.ScopeRef) != "" {
 		prov["scope_ref"] = strings.TrimSpace(in.ScopeRef)
@@ -254,7 +299,9 @@ func (s *Service) CaptureFindingTraffic(ctx context.Context, in TrafficBindingRe
 	}
 	created := []domain.EvidenceCapture{reqCap}
 	rollback := func(cause error) (TrafficEvidence, error) {
-		s.rollbackTrafficCaptures(ctx, created)
+		if rollbackErr := s.rollbackTrafficCaptures(ctx, created); rollbackErr != nil {
+			return zero, trafficRollbackError(cause, rollbackErr)
+		}
 		return zero, cause
 	}
 	if reqCap.PlaintextSHA256 != reqHash {
@@ -307,15 +354,34 @@ func (s *Service) persistTrafficMetadata(ctx context.Context, findingID string, 
 	return s.Store.UpdateFindingMetadata(ctx, findingID, string(raw), s.nowUTC())
 }
 
-func (s *Service) rollbackTrafficCaptures(ctx context.Context, captures []domain.EvidenceCapture) {
+func trafficRollbackError(cause, rollbackErr error) error {
+	return errors.Join(cause, fmt.Errorf("%w: %w", ErrTrafficRollbackFailed, rollbackErr))
+}
+
+// rollbackTrafficCaptures compensates captures persisted by a failed binding.
+// It always runs on a detached bounded context so request cancellation cannot
+// skip cleanup, returns every cleanup failure, and keeps registry/raw
+// protection for any capture whose rollback failed.
+func (s *Service) rollbackTrafficCaptures(ctx context.Context, captures []domain.EvidenceCapture) error {
 	if s == nil || s.Store == nil {
-		return
+		return errors.New("evidence: service store is not configured for traffic rollback")
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), trafficRollbackTimeout)
+	defer cancel()
 	reg := s.ensureRegistry()
+	var errs []error
 	for i := len(captures) - 1; i >= 0; i-- {
 		cap := captures[i]
-		var verifyEvidenceID string
-		if rows, err := s.Store.ListEvidenceByFinding(ctx, cap.FindingID); err == nil {
+		capFailed := false
+		verifyEvidenceID := ""
+		rows, listErr := s.Store.ListEvidenceByFinding(rollbackCtx, cap.FindingID)
+		if listErr != nil {
+			errs = append(errs, fmt.Errorf("list evidence for capture %s: %w", cap.ID, listErr))
+			capFailed = true
+		} else {
 			for _, ev := range rows {
 				if ev.ArtifactID == cap.ArtifactID {
 					verifyEvidenceID = ev.ID
@@ -323,14 +389,21 @@ func (s *Service) rollbackTrafficCaptures(ctx context.Context, captures []domain
 				}
 			}
 		}
-		_ = s.Store.RollbackEvidenceCaptureWrites(ctx, cap.ID, verifyEvidenceID)
-		if s.Artifacts != nil && cap.ArtifactID != "" {
-			_, _ = s.Artifacts.DeleteIfUnreferenced(ctx, cap.ArtifactID)
+		if err := s.Store.RollbackEvidenceCaptureWrites(rollbackCtx, cap.ID, verifyEvidenceID); err != nil {
+			errs = append(errs, fmt.Errorf("rollback capture %s: %w", cap.ID, err))
+			capFailed = true
 		}
-		if reg != nil {
+		if s.Artifacts != nil && cap.ArtifactID != "" && !capFailed {
+			if _, err := s.Artifacts.DeleteIfUnreferenced(rollbackCtx, cap.ArtifactID); err != nil {
+				errs = append(errs, fmt.Errorf("delete capture artifact %s: %w", cap.ID, err))
+				capFailed = true
+			}
+		}
+		if reg != nil && !capFailed {
 			reg.Remove(cap.ID)
 		}
 	}
+	return errors.Join(errs...)
 }
 
 // ParseTrafficEvidenceMetadata extracts the persisted finding traffic binding

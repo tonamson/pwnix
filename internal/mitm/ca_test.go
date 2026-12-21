@@ -87,6 +87,7 @@ func TestMITMCAValidationFailClosed(t *testing.T) {
 	}{
 		{"missing engagement", func(c *CA) { c.EngagementID = "" }, "engagement"},
 		{"wrong engagement", func(c *CA) { c.EngagementID = "eng-2" }, "engagement"},
+		{"engagement whitespace mismatch", func(c *CA) { c.EngagementID = " eng-1 " }, "engagement"},
 		{"empty cert/key", func(c *CA) { c.CertificatePEM = nil; c.PrivateKeyPEM = nil }, "required"},
 		{"malformed cert", func(c *CA) { c.CertificatePEM = []byte("not pem") }, "certificate"},
 		{"malformed key", func(c *CA) { c.PrivateKeyPEM = []byte("not pem") }, "private key"},
@@ -191,9 +192,7 @@ func TestMITMProxyStartFailsClosedBeforeRuntimeWithoutValidCA(t *testing.T) {
 			require.Empty(t, rt.startSpecs(), "runtime must never start without a valid CA")
 			require.False(t, p.HasSession("mitm-ca-fail"))
 			require.Zero(t, approvals.consumed, "approval must not be consumed when CA validation fails")
-			if tc.err == nil {
-				require.GreaterOrEqual(t, atomic.LoadInt64(&store.destroyed), int64(1), "invalid CA must be destroyed")
-			}
+			require.GreaterOrEqual(t, atomic.LoadInt64(&store.destroyed), int64(1), "invalid CA must be destroyed")
 		})
 	}
 }
@@ -466,6 +465,225 @@ func TestMITMConcurrentCAEnsureAndTrafficCaptureRace(t *testing.T) {
 
 func jsonMarshal(v any) ([]byte, error) {
 	return json.Marshal(v)
+}
+
+func writeTestCAFiles(t *testing.T, dir, engagementID string, certPEM, keyPEM []byte) (string, string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.Chmod(dir, 0o700))
+	base := caFileBase(engagementID)
+	certPath := filepath.Join(dir, base+".cert.pem")
+	keyPath := filepath.Join(dir, base+".key.pem")
+	require.NoError(t, os.WriteFile(certPath, certPEM, 0o600))
+	require.NoError(t, os.Chmod(certPath, 0o600))
+	require.NoError(t, os.WriteFile(keyPath, keyPEM, 0o600))
+	require.NoError(t, os.Chmod(keyPath, 0o600))
+	return certPath, keyPath
+}
+
+func TestMITMCAFileStoreRejectsSymlinkNonRegularCertPermAndExpired(t *testing.T) {
+	ctx := context.Background()
+	now := mitmFixedNow
+
+	t.Run("symlink key file rejected", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "ca")
+		store := NewFileCAStore(dir)
+		store.Now = func() time.Time { return now }
+		ca, err := store.Ensure(ctx, "eng-1")
+		require.NoError(t, err)
+		base := caFileBase("eng-1")
+		keyPath := filepath.Join(dir, base+".key.pem")
+		certPath := filepath.Join(dir, base+".cert.pem")
+		extKey := filepath.Join(t.TempDir(), "external.key")
+		require.NoError(t, os.WriteFile(extKey, ca.PrivateKeyPEM, 0o600))
+		require.NoError(t, os.Remove(keyPath))
+		require.NoError(t, os.Symlink(extKey, keyPath))
+		_, err = store.Ensure(ctx, "eng-1")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "symlink")
+		// Rejecting a symlink must not remove the attacker-controlled target
+		// or follow it; unused cert path remains owner-only.
+		require.FileExists(t, extKey)
+		require.FileExists(t, certPath)
+	})
+
+	t.Run("non-regular key path rejected", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "ca")
+		store := NewFileCAStore(dir)
+		store.Now = func() time.Time { return now }
+		_, err := store.Ensure(ctx, "eng-1")
+		require.NoError(t, err)
+		base := caFileBase("eng-1")
+		keyPath := filepath.Join(dir, base+".key.pem")
+		certPath := filepath.Join(dir, base+".cert.pem")
+		require.NoError(t, os.Remove(keyPath))
+		require.NoError(t, os.Mkdir(keyPath, 0o700))
+		_, err = store.Ensure(ctx, "eng-1")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "regular file")
+		require.FileExists(t, certPath)
+	})
+
+	t.Run("unsafe certificate permissions rejected", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "ca")
+		store := NewFileCAStore(dir)
+		store.Now = func() time.Time { return now }
+		_, err := store.Ensure(ctx, "eng-1")
+		require.NoError(t, err)
+		base := caFileBase("eng-1")
+		certPath := filepath.Join(dir, base+".cert.pem")
+		require.NoError(t, os.Chmod(certPath, 0o644))
+		_, err = store.Ensure(ctx, "eng-1")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "permissions")
+		require.NoError(t, os.Chmod(certPath, 0o600))
+		_, err = store.Ensure(ctx, "eng-1")
+		require.NoError(t, err)
+	})
+
+	t.Run("expired on-disk CA removed fail-closed", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "ca")
+		expired := makeTestCA(t, "eng-1", now.Add(-2*time.Hour), now.Add(-time.Minute), true, x509.KeyUsageCertSign)
+		certPath, keyPath := writeTestCAFiles(t, dir, "eng-1", expired.CertificatePEM, expired.PrivateKeyPEM)
+		store := NewFileCAStore(dir)
+		store.Now = func() time.Time { return now }
+		_, err := store.Ensure(ctx, "eng-1")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "expired")
+		_, certErr := os.Lstat(certPath)
+		require.True(t, errors.Is(certErr, os.ErrNotExist))
+		_, keyErr := os.Lstat(keyPath)
+		require.True(t, errors.Is(keyErr, os.ErrNotExist))
+	})
+
+	t.Run("mismatched cert/key removed fail-closed", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "ca")
+		ca1 := makeTestCA(t, "eng-1", now.Add(-time.Hour), now.Add(time.Hour), true, x509.KeyUsageCertSign)
+		ca2 := makeTestCA(t, "eng-1", now.Add(-time.Hour), now.Add(time.Hour), true, x509.KeyUsageCertSign)
+		certPath, keyPath := writeTestCAFiles(t, dir, "eng-1", ca1.CertificatePEM, ca2.PrivateKeyPEM)
+		store := NewFileCAStore(dir)
+		store.Now = func() time.Time { return now }
+		_, err := store.Ensure(ctx, "eng-1")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "match")
+		_, certErr := os.Lstat(certPath)
+		require.True(t, errors.Is(certErr, os.ErrNotExist))
+		_, keyErr := os.Lstat(keyPath)
+		require.True(t, errors.Is(keyErr, os.ErrNotExist))
+	})
+
+	t.Run("proxy start expires on-disk CA and leaves no material/approval/runtime", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "ca")
+		expired := makeTestCA(t, "eng-1", now.Add(-2*time.Hour), now.Add(-time.Minute), true, x509.KeyUsageCertSign)
+		certPath, keyPath := writeTestCAFiles(t, dir, "eng-1", expired.CertificatePEM, expired.PrivateKeyPEM)
+		p, rt, _ := newRunnableProxy(t)
+		p.CAs = NewFileCAStore(dir)
+		p.CAs.(*FileCAStore).Now = func() time.Time { return now }
+		approvals := &fakeConsumingApprovalSource{fakeApprovalSource: fakeApprovals()}
+		expectedHash, herr := MITMInvocationHash(Session{
+			ID: "mitm-expired-ca", EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm",
+		})
+		require.NoError(t, herr)
+		approvals.approvals["apr-mitm"].InvocationHash = expectedHash
+		p.Approvals = approvals
+		sess, err := p.Start(ctx, Session{
+			ID: "mitm-expired-ca", EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm",
+		})
+		require.Error(t, err)
+		require.Equal(t, platform.CodeMITMProxyUnavailable, platform.Code(err), err)
+		require.Empty(t, sess.ID)
+		require.Empty(t, rt.startSpecs())
+		require.Zero(t, approvals.consumed)
+		require.False(t, p.HasSession("mitm-expired-ca"))
+		_, certErr := os.Lstat(certPath)
+		require.True(t, errors.Is(certErr, os.ErrNotExist))
+		_, keyErr := os.Lstat(keyPath)
+		require.True(t, errors.Is(keyErr, os.ErrNotExist))
+	})
+
+	t.Run("proxy start mismatched on-disk CA removed fail-closed", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "ca")
+		ca1 := makeTestCA(t, "eng-1", now.Add(-time.Hour), now.Add(time.Hour), true, x509.KeyUsageCertSign)
+		ca2 := makeTestCA(t, "eng-1", now.Add(-time.Hour), now.Add(time.Hour), true, x509.KeyUsageCertSign)
+		certPath, keyPath := writeTestCAFiles(t, dir, "eng-1", ca1.CertificatePEM, ca2.PrivateKeyPEM)
+		p, rt, _ := newRunnableProxy(t)
+		fs := NewFileCAStore(dir)
+		fs.Now = func() time.Time { return now }
+		p.CAs = fs
+		approvals := &fakeConsumingApprovalSource{fakeApprovalSource: fakeApprovals()}
+		expectedHash, herr := MITMInvocationHash(Session{
+			ID: "mitm-mismatch-ca", EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm",
+		})
+		require.NoError(t, herr)
+		approvals.approvals["apr-mitm"].InvocationHash = expectedHash
+		p.Approvals = approvals
+		_, err := p.Start(ctx, Session{
+			ID: "mitm-mismatch-ca", EngagementID: "eng-1", TargetURL: "https://app.example/a", ApprovalID: "apr-mitm",
+		})
+		require.Error(t, err)
+		require.Equal(t, platform.CodeMITMProxyUnavailable, platform.Code(err), err)
+		require.Empty(t, rt.startSpecs())
+		require.Zero(t, approvals.consumed)
+		_, certErr := os.Lstat(certPath)
+		require.True(t, errors.Is(certErr, os.ErrNotExist))
+		_, keyErr := os.Lstat(keyPath)
+		require.True(t, errors.Is(keyErr, os.ErrNotExist))
+	})
+}
+
+func TestMITMCAFileStoreConcurrentEnsure(t *testing.T) {
+	ctx := context.Background()
+	now := mitmFixedNow
+	dir := filepath.Join(t.TempDir(), "ca-concurrent")
+	store := NewFileCAStore(dir)
+	store.Now = func() time.Time { return now }
+	const workers = 12
+	type result struct {
+		eng string
+		ref string
+		err error
+	}
+	results := make(chan result, workers)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-start
+			eng := fmt.Sprintf("eng-file-concurrent-%d", idx%3)
+			ca, err := store.Ensure(ctx, eng)
+			if err != nil {
+				results <- result{eng: eng, err: err}
+				return
+			}
+			if verr := ValidateCA(ca, eng, now); verr != nil {
+				results <- result{eng: eng, err: verr}
+				return
+			}
+			results <- result{eng: eng, ref: ca.Ref}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	refs := map[string]string{}
+	for res := range results {
+		require.NoError(t, res.err)
+		if existing, ok := refs[res.eng]; ok {
+			require.Equal(t, existing, res.ref, "same engagement must share persisted CA")
+		} else {
+			refs[res.eng] = res.ref
+		}
+	}
+	require.Len(t, refs, 3)
+	info, err := os.Lstat(dir)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+	base0 := caFileBase("eng-file-concurrent-0")
+	keyInfo, err := os.Lstat(filepath.Join(dir, base0+".key.pem"))
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), keyInfo.Mode().Perm())
 }
 
 func TestMITMTrafficPayloadPairFromHTTPRecord(t *testing.T) {

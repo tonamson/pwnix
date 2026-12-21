@@ -103,7 +103,7 @@ func ValidateCA(ca CA, engagementID string, now time.Time) error {
 	if err := validateCAEngagementID(engagementID); err != nil {
 		return err
 	}
-	if strings.TrimSpace(ca.EngagementID) != engagementID {
+	if ca.EngagementID != engagementID {
 		return errors.New("mitm CA engagement does not match the session")
 	}
 	if len(ca.CertificatePEM) == 0 || len(ca.PrivateKeyPEM) == 0 {
@@ -358,6 +358,11 @@ func (s *FileCAStore) Ensure(ctx context.Context, engagementID string) (CA, erro
 		return CA{}, fmt.Errorf("inspect CA key file: %w", err)
 	}
 	if certExists != keyExists {
+		for _, p := range []string{certPath, keyPath} {
+			if info, lerr := os.Lstat(p); lerr == nil && info.Mode()&os.ModeSymlink == 0 && info.Mode().IsRegular() {
+				_ = os.Remove(p)
+			}
+		}
 		return CA{}, errors.New("mitm CA material is incomplete")
 	}
 	if certExists {
@@ -375,7 +380,16 @@ func (s *FileCAStore) Ensure(ctx context.Context, engagementID string) (CA, erro
 		if err != nil {
 			return CA{}, fmt.Errorf("read CA private key: %w", err)
 		}
-		return caPEMFromFiles(engagementID, certPEM, keyPEM, s.now())
+		ca, err := caPEMFromFiles(engagementID, certPEM, keyPEM, s.now())
+		if err != nil {
+			// Existing material that fails validation (expired, malformed,
+			// mismatched cert/key) is unsafe; remove it fail-closed so the
+			// next operation cannot keep trusting/reusing broken state.
+			_ = os.Remove(keyPath)
+			_ = os.Remove(certPath)
+			return CA{}, err
+		}
+		return ca, nil
 	}
 	ca, err := generateEngagementCA(engagementID, s.now())
 	if err != nil {

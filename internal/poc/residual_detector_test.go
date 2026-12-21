@@ -145,3 +145,26 @@ func TestDecodedJSONSecretSanitizeErrorIsFailClosedOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestResidualDetectorClauseAndLineBoundaries(t *testing.T) {
+	red := vault.NewRedactor()
+	opts := SanitizeOptions{RedactPII: true}
+	// A path token like /etc/passwd in an earlier field must not be joined
+	// across ';' or ',' to a later unrelated key's assignment.
+	for _, raw := range []string{
+		"- Artifact ID: `../../etc/passwd`; kind: artifact; provenance: ../../etc/passwd",
+		"- Detection Guidance: Alert on 200 to /admin without session\n- CVE References: CVE-2021-41773",
+		"- Default Budget Tokens: 50000",
+	} {
+		require.Nil(t, ScanCredentialResidual([]byte(raw), red, opts), raw)
+	}
+	// Split keywords and real assignments remain detected.
+	for _, raw := range []string{
+		"pass\nword: Hunter2!",
+		"Author\\\nization: Basic dXNlcjpwYXNz",
+		"foo: password\n: Hunter2!",
+		"id: foo; password: Hunter2!",
+	} {
+		require.NotEmpty(t, ScanCredentialResidual([]byte(raw), red, opts), raw)
+	}
+}

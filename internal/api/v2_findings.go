@@ -233,9 +233,22 @@ func (s *Server) createFinding(w http.ResponseWriter, r *http.Request) {
 			CapturedBy:      requestActor(r),
 		})
 		if terr != nil {
+			if errors.Is(terr, evidence.ErrTrafficRollbackFailed) {
+				// Rollback did not complete: keep the finding so the evidence
+				// linkage is not silently lost, and fail closed with a static
+				// error that contains no raw material.
+				writeError(w, http.StatusInternalServerError, "traffic_evidence_rollback_failed",
+					"traffic evidence rollback failed; finding retained for operator remediation")
+				return
+			}
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
-			_ = s.deps.Store.DeleteFinding(cleanupCtx, created.ID)
+			delErr := s.deps.Store.DeleteFinding(cleanupCtx, created.ID)
 			cancel()
+			if delErr != nil && !errors.Is(delErr, store.ErrNotFound) {
+				writeError(w, http.StatusInternalServerError, "traffic_evidence_cleanup_failed",
+					"traffic evidence cleanup failed; finding retained for operator remediation")
+				return
+			}
 			s.writeCryptoErr(w, terr)
 			return
 		}
