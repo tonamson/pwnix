@@ -49,15 +49,16 @@ const (
 
 var (
 	quoteOptional                 = `(?:[\\]*["'])?`
+	keyMarkerOptional             = `(?:\s*\[REDACTED(?:_SECRET)?\])*`
 	assignmentSep                 = `\s*[\\]*[:=][\\]*\s*`
-	apiKeyAssignmentPrefix        = quoteOptional + `(?:x[-_ ]?api[-_ ]?key|api[-_ ]?key|apikey|aws[-_ ]?secret[-_ ]?access[-_ ]?key|secret[-_ ]?access[-_ ]?key|aws[-_ ]?access[-_ ]?key(?:[-_ ]?id)?|access[-_ ]?key(?:[-_ ]?id)?|secret[-_ ]?key|client[-_ ]?secret|api[-_ ]?secret|private[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|refresh[-_ ]?token|id[-_ ]?token)` + quoteOptional + assignmentSep
-	passwordAssignmentPrefix      = quoteOptional + `(?:password|passwd|passphrase|pwd|pass|pin)` + quoteOptional + assignmentSep
-	genericSecretAssignmentPrefix = quoteOptional + `(?:bearer|jwt|auth|credential|credentials)` + quoteOptional + assignmentSep
-	authorizationHeaderPrefix     = `(?:[\\]*["'])?(?:proxy-)?authorization(?:[\\]*["'])?\s*[:=]\s*`
-	cookieHeaderPrefix            = `(?:[\\]*["'])?(?:set-)?cookie(?:[\\]*["'])?\s*[:=]\s*`
+	apiKeyAssignmentPrefix        = quoteOptional + `(?:x[-_ ]?api[-_ ]?key|api[-_ ]?key|apikey|aws[-_ ]?secret[-_ ]?access[-_ ]?key|secret[-_ ]?access[-_ ]?key|aws[-_ ]?access[-_ ]?key(?:[-_ ]?id)?|access[-_ ]?key(?:[-_ ]?id)?|secret[-_ ]?key|client[-_ ]?secret|api[-_ ]?secret|private[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|refresh[-_ ]?token|id[-_ ]?token)` + keyMarkerOptional + quoteOptional + keyMarkerOptional + assignmentSep
+	passwordAssignmentPrefix      = quoteOptional + `(?:password|passwd|passphrase|pwd|pass|pin)` + keyMarkerOptional + quoteOptional + keyMarkerOptional + assignmentSep
+	genericSecretAssignmentPrefix = quoteOptional + `(?:bearer|jwt|auth|credential|credentials)` + keyMarkerOptional + quoteOptional + keyMarkerOptional + assignmentSep
+	authorizationHeaderPrefix     = `(?:[\\]*["'])?(?:proxy-)?authorization` + keyMarkerOptional + `(?:[\\]*["'])?` + keyMarkerOptional + `\s*[:=]\s*`
+	cookieHeaderPrefix            = `(?:[\\]*["'])?(?:set-)?cookie` + keyMarkerOptional + `(?:[\\]*["'])?` + keyMarkerOptional + `\s*[:=]\s*`
 )
 
-var foldedHeaderLinePattern = regexp.MustCompile(`(?i)^[ \t]*(?:(?:[\\]*["'])?(?:proxy-)?authorization(?:[\\]*["'])?|(?:[\\]*["'])?(?:set-)?cookie(?:[\\]*["'])?)[ \t]*[:=]`)
+var foldedHeaderLinePattern = regexp.MustCompile(`(?i)^[ \t]*(?:(?:[\\]*["'])?(?:proxy-)?authorization` + keyMarkerOptional + `(?:[\\]*["'])?|(?:[\\]*["'])?(?:set-)?cookie` + keyMarkerOptional + `(?:[\\]*["'])?)[ \t]*[:=]`)
 
 // foldHeaderContinuations joins HTTP header continuation lines (lines starting
 // with SP/HTAB after a header line) into the header line so the secret on the
@@ -100,13 +101,17 @@ func headerSanitizePatterns(prefix, kind string) []sanitizePattern {
 
 func assignmentSanitizePatterns(prefix, kind string) []sanitizePattern {
 	arrayValue := regexp.MustCompile(`(?i)(` + prefix + `)\[\s*(?:[\\]*["'][^\[\]]*)\]`)
-	quotedDouble := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*")((?:\\.|[^"\\\r\n])*)([\\]*")`)
-	quotedSingle := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*')((?:\\.|[^'\\\r\n])*)([\\]*')`)
+	quotedDouble := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*")((?:\\.|[^"\\])*)([\\]*")`)
+	quotedSingle := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*')((?:\\.|[^'\\])*)([\\]*')`)
+	unclosedDouble := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*")((?:\\.|[^"\\])*)\z`)
+	unclosedSingle := regexp.MustCompile(`(?i)(` + prefix + `)([\\]*')((?:\\.|[^'\\])*)\z`)
 	unquoted := regexp.MustCompile(`(?i)(` + prefix + `)([^\s,;"'<>\[\]\\]+)`)
 	return []sanitizePattern{
 		{arrayValue, `${1}["` + redactedSecretPlaceholder + `"]`, kind},
 		{quotedDouble, `${1}${2}` + redactedSecretPlaceholder + `${4}`, kind},
 		{quotedSingle, `${1}${2}` + redactedSecretPlaceholder + `${4}`, kind},
+		{unclosedDouble, `${1}${2}` + redactedSecretPlaceholder, kind},
+		{unclosedSingle, `${1}${2}` + redactedSecretPlaceholder, kind},
 		{unquoted, `${1}` + redactedSecretPlaceholder, kind},
 	}
 }

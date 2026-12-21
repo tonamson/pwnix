@@ -439,3 +439,85 @@ func TestSanitizeAdditionalCredentialKeysEscapedAssignmentsAndDeepBackslashes(t 
 		idempotent(t, san.Data)
 	}
 }
+
+func TestSanitizePlaceholderKeyMarkersMultilineAssignmentsAndKeyPrecision(t *testing.T) {
+	red := vault.NewRedactor()
+	idempotent := func(t *testing.T, data []byte) {
+		t.Helper()
+		san2, err := Sanitize(data, red, SanitizeOptions{RedactPII: true})
+		require.NoError(t, err)
+		require.Equal(t, string(data), string(san2.Data))
+		require.Zero(t, san2.RedactionCount)
+	}
+
+	markerJSON := `{"password[REDACTED]evil":"Hunter2!","token[REDACTED_SECRET]":"opaque","Authorization[REDACTED]":"Basic dXNlcjpwYXNz","Authorization: [REDACTED_SECRET]":"value3"}`
+	require.True(t, hasPOCSecretPattern(markerJSON))
+	san, err := Sanitize([]byte(markerJSON), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.True(t, json.Valid(san.Data), string(san.Data))
+	for _, leak := range []string{"Hunter2!", "opaque", "dXNlcjpwYXNz"} {
+		require.NotContains(t, string(san.Data), leak)
+	}
+	var markerObj map[string]any
+	require.NoError(t, json.Unmarshal(san.Data, &markerObj))
+	require.Equal(t, "[REDACTED_SECRET]", markerObj["password[REDACTED]evil"])
+	require.Equal(t, "[REDACTED_SECRET]", markerObj["token[REDACTED_SECRET]"])
+	require.Equal(t, "[REDACTED_SECRET]", markerObj["Authorization[REDACTED]"])
+	require.Equal(t, "value3", markerObj["Authorization: [REDACTED_SECRET]"])
+	require.False(t, hasPOCSecretPattern(string(san.Data)))
+	idempotent(t, san.Data)
+
+	markerPlain := "Authorization[REDACTED]: Basic dXNlcjpwYXNz\npassword[REDACTED]=Hunter2!"
+	require.True(t, hasPOCSecretPattern(markerPlain))
+	san, err = Sanitize([]byte(markerPlain), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.NotContains(t, string(san.Data), "dXNlcjpwYXNz")
+	require.NotContains(t, string(san.Data), "Hunter2!")
+	require.Contains(t, string(san.Data), "[REDACTED_SECRET]")
+	require.False(t, hasPOCSecretPattern(string(san.Data)))
+	idempotent(t, san.Data)
+
+	multilineClosed := "SecretAccessKey: \"abcdef\nghijkl\"\napi_key: \"mnopqr\nstuvwx\""
+	require.True(t, hasPOCSecretPattern(multilineClosed))
+	san, err = Sanitize([]byte(multilineClosed), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	for _, leak := range []string{"abcdef", "ghijkl", "mnopqr", "stuvwx"} {
+		require.NotContains(t, string(san.Data), leak)
+	}
+	require.Contains(t, string(san.Data), "[REDACTED_SECRET]")
+	require.False(t, hasPOCSecretPattern(string(san.Data)))
+	idempotent(t, san.Data)
+
+	unclosedQuoted := "api_key: \"abcdef\nghijkl"
+	require.True(t, hasPOCSecretPattern(unclosedQuoted))
+	san, err = Sanitize([]byte(unclosedQuoted), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.NotContains(t, string(san.Data), "abcdef")
+	require.NotContains(t, string(san.Data), "ghijkl")
+	require.Contains(t, string(san.Data), "[REDACTED_SECRET]")
+	require.False(t, hasPOCSecretPattern(string(san.Data)))
+	idempotent(t, san.Data)
+
+	gapJSON := `{"authorization_code":"codevalue","certificate":"certvalue","ssh_key":"sshkeyvalue"}`
+	require.True(t, hasPOCSecretPattern(gapJSON))
+	san, err = Sanitize([]byte(gapJSON), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.True(t, json.Valid(san.Data), string(san.Data))
+	var gapObj map[string]any
+	require.NoError(t, json.Unmarshal(san.Data, &gapObj))
+	for _, leak := range []string{"codevalue", "certvalue", "sshkeyvalue"} {
+		require.NotContains(t, string(san.Data), leak)
+	}
+	require.Equal(t, "[REDACTED_SECRET]", gapObj["authorization_code"])
+	require.Equal(t, "[REDACTED_SECRET]", gapObj["certificate"])
+	require.Equal(t, "[REDACTED_SECRET]", gapObj["ssh_key"])
+	require.False(t, hasPOCSecretPattern(string(san.Data)))
+	idempotent(t, san.Data)
+
+	safeJSON := `{"secretary":"secretaryvalue","credential_id":"credentialidvalue","secret_name":"secretnamevalue","oauth":"oauthvalue","token_scope_hash":"scopehash","key_fingerprint":"fpsafe","public_key":"pubkeysafe","key_id":"kidsafe","token_type":"bearsafe","password_policy":"policysafe"}`
+	require.False(t, hasPOCSecretPattern(safeJSON))
+	san, err = Sanitize([]byte(safeJSON), red, SanitizeOptions{RedactPII: true})
+	require.NoError(t, err)
+	require.Equal(t, safeJSON, string(san.Data))
+	require.Zero(t, san.RedactionCount)
+}

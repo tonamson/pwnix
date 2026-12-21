@@ -333,6 +333,31 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 			raw:             "{" + strings.Repeat("\\", 65) + "\"password" + strings.Repeat("\\", 65) + "\": " + strings.Repeat("\\", 65) + "\"Hunter2!secret\"" + strings.Repeat("\\", 65) + "}",
 			expectValidJSON: false,
 		},
+		{
+			name:            "placeholder marker key bypass",
+			raw:             `{"password[REDACTED]evil":"Hunter2!","token[REDACTED_SECRET]":"opaque","Authorization[REDACTED]":"Basic dXNlcjpwYXNz","Authorization: [REDACTED_SECRET]":"value3"}`,
+			expectValidJSON: true,
+		},
+		{
+			name:            "placeholder marker plain header",
+			raw:             "Authorization[REDACTED]: Basic dXNlcjpwYXNz\npassword[REDACTED]=Hunter2!",
+			expectValidJSON: false,
+		},
+		{
+			name:            "multiline quoted assignments",
+			raw:             "SecretAccessKey: \"abcdef\nghijkl\"\napi_key: \"mnopqr\nstuvwx\"",
+			expectValidJSON: false,
+		},
+		{
+			name:            "unclosed multiline quoted assignment",
+			raw:             "api_key: \"abcdef\nghijkl",
+			expectValidJSON: false,
+		},
+		{
+			name:            "authorization code certificate ssh key",
+			raw:             `{"authorization_code":"codevalue","certificate":"certvalue","ssh_key":"sshkeyvalue"}`,
+			expectValidJSON: true,
+		},
 	}
 	for _, tc := range variants {
 		t.Run(tc.name, func(t *testing.T) {
@@ -345,7 +370,8 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 				"Hunter2!", "jsonapikey", "clientsecretvalue", "mysecret",
 				"tok_abcdefghijk", "refreshtok123", "user@example.com", "+1-555-123-4567", "theme=dark",
 				"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "plainawssecretvalue", "plainkeyidvalue",
-				"opaque", "123456", "Hunter2!secret",
+				"opaque", "123456", "Hunter2!secret", "abcdef", "ghijkl", "mnopqr", "stuvwx",
+				"codevalue", "certvalue", "sshkeyvalue",
 			} {
 				require.NotContains(t, string(clean), leak)
 			}
@@ -359,6 +385,12 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 			require.Equal(t, string(clean), string(clean2))
 		})
 	}
+
+	safeJSON := `{"secretary":"secretaryvalue","credential_id":"credentialidvalue","secret_name":"secretnamevalue","oauth":"oauthvalue","token_scope_hash":"scopehash","key_fingerprint":"fpsafe","public_key":"pubkeysafe","key_id":"kidsafe","token_type":"bearsafe","password_policy":"policysafe"}`
+	require.False(t, hasSecretPattern(safeJSON))
+	safeClean, err := scrubExportOutput([]byte(safeJSON), f.red, true)
+	require.NoError(t, err)
+	require.Equal(t, safeJSON, string(safeClean))
 
 	// PII-only JSON keys are detected by the PII floor (not the secret
 	// pattern floor) and scrubbed to valid JSON.

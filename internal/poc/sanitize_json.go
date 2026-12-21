@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"regexp"
 	"strings"
 	"unicode"
 
@@ -49,18 +50,57 @@ var safeJSONMetadataKeys = map[string]bool{
 	"passwordpolicy": true,
 }
 
-func normalizeSensitiveKey(key string) string {
-	clean := strings.ToLower(stripFormatChars(key))
-	var b strings.Builder
+var (
+	keyRedactionMarkerPattern   = regexp.MustCompile(`(?i)\[REDACTED(?:_SECRET)?\]`)
+	sanitizedComposedKeyPattern = regexp.MustCompile(`(?i)^\s*["']?(?:(?:proxy-)?authorization|(?:set-)?cookie|password|passwd|passphrase|pwd|pass|pin|secret|client[_-]?secret|secret[_-]?key|api[_-]?secret|api[_-]?key|apikey|access[_-]?key(?:[_-]?id)?|secret[_-]?access[_-]?key|bearer|jwt|auth|credential|credentials|token|access[_-]?token|refresh[_-]?token|id[_-]?token|session(?:[_-]?(?:id|token))?|private[_-]?key|mnemonic|seed|wif|xprv|authorization[_-]?code|certificate|ssh[_-]?key)["']?[ \t]*[:=][ \t]*["']?\[REDACTED(?:_SECRET)?\]["']?\s*$`)
+)
+
+func stripRedactionMarkers(key string) string {
+	return keyRedactionMarkerPattern.ReplaceAllString(key, "")
+}
+
+func normalizeSensitiveKeyForms(key string) (compact, separated string) {
+	clean := stripFormatChars(stripRedactionMarkers(key))
+	var cb, sb strings.Builder
+	lastSep := true
+	appendSep := func() {
+		if sb.Len() > 0 && !lastSep {
+			sb.WriteByte('_')
+			lastSep = true
+		}
+	}
+	prevLowerOrDigit := false
 	for _, r := range clean {
 		if unicode.IsSpace(r) || unicode.Is(unicode.Cf, r) {
+			appendSep()
+			prevLowerOrDigit = false
 			continue
 		}
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
-			b.WriteRune(r)
+			if unicode.IsUpper(r) && prevLowerOrDigit {
+				appendSep()
+			}
+			lower := unicode.ToLower(r)
+			cb.WriteRune(lower)
+			sb.WriteRune(lower)
+			lastSep = false
+			prevLowerOrDigit = unicode.IsLower(r) || unicode.IsDigit(r)
+			continue
 		}
+		appendSep()
+		prevLowerOrDigit = false
 	}
-	return b.String()
+	compact = cb.String()
+	separated = strings.Trim(sb.String(), "_")
+	for strings.Contains(separated, "__") {
+		separated = strings.ReplaceAll(separated, "__", "_")
+	}
+	return compact, separated
+}
+
+func normalizeSensitiveKey(key string) string {
+	compact, _ := normalizeSensitiveKeyForms(key)
+	return compact
 }
 
 func stripUnicodeSpaceAndFormat(s string) string {
@@ -83,7 +123,8 @@ func stripUnicodeSpaceAndFormat(s string) string {
 }
 
 func isJSONHeaderKey(key string) bool {
-	switch normalizeSensitiveKey(key) {
+	compact, _ := normalizeSensitiveKeyForms(stripRedactionMarkers(key))
+	switch compact {
 	case "authorization", "proxyauthorization", "cookie", "setcookie":
 		return true
 	default:
@@ -92,21 +133,33 @@ func isJSONHeaderKey(key string) bool {
 }
 
 func isJSONSensitiveKey(key string) bool {
-	// Already-sanitized composed keys such as "Authorization: [REDACTED_SECRET]"
-	// must not be reclassified as credential names on subsequent idempotent
-	// sanitizer passes.
-	if strings.Contains(key, "[REDACTED_SECRET]") || strings.Contains(key, "[REDACTED]") {
+	trimmed := strings.TrimSpace(stripFormatChars(key))
+	markerPresent := keyRedactionMarkerPattern.MatchString(trimmed)
+	if markerPresent && sanitizedComposedKeyPattern.MatchString(trimmed) {
 		return false
 	}
-	compact := normalizeSensitiveKey(key)
+	compact, separated := normalizeSensitiveKeyForms(trimmed)
 	if compact == "" {
 		return false
 	}
 	if safeJSONMetadataKeys[compact] {
 		return false
 	}
-	if isJSONHeaderKey(compact) {
+	if isJSONHeaderKey(trimmed) {
 		return true
+	}
+	if markerPresent {
+		// An attacker-inserted redaction marker inside a key must never disable
+		// credential detection; use aggressive matching only for this case.
+		for _, needle := range []string{
+			"password", "passwd", "passphrase", "secret", "credential", "apikey", "xapikey",
+			"accesskey", "privatekey", "mnemonic", "seed", "token", "auth", "bearer", "jwt",
+			"pin", "pass", "certificate", "sshkey", "authorization",
+		} {
+			if strings.Contains(compact, needle) {
+				return true
+			}
+		}
 	}
 	switch compact {
 	case "password", "passwd", "passphrase", "pwd", "pass",
@@ -115,27 +168,30 @@ func isJSONSensitiveKey(key string) bool {
 		"token", "accesstoken", "refreshtoken", "idtoken", "authtoken",
 		"session", "sessionid", "sessiontoken", "cookie", "setcookie",
 		"privatekey", "mnemonic", "mnemonicphrase", "seed", "seedphrase", "wif", "xprv", "xpriv",
-		"bearer", "jwt", "auth", "credential", "credentials", "pin":
+		"bearer", "jwt", "auth", "credential", "credentials", "pin",
+		"authorizationcode", "certificate", "sshkey":
 		return true
 	}
 	if strings.HasPrefix(compact, "xprv") || strings.HasPrefix(compact, "xpriv") {
 		return true
 	}
-	for _, contains := range []string{
-		"password", "passwd", "passphrase", "secret", "credential", "apikey", "xapikey",
-		"accesskey", "secretaccesskey", "privatekey", "mnemonic", "seedphrase",
+	if strings.Contains(compact, "accesskey") {
+		return true
+	}
+	for _, suffix := range []string{
+		"password", "passwd", "passphrase", "secret", "clientsecret", "secretkey", "apisecret",
+		"secretaccesskey", "awssecretaccesskey", "apikey", "xapikey",
+		"token", "accesstoken", "refreshtoken", "idtoken", "authtoken",
+		"session", "sessionid", "sessiontoken", "cookie", "setcookie",
+		"privatekey", "mnemonic", "mnemonicphrase", "seed", "seedphrase", "wif", "xprv", "xpriv",
+		"credential", "credentials", "authorizationcode", "certificate", "sshkey",
 	} {
-		if strings.Contains(compact, contains) {
+		if strings.HasSuffix(compact, suffix) {
 			return true
 		}
 	}
-	for _, suffix := range []string{
-		"token", "accesstoken", "refreshtoken", "idtoken", "authtoken",
-		"session", "sessionid", "sessiontoken", "cookie", "setcookie",
-		"pass", "pin", "bearer", "jwt", "auth",
-		"wif", "seed", "xprv", "xpriv",
-	} {
-		if strings.HasSuffix(compact, suffix) {
+	for _, suffix := range []string{"_pass", "_pin", "_auth", "_bearer", "_jwt", "_credential", "_credentials"} {
+		if strings.HasSuffix(separated, suffix) {
 			return true
 		}
 	}
