@@ -1,20 +1,26 @@
 package campaign
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
+	"pwnix/internal/artifacts"
 	"pwnix/internal/domain"
+	"pwnix/internal/evidence"
 	"pwnix/internal/impactproof"
+	"pwnix/internal/secrets"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
+	"pwnix/internal/verify"
 )
 
 var _ impactproof.CoverageSink = (*CryptoSink)(nil)
@@ -48,6 +54,9 @@ func seedCryptoProofRun(t *testing.T, st *store.Store, engagementID string, netw
 		if proof.WalletAddress == "" {
 			proof.WalletAddress = "0x4c0883a69102937d6231471b5dbb6204fe512961"
 		}
+	case domain.ProofSkipped:
+		proof.VerifierStatus = "independent_rpc"
+		proof.SkipReason = "no_sweepable_assets"
 	}
 	if domain.Network(network) == domain.NetworkMainnet &&
 		(status == domain.ProofApproved || status == domain.ProofExecuting || status == domain.ProofBroadcast || status == domain.ProofVerified) {
@@ -72,6 +81,37 @@ func goalCoverageItem(t *testing.T, st *store.Store, engagementID, goal string) 
 	item, err := st.GetCampaignCoverageItemByDedupe(context.Background(), engagementID, domain.CoverageImpactGoal, goal)
 	require.NoError(t, err)
 	return item
+}
+
+func captureCampaignBalanceEvidence(t *testing.T, st *store.Store, engagementID string) domain.EvidenceCapture {
+	t.Helper()
+	nowFn := func() time.Time { return coverageTestNow }
+	dir := t.TempDir()
+	sealer, err := secrets.New(bytes.Repeat([]byte{0x62}, 32))
+	require.NoError(t, err)
+	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(dir, "artifacts"), Now: nowFn}
+	verifySvc := &verify.Service{Store: st, Now: nowFn}
+	red := vault.NewRedactor()
+	reg := evidence.NewRegistry(st, red)
+	reg.Artifacts = artStore
+	reg.Sealer = sealer
+	reg.Now = nowFn
+	svc := &evidence.Service{
+		Store: st, Artifacts: artStore, Sealer: sealer, Verify: verifySvc,
+		Redactor: red, Registry: reg, Now: nowFn,
+	}
+	capRow, err := svc.Capture(context.Background(), evidence.CaptureRequest{
+		EngagementID: engagementID, Class: domain.SecretClassTargetEvidence,
+		Kind: domain.EvidenceKindWalletBalance, Format: "json", Chain: "evm",
+		Address: "0x4c0883a69102937d6231471b5dbb6204fe512961",
+		Source:  "cryptoproof.verifier", SourceRef: "plan/zero_balance",
+		Data:                   []byte(`{"native_atomic":"0","tokens":[],"block_height":"100"}`),
+		ProvenanceJSON:         json.RawMessage(`{"zero_balance":true}`),
+		RequestExemptionScopes: []string{domain.EvidenceScopeVerifier},
+		CapturedBy:             "crypto_verifier",
+	})
+	require.NoError(t, err)
+	return capRow
 }
 
 func TestCoverageSinkVerifiedOnlyFromVerifier(t *testing.T) {
@@ -225,33 +265,35 @@ func TestZeroBalanceNotVulnerable(t *testing.T) {
 	ctx := context.Background()
 	cs, st, eng := newCampaignSink(t)
 	proof := seedCryptoProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofSkipped)
+	capRow := captureCampaignBalanceEvidence(t, st, eng.ID)
 	require.NoError(t, cs.RecordSweepEvidence(ctx, impactproof.SweepEvidence{
 		EngagementID: eng.ID, ProofRunID: proof.ID,
 		Goal: ImpactCryptoWalletCompromiseSweep, Chain: "evm", Network: "lab_local",
 		Status: "not_vulnerable", ZeroBalance: true, Reason: "no_sweepable_assets",
-		EvidenceRefs: []string{"cap-balance-1"},
+		EvidenceRefs: []string{capRow.ID},
 	}))
 	item := goalCoverageItem(t, st, eng.ID, ImpactCryptoWalletCompromiseSweep)
 	require.Equal(t, domain.CoverageNotVulnerable, item.Status)
 	require.Equal(t, "no_sweepable_assets", item.Reason)
 	require.Equal(t, "verifier", item.Source)
-	require.Contains(t, item.EvidenceRefsJSON, "cap-balance-1")
+	require.Contains(t, item.EvidenceRefsJSON, capRow.ID)
 
 	// Executor.Verify reports the truthful non-success as status skipped with
 	// reason no_sweepable_assets; with balance evidence it maps to
 	// not_vulnerable rather than a capability skip.
 	engSkipped := seedCampaignEngagementID(t, st, "eng-cov-zero-skipped")
 	proofSkipped := seedCryptoProofRun(t, st, engSkipped.ID, impactproof.NetworkLabLocal, domain.ProofSkipped)
+	capSkipped := captureCampaignBalanceEvidence(t, st, engSkipped.ID)
 	require.NoError(t, cs.RecordSweepEvidence(ctx, impactproof.SweepEvidence{
 		EngagementID: engSkipped.ID, ProofRunID: proofSkipped.ID,
 		Goal: ImpactCryptoWalletCompromiseSweep, Chain: "evm", Network: "lab_local",
 		Status: "skipped", ZeroBalance: true, Reason: "no_sweepable_assets",
-		EvidenceRefs: []string{"cap-balance-2"},
+		EvidenceRefs: []string{capSkipped.ID},
 	}))
 	skippedItem := goalCoverageItem(t, st, engSkipped.ID, ImpactCryptoWalletCompromiseSweep)
 	require.Equal(t, domain.CoverageNotVulnerable, skippedItem.Status)
 	require.Equal(t, "no_sweepable_assets", skippedItem.Reason)
-	require.Contains(t, skippedItem.EvidenceRefsJSON, "cap-balance-2")
+	require.Contains(t, skippedItem.EvidenceRefsJSON, capSkipped.ID)
 
 	// Zero balance without balance evidence must never become not_vulnerable.
 	eng2 := seedCampaignEngagementID(t, st, "eng-cov-zero-noev")
@@ -262,6 +304,114 @@ func TestZeroBalanceNotVulnerable(t *testing.T) {
 	}))
 	_, err := st.GetCampaignCoverageItemByDedupe(ctx, eng2.ID, domain.CoverageImpactGoal, ImpactCryptoWalletCompromiseSweep)
 	require.ErrorIs(t, err, store.ErrNotFound)
+
+	// Untrusted proof status/mode is rejected even with valid evidence.
+	engUntrusted := seedCampaignEngagementID(t, st, "eng-cov-zero-untrusted")
+	untrustedProof := seedCryptoProofRun(t, st, engUntrusted.ID, impactproof.NetworkLabLocal, domain.ProofRequested)
+	capUntrusted := captureCampaignBalanceEvidence(t, st, engUntrusted.ID)
+	require.Error(t, cs.RecordSweepEvidence(ctx, impactproof.SweepEvidence{
+		EngagementID: engUntrusted.ID, ProofRunID: untrustedProof.ID,
+		Goal: ImpactCryptoWalletCompromiseSweep, Chain: "evm", Network: "lab_local",
+		Status: "not_vulnerable", ZeroBalance: true, Reason: "no_sweepable_assets",
+		EvidenceRefs: []string{capUntrusted.ID},
+	}))
+	_, err = st.GetCampaignCoverageItemByDedupe(ctx, engUntrusted.ID, domain.CoverageImpactGoal, ImpactCryptoWalletCompromiseSweep)
+	require.ErrorIs(t, err, store.ErrNotFound)
+
+	// Fake/non-existent evidence refs are rejected.
+	engFake := seedCampaignEngagementID(t, st, "eng-cov-zero-fake-ev")
+	fakeProof := seedCryptoProofRun(t, st, engFake.ID, impactproof.NetworkLabLocal, domain.ProofSkipped)
+	require.Error(t, cs.RecordSweepEvidence(ctx, impactproof.SweepEvidence{
+		EngagementID: engFake.ID, ProofRunID: fakeProof.ID,
+		Goal: ImpactCryptoWalletCompromiseSweep, Chain: "evm", Network: "lab_local",
+		Status: "not_vulnerable", ZeroBalance: true, Reason: "no_sweepable_assets",
+		EvidenceRefs: []string{"fake-cap-ref"},
+	}))
+	_, err = st.GetCampaignCoverageItemByDedupe(ctx, engFake.ID, domain.CoverageImpactGoal, ImpactCryptoWalletCompromiseSweep)
+	require.ErrorIs(t, err, store.ErrNotFound)
+
+	// Explicit failure status with ZeroBalance must never become not_vulnerable.
+	engFailedZero := seedCampaignEngagementID(t, st, "eng-cov-zero-failed")
+	failedZeroProof := seedCryptoProofRun(t, st, engFailedZero.ID, impactproof.NetworkLabLocal, domain.ProofVerified)
+	capFailedZero := captureCampaignBalanceEvidence(t, st, engFailedZero.ID)
+	require.NoError(t, cs.RecordSweepEvidence(ctx, impactproof.SweepEvidence{
+		EngagementID: engFailedZero.ID, ProofRunID: failedZeroProof.ID,
+		Goal: ImpactCryptoWalletCompromiseSweep, Chain: "evm", Network: "lab_local",
+		Status: "failed", ZeroBalance: true, Reason: "no_sweepable_assets",
+		EvidenceRefs: []string{capFailedZero.ID},
+	}))
+	failedZeroItem := goalCoverageItem(t, st, engFailedZero.ID, ImpactCryptoWalletCompromiseSweep)
+	require.Equal(t, domain.CoverageBlocked, failedZeroItem.Status)
+	require.NotEqual(t, domain.CoverageNotVulnerable, failedZeroItem.Status)
+
+	// Existing verified item is never downgraded to not_vulnerable.
+	engVerified := seedCampaignEngagementID(t, st, "eng-cov-zero-verified-preserve")
+	verifiedProof := seedCryptoProofRun(t, st, engVerified.ID, impactproof.NetworkLabLocal, domain.ProofVerified)
+	require.NoError(t, cs.RecordSweepEvidence(ctx, impactproof.SweepEvidence{
+		EngagementID: engVerified.ID, ProofRunID: verifiedProof.ID,
+		Goal: ImpactCryptoWalletCompromiseSweep, Chain: "evm", Network: "lab_local",
+		Status: "verified", Verified: true, EvidenceRefs: []string{"cap-tx-verified"},
+	}))
+	zeroProof := seedCryptoProofRun(t, st, engVerified.ID, impactproof.NetworkLabLocal, domain.ProofSkipped)
+	capVerified := captureCampaignBalanceEvidence(t, st, engVerified.ID)
+	require.NoError(t, cs.RecordSweepEvidence(ctx, impactproof.SweepEvidence{
+		EngagementID: engVerified.ID, ProofRunID: zeroProof.ID,
+		Goal: ImpactCryptoWalletCompromiseSweep, Chain: "evm", Network: "lab_local",
+		Status: "not_vulnerable", ZeroBalance: true, Reason: "no_sweepable_assets",
+		EvidenceRefs: []string{capVerified.ID},
+	}))
+	preserved := goalCoverageItem(t, st, engVerified.ID, ImpactCryptoWalletCompromiseSweep)
+	require.Equal(t, domain.CoverageVerified, preserved.Status)
+}
+
+func TestSkipReasonInjectionRejected(t *testing.T) {
+	ctx := context.Background()
+	cs, st, eng := newCampaignSink(t)
+	rawKey := "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318"
+	addr := "0x4c0883a69102937d6231471b5dbb6204fe512961"
+	for _, bad := range []string{
+		"capability_unavailable:" + rawKey,
+		"skipped:" + rawKey,
+		"capability_unavailable:" + addr,
+		"skipped:" + addr,
+		"capability_unavailable:" + rawKey + " trailing",
+		"capability_unavailable:unknown_code_with_key_" + rawKey,
+	} {
+		err := cs.RecordSkip(ctx, impactproof.SkipEvidence{
+			EngagementID: eng.ID, Goal: ImpactCryptoWalletCompromiseSweep,
+			Capability: "rpc", Reason: bad,
+		})
+		require.Error(t, err, bad)
+		require.NotContains(t, err.Error(), rawKey)
+		require.NotContains(t, err.Error(), addr)
+	}
+	items, err := st.ListCampaignCoverageItems(ctx, eng.ID)
+	require.NoError(t, err)
+	require.Empty(t, items)
+	evs := coverageEventsByKind(t, st, "campaign_coverage_updated")
+	for _, ev := range evs {
+		require.NotContains(t, ev.PayloadJSON, rawKey)
+		require.NotContains(t, ev.PayloadJSON, addr)
+	}
+
+	// Valid allowlisted skip reason persists only the fixed safe detail.
+	proof := seedCryptoProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofVerified)
+	require.NoError(t, cs.RecordSkip(ctx, impactproof.SkipEvidence{
+		EngagementID: eng.ID, ProofRunID: proof.ID,
+		Goal:       ImpactCryptoWalletCompromiseSweep,
+		Capability: "rpc_" + rawKey,
+		Reason:     "capability_unavailable:rpc_not_configured",
+	}))
+	item := goalCoverageItem(t, st, eng.ID, ImpactCryptoWalletCompromiseSweep)
+	require.Equal(t, domain.CoverageSkipped, item.Status)
+	require.Equal(t, string(domain.SkipCapabilityUnavailable), item.Reason)
+	require.Contains(t, item.MetadataJSON, "capability_unavailable:rpc_not_configured")
+	require.NotContains(t, item.MetadataJSON, rawKey)
+	require.NotContains(t, item.MetadataJSON, addr)
+	for _, ev := range coverageEventsByKind(t, st, "campaign_coverage_updated") {
+		require.NotContains(t, ev.PayloadJSON, rawKey)
+		require.NotContains(t, ev.PayloadJSON, addr)
+	}
 }
 
 func TestSweepNotVerifiedOnVerifierFailure(t *testing.T) {

@@ -20,12 +20,14 @@ import (
 
 	"pwnix/internal/agents"
 	"pwnix/internal/artifacts"
+	"pwnix/internal/campaign"
 	"pwnix/internal/cryptoproof"
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
 	"pwnix/internal/impactproof"
 	"pwnix/internal/platform"
 	"pwnix/internal/platformapp"
+	"pwnix/internal/policy"
 	"pwnix/internal/queue"
 	"pwnix/internal/secrets"
 	"pwnix/internal/store"
@@ -59,6 +61,15 @@ func newCryptoEngine(t *testing.T) (*Engine, *store.Store, domain.Engagement) {
 		CreatedAt: now, UpdatedAt: now,
 	}
 	require.NoError(t, st.CreateEngagement(ctx, eng))
+	require.NoError(t, st.AddScopeRule(ctx, domain.ScopeRule{
+		ID: "scope-crypto-1", EngagementID: eng.ID, Type: domain.ScopeDomain,
+		Value: "target.example", Note: "owner authorized scope", CreatedAt: now,
+	}))
+	require.NoError(t, st.UpsertEngagementPolicy(ctx, domain.EngagementPolicy{
+		EngagementID: eng.ID, ApprovalMode: domain.ApprovalModeRiskBased,
+		AllowedPacksTools: []string{policy.PackCrypto},
+		CapsJSON:          "{}", UpdatedAt: now,
+	}))
 	q := queue.NewSQLite(st.DB(), queue.WithClock(func() time.Time { return now }))
 	red := vault.NewRedactor()
 	red.AddSecret(cryptoTestRawKey)
@@ -67,6 +78,38 @@ func newCryptoEngine(t *testing.T) (*Engine, *store.Store, domain.Engagement) {
 		WorkerID: "crypto-test-worker", Redactor: red,
 	})
 	return e, st, eng
+}
+
+func bindCryptoProofNode(t *testing.T, st *store.Store, proof *domain.CryptoProofRun, role string) *domain.Node {
+	t.Helper()
+	ctx := context.Background()
+	run := domain.Run{
+		ID: "run-" + uuid.NewString(), EngagementID: proof.EngagementID,
+		Goal: "crypto proof", Origin: domain.OriginSupervisor, Status: domain.RunRunning,
+		ModelRoutingJSON: "{}", CreatedAt: cryptoTestNow,
+	}
+	require.NoError(t, st.CreateRun(ctx, run))
+	node := domain.Node{
+		ID: "node-" + uuid.NewString(), RunID: run.ID, Type: domain.NodeAgent,
+		AgentRole: role, Status: domain.NodeRunning, Title: "crypto worker",
+		CreatedAt: cryptoTestNow, UpdatedAt: cryptoTestNow,
+	}
+	require.NoError(t, st.CreateNode(ctx, node))
+	proof.RunID = run.ID
+	proof.NodeID = node.ID
+	proof.UpdatedAt = cryptoTestNow
+	require.NoError(t, st.UpdateCryptoProofRun(ctx, *proof))
+	return &node
+}
+
+func setCryptoProofNodeRole(t *testing.T, st *store.Store, proof *domain.CryptoProofRun, role string) {
+	t.Helper()
+	ctx := context.Background()
+	node, err := st.GetNode(ctx, proof.NodeID)
+	require.NoError(t, err)
+	node.AgentRole = role
+	node.UpdatedAt = cryptoTestNow
+	require.NoError(t, st.UpdateNode(ctx, *node))
 }
 
 func seedProofRun(t *testing.T, st *store.Store, engagementID string, network impactproof.Network, status domain.CryptoProofStatus) domain.CryptoProofRun {
@@ -479,7 +522,6 @@ func TestCryptoProofJobActionsAndDryRun(t *testing.T) {
 	e, st, eng := newCryptoEngine(t)
 	ev, _ := newCryptoEvidence(t, st)
 	proof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofRequested)
-	proof.WalletAddress = cryptoTestWallet
 	proof.SourceRef = cryptoTestArtifact
 	proof.SourceKind = domain.SourceConfig
 	dst := seedCryptoDestination(t, st, eng.ID)
@@ -487,12 +529,13 @@ func TestCryptoProofJobActionsAndDryRun(t *testing.T) {
 	proof.DestinationAddress = dst.Address
 	proof.UpdatedAt = cryptoTestNow
 	require.NoError(t, st.UpdateCryptoProofRun(ctx, proof))
+	bindCryptoProofNode(t, st, &proof, agents.RoleExploit)
 
 	adapter := &fakeCryptoAdapter{
 		chain: impactproof.ChainEVM,
 		snapshot: impactproof.WalletSnapshot{
 			Chain: impactproof.ChainEVM, Network: impactproof.NetworkLabLocal,
-			Address: cryptoTestWallet, NativeAtomic: "1000",
+			NativeAtomic: "1000",
 		},
 	}
 	sink := &recordingCoverageSink{}
@@ -533,7 +576,8 @@ func TestCryptoProofJobActionsAndDryRun(t *testing.T) {
 	updated, err := st.GetCryptoProofRun(ctx, proof.ID)
 	require.NoError(t, err)
 	require.NotEmpty(t, updated.KeyFindingID)
-	require.Equal(t, cryptoTestWallet, updated.WalletAddress)
+	require.NotEmpty(t, updated.WalletAddress)
+	require.NotEqual(t, cryptoTestWallet, updated.WalletAddress)
 	require.True(t, metrics.hasPrefix("CryptoFinding|evm_private_key|evm"))
 	require.True(t, metrics.hasPrefix("EvidenceCapture|target_evidence|private_key"))
 
@@ -579,6 +623,66 @@ func TestCryptoProofJobActionsAndDryRun(t *testing.T) {
 		}
 	}
 	require.True(t, foundDryRun, "dry-run sign must mark the transfer dry_run")
+	require.Equal(t, 0, adapter.broadcastCalls)
+
+	// Non-dry-run sign requires approved proof + consumed approvals; an
+	// approved proof without consumed approvals must fail closed with no
+	// additional signing/broadcast.
+	previewed, err := st.GetCryptoProofRun(ctx, proof.ID)
+	require.NoError(t, err)
+	previewed.Status = domain.ProofApproved
+	previewed.ApprovedBy = "operator"
+	previewed.UpdatedAt = cryptoTestNow
+	require.NoError(t, st.UpdateCryptoProofRun(ctx, *previewed))
+	signCallsBefore := adapter.signCalls
+	_, err = e.EnqueueCryptoProof(ctx, proof.ID, CryptoActionSign, false)
+	require.NoError(t, err)
+	errs = drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.Error(t, errs[0])
+	require.Equal(t, signCallsBefore, adapter.signCalls, "unauthorized sign must not call signer")
+	require.Equal(t, 0, adapter.broadcastCalls)
+
+	// Requested proof signing is rejected (no signer call, no broadcast).
+	reqProof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofRequested)
+	reqProof.SourceKind = domain.SourceConfig
+	reqProof.SourceRef = cryptoTestArtifact
+	reqProof.WalletAddress = cryptoTestWallet
+	reqProof.DestinationID = dst.ID
+	reqProof.DestinationAddress = dst.Address
+	reqProof.UpdatedAt = cryptoTestNow
+	require.NoError(t, st.UpdateCryptoProofRun(ctx, reqProof))
+	bindCryptoProofNode(t, st, &reqProof, agents.RoleExploit)
+	_, err = e.EnqueueCryptoProof(ctx, reqProof.ID, CryptoActionSign, false)
+	require.NoError(t, err)
+	errs = drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.Error(t, errs[0])
+	require.Equal(t, signCallsBefore, adapter.signCalls)
+	require.Equal(t, 0, adapter.broadcastCalls)
+	_, err = e.EnqueueCryptoProof(ctx, reqProof.ID, CryptoActionSign, true)
+	require.NoError(t, err)
+	errs = drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.Error(t, errs[0])
+	require.Equal(t, signCallsBefore, adapter.signCalls)
+	require.Equal(t, 0, adapter.broadcastCalls)
+
+	// Mainnet sign fails closed while mainnet is disabled.
+	mainnetProof := seedProofRun(t, st, eng.ID, impactproof.NetworkMainnet, domain.ProofRequested)
+	mainnetProof.SourceKind = domain.SourceConfig
+	mainnetProof.SourceRef = cryptoTestArtifact
+	mainnetProof.WalletAddress = cryptoTestWallet
+	mainnetProof.UpdatedAt = cryptoTestNow
+	require.NoError(t, st.UpdateCryptoProofRun(ctx, mainnetProof))
+	bindCryptoProofNode(t, st, &mainnetProof, agents.RoleExploit)
+	_, err = e.EnqueueCryptoProof(ctx, mainnetProof.ID, CryptoActionSign, false)
+	require.NoError(t, err)
+	errs = drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.ErrorIs(t, errs[0], impactproof.ErrMainnetDisabled)
+	require.Equal(t, signCallsBefore, adapter.signCalls)
+	require.Equal(t, 0, adapter.broadcastCalls)
 }
 
 func TestCryptoMetricsEmitted(t *testing.T) {
@@ -595,6 +699,7 @@ func TestCryptoMetricsEmitted(t *testing.T) {
 	proof.SourceKind = domain.SourceConfig
 	proof.UpdatedAt = cryptoTestNow
 	require.NoError(t, st.UpdateCryptoProofRun(ctx, proof))
+	bindCryptoProofNode(t, st, &proof, agents.RoleExploit)
 	e.CryptoScanner = &cryptoproof.Scanner{
 		Evidence: ev, Now: e.Now,
 		ArtifactSource: &fakeCryptoArtifactSource{
@@ -618,6 +723,7 @@ func TestCryptoMetricsEmitted(t *testing.T) {
 	reaProof.SourceRef = "rea-artifact-1"
 	reaProof.UpdatedAt = cryptoTestNow
 	require.NoError(t, st.UpdateCryptoProofRun(ctx, reaProof))
+	bindCryptoProofNode(t, st, &reaProof, agents.RoleExploit)
 	e.CryptoScanner = &cryptoproof.Scanner{
 		Evidence: ev, Now: e.Now,
 		ArtifactSource: &fakeCryptoArtifactSource{listErr: platform.NewError(platform.CodeREAProviderUnavailable, "REA provider unavailable")},
@@ -638,6 +744,7 @@ func TestCryptoMetricsEmitted(t *testing.T) {
 	// Verifier failure on a broadcast-stage proof emits VerifierFailure +
 	// CryptoSweep and never marks the coverage sink verified.
 	broadcastProof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofBroadcast)
+	bindCryptoProofNode(t, st, &broadcastProof, agents.RoleVerifier)
 	exec := &impactproof.Executor{
 		Store: st, Adapters: map[impactproof.Chain]impactproof.ChainAdapter{impactproof.ChainEVM: &fakeCryptoAdapter{chain: impactproof.ChainEVM}},
 		Evidence: &evidence.Service{Store: st}, Now: e.Now,
@@ -652,6 +759,7 @@ func TestCryptoMetricsEmitted(t *testing.T) {
 	// Mainnet is disabled by default: execute fails closed and emits the
 	// MainnetBlocked metric through the real job path.
 	mainnetProof := seedProofRun(t, st, eng.ID, impactproof.NetworkMainnet, domain.ProofRequested)
+	bindCryptoProofNode(t, st, &mainnetProof, agents.RoleExploit)
 	_, err = e.EnqueueCryptoProof(ctx, mainnetProof.ID, CryptoActionExecute, false)
 	require.NoError(t, err)
 	errs = drainCryptoJobs(t, e)
@@ -686,6 +794,20 @@ func TestLabReplayRoleRejectedForLive(t *testing.T) {
 		require.ErrorAs(t, err, &pe)
 		require.Equal(t, RolePolicyCodeLiveTargetNotAllowed, pe.Code)
 	}
+	// Empty and unknown roles are rejected fail-closed.
+	for _, role := range []string{"", "   ", "unknown_role"} {
+		err := CryptoProofRoleGate(role, impactproof.NetworkLabLocal, CryptoActionDiscover, true)
+		require.Error(t, err, role)
+		var pe *RolePolicyError
+		require.ErrorAs(t, err, &pe)
+		require.Equal(t, RolePolicyCodeInvalidWorkerRole, pe.Code)
+	}
+	// lab_replay requires verified lab context even on lab_local.
+	err := CryptoProofRoleGate(agents.RoleLabReplay, impactproof.NetworkLabLocal, CryptoActionDiscover, false)
+	require.Error(t, err)
+	var labErr *RolePolicyError
+	require.ErrorAs(t, err, &labErr)
+	require.Equal(t, RolePolicyCodeLabContextRequired, labErr.Code)
 	// LLM/supervisor roles cannot execute or verify crypto proofs either.
 	for _, role := range []string{agents.RoleSupervisor, agents.RoleAssistant, agents.RolePlanner} {
 		for _, action := range []string{CryptoActionExecute, CryptoActionVerify} {
@@ -693,21 +815,29 @@ func TestLabReplayRoleRejectedForLive(t *testing.T) {
 			require.Error(t, err, role+" "+action)
 		}
 	}
-	// Non-verifier worker role cannot run verify.
-	err := CryptoProofRoleGate(agents.RoleExploit, impactproof.NetworkLabLocal, CryptoActionVerify, false)
+	// Non-verifier worker role cannot run verify; lab_replay cannot verify.
+	err = CryptoProofRoleGate(agents.RoleExploit, impactproof.NetworkLabLocal, CryptoActionVerify, false)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), RolePolicyCodeToolNotAllowedForRole)
+	err = CryptoProofRoleGate(agents.RoleLabReplay, impactproof.NetworkLabLocal, CryptoActionVerify, true)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), RolePolicyCodeToolNotAllowedForRole)
+	// rea_analyst requires explicit REA provider context.
+	err = CryptoProofRoleGateWithContext(agents.RoleREAAnalyst, impactproof.NetworkLabLocal, CryptoActionDiscover, false, false)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), RolePolicyCodeREAProviderUnavailable)
+	require.NoError(t, CryptoProofRoleGateWithContext(agents.RoleREAAnalyst, impactproof.NetworkLabLocal, CryptoActionDiscover, false, true))
 }
 
 func TestLabReplayAllowedForLab(t *testing.T) {
-	require.NoError(t, CryptoProofRoleGate(agents.RoleLabReplay, impactproof.NetworkLabLocal, CryptoActionDiscover, false))
+	require.NoError(t, CryptoProofRoleGate(agents.RoleLabReplay, impactproof.NetworkLabLocal, CryptoActionDiscover, true))
 	require.NoError(t, CryptoProofRoleGate(agents.RoleLabReplay, impactproof.NetworkLabLocal, CryptoActionExecute, true))
 	require.NoError(t, CryptoProofRoleGate(agents.RoleExploit, impactproof.NetworkLabLocal, CryptoActionPlan, false))
 	require.NoError(t, CryptoProofRoleGate(agents.RoleVerifier, impactproof.NetworkLabLocal, CryptoActionVerify, false))
-	require.NoError(t, CryptoProofRoleGate("", impactproof.NetworkLabLocal, CryptoActionExecute, false))
 
 	// Prove the gate is wired into crypto_proof job dispatch using a lab_replay
-	// node bound to a mainnet proof.
+	// node bound to a mainnet proof (rejected) and a lab_local proof with lab
+	// context (allowed).
 	ctx := context.Background()
 	e, st, eng := newCryptoEngine(t)
 	proof := seedProofRun(t, st, eng.ID, impactproof.NetworkMainnet, domain.ProofRequested)
@@ -731,6 +861,75 @@ func TestLabReplayAllowedForLab(t *testing.T) {
 	require.Len(t, errs, 1)
 	require.Error(t, errs[0])
 	require.Contains(t, errs[0].Error(), RolePolicyCodeLiveTargetNotAllowed)
+
+	// lab_local with verified lab context is allowed.
+	labProof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofRequested)
+	labRun := domain.Run{
+		ID: "run-lab-allowed", EngagementID: eng.ID, Goal: "lab", Origin: domain.OriginSupervisor,
+		Status: domain.RunRunning, ModelRoutingJSON: "{}", CreatedAt: cryptoTestNow,
+	}
+	require.NoError(t, st.CreateRun(ctx, labRun))
+	labNode := domain.Node{
+		ID: "node-lab-allowed", RunID: labRun.ID, Type: domain.NodeAgent, AgentRole: agents.RoleLabReplay,
+		Status: domain.NodeRunning, Title: "lab replay", CreatedAt: cryptoTestNow, UpdatedAt: cryptoTestNow,
+	}
+	require.NoError(t, st.CreateNode(ctx, labNode))
+	labProof.NodeID = labNode.ID
+	labProof.RunID = labRun.ID
+	labProof.UpdatedAt = cryptoTestNow
+	require.NoError(t, st.UpdateCryptoProofRun(ctx, labProof))
+	e.WorkerRoleContexts = fakeWorkerRoleContextProvider{ctx: WorkerRoleContext{HasLabContext: true}}
+	_, err = e.EnqueueCryptoProof(ctx, labProof.ID, CryptoActionCleanup, false)
+	require.NoError(t, err)
+	errs = drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.NoError(t, errs[0])
+
+	// Missing worker node binding fails closed.
+	unbound := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofRequested)
+	_, err = e.EnqueueCryptoProof(ctx, unbound.ID, CryptoActionCleanup, false)
+	require.NoError(t, err)
+	errs = drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.Error(t, errs[0])
+	require.Contains(t, errs[0].Error(), "worker node")
+
+	// Persisted isolated campaign lab record is also accepted as verified lab
+	// context for lab_replay when no worker context provider is configured.
+	persistedProof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofRequested)
+	persistedRun := domain.Run{
+		ID: "run-lab-persisted", EngagementID: eng.ID, Goal: "lab", Origin: domain.OriginSupervisor,
+		Status: domain.RunRunning, ModelRoutingJSON: "{}", CreatedAt: cryptoTestNow,
+	}
+	require.NoError(t, st.CreateRun(ctx, persistedRun))
+	persistedNode := domain.Node{
+		ID: "node-lab-persisted", RunID: persistedRun.ID, Type: domain.NodeAgent, AgentRole: agents.RoleLabReplay,
+		Status: domain.NodeRunning, Title: "lab replay", CreatedAt: cryptoTestNow, UpdatedAt: cryptoTestNow,
+	}
+	require.NoError(t, st.CreateNode(ctx, persistedNode))
+	persistedProof.NodeID = persistedNode.ID
+	persistedProof.RunID = persistedRun.ID
+	persistedProof.SourceKind = domain.SourceLab
+	persistedProof.SourceRef = "lab-persisted-1"
+	persistedProof.UpdatedAt = cryptoTestNow
+	require.NoError(t, st.UpdateCryptoProofRun(ctx, persistedProof))
+	lab := domain.CampaignLab{
+		ID: "lab-persisted-1", EngagementID: eng.ID, Status: domain.LabReady,
+		SpecJSON:            `{"source_artifact_id":"art-1","kind":"source_build","service_name":"app","port":8080}`,
+		CredentialsRefsJSON: "[]", EvidenceRefsJSON: "[]",
+		RuntimeRefsJSON: fmt.Sprintf(`{"internal_network":true,"external_egress":false,"environment":"lab","network":"pwnix-lab-isolated","labels":{"lab.isolation":"internal"},"run_id":%q}`, persistedRun.ID),
+		CreatedAt:       cryptoTestNow, UpdatedAt: cryptoTestNow,
+	}
+	require.NoError(t, st.CreateCampaignLab(ctx, lab))
+	e.WorkerRoleContexts = nil
+	_, err = e.EnqueueCryptoProof(ctx, persistedProof.ID, CryptoActionInspect, false)
+	require.NoError(t, err)
+	errs = drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.NoError(t, errs[0])
+	gotPersisted, err := st.GetCryptoProofRun(ctx, persistedProof.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ProofSkipped, gotPersisted.Status)
 }
 
 func TestV4ArtifactSourceIntegration(t *testing.T) {
@@ -748,6 +947,7 @@ func TestV4ArtifactSourceIntegration(t *testing.T) {
 	proof.SourceRef = app.ID
 	proof.UpdatedAt = cryptoTestNow
 	require.NoError(t, st.UpdateCryptoProofRun(ctx, proof))
+	bindCryptoProofNode(t, st, &proof, agents.RoleExploit)
 
 	src := cryptoproof.NewV4ArtifactSource(st, artStore, artSvc)
 	metrics := &recordingMetrics{}
@@ -812,6 +1012,7 @@ func TestSweepNotVerifiedOnVerifierFailure(t *testing.T) {
 	e.Metrics = metrics
 	e.CoverageSink = sink
 	proof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofBroadcast)
+	bindCryptoProofNode(t, st, &proof, agents.RoleVerifier)
 	adapter := &fakeCryptoAdapter{chain: impactproof.ChainEVM}
 	e.CryptoExecutor = &impactproof.Executor{
 		Store: st, Adapters: map[impactproof.Chain]impactproof.ChainAdapter{impactproof.ChainEVM: adapter},
@@ -844,6 +1045,7 @@ func TestZeroBalanceNotVulnerable(t *testing.T) {
 	e.Metrics = metrics
 	e.CoverageSink = sink
 	proof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofRequested)
+	bindCryptoProofNode(t, st, &proof, agents.RoleVerifier)
 	_, err := e.EnqueueCryptoProof(ctx, proof.ID, "verify", false)
 	require.NoError(t, err)
 	errs := drainCryptoJobs(t, e)
@@ -856,10 +1058,179 @@ func TestZeroBalanceNotVulnerable(t *testing.T) {
 	require.NotEqual(t, domain.ProofVerified, updated.Status)
 }
 
+func TestCryptoProofZeroBalanceVerifyMarksNotVulnerable(t *testing.T) {
+	ctx := context.Background()
+	e, st, eng := newCryptoEngine(t)
+	ev, _ := newCryptoEvidence(t, st)
+	adapter := &fakeCryptoAdapter{
+		chain: impactproof.ChainEVM,
+		snapshot: impactproof.WalletSnapshot{
+			Chain: impactproof.ChainEVM, Network: impactproof.NetworkLabLocal,
+			Address: cryptoTestWallet, NativeAtomic: "0", Tokens: []impactproof.TokenBalance{},
+		},
+	}
+	exec := &impactproof.Executor{
+		Store: st, Adapters: map[impactproof.Chain]impactproof.ChainAdapter{impactproof.ChainEVM: adapter},
+		Evidence: ev, Now: e.Now, ReceiptPollAttempts: 1, ReceiptPollInterval: time.Millisecond,
+	}
+	e.CryptoExecutor = exec
+	e.CryptoProof = &impactproof.Service{
+		Store: st, Executor: exec, Evidence: ev, Now: e.Now, Actor: "operator",
+		KeyProvider: func(context.Context, domain.CryptoProofRun, impactproof.SweepPlan) (impactproof.KeyMaterial, error) {
+			return impactproof.KeyMaterial{Format: "evm_private_key", Bytes: []byte("test-key-bytes")}, nil
+		},
+	}
+	cov := campaign.NewCoverageService(st, vault.NewRedactor())
+	e.CoverageSink = campaign.NewCryptoSink(st, cov, nil)
+	dst := seedCryptoDestination(t, st, eng.ID)
+	proof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofRequested)
+	proof.WalletAddress = cryptoTestWallet
+	proof.DestinationID = dst.ID
+	proof.DestinationAddress = dst.Address
+	proof.SourceKind = domain.SourceConfig
+	proof.SourceRef = "config/app.env"
+	proof.UpdatedAt = cryptoTestNow
+	require.NoError(t, st.UpdateCryptoProofRun(ctx, proof))
+	bindCryptoProofNode(t, st, &proof, agents.RoleExploit)
+
+	_, err := e.EnqueueCryptoProof(ctx, proof.ID, CryptoActionPlan, false)
+	require.NoError(t, err)
+	errs := drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.NoError(t, errs[0])
+
+	setCryptoProofNodeRole(t, st, &proof, agents.RoleVerifier)
+	planned, err := st.GetCryptoProofRun(ctx, proof.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, planned.IntentHash)
+	require.NotEmpty(t, planned.PlanHash)
+	planned.Status = domain.ProofBroadcast
+	planned.UpdatedAt = cryptoTestNow
+	require.NoError(t, st.UpdateCryptoProofRun(ctx, *planned))
+
+	_, err = e.EnqueueCryptoProof(ctx, proof.ID, CryptoActionVerify, false)
+	require.NoError(t, err)
+	errs = drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.NoError(t, errs[0])
+
+	final, err := st.GetCryptoProofRun(ctx, proof.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ProofSkipped, final.Status)
+	require.Equal(t, "no_sweepable_assets", final.SkipReason)
+	require.Equal(t, impactproof.VerificationModeIndependentRPC, final.VerifierStatus)
+	var refs []string
+	require.NoError(t, json.Unmarshal([]byte(final.EvidenceRefsJSON), &refs))
+	require.NotEmpty(t, refs)
+	capRow, err := st.GetEvidenceCapture(ctx, refs[0])
+	require.NoError(t, err)
+	require.Equal(t, domain.EvidenceKindWalletBalance, domain.CanonicalCryptoEvidenceKind(capRow.Kind))
+	require.Equal(t, domain.SecretClassTargetEvidence, capRow.Class)
+	require.Equal(t, domain.CustodyVerified, capRow.Custody)
+	require.NoError(t, st.VerifyEvidenceCustodyChain(ctx, capRow.ID))
+
+	item, err := st.GetCampaignCoverageItemByDedupe(ctx, eng.ID, domain.CoverageImpactGoal, campaign.ImpactCryptoWalletCompromiseSweep)
+	require.NoError(t, err)
+	require.Equal(t, domain.CoverageNotVulnerable, item.Status)
+	require.Equal(t, "no_sweepable_assets", item.Reason)
+	require.Equal(t, "verifier", item.Source)
+	require.Contains(t, item.EvidenceRefsJSON, capRow.ID)
+}
+
+func TestCryptoProofVerifiedAndBroadcastNotDowngraded(t *testing.T) {
+	ctx := context.Background()
+	e, st, eng := newCryptoEngine(t)
+	ev, _ := newCryptoEvidence(t, st)
+
+	// Missing adapter capability skip must not downgrade a verified proof.
+	verified := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofVerified)
+	bindCryptoProofNode(t, st, &verified, agents.RoleExploit)
+	_, err := e.EnqueueCryptoProof(ctx, verified.ID, CryptoActionInspect, false)
+	require.NoError(t, err)
+	errs := drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.NoError(t, errs[0])
+	got, err := st.GetCryptoProofRun(ctx, verified.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ProofVerified, got.Status)
+	require.Empty(t, got.SkipReason)
+
+	// Rediscover returning a skip must not downgrade a verified proof.
+	verified2 := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofVerified)
+	verified2.SourceRef = "rea-artifact-1"
+	verified2.UpdatedAt = cryptoTestNow
+	require.NoError(t, st.UpdateCryptoProofRun(ctx, verified2))
+	bindCryptoProofNode(t, st, &verified2, agents.RoleExploit)
+	e.CryptoScanner = &cryptoproof.Scanner{
+		Evidence: ev, Now: e.Now,
+		ArtifactSource: &fakeCryptoArtifactSource{listErr: platform.NewError(platform.CodeREAProviderUnavailable, "REA provider unavailable")},
+	}
+	_, err = e.EnqueueCryptoProof(ctx, verified2.ID, CryptoActionDiscover, false)
+	require.NoError(t, err)
+	errs = drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.NoError(t, errs[0])
+	got2, err := st.GetCryptoProofRun(ctx, verified2.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ProofVerified, got2.Status)
+	require.Empty(t, got2.SkipReason)
+
+	// An unsupported verify dry_run request must not downgrade Broadcast.
+	broadcast := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofBroadcast)
+	bindCryptoProofNode(t, st, &broadcast, agents.RoleVerifier)
+	_, err = e.EnqueueCryptoProof(ctx, broadcast.ID, CryptoActionVerify, true)
+	require.NoError(t, err)
+	errs = drainCryptoJobs(t, e)
+	require.Len(t, errs, 1)
+	require.Error(t, errs[0])
+	require.Contains(t, errs[0].Error(), "crypto_verify_dry_run_unsupported")
+	got3, err := st.GetCryptoProofRun(ctx, broadcast.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ProofBroadcast, got3.Status)
+	require.Empty(t, got3.SkipReason)
+}
+
+func TestCryptoProofSkipReasonInjectionRejected(t *testing.T) {
+	ctx := context.Background()
+	e, st, eng := newCryptoEngine(t)
+	ev, _ := newCryptoEvidence(t, st)
+	for _, bad := range []string{cryptoTestRawKey, cryptoTestWallet} {
+		proof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofRequested)
+		proof.WalletAddress = cryptoTestWallet
+		proof.UpdatedAt = cryptoTestNow
+		require.NoError(t, st.UpdateCryptoProofRun(ctx, proof))
+		bindCryptoProofNode(t, st, &proof, agents.RoleExploit)
+		adapter := &fakeCryptoAdapter{
+			chain:      impactproof.ChainEVM,
+			inspectErr: errors.New("capability_unavailable:" + bad),
+		}
+		e.CryptoExecutor = &impactproof.Executor{
+			Store: st, Adapters: map[impactproof.Chain]impactproof.ChainAdapter{impactproof.ChainEVM: adapter},
+			Evidence: ev, Now: e.Now,
+		}
+		_, err := e.EnqueueCryptoProof(ctx, proof.ID, CryptoActionInspect, false)
+		require.NoError(t, err)
+		errs := drainCryptoJobs(t, e)
+		require.Len(t, errs, 1)
+		require.Error(t, errs[0])
+		require.Contains(t, errs[0].Error(), "crypto_skip_reason_invalid")
+		got, err := st.GetCryptoProofRun(ctx, proof.ID)
+		require.NoError(t, err)
+		require.NotContains(t, got.SkipReason, bad)
+	}
+	evs, err := st.ListEvents(ctx, nil, 0, 2000)
+	require.NoError(t, err)
+	for _, ev := range evs {
+		require.NotContains(t, ev.PayloadJSON, cryptoTestRawKey)
+		require.NotContains(t, ev.PayloadJSON, cryptoTestWallet)
+	}
+}
+
 func TestJobFailureRecordsReasonNoFake(t *testing.T) {
 	ctx := context.Background()
 	e, st, eng := newCryptoEngine(t)
 	proof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofRequested)
+	bindCryptoProofNode(t, st, &proof, agents.RoleExploit)
 	// No scanner configured: discover must fail closed and record the reason.
 	_, err := e.EnqueueCryptoProof(ctx, proof.ID, "discover", false)
 	require.NoError(t, err)
@@ -902,7 +1273,37 @@ func TestJobFailureRecordsReasonNoFake(t *testing.T) {
 	require.Contains(t, errs[0].Error(), "unknown crypto_proof action")
 	evs, err = st.ListEvents(ctx, nil, 0, 1000)
 	require.NoError(t, err)
-	require.Contains(t, fmt.Sprint(evs), "bogus_action")
+	require.NotContains(t, fmt.Sprint(evs), "bogus_action")
+	var sawInvalidAction bool
+	for _, ev := range evs {
+		if ev.Kind == "crypto_proof_failed" {
+			var p map[string]any
+			require.NoError(t, json.Unmarshal([]byte(ev.PayloadJSON), &p))
+			if p["action"] == "invalid" {
+				sawInvalidAction = true
+			}
+		}
+	}
+	require.True(t, sawInvalidAction)
+
+	// Raw key/address in a tampered action payload must never reach events.
+	rawActionProof := seedProofRun(t, st, eng.ID, impactproof.NetworkLabLocal, domain.ProofRequested)
+	bindCryptoProofNode(t, st, &rawActionProof, agents.RoleExploit)
+	for _, badAction := range []string{cryptoTestRawKey, cryptoTestWallet} {
+		rawPayload, merr := json.Marshal(CryptoProofPayload{ProofID: rawActionProof.ID, Action: badAction, Attempt: 1})
+		require.NoError(t, merr)
+		_, err = q.Enqueue(ctx, JobKindCryptoProof, rawPayload, e.now())
+		require.NoError(t, err)
+		errs = drainCryptoJobs(t, e)
+		require.Len(t, errs, 1)
+		require.Error(t, errs[0])
+	}
+	evs, err = st.ListEvents(ctx, nil, 0, 2000)
+	require.NoError(t, err)
+	for _, ev := range evs {
+		require.NotContains(t, ev.PayloadJSON, cryptoTestRawKey)
+		require.NotContains(t, ev.PayloadJSON, cryptoTestWallet)
+	}
 
 	// Bounded attempts fail closed without executing.
 	raw, err = json.Marshal(CryptoProofPayload{ProofID: proof.ID, Action: CryptoActionDiscover, Attempt: MaxCryptoProofAttempts + 1})

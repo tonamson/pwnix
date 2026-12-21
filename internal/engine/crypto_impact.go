@@ -141,7 +141,7 @@ func (e *Engine) EnqueueCryptoProof(ctx context.Context, proofID, action string,
 	}
 	normalizedAction, ok := normalizeCryptoProofAction(action)
 	if !ok {
-		return "", fmt.Errorf("engine: unknown crypto_proof action %q", action)
+		return "", errors.New("engine: unknown crypto_proof action")
 	}
 	if _, err := e.Store.GetCryptoProofRun(ctx, proofID); err != nil {
 		return "", fmt.Errorf("engine: load crypto proof run %q: %w", proofID, err)
@@ -181,18 +181,30 @@ func (e *Engine) EnqueueCryptoProof(ctx context.Context, proofID, action string,
 }
 
 // CryptoProofRoleGate enforces the V5 crypto_proof role/lab boundary for a
-// worker role and proof network/action. lab_replay is restricted to isolated
-// lab_local proofs; verify requires the verifier role (except lab_replay in an
-// isolated lab); LLM/supervisor roles never have approve/execute/verify
-// authority.
+// worker role and proof network/action with fail-closed role and lab context
+// checks. Empty/unknown roles are rejected. lab_replay requires verified lab
+// context and is restricted to isolated lab_local proofs; verify requires the
+// verifier role; LLM/supervisor roles never have approve/execute/verify
+// authority. rea_analyst requires the WithContext variant with a verified REA
+// provider and is rejected by this wrapper (fail closed).
 func CryptoProofRoleGate(role string, network impactproof.Network, action string, hasLabContext bool) error {
+	return CryptoProofRoleGateWithContext(role, network, action, hasLabContext, false)
+}
+
+// CryptoProofRoleGateWithContext is CryptoProofRoleGate with explicit REA
+// provider context so worker gates can enforce HasREAProvider fail-closed.
+func CryptoProofRoleGateWithContext(role string, network impactproof.Network, action string, hasLabContext, hasREAProvider bool) error {
 	role = strings.TrimSpace(role)
 	if role == "" {
-		return nil
+		return &RolePolicyError{
+			Role:   role,
+			Code:   RolePolicyCodeInvalidWorkerRole,
+			Reason: "worker role is required for crypto_proof actions",
+		}
 	}
 	normalizedAction, ok := normalizeCryptoProofAction(action)
 	if !ok {
-		return fmt.Errorf("engine: unknown crypto_proof action %q", action)
+		return errors.New("engine: unknown crypto_proof action")
 	}
 	switch role {
 	case agents.RoleSupervisor, agents.RolePlanner, agents.RoleReporter, agents.RoleCurator, agents.RoleDistiller, agents.RoleAssistant:
@@ -206,12 +218,32 @@ func CryptoProofRoleGate(role string, network impactproof.Network, action string
 			return &RolePolicyError{
 				Role:   role,
 				Code:   RolePolicyCodeLiveTargetNotAllowed,
-				Reason: "lab_replay is restricted to isolated lab_local crypto proofs; live/mainnet proofs are rejected",
+				Reason: "lab_replay is restricted to isolated lab_local crypto proofs; live/mainnet/testnet proofs are rejected",
 			}
 		}
-		_ = hasLabContext
+		if normalizedAction == CryptoActionVerify {
+			return &RolePolicyError{
+				Role:   role,
+				Code:   RolePolicyCodeToolNotAllowedForRole,
+				Reason: "crypto proof verification requires verifier role",
+			}
+		}
+		if !hasLabContext {
+			return &RolePolicyError{
+				Role:   role,
+				Code:   RolePolicyCodeLabContextRequired,
+				Reason: "lab_replay requires verified isolated lab context",
+			}
+		}
 		return nil
 	case agents.RoleREAAnalyst:
+		if !hasREAProvider {
+			return &RolePolicyError{
+				Role:   role,
+				Code:   RolePolicyCodeREAProviderUnavailable,
+				Reason: "rea_analyst requires a configured REA provider/artifact context",
+			}
+		}
 		switch normalizedAction {
 		case CryptoActionDiscover, CryptoActionInspect, CryptoActionCleanup:
 			return nil
@@ -254,6 +286,67 @@ func CryptoProofRoleGate(role string, network impactproof.Network, action string
 	return nil
 }
 
+func cryptoActionLabel(action string) string {
+	if normalized, ok := normalizeCryptoProofAction(action); ok {
+		return normalized
+	}
+	return "invalid"
+}
+
+var (
+	cryptoProofSkipAllowedFrom = []domain.CryptoProofStatus{
+		domain.ProofRequested, domain.ProofDiscovering, domain.ProofPlanned,
+		domain.ProofPreviewed, domain.ProofApprovalPending, domain.ProofSkipped,
+	}
+	cryptoProofMutableFrom = []domain.CryptoProofStatus{
+		domain.ProofRequested, domain.ProofDiscovering, domain.ProofPlanned,
+		domain.ProofPreviewed, domain.ProofApprovalPending,
+	}
+	cryptoProofFailureAllowedFrom = []domain.CryptoProofStatus{
+		domain.ProofRequested, domain.ProofDiscovering, domain.ProofPlanned,
+		domain.ProofPreviewed, domain.ProofApprovalPending, domain.ProofApproved,
+		domain.ProofExecuting,
+	}
+)
+
+func cryptoProofStatusIn(status domain.CryptoProofStatus, allowed []domain.CryptoProofStatus) bool {
+	for _, s := range allowed {
+		if status == s {
+			return true
+		}
+	}
+	return false
+}
+
+// guardedCryptoProofUpdate reloads the proof and applies mutate only through
+// the store's atomic conditional status UPDATE. It refuses to downgrade
+// verified/broadcast/other protected statuses and never overwrites concurrent
+// status changes.
+func (e *Engine) guardedCryptoProofUpdate(ctx context.Context, proofID string, allowed []domain.CryptoProofStatus, mutate func(*domain.CryptoProofRun)) (*domain.CryptoProofRun, bool, error) {
+	fresh, err := e.Store.GetCryptoProofRun(ctx, proofID)
+	if err != nil {
+		return nil, false, err
+	}
+	if !cryptoProofStatusIn(fresh.Status, allowed) {
+		return fresh, false, nil
+	}
+	updated := *fresh
+	mutate(&updated)
+	updated.UpdatedAt = e.now()
+	ok, err := e.Store.UpdateCryptoProofRunIfStatus(ctx, updated, allowed...)
+	if err != nil {
+		return fresh, false, err
+	}
+	if !ok {
+		latest, gerr := e.Store.GetCryptoProofRun(ctx, proofID)
+		if gerr != nil {
+			return fresh, false, nil
+		}
+		return latest, false, nil
+	}
+	return &updated, true, nil
+}
+
 func (e *Engine) executeCryptoProofJob(ctx context.Context, payload CryptoProofPayload) error {
 	if e == nil || e.Store == nil {
 		return errors.New("engine: store is not configured")
@@ -272,15 +365,19 @@ func (e *Engine) executeCryptoProofJob(ctx context.Context, payload CryptoProofP
 	}
 	attempt, aerr := validateCryptoProofAttempt(payload.Attempt)
 	if aerr != nil {
+		payload.Action = cryptoActionLabel(payload.Action)
 		e.finishCryptoProofFailure(ctx, proof, payload, aerr)
 		return aerr
 	}
 	payload.Attempt = attempt
-	if _, ok := normalizeCryptoProofAction(payload.Action); !ok {
-		err := fmt.Errorf("engine: unknown crypto_proof action %q", payload.Action)
+	normalizedAction, actionOK := normalizeCryptoProofAction(payload.Action)
+	if !actionOK {
+		payload.Action = "invalid"
+		err := errors.New("engine: unknown crypto_proof action")
 		e.finishCryptoProofFailure(ctx, proof, payload, err)
 		return err
 	}
+	payload.Action = normalizedAction
 	if err := e.validateCryptoProofWorkerRole(ctx, proof, payload.Action); err != nil {
 		e.finishCryptoProofFailure(ctx, proof, payload, err)
 		return err
@@ -355,7 +452,7 @@ func (e *Engine) finishCryptoProofSuccess(ctx context.Context, proof *domain.Cry
 	e.metricsSink().CryptoProofRun(impactproof.SafeMetricLabel(status), chain, network)
 	e.appendCryptoProofEvent(ctx, proof, "crypto_proof_job_completed", domain.EventActorSystem, map[string]any{
 		"proof_run_id": proof.ID,
-		"action":       payload.Action,
+		"action":       cryptoActionLabel(payload.Action),
 		"attempt":      payload.Attempt,
 		"dry_run":      payload.DryRun,
 		"chain":        string(proof.Chain),
@@ -392,44 +489,34 @@ func (e *Engine) finishCryptoProofFailure(ctx context.Context, proof *domain.Cry
 	if proof == nil {
 		return
 	}
-	status := string(proof.Status)
-	if proof.Status != domain.ProofVerified && proof.Status != domain.ProofBlocked && proof.Status != domain.ProofFailed {
-		updated := *proof
-		updated.Status = domain.ProofFailed
-		updated.SkipReason = reason
-		updated.UpdatedAt = e.now()
-		if err := e.Store.UpdateCryptoProofRun(ctx, updated); err == nil {
-			proof = &updated
-			status = string(domain.ProofFailed)
-		} else {
-			status = string(proof.Status)
+	if latest, updated, err := e.guardedCryptoProofUpdate(ctx, proof.ID, cryptoProofFailureAllowedFrom, func(p *domain.CryptoProofRun) {
+		p.Status = domain.ProofFailed
+		p.SkipReason = reason
+	}); err == nil && latest != nil {
+		proof = latest
+		if updated {
+			proof.Status = domain.ProofFailed
 		}
 	}
+	status := string(proof.Status)
+	action := cryptoActionLabel(payload.Action)
 	runID := strings.TrimSpace(proof.RunID)
 	var runPtr *string
 	if runID != "" {
 		runPtr = &runID
 	}
-	_ = e.appendEvent(ctx, runPtr, proof.NodeID, "crypto_proof_failed", domain.EventActorSystem, "crypto_proof", map[string]any{
-		"proof_run_id": proof.ID,
-		"action":       payload.Action,
-		"attempt":      payload.Attempt,
-		"dry_run":      payload.DryRun,
-		"chain":        string(proof.Chain),
-		"network":      string(proof.Network),
-		"status":       status,
-		"reason":       reason,
-	})
-	_ = e.appendEvent(ctx, runPtr, proof.NodeID, "crypto_sweep_failed", domain.EventActorSystem, "crypto_proof", map[string]any{
-		"proof_run_id": proof.ID,
-		"action":       payload.Action,
-		"attempt":      payload.Attempt,
-		"dry_run":      payload.DryRun,
-		"chain":        string(proof.Chain),
-		"network":      string(proof.Network),
-		"status":       status,
-		"reason":       reason,
-	})
+	for _, kind := range []string{"crypto_proof_failed", "crypto_sweep_failed"} {
+		_ = e.appendEvent(ctx, runPtr, proof.NodeID, kind, domain.EventActorSystem, "crypto_proof", map[string]any{
+			"proof_run_id": proof.ID,
+			"action":       action,
+			"attempt":      payload.Attempt,
+			"dry_run":      payload.DryRun,
+			"chain":        string(proof.Chain),
+			"network":      string(proof.Network),
+			"status":       status,
+			"reason":       reason,
+		})
+	}
 }
 
 func mergeCryptoProofResultJSON(raw string, fields map[string]any) string {
@@ -581,37 +668,44 @@ func (e *Engine) cryptoCapabilitySkip(ctx context.Context, proof *domain.CryptoP
 	if proof == nil {
 		return "", errors.New("engine: crypto proof run is nil")
 	}
-	reason = strings.TrimSpace(reason)
-	if reason == "" {
-		reason = "capability_unavailable:unknown"
+	_, safeReason, ok := impactproof.NormalizeSkipReason(reason)
+	if !ok {
+		return "", errors.New("crypto_skip_reason_invalid")
 	}
-	e.metricsSink().CapabilitySkip(impactproof.SafeMetricLabel(capability))
+	safeCapability := impactproof.SafeMetricLabel(capability)
+	e.metricsSink().CapabilitySkip(safeCapability)
 	e.appendCryptoProofEvent(ctx, proof, "crypto_capability_skip", domain.EventActorSystem, map[string]any{
 		"proof_run_id": proof.ID,
-		"action":       action,
+		"action":       cryptoActionLabel(action),
 		"chain":        string(proof.Chain),
 		"network":      string(proof.Network),
-		"capability":   capability,
-		"reason":       e.cryptoRedactText(reason),
+		"capability":   safeCapability,
+		"reason":       safeReason,
 	})
-	updated := *proof
-	updated.Status = domain.ProofSkipped
-	updated.SkipReason = e.cryptoRedactText(reason)
-	updated.UpdatedAt = e.now()
-	if err := e.Store.UpdateCryptoProofRun(ctx, updated); err != nil {
+	latest, updated, err := e.guardedCryptoProofUpdate(ctx, proof.ID, cryptoProofSkipAllowedFrom, func(p *domain.CryptoProofRun) {
+		p.Status = domain.ProofSkipped
+		p.SkipReason = safeReason
+	})
+	if err != nil {
 		return "", err
 	}
-	*proof = updated
-	if e.CoverageSink != nil && goal != "" {
+	if latest != nil {
+		*proof = *latest
+		if updated {
+			proof.Status = domain.ProofSkipped
+			proof.SkipReason = safeReason
+		}
+	}
+	if updated && e.CoverageSink != nil && goal != "" {
 		if err := e.CoverageSink.RecordSkip(ctx, impactproof.SkipEvidence{
 			EngagementID: proof.EngagementID, RunID: proof.RunID, NodeID: proof.NodeID,
 			ProofRunID: proof.ID, Goal: goal, Chain: string(proof.Chain), Network: string(proof.Network),
-			Capability: capability, Reason: reason,
+			Capability: capability, Reason: safeReason,
 		}); err != nil {
 			return "", err
 		}
 	}
-	return string(domain.ProofSkipped), nil
+	return string(proof.Status), nil
 }
 
 func (e *Engine) cryptoActionDiscover(ctx context.Context, proof *domain.CryptoProofRun, payload CryptoProofPayload) (string, error) {
@@ -662,9 +756,6 @@ func (e *Engine) cryptoActionDiscover(ctx context.Context, proof *domain.CryptoP
 			if !finding.Validated {
 				status = "blocked"
 				reason = "validation_failed"
-				if strings.TrimSpace(finding.ValidationError) != "" {
-					reason = "validation_failed:" + finding.ValidationError
-				}
 			}
 			if err := e.CoverageSink.RecordKeyEvidence(ctx, impactproof.KeyEvidence{
 				EngagementID: proof.EngagementID, RunID: proof.RunID, NodeID: proof.NodeID,
@@ -678,43 +769,63 @@ func (e *Engine) cryptoActionDiscover(ctx context.Context, proof *domain.CryptoP
 			}
 		}
 	}
+	proofMutable := cryptoProofStatusIn(proof.Status, cryptoProofMutableFrom)
 	skipped := false
+	safeSkipReason := ""
 	for _, skip := range res.Skipped {
+		_, detail, ok := impactproof.NormalizeSkipReason(skip.Reason)
+		if !ok {
+			return "", errors.New("crypto_skip_reason_invalid")
+		}
+		safeSkipReason = detail
 		e.metricsSink().CapabilitySkip(impactproof.SafeMetricLabel(skip.Name))
 		skipped = true
-		if e.CoverageSink != nil {
+		if proofMutable && e.CoverageSink != nil {
 			if err := e.CoverageSink.RecordSkip(ctx, impactproof.SkipEvidence{
 				EngagementID: proof.EngagementID, RunID: proof.RunID, NodeID: proof.NodeID,
 				ProofRunID: proof.ID, Goal: impactproof.ImpactGoalSecretPrivateKeyFlagExfil,
 				Chain: string(proof.Chain), Network: string(proof.Network),
-				Capability: skip.Name, Reason: skip.Reason,
+				Capability: skip.Name, Reason: detail,
 				EvidenceRefs: captureIDs,
 			}); err != nil {
 				return "", err
 			}
 		}
 	}
-	updated := *proof
-	changed := false
-	if updated.KeyFindingID == "" && firstFindingID != "" {
-		updated.KeyFindingID = firstFindingID
-		changed = true
-	}
-	if updated.WalletAddress == "" && firstAddress != "" {
-		updated.WalletAddress = firstAddress
-		changed = true
-	}
-	if len(res.Findings) == 0 && len(res.Captures) == 0 && skipped {
-		updated.Status = domain.ProofSkipped
-		updated.SkipReason = e.cryptoRedactText(res.Skipped[0].Reason)
-		changed = true
-	}
-	if changed {
-		updated.UpdatedAt = e.now()
-		if err := e.Store.UpdateCryptoProofRun(ctx, updated); err != nil {
-			return "", err
+	if proofMutable {
+		changedFields := func(p *domain.CryptoProofRun) bool {
+			changed := false
+			if p.KeyFindingID == "" && firstFindingID != "" {
+				p.KeyFindingID = firstFindingID
+				changed = true
+			}
+			if p.WalletAddress == "" && firstAddress != "" {
+				p.WalletAddress = firstAddress
+				changed = true
+			}
+			if len(res.Findings) == 0 && len(res.Captures) == 0 && skipped {
+				p.Status = domain.ProofSkipped
+				p.SkipReason = safeSkipReason
+				changed = true
+			}
+			return changed
 		}
-		*proof = updated
+		// Determine whether any field changes before calling the guarded update.
+		probe := *proof
+		if changedFields(&probe) {
+			latest, updated, err := e.guardedCryptoProofUpdate(ctx, proof.ID, cryptoProofMutableFrom, func(p *domain.CryptoProofRun) {
+				changedFields(p)
+			})
+			if err != nil {
+				return "", err
+			}
+			if latest != nil {
+				*proof = *latest
+				if updated {
+					*proof = probe
+				}
+			}
+		}
 	}
 	return string(proof.Status), nil
 }
@@ -862,43 +973,6 @@ func (e *Engine) cryptoActionPlan(ctx context.Context, proof *domain.CryptoProof
 	return string(proof.Status), nil
 }
 
-func planSweepForProof(ctx context.Context, st *store.Store, proof *domain.CryptoProofRun, dryRun bool) (domain.CryptoSweepPlan, impactproof.SweepPlan, error) {
-	plans, err := st.ListCryptoSweepPlansByProofRun(ctx, proof.ID)
-	if err != nil {
-		return domain.CryptoSweepPlan{}, impactproof.SweepPlan{}, err
-	}
-	if len(plans) == 0 {
-		return domain.CryptoSweepPlan{}, impactproof.SweepPlan{}, errors.New("crypto_plan_missing: proof has no sweep plan")
-	}
-	planRow := plans[len(plans)-1]
-	if strings.TrimSpace(proof.IntentHash) != "" && proof.IntentHash != planRow.IntentHash {
-		return domain.CryptoSweepPlan{}, impactproof.SweepPlan{}, fmt.Errorf("%w: proof intent hash does not match latest plan", impactproof.ErrIntentMismatch)
-	}
-	items, err := st.ListCryptoSweepPlanItems(ctx, planRow.ID)
-	if err != nil {
-		return domain.CryptoSweepPlan{}, impactproof.SweepPlan{}, err
-	}
-	sp := impactproof.SweepPlan{
-		ID: planRow.ID, ProofRunID: planRow.ProofRunID,
-		Chain: impactproof.Chain(planRow.Chain), Network: impactproof.Network(planRow.Network),
-		FromAddress: planRow.FromAddress, ToAddress: planRow.DestinationAddress,
-		IntentHash: planRow.IntentHash, PlanHash: planRow.PlanHash,
-		DryRun: dryRun,
-	}
-	if strings.TrimSpace(planRow.FeePolicyJSON) != "" && planRow.FeePolicyJSON != "{}" {
-		_ = json.Unmarshal([]byte(planRow.FeePolicyJSON), &sp.FeePolicy)
-	}
-	for _, item := range items {
-		sp.Items = append(sp.Items, impactproof.PlanItem{
-			AssetKind: impactproof.AssetKind(item.AssetKind), AssetID: item.AssetID,
-			Symbol: item.Symbol, Decimals: item.Decimals,
-			AmountAtomic: item.AmountAtomic, BalanceBeforeAtomic: item.BalanceBeforeAtomic,
-			Transferable: item.Transferable, SkipReason: item.SkipReason,
-		})
-	}
-	return planRow, sp, nil
-}
-
 func assetKindFromTransfer(ctx context.Context, st *store.Store, transferID string) string {
 	if st == nil || strings.TrimSpace(transferID) == "" {
 		return "unknown"
@@ -936,30 +1010,43 @@ func (e *Engine) emitCryptoSweepMetricsForProof(ctx context.Context, proof *doma
 	}
 }
 
+func (e *Engine) cryptoProofService() *impactproof.Service {
+	if e == nil || e.CryptoProof == nil {
+		return nil
+	}
+	cp := *e.CryptoProof
+	if cp.KeyProvider == nil && e.CryptoKeyProvider != nil {
+		cp.KeyProvider = e.CryptoKeyProvider
+	}
+	return &cp
+}
+
 func (e *Engine) cryptoActionSign(ctx context.Context, proof *domain.CryptoProofRun, payload CryptoProofPayload) (string, error) {
-	executor := e.cryptoExecutor()
-	if executor == nil {
-		return "", errors.New("crypto_service_unavailable: impactproof executor is not configured")
-	}
-	planRow, sweepPlan, err := planSweepForProof(ctx, e.Store, proof, payload.DryRun)
-	if err != nil {
+	if err := e.ensureCryptoMainnetEnabled(ctx, proof); err != nil {
 		return "", err
 	}
-	sweepPlan.DryRun = payload.DryRun
-	provider := e.cryptoKeyProvider()
-	if provider == nil {
-		return "", errors.New("crypto_key_provider_unavailable: signing key provider is not configured")
+	service := e.cryptoProofService()
+	if service == nil {
+		return "", errors.New("crypto_service_unavailable: impactproof service is not configured")
 	}
-	material, err := provider(ctx, *proof, sweepPlan)
-	if err != nil {
-		return "", fmt.Errorf("crypto_key_provider_unavailable: %w", err)
+	if payload.DryRun {
+		// Dry-run signing uses the approval pre-approval preview path, which
+		// enforces proof status (Planned/Previewed/ApprovalPending; Requested is
+		// rejected), scope/policy/caps and the mainnet/lab-proof live gate
+		// without signing for broadcast.
+		state, err := service.Preview(ctx, proof.ID)
+		if err != nil {
+			return "", err
+		}
+		e.emitCryptoSweepMetricsForTransfer(ctx, proof, state.Status, state.TransferID)
+		return string(proof.Status), nil
 	}
-	defer material.Zero()
-	signed, err := executor.Sign(ctx, planRow.ID, material, payload.DryRun)
-	if err != nil {
+	// Non-dry-run signing enforces the same approved proof + consumed
+	// approvals + live gate/lab proof + policy/caps gates as Execute and never
+	// broadcasts.
+	if _, err := service.SignApproved(ctx, proof.ID); err != nil {
 		return "", err
 	}
-	_ = signed
 	e.emitCryptoSweepMetricsForProof(ctx, proof, "signed")
 	return string(proof.Status), nil
 }
@@ -985,10 +1072,11 @@ func (e *Engine) cryptoActionPreview(ctx context.Context, proof *domain.CryptoPr
 	if err := e.ensureCryptoMainnetEnabled(ctx, proof); err != nil {
 		return "", err
 	}
-	if e.CryptoProof == nil {
+	service := e.cryptoProofService()
+	if service == nil {
 		return "", errors.New("crypto_service_unavailable: impactproof service is not configured")
 	}
-	state, err := e.CryptoProof.Preview(ctx, proof.ID)
+	state, err := service.Preview(ctx, proof.ID)
 	if err != nil {
 		return "", err
 	}
@@ -1000,10 +1088,11 @@ func (e *Engine) cryptoActionExecute(ctx context.Context, proof *domain.CryptoPr
 	if err := e.ensureCryptoMainnetEnabled(ctx, proof); err != nil {
 		return "", err
 	}
-	if e.CryptoProof == nil {
+	service := e.cryptoProofService()
+	if service == nil {
 		return "", errors.New("crypto_service_unavailable: impactproof service is not configured")
 	}
-	state, err := e.CryptoProof.Execute(ctx, proof.ID, payload.DryRun)
+	state, err := service.Execute(ctx, proof.ID, payload.DryRun)
 	if err != nil {
 		return "", err
 	}
@@ -1133,7 +1222,7 @@ func (e *Engine) cryptoActionVerify(ctx context.Context, proof *domain.CryptoPro
 		e.appendCryptoProofEvent(ctx, proof, "crypto_capability_skip", domain.EventActorSystem, map[string]any{
 			"proof_run_id": proof.ID, "action": CryptoActionVerify,
 			"chain": string(proof.Chain), "network": string(proof.Network),
-			"capability": "verifier", "reason": e.cryptoRedactText(result.Reason),
+			"capability": "verifier", "reason": impactproof.SafeMetricLabel(result.Reason),
 		})
 		if e.CoverageSink != nil {
 			if err := e.CoverageSink.RecordSkip(ctx, impactproof.SkipEvidence{

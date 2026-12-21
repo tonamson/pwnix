@@ -13,6 +13,7 @@ import (
 	"pwnix/internal/agents"
 	"pwnix/internal/approval"
 	"pwnix/internal/approvalhash"
+	"pwnix/internal/campaign"
 	"pwnix/internal/domain"
 	"pwnix/internal/impactproof"
 	"pwnix/internal/intel"
@@ -287,40 +288,156 @@ func assertTargetEqual(a, b string) bool {
 	return a != "" && b != "" && strings.EqualFold(a, b)
 }
 
-// validateCryptoProofWorkerRole is the V5 crypto_proof worker role/lab gate
-// hook. When a proof run is bound to a worker node, the node's resolved role
-// and lab context are checked before any crypto_proof action runs: lab_replay is
-// restricted to isolated lab_local proofs, verifier-only actions require the
-// verifier role, and LLM/supervisor roles never gain approve/execute/verify
-// authority.
-func (e *Engine) validateCryptoProofWorkerRole(ctx context.Context, proof *domain.CryptoProofRun, action string) error {
+func cryptoWorkerBindingError(reason string) error {
+	return &RolePolicyError{
+		Role:   "crypto_proof",
+		Code:   RolePolicyCodeToolNotAllowedForRole,
+		Reason: reason,
+	}
+}
+
+// verifyPersistedCryptoLabContext validates the persisted campaign_labs record
+// referenced by a lab-sourced proof: same engagement, ready/running/verified,
+// explicit isolated internal network, no external egress, lab environment and
+// matching run binding. It is the engine-side equivalent of the cryptotools
+// persisted lab context check so lab_replay cannot run without verified lab
+// context.
+func (e *Engine) verifyPersistedCryptoLabContext(ctx context.Context, proof *domain.CryptoProofRun, nodeRunID string) bool {
 	if e == nil || e.Store == nil || proof == nil {
-		return nil
+		return false
+	}
+	if proof.SourceKind != domain.SourceLab || strings.TrimSpace(proof.SourceRef) == "" {
+		return false
+	}
+	lab, err := e.Store.GetCampaignLab(ctx, proof.SourceRef)
+	if err != nil || lab == nil {
+		return false
+	}
+	if err := lab.Validate(); err != nil {
+		return false
+	}
+	if lab.EngagementID != proof.EngagementID {
+		return false
+	}
+	switch lab.Status {
+	case domain.LabReady, domain.LabRunning, domain.LabVerified:
+	default:
+		return false
+	}
+	if _, err := campaign.ParseLabSpec(lab.SpecJSON); err != nil {
+		return false
+	}
+	refs := map[string]any{}
+	if strings.TrimSpace(lab.RuntimeRefsJSON) != "" {
+		if err := json.Unmarshal([]byte(lab.RuntimeRefsJSON), &refs); err != nil {
+			return false
+		}
+	}
+	if internal, ok := refs["internal_network"].(bool); !ok || !internal {
+		return false
+	}
+	if egress, ok := refs["external_egress"].(bool); !ok || egress {
+		return false
+	}
+	if env, ok := refs["environment"].(string); !ok || strings.TrimSpace(env) != "lab" {
+		return false
+	}
+	network, ok := refs["network"].(string)
+	network = strings.TrimSpace(network)
+	if !ok || network == "" || len(network) > 128 || strings.ContainsAny(network, " \t\r\n/\\") {
+		return false
+	}
+	lower := strings.ToLower(network)
+	for _, bad := range []string{"public", "default", "host", "bridge", "nat", "egress", "external"} {
+		if strings.Contains(lower, bad) {
+			return false
+		}
+	}
+	labels, ok := refs["labels"].(map[string]any)
+	if !ok || labels == nil {
+		return false
+	}
+	if iso, ok := labels["lab.isolation"].(string); !ok || iso != "internal" {
+		return false
+	}
+	boundRun := ""
+	if raw, exists := refs["run_id"]; exists {
+		s, ok := raw.(string)
+		if !ok {
+			return false
+		}
+		boundRun = strings.TrimSpace(s)
+	}
+	planRun := ""
+	if strings.TrimSpace(lab.PlanID) != "" {
+		plan, perr := e.Store.GetCampaignPlan(ctx, lab.PlanID)
+		if perr != nil {
+			return false
+		}
+		if plan.EngagementID != proof.EngagementID {
+			return false
+		}
+		planRun = strings.TrimSpace(plan.RunID)
+	}
+	if boundRun != "" && planRun != "" && boundRun != planRun {
+		return false
+	}
+	if boundRun == "" {
+		boundRun = planRun
+	}
+	if strings.TrimSpace(nodeRunID) == "" || boundRun == "" || boundRun != strings.TrimSpace(nodeRunID) {
+		return false
+	}
+	return true
+}
+
+// validateCryptoProofWorkerRole is the V5 crypto_proof worker role/lab gate
+// hook. Every crypto_proof job must be bound to a real worker node/run in the
+// same engagement. lab_replay is restricted to isolated lab_local proofs with
+// verified lab context (provider or persisted campaign_labs isolation record);
+// verify requires the verifier role; rea_analyst requires a configured REA
+// provider; LLM roles never gain approve/execute/verify authority.
+func (e *Engine) validateCryptoProofWorkerRole(ctx context.Context, proof *domain.CryptoProofRun, action string) error {
+	if e == nil || e.Store == nil {
+		return errors.New("engine: store is not configured")
+	}
+	if proof == nil {
+		return cryptoWorkerBindingError("crypto proof run is required for worker role gate")
 	}
 	nodeID := strings.TrimSpace(proof.NodeID)
 	if nodeID == "" {
-		return nil
+		return cryptoWorkerBindingError("crypto_proof job requires a bound worker node_id")
 	}
 	node, err := e.Store.GetNode(ctx, nodeID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return nil
+			return cryptoWorkerBindingError("crypto_proof worker node was not found")
 		}
 		return fmt.Errorf("engine: load crypto proof worker node: %w", err)
 	}
-	var run *domain.Run
-	if runID := strings.TrimSpace(proof.RunID); runID != "" {
-		if r, rerr := e.Store.GetRun(ctx, runID); rerr == nil {
-			run = r
-		}
+	if node == nil {
+		return cryptoWorkerBindingError("crypto_proof worker node was not found")
 	}
-	if run == nil && strings.TrimSpace(node.RunID) != "" {
-		if r, rerr := e.Store.GetRun(ctx, node.RunID); rerr == nil {
-			run = r
-		}
+	nodeRunID := strings.TrimSpace(node.RunID)
+	if nodeRunID == "" {
+		return cryptoWorkerBindingError("crypto_proof worker node has no run binding")
+	}
+	if proofRunID := strings.TrimSpace(proof.RunID); proofRunID != "" && proofRunID != nodeRunID {
+		return cryptoWorkerBindingError("crypto_proof run_id does not match worker node run")
+	}
+	run, err := e.Store.GetRun(ctx, nodeRunID)
+	if err != nil || run == nil {
+		return cryptoWorkerBindingError("crypto_proof worker run was not found")
+	}
+	if run.EngagementID != proof.EngagementID {
+		return cryptoWorkerBindingError("crypto_proof worker run engagement mismatch")
 	}
 	rc := e.workerRoleContexts(ctx, run, node)
-	return CryptoProofRoleGate(node.AgentRole, impactproof.Network(proof.Network), action, rc.HasLabContext)
+	hasLabContext := rc.HasLabContext
+	if node.AgentRole == agents.RoleLabReplay && !hasLabContext {
+		hasLabContext = e.verifyPersistedCryptoLabContext(ctx, proof, nodeRunID)
+	}
+	return CryptoProofRoleGateWithContext(node.AgentRole, impactproof.Network(proof.Network), action, hasLabContext, rc.HasREAProvider)
 }
 
 func (e *Engine) isInternalTool(name string) bool {

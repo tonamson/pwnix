@@ -2094,6 +2094,67 @@ func (s *Service) Preview(ctx context.Context, proofID string) (TransferState, e
 	return transferStateFromTransfer(*tr), nil
 }
 
+// SignApproved signs the next pending sweep transfer for an approved proof
+// under the same authorization gates as Execute (scope/policy/caps,
+// destination/finding/capture linkage, live mainnet gate and lab proof,
+// consumed single-use approvals, key provider) without broadcasting. It rejects
+// any proof that is not approved/executing and never mutates transfer state
+// beyond Executor.Sign's idempotent signed-evidence persistence.
+func (s *Service) SignApproved(ctx context.Context, proofID string) (SignedTransaction, error) {
+	var zero SignedTransaction
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if _, err := s.requireStore(); err != nil {
+		return zero, err
+	}
+	if s.Executor == nil {
+		return zero, errors.New("impactproof: executor is not configured")
+	}
+	if err := s.requireKeyProvider(); err != nil {
+		return zero, err
+	}
+	pc, err := s.loadProofContext(ctx, proofID)
+	if err != nil {
+		return zero, err
+	}
+	now := s.nowUTC()
+	if err := s.validatePreconditions(ctx, pc, now); err != nil {
+		return zero, err
+	}
+	switch pc.proof.Status {
+	case domain.ProofApproved, domain.ProofExecuting:
+	default:
+		return zero, fmt.Errorf("%w: proof run status %q cannot be signed", ErrProofNotApproved, pc.proof.Status)
+	}
+	if pc.proof.Network == domain.NetworkMainnet {
+		if err := s.CheckLiveGate(ctx, proofID); err != nil {
+			return zero, fmt.Errorf("%w: %w", ErrLiveGateDenied, err)
+		}
+		pc, err = s.loadProofContext(ctx, proofID)
+		if err != nil {
+			return zero, err
+		}
+		now = s.nowUTC()
+		if err := s.validatePreconditions(ctx, pc, now); err != nil {
+			return zero, err
+		}
+	}
+	if _, _, err := s.checkConsumedApprovals(ctx, pc, now); err != nil {
+		return zero, fmt.Errorf("%w: %w", ErrLiveGateDenied, err)
+	}
+	km, err := s.KeyProvider(ctx, *pc.proof, pc.sweepPlan)
+	if err != nil {
+		return zero, fmt.Errorf("impactproof: resolve signing key: %w", err)
+	}
+	defer km.Zero()
+	signed, err := s.Executor.Sign(ctx, pc.plan.ID, km, false)
+	if err != nil {
+		return zero, err
+	}
+	return signed, nil
+}
+
 func (s *Service) executeDenial(ctx context.Context, proof *domain.CryptoProofRun, err error, blocked bool) error {
 	if proof == nil {
 		return err

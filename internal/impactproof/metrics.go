@@ -120,9 +120,10 @@ type SweepEvidence struct {
 }
 
 // SkipEvidence describes a truthful capability/unsupported skip for a crypto
-// impact goal. Reason should use the fixed capability_unavailable:<reason> /
-// skipped:<reason> / out_of_scope / policy_denied / cap_blocked / owner_waived
-// vocabulary.
+// impact goal. Reason must be an exact V3 skip enum or one of the fixed
+// allowlisted capability_unavailable:<code> / skipped:<code> values; free-form
+// text is rejected so raw target values cannot leak into coverage metadata or
+// audit events.
 type SkipEvidence struct {
 	EngagementID string   `json:"engagement_id"`
 	RunID        string   `json:"run_id,omitempty"`
@@ -135,6 +136,112 @@ type SkipEvidence struct {
 	Reason       string   `json:"reason"`
 	EvidenceRefs []string `json:"evidence_refs,omitempty"`
 	FindingIDs   []string `json:"finding_ids,omitempty"`
+}
+
+// Fixed allowlisted skip codes. Unknown/free-form suffixes are rejected by
+// NormalizeSkipReason so injected key/address text can never be persisted.
+var cryptoCapabilitySkipCodes = map[string]struct{}{
+	"anvil_image_unavailable":            {},
+	"bitcoind_image_unavailable":         {},
+	"capability_skip":                    {},
+	"chain_unsupported":                  {},
+	"cleanup_failed":                     {},
+	"crypto_lab_disabled":                {},
+	"crypto_service_unavailable":         {},
+	"dind_unavailable":                   {},
+	"estimatesmartfee":                   {},
+	"fixture_image_unavailable":          {},
+	"frida_unavailable":                  {},
+	"hardhat_image_unavailable":          {},
+	"image_unpinned":                     {},
+	"image_unverified":                   {},
+	"independent_rpc_unavailable":        {},
+	"mainnet_disabled":                   {},
+	"password_ref_provider_unavailable":  {},
+	"provider_license_unverified":        {},
+	"rea_provider_unavailable":           {},
+	"rent_exempt_query_failed":           {},
+	"rpc_capability_not_reported":        {},
+	"rpc_not_configured":                 {},
+	"scanner_unavailable":                {},
+	"signer_unavailable":                 {},
+	"solana_validator_image_unavailable": {},
+	"token_enum_unavailable":             {},
+	"unknown":                            {},
+	"verifier_tool_image_unavailable":    {},
+	"verifier_unavailable":               {},
+	"wallet_dat_parser_unavailable":      {},
+}
+
+var cryptoUnsupportedSkipCodes = map[string]struct{}{
+	"chain_unsupported":               {},
+	"dust":                            {},
+	"insufficient_funds":              {},
+	"invalid_token_address":           {},
+	"keystore_not_applicable":         {},
+	"log_scan_truncated":              {},
+	"mint_not_found":                  {},
+	"no_observed_tech":                {},
+	"non_bitcoin_asset":               {},
+	"not_applicable_chain":            {},
+	"rent_required":                   {},
+	"token2022_unsupported":           {},
+	"token_account_frozen":            {},
+	"token_account_missing":           {},
+	"token_account_state_unsupported": {},
+	"token_account_uninitialized":     {},
+	"token_program_unsupported":       {},
+	"transfer_simulation_failed":      {},
+	"unsupported_token_standard":      {},
+	"wallet_dat_parser_unavailable":   {},
+	"zero_balance":                    {},
+}
+
+var safeSkipCodePattern = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
+
+// NormalizeSkipReason validates a skip reason against the fixed crypto/V3
+// allowlist and returns the V3 coverage skip enum plus a safe detail string.
+// Free-form text, raw keys/addresses and unknown codes are rejected.
+func NormalizeSkipReason(raw string) (v3Enum string, safeDetail string, ok bool) {
+	r := strings.ToLower(strings.TrimSpace(raw))
+	if r == "" || len(r) > 128 {
+		return "", "", false
+	}
+	switch r {
+	case "out_of_scope":
+		return string(domain.SkipOutOfScope), r, true
+	case "policy_denied":
+		return string(domain.SkipPolicyDenied), r, true
+	case "cap_blocked":
+		return string(domain.SkipCapBlocked), r, true
+	case "capability_unavailable":
+		return string(domain.SkipCapabilityUnavailable), r, true
+	case "owner_waived":
+		return string(domain.SkipOwnerWaived), r, true
+	}
+	const capPrefix = "capability_unavailable:"
+	const skippedPrefix = "skipped:"
+	if strings.HasPrefix(r, capPrefix) {
+		code := strings.TrimPrefix(r, capPrefix)
+		if !safeSkipCodePattern.MatchString(code) {
+			return "", "", false
+		}
+		if _, exists := cryptoCapabilitySkipCodes[code]; !exists {
+			return "", "", false
+		}
+		return string(domain.SkipCapabilityUnavailable), capPrefix + code, true
+	}
+	if strings.HasPrefix(r, skippedPrefix) {
+		code := strings.TrimPrefix(r, skippedPrefix)
+		if !safeSkipCodePattern.MatchString(code) {
+			return "", "", false
+		}
+		if _, exists := cryptoUnsupportedSkipCodes[code]; !exists {
+			return "", "", false
+		}
+		return string(domain.SkipCapabilityUnavailable), skippedPrefix + code, true
+	}
+	return "", "", false
 }
 
 var unsafeMetricLabelPattern = regexp.MustCompile(`(?i)(0x[0-9a-f]{40,}|[0-9a-f]{64,}|[1-9A-HJ-NP-Za-km-z]{40,})`)

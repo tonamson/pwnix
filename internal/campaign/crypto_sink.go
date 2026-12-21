@@ -201,22 +201,60 @@ func (s *CryptoSink) ensureGoalItem(ctx context.Context, st *store.Store, covera
 	return &item, nil
 }
 
+func safeCryptoMetadataEnum(value string, allowed ...string) string {
+	v := strings.ToLower(strings.TrimSpace(value))
+	if v == "" {
+		return ""
+	}
+	for _, a := range allowed {
+		if v == a {
+			return v
+		}
+	}
+	return ""
+}
+
+func safeCryptoFormatToken(value string) string {
+	v := strings.ToLower(strings.TrimSpace(value))
+	if v == "" {
+		return ""
+	}
+	if domain.KeyFormat(v).Valid() || domain.CryptoAssetKind(v).Valid() {
+		return v
+	}
+	return ""
+}
+
+func safeCryptoCapabilityToken(value string) string {
+	v := strings.ToLower(strings.TrimSpace(value))
+	if v == "" || len(v) > 64 {
+		return ""
+	}
+	for _, r := range v {
+		if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_') {
+			return ""
+		}
+	}
+	return v
+}
+
 func cryptoGoalMetadata(goal, proofRunID, format, chain, network, status string) map[string]any {
 	meta := map[string]any{"goal": goal}
-	if strings.TrimSpace(proofRunID) != "" {
-		meta["proof_run_id"] = strings.TrimSpace(proofRunID)
+	if proofRunID := strings.TrimSpace(proofRunID); proofRunID != "" && len(proofRunID) <= 128 {
+		meta["proof_run_id"] = proofRunID
 	}
-	if strings.TrimSpace(format) != "" {
-		meta["format"] = strings.TrimSpace(format)
+	if f := safeCryptoFormatToken(format); f != "" {
+		meta["format"] = f
 	}
-	if strings.TrimSpace(chain) != "" {
-		meta["chain"] = strings.TrimSpace(chain)
+	if c := safeCryptoMetadataEnum(chain, "evm", "solana", "bitcoin"); c != "" {
+		meta["chain"] = c
 	}
-	if strings.TrimSpace(network) != "" {
-		meta["network"] = strings.TrimSpace(network)
+	if n := safeCryptoMetadataEnum(network, "lab_local", "testnet", "mainnet"); n != "" {
+		meta["network"] = n
 	}
-	if strings.TrimSpace(status) != "" {
-		meta["status"] = strings.TrimSpace(status)
+	if s := safeCryptoMetadataEnum(status, "requested", "discovering", "planned", "previewed",
+		"approval_pending", "approved", "executing", "broadcast", "verified", "failed", "blocked", "skipped", "waived"); s != "" {
+		meta["status"] = s
 	}
 	return meta
 }
@@ -239,52 +277,78 @@ func explicitCryptoFailure(status, reason string) bool {
 	return false
 }
 
-func normalizeCryptoSkipReason(raw string) (domain.CoverageSkipReason, error) {
-	r := strings.ToLower(strings.TrimSpace(raw))
-	if r == "" {
-		return "", errors.New("crypto sink: skip reason is required")
+func proofTrustsZeroBalance(proof *domain.CryptoProofRun) bool {
+	if proof == nil || !trustedCryptoVerifierMode(proof) {
+		return false
 	}
-	for _, enum := range []domain.CoverageSkipReason{
-		domain.SkipOutOfScope, domain.SkipPolicyDenied, domain.SkipCapBlocked,
-		domain.SkipCapabilityUnavailable, domain.SkipOwnerWaived,
-	} {
-		value := strings.ToLower(string(enum))
-		if r == value || strings.HasPrefix(r, value+":") {
-			return enum, nil
-		}
+	if err := proof.Validate(); err != nil {
+		return false
 	}
-	switch {
-	case strings.HasPrefix(r, "out_of_scope") || strings.Contains(r, "out_of_scope"):
-		return domain.SkipOutOfScope, nil
-	case strings.HasPrefix(r, "policy") || strings.Contains(r, "policy_denied") || strings.Contains(r, "policy_verification"):
-		return domain.SkipPolicyDenied, nil
-	case strings.HasPrefix(r, "cap_") || strings.Contains(r, "cap_blocked") || strings.Contains(r, "cap_exceeded") || strings.Contains(r, "caps_exceeded"):
-		return domain.SkipCapBlocked, nil
-	case strings.HasPrefix(r, "owner_waived"):
-		return domain.SkipOwnerWaived, nil
-	case strings.HasPrefix(r, "capability_unavailable") || strings.HasPrefix(r, "skipped:") ||
-		strings.Contains(r, "unavailable") || strings.Contains(r, "unsupported") ||
-		strings.Contains(r, "not_configured") || strings.Contains(r, "rea_provider"):
-		return domain.SkipCapabilityUnavailable, nil
+	switch proof.Status {
+	case domain.ProofSkipped:
+		return strings.TrimSpace(proof.SkipReason) == "no_sweepable_assets"
+	case domain.ProofVerified:
+		return true
 	default:
-		return "", fmt.Errorf("crypto sink: unsupported skip reason %q", raw)
+		return false
 	}
 }
 
-func boundedCoverageReason(raw, fallback string) string {
+func validateZeroBalanceEvidence(ctx context.Context, st *store.Store, engagementID string, refs []string) error {
+	if len(refs) == 0 {
+		return errors.New("crypto sink: not_vulnerable requires balance-check evidence")
+	}
+	seen := map[string]bool{}
+	for _, ref := range refs {
+		ref = strings.TrimSpace(ref)
+		if ref == "" || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		cap, err := st.GetEvidenceCapture(ctx, ref)
+		if err != nil || cap == nil {
+			return errors.New("crypto sink: not_vulnerable evidence ref is missing")
+		}
+		if cap.EngagementID != engagementID || !cap.PurgedAt.IsZero() {
+			return errors.New("crypto sink: not_vulnerable evidence ref does not belong to active engagement")
+		}
+		if cap.Class != domain.SecretClassTargetEvidence {
+			return errors.New("crypto sink: not_vulnerable evidence ref is not target evidence")
+		}
+		if domain.CanonicalCryptoEvidenceKind(cap.Kind) != domain.EvidenceKindWalletBalance {
+			return errors.New("crypto sink: not_vulnerable evidence ref is not wallet-balance evidence")
+		}
+		if strings.TrimSpace(cap.ArtifactID) == "" || cap.Validate() != nil {
+			return errors.New("crypto sink: not_vulnerable evidence ref is invalid")
+		}
+		switch cap.Custody {
+		case domain.CustodyCaptured, domain.CustodyVerified, domain.CustodyReportIncluded, domain.CustodyRetained:
+		default:
+			return errors.New("crypto sink: not_vulnerable evidence custody is not retained/verified")
+		}
+		if err := st.VerifyEvidenceCustodyChain(ctx, cap.ID); err != nil {
+			return errors.New("crypto sink: not_vulnerable evidence custody chain is invalid")
+		}
+	}
+	if len(seen) == 0 {
+		return errors.New("crypto sink: not_vulnerable requires balance-check evidence")
+	}
+	return nil
+}
+
+func safeCoverageReason(raw, fallback string) string {
 	reason := strings.TrimSpace(raw)
 	if reason == "" {
 		reason = fallback
 	}
-	if len(reason) > 2048 {
-		reason = reason[:2048]
+	if reason == "" {
+		return ""
 	}
-	for _, r := range reason {
-		if r < 0x20 && r != '\t' && r != '\n' && r != '\r' {
-			return fallback
-		}
+	safe := impactproof.SafeMetricLabel(reason)
+	if safe == "unknown" && fallback != "" {
+		return impactproof.SafeMetricLabel(fallback)
 	}
-	return reason
+	return safe
 }
 
 // RecordKeyEvidence records key/seed/keystore/flag evidence for the
@@ -327,7 +391,7 @@ func (s *CryptoSink) RecordKeyEvidence(ctx context.Context, in impactproof.KeyEv
 		mergedRefs := mergeCoverageRefs(item.EvidenceRefsJSON, refs)
 		mergedFindings := mergeCoverageRefs(item.FindingIDsJSON, findings)
 		return coverage.UpdateStatus(ctx, engagementID, item.ID, domain.CoverageVerified, "",
-			boundedCoverageReason(in.Reason, ""), "verifier", mergedRefs, mergedFindings)
+			safeCoverageReason(in.Reason, ""), "verifier", mergedRefs, mergedFindings)
 	}
 	item, err := s.ensureGoalItem(ctx, st, coverage, engagementID, goal, "engine", meta, refs, findings)
 	if err != nil {
@@ -337,7 +401,7 @@ func (s *CryptoSink) RecordKeyEvidence(ctx context.Context, in impactproof.KeyEv
 		return nil
 	}
 	if failed || proof.Status == domain.ProofFailed || proof.Status == domain.ProofBlocked {
-		reason := boundedCoverageReason(in.Reason, "verification_failed")
+		reason := safeCoverageReason(in.Reason, "verification_failed")
 		mergedRefs := mergeCoverageRefs(item.EvidenceRefsJSON, refs)
 		mergedFindings := mergeCoverageRefs(item.FindingIDsJSON, findings)
 		return coverage.UpdateStatus(ctx, engagementID, item.ID, domain.CoverageBlocked, "", reason, "engine", mergedRefs, mergedFindings)
@@ -345,10 +409,31 @@ func (s *CryptoSink) RecordKeyEvidence(ctx context.Context, in impactproof.KeyEv
 	return nil
 }
 
+func (s *CryptoSink) recordBlockedSweep(ctx context.Context, st *store.Store, coverage *CoverageService, engagementID, goal string, meta map[string]any, proof *domain.CryptoProofRun, in impactproof.SweepEvidence, refs, findings []string) error {
+	item, err := s.ensureGoalItem(ctx, st, coverage, engagementID, goal, "engine", meta, refs, findings)
+	if err != nil {
+		return err
+	}
+	// Never downgrade a verified or truthful not_vulnerable item.
+	if item.Status == domain.CoverageVerified || item.Status == domain.CoverageNotVulnerable {
+		return nil
+	}
+	fallback := "verification_failed"
+	if proof != nil && proof.Status == domain.ProofFailed && strings.TrimSpace(in.Reason) == "" {
+		fallback = "proof_failed"
+	}
+	blockReason := safeCoverageReason(in.Reason, fallback)
+	mergedRefs := mergeCoverageRefs(item.EvidenceRefsJSON, refs)
+	mergedFindings := mergeCoverageRefs(item.FindingIDsJSON, findings)
+	return coverage.UpdateStatus(ctx, engagementID, item.ID, domain.CoverageBlocked, "", blockReason, "engine", mergedRefs, mergedFindings)
+}
+
 // RecordSweepEvidence records sweep verification or truthful non-success for
 // the crypto_wallet_compromise_sweep goal. Verified requires a verified proof
 // run with a trusted verifier and verifier evidence. Zero-balance
-// not_vulnerable requires balance-check evidence and is never inferred.
+// not_vulnerable requires a trusted verifier proof status/mode plus existing
+// wallet-balance evidence with a valid custody chain; explicit failure status
+// is evaluated first and can never become not_vulnerable or verified.
 func (s *CryptoSink) RecordSweepEvidence(ctx context.Context, in impactproof.SweepEvidence) error {
 	st, coverage, err := s.requireService()
 	if err != nil {
@@ -374,22 +459,30 @@ func (s *CryptoSink) RecordSweepEvidence(ctx context.Context, in impactproof.Swe
 	status := strings.ToLower(strings.TrimSpace(in.Status))
 	reason := strings.TrimSpace(in.Reason)
 	meta := cryptoGoalMetadata(goal, proof.ID, in.AssetKind, in.Chain, in.Network, string(proof.Status))
+	failed := explicitCryptoFailure(in.Status, in.Reason)
+	// Explicit failure takes precedence over ZeroBalance/not_vulnerable flags.
+	if failed || status == "failed" || status == "blocked" || status == "error" || status == "rejected" {
+		return s.recordBlockedSweep(ctx, st, coverage, engagementID, goal, meta, proof, in, refs, findings)
+	}
 	zeroBalance := in.ZeroBalance || status == "not_vulnerable" || reason == "no_sweepable_assets"
 	if zeroBalance {
-		if len(refs) == 0 {
-			return errors.New("crypto sink: not_vulnerable requires balance-check evidence")
+		if !proofTrustsZeroBalance(proof) {
+			return errors.New("crypto sink: zero-balance not_vulnerable requires trusted verifier proof status")
 		}
-		if proof.Status == domain.ProofFailed || proof.Status == domain.ProofBlocked {
-			return errors.New("crypto sink: failed or blocked proof cannot record not_vulnerable")
+		if err := validateZeroBalanceEvidence(ctx, st, engagementID, refs); err != nil {
+			return err
 		}
 		item, err := s.ensureGoalItem(ctx, st, coverage, engagementID, goal, "verifier", meta, refs, findings)
 		if err != nil {
 			return err
 		}
+		if item.Status == domain.CoverageVerified {
+			return nil
+		}
 		mergedRefs := mergeCoverageRefs(item.EvidenceRefsJSON, refs)
 		mergedFindings := mergeCoverageRefs(item.FindingIDsJSON, findings)
 		return coverage.UpdateStatus(ctx, engagementID, item.ID, domain.CoverageNotVulnerable, "",
-			boundedCoverageReason(reason, "no_sweepable_assets"), "verifier", mergedRefs, mergedFindings)
+			safeCoverageReason(reason, "no_sweepable_assets"), "verifier", mergedRefs, mergedFindings)
 	}
 	if status == "skipped" {
 		return s.RecordSkip(ctx, impactproof.SkipEvidence{
@@ -399,8 +492,7 @@ func (s *CryptoSink) RecordSweepEvidence(ctx context.Context, in impactproof.Swe
 		})
 	}
 	trusted := proofVerifiedByVerifier(proof)
-	failed := explicitCryptoFailure(in.Status, in.Reason)
-	if trusted && !failed {
+	if trusted {
 		if len(refs) == 0 {
 			return errors.New("crypto sink: verified sweep requires verifier evidence")
 		}
@@ -411,28 +503,15 @@ func (s *CryptoSink) RecordSweepEvidence(ctx context.Context, in impactproof.Swe
 		mergedRefs := mergeCoverageRefs(item.EvidenceRefsJSON, refs)
 		mergedFindings := mergeCoverageRefs(item.FindingIDsJSON, findings)
 		return coverage.UpdateStatus(ctx, engagementID, item.ID, domain.CoverageVerified, "",
-			boundedCoverageReason(reason, ""), "verifier", mergedRefs, mergedFindings)
+			safeCoverageReason(reason, ""), "verifier", mergedRefs, mergedFindings)
 	}
-	item, err := s.ensureGoalItem(ctx, st, coverage, engagementID, goal, "engine", meta, refs, findings)
-	if err != nil {
-		return err
-	}
-	if item.Status == domain.CoverageVerified || item.Status == domain.CoverageNotVulnerable {
-		return nil
-	}
-	blockReason := boundedCoverageReason(reason, "verification_failed")
-	if proof.Status == domain.ProofFailed && reason == "" {
-		blockReason = "proof_failed"
-	}
-	mergedRefs := mergeCoverageRefs(item.EvidenceRefsJSON, refs)
-	mergedFindings := mergeCoverageRefs(item.FindingIDsJSON, findings)
-	return coverage.UpdateStatus(ctx, engagementID, item.ID, domain.CoverageBlocked, "", blockReason, "engine", mergedRefs, mergedFindings)
+	return s.recordBlockedSweep(ctx, st, coverage, engagementID, goal, meta, proof, in, refs, findings)
 }
 
 // RecordSkip records a truthful fixed-reason skip for a crypto impact goal.
-// capability_unavailable:<reason> / skipped:<reason> map to
-// capability_unavailable; out_of_scope, policy_denied, cap_blocked and
-// owner_waived map directly onto the V3 enum. Unknown reasons fail closed.
+// Only exact V3 skip enums and allowlisted capability_unavailable:<code> /
+// skipped:<code> values are accepted; free-form reasons and injected raw
+// key/address text are rejected without being persisted.
 func (s *CryptoSink) RecordSkip(ctx context.Context, in impactproof.SkipEvidence) error {
 	st, coverage, err := s.requireService()
 	if err != nil {
@@ -449,9 +528,9 @@ func (s *CryptoSink) RecordSkip(ctx context.Context, in impactproof.SkipEvidence
 	if err != nil {
 		return err
 	}
-	skipEnum, err := normalizeCryptoSkipReason(in.Reason)
-	if err != nil {
-		return err
+	skipEnum, safeDetail, ok := impactproof.NormalizeSkipReason(in.Reason)
+	if !ok {
+		return errors.New("crypto sink: unsupported skip reason code")
 	}
 	if strings.TrimSpace(in.ProofRunID) != "" {
 		if _, err := s.loadProof(ctx, st, engagementID, in.ProofRunID); err != nil {
@@ -461,10 +540,10 @@ func (s *CryptoSink) RecordSkip(ctx context.Context, in impactproof.SkipEvidence
 	refs := collectRefs("", in.EvidenceRefs)
 	findings := collectRefs("", in.FindingIDs)
 	meta := cryptoGoalMetadata(goal, in.ProofRunID, "", in.Chain, in.Network, "skipped")
-	if strings.TrimSpace(in.Capability) != "" {
-		meta["capability"] = strings.TrimSpace(in.Capability)
+	if capability := safeCryptoCapabilityToken(in.Capability); capability != "" {
+		meta["capability"] = capability
 	}
-	meta["skip_reason_detail"] = boundedCoverageReason(in.Reason, string(skipEnum))
+	meta["skip_reason_detail"] = safeDetail
 	item, err := s.ensureGoalItem(ctx, st, coverage, engagementID, goal, "engine", meta, refs, findings)
 	if err != nil {
 		return err
@@ -475,9 +554,9 @@ func (s *CryptoSink) RecordSkip(ctx context.Context, in impactproof.SkipEvidence
 	mergedRefs := mergeCoverageRefs(item.EvidenceRefsJSON, refs)
 	mergedFindings := mergeCoverageRefs(item.FindingIDsJSON, findings)
 	source := "engine"
-	if skipEnum == domain.SkipOwnerWaived {
+	if domain.CoverageSkipReason(skipEnum) == domain.SkipOwnerWaived {
 		source = "owner"
 	}
 	return coverage.UpdateStatus(ctx, engagementID, item.ID, domain.CoverageSkipped,
-		string(skipEnum), boundedCoverageReason(in.Reason, string(skipEnum)), source, mergedRefs, mergedFindings)
+		skipEnum, safeDetail, source, mergedRefs, mergedFindings)
 }

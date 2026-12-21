@@ -392,9 +392,9 @@ func (s *Store) ListCryptoProofRuns(ctx context.Context, engagementID string) ([
 	return out, rows.Err()
 }
 
-func (s *Store) UpdateCryptoProofRun(ctx context.Context, r domain.CryptoProofRun) error {
+func (s *Store) prepareCryptoProofRunForUpdate(ctx context.Context, r domain.CryptoProofRun) (domain.CryptoProofRun, error) {
 	if strings.TrimSpace(r.ID) == "" {
-		return fmt.Errorf("crypto proof run id is required")
+		return domain.CryptoProofRun{}, fmt.Errorf("crypto proof run id is required")
 	}
 	if r.Status == "" {
 		r.Status = domain.ProofRequested
@@ -409,7 +409,7 @@ func (s *Store) UpdateCryptoProofRun(ctx context.Context, r domain.CryptoProofRu
 	if r.CreatedAt.IsZero() {
 		existing, err := s.GetCryptoProofRun(ctx, r.ID)
 		if err != nil {
-			return err
+			return domain.CryptoProofRun{}, err
 		}
 		r.CreatedAt = existing.CreatedAt
 	} else {
@@ -421,6 +421,14 @@ func (s *Store) UpdateCryptoProofRun(ctx context.Context, r domain.CryptoProofRu
 		r.UpdatedAt = r.UpdatedAt.UTC()
 	}
 	if err := r.Validate(); err != nil {
+		return domain.CryptoProofRun{}, err
+	}
+	return r, nil
+}
+
+func (s *Store) UpdateCryptoProofRun(ctx context.Context, r domain.CryptoProofRun) error {
+	r, err := s.prepareCryptoProofRunForUpdate(ctx, r)
+	if err != nil {
 		return err
 	}
 	res, err := s.db.ExecContext(ctx, `UPDATE crypto_proof_runs SET engagement_id=?,
@@ -443,6 +451,52 @@ func (s *Store) UpdateCryptoProofRun(ctx context.Context, r domain.CryptoProofRu
 		return ErrNotFound
 	}
 	return nil
+}
+
+// UpdateCryptoProofRunIfStatus atomically updates a crypto proof run only when
+// its persisted status is one of allowedFrom. It returns false with no error
+// when the guarded status no longer matches so callers can fail closed without
+// downgrading verified/broadcast/terminal proof states.
+func (s *Store) UpdateCryptoProofRunIfStatus(ctx context.Context, r domain.CryptoProofRun, allowedFrom ...domain.CryptoProofStatus) (bool, error) {
+	if len(allowedFrom) == 0 {
+		return false, fmt.Errorf("crypto proof run status guard requires allowed statuses")
+	}
+	r, err := s.prepareCryptoProofRunForUpdate(ctx, r)
+	if err != nil {
+		return false, err
+	}
+	placeholders := make([]string, 0, len(allowedFrom))
+	args := []any{
+		r.EngagementID, r.RunID, r.NodeID, string(r.Kind), string(r.Status),
+		string(r.Chain), string(r.Network), string(r.SourceKind), r.SourceRef,
+		r.KeyFindingID, r.WalletAddress, r.DestinationID, r.DestinationAddress,
+		r.LabProofRunID, r.IntentHash, r.PlanHash, r.CapabilityJSON, r.CapsJSON,
+		r.ResultJSON, r.EvidenceRefsJSON, r.VerifierStatus, r.SkipReason, r.CreatedBy,
+		r.ApprovedBy, formatTime(r.UpdatedAt), r.ID,
+	}
+	for _, status := range allowedFrom {
+		if !status.Valid() {
+			return false, fmt.Errorf("crypto proof run status guard contains unknown status %q", status)
+		}
+		placeholders = append(placeholders, "?")
+		args = append(args, string(status))
+	}
+	query := `UPDATE crypto_proof_runs SET engagement_id=?,
+		run_id=?, node_id=?, kind=?, status=?, chain=?, network=?, source_kind=?,
+		source_ref=?, key_finding_id=?, wallet_address=?, destination_id=?,
+		destination_address=?, lab_proof_run_id=?, intent_hash=?, plan_hash=?,
+		capability_json=?, caps_json=?, result_json=?, evidence_refs_json=?,
+		verifier_status=?, skip_reason=?, created_by=?, approved_by=?, updated_at=?
+		WHERE id=? AND status IN (` + strings.Join(placeholders, ",") + `)`
+	res, err := s.db.ExecContext(ctx, query, args...)
+	if err != nil {
+		return false, mapConstraintErr(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // --- Wallet findings ---

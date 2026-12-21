@@ -76,6 +76,104 @@ func findBalanceObservation(balances []BalanceObservation, chain Chain, address 
 	return BalanceObservation{}, false
 }
 
+func snapshotHasZeroSweepableAssets(snapshot WalletSnapshot) bool {
+	if strings.TrimSpace(snapshot.NativeAtomic) != "0" {
+		return false
+	}
+	for _, tok := range snapshot.Tokens {
+		if strings.TrimSpace(tok.BalanceAtomic) != "0" {
+			return false
+		}
+	}
+	return true
+}
+
+// captureZeroBalanceEvidence retains an encrypted wallet_balance proof capture
+// with valid provenance/custody when verification observes zero sweepable
+// assets. It never fabricates non-zero balances or tx evidence.
+func (e *Executor) captureZeroBalanceEvidence(ctx context.Context, plan *domain.CryptoSweepPlan, doc planDocument, proof *domain.CryptoProofRun, mode, reason string, now time.Time) (string, error) {
+	if err := e.requireEvidence(); err != nil {
+		return "", err
+	}
+	summary := map[string]any{
+		"verified":            true,
+		"zero_balance":        true,
+		"no_sweepable_assets": true,
+		"chain":               string(plan.Chain),
+		"network":             string(plan.Network),
+		"address":             doc.Snapshot.Address,
+		"native_atomic":       doc.Snapshot.NativeAtomic,
+		"tokens":              doc.Snapshot.Tokens,
+		"skipped":             doc.Snapshot.Skipped,
+		"block_height":        doc.Snapshot.BlockHeight,
+		"captured_at":         doc.Snapshot.CapturedAt.UTC().Format(time.RFC3339Nano),
+		"raw_response_sha256": doc.Snapshot.RawResponseSHA256,
+		"rpc_ref":             doc.Snapshot.RPCRef,
+		"mode":                mode,
+		"reason":              sanitizeReason(reason),
+		"intent_hash":         plan.IntentHash,
+		"plan_hash":           plan.PlanHash,
+		"ethereum_timestamp":  now.UTC().Format(time.RFC3339Nano),
+	}
+	data, err := json.Marshal(summary)
+	if err != nil {
+		return "", fmt.Errorf("impactproof: encode zero-balance evidence: %w", err)
+	}
+	prov, err := json.Marshal(map[string]any{
+		"plan_id":      plan.ID,
+		"proof_run_id": plan.ProofRunID,
+		"reason":       sanitizeReason(reason),
+		"mode":         mode,
+		"intent_hash":  plan.IntentHash,
+		"plan_hash":    plan.PlanHash,
+		"zero_balance": true,
+	})
+	if err != nil {
+		return "", err
+	}
+	address := doc.Snapshot.Address
+	if strings.TrimSpace(address) == "" {
+		address = plan.FromAddress
+	}
+	runID := proof.RunID
+	nodeID := proof.NodeID
+	cap, err := e.Evidence.Capture(ctx, evidence.CaptureRequest{
+		EngagementID:           plan.EngagementID,
+		RunID:                  runID,
+		NodeID:                 nodeID,
+		Class:                  domain.SecretClassTargetEvidence,
+		Kind:                   domain.EvidenceKindWalletBalance,
+		Format:                 "json",
+		Chain:                  string(plan.Chain),
+		Address:                address,
+		Source:                 "cryptoproof.verifier",
+		SourceRef:              plan.ID + "/zero_balance",
+		Data:                   data,
+		ProvenanceJSON:         prov,
+		RequestExemptionScopes: []string{domain.EvidenceScopeVerifier},
+		CapturedBy:             "crypto_verifier",
+	})
+	if err != nil {
+		return "", fmt.Errorf("impactproof: capture zero-balance evidence: %w", err)
+	}
+	if err := e.Store.UpdateEvidenceCustody(ctx, cap.ID, domain.CustodyVerified); err != nil {
+		return "", fmt.Errorf("impactproof: mark zero-balance evidence custody verified: %w", err)
+	}
+	if err := e.appendCaptureCustody(ctx, cap, domain.EvidenceCustodyRetained, map[string]any{
+		"plan_id":      plan.ID,
+		"proof_run_id": plan.ProofRunID,
+		"reason":       sanitizeReason(reason),
+		"mode":         mode,
+		"zero_balance": true,
+		"evidence_id":  cap.ID,
+		"intent_hash":  plan.IntentHash,
+		"plan_hash":    plan.PlanHash,
+	}, now); err != nil {
+		return "", err
+	}
+	return cap.ID, nil
+}
+
 func (e *Executor) captureVerifyFailure(ctx context.Context, plan *domain.CryptoSweepPlan, proof *domain.CryptoProofRun, transferID, txHash, reason string, details map[string]any, now time.Time) (string, error) {
 	if err := e.requireEvidence(); err != nil {
 		return "", err
@@ -614,7 +712,18 @@ func (e *Executor) Verify(ctx context.Context, proofID string) (VerificationResu
 	if transferable == 0 {
 		result.Status = "skipped"
 		result.Reason = "no_sweepable_assets"
-		if err := e.updateProofOutcome(ctx, proof, domain.ProofSkipped, mode, result.Reason, result, nil, nil, now); err != nil {
+		zeroBalance := snapshotHasZeroSweepableAssets(doc.Snapshot)
+		evidenceIDs := []string{}
+		extra := map[string]any{"zero_balance": zeroBalance}
+		if zeroBalance {
+			capID, cerr := e.captureZeroBalanceEvidence(ctx, plan, doc, proof, mode, result.Reason, now)
+			if cerr != nil {
+				return zero, cerr
+			}
+			evidenceIDs = append(evidenceIDs, capID)
+			extra["evidence_ids"] = evidenceIDs
+		}
+		if err := e.updateProofOutcome(ctx, proof, domain.ProofSkipped, mode, result.Reason, result, evidenceIDs, extra, now); err != nil {
 			return zero, err
 		}
 		return result, nil
