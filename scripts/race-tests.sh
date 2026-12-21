@@ -31,12 +31,16 @@
 #   scripts/race-tests.sh --run 'TestConcurrent' ./internal/engine
 #   scripts/race-tests.sh --full
 #
+# Requirements: host `docker compose` (or compatible wrapper via DOCKER_LOCK)
+# and host `python3` (parses the `go test -json` summary outside the container).
+#
 # Output is parsed from `go test -json`: per-package pass/fail/skip counts,
 # every skipped test with its reason, and failing test output are printed.
-# A skipped/unsupported test is reported as SKIP, never as PASS.
+# A skipped/unsupported test is reported as SKIP, never as PASS. A run that
+# produces no package results or executes zero tests fails closed (exit != 0).
 set -eu
 
-DEFAULT_PACKAGES='./internal/queue ./internal/evidence ./internal/approval ./internal/impactproof ./internal/store ./internal/cryptoproof/... ./internal/api ./internal/campaign ./internal/engine'
+DEFAULT_PACKAGES='./internal/queue ./internal/evidence ./internal/approval ./internal/impactproof ./internal/store ./internal/cryptoproof/... ./internal/api ./internal/campaign ./internal/engine ./internal/verify'
 
 usage() {
   cat <<'EOF'
@@ -45,6 +49,8 @@ Race-detector test runner for the concurrency-prone packages.
 Runs `go test -race -count=1` inside the profile-gated gotool-race compose
 service (CGO_ENABLED=1 + gcc). One Docker command is executed per invocation;
 packages run serially (go test -p 1) to stay friendly to shared hosts.
+Requires host `docker compose` (or DOCKER_LOCK wrapper) and host `python3`
+for JSON summary parsing. Fails closed on zero parsed packages/tests.
 
 Usage:
   scripts/race-tests.sh [options] [package ...]
@@ -132,14 +138,14 @@ if [ "$#" -gt 0 ] && [ "$FULL" = 1 ]; then
   echo "race-tests: cannot combine --full with explicit package arguments" >&2
   exit 2
 fi
+if [ "$FULL" = 1 ] && [ -n "${RACE_PACKAGES:-}" ]; then
+  echo "race-tests: cannot combine --full with RACE_PACKAGES" >&2
+  exit 2
+fi
 
 # Collect packages into positional parameters.
 if [ "$FULL" = 1 ]; then
-  if [ -n "${RACE_PACKAGES:-}" ]; then
-    set -- $RACE_PACKAGES
-  else
-    set -- ./...
-  fi
+  set -- ./...
 elif [ "$#" -eq 0 ]; then
   if [ -n "${RACE_PACKAGES:-}" ]; then
     set -- $RACE_PACKAGES
@@ -155,7 +161,7 @@ for pkg in "$@"; do
   esac
 done
 
-tmp="${TMPDIR:-/tmp}/race-tests.$$"
+tmp=$(mktemp "${TMPDIR:-/tmp}/race-tests.XXXXXX")
 trap 'rm -f "$tmp"' EXIT HUP INT TERM
 
 # Build the Docker command as an argv list (no shell interpolation).
@@ -230,19 +236,21 @@ for line in open(path, encoding="utf-8", errors="replace"):
         else:
             build_output.append(out)
     elif action == "build-output":
-        build_output.append(out)
-        if ev.get("ImportPath"):
-            ip = ev["ImportPath"]
+        ip = ev.get("ImportPath")
+        if ip:
             if ip not in pkg_order:
                 pkg_order.append(ip)
             pkg_output[ip].append(out)
+        else:
+            build_output.append(out)
     elif action == "build-fail":
         ip = ev.get("ImportPath") or pkg or "<build>"
         if ip not in pkg_order:
             pkg_order.append(ip)
-        failed_pkgs.append(ip)
         pkg_result[ip] = "fail"
-        build_output.append("build failed: %s\n" % ip)
+        if ip not in failed_pkgs:
+            failed_pkgs.append(ip)
+            build_output.append("build failed: %s\n" % ip)
     elif action in ("pass", "fail", "skip"):
         if test:
             pkg_counts[pkg][action] += 1
@@ -256,7 +264,8 @@ for line in open(path, encoding="utf-8", errors="replace"):
                         break
                 skip_reasons.append((pkg, test, reason))
             elif action == "fail":
-                failed_tests.append((pkg, test))
+                if (pkg, test) not in failed_tests:
+                    failed_tests.append((pkg, test))
         else:
             pkg_result[pkg] = action
             pkg_elapsed[pkg] = ev.get("Elapsed", 0.0)
@@ -268,7 +277,7 @@ for line in open(path, encoding="utf-8", errors="replace"):
                         reason = s
                         break
                 skip_reasons.append((pkg, "<package>", reason))
-            if action == "fail":
+            if action == "fail" and pkg not in failed_pkgs:
                 failed_pkgs.append(pkg)
 
 print("== race summary: go test -race -count=%s -json ==" % count_label)
@@ -319,13 +328,27 @@ if raw_lines:
     for l in raw_lines[-60:]:
         print("    " + l)
 
-if not pkg_order and not pkg_result:
-    print("PKG <none>: no go test results parsed")
+total_tests = sum(c["pass"] + c["fail"] + c["skip"] for c in pkg_counts.values())
+zero_test_passes = [
+    p for p in pkg_order
+    if pkg_result.get(p) == "pass" and sum(pkg_counts[p].values()) == 0
+]
+no_results = not pkg_result
+if no_results:
+    if not pkg_order:
+        print("PKG <none>: no go test results parsed")
+    else:
+        print("NO PACKAGE RESULTS: parsed output without package pass/fail/skip result")
+if total_tests == 0:
+    print("NO TESTS RUN: parsed 0 pass/fail/skip test events")
+if zero_test_passes:
+    print("NO TESTS RUN: package(s) reported pass with zero tests: %s" % ", ".join(zero_test_passes))
+fail_closed = no_results or total_tests == 0 or bool(zero_test_passes)
 
-if raw_status != 0 or failed_tests or failed_pkgs or any(v == "fail" for v in pkg_result.values()):
+if raw_status != 0 or failed_tests or failed_pkgs or any(v == "fail" for v in pkg_result.values()) or fail_closed:
     print("RESULT: FAIL (exit=%d)" % raw_status)
     sys.exit(1)
-print("RESULT: PASS (packages=%d, exit=%d)" % (len(pkg_order), raw_status))
+print("RESULT: PASS (packages=%d, tests=%d, exit=%d)" % (len(pkg_order), total_tests, raw_status))
 PY
 then
   summary_status=0
