@@ -3,6 +3,7 @@ package toolexec
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"pwnix/internal/domain"
 	"pwnix/internal/toolcatalog"
 )
 
@@ -30,7 +32,7 @@ func TestWindowsManifestsBuildersAndPolicy(t *testing.T) {
 		require.Equal(t, "pwnix-lab-wine:local", m.Image, name)
 		require.Equal(t, "lab_windows", m.NetworkMode, name)
 		require.Equal(t, "lab-windows", m.LabProfile, name)
-		require.False(t, m.LabOnly, name)
+		require.True(t, m.LabOnly, name)
 		require.True(t, m.RequiresApproval, name)
 		require.Contains(t, m.RequiresCapabilities, "winrm")
 		require.Contains(t, m.RequiresCapabilities, "qemu_windows")
@@ -217,4 +219,65 @@ func TestSharpHoundCollectManifestAndParser(t *testing.T) {
 	argv, err := m.BuildArgs(json.RawMessage(`{"domain":"corp.example","credential_ref":"cred-1","collection":"Default"}`))
 	require.NoError(t, err)
 	require.Equal(t, []string{"/usr/local/bin/rt-sharphound", "--domain", "corp.example", "--credential-ref", "cred-1", "--user", "{{PWNIX_CRED_USER}}", "--password", "{{PWNIX_CRED_PASSWORD}}", "--collection", "Default"}, argv)
+}
+
+type fakeWindowsNativeRunner struct {
+	calls []struct {
+		tool  string
+		input WindowsNativeInput
+	}
+	result *WindowsNativeResult
+	err    error
+}
+
+func (f *fakeWindowsNativeRunner) RunApproved(_ context.Context, tool string, input WindowsNativeInput) (*WindowsNativeResult, error) {
+	f.calls = append(f.calls, struct {
+		tool  string
+		input WindowsNativeInput
+	}{tool: tool, input: input})
+	if f.err != nil {
+		return nil, f.err
+	}
+	if f.result != nil {
+		return f.result, nil
+	}
+	return &WindowsNativeResult{Tool: tool, Action: input.Action, ExitCode: 0, Output: "", CleanupDone: true}, nil
+}
+
+func TestWindowsNativeManifestRoutesThroughWindowsRunnerNotWine(t *testing.T) {
+	ph := newPhase3Harness(t)
+	ph.scopeRules = append(ph.scopeRules,
+		domain.ScopeRule{ID: "scope-win-domain", EngagementID: testEngagementID, Type: domain.ScopeDomain, Value: "corp.example", Ports: "88", CreatedAt: ph.clock.Now()},
+		domain.ScopeRule{ID: "scope-win-dc", EngagementID: testEngagementID, Type: domain.ScopeIP, Value: "10.20.0.10", Ports: "88", CreatedAt: ph.clock.Now()},
+	)
+	windowsRunner := &fakeWindowsNativeRunner{result: &WindowsNativeResult{
+		Tool: "rubeus", Action: "kerberoast", ExitCode: 0,
+		Output: string(readWindowsFixture(t, "rubeus_kerberoast.txt")), CleanupDone: true,
+	}}
+	ph.ex.WindowsRunner = windowsRunner
+	args := map[string]any{"action": "kerberoast", "domain": "corp.example", "dc": "10.20.0.10"}
+	are := ph.requireApproval(ph.request("", "rubeus_action", args))
+	ph.approve(are.ApprovalID)
+	res, err := ph.ex.Execute(ph.ctx, ph.request(are.ApprovalID, "rubeus_action", args))
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+	require.Len(t, windowsRunner.calls, 1, "manifest must route to WindowsRunner")
+	call := windowsRunner.calls[0]
+	require.Equal(t, "rubeus", call.tool)
+	require.Equal(t, "kerberoast", call.input.Action)
+	require.Equal(t, "corp.example", call.input.Domain)
+	require.Equal(t, "10.20.0.10", call.input.DC)
+	require.Equal(t, testEngagementID, call.input.Target.EngagementID)
+	require.Equal(t, "rt-labwin-"+testEngagementID, call.input.Target.NetworkName)
+	_, _, _, runs := ph.runner.snapshot()
+	require.Zero(t, runs, "Wine/lab container path must not run")
+
+	// Missing WindowsRunner fails closed before approval request.
+	ph2 := newPhase3Harness(t)
+	ph2.scopeRules = ph.scopeRules
+	_, err = ph2.ex.Execute(ph2.ctx, ph2.request("", "rubeus_action", args))
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrDenied)
+	approvals, _ := ph2.records.ListApprovalsByRun(ph2.ctx, testRunID)
+	require.Empty(t, approvals)
 }

@@ -154,7 +154,28 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 	for _, opt := range []string{"RPORT", "SSL", "THREADS", "TIMEOUT", "VERBOSE", "PORTS"} {
 		require.Contains(t, msfHelper, opt)
 	}
-	for _, forbidden := range []string{"PAYLOAD", "LHOST", "LPORT", "EXITFUNC"} {
+	for _, want := range []string{"PAYLOAD", "LHOST", "LPORT", "TARGETURI", "--payload"} {
+		require.Contains(t, msfHelper, want)
+	}
+	for _, mod := range phase3.MSFExploitModuleIDs() {
+		require.Contains(t, msfHelper, mod)
+		if m, ok := phase3.LookupMSFExploitModule(mod); ok {
+			for opt := range m.AllowedOptions {
+				require.Contains(t, msfHelper, `"`+opt+`"`, "MSF wrapper allowlist missing %s for %s", opt, mod)
+			}
+		}
+	}
+	for _, mod := range phase3.MSFModuleIDs() {
+		if m, ok := phase3.LookupMSFModule(mod); ok {
+			for opt := range m.AllowedOptions {
+				require.Contains(t, msfHelper, `"`+opt+`"`, "MSF wrapper allowlist missing %s for %s", opt, mod)
+			}
+		}
+	}
+	for _, payload := range phase3.MSFExploitPayloadIDs() {
+		require.Contains(t, msfHelper, payload)
+	}
+	for _, forbidden := range []string{"EXITFUNC", "msfconsole -x", "shell=True"} {
 		require.NotContains(t, msfHelper, forbidden)
 	}
 }
@@ -347,9 +368,6 @@ func TestLabToolCapabilitiesAndSkips(t *testing.T) {
 	licenses := LabToolLicenses()
 	require.Equal(t, "MIT", licenses["atomic-red-team"])
 	require.Equal(t, "GPL-3.0-only", licenses["responder"])
-	require.Contains(t, phase3.ResponderUnavailableReason, "Responder")
-	require.Contains(t, phase3.ResponderUnavailableReason, "root")
-	require.Contains(t, phase3.ResponderUnavailableReason, "65532")
 	require.Equal(t, "GPL-3.0", licenses["sliver"])
 	require.Equal(t, "MIT", licenses["chisel"])
 	require.Equal(t, "GPL-3.0", licenses["ligolo-ng"])
@@ -383,12 +401,14 @@ func TestLabToolCapabilitiesAndSkips(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, strings.ToLower(err.Error()), "no lazy builder")
 	}
-	for _, ref := range []string{phase3.ImageLabWine, phase3.ImageCaldera, phase3.ImageMythic, phase3.ImageEmpire} {
+	for _, ref := range []string{phase3.ImageCaldera, phase3.ImageMythic, phase3.ImageEmpire} {
 		require.Contains(t, byImage, ref)
 	}
-	if _, skipped := LabImageSkipFor(phase3.ImageLabWine); !skipped {
-		t.Fatal("pwnix-lab-wine skip entry missing")
-	}
+	_, wineSkipped := LabImageSkipFor(phase3.ImageLabWine)
+	require.False(t, wineSkipped, "pwnix-lab-wine is now a registered U3 helper image")
+	wineSpec, wineOK := LookupToolImage(phase3.ImageLabWine)
+	require.True(t, wineOK, "pwnix-lab-wine:local must be registered")
+	require.Contains(t, wineSpec.BuildFiles, "windows-tools/rt-winrm-helper")
 	imageSkips[0].Reason = "tampered"
 	require.NotEqual(t, "tampered", LabImageCapabilitySkips()[0].Reason)
 
@@ -403,21 +423,22 @@ func TestLabToolCapabilitiesAndSkips(t *testing.T) {
 		require.False(t, seen[skip.Manifest], "duplicate skip %s", skip.Manifest)
 		seen[skip.Manifest] = true
 		_, present := toolcatalog.Get(skip.Manifest)
-		if skip.Manifest == "rubeus_action" || skip.Manifest == "mimikatz_action" {
-			require.True(t, present, "U3-extended manifest %s must be present", skip.Manifest)
-			continue
-		}
 		require.False(t, present, "skipped manifest %s must be absent", skip.Manifest)
 	}
-	for _, name := range []string{"hashcat_crack", "rubeus_action", "mimikatz_action"} {
+	for _, name := range []string{"hashcat_crack"} {
 		require.True(t, seen[name], "expected skip entry for %s", name)
+	}
+	for _, name := range []string{"metasploit_run", "rubeus_action", "mimikatz_action", "sharphound_collect"} {
+		require.False(t, seen[name], "verified manifest %s must not be skipped", name)
+		_, present := toolcatalog.Get(name)
+		require.True(t, present, "verified manifest %s must be present", name)
 	}
 	require.False(t, seen["metasploit_run"], "verified metasploit_run must not be skipped")
 	for _, name := range []string{"atomic_run", "metasploit_run"} {
 		_, present := toolcatalog.Get(name)
 		require.True(t, present, "verified manifest %s must be present", name)
 	}
-	for _, ref := range []string{LabToolsImage, LabSliverImage, LabPivotImage} {
+	for _, ref := range []string{LabToolsImage, LabSliverImage, LabPivotImage, LabWineImage} {
 		spec, ok := LookupToolImage(ref)
 		require.True(t, ok, "verified image %s must be registered", ref)
 		require.NotEmpty(t, spec.BaseImageRef)

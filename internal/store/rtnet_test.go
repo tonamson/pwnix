@@ -180,3 +180,30 @@ func TestAppendEventsAndAdvanceRTNetCursorConcurrentSerialized(t *testing.T) {
 	require.Equal(t, int64(n), cursor)
 
 }
+
+func TestAppendEventsAndAdvanceRTNetCursorCASRejectsStaleDrain(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	seedRTNetEngagement(t, st, "eng-a")
+	ev := func(seq int) domain.Event {
+		return domain.Event{Kind: "network_flow", ActorType: domain.EventActorSystem, ActorID: "rtnet",
+			PayloadJSON: `{"seq":` + time.Duration(seq).String() + `}`}
+	}
+	require.NoError(t, st.AppendEventsAndAdvanceRTNetCursorCAS(ctx, "eng-a", 0, []domain.Event{ev(1)}, 1))
+	// A concurrent drain that read the stale cursor before the first commit
+	// must conflict and append nothing (no duplicate seq/events).
+	err := st.AppendEventsAndAdvanceRTNetCursorCAS(ctx, "eng-a", 0, []domain.Event{ev(1)}, 1)
+	require.ErrorIs(t, err, ErrConflict)
+	all, err := st.ListEvents(ctx, nil, 0, 100)
+	require.NoError(t, err)
+	require.Len(t, all, 1)
+	cursor, err := st.GetRTNetAuditCursor(ctx, "eng-a")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), cursor)
+	require.NoError(t, st.AppendEventsAndAdvanceRTNetCursorCAS(ctx, "eng-a", 1, []domain.Event{ev(2)}, 2))
+	all, err = st.ListEvents(ctx, nil, 0, 100)
+	require.NoError(t, err)
+	require.Len(t, all, 2)
+	require.NoError(t, st.VerifyEventChain(ctx))
+	require.Error(t, st.AppendEventsAndAdvanceRTNetCursorCAS(ctx, "eng-a", -1, nil, 3))
+}

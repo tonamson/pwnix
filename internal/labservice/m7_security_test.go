@@ -230,7 +230,7 @@ func TestSecurityM7LigoloAndSkippedServicesFailClosedNoResources(t *testing.T) {
 
 	// Skipped/unavailable descriptors fail closed with their exact documented
 	// reason and never start a container or report fake availability.
-	for _, name := range []string{"responder", "caldera", "mythic", "empire"} {
+	for _, name := range []string{"caldera", "mythic", "empire"} {
 		d, ok := LookupDescriptor(name)
 		require.True(t, ok, name)
 		require.NotEmpty(t, d.UnavailableReason, name)

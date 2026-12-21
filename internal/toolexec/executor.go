@@ -267,9 +267,12 @@ type Executor struct {
 	// internal lab networks. When nil, the sandbox runner is asserted to
 	// Phase3ToolRunner.
 	LabRunner Phase3ToolRunner
-	// WineRunner executes lab-windows ephemeral tools in the pwnix-lab-wine:local
-	// container only. Nil fails closed for lab-windows execution.
+	// WineRunner executes ephemeral lab-windows Wine tools. Nil fails closed
+	// for uncompiled Wine variants.
 	WineRunner labrunner.Runner
+	// WindowsRunner executes windows_native manifests (Rubeus/Mimikatz/
+	// SharpHound) through the WindowsRunner/WinRM/QEMU Windows VM path.
+	WindowsRunner WindowsNativeRunner
 	// QEMURunner is the explicit notconfigured QEMU adapter seam. Nil uses the
 	// baseline labrunner notconfigured adapter (always unavailable).
 	QEMURunner labrunner.Runner

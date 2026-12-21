@@ -61,7 +61,10 @@
   "network_mode": "lab_windows",
   "output_parser": "sharphound-summary",
   "allowed_roles": [
-    "exploit"
+    "recon",
+    "analyst",
+    "exploit",
+    "verifier"
   ],
   "timeout_max_s": 300,
   "max_output_bytes": 2097152,
@@ -79,7 +82,7 @@
     "qemu_windows"
   ],
   "lab_profile": "lab-windows",
-  "lab_only": false,
+  "lab_only": true,
   "uses_credentials": true,
   "secret_extractors": [
     "kerberos-hashes"

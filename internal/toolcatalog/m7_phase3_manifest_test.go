@@ -144,13 +144,13 @@ func TestM7Phase3OptionalManifestContracts(t *testing.T) {
 			image: "pwnix-lab-wine:local", binary: "/usr/local/bin/rt-rubeus",
 			license: "BSD-3-Clause", licenseContains: "GhostPack/Rubeus",
 			class: "windows_native", risk: "high", approval: "credential_dump",
-			network: "lab_windows", labProfile: "lab-windows", roles: []string{"exploit"}, labOnly: false,
+			network: "lab_windows", labProfile: "lab-windows", roles: []string{"recon", "analyst", "exploit", "verifier"}, labOnly: true,
 		},
 		"mimikatz_action": {
 			image: "pwnix-lab-wine:local", binary: "/usr/local/bin/rt-mimikatz",
 			license: "CC-BY-4.0", licenseContains: "gentilkiwi/mimikatz",
 			class: "windows_native", risk: "critical", approval: "credential_dump",
-			network: "lab_windows", labProfile: "lab-windows", roles: []string{"exploit"}, labOnly: false,
+			network: "lab_windows", labProfile: "lab-windows", roles: []string{"recon", "analyst", "exploit", "verifier"}, labOnly: true,
 		},
 	}
 	for name, want := range contracts {

@@ -655,9 +655,7 @@ func TestSecurityM7LicenseMetadataManifestsDescriptorsAndWebENVIParity(t *testin
 		license string
 		note    string
 	}{
-		"hashcat_crack":   {"MIT", "hashcat/hashcat"},
-		"rubeus_action":   {"BSD-3-Clause", "GhostPack/Rubeus"},
-		"mimikatz_action": {"CC-BY-4.0", "gentilkiwi/mimikatz"},
+		"hashcat_crack": {"MIT", "hashcat/hashcat"},
 	}
 	for name, want := range skippedWant {
 		tool, ok := skippedByName[name]
@@ -717,14 +715,11 @@ func TestSecurityM7LicenseMetadataManifestsDescriptorsAndWebENVIParity(t *testin
 			},
 			licenses: []string{"BSD-3-Clause", "MIT", "GPL-3.0", "GPL-3.0-only", "CC-BY-4.0", "LGPL-2.1-or-later", "Apache-2.0"},
 			skippedTools: []string{
-				"hashcat_crack", "rubeus_action", "mimikatz_action", "responder",
-				"caldera", "mythic", "empire", "pwnix-lab-wine:local",
+				"hashcat_crack",
+				"caldera", "mythic", "empire",
 			},
 			skippedReasonHints: []string{
 				"no pinned CPU-only hashcat build verified",
-				"no prebuilt Rubeus.exe binary",
-				"Mimikatz 2.2.0",
-				"Responder.py exits unless run as root",
 				"excludes required git submodules",
 				"multi-container Postgres/RabbitMQ/Hasura stack",
 				"PowerShell/Mono/JDK/runtime installer closure",

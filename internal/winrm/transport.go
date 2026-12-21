@@ -86,7 +86,8 @@ func (t *RuntimeTransport) helperBinary() string {
 }
 
 // Run creates, starts and always cleans up the short-lived helper container.
-func (t *RuntimeTransport) Run(ctx context.Context, req HelperRequest) (HelperOutput, error) {
+// Cleanup Stop/Cleanup errors are propagated and fail the run closed.
+func (t *RuntimeTransport) Run(ctx context.Context, req HelperRequest) (out HelperOutput, runErr error) {
 	if t == nil || t.Runtime == nil {
 		return HelperOutput{}, fmt.Errorf("%w: runtime provider is not configured", ErrUnavailable)
 	}
@@ -96,17 +97,19 @@ func (t *RuntimeTransport) Run(ctx context.Context, req HelperRequest) (HelperOu
 	if strings.TrimSpace(req.CredentialRef) == "" {
 		return HelperOutput{}, fmt.Errorf("%w: credential_ref is required", ErrUnavailable)
 	}
-	payload, err := encodeHelperRequest(req)
-	if err != nil {
-		return HelperOutput{}, err
-	}
 	maxOutput := req.MaxOutputBytes
 	if maxOutput <= 0 || maxOutput > MaxOutputBytes {
 		maxOutput = MaxOutputBytes
 	}
+	req.MaxOutputBytes = maxOutput
 	ttl := req.Timeout
 	if ttl <= 0 {
 		ttl = 2 * time.Minute
+	}
+	req.Timeout = ttl
+	payload, err := encodeHelperRequest(req)
+	if err != nil {
+		return HelperOutput{}, err
 	}
 	cmd := []string{
 		t.helperBinary(),
@@ -139,8 +142,12 @@ func (t *RuntimeTransport) Run(ctx context.Context, req HelperRequest) (HelperOu
 	defer func() {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		_ = t.Runtime.Stop(cleanupCtx, ref, true)
-		_ = t.Runtime.Cleanup(cleanupCtx, ref)
+		stopErr := t.Runtime.Stop(cleanupCtx, ref, true)
+		cleanupErr := t.Runtime.Cleanup(cleanupCtx, ref)
+		if cleanupJoin := errors.Join(stopErr, cleanupErr); cleanupJoin != nil {
+			runErr = errors.Join(runErr, fmt.Errorf("%w: cleanup winrm helper: %v", ErrUnavailable, cleanupJoin))
+			out = HelperOutput{}
+		}
 	}()
 	if err := t.Runtime.Start(ctx, ref); err != nil {
 		return HelperOutput{}, fmt.Errorf("%w: start winrm helper: %v", ErrUnavailable, err)
@@ -163,18 +170,19 @@ func (t *RuntimeTransport) Run(ctx context.Context, req HelperRequest) (HelperOu
 }
 
 type wireHelperRequest struct {
-	Host          string            `json:"host"`
-	Port          int               `json:"port"`
-	Action        string            `json:"action"`
-	BinaryName    string            `json:"binary_name,omitempty"`
-	BinarySHA256  string            `json:"binary_sha256,omitempty"`
-	Command       []string          `json:"command,omitempty"`
-	Script        string            `json:"script,omitempty"`
-	InputFiles    map[string]string `json:"input_files,omitempty"`
-	DownloadPaths []string          `json:"download_paths,omitempty"`
-	Username      string            `json:"username,omitempty"`
-	Domain        string            `json:"domain,omitempty"`
-	TimeoutMS     int64             `json:"timeout_ms"`
+	Host           string            `json:"host"`
+	Port           int               `json:"port"`
+	Action         string            `json:"action"`
+	BinaryName     string            `json:"binary_name,omitempty"`
+	BinarySHA256   string            `json:"binary_sha256,omitempty"`
+	Command        []string          `json:"command,omitempty"`
+	Script         string            `json:"script,omitempty"`
+	InputFiles     map[string]string `json:"input_files,omitempty"`
+	DownloadPaths  []string          `json:"download_paths,omitempty"`
+	Username       string            `json:"username,omitempty"`
+	Domain         string            `json:"domain,omitempty"`
+	TimeoutMS      int64             `json:"timeout_ms"`
+	MaxOutputBytes int64             `json:"max_output_bytes,omitempty"`
 }
 
 func encodeHelperRequest(req HelperRequest) ([]byte, error) {
@@ -184,7 +192,7 @@ func encodeHelperRequest(req HelperRequest) ([]byte, error) {
 		Command: append([]string(nil), req.Command...), Script: req.Script,
 		DownloadPaths: append([]string(nil), req.DownloadPaths...),
 		Username:      req.Username, Domain: req.Domain,
-		TimeoutMS: req.Timeout.Milliseconds(),
+		TimeoutMS: req.Timeout.Milliseconds(), MaxOutputBytes: req.MaxOutputBytes,
 	}
 	if len(req.InputFiles) > 0 {
 		wire.InputFiles = make(map[string]string, len(req.InputFiles))

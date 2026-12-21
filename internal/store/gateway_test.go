@@ -108,3 +108,30 @@ func TestMultiSegmentGatewayStoreAndAuditCursor(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(5), cursor)
 }
+
+func TestRTNetSnapshotVersionContinuityAcrossZeroRows(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	v, err := st.GetRTNetSnapshotVersion(ctx)
+	require.NoError(t, err)
+	require.Zero(t, v)
+	require.Error(t, st.AdvanceRTNetSnapshotVersion(ctx, 0, time.Now()))
+	require.Error(t, st.AdvanceRTNetSnapshotVersion(ctx, -1, time.Now()))
+	now := time.Date(2026, 12, 22, 1, 0, 0, 0, time.UTC)
+	require.NoError(t, st.AdvanceRTNetSnapshotVersion(ctx, 5, now))
+	v, err = st.GetRTNetSnapshotVersion(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(5), v)
+	// Stale lower versions never regress the persisted high-water mark.
+	require.NoError(t, st.AdvanceRTNetSnapshotVersion(ctx, 3, now))
+	v, err = st.GetRTNetSnapshotVersion(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(5), v)
+	// Zero segment policy rows still retain the version.
+	rows, err := st.ListRTNetSegmentPolicies(ctx)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	require.NoError(t, st.AdvanceRTNetSnapshotVersion(ctx, 6, now))
+	v, _ = st.GetRTNetSnapshotVersion(ctx)
+	require.Equal(t, int64(6), v)
+}

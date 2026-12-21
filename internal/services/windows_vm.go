@@ -171,29 +171,93 @@ func EnsureWindowsVMTopology(ctx context.Context, info WindowsVMInfo, stores ...
 		}
 	}
 
-	// Ensure an explicit scope rule for the registered WinRM endpoint only.
+	// Require an explicit operator-defined scope rule for the registered WinRM
+	// endpoint only. The topology registration never widens engagement scope
+	// silently; the operator must allow RunnerIP:5985 (or a tightly bounded
+	// equivalent rule) before the VM is usable.
 	rules, err := st.ListScopeRules(ctx, engID)
 	if err != nil {
 		return nil, fmt.Errorf("services: list scope rules: %w", err)
 	}
 	foundScope := false
 	for _, r := range rules {
-		if r.Type == domain.ScopeIP && r.Value == info.RunnerIP && strings.Contains(r.Ports, fmt.Sprint(info.WinRMPort)) {
+		if r.Type == domain.ScopeIP && r.Value == info.RunnerIP && scopeRuleAllowsWinRMPort(r.Ports, info.WinRMPort) {
 			foundScope = true
 			break
 		}
 	}
 	if !foundScope {
-		rule := domain.ScopeRule{
-			ID:           windowsTopologyID("rule-labwin-", engID+"\x00"+info.RunnerIP),
-			EngagementID: engID, Type: domain.ScopeIP, Value: info.RunnerIP,
-			Ports: fmt.Sprint(info.WinRMPort), CreatedAt: now,
-		}
-		if err := st.AddScopeRule(ctx, rule); err != nil && !isStoreConflict(err) {
-			return nil, fmt.Errorf("services: add lab-windows scope rule: %w", err)
-		}
+		return nil, fmt.Errorf("services: explicit scope rule for lab-windows WinRM endpoint %s:%d is required before topology registration", info.RunnerIP, info.WinRMPort)
 	}
 	return &WindowsVMTopology{Segment: seg, Asset: asset}, nil
+}
+
+func scopeRuleAllowsWinRMPort(ports string, winrmPort int) bool {
+	for _, part := range strings.Split(ports, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		if part == fmt.Sprint(winrmPort) {
+			return true
+		}
+		if strings.Contains(part, "-") {
+			fields := strings.SplitN(part, "-", 2)
+			var lo, hi int
+			if _, err := fmt.Sscanf(fields[0], "%d", &lo); err == nil {
+				if _, err := fmt.Sscanf(fields[1], "%d", &hi); err == nil && lo <= winrmPort && winrmPort <= hi {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// RemoveWindowsVMTopology removes the deterministic lab-windows segment and
+// registered qemu-windows VM assets for an engagement. Missing records are
+// idempotent. Operator-defined scope rules are preserved; only the legacy
+// auto-generated labwin rule id is removed if present.
+func RemoveWindowsVMTopology(ctx context.Context, st *store.Store, engagementID string) error {
+	if st == nil {
+		return fmt.Errorf("services: store is required for lab-windows topology cleanup")
+	}
+	engID := strings.TrimSpace(engagementID)
+	if engID == "" {
+		return fmt.Errorf("services: engagement_id is required for lab-windows topology cleanup")
+	}
+	segID := windowsTopologyID("seg-labwin-", engID)
+	var errs []error
+	assets, aerr := st.ListAssetsByEngagement(ctx, engID)
+	if aerr != nil {
+		errs = append(errs, fmt.Errorf("list lab-windows assets: %w", aerr))
+	} else {
+		for _, a := range assets {
+			if a.SegmentID != segID || a.Source != "qemu" {
+				continue
+			}
+			var attrs map[string]any
+			if err := json.Unmarshal([]byte(a.AttributesJSON), &attrs); err != nil {
+				continue
+			}
+			if fmt.Sprint(attrs["provider"]) != "qemu" || fmt.Sprint(attrs["profile"]) != "qemu-windows" {
+				continue
+			}
+			if err := st.DeleteAsset(ctx, a.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				errs = append(errs, fmt.Errorf("delete lab-windows asset %s: %w", a.ID, err))
+			}
+			if addr := strings.TrimSpace(a.IP); addr != "" {
+				ruleID := windowsTopologyID("rule-labwin-", engID+"\x00"+addr)
+				if err := st.DeleteScopeRule(ctx, ruleID); err != nil && !errors.Is(err, store.ErrNotFound) {
+					errs = append(errs, fmt.Errorf("delete legacy lab-windows scope rule %s: %w", ruleID, err))
+				}
+			}
+		}
+	}
+	if err := st.DeleteSegment(ctx, segID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		errs = append(errs, fmt.Errorf("delete lab-windows segment %s: %w", segID, err))
+	}
+	return errors.Join(errs...)
 }
 
 func (m *Manager) EnsureWindowsVMTopology(ctx context.Context, info WindowsVMInfo) (*WindowsVMTopology, error) {

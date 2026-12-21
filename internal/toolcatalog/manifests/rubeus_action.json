@@ -80,7 +80,10 @@
   "network_mode": "lab_windows",
   "output_parser": "rubeus-json",
   "allowed_roles": [
-    "exploit"
+    "recon",
+    "analyst",
+    "exploit",
+    "verifier"
   ],
   "timeout_max_s": 120,
   "max_output_bytes": 262144,
@@ -105,7 +108,7 @@
     "qemu_windows"
   ],
   "lab_profile": "lab-windows",
-  "lab_only": false,
+  "lab_only": true,
   "uses_credentials": true,
   "credentials_optional": true,
   "secret_extractors": [

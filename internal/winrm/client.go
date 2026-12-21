@@ -159,7 +159,7 @@ func (c *Client) ValidateTarget(ctx context.Context, target Target) (ResolvedTar
 		return ResolvedTarget{}, fmt.Errorf("%w: WinRM target port must be %d", ErrTargetDenied, DefaultPort)
 	}
 	host := strings.TrimSpace(target.Host)
-	if host == "" || host != target.Host || strings.ContainsAny(host, " \t\r\n/\\:?#@") {
+	if host != "" && (host != target.Host || strings.ContainsAny(host, " \t\r\n/\\:?#@")) {
 		return ResolvedTarget{}, fmt.Errorf("%w: target host must be a plain registered VM IP", ErrTargetDenied)
 	}
 	eng, err := c.Store.GetEngagement(ctx, target.EngagementID)
@@ -179,6 +179,13 @@ func (c *Client) ValidateTarget(ctx context.Context, target Target) (ResolvedTar
 	if !containsString(pol.LabProfiles, string(domain.LabProfileWindows)) {
 		return ResolvedTarget{}, fmt.Errorf("%w: lab-windows profile is not enabled for engagement", ErrTargetDenied)
 	}
+	labSettings, lerr := c.Store.GetLabSettings(ctx)
+	if lerr != nil || labSettings == nil {
+		return ResolvedTarget{}, fmt.Errorf("%w: global lab settings are required", ErrTargetDenied)
+	}
+	if !containsString(labSettings.AllowedLabProfiles, string(domain.LabProfileWindows)) {
+		return ResolvedTarget{}, fmt.Errorf("%w: lab-windows profile is not enabled by global lab settings", ErrTargetDenied)
+	}
 	expectedNetwork := NetworkPrefix + target.EngagementID
 	if target.NetworkName == "" {
 		target.NetworkName = expectedNetwork
@@ -191,9 +198,13 @@ func (c *Client) ValidateTarget(ctx context.Context, target Target) (ResolvedTar
 		return ResolvedTarget{}, fmt.Errorf("%w: list topology assets failed", ErrUnavailable)
 	}
 	var matched *domain.Asset
+	candidates := 0
 	for i := range assets {
 		a := assets[i]
-		if (a.Kind != domain.AssetVM && a.Kind != domain.AssetHost) || a.IP != host || a.Source != "qemu" {
+		if (a.Kind != domain.AssetVM && a.Kind != domain.AssetHost) || a.Source != "qemu" {
+			continue
+		}
+		if host != "" && a.IP != host {
 			continue
 		}
 		var attrs map[string]any
@@ -203,14 +214,24 @@ func (c *Client) ValidateTarget(ctx context.Context, target Target) (ResolvedTar
 		if fmt.Sprint(attrs["provider"]) != "qemu" || fmt.Sprint(attrs["profile"]) != "qemu-windows" {
 			continue
 		}
-		if fmt.Sprint(attrs["address"]) != host || jsonInt(attrs["winrm_port"]) != DefaultPort {
+		if fmt.Sprint(attrs["address"]) != a.IP || jsonInt(attrs["winrm_port"]) != DefaultPort {
 			continue
 		}
+		candidates++
 		matched = &assets[i]
-		break
+		if host != "" {
+			break
+		}
 	}
 	if matched == nil {
 		return ResolvedTarget{}, fmt.Errorf("%w: target is not a registered qemu-windows asset", ErrTargetDenied)
+	}
+	if host == "" {
+		if candidates != 1 {
+			return ResolvedTarget{}, fmt.Errorf("%w: target host is ambiguous; specify the registered qemu-windows VM IP", ErrTargetDenied)
+		}
+		host = matched.IP
+		target.Host = matched.IP
 	}
 	if target.SegmentID != "" && target.SegmentID != matched.SegmentID {
 		return ResolvedTarget{}, fmt.Errorf("%w: target segment does not match registered asset", ErrTargetDenied)

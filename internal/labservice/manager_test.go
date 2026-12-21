@@ -484,10 +484,9 @@ func TestSkippedDescriptorsFailClosedUnavailable(t *testing.T) {
 	m, st, fr, clk := newTestManager(t)
 	enableAllLab(t, st, clk.t)
 	for name, wantReason := range map[string]string{
-		"responder": phase3.ResponderUnavailableReason,
-		"caldera":   phase3.CalderaUnavailableReason,
-		"mythic":    phase3.MythicUnavailableReason,
-		"empire":    phase3.EmpireUnavailableReason,
+		"caldera": phase3.CalderaUnavailableReason,
+		"mythic":  phase3.MythicUnavailableReason,
+		"empire":  phase3.EmpireUnavailableReason,
 	} {
 		_, err := m.StartService(ctx, StartInput{
 			EngagementID: "eng-1", RunID: "run-1", ServiceName: name, ApprovalID: "appr-skip",

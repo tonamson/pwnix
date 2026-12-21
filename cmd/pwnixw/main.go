@@ -74,6 +74,7 @@ import (
 	"pwnix/internal/trajectory"
 	"pwnix/internal/vault"
 	"pwnix/internal/verify"
+	"pwnix/internal/winrm"
 )
 
 const (
@@ -568,6 +569,15 @@ func run() error {
 		logger.Error("register cleanup executors", "error", err)
 		return err
 	}
+	// U3 Task 7: Wire WindowsRunner through WinRM/QEMU and route lab_windows
+	// windows_native manifests away from the Wine container fallback.
+	winrmClient := winrm.NewClient(st, winrm.NewRuntimeTransport(v2Wiring.Runtimes[runtimepkg.ProviderDind]), vaultSvc, redactor, time.Now)
+	windowsRunner := &services.WindowsRunner{
+		Store: st, Manager: servicesManager, WinRM: winrmClient, Vault: vaultSvc,
+		Redactor: redactor, Caps: v2Wiring.Caps, Approvals: servicesManager.Approvals, Now: time.Now,
+	}
+	servicesManager.Windows = windowsRunner
+	tools.WindowsRunner = windowsNativeRunnerAdapter{runner: windowsRunner}
 	if mapped, aerr := servicesManager.AdaptLegacyLabServices(ctx); aerr != nil {
 		logger.Error("legacy lab service adaptation failed", "error", aerr)
 		return aerr
@@ -634,6 +644,7 @@ func run() error {
 		Phase3Tools:         phase3Exec,
 		LabServices:         labRuntime.Manager,
 		Services:            servicesManager,
+		WindowsRunner:       windowsRunner,
 		Playbooks:           playbookService,
 		Attack:              attackRecorder,
 		ExperimentKinds:     engine.NewExperimentNodeDispatcher(),

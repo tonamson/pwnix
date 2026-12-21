@@ -58,15 +58,14 @@ func TestDescriptorImageAvailabilitySyncWithLabToolsRegistry(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, phase3.PivotLigoloVersion, ligolo.Version)
 
-	// Skipped descriptors fail closed with metadata aligned to phase3 skip
-	// reasons; Responder is omitted from the tools image/wrapper and marked
-	// unavailable with its verified license.
+	// Responder is now backed by the real pinned wrapper and upstream source.
 	responder, ok := LookupDescriptor("responder")
 	require.True(t, ok)
 	require.Equal(t, phase3.ResponderPinnedVersion, responder.Version)
 	require.Equal(t, "GPL-3.0-only", responder.License)
-	require.Equal(t, phase3.ResponderUnavailableReason, responder.UnavailableReason)
-	require.Contains(t, responder.UnavailableReason, "root")
+	require.Empty(t, responder.UnavailableReason)
+	require.Contains(t, responder.Capabilities, "NET_RAW")
+	require.Contains(t, responder.Capabilities, "NET_ADMIN")
 	for name, want := range map[string]string{
 		"caldera": phase3.CalderaUnavailableReason,
 		"mythic":  phase3.MythicUnavailableReason,

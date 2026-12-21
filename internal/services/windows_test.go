@@ -21,9 +21,11 @@ import (
 )
 
 type fakeWindowsNetwork struct {
-	net   sandbox.LabWindowsNetwork
-	calls int
-	err   error
+	net         sandbox.LabWindowsNetwork
+	calls       int
+	removeCalls int
+	err         error
+	removeErr   error
 }
 
 func (f *fakeWindowsNetwork) EnsureLabWindowsNetwork(_ context.Context, engagementID string) (sandbox.LabWindowsNetwork, error) {
@@ -32,6 +34,11 @@ func (f *fakeWindowsNetwork) EnsureLabWindowsNetwork(_ context.Context, engageme
 		return sandbox.LabWindowsNetwork{}, f.err
 	}
 	return f.net, nil
+}
+
+func (f *fakeWindowsNetwork) RemoveLabWindowsNetwork(_ context.Context, engagementID string) error {
+	f.removeCalls++
+	return f.removeErr
 }
 
 type fakeWinRMTransport struct {
@@ -63,6 +70,10 @@ func TestWindowsVMTopologyAndQEMUVMStart(t *testing.T) {
 	polLab, _ := f.st.GetEngagementPolicy(f.ctx, "eng-lab")
 	polLab.LabProfiles = []string{"lab-isolated", "lab-windows"}
 	require.NoError(t, f.st.UpsertEngagementPolicy(f.ctx, *polLab))
+	require.NoError(t, f.st.AddScopeRule(f.ctx, domain.ScopeRule{
+		ID: "scope-labwin", EngagementID: "eng-lab", Type: domain.ScopeIP,
+		Value: "172.32.0.10", Ports: "5985", CreatedAt: f.now,
+	}))
 	topo, err := EnsureWindowsVMTopology(f.ctx, WindowsVMInfo{
 		Store: f.st, EngagementID: "eng-lab", RunID: "run-win", NodeID: "node-win",
 		SessionID: "sess-win", NetworkName: "rt-labwin-eng-lab",
@@ -80,7 +91,8 @@ func TestWindowsVMTopologyAndQEMUVMStart(t *testing.T) {
 	require.Equal(t, topo.Segment.ID, topo.Asset.SegmentID)
 	require.Contains(t, topo.Asset.AttributesJSON, `"profile":"qemu-windows"`)
 	require.Contains(t, topo.Asset.AttributesJSON, `"winrm_port":5985`)
-	// Idempotent and scope rule auto-registered for RunnerIP:5985 only.
+	// Idempotent; topology requires an existing operator-defined exact
+	// RunnerIP:5985 scope rule and does not auto-add one.
 	topo2, err := f.manager.EnsureWindowsVMTopology(f.ctx, WindowsVMInfo{
 		EngagementID: "eng-lab", Subnet: "172.32.0.0/24", RunnerIP: "172.32.0.10",
 	})
@@ -131,6 +143,10 @@ func TestWindowsVMTopologyAndQEMUVMStart(t *testing.T) {
 	noNetPol, _ := noNet.st.GetEngagementPolicy(noNet.ctx, "eng-lab")
 	noNetPol.LabProfiles = []string{"lab-isolated", "lab-windows"}
 	require.NoError(t, noNet.st.UpsertEngagementPolicy(noNet.ctx, *noNetPol))
+	require.NoError(t, noNet.st.AddScopeRule(noNet.ctx, domain.ScopeRule{
+		ID: "scope-labwin", EngagementID: "eng-lab", Type: domain.ScopeIP,
+		Value: "172.32.0.10", Ports: "5985", CreatedAt: noNet.now,
+	}))
 	noNet.manager.Runtimes = map[string]runtime.RuntimeProvider{"dind": noNet.rt, "qemu": noNet.rt}
 	noTopo, err := noNet.manager.EnsureWindowsVMTopology(noNet.ctx, WindowsVMInfo{
 		EngagementID: "eng-lab", Subnet: "172.32.0.0/24", RunnerIP: "172.32.0.10",
@@ -180,6 +196,10 @@ func TestWindowsRunnerApprovalSecretsCapsAndFailClosed(t *testing.T) {
 	polLab, _ := f.st.GetEngagementPolicy(f.ctx, "eng-lab")
 	polLab.LabProfiles = []string{"lab-isolated", "lab-windows"}
 	require.NoError(t, f.st.UpsertEngagementPolicy(f.ctx, *polLab))
+	require.NoError(t, f.st.AddScopeRule(f.ctx, domain.ScopeRule{
+		ID: "scope-labwin", EngagementID: "eng-lab", Type: domain.ScopeIP,
+		Value: "172.32.0.10", Ports: "5985", CreatedAt: f.now,
+	}))
 	topo, err := EnsureWindowsVMTopology(f.ctx, WindowsVMInfo{
 		Store: f.st, EngagementID: "eng-lab", RunID: "run-win", NodeID: "node-win",
 		SessionID: "sess-win", Subnet: "172.32.0.0/24", RunnerIP: "172.32.0.10",
@@ -232,7 +252,7 @@ func TestWindowsRunnerApprovalSecretsCapsAndFailClosed(t *testing.T) {
 
 	// Missing pinned checksum fails closed.
 	noPin := *runner
-	noPin.Tools = nil
+	noPin.Tools = map[string]WindowsToolSpec{"mimikatz": {BinaryName: "Mimikatz.exe"}}
 	_, err = noPin.RunMimikatz(f.ctx, input)
 	require.ErrorIs(t, err, ErrWindowsNativeUnavailable)
 	require.Contains(t, err.Error(), "checksum unavailable")
@@ -267,6 +287,7 @@ func TestWindowsRunnerApprovalSecretsCapsAndFailClosed(t *testing.T) {
 	require.Equal(t, "vm-1:clean", rr.resets[0])
 	require.Len(t, transport.reqs, 1)
 	require.Equal(t, "Mimikatz.exe", transport.reqs[0].BinaryName)
+	require.Equal(t, []string{"Mimikatz.exe", "lsadump::dcsync"}, transport.reqs[0].Command)
 	require.NotContains(t, strings.Join(transport.reqs[0].Command, " "), "GuestPass123!")
 	// Extracted secrets sealed in vault and redacted from events.
 	creds, err := f.st.ListCredentialsByEngagement(f.ctx, "eng-lab")
@@ -349,4 +370,15 @@ func TestWindowsLiveGated(t *testing.T) {
 		t.Skip("reason: PWNIX_LAB_WINDOWS_LIVE not set; live QEMU Windows VM + WinRM Rubeus/Mimikatz/SharpHound run skipped (local fakes only; no host fallback)")
 	}
 	t.Skip("reason: live QEMU Windows VM assets (windows.qcow2 + pwnix-qemu-runner:local + pwnix-lab-wine:local) are operator-supplied and not present in this test run")
+}
+
+func TestFixedWindowsCommandMimikatzCuratedSyntaxAndOverrides(t *testing.T) {
+	cmd := fixedWindowsCommand("mimikatz", "Mimikatz.exe", WindowsToolInput{
+		Action: "lsadump_dcsync", Domain: "corp.example", DC: "dc.corp.example", Username: "svc",
+	})
+	require.Equal(t, []string{
+		"Mimikatz.exe", "lsadump::dcsync", "/domain:corp.example", "/dc:dc.corp.example", "/user:svc",
+	}, cmd)
+	cmd = fixedWindowsCommand("mimikatz", "Mimikatz.exe", WindowsToolInput{Action: "kerberos_tickets", User: "alice"})
+	require.Equal(t, []string{"Mimikatz.exe", "kerberos::list", "/export", "/user:alice"}, cmd)
 }

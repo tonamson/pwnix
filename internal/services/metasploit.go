@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"pwnix/internal/domain"
@@ -201,6 +203,77 @@ func validateServiceModule(module string) error {
 	return fmt.Errorf("services: metasploit module %q is not in the curated allowlist", module)
 }
 
+func msfModuleAllowsOption(module, option string) bool {
+	if mod, ok := phase3.LookupMSFModule(module); ok {
+		_, ok = mod.AllowedOptions[option]
+		return ok
+	}
+	if mod, ok := phase3.LookupMSFExploitModule(module); ok {
+		_, ok = mod.AllowedOptions[option]
+		return ok
+	}
+	return false
+}
+
+// resolveMetasploitEffectiveTarget normalizes an http(s) URL target and
+// resolves the effective target port/SSL against explicit RPORT/SSL options.
+// Scheme/port/RPORT/SSL conflicts fail closed before scope validation or
+// approval; the wrapper independently applies the same rules.
+func resolveMetasploitEffectiveTarget(module, rawTarget string, options map[string]any) (string, int, error) {
+	effectivePort := 80
+	hasRPORT := false
+	if rawRPORT, ok := options["RPORT"]; ok && rawRPORT != nil {
+		n, err := intFromAny(rawRPORT)
+		if err != nil || n < 1 || n > 65535 {
+			return "", 0, fmt.Errorf("services: metasploit RPORT must be between 1 and 65535")
+		}
+		effectivePort = int(n)
+		hasRPORT = true
+	}
+	if strings.Contains(rawTarget, "://") {
+		u, err := url.Parse(rawTarget)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			return "", 0, fmt.Errorf("services: metasploit target URL is invalid")
+		}
+		if !msfModuleAllowsOption(module, "RPORT") {
+			return "", 0, fmt.Errorf("services: metasploit target URL is unsupported for module %q", module)
+		}
+		schemePort := 80
+		if u.Scheme == "https" {
+			schemePort = 443
+		}
+		urlPort := schemePort
+		if rawPort := u.Port(); rawPort != "" {
+			n, perr := strconv.Atoi(rawPort)
+			if perr != nil || n < 1 || n > 65535 {
+				return "", 0, fmt.Errorf("services: metasploit target URL port is invalid")
+			}
+			urlPort = n
+		}
+		if hasRPORT && effectivePort != urlPort {
+			return "", 0, fmt.Errorf("services: metasploit RPORT %d conflicts with target URL port %d", effectivePort, urlPort)
+		}
+		effectivePort = urlPort
+		expectedSSL := u.Scheme == "https"
+		if rawSSL, ok := options["SSL"]; ok && rawSSL != nil {
+			b, ok := rawSSL.(bool)
+			if !ok {
+				return "", 0, fmt.Errorf("services: metasploit SSL option must be a boolean")
+			}
+			if b != expectedSSL {
+				return "", 0, fmt.Errorf("services: metasploit SSL option conflicts with target URL scheme")
+			}
+		} else if !msfModuleAllowsOption(module, "SSL") && expectedSSL {
+			return "", 0, fmt.Errorf("services: metasploit target URL scheme is unsupported for module %q", module)
+		}
+		return u.Hostname(), effectivePort, nil
+	}
+	if strings.ContainsAny(rawTarget, "/?#@") {
+		return "", 0, fmt.Errorf("services: metasploit target must be a host, IP address or http(s) URL")
+	}
+	return rawTarget, effectivePort, nil
+}
+
 func handleMetasploitRun(ctx context.Context, ac *actionContext) (map[string]any, error) {
 	module, _ := ac.args["module"].(string)
 	if err := validateServiceModule(module); err != nil {
@@ -218,7 +291,6 @@ func handleMetasploitRun(ctx context.Context, ac *actionContext) (map[string]any
 		}
 		options = m
 	}
-	port := 80
 	var optionEntries []string
 	_, scanner := phase3.LookupMSFModule(module)
 	if scanner {
@@ -226,16 +298,15 @@ func handleMetasploitRun(ctx context.Context, ac *actionContext) (map[string]any
 		if err != nil {
 			return nil, err
 		}
-		if rawPort, ok := options["RPORT"]; ok {
-			if p, perr := intFromAny(rawPort); perr == nil && p > 0 {
-				port = int(p)
-			}
-		}
 	} else {
-		optionEntries, port, err = phase3.ValidateMSFExploitOptions(module, options)
+		optionEntries, _, err = phase3.ValidateMSFExploitOptions(module, options)
 		if err != nil {
 			return nil, err
 		}
+	}
+	scopeHost, port, err := resolveMetasploitEffectiveTarget(module, target, options)
+	if err != nil {
+		return nil, err
 	}
 	payload := ""
 	if raw, ok := ac.args["payload"]; ok && raw != nil {
@@ -245,7 +316,7 @@ func handleMetasploitRun(ctx context.Context, ac *actionContext) (map[string]any
 		}
 	}
 	// Target must be in engagement scope with an explicit allow rule; exclude wins.
-	if err := validateTargetInScope(ctx, ac.m, ac.session.EngagementID, target, port); err != nil {
+	if err := validateTargetInScope(ctx, ac.m, ac.session.EngagementID, scopeHost, port); err != nil {
 		return nil, err
 	}
 	// Credentialed actions resolve transient vault material. Hash-only material

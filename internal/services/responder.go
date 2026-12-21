@@ -36,6 +36,37 @@ func newResponderProfile() domain.ServiceProfile {
 	}
 }
 
+type responderStatus struct {
+	Status    string `json:"status"`
+	Interface string `json:"interface"`
+	Analyze   bool   `json:"analyze"`
+	WriteLogs bool   `json:"write_logs"`
+}
+
+func (ac *actionContext) responderListenerState(iface string, analyze bool) (bool, error) {
+	doc, err := parseMeta(ac.session.MetadataJSON)
+	if err != nil {
+		return false, err
+	}
+	raw, ok := doc.raw["listener"].(map[string]any)
+	if !ok || raw == nil {
+		return false, nil
+	}
+	status, _ := raw["status"].(string)
+	if status != "running" {
+		return false, nil
+	}
+	runningIface, _ := raw["interface"].(string)
+	runningAnalyze, _ := raw["analyze"].(bool)
+	if runningIface != "" && runningIface != iface {
+		return false, fmt.Errorf("services: responder already running on interface %q; stop before switching to %q", runningIface, iface)
+	}
+	if runningAnalyze != analyze {
+		return false, fmt.Errorf("services: responder already running with analyze=%t; stop before changing mode", runningAnalyze)
+	}
+	return true, nil
+}
+
 func handleResponderAction(ctx context.Context, ac *actionContext) (map[string]any, error) {
 	switch ac.action {
 	case "start":
@@ -46,8 +77,35 @@ func handleResponderAction(ctx context.Context, ac *actionContext) (map[string]a
 			}
 			iface = v
 		}
+		analyze, _ := ac.args["analyze"].(bool)
+		if already, err := ac.responderListenerState(iface, analyze); err != nil {
+			return nil, err
+		} else if already {
+			return map[string]any{"status": "running", "interface": iface, "analyze": analyze, "already_running": true}, nil
+		}
+		// The session container starts rt-responder as its main process. Query
+		// the wrapper's real process state first so a start action is
+		// idempotent and never attempts a second bind in the same container.
+		statusArgv := []string{"/usr/local/bin/rt-responder", "--status"}
+		statusRes, statusErr := ac.exec(ctx, statusArgv)
+		if statusErr != nil {
+			return nil, statusErr
+		}
+		if statusRes.ExitCode == 0 {
+			var st responderStatus
+			if jerr := json.Unmarshal([]byte(firstLine(ac.rawOutput)), &st); jerr == nil && st.Status == "running" {
+				if st.Interface != "" && st.Interface != iface {
+					return nil, fmt.Errorf("services: responder already running on interface %q; stop before switching to %q", st.Interface, iface)
+				}
+				if st.Interface != "" && st.Analyze != analyze {
+					return nil, fmt.Errorf("services: responder already running with analyze=%t; stop before changing mode", st.Analyze)
+				}
+				ac.setServiceField("listener", map[string]any{"interface": iface, "status": "running", "l2": true, "analyze": analyze})
+				return map[string]any{"status": "running", "interface": iface, "analyze": analyze, "already_running": true}, nil
+			}
+		}
 		argv := []string{"/usr/local/bin/rt-responder", "-I", iface, "-w"}
-		if analyze, _ := ac.args["analyze"].(bool); analyze {
+		if analyze {
 			argv = append(argv, "-A")
 		}
 		ac.execArgv = argv
@@ -58,10 +116,11 @@ func handleResponderAction(ctx context.Context, ac *actionContext) (map[string]a
 		if res.ExitCode != 0 {
 			return nil, fmt.Errorf("services: responder start exited %d", res.ExitCode)
 		}
-		ac.setServiceField("listener", map[string]any{"interface": iface, "status": "running", "l2": true})
-		// Extract NTLM hashes from the raw (pre-redaction) logs, seal them in
-		// the vault and register every secret with the redactor before any
-		// output/event/action persistence.
+		ac.setServiceField("listener", map[string]any{"interface": iface, "status": "running", "l2": true, "analyze": analyze})
+		// Extract NTLM hashes from the raw (pre-redaction) upstream logs, seal
+		// them in the vault and register every secret with the redactor before
+		// any output/event/action persistence. Any extraction/vault failure
+		// fails the action closed.
 		hashes := phase3.ExtractResponderHashes(ac.rawOutput)
 		vaultRefs := []string{}
 		for _, h := range hashes {
@@ -71,7 +130,7 @@ func handleResponderAction(ctx context.Context, ac *actionContext) (map[string]a
 			}
 			vaultRefs = append(vaultRefs, ref)
 		}
-		return map[string]any{"status": "running", "interface": iface, "hashes_extracted": len(vaultRefs), "vault_refs": vaultRefs, "exit_code": res.ExitCode}, nil
+		return map[string]any{"status": "running", "interface": iface, "analyze": analyze, "hashes_extracted": len(vaultRefs), "vault_refs": vaultRefs, "exit_code": res.ExitCode}, nil
 	case "stop":
 		ac.stopAfter = true
 		ac.setServiceField("listener", nil)
@@ -102,3 +161,10 @@ func (ac *actionContext) storeExtractedHash(ctx context.Context, h phase3.Respon
 }
 
 func vaultHashSecretForTest(h phase3.ResponderHash) string { return strings.TrimSpace(h.RawHash) }
+
+func firstLine(raw string) string {
+	if i := strings.IndexAny(raw, "\r\n"); i >= 0 {
+		return raw[:i]
+	}
+	return raw
+}

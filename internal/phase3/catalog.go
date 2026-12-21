@@ -338,6 +338,9 @@ func formatMSFOption(key string, spec MSFOptionSpec, raw any) (string, error) {
 				return "", fmt.Errorf("metasploit option %q contains unsupported characters", key)
 			}
 		}
+		if strings.ContainsAny(s, ";|&$<>\"'\\`{}") {
+			return "", fmt.Errorf("metasploit option %q contains unsupported characters", key)
+		}
 		if spec.Pattern != "" {
 			re, err := regexp.Compile(spec.Pattern)
 			if err != nil {
@@ -810,12 +813,11 @@ func ValidateAtomicTargetProfile(profile string) (string, error) {
 // HashcatUnavailableReason records why hashcat_crack/rt-hashcat is omitted.
 const HashcatUnavailableReason = "hashcat_crack omitted: no pinned CPU-only hashcat build verified on the pinned Alpine 3.22 image (hashcat is absent from Alpine 3.22 repositories and no verified OpenCL CPU runtime/build smoke passed); no manifest, image wrapper or lazy image registration until verified"
 
-// ResponderUnavailableReason records why Responder is omitted from Phase 3
-// images/descriptors. Upstream Responder.py refuses to run as non-root and
-// opens log handlers under its root-owned install tree at import, which is
-// incompatible with hardened lab containers (uid 65532, read-only rootfs, no
-// added capabilities).
-const ResponderUnavailableReason = "responder omitted: upstream Responder.py exits unless run as root and opens log handlers under root-owned /opt/responder/logs at import; hardened lab containers run as uid 65532 with read-only rootfs and no added capabilities, so no wrapper, payload, license copy, manifest or image registration is provided until a verified non-root-compatible path exists"
+// ResponderUnavailableReason is empty: the pinned Responder 3.2.2.0 upstream
+// tree is shipped with a real non-root wrapper (writes its logs/DB in /work and
+// delegates to the real Responder.py) in pwnix-lab-tools:local. Kept as an
+// exported symbol for legacy descriptor compatibility.
+const ResponderUnavailableReason = ""
 
 // Unavailable image reasons shared by sandbox image skip metadata and
 // labservice descriptors so skipped services fail closed with matching text.
@@ -1182,16 +1184,6 @@ var skippedManifests = []SkippedManifest{
 		Name:     "hashcat_crack",
 		ImageRef: ImageLabTools,
 		Reason:   HashcatUnavailableReason,
-	},
-	{
-		Name:     "rubeus_action",
-		ImageRef: ImageLabWine,
-		Reason:   "rubeus_action omitted: GhostPack/Rubeus 1.6.4 publishes only source archives (no prebuilt Rubeus.exe binary or upstream checksum), and the requested pwnix-lab-wine:local runtime could not be verified on the arm64 dind baseline; no manifest/wrapper/image registration until verified",
-	},
-	{
-		Name:     "mimikatz_action",
-		ImageRef: ImageLabWine,
-		Reason:   "mimikatz_action omitted: pwnix-lab-wine:local could not be verified on the arm64 dind baseline (Mimikatz 2.2.0-20220919 trunk ships x64/Win32 PE binaries only; no verified arm64/x86_64 Wine runtime smoke passed); no manifest/wrapper/image registration until verified",
 	},
 }
 

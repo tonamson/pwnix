@@ -52,14 +52,6 @@ var labSkippedToolLicenses = map[string]struct {
 		License:     "MIT",
 		LicenseNote: "hashcat upstream hashcat/hashcat docs/license.txt (MIT); manifest and CPU-only wrapper omitted until a pinned build is verified",
 	},
-	"rubeus_action": {
-		License:     "BSD-3-Clause",
-		LicenseNote: "Rubeus upstream GhostPack/Rubeus LICENSE (BSD-3-Clause); manifest omitted until a verified Wine runtime and pinned binary are available",
-	},
-	"mimikatz_action": {
-		License:     "CC-BY-4.0",
-		LicenseNote: "Mimikatz upstream gentilkiwi/mimikatz README (CC-BY-4.0); manifest omitted until a verified Wine runtime and pinned binaries are available",
-	},
 }
 
 // ---------------------------------------------------------------------------

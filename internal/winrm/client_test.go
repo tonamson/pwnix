@@ -67,6 +67,9 @@ func newWinRMTestFixture(t *testing.T) *winrmTestFixture {
 		EngagementID: "eng-win", ApprovalMode: domain.ApprovalModeRiskBased,
 		Phase3Enabled: true, LabProfiles: []string{"lab-windows"}, UpdatedAt: now,
 	}))
+	require.NoError(t, st.UpsertLabSettings(ctx, domain.LabSettings{
+		AllowedLabProfiles: []string{"lab-windows"}, UpdatedAt: now,
+	}))
 	seg := domain.Segment{
 		ID: "seg-labwin-eng-win", EngagementID: "eng-win", Name: "lab-windows-eng-win",
 		Zone: domain.ZoneLab, CIDR: "172.32.0.0/24", Profile: domain.SegmentProfileL3,
@@ -170,6 +173,25 @@ func TestWindowsTargetValidationFailClosed(t *testing.T) {
 	require.NoError(t, f2.st.UpsertEngagementPolicy(f2.ctx, *pol2))
 	_, err = f2.client.ValidateTarget(f2.ctx, testTarget())
 	require.ErrorIs(t, err, ErrTargetDenied)
+
+	// Global lab settings gate denies when lab-windows is not enabled.
+	f3 := newWinRMTestFixture(t)
+	require.NoError(t, f3.st.UpsertLabSettings(f3.ctx, domain.LabSettings{
+		AllowedLabProfiles: []string{"lab-isolated"}, UpdatedAt: f3.now,
+	}))
+	_, err = f3.client.ValidateTarget(f3.ctx, testTarget())
+	require.ErrorIs(t, err, ErrTargetDenied)
+	require.Contains(t, strings.ToLower(err.Error()), "global lab settings")
+
+	// Hostless target resolves the unique registered qemu-windows VM asset.
+	f4 := newWinRMTestFixture(t)
+	hostless := testTarget()
+	hostless.Host = ""
+	hostless.SegmentID = ""
+	resolved, err = f4.client.ValidateTarget(f4.ctx, hostless)
+	require.NoError(t, err)
+	require.Equal(t, "172.32.0.10", resolved.Host)
+	require.Equal(t, "seg-labwin-eng-win", resolved.SegmentID)
 }
 
 func TestWindowsWinRMTransportRunRedactionAndCleanup(t *testing.T) {
@@ -256,14 +278,16 @@ func TestWindowsWinRMTransportRunRedactionAndCleanup(t *testing.T) {
 }
 
 type fakeRuntimeProvider struct {
-	created   []runtime.WorkloadSpec
-	started   []runtime.WorkloadRef
-	execs     [][]string
-	stopped   []runtime.WorkloadRef
-	cleaned   []runtime.WorkloadRef
-	execOut   []byte
-	execErr   error
-	createErr error
+	created    []runtime.WorkloadSpec
+	started    []runtime.WorkloadRef
+	execs      [][]string
+	stopped    []runtime.WorkloadRef
+	cleaned    []runtime.WorkloadRef
+	execOut    []byte
+	execErr    error
+	createErr  error
+	stopErr    error
+	cleanupErr error
 }
 
 func (f *fakeRuntimeProvider) Create(_ context.Context, spec runtime.WorkloadSpec) (runtime.WorkloadRef, error) {
@@ -293,11 +317,11 @@ func (f *fakeRuntimeProvider) Snapshot(context.Context, runtime.WorkloadRef, str
 func (f *fakeRuntimeProvider) Reset(context.Context, runtime.WorkloadRef, string) error { return nil }
 func (f *fakeRuntimeProvider) Stop(_ context.Context, ref runtime.WorkloadRef, _ bool) error {
 	f.stopped = append(f.stopped, ref)
-	return nil
+	return f.stopErr
 }
 func (f *fakeRuntimeProvider) Cleanup(_ context.Context, ref runtime.WorkloadRef) error {
 	f.cleaned = append(f.cleaned, ref)
-	return nil
+	return f.cleanupErr
 }
 func (f *fakeRuntimeProvider) Stats(context.Context, runtime.WorkloadRef) (runtime.WorkloadStats, error) {
 	return runtime.WorkloadStats{Running: true}, nil
@@ -369,4 +393,35 @@ func TestWindowsWinRMTransportHelperRuntimeBindingAndCleanup(t *testing.T) {
 	// Missing runtime fails closed (no host fallback).
 	_, err = (&RuntimeTransport{}).Run(f.ctx, HelperRequest{EngagementID: "eng-win", CredentialRef: "cred-win", NetworkName: "rt-labwin-eng-win"})
 	require.ErrorIs(t, err, ErrUnavailable)
+}
+
+func TestWindowsWinRMTransportPropagatesCleanupErrors(t *testing.T) {
+	f := newWinRMTestFixture(t)
+	f.addPasswordCred(t, "cred-win", "Sup3rS3cret!")
+	wire, err := json.Marshal(map[string]any{
+		"exit_code": 0, "stdout": "ok", "stderr": "",
+		"files": map[string]string{}, "cleanup_verified": true,
+	})
+	require.NoError(t, err)
+	req := HelperRequest{
+		EngagementID: "eng-win", RunID: "run-win", NodeID: "node", SessionID: "sess",
+		CredentialRef: "cred-win", NetworkName: "rt-labwin-eng-win", Host: "172.32.0.10", Port: 5985,
+		Action: "asktgt", BinaryName: "Rubeus.exe", BinarySHA256: strings.Repeat("b", 64),
+		Command: []string{"Rubeus.exe", "asktgt"}, Timeout: time.Minute, MaxOutputBytes: 4096,
+	}
+	for _, tc := range []struct {
+		name string
+		rt   *fakeRuntimeProvider
+	}{
+		{"stop error", &fakeRuntimeProvider{execOut: wire, stopErr: errors.New("stop boom")}},
+		{"cleanup error", &fakeRuntimeProvider{execOut: wire, cleanupErr: errors.New("cleanup boom")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := NewRuntimeTransport(tc.rt).Run(f.ctx, req)
+			require.ErrorIs(t, err, ErrUnavailable)
+			require.Contains(t, err.Error(), "cleanup winrm helper")
+			require.Len(t, tc.rt.stopped, 1)
+			require.Len(t, tc.rt.cleaned, 1)
+		})
+	}
 }

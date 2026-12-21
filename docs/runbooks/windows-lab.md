@@ -15,7 +15,11 @@ host WinRM fallback.
 
 - `pwnix-qemu-runner:local` inside dind (from `docker/qemu-runner.Dockerfile`)
   and the canonical transfer/helper image `pwnix-lab-wine:local` built lazily
-  inside dind (no host Docker socket).
+  inside dind from `docker/lab-wine-runner.Dockerfile` (pinned Python base,
+  pywinrm 0.5.0 hash-locked, pinned Rubeus/Mimikatz/SharpHound binaries
+  fetched/verified by `docker/windows-tools/fetch-tools.py`; operator-staged
+  binaries require a matching checksum in `docker/windows-tools/staged/`).
+  No host Docker socket.
 - Engagement `environment=lab`, policy `phase3_enabled=true`, lab profile
   `lab-windows` enabled, and global lab settings allowing `lab-windows`.
 - A `credential_ref` vault credential (password kind; hash-only material fails
@@ -34,7 +38,9 @@ host WinRM fallback.
   - VM asset stored as kind `host` (applied topology migration CHECK) with
     attributes `kind:"vm"`, provider `qemu`, profile `qemu-windows`, address
     `RunnerIP`, port `5985`, `winrm_port:5985` and `vm_session_id`;
-  - explicit scope rule for `RunnerIP:5985` only.
+  - requires an existing operator-defined exact scope rule for
+    `RunnerIP:5985`; topology registration fails closed instead of silently
+    widening scope.
 - The QEMU runner is attached only to `rt-labwin-<engagementID>` at static
   `RunnerIP`. QEMU args include
   `-netdev user,id=n0,hostfwd=tcp:0.0.0.0:5985-:5985` inside the runner
@@ -43,17 +49,24 @@ host WinRM fallback.
 ## Tool execution contract
 
 - `rubeus_action`, `mimikatz_action`, `sharphound_collect` are strict
-  allowlisted manifests (`lab_profile=lab-windows`, `lab_only=false`,
-  `requires_capabilities=["winrm","qemu_windows"]`).
+  allowlisted manifests (`lab_profile=lab-windows`, `lab_only=true`,
+  `allowed_roles=["recon","analyst","exploit","verifier"]`,
+  `requires_capabilities=["winrm","qemu_windows"]`) routed through
+  `toolexec.WindowsNativeRunner` -> `services.WindowsRunner.RunApproved`.
+  The legacy `atomic_run.windows_wine` Wine variant fails closed explicitly
+  because `pwnix-lab-wine:local` is the WinRM helper/transfer image without
+  Wine.
 - `internal/winrm` is internal-only (not an agent-facing tool): it validates
-  the registered qemu-windows asset, scope, policy and lab environment, then
-  runs the short-lived helper container from `pwnix-lab-wine:local` attached
-  to `rt-labwin-<engagementID>`.
-- Helper uploads the pinned tool binary (SHA-256 verified) and bounded `/work`
-  inputs to `C:\ProgramData\rt\<sha256>\...`, runs a fixed allowlisted command
-  line, downloads declared outputs (zip/JSON bounded) and always removes the
-  remote temp directory + verifies removal. Failures still clean up and a
-  missing cleanup verification fails closed.
+  the registered qemu-windows asset, scope, global lab settings, policy and
+  lab environment, then runs the short-lived helper container from
+  `pwnix-lab-wine:local` attached to `rt-labwin-<engagementID>`.
+- `rt-winrm-helper` is a real pywinrm WSMan Send/Receive helper (no stub exit
+  70): it uploads the pinned tool binary from `/opt/rt-windows-tools/<sha>/
+  <binary>` (image build verifies SHA-256) and bounded `/work` inputs to
+  `C:\ProgramData\rt\<sha256>\...`, runs a fixed allowlisted command line,
+  downloads declared outputs (zip/JSON bounded) and always removes the remote
+  temp directory + verifies removal. Failures still clean up, cleanup failure
+  fails closed, and helper container Stop/Cleanup errors are propagated.
 - Step-up approvals (`credential_dump`, `kerberos_abuse`, `ad_graph`) use the
   shared U1 approval flow (request -> approve -> consume -> replay rejected).
   `actions` caps are enforced before tool side effects; `sessions`/`vms` caps
@@ -61,9 +74,11 @@ host WinRM fallback.
 - Extracted passwords/NTLM/Kerberos material is sealed into the vault with
   provenance and redacted from output/events/artifacts. Hash-only material is
   rejected where a password is required.
-- After run/verification/replay, reset the VM to the clean snapshot
-  (`WindowsRunner.ResetWindowsVM`, snapshot `clean`) and stop/remove the VM
-  session; cleanup records an attestation.
+- After run/verification/replay, reset the VM to the clean snapshot through
+  `WindowsRunner.ResetWindowsVMForEngagement(ctx, engagementID, sessionID,
+  snapshot)` (snapshot binds into the approval hash and the session must
+  belong to the same engagement) and stop/remove the VM session; cleanup
+  removes the isolated lab-windows network/topology and records an attestation.
 
 ## Failure modes (fail closed)
 
@@ -78,6 +93,8 @@ host WinRM fallback.
 
 ## Live gated check
 
-Live QEMU/Windows checks are skipped unless `PWNIX_LAB_WINDOWS_LIVE=1` is set;
+Live QEMU/Windows checks are skipped unless `PWNIX_LAB_WINDOWS_LIVE=1` is set
+and the operator-supplied `windows.qcow2` / runner / helper assets exist;
 skipped checks report the exact reason with `t.Skip`, never pass. Default tests
-use local fakes for the runtime/transport/vault/approvals.
+use local fakes for the runtime/transport/vault/approvals and Python wrapper
+tests exercise the real wrapper/helper behavior at the boundary.

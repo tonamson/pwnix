@@ -155,6 +155,7 @@ type Manager struct {
 	NetworkResolver func(ctx context.Context, engagementID, segmentID string) (string, error)
 	L2Provider      L2Provider
 	WindowsNetwork  WindowsNetworkProvider
+	Windows         *WindowsRunner
 
 	startMu sync.Mutex
 }
@@ -213,6 +214,24 @@ func removeL2ProviderNetwork(ctx context.Context, p L2Provider, engagementID, se
 
 func profileUsesL2(p domain.ServiceProfile) bool {
 	return p.Name == "responder"
+}
+
+type windowsNetworkRemover interface {
+	RemoveLabWindowsNetwork(ctx context.Context, engagementID string) error
+}
+
+func removeWindowsNetworkProvider(ctx context.Context, p interface{}, engagementID string) (bool, error) {
+	if p == nil {
+		return false, nil
+	}
+	remover, ok := p.(windowsNetworkRemover)
+	if !ok {
+		return false, nil
+	}
+	if err := remover.RemoveLabWindowsNetwork(ctx, engagementID); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (m *Manager) now() time.Time {
@@ -458,6 +477,20 @@ func explicitProductionRule(eng *domain.Engagement, pol domain.EngagementPolicy,
 	}
 	ok, _ := policy.ExplicitPermitRule(*eng, pol, profile.Name, class, risk, targetHost, segmentID, now)
 	return ok
+}
+
+func serviceActionIsReadOnly(profileName, action string) bool {
+	switch profileName {
+	case "metasploit":
+		return action == "module_search" || action == "module_info"
+	case "chisel", "ligolo-ng":
+		return action == "status"
+	case "windows":
+		return action == "status" || action == "health"
+	case "sliver", "caldera":
+		return action == "health"
+	}
+	return false
 }
 
 // evaluateServicePolicy runs the shared U1 policy gate plus the service
@@ -1080,10 +1113,42 @@ func (m *Manager) Start(ctx context.Context, sessionID string) error {
 			return fmt.Errorf("%w: L2 segment provider returned an empty network", ErrLabOnlyDenied)
 		}
 		l2Network = l2Name
+		doc.raw["l2_network_id"] = l2Network
+		doc.raw["l2_segment_id"] = s.SegmentID
+		if err := m.updateMeta(ctx, s, doc); err != nil {
+			return err
+		}
+	}
+	windowsNetworkProvisioned := false
+	cleanupStartNetworks := func(cause error) error {
+		errs := []error{cause}
+		if l2Network != "" {
+			if _, rerr := removeL2ProviderNetwork(ctx, m.L2Provider, s.EngagementID, s.SegmentID); rerr != nil {
+				errs = append(errs, fmt.Errorf("services: cleanup L2 segment network after failed start: %w", rerr))
+			}
+		}
+		if windowsNetworkProvisioned {
+			if _, rerr := removeWindowsNetworkProvider(ctx, m.WindowsNetwork, s.EngagementID); rerr != nil {
+				errs = append(errs, fmt.Errorf("services: cleanup lab-windows network after failed start: %w", rerr))
+			}
+			if terr := RemoveWindowsVMTopology(ctx, m.Store, s.EngagementID); terr != nil {
+				errs = append(errs, fmt.Errorf("services: cleanup lab-windows topology after failed start: %w", terr))
+			}
+		}
+		if l2Network != "" || windowsNetworkProvisioned {
+			cleanupDoc, perr := parseMeta(s.MetadataJSON)
+			if perr == nil {
+				delete(cleanupDoc.raw, "l2_network_id")
+				delete(cleanupDoc.raw, "l2_segment_id")
+				delete(cleanupDoc.raw, "windows_network")
+				_ = m.updateMeta(ctx, s, cleanupDoc)
+			}
+		}
+		return errors.Join(errs...)
 	}
 	rt, err := m.runtimeFor(provider)
 	if err != nil {
-		return err
+		return cleanupStartNetworks(err)
 	}
 	var bindings []runtime.SecretBinding
 	if provider != domain.SessionProviderQemu {
@@ -1102,8 +1167,6 @@ func (m *Manager) Start(ctx context.Context, sessionID string) error {
 	networkName := strings.TrimSpace(s.NetworkID)
 	if profileUsesL2(profile) {
 		networkName = l2Network
-		doc.raw["l2_network_id"] = l2Network
-		doc.raw["l2_segment_id"] = s.SegmentID
 	}
 	if !profileUsesL2(profile) && m.NetworkResolver != nil {
 		resolved, rerr := m.NetworkResolver(ctx, s.EngagementID, s.SegmentID)
@@ -1147,22 +1210,26 @@ func (m *Manager) Start(ctx context.Context, sessionID string) error {
 		spec.Kind = runtime.KindVM
 		if profile.Name == "windows" || s.ImageRef == runtime.WindowsBaseImage {
 			if m.WindowsNetwork == nil {
-				return fmt.Errorf("%w: lab-windows network provider is not configured", ErrWindowsNativeUnavailable)
+				return cleanupStartNetworks(fmt.Errorf("%w: lab-windows network provider is not configured", ErrWindowsNativeUnavailable))
 			}
 			winNet, werr := m.WindowsNetwork.EnsureLabWindowsNetwork(ctx, s.EngagementID)
 			if werr != nil {
-				return fmt.Errorf("services: ensure lab-windows network: %w", werr)
+				return cleanupStartNetworks(fmt.Errorf("services: ensure lab-windows network: %w", werr))
 			}
+			windowsNetworkProvisioned = true
 			spec.Networks = []runtime.NetworkAttachment{{SegmentID: winNet.Name, IP: winNet.RunnerIP}}
 			doc.raw["windows_network"] = map[string]any{
 				"name": winNet.Name, "subnet": winNet.Subnet, "runner_ip": winNet.RunnerIP, "winrm_port": 5985,
+			}
+			if err := m.updateMeta(ctx, s, doc); err != nil {
+				return cleanupStartNetworks(err)
 			}
 			if _, terr := EnsureWindowsVMTopology(ctx, WindowsVMInfo{
 				Store: m.Store, EngagementID: s.EngagementID, RunID: s.RunID, NodeID: s.NodeID,
 				SessionID: s.ID, NetworkName: winNet.Name, Subnet: winNet.Subnet,
 				RunnerIP: winNet.RunnerIP, WinRMPort: 5985,
 			}); terr != nil {
-				return fmt.Errorf("services: register lab-windows topology: %w", terr)
+				return cleanupStartNetworks(fmt.Errorf("services: register lab-windows topology: %w", terr))
 			}
 		} else {
 			spec.Networks = []runtime.NetworkAttachment{{SegmentID: "rt-labwin-" + s.EngagementID}}
@@ -1171,7 +1238,7 @@ func (m *Manager) Start(ctx context.Context, sessionID string) error {
 	ref, err := rt.Create(ctx, spec)
 	if err != nil {
 		_ = m.failSession(ctx, s, err)
-		return fmt.Errorf("services: create workload: %w", err)
+		return cleanupStartNetworks(fmt.Errorf("services: create workload: %w", err))
 	}
 	if err := rt.Start(ctx, ref); err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -1179,7 +1246,7 @@ func (m *Manager) Start(ctx context.Context, sessionID string) error {
 		_ = rt.Cleanup(cleanupCtx, ref)
 		cancel()
 		_ = m.failSession(ctx, s, err)
-		return fmt.Errorf("services: start workload: %w", err)
+		return cleanupStartNetworks(fmt.Errorf("services: start workload: %w", err))
 	}
 	if err := m.waitHealthy(ctx, rt, ref, s, profile); err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
@@ -1187,7 +1254,7 @@ func (m *Manager) Start(ctx context.Context, sessionID string) error {
 		_ = rt.Cleanup(cleanupCtx, ref)
 		cancel()
 		_ = m.failSession(ctx, s, err)
-		return err
+		return cleanupStartNetworks(err)
 	}
 	now = m.now()
 	s.ContainerID = ref.ID
@@ -1611,13 +1678,15 @@ func (m *Manager) Action(ctx context.Context, req ActionRequest) error {
 	if risk == "" {
 		risk = "high"
 	}
-	// Low-risk actions explicitly marked RequiresApproval=false without an
-	// approval class (read-only queries/status) evaluate as unclassified so
-	// the shared U1 policy still enforces deny/phase3/packs/lab rules while
-	// the low-risk risk tier auto-allows them without a step-up approval.
+	// Only explicitly classified read-only actions marked RequiresApproval=false
+	// without an approval class evaluate as unclassified so the shared U1
+	// policy still enforces deny/phase3/packs/lab rules while the low-risk risk
+	// tier auto-allows them. Side-effecting start/stop and future actions keep
+	// main's step-up approval requirement even when their risk is low.
 	policyClass := class
 	policyRequiresApproval := true
-	if !spec.RequiresApproval && strings.TrimSpace(spec.ApprovalClass) == "" && risk == "low" {
+	if !spec.RequiresApproval && strings.TrimSpace(spec.ApprovalClass) == "" && risk == "low" &&
+		serviceActionIsReadOnly(profile.Name, req.Action) {
 		policyClass = ""
 		policyRequiresApproval = false
 	}
@@ -1847,10 +1916,15 @@ func (m *Manager) Stop(ctx context.Context, sessionID, reason string) error {
 					cleanupErrs = append(cleanupErrs, rerr)
 					continue
 				}
-				if rerr := m.removeRouteFromGateway(ctx, s.EngagementID, route); rerr != nil {
+				if rerr := m.removeRouteFromGateway(ctx, s.EngagementID, s.ID, route); rerr != nil {
 					cleanupErrs = append(cleanupErrs, rerr)
 					continue
 				}
+				_ = m.appendEvent(ctx, s, "network_flow", map[string]any{
+					"engagement_id": s.EngagementID, "segment": route.ToSegmentID,
+					"dst_ip": route.CIDR, "dst_port": fmt.Sprint(route.Port), "protocol": route.Protocol,
+					"action": "remove", "reason": "pivot_route_removed", "session_id": s.ID,
+				})
 				routesRemoved++
 			}
 		}
@@ -1894,6 +1968,21 @@ func (m *Manager) Stop(ctx context.Context, sessionID, reason string) error {
 			}
 		}
 	}
+	windowsNetworkRemoved := false
+	windowsNetworkResidual := false
+	if profileName == "windows" || (doc != nil && doc.raw["windows_network"] != nil) {
+		removed, rerr := removeWindowsNetworkProvider(ctx, m.WindowsNetwork, s.EngagementID)
+		if rerr != nil {
+			windowsNetworkResidual = true
+			cleanupErrs = append(cleanupErrs, fmt.Errorf("services: remove lab-windows network: %w", rerr))
+		} else {
+			windowsNetworkRemoved = removed
+			windowsNetworkResidual = !removed
+		}
+		if terr := RemoveWindowsVMTopology(ctx, m.Store, s.EngagementID); terr != nil {
+			cleanupErrs = append(cleanupErrs, fmt.Errorf("services: remove lab-windows topology: %w", terr))
+		}
+	}
 	action := m.findCleanupAction(ctx, *s)
 	if action == nil && profileName != "" && m.Store != nil {
 		now := m.now()
@@ -1921,6 +2010,7 @@ func (m *Manager) Stop(ctx context.Context, sessionID, reason string) error {
 		"routes_removed": routesRemoved, "reason": reason,
 		"listeners_stopped": true, "residual_network_removed": l2Removed,
 		"residual_network_present": l2Residual,
+		"windows_network_removed":  windowsNetworkRemoved, "windows_network_present": windowsNetworkResidual,
 	}
 	for k, v := range teardownFields {
 		attestation[k] = v
@@ -2003,21 +2093,38 @@ func (m *Manager) findCleanupAction(ctx context.Context, s domain.Session) *doma
 	return nil
 }
 
-func (m *Manager) removeRouteFromGateway(ctx context.Context, engagementID string, route pivotRoute) error {
+func (m *Manager) removeRouteFromGateway(ctx context.Context, engagementID, sessionID string, route pivotRoute) error {
 	if m.Gateway == nil {
 		return errors.New("services: gateway is not configured for route cleanup")
 	}
 	toSeg, err := m.Store.GetSegment(ctx, route.ToSegmentID)
-	if err != nil || toSeg.EngagementID != engagementID {
+	if err != nil {
 		return fmt.Errorf("services: route to segment unavailable: %w", err)
 	}
-	existing, gerr := m.Store.GetRTNetSegmentPolicy(ctx, engagementID, route.ToSegmentID)
-	if gerr != nil {
+	if toSeg.EngagementID != engagementID {
+		return fmt.Errorf("services: route to segment is not in engagement")
+	}
+	owned, err := m.routeOwnedByOtherSession(ctx, engagementID, sessionID, route)
+	if err != nil {
+		return err
+	}
+	if owned {
+		// Another live service session still owns the same gateway allow rule;
+		// leave the shared rule in place and only clean this session's metadata.
 		return nil
+	}
+	existing, gerr := m.Store.GetRTNetSegmentPolicy(ctx, engagementID, route.ToSegmentID)
+	if errors.Is(gerr, store.ErrNotFound) {
+		// No persisted policy row means no gateway snapshot rule exists for
+		// this segment; teardown is already satisfied.
+		return nil
+	}
+	if gerr != nil {
+		return fmt.Errorf("services: load segment policy for route cleanup: %w", gerr)
 	}
 	var segPol gateway.SegmentPolicy
 	if err := json.Unmarshal([]byte(existing.PolicyJSON), &segPol); err != nil {
-		return err
+		return fmt.Errorf("services: existing segment policy is invalid: %w", err)
 	}
 	protocols := []string{route.Protocol}
 	if route.Protocol == "any" {
@@ -2027,15 +2134,75 @@ func (m *Manager) removeRouteFromGateway(ctx context.Context, engagementID strin
 	for _, proto := range protocols {
 		removeRules = append(removeRules, rtnet.AllowRule{CIDR: route.CIDR, Port: fmt.Sprint(route.Port), Protocol: proto})
 	}
-	filtered := segPol.Allow[:0]
+	filtered := make([]rtnet.AllowRule, 0, len(segPol.Allow))
+	removedRule := false
 	for _, rule := range segPol.Allow {
-		if !hasAllowRule(removeRules, rule) {
-			filtered = append(filtered, rule)
+		if hasAllowRule(removeRules, rule) {
+			removedRule = true
+			continue
 		}
+		filtered = append(filtered, rule)
+	}
+	if !removedRule {
+		return nil
 	}
 	segPol.Allow = filtered
-	_, err = m.Gateway.PushSegment(ctx, segPol)
-	return err
+	if _, err = m.Gateway.PushSegment(ctx, segPol); err != nil {
+		return fmt.Errorf("services: push pivot route removal failed: %w", err)
+	}
+	return nil
+}
+
+func (m *Manager) routeOwnedByOtherSession(ctx context.Context, engagementID, sessionID string, route pivotRoute) (bool, error) {
+	sessions, err := m.Store.ListSessionsByEngagement(ctx, engagementID)
+	if err != nil {
+		return false, fmt.Errorf("services: list sessions for route ownership: %w", err)
+	}
+	for i := range sessions {
+		other := sessions[i]
+		if other.ID == sessionID || other.Status == domain.SessionStatusCleaned {
+			continue
+		}
+		doc, perr := parseMeta(other.MetadataJSON)
+		if perr != nil {
+			return false, fmt.Errorf("services: parse session metadata for route ownership: %w", perr)
+		}
+		rawRoutes, _ := doc.raw["routes"].([]any)
+		for _, item := range rawRoutes {
+			obj, ok := item.(map[string]any)
+			if !ok {
+				continue
+			}
+			otherRoute, rerr := routeFromArgs(obj)
+			if rerr != nil {
+				return false, fmt.Errorf("services: invalid sibling route metadata: %w", rerr)
+			}
+			if pivotRoutesShareRule(route, otherRoute) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+func pivotRoutesShareRule(a, b pivotRoute) bool {
+	if a.ToSegmentID != b.ToSegmentID || a.CIDR != b.CIDR || a.Port != b.Port {
+		return false
+	}
+	protos := func(p string) []string {
+		if p == "any" {
+			return []string{"tcp", "udp"}
+		}
+		return []string{p}
+	}
+	for _, pa := range protos(a.Protocol) {
+		for _, pb := range protos(b.Protocol) {
+			if pa == pb {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Reconcile expires TTL sessions, cleans orphans through the lab runner and
@@ -2914,20 +3081,18 @@ func preValidateMetasploitAction(m *Manager, s *domain.Session, action string, a
 		}
 		options = typed
 	}
-	port := 80
 	if _, scanner := phase3.LookupMSFModule(module); scanner {
 		if _, err := phase3.ValidateMSFOptions(module, options); err != nil {
 			return err
 		}
-		if raw, ok := options["RPORT"]; ok {
-			if p, perr := intFromAny(raw); perr == nil && p > 0 {
-				port = int(p)
-			}
-		}
 	} else {
-		if _, port, err = phase3.ValidateMSFExploitOptions(module, options); err != nil {
+		if _, _, err := phase3.ValidateMSFExploitOptions(module, options); err != nil {
 			return err
 		}
+	}
+	scopeHost, port, err := resolveMetasploitEffectiveTarget(module, target, options)
+	if err != nil {
+		return err
 	}
 	if action == "exploit_run" {
 		if raw, ok := args["payload"]; ok && raw != nil {
@@ -2937,15 +3102,5 @@ func preValidateMetasploitAction(m *Manager, s *domain.Session, action string, a
 			}
 		}
 	}
-	rules, rerr := m.Store.ListScopeRules(context.Background(), s.EngagementID)
-	if rerr != nil {
-		return fmt.Errorf("services: load scope rules: %w", rerr)
-	}
-	if len(rules) == 0 {
-		// No scope rules are configured yet; defer target scope enforcement to
-		// the execution handler so policy step-up/deny evaluation stays
-		// authoritative before any approval is requested.
-		return nil
-	}
-	return validateTargetInScope(context.Background(), m, s.EngagementID, target, port)
+	return validateTargetInScope(context.Background(), m, s.EngagementID, scopeHost, port)
 }

@@ -328,3 +328,115 @@ func TestPivotLigoloCapabilitiesLabOnlyAndCaps(t *testing.T) {
 	require.Contains(t, evs[len(evs)-1].PayloadJSON, `"metric":"actions"`)
 	_ = json.Valid
 }
+
+func TestPivotRouteRemovalEventAndTeardownErrors(t *testing.T) {
+	t.Run("remove action emits network_flow removal event and pushes", func(t *testing.T) {
+		f, admin, _ := newPivotFixture(t)
+		require.NoError(t, f.st.AddScopeRule(f.ctx, domain.ScopeRule{
+			ID: "route-scope", EngagementID: "eng-lab", Type: domain.ScopeCIDR,
+			Value: "10.20.0.0/24", Ports: "445", CreatedAt: f.now,
+		}))
+		sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-rem", Profile: "chisel", SegmentID: "seg-eng-lab"})
+		require.NoError(t, f.manager.Start(f.ctx, sess.ID))
+		// Seed existing unrelated allow rule to prove removal preserves it.
+		require.NoError(t, f.st.UpsertRTNetSegmentPolicy(f.ctx, domain.RTNetSegmentPolicy{
+			EngagementID: "eng-lab", SegmentID: "seg-eng-lab-2", PolicyKey: "eng-lab:seg-eng-lab-2",
+			PolicyJSON: `{"engagement_id":"eng-lab","segment_id":"seg-eng-lab-2","segment_name":"rt-lab-two","segment_cidr":"10.20.0.0/24","allow":[{"cidr":"10.20.0.0/26","port":"80","protocol":"tcp"}],"exclude":["10.20.0.99/32"],"dns_allow":[],"rate":{}}`,
+			Version:    1, UpdatedAt: f.now,
+		}))
+		admin.version = 1
+		add := `{"op":"add","from_segment_id":"seg-eng-lab","to_segment_id":"seg-eng-lab-2","cidr":"10.20.0.0/24","port":445,"protocol":"tcp"}`
+		require.NoError(t, approveRoute(t, f, sess.ID, "act-add", add))
+		last := admin.snapshots[len(admin.snapshots)-1]
+		rules := last.Engagements["eng-lab"].Segments["seg-eng-lab-2"].Allow
+		require.Contains(t, rules, rtnet.AllowRule{CIDR: "10.20.0.0/26", Port: "80", Protocol: "tcp"}, "existing allow rule preserved")
+		require.Contains(t, rules, rtnet.AllowRule{CIDR: "10.20.0.0/24", Port: "445", Protocol: "tcp"})
+		remove := `{"op":"remove","from_segment_id":"seg-eng-lab","to_segment_id":"seg-eng-lab-2","cidr":"10.20.0.0/24","port":445,"protocol":"tcp"}`
+		require.NoError(t, approveRoute(t, f, sess.ID, "act-rm", remove))
+		evs, err := f.st.ListEventsFiltered(f.ctx, store.EventFilter{Kind: "network_flow"})
+		require.NoError(t, err)
+		found := false
+		for _, ev := range evs {
+			if strings.Contains(ev.PayloadJSON, `"reason":"pivot_route_removed"`) && strings.Contains(ev.PayloadJSON, `"action":"remove"`) {
+				found = true
+			}
+		}
+		require.True(t, found, "route removal must emit network_flow event")
+		last = admin.snapshots[len(admin.snapshots)-1]
+		rules = last.Engagements["eng-lab"].Segments["seg-eng-lab-2"].Allow
+		require.Contains(t, rules, rtnet.AllowRule{CIDR: "10.20.0.0/26", Port: "80", Protocol: "tcp"})
+		require.NotContains(t, rules, rtnet.AllowRule{CIDR: "10.20.0.0/24", Port: "445", Protocol: "tcp"})
+	})
+
+	t.Run("missing policy row on teardown is idempotent success", func(t *testing.T) {
+		f, _, _ := newPivotFixture(t)
+		require.NoError(t, f.st.AddScopeRule(f.ctx, domain.ScopeRule{
+			ID: "route-scope", EngagementID: "eng-lab", Type: domain.ScopeCIDR,
+			Value: "10.20.0.0/24", Ports: "445", CreatedAt: f.now,
+		}))
+		sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-missing", Profile: "chisel", SegmentID: "seg-eng-lab"})
+		require.NoError(t, f.manager.Start(f.ctx, sess.ID))
+		add := `{"op":"add","from_segment_id":"seg-eng-lab","to_segment_id":"seg-eng-lab-2","cidr":"10.20.0.0/24","port":445,"protocol":"tcp"}`
+		require.NoError(t, approveRoute(t, f, sess.ID, "act-add", add))
+		require.NoError(t, f.st.DeleteRTNetSegmentPolicy(f.ctx, "eng-lab", "seg-eng-lab-2"))
+		require.NoError(t, f.manager.Stop(f.ctx, sess.ID, "teardown_missing"))
+		row, err := f.st.GetSession(f.ctx, sess.ID)
+		require.NoError(t, err)
+		require.Equal(t, domain.SessionStatusCleaned, row.Status)
+	})
+
+	t.Run("store read error fails teardown closed without verified attestation", func(t *testing.T) {
+		f, _, _ := newPivotFixture(t)
+		require.NoError(t, f.st.AddScopeRule(f.ctx, domain.ScopeRule{
+			ID: "route-scope", EngagementID: "eng-lab", Type: domain.ScopeCIDR,
+			Value: "10.20.0.0/24", Ports: "445", CreatedAt: f.now,
+		}))
+		sess := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-dberr", Profile: "chisel", SegmentID: "seg-eng-lab"})
+		require.NoError(t, f.manager.Start(f.ctx, sess.ID))
+		add := `{"op":"add","from_segment_id":"seg-eng-lab","to_segment_id":"seg-eng-lab-2","cidr":"10.20.0.0/24","port":445,"protocol":"tcp"}`
+		require.NoError(t, approveRoute(t, f, sess.ID, "act-add", add))
+		_, err := f.st.DB().ExecContext(f.ctx, `DROP TABLE rtnet_segment_policies`)
+		require.NoError(t, err)
+		err = f.manager.Stop(f.ctx, sess.ID, "teardown_dberr")
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "load segment policy for route cleanup")
+		row, gerr := f.st.GetSession(f.ctx, sess.ID)
+		require.NoError(t, gerr)
+		require.Equal(t, domain.SessionStatusFailed, row.Status)
+		failed, ferr := f.st.ListEventsFiltered(f.ctx, store.EventFilter{Kind: "cleanup_failed"})
+		require.NoError(t, ferr)
+		require.NotEmpty(t, failed)
+		require.Contains(t, failed[len(failed)-1].PayloadJSON, `"escalation":true`)
+		verified, verr := f.st.ListEventsFiltered(f.ctx, store.EventFilter{Kind: "cleanup_attestation"})
+		require.NoError(t, verr)
+		require.Empty(t, verified, "failed cleanup must not emit verified cleanup attestation")
+	})
+
+	t.Run("shared route ownership preserves rule until last owner stops", func(t *testing.T) {
+		f, admin, _ := newPivotFixture(t)
+		require.NoError(t, f.st.AddScopeRule(f.ctx, domain.ScopeRule{
+			ID: "route-scope", EngagementID: "eng-lab", Type: domain.ScopeCIDR,
+			Value: "10.20.0.0/24", Ports: "445", CreatedAt: f.now,
+		}))
+		s1 := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-share-1", Profile: "chisel", SegmentID: "seg-eng-lab"})
+		s2 := f.createWithApproval(t, CreateInput{EngagementID: "eng-lab", RunID: "run-share-2", Profile: "chisel", SegmentID: "seg-eng-lab"})
+		require.NoError(t, f.manager.Start(f.ctx, s1.ID))
+		require.NoError(t, f.manager.Start(f.ctx, s2.ID))
+		add := `{"op":"add","from_segment_id":"seg-eng-lab","to_segment_id":"seg-eng-lab-2","cidr":"10.20.0.0/24","port":445,"protocol":"tcp"}`
+		require.NoError(t, approveRoute(t, f, s1.ID, "act-add-1", add))
+		require.NoError(t, approveRoute(t, f, s2.ID, "act-add-2", add))
+		rule := rtnet.AllowRule{CIDR: "10.20.0.0/24", Port: "445", Protocol: "tcp"}
+		last := admin.snapshots[len(admin.snapshots)-1]
+		require.Contains(t, last.Engagements["eng-lab"].Segments["seg-eng-lab-2"].Allow, rule)
+		require.NoError(t, f.manager.Stop(f.ctx, s1.ID, "share_stop_1"))
+		last = admin.snapshots[len(admin.snapshots)-1]
+		require.Contains(t, last.Engagements["eng-lab"].Segments["seg-eng-lab-2"].Allow, rule, "shared rule must remain while another session owns it")
+		att, err := f.st.ListEventsFiltered(f.ctx, store.EventFilter{Kind: "cleanup_attestation"})
+		require.NoError(t, err)
+		require.NotEmpty(t, att)
+		require.Contains(t, att[len(att)-1].PayloadJSON, `"routes_removed":1`)
+		require.NoError(t, f.manager.Stop(f.ctx, s2.ID, "share_stop_2"))
+		last = admin.snapshots[len(admin.snapshots)-1]
+		require.NotContains(t, last.Engagements["eng-lab"].Segments["seg-eng-lab-2"].Allow, rule, "last owner stop must remove shared rule")
+	})
+}

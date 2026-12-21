@@ -56,7 +56,7 @@ func TestPhase3DescriptorsStrictInventory(t *testing.T) {
 	require.ElementsMatch(t, []string{labrunner.CapabilityNetRaw, labrunner.CapabilityNetAdmin}, resp.Capabilities)
 	// Skipped/unverified descriptors carry exact unavailable reasons and
 	// versions aligned with skip metadata (no stale verified-looking values).
-	require.Equal(t, phase3.ResponderUnavailableReason, resp.UnavailableReason)
+	require.Empty(t, resp.UnavailableReason, "Responder wrapper is implemented in pwnix-lab-tools")
 	require.Equal(t, "3.2.2.0", resp.Version)
 	require.Equal(t, phase3.CalderaUnavailableReason, byName["caldera"].UnavailableReason)
 	require.Equal(t, phase3.MythicUnavailableReason, byName["mythic"].UnavailableReason)
@@ -65,7 +65,7 @@ func TestPhase3DescriptorsStrictInventory(t *testing.T) {
 	require.Equal(t, "7.1.0", byName["empire"].Version)
 	for name, d := range byName {
 		switch name {
-		case "sliver", "chisel", "ligolo-ng":
+		case "sliver", "chisel", "ligolo-ng", "responder":
 			require.Empty(t, d.UnavailableReason, "%s verified descriptor must be available", name)
 		}
 		for _, a := range d.AllowedActions {

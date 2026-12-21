@@ -548,3 +548,85 @@ func TestGatewayControllerAuditCursorAndFailure(t *testing.T) {
 	_, err = c2.DrainAudit(ctx, "bad/id")
 	require.Error(t, err)
 }
+
+func TestGatewaySnapshotVersionContinuityAfterFinalRemoveAndRestart(t *testing.T) {
+	ctx := context.Background()
+	st, _, _, c := newGatewayWS2Fixture(t)
+	v1, err := c.PushSegment(ctx, segPol("eng-a", "seg-1", "rt-lab-a1", "10.10.0.0/24",
+		[]rtnet.AllowRule{{CIDR: "10.10.0.0/24", Port: "445", Protocol: "tcp"}}))
+	require.NoError(t, err)
+	require.Equal(t, int64(1), v1)
+	v2, err := c.RemoveSegment(ctx, "eng-a", "seg-1")
+	require.NoError(t, err)
+	require.Greater(t, v2, v1)
+	rows, err := st.ListRTNetSegmentPolicies(ctx)
+	require.NoError(t, err)
+	require.Empty(t, rows, "final segment row removed")
+	// Restart with a fresh Controller and zero stored segment rows; the next
+	// push must continue above the previous global snapshot version (no 409).
+	c2 := &Controller{Store: st, Admin: c.Admin, Redactor: vault.NewRedactor(), Now: c.Now}
+	v3, err := c2.PushSegment(ctx, segPol("eng-b", "seg-1", "rt-lab-b1", "10.30.0.0/24", nil))
+	require.NoError(t, err)
+	require.Greater(t, v3, v2)
+	// Store persists the high-water mark across restart.
+	globalVersion, err := st.GetRTNetSnapshotVersion(ctx)
+	require.NoError(t, err)
+	require.Equal(t, v3, globalVersion)
+}
+
+func TestGatewayDrainAuditConcurrentSerializedNoDuplicates(t *testing.T) {
+	ctx := context.Background()
+	st, fake, _, c := newGatewayWS2Fixture(t)
+	const n = 12
+	entries := make([]rtnet.AuditEntry, 0, n)
+	for i := 1; i <= n; i++ {
+		entries = append(entries, rtnet.AuditEntry{
+			Seq: int64(i), EngagementID: "eng-a", Segment: "seg-1",
+			DstIP: "10.10.0.5", DstPort: "445", Protocol: "tcp", Action: "allow",
+			Reason: "concurrent-drain",
+		})
+	}
+	fake.mu.Lock()
+	fake.audit = entries
+	fake.nextSeq = n
+	fake.mu.Unlock()
+	// Two Controller instances share the same store/admin to exercise both
+	// per-controller locking and store CAS retry under concurrent drains.
+	c2 := &Controller{Store: st, Admin: c.Admin, Redactor: vault.NewRedactor(), Now: c.Now}
+	controllers := []*Controller{c, c2}
+	errs := make(chan error, n)
+	counts := make(chan int, n)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			count, err := controllers[i%2].DrainAudit(ctx, "eng-a")
+			errs <- err
+			counts <- count
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	close(counts)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	total := 0
+	for count := range counts {
+		total += count
+	}
+	require.Equal(t, n, total, "each audit entry must be appended exactly once")
+	evs, err := st.ListEventsFiltered(ctx, store.EventFilter{Kind: "network_flow"})
+	require.NoError(t, err)
+	require.Len(t, evs, n)
+	seen := map[string]bool{}
+	for _, ev := range evs {
+		require.False(t, seen[ev.PayloadJSON], "duplicate network_flow event: %s", ev.PayloadJSON)
+		seen[ev.PayloadJSON] = true
+	}
+	cursor, err := st.GetRTNetAuditCursor(ctx, "eng-a")
+	require.NoError(t, err)
+	require.Equal(t, int64(n), cursor)
+	require.NoError(t, st.VerifyEventChain(ctx))
+}

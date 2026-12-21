@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"pwnix/internal/phase3"
 	"pwnix/internal/rtnet"
 	"pwnix/internal/scope"
+	"pwnix/internal/store"
 )
 
 func newChiselProfile() domain.ServiceProfile {
@@ -192,8 +194,12 @@ func handlePivotRoute(ctx context.Context, ac *actionContext) (map[string]any, e
 		SegmentName:  toSeg.Name,
 		SegmentCIDR:  toSeg.CIDR,
 	}
-	if existing, gerr := ac.m.Store.GetRTNetSegmentPolicy(ctx, ac.session.EngagementID, toSeg.ID); gerr == nil && existing != nil {
-		if err := json.Unmarshal([]byte(existing.PolicyJSON), &segPol); err != nil {
+	existingPolicy, gerr := ac.m.Store.GetRTNetSegmentPolicy(ctx, ac.session.EngagementID, toSeg.ID)
+	if gerr != nil && !errors.Is(gerr, store.ErrNotFound) {
+		return nil, fmt.Errorf("services: load existing segment policy: %w", gerr)
+	}
+	if gerr == nil && existingPolicy != nil {
+		if err := json.Unmarshal([]byte(existingPolicy.PolicyJSON), &segPol); err != nil {
 			return nil, fmt.Errorf("services: existing segment policy is invalid")
 		}
 	}
@@ -225,16 +231,28 @@ func handlePivotRoute(ctx context.Context, ac *actionContext) (map[string]any, e
 		})
 		return map[string]any{"op": "add", "route": route, "snapshot_version": version}, nil
 	}
-	filtered := segPol.Allow[:0]
-	for _, rule := range segPol.Allow {
-		if !hasAllowRule(newRules, rule) {
+	ownedByOther, oerr := ac.m.routeOwnedByOtherSession(ctx, ac.session.EngagementID, ac.session.ID, route)
+	if oerr != nil {
+		return nil, oerr
+	}
+	version := int64(0)
+	if !ownedByOther && existingPolicy != nil {
+		filtered := make([]rtnet.AllowRule, 0, len(segPol.Allow))
+		removedRule := false
+		for _, rule := range segPol.Allow {
+			if hasAllowRule(newRules, rule) {
+				removedRule = true
+				continue
+			}
 			filtered = append(filtered, rule)
 		}
-	}
-	segPol.Allow = filtered
-	version, err := ac.m.Gateway.PushSegment(ctx, segPol)
-	if err != nil {
-		return nil, fmt.Errorf("services: push pivot route removal failed: %w", err)
+		segPol.Allow = filtered
+		if removedRule {
+			version, err = ac.m.Gateway.PushSegment(ctx, segPol)
+			if err != nil {
+				return nil, fmt.Errorf("services: push pivot route removal failed: %w", err)
+			}
+		}
 	}
 	ac.removeRoute(route)
 	ac.recordTechnique("T1572", "Protocol Tunneling", "success")
@@ -243,8 +261,14 @@ func handlePivotRoute(ctx context.Context, ac *actionContext) (map[string]any, e
 		"service_profile": ac.profile.Name, "from_segment_id": route.FromSegmentID,
 		"to_segment_id": route.ToSegmentID, "cidr": route.CIDR, "port": route.Port,
 		"protocol": route.Protocol, "snapshot_version": version,
+		"shared_rule_preserved": ownedByOther,
 	})
-	return map[string]any{"op": "remove", "route": route, "snapshot_version": version}, nil
+	_ = ac.m.appendEvent(ctx, ac.session, "network_flow", map[string]any{
+		"engagement_id": ac.session.EngagementID, "segment": toSeg.ID,
+		"dst_ip": route.CIDR, "dst_port": fmt.Sprint(route.Port), "protocol": route.Protocol,
+		"action": "remove", "reason": "pivot_route_removed", "session_id": ac.session.ID,
+	})
+	return map[string]any{"op": "remove", "route": route, "snapshot_version": version, "shared_rule_preserved": ownedByOther}, nil
 }
 
 func hasAllowRule(rules []rtnet.AllowRule, want rtnet.AllowRule) bool {

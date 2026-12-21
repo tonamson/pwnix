@@ -321,11 +321,11 @@ func TestSkippedManifestsHaveReasonsAndDefensiveCopies(t *testing.T) {
 	_, ok := byName["hashcat_crack"]
 	require.True(t, ok)
 	require.Contains(t, byName["hashcat_crack"].Reason, "CPU-only")
-	require.Contains(t, byName["rubeus_action"].Reason, "Rubeus")
-	require.Contains(t, byName["mimikatz_action"].Reason, "Mimikatz")
-	require.Contains(t, ResponderUnavailableReason, "Responder")
-	require.Contains(t, ResponderUnavailableReason, "root")
-	require.Contains(t, ResponderUnavailableReason, "65532")
+	_, rubeusSkipped := byName["rubeus_action"]
+	require.False(t, rubeusSkipped, "U3 windows-native manifests are available")
+	_, mimikatzSkipped := byName["mimikatz_action"]
+	require.False(t, mimikatzSkipped, "U3 windows-native manifests are available")
+	require.Empty(t, ResponderUnavailableReason, "Responder is implemented by the real lab wrapper")
 	require.Contains(t, CalderaUnavailableReason, "5.0.0")
 	require.Contains(t, MythicUnavailableReason, "v3.4")
 	require.Contains(t, EmpireUnavailableReason, "7.1.0")

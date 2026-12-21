@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -214,4 +215,36 @@ func TestResponderProfileLabOnlyCapabilitiesL2AndHashExtraction(t *testing.T) {
 	require.ErrorAs(t, err, &denied)
 	require.Contains(t, strings.ToLower(err.Error()), "capability")
 
+}
+
+func TestResponderStartIdempotentAndDoesNotRebind(t *testing.T) {
+	f := newSvcFixture(t)
+	sess := f.createWithApproval(t, CreateInput{
+		EngagementID: "eng-lab", RunID: "run-resp-idem", NodeID: "n", Profile: "responder", SegmentID: "seg-eng-lab",
+	})
+	require.NoError(t, f.manager.Start(f.ctx, sess.ID))
+	f.rt.stdout = []byte(`{"status":"running","interface":"eth0","analyze":false,"write_logs":true}` + "\n")
+	approveStart := func(actionID string, input string) error {
+		err := f.manager.Action(f.ctx, ActionRequest{SessionID: sess.ID, ActionID: actionID, Action: "start", InputJSON: input})
+		var step *StepUpRequiredError
+		if errors.As(err, &step) {
+			_, derr := f.approvals.Decide(f.ctx, step.ApprovalID, domain.ApprovalApproved, "ok")
+			require.NoError(t, derr)
+			return f.manager.Action(f.ctx, ActionRequest{SessionID: sess.ID, ActionID: actionID, Action: "start", InputJSON: input, ApprovalID: step.ApprovalID, ApprovalHash: step.ApprovalHash})
+		}
+		return err
+	}
+	before := len(f.rt.execs)
+	require.NoError(t, approveStart("act-resp-idem-1", `{"interface":"eth0"}`))
+	require.Len(t, f.rt.execs, before+1, "start action must only query wrapper --status when container already runs it")
+	last := strings.Join(f.rt.execs[len(f.rt.execs)-1], " ")
+	require.Contains(t, last, "rt-responder --status")
+	require.NotContains(t, last, "-I eth0", "start action must not spawn a second responder bind")
+	// Second start is a pure metadata idempotent success (no extra exec).
+	require.NoError(t, approveStart("act-resp-idem-2", `{"interface":"eth0"}`))
+	require.Len(t, f.rt.execs, before+1)
+	// Conflicting interface/mode fails closed instead of rebinding.
+	err := approveStart("act-resp-idem-conflict", `{"interface":"eth1"}`)
+	require.Error(t, err)
+	require.Contains(t, strings.ToLower(err.Error()), "already running")
 }
