@@ -207,6 +207,13 @@ Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi m
 
 > **Nhánh chưa merge:** branch chưa merge vào `main` phải thay import `rtresearch/` → `pwnix/` và đặt `module pwnix` sau khi rebase lên `main`. Hiện tại `git branch --no-merged main` rỗng — không còn nhánh tồn đọng (`v3-integration` và các worktree-agent branch đều ở hoặc sau `main`).
 
+### 17. ARTEX parity hardening (bổ sung 2026-12-21, ngoài 299-task baseline)
+- Constraint: ARTEX là AGPL-3.0 — chỉ học ý tưởng, KHÔNG copy code/dependency ARTEX.
+- **Priority 0 — Race testing:** DONE & merged `main` (`1a33302` + `85a4cfe`, branch `feat/artex-parity-race`; reviewer APPROVED blocker B1 fix — runner fail-closed zero-tests). Added `gotool-race` compose service (profile `race`, CGO_ENABLED=1 + gcc/musl-dev, `docker/gotool-race.Dockerfile`), `scripts/race-tests.sh` (focused/full/run/timeout/parallel/lock, JSON summary, no-silent-pass). `go test -race` run on queue/evidence/approval/impactproof/store/campaign/cryptoproof/.../verify/api/engine: no DATA RACE detected; truthful residuals: full impactproof -race timeout 8m after 149 pass, focused selections for api/engine/store/campaign, `--full` race not run, 4 cryptoproof live lab env-gated skips. Full non-race suite 81 ok/3 no-test; migration unchanged. Latest migration on main remains `00028_v2_u4_reports.sql`; next free `00029`.
+- **Priority 1 — Traffic/evidence binding:** NOT STARTED (next). Reuse internal/mitm + internal/evidence + internal/oast; finding request/response pair sha256 binding, MITM CA fail-closed/permissions/concurrency tests, ZIP evidence export attached to report, ATEC redaction preserved.
+- **Priority 2 — Bash argv-gate tool:** PLAN REQUIRED before code (writing-plans) + operator approval; keep existing manifest-pinned toolexec as primary safety layer, add gated bash tool with argv/compound/pipe/redirect/env parsing, scope/risk/approval/rate/caps/L3 gates fail-closed + bypass tests.
+- **Priority 3 — Landlock kernel confinement:** deferred into Production Hardening plan; only if container escape is in threat model (operator decision), Linux-only with no-op fallback.
+
 ## Cập nhật tiến độ
 
 Mỗi khi xong 1 task/milestone: cập nhật ledger tương ứng trong `.superpowers/sdd/<plan-basename>/progress.md` và mục tương ứng ở đây (nếu cần). Không xoá lịch sử; mọi commit trên `main`, push `origin main` sau full Docker verification; không stage `.commandcode/taste/taste.md` hoặc `.superpowers/`.
