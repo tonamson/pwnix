@@ -678,7 +678,7 @@ func ValidatePackage(pkg *Package, ledger *ValidateLedger, redactor *vault.Redac
 		if redactor.RedactString(text) != text {
 			add("poc: package file contains vault secret")
 		}
-		if hasPOCSecretPattern(text) || DetectResidualCredentialLeak(pf.Data, redactor, SanitizeOptions{RedactPII: false}) ||
+		if hasPOCSecretPattern(text) || DetectResidualCredentialLeak(pf.Data, redactor, SanitizeOptions{RedactPII: true}) ||
 			piiEmailPattern.MatchString(text) || piiPhonePattern.MatchString(text) {
 			add("poc: package file contains secret or PII pattern")
 		}

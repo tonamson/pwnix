@@ -183,13 +183,14 @@ func (d *residualDetector) run() {
 			d.addFinding("placeholder_suffix")
 			return
 		}
+		handledJSON := false
 		if strings.ContainsAny(clean, ":=") || detectorContainsPlaceholder(clean) {
 			scanView := clean
 			if strings.Contains(clean, "<") && strings.Contains(clean, ">") {
 				scanView = detectorHTMLSplit(clean)
 			}
 			if handled := d.scanJSONDocument(scanView, v.depth); handled {
-				// JSON document fully traversed.
+				handledJSON = true
 			} else {
 				d.scanPlainText(scanView, v.depth)
 			}
@@ -202,6 +203,11 @@ func (d *residualDetector) run() {
 		}
 		if decoded, ok := detectorDecodeEscapedLayer(clean); ok {
 			d.enqueue(decoded, v.depth+1)
+		}
+		if !handledJSON {
+			if unescaped, ok := detectorUnescapeLayer(clean); ok {
+				d.enqueue(unescaped, v.depth+1)
+			}
 		}
 	}
 }
@@ -463,6 +469,133 @@ func detectorHTMLSplit(s string) string {
 	return b.String()
 }
 
+// detectorUnescapeLayer tolerantly decodes JSON/backslash escape layers even
+// when the view is not a standalone JSON string (including \uXXXX surrogate
+// pairs, escaped quotes/slashes and common escapes). Recursive queueing is
+// bounded by depth/work budgets.
+func detectorUnescapeLayer(s string) (string, bool) {
+	if !strings.ContainsRune(s, '\\') {
+		return "", false
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	changed := false
+	for i := 0; i < len(s); {
+		if s[i] != '\\' {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			if r == utf8.RuneError && size == 1 {
+				i++
+				continue
+			}
+			b.WriteRune(r)
+			i += size
+			continue
+		}
+		if i+1 >= len(s) {
+			b.WriteByte('\\')
+			i++
+			continue
+		}
+		c := s[i+1]
+		switch c {
+		case 'u', 'U':
+			width := 4
+			if c == 'U' {
+				width = 8
+			}
+			if i+2+width <= len(s) {
+				if v, ok := detectorParseHex(s[i+2 : i+2+width]); ok {
+					r := rune(v)
+					next := i + 2 + width
+					if r >= 0xD800 && r <= 0xDBFF && next+6 <= len(s) &&
+						s[next] == '\\' && (s[next+1] == 'u' || s[next+1] == 'U') {
+						if lo, ok2 := detectorParseHex(s[next+2 : next+6]); ok2 && lo >= 0xDC00 && lo <= 0xDFFF {
+							r = 0x10000 + ((r - 0xD800) << 10) + (rune(lo) - 0xDC00)
+							next += 6
+						}
+					}
+					if r < 0 || r > unicode.MaxRune || (r >= 0xD800 && r <= 0xDFFF) {
+						r = utf8.RuneError
+					}
+					b.WriteRune(r)
+					i = next
+					changed = true
+					continue
+				}
+			}
+			b.WriteByte(c)
+			i += 2
+			changed = true
+			continue
+		case '"', '\'', '/':
+			b.WriteByte(c)
+			i += 2
+			changed = true
+			continue
+		case '\\':
+			b.WriteByte('\\')
+			i += 2
+			changed = true
+			continue
+		case 'n':
+			b.WriteByte('\n')
+			i += 2
+			changed = true
+			continue
+		case 'r':
+			b.WriteByte('\r')
+			i += 2
+			changed = true
+			continue
+		case 't':
+			b.WriteByte('\t')
+			i += 2
+			changed = true
+			continue
+		case 'b', 'f':
+			b.WriteByte(' ')
+			i += 2
+			changed = true
+			continue
+		default:
+			b.WriteByte(c)
+			i += 2
+			changed = true
+			continue
+		}
+	}
+	if !changed {
+		return "", false
+	}
+	out := b.String()
+	if out == s {
+		return "", false
+	}
+	return out, true
+}
+
+func detectorParseHex(s string) (uint64, bool) {
+	if s == "" {
+		return 0, false
+	}
+	var v uint64
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		v <<= 4
+		switch {
+		case c >= '0' && c <= '9':
+			v |= uint64(c - '0')
+		case c >= 'a' && c <= 'f':
+			v |= uint64(c-'a') + 10
+		case c >= 'A' && c <= 'F':
+			v |= uint64(c-'A') + 10
+		default:
+			return 0, false
+		}
+	}
+	return v, true
+}
+
 func detectorDecodeJSON(data []byte) (any, bool) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -679,8 +812,43 @@ func detectorStringNeedsDeepScan(s string) bool {
 	return detectorContainsPlaceholder(clean) || strings.Contains(clean, "\\")
 }
 
+// checkStringMaterial runs the always-on secret/token/PII checks on a decoded
+// JSON string/key regardless of whether it looks structurally credential-like.
+func (d *residualDetector) checkStringMaterial(s string, depth int) bool {
+	if s == "" {
+		return false
+	}
+	if !d.charge(len(s)) {
+		return true
+	}
+	clean := detectorClean(s)
+	if d.redactor != nil {
+		if d.redactor.RedactString(s) != s || (clean != s && d.redactor.RedactString(clean) != clean) {
+			d.addFinding("vault_secret")
+			return true
+		}
+	}
+	if detectorTokenPatternHit(clean) {
+		d.addFinding("token_pattern")
+		return true
+	}
+	if d.opts.RedactPII && detectorPIIHit(clean) {
+		d.addFinding("pii_pattern")
+		return true
+	}
+	if detectorPlaceholderSuffixHit(clean) {
+		d.addFinding("placeholder_suffix")
+		return true
+	}
+	return false
+}
+
 func (d *residualDetector) scanJSONValue(v any, depth int) {
 	if d.done() {
+		return
+	}
+	if depth > maxResidualDetectorDepth {
+		d.addFinding("escape_depth_exceeded")
 		return
 	}
 	switch t := v.(type) {
@@ -689,8 +857,14 @@ func (d *residualDetector) scanJSONValue(v any, depth int) {
 			if d.done() {
 				return
 			}
+			if d.checkStringMaterial(key, depth+1) {
+				return
+			}
 			keyCompact := detectorCompactKey(key)
 			if keyCompact != "" && detectorSafeKeyCompact(keyCompact) {
+				// Allowlisted metadata key: skip key-based credential
+				// redaction, but still inspect its decoded value material.
+				d.scanJSONValue(val, depth+1)
 				continue
 			}
 			if detectorKeyHasCredential(keyCompact) {
@@ -698,6 +872,7 @@ func (d *residualDetector) scanJSONValue(v any, depth int) {
 					d.addFinding("json_credential_key")
 					return
 				}
+				d.scanJSONValue(val, depth+1)
 				continue
 			}
 			d.scanJSONValue(val, depth+1)
@@ -710,6 +885,9 @@ func (d *residualDetector) scanJSONValue(v any, depth int) {
 			d.scanJSONValue(item, depth+1)
 		}
 	case string:
+		if d.checkStringMaterial(t, depth+1) {
+			return
+		}
 		if detectorStringNeedsDeepScan(t) {
 			d.enqueue(t, depth+1)
 		}

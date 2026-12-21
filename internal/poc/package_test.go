@@ -153,6 +153,36 @@ func TestBuildPackageForVerifiedFindingRedactsSecrets(t *testing.T) {
 	require.True(t, foundReq)
 }
 
+func TestValidatePackageDecodedJSONSecretsAndEmbeddedFragments(t *testing.T) {
+	f := newPOCFixture(t, "print('PWNED')\n")
+	pkg, err := BuildPackage(f.ctx, f.deps, BuildInput{EngagementID: f.engID, RunID: f.runID, FindingID: f.fnd.ID, POCID: f.poc.ID, RedactPII: true})
+	require.NoError(t, err)
+	ledger := &ValidateLedger{FindingID: f.fnd.ID, POCID: f.poc.ID, ScriptArtifactID: f.poc.ScriptArtifactID, ExpectedCheckJSON: f.poc.ExpectedCheckJSON, FindingVerified: true}
+	require.Empty(t, ValidatePackage(pkg, ledger, f.red))
+	errorText := func(errs []error) string {
+		var b strings.Builder
+		for _, e := range errs {
+			b.WriteString(e.Error())
+			b.WriteByte('\n')
+		}
+		return b.String()
+	}
+	for _, tc := range decodedJSONSecretRepros {
+		bad := *pkg
+		bad.Files = append([]PackageFile{}, pkg.Files...)
+		for i := range bad.Files {
+			if bad.Files[i].Path == "poc.py" {
+				bad.Files[i].Data = []byte(tc.raw)
+				bad.Files[i].SHA256 = sha256Hex(bad.Files[i].Data)
+				bad.Files[i].Size = int64(len(bad.Files[i].Data))
+			}
+		}
+		errs := ValidatePackage(&bad, ledger, f.red)
+		require.NotEmpty(t, errs, tc.name)
+		require.Contains(t, errorText(errs), "secret or PII pattern", tc.name)
+	}
+}
+
 func TestPackagePathSafetyAndCaps(t *testing.T) {
 	big := strings.Repeat("A", 300*1024)
 	f := newPOCFixture(t, big)

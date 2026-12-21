@@ -468,11 +468,16 @@ func isCredentialFragmentStart(s string, pos int) bool {
 // breaks, backslashes/quotes/markers and opening/closing wrappers between
 // keyword fragments. There is no fixed byte-gap cap: scanning is linear over
 // skipped noise and bounded by the input length.
-func nextCredentialFragment(s string, from, lineEnd int) (nextPos int, nextContentEnd int, ok bool) {
+func nextCredentialFragment(s string, from, lineEnd int, check func(int) bool) (nextPos int, nextContentEnd int, ok bool) {
 	pos := from
 	curEnd := lineEnd
 	skipped := 0
+	steps := 0
 	for pos < len(s) {
+		steps++
+		if steps&0xFFF == 0 && check != nil && check(4096) {
+			return 0, 0, false
+		}
 		if pos == curEnd {
 			if !isLineBreakByte(s[pos]) {
 				break
@@ -520,8 +525,7 @@ func nextCredentialFragment(s string, from, lineEnd int) (nextPos int, nextConte
 	if skipped == 0 || !isCredentialFragmentStart(s, pos) {
 		return 0, 0, false
 	}
-	_, contentEnd, _ := lineBoundsContaining(s, pos)
-	return pos, contentEnd, true
+	return pos, curEnd, true
 }
 
 // parseCredentialToken scans one identifier token starting at start. It
@@ -530,11 +534,12 @@ func nextCredentialFragment(s string, from, lineEnd int) (nextPos int, nextConte
 // compound keys such as my_aws_access_key_id or myApiKey, reassembles
 // fragments split across escaped line breaks when they extend a keyword
 // prefix, and returns the matched keyword byte span.
-func parseCredentialToken(s string, start, lineEnd int, w *credentialCompactWindow) (end int, matched bool, kwStart int, header bool) {
+func parseCredentialToken(s string, start, lineEnd int, w *credentialCompactWindow, check func(int) bool) (end int, matched bool, kwStart int, header bool) {
 	pendingSep := true
 	prevLowerOrDigit := false
 	continuations := 0
 	i := start
+	steps := 0
 	var (
 		prevW       credentialCompactWindow
 		prevEnd     int
@@ -546,6 +551,10 @@ func parseCredentialToken(s string, start, lineEnd int, w *credentialCompactWind
 	for {
 	parseChars:
 		for i < lineEnd {
+			steps++
+			if steps&0xFFF == 0 && check != nil && check(4096) {
+				return i, false, 0, false
+			}
 			b := s[i]
 			if b < 0x80 {
 				switch {
@@ -627,7 +636,7 @@ func parseCredentialToken(s string, start, lineEnd int, w *credentialCompactWind
 		if continuations >= maxCredentialKeywordLen {
 			return end, matched, kwStart, header
 		}
-		nextPos, nextEnd, ok := nextCredentialFragment(s, i, lineEnd)
+		nextPos, nextEnd, ok := nextCredentialFragment(s, i, lineEnd, check)
 		if !ok {
 			return end, matched, kwStart, header
 		}
@@ -647,9 +656,14 @@ func parseCredentialToken(s string, start, lineEnd int, w *credentialCompactWind
 	}
 }
 
-func skipPhraseBoundary(s string, pos int) (int, bool) {
+func skipPhraseBoundary(s string, pos int, check func(int) bool) (int, bool) {
 	start := pos
+	steps := 0
 	for pos < len(s) {
+		steps++
+		if steps&0xFFF == 0 && check != nil && check(4096) {
+			return 0, false
+		}
 		b := s[pos]
 		if b < 0x80 {
 			if isLineBreakByte(b) || isInlineSpaceControlByte(b) || b == '\\' || b == '"' || b == '\'' ||
@@ -682,7 +696,7 @@ func skipPhraseBoundary(s string, pos int) (int, bool) {
 	return pos, true
 }
 
-func matchCredentialPhrase(s string, firstEnd int, firstCompact []byte) (end int, header bool, ok bool) {
+func matchCredentialPhrase(s string, firstEnd int, firstCompact []byte, check func(int) bool) (end int, header bool, ok bool) {
 	var combined [maxCredentialKeywordLen + 1]byte
 	if len(firstCompact) == 0 || len(firstCompact) > maxCredentialKeywordLen {
 		return 0, false, false
@@ -693,12 +707,14 @@ func matchCredentialPhrase(s string, firstEnd int, firstCompact []byte) (end int
 	bestOK := false
 	pos := firstEnd
 	for count := 2; count <= 4; count++ {
-		p, ok := skipPhraseBoundary(s, pos)
+		if check != nil && check(0) {
+			return 0, false, false
+		}
+		p, ok := skipPhraseBoundary(s, pos, check)
 		if !ok || p >= len(s) || !isCredentialFragmentStart(s, p) {
 			break
 		}
-		_, lineEnd, _ := lineBoundsContaining(s, p)
-		nextEnd := scanTokenEnd(s, p, lineEnd)
+		nextEnd := scanTokenEnd(s, p, len(s))
 		if nextEnd <= p {
 			break
 		}
@@ -725,9 +741,14 @@ func matchCredentialPhrase(s string, firstEnd int, firstCompact []byte) (end int
 // findNextCredentialKeyword finds the next credential keyword token at or after
 // from within [from, limit). Keyword fragments split across line breaks are
 // reassembled while their normalized prefix can still form a keyword.
-func findNextCredentialKeyword(s string, from, limit int) (credentialKeywordMatch, bool) {
+func findNextCredentialKeyword(s string, from, limit int, check func(int) bool) (credentialKeywordMatch, bool) {
 	i := from
+	iterations := 0
 	for i < limit {
+		iterations++
+		if iterations&0x3FF == 0 && check != nil && check(4096) {
+			return credentialKeywordMatch{}, false
+		}
 		b := s[i]
 		if b < 0x80 {
 			if !isTokenStartByte(b) {
@@ -746,14 +767,20 @@ func findNextCredentialKeyword(s string, from, limit int) (credentialKeywordMatc
 			}
 		}
 		var window credentialCompactWindow
-		end, matched, kwStart, header := parseCredentialToken(s, i, limit, &window)
+		end, matched, kwStart, header := parseCredentialToken(s, i, limit, &window, check)
+		if check != nil && check(0) {
+			return credentialKeywordMatch{}, false
+		}
 		if end <= i {
 			i++
 			continue
 		}
 		if !window.dropped && window.n > 0 && window.n <= maxCredentialKeywordLen && isPhraseFirstToken(window.buf[:window.n]) {
-			if pEnd, pHeader, ok := matchCredentialPhrase(s, end, window.buf[:window.n]); ok {
+			if pEnd, pHeader, ok := matchCredentialPhrase(s, end, window.buf[:window.n], check); ok {
 				return credentialKeywordMatch{start: i, end: pEnd, header: pHeader}, true
+			}
+			if check != nil && check(0) {
+				return credentialKeywordMatch{}, false
 			}
 		}
 		if matched {
@@ -931,7 +958,7 @@ func findLeadingSeparator(s string, lineStart, contentEnd int) (int, bool) {
 // value (scrub from the returned offset through line end). Structural JSON
 // closers and comma-separated quoted JSON object members are preserved so the
 // inner scanner can still redact sibling fields independently.
-func quotedTrailingScrubStart(s string, closeEnd, contentEnd int) (int, bool) {
+func quotedTrailingScrubStart(s string, closeEnd, contentEnd int, check func(int) bool) (int, bool) {
 	pos := closeEnd
 	for pos < contentEnd {
 		pos = skipSpacesTabs(s, pos, contentEnd)
@@ -951,7 +978,7 @@ func quotedTrailingScrubStart(s string, closeEnd, contentEnd int) (int, bool) {
 				return 0, false
 			}
 			if s[p] == '"' || s[p] == '\'' {
-				closePos, _, closed := findClosingQuote(s, p, 0)
+				closePos, _, closed := findClosingQuote(s, p, 0, check)
 				if closed {
 					after := skipSpacesTabs(s, closePos+1, contentEnd)
 					if after < contentEnd && s[after] == ':' {
@@ -995,10 +1022,15 @@ func quoteCloseFollowOK(s string, afterQuote int) bool {
 
 // findClosingQuote locates the closing quote of a quoted value, allowing
 // multiline values and matching escaped backslash layers around the delimiter.
-func findClosingQuote(s string, quotePos, openBs int) (closePos, closeBs int, closed bool) {
+func findClosingQuote(s string, quotePos, openBs int, check func(int) bool) (closePos, closeBs int, closed bool) {
 	q := s[quotePos]
 	bsRun := 0
+	steps := 0
 	for i := quotePos + 1; i < len(s); i++ {
+		steps++
+		if steps&0xFFF == 0 && check != nil && check(4096) {
+			return 0, 0, false
+		}
 		b := s[i]
 		if b == '\\' {
 			bsRun++
@@ -1053,23 +1085,45 @@ func (sc *credentialScanner) addEdit(start, end int) bool {
 	return false
 }
 
-func (sc *credentialScanner) findSeparatorAfterKeyword(kw credentialKeywordMatch) (credentialSeparator, bool) {
+func (sc *credentialScanner) findSeparatorAfterKeyword(kw credentialKeywordMatch, lineStart, contentEnd, nextLine int) (credentialSeparator, bool) {
 	s := sc.s
-	sepLineStart, contentEnd, nextLine := lineBoundsContaining(s, kw.end)
+	sepLineStart, sepContentEnd, sepNextLine := lineStart, contentEnd, nextLine
+	if kw.end > sepContentEnd {
+		sepLineStart = nextLine
+		if sepLineStart >= len(s) {
+			sepContentEnd, sepNextLine = len(s), len(s)
+		} else {
+			for sepLineStart < len(s) {
+				sepContentEnd, sepNextLine = lineBounds(s, sepLineStart)
+				if kw.end <= sepContentEnd || sepNextLine <= sepLineStart {
+					break
+				}
+				sepLineStart = sepNextLine
+			}
+			if sepLineStart >= len(s) {
+				sepContentEnd, sepNextLine = len(s), len(s)
+			}
+		}
+	}
 	pos := kw.end
-	for pos < contentEnd {
+	steps := 0
+	for pos < sepContentEnd {
+		steps++
+		if steps&0xFFF == 0 && sc.charge(4096) {
+			return credentialSeparator{}, false
+		}
 		if sc.expired {
 			return credentialSeparator{}, false
 		}
 		b := s[pos]
 		if b == ':' || b == '=' {
-			return credentialSeparator{pos: pos, lineStart: sepLineStart, contentEnd: contentEnd, nextLine: nextLine}, true
+			return credentialSeparator{pos: pos, lineStart: sepLineStart, contentEnd: sepContentEnd, nextLine: sepNextLine}, true
 		}
 		if b < 0x80 {
 			if isInlineSpaceControlByte(b) || b == '\\' || b == '"' || b == '\'' ||
 				b == '[' || b == '(' || b == '{' || b == ']' || b == ')' || b == '}' {
 				if b == '[' {
-					if n := matchRedactionMarkerFold(s, pos, contentEnd); n > 0 {
+					if n := matchRedactionMarkerFold(s, pos, sepContentEnd); n > 0 {
 						pos += n
 						continue
 					}
@@ -1079,7 +1133,7 @@ func (sc *credentialScanner) findSeparatorAfterKeyword(kw credentialKeywordMatch
 			}
 			return credentialSeparator{}, false
 		}
-		r, size := utf8.DecodeRuneInString(s[pos:contentEnd])
+		r, size := utf8.DecodeRuneInString(s[pos:sepContentEnd])
 		if r == utf8.RuneError && size == 1 {
 			pos++
 			continue
@@ -1090,7 +1144,7 @@ func (sc *credentialScanner) findSeparatorAfterKeyword(kw credentialKeywordMatch
 		}
 		return credentialSeparator{}, false
 	}
-	lookStart := nextLine
+	lookStart := sepNextLine
 	for lookStart < len(s) {
 		if sc.charge(1) {
 			return credentialSeparator{}, false
@@ -1157,7 +1211,7 @@ func (sc *credentialScanner) processValueAfterSeparator(sepPos, lineStart, conte
 	}
 	if q < contentEnd && (s[q] == '"' || s[q] == '\'') {
 		openBs := q - pos
-		closePos, closeBs, closed := findClosingQuote(s, q, openBs)
+		closePos, closeBs, closed := findClosingQuote(s, q, openBs, sc.charge)
 		if !closed {
 			openEnd := q + 1
 			if !isOnlyPlaceholderValue(s[openEnd:]) {
@@ -1169,11 +1223,15 @@ func (sc *credentialScanner) processValueAfterSeparator(sepPos, lineStart, conte
 		}
 		closeEnd := closePos + 1
 		closeStart := closePos - closeBs
-		closeLineStart, closeContentEnd, closeNextLine := lineBoundsContaining(s, closePos)
+		closeLineStart, closeContentEnd, closeNextLine := lineStart, contentEnd, nextLine
+		for closePos > closeContentEnd && closeNextLine > closeLineStart {
+			closeLineStart = closeNextLine
+			closeContentEnd, closeNextLine = lineBounds(s, closeLineStart)
+		}
 		hasTrailing := closeEnd < closeContentEnd
 		needScrubTrailing := false
 		if hasTrailing {
-			if scrubStart, needScrub := quotedTrailingScrubStart(s, closeEnd, closeContentEnd); needScrub {
+			if scrubStart, needScrub := quotedTrailingScrubStart(s, closeEnd, closeContentEnd, sc.charge); needScrub {
 				// Delimiter + suffix or header attributes after a quoted
 				// credential value belong to the same credential value; fail
 				// closed and scrub the whole value span through line end.
@@ -1214,11 +1272,11 @@ func (sc *credentialScanner) processValueAfterSeparator(sepPos, lineStart, conte
 func (sc *credentialScanner) lineStartsCredentialRecord(lineStart, contentEnd, nextLine int) bool {
 	cursor := lineStart
 	for cursor < contentEnd {
-		kw, ok := findNextCredentialKeyword(sc.s, cursor, contentEnd)
+		kw, ok := findNextCredentialKeyword(sc.s, cursor, contentEnd, sc.charge)
 		if !ok {
 			return false
 		}
-		if _, ok := sc.findSeparatorAfterKeyword(kw); ok {
+		if _, ok := sc.findSeparatorAfterKeyword(kw, lineStart, contentEnd, nextLine); ok {
 			return true
 		}
 		if kw.end > cursor {
@@ -1323,11 +1381,11 @@ func (sc *credentialScanner) scan() {
 			if sc.expired {
 				return
 			}
-			kw, ok := findNextCredentialKeyword(s, cursor, contentEnd)
+			kw, ok := findNextCredentialKeyword(s, cursor, contentEnd, sc.charge)
 			if !ok {
 				break
 			}
-			sep, sepOK := sc.findSeparatorAfterKeyword(kw)
+			sep, sepOK := sc.findSeparatorAfterKeyword(kw, lineStart, contentEnd, nextLine)
 			if !sepOK {
 				if kw.end > cursor {
 					cursor = kw.end

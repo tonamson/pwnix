@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"pwnix/internal/domain"
+	"pwnix/internal/poc"
 )
 
 func readProfileZip(t *testing.T, data []byte) map[string][]byte {
@@ -644,6 +645,69 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 		piiJoined.WriteByte('\n')
 	}
 	require.Contains(t, piiJoined.String(), "PII pattern detected")
+}
+
+func TestDecodedJSONEscapedSecretValidators(t *testing.T) {
+	f := seedProfileFixture(t)
+	opts := poc.SanitizeOptions{RedactPII: true}
+	variants := []struct {
+		name       string
+		raw        string
+		expectJSON bool
+	}{
+		{"json unicode vault secret", `{"note":"Sup3r\u0053ecret!"}`, true},
+		{"json unicode sk token", `{"note":"sk-abcdefg\u0068"}`, true},
+		{"json unicode email", `{"note":"alice\u0040example.com"}`, true},
+		{"json unicode aws key", `{"note":"AKIAABCDEFGHIJKLMN\u004fP"}`, true},
+		{"allowlisted key decoded vault secret", `{"secret_name":"Sup3r\u0053ecret!"}`, true},
+		{"nested array decoded vault secret", `{"items":["Sup3r\u0053ecret!"]}`, true},
+		{"embedded json unicode vault secret", `prefix {"note":"Sup3r\u0053ecret!"} suffix`, false},
+		{"embedded json unicode sk token", `prefix {"note":"sk-abcdefg\u0068"} suffix`, false},
+		{"escaped json layer unicode secret", `{\"note\":\"Sup3r\\u0053ecret!\"}`, false},
+	}
+	doc, ledger, err := BuildDocument(f.ctx, f.deps, BuildDocumentOptions{EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileBugBounty})
+	require.NoError(t, err)
+	rawDoc, err := json.Marshal(doc)
+	require.NoError(t, err)
+	for _, tc := range variants {
+		t.Run(tc.name, func(t *testing.T) {
+			require.True(t, poc.DetectResidualCredentialLeak([]byte(tc.raw), f.red, opts), tc.raw)
+			require.ErrorIs(t, validateExportEntry("report.json", []byte(tc.raw), f.red, true), ErrRedactionLeak, tc.raw)
+			clean, serr := scrubExportOutput([]byte(tc.raw), f.red, true)
+			if serr != nil {
+				require.ErrorIs(t, serr, poc.ErrResidualSecret, tc.name)
+			} else {
+				require.False(t, poc.DetectResidualCredentialLeak(clean, f.red, opts), string(clean))
+				require.NoError(t, validateExportEntry("report.json", clean, f.red, true), string(clean))
+				if tc.expectJSON {
+					require.True(t, json.Valid(clean), string(clean))
+				}
+				clean2, err2 := scrubExportOutput(clean, f.red, true)
+				require.NoError(t, err2)
+				require.Equal(t, string(clean), string(clean2))
+			}
+			var forged Document
+			require.NoError(t, json.Unmarshal(rawDoc, &forged))
+			forged.ground = doc.ground
+			forged.redactor = doc.redactor
+			set := false
+			for i := range forged.Findings {
+				if len(forged.Findings[i].Evidence) > 0 {
+					forged.Findings[i].Evidence[0].Excerpt = tc.raw
+					set = true
+					break
+				}
+			}
+			require.True(t, set)
+			var joined strings.Builder
+			for _, e := range ValidateDocument(&forged, ledger, f.red) {
+				joined.WriteString(e.Error())
+				joined.WriteByte('\n')
+			}
+			require.NotEmpty(t, joined.String(), tc.name)
+			require.Contains(t, joined.String(), "pattern detected", tc.name)
+		})
+	}
 }
 
 func TestExportProfileFileCapsAndUniqueFolderHelpers(t *testing.T) {

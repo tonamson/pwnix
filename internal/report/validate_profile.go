@@ -306,7 +306,7 @@ func ValidateDocument(doc *Document, ledger *Ledger, redactor *vault.Redactor) [
 		if redactor.RedactString(text) != text {
 			add("report: redaction leak detected")
 		}
-		if hasSecretPattern(text) {
+		if hasSecretPattern(text) || poc.DetectResidualCredentialLeak(raw, redactor, poc.SanitizeOptions{RedactPII: false}) {
 			add("report: secret pattern detected")
 		}
 		if !doc.allowPII && hasPIIPattern(text) {
