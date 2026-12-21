@@ -1,0 +1,9 @@
+[project]
+name = "src-fixture"
+version = "0.1.0"
+dependencies = [
+  "fastapi==0.110.0",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]

@@ -1,0 +1,4 @@
+dependencies {
+    implementation 'com.google.guava:guava:33.0.0-jre'
+    implementation("org.apache.commons:commons-lang3:3.14.0")
+}

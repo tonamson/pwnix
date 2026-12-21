@@ -1,0 +1,12 @@
+[package]
+name = "src-fixture"
+version = "0.1.0"
+license = "MIT"
+
+[dependencies]
+serde = "1.0.197"
+regex = { version = "1.10.3", license = "MIT" }
+tokio = { version = "1.36.0", features = ["full"] }
+
+[dev-dependencies]
+tempfile = "3.10.0"
