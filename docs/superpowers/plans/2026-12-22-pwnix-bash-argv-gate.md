@@ -1,6 +1,6 @@
 # Pwnix Gated Bash / Argv-Gate Tool Implementation Plan (ARTEX parity Priority 2)
 
-> **Status: DRAFT — AWAITING OPERATOR APPROVAL. Do NOT implement any code until the operator explicitly approves this plan.**
+> **Status: APPROVED by operator 2026-12-22. Decisions: (1) initial allowlist curl GET/HEAD only + openssl x509/s_client subset, no catch-all; (2) default-deny enablement via existing engagement allowed tools/pack, no new UI/global toggle in v1; (3) Go `pwnix-argv-runner` binary in `pwnix-sandbox-web:local` build context, no-shell structured plan execution; Docker live integration may skip with exact reason if dind/image build unavailable; (4) implement per TDD/Docker lock/independent review, no ARTEX code/deps.**
 >
 > **Constraint:** ARTEX is AGPL-3.0. Do not copy ARTEX code, dependencies, schemas, or tests. This plan implements the idea independently using Pwnix's existing manifest-pinned safety layers.
 >
