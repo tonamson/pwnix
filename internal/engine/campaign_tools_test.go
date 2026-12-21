@@ -213,7 +213,10 @@ func TestStartRunPlanLegacyEngagementUnchanged(t *testing.T) {
 	_, err = env.st.GetCampaignState(env.ctx, testEngagementID)
 	require.ErrorIs(t, err, store.ErrNotFound)
 
-	require.NoError(t, tools.RequestReport(env.ctx, runID))
+	{
+		_, reqErr := tools.RequestReport(env.ctx, runID, "bug_bounty", "en")
+		require.NoError(t, reqErr)
+	}
 	require.Equal(t, 1, jobKindCounts(t, env.harness)[JobKindReport])
 	require.Empty(t, env.eventsByKind(t, eventCampaignReportAuthorized))
 
@@ -222,7 +225,10 @@ func TestStartRunPlanLegacyEngagementUnchanged(t *testing.T) {
 		Origin: domain.OriginAPI, Status: domain.RunCompleted, ModelRoutingJSON: "{}", CreatedAt: *env.now,
 	}
 	require.NoError(t, env.st.CreateRun(env.ctx, terminal))
-	require.ErrorIs(t, tools.RequestReport(env.ctx, terminal.ID), store.ErrConflict)
+	require.ErrorIs(t, func() error {
+		_, reqErr := tools.RequestReport(env.ctx, terminal.ID, "bug_bounty", "en")
+		return reqErr
+	}(), store.ErrConflict)
 	require.Equal(t, 1, jobKindCounts(t, env.harness)[JobKindReport])
 }
 
@@ -416,7 +422,7 @@ func TestRequestReportCampaignConvergenceGate(t *testing.T) {
 		})
 		require.NoError(t, err)
 		tools := env.tools(eng.ID)
-		err = tools.RequestReport(env.ctx, run.ID)
+		_, err = tools.RequestReport(env.ctx, run.ID, "bug_bounty", "en")
 		require.Error(t, err)
 		require.ErrorIs(t, err, ErrCampaignReportBlocked)
 		require.Contains(t, err.Error(), "campaign_report_blocked")
@@ -441,7 +447,10 @@ func TestRequestReportCampaignConvergenceGate(t *testing.T) {
 		require.NoError(t, env.cov.UpdateStatus(env.ctx, eng.ID, item.ID, domain.CoverageVerified, "", "verified Sup3rSecret!", "verifier", nil, nil))
 		env.setState(t, eng.ID, domain.CampaignConverged)
 		tools := env.tools(eng.ID)
-		require.NoError(t, tools.RequestReport(env.ctx, run.ID))
+		{
+			_, reqErr := tools.RequestReport(env.ctx, run.ID, "bug_bounty", "en")
+			require.NoError(t, reqErr)
+		}
 		require.Equal(t, 1, jobKindCounts(t, env.harness)[JobKindReport])
 		require.NoError(t, env.st.VerifyEventChain(env.ctx))
 
@@ -472,7 +481,7 @@ func TestRequestReportCampaignConvergenceGate(t *testing.T) {
 			DedupeKey: "account_takeover_admin", Title: "admin ATO",
 		})
 		require.NoError(t, err)
-		err = env.tools(eng.ID).RequestReport(env.ctx, run.ID)
+		_, err = env.tools(eng.ID).RequestReport(env.ctx, run.ID, "bug_bounty", "en")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "campaign_report_blocked")
 		require.Contains(t, err.Error(), "impact_goal_open")
@@ -491,7 +500,7 @@ func TestRequestReportCampaignConvergenceGate(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.NoError(t, env.cov.UpdateStatus(env.ctx, eng.ID, item.ID, domain.CoverageVerified, "", "", "verifier", nil, nil))
-		err = env.tools(eng.ID).RequestReport(env.ctx, run.ID)
+		_, err = env.tools(eng.ID).RequestReport(env.ctx, run.ID, "bug_bounty", "en")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "campaign_report_blocked")
 		require.Contains(t, err.Error(), "not_converged")
@@ -515,7 +524,7 @@ func TestRequestReportCampaignConvergenceGate(t *testing.T) {
 		require.NoError(t, err)
 		state.WaiverJSON = `{"reason":"short","waived_at":"2026-12-20T12:00:00Z","waived_by":"operator","incomplete":true,"state":"iterating"}`
 		require.NoError(t, env.st.UpdateCampaignState(env.ctx, *state))
-		err = tools.RequestReport(env.ctx, run.ID)
+		_, err = tools.RequestReport(env.ctx, run.ID, "bug_bounty", "en")
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "campaign_report_blocked")
 		require.Contains(t, err.Error(), "waiver_invalid")
@@ -525,7 +534,10 @@ func TestRequestReportCampaignConvergenceGate(t *testing.T) {
 		state.WaiverJSON = "{}"
 		require.NoError(t, env.st.UpdateCampaignState(env.ctx, *state))
 		require.NoError(t, env.svc.WaiveReport(env.ctx, eng.ID, "owner accepts partial report due to time cap"))
-		require.NoError(t, tools.RequestReport(env.ctx, run.ID))
+		{
+			_, reqErr := tools.RequestReport(env.ctx, run.ID, "bug_bounty", "en")
+			require.NoError(t, reqErr)
+		}
 		require.Equal(t, 1, jobKindCounts(t, env.harness)[JobKindReport])
 		events := env.eventsByKind(t, eventCampaignReportAuthorized)
 		require.Len(t, events, 1)
@@ -559,7 +571,10 @@ func TestRequestReportCampaignConvergenceGate(t *testing.T) {
 		state.ConvergenceJSON = `{"audit_hash":"sha256:` + strings.Repeat("a", 64) + `","gaps":[{"kind":"impact_goal_capability_skip_unwaived","item_id":"` + item.ID + `","reason":"approved impact goal skip is not covered by an owner waiver/capability decision"}]}`
 		require.NoError(t, env.st.UpdateCampaignState(env.ctx, *state))
 		require.NoError(t, env.svc.WaiveReport(env.ctx, eng.ID, "owner accepts partial capability coverage"))
-		require.NoError(t, env.tools(eng.ID).RequestReport(env.ctx, run.ID))
+		{
+			_, reqErr := env.tools(eng.ID).RequestReport(env.ctx, run.ID, "bug_bounty", "en")
+			require.NoError(t, reqErr)
+		}
 		events := env.eventsByKind(t, eventCampaignReportAuthorized)
 		require.Len(t, events, 1)
 		var payload map[string]any
@@ -1416,14 +1431,17 @@ func TestRequestReportCampaignQueueFailureConsistency(t *testing.T) {
 	env.setState(t, eng.ID, domain.CampaignConverged)
 
 	env.eng.Queue = &failingQueue{err: errors.New("queue unavailable")}
-	err = env.tools(eng.ID).RequestReport(env.ctx, run.ID)
+	_, err = env.tools(eng.ID).RequestReport(env.ctx, run.ID, "bug_bounty", "en")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "queue unavailable")
 	require.Empty(t, env.eventsByKind(t, eventCampaignReportAuthorized))
 	require.Zero(t, jobKindCounts(t, env.harness)[JobKindReport])
 
 	env.eng.Queue = env.harness.q
-	require.NoError(t, env.tools(eng.ID).RequestReport(env.ctx, run.ID))
+	{
+		_, reqErr := env.tools(eng.ID).RequestReport(env.ctx, run.ID, "bug_bounty", "en")
+		require.NoError(t, reqErr)
+	}
 	require.Len(t, env.eventsByKind(t, eventCampaignReportAuthorized), 1)
 	require.Equal(t, 1, jobKindCounts(t, env.harness)[JobKindReport])
 	require.NoError(t, env.st.VerifyEventChain(env.ctx))

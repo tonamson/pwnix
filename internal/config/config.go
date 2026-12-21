@@ -109,6 +109,12 @@ type Config struct {
 	// passes required by the verification gate. Override with
 	// PWNIX_MIN_LAB_REPLAYS (default 1; must be >= 1).
 	MinLabReplays int
+	// ReportTimeout bounds U4 profile report render/build operations. Override
+	// with PWNIX_REPORT_TIMEOUT (default 30s; must be positive).
+	ReportTimeout time.Duration
+	// POCReplayTimeout is the default PoC replay timeout. Override with
+	// PWNIX_POC_REPLAY_TIMEOUT (default 120s; must be positive).
+	POCReplayTimeout time.Duration
 	// QEMUImageDir is the rtw-visible directory where runtime.QEMURuntime
 	// validates base qcow2 images (ImageDir/<ref>). Override with
 	// PWNIX_QEMU_IMAGE_DIR (default <DataDir>/vm-images). Operators must also
@@ -330,6 +336,14 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	reportTimeout, err := envPositiveDuration("PWNIX_REPORT_TIMEOUT", 30*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+	pocReplayTimeout, err := envPositiveDuration("PWNIX_POC_REPLAY_TIMEOUT", 120*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
 	qemuImageDir, err := resolveDataSubdir(abs, "PWNIX_QEMU_IMAGE_DIR", "vm-images")
 	if err != nil {
 		return Config{}, err
@@ -446,6 +460,8 @@ func Load() (Config, error) {
 		ServiceHealthInterval:       serviceHealthInterval,
 		ReconcileInterval:           reconcileInterval,
 		MinLabReplays:               int(minLabReplays),
+		ReportTimeout:               reportTimeout,
+		POCReplayTimeout:            pocReplayTimeout,
 		QEMUImageDir:                qemuImageDir,
 		QEMURunnerImage:             qemuRunnerImage,
 		QEMUDataVolume:              qemuDataVolume,

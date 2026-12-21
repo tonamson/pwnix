@@ -40,10 +40,12 @@ import (
 	"pwnix/internal/notify"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/playbooks"
+	"pwnix/internal/poc"
 	"pwnix/internal/policy"
 	"pwnix/internal/providers"
 	"pwnix/internal/queue"
 	"pwnix/internal/reaadapter"
+	"pwnix/internal/report"
 	"pwnix/internal/secrets"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
@@ -157,8 +159,6 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		logger = slog.Default()
 	}
 	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")}
-	redactor := vault.NewRedactor()
-	vaultSvc := &vault.Service{Store: st, Sealer: sealer, Redactor: redactor}
 	verifySvc := &verify.Service{Store: st, Now: time.Now, MinLabReplays: cfg.MinLabReplays}
 	approvalSvc := &approval.Service{Store: st, Now: time.Now}
 	capTracker := &policy.CapTracker{Store: st, Now: time.Now}
@@ -172,6 +172,27 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	}
 	logger.Info("playbook catalog synced", "created", syncResult.Created,
 		"updated", syncResult.Updated, "unchanged", syncResult.Unchanged)
+	redactor, err := vault.BuildRedactor(context.Background(), st, sealer)
+	if err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: build redactor: %w", err)
+	}
+	vaultSvc := &vault.Service{Store: st, Sealer: sealer, Redactor: redactor}
+	reportSvc, err := report.NewService(report.ServiceDeps{
+		Store: st, Artifacts: artStore, Verify: verifySvc, Redactor: redactor,
+		Approvals: approvalSvc, Now: time.Now, Narrator: nil, MaxTimeout: cfg.ReportTimeout,
+	})
+	if err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: report service: %w", err)
+	}
+	pocSvc, err := poc.NewService(poc.ServiceDeps{
+		Store: st, Artifacts: artStore, Verify: verifySvc, Redactor: redactor,
+		Approvals: approvalSvc, Executor: nil,
+		Scope: &poc.StoreScopeValidator{Store: st, Now: time.Now},
+		Now:   time.Now, DefaultTimeout: cfg.POCReplayTimeout, SandboxImageRef: "pwnix-sandbox-web:local",
+	})
+	if err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: poc service: %w", err)
+	}
 	kbSvc := kb.NewService(st, artStore, time.Now)
 	// rtd reads/settings/status and enqueues CVE auto-verification jobs; rtw
 	// owns the provider gateway, evidence fetcher, agents and actual work.
@@ -286,6 +307,8 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Vault:               vaultSvc,
 		Verify:              verifySvc,
 		Approvals:           approvalSvc,
+		Reports:             reportSvc,
+		POC:                 pocSvc,
 		Caps:                capTracker,
 		LogDir:              logDir,
 		PlatformArtifacts:   &platformapp.ArtifactService{Store: st, Artifacts: artStore},

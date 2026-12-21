@@ -37,9 +37,11 @@ import (
 	"pwnix/internal/labservice"
 	"pwnix/internal/oast"
 	"pwnix/internal/playbooks"
+	"pwnix/internal/poc"
 	"pwnix/internal/policy"
 	"pwnix/internal/providers"
 	"pwnix/internal/queue"
+	"pwnix/internal/report"
 	"pwnix/internal/runtime"
 	"pwnix/internal/services"
 	"pwnix/internal/store"
@@ -296,6 +298,11 @@ type Config struct {
 	// nil and TriggerSink is set, the engine wraps TriggerSink with
 	// Store/Now for validation and dedupe.
 	MilestoneSink *impactproof.MilestoneSink
+	// Reports is the U4 universal report service (deterministic in rtd;
+	// rtw wires the LLM narrator). Nil fails supervisor report requests closed.
+	Reports *report.Service
+	// POCs is the U4 PoC package/replay service. Nil fails poc_replay jobs closed.
+	POCs *poc.Service
 }
 
 // Engine is the durable run engine.
@@ -417,6 +424,10 @@ type Engine struct {
 	// MilestoneSink optionally supplies a preconfigured milestone sink;
 	// when nil TriggerSink is wrapped with Store/Now.
 	MilestoneSink *impactproof.MilestoneSink
+	// Reports is the U4 report service.
+	Reports *report.Service
+	// POCs is the U4 PoC package/replay service.
+	POCs *poc.Service
 
 	// stateMu serializes run/node durable state transitions (checkpoints,
 	// pause/stop/fail/finalize and control mutations) while parallel node
@@ -538,6 +549,8 @@ func New(cfg Config) *Engine {
 		Metrics:             cfg.Metrics,
 		TriggerSink:         cfg.TriggerSink,
 		MilestoneSink:       cfg.MilestoneSink,
+		Reports:             cfg.Reports,
+		POCs:                cfg.POCs,
 	}
 	if e.Metrics == nil {
 		e.Metrics = impactproof.NopMetrics{}

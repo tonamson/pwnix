@@ -806,12 +806,11 @@ func TestSupervisorOrchestrationTools(t *testing.T) {
 	}
 	require.True(t, proposalFound)
 
-	// request_report enqueued a report job.
-	reportJob := h.claimJob("test-worker")
-	require.Equal(t, JobKindReport, reportJob.Kind)
-	var rp ReportJobPayload
-	require.NoError(t, json.Unmarshal(reportJob.Payload, &rp))
-	require.Equal(t, run.ID, rp.RunID)
+	// request_report without a configured Reports service fails closed and
+	// does not enqueue the legacy M5 report job.
+	reportJob, claimErr := h.q.Claim(h.ctx, "test-worker", 30*time.Second)
+	require.NoError(t, claimErr)
+	require.Nil(t, reportJob)
 
 	// The tool results fed back to the model included the run status/nodes/case items.
 	secondCall := h.gw.snapshot()[1]

@@ -1,10 +1,16 @@
 package vault
 
 import (
+	"context"
+	"errors"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+
+	"pwnix/internal/domain"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 // RedactionMarker replaces every redacted value.
@@ -305,4 +311,58 @@ func (r *Redactor) redactChunk(s string) string {
 	flush()
 	b.WriteString(s[cursor:])
 	return b.String()
+}
+
+// BuildRedactor loads all active stored credential and loot secrets into a new
+// in-memory redactor. Values are decrypted transiently and never logged or
+// persisted; store/sealer/decrypt errors fail closed.
+func BuildRedactor(ctx context.Context, st *store.Store, sealer *secrets.Sealer) (*Redactor, error) {
+	if st == nil {
+		return nil, errors.New("vault: store is required to build redactor")
+	}
+	if sealer == nil {
+		return nil, errors.New("vault: sealer is required to build redactor")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	r := NewRedactor()
+	engagements, err := st.ListEngagements(ctx)
+	if err != nil {
+		return nil, errors.New("vault: list engagements for redactor failed")
+	}
+	for _, eng := range engagements {
+		creds, err := st.ListCredentialsByEngagement(ctx, eng.ID)
+		if err != nil {
+			return nil, errors.New("vault: list credentials for redactor failed")
+		}
+		for _, c := range creds {
+			if c.Status != domain.CredentialStatusActive || len(c.SecretEncrypted) == 0 {
+				continue
+			}
+			plain, err := sealer.Open(c.SecretEncrypted)
+			if err != nil {
+				return nil, errors.New("vault: open credential secret for redactor failed")
+			}
+			r.AddSecretBytes(plain)
+		}
+		loot, err := st.ListLootItemsByEngagement(ctx, eng.ID)
+		if err != nil {
+			return nil, errors.New("vault: list loot for redactor failed")
+		}
+		for _, item := range loot {
+			if len(item.SecretEncrypted) == 0 {
+				continue
+			}
+			plain, err := sealer.Open(item.SecretEncrypted)
+			if err != nil {
+				return nil, errors.New("vault: open loot secret for redactor failed")
+			}
+			r.AddSecretBytes(plain)
+		}
+	}
+	return r, nil
 }

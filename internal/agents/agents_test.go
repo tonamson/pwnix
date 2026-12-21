@@ -1140,9 +1140,12 @@ func (f *fakeSupervisorTools) ListCaseItems(ctx context.Context, runID string) (
 	return f.caseItems, f.caseErr
 }
 
-func (f *fakeSupervisorTools) RequestReport(ctx context.Context, runID string) error {
+func (f *fakeSupervisorTools) RequestReport(ctx context.Context, runID, profile, language string) (ReportSummary, error) {
 	f.reportCalls = append(f.reportCalls, runID)
-	return f.reportErr
+	if f.reportErr != nil {
+		return ReportSummary{}, f.reportErr
+	}
+	return ReportSummary{ReportRunID: "rr-1", RunID: runID, Profile: profile, Language: language, Summary: "summary", Link: "/reports?engagement_id=e&report_run_id=rr-1", Status: "rendered"}, nil
 }
 
 func (f *fakeSupervisorTools) ProposeRunControl(ctx context.Context, runID, action string) error {
@@ -1552,7 +1555,8 @@ func TestSupervisorDispatchesAllInternalTools(t *testing.T) {
 				assert.Equal(t, []string{"run-5"}, tools.reportCalls)
 				require.NotNil(t, res)
 				assert.False(t, res.IsError)
-				assert.Contains(t, res.Output, "requested")
+				assert.Contains(t, res.Output, "rendered")
+				assert.Contains(t, res.Output, "bug_bounty")
 			},
 		},
 		{

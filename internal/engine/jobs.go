@@ -10,12 +10,15 @@ import (
 	"sync/atomic"
 	"time"
 
+	"net/url"
+
 	"github.com/google/uuid"
 
 	"pwnix/internal/agents"
 	"pwnix/internal/attackkb"
 	"pwnix/internal/domain"
 	"pwnix/internal/queue"
+	"pwnix/internal/report"
 	"pwnix/internal/store"
 )
 
@@ -428,6 +431,12 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 			return fmt.Errorf("engine: decode crypto_proof job payload: %w", err)
 		}
 		return e.executeCryptoProofJob(ctx, p)
+	case JobKindPOCReplay:
+		p, err := decodePOCReplayJobPayload(job.Payload)
+		if err != nil {
+			return err
+		}
+		return e.ExecutePOCReplay(ctx, p)
 	default:
 		return fmt.Errorf("engine: unknown job kind %q", job.Kind)
 	}
@@ -855,24 +864,65 @@ func (t *supervisorTools) ListCaseItems(ctx context.Context, runID string) ([]do
 	return t.engine.Store.ListCaseItemsByRun(ctx, run.ID)
 }
 
-func (t *supervisorTools) RequestReport(ctx context.Context, runID string) error {
+func (t *supervisorTools) RequestReport(ctx context.Context, runID, profile, language string) (agents.ReportSummary, error) {
 	run, err := t.authorizeRun(ctx, agents.ToolRequestReport, runID)
 	if err != nil {
-		return err
+		return agents.ReportSummary{}, err
+	}
+	if strings.TrimSpace(profile) == "" {
+		profile = string(domain.DefaultReportProfile)
+	}
+	if strings.TrimSpace(language) == "" {
+		language = string(domain.DefaultReportLanguage)
+	}
+	prof := domain.ReportProfile(strings.TrimSpace(profile))
+	if !prof.Valid() {
+		return agents.ReportSummary{}, errors.New("engine: request_report invalid profile")
+	}
+	lang := strings.TrimSpace(language)
+	if lang != "en" && lang != "vi" {
+		return agents.ReportSummary{}, errors.New("engine: request_report invalid language")
 	}
 	state, err := t.engine.Store.GetCampaignState(ctx, run.EngagementID)
 	if err == nil {
-		return t.requestCampaignReport(ctx, run, state)
+		if err := t.requestCampaignReport(ctx, run, state); err != nil {
+			return agents.ReportSummary{}, err
+		}
+		link := "/reports?engagement_id=" + url.QueryEscape(run.EngagementID) + "&run_id=" + url.QueryEscape(run.ID)
+		t.engine.appendEvent(ctx, &run.ID, "", "report_requested", domain.EventActorSupervisor, t.threadID, map[string]any{
+			"run_id": run.ID, "report_run_id": "", "profile": string(prof), "language": lang,
+		})
+		return agents.ReportSummary{
+			RunID: run.ID, Profile: string(prof), Language: lang, Link: link, Status: "requested",
+		}, nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {
-		return err
+		return agents.ReportSummary{}, err
 	}
-	// Legacy engagements without campaign state keep the existing report path.
 	if isTerminalRun(run.Status) {
-		return fmt.Errorf("%w: run %s is %s and cannot create a report", store.ErrConflict, run.ID, run.Status)
+		return agents.ReportSummary{}, fmt.Errorf("%w: run %s is %s and cannot create a report", store.ErrConflict, run.ID, run.Status)
 	}
-	_, err = t.engine.EnqueueReport(ctx, run.ID)
-	return err
+	if t.engine.Reports == nil {
+		return agents.ReportSummary{}, errors.New("engine: report service is not configured")
+	}
+	res, err := t.engine.Reports.RenderProfileReport(ctx, report.RenderRequest{
+		EngagementID: run.EngagementID, RunID: run.ID, Profile: prof, Language: lang,
+		RequireNarrative: true, Persist: true,
+	})
+	if err != nil {
+		return agents.ReportSummary{}, err
+	}
+	if res.ReportRun == nil {
+		return agents.ReportSummary{}, errors.New("engine: report service returned no report run")
+	}
+	t.engine.appendEvent(ctx, &run.ID, "", "report_requested", domain.EventActorSupervisor, t.threadID, map[string]any{
+		"run_id": run.ID, "report_run_id": res.ReportRun.ID, "profile": string(prof), "language": lang,
+	})
+	link := "/reports?engagement_id=" + url.QueryEscape(run.EngagementID) + "&report_run_id=" + url.QueryEscape(res.ReportRun.ID)
+	return agents.ReportSummary{
+		ReportRunID: res.ReportRun.ID, RunID: run.ID, Profile: string(prof), Language: lang,
+		Summary: res.Summary, Link: link, Status: "rendered",
+	}, nil
 }
 
 func (t *supervisorTools) ProposeRunControl(ctx context.Context, runID, action string) error {
