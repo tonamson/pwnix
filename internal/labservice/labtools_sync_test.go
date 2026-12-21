@@ -79,10 +79,11 @@ func TestDescriptorImageAvailabilitySyncWithLabToolsRegistry(t *testing.T) {
 		require.True(t, skipped, name)
 		require.Equal(t, skip.Reason, d.UnavailableReason, name)
 	}
-	// Responder wrapper/payload are absent from the verified tools image spec.
+	// U3 extended the canonical tools image with the bounded Responder wrapper
+	// while the legacy M7 descriptor remains unavailable for its own adapter.
 	toolsSpec, ok := sandbox.LookupToolImage(phase3.ImageLabTools)
 	require.True(t, ok)
-	require.NotContains(t, toolsSpec.BuildFiles, "lab-tools/rt-responder")
+	require.Contains(t, toolsSpec.BuildFiles, "lab-tools/rt-responder")
 	_, manifestPresent := toolcatalog.Get("responder_action")
 	require.False(t, manifestPresent, "Responder must not be registered as a manifest")
 }

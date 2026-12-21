@@ -1,0 +1,10 @@
+{
+  "tool": "sharphound-json",
+  "domain": "corp.example",
+  "collection": "All",
+  "status": "completed",
+  "counts": {"users": 42, "groups": 17, "computers": 9, "domains": 1, "ous": 5, "gpos": 2},
+  "files": ["users.json", "groups.json", "computers.json"],
+  "errors": [],
+  "actions": ["collect"]
+}

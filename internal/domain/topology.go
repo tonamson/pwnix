@@ -96,15 +96,16 @@ func (z SegmentZone) Valid() bool {
 type SegmentProfile string
 
 const (
-	SegmentProfileInternal SegmentProfile = "internal"
-	SegmentProfileProxy    SegmentProfile = "proxy"
-	SegmentProfileL3       SegmentProfile = "l3"
-	SegmentProfileL2       SegmentProfile = "l2"
+	SegmentProfileInternal   SegmentProfile = "internal"
+	SegmentProfileProxy      SegmentProfile = "proxy"
+	SegmentProfileL3         SegmentProfile = "l3"
+	SegmentProfileL2         SegmentProfile = "l2"
+	SegmentProfileLabWindows SegmentProfile = "lab-windows"
 )
 
 func (p SegmentProfile) Valid() bool {
 	switch p {
-	case SegmentProfileInternal, SegmentProfileProxy, SegmentProfileL3, SegmentProfileL2:
+	case SegmentProfileInternal, SegmentProfileProxy, SegmentProfileL3, SegmentProfileL2, SegmentProfileLabWindows:
 		return true
 	}
 	return false
@@ -165,11 +166,14 @@ const (
 	AssetCIDR          AssetKind = "cidr"
 	AssetCloudResource AssetKind = "cloud_resource"
 	AssetRepo          AssetKind = "repo"
+	// AssetVM identifies a VM-backed lab asset (for example the U3 QEMU
+	// Windows VM registered on the isolated lab-windows segment).
+	AssetVM AssetKind = "vm"
 )
 
 func (k AssetKind) Valid() bool {
 	switch k {
-	case AssetHost, AssetDomain, AssetURL, AssetIP, AssetCIDR, AssetCloudResource, AssetRepo:
+	case AssetHost, AssetDomain, AssetURL, AssetIP, AssetCIDR, AssetCloudResource, AssetRepo, AssetVM:
 		return true
 	}
 	return false

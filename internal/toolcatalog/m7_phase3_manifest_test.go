@@ -18,13 +18,14 @@ func TestM7Phase3Phase3ManifestCoverageAndSkips(t *testing.T) {
 	for _, name := range names {
 		m, present := Get(name)
 		reason, skipped := phase3.SkipReasonForManifest(name)
-		if skipped {
-			require.False(t, present, "skipped manifest %s must be omitted from the embedded catalog", name)
-			require.True(t, strings.TrimSpace(reason) != "", name)
+		if present {
+			// U3 extends M7 rubeus_action/mimikatz_action manifests in place;
+			// legacy skip metadata remains for M7 descriptor/API compatibility.
+			require.NoError(t, Validate(m), name)
 			continue
 		}
-		require.True(t, present, "manifest %s must be present or documented in the skip list", name)
-		require.NoError(t, Validate(m), name)
+		require.True(t, skipped, "absent manifest %s must be documented in the skip list", name)
+		require.True(t, strings.TrimSpace(reason) != "", name)
 	}
 	// atomic_run is backed by the verified pwnix-lab-tools:local image and must
 	// always be present.
@@ -125,30 +126,31 @@ func TestM7Phase3OptionalManifestContracts(t *testing.T) {
 		class, risk, approval                   string
 		network, labProfile                     string
 		roles                                   []string
+		labOnly                                 bool
 	}{
 		"metasploit_run": {
 			image: "pwnix-lab-tools:local", binary: "/usr/local/bin/pwnix-msf",
 			license: "BSD-3-Clause", licenseContains: "rapid7/metasploit-framework",
 			class: "phase3", risk: "high", approval: "exploit",
-			network: "lab_isolated", labProfile: "lab-isolated", roles: []string{"exploit"},
+			network: "lab_isolated", labProfile: "lab-isolated", roles: []string{"exploit"}, labOnly: true,
 		},
 		"hashcat_crack": {
 			image: "pwnix-lab-tools:local", binary: "/usr/local/bin/rt-hashcat",
 			license: "MIT", licenseContains: "hashcat/hashcat",
 			class: "phase3", risk: "high", approval: "exploit",
-			network: "offline", labProfile: "lab-isolated", roles: []string{"exploit"},
+			network: "offline", labProfile: "lab-isolated", roles: []string{"exploit"}, labOnly: true,
 		},
 		"rubeus_action": {
 			image: "pwnix-lab-wine:local", binary: "/usr/local/bin/rt-rubeus",
 			license: "BSD-3-Clause", licenseContains: "GhostPack/Rubeus",
 			class: "windows_native", risk: "high", approval: "credential_dump",
-			network: "lab_windows", labProfile: "lab-windows", roles: []string{"exploit"},
+			network: "lab_windows", labProfile: "lab-windows", roles: []string{"exploit"}, labOnly: false,
 		},
 		"mimikatz_action": {
 			image: "pwnix-lab-wine:local", binary: "/usr/local/bin/rt-mimikatz",
 			license: "CC-BY-4.0", licenseContains: "gentilkiwi/mimikatz",
 			class: "windows_native", risk: "critical", approval: "credential_dump",
-			network: "lab_windows", labProfile: "lab-windows", roles: []string{"exploit"},
+			network: "lab_windows", labProfile: "lab-windows", roles: []string{"exploit"}, labOnly: false,
 		},
 	}
 	for name, want := range contracts {
@@ -168,7 +170,7 @@ func TestM7Phase3OptionalManifestContracts(t *testing.T) {
 		require.Equal(t, want.approval, m.ApprovalClass, name)
 		require.Equal(t, want.network, m.NetworkMode, name)
 		require.Equal(t, want.labProfile, m.LabProfile, name)
-		require.True(t, m.LabOnly, name)
+		require.Equal(t, want.labOnly, m.LabOnly, name)
 		require.True(t, m.RequiresApproval, name)
 		require.Equal(t, want.roles, m.AllowedRoles, name)
 		require.Equal(t, "phase3", m.Pack, name)
@@ -378,7 +380,7 @@ func TestM7Phase3MetasploitManifestExact(t *testing.T) {
 	var schemaObj map[string]any
 	require.NoError(t, json.Unmarshal(m.InputSchema, &schemaObj))
 	props := schemaObj["properties"].(map[string]any)
-	require.ElementsMatch(t, []string{"module_id", "target", "options", "timeout_s"}, mapKeysAny(props))
+	require.ElementsMatch(t, []string{"module_id", "target", "options", "credential_ref", "timeout_s"}, mapKeysAny(props))
 	require.ElementsMatch(t, []any{"module_id", "target"}, schemaObj["required"])
 	var moduleEnum []string
 	for _, v := range props["module_id"].(map[string]any)["enum"].([]any) {

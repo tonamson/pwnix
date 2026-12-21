@@ -33,6 +33,22 @@ Commands:
   down      Stop/remove only the qemu-windows container (requires PWNIX_LAB_WINDOWS_LIVE=1)
   help      Show this help
 
+U3 Windows-native integration (Rubeus, Mimikatz, SharpHound):
+  - rtw creates the isolated internal dind network rt-labwin-<engagementID>
+    (no host ports, no host/control/dind-net attachment) and attaches the QEMU
+    Windows runner at a static RunnerIP. WinRM listens only at RunnerIP:5985
+    inside that internal network; QEMU forwards TCP 5985 inside the runner
+    container only (-netdev user,id=n0,hostfwd=tcp:0.0.0.0:5985-:5985) and
+    never publishes a host port.
+  - services.EnsureWindowsVMTopology registers segment lab-windows-<engagement>
+    and asset qemu-windows (kind vm, address RunnerIP, winrm_port 5985) plus an
+    explicit scope rule for RunnerIP:5985. internal/winrm rejects any target
+    that does not match that registered asset in environment=lab.
+  - Windows-native tool runs require shared step-up approvals and caps; the
+    helper image pwnix-lab-wine:local is built lazily via dind (no host fallback).
+    Live validation is gated by PWNIX_LAB_WINDOWS_LIVE=1; skipped checks report
+    SKIP with the reason and never fake success.
+
 Required volume contents:
   windows.qcow2          operator-supplied Windows base image (never bundled)
   windows.qcow2.sha256   `sha256sum` line for the image

@@ -97,3 +97,50 @@ func (m *Manager) EnsureL2Segment(ctx context.Context, engagementID, segmentID s
 	}
 	return networkID, nil
 }
+
+// EnsureL2Network implements the Task 1 L2Provider seam over EnsureL2Segment.
+// L2 networks are lab-only; production callers fail closed in EnsureL2Segment.
+func (m *Manager) EnsureL2Network(ctx context.Context, engagementID, segmentID string) (string, error) {
+	return m.EnsureL2Segment(ctx, engagementID, segmentID, domain.EnvironmentLab)
+}
+
+// RemoveL2Network is an alias for RemoveL2Segment.
+func (m *Manager) RemoveL2Network(ctx context.Context, engagementID, segmentID string) error {
+	return m.RemoveL2Segment(ctx, engagementID, segmentID)
+}
+
+// RemoveL2Segment removes the deterministic isolated L2 segment network if it
+// exists. Missing networks are treated as already removed (idempotent). It
+// never removes networks that do not carry the exact L2 engagement/segment/
+// profile labels.
+func (m *Manager) RemoveL2Segment(ctx context.Context, engagementID, segmentID string) error {
+	if !l3ProvisionEngagementPattern.MatchString(engagementID) {
+		return fmt.Errorf("sandbox: invalid engagement id %q for L2 segment removal", engagementID)
+	}
+	if !segmentIDPattern.MatchString(segmentID) {
+		return fmt.Errorf("sandbox: invalid segment id %q for L2 segment removal", segmentID)
+	}
+	engine, err := m.requireEngine()
+	if err != nil {
+		return err
+	}
+	name := l2NetworkName(engagementID, segmentID)
+	m.l3Mu.Lock()
+	defer m.l3Mu.Unlock()
+	existing, exists, err := engine.NetworkInspectInfo(ctx, name)
+	if err != nil {
+		return fmt.Errorf("inspect L2 segment network %q: %w", name, err)
+	}
+	if !exists {
+		return nil
+	}
+	if existing.Labels["rt.profile"] != "l2" ||
+		existing.Labels["rt.engagement"] != engagementID ||
+		existing.Labels["rt.segment"] != segmentID {
+		return fmt.Errorf("sandbox: network %q exists but is not the L2 network for engagement %q segment %q", name, engagementID, segmentID)
+	}
+	if err := engine.NetworkRemove(ctx, name); err != nil {
+		return fmt.Errorf("remove L2 segment network %q: %w", name, err)
+	}
+	return nil
+}

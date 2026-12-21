@@ -212,6 +212,17 @@ func handlePivotRoute(ctx context.Context, ac *actionContext) (map[string]any, e
 		}
 		ac.appendRoute(route)
 		ac.recordTechnique("T1572", "Protocol Tunneling", "success")
+		_ = ac.m.appendEvent(ctx, ac.session, "pivot_route_added", map[string]any{
+			"engagement_id": ac.session.EngagementID, "session_id": ac.session.ID,
+			"service_profile": ac.profile.Name, "from_segment_id": route.FromSegmentID,
+			"to_segment_id": route.ToSegmentID, "cidr": route.CIDR, "port": route.Port,
+			"protocol": route.Protocol, "snapshot_version": version,
+		})
+		_ = ac.m.appendEvent(ctx, ac.session, "network_flow", map[string]any{
+			"engagement_id": ac.session.EngagementID, "segment": toSeg.ID,
+			"dst_ip": route.CIDR, "dst_port": fmt.Sprint(route.Port), "protocol": route.Protocol,
+			"action": "allow", "reason": "pivot_route_added", "session_id": ac.session.ID,
+		})
 		return map[string]any{"op": "add", "route": route, "snapshot_version": version}, nil
 	}
 	filtered := segPol.Allow[:0]
@@ -227,6 +238,12 @@ func handlePivotRoute(ctx context.Context, ac *actionContext) (map[string]any, e
 	}
 	ac.removeRoute(route)
 	ac.recordTechnique("T1572", "Protocol Tunneling", "success")
+	_ = ac.m.appendEvent(ctx, ac.session, "pivot_route_removed", map[string]any{
+		"engagement_id": ac.session.EngagementID, "session_id": ac.session.ID,
+		"service_profile": ac.profile.Name, "from_segment_id": route.FromSegmentID,
+		"to_segment_id": route.ToSegmentID, "cidr": route.CIDR, "port": route.Port,
+		"protocol": route.Protocol, "snapshot_version": version,
+	})
 	return map[string]any{"op": "remove", "route": route, "snapshot_version": version}, nil
 }
 

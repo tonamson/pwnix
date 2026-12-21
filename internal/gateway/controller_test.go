@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/rtnet"
 	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 type fakeRTNet struct {
@@ -253,4 +255,296 @@ func TestGatewayControllerDrainAuditCursorAndFailure(t *testing.T) {
 	failed, err := st.ListEventsFiltered(ctx, store.EventFilter{Kind: "l3_audit_read_failed"})
 	require.NoError(t, err)
 	require.NotEmpty(t, failed)
+}
+
+type gatewayAdminFake struct {
+	mu        sync.Mutex
+	snapshots []rtnet.PolicySnapshot
+	version   int64
+	failNext  bool
+	failAudit bool
+	audit     []rtnet.AuditEntry
+	nextSeq   int64
+	since     []int64
+}
+
+func (f *gatewayAdminFake) handler(t *testing.T) http.Handler {
+	t.Helper()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/admin/policy":
+			if f.failNext {
+				f.failNext = false
+				http.Error(w, "push failed", http.StatusInternalServerError)
+				return
+			}
+			var snap rtnet.PolicySnapshot
+			if err := json.NewDecoder(r.Body).Decode(&snap); err != nil {
+				http.Error(w, "bad snapshot", http.StatusBadRequest)
+				return
+			}
+			if err := rtnet.ValidateSnapshot(snap); err != nil {
+				http.Error(w, "invalid snapshot: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+			if snap.Version <= f.version {
+				http.Error(w, "version conflict", http.StatusConflict)
+				return
+			}
+			f.version = snap.Version
+			f.snapshots = append(f.snapshots, snap)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]int64{"version": f.version})
+		case r.Method == http.MethodGet && r.URL.Path == "/admin/audit":
+			var since int64
+			_, _ = strings.CutPrefix(r.URL.Query().Get("since"), "")
+			_ = json.Unmarshal([]byte(r.URL.Query().Get("since")), &since)
+			f.since = append(f.since, since)
+			if f.failAudit {
+				http.Error(w, "audit failed", http.StatusInternalServerError)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"entries": f.audit, "next_seq": f.nextSeq})
+		default:
+			http.NotFound(w, r)
+		}
+	})
+}
+
+func newGatewayWS2Fixture(t *testing.T) (*store.Store, *gatewayAdminFake, *httptest.Server, *Controller) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "gw.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
+	for _, id := range []string{"eng-a", "eng-b"} {
+		require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{
+			ID: id, Name: id, Status: domain.EngagementActive,
+			ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now,
+		}))
+	}
+	fake := &gatewayAdminFake{}
+	srv := httptest.NewServer(fake.handler(t))
+	t.Cleanup(srv.Close)
+	c := &Controller{
+		Store: st, Admin: rtnet.NewAdminClient(srv.URL, "tok", srv.Client()),
+		Redactor: vault.NewRedactor(), Now: func() time.Time { return now },
+	}
+	return st, fake, srv, c
+}
+
+func segPol(engagementID, segmentID, name, cidr string, allow []rtnet.AllowRule) SegmentPolicy {
+	return SegmentPolicy{
+		EngagementID: engagementID, SegmentID: segmentID, SegmentName: name, SegmentCIDR: cidr,
+		Allow: allow, Exclude: []string{}, DNSAllow: []string{},
+	}
+}
+
+func TestGatewayControllerMultiSegmentPersistenceAndRestart(t *testing.T) {
+	ctx := context.Background()
+	st, fake, _, c := newGatewayWS2Fixture(t)
+	allow1 := []rtnet.AllowRule{{CIDR: "10.10.0.0/24", Port: "445", Protocol: "tcp"}}
+	allow2 := []rtnet.AllowRule{{CIDR: "10.20.0.0/24", Port: "443", Protocol: "tcp"}}
+
+	v1, err := c.PushSegment(ctx, segPol("eng-a", "seg-1", "rt-lab-a1", "10.10.0.0/24", allow1))
+	require.NoError(t, err)
+	require.Equal(t, int64(1), v1)
+	v2, err := c.PushSegment(ctx, segPol("eng-a", "seg-2", "rt-lab-a2", "10.20.0.0/24", allow2))
+	require.NoError(t, err)
+	require.Equal(t, int64(2), v2)
+	v3, err := c.PushSegment(ctx, segPol("eng-b", "seg-1", "rt-lab-b1", "10.30.0.0/24", nil))
+	require.NoError(t, err)
+	require.Equal(t, int64(3), v3)
+
+	// Every push includes the complete merged snapshot with all engagements
+	// and segments preserved (no clobbering).
+	require.Len(t, fake.snapshots, 3)
+	last := fake.snapshots[len(fake.snapshots)-1]
+	require.Equal(t, int64(3), last.Version)
+	require.Len(t, last.Engagements, 2)
+	a := last.Engagements["eng-a"]
+	require.Len(t, a.Segments, 2)
+	require.Equal(t, []rtnet.AllowRule{allow1[0]}, a.Segments["seg-1"].Allow)
+	require.Equal(t, []rtnet.AllowRule{allow2[0]}, a.Segments["seg-2"].Allow)
+	b := last.Engagements["eng-b"]
+	require.Len(t, b.Segments, 1)
+	require.Equal(t, "rt-lab-b1", b.Segments["seg-1"].SegmentName)
+
+	// Concurrent pushes for independent engagement/segments serialize and
+	// preserve every policy.
+	var wg sync.WaitGroup
+	errs := make([]error, 4)
+	policies := []SegmentPolicy{
+		segPol("eng-a", "seg-1", "rt-lab-a1", "10.10.0.0/24", allow1),
+		segPol("eng-a", "seg-2", "rt-lab-a2", "10.20.0.0/24", allow2),
+		segPol("eng-b", "seg-1", "rt-lab-b1", "10.30.0.0/24", nil),
+		segPol("eng-b", "seg-2", "rt-lab-b2", "10.31.0.0/24", []rtnet.AllowRule{{CIDR: "10.31.0.0/24", Port: "8080", Protocol: "udp"}}),
+	}
+	for i, p := range policies {
+		wg.Add(1)
+		go func(i int, p SegmentPolicy) {
+			defer wg.Done()
+			_, errs[i] = c.PushSegment(ctx, p)
+		}(i, p)
+	}
+	wg.Wait()
+	for i, err := range errs {
+		require.NoError(t, err, i)
+	}
+	all, err := st.ListRTNetSegmentPolicies(ctx)
+	require.NoError(t, err)
+	require.Len(t, all, 4)
+	final := fake.snapshots[len(fake.snapshots)-1]
+	require.Len(t, final.Engagements["eng-a"].Segments, 2)
+	require.Len(t, final.Engagements["eng-b"].Segments, 2)
+
+	// Push failure leaves stored policies/version intact and last-good snapshot
+	// authoritative.
+	beforeRows, err := st.ListRTNetSegmentPolicies(ctx)
+	require.NoError(t, err)
+	beforeSnaps := len(fake.snapshots)
+	fake.failNext = true
+	_, err = c.PushSegment(ctx, segPol("eng-a", "seg-1", "rt-lab-a1", "10.10.0.0/24", nil))
+	require.Error(t, err)
+	afterRows, err := st.ListRTNetSegmentPolicies(ctx)
+	require.NoError(t, err)
+	require.Equal(t, len(beforeRows), len(afterRows))
+	require.Len(t, fake.snapshots, beforeSnaps)
+	row, err := st.GetRTNetSegmentPolicy(ctx, "eng-a", "seg-1")
+	require.NoError(t, err)
+	require.Equal(t, []rtnet.AllowRule{allow1[0]}, func() []rtnet.AllowRule {
+		var stored SegmentPolicy
+		require.NoError(t, json.Unmarshal([]byte(row.PolicyJSON), &stored))
+		return stored.Allow
+	}())
+
+	// Restart/reload from DB preserves policies and version continuity.
+	c2 := &Controller{Store: st, Admin: c.Admin, Redactor: vault.NewRedactor(), Now: c.Now}
+	vNext, err := c2.PushSegment(ctx, segPol("eng-b", "seg-2", "rt-lab-b2", "10.31.0.0/24", nil))
+	require.NoError(t, err)
+	require.Greater(t, vNext, int64(4))
+	require.Len(t, fake.snapshots[len(fake.snapshots)-1].Engagements, 2)
+
+	// RemoveSegment removes only the requested segment and pushes a merged
+	// snapshot; removing the final segment clears allow rules without stale
+	// live allow entries.
+	_, err = c2.RemoveSegment(ctx, "eng-a", "seg-2")
+	require.NoError(t, err)
+	snap := fake.snapshots[len(fake.snapshots)-1]
+	_, hasA2 := snap.Engagements["eng-a"].Segments["seg-2"]
+	require.False(t, hasA2)
+	require.Contains(t, snap.Engagements["eng-a"].Segments, "seg-1")
+	require.Contains(t, snap.Engagements["eng-b"].Segments, "seg-1")
+
+	_, err = c2.RemoveSegment(ctx, "eng-b", "seg-1")
+	require.NoError(t, err)
+	_, err = c2.RemoveSegment(ctx, "eng-b", "seg-2")
+	require.NoError(t, err)
+	// Now only eng-a:seg-1 remains; remove it -> cleared allow snapshot.
+	_, err = c2.RemoveSegment(ctx, "eng-a", "seg-1")
+	require.NoError(t, err)
+	finalClear := fake.snapshots[len(fake.snapshots)-1]
+	require.Empty(t, finalClear.Engagements["eng-a"].Segments["seg-1"].Allow)
+	all, err = st.ListRTNetSegmentPolicies(ctx)
+	require.NoError(t, err)
+	require.Empty(t, all)
+	_, err = c2.RemoveSegment(ctx, "eng-a", "seg-1")
+	require.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestGatewayControllerValidationAndErrors(t *testing.T) {
+	ctx := context.Background()
+	_, fake, _, c := newGatewayWS2Fixture(t)
+	for _, tc := range []struct {
+		name string
+		p    SegmentPolicy
+	}{
+		{"invalid engagement id", segPol("eng/a", "seg-1", "n", "10.10.0.0/24", nil)},
+		{"invalid segment id", segPol("eng-a", "seg 1", "n", "10.10.0.0/24", nil)},
+		{"missing name", segPol("eng-a", "seg-1", "", "10.10.0.0/24", nil)},
+		{"missing cidr", segPol("eng-a", "seg-1", "n", "", nil)},
+		{"protocol any rejected", segPol("eng-a", "seg-1", "n", "10.10.0.0/24", []rtnet.AllowRule{{CIDR: "10.10.0.0/24", Port: "80", Protocol: "any"}})},
+		{"missing port rejected", segPol("eng-a", "seg-1", "n", "10.10.0.0/24", []rtnet.AllowRule{{CIDR: "10.10.0.0/24", Port: "", Protocol: "tcp"}})},
+		{"invalid cidr", segPol("eng-a", "seg-1", "n", "not-a-cidr", nil)},
+		{"unspecified cidr", segPol("eng-a", "seg-1", "n", "0.0.0.0/0", nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := c.PushSegment(ctx, tc.p)
+			require.Error(t, err, tc.name)
+			require.Empty(t, fake.snapshots, tc.name)
+		})
+	}
+	// Seed a valid segment so the overlap case above is meaningful for later
+	// overlap checks.
+	_, err := c.PushSegment(ctx, segPol("eng-a", "seg-1", "n1", "10.10.0.0/24", nil))
+	require.NoError(t, err)
+	_, err = c.PushSegment(ctx, segPol("eng-a", "seg-2", "n2", "10.10.0.128/25", nil))
+	require.Error(t, err)
+
+	// Missing dependencies fail closed.
+	_, err = (&Controller{}).PushSegment(ctx, segPol("eng-a", "seg-1", "n1", "10.10.0.0/24", nil))
+	require.Error(t, err)
+	_, err = (&Controller{Store: c.Store}).PushSegment(ctx, segPol("eng-a", "seg-1", "n1", "10.10.0.0/24", nil))
+	require.Error(t, err)
+	_, err = c.RemoveSegment(ctx, "eng/a", "seg-1")
+	require.Error(t, err)
+}
+
+func TestGatewayControllerAuditCursorAndFailure(t *testing.T) {
+	ctx := context.Background()
+	st, fake, _, c := newGatewayWS2Fixture(t)
+	base := time.Date(2026, 12, 21, 12, 30, 0, 0, time.UTC)
+	fake.audit = []rtnet.AuditEntry{
+		{Seq: 1, EngagementID: "eng-a", Segment: "seg-1", DstIP: "10.10.0.5", DstPort: "445", Protocol: "tcp", Action: "allow", Reason: "allowed rule=allow-1"},
+		{Seq: 2, EngagementID: "eng-a", Segment: "seg-1", DstIP: "10.10.0.6", DstPort: "80", Protocol: "tcp", Action: "deny", Reason: "denied password=superSecret123"},
+		{Seq: 3, EngagementID: "eng-b", Segment: "seg-b", DstIP: "10.20.0.5", Action: "allow", Reason: "other engagement"},
+	}
+	fake.nextSeq = 3
+	c.Now = func() time.Time { return base }
+	n, err := c.DrainAudit(ctx, "eng-a")
+	require.NoError(t, err)
+	require.Equal(t, 2, n)
+	require.Equal(t, []int64{0}, fake.since)
+	cursor, err := st.GetRTNetAuditCursor(ctx, "eng-a")
+	require.NoError(t, err)
+	require.Equal(t, int64(3), cursor)
+	evs, err := st.ListEventsFiltered(ctx, store.EventFilter{Kind: "network_flow"})
+	require.NoError(t, err)
+	require.Len(t, evs, 2)
+	for _, ev := range evs {
+		require.NotContains(t, ev.PayloadJSON, "superSecret123")
+	}
+	require.Contains(t, evs[1].PayloadJSON, "[REDACTED]")
+
+	// Restart resumes from persisted cursor; no duplicate events when seqs
+	// unchanged.
+	c2 := &Controller{Store: st, Admin: c.Admin, Redactor: vault.NewRedactor(), Now: c.Now}
+	fake.audit = nil
+	fake.nextSeq = 3
+	n, err = c2.DrainAudit(ctx, "eng-a")
+	require.NoError(t, err)
+	require.Zero(t, n)
+	require.Equal(t, []int64{0, 3}, fake.since)
+	evs, _ = st.ListEventsFiltered(ctx, store.EventFilter{Kind: "network_flow"})
+	require.Len(t, evs, 2)
+
+	// Audit read failure emits l3_audit_read_failed and leaves the cursor at
+	// its last-good value.
+	fake.failAudit = true
+	_, err = c2.DrainAudit(ctx, "eng-a")
+	require.Error(t, err)
+	cursor, _ = st.GetRTNetAuditCursor(ctx, "eng-a")
+	require.Equal(t, int64(3), cursor)
+	failed, err := st.ListEventsFiltered(ctx, store.EventFilter{Kind: "l3_audit_read_failed"})
+	require.NoError(t, err)
+	require.Len(t, failed, 1)
+	require.Contains(t, failed[0].PayloadJSON, `"engagement_id":"eng-a"`)
+
+	// Invalid engagement id fails closed before admin call.
+	_, err = c2.DrainAudit(ctx, "bad/id")
+	require.Error(t, err)
 }

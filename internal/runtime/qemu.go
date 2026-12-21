@@ -463,6 +463,14 @@ func validateQEMUSpec(spec WorkloadSpec) error {
 	if err := validateNetworkAttachments(spec.Networks); err != nil {
 		return err
 	}
+	if winSpec, isWindows := WindowsNetworkFromSpec(spec); isWindows {
+		if len(spec.Networks) != 1 {
+			return errors.New("runtime: windows VM requires exactly one isolated rt-labwin network attachment")
+		}
+		if err := winSpec.validate(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -500,10 +508,16 @@ func (r *QEMURuntime) runnerContainerSpec(spec WorkloadSpec, labels map[string]s
 		staticIP = spec.Networks[0].IP
 	}
 	pids := int64(pidsLimit)
+	args := BuildQEMUArgs(overlay, spec.Limits)
+	if winSpec, isWindows := WindowsNetworkFromSpec(spec); isWindows {
+		if built, err := BuildQEMUWindowsArgs(overlay, spec.Limits, winSpec); err == nil {
+			args = built
+		}
+	}
 	return dind.ContainerSpec{
 		Image:           r.RunnerImage,
 		Entrypoint:      []string{qemuSystemBinary},
-		Cmd:             BuildQEMUArgs(overlay, spec.Limits),
+		Cmd:             args,
 		Env:             env,
 		User:            qemuUser,
 		WorkingDir:      qemuDataDir,

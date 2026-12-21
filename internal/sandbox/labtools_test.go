@@ -58,7 +58,7 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 	require.Equal(t, "sha256:"+hex.EncodeToString(sum[:]), spec.Checksum)
 	require.Regexp(t, regexp.MustCompile(`^sha256:[0-9a-f]{64}$`), spec.Checksum)
 
-	expectedBuildFiles := []string{"lab-tools/pwnix-atomic", "lab-tools/pwnix-atomic.py", "lab-tools/pwnix-msf", "lab-tools/pwnix-msf.py"}
+	expectedBuildFiles := []string{"lab-tools/pwnix-atomic", "lab-tools/pwnix-atomic.py", "lab-tools/pwnix-msf", "lab-tools/pwnix-msf.py", "lab-tools/rt-responder", "lab-tools/rt-responder.py"}
 	require.ElementsMatch(t, expectedBuildFiles, mapKeys(spec.BuildFiles))
 	for _, name := range expectedBuildFiles {
 		require.Equal(t, string(m7RepoFile(t, "docker/"+name)), string(spec.BuildFiles[name]), "embedded %s must match repo", name)
@@ -71,13 +71,18 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 		"ARG MSF_VERSION=" + phase3.MetasploitPinnedVersion,
 		"ARG MSF_SHA256=" + phase3.MetasploitPinnedTarballSHA256,
 		"ARG MSF_LICENSE_SHA256=" + phase3.MetasploitLicenseSHA256,
+		"ARG RESPONDER_COMMIT=" + phase3.ResponderPinnedCommit,
+		"ARG RESPONDER_VERSION=" + phase3.ResponderPinnedVersion,
+		"ARG RESPONDER_SHA256=" + phase3.ResponderPinnedTarballSHA256,
+		"ARG RESPONDER_LICENSE_SHA256=" + phase3.ResponderLicenseSHA256,
 		"redcanaryco/atomic-red-team/archive/${ATOMIC_COMMIT}.tar.gz",
 		"rapid7/metasploit-framework/archive/refs/tags/${MSF_VERSION}.tar.gz",
+		"lgandx/Responder/archive/${RESPONDER_COMMIT}.tar.gz",
 		`org.opencontainers.image.title="pwnix-lab-tools"`,
-		`org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION}"`,
-		`org.opencontainers.image.licenses="MIT,BSD-3-Clause"`,
+		`org.opencontainers.image.version="atomic-red-team=${ATOMIC_COMMIT},metasploit=${MSF_VERSION},responder=${RESPONDER_VERSION}"`,
+		`org.opencontainers.image.licenses="MIT,BSD-3-Clause,GPL-3.0-only"`,
 		"internal-only, not redistributed",
-		`org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework"`,
+		`org.opencontainers.image.source="https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework,https://github.com/lgandx/Responder"`,
 		"adduser -D -u 65532",
 		"WORKDIR /work",
 		"USER 65532:65532",
@@ -85,6 +90,9 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 		"/usr/local/bin/pwnix-msf",
 		"/opt/pwnix-lab-tools/rt_atomic.py",
 		"/opt/pwnix-lab-tools/rt_msf.py",
+		"/usr/local/bin/rt-responder",
+		"/opt/pwnix-lab-tools/rt_responder.py",
+		"/opt/responder",
 		"/opt/metasploit",
 		"/opt/msf-bundle",
 		"/usr/share/licenses/pwnix-lab-tools",
@@ -97,18 +105,21 @@ func TestLabToolsImageSyncAndPins(t *testing.T) {
 		require.NotContains(t, strings.ToLower(instructions), forbidden,
 			"unverified artifact %q must be omitted from pwnix-lab-tools:local", forbidden)
 	}
-	// Responder is omitted: no wrapper, payload, license copy, args or
-	// registry metadata pointing at an unavailable runtime.
-	for _, forbidden := range []string{
-		"lab-tools/rt-responder", "/usr/local/bin/rt-responder", "rt-responder",
-		"/out/responder", "COPY --from=builder /out/responder",
-		"RESPONDER_", "lgandx/Responder", "responder-LICENSE.txt",
-		"GPL-3.0-only", "py3-aioquic", "py3-netifaces",
+	// Responder 3.2.2.0 is pinned into the canonical lab tools image with a
+	// bounded non-root wrapper and verified license copy.
+	for _, want := range []string{
+		"COPY --from=responder-builder /out/responder /opt/responder",
+		"responder-LICENSE.txt",
+		"rt-responder --version",
 	} {
-		require.NotContains(t, instructions, forbidden,
-			"omitted Responder artifact %q must not be present in pwnix-lab-tools:local", forbidden)
+		require.Contains(t, instructions, want)
 	}
-	require.NotContains(t, spec.BuildFiles, "lab-tools/rt-responder")
+	require.Contains(t, spec.BuildFiles, "lab-tools/rt-responder")
+	require.Contains(t, spec.BuildFiles, "lab-tools/rt-responder.py")
+	responderWrapper := string(spec.BuildFiles["lab-tools/rt-responder"])
+	require.True(t, strings.HasPrefix(responderWrapper, "#!/bin/sh\n"))
+	require.Contains(t, responderWrapper, "exec python3 /opt/pwnix-lab-tools/rt_responder.py")
+	require.Contains(t, string(spec.BuildFiles["lab-tools/rt-responder.py"]), phase3.ResponderPinnedCommit)
 	labAssertNoPlaceholdersOrSecrets(t, labToolsDockerfile, instructions)
 
 	atomicWrapper := string(spec.BuildFiles["lab-tools/pwnix-atomic"])
@@ -392,6 +403,10 @@ func TestLabToolCapabilitiesAndSkips(t *testing.T) {
 		require.False(t, seen[skip.Manifest], "duplicate skip %s", skip.Manifest)
 		seen[skip.Manifest] = true
 		_, present := toolcatalog.Get(skip.Manifest)
+		if skip.Manifest == "rubeus_action" || skip.Manifest == "mimikatz_action" {
+			require.True(t, present, "U3-extended manifest %s must be present", skip.Manifest)
+			continue
+		}
 		require.False(t, present, "skipped manifest %s must be absent", skip.Manifest)
 	}
 	for _, name := range []string{"hashcat_crack", "rubeus_action", "mimikatz_action"} {

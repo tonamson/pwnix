@@ -356,6 +356,20 @@ func scanRTNetSegmentPolicy(sc scanner) (domain.RTNetSegmentPolicy, error) {
 	return p, nil
 }
 
+// AdvanceRTNetSegmentPolicyVersions records the latest successfully pushed
+// global snapshot version on every stored segment policy so restart/removal
+// version continuity never regresses when the newest row is deleted.
+func (s *Store) AdvanceRTNetSegmentPolicyVersions(ctx context.Context, version int64, updatedAt time.Time) error {
+	if version <= 0 {
+		return fmt.Errorf("rtnet segment policy version must be positive")
+	}
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE rtnet_segment_policies SET version=?, updated_at=? WHERE version < ?`, version, formatTime(updatedAt), version)
+	return err
+}
+
 func (s *Store) GetRTNetSegmentPolicy(ctx context.Context, engagementID, segmentID string) (*domain.RTNetSegmentPolicy, error) {
 	p, err := scanRTNetSegmentPolicy(s.db.QueryRowContext(ctx, `SELECT `+rtnetSegmentPolicyCols+` FROM rtnet_segment_policies WHERE engagement_id=? AND segment_id=?`, engagementID, segmentID))
 	if errors.Is(err, sql.ErrNoRows) {

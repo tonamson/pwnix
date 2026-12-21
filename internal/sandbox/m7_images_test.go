@@ -822,9 +822,9 @@ func TestM7LabImageLiveBuild(t *testing.T) {
 			ref: LabToolsImage,
 			labels: map[string]string{
 				"org.opencontainers.image.title":    "pwnix-lab-tools",
-				"org.opencontainers.image.version":  "atomic-red-team=" + phase3.AtomicPinnedCommit + ",metasploit=" + phase3.MetasploitPinnedVersion,
-				"org.opencontainers.image.licenses": "MIT,BSD-3-Clause",
-				"org.opencontainers.image.source":   "https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework",
+				"org.opencontainers.image.version":  "atomic-red-team=" + phase3.AtomicPinnedCommit + ",metasploit=" + phase3.MetasploitPinnedVersion + ",responder=" + phase3.ResponderPinnedVersion,
+				"org.opencontainers.image.licenses": "MIT,BSD-3-Clause,GPL-3.0-only",
+				"org.opencontainers.image.source":   "https://github.com/redcanaryco/atomic-red-team,https://github.com/rapid7/metasploit-framework,https://github.com/lgandx/Responder",
 			},
 			script: `set -eu
 id -u
@@ -838,7 +838,8 @@ if ! test -f /usr/share/licenses/pwnix-lab-tools/atomic-LICENSE.txt; then echo n
 if ! test -r /opt/pwnix-atomic/atomics/T1016/T1016.yaml; then echo no-atomic-catalog; exit 19; fi
 if ! test -f /usr/share/licenses/pwnix-lab-tools/metasploit-LICENSE.txt; then echo no-msf-license; exit 3; fi
 if [ -e /usr/local/bin/rt-hashcat ]; then echo skipped-hashcat-present; exit 2; fi
-if command -v rt-responder >/dev/null 2>&1 || [ -e /usr/local/bin/rt-responder ] || [ -e /opt/responder ] || [ -e /usr/share/licenses/pwnix-lab-tools/responder-LICENSE.txt ]; then echo responder-present; exit 13; fi
+if [ ! -x /usr/local/bin/rt-responder ] || [ ! -d /opt/responder ] || [ ! -f /usr/share/licenses/pwnix-lab-tools/responder-LICENSE.txt ]; then echo responder-absent; exit 13; fi
+rt-responder --version | grep -q '3.2.2.0'
 if rt-responder --interface eth0 2>/dev/null; then echo responder-invoked; exit 14; fi
 pwnix-atomic --version
 pwnix-msf --version | grep -q '6.5.15'

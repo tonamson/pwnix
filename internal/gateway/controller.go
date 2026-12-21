@@ -216,6 +216,9 @@ func (c *Controller) PushSegment(ctx context.Context, p SegmentPolicy) (int64, e
 	}); err != nil {
 		return 0, fmt.Errorf("gateway: persist segment policy: %w", err)
 	}
+	if err := c.Store.AdvanceRTNetSegmentPolicyVersions(ctx, version, c.now()); err != nil {
+		return 0, fmt.Errorf("gateway: record pushed policy version: %w", err)
+	}
 	return version, nil
 }
 
@@ -266,6 +269,9 @@ func (c *Controller) RemoveSegment(ctx context.Context, engagementID, segmentID 
 	}
 	if err := c.Store.DeleteRTNetSegmentPolicy(ctx, engagementID, segmentID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		return 0, fmt.Errorf("gateway: delete segment policy: %w", err)
+	}
+	if err := c.Store.AdvanceRTNetSegmentPolicyVersions(ctx, version, c.now()); err != nil {
+		return 0, fmt.Errorf("gateway: record pushed policy version: %w", err)
 	}
 	return version, nil
 }

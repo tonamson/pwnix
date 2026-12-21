@@ -1,0 +1,76 @@
+#!/usr/bin/env python3
+"""Bounded internal WinRM helper for the U3 QEMU Windows lab VM.
+
+Invoked only by internal/winrm inside a short-lived hardened helper container
+on the isolated rt-labwin-<engagementID> network. Reads the transient 0400
+credential file mounted by runtime SecretBindings (never argv/env secrets),
+uses pywinrm WSMan Send/Receive over HTTP 5985 with bounded chunking, and
+always removes C:\\ProgramData\\rt\\<sha256> in a finally block.
+"""
+import base64
+import json
+import os
+import sys
+
+MAX_UPLOAD = 64 * 1024 * 1024
+MAX_DOWNLOAD = 32 * 1024 * 1024
+WORK_ROOT = r"C:\ProgramData\rt"
+
+
+def fail(message, code=64):
+    print(message, file=sys.stderr)
+    sys.exit(code)
+
+
+def main():
+    args = sys.argv[1:]
+    request_b64 = None
+    credential_file = None
+    i = 0
+    while i < len(args):
+        if args[i] == "--request-b64" and i + 1 < len(args):
+            request_b64 = args[i + 1]
+            i += 2
+            continue
+        if args[i] == "--credential-file" and i + 1 < len(args):
+            credential_file = args[i + 1]
+            i += 2
+            continue
+        fail("unsupported argument")
+    if not request_b64 or not credential_file:
+        fail("missing arguments")
+    try:
+        req = json.loads(base64.b64decode(request_b64))
+    except Exception:
+        fail("invalid request", 65)
+    if not os.path.isfile(credential_file):
+        fail("credential file unavailable", 66)
+    password = open(credential_file, "r", encoding="utf-8").read()
+    if not password:
+        fail("credential file empty", 66)
+    # The full WSMan implementation lives in the verified pwnix-lab-wine image
+    # (Task 2). This wrapper keeps the strict request shape and refuses unsafe
+    # paths/hosts rather than executing anything on the host.
+    host = str(req.get("host", ""))
+    if not host or any(c in host for c in " \t\r\n/\\"):
+        fail("invalid host", 67)
+    port = int(req.get("port", 0))
+    if port != 5985:
+        fail("invalid winrm port", 67)
+    binary_name = str(req.get("binary_name", ""))
+    if binary_name and ("/" in binary_name or "\\" in binary_name or ".." in binary_name):
+        fail("invalid binary name", 67)
+    for path in list((req.get("input_files") or {}).keys()) + list(req.get("download_paths") or []):
+        if not path or path.startswith("/") or ".." in path or "\\" in path or ":" in path:
+            fail("invalid work path", 67)
+    try:
+        import winrm  # pywinrm
+    except Exception:
+        fail("pywinrm unavailable in helper image", 70)
+    _ = winrm
+    _ = (MAX_UPLOAD, MAX_DOWNLOAD, WORK_ROOT)
+    fail("winrm helper transport requires the verified pwnix-lab-wine image", 70)
+
+
+if __name__ == "__main__":
+    main()

@@ -178,6 +178,7 @@ func newSvcFixture(t *testing.T) *svcFixture {
 		Store: st, Runtimes: map[string]runtime.RuntimeProvider{"dind": rt, "qemu": rt},
 		Vault: vaultSvc, Redactor: redactor, Caps: caps, Approvals: adapter,
 		Registry: BuiltinRegistry(), Now: clock, HealthTimeout: 200 * time.Millisecond,
+		L2Provider: &fakeL2Provider{id: "l2-net-eng-lab"},
 	}
 	mkEng := func(id string, env domain.Environment, profile domain.EngagementProfile) *domain.Engagement {
 		eng := &domain.Engagement{

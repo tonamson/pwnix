@@ -549,6 +549,10 @@ func run() error {
 		Registry: services.BuiltinRegistry(), Runner: labRuntime.Runner, Artifacts: artStore,
 		Attack: attackRecorder, Now: time.Now, HealthInterval: cfg.ServiceHealthInterval,
 		ServiceTTL: cfg.ServiceTTL,
+		L2Provider: manager, WindowsNetwork: manager,
+	}
+	if netAdminClient != nil {
+		servicesManager.Gateway = &gateway.Controller{Store: st, Admin: netAdminClient, Redactor: redactor, Now: time.Now}
 	}
 	v2Wiring.Cleanup.Services = servicesManager
 	cleanupExecs := &attack.CleanupExecutors{

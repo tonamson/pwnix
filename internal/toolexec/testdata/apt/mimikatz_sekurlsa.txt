@@ -1,0 +1,10 @@
+{
+  "tool": "mimikatz-json",
+  "action": "sekurlsa_logonpasswords",
+  "status": "completed",
+  "exit_code": 0,
+  "actions": ["sekurlsa_logonpasswords"],
+  "credentials": [{"user": "alice", "password": "Sup3rS3cret!", "ntlm": "0123456789abcdef0123456789abcdef"}],
+  "evidence": ["msv : NTLM 0123456789abcdef0123456789abcdef password=Sup3rS3cret!"],
+  "redacted": true
+}

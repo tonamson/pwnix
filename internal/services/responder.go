@@ -4,16 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 
 	"pwnix/internal/domain"
 	"pwnix/internal/phase3"
-)
-
-var (
-	ntlmv2HashRe = regexp.MustCompile(`(?m)^([A-Za-z0-9._-]+)::([^:\s]+):([0-9A-Fa-f]{16}):([0-9A-Fa-f]{32}):([0-9A-Fa-f]+)$`)
-	ntlmv1HashRe = regexp.MustCompile(`(?m)^([A-Za-z0-9._-]+):::([0-9A-Fa-f]{16}):([0-9A-Fa-f]{32}):([0-9A-Fa-f]+)$`)
 )
 
 func newResponderProfile() domain.ServiceProfile {
@@ -38,7 +32,7 @@ func newResponderProfile() domain.ServiceProfile {
 			{Name: "status", Risk: "low", RequiresApproval: true, ApprovalClass: "l2_poisoning", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`)},
 		},
 		RotationJSON: `{"kind":"none"}`,
-		LicenseNote:  "Responder upstream lgandx/Responder LICENSE (GPL-3.0-only); internal-only, not redistributed",
+		LicenseNote:  "Responder upstream lgandx/Responder LICENSE (GPL-3.0-only); internal-only, not redistributed; pinned v3.2.2.0 source verified in image labels",
 	}
 }
 
@@ -65,7 +59,10 @@ func handleResponderAction(ctx context.Context, ac *actionContext) (map[string]a
 			return nil, fmt.Errorf("services: responder start exited %d", res.ExitCode)
 		}
 		ac.setServiceField("listener", map[string]any{"interface": iface, "status": "running", "l2": true})
-		hashes := extractResponderHashes(ac.redactedOutput)
+		// Extract NTLM hashes from the raw (pre-redaction) logs, seal them in
+		// the vault and register every secret with the redactor before any
+		// output/event/action persistence.
+		hashes := phase3.ExtractResponderHashes(ac.rawOutput)
 		vaultRefs := []string{}
 		for _, h := range hashes {
 			ref, verr := ac.storeExtractedHash(ctx, h)
@@ -86,40 +83,22 @@ func handleResponderAction(ctx context.Context, ac *actionContext) (map[string]a
 	}
 }
 
-type extractedHash struct {
-	User    string
-	Domain  string
-	Format  string
-	RawHash string
-	Value   string
-}
-
-func extractResponderHashes(output string) []extractedHash {
-	var out []extractedHash
-	for _, m := range ntlmv2HashRe.FindAllStringSubmatch(output, 32) {
-		raw := strings.Join([]string{m[1], m[2], m[3], m[4], m[5]}, ":")
-		out = append(out, extractedHash{
-			User: m[1], Domain: m[2], Format: "netntlmv2",
-			RawHash: raw,
-			Value:   strings.Join([]string{m[1], m[2], m[3], m[4], m[5]}, ":::"),
-		})
-	}
-	for _, m := range ntlmv1HashRe.FindAllStringSubmatch(output, 32) {
-		raw := strings.Join([]string{m[1], m[2], m[3], m[4]}, ":")
-		out = append(out, extractedHash{User: m[1], Format: "netntlm", RawHash: raw, Value: raw})
-	}
-	return out
-}
-
-func (ac *actionContext) storeExtractedHash(ctx context.Context, h extractedHash) (string, error) {
+func (ac *actionContext) storeExtractedHash(ctx context.Context, h phase3.ResponderHash) (string, error) {
 	if ac.m.Vault == nil {
 		return "", fmt.Errorf("services: vault is not configured for captured hash extraction")
 	}
-	meta := fmt.Sprintf(`{"format":%q,"source":"responder","user":%q,"domain":%q}`, h.Format, h.User, h.Domain)
-	cred, err := ac.m.Vault.AddCredential(ctx, vaultCredentialInputFromService(ac.session.EngagementID, domain.CredentialNTLMHash, h.User, h.Domain, h.RawHash, meta, ac.session.RunID))
+	meta := fmt.Sprintf(`{"format":%q,"source":"responder","user":%q,"domain":%q,"provenance_session_id":%q}`,
+		h.Format, h.User, h.Domain, ac.session.ID)
+	cred, err := ac.m.Vault.AddCredential(ctx, vaultCredentialInputFromService(
+		ac.session.EngagementID, domain.CredentialNTLMHash, h.User, h.Domain, h.RawHash, meta, ac.session.RunID))
 	if err != nil {
 		return "", fmt.Errorf("services: store captured hash in vault failed")
 	}
+	// Register the secret immediately so logs, events, action output and
+	// artifacts redact every captured hash string.
+	ac.redactor.AddSecret(h.RawHash)
 	ac.vaultRecorded = append(ac.vaultRecorded, cred.ID)
 	return cred.ID, nil
 }
+
+func vaultHashSecretForTest(h phase3.ResponderHash) string { return strings.TrimSpace(h.RawHash) }

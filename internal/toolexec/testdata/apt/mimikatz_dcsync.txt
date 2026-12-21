@@ -1,0 +1,10 @@
+{
+  "tool": "mimikatz-json",
+  "action": "lsadump_dcsync",
+  "status": "completed",
+  "exit_code": 0,
+  "actions": ["lsadump_dcsync"],
+  "hashes": ["krbtgt:0123456789abcdef0123456789abcdef"],
+  "evidence": ["* Primary:0123456789abcdef0123456789abcdef aes256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"],
+  "redacted": true
+}

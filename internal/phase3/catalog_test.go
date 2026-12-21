@@ -175,7 +175,7 @@ func (f *fakeRubeusResolver) ResolveRubeusCredential(_ context.Context, engageme
 
 func TestRubeusCatalogAndCredentialFailClosed(t *testing.T) {
 	actions := RubeusActions()
-	require.Equal(t, []string{"asktgt", "kerberoast", "asreproast", "s4u", "ptt", "dump"}, actions)
+	require.Equal(t, []string{"asktgt", "kerberoast", "asreproast", "s4u", "ptt", "tgtdeleg", "dump"}, actions)
 	classes := RubeusActionClasses()
 	require.Len(t, classes, len(actions))
 	for _, action := range actions {
@@ -215,7 +215,7 @@ func TestRubeusCatalogAndCredentialFailClosed(t *testing.T) {
 		require.True(t, ok)
 		require.True(t, spec.RequiresCredentials, action)
 	}
-	for _, action := range []string{"kerberoast", "asreproast", "dump"} {
+	for _, action := range []string{"kerberoast", "asreproast", "tgtdeleg", "dump"} {
 		spec, ok := LookupRubeusAction(action)
 		require.True(t, ok)
 		require.False(t, spec.RequiresCredentials, action)

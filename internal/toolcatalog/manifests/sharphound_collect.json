@@ -1,0 +1,98 @@
+{
+  "name": "sharphound_collect",
+  "description": "Collect Active Directory attack-path data with the pinned SharpHound binary on the isolated QEMU Windows VM (lab-windows profile) via the internal WinRM transport. Credential_ref only, bounded zip/JSON outputs parsed as untrusted artifacts.",
+  "pack": "phase3",
+  "class": "windows_native",
+  "image": "pwnix-lab-wine:local",
+  "binary": "/usr/local/bin/rt-sharphound",
+  "argv_prefix": [
+    "/usr/local/bin/rt-sharphound"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "domain": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 253
+      },
+      "dc": {
+        "type": "string",
+        "minLength": 3,
+        "maxLength": 253
+      },
+      "credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      },
+      "collection": {
+        "type": "string",
+        "enum": [
+          "Default",
+          "All",
+          "DCOnly",
+          "Session",
+          "ACL",
+          "Group",
+          "Trusts",
+          "Container"
+        ],
+        "default": "Default"
+      },
+      "zip": {
+        "type": "boolean",
+        "default": false
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 300
+      }
+    },
+    "required": [
+      "domain",
+      "credential_ref"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "lab_windows",
+  "output_parser": "sharphound-summary",
+  "allowed_roles": [
+    "exploit"
+  ],
+  "timeout_max_s": 300,
+  "max_output_bytes": 2097152,
+  "requires_approval": true,
+  "version": "1",
+  "license": "GPL-3.0",
+  "license_note": "SharpHound upstream SpecterOps/SharpHound 2.X LICENSE (GPL-3.0); internal-only, not redistributed; pinned binary SHA-256 verified in pwnix-lab-wine:local image labels",
+  "approval_class": "ad_graph",
+  "action_classes": {
+    "_default": "ad_graph"
+  },
+  "platform": "windows",
+  "requires_capabilities": [
+    "winrm",
+    "qemu_windows"
+  ],
+  "lab_profile": "lab-windows",
+  "lab_only": false,
+  "uses_credentials": true,
+  "secret_extractors": [
+    "kerberos-hashes"
+  ],
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "attack_technique_ids": [
+    "T1087.002",
+    "T1069.002",
+    "T1018",
+    "T1482"
+  ]
+}
