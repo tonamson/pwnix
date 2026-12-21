@@ -18,6 +18,7 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/engine"
 	"pwnix/internal/evidence"
+	"pwnix/internal/impactproof"
 	"pwnix/internal/kb"
 	"pwnix/internal/oast"
 	"pwnix/internal/platformapp"
@@ -59,6 +60,12 @@ type RunController interface {
 // runners directly.
 type LabCommander interface {
 	EnqueueLabServiceStop(ctx context.Context, engagementID, serviceID, actorID string) (string, error)
+}
+
+// CryptoProofEnqueuer enqueues V5 crypto_proof jobs on the shared queue.
+// *engine.Engine implements it. Nil fails closed with 503 for execute/verify.
+type CryptoProofEnqueuer interface {
+	EnqueueCryptoProof(ctx context.Context, proofID, action string, dryRun bool) (string, error)
 }
 
 type Deps struct {
@@ -127,6 +134,14 @@ type Deps struct {
 	CapabilityProber    CapabilityProber
 	ToolProfileVerifier ToolProfileVerifier
 	MITMSessionManager  MITMSessionManager
+
+	// V5 crypto proof API raw-evidence/settings/proof dependencies. Nil
+	// dependencies fail closed (503) on the routes that require them; no route
+	// treats a nil dependency as success.
+	Evidence       *evidence.Service
+	ImpactProof    *impactproof.Service
+	CryptoEngine   CryptoProofEnqueuer
+	CryptoSettings *CryptoSettings
 }
 
 type Server struct {
@@ -227,6 +242,16 @@ func New(deps Deps) *Server {
 			pr.Post("/{id}/cve-watch/run", s.runCVEWatch)
 			pr.Get("/{id}/report", s.getEngagementReport)
 			pr.Get("/{id}/report/export", s.exportEngagementReport)
+			// V5 crypto proof/evidence/config/destination API.
+			pr.Get("/{id}/crypto-proofs", s.listEngagementCryptoProofs)
+			pr.Post("/{id}/crypto-proofs", s.createCryptoProof)
+			pr.Get("/{id}/evidence", s.listEngagementEvidence)
+			pr.Get("/{id}/crypto-config", s.getCryptoConfig)
+			pr.Put("/{id}/crypto-config", s.updateCryptoConfig)
+			pr.Get("/{id}/crypto-destinations", s.listCryptoDestinations)
+			pr.Post("/{id}/crypto-destinations", s.createCryptoDestination)
+			pr.Delete("/{id}/crypto-destinations", s.deleteCryptoDestination)
+			pr.Delete("/{id}/crypto-destinations/{destID}", s.deleteCryptoDestination)
 		})
 		pr.Route("/api/v1/supervisor/threads", func(pr chi.Router) {
 			pr.Post("/", s.createSupervisorThreadFromBody)
@@ -348,6 +373,22 @@ func New(deps Deps) *Server {
 			pr.Get("/{id}/raw", s.getEvidenceRaw)
 			pr.Post("/{id}/verify", s.postEvidenceVerify)
 		})
+		pr.Route("/api/v1/crypto-proofs", func(pr chi.Router) {
+			pr.Get("/{proofID}", s.getCryptoProof)
+			pr.Get("/{proofID}/findings", s.listCryptoProofFindings)
+			pr.Get("/{proofID}/plans", s.listCryptoProofPlans)
+			pr.Get("/{proofID}/transfers", s.listCryptoProofTransfers)
+			pr.Get("/{proofID}/status", s.getCryptoProofStatus)
+			pr.Post("/{proofID}/preview", s.previewCryptoProof)
+			pr.Post("/{proofID}/approvals", s.requestCryptoProofApprovals)
+			pr.Post("/{proofID}/approve", s.approveCryptoProof)
+			pr.Post("/{proofID}/execute", s.executeCryptoProof)
+			pr.Post("/{proofID}/verify", s.verifyCryptoProof)
+			pr.Post("/{proofID}/waiver", s.waiveCryptoProof)
+		})
+		pr.Get("/api/v1/crypto/capabilities", s.listCryptoCapabilities)
+		pr.Get("/api/v1/settings/crypto", s.getCryptoSettings)
+		pr.Put("/api/v1/settings/crypto", s.updateCryptoSettings)
 		pr.Route("/api/v1/mitm-sessions", func(pr chi.Router) {
 			pr.Post("/{id}/stop", s.postMITMStop)
 		})

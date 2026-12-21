@@ -17,7 +17,7 @@ import (
 
 func TestSupervisorCampaignToolSpecsOnlyOrchestration(t *testing.T) {
 	specs := SupervisorToolSpecs()
-	require.Len(t, specs, 18)
+	require.Len(t, specs, 20)
 
 	byName := make(map[string]providers.ToolSpec, len(specs))
 	for _, spec := range specs {

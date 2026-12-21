@@ -1058,6 +1058,8 @@ type fakeSupervisorTools struct {
 	planUpdateCalls      []planUpdateCall
 	reviewCalls          []string
 	convergenceCalls     []string
+	cryptoRequestCalls   []CryptoProofRequestArgs
+	cryptoStatusCalls    [][2]string
 
 	startRunID         string
 	statusRes          string
@@ -1074,6 +1076,9 @@ type fakeSupervisorTools struct {
 	planUpdateRes      string
 	reviewRes          string
 	convergenceRes     string
+	cryptoRequestRes   string
+	cryptoStatusRes    string
+	cryptoErr          error
 	startErr           error
 	statusErr          error
 	graphErr           error
@@ -1252,12 +1257,34 @@ func (f *fakeSupervisorTools) CampaignConvergenceAudit(ctx context.Context, enga
 	return `{"passed":false,"gaps":[]}`, nil
 }
 
+func (f *fakeSupervisorTools) RequestCryptoProof(ctx context.Context, args CryptoProofRequestArgs) (string, error) {
+	f.cryptoRequestCalls = append(f.cryptoRequestCalls, args)
+	if f.cryptoErr != nil {
+		return "", f.cryptoErr
+	}
+	if f.cryptoRequestRes != "" {
+		return f.cryptoRequestRes, nil
+	}
+	return `{"proof_id":"proof-sup-1","status":"requested","proposed":true,"execution":false}`, nil
+}
+
+func (f *fakeSupervisorTools) CryptoProofStatus(ctx context.Context, engagementID, proofID string) (string, error) {
+	f.cryptoStatusCalls = append(f.cryptoStatusCalls, [2]string{engagementID, proofID})
+	if f.cryptoErr != nil {
+		return "", f.cryptoErr
+	}
+	if f.cryptoStatusRes != "" {
+		return f.cryptoStatusRes, nil
+	}
+	return `{"proof_id":"` + proofID + `","status":"requested"}`, nil
+}
+
 func (f *fakeSupervisorTools) totalCalls() int {
 	return len(f.startCalls) + len(f.statusCalls) + len(f.graphCalls) + len(f.caseCalls) + len(f.reportCalls) + len(f.controlCalls) +
 		len(f.runPlaybookCalls) + len(f.topologyCalls) + len(f.findingsCalls) + len(f.cleanupCalls) +
 		len(f.knowledgeSearchCalls) + len(f.knowledgeGetCalls) +
 		len(f.briefCalls) + len(f.scopeCalls) + len(f.campaignPlanCalls) + len(f.planUpdateCalls) +
-		len(f.reviewCalls) + len(f.convergenceCalls)
+		len(f.reviewCalls) + len(f.convergenceCalls) + len(f.cryptoRequestCalls) + len(f.cryptoStatusCalls)
 }
 
 func activeEngagement(now time.Time) domain.Engagement {
@@ -1341,7 +1368,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 	assert.Equal(t, "run-1", first.RunID)
 	assert.Equal(t, "profile-model", first.Req.Model)
 	assert.Equal(t, supervisorMaxTokens, first.Req.MaxTokens)
-	require.Len(t, first.Req.Tools, 18)
+	require.Len(t, first.Req.Tools, 20)
 	var toolNames []string
 	for _, spec := range first.Req.Tools {
 		toolNames = append(toolNames, spec.Name)
@@ -1355,6 +1382,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 		ToolKnowledgeAttackSearch, ToolKnowledgeAttackGet,
 		ToolUpdateCampaignBrief, ToolProposeScopeUpdate, ToolProposeCampaignPlan,
 		ToolProposePlanUpdate, ToolReviewCampaignProgress, ToolCampaignConvergenceAudit,
+		ToolRequestCryptoProof, ToolCryptoProofStatus,
 	}, toolNames)
 
 	system := first.Req.System
@@ -1397,7 +1425,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(rawTextMessage(first.Req.Messages), "UNTRUSTED_SUPERVISOR_CASE"))
 
 	second := gw.calls[1]
-	require.Len(t, second.Req.Tools, 18)
+	require.Len(t, second.Req.Tools, 20)
 	require.GreaterOrEqual(t, len(second.Req.Messages), 6)
 	assistant := second.Req.Messages[4]
 	require.Equal(t, providers.RoleAssistant, assistant.Role)
@@ -1419,7 +1447,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 
 func TestSupervisorToolSpecs(t *testing.T) {
 	specs := SupervisorToolSpecs()
-	require.Len(t, specs, 18)
+	require.Len(t, specs, 20)
 	specs[0].Name = "mutated"
 	specs[0].InputSchema[0] = 'X'
 	again := SupervisorToolSpecs()

@@ -22,11 +22,17 @@ import (
 	"pwnix/internal/campaign"
 	"pwnix/internal/cloudbroker"
 	"pwnix/internal/config"
+	"pwnix/internal/cryptoproof"
+	"pwnix/internal/cryptoproof/bitcoin"
+	"pwnix/internal/cryptoproof/evm"
+	"pwnix/internal/cryptoproof/solana"
 	"pwnix/internal/curator"
 	"pwnix/internal/cveauto"
 	"pwnix/internal/distill"
+	"pwnix/internal/domain"
 	"pwnix/internal/engine"
 	"pwnix/internal/evidence"
+	"pwnix/internal/impactproof"
 	"pwnix/internal/kb"
 	"pwnix/internal/knowledge"
 	"pwnix/internal/logging"
@@ -183,6 +189,13 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Binder:          evidence.NewScopeCaptureBinder(st),
 		Exempt:          evidence.NewExemptor(redactor),
 	}
+	cryptoEvidenceSvc := buildCryptoEvidenceService(st, artStore, sealer, verifySvc, redactor, time.Now)
+	cryptoAdapters := buildCryptoAdapters(cfg, st, vaultSvc, time.Now)
+	cryptoImpactSvc := buildCryptoImpactService(st, cryptoEvidenceSvc, approvalSvc, cryptoAdapters, time.Now)
+	cryptoScanner := &cryptoproof.Scanner{
+		Evidence: cryptoEvidenceSvc, Store: st, Redactor: redactor, Now: time.Now,
+		ArtifactSource: cryptoproof.NewV4ArtifactSource(st, artStore, &platformapp.ArtifactService{Store: st, Artifacts: artStore}),
+	}
 	reaAnalyzer := reaadapter.NewCLI(nil)
 	runEngine := engine.New(engine.Config{
 		Store:             st,
@@ -200,6 +213,10 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		REAAnalyzer:       reaAnalyzer,
 		EvidenceStore:     evidenceStore,
 		LabSourceMaxBytes: cfg.LabSourceMaxBytes,
+		CryptoProof:       cryptoImpactSvc,
+		CryptoExecutor:    cryptoImpactSvc.Executor,
+		CryptoScanner:     cryptoScanner,
+		CryptoKeyProvider: cryptoEvidenceKeyProvider(cryptoEvidenceSvc),
 	})
 	campaignSvc := campaign.NewService(st, redactor)
 	campaignSvc.Now = time.Now
@@ -238,6 +255,10 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	}
 	cveAutoSvc.Distiller = distillSvc
 	cveAutoSvc.Lake = distillSvc.Lake
+	cryptoDefaultNetwork := cfg.CryptoDefaultNetwork
+	if cryptoDefaultNetwork == "" {
+		cryptoDefaultNetwork = domain.NetworkLabLocal
+	}
 	return api.Deps{
 		Store:              st,
 		Sealer:             sealer,
@@ -273,5 +294,124 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		CampaignLab:         labSvc,
 		CampaignNotify:      campaignNotify,
 		CampaignLabEnqueuer: runEngine,
+		Evidence:            cryptoEvidenceSvc,
+		ImpactProof:         cryptoImpactSvc,
+		CryptoEngine:        runEngine,
+		CryptoSettings: &api.CryptoSettings{
+			DefaultNetwork: cryptoDefaultNetwork,
+			MainnetEnabled: cfg.CryptoLiveEnabled,
+			Caps:           policy.DefaultCryptoCaps(),
+		},
 	}, nil
+}
+
+func buildCryptoEvidenceService(st *store.Store, artStore *artifacts.Store, sealer *secrets.Sealer, verifySvc *verify.Service, redactor *vault.Redactor, now func() time.Time) *evidence.Service {
+	registry := evidence.NewRegistry(st, redactor)
+	registry.Artifacts = artStore
+	registry.Sealer = sealer
+	registry.Redactor = redactor
+	registry.Now = now
+	return &evidence.Service{
+		Store: st, Artifacts: artStore, Sealer: sealer, Verify: verifySvc,
+		Redactor: redactor, Registry: registry, Now: now,
+	}
+}
+
+// cryptoStoreEndpointProvider resolves engagement-scoped RPC vault references
+// from crypto_rpc_endpoints. There are no bundled defaults or public URLs; a
+// missing/blank/unresolvable reference fails closed.
+type cryptoStoreEndpointProvider struct {
+	Store *store.Store
+	Vault *vault.Service
+}
+
+func (p cryptoStoreEndpointProvider) Resolve(ctx context.Context, engagementID string, chain impactproof.Chain, network impactproof.Network, kind cryptoproof.EndpointKind) (cryptoproof.Endpoint, error) {
+	if p.Store == nil || strings.TrimSpace(engagementID) == "" {
+		return cryptoproof.Endpoint{}, fmt.Errorf("%w: endpoint reference unavailable", cryptoproof.ErrRPCNotConfigured)
+	}
+	rows, err := p.Store.ListCryptoRPCEndpoints(ctx, engagementID)
+	if err != nil {
+		return cryptoproof.Endpoint{}, fmt.Errorf("%w: resolve endpoint reference", cryptoproof.ErrRPCNotConfigured)
+	}
+	for _, ep := range rows {
+		if ep.Chain != domain.Chain(chain) || ep.Network != domain.Network(network) ||
+			ep.Kind != domain.RPCEndpointKind(kind) || !ep.Enabled {
+			continue
+		}
+		ref := strings.TrimSpace(ep.URLRef)
+		if ref == "" {
+			continue
+		}
+		if p.Vault == nil {
+			return cryptoproof.Endpoint{}, fmt.Errorf("%w: vault resolver unavailable", cryptoproof.ErrRPCNotConfigured)
+		}
+		plain, verr := p.Vault.Resolve(ctx, ref, engagementID)
+		if verr != nil || len(plain) == 0 {
+			return cryptoproof.Endpoint{}, fmt.Errorf("%w: endpoint reference could not be resolved", cryptoproof.ErrRPCNotConfigured)
+		}
+		url := strings.TrimSpace(string(plain))
+		for i := range plain {
+			plain[i] = 0
+		}
+		if url == "" {
+			return cryptoproof.Endpoint{}, fmt.Errorf("%w: endpoint resolved empty", cryptoproof.ErrRPCNotConfigured)
+		}
+		return cryptoproof.Endpoint{URL: url, ChainID: ep.ExpectedChainID, Ref: ref}, nil
+	}
+	return cryptoproof.Endpoint{}, fmt.Errorf("%w: endpoint not configured", cryptoproof.ErrRPCNotConfigured)
+}
+
+func buildCryptoAdapters(cfg config.Config, st *store.Store, vaultSvc *vault.Service, now func() time.Time) map[impactproof.Chain]impactproof.ChainAdapter {
+	provider := cryptoStoreEndpointProvider{Store: st, Vault: vaultSvc}
+	adapters := map[impactproof.Chain]impactproof.ChainAdapter{}
+	if adapter, err := evm.New(evm.Config{
+		EndpointProvider: provider, MainnetEnabled: cfg.CryptoLiveEnabled, Now: now,
+	}); err == nil {
+		adapters[impactproof.ChainEVM] = adapter
+	}
+	if genesis := strings.TrimSpace(cfg.CryptoSolanaExpectedGenesis); genesis != "" {
+		if adapter, err := solana.New(solana.Config{
+			EndpointProvider: provider, ExpectedGenesis: genesis,
+			MainnetEnabled: cfg.CryptoLiveEnabled, Now: now,
+		}); err == nil {
+			adapters[impactproof.ChainSolana] = adapter
+		}
+	}
+	if adapter, err := bitcoin.New(bitcoin.Config{
+		EndpointProvider: provider, MainnetEnabled: cfg.CryptoLiveEnabled, Now: now,
+	}); err == nil {
+		adapters[impactproof.ChainBitcoin] = adapter
+	}
+	return adapters
+}
+
+func buildCryptoImpactService(st *store.Store, ev *evidence.Service, approvals *approval.Service, adapters map[impactproof.Chain]impactproof.ChainAdapter, now func() time.Time) *impactproof.Service {
+	executor := &impactproof.Executor{Store: st, Adapters: adapters, Evidence: ev, Now: now}
+	return &impactproof.Service{
+		Store: st, Executor: executor, Approvals: approvals, Evidence: ev,
+		Now: now, Actor: "operator", KeyProvider: cryptoEvidenceKeyProvider(ev),
+	}
+}
+
+func cryptoEvidenceKeyProvider(ev *evidence.Service) func(ctx context.Context, proof domain.CryptoProofRun, plan impactproof.SweepPlan) (impactproof.KeyMaterial, error) {
+	return func(ctx context.Context, proof domain.CryptoProofRun, _ impactproof.SweepPlan) (impactproof.KeyMaterial, error) {
+		if ev == nil || ev.Store == nil {
+			return impactproof.KeyMaterial{}, errors.New("crypto key provider: evidence service is not configured")
+		}
+		if strings.TrimSpace(proof.KeyFindingID) == "" {
+			return impactproof.KeyMaterial{}, errors.New("crypto key provider: proof has no key finding")
+		}
+		finding, err := ev.Store.GetCryptoWalletFinding(ctx, proof.KeyFindingID)
+		if err != nil {
+			return impactproof.KeyMaterial{}, errors.New("crypto key provider: key finding is unavailable")
+		}
+		if finding.EngagementID != proof.EngagementID || !finding.Validated || strings.TrimSpace(finding.EvidenceID) == "" {
+			return impactproof.KeyMaterial{}, errors.New("crypto key provider: key finding is not valid for proof")
+		}
+		raw, err := ev.OpenRaw(ctx, finding.EvidenceID, evidence.Actor{Kind: "operator", ID: "crypto_key_provider"}, evidence.PurposeVerifier)
+		if err != nil {
+			return impactproof.KeyMaterial{}, errors.New("crypto key provider: verifier-scoped evidence read failed")
+		}
+		return impactproof.KeyMaterial{Format: string(finding.Format), Bytes: raw}, nil
+	}
 }

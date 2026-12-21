@@ -42,6 +42,12 @@ const (
 	ToolProposePlanUpdate        = "propose_plan_update"
 	ToolReviewCampaignProgress   = "review_campaign_progress"
 	ToolCampaignConvergenceAudit = "campaign_convergence_audit"
+	// V5 crypto orchestration proposal/read-only tools. They persist a
+	// proposed proof request or return a safe summary only. Approval, execute,
+	// destination registration, settings/mainnet enablement and waiver remain
+	// operator-authenticated API actions and are never exposed to the LLM.
+	ToolRequestCryptoProof = "request_crypto_proof"
+	ToolCryptoProofStatus  = "crypto_proof_status"
 )
 
 var supervisorToolSpecs = []providers.ToolSpec{
@@ -135,6 +141,16 @@ var supervisorToolSpecs = []providers.ToolSpec{
 		Description: "Read-only: run the deterministic convergence audit and return passed, safe gap codes/IDs and audit_hash. Never transitions state or approves a report; operator waiver/report authorization remains an authenticated API action.",
 		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["engagement_id"],"properties":{"engagement_id":{"type":"string","minLength":1,"maxLength":128}}}`),
 	},
+	{
+		Name:        ToolRequestCryptoProof,
+		Description: "Proposal-only: persist a proposed crypto proof/preview request for operator review. Never approves, consumes approvals, executes transfers, registers destinations, changes settings/mainnet or waives. Mainnet is rejected; only lab_local/testnet proposals are allowed.",
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["engagement_id","chain","source_kind"],"properties":{"engagement_id":{"type":"string","minLength":1,"maxLength":128},"kind":{"type":"string","enum":["key_discovery","wallet_inspection","lab_sweep","live_sweep"]},"chain":{"type":"string","enum":["evm","solana","bitcoin"]},"network":{"type":"string","enum":["lab_local","testnet"]},"source_kind":{"type":"string","enum":["app_artifact","source_archive","log","config","db_dump","env","memory","partner_flag","lab"]},"source_ref":{"type":"string","maxLength":512},"key_finding_id":{"type":"string","maxLength":128},"destination_id":{"type":"string","maxLength":128},"dry_run":{"type":"boolean"}}}`),
+	},
+	{
+		Name:        ToolCryptoProofStatus,
+		Description: "Read-only: return a safe crypto proof status summary (status, chain/network, hashes, verifier/skip status and counts; no raw evidence or secrets). Never approves, executes or mutates state.",
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["engagement_id","proof_id"],"properties":{"engagement_id":{"type":"string","minLength":1,"maxLength":128},"proof_id":{"type":"string","minLength":1,"maxLength":128}}}`),
+	},
 }
 
 // SupervisorToolSpecs returns a copy of the internal orchestration tool specs.
@@ -177,6 +193,26 @@ type SupervisorTools interface {
 	ProposePlanUpdate(ctx context.Context, engagementID, runID, updateJSON, reasonJSON string) (string, error)
 	ReviewCampaignProgress(ctx context.Context, engagementID string) (string, error)
 	CampaignConvergenceAudit(ctx context.Context, engagementID string) (string, error)
+	// V5 crypto orchestration proposal/read-only tools. RequestCryptoProof only
+	// persists a proposed proof request (no execution, no approvals); it rejects
+	// mainnet. CryptoProofStatus returns a safe redacted summary only.
+	RequestCryptoProof(ctx context.Context, args CryptoProofRequestArgs) (string, error)
+	CryptoProofStatus(ctx context.Context, engagementID, proofID string) (string, error)
+}
+
+// CryptoProofRequestArgs is the validated input of the Supervisor
+// request_crypto_proof proposal tool. It never carries operator approvals,
+// destinations or mainnet enablement.
+type CryptoProofRequestArgs struct {
+	EngagementID  string `json:"engagement_id"`
+	Kind          string `json:"kind,omitempty"`
+	Chain         string `json:"chain"`
+	Network       string `json:"network,omitempty"`
+	SourceKind    string `json:"source_kind"`
+	SourceRef     string `json:"source_ref,omitempty"`
+	KeyFindingID  string `json:"key_finding_id,omitempty"`
+	DestinationID string `json:"destination_id,omitempty"`
+	DryRun        bool   `json:"dry_run,omitempty"`
 }
 
 // SupervisorRequest is the input to one Supervisor chat turn.
@@ -397,6 +433,11 @@ type proposePlanUpdateToolArgs struct {
 	ReasonJSON   string `json:"reason_json"`
 }
 
+type cryptoProofStatusToolArgs struct {
+	EngagementID string `json:"engagement_id"`
+	ProofID      string `json:"proof_id"`
+}
+
 const (
 	maxSupervisorCampaignRawArgs     = 256 * 1024
 	maxSupervisorCampaignIDLen       = 128
@@ -425,6 +466,15 @@ func validateSupervisorCampaignID(field, value string) (string, error) {
 		}
 	}
 	return trimmed, nil
+}
+
+func containsControlCharacter(value string) bool {
+	for _, r := range value {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func validateSupervisorCampaignJSONString(field, value string) (string, error) {
@@ -1027,6 +1077,105 @@ func invokeSupervisorTool(ctx context.Context, tools SupervisorTools, req Superv
 		}
 		if strings.TrimSpace(output) == "" {
 			return toolErrorResult("campaign_convergence_audit returned an empty summary"), true
+		}
+		return output, false
+
+	case ToolRequestCryptoProof:
+		var args CryptoProofRequestArgs
+		if err := parseCampaignSupervisorArgs(call.Arguments, &args); err != nil {
+			return toolErrorResult("invalid arguments for request_crypto_proof: " + err.Error()), true
+		}
+		engagementID, err := validateSupervisorCampaignID("engagement_id", args.EngagementID)
+		if err != nil {
+			return toolErrorResult("invalid arguments for request_crypto_proof: " + err.Error()), true
+		}
+		if req.Engagement.ID != "" && engagementID != req.Engagement.ID {
+			return toolErrorResult("request_crypto_proof: engagement_id does not match the current engagement"), true
+		}
+		args.EngagementID = engagementID
+		args.Kind = strings.ToLower(strings.TrimSpace(args.Kind))
+		if args.Kind == "" {
+			args.Kind = string(domain.ProofKeyDiscovery)
+		}
+		if !domain.ProofKind(args.Kind).Valid() {
+			return toolErrorResult("request_crypto_proof: kind must be key_discovery, wallet_inspection, lab_sweep or live_sweep"), true
+		}
+		args.Chain = strings.ToLower(strings.TrimSpace(args.Chain))
+		if !domain.Chain(args.Chain).Valid() {
+			return toolErrorResult("request_crypto_proof: chain must be evm, solana or bitcoin"), true
+		}
+		args.Network = strings.ToLower(strings.TrimSpace(args.Network))
+		if args.Network == "" {
+			args.Network = string(domain.NetworkLabLocal)
+		}
+		if args.Network == string(domain.NetworkMainnet) {
+			return toolErrorResult("request_crypto_proof: mainnet is not available through supervisor tools; operator API confirmation is required"), true
+		}
+		if args.Network != string(domain.NetworkLabLocal) && args.Network != string(domain.NetworkTestnet) {
+			return toolErrorResult("request_crypto_proof: network must be lab_local or testnet"), true
+		}
+		args.SourceKind = strings.ToLower(strings.TrimSpace(args.SourceKind))
+		if !domain.KeySourceKind(args.SourceKind).Valid() {
+			return toolErrorResult("request_crypto_proof: source_kind is invalid"), true
+		}
+		args.SourceRef = strings.TrimSpace(args.SourceRef)
+		if len(args.SourceRef) > 512 || !utf8.ValidString(args.SourceRef) || containsControlCharacter(args.SourceRef) {
+			return toolErrorResult("request_crypto_proof: source_ref is invalid or exceeds 512 bytes"), true
+		}
+		for field, raw := range map[string]string{
+			"key_finding_id": args.KeyFindingID, "destination_id": args.DestinationID,
+		} {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed == "" {
+				continue
+			}
+			validated, verr := validateSupervisorCampaignID(field, trimmed)
+			if verr != nil {
+				return toolErrorResult("invalid arguments for request_crypto_proof: " + verr.Error()), true
+			}
+			if field == "key_finding_id" {
+				args.KeyFindingID = validated
+			} else {
+				args.DestinationID = validated
+			}
+		}
+		if tools == nil {
+			return toolErrorResult("request_crypto_proof is unavailable"), true
+		}
+		output, err := tools.RequestCryptoProof(ctx, args)
+		if err != nil {
+			return toolErrorResult("request_crypto_proof failed: " + err.Error()), true
+		}
+		if strings.TrimSpace(output) == "" {
+			return toolErrorResult("request_crypto_proof returned an empty summary"), true
+		}
+		return output, false
+
+	case ToolCryptoProofStatus:
+		var args cryptoProofStatusToolArgs
+		if err := parseCampaignSupervisorArgs(call.Arguments, &args); err != nil {
+			return toolErrorResult("invalid arguments for crypto_proof_status: " + err.Error()), true
+		}
+		engagementID, err := validateSupervisorCampaignID("engagement_id", args.EngagementID)
+		if err != nil {
+			return toolErrorResult("invalid arguments for crypto_proof_status: " + err.Error()), true
+		}
+		if req.Engagement.ID != "" && engagementID != req.Engagement.ID {
+			return toolErrorResult("crypto_proof_status: engagement_id does not match the current engagement"), true
+		}
+		proofID, err := validateSupervisorCampaignID("proof_id", args.ProofID)
+		if err != nil {
+			return toolErrorResult("invalid arguments for crypto_proof_status: " + err.Error()), true
+		}
+		if tools == nil {
+			return toolErrorResult("crypto_proof_status is unavailable"), true
+		}
+		output, err := tools.CryptoProofStatus(ctx, engagementID, proofID)
+		if err != nil {
+			return toolErrorResult("crypto_proof_status failed: " + err.Error()), true
+		}
+		if strings.TrimSpace(output) == "" {
+			return toolErrorResult("crypto_proof_status returned an empty summary"), true
 		}
 		return output, false
 	}

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"pwnix/internal/domain"
 )
 
 func TestLoadUsesEnvAndDefaults(t *testing.T) {
@@ -449,6 +451,46 @@ func TestTelegramConfigValidationAndNoSecretLeak(t *testing.T) {
 	}
 }
 
+func TestLoadCryptoAPIConfigDefaultsAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_CRYPTO_DEFAULT_NETWORK", "")
+	t.Setenv("PWNIX_CRYPTO_MAINNET_ENABLED", "")
+	t.Setenv("PWNIX_CRYPTO_SOLANA_EXPECTED_GENESIS", "")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, domain.NetworkLabLocal, cfg.CryptoDefaultNetwork)
+	require.False(t, cfg.CryptoLiveEnabled, "mainnet must be disabled by default")
+	require.Empty(t, cfg.CryptoSolanaExpectedGenesis, "no public genesis defaults are bundled")
+	require.NotContains(t, strings.ToLower(cfg.String()), "mainnet_enabled:true")
+
+	t.Setenv("PWNIX_CRYPTO_DEFAULT_NETWORK", "testnet")
+	t.Setenv("PWNIX_CRYPTO_MAINNET_ENABLED", "true")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, domain.NetworkTestnet, cfg.CryptoDefaultNetwork)
+	require.True(t, cfg.CryptoLiveEnabled)
+
+	t.Setenv("PWNIX_CRYPTO_MAINNET_ENABLED", "false")
+	t.Setenv("PWNIX_CRYPTO_DEFAULT_NETWORK", "mainnet")
+	_, err = Load()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "PWNIX_CRYPTO_DEFAULT_NETWORK")
+	require.NotContains(t, err.Error(), "http://")
+	require.NotContains(t, err.Error(), "https://")
+
+	t.Setenv("PWNIX_CRYPTO_DEFAULT_NETWORK", "bogus")
+	_, err = Load()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "PWNIX_CRYPTO_DEFAULT_NETWORK")
+
+	t.Setenv("PWNIX_CRYPTO_DEFAULT_NETWORK", "")
+	t.Setenv("PWNIX_CRYPTO_MAINNET_ENABLED", "maybe")
+	_, err = Load()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "PWNIX_CRYPTO_MAINNET_ENABLED")
+}
+
 func TestLoadCryptoLabConfigDefaults(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
@@ -458,6 +500,8 @@ func TestLoadCryptoLabConfigDefaults(t *testing.T) {
 	t.Setenv("PWNIX_CRYPTO_LAB_BITCOIN_IMAGE", "")
 	t.Setenv("PWNIX_CRYPTO_LAB_FIXTURE_IMAGE", "")
 	t.Setenv("PWNIX_CRYPTO_LAB_TIMEOUT", "")
+	t.Setenv("PWNIX_CRYPTO_DEFAULT_NETWORK", "")
+	t.Setenv("PWNIX_CRYPTO_MAINNET_ENABLED", "")
 	cfg, err := Load()
 	require.NoError(t, err)
 	require.False(t, cfg.CryptoLabEnabled, "crypto lab must be disabled/lazy by default")

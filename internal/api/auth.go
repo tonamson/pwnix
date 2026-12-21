@@ -25,6 +25,8 @@ const authCookieName = "rt_token"
 const (
 	PermissionEvidenceRawRead = "evidence_raw:read"
 	PermissionEvidenceVerify  = "evidence:verify"
+	PermissionCryptoRead      = "crypto:read"
+	PermissionCryptoWrite     = "crypto:write"
 )
 
 // authPrincipal is the authenticated operator identity and permission set
@@ -214,12 +216,47 @@ func requiredPermissionForRequest(r *http.Request) (string, bool) {
 	if segments[0] == "auth" && len(segments) == 2 && segments[1] == "logout" {
 		return "auth:logout", true
 	}
-	resource := strings.ReplaceAll(segments[0], "-", "_")
 	action := "write"
 	if method == http.MethodGet || method == http.MethodHead {
 		action = "read"
 	}
+	// Evidence metadata list is readable by scoped evidence-read tokens; raw
+	// reads remain gated by evidence_raw:read above.
+	if segments[0] == "engagements" && len(segments) == 3 && segments[2] == "evidence" &&
+		(method == http.MethodGet || method == http.MethodHead) {
+		return "evidence:read", true
+	}
+	// V5 crypto API routes require explicit crypto:read/crypto:write scoped
+	// permissions (default deny for tokens without them).
+	if isCryptoAPIPath(segments) {
+		return "crypto:" + action, true
+	}
+	resource := strings.ReplaceAll(segments[0], "-", "_")
 	return resource + ":" + action, true
+}
+
+// isCryptoAPIPath reports whether the /api/v1 path segments address the V5
+// crypto proof/settings/destination/capability API.
+func isCryptoAPIPath(segments []string) bool {
+	if len(segments) == 0 {
+		return false
+	}
+	switch segments[0] {
+	case "crypto-proofs":
+		return true
+	case "crypto":
+		return len(segments) >= 1
+	case "settings":
+		return len(segments) >= 2 && segments[1] == "crypto"
+	case "engagements":
+		if len(segments) >= 3 {
+			switch segments[2] {
+			case "crypto-proofs", "crypto-config", "crypto-destinations":
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func isEvidenceRawRequest(r *http.Request) bool {

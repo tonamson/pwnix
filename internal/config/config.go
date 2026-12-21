@@ -147,6 +147,20 @@ type Config struct {
 	// CryptoLabTimeout bounds one lab provision/readiness run. Override with
 	// PWNIX_CRYPTO_LAB_TIMEOUT (default 4m; 10s..15m).
 	CryptoLabTimeout time.Duration
+	// CryptoDefaultNetwork is the default V5 proof network for new crypto
+	// configuration. Override with PWNIX_CRYPTO_DEFAULT_NETWORK (lab_local or
+	// testnet only; mainnet is never a default and must be explicitly enabled
+	// by the operator through the confirmed settings API). Default lab_local.
+	CryptoDefaultNetwork domain.Network
+	// CryptoLiveEnabled is the global V5 mainnet master default. Override
+	// with PWNIX_CRYPTO_MAINNET_ENABLED (default false). No default mainnet RPC
+	// references are ever bundled; per-engagement RPC refs start blank.
+	CryptoLiveEnabled bool
+	// CryptoSolanaExpectedGenesis is the operator-configured expected Solana
+	// genesis hash used to verify RPC endpoints. Override with
+	// PWNIX_CRYPTO_SOLANA_EXPECTED_GENESIS (default empty: Solana capability is
+	// unavailable until explicitly configured; no bundled public genesis).
+	CryptoSolanaExpectedGenesis string
 }
 
 // DefaultLabSourceMaxBytes is the default expanded lab source archive limit.
@@ -368,47 +382,66 @@ func Load() (Config, error) {
 	if cryptoLabTimeout < minCryptoLabTimeout || cryptoLabTimeout > maxCryptoLabTimeout {
 		return Config{}, fmt.Errorf("PWNIX_CRYPTO_LAB_TIMEOUT must be between %s and %s", minCryptoLabTimeout, maxCryptoLabTimeout)
 	}
+	cryptoDefaultNetworkRaw := strings.ToLower(strings.TrimSpace(envx.Getenv("PWNIX_CRYPTO_DEFAULT_NETWORK")))
+	if cryptoDefaultNetworkRaw == "" {
+		cryptoDefaultNetworkRaw = string(domain.NetworkLabLocal)
+	}
+	cryptoDefaultNetwork := domain.Network(cryptoDefaultNetworkRaw)
+	if cryptoDefaultNetwork != domain.NetworkLabLocal && cryptoDefaultNetwork != domain.NetworkTestnet {
+		return Config{}, fmt.Errorf("PWNIX_CRYPTO_DEFAULT_NETWORK must be lab_local or testnet")
+	}
+	cryptoMainnetEnabled, err := envBool("PWNIX_CRYPTO_MAINNET_ENABLED", false)
+	if err != nil {
+		return Config{}, err
+	}
+	cryptoSolanaGenesis := strings.TrimSpace(envx.Getenv("PWNIX_CRYPTO_SOLANA_EXPECTED_GENESIS"))
+	if len(cryptoSolanaGenesis) > 256 || strings.ContainsAny(cryptoSolanaGenesis, " \t\r\n") {
+		return Config{}, fmt.Errorf("PWNIX_CRYPTO_SOLANA_EXPECTED_GENESIS is invalid")
+	}
 	return Config{
-		DataDir:                   abs,
-		DBPath:                    filepath.Join(abs, "rt.db"),
-		MasterKeyPath:             filepath.Join(abs, "master.key"),
-		AuthTokenPath:             filepath.Join(abs, "auth.token"),
-		HTTPAddr:                  envOr("PWNIX_HTTP_ADDR", "127.0.0.1:8787"),
-		LogLevel:                  envOr("PWNIX_LOG_LEVEL", "info"),
-		WorkerID:                  envOr("PWNIX_WORKER_ID", defaultWorkerID()),
-		DockerHost:                envOr("PWNIX_DOCKER_HOST", "tcp://dind:2375"),
-		AssetsDir:                 envOr("PWNIX_ASSETS_DIR", "/opt/pwnix-assets"),
-		CVEWatchTickInterval:      watchTick,
-		CuratorTickInterval:       curatorTick,
-		KBPacksDir:                kbPacksDir,
-		LogDir:                    logDir,
-		LogMaxBytes:               logMaxMB * 1024 * 1024,
-		LogMaxFiles:               int(logMaxFiles),
-		AllowInsecureLabEndpoints: allowInsecureLabEndpoints,
-		LabReconcileInterval:      labReconcile,
-		LabWineImage:              labWineImage,
-		LabQEMUImage:              labQEMUImage,
-		TraceCaptureMode:          string(traceMode),
-		DatasetDir:                datasetDir,
-		TrajectoryBlobDir:         trajectoryBlobDir,
-		TraceMaxBlobBytes:         traceMaxBlobBytes,
-		TraceSampleRate:           traceSampleRate,
-		MaxConcurrentNodes:        int(maxConcurrentNodes),
-		SessionTTL:                sessionTTL,
-		ReconcileInterval:         reconcileInterval,
-		MinLabReplays:             int(minLabReplays),
-		QEMUImageDir:              qemuImageDir,
-		QEMURunnerImage:           qemuRunnerImage,
-		QEMUDataVolume:            qemuDataVolume,
-		TelegramBotToken:          telegramCfg.BotToken,
-		TelegramChatID:            telegramCfg.ChatID,
-		LabSourceMaxBytes:         labSourceMaxBytes,
-		CryptoLabEnabled:          cryptoLabEnabled,
-		CryptoLabEVMImage:         cryptoLabEVMImage,
-		CryptoLabSolanaImage:      cryptoLabSolanaImage,
-		CryptoLabBitcoinImage:     cryptoLabBitcoinImage,
-		CryptoLabFixtureImage:     cryptoLabFixtureImage,
-		CryptoLabTimeout:          cryptoLabTimeout,
+		DataDir:                     abs,
+		DBPath:                      filepath.Join(abs, "rt.db"),
+		MasterKeyPath:               filepath.Join(abs, "master.key"),
+		AuthTokenPath:               filepath.Join(abs, "auth.token"),
+		HTTPAddr:                    envOr("PWNIX_HTTP_ADDR", "127.0.0.1:8787"),
+		LogLevel:                    envOr("PWNIX_LOG_LEVEL", "info"),
+		WorkerID:                    envOr("PWNIX_WORKER_ID", defaultWorkerID()),
+		DockerHost:                  envOr("PWNIX_DOCKER_HOST", "tcp://dind:2375"),
+		AssetsDir:                   envOr("PWNIX_ASSETS_DIR", "/opt/pwnix-assets"),
+		CVEWatchTickInterval:        watchTick,
+		CuratorTickInterval:         curatorTick,
+		KBPacksDir:                  kbPacksDir,
+		LogDir:                      logDir,
+		LogMaxBytes:                 logMaxMB * 1024 * 1024,
+		LogMaxFiles:                 int(logMaxFiles),
+		AllowInsecureLabEndpoints:   allowInsecureLabEndpoints,
+		LabReconcileInterval:        labReconcile,
+		LabWineImage:                labWineImage,
+		LabQEMUImage:                labQEMUImage,
+		TraceCaptureMode:            string(traceMode),
+		DatasetDir:                  datasetDir,
+		TrajectoryBlobDir:           trajectoryBlobDir,
+		TraceMaxBlobBytes:           traceMaxBlobBytes,
+		TraceSampleRate:             traceSampleRate,
+		MaxConcurrentNodes:          int(maxConcurrentNodes),
+		SessionTTL:                  sessionTTL,
+		ReconcileInterval:           reconcileInterval,
+		MinLabReplays:               int(minLabReplays),
+		QEMUImageDir:                qemuImageDir,
+		QEMURunnerImage:             qemuRunnerImage,
+		QEMUDataVolume:              qemuDataVolume,
+		TelegramBotToken:            telegramCfg.BotToken,
+		TelegramChatID:              telegramCfg.ChatID,
+		LabSourceMaxBytes:           labSourceMaxBytes,
+		CryptoLabEnabled:            cryptoLabEnabled,
+		CryptoLabEVMImage:           cryptoLabEVMImage,
+		CryptoLabSolanaImage:        cryptoLabSolanaImage,
+		CryptoLabBitcoinImage:       cryptoLabBitcoinImage,
+		CryptoLabFixtureImage:       cryptoLabFixtureImage,
+		CryptoLabTimeout:            cryptoLabTimeout,
+		CryptoDefaultNetwork:        cryptoDefaultNetwork,
+		CryptoLiveEnabled:           cryptoMainnetEnabled,
+		CryptoSolanaExpectedGenesis: cryptoSolanaGenesis,
 	}, nil
 }
 
