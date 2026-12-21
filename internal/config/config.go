@@ -178,6 +178,38 @@ type Config struct {
 	// PWNIX_CRYPTO_SOLANA_EXPECTED_GENESIS (default empty: Solana capability is
 	// unavailable until explicitly configured; no bundled public genesis).
 	CryptoSolanaExpectedGenesis string
+	// ResearchMaxArchiveBytes caps an uploaded source archive. Override with
+	// PWNIX_RESEARCH_MAX_ARCHIVE_MB (1..512 MiB, default 64 MiB).
+	ResearchMaxArchiveBytes int64
+	// ResearchMaxExtractedBytes caps total expanded bytes extracted from a
+	// source archive or repository clone. Override with
+	// PWNIX_RESEARCH_MAX_EXTRACTED_MB (1..1024 MiB, default 128 MiB).
+	ResearchMaxExtractedBytes int64
+	// ResearchMaxFiles caps the number of files ingested from one source.
+	// Override with PWNIX_RESEARCH_MAX_FILES (1..20000, default 5000).
+	ResearchMaxFiles int
+	// ResearchMaxFileBytes caps one extracted source file. Override with
+	// PWNIX_RESEARCH_MAX_FILE_BYTES (64 KiB..16 MiB, default 2 MiB).
+	ResearchMaxFileBytes int64
+	// ResearchMaxPathLen caps normalized source archive/repo paths. Override
+	// with PWNIX_RESEARCH_MAX_PATH_LEN (1..4096, default 512).
+	ResearchMaxPathLen int
+	// ResearchMaxLineRunes caps one sanitized source line. Override with
+	// PWNIX_RESEARCH_MAX_LINE_RUNES (1..10000, default 400).
+	ResearchMaxLineRunes int
+	// ResearchMaxCompressionRatio caps archive expansion ratio per entry and
+	// cumulatively. Override with PWNIX_RESEARCH_MAX_COMPRESSION_RATIO
+	// (1..1000, default 100).
+	ResearchMaxCompressionRatio int
+	// ResearchRepoAllowlist holds normalized comma-separated
+	// host/path-prefix entries from PWNIX_RESEARCH_REPO_ALLOWLIST. Empty denies
+	// all repository URLs.
+	ResearchRepoAllowlist []string
+	// ResearchUploadTmpDir is the private temp directory for research archive
+	// uploads and extraction workspaces, mode 0700 shared on the /data volume
+	// between rtd and rtw. Override with PWNIX_RESEARCH_UPLOAD_TMP_DIR (default
+	// ${PWNIX_DATA_DIR}/tmp/research-uploads).
+	ResearchUploadTmpDir string
 }
 
 // DefaultLabSourceMaxBytes is the default expanded lab source archive limit.
@@ -447,6 +479,42 @@ func Load() (Config, error) {
 	if len(cryptoSolanaGenesis) > 256 || strings.ContainsAny(cryptoSolanaGenesis, " \t\r\n") {
 		return Config{}, fmt.Errorf("PWNIX_CRYPTO_SOLANA_EXPECTED_GENESIS is invalid")
 	}
+	researchArchiveMB, err := envIntRange("PWNIX_RESEARCH_MAX_ARCHIVE_MB", defaultResearchMaxArchiveMB, 1, maxResearchMaxArchiveMB)
+	if err != nil {
+		return Config{}, err
+	}
+	researchExtractedMB, err := envIntRange("PWNIX_RESEARCH_MAX_EXTRACTED_MB", defaultResearchMaxExtractedMB, 1, maxResearchMaxExtractedMB)
+	if err != nil {
+		return Config{}, err
+	}
+	researchMaxFiles, err := envIntRange("PWNIX_RESEARCH_MAX_FILES", defaultResearchMaxFiles, 1, maxResearchMaxFiles)
+	if err != nil {
+		return Config{}, err
+	}
+	researchMaxFileBytes, err := envIntRange("PWNIX_RESEARCH_MAX_FILE_BYTES", defaultResearchMaxFileBytes, minResearchMaxFileBytes, maxResearchMaxFileBytes)
+	if err != nil {
+		return Config{}, err
+	}
+	researchMaxPathLen, err := envIntRange("PWNIX_RESEARCH_MAX_PATH_LEN", defaultResearchMaxPathLen, 1, maxResearchMaxPathLen)
+	if err != nil {
+		return Config{}, err
+	}
+	researchMaxLineRunes, err := envIntRange("PWNIX_RESEARCH_MAX_LINE_RUNES", defaultResearchMaxLineRunes, 1, maxResearchMaxLineRunes)
+	if err != nil {
+		return Config{}, err
+	}
+	researchMaxCompressionRatio, err := envIntRange("PWNIX_RESEARCH_MAX_COMPRESSION_RATIO", defaultResearchMaxCompressionRatio, 1, maxResearchMaxCompressionRatio)
+	if err != nil {
+		return Config{}, err
+	}
+	researchRepoAllowlist, err := parseResearchRepoAllowlist(envx.Getenv("PWNIX_RESEARCH_REPO_ALLOWLIST"))
+	if err != nil {
+		return Config{}, err
+	}
+	researchUploadTmpDir, err := resolveDataSubdir(abs, "PWNIX_RESEARCH_UPLOAD_TMP_DIR", filepath.Join("tmp", "research-uploads"))
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		DataDir:                     abs,
 		DBPath:                      filepath.Join(abs, "rt.db"),
@@ -496,7 +564,135 @@ func Load() (Config, error) {
 		CryptoDefaultNetwork:        cryptoDefaultNetwork,
 		CryptoLiveEnabled:           cryptoMainnetEnabled,
 		CryptoSolanaExpectedGenesis: cryptoSolanaGenesis,
+		ResearchMaxArchiveBytes:     researchArchiveMB * 1024 * 1024,
+		ResearchMaxExtractedBytes:   researchExtractedMB * 1024 * 1024,
+		ResearchMaxFiles:            int(researchMaxFiles),
+		ResearchMaxFileBytes:        researchMaxFileBytes,
+		ResearchMaxPathLen:          int(researchMaxPathLen),
+		ResearchMaxLineRunes:        int(researchMaxLineRunes),
+		ResearchMaxCompressionRatio: int(researchMaxCompressionRatio),
+		ResearchRepoAllowlist:       researchRepoAllowlist,
+		ResearchUploadTmpDir:        researchUploadTmpDir,
 	}, nil
+}
+
+// Research source ingestion configuration defaults and strict bounds.
+const (
+	defaultResearchMaxArchiveMB              = 64
+	maxResearchMaxArchiveMB                  = 512
+	defaultResearchMaxExtractedMB            = 128
+	maxResearchMaxExtractedMB                = 1024
+	defaultResearchMaxFiles                  = 5000
+	maxResearchMaxFiles                      = 20000
+	defaultResearchMaxFileBytes        int64 = 2 << 20
+	minResearchMaxFileBytes            int64 = 64 << 10
+	maxResearchMaxFileBytes            int64 = 16 << 20
+	defaultResearchMaxPathLen                = 512
+	maxResearchMaxPathLen                    = 4096
+	defaultResearchMaxLineRunes              = 400
+	maxResearchMaxLineRunes                  = 10000
+	defaultResearchMaxCompressionRatio       = 100
+	maxResearchMaxCompressionRatio           = 1000
+)
+
+// parseResearchRepoAllowlist parses PWNIX_RESEARCH_REPO_ALLOWLIST into
+// normalized host[/path-prefix] entries. Empty input denies all repo URLs.
+// Entries are comma-separated; blank/malformed entries fail closed.
+func parseResearchRepoAllowlist(raw string) ([]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	seen := map[string]struct{}{}
+	for _, part := range parts {
+		entry, err := normalizeResearchAllowlistEntry(part)
+		if err != nil {
+			return nil, fmt.Errorf("PWNIX_RESEARCH_REPO_ALLOWLIST: %w", err)
+		}
+		if _, ok := seen[entry]; ok {
+			continue
+		}
+		seen[entry] = struct{}{}
+		out = append(out, entry)
+	}
+	return out, nil
+}
+
+func normalizeResearchAllowlistEntry(raw string) (string, error) {
+	entry := strings.TrimSpace(raw)
+	if entry == "" {
+		return "", fmt.Errorf("empty allowlist entry")
+	}
+	for _, r := range entry {
+		if r == 0 || r == 0x7f || r < 0x20 || r == ' ' || r == '\t' || r == '\r' || r == '\n' {
+			return "", fmt.Errorf("allowlist entry contains whitespace or control characters")
+		}
+	}
+	if strings.ContainsAny(entry, `\?#@`) {
+		return "", fmt.Errorf("allowlist entry contains invalid characters")
+	}
+	hostPart := entry
+	prefix := ""
+	if i := strings.Index(entry, "/"); i >= 0 {
+		hostPart = entry[:i]
+		prefixRaw := strings.TrimSuffix(entry[i+1:], "/")
+		if prefixRaw == "" {
+			return "", fmt.Errorf("allowlist path prefix is empty")
+		}
+		if strings.HasPrefix(prefixRaw, "/") {
+			return "", fmt.Errorf("allowlist path prefix contains an empty segment")
+		}
+		segments := strings.Split(prefixRaw, "/")
+		for _, seg := range segments {
+			if seg == "" || seg == "." || seg == ".." {
+				return "", fmt.Errorf("allowlist path prefix contains an unsafe segment")
+			}
+		}
+		prefix = strings.Join(segments, "/")
+	}
+	host := strings.ToLower(hostPart)
+	if host == "" || len(host) > 253 {
+		return "", fmt.Errorf("invalid allowlist host")
+	}
+	if strings.HasPrefix(host, "*.") {
+		suffix := host[2:]
+		if suffix == "" || strings.Contains(suffix, "*") || !validAllowlistHostname(suffix) {
+			return "", fmt.Errorf("invalid wildcard allowlist host")
+		}
+	} else {
+		if strings.Contains(host, "*") || !validAllowlistHostname(host) {
+			return "", fmt.Errorf("invalid allowlist host")
+		}
+	}
+	if prefix != "" {
+		return host + "/" + prefix, nil
+	}
+	return host, nil
+}
+
+func validAllowlistHostname(host string) bool {
+	if host == "" || strings.HasPrefix(host, ".") || strings.HasSuffix(host, ".") {
+		return false
+	}
+	labels := strings.Split(host, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		if label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := 0; i < len(label); i++ {
+			c := label[i]
+			if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' {
+				continue
+			}
+			return false
+		}
+	}
+	return true
 }
 
 // Default digest-pinned lazy crypto lab images (resolved with Docker on

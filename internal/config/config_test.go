@@ -598,3 +598,136 @@ func TestLoadCryptoLabEnvOverridesAndValidation(t *testing.T) {
 		})
 	}
 }
+
+var researchConfigEnvKeys = []string{
+	"PWNIX_RESEARCH_MAX_ARCHIVE_MB",
+	"PWNIX_RESEARCH_MAX_EXTRACTED_MB",
+	"PWNIX_RESEARCH_MAX_FILES",
+	"PWNIX_RESEARCH_MAX_FILE_BYTES",
+	"PWNIX_RESEARCH_MAX_PATH_LEN",
+	"PWNIX_RESEARCH_MAX_LINE_RUNES",
+	"PWNIX_RESEARCH_MAX_COMPRESSION_RATIO",
+	"PWNIX_RESEARCH_REPO_ALLOWLIST",
+	"PWNIX_RESEARCH_UPLOAD_TMP_DIR",
+}
+
+func clearResearchConfigEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range researchConfigEnvKeys {
+		t.Setenv(key, "")
+	}
+}
+
+func TestResearchConfigDefaultsAndOverrides(t *testing.T) {
+	dir := t.TempDir()
+	dataDir := filepath.Join(dir, "data")
+	t.Setenv("PWNIX_DATA_DIR", dataDir)
+	clearResearchConfigEnv(t)
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, int64(64<<20), cfg.ResearchMaxArchiveBytes)
+	require.Equal(t, int64(128<<20), cfg.ResearchMaxExtractedBytes)
+	require.Equal(t, 5000, cfg.ResearchMaxFiles)
+	require.Equal(t, int64(2<<20), cfg.ResearchMaxFileBytes)
+	require.Equal(t, 512, cfg.ResearchMaxPathLen)
+	require.Equal(t, 400, cfg.ResearchMaxLineRunes)
+	require.Equal(t, 100, cfg.ResearchMaxCompressionRatio)
+	require.Empty(t, cfg.ResearchRepoAllowlist)
+	require.Equal(t, filepath.Join(dataDir, "tmp", "research-uploads"), cfg.ResearchUploadTmpDir)
+
+	t.Setenv("PWNIX_RESEARCH_MAX_ARCHIVE_MB", "1")
+	t.Setenv("PWNIX_RESEARCH_MAX_EXTRACTED_MB", "1")
+	t.Setenv("PWNIX_RESEARCH_MAX_FILES", "1")
+	t.Setenv("PWNIX_RESEARCH_MAX_FILE_BYTES", fmt.Sprintf("%d", 64<<10))
+	t.Setenv("PWNIX_RESEARCH_MAX_PATH_LEN", "64")
+	t.Setenv("PWNIX_RESEARCH_MAX_LINE_RUNES", "80")
+	t.Setenv("PWNIX_RESEARCH_MAX_COMPRESSION_RATIO", "1")
+	t.Setenv("PWNIX_RESEARCH_REPO_ALLOWLIST", " GitHub.com/acme , *.Example.org/org/ ")
+	customUpload := filepath.Join(dir, "custom-uploads")
+	t.Setenv("PWNIX_RESEARCH_UPLOAD_TMP_DIR", customUpload)
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, int64(1<<20), cfg.ResearchMaxArchiveBytes)
+	require.Equal(t, int64(1<<20), cfg.ResearchMaxExtractedBytes)
+	require.Equal(t, 1, cfg.ResearchMaxFiles)
+	require.Equal(t, int64(64<<10), cfg.ResearchMaxFileBytes)
+	require.Equal(t, 64, cfg.ResearchMaxPathLen)
+	require.Equal(t, 80, cfg.ResearchMaxLineRunes)
+	require.Equal(t, 1, cfg.ResearchMaxCompressionRatio)
+	require.Equal(t, []string{"github.com/acme", "*.example.org/org"}, cfg.ResearchRepoAllowlist)
+	require.Equal(t, customUpload, cfg.ResearchUploadTmpDir)
+
+	t.Setenv("PWNIX_RESEARCH_MAX_ARCHIVE_MB", "512")
+	t.Setenv("PWNIX_RESEARCH_MAX_EXTRACTED_MB", "1024")
+	t.Setenv("PWNIX_RESEARCH_MAX_FILES", "20000")
+	t.Setenv("PWNIX_RESEARCH_MAX_FILE_BYTES", fmt.Sprintf("%d", 16<<20))
+	t.Setenv("PWNIX_RESEARCH_MAX_PATH_LEN", "4096")
+	t.Setenv("PWNIX_RESEARCH_MAX_LINE_RUNES", "10000")
+	t.Setenv("PWNIX_RESEARCH_MAX_COMPRESSION_RATIO", "1000")
+	t.Setenv("PWNIX_RESEARCH_REPO_ALLOWLIST", "")
+	t.Setenv("PWNIX_RESEARCH_UPLOAD_TMP_DIR", filepath.Join("relative", "uploads"))
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, int64(512<<20), cfg.ResearchMaxArchiveBytes)
+	require.Equal(t, int64(1024<<20), cfg.ResearchMaxExtractedBytes)
+	require.Equal(t, 20000, cfg.ResearchMaxFiles)
+	require.Equal(t, int64(16<<20), cfg.ResearchMaxFileBytes)
+	require.Equal(t, 4096, cfg.ResearchMaxPathLen)
+	require.Equal(t, 10000, cfg.ResearchMaxLineRunes)
+	require.Equal(t, 1000, cfg.ResearchMaxCompressionRatio)
+	require.Empty(t, cfg.ResearchRepoAllowlist)
+	require.True(t, filepath.IsAbs(cfg.ResearchUploadTmpDir))
+	require.True(t, strings.HasSuffix(cfg.ResearchUploadTmpDir, filepath.Join("relative", "uploads")))
+}
+
+func TestResearchConfigStrictValidation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	clearResearchConfigEnv(t)
+
+	invalid := []struct {
+		key   string
+		value string
+	}{
+		{"PWNIX_RESEARCH_MAX_ARCHIVE_MB", "0"},
+		{"PWNIX_RESEARCH_MAX_ARCHIVE_MB", "513"},
+		{"PWNIX_RESEARCH_MAX_ARCHIVE_MB", "abc"},
+		{"PWNIX_RESEARCH_MAX_EXTRACTED_MB", "0"},
+		{"PWNIX_RESEARCH_MAX_EXTRACTED_MB", "1025"},
+		{"PWNIX_RESEARCH_MAX_EXTRACTED_MB", "1.5"},
+		{"PWNIX_RESEARCH_MAX_FILES", "0"},
+		{"PWNIX_RESEARCH_MAX_FILES", "20001"},
+		{"PWNIX_RESEARCH_MAX_FILES", "abc"},
+		{"PWNIX_RESEARCH_MAX_FILE_BYTES", "65535"},
+		{"PWNIX_RESEARCH_MAX_FILE_BYTES", fmt.Sprintf("%d", (16<<20)+1)},
+		{"PWNIX_RESEARCH_MAX_FILE_BYTES", "abc"},
+		{"PWNIX_RESEARCH_MAX_PATH_LEN", "0"},
+		{"PWNIX_RESEARCH_MAX_PATH_LEN", "4097"},
+		{"PWNIX_RESEARCH_MAX_PATH_LEN", "abc"},
+		{"PWNIX_RESEARCH_MAX_LINE_RUNES", "0"},
+		{"PWNIX_RESEARCH_MAX_LINE_RUNES", "10001"},
+		{"PWNIX_RESEARCH_MAX_LINE_RUNES", "abc"},
+		{"PWNIX_RESEARCH_MAX_COMPRESSION_RATIO", "0"},
+		{"PWNIX_RESEARCH_MAX_COMPRESSION_RATIO", "1001"},
+		{"PWNIX_RESEARCH_MAX_COMPRESSION_RATIO", "abc"},
+		{"PWNIX_RESEARCH_REPO_ALLOWLIST", "github.com,,example.org"},
+		{"PWNIX_RESEARCH_REPO_ALLOWLIST", "http://github.com/acme"},
+		{"PWNIX_RESEARCH_REPO_ALLOWLIST", "user@github.com/acme"},
+		{"PWNIX_RESEARCH_REPO_ALLOWLIST", "github.com/acme?x=1"},
+		{"PWNIX_RESEARCH_REPO_ALLOWLIST", "github.com/../acme"},
+		{"PWNIX_RESEARCH_REPO_ALLOWLIST", "github.com/a//b"},
+		{"PWNIX_RESEARCH_REPO_ALLOWLIST", "*."},
+		{"PWNIX_RESEARCH_REPO_ALLOWLIST", "*"},
+		{"PWNIX_RESEARCH_REPO_ALLOWLIST", "github.com/acme\\evil"},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
+			clearResearchConfigEnv(t)
+			t.Setenv(tc.key, tc.value)
+			_, err := Load()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.key)
+		})
+	}
+}
