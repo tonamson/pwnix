@@ -132,3 +132,16 @@ START: reconcile V3 against main (close its task/count status), then proceed in 
 the next unstarted work — D1b CVE auto-verify Tasks 2+, then V4, V5, U3, U4, U5, U8, U6,
 Production Hardening, M8–M11, OWASP Phase 2, UI/UX Overhaul.
 ```
+
+---
+
+## ADDENDUM (2026-12-22) — Autonomous Maximum-Damage Impact Goal
+
+Add to the active goal (outside the 299-task baseline; track separately):
+
+- **Plan:** `docs/superpowers/plans/2026-12-22-pwnix-autonomous-impact-maximization.md` (Tasks A1–A8).
+- **Objective:** evolve Pwnix from impact-proof harness to autonomous maximum-impact actor inside authorized scope: live impact/attack graph, explicit engagement impact goals, bounded goal planner + action registry (preconditions/effects/policy), execute/observe/re-plan, verified-only impact scorecard, evidence bundle + cleanup attestation.
+- **Anti-hallucination invariants (no fake bugs):** candidate ≠ verified; LLM never verifies; every finding/impact claim must bind sealed evidence/artifact hashes and reproducible PoC/replay; claims cross-checked against deterministic tool output; strict schemas + cited graph/evidence IDs + actions only from registry; untrusted content nonce-wrapped; dedupe fingerprints; missing/mismatch/tampered evidence rejected fail-closed; no tx hash without broadcast, no receipt/balance from model text; honest capability skips; reports/UI separate candidate vs verified.
+- **Anti-loop invariants:** bounded budget per goal (iterations, actions, time_box_minutes, tokens, caps, timeouts) fail-closed pause on exhaustion; canonical state-hash dedupe refuses identical action+args on unchanged state; no-progress counter pauses with `campaign_stalled`; cycle/oscillation detector prunes looped branches; bounded search depth/members/utility pruning; bounded advisory LLM planner calls (strict schema/allowlist/policy validation, repeated proposals rejected); approval pauses and operator checkpoints/kill switch; iteration ledger/traces no secrets; regression simulations for fake findings/loops/budget exhaustion.
+- **Execution order:** after U3 Task 13, U5 core/verification (Tasks 3–13), U8 chain tasks (1–9); A1–A3 may run in parallel once schemas/verification interfaces stable; A4–A6 depend on A1–A3; A7–A8 after A4–A6. Addendum task counts are tracked separately from 299 baseline.
+- **Safety:** authorized scope/approval/caps/ATEC/cleanup/rollback unchanged; "maximum damage" means maximum verified evidenced impact, never uncontrolled destructive behavior or out-of-scope targets.
