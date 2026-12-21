@@ -173,6 +173,11 @@ func (s *Store) DeleteCloudAccount(ctx context.Context, id string) error {
 const cloudCredentialCols = `id, engagement_id, cloud_account_id, provider, label, credential_type, secret_encrypted, metadata_json, status, created_at, updated_at, revoked_at`
 
 func (s *Store) CreateCloudCredential(ctx context.Context, c domain.CloudCredential) error {
+	if migrated, err := s.IsCloudLegacyMigrated(ctx); err != nil {
+		return err
+	} else if migrated {
+		return ErrLegacyCloudStoreRetired
+	}
 	if c.ID == "" || c.EngagementID == "" || c.CloudAccountID == "" {
 		return fmt.Errorf("cloud credential id, engagement_id, and cloud_account_id are required")
 	}
@@ -290,6 +295,11 @@ func (s *Store) ListCloudCredentialsByEngagement(ctx context.Context, engagement
 }
 
 func (s *Store) UpdateCloudCredentialStatus(ctx context.Context, id string, status domain.CloudCredentialStatus, now time.Time) error {
+	if migrated, err := s.IsCloudLegacyMigrated(ctx); err != nil {
+		return err
+	} else if migrated {
+		return ErrLegacyCloudStoreRetired
+	}
 	if !status.Valid() {
 		return fmt.Errorf("unknown cloud credential status %q", status)
 	}
@@ -317,6 +327,11 @@ func (s *Store) RevokeCloudCredential(ctx context.Context, id string, now time.T
 const cloudCredentialUseCols = `id, credential_id, engagement_id, cloud_account_id, run_id, tool_invocation_id, purpose, used_at`
 
 func (s *Store) CreateCloudCredentialUse(ctx context.Context, u domain.CloudCredentialUse) error {
+	if migrated, err := s.IsCloudLegacyMigrated(ctx); err != nil {
+		return err
+	} else if migrated {
+		return ErrLegacyCloudStoreRetired
+	}
 	if u.ID == "" || u.CredentialID == "" || u.EngagementID == "" || u.CloudAccountID == "" {
 		return fmt.Errorf("cloud credential use id, credential_id, engagement_id, and cloud_account_id are required")
 	}
@@ -624,6 +639,11 @@ func containsControlRune(s string) bool {
 }
 
 func (s *Store) CreateLabService(ctx context.Context, svc domain.LabService) error {
+	if migrated, err := s.HasLabServiceMigrations(ctx); err != nil {
+		return err
+	} else if migrated {
+		return ErrLegacyLabServiceRetired
+	}
 	normalized, err := validateLabService(svc)
 	if err != nil {
 		return err
@@ -662,6 +682,11 @@ func (s *Store) GetLabServiceByApproval(ctx context.Context, approvalID string) 
 // row and created=false when the approval was already bound, so a replayed or
 // concurrently claimed start job can never create a duplicate service.
 func (s *Store) CreateLabServiceOnce(ctx context.Context, svc domain.LabService) (*domain.LabService, bool, error) {
+	if migrated, err := s.HasLabServiceMigrations(ctx); err != nil {
+		return nil, false, err
+	} else if migrated {
+		return nil, false, ErrLegacyLabServiceRetired
+	}
 	normalized, err := validateLabService(svc)
 	if err != nil {
 		return nil, false, err
@@ -777,6 +802,11 @@ func (s *Store) ListActiveLabServices(ctx context.Context) ([]domain.LabService,
 }
 
 func (s *Store) UpdateLabService(ctx context.Context, svc domain.LabService) error {
+	if migrated, err := s.HasLabServiceMigrations(ctx); err != nil {
+		return err
+	} else if migrated {
+		return ErrLegacyLabServiceRetired
+	}
 	normalized, err := validateLabService(svc)
 	if err != nil {
 		return err
@@ -922,6 +952,11 @@ func validateLabServiceActionFields(a domain.LabServiceAction) error {
 }
 
 func (s *Store) CreateLabServiceAction(ctx context.Context, action domain.LabServiceAction, inputSchema []byte) error {
+	if migrated, err := s.HasLabServiceMigrations(ctx); err != nil {
+		return err
+	} else if migrated {
+		return ErrLegacyLabServiceRetired
+	}
 	if err := validateLabServiceActionFields(action); err != nil {
 		return err
 	}
@@ -981,6 +1016,11 @@ func scanLabServiceAction(sc scanner) (domain.LabServiceAction, error) {
 }
 
 func (s *Store) UpdateLabServiceAction(ctx context.Context, action domain.LabServiceAction) error {
+	if migrated, err := s.HasLabServiceMigrations(ctx); err != nil {
+		return err
+	} else if migrated {
+		return ErrLegacyLabServiceRetired
+	}
 	if err := validateLabServiceActionFields(action); err != nil {
 		return err
 	}

@@ -63,6 +63,7 @@ import (
 	runtimepkg "pwnix/internal/runtime"
 	"pwnix/internal/sandbox"
 	"pwnix/internal/secrets"
+	"pwnix/internal/services"
 	"pwnix/internal/store"
 	"pwnix/internal/toolcatalog"
 	"pwnix/internal/toolexec"
@@ -455,6 +456,18 @@ func run() error {
 		logger.Error("build v2 runtime wiring", "error", err)
 		return err
 	}
+	servicesManager := &services.Manager{
+		Store: st, Runtimes: v2Wiring.Runtimes, Vault: vaultSvc, Redactor: redactor,
+		Caps: v2Wiring.Caps, Approvals: services.NewSharedApprovals(v2Wiring.Approvals, time.Now),
+		Registry: services.BuiltinRegistry(), Runner: labRuntime.Runner, Artifacts: artStore,
+		Attack: attackRecorder, Now: time.Now, HealthInterval: cfg.ServiceHealthInterval,
+	}
+	if mapped, aerr := servicesManager.AdaptLegacyLabServices(ctx); aerr != nil {
+		logger.Warn("legacy lab service adaptation failed", "error", aerr)
+	} else if mapped > 0 {
+		logger.Info("legacy lab services adapted", "mapped", mapped)
+	}
+	labRuntime.Manager.Services = servicesManager
 	evidenceStore := buildEvidenceStore(cfg.DataDir, st, sealer, redactor)
 	tools.EvidenceStore = evidenceStore
 	cryptoEvidenceSvc, err := buildCryptoEvidenceService(ctx, st, artStore, sealer, v2Wiring.Verify, redactor, time.Now)
@@ -491,6 +504,7 @@ func run() error {
 		Artifacts:           artStore,
 		Phase3Tools:         phase3Exec,
 		LabServices:         labRuntime.Manager,
+		Services:            servicesManager,
 		Playbooks:           playbookService,
 		Attack:              attackRecorder,
 		ExperimentKinds:     engine.NewExperimentNodeDispatcher(),

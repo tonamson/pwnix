@@ -24,7 +24,7 @@ func TestCryptoMigrationUpDown(t *testing.T) {
 	ctx := context.Background()
 	db := openL3MigrationDB(t)
 	require.NoError(t, goose.UpContext(ctx, db, "migrations"))
-	require.Equal(t, int64(26), assistantMigrationVersion(t, db))
+	require.Equal(t, embeddedLatestMigrationVersion(t), assistantMigrationVersion(t, db))
 
 	v5Tables := []string{
 		"evidence_exemptions", "evidence_custody_entries", "crypto_proof_configs",
@@ -150,7 +150,7 @@ func TestCryptoMigrationUpDown(t *testing.T) {
 	}
 
 	require.NoError(t, goose.UpContext(ctx, db, "migrations"))
-	require.Equal(t, int64(26), assistantMigrationVersion(t, db))
+	require.Equal(t, embeddedLatestMigrationVersion(t), assistantMigrationVersion(t, db))
 	checkSchema()
 }
 

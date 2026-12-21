@@ -37,3 +37,11 @@ func mapConstraintErr(err error) error {
 	}
 	return err
 }
+
+// ErrLegacyCloudStoreRetired is returned when a legacy M7 cloud credential
+// write is attempted after cloud_legacy_migration recorded completion.
+var ErrLegacyCloudStoreRetired = errors.New("legacy cloud credential store retired")
+
+// ErrLegacyLabServiceRetired is returned when a legacy M7 lab service write is
+// attempted after lab_service_migrations recorded adaptation.
+var ErrLegacyLabServiceRetired = errors.New("legacy lab service store retired")

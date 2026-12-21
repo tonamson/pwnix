@@ -27,6 +27,9 @@ const (
 	CredentialAPIToken          CredentialKind = "api_token"
 	CredentialCloudAccessKey    CredentialKind = "cloud_access_key"
 	CredentialCloudSessionToken CredentialKind = "cloud_session_token"
+	// CredentialCloud is the canonical U3 vault credential kind for cloud
+	// provider credentials referenced by cloud_account_scopes.
+	CredentialCloud CredentialKind = "cloud"
 )
 
 func (k CredentialKind) Valid() bool {
@@ -34,7 +37,8 @@ func (k CredentialKind) Valid() bool {
 	case CredentialPassword, CredentialNTLMHash, CredentialAESKey,
 		CredentialKerberosTGT, CredentialKerberosTGS, CredentialCCache,
 		CredentialKeytab, CredentialCertificate, CredentialSSHKey,
-		CredentialAPIToken, CredentialCloudAccessKey, CredentialCloudSessionToken:
+		CredentialAPIToken, CredentialCloudAccessKey, CredentialCloudSessionToken,
+		CredentialCloud:
 		return true
 	}
 	return false

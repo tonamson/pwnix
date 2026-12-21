@@ -95,6 +95,12 @@ type Config struct {
 	// SessionTTL is the default V2 session/VM lifetime. Override with
 	// PWNIX_SESSION_TTL as a positive Go duration (default 60m).
 	SessionTTL time.Duration
+	// ServiceTTL is the default U3 service session lifetime. Override with
+	// PWNIX_SERVICE_TTL as a positive Go duration (defaults to SessionTTL/60m).
+	ServiceTTL time.Duration
+	// ServiceHealthInterval is the U3 service health check interval. Override
+	// with PWNIX_SERVICE_HEALTH_INTERVAL as a positive Go duration (default 30s).
+	ServiceHealthInterval time.Duration
 	// ReconcileInterval controls how often rtw reconciles orphan runtime
 	// workloads after the startup pass. Override with PWNIX_RECONCILE_INTERVAL
 	// as a positive Go duration (default 60s).
@@ -305,6 +311,17 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	serviceTTL := sessionTTL
+	if strings.TrimSpace(envx.Getenv("PWNIX_SERVICE_TTL")) != "" {
+		serviceTTL, err = envPositiveDuration("PWNIX_SERVICE_TTL", 60*time.Minute)
+		if err != nil {
+			return Config{}, err
+		}
+	}
+	serviceHealthInterval, err := envPositiveDuration("PWNIX_SERVICE_HEALTH_INTERVAL", 30*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
 	reconcileInterval, err := envPositiveDuration("PWNIX_RECONCILE_INTERVAL", 60*time.Second)
 	if err != nil {
 		return Config{}, err
@@ -425,6 +442,8 @@ func Load() (Config, error) {
 		TraceSampleRate:             traceSampleRate,
 		MaxConcurrentNodes:          int(maxConcurrentNodes),
 		SessionTTL:                  sessionTTL,
+		ServiceTTL:                  serviceTTL,
+		ServiceHealthInterval:       serviceHealthInterval,
 		ReconcileInterval:           reconcileInterval,
 		MinLabReplays:               int(minLabReplays),
 		QEMUImageDir:                qemuImageDir,

@@ -161,6 +161,9 @@ func (e *Engine) validateSessionOp(op SessionOpPayload) error {
 	if IsBaseSessionOp(op.Op) {
 		return ValidateSessionOp(op)
 	}
+	if IsU3SessionOp(op.Op) {
+		return e.validateServiceSessionOp(op)
+	}
 	if e != nil && e.SessionOpHandlers != nil {
 		if _, ok := e.SessionOpHandlers[op.Op]; ok && op.Op != "" && strings.TrimSpace(op.Op) == op.Op {
 			if err := validateSessionOpID("session_id", op.SessionID, true); err != nil {
@@ -188,6 +191,14 @@ func (e *Engine) ExecuteSessionOp(ctx context.Context, op SessionOpPayload) erro
 	}
 	if err := e.validateSessionOp(op); err != nil {
 		return err
+	}
+	if IsU3SessionOp(op.Op) {
+		return e.executeServiceSessionOp(ctx, op)
+	}
+	if e.Services != nil && e.Store != nil {
+		if sess, err := e.Store.GetSession(ctx, op.SessionID); err == nil && domain.ServiceProfileFromSessionMetadata(sess.MetadataJSON) != "" {
+			return e.executeServiceSessionOp(ctx, op)
+		}
 	}
 	switch op.Op {
 	case SessionOpStart:

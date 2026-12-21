@@ -82,6 +82,12 @@ type StartInput struct {
 	ActorID      string
 }
 
+// ServiceStopper is the narrow U3 services.Manager delegate used for legacy
+// M7 lab service teardown after adaptation.
+type ServiceStopper interface {
+	Stop(ctx context.Context, sessionID, reason string) error
+}
+
 // Manager owns Phase 3 lab service lifecycle, policy gates, persisted
 // status/availability, cleanup retries and reconciliation.
 type Manager struct {
@@ -93,6 +99,10 @@ type Manager struct {
 	AuxRunners               []labrunner.Runner
 	Now                      func() time.Time
 	MaxServicesPerEngagement int
+	// Services is the U3 services manager delegate (interface avoids import
+	// cycles). When set, mapped legacy services delegate stop operations to U1
+	// sessions; legacy writes remain retired after adaptation.
+	Services ServiceStopper
 
 	// stopMu serializes StopService cleanup on this manager so a queued stop
 	// job, maintenance recovery and reconcile cannot double-remove resources
@@ -730,6 +740,11 @@ func (m *Manager) StopService(ctx context.Context, engagementID, serviceID, reas
 	}
 	if svc.EngagementID != engagementID {
 		return fmt.Errorf("%w: lab service not found in engagement", store.ErrNotFound)
+	}
+	if m.Services != nil {
+		if mig, merr := m.Store.GetLabServiceMigration(ctx, svc.ID); merr == nil && strings.TrimSpace(mig.SessionID) != "" {
+			return m.Services.Stop(ctx, mig.SessionID, "legacy_labservice_stop")
+		}
 	}
 	alreadyDone := func(s *domain.LabService) bool {
 		return (s.Status == domain.LabServiceStatusStopped || s.Status == domain.LabServiceStatusCleaned ||
