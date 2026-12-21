@@ -55,9 +55,11 @@ import (
 	"pwnix/internal/phase3tools"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/playbooks"
+	"pwnix/internal/poc"
 	"pwnix/internal/policy"
 	"pwnix/internal/providers"
 	"pwnix/internal/queue"
+	"pwnix/internal/report"
 	"pwnix/internal/rtguard"
 	"pwnix/internal/rtnet"
 	runtimepkg "pwnix/internal/runtime"
@@ -349,7 +351,11 @@ func run() error {
 
 	q := queue.NewSQLite(st.DB())
 	vaultSvc := &vault.Service{Store: st, Sealer: sealer}
-	redactor := vault.NewRedactor()
+	redactor, err := vault.BuildRedactor(ctx, st, sealer)
+	if err != nil {
+		logger.Error("build redactor", "error", err)
+		return err
+	}
 	vaultSvc.Redactor = redactor
 	seedCaptureRedactor(ctx, st, sealer, redactor)
 	captureSvc := &trajectory.CaptureService{
@@ -484,6 +490,27 @@ func run() error {
 		ArtifactSource: cryptoproof.NewV4ArtifactSource(st, artStore, &platformapp.ArtifactService{Store: st, Artifacts: artStore}),
 	}
 	reaAnalyzer := buildREASandboxAnalyzer(manager)
+	reportSvc, err := report.NewService(report.ServiceDeps{
+		Store: st, Artifacts: artStore, Verify: v2Wiring.Verify, Redactor: redactor,
+		Approvals: v2Wiring.Approvals, Now: time.Now,
+		Narrator:   (&engine.ReporterNarrator{Agents: agentSet, Router: router, Store: st, Now: time.Now}).Narrate,
+		MaxTimeout: cfg.ReportTimeout,
+	})
+	if err != nil {
+		logger.Error("build report service", "error", err)
+		return err
+	}
+	pocSvc, err := poc.NewService(poc.ServiceDeps{
+		Store: st, Artifacts: artStore, Verify: v2Wiring.Verify, Redactor: redactor,
+		Approvals: v2Wiring.Approvals,
+		Executor:  &poc.SandboxExecutor{Sandbox: manager, Image: manager.SandboxImageRef(), ProxySecret: proxySecrets.get},
+		Scope:     &poc.StoreScopeValidator{Store: st, Now: time.Now}, Now: time.Now,
+		DefaultTimeout: cfg.POCReplayTimeout, SandboxImageRef: manager.SandboxImageRef(),
+	})
+	if err != nil {
+		logger.Error("build poc service", "error", err)
+		return err
+	}
 	eng := newWorkerEngine(cfg, engine.Config{
 		Store:               st,
 		Queue:               q,
@@ -517,6 +544,11 @@ func run() error {
 		CryptoExecutor:      cryptoImpactSvc.Executor,
 		CryptoScanner:       cryptoScanner,
 		CryptoKeyProvider:   cryptoEvidenceKeyProvider(cryptoEvidenceSvc),
+		Reports:             reportSvc,
+		POCs:                pocSvc,
+		NodeHandlers: map[domain.NodeType]engine.NodeHandler{
+			domain.NodeReportRender: &engine.ReportRenderHandler{Reports: reportSvc, Store: st, Now: time.Now},
+		},
 	}, v2Wiring)
 	campaignSvc := campaign.NewService(st, redactor)
 	campaignSvc.Now = time.Now

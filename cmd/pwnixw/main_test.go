@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"pwnix/internal/agents"
+	"pwnix/internal/approval"
 	"pwnix/internal/artifacts"
 	"pwnix/internal/cloudbroker"
 	"pwnix/internal/config"
@@ -26,6 +28,8 @@ import (
 	"pwnix/internal/labservice"
 	"pwnix/internal/phase3tools"
 	"pwnix/internal/playbooks"
+	"pwnix/internal/poc"
+	"pwnix/internal/report"
 	"pwnix/internal/rtguard"
 	"pwnix/internal/rtnet"
 	runtimepkg "pwnix/internal/runtime"
@@ -34,6 +38,7 @@ import (
 	"pwnix/internal/store"
 	"pwnix/internal/toolexec"
 	"pwnix/internal/vault"
+	"pwnix/internal/verify"
 )
 
 func TestPreparePlaybookRuntimeSyncsCatalogAndRoles(t *testing.T) {
@@ -792,4 +797,44 @@ func TestAssistantCaptureModeResolverAppliesServerCeiling(t *testing.T) {
 	require.Equal(t, domain.TraceCaptureMetadata, assistantCaptureModeResolver(st, domain.TraceCaptureMetadata, 1, always)(ctx))
 	require.Equal(t, domain.TraceCaptureOff, assistantCaptureModeResolver(st, domain.TraceCaptureOff, 1, always)(ctx))
 	require.Equal(t, domain.TraceCaptureOff, assistantCaptureModeResolver(st, domain.TraceCaptureFull, 0.5, func() float64 { return 0.9 })(ctx))
+}
+
+func TestWorkerEngineWiresU4ReportAndPOCServices(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	cfg := config.Config{DataDir: dir, ReportTimeout: 30 * time.Second, POCReplayTimeout: 120 * time.Second}
+	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(dir, "artifacts")}
+	sealer, err := secrets.New(bytes.Repeat([]byte{0x22}, 32))
+	require.NoError(t, err)
+	redactor, err := vault.BuildRedactor(ctx, st, sealer)
+	require.NoError(t, err)
+	verifySvc := &verify.Service{Store: st, MinLabReplays: 1}
+	approvalSvc := &approval.Service{Store: st}
+	agentSet := agents.NewSet(nil)
+	router := &engine.StoreRouter{Store: st, Sealer: sealer}
+	reportSvc, err := report.NewService(report.ServiceDeps{Store: st, Artifacts: artStore, Verify: verifySvc, Redactor: redactor, Approvals: approvalSvc, Narrator: report.NarrativeFunc((&engine.ReporterNarrator{Agents: agentSet, Router: router, Store: st}).Narrate), MaxTimeout: cfg.ReportTimeout})
+	require.NoError(t, err)
+	sb := sandbox.NewManager(nil, t.TempDir())
+	pocSvc, err := poc.NewService(poc.ServiceDeps{Store: st, Artifacts: artStore, Verify: verifySvc, Redactor: redactor, Approvals: approvalSvc, Executor: &poc.SandboxExecutor{Sandbox: sb, Image: sb.SandboxImageRef()}, Scope: &poc.StoreScopeValidator{Store: st}, DefaultTimeout: cfg.POCReplayTimeout, SandboxImageRef: sb.SandboxImageRef()})
+	require.NoError(t, err)
+	eng := newWorkerEngine(cfg, engine.Config{
+		Store: st, Reports: reportSvc, POCs: pocSvc,
+		NodeHandlers: map[domain.NodeType]engine.NodeHandler{
+			domain.NodeReportRender: &engine.ReportRenderHandler{Reports: reportSvc, Store: st},
+		},
+	}, nil)
+	require.Same(t, reportSvc, eng.Reports)
+	require.Same(t, pocSvc, eng.POCs)
+	require.NotNil(t, eng.NodeHandlers[domain.NodeReportRender])
+	require.NotNil(t, eng.POCs.Executor)
+	require.NotNil(t, reportSvc.Narrator)
+	require.IsType(t, &poc.SandboxExecutor{}, eng.POCs.Executor)
+	src, err := os.ReadFile("main.go")
+	require.NoError(t, err)
+	require.Contains(t, string(src), "ReporterNarrator")
+	require.Contains(t, string(src), "SandboxExecutor")
+	require.Contains(t, string(src), "domain.NodeReportRender")
 }

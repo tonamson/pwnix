@@ -526,7 +526,8 @@ func TestSupervisorToolsEngagementScopedAuthorization(t *testing.T) {
 	checkDenied("get_graph_summary", err)
 	_, err = tools.ListCaseItems(ctx, "run-eng2")
 	checkDenied("list_case_items", err)
-	checkDenied("request_report", tools.RequestReport(ctx, "run-eng2"))
+	_, reqReportErr := tools.RequestReport(ctx, "run-eng2", "bug_bounty", "en")
+	checkDenied("request_report", reqReportErr)
 	checkDenied("propose_run_control", tools.ProposeRunControl(ctx, "run-eng2", "pause"))
 	_, err = tools.StartRunPlan(ctx, "eng-2", "cross engagement goal", "")
 	checkDenied("start_run_plan", err)
@@ -585,18 +586,20 @@ func TestSupervisorToolsEngagementScopedAuthorization(t *testing.T) {
 	startedRun, err := h.st.GetRun(ctx, startedRunID)
 	require.NoError(t, err)
 	require.Equal(t, domain.OriginSupervisor, startedRun.Origin)
-	require.NoError(t, tools.RequestReport(ctx, "run-eng1"))
+	_, reqErr := tools.RequestReport(ctx, "run-eng1", "bug_bounty", "en")
+	require.Error(t, reqErr, "nil Reports service must fail request_report closed")
 	counts := jobKindCounts(t, h)
 	require.Equal(t, 1, counts[JobKindRun])
-	require.Equal(t, 1, counts[JobKindReport])
+	require.Equal(t, 0, counts[JobKindReport])
 
 	// Terminal runs reject request_report.
 	require.NoError(t, h.st.CreateRun(h.ctx, domain.Run{
 		ID: "run-eng1-done", EngagementID: testEngagementID, Goal: "completed",
 		Origin: domain.OriginAPI, Status: domain.RunCompleted, ModelRoutingJSON: "{}", CreatedAt: now,
 	}))
-	require.ErrorIs(t, tools.RequestReport(ctx, "run-eng1-done"), store.ErrConflict)
-	require.Equal(t, 1, jobKindCounts(t, h)[JobKindReport])
+	_, doneErr := tools.RequestReport(ctx, "run-eng1-done", "bug_bounty", "en")
+	require.ErrorIs(t, doneErr, store.ErrConflict)
+	require.Equal(t, 0, jobKindCounts(t, h)[JobKindReport])
 
 	// Unauthorized engagement is denied even for same-engagement runs.
 	require.NoError(t, h.st.CreateEngagement(h.ctx, domain.Engagement{

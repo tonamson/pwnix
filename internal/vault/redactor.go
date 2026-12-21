@@ -1,24 +1,35 @@
 package vault
 
 import (
+	"context"
+	"errors"
 	"regexp"
 	"sort"
 	"strings"
 	"sync"
+
+	"pwnix/internal/domain"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
 )
 
 // RedactionMarker replaces every redacted value.
 const RedactionMarker = "[REDACTED]"
+
+// secretPlaceholderMarker is the U4 structured-secret placeholder. Existing
+// occurrences are protected from pattern re-redaction just like
+// RedactionMarker so sanitized JSON floats remain idempotent.
+const secretPlaceholderMarker = "[REDACTED_SECRET]"
 
 // Redactor removes known exact secrets and secret-shaped substrings from text
 // before it is persisted, logged or returned by an API. It is safe for
 // concurrent use; Clone gives a session/run its own copy so adding secrets
 // never mutates a shared redactor.
 //
-// Existing RedactionMarker occurrences are protected: the input is split on
-// the marker, each chunk is redacted independently, and the marker is
-// reassembled, so a short secret such as "RED" can never corrupt an
-// already-redacted value.
+// Existing RedactionMarker and [REDACTED_SECRET] placeholder occurrences are
+// protected: the input is split on those markers, each chunk is redacted
+// independently, and the markers are reassembled, so a short secret such as
+// "RED" can never corrupt an already-redacted value.
 type Redactor struct {
 	mu       sync.RWMutex
 	secrets  map[string]struct{}
@@ -132,11 +143,55 @@ func (r *Redactor) RedactString(s string) string {
 	if s == "" {
 		return s
 	}
-	chunks := strings.Split(s, RedactionMarker)
-	for i, chunk := range chunks {
-		chunks[i] = r.redactChunk(chunk)
+	secrets, patterns := r.snapshot()
+	const markerPrefix = "[REDACTED"
+	var b strings.Builder
+	b.Grow(len(s))
+	for len(s) > 0 {
+		idx := strings.Index(s, markerPrefix)
+		if idx < 0 {
+			b.WriteString(redactChunkWith(s, secrets, patterns))
+			break
+		}
+		if idx > 0 {
+			b.WriteString(redactChunkWith(s[:idx], secrets, patterns))
+		}
+		rest := s[idx:]
+		switch {
+		case strings.HasPrefix(rest, secretPlaceholderMarker):
+			b.WriteString(secretPlaceholderMarker)
+			s = rest[len(secretPlaceholderMarker):]
+		case strings.HasPrefix(rest, RedactionMarker):
+			b.WriteString(RedactionMarker)
+			s = rest[len(RedactionMarker):]
+		default:
+			b.WriteString(redactChunkWith(rest[:len(markerPrefix)], secrets, patterns))
+			s = rest[len(markerPrefix):]
+		}
 	}
-	return strings.Join(chunks, RedactionMarker)
+	return b.String()
+}
+func (r *Redactor) snapshot() ([]string, []redactionPattern) {
+	if r == nil {
+		return nil, defaultRedactionPatterns
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(r.ordered) == 0 {
+		return nil, r.patterns
+	}
+	return append([]string(nil), r.ordered...), r.patterns
+}
+
+func couldMatchDefaultRedactionPatterns(s string) bool {
+	if s == "" {
+		return false
+	}
+	lower := strings.ToLower(s)
+	return strings.Contains(lower, "bearer") || strings.Contains(lower, "sk-") ||
+		strings.Contains(lower, "akia") || strings.Contains(lower, "password") ||
+		strings.Contains(lower, "passwd") || strings.Contains(lower, "pwd") ||
+		strings.Contains(lower, "secret") || strings.Contains(lower, "token")
 }
 
 // RedactBytes is RedactString for raw bytes; the input slice is not mutated.
@@ -232,21 +287,17 @@ func (r *Redactor) ExactSecretSpans(s string) [][2]int {
 	return merged
 }
 
-// redactChunk finds every exact-secret and pattern span, merges overlaps
-// (longest wins) and rewrites the chunk in one pass.
+// redactChunkWith finds every exact-secret and pattern span, merges overlaps
+// (longest wins) and rewrites the chunk in one pass. Callers pass a snapshot
+// so marker-delimited bulk text does not copy the redactor state per chunk.
 func (r *Redactor) redactChunk(s string) string {
+	secrets, patterns := r.snapshot()
+	return redactChunkWith(s, secrets, patterns)
+}
+
+func redactChunkWith(s string, secrets []string, patterns []redactionPattern) string {
 	if s == "" {
 		return s
-	}
-	var secrets []string
-	var patterns []redactionPattern
-	if r == nil {
-		patterns = defaultRedactionPatterns
-	} else {
-		r.mu.RLock()
-		secrets = append([]string(nil), r.ordered...)
-		patterns = append([]redactionPattern(nil), r.patterns...)
-		r.mu.RUnlock()
 	}
 
 	type span struct{ start, end int }
@@ -261,6 +312,9 @@ func (r *Redactor) redactChunk(s string) string {
 			spans = append(spans, span{start, start + len(secret)})
 			offset = start + 1
 		}
+	}
+	if len(spans) == 0 && !couldMatchDefaultRedactionPatterns(s) {
+		return s
 	}
 	for _, pattern := range patterns {
 		for _, m := range pattern.re.FindAllStringSubmatchIndex(s, -1) {
@@ -305,4 +359,58 @@ func (r *Redactor) redactChunk(s string) string {
 	flush()
 	b.WriteString(s[cursor:])
 	return b.String()
+}
+
+// BuildRedactor loads all active stored credential and loot secrets into a new
+// in-memory redactor. Values are decrypted transiently and never logged or
+// persisted; store/sealer/decrypt errors fail closed.
+func BuildRedactor(ctx context.Context, st *store.Store, sealer *secrets.Sealer) (*Redactor, error) {
+	if st == nil {
+		return nil, errors.New("vault: store is required to build redactor")
+	}
+	if sealer == nil {
+		return nil, errors.New("vault: sealer is required to build redactor")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	r := NewRedactor()
+	engagements, err := st.ListEngagements(ctx)
+	if err != nil {
+		return nil, errors.New("vault: list engagements for redactor failed")
+	}
+	for _, eng := range engagements {
+		creds, err := st.ListCredentialsByEngagement(ctx, eng.ID)
+		if err != nil {
+			return nil, errors.New("vault: list credentials for redactor failed")
+		}
+		for _, c := range creds {
+			if c.Status != domain.CredentialStatusActive || len(c.SecretEncrypted) == 0 {
+				continue
+			}
+			plain, err := sealer.Open(c.SecretEncrypted)
+			if err != nil {
+				return nil, errors.New("vault: open credential secret for redactor failed")
+			}
+			r.AddSecretBytes(plain)
+		}
+		loot, err := st.ListLootItemsByEngagement(ctx, eng.ID)
+		if err != nil {
+			return nil, errors.New("vault: list loot for redactor failed")
+		}
+		for _, item := range loot {
+			if len(item.SecretEncrypted) == 0 {
+				continue
+			}
+			plain, err := sealer.Open(item.SecretEncrypted)
+			if err != nil {
+				return nil, errors.New("vault: open loot secret for redactor failed")
+			}
+			r.AddSecretBytes(plain)
+		}
+	}
+	return r, nil
 }

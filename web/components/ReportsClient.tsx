@@ -20,6 +20,8 @@ import {
   type BadgeTone,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import ReportProfilePanel from '@/components/ReportProfilePanel';
+import POCPackagePanel from '@/components/POCPackagePanel';
 import {
   ApiError,
   downloadEngagementReportExport,
@@ -937,6 +939,15 @@ export default function ReportsClient() {
         />
       ) : (
         <>
+          <ReportProfilePanel
+            engagements={engagements.map((engagement) => ({
+              id: engagement.id,
+              name: engagement.name,
+              status: engagement.status,
+            }))}
+            onChanged={refreshReportsList}
+          />
+          <POCPackagePanel />
           <Card>
             <CardContent className="space-y-4 p-4">
               <div className="grid gap-4 sm:grid-cols-2">

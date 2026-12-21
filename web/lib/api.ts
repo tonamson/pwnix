@@ -174,6 +174,18 @@ import type {
   IntelProviderTestResponse,
   IntelSettings,
   IntelSettingsInput,
+  POCListResponse,
+  POCPackageResponse,
+  POCPreviewView,
+  POCReplayResponse,
+  POCRunView,
+  POCView,
+  ProfileReportListResponse,
+  ProfileReportRun,
+  ReportExportRow,
+  ReportPreview,
+  ReportProfileCreateResponse,
+  ReportProfileDetailResponse,
   ReportResponse,
   ReportsListResponse,
   Run,
@@ -1976,5 +1988,192 @@ export function resetIAPFixture(
   return apiFetch<IAPFixtureResetResponse>(
     apiPaths.iapFixtureReset(fixtureId),
     jsonInit('POST', {approval_id: approvalId}),
+  );
+}
+
+
+// ---------------------------------------------------------------------------
+// V2 U4 universal report profiles and PoC packages/replays
+// ---------------------------------------------------------------------------
+
+async function fetchDownloadWithHeaders(
+  path: string,
+  extraHeaders: Record<string, string>,
+  options: ApiRequestOptions = {},
+): Promise<{blob: Blob; headers: Headers}> {
+  const token = getToken();
+  const headers = new Headers();
+  headers.set('Accept', '*/*');
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  for (const [key, value] of Object.entries(extraHeaders ?? {})) {
+    if (value !== undefined && value !== null && String(value) !== '') {
+      headers.set(key, String(value));
+    }
+  }
+  const response = await fetch(`${API_BASE}${path}`, {
+    method: 'GET',
+    headers,
+    signal: options.signal,
+  });
+  if (!response.ok) {
+    await throwResponseError(response);
+  }
+  const blob = await response.blob();
+  return {blob, headers: response.headers};
+}
+
+export function createProfileReport(input: {
+  engagement_id: string;
+  run_id?: string;
+  profile: string;
+  language: string;
+  require_narrative?: boolean;
+}): Promise<ReportProfileCreateResponse> {
+  return apiFetch<ReportProfileCreateResponse>(
+    apiPaths.reportsCreate(),
+    jsonInit('POST', input),
+  );
+}
+
+export function getProfileReport(
+  reportRunId: string,
+  options: ApiRequestOptions = {},
+): Promise<ReportProfileDetailResponse> {
+  return apiFetch<ReportProfileDetailResponse>(apiPaths.reportProfile(reportRunId), {
+    signal: options.signal,
+  });
+}
+
+export function listProfileReports(
+  params: {
+    engagement_id?: string;
+    run_id?: string;
+    profile?: string;
+    language?: string;
+    limit?: number | string;
+    offset?: number | string;
+  } = {},
+  options: ApiRequestOptions = {},
+): Promise<ProfileReportListResponse> {
+  return apiFetch<ProfileReportListResponse>(
+    apiPaths.reportsList({...params, source: 'profile'}),
+    {signal: options.signal},
+  );
+}
+
+export function requestReportExportApproval(input: {
+  report_run_id: string;
+  format: string;
+  language?: string;
+  include_evidence?: boolean;
+  redact_pii?: boolean;
+}): Promise<Approval> {
+  return apiFetch<Approval>(
+    apiPaths.approvalsList(),
+    jsonInit('POST', {approval_kind: 'report_export', ...input}),
+  );
+}
+
+export async function downloadProfileReportExport(
+  reportRunId: string,
+  params: {
+    format: string;
+    lang?: string;
+    include_evidence?: boolean;
+    redact_pii?: boolean;
+  },
+  approvalId: string,
+  approvalHash: string,
+  options: ApiRequestOptions = {},
+): Promise<DownloadFile> {
+  const {blob, headers} = await fetchDownloadWithHeaders(
+    apiPaths.reportProfileExport(reportRunId, params),
+    {
+      'X-RT-Approval-Id': approvalId,
+      'X-RT-Approval-Hash': approvalHash,
+    },
+    options,
+  );
+  const ext = params.format || 'zip';
+  return {
+    blob,
+    filename: downloadFilenameFromHeaders(
+      headers,
+      `report-profile-${reportRunId}.${ext}`,
+    ),
+  };
+}
+
+export function createPOCPackage(
+  pocId: string,
+  input: {redact_pii?: boolean} = {},
+): Promise<POCPackageResponse> {
+  return apiFetch<POCPackageResponse>(
+    apiPaths.pocPackage(pocId),
+    jsonInit('POST', input),
+  );
+}
+
+export function getPOCPackage(
+  pocId: string,
+  options: ApiRequestOptions = {},
+): Promise<POCPreviewView> {
+  return apiFetch<POCPreviewView>(apiPaths.pocPackage(pocId), {
+    signal: options.signal,
+  });
+}
+
+export function requestPOCReplayApproval(input: {
+  poc_id: string;
+  finding_id?: string;
+  package_id?: string;
+  mode: string;
+  interpreter: string;
+  args?: string[];
+  target_ref?: string;
+  timeout_s?: number;
+}): Promise<Approval> {
+  return apiFetch<Approval>(
+    apiPaths.approvalsList(),
+    jsonInit('POST', {approval_kind: 'poc_replay', ...input}),
+  );
+}
+
+export function submitPOCReplay(
+  pocId: string,
+  input: {
+    finding_id?: string;
+    package_id?: string;
+    mode: string;
+    interpreter: string;
+    args?: string[];
+    target_ref?: string;
+    timeout_s?: number;
+    approval_id: string;
+    approval_hash: string;
+  },
+): Promise<POCReplayResponse> {
+  return apiFetch<POCReplayResponse>(
+    apiPaths.pocReplays(pocId),
+    jsonInit('POST', input),
+  );
+}
+
+export function listPOCruns(
+  params: {finding_id?: string; poc_id?: string; limit?: number | string},
+  options: ApiRequestOptions = {},
+): Promise<POCListResponse<POCRunView>> {
+  return apiFetch<POCListResponse<POCRunView>>(apiPaths.pocRuns(params), {
+    signal: options.signal,
+  });
+}
+
+export function listPOCs(
+  findingId: string,
+  options: ApiRequestOptions = {},
+): Promise<POCListResponse<POCView>> {
+  return apiFetch<POCListResponse<POCView>>(
+    apiPaths.pocs({finding_id: findingId}),
+    {signal: options.signal},
   );
 }

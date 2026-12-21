@@ -92,9 +92,11 @@ type ExportSkipped struct {
 type ExportManifest struct {
 	SchemaVersion int             `json:"schema_version"`
 	GeneratedAt   time.Time       `json:"generated_at"`
-	Kind          string          `json:"kind"` // "run_report" | "engagement_report"
+	Kind          string          `json:"kind"` // "run_report" | "engagement_report" | "profile_report"
 	RunID         string          `json:"run_id,omitempty"`
 	EngagementID  string          `json:"engagement_id,omitempty"`
+	Profile       string          `json:"profile,omitempty"`
+	InputHash     string          `json:"input_hash,omitempty"`
 	Language      string          `json:"language"`
 	Files         []ExportFile    `json:"files"`
 	Skipped       []ExportSkipped `json:"skipped"`

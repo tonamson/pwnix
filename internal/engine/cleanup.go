@@ -63,6 +63,13 @@ func (f NodeHandlerFunc) Handle(ctx context.Context, run domain.Run, node domain
 	return f(ctx, run, node)
 }
 
+// NodeHandlerWithOutput is an optional extension for handlers that produce a
+// structured node output JSON (for example report_render). The engine persists
+// the returned output on node done.
+type NodeHandlerWithOutput interface {
+	HandleWithOutput(ctx context.Context, run domain.Run, node domain.Node) (string, error)
+}
+
 // VerificationRunner executes a verification node's PoC replay and returns the
 // persisted POCRun (the runner is responsible for RecordPOCRun/persistence and
 // its verification events).
@@ -927,15 +934,28 @@ func (e *Engine) executeHandlerNode(ctx context.Context, run *domain.Run, node *
 			return err
 		}
 	}
-	if err := handler.Handle(ctx, *run, *node); err != nil {
-		return e.handleNodeExecutionError(ctx, run, node, err)
+	var outputJSON string
+	if withOut, ok := handler.(NodeHandlerWithOutput); ok {
+		out, herr := withOut.HandleWithOutput(ctx, *run, *node)
+		if herr != nil {
+			return e.handleNodeExecutionError(ctx, run, node, herr)
+		}
+		if strings.TrimSpace(out) == "" {
+			out = `{"status":"done"}`
+		}
+		outputJSON = out
+	} else {
+		if err := handler.Handle(ctx, *run, *node); err != nil {
+			return e.handleNodeExecutionError(ctx, run, node, err)
+		}
+		output, err := json.Marshal(map[string]any{
+			"status":    "done",
+			"node_type": string(node.Type),
+		})
+		if err != nil {
+			return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: encode node handler output: %w", err))
+		}
+		outputJSON = string(output)
 	}
-	output, err := json.Marshal(map[string]any{
-		"status":    "done",
-		"node_type": string(node.Type),
-	})
-	if err != nil {
-		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: encode node handler output: %w", err))
-	}
-	return e.markNodeDone(ctx, run, node, string(output), nil)
+	return e.markNodeDone(ctx, run, node, outputJSON, nil)
 }

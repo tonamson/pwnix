@@ -111,6 +111,16 @@ function SupervisorCard({card, engagementId}: {card: unknown; engagementId: stri
     record && typeof record.approval_id === 'string' && record.approval_id.trim() !== ''
       ? record.approval_id.trim()
       : '';
+  const reportRunId =
+    record && typeof record.report_run_id === 'string' && record.report_run_id.trim() !== ''
+      ? record.report_run_id.trim()
+      : '';
+  const reportProfile =
+    record && typeof record.profile === 'string' ? record.profile : '';
+  const reportLanguage =
+    record && typeof record.language === 'string' ? record.language : '';
+  const reportStatus =
+    record && typeof record.status === 'string' ? record.status : '';
   let text = '';
   if (record && typeof record.text === 'string') text = record.text;
   else if (record && typeof record.summary === 'string') text = record.summary;
@@ -122,7 +132,21 @@ function SupervisorCard({card, engagementId}: {card: unknown; engagementId: stri
     for (const [key, value] of Object.entries(record)) {
       if (key === 'type' || key === 'text' || key === 'summary') continue;
       rest[key] = value;
-      if (key !== 'run_id' && key !== 'approval_id') hasUnhandledFields = true;
+      const recognizedReportField =
+        cardType === 'report' &&
+        (key === 'report_run_id' ||
+          key === 'profile' ||
+          key === 'language' ||
+          key === 'status' ||
+          key === 'link');
+      if (
+        key !== 'run_id' &&
+        key !== 'approval_id' &&
+        key !== 'report_run_id' &&
+        !recognizedReportField
+      ) {
+        hasUnhandledFields = true;
+      }
     }
     if (Object.keys(rest).length > 0) {
       extra = prettyJSON(rest);
@@ -142,7 +166,25 @@ function SupervisorCard({card, engagementId}: {card: unknown; engagementId: stri
       {text !== '' ? (
         <div className="mt-2 whitespace-pre-wrap break-words text-sm text-text">{text}</div>
       ) : null}
+      {cardType === 'report' ? (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          {reportProfile ? <Badge tone="info">{reportProfile}</Badge> : null}
+          {reportLanguage ? <Badge tone="neutral">{reportLanguage}</Badge> : null}
+          {reportStatus ? <Badge tone="success">{reportStatus}</Badge> : null}
+        </div>
+      ) : null}
       <div className="mt-2 flex flex-wrap items-center gap-3 text-sm">
+        {reportRunId !== '' ? (
+          <Link
+            href={{
+              pathname: '/reports',
+              query: {engagement_id: engagementId, report_run_id: reportRunId},
+            }}
+            className="break-all font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t('openReport')}
+          </Link>
+        ) : null}
         {runId !== '' ? (
           <Link
             href={{pathname: '/runs', query: {engagement_id: engagementId, id: runId}}}

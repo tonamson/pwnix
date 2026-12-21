@@ -290,3 +290,22 @@ func TestBuildAPIDepsFailsWhenPlaybookCatalogCannotSync(t *testing.T) {
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	require.ErrorContains(t, err, "sync playbook catalog")
 }
+
+func TestBuildAPIDepsWiresU4ReportAndPOCServicesDeterministic(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := config.Config{DataDir: dir, ReportTimeout: 30 * time.Second, POCReplayTimeout: 120 * time.Second}
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	sealer, err := secrets.New(bytes.Repeat([]byte{9}, 32))
+	require.NoError(t, err)
+	deps := buildTestAPIDeps(t, cfg, st, sealer, "u4-wiring-token")
+	require.NotNil(t, deps.Reports)
+	require.Nil(t, deps.Reports.Narrator, "rtd must never wire an LLM narrator for reports")
+	require.NotNil(t, deps.POC)
+	require.Nil(t, deps.POC.Executor, "rtd must never execute PoC replays")
+	require.NotNil(t, deps.POC.Scope)
+	require.Equal(t, time.Duration(30*time.Second), deps.Reports.MaxTimeout)
+	require.Equal(t, time.Duration(120*time.Second), deps.POC.DefaultTimeout)
+}

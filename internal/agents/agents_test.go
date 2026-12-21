@@ -1140,9 +1140,12 @@ func (f *fakeSupervisorTools) ListCaseItems(ctx context.Context, runID string) (
 	return f.caseItems, f.caseErr
 }
 
-func (f *fakeSupervisorTools) RequestReport(ctx context.Context, runID string) error {
+func (f *fakeSupervisorTools) RequestReport(ctx context.Context, runID, profile, language string) (ReportSummary, error) {
 	f.reportCalls = append(f.reportCalls, runID)
-	return f.reportErr
+	if f.reportErr != nil {
+		return ReportSummary{}, f.reportErr
+	}
+	return ReportSummary{ReportRunID: "rr-1", RunID: runID, Profile: profile, Language: language, Summary: "summary", Link: "/reports?engagement_id=e&report_run_id=rr-1", Status: "rendered"}, nil
 }
 
 func (f *fakeSupervisorTools) ProposeRunControl(ctx context.Context, runID, action string) error {
@@ -1552,7 +1555,8 @@ func TestSupervisorDispatchesAllInternalTools(t *testing.T) {
 				assert.Equal(t, []string{"run-5"}, tools.reportCalls)
 				require.NotNil(t, res)
 				assert.False(t, res.IsError)
-				assert.Contains(t, res.Output, "requested")
+				assert.Contains(t, res.Output, "rendered")
+				assert.Contains(t, res.Output, "bug_bounty")
 			},
 		},
 		{
@@ -2314,4 +2318,52 @@ func TestCallModelPropagatesPromptSchemaVersion(t *testing.T) {
 		assert.Equal(t, RolePlanner, recorder.recs[0].AgentRole)
 		assert.Equal(t, "think", recorder.recs[0].ReasoningText)
 	})
+}
+
+func TestReporterProfilePromptFieldsNoToolsNonceWrapped(t *testing.T) {
+	gw := &fakeGateway{results: []gateway.CallResult{{Text: "Grounded narrative summary."}}}
+	s := NewSet(gw)
+	res, err := s.Report(context.Background(), ReporterRequest{
+		Call:             testCallContext(),
+		RunID:            "run-1",
+		Goal:             "assess",
+		Profile:          domain.ReportProfileAPTAttack,
+		Language:         "vi",
+		StructuredDigest: `{"digest":"DIGEST_SECRET_VALUE"}`,
+		SectionDigest:    "SECTION_SECRET_VALUE",
+		ValidationErrors: []string{"blocks[0]: SECTION_ERROR_VALUE"},
+		Nonce:            "nonce-rep-1",
+	})
+	require.NoError(t, err)
+	require.Equal(t, "Grounded narrative summary.", res.Narrative)
+	require.Len(t, gw.calls, 1)
+	call := gw.calls[0]
+	require.Equal(t, RoleReporter, call.AgentRole)
+	// Reporter is tool-less.
+	require.Empty(t, call.Req.Tools)
+	text := reportTestReporterTextForAgents(call)
+	require.Contains(t, text, "ATT&CK Matrix Coverage")
+	require.Contains(t, text, "Vietnamese")
+	require.Contains(t, text, "<<<UNTRUSTED:nonce-rep-1:structured_digest>>>")
+	require.Contains(t, text, "<<<UNTRUSTED:nonce-rep-1:section_digest>>>")
+	require.Contains(t, text, "<<<UNTRUSTED:nonce-rep-1:validation_errors>>>")
+	require.Contains(t, text, "SECTION_SECRET_VALUE")
+	require.Contains(t, text, "SECTION_ERROR_VALUE")
+	// Untrusted content never enters the system prompt.
+	require.NotContains(t, call.Req.System, "SECTION_SECRET_VALUE")
+	require.NotContains(t, call.Req.System, "SECTION_ERROR_VALUE")
+}
+
+func reportTestReporterTextForAgents(req gateway.CallRequest) string {
+	var b strings.Builder
+	b.WriteString(req.Req.System)
+	for _, msg := range req.Req.Messages {
+		for _, part := range msg.Content {
+			b.WriteString("\n")
+			b.WriteString(part.Text)
+			b.WriteString(part.Output)
+			b.WriteString(part.Arguments)
+		}
+	}
+	return b.String()
 }

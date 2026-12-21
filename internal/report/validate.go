@@ -13,6 +13,7 @@ import (
 
 	"pwnix/internal/domain"
 	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // LedgerRunRef is the stored ground truth for one run included in an
@@ -66,6 +67,26 @@ type Ledger struct {
 	VerifiedCases    map[string]bool
 	UnverifiedCases  map[string]bool
 	RejectedCases    map[string]bool
+	Doc              *DocumentGround
+}
+
+// DocumentGround holds canonical U4 grounding metadata added by
+// BuildDocument. Legacy M5 ledgers leave it nil.
+type DocumentGround struct {
+	Findings        map[string]DocumentFinding
+	Evidence        map[string]domain.Evidence
+	EvidenceRefs    map[string]EvidenceRef
+	POCs            map[string]POCRef
+	AttackSteps     map[string]AttackStep
+	Cleanup         map[string]CleanupRecord
+	Persistence     map[string]bool
+	Indicators      map[string]bool
+	Environment     string
+	URLs            map[string]bool
+	FindingVerified map[string]bool
+	RequiredReplays map[string]int
+	PassingReplays  map[string]int
+	POCGated        map[string]bool
 }
 
 func newLedger() *Ledger {
@@ -155,6 +176,47 @@ func (l *Ledger) normalize() {
 	}
 	if l.RejectedCases == nil {
 		l.RejectedCases = map[string]bool{}
+	}
+	if l.Doc != nil {
+		if l.Doc.Findings == nil {
+			l.Doc.Findings = map[string]DocumentFinding{}
+		}
+		if l.Doc.Evidence == nil {
+			l.Doc.Evidence = map[string]domain.Evidence{}
+		}
+		if l.Doc.EvidenceRefs == nil {
+			l.Doc.EvidenceRefs = map[string]EvidenceRef{}
+		}
+		if l.Doc.POCs == nil {
+			l.Doc.POCs = map[string]POCRef{}
+		}
+		if l.Doc.AttackSteps == nil {
+			l.Doc.AttackSteps = map[string]AttackStep{}
+		}
+		if l.Doc.Cleanup == nil {
+			l.Doc.Cleanup = map[string]CleanupRecord{}
+		}
+		if l.Doc.Persistence == nil {
+			l.Doc.Persistence = map[string]bool{}
+		}
+		if l.Doc.Indicators == nil {
+			l.Doc.Indicators = map[string]bool{}
+		}
+		if l.Doc.URLs == nil {
+			l.Doc.URLs = map[string]bool{}
+		}
+		if l.Doc.FindingVerified == nil {
+			l.Doc.FindingVerified = map[string]bool{}
+		}
+		if l.Doc.RequiredReplays == nil {
+			l.Doc.RequiredReplays = map[string]int{}
+		}
+		if l.Doc.PassingReplays == nil {
+			l.Doc.PassingReplays = map[string]int{}
+		}
+		if l.Doc.POCGated == nil {
+			l.Doc.POCGated = map[string]bool{}
+		}
 	}
 }
 
@@ -1376,9 +1438,18 @@ func validateNarrative(v *validator, s string) {
 // characters and size). It mirrors the narrative rules enforced by
 // ValidateModel so callers can discard an unsafe narrative without failing
 // deterministic report generation.
-func ValidateNarrative(narrative string) []error {
+func ValidateNarrative(narrative string, args ...any) []error {
 	v := &validator{}
 	validateNarrative(v, narrative)
+	if len(args) >= 3 {
+		if doc, ok := args[0].(*Document); ok {
+			if ledger, ok := args[1].(*Ledger); ok {
+				if redactor, ok := args[2].(*vault.Redactor); ok {
+					v.errs = append(v.errs, validateNarrativeGrounded(narrative, doc, ledger, redactor)...)
+				}
+			}
+		}
+	}
 	return v.errs
 }
 

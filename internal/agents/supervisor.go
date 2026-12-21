@@ -73,8 +73,8 @@ var supervisorToolSpecs = []providers.ToolSpec{
 	},
 	{
 		Name:        ToolRequestReport,
-		Description: "Ask the harness to generate a report for a run (enqueues a report job).",
-		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["run_id"],"properties":{"run_id":{"type":"string","minLength":1}}}`),
+		Description: "Ask the harness to render a grounded report for a run using a report profile and language, returning a summary card/link.",
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["run_id"],"properties":{"run_id":{"type":"string","minLength":1},"profile":{"type":"string","enum":["bug_bounty","client_redteam","apt_attack","technical_writeup"]},"language":{"type":"string","enum":["en","vi"]}}}`),
 	},
 	{
 		Name:        ToolProposeRunControl,
@@ -165,6 +165,17 @@ func SupervisorToolSpecs() []providers.ToolSpec {
 	return out
 }
 
+// ReportSummary is the safe summary card returned by request_report.
+type ReportSummary struct {
+	ReportRunID string `json:"report_run_id"`
+	RunID       string `json:"run_id"`
+	Profile     string `json:"profile"`
+	Language    string `json:"language"`
+	Summary     string `json:"summary"`
+	Link        string `json:"link"`
+	Status      string `json:"status"`
+}
+
 // SupervisorTools is implemented by the engine/runtime services to execute the
 // Supervisor's internal orchestration tools.
 type SupervisorTools interface {
@@ -172,7 +183,7 @@ type SupervisorTools interface {
 	GetRunStatus(ctx context.Context, runID string) (string, error)
 	GetGraphSummary(ctx context.Context, runID string) (string, error)
 	ListCaseItems(ctx context.Context, runID string) ([]domain.CaseItem, error)
-	RequestReport(ctx context.Context, runID string) error
+	RequestReport(ctx context.Context, runID, profile, language string) (ReportSummary, error)
 	ProposeRunControl(ctx context.Context, runID, action string) error
 	RunPlaybook(ctx context.Context, engagementID, playbook, paramsJSON string) (runID, playbookRunID string, err error)
 	GetTopology(ctx context.Context, engagementID string) (domain.Topology, error)
@@ -364,6 +375,12 @@ type startRunPlanArgs struct {
 
 type runIDArgs struct {
 	RunID string `json:"run_id"`
+}
+
+type requestReportArgs struct {
+	RunID    string `json:"run_id"`
+	Profile  string `json:"profile"`
+	Language string `json:"language"`
 }
 
 type proposeRunControlArgs struct {
@@ -716,21 +733,59 @@ func invokeSupervisorTool(ctx context.Context, tools SupervisorTools, req Superv
 		return WrapUntrusted(nonce, "tool_result", payload), false
 
 	case ToolRequestReport:
-		var args runIDArgs
+		var args requestReportArgs
 		if err := parseStrictJSON(call.Arguments, &args); err != nil {
 			return toolErrorResult("invalid arguments for request_report: " + err.Error()), true
 		}
 		args.RunID = strings.TrimSpace(args.RunID)
+		args.Profile = strings.TrimSpace(args.Profile)
+		args.Language = strings.TrimSpace(args.Language)
 		if args.RunID == "" {
 			return toolErrorResult("request_report: run_id is required"), true
 		}
-		if err := tools.RequestReport(ctx, args.RunID); err != nil {
+		if args.Profile == "" {
+			args.Profile = "bug_bounty"
+		}
+		if args.Profile != "bug_bounty" && args.Profile != "client_redteam" && args.Profile != "apt_attack" && args.Profile != "technical_writeup" {
+			return toolErrorResult("request_report: profile must be bug_bounty|client_redteam|apt_attack|technical_writeup"), true
+		}
+		if args.Language == "" {
+			args.Language = "en"
+		}
+		if args.Language != "en" && args.Language != "vi" {
+			return toolErrorResult("request_report: language must be en|vi"), true
+		}
+		summary, err := tools.RequestReport(ctx, args.RunID, args.Profile, args.Language)
+		if err != nil {
 			return toolErrorResult("request_report failed: " + err.Error()), true
 		}
+		if summary.ReportRunID == "" {
+			summary.ReportRunID = ""
+		}
+		if summary.RunID == "" {
+			summary.RunID = args.RunID
+		}
+		if summary.Profile == "" {
+			summary.Profile = args.Profile
+		}
+		if summary.Language == "" {
+			summary.Language = args.Language
+		}
+		if summary.Status == "" {
+			summary.Status = "rendered"
+		}
 		return encodeJSONString(struct {
-			RunID  string `json:"run_id"`
-			Status string `json:"status"`
-		}{RunID: args.RunID, Status: "requested"}), false
+			Status      string `json:"status"`
+			ReportRunID string `json:"report_run_id"`
+			RunID       string `json:"run_id"`
+			Profile     string `json:"profile"`
+			Language    string `json:"language"`
+			Summary     string `json:"summary"`
+			Link        string `json:"link"`
+		}{
+			Status: summary.Status, ReportRunID: summary.ReportRunID, RunID: summary.RunID,
+			Profile: summary.Profile, Language: summary.Language, Summary: summary.Summary, Link: summary.Link,
+		}), false
 
 	case ToolProposeRunControl:
 		var args proposeRunControlArgs

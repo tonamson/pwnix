@@ -23,9 +23,11 @@ import (
 	"pwnix/internal/oast"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/playbooks"
+	"pwnix/internal/poc"
 	"pwnix/internal/policy"
 	"pwnix/internal/providers"
 	"pwnix/internal/reaadapter"
+	"pwnix/internal/report"
 	"pwnix/internal/secrets"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
@@ -53,6 +55,7 @@ type RunController interface {
 	// The API never auto-approves tool actions; per-node policy and approvals
 	// stay enforced by the worker.
 	StartPlaybookRun(ctx context.Context, engagementID, playbookName, version, paramsJSON, origin string) (*domain.Run, *domain.PlaybookRun, error)
+	EnqueuePOCReplay(ctx context.Context, p poc.POCReplayPayload) (string, error)
 }
 
 // LabCommander enqueues Phase 3 lab service stop jobs on rtd's SQLite queue.
@@ -90,7 +93,10 @@ type Deps struct {
 	Verify    *verify.Service
 	Approvals *approval.Service
 	Caps      *policy.CapTracker
-	Now       func() time.Time
+	// U4 universal report/PoC services. Nil fails routes closed with 503.
+	Reports *report.Service
+	POC     *poc.Service
+	Now     func() time.Time
 	// LogDir is the directory containing rotating rtd/rtw JSONL system logs
 	// exposed by the system logs endpoints. Empty disables file reads.
 	LogDir string
@@ -302,7 +308,15 @@ func New(deps Deps) *Server {
 			pr.Get("/{id}", s.getPlaybook)
 			pr.Put("/{id}/enabled", s.setPlaybookEnabled)
 		})
+		pr.Post("/api/v1/reports", s.createProfileReport)
 		pr.Get("/api/v1/reports", s.listReports)
+		pr.Get("/api/v1/reports/{id}", s.getProfileReport)
+		pr.Get("/api/v1/reports/{id}/export", s.exportProfileReport)
+		pr.Get("/api/v1/poc-runs", s.listPOCruns)
+		pr.Get("/api/v1/pocs", s.listPOCs)
+		pr.Post("/api/v1/pocs/{id}/package", s.postPOCPackage)
+		pr.Get("/api/v1/pocs/{id}/package", s.getPOCPackage)
+		pr.Post("/api/v1/pocs/{id}/replays", s.postPOCReplay)
 		pr.Route("/api/v1/settings/rate-limits", func(pr chi.Router) {
 			pr.Get("/", s.getRateLimitSettings)
 			pr.Put("/", s.updateRateLimitSettings)

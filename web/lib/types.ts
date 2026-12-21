@@ -3233,3 +3233,192 @@ export type CampaignConfirmResponse = {
   waiver_recorded?: boolean;
   incomplete?: boolean;
 };
+
+// ---------------------------------------------------------------------------
+// V2 U4 universal report / PoC engine
+// ---------------------------------------------------------------------------
+
+export type ReportProfileName =
+  | 'bug_bounty'
+  | 'client_redteam'
+  | 'apt_attack'
+  | 'technical_writeup';
+
+export type ReportProfileBlock = {
+  kind: 'heading' | 'paragraph' | 'list' | 'code' | 'table' | 'link' | string;
+  level?: number;
+  text?: string;
+  items?: string[];
+  rows?: string[][];
+  href?: string;
+  link_text?: string;
+};
+
+export type ReportPreview = {
+  report_run_id?: string;
+  profile: ReportProfileName | string;
+  language: 'en' | 'vi' | string;
+  markdown: string;
+  headings: string[];
+  blocks: ReportProfileBlock[];
+  verified_findings: number;
+  unverified_findings: number;
+  summary: string;
+  input_hash: string;
+  narrative_status: string;
+};
+
+export type ProfileReportRun = {
+  id: string;
+  engagement_id: string;
+  run_id: string;
+  profile: ReportProfileName | string;
+  language: 'en' | 'vi' | string;
+  input_hash: string;
+  status: 'pending' | 'rendered' | 'failed' | string;
+  artifact_id: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ReportExportRow = {
+  id: string;
+  report_run_id: string;
+  format: 'zip' | 'md' | 'json' | 'html' | string;
+  artifact_id: string;
+  sha256: string;
+  size_bytes: number;
+  created_at: string;
+};
+
+export type ReportProfileCreateResponse = {
+  report_run: ProfileReportRun;
+  preview: ReportPreview;
+  summary: string;
+};
+
+export type ReportProfileDetailResponse = {
+  report_run: ProfileReportRun;
+  preview: ReportPreview;
+  exports: ReportExportRow[];
+  input_fresh: boolean;
+  narrative_status: string;
+};
+
+export type ProfileReportListResponse = {
+  data: ProfileReportRun[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
+export type POCPackageFilePreview = {
+  path: string;
+  role: string;
+  media_type: string;
+  sha256: string;
+  size: number;
+  redacted: boolean;
+  truncated: boolean;
+  excerpt: string;
+};
+
+export type POCPreviewView = {
+  finding_id: string;
+  poc_id: string;
+  package_id: string;
+  status: string;
+  language: string;
+  entrypoint: string;
+  interpreter: string;
+  manifest_sha256: string;
+  verification_hash: string;
+  license_note: string;
+  files: POCPackageFilePreview[];
+  redaction_count: number;
+  warnings: string[];
+};
+
+export type POCManifestFileMeta = {
+  path: string;
+  sha256: string;
+  size: number;
+  role: string;
+  media_type?: string;
+  redacted?: boolean;
+};
+
+export type POCManifestMetadata = {
+  manifest_sha256: string;
+  entrypoint: string;
+  language: string;
+  verification_hash: string;
+  created_at: string;
+  files: POCManifestFileMeta[];
+};
+
+export type POCPackageRow = {
+  id: string;
+  finding_id: string;
+  poc_id: string;
+  package_artifact_id: string;
+  manifest_sha256: string;
+  entrypoint: string;
+  language: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type POCPackageResponse = {
+  preview: POCPreviewView;
+  manifest_metadata: POCManifestMetadata;
+  package: POCPackageRow;
+};
+
+export type POCReplayResponse = {
+  job_id: string;
+  replay_request_id: string;
+  poc_run_pending: boolean;
+};
+
+export type POCRunView = {
+  id: string;
+  poc_id: string;
+  finding_id: string;
+  run_id: string;
+  invocation_id: string;
+  mode: string;
+  result: string;
+  evidence_id: string;
+  verification_hash?: string;
+  started_at: string;
+  ended_at: string;
+};
+
+export type POCView = {
+  id: string;
+  finding_id: string;
+  title: string;
+  language: string;
+  script_artifact_id: string;
+  entrypoint: string;
+  status: string;
+  verification_hash: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type POCListResponse<T> = {
+  data: T[];
+};
+
+export type SupervisorReportSummary = {
+  status?: string;
+  report_run_id?: string;
+  run_id?: string;
+  profile?: string;
+  language?: string;
+  summary?: string;
+  link?: string;
+};
