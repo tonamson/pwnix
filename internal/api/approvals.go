@@ -328,7 +328,7 @@ func (s *Server) createReportExportApproval(w http.ResponseWriter, r *http.Reque
 	}
 	appr, err := s.deps.Reports.RequestExportApproval(r.Context(), report.ExportApprovalRequest{
 		ReportRunID: reportRunID, Format: format, Language: strings.TrimSpace(req.Language),
-		IncludeEvidence: includeEvidence, RedactPII: redactPII,
+		IncludeEvidence: includeEvidence, RedactPII: redactPII, IncludePII: !redactPII,
 	})
 	if err != nil {
 		writeReportServiceErr(w, err, "report not found")

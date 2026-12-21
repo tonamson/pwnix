@@ -548,15 +548,8 @@ func ValidatePackage(pkg *Package, ledger *ValidateLedger, redactor *vault.Redac
 			add("poc: entrypoint/interpreter do not match language")
 		}
 	}
-	if pkg.Manifest.FindingID != pkg.FindingID || pkg.Manifest.POCID != pkg.POCID ||
-		pkg.Manifest.Language != pkg.Language || pkg.Manifest.ExpectedCheck != pkg.Manifest.ExpectedCheck {
-		add("poc: manifest metadata mismatch")
-	}
 	if pkg.Manifest.FindingID != pkg.FindingID || pkg.Manifest.POCID != pkg.POCID || pkg.Manifest.Language != pkg.Language {
 		add("poc: manifest identity mismatch")
-	}
-	if pkg.Manifest.ExpectedCheck != pkg.Manifest.ExpectedCheck {
-		// placeholder no-op
 	}
 	if pkg.Manifest.CreatedAt.IsZero() {
 		add("poc: manifest created_at is required")
@@ -567,7 +560,19 @@ func ValidatePackage(pkg *Package, ledger *ValidateLedger, redactor *vault.Redac
 	if strings.TrimSpace(pkg.VerificationHash) == "" || pkg.VerificationHash != pkg.Manifest.VerificationHash {
 		add("poc: verification hash missing or mismatched")
 	}
-	expectedRaw := pkg.ExpectedCheckJSON
+	// Expected-check binding is security-critical: the U1 verification hash
+	// is computed from the stored expected_check_json, so the manifest copy
+	// and the package's expected_check_json must both match that stored check.
+	manifestEC := pkg.Manifest.ExpectedCheck
+	expectedRaw := strings.TrimSpace(pkg.ExpectedCheckJSON)
+	hasExpectedRaw := expectedRaw != ""
+	if !hasExpectedRaw {
+		add("poc: expected_check_json is required")
+	} else if pkgEC, perr := parseExpectedCheckJSON(expectedRaw); perr != nil {
+		add("poc: invalid expected_check_json")
+	} else if pkgEC != manifestEC {
+		add("poc: expected_check_json does not match manifest expected check")
+	}
 	scriptID := pkg.ScriptArtifactID
 	if ledger != nil {
 		if ledger.FindingID != "" && ledger.FindingID != pkg.FindingID {
@@ -582,11 +587,16 @@ func ValidatePackage(pkg *Package, ledger *ValidateLedger, redactor *vault.Redac
 			}
 			scriptID = ledger.ScriptArtifactID
 		}
-		if ledger.ExpectedCheckJSON != "" {
-			if expectedRaw != "" && expectedRaw != ledger.ExpectedCheckJSON {
+		if storedRaw := strings.TrimSpace(ledger.ExpectedCheckJSON); storedRaw != "" {
+			if storedEC, lerr := parseExpectedCheckJSON(storedRaw); lerr != nil {
+				add("poc: stored expected check is invalid")
+			} else if storedEC != manifestEC {
+				add("poc: manifest expected check does not match stored expected check")
+			}
+			if hasExpectedRaw && expectedRaw != storedRaw {
 				add("poc: expected check binding mismatch")
 			}
-			expectedRaw = ledger.ExpectedCheckJSON
+			expectedRaw = storedRaw
 		}
 		if ledger.HaveFindingStatus && !ledger.FindingVerified {
 			add("poc: finding is not verified")
@@ -599,12 +609,11 @@ func ValidatePackage(pkg *Package, ledger *ValidateLedger, redactor *vault.Redac
 		}
 	}
 	if expectedRaw == "" {
-		j, _ := canonicalJSONBytes(pkg.Manifest.ExpectedCheck)
-		expectedRaw = strings.TrimSpace(string(j))
+		add("poc: expected check binding is required")
 	}
 	if scriptID == "" {
 		add("poc: script artifact id is required")
-	} else {
+	} else if expectedRaw != "" {
 		wantHash := verify.VerificationHash(pkg.POCID, scriptID, expectedRaw)
 		if pkg.VerificationHash != wantHash {
 			add("poc: verification hash does not match U1 formula")
@@ -715,8 +724,13 @@ func ValidatePackage(pkg *Package, ledger *ValidateLedger, redactor *vault.Redac
 	if pkg.Manifest.SHA256 != manifestDigest || pkg.Manifest.Size != manifestSize {
 		add("poc: manifest digest/size mismatch")
 	}
-	// README content checks.
-	if readme, ok := contentByPath["README.md"]; ok {
+	// README is mandatory and its content must satisfy the package contract.
+	readme, readmeOK := contentByPath["README.md"]
+	if !readmeOK {
+		add("poc: README.md is required")
+	} else if readme.Role != "readme" {
+		add("poc: README.md role must be readme")
+	} else {
 		text := string(readme.Data)
 		lower := strings.ToLower(text)
 		if !strings.Contains(text, pkg.Interpreter) || !strings.Contains(lower, "prerequisites") ||
@@ -747,21 +761,11 @@ func ValidatePackage(pkg *Package, ledger *ValidateLedger, redactor *vault.Redac
 	return errs
 }
 
-var pocSecretPatterns = []*regexp.Regexp{
-	regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}`),
-	regexp.MustCompile(`(?i)\b(?:authorization|cookie|set-cookie)\s*:\s*[^\s<\[]{4,}`),
-	regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`),
-	regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
-	regexp.MustCompile(`ghp_[A-Za-z0-9]{20,}`),
-	regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`),
-	regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
-}
-
 func hasPOCSecretPattern(s string) bool {
-	for _, re := range pocSecretPatterns {
-		if re.MatchString(s) {
-			return true
-		}
+	if s == "" {
+		return false
 	}
-	return false
+	red := vault.NewRedactor()
+	san, err := sanitizeText([]byte(s), red, SanitizeOptions{RedactPII: false})
+	return err != nil || string(san.Data) != s
 }

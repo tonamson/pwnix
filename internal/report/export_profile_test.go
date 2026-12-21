@@ -117,28 +117,68 @@ func TestProfileZIPContentsAndManifest(t *testing.T) {
 
 func TestExportProfileNoSecretOrPIILeak(t *testing.T) {
 	f := seedProfileFixture(t)
-	// Add PII and exact vault secret through stored case item evidence excerpt.
-	_, err := f.st.DB().ExecContext(f.ctx, `UPDATE findings SET title=? WHERE id=?`, "Leak Sup3rSecret! user@example.com +1-555-123-4567", "f-profile")
-	// Use fresh fixture instead to avoid invalidated verification? Title change doesn't affect hash; rebuild.
+	// Add raw evidence containing a non-Bearer Authorization header, Cookie,
+	// vault exact secret and PII, then reference it from the real finding.
+	rawEvidence := "GET /admin HTTP/1.1\nAuthorization: Basic dXNlcjpwYXNz\nProxy-Authorization: Digest username=alice, response=abcdef123456\nCookie: session=abc123\ncontact user@example.com +1-555-123-4567 Sup3rSecret!\n"
+	evArt, err := f.arts.Put(f.ctx, f.runID, "legacy_http_response", domain.ArtifactUntrusted, "text/plain", []byte(rawEvidence))
 	require.NoError(t, err)
-	f2 := seedProfileFixture(t)
-	opts := ProfileExportOptions{EngagementID: f2.engID, RunID: f2.runID, Profile: domain.ReportProfileBugBounty, Language: "en", IncludeEvidence: true, RedactPII: true, Now: func() time.Time { return f2.now }}
-	zipBytes, man, err := ExportProfileZIP(f2.ctx, f2.deps, opts)
+	require.NoError(t, f.st.CreateEvidence(f.ctx, domain.Evidence{
+		ID: "ev-auth-basic", EngagementID: f.engID, RunID: f.runID, FindingID: "f-profile",
+		Kind: domain.EvidenceKindArtifact, Title: "HTTP response with Authorization Basic", ArtifactID: evArt.ID,
+		SHA256: evArt.SHA256, ProvenanceJSON: "{}", Trust: domain.EvidenceTrustDerived, CreatedAt: f.now,
+	}))
+	_, err = f.st.DB().ExecContext(f.ctx, `UPDATE findings SET title=?, summary=?, impact=? WHERE id=?`,
+		"Leak Sup3rSecret! user@example.com +1-555-123-4567",
+		"Authorization: Basic dXNlcjpwYXNz contact user@example.com",
+		"impact for +1-555-123-4567", "f-profile")
+	require.NoError(t, err)
+	opts := ProfileExportOptions{EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileBugBounty, Language: "en", IncludeEvidence: true, RedactPII: true, Now: func() time.Time { return f.now }}
+	zipBytes, man, err := ExportProfileZIP(f.ctx, f.deps, opts)
 	require.NoError(t, err)
 	z := readProfileZip(t, zipBytes)
+	foundEvidence := false
+	evidenceHasAuthPlaceholder, evidenceHasEmail, evidenceHasPhone := false, false, false
 	for name, data := range z {
 		s := string(data)
-		require.NotContains(t, s, "Sup3rSecret!", name)
-		require.NotContains(t, s, "sk-SECRET", name)
-		require.NotContains(t, s, "user@example.com", name)
+		for _, leak := range []string{
+			"Sup3rSecret!", "sk-SECRET", "user@example.com", "+1-555-123-4567",
+			"Authorization: Basic", "dXNlcjpwYXNz", "Digest username",
+			"Cookie: session=abc123", "abc123",
+		} {
+			require.NotContains(t, s, leak, name)
+		}
+		if strings.HasPrefix(name, "evidence/") {
+			foundEvidence = true
+			if strings.Contains(s, "Authorization: [REDACTED_SECRET]") && strings.Contains(s, "Proxy-Authorization: [REDACTED_SECRET]") {
+				evidenceHasAuthPlaceholder = true
+			}
+			if strings.Contains(s, "[USER_EMAIL]") {
+				evidenceHasEmail = true
+			}
+			if strings.Contains(s, "[PHONE]") {
+				evidenceHasPhone = true
+			}
+		}
+		if strings.HasSuffix(name, ".html") {
+			require.NotContains(t, s, "<USER_EMAIL>", name)
+			require.NotContains(t, s, "<PHONE>", name)
+			require.NotContains(t, s, "<REDACTED_SECRET>", name)
+			require.NotContains(t, strings.ToLower(s), "<script", name)
+			require.NoError(t, validateStandaloneHTMLSafety(data), name)
+			require.Contains(t, s, "[USER_EMAIL]", name)
+		}
 	}
+	require.True(t, foundEvidence)
+	require.True(t, evidenceHasAuthPlaceholder)
+	require.True(t, evidenceHasEmail)
+	require.True(t, evidenceHasPhone)
 	require.NotEmpty(t, man.Files)
 	// nil redactor fail closed.
-	badDeps := f2.deps
+	badDeps := f.deps
 	badDeps.Redactor = nil
-	_, _, err = ExportProfileZIP(f2.ctx, badDeps, opts)
+	_, _, err = ExportProfileZIP(f.ctx, badDeps, opts)
 	require.ErrorIs(t, err, ErrRedactorRequired)
-	// ExportApprovalHash canonical JSdomain separated.
+	// ExportApprovalHash canonical domain separated.
 	payload := ExportApprovalPayload{Kind: "report_export", ReportRunID: "rr-1", EngagementID: "eng", RunID: "run", Profile: "bug_bounty", Language: "en", InputHash: "h", Format: "zip", IncludeEvidence: true, RedactPII: true}
 	h1, err := ExportApprovalHash(payload)
 	require.NoError(t, err)
@@ -151,4 +191,45 @@ func TestExportProfileNoSecretOrPIILeak(t *testing.T) {
 	h3, err := ExportApprovalHash(payload2)
 	require.NoError(t, err)
 	require.NotEqual(t, h1, h3)
+}
+
+func TestExportProfileZIPPCFolderCollisionUsesUniqueSuffix(t *testing.T) {
+	f := newCanonicalFixture(t, 1)
+	check := `{"kind":"marker","value":"PWNED"}`
+	for i, id := range []string{"f/slash", "f slash"} {
+		f.seedFinding(t, id, "Collision finding", domain.FindingStatusCandidate, domain.VerificationPolicyStandard)
+		art, err := f.arts.Put(f.ctx, f.runID, "poc_script", domain.ArtifactUntrusted, "text/x-python", []byte("print('PWNED')\n"))
+		require.NoError(t, err)
+		p := f.seedPOC(t, "poc-collision-"+string(rune('a'+i)), id, art.ID, check)
+		f.replayPass(t, p, domain.POCRunModeLabReplica)
+	}
+	zipBytes, _, err := ExportProfileZIP(f.ctx, f.deps, ProfileExportOptions{
+		EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileClientRedteam,
+		Language: "en", IncludeEvidence: false, RedactPII: true, Now: func() time.Time { return f.now },
+	})
+	require.NoError(t, err)
+	z := readProfileZip(t, zipBytes)
+	folders := map[string]bool{}
+	for name := range z {
+		if strings.HasPrefix(name, "poc/") {
+			parts := strings.SplitN(strings.TrimPrefix(name, "poc/"), "/", 2)
+			if len(parts) == 2 {
+				folders[parts[0]] = true
+			}
+		}
+	}
+	require.Len(t, folders, 2)
+	require.Contains(t, folders, "f_slash")
+	require.Contains(t, folders, "f_slash-2")
+}
+
+func TestExportProfileFileCapsAndUniqueFolderHelpers(t *testing.T) {
+	require.NoError(t, checkExportProfileFileCaps(MaxExportPackageFiles, MaxExportProfileZIPFiles))
+	require.ErrorIs(t, checkExportProfileFileCaps(MaxExportPackageFiles+1, 0), errExportTooLarge)
+	require.ErrorIs(t, checkExportProfileFileCaps(0, MaxExportProfileZIPFiles+1), errExportTooLarge)
+	require.ErrorIs(t, checkExportProfileFileCaps(-1, 0), errExportTooLarge)
+	used := map[string]bool{}
+	require.Equal(t, "same", uniqueExportFolder("same", used))
+	require.Equal(t, "same-2", uniqueExportFolder("same", used))
+	require.Equal(t, "same-3", uniqueExportFolder("same", used))
 }

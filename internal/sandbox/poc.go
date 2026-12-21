@@ -417,13 +417,16 @@ func (m *Manager) POCInterpreterAvailable(ctx context.Context, image, interprete
 	defer cancelWait()
 	code, waitErr := engine.ContainerWait(waitCtx, id)
 	if waitErr != nil {
-		if waitCtx.Err() != nil {
-			_ = engine.ContainerKill(context.Background(), id)
+		if waitCtx.Err() != nil || ctx.Err() != nil {
+			killCtx, cancelKill := context.WithTimeout(context.WithoutCancel(ctx), cleanupTimeout)
+			_ = engine.ContainerKill(killCtx, id)
+			cancelKill()
 		}
+		waitErr = fmt.Errorf("sandbox: wait for poc probe container: %w", waitErr)
 		if cleanupErr := cleanup(); cleanupErr != nil {
-			return false, cleanupErr
+			return false, errors.Join(waitErr, cleanupErr)
 		}
-		return false, nil
+		return false, waitErr
 	}
 	_, _, _, _ = engine.ContainerLogsLimited(context.Background(), id, pocProbeMaxOutput)
 	if cleanupErr := cleanup(); cleanupErr != nil {
@@ -435,7 +438,7 @@ func (m *Manager) POCInterpreterAvailable(ctx context.Context, image, interprete
 	if code == 126 || code == 127 {
 		return false, nil
 	}
-	return false, nil
+	return false, fmt.Errorf("sandbox: poc probe interpreter exited with code %d", code)
 }
 
 func isMissingExecutableErr(err error) bool {

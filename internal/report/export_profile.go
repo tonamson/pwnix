@@ -1,7 +1,6 @@
 package report
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,12 +21,17 @@ import (
 
 const (
 	exportProfileSchemaVersion = 2
-	ExportKindHTML             = "html"
-	ExportKindNavigator        = "navigator"
-	ExportKindPOCFile          = "poc"
-	ExportKindEvidenceFile     = "evidence"
-	exportSkipInvalid          = "invalid"
-	exportSkipRedactionLeak    = "redaction_leak"
+	// MaxExportPackageFiles bounds the total files exported from all PoC
+	// packages in one profile ZIP. MaxExportProfileZIPFiles bounds the total
+	// non-directory entries (including manifest.json) in the ZIP.
+	MaxExportPackageFiles    = 500
+	MaxExportProfileZIPFiles = 1000
+	ExportKindHTML           = "html"
+	ExportKindNavigator      = "navigator"
+	ExportKindPOCFile        = "poc"
+	ExportKindEvidenceFile   = "evidence"
+	exportSkipInvalid        = "invalid"
+	exportSkipRedactionLeak  = "redaction_leak"
 )
 
 type ProfileExportOptions struct {
@@ -36,8 +40,13 @@ type ProfileExportOptions struct {
 	Profile         domain.ReportProfile
 	Language        string
 	IncludeEvidence bool
-	RedactPII       bool
-	Now             func() time.Time
+	// RedactPII is retained for approval payload/API compatibility; effective
+	// behavior is default-on and opt-out via IncludePII.
+	RedactPII bool
+	// IncludePII explicitly disables default PII scrubbing. Secrets/header
+	// patterns are always scrubbed.
+	IncludePII bool
+	Now        func() time.Time
 }
 
 type ExportApprovalPayload struct {
@@ -58,7 +67,11 @@ type ExportApprovalRequest struct {
 	Format          string
 	Language        string
 	IncludeEvidence bool
-	RedactPII       bool
+	// RedactPII is retained for approval payload/API compatibility; effective
+	// behavior is default-on and opt-out via IncludePII.
+	RedactPII bool
+	// IncludePII explicitly disables default PII scrubbing.
+	IncludePII bool
 }
 
 func ExportApprovalHash(p ExportApprovalPayload) (string, error) {
@@ -87,6 +100,56 @@ func validateNoLeak(data []byte, redactor *vault.Redactor) error {
 		return ErrRedactionLeak
 	}
 	return nil
+}
+
+// validateExportEntry applies the same secret/header/PII floor as the
+// sanitizer to already-generated output. Calling Sanitize again must be a
+// no-op; any change means a secret, Authorization/Cookie header, API key,
+// password assignment or PII survived the earlier scrub.
+func validateExportEntry(name string, data []byte, redactor *vault.Redactor, redactPII bool) error {
+	if err := validateNoLeak(data, redactor); err != nil {
+		return ErrRedactionLeak
+	}
+	if hasSecretPattern(string(data)) {
+		return ErrRedactionLeak
+	}
+	if redactPII && hasPIIPattern(string(data)) {
+		return ErrRedactionLeak
+	}
+	if strings.EqualFold(name, "report.html") {
+		if err := validateStandaloneHTMLSafety(data); err != nil {
+			return ErrRedactionLeak
+		}
+	}
+	return nil
+}
+
+func effectiveRedactPII(includePII bool) bool { return !includePII }
+
+func checkExportProfileFileCaps(pocFiles, totalFiles int) error {
+	if pocFiles < 0 || totalFiles < 0 || pocFiles > MaxExportPackageFiles || totalFiles > MaxExportProfileZIPFiles {
+		return errExportTooLarge
+	}
+	return nil
+}
+
+func uniqueExportFolder(base string, used map[string]bool) string {
+	if base == "" {
+		base = "finding"
+	}
+	name := base
+	for i := 2; ; i++ {
+		if !used[name] {
+			used[name] = true
+			return name
+		}
+		suffix := fmt.Sprintf("-%d", i)
+		cut := base
+		if len(cut)+len(suffix) > maxExportNameLength {
+			cut = strings.Trim(cut[:maxExportNameLength-len(suffix)], "_-")
+		}
+		name = cut + suffix
+	}
 }
 
 // ExportProfileZIP builds a deterministic profile report ZIP containing the
@@ -123,7 +186,8 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 	if opts.Now != nil {
 		deps.Now = opts.Now
 	}
-	buildOpts := BuildDocumentOptions{EngagementID: opts.EngagementID, RunID: opts.RunID, Profile: profile}
+	redactPII := effectiveRedactPII(opts.IncludePII)
+	buildOpts := BuildDocumentOptions{EngagementID: opts.EngagementID, RunID: opts.RunID, Profile: profile, IncludePII: opts.IncludePII}
 	doc, ledger, err := BuildDocument(ctx, deps, buildOpts)
 	if err != nil {
 		return nil, ExportManifest{}, err
@@ -143,7 +207,7 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 	if err != nil {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
-	mdData, err := scrubExportOutput([]byte(mdRaw), deps.Redactor, opts.RedactPII)
+	mdData, err := scrubExportOutput([]byte(mdRaw), deps.Redactor, redactPII)
 	if err != nil {
 		return nil, ExportManifest{}, errExportValidationFailed
 	}
@@ -152,8 +216,11 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 	if err != nil {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
-	htmlData, err := scrubExportOutput(htmlRaw, deps.Redactor, opts.RedactPII)
+	htmlData, err := scrubExportOutput(htmlRaw, deps.Redactor, redactPII)
 	if err != nil {
+		return nil, ExportManifest{}, errExportValidationFailed
+	}
+	if err := validateStandaloneHTMLSafety(htmlData); err != nil {
 		return nil, ExportManifest{}, errExportValidationFailed
 	}
 	// report.json
@@ -161,7 +228,7 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 	if err != nil {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
-	jsonData, err := scrubExportOutput(jsonRaw, deps.Redactor, opts.RedactPII)
+	jsonData, err := scrubExportOutput(jsonRaw, deps.Redactor, redactPII)
 	if err != nil || !json.Valid(jsonData) {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
@@ -170,11 +237,11 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 	if err != nil {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
-	graphJSONData, err := scrubExportOutput(graphJSONRaw, deps.Redactor, opts.RedactPII)
+	graphJSONData, err := scrubExportOutput(graphJSONRaw, deps.Redactor, redactPII)
 	if err != nil || !json.Valid(graphJSONData) {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
-	graphMMDData, err := scrubExportOutput([]byte(RenderGraphMMD(doc.Graph)), deps.Redactor, opts.RedactPII)
+	graphMMDData, err := scrubExportOutput([]byte(RenderGraphMMD(doc.Graph)), deps.Redactor, redactPII)
 	if err != nil {
 		return nil, ExportManifest{}, errExportValidationFailed
 	}
@@ -183,7 +250,7 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 	if err != nil {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
-	navData, err := scrubExportOutput(navRaw, deps.Redactor, opts.RedactPII)
+	navData, err := scrubExportOutput(navRaw, deps.Redactor, redactPII)
 	if err != nil || !json.Valid(navData) {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
@@ -224,6 +291,8 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 		manifest.Skipped = append(manifest.Skipped, ExportSkipped{ArtifactID: target, Reason: reason})
 	}
 	// Verified PoC packages (main verified findings only).
+	usedPOCFolders := map[string]bool{}
+	pocFileCount := 0
 	for _, f := range mainFindings(doc) {
 		if f.POC == nil {
 			continue
@@ -232,7 +301,7 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 			Store: deps.Store, Artifacts: deps.Artifacts, Redactor: deps.Redactor, Now: deps.Now,
 		}, poc.BuildInput{
 			EngagementID: doc.EngagementID, RunID: doc.RunID,
-			FindingID: f.ID, POCID: f.POC.ID, RedactPII: opts.RedactPII,
+			FindingID: f.ID, POCID: f.POC.ID, RedactPII: redactPII,
 		})
 		if perr != nil {
 			if errors.Is(perr, poc.ErrRedactorRequired) {
@@ -252,10 +321,11 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 		if verrs := poc.ValidatePackage(pkg, pLedger, deps.Redactor); len(verrs) > 0 {
 			return nil, ExportManifest{}, errExportValidationFailed
 		}
-		folder := sanitizeExportNamePart(f.ID)
-		if folder == "" {
-			folder = "finding"
+		folderBase := sanitizeExportNamePart(f.ID)
+		if folderBase == "" {
+			folderBase = "finding"
 		}
+		folder := uniqueExportFolder(folderBase, usedPOCFolders)
 		for _, pf := range pkg.Files {
 			if pf.Path == "" || strings.Contains(pf.Path, "..") || strings.HasPrefix(pf.Path, "/") || strings.Contains(pf.Path, "\\") {
 				return nil, ExportManifest{}, errExportValidationFailed
@@ -266,6 +336,10 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 			path := "poc/" + folder + "/" + pf.Path
 			if usedPaths[path] {
 				return nil, ExportManifest{}, errExportValidationFailed
+			}
+			pocFileCount++
+			if err := checkExportProfileFileCaps(pocFileCount, 0); err != nil {
+				return nil, ExportManifest{}, err
 			}
 			addContent(path, ExportKindPOCFile, "derived", "poc_package:"+f.ID, pf.Data)
 		}
@@ -333,7 +407,7 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 				skip(id, ExportSkipDuplicate)
 				continue
 			}
-			clean, err := scrubExportOutput(data, deps.Redactor, opts.RedactPII)
+			clean, err := scrubExportOutput(data, deps.Redactor, redactPII)
 			if err != nil {
 				return nil, ExportManifest{}, ErrRedactionLeak
 			}
@@ -364,7 +438,7 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
 	manifestJSON = append(manifestJSON, '\n')
-	cleanManifest, err := scrubExportOutput(manifestJSON, deps.Redactor, opts.RedactPII)
+	cleanManifest, err := scrubExportOutput(manifestJSON, deps.Redactor, redactPII)
 	if err != nil {
 		return nil, ExportManifest{}, ErrRedactionLeak
 	}
@@ -372,19 +446,20 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
 	entries["manifest.json"] = exportEntry{name: "manifest.json", data: cleanManifest}
-	// Final leak scan on every generated entry.
+	// Final leak scan on every generated entry (secrets, headers, PII and
+	// standalone HTML safety), plus deterministic file-count caps.
+	totalFiles := 0
 	for name, entry := range entries {
 		if entry.dir {
 			continue
 		}
-		if err := validateNoLeak(entry.data, deps.Redactor); err != nil {
-			return nil, ExportManifest{}, ErrRedactionLeak
+		totalFiles++
+		if err := validateExportEntry(name, entry.data, deps.Redactor, redactPII); err != nil {
+			return nil, ExportManifest{}, err
 		}
-		if strings.HasPrefix(name, "evidence/") || strings.HasPrefix(name, "poc/") {
-			if scanPII(entry.data) && opts.RedactPII {
-				return nil, ExportManifest{}, ErrRedactionLeak
-			}
-		}
+	}
+	if err := checkExportProfileFileCaps(pocFileCount, totalFiles); err != nil {
+		return nil, ExportManifest{}, err
 	}
 	zipBytes, err := buildDeterministicZIP(entries, doc.GeneratedAt)
 	if err != nil {
@@ -394,14 +469,6 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 		return nil, ExportManifest{}, errExportTooLarge
 	}
 	return zipBytes, manifest, nil
-}
-
-func scanPII(data []byte) bool {
-	// Delegate to the shared PoC sanitizer patterns by checking with a fresh
-	// pass: if stripping PII changes bytes, PII remains.
-	red := vault.NewRedactor()
-	san, err := poc.Sanitize(data, red, poc.SanitizeOptions{RedactPII: true})
-	return err == nil && !bytes.Equal(san.Data, data)
 }
 
 var _ = fmt.Sprintf

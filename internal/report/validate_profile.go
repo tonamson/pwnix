@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"pwnix/internal/domain"
+	"pwnix/internal/poc"
 	"pwnix/internal/vault"
 )
 
@@ -23,16 +24,7 @@ var (
 	rawTagPattern       = regexp.MustCompile(`(?i)<\s*/?\s*[a-z][^>]*>`)
 	dangerSchemePattern = regexp.MustCompile(`(?i)(javascript:|data:)`)
 	eventHandlerPattern = regexp.MustCompile(`(?i)<[^>]*\son[a-z]+\s*=`)
-	secretPatterns      = []*regexp.Regexp{
-		regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]{8,}`),
-		regexp.MustCompile(`(?i)\b(authorization|cookie|set-cookie)\s*:\s*[^\s,;<\[]{4,}`),
-		regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`),
-		regexp.MustCompile(`AKIA[0-9A-Z]{16}`),
-		regexp.MustCompile(`ghp_[A-Za-z0-9]{20,}`),
-		regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`),
-		regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`),
-	}
-	cvssAnyPattern = regexp.MustCompile(`(?i)CVSS\s*[:=]\s*[0-9]`)
+	cvssAnyPattern      = regexp.MustCompile(`(?i)CVSS\s*[:=]\s*[0-9]`)
 )
 
 // ValidateDocument validates the canonical document against its grounding
@@ -94,7 +86,10 @@ func ValidateDocument(doc *Document, ledger *Ledger, redactor *vault.Redactor) [
 				if !ledger.Doc.POCGated[f.ID] {
 					add("%s: PoC reference is not gated by a verified replay", path)
 				}
-				if ledger.Doc.PassingReplays[f.ID] < ledger.Doc.RequiredReplays[f.ID] {
+				// Canonical U1 findings must meet the replay gate; legacy M5
+				// verified case items are gated by their stored M5 verdict and
+				// have no U1 lab replay rows.
+				if f.Canonical && ledger.Doc.PassingReplays[f.ID] < ledger.Doc.RequiredReplays[f.ID] {
 					add("%s: PoC reference has insufficient lab replays", path)
 				}
 			}
@@ -314,6 +309,9 @@ func ValidateDocument(doc *Document, ledger *Ledger, redactor *vault.Redactor) [
 		if hasSecretPattern(text) {
 			add("report: secret pattern detected")
 		}
+		if !doc.allowPII && hasPIIPattern(text) {
+			add("report: PII pattern detected")
+		}
 		if hasRawHTML(text) {
 			add("report: raw HTML or unsafe URI detected")
 		}
@@ -386,12 +384,21 @@ func groundedEvidenceRef(ev EvidenceRef, stored DocumentFinding, ledger *Ledger)
 }
 
 func hasSecretPattern(s string) bool {
-	for _, re := range secretPatterns {
-		if re.MatchString(s) {
-			return true
-		}
+	if s == "" {
+		return false
 	}
-	return false
+	red := vault.NewRedactor()
+	san, err := poc.Sanitize([]byte(s), red, poc.SanitizeOptions{RedactPII: false})
+	return err != nil || string(san.Data) != s
+}
+
+func hasPIIPattern(s string) bool {
+	if s == "" {
+		return false
+	}
+	red := vault.NewRedactor()
+	san, err := poc.Sanitize([]byte(s), red, poc.SanitizeOptions{RedactPII: true})
+	return err != nil || string(san.Data) != s
 }
 
 func hasRawHTML(s string) bool {
@@ -441,6 +448,9 @@ func validateNarrativeGrounded(narrative string, doc *Document, ledger *Ledger, 
 	}
 	if redactor.RedactString(text) != text || hasSecretPattern(text) {
 		add("narrative: secret material detected")
+	}
+	if doc != nil && !doc.allowPII && hasPIIPattern(text) {
+		add("narrative: PII detected")
 	}
 	// Severity words may only refer to severities present in grounded findings.
 	allowedSev := map[string]bool{}
@@ -527,6 +537,9 @@ func RenderWithRepair(ctx context.Context, doc *Document, lang string, narrate N
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if err := ctx.Err(); err != nil {
+		return RenderedReport{}, NarrativeStatus{}, err
+	}
 	if maxRepairs < 0 {
 		maxRepairs = 2
 	}
@@ -540,9 +553,7 @@ func RenderWithRepair(ctx context.Context, doc *Document, lang string, narrate N
 	reason := "grounding_validation_failed"
 	for attempt := 1; attempt <= totalAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
-			reason = "narrator_error"
-			attempts = attempt - 1
-			break
+			return RenderedReport{}, NarrativeStatus{}, err
 		}
 		attempts = attempt
 		res, err := narrate(ctx, NarrativeRequest{
@@ -550,6 +561,9 @@ func RenderWithRepair(ctx context.Context, doc *Document, lang string, narrate N
 			Language: lang, Digest: digest, ValidationErrors: validationErrs, Attempt: attempt,
 		})
 		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return RenderedReport{}, NarrativeStatus{}, ctxErr
+			}
 			reason = "narrator_error"
 			break
 		}
@@ -575,6 +589,9 @@ func RenderWithRepair(ctx context.Context, doc *Document, lang string, narrate N
 			}
 		}
 		validationErrs = sanitizeNarrativeErrors(vErrs, doc.redactor)
+	}
+	if err := ctx.Err(); err != nil {
+		return RenderedReport{}, NarrativeStatus{}, err
 	}
 	// Explicit deterministic fallback.
 	appendDocumentWarning(doc, "narrative dropped: "+reason+"; deterministic fallback")
@@ -707,6 +724,9 @@ func ValidateProfileRendered(rr RenderedReport, doc *Document, ledger *Ledger, r
 	}
 	if hasSecretPattern(rr.Markdown) || hasSecretPattern(string(blocksJSON)) {
 		add("report: rendered output contains a secret pattern")
+	}
+	if !doc.allowPII && (hasPIIPattern(rr.Markdown) || hasPIIPattern(string(blocksJSON))) {
+		add("report: rendered output contains PII")
 	}
 	if rr.Narrative != "" {
 		if nerrs := ValidateNarrative(rr.Narrative, doc, ledger, redactor); len(nerrs) > 0 {

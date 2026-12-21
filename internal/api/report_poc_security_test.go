@@ -82,7 +82,7 @@ func TestReportPOCSecurityRtdNarrativeAndNoExecutorDuringRender(t *testing.T) {
 func TestReportPOCSecurityPromptInjectionNeutralized(t *testing.T) {
 	env := newU4APIEnv(t, nil)
 	// Inject raw HTML / Markdown heading / javascript URI / secret into stored finding title.
-	_, err := env.st.DB().ExecContext(env.ctx, `UPDATE findings SET title=? WHERE id=?`, "## Injected <script>alert(1)</script> [x](javascript:alert(1)) Sup3rSecret!", env.findingID)
+	_, err := env.st.DB().ExecContext(env.ctx, `UPDATE findings SET title=? WHERE id=?`, "## Injected <script>alert(1)</script> [x](javascript:alert(1)) Sup3rSecret! user@example.com +1-555-123-4567", env.findingID)
 	require.NoError(t, err)
 	resp, data := env.do(http.MethodPost, "/api/v1/reports", map[string]any{
 		"engagement_id": env.engID, "run_id": env.runID, "profile": "bug_bounty", "language": "en",
@@ -104,5 +104,16 @@ func TestReportPOCSecurityPromptInjectionNeutralized(t *testing.T) {
 	require.Equal(t, report.ProfileHeadings("bug_bounty", "en"), headings)
 	blocks, _ := json.Marshal(prev["blocks"])
 	require.NotContains(t, string(blocks), "Sup3rSecret!")
+	require.NotContains(t, string(blocks), "user@example.com")
+	require.NotContains(t, string(blocks), "+1-555-123-4567")
 	require.NotContains(t, string(blocks), "<script")
+	runID := decodeObject(t, data)["report_run"].(map[string]any)["id"].(string)
+	resp, data = env.do(http.MethodGet, "/api/v1/reports/"+runID, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.NotContains(t, string(data), "user@example.com")
+	require.NotContains(t, string(data), "+1-555-123-4567")
+	art, _, err := env.art.Read(env.ctx, decodeObject(t, data)["report_run"].(map[string]any)["artifact_id"].(string), 8<<20)
+	require.NoError(t, err)
+	require.NotContains(t, string(art), "user@example.com")
+	require.NotContains(t, string(art), "+1-555-123-4567")
 }

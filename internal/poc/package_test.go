@@ -287,3 +287,48 @@ func mustManifestJSON(t *testing.T, pkg *Package) []byte {
 	require.NoError(t, json.Unmarshal(b, &m))
 	return b
 }
+
+func TestValidatePackageStrictExpectedCheckAndRequiredReadme(t *testing.T) {
+	f := newPOCFixture(t, "print('PWNED')\n")
+	pkg, err := BuildPackage(f.ctx, f.deps, BuildInput{EngagementID: f.engID, RunID: f.runID, FindingID: f.fnd.ID, POCID: f.poc.ID, RedactPII: true})
+	require.NoError(t, err)
+	ledger := &ValidateLedger{FindingID: f.fnd.ID, POCID: f.poc.ID, ScriptArtifactID: f.poc.ScriptArtifactID, ExpectedCheckJSON: f.poc.ExpectedCheckJSON, FindingVerified: true}
+	require.Empty(t, ValidatePackage(pkg, ledger, f.red))
+	errorText := func(errs []error) string {
+		var b strings.Builder
+		for _, e := range errs {
+			b.WriteString(e.Error())
+			b.WriteByte('\n')
+		}
+		return b.String()
+	}
+	// Tampered manifest expected check must fail even if verification hash is
+	// unchanged and package ExpectedCheckJSON is blank.
+	tampered := *pkg
+	tampered.ExpectedCheckJSON = ""
+	tampered.Manifest.ExpectedCheck.Value = "TAMPERED"
+	errs := ValidatePackage(&tampered, ledger, f.red)
+	require.NotEmpty(t, errs)
+	text := errorText(errs)
+	require.Contains(t, text, "expected_check_json")
+	require.Contains(t, text, "does not match stored expected check")
+	// ExpectedCheckJSON/manifest mismatch fails closed.
+	mismatch := *pkg
+	mismatch.ExpectedCheckJSON = `{"kind":"marker","value":"OTHER"}`
+	errs = ValidatePackage(&mismatch, ledger, f.red)
+	require.NotEmpty(t, errs)
+	require.Contains(t, errorText(errs), "expected_check_json does not match manifest expected check")
+	// README.md is mandatory; removing it must fail even if manifest metadata
+	// is edited consistently enough to avoid unrelated errors.
+	noReadme := *pkg
+	noReadme.Files = nil
+	for _, pf := range pkg.Files {
+		if pf.Path == "README.md" {
+			continue
+		}
+		noReadme.Files = append(noReadme.Files, pf)
+	}
+	errs = ValidatePackage(&noReadme, ledger, f.red)
+	require.NotEmpty(t, errs)
+	require.Contains(t, errorText(errs), "README.md is required")
+}

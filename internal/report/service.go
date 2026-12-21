@@ -98,6 +98,22 @@ func (s *Service) deps() Deps {
 	return Deps{Store: s.Store, Artifacts: s.Artifacts, Verify: s.Verify, Redactor: s.Redactor, Now: s.Now}
 }
 
+func (s *Service) effectiveTimeout() time.Duration {
+	if s != nil && s.MaxTimeout > 0 {
+		return s.MaxTimeout
+	}
+	return 30 * time.Second
+}
+
+// withTimeout bounds one report build/render/narrator/export operation. A
+// caller's earlier deadline always wins.
+func (s *Service) withTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(ctx, s.effectiveTimeout())
+}
+
 type RenderRequest struct {
 	EngagementID     string
 	RunID            string
@@ -105,6 +121,8 @@ type RenderRequest struct {
 	Language         string
 	RequireNarrative bool
 	Persist          bool
+	// IncludePII explicitly disables default PII scrubbing (emails/phones).
+	IncludePII bool
 }
 
 type PreviewView struct {
@@ -139,9 +157,13 @@ type ExportRequest struct {
 	Format          string
 	Language        string
 	IncludeEvidence bool
-	RedactPII       bool
-	ApprovalID      string
-	ApprovalHash    string
+	// RedactPII is retained for approval payload/API compatibility; effective
+	// behavior is default-on and opt-out via IncludePII.
+	RedactPII bool
+	// IncludePII explicitly disables default PII scrubbing.
+	IncludePII   bool
+	ApprovalID   string
+	ApprovalHash string
 }
 
 type ExportResult struct {
@@ -189,10 +211,9 @@ func (s *Service) RenderProfileReport(ctx context.Context, req RenderRequest) (R
 	if s == nil || s.Store == nil || s.Verify == nil || s.Redactor == nil || s.Artifacts == nil {
 		return RenderResult{}, errors.New("report: service is not configured")
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := reportContextError(ctx); err != nil {
 		return RenderResult{}, err
 	}
 	profile := req.Profile
@@ -207,12 +228,12 @@ func (s *Service) RenderProfileReport(ctx context.Context, req RenderRequest) (R
 		lang = "en"
 	}
 	if lang != "en" && lang != "vi" {
-		return RenderResult{}, errors.New("report: invalid language")
+		return RenderResult{}, ErrInvalidLanguage
 	}
 	if req.RequireNarrative && s.Narrator == nil {
 		return RenderResult{}, ErrNarratorUnavailable
 	}
-	doc, ledger, err := BuildDocument(ctx, s.deps(), BuildDocumentOptions{EngagementID: req.EngagementID, RunID: req.RunID, Profile: profile})
+	doc, ledger, err := BuildDocument(ctx, s.deps(), BuildDocumentOptions{EngagementID: req.EngagementID, RunID: req.RunID, Profile: profile, IncludePII: req.IncludePII})
 	if err != nil {
 		return RenderResult{}, err
 	}
@@ -250,7 +271,8 @@ func (s *Service) RenderProfileReport(ctx context.Context, req RenderRequest) (R
 	if err != nil {
 		return RenderResult{}, err
 	}
-	if s.Redactor.RedactString(string(docBytes)) != string(docBytes) {
+	if s.Redactor.RedactString(string(docBytes)) != string(docBytes) || hasSecretPattern(string(docBytes)) ||
+		(!req.IncludePII && hasPIIPattern(string(docBytes))) {
 		return RenderResult{}, ErrRedactionLeak
 	}
 	now := s.nowUTC()
@@ -314,6 +336,11 @@ func (s *Service) CheckFresh(ctx context.Context, reportRunID string) (bool, err
 	if s == nil || s.Store == nil {
 		return false, ErrStoreRequired
 	}
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := reportContextError(ctx); err != nil {
+		return false, err
+	}
 	row, err := s.Store.GetReportRun(ctx, reportRunID)
 	if err != nil {
 		return false, err
@@ -335,7 +362,7 @@ func (s *Service) loadStoredReport(ctx context.Context, row *domain.ReportRun) (
 	if err != nil {
 		return RenderResult{}, fmt.Errorf("%w: stored document artifact unreadable", ErrReportValidationFailed)
 	}
-	if s.Redactor.RedactString(string(data)) != string(data) {
+	if s.Redactor.RedactString(string(data)) != string(data) || hasSecretPattern(string(data)) {
 		return RenderResult{}, ErrRedactionLeak
 	}
 	var doc Document
@@ -363,6 +390,11 @@ func (s *Service) GetProfileReport(ctx context.Context, reportRunID string) (Ren
 	if s == nil || s.Store == nil || s.Artifacts == nil || s.Redactor == nil {
 		return RenderResult{}, false, errors.New("report: service is not configured")
 	}
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := reportContextError(ctx); err != nil {
+		return RenderResult{}, false, err
+	}
 	row, err := s.Store.GetReportRun(ctx, reportRunID)
 	if err != nil {
 		return RenderResult{}, false, err
@@ -381,6 +413,11 @@ func (s *Service) GetProfileReport(ctx context.Context, reportRunID string) (Ren
 func (s *Service) EnsureFresh(ctx context.Context, reportRunID string) (RenderResult, error) {
 	if s == nil || s.Store == nil {
 		return RenderResult{}, ErrStoreRequired
+	}
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := reportContextError(ctx); err != nil {
+		return RenderResult{}, err
 	}
 	row, err := s.Store.GetReportRun(ctx, reportRunID)
 	if err != nil {
@@ -403,6 +440,11 @@ func (s *Service) RequestExportApproval(ctx context.Context, req ExportApprovalR
 	if s == nil || s.Store == nil || s.Redactor == nil || s.Approvals == nil {
 		return nil, errors.New("report: service is not configured")
 	}
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := reportContextError(ctx); err != nil {
+		return nil, err
+	}
 	row, err := s.Store.GetReportRun(ctx, req.ReportRunID)
 	if err != nil {
 		return nil, err
@@ -416,13 +458,13 @@ func (s *Service) RequestExportApproval(ctx context.Context, req ExportApprovalR
 		lang = string(row.Language)
 	}
 	if lang != "en" && lang != "vi" {
-		return nil, errors.New("report: invalid language")
+		return nil, ErrInvalidLanguage
 	}
 	payload := ExportApprovalPayload{
 		Kind: string(domain.ApprovalKindReportExport), ReportRunID: row.ID,
 		EngagementID: row.EngagementID, RunID: row.RunID, Profile: string(row.Profile),
 		Language: lang, InputHash: row.InputHash, Format: format,
-		IncludeEvidence: req.IncludeEvidence, RedactPII: req.RedactPII,
+		IncludeEvidence: req.IncludeEvidence, RedactPII: effectiveRedactPII(req.IncludePII),
 	}
 	hash, err := ExportApprovalHash(payload)
 	if err != nil {
@@ -446,12 +488,12 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 	if s == nil || s.Store == nil || s.Artifacts == nil || s.Verify == nil || s.Redactor == nil || s.Approvals == nil {
 		return ExportResult{}, errors.New("report: service is not configured")
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if err := ctx.Err(); err != nil {
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := reportContextError(ctx); err != nil {
 		return ExportResult{}, err
 	}
+	redactPII := effectiveRedactPII(req.IncludePII)
 	approvalID := strings.TrimSpace(req.ApprovalID)
 	approvalHash := strings.TrimSpace(req.ApprovalHash)
 	if approvalID == "" || approvalHash == "" {
@@ -470,13 +512,13 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 		lang = string(row.Language)
 	}
 	if lang != "en" && lang != "vi" {
-		return ExportResult{}, errors.New("report: invalid language")
+		return ExportResult{}, ErrInvalidLanguage
 	}
 	payload := ExportApprovalPayload{
 		Kind: string(domain.ApprovalKindReportExport), ReportRunID: row.ID,
 		EngagementID: row.EngagementID, RunID: row.RunID, Profile: string(row.Profile),
 		Language: lang, InputHash: row.InputHash, Format: format,
-		IncludeEvidence: req.IncludeEvidence, RedactPII: req.RedactPII,
+		IncludeEvidence: req.IncludeEvidence, RedactPII: effectiveRedactPII(req.IncludePII),
 	}
 	expectedHash, err := ExportApprovalHash(payload)
 	if err != nil {
@@ -511,13 +553,29 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 	}
 	// Build fresh document and enforce stale check before consuming approval.
 	doc, ledger, err := BuildDocument(ctx, s.deps(), BuildDocumentOptions{
-		EngagementID: row.EngagementID, RunID: row.RunID, Profile: row.Profile,
+		EngagementID: row.EngagementID, RunID: row.RunID, Profile: row.Profile, IncludePII: req.IncludePII,
 	})
 	if err != nil {
 		return ExportResult{}, err
 	}
 	if doc.InputHash != row.InputHash {
-		return ExportResult{}, ErrReportStale
+		// The persisted report was rendered with the default PII scrub.
+		// An operator who explicitly approved redact_pii=false may export a
+		// PII-inclusive rendering of the same fresh source; freshness is
+		// still verified against the redacted canonical document hash.
+		if req.IncludePII {
+			canonicalDoc, _, cerr := BuildDocument(ctx, s.deps(), BuildDocumentOptions{
+				EngagementID: row.EngagementID, RunID: row.RunID, Profile: row.Profile,
+			})
+			if cerr != nil {
+				return ExportResult{}, cerr
+			}
+			if canonicalDoc.InputHash != row.InputHash {
+				return ExportResult{}, ErrReportStale
+			}
+		} else {
+			return ExportResult{}, ErrReportStale
+		}
 	}
 	if errs := ValidateDocument(doc, ledger, s.Redactor); len(errs) > 0 {
 		return ExportResult{}, fmt.Errorf("%w: document validation failed", ErrReportValidationFailed)
@@ -528,7 +586,8 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 	case "zip":
 		data, manifest, err = ExportProfileZIP(ctx, s.deps(), ProfileExportOptions{
 			EngagementID: row.EngagementID, RunID: row.RunID, Profile: row.Profile,
-			Language: lang, IncludeEvidence: req.IncludeEvidence, RedactPII: req.RedactPII, Now: s.Now,
+			Language: lang, IncludeEvidence: req.IncludeEvidence, RedactPII: redactPII,
+			IncludePII: req.IncludePII, Now: s.Now,
 		})
 		if err != nil {
 			return ExportResult{}, err
@@ -545,7 +604,7 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 		if merr != nil {
 			return ExportResult{}, merr
 		}
-		data, err = scrubExportOutput([]byte(md), s.Redactor, req.RedactPII)
+		data, err = scrubExportOutput([]byte(md), s.Redactor, redactPII)
 		if err != nil {
 			return ExportResult{}, err
 		}
@@ -562,9 +621,12 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 		if herr != nil {
 			return ExportResult{}, herr
 		}
-		data, err = scrubExportOutput(html, s.Redactor, req.RedactPII)
+		data, err = scrubExportOutput(html, s.Redactor, redactPII)
 		if err != nil {
 			return ExportResult{}, err
+		}
+		if err := validateStandaloneHTMLSafety(data); err != nil {
+			return ExportResult{}, fmt.Errorf("%w: standalone html validation failed", ErrReportValidationFailed)
 		}
 		manifest = singleFileManifest(doc, lang, "report.html", ExportKindHTML, data)
 	case "json":
@@ -572,7 +634,7 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 		if jerr != nil {
 			return ExportResult{}, jerr
 		}
-		data, err = scrubExportOutput(raw, s.Redactor, req.RedactPII)
+		data, err = scrubExportOutput(raw, s.Redactor, redactPII)
 		if err != nil || !json.Valid(data) {
 			return ExportResult{}, ErrReportValidationFailed
 		}
@@ -580,8 +642,18 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 	default:
 		return ExportResult{}, ErrInvalidExportFormat
 	}
-	if s.Redactor.RedactString(string(data)) != string(data) {
-		return ExportResult{}, ErrRedactionLeak
+	if format == "zip" {
+		if err := validateNoLeak(data, s.Redactor); err != nil {
+			return ExportResult{}, ErrRedactionLeak
+		}
+	} else {
+		entryName := "report." + format
+		if format == "md" {
+			entryName = "report.md"
+		}
+		if err := validateExportEntry(entryName, data, s.Redactor, redactPII); err != nil {
+			return ExportResult{}, ErrRedactionLeak
+		}
 	}
 	// Atomic single-use approval consume; no export row/artifact on failure.
 	ref := "report_export:" + row.ID + ":" + format + ":" + lang

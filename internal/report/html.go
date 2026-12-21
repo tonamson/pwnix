@@ -118,9 +118,24 @@ func RenderHTML(doc *Document, rr RenderedReport) ([]byte, error) {
 		return nil, errors.New("report: standalone html exceeds size cap")
 	}
 	out := buf.Bytes()
-	lower := strings.ToLower(string(out))
-	if strings.Contains(lower, "<script") || strings.Contains(lower, "javascript:") {
-		return nil, errors.New("report: standalone html safety check failed")
+	if err := validateStandaloneHTMLSafety(out); err != nil {
+		return nil, err
 	}
 	return out, nil
+}
+
+// validateStandaloneHTMLSafety enforces the standalone HTML safety floor after
+// rendering and after any post-render sanitization: no scripts, no raw
+// placeholder/unsafe tags and no javascript: URIs.
+func validateStandaloneHTMLSafety(out []byte) error {
+	lower := strings.ToLower(string(out))
+	for _, forbidden := range []string{
+		"<script", "javascript:", "data:text/html",
+		"<user_email>", "<phone>", "<redacted_secret>",
+	} {
+		if strings.Contains(lower, forbidden) {
+			return errors.New("report: standalone html safety check failed")
+		}
+	}
+	return nil
 }

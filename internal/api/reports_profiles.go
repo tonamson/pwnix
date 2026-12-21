@@ -42,6 +42,8 @@ func writeReportServiceErr(w http.ResponseWriter, err error, notFoundMsg string)
 		writeError(w, http.StatusConflict, "report_stale", "report is stale and must be re-rendered")
 	case errors.Is(err, report.ErrInvalidExportFormat):
 		writeError(w, http.StatusBadRequest, "bad_request", "invalid export format")
+	case errors.Is(err, report.ErrInvalidLanguage):
+		writeError(w, http.StatusBadRequest, "bad_request", "language must be en or vi")
 	case errors.Is(err, report.ErrRedactionLeak):
 		writeError(w, http.StatusConflict, "redaction_leak", "redaction leak detected")
 	case errors.Is(err, report.ErrReportValidationFailed):
@@ -206,7 +208,7 @@ func (s *Server) exportProfileReport(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := s.deps.Reports.ExportReport(r.Context(), report.ExportRequest{
 		ReportRunID: id, Format: format, Language: lang, IncludeEvidence: includeEvidence,
-		RedactPII: redactPII, ApprovalID: approvalID, ApprovalHash: approvalHash,
+		RedactPII: redactPII, IncludePII: !redactPII, ApprovalID: approvalID, ApprovalHash: approvalHash,
 	})
 	if err != nil {
 		writeReportServiceErr(w, err, "report not found")
@@ -225,7 +227,11 @@ func (s *Server) exportProfileReport(w http.ResponseWriter, r *http.Request) {
 		contentType = "text/html; charset=utf-8"
 	}
 	profile := string(res.ReportRun.Profile)
-	filename := fmt.Sprintf("report-%s-%s-%s.%s", sanitizeFilenamePart(profile), sanitizeFilenamePart(res.ReportRun.ID), sanitizeFilenamePart(string(res.ReportRun.Language)), ext)
+	effectiveLang := lang
+	if effectiveLang == "" {
+		effectiveLang = string(res.ReportRun.Language)
+	}
+	filename := fmt.Sprintf("report-%s-%s-%s.%s", sanitizeFilenamePart(profile), sanitizeFilenamePart(res.ReportRun.ID), sanitizeFilenamePart(effectiveLang), ext)
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
 	w.Header().Set("X-Content-Type-Options", "nosniff")

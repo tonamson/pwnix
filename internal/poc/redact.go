@@ -41,16 +41,37 @@ type sanitizePattern struct {
 	kind string
 }
 
+const (
+	redactedSecretPlaceholder = "[REDACTED_SECRET]"
+	redactedEmailPlaceholder  = "[USER_EMAIL]"
+	redactedPhonePlaceholder  = "[PHONE]"
+)
+
+var (
+	apiKeyAssignmentPrefix   = `["']?(?:x-api-key|api[-_ ]?key|access[-_ ]?token|auth[-_ ]?token|refresh[-_ ]?token|client[-_ ]?secret|secret[-_ ]?key|api[-_ ]?secret|private[-_ ]?key|aws[-_ ]?secret[-_ ]?access[-_ ]?key)["']?\s*[:=]\s*`
+	passwordAssignmentPrefix = `["']?(?:password|passwd|pwd)["']?\s*[:=]\s*`
+)
+
 var sanitizePatterns = []sanitizePattern{
-	{regexp.MustCompile(`(?i)(authorization\s*:\s*bearer\s+)[^\s"']+`), `$1<REDACTED_SECRET>`, "bearer"},
-	{regexp.MustCompile(`(?i)((?:set-)?cookie\s*:\s*)[^\r\n]+`), `${1}<REDACTED_SECRET>`, "cookie"},
-	{regexp.MustCompile(`(?i)(password|passwd|pwd)\s*[:=]\s*("[^"]*"|'[^']*'|[^\s,;]+)`), `${1}=<REDACTED_SECRET>`, "password"},
+	// Authorization covers every scheme (Bearer, Basic, Digest, NTLM, token,
+	// etc.); never leave any credential value behind. Placeholder values are
+	// idempotent so final leak scans can re-run Sanitize safely.
+	{regexp.MustCompile(`(?i)((?:proxy-)?authorization\s*:\s*)([^\s\[\r\n"][^\[\r\n"]*)`), `${1}` + redactedSecretPlaceholder, "authorization"},
+	{regexp.MustCompile(`(?i)((?:set-)?cookie\s*:\s*)([^\s\[\r\n"][^\[\r\n"]*)`), `${1}` + redactedSecretPlaceholder, "cookie"},
+	// Quoted and unquoted password/API-key assignments preserve surrounding
+	// JSON/HTML quote structure while replacing only the secret value.
+	{regexp.MustCompile(`(?i)(` + passwordAssignmentPrefix + `)(["'])([^"'\[\]]*)(["'])`), `${1}${2}` + redactedSecretPlaceholder + `${4}`, "password"},
+	{regexp.MustCompile(`(?i)(` + passwordAssignmentPrefix + `)([^\s,;"'<>\[\]]+)`), `${1}` + redactedSecretPlaceholder, "password"},
+	{regexp.MustCompile(`(?i)(` + apiKeyAssignmentPrefix + `)(["'])([^"'\[\]]*)(["'])`), `${1}${2}` + redactedSecretPlaceholder + `${4}`, "api_key_assignment"},
+	{regexp.MustCompile(`(?i)(` + apiKeyAssignmentPrefix + `)([^\s,;"'<>\[\]]+)`), `${1}` + redactedSecretPlaceholder, "api_key_assignment"},
 	{regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`), `[REDACTED]`, "private_key"},
 	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`), `[REDACTED]`, "private_key"},
-	{regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`), `<REDACTED_SECRET>`, "api_key"},
-	{regexp.MustCompile(`AKIA[0-9A-Z]{16}`), `<REDACTED_SECRET>`, "aws_key"},
-	{regexp.MustCompile(`ghp_[A-Za-z0-9]{20,}`), `<REDACTED_SECRET>`, "github_token"},
-	{regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), `<REDACTED_SECRET>`, "jwt"},
+	{regexp.MustCompile(`sk-[A-Za-z0-9_-]{8,}`), redactedSecretPlaceholder, "api_key"},
+	{regexp.MustCompile(`AKIA[0-9A-Z]{16}`), redactedSecretPlaceholder, "aws_key"},
+	{regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`), redactedSecretPlaceholder, "github_token"},
+	{regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`), redactedSecretPlaceholder, "github_token"},
+	{regexp.MustCompile(`xox[baprs]-[A-Za-z0-9-]{10,}`), redactedSecretPlaceholder, "slack_token"},
+	{regexp.MustCompile(`eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), redactedSecretPlaceholder, "jwt"},
 }
 
 var (
@@ -80,12 +101,12 @@ func sanitizeText(data []byte, redactor *vault.Redactor, opts SanitizeOptions) (
 	if opts.RedactPII {
 		if n := len(piiEmailPattern.FindAllStringIndex(out, -1)); n > 0 {
 			res.RedactionCount += n
-			out = piiEmailPattern.ReplaceAllString(out, "<USER_EMAIL>")
+			out = piiEmailPattern.ReplaceAllString(out, redactedEmailPlaceholder)
 			res.Warnings = append(res.Warnings, "redacted PII email placeholder")
 		}
 		if n := len(piiPhonePattern.FindAllStringIndex(out, -1)); n > 0 {
 			res.RedactionCount += n
-			out = piiPhonePattern.ReplaceAllString(out, "<PHONE>")
+			out = piiPhonePattern.ReplaceAllString(out, redactedPhonePlaceholder)
 			res.Warnings = append(res.Warnings, "redacted PII phone placeholder")
 		}
 	}

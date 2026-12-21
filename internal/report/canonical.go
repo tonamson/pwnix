@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"pwnix/internal/domain"
+	"pwnix/internal/poc"
 	"pwnix/internal/vault"
 	"pwnix/internal/verify"
 )
@@ -33,6 +34,7 @@ var (
 	ErrRedactionLeak          = errors.New("report: redaction leak detected")
 	ErrReportValidationFailed = errors.New("report: validation failed")
 	ErrNarratorUnavailable    = errors.New("report: narrator unavailable")
+	ErrInvalidLanguage        = errors.New("report: invalid language")
 	ErrReportStale            = errors.New("report: stale input hash")
 )
 
@@ -41,6 +43,10 @@ type BuildDocumentOptions struct {
 	RunID             string
 	Profile           domain.ReportProfile
 	IncludeUnverified bool
+	// IncludePII explicitly disables default PII scrubbing (emails/phones are
+	// replaced by plain-text placeholders by default). Secrets/header patterns
+	// are always scrubbed.
+	IncludePII bool
 }
 
 type Document struct {
@@ -68,6 +74,7 @@ type Document struct {
 
 	ground   *Ledger
 	redactor *vault.Redactor
+	allowPII bool
 }
 
 type ProvenanceInfo struct {
@@ -189,20 +196,6 @@ func neutralizeUntrustedText(s string) string {
 	)
 	s = replacer.Replace(s)
 	return eventHandlerAssignPattern.ReplaceAllString(s, "${1}&#61;")
-}
-
-func redactAndSanitizeInline(s string, max int, r *vault.Redactor) string {
-	if r != nil {
-		s = r.RedactString(s)
-	}
-	return neutralizeUntrustedText(sanitizeInline(s, max))
-}
-
-func redactAndSanitizeMultiline(s string, max int, r *vault.Redactor) string {
-	if r != nil {
-		s = r.RedactString(s)
-	}
-	return neutralizeUntrustedText(sanitizeMultiline(s, max))
 }
 
 func parseJSONStringArray(raw string) []string {
@@ -332,7 +325,29 @@ func loadLegacyView(ctx context.Context, deps Deps, opts BuildDocumentOptions) (
 }
 
 // BuildDocument builds the canonical grounded report document.
+// reportContextError checks both cancellation and an already-elapsed deadline
+// synchronously (context timers are asynchronous, so a tiny timeout must still
+// fail deterministically).
+func reportContextError(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*Document, *Ledger, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := reportContextError(ctx); err != nil {
+		return nil, nil, err
+	}
 	if deps.Store == nil {
 		return nil, nil, ErrStoreRequired
 	}
@@ -372,6 +387,7 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 	}
 	now := deps.now()
 	red := deps.Redactor
+	san := newReportSanitizer(red, !opts.IncludePII)
 	warnings := []string{}
 	warnSeen := map[string]bool{}
 	warn := func(msg string) {
@@ -405,13 +421,34 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 		Graph:               legacy.graph,
 		Appendix:            legacy.appendix,
 		Provenance:          ProvenanceInfo{Version: DocumentVersion, Builder: "report_builder", Engine: "deterministic", Mode: "grounded"},
+		allowPII:            opts.IncludePII,
 	}
 	ledger.Doc.Environment = doc.Environment
 	doc.Scope = legacy.scope
-	doc.Scope.EngagementName = redactAndSanitizeInline(doc.Scope.EngagementName, MaxTitleRunes, red)
-	doc.Scope.Client = redactAndSanitizeInline(doc.Scope.Client, MaxTitleRunes, red)
-	doc.Scope.ContractRef = redactAndSanitizeInline(doc.Scope.ContractRef, MaxTitleRunes, red)
-	doc.Scope.AuthorizedBy = redactAndSanitizeInline(doc.Scope.AuthorizedBy, MaxTitleRunes, red)
+	doc.Scope.EngagementName = san.inline(doc.Scope.EngagementName, MaxTitleRunes)
+	doc.Scope.Client = san.inline(doc.Scope.Client, MaxTitleRunes)
+	doc.Scope.ContractRef = san.inline(doc.Scope.ContractRef, MaxTitleRunes)
+	doc.Scope.AuthorizedBy = san.inline(doc.Scope.AuthorizedBy, MaxTitleRunes)
+	for i := range doc.Scope.ScopeRules {
+		r := &doc.Scope.ScopeRules[i]
+		r.Value = san.inline(r.Value, MaxShortRunes)
+		r.Note = san.inline(r.Note, MaxShortRunes)
+	}
+	for i := range doc.Appendix.Artifacts {
+		a := &doc.Appendix.Artifacts[i]
+		a.Kind = san.inline(a.Kind, 80)
+		a.MediaType = san.inline(a.MediaType, 120)
+		a.Provenance = san.inline(a.Provenance, 300)
+		a.Trust = san.inline(a.Trust, 40)
+	}
+	for i := range doc.Appendix.PoCs {
+		p := &doc.Appendix.PoCs[i]
+		p.Title = san.inline(p.Title, MaxTitleRunes)
+		p.Language = san.inline(p.Language, 60)
+		p.Trust = san.inline(p.Trust, 40)
+		p.Entrypoint = san.inline(p.Entrypoint, 120)
+		p.ReplayRequirement = ReplayRequirement
+	}
 
 	// Canonical findings/evidence/PoCs.
 	var findings []domain.Finding
@@ -472,7 +509,10 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 	docFindings := []DocumentFinding{}
 	allCVEIDs := map[string]bool{}
 	for _, f := range findings {
-		title := redactAndSanitizeInline(f.Title, MaxTitleRunes, red)
+		if err := reportContextError(ctx); err != nil {
+			return nil, nil, err
+		}
+		title := san.inline(f.Title, MaxTitleRunes)
 		if title == "" {
 			title = "Finding"
 		}
@@ -509,23 +549,23 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 		}
 		assets := make([]string, 0)
 		for _, a := range parseJSONStringArray(f.AffectedAssetIDsJSON) {
-			if v := redactAndSanitizeInline(a, MaxShortRunes, red); v != "" {
+			if v := san.inline(a, MaxShortRunes); v != "" {
 				assets = append(assets, v)
 			}
 		}
 		meta := parseJSONMap(f.MetadataJSON)
-		detection := redactAndSanitizeInline(mapString(meta, "detection", "detection_guidance"), MaxSummaryRunes, red)
-		rootCause := redactAndSanitizeMultiline(mapString(meta, "root_cause"), MaxImpactRunes, red)
-		reasoning := redactAndSanitizeMultiline(mapString(meta, "reasoning"), MaxImpactRunes, red)
+		detection := san.inline(mapString(meta, "detection", "detection_guidance"), MaxSummaryRunes)
+		rootCause := san.multiline(mapString(meta, "root_cause"), MaxImpactRunes)
+		reasoning := san.multiline(mapString(meta, "reasoning"), MaxImpactRunes)
 		cvssVector, cvssScore, cvssWarnings := parseCVSSMetadata(f.MetadataJSON, red)
 		for _, w := range cvssWarnings {
 			warn(w)
 		}
 		evidenceRefs := []EvidenceRef{}
 		for _, ev := range evidenceByFinding[f.ID] {
-			excerpt := redactAndSanitizeInline(ev.Title, MaxExcerptRunes, red)
+			excerpt := san.inline(ev.Title, MaxExcerptRunes)
 			if excerpt == "" {
-				excerpt = redactAndSanitizeInline(ev.Citation, MaxExcerptRunes, red)
+				excerpt = san.inline(ev.Citation, MaxExcerptRunes)
 			}
 			ref := EvidenceRef{Kind: string(ev.Kind), ID: ev.ID, ArtifactID: ev.ArtifactID, Excerpt: excerpt}
 			evidenceRefs = append(evidenceRefs, ref)
@@ -563,7 +603,7 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 			}
 			pr := POCRef{
 				ID: p.ID, ArtifactID: p.ScriptArtifactID,
-				Title:    redactAndSanitizeInline(p.Title, MaxTitleRunes, red),
+				Title:    san.inline(p.Title, MaxTitleRunes),
 				Language: sanitizeInline(string(p.Language), 60), SHA256: sha, Trust: trust,
 				ReplayRequirement: ReplayRequirement,
 				Entrypoint:        sanitizeInline(p.Entrypoint, 120),
@@ -608,7 +648,7 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 					}
 				}
 				if reason := mapString(vrec, "reason"); reason != "" {
-					vr.Reason = redactAndSanitizeInline(reason, MaxShortRunes, red)
+					vr.Reason = san.inline(reason, MaxShortRunes)
 				}
 			}
 			verification = vr
@@ -637,7 +677,7 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 		}
 		reproSteps := []string{}
 		for _, st := range mapStringList(meta, "reproduction_steps", "steps", "repro_steps") {
-			if v := redactAndSanitizeInline(st, MaxExcerptRunes, red); v != "" {
+			if v := san.inline(st, MaxExcerptRunes); v != "" {
 				reproSteps = append(reproSteps, v)
 			}
 			if len(reproSteps) >= MaxStepsPerFinding {
@@ -645,21 +685,21 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 			}
 		}
 		if len(reproSteps) == 0 && pocRef != nil {
-			reproSteps = append(reproSteps, redactAndSanitizeInline("Run the verified PoC "+pocRef.ID+" for finding "+f.ID+" in the clean-state lab and verify the expected check", MaxExcerptRunes, red))
+			reproSteps = append(reproSteps, san.inline("Run the verified PoC "+pocRef.ID+" for finding "+f.ID+" in the clean-state lab and verify the expected check", MaxExcerptRunes))
 		}
 		df := DocumentFinding{
 			ID: f.ID, Canonical: true, SourceID: f.ID, SourceKind: "finding",
 			Title: title, Severity: string(f.Severity), CVSSVector: cvssVector, CVSSScore: cvssScore,
-			Category: redactAndSanitizeInline(f.VulnClass, MaxShortRunes, red),
+			Category: san.inline(f.VulnClass, MaxShortRunes),
 			CWEIDs:   stringSliceUniqueSorted(cwes), CVEIDs: stringSliceUniqueSorted(cves),
 			ATTACKTechniques: stringSliceUniqueSorted(techs), AffectedAssets: stringSliceUniqueSorted(assets),
-			Summary:     redactAndSanitizeInline(f.Summary, MaxSummaryRunes, red),
-			Impact:      redactAndSanitizeInline(f.Impact, MaxImpactRunes, red),
-			Remediation: redactAndSanitizeInline(f.Remediation, MaxImpactRunes, red),
+			Summary:     san.inline(f.Summary, MaxSummaryRunes),
+			Impact:      san.inline(f.Impact, MaxImpactRunes),
+			Remediation: san.inline(f.Remediation, MaxImpactRunes),
 			Detection:   detection, RootCause: rootCause, Reasoning: reasoning,
 			VerificationStatus: string(f.Status), Confidence: strconv.FormatFloat(f.Confidence, 'f', 2, 64),
-			ProvenanceAgent: redactAndSanitizeInline(f.ProvenanceAgent, 80, red),
-			ProvenanceNode:  redactAndSanitizeInline(f.ProvenanceNode, 120, red),
+			ProvenanceAgent: san.inline(f.ProvenanceAgent, 80),
+			ProvenanceNode:  san.inline(f.ProvenanceNode, 120),
 			Evidence:        evidenceRefs, POC: pocRef, ReproductionSteps: reproSteps,
 			Verification: verification, AppendixReason: appendixReason,
 		}
@@ -674,8 +714,11 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 
 	// Legacy M5 case-item findings adapted with Canonical=false, deduped by
 	// canonical finding ID or shared canonical artifact.
-	adaptLegacy := func(items []Finding, status string) {
+	adaptLegacy := func(items []Finding, status string) error {
 		for _, lf := range items {
+			if err := reportContextError(ctx); err != nil {
+				return err
+			}
 			if canonicalFindingIDs[lf.ID] {
 				continue
 			}
@@ -692,13 +735,13 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 			if dup {
 				continue
 			}
-			title := redactAndSanitizeInline(lf.Title, MaxTitleRunes, red)
+			title := san.inline(lf.Title, MaxTitleRunes)
 			if title == "" {
 				title = "Finding"
 			}
 			steps := []string{}
 			for _, s := range lf.ReproductionSteps {
-				if v := redactAndSanitizeInline(s, MaxExcerptRunes, red); v != "" {
+				if v := san.inline(s, MaxExcerptRunes); v != "" {
 					steps = append(steps, v)
 				}
 				if len(steps) >= MaxStepsPerFinding {
@@ -707,7 +750,7 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 			}
 			evRefs := []EvidenceRef{}
 			for _, ev := range lf.Evidence {
-				ev.Excerpt = redactAndSanitizeInline(ev.Excerpt, MaxExcerptRunes, red)
+				ev.Excerpt = san.inline(ev.Excerpt, MaxExcerptRunes)
 				evRefs = append(evRefs, ev)
 				if len(evRefs) >= MaxEvidencePerFinding {
 					break
@@ -716,12 +759,36 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 			var poc *POCRef
 			if lf.POC != nil {
 				cp := *lf.POC
-				cp.Title = redactAndSanitizeInline(cp.Title, MaxTitleRunes, red)
+				if strings.TrimSpace(cp.ID) == "" {
+					cp.ID = cp.ArtifactID
+				}
+				cp.Title = san.inline(cp.Title, MaxTitleRunes)
+				cp.Language = sanitizeInline(cp.Language, 60)
+				cp.SHA256 = sanitizeInline(cp.SHA256, 128)
+				cp.Trust = sanitizeInline(cp.Trust, 40)
+				cp.Entrypoint = sanitizeInline(cp.Entrypoint, 120)
 				cp.ReplayRequirement = ReplayRequirement
+				// Legacy M5 POC refs are keyed by artifact/invocation ID. If
+				// two case items reference the same artifact, derive a
+				// deterministic unique ID so both grounded records remain
+				// addressable without mutating the first finding's ref.
+				if existing, exists := ledger.Doc.POCs[cp.ID]; exists && existing != cp {
+					suffix := sanitizeInline(lf.ID, 80)
+					if suffix == "" {
+						suffix = "case"
+					}
+					cp.ID = cp.ID + ":" + suffix
+				}
 				poc = &cp
+				// Ground every legacy PoC ref in Doc.POCs so the validator can
+				// enforce exact ID/value equality; only verified legacy case
+				// items may carry a main-section PoC reference without U1 lab
+				// replays.
+				ledger.Doc.POCs[cp.ID] = cp
+				ledger.Doc.POCGated[lf.ID] = status == "verified"
 			}
 			assets := []string{}
-			if a := redactAndSanitizeInline(lf.AffectedAsset, MaxShortRunes, red); a != "" {
+			if a := san.inline(lf.AffectedAsset, MaxShortRunes); a != "" {
 				assets = append(assets, a)
 			}
 			cves := []string{}
@@ -750,26 +817,36 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 			}
 			df := DocumentFinding{
 				ID: lf.ID, Canonical: false, SourceID: lf.ID, SourceKind: "case_item",
-				Title: title, Severity: redactAndSanitizeInline(lf.Severity, MaxShortRunes, red),
+				Title: title, Severity: san.inline(lf.Severity, MaxShortRunes),
 				Category: "", CWEIDs: []string{}, CVEIDs: stringSliceUniqueSorted(cves),
 				ATTACKTechniques: stringSliceUniqueSorted(techs), AffectedAssets: stringSliceUniqueSorted(assets),
-				Summary:            redactAndSanitizeInline(lf.Summary, MaxSummaryRunes, red),
-				Impact:             redactAndSanitizeInline(lf.Impact, MaxImpactRunes, red),
-				Remediation:        redactAndSanitizeInline(lf.Remediation, MaxImpactRunes, red),
-				Detection:          redactAndSanitizeInline(lf.DetectionGuidance, MaxSummaryRunes, red),
-				VerificationStatus: verStatus, Confidence: redactAndSanitizeInline(lf.Confidence, MaxShortRunes, red),
-				ProvenanceAgent: redactAndSanitizeInline(lf.ProvenanceAgent, 80, red),
-				ProvenanceNode:  redactAndSanitizeInline(lf.ProvenanceNode, 120, red),
+				Summary:            san.inline(lf.Summary, MaxSummaryRunes),
+				Impact:             san.inline(lf.Impact, MaxImpactRunes),
+				Remediation:        san.inline(lf.Remediation, MaxImpactRunes),
+				Detection:          san.inline(lf.DetectionGuidance, MaxSummaryRunes),
+				VerificationStatus: verStatus, Confidence: san.inline(lf.Confidence, MaxShortRunes),
+				ProvenanceAgent: san.inline(lf.ProvenanceAgent, 80),
+				ProvenanceNode:  san.inline(lf.ProvenanceNode, 120),
 				Evidence:        evRefs, POC: poc, ReproductionSteps: steps,
 				AppendixReason: reason,
 			}
 			docFindings = append(docFindings, df)
 			ledger.Doc.FindingVerified[lf.ID] = status == "verified"
+			if poc == nil {
+				ledger.Doc.POCGated[lf.ID] = false
+			}
 		}
+		return nil
 	}
-	adaptLegacy(legacy.verified, "verified")
-	adaptLegacy(legacy.unverified, "unverified")
-	adaptLegacy(legacy.rejected, "rejected")
+	if err := adaptLegacy(legacy.verified, "verified"); err != nil {
+		return nil, nil, err
+	}
+	if err := adaptLegacy(legacy.unverified, "unverified"); err != nil {
+		return nil, nil, err
+	}
+	if err := adaptLegacy(legacy.rejected, "rejected"); err != nil {
+		return nil, nil, err
+	}
 	sort.SliceStable(docFindings, func(i, j int) bool { return docFindings[i].ID < docFindings[j].ID })
 	for i := range docFindings {
 		df := docFindings[i]
@@ -780,7 +857,7 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 
 	// Actions (stored tool invocations/events) from legacy builder.
 	for _, a := range legacy.exploits {
-		doc.Actions = append(doc.Actions, sanitizeActionRecord(a, red))
+		doc.Actions = append(doc.Actions, sanitizeActionRecord(a, san))
 	}
 	sort.SliceStable(doc.Actions, func(i, j int) bool {
 		if !doc.Actions[i].Timestamp.Equal(doc.Actions[j].Timestamp) {
@@ -822,12 +899,12 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 		}
 		as := AttackStep{
 			ID: s.ID, RunID: s.RunID, Timestamp: s.Timestamp,
-			Tactic:        redactAndSanitizeInline(s.Tactic, MaxShortRunes, red),
+			Tactic:        san.inline(s.Tactic, MaxShortRunes),
 			TechniqueID:   strings.ToUpper(strings.TrimSpace(s.TechniqueID)),
-			TechniqueName: redactAndSanitizeInline(s.TechniqueName, MaxShortRunes, red),
-			Platform:      redactAndSanitizeInline(s.Platform, MaxShortRunes, red),
-			Target:        redactAndSanitizeInline(s.Target, MaxShortRunes, red),
-			Outcome:       redactAndSanitizeInline(s.Outcome, MaxShortRunes, red),
+			TechniqueName: san.inline(s.TechniqueName, MaxShortRunes),
+			Platform:      san.inline(s.Platform, MaxShortRunes),
+			Target:        san.inline(s.Target, MaxShortRunes),
+			Outcome:       san.inline(s.Outcome, MaxShortRunes),
 			EvidenceRef:   strings.Join(stringSliceUniqueSorted(evTokens), ","),
 		}
 		doc.AttackSteps = append(doc.AttackSteps, as)
@@ -844,7 +921,7 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 	// Persistence timeline: legacy marker records + U1 persistence_items +
 	// persistence/evasion attack steps.
 	for _, a := range legacy.persistence {
-		doc.PersistenceTimeline = append(doc.PersistenceTimeline, sanitizeActionRecord(a, red))
+		doc.PersistenceTimeline = append(doc.PersistenceTimeline, sanitizeActionRecord(a, san))
 	}
 	var pItems []domain.PersistenceItem
 	if runID != "" {
@@ -868,10 +945,10 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 		doc.PersistenceTimeline = append(doc.PersistenceTimeline, ActionRecord{
 			RunID: p.RunID, Timestamp: ts, Kind: "persistence", Actor: "system",
 			Status:            string(p.RollbackStatus),
-			Summary:           redactAndSanitizeInline(p.Description, PersistenceSummaryRuns, red),
+			Summary:           san.inline(p.Description, PersistenceSummaryRuns),
 			ATTACKTechniques:  techs,
-			Cleanup:           redactAndSanitizeInline(p.CleanupActionID, MaxShortRunes, red),
-			DetectionGuidance: redactAndSanitizeInline(p.DetectionGuidance, MaxSummaryRunes, red),
+			Cleanup:           san.inline(p.CleanupActionID, MaxShortRunes),
+			DetectionGuidance: san.inline(p.DetectionGuidance, MaxSummaryRunes),
 			SourceID:          "persistence:" + p.ID,
 		})
 	}
@@ -886,7 +963,7 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 		doc.PersistenceTimeline = append(doc.PersistenceTimeline, ActionRecord{
 			RunID: s.RunID, Timestamp: s.Timestamp, Kind: "attack_step", Actor: "system",
 			NodeID: "", ToolName: "", InvocationID: "", Status: status,
-			Summary:          redactAndSanitizeInline(s.TechniqueID+" "+s.TechniqueName+" "+s.Target, PersistenceSummaryRuns, red),
+			Summary:          san.inline(s.TechniqueID+" "+s.TechniqueName+" "+s.Target, PersistenceSummaryRuns),
 			ATTACKTechniques: []string{s.TechniqueID},
 			AttackStepID:     s.ID,
 		})
@@ -925,9 +1002,9 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 	for _, c := range cleanup {
 		rec := CleanupRecord{
 			ID: c.ID, Kind: string(c.Kind),
-			TargetRef: redactAndSanitizeInline(c.TargetRef, MaxShortRunes, red),
+			TargetRef: san.inline(c.TargetRef, MaxShortRunes),
 			Status:    string(c.Status), ResultArtifactID: c.ResultArtifactID,
-			AttestationJSON: redactAndSanitizeInline(c.AttestationJSON, MaxSummaryRunes, red),
+			AttestationJSON: san.inline(c.AttestationJSON, MaxSummaryRunes),
 			CreatedAt:       c.CreatedAt, UpdatedAt: c.UpdatedAt,
 		}
 		ledger.Doc.Cleanup[rec.ID] = rec
@@ -976,16 +1053,16 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 				for _, e := range t {
 					switch item := e.(type) {
 					case string:
-						val := redactAndSanitizeInline(item, MaxShortRunes, red)
+						val := san.inline(item, MaxShortRunes)
 						typ := guessIndicatorType(val)
 						addIndicator(Indicator{Type: typ, Value: val, SourceEvidenceID: ev.ID, Confidence: "stored"})
 					case map[string]any:
-						val := redactAndSanitizeInline(mapString(item, "value"), MaxShortRunes, red)
-						typ := redactAndSanitizeInline(mapString(item, "type"), 40, red)
+						val := san.inline(mapString(item, "value"), MaxShortRunes)
+						typ := san.inline(mapString(item, "type"), 40)
 						if typ == "" {
 							typ = guessIndicatorType(val)
 						}
-						conf := redactAndSanitizeInline(mapString(item, "confidence"), 40, red)
+						conf := san.inline(mapString(item, "confidence"), 40)
 						addIndicator(Indicator{Type: typ, Value: val, SourceEvidenceID: ev.ID, Confidence: conf})
 					}
 				}
@@ -1002,7 +1079,7 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 			{[]string{"user_agent"}, "user_agent"},
 		} {
 			if v := mapString(prov, spec.keys...); v != "" {
-				val := redactAndSanitizeInline(v, MaxShortRunes, red)
+				val := san.inline(v, MaxShortRunes)
 				addIndicator(Indicator{Type: spec.typ, Value: val, SourceEvidenceID: ev.ID, Confidence: "stored"})
 			}
 		}
@@ -1024,8 +1101,8 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 		if u, ok := safeHTTPURL(c.URL); ok {
 			c.URL = u
 		}
-		c.Title = redactAndSanitizeInline(c.Title, MaxTitleRunes, red)
-		c.LicenseNote = redactAndSanitizeInline(c.LicenseNote, MaxShortRunes, red)
+		c.Title = san.inline(c.Title, MaxTitleRunes)
+		c.LicenseNote = san.inline(c.LicenseNote, MaxShortRunes)
 		refSeen[c.ID] = true
 		mergedRefs = append(mergedRefs, c)
 		ledger.addCitation(c)
@@ -1044,8 +1121,8 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 			if refSeen[c.ID] {
 				continue
 			}
-			c.Title = redactAndSanitizeInline(c.Title, MaxTitleRunes, red)
-			c.LicenseNote = redactAndSanitizeInline(c.LicenseNote, MaxShortRunes, red)
+			c.Title = san.inline(c.Title, MaxTitleRunes)
+			c.LicenseNote = san.inline(c.LicenseNote, MaxShortRunes)
 			refSeen[c.ID] = true
 			mergedRefs = append(mergedRefs, c)
 			ledger.addCitation(c)
@@ -1069,7 +1146,7 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 	}
 
 	// Redact legacy graph labels defensively.
-	doc.Graph = redactGraphSection(doc.Graph, red)
+	doc.Graph = redactGraphSection(doc.Graph, san)
 
 	doc.Warnings = warnings
 	if doc.Warnings == nil {
@@ -1083,12 +1160,17 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 	doc.ground = ledger
 	doc.redactor = red
 
-	// Final fail-closed redaction scan on every serialized field.
+	// Final fail-closed redaction scan on every serialized field: vault exact
+	// secrets, header/API-key/password patterns and (by default) PII.
 	raw, err := json.Marshal(doc)
 	if err != nil {
 		return nil, nil, fmt.Errorf("report: encode document: %w", err)
 	}
 	if red.RedactString(string(raw)) != string(raw) {
+		return nil, nil, ErrRedactionLeak
+	}
+	finalSan, err := poc.Sanitize(raw, red, poc.SanitizeOptions{RedactPII: !opts.IncludePII})
+	if err != nil || string(finalSan.Data) != string(raw) {
 		return nil, nil, ErrRedactionLeak
 	}
 	return doc, ledger, nil
@@ -1134,16 +1216,16 @@ func guessIndicatorType(v string) string {
 	}
 }
 
-func sanitizeActionRecord(a ActionRecord, red *vault.Redactor) ActionRecord {
+func sanitizeActionRecord(a ActionRecord, san reportSanitizer) ActionRecord {
 	out := a
-	out.Kind = redactAndSanitizeInline(a.Kind, 120, red)
-	out.Actor = redactAndSanitizeInline(a.Actor, 60, red)
-	out.NodeID = redactAndSanitizeInline(a.NodeID, 120, red)
-	out.ToolName = redactAndSanitizeInline(a.ToolName, MaxShortRunes, red)
-	out.Status = redactAndSanitizeInline(a.Status, 60, red)
-	out.Summary = redactAndSanitizeInline(a.Summary, ToolSummaryRunes, red)
-	out.Cleanup = redactAndSanitizeInline(a.Cleanup, PersistenceSummaryRuns, red)
-	out.DetectionGuidance = redactAndSanitizeInline(a.DetectionGuidance, MaxSummaryRunes, red)
+	out.Kind = san.inline(a.Kind, 120)
+	out.Actor = san.inline(a.Actor, 60)
+	out.NodeID = san.inline(a.NodeID, 120)
+	out.ToolName = san.inline(a.ToolName, MaxShortRunes)
+	out.Status = san.inline(a.Status, 60)
+	out.Summary = san.inline(a.Summary, ToolSummaryRunes)
+	out.Cleanup = san.inline(a.Cleanup, PersistenceSummaryRuns)
+	out.DetectionGuidance = san.inline(a.DetectionGuidance, MaxSummaryRunes)
 	out.ArtifactIDs = append([]string{}, a.ArtifactIDs...)
 	techs := make([]string, 0, len(a.ATTACKTechniques))
 	for _, t := range a.ATTACKTechniques {
@@ -1158,25 +1240,25 @@ func sanitizeActionRecord(a ActionRecord, red *vault.Redactor) ActionRecord {
 	return out
 }
 
-func redactGraphSection(g GraphSection, red *vault.Redactor) GraphSection {
+func redactGraphSection(g GraphSection, san reportSanitizer) GraphSection {
 	out := g
 	out.Nodes = make([]GraphNode, len(g.Nodes))
 	for i, n := range g.Nodes {
-		n.ID = redactAndSanitizeInline(n.ID, GraphIDRunes, red)
-		n.Type = redactAndSanitizeInline(n.Type, 40, red)
-		n.AgentRole = redactAndSanitizeInline(n.AgentRole, 60, red)
-		n.Status = redactAndSanitizeInline(n.Status, 40, red)
-		n.Title = redactAndSanitizeInline(n.Title, GraphTitleRunes, red)
+		n.ID = san.inline(n.ID, GraphIDRunes)
+		n.Type = san.inline(n.Type, 40)
+		n.AgentRole = san.inline(n.AgentRole, 60)
+		n.Status = san.inline(n.Status, 40)
+		n.Title = san.inline(n.Title, GraphTitleRunes)
 		out.Nodes[i] = n
 	}
 	out.Edges = make([]GraphEdge, len(g.Edges))
 	for i, e := range g.Edges {
-		e.From = redactAndSanitizeInline(e.From, GraphIDRunes, red)
-		e.To = redactAndSanitizeInline(e.To, GraphIDRunes, red)
-		e.Kind = redactAndSanitizeInline(e.Kind, 40, red)
+		e.From = san.inline(e.From, GraphIDRunes)
+		e.To = san.inline(e.To, GraphIDRunes)
+		e.Kind = san.inline(e.Kind, 40)
 		out.Edges[i] = e
 	}
-	out.Mermaid = redactAndSanitizeMultiline(g.Mermaid, 20000, red)
+	out.Mermaid = san.multiline(g.Mermaid, 20000)
 	return out
 }
 

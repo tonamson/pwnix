@@ -197,3 +197,124 @@ func TestReportExportApprovalSingleUse(t *testing.T) {
 	_, err = svc.RequestExportApproval(f.ctx, ExportApprovalRequest{ReportRunID: "missing", Format: "zip"})
 	require.ErrorIs(t, err, store.ErrNotFound)
 }
+
+func TestReportServiceScrubsPIIInPreviewAndPersistedArtifact(t *testing.T) {
+	f := seedProfileFixture(t)
+	_, err := f.st.DB().ExecContext(f.ctx, `UPDATE findings SET title=?, summary=?, impact=? WHERE id=?`,
+		"Contact user@example.com +1-555-123-4567",
+		"Summary for user@example.com",
+		"Impact phone +1-555-123-4567", "f-profile")
+	require.NoError(t, err)
+	svc, appr := newReportService(t, f, nil)
+	prev, err := svc.PreviewProfileReport(f.ctx, RenderRequest{EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileBugBounty, Language: "en"})
+	require.NoError(t, err)
+	blocks, _ := json.Marshal(prev.Preview.Blocks)
+	for _, leak := range []string{"user@example.com", "+1-555-123-4567"} {
+		require.NotContains(t, prev.Preview.Markdown, leak)
+		require.NotContains(t, string(blocks), leak)
+	}
+	require.Contains(t, prev.Preview.Markdown, "[USER_EMAIL]")
+	require.Contains(t, prev.Preview.Markdown, "[PHONE]")
+
+	res, err := svc.RenderProfileReport(f.ctx, RenderRequest{EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileBugBounty, Language: "en", Persist: true})
+	require.NoError(t, err)
+	require.NotNil(t, res.ReportRun)
+	require.NotContains(t, res.Preview.Markdown, "user@example.com")
+	require.NotContains(t, res.Preview.Markdown, "+1-555-123-4567")
+	artBytes, _, err := f.arts.Read(f.ctx, res.ReportRun.ArtifactID, 8<<20)
+	require.NoError(t, err)
+	require.True(t, json.Valid(artBytes))
+	require.NotContains(t, string(artBytes), "user@example.com")
+	require.NotContains(t, string(artBytes), "+1-555-123-4567")
+	require.Contains(t, string(artBytes), "[USER_EMAIL]")
+	require.Contains(t, string(artBytes), "[PHONE]")
+	var stored Document
+	require.NoError(t, json.Unmarshal(artBytes, &stored))
+	for _, fd := range stored.Findings {
+		if fd.ID == "f-profile" {
+			require.NotContains(t, fd.Title, "user@example.com")
+			require.NotContains(t, fd.Summary, "user@example.com")
+			require.NotContains(t, fd.Impact, "+1-555-123-4567")
+		}
+	}
+	got, fresh, err := svc.GetProfileReport(f.ctx, res.ReportRun.ID)
+	require.NoError(t, err)
+	require.True(t, fresh)
+	require.NotContains(t, got.Preview.Markdown, "user@example.com")
+	require.NotContains(t, got.Preview.Markdown, "+1-555-123-4567")
+
+	// Explicit opt-out for direct Service callers is configurable.
+	allow, err := svc.PreviewProfileReport(f.ctx, RenderRequest{EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileBugBounty, Language: "en", IncludePII: true})
+	require.NoError(t, err)
+	require.Contains(t, allow.Preview.Markdown, "user@example.com")
+	require.Contains(t, allow.Preview.Markdown, "+1-555-123-4567")
+	// Explicit operator-approved opt-out export works against the default
+	// redacted persisted report while still checking canonical freshness.
+	exAppr, err := svc.RequestExportApproval(f.ctx, ExportApprovalRequest{ReportRunID: res.ReportRun.ID, Format: "md", Language: "en", IncludeEvidence: true, IncludePII: true})
+	require.NoError(t, err)
+	var payload ExportApprovalPayload
+	require.NoError(t, json.Unmarshal([]byte(exAppr.ProposedActionJSON), &payload))
+	require.False(t, payload.RedactPII)
+	_, err = appr.Decide(f.ctx, exAppr.ID, domain.ApprovalApproved, "ok")
+	require.NoError(t, err)
+	allowExport, err := svc.ExportReport(f.ctx, ExportRequest{ReportRunID: res.ReportRun.ID, Format: "md", Language: "en", IncludeEvidence: true, IncludePII: true, ApprovalID: exAppr.ID, ApprovalHash: exAppr.InvocationHash})
+	require.NoError(t, err)
+	require.Contains(t, string(allowExport.Data), "user@example.com")
+	require.Contains(t, string(allowExport.Data), "+1-555-123-4567")
+}
+
+func TestReportServiceTimeoutAndCancellationRespected(t *testing.T) {
+	f := seedProfileFixture(t)
+	svc, _ := newReportService(t, f, nil)
+	// Deterministic build timeout check: a tiny MaxTimeout yields an already
+	// elapsed deadline caught synchronously before any persistence.
+	tiny := *svc
+	tiny.MaxTimeout = time.Nanosecond
+	_, err := tiny.RenderProfileReport(f.ctx, RenderRequest{EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileBugBounty, Language: "en", Persist: true})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	runs, err := f.st.ListReportRunsByEngagement(f.ctx, f.engID)
+	require.NoError(t, err)
+	require.Empty(t, runs)
+	// Caller cancellation is respected.
+	cancelCtx, cancel := context.WithCancel(f.ctx)
+	cancel()
+	_, err = svc.PreviewProfileReport(cancelCtx, RenderRequest{EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileBugBounty, Language: "en"})
+	require.ErrorIs(t, err, context.Canceled)
+
+	// Narrator timeout is propagated (not converted into a fake success) and
+	// leaves no persisted report.
+	f2 := seedProfileFixture(t)
+	appr2 := &approval.Service{Store: f2.st, Now: func() time.Time { return f2.now }}
+	slowSvc, err := NewService(ServiceDeps{Store: f2.st, Artifacts: f2.arts, Verify: f2.ver, Redactor: f2.red, Approvals: appr2, Now: func() time.Time { return f2.now }, MaxTimeout: 20 * time.Millisecond, Narrator: func(ctx context.Context, req NarrativeRequest) (NarrativeResult, error) {
+		<-ctx.Done()
+		return NarrativeResult{}, ctx.Err()
+	}})
+	require.NoError(t, err)
+	start := time.Now()
+	_, err = slowSvc.RenderProfileReport(f2.ctx, RenderRequest{EngagementID: f2.engID, RunID: f2.runID, Profile: domain.ReportProfileClientRedteam, Language: "en", RequireNarrative: true, Persist: true})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Less(t, time.Since(start), 2*time.Second)
+	runs2, err := f2.st.ListReportRunsByEngagement(f2.ctx, f2.engID)
+	require.NoError(t, err)
+	require.Empty(t, runs2)
+
+	// Export path honors cancellation/timeout before consuming approval.
+	f3 := seedProfileFixture(t)
+	svc3, appr3 := newReportService(t, f3, nil)
+	rendered, err := svc3.RenderProfileReport(f3.ctx, RenderRequest{EngagementID: f3.engID, RunID: f3.runID, Profile: domain.ReportProfileBugBounty, Language: "en", Persist: true})
+	require.NoError(t, err)
+	exAppr, err := svc3.RequestExportApproval(f3.ctx, ExportApprovalRequest{ReportRunID: rendered.ReportRun.ID, Format: "md", Language: "en", IncludeEvidence: true, RedactPII: true})
+	require.NoError(t, err)
+	_, err = appr3.Decide(f3.ctx, exAppr.ID, domain.ApprovalApproved, "ok")
+	require.NoError(t, err)
+	_, err = svc3.ExportReport(cancelCtx, ExportRequest{ReportRunID: rendered.ReportRun.ID, Format: "md", Language: "en", IncludeEvidence: true, RedactPII: true, ApprovalID: exAppr.ID, ApprovalHash: exAppr.InvocationHash})
+	require.ErrorIs(t, err, context.Canceled)
+	tinyExport := *svc3
+	tinyExport.MaxTimeout = time.Nanosecond
+	_, err = tinyExport.ExportReport(f3.ctx, ExportRequest{ReportRunID: rendered.ReportRun.ID, Format: "md", Language: "en", IncludeEvidence: true, RedactPII: true, ApprovalID: exAppr.ID, ApprovalHash: exAppr.InvocationHash})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	storedAppr, err := f3.st.GetApproval(f3.ctx, exAppr.ID)
+	require.NoError(t, err)
+	require.True(t, storedAppr.ConsumedAt.IsZero())
+	require.Empty(t, storedAppr.ConsumedRef)
+}

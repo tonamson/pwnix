@@ -501,7 +501,44 @@ func TestApprovalsAPIExtendsPOCReplayAndReportExport(t *testing.T) {
 	require.Equal(t, "approved", approved["status"])
 	require.Equal(t, "report_export", approved["approval_kind"])
 	require.Equal(t, ex["approval_id"], approved["approval_id"])
-	require.NotEmpty(t, approved["consumed_at"])
+	// Approval is approved but not yet consumed at decide time.
+	if raw, ok := approved["consumed_at"].(string); ok && raw != "" {
+		parsed, perr := time.Parse(time.RFC3339Nano, raw)
+		require.NoError(t, perr)
+		require.True(t, parsed.IsZero(), "approved-but-unconsumed approval must have zero consumed_at, got %s", raw)
+	}
+	require.Empty(t, approved["consumed_ref"])
+	// Consume via the real export endpoint and verify the stored approval has
+	// a real non-zero consumed_at and consumed_ref.
+	resp, data = env.doHeaders(http.MethodGet, "/api/v1/reports/"+runID+"/export?format=zip&lang=en&include_evidence=true&redact_pii=true", nil, map[string]string{
+		"X-RT-Approval-Id": ex["approval_id"].(string), "X-RT-Approval-Hash": ex["approval_hash"].(string),
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	storedApproval, err := env.st.GetApproval(env.ctx, ex["approval_id"].(string))
+	require.NoError(t, err)
+	require.Equal(t, domain.ApprovalApproved, storedApproval.Status)
+	require.False(t, storedApproval.ConsumedAt.IsZero(), "consumed_at must be non-zero after export")
+	require.Equal(t, "report_export:"+runID+":zip:en", storedApproval.ConsumedRef)
+	resp, data = env.do(http.MethodGet, "/api/v1/approvals?status=all&engagement_id="+env.engID, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	var consumedAPI string
+	var consumedRefAPI string
+	for _, item := range decodeObject(t, data)["data"].([]any) {
+		row := item.(map[string]any)
+		if row["approval_id"] == ex["approval_id"] {
+			consumedAPI, _ = row["consumed_at"].(string)
+			consumedRefAPI, _ = row["consumed_ref"].(string)
+		}
+	}
+	require.NotEmpty(t, consumedRefAPI)
+	parsedConsumed, err := time.Parse(time.RFC3339Nano, consumedAPI)
+	require.NoError(t, err)
+	require.False(t, parsedConsumed.IsZero())
+	require.Equal(t, "report_export:"+runID+":zip:en", consumedRefAPI)
+	// Invalid report export approval language is a 400, not 500.
+	resp, data = env.do(http.MethodPost, "/api/v1/approvals", map[string]any{"approval_kind": "report_export", "report_run_id": runID, "format": "zip", "language": "fr"})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	require.Equal(t, "bad_request", errorCode(t, data))
 	// poc_replay approval canonical hash and approve.
 	resp, data = env.do(http.MethodPost, "/api/v1/pocs/"+env.pocID+"/package", map[string]any{"redact_pii": true})
 	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
@@ -519,4 +556,24 @@ func TestApprovalsAPIExtendsPOCReplayAndReportExport(t *testing.T) {
 	var approvalsTables int
 	require.NoError(t, env.st.DB().QueryRowContext(env.ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name LIKE '%approval%'`).Scan(&approvalsTables))
 	require.Equal(t, 1, approvalsTables)
+}
+
+func TestReportExportFilenameUsesEffectiveLanguageOverride(t *testing.T) {
+	env := newU4APIEnv(t, nil)
+	resp, data := env.do(http.MethodPost, "/api/v1/reports", map[string]any{"engagement_id": env.engID, "run_id": env.runID, "profile": "bug_bounty", "language": "en"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	runID := decodeObject(t, data)["report_run"].(map[string]any)["id"].(string)
+	resp, data = env.do(http.MethodPost, "/api/v1/approvals", map[string]any{"approval_kind": "report_export", "report_run_id": runID, "format": "md", "language": "vi", "include_evidence": true, "redact_pii": true})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	appr := decodeObject(t, data)
+	resp, data = env.do(http.MethodPost, "/api/v1/approvals/"+appr["approval_id"].(string)+"/approve", map[string]any{"reason": "ok"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	resp, data = env.doHeaders(http.MethodGet, "/api/v1/reports/"+runID+"/export?format=md&lang=vi&include_evidence=true&redact_pii=true", nil, map[string]string{
+		"X-RT-Approval-Id": appr["approval_id"].(string), "X-RT-Approval-Hash": appr["approval_hash"].(string),
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	cd := resp.Header.Get("Content-Disposition")
+	require.Contains(t, cd, "-vi.md\"")
+	require.NotContains(t, cd, "-en.md")
+	require.Contains(t, string(data), "## "+report.ProfileHeadings(domain.ReportProfileBugBounty, "vi")[0])
 }
