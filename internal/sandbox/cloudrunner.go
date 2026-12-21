@@ -67,10 +67,13 @@ var cloudWrapperBinaries = map[string]bool{
 	"/usr/local/bin/pwnix-cloud-scoutsuite": true,
 }
 
+var cloudEnvRegionRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
 var cloudEnvAllowed = map[string]func(string) bool{
 	"AWS_SHARED_CREDENTIALS_FILE": func(v string) bool { return v == CloudRunDir+"/credentials" },
 	"AWS_CONFIG_FILE":             func(v string) bool { return v == CloudRunDir+"/config" },
-	"AWS_PROFILE":                 func(v string) bool { return v == "pwnix-cloud" },
+	"AWS_PROFILE":                 func(v string) bool { return v == "pwnix-cloud" || v == "rt" },
+	"AWS_DEFAULT_REGION":          func(v string) bool { return cloudEnvRegionRe.MatchString(v) },
 	"AWS_EC2_METADATA_DISABLED":   func(v string) bool { return v == "true" },
 	"AZURE_CONFIG_DIR":            func(v string) bool { return v == CloudRunDir },
 	"GOOGLE_APPLICATION_CREDENTIALS": func(v string) bool {
@@ -123,6 +126,7 @@ type CloudSecretFile struct {
 type CloudToolRunSpec struct {
 	EngagementID     string
 	RunID            string
+	NodeID           string
 	ToolInvocationID string
 	ContainerName    string
 	Image            string
@@ -188,11 +192,21 @@ func (m *Manager) RunCloudTool(ctx context.Context, spec CloudToolRunSpec) (Tool
 		name = generated
 	}
 
+	labels := map[string]string{
+		"rt.engagement":      spec.EngagementID,
+		"rt.kind":            "cloud",
+		"rt.run":             spec.RunID,
+		"rt.tool_invocation": spec.ToolInvocationID,
+	}
+	if strings.TrimSpace(spec.NodeID) != "" {
+		labels["rt.node"] = spec.NodeID
+	}
 	containerSpec := dind.ContainerSpec{
 		Image:          spec.Image,
 		Entrypoint:     []string{cloudWaitEntrypoint},
 		Cmd:            append([]string(nil), spec.Cmd...),
 		Env:            env,
+		Labels:         labels,
 		User:           fmt.Sprintf("%d:%d", cloudFileUID, cloudFileGID),
 		WorkingDir:     workMountTarget,
 		ReadOnlyRootfs: true,

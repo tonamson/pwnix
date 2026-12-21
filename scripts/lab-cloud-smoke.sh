@@ -55,6 +55,10 @@ Checks:
 Environment:
   PWNIX_LAB_CLOUD_LIVE=1   enable the live mock smoke (unset => skip with reason)
   PWNIX_M7_LAB_SMOKE=1     additionally run the Go dind smoke (unset => skip)
+  PWNIX_LAB_CLOUD_LOCALSTACK=1  start/seed pinned LocalStack lab-cloud-localstack
+                                and validate vault-backed materialization +
+                                tagged cleanup attestation (live only)
+  PWNIX_LAB_CLOUD_SUBNET   lab-cloud-net subnet (default 172.34.10.0/24)
   PWNIX_KEEP_LAB_CLOUD=1   keep lab-cloud running/attached after the smoke
   PWNIX_LAB_CLOUD_PORT     mock port (default 4566)
   COMPOSE_PROJECT_NAME  compose project (default pwnix)
@@ -122,6 +126,10 @@ cleanup() {
     docker compose --profile lab-cloud stop lab-cloud >/dev/null 2>&1 || true
     echo "[lab-cloud-smoke] stopped lab-cloud mock"
   fi
+  if [ "${STARTED_LOCALSTACK:-0}" -eq 1 ]; then
+    docker compose --profile lab-cloud stop lab-cloud-localstack >/dev/null 2>&1 || true
+    echo "[lab-cloud-smoke] stopped lab-cloud-localstack"
+  fi
 }
 trap cleanup EXIT INT TERM
 
@@ -183,6 +191,54 @@ if [ "${PWNIX_M7_LAB_SMOKE:-${RT_M7_LAB_SMOKE:-0}}" = "1" ]; then
   fi
 else
   echo "[lab-cloud-smoke] SKIP: PWNIX_M7_LAB_SMOKE not set; Go dind smokes (secret injection visibility/mode, service lifecycle, lab-cloud reachability) skipped"
+fi
+
+if [ "${PWNIX_LAB_CLOUD_LOCALSTACK:-${RT_LAB_CLOUD_LOCALSTACK:-0}}" = "1" ] || [ "${PWNIX_LAB_CLOUD_LOCALSTACK:-}" = "1" ]; then
+  echo "[lab-cloud-smoke] starting pinned LocalStack (profile lab-cloud, internal lab-cloud-net only)"
+  STARTED_LOCALSTACK=1
+  docker compose --profile lab-cloud up -d --wait lab-cloud-localstack || fail "docker compose --profile lab-cloud up -d --wait lab-cloud-localstack failed"
+  LS_CONTAINER="$(docker compose --profile lab-cloud ps -q lab-cloud-localstack 2>/dev/null | head -n 1 || true)"
+  [ -n "$LS_CONTAINER" ] || fail "lab-cloud-localstack container not found after compose up"
+  LS_NETWORK="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}' "$LS_CONTAINER")"
+  [ "$LS_NETWORK" = "lab-cloud-net" ] || [ "$LS_NETWORK" = "${COMPOSE_PROJECT_NAME}_lab-cloud-net" ] || fail "localstack attached to unexpected network: ${LS_NETWORK}"
+  LS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$LS_CONTAINER")"
+  [ -n "$LS_IP" ] || fail "could not resolve lab-cloud-localstack IP"
+  # Assert no published host ports (no host publication for lab-cloud services).
+  LS_PORTS="$(docker inspect -f '{{json .NetworkSettings.Ports}}' "$LS_CONTAINER")"
+  case "$LS_PORTS" in
+    null|"{}"|"map[]") ;;
+    *) fail "lab-cloud-localstack published host ports: ${LS_PORTS}" ;;
+  esac
+  LS_ENDPOINT="http://${LS_IP}:${LAB_CLOUD_PORT}"
+  echo "[lab-cloud-smoke] seeding LocalStack S3 bucket and IAM user at ${LS_ENDPOINT}"
+  seeded=0
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    if docker compose --profile lab-cloud exec -T lab-cloud-localstack sh -c \
+        'awslocal s3 mb s3://pwnix-lab-smoke >/dev/null 2>&1 || true; awslocal iam create-user --user-name pwnix-lab-smoke >/dev/null 2>&1 || true; awslocal s3 ls >/dev/null 2>&1 && awslocal iam list-users >/dev/null 2>&1'; then
+      seeded=1
+      break
+    fi
+    sleep 2
+  done
+  [ "$seeded" -eq 1 ] || fail "LocalStack seeding failed (awslocal s3/iam)"
+  echo "[lab-cloud-smoke] PASS: seeded LocalStack S3 bucket/IAM user (dummy lab account)"
+  ls_body="$(docker exec "$DIND_CONTAINER" wget -qO- --timeout=5 "${LS_ENDPOINT}/_localstack/health" 2>/dev/null || true)"
+  [ -n "$ls_body" ] || fail "dind could not reach LocalStack health at ${LS_ENDPOINT}/_localstack/health (network ${LS_NETWORK})"
+  echo "[lab-cloud-smoke] PASS: dind reached LocalStack health at ${LS_ENDPOINT}/_localstack/health"
+  if [ "${PWNIX_M7_LAB_SMOKE:-${RT_M7_LAB_SMOKE:-0}}" = "1" ]; then
+    echo "[lab-cloud-smoke] running Go cloud vault materialization + tagged cleanup attestation smoke (PWNIX_LAB_CLOUD_LIVE=1)"
+    if ! docker compose --profile dind run --rm \
+        -e PWNIX_LAB_CLOUD_LIVE=1 \
+        -e PWNIX_LAB_CLOUD_ENDPOINT="$LS_ENDPOINT" \
+        -e PWNIX_TOOLS_BUILD_LIVE= \
+        gotool-dind go test ./internal/cloud -run 'TestCloudLabLiveSmoke' -count=1 -v; then
+      fail "Go cloud live vault materialization/cleanup attestation smoke failed (requires PWNIX_LAB_CLOUD_LIVE=1 and LocalStack seed)"
+    fi
+  else
+    echo "[lab-cloud-smoke] SKIP: PWNIX_M7_LAB_SMOKE not set; Go cloud vault materialization + tagged cleanup attestation smoke skipped"
+  fi
+else
+  echo "[lab-cloud-smoke] SKIP: PWNIX_LAB_CLOUD_LOCALSTACK not set; LocalStack seeding and vault/cleanup attestation smoke skipped (mock reachability ran)"
 fi
 
 echo "[lab-cloud-smoke] PASS: lab-cloud smoke completed (endpoint=${ENDPOINT})"

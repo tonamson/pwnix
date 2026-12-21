@@ -505,7 +505,7 @@ func TestM7LabCloudComposeProfileConfig(t *testing.T) {
 	}
 
 	for name, rawSvc := range services {
-		if name == "lab-cloud" {
+		if name == "lab-cloud" || name == "lab-cloud-localstack" {
 			continue
 		}
 		svc, ok := rawSvc.(map[string]any)
@@ -515,6 +515,19 @@ func TestM7LabCloudComposeProfileConfig(t *testing.T) {
 		require.NotContains(t, stringList(svc["networks"]), "lab-cloud-net",
 			"default service %s must not attach lab-cloud-net", name)
 	}
+
+	// V2 U3 pinned LocalStack service under the lab-cloud profile.
+	rawLS, ok := services["lab-cloud-localstack"]
+	require.True(t, ok, "compose must define optional lab-cloud-localstack service")
+	lsSvc, ok := rawLS.(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, []string{"lab-cloud"}, stringList(lsSvc["profiles"]))
+	_, hasLSPorts := lsSvc["ports"]
+	require.False(t, hasLSPorts, "lab-cloud-localstack must not publish ports")
+	require.NotContains(t, lsSvc, "network_mode")
+	lsImage, _ := lsSvc["image"].(string)
+	require.Regexp(t, regexp.MustCompile(`^localstack/localstack:4\.0\.3@sha256:[0-9a-f]{64}$`), lsImage)
+	require.Equal(t, []string{"lab-cloud-net"}, stringList(lsSvc["networks"]))
 
 	// Existing default profile services stay intact.
 	for _, name := range []string{"dind", "rtw", "rtd", "gotool"} {

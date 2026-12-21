@@ -302,6 +302,32 @@ services:
       timeout: 3s
       retries: 10
 
+  # Optional pinned LocalStack 4.0.3 provider mock for the V2 U3 lab-cloud
+  # profile (V2 U3 Task 10). Digest-pinned image, internal lab-cloud-net only,
+  # no published host ports, no host/control/dind-net attachment by default.
+  # Live seeding/smoke is explicit via scripts/pwnix-lab-cloud.sh and
+  # PWNIX_LAB_CLOUD_LIVE=1 PWNIX_LAB_CLOUD_LOCALSTACK=1.
+  lab-cloud-localstack:
+    image: localstack/localstack:4.0.3@sha256:17c2f79ca4e1f804eb912291a19713d4134806325ef0d21d4c1053161dfa72d0
+    profiles: ["lab-cloud"]
+    environment:
+      SERVICES: "${PWNIX_LAB_CLOUD_SERVICES:-s3,iam,sts,ec2,cloudtrail}"
+      EDGE_PORT: "4566"
+      AWS_DEFAULT_REGION: "${PWNIX_LAB_CLOUD_REGION:-us-east-1}"
+      PERSISTENCE: "0"
+    expose:
+      - "4566"
+    networks: [lab-cloud-net]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:4566/_localstack/health >/dev/null"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 10s
+    mem_limit: 512m
+    cpus: 0.5
+    pids_limit: 256
+
   # Hybrid APT lab (V2 U1): Samba AD DC + Alpine Linux member client on an
   # isolated bridge network. Profile-gated so the default stack stays
   # dind/rtd/rtw-only; never attached to control or dind-net.
@@ -721,6 +747,9 @@ networks:
         - subnet: "${PWNIX_LAB_SUBNET:-${RT_LAB_SUBNET:-172.31.240.0/24}}"
   lab-cloud-net:
     internal: true
+    ipam:
+      config:
+        - subnet: "${PWNIX_LAB_CLOUD_SUBNET:-${RT_LAB_CLOUD_SUBNET:-172.34.10.0/24}}"
   lab-apt-net:
     ipam:
       config:

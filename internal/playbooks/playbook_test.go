@@ -1,6 +1,7 @@
 package playbooks
 
 import (
+	"encoding/json"
 	"reflect"
 	"sort"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"pwnix/internal/cloudtools"
 	"pwnix/internal/toolcatalog"
 )
 
@@ -335,7 +337,7 @@ func TestDecodeSpecStrict(t *testing.T) {
 func TestCatalogAllValid(t *testing.T) {
 	specs, err := LoadCatalog()
 	require.NoError(t, err)
-	require.Len(t, specs, 4)
+	require.Len(t, specs, 5)
 	names := make([]string, 0, len(specs))
 	for _, spec := range specs {
 		names = append(names, spec.Name)
@@ -343,6 +345,7 @@ func TestCatalogAllValid(t *testing.T) {
 	sort.Strings(names)
 	require.Equal(t, []string{
 		"ad-credential-access", "ad-enumeration", "ad-lateral-movement-lab", "ad-persistence-cleanup-lab",
+		"cloud-audit-emulation",
 	}, names)
 
 	for _, spec := range specs {
@@ -365,7 +368,7 @@ func TestCatalogAllValid(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"ad-enumeration", "ad-credential-access", "ad-lateral-movement-lab", "ad-persistence-cleanup-lab"} {
+	for _, name := range []string{"ad-enumeration", "ad-credential-access", "ad-lateral-movement-lab", "ad-persistence-cleanup-lab", "cloud-audit-emulation"} {
 		_, err := LoadCatalogSpec(name)
 		require.NoError(t, err)
 	}
@@ -386,8 +389,12 @@ func catalogParams(spec PlaybookSpec) map[string]string {
 			params[p.Name] = "cred-1"
 		case "cloud_credential_ref":
 			params[p.Name] = "cloud-cred-1"
-		case "cloud_account_id":
+		case "cloud_account_id", "account":
 			params[p.Name] = "123456789012"
+		case "provider":
+			params[p.Name] = "aws"
+		case "region":
+			params[p.Name] = "us-east-1"
 		case "lab_user":
 			params[p.Name] = "rtlabuser"
 		default:
@@ -641,6 +648,48 @@ func TestCatalogTechniqueInputsBuildValidArgv(t *testing.T) {
 				for _, tool := range tech.ToolAllowlist {
 					manifest, ok := toolcatalog.Get(tool)
 					require.True(t, ok, "unknown tool %q", tool)
+					if manifest.Pack == "cloud" {
+						// Cloud builders require non-secret resolved context
+						// and strict per-tool schemas; adapt the rendered
+						// technique inputs to the selected allowlisted tool.
+						var raw map[string]any
+						require.NoError(t, json.Unmarshal([]byte(rendered), &raw))
+						schema := map[string]any{}
+						require.NoError(t, json.Unmarshal(manifest.InputSchema, &schema))
+						props, _ := schema["properties"].(map[string]any)
+						filtered := map[string]any{}
+						for k, v := range raw {
+							if _, ok := props[k]; ok {
+								filtered[k] = v
+							}
+						}
+						if _, ok := props["cloud_account_id"]; ok {
+							filtered["cloud_account_id"] = "123456789012"
+						}
+						if _, ok := props["credential_ref"]; ok {
+							filtered["credential_ref"] = "cred-1"
+						}
+						if _, ok := props["region"]; ok {
+							if r, _ := filtered["region"].(string); !cloudtools.ValidRegion(r) {
+								filtered["region"] = "us-east-1"
+							}
+						}
+						if _, ok := props["keyword"]; ok {
+							if _, exists := filtered["keyword"]; !exists {
+								filtered["keyword"] = "acme-corp"
+							}
+						}
+						adapted, merr := json.Marshal(filtered)
+						require.NoError(t, merr)
+						ctx := toolcatalog.ArgBuildContext{
+							CloudProvider: "aws", CloudProviderAccountID: "123456789012",
+							CloudAccountID: "123456789012", Region: "us-east-1",
+							Endpoint: "https://sts.amazonaws.com", CredentialRef: "cred-1",
+						}
+						_, err := manifest.BuildArgs(adapted, ctx)
+						require.NoError(t, err, "%s %s inputs do not build valid %s argv: %s", spec.Name, tech.ID, tool, adapted)
+						continue
+					}
 					_, err := manifest.BuildArgs([]byte(rendered))
 					require.NoError(t, err, "%s %s inputs do not build valid %s argv: %s", spec.Name, tech.ID, tool, rendered)
 				}
@@ -662,6 +711,10 @@ func TestCatalogLicenseNotesMatchManifests(t *testing.T) {
 		"certipy_action":     {"Certipy MIT"},
 		"kerbrute_enum":      {"Kerbrute Apache-2.0"},
 		"winrm_powershell":   {"Evil-WinRM LGPL-3.0-only", "pywinrm MIT"},
+		"prowler_scan":       {"Prowler Apache-2.0"},
+		"pacu_action":        {"Pacu BSD-3-Clause"},
+		"stratus_run":        {"Stratus Red Team Apache-2.0"},
+		"cloud_enum_scan":    {"cloud_enum MIT"},
 	}
 	stale := map[string][]string{
 		"nmap_scan":          {"GPL-2.0"},

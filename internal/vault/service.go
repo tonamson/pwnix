@@ -2,6 +2,7 @@ package vault
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"time"
@@ -126,6 +127,93 @@ func (s *Service) AddCredential(ctx context.Context, in AddCredentialInput) (*do
 		return nil, err
 	}
 	return &cred, nil
+}
+
+// AddCredentialTx seals and inserts a credential on an existing immediate
+// transaction connection. Cloud legacy migration uses it so migration rows
+// commit or roll back atomically with the vault credential and scope.
+func (s *Service) AddCredentialTx(ctx context.Context, conn *sql.Conn, in AddCredentialInput) (*domain.Credential, error) {
+	if s == nil || s.Store == nil {
+		return nil, errors.New("vault store is not configured")
+	}
+	if s.Sealer == nil {
+		return nil, errors.New("vault sealer is not configured")
+	}
+	if conn == nil {
+		return nil, errors.New("vault tx connection is required")
+	}
+	if len(in.Secret) == 0 {
+		return nil, errors.New("credential secret is required")
+	}
+	if in.ID == "" {
+		in.ID = uuid.NewString()
+	}
+	sealed, err := s.Sealer.Seal(in.Secret)
+	if err != nil {
+		return nil, errors.New("seal credential secret failed")
+	}
+	now := s.now()
+	metadata := s.redactorFor(in.Secret).RedactString(normalizeMetadata(in.MetadataJSON))
+	cred := domain.Credential{
+		ID:                     in.ID,
+		EngagementID:           in.EngagementID,
+		Kind:                   in.Kind,
+		Principal:              in.Principal,
+		Domain:                 in.Domain,
+		Target:                 in.Target,
+		SecretEncrypted:        sealed,
+		MetadataJSON:           metadata,
+		ProvenanceInvocationID: in.ProvenanceInvocationID,
+		ProvenanceArtifactID:   in.ProvenanceArtifactID,
+		SourceHost:             in.SourceHost,
+		Confidence:             in.Confidence,
+		ValidUntil:             in.ValidUntil,
+		Status:                 domain.CredentialStatusActive,
+		CreatedAt:              now,
+		UpdatedAt:              now,
+	}
+	if err := s.Store.CreateCredentialTx(ctx, conn, cred); err != nil {
+		return nil, err
+	}
+	return &cred, nil
+}
+
+// RotateCredential replaces the sealed secret and metadata of an active
+// credential, bumps updated_at, and returns the updated metadata-only record.
+// Revoked/expired credentials cannot be rotated (fail closed). Existing
+// approval hashes bound to the previous updated_at/version become invalid.
+func (s *Service) RotateCredential(ctx context.Context, credentialID string, newSecret []byte, metadataJSON string) (*domain.Credential, error) {
+	if s == nil || s.Store == nil {
+		return nil, errors.New("vault store is not configured")
+	}
+	if s.Sealer == nil {
+		return nil, errors.New("vault sealer is not configured")
+	}
+	if strings.TrimSpace(credentialID) == "" {
+		return nil, errors.New("credential id is required")
+	}
+	if len(newSecret) == 0 {
+		return nil, errors.New("credential secret is required")
+	}
+	existing, err := s.Store.GetCredential(ctx, credentialID)
+	if err != nil {
+		return nil, err
+	}
+	if existing.Status != domain.CredentialStatusActive {
+		return nil, store.ErrConflict
+	}
+	sealed, err := s.Sealer.Seal(newSecret)
+	if err != nil {
+		return nil, errors.New("seal credential secret failed")
+	}
+	metadata := normalizeMetadata(metadataJSON)
+	if s.Redactor != nil {
+		metadata = s.Redactor.RedactString(metadata)
+	}
+	if err := s.Store.UpdateCredentialSecret(ctx, credentialID, sealed, metadata, s.now()); err != nil {
+		return nil, err
+	}
+	return s.Store.GetCredential(ctx, credentialID)
 }
 
 // Resolve opens a credential secret for its owning engagement only. It fails

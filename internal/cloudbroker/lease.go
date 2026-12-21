@@ -36,11 +36,14 @@ type ResolveInput struct {
 }
 
 // SecretFile is one ephemeral runtime credential/config file to be injected
-// into a cloud tool container under /run/pwnix-cloud with mode 0400.
+// into a cloud tool container under /run/pwnix-cloud with mode 0400 and the
+// unprivileged 65532:65532 owner used by post-start archive uploads.
 type SecretFile struct {
 	Path string `json:"path"`
 	Data []byte `json:"-"`
 	Mode int64  `json:"mode"`
+	UID  int    `json:"-"`
+	GID  int    `json:"-"`
 }
 
 // Lease is the decrypted, runtime-only cloud credential material returned to
@@ -105,7 +108,7 @@ func buildLeaseMaterial(provider domain.CloudProvider, credentialType string, va
 	mode := leaseFileMode
 
 	addFile := func(path string, data []byte) {
-		files = append(files, SecretFile{Path: path, Data: data, Mode: mode})
+		files = append(files, SecretFile{Path: path, Data: data, Mode: mode, UID: 65532, GID: 65532})
 	}
 
 	config := map[string]string{
@@ -229,6 +232,9 @@ func buildLeaseMaterial(provider domain.CloudProvider, credentialType string, va
 func (b *Broker) ResolveLease(ctx context.Context, input ResolveInput) (*Lease, error) {
 	if b == nil || b.Store == nil {
 		return nil, fmt.Errorf("%w: cloud broker store is not configured", ErrCredentialUnavailable)
+	}
+	if b.vaultMode() {
+		return b.resolveVaultLease(ctx, input)
 	}
 	if err := validateOptionalText("run_id", input.RunID, maxIDFieldLen); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrScopePreviewInvalid, err)

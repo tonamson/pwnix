@@ -70,6 +70,19 @@
   "license_note": "Pacu upstream RhinoSecurityLabs/pacu LICENSE (BSD-3-Clause); pinned release version recorded in image labels",
   "uses_credentials": true,
   "approval_class": "cloud_read",
+  "action_classes": {
+    "whoami": "cloud_read",
+    "list_services": "cloud_read",
+    "enum_iam": "cloud_read",
+    "enum_s3": "cloud_read",
+    "enum_ec2": "cloud_read",
+    "enum_lambda": "cloud_read",
+    "enum_cloudtrail": "cloud_read",
+    "privesc_scan": "cloud_read",
+    "iam_backdoor_users_keys": "cloud_write",
+    "iam_backdoor_assume_role": "cloud_write",
+    "lambda_backdoor_new_roles": "cloud_write"
+  },
   "action_policy": {
     "iam_backdoor_users_keys": {
       "approval_class": "cloud_write",

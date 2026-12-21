@@ -68,3 +68,68 @@ Real dind builds are opt-in only with `PWNIX_TOOLS_BUILD_LIVE=1` (test
 these with an explicit reason. Live checks print verified versions and fail on
 label/version/license mismatches; they never report skipped checks as passed.
 Sharing the `pwnix-lab-tools:local` image requires verifying the `PWNIX_TOOLS_BUILD_LIVE=1` build on the target architecture.
+
+## Cloud Credential Broker (Vault-Backed)
+
+- Authoritative store: U1 `vault.Service` credentials kind `cloud` with
+  `cloud_account_scopes` (provider/account/regions/projects/scopes/read-only).
+  `cloud_accounts`, `cloud_credentials` and `cloud_credential_uses` are M7
+  legacy inputs migrated transactionally once by
+  `cloudbroker.MigrateLegacyCloudCredentials` and then retired read-only
+  (`store.ErrLegacyCloudStoreRetired`).
+- `ResolveScope` intersects topology `cloud_resource` assets, vault metadata +
+  scope row, and engagement campaign policy; missing/ambiguous scope, provider
+  mismatch, revoked/expired credentials, read-only write attempts, and
+  unallowlisted endpoints fail closed.
+- `ValidateMaterialize`/`Materialize` record `secret_uses` and
+  `cloud_credential_used` audit events with no secret material. Writes require
+  single-use `cloud_action`/`cloud_write` approval via the U1 shared approval
+  store; replay/tamper/expired approvals fail. `Rotate` bumps version/updated_at
+  (invalidating prior approval hashes); `Revoke` revokes via vault + audit.
+- Credential material is transient: mode 0400 files under `/run/pwnix-cloud`
+  uploaded post-start; env contains only allowlisted non-secret paths/region/
+  profile values (`AWS_PROFILE=rt`, `AWS_DEFAULT_REGION`, etc.).
+
+## Cloud Tool Pack (Pinned Manifests / Parsers)
+
+| Manifest | Image (digest-pinned base) | Version | License | Status |
+|---|---|---|---|---|
+| `prowler_scan` | `pwnix-cloud-tools:local` (alpine 3.22@sha256:49340b34...) | 5.55.0 | Apache-2.0 | Shipped |
+| `scoutsuite_scan` | `pwnix-cloud-scoutsuite:local` (alpine 3.22@sha256:49340b34...) | 5.14.0 | GPL-2.0-only | Shipped separate internal-only |
+| `pacu_action` | `pwnix-cloud-tools:local` | 1.7.0 | BSD-3-Clause | Shipped; lab-cloud |
+| `stratus_run` | `pwnix-cloud-tools:local` | 2.39.0 | Apache-2.0 | Shipped; lab-cloud, always `--cleanup` |
+| `cloud_enum_scan` | `pwnix-cloud-tools:local` | 0.9 | MIT | Shipped; credential-free OSINT |
+
+Manifests use `action_classes`, strict `additionalProperties:false` schemas,
+fixed curated action/technique allowlists, unified sandbox limits, and no
+legacy cloud-reference field variants. Stratus `cleanup:false` is rejected.
+Parsers (`prowler-json`, `scoutsuite-json`, `pacu-json`, `stratus-json`,
+`cloud-enum-json`) redact secrets, bound sizes/snippets, reject trailing/noisy
+JSON with sanitized fallback, and collect `/work/out` output for Prowler/
+ScoutSuite.
+
+## Cloud Runtime, Findings, Cleanup and Playbook
+
+- `internal/cloud.Runtime` validates broker scope/approval, enforces caps
+  (`cloud_resources`, `actions`, usage check; `cap_reached` + fail-closed counter
+  errors), injects broker material transiently through the M7 cloud runner,
+  redacts output, and adapts `KindCloud` runtime lifecycle/reconcile.
+- `internal/cloud.FindingsHook` converts normalized parser output into
+  candidate canonical findings, untrusted evidence, `cloud_resources` rows, and
+  (for write actions) ATT&CK steps via `attack.Recorder`; it never auto-verifies.
+- `internal/cloud.CleanupExecutor` implements `CleanupKindCloudResource`,
+  deletes only tagged/tracked resources, verifies absence, updates status
+  `deleted`, and returns a redacted attestation artifact.
+- Playbook `cloud-audit-emulation` maps T1526/T1078.004/T1530/T1537 with
+  cloud tool allowlists, cleanup/detection guidance, and runtime
+  `provider/account/region/credential_ref` parameters (vault IDs only).
+- Lab-cloud runbook: [lab-cloud.md](../runbooks/lab-cloud.md).
+
+## Skips / Limitations
+
+- Live LocalStack smoke and live dind tool builds remain gated by
+  `PWNIX_LAB_CLOUD_LIVE=1`, `PWNIX_LAB_CLOUD_LOCALSTACK=1`,
+  `PWNIX_M7_LAB_SMOKE=1`, `PWNIX_TOOLS_BUILD_LIVE=1`; unset tests print
+  explicit `t.Skip` reasons and are never reported as passed.
+- Normal Go tests use httptest fake providers and in-process fixtures; no live
+  AWS/Azure/GCP calls are made.

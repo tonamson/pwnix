@@ -115,6 +115,9 @@
   "license_note": "Prowler upstream prowler-cloud/prowler LICENSE (Apache-2.0); pinned release version recorded in image labels",
   "uses_credentials": true,
   "approval_class": "cloud_read",
+  "action_classes": {
+    "_default": "cloud_read"
+  },
   "sandbox_limits": {
     "memory_bytes": 536870912,
     "nano_cpus": 0.5,

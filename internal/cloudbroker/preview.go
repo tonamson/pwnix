@@ -25,16 +25,18 @@ type PreviewInput struct {
 // ResolvedCloudContext is the non-secret cloud context bound into approval
 // previews and hashes. It never contains credential material.
 type ResolvedCloudContext struct {
-	CloudAccountID    string               `json:"cloud_account_id"`
-	Provider          domain.CloudProvider `json:"provider"`
-	ProviderAccountID string               `json:"provider_account_id"`
-	Regions           []string             `json:"regions"`
-	Region            string               `json:"region"`
-	Endpoint          string               `json:"endpoint"`
-	CredentialID      string               `json:"credential_id"`
-	CredentialType    string               `json:"credential_type"`
-	SecretSet         bool                 `json:"secret_set"`
-	LabCloudRequired  bool                 `json:"lab_cloud_required"`
+	CloudAccountID      string               `json:"cloud_account_id"`
+	Provider            domain.CloudProvider `json:"provider"`
+	ProviderAccountID   string               `json:"provider_account_id"`
+	Regions             []string             `json:"regions"`
+	Region              string               `json:"region"`
+	Endpoint            string               `json:"endpoint"`
+	CredentialID        string               `json:"credential_id"`
+	CredentialType      string               `json:"credential_type"`
+	CredentialVersion   string               `json:"credential_version,omitempty"`
+	CredentialUpdatedAt time.Time            `json:"credential_updated_at,omitempty"`
+	SecretSet           bool                 `json:"secret_set"`
+	LabCloudRequired    bool                 `json:"lab_cloud_required"`
 }
 
 // ScopePreview is the result of PreviewScope: resolved non-secret context and
@@ -145,6 +147,9 @@ func resolveScope(ctx context.Context, b *Broker, req scopeRequest) (*resolvedSc
 
 	backend, err := b.credentialBackend()
 	if err != nil {
+		if errors.Is(err, store.ErrLegacyCloudStoreRetired) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("%w: credential backend unavailable", ErrCredentialUnavailable)
 	}
 	meta, err := backend.PreviewCredentialMetadata(ctx, req.engagementID, req.credentialID)
@@ -227,6 +232,9 @@ func resolveScope(ctx context.Context, b *Broker, req scopeRequest) (*resolvedSc
 // a non-secret ScopePreview. It never decrypts secrets (no DecryptCredential
 // or Sealer.Open call) and never writes cloud_credential_uses.
 func (b *Broker) PreviewScope(ctx context.Context, input PreviewInput) (*ScopePreview, error) {
+	if b != nil && b.vaultMode() {
+		return b.previewVaultScope(ctx, input)
+	}
 	scope, err := resolveScope(ctx, b, scopeRequest{
 		engagementID:    input.EngagementID,
 		cloudAccountID:  input.CloudAccountID,

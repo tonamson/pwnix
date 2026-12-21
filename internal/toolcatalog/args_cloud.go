@@ -402,8 +402,17 @@ func buildStratusArgs(m Manifest, obj map[string]any, ctx ArgBuildContext) ([]st
 	if err := requireCloudToolIdentity(m, cloudToolStratus, cloudStratusBinary); err != nil {
 		return nil, err
 	}
-	if err := validateCloudObjectFields(obj, "cloud_account_id", "credential_ref", "technique_id", "region", "timeout_s"); err != nil {
+	if err := validateCloudObjectFields(obj, "cloud_account_id", "credential_ref", "technique_id", "region", "cleanup", "timeout_s"); err != nil {
 		return nil, err
+	}
+	if rawCleanup, ok := obj["cleanup"]; ok {
+		cleanup, ok := rawCleanup.(bool)
+		if !ok {
+			return nil, fmt.Errorf("cleanup must be a boolean")
+		}
+		if !cleanup {
+			return nil, fmt.Errorf("cleanup cannot be disabled; curated stratus techniques always require cleanup")
+		}
 	}
 	values, err := resolveCloudContext(m, obj, ctx)
 	if err != nil {

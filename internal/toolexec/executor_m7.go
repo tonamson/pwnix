@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -59,6 +60,33 @@ func isCloudToolManifest(manifest toolcatalog.Manifest) bool {
 	return manifest.Pack == policy.PackCloud ||
 		manifest.Class == string(policy.ClassCloud) ||
 		manifest.Class == string(policy.ClassCloudOSINT)
+}
+
+// cloudCredentialMetadataReader is implemented by the cloud broker to expose
+// non-secret credential metadata for both vault-backed and legacy paths.
+type cloudCredentialMetadataReader interface {
+	CredentialMetadataFor(ctx context.Context, engagementID, credentialID string) (*cloudbroker.CredentialMetadata, error)
+}
+
+// cloudProviderForCredential resolves the provider and non-secret cloud
+// account reference from broker metadata first (vault-backed path) and falls
+// back to the legacy cloud_accounts row for existing M7 tests/callers.
+func (e *Executor) cloudProviderForCredential(ctx context.Context, engagementID, accountID, credentialRef string) (domain.CloudProvider, string, error) {
+	if reader, ok := e.CloudBroker.(cloudCredentialMetadataReader); ok {
+		meta, err := reader.CredentialMetadataFor(ctx, engagementID, credentialRef)
+		if err == nil && meta != nil && meta.Provider.Valid() &&
+			(meta.CloudAccountID == "" || meta.CloudAccountID == accountID) {
+			return meta.Provider, meta.CloudAccountID, nil
+		}
+		if err == nil && meta != nil && meta.CloudAccountID != "" && meta.CloudAccountID != accountID {
+			return "", "", ErrCredentialUnavailable
+		}
+	}
+	account, err := e.Store.GetCloudAccount(ctx, accountID)
+	if err != nil || account == nil || account.EngagementID != engagementID {
+		return "", "", ErrCredentialUnavailable
+	}
+	return account.Provider, account.ID, nil
 }
 
 func (e *Executor) resolveCloudRunner() CloudRunner {
@@ -328,19 +356,20 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 			e.appendCloudEvent(ctx, req, nil, "cloud_credential_denied", map[string]any{"reason": "credential_ref_missing"})
 			return ExecuteResult{}, fmt.Errorf("%w: %w: cloud_account_id and credential_ref are required", ErrDenied, ErrCredentialUnavailable)
 		}
-		account, err := e.Store.GetCloudAccount(ctx, accountID)
-		if err != nil || account == nil || account.EngagementID != req.Engagement.ID {
+		provider, metaAccountID, metaErr := e.cloudProviderForCredential(ctx, req.Engagement.ID, accountID, credentialRef)
+		if metaErr != nil || !provider.Valid() {
 			e.appendCloudEvent(ctx, req, nil, "cloud_credential_denied", map[string]any{
 				"reason": "cloud_account_unavailable", "cloud_account_id": accountID,
 			})
 			return ExecuteResult{}, fmt.Errorf("%w: %w: cloud account is unavailable for this engagement", ErrDenied, ErrCredentialUnavailable)
 		}
+		_ = metaAccountID
 		requestedRegion, _ := argsObj["region"].(string)
 		preview, err = e.CloudBroker.PreviewScope(ctx, cloudbroker.PreviewInput{
 			EngagementID:    req.Engagement.ID,
 			CloudAccountID:  accountID,
 			CredentialID:    credentialRef,
-			Provider:        account.Provider,
+			Provider:        provider,
 			RequestedRegion: requestedRegion,
 			Purpose:         purpose,
 			Tool:            manifest.Name,
@@ -372,17 +401,32 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 			})
 			return ExecuteResult{}, fmt.Errorf("%w: %w: cloud preview context mismatch", ErrDenied, ErrCredentialUnavailable)
 		}
-		cred, err := e.Store.GetCloudCredential(ctx, credentialRef)
-		if err != nil || cred == nil || cred.EngagementID != req.Engagement.ID ||
-			cred.CloudAccountID != account.ID || cred.Provider != account.Provider {
-			e.appendCloudEvent(ctx, req, nil, "cloud_credential_denied", map[string]any{
-				"reason": "credential_metadata_unavailable", "cloud_account_id": accountID, "credential_id": credentialRef,
-			})
-			return ExecuteResult{}, fmt.Errorf("%w: %w: cloud credential metadata is unavailable", ErrDenied, ErrCredentialUnavailable)
+		credentialType = preview.CredentialType
+		if strings.TrimSpace(preview.CredentialVersion) != "" {
+			credentialVersion = preview.CredentialVersion
 		}
-		credentialType = cred.CredentialType
-		credentialVersion = strconv.FormatInt(cred.UpdatedAt.UTC().UnixNano(), 10)
-		credentialUpdatedAt = cred.UpdatedAt.UTC().Format(time.RFC3339Nano)
+		if !preview.CredentialUpdatedAt.IsZero() {
+			credentialUpdatedAt = preview.CredentialUpdatedAt.UTC().Format(time.RFC3339Nano)
+		}
+		if credentialType == "" || credentialVersion == "" {
+			// Legacy M7 compatibility path when the preview did not carry
+			// vault metadata fields (legacy sealed broker only).
+			cred, credErr := e.Store.GetCloudCredential(ctx, credentialRef)
+			if credErr != nil || cred == nil || cred.EngagementID != req.Engagement.ID ||
+				cred.Provider != preview.Provider {
+				e.appendCloudEvent(ctx, req, nil, "cloud_credential_denied", map[string]any{
+					"reason": "credential_metadata_unavailable", "cloud_account_id": accountID, "credential_id": credentialRef,
+				})
+				return ExecuteResult{}, fmt.Errorf("%w: %w: cloud credential metadata is unavailable", ErrDenied, ErrCredentialUnavailable)
+			}
+			if credentialType == "" {
+				credentialType = cred.CredentialType
+			}
+			if credentialVersion == "" {
+				credentialVersion = strconv.FormatInt(cred.UpdatedAt.UTC().UnixNano(), 10)
+				credentialUpdatedAt = cred.UpdatedAt.UTC().Format(time.RFC3339Nano)
+			}
+		}
 		buildCtx = toolcatalog.ArgBuildContext{
 			CloudProvider:          string(preview.Provider),
 			CloudProviderAccountID: preview.ProviderAccountID,
@@ -504,6 +548,54 @@ func (e *Executor) executeCloud(ctx context.Context, req ExecuteRequest, manifes
 		}
 		if err := e.Store.CreateToolInvocation(ctx, inv); err != nil {
 			return ExecuteResult{}, fmt.Errorf("toolexec: create invocation: %w", err)
+		}
+	}
+
+	if e.Caps != nil {
+		checkCap := func(metric string, delta int) error {
+			var cerr error
+			if metric == "" {
+				cerr = e.Caps.Check(ctx, req.Engagement.ID, req.RunID)
+				if cerr == nil {
+					return nil
+				}
+			} else {
+				cerr = e.Caps.IncrementAndCheck(ctx, req.Engagement.ID, req.RunID, metric, delta)
+				if cerr == nil {
+					return nil
+				}
+			}
+			eventMetric := metric
+			limit := 0
+			var capErr *policy.CapExceededError
+			if errors.As(cerr, &capErr) {
+				if eventMetric == "" {
+					eventMetric = capErr.Metric
+				}
+				limit = capErr.Limit
+			}
+			_ = e.appendGatewayEventRedacted(ctx, req, &inv, "cap_reached", map[string]any{
+				"engagement_id": req.Engagement.ID,
+				"run_id":        req.RunID,
+				"node_id":       req.NodeID,
+				"metric":        eventMetric,
+				"limit":         limit,
+			}, nil)
+			return cerr
+		}
+		if cerr := checkCap("", 0); cerr != nil {
+			return e.failCloudInvocation(ctx, inv, fmt.Errorf("%w: cloud cap check failed: %v", ErrDenied, cerr))
+		}
+		needsWrite := effective.ApprovalClass == "cloud_write" || manifest.Name == "stratus_run"
+		if needsWrite {
+			if cerr := checkCap(domain.CapMetricCloudResource, 1); cerr != nil {
+				return e.failCloudInvocation(ctx, inv, fmt.Errorf("%w: cloud resource cap failed: %v", ErrDenied, cerr))
+			}
+		}
+		if !req.CapsActionsReserved {
+			if cerr := checkCap(domain.CapMetricActions, 1); cerr != nil {
+				return e.failCloudInvocation(ctx, inv, fmt.Errorf("%w: cloud actions cap failed: %v", ErrDenied, cerr))
+			}
 		}
 	}
 
@@ -1015,11 +1107,18 @@ func convertLeaseSecretFiles(files []cloudbroker.SecretFile) ([]sandbox.CloudSec
 	return out, nil
 }
 
+var cloudLeaseRegionRe = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,63}$`)
+
+func validCloudLeaseRegion(v string) bool {
+	return cloudLeaseRegionRe.MatchString(v)
+}
+
 func validateCloudLeaseEnv(env map[string]string) error {
 	allowed := map[string]func(string) bool{
 		"AWS_SHARED_CREDENTIALS_FILE":    func(v string) bool { return v == sandbox.CloudRunDir+"/credentials" },
 		"AWS_CONFIG_FILE":                func(v string) bool { return v == sandbox.CloudRunDir+"/config" },
-		"AWS_PROFILE":                    func(v string) bool { return v == "pwnix-cloud" },
+		"AWS_PROFILE":                    func(v string) bool { return v == "pwnix-cloud" || v == "rt" },
+		"AWS_DEFAULT_REGION":             validCloudLeaseRegion,
 		"AWS_EC2_METADATA_DISABLED":      func(v string) bool { return v == "true" },
 		"AZURE_CONFIG_DIR":               func(v string) bool { return v == sandbox.CloudRunDir },
 		"GOOGLE_APPLICATION_CREDENTIALS": func(v string) bool { return v == sandbox.CloudRunDir+"/gcp.json" },
