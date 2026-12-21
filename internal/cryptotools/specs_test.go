@@ -206,17 +206,21 @@ func TestDecodeStrictRejectsUnknownFields(t *testing.T) {
 	require.Len(t, b64Key48, 48)
 	b64Key52 := base64.StdEncoding.EncodeToString(bytesOf(0x43, 38))
 	require.Len(t, b64Key52, 52)
-	for _, tok := range []string{b64Key, b64Key48, b64Key52} {
+	b64Key44Raw := base64.RawStdEncoding.EncodeToString(bytesOf(0x41, 33))
+	require.Len(t, b64Key44Raw, 44)
+	b64Key43RawURL := base64.RawURLEncoding.EncodeToString(bytesOf(0x41, 32))
+	require.Len(t, b64Key43RawURL, 43)
+	for _, tok := range []string{b64Key, b64Key48, b64Key52, b64Key44Raw, b64Key43RawURL} {
 		require.True(t, isSecretLike(tok), "base64 secret %d chars must be detected", len(tok))
 	}
 	require.True(t, isSecretLike("password=hunter2"))
 	require.True(t, isSecretLike("Authorization: Bearer bearer-secret-token"))
 	sentinels := []string{
 		testEVMPrivateKeySentinel, bareHex, solanaSecret, solanaKeypair, xprv, wif, mnemonic,
-		b64Key, b64Key48, b64Key52,
+		b64Key, b64Key48, b64Key52, b64Key44Raw, b64Key43RawURL,
 		"PROD{v5_t9_synthetic_product_flag}", "ACME{v5_t9_synthetic_hint_flag}", "127.0.0.1",
 		"hunter2", "supersecret-value", "tok-abc123", "ak-123456", "bearer-secret-token",
-		"suffix-token", "correct", "horse", "battery", "staple",
+		"suffix-token", "correct", "horse", "battery", "staple", "abc\\\"def", "abc\\'def",
 	}
 	for _, raw := range []string{
 		`{"engagement_id":"eng-1","source":"config","path":"` + testEVMPrivateKeySentinel + `"}`,
@@ -229,6 +233,8 @@ func TestDecodeStrictRejectsUnknownFields(t *testing.T) {
 		`{"engagement_id":"eng-1","source":"config","kind_hint":"` + b64Key + `"}`,
 		`{"engagement_id":"eng-1","source":"config","kind_hint":"` + b64Key48 + `"}`,
 		`{"engagement_id":"eng-1","source":"config","kind_hint":"` + b64Key52 + `"}`,
+		`{"engagement_id":"eng-1","source":"config","kind_hint":"` + b64Key44Raw + `"}`,
+		`{"engagement_id":"eng-1","source":"config","kind_hint":"` + b64Key43RawURL + `"}`,
 		`{"engagement_id":"eng-1","source":"config","kind_hint":"PROD{v5_t9_synthetic_product_flag}"}`,
 		`{"engagement_id":"eng-1","source":"config","kind_hint":"ACME{v5_t9_synthetic_hint_flag}"}`,
 		`{"engagement_id":"eng-1","source":"config","password_ref":"password=hunter2"}`,
@@ -312,6 +318,30 @@ func TestDecodeStrictRejectsUnknownFields(t *testing.T) {
 			in:   "blob " + b64Key52 + " end",
 			want: []string{b64Key52},
 			keep: "end",
+		},
+		{
+			name: "standalone 44 char raw base64",
+			in:   "blob " + b64Key44Raw + " end",
+			want: []string{b64Key44Raw},
+			keep: "end",
+		},
+		{
+			name: "standalone 43 char raw base64url",
+			in:   "blob " + b64Key43RawURL + " end",
+			want: []string{b64Key43RawURL},
+			keep: "end",
+		},
+		{
+			name: "escaped quote in JSON assignment",
+			in:   `provider error: {"password":"abc\"def"}` + "\nnext line",
+			want: []string{`abc\"def`, `def"}`},
+			keep: "next line",
+		},
+		{
+			name: "escaped quote in single-quoted assignment",
+			in:   `provider error: token='abc\'def'` + "\nnext line",
+			want: []string{`abc\'def`, `def'`},
+			keep: "next line",
 		},
 	} {
 		got := sanitizeErrorText(tc.in)

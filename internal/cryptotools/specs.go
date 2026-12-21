@@ -217,7 +217,7 @@ var (
 	base64CandidatePattern       = regexp.MustCompile(`[A-Za-z0-9+/_-][A-Za-z0-9+/_=-]{31,}`)
 	secretLabelPattern           = `(?:[a-z0-9_-]*(?:password|passwd|pwd|secret|token)[a-z0-9_-]*|api[_-]?key|access[_-]?key|authorization|auth|credential|credentials|private_key|seed_phrase|mnemonic)`
 	secretAssignmentPattern      = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])["']?` + secretLabelPattern + `["']?\s*[:=]`)
-	secretAssignmentValuePattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])["']?` + secretLabelPattern + `["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\r\n,;|]+)`)
+	secretAssignmentValuePattern = regexp.MustCompile(`(?i)(?:^|[^A-Za-z0-9_])["']?` + secretLabelPattern + `["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\r\n,;|]+)`)
 	wordTokenPattern             = regexp.MustCompile(`[A-Za-z]+`)
 	sha256HashPattern            = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 	approvalHashPattern          = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -354,10 +354,16 @@ func validBase64SecretToken(tok string) bool {
 		return false
 	}
 	if len(tok) < 45 && pad == 0 && !stdSymbols && !urlSymbols {
-		// Avoid false positives on 32-44 char base58 addresses/identifiers
-		// unless the token carries base64-only characters.
+		// Preserve the short base58-address/identifier guard for 32-44 char
+		// alphanumeric tokens, while still accepting 43/44-char raw base64
+		// secrets (for example repeated-byte 32/33-byte keys). Base58
+		// addresses typically mix lowercase and digits; require base64-only
+		// characters, uppercase-only/digit-free structure, or uppercase+lower
+		// without digits.
 		if !strings.ContainsAny(body, "0OIl") {
-			return false
+			if !hasUpper || (hasLower && hasDigit) {
+				return false
+			}
 		}
 	}
 	if urlSymbols {
