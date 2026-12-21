@@ -1,6 +1,6 @@
 # Pwnix V5 — Maximum-Damage Impact Proof for Private Keys, Flags & Crypto Wallet Sweep Implementation Plan
 
-> **Status (2026-12-21):** Base `main@622b614` has V4 **COMPLETE / ACCEPTED 16/16 / CLOSED**. V5 Tasks 1–5 **ACCEPTED/merged** (Task 1 `16bb269`+`e2f7476`; Task 2 `dca1a03`+`4cda3d0` migration `00026_v5_crypto_impact.sql`; Task 3 `3fbb220`+ fixes `2f2ddec`/`c66d07d`/`a47373f`; Task 4 `f4cce99`+`26d477c`; Task 5 `e0845a7`+ fixes `44edd9d`/`108aa9e`). Task 6 merged `8097010` (docs sync `2fdfa2e`); Task 7 merged `e794ade`+ fix `27fee4e` (docs sync `2ea401c`). Task 8 two-key approvals/crypto policy caps/custody/live gate **ACCEPTED/merged** (`ba9b55d` + fixes `ea33781`/`bc50a1b`/`b9b2f2c`; reviewer APPROVED session `ses_d6a33e72affejIKBQyVGQibCAI`, 2026-12-21). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 8 + V3 merges: **299 total / 136 done / 163 remaining** (V5 8/14). **Tasks 9–14 remaining.**
+> **Status (2026-12-21):** V4 **COMPLETE / ACCEPTED 16/16 — CLOSED**; V3 **COMPLETE / ACCEPTED 13/13 — CLOSED** (`c8518b8`, docs `c2021d4`). V5 Tasks 1–8 **ACCEPTED/merged** (Task 1 `16bb269`; Task 2 `dca1a03`+`4cda3d0` migration `00026_v5_crypto_impact.sql`; Task 3 `3fbb220`+ fixes; Task 4 `f4cce99`+`26d477c`; Task 5 `e0845a7`+ fixes; Task 6 `8097010`; Task 7 `e794ade`+`27fee4e`; Task 8 `ba9b55d`+ fixes `ea33781`/`bc50a1b`/`b9b2f2c`; docs syncs `2fdfa2e`/`2ea401c`/`a32f842`). Task 9 internal tools/lazy images/capability skips **ACCEPTED/merged** (`4fbad1d` + fixes `3d9a648`/`297ce0b`/`58148b1`/`4a8e0f1`; reviewer APPROVED session `ses_d696c0243ffeleERpBjj0ynSEY`, 2026-12-21). Latest applied migration `00026_v5_crypto_impact.sql`; next free `00027`. Final counts after Task 9 merge: **299 total / 137 done / 162 remaining** (V5 9/14). **Tasks 10–14 remaining.**
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers/subagent-driven-development (recommended) or superpowers/executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -539,6 +539,8 @@ Add: `TestApprovalTamperReplayExpiry`, `TestMainnetRequiresVerifiedLabProofSameC
 
 ### Task 9: Internal tools, manifests, lazy images and capability skips
 
+**Status: DONE & reviewer APPROVED — merged on `main` `4fbad1d` + fixes `3d9a648`/`297ce0b`/`58148b1`/`4a8e0f1` (reviewer session `ses_d696c0243ffeleERpBjj0ynSEY`, 2026-12-21); no migration edits (`00026` latest, next free `00027`). Six strict crypto internal tools registered idempotently; review-fix loops hardened lab role normalization/verified persisted lab isolation/run-id binding/spec validation, engagement binding and nil-store fail-closed, generalized secret/flag/base64/escaped assignment rejection/redaction, full §14 capability registry + skip events, positive/idempotent/two-key execute tests; digest-pinned crypto Dockerfiles/lazy compose profile/verify script with documented Hardhat/verifier skips.**
+
 **Files:**
 - Create: `internal/cryptotools/specs.go`, `internal/cryptotools/register.go`, `internal/cryptotools/executor.go`
 - Create: `internal/cryptotools/specs_test.go`, `internal/cryptotools/register_test.go`, `internal/cryptotools/executor_test.go`
@@ -557,7 +559,7 @@ Add: `TestApprovalTamperReplayExpiry`, `TestMainnetRequiresVerifiedLabProofSameC
 - Registry test asserts no duplicate names and idempotent `EnsureRegistered`.
 
 **Steps:**
-- [ ] **Step 1: Write failing tests**:
+- [x] **Step 1: Write failing tests**:
 ```go
 func TestCryptoToolSpecsStrictAndRegistered(t *testing.T) {
     require.NoError(t, cryptotools.EnsureRegistered())
@@ -572,10 +574,10 @@ func TestCryptoToolSpecsStrictAndRegistered(t *testing.T) {
 }
 ```
 Add: `TestDecodeStrictRejectsUnknownFields`, `TestLabReplayOnlyLabContext`, `TestExecuteRequiresApprovalAndIntentHash`, `TestUnavailableImageReturnsCapabilitySkip` (no fake run), `TestImagePinManifest` (every crypto image has a verified digest or documented skip), `TestToolRoleRipple` (existing role-enum tests updated additively), `TestCryptoCapabilityProbe`.
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptotools ./internal/toolcatalog ./internal/engine -run "TestCryptoTool|TestDecodeStrict|TestUnavailableImage|TestImagePin|TestCryptoCapability" -count=1'` → FAIL.
-- [ ] **Step 3: Implement** strict specs/handlers calling `impactproof`/`cryptoproof`, registry idempotency, role/policy/caps/approval checks, lab context gate for `lab_replay`, image pin manifest/lazy profile with exact skip paths, no shell/eval, no arbitrary RPC/URL, no key material in args/errors, update role-enum tests additively.
-- [ ] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptotools ./internal/toolcatalog ./internal/engine -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
-- [ ] **Step 5: Commit:** `git add internal/cryptotools internal/toolcatalog internal/engine docker/crypto-*.Dockerfile scripts/verify-crypto-images.sh compose.yaml && git commit -m "feat(v5): add crypto internal tools, lazy images and capability skips"`.
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptotools ./internal/toolcatalog ./internal/engine -run "TestCryptoTool|TestDecodeStrict|TestUnavailableImage|TestImagePin|TestCryptoCapability" -count=1'` → FAIL.
+- [x] **Step 3: Implement** strict specs/handlers calling `impactproof`/`cryptoproof`, registry idempotency, role/policy/caps/approval checks, lab context gate for `lab_replay`, image pin manifest/lazy profile with exact skip paths, no shell/eval, no arbitrary RPC/URL, no key material in args/errors, update role-enum tests additively.
+- [x] **Step 4: Verify:** `docker compose run --rm gotool sh -c 'go test ./internal/cryptotools ./internal/toolcatalog ./internal/engine -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → PASS.
+- [x] **Step 5: Commit:** `git add internal/cryptotools internal/toolcatalog internal/engine docker/crypto-*.Dockerfile scripts/verify-crypto-images.sh compose.yaml && git commit -m "feat(v5): add crypto internal tools, lazy images and capability skips"`.
 
 ---
 
