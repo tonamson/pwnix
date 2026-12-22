@@ -130,8 +130,19 @@ var operatorOnlyMatrix = []OperatorOnlySurface{
 	{Action: "stop_mitm_session", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stops a MITM lab session", Method: "POST", Path: "/api/v1/mitm-sessions/{id}/stop"},
 	{Action: "stop_lab_service", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stops a lab service", Method: "POST", Path: "/api/v1/engagements/{id}/lab/services/{serviceID}/stop"},
 
+	// --- supervisor / assistant chat and operator workflow actions ----------
+	{Action: "create_supervisor_thread", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator opens an engagement-scoped supervisor thread", Method: "POST", Path: "/api/v1/engagements/{id}/threads"},
+	{Action: "create_supervisor_thread_from_body", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator creates a supervisor thread via the global thread endpoint", Method: "POST", Path: "/api/v1/supervisor/threads"},
+	{Action: "post_supervisor_message", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator posts a message to a supervisor thread", Method: "POST", Path: "/api/v1/supervisor/threads/{id}/messages"},
+	{Action: "set_supervisor_message_feedback", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator rates a supervisor message", Method: "PUT", Path: "/api/v1/supervisor/threads/{id}/messages/{messageId}/feedback"},
+	{Action: "clear_supervisor_message_feedback", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator clears supervisor message feedback", Method: "DELETE", Path: "/api/v1/supervisor/threads/{id}/messages/{messageId}/feedback"},
+	{Action: "create_assistant_thread", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator opens a global assistant thread", Method: "POST", Path: "/api/v1/assistant/threads"},
+	{Action: "post_assistant_message", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator posts a message to an assistant thread", Method: "POST", Path: "/api/v1/assistant/threads/{id}/messages"},
+	{Action: "set_assistant_message_feedback", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator rates an assistant message", Method: "PUT", Path: "/api/v1/assistant/threads/{id}/messages/{messageId}/feedback"},
+	{Action: "clear_assistant_message_feedback", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator clears assistant message feedback", Method: "DELETE", Path: "/api/v1/assistant/threads/{id}/messages/{messageId}/feedback"},
+	{Action: "update_case_item_status", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator updates a run case item status", Method: "PATCH", Path: "/api/v1/runs/{id}/case-items/{itemID}"},
+
 	// --- profiles / playbooks / run / findings / loot / sessions ------------
-	{Action: "create_supervisor_thread", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator opens a supervisor thread", Method: "POST", Path: "/api/v1/engagements/{id}/threads"},
 	{Action: "start_playbook_run", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator starts a playbook run", Method: "POST", Path: "/api/v1/engagements/{id}/playbook-runs"},
 	{Action: "set_playbook_enabled", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator enables or disables a playbook", Method: "PUT", Path: "/api/v1/playbooks/{id}/enabled"},
 	{Action: "run_cve_watch", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator triggers CVE watch", Method: "POST", Path: "/api/v1/engagements/{id}/cve-watch/run"},

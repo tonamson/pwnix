@@ -67,6 +67,9 @@ func (e *Engine) executeCompiledPlanNode(ctx context.Context, run *domain.Run, n
 	if err := agents.ValidatePlan(plan); err != nil {
 		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: invalid compiled plan: %w", err))
 	}
+	if err := validatePlanToolIntents(plan); err != nil {
+		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: invalid compiled plan: %w", err))
+	}
 	if len(input.TechniqueContext) != len(plan.AddNodes) {
 		return e.failNode(ctx, run, node.ID, fmt.Errorf("engine: compiled plan technique context has %d entries for %d nodes", len(input.TechniqueContext), len(plan.AddNodes)))
 	}

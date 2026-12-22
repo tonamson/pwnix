@@ -980,3 +980,19 @@ func OperatorOnlyAPIRoute(method, path string) (OperatorOnlySurface, bool) {
 // IsOperatorOnlyAction reports whether name is a declared operator-only action
 // or alias that must never be exposed as an agent tool or planner-proposable.
 func IsOperatorOnlyAction(name string) bool { return operatorsurface.IsOperatorOnlyAction(name) }
+
+// validatePlanToolIntents rejects planner plan nodes whose tool_intent names an
+// operator-only action or alias. This runs inside engine plan validation
+// (applyPlan/ReplanPending/compiled plans) without modifying the embedded
+// agents package or widening planner authority.
+func validatePlanToolIntents(plan agents.PlanResult) error {
+	for i, node := range plan.AddNodes {
+		for j, intent := range node.ToolIntent {
+			trimmed := strings.TrimSpace(intent)
+			if IsOperatorOnlyAction(trimmed) {
+				return fmt.Errorf("plan add_nodes[%d] (%q): tool_intent[%d] %q is operator-only and cannot be planned", i, node.Title, j, trimmed)
+			}
+		}
+	}
+	return nil
+}

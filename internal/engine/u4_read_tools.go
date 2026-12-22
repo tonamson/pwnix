@@ -457,6 +457,9 @@ func executePOCPackageStatusTool(ctx context.Context, req InternalToolRequest) (
 			return InternalToolResult{}, fmt.Errorf("poc_package_status: load poc package: %w", err)
 		}
 		if err == nil {
+			if pkg.FindingID != finding.ID {
+				return InternalToolResult{}, fmt.Errorf("poc_package_status: poc package %q does not match finding %q", pkg.ID, finding.ID)
+			}
 			packages = []domain.POCPackage{*pkg}
 		}
 	default:

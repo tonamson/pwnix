@@ -25,6 +25,46 @@ func normalizeAuditRoutePath(path string) string {
 	return path
 }
 
+const (
+	mutationDispositionOperatorOnly = "operator-only"
+	mutationDispositionAllowlisted  = "allowlisted"
+	mutationDispositionRead         = "read"
+)
+
+// classifyNonGetAPIRoute classifies every router route for the exhaustive
+// operator-only audit. Non-GET mutations must be declared operator-only or
+// appear in the explicit allowlist with a documented reason; anything else is
+// unclassified and fails closed.
+func classifyNonGetAPIRoute(method, path string, declared map[string]bool, allowlist map[string]string) (string, bool) {
+	method = strings.ToUpper(strings.TrimSpace(method))
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return mutationDispositionRead, true
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+	default:
+		return "", false
+	}
+	key := method + " " + normalizeAuditRoutePath(path)
+	if declared[key] {
+		return mutationDispositionOperatorOnly, true
+	}
+	if _, ok := allowlist[key]; ok {
+		return mutationDispositionAllowlisted, true
+	}
+	return "unclassified", false
+}
+
+// allowlistedNonOperatorMutations documents every non-GET route that is not
+// operator-only. Keep this list explicit: any new unclassified mutation fails
+// TestOperatorOnlyAPIRoutesDeclaredAndUnexposedToAgentTools.
+func allowlistedNonOperatorMutations() map[string]string {
+	return map[string]string{
+		"POST /api/v1/auth/login":  "public operator authentication login credential exchange; no agent tool or operator-only action",
+		"POST /api/v1/auth/logout": "operator session logout auth lifecycle; no agent tool or operator-only action",
+		"POST /api/v1/reports":     "agent-callable report request workflow: supervisor request_report invokes the same report.Service.RenderProfileReport; HTTP endpoint is operator transport, not an operator-only action",
+	}
+}
+
 func TestOperatorOnlyAPIRoutesDeclaredAndUnexposedToAgentTools(t *testing.T) {
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "rt.db"))
@@ -48,10 +88,23 @@ func TestOperatorOnlyAPIRoutesDeclaredAndUnexposedToAgentTools(t *testing.T) {
 	surfaces := engine.OperatorOnlyMatrix()
 	require.NotEmpty(t, surfaces)
 	declared := map[string]bool{}
+	actionNames := map[string]bool{}
+	aliasNames := map[string]bool{}
 	operatorNames := map[string]bool{}
+	declaredNonGet := 0
 	for _, surface := range surfaces {
+		require.NotEmpty(t, surface.Action)
+		require.Equal(t, strings.ToLower(strings.TrimSpace(surface.Action)), surface.Action, "action %q", surface.Action)
+		require.False(t, actionNames[surface.Action], "duplicate operator-only action %q", surface.Action)
+		require.False(t, aliasNames[surface.Action], "operator-only action %q collides with an alias", surface.Action)
+		actionNames[surface.Action] = true
 		operatorNames[surface.Action] = true
 		for _, alias := range surface.Aliases {
+			require.NotEmpty(t, alias, surface.Action)
+			require.Equal(t, strings.ToLower(strings.TrimSpace(alias)), alias, "alias %q", alias)
+			require.False(t, aliasNames[alias], "duplicate operator-only alias %q", alias)
+			require.False(t, actionNames[alias], "operator-only alias %q collides with an action", alias)
+			aliasNames[alias] = true
 			operatorNames[alias] = true
 		}
 		if surface.Method == "" {
@@ -61,85 +114,76 @@ func TestOperatorOnlyAPIRoutesDeclaredAndUnexposedToAgentTools(t *testing.T) {
 		require.False(t, declared[key], "duplicate operator-only API route declaration %s", key)
 		declared[key] = true
 		require.True(t, actual[key], "declared operator-only route %s does not exist in the API router", key)
+		if surface.Method != http.MethodGet && surface.Method != http.MethodHead && surface.Method != http.MethodOptions {
+			declaredNonGet++
+		}
 		if _, ok := engine.OperatorOnlyAPIRoute(surface.Method, surface.Path); !ok {
 			t.Fatalf("engine.OperatorOnlyAPIRoute(%s, %s) did not resolve", surface.Method, surface.Path)
 		}
 	}
-
-	// Any route in these sensitive operator-only families must be declared.
-	mustBeDeclared := func(method, path string) bool {
-		switch {
-		case strings.HasPrefix(path, "/api/v1/settings/"):
-			return true
-		case path == "/api/v1/auth/bootstrap":
-			return true
-		case strings.HasPrefix(path, "/api/v1/providers") && (method != http.MethodGet || strings.HasSuffix(path, "/test") || strings.HasSuffix(path, "/probe")):
-			return true
-		case strings.HasPrefix(path, "/api/v1/approvals") && method != http.MethodGet:
-			return true
-		case strings.HasPrefix(path, "/api/v1/assistant/actions/") && (strings.HasSuffix(path, "/confirm") || strings.HasSuffix(path, "/reject")):
-			return true
-		case strings.Contains(path, "/crypto-destinations") || strings.Contains(path, "/crypto-config"):
-			return true
-		case strings.HasPrefix(path, "/api/v1/crypto-proofs/") && method == http.MethodPost:
-			return true
-		case strings.HasPrefix(path, "/api/v1/pocs/") && method == http.MethodPost:
-			return true
-		case strings.HasPrefix(path, "/api/v1/reports/") && strings.HasSuffix(path, "/export"):
-			return true
-		case strings.HasPrefix(path, "/api/v1/runs/") && strings.HasSuffix(path, "/report/export"):
-			return true
-		case strings.HasPrefix(path, "/api/v1/engagements/") && strings.HasSuffix(path, "/report/export"):
-			return true
-		case strings.HasPrefix(path, "/api/v1/evidence/") && (strings.HasSuffix(path, "/raw") || strings.HasSuffix(path, "/verify")):
-			return true
-		case strings.HasPrefix(path, "/api/v1/artifacts/") && strings.HasSuffix(path, "/content"):
-			return true
-		case strings.HasPrefix(path, "/api/v1/credentials/") && method != http.MethodGet:
-			return true
-		case strings.HasPrefix(path, "/api/v1/engagements") &&
-			(method == http.MethodPost || method == http.MethodPut || method == http.MethodDelete || method == http.MethodPatch):
-			return true
-		case strings.HasPrefix(path, "/api/v1/campaigns") && method == http.MethodPost:
-			return true
-		case strings.HasPrefix(path, "/api/v1/chains/") && method == http.MethodPost:
-			return true
-		case path == "/api/v1/engagements/{id}/threads" && method == http.MethodPost:
-			return true
-		case strings.HasPrefix(path, "/api/v1/findings") && method == http.MethodPost:
-			return true
-		case strings.HasPrefix(path, "/api/v1/loot") && (method == http.MethodPost || method == http.MethodPut):
-			return true
-		case strings.HasPrefix(path, "/api/v1/sessions") && method == http.MethodPost:
-			return true
-		case strings.HasPrefix(path, "/api/v1/playbooks/") && method == http.MethodPut:
-			return true
-		case strings.HasPrefix(path, "/api/v1/cve-auto-verify/") && method == http.MethodPost:
-			return true
-		case strings.HasPrefix(path, "/api/v1/cve-distill/") && (method == http.MethodPost || method == http.MethodDelete):
-			return true
-		case strings.HasPrefix(path, "/api/v1/curator/") && method == http.MethodPost:
-			return true
-		case strings.HasPrefix(path, "/api/v1/kb/") && (method == http.MethodPost || method == http.MethodDelete):
-			return true
-		case strings.HasPrefix(path, "/api/v1/iap/") && method == http.MethodPost:
-			return true
-		case strings.HasPrefix(path, "/api/v1/mitm-sessions/") && method == http.MethodPost:
-			return true
-		case strings.HasPrefix(path, "/api/v1/app-artifacts") && method == http.MethodPost:
-			return true
-		case strings.Contains(path, "/approve") || strings.Contains(path, "/deny") ||
-			strings.Contains(path, "/confirm") || strings.Contains(path, "/reject") ||
-			strings.Contains(path, "/waiver"):
-			return true
-		}
-		return false
+	// No action may collide with an alias declared later in the matrix.
+	for action := range actionNames {
+		require.False(t, aliasNames[action], "operator-only action %q collides with an alias", action)
 	}
+
+	allowlisted := allowlistedNonOperatorMutations()
+	require.NotEmpty(t, allowlisted)
+	for key, reason := range allowlisted {
+		require.NotEmpty(t, reason, "allowlisted route %s must document a reason", key)
+		require.True(t, actual[key], "allowlisted non-operator route %s does not exist in the API router", key)
+		require.False(t, declared[key], "route %s cannot be both operator-only and allowlisted", key)
+	}
+	require.Contains(t, allowlisted, "POST /api/v1/reports")
+	require.False(t, declared["POST /api/v1/reports"], "POST /api/v1/reports is explicitly allowlisted as agent-callable report workflow")
+
+	// Exhaustive classification of every real router route: every non-GET
+	// mutation must be either declared operator-only or explicitly allowlisted.
+	// Any new route outside both sets fails this test.
+	readCount, nonGetCount, operatorOnlyCount, allowlistedCount := 0, 0, 0, 0
 	for key := range actual {
 		parts := strings.SplitN(key, " ", 2)
-		if mustBeDeclared(parts[0], parts[1]) {
-			require.True(t, declared[key], "sensitive operator route %s is missing from declarative operator-only matrix", key)
+		require.Len(t, parts, 2, key)
+		method, path := parts[0], parts[1]
+		disposition, ok := classifyNonGetAPIRoute(method, path, declared, allowlisted)
+		require.True(t, ok, "unclassified route %s: every non-GET route must be operator-only or explicitly allowlisted with a reason", key)
+		switch disposition {
+		case mutationDispositionRead:
+			readCount++
+		case mutationDispositionOperatorOnly:
+			nonGetCount++
+			operatorOnlyCount++
+			require.True(t, declared[key], key)
+		case mutationDispositionAllowlisted:
+			nonGetCount++
+			allowlistedCount++
+			require.Contains(t, allowlisted, key, key)
+		default:
+			t.Fatalf("unexpected route classification %q for %s", disposition, key)
 		}
+	}
+	require.Equal(t, declaredNonGet, operatorOnlyCount, "every declared operator-only mutation route must exist and be classified")
+	require.Equal(t, len(allowlisted), allowlistedCount, "every allowlisted mutation route must exist and be classified")
+	require.Equal(t, len(actual), readCount+nonGetCount)
+	t.Logf("API route audit: total=%d reads=%d nonGET=%d operatorOnly=%d allowlisted=%d", len(actual), readCount, nonGetCount, operatorOnlyCount, allowlistedCount)
+
+	// Explicit spot checks for the previously missed thread/message/feedback
+	// and case-item mutation routes plus the allowlisted report endpoint.
+	for _, key := range []string{
+		"POST /api/v1/supervisor/threads",
+		"POST /api/v1/supervisor/threads/{id}/messages",
+		"PUT /api/v1/supervisor/threads/{id}/messages/{messageId}/feedback",
+		"DELETE /api/v1/supervisor/threads/{id}/messages/{messageId}/feedback",
+		"POST /api/v1/assistant/threads",
+		"POST /api/v1/assistant/threads/{id}/messages",
+		"PUT /api/v1/assistant/threads/{id}/messages/{messageId}/feedback",
+		"DELETE /api/v1/assistant/threads/{id}/messages/{messageId}/feedback",
+		"PATCH /api/v1/runs/{id}/case-items/{itemID}",
+		"POST /api/v1/engagements/{id}/threads",
+	} {
+		require.True(t, declared[key], "operator-only mutation route %s missing from declarative matrix", key)
+		disposition, ok := classifyNonGetAPIRoute(strings.SplitN(key, " ", 2)[0], strings.SplitN(key, " ", 2)[1], declared, allowlisted)
+		require.True(t, ok, key)
+		require.Equal(t, mutationDispositionOperatorOnly, disposition, key)
 	}
 
 	// /api/v1/tools exposes no operator-only action and includes the new safe
@@ -206,4 +250,31 @@ func TestOperatorOnlyAPIRoutesDeclaredAndUnexposedToAgentTools(t *testing.T) {
 	for _, surface := range engine.OperatorOnlyMatrix() {
 		require.False(t, surface.Action == "")
 	}
+}
+
+func TestOperatorOnlyAuditHelperRejectsUnclassifiedMutation(t *testing.T) {
+	declared := map[string]bool{
+		"POST /api/v1/synthetic/operator": true,
+	}
+	allowlisted := map[string]string{
+		"POST /api/v1/synthetic/allowed": "documented agent workflow reason",
+	}
+	disposition, ok := classifyNonGetAPIRoute(http.MethodPost, "/api/v1/synthetic/operator", declared, allowlisted)
+	require.True(t, ok)
+	require.Equal(t, mutationDispositionOperatorOnly, disposition)
+
+	disposition, ok = classifyNonGetAPIRoute(http.MethodPost, "/api/v1/synthetic/allowed", declared, allowlisted)
+	require.True(t, ok)
+	require.Equal(t, mutationDispositionAllowlisted, disposition)
+
+	disposition, ok = classifyNonGetAPIRoute(http.MethodPost, "/api/v1/synthetic/unclassified", declared, allowlisted)
+	require.False(t, ok, "synthetic unclassified mutation must fail classification")
+	require.Equal(t, "unclassified", disposition)
+
+	_, ok = classifyNonGetAPIRoute(http.MethodPatch, "/api/v1/synthetic/operator", declared, allowlisted)
+	require.False(t, ok, "method must match operator-only declaration")
+
+	disposition, ok = classifyNonGetAPIRoute(http.MethodGet, "/api/v1/synthetic/read", declared, allowlisted)
+	require.True(t, ok)
+	require.Equal(t, mutationDispositionRead, disposition)
 }

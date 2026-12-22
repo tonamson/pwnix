@@ -65,7 +65,7 @@ func TestToolCoverageMatrixCoversAllAgentToolSourcesAndMetadata(t *testing.T) {
 		require.NotEmpty(t, entry.Roles, "%s roles", label)
 		roleSeen := map[string]bool{}
 		for _, role := range entry.Roles {
-			require.NotEmpty(t, entry.Roles, label)
+			require.NotEmpty(t, role, label)
 			require.Equal(t, strings.TrimSpace(role), role, "%s role", label)
 			require.NotEmpty(t, role, "%s role must not be empty", label)
 			require.False(t, roleSeen[role], "%s duplicate role %q", label, role)
@@ -497,6 +497,11 @@ func TestOperatorOnlyMatrixDeclarationsAndNoAgentToolSurface(t *testing.T) {
 	for _, required := range []string{
 		"create_approval", "approve_approval", "deny_approval",
 		"confirm_assistant_action", "reject_assistant_action",
+		"create_supervisor_thread", "create_supervisor_thread_from_body",
+		"post_supervisor_message", "set_supervisor_message_feedback", "clear_supervisor_message_feedback",
+		"create_assistant_thread", "post_assistant_message",
+		"set_assistant_message_feedback", "clear_assistant_message_feedback",
+		"update_case_item_status",
 		"create_engagement", "update_engagement", "delete_engagement",
 		"activate_engagement", "archive_engagement",
 		"create_scope_rule", "delete_scope_rule", "update_policy", "update_campaign_policy",
@@ -530,6 +535,16 @@ func TestOperatorOnlyMatrixDeclarationsAndNoAgentToolSurface(t *testing.T) {
 		{"POST", "/api/v1/campaigns/{id}/plans/{plan_id}/confirm"},
 		{"POST", "/api/v1/campaigns/{id}/scope-proposals/{proposal_id}/confirm"},
 		{"POST", "/api/v1/campaigns/{id}/report-waiver"},
+		{"POST", "/api/v1/engagements/{id}/threads"},
+		{"POST", "/api/v1/supervisor/threads"},
+		{"POST", "/api/v1/supervisor/threads/{id}/messages"},
+		{"PUT", "/api/v1/supervisor/threads/{id}/messages/{messageId}/feedback"},
+		{"DELETE", "/api/v1/supervisor/threads/{id}/messages/{messageId}/feedback"},
+		{"POST", "/api/v1/assistant/threads"},
+		{"POST", "/api/v1/assistant/threads/{id}/messages"},
+		{"PUT", "/api/v1/assistant/threads/{id}/messages/{messageId}/feedback"},
+		{"DELETE", "/api/v1/assistant/threads/{id}/messages/{messageId}/feedback"},
+		{"PATCH", "/api/v1/runs/{id}/case-items/{itemID}"},
 		{"POST", "/api/v1/engagements/{id}/crypto-destinations"},
 		{"PUT", "/api/v1/engagements/{id}/crypto-config"},
 		{"PUT", "/api/v1/settings/crypto"},
@@ -651,10 +666,41 @@ func TestOperatorOnlyMatrixDeclarationsAndNoAgentToolSurface(t *testing.T) {
 }
 
 func TestOperatorOnlyWorkerAttemptDeniedBeforeSideEffects(t *testing.T) {
+	// Planner plan tool intents naming operator-only actions are rejected during
+	// engine plan validation; legitimate existing intents remain accepted.
+	for _, intent := range []string{
+		"approve_crypto_proof", "execute_crypto_proof", "update_crypto_settings",
+		"register_crypto_destination", "post_supervisor_message",
+		"create_assistant_thread", "update_case_item_status", "read_raw_evidence",
+	} {
+		plan := agents.PlanResult{AddNodes: []agents.PlanNode{{
+			Title: "operator intent", AgentRole: agents.RoleExploit,
+			Instructions: "do work", ToolIntent: []string{intent},
+		}}}
+		err := validatePlanToolIntents(plan)
+		require.Error(t, err, intent)
+		require.Contains(t, err.Error(), "operator-only", intent)
+	}
+	for _, plan := range []agents.PlanResult{
+		{AddNodes: []agents.PlanNode{{Title: "recon", AgentRole: agents.RoleRecon, Instructions: "probe", ToolIntent: []string{"http_fetch", "kb_search"}}}},
+		{AddNodes: []agents.PlanNode{{Title: "exploit", AgentRole: agents.RoleExploit, Instructions: "verify", ToolIntent: []string{"poc_runner"}}}},
+		{AddNodes: []agents.PlanNode{{Title: "no tools", AgentRole: agents.RoleAnalyst, Instructions: "analyse", ToolIntent: []string{}}}},
+	} {
+		require.NoError(t, validatePlanToolIntents(plan))
+	}
+
 	h := newHarness(t)
 	h.seedEngagement()
 	run, node := newInternalRunNode(h, agents.RoleExploit)
-	for _, name := range []string{"approve_crypto_proof", "execute_crypto_proof", "confirm_action", "read_raw_evidence", "update_crypto_settings"} {
+	replan := agents.PlanResult{AddNodes: []agents.PlanNode{{
+		Title: "operator intent", AgentRole: agents.RoleExploit,
+		Instructions: "do work", ToolIntent: []string{"approve_crypto_proof"},
+	}}}
+	err := h.eng.ReplanPending(h.ctx, run.ID, replan)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "operator-only")
+	require.Empty(t, h.events(run.ID), "operator-only planner intent must fail before side effects")
+	for _, name := range []string{"approve_crypto_proof", "execute_crypto_proof", "confirm_action", "read_raw_evidence", "update_crypto_settings", "post_supervisor_message", "create_assistant_thread", "update_case_item_status"} {
 		outcome, err := h.eng.executeToolCall(h.ctx, run, node, internalToolCall(name, `{}`), "nonce", "")
 		require.NoError(t, err, name)
 		require.Equal(t, agents.ToolStatusDenied, outcome.Status, name)
@@ -904,6 +950,28 @@ func TestToolCoverageU4SafeReadToolsSchemaRolesAndEnvelope(t *testing.T) {
 		output, ok = h5CallU4ReadTool(t, h, agents.RoleReporter, ToolPOCPackageStatus, `{"engagement_id":"eng-1","finding_id":"finding-other"}`)
 		require.False(t, ok, output)
 		require.Contains(t, output, "does not belong")
+		require.Empty(t, h.tools.snapshot())
+	})
+
+	t.Run("poc_id latest package must match the verified finding binding", func(t *testing.T) {
+		require.NoError(t, h.st.CreateFinding(h.ctx, domain.Finding{
+			ID: "finding-u4-mismatch", EngagementID: testEngagementID, RunID: run.ID, NodeID: "node-u4",
+			Title: "Mismatch finding", Severity: domain.SeverityHigh, Status: domain.FindingStatusVerified,
+			VulnClass: "web", Summary: "s", Impact: "i", Remediation: "r",
+			ProvenanceAgent: "verifier", ProvenanceNode: "node-u4",
+			MetadataJSON: "{}", CreatedAt: now, UpdatedAt: now,
+		}))
+		require.NoError(t, h.st.CreatePOCPackage(h.ctx, domain.POCPackage{
+			ID: "pkg-mismatch", FindingID: "finding-u4-mismatch", POCID: "poc-u4",
+			PackageArtifactID: "pkg-mismatch-art", ManifestSHA256: strings.Repeat("d", 64),
+			Entrypoint: "poc.py", Language: "python", Status: domain.POCPackageStatusPackaged,
+			CreatedAt: now.Add(time.Hour), UpdatedAt: now.Add(time.Hour),
+		}))
+		output, ok := h5CallU4ReadTool(t, h, agents.RoleReporter, ToolPOCPackageStatus, `{"engagement_id":"eng-1","poc_id":"poc-u4"}`)
+		require.False(t, ok, output)
+		require.Contains(t, output, "does not match finding")
+		require.NotContains(t, output, "pkg-mismatch-art")
+		require.NotContains(t, output, "manifest")
 		require.Empty(t, h.tools.snapshot())
 	})
 }
