@@ -231,6 +231,25 @@ type Config struct {
 	// parsed from colon-separated PWNIX_RESEARCH_PATCH_PACK_DIRS (absolute
 	// paths only, no traversal). Empty disables offline patch pack refresh.
 	ResearchPatchPackDirs []string
+	// ResearchEnableFuzz gates V2 U5 fuzz harness campaigns. Override with
+	// PWNIX_RESEARCH_ENABLE_FUZZ (default false).
+	ResearchEnableFuzz bool
+	// ResearchFuzzBudgetSeconds caps fuzz campaign wall-clock seconds. Override
+	// with PWNIX_RESEARCH_FUZZ_BUDGET_SECONDS (1..3600, default 600).
+	ResearchFuzzBudgetSeconds int
+	// ResearchMaxCrashes caps saved crashes per fuzz campaign. Override with
+	// PWNIX_RESEARCH_MAX_CRASHES (1..100, default 100).
+	ResearchMaxCrashes int
+	// ResearchMaxFuzzInputBytes caps fuzz inputs/crash files. Override with
+	// PWNIX_RESEARCH_MAX_FUZZ_INPUT_BYTES (1..1 MiB, default 1 MiB).
+	ResearchMaxFuzzInputBytes int64
+	// FuzzImageGO/C/PY/JS/JAVA are pinned fuzz image references. Override with
+	// PWNIX_FUZZ_IMAGE_GO/C/PY/JS/JAVA. Empty means unavailable until configured.
+	FuzzImageGO   string
+	FuzzImageC    string
+	FuzzImagePY   string
+	FuzzImageJS   string
+	FuzzImageJAVA string
 }
 
 // DefaultLabSourceMaxBytes is the default expanded lab source archive limit.
@@ -570,6 +589,42 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	researchEnableFuzz, err := envBool("PWNIX_RESEARCH_ENABLE_FUZZ", false)
+	if err != nil {
+		return Config{}, err
+	}
+	researchFuzzBudgetSeconds, err := envIntRange("PWNIX_RESEARCH_FUZZ_BUDGET_SECONDS", 600, 1, 3600)
+	if err != nil {
+		return Config{}, err
+	}
+	researchMaxCrashes, err := envIntRange("PWNIX_RESEARCH_MAX_CRASHES", 100, 1, 100)
+	if err != nil {
+		return Config{}, err
+	}
+	researchMaxFuzzInputBytes, err := envIntRange("PWNIX_RESEARCH_MAX_FUZZ_INPUT_BYTES", 1<<20, 1, 1<<20)
+	if err != nil {
+		return Config{}, err
+	}
+	fuzzImageGO := strings.TrimSpace(envx.Getenv("PWNIX_FUZZ_IMAGE_GO"))
+	if err := validateBuildImageRef("PWNIX_FUZZ_IMAGE_GO", fuzzImageGO); err != nil {
+		return Config{}, err
+	}
+	fuzzImageC := strings.TrimSpace(envx.Getenv("PWNIX_FUZZ_IMAGE_C"))
+	if err := validateBuildImageRef("PWNIX_FUZZ_IMAGE_C", fuzzImageC); err != nil {
+		return Config{}, err
+	}
+	fuzzImagePY := strings.TrimSpace(envx.Getenv("PWNIX_FUZZ_IMAGE_PY"))
+	if err := validateBuildImageRef("PWNIX_FUZZ_IMAGE_PY", fuzzImagePY); err != nil {
+		return Config{}, err
+	}
+	fuzzImageJS := strings.TrimSpace(envx.Getenv("PWNIX_FUZZ_IMAGE_JS"))
+	if err := validateBuildImageRef("PWNIX_FUZZ_IMAGE_JS", fuzzImageJS); err != nil {
+		return Config{}, err
+	}
+	fuzzImageJAVA := strings.TrimSpace(envx.Getenv("PWNIX_FUZZ_IMAGE_JAVA"))
+	if err := validateBuildImageRef("PWNIX_FUZZ_IMAGE_JAVA", fuzzImageJAVA); err != nil {
+		return Config{}, err
+	}
 	return Config{
 		DataDir:                     abs,
 		DBPath:                      filepath.Join(abs, "rt.db"),
@@ -635,6 +690,15 @@ func Load() (Config, error) {
 		ResearchBuildTimeout:        researchBuildTimeout,
 		ResearchSandboxNetwork:      researchSandboxNetworkRaw,
 		ResearchPatchPackDirs:       researchPatchPackDirs,
+		ResearchEnableFuzz:          researchEnableFuzz,
+		ResearchFuzzBudgetSeconds:   int(researchFuzzBudgetSeconds),
+		ResearchMaxCrashes:          int(researchMaxCrashes),
+		ResearchMaxFuzzInputBytes:   researchMaxFuzzInputBytes,
+		FuzzImageGO:                 fuzzImageGO,
+		FuzzImageC:                  fuzzImageC,
+		FuzzImagePY:                 fuzzImagePY,
+		FuzzImageJS:                 fuzzImageJS,
+		FuzzImageJAVA:               fuzzImageJAVA,
 	}, nil
 }
 

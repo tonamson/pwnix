@@ -616,6 +616,15 @@ var researchConfigEnvKeys = []string{
 	"PWNIX_RESEARCH_BUILD_TIMEOUT",
 	"PWNIX_RESEARCH_SANDBOX_NETWORK",
 	"PWNIX_RESEARCH_PATCH_PACK_DIRS",
+	"PWNIX_RESEARCH_ENABLE_FUZZ",
+	"PWNIX_RESEARCH_FUZZ_BUDGET_SECONDS",
+	"PWNIX_RESEARCH_MAX_CRASHES",
+	"PWNIX_RESEARCH_MAX_FUZZ_INPUT_BYTES",
+	"PWNIX_FUZZ_IMAGE_GO",
+	"PWNIX_FUZZ_IMAGE_C",
+	"PWNIX_FUZZ_IMAGE_PY",
+	"PWNIX_FUZZ_IMAGE_JS",
+	"PWNIX_FUZZ_IMAGE_JAVA",
 }
 
 func clearResearchConfigEnv(t *testing.T) {
@@ -860,6 +869,108 @@ func TestResearchBuildConfigDefaultsAndValidation(t *testing.T) {
 		{"PWNIX_BUILD_IMAGE_GO", "golang@sha256:nothex"},
 		{"PWNIX_BUILD_IMAGE_PY", "python:latest"},
 		{"PWNIX_BUILD_IMAGE_PY", "python image:tag"},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
+			clearResearchConfigEnv(t)
+			t.Setenv(tc.key, tc.value)
+			_, err := Load()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.key)
+		})
+	}
+}
+
+func TestResearchFuzzConfigDefaultsAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	clearResearchConfigEnv(t)
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.False(t, cfg.ResearchEnableFuzz)
+	require.Equal(t, 600, cfg.ResearchFuzzBudgetSeconds)
+	require.Equal(t, 100, cfg.ResearchMaxCrashes)
+	require.Equal(t, int64(1<<20), cfg.ResearchMaxFuzzInputBytes)
+	require.Empty(t, cfg.FuzzImageGO)
+	require.Empty(t, cfg.FuzzImageC)
+	require.Empty(t, cfg.FuzzImagePY)
+	require.Empty(t, cfg.FuzzImageJS)
+	require.Empty(t, cfg.FuzzImageJAVA)
+
+	for _, raw := range []string{"1", "true", "TRUE"} {
+		t.Setenv("PWNIX_RESEARCH_ENABLE_FUZZ", raw)
+		cfg, err = Load()
+		require.NoError(t, err, raw)
+		require.True(t, cfg.ResearchEnableFuzz, raw)
+	}
+	for _, raw := range []string{"0", "false", "FALSE", ""} {
+		t.Setenv("PWNIX_RESEARCH_ENABLE_FUZZ", raw)
+		cfg, err = Load()
+		require.NoError(t, err, raw)
+		require.False(t, cfg.ResearchEnableFuzz, raw)
+	}
+
+	imgGo := "golang@sha256:" + strings.Repeat("a", 64)
+	imgC := "pwnix-fuzz-c:local"
+	imgPy := "python@sha256:" + strings.Repeat("b", 64)
+	imgJS := "pwnix-fuzz-js@sha256:" + strings.Repeat("c", 64)
+	imgJava := "pwnix-fuzz-java:local"
+	t.Setenv("PWNIX_RESEARCH_FUZZ_BUDGET_SECONDS", "3600")
+	t.Setenv("PWNIX_RESEARCH_MAX_CRASHES", "100")
+	t.Setenv("PWNIX_RESEARCH_MAX_FUZZ_INPUT_BYTES", fmt.Sprintf("%d", 1<<20))
+	t.Setenv("PWNIX_FUZZ_IMAGE_GO", imgGo)
+	t.Setenv("PWNIX_FUZZ_IMAGE_C", imgC)
+	t.Setenv("PWNIX_FUZZ_IMAGE_PY", imgPy)
+	t.Setenv("PWNIX_FUZZ_IMAGE_JS", imgJS)
+	t.Setenv("PWNIX_FUZZ_IMAGE_JAVA", imgJava)
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, 3600, cfg.ResearchFuzzBudgetSeconds)
+	require.Equal(t, 100, cfg.ResearchMaxCrashes)
+	require.Equal(t, int64(1<<20), cfg.ResearchMaxFuzzInputBytes)
+	require.Equal(t, imgGo, cfg.FuzzImageGO)
+	require.Equal(t, imgC, cfg.FuzzImageC)
+	require.Equal(t, imgPy, cfg.FuzzImagePY)
+	require.Equal(t, imgJS, cfg.FuzzImageJS)
+	require.Equal(t, imgJava, cfg.FuzzImageJAVA)
+
+	t.Setenv("PWNIX_RESEARCH_FUZZ_BUDGET_SECONDS", "1")
+	t.Setenv("PWNIX_RESEARCH_MAX_CRASHES", "1")
+	t.Setenv("PWNIX_RESEARCH_MAX_FUZZ_INPUT_BYTES", "1")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, 1, cfg.ResearchFuzzBudgetSeconds)
+	require.Equal(t, 1, cfg.ResearchMaxCrashes)
+	require.Equal(t, int64(1), cfg.ResearchMaxFuzzInputBytes)
+
+	invalid := []struct {
+		key   string
+		value string
+	}{
+		{"PWNIX_RESEARCH_ENABLE_FUZZ", "yes"},
+		{"PWNIX_RESEARCH_ENABLE_FUZZ", "2"},
+		{"PWNIX_RESEARCH_FUZZ_BUDGET_SECONDS", "0"},
+		{"PWNIX_RESEARCH_FUZZ_BUDGET_SECONDS", "3601"},
+		{"PWNIX_RESEARCH_FUZZ_BUDGET_SECONDS", "abc"},
+		{"PWNIX_RESEARCH_FUZZ_BUDGET_SECONDS", "1.5"},
+		{"PWNIX_RESEARCH_MAX_CRASHES", "0"},
+		{"PWNIX_RESEARCH_MAX_CRASHES", "101"},
+		{"PWNIX_RESEARCH_MAX_CRASHES", "abc"},
+		{"PWNIX_RESEARCH_MAX_FUZZ_INPUT_BYTES", "0"},
+		{"PWNIX_RESEARCH_MAX_FUZZ_INPUT_BYTES", fmt.Sprintf("%d", (1<<20)+1)},
+		{"PWNIX_RESEARCH_MAX_FUZZ_INPUT_BYTES", "abc"},
+	}
+	for _, key := range []string{"PWNIX_FUZZ_IMAGE_GO", "PWNIX_FUZZ_IMAGE_C", "PWNIX_FUZZ_IMAGE_PY", "PWNIX_FUZZ_IMAGE_JS", "PWNIX_FUZZ_IMAGE_JAVA"} {
+		for _, value := range []string{
+			"bad ref", "http://127.0.0.1:8080", "fuzz:latest", "fuzz",
+			"fuzz@sha256:short", "-fuzz:local", "fuzz@sha256:" + strings.Repeat("A", 64),
+		} {
+			invalid = append(invalid, struct {
+				key   string
+				value string
+			}{key, value})
+		}
 	}
 	for _, tc := range invalid {
 		t.Run(tc.key+"="+tc.value, func(t *testing.T) {

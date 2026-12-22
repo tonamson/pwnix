@@ -1,9 +1,12 @@
 package research
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"regexp"
 	"sort"
@@ -44,7 +47,15 @@ const (
 	sandboxSrcDir         = "/src"
 	sandboxTmpfsTmpOpts   = "rw,noexec,nosuid,nodev,size=64m,mode=1777"
 	sandboxTmpfsWorkOpts  = "rw,exec,nosuid,nodev,size=256m,mode=1777"
+	sandboxOutDir         = "/out"
+	sandboxCrashesDir     = "/crashes"
+	sandboxTmpfsOutOpts   = "rw,noexec,nosuid,nodev,size=256m,mode=1777"
+	sandboxTmpfsCrashOpts = "rw,noexec,nosuid,nodev,size=64m,mode=1777"
 	sandboxCleanupTimeout = 10 * time.Second
+	// MaxSandboxOutputFileBytes bounds one collected file from /out or /crashes.
+	MaxSandboxOutputFileBytes int64 = 1 << 20
+	// MaxSandboxOutputTotalBytes bounds all collected output files per run.
+	MaxSandboxOutputTotalBytes int64 = 8 << 20
 )
 
 var sandboxNetworkNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
@@ -54,6 +65,13 @@ type SandboxFile struct {
 	Path     string
 	Content  []byte
 	ReadOnly bool
+}
+
+// SandboxOutputFile is one bounded regular file collected from /out or
+// /crashes after a sandbox run. Path is the clean absolute container path.
+type SandboxOutputFile struct {
+	Path    string
+	Content []byte
 }
 
 // SandboxLimits bounds a sandbox tool container. Zero values use hardened
@@ -80,8 +98,14 @@ type SandboxRunRequest struct {
 	Env          map[string]string
 	SourceFiles  []SandboxFile
 	Timeout      time.Duration
-	Limits       SandboxLimits
-	Labels       map[string]string
+	// MaxTimeout optionally raises the sandbox timeout clamp up to the hard
+	// fuzz budget ceiling (3600s); zero keeps the 600s build clamp.
+	MaxTimeout time.Duration
+	Limits     SandboxLimits
+	Labels     map[string]string
+	// CollectOutputDirs requests bounded post-run collection from /out and/or
+	// /crashes. Any other path is rejected.
+	CollectOutputDirs []string
 	// SecretBindings are optional vault credential references resolved at
 	// execution time. Raw secret values are never accepted in Env/Args.
 	SecretBindings []runtime.SecretBinding
@@ -94,6 +118,7 @@ type SandboxRunResult struct {
 	Stderr      []byte
 	Duration    time.Duration
 	ContainerID string
+	OutputFiles []SandboxOutputFile
 }
 
 // SandboxRunner runs isolated tool invocations. Production uses
@@ -199,16 +224,139 @@ func validateSandboxImageRef(ref string) error {
 }
 
 func sandboxRunTimeout(d time.Duration) time.Duration {
+	return sandboxRunTimeoutWithLimit(d, 0)
+}
+
+func sandboxRunTimeoutWithLimit(d, maxTimeout time.Duration) time.Duration {
+	max := MaxBuildTimeout
+	if maxTimeout > 0 {
+		max = maxTimeout
+		ceiling := time.Duration(MaxFuzzBudgetSeconds) * time.Second
+		if max > ceiling {
+			max = ceiling
+		}
+		if max < time.Second {
+			max = time.Second
+		}
+	}
 	if d == 0 {
+		if max < DefaultBuildTimeout {
+			return max
+		}
 		return DefaultBuildTimeout
 	}
 	if d < time.Second {
 		return time.Second
 	}
-	if d > MaxBuildTimeout {
-		return MaxBuildTimeout
+	if d > max {
+		return max
 	}
 	return d
+}
+
+func normalizeSandboxCollectDirs(dirs []string) ([]string, error) {
+	if len(dirs) == 0 {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(dirs))
+	for _, raw := range dirs {
+		switch raw {
+		case sandboxOutDir, sandboxCrashesDir:
+		default:
+			return nil, fmt.Errorf("research: unsupported sandbox output collection dir %q", raw)
+		}
+		if seen[raw] {
+			continue
+		}
+		seen[raw] = true
+		out = append(out, raw)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+func extractSandboxOutputTar(dir string, tarBytes []byte, redactor *vault.Redactor) ([]SandboxOutputFile, error) {
+	tr := tar.NewReader(bytes.NewReader(tarBytes))
+	base := path.Base(dir)
+	seen := map[string]bool{}
+	out := []SandboxOutputFile{}
+	var total int64
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("research: read sandbox output archive: %w", err)
+		}
+		if hdr.Typeflag == tar.TypeDir {
+			continue
+		}
+		if hdr.Typeflag != tar.TypeReg && hdr.Typeflag != tar.TypeRegA {
+			return nil, errors.New("research: sandbox output archive contains non-regular entry")
+		}
+		name := hdr.Name
+		if name == base || name == base+"/" {
+			continue
+		}
+		if strings.HasPrefix(name, base+"/") {
+			name = strings.TrimPrefix(name, base+"/")
+		}
+		if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "\\") ||
+			strings.Contains(name, "..") || path.Clean(name) != name {
+			return nil, errors.New("research: sandbox output archive contains unsafe path")
+		}
+		fullPath := dir + "/" + name
+		if seen[fullPath] {
+			return nil, errors.New("research: duplicate sandbox output path")
+		}
+		seen[fullPath] = true
+		if int64(hdr.Size) > MaxSandboxOutputFileBytes {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(tr, MaxSandboxOutputFileBytes+1))
+		if err != nil {
+			return nil, fmt.Errorf("research: read sandbox output file: %w", err)
+		}
+		if int64(len(data)) > MaxSandboxOutputFileBytes {
+			continue
+		}
+		if total+int64(len(data)) > MaxSandboxOutputTotalBytes {
+			continue
+		}
+		total += int64(len(data))
+		if redactor != nil {
+			data = redactor.RedactBytes(data)
+		}
+		out = append(out, SandboxOutputFile{Path: fullPath, Content: append([]byte(nil), data...)})
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out, nil
+}
+
+func collectSandboxOutputs(ctx context.Context, engine *dind.Client, containerID string, dirs []string, redactor *vault.Redactor) ([]SandboxOutputFile, error) {
+	if len(dirs) == 0 {
+		return nil, nil
+	}
+	out := []SandboxOutputFile{}
+	for _, dir := range dirs {
+		tarBytes, err := engine.CopyFromContainer(ctx, containerID, dir)
+		if err != nil {
+			var apiErr *dind.APIError
+			if errors.As(err, &apiErr) && apiErr.StatusCode == 404 {
+				continue
+			}
+			return nil, err
+		}
+		files, err := extractSandboxOutputTar(dir, tarBytes, redactor)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, files...)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out, nil
 }
 
 func validateSandboxID(field, value string, required bool) error {
@@ -391,6 +539,12 @@ func validateSandboxRequest(req *SandboxRunRequest) error {
 	}
 	if req.Limits.CPUS < 0 || req.Limits.MemoryBytes < 0 || req.Limits.PidsLimit < 0 {
 		return errors.New("research: sandbox limits must not be negative")
+	}
+	if req.MaxTimeout < 0 {
+		return errors.New("research: sandbox max timeout must not be negative")
+	}
+	if _, err := normalizeSandboxCollectDirs(req.CollectOutputDirs); err != nil {
+		return err
 	}
 	if _, err := validateSandboxSourceFiles(req.SourceFiles); err != nil {
 		return err
@@ -617,7 +771,11 @@ func (r *DindSandboxRunner) Run(ctx context.Context, req SandboxRunRequest) (San
 	if err := validateSandboxRequest(&req); err != nil {
 		return SandboxRunResult{}, err
 	}
-	timeout := sandboxRunTimeout(req.Timeout)
+	collectDirs, err := normalizeSandboxCollectDirs(req.CollectOutputDirs)
+	if err != nil {
+		return SandboxRunResult{}, err
+	}
+	timeout := sandboxRunTimeoutWithLimit(req.Timeout, req.MaxTimeout)
 	networkMode, err := r.resolveNetworkMode(ctx, engine, req.NetworkMode)
 	if err != nil {
 		return SandboxRunResult{}, err
@@ -652,6 +810,18 @@ func (r *DindSandboxRunner) Run(ctx context.Context, req SandboxRunRequest) (San
 
 	cpus, memory, pidsLimit := normalizeSandboxLimits(req.Limits)
 	pids := int64(pidsLimit)
+	tmpfs := map[string]string{
+		sandboxTmpfsTmp:  sandboxTmpfsTmpOpts,
+		sandboxTmpfsWork: sandboxTmpfsWorkOpts,
+	}
+	for _, dir := range collectDirs {
+		switch dir {
+		case sandboxOutDir:
+			tmpfs[sandboxOutDir] = sandboxTmpfsOutOpts
+		case sandboxCrashesDir:
+			tmpfs[sandboxCrashesDir] = sandboxTmpfsCrashOpts
+		}
+	}
 	spec := dind.ContainerSpec{
 		Image:          req.ImageRef,
 		Cmd:            append([]string(nil), req.Args...),
@@ -660,10 +830,7 @@ func (r *DindSandboxRunner) Run(ctx context.Context, req SandboxRunRequest) (San
 		WorkingDir:     sandboxWorkDir,
 		Labels:         mergeSandboxLabels(req.Labels, req),
 		ReadOnlyRootfs: true,
-		Tmpfs: map[string]string{
-			sandboxTmpfsTmp:  sandboxTmpfsTmpOpts,
-			sandboxTmpfsWork: sandboxTmpfsWorkOpts,
-		},
+		Tmpfs:          tmpfs,
 		// Anonymous volume (never a host bind mount) for the read-only source
 		// tree. Archive uploads happen before start so temporary Docker archive
 		// extraction cannot be shadowed by a tmpfs mount, and the volume is
@@ -768,6 +935,13 @@ func (r *DindSandboxRunner) Run(ctx context.Context, req SandboxRunRequest) (San
 	stdout, stderr = boundSandboxOutput(stdout, stderr, MaxBuildLogBytes)
 	res.Stdout = stdout
 	res.Stderr = stderr
+	if len(collectDirs) > 0 {
+		outputs, collectErr := collectSandboxOutputs(ctx, engine, id, collectDirs, runRedactor)
+		if collectErr != nil {
+			return fail(res, fmt.Errorf("research: collect sandbox outputs: %w", collectErr))
+		}
+		res.OutputFiles = outputs
+	}
 	res.Duration = time.Since(started)
 	if cleanupErr := r.cleanupContainer(ctx, engine, id); cleanupErr != nil {
 		return res, cleanupErr
