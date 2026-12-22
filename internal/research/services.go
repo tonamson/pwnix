@@ -650,7 +650,11 @@ type OASTStartPlan struct {
 }
 
 // PreflightStart validates engagement/run/config/policy for an OAST session
-// without requiring a runner or probing images (worker owns dind work).
+// without requiring a runner or probing images (worker owns dind work). The
+// API daemon (rtd) intentionally has Provider nil and Runner nil and is
+// accepted once ServerBaseURL is configured; a configured non-nil Runner must
+// implement SandboxServiceRunner so misconfiguration fails before approval,
+// session row, or job enqueue.
 func (s *OASTAdapter) PreflightStart(ctx context.Context, req OASTRequest) (*OASTStartPlan, error) {
 	if ctx == nil {
 		ctx = context.Background()

@@ -102,9 +102,17 @@ type HypothesisService struct {
 	Store                  *store.Store
 	Caps                   *Caps
 	Approvals              *ResearchApprovals
+	Redactor               *vault.Redactor
 	Now                    func() time.Time
 	MaxIterations          int
 	MaxTokensPerExperiment int
+}
+
+func (s *HypothesisService) redactor() *vault.Redactor {
+	if s != nil && s.Redactor != nil {
+		return s.Redactor
+	}
+	return vault.NewRedactor()
 }
 
 func (s *HypothesisService) nowUTC() time.Time {
@@ -151,6 +159,10 @@ func sanitizeHypothesisText(raw string, maxRunes int) string {
 }
 
 func canonicalHypothesisJSON(raw string, maxBytes int, redact bool) (string, error) {
+	return canonicalHypothesisJSONWithRedactor(raw, maxBytes, redact, nil)
+}
+
+func canonicalHypothesisJSONWithRedactor(raw string, maxBytes int, redact bool, redactor *vault.Redactor) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "{}", nil
@@ -162,7 +174,10 @@ func canonicalHypothesisJSON(raw string, maxBytes int, redact bool) (string, err
 		return "", errors.New("research: JSON field is not valid UTF-8")
 	}
 	if redact {
-		trimmed = vault.NewRedactor().RedactString(trimmed)
+		if redactor == nil {
+			redactor = vault.NewRedactor()
+		}
+		trimmed = redactor.RedactString(trimmed)
 	}
 	if !strings.HasPrefix(trimmed, "{") {
 		return "", errors.New("research: JSON field must be an object")
@@ -429,7 +444,7 @@ func (s *HypothesisService) CreateHypothesis(ctx context.Context, req Hypothesis
 	if title == "" {
 		title = "Hypothesis"
 	}
-	contentJSON, err := canonicalHypothesisJSON(req.ContentJSON, MaxHypothesisContentBytes, true)
+	contentJSON, err := canonicalHypothesisJSONWithRedactor(req.ContentJSON, MaxHypothesisContentBytes, true, s.redactor())
 	if err != nil {
 		return nil, err
 	}
@@ -718,16 +733,15 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 	if requestedEnv != engEnv {
 		return nil, fmt.Errorf("%w: experiment environment %q does not match engagement environment %q", ErrScopeOrPolicyDenied, requestedEnv, engEnv)
 	}
-	setupJSON, err := canonicalHypothesisJSON(req.SetupJSON, MaxHypothesisSetupBytes, true)
+	if err := ValidateExperimentSetupSpecSecrets(req.SetupJSON, s.redactor()); err != nil {
+		return nil, err
+	}
+	setupJSON, err := canonicalHypothesisJSONWithRedactor(req.SetupJSON, MaxHypothesisSetupBytes, true, s.redactor())
 	if err != nil {
 		return nil, err
 	}
 	setupSum := sha256.Sum256([]byte(setupJSON))
 	setupHash := hex.EncodeToString(setupSum[:])
-
-	if err := ValidateExperimentSetupSpecSecrets(setupJSON); err != nil {
-		return nil, err
-	}
 	destructive := experimentSetupDestructive(setupJSON)
 	decision, err := s.Approvals.Evaluate(ctx, engID, "experiment_run", "medium", "")
 	if err != nil {
@@ -892,6 +906,18 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 	defer cancel()
 	if err := s.Caps.Consume(workCtx, engID, runID, nodeID, domain.CapMetricActions, 1); err != nil {
 		return nil, err
+	}
+	// Revalidate every approval immediately before sequential consumption so a
+	// concurrent consume/decision change fails before burning this request's
+	// first approval or experiment row.
+	for i := range needs {
+		cred := matched[i]
+		if err := s.Approvals.Validate(ctx, needs[i].req, cred.id, cred.hash); err != nil {
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = s.Store.ReleaseCapCounter(cleanupCtx, engID, runID, domain.CapMetricActions, 1, now)
+			cleanupCancel()
+			return nil, err
+		}
 	}
 	for i := range needs {
 		cred := matched[i]

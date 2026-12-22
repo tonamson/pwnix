@@ -16,6 +16,7 @@ import (
 	"pwnix/internal/policy"
 	"pwnix/internal/research"
 	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 // V2 U5 Task 12 research queue job payloads. Every payload is strictly decoded
@@ -1356,7 +1357,11 @@ func (e *Engine) executeResearchExperimentRun(ctx context.Context, p ResearchExp
 	if err != nil {
 		return e.sanitizeResearchJobError(err)
 	}
-	if err := research.ValidateExperimentSetupSpecSecrets(exp.SetupJSON); err != nil {
+	var researchRedactor *vault.Redactor
+	if e.Research != nil {
+		researchRedactor = e.Research.Redactor
+	}
+	if err := research.ValidateExperimentSetupSpecSecrets(exp.SetupJSON, researchRedactor); err != nil {
 		return e.sanitizeResearchJobError(err)
 	}
 	env := strings.ToLower(strings.TrimSpace(setupDoc.Environment))

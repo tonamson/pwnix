@@ -2,12 +2,14 @@ package vault
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 // SensitiveJSONKey reports whether a JSON object key names a credential or
@@ -161,33 +163,90 @@ func isRedactionPlaceholder(s string) bool {
 }
 
 func redactSensitiveValue(v any) (any, bool) {
-	switch value := v.(type) {
-	case string:
-		if isRedactionPlaceholder(value) {
-			return value, false
-		}
-		return RedactionMarker, true
-	case []any:
-		changed := false
-		out := make([]any, len(value))
-		for i := range value {
-			out[i], _ = redactSensitiveValue(value[i])
-			changed = true
-		}
-		return out, changed
-	case map[string]any:
-		changed := false
-		out := make(map[string]any, len(value))
-		for k, item := range value {
-			out[k], _ = redactSensitiveValue(item)
-			changed = true
-		}
-		return out, changed
-	case nil:
-		return RedactionMarker, true
-	default:
-		return RedactionMarker, true
+	// A sensitive key covers its whole value. Replacing the entire object or
+	// array (not just leaf values) guarantees nested secret-shaped/sensitive
+	// keys cannot survive redaction, including legacy documents.
+	if value, ok := v.(string); ok && isRedactionPlaceholder(value) {
+		return value, false
 	}
+	return RedactionMarker, true
+}
+
+func base64EncodedForms(secret string) []string {
+	if len(secret) < 4 {
+		return nil
+	}
+	raw := []byte(secret)
+	forms := []string{
+		base64.StdEncoding.EncodeToString(raw),
+		base64.RawStdEncoding.EncodeToString(raw),
+		base64.URLEncoding.EncodeToString(raw),
+		base64.RawURLEncoding.EncodeToString(raw),
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(forms))
+	for _, form := range forms {
+		if form == "" || seen[form] {
+			continue
+		}
+		seen[form] = true
+		out = append(out, form)
+	}
+	return out
+}
+
+// ContainsEncodedSecret reports whether s contains a base64-encoded form of
+// any exact secret registered on r. It supplements direct exact matching when
+// a secret was serialized inside a base64 field (for example JSON []byte).
+func (r *Redactor) ContainsEncodedSecret(s string) bool {
+	if r == nil || s == "" {
+		return false
+	}
+	for _, secret := range r.exactSecrets() {
+		for _, form := range base64EncodedForms(secret) {
+			if strings.Contains(s, form) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func decodeBase64Flexible(s string) ([]byte, bool) {
+	trimmed := strings.TrimSpace(s)
+	if len(trimmed) < 8 {
+		return nil, false
+	}
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding,
+	} {
+		decoded, err := enc.DecodeString(trimmed)
+		if err == nil && len(decoded) > 0 && string(decoded) != s {
+			return decoded, true
+		}
+	}
+	return nil, false
+}
+
+func decodedBase64ContainsSensitive(s string, r *Redactor, depth int) bool {
+	if depth >= 4 {
+		return false
+	}
+	decoded, ok := decodeBase64Flexible(s)
+	if !ok || !utf8.Valid(decoded) {
+		return false
+	}
+	text := string(decoded)
+	if r != nil && (r.RedactString(text) != text || r.ContainsEncodedSecret(text)) {
+		return true
+	}
+	trimmed := strings.TrimSpace(text)
+	if len(trimmed) >= 2 && (trimmed[0] == '{' || trimmed[0] == '[') {
+		if parsed, ok := parseJSONValue(trimmed); ok {
+			return jsonNodeContainsSensitive(parsed, r, depth+1)
+		}
+	}
+	return jsonNodeContainsSensitive(text, r, depth+1)
 }
 
 func redactJSONNode(value any, r *Redactor, strictKeys bool, depth int) (any, bool, error) {
@@ -281,9 +340,15 @@ func redactJSONString(s string, r *Redactor, strictKeys bool, depth int) (string
 			out = redacted
 			changed = true
 		}
+		if r.ContainsEncodedSecret(s) {
+			return RedactionMarker, true
+		}
 	}
 	if depth >= 8 {
 		return out, changed
+	}
+	if r != nil && decodedBase64ContainsSensitive(s, r, 0) {
+		return RedactionMarker, true
 	}
 	trimmed := strings.TrimSpace(out)
 	if len(trimmed) < 2 {
@@ -355,7 +420,7 @@ func JSONContainsSensitive(raw string, r *Redactor) bool {
 	if parsed, ok := parseJSONValue(trimmed); ok {
 		return jsonNodeContainsSensitive(parsed, r, 0)
 	}
-	return r.RedactString(raw) != raw
+	return r.RedactString(raw) != raw || r.ContainsEncodedSecret(raw) || decodedBase64ContainsSensitive(raw, r, 0)
 }
 
 func jsonNodeContainsSensitive(value any, r *Redactor, depth int) bool {
@@ -376,7 +441,10 @@ func jsonNodeContainsSensitive(value any, r *Redactor, depth int) bool {
 			}
 		}
 	case string:
-		if r.RedactString(v) != v {
+		if r.RedactString(v) != v || r.ContainsEncodedSecret(v) {
+			return true
+		}
+		if depth < 8 && decodedBase64ContainsSensitive(v, r, depth) {
 			return true
 		}
 		if depth < 8 {

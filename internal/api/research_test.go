@@ -284,7 +284,7 @@ func newResearchAPIEnv(t *testing.T, opts researchAPIEnvOptions) *apiResearchEnv
 		NetworkMode: "none", MaxBudgetSeconds: 60, MaxCrashesLimit: 10, MaxFuzzInputBytes: 1 << 20,
 		Heartbeat: 5 * time.Millisecond,
 	}
-	hypothesis := &research.HypothesisService{Store: st, Caps: caps, Approvals: approvals, Now: nowFn, MaxIterations: 10}
+	hypothesis := &research.HypothesisService{Store: st, Caps: caps, Approvals: approvals, Redactor: redactor, Now: nowFn, MaxIterations: 10}
 	differential := &research.DifferentialService{
 		Store: st, Artifacts: arts, Redactor: redactor, Approvals: approvals, Caps: caps, Now: nowFn,
 		Client: &apiResearchDifferentialClient{},
@@ -865,6 +865,13 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 			"provenance":             `{"password":"hunter2-provenance","api_key":"sk-live-provenance-1234"}`,
 			"note":                   "EXACT-PATCH-SECRET-999",
 			"sk-key-sentinel-123456": "secret-shaped-key-value",
+			"credentials": map[string]any{
+				"sk-live-nested-1234567890": "nested-secret-value",
+				"child":                     "nested-child-value",
+			},
+			"token_list": []any{
+				map[string]any{"api_key": "sk-array-1234567890", "inner": "array-secret-value"},
+			},
 		}
 		provRaw, err := json.Marshal(provObj)
 		require.NoError(t, err)
@@ -877,27 +884,44 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 		secretObj := decodeObject(t, data)
 		secretPatchID, _ := secretObj["id"].(string)
 		require.NotEmpty(t, secretPatchID)
-		for _, sentinel := range []string{"hunter2-provenance", "sk-live-provenance-1234", "EXACT-PATCH-SECRET-999", "sk-key-sentinel-123456", `"password"`, `"api_key"`} {
+		for _, sentinel := range []string{"hunter2-provenance", "sk-live-provenance-1234", "EXACT-PATCH-SECRET-999", "sk-key-sentinel-123456", "sk-live-nested-1234567890", "nested-secret-value", "sk-array-1234567890", "array-secret-value", `"password"`, `"api_key"`} {
 			require.NotContains(t, string(data), sentinel)
 		}
 		require.Contains(t, string(data), "MIT")
 		var storedProv string
 		require.NoError(t, env.st.DB().QueryRowContext(env.ctx, `SELECT provenance_json FROM kb_patches WHERE id=?`, secretPatchID).Scan(&storedProv))
-		for _, sentinel := range []string{"hunter2-provenance", "sk-live-provenance-1234", "EXACT-PATCH-SECRET-999", "sk-key-sentinel-123456", `"password"`, `"api_key"`} {
+		for _, sentinel := range []string{"hunter2-provenance", "sk-live-provenance-1234", "EXACT-PATCH-SECRET-999", "sk-key-sentinel-123456", "sk-live-nested-1234567890", "nested-secret-value", "sk-array-1234567890", "array-secret-value", `"password"`, `"api_key"`} {
 			require.NotContains(t, storedProv, sentinel)
 		}
 		require.Contains(t, storedProv, "MIT")
 		resp, data = env.get("/api/v1/research/patches?limit=10")
 		require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
-		for _, sentinel := range []string{"hunter2-provenance", "sk-live-provenance-1234", "EXACT-PATCH-SECRET-999", "sk-key-sentinel-123456"} {
+		for _, sentinel := range []string{"hunter2-provenance", "sk-live-provenance-1234", "EXACT-PATCH-SECRET-999", "sk-key-sentinel-123456", "sk-live-nested-1234567890", "nested-secret-value", "sk-array-1234567890", "array-secret-value"} {
 			require.NotContains(t, string(data), sentinel)
 		}
 		resp, data = env.get("/api/v1/research/patches?query=redacted")
 		require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
-		for _, sentinel := range []string{"hunter2-provenance", "sk-live-provenance-1234", "EXACT-PATCH-SECRET-999", "sk-key-sentinel-123456"} {
+		for _, sentinel := range []string{"hunter2-provenance", "sk-live-provenance-1234", "EXACT-PATCH-SECRET-999", "sk-key-sentinel-123456", "sk-live-nested-1234567890", "nested-secret-value", "sk-array-1234567890", "array-secret-value"} {
 			require.NotContains(t, string(data), sentinel)
 		}
-		env.assertNoSentinelsInEvents("hunter2-provenance", "sk-live-provenance-1234", "EXACT-PATCH-SECRET-999", "sk-key-sentinel-123456")
+		env.assertNoSentinelsInEvents("hunter2-provenance", "sk-live-provenance-1234", "EXACT-PATCH-SECRET-999", "sk-key-sentinel-123456", "sk-live-nested-1234567890", "nested-secret-value", "sk-array-1234567890", "array-secret-value")
+
+		// Legacy raw DB provenance is redacted on GET response without exposing
+		// nested secret-shaped child keys/values.
+		legacyProv := `{"license":"MIT","credentials":{"sk-live-legacy-123456":"legacy-secret-value"},"token_values":[{"sk-legacy-array-123456":"array-value"}]}`
+		_, _, err = env.st.ImportPatchIfNew(env.ctx, domain.PatchRecord{
+			ID: "patch-legacy-raw", CVEID: "CVE-2026-0003", Source: "legacy", Title: "legacy raw",
+			License: "MIT", Trust: domain.PatchTrustCurated, DiffSHA256: strings.Repeat("f", 64),
+			ProvenanceJSON: legacyProv, CreatedAt: env.now, UpdatedAt: env.now,
+		})
+		require.NoError(t, err)
+		resp, data = env.get("/api/v1/research/patches?limit=50")
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+		for _, sentinel := range []string{"sk-live-legacy-123456", "legacy-secret-value", "sk-legacy-array-123456", "array-value", `"credentials"`} {
+			require.NotContains(t, string(data), sentinel)
+		}
+		require.Contains(t, string(data), "patch-legacy-raw")
+		require.Contains(t, string(data), "MIT")
 	})
 
 	t.Run("source_static_scan_patch_variants_and_diff", func(t *testing.T) {
@@ -1153,6 +1177,8 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 		// Raw secret-bearing headers/body are rejected before setup/job/event
 		// persistence.
 		secretEnv := newResearchAPIEnv(t, researchAPIEnvOptions{Environment: domain.EnvironmentLab})
+		const exactReqSecret = "EXACT-REQ-SECRET-12345"
+		secretEnv.redactor.AddSecret(exactReqSecret)
 		secretHyp, err := secretEnv.services.Hypothesis.CreateHypothesis(secretEnv.ctx, research.HypothesisRequest{
 			EngagementID: secretEnv.engID, RunID: secretEnv.runID, Title: "secret hypothesis",
 		})
@@ -1172,23 +1198,73 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 				"test":     map[string]any{"method": "GET", "url": "https://example.com/test"},
 				"compare":  map[string]any{"status": true},
 			},
+			{
+				"engagement_id": secretEnv.engID, "run_id": secretEnv.runID, "hypothesis_id": secretHyp.ID,
+				"environment": "lab", "non_destructive": true,
+				"baseline": map[string]any{"method": "GET", "url": "https://example.com/baseline", "headers": map[string]string{"X-Trace": exactReqSecret}},
+				"test":     map[string]any{"method": "GET", "url": "https://example.com/test"},
+				"compare":  map[string]any{"status": true},
+			},
+			{
+				"engagement_id": secretEnv.engID, "run_id": secretEnv.runID, "hypothesis_id": secretHyp.ID,
+				"environment": "lab", "non_destructive": true,
+				"baseline": map[string]any{"method": "POST", "url": "https://example.com/baseline", "body": base64.StdEncoding.EncodeToString([]byte(exactReqSecret))},
+				"test":     map[string]any{"method": "GET", "url": "https://example.com/test"},
+				"compare":  map[string]any{"status": true},
+			},
+			{
+				"engagement_id": secretEnv.engID, "run_id": secretEnv.runID, "hypothesis_id": secretHyp.ID,
+				"environment": "lab", "non_destructive": true,
+				"baseline": map[string]any{"method": "GET", "url": "https://example.com/baseline/" + exactReqSecret},
+				"test":     map[string]any{"method": "GET", "url": "https://example.com/test"},
+				"compare":  map[string]any{"status": true},
+			},
+			{
+				"engagement_id": secretEnv.engID, "run_id": secretEnv.runID, "hypothesis_id": secretHyp.ID,
+				"environment": "lab", "non_destructive": true,
+				"baseline": map[string]any{"method": "GET", "url": "https://example.com/baseline?trace=" + exactReqSecret},
+				"test":     map[string]any{"method": "GET", "url": "https://example.com/test"},
+				"compare":  map[string]any{"status": true},
+			},
+			{
+				"engagement_id": secretEnv.engID, "run_id": secretEnv.runID, "hypothesis_id": secretHyp.ID,
+				"environment": "lab", "non_destructive": true,
+				"baseline": map[string]any{"method": "GET", "url": "https://example.com/baseline?token=not-a-real-token"},
+				"test":     map[string]any{"method": "GET", "url": "https://example.com/test"},
+				"compare":  map[string]any{"status": true},
+			},
 		}
 		for _, secretBody := range secretBodies {
 			resp, data = secretEnv.postJSON("/api/v1/research/experiments", secretBody)
 			require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
 			require.Equal(t, "bad_request", errorCode(t, data))
-			require.NotContains(t, string(data), "sk-secret-header-12345678")
-			require.NotContains(t, string(data), "hunter2-secret-body")
+			for _, sentinel := range []string{"sk-secret-header-12345678", "hunter2-secret-body", exactReqSecret, "not-a-real-token"} {
+				require.NotContains(t, string(data), sentinel)
+			}
 		}
 		require.Empty(t, secretEnv.enq.snapshot())
 		exps, err = secretEnv.st.ListExperimentsByRun(secretEnv.ctx, secretEnv.runID)
 		require.NoError(t, err)
 		require.Empty(t, exps)
-		secretEnv.assertNoSentinelsInEvents("sk-secret-header-12345678", "hunter2-secret-body")
+		secretEnv.assertNoSentinelsInEvents("sk-secret-header-12345678", "hunter2-secret-body", exactReqSecret)
 		var dbSecretCount int
 		require.NoError(t, secretEnv.st.DB().QueryRowContext(secretEnv.ctx,
-			`SELECT COUNT(*) FROM experiments WHERE setup_json LIKE '%sk-secret-header%' OR setup_json LIKE '%hunter2-secret-body%'`).Scan(&dbSecretCount))
+			`SELECT COUNT(*) FROM experiments WHERE setup_json LIKE '%sk-secret-header%' OR setup_json LIKE '%hunter2-secret-body%' OR setup_json LIKE '%EXACT-REQ-SECRET-12345%'`).Scan(&dbSecretCount))
 		require.Zero(t, dbSecretCount)
+		// A legacy raw setup row with exact secret in header and base64 body is
+		// still redacted (including encoded body) by the GET response view.
+		encodedExact := base64.StdEncoding.EncodeToString([]byte(exactReqSecret))
+		legacySetup := `{"hypothesis_id":"` + secretHyp.ID + `","environment":"lab","baseline":{"method":"GET","url":"https://example.com/baseline","headers":{"X-Trace":"` + exactReqSecret + `"},"body":"` + encodedExact + `"},"test":{"method":"GET","url":"https://example.com/test"},"compare":{"status":true},"non_destructive":true,"destructive":false}`
+		require.NoError(t, secretEnv.st.CreateExperiment(secretEnv.ctx, domain.Experiment{
+			ID: "exp_legacy_secret", RunID: secretEnv.runID, NodeID: "node-legacy",
+			HypothesisID: secretHyp.ID, SetupJSON: legacySetup, ResultJSON: "{}", EvidenceIDsJSON: "[]",
+			Status: domain.ExperimentStatusPending, CreatedAt: secretEnv.now, UpdatedAt: secretEnv.now,
+		}))
+		resp, data = secretEnv.get("/api/v1/research/experiments?run_id=" + secretEnv.runID)
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+		require.NotContains(t, string(data), exactReqSecret)
+		require.NotContains(t, string(data), encodedExact)
+		require.Contains(t, string(data), "exp_legacy_secret")
 
 		// Destructive method in lab still forces explicit destructive step-up.
 		labEnv := newResearchAPIEnv(t, researchAPIEnvOptions{Environment: domain.EnvironmentLab})
@@ -1369,6 +1445,44 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 		for _, evPayload := range badURL.eventPayloads() {
 			require.NotContains(t, evPayload, "token")
 		}
+		// Provider nil/Runner nil (API daemon/rtd wiring) is accepted once a valid
+		// built-in server URL is configured; the worker owns runner/container work.
+		acceptEnv := newResearchAPIEnv(t, researchAPIEnvOptions{})
+		acceptEnv.services.OAST.Provider = nil
+		acceptEnv.services.OAST.Runner = nil
+		acceptEnv.services.OAST.Config.ServerBaseURL = "https://oast.example.com"
+		resp, data = acceptEnv.postJSON("/api/v1/research/oast/sessions", map[string]any{
+			"engagement_id": acceptEnv.engID, "run_id": acceptEnv.runID, "ttl_minutes": 5,
+		})
+		require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+		require.Equal(t, "step_up_required", decodeObject(t, data)["error"])
+		require.Empty(t, acceptEnv.enq.snapshot())
+		sessions, err = acceptEnv.st.ListOASTSessionsByEngagement(acceptEnv.ctx, acceptEnv.engID)
+		require.NoError(t, err)
+		require.Empty(t, sessions)
+		acceptedApprovals, err := acceptEnv.st.ListApprovals(acceptEnv.ctx, "", acceptEnv.engID)
+		require.NoError(t, err)
+		require.Len(t, acceptedApprovals, 1)
+
+		// Provider nil with a non-SandboxServiceRunner configured fails API
+		// preflight before approval/session/job.
+		badRunner := newResearchAPIEnv(t, researchAPIEnvOptions{})
+		badRunner.services.OAST.Provider = nil
+		badRunner.services.OAST.Runner = badRunner.runner
+		badRunner.services.OAST.Config.ServerBaseURL = "https://oast.example.com"
+		resp, data = badRunner.postJSON("/api/v1/research/oast/sessions", map[string]any{
+			"engagement_id": badRunner.engID, "run_id": badRunner.runID, "ttl_minutes": 5,
+		})
+		require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+		require.Equal(t, "tool_unavailable", errorCode(t, data))
+		require.Empty(t, badRunner.enq.snapshot())
+		sessions, err = badRunner.st.ListOASTSessionsByEngagement(badRunner.ctx, badRunner.engID)
+		require.NoError(t, err)
+		require.Empty(t, sessions)
+		badRunnerApprovals, err := badRunner.st.ListApprovals(badRunner.ctx, "", badRunner.engID)
+		require.NoError(t, err)
+		require.Empty(t, badRunnerApprovals)
+		require.True(t, badRunner.hasEventKind("research_tool_unavailable"))
 	})
 
 	t.Run("verify_and_cve_candidate_approval_flow", func(t *testing.T) {
@@ -1520,8 +1634,9 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 		require.Equal(t, "scope_denied", errorCode(t, data))
 
 		metrics := []string{
-			domain.CapMetricActions, domain.CapMetricTimeBox,
-			domain.CapMetricCloudResource, domain.CapMetricTokens,
+			domain.CapMetricActions, domain.CapMetricHosts, domain.CapMetricAccounts,
+			domain.CapMetricSessions, domain.CapMetricVMs, domain.CapMetricCloudResource,
+			domain.CapMetricTimeBox, domain.CapMetricTokens,
 		}
 		for _, metric := range metrics {
 			capsMap := map[string]any{
@@ -1532,10 +1647,18 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 			switch metric {
 			case domain.CapMetricActions:
 				capsMap["max_actions"] = 1
-			case domain.CapMetricTimeBox:
-				capsMap["time_box_minutes"] = 1
+			case domain.CapMetricHosts:
+				capsMap["max_hosts"] = 1
+			case domain.CapMetricAccounts:
+				capsMap["max_accounts"] = 1
+			case domain.CapMetricSessions:
+				capsMap["max_sessions"] = 1
+			case domain.CapMetricVMs:
+				capsMap["max_vms"] = 1
 			case domain.CapMetricCloudResource:
 				capsMap["max_cloud_resources"] = 1
+			case domain.CapMetricTimeBox:
+				capsMap["time_box_minutes"] = 1
 			case domain.CapMetricTokens:
 				capsMap["max_tokens"] = 1
 			}

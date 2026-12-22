@@ -280,7 +280,7 @@ func newResearchEngineEnv(t *testing.T, environment domain.Environment, capsJSON
 		Heartbeat: 5 * time.Millisecond,
 	}
 	hypothesis := &research.HypothesisService{
-		Store: h.st, Caps: caps, Approvals: approvals, Now: clock, MaxIterations: 10,
+		Store: h.st, Caps: caps, Approvals: approvals, Redactor: redactor, Now: clock, MaxIterations: 10,
 	}
 	diffClient := &researchEngineDifferentialClient{}
 	differential := &research.DifferentialService{

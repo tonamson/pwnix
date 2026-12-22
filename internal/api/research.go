@@ -144,6 +144,25 @@ func (s *Server) researchSnapshot() *research.Services {
 		}
 		rs.Harness = &h
 	}
+	if rs.Hypothesis != nil {
+		h := *rs.Hypothesis
+		if h.Store == nil {
+			h.Store = rs.Store
+		}
+		if h.Caps == nil {
+			h.Caps = rs.Caps
+		}
+		if h.Approvals == nil {
+			h.Approvals = rs.Approvals
+		}
+		if h.Redactor == nil {
+			h.Redactor = rs.Redactor
+		}
+		if h.Now == nil {
+			h.Now = s.deps.Now
+		}
+		rs.Hypothesis = &h
+	}
 	if rs.UploadTmpDir == "" && rs.Ingest != nil {
 		rs.UploadTmpDir = rs.Ingest.UploadTmpDir
 	}
@@ -1277,7 +1296,7 @@ func (s *Server) postResearchExperiment(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", "baseline and test urls are required")
 		return
 	}
-	if err := research.ValidateExperimentRequestSpecs(req.Baseline, req.Test); err != nil {
+	if err := research.ValidateExperimentRequestSpecs(req.Baseline, req.Test, rs.Redactor); err != nil {
 		s.writeResearchError(w, req.EngagementID, req.RunID, err)
 		return
 	}

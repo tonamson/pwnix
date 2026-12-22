@@ -1851,7 +1851,7 @@ func buildResearchWorkerServices(
 		MaxFuzzInputBytes: cfg.ResearchMaxFuzzInputBytes, Heartbeat: 100 * time.Millisecond,
 	}
 	hypothesis := &research.HypothesisService{
-		Store: st, Caps: caps, Approvals: approvals, Now: now,
+		Store: st, Caps: caps, Approvals: approvals, Redactor: redactor, Now: now,
 		MaxIterations: cfg.ResearchMaxIterations,
 	}
 	differential := &research.DifferentialService{

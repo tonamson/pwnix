@@ -492,7 +492,7 @@ func buildResearchAPIServices(
 		MaxFuzzInputBytes: cfg.ResearchMaxFuzzInputBytes, DeferAvailabilityProbe: true,
 	}
 	hypothesis := &research.HypothesisService{
-		Store: st, Caps: caps, Approvals: approvals, Now: now,
+		Store: st, Caps: caps, Approvals: approvals, Redactor: redactor, Now: now,
 		MaxIterations: cfg.ResearchMaxIterations,
 	}
 	differential := &research.DifferentialService{
