@@ -30,7 +30,7 @@ func gateTestManifest(networkMode string) toolcatalog.Manifest {
 		Binary:           "/usr/local/bin/pwnix-argv-runner",
 		ArgvPrefix:       []string{"/usr/local/bin/pwnix-argv-runner"},
 		InputSchema:      schema,
-		Risk:             "medium",
+		Risk:             "high",
 		NetworkMode:      networkMode,
 		GatewayProtocols: gatewayProtocolsForTest(networkMode),
 		OutputParser:     "text",
@@ -461,16 +461,6 @@ func TestGateCanonicalHashBinding(t *testing.T) {
 			args: map[string]any{"command": "curl -s https://example.com", "timeout_s": 10},
 		},
 		{
-			name: "image",
-			ctx: func() GateContext {
-				c := ctx
-				c.Manifest.Image = "pwnix-sandbox-web:other"
-				return c
-			}(),
-			cmd:  "curl -s https://example.com",
-			args: map[string]any{"command": "curl -s https://example.com", "timeout_s": 10},
-		},
-		{
 			name: "rate_rules",
 			ctx: func() GateContext {
 				c := ctx
@@ -496,6 +486,14 @@ func TestGateCanonicalHashBinding(t *testing.T) {
 				t.Fatalf("variant %s did not change canonical plan", tc.name)
 			}
 		})
+	}
+
+	// The gated_bash manifest image is fixed by catalog validation; verify the
+	// canonical plan hash still binds the image field directly.
+	imagePlan := base.Plan
+	imagePlan.Image = "pwnix-sandbox-web:other"
+	if _, imageSHA, err := CanonicalPlanSHA256(imagePlan); err != nil || imageSHA == base.SHA256 {
+		t.Fatalf("plan image change did not change canonical hash (err=%v)", err)
 	}
 
 	// Same command with equivalent quoting/whitespace must keep the same hash.
@@ -622,27 +620,23 @@ func TestGateCredentialsAndPlaceholders(t *testing.T) {
 	}
 	credCtx := gateTestContext("proxy")
 	credCtx.Registry = reg
-	credCtx.Manifest.UsesCredentials = true
-	credCtx.Manifest.InputSchema = json.RawMessage(`{
-		"type":"object","additionalProperties":false,
-		"properties":{
-			"command":{"type":"string","minLength":1,"maxLength":2048},
-			"timeout_s":{"type":"integer","minimum":1,"maximum":30},
-			"credential_ref":{"type":"string","minLength":1}
-		},
-		"required":["command","credential_ref"]
-	}`)
 	// v1 gated_bash has no plan-file credential staging; credential-requiring
 	// rules must fail closed rather than silently running without secrets.
 	err = gateErrIs(t, credCtx, "probe {{PWNIX_CRED_USER}}", nil, ErrDenied)
 	if !strings.Contains(err.Error(), "credential-requiring rules are not supported") {
 		t.Fatalf("unexpected credential rule error: %v", err)
 	}
-	// Placeholder denied when manifest does not declare uses_credentials.
+	// Placeholders are denied for ordinary non-credential rules too.
+	noCredReg, err := NewRegistry(validTestRule("probe"))
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
 	noCredManifest := credCtx
-	noCredManifest.Manifest.UsesCredentials = false
-	noCredManifest.Manifest.InputSchema = gateTestManifest("proxy").InputSchema
-	gateErrIs(t, noCredManifest, "probe {{PWNIX_CRED_USER}}", nil, ErrDenied)
+	noCredManifest.Registry = noCredReg
+	err = gateErrIs(t, noCredManifest, "probe {{PWNIX_CRED_USER}}", nil, ErrDenied)
+	if !strings.Contains(err.Error(), "credential placeholders") {
+		t.Fatalf("unexpected placeholder error: %v", err)
+	}
 	// Unknown placeholder is rejected as well.
 	gateErrIs(t, credCtx, "probe \"{{PWNIX_CRED_NOPE}}\"", nil, ErrDenied)
 }

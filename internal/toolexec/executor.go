@@ -411,6 +411,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: invalid args for %s: %w", manifest.Name, err)
 	}
+	policyManifest := manifest
 	var gateRes *argvgate.GateResult
 	if manifest.Name == argvgate.ToolName {
 		if _, err := manifest.ValidateArgs(rawArgs); err != nil {
@@ -494,7 +495,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			return ExecuteResult{}, fmt.Errorf("toolexec: invalid args for %s: %w", manifest.Name, err)
 		}
 	}
-	effective, err := toolcatalog.ActionPolicyForManifest(manifest, argsObj)
+	effective, err := toolcatalog.ActionPolicyForManifest(policyManifest, argsObj)
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("%w: invalid action policy for %s: %v", ErrDenied, manifest.Name, err)
 	}

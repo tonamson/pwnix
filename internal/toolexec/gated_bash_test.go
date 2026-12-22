@@ -38,7 +38,7 @@ func gatedBashTestManifest(networkMode string) toolcatalog.Manifest {
 		Binary:           "/usr/local/bin/pwnix-argv-runner",
 		ArgvPrefix:       []string{"/usr/local/bin/pwnix-argv-runner"},
 		InputSchema:      schema,
-		Risk:             "medium",
+		Risk:             "high",
 		NetworkMode:      networkMode,
 		GatewayProtocols: protocols,
 		OutputParser:     "text",
@@ -84,9 +84,9 @@ func gatedBashRequest(h *harness, approvalID, command string, timeoutS int) Exec
 }
 
 func TestGatedBashDefaultDenyAndAbsentManifest(t *testing.T) {
-	t.Run("manifest absent production default deny", func(t *testing.T) {
+	t.Run("real manifest default deny without explicit policy", func(t *testing.T) {
 		h := newHarness(t)
-		h.policy.AllowedPacksTools = []string{argvgate.ToolName}
+		h.policy.AllowedPacksTools = nil
 		_, err := h.ex.Execute(h.ctx, gatedBashRequest(h, "", "curl -s https://example.com", 10))
 		require.Error(t, err)
 		require.ErrorIs(t, err, ErrDenied)
@@ -96,6 +96,9 @@ func TestGatedBashDefaultDenyAndAbsentManifest(t *testing.T) {
 		invs, err := h.records.ListToolInvocationsByRun(h.ctx, testRunID)
 		require.NoError(t, err)
 		require.Empty(t, invs)
+		approvals, err := h.records.ListApprovals(h.ctx, "", testEngagementID)
+		require.NoError(t, err)
+		require.Empty(t, approvals)
 	})
 
 	t.Run("policy allowlist empty denies", func(t *testing.T) {
@@ -520,4 +523,70 @@ func TestGatedBashNilDependenciesFailClosed(t *testing.T) {
 	require.Error(t, err)
 	require.False(t, errors.Is(err, ErrApprovalInvalid))
 	require.Empty(t, h.sb.getRunSpecs())
+}
+
+func TestGatedBashRealManifestApprovalAndStaging(t *testing.T) {
+	h := newHarness(t)
+	m, ok := toolcatalog.Get(argvgate.ToolName)
+	require.True(t, ok, "embedded gated_bash manifest must exist")
+	require.NoError(t, toolcatalog.Validate(m))
+
+	// Policy excludes gated_bash (pack-only and empty) -> default deny.
+	for _, allowed := range [][]string{nil, {"web-mvp"}} {
+		h.policy.AllowedPacksTools = allowed
+		_, err := h.ex.Execute(h.ctx, gatedBashRequest(h, "", "curl -s https://example.com", 10))
+		require.ErrorIs(t, err, ErrDenied)
+		require.Empty(t, h.sb.getRunSpecs())
+	}
+	invs, err := h.records.ListToolInvocationsByRun(h.ctx, testRunID)
+	require.NoError(t, err)
+	require.Empty(t, invs)
+
+	// Explicitly allowing gated_bash requires approval and stages the plan.
+	h.policy.AllowedPacksTools = []string{argvgate.ToolName}
+	command := "curl -s https://example.com/path > /work/out/body.txt"
+	are := h.requireApproval(gatedBashRequest(h, "", command, 10))
+	require.Equal(t, "medium", are.Approval.Risk)
+	require.Contains(t, are.Approval.ProposedActionJSON, `"argv_gate_plan_sha256"`)
+	require.Empty(t, h.sb.getRunSpecs())
+
+	h.approve(are.ApprovalID)
+	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-real", ExitCode: 0, Stdout: []byte("ok\n")})
+	res, err := h.ex.Execute(h.ctx, gatedBashRequest(h, are.ApprovalID, command, 10))
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+	specs := h.sb.getRunSpecs()
+	require.Len(t, specs, 1)
+	spec := specs[0]
+	require.Equal(t, "pwnix-sandbox-web:local", spec.Image)
+	require.Equal(t, argvgate.RunnerPath, spec.Cmd[0])
+	require.Equal(t, argvgate.PlanPath, spec.Cmd[1])
+	require.True(t, strings.HasPrefix(spec.Cmd[2], "sha256:"))
+	require.Contains(t, spec.ReadOnlyFiles, argvgate.PlanPath)
+	require.Contains(t, spec.CollectFiles, "/work/out/body.txt")
+	planBytes := spec.ReadOnlyFiles[argvgate.PlanPath]
+	require.Equal(t, strings.TrimPrefix(spec.Cmd[2], "sha256:"), argvgate.SHA256Hex(planBytes))
+	var plan argvgate.Plan
+	require.NoError(t, json.Unmarshal(planBytes, &plan))
+	require.Equal(t, argvgate.PlanSchemaVersion, plan.SchemaVersion)
+	require.Equal(t, argvgate.NetworkProxy, plan.NetworkMode)
+	require.Equal(t, 10, plan.TimeoutSeconds)
+	require.NotContains(t, string(planBytes), "proxy-secret")
+	require.NotContains(t, string(planBytes), "OPERATOR_SECRET_SENTINEL")
+
+	// Replay of the consumed approval fails closed.
+	_, err = h.ex.Execute(h.ctx, gatedBashRequest(h, are.ApprovalID, command, 10))
+	require.ErrorIs(t, err, ErrApprovalInvalid)
+	require.Len(t, h.sb.getRunSpecs(), 1)
+
+	// Default timeout uses the real manifest's timeout_max_s (120s).
+	curlOnly := "curl -s https://example.com"
+	are2 := h.requireApproval(gatedBashRequest(h, "", curlOnly, 0))
+	h.approve(are2.ApprovalID)
+	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-real-2", ExitCode: 0})
+	_, err = h.ex.Execute(h.ctx, gatedBashRequest(h, are2.ApprovalID, curlOnly, 0))
+	require.NoError(t, err)
+	specs = h.sb.getRunSpecs()
+	require.Len(t, specs, 2)
+	require.Equal(t, 120*time.Second, specs[1].Timeout)
 }

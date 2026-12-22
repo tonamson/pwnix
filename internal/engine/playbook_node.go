@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"pwnix/internal/agents"
+	"pwnix/internal/argvgate"
 	"pwnix/internal/attack"
 	"pwnix/internal/domain"
 	"pwnix/internal/playbooks"
@@ -207,10 +208,29 @@ func playbookInstructions(base string, input workerNodeInput) string {
 	return b.String()
 }
 
-// toolSpecsForNodeInput filters the role tool list to the playbook allowlist.
-// A playbook verifier node has an empty allowlist and therefore sees no tools.
-func toolSpecsForNode(role string, input workerNodeInput) []providers.ToolSpec {
+// toolSpecsForNodeInput filters the role tool list to the playbook allowlist
+// and removes disabled-by-default gated_bash unless the engagement policy
+// explicitly lists gated_bash in allowed packs/tools. A playbook verifier node
+// has an empty allowlist and therefore sees no tools.
+func toolSpecsForNode(role string, input workerNodeInput, pol domain.EngagementPolicy) []providers.ToolSpec {
 	specs := toolSpecsForRole(role)
+	gatedAllowed := false
+	for _, entry := range pol.AllowedPacksTools {
+		if strings.TrimSpace(entry) == argvgate.ToolName {
+			gatedAllowed = true
+			break
+		}
+	}
+	if !gatedAllowed {
+		filtered := make([]providers.ToolSpec, 0, len(specs))
+		for _, spec := range specs {
+			if spec.Name == argvgate.ToolName {
+				continue
+			}
+			filtered = append(filtered, spec)
+		}
+		specs = filtered
+	}
 	if !input.PlaybookNode {
 		return specs
 	}
