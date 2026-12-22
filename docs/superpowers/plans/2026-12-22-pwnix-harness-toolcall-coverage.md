@@ -1,6 +1,6 @@
 # Pwnix Harness Tool-Call Coverage & Control Addendum
 
-> **Status: IN PROGRESS — H1 DONE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 1 done / 9 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 184 done / 133 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
+> **Status: IN PROGRESS — H1, H8 DONE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 2 done / 8 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 185 done / 132 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
 >
 > **Constraint:** authorized pentest/red-team harness only. All tool calls flow through existing policy/scope/approval/caps/rate/L3/ATEC/redaction/cleanup invariants; no secrets in schemas/results/events/traces; no ARTEX code/deps. Never duplicate existing registries/routes/tables/types (`toolcatalog`, M6 `InternalToolSpec`, existing `/api/v1/tools`, GA `list_tools`, U3/U4/U5/U8/V4/V5 surfaces); extend/adapt them. Never edit applied migrations; one allocator at a time; no migration by default (explicit approval if a durable field/table is proven necessary).
 
@@ -157,6 +157,9 @@ type ApprovalGrant struct { ApprovalID, ApprovalHash, Kind, RunID, NodeID string
 
 ### Task H8: Gated-bash compiled rule-pack extension (operator-enabled, no config validators)
 
+**Status: DONE & reviewer APPROVED — merged `main` `2fd8c27` (branch `task/h8-argv-rulepack` commit `7ea99c8`, rebased on `6803493`; reviewer `ses_d617a342affeGPHWcphTD3yx1n` APPROVED no blockers). Compiled built-in rule pack (only curl GET/HEAD strict + openssl x509/s_client strict; Go-code validators/extractors; no new unapproved commands), name-only `PWNIX_ARGVGATE_ENABLED_RULES` config validated at startup fail-closed, `cmd/pwnixw` wiring, docs; targeted/package/build/full suite + git checks pass; no migration/context/ARTEX changes.**
+
+
 **Files:** Modify P2 `internal/argvgate/{registry.go,rules.go}` + tests `internal/argvgate/rulepack_test.go`; operator config enablement file/schema in `internal/config` if needed; docs; depends on P2 Tasks 1–6 fully merged.
 
 - Only **code-defined compiled rules** (Go validators/target extractors per rule); operator config may select/enable built-in rule names only (strict startup validation, unknown/disabled rejects), never supplies validators/command strings/catch-all. Default remains curl (GET/HEAD strict) + openssl (`x509`/`s_client` strict); additional rule pack requires explicit operator approval recorded in P2 plan/ledger and tests. Proposed future rules must be individually specified with exact flag allowlists/path bounds before addition; do not ship placeholder `dig?`/`whois?`; must exclude executing flags (`rg --pre/--hostname-bin`), jq `-f/--slurpfile/--argfile/env/$ENV`, sed `e/w/r` and in-place, `file -m/-f`, `dig -f`, arbitrary reads outside `/work`/`/work/input` read-only; no interpreters/shell/xargs/find -exec/sudo/env; writes only `/work/out`; network commands need scope/L3/rule target extraction; tests deny bypasses and unapproved commands.
@@ -176,6 +179,6 @@ type ApprovalGrant struct { ApprovalID, ApprovalHash, Kind, RunID, NodeID string
 
 ## 5. Counts / tracking
 
-- H1–H10 = 10 tasks outside 299 baseline (1 done / 9 remaining; H1 merged `3e03eec`).
-- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 184 done / 133 remaining** (ARTEX P2 6 tasks separate; P3 optional).
+- H1–H10 = 10 tasks outside 299 baseline (2 done / 8 remaining; H1 `3e03eec`, H8 merged).
+- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 185 done / 132 remaining** (ARTEX P2 6 tasks separate; P3 optional).
 - Execution order: `... U5 → U8 (1–9) → H1–H10 → A1–A8 → U6 → Production Hardening ...`; A3 depends on H5; A1 may start once U8 Task 6 `internal/chaingraph` contract lands.
