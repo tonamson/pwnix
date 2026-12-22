@@ -427,6 +427,12 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			Now:        now,
 		}, command, argsObj)
 		if gerr != nil {
+			if strings.TrimSpace(req.ApprovalID) != "" {
+				// A supplied approval cannot match a command whose plan no
+				// longer validates; fail closed as an invalid approval rather
+				// than exposing a generic denial on the resume path.
+				return ExecuteResult{}, fmt.Errorf("%w: gated_bash plan validation failed for approved invocation: %v", ErrApprovalInvalid, gerr)
+			}
 			if errors.Is(gerr, argvgate.ErrScopeDenied) {
 				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrScopeDenied, gerr)
 			}
@@ -451,7 +457,22 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			manifest.GatewayPortProtocols = nil
 			manifest.GatewayTargetArgs = nil
 			if len(res.Targets) > 0 {
-				argsObj["targets"] = append([]string(nil), res.Targets...)
+				hosts := make([]string, 0, len(res.Targets))
+				seenHosts := map[string]bool{}
+				for _, rawTarget := range res.Targets {
+					target, perr := argvgate.ParseTarget(rawTarget)
+					if perr != nil || target.Host == "" {
+						return ExecuteResult{}, fmt.Errorf("%w: invalid validated target", ErrDenied)
+					}
+					if !seenHosts[target.Host] {
+						seenHosts[target.Host] = true
+						hosts = append(hosts, target.Host)
+					}
+				}
+				argsObj["targets"] = hosts
+				if len(hosts) > 0 {
+					argsObj["target"] = hosts[0]
+				}
 			}
 		}
 	}
@@ -1578,6 +1599,13 @@ func approvalInvalidError(cause error, format string, args ...any) error {
 func deriveTargetHost(argsObj map[string]any) string {
 	if s, ok := argsObj["target"].(string); ok && strings.TrimSpace(s) != "" {
 		return strings.TrimSpace(s)
+	}
+	if arr, ok := argsObj["targets"].([]string); ok {
+		for _, item := range arr {
+			if strings.TrimSpace(item) != "" {
+				return strings.TrimSpace(item)
+			}
+		}
 	}
 	if arr, ok := argsObj["targets"].([]any); ok {
 		for _, item := range arr {

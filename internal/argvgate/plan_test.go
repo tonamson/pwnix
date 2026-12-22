@@ -268,8 +268,12 @@ func TestGateDefaultDeny(t *testing.T) {
 			"curl https://user:pass@example.com",
 			"curl -L https://example.com",
 			"curl --resolve example.com:443:127.0.0.1 https://example.com",
+			"curl -H 'X-HTTP-Method-Override: DELETE' https://example.com",
+			"curl -H 'X-Original-URL: /admin' https://example.com",
+			"curl -H 'X-Rewrite-URL: /admin' https://example.com",
 			"openssl version",
 			"openssl x509 -in /etc/passwd -noout",
+			"openssl x509 -in /work/input/cert.pem -CAfile /work/input/ca.pem -noout",
 			"openssl s_client -connect localhost:443",
 			"curl -s https://example.com > /etc/passwd",
 			"curl -s https://example.com > /work/plan.json",
@@ -586,6 +590,15 @@ func TestGatePolicyApprovalAndClassification(t *testing.T) {
 	})
 }
 
+func TestGateHarmlessHeadersAllowed(t *testing.T) {
+	ctx := gateTestContext("proxy")
+	command := "curl -s -H 'Accept: application/json' -H 'User-Agent: pwnix' -H 'Content-Type: application/json' -H 'X-Request-ID: req-1' https://example.com"
+	res := gateOK(t, ctx, command, nil)
+	if len(res.Plan.Segments) != 1 || res.Plan.Segments[0].Name != "curl" {
+		t.Fatalf("unexpected plan: %#v", res.Plan.Segments)
+	}
+}
+
 func TestGateCredentialsAndPlaceholders(t *testing.T) {
 	ctx := gateTestContext("proxy")
 	gateErrIs(t, ctx, "curl -H 'X: {{PWNIX_CRED_USER}}' https://example.com", nil, ErrDenied)
@@ -619,20 +632,38 @@ func TestGateCredentialsAndPlaceholders(t *testing.T) {
 		},
 		"required":["command","credential_ref"]
 	}`)
-	res := gateOK(t, credCtx, "probe {{PWNIX_CRED_USER}}", nil)
-	if !res.Plan.Segments[0].RequiresCredential {
-		t.Fatal("plan segment missing RequiresCredential")
-	}
-	if !strings.Contains(string(res.CanonicalJSON), "{{PWNIX_CRED_USER}}") {
-		t.Fatal("placeholder not preserved in canonical plan")
+	// v1 gated_bash has no plan-file credential staging; credential-requiring
+	// rules must fail closed rather than silently running without secrets.
+	err = gateErrIs(t, credCtx, "probe {{PWNIX_CRED_USER}}", nil, ErrDenied)
+	if !strings.Contains(err.Error(), "credential-requiring rules are not supported") {
+		t.Fatalf("unexpected credential rule error: %v", err)
 	}
 	// Placeholder denied when manifest does not declare uses_credentials.
 	noCredManifest := credCtx
 	noCredManifest.Manifest.UsesCredentials = false
 	noCredManifest.Manifest.InputSchema = gateTestManifest("proxy").InputSchema
 	gateErrIs(t, noCredManifest, "probe {{PWNIX_CRED_USER}}", nil, ErrDenied)
-	// Unknown placeholder is rejected even for a credential rule.
+	// Unknown placeholder is rejected as well.
 	gateErrIs(t, credCtx, "probe \"{{PWNIX_CRED_NOPE}}\"", nil, ErrDenied)
+}
+
+func TestGateMultiTargetV2Policy(t *testing.T) {
+	ctx := gateTestContext("proxy")
+	ctx.ScopeRules = append(ctx.ScopeRules,
+		domain.ScopeRule{ID: "rule-a", EngagementID: "eng-1", Type: domain.ScopeDomain, Value: "a.example", CreatedAt: ctx.Now},
+		domain.ScopeRule{ID: "rule-b", EngagementID: "eng-1", Type: domain.ScopeDomain, Value: "b.example", CreatedAt: ctx.Now},
+	)
+	ctx.Policy.CampaignRulesJSON = `[{"id":"deny-b","action_class":"recon","scope_constraint":"b.example","decision":"deny"}]`
+	// Single allowed target still succeeds (with approval required).
+	gateOK(t, ctx, "curl -s https://a.example", nil)
+	// Multi-target sequence must evaluate every extracted target; b.example's
+	// deny rule cannot be bypassed by placing a.example first.
+	err := gateErrIs(t, ctx, "curl -s https://a.example; curl -s https://b.example", nil, ErrDenied)
+	if !strings.Contains(err.Error(), "deny-b") {
+		t.Fatalf("expected deny-b policy reason, got %v", err)
+	}
+	gateErrIs(t, ctx, "curl -s https://b.example; curl -s https://a.example", nil, ErrDenied)
+	gateErrIs(t, ctx, "curl -s https://b.example", nil, ErrDenied)
 }
 
 func TestGateNetworkModeCustomRuleBinding(t *testing.T) {

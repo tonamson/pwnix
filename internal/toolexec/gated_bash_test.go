@@ -270,6 +270,10 @@ func TestGatedBashMutationAfterApprovalFails(t *testing.T) {
 		gatedBashRequest(h, are.ApprovalID, "curl -s https://example.com/b", 10),
 		gatedBashRequest(h, are.ApprovalID, "curl -s https://example.com/a", 11),
 		gatedBashRequest(h, are.ApprovalID, "curl -s https://example.com/a > /work/out/x", 10),
+		// Mutations that also fail Gate (scope/parse) on the approved resume
+		// path must still report ErrApprovalInvalid, not a generic denial.
+		gatedBashRequest(h, are.ApprovalID, "curl -s https://evil.test/", 10),
+		gatedBashRequest(h, are.ApprovalID, "bash -c id", 10),
 	}
 	scopeChanged := gatedBashRequest(h, are.ApprovalID, "curl -s https://example.com/a", 10)
 	scopeChanged.ScopeRules = append(scopeChanged.ScopeRules, domain.ScopeRule{
@@ -410,6 +414,101 @@ func TestGatedBashCriticalRuleRequiresApproval(t *testing.T) {
 	specs := h.sb.getRunSpecs()
 	require.Len(t, specs, 1)
 	require.True(t, specs[0].Offline)
+}
+
+func TestGatedBashMultiTargetV2PolicyDenied(t *testing.T) {
+	h := newHarness(t)
+	injectGatedBashManifest(h, gatedBashTestManifest("proxy"))
+	h.policy.AllowedPacksTools = []string{argvgate.ToolName}
+	h.policy.CampaignRulesJSON = `[{"id":"deny-b","action_class":"recon","scope_constraint":"b.example","decision":"deny"}]`
+	h.ex.PolicyV2Enabled = func(domain.Engagement, toolcatalog.Manifest) bool { return true }
+	h.scopeRules = append(h.scopeRules,
+		domain.ScopeRule{ID: "rule-a", EngagementID: testEngagementID, Type: domain.ScopeDomain, Value: "a.example", CreatedAt: h.clock.Now()},
+		domain.ScopeRule{ID: "rule-b", EngagementID: testEngagementID, Type: domain.ScopeDomain, Value: "b.example", CreatedAt: h.clock.Now()},
+	)
+	_, err := h.ex.Execute(h.ctx, gatedBashRequest(h, "", "curl -s https://a.example; curl -s https://b.example", 10))
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrDenied)
+	require.Contains(t, err.Error(), "deny-b")
+	require.Empty(t, h.sb.getRunSpecs())
+	require.Empty(t, h.sb.getNetworkCalls())
+	require.Empty(t, h.guard.getSnapshots())
+	invs, err := h.records.ListToolInvocationsByRun(h.ctx, testRunID)
+	require.NoError(t, err)
+	require.Empty(t, invs)
+	approvals, err := h.records.ListApprovals(h.ctx, "", testEngagementID)
+	require.NoError(t, err)
+	require.Empty(t, approvals)
+}
+
+func TestGatedBashSequenceCapsActionsOnce(t *testing.T) {
+	h := newHarness(t)
+	injectGatedBashManifest(h, gatedBashTestManifest("proxy"))
+	h.policy.AllowedPacksTools = []string{argvgate.ToolName}
+	caps := &fakeCapChecker{}
+	h.ex.Caps = caps
+	h.scopeRules = append(h.scopeRules,
+		domain.ScopeRule{ID: "rule-a", EngagementID: testEngagementID, Type: domain.ScopeDomain, Value: "a.example", CreatedAt: h.clock.Now()},
+		domain.ScopeRule{ID: "rule-b", EngagementID: testEngagementID, Type: domain.ScopeDomain, Value: "b.example", CreatedAt: h.clock.Now()},
+	)
+	command := "curl -s https://a.example; curl -s https://b.example"
+	are := h.requireApproval(gatedBashRequest(h, "", command, 10))
+	h.approve(are.ApprovalID)
+	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-seq", ExitCode: 0})
+	_, err := h.ex.Execute(h.ctx, gatedBashRequest(h, are.ApprovalID, command, 10))
+	require.NoError(t, err)
+	byMetric := map[string]int{}
+	for _, inc := range caps.getIncrements() {
+		byMetric[inc.metric] += inc.delta
+	}
+	require.Equal(t, 1, byMetric[domain.CapMetricActions])
+	require.Equal(t, 2, byMetric[domain.CapMetricHosts])
+	require.Equal(t, 0, byMetric[domain.CapMetricAccounts])
+	specs := h.sb.getRunSpecs()
+	require.Len(t, specs, 1)
+	require.Contains(t, specs[0].ReadOnlyFiles, "/work/plan.json")
+}
+
+func TestDeriveTargetHostSupportsStringSlices(t *testing.T) {
+	require.Equal(t, "a.example", deriveTargetHost(map[string]any{"targets": []string{"a.example", "b.example"}}))
+	require.Equal(t, "c.example", deriveTargetHost(map[string]any{"targets": []any{"c.example", "d.example"}}))
+	require.Equal(t, "first.example", deriveTargetHost(map[string]any{
+		"target": "first.example", "targets": []string{"second.example"},
+	}))
+}
+
+func TestGatedBashCredentialRuleFailsClosed(t *testing.T) {
+	h := newHarness(t)
+	injectGatedBashManifest(h, gatedBashTestManifest("proxy"))
+	h.policy.AllowedPacksTools = []string{argvgate.ToolName}
+	reg, err := argvgate.NewRegistry(argvgate.Rule{
+		Name:               "probe",
+		Paths:              []string{"/usr/bin/probe"},
+		NetworkMode:        argvgate.NetworkNone,
+		RequiresCredential: true,
+		MaxArgs:            8,
+		Validate: func(argv []string, env []argvgate.EnvAssignment) (argvgate.ValidatedCommand, error) {
+			return argvgate.ValidatedCommand{Name: "probe", Argv: argv, Targets: []string{}, NetworkMode: argvgate.NetworkOffline}, nil
+		},
+		ExtractTargets:   func(argv []string) ([]string, error) { return []string{}, nil },
+		Risk:             string(argvgate.RiskMedium),
+		ApprovalClass:    "recon",
+		RequiresApproval: true,
+		OutputParser:     "text",
+		RedirectAllowed: func(r argvgate.Redirect) (argvgate.SafeRedirect, error) {
+			return argvgate.SafeRedirectFor(r)
+		},
+	})
+	require.NoError(t, err)
+	h.ex.ArgvGateRegistry = reg
+	_, err = h.ex.Execute(h.ctx, gatedBashRequest(h, "", "probe {{PWNIX_CRED_USER}}", 10))
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrDenied)
+	require.Contains(t, err.Error(), "credential-requiring rules are not supported")
+	require.Empty(t, h.sb.getRunSpecs())
+	approvals, err := h.records.ListApprovals(h.ctx, "", testEngagementID)
+	require.NoError(t, err)
+	require.Empty(t, approvals)
 }
 
 func TestGatedBashNilDependenciesFailClosed(t *testing.T) {

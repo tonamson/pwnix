@@ -54,16 +54,26 @@ func parseCurlTimeout(raw string) error {
 }
 
 func curlHeaderDenied(name string) bool {
-	lower := strings.ToLower(name)
+	lower := strings.ToLower(strings.TrimSpace(name))
 	switch lower {
 	case "host", "te", "trailer", "expect", "upgrade", "connection",
 		"proxy-connection", "content-length", "transfer-encoding",
-		"keep-alive", "forwarded", "x-real-ip":
+		"keep-alive", "forwarded", "x-real-ip", "x-host",
+		"x-http-method", "x-http-method-override", "x-method",
+		"x-method-override", "x-original-method", "x-original-uri",
+		"x-original-url", "x-original-host", "x-override-host",
+		"x-override-url", "x-rewrite-host", "x-rewrite-url",
+		"x-forwarded-host", "x-forwarded-for", "x-forwarded-proto",
+		"x-forwarded-port", "x-forwarded-server", "true-client-ip",
+		"cf-connecting-ip", "x-client-ip":
 		return true
 	}
 	for _, fragment := range []string{
 		"authorization", "cookie", "token", "secret", "key", "auth",
-		"session", "password", "passwd", "x-forwarded",
+		"session", "password", "passwd", "x-forwarded", "x-original",
+		"x-rewrite", "x-override", "x-method", "method-override",
+		"http-method", "original-url", "original-uri", "original-host",
+		"rewrite-url", "override-url", "override-host", "forwarded",
 	} {
 		if strings.Contains(lower, fragment) {
 			return true

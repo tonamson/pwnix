@@ -79,7 +79,9 @@ func validateOpensslX509(argv []string) (ValidatedCommand, error) {
 		case "-noout", "-text", "-subject", "-issuer", "-serial", "-dates",
 			"-fingerprint", "-hash", "-modulus", "-pubkey":
 			continue
-		case "-in", "-CAfile":
+		// x509 deliberately allows no CAfile/trust/engine/provider/pass/write
+		// options; only safe read-only inspection flags are accepted.
+		case "-in":
 			if i+1 >= len(argv) {
 				return ValidatedCommand{}, errors.New("argvgate: openssl x509: option requires a path")
 			}
@@ -88,9 +90,7 @@ func validateOpensslX509(argv []string) (ValidatedCommand, error) {
 			if err := ValidateWorkInputPath(value); err != nil {
 				return ValidatedCommand{}, errors.New("argvgate: openssl x509: input path is not allowed")
 			}
-			if tok == "-in" {
-				hasIn = true
-			}
+			hasIn = true
 		case "-checkend":
 			if i+1 >= len(argv) {
 				return ValidatedCommand{}, errors.New("argvgate: openssl x509: checkend requires a value")
@@ -161,6 +161,9 @@ func validateOpensslSClient(argv []string) (ValidatedCommand, error) {
 			}
 			i++
 			serverName = argv[i]
+			if serverName == "" {
+				return ValidatedCommand{}, errors.New("argvgate: openssl s_client: -servername requires a non-empty hostname")
+			}
 		default:
 			return ValidatedCommand{}, errors.New("argvgate: openssl s_client: option is not allowed")
 		}

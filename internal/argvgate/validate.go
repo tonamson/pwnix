@@ -365,6 +365,23 @@ func sortedUniqueStrings(in []string) []string {
 	return out
 }
 
+func uniqueTargetHosts(targets []string) ([]string, error) {
+	seen := map[string]bool{}
+	hosts := make([]string, 0, len(targets))
+	for _, raw := range targets {
+		target, err := ParseTarget(raw)
+		if err != nil || target.Host == "" {
+			return nil, errors.New("invalid target")
+		}
+		if !seen[target.Host] {
+			seen[target.Host] = true
+			hosts = append(hosts, target.Host)
+		}
+	}
+	sort.Strings(hosts)
+	return hosts, nil
+}
+
 // Gate validates command syntax, closed allowlist rules, env/redirect/pipeline
 // policy, target extraction, scope, risk/approval classification, engagement
 // policy, and network plan; it returns the canonical approval-bound plan.
@@ -461,7 +478,6 @@ func Gate(ctx GateContext, command string, args map[string]any) (GateResult, err
 		effectiveOutputParser = ""
 		effectiveLabProfile   = ""
 		effectiveLabOnly      = false
-		requiresCredentialUse bool
 		persistenceDetected   bool
 		destructiveDetected   bool
 		networkTargets        []Target
@@ -478,6 +494,12 @@ func Gate(ctx GateContext, command string, args map[string]any) (GateResult, err
 		rule, ok := reg.Lookup(name)
 		if !ok {
 			return GateResult{}, gateDeny("command %q is not allowed", name)
+		}
+		// v1 gated_bash has no plan-file credential placeholder staging or
+		// runner-side secret resolution; fail closed rather than accepting a
+		// credential-requiring rule whose secrets would not be staged.
+		if rule.RequiresCredential {
+			return GateResult{}, gateDeny("%s: credential-requiring rules are not supported", name)
 		}
 		if len(seg.Argv) > rule.MaxArgs {
 			return GateResult{}, gateDeny("%s: too many arguments", name)
@@ -517,7 +539,8 @@ func Gate(ctx GateContext, command string, args map[string]any) (GateResult, err
 			return GateResult{}, gateDeny("%s: network command requires an explicit target", name)
 		}
 
-		// Placeholder / credential gating.
+		// Placeholder / credential gating. Credential-requiring rules are
+		// rejected above; placeholders are also rejected for ordinary rules.
 		hasPlaceholder := false
 		for _, arg := range seg.Argv {
 			if containsPlaceholderSyntax(arg) {
@@ -526,13 +549,7 @@ func Gate(ctx GateContext, command string, args map[string]any) (GateResult, err
 			}
 		}
 		if hasPlaceholder {
-			if !rule.RequiresCredential {
-				return GateResult{}, gateDeny("%s: credential placeholders require a credential-enabled rule", name)
-			}
-			if err := validateCredentialPlaceholdersArgv(seg.Argv); err != nil {
-				return GateResult{}, gateDeny("%s: invalid credential placeholder", name)
-			}
-			requiresCredentialUse = true
+			return GateResult{}, gateDeny("%s: credential placeholders require a supported credential rule", name)
 		}
 
 		// Redirects.
@@ -677,9 +694,6 @@ func Gate(ctx GateContext, command string, args map[string]any) (GateResult, err
 			planSegments[i].RequiresApproval = true
 		}
 	}
-	if requiresCredentialUse && !ctx.Manifest.UsesCredentials {
-		return GateResult{}, gateDeny("credential placeholders require uses_credentials manifest")
-	}
 	if riskRank(effectiveRisk) >= riskRank(string(RiskHigh)) || policy.IsDangerousApprovalClass(effectiveApproval) {
 		requiresApproval = true
 	}
@@ -801,18 +815,37 @@ func Gate(ctx GateContext, command string, args map[string]any) (GateResult, err
 		LabProfile:       effectiveLabProfile,
 		LabOnly:          effectiveLabOnly,
 	}
-	targetHostForPolicy := ""
-	if len(allTargets) > 0 {
-		if t, err := ParseTarget(allTargets[0]); err == nil {
-			targetHostForPolicy = t.Host
-		}
+	targetHosts, err := uniqueTargetHosts(allTargets)
+	if err != nil {
+		return GateResult{}, gateDeny("invalid policy target")
+	}
+	if len(targetHosts) == 0 {
+		targetHosts = []string{""}
 	}
 	if len(ctx.Manifest.ActionClasses) > 0 {
 		actionClass, ok := ctx.Manifest.ActionClasses["_default"]
 		if !ok || strings.TrimSpace(actionClass) == "" {
 			return GateResult{}, gateDeny("manifest action_classes has no _default mapping")
 		}
-		decision := policy.EvaluateToolV2(policy.ToolV2Context{
+	}
+	// Legacy policy semantics are always evaluated, and V2 campaign/step-up
+	// policy is evaluated for every unique extracted target host. Deterministic
+	// combine: deny on any target, step-up if any target requires it, otherwise
+	// allow; this prevents multi-target commands from bypassing host-scoped V2
+	// rules when only the first target would match.
+	decision := policy.Evaluate(ctx.Engagement, ctx.Policy, meta, now)
+	switch decision.Kind {
+	case policy.DecisionDeny:
+		return GateResult{}, gateDeny("policy denied: %s", decision.Reason)
+	case policy.DecisionRequireApproval:
+		requiresApproval = true
+	case policy.DecisionAllow:
+		requiresApproval = requiresApproval || meta.RequiresApproval
+	default:
+		return GateResult{}, gateDeny("unknown policy decision")
+	}
+	for _, targetHost := range targetHosts {
+		v2Decision := policy.EvaluateToolV2(policy.ToolV2Context{
 			Tool:             ctx.Manifest.Name,
 			Pack:             ctx.Manifest.Pack,
 			ActionClass:      effectiveApproval,
@@ -824,27 +857,15 @@ func Gate(ctx GateContext, command string, args map[string]any) (GateResult, err
 			RequiresApproval: requiresApproval,
 			Engagement:       ctx.Engagement,
 			Policy:           ctx.Policy,
-			TargetHost:       targetHostForPolicy,
+			TargetHost:       targetHost,
 			Now:              now,
 		})
-		switch decision.Decision {
+		switch v2Decision.Decision {
 		case policy.DecisionDeny:
-			return GateResult{}, gateDeny("policy denied: %s", decision.Reason)
+			return GateResult{}, gateDeny("policy denied: %s", v2Decision.Reason)
 		case policy.DecisionStepUp:
 			requiresApproval = true
 		case policy.DecisionAutoAllow:
-			requiresApproval = requiresApproval || meta.RequiresApproval
-		default:
-			return GateResult{}, gateDeny("unknown policy decision")
-		}
-	} else {
-		decision := policy.Evaluate(ctx.Engagement, ctx.Policy, meta, now)
-		switch decision.Kind {
-		case policy.DecisionDeny:
-			return GateResult{}, gateDeny("policy denied: %s", decision.Reason)
-		case policy.DecisionRequireApproval:
-			requiresApproval = true
-		case policy.DecisionAllow:
 			requiresApproval = requiresApproval || meta.RequiresApproval
 		default:
 			return GateResult{}, gateDeny("unknown policy decision")
