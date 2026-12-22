@@ -268,10 +268,16 @@ func TestListToolsIncludesRunPlaybookSupervisorTool(t *testing.T) {
 func TestListToolsIncludesRegistryInternalToolsAndOmitsEmptyMetadata(t *testing.T) {
 	name := fmt.Sprintf("api_registry_internal_%d", apiToolSeq.Add(1))
 	err := engine.RegisterInternalTool(engine.InternalToolSpec{
-		Name:        name,
-		Description: "registry listed internal tool",
-		Roles:       []string{"recon"},
-		Schema:      json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"value":{"type":"string"}}}`),
+		Name:              name,
+		Description:       "registry listed internal tool",
+		Roles:             []string{"recon"},
+		Schema:            json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"value":{"type":"string"}}}`),
+		GateMode:          engine.GateModeGated,
+		ApprovalKind:      domain.ApprovalKindToolInvocation,
+		TargetExtractor:   engine.NoTargetExtractor(),
+		NetworkMode:       "gateway",
+		CapMetric:         domain.CapMetricActions,
+		PlannerSelectable: false,
 		PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
 			return policy.ToolMeta{
 				Name: name, Pack: policy.PackWebPhase2, Class: policy.ClassActive,

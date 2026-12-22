@@ -31,6 +31,78 @@ type ToolCallOutcome struct {
 	// arguments (for example internal tool query secrets) are never sent back
 	// to a model or persisted.
 	SanitizedArguments string
+	// H6 structured untrusted result protocol fields (additive compatibility
+	// mapping; statuses done|failed|needs_approval|denied remain authoritative).
+	Trust            string
+	ErrorCode        string
+	Retryable        bool
+	Hint             string
+	Truncated        bool
+	ArtifactRefs     []string
+	EvidenceRefs     []string
+	ApprovalRequired bool
+	ApprovalKind     string
+	ApprovalHash     string
+}
+
+func toolOutcomeEnvelopeJSON(outcome ToolCallOutcome) string {
+	trust := strings.TrimSpace(outcome.Trust)
+	if trust == "" {
+		trust = "untrusted"
+	}
+	refs := make([]string, 0, len(outcome.ArtifactRefs)+len(outcome.ArtifactIDs))
+	seen := map[string]bool{}
+	for _, list := range [][]string{outcome.ArtifactRefs, outcome.ArtifactIDs} {
+		for _, raw := range list {
+			v := strings.TrimSpace(raw)
+			if v == "" || seen[v] {
+				continue
+			}
+			seen[v] = true
+			refs = append(refs, v)
+		}
+	}
+	var evidence []string
+	if len(outcome.EvidenceRefs) > 0 {
+		evidence = append([]string(nil), outcome.EvidenceRefs...)
+	}
+	approvalRequired := outcome.ApprovalRequired || outcome.Status == ToolStatusNeedsApproval
+	envelope := struct {
+		Status           string   `json:"status"`
+		Trust            string   `json:"trust"`
+		ErrorCode        string   `json:"error_code,omitempty"`
+		Retryable        bool     `json:"retryable"`
+		Hint             string   `json:"hint,omitempty"`
+		Truncated        bool     `json:"truncated"`
+		ArtifactRefs     []string `json:"artifact_refs,omitempty"`
+		EvidenceRefs     []string `json:"evidence_refs,omitempty"`
+		ApprovalRequired bool     `json:"approval_required"`
+		ApprovalID       string   `json:"approval_id,omitempty"`
+		ApprovalKind     string   `json:"approval_kind,omitempty"`
+		ApprovalHash     string   `json:"approval_hash,omitempty"`
+	}{
+		Status: outcome.Status, Trust: trust, ErrorCode: outcome.ErrorCode,
+		Retryable: outcome.Retryable, Hint: outcome.Hint, Truncated: outcome.Truncated,
+		ArtifactRefs: refs, EvidenceRefs: evidence, ApprovalRequired: approvalRequired,
+	}
+	if approvalRequired || strings.TrimSpace(outcome.ApprovalID) != "" {
+		envelope.ApprovalID = outcome.ApprovalID
+		envelope.ApprovalKind = outcome.ApprovalKind
+		envelope.ApprovalHash = outcome.ApprovalHash
+	}
+	raw, err := json.Marshal(envelope)
+	if err != nil {
+		return "[tool_result_envelope] {\"trust\":\"untrusted\",\"status\":\"failed\",\"retryable\":false,\"truncated\":false,\"approval_required\":false}"
+	}
+	return "[tool_result_envelope] " + string(raw)
+}
+
+func attachToolOutcomeEnvelope(outcome ToolCallOutcome, content string) string {
+	envelope := toolOutcomeEnvelopeJSON(outcome)
+	if content != "" {
+		return envelope + "\n" + content
+	}
+	return envelope
 }
 
 func replaceAssistantToolCallArguments(msg *providers.Message, callID, args string) {
@@ -364,6 +436,10 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 			}
 			assistantMsgIndex := len(messages) - 1
 			for i, call := range res.ToolCalls {
+				if err := ctx.Err(); err != nil {
+					result.Messages = messages
+					return result, err
+				}
 				if req.ExecuteTool == nil {
 					result.Messages = messages
 					return result, fmt.Errorf("worker: no tool executor configured for tool %q", sanitizeToken(call.Name, "unknown"))
@@ -397,7 +473,7 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 					if strings.TrimSpace(msg) == "" {
 						msg = "tool call denied by policy or operator"
 					}
-					output := WrapUntrusted(nonce, "tool_result", msg)
+					output := WrapUntrusted(nonce, "tool_result", attachToolOutcomeEnvelope(outcome, msg))
 					if err := appendMessage(toolResultMessage(call, output, true)); err != nil {
 						return result, err
 					}
@@ -409,7 +485,7 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 					if strings.TrimSpace(outcome.Output) != "" {
 						msg += "\n" + outcome.Output
 					}
-					output := WrapUntrusted(nonce, "tool_result", msg)
+					output := WrapUntrusted(nonce, "tool_result", attachToolOutcomeEnvelope(outcome, msg))
 					if err := appendMessage(toolResultMessage(call, output, true)); err != nil {
 						return result, err
 					}
@@ -425,7 +501,7 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 					if len(outcome.ArtifactIDs) > 0 {
 						content += "\n[artifact_ids: " + strings.Join(outcome.ArtifactIDs, ", ") + "]"
 					}
-					output := WrapUntrusted(nonce, "tool_result", content)
+					output := WrapUntrusted(nonce, "tool_result", attachToolOutcomeEnvelope(outcome, content))
 					if err := appendMessage(toolResultMessage(call, output, outcome.Error != "")); err != nil {
 						return result, err
 					}

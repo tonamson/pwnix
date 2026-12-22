@@ -682,10 +682,16 @@ func buildInternalMatrixEntry(spec InternalToolSpec, source ToolSource, eng *dom
 		risk = "high"
 		requiresApproval = true
 	}
-	operatorOnly := internalToolMatrixOperatorOnly(spec.Name)
-	capMetric := ""
-	if rolesContainAnyWorkerRole(roles) {
+	operatorOnly := spec.OperatorOnly || internalToolMatrixOperatorOnly(spec.Name)
+	capMetric := spec.CapMetric
+	if capMetric == "" && rolesContainAnyWorkerRole(roles) {
 		capMetric = domain.CapMetricActions
+	}
+	plannerSelectable := plannerSelectableFor(roles, risk, approvalClass, operatorOnly, source)
+	if spec.GateMode != "" {
+		// Declared specs make PlannerSelectable explicit; it can only narrow
+		// (never widen) the safety heuristic above.
+		plannerSelectable = spec.PlannerSelectable && plannerSelectableFor(roles, risk, approvalClass, operatorOnly, source)
 	}
 	entry := ToolMatrixEntry{
 		Name:              spec.Name,
@@ -697,7 +703,7 @@ func buildInternalMatrixEntry(spec InternalToolSpec, source ToolSource, eng *dom
 		ApprovalClass:     approvalClass,
 		RequiresApproval:  requiresApproval,
 		OperatorOnly:      operatorOnly,
-		PlannerSelectable: plannerSelectableFor(roles, risk, approvalClass, operatorOnly, source),
+		PlannerSelectable: plannerSelectable,
 		CapMetric:         capMetric,
 	}
 	if metaErr != nil {

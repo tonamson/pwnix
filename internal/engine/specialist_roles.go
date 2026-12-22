@@ -594,6 +594,7 @@ func (e *Engine) denySpecialistRoleTool(ctx context.Context, run *domain.Run, no
 	outcome.Status = agents.ToolStatusDenied
 	outcome.Error = reason
 	outcome.SanitizedArguments = "{}"
+	NormalizeToolOutcome(&outcome, e.effectiveRedactor())
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, toolName, map[string]any{
 		"node_id":   node.ID,
 		"tool_name": toolName,

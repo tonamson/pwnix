@@ -256,10 +256,16 @@ func Specs(exec *Executor) []engine.InternalToolSpec {
 
 func phase3Spec(exec *Executor, name, description string, roles []string, schema json.RawMessage) engine.InternalToolSpec {
 	return engine.InternalToolSpec{
-		Name:        name,
-		Description: description,
-		Roles:       append([]string(nil), roles...),
-		Schema:      schema,
+		Name:              name,
+		Description:       description,
+		Roles:             append([]string(nil), roles...),
+		Schema:            schema,
+		GateMode:          engine.GateModeGated,
+		ApprovalKind:      domain.ApprovalKindToolInvocation,
+		TargetExtractor:   engine.NoTargetExtractor(),
+		NetworkMode:       "lab_isolated",
+		CapMetric:         domain.CapMetricActions,
+		PlannerSelectable: false,
 		Validate: func(raw json.RawMessage) (json.RawMessage, error) {
 			return exec.validateArgs(context.Background(), name, raw)
 		},

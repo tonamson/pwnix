@@ -82,11 +82,21 @@ func sanitizeInternalTestArgs(canonical json.RawMessage, _ domain.Engagement, _ 
 }
 
 func testInternalToolSpec(name string, meta policy.ToolMeta, extra func(string, json.RawMessage, policy.ToolMeta) (string, error), execute func(context.Context, InternalToolRequest) (InternalToolResult, error)) InternalToolSpec {
+	networkMode := meta.NetworkMode
+	if networkMode == "" {
+		networkMode = "research"
+	}
 	return InternalToolSpec{
-		Name:        name,
-		Description: "test internal tool " + name,
-		Roles:       []string{"recon", "analyst"},
-		Schema:      json.RawMessage(internalToolTestSchema),
+		Name:              name,
+		Description:       "test internal tool " + name,
+		Roles:             []string{"recon", "analyst"},
+		Schema:            json.RawMessage(internalToolTestSchema),
+		GateMode:          GateModeGated,
+		ApprovalKind:      domain.ApprovalKindToolInvocation,
+		TargetExtractor:   NoTargetExtractor(),
+		NetworkMode:       networkMode,
+		CapMetric:         domain.CapMetricActions,
+		PlannerSelectable: true,
 		PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
 			m := meta
 			m.Name = name

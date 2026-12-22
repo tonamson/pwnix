@@ -78,6 +78,22 @@ type InternalToolSpec struct {
 	License            string
 	LicenseNote        string
 	AttackTechniqueIDs []string
+
+	// H6 internal-tool gate, approval bridge and matrix metadata. Every
+	// registered spec must declare GateMode; gated specs must declare
+	// TargetExtractor, NetworkMode and CapMetric. ApprovalKind/ApprovalBinding
+	// select the shared approval kind and payload builder. All fields are
+	// additive to preserve existing tools.
+	GateMode               GateMode
+	ApprovalKind           domain.ApprovalKind
+	ApprovalBinding        *ApprovalBinding
+	ApprovalPayloadBuilder func(ctx context.Context, req InternalToolGateRequest, canonicalArgs json.RawMessage) (json.RawMessage, error)
+	BuildApprovalPayload   func(ctx context.Context, req InternalToolGateRequest, canonicalArgs json.RawMessage) (json.RawMessage, error)
+	TargetExtractor        TargetExtractor
+	NetworkMode            string
+	CapMetric              string
+	OperatorOnly           bool
+	PlannerSelectable      bool
 }
 
 // InternalToolRequest is the execution context passed to an internal tool.
@@ -89,12 +105,17 @@ type InternalToolRequest struct {
 	ToolName      string
 	CanonicalArgs string
 	ApprovalID    string
+	// Server-held approval proof passed only in-process (never JSON args).
+	ApprovalGrant *ApprovalGrant
+	// CredentialRefs are staged credential reference IDs (never raw secrets).
+	CredentialRefs []string
 }
 
 // InternalToolResult is the output of an internal tool execution.
 type InternalToolResult struct {
 	Output      string
 	ArtifactIDs []string
+	EvidenceIDs []string
 }
 
 var (
@@ -143,6 +164,9 @@ func RegisterInternalTool(spec InternalToolSpec) error {
 	}
 	if err := validateInternalToolSchema(spec.Schema); err != nil {
 		return fmt.Errorf("engine: internal tool %q schema: %w", spec.Name, err)
+	}
+	if err := ValidateInternalToolGateMetadata(spec); err != nil {
+		return err
 	}
 	if spec.PolicyMeta == nil && spec.PolicyMetaContext == nil {
 		return fmt.Errorf("engine: internal tool %q PolicyMeta is required", spec.Name)
@@ -213,8 +237,10 @@ func ListInternalTools(role string) []InternalToolSpec {
 	internalToolsMu.RLock()
 	out := make([]InternalToolSpec, 0, len(internalToolsRegistry))
 	for _, spec := range internalToolsRegistry {
-		if role != "" && !internalToolAllowsRole(spec.Roles, role) {
-			continue
+		if role != "" {
+			if spec.OperatorOnly || !internalToolAllowsRole(spec.Roles, role) {
+				continue
+			}
 		}
 		out = append(out, cloneInternalToolSpec(spec))
 	}
@@ -229,6 +255,9 @@ func InternalToolSpecsForRole(role string) []providers.ToolSpec {
 	specs := ListInternalTools(role)
 	out := make([]providers.ToolSpec, 0, len(specs))
 	for _, spec := range specs {
+		if spec.OperatorOnly {
+			continue
+		}
 		var schema json.RawMessage
 		if len(spec.Schema) > 0 {
 			schema = append(json.RawMessage(nil), spec.Schema...)
@@ -260,6 +289,10 @@ func cloneInternalToolSpec(spec InternalToolSpec) InternalToolSpec {
 		ids := make([]string, len(spec.AttackTechniqueIDs))
 		copy(ids, spec.AttackTechniqueIDs)
 		spec.AttackTechniqueIDs = ids
+	}
+	if spec.ApprovalBinding != nil {
+		binding := *spec.ApprovalBinding
+		spec.ApprovalBinding = &binding
 	}
 	return spec
 }
@@ -403,7 +436,14 @@ func computeInternalApprovalHashContext(ctx context.Context, spec InternalToolSp
 		},
 		Extra: extra,
 	}
-	hash, err := approval.ComputeInvocationHash(string(domain.ApprovalKindToolInvocation), payload)
+	kind := domain.ApprovalKindToolInvocation
+	if resolved, err := resolveInternalToolApprovalBinding(spec); err == nil && resolved.Kind != "" {
+		kind = resolved.Kind
+	}
+	if kind != domain.ApprovalKindToolInvocation {
+		extra["approval_kind"] = string(kind)
+	}
+	hash, err := approval.ComputeInvocationHash(string(kind), payload)
 	if err != nil {
 		return "", fmt.Errorf("engine: compute internal approval hash: %w", err)
 	}
@@ -438,10 +478,16 @@ var supervisorToolsRegistered sync.Once
 func registerSupervisorInternalTools() {
 	supervisorToolsRegistered.Do(func() {
 		_ = RegisterInternalTool(InternalToolSpec{
-			Name:        agents.ToolRunPlaybook,
-			Description: "Start an enabled ATT&CK playbook for an engagement (supervisor orchestration; creates a run, never executes sandbox tools directly).",
-			Roles:       []string{agents.RoleSupervisor},
-			Schema:      json.RawMessage(runPlaybookInternalSchema),
+			Name:              agents.ToolRunPlaybook,
+			Description:       "Start an enabled ATT&CK playbook for an engagement (supervisor orchestration; creates a run, never executes sandbox tools directly).",
+			Roles:             []string{agents.RoleSupervisor},
+			Schema:            json.RawMessage(runPlaybookInternalSchema),
+			GateMode:          GateModeGated,
+			ApprovalKind:      domain.ApprovalKindToolInvocation,
+			TargetExtractor:   NoTargetExtractor(),
+			NetworkMode:       "local",
+			CapMetric:         domain.CapMetricActions,
+			PlannerSelectable: false,
 			PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
 				return policy.ToolMeta{
 					Name:          agents.ToolRunPlaybook,
@@ -661,13 +707,20 @@ func registerBuiltinInternalTools() {
 	for _, base := range inteltools.List() {
 		ispec := base
 		name := ispec.Name
+		targetExtractor, gateMode, networkMode, capMetric, plannerSelectable := builtinIntelToolGateMeta(name)
 		err := RegisterInternalTool(InternalToolSpec{
-			Name:        name,
-			Description: ispec.Description,
-			Roles:       append([]string(nil), ispec.AllowedRoles...),
-			Schema:      append(json.RawMessage(nil), ispec.InputSchema...),
-			PolicyMeta:  func(json.RawMessage) (policy.ToolMeta, error) { return ispec.PolicyMeta(), nil },
-			Validate:    func(raw json.RawMessage) (json.RawMessage, error) { return inteltools.ValidateArgs(name, raw) },
+			Name:              name,
+			Description:       ispec.Description,
+			Roles:             append([]string(nil), ispec.AllowedRoles...),
+			Schema:            append(json.RawMessage(nil), ispec.InputSchema...),
+			GateMode:          gateMode,
+			ApprovalKind:      domain.ApprovalKindToolInvocation,
+			TargetExtractor:   targetExtractor,
+			NetworkMode:       networkMode,
+			CapMetric:         capMetric,
+			PlannerSelectable: plannerSelectable,
+			PolicyMeta:        func(json.RawMessage) (policy.ToolMeta, error) { return ispec.PolicyMeta(), nil },
+			Validate:          func(raw json.RawMessage) (json.RawMessage, error) { return inteltools.ValidateArgs(name, raw) },
 			Sanitize: func(canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error) {
 				return inteltools.SanitizeArgsForExecution(name, canonical, eng, scopeRules, redactor)
 			},
@@ -682,13 +735,19 @@ func registerBuiltinInternalTools() {
 	for _, base := range kbtools.List() {
 		kspec := base
 		name := kspec.Name
+		gateMode, networkMode, capMetric, _, plannerSelectable := builtinReadonlyToolGateMeta()
 		err := RegisterInternalTool(InternalToolSpec{
-			Name:        name,
-			Description: kspec.Description,
-			Roles:       append([]string(nil), kspec.AllowedRoles...),
-			Schema:      append(json.RawMessage(nil), kspec.InputSchema...),
-			PolicyMeta:  func(json.RawMessage) (policy.ToolMeta, error) { return kspec.PolicyMeta(), nil },
-			Validate:    func(raw json.RawMessage) (json.RawMessage, error) { return kbtools.ValidateArgs(name, raw) },
+			Name:              name,
+			Description:       kspec.Description,
+			Roles:             append([]string(nil), kspec.AllowedRoles...),
+			Schema:            append(json.RawMessage(nil), kspec.InputSchema...),
+			GateMode:          gateMode,
+			ApprovalKind:      domain.ApprovalKindToolInvocation,
+			NetworkMode:       networkMode,
+			CapMetric:         capMetric,
+			PlannerSelectable: plannerSelectable,
+			PolicyMeta:        func(json.RawMessage) (policy.ToolMeta, error) { return kspec.PolicyMeta(), nil },
+			Validate:          func(raw json.RawMessage) (json.RawMessage, error) { return kbtools.ValidateArgs(name, raw) },
 			Sanitize: func(canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error) {
 				return kbtools.SanitizeArgsForExecution(name, canonical, redactor)
 			},
@@ -703,13 +762,19 @@ func registerBuiltinInternalTools() {
 	for _, base := range attackkb.List() {
 		aspec := base
 		name := aspec.Name
+		gateMode, networkMode, capMetric, _, plannerSelectable := builtinReadonlyToolGateMeta()
 		err := RegisterInternalTool(InternalToolSpec{
-			Name:        name,
-			Description: aspec.Description,
-			Roles:       append([]string(nil), aspec.AllowedRoles...),
-			Schema:      append(json.RawMessage(nil), aspec.InputSchema...),
-			PolicyMeta:  func(json.RawMessage) (policy.ToolMeta, error) { return aspec.PolicyMeta(), nil },
-			Validate:    func(raw json.RawMessage) (json.RawMessage, error) { return attackkb.ValidateArgs(name, raw) },
+			Name:              name,
+			Description:       aspec.Description,
+			Roles:             append([]string(nil), aspec.AllowedRoles...),
+			Schema:            append(json.RawMessage(nil), aspec.InputSchema...),
+			GateMode:          gateMode,
+			ApprovalKind:      domain.ApprovalKindToolInvocation,
+			NetworkMode:       networkMode,
+			CapMetric:         capMetric,
+			PlannerSelectable: plannerSelectable,
+			PolicyMeta:        func(json.RawMessage) (policy.ToolMeta, error) { return aspec.PolicyMeta(), nil },
+			Validate:          func(raw json.RawMessage) (json.RawMessage, error) { return attackkb.ValidateArgs(name, raw) },
 			Sanitize: func(canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error) {
 				return attackkb.SanitizeArgsForExecution(name, canonical, redactor)
 			},
@@ -734,15 +799,22 @@ func registerResearchInternalTools() {
 		for _, base := range researchtools.AllSpecs() {
 			spec := base
 			name := spec.Name
+			targetExtractor, gateMode, networkMode, capMetric, plannerSelectable := builtinResearchToolGateMeta(name)
 			err := RegisterInternalTool(InternalToolSpec{
-				Name:             name,
-				Description:      spec.Description,
-				Roles:            append([]string(nil), spec.AllowedRoles...),
-				AllowedRoles:     append([]string(nil), spec.AllowedRoles...),
-				Schema:           append(json.RawMessage(nil), spec.InputSchema...),
-				RequiresApproval: spec.RequiresApproval,
-				PolicyMeta:       func(json.RawMessage) (policy.ToolMeta, error) { return spec.PolicyMeta(), nil },
-				Validate:         func(raw json.RawMessage) (json.RawMessage, error) { return researchtools.ValidateArgs(name, raw) },
+				Name:              name,
+				Description:       spec.Description,
+				Roles:             append([]string(nil), spec.AllowedRoles...),
+				AllowedRoles:      append([]string(nil), spec.AllowedRoles...),
+				Schema:            append(json.RawMessage(nil), spec.InputSchema...),
+				GateMode:          gateMode,
+				ApprovalKind:      domain.ApprovalKindToolInvocation,
+				TargetExtractor:   targetExtractor,
+				NetworkMode:       networkMode,
+				CapMetric:         capMetric,
+				PlannerSelectable: plannerSelectable,
+				RequiresApproval:  spec.RequiresApproval,
+				PolicyMeta:        func(json.RawMessage) (policy.ToolMeta, error) { return spec.PolicyMeta(), nil },
+				Validate:          func(raw json.RawMessage) (json.RawMessage, error) { return researchtools.ValidateArgs(name, raw) },
 				Sanitize: func(canonical json.RawMessage, _ domain.Engagement, _ []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error) {
 					var vr *vault.Redactor
 					if r, ok := redactor.(*vault.Redactor); ok {

@@ -212,11 +212,16 @@ func u4ReadPolicyMeta(name string) (policy.ToolMeta, error) {
 
 func reportStatusSpec() InternalToolSpec {
 	return InternalToolSpec{
-		Name:         ToolReportStatus,
-		Description:  "Read bounded, engagement-scoped U4 report run metadata status (profile, language, status, input hash, document presence). Read-only local control-plane tool; no raw report/artifact/evidence content and no secrets.",
-		Roles:        []string{"reporter"},
-		AllowedRoles: []string{"reporter"},
-		Schema:       json.RawMessage(u4ReportStatusSchema),
+		Name:              ToolReportStatus,
+		Description:       "Read bounded, engagement-scoped U4 report run metadata status (profile, language, status, input hash, document presence). Read-only local control-plane tool; no raw report/artifact/evidence content and no secrets.",
+		Roles:             []string{"reporter"},
+		AllowedRoles:      []string{"reporter"},
+		Schema:            json.RawMessage(u4ReportStatusSchema),
+		GateMode:          GateModeReadonlyLocal,
+		ApprovalKind:      domain.ApprovalKindToolInvocation,
+		NetworkMode:       "local",
+		CapMetric:         "",
+		PlannerSelectable: true,
 		PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
 			return u4ReadPolicyMeta(ToolReportStatus)
 		},
@@ -228,11 +233,16 @@ func reportStatusSpec() InternalToolSpec {
 
 func pocPackageStatusSpec() InternalToolSpec {
 	return InternalToolSpec{
-		Name:         ToolPOCPackageStatus,
-		Description:  "Read bounded, engagement-scoped U4 PoC package metadata status (finding/poc ids, status, manifest hash, entrypoint, language, artifact presence). Read-only local control-plane tool; no raw PoC/artifact/evidence content and no secrets.",
-		Roles:        []string{"exploit", "verifier", "reporter"},
-		AllowedRoles: []string{"exploit", "verifier", "reporter"},
-		Schema:       json.RawMessage(u4POCPackageStatusSchema),
+		Name:              ToolPOCPackageStatus,
+		Description:       "Read bounded, engagement-scoped U4 PoC package metadata status (finding/poc ids, status, manifest hash, entrypoint, language, artifact presence). Read-only local control-plane tool; no raw PoC/artifact/evidence content and no secrets.",
+		Roles:             []string{"exploit", "verifier", "reporter"},
+		AllowedRoles:      []string{"exploit", "verifier", "reporter"},
+		Schema:            json.RawMessage(u4POCPackageStatusSchema),
+		GateMode:          GateModeReadonlyLocal,
+		ApprovalKind:      domain.ApprovalKindToolInvocation,
+		NetworkMode:       "local",
+		CapMetric:         "",
+		PlannerSelectable: true,
 		PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
 			return u4ReadPolicyMeta(ToolPOCPackageStatus)
 		},

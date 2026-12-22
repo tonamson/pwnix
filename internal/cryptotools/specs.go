@@ -813,6 +813,7 @@ func cryptoToolDescription(name string) string {
 
 func cryptoToolSpec(name string, resolve func() *Executor) engine.InternalToolSpec {
 	roles := cryptoToolRoles(name)
+	plannerSelectable := name == ToolKeyScan || name == ToolWalletInspect || name == ToolSweepVerify || name == ToolCapabilityProbe
 	return engine.InternalToolSpec{
 		Name:                 name,
 		Description:          cryptoToolDescription(name),
@@ -821,6 +822,12 @@ func cryptoToolSpec(name string, resolve func() *Executor) engine.InternalToolSp
 		Schema:               cryptoToolSchema(name),
 		AdditionalProperties: false,
 		RequiresApproval:     cryptoToolRequiresApproval(name),
+		GateMode:             engine.GateModeGated,
+		ApprovalKind:         domain.ApprovalKindToolInvocation,
+		TargetExtractor:      engine.NoTargetExtractor(),
+		NetworkMode:          "local",
+		CapMetric:            domain.CapMetricActions,
+		PlannerSelectable:    plannerSelectable,
 		PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
 			return cryptoToolPolicyMeta(name)
 		},

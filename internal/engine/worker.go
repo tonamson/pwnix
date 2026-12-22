@@ -577,14 +577,26 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	_ = nonce
 	var outcome agents.ToolCallOutcome
 	outcome.SanitizedArguments = "{}"
+	outcome.Trust = ToolResultTrustUntrusted
+	if err := ctx.Err(); err != nil {
+		return outcome, err
+	}
 	if operatorOnlyAgentToolDenied(call.Name) {
 		outcome.Status = agents.ToolStatusDenied
 		outcome.Error = "operator-only action is not agent-callable"
+		NormalizeToolOutcome(&outcome, e.effectiveRedactor())
 		return outcome, nil
 	}
 	spec, ok := lookupInternalTool(call.Name)
 	if !ok {
 		return outcome, fmt.Errorf("engine: unknown internal tool %q", call.Name)
+	}
+	if spec.OperatorOnly {
+		outcome.Status = agents.ToolStatusDenied
+		outcome.Error = "operator-only action is not agent-callable"
+		outcome.ErrorCode = "operator_only"
+		outcome.Hint = "operator-only actions require the operator API"
+		return outcome, nil
 	}
 	toolCtx := withInternalToolCallInfo(withInternalToolExecutors(ctx, e), run.ID, node.ID)
 	callPayload := map[string]any{
@@ -598,6 +610,7 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		return outcome, err
 	}
 	finish := func(invocationID, errText string) (agents.ToolCallOutcome, error) {
+		NormalizeToolOutcome(&outcome, e.effectiveRedactor())
 		aid := approvalID
 		if outcome.ApprovalID != "" {
 			aid = outcome.ApprovalID
@@ -608,13 +621,13 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		return outcome, nil
 	}
 	deny := func(msg string) (agents.ToolCallOutcome, error) {
-		msg = inteltools.RedactText(msg)
+		msg = redactOutcomeText(e.effectiveRedactor(), msg)
 		outcome.Status = agents.ToolStatusDenied
 		outcome.Error = msg
 		return finish("", msg)
 	}
 	fail := func(msg string) (agents.ToolCallOutcome, error) {
-		msg = inteltools.RedactText(msg)
+		msg = redactOutcomeText(e.effectiveRedactor(), msg)
 		outcome.Status = agents.ToolStatusFailed
 		outcome.Error = msg
 		outcome.Output = internalErrorOutput(call.Name, msg)
@@ -646,14 +659,23 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	if err != nil {
 		return outcome, fmt.Errorf("engine: load scope rules for internal tool call: %w", err)
 	}
+	rateRules, err := e.Store.ListRateLimitRules(ctx)
+	if err != nil {
+		return outcome, fmt.Errorf("engine: load rate limit rules for internal tool call: %w", err)
+	}
+	var rateSettings domain.RateLimitSettings
+	if rs, rerr := e.Store.GetRateLimitSettings(ctx); rerr != nil {
+		if !errors.Is(rerr, store.ErrNotFound) {
+			return outcome, fmt.Errorf("engine: load rate limit settings for internal tool call: %w", rerr)
+		}
+	} else if rs != nil {
+		rateSettings = *rs
+	}
 	canonicalArgs, serr := internalToolSanitizeArgsContext(toolCtx, spec, canonicalArgs, *eng, scopeRules, nil)
 	if serr != nil {
 		outcome.SanitizedArguments = "{}"
 		return fail(fmt.Sprintf("invalid arguments for %s: %v", call.Name, serr))
 	}
-	// Re-validate the sanitized canonical args so any call that can be
-	// approved also passes re-validation on resume (secrets can expand up to
-	// maxLength constraints). Raw input was already validated above.
 	if validatedArgs, verr := internalToolValidateArgsContext(toolCtx, spec, canonicalArgs); verr != nil {
 		outcome.SanitizedArguments = "{}"
 		return fail(fmt.Sprintf("invalid arguments for %s after sanitization: %v", call.Name, verr))
@@ -667,58 +689,65 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		return fail(fmt.Sprintf("invalid tool policy metadata for %s: %v", call.Name, merr))
 	}
 	now := e.now()
-	var decision policy.Decision
-	if internalToolIsControlPlaneRead(spec.Name) {
-		// Read-only control-plane view tools (worker catalog and U4 status
-		// reads) must not depend on the engagement pack allowlist; they still
-		// enforce engagement authorization and per-engagement scope in Execute.
-		if !eng.Authorized(now) {
-			decision = policy.Decision{
-				Kind:   policy.DecisionDeny,
-				Reason: "engagement is not active or is outside its authorized validity window",
-			}
-		} else {
-			decision = policy.Decision{Kind: policy.DecisionAllow, Reason: "control-plane read-only tool catalog"}
-		}
-	} else {
-		decision = policy.Evaluate(*eng, pol, meta, now)
+	gateReq := InternalToolGateRequest{
+		Engagement:        *eng,
+		Policy:            pol,
+		ScopeRules:        scopeRules,
+		RateRules:         rateRules,
+		RateSettings:      rateSettings,
+		RunID:             run.ID,
+		NodeID:            node.ID,
+		Role:              node.AgentRole,
+		Args:              canonicalArgs,
+		Spec:              spec,
+		Meta:              meta,
+		ActionsReserved:   true,
+		ForceEffectChecks: approved,
 	}
-	switch decision.Kind {
-	case policy.DecisionDeny:
-		return deny(decision.Reason)
-	case policy.DecisionAllow, policy.DecisionRequireApproval:
-	default:
-		return deny(fmt.Sprintf("unknown policy decision %q", decision.Kind))
+	gateRes, gateErr := e.internalToolGate().Authorize(toolCtx, gateReq)
+	if gateErr != nil {
+		return fail(fmt.Sprintf("internal tool gate for %s failed: %v", call.Name, gateErr))
+	}
+	if gateRes.Meta.Name != "" {
+		meta = gateRes.Meta
+	}
+	if !gateRes.Allowed {
+		outcome.ErrorCode = gateRes.ErrorCode
+		outcome.Retryable = gateRes.Retryable
+		outcome.Hint = gateRes.Hint
+		return deny(gateRes.Reason)
 	}
 
 	if approved {
-		inv, denial, aerr := e.claimInternalApprovedInvocation(toolCtx, run, node, spec, meta, call.Name, string(canonicalArgs), approvalID, now)
+		plan, perr := buildInternalToolApprovalPlan(toolCtx, spec, gateReq, canonicalArgs, meta)
+		if perr != nil {
+			return fail(perr.Error())
+		}
+		inv, grant, denial, aerr := e.claimInternalApprovedInvocation(toolCtx, run, node, spec, meta, call.Name, string(canonicalArgs), approvalID, plan, now)
 		if aerr != nil {
 			return outcome, aerr
 		}
 		if denial != "" {
 			return deny(denial)
 		}
-		return e.runInternalToolExecution(toolCtx, run, node, spec, call.Name, string(canonicalArgs), inv, approvalID, &outcome, finish)
+		execCtx := toolCtx
+		if grant != nil {
+			execCtx = WithApprovalGrant(execCtx, *grant)
+		}
+		return e.runInternalToolExecution(execCtx, run, node, spec, call.Name, string(canonicalArgs), inv, approvalID, grant, gateRes.CredentialRefs, &outcome, finish)
 	}
 
-	if decision.Kind == policy.DecisionRequireApproval {
-		hash, herr := computeInternalApprovalHashContext(toolCtx, spec, run.EngagementID, call.Name, canonicalArgs, meta)
-		if herr != nil {
-			return fail(fmt.Sprintf("approval hash for %s failed: %v", call.Name, herr))
+	if gateRes.RequiresApproval || gateRes.Decision == GateDecisionRequireApproval {
+		plan, perr := buildInternalToolApprovalPlan(toolCtx, spec, gateReq, canonicalArgs, meta)
+		if perr != nil {
+			return fail(perr.Error())
 		}
-		proposedJSON, merr := internalToolProposedActionJSON(toolCtx, spec, call.Name, canonicalArgs, meta)
-		if merr != nil {
-			return fail(fmt.Sprintf("approval preview for %s failed: %v", call.Name, merr))
-		}
-		// Reuse a pending approval for the same node/tool/args instead of
-		// creating duplicate pending rows while an operator decision is pending.
 		if existing, lerr := e.Store.ListApprovalsByRun(ctx, run.ID); lerr != nil {
 			return outcome, fmt.Errorf("engine: list approvals for reuse: %w", lerr)
 		} else {
 			for i := range existing {
 				a := existing[i]
-				if a.Status != domain.ApprovalPending || a.NodeID != node.ID || a.InvocationHash != hash || strings.TrimSpace(a.ToolInvocationID) == "" {
+				if a.Status != domain.ApprovalPending || a.NodeID != node.ID || a.InvocationHash != plan.Hash || a.ApprovalKind != plan.Kind || strings.TrimSpace(a.ToolInvocationID) == "" {
 					continue
 				}
 				invPtr, ierr := e.Store.GetToolInvocation(ctx, a.ToolInvocationID)
@@ -728,6 +757,9 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 				if invPtr.RunID == run.ID && invPtr.NodeID == node.ID && invPtr.ToolName == call.Name && invPtr.ArgsJSON == string(canonicalArgs) {
 					outcome.Status = agents.ToolStatusNeedsApproval
 					outcome.ApprovalID = a.ID
+					outcome.ApprovalRequired = true
+					outcome.ApprovalKind = string(plan.Kind)
+					outcome.ApprovalHash = plan.Hash
 					return finish(invPtr.ID, "")
 				}
 			}
@@ -743,11 +775,17 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 			NormalizedArgvJSON:    "[]",
 			Status:                domain.InvocationNeedsApproval,
 			Risk:                  meta.Risk,
-			ScopeCheckJSON:        `{"allowed":true,"reason":"internal tool handled in control plane; sandbox scope rules not applied"}`,
+			ScopeCheckJSON:        gateRes.ScopeCheckJSON,
 			ApprovalID:            newApprovalID,
-			RateLimitSnapshotJSON: "{}",
+			RateLimitSnapshotJSON: gateRes.RateLimitSnapshotJSON,
 			CreatedAt:             now,
 			UpdatedAt:             now,
+		}
+		if inv.ScopeCheckJSON == "" {
+			inv.ScopeCheckJSON = `{"allowed":true,"reason":"internal tool handled in control plane; sandbox scope rules not applied"}`
+		}
+		if inv.RateLimitSnapshotJSON == "" {
+			inv.RateLimitSnapshotJSON = "{}"
 		}
 		if err := e.Store.CreateToolInvocation(ctx, inv); err != nil {
 			return outcome, fmt.Errorf("engine: create internal tool invocation: %w", err)
@@ -762,16 +800,16 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		created, rerr := svc.Request(ctx, approval.RequestInput{
 			ID:                 newApprovalID,
 			EngagementID:       run.EngagementID,
-			ApprovalKind:       domain.ApprovalKindToolInvocation,
+			ApprovalKind:       plan.Kind,
 			RunID:              run.ID,
 			NodeID:             node.ID,
 			ToolInvocationID:   invID,
 			Description:        fmt.Sprintf("%s tool %s: %s", meta.Risk, spec.Name, spec.Description),
 			Risk:               meta.Risk,
-			ProposedActionJSON: string(proposedJSON),
-			InvocationHash:     hash,
+			ProposedActionJSON: string(plan.ProposedActionJSON),
+			InvocationHash:     plan.Hash,
 			RequestedAt:        now,
-			ExpiresAt:          now.Add(toolexec.ApprovalTTL),
+			ExpiresAt:          now.Add(approval.DefaultExpiry(plan.Kind)),
 		})
 		if rerr != nil {
 			inv.Status = domain.InvocationFailed
@@ -781,9 +819,21 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		}
 		outcome.Status = agents.ToolStatusNeedsApproval
 		outcome.ApprovalID = created.ID
+		outcome.ApprovalRequired = true
+		outcome.ApprovalKind = string(plan.Kind)
+		outcome.ApprovalHash = plan.Hash
 		return finish(invID, "")
 	}
 
+	dupDenied, dupKey := e.toolLoopGuardDenies(toolCtx, run, node, call.Name, string(canonicalArgs))
+	if dupDenied {
+		outcome.Status = agents.ToolStatusDenied
+		outcome.Error = "duplicate tool call on unchanged state"
+		outcome.ErrorCode = "duplicate_tool_call"
+		outcome.Retryable = false
+		outcome.Hint = "change arguments or wait for durable state to change"
+		return finish("", outcome.Error)
+	}
 	inv := domain.ToolInvocation{
 		ID:                    uuid.NewString(),
 		RunID:                 run.ID,
@@ -793,103 +843,135 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		NormalizedArgvJSON:    "[]",
 		Status:                domain.InvocationApproved,
 		Risk:                  meta.Risk,
-		ScopeCheckJSON:        `{"allowed":true,"reason":"internal tool handled in control plane; sandbox scope rules not applied"}`,
-		RateLimitSnapshotJSON: "{}",
+		ScopeCheckJSON:        gateRes.ScopeCheckJSON,
+		RateLimitSnapshotJSON: gateRes.RateLimitSnapshotJSON,
 		CreatedAt:             now,
 		UpdatedAt:             now,
+	}
+	if inv.ScopeCheckJSON == "" {
+		inv.ScopeCheckJSON = `{"allowed":true,"reason":"internal tool handled in control plane; sandbox scope rules not applied"}`
+	}
+	if inv.RateLimitSnapshotJSON == "" {
+		inv.RateLimitSnapshotJSON = "{}"
 	}
 	if err := e.Store.CreateToolInvocation(ctx, inv); err != nil {
 		return outcome, fmt.Errorf("engine: create internal tool invocation: %w", err)
 	}
-	return e.runInternalToolExecution(ctx, run, node, spec, call.Name, string(canonicalArgs), inv, approvalID, &outcome, finish)
+	resOutcome, execErr := e.runInternalToolExecution(toolCtx, run, node, spec, call.Name, string(canonicalArgs), inv, approvalID, nil, gateRes.CredentialRefs, &outcome, finish)
+	if execErr == nil && (resOutcome.Status == agents.ToolStatusDone || resOutcome.Status == agents.ToolStatusFailed) {
+		e.toolLoopGuardRecord(dupKey)
+	}
+	return resOutcome, execErr
 }
 
-func (e *Engine) claimInternalApprovedInvocation(ctx context.Context, run *domain.Run, node *domain.Node, spec InternalToolSpec, meta policy.ToolMeta, toolName, canonicalArgs, approvalID string, now time.Time) (domain.ToolInvocation, string, error) {
+func (e *Engine) claimInternalApprovedInvocation(
+	ctx context.Context,
+	run *domain.Run,
+	node *domain.Node,
+	spec InternalToolSpec,
+	meta policy.ToolMeta,
+	toolName, canonicalArgs, approvalID string,
+	plan internalToolApprovalPlan,
+	now time.Time,
+) (domain.ToolInvocation, *ApprovalGrant, string, error) {
 	var zero domain.ToolInvocation
 	approvalID = strings.TrimSpace(approvalID)
 	if approvalID == "" {
-		return zero, "approval id is required for an approved internal tool call", nil
+		return zero, nil, "approval id is required for an approved internal tool call", nil
 	}
 	apr, err := e.Store.GetApproval(ctx, approvalID)
 	if errors.Is(err, store.ErrNotFound) {
-		return zero, fmt.Sprintf("approval %q not found", approvalID), nil
+		return zero, nil, fmt.Sprintf("approval %q not found", approvalID), nil
 	}
 	if err != nil {
-		return zero, "", fmt.Errorf("engine: load approval: %w", err)
+		return zero, nil, "", fmt.Errorf("engine: load approval: %w", err)
 	}
 	if apr.Status != domain.ApprovalApproved {
 		if apr.Status == domain.ApprovalExpired {
-			return zero, fmt.Sprintf("approval %q expired", approvalID), nil
+			return zero, nil, fmt.Sprintf("approval %q expired", approvalID), nil
 		}
-		return zero, fmt.Sprintf("approval %q is %s", approvalID, apr.Status), nil
+		return zero, nil, fmt.Sprintf("approval %q is %s", approvalID, apr.Status), nil
+	}
+	if apr.ApprovalKind != plan.Kind {
+		return zero, nil, fmt.Sprintf("approval %q kind %s does not match invocation", approvalID, apr.ApprovalKind), nil
+	}
+	if apr.EngagementID != run.EngagementID {
+		return zero, nil, fmt.Sprintf("approval %q belongs to another engagement", approvalID), nil
 	}
 	if apr.RunID != run.ID {
-		return zero, fmt.Sprintf("approval %q belongs to run %q", approvalID, apr.RunID), nil
+		return zero, nil, fmt.Sprintf("approval %q belongs to run %q", approvalID, apr.RunID), nil
 	}
 	if apr.NodeID != node.ID {
-		return zero, fmt.Sprintf("approval %q belongs to node %q", approvalID, apr.NodeID), nil
+		return zero, nil, fmt.Sprintf("approval %q belongs to node %q", approvalID, apr.NodeID), nil
 	}
-	expectedHash, hashErr := computeInternalApprovalHashContext(ctx, spec, run.EngagementID, toolName, json.RawMessage(canonicalArgs), meta)
-	if hashErr != nil {
-		return zero, fmt.Sprintf("approval %q hash validation failed", approvalID), nil
+	if expectedHash, hashCanonical := expectedInternalApprovalHashFromContext(ctx); strings.TrimSpace(expectedHash) != "" {
+		if apr.InvocationHash != expectedHash || (hashCanonical && expectedHash != plan.Hash) {
+			return zero, nil, fmt.Sprintf("approval %q does not match invocation", approvalID), nil
+		}
 	}
-	if apr.InvocationHash != expectedHash {
-		return zero, fmt.Sprintf("approval %q does not match invocation", approvalID), nil
+	if apr.InvocationHash != plan.Hash {
+		return zero, nil, fmt.Sprintf("approval %q does not match invocation", approvalID), nil
 	}
 	if !now.Before(apr.ExpiresAt) {
-		return zero, fmt.Sprintf("approval %q expired", approvalID), nil
+		return zero, nil, fmt.Sprintf("approval %q expired", approvalID), nil
+	}
+	if !apr.ConsumedAt.IsZero() || strings.TrimSpace(apr.ConsumedRef) != "" {
+		return zero, nil, fmt.Sprintf("approval %q was already used or consumed", approvalID), nil
 	}
 	if strings.TrimSpace(apr.ToolInvocationID) == "" {
-		return zero, fmt.Sprintf("approval %q has no linked invocation", approvalID), nil
+		return zero, nil, fmt.Sprintf("approval %q has no linked invocation", approvalID), nil
 	}
 	invPtr, err := e.Store.GetToolInvocation(ctx, apr.ToolInvocationID)
 	if errors.Is(err, store.ErrNotFound) {
-		return zero, fmt.Sprintf("approval %q linked invocation not found", approvalID), nil
+		return zero, nil, fmt.Sprintf("approval %q linked invocation not found", approvalID), nil
 	}
 	if err != nil {
-		return zero, "", fmt.Errorf("engine: load linked invocation: %w", err)
+		return zero, nil, "", fmt.Errorf("engine: load linked invocation: %w", err)
 	}
 	inv := *invPtr
 	if inv.RunID != run.ID || inv.NodeID != node.ID {
-		return zero, "linked invocation does not belong to this run/node", nil
+		return zero, nil, "linked invocation does not belong to this run/node", nil
 	}
-	if inv.ToolName != toolName {
-		return zero, "linked invocation tool does not match approval", nil
+	if inv.ToolName != toolName || inv.ArgsJSON != canonicalArgs {
+		return zero, nil, "linked invocation does not match approval tool/args", nil
 	}
 	if inv.ApprovalID != "" && inv.ApprovalID != apr.ID {
-		return zero, "linked invocation is linked to another approval", nil
+		return zero, nil, "linked invocation is linked to another approval", nil
 	}
 	if inv.Status != domain.InvocationNeedsApproval {
-		return zero, fmt.Sprintf("approval %q was already used or invocation is %s", approvalID, inv.Status), nil
+		return zero, nil, fmt.Sprintf("approval %q was already used or invocation is %s", approvalID, inv.Status), nil
 	}
-	svc := e.effectiveApprovals()
-	if svc == nil {
-		return zero, "", errors.New("engine: approval service is not configured")
-	}
-	if _, cerr := svc.Consume(ctx, apr.ID, expectedHash, "engine", "invocation:"+inv.ID); cerr != nil {
-		switch {
-		case errors.Is(cerr, approval.ErrApprovalConsumed):
-			return zero, fmt.Sprintf("approval %q was already used or consumed", approvalID), nil
-		case errors.Is(cerr, approval.ErrApprovalExpired):
-			return zero, fmt.Sprintf("approval %q expired", approvalID), nil
-		case errors.Is(cerr, approval.ErrApprovalHashMismatch):
-			return zero, fmt.Sprintf("approval %q does not match invocation", approvalID), nil
-		case errors.Is(cerr, approval.ErrApprovalInvalid):
-			return zero, fmt.Sprintf("approval %q is invalid", approvalID), nil
-		default:
-			return zero, "", fmt.Errorf("engine: consume approval %q: %w", apr.ID, cerr)
+	if plan.Consumer == ApprovalConsumerEngine {
+		svc := e.effectiveApprovals()
+		if svc == nil {
+			return zero, nil, "", errors.New("engine: approval service is not configured")
+		}
+		if _, cerr := svc.Consume(ctx, apr.ID, plan.Hash, "engine", "invocation:"+inv.ID); cerr != nil {
+			switch {
+			case errors.Is(cerr, approval.ErrApprovalConsumed):
+				return zero, nil, fmt.Sprintf("approval %q was already used or consumed", approvalID), nil
+			case errors.Is(cerr, approval.ErrApprovalExpired):
+				return zero, nil, fmt.Sprintf("approval %q expired", approvalID), nil
+			case errors.Is(cerr, approval.ErrApprovalHashMismatch):
+				return zero, nil, fmt.Sprintf("approval %q does not match invocation", approvalID), nil
+			case errors.Is(cerr, approval.ErrApprovalInvalid):
+				return zero, nil, fmt.Sprintf("approval %q is invalid", approvalID), nil
+			default:
+				return zero, nil, "", fmt.Errorf("engine: consume approval %q: %w", apr.ID, cerr)
+			}
 		}
 	}
 	claimed, err := e.Store.ClaimToolInvocation(ctx, inv.ID, domain.InvocationNeedsApproval, domain.InvocationApproved, now)
 	if err != nil {
-		return zero, "", fmt.Errorf("engine: claim internal invocation approved: %w", err)
+		return zero, nil, "", fmt.Errorf("engine: claim internal invocation approved: %w", err)
 	}
 	if !claimed {
-		return zero, fmt.Sprintf("approval %q invocation was already claimed", approvalID), nil
+		return zero, nil, fmt.Sprintf("approval %q invocation was already claimed", approvalID), nil
 	}
 	inv.Status = domain.InvocationApproved
 	inv.UpdatedAt = now
-	return inv, "", nil
+	grant := approvalGrantFor(apr, plan.Kind, plan.Hash, run.ID, node.ID)
+	return inv, grant, "", nil
 }
 
 func (e *Engine) runInternalToolExecution(
@@ -900,6 +982,8 @@ func (e *Engine) runInternalToolExecution(
 	toolName, canonicalArgs string,
 	inv domain.ToolInvocation,
 	approvalID string,
+	grant *ApprovalGrant,
+	credentialRefs []string,
 	outcome *agents.ToolCallOutcome,
 	finish func(invocationID, errText string) (agents.ToolCallOutcome, error),
 ) (agents.ToolCallOutcome, error) {
@@ -909,14 +993,20 @@ func (e *Engine) runInternalToolExecution(
 	if err := e.Store.UpdateToolInvocation(ctx, inv); err != nil {
 		return *outcome, fmt.Errorf("engine: mark internal tool invocation running: %w", err)
 	}
-	res, execErr := e.executeRegisteredInternalTool(ctx, spec, InternalToolRequest{
-		EngagementID:  run.EngagementID,
-		RunID:         run.ID,
-		NodeID:        node.ID,
-		Role:          node.AgentRole,
-		ToolName:      toolName,
-		CanonicalArgs: canonicalArgs,
-		ApprovalID:    approvalID,
+	execCtx := ctx
+	if grant != nil {
+		execCtx = WithApprovalGrant(execCtx, *grant)
+	}
+	res, execErr := e.executeRegisteredInternalTool(execCtx, spec, InternalToolRequest{
+		EngagementID:   run.EngagementID,
+		RunID:          run.ID,
+		NodeID:         node.ID,
+		Role:           node.AgentRole,
+		ToolName:       toolName,
+		CanonicalArgs:  canonicalArgs,
+		ApprovalID:     approvalID,
+		ApprovalGrant:  grant,
+		CredentialRefs: append([]string(nil), credentialRefs...),
 	})
 	output := res.Output
 	artifactIDs := res.ArtifactIDs
@@ -926,7 +1016,23 @@ func (e *Engine) runInternalToolExecution(
 		inv.DurationMS = int(d / time.Millisecond)
 	}
 	if execErr != nil {
-		msg := inteltools.RedactText(execErr.Error())
+		if cerr := ctx.Err(); cerr != nil {
+			inv.Status = domain.InvocationInterrupted
+			inv.UpdatedAt = e.now()
+			_ = e.Store.UpdateToolInvocation(context.WithoutCancel(ctx), inv)
+			msg := redactOutcomeText(e.effectiveRedactor(), cerr.Error())
+			outcome.Status = agents.ToolStatusFailed
+			outcome.Error = msg
+			outcome.ErrorCode = "canceled"
+			outcome.Retryable = false
+			outcome.Hint = "tool execution was canceled"
+			outcome.Output = internalErrorOutput(toolName, msg)
+			NormalizeToolOutcome(outcome, e.effectiveRedactor())
+			outcome.Status = agents.ToolStatusFailed
+			outcome.Error = msg
+			return *outcome, cerr
+		}
+		msg := redactOutcomeText(e.effectiveRedactor(), execErr.Error())
 		if strings.TrimSpace(msg) == "" {
 			msg = "internal tool failed"
 		}
@@ -947,8 +1053,19 @@ func (e *Engine) runInternalToolExecution(
 		return *outcome, fmt.Errorf("engine: update internal tool invocation: %w", err)
 	}
 	outcome.Status = agents.ToolStatusDone
-	outcome.Output = inteltools.RedactAndCap(output, maxInternalToolOutputBytes)
-	outcome.ArtifactIDs = append([]string(nil), artifactIDs...)
+	if err := e.finalizeInternalToolSuccess(ctx, run.ID, toolName, res, outcome); err != nil {
+		msg := redactOutcomeText(e.effectiveRedactor(), err.Error())
+		inv.Status = domain.InvocationFailed
+		inv.UpdatedAt = e.now()
+		_ = e.Store.UpdateToolInvocation(ctx, inv)
+		outcome.Status = agents.ToolStatusFailed
+		outcome.Error = msg
+		outcome.Output = internalErrorOutput(toolName, msg)
+		return finish(inv.ID, msg)
+	}
+	if len(outcome.ArtifactIDs) > 0 {
+		inv.StdoutArtifactID = outcome.ArtifactIDs[0]
+	}
 	if err := e.appendObservedTechFromInternalTool(ctx, run.ID, node.ID, toolName, canonicalArgs); err != nil {
 		return *outcome, err
 	}
@@ -968,6 +1085,14 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 		outcome.Status = agents.ToolStatusDenied
 		outcome.Error = "operator-only action is not agent-callable"
 		outcome.SanitizedArguments = "{}"
+		NormalizeToolOutcome(&outcome, e.effectiveRedactor())
+		return outcome, nil
+	}
+	if spec, ok := LookupInternalTool(call.Name); ok && spec.OperatorOnly {
+		outcome.Status = agents.ToolStatusDenied
+		outcome.Error = "operator-only action is not agent-callable"
+		outcome.SanitizedArguments = "{}"
+		NormalizeToolOutcome(&outcome, e.effectiveRedactor())
 		return outcome, nil
 	}
 	if err := e.validateSpecialistToolCall(ctx, run, node, call); err != nil {
@@ -1010,6 +1135,32 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 			return e.denyPlaybookTool(ctx, run, node, call.Name, "cleanup_plan_missing: persistence/destructive action has no declared cleanup plan")
 		}
 	}
+	guardDenied, guardKey := e.toolLoopGuardDenies(ctx, run, node, call.Name, canonicalToolCallArgs(call.Arguments))
+	if guardDenied {
+		outcome.Status = agents.ToolStatusDenied
+		outcome.Error = "duplicate tool call on unchanged state"
+		outcome.ErrorCode = "duplicate_tool_call"
+		outcome.Retryable = false
+		outcome.Hint = "change arguments or wait for durable state to change"
+		outcome.SanitizedArguments = "{}"
+		NormalizeToolOutcome(&outcome, e.effectiveRedactor())
+		if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_call", domain.EventActorTool, call.Name, map[string]any{
+			"node_id":   node.ID,
+			"tool_name": call.Name,
+		}); err != nil {
+			return outcome, err
+		}
+		payload := map[string]any{
+			"node_id":    node.ID,
+			"tool_name":  call.Name,
+			"status":     outcome.Status,
+			"error_code": outcome.ErrorCode,
+		}
+		if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, call.Name, payload); err != nil {
+			return outcome, err
+		}
+		return outcome, nil
+	}
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_call", domain.EventActorTool, call.Name, map[string]any{
 		"node_id":   node.ID,
 		"tool_name": call.Name,
@@ -1017,6 +1168,9 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 		return outcome, err
 	}
 	res, execErr := e.Tools.Execute(ctx, req)
+	if execErr != nil && ctx.Err() != nil {
+		return outcome, ctx.Err()
+	}
 	if execErr != nil {
 		var apprErr *toolexec.ApprovalRequiredError
 		switch {
@@ -1055,12 +1209,19 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 			}
 		}
 	}
+	e.applyManifestToolResultProtocol(ctx, run.ID, call.Name, &outcome)
+	if outcome.Status == agents.ToolStatusDone || outcome.Status == agents.ToolStatusFailed {
+		e.toolLoopGuardRecord(guardKey)
+	}
 	payload := map[string]any{
 		"node_id":       node.ID,
 		"tool_name":     call.Name,
 		"status":        outcome.Status,
 		"invocation_id": res.Invocation.ID,
 		"approval_id":   outcome.ApprovalID,
+	}
+	if outcome.ErrorCode != "" {
+		payload["error_code"] = outcome.ErrorCode
 	}
 	if execErr != nil {
 		payload["error"] = truncateRunes(execErr.Error(), maxEventTextRunes)
@@ -1096,6 +1257,14 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 		outcome.Status = agents.ToolStatusDenied
 		outcome.Error = "operator-only action is not agent-callable"
 		outcome.SanitizedArguments = "{}"
+		NormalizeToolOutcome(&outcome, e.effectiveRedactor())
+		return outcome, nil
+	}
+	if spec, ok := LookupInternalTool(call.Name); ok && spec.OperatorOnly {
+		outcome.Status = agents.ToolStatusDenied
+		outcome.Error = "operator-only action is not agent-callable"
+		outcome.SanitizedArguments = "{}"
+		NormalizeToolOutcome(&outcome, e.effectiveRedactor())
 		return outcome, nil
 	}
 	if err := e.validateSpecialistToolCall(ctx, run, node, call); err != nil {
@@ -1116,7 +1285,11 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 		return outcome, err
 	}
 	if e.isInternalTool(call.Name) {
-		return e.executeInternalToolCall(ctx, run, node, call, "", approvalID, true)
+		toolCtx := ctx
+		if strings.TrimSpace(expectedHash) != "" || hashCanonical {
+			toolCtx = withExpectedInternalApprovalHash(ctx, expectedHash, hashCanonical)
+		}
+		return e.executeInternalToolCall(toolCtx, run, node, call, "", approvalID, true)
 	}
 	if e.Tools == nil {
 		return outcome, errors.New("engine: tool runner is not configured")
@@ -1160,6 +1333,9 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 		return outcome, err
 	}
 	res, execErr := e.Tools.Execute(ctx, req)
+	if execErr != nil && ctx.Err() != nil {
+		return outcome, ctx.Err()
+	}
 	if execErr != nil {
 		var apprErr *toolexec.ApprovalRequiredError
 		switch {
@@ -1191,12 +1367,16 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 			}
 		}
 	}
+	e.applyManifestToolResultProtocol(ctx, run.ID, call.Name, &outcome)
 	payload := map[string]any{
 		"node_id":       node.ID,
 		"tool_name":     call.Name,
 		"status":        outcome.Status,
 		"invocation_id": res.Invocation.ID,
 		"approval_id":   approval.ID,
+	}
+	if outcome.ErrorCode != "" {
+		payload["error_code"] = outcome.ErrorCode
 	}
 	if execErr != nil {
 		payload["error"] = truncateRunes(execErr.Error(), maxEventTextRunes)
@@ -1222,46 +1402,12 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 // toolResultMessageFromOutcome mirrors the agents worker tool_result message
 // format so persisted manual results are indistinguishable from live ones.
 func toolResultMessageFromOutcome(call providers.ToolCall, outcome agents.ToolCallOutcome, nonce string) providers.Message {
-	var content string
-	isError := false
-	switch outcome.Status {
-	case agents.ToolStatusDenied:
-		msg := outcome.Error
-		if strings.TrimSpace(msg) == "" {
-			msg = "tool call denied by policy or operator"
-		}
-		content = agents.WrapUntrusted(nonce, "tool_result", msg)
-		isError = true
-	case agents.ToolStatusFailed:
-		msg := outcome.Error
-		if strings.TrimSpace(msg) == "" {
-			msg = "tool call failed"
-		}
-		if strings.TrimSpace(outcome.Output) != "" {
-			msg += "\n" + outcome.Output
-		}
-		content = agents.WrapUntrusted(nonce, "tool_result", msg)
-		isError = true
-	default:
-		content = outcome.Output
-		if outcome.Error != "" {
-			if content != "" {
-				content = "error: " + outcome.Error + "\n" + content
-			} else {
-				content = "error: " + outcome.Error
-			}
-		}
-		if len(outcome.ArtifactIDs) > 0 {
-			content += "\n[artifact_ids: " + strings.Join(outcome.ArtifactIDs, ", ") + "]"
-		}
-		content = agents.WrapUntrusted(nonce, "tool_result", content)
-		isError = outcome.Error != ""
-	}
+	content, isError := renderToolResultContent(outcome)
 	return providers.Message{Role: providers.RoleTool, Content: []providers.ContentPart{{
 		Type:       "tool_result",
 		ToolCallID: call.ID,
 		ToolName:   call.Name,
-		Output:     content,
+		Output:     agents.WrapUntrusted(nonce, "tool_result", content),
 		IsError:    isError,
 	}}}
 }
