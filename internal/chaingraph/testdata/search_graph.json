@@ -1,0 +1,80 @@
+{
+  "engagement_id": "eng-search",
+  "run_id": "run-search",
+  "nodes": [
+    {
+      "finding_id": "f-a",
+      "engagement_id": "eng-search",
+      "run_id": "run-search",
+      "title": "Open redirect on login",
+      "severity": "low",
+      "status": "verified",
+      "asset_ids": ["asset-web"],
+      "technique_ids": ["T1046"],
+      "cwe_ids": ["CWE-601"],
+      "cve_ids": [],
+      "evidence_ids": ["ev-a"]
+    },
+    {
+      "finding_id": "f-b",
+      "engagement_id": "eng-search",
+      "run_id": "run-search",
+      "title": "Stored XSS in profile",
+      "severity": "medium",
+      "status": "verified",
+      "asset_ids": ["asset-web"],
+      "technique_ids": ["T1059.001"],
+      "cwe_ids": ["CWE-79"],
+      "cve_ids": [],
+      "evidence_ids": ["ev-b"]
+    },
+    {
+      "finding_id": "f-c",
+      "engagement_id": "eng-search",
+      "run_id": "run-search",
+      "title": "Session token theft",
+      "severity": "high",
+      "status": "candidate",
+      "asset_ids": ["asset-api"],
+      "technique_ids": ["T1530"],
+      "cwe_ids": ["CWE-79"],
+      "cve_ids": [],
+      "evidence_ids": ["ev-c", "ev-shared"]
+    },
+    {
+      "finding_id": "f-d",
+      "engagement_id": "eng-search",
+      "run_id": "run-search",
+      "title": "Isolated SQL note",
+      "severity": "info",
+      "status": "candidate",
+      "asset_ids": ["asset-db"],
+      "technique_ids": [],
+      "cwe_ids": ["CWE-89"],
+      "cve_ids": [],
+      "evidence_ids": []
+    },
+    {
+      "finding_id": "f-e",
+      "engagement_id": "eng-search",
+      "run_id": "run-search",
+      "title": "Admin takeover",
+      "severity": "critical",
+      "status": "verified",
+      "asset_ids": ["asset-api"],
+      "technique_ids": ["T1558.003"],
+      "cwe_ids": ["CWE-79"],
+      "cve_ids": [],
+      "evidence_ids": ["ev-e", "ev-shared"]
+    }
+  ],
+  "edges": [
+    {"from_finding_id": "f-a", "to_finding_id": "f-b", "kind": "shared_asset"},
+    {"from_finding_id": "f-b", "to_finding_id": "f-c", "kind": "technique_precedes"},
+    {"from_finding_id": "f-b", "to_finding_id": "f-c", "kind": "same_cwe"},
+    {"from_finding_id": "f-b", "to_finding_id": "f-e", "kind": "same_cwe"},
+    {"from_finding_id": "f-c", "to_finding_id": "f-e", "kind": "shared_asset"},
+    {"from_finding_id": "f-c", "to_finding_id": "f-e", "kind": "same_cwe"},
+    {"from_finding_id": "f-c", "to_finding_id": "f-e", "kind": "explicit_evidence"}
+  ]
+}
