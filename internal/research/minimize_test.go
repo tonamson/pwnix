@@ -221,7 +221,38 @@ func TestCrashMinimizationBoundedAndCap(t *testing.T) {
 		require.Equal(t, domain.FuzzCrashStatusNew, reloaded.Status)
 		require.Contains(t, reloaded.TriageJSON, `"reason":"oracle_unavailable"`)
 		require.NotEmpty(t, env.eventsByKind("research_crash_triaged", env.engID))
-		require.NotEmpty(t, env.eventsByKind("research_tool_unavailable", env.engID))
+		require.Len(t, env.eventsByKind("research_tool_unavailable", env.engID), 1)
+	})
+
+	t.Run("production_oracle_unavailable_emits_single_tool_event", func(t *testing.T) {
+		env := newFuzzTestEnv(t)
+		asset := env.seedFuzzAsset("fuzz-min-unavail", "parser.go", "package fixture\n\nfunc Parse(data []byte) int { return len(data) }\n")
+		harness := env.generateHarness(asset.ID, "Parse", "go_fuzz")
+		campaign := domain.FuzzCampaign{
+			ID: "campaign-prod-unavail", EngagementID: env.engID, NodeID: "node-prod-unavail",
+			TargetSourceID: asset.ID, HarnessArtifactID: harness.ArtifactID,
+			Engine: domain.FuzzEngineGoFuzz, Status: domain.FuzzCampaignStatusCompleted,
+			BudgetJSON:   `{"fuzz_time_seconds":10,"cpus":1,"memory_bytes":67108864,"max_crashes":10,"max_input_bytes":1048576}`,
+			CoverageJSON: "{}", CreatedAt: env.base.now, UpdatedAt: env.base.now,
+		}
+		require.NoError(t, env.st.CreateFuzzCampaign(env.ctx, campaign))
+		t.Setenv("PWNIX_FUZZ_IMAGE_GO", "")
+		svc := &CrashService{
+			Store: env.st, Artifacts: env.arts, Redactor: env.redactor,
+			Runner: env.runner, Availability: env.avail, Caps: env.caps, Now: env.svc.Now,
+		}
+		crash, created, err := svc.IngestCrash(env.ctx, CrashInput{
+			CampaignID: campaign.ID, EngagementID: env.engID,
+			Input: []byte("MAGIC-INPUT"), RawStack: crashTestStackA, FaultType: "heap-buffer-overflow",
+		})
+		require.NoError(t, err)
+		require.True(t, created)
+
+		result, err := svc.Minimize(env.ctx, crash.ID)
+		require.ErrorIs(t, err, ErrToolUnavailable)
+		require.NotNil(t, result)
+		require.Equal(t, "oracle_unavailable", result.Reason)
+		require.Len(t, env.events("research_tool_unavailable"), 1)
 	})
 
 	t.Run("actions_cap_exceeded_returns_err_cap_reached_no_artifact", func(t *testing.T) {
@@ -288,7 +319,7 @@ func TestCrashMinimizationBoundedAndCap(t *testing.T) {
 		require.True(t, foundTimeBox)
 	})
 
-	t.Run("deadline_during_oracle_trial_returns_err_cap_reached_and_event", func(t *testing.T) {
+	t.Run("deadline_during_oracle_trial_reports_internal_deadline_without_fake_cap", func(t *testing.T) {
 		env, svc, campaign := newCrashTestEnv(t, `{"max_actions":100}`)
 		oracle := &crashTestOracle{fn: func(ctx context.Context, input []byte, call int) (bool, string, error) {
 			return false, "", context.DeadlineExceeded
@@ -308,7 +339,12 @@ func TestCrashMinimizationBoundedAndCap(t *testing.T) {
 		require.Equal(t, artifactCountBefore, len(env.artifactRecords()))
 		reloaded := findCrashRow(t, env, campaign.ID, crash.ID)
 		require.Empty(t, reloaded.MinimizedInputArtifactID)
-		require.NotEmpty(t, env.eventsByKind("cap_reached", env.engID))
+		require.Contains(t, reloaded.TriageJSON, `"reason":"deadline"`)
+		require.Empty(t, env.eventsByKind("cap_reached", env.engID), "no time_box cap configured: internal deadline must not fake cap_reached")
+		evs := env.eventsByKind("research_crash_triaged", env.engID)
+		require.Len(t, evs, 1)
+		payload := decodeCrashEventPayload(t, evs[0])
+		require.Equal(t, "deadline", payload["reason"])
 	})
 
 	t.Run("oracle_error_does_not_leak_secret_or_create_artifact", func(t *testing.T) {

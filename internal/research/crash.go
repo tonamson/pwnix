@@ -38,8 +38,6 @@ const (
 	MaxCrashFrames = 8
 	// MaxCrashFrameRunes bounds one normalized frame string.
 	MaxCrashFrameRunes = 256
-	// MaxCrashFaultTypeRunes bounds a normalized fault type token.
-	MaxCrashFaultTypeRunes = 64
 	// MaxCrashReasonRunes bounds a triage/minimization reason label.
 	MaxCrashReasonRunes = 120
 	// MaxCrashAdvisoryRootCauseBytes bounds advisory root_cause text.
@@ -607,17 +605,10 @@ func normalizeFaultType(raw string) string {
 		CrashFaultOOM, CrashFaultCrash:
 		return s
 	}
-	var b strings.Builder
-	for _, r := range s {
-		if r < 0x20 || r == 0x7f {
-			continue
-		}
-		if b.Len() >= MaxCrashFaultTypeRunes {
-			break
-		}
-		b.WriteRune(r)
-	}
-	return strings.Trim(b.String(), "-")
+	// Caller-supplied fault types are untrusted metadata. Only canonical
+	// fault-class tokens are ever persisted or used in hash normalization;
+	// arbitrary text (including possible secret material) is discarded.
+	return ""
 }
 
 func resolveCrashFaultType(explicit, stackClass string) string {
@@ -887,7 +878,18 @@ func (s *CrashService) IngestCrash(ctx context.Context, in CrashInput) (*domain.
 	rawStack := truncateUTF8Bytes(in.RawStack, MaxCrashStackBytes)
 	info := normalizeCrashStack(rawStack, in.FaultType)
 	faultType := resolveCrashFaultType(in.FaultType, info.FaultClass)
-	stackHashValue := stackHash(rawStack, faultType)
+	faultType = normalizeFaultType(faultType)
+	if faultType == "" {
+		faultType = CrashFaultCrash
+	}
+	// Preserve the documented empty-stack fallback when the caller supplied a
+	// non-canonical/secret fault token: stackHash normalizes it away and falls
+	// back to the safe literal instead of hashing raw caller text.
+	hashFaultType := in.FaultType
+	if info.Signature != "" || len(info.Frames) > 0 {
+		hashFaultType = faultType
+	}
+	stackHashValue := stackHash(rawStack, hashFaultType)
 
 	summarySource := rawStack
 	if strings.TrimSpace(summarySource) == "" {
@@ -1126,6 +1128,11 @@ func (s *CrashService) Triage(ctx context.Context, crashID string, opts TriageOp
 		return errors.New("research: crash triage JSON exceeds size bound")
 	}
 	now := s.nowUTC()
+	origStatus := crash.Status
+	origTriage := crash.TriageJSON
+	origMinimized := crash.MinimizedInputArtifactID
+	origFinding := crash.FindingID
+	origUpdated := crash.UpdatedAt
 	crash.Status = target
 	crash.TriageJSON = string(encoded)
 	crash.UpdatedAt = now
@@ -1133,11 +1140,16 @@ func (s *CrashService) Triage(ctx context.Context, crashID string, opts TriageOp
 		return err
 	}
 	runID := s.crashRunID(ctx, campaign)
-	return s.appendCrashEvent(ctx, "research_crash_triaged", crash.EngagementID, runID, campaign.NodeID,
+	eventErr := s.appendCrashEvent(ctx, "research_crash_triaged", crash.EngagementID, runID, campaign.NodeID,
 		crashTriageEventPayload{
 			CrashID: crash.ID, CampaignID: crash.CampaignID, EngagementID: crash.EngagementID,
 			StackHash: crash.StackHash, Status: string(target),
 		})
+	if eventErr != nil {
+		restoreErr := s.restoreFuzzCrashState(ctx, crash.ID, origStatus, origTriage, origMinimized, origFinding, origUpdated)
+		return errors.Join(eventErr, restoreErr)
+	}
+	return nil
 }
 
 func encodeCrashStringArray(values []string, redactor *vault.Redactor, maxRunes int) (string, error) {
@@ -1156,6 +1168,12 @@ func encodeCrashStringArray(values []string, redactor *vault.Redactor, maxRunes 
 }
 
 func buildCrashFindingMetadata(draftMeta string, crash *domain.FuzzCrash, triage crashTriageRecord, redactor *vault.Redactor) (string, error) {
+	const maxFindingMetadataBytes = 64 << 10
+	// Enforce the size bound before redaction/JSON parsing so an oversized
+	// untrusted draft cannot allocate/parse unbounded metadata.
+	if len(draftMeta) > maxFindingMetadataBytes {
+		return "", fmt.Errorf("research: finding metadata exceeds %d bytes", maxFindingMetadataBytes)
+	}
 	meta := map[string]any{}
 	trimmed := strings.TrimSpace(draftMeta)
 	if trimmed != "" && trimmed != "{}" {
@@ -1241,6 +1259,55 @@ func (s *CrashService) createCrashEvidence(ctx context.Context, crash *domain.Fu
 	return nil
 }
 
+func (s *CrashService) validateAffectedAssetIDs(ctx context.Context, engagementID string, ids []string) error {
+	if len(ids) > 100 {
+		return errors.New("research: too many affected asset ids")
+	}
+	seen := map[string]bool{}
+	for _, raw := range ids {
+		id := strings.TrimSpace(raw)
+		if id == "" || id != raw || len(id) > 256 || hasControlRune(id) {
+			return errors.New("research: invalid affected asset id")
+		}
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		owned := false
+		asset, err := s.Store.GetAsset(ctx, id)
+		if err == nil && asset != nil && asset.EngagementID == engagementID {
+			owned = true
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return err
+		}
+		if !owned {
+			src, srcErr := s.Store.GetSourceAsset(ctx, id)
+			if srcErr == nil && src != nil && src.EngagementID == engagementID {
+				owned = true
+			} else if srcErr != nil && !errors.Is(srcErr, store.ErrNotFound) {
+				return srcErr
+			}
+		}
+		if !owned {
+			return fmt.Errorf("%w: affected asset is missing or outside engagement", ErrScopeDenied)
+		}
+	}
+	return nil
+}
+
+func formatCrashTime(t time.Time) string {
+	return t.UTC().Format(crashTimeLayout)
+}
+
+func (s *CrashService) restoreFuzzCrashState(ctx context.Context, crashID string, status domain.FuzzCrashStatus, triageJSON, minimizedArtifactID, findingID string, updatedAt time.Time) error {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, err := s.Store.DB().ExecContext(cleanupCtx,
+		`UPDATE fuzz_crashes SET status=?, triage_json=?, minimized_input_artifact_id=?, finding_id=?, updated_at=? WHERE id=?`,
+		string(status), triageJSON, minimizedArtifactID, findingID, formatCrashTime(updatedAt), crashID)
+	return err
+}
+
 func (s *CrashService) compensateFinding(ctx context.Context, findingID string) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
@@ -1299,6 +1366,12 @@ func (s *CrashService) ConvertToFinding(ctx context.Context, crashID string, req
 		faultClass = CrashFaultCrash
 	}
 	draft := req.FindingDraft
+	if math.IsNaN(draft.Confidence) || math.IsInf(draft.Confidence, 0) || draft.Confidence < 0 || draft.Confidence > 1 {
+		return nil, errors.New("research: finding draft confidence must be between 0 and 1")
+	}
+	if err := s.validateAffectedAssetIDs(ctx, crash.EngagementID, draft.AffectedAssetIDs); err != nil {
+		return nil, err
+	}
 	title := sanitizeCrashLabel(draft.Title, redactor, 240)
 	if title == "" {
 		title = sanitizeCrashLabel("Fuzz crash: "+faultClass, redactor, 240)
@@ -1399,6 +1472,11 @@ func (s *CrashService) ConvertToFinding(ctx context.Context, crashID string, req
 			return rollback(err)
 		}
 	}
+	origStatus := crash.Status
+	origTriage := crash.TriageJSON
+	origMinimized := crash.MinimizedInputArtifactID
+	origFinding := crash.FindingID
+	origUpdated := crash.UpdatedAt
 	crash.Status = domain.FuzzCrashStatusConvertedFinding
 	crash.FindingID = finding.ID
 	crash.UpdatedAt = now
@@ -1410,7 +1488,9 @@ func (s *CrashService) ConvertToFinding(ctx context.Context, crashID string, req
 		CampaignID: crash.CampaignID, EngagementID: crash.EngagementID,
 	}
 	if err := s.appendCrashEvent(ctx, "finding_candidate", crash.EngagementID, runID, nodeID, payload); err != nil {
-		return nil, err
+		restoreErr := s.restoreFuzzCrashState(ctx, crash.ID, origStatus, origTriage, origMinimized, origFinding, origUpdated)
+		s.compensateFinding(ctx, finding.ID)
+		return nil, errors.Join(err, restoreErr)
 	}
 	created, err := s.Store.GetFinding(ctx, finding.ID)
 	if err != nil {

@@ -69,18 +69,18 @@ type minimizeEventPayload struct {
 func crashFaultClassForCrash(crash *domain.FuzzCrash) string {
 	rec, err := loadCrashTriageRecord(crash.TriageJSON)
 	if err == nil {
-		if rec.FaultClass != "" {
-			return rec.FaultClass
+		if fc := normalizeFaultType(rec.FaultClass); validCrashFaultClass(fc) {
+			return fc
 		}
 		if rec.FaultType != "" {
 			if fc := classifyCrashFault(rec.FaultType + "\n" + rec.Summary); fc != "" && fc != CrashFaultCrash {
 				return fc
 			}
-			if ft := normalizeFaultType(rec.FaultType); ft != "" {
+			if ft := normalizeFaultType(rec.FaultType); validCrashFaultClass(ft) {
 				return ft
 			}
 		}
-		if fc := classifyCrashFault(rec.Summary); fc != "" {
+		if fc := classifyCrashFault(rec.Summary); fc != "" && validCrashFaultClass(fc) {
 			return fc
 		}
 	}
@@ -208,7 +208,9 @@ func (s *CrashService) Minimize(ctx context.Context, crashID string) (*Minimized
 	handleTrialError := func(trialErr error) (*MinimizedResult, error) {
 		switch {
 		case errors.Is(trialErr, errMinimizeDeadline):
-			s.recordMinimizeDeadlineCap(ctx, crash, campaign, runID, timeBoxMinutes)
+			if timeBoxMinutes > 0 && ctx.Err() == nil && deadlineCtx.Err() == context.DeadlineExceeded {
+				s.recordMinimizeDeadlineCap(ctx, crash, campaign, runID, timeBoxMinutes)
+			}
 			res, recErr := s.recordMinimizeFailure(ctx, crash, campaign, runID, len(input), "deadline", nil)
 			capErr := fmt.Errorf("%w: minimization deadline exceeded: %w", ErrCapReached, context.DeadlineExceeded)
 			if recErr != nil {
@@ -369,6 +371,11 @@ func (s *CrashService) Minimize(ctx context.Context, crashID string) (*Minimized
 		_, _ = s.Artifacts.DeleteIfUnreferenced(ctx, art.ID)
 		return nil, errors.New("research: crash triage JSON exceeds size bound")
 	}
+	origStatus := crash.Status
+	origTriage := crash.TriageJSON
+	origMinimized := crash.MinimizedInputArtifactID
+	origFinding := crash.FindingID
+	origUpdated := crash.UpdatedAt
 	statusBefore := crash.Status
 	now := s.nowUTC()
 	crash.MinimizedInputArtifactID = art.ID
@@ -391,7 +398,11 @@ func (s *CrashService) Minimize(ctx context.Context, crashID string) (*Minimized
 		OriginalSize: len(input), MinimizedSize: len(minimized), Reproduced: true,
 	}
 	if err := s.appendCrashEvent(ctx, "research_crash_triaged", crash.EngagementID, runID, campaign.NodeID, payload); err != nil {
-		return result, err
+		restoreErr := s.restoreFuzzCrashState(ctx, crash.ID, origStatus, origTriage, origMinimized, origFinding, origUpdated)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_, delErr := s.Artifacts.DeleteIfUnreferenced(cleanupCtx, art.ID)
+		cancel()
+		return nil, errors.Join(err, restoreErr, delErr)
 	}
 	return result, nil
 }
@@ -447,17 +458,11 @@ func crashOutputMatches(output, stackHashValue, faultClass string) bool {
 }
 
 func (s *CrashService) recordMinimizeDeadlineCap(ctx context.Context, crash *domain.FuzzCrash, campaign *domain.FuzzCampaign, runID string, timeBoxMinutes int) {
-	if s == nil || s.Caps == nil {
+	if s == nil || s.Caps == nil || timeBoxMinutes <= 0 {
 		return
 	}
-	limit := timeBoxMinutes
-	value := timeBoxMinutes
-	if limit <= 0 {
-		limit = 1
-		value = 1
-	}
 	evCtx := context.WithoutCancel(ctx)
-	_ = s.Caps.appendCapReached(evCtx, crash.EngagementID, runID, campaign.NodeID, domain.CapMetricTimeBox, limit, value)
+	_ = s.Caps.appendCapReached(evCtx, crash.EngagementID, runID, campaign.NodeID, domain.CapMetricTimeBox, timeBoxMinutes, timeBoxMinutes)
 }
 
 func (s *CrashService) recordMinimizeFailure(ctx context.Context, crash *domain.FuzzCrash, campaign *domain.FuzzCampaign, runID string, originalSize int, reason string, cause error) (*MinimizedResult, error) {
@@ -507,9 +512,8 @@ func (s *CrashService) recordMinimizeFailure(ctx context.Context, crash *domain.
 
 func (s *CrashService) finishMinimizeUnavailable(ctx context.Context, crash *domain.FuzzCrash, campaign *domain.FuzzCampaign, runID string, originalSize int, cause error) (*MinimizedResult, error) {
 	reason := "oracle_unavailable"
-	if errors.Is(cause, ErrToolUnavailable) {
-		_ = AppendToolUnavailableEvent(context.WithoutCancel(ctx), s.Store, crash.EngagementID, runID, "minimizer_oracle", reason)
-	}
+	// The production oracle already emits research_tool_unavailable once for
+	// its own availability failures; do not emit a duplicate here.
 	res, recErr := s.recordMinimizeFailure(ctx, crash, campaign, runID, originalSize, reason, cause)
 	unavailableErr := fmt.Errorf("%w: minimizer oracle unavailable", ErrToolUnavailable)
 	if recErr != nil {
@@ -535,6 +539,7 @@ type sandboxMinimizerOracle struct {
 
 func (s *CrashService) newProductionOracle(ctx context.Context, crash *domain.FuzzCrash, campaign *domain.FuzzCampaign, runID, faultClass string) (MinimizerOracle, error) {
 	if s.Runner == nil || s.Availability == nil {
+		_ = AppendToolUnavailableEvent(context.WithoutCancel(ctx), s.Store, crash.EngagementID, runID, "minimizer_oracle", "sandbox_runner_unavailable")
 		return nil, fmt.Errorf("%w: minimizer sandbox runner or availability is not configured", ErrToolUnavailable)
 	}
 	asset, err := s.Store.GetSourceAsset(ctx, campaign.TargetSourceID)

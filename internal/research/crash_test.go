@@ -1,9 +1,13 @@
 package research
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -145,7 +149,6 @@ func TestCrashStackHashDedupeTriageAndConversion(t *testing.T) {
 	hashB := StackHashForFault(crashTestStackB, "heap-buffer-overflow")
 	require.Len(t, hashA, 64)
 	require.Equal(t, hashA, hashB, "addresses/registers/paths/timestamps must not affect stack hash")
-	require.Equal(t, hashA, StackHashForFault(crashTestStackB, "heap-buffer-overflow"), "addresses/registers/paths/timestamps must not affect stack hash")
 	require.Equal(t, StackHashForFault(crashTestStackDeepA, "heap-buffer-overflow"),
 		StackHashForFault(crashTestStackDeepB, "heap-buffer-overflow"),
 		"frames beyond the top 8 must not affect stack hash")
@@ -320,6 +323,45 @@ func TestCrashStackHashDedupeTriageAndConversion(t *testing.T) {
 		CWEIDs:          []string{"CWE-122"},
 		ProvenanceAgent: "vuln_researcher",
 	}
+
+	// Invalid metadata/confidence/affected assets fail closed with no side effects.
+	oversizedMeta := draft
+	oversizedMeta.MetadataJSON = strings.Repeat("x", (64<<10)+1)
+	_, err = svc.ConvertToFinding(env.ctx, crash1.ID, ConvertRequest{FindingDraft: oversizedMeta})
+	require.Error(t, err)
+	nanDraft := draft
+	nanDraft.Confidence = math.NaN()
+	_, err = svc.ConvertToFinding(env.ctx, crash1.ID, ConvertRequest{FindingDraft: nanDraft})
+	require.Error(t, err)
+	infDraft := draft
+	infDraft.Confidence = math.Inf(1)
+	_, err = svc.ConvertToFinding(env.ctx, crash1.ID, ConvertRequest{FindingDraft: infDraft})
+	require.Error(t, err)
+	require.NoError(t, env.st.CreateAsset(env.ctx, domain.Asset{
+		ID: "asset-owned-crash", EngagementID: env.engID, Kind: domain.AssetHost, Name: "owned-host",
+		CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	env.createEngagement("eng-other-crash", domain.EngagementActive, env.now.Add(-time.Hour), env.now.Add(time.Hour))
+	require.NoError(t, env.st.CreateAsset(env.ctx, domain.Asset{
+		ID: "asset-foreign-crash", EngagementID: "eng-other-crash", Kind: domain.AssetHost, Name: "foreign-host",
+		CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	missingAssetDraft := draft
+	missingAssetDraft.AffectedAssetIDs = []string{"missing-asset-id"}
+	_, err = svc.ConvertToFinding(env.ctx, crash1.ID, ConvertRequest{FindingDraft: missingAssetDraft})
+	require.ErrorIs(t, err, ErrScopeDenied)
+	foreignAssetDraft := draft
+	foreignAssetDraft.AffectedAssetIDs = []string{"asset-foreign-crash"}
+	_, err = svc.ConvertToFinding(env.ctx, crash1.ID, ConvertRequest{FindingDraft: foreignAssetDraft})
+	require.ErrorIs(t, err, ErrScopeDenied)
+	reloaded = findCrashRow(t, env, campaign.ID, crash1.ID)
+	require.Equal(t, domain.FuzzCrashStatusTriaged, reloaded.Status)
+	var findingCount int
+	require.NoError(t, env.st.DB().QueryRowContext(env.ctx, `SELECT COUNT(*) FROM findings`).Scan(&findingCount))
+	require.Zero(t, findingCount)
+	require.Empty(t, env.eventsByKind("finding_candidate", env.engID))
+	draft.AffectedAssetIDs = []string{"asset-owned-crash"}
+
 	finding, err := svc.ConvertToFinding(env.ctx, crash1.ID, ConvertRequest{FindingDraft: draft})
 	require.NoError(t, err)
 	require.NotNil(t, finding)
@@ -332,6 +374,7 @@ func TestCrashStackHashDedupeTriageAndConversion(t *testing.T) {
 	require.Contains(t, finding.MetadataJSON, crash1.ID)
 	require.Contains(t, finding.MetadataJSON, crash1.StackHash)
 	require.NotContains(t, finding.MetadataJSON, "DRAFTSECRET111")
+	require.Contains(t, finding.AffectedAssetIDsJSON, "asset-owned-crash")
 	require.Equal(t, "candidate", string(finding.Status))
 
 	evidence, err := env.st.ListEvidenceByFinding(env.ctx, finding.ID)
@@ -390,4 +433,173 @@ func TestCrashStackHashDedupeTriageAndConversion(t *testing.T) {
 	_, err = svc.ConvertToFinding(env.ctx, crash3.ID, ConvertRequest{FindingDraft: draft})
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrEngagementNotAuthorized)
+}
+
+func TestCrashFaultTypeSecretRedacted(t *testing.T) {
+	env, svc, campaign := newCrashTestEnv(t, `{"max_actions":100}`)
+	absentHash := fmt.Sprintf("%x", sha256.Sum256([]byte("faultType\nunknown")))
+	require.Equal(t, absentHash, StackHashForFault("", "token=TOPSECRET123"))
+	require.Equal(t, absentHash, StackHash(""))
+
+	crash, created, err := svc.IngestCrash(env.ctx, CrashInput{
+		CampaignID: campaign.ID, EngagementID: env.engID,
+		Input:    []byte("SECRET-FAULT-INPUT token=INPUTSECRET999"),
+		RawStack: crashTestStackA, FaultType: "token=TOPSECRET123",
+	})
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, StackHashForFault(crashTestStackA, "heap-buffer-overflow"), crash.StackHash)
+	require.NotContains(t, crash.TriageJSON, "TOPSECRET123")
+	require.NotContains(t, crash.TriageJSON, "token=")
+	var triage map[string]any
+	require.NoError(t, json.Unmarshal([]byte(crash.TriageJSON), &triage))
+	require.Equal(t, "heap-buffer-overflow", triage["fault_type"])
+
+	var dbTriage string
+	require.NoError(t, env.st.DB().QueryRowContext(env.ctx, `SELECT triage_json FROM fuzz_crashes WHERE id=?`, crash.ID).Scan(&dbTriage))
+	require.NotContains(t, dbTriage, "TOPSECRET123")
+	artData, _, err := env.arts.Read(env.ctx, crash.CrashInputArtifactID, MaxCrashInputBytes)
+	require.NoError(t, err)
+	require.NotContains(t, string(artData), "INPUTSECRET999")
+	require.NotContains(t, string(artData), "TOPSECRET123")
+	for _, ev := range env.eventsByKind("fuzz_crash", env.engID) {
+		require.NotContains(t, ev.PayloadJSON, "TOPSECRET123")
+		require.NotContains(t, ev.PayloadJSON, "INPUTSECRET999")
+	}
+
+	require.NoError(t, svc.Triage(env.ctx, crash.ID, TriageOptions{}))
+	reloaded := findCrashRow(t, env, campaign.ID, crash.ID)
+	require.Equal(t, domain.FuzzCrashStatusTriaged, reloaded.Status)
+	require.NotContains(t, reloaded.TriageJSON, "TOPSECRET123")
+	triage = map[string]any{}
+	require.NoError(t, json.Unmarshal([]byte(reloaded.TriageJSON), &triage))
+	require.Equal(t, "heap-buffer-overflow", triage["fault_type"])
+	for _, ev := range env.eventsByKind("research_crash_triaged", env.engID) {
+		require.NotContains(t, ev.PayloadJSON, "TOPSECRET123")
+	}
+
+	// Empty stack + secret fault type uses the safe literal hash fallback and
+	// persists canonical "crash" instead of raw caller text.
+	crash2, created, err := svc.IngestCrash(env.ctx, CrashInput{
+		CampaignID: campaign.ID, EngagementID: env.engID,
+		Input: []byte("EMPTY-STACK-INPUT"), RawStack: "", FaultType: "token=TOPSECRET456",
+	})
+	require.NoError(t, err)
+	require.True(t, created)
+	require.Equal(t, absentHash, crash2.StackHash)
+	require.NotContains(t, crash2.TriageJSON, "TOPSECRET456")
+	var triage2 map[string]any
+	require.NoError(t, json.Unmarshal([]byte(crash2.TriageJSON), &triage2))
+	require.Equal(t, "crash", triage2["fault_type"])
+	var dbTriage2 string
+	require.NoError(t, env.st.DB().QueryRowContext(env.ctx, `SELECT triage_json FROM fuzz_crashes WHERE id=?`, crash2.ID).Scan(&dbTriage2))
+	require.NotContains(t, dbTriage2, "TOPSECRET456")
+
+	// Simulate a legacy row containing a secret fault_type; Triage
+	// re-normalizes it to a canonical fault class before storage.
+	legacy := `{"fault_type":"token=LEGACYSECRET789","summary":"AddressSanitizer: heap-buffer-overflow","frames":[],"source":"runner"}`
+	_, err = env.st.DB().ExecContext(env.ctx, `UPDATE fuzz_crashes SET triage_json=? WHERE id=?`, legacy, crash2.ID)
+	require.NoError(t, err)
+	require.NoError(t, svc.Triage(env.ctx, crash2.ID, TriageOptions{}))
+	reloaded2 := findCrashRow(t, env, campaign.ID, crash2.ID)
+	require.NotContains(t, reloaded2.TriageJSON, "LEGACYSECRET789")
+	require.NotContains(t, reloaded2.TriageJSON, "token=")
+	triage2 = map[string]any{}
+	require.NoError(t, json.Unmarshal([]byte(reloaded2.TriageJSON), &triage2))
+	require.Equal(t, "heap-buffer-overflow", triage2["fault_type"])
+	require.Equal(t, "heap-buffer-overflow", triage2["fault_class"])
+	for _, ev := range env.eventsByKind("research_crash_triaged", env.engID) {
+		require.NotContains(t, ev.PayloadJSON, "LEGACYSECRET789")
+	}
+}
+
+func TestCrashEventFailureCompensation(t *testing.T) {
+	t.Run("triage_restores_crash_on_event_failure", func(t *testing.T) {
+		env, svc, campaign := newCrashTestEnv(t, `{"max_actions":100}`)
+		crash, created, err := svc.IngestCrash(env.ctx, CrashInput{
+			CampaignID: campaign.ID, EngagementID: env.engID,
+			Input: []byte("TRIAGE-EVENT-FAIL"), RawStack: crashTestStackA, FaultType: "heap-buffer-overflow",
+		})
+		require.NoError(t, err)
+		require.True(t, created)
+		before := findCrashRow(t, env, campaign.ID, crash.ID)
+		_, err = env.st.DB().ExecContext(env.ctx, `CREATE TRIGGER fail_triage_event BEFORE INSERT ON events WHEN NEW.kind='research_crash_triaged' BEGIN SELECT RAISE(ABORT, 'event fail'); END;`)
+		require.NoError(t, err)
+		err = svc.Triage(env.ctx, crash.ID, TriageOptions{Advisory: TriageAdvisory{
+			RootCause: "heap overflow", FaultClass: "heap-buffer-overflow", Confidence: 0.5, Reasoning: "bounds",
+		}})
+		require.Error(t, err)
+		after := findCrashRow(t, env, campaign.ID, crash.ID)
+		require.Equal(t, before.Status, after.Status)
+		require.Equal(t, before.TriageJSON, after.TriageJSON)
+		require.True(t, before.UpdatedAt.Equal(after.UpdatedAt))
+		require.Empty(t, env.eventsByKind("research_crash_triaged", env.engID))
+		_, err = env.st.DB().ExecContext(env.ctx, `DROP TRIGGER fail_triage_event`)
+		require.NoError(t, err)
+		require.NoError(t, svc.Triage(env.ctx, crash.ID, TriageOptions{}))
+		require.Len(t, env.eventsByKind("research_crash_triaged", env.engID), 1)
+	})
+
+	t.Run("minimize_restores_crash_and_removes_artifact_on_event_failure", func(t *testing.T) {
+		env, svc, campaign := newCrashTestEnv(t, `{"max_actions":100}`)
+		oracle := &crashTestOracle{fn: func(ctx context.Context, input []byte, call int) (bool, string, error) {
+			if bytes.Contains(input, []byte("MAGIC")) {
+				return true, crashTestStackA, nil
+			}
+			return false, "", nil
+		}}
+		svc.Oracle = oracle
+		crash, created, err := svc.IngestCrash(env.ctx, CrashInput{
+			CampaignID: campaign.ID, EngagementID: env.engID,
+			Input: []byte("MAGIC-INPUT"), RawStack: crashTestStackA, FaultType: "heap-buffer-overflow",
+		})
+		require.NoError(t, err)
+		require.True(t, created)
+		before := findCrashRow(t, env, campaign.ID, crash.ID)
+		artifactCountBefore := len(env.artifactRecords())
+		_, err = env.st.DB().ExecContext(env.ctx, `CREATE TRIGGER fail_min_event BEFORE INSERT ON events WHEN NEW.kind='research_crash_triaged' BEGIN SELECT RAISE(ABORT, 'event fail'); END;`)
+		require.NoError(t, err)
+		result, err := svc.Minimize(env.ctx, crash.ID)
+		require.Error(t, err)
+		require.Nil(t, result)
+		after := findCrashRow(t, env, campaign.ID, crash.ID)
+		require.Equal(t, before.Status, after.Status)
+		require.Equal(t, before.TriageJSON, after.TriageJSON)
+		require.Empty(t, after.MinimizedInputArtifactID)
+		require.Equal(t, artifactCountBefore, len(env.artifactRecords()))
+		_, err = env.st.DB().ExecContext(env.ctx, `DROP TRIGGER fail_min_event`)
+		require.NoError(t, err)
+	})
+
+	t.Run("convert_restores_crash_and_removes_finding_on_event_failure", func(t *testing.T) {
+		env, svc, campaign := newCrashTestEnv(t, `{"max_actions":100}`)
+		crash, created, err := svc.IngestCrash(env.ctx, CrashInput{
+			CampaignID: campaign.ID, EngagementID: env.engID,
+			Input: []byte("CONVERT-EVENT-FAIL"), RawStack: crashTestStackA, FaultType: "heap-buffer-overflow",
+		})
+		require.NoError(t, err)
+		require.True(t, created)
+		before := findCrashRow(t, env, campaign.ID, crash.ID)
+		_, err = env.st.DB().ExecContext(env.ctx, `CREATE TRIGGER fail_convert_event BEFORE INSERT ON events WHEN NEW.kind='finding_candidate' BEGIN SELECT RAISE(ABORT, 'event fail'); END;`)
+		require.NoError(t, err)
+		draft := FindingDraft{Title: "Crash finding", Severity: domain.SeverityHigh, Summary: "summary", Confidence: 0.5}
+		finding, err := svc.ConvertToFinding(env.ctx, crash.ID, ConvertRequest{FindingDraft: draft})
+		require.Error(t, err)
+		require.Nil(t, finding)
+		after := findCrashRow(t, env, campaign.ID, crash.ID)
+		require.Equal(t, before.Status, after.Status)
+		require.Empty(t, after.FindingID)
+		require.Equal(t, before.TriageJSON, after.TriageJSON)
+		var findingsCount, evidenceCount int
+		require.NoError(t, env.st.DB().QueryRowContext(env.ctx, `SELECT COUNT(*) FROM findings`).Scan(&findingsCount))
+		require.Zero(t, findingsCount)
+		require.NoError(t, env.st.DB().QueryRowContext(env.ctx, `SELECT COUNT(*) FROM evidence`).Scan(&evidenceCount))
+		require.Zero(t, evidenceCount)
+		require.Empty(t, env.eventsByKind("finding_candidate", env.engID))
+		_, err = env.st.DB().ExecContext(env.ctx, `DROP TRIGGER fail_convert_event`)
+		require.NoError(t, err)
+		createdFinding, err := svc.ConvertToFinding(env.ctx, crash.ID, ConvertRequest{FindingDraft: draft})
+		require.NoError(t, err)
+		require.NotNil(t, createdFinding)
+	})
 }
