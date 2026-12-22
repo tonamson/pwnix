@@ -1,0 +1,49 @@
+{
+  "engagement_id": "eng-iso",
+  "run_id": "run-iso",
+  "nodes": [
+    {
+      "finding_id": "iso-f1",
+      "engagement_id": "eng-iso",
+      "run_id": "run-iso",
+      "title": "Iso entry finding",
+      "severity": "low",
+      "status": "verified",
+      "asset_ids": ["asset-iso"],
+      "technique_ids": ["T1046"],
+      "cwe_ids": ["CWE-601"],
+      "cve_ids": [],
+      "evidence_ids": ["ev-iso-1"]
+    },
+    {
+      "finding_id": "iso-f2",
+      "engagement_id": "eng-iso",
+      "run_id": "run-iso",
+      "title": "Iso impact finding",
+      "severity": "medium",
+      "status": "candidate",
+      "asset_ids": ["asset-iso"],
+      "technique_ids": ["T1530"],
+      "cwe_ids": ["CWE-79"],
+      "cve_ids": [],
+      "evidence_ids": ["ev-iso-2"]
+    },
+    {
+      "finding_id": "iso-forged",
+      "engagement_id": "eng-other",
+      "run_id": "run-iso",
+      "title": "Secret other engagement title",
+      "severity": "critical",
+      "status": "verified",
+      "asset_ids": ["asset-iso"],
+      "technique_ids": ["T1558.003"],
+      "cwe_ids": ["CWE-79"],
+      "cve_ids": [],
+      "evidence_ids": ["ev-other-secret"]
+    }
+  ],
+  "edges": [
+    {"from_finding_id": "iso-f1", "to_finding_id": "iso-f2", "kind": "shared_asset"},
+    {"from_finding_id": "iso-f2", "to_finding_id": "iso-forged", "kind": "shared_asset"}
+  ]
+}
