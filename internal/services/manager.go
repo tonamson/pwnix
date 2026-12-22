@@ -2085,7 +2085,9 @@ func (m *Manager) Stop(ctx context.Context, sessionID, reason string) error {
 		_ = m.appendEvent(ctx, s, "cleanup_failed", map[string]any{
 			"engagement_id": s.EngagementID, "session_id": s.ID, "service_profile": profileName, "error": safe, "escalation": true,
 		})
-		return errors.Join(cleanupErrs...)
+		// Never propagate raw cleanup error text (which may include secret
+		// material from a runtime/command failure) to callers/logs.
+		return errors.New(safe)
 	}
 	now := m.now()
 	attestation["routes_cleaned"] = true

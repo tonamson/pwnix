@@ -118,3 +118,85 @@ and the operator-supplied `windows.qcow2` / runner / helper assets exist;
 skipped checks report the exact reason with `t.Skip`, never pass. Default tests
 use local fakes for the runtime/transport/vault/approvals and Python wrapper
 tests exercise the real wrapper/helper behavior at the boundary.
+
+## Operator teardown, kill-switch, rotation and escalation (no secrets)
+
+All Windows lab operations use vault `credential_ref` IDs and sanitized
+audit metadata only. Never pass passwords/hashes/tickets on the command line
+or store them in runbooks, tickets or chat.
+
+### Teardown / kill-switch
+
+```sh
+# Emergency: stop/remove only the qemu-windows container (VM volume preserved, no live flag needed)
+scripts/pwnix-lab-windows.sh kill-switch
+
+# Normal gated teardown
+PWNIX_LAB_WINDOWS_LIVE=1 scripts/pwnix-lab-windows.sh down
+
+# Verify no host port publication and only the isolated lab network exists
+docker compose --profile qemu-windows ps -a || true
+docker ps --format '{{.Names}} {{.Ports}}' | grep -i qemu || true
+```
+
+Service teardown via U1/U3 APIs (`POST /api/v1/sessions/{session_id}/stop` or
+run cleanup) removes the Windows VM workload, calls
+`RemoveWindowsVMTopology` to delete the registered asset/segment and removes
+the isolated dind network `rt-labwin-<engagementID>`. To verify directly in
+dind: no container has `PortBindings`/published host ports, only
+`rt-labwin-<engagementID>` is attached, and the `lab-windows-<engagement>`
+segment/asset are gone. QEMU snapshots/overlays are cleaned by the runtime
+cleanup path; the operator-supplied `windows.qcow2` base volume is preserved.
+
+### VM reset and credential rotation
+
+1. After any Windows-native run, reset the VM to the clean snapshot through
+   `WindowsRunner.ResetWindowsVMForEngagement(ctx, engagementID, sessionID,
+   snapshot)`. The snapshot must belong to the same engagement/session; a
+   cross-engagement session is rejected before any QEMU reset. Then stop the
+   VM session so any transient helper/remote state is discarded.
+2. Rotate the WinRM guest credential by creating a new vault password
+   credential (`kind=password`, metadata source/owner), updating the service
+   or tool inputs to the new `credential_ref`/`winrm_credential_ref`, and
+   revoking the old vault credential (`POST /api/v1/credentials/{id}/revoke`).
+   Hash-only credentials are rejected where a password is required.
+3. Extracted Rubeus/Mimikatz credentials stored in the vault (`source=...`
+   metadata, `VaultRefs`) can be revoked/rotated the same way; raw
+   passwords/NTLM/Kerberos material must never appear in output, events,
+   artifacts or API responses.
+
+### Credential compromise response
+
+1. **Contain:** run `scripts/pwnix-lab-windows.sh kill-switch` (or stop the
+   VM session) and revoke the WinRM/extracted vault credential refs.
+2. **Reset:** reset/replace the VM overlay from the clean `windows.qcow2`
+   snapshot and rotate guest/domain lab passwords out-of-band; do not reuse
+   compromised lab credentials elsewhere.
+3. **Verify:** confirm remote temp directory `C:\ProgramData\rt\<sha256>`
+   was removed (helper cleanup verification); a missing/failed verification
+   fails closed. Inspect `windows_tool_run` events and `secret_uses` rows by
+   credential_ref ID, never by plaintext secret.
+4. **Reprovision:** register/validate the clean image checksum again
+   (`./scripts/pwnix-lab-windows.sh validate`), re-run topology registration
+   with an exact scope rule for `RunnerIP:5985`, and use only newly rotated
+   `credential_ref` IDs.
+5. **Report:** record engagement/session/run IDs, credential_ref IDs,
+   revocation timestamps and snapshot/reset evidence — never secret values.
+
+### Cleanup failure escalation
+
+If `POST /api/v1/runs/{run_id}/stop` or the cleanup orchestrator reports a
+failed cleanup action (`all_done:false`, `cleanup_failed` escalation event),
+do not retry with fake success:
+
+- check `GET /api/v1/runs/{run_id}/cleanup` and
+  `GET /api/v1/runs/{run_id}/cleanup-actions` for action ID/kind/status and
+  the redacted attestation error;
+- stop the VM session and run `scripts/pwnix-lab-windows.sh kill-switch` if
+  a lingering VM/container or WinRM endpoint is suspected;
+- verify no `rt-labwin-<engagementID>` container/network, topology asset or
+  remote temp directory remains, and reset the VM snapshot;
+- record the action ID, session ID, error summary and operator verification;
+  retry cleanup only after the cause (for example missing scope rule,
+  checksum mismatch, helper transport error) is fixed. Cleanup remains
+  idempotent/retry-once and reports failures truthfully in API/report/UI.
