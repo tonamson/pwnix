@@ -1,6 +1,6 @@
 # Pwnix Harness Tool-Call Coverage & Control Addendum
 
-> **Status: IN PROGRESS — H1, H5, H8 DONE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 3 done / 7 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 190 done / 127 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
+> **Status: IN PROGRESS — H1, H5, H6, H8 DONE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 4 done / 6 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 191 done / 126 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
 >
 > **Constraint:** authorized pentest/red-team harness only. All tool calls flow through existing policy/scope/approval/caps/rate/L3/ATEC/redaction/cleanup invariants; no secrets in schemas/results/events/traces; no ARTEX code/deps. Never duplicate existing registries/routes/tables/types (`toolcatalog`, M6 `InternalToolSpec`, existing `/api/v1/tools`, GA `list_tools`, U3/U4/U5/U8/V4/V5 surfaces); extend/adapt them. Never edit applied migrations; one allocator at a time; no migration by default (explicit approval if a durable field/table is proven necessary).
 
@@ -136,6 +136,9 @@ func BuildToolMatrix(st *store.Store, engagement *domain.Engagement, policy doma
 
 ### Task H6: Internal-tool gate adapter, approval bridge, result protocol & worker loop guard
 
+**Status: DONE & reviewer rounds complete + supervisor verified — merged `main` `3788360` (branch `task/h6-tool-gate`: `df62b15`+`80e5832`+`5a07c66`, rebased on `7714e0b`; reviewer `ses_d60772607ffe1YGsI925h3Yrhn` rounds 1–2 blockers fixed: exact vault redaction across args/output/artifacts/errors/messages/events/DB, single bounded 64KiB artifact-backed finalizer incl failure/cancel/manifest, audit hook every decision, real scope_ref/analysis/pivot TargetExtractors fail-closed incl REA excluded/missing/foreign scope_ref, readonly args rejection, denied envelope, nil guards; supervisor targeted verification pass). InternalToolGate registry audit + ApprovalBridge 4 kinds server-held single-consume + tool result protocol/loop guard; context tar 214 unchanged valid; targeted/packages/phase3/IAP/build/full gate pass; no migration/ARTEX changes.**
+
+
 **Files:** Create `internal/engine/tool_protocol.go`, `internal/engine/tool_gate.go`, `internal/engine/tool_approval_bridge.go`, tests `tool_protocol_test.go`, `tool_gate_test.go`, `tool_approval_bridge_test.go`; modify `internal/engine/{worker.go,internal_tools.go}`, `internal/agents/worker.go` compatibility mapping.
 
 **Interfaces:**
@@ -182,6 +185,6 @@ type ApprovalGrant struct { ApprovalID, ApprovalHash, Kind, RunID, NodeID string
 
 ## 5. Counts / tracking
 
-- H1–H10 = 10 tasks outside 299 baseline (3 done / 7 remaining; H1 `3e03eec`, H5 `463b4e4`, H8 `2fd8c27`).
-- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 190 done / 127 remaining** (ARTEX P2 6 tasks separate; P3 optional).
+- H1–H10 = 10 tasks outside 299 baseline (4 done / 6 remaining; H1 `3e03eec`, H5 `463b4e4`, H6 `3788360`, H8 `2fd8c27`).
+- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 191 done / 126 remaining** (ARTEX P2 6 tasks separate; P3 optional).
 - Execution order: `... U5 → U8 (1–9) → H1–H10 → A1–A8 → U6 → Production Hardening ...`; A3 depends on H5; A1 may start once U8 Task 6 `internal/chaingraph` contract lands.
