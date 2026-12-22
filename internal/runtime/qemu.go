@@ -363,7 +363,7 @@ func (r *QEMURuntime) Create(ctx context.Context, spec WorkloadSpec) (WorkloadRe
 	}
 
 	runnerSpec := r.runnerContainerSpec(spec, labels, overlay, memory, cpus, pidsLimit)
-	runnerID, err := r.Engine.ContainerCreate(ctx, "", runnerSpec)
+	runnerID, err := r.Engine.ContainerCreate(ctx, spec.ContainerName, runnerSpec)
 	if err != nil {
 		removeErr := r.removeOverlayBestEffort(labels, overlay)
 		var createErr error
@@ -417,6 +417,9 @@ func (r *QEMURuntime) Create(ctx context.Context, spec WorkloadSpec) (WorkloadRe
 }
 
 func validateQEMUSpec(spec WorkloadSpec) error {
+	if err := validateContainerName(spec.ContainerName); err != nil {
+		return err
+	}
 	switch spec.Kind {
 	case KindVM:
 	default:

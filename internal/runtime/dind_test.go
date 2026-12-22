@@ -1447,3 +1447,26 @@ func TestRuntimeTestDindHelperRecordsBodies(t *testing.T) {
 // Compile-time interface assertion helper lives in a test to keep the runtime
 // package import surface verifiable from the test package too.
 var _ runtime.RuntimeProvider = (*runtime.DindRuntime)(nil)
+
+func TestDindRuntimeCreatePassesUniqueContainerName(t *testing.T) {
+	ctx := context.Background()
+	srv, fake := newRuntimeTestDindRecorder(t)
+	rt := &runtime.DindRuntime{Engine: newRuntimeDindEngine(t, srv)}
+	spec := validRuntimeSessionSpec("eng-1")
+	spec.ContainerName = "replica-0123456789abcdef"
+	ref, err := rt.Create(ctx, spec)
+	require.NoError(t, err)
+	require.NotEmpty(t, ref.ID)
+	reqs := fake.recorded()
+	require.NotEmpty(t, reqs)
+	require.Equal(t, "replica-0123456789abcdef", reqs[0].Query.Get("name"))
+
+	for _, bad := range []string{"bad name", "slash/name", "-leading", ".leading", "_leading", strings.Repeat("a", 129)} {
+		before := len(fake.recorded())
+		badSpec := validRuntimeSessionSpec("eng-1")
+		badSpec.ContainerName = bad
+		_, err := rt.Create(ctx, badSpec)
+		require.Error(t, err, bad)
+		require.Len(t, fake.recorded(), before, "invalid container name must fail before Docker API")
+	}
+}

@@ -48,14 +48,24 @@ type ResearchActionRequest struct {
 	ExpiresAt       time.Time `json:"expires_at,omitempty"`
 }
 
+// RequiredApproval identifies one pending research_action approval required
+// by a multi-class step-up flow.
+type RequiredApproval struct {
+	ActionClass  string `json:"action_class"`
+	ApprovalID   string `json:"approval_id"`
+	ApprovalHash string `json:"approval_hash"`
+}
+
 // StepUpRequiredError is returned when the shared policy requires explicit
 // operator approval. The caller has done no side effect other than creating
-// the pending approval row; retrying with ApprovalID and ApprovalHash consumes
-// it atomically before the action runs.
+// the pending approval row(s); retrying with ApprovalID and ApprovalHash (or
+// RequiredApprovals for multi-class actions) consumes them atomically before
+// the action runs.
 type StepUpRequiredError struct {
-	ApprovalID      string
-	ApprovalHash    string
-	RequiredClasses []string
+	ApprovalID        string
+	ApprovalHash      string
+	RequiredClasses   []string
+	RequiredApprovals []RequiredApproval
 }
 
 func (e *StepUpRequiredError) Error() string {
@@ -411,4 +421,64 @@ func (r *ResearchApprovals) RequireOrConsume(ctx context.Context, req ResearchAc
 		return nil, err
 	}
 	return consumed, nil
+}
+
+// Validate checks an already-created approval against req and the current
+// clock without consuming it. It performs the same canonical binding hash,
+// kind, engagement, expiry, status, and single-use checks used before
+// consumption so multi-approval callers can validate every required approval
+// before burning any of them.
+func (r *ResearchApprovals) Validate(ctx context.Context, req ResearchActionRequest, approvalID, approvalHash string) error {
+	st, _, err := r.stores()
+	if err != nil {
+		return err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, expectedHash, _, err := buildResearchActionBinding(req)
+	if err != nil {
+		return err
+	}
+	id := strings.TrimSpace(approvalID)
+	hash := strings.TrimSpace(approvalHash)
+	if id == "" || hash == "" {
+		return fmt.Errorf("%w: approval_id and approval_hash must be provided together", store.ErrApprovalInvalid)
+	}
+	if subtle.ConstantTimeCompare([]byte(hash), []byte(expectedHash)) != 1 {
+		return fmt.Errorf("%w: research action approval hash mismatch", store.ErrApprovalHashMismatch)
+	}
+	current, err := st.GetApproval(ctx, id)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("%w: approval not found", store.ErrApprovalInvalid)
+		}
+		return err
+	}
+	if current.ApprovalKind != domain.ApprovalKindResearchAction {
+		return fmt.Errorf("%w: approval kind mismatch", store.ErrApprovalInvalid)
+	}
+	if current.EngagementID != "" && current.EngagementID != strings.TrimSpace(req.EngagementID) {
+		return fmt.Errorf("%w: approval engagement mismatch", store.ErrApprovalInvalid)
+	}
+	now := r.now()
+	switch current.Status {
+	case domain.ApprovalPending:
+		if !current.ExpiresAt.IsZero() && !current.ExpiresAt.After(now) {
+			return fmt.Errorf("%w: approval %s has expired", store.ErrApprovalExpired, id)
+		}
+		return fmt.Errorf("%w: approval %s is pending", store.ErrApprovalInvalid, id)
+	case domain.ApprovalApproved:
+	case domain.ApprovalExpired:
+		return fmt.Errorf("%w: approval %s has expired", store.ErrApprovalExpired, id)
+	default:
+		return fmt.Errorf("%w: approval %s is %s", store.ErrApprovalInvalid, id, current.Status)
+	}
+	if !current.ConsumedAt.IsZero() || strings.TrimSpace(current.ConsumedRef) != "" {
+		return fmt.Errorf("%w: approval %s", store.ErrApprovalConsumed, id)
+	}
+	if !current.ExpiresAt.IsZero() && !current.ExpiresAt.After(now) {
+		return fmt.Errorf("%w: approval %s has expired", store.ErrApprovalExpired, id)
+	}
+	return nil
 }
