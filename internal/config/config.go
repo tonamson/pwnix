@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"pwnix/internal/argvgate"
 	"pwnix/internal/domain"
 	"pwnix/internal/envx"
 	"pwnix/internal/labrunner"
@@ -272,6 +273,17 @@ type Config struct {
 	// OASTTTL is the default OAST listener session lifetime. Override with
 	// PWNIX_OAST_TTL (1s..4h, default 60m).
 	OASTTTL time.Duration
+	// ArgvGateEnabledRules is the optional operator selection of compiled
+	// built-in argvgate rule-pack names parsed from
+	// PWNIX_ARGVGATE_ENABLED_RULES (comma separated). Empty/nil uses the
+	// compiled default allowlist (curl + openssl). Only compiled built-in
+	// names are accepted; unknown, disabled, duplicate, malformed, catch-all,
+	// validator-like, or command-string entries fail config load closed.
+	// Selecting rules never supplies validators/argv/commands and never
+	// bypasses engagement default-deny (gated_bash must still be explicitly
+	// allowed by the engagement policy and each invocation still requires
+	// approval).
+	ArgvGateEnabledRules []string
 }
 
 // DefaultLabSourceMaxBytes is the default expanded lab source archive limit.
@@ -682,6 +694,10 @@ func Load() (Config, error) {
 	if oastTTL < MinOASTTTL || oastTTL > MaxOASTTTL {
 		return Config{}, fmt.Errorf("PWNIX_OAST_TTL must be between %s and %s", MinOASTTTL, MaxOASTTTL)
 	}
+	argvGateEnabledRules, err := argvgate.ParseEnabledRuleNames(envx.Getenv("PWNIX_ARGVGATE_ENABLED_RULES"))
+	if err != nil {
+		return Config{}, fmt.Errorf("PWNIX_ARGVGATE_ENABLED_RULES: %w", err)
+	}
 	return Config{
 		DataDir:                     abs,
 		DBPath:                      filepath.Join(abs, "rt.db"),
@@ -762,6 +778,7 @@ func Load() (Config, error) {
 		OASTCallbackMode:            oastCallbackMode,
 		OASTPollInterval:            oastPollInterval,
 		OASTTTL:                     oastTTL,
+		ArgvGateEnabledRules:        argvGateEnabledRules,
 	}, nil
 }
 

@@ -240,9 +240,178 @@ func (r *Registry) AllowPipeline(producer, consumer string) bool {
 	return r.pipelines[producer][consumer]
 }
 
+// Stable compiled built-in rule-pack names. These are exact built-in rule
+// identifiers (also the canonical executable basenames), never arbitrary
+// command strings. Operator configuration may only select from this compiled
+// table; it can never add validators, command strings, argv data, catch-all
+// rules, or a regex DSL.
+const (
+	RuleNameCurl    = "curl"
+	RuleNameOpenssl = "openssl"
+)
+
+type builtinRuleStatus int
+
+const (
+	builtinRuleEnabled builtinRuleStatus = iota
+	builtinRuleDisabled
+)
+
+// builtinRuleEntry is one compiled rule-pack entry. build must reference a Go
+// constructor whose validator, target extractor, flag allowlist, path bounds,
+// risk/approval class, and redirect policy are all compiled code.
+type builtinRuleEntry struct {
+	name           string
+	status         builtinRuleStatus
+	defaultEnabled bool
+	build          func() Rule
+}
+
+// compiledBuiltinRulePack is the immutable Go-coded built-in rule pack. Only
+// operator-approved rules may be listed here with status builtinRuleEnabled;
+// adding a command requires explicit operator approval recorded in the P2
+// plan/ledger and dedicated bypass tests. Do not add placeholder entries.
+var compiledBuiltinRulePack = [...]builtinRuleEntry{
+	{name: RuleNameCurl, status: builtinRuleEnabled, defaultEnabled: true, build: newCurlRule},
+	{name: RuleNameOpenssl, status: builtinRuleEnabled, defaultEnabled: true, build: newOpensslRule},
+}
+
+func builtinRuleNamesFromPack(pack []builtinRuleEntry) []string {
+	names := make([]string, 0, len(pack))
+	for _, entry := range pack {
+		names = append(names, entry.name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func defaultEnabledRuleNamesFromPack(pack []builtinRuleEntry) []string {
+	names := make([]string, 0, len(pack))
+	for _, entry := range pack {
+		if entry.status == builtinRuleEnabled && entry.defaultEnabled {
+			names = append(names, entry.name)
+		}
+	}
+	sort.Strings(names)
+	return names
+}
+
+// BuiltinRuleNames returns all compiled built-in rule-pack names. The result
+// is a defensive copy.
+func BuiltinRuleNames() []string {
+	return builtinRuleNamesFromPack(compiledBuiltinRulePack[:])
+}
+
+// DefaultEnabledRuleNames returns the compiled built-in rules enabled when no
+// operator selection is configured: curl and openssl only.
+func DefaultEnabledRuleNames() []string {
+	return defaultEnabledRuleNamesFromPack(compiledBuiltinRulePack[:])
+}
+
+func newRegistryFromBuiltinPack(pack []builtinRuleEntry, enabled []string) (*Registry, error) {
+	entriesByName := make(map[string]builtinRuleEntry, len(pack))
+	for _, entry := range pack {
+		if entry.name == "" || entry.build == nil {
+			return nil, errors.New("argvgate: invalid compiled built-in rule entry")
+		}
+		if entry.status != builtinRuleEnabled && entry.status != builtinRuleDisabled {
+			return nil, errors.New("argvgate: invalid compiled built-in rule status")
+		}
+		if _, dup := entriesByName[entry.name]; dup {
+			return nil, errors.New("argvgate: duplicate compiled built-in rule entry")
+		}
+		entriesByName[entry.name] = entry
+	}
+	if len(enabled) == 0 {
+		enabled = defaultEnabledRuleNamesFromPack(pack)
+		if len(enabled) == 0 {
+			return nil, errors.New("argvgate: no default-enabled built-in rules")
+		}
+	}
+	seen := make(map[string]bool, len(enabled))
+	rules := make([]Rule, 0, len(enabled))
+	for _, name := range enabled {
+		if name == "" || strings.TrimSpace(name) != name || strings.ContainsAny(name, " \t\r\n\x00") {
+			return nil, errors.New("argvgate: enabled rule name is malformed")
+		}
+		if seen[name] {
+			return nil, errors.New("argvgate: duplicate enabled rule name")
+		}
+		seen[name] = true
+		entry, ok := entriesByName[name]
+		if !ok {
+			return nil, errors.New("argvgate: unknown enabled rule name")
+		}
+		if entry.status != builtinRuleEnabled {
+			return nil, errors.New("argvgate: disabled built-in rule cannot be enabled")
+		}
+		rule := entry.build()
+		if rule.Name != name {
+			return nil, errors.New("argvgate: built-in rule constructor name mismatch")
+		}
+		rules = append(rules, rule)
+	}
+	return NewRegistry(rules...)
+}
+
+// NewRegistryFromEnabledRules builds a registry from validated compiled
+// built-in rule names. Empty/nil selection uses the compiled default allowlist
+// (curl + openssl). Unknown, disabled, duplicate, malformed, or command-string
+// entries fail closed; configuration can never supply validators or rules.
+func NewRegistryFromEnabledRules(enabled []string) (*Registry, error) {
+	return newRegistryFromBuiltinPack(compiledBuiltinRulePack[:], enabled)
+}
+
+// ParseEnabledRuleNames parses a strict comma-separated operator selection of
+// compiled built-in rule names. Empty input means the default allowlist; any
+// empty/whitespace entry, malformed name, unknown/disabled built-in name, or
+// duplicate fails closed. Rejected values are never echoed in errors.
+func ParseEnabledRuleNames(raw string) ([]string, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	for _, r := range raw {
+		if r == 0 || r == 0x7f || (r < 0x20 && r != '\t') {
+			return nil, errors.New("built-in rule list contains invalid control characters")
+		}
+	}
+	if strings.TrimSpace(raw) == "" {
+		return nil, errors.New("built-in rule list must not be empty or whitespace")
+	}
+	parts := strings.Split(raw, ",")
+	seen := make(map[string]bool, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		name := strings.TrimSpace(part)
+		if name == "" {
+			return nil, errors.New("built-in rule list contains an empty entry")
+		}
+		if !ruleNamePattern.MatchString(name) {
+			return nil, errors.New("built-in rule list contains a malformed name")
+		}
+		if seen[name] {
+			return nil, errors.New("built-in rule list contains a duplicate name")
+		}
+		seen[name] = true
+		allowed := false
+		for _, entry := range compiledBuiltinRulePack {
+			if entry.name == name && entry.status == builtinRuleEnabled {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return nil, errors.New("built-in rule list contains an unknown or disabled rule name")
+		}
+		out = append(out, name)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
 // DefaultRegistry returns the approved conservative initial allowlist: strict
 // curl (GET/HEAD read-only) and openssl (x509/s_client subset) only. There is
 // no catch-all rule and no pipeline pair.
 func DefaultRegistry() (*Registry, error) {
-	return NewRegistry(newCurlRule(), newOpensslRule())
+	return newRegistryFromBuiltinPack(compiledBuiltinRulePack[:], nil)
 }
