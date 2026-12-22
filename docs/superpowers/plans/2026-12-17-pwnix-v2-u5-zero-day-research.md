@@ -577,6 +577,9 @@ func TestAnalyzerAdaptersExplicitAvailabilityAndSARIFSanitization(t *testing.T) 
 
 ### Task 6: Patch import + variant analysis + KB patch FTS/provenance/curator offline ingest & refresh
 
+**Status: DONE & reviewer APPROVED — merged on `main` `7d5a6db` (branch `task/u5-t6` commit `bafb218`, rebased; reviewer `ses_d64385bf7ffeQ4FxK2Ul9J8b24` APPROVED no blockers). PatchService validation/redaction/dedupe/FTS/signature; VariantService deterministic high/medium/low matching + fix suppression + capped sorted hits + candidate hypotheses/evidence/case_links/caps; source_diff/source_patch_variant tools strict schemas/roles/scope; offline patch pack strict manifest/path/symlink/cap + curator PWNIX_RESEARCH_PATCH_PACK_DIRS refresh idempotent counts-only events/FTS cross-check; targeted research/curator/researchtools/config pass; full branch gate pass; no migration/context changes; non-blocking residuals noted.**
+
+
 **Files:**
 - Create: `internal/research/patch.go`, `variant.go`, `patchpack.go`, `internal/curator/patches.go`, tests `internal/research/patch_test.go`, `variant_test.go`, `internal/curator/patches_test.go`
 - Modify: `internal/researchtools/specs.go`, `executor.go` (add `source_diff`, `source_patch_variant`), `internal/research/query.go` (diff service if needed), `internal/store/patches.go` additive (`RebuildPatchFTS`/`UpsertPatch`), `internal/research/testdata/patch-pack/` fixture (manifest + diff files)
@@ -594,7 +597,7 @@ func TestAnalyzerAdaptersExplicitAvailabilityAndSARIFSanitization(t *testing.T) 
   - `internal/curator/patches.go` extends M4 curator: `type PatchPackImporter interface { IngestPack(ctx context.Context, packDir string) (research.PatchPackResult, error) }`; `type PatchCurator struct{ Store *store.Store; Importer PatchPackImporter; PackDirs []string; Now func() time.Time }` (PackDirs from config `PWNIX_RESEARCH_PATCH_PACK_DIRS` colon-separated read-only offline dirs; empty disables); `Refresh(ctx context.Context) (PatchRefreshResult, error)`: validates each configured dir exists/readable regular dir (no traversal), calls `Importer.IngestPack` per dir, records events `research_patch_sync` `{dir, imported, existing, failed, cves}` IDs/counts only (never content/secrets), updates `kb_patches` store FTS via triggers/Rebuild if needed, cross-checks `FindPatchByCVE` for KB CVEs; idempotent; errors per-dir recorded without masking others, all errors returned aggregated with sanitized reasons; job/API wiring in Task 12 (`research_patch_refresh` job in `internal/engine/curator_job.go`, `POST /api/v1/research/patches/refresh`), offline pack ingest only from operator-configured dirs (never network fetch); tests manifest valid/dedupe/missing license/provenance/traversal/symlink/oversize/invalid diff/invalid trust, refresh idempotent, no network, secrets redacted, counts/events only.
   - U2 KB sync: `kb_ttps`/`kb_detection_rules`/`kb_playbooks` remain U2-owned; U5 `kb_patches` shares `provenance_json`/`license`/`license_note`/`trust`/FTS5 conventions; add cross-KB test in Task 13 running full migration chain and KB queries.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 ```go
 func TestPatchImportValidationDedupeAndFTS(t *testing.T) {
     /* valid unified diff -> patch record + sanitized artifact, sha256, license/provenance/trust retained; duplicate import returns existing;
@@ -611,10 +614,10 @@ func TestCuratorOfflinePatchPackRefresh(t *testing.T) {
        refresh idempotent records events counts only and no secrets; no network calls. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research ./internal/curator ./internal/researchtools -run 'TestPatchImport|TestPatchVariant|TestCuratorOfflinePatch' -count=1` → FAIL.
-- [ ] **Step 3: Implement** patch parsing/signature/variant/diff + tools + offline pack service + curator extension; fixtures in `internal/research/testdata/variant-fixture/` (old/patched tiny Go/C files) and `internal/research/testdata/patch-pack/`; tests deterministic; no raw secret in artifacts/events.
-- [ ] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research ./internal/curator ./internal/researchtools -run "TestPatchImport|TestPatchVariant|TestCuratorOfflinePatch" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
-- [ ] **Step 5: Commit** `git add internal/research/patch.go internal/research/variant.go internal/research/patchpack.go internal/research/patch_test.go internal/research/variant_test.go internal/research/query.go internal/researchtools internal/research/testdata/patch-pack internal/research/testdata/variant-fixture internal/curator/patches.go internal/curator/patches_test.go internal/store/patches.go && git commit -m "feat(v2-u5): add patch import, variant analysis and curator patch pack refresh"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research ./internal/curator ./internal/researchtools -run 'TestPatchImport|TestPatchVariant|TestCuratorOfflinePatch' -count=1` → FAIL.
+- [x] **Step 3: Implement** patch parsing/signature/variant/diff + tools + offline pack service + curator extension; fixtures in `internal/research/testdata/variant-fixture/` (old/patched tiny Go/C files) and `internal/research/testdata/patch-pack/`; tests deterministic; no raw secret in artifacts/events.
+- [x] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research ./internal/curator ./internal/researchtools -run "TestPatchImport|TestPatchVariant|TestCuratorOfflinePatch" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
+- [x] **Step 5: Commit** `git add internal/research/patch.go internal/research/variant.go internal/research/patchpack.go internal/research/patch_test.go internal/research/variant_test.go internal/research/query.go internal/researchtools internal/research/testdata/patch-pack internal/research/testdata/variant-fixture internal/curator/patches.go internal/curator/patches_test.go internal/store/patches.go && git commit -m "feat(v2-u5): add patch import, variant analysis and curator patch pack refresh"`
 
 ---
 
