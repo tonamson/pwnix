@@ -46,11 +46,19 @@ func TestListTools(t *testing.T) {
 		"sandbox_limits": true, "attack_technique_ids": true,
 		"requires_policy_allow": true,
 	}
+	matrixMetadataKeys := map[string]bool{
+		"source": true, "operator_only": true, "planner_selectable": true,
+		"capabilities": true, "cap_metric": true, "available": true,
+		"unavailable_reason": true,
+	}
 	allowedManifestKeys := map[string]bool{"internal": true}
 	for _, k := range baseKeys {
 		allowedManifestKeys[k] = true
 	}
 	for k := range newMetadataKeys {
+		allowedManifestKeys[k] = true
+	}
+	for k := range matrixMetadataKeys {
 		allowedManifestKeys[k] = true
 	}
 
@@ -368,5 +376,73 @@ func TestListToolsIncludesAttackCorpusTools(t *testing.T) {
 	for _, role := range kbRoles {
 		require.NotEqual(t, "supervisor", role)
 		require.NotEqual(t, "planner", role)
+	}
+}
+
+func TestToolMatrixAPIToolsMetadata(t *testing.T) {
+	ts, _, token, _ := newM2Env(t)
+	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/tools", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+
+	var body struct {
+		Data []map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(data, &body))
+	byName := map[string]map[string]any{}
+	for _, entry := range body.Data {
+		name, _ := entry["name"].(string)
+		require.NotEmpty(t, name)
+		require.NotContains(t, byName, name, "duplicate tool %q", name)
+		byName[name] = entry
+		require.Contains(t, entry, "source", name)
+		require.Contains(t, entry, "operator_only", name)
+		require.Contains(t, entry, "planner_selectable", name)
+		require.Contains(t, entry, "available", name)
+	}
+
+	httpFetch, ok := byName["http_fetch"]
+	require.True(t, ok)
+	require.Equal(t, "manifest", httpFetch["source"])
+	require.Equal(t, false, httpFetch["operator_only"])
+	require.Equal(t, true, httpFetch["planner_selectable"])
+	require.Equal(t, true, httpFetch["available"])
+	require.Equal(t, "actions", httpFetch["cap_metric"])
+
+	gated, ok := byName["gated_bash"]
+	require.True(t, ok)
+	require.Equal(t, "gated_bash", gated["source"])
+	require.Equal(t, false, gated["operator_only"])
+	require.Equal(t, false, gated["planner_selectable"])
+	require.Equal(t, false, gated["available"])
+	require.Contains(t, gated["unavailable_reason"], "allowed_packs_tools")
+	require.Equal(t, true, gated["requires_policy_allow"])
+
+	listAvailable, ok := byName["list_available_tools"]
+	require.True(t, ok)
+	require.Equal(t, true, listAvailable["internal"])
+	require.Equal(t, "internal", listAvailable["source"])
+	require.Equal(t, false, listAvailable["operator_only"])
+	require.Equal(t, true, listAvailable["planner_selectable"])
+	require.Equal(t, true, listAvailable["available"])
+	require.ElementsMatch(t, []any{
+		"recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst",
+		"reporter", "curator", "code_analyst", "vuln_researcher", "exploit_dev", "poc_verifier",
+	}, listAvailable["allowed_roles"])
+	schema, ok := listAvailable["input_schema"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "object", schema["type"])
+	require.Equal(t, false, schema["additionalProperties"])
+
+	rubeus, ok := byName["rubeus_action"]
+	require.True(t, ok)
+	require.Equal(t, "manifest", rubeus["source"])
+	require.ElementsMatch(t, []any{"winrm", "qemu_windows"}, rubeus["capabilities"])
+
+	for _, hidden := range []string{
+		"request_report", "propose_scope_update", "list_tools", "confirm_action",
+		"approve_crypto_proof", "update_crypto_settings", "waive_crypto_proof",
+	} {
+		_, present := byName[hidden]
+		require.False(t, present, "existing /api/v1/tools listing must not add supervisor/assistant/operator-only entries (%s)", hidden)
 	}
 }

@@ -120,7 +120,8 @@ func TestInternalToolRegistryRegisterLookupListDuplicate(t *testing.T) {
 		require.True(t, names[name], "missing builtin registry tool %s", name)
 	}
 	reporterSpecs := ListInternalTools("reporter")
-	require.Empty(t, reporterSpecs)
+	require.Len(t, reporterSpecs, 1, "additive H1 worker catalog is the only internal tool for reporter")
+	require.Equal(t, ToolListAvailableTools, reporterSpecs[0].Name)
 	analystSpecs := ListInternalTools("analyst")
 	require.NotEmpty(t, analystSpecs)
 	for _, spec := range analystSpecs {

@@ -644,7 +644,23 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		return fail(fmt.Sprintf("invalid tool policy metadata for %s: %v", call.Name, merr))
 	}
 	now := e.now()
-	decision := policy.Evaluate(*eng, pol, meta, now)
+	var decision policy.Decision
+	if spec.Name == ToolListAvailableTools {
+		// The read-only worker catalog tool is a control-plane read surface
+		// whose own availability must not depend on the engagement pack
+		// allowlist (the catalog output applies that policy per entry). It
+		// still fails closed when the engagement is not authorized.
+		if !eng.Authorized(now) {
+			decision = policy.Decision{
+				Kind:   policy.DecisionDeny,
+				Reason: "engagement is not active or is outside its authorized validity window",
+			}
+		} else {
+			decision = policy.Decision{Kind: policy.DecisionAllow, Reason: "control-plane read-only tool catalog"}
+		}
+	} else {
+		decision = policy.Evaluate(*eng, pol, meta, now)
+	}
 	switch decision.Kind {
 	case policy.DecisionDeny:
 		return deny(decision.Reason)
