@@ -165,7 +165,7 @@ func (r *DindRuntime) Create(ctx context.Context, spec WorkloadSpec) (WorkloadRe
 		NetworkStaticIP: staticIP,
 	}
 
-	containerID, err := r.Engine.ContainerCreate(ctx, "", dindSpec)
+	containerID, err := r.Engine.ContainerCreate(ctx, spec.ContainerName, dindSpec)
 	if err != nil {
 		if hasDindStatus(err, http.StatusNotFound) {
 			return WorkloadRef{}, fmt.Errorf("%w: create workload: %w", ErrImageMissing, err)
@@ -513,6 +513,9 @@ func hasDindStatus(err error, status int) bool {
 // validateDindSpec validates the whole WorkloadSpec before any Docker request
 // and returns normalized secret bindings.
 func validateDindSpec(spec WorkloadSpec) ([]SecretBinding, error) {
+	if err := validateContainerName(spec.ContainerName); err != nil {
+		return nil, err
+	}
 	switch spec.Kind {
 	case KindTool, KindSession, KindCloud:
 	case KindVM:
@@ -565,6 +568,24 @@ func validateDindSpec(spec WorkloadSpec) ([]SecretBinding, error) {
 		return nil, err
 	}
 	return bindings, nil
+}
+
+func validateContainerName(name string) error {
+	if name == "" {
+		return nil
+	}
+	if len(name) > 128 {
+		return errors.New("runtime: container name exceeds 128 characters")
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '.' || c == '_' || c == '-'
+		if !ok || (i == 0 && (c == '.' || c == '_' || c == '-')) {
+			return fmt.Errorf("runtime: invalid container name %q", name)
+		}
+	}
+	return nil
 }
 
 func validateLimits(limits ResourceLimits, cleanup CleanupSpec) error {

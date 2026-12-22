@@ -375,6 +375,26 @@ func TestHypothesisExperimentLinksBoundsApprovalAndCaps(t *testing.T) {
 		require.NoError(t, err)
 	})
 
+	t.Run("failed_cap_does_not_burn_approved_approval", func(t *testing.T) {
+		base := newTask9Base(t, domain.EnvironmentLab, domain.ApprovalModeStrict,
+			`{"max_actions":1}`, "", "", `[]`)
+		svc := &HypothesisService{Store: base.st, Caps: base.caps, Approvals: base.approvals, Now: base.clock.Now}
+		hyp, err := svc.CreateHypothesis(base.ctx, HypothesisRequest{EngagementID: base.engID, RunID: base.runID, Title: "cap approval"})
+		require.NoError(t, err)
+		req := ExperimentRequest{EngagementID: base.engID, RunID: base.runID, HypothesisID: hyp.ID, SetupJSON: `{"k":1}`}
+		_, err = svc.StartExperiment(base.ctx, req)
+		var step *StepUpRequiredError
+		require.ErrorAs(t, err, &step)
+		base.approve(step.ApprovalID, step.ApprovalHash)
+		require.NoError(t, base.caps.Consume(base.ctx, base.engID, base.runID, "node-pre", domain.CapMetricActions, 1))
+		req.ApprovalID, req.ApprovalHash = step.ApprovalID, step.ApprovalHash
+		_, err = svc.StartExperiment(base.ctx, req)
+		require.ErrorIs(t, err, ErrCapReached)
+		stored, gerr := base.st.GetApproval(base.ctx, step.ApprovalID)
+		require.NoError(t, gerr)
+		require.True(t, stored.ConsumedAt.IsZero(), "failed cap must not consume approved approval")
+	})
+
 	t.Run("env_max_iterations_default_and_validation", func(t *testing.T) {
 		t.Setenv("PWNIX_RESEARCH_MAX_ITERATIONS", "1")
 		base := newTask9Base(t, domain.EnvironmentLab, domain.ApprovalModeRiskBased, `{"max_actions":10}`, "", "", `[]`)
@@ -407,5 +427,69 @@ func TestHypothesisExperimentLinksBoundsApprovalAndCaps(t *testing.T) {
 		require.Error(t, err)
 		require.False(t, strings.Contains(err.Error(), "secret"))
 		_ = errors.Is
+	})
+
+	t.Run("parent_scope_bound_and_foreign_evidence", func(t *testing.T) {
+		base := newTask9Base(t, domain.EnvironmentLab, domain.ApprovalModeRiskBased,
+			`{"max_actions":10,"max_tokens":20,"time_box_minutes":30}`, "", "", `[]`)
+		svc := &HypothesisService{Store: base.st, Caps: base.caps, Approvals: base.approvals, Now: base.clock.Now, MaxIterations: 1}
+		parent, err := svc.CreateHypothesis(base.ctx, HypothesisRequest{EngagementID: base.engID, RunID: base.runID, Title: "parent"})
+		require.NoError(t, err)
+		child1, err := svc.CreateHypothesis(base.ctx, HypothesisRequest{EngagementID: base.engID, RunID: base.runID, Title: "child1"})
+		require.NoError(t, err)
+		child2, err := svc.CreateHypothesis(base.ctx, HypothesisRequest{EngagementID: base.engID, RunID: base.runID, Title: "child2"})
+		require.NoError(t, err)
+		require.NoError(t, svc.LinkHypothesisParent(base.ctx, child1.ID, parent.ID))
+		err = svc.LinkHypothesisParent(base.ctx, child2.ID, parent.ID)
+		require.ErrorIs(t, err, ErrHypothesisLoopBound)
+		foundCap := false
+		for _, p := range base.eventPayloads("cap_reached") {
+			if p["metric"] == "actions" && p["limit"] == float64(1) {
+				foundCap = true
+			}
+		}
+		require.True(t, foundCap, "LinkHypothesisParent bound must append cap_reached")
+
+		otherEng := "eng-u5-t9-other"
+		otherRun := "run-u5-t9-other"
+		require.NoError(t, base.st.CreateEngagement(base.ctx, domain.Engagement{
+			ID: otherEng, Name: "other", Client: "lab", AuthorizedBy: "operator",
+			Status: domain.EngagementActive, Profile: domain.EngagementProfileResearch,
+			Environment: domain.EnvironmentLab, TestType: domain.TestBlackbox,
+			ValidFrom: base.clock.Now().Add(-time.Hour), ValidTo: base.clock.Now().Add(time.Hour),
+			CreatedAt: base.clock.Now(), UpdatedAt: base.clock.Now(),
+		}))
+		require.NoError(t, base.st.CreateRun(base.ctx, domain.Run{
+			ID: otherRun, EngagementID: otherEng, Goal: "other", Origin: domain.OriginAPI,
+			Status: domain.RunQueued, CreatedAt: base.clock.Now(),
+		}))
+		otherHyp, err := svc.CreateHypothesis(base.ctx, HypothesisRequest{EngagementID: otherEng, RunID: otherRun, Title: "other"})
+		require.NoError(t, err)
+		err = svc.LinkHypothesisParent(base.ctx, child1.ID, otherHyp.ID)
+		require.ErrorIs(t, err, ErrScopeDenied)
+		_, err = svc.CreateHypothesis(base.ctx, HypothesisRequest{EngagementID: base.engID, RunID: base.runID, ParentID: otherHyp.ID, Title: "cross-run child"})
+		require.ErrorIs(t, err, ErrScopeDenied)
+
+		exp, err := svc.StartExperiment(base.ctx, ExperimentRequest{
+			EngagementID: base.engID, RunID: base.runID, HypothesisID: parent.ID, SetupJSON: `{"x":1}`,
+		})
+		require.NoError(t, err)
+		require.NoError(t, base.st.CreateEvidence(base.ctx, domain.Evidence{
+			ID: "ev-foreign", EngagementID: otherEng, RunID: otherRun,
+			Kind: domain.EvidenceKindArtifact, Title: "foreign evidence",
+			Trust: domain.EvidenceTrustDerived, ProvenanceJSON: `{}`, CreatedAt: base.clock.Now(),
+		}))
+		err = svc.RecordExperiment(base.ctx, exp.ID, ExperimentResult{Status: "completed"}, []string{"ev-foreign"}, "foreign")
+		require.ErrorIs(t, err, ErrScopeDenied)
+		require.NoError(t, base.st.CreateCaseItem(base.ctx, domain.CaseItem{
+			ID: "ev-case-foreign", RunID: otherRun, Kind: domain.CaseObservation,
+			Trust: domain.CaseTrustDerived, Status: domain.CaseStatusOpen, Title: "foreign case",
+			ContentJSON: "{}", ArtifactRefsJSON: "[]", CreatedAt: base.clock.Now(), UpdatedAt: base.clock.Now(),
+		}))
+		err = svc.RecordExperiment(base.ctx, exp.ID, ExperimentResult{Status: "completed"}, []string{"ev-case-foreign"}, "foreign")
+		require.ErrorIs(t, err, ErrScopeDenied)
+		var status string
+		require.NoError(t, base.st.DB().QueryRowContext(base.ctx, `SELECT status FROM experiments WHERE id=?`, exp.ID).Scan(&status))
+		require.Equal(t, "pending", status)
 	})
 }

@@ -138,6 +138,9 @@ func NewGuardedDifferentialClient(cfg GuardedDifferentialClient) (*GuardedDiffer
 	if cfg.Egress == nil {
 		return nil, errors.New("research: guarded differential egress provider is required")
 	}
+	if cfg.Limiter == nil {
+		return nil, errors.New("research: guarded differential rate limiter is required")
+	}
 	if strings.TrimSpace(cfg.EngagementID) == "" {
 		return nil, errors.New("research: guarded differential engagement id is required")
 	}
@@ -171,6 +174,15 @@ func NewGuardedDifferentialClient(cfg GuardedDifferentialClient) (*GuardedDiffer
 	client.version = &atomic.Int64{}
 	client.version.Store(version)
 	return &client, nil
+}
+
+// DifferentialEngagementID exposes the engagement scope of this client so
+// DifferentialService can refuse cross-engagement reuse before any call.
+func (c *GuardedDifferentialClient) DifferentialEngagementID() string {
+	if c == nil {
+		return ""
+	}
+	return strings.TrimSpace(c.EngagementID)
 }
 
 func (c *GuardedDifferentialClient) nowUTC() time.Time {
@@ -439,6 +451,7 @@ type differentialGatewayAuditPayload struct {
 	Allow        int    `json:"allow"`
 	Deny         int    `json:"deny"`
 	Total        int    `json:"total"`
+	Error        string `json:"error,omitempty"`
 }
 
 func (c *GuardedDifferentialClient) appendEvent(ctx context.Context, kind string, payload any) error {
@@ -607,6 +620,46 @@ func isTimeoutErr(ctx context.Context, err error) bool {
 	return false
 }
 
+// validateProxyTargetResolution blocks hostnames that resolve to special-use
+// addresses unless an explicit IP/CIDR scope rule allows them. Resolution
+// failure is left to the guarded proxy/rtnet path so lab-only fake hostnames
+// remain usable; any resolved blocked address fails closed before egress.
+func (c *GuardedDifferentialClient) validateProxyTargetResolution(ctx context.Context, target scope.Target) error {
+	if target.IP != "" {
+		return nil
+	}
+	lowerHost := strings.ToLower(strings.TrimRight(target.Host, "."))
+	for _, suffix := range []string{".example", ".test", ".invalid"} {
+		if strings.HasSuffix(lowerHost, suffix) {
+			return nil
+		}
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIPAddr(lookupCtx, target.Host)
+	if err != nil || len(addrs) == 0 {
+		return nil
+	}
+	for _, addr := range addrs {
+		ip := addr.IP
+		if ip == nil {
+			continue
+		}
+		if !isSpecialDifferentialIP(ip) {
+			continue
+		}
+		if ip4 := ip.To4(); ip4 != nil {
+			ip = ip4
+		}
+		candidate := ip.String()
+		res := c.Matcher.CheckHost(candidate, target.Port)
+		if !res.Allowed || res.Excluded || res.PortDenied || !explicitIPScopeRule(res.MatchedRuleKind) {
+			return fmt.Errorf("%w: target resolves to a blocked address", ErrScopeDenied)
+		}
+	}
+	return nil
+}
+
 // Do validates and executes one guarded differential request. Scope and input
 // validation happen before egress/dial; credentials are resolved transiently
 // immediately before send and never stored/audited.
@@ -679,16 +732,22 @@ func (c *GuardedDifferentialClient) Do(ctx context.Context, req HTTPRequest) (re
 		return HTTPResponse{}, fmt.Errorf("%w: credential resolver is not configured", ErrDifferentialRequestRejected)
 	}
 
-	if c.Limiter != nil {
-		release, limErr := c.Limiter.Acquire(ctx, target.Host, strings.TrimSpace(req.RunID))
-		if limErr != nil {
-			reason := rateLimitReason(limErr)
-			blocked = reason
-			_ = c.auditRateLimited(ctx, strings.TrimSpace(req.RunID), target.Host, target.Port, reason)
-			return HTTPResponse{}, limErr
-		}
-		defer release()
+	if err := c.validateProxyTargetResolution(ctx, target); err != nil {
+		blocked = "scope_denied"
+		return HTTPResponse{}, err
 	}
+	if c.Limiter == nil {
+		blocked = "rate_limiter_unavailable"
+		return HTTPResponse{}, fmt.Errorf("%w: rate limiter is not configured", ErrDifferentialRequestRejected)
+	}
+	release, limErr := c.Limiter.Acquire(ctx, target.Host, strings.TrimSpace(req.RunID))
+	if limErr != nil {
+		reason := rateLimitReason(limErr)
+		blocked = reason
+		_ = c.auditRateLimited(ctx, strings.TrimSpace(req.RunID), target.Host, target.Port, reason)
+		return HTTPResponse{}, limErr
+	}
+	defer release()
 
 	if c.Egress == nil {
 		blocked = "egress_unavailable"
@@ -706,6 +765,10 @@ func (c *GuardedDifferentialClient) Do(ctx context.Context, req HTTPRequest) (re
 	if gatewayMode {
 		resp, err = c.doGateway(ctx, req, method, target, endpoint, redactor)
 		if err != nil {
+			if resp.Status != 0 {
+				auditStatus = resp.Status
+				auditBytes = len(resp.Body)
+			}
 			blocked = gatewayBlockedReason(err)
 			return HTTPResponse{}, err
 		}
@@ -873,6 +936,156 @@ func (c *GuardedDifferentialClient) gatewayTargetIP(ctx context.Context, matcher
 	return "", fmt.Errorf("%w: target resolves only to blocked addresses", ErrScopeDenied)
 }
 
+func cloneSegmentPolicy(in rtnet.SegmentPolicy) rtnet.SegmentPolicy {
+	out := in
+	out.Allow = append([]rtnet.AllowRule(nil), in.Allow...)
+	out.Exclude = append([]string(nil), in.Exclude...)
+	out.DNSAllow = append([]string(nil), in.DNSAllow...)
+	return out
+}
+
+func cloneEngagementNetPolicy(in rtnet.EngagementNetPolicy) rtnet.EngagementNetPolicy {
+	out := in
+	out.Allow = append([]rtnet.AllowRule(nil), in.Allow...)
+	out.Exclude = append([]string(nil), in.Exclude...)
+	out.DNSAllow = append([]string(nil), in.DNSAllow...)
+	if in.Segments != nil {
+		out.Segments = make(map[string]rtnet.SegmentPolicy, len(in.Segments))
+		for k, v := range in.Segments {
+			out.Segments[k] = cloneSegmentPolicy(v)
+		}
+	}
+	return out
+}
+
+func mergeAllowRules(existing, add []rtnet.AllowRule) []rtnet.AllowRule {
+	out := append([]rtnet.AllowRule(nil), existing...)
+	for _, rule := range add {
+		dup := false
+		for _, cur := range out {
+			if cur == rule {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			out = append(out, rule)
+		}
+	}
+	return out
+}
+
+func mergeGatewaySnapshot(current rtnet.PolicySnapshot, engagementID string, ours rtnet.EngagementNetPolicy, version int64) (rtnet.PolicySnapshot, error) {
+	out := rtnet.PolicySnapshot{Version: version, Engagements: map[string]rtnet.EngagementNetPolicy{}}
+	for id, pol := range current.Engagements {
+		out.Engagements[id] = cloneEngagementNetPolicy(pol)
+	}
+	oursSeg := rtnet.SegmentPolicy{
+		SegmentID: ours.SegmentID, SegmentName: ours.SegmentName, SegmentCIDR: ours.SegmentCIDR,
+		Allow: append([]rtnet.AllowRule(nil), ours.Allow...), Rate: ours.Rate,
+	}
+	existing, ok := out.Engagements[engagementID]
+	if !ok {
+		out.Engagements[engagementID] = ours
+		if err := rtnet.ValidateSnapshot(out); err != nil {
+			return rtnet.PolicySnapshot{}, err
+		}
+		return out, nil
+	}
+	hasLegacy := existing.SegmentID != "" || existing.SegmentName != "" || existing.SegmentCIDR != ""
+	if hasLegacy && existing.SegmentID == oursSeg.SegmentID {
+		merged := cloneEngagementNetPolicy(existing)
+		merged.Allow = mergeAllowRules(merged.Allow, oursSeg.Allow)
+		if strings.TrimSpace(merged.SegmentName) == "" {
+			merged.SegmentName = oursSeg.SegmentName
+		}
+		if strings.TrimSpace(merged.SegmentCIDR) == "" {
+			merged.SegmentCIDR = oursSeg.SegmentCIDR
+		}
+		if merged.Rate == (rtnet.RatePolicy{}) {
+			merged.Rate = oursSeg.Rate
+		}
+		if merged.Segments != nil {
+			if seg, exists := merged.Segments[merged.SegmentID]; exists {
+				seg.Allow = append([]rtnet.AllowRule(nil), merged.Allow...)
+				seg.SegmentName = merged.SegmentName
+				seg.SegmentCIDR = merged.SegmentCIDR
+				seg.Rate = merged.Rate
+				merged.Segments[merged.SegmentID] = seg
+			}
+		}
+		out.Engagements[engagementID] = merged
+	} else {
+		merged := cloneEngagementNetPolicy(existing)
+		if merged.Segments == nil {
+			merged.Segments = map[string]rtnet.SegmentPolicy{}
+		}
+		if hasLegacy {
+			if _, exists := merged.Segments[existing.SegmentID]; !exists {
+				merged.Segments[existing.SegmentID] = rtnet.SegmentPolicy{
+					SegmentID: existing.SegmentID, SegmentName: existing.SegmentName,
+					SegmentCIDR: existing.SegmentCIDR, Allow: append([]rtnet.AllowRule(nil), existing.Allow...),
+					Exclude: append([]string(nil), existing.Exclude...), DNSAllow: append([]string(nil), existing.DNSAllow...),
+					Rate: existing.Rate,
+				}
+			}
+		}
+		if seg, exists := merged.Segments[oursSeg.SegmentID]; exists {
+			seg.Allow = mergeAllowRules(seg.Allow, oursSeg.Allow)
+			if strings.TrimSpace(seg.SegmentName) == "" {
+				seg.SegmentName = oursSeg.SegmentName
+			}
+			if strings.TrimSpace(seg.SegmentCIDR) == "" {
+				seg.SegmentCIDR = oursSeg.SegmentCIDR
+			}
+			if seg.Rate == (rtnet.RatePolicy{}) {
+				seg.Rate = oursSeg.Rate
+			}
+			merged.Segments[oursSeg.SegmentID] = seg
+		} else {
+			merged.Segments[oursSeg.SegmentID] = cloneSegmentPolicy(oursSeg)
+		}
+		out.Engagements[engagementID] = merged
+	}
+	if err := rtnet.ValidateSnapshot(out); err != nil {
+		return rtnet.PolicySnapshot{}, err
+	}
+	return out, nil
+}
+
+func (c *GuardedDifferentialClient) fetchGatewayPolicy(ctx context.Context) (rtnet.PolicySnapshot, error) {
+	if c.RTNet == nil || strings.TrimSpace(c.RTNet.BaseURL) == "" {
+		return rtnet.PolicySnapshot{}, errors.New("rtnet admin client is not configured")
+	}
+	httpClient := c.RTNet.HTTP
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 5 * time.Second}
+	}
+	endpoint := strings.TrimRight(c.RTNet.BaseURL, "/") + "/admin/policy"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return rtnet.PolicySnapshot{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.RTNet.Token)
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return rtnet.PolicySnapshot{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return rtnet.PolicySnapshot{}, fmt.Errorf("rtnet policy read failed with status %d", resp.StatusCode)
+	}
+	var snapshot rtnet.PolicySnapshot
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&snapshot); err != nil {
+		return rtnet.PolicySnapshot{}, fmt.Errorf("decode rtnet policy: %w", err)
+	}
+	if snapshot.Engagements == nil {
+		snapshot.Engagements = map[string]rtnet.EngagementNetPolicy{}
+	}
+	return snapshot, nil
+}
+
 func (c *GuardedDifferentialClient) doGateway(ctx context.Context, req HTTPRequest, method string, target scope.Target, endpoint ProxyEndpoint, redactor *vault.Redactor) (HTTPResponse, error) {
 	if c.RTNet == nil || c.GatewayDo == nil {
 		return HTTPResponse{}, fmt.Errorf("%w: gateway policy/executor is not configured", ErrDifferentialGatewayUnavailable)
@@ -890,22 +1103,26 @@ func (c *GuardedDifferentialClient) doGateway(ctx context.Context, req HTTPReque
 		ConnectionsPerMinute: 60, ConnectionBurst: 10, MaxConcurrent: 4,
 		DNSQueriesPerMinute: 60, DNSBurst: 10,
 	}
-	snapshot := rtnet.PolicySnapshot{
-		Version: c.nextPolicyVersion(),
-		Engagements: map[string]rtnet.EngagementNetPolicy{
-			c.EngagementID: {
-				SegmentName: "research-diff",
-				SegmentID:   "research-diff",
-				SegmentCIDR: cidr,
-				Allow: []rtnet.AllowRule{{
-					IP: ip, Port: strconv.Itoa(target.Port), Protocol: "tcp",
-				}},
-				Rate: rate,
-			},
-		},
+	ours := rtnet.EngagementNetPolicy{
+		SegmentName: "research-diff",
+		SegmentID:   "research-diff",
+		SegmentCIDR: cidr,
+		Allow: []rtnet.AllowRule{{
+			IP: ip, Port: strconv.Itoa(target.Port), Protocol: "tcp",
+		}},
+		Rate: rate,
 	}
-	if err := rtnet.ValidateSnapshot(snapshot); err != nil {
-		return HTTPResponse{}, fmt.Errorf("%w: invalid gateway policy snapshot", ErrDifferentialRequestRejected)
+	current, err := c.fetchGatewayPolicy(ctx)
+	if err != nil {
+		return HTTPResponse{}, sanitizeDifferentialError(redactor, ErrDifferentialRequestRejected, err)
+	}
+	version := c.nextPolicyVersion()
+	if current.Version >= version {
+		version = current.Version + 1
+	}
+	snapshot, err := mergeGatewaySnapshot(current, c.EngagementID, ours, version)
+	if err != nil {
+		return HTTPResponse{}, fmt.Errorf("%w: invalid merged gateway policy snapshot", ErrDifferentialRequestRejected)
 	}
 	if _, err := c.RTNet.PushPolicy(ctx, snapshot); err != nil {
 		return HTTPResponse{}, sanitizeDifferentialError(redactor, ErrDifferentialRequestRejected, err)
@@ -926,6 +1143,12 @@ func (c *GuardedDifferentialClient) doGateway(ctx context.Context, req HTTPReque
 	if len(gwReq.Headers) > maxDifferentialHeaders {
 		return HTTPResponse{}, fmt.Errorf("%w: too many headers", ErrDifferentialHeaderRejected)
 	}
+	// Capture the audit cursor before GatewayDo so the post-call audit delta
+	// contains only entries produced by this request.
+	_, since, err := c.RTNet.AuditSince(ctx, 0)
+	if err != nil {
+		return HTTPResponse{}, sanitizeDifferentialError(redactor, ErrDifferentialRequestRejected, err)
+	}
 	gwCtx, cancel := context.WithTimeout(ctx, c.timeout())
 	defer cancel()
 	resp, err := c.GatewayDo(gwCtx, c.EngagementID, endpoint.ProxyURL, gwReq)
@@ -938,9 +1161,18 @@ func (c *GuardedDifferentialClient) doGateway(ctx context.Context, req HTTPReque
 	if resp.Status >= 300 && resp.Status < 400 {
 		return HTTPResponse{}, ErrRedirectRejected
 	}
-	entries, _, auditErr := c.RTNet.AuditSince(ctx, 0)
+	if resp.Headers == nil {
+		resp.Headers = map[string]string{}
+	}
+	resp.Body = append([]byte(nil), resp.Body...)
+	entries, _, auditErr := c.RTNet.AuditSince(ctx, since)
 	if auditErr != nil {
-		return HTTPResponse{}, sanitizeDifferentialError(redactor, ErrDifferentialRequestRejected, auditErr)
+		auditPayload := differentialGatewayAuditPayload{
+			EngagementID: strings.TrimSpace(c.EngagementID), RunID: strings.TrimSpace(req.RunID),
+			Error: "audit_failed",
+		}
+		_ = c.appendEvent(ctx, "research_gateway_audit", auditPayload)
+		return resp, sanitizeDifferentialError(redactor, ErrDifferentialRequestRejected, auditErr)
 	}
 	allow, deny := 0, 0
 	for _, entry := range entries {
@@ -957,11 +1189,7 @@ func (c *GuardedDifferentialClient) doGateway(ctx context.Context, req HTTPReque
 		Allow:        allow, Deny: deny, Total: len(entries),
 	}
 	if err := c.appendEvent(ctx, "research_gateway_audit", auditPayload); err != nil {
-		return HTTPResponse{}, err
+		return resp, err
 	}
-	if resp.Headers == nil {
-		resp.Headers = map[string]string{}
-	}
-	resp.Body = append([]byte(nil), resp.Body...)
 	return resp, nil
 }

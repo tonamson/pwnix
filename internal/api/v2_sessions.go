@@ -135,6 +135,40 @@ func rejectGenericSessionServiceMetadata(metadataJSON string) error {
 	return nil
 }
 
+// sanitizeSessionForAPI removes server-internal replica addressing fields from
+// generic session metadata before API responses. Replica BaseURLInternal is
+// stored server-side in target_bindings and must never leak through sessions.
+func sanitizeSessionMetadataForAPI(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "{}" {
+		return raw
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj == nil {
+		return raw
+	}
+	changed := false
+	for _, key := range []string{"base_url_internal", "internal_url", "replica_base_url_internal"} {
+		if _, ok := obj[key]; ok {
+			delete(obj, key)
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
+	encoded, err := json.Marshal(obj)
+	if err != nil {
+		return "{}"
+	}
+	return string(encoded)
+}
+
+func sanitizeSessionForAPI(sess domain.Session) domain.Session {
+	sess.MetadataJSON = sanitizeSessionMetadataForAPI(sess.MetadataJSON)
+	return sess
+}
+
 type sessionCreateRequest struct {
 	EngagementID   string             `json:"engagement_id"`
 	ServiceProfile string             `json:"service_profile"`
@@ -333,7 +367,7 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 		session = *fresh
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
-		"session": session,
+		"session": sanitizeSessionForAPI(session),
 		"job_id":  jobID,
 	})
 }
@@ -353,10 +387,11 @@ func (s *Server) listSessions(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err, "engagement not found")
 		return
 	}
-	if sessions == nil {
-		sessions = []domain.Session{}
+	sanitized := make([]domain.Session, 0, len(sessions))
+	for _, sess := range sessions {
+		sanitized = append(sanitized, sanitizeSessionForAPI(sess))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": sessions})
+	writeJSON(w, http.StatusOK, map[string]any{"data": sanitized})
 }
 
 type sessionStopRequest struct {
@@ -376,7 +411,7 @@ func (s *Server) stopSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if services.IsManagedSessionMetadata(session.MetadataJSON) && session.Status == domain.SessionStatusCleaned {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"session":    session,
+			"session":    sanitizeSessionForAPI(*session),
 			"session_id": session.ID,
 			"job_id":     "",
 			"idempotent": true,
@@ -444,7 +479,7 @@ func (s *Server) stopSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{
-		"session":    session,
+		"session":    sanitizeSessionForAPI(*session),
 		"session_id": session.ID,
 		"job_id":     jobID,
 	})

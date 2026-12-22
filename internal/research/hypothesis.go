@@ -345,6 +345,9 @@ func (s *HypothesisService) validateParent(ctx context.Context, engagementID, ru
 	if parent == nil {
 		return fmt.Errorf("%w: parent hypothesis not found", ErrScopeDenied)
 	}
+	if strings.TrimSpace(parent.RunID) != strings.TrimSpace(runID) {
+		return fmt.Errorf("%w: parent hypothesis belongs to another run", ErrScopeDenied)
+	}
 	cycle, err := hypothesisAncestorWouldCycle(ctx, s.Store, parentID, newID)
 	if err != nil {
 		return err
@@ -474,8 +477,9 @@ func (s *HypothesisService) CreateHypothesis(ctx context.Context, req Hypothesis
 	return &item, nil
 }
 
-// LinkHypothesisParent links childID under parentID, rejecting cycles and
-// missing hypothesis endpoints. Links are directed parent -> child.
+// LinkHypothesisParent links childID under parentID, rejecting cycles, missing
+// endpoints, and cross-engagement/cross-run parents. Links are directed
+// parent -> child and are bounded by MaxIterations per parent/run.
 func (s *HypothesisService) LinkHypothesisParent(ctx context.Context, childID, parentID string) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -514,12 +518,48 @@ func (s *HypothesisService) LinkHypothesisParent(ctx context.Context, childID, p
 	if parent.Kind != domain.CaseHypothesis {
 		return fmt.Errorf("%w: parent case item is not a hypothesis", ErrScopeDenied)
 	}
+	if strings.TrimSpace(child.RunID) == "" || strings.TrimSpace(parent.RunID) == "" || child.RunID != parent.RunID {
+		return fmt.Errorf("%w: parent and child hypotheses must share the same run", ErrScopeDenied)
+	}
+	childRun, err := s.Store.GetRun(ctx, child.RunID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("%w: child hypothesis run not found", ErrScopeDenied)
+		}
+		return err
+	}
+	parentRun, err := s.Store.GetRun(ctx, parent.RunID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("%w: parent hypothesis run not found", ErrScopeDenied)
+		}
+		return err
+	}
+	if childRun == nil || parentRun == nil || childRun.EngagementID != parentRun.EngagementID {
+		return fmt.Errorf("%w: parent and child hypotheses must share the same engagement", ErrScopeDenied)
+	}
 	cycle, err := hypothesisAncestorWouldCycle(ctx, s.Store, parentID, childID)
 	if err != nil {
 		return err
 	}
 	if cycle {
 		return ErrHypothesisCycle
+	}
+	var childCount int
+	if err := s.Store.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM case_links l JOIN case_items c ON c.id=l.to_case_id
+		 WHERE l.from_case_id=? AND l.kind=? AND c.run_id=?`,
+		parentID, string(domain.CaseLinkHypothesisParent), child.RunID).Scan(&childCount); err != nil {
+		return err
+	}
+	limit := s.maxIterations()
+	if childCount >= limit {
+		eventErr := s.appendLoopCapReached(ctx, childRun.EngagementID, child.RunID, child.ProvenanceNode, limit, childCount+1)
+		boundErr := fmt.Errorf("%w: hypothesis child bound reached", ErrHypothesisLoopBound)
+		if eventErr != nil {
+			return errors.Join(boundErr, eventErr)
+		}
+		return boundErr
 	}
 	now := s.nowUTC()
 	link := domain.CaseLink{
@@ -713,6 +753,16 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 	}
 
 	plannedID := "exp_" + uuid.NewString()
+	effCaps, err := s.effectiveCaps(ctx, engID)
+	if err != nil {
+		return nil, err
+	}
+	workCtx, cancel, err := s.Caps.Deadline(ctx, engID, runID, effCaps.TimeBoxMinutes)
+	if err != nil {
+		return nil, err
+	}
+	defer cancel()
+	var pendingActionReq *ResearchActionRequest
 	if needApproval {
 		actionReq := ResearchActionRequest{
 			EngagementID: engID, RunID: runID, NodeID: nodeID,
@@ -724,22 +774,27 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 			BlastRadiusJSON: `{"actions":1}`,
 			CleanupPlanJSON: `{"cleanup":"experiment_record_only"}`,
 		}
-		if _, err := s.Approvals.RequireOrConsume(ctx, actionReq, req.ApprovalID, req.ApprovalHash, "operator", "experiment:"+plannedID); err != nil {
-			return nil, err
+		if strings.TrimSpace(req.ApprovalID) == "" && strings.TrimSpace(req.ApprovalHash) == "" {
+			if _, err := s.Approvals.RequireOrConsume(ctx, actionReq, req.ApprovalID, req.ApprovalHash, "operator", "experiment:"+plannedID); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := s.Approvals.Validate(ctx, actionReq, req.ApprovalID, req.ApprovalHash); err != nil {
+				return nil, err
+			}
+			pendingActionReq = &actionReq
 		}
 	}
-
-	effCaps, err := s.effectiveCaps(ctx, engID)
-	if err != nil {
-		return nil, err
-	}
-	workCtx, cancel, err := s.Caps.Deadline(ctx, engID, runID, effCaps.TimeBoxMinutes)
-	if err != nil {
-		return nil, err
-	}
-	defer cancel()
 	if err := s.Caps.Consume(workCtx, engID, runID, nodeID, domain.CapMetricActions, 1); err != nil {
 		return nil, err
+	}
+	if pendingActionReq != nil {
+		if _, err := s.Approvals.RequireOrConsume(ctx, *pendingActionReq, req.ApprovalID, req.ApprovalHash, "operator", "experiment:"+plannedID); err != nil {
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_ = s.Store.ReleaseCapCounter(cleanupCtx, engID, runID, domain.CapMetricActions, 1, now)
+			cleanupCancel()
+			return nil, err
+		}
 	}
 	exp := domain.Experiment{
 		ID: plannedID, RunID: runID, NodeID: nodeID, HypothesisID: hypID,
@@ -851,19 +906,35 @@ func parseResearchTime(raw string) time.Time {
 	return time.Time{}
 }
 
-func (s *HypothesisService) ensureEvidenceCaseItem(ctx context.Context, exp *domain.Experiment, evidenceID string, now time.Time) error {
-	if _, err := s.Store.GetCaseItem(ctx, evidenceID); err == nil {
+func (s *HypothesisService) ensureEvidenceCaseItem(ctx context.Context, engagementID string, exp *domain.Experiment, evidenceID string, now time.Time) error {
+	if existing, err := s.Store.GetCaseItem(ctx, evidenceID); err == nil {
+		if strings.TrimSpace(existing.RunID) != strings.TrimSpace(exp.RunID) {
+			return fmt.Errorf("%w: evidence case item belongs to another run", ErrScopeDenied)
+		}
+		run, rerr := s.Store.GetRun(ctx, existing.RunID)
+		if rerr != nil {
+			if errors.Is(rerr, store.ErrNotFound) {
+				return fmt.Errorf("%w: evidence case item run not found", ErrScopeDenied)
+			}
+			return rerr
+		}
+		if run == nil || run.EngagementID != strings.TrimSpace(engagementID) {
+			return fmt.Errorf("%w: evidence case item belongs to another engagement", ErrScopeDenied)
+		}
 		return nil
 	} else if !errors.Is(err, store.ErrNotFound) {
 		return err
 	}
-	var exists int
-	err := s.Store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM evidence WHERE id=?`, evidenceID).Scan(&exists)
+	var evEngagement, evRun string
+	err := s.Store.DB().QueryRowContext(ctx, `SELECT engagement_id, run_id FROM evidence WHERE id=?`, evidenceID).Scan(&evEngagement, &evRun)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: evidence %q not found", ErrScopeDenied, evidenceID)
+		}
 		return err
 	}
-	if exists == 0 {
-		return fmt.Errorf("%w: evidence %q not found", ErrScopeDenied, evidenceID)
+	if strings.TrimSpace(evEngagement) != strings.TrimSpace(engagementID) || strings.TrimSpace(evRun) != strings.TrimSpace(exp.RunID) {
+		return fmt.Errorf("%w: evidence %q belongs to another engagement or run", ErrScopeDenied, evidenceID)
 	}
 	content, _ := json.Marshal(map[string]any{"evidence_id": evidenceID, "experiment_id": exp.ID})
 	item := domain.CaseItem{
@@ -1001,7 +1072,7 @@ func (s *HypothesisService) RecordExperiment(ctx context.Context, experimentID s
 	}
 	now := s.nowUTC()
 	for _, evID := range deduped {
-		if err := s.ensureEvidenceCaseItem(ctx, exp, evID, now); err != nil {
+		if err := s.ensureEvidenceCaseItem(ctx, engagementID, exp, evID, now); err != nil {
 			return err
 		}
 		if err := s.ensureCaseLink(ctx, evID, exp.HypothesisID, domain.CaseLinkEvidenceFor, now); err != nil {

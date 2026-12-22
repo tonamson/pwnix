@@ -312,6 +312,8 @@ func TestLabReplicaIsolationCleanupAndBindings(t *testing.T) {
 		require.Len(t, specs, 1)
 		spec := specs[0]
 		require.Equal(t, runtime.KindSession, spec.Kind)
+		require.NotEmpty(t, spec.ContainerName, "replica must use a unique container name/DNS alias")
+		require.Contains(t, rep.BaseURLInternal, "://"+spec.ContainerName+":")
 		require.Equal(t, env.imageRef, spec.ImageRef)
 		require.Equal(t, []string{"/work/server"}, spec.Cmd)
 		require.Equal(t, domain.EnvironmentLab, spec.Environment)
@@ -352,7 +354,9 @@ func TestLabReplicaIsolationCleanupAndBindings(t *testing.T) {
 		require.Equal(t, domain.SessionStatusRunning, sess.Status)
 		require.NotEmpty(t, sess.ContainerID)
 		require.Equal(t, env.runtime.networkName, sess.SegmentID)
-		require.Contains(t, sess.MetadataJSON, rep.BaseURLInternal)
+		require.NotContains(t, sess.MetadataJSON, "base_url_internal")
+		require.NotContains(t, sess.MetadataJSON, rep.BaseURLInternal)
+		require.Contains(t, sess.MetadataJSON, spec.ContainerName)
 		require.True(t, sess.ExpiresAt.Equal(rep.ExpiresAt))
 
 		// Version <-> source target binding.
@@ -437,6 +441,29 @@ func TestLabReplicaIsolationCleanupAndBindings(t *testing.T) {
 		for _, a := range cleanupActions {
 			require.Equal(t, domain.CleanupStatusDone, a.Status)
 		}
+	})
+
+	t.Run("healthcheck_failure_with_cleanup_error_marks_retryable_not_verified", func(t *testing.T) {
+		env := newReplicaTestEnv(t, domain.EnvironmentLab, domain.ApprovalModeRiskBased,
+			`{"max_actions":20,"max_sessions":5,"max_vms":5}`, `[]`, "dind")
+		env.svc.Profiles["go_build"] = func() ReplicaProfile {
+			p := env.profile
+			p.HealthTimeout = 30 * time.Millisecond
+			p.HealthInterval = 5 * time.Millisecond
+			return p
+		}()
+		env.runtime.healthFail = true
+		env.runtime.cleanupErr = errors.New("cleanup failed")
+		_, err := env.svc.Provision(env.base.ctx, env.request("v1", "tb-cleanup-fail", 2*time.Minute))
+		require.Error(t, err)
+		cleanupActions, lerr := env.base.st.ListCleanupActionsByRun(env.base.ctx, env.base.runID)
+		require.NoError(t, lerr)
+		require.Len(t, cleanupActions, 1)
+		require.NotEqual(t, domain.CleanupStatusDone, cleanupActions[0].Status)
+		require.Equal(t, domain.CleanupStatusRunning, cleanupActions[0].Status, "unverified cleanup must stay retryable")
+		require.Contains(t, cleanupActions[0].AttestationJSON, `"cleanup_verified":false`)
+		require.Contains(t, cleanupActions[0].AttestationJSON, `"retryable":true`)
+		require.NotContains(t, cleanupActions[0].AttestationJSON, `"cleanup_verified":true`)
 	})
 
 	t.Run("missing_build_artifact_image_and_unsafe_inputs_fail_no_live_fallback", func(t *testing.T) {
@@ -612,7 +639,7 @@ func TestLabReplicaIsolationCleanupAndBindings(t *testing.T) {
 
 		strictEnv := newReplicaTestEnv(t, domain.EnvironmentLab, domain.ApprovalModeStrict,
 			`{"max_actions":20,"max_sessions":5,"max_vms":5}`, `[]`, "dind")
-		req := strictEnv.request("v1", "tb-approval", time.Minute)
+		req := strictEnv.request("v1", "", time.Minute)
 		_, err = strictEnv.svc.Provision(strictEnv.base.ctx, req)
 		var step *StepUpRequiredError
 		require.ErrorAs(t, err, &step)
@@ -621,10 +648,41 @@ func TestLabReplicaIsolationCleanupAndBindings(t *testing.T) {
 		require.Zero(t, createCalls)
 		strictEnv.base.approve(step.ApprovalID, step.ApprovalHash)
 		req.ApprovalID, req.ApprovalHash = step.ApprovalID, step.ApprovalHash
-		_, err = strictEnv.svc.Provision(strictEnv.base.ctx, req)
-		require.NoError(t, err)
+		rep, err := strictEnv.svc.Provision(strictEnv.base.ctx, req)
+		require.NoError(t, err, "approval hash must be stable when TargetBindingID is omitted")
+		require.NotNil(t, rep)
+		bindings, berr := strictEnv.base.st.ListTargetBindingsBySource(strictEnv.base.ctx, strictEnv.assetID)
+		require.NoError(t, berr)
+		require.Len(t, bindings, 1)
+		require.NotEmpty(t, bindings[0].ID)
 		_, err = strictEnv.svc.Provision(strictEnv.base.ctx, req)
 		require.ErrorIs(t, err, store.ErrApprovalConsumed)
+	})
+
+	t.Run("unique_container_names_and_base_urls", func(t *testing.T) {
+		env := newReplicaTestEnv(t, domain.EnvironmentLab, domain.ApprovalModeRiskBased,
+			`{"max_actions":20,"max_sessions":5,"max_vms":5}`, `[]`, "dind")
+		rep1, err := env.svc.Provision(env.base.ctx, env.request("v1", "tb-unique-1", time.Minute))
+		require.NoError(t, err)
+		rep2, err := env.svc.Provision(env.base.ctx, env.request("v1", "tb-unique-2", time.Minute))
+		require.NoError(t, err)
+		specs := env.runtime.specs()
+		require.Len(t, specs, 2)
+		require.NotEmpty(t, specs[0].ContainerName)
+		require.NotEmpty(t, specs[1].ContainerName)
+		require.NotEqual(t, specs[0].ContainerName, specs[1].ContainerName)
+		require.NotEqual(t, rep1.BaseURLInternal, rep2.BaseURLInternal)
+		require.Contains(t, rep1.BaseURLInternal, "://"+specs[0].ContainerName+":")
+		require.Contains(t, rep2.BaseURLInternal, "://"+specs[1].ContainerName+":")
+		bindings, err := env.base.st.ListTargetBindingsBySource(env.base.ctx, env.assetID)
+		require.NoError(t, err)
+		require.Len(t, bindings, 2)
+		urls := map[string]bool{}
+		for _, b := range bindings {
+			urls[b.URL] = true
+		}
+		require.True(t, urls[rep1.BaseURLInternal])
+		require.True(t, urls[rep2.BaseURLInternal])
 	})
 
 	t.Run("ttl_reconcile_and_expired_cleanup", func(t *testing.T) {
@@ -637,6 +695,7 @@ func TestLabReplicaIsolationCleanupAndBindings(t *testing.T) {
 		require.Len(t, active, 1)
 		require.Equal(t, rep.SessionID, active[0].SessionID)
 		require.Equal(t, "running", active[0].Status)
+		require.Equal(t, rep.BaseURLInternal, active[0].BaseURLInternal)
 		_, _, _, _, _, _, _, reconcileCalls := env.runtime.calls()
 		require.Equal(t, 1, reconcileCalls)
 
@@ -654,5 +713,50 @@ func TestLabReplicaIsolationCleanupAndBindings(t *testing.T) {
 		require.NoError(t, err)
 		require.NotEmpty(t, actionsList)
 		require.Equal(t, domain.CleanupStatusDone, actionsList[0].Status)
+	})
+
+	t.Run("reconcile_cleans_stale_running_session_without_runtime_ref", func(t *testing.T) {
+		env := newReplicaTestEnv(t, domain.EnvironmentLab, domain.ApprovalModeRiskBased,
+			`{"max_actions":20,"max_sessions":5,"max_vms":5}`, `[]`, "dind")
+		rep, err := env.svc.Provision(env.base.ctx, env.request("v1", "tb-stale", 5*time.Minute))
+		require.NoError(t, err)
+		sess, err := env.base.st.GetSession(env.base.ctx, rep.SessionID)
+		require.NoError(t, err)
+		env.runtime.mu.Lock()
+		delete(env.runtime.refs, sess.ContainerID)
+		env.runtime.mu.Unlock()
+		active, err := env.svc.Reconcile(env.base.ctx, env.base.engID)
+		require.NoError(t, err)
+		require.Empty(t, active)
+		sess, err = env.base.st.GetSession(env.base.ctx, rep.SessionID)
+		require.NoError(t, err)
+		require.Equal(t, domain.SessionStatusCleaned, sess.Status)
+		actions, err := env.base.st.ListCleanupActionsByRun(env.base.ctx, env.base.runID)
+		require.NoError(t, err)
+		require.Len(t, actions, 1)
+		require.Equal(t, domain.CleanupStatusDone, actions[0].Status)
+	})
+
+	t.Run("reconcile_continues_after_expired_cleanup_error", func(t *testing.T) {
+		env := newReplicaTestEnv(t, domain.EnvironmentLab, domain.ApprovalModeRiskBased,
+			`{"max_actions":20,"max_sessions":5,"max_vms":5}`, `[]`, "dind")
+		_, err := env.svc.Provision(env.base.ctx, env.request("v1", "tb-exp-1", 5*time.Minute))
+		require.NoError(t, err)
+		_, err = env.svc.Provision(env.base.ctx, env.request("v1", "tb-exp-2", 5*time.Minute))
+		require.NoError(t, err)
+		env.base.clock.Advance(6 * time.Minute)
+		env.runtime.stopErr = errors.New("runtime stop unavailable")
+		active, err := env.svc.Reconcile(env.base.ctx, env.base.engID)
+		require.Error(t, err)
+		require.Empty(t, active)
+		_, _, _, _, stopCalls, _, _, _ := env.runtime.calls()
+		require.Equal(t, 2, stopCalls, "reconcile must attempt every expired replica")
+		actions, lerr := env.base.st.ListCleanupActionsByRun(env.base.ctx, env.base.runID)
+		require.NoError(t, lerr)
+		require.Len(t, actions, 2)
+		for _, a := range actions {
+			require.NotEqual(t, domain.CleanupStatusDone, a.Status)
+			require.Contains(t, a.AttestationJSON, `"cleanup_verified":false`)
+		}
 	})
 }

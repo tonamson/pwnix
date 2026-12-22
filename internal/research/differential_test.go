@@ -341,31 +341,176 @@ func TestDifferentialServiceCompareEvidenceAndApproval(t *testing.T) {
 		_, err = svc.Compare(base.ctx, req)
 		var step *StepUpRequiredError
 		require.ErrorAs(t, err, &step)
-		require.NotEmpty(t, step.ApprovalID)
-		require.NotEmpty(t, step.ApprovalHash)
+		require.ElementsMatch(t, []string{"experiment_run", "live_verification"}, step.RequiredClasses)
+		require.Len(t, step.RequiredApprovals, 2)
 		require.Zero(t, client.callCount())
 		actionsAfter, err := base.st.GetCapCounter(base.ctx, base.engID, base.runID, domain.CapMetricActions)
 		require.NoError(t, err)
 		require.Equal(t, actionsBefore, actionsAfter)
 
-		base.approve(step.ApprovalID, step.ApprovalHash)
+		for _, need := range step.RequiredApprovals {
+			base.approve(need.ApprovalID, need.ApprovalHash)
+		}
+		creds := make([]DifferentialApproval, 0, len(step.RequiredApprovals))
+		for _, need := range step.RequiredApprovals {
+			creds = append(creds, DifferentialApproval{ActionClass: need.ActionClass, ApprovalID: need.ApprovalID, ApprovalHash: need.ApprovalHash})
+		}
+
+		// Supplying only one of two required approvals must not consume it and
+		// must report the remaining class.
+		partial := req
+		partial.Approvals = []DifferentialApproval{creds[0]}
+		_, err = svc.Compare(base.ctx, partial)
+		var partialStep *StepUpRequiredError
+		require.ErrorAs(t, err, &partialStep)
+		require.Equal(t, []string{creds[1].ActionClass}, partialStep.RequiredClasses)
+		require.Zero(t, client.callCount())
+		storedFirst, err := base.st.GetApproval(base.ctx, creds[0].ApprovalID)
+		require.NoError(t, err)
+		require.True(t, storedFirst.ConsumedAt.IsZero(), "partial approval set must not burn supplied approvals")
+
 		tampered := req
 		tampered.Test.Body = []byte(`{"tampered":true}`)
-		tampered.ApprovalID, tampered.ApprovalHash = step.ApprovalID, step.ApprovalHash
+		tampered.Approvals = creds
 		_, err = svc.Compare(base.ctx, tampered)
 		require.ErrorIs(t, err, store.ErrApprovalHashMismatch)
 		require.Zero(t, client.callCount())
+		for _, cred := range creds {
+			stored, gerr := base.st.GetApproval(base.ctx, cred.ApprovalID)
+			require.NoError(t, gerr)
+			require.True(t, stored.ConsumedAt.IsZero(), "hash mismatch must not consume any approval")
+		}
 
-		req.ApprovalID, req.ApprovalHash = step.ApprovalID, step.ApprovalHash
+		req.Approvals = creds
 		res, err := svc.Compare(base.ctx, req)
 		require.NoError(t, err)
 		require.True(t, res.Same)
 		require.Equal(t, 2, client.callCount())
+		for _, cred := range creds {
+			stored, gerr := base.st.GetApproval(base.ctx, cred.ApprovalID)
+			require.NoError(t, gerr)
+			require.False(t, stored.ConsumedAt.IsZero())
+		}
 
 		// Replay rejected without new client calls.
 		_, err = svc.Compare(base.ctx, req)
 		require.ErrorIs(t, err, store.ErrApprovalConsumed)
 		require.Equal(t, 2, client.callCount())
+	})
+
+	t.Run("production_destructive_requires_destructive_and_live_verification", func(t *testing.T) {
+		base := newTask9Base(t, domain.EnvironmentProduction, domain.ApprovalModeRiskBased,
+			`{"max_actions":10,"max_hosts":5,"max_accounts":5}`, "", "", `[]`)
+		addDifferentialScopeRules(t, base)
+		_, expID := seedExperimentForCompare(t, base, true)
+		client := &fakeDifferentialClient{responses: []HTTPResponse{
+			{Status: 200, Body: []byte("ok")}, {Status: 200, Body: []byte("ok")},
+		}}
+		svc := newDifferentialService(base, client)
+		req := DifferentialRequest{
+			EngagementID: base.engID, RunID: base.runID, ExperimentID: expID,
+			Baseline:    RequestSpec{Method: "PUT", URL: "http://allowed.example:8080/item", Body: []byte("x")},
+			Test:        RequestSpec{Method: "GET", URL: "http://allowed.example:8080/item"},
+			Compare:     CompareSpec{Status: true, BodyNormalize: "text"},
+			Environment: "production",
+		}
+		_, err := svc.Compare(base.ctx, req)
+		var step *StepUpRequiredError
+		require.ErrorAs(t, err, &step)
+		require.Contains(t, step.RequiredClasses, "destructive")
+		require.Contains(t, step.RequiredClasses, "live_verification")
+		require.Contains(t, step.RequiredClasses, "experiment_run")
+		require.Len(t, step.RequiredApprovals, 3)
+		require.Zero(t, client.callCount())
+
+		for _, need := range step.RequiredApprovals {
+			base.approve(need.ApprovalID, need.ApprovalHash)
+		}
+		creds := make([]DifferentialApproval, 0, len(step.RequiredApprovals))
+		for _, need := range step.RequiredApprovals {
+			creds = append(creds, DifferentialApproval{ActionClass: need.ActionClass, ApprovalID: need.ApprovalID, ApprovalHash: need.ApprovalHash})
+		}
+		req.Approvals = creds
+		_, err = svc.Compare(base.ctx, req)
+		require.NoError(t, err)
+		reqs := client.recorded()
+		require.Len(t, reqs, 2)
+		require.True(t, reqs[0].DestructiveApproved)
+		require.False(t, reqs[1].DestructiveApproved)
+		for _, cred := range creds {
+			stored, gerr := base.st.GetApproval(base.ctx, cred.ApprovalID)
+			require.NoError(t, gerr)
+			require.False(t, stored.ConsumedAt.IsZero())
+		}
+		_, err = svc.Compare(base.ctx, req)
+		require.ErrorIs(t, err, store.ErrApprovalConsumed)
+	})
+
+	t.Run("lab_strict_destructive_requires_experiment_run_and_destructive", func(t *testing.T) {
+		base := newTask9Base(t, domain.EnvironmentLab, domain.ApprovalModeStrict,
+			`{"max_actions":10,"max_hosts":5,"max_accounts":5}`, "", "", `[]`)
+		addDifferentialScopeRules(t, base)
+		_, expID := seedExperimentForCompare(t, base, false)
+		client := &fakeDifferentialClient{responses: []HTTPResponse{
+			{Status: 200, Body: []byte("ok")}, {Status: 200, Body: []byte("ok")},
+		}}
+		svc := newDifferentialService(base, client)
+		req := DifferentialRequest{
+			EngagementID: base.engID, RunID: base.runID, ExperimentID: expID,
+			Baseline:    RequestSpec{Method: "DELETE", URL: "http://allowed.example:8080/item"},
+			Test:        RequestSpec{Method: "GET", URL: "http://allowed.example:8080/item"},
+			Compare:     CompareSpec{Status: true, BodyNormalize: "text"},
+			Environment: "lab",
+		}
+		_, err := svc.Compare(base.ctx, req)
+		var step *StepUpRequiredError
+		require.ErrorAs(t, err, &step)
+		require.ElementsMatch(t, []string{"experiment_run", "destructive"}, step.RequiredClasses)
+		require.Zero(t, client.callCount())
+		for _, need := range step.RequiredApprovals {
+			base.approve(need.ApprovalID, need.ApprovalHash)
+		}
+		creds := make([]DifferentialApproval, 0, len(step.RequiredApprovals))
+		for _, need := range step.RequiredApprovals {
+			creds = append(creds, DifferentialApproval{ActionClass: need.ActionClass, ApprovalID: need.ApprovalID, ApprovalHash: need.ApprovalHash})
+		}
+		req.Approvals = creds
+		_, err = svc.Compare(base.ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, 2, client.callCount())
+		for _, cred := range creds {
+			stored, gerr := base.st.GetApproval(base.ctx, cred.ApprovalID)
+			require.NoError(t, gerr)
+			require.False(t, stored.ConsumedAt.IsZero())
+		}
+	})
+
+	t.Run("cross_engagement_client_is_denied_before_calls", func(t *testing.T) {
+		baseA := newTask9Base(t, domain.EnvironmentLab, domain.ApprovalModeRiskBased,
+			`{"max_actions":10,"max_hosts":5,"max_accounts":5}`, "", "", `[]`)
+		baseB := newTask9Base(t, domain.EnvironmentLab, domain.ApprovalModeRiskBased,
+			`{"max_actions":10,"max_hosts":5,"max_accounts":5}`, "", "", `[]`)
+		addDifferentialScopeRules(t, baseB)
+		_, expIDB := seedExperimentForCompare(t, baseB, false)
+		matcher := compileTestMatcher(t, []domain.ScopeRule{
+			{ID: "allow-b", EngagementID: baseA.engID, Type: domain.ScopeDomain, Value: "allowed.example", Ports: "8080"},
+		})
+		egress := &fakeEgress{ep: ProxyEndpoint{ProxyURL: "http://proxy.invalid:8080", NetworkMode: "proxy"}}
+		clientA, err := NewGuardedDifferentialClient(GuardedDifferentialClient{
+			EngagementID: "eng-u5-t9-foreign-a", Matcher: matcher, Limiter: testLimiter(0),
+			Egress: egress, Redactor: baseB.redactor, Store: baseB.st, Timeout: time.Second, Now: baseB.clock.Now,
+		})
+		require.NoError(t, err)
+		svc := newDifferentialService(baseB, clientA)
+		_, err = svc.Compare(baseB.ctx, DifferentialRequest{
+			EngagementID: baseB.engID, RunID: baseB.runID, ExperimentID: expIDB,
+			Baseline:    RequestSpec{Method: "GET", URL: "http://allowed.example:8080/a"},
+			Test:        RequestSpec{Method: "GET", URL: "http://allowed.example:8080/a"},
+			Compare:     CompareSpec{Status: true, BodyNormalize: "text"},
+			Environment: "lab", NonDestructive: true,
+		})
+		require.ErrorIs(t, err, ErrScopeDenied)
+		require.Zero(t, egress.count(), "foreign client must not resolve egress/credentials")
 	})
 
 	t.Run("destructive_requires_approval_and_flag", func(t *testing.T) {

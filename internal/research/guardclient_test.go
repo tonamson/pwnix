@@ -168,6 +168,21 @@ func TestGuardedDifferentialClientScopeAuthRateAndGateway(t *testing.T) {
 		require.Error(t, err)
 		_, err = NewGuardedDifferentialClient(GuardedDifferentialClient{Matcher: matcher})
 		require.Error(t, err)
+		proxy := newFakeProxyServer(t)
+		egress := &fakeEgress{ep: ProxyEndpoint{ProxyURL: proxy.server.URL, NetworkMode: "proxy"}}
+		_, err = NewGuardedDifferentialClient(GuardedDifferentialClient{
+			EngagementID: base.engID, Matcher: matcher, Egress: egress,
+			Store: base.st, Now: base.clock.Now,
+		})
+		require.Error(t, err, "nil limiter must be rejected")
+		literal := &GuardedDifferentialClient{
+			EngagementID: base.engID, Matcher: matcher, Egress: egress,
+			Store: base.st, Timeout: time.Second, Now: base.clock.Now,
+		}
+		_, err = literal.Do(base.ctx, HTTPRequest{Method: "GET", URL: "http://allowed.example:8080/x", RunID: base.runID})
+		require.Error(t, err)
+		require.Zero(t, proxy.calls.Load(), "nil limiter must fail closed before egress/dial")
+		require.Zero(t, egress.count())
 	})
 
 	t.Run("scope_denial_before_dial_and_destructive_and_headers", func(t *testing.T) {
@@ -365,7 +380,10 @@ func TestGuardedDifferentialClientScopeAuthRateAndGateway(t *testing.T) {
 	t.Run("gateway_mode_pushes_policy_calls_gateway_and_reads_audit", func(t *testing.T) {
 		var mu sync.Mutex
 		var pushed rtnet.PolicySnapshot
-		pushCalls, auditCalls := 0, 0
+		current := rtnet.PolicySnapshot{Version: 0, Engagements: map[string]rtnet.EngagementNetPolicy{}}
+		var auditEntries []rtnet.AuditEntry
+		var auditSeq int64
+		pushCalls, auditCalls, policyGets := 0, 0, 0
 		admin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer admin-token" {
 				w.WriteHeader(http.StatusUnauthorized)
@@ -374,21 +392,31 @@ func TestGuardedDifferentialClientScopeAuthRateAndGateway(t *testing.T) {
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/admin/policy":
+				policyGets++
+				_ = json.NewEncoder(w).Encode(current)
 			case r.Method == http.MethodPost && r.URL.Path == "/admin/policy":
 				var snap rtnet.PolicySnapshot
 				require.NoError(t, json.NewDecoder(r.Body).Decode(&snap))
 				require.NoError(t, rtnet.ValidateSnapshot(snap))
 				pushed = snap
+				current = snap
 				pushCalls++
 				_ = json.NewEncoder(w).Encode(map[string]int64{"version": snap.Version})
 			case r.Method == http.MethodGet && r.URL.Path == "/admin/audit":
 				auditCalls++
+				since := int64(0)
+				if raw := r.URL.Query().Get("since"); raw != "" {
+					_, _ = fmt.Sscanf(raw, "%d", &since)
+				}
+				entries := []rtnet.AuditEntry{}
+				for _, e := range auditEntries {
+					if e.Seq > since {
+						entries = append(entries, e)
+					}
+				}
 				_ = json.NewEncoder(w).Encode(map[string]any{
-					"entries": []rtnet.AuditEntry{
-						{Seq: 1, EngagementID: base.engID, Action: "allow", Reason: "allowed", DstIP: "10.10.0.5", DstPort: "8080", Protocol: "tcp"},
-						{Seq: 2, EngagementID: base.engID, Action: "deny", Reason: "denied", DstIP: "10.10.0.6", DstPort: "22", Protocol: "tcp"},
-					},
-					"next_seq": 2,
+					"entries": entries, "next_seq": auditSeq,
 				})
 			default:
 				w.WriteHeader(http.StatusNotFound)
@@ -408,6 +436,12 @@ func TestGuardedDifferentialClientScopeAuthRateAndGateway(t *testing.T) {
 			gwProxyURL = proxyURL
 			gwReq = req
 			require.Equal(t, base.engID, engagementID)
+			mu.Lock()
+			auditSeq++
+			auditEntries = append(auditEntries, rtnet.AuditEntry{Seq: auditSeq, EngagementID: base.engID, Action: "allow", Reason: "allowed", DstIP: "10.10.0.5", DstPort: "8080", Protocol: "tcp"})
+			auditSeq++
+			auditEntries = append(auditEntries, rtnet.AuditEntry{Seq: auditSeq, EngagementID: base.engID, Action: "deny", Reason: "denied", DstIP: "10.10.0.6", DstPort: "22", Protocol: "tcp"})
+			mu.Unlock()
 			return HTTPResponse{Status: 201, Headers: map[string]string{"X-Gw": "ok", "Set-Cookie": "x=y"}, Body: []byte(`{"gw":true}`)}, nil
 		}
 		client, err := NewGuardedDifferentialClient(GuardedDifferentialClient{
@@ -434,7 +468,8 @@ func TestGuardedDifferentialClientScopeAuthRateAndGateway(t *testing.T) {
 
 		mu.Lock()
 		require.Equal(t, 1, pushCalls)
-		require.Equal(t, 1, auditCalls)
+		require.Equal(t, 1, policyGets)
+		require.Equal(t, 2, auditCalls, "pre/post audit cursor reads")
 		snap := pushed
 		mu.Unlock()
 		engPolicy, ok := snap.Engagements[base.engID]
@@ -456,6 +491,23 @@ func TestGuardedDifferentialClientScopeAuthRateAndGateway(t *testing.T) {
 		lastAudit := gwEvents[len(gwEvents)-1]
 		require.Equal(t, float64(1), lastAudit["allow"])
 		require.Equal(t, float64(1), lastAudit["deny"])
+
+		// Second request: request-local audit delta excludes earlier entries.
+		client.GatewayDo = func(ctx context.Context, engagementID, proxyURL string, req HTTPRequest) (HTTPResponse, error) {
+			mu.Lock()
+			auditSeq++
+			auditEntries = append(auditEntries, rtnet.AuditEntry{Seq: auditSeq, EngagementID: base.engID, Action: "allow", Reason: "allowed", DstIP: "10.10.0.5", DstPort: "8080", Protocol: "tcp"})
+			mu.Unlock()
+			return HTTPResponse{Status: 200, Body: []byte("second")}, nil
+		}
+		_, err = client.Do(base.ctx, HTTPRequest{Method: "GET", URL: "http://10.10.0.5:8080/y", RunID: base.runID})
+		require.NoError(t, err)
+		auditEvents := base.eventPayloadsAnyActor("research_gateway_audit")
+		require.GreaterOrEqual(t, len(auditEvents), 2)
+		lastDelta := auditEvents[len(auditEvents)-1]
+		require.Equal(t, float64(1), lastDelta["allow"])
+		require.Equal(t, float64(0), lastDelta["deny"])
+		require.Equal(t, float64(1), lastDelta["total"])
 
 		// Gateway mode without GatewayDo/RTNet fails closed before any call.
 		noGW, err := NewGuardedDifferentialClient(GuardedDifferentialClient{

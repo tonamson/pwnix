@@ -92,10 +92,14 @@ type WorkloadSpec struct {
 	RunID        string
 	NodeID       string
 	SessionID    string
-	Kind         WorkloadKind
-	ImageRef     string
-	Cmd          []string
-	Networks     []NetworkAttachment
+	// ContainerName optionally assigns a unique Docker container name (and
+	// therefore embedded-DNS hostname on user-defined networks). It must be a
+	// safe DNS/container token; empty lets Docker generate a random name.
+	ContainerName string
+	Kind          WorkloadKind
+	ImageRef      string
+	Cmd           []string
+	Networks      []NetworkAttachment
 	// Envs are non-secret environment variables. Secret values must only be
 	// supplied through SecretBindings.
 	Envs           map[string]string

@@ -315,6 +315,26 @@ func replicaSegmentID(engagementID, sourceAssetID, version, bindingID, sessionID
 	return "replica-" + hex.EncodeToString(sum[:8])
 }
 
+// replicaContainerName derives a unique, DNS-safe container name per replica.
+// Docker's embedded DNS resolves this name on the isolated internal network,
+// so concurrent replicas never collide on a shared "replica" service name.
+func replicaContainerName(sessionID string) string {
+	sum := sha256.Sum256([]byte("replica-container\x00" + sessionID))
+	return "replica-" + hex.EncodeToString(sum[:8])
+}
+
+func (s *ReplicaService) replicaBaseURLFromBinding(ctx context.Context, bindingID string) string {
+	bindingID = strings.TrimSpace(bindingID)
+	if bindingID == "" || s == nil || s.Store == nil {
+		return ""
+	}
+	var url string
+	if err := s.Store.DB().QueryRowContext(ctx, `SELECT url FROM target_bindings WHERE id=?`, bindingID).Scan(&url); err != nil {
+		return ""
+	}
+	return url
+}
+
 func (s *ReplicaService) ensureReplicaNetwork(ctx context.Context, engagementID, segmentID string, env domain.Environment) (string, error) {
 	callLab := func(p interface {
 		EnsureLabNetwork(context.Context, string, string) (string, error)
@@ -374,11 +394,11 @@ func (s *ReplicaService) ensureReplicaNetwork(ctx context.Context, engagementID,
 			return name, nil
 		}
 	}
-	if _, isQEMU := s.Runtime.(*runtime.QEMURuntime); isQEMU {
-		return "", fmt.Errorf("%w: replica network provider is not configured for qemu", ErrReplicaUnavailable)
+	if replicaRuntimeIsVM(s.Runtime) {
+		return "", fmt.Errorf("%w: replica network provider is not configured for qemu/vm", ErrReplicaUnavailable)
 	}
-	// Deterministic internal segment identifier for runtimes that manage
-	// isolation themselves (fake/test providers); production dind uses
+	// Deterministic internal segment identifier for non-VM runtimes that
+	// manage isolation themselves (fake/test providers); production dind uses
 	// EnsureLabNetwork above.
 	return segmentID, nil
 }
@@ -445,19 +465,29 @@ func (s *ReplicaService) registerCleanupAction(ctx context.Context, action domai
 	return s.Store.CreateCleanupAction(ctx, action)
 }
 
-func (s *ReplicaService) finalizeCleanupAction(ctx context.Context, cleanupID, sessionID string, verified bool, now time.Time) error {
+func (s *ReplicaService) finalizeCleanupAction(ctx context.Context, cleanupID, sessionID string, verified bool, now time.Time, reason string) error {
 	cleanupID = strings.TrimSpace(cleanupID)
 	if cleanupID == "" || s == nil || s.Store == nil {
 		return nil
 	}
 	target := domain.CleanupStatusDone
-	if !verified {
-		target = domain.CleanupStatusFailed
-	}
-	att, err := json.Marshal(map[string]any{
+	attestation := map[string]any{
 		"session_id": sessionID, "cleanup_verified": verified,
 		"verified_at": now.UTC().Format("2006-01-02T15:04:05.000000000Z"),
-	})
+		"retryable":   !verified,
+	}
+	if !verified {
+		// Keep unverified cleanup retryable (running) with an explicit failure
+		// attestation; never mark done/cleanup_verified without verification.
+		target = domain.CleanupStatusRunning
+		attestation["outcome"] = "failed_retryable"
+		reason = sanitizeResearchEventLabel(reason, 200)
+		if reason == "" {
+			reason = "cleanup_verification_failed"
+		}
+		attestation["failure_reason"] = reason
+	}
+	att, err := json.Marshal(attestation)
 	if err != nil {
 		return err
 	}
@@ -475,13 +505,17 @@ func (s *ReplicaService) finalizeCleanupAction(ctx context.Context, cleanupID, s
 		}
 		return err
 	}
-	if action.Status == target || action.Status.Terminal() {
+	if action.Status == domain.CleanupStatusDone || action.Status == domain.CleanupStatusFailed || action.Status == domain.CleanupStatusSkipped {
 		return nil
 	}
 	if action.Status == domain.CleanupStatusPending {
+		if target == domain.CleanupStatusRunning {
+			return s.Store.UpdateCleanupAction(ctx, cleanupID, domain.CleanupStatusRunning, "", string(att))
+		}
 		if err := s.Store.UpdateCleanupAction(ctx, cleanupID, domain.CleanupStatusRunning, "", "{}"); err != nil {
 			return err
 		}
+		return s.Store.UpdateCleanupAction(ctx, cleanupID, target, "", string(att))
 	}
 	return s.Store.UpdateCleanupAction(ctx, cleanupID, target, "", string(att))
 }
@@ -503,6 +537,31 @@ func metadataString(meta map[string]any, key string) string {
 		return v
 	}
 	return ""
+}
+
+func (s *ReplicaService) cleanupRuntimeRef(ctx context.Context, ref runtime.WorkloadRef) (bool, error) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	stopErr := s.Runtime.Stop(cleanupCtx, ref, true)
+	cleanupErr := s.Runtime.Cleanup(cleanupCtx, ref)
+	var verifyErr error
+	if stopErr == nil && cleanupErr == nil {
+		verifyErr = s.verifyRuntimeRemoved(cleanupCtx, ref)
+	} else {
+		_ = s.verifyRuntimeRemoved(cleanupCtx, ref)
+	}
+	verified := stopErr == nil && cleanupErr == nil && verifyErr == nil
+	var errs []error
+	if stopErr != nil {
+		errs = append(errs, fmt.Errorf("stop: %w", stopErr))
+	}
+	if cleanupErr != nil {
+		errs = append(errs, fmt.Errorf("cleanup: %w", cleanupErr))
+	}
+	if verifyErr != nil {
+		errs = append(errs, fmt.Errorf("verify: %w", verifyErr))
+	}
+	return verified, errors.Join(errs...)
 }
 
 // Provision creates an isolated lab replica from a built source asset: policy
@@ -527,6 +586,9 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 	}
 	if s.artifactsStore() == nil {
 		return nil, fmt.Errorf("%w: artifact store is not configured", ErrReplicaUnavailable)
+	}
+	if s.Build == nil {
+		return nil, fmt.Errorf("%w: build service is not configured", ErrReplicaUnavailable)
 	}
 	engID := strings.TrimSpace(req.EngagementID)
 	runID := strings.TrimSpace(req.RunID)
@@ -574,6 +636,14 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 	if err != nil {
 		return nil, err
 	}
+	buildProfiles := s.Build.Profiles
+	if len(buildProfiles) == 0 {
+		buildProfiles = DefaultBuildProfiles()
+	}
+	buildProfile, ok := buildProfiles[buildMeta.Profile]
+	if !ok || strings.TrimSpace(buildProfile.Language) != strings.TrimSpace(buildMeta.Language) {
+		return nil, fmt.Errorf("%w: build profile %q/language %q is not configured", ErrReplicaUnavailable, buildMeta.Profile, buildMeta.Language)
+	}
 	artifactID := strings.TrimSpace(req.BuildArtifactID)
 	if artifactID == "" {
 		artifactID = buildMeta.LogArtifactID
@@ -597,12 +667,11 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 	if err := validateReplicaSafeToken("version", version, 128); err != nil {
 		return nil, err
 	}
-	bindingID := strings.TrimSpace(req.TargetBindingID)
-	if bindingID == "" {
-		bindingID = "tb_" + uuid.NewString()
-	}
-	if err := validateReplicaSafeToken("target binding id", bindingID, 128); err != nil {
-		return nil, err
+	requestedBindingID := strings.TrimSpace(req.TargetBindingID)
+	if requestedBindingID != "" {
+		if err := validateReplicaSafeToken("target binding id", requestedBindingID, 128); err != nil {
+			return nil, err
+		}
 	}
 	if req.TTL < 0 {
 		return nil, fmt.Errorf("%w: ttl must not be negative", ErrReplicaUnavailable)
@@ -688,7 +757,6 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 		providerName = runtime.ProviderDind
 	}
 	sessionID := "repl_" + uuid.NewString()
-	segmentBase := replicaSegmentID(engID, sourceAssetID, version, bindingID, sessionID)
 	cleanupID := "cleanup_" + uuid.NewString()
 
 	decision, err := s.Approvals.Evaluate(ctx, engID, "experiment_run", "medium", "")
@@ -709,6 +777,8 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 	if err != nil {
 		return nil, err
 	}
+	var pendingActionReq *ResearchActionRequest
+	approvalProvided := strings.TrimSpace(req.ApprovalID) != "" || strings.TrimSpace(req.ApprovalHash) != ""
 	if needApproval {
 		actionReq := ResearchActionRequest{
 			EngagementID: engID, RunID: runID, NodeID: nodeID,
@@ -716,41 +786,84 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 			Description: "Provision isolated lab replica",
 			Payload: replicaApprovalPayload{
 				SourceAssetID: sourceAssetID, BuildArtifactID: artifactID,
-				Version: version, TargetBindingID: bindingID,
+				Version: version, TargetBindingID: requestedBindingID,
 				Profile: profile.Name, ImageRef: imageRef,
 				TTLSeconds: int(ttl / time.Second), VM: vm,
 			},
 			BlastRadiusJSON: string(blastRadius),
 			CleanupPlanJSON: `{"cleanup":"session_stop_verified"}`,
 		}
-		if _, err := s.Approvals.RequireOrConsume(ctx, actionReq, req.ApprovalID, req.ApprovalHash, "operator", "replica:"+sessionID); err != nil {
-			return nil, err
+		if !approvalProvided {
+			if _, err := s.Approvals.RequireOrConsume(ctx, actionReq, req.ApprovalID, req.ApprovalHash, "operator", "replica:"+sessionID); err != nil {
+				return nil, err
+			}
+		} else {
+			if err := s.Approvals.Validate(ctx, actionReq, req.ApprovalID, req.ApprovalHash); err != nil {
+				return nil, err
+			}
+			pendingActionReq = &actionReq
 		}
 	}
 
-	if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricActions, 1); err != nil {
+	consumedCaps := map[string]int{}
+	releaseCaps := func() {
+		if len(consumedCaps) == 0 {
+			return
+		}
+		releaseCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		for metric, delta := range consumedCaps {
+			_ = s.Store.ReleaseCapCounter(releaseCtx, engID, runID, metric, delta, s.nowUTC())
+		}
+	}
+	consumeCap := func(metric string, delta int) error {
+		if err := s.Caps.Consume(ctx, engID, runID, nodeID, metric, delta); err != nil {
+			releaseCaps()
+			return err
+		}
+		consumedCaps[metric] = delta
+		return nil
+	}
+	if err := consumeCap(domain.CapMetricActions, 1); err != nil {
 		return nil, err
 	}
-	if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricSessions, 1); err != nil {
+	if err := consumeCap(domain.CapMetricSessions, 1); err != nil {
 		return nil, err
 	}
 	consumedVMs := false
 	if vm {
-		if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricVMs, 1); err != nil {
+		if err := consumeCap(domain.CapMetricVMs, 1); err != nil {
 			return nil, err
 		}
 		consumedVMs = true
 	}
-
-	segmentID, err := s.ensureReplicaNetwork(ctx, engID, segmentBase, eng.Environment.Effective())
-	if err != nil {
+	if pendingActionReq != nil {
+		if _, err := s.Approvals.RequireOrConsume(ctx, *pendingActionReq, req.ApprovalID, req.ApprovalHash, "operator", "replica:"+sessionID); err != nil {
+			releaseCaps()
+			return nil, err
+		}
+	}
+	bindingID := requestedBindingID
+	if bindingID == "" {
+		bindingID = "tb_" + uuid.NewString()
+	}
+	if err := validateReplicaSafeToken("target binding id", bindingID, 128); err != nil {
+		releaseCaps()
 		return nil, err
 	}
-	baseURL := fmt.Sprintf("http://%s:%d", profile.ServiceName, profile.Port)
+	segmentBase := replicaSegmentID(engID, sourceAssetID, version, bindingID, sessionID)
+	segmentID, err := s.ensureReplicaNetwork(ctx, engID, segmentBase, eng.Environment.Effective())
+	if err != nil {
+		releaseCaps()
+		return nil, err
+	}
+	containerName := replicaContainerName(sessionID)
+	baseURL := fmt.Sprintf("http://%s:%d", containerName, profile.Port)
 	cleanupPlan, err := policy.CanonicalApprovalJSON(map[string]any{
 		"action": "stop_session", "session_id": sessionID, "verify": true,
 	})
 	if err != nil {
+		releaseCaps()
 		return nil, err
 	}
 	labels := map[string]string{
@@ -762,6 +875,7 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 		"research.profile":           profile.Name,
 		"research.session_id":        sessionID,
 		"research.segment_id":        segmentID,
+		"research.container_name":    containerName,
 	}
 	for k, v := range labels {
 		if !utf8.ValidString(v) || hasControlRune(v) || len(v) > 1024 {
@@ -779,7 +893,8 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 	}
 	spec := runtime.WorkloadSpec{
 		EngagementID: engID, RunID: runID, NodeID: nodeID, SessionID: sessionID,
-		Kind: workloadKind, ImageRef: imageRef, Cmd: append([]string(nil), profile.Cmd...),
+		ContainerName: containerName,
+		Kind:          workloadKind, ImageRef: imageRef, Cmd: append([]string(nil), profile.Cmd...),
 		Networks: []runtime.NetworkAttachment{{SegmentID: segmentID}},
 		Envs:     envs,
 		Limits: runtime.ResourceLimits{
@@ -800,21 +915,28 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 		vm = true
 		providerName = runtime.ProviderQEMU
 		if !consumedVMs {
-			if capErr := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricVMs, 1); capErr != nil {
-				cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-				_ = s.Runtime.Stop(cleanupCtx, ref, true)
-				_ = s.Runtime.Cleanup(cleanupCtx, ref)
-				cancel()
-				return nil, capErr
+			if capErr := consumeCap(domain.CapMetricVMs, 1); capErr != nil {
+				_, cleanupErr := s.cleanupRuntimeRef(ctx, ref)
+				return nil, errors.Join(capErr, cleanupErr)
 			}
 			consumedVMs = true
 		}
 	}
-	rollbackRuntime := func() {
-		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		_ = s.Runtime.Stop(cleanupCtx, ref, true)
-		_ = s.Runtime.Cleanup(cleanupCtx, ref)
+	cleanupRegistered := false
+	rollbackAndFinalize := func(primary error, markFailed bool) error {
+		verified, cleanupErr := s.cleanupRuntimeRef(ctx, ref)
+		var finErr error
+		if cleanupRegistered {
+			reason := ""
+			if cleanupErr != nil {
+				reason = cleanupErr.Error()
+			}
+			finErr = s.finalizeCleanupAction(ctx, cleanupID, sessionID, verified, s.nowUTC(), reason)
+		}
+		if markFailed {
+			_ = s.Store.UpdateSessionStatus(ctx, sessionID, domain.SessionStatusFailed, "", "")
+		}
+		return errors.Join(primary, cleanupErr, finErr)
 	}
 	sessionProvider := domain.SessionProviderDind
 	sessionKind := domain.SessionKindService
@@ -826,7 +948,7 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 	}
 	metaMap := map[string]any{
 		"replica":           true,
-		"base_url_internal": baseURL,
+		"container_name":    containerName,
 		"source_asset_id":   sourceAssetID,
 		"source_commit":     strings.TrimSpace(asset.RefCommit),
 		"build_artifact_id": artifactID,
@@ -840,8 +962,8 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 	}
 	metaBytes, err := json.Marshal(metaMap)
 	if err != nil {
-		rollbackRuntime()
-		return nil, err
+		_, cleanupErr := s.cleanupRuntimeRef(ctx, ref)
+		return nil, errors.Join(err, cleanupErr)
 	}
 	expiresAt := now.Add(ttl)
 	sess := domain.Session{
@@ -853,8 +975,8 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 		CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.Store.CreateSession(ctx, sess); err != nil {
-		rollbackRuntime()
-		return nil, err
+		_, cleanupErr := s.cleanupRuntimeRef(ctx, ref)
+		return nil, errors.Join(err, cleanupErr)
 	}
 	commandJSON, _ := json.Marshal(map[string]any{
 		"session_id": sessionID, "runtime_provider": providerName, "verify": true,
@@ -865,26 +987,19 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 		AttestationJSON: "{}", CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.registerCleanupAction(ctx, cleanupAction); err != nil {
-		rollbackRuntime()
+		_, cleanupErr := s.cleanupRuntimeRef(ctx, ref)
 		_, _ = s.Store.DB().ExecContext(context.WithoutCancel(ctx), `DELETE FROM sessions WHERE id=?`, sessionID)
-		return nil, fmt.Errorf("research: register replica cleanup: %w", err)
+		return nil, errors.Join(fmt.Errorf("research: register replica cleanup: %w", err), cleanupErr)
 	}
+	cleanupRegistered = true
 	if err := s.Runtime.Start(ctx, ref); err != nil {
-		rollbackRuntime()
-		_ = s.finalizeCleanupAction(ctx, cleanupID, sessionID, true, s.nowUTC())
-		_ = s.Store.UpdateSessionStatus(ctx, sessionID, domain.SessionStatusFailed, "", "")
-		return nil, fmt.Errorf("%w: %w: %w", ErrReplicaUnavailable, ErrToolUnavailable, err)
+		return nil, rollbackAndFinalize(fmt.Errorf("%w: %w: %w", ErrReplicaUnavailable, ErrToolUnavailable, err), true)
 	}
 	if err := s.waitReplicaHealth(ctx, ref, profile, vm); err != nil {
-		rollbackRuntime()
-		_ = s.finalizeCleanupAction(ctx, cleanupID, sessionID, true, s.nowUTC())
-		_ = s.Store.UpdateSessionStatus(ctx, sessionID, domain.SessionStatusFailed, "", "")
-		return nil, fmt.Errorf("%w: replica healthcheck failed", ErrReplicaUnavailable)
+		return nil, rollbackAndFinalize(fmt.Errorf("%w: replica healthcheck failed", ErrReplicaUnavailable), true)
 	}
 	if err := s.Store.UpdateSessionStatus(ctx, sessionID, domain.SessionStatusRunning, containerID, ""); err != nil {
-		rollbackRuntime()
-		_ = s.finalizeCleanupAction(ctx, cleanupID, sessionID, true, s.nowUTC())
-		return nil, err
+		return nil, rollbackAndFinalize(err, true)
 	}
 	binding := domain.TargetBinding{
 		ID: bindingID, EngagementID: engID, SourceAssetID: sourceAssetID,
@@ -893,10 +1008,7 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 		CreatedAt: now,
 	}
 	if err := s.Store.CreateTargetBinding(ctx, binding); err != nil {
-		rollbackRuntime()
-		_ = s.finalizeCleanupAction(ctx, cleanupID, sessionID, true, s.nowUTC())
-		_ = s.Store.UpdateSessionStatus(ctx, sessionID, domain.SessionStatusFailed, "", "")
-		return nil, err
+		return nil, rollbackAndFinalize(err, true)
 	}
 	event := replicaEventPayload{
 		EngagementID: engID, RunID: runID, NodeID: nodeID, SessionID: sessionID,
@@ -905,10 +1017,7 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 		TTLSeconds: int(ttl / time.Second),
 	}
 	if err := s.appendReplicaEvent(ctx, "research_replica_provisioned", engID, runID, nodeID, event); err != nil {
-		rollbackRuntime()
-		_ = s.finalizeCleanupAction(ctx, cleanupID, sessionID, true, s.nowUTC())
-		_ = s.Store.UpdateSessionStatus(ctx, sessionID, domain.SessionStatusFailed, "", "")
-		return nil, err
+		return nil, rollbackAndFinalize(err, true)
 	}
 	return &Replica{
 		SessionID: sessionID, BaseURLInternal: baseURL, SegmentID: segmentID,
@@ -1010,20 +1119,25 @@ func replicaRefFromSession(sess *domain.Session) runtime.WorkloadRef {
 }
 
 func (s *ReplicaService) verifyRuntimeRemoved(ctx context.Context, ref runtime.WorkloadRef) error {
-	stats, err := s.Runtime.Stats(ctx, ref)
-	if err == nil {
-		if stats.Running {
-			return errors.New("workload still running after cleanup")
-		}
-		return nil
+	stats, statErr := s.Runtime.Stats(ctx, ref)
+	if statErr == nil && stats.Running {
+		return errors.New("workload still running after cleanup")
 	}
-	lower := strings.ToLower(err.Error())
-	if strings.Contains(lower, "not found") || strings.Contains(lower, "no such") || strings.Contains(lower, "missing") {
-		return nil
+	// Stats returning Running=false does not prove removal (the workload may
+	// still exist stopped). Always confirm absence through Reconcile unless the
+	// runtime explicitly reports not found.
+	if statErr != nil {
+		lower := strings.ToLower(statErr.Error())
+		if strings.Contains(lower, "not found") || strings.Contains(lower, "no such") || strings.Contains(lower, "missing") {
+			return nil
+		}
 	}
 	refs, rerr := s.Runtime.Reconcile(ctx, ref.EngagementID)
 	if rerr != nil {
-		return err
+		if statErr != nil {
+			return errors.Join(statErr, rerr)
+		}
+		return rerr
 	}
 	for _, r := range refs {
 		if r.ID == ref.ID {
@@ -1057,27 +1171,26 @@ func (s *ReplicaService) Stop(ctx context.Context, sessionID string) error {
 	if sess.Status == domain.SessionStatusCleaned {
 		return nil
 	}
-	if sess.Status == domain.SessionStatusStopped {
-		return nil
-	}
 	ref := replicaRefFromSession(sess)
 	meta := replicaSessionMetadata(sess)
 	cleanupID := metadataString(meta, "cleanup_action_id")
-	if err := s.Runtime.Stop(ctx, ref, true); err != nil {
-		_ = s.finalizeCleanupAction(ctx, cleanupID, sessionID, false, s.nowUTC())
-		return fmt.Errorf("%w: %w: %w", ErrReplicaUnavailable, ErrToolUnavailable, err)
+	if strings.TrimSpace(ref.ID) == "" {
+		reason := "missing_workload_id"
+		finErr := s.finalizeCleanupAction(ctx, cleanupID, sessionID, false, s.nowUTC(), reason)
+		return errors.Join(fmt.Errorf("%w: cleanup verification failed: workload id is missing", ErrReplicaUnavailable), finErr)
 	}
-	if err := s.Runtime.Cleanup(ctx, ref); err != nil {
-		_ = s.finalizeCleanupAction(ctx, cleanupID, sessionID, false, s.nowUTC())
-		return fmt.Errorf("%w: %w: %w", ErrReplicaUnavailable, ErrToolUnavailable, err)
+	verified, cleanupErr := s.cleanupRuntimeRef(ctx, ref)
+	reason := ""
+	if cleanupErr != nil {
+		reason = cleanupErr.Error()
+	} else if !verified {
+		reason = "cleanup_verification_failed"
 	}
-	if err := s.verifyRuntimeRemoved(ctx, ref); err != nil {
-		_ = s.finalizeCleanupAction(ctx, cleanupID, sessionID, false, s.nowUTC())
-		return fmt.Errorf("%w: cleanup verification failed", ErrReplicaUnavailable)
+	if finErr := s.finalizeCleanupAction(ctx, cleanupID, sessionID, verified, s.nowUTC(), reason); finErr != nil {
+		return errors.Join(cleanupErr, finErr)
 	}
-	now := s.nowUTC()
-	if err := s.finalizeCleanupAction(ctx, cleanupID, sessionID, true, now); err != nil {
-		return err
+	if !verified {
+		return errors.Join(fmt.Errorf("%w: cleanup verification failed", ErrReplicaUnavailable), cleanupErr)
 	}
 	if err := s.Store.UpdateSessionStatus(ctx, sessionID, domain.SessionStatusCleaned, "", ""); err != nil {
 		if !errors.Is(err, store.ErrConflict) {
@@ -1127,6 +1240,8 @@ func (s *ReplicaService) Reconcile(ctx context.Context, engagementID string) ([]
 	now := s.nowUTC()
 	active := make([]Replica, 0, len(sessions))
 	expiredStopped := 0
+	staleCleaned := 0
+	var reconcileErrs []error
 	for i := range sessions {
 		sess := &sessions[i]
 		meta := replicaSessionMetadata(sess)
@@ -1140,17 +1255,26 @@ func (s *ReplicaService) Reconcile(ctx context.Context, engagementID string) ([]
 		}
 		if !sess.ExpiresAt.IsZero() && !sess.ExpiresAt.After(now) {
 			if err := s.Stop(ctx, sess.ID); err != nil {
-				return nil, err
+				reconcileErrs = append(reconcileErrs, err)
+			} else {
+				expiredStopped++
 			}
-			expiredStopped++
 			continue
 		}
 		ref, found := refBySession[sess.ID]
 		if !found || !ref.Running {
+			// A DB replica session without a live runtime workload is stale
+			// (for example a crashed creating session). Clean it through Stop
+			// and keep reconciling the remaining sessions.
+			if err := s.Stop(ctx, sess.ID); err != nil {
+				reconcileErrs = append(reconcileErrs, err)
+			} else {
+				staleCleaned++
+			}
 			continue
 		}
 		active = append(active, Replica{
-			SessionID: sess.ID, BaseURLInternal: metadataString(meta, "base_url_internal"),
+			SessionID: sess.ID, BaseURLInternal: s.replicaBaseURLFromBinding(ctx, metadataString(meta, "target_binding_id")),
 			SegmentID: sess.SegmentID, SourceCommit: metadataString(meta, "source_commit"),
 			Status: string(sess.Status), ExpiresAt: sess.ExpiresAt,
 		})
@@ -1159,5 +1283,6 @@ func (s *ReplicaService) Reconcile(ctx context.Context, engagementID string) ([]
 		EngagementID: engID, Status: "reconciled", Active: len(active), ExpiredStopped: expiredStopped,
 	}
 	_ = s.appendReplicaEvent(ctx, "research_replica_reconciled", engID, "", "", event)
-	return active, nil
+	_ = staleCleaned
+	return active, errors.Join(reconcileErrs...)
 }
