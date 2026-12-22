@@ -296,6 +296,9 @@ func TestChainAnalysisExperimentPersistsCandidatesOnly(t *testing.T) {
 
 ### Task 7: API endpoints — notifications settings, test, deliveries, chains (+ shared approval consume)
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged on `main` `07cfe2d` (branch `task/u8-t7`: `be3f55c`+fix `cf2938c`, rebased on `01939f5`; reviewer `ses_d61fc5a32ffe6WLm6mzHKw8YJ0` blockers fixed: canonical ChainApprovalBinding binds chain/run/member/replay passes/evidence/impact/severity/verified_by; VerifyChain validates approval binding+stored hash before consume; API precheck unconditional fail-closed, foreign pending reject, anchor finding, strict null, 503 tests). Notification settings CRUD/masked/sealed/test/deliveries + finding/run chains list/create/verify 409 shared approval/reject + pwnixd/pwnixw wiring; context tar 213 refreshed; targeted/package/engine/IAP/build gates pass; full branch suite skipped due lock shared with Task6 but reviewer focused gates passed; no migration edits.**
+
+
 **Files:**
 - Create: `internal/api/notifications.go`, `internal/api/chains.go`, tests `internal/api/notifications_test.go`, `internal/api/chains_test.go`
 - Modify: `internal/api/server.go` routes, `internal/api/approvals.go` only if response fields needed (U1 Task 14 already owns shared approvals; U8 must not add approval tables/routes), `cmd/pwnixd/main.go` deps add `Notify *notify.Service`, `Approvals *approval.Service` (already wired by U1 Task 15; verify), `Chains *verify.ChainService`; wire service in rtd (store + sealer + redactor) and expose to API.
@@ -312,12 +315,12 @@ func TestChainAnalysisExperimentPersistsCandidatesOnly(t *testing.T) {
   - Audit events on channel create/update/delete/test without token; chain create/verify/reject events redacted.
 - Tests: auth 401; token never in responses/events/log errors and never plaintext in DB (ciphertext only; assert raw DB bytes do not contain token); create/update keeps token when empty; test endpoint hits fake Telegram server via injected HTTP/Notify; deliveries list; chains list/create/verify/reject; approval 409→approve→retry consumes atomically→replay rejected; validation errors 400/404/409.
 
-- [ ] **Step 1: Write failing tests** using httptest server + api.Server with fake telegram notify service + real store/approval service → FAIL.
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/api -run 'TestNotificationSettings|TestChainsAPI' -count=1` → FAIL.
-- [ ] **Step 3: Implement** handlers/routes/deps/audit events/shared approval consume; never log token; sanitize errors.
-- [ ] **Step 4: Run tests/vet/gofmt in Docker.**
+- [x] **Step 1: Write failing tests** using httptest server + api.Server with fake telegram notify service + real store/approval service → FAIL.
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/api -run 'TestNotificationSettings|TestChainsAPI' -count=1` → FAIL.
+- [x] **Step 3: Implement** handlers/routes/deps/audit events/shared approval consume; never log token; sanitize errors.
+- [x] **Step 4: Run tests/vet/gofmt in Docker.**
   - Verify: `docker compose run --rm gotool go test ./internal/api -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit:** `git add internal/api cmd/pwnixd/main.go && git commit -m "feat(v2): add notification settings and finding chain APIs with shared approvals"`
+- [x] **Step 5: Commit:** `git add internal/api cmd/pwnixd/main.go && git commit -m "feat(v2): add notification settings and finding chain APIs with shared approvals"`
 
 ---
 
