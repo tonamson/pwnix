@@ -184,6 +184,9 @@ func TestReporterPromptIncludesGadgetChainSection(t *testing.T) { /* prompt cont
 
 ### Task 5: Chain persistence, verification & severity escalation (shared approvals + U1/U5 verification policy)
 
+**Status: DONE & reviewer fixes complete (2 rounds) — merged on `main` `619b7ff` (branch `task/u8-t5`: `e4eaadd`+fix `ab1a194`, rebased; reviewer `ses_d630536eaffeQVnVBbd8nqPZog` blocker fixed: steps must cover every resolved member, subset proposals rejected, defensive chain_severity invariant, dedupe after coverage; notes: prevalidate before Consume, CAS/concurrent verify once, historical failed replay derivation ignored, secret redaction tests). ChainService Propose/Verify/Reject, engine worker persistence, step-up shared approvals poc_replay/research_action, lab_replica/research_repro policy, evidence-bounded severity, verification record/artifact, notifications dedupe; context tar 213 refreshed; targeted+full branch gate pass; no migration edits.**
+
+
 **Files:**
 - Create: `internal/verify/chains.go`, `internal/engine/chain.go`, tests `internal/verify/chains_test.go`, `internal/engine/chain_test.go`
 - Modify: `internal/engine/worker.go` (persist report.Chains after node done), `internal/engine/engine.go` (Config Notifier/callback, shared approval dependency for chain verification).
@@ -196,7 +199,7 @@ func TestReporterPromptIncludesGadgetChainSection(t *testing.T) { /* prompt cont
 - Engine integration: after `executeWorkerNode` succeeds with `report.Chains`, resolve member findings by `MemberFindingIDs` in run findings, falling back to `MemberFindingTitles` match within same run/engagement; unresolved -> event `finding_chain_rejected` (no node failure); call `ProposeChain`. Chain verification: `poc_verifier`/U4 replay pipeline supplies replay pass records + approval_id/hash; when verification requested through API/engine without approval, return 409 `step_up_required` with server-created pending `poc_replay`/`research_action` approval (`approval_id`, `approval_hash`, required classes) via U1 `approval.Service`/shared API (no U8 approval table/route); retry consumes atomically via `VerifyChain`. Production wiring uses existing U4/U5 POC replay execution for end-to-end replay; tests simulate replay pass/fail and approval flows.
 - Notifications enqueued via Task 3 hook with dedupe `chain:<id>:<eventKind>:<severity>`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 ```go
 func TestChainVerifyRequiresVerifiedMembersReplayAndApproval(t *testing.T) {
     /* seed run/findings: f1 low verified, f2 medium verified; propose chain(f1,f2) -> candidate, proposed_severity stored but chain_severity = medium, event created, notify called;
@@ -211,11 +214,11 @@ func TestChainVerifyResearchReproRequiresTwoLabReplays(t *testing.T) {
 func TestChainVerifyCannotExceedDemonstratedEvidence(t *testing.T) { /* demonstrated medium with members low -> chain_severity medium not critical; proposed critical in proposal doesn't override verified severity. */ }
 func TestProposeChainDedupesMemberSet(t *testing.T) { /* propose (f1,f2) twice and (f2,f1) once -> one chain row, later calls return it with finding_chain_deduped event; candidate stays candidate. */ }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/verify ./internal/engine -run 'TestChainVerify|TestProposeChain' -count=1` → FAIL.
-- [ ] **Step 3: Implement** verify/chains + engine chain persistence & worker hook + events + notifications callback + shared approval consume + U1/U5 verification policy integration; use `store.CreateFindingChain/AddFindingChainStep/UpdateFindingChainStatus` and `store.GetFinding/ListFindingsByRun/ListFindingsByIDs`; append events via store.AppendEvent with redacted/truncated text; tests.
-- [ ] **Step 4: Run tests/vet/gofmt in Docker.**
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/verify ./internal/engine -run 'TestChainVerify|TestProposeChain' -count=1` → FAIL.
+- [x] **Step 3: Implement** verify/chains + engine chain persistence & worker hook + events + notifications callback + shared approval consume + U1/U5 verification policy integration; use `store.CreateFindingChain/AddFindingChainStep/UpdateFindingChainStatus` and `store.GetFinding/ListFindingsByRun/ListFindingsByIDs`; append events via store.AppendEvent with redacted/truncated text; tests.
+- [x] **Step 4: Run tests/vet/gofmt in Docker.**
   - Verify: `docker compose run --rm gotool go test ./internal/verify ./internal/engine -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit:** `git add internal/verify internal/engine && git commit -m "feat(v2): verify finding chains with shared approvals and evidence-backed severity"`
+- [x] **Step 5: Commit:** `git add internal/verify internal/engine && git commit -m "feat(v2): verify finding chains with shared approvals and evidence-backed severity"`
 
 ---
 
