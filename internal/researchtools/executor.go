@@ -136,6 +136,18 @@ type sourceAssetOnlyArgs struct {
 	AssetID string `json:"asset_id"`
 }
 
+type sourceDiffArgs struct {
+	FromSourceID string `json:"from_source_id"`
+	ToSourceID   string `json:"to_source_id"`
+	Path         string `json:"path"`
+}
+
+type sourcePatchVariantArgs struct {
+	PatchID        string   `json:"patch_id"`
+	CVEID          string   `json:"cve_id"`
+	SourceAssetIDs []string `json:"source_asset_ids"`
+}
+
 // Execute validates/dispatches one source tool call, verifies the engagement
 // scope of the source asset, and returns a bounded JSON envelope marked
 // trust:"untrusted". Unknown tools, denied roles and out-of-scope assets fail
@@ -306,6 +318,63 @@ func (d *Default) Execute(ctx context.Context, req Request) (Result, error) {
 		return d.encodeEnvelope(struct {
 			Findings []research.MaskedSecretFinding `json:"findings"`
 		}{Findings: findings})
+	case ToolSourceDiff:
+		var args sourceDiffArgs
+		if err := decodeStrict(sanitized, &args); err != nil {
+			return Result{}, fmt.Errorf("researchtools: invalid arguments: %w", err)
+		}
+		fromID := strings.TrimSpace(args.FromSourceID)
+		toID := strings.TrimSpace(args.ToSourceID)
+		if _, err := q.VerifyAssetScope(ctx, req.EngagementID, fromID); err != nil {
+			return Result{}, err
+		}
+		if _, err := q.VerifyAssetScope(ctx, req.EngagementID, toID); err != nil {
+			return Result{}, err
+		}
+		diff, err := q.DiffSources(ctx, research.DiffRequest{
+			FromSourceID: fromID, ToSourceID: toID, Path: args.Path,
+		})
+		if err != nil {
+			return Result{}, fmt.Errorf("researchtools: source_diff failed: %w", err)
+		}
+		return d.encodeEnvelope(diff)
+	case ToolSourcePatchVariant:
+		var args sourcePatchVariantArgs
+		if err := decodeStrict(sanitized, &args); err != nil {
+			return Result{}, fmt.Errorf("researchtools: invalid arguments: %w", err)
+		}
+		for _, rawID := range args.SourceAssetIDs {
+			if _, err := q.VerifyAssetScope(ctx, req.EngagementID, strings.TrimSpace(rawID)); err != nil {
+				return Result{}, err
+			}
+		}
+		if d.Variant == nil {
+			return Result{}, errors.New("researchtools: variant service is not configured")
+		}
+		variant := *d.Variant
+		if variant.Store == nil {
+			variant.Store = d.Store
+		}
+		if variant.Source == nil {
+			variant.Source = q
+		}
+		if variant.Patches == nil && d.Patches != nil {
+			variant.Patches = d.Patches
+		}
+		result, err := variant.FindVariants(ctx, research.VariantRequest{
+			EngagementID:     req.EngagementID,
+			RunID:            req.RunID,
+			NodeID:           req.NodeID,
+			PatchID:          strings.TrimSpace(args.PatchID),
+			CVEID:            strings.TrimSpace(args.CVEID),
+			SourceAssetIDs:   args.SourceAssetIDs,
+			MaxHits:          research.DefaultVariantMaxHits,
+			CreateHypotheses: false,
+		})
+		if err != nil {
+			return Result{}, fmt.Errorf("researchtools: source_patch_variant failed: %w", err)
+		}
+		return d.encodeEnvelope(result)
 	default:
 		return Result{}, fmt.Errorf("%w: %q", ErrUnknownTool, req.ToolName)
 	}

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -42,14 +43,18 @@ const (
 
 // Built-in source tool names.
 const (
-	ToolSourceSearch     = "source_search"
-	ToolSourceRead       = "source_read"
-	ToolSourceSymbol     = "source_symbol"
-	ToolSourceCallgraph  = "source_callgraph"
-	ToolSourceRoutes     = "source_routes"
-	ToolSourceSBOM       = "source_sbom"
-	ToolSourceSecretScan = "source_secret_scan"
+	ToolSourceSearch       = "source_search"
+	ToolSourceRead         = "source_read"
+	ToolSourceSymbol       = "source_symbol"
+	ToolSourceCallgraph    = "source_callgraph"
+	ToolSourceRoutes       = "source_routes"
+	ToolSourceSBOM         = "source_sbom"
+	ToolSourceSecretScan   = "source_secret_scan"
+	ToolSourceDiff         = "source_diff"
+	ToolSourcePatchVariant = "source_patch_variant"
 )
+
+var patchToolCVEIDRE = regexp.MustCompile(`(?i)^CVE-[0-9]{4}-[0-9]{4,}$`)
 
 // Research worker roles allowed to call the read-only source tools.
 const (
@@ -221,6 +226,42 @@ func loadSpecs() ([]Spec, error) {
   "required": ["asset_id"],
   "properties": {
     "asset_id": ` + assetIDSchema + `
+  }
+}`,
+			},
+			{
+				name:        ToolSourceDiff,
+				description: "Return a deterministic, bounded, secret-redacted unified diff for one relative path between two engagement-scoped indexed source assets. Missing file on one side is treated as added/deleted. Local read-only; never fetches network or runs code.",
+				schema: `{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["from_source_id", "to_source_id", "path"],
+  "properties": {
+    "from_source_id": ` + assetIDSchema + `,
+    "to_source_id": ` + assetIDSchema + `,
+    "path": {"type": "string", "minLength": 1, "maxLength": 512}
+  }
+}`,
+			},
+			{
+				name:        ToolSourcePatchVariant,
+				description: "Search engagement-scoped indexed sources for unpatched variants of one imported KB patch (exactly one of patch_id or cve_id; up to 20 explicit source_asset_ids). Returns grounded file:line candidate hits only. Local read-only; never fetches network or auto-verifies.",
+				schema: `{
+  "type": "object",
+  "additionalProperties": false,
+  "anyOf": [
+    {"required": ["patch_id"]},
+    {"required": ["cve_id"]}
+  ],
+  "properties": {
+    "patch_id": {"type": "string", "minLength": 1, "maxLength": 128},
+    "cve_id": {"type": "string", "minLength": 1, "maxLength": 32},
+    "source_asset_ids": {
+      "type": "array",
+      "maxItems": 20,
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1, "maxLength": 128}
+    }
   }
 }`,
 			},
@@ -411,13 +452,15 @@ func hasControlOrInvalidUTF8(s string) bool {
 
 func validateArgStrings(name string, obj map[string]any) error {
 	requiredNonEmpty := map[string][]string{
-		ToolSourceSearch:     {"asset_id", "query"},
-		ToolSourceRead:       {"asset_id", "path"},
-		ToolSourceSymbol:     {"asset_id", "name"},
-		ToolSourceCallgraph:  {"asset_id", "symbol"},
-		ToolSourceRoutes:     {"asset_id"},
-		ToolSourceSBOM:       {"asset_id"},
-		ToolSourceSecretScan: {"asset_id"},
+		ToolSourceSearch:       {"asset_id", "query"},
+		ToolSourceRead:         {"asset_id", "path"},
+		ToolSourceSymbol:       {"asset_id", "name"},
+		ToolSourceCallgraph:    {"asset_id", "symbol"},
+		ToolSourceRoutes:       {"asset_id"},
+		ToolSourceSBOM:         {"asset_id"},
+		ToolSourceSecretScan:   {"asset_id"},
+		ToolSourceDiff:         {"from_source_id", "to_source_id", "path"},
+		ToolSourcePatchVariant: {},
 	}[name]
 	for _, field := range requiredNonEmpty {
 		raw, ok := obj[field]
@@ -435,10 +478,60 @@ func validateArgStrings(name string, obj map[string]any) error {
 			return fmt.Errorf("args: %s must not be empty", field)
 		}
 	}
-	if name == ToolSourceRead {
+	if name == ToolSourceRead || name == ToolSourceDiff {
 		if raw, ok := obj["path"].(string); ok {
 			if err := domain.ValidateSourcePath(raw); err != nil {
 				return fmt.Errorf("args: invalid path: %w", err)
+			}
+		}
+	}
+	if name == ToolSourcePatchVariant {
+		patchRaw, hasPatch := obj["patch_id"]
+		cveRaw, hasCVE := obj["cve_id"]
+		patchID := ""
+		cveID := ""
+		if hasPatch {
+			s, ok := patchRaw.(string)
+			if !ok {
+				return errors.New("args: patch_id must be a string")
+			}
+			if hasControlOrInvalidUTF8(s) {
+				return errors.New("args: patch_id must not contain control characters")
+			}
+			patchID = strings.TrimSpace(s)
+		}
+		if hasCVE {
+			s, ok := cveRaw.(string)
+			if !ok {
+				return errors.New("args: cve_id must be a string")
+			}
+			if hasControlOrInvalidUTF8(s) {
+				return errors.New("args: cve_id must not contain control characters")
+			}
+			cveID = strings.TrimSpace(s)
+		}
+		if (patchID == "") == (cveID == "") {
+			return errors.New("args: exactly one of patch_id or cve_id is required")
+		}
+		if cveID != "" && !patchToolCVEIDRE.MatchString(cveID) {
+			return errors.New("args: cve_id must be a canonical CVE identifier")
+		}
+		if idsRaw, ok := obj["source_asset_ids"]; ok {
+			ids, ok := idsRaw.([]any)
+			if !ok {
+				return errors.New("args: source_asset_ids must be an array of strings")
+			}
+			if len(ids) > 20 {
+				return errors.New("args: source_asset_ids exceeds 20 items")
+			}
+			for _, item := range ids {
+				id, ok := item.(string)
+				if !ok {
+					return errors.New("args: source_asset_ids must be strings")
+				}
+				if hasControlOrInvalidUTF8(id) || strings.TrimSpace(id) == "" {
+					return errors.New("args: source_asset_ids entries must be non-empty without control characters")
+				}
 			}
 		}
 	}
@@ -512,7 +605,7 @@ func truncateArgRunes(s string, max int) string {
 
 func argFieldMaxRunes(key string) int {
 	switch key {
-	case "asset_id":
+	case "asset_id", "from_source_id", "to_source_id", "patch_id", "cve_id":
 		return 128
 	case "query":
 		return 256
