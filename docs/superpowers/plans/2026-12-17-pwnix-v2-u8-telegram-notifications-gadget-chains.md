@@ -146,6 +146,9 @@ func TestNotifyFindingJobRetryThenFailedRedactsToken(t *testing.T) {
 
 ### Task 4: Agent prompts & chain proposal support (AI gadget chains)
 
+**Status: DONE & reviewer APPROVED — merged on `main` `e5549b9` (branch `task/u8-t4` commit `0624066`, rebased; reviewer `ses_d63ac2a20ffeWTCycDQpSwGN8F` APPROVED no blockers). Optional AgentReport.Chains strict ChainProposal/ChainStep validation (severity/order/members/text caps/unknown fields); worker/planner/verifier/reporter/supervisor prompt guidance; reporter Gadget & Exploit Chains section after Findings before Persistence; no new chain_propose tool; agent tests pass/full branch gate pass.**
+
+
 **Files:**
 - Modify: `internal/agents/agents.go`, `planner.go`, `worker.go`, `reporter.go`, `supervisor.go` (prompt instructions)
 - Create: `internal/agents/chains.go` (chain proposal prompt/parser helpers)
@@ -160,7 +163,7 @@ func TestNotifyFindingJobRetryThenFailedRedactsToken(t *testing.T) {
   - Reporter prompt: include Gadget/Exploit Chains section: chain title/severity/status, steps, member findings, evidence, remediation; if none state "none identified".
 - No new `chain_propose` internal tool (M6 Task 4 registry not extended by U8); worker `AgentReport.chains` field is persisted by engine via chain service (Task 5); no sandbox.
 
-- [ ] **Step 1: Write failing tests** (`chains_test.go` + prompt assertions)
+- [x] **Step 1: Write failing tests** (`chains_test.go` + prompt assertions)
 ```go
 func TestWorkerPromptIncludesGadgetChainGuidanceAndProposalParse(t *testing.T) {
     /* fake gateway captures system prompt: contains chain instruction keywords; scripted AgentReport JSON with chains -> parsed ChainProposal fields; invalid severity/unknown member -> error. */
@@ -168,11 +171,11 @@ func TestWorkerPromptIncludesGadgetChainGuidanceAndProposalParse(t *testing.T) {
 func TestChainProposalStrictValidation(t *testing.T) { /* empty title/steps, >10 members, unknown fields/trailing JSON rejected; max lengths enforced. */ }
 func TestReporterPromptIncludesGadgetChainSection(t *testing.T) { /* prompt contains "Gadget" / "Chains" section guidance + existing persistence/not performed rules intact. */ }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/agents -run 'TestWorkerPromptIncludesGadget|TestChainProposalStrict|TestReporterPromptIncludesGadget' -count=1` → FAIL.
-- [ ] **Step 3: Implement** prompt updates + schema/parser/validation; keep existing mandatory report headings/order intact: add subheading guidance "Exploitation Results — Gadget & Exploit Chains" immediately after Findings and before Persistence in reporter instructions (no reorder of existing mandatory headings); update exact-prompt assertions only where prompt constants changed, preserving existing persistence/not-performed rules and tests.
-- [ ] **Step 4: Run tests/vet/gofmt in Docker.**
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/agents -run 'TestWorkerPromptIncludesGadget|TestChainProposalStrict|TestReporterPromptIncludesGadget' -count=1` → FAIL.
+- [x] **Step 3: Implement** prompt updates + schema/parser/validation; keep existing mandatory report headings/order intact: add subheading guidance "Exploitation Results — Gadget & Exploit Chains" immediately after Findings and before Persistence in reporter instructions (no reorder of existing mandatory headings); update exact-prompt assertions only where prompt constants changed, preserving existing persistence/not-performed rules and tests.
+- [x] **Step 4: Run tests/vet/gofmt in Docker.**
   - Verify: `docker compose run --rm gotool go test ./internal/agents -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit:** `git add internal/agents && git commit -m "feat(v2): add gadget-chain guidance and chain proposals to agents"`
+- [x] **Step 5: Commit:** `git add internal/agents && git commit -m "feat(v2): add gadget-chain guidance and chain proposals to agents"`
 
 ---
 
