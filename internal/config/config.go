@@ -3,6 +3,8 @@ package config
 import (
 	"fmt"
 	"math"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -142,6 +144,16 @@ type Config struct {
 	// secrets and are redacted by String/GoString and never logged.
 	TelegramBotToken string
 	TelegramChatID   string
+	// PublicBaseURL is the optional absolute http(s) base URL used to build
+	// links in notification messages (PWNIX_PUBLIC_BASE_URL). Empty disables
+	// links; credentials, query strings, fragments and traversal are rejected.
+	PublicBaseURL string
+	// TelegramAPIBase is the Telegram Bot API origin used by the V2 U8
+	// notifier (PWNIX_TELEGRAM_API_BASE). It defaults to the production HTTPS
+	// api.telegram.org allowlist. Loopback overrides are accepted only in an
+	// explicit test/lab configuration (PWNIX_ENV=test|lab or
+	// PWNIX_TEST_MODE=1/true) and never in production mode.
+	TelegramAPIBase string
 	// LabSourceMaxBytes bounds expanded bytes extracted from an untrusted lab
 	// source archive. Override with PWNIX_LAB_SOURCE_MAX_BYTES (positive integer
 	// 1..1 GiB, default 64 MiB). Invalid or out-of-range values fail config
@@ -290,6 +302,17 @@ type Config struct {
 	ArgvGateEnabledRules []string
 }
 
+// Notification configuration defaults (V2 U8 Task 9). Channel defaults live in
+// domain (min_severity=low, notify_on=[new_finding,finding_verified,
+// chain_created,chain_upgraded]); these constants document the notifier wiring
+// defaults shared by rtw/rtd.
+const (
+	DefaultTelegramAPIBase   = notify.DefaultTelegramBaseURL
+	DefaultNotifyMinSeverity = domain.SeverityLow
+	DefaultNotifyOnJSON      = domain.DefaultNotifyOnJSON
+	DefaultNotifyHTTPTimeout = 10 * time.Second
+)
+
 // DefaultLabSourceMaxBytes is the default expanded lab source archive limit.
 const DefaultLabSourceMaxBytes int64 = 64 << 20
 
@@ -314,6 +337,12 @@ func (c Config) String() string {
 	}
 	if r.TelegramChatID != "" {
 		r.TelegramChatID = "[REDACTED]"
+	}
+	// Keep the default notifier base out of the config string so config
+	// dumps/errors never introduce a default outbound URL; explicit overrides
+	// remain visible for diagnostics.
+	if r.TelegramAPIBase == DefaultTelegramAPIBase {
+		r.TelegramAPIBase = ""
 	}
 	return fmt.Sprintf("%+v", r)
 }
@@ -495,6 +524,14 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	telegramCfg, err := notify.LoadTelegramConfigFromEnv()
+	if err != nil {
+		return Config{}, err
+	}
+	publicBaseURL, err := parsePublicBaseURL(envx.Getenv("PWNIX_PUBLIC_BASE_URL"))
+	if err != nil {
+		return Config{}, err
+	}
+	telegramAPIBase, err := resolveTelegramAPIBase(envx.Getenv("PWNIX_TELEGRAM_API_BASE"))
 	if err != nil {
 		return Config{}, err
 	}
@@ -745,6 +782,8 @@ func Load() (Config, error) {
 		QEMUDataVolume:              qemuDataVolume,
 		TelegramBotToken:            telegramCfg.BotToken,
 		TelegramChatID:              telegramCfg.ChatID,
+		PublicBaseURL:               publicBaseURL,
+		TelegramAPIBase:             telegramAPIBase,
 		LabSourceMaxBytes:           labSourceMaxBytes,
 		CryptoLabEnabled:            cryptoLabEnabled,
 		CryptoLabEVMImage:           cryptoLabEVMImage,
@@ -789,6 +828,111 @@ func Load() (Config, error) {
 		OASTTTL:                     oastTTL,
 		ArgvGateEnabledRules:        argvGateEnabledRules,
 	}, nil
+}
+
+// parsePublicBaseURL validates the optional PWNIX_PUBLIC_BASE_URL. It accepts
+// absolute http(s) URLs with a host, no credentials/query/fragment/control
+// characters and no path traversal segments. The trimmed URL is returned.
+func parsePublicBaseURL(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", nil
+	}
+	if len(raw) > 2048 || containsControlOrSpace(raw) {
+		return "", fmt.Errorf("PWNIX_PUBLIC_BASE_URL is invalid")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u == nil || u.Opaque != "" || u.Scheme == "" || u.Host == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", fmt.Errorf("PWNIX_PUBLIC_BASE_URL must be an http(s) URL without credentials, query, or fragment")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("PWNIX_PUBLIC_BASE_URL must use http or https")
+	}
+	if u.Hostname() == "" || strings.ContainsAny(u.Host, " \t\r\n") {
+		return "", fmt.Errorf("PWNIX_PUBLIC_BASE_URL is invalid")
+	}
+	escapedPath := strings.ToLower(u.EscapedPath())
+	if strings.Contains(u.Path, "..") || strings.Contains(u.Path, "\\") ||
+		strings.Contains(escapedPath, "..") || strings.Contains(escapedPath, "%2e") {
+		return "", fmt.Errorf("PWNIX_PUBLIC_BASE_URL must not contain path traversal")
+	}
+	for _, seg := range strings.Split(u.Path, "/") {
+		if seg == ".." || seg == "." {
+			return "", fmt.Errorf("PWNIX_PUBLIC_BASE_URL must not contain path traversal")
+		}
+	}
+	return raw, nil
+}
+
+// resolveTelegramAPIBase validates PWNIX_TELEGRAM_API_BASE. Empty defaults to
+// the production HTTPS Telegram Bot API allowlist. The only permitted
+// non-default values are loopback http(s) origins in explicit test/lab mode;
+// production/deployment modes reject them fail-closed.
+func resolveTelegramAPIBase(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return DefaultTelegramAPIBase, nil
+	}
+	if containsControlOrSpace(raw) {
+		return "", fmt.Errorf("PWNIX_TELEGRAM_API_BASE is invalid")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u == nil || u.Opaque != "" || u.Scheme == "" || u.Host == "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		u.Path != "" && u.Path != "/" {
+		return "", fmt.Errorf("PWNIX_TELEGRAM_API_BASE must be the https://api.telegram.org origin")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return "", fmt.Errorf("PWNIX_TELEGRAM_API_BASE is invalid")
+	}
+	if scheme == "https" && host == "api.telegram.org" {
+		if port := u.Port(); port != "" && port != "443" {
+			return "", fmt.Errorf("PWNIX_TELEGRAM_API_BASE must use the https://api.telegram.org origin")
+		}
+		return raw, nil
+	}
+	loopback := host == "localhost"
+	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+		loopback = true
+	}
+	if !loopback || (scheme != "http" && scheme != "https") {
+		return "", fmt.Errorf("PWNIX_TELEGRAM_API_BASE must be https://api.telegram.org (loopback override only allowed in test/lab)")
+	}
+	allowed, err := telegramAPIBaseTestOverrideAllowed()
+	if err != nil {
+		return "", err
+	}
+	if !allowed {
+		return "", fmt.Errorf("PWNIX_TELEGRAM_API_BASE loopback override is only allowed with PWNIX_ENV=test|lab or PWNIX_TEST_MODE=1 in test/lab")
+	}
+	return raw, nil
+}
+
+func telegramAPIBaseTestOverrideAllowed() (bool, error) {
+	if strings.EqualFold(strings.TrimSpace(envx.Getenv("PWNIX_DEPLOYMENT_MODE")), "production") {
+		return false, nil
+	}
+	env := strings.ToLower(strings.TrimSpace(envx.Getenv("PWNIX_ENV")))
+	if env == "production" {
+		return false, nil
+	}
+	if env == "test" || env == "lab" {
+		return true, nil
+	}
+	return envBool("PWNIX_TEST_MODE", false)
+}
+
+func containsControlOrSpace(v string) bool {
+	for _, r := range v {
+		if r <= 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 // parseResearchPatchPackDirs parses colon-separated offline patch pack dirs.

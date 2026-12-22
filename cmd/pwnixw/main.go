@@ -829,6 +829,10 @@ func run() error {
 		close(reconcileDone)
 	}
 
+	// The worker loop owns all job execution, including notify_finding. When
+	// ctx is cancelled on stop/shutdown, in-flight notification HTTP requests
+	// and retry waits observe cancellation; the loop exits and releases the
+	// lease path cleanly. No separate notifier goroutine is started.
 	loop := engine.NewWorkerLoop(eng, logger)
 	loopErr := make(chan error, 1)
 	go func() {
@@ -1185,6 +1189,8 @@ type v2Wiring struct {
 	Approvals    *approval.Service
 	Verify       *verify.Service
 	Caps         *policy.CapTracker
+	Notify       *notify.Service
+	Chains       *verify.ChainService
 	Runtimes     map[string]runtimepkg.RuntimeProvider
 	Cleanup      *engine.CleanupOrchestrator
 	CloudRuntime *cloudpkg.Runtime
@@ -1238,6 +1244,20 @@ func buildV2Wiring(st *store.Store, dindClient *dind.Client, vaultSvc *vault.Ser
 	approvals := &approval.Service{Store: st, Now: now}
 	verifySvc := &verify.Service{Store: st, Now: now, MinLabReplays: cfg.MinLabReplays}
 	capTracker := &policy.CapTracker{Store: st, Now: now}
+	telegramAPIBase := strings.TrimSpace(cfg.TelegramAPIBase)
+	if telegramAPIBase == "" {
+		telegramAPIBase = notify.DefaultTelegramBaseURL
+	}
+	notifySvc := &notify.Service{
+		Store: st, Sealer: vaultSvc.Sealer, Redactor: redactor,
+		HTTP:            &http.Client{Timeout: config.DefaultNotifyHTTPTimeout},
+		Now:             now,
+		TelegramBaseURL: telegramAPIBase,
+		PublicBaseURL:   strings.TrimSpace(cfg.PublicBaseURL),
+	}
+	chainSvc := &verify.ChainService{
+		Store: st, Now: now, Approvals: approvals, Findings: verifySvc, Redactor: redactor,
+	}
 	dindRuntime := &runtimepkg.DindRuntime{
 		Engine:   dindClient,
 		Vault:    vaultSvc,
@@ -1281,6 +1301,8 @@ func buildV2Wiring(st *store.Store, dindClient *dind.Client, vaultSvc *vault.Ser
 		Approvals: approvals,
 		Verify:    verifySvc,
 		Caps:      capTracker,
+		Notify:    notifySvc,
+		Chains:    chainSvc,
 		Runtimes:  runtimes,
 		Cleanup:   cleanup,
 	}, nil
@@ -1292,6 +1314,9 @@ func buildV2Wiring(st *store.Store, dindClient *dind.Client, vaultSvc *vault.Ser
 func newWorkerEngine(cfg config.Config, ec engine.Config, wiring *v2Wiring) *engine.Engine {
 	ec.MaxConcurrentNodes = cfg.MaxConcurrentNodes
 	ec.SessionTTL = cfg.SessionTTL
+	if ec.Queue == nil && ec.Store != nil {
+		ec.Queue = queue.NewSQLite(ec.Store.DB())
+	}
 	if wiring != nil {
 		ec.Runtimes = wiring.Runtimes
 		if wiring.CloudRuntime != nil {
@@ -1308,8 +1333,101 @@ func newWorkerEngine(cfg config.Config, ec engine.Config, wiring *v2Wiring) *eng
 		ec.Vault = wiring.Vault
 		ec.Redactor = wiring.Redactor
 		ec.Verify = wiring.Verify
+		ec.Notifier = wiring.Notify
+		ec.Chains = wiring.Chains
+		ec.ChainService = wiring.Chains
 	}
-	return engine.New(ec)
+	eng := engine.New(ec)
+	if wiring != nil && eng != nil {
+		// Wire the shared finding/chain event hooks after the engine exists so
+		// notify_finding jobs are enqueued on the shared SQLite queue with the
+		// documented per-finding/per-chain dedupe keys. Enqueue is best-effort
+		// and failures never fail findings, chains or runs.
+		if wiring.Verify != nil && wiring.Verify.OnFindingEvent == nil {
+			wiring.Verify.OnFindingEvent = func(ctx context.Context, finding domain.Finding, eventKind string) {
+				enqueueFindingNotification(eng, ctx, finding, eventKind)
+			}
+		}
+		if wiring.Chains != nil && wiring.Chains.OnChainEvent == nil {
+			wiring.Chains.OnChainEvent = func(ctx context.Context, chain domain.FindingChain, eventKind string) {
+				enqueueChainNotification(eng, ctx, chain, eventKind)
+			}
+		}
+		if wiring.Chains != nil && wiring.Chains.Store != nil {
+			if err := registerChainAnalysis(eng, wiring); err != nil {
+				// Registration failure is logged and leaves the engine
+				// without chain_analysis rather than breaking unrelated jobs.
+				slog.Default().Error("rtw: register chain analysis handler failed", "error", err)
+			}
+		}
+	}
+	return eng
+}
+
+// enqueueFindingNotification enqueues the notify_finding job for finding
+// new_finding/finding_verified events with dedupe finding:<id>:<eventKind>.
+func enqueueFindingNotification(eng *engine.Engine, ctx context.Context, finding domain.Finding, eventKind string) {
+	if eng == nil {
+		return
+	}
+	switch eventKind {
+	case domain.NotificationEventNewFinding, domain.NotificationEventFindingVerified:
+	default:
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, _ = eng.EnqueueNotificationBestEffort(ctx, engine.NotifyFindingPayload{
+		FindingID:    finding.ID,
+		EventKind:    eventKind,
+		EngagementID: finding.EngagementID,
+		RunID:        finding.RunID,
+		Severity:     string(finding.Severity),
+		DedupeKey:    "finding:" + finding.ID + ":" + eventKind,
+	})
+}
+
+// enqueueChainNotification enqueues the notify_finding job for chain
+// chain_created/chain_upgraded events with dedupe
+// chain:<id>:<eventKind>:<severity>. Non-escalating chain_verified callbacks
+// are audit-only and intentionally not enqueued.
+func enqueueChainNotification(eng *engine.Engine, ctx context.Context, chain domain.FindingChain, eventKind string) {
+	if eng == nil {
+		return
+	}
+	switch eventKind {
+	case domain.NotificationEventChainCreated, domain.NotificationEventChainUpgraded:
+	default:
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	_, _ = eng.EnqueueNotificationBestEffort(ctx, engine.NotifyFindingPayload{
+		ChainID:      chain.ID,
+		EventKind:    eventKind,
+		EngagementID: chain.EngagementID,
+		RunID:        chain.RunID,
+		Severity:     string(chain.ChainSeverity),
+		DedupeKey:    "chain:" + chain.ID + ":" + eventKind + ":" + string(chain.ChainSeverity),
+	})
+}
+
+// registerChainAnalysis registers the deterministic graph-aware chain_analysis
+// experiment handler on the engine's shared U2 ExperimentNodeDispatcher. It
+// reuses the same dispatcher as atomic/differential/oast/replica/generic (no
+// second dispatcher) and fails closed on duplicate/invalid registration.
+func registerChainAnalysis(eng *engine.Engine, wiring *v2Wiring) error {
+	if eng == nil {
+		return errors.New("rtw: chain analysis engine is not configured")
+	}
+	if wiring == nil || wiring.Chains == nil || wiring.Chains.Store == nil {
+		return errors.New("rtw: chain analysis chain service is not configured")
+	}
+	return eng.RegisterExperimentKind(engine.ExperimentKindChainAnalysis, &engine.ChainAnalysisHandler{
+		Store: eng.Store, Chains: wiring.Chains, Now: eng.Now, Caps: eng.Caps,
+	})
 }
 
 // runOrphanReconcileOnce performs one startup/periodic orphan reconciliation
