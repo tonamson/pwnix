@@ -22,6 +22,7 @@ import (
 	"pwnix/internal/inteltools"
 	"pwnix/internal/kbtools"
 	"pwnix/internal/policy"
+	"pwnix/internal/researchtools"
 	"pwnix/internal/toolexec"
 )
 
@@ -124,7 +125,7 @@ func TestInternalToolRegistryRegisterLookupListDuplicate(t *testing.T) {
 	for _, spec := range reporterSpecs {
 		reporterNames = append(reporterNames, spec.Name)
 	}
-	require.ElementsMatch(t, []string{ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus}, reporterNames, "reporter internal tools are the additive H1 catalog plus safe U4 read tools")
+	require.ElementsMatch(t, []string{ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus, researchtools.ToolReportRead, researchtools.ToolCaseRead}, reporterNames, "reporter internal tools are the additive H1 catalog plus safe U4 reads and bounded research report/case reads")
 	analystSpecs := ListInternalTools("analyst")
 	require.NotEmpty(t, analystSpecs)
 	for _, spec := range analystSpecs {

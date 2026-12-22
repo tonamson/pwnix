@@ -121,54 +121,106 @@ func (r *ResearchApprovals) stores() (*store.Store, *approval.Service, error) {
 	return st, svc, nil
 }
 
-// Evaluate loads the engagement and policy and applies the shared policy
-// evaluator for a research action class. Missing engagement/policy fails
-// closed as deny; store errors are returned.
-//
-// The current base branch has no policy.EvaluateResearchAction helper, so this
-// calls the shared policy.EvaluateV2 with the action class and risk. When the
-// helper lands it can delegate here without changing callers.
+// Evaluate loads the engagement and policy and evaluates a research action
+// using the canonical policy.ResearchActionMetaFor mapping. The caller-provided
+// risk argument is intentionally ignored: it can never lower the canonical
+// risk/step-up class, and unknown action classes fail closed as deny. Missing
+// engagement/policy fails closed as deny; store errors are returned.
 func (r *ResearchApprovals) Evaluate(ctx context.Context, engagementID, actionClass, risk, targetHost string) (policy.DecisionV2, error) {
+	_ = risk
+	eng, pol, decision, err := r.loadEvaluationContext(ctx, engagementID, actionClass)
+	if err != nil || decision != nil {
+		if err != nil {
+			return policy.DecisionV2{}, err
+		}
+		return *decision, nil
+	}
+	ac := policy.ActionContext{
+		Engagement: *eng,
+		Policy:     *pol,
+		TargetHost: targetHost,
+		Now:        r.now(),
+	}
+	meta, known := policy.ResearchActionMetaFor(actionClass)
+	if !known {
+		class := strings.ToLower(strings.TrimSpace(actionClass))
+		return policy.DecisionV2{
+			Decision: policy.DecisionDeny,
+			Reason:   fmt.Sprintf("unknown research action %q", strings.TrimSpace(actionClass)),
+			Class:    class,
+		}, nil
+	}
+	ac.ActionClass = meta.ActionClass
+	ac.Risk = meta.Risk
+	return policy.EvaluateResearchAction(ac), nil
+}
+
+// evaluateAuxiliaryHighRisk evaluates the two historical auxiliary action
+// classes used by U5 differential/OAST rules (destructive and c2_listener).
+// They are not part of the research action matrix, so they carry a fixed
+// canonical high risk and ignore any caller-supplied risk. Unknown classes
+// fail closed as deny.
+func (r *ResearchApprovals) evaluateAuxiliaryHighRisk(ctx context.Context, engagementID, actionClass, targetHost string) (policy.DecisionV2, error) {
+	class := strings.ToLower(strings.TrimSpace(actionClass))
+	if class != "c2_listener" && class != "destructive" {
+		return policy.DecisionV2{Decision: policy.DecisionDeny, Reason: fmt.Sprintf("unknown auxiliary research action %q", actionClass), Class: class}, nil
+	}
+	eng, pol, decision, err := r.loadEvaluationContext(ctx, engagementID, class)
+	if err != nil || decision != nil {
+		if err != nil {
+			return policy.DecisionV2{}, err
+		}
+		return *decision, nil
+	}
+	return policy.EvaluateV2(policy.ActionContext{
+		ActionClass: class,
+		Risk:        "high",
+		Engagement:  *eng,
+		Policy:      *pol,
+		TargetHost:  targetHost,
+		Now:         r.now(),
+	}), nil
+}
+
+func (r *ResearchApprovals) loadEvaluationContext(ctx context.Context, engagementID, actionClass string) (*domain.Engagement, *domain.EngagementPolicy, *policy.DecisionV2, error) {
 	st, _, err := r.stores()
 	if err != nil {
-		return policy.DecisionV2{}, err
+		return nil, nil, nil, err
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	engagementID = strings.TrimSpace(engagementID)
+	class := strings.ToLower(strings.TrimSpace(actionClass))
 	if engagementID == "" {
-		return policy.DecisionV2{Decision: policy.DecisionDeny, Reason: "engagement id is required", Class: strings.ToLower(strings.TrimSpace(actionClass))}, nil
+		deny := policy.DecisionV2{Decision: policy.DecisionDeny, Reason: "engagement id is required", Class: class}
+		return nil, nil, &deny, nil
 	}
 	eng, err := st.GetEngagement(ctx, engagementID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return policy.DecisionV2{Decision: policy.DecisionDeny, Reason: "engagement not found", Class: strings.ToLower(strings.TrimSpace(actionClass))}, nil
+			deny := policy.DecisionV2{Decision: policy.DecisionDeny, Reason: "engagement not found", Class: class}
+			return nil, nil, &deny, nil
 		}
-		return policy.DecisionV2{}, err
+		return nil, nil, nil, err
 	}
 	if eng == nil {
-		return policy.DecisionV2{Decision: policy.DecisionDeny, Reason: "engagement not found", Class: strings.ToLower(strings.TrimSpace(actionClass))}, nil
+		deny := policy.DecisionV2{Decision: policy.DecisionDeny, Reason: "engagement not found", Class: class}
+		return nil, nil, &deny, nil
 	}
 	pol, err := st.GetEngagementPolicy(ctx, engagementID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return policy.DecisionV2{Decision: policy.DecisionDeny, Reason: "engagement policy not found", Class: strings.ToLower(strings.TrimSpace(actionClass))}, nil
+			deny := policy.DecisionV2{Decision: policy.DecisionDeny, Reason: "engagement policy not found", Class: class}
+			return nil, nil, &deny, nil
 		}
-		return policy.DecisionV2{}, err
+		return nil, nil, nil, err
 	}
 	if pol == nil {
-		return policy.DecisionV2{Decision: policy.DecisionDeny, Reason: "engagement policy not found", Class: strings.ToLower(strings.TrimSpace(actionClass))}, nil
+		deny := policy.DecisionV2{Decision: policy.DecisionDeny, Reason: "engagement policy not found", Class: class}
+		return nil, nil, &deny, nil
 	}
-	decision := policy.EvaluateV2(policy.ActionContext{
-		ActionClass: actionClass,
-		Risk:        risk,
-		Engagement:  *eng,
-		Policy:      *pol,
-		TargetHost:  targetHost,
-		Now:         r.now(),
-	})
-	return decision, nil
+	return eng, pol, nil, nil
 }
 
 // researchActionBinding is the canonical approval hash binding for

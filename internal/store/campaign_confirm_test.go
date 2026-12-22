@@ -909,9 +909,24 @@ func TestCampaignConfirmCreateDraftAndProposals(t *testing.T) {
 	// ValidateCampaignPlanUpdateJSON validates shape and pending-only status.
 	require.Error(t, ValidateCampaignPlanUpdateJSON(`{"add_nodes":[],"cancel_node_ids":[]}`, nil))
 	require.NoError(t, ValidateCampaignPlanUpdateJSON(`{"add_nodes":[{"title":"New","agent_role":"analyst"}],"cancel_node_ids":[]}`, nil))
+	for _, role := range []string{"code_analyst", "vuln_researcher", "exploit_dev", "poc_verifier"} {
+		require.NoError(t, ValidateCampaignPlanUpdateJSON(`{"add_nodes":[{"title":"Research `+role+`","agent_role":"`+role+`"}],"cancel_node_ids":[]}`, nil), role)
+	}
+	require.Error(t, ValidateCampaignPlanUpdateJSON(`{"add_nodes":[{"title":"Bad","agent_role":"unknown_role"}],"cancel_node_ids":[]}`, nil))
 	nodePending := []domain.Node{{ID: "n-pending", Title: "Pending", Status: domain.NodePending}}
 	nodeDone := []domain.Node{{ID: "n-done", Title: "Done", Status: domain.NodeDone}}
 	require.NoError(t, ValidateCampaignPlanUpdateJSON(`{"add_nodes":[],"cancel_node_ids":["n-pending"]}`, nodePending))
 	require.Error(t, ValidateCampaignPlanUpdateJSON(`{"add_nodes":[],"cancel_node_ids":["n-done"]}`, nodeDone))
 	require.Error(t, ValidateCampaignPlanUpdateJSON(`{"modify_nodes":[]}`, nil))
+}
+
+func TestCampaignPlanUpdateAcceptsResearchRolesAndRejectsUnknown(t *testing.T) {
+	for _, role := range []string{"code_analyst", "vuln_researcher", "exploit_dev", "poc_verifier"} {
+		raw := `{"add_nodes":[{"title":"Research ` + role + `","agent_role":"` + role + `"}],"cancel_node_ids":[]}`
+		require.NoError(t, ValidateCampaignPlanUpdateJSON(raw, nil), role)
+	}
+	for _, role := range []string{"unknown_role", "supervisor", "planner", "reporter", "curator", "CODE_ANALYST"} {
+		raw := `{"add_nodes":[{"title":"Bad","agent_role":"` + role + `"}],"cancel_node_ids":[]}`
+		require.Error(t, ValidateCampaignPlanUpdateJSON(raw, nil), role)
+	}
 }

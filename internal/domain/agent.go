@@ -2,6 +2,18 @@ package domain
 
 import "time"
 
+// ValidWorkerRole reports whether role is a canonical running worker role.
+// It is shared by agents, plan validation and campaign plan-update validation
+// so every surface accepts and rejects the same role set.
+func ValidWorkerRole(role string) bool {
+	switch role {
+	case "recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst",
+		"code_analyst", "vuln_researcher", "exploit_dev", "poc_verifier":
+		return true
+	}
+	return false
+}
+
 // Supervisor conversation message roles.
 const (
 	SupervisorRoleOperator   = "operator"

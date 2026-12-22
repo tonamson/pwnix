@@ -98,6 +98,10 @@ var validApprovalClasses = approvalClassSet{
 	"iap_replay":       true,
 	"live_promotion":   true,
 	"evidence_purge":   true,
+	// U5 research live verification step-up class (additive; defaults to
+	// step-up for high-risk live_verification actions via EvaluateV2 fallback
+	// and can be configured in step-up classes).
+	"live_verification": true,
 	// V5 crypto approval classes (additive).
 	ApprovalClassCryptoDiscovery: true,
 	ApprovalClassCryptoTransfer:  true,

@@ -58,7 +58,7 @@ const plannerOutputSchema = `Output schema:
   "add_nodes": [
     {
       "title": "unique short title",
-      "agent_role": "recon|analyst|exploit|verifier|lab_replay|rea_analyst",
+      "agent_role": "recon|analyst|exploit|verifier|lab_replay|rea_analyst|code_analyst|vuln_researcher|exploit_dev|poc_verifier",
       "instructions": "specific task instructions",
       "tool_intent": ["tool_name"],
       "expected_output": "what the worker should produce",

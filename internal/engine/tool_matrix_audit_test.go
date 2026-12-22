@@ -364,7 +364,7 @@ func TestToolCoverageProposalCryptoV4U4P2Surfaces(t *testing.T) {
 	require.True(t, pocRunner.RequiresApproval)
 	require.False(t, pocRunner.OperatorOnly)
 	require.False(t, pocRunner.PlannerSelectable)
-	require.ElementsMatch(t, []string{"exploit", "verifier"}, pocRunner.Roles)
+	require.ElementsMatch(t, []string{"exploit", "verifier", "exploit_dev", "poc_verifier"}, pocRunner.Roles)
 
 	requestReport, ok := findMatrixEntry(entries, ToolSourceSupervisor, agents.ToolRequestReport)
 	require.True(t, ok)

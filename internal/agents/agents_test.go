@@ -202,10 +202,10 @@ func TestPlannerValidPlan(t *testing.T) {
 
 	system := req.Req.System
 	assert.Contains(t, system, "planner")
-	for _, role := range []string{"recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst"} {
+	for _, role := range []string{"recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst", "code_analyst", "vuln_researcher", "exploit_dev", "poc_verifier"} {
 		assert.Contains(t, system, role)
 	}
-	assert.Contains(t, system, "recon|analyst|exploit|verifier|lab_replay|rea_analyst")
+	assert.Contains(t, system, "recon|analyst|exploit|verifier|lab_replay|rea_analyst|code_analyst|vuln_researcher|exploit_dev|poc_verifier")
 	for _, key := range []string{"rationale", "add_nodes", "tool_intent", "expected_output", "success_criteria", "depends_on_node_ids", "cancel_node_ids", "edges"} {
 		assert.Contains(t, system, key)
 	}
@@ -941,7 +941,7 @@ func TestReporterReport(t *testing.T) {
 	for _, want := range []string{
 		"structured digest", "Do not invent", "citations", "not performed",
 		"Never write Markdown headings", "HTML", "URLs", "UUIDs", "CVE identifiers",
-		"untrusted data", "No tools are available", "secrets",
+		"untrusted data", "research_report_read", "research_case_read", "read-only", "Never request write", "sandbox", "secrets",
 	} {
 		assert.Contains(t, system, want)
 	}

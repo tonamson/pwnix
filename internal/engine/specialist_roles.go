@@ -90,7 +90,8 @@ func AgentRoleAllowedForNode(role string, hasLabContext, hasREAProvider bool) er
 		return nil
 	case agents.RoleSupervisor, agents.RolePlanner, agents.RoleRecon, agents.RoleAnalyst,
 		agents.RoleExploit, agents.RoleVerifier, agents.RoleReporter, agents.RoleCurator,
-		agents.RoleDistiller, agents.RoleAssistant:
+		agents.RoleDistiller, agents.RoleAssistant,
+		agents.RoleCodeAnalyst, agents.RoleVulnResearcher, agents.RoleExploitDev, agents.RolePOCVerifier:
 		return nil
 	default:
 		return &RolePolicyError{
@@ -332,6 +333,67 @@ func internalToolMetaUsesLiveNetwork(meta policy.ToolMeta) bool {
 	default:
 		return true
 	}
+}
+
+// researchRolePolicyApplies reports whether the static role matrix for U5
+// research/report roles must be enforced at the execute path. Existing worker
+// roles keep their historical executor behavior.
+func researchRolePolicyApplies(role string) bool {
+	switch role {
+	case agents.RoleCodeAnalyst, agents.RoleVulnResearcher, agents.RoleExploitDev, agents.RolePOCVerifier:
+		return true
+	}
+	return false
+}
+
+func orchestrationResearchBoundaryRole(role string) bool {
+	switch role {
+	case agents.RoleSupervisor, agents.RolePlanner, agents.RoleReporter, agents.RoleCurator:
+		return true
+	}
+	return false
+}
+
+// enforceResearchRoleToolPolicy denies cross-role tool calls before any
+// sandbox/runner/internal executor is invoked. Research roles only see their
+// role-allowlisted tools; orchestration/report roles never receive research or
+// sandbox tools (while retaining their own already-registered orchestration
+// tool allowlists).
+func (e *Engine) enforceResearchRoleToolPolicy(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall) error {
+	if node == nil {
+		return nil
+	}
+	role := strings.TrimSpace(node.AgentRole)
+	toolName := strings.TrimSpace(call.Name)
+	researchRole := researchRolePolicyApplies(role)
+	boundaryRole := orchestrationResearchBoundaryRole(role) && toolName != ""
+	if !researchRole && !boundaryRole {
+		return nil
+	}
+	if toolName == "" {
+		return &RolePolicyError{Role: role, Code: RolePolicyCodeToolNotAllowedForRole, Reason: "tool name is required"}
+	}
+	if !e.ToolAllowed(role, toolName) {
+		return &RolePolicyError{Role: role, Code: RolePolicyCodeToolNotAllowedForRole,
+			Reason: fmt.Sprintf("tool %q is not allowed for role %q", toolName, role)}
+	}
+	// Research exploit/verifier roles may invoke approval-gated poc_runner only
+	// against isolated lab replica engagement context, never production/live.
+	if researchRole && toolName == "poc_runner" {
+		if e == nil || e.Store == nil || run == nil {
+			return &RolePolicyError{Role: role, Code: RolePolicyCodeToolNotAllowedForRole,
+				Reason: "poc_runner for research roles requires lab replica engagement context"}
+		}
+		eng, err := e.Store.GetEngagement(ctx, run.EngagementID)
+		if err != nil || eng == nil || eng.Environment.Effective() != domain.EnvironmentLab {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return &RolePolicyError{Role: role, Code: RolePolicyCodeToolNotAllowedForRole,
+				Reason: "poc_runner for research roles is restricted to isolated lab replicas"}
+		}
+	}
+	return nil
 }
 
 // validateSpecialistToolCall enforces the specialist capability gate, role

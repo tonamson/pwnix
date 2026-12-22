@@ -498,9 +498,234 @@ func (s *Service) OverrideFinding(ctx context.Context, findingID string, status 
 	})
 }
 
-// MarkVerifiedFromResearch is the U5 Task 11 extension hook. Until that task
-// implements research verification it fails closed with
-// ErrResearchHookNotConfigured.
+type researchVerificationRecord struct {
+	VerificationPolicy string   `json:"verification_policy"`
+	RunIDs             []string `json:"run_ids"`
+	Reason             string   `json:"reason"`
+	VerifiedAt         string   `json:"verified_at"`
+}
+
+type researchFindingVerifiedPayload struct {
+	FindingID          string   `json:"finding_id"`
+	POCID              string   `json:"poc_id"`
+	Status             string   `json:"status"`
+	VerificationPolicy string   `json:"verification_policy"`
+	VerificationHash   string   `json:"verification_hash"`
+	RunIDs             []string `json:"run_ids"`
+	PassingLabReplays  int      `json:"passing_lab_replays"`
+	RequiredLabReplays int      `json:"required_lab_replays"`
+}
+
+// MarkVerifiedFromResearch is the U5 research verification gate. It verifies
+// a candidate/unverified research_repro finding only when the supplied
+// runIDs resolve to distinct matching lab_replica pass poc_runs belonging to
+// this finding/PoC with the same canonical verification hash/script artifact/
+// expected check and the finding has at least RequiredLabReplays matching
+// passes. in_scope_target and out-of-scope runs reject the call; failed/error
+// runs are ignored and never count. Insufficient evidence returns
+// ErrVerificationIncomplete without mutating the finding or PoC. On success
+// the matched PoC and finding become verified atomically, the finding stores
+// verification_record_json, and one IDs-only finding_verified event is
+// appended.
 func (s *Service) MarkVerifiedFromResearch(ctx context.Context, findingID string, runIDs []string, reason string) error {
-	return ErrResearchHookNotConfigured
+	if err := s.check(ctx); err != nil {
+		return err
+	}
+	findingID = strings.TrimSpace(findingID)
+	if findingID == "" {
+		return errors.New("verify: finding id is required")
+	}
+	if strings.TrimSpace(reason) == "" {
+		reason = "research_repro verification gate passed"
+	}
+	if err := domain.ValidateFindingReason(reason); err != nil {
+		return fmt.Errorf("verify: %w", err)
+	}
+	if len(runIDs) == 0 {
+		return fmt.Errorf("%w: no lab_replica runs supplied", ErrVerificationIncomplete)
+	}
+	trimmedRunIDs := make([]string, len(runIDs))
+	seenTokens := make(map[string]bool, len(runIDs))
+	for i, raw := range runIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			return fmt.Errorf("%w: empty run id", ErrVerificationIncomplete)
+		}
+		if seenTokens[id] {
+			return fmt.Errorf("%w: duplicate run id %q", ErrVerificationIncomplete, id)
+		}
+		seenTokens[id] = true
+		trimmedRunIDs[i] = id
+	}
+	now := s.nowUTC()
+	safeReason := vault.NewRedactor().RedactString(strings.TrimSpace(reason))
+	if len(safeReason) > 1024 {
+		return errors.New("verify: reason exceeds 1024 bytes")
+	}
+
+	var eventFinding domain.Finding
+	verified := false
+	err := s.Store.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		finding, err := s.Store.GetFindingTx(ctx, conn, findingID)
+		if err != nil {
+			return err
+		}
+		if finding.VerificationPolicy != domain.VerificationPolicyResearchRepro {
+			return fmt.Errorf("verify: finding %s verification policy is %q, not research_repro", finding.ID, finding.VerificationPolicy)
+		}
+		switch finding.Status {
+		case domain.FindingStatusCandidate, domain.FindingStatusUnverified:
+		default:
+			return fmt.Errorf("verify: finding %s is %s; only candidate/unverified findings can be verified from research", finding.ID, finding.Status)
+		}
+
+		runs, err := s.Store.ListPOCRunByFindingTx(ctx, conn, finding.ID)
+		if err != nil {
+			return fmt.Errorf("verify: list research poc runs: %w", err)
+		}
+
+		byID := make(map[string]domain.POCRun, len(runs))
+		byRunID := make(map[string][]domain.POCRun, len(runs))
+		for _, r := range runs {
+			byID[r.ID] = r
+			if strings.TrimSpace(r.RunID) != "" {
+				byRunID[r.RunID] = append(byRunID[r.RunID], r)
+			}
+		}
+		resolved := make([]domain.POCRun, 0, len(trimmedRunIDs))
+		seenResolved := make(map[string]bool, len(trimmedRunIDs))
+		for _, token := range trimmedRunIDs {
+			run, ok := byID[token]
+			if !ok {
+				candidates := byRunID[token]
+				if len(candidates) == 1 {
+					run = candidates[0]
+					ok = true
+				}
+			}
+			if !ok {
+				return fmt.Errorf("%w: run %q does not belong to finding %s", ErrVerificationIncomplete, token, finding.ID)
+			}
+			if seenResolved[run.ID] {
+				return fmt.Errorf("%w: duplicate resolved run %q", ErrVerificationIncomplete, run.ID)
+			}
+			seenResolved[run.ID] = true
+			resolved = append(resolved, run)
+		}
+
+		var firstPOC *domain.POC
+		var firstHash string
+		matchingIDs := make([]string, 0, len(resolved))
+		for _, run := range resolved {
+			if run.FindingID != finding.ID {
+				return fmt.Errorf("%w: run %s belongs to another finding", ErrVerificationIncomplete, run.ID)
+			}
+			if run.Mode != domain.POCRunModeLabReplica {
+				return fmt.Errorf("%w: run %s mode %s is not lab_replica", ErrVerificationIncomplete, run.ID, run.Mode)
+			}
+			if run.Result != domain.POCRunResultPass {
+				// failed/error runs never count toward verification.
+				continue
+			}
+			poc, err := s.Store.GetPOCTx(ctx, conn, run.POCID)
+			if err != nil {
+				return err
+			}
+			if poc.FindingID != finding.ID {
+				return fmt.Errorf("%w: poc %s does not belong to finding %s", ErrVerificationIncomplete, poc.ID, finding.ID)
+			}
+			expectedHash := VerificationHash(poc.ID, poc.ScriptArtifactID, poc.ExpectedCheckJSON)
+			if strings.TrimSpace(run.VerificationHash) == "" || run.VerificationHash != expectedHash {
+				return fmt.Errorf("%w: run %s verification hash mismatch", ErrVerificationIncomplete, run.ID)
+			}
+			if firstPOC == nil {
+				firstPOC = poc
+				firstHash = expectedHash
+			} else {
+				if poc.ID != firstPOC.ID || poc.ScriptArtifactID != firstPOC.ScriptArtifactID ||
+					poc.ExpectedCheckJSON != firstPOC.ExpectedCheckJSON || expectedHash != firstHash {
+					return fmt.Errorf("%w: runs do not share the same POC/script/expected check verification hash", ErrVerificationIncomplete)
+				}
+			}
+			matchingIDs = append(matchingIDs, run.ID)
+		}
+		if firstPOC == nil {
+			return fmt.Errorf("%w: no passing lab_replica runs supplied", ErrVerificationIncomplete)
+		}
+		required := s.RequiredLabReplays(*finding)
+		if len(matchingIDs) < required {
+			return fmt.Errorf("%w: %d matching lab_replica passes, need %d", ErrVerificationIncomplete, len(matchingIDs), required)
+		}
+		storedPasses, err := s.Store.CountMatchingLabReplicaPassesTx(ctx, conn, firstPOC.ID, firstPOC.ScriptArtifactID, firstPOC.ExpectedCheckJSON, finding.EngagementID)
+		if err != nil {
+			return err
+		}
+		if storedPasses < required {
+			return fmt.Errorf("%w: stored matching lab_replica passes %d, need %d", ErrVerificationIncomplete, storedPasses, required)
+		}
+
+		updatedPOC := *firstPOC
+		updatedPOC.Status = domain.POCStatusVerified
+		updatedPOC.VerificationHash = firstHash
+		updatedPOC.UpdatedAt = now
+		if err := s.Store.UpdatePOCTx(ctx, conn, updatedPOC); err != nil {
+			return err
+		}
+
+		recordRaw, err := json.Marshal(researchVerificationRecord{
+			VerificationPolicy: domain.VerificationPolicyResearchRepro,
+			RunIDs:             append([]string(nil), matchingIDs...),
+			Reason:             safeReason,
+			VerifiedAt:         formatVerifyTime(now),
+		})
+		if err != nil {
+			return fmt.Errorf("verify: encode research verification_record_json: %w", err)
+		}
+		if err := s.Store.UpdateFindingVerificationTx(ctx, conn, finding.ID, domain.FindingStatusVerified, string(recordRaw), now); err != nil {
+			return err
+		}
+
+		eventPayload, err := json.Marshal(researchFindingVerifiedPayload{
+			FindingID:          finding.ID,
+			POCID:              firstPOC.ID,
+			Status:             string(domain.FindingStatusVerified),
+			VerificationPolicy: domain.VerificationPolicyResearchRepro,
+			VerificationHash:   firstHash,
+			RunIDs:             append([]string(nil), matchingIDs...),
+			PassingLabReplays:  len(matchingIDs),
+			RequiredLabReplays: required,
+		})
+		if err != nil {
+			return fmt.Errorf("verify: encode research finding_verified event: %w", err)
+		}
+		var runPtr *string
+		if finding.RunID != "" {
+			rid := finding.RunID
+			runPtr = &rid
+		}
+		if _, err := s.Store.AppendEventTx(ctx, conn, domain.Event{
+			RunID: runPtr, Ts: now, Kind: eventKindFindingVerified,
+			ActorType: domain.EventActorSystem, ActorID: "verifier",
+			NodeID: finding.NodeID, PayloadJSON: string(eventPayload),
+		}); err != nil {
+			return err
+		}
+		eventFinding = *finding
+		eventFinding.Status = domain.FindingStatusVerified
+		eventFinding.VerificationPolicy = domain.VerificationPolicyResearchRepro
+		eventFinding.VerificationRecordJSON = string(recordRaw)
+		eventFinding.UpdatedAt = now
+		verified = true
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if verified {
+		if updated, getErr := s.Store.GetFinding(ctx, eventFinding.ID); getErr == nil && updated != nil {
+			eventFinding = *updated
+		}
+		s.emitFindingEvent(ctx, eventFinding, domain.NotificationEventFindingVerified)
+	}
+	return nil
 }

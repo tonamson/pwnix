@@ -795,7 +795,7 @@ func (s *DifferentialService) Compare(ctx context.Context, req DifferentialReque
 		return nil, fmt.Errorf("%w: %s", ErrScopeOrPolicyDenied, decision.Reason)
 	}
 	if destructive {
-		dDecision, err := s.Approvals.Evaluate(ctx, engID, "destructive", "high", baselineTarget.Host)
+		dDecision, err := s.Approvals.evaluateAuxiliaryHighRisk(ctx, engID, "destructive", baselineTarget.Host)
 		if err != nil {
 			return nil, err
 		}

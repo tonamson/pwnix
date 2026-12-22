@@ -1653,9 +1653,7 @@ func ValidateCampaignPlanUpdateJSON(raw string, nodes []domain.Node) error {
 		if role == "" {
 			return fmt.Errorf("add_nodes[%d]: agent_role is required", i)
 		}
-		switch role {
-		case "recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst":
-		default:
+		if !domain.ValidWorkerRole(role) {
 			return fmt.Errorf("add_nodes[%d]: invalid agent_role %q", i, role)
 		}
 		for _, key := range []string{"instructions", "expected_output", "success_criteria"} {

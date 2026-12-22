@@ -10,6 +10,7 @@ import (
 	"pwnix/internal/agents"
 	"pwnix/internal/domain"
 	"pwnix/internal/policy"
+	"pwnix/internal/researchtools"
 )
 
 func listAvailableToolsRolesExpected() []string {
@@ -66,7 +67,7 @@ func newListCatalogHarness(t *testing.T) *harness {
 	now := *h.now
 	pol := matrixTestPolicy(now,
 		"web-mvp", policy.PackCVEResearch, policy.PackCVEKnowledgeBase, policy.PackCuratedData,
-		"web-phase2", "v4-platform", policy.PackCrypto,
+		"web-phase2", "v4-platform", policy.PackCrypto, "research",
 	)
 	require.NoError(t, h.st.UpsertEngagementPolicy(h.ctx, pol))
 	eng, err := h.st.GetEngagement(h.ctx, testEngagementID)
@@ -247,7 +248,7 @@ func TestListAvailableToolsExecutionFilteringScopeAndNoSecrets(t *testing.T) {
 		}
 	})
 
-	t.Run("U5 roles see source tools marked unavailable pending registration", func(t *testing.T) {
+	t.Run("U5 roles see registered source tools and their role matrix", func(t *testing.T) {
 		output, ok := callListAvailableTools(t, h, "code_analyst", `{"engagement_id":"eng-1"}`)
 		require.True(t, ok, output)
 		payload := decodeListAvailableTools(t, output)
@@ -255,9 +256,13 @@ func TestListAvailableToolsExecutionFilteringScopeAndNoSecrets(t *testing.T) {
 		sourceSearch, found := findCatalogTool(t, payload, "source_search")
 		require.True(t, found)
 		require.Equal(t, "u5", sourceSearch.Source)
-		require.False(t, sourceSearch.Available)
-		require.Contains(t, sourceSearch.UnavailableReason, "not registered")
+		require.True(t, sourceSearch.Available)
+		require.Empty(t, sourceSearch.UnavailableReason)
 		require.ElementsMatch(t, []string{"code_analyst", "vuln_researcher", "exploit_dev"}, sourceSearch.Roles)
+		_, found = findCatalogTool(t, payload, "kb_search")
+		require.True(t, found)
+		_, found = findCatalogTool(t, payload, "poc_runner")
+		require.False(t, found)
 		_, found = findCatalogTool(t, payload, "http_fetch")
 		require.False(t, found)
 		_, found = findCatalogTool(t, payload, ToolListAvailableTools)
@@ -266,7 +271,7 @@ func TestListAvailableToolsExecutionFilteringScopeAndNoSecrets(t *testing.T) {
 
 	t.Run("reporter and curator get only their own safe read tools", func(t *testing.T) {
 		expected := map[string][]string{
-			agents.RoleReporter: {ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus},
+			agents.RoleReporter: {ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus, researchtools.ToolReportRead, researchtools.ToolCaseRead},
 			agents.RoleCurator:  {ToolListAvailableTools},
 		}
 		for _, role := range []string{agents.RoleReporter, agents.RoleCurator} {

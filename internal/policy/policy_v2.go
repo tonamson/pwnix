@@ -443,7 +443,9 @@ func parseStepUpClasses(raw string) (map[string]bool, error) {
 			return nil, fmt.Errorf("step-up class must not be empty")
 		}
 		if !ValidApprovalClass(class) {
-			return nil, fmt.Errorf("unknown step-up class %q", entry)
+			if _, knownResearchAction := ResearchActionMetaFor(class); !knownResearchAction {
+				return nil, fmt.Errorf("unknown step-up class %q", entry)
+			}
 		}
 		if seen[class] {
 			return nil, fmt.Errorf("duplicate step-up class %q", entry)
@@ -583,6 +585,63 @@ func requireJSONEOF(dec *json.Decoder) error {
 		return err
 	}
 	return fmt.Errorf("unexpected trailing JSON content")
+}
+
+// ResearchActionMeta describes the canonical risk and default step-up class
+// mapping for one U5 research action class.
+type ResearchActionMeta struct {
+	ActionClass        string
+	Risk               string
+	DefaultStepUpClass string
+}
+
+// ResearchActionMetaFor returns the canonical policy metadata for a research
+// action class. Unknown actions fail closed with ok=false.
+func ResearchActionMetaFor(action string) (ResearchActionMeta, bool) {
+	a := normalizeToken(action)
+	switch a {
+	case "source_ingest":
+		return ResearchActionMeta{ActionClass: a, Risk: "low"}, true
+	case "source_query":
+		return ResearchActionMeta{ActionClass: a, Risk: "low"}, true
+	case "source_build":
+		return ResearchActionMeta{ActionClass: a, Risk: "medium"}, true
+	case "static_scan":
+		return ResearchActionMeta{ActionClass: a, Risk: "low"}, true
+	case "source_patch_variant":
+		return ResearchActionMeta{ActionClass: a, Risk: "low"}, true
+	case "fuzz_run":
+		return ResearchActionMeta{ActionClass: a, Risk: "medium"}, true
+	case "experiment_run":
+		return ResearchActionMeta{ActionClass: a, Risk: "medium"}, true
+	case "oast_listener":
+		return ResearchActionMeta{ActionClass: a, Risk: "high", DefaultStepUpClass: "c2_listener"}, true
+	case "live_verification":
+		return ResearchActionMeta{ActionClass: a, Risk: "high", DefaultStepUpClass: "live_verification"}, true
+	case "poc_replay":
+		return ResearchActionMeta{ActionClass: a, Risk: "high"}, true
+	default:
+		return ResearchActionMeta{}, false
+	}
+}
+
+// EvaluateResearchAction applies the canonical research action metadata and
+// delegates to EvaluateV2 with the same deny > step-up > auto_allow precedence,
+// default/configured step-up classes and fail-closed malformed-policy rules.
+// Unknown actions are denied. Existing non-research actions are unaffected.
+func EvaluateResearchAction(ac ActionContext) DecisionV2 {
+	meta, ok := ResearchActionMetaFor(ac.ActionClass)
+	if !ok {
+		class := normalizeToken(ac.ActionClass)
+		return DecisionV2{
+			Decision: DecisionDeny,
+			Reason:   fmt.Sprintf("unknown research action %q", ac.ActionClass),
+			Class:    class,
+		}
+	}
+	ac.ActionClass = meta.ActionClass
+	ac.Risk = meta.Risk
+	return EvaluateV2(ac)
 }
 
 // ExplicitPermitRule reports whether an explicit non-deny campaign rule

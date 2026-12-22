@@ -20,6 +20,10 @@ func (s KBStatus) Valid() bool {
 	return false
 }
 
+// CVEEntry is an additive alias for the primary KB CVE record used by U5
+// research KB lookups and candidate reports.
+type CVEEntry = KBCVE
+
 // KBCVE is the primary knowledge-base record for a canonical CVE ID.
 // UpdatedAt is the record/CVE last-modified timestamp (the brief's feed
 // "updated" and row "updated" fields collapse into one column); PublishedAt is

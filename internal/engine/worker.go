@@ -20,6 +20,7 @@ import (
 	"pwnix/internal/inteltools"
 	"pwnix/internal/policy"
 	"pwnix/internal/providers"
+	"pwnix/internal/researchtools"
 	"pwnix/internal/store"
 	"pwnix/internal/toolcatalog"
 	"pwnix/internal/toolexec"
@@ -96,6 +97,20 @@ func toolSpecsForRole(role string) []providers.ToolSpec {
 		})
 	}
 	specs = append(specs, InternalToolSpecsForRole(role)...)
+	// U5 researchtools.ToolSpecsForRole is included explicitly (deduped by
+	// name) so the model-visible surface always matches the registered specs
+	// even if a caller constructs an engine before package-init registration.
+	seenSpecs := make(map[string]bool, len(specs))
+	for _, existing := range specs {
+		seenSpecs[existing.Name] = true
+	}
+	for _, rs := range researchtools.ToolSpecsForRole(role) {
+		if seenSpecs[rs.Name] {
+			continue
+		}
+		seenSpecs[rs.Name] = true
+		specs = append(specs, rs)
+	}
 	if role == agents.RoleREAAnalyst {
 		// V4 role dispatch: enforce the hard deny-list on every model-visible
 		// spec (manifests + registered internal tools) so live/exploit/shell/
@@ -445,6 +460,9 @@ func (e *Engine) isInternalTool(name string) bool {
 		return true
 	}
 	if e != nil && e.KBTools != nil && e.KBTools.IsInternalTool(name) {
+		return true
+	}
+	if e != nil && e.ResearchTools != nil && e.ResearchTools.IsInternalTool(name) {
 		return true
 	}
 	return isInternalToolName(name)
@@ -955,6 +973,9 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 	if err := e.validateSpecialistToolCall(ctx, run, node, call); err != nil {
 		return e.denySpecialistRoleTool(ctx, run, node, call.Name, err)
 	}
+	if err := e.enforceResearchRoleToolPolicy(ctx, run, node, call); err != nil {
+		return e.denySpecialistRoleTool(ctx, run, node, call.Name, err)
+	}
 	input, err := decodeWorkerNodeInput(node)
 	if err != nil {
 		return outcome, err
@@ -1078,6 +1099,9 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 		return outcome, nil
 	}
 	if err := e.validateSpecialistToolCall(ctx, run, node, call); err != nil {
+		return e.denySpecialistRoleTool(ctx, run, node, call.Name, err)
+	}
+	if err := e.enforceResearchRoleToolPolicy(ctx, run, node, call); err != nil {
 		return e.denySpecialistRoleTool(ctx, run, node, call.Name, err)
 	}
 	input, err := decodeWorkerNodeInput(node)

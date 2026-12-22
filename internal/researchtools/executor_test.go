@@ -177,7 +177,14 @@ func decodeToolEnvelope(t *testing.T, output string, maxBytes int) toolEnvelope 
 }
 
 func TestSourceToolSpecsAndValidation(t *testing.T) {
-	specs := AllSpecs()
+	allSpecs := AllSpecs()
+	require.Len(t, allSpecs, 15)
+	specs := make([]Spec, 0, 9)
+	for _, spec := range allSpecs {
+		if strings.HasPrefix(spec.Name, "source_") {
+			specs = append(specs, spec)
+		}
+	}
 	require.Len(t, specs, 9)
 	names := make([]string, 0, len(specs))
 	wantNames := []string{
@@ -220,15 +227,21 @@ func TestSourceToolSpecsAndValidation(t *testing.T) {
 
 	// Valid minimal args canonicalize deterministically.
 	valid := map[string]json.RawMessage{
-		"source_search":        json.RawMessage(`{"asset_id":"asset-1","query":"strcpy","limit":5}`),
-		"source_read":          json.RawMessage(`{"asset_id":"asset-1","path":"go/main.go"}`),
-		"source_symbol":        json.RawMessage(`{"asset_id":"asset-1","name":"GetUser"}`),
-		"source_callgraph":     json.RawMessage(`{"asset_id":"asset-1","symbol":"GetUser","depth":2}`),
-		"source_routes":        json.RawMessage(`{"asset_id":"asset-1"}`),
-		"source_sbom":          json.RawMessage(`{"asset_id":"asset-1"}`),
-		"source_secret_scan":   json.RawMessage(`{"asset_id":"asset-1"}`),
-		"source_diff":          json.RawMessage(`{"from_source_id":"asset-1","to_source_id":"asset-2","path":"go/main.go"}`),
-		"source_patch_variant": json.RawMessage(`{"patch_id":"patch-1","source_asset_ids":["asset-1"]}`),
+		"source_search":              json.RawMessage(`{"asset_id":"asset-1","query":"strcpy","limit":5}`),
+		"source_read":                json.RawMessage(`{"asset_id":"asset-1","path":"go/main.go"}`),
+		"source_symbol":              json.RawMessage(`{"asset_id":"asset-1","name":"GetUser"}`),
+		"source_callgraph":           json.RawMessage(`{"asset_id":"asset-1","symbol":"GetUser","depth":2}`),
+		"source_routes":              json.RawMessage(`{"asset_id":"asset-1"}`),
+		"source_sbom":                json.RawMessage(`{"asset_id":"asset-1"}`),
+		"source_secret_scan":         json.RawMessage(`{"asset_id":"asset-1"}`),
+		"source_diff":                json.RawMessage(`{"from_source_id":"asset-1","to_source_id":"asset-2","path":"go/main.go"}`),
+		"source_patch_variant":       json.RawMessage(`{"patch_id":"patch-1","source_asset_ids":["asset-1"]}`),
+		"research_experiment_record": json.RawMessage(`{"status":"completed","summary":"bounded result"}`),
+		"research_experiment_status": json.RawMessage(`{}`),
+		"research_harness_write":     json.RawMessage(`{"name":"harness/fuzz.go","content":"package p\nfunc F() {}\n"}`),
+		"research_verification_read": json.RawMessage(`{}`),
+		"research_report_read":       json.RawMessage(`{}`),
+		"research_case_read":         json.RawMessage(`{}`),
 	}
 	cveOnly, err := ValidateArgs("source_patch_variant", json.RawMessage(`{"cve_id":"CVE-2024-9001"}`))
 	require.NoError(t, err)
@@ -302,17 +315,23 @@ func TestSourceToolSpecsAndValidation(t *testing.T) {
 	require.Error(t, err)
 
 	// Role allowlist.
-	for _, role := range []string{"code_analyst", "vuln_researcher", "exploit_dev"} {
+	wantByRole := map[string][]string{
+		"code_analyst":    append([]string(nil), wantNames...),
+		"vuln_researcher": {"research_experiment_record", "research_experiment_status", "source_callgraph", "source_diff", "source_patch_variant", "source_read", "source_routes", "source_sbom", "source_search", "source_secret_scan", "source_symbol"},
+		"exploit_dev":     {"research_harness_write", "source_callgraph", "source_diff", "source_patch_variant", "source_read", "source_routes", "source_sbom", "source_search", "source_secret_scan", "source_symbol"},
+		"poc_verifier":    {"research_report_read", "research_verification_read"},
+		"reporter":        {"research_case_read", "research_report_read"},
+	}
+	for role, want := range wantByRole {
 		specs := ToolSpecsForRole(role)
-		require.Len(t, specs, 9, role)
 		gotNames := make([]string, 0, len(specs))
 		for _, s := range specs {
 			gotNames = append(gotNames, s.Name)
 			require.True(t, json.Valid(s.InputSchema))
 		}
-		require.Equal(t, wantNames, gotNames)
+		require.ElementsMatch(t, want, gotNames, role)
 	}
-	for _, role := range []string{"supervisor", "planner", "reporter", "curator", "poc_verifier", "", "unknown"} {
+	for _, role := range []string{"supervisor", "planner", "curator", "", "unknown"} {
 		require.Empty(t, ToolSpecsForRole(role), role)
 	}
 }

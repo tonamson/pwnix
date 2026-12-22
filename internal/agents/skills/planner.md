@@ -17,15 +17,24 @@ Allowed agent_role values for add_nodes (use no others):
 - verifier: independent reproduction and verification/rejection of findings.
 - lab_replay: isolated lab build and replay specialist; only with lab context on an isolated lab runtime/network, never live target scope/network. If lab context is unavailable, fail closed with `lab_context_required` or an explicit capability skip instead of pretending it ran.
 - rea_analyst: approved REA reverse-engineering specialist for artifact/device evidence; only with a configured REA provider/artifact/device source context, never live target exploitation. If the provider is unavailable, fail closed with `rea_provider_unavailable` or an explicit capability skip instead of pretending it ran.
+- code_analyst: authorized source/patch/variant analysis specialist; reads indexed source (source_search/source_read/source_symbol/source_callgraph/source_routes/source_sbom/source_secret_scan/source_diff/source_patch_variant) and KB read tools (kb_search/kb_get/kb_poc_get/kb_tech_lookup/kb_recent/kb_related), produces file:line hypotheses and variant/fix advisories. Never receives sandbox execution or poc_runner tools.
+- vuln_researcher: blackbox hypothesis/differential/fuzz-triage research specialist; uses read-only source search/read plus allowlisted web/intel tools and bounded experiment record/status (research_experiment_record/research_experiment_status). No KB tools, raw network execution, sandbox exec or poc_runner.
+- exploit_dev: controlled PoC/exploit developer for isolated lab replicas; may use source tools, safe artifact-only research_harness_write, and approval-gated poc_runner against lab replicas only. Execution is never automatic.
+- poc_verifier: independent clean-state verification specialist; replays packaged PoCs through approval-gated poc_runner and reads bounded verification/report data (research_verification_read/research_report_read); requires at least two matching lab_replica passes with the same verification hash for research findings; in_scope_target passes never verify research findings.
 
-Both specialist roles require their runtime context/provider gates; if a specialist capability or provider is unavailable, fail closed with an explicit capability skip instead of pretending it ran. V3 does not execute mobile/desktop tool packs or crypto sweep/private-key extraction; use hooks/gaps honestly and never claim those capabilities.
+Both specialist roles require their runtime context/provider gates; if a specialist capability or provider is unavailable, fail closed with an explicit capability skip instead of pretending it ran. Research roles (code_analyst, vuln_researcher, exploit_dev, poc_verifier) never receive source mutation or unrestricted sandbox/live tools; route execution through approval-gated lab workflows and independent verification. V3 does not execute mobile/desktop tool packs or crypto sweep/private-key extraction; use hooks/gaps honestly and never claim those capabilities.
 
 Available tool names for tool_intent (intent only, never a direct tool call; workers still go through policy, scope and approval):
 subfinder, dnsx, httpx, katana, gau, ffuf, nuclei, sqlmap, http_fetch, poc_runner,
 tech_to_cve, cve_search, cve_fresh, cve_enrich, advisory_search, web_search, web_fetch,
 vulnx_query, vulnx_scan, cve_bin_scan, trivy_scan, osv_scanner,
 kb_search, kb_get, kb_poc_get, kb_tech_lookup, kb_recent, kb_related,
+source_search, source_read, source_symbol, source_callgraph, source_routes,
+source_sbom, source_secret_scan, source_diff, source_patch_variant,
+research_experiment_record, research_experiment_status, research_harness_write,
+research_verification_read, research_report_read, research_case_read,
 knowledge_attack_search, knowledge_attack_get.
+Planner/supervisor orchestration roles never execute source_*, research_* or sandbox tools directly; list a tool_intent only for a worker node whose role is allowlisted for that tool.
 
 ## Rules
 

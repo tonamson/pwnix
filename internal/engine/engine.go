@@ -43,6 +43,8 @@ import (
 	"pwnix/internal/providers"
 	"pwnix/internal/queue"
 	"pwnix/internal/report"
+	"pwnix/internal/research"
+	"pwnix/internal/researchtools"
 	"pwnix/internal/runtime"
 	"pwnix/internal/services"
 	"pwnix/internal/store"
@@ -133,6 +135,12 @@ type Config struct {
 	// OAST executes the control-plane interactsh_poll internal tool. Nil
 	// returns structured oast_unavailable without touching any sandbox.
 	OAST *oast.Service
+	// ResearchTools executes the control-plane source_* research internal
+	// tools (U5 Task 11). Nil fails closed without touching the sandbox.
+	ResearchTools researchtools.Executor
+	// ResearchVerifier runs the U5 research verification gate for research
+	// findings. Nil fails research verification closed.
+	ResearchVerifier *research.ResearchVerifier
 	// WatchIntel supplies the CVE freshness query used by ExecuteCVEWatch.
 	// Production wires the shared *intel.Service; nil causes cve_watch jobs
 	// to fail with a clear configuration error.
@@ -323,28 +331,30 @@ type Config struct {
 
 // Engine is the durable run engine.
 type Engine struct {
-	Store          *store.Store
-	Queue          queue.Queue
-	Agents         *agents.Set
-	Tools          ToolRunner
-	Router         Router
-	Now            func() time.Time
-	WorkerID       string
-	Artifacts      *artifacts.Store
-	InternalTools  inteltools.Executor
-	KBTools        kbtools.Executor
-	AttackKB       attackkb.Executor
-	PayloadLookup  *datatools.Service
-	OAST           *oast.Service
-	WatchIntel     WatchIntel
-	NotifyCVEWatch func(ctx context.Context, engagementID string, matches []WatchMatch) error
-	Curator        Curator
-	Distiller      Distiller
-	KBPacks        *curator.OfflinePackStore
-	Phase3Tools    Phase3ToolRuntime
-	LabServices    *labservice.Manager
-	Services       *services.Manager
-	WindowsRunner  *services.WindowsRunner
+	Store            *store.Store
+	Queue            queue.Queue
+	Agents           *agents.Set
+	Tools            ToolRunner
+	Router           Router
+	Now              func() time.Time
+	WorkerID         string
+	Artifacts        *artifacts.Store
+	InternalTools    inteltools.Executor
+	KBTools          kbtools.Executor
+	AttackKB         attackkb.Executor
+	PayloadLookup    *datatools.Service
+	OAST             *oast.Service
+	ResearchTools    researchtools.Executor
+	ResearchVerifier *research.ResearchVerifier
+	WatchIntel       WatchIntel
+	NotifyCVEWatch   func(ctx context.Context, engagementID string, matches []WatchMatch) error
+	Curator          Curator
+	Distiller        Distiller
+	KBPacks          *curator.OfflinePackStore
+	Phase3Tools      Phase3ToolRuntime
+	LabServices      *labservice.Manager
+	Services         *services.Manager
+	WindowsRunner    *services.WindowsRunner
 
 	// MaxConcurrentNodes bounds concurrent ready-node execution. 0 or 1 uses
 	// the serial M3 scheduler.
@@ -528,6 +538,8 @@ func New(cfg Config) *Engine {
 		AttackKB:            cfg.AttackKB,
 		PayloadLookup:       cfg.PayloadLookup,
 		OAST:                cfg.OAST,
+		ResearchTools:       cfg.ResearchTools,
+		ResearchVerifier:    cfg.ResearchVerifier,
 		WatchIntel:          cfg.WatchIntel,
 		NotifyCVEWatch:      cfg.NotifyCVEWatch,
 		Curator:             cfg.Curator,
