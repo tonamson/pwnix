@@ -867,52 +867,10 @@ func (s *Service) Poll(ctx context.Context, correlationID string) ([]Interaction
 	if err := strictDecodeJSON(respBody, &resp); err != nil {
 		return nil, fmt.Errorf("%w: invalid poll response", ErrUnavailable)
 	}
-	if len(resp.AESKey) > 4096 {
-		return nil, fmt.Errorf("%w: poll aes key is too large", ErrUnavailable)
-	}
-	var interactions []Interaction
-	decryptAttempts := 0
-	appendEncrypted := func(entries []string) error {
-		for _, entry := range entries {
-			if len(interactions) >= MaxInteractions || decryptAttempts >= maxDecryptAttempts {
-				return nil
-			}
-			if len(entry) > maxPayloadBytes {
-				return fmt.Errorf("%w: poll interaction payload is too large", ErrUnavailable)
-			}
-			// Count every RSA-OAEP attempt, not only successfully parsed
-			// interactions, so a malicious server cannot force unbounded
-			// private-key operations with undecryptable entries.
-			decryptAttempts++
-			plain, derr := decryptInteraction(sess.privKey, resp.AESKey, entry)
-			if derr != nil {
-				// Skip undecryptable/malformed attacker-influenced entries.
-				continue
-			}
-			if item, ok := parseInteraction(plain); ok {
-				interactions = append(interactions, item)
-			}
-		}
-		return nil
-	}
-	if err := appendEncrypted(resp.Data); err != nil {
+	interactions, err := decodeProtocolPollResponse(resp, sess.privKey)
+	if err != nil {
 		return nil, err
 	}
-	appendPlain := func(entries []string) {
-		for _, entry := range entries {
-			if len(interactions) >= MaxInteractions {
-				return
-			}
-			if len(entry) > maxPayloadBytes {
-				continue
-			}
-			if item, ok := parseInteraction([]byte(entry)); ok {
-				interactions = append(interactions, item)
-			}
-		}
-	}
-	appendPlain(resp.Extra)
-	appendPlain(resp.TLDData)
 	s.touchSession(correlationID)
 	if err := s.appendAudit(ctx, "oast_polled", map[string]any{
 		"engagement_id":     sess.engagement,

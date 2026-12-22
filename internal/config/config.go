@@ -250,6 +250,28 @@ type Config struct {
 	FuzzImagePY   string
 	FuzzImageJS   string
 	FuzzImageJAVA string
+	// ResearchEnableOAST gates the V2 U5 self-hosted OAST/interactsh
+	// integration. Override with PWNIX_RESEARCH_ENABLE_OAST (default false).
+	ResearchEnableOAST bool
+	// InteractshImage is the pinned self-hosted interactsh server image
+	// reference. Override with PWNIX_INTERACTSH_IMAGE; empty means the OAST
+	// listener image is explicitly unavailable until configured.
+	InteractshImage string
+	// OASTDomain is the operator-owned FQDN whose wildcard DNS
+	// (*.<OASTDomain>) and explicit operator tunnel/port-forward route
+	// callbacks to the internal interactsh server. Override with
+	// PWNIX_OAST_DOMAIN; validated by domain.ValidateOASTDomain.
+	OASTDomain string
+	// OASTCallbackMode gates callback routing. Only "operator_tunnel" is
+	// supported. Override with PWNIX_OAST_CALLBACK_MODE (default
+	// operator_tunnel).
+	OASTCallbackMode string
+	// OASTPollInterval bounds interaction polling cadence. Override with
+	// PWNIX_OAST_POLL_INTERVAL (1s..5m, default 5s).
+	OASTPollInterval time.Duration
+	// OASTTTL is the default OAST listener session lifetime. Override with
+	// PWNIX_OAST_TTL (1s..4h, default 60m).
+	OASTTTL time.Duration
 }
 
 // DefaultLabSourceMaxBytes is the default expanded lab source archive limit.
@@ -625,6 +647,41 @@ func Load() (Config, error) {
 	if err := validateBuildImageRef("PWNIX_FUZZ_IMAGE_JAVA", fuzzImageJAVA); err != nil {
 		return Config{}, err
 	}
+	researchEnableOAST, err := envBool("PWNIX_RESEARCH_ENABLE_OAST", false)
+	if err != nil {
+		return Config{}, err
+	}
+	interactshImage := strings.TrimSpace(envx.Getenv("PWNIX_INTERACTSH_IMAGE"))
+	if err := validateBuildImageRef("PWNIX_INTERACTSH_IMAGE", interactshImage); err != nil {
+		return Config{}, err
+	}
+	oastDomain := envx.Getenv("PWNIX_OAST_DOMAIN")
+	if oastDomain != "" {
+		if err := domain.ValidateOASTDomain(oastDomain); err != nil {
+			return Config{}, fmt.Errorf("PWNIX_OAST_DOMAIN: %w", err)
+		}
+	}
+	oastCallbackMode := strings.ToLower(strings.TrimSpace(envx.Getenv("PWNIX_OAST_CALLBACK_MODE")))
+	if oastCallbackMode == "" {
+		oastCallbackMode = DefaultOASTCallbackMode
+	}
+	if oastCallbackMode != DefaultOASTCallbackMode {
+		return Config{}, fmt.Errorf("PWNIX_OAST_CALLBACK_MODE must be %s", DefaultOASTCallbackMode)
+	}
+	oastPollInterval, err := envPositiveDuration("PWNIX_OAST_POLL_INTERVAL", DefaultOASTPollInterval)
+	if err != nil {
+		return Config{}, err
+	}
+	if oastPollInterval < MinOASTPollInterval || oastPollInterval > MaxOASTPollInterval {
+		return Config{}, fmt.Errorf("PWNIX_OAST_POLL_INTERVAL must be between %s and %s", MinOASTPollInterval, MaxOASTPollInterval)
+	}
+	oastTTL, err := envPositiveDuration("PWNIX_OAST_TTL", DefaultOASTTTL)
+	if err != nil {
+		return Config{}, err
+	}
+	if oastTTL < MinOASTTTL || oastTTL > MaxOASTTTL {
+		return Config{}, fmt.Errorf("PWNIX_OAST_TTL must be between %s and %s", MinOASTTTL, MaxOASTTTL)
+	}
 	return Config{
 		DataDir:                     abs,
 		DBPath:                      filepath.Join(abs, "rt.db"),
@@ -699,6 +756,12 @@ func Load() (Config, error) {
 		FuzzImagePY:                 fuzzImagePY,
 		FuzzImageJS:                 fuzzImageJS,
 		FuzzImageJAVA:               fuzzImageJAVA,
+		ResearchEnableOAST:          researchEnableOAST,
+		InteractshImage:             interactshImage,
+		OASTDomain:                  oastDomain,
+		OASTCallbackMode:            oastCallbackMode,
+		OASTPollInterval:            oastPollInterval,
+		OASTTTL:                     oastTTL,
 	}, nil
 }
 
@@ -765,6 +828,25 @@ const (
 	defaultResearchSandboxNetwork            = "none"
 )
 
+// OAST callback routing and listener configuration constants (V2 U5 Task 10).
+const (
+	// DefaultOASTCallbackMode is the only supported callback routing mode:
+	// callbacks reach the internal dind interactsh server exclusively through
+	// an explicit operator-owned tunnel/port-forward (U5 never publishes host
+	// ports in code, compose, or runtime specs).
+	DefaultOASTCallbackMode = "operator_tunnel"
+	// DefaultOASTPollInterval is the default interaction poll interval.
+	DefaultOASTPollInterval = 5 * time.Second
+	// MinOASTPollInterval and MaxOASTPollInterval bound PWNIX_OAST_POLL_INTERVAL.
+	MinOASTPollInterval = time.Second
+	MaxOASTPollInterval = 5 * time.Minute
+	// DefaultOASTTTL is the default OAST session lifetime (60 minutes).
+	DefaultOASTTTL = 60 * time.Minute
+	// MinOASTTTL and MaxOASTTTL bound PWNIX_OAST_TTL; max is 4 hours (14400s).
+	MinOASTTTL = time.Second
+	MaxOASTTTL = 4 * time.Hour
+)
+
 // validatePinnedImageBase validates the name[:tag] portion of a pinned image
 // reference. requireTag reports whether an explicit tag is mandatory (true for
 // tag-only refs, false for digest refs where name@sha256 is also valid).
@@ -826,6 +908,13 @@ func ValidatePinnedImageRef(ref string) error {
 		return nil
 	}
 	return validatePinnedImageBase(ref, true)
+}
+
+// ValidateOASTDomain validates the operator-owned OAST callback FQDN using
+// the shared domain helper. It is exported from config for operator env/config
+// validation alongside ValidatePinnedImageRef.
+func ValidateOASTDomain(domainName string) error {
+	return domain.ValidateOASTDomain(domainName)
 }
 
 var imageTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)

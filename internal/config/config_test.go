@@ -625,6 +625,12 @@ var researchConfigEnvKeys = []string{
 	"PWNIX_FUZZ_IMAGE_PY",
 	"PWNIX_FUZZ_IMAGE_JS",
 	"PWNIX_FUZZ_IMAGE_JAVA",
+	"PWNIX_INTERACTSH_IMAGE",
+	"PWNIX_OAST_DOMAIN",
+	"PWNIX_OAST_POLL_INTERVAL",
+	"PWNIX_RESEARCH_ENABLE_OAST",
+	"PWNIX_OAST_TTL",
+	"PWNIX_OAST_CALLBACK_MODE",
 }
 
 func clearResearchConfigEnv(t *testing.T) {
@@ -1013,5 +1019,101 @@ func TestResearchPatchPackDirsConfig(t *testing.T) {
 		t.Setenv("PWNIX_RESEARCH_PATCH_PACK_DIRS", bad)
 		_, err := Load()
 		require.Error(t, err, bad)
+	}
+}
+
+func TestOASTConfigDefaultsValidationAndCallbackPolicy(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	clearResearchConfigEnv(t)
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.False(t, cfg.ResearchEnableOAST)
+	require.Empty(t, cfg.InteractshImage)
+	require.Empty(t, cfg.OASTDomain)
+	require.Equal(t, "operator_tunnel", cfg.OASTCallbackMode)
+	require.Equal(t, 5*time.Second, cfg.OASTPollInterval)
+	require.Equal(t, 60*time.Minute, cfg.OASTTTL)
+
+	img := "projectdiscovery/interactsh-server@sha256:" + strings.Repeat("a", 64)
+	t.Setenv("PWNIX_RESEARCH_ENABLE_OAST", "true")
+	t.Setenv("PWNIX_INTERACTSH_IMAGE", img)
+	t.Setenv("PWNIX_OAST_DOMAIN", "oast.lab.test")
+	t.Setenv("PWNIX_OAST_CALLBACK_MODE", "operator_tunnel")
+	t.Setenv("PWNIX_OAST_POLL_INTERVAL", "2s")
+	t.Setenv("PWNIX_OAST_TTL", "30m")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.True(t, cfg.ResearchEnableOAST)
+	require.Equal(t, img, cfg.InteractshImage)
+	require.Equal(t, "oast.lab.test", cfg.OASTDomain)
+	require.Equal(t, "operator_tunnel", cfg.OASTCallbackMode)
+	require.Equal(t, 2*time.Second, cfg.OASTPollInterval)
+	require.Equal(t, 30*time.Minute, cfg.OASTTTL)
+
+	// Boundary values remain valid and bounded.
+	t.Setenv("PWNIX_OAST_POLL_INTERVAL", "1s")
+	t.Setenv("PWNIX_OAST_TTL", "1s")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, time.Second, cfg.OASTPollInterval)
+	require.Equal(t, time.Second, cfg.OASTTTL)
+	t.Setenv("PWNIX_OAST_POLL_INTERVAL", "5m")
+	t.Setenv("PWNIX_OAST_TTL", "4h")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, 5*time.Minute, cfg.OASTPollInterval)
+	require.Equal(t, 4*time.Hour, cfg.OASTTTL)
+
+	invalid := []struct {
+		key   string
+		value string
+	}{
+		{"PWNIX_RESEARCH_ENABLE_OAST", "yes"},
+		{"PWNIX_RESEARCH_ENABLE_OAST", "2"},
+		{"PWNIX_INTERACTSH_IMAGE", "bad ref"},
+		{"PWNIX_INTERACTSH_IMAGE", "interactsh:latest"},
+		{"PWNIX_INTERACTSH_IMAGE", "interactsh@sha256:short"},
+		{"PWNIX_INTERACTSH_IMAGE", "interactsh@sha256:" + strings.Repeat("A", 64)},
+		{"PWNIX_INTERACTSH_IMAGE", "https://registry/interactsh:1"},
+		{"PWNIX_OAST_DOMAIN", "https://oast.example.com"},
+		{"PWNIX_OAST_DOMAIN", "oast.example.com/path"},
+		{"PWNIX_OAST_DOMAIN", "oast.example.com:443"},
+		{"PWNIX_OAST_DOMAIN", "*.oast.example.com"},
+		{"PWNIX_OAST_DOMAIN", "Oast.Example.COM"},
+		{"PWNIX_OAST_DOMAIN", "localhost"},
+		{"PWNIX_OAST_DOMAIN", "oast.local"},
+		{"PWNIX_OAST_DOMAIN", "oast.internal"},
+		{"PWNIX_OAST_DOMAIN", "metadata.google.internal"},
+		{"PWNIX_OAST_DOMAIN", "127.0.0.1"},
+		{"PWNIX_OAST_DOMAIN", "169.254.169.254"},
+		{"PWNIX_OAST_DOMAIN", "10.0.0.5"},
+		{"PWNIX_OAST_DOMAIN", "example.com."},
+		{"PWNIX_OAST_DOMAIN", "bad_label.example.com"},
+		{"PWNIX_OAST_DOMAIN", strings.Repeat("a", 64) + ".example.com"},
+		{"PWNIX_OAST_DOMAIN", strings.Repeat("a.", 127) + "com"},
+		{"PWNIX_OAST_CALLBACK_MODE", "host_port"},
+		{"PWNIX_OAST_CALLBACK_MODE", "operator-proxy"},
+		{"PWNIX_OAST_POLL_INTERVAL", "0"},
+		{"PWNIX_OAST_POLL_INTERVAL", "0s"},
+		{"PWNIX_OAST_POLL_INTERVAL", "-1s"},
+		{"PWNIX_OAST_POLL_INTERVAL", "500ms"},
+		{"PWNIX_OAST_POLL_INTERVAL", "5m1s"},
+		{"PWNIX_OAST_POLL_INTERVAL", "abc"},
+		{"PWNIX_OAST_TTL", "0"},
+		{"PWNIX_OAST_TTL", "0s"},
+		{"PWNIX_OAST_TTL", "-1s"},
+		{"PWNIX_OAST_TTL", "4h1s"},
+		{"PWNIX_OAST_TTL", "abc"},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
+			clearResearchConfigEnv(t)
+			t.Setenv(tc.key, tc.value)
+			_, err := Load()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.key)
+		})
 	}
 }
