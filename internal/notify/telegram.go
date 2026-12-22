@@ -368,8 +368,8 @@ func (s *Service) SendTelegram(ctx context.Context, token string, chatID int64, 
 	if !utf8.ValidString(text) {
 		return 0, 0, fmt.Errorf("%w: notify: telegram message is not valid UTF-8", ErrTelegramPermanent)
 	}
-	if utf8.RuneCountInString(text) > MaxTelegramMessageBytes {
-		return 0, 0, fmt.Errorf("%w: notify: telegram message exceeds %d characters", ErrTelegramPermanent, MaxTelegramMessageBytes)
+	if len(text) > MaxTelegramMessageBytes || telegramUTF16CodeUnits(text) > MaxTelegramMessageBytes {
+		return 0, 0, fmt.Errorf("%w: notify: telegram message exceeds %d byte/UTF-16 unit limit", ErrTelegramPermanent, MaxTelegramMessageBytes)
 	}
 	base, err := validateTelegramBaseURL(s.TelegramBaseURL)
 	if err != nil {
@@ -466,7 +466,22 @@ func (s *Service) SendTelegram(ctx context.Context, token string, chatID int64, 
 		}
 		return 0, retryAfter, fmt.Errorf("%w: %s", ErrTelegramPermanent, msg)
 	}
+	if apiResp.Result.MessageID <= 0 {
+		return 0, 0, fmt.Errorf("%w: notify: telegram response missing message_id", ErrTelegramPermanent)
+	}
 	return apiResp.Result.MessageID, 0, nil
+}
+
+func telegramUTF16CodeUnits(text string) int {
+	units := 0
+	for _, r := range text {
+		if r > 0xFFFF {
+			units += 2
+		} else {
+			units++
+		}
+	}
+	return units
 }
 
 func telegramRetryAfter(resp telegramAPIResponse, header http.Header) time.Duration {

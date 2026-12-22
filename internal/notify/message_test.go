@@ -29,7 +29,7 @@ func TestRenderMessageChainAndFindingSanitized(t *testing.T) {
 		Severity:    domain.SeverityCritical,
 		Status:      domain.FindingStatusVerified,
 		VulnClass:   "sqli",
-		Summary:     "leaked token=supersecret exact-secret-xyz bob@corp.example and " + token,
+		Summary:     "leaked token=supersecret exact-secret-xyz bob@corp.example bare 123:456 and " + token,
 		Impact:      "Impact: AKIAABCDEFGHIJKLMNOP with carol@example.com and password=demo123",
 		Remediation: "Rotate password=hunter2 for dave@example.com <b>now</b>",
 	}
@@ -65,7 +65,7 @@ func TestRenderMessageChainAndFindingSanitized(t *testing.T) {
 	// Untrusted secret/email/HTML/token content is redacted/neutralized.
 	for _, forbidden := range []string{
 		"alice@example.com", "bob@corp.example", "carol@example.com", "dave@example.com",
-		"hunter2", "supersecret", "exact-secret-xyz", "demo123",
+		"hunter2", "supersecret", "exact-secret-xyz", "demo123", "123:456",
 		"AKIAABCDEFGHIJKLMNOP", token, "ABCxyz", "bot123:ABCxyz",
 		"<script>", "</script>", "<b>now</b>",
 	} {
@@ -137,8 +137,8 @@ func TestRenderMessageChainAndFindingSanitized(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, chainMsg, chainMsg2)
 
-	// Long multi-byte content is truncated to <=4096 bytes on a valid UTF-8
-	// boundary and stays deterministic.
+	// Long multi-byte content is truncated to <=4096 bytes without splitting a
+	// UTF-8 rune and stays deterministic.
 	longFinding := *finding
 	longFinding.ID = "f-long"
 	longFinding.Title = strings.Repeat("é", 2000) + " alice@example.com"

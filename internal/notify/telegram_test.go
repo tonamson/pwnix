@@ -104,6 +104,16 @@ func TestTelegramSendRetryAndRedaction(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok": false, "error_code": 403, "description": "Forbidden in 200 bot" + token,
 			})
+		case "ok-missing-id":
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		case "ok-zero-id":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "result": map[string]any{"message_id": 0},
+			})
+		case "ok-negative-id":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok": true, "result": map[string]any{"message_id": -3},
+			})
 		case "malformed":
 			_, _ = w.Write([]byte("not-json /bot" + token + "/sendMessage"))
 		case "malformed-429":
@@ -202,6 +212,18 @@ func TestTelegramSendRetryAndRedaction(t *testing.T) {
 	require.True(t, errors.Is(err, ErrTelegramPermanent))
 	require.NotContains(t, err.Error(), token)
 
+	// A success response without a positive message_id fails closed.
+	for _, m := range []string{"ok-missing-id", "ok-zero-id", "ok-negative-id"} {
+		mode = m
+		msgID, retryAfter, err = svc.SendTelegram(ctx, token, 4242, "hello")
+		require.Error(t, err, m)
+		require.Zero(t, msgID, m)
+		require.Zero(t, retryAfter, m)
+		require.True(t, errors.Is(err, ErrTelegramPermanent), m)
+		require.False(t, errors.Is(err, ErrTelegramRetryable), m)
+		require.NotContains(t, err.Error(), token, m)
+	}
+
 	// 429 with malformed body still classifies retryable and sanitizes.
 	mode = "malformed-429"
 	_, retryAfter, err = svc.SendTelegram(ctx, token, 4242, "hello")
@@ -233,7 +255,9 @@ func TestTelegramSendRetryAndRedaction(t *testing.T) {
 		}
 	}
 
-	// Invalid chat ID / empty or oversized text fail before HTTP.
+	// Invalid chat ID / empty or oversized text fail before HTTP. Outbound
+	// size checks cover the 4096-byte cap and UTF-16 code units (for example
+	// 2049 two-byte runes exceed 4096 bytes).
 	for _, tc := range []struct {
 		name   string
 		chatID int64
@@ -241,14 +265,30 @@ func TestTelegramSendRetryAndRedaction(t *testing.T) {
 	}{
 		{"zero chat id", 0, "hello"},
 		{"empty text", 4242, "  "},
-		{"oversized text", 4242, strings.Repeat("a", 4097)},
+		{"oversized ascii text", 4242, strings.Repeat("a", 4097)},
+		{"multibyte text over byte limit", 4242, strings.Repeat("é", 2049)},
+		{"emoji over byte and utf16 limits", 4242, strings.Repeat("🚀", 1025)},
 	} {
+		mode = "ok"
 		before := atomic.LoadInt32(&hitCount)
 		_, _, err := svc.SendTelegram(ctx, token, tc.chatID, tc.text)
 		require.Error(t, err, tc.name)
 		require.Equal(t, before, atomic.LoadInt32(&hitCount), tc.name)
 		require.NotContains(t, err.Error(), token, tc.name)
 	}
+
+	// Exact 4096-byte/character boundary messages are accepted.
+	mode = "ok"
+	byteBoundary := strings.Repeat("é", 2048) // 4096 UTF-8 bytes, 2048 UTF-16 units
+	msgID, _, err = svc.SendTelegram(ctx, token, 4242, byteBoundary)
+	require.NoError(t, err)
+	require.Equal(t, int64(7), msgID)
+	require.Equal(t, byteBoundary, requests[len(requests)-1].text)
+	asciiBoundary := strings.Repeat("a", 4096)
+	msgID, _, err = svc.SendTelegram(ctx, token, 4242, asciiBoundary)
+	require.NoError(t, err)
+	require.Equal(t, int64(7), msgID)
+	require.Equal(t, asciiBoundary, requests[len(requests)-1].text)
 
 	// Invalid base URLs are rejected without leaking the token; production
 	// base must be HTTPS api.telegram.org unless loopback test injection.
@@ -298,6 +338,15 @@ func TestTelegramSendRetryAndRedaction(t *testing.T) {
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), token)
 	require.NotContains(t, err.Error(), "ABCxyz")
+}
+
+func TestTelegramUTF16CodeUnits(t *testing.T) {
+	require.Equal(t, 0, telegramUTF16CodeUnits(""))
+	require.Equal(t, 1, telegramUTF16CodeUnits("a"))
+	require.Equal(t, 1, telegramUTF16CodeUnits("界"))
+	require.Equal(t, 2, telegramUTF16CodeUnits("🚀"))
+	require.Equal(t, 4096, telegramUTF16CodeUnits(strings.Repeat("🚀", 2048)))
+	require.Equal(t, 2048, telegramUTF16CodeUnits(strings.Repeat("é", 2048)))
 }
 
 func TestTelegramBaseURLValidation(t *testing.T) {

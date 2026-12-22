@@ -58,10 +58,9 @@ var (
 	// botTokenTextPattern redacts bot-prefixed Telegram tokens embedded in
 	// arbitrary text (for example upstream error messages or finding titles).
 	botTokenTextPattern = regexp.MustCompile(`bot[0-9]+:[A-Za-z0-9_-]+`)
-	// bareTokenTextPattern redacts bare Telegram token shapes while requiring
-	// at least one non-digit character in the suffix so ordinary numeric
-	// timestamps and port pairs are not over-redacted.
-	bareTokenTextPattern = regexp.MustCompile(`\b[0-9]+:[A-Za-z0-9_-]*[A-Za-z_-][A-Za-z0-9_-]*\b`)
+	// bareTokenTextPattern redacts bare Telegram token shapes matching the
+	// documented "^[0-9]+:[A-Za-z0-9_-]+$" format, including all-digit suffixes.
+	bareTokenTextPattern = regexp.MustCompile(`\b[0-9]+:[A-Za-z0-9_-]+`)
 )
 
 var validNotificationEvents = map[string]struct{}{
@@ -604,7 +603,10 @@ func (s *Service) CreateChannel(ctx context.Context, input ChannelInput) (*domai
 }
 
 // UpdateChannel applies a partial channel update. An empty BotToken keeps the
-// existing encrypted token; a non-empty token is validated and re-sealed.
+// existing encrypted token untouched; a non-empty token is validated and
+// re-sealed. The store patch runs inside a serialized transaction so concurrent
+// name/config updates and token rotations merge instead of overwriting each
+// other with stale full-row snapshots.
 func (s *Service) UpdateChannel(ctx context.Context, id string, update ChannelUpdate) (*domain.NotificationChannel, error) {
 	if err := checkNotifyContext(ctx); err != nil {
 		return nil, err
@@ -619,13 +621,7 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, update ChannelUp
 	if err := validateChannelID(id); err != nil {
 		return nil, err
 	}
-	existing, err := st.GetNotificationChannel(ctx, id)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, fmt.Errorf("notify: channel not found: %w", err)
-		}
-		return nil, fmt.Errorf("notify: load channel: %w", err)
-	}
+	patch := store.NotificationChannelPatch{UpdatedAt: s.nowUTC()}
 	tokenForRedaction := ""
 	if update.BotToken != "" {
 		if err := validateTelegramBotToken(update.BotToken); err != nil {
@@ -635,7 +631,7 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, update ChannelUp
 		if err != nil {
 			return nil, err
 		}
-		existing.BotTokenEncrypted = sealed
+		patch.BotTokenEncrypted = sealed
 		tokenForRedaction = update.BotToken
 	}
 	if update.Name != "" {
@@ -643,55 +639,58 @@ func (s *Service) UpdateChannel(ctx context.Context, id string, update ChannelUp
 		if err := validateChannelName(name); err != nil {
 			return nil, err
 		}
-		existing.Name = name
+		patch.Name = &name
 	}
 	if update.Kind != "" {
 		if !domain.ValidNotificationChannelKind(update.Kind) {
 			return nil, errors.New("notify: invalid notification channel kind")
 		}
-		existing.Kind = update.Kind
+		kind := update.Kind
+		patch.Kind = &kind
 	}
 	if update.ChatIDs != nil {
 		chatIDsJSON, err := MarshalChatIDsJSON(update.ChatIDs)
 		if err != nil {
 			return nil, err
 		}
-		existing.ChatIDsJSON = chatIDsJSON
+		patch.ChatIDsJSON = &chatIDsJSON
 	}
 	if update.Enabled != nil {
-		existing.Enabled = *update.Enabled
+		enabled := *update.Enabled
+		patch.Enabled = &enabled
 	}
 	if update.MinSeverity != "" {
 		if !update.MinSeverity.Valid() {
 			return nil, errors.New("notify: invalid notification channel min_severity")
 		}
-		existing.MinSeverity = update.MinSeverity
+		severity := update.MinSeverity
+		patch.MinSeverity = &severity
 	}
 	if update.NotifyOn != nil {
 		notifyOnJSON, err := marshalNotifyOnList(update.NotifyOn)
 		if err != nil {
 			return nil, err
 		}
-		existing.NotifyOnJSON = notifyOnJSON
+		patch.NotifyOnJSON = &notifyOnJSON
 	}
 	if update.EngagementFilter != nil {
 		engagementFilterJSON, err := marshalEngagementFilterList(update.EngagementFilter)
 		if err != nil {
 			return nil, err
 		}
-		existing.EngagementFilterJSON = engagementFilterJSON
+		patch.EngagementFilterJSON = &engagementFilterJSON
 	}
-	existing.UpdatedAt = s.nowUTC()
-	if err := ValidateChannel(*existing); err != nil {
-		return nil, err
-	}
-	if err := st.UpdateNotificationChannel(ctx, *existing); err != nil {
+	updated, err := st.PatchNotificationChannel(ctx, id, patch)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return nil, fmt.Errorf("notify: channel not found: %w", err)
 		}
 		return nil, fmt.Errorf("notify: update channel: %w", err)
 	}
-	return existing, nil
+	if err := ValidateChannel(*updated); err != nil {
+		return nil, err
+	}
+	return updated, nil
 }
 
 // ListMasked lists all channels in the safe masked shape (no ciphertext and no

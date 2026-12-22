@@ -193,6 +193,100 @@ func (s *Store) UpdateNotificationChannel(ctx context.Context, ch domain.Notific
 	return nil
 }
 
+// NotificationChannelPatch describes a partial notification channel update
+// for PatchNotificationChannel. Nil pointer fields and a nil
+// BotTokenEncrypted preserve the stored value, so a partial update only
+// touches the supplied columns and never overwrites a concurrent change with a
+// stale full-row snapshot.
+type NotificationChannelPatch struct {
+	Name                 *string
+	Kind                 *string
+	BotTokenEncrypted    []byte
+	ChatIDsJSON          *string
+	Enabled              *bool
+	MinSeverity          *domain.Severity
+	NotifyOnJSON         *string
+	EngagementFilterJSON *string
+	UpdatedAt            time.Time
+}
+
+// PatchNotificationChannel atomically applies a partial channel update inside
+// a BEGIN IMMEDIATE transaction. It reads the latest row, applies only the
+// supplied fields (nil BotTokenEncrypted leaves the sealed token untouched),
+// validates the merged row and writes it back. Immediate transaction
+// serialization prevents concurrent name/config updates from clobbering a
+// token rotation (and vice versa). A missing row maps to ErrNotFound.
+func (s *Store) PatchNotificationChannel(ctx context.Context, id string, patch NotificationChannelPatch) (*domain.NotificationChannel, error) {
+	if err := validateNotifyStoreID("notification channel id", id); err != nil {
+		return nil, err
+	}
+	if ctx == nil {
+		return nil, errors.New("store: context is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var updated domain.NotificationChannel
+	err := s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		existing, err := getNotificationChannelQ(ctx, conn, id)
+		if err != nil {
+			return err
+		}
+		ch := *existing
+		if patch.Name != nil {
+			ch.Name = *patch.Name
+		}
+		if patch.Kind != nil {
+			ch.Kind = *patch.Kind
+		}
+		if patch.BotTokenEncrypted != nil {
+			if len(patch.BotTokenEncrypted) == 0 {
+				return errors.New("notification channel bot_token_encrypted must not be empty")
+			}
+			ch.BotTokenEncrypted = append([]byte(nil), patch.BotTokenEncrypted...)
+		}
+		if patch.ChatIDsJSON != nil {
+			ch.ChatIDsJSON = *patch.ChatIDsJSON
+		}
+		if patch.Enabled != nil {
+			ch.Enabled = *patch.Enabled
+		}
+		if patch.MinSeverity != nil {
+			ch.MinSeverity = *patch.MinSeverity
+		}
+		if patch.NotifyOnJSON != nil {
+			ch.NotifyOnJSON = *patch.NotifyOnJSON
+		}
+		if patch.EngagementFilterJSON != nil {
+			ch.EngagementFilterJSON = *patch.EngagementFilterJSON
+		}
+		if patch.UpdatedAt.IsZero() {
+			ch.UpdatedAt = s.nowUTC()
+		} else {
+			ch.UpdatedAt = patch.UpdatedAt.UTC()
+		}
+		if err := ch.Validate(); err != nil {
+			return err
+		}
+		res, err := conn.ExecContext(ctx, `UPDATE notification_channels SET name=?, kind=?, bot_token_encrypted=?, chat_ids_json=?, enabled=?, min_severity=?, notify_on_json=?, engagement_filter_json=?, updated_at=? WHERE id=?`,
+			ch.Name, ch.Kind, ch.BotTokenEncrypted, ch.ChatIDsJSON, boolInt(ch.Enabled),
+			string(ch.MinSeverity), ch.NotifyOnJSON, ch.EngagementFilterJSON,
+			formatTime(ch.UpdatedAt), ch.ID)
+		if err != nil {
+			return mapConstraintErr(err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		updated = ch
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &updated, nil
+}
+
 // DeleteNotificationChannel removes a channel and cascades its deliveries. A
 // missing row maps to ErrNotFound.
 func (s *Store) DeleteNotificationChannel(ctx context.Context, id string) error {

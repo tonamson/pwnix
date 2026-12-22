@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -163,8 +164,9 @@ func TestChannelTokenEncryptedAndMasked(t *testing.T) {
 	require.Equal(t, "****", maskedAfterUpdate[0].TokenMasked)
 	require.False(t, maskedAfterUpdate[0].Enabled)
 
-	// Update with a new token re-seals and replaces ciphertext; the old token
-	// no longer decrypts and neither token appears in raw DB bytes.
+	// Update with a new token re-seals and replaces the stored ciphertext; old
+	// ciphertext snapshots remain decryptable in memory, while the stored row
+	// now decrypts to the new token and neither plaintext appears in DB bytes.
 	const newToken = "456:DEF_uvw-9"
 	now = now.Add(time.Minute)
 	replaced, err := svc.UpdateChannel(ctx, created.ID, ChannelUpdate{BotToken: newToken})
@@ -309,6 +311,14 @@ func TestRedactTokenAndChatIDsStrict(t *testing.T) {
 	svc := &Service{}
 	require.Equal(t, redacted, svc.RedactToken("failed /bot123:ABCxyz/sendMessage literal 123:ABCxyz other bot999:ZZZ", token))
 
+	// All-digit bare token suffixes are token-shaped too and must be redacted
+	// even when the literal token argument is different or empty.
+	allDigits := RedactToken("failed with all digits 123:456 and api 9:8", token)
+	require.NotContains(t, allDigits, "123:456")
+	require.NotContains(t, allDigits, "9:8")
+	require.Contains(t, allDigits, "[REDACTED]")
+	require.NotContains(t, RedactToken("bare 123:456", ""), "123:456")
+
 	// Strict chat ID JSON parsing accepts numbers and numeric strings, rejects
 	// malformed and non-integral entries, and bounds the list.
 	ids, err := ParseChatIDsJSON(`["111", -100222, 333]`)
@@ -441,6 +451,88 @@ func TestSendTestPerChatSanitizedAndMasked(t *testing.T) {
 	require.Nil(t, results)
 	require.Equal(t, hitsBefore, atomic.LoadInt32(&requests))
 	require.NotContains(t, err.Error(), token)
+}
+
+func TestUpdateChannelConcurrentNameAndTokenRotation(t *testing.T) {
+	ctx := context.Background()
+	st, _ := openNotifyTestStore(t)
+	sealer := notifyTestSealer(t)
+	now := time.Date(2026, 12, 22, 17, 0, 0, 0, time.UTC)
+	svc := &Service{
+		Store:    st,
+		Sealer:   sealer,
+		Redactor: vault.NewRedactor(),
+		Now:      func() time.Time { return now },
+	}
+	const tokenA = "123:ABCxyz"
+	const tokenB = "456:DEF_uvw-9"
+	ch, err := svc.CreateChannel(ctx, ChannelInput{
+		Name: "Before", BotToken: tokenA, ChatIDs: []int64{111}, Enabled: true,
+		MinSeverity: domain.SeverityLow,
+	})
+	require.NoError(t, err)
+
+	// Hold SQLite's writer lock on a separate connection. Both concurrent
+	// service updates must park before the writer lock; with the old
+	// read-modify-write implementation they would both read the stale token A
+	// and snapshot row before writing, so one would clobber the other's field.
+	blocker, err := st.DB().Conn(ctx)
+	require.NoError(t, err)
+	_, err = blocker.ExecContext(ctx, `BEGIN IMMEDIATE`)
+	require.NoError(t, err)
+	released := false
+	release := func() {
+		if released {
+			return
+		}
+		released = true
+		_, _ = blocker.ExecContext(context.Background(), `ROLLBACK`)
+		_ = blocker.Close()
+	}
+	defer release()
+
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var nameErr, tokenErr error
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-start
+		_, nameErr = svc.UpdateChannel(ctx, ch.ID, ChannelUpdate{
+			Name: "Renamed", MinSeverity: domain.SeverityHigh,
+		})
+	}()
+	go func() {
+		defer wg.Done()
+		<-start
+		_, tokenErr = svc.UpdateChannel(ctx, ch.ID, ChannelUpdate{
+			BotToken: tokenB, ChatIDs: []int64{444},
+		})
+	}()
+	close(start)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for st.DB().Stats().InUse < 3 && time.Now().Before(deadline) {
+		time.Sleep(2 * time.Millisecond)
+	}
+	inUse := st.DB().Stats().InUse
+	require.GreaterOrEqual(t, inUse, 3, "both concurrent updates should be waiting on the writer lock")
+	// Let any pre-write reads finish while the writer lock is still held so a
+	// stale-snapshot implementation deterministically loses one update.
+	time.Sleep(25 * time.Millisecond)
+	release()
+	wg.Wait()
+
+	require.NoError(t, nameErr)
+	require.NoError(t, tokenErr)
+	got, err := st.GetNotificationChannel(ctx, ch.ID)
+	require.NoError(t, err)
+	require.Equal(t, "Renamed", got.Name, "name update must not be lost")
+	require.Equal(t, domain.SeverityHigh, got.MinSeverity)
+	require.Equal(t, `["444"]`, got.ChatIDsJSON)
+	plain, err := sealer.Open(got.BotTokenEncrypted)
+	require.NoError(t, err)
+	require.Equal(t, tokenB, string(plain), "token rotation must not be overwritten by a stale name update")
 }
 
 func TestChannelInputAndUpdateRedactFormatting(t *testing.T) {
