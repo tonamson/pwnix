@@ -3,6 +3,7 @@ package research
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -64,14 +65,15 @@ type HypothesisRequest struct {
 
 // ExperimentRequest starts one bounded hypothesis experiment.
 type ExperimentRequest struct {
-	EngagementID string `json:"engagement_id"`
-	RunID        string `json:"run_id"`
-	NodeID       string `json:"node_id,omitempty"`
-	HypothesisID string `json:"hypothesis_id"`
-	SetupJSON    string `json:"setup_json,omitempty"`
-	Environment  string `json:"environment,omitempty"`
-	ApprovalID   string `json:"approval_id,omitempty"`
-	ApprovalHash string `json:"approval_hash,omitempty"`
+	EngagementID string                 `json:"engagement_id"`
+	RunID        string                 `json:"run_id"`
+	NodeID       string                 `json:"node_id,omitempty"`
+	HypothesisID string                 `json:"hypothesis_id"`
+	SetupJSON    string                 `json:"setup_json,omitempty"`
+	Environment  string                 `json:"environment,omitempty"`
+	ApprovalID   string                 `json:"approval_id,omitempty"`
+	ApprovalHash string                 `json:"approval_hash,omitempty"`
+	Approvals    []DifferentialApproval `json:"approvals,omitempty"`
 }
 
 // TokenUsage is optional per-call LLM token usage passed to
@@ -723,17 +725,143 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 	setupSum := sha256.Sum256([]byte(setupJSON))
 	setupHash := hex.EncodeToString(setupSum[:])
 
+	if err := ValidateExperimentSetupSpecSecrets(setupJSON); err != nil {
+		return nil, err
+	}
+	destructive := experimentSetupDestructive(setupJSON)
 	decision, err := s.Approvals.Evaluate(ctx, engID, "experiment_run", "medium", "")
 	if err != nil {
 		return nil, err
 	}
-	needApproval := false
-	switch decision.Decision {
-	case policy.DecisionAutoAllow:
-	case policy.DecisionStepUp:
-		needApproval = true
-	default:
+	if decision.Decision != policy.DecisionAutoAllow && decision.Decision != policy.DecisionStepUp {
 		return nil, fmt.Errorf("%w: %s", ErrScopeOrPolicyDenied, decision.Reason)
+	}
+	if destructive {
+		dDecision, derr := s.Approvals.evaluateAuxiliaryHighRisk(ctx, engID, "destructive", "")
+		if derr != nil {
+			return nil, derr
+		}
+		if dDecision.Decision == policy.DecisionDeny {
+			return nil, fmt.Errorf("%w: %s", ErrScopeOrPolicyDenied, dDecision.Reason)
+		}
+	}
+	if requestedEnv == string(domain.EnvironmentProduction) {
+		lDecision, lerr := s.Approvals.Evaluate(ctx, engID, "live_verification", "high", "")
+		if lerr != nil {
+			return nil, lerr
+		}
+		if lDecision.Decision == policy.DecisionDeny {
+			return nil, fmt.Errorf("%w: %s", ErrScopeOrPolicyDenied, lDecision.Reason)
+		}
+	}
+
+	type experimentNeed struct {
+		class string
+		req   ResearchActionRequest
+		hash  string
+	}
+	needs := make([]experimentNeed, 0, 3)
+	addNeed := func(class string) error {
+		req, aerr := ExperimentApprovalRequestForSetupClass(engID, runID, nodeID, hypID, setupJSON, requestedEnv, class)
+		if aerr != nil {
+			return aerr
+		}
+		_, hash, _, herr := buildResearchActionBinding(req)
+		if herr != nil {
+			return herr
+		}
+		needs = append(needs, experimentNeed{class: class, req: req, hash: hash})
+		return nil
+	}
+	if decision.Decision == policy.DecisionStepUp {
+		if err := addNeed("experiment_run"); err != nil {
+			return nil, err
+		}
+	}
+	if destructive {
+		if err := addNeed("destructive"); err != nil {
+			return nil, err
+		}
+	}
+	if requestedEnv == string(domain.EnvironmentProduction) {
+		if err := addNeed("live_verification"); err != nil {
+			return nil, err
+		}
+	}
+
+	type providedApproval struct {
+		class string
+		id    string
+		hash  string
+	}
+	provided := make([]providedApproval, 0, len(req.Approvals)+1)
+	singularID := strings.TrimSpace(req.ApprovalID)
+	singularHash := strings.TrimSpace(req.ApprovalHash)
+	if (singularID == "") != (singularHash == "") {
+		return nil, fmt.Errorf("%w: approval_id and approval_hash must be provided together", store.ErrApprovalInvalid)
+	}
+	if singularID != "" || singularHash != "" {
+		provided = append(provided, providedApproval{id: singularID, hash: singularHash})
+	}
+	for _, ap := range req.Approvals {
+		id := strings.TrimSpace(ap.ApprovalID)
+		hash := strings.TrimSpace(ap.ApprovalHash)
+		if id == "" || hash == "" {
+			return nil, fmt.Errorf("%w: approval_id and approval_hash must be provided together", store.ErrApprovalInvalid)
+		}
+		provided = append(provided, providedApproval{class: strings.ToLower(strings.TrimSpace(ap.ActionClass)), id: id, hash: hash})
+	}
+	matched := make(map[int]providedApproval, len(needs))
+	if len(provided) > 0 && len(needs) == 0 {
+		return nil, fmt.Errorf("%w: approval is not required for this action", store.ErrApprovalInvalid)
+	}
+	for _, cred := range provided {
+		idx := -1
+		for i := range needs {
+			if subtle.ConstantTimeCompare([]byte(cred.hash), []byte(needs[i].hash)) == 1 {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return nil, fmt.Errorf("%w: approval hash does not match any required experiment action", store.ErrApprovalHashMismatch)
+		}
+		if cred.class != "" && cred.class != needs[idx].class {
+			return nil, fmt.Errorf("%w: approval action class mismatch", store.ErrApprovalHashMismatch)
+		}
+		if _, dup := matched[idx]; dup {
+			return nil, fmt.Errorf("%w: duplicate approval for class %s", store.ErrApprovalInvalid, needs[idx].class)
+		}
+		matched[idx] = cred
+	}
+	for i, cred := range matched {
+		if err := s.Approvals.Validate(ctx, needs[i].req, cred.id, cred.hash); err != nil {
+			return nil, err
+		}
+	}
+	missing := make([]int, 0, len(needs))
+	for i := range needs {
+		if _, ok := matched[i]; !ok {
+			missing = append(missing, i)
+		}
+	}
+	if len(missing) > 0 {
+		requiredClasses := make([]string, 0, len(missing))
+		requiredApprovals := make([]RequiredApproval, 0, len(missing))
+		for _, idx := range missing {
+			pending, perr := ensurePendingResearchApproval(ctx, s.Store, s.Approvals, needs[idx].req, needs[idx].hash, now)
+			if perr != nil {
+				return nil, perr
+			}
+			requiredClasses = append(requiredClasses, needs[idx].class)
+			requiredApprovals = append(requiredApprovals, RequiredApproval{
+				ActionClass: needs[idx].class, ApprovalID: pending.ID, ApprovalHash: pending.InvocationHash,
+			})
+		}
+		return nil, &StepUpRequiredError{
+			ApprovalID: requiredApprovals[0].ApprovalID, ApprovalHash: requiredApprovals[0].ApprovalHash,
+			RequiredClasses: requiredClasses, RequiredApprovals: requiredApprovals,
+		}
 	}
 
 	// Loop bound: count experiment iterations for this hypothesis/run.
@@ -762,35 +890,12 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 		return nil, err
 	}
 	defer cancel()
-	var pendingActionReq *ResearchActionRequest
-	approvalProvided := strings.TrimSpace(req.ApprovalID) != "" || strings.TrimSpace(req.ApprovalHash) != ""
-	if needApproval || approvalProvided {
-		actionReq := ResearchActionRequest{
-			EngagementID: engID, RunID: runID, NodeID: nodeID,
-			ActionClass: "experiment_run", Risk: "medium",
-			Description: "Start hypothesis experiment",
-			Payload: experimentApprovalPayload{
-				HypothesisID: hypID, SetupHash: setupHash, Environment: requestedEnv,
-			},
-			BlastRadiusJSON: `{"actions":1}`,
-			CleanupPlanJSON: `{"cleanup":"experiment_record_only"}`,
-		}
-		if !approvalProvided {
-			if _, err := s.Approvals.RequireOrConsume(ctx, actionReq, req.ApprovalID, req.ApprovalHash, "operator", "experiment:"+plannedID); err != nil {
-				return nil, err
-			}
-		} else {
-			if err := s.Approvals.Validate(ctx, actionReq, req.ApprovalID, req.ApprovalHash); err != nil {
-				return nil, err
-			}
-			pendingActionReq = &actionReq
-		}
-	}
 	if err := s.Caps.Consume(workCtx, engID, runID, nodeID, domain.CapMetricActions, 1); err != nil {
 		return nil, err
 	}
-	if pendingActionReq != nil {
-		if _, err := s.Approvals.RequireOrConsume(ctx, *pendingActionReq, req.ApprovalID, req.ApprovalHash, "operator", "experiment:"+plannedID); err != nil {
+	for i := range needs {
+		cred := matched[i]
+		if _, err := s.Approvals.RequireOrConsume(ctx, needs[i].req, cred.id, cred.hash, "operator", "experiment:"+plannedID); err != nil {
 			cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			_ = s.Store.ReleaseCapCounter(cleanupCtx, engID, runID, domain.CapMetricActions, 1, now)
 			cleanupCancel()

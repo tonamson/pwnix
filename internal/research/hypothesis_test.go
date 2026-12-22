@@ -280,7 +280,12 @@ func TestHypothesisExperimentLinksBoundsApprovalAndCaps(t *testing.T) {
 		var step *StepUpRequiredError
 		require.ErrorAs(t, err, &step)
 		require.NotEmpty(t, step.ApprovalID)
-		require.Contains(t, step.RequiredClasses, "experiment_run")
+		require.Len(t, step.RequiredApprovals, 2)
+		classes := []string{}
+		for _, need := range step.RequiredApprovals {
+			classes = append(classes, need.ActionClass)
+		}
+		require.ElementsMatch(t, []string{"experiment_run", "live_verification"}, classes)
 
 		var expCount int
 		require.NoError(t, base.st.DB().QueryRowContext(base.ctx, `SELECT COUNT(*) FROM experiments`).Scan(&expCount))
@@ -289,16 +294,25 @@ func TestHypothesisExperimentLinksBoundsApprovalAndCaps(t *testing.T) {
 		require.NoError(t, err)
 		require.Zero(t, used, "step_up must not consume actions")
 
-		base.approve(step.ApprovalID, step.ApprovalHash)
+		creds := make([]DifferentialApproval, 0, len(step.RequiredApprovals))
+		for _, need := range step.RequiredApprovals {
+			base.approve(need.ApprovalID, need.ApprovalHash)
+			creds = append(creds, DifferentialApproval{ActionClass: need.ActionClass, ApprovalID: need.ApprovalID, ApprovalHash: need.ApprovalHash})
+		}
 
-		// Tampered setup hash fails closed without consuming.
+		// Tampered setup hash fails closed without consuming either approval.
 		tampered := req
 		tampered.SetupJSON = `{"probe":"b"}`
-		tampered.ApprovalID, tampered.ApprovalHash = step.ApprovalID, step.ApprovalHash
+		tampered.Approvals = creds
 		_, err = svc.StartExperiment(base.ctx, tampered)
 		require.ErrorIs(t, err, store.ErrApprovalHashMismatch)
+		for _, need := range step.RequiredApprovals {
+			apr, aerr := base.st.GetApproval(base.ctx, need.ApprovalID)
+			require.NoError(t, aerr)
+			require.True(t, apr.ConsumedAt.IsZero(), "tampered retry must not consume approvals")
+		}
 
-		req.ApprovalID, req.ApprovalHash = step.ApprovalID, step.ApprovalHash
+		req.Approvals = creds
 		exp, err := svc.StartExperiment(base.ctx, req)
 		require.NoError(t, err)
 		require.NotNil(t, exp)

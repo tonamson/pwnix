@@ -297,20 +297,32 @@ func (s *Server) postSourceRepo(w http.ResponseWriter, r *http.Request, rs *rese
 	if !s.precheckResearchCapsCtx(r.Context(), w, rs, req.EngagementID, "", "") {
 		return
 	}
+	now := s.deps.Now().UTC()
+	assetID := uuid.NewString()
+	asset := domain.SourceAsset{
+		ID: assetID, EngagementID: req.EngagementID, Kind: domain.SourceKindRepo,
+		URI: req.RepoURL, License: req.License, AuthorizationNote: req.AuthorizationNote,
+		Status: domain.SourceStatusUploaded, MetadataJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}
+	if err := rs.Store.CreateSourceAsset(r.Context(), asset); err != nil {
+		s.writeResearchError(w, req.EngagementID, "", err)
+		return
+	}
 	payload := engine.ResearchSourceIngestPayload{
-		EngagementID: req.EngagementID, RepoURL: req.RepoURL, Ref: req.Ref,
-		License: req.License, AuthorizationNote: req.AuthorizationNote,
+		EngagementID: req.EngagementID, SourceAssetID: assetID,
+		RepoURL: req.RepoURL, Ref: req.Ref, License: req.License,
 	}
 	raw, _ := json.Marshal(payload)
 	jobID, err := enq.EnqueueResearchJob(r.Context(), engine.JobKindResearchSourceIngest, raw)
 	if err != nil {
+		_, _ = rs.Store.DB().ExecContext(context.WithoutCancel(r.Context()), `DELETE FROM source_assets WHERE id=?`, assetID)
 		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "research job enqueue failed")
 		return
 	}
 	s.recordOperatorAuditEvent(r, "research_source_ingest_queued", map[string]any{
-		"engagement_id": req.EngagementID, "job_id": jobID, "kind": "repo",
+		"engagement_id": req.EngagementID, "source_asset_id": assetID, "job_id": jobID, "kind": "repo",
 	}, s.deps.Now().UTC())
-	writeJSON(w, http.StatusAccepted, map[string]any{"job_id": jobID})
+	writeJSON(w, http.StatusAccepted, map[string]any{"job_id": jobID, "source_asset_id": assetID})
 }
 
 func (s *Server) listSources(w http.ResponseWriter, r *http.Request) {
@@ -897,6 +909,21 @@ func (s *Server) postSourcePatchVariants(w http.ResponseWriter, r *http.Request)
 	}
 	if len(ids) == 0 {
 		ids = []string{asset.ID}
+	}
+	for _, sourceID := range ids {
+		other, gerr := rs.Store.GetSourceAsset(r.Context(), sourceID)
+		if gerr != nil {
+			if errors.Is(gerr, store.ErrNotFound) {
+				writeError(w, http.StatusForbidden, "scope_denied", "source asset is outside engagement scope")
+				return
+			}
+			s.writeResearchError(w, asset.EngagementID, "", gerr)
+			return
+		}
+		if other == nil || other.EngagementID != asset.EngagementID {
+			writeError(w, http.StatusForbidden, "scope_denied", "source assets must belong to the same engagement")
+			return
+		}
 	}
 	if !s.precheckResearchCapsCtx(r.Context(), w, rs, asset.EngagementID, "", "") {
 		return

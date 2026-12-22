@@ -116,6 +116,23 @@ func (s *CrashService) Minimize(ctx context.Context, crashID string) (*Minimized
 	if err != nil {
 		return nil, err
 	}
+	runID, err := ResolveCrashRunScope(ctx, s.Store, crash, campaign, "")
+	if err != nil {
+		return nil, err
+	}
+	if s.Caps == nil || s.Caps.Tracker == nil {
+		return nil, errors.New("research: crash caps tracker is not configured")
+	}
+	// Every relevant cap metric is checked before artifact/oracle work or any
+	// persisted mutation so an exhausted budget leaves no side effects.
+	if err := s.Caps.CheckAtCap(ctx, crash.EngagementID, runID, campaign.NodeID); err != nil {
+		s.blockCrashForCap(ctx, runID, campaign, err)
+		return nil, err
+	}
+	if err := s.Caps.CheckUsageTokens(ctx, crash.EngagementID, runID, campaign.NodeID); err != nil {
+		s.blockCrashForCap(ctx, runID, campaign, err)
+		return nil, err
+	}
 	if strings.TrimSpace(crash.CrashInputArtifactID) == "" {
 		return nil, errors.New("research: crash has no input artifact")
 	}
@@ -130,8 +147,11 @@ func (s *CrashService) Minimize(ctx context.Context, crashID string) (*Minimized
 		return nil, fmt.Errorf("research: crash input artifact exceeds %d bytes", MaxCrashInputBytes)
 	}
 	input := append([]byte(nil), inputData...)
-	runID := s.crashRunID(ctx, campaign)
 	faultClass := crashFaultClassForCrash(crash)
+	if err := s.Caps.Consume(ctx, crash.EngagementID, runID, campaign.NodeID, domain.CapMetricActions, 1); err != nil {
+		s.blockCrashForCap(ctx, runID, campaign, err)
+		return nil, err
+	}
 
 	oracle := s.Oracle
 	if oracle == nil {
@@ -148,16 +168,7 @@ func (s *CrashService) Minimize(ctx context.Context, crashID string) (*Minimized
 		}
 		oracle = prod
 	}
-	if s.Caps == nil {
-		return nil, errors.New("research: crash caps tracker is not configured")
-	}
-	if err := s.Caps.Consume(ctx, crash.EngagementID, runID, campaign.NodeID, domain.CapMetricActions, 1); err != nil {
-		return nil, err
-	}
 	timeBoxMinutes := 0
-	if s.Caps.Tracker == nil {
-		return nil, errors.New("research: crash caps tracker is not configured")
-	}
 	effective, err := s.Caps.Tracker.EffectiveCaps(ctx, crash.EngagementID)
 	if err != nil {
 		return nil, fmt.Errorf("research: load caps for minimization: %w", err)
@@ -455,6 +466,16 @@ func crashOutputMatches(output, stackHashValue, faultClass string) bool {
 		return true
 	}
 	return false
+}
+
+func (s *CrashService) blockCrashForCap(ctx context.Context, runID string, campaign *domain.FuzzCampaign, err error) {
+	if err == nil {
+		return
+	}
+	if !errors.Is(err, ErrCapReached) {
+		return
+	}
+	_ = PauseRunAndBlockCampaignForCap(context.WithoutCancel(ctx), s.Store, runID, campaign, s.nowUTC())
 }
 
 func (s *CrashService) recordMinimizeDeadlineCap(ctx context.Context, crash *domain.FuzzCrash, campaign *domain.FuzzCampaign, runID string, timeBoxMinutes int) {

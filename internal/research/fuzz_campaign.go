@@ -341,7 +341,13 @@ func (s *FuzzService) StartCampaign(ctx context.Context, req CampaignRequest) (*
 	if err := validateBuildIDField("engagement id", req.EngagementID, true); err != nil {
 		return nil, err
 	}
-	if err := validateBuildIDField("run id", req.RunID, false); err != nil {
+	if err := validateBuildIDField("run id", req.RunID, true); err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(req.RunID) == "" {
+		return nil, fmt.Errorf("%w: run_id is required", ErrScopeDenied)
+	}
+	if _, err := ValidateEngagementRunScope(ctx, s.Store, strings.TrimSpace(req.EngagementID), strings.TrimSpace(req.RunID)); err != nil {
 		return nil, err
 	}
 	if err := validateBuildIDField("node id", req.NodeID, false); err != nil {
@@ -438,6 +444,9 @@ func (s *FuzzService) StartCampaign(ctx context.Context, req CampaignRequest) (*
 		needApproval = true
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrScopeOrPolicyDenied, decision.Reason)
+	}
+	if !needApproval && (strings.TrimSpace(req.ApprovalID) != "" || strings.TrimSpace(req.ApprovalHash) != "") {
+		return nil, fmt.Errorf("%w: approval is not required for this action", store.ErrApprovalInvalid)
 	}
 	budget := s.clampBudget(req.Budget)
 	payload := fuzzCampaignApprovalPayload{
@@ -1227,7 +1236,7 @@ func ParseCampaignRequestJSON(data []byte) (CampaignRequest, error) {
 	req.ApprovalID = strings.TrimSpace(req.ApprovalID)
 	req.ApprovalHash = strings.TrimSpace(req.ApprovalHash)
 	req.CorpusArtifactID = strings.TrimSpace(req.CorpusArtifactID)
-	if req.EngagementID == "" || req.TargetSourceID == "" || req.HarnessArtifactID == "" || req.Engine == "" {
+	if req.EngagementID == "" || req.RunID == "" || req.TargetSourceID == "" || req.HarnessArtifactID == "" || req.Engine == "" {
 		return req, errors.New("research: campaign request is missing required fields")
 	}
 	if !domain.FuzzEngine(req.Engine).Valid() {

@@ -30,13 +30,38 @@ import (
 )
 
 type researchEngineRunner struct {
-	mu       sync.Mutex
-	probes   []string
-	probeErr error
-	reqs     []research.SandboxRunRequest
-	result   research.SandboxRunResult
-	runErr   error
-	runFn    func(context.Context, research.SandboxRunRequest) (research.SandboxRunResult, error)
+	mu            sync.Mutex
+	probes        []string
+	probeErr      error
+	reqs          []research.SandboxRunRequest
+	serviceStarts []research.SandboxServiceRequest
+	serviceStops  []research.SandboxServiceRef
+	result        research.SandboxRunResult
+	runErr        error
+	runFn         func(context.Context, research.SandboxRunRequest) (research.SandboxRunResult, error)
+}
+
+func (r *researchEngineRunner) StartService(_ context.Context, req research.SandboxServiceRequest) (research.SandboxServiceRef, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.serviceStarts = append(r.serviceStarts, req)
+	return research.SandboxServiceRef{
+		ContainerID: "cid-" + req.SessionID, ContainerName: "pwnix-oast-" + req.SessionID,
+		NetworkName: req.NetworkName, SessionID: req.SessionID,
+	}, nil
+}
+
+func (r *researchEngineRunner) StopService(_ context.Context, ref research.SandboxServiceRef) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.serviceStops = append(r.serviceStops, ref)
+	return nil
+}
+
+func (r *researchEngineRunner) serviceStopRequests() []research.SandboxServiceRef {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]research.SandboxServiceRef(nil), r.serviceStops...)
 }
 
 func (r *researchEngineRunner) Run(ctx context.Context, req research.SandboxRunRequest) (research.SandboxRunResult, error) {
@@ -91,6 +116,23 @@ func (c *researchEngineDifferentialClient) count() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return len(c.reqs)
+}
+
+func (c *researchEngineDifferentialClient) recorded() []research.HTTPRequest {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return append([]research.HTTPRequest(nil), c.reqs...)
+}
+
+type researchEngineCloner struct {
+	calls int
+	res   research.CloneResult
+	err   error
+}
+
+func (c *researchEngineCloner) Clone(_ context.Context, _ research.CloneRequest) (research.CloneResult, error) {
+	c.calls++
+	return c.res, c.err
 }
 
 type researchEngineOASTProvider struct {
@@ -422,7 +464,7 @@ func TestResearchJobKindsAndNodeRegistryCoexistence(t *testing.T) {
 	// Payload validation rejects missing required fields and trailing JSON for
 	// every research kind, while accepting one minimal valid payload.
 	validPayloads := map[string]string{
-		JobKindResearchSourceIngest:     `{"engagement_id":"eng-1","repo_url":"https://github.com/acme/repo","license":"MIT","authorization_note":"authorized"}`,
+		JobKindResearchSourceIngest:     `{"engagement_id":"eng-1","source_asset_id":"asset-ingest-1","repo_url":"https://github.com/acme/repo","license":"MIT"}`,
 		JobKindResearchSourceIndex:      `{"engagement_id":"eng-1","source_asset_id":"asset-1"}`,
 		JobKindResearchSourceBuild:      `{"engagement_id":"eng-1","source_asset_id":"asset-1","profile":"go_build"}`,
 		JobKindResearchStaticScan:       `{"engagement_id":"eng-1","source_asset_id":"asset-1","analyzer":"builtin"}`,
@@ -444,6 +486,22 @@ func TestResearchJobKindsAndNodeRegistryCoexistence(t *testing.T) {
 		require.Error(t, err, "trailing JSON must be rejected for %s", kind)
 		require.NotEmpty(t, validPayloads[kind])
 	}
+	// Every minimal valid payload round-trips through enqueue validation.
+	for _, kind := range expectedKinds {
+		jobID, err := h.eng.EnqueueResearchJob(h.ctx, kind, []byte(validPayloads[kind]))
+		require.NoError(t, err, "valid payload must enqueue for %s", kind)
+		require.NotEmpty(t, jobID, kind)
+	}
+	accepted := 0
+	for {
+		claimed, claimErr := h.q.Claim(h.ctx, "test-worker", time.Second)
+		require.NoError(t, claimErr)
+		if claimed == nil {
+			break
+		}
+		accepted++
+	}
+	require.Equal(t, len(expectedKinds), accepted, "every accepted research job kind must be claimable")
 
 	// Shared experiment registry preserves an existing atomic/fake kind and
 	// additively registers all U5 kinds.
@@ -526,6 +584,11 @@ func TestResearchJobWiringBuildFuzzOastAndReconcile(t *testing.T) {
 			EngagementID: testEngagementID, SourceAssetID: asset.ID, Entrypoint: "Parse", Engine: "go_fuzz",
 		})
 		require.NoError(t, err)
+		require.NoError(t, env.st.CreateRun(env.ctx, domain.Run{
+			ID: "run-fuzz", EngagementID: testEngagementID, Goal: "fuzz job",
+			Origin: domain.OriginAPI, Status: domain.RunQueued, ModelRoutingJSON: "{}",
+			CreatedAt: *env.h.now,
+		}))
 		campaign, err := env.services.Fuzz.StartCampaign(env.ctx, research.CampaignRequest{
 			EngagementID: testEngagementID, RunID: "run-fuzz", NodeID: "node-fuzz",
 			TargetSourceID: asset.ID, HarnessArtifactID: draft.ArtifactID, Engine: "go_fuzz",
@@ -712,7 +775,7 @@ func TestResearchJobWiringBuildFuzzOastAndReconcile(t *testing.T) {
 		require.Equal(t, "stale_campaign_reconciled", campaign.Error)
 		oast, err := env.st.GetOASTSession(env.ctx, "stale-oast")
 		require.NoError(t, err)
-		require.Equal(t, domain.OASTStatusFailed, oast.Status)
+		require.Equal(t, domain.OASTStatusStopped, oast.Status, "stale OAST session stop must cleanup even with empty token")
 		replica, err := env.st.GetSession(env.ctx, "stale-replica")
 		require.NoError(t, err)
 		require.Equal(t, domain.SessionStatusFailed, replica.Status)
@@ -724,6 +787,26 @@ func TestResearchJobWiringBuildFuzzOastAndReconcile(t *testing.T) {
 		require.NotEmpty(t, env.eventPayloads("research_oast_reconciled"))
 		require.NotEmpty(t, env.eventPayloads("research_replica_reconciled"))
 		require.NotEmpty(t, env.eventPayloads("research_upload_tmp_cleaned"))
+	})
+
+	t.Run("reconcile_stale_oast_started_container_without_token_cleans_up", func(t *testing.T) {
+		env := newResearchEngineEnv(t, domain.EnvironmentLab, `{"max_actions":50}`, "")
+		now := *env.h.now
+		env.services.OAST.Provider = nil
+		env.services.OAST.Runner = env.runner
+		require.NoError(t, env.st.CreateOASTSession(env.ctx, domain.OASTSession{
+			ID: "stale-oast-started-no-token", EngagementID: testEngagementID,
+			Status: domain.OASTStatusStarting, TTLSeconds: 60, ExpiresAt: now.Add(time.Minute),
+			CreatedAt: now, UpdatedAt: now,
+		}))
+		require.NoError(t, env.h.eng.ReconcileResearch(env.ctx))
+		sess, err := env.st.GetOASTSession(env.ctx, "stale-oast-started-no-token")
+		require.NoError(t, err)
+		require.Equal(t, domain.OASTStatusStopped, sess.Status)
+		stops := env.runner.serviceStopRequests()
+		require.NotEmpty(t, stops)
+		require.Equal(t, "stale-oast-started-no-token", stops[len(stops)-1].SessionID)
+		require.NotEmpty(t, env.eventPayloads("research_oast_reconciled"))
 	})
 
 	t.Run("caps_block_all_metrics_and_pause_or_block_without_side_effect", func(t *testing.T) {
@@ -776,15 +859,31 @@ func TestResearchJobWiringBuildFuzzOastAndReconcile(t *testing.T) {
 
 		// Campaign cap block marks the campaign failed/blocked without running.
 		campaignEnv := newResearchEngineEnv(t, domain.EnvironmentLab, `{"max_actions":1}`, "")
+		capRunID := "run-cap-campaign"
+		require.NoError(t, campaignEnv.st.CreateRun(campaignEnv.ctx, domain.Run{
+			ID: capRunID, EngagementID: testEngagementID, Goal: "cap campaign",
+			Origin: domain.OriginAPI, Status: domain.RunRunning, ModelRoutingJSON: "{}",
+			CreatedAt: *campaignEnv.h.now,
+		}))
 		campaign := domain.FuzzCampaign{
-			ID: "cap-campaign", EngagementID: testEngagementID, Status: domain.FuzzCampaignStatusQueued,
-			Engine: domain.FuzzEngineGoFuzz, BudgetJSON: `{}`, CoverageJSON: `{}`,
-			CreatedAt: *campaignEnv.h.now, UpdatedAt: *campaignEnv.h.now,
+			ID: "cap-campaign", EngagementID: testEngagementID, NodeID: "node-cap-campaign",
+			Status: domain.FuzzCampaignStatusQueued, Engine: domain.FuzzEngineGoFuzz,
+			BudgetJSON: `{}`, CoverageJSON: `{}`,
+			CreatedAt: *campaignEnv.h.now,
 		}
 		require.NoError(t, campaignEnv.st.CreateFuzzCampaign(campaignEnv.ctx, campaign))
-		_, err = campaignEnv.st.IncrementCapCounter(campaignEnv.ctx, testEngagementID, "", domain.CapMetricActions, 1, 0, *campaignEnv.h.now)
+		capEventPayload, _ := json.Marshal(map[string]any{
+			"campaign_id": campaign.ID, "engagement_id": testEngagementID, "run_id": capRunID,
+		})
+		_, err = campaignEnv.st.AppendEvent(campaignEnv.ctx, domain.Event{
+			RunID: &capRunID, Ts: *campaignEnv.h.now, Kind: "fuzz_started",
+			ActorType: domain.EventActorSystem, ActorID: testEngagementID,
+			NodeID: campaign.NodeID, PayloadJSON: string(capEventPayload),
+		})
 		require.NoError(t, err)
-		_, err = campaignEnv.runJob(JobKindFuzzCampaign, FuzzCampaignJobPayload{CampaignID: campaign.ID})
+		_, err = campaignEnv.st.IncrementCapCounter(campaignEnv.ctx, testEngagementID, capRunID, domain.CapMetricActions, 1, 0, *campaignEnv.h.now)
+		require.NoError(t, err)
+		_, err = campaignEnv.runJob(JobKindFuzzCampaign, FuzzCampaignJobPayload{CampaignID: campaign.ID, RunID: capRunID})
 		require.NoError(t, err)
 		blocked, err := campaignEnv.st.GetFuzzCampaign(campaignEnv.ctx, campaign.ID)
 		require.NoError(t, err)
@@ -792,6 +891,270 @@ func TestResearchJobWiringBuildFuzzOastAndReconcile(t *testing.T) {
 		require.Equal(t, "cap_reached", blocked.Error)
 		require.Empty(t, campaignEnv.runner.requests())
 		require.NotEmpty(t, campaignEnv.eventPayloads("fuzz_campaign_blocked"))
+	})
+
+	t.Run("experiment_job_destructive_and_production_approvals_enforced", func(t *testing.T) {
+		// Destructive lab experiment: real consumer consumes destructive
+		// approval, worker validates consumed binding and passes
+		// DestructiveApproved=true to the guarded client request.
+		labEnv := newResearchEngineEnv(t, domain.EnvironmentLab, `{"max_actions":50}`, "")
+		labRunID := "run-exp-job-lab"
+		require.NoError(t, labEnv.st.CreateRun(labEnv.ctx, domain.Run{
+			ID: labRunID, EngagementID: testEngagementID, Goal: "exp lab", Origin: domain.OriginAPI,
+			Status: domain.RunRunning, ModelRoutingJSON: "{}", CreatedAt: *labEnv.h.now,
+		}))
+		labHyp, err := labEnv.services.Hypothesis.CreateHypothesis(labEnv.ctx, research.HypothesisRequest{
+			EngagementID: testEngagementID, RunID: labRunID, Title: "lab destructive experiment",
+		})
+		require.NoError(t, err)
+		labSetup := map[string]any{
+			"hypothesis_id": labHyp.ID, "environment": "lab",
+			"baseline":        map[string]any{"method": "PUT", "url": "https://example.com/item", "body": []byte("x")},
+			"test":            map[string]any{"method": "GET", "url": "https://example.com/item"},
+			"compare":         map[string]any{"status": true, "hash": true},
+			"non_destructive": false, "destructive": true,
+		}
+		labSetupRaw, err := json.Marshal(labSetup)
+		require.NoError(t, err)
+		labExp, err := labEnv.services.Hypothesis.StartExperiment(labEnv.ctx, research.ExperimentRequest{
+			EngagementID: testEngagementID, RunID: labRunID, NodeID: "node-exp-job-lab",
+			HypothesisID: labHyp.ID, SetupJSON: string(labSetupRaw), Environment: "lab",
+		})
+		var labStep *research.StepUpRequiredError
+		require.ErrorAs(t, err, &labStep)
+		require.Len(t, labStep.RequiredApprovals, 1)
+		require.Equal(t, "destructive", labStep.RequiredApprovals[0].ActionClass)
+		_, err = labEnv.approvalSvc.Decide(labEnv.ctx, labStep.RequiredApprovals[0].ApprovalID, domain.ApprovalApproved, "approved")
+		require.NoError(t, err)
+		labExp, err = labEnv.services.Hypothesis.StartExperiment(labEnv.ctx, research.ExperimentRequest{
+			EngagementID: testEngagementID, RunID: labRunID, NodeID: "node-exp-job-lab",
+			HypothesisID: labHyp.ID, SetupJSON: string(labSetupRaw), Environment: "lab",
+			Approvals: []research.DifferentialApproval{{
+				ActionClass: "destructive", ApprovalID: labStep.RequiredApprovals[0].ApprovalID, ApprovalHash: labStep.RequiredApprovals[0].ApprovalHash,
+			}},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, labExp)
+		labSetupHash, err := research.ExperimentSetupHash(labExp.SetupJSON)
+		require.NoError(t, err)
+		labPayload := ResearchExperimentRunPayload{
+			EngagementID: testEngagementID, RunID: labRunID, NodeID: "node-exp-job-lab",
+			HypothesisID: labHyp.ID, ExperimentID: labExp.ID, Environment: "lab",
+			SetupHash: labSetupHash, ApprovalRef: "experiment:" + labExp.ID,
+			Approvals: []research.DifferentialApproval{{
+				ActionClass: "destructive", ApprovalID: labStep.RequiredApprovals[0].ApprovalID, ApprovalHash: labStep.RequiredApprovals[0].ApprovalHash,
+			}},
+		}
+		_, err = labEnv.runJob(JobKindResearchExperimentRun, labPayload)
+		require.NoError(t, err)
+		reqs := labEnv.diffClient.recorded()
+		require.Len(t, reqs, 2)
+		require.True(t, reqs[0].DestructiveApproved, "destructive method must reach client with DestructiveApproved=true")
+		require.False(t, reqs[1].DestructiveApproved)
+		// Tampering the job setup hash is rejected before any client call.
+		tampered := labPayload
+		tampered.SetupHash = strings.Repeat("0", 64)
+		_, err = labEnv.runJob(JobKindResearchExperimentRun, tampered)
+		require.Error(t, err)
+		require.Len(t, labEnv.diffClient.recorded(), 2)
+
+		// Production GET experiment requires both experiment_run and
+		// live_verification consumed approvals; missing live_verification is
+		// denied before any client call.
+		prodEnv := newResearchEngineEnv(t, domain.EnvironmentProduction, `{"max_actions":50}`, "")
+		prodRunID := "run-exp-job-prod"
+		require.NoError(t, prodEnv.st.CreateRun(prodEnv.ctx, domain.Run{
+			ID: prodRunID, EngagementID: testEngagementID, Goal: "exp prod", Origin: domain.OriginAPI,
+			Status: domain.RunRunning, ModelRoutingJSON: "{}", CreatedAt: *prodEnv.h.now,
+		}))
+		prodHyp, err := prodEnv.services.Hypothesis.CreateHypothesis(prodEnv.ctx, research.HypothesisRequest{
+			EngagementID: testEngagementID, RunID: prodRunID, Title: "prod experiment",
+		})
+		require.NoError(t, err)
+		prodSetup := map[string]any{
+			"hypothesis_id": prodHyp.ID, "environment": "production",
+			"baseline":        map[string]any{"method": "GET", "url": "https://example.com/baseline"},
+			"test":            map[string]any{"method": "GET", "url": "https://example.com/test"},
+			"compare":         map[string]any{"status": true, "hash": true},
+			"non_destructive": true, "destructive": false,
+		}
+		prodSetupRaw, err := json.Marshal(prodSetup)
+		require.NoError(t, err)
+		_, err = prodEnv.services.Hypothesis.StartExperiment(prodEnv.ctx, research.ExperimentRequest{
+			EngagementID: testEngagementID, RunID: prodRunID, NodeID: "node-exp-job-prod",
+			HypothesisID: prodHyp.ID, SetupJSON: string(prodSetupRaw), Environment: "production",
+		})
+		var prodStep *research.StepUpRequiredError
+		require.ErrorAs(t, err, &prodStep)
+		prodClasses := []string{}
+		for _, need := range prodStep.RequiredApprovals {
+			prodClasses = append(prodClasses, need.ActionClass)
+			_, derr := prodEnv.approvalSvc.Decide(prodEnv.ctx, need.ApprovalID, domain.ApprovalApproved, "approved")
+			require.NoError(t, derr)
+		}
+		require.ElementsMatch(t, []string{"experiment_run", "live_verification"}, prodClasses)
+		prodApprovals := make([]research.DifferentialApproval, 0, len(prodStep.RequiredApprovals))
+		for _, need := range prodStep.RequiredApprovals {
+			prodApprovals = append(prodApprovals, research.DifferentialApproval{
+				ActionClass: need.ActionClass, ApprovalID: need.ApprovalID, ApprovalHash: need.ApprovalHash,
+			})
+		}
+		prodExp, err := prodEnv.services.Hypothesis.StartExperiment(prodEnv.ctx, research.ExperimentRequest{
+			EngagementID: testEngagementID, RunID: prodRunID, NodeID: "node-exp-job-prod",
+			HypothesisID: prodHyp.ID, SetupJSON: string(prodSetupRaw), Environment: "production",
+			Approvals: prodApprovals,
+		})
+		require.NoError(t, err)
+		prodHash, err := research.ExperimentSetupHash(prodExp.SetupJSON)
+		require.NoError(t, err)
+		prodPayload := ResearchExperimentRunPayload{
+			EngagementID: testEngagementID, RunID: prodRunID, NodeID: "node-exp-job-prod",
+			HypothesisID: prodHyp.ID, ExperimentID: prodExp.ID, Environment: "production",
+			SetupHash: prodHash, ApprovalRef: "experiment:" + prodExp.ID,
+			Approvals: prodApprovals,
+		}
+		// Removing live_verification from a production job must fail closed
+		// before any client call (use a separate experiment so the failed status
+		// does not affect the valid flow below).
+		missingHyp, err := prodEnv.services.Hypothesis.CreateHypothesis(prodEnv.ctx, research.HypothesisRequest{
+			EngagementID: testEngagementID, RunID: prodRunID, Title: "prod experiment missing live",
+		})
+		require.NoError(t, err)
+		missingSetup := map[string]any{
+			"hypothesis_id": missingHyp.ID, "environment": "production",
+			"baseline":        map[string]any{"method": "GET", "url": "https://example.com/baseline"},
+			"test":            map[string]any{"method": "GET", "url": "https://example.com/test"},
+			"compare":         map[string]any{"status": true, "hash": true},
+			"non_destructive": true, "destructive": false,
+		}
+		missingSetupRaw, err := json.Marshal(missingSetup)
+		require.NoError(t, err)
+		_, err = prodEnv.services.Hypothesis.StartExperiment(prodEnv.ctx, research.ExperimentRequest{
+			EngagementID: testEngagementID, RunID: prodRunID, NodeID: "node-exp-job-missing",
+			HypothesisID: missingHyp.ID, SetupJSON: string(missingSetupRaw), Environment: "production",
+		})
+		var missingStep *research.StepUpRequiredError
+		require.ErrorAs(t, err, &missingStep)
+		missingApprovals := make([]research.DifferentialApproval, 0, len(missingStep.RequiredApprovals))
+		for _, need := range missingStep.RequiredApprovals {
+			_, derr := prodEnv.approvalSvc.Decide(prodEnv.ctx, need.ApprovalID, domain.ApprovalApproved, "approved")
+			require.NoError(t, derr)
+			missingApprovals = append(missingApprovals, research.DifferentialApproval{
+				ActionClass: need.ActionClass, ApprovalID: need.ApprovalID, ApprovalHash: need.ApprovalHash,
+			})
+		}
+		missingExp, err := prodEnv.services.Hypothesis.StartExperiment(prodEnv.ctx, research.ExperimentRequest{
+			EngagementID: testEngagementID, RunID: prodRunID, NodeID: "node-exp-job-missing",
+			HypothesisID: missingHyp.ID, SetupJSON: string(missingSetupRaw), Environment: "production",
+			Approvals: missingApprovals,
+		})
+		require.NoError(t, err)
+		missingHash, err := research.ExperimentSetupHash(missingExp.SetupJSON)
+		require.NoError(t, err)
+		missingPayload := ResearchExperimentRunPayload{
+			EngagementID: testEngagementID, RunID: prodRunID, NodeID: "node-exp-job-missing",
+			HypothesisID: missingHyp.ID, ExperimentID: missingExp.ID, Environment: "production",
+			SetupHash: missingHash, ApprovalRef: "experiment:" + missingExp.ID,
+		}
+		for _, cred := range missingApprovals {
+			if cred.ActionClass != "live_verification" {
+				missingPayload.Approvals = append(missingPayload.Approvals, cred)
+			}
+		}
+		_, err = prodEnv.runJob(JobKindResearchExperimentRun, missingPayload)
+		require.Error(t, err)
+		require.Zero(t, prodEnv.diffClient.count())
+		_, err = prodEnv.runJob(JobKindResearchExperimentRun, prodPayload)
+		require.NoError(t, err)
+		require.Equal(t, 2, prodEnv.diffClient.count())
+	})
+
+	t.Run("crash_minimize_cap_pauses_run_blocks_campaign_without_oracle", func(t *testing.T) {
+		env := newResearchEngineEnv(t, domain.EnvironmentLab, `{"max_actions":1}`, "")
+		now := *env.h.now
+		runID := "run-crash-cap-engine"
+		require.NoError(t, env.st.CreateRun(env.ctx, domain.Run{
+			ID: runID, EngagementID: testEngagementID, Goal: "crash cap",
+			Origin: domain.OriginAPI, Status: domain.RunRunning, ModelRoutingJSON: "{}",
+			CreatedAt: now,
+		}))
+		campaign := domain.FuzzCampaign{
+			ID: "cap-crash-campaign", EngagementID: testEngagementID, NodeID: "node-crash-cap",
+			Engine: domain.FuzzEngineGoFuzz, Status: domain.FuzzCampaignStatusQueued,
+			BudgetJSON: `{}`, CoverageJSON: "{}", CreatedAt: now, UpdatedAt: now,
+		}
+		require.NoError(t, env.st.CreateFuzzCampaign(env.ctx, campaign))
+		eventPayload, _ := json.Marshal(map[string]any{
+			"campaign_id": campaign.ID, "engagement_id": testEngagementID, "run_id": runID,
+		})
+		_, err := env.st.AppendEvent(env.ctx, domain.Event{
+			RunID: &runID, Ts: now, Kind: "fuzz_started",
+			ActorType: domain.EventActorSystem, ActorID: testEngagementID,
+			NodeID: campaign.NodeID, PayloadJSON: string(eventPayload),
+		})
+		require.NoError(t, err)
+		inputArt, err := env.arts.Put(env.ctx, "", "fuzz:manual", domain.ArtifactUntrusted, "application/octet-stream", []byte("crash-input"))
+		require.NoError(t, err)
+		require.NoError(t, env.st.CreateFuzzCrash(env.ctx, domain.FuzzCrash{
+			ID: "cap-crash-engine", CampaignID: campaign.ID, EngagementID: testEngagementID,
+			StackHash: strings.Repeat("a", 64), CrashInputArtifactID: inputArt.ID,
+			TriageJSON: `{"fault_type":"crash","fault_class":"memory_corruption","summary":"heap overflow","frames":[]}`,
+			Status:     domain.FuzzCrashStatusNew, CreatedAt: now, UpdatedAt: now,
+		}))
+		_, err = env.st.IncrementCapCounter(env.ctx, testEngagementID, runID, domain.CapMetricActions, 1, 0, now)
+		require.NoError(t, err)
+		_, err = env.runJob(JobKindResearchCrashMinimize, ResearchCrashMinimizePayload{CrashID: "cap-crash-engine"})
+		require.NoError(t, err)
+		run, err := env.st.GetRun(env.ctx, runID)
+		require.NoError(t, err)
+		require.Equal(t, domain.RunPaused, run.Status)
+		blocked, err := env.st.GetFuzzCampaign(env.ctx, campaign.ID)
+		require.NoError(t, err)
+		require.Equal(t, domain.FuzzCampaignStatusFailed, blocked.Status)
+		require.Equal(t, "cap_reached", blocked.Error)
+		require.Empty(t, env.runner.requests(), "cap block must not invoke oracle/runner")
+		require.NotEmpty(t, env.eventPayloads("cap_reached"))
+		require.NotEmpty(t, env.eventPayloads("fuzz_campaign_blocked"))
+		crash, err := env.st.GetFuzzCrash(env.ctx, "cap-crash-engine")
+		require.NoError(t, err)
+		require.Empty(t, crash.MinimizedInputArtifactID)
+		require.Equal(t, domain.FuzzCrashStatusNew, crash.Status)
+	})
+
+	t.Run("source_ingest_uses_source_asset_note_without_job_payload_note", func(t *testing.T) {
+		env := newResearchEngineEnv(t, domain.EnvironmentLab, `{"max_actions":50}`, "")
+		const note = "ENGINE-AUTHNOTE-SECRET-321"
+		now := *env.h.now
+		require.NoError(t, env.st.CreateSourceAsset(env.ctx, domain.SourceAsset{
+			ID: "asset-ingest-engine", EngagementID: testEngagementID, Kind: domain.SourceKindRepo,
+			URI: "https://github.com/acme/repo", License: "MIT", AuthorizationNote: note,
+			Status: domain.SourceStatusUploaded, MetadataJSON: "{}", CreatedAt: now, UpdatedAt: now,
+		}))
+		cloner := &researchEngineCloner{res: research.CloneResult{
+			RefCommit: "0123456789abcdef0123456789abcdef01234567",
+			Files:     []research.CloneFile{{Path: "src/main.go", Content: []byte("package fixture\nfunc Parse() int { return 1 }\n")}},
+		}}
+		env.services.Ingest.Cloner = cloner
+		payload := ResearchSourceIngestPayload{
+			EngagementID: testEngagementID, SourceAssetID: "asset-ingest-engine",
+			RepoURL: "https://github.com/acme/repo", Ref: "main", License: "MIT",
+		}
+		raw, err := json.Marshal(payload)
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), note)
+		require.NotContains(t, string(raw), "authorization_note")
+		_, err = env.runJob(JobKindResearchSourceIngest, payload)
+		require.NoError(t, err)
+		require.Equal(t, 1, cloner.calls)
+		asset, err := env.st.GetSourceAsset(env.ctx, "asset-ingest-engine")
+		require.NoError(t, err)
+		require.Equal(t, note, asset.AuthorizationNote)
+		require.NotEmpty(t, asset.ArtifactID)
+		require.Equal(t, "0123456789abcdef0123456789abcdef01234567", asset.RefCommit)
+		for _, ev := range env.eventPayloads("research_source_ingested") {
+			encoded, _ := json.Marshal(ev)
+			require.NotContains(t, string(encoded), note)
+		}
 	})
 
 	t.Run("patch_refresh_job", func(t *testing.T) {

@@ -236,6 +236,7 @@ func TestCrashMinimizationBoundedAndCap(t *testing.T) {
 			CoverageJSON: "{}", CreatedAt: env.base.now, UpdatedAt: env.base.now,
 		}
 		require.NoError(t, env.st.CreateFuzzCampaign(env.ctx, campaign))
+		seedFuzzRunForCampaign(t, env.st, env.ctx, env.engID, env.base.now, campaign.ID, "run-crash-test", campaign.NodeID)
 		t.Setenv("PWNIX_FUZZ_IMAGE_GO", "")
 		svc := &CrashService{
 			Store: env.st, Artifacts: env.arts, Redactor: env.redactor,
@@ -269,7 +270,7 @@ func TestCrashMinimizationBoundedAndCap(t *testing.T) {
 		require.True(t, created)
 		// Consume the single action for the same run ID Minimize derives
 		// (campaign fallback when no fuzz_started run id exists).
-		require.NoError(t, svc.Caps.Consume(env.ctx, env.engID, campaign.ID, campaign.NodeID, domain.CapMetricActions, 1))
+		require.NoError(t, svc.Caps.Consume(env.ctx, env.engID, "run-crash-test", campaign.NodeID, domain.CapMetricActions, 1))
 		artifactCountBefore := len(env.artifactRecords())
 
 		result, err := svc.Minimize(env.ctx, crash.ID)
@@ -297,7 +298,7 @@ func TestCrashMinimizationBoundedAndCap(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.True(t, created)
-		require.NoError(t, svc.Caps.Consume(env.ctx, env.engID, campaign.ID, campaign.NodeID, domain.CapMetricTimeBox, 1))
+		require.NoError(t, svc.Caps.Consume(env.ctx, env.engID, "run-crash-test", campaign.NodeID, domain.CapMetricTimeBox, 1))
 		artifactCountBefore := len(env.artifactRecords())
 
 		result, err := svc.Minimize(env.ctx, crash.ID)
@@ -385,6 +386,7 @@ func TestCrashMinimizationBoundedAndCap(t *testing.T) {
 			CoverageJSON: "{}", CreatedAt: env.base.now, UpdatedAt: env.base.now,
 		}
 		require.NoError(t, env.st.CreateFuzzCampaign(env.ctx, campaign))
+		seedFuzzRunForCampaign(t, env.st, env.ctx, env.engID, env.base.now, campaign.ID, "run-crash-test", campaign.NodeID)
 		var mu sync.Mutex
 		var reqs []SandboxRunRequest
 		env.runner.runFn = func(ctx context.Context, req SandboxRunRequest) (SandboxRunResult, error) {

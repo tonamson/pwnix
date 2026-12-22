@@ -237,6 +237,32 @@ func (s *Server) precheckResearchCapsCtx(ctx context.Context, w http.ResponseWri
 	return true
 }
 
+func (s *Server) precheckResearchCrashCaps(ctx context.Context, w http.ResponseWriter, rs *research.Services, crash *domain.FuzzCrash, campaign *domain.FuzzCampaign, runID, nodeID string) bool {
+	caps, ok := s.requireResearchCaps(w, rs)
+	if !ok {
+		return false
+	}
+	block := func(err error) {
+		if crash == nil || campaign == nil || err == nil {
+			return
+		}
+		if errors.Is(err, research.ErrCapReached) || errors.Is(err, policy.ErrCapExceeded) {
+			_ = research.PauseRunAndBlockCampaignForCap(ctx, rs.Store, runID, campaign, s.deps.Now().UTC())
+		}
+	}
+	if err := caps.CheckAtCap(ctx, crash.EngagementID, runID, nodeID); err != nil {
+		block(err)
+		s.writeResearchError(w, crash.EngagementID, runID, err)
+		return false
+	}
+	if err := caps.CheckUsageTokens(ctx, crash.EngagementID, runID, nodeID); err != nil {
+		block(err)
+		s.writeResearchError(w, crash.EngagementID, runID, err)
+		return false
+	}
+	return true
+}
+
 func (s *Server) writeResearchStepUp(w http.ResponseWriter, step *research.StepUpRequiredError) {
 	if step == nil {
 		writeError(w, http.StatusConflict, "step_up_required", "step-up approval required")
@@ -339,8 +365,12 @@ func (s *Server) writeResearchError(w http.ResponseWriter, engagementID, runID s
 		writeError(w, http.StatusConflict, "tool_unavailable", "research tool is unavailable")
 		return
 	}
-	if errors.Is(err, research.ErrArchiveTooLarge) || errors.Is(err, research.ErrPatchTooLarge) || errors.Is(err, research.ErrHarnessTooLarge) || errors.Is(err, research.ErrPatchPackTooLarge) {
+	if errors.Is(err, research.ErrArchiveTooLarge) || errors.Is(err, research.ErrPatchTooLarge) || errors.Is(err, research.ErrHarnessTooLarge) || errors.Is(err, research.ErrPatchPackTooLarge) || errors.Is(err, research.ErrDifferentialRequestTooLarge) {
 		writeError(w, http.StatusRequestEntityTooLarge, "too_large", "request payload exceeds size limits")
+		return
+	}
+	if errors.Is(err, research.ErrDifferentialHeaderRejected) || errors.Is(err, research.ErrDifferentialMethodDenied) {
+		writeError(w, http.StatusBadRequest, "bad_request", "research differential request is invalid")
 		return
 	}
 	if errors.Is(err, research.ErrArchiveRejected) || errors.Is(err, research.ErrLicenseRequired) ||
@@ -460,6 +490,7 @@ type researchPatchImportRequest struct {
 
 func (s *Server) researchPatchView(rs *research.Services, p domain.PatchRecord) map[string]any {
 	red := s.apiRedactor()
+	provenance := redactJSONStrict(p.ProvenanceJSON, red)
 	return map[string]any{
 		"id":               p.ID,
 		"cve_id":           p.CVEID,
@@ -472,7 +503,7 @@ func (s *Server) researchPatchView(rs *research.Services, p domain.PatchRecord) 
 		"patch_ref":        red.RedactString(p.PatchRef),
 		"diff_sha256":      p.DiffSHA256,
 		"diff_artifact_id": p.DiffArtifactID,
-		"provenance_json":  redactJSONRaw(p.ProvenanceJSON, red),
+		"provenance_json":  provenance,
 		"created_at":       p.CreatedAt,
 		"updated_at":       p.UpdatedAt,
 	}
@@ -813,12 +844,16 @@ func (s *Server) postFuzzCampaign(w http.ResponseWriter, r *http.Request) {
 	req.Engine = strings.ToLower(strings.TrimSpace(req.Engine))
 	req.ApprovalID = strings.TrimSpace(req.ApprovalID)
 	req.ApprovalHash = strings.TrimSpace(req.ApprovalHash)
-	if req.EngagementID == "" || req.TargetSourceID == "" || req.HarnessArtifactID == "" || req.Engine == "" {
-		writeError(w, http.StatusBadRequest, "bad_request", "engagement_id, target_source_id, harness_artifact_id and engine are required")
+	if req.EngagementID == "" || req.RunID == "" || req.TargetSourceID == "" || req.HarnessArtifactID == "" || req.Engine == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "engagement_id, run_id, target_source_id, harness_artifact_id and engine are required")
 		return
 	}
 	if (req.ApprovalID == "") != (req.ApprovalHash == "") {
 		writeError(w, http.StatusBadRequest, "bad_request", "approval_id and approval_hash must be provided together")
+		return
+	}
+	if _, err := research.ValidateEngagementRunScope(r.Context(), rs.Store, req.EngagementID, req.RunID); err != nil {
+		s.writeResearchError(w, req.EngagementID, req.RunID, err)
 		return
 	}
 	if !s.precheckResearchCapsCtx(r.Context(), w, rs, req.EngagementID, req.RunID, req.NodeID) {
@@ -1019,13 +1054,18 @@ func (s *Server) minimizeFuzzCrash(w http.ResponseWriter, r *http.Request) {
 		s.writeResearchError(w, "", "", err)
 		return
 	}
-	campaign, _ := rs.Store.GetFuzzCampaign(r.Context(), crash.CampaignID)
-	runID := ""
-	nodeID := ""
-	if campaign != nil {
-		nodeID = campaign.NodeID
+	campaign, err := rs.Store.GetFuzzCampaign(r.Context(), crash.CampaignID)
+	if err != nil {
+		s.writeResearchError(w, crash.EngagementID, "", err)
+		return
 	}
-	if !s.precheckResearchCapsCtx(r.Context(), w, rs, crash.EngagementID, runID, nodeID) {
+	runID, err := research.ResolveCrashRunScope(r.Context(), rs.Store, crash, campaign, "")
+	if err != nil {
+		s.writeResearchError(w, crash.EngagementID, "", err)
+		return
+	}
+	nodeID := campaign.NodeID
+	if !s.precheckResearchCrashCaps(r.Context(), w, rs, crash, campaign, runID, nodeID) {
 		return
 	}
 	raw, _ := json.Marshal(engine.ResearchCrashMinimizePayload{CrashID: id})
@@ -1060,7 +1100,9 @@ func (s *Server) convertFuzzCrash(w http.ResponseWriter, r *http.Request) {
 		s.writeResearchError(w, "", "", err)
 		return
 	}
-	if !s.precheckResearchCapsCtx(r.Context(), w, rs, crash.EngagementID, "", "") {
+	campaign, err := rs.Store.GetFuzzCampaign(r.Context(), crash.CampaignID)
+	if err != nil {
+		s.writeResearchError(w, crash.EngagementID, "", err)
 		return
 	}
 	var wire fuzzCrashConvertRequest
@@ -1088,6 +1130,18 @@ func (s *Server) convertFuzzCrash(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "bad_request", "metadata_json must be a JSON object")
 			return
 		}
+	}
+	runID, err := research.ResolveCrashRunScope(r.Context(), rs.Store, crash, campaign, draft.RunID)
+	if err != nil {
+		s.writeResearchError(w, crash.EngagementID, draft.RunID, err)
+		return
+	}
+	nodeID := strings.TrimSpace(draft.NodeID)
+	if nodeID == "" {
+		nodeID = campaign.NodeID
+	}
+	if !s.precheckResearchCrashCaps(r.Context(), w, rs, crash, campaign, runID, nodeID) {
+		return
 	}
 	finding, err := rs.Crash.ConvertToFinding(r.Context(), id, research.ConvertRequest{FindingDraft: draft})
 	if err != nil {
@@ -1137,17 +1191,18 @@ func (s *Server) researchFindingView(f domain.Finding, includeMetadata bool) map
 // --- Experiments -----------------------------------------------------------
 
 type researchExperimentCreateRequest struct {
-	EngagementID   string               `json:"engagement_id"`
-	RunID          string               `json:"run_id"`
-	NodeID         string               `json:"node_id,omitempty"`
-	HypothesisID   string               `json:"hypothesis_id"`
-	Environment    string               `json:"environment,omitempty"`
-	Baseline       research.RequestSpec `json:"baseline"`
-	Test           research.RequestSpec `json:"test"`
-	Compare        research.CompareSpec `json:"compare"`
-	NonDestructive bool                 `json:"non_destructive"`
-	ApprovalID     string               `json:"approval_id,omitempty"`
-	ApprovalHash   string               `json:"approval_hash,omitempty"`
+	EngagementID   string                          `json:"engagement_id"`
+	RunID          string                          `json:"run_id"`
+	NodeID         string                          `json:"node_id,omitempty"`
+	HypothesisID   string                          `json:"hypothesis_id"`
+	Environment    string                          `json:"environment,omitempty"`
+	Baseline       research.RequestSpec            `json:"baseline"`
+	Test           research.RequestSpec            `json:"test"`
+	Compare        research.CompareSpec            `json:"compare"`
+	NonDestructive bool                            `json:"non_destructive"`
+	ApprovalID     string                          `json:"approval_id,omitempty"`
+	ApprovalHash   string                          `json:"approval_hash,omitempty"`
+	Approvals      []research.DifferentialApproval `json:"approvals,omitempty"`
 }
 
 func allowedExperimentMethod(method string) bool {
@@ -1199,6 +1254,19 @@ func (s *Server) postResearchExperiment(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, "bad_request", "approval_id and approval_hash must be provided together")
 		return
 	}
+	if (req.ApprovalID != "" || req.ApprovalHash != "") && len(req.Approvals) > 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "use either approval_id/approval_hash or approvals, not both")
+		return
+	}
+	for i := range req.Approvals {
+		req.Approvals[i].ActionClass = strings.ToLower(strings.TrimSpace(req.Approvals[i].ActionClass))
+		req.Approvals[i].ApprovalID = strings.TrimSpace(req.Approvals[i].ApprovalID)
+		req.Approvals[i].ApprovalHash = strings.TrimSpace(req.Approvals[i].ApprovalHash)
+		if req.Approvals[i].ApprovalID == "" || req.Approvals[i].ApprovalHash == "" {
+			writeError(w, http.StatusBadRequest, "bad_request", "approvals require approval_id and approval_hash")
+			return
+		}
+	}
 	req.Baseline.Method = strings.ToUpper(strings.TrimSpace(req.Baseline.Method))
 	req.Test.Method = strings.ToUpper(strings.TrimSpace(req.Test.Method))
 	if !allowedExperimentMethod(req.Baseline.Method) || !allowedExperimentMethod(req.Test.Method) {
@@ -1207,6 +1275,10 @@ func (s *Server) postResearchExperiment(w http.ResponseWriter, r *http.Request) 
 	}
 	if strings.TrimSpace(req.Baseline.URL) == "" || strings.TrimSpace(req.Test.URL) == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "baseline and test urls are required")
+		return
+	}
+	if err := research.ValidateExperimentRequestSpecs(req.Baseline, req.Test); err != nil {
+		s.writeResearchError(w, req.EngagementID, req.RunID, err)
 		return
 	}
 	destructive := experimentMethodDestructive(req.Baseline.Method) || experimentMethodDestructive(req.Test.Method)
@@ -1249,32 +1321,11 @@ func (s *Server) postResearchExperiment(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusForbidden, "policy_denied", "research policy denied the request")
 		return
 	}
-	// Destructive methods always require explicit step-up even in auto-allow
-	// lab engagements. Create the pending approval without side effects when
-	// credentials are missing; StartExperiment consumes it on retry because
-	// the canonical setup hash binds the destructive methods.
-	if destructive && req.ApprovalID == "" && req.ApprovalHash == "" {
-		actionReq, aerr := research.ExperimentStartApprovalRequestForSetup(
-			req.EngagementID, req.RunID, req.NodeID, req.HypothesisID, string(setupRaw), req.Environment)
-		if aerr != nil {
-			writeError(w, http.StatusBadRequest, "bad_request", "invalid experiment request")
-			return
-		}
-		pending, rerr := approvals.Request(r.Context(), actionReq)
-		if rerr != nil {
-			s.writeResearchError(w, req.EngagementID, req.RunID, rerr)
-			return
-		}
-		s.writeResearchStepUp(w, &research.StepUpRequiredError{
-			ApprovalID: pending.ID, ApprovalHash: pending.InvocationHash,
-			RequiredClasses: []string{"experiment_run", "destructive"},
-		})
-		return
-	}
 	exp, err := rs.Hypothesis.StartExperiment(r.Context(), research.ExperimentRequest{
 		EngagementID: req.EngagementID, RunID: req.RunID, NodeID: req.NodeID,
 		HypothesisID: req.HypothesisID, SetupJSON: string(setupRaw),
 		Environment: req.Environment, ApprovalID: req.ApprovalID, ApprovalHash: req.ApprovalHash,
+		Approvals: req.Approvals,
 	})
 	if err != nil {
 		s.writeResearchError(w, req.EngagementID, req.RunID, err)
@@ -1284,14 +1335,25 @@ func (s *Server) postResearchExperiment(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
+	setupHash, herr := research.ExperimentSetupHash(exp.SetupJSON)
+	if herr != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	consumedCreds := append([]research.DifferentialApproval(nil), req.Approvals...)
+	if req.ApprovalID != "" || req.ApprovalHash != "" {
+		consumedCreds = append(consumedCreds, research.DifferentialApproval{
+			ApprovalID: req.ApprovalID, ApprovalHash: req.ApprovalHash,
+		})
+	}
 	payload := engine.ResearchExperimentRunPayload{
 		EngagementID: req.EngagementID, RunID: req.RunID, NodeID: req.NodeID,
 		HypothesisID: req.HypothesisID, ExperimentID: exp.ID, Environment: req.Environment,
-		Baseline: req.Baseline, Test: req.Test, Compare: req.Compare,
-		NonDestructive: req.NonDestructive,
-		ApprovalID:     req.ApprovalID, ApprovalHash: req.ApprovalHash,
+		SetupHash:  setupHash,
+		ApprovalID: req.ApprovalID, ApprovalHash: req.ApprovalHash,
+		Approvals: consumedCreds,
 	}
-	if req.ApprovalID != "" || req.ApprovalHash != "" {
+	if len(consumedCreds) > 0 {
 		payload.ApprovalRef = "experiment:" + exp.ID
 	}
 	raw, _ := json.Marshal(payload)

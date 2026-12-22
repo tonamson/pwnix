@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -381,6 +382,132 @@ func ListExperimentsByEngagement(ctx context.Context, st *store.Store, engagemen
 	return out, nil
 }
 
+// ExperimentSetupDocument is the canonical API/job experiment setup contract.
+// It binds the approved setup hash to the exact normalized request specs.
+type ExperimentSetupDocument struct {
+	HypothesisID   string      `json:"hypothesis_id,omitempty"`
+	Environment    string      `json:"environment"`
+	Baseline       RequestSpec `json:"baseline"`
+	Test           RequestSpec `json:"test"`
+	Compare        CompareSpec `json:"compare"`
+	NonDestructive bool        `json:"non_destructive,omitempty"`
+	Destructive    bool        `json:"destructive,omitempty"`
+}
+
+// ExperimentSetupHash returns the canonical sha256 hex of the stored setup
+// document. It is stable across API enqueue and worker validation.
+func ExperimentSetupHash(setupJSON string) (string, error) {
+	canonicalSetup, err := canonicalHypothesisJSON(setupJSON, MaxHypothesisSetupBytes, true)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(canonicalSetup))
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// ParseExperimentSetupDocument decodes a stored experiment setup document.
+// It rejects missing/invalid required request fields so jobs cannot execute an
+// unbound payload.
+func ParseExperimentSetupDocument(setupJSON string) (ExperimentSetupDocument, error) {
+	canonicalSetup, err := canonicalHypothesisJSON(setupJSON, MaxHypothesisSetupBytes, true)
+	if err != nil {
+		return ExperimentSetupDocument{}, err
+	}
+	var doc ExperimentSetupDocument
+	if err := json.Unmarshal([]byte(canonicalSetup), &doc); err != nil {
+		return ExperimentSetupDocument{}, fmt.Errorf("research: invalid experiment setup document: %w", err)
+	}
+	if strings.TrimSpace(doc.Baseline.URL) == "" || strings.TrimSpace(doc.Test.URL) == "" {
+		return ExperimentSetupDocument{}, fmt.Errorf("%w: experiment setup request specs are incomplete", ErrScopeDenied)
+	}
+	return doc, nil
+}
+
+// experimentSetupDestructive inspects a setup JSON document tolerantly for
+// destructive methods or an explicit destructive flag.
+func experimentSetupDestructive(setupJSON string) bool {
+	trimmed := strings.TrimSpace(setupJSON)
+	if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+		return false
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
+		return false
+	}
+	if v, ok := raw["destructive"]; ok {
+		var flag bool
+		if json.Unmarshal(v, &flag) == nil && flag {
+			return true
+		}
+	}
+	for _, key := range []string{"baseline", "test"} {
+		v, ok := raw[key]
+		if !ok {
+			continue
+		}
+		var spec struct {
+			Method string `json:"method"`
+		}
+		if json.Unmarshal(v, &spec) == nil {
+			switch strings.ToUpper(strings.TrimSpace(spec.Method)) {
+			case "PUT", "PATCH", "DELETE":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ExperimentApprovalRequestForSetupClass builds the canonical shared approval
+// request for one experiment approval class using the setup hash binding.
+func ExperimentApprovalRequestForSetupClass(engagementID, runID, nodeID, hypothesisID, setupJSON, environment, class string) (ResearchActionRequest, error) {
+	canonicalSetup, err := canonicalHypothesisJSON(setupJSON, MaxHypothesisSetupBytes, true)
+	if err != nil {
+		return ResearchActionRequest{}, err
+	}
+	sum := sha256.Sum256([]byte(canonicalSetup))
+	setupHash := hex.EncodeToString(sum[:])
+	env := strings.ToLower(strings.TrimSpace(environment))
+	if env == "" {
+		env = string(domain.EnvironmentLab)
+	}
+	class = strings.ToLower(strings.TrimSpace(class))
+	risk := "medium"
+	desc := "Start hypothesis experiment"
+	switch class {
+	case "experiment_run":
+		risk = "medium"
+		desc = "Start hypothesis experiment"
+	case "destructive":
+		risk = "high"
+		desc = "Differential experiment destructive"
+	case "live_verification":
+		risk = "high"
+		desc = "Differential experiment live_verification"
+	default:
+		return ResearchActionRequest{}, fmt.Errorf("research: unsupported experiment approval class %q", class)
+	}
+	return ResearchActionRequest{
+		EngagementID: strings.TrimSpace(engagementID),
+		RunID:        strings.TrimSpace(runID), NodeID: strings.TrimSpace(nodeID),
+		ActionClass: class, Risk: risk,
+		Description: desc,
+		Payload: experimentApprovalPayload{
+			HypothesisID: strings.TrimSpace(hypothesisID),
+			SetupHash:    setupHash,
+			Environment:  env,
+		},
+		BlastRadiusJSON: `{"actions":1}`,
+		CleanupPlanJSON: `{"cleanup":"experiment_record_only"}`,
+	}, nil
+}
+
+// ExperimentApprovalRequestForRow builds the canonical shared approval request
+// for a stored experiment row and class. Caller fills EngagementID.
+func ExperimentApprovalRequestForRow(exp domain.Experiment, environment, class string) (ResearchActionRequest, error) {
+	return ExperimentApprovalRequestForSetupClass("", exp.RunID, exp.NodeID, exp.HypothesisID, exp.SetupJSON, environment, class)
+}
+
 // ExperimentStartApprovalRequest reconstructs the canonical experiment_run
 // approval request used by HypothesisService.StartExperiment.
 func ExperimentStartApprovalRequest(exp domain.Experiment, environment string) (ResearchActionRequest, error) {
@@ -411,28 +538,7 @@ func ExperimentStartApprovalRequest(exp domain.Experiment, environment string) (
 // ExperimentStartApprovalRequestForSetup builds the canonical experiment_run
 // approval request for a setup JSON document before the experiment row exists.
 func ExperimentStartApprovalRequestForSetup(engagementID, runID, nodeID, hypothesisID, setupJSON, environment string) (ResearchActionRequest, error) {
-	canonicalSetup, err := canonicalHypothesisJSON(setupJSON, MaxHypothesisSetupBytes, true)
-	if err != nil {
-		return ResearchActionRequest{}, err
-	}
-	sum := sha256.Sum256([]byte(canonicalSetup))
-	env := strings.ToLower(strings.TrimSpace(environment))
-	if env == "" {
-		env = string(domain.EnvironmentLab)
-	}
-	return ResearchActionRequest{
-		EngagementID: strings.TrimSpace(engagementID),
-		RunID:        strings.TrimSpace(runID), NodeID: strings.TrimSpace(nodeID),
-		ActionClass: "experiment_run", Risk: "medium",
-		Description: "Start hypothesis experiment",
-		Payload: experimentApprovalPayload{
-			HypothesisID: strings.TrimSpace(hypothesisID),
-			SetupHash:    hex.EncodeToString(sum[:]),
-			Environment:  env,
-		},
-		BlastRadiusJSON: `{"actions":1}`,
-		CleanupPlanJSON: `{"cleanup":"experiment_record_only"}`,
-	}, nil
+	return ExperimentApprovalRequestForSetupClass(engagementID, runID, nodeID, hypothesisID, setupJSON, environment, "experiment_run")
 }
 
 // ValidateConsumedExperimentApproval verifies the API-consumed experiment_run
@@ -448,6 +554,29 @@ func ValidateConsumedExperimentApproval(ctx context.Context, st *store.Store, ex
 		return nil, err
 	}
 	return ValidateConsumedActionApproval(ctx, st, req, apr.ID, apr.InvocationHash, ref)
+}
+
+func ensurePendingResearchApproval(ctx context.Context, st *store.Store, approvals *ResearchApprovals, actionReq ResearchActionRequest, expectedHash string, now time.Time) (*domain.Approval, error) {
+	if st == nil || approvals == nil {
+		return nil, errors.New("research: approvals store is not configured")
+	}
+	pendingList, err := st.ListApprovals(ctx, domain.ApprovalPending, actionReq.EngagementID)
+	if err == nil {
+		for i := range pendingList {
+			a := pendingList[i]
+			if a.ApprovalKind != domain.ApprovalKindResearchAction || a.InvocationHash != expectedHash {
+				continue
+			}
+			if a.EngagementID != "" && a.EngagementID != strings.TrimSpace(actionReq.EngagementID) {
+				continue
+			}
+			if !a.ExpiresAt.IsZero() && !a.ExpiresAt.After(now) {
+				continue
+			}
+			return &a, nil
+		}
+	}
+	return approvals.Request(ctx, actionReq)
 }
 
 // --- Verify approval helpers ------------------------------------------------
@@ -558,13 +687,24 @@ func (s *OASTAdapter) PreflightStart(ctx context.Context, req OASTRequest) (*OAS
 		_ = s.appendToolUnavailable(ctx, engID, runID, "oast_domain_invalid")
 		return nil, fmt.Errorf("%w: %w: oast_domain_invalid", ErrOASTNotConfigured, ErrToolUnavailable)
 	}
-	if strings.TrimSpace(cfg.ServerBaseURL) != "" {
+	if strings.TrimSpace(cfg.ServerBaseURL) == "" {
+		if s.Provider == nil {
+			_ = s.appendToolUnavailable(ctx, engID, runID, "oast_server_url_missing")
+			return nil, fmt.Errorf("%w: %w: oast_server_url_missing", ErrOASTNotConfigured, ErrToolUnavailable)
+		}
+	} else {
 		normalized, verr := validateOASTServerBaseURL(cfg.ServerBaseURL)
 		if verr != nil {
 			_ = s.appendToolUnavailable(ctx, engID, runID, "oast_server_url_invalid")
 			return nil, fmt.Errorf("%w: %w: oast_server_url_invalid", ErrOASTNotConfigured, ErrToolUnavailable)
 		}
 		cfg.ServerBaseURL = normalized
+	}
+	if s.Provider == nil && s.Runner != nil {
+		if _, ok := s.Runner.(SandboxServiceRunner); !ok {
+			_ = s.appendToolUnavailable(ctx, engID, runID, "oast_runner_unavailable")
+			return nil, fmt.Errorf("%w: %w: oast_runner_unavailable", ErrToolUnavailable, ErrOASTNotConfigured)
+		}
 	}
 	if strings.TrimSpace(cfg.ImageRef) == "" {
 		_ = s.appendToolUnavailable(ctx, engID, runID, "oast_image_unset")

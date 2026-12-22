@@ -21,11 +21,11 @@ import (
 // V2 U5 Task 12 research queue job payloads. Every payload is strictly decoded
 // with DisallowUnknownFields and trailing JSON rejected.
 type ResearchSourceIngestPayload struct {
-	EngagementID      string `json:"engagement_id"`
-	RepoURL           string `json:"repo_url"`
-	Ref               string `json:"ref,omitempty"`
-	License           string `json:"license"`
-	AuthorizationNote string `json:"authorization_note"`
+	EngagementID  string `json:"engagement_id"`
+	SourceAssetID string `json:"source_asset_id"`
+	RepoURL       string `json:"repo_url"`
+	Ref           string `json:"ref,omitempty"`
+	License       string `json:"license"`
 }
 
 type ResearchSourceIndexPayload struct {
@@ -72,19 +72,20 @@ type FuzzCampaignJobPayload struct {
 type FuzzCampaignPayload = FuzzCampaignJobPayload
 
 type ResearchExperimentRunPayload struct {
-	EngagementID   string               `json:"engagement_id"`
-	RunID          string               `json:"run_id"`
-	NodeID         string               `json:"node_id,omitempty"`
-	HypothesisID   string               `json:"hypothesis_id,omitempty"`
-	ExperimentID   string               `json:"experiment_id"`
-	Environment    string               `json:"environment,omitempty"`
-	Baseline       research.RequestSpec `json:"baseline"`
-	Test           research.RequestSpec `json:"test"`
-	Compare        research.CompareSpec `json:"compare"`
-	NonDestructive bool                 `json:"non_destructive,omitempty"`
-	ApprovalID     string               `json:"approval_id,omitempty"`
-	ApprovalHash   string               `json:"approval_hash,omitempty"`
-	ApprovalRef    string               `json:"approval_ref,omitempty"`
+	EngagementID string `json:"engagement_id"`
+	RunID        string `json:"run_id"`
+	NodeID       string `json:"node_id,omitempty"`
+	HypothesisID string `json:"hypothesis_id,omitempty"`
+	ExperimentID string `json:"experiment_id"`
+	Environment  string `json:"environment,omitempty"`
+	// SetupHash binds the job to the approved experiment setup document. Raw
+	// request headers/body are never placed in the job payload; the worker
+	// loads and verifies them from the experiment row.
+	SetupHash    string                          `json:"setup_hash"`
+	ApprovalID   string                          `json:"approval_id,omitempty"`
+	ApprovalHash string                          `json:"approval_hash,omitempty"`
+	ApprovalRef  string                          `json:"approval_ref,omitempty"`
+	Approvals    []research.DifferentialApproval `json:"approvals,omitempty"`
 }
 
 type ResearchReplicaProvisionPayload struct {
@@ -246,6 +247,12 @@ func decodeAndValidateResearchJob(kind string, raw []byte) (any, error) {
 				value    *string
 				required bool
 				maxLen   int
+			}{"source_asset_id", &p.SourceAssetID, true, 128},
+			struct {
+				field    string
+				value    *string
+				required bool
+				maxLen   int
 			}{"repo_url", &p.RepoURL, true, 2048},
 			struct {
 				field    string
@@ -265,11 +272,6 @@ func decodeAndValidateResearchJob(kind string, raw []byte) (any, error) {
 				return nil, errors.New("engine: research job payload license is invalid")
 			}
 		}
-		note := strings.TrimSpace(p.AuthorizationNote)
-		if note == "" || utf8.RuneCountInString(note) > research.MaxAuthorizationNoteRunes || strings.ContainsRune(note, 0) {
-			return nil, errors.New("engine: research job payload authorization_note is invalid")
-		}
-		p.AuthorizationNote = note
 		return &p, nil
 	case JobKindResearchSourceIndex:
 		var p ResearchSourceIndexPayload
@@ -488,8 +490,17 @@ func decodeAndValidateResearchJob(kind string, raw []byte) (any, error) {
 				required bool
 				maxLen   int
 			}{"environment", &p.Environment, false, 64},
+			struct {
+				field    string
+				value    *string
+				required bool
+				maxLen   int
+			}{"setup_hash", &p.SetupHash, false, 128},
 		); err != nil {
 			return nil, err
+		}
+		if p.SetupHash != "" && len(p.SetupHash) != 64 {
+			return nil, errors.New("engine: research job payload setup_hash is invalid")
 		}
 		for _, f := range []struct {
 			field string
@@ -501,6 +512,24 @@ func decodeAndValidateResearchJob(kind string, raw []byte) (any, error) {
 		}
 		if (p.ApprovalID == "") != (p.ApprovalHash == "") {
 			return nil, errors.New("engine: research job approval_id and approval_hash must be provided together")
+		}
+		if len(p.Approvals) > 8 {
+			return nil, errors.New("engine: research job payload has too many approvals")
+		}
+		for i := range p.Approvals {
+			if err := normalizeResearchJobApproval(&p.Approvals[i].ApprovalID, "approval_id"); err != nil {
+				return nil, err
+			}
+			if err := normalizeResearchJobApproval(&p.Approvals[i].ApprovalHash, "approval_hash"); err != nil {
+				return nil, err
+			}
+			if err := normalizeResearchJobApproval(&p.Approvals[i].ActionClass, "action_class"); err != nil {
+				return nil, err
+			}
+			p.Approvals[i].ActionClass = strings.ToLower(p.Approvals[i].ActionClass)
+			if p.Approvals[i].ApprovalID == "" || p.Approvals[i].ApprovalHash == "" {
+				return nil, errors.New("engine: research job approval_id and approval_hash must be provided together")
+			}
 		}
 		return &p, nil
 	case JobKindResearchReplicaProvision:
@@ -1074,9 +1103,20 @@ func (e *Engine) executeResearchSourceIngest(ctx context.Context, p ResearchSour
 		_ = e.appendResearchUnavailable(ctx, p.EngagementID, "", "git_clone", "cloner_unavailable")
 		return e.sanitizeResearchJobError(fmt.Errorf("%w: cloner_unavailable", research.ErrClonerUnavailable))
 	}
-	asset, err := e.Research.Ingest.IngestRepo(ctx, research.RepoRequest{
+	asset, err := e.Store.GetSourceAsset(ctx, p.SourceAssetID)
+	if err != nil {
+		return e.sanitizeResearchJobError(err)
+	}
+	if asset == nil || asset.EngagementID != p.EngagementID || asset.Kind != domain.SourceKindRepo {
+		return e.sanitizeResearchJobError(fmt.Errorf("%w: source asset outside engagement", research.ErrScopeDenied))
+	}
+	if strings.TrimSpace(asset.AuthorizationNote) == "" {
+		return e.sanitizeResearchJobError(fmt.Errorf("%w: source authorization_note missing", research.ErrEngagementNotAuthorized))
+	}
+	asset, err = e.Research.Ingest.IngestRepo(ctx, research.RepoRequest{
 		EngagementID: p.EngagementID, URL: p.RepoURL, Ref: p.Ref,
-		License: p.License, AuthorizationNote: p.AuthorizationNote,
+		License: p.License, AuthorizationNote: asset.AuthorizationNote,
+		AssetID: p.SourceAssetID,
 	})
 	if err != nil {
 		if errors.Is(err, research.ErrClonerUnavailable) || errors.Is(err, research.ErrToolUnavailable) {
@@ -1232,27 +1272,8 @@ func (e *Engine) blockFuzzCampaign(ctx context.Context, campaign *domain.FuzzCam
 	if campaign == nil || e.Store == nil {
 		return
 	}
-	now := e.now()
-	if campaign.Status == domain.FuzzCampaignStatusQueued || campaign.Status == domain.FuzzCampaignStatusRunning {
-		campaign.Status = domain.FuzzCampaignStatusFailed
-		campaign.Error = reason
-		campaign.UpdatedAt = now
-		campaign.EndedAt = &now
-		_ = e.Store.UpdateFuzzCampaign(context.WithoutCancel(ctx), *campaign)
-	}
-	payload, _ := json.Marshal(map[string]any{
-		"campaign_id": campaign.ID, "engagement_id": campaign.EngagementID,
-		"status": string(campaign.Status), "reason": reason,
-	})
-	var runPtr *string
-	if campaign.NodeID != "" {
-		// node id is not run id; run stays nil here.
-	}
-	_, _ = e.Store.AppendEvent(context.WithoutCancel(ctx), domain.Event{
-		RunID: runPtr, Ts: now, Kind: "fuzz_campaign_blocked",
-		ActorType: domain.EventActorSystem, ActorID: campaign.EngagementID,
-		NodeID: campaign.NodeID, PayloadJSON: string(payload),
-	})
+	runID := research.CampaignRunID(ctx, e.Store, campaign)
+	_ = research.BlockFuzzCampaignForCap(context.WithoutCancel(ctx), e.Store, campaign.ID, reason, runID, e.now())
 }
 
 func (e *Engine) executeFuzzCampaignJob(ctx context.Context, p FuzzCampaignJobPayload) error {
@@ -1265,7 +1286,13 @@ func (e *Engine) executeFuzzCampaignJob(ctx context.Context, p FuzzCampaignJobPa
 		return e.sanitizeResearchJobError(err)
 	}
 	engID := campaign.EngagementID
-	runID := p.RunID
+	runID, err := research.ResolveCampaignRunScope(ctx, e.Store, campaign)
+	if err != nil {
+		return e.sanitizeResearchJobError(err)
+	}
+	if strings.TrimSpace(p.RunID) != "" && strings.TrimSpace(p.RunID) != runID {
+		return e.sanitizeResearchJobError(fmt.Errorf("%w: fuzz campaign run does not match job payload", research.ErrScopeDenied))
+	}
 	nodeID := campaign.NodeID
 	if err := e.precheckResearchJobCaps(ctx, engID, runID, nodeID); err != nil {
 		if isResearchCapError(err) {
@@ -1302,14 +1329,11 @@ func (e *Engine) executeFuzzCampaignJob(ctx context.Context, p FuzzCampaignJobPa
 
 func (e *Engine) executeResearchExperimentRun(ctx context.Context, p ResearchExperimentRunPayload) error {
 	started := e.now()
-	if err := e.precheckResearchJobCaps(ctx, p.EngagementID, p.RunID, p.NodeID); err != nil {
-		if isResearchCapError(err) {
-			return e.handleResearchCapBlocked(ctx, p.EngagementID, p.RunID, p.NodeID, nil, err)
-		}
-		return e.sanitizeResearchJobError(err)
-	}
 	if e.Research.Differential == nil || e.Research.Hypothesis == nil {
 		return errors.New("engine: research experiment services are not configured")
+	}
+	if _, err := research.ValidateEngagementRunScope(ctx, e.Store, p.EngagementID, p.RunID); err != nil {
+		return e.sanitizeResearchJobError(err)
 	}
 	exp, err := research.GetExperiment(ctx, e.Store, p.ExperimentID)
 	if err != nil {
@@ -1318,18 +1342,52 @@ func (e *Engine) executeResearchExperimentRun(ctx context.Context, p ResearchExp
 	if exp == nil || exp.RunID != p.RunID {
 		return e.sanitizeResearchJobError(fmt.Errorf("%w: experiment outside run", research.ErrScopeDenied))
 	}
-	env := strings.TrimSpace(p.Environment)
+	if p.HypothesisID != "" && exp.HypothesisID != p.HypothesisID {
+		return e.sanitizeResearchJobError(fmt.Errorf("%w: experiment hypothesis mismatch", research.ErrScopeDenied))
+	}
+	expectedSetupHash, err := research.ExperimentSetupHash(exp.SetupJSON)
+	if err != nil {
+		return e.sanitizeResearchJobError(err)
+	}
+	if strings.TrimSpace(p.SetupHash) == "" || strings.TrimSpace(p.SetupHash) != expectedSetupHash {
+		return e.sanitizeResearchJobError(fmt.Errorf("%w: experiment job setup hash mismatch", store.ErrApprovalHashMismatch))
+	}
+	setupDoc, err := research.ParseExperimentSetupDocument(exp.SetupJSON)
+	if err != nil {
+		return e.sanitizeResearchJobError(err)
+	}
+	if err := research.ValidateExperimentSetupSpecSecrets(exp.SetupJSON); err != nil {
+		return e.sanitizeResearchJobError(err)
+	}
+	env := strings.ToLower(strings.TrimSpace(setupDoc.Environment))
+	if env == "" {
+		env = strings.ToLower(strings.TrimSpace(p.Environment))
+	} else if strings.TrimSpace(p.Environment) != "" && env != strings.ToLower(strings.TrimSpace(p.Environment)) {
+		return e.sanitizeResearchJobError(fmt.Errorf("%w: experiment job environment mismatch", store.ErrApprovalHashMismatch))
+	}
 	if env == "" {
 		env = string(domain.EnvironmentLab)
 		if eng, gerr := e.Store.GetEngagement(ctx, p.EngagementID); gerr == nil && eng != nil {
 			env = string(eng.Environment.Effective())
 		}
 	}
+	if err := e.precheckResearchJobCaps(ctx, p.EngagementID, p.RunID, p.NodeID); err != nil {
+		if isResearchCapError(err) {
+			return e.handleResearchCapBlocked(ctx, p.EngagementID, p.RunID, p.NodeID, nil, err)
+		}
+		return e.sanitizeResearchJobError(err)
+	}
+	consumedApprovals := append([]research.DifferentialApproval(nil), p.Approvals...)
+	if len(consumedApprovals) == 0 && strings.TrimSpace(p.ApprovalID) != "" && strings.TrimSpace(p.ApprovalHash) != "" {
+		consumedApprovals = append(consumedApprovals, research.DifferentialApproval{
+			ApprovalID: p.ApprovalID, ApprovalHash: p.ApprovalHash,
+		})
+	}
 	res, compareErr := e.Research.Differential.Compare(ctx, research.DifferentialRequest{
 		EngagementID: p.EngagementID, RunID: p.RunID, NodeID: exp.NodeID,
-		ExperimentID: exp.ID, Baseline: p.Baseline, Test: p.Test, Compare: p.Compare,
-		Environment: env, NonDestructive: p.NonDestructive,
-		ExperimentApprovalRef: p.ApprovalRef,
+		ExperimentID: exp.ID, Baseline: setupDoc.Baseline, Test: setupDoc.Test, Compare: setupDoc.Compare,
+		Environment: env, NonDestructive: setupDoc.NonDestructive,
+		ExperimentApprovalRef: p.ApprovalRef, ConsumedApprovals: consumedApprovals,
 	})
 	if compareErr != nil {
 		if isResearchCapError(compareErr) {
@@ -1658,17 +1716,24 @@ func (e *Engine) executeResearchCrashMinimize(ctx context.Context, p ResearchCra
 	if err != nil {
 		return e.sanitizeResearchJobError(err)
 	}
-	runID := ""
+	runID, err := research.ResolveCrashRunScope(ctx, e.Store, crash, campaign, "")
+	if err != nil {
+		return e.sanitizeResearchJobError(err)
+	}
 	nodeID := campaignsNodeID(campaign)
 	if err := e.precheckResearchJobCaps(ctx, crash.EngagementID, runID, nodeID); err != nil {
 		if isResearchCapError(err) {
-			return e.handleResearchCapBlocked(ctx, crash.EngagementID, runID, nodeID, nil, err)
+			return e.handleResearchCapBlocked(ctx, crash.EngagementID, runID, nodeID, func() {
+				e.blockFuzzCampaign(ctx, campaign, "cap_reached")
+			}, err)
 		}
 		return e.sanitizeResearchJobError(err)
 	}
 	if _, err := e.Research.Crash.Minimize(ctx, p.CrashID); err != nil {
 		if isResearchCapError(err) {
-			return e.handleResearchCapBlocked(ctx, crash.EngagementID, runID, nodeID, nil, err)
+			return e.handleResearchCapBlocked(ctx, crash.EngagementID, runID, nodeID, func() {
+				e.blockFuzzCampaign(ctx, campaign, "cap_reached")
+			}, err)
 		}
 		if errors.Is(err, research.ErrToolUnavailable) || errors.Is(err, research.ErrMinimizerFailed) {
 			_ = e.appendResearchUnavailable(ctx, crash.EngagementID, runID, "crash_minimize", researchToolReason(err))
@@ -1874,7 +1939,10 @@ func (e *Engine) ReconcileResearch(ctx context.Context) error {
 				}
 				marked := "stopped"
 				cleanupOK := false
-				if e.Research != nil && e.Research.OAST != nil && len(s.TokenEncrypted) > 0 {
+				if e.Research != nil && e.Research.OAST != nil {
+					// Always attempt provider Stop on stale sessions, including a
+					// crash between container Start and UpdateOASTSession where
+					// TokenEncrypted is still empty. Stop never requires the token.
 					if serr := e.Research.OAST.Stop(ctx, s.ID); serr != nil {
 						e.markOASTFailed(ctx, s.ID)
 						marked = "failed"

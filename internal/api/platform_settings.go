@@ -121,7 +121,22 @@ func redactJSONRaw(raw string, r *vault.Redactor) string {
 	if !json.Valid([]byte(trimmed)) {
 		return r.RedactString(trimmed)
 	}
-	safe, err := redactJSONWith(trimmed, r)
+	safe, err := vault.RedactJSON(trimmed, r)
+	if err != nil {
+		return r.RedactString(trimmed)
+	}
+	return safe
+}
+
+func redactJSONStrict(raw string, r *vault.Redactor) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "{}"
+	}
+	if !json.Valid([]byte(trimmed)) {
+		return r.RedactString(trimmed)
+	}
+	safe, err := vault.RedactJSONStrict(trimmed, r)
 	if err != nil {
 		return r.RedactString(trimmed)
 	}

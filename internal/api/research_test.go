@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"io"
 	"mime/multipart"
@@ -379,6 +380,55 @@ func (e *apiResearchEnv) seedIndexedSource(slug string, files map[string]string)
 	return reloaded
 }
 
+func (e *apiResearchEnv) seedCampaignAndCrash(campaignID, crashID, eventRunID string) (*domain.FuzzCampaign, *domain.FuzzCrash) {
+	e.t.Helper()
+	campaign := domain.FuzzCampaign{
+		ID: campaignID, EngagementID: e.engID, NodeID: "node-" + campaignID,
+		Engine: domain.FuzzEngineGoFuzz, Status: domain.FuzzCampaignStatusQueued,
+		BudgetJSON:   `{"fuzz_time_seconds":10,"cpus":1,"memory_bytes":67108864,"max_crashes":5,"max_input_bytes":1024}`,
+		CoverageJSON: "{}", CreatedAt: e.now, UpdatedAt: e.now,
+	}
+	require.NoError(e.t, e.st.CreateFuzzCampaign(e.ctx, campaign))
+	if eventRunID != "" {
+		payload, err := json.Marshal(map[string]any{
+			"campaign_id": campaignID, "engagement_id": e.engID, "run_id": eventRunID,
+		})
+		require.NoError(e.t, err)
+		run := eventRunID
+		_, err = e.st.AppendEvent(e.ctx, domain.Event{
+			RunID: &run, Ts: e.now, Kind: "fuzz_started",
+			ActorType: domain.EventActorSystem, ActorID: e.engID,
+			NodeID: campaign.NodeID, PayloadJSON: string(payload),
+		})
+		require.NoError(e.t, err)
+	}
+	art, err := e.arts.Put(e.ctx, "", "fuzz:manual:"+campaignID, domain.ArtifactUntrusted, "application/octet-stream", []byte("crash input"))
+	require.NoError(e.t, err)
+	crash := domain.FuzzCrash{
+		ID: crashID, CampaignID: campaignID, EngagementID: e.engID,
+		StackHash: strings.Repeat("a", 64), CrashInputArtifactID: art.ID,
+		TriageJSON: `{"fault_type":"crash","fault_class":"memory_corruption","summary":"heap overflow","frames":[]}`,
+		Status:     domain.FuzzCrashStatusNew, CreatedAt: e.now, UpdatedAt: e.now,
+	}
+	require.NoError(e.t, e.st.CreateFuzzCrash(e.ctx, crash))
+	return &campaign, &crash
+}
+
+func (e *apiResearchEnv) createForeignRun(engID, runID string) {
+	e.t.Helper()
+	require.NoError(e.t, e.st.CreateEngagement(e.ctx, domain.Engagement{
+		ID: engID, Name: "foreign engagement", Client: "lab", AuthorizedBy: "operator",
+		Status: domain.EngagementActive, Profile: domain.EngagementProfileResearch,
+		Environment: domain.EnvironmentLab, TestType: domain.TestWhitebox,
+		ValidFrom: e.now.Add(-time.Hour), ValidTo: e.now.Add(24 * time.Hour),
+		CreatedAt: e.now, UpdatedAt: e.now,
+	}))
+	require.NoError(e.t, e.st.CreateRun(e.ctx, domain.Run{
+		ID: runID, EngagementID: engID, Goal: "foreign run", Origin: domain.OriginAPI,
+		Status: domain.RunQueued, ModelRoutingJSON: "{}", CreatedAt: e.now,
+	}))
+}
+
 func (e *apiResearchEnv) postJSON(path string, body any) (*http.Response, []byte) {
 	e.t.Helper()
 	return doJSON(e.t, http.MethodPost, e.ts.URL+path, e.token, body)
@@ -427,6 +477,28 @@ func requireResearchStepUp(t *testing.T, data []byte, wantClass string) (string,
 	}
 	require.Contains(t, classes, wantClass, string(data))
 	return id, hash
+}
+
+func researchStepUpRequiredApprovals(t *testing.T, data []byte) []research.DifferentialApproval {
+	t.Helper()
+	var obj map[string]any
+	require.NoError(t, json.Unmarshal(data, &obj), string(data))
+	require.Equal(t, "step_up_required", obj["error"], string(data))
+	raw, ok := obj["required_approvals"].([]any)
+	require.True(t, ok, string(data))
+	out := make([]research.DifferentialApproval, 0, len(raw))
+	for _, item := range raw {
+		m, ok := item.(map[string]any)
+		require.True(t, ok, string(data))
+		class, _ := m["action_class"].(string)
+		id, _ := m["approval_id"].(string)
+		hash, _ := m["approval_hash"].(string)
+		require.NotEmpty(t, class, string(data))
+		require.NotEmpty(t, id, string(data))
+		require.NotEmpty(t, hash, string(data))
+		out = append(out, research.DifferentialApproval{ActionClass: class, ApprovalID: id, ApprovalHash: hash})
+	}
+	return out
 }
 
 func (e *apiResearchEnv) eventPayloads() []string {
@@ -660,6 +732,16 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 		require.NotEmpty(t, jobID)
 		ingestJobs := env.enq.byKind(engine.JobKindResearchSourceIngest)
 		require.Len(t, ingestJobs, 1)
+		require.NotContains(t, string(ingestJobs[0].Payload), authNote)
+		require.NotContains(t, string(ingestJobs[0].Payload), "authorization_note")
+		var ingestPayload map[string]any
+		require.NoError(t, json.Unmarshal(ingestJobs[0].Payload, &ingestPayload))
+		ingestAssetID, _ := ingestPayload["source_asset_id"].(string)
+		require.NotEmpty(t, ingestAssetID)
+		var storedNote string
+		require.NoError(t, env.st.DB().QueryRowContext(env.ctx, `SELECT authorization_note FROM source_assets WHERE id=?`, ingestAssetID).Scan(&storedNote))
+		require.Equal(t, authNote, storedNote)
+		env.assertNoSentinelsInEvents(authNote)
 		require.NotContains(t, string(data), authNote)
 		// Disallowed repository fails closed without enqueueing.
 		before := env.enq.count()
@@ -773,6 +855,123 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 		obj := decodeObject(t, data)
 		require.NotEmpty(t, obj["id"])
 		require.NotEmpty(t, obj["diff_sha256"])
+		require.Contains(t, string(data), "advisory")
+
+		// Patch provenance is recursively key-aware redacted before DB/API/event
+		// persistence; safe metadata and exact vault secrets are handled too.
+		env.redactor.AddSecret("EXACT-PATCH-SECRET-999")
+		provObj := map[string]any{
+			"license":                "MIT",
+			"provenance":             `{"password":"hunter2-provenance","api_key":"sk-live-provenance-1234"}`,
+			"note":                   "EXACT-PATCH-SECRET-999",
+			"sk-key-sentinel-123456": "secret-shaped-key-value",
+		}
+		provRaw, err := json.Marshal(provObj)
+		require.NoError(t, err)
+		secretDiff := "--- a/src/app.c\n+++ b/src/app.c\n@@ -1,1 +1,1 @@\n-int z;\n+int q;\n"
+		resp, data = env.postJSON("/api/v1/research/patches", map[string]any{
+			"cve_id": "CVE-2026-0002", "title": "redacted provenance", "license": "MIT",
+			"provenance": string(provRaw), "diff": secretDiff,
+		})
+		require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+		secretObj := decodeObject(t, data)
+		secretPatchID, _ := secretObj["id"].(string)
+		require.NotEmpty(t, secretPatchID)
+		for _, sentinel := range []string{"hunter2-provenance", "sk-live-provenance-1234", "EXACT-PATCH-SECRET-999", "sk-key-sentinel-123456", `"password"`, `"api_key"`} {
+			require.NotContains(t, string(data), sentinel)
+		}
+		require.Contains(t, string(data), "MIT")
+		var storedProv string
+		require.NoError(t, env.st.DB().QueryRowContext(env.ctx, `SELECT provenance_json FROM kb_patches WHERE id=?`, secretPatchID).Scan(&storedProv))
+		for _, sentinel := range []string{"hunter2-provenance", "sk-live-provenance-1234", "EXACT-PATCH-SECRET-999", "sk-key-sentinel-123456", `"password"`, `"api_key"`} {
+			require.NotContains(t, storedProv, sentinel)
+		}
+		require.Contains(t, storedProv, "MIT")
+		resp, data = env.get("/api/v1/research/patches?limit=10")
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+		for _, sentinel := range []string{"hunter2-provenance", "sk-live-provenance-1234", "EXACT-PATCH-SECRET-999", "sk-key-sentinel-123456"} {
+			require.NotContains(t, string(data), sentinel)
+		}
+		resp, data = env.get("/api/v1/research/patches?query=redacted")
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+		for _, sentinel := range []string{"hunter2-provenance", "sk-live-provenance-1234", "EXACT-PATCH-SECRET-999", "sk-key-sentinel-123456"} {
+			require.NotContains(t, string(data), sentinel)
+		}
+		env.assertNoSentinelsInEvents("hunter2-provenance", "sk-live-provenance-1234", "EXACT-PATCH-SECRET-999", "sk-key-sentinel-123456")
+	})
+
+	t.Run("source_static_scan_patch_variants_and_diff", func(t *testing.T) {
+		env := newResearchAPIEnv(t, researchAPIEnvOptions{})
+		assetA := env.seedIndexedSource("diff-a", map[string]string{
+			"src/app.go": "package fixture\nfunc Run() int { return 1 }\n",
+		})
+		assetB := env.seedIndexedSource("diff-b", map[string]string{
+			"src/app.go": "package fixture\nfunc Run() int { return 2 }\n",
+		})
+		// Static scan enqueues a job on an indexed source.
+		resp, data := env.postJSON("/api/v1/sources/"+assetA.ID+"/static-scan", map[string]any{"analyzer": "builtin"})
+		require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+		require.Len(t, env.enq.byKind(engine.JobKindResearchStaticScan), 1)
+		// Diff between two same-engagement indexed sources.
+		resp, data = env.postJSON("/api/v1/sources/"+assetA.ID+"/diff", map[string]any{
+			"from_source_id": assetA.ID, "to_source_id": assetB.ID, "path": "src/app.go",
+		})
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+		require.Contains(t, string(data), "src/app.go")
+		// Static scan rejects unknown analyzer without enqueueing.
+		beforeStatic := env.enq.count()
+		resp, data = env.postJSON("/api/v1/sources/"+assetA.ID+"/static-scan", map[string]any{"analyzer": "unknown"})
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+		require.Equal(t, beforeStatic, env.enq.count())
+
+		// Strict policy forces a source_patch_variant approval; invalid foreign
+		// scope must be rejected before the approval is consumed.
+		strictEnv := newResearchAPIEnv(t, researchAPIEnvOptions{})
+		require.NoError(t, strictEnv.st.UpsertEngagementPolicy(strictEnv.ctx, domain.EngagementPolicy{
+			EngagementID: strictEnv.engID, ApprovalMode: domain.ApprovalModeStrict,
+			CapsJSON:                `{"max_actions":100,"max_hosts":100,"max_accounts":100,"max_sessions":100,"max_vms":100,"max_cloud_resources":100}`,
+			AllowedCapabilitiesJSON: `[]`, UpdatedAt: strictEnv.now,
+		}))
+		srcAsset := strictEnv.seedIndexedSource("variant-a", map[string]string{
+			"src/app.c": "int main(void) { return 1; }\n",
+		})
+		strictEnv.createForeignRun("eng-foreign-variant", "run-foreign-variant")
+		foreignAsset := domain.SourceAsset{
+			ID: "asset-foreign-variant", EngagementID: "eng-foreign-variant", Kind: domain.SourceKindArchive,
+			URI: "archive:foreign.zip", License: "MIT", Status: domain.SourceStatusIndexed,
+			MetadataJSON: "{}", CreatedAt: strictEnv.now, UpdatedAt: strictEnv.now,
+		}
+		require.NoError(t, strictEnv.st.CreateSourceAsset(strictEnv.ctx, foreignAsset))
+		diff := "--- a/src/app.c\n+++ b/src/app.c\n@@ -1,1 +1,1 @@\n-int x;\n+int y;\n"
+		resp, data = strictEnv.postJSON("/api/v1/research/patches", map[string]any{
+			"cve_id": "CVE-2026-9001", "title": "variant patch", "license": "MIT",
+			"provenance": `{"source":"advisory"}`, "diff": diff,
+		})
+		require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+		patchID, _ := decodeObject(t, data)["id"].(string)
+		require.NotEmpty(t, patchID)
+		validBody := map[string]any{"patch_id": patchID, "source_asset_ids": []string{srcAsset.ID}}
+		resp, data = strictEnv.postJSON("/api/v1/sources/"+srcAsset.ID+"/patch-variants", validBody)
+		require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+		approvalID, approvalHash := requireResearchStepUp(t, data, "source_patch_variant")
+		strictEnv.approve(approvalID)
+		foreignBody := map[string]any{
+			"patch_id": patchID, "source_asset_ids": []string{srcAsset.ID, foreignAsset.ID},
+			"approval_id": approvalID, "approval_hash": approvalHash,
+		}
+		resp, data = strictEnv.postJSON("/api/v1/sources/"+srcAsset.ID+"/patch-variants", foreignBody)
+		require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+		require.Equal(t, "scope_denied", errorCode(t, data))
+		apr, err := strictEnv.st.GetApproval(strictEnv.ctx, approvalID)
+		require.NoError(t, err)
+		require.True(t, apr.ConsumedAt.IsZero(), "cross-engagement variant request must not burn approval")
+		validBody["approval_id"] = approvalID
+		validBody["approval_hash"] = approvalHash
+		resp, data = strictEnv.postJSON("/api/v1/sources/"+srcAsset.ID+"/patch-variants", validBody)
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+		apr, err = strictEnv.st.GetApproval(strictEnv.ctx, approvalID)
+		require.NoError(t, err)
+		require.False(t, apr.ConsumedAt.IsZero())
 	})
 
 	t.Run("fuzz_harness_campaign_approval_and_crash_convert", func(t *testing.T) {
@@ -863,6 +1062,11 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 			TriageJSON: `{"fault_type":"crash","fault_class":"memory_corruption","summary":"heap overflow","frames":[]}`,
 			Status:     domain.FuzzCrashStatusNew, CreatedAt: env.now, UpdatedAt: env.now,
 		}))
+		beforeMin := env.enq.count()
+		resp, data = env.postJSON("/api/v1/fuzz-crashes/crash-api-1/minimize", map[string]any{})
+		require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+		require.Equal(t, beforeMin+1, env.enq.count())
+		require.Len(t, env.enq.byKind(engine.JobKindResearchCrashMinimize), 1)
 		resp, data = env.postJSON("/api/v1/fuzz-crashes/crash-api-1/convert", map[string]any{
 			"title": "API crash candidate", "severity": "high", "confidence": 0.8, "run_id": env.runID,
 		})
@@ -896,15 +1100,22 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 		before := env.enq.count()
 		resp, data := env.postJSON("/api/v1/research/experiments", body)
 		require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
-		approvalID, approvalHash := requireResearchStepUp(t, data, "experiment_run")
+		required := researchStepUpRequiredApprovals(t, data)
+		require.Len(t, required, 2)
+		classes := []string{}
+		for _, need := range required {
+			classes = append(classes, need.ActionClass)
+		}
+		require.ElementsMatch(t, []string{"experiment_run", "live_verification"}, classes)
 		require.Equal(t, before, env.enq.count())
 		exps, err := env.st.ListExperimentsByRun(env.ctx, env.runID)
 		require.NoError(t, err)
 		require.Empty(t, exps)
 
-		env.approve(approvalID)
-		body["approval_id"] = approvalID
-		body["approval_hash"] = approvalHash
+		for _, need := range required {
+			env.approve(need.ApprovalID)
+		}
+		body["approvals"] = required
 		resp, data = env.postJSON("/api/v1/research/experiments", body)
 		require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
 		accepted := decodeObject(t, data)
@@ -916,9 +1127,21 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 		var expPayload map[string]any
 		require.NoError(t, json.Unmarshal(expJobs[0].Payload, &expPayload))
 		require.Equal(t, "experiment:"+expID, expPayload["approval_ref"])
+		require.Len(t, expPayload["setup_hash"], 64)
+		require.NotContains(t, string(expJobs[0].Payload), "baseline")
+		require.NotContains(t, string(expJobs[0].Payload), "test")
+		require.NotContains(t, string(expJobs[0].Payload), "authorization")
+		require.NotContains(t, string(expJobs[0].Payload), "hunter2")
 		storedExp, err := research.GetExperiment(env.ctx, env.st, expID)
 		require.NoError(t, err)
 		require.Equal(t, domain.ExperimentStatusPending, storedExp.Status)
+		// Both approvals are consumed on the experiment ref.
+		for _, need := range required {
+			apr, aerr := env.st.GetApproval(env.ctx, need.ApprovalID)
+			require.NoError(t, aerr)
+			require.False(t, apr.ConsumedAt.IsZero())
+			require.Equal(t, "experiment:"+expID, apr.ConsumedRef)
+		}
 		// Replay rejected.
 		resp, data = env.postJSON("/api/v1/research/experiments", body)
 		require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
@@ -927,7 +1150,47 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 		resp, data = env.get("/api/v1/research/experiments?run_id=" + env.runID)
 		require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 
-		// Destructive method in lab still forces explicit step-up.
+		// Raw secret-bearing headers/body are rejected before setup/job/event
+		// persistence.
+		secretEnv := newResearchAPIEnv(t, researchAPIEnvOptions{Environment: domain.EnvironmentLab})
+		secretHyp, err := secretEnv.services.Hypothesis.CreateHypothesis(secretEnv.ctx, research.HypothesisRequest{
+			EngagementID: secretEnv.engID, RunID: secretEnv.runID, Title: "secret hypothesis",
+		})
+		require.NoError(t, err)
+		secretBodies := []map[string]any{
+			{
+				"engagement_id": secretEnv.engID, "run_id": secretEnv.runID, "hypothesis_id": secretHyp.ID,
+				"environment": "lab", "non_destructive": true,
+				"baseline": map[string]any{"method": "GET", "url": "https://example.com/baseline", "headers": map[string]string{"Authorization": "Bearer sk-secret-header-12345678"}},
+				"test":     map[string]any{"method": "GET", "url": "https://example.com/test"},
+				"compare":  map[string]any{"status": true},
+			},
+			{
+				"engagement_id": secretEnv.engID, "run_id": secretEnv.runID, "hypothesis_id": secretHyp.ID,
+				"environment": "lab", "non_destructive": true,
+				"baseline": map[string]any{"method": "POST", "url": "https://example.com/baseline", "body": base64.StdEncoding.EncodeToString([]byte(`{"password":"hunter2-secret-body"}`))},
+				"test":     map[string]any{"method": "GET", "url": "https://example.com/test"},
+				"compare":  map[string]any{"status": true},
+			},
+		}
+		for _, secretBody := range secretBodies {
+			resp, data = secretEnv.postJSON("/api/v1/research/experiments", secretBody)
+			require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+			require.Equal(t, "bad_request", errorCode(t, data))
+			require.NotContains(t, string(data), "sk-secret-header-12345678")
+			require.NotContains(t, string(data), "hunter2-secret-body")
+		}
+		require.Empty(t, secretEnv.enq.snapshot())
+		exps, err = secretEnv.st.ListExperimentsByRun(secretEnv.ctx, secretEnv.runID)
+		require.NoError(t, err)
+		require.Empty(t, exps)
+		secretEnv.assertNoSentinelsInEvents("sk-secret-header-12345678", "hunter2-secret-body")
+		var dbSecretCount int
+		require.NoError(t, secretEnv.st.DB().QueryRowContext(secretEnv.ctx,
+			`SELECT COUNT(*) FROM experiments WHERE setup_json LIKE '%sk-secret-header%' OR setup_json LIKE '%hunter2-secret-body%'`).Scan(&dbSecretCount))
+		require.Zero(t, dbSecretCount)
+
+		// Destructive method in lab still forces explicit destructive step-up.
 		labEnv := newResearchAPIEnv(t, researchAPIEnvOptions{Environment: domain.EnvironmentLab})
 		labHyp, err := labEnv.services.Hypothesis.CreateHypothesis(labEnv.ctx, research.HypothesisRequest{
 			EngagementID: labEnv.engID, RunID: labEnv.runID, Title: "destructive lab hypothesis",
@@ -942,11 +1205,13 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 		}
 		resp, data = labEnv.postJSON("/api/v1/research/experiments", labBody)
 		require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
-		destructiveID, destructiveHash := requireResearchStepUp(t, data, "destructive")
+		labRequired := researchStepUpRequiredApprovals(t, data)
+		require.Len(t, labRequired, 1)
+		require.Equal(t, "destructive", labRequired[0].ActionClass)
 		require.Empty(t, labEnv.enq.snapshot())
-		labEnv.approve(destructiveID)
-		labBody["approval_id"] = destructiveID
-		labBody["approval_hash"] = destructiveHash
+		labEnv.approve(labRequired[0].ApprovalID)
+		labBody["approval_id"] = labRequired[0].ApprovalID
+		labBody["approval_hash"] = labRequired[0].ApprovalHash
 		resp, data = labEnv.postJSON("/api/v1/research/experiments", labBody)
 		require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
 		require.Len(t, labEnv.enq.byKind(engine.JobKindResearchExperimentRun), 1)
@@ -996,6 +1261,11 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 		require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
 		require.Equal(t, "approval_consumed", errorCode(t, data))
 		require.Equal(t, before+1, env.enq.count())
+		// Replica stop enqueues one stop job.
+		resp, data = env.postJSON("/api/v1/research/replicas/"+replicaID+"/stop", map[string]any{})
+		require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+		require.Equal(t, before+2, env.enq.count())
+		require.Len(t, env.enq.byKind(engine.JobKindResearchReplicaStop), 1)
 	})
 
 	t.Run("oast_approval_and_masking", func(t *testing.T) {
@@ -1076,6 +1346,29 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 		require.NoError(t, json.Unmarshal(data, &interResp))
 		require.Len(t, interResp.Data, 1)
 		require.Equal(t, "untrusted", interResp.Data[0]["trust"])
+
+		// Missing built-in provider URL fails at API preflight before approval,
+		// session row, or job enqueue.
+		badURL := newResearchAPIEnv(t, researchAPIEnvOptions{})
+		badURL.services.OAST.Provider = nil
+		badURL.services.OAST.Runner = nil
+		badURL.services.OAST.Config.ServerBaseURL = ""
+		resp, data = badURL.postJSON("/api/v1/research/oast/sessions", map[string]any{
+			"engagement_id": badURL.engID, "run_id": badURL.runID, "ttl_minutes": 5,
+		})
+		require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+		require.Equal(t, "tool_unavailable", errorCode(t, data))
+		require.Empty(t, badURL.enq.snapshot())
+		sessions, err = badURL.st.ListOASTSessionsByEngagement(badURL.ctx, badURL.engID)
+		require.NoError(t, err)
+		require.Empty(t, sessions)
+		approvalsList, err := badURL.st.ListApprovals(badURL.ctx, "", badURL.engID)
+		require.NoError(t, err)
+		require.Empty(t, approvalsList)
+		require.True(t, badURL.hasEventKind("research_tool_unavailable"))
+		for _, evPayload := range badURL.eventPayloads() {
+			require.NotContains(t, evPayload, "token")
+		}
 	})
 
 	t.Run("verify_and_cve_candidate_approval_flow", func(t *testing.T) {
@@ -1116,6 +1409,179 @@ func TestResearchAPIsValidationApprovalCapsMaskingAudit(t *testing.T) {
 		resp, data = env.postJSON("/api/v1/research/findings/"+finding.ID+"/cve-candidate", map[string]any{})
 		require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
 		require.Len(t, env.enq.byKind(engine.JobKindResearchCVECandidate), 1)
+	})
+
+	t.Run("fuzz_run_scope_autoallow_stop_and_unexpected_approval", func(t *testing.T) {
+		env := newResearchAPIEnv(t, researchAPIEnvOptions{
+			Environment: domain.EnvironmentLab,
+			RulesJSON:   `[{"id":"auto-fuzz","action_class":"fuzz_run","decision":"auto_allow"}]`,
+		})
+		asset := env.indexedGoSource("fuzz-scope-src")
+		resp, data := env.postJSON("/api/v1/fuzz-harnesses", map[string]any{
+			"engagement_id": env.engID, "source_asset_id": asset.ID, "entrypoint": "Parse", "engine": "go_fuzz",
+		})
+		require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+		harnessID, _ := decodeObject(t, data)["artifact_id"].(string)
+		require.NotEmpty(t, harnessID)
+		body := map[string]any{
+			"engagement_id": env.engID, "run_id": env.runID, "node_id": "node-fuzz-scope",
+			"target_source_id": asset.ID, "harness_artifact_id": harnessID, "engine": "go_fuzz",
+			"budget": map[string]any{
+				"fuzz_time_seconds": 10, "cpus": 1, "memory_bytes": 64 << 20,
+				"max_crashes": 2, "max_input_bytes": 1024,
+			},
+		}
+		before := env.enq.count()
+		// Auto-allow rejects unexpected client approval credentials instead of
+		// enqueueing a job that fails later.
+		unexpected := map[string]any{}
+		for k, v := range body {
+			unexpected[k] = v
+		}
+		unexpected["approval_id"] = "approval-unexpected"
+		unexpected["approval_hash"] = strings.Repeat("a", 64)
+		resp, data = env.postJSON("/api/v1/fuzz-campaigns", unexpected)
+		require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+		require.Equal(t, "approval_invalid", errorCode(t, data))
+		require.Equal(t, before, env.enq.count())
+		campaigns, err := env.st.ListFuzzCampaignsByEngagement(env.ctx, env.engID)
+		require.NoError(t, err)
+		require.Empty(t, campaigns)
+
+		// Foreign and missing run scope are rejected before campaign/event/job.
+		env.createForeignRun("eng-foreign-fuzz", "run-foreign-fuzz")
+		for _, badRun := range []string{"run-foreign-fuzz", "run-missing-fuzz"} {
+			foreign := map[string]any{}
+			for k, v := range body {
+				foreign[k] = v
+			}
+			foreign["run_id"] = badRun
+			resp, data = env.postJSON("/api/v1/fuzz-campaigns", foreign)
+			require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+			require.Equal(t, "scope_denied", errorCode(t, data))
+			require.Equal(t, before, env.enq.count())
+		}
+		campaigns, err = env.st.ListFuzzCampaignsByEngagement(env.ctx, env.engID)
+		require.NoError(t, err)
+		require.Empty(t, campaigns)
+		for _, ev := range env.eventPayloads() {
+			require.NotContains(t, ev, "run-foreign-fuzz")
+		}
+
+		// Auto-allow valid campaign queues and stop transitions cleanly.
+		resp, data = env.postJSON("/api/v1/fuzz-campaigns", body)
+		require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+		accepted := decodeObject(t, data)
+		campaignID, _ := accepted["campaign_id"].(string)
+		require.NotEmpty(t, campaignID)
+		require.Equal(t, before+1, env.enq.count())
+		resp, data = env.postJSON("/api/v1/fuzz-campaigns/"+campaignID+"/stop", map[string]any{})
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+		stopped := decodeObject(t, data)
+		require.Equal(t, "stopped", stopped["status"])
+		require.True(t, env.hasEventKind("fuzz_stopped"))
+	})
+
+	t.Run("crash_run_scope_and_run_scoped_caps", func(t *testing.T) {
+		// Foreign/missing draft run IDs are rejected without finding/event.
+		env := newResearchAPIEnv(t, researchAPIEnvOptions{})
+		env.seedCampaignAndCrash("camp-scope", "crash-scope", env.runID)
+		env.createForeignRun("eng-foreign-crash-api", "run-foreign-crash-api")
+		for _, badRun := range []string{"run-foreign-crash-api", "run-missing-crash-api"} {
+			resp, data := env.postJSON("/api/v1/fuzz-crashes/crash-scope/convert", map[string]any{
+				"title": "bad run", "severity": "high", "confidence": 0.5, "run_id": badRun,
+			})
+			require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+			require.Equal(t, "scope_denied", errorCode(t, data))
+		}
+		var findingsCount int
+		require.NoError(t, env.st.DB().QueryRowContext(env.ctx, `SELECT COUNT(*) FROM findings`).Scan(&findingsCount))
+		require.Zero(t, findingsCount)
+		var candidateEventCount int
+		require.NoError(t, env.st.DB().QueryRowContext(env.ctx, `SELECT COUNT(*) FROM events WHERE kind='finding_candidate' AND actor_id=?`, env.engID).Scan(&candidateEventCount))
+		require.Zero(t, candidateEventCount)
+		// Same-engagement run passes.
+		resp, data := env.postJSON("/api/v1/fuzz-crashes/crash-scope/convert", map[string]any{
+			"title": "good run", "severity": "high", "confidence": 0.5, "run_id": env.runID,
+		})
+		require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+		// Campaign without a resolvable run scope is rejected before minimize.
+		missingEnv := newResearchAPIEnv(t, researchAPIEnvOptions{})
+		missingEnv.seedCampaignAndCrash("camp-no-run", "crash-no-run", "")
+		beforeMissing := missingEnv.enq.count()
+		resp, data = missingEnv.postJSON("/api/v1/fuzz-crashes/crash-no-run/minimize", map[string]any{})
+		require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+		require.Equal(t, "scope_denied", errorCode(t, data))
+		require.Equal(t, beforeMissing, missingEnv.enq.count())
+		resp, data = missingEnv.postJSON("/api/v1/fuzz-crashes/crash-no-run/convert", map[string]any{
+			"title": "no run", "severity": "high", "confidence": 0.5,
+		})
+		require.Equal(t, http.StatusForbidden, resp.StatusCode, string(data))
+		require.Equal(t, "scope_denied", errorCode(t, data))
+
+		metrics := []string{
+			domain.CapMetricActions, domain.CapMetricTimeBox,
+			domain.CapMetricCloudResource, domain.CapMetricTokens,
+		}
+		for _, metric := range metrics {
+			capsMap := map[string]any{
+				"max_actions": 100, "max_hosts": 100, "max_accounts": 100,
+				"max_sessions": 100, "max_vms": 100, "max_cloud_resources": 100,
+				"time_box_minutes": 100, "max_tokens": 100,
+			}
+			switch metric {
+			case domain.CapMetricActions:
+				capsMap["max_actions"] = 1
+			case domain.CapMetricTimeBox:
+				capsMap["time_box_minutes"] = 1
+			case domain.CapMetricCloudResource:
+				capsMap["max_cloud_resources"] = 1
+			case domain.CapMetricTokens:
+				capsMap["max_tokens"] = 1
+			}
+			capsRaw, err := json.Marshal(capsMap)
+			require.NoError(t, err)
+			for _, op := range []string{"minimize", "convert"} {
+				capEnv := newResearchAPIEnv(t, researchAPIEnvOptions{CapsJSON: string(capsRaw)})
+				campaign, _ := capEnv.seedCampaignAndCrash("camp-cap-"+metric+"-"+op, "crash-cap-"+metric+"-"+op, capEnv.runID)
+				if metric == domain.CapMetricTokens {
+					_, err = capEnv.st.InsertUsage(capEnv.ctx, domain.UsageRecord{
+						RunID: capEnv.runID, ProviderProfileID: "p", Protocol: domain.ProtocolOpenAIChat,
+						Model: "m", TotalTokens: 1, CreatedAt: capEnv.now,
+					})
+					require.NoError(t, err)
+				} else {
+					_, err = capEnv.st.IncrementCapCounter(capEnv.ctx, capEnv.engID, capEnv.runID, metric, 1, 0, capEnv.now)
+					require.NoError(t, err)
+				}
+				beforeCapJobs := capEnv.enq.count()
+				var resp *http.Response
+				var data []byte
+				if op == "minimize" {
+					resp, data = capEnv.postJSON("/api/v1/fuzz-crashes/crash-cap-"+metric+"-"+op+"/minimize", map[string]any{})
+				} else {
+					resp, data = capEnv.postJSON("/api/v1/fuzz-crashes/crash-cap-"+metric+"-"+op+"/convert", map[string]any{
+						"title": "cap convert", "severity": "high", "confidence": 0.5,
+					})
+				}
+				require.Equal(t, http.StatusConflict, resp.StatusCode, string(data), metric+"/"+op)
+				capObj := decodeObject(t, data)
+				require.Equal(t, "cap_reached", capObj["error"], metric+"/"+op)
+				require.Equal(t, beforeCapJobs, capEnv.enq.count(), metric+"/"+op)
+				run, rerr := capEnv.st.GetRun(capEnv.ctx, capEnv.runID)
+				require.NoError(t, rerr)
+				require.Equal(t, domain.RunPaused, run.Status, metric+"/"+op)
+				blocked, berr := capEnv.st.GetFuzzCampaign(capEnv.ctx, "camp-cap-"+metric+"-"+op)
+				require.NoError(t, berr)
+				require.Equal(t, domain.FuzzCampaignStatusFailed, blocked.Status, metric+"/"+op)
+				require.Equal(t, "cap_reached", blocked.Error, metric+"/"+op)
+				require.True(t, capEnv.hasEventKind("cap_reached"), metric+"/"+op)
+				require.True(t, capEnv.hasEventKind("fuzz_campaign_blocked"), metric+"/"+op)
+				require.False(t, capEnv.hasEventKind("finding_candidate"), metric+"/"+op)
+				require.Empty(t, capEnv.enq.snapshot(), metric+"/"+op)
+				require.NotNil(t, campaign)
+			}
+		}
 	})
 
 	t.Run("caps_exhausted_no_side_effect", func(t *testing.T) {
