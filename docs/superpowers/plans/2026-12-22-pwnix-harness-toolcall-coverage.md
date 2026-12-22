@@ -1,6 +1,6 @@
 # Pwnix Harness Tool-Call Coverage & Control Addendum
 
-> **Status: IN PROGRESS — H1, H8 DONE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 2 done / 8 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 186 done / 131 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
+> **Status: IN PROGRESS — H1, H5, H8 DONE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 3 done / 7 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 187 done / 130 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
 >
 > **Constraint:** authorized pentest/red-team harness only. All tool calls flow through existing policy/scope/approval/caps/rate/L3/ATEC/redaction/cleanup invariants; no secrets in schemas/results/events/traces; no ARTEX code/deps. Never duplicate existing registries/routes/tables/types (`toolcatalog`, M6 `InternalToolSpec`, existing `/api/v1/tools`, GA `list_tools`, U3/U4/U5/U8/V4/V5 surfaces); extend/adapt them. Never edit applied migrations; one allocator at a time; no migration by default (explicit approval if a durable field/table is proven necessary).
 
@@ -125,6 +125,9 @@ func BuildToolMatrix(st *store.Store, engagement *domain.Engagement, policy doma
 
 ### Task H5: U4/V4/V5 coverage audit + declarative operator-only matrix
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged `main` `463b4e4` (branch `task/h5-toolmatrix-audit`: `fb14be3`+fix `f069ff2`, rebased on `6c5faa2`; reviewer `ses_d614ea62effeBYJsDgfAYtoxAg` blocker fixed: exhaustive operator-only route matrix 161 routes/135 non-GET + router audit 282 total/138 non-GET/135 operator-only/3 allowlist, planner tool_intent operator-only reject, PoC FindingID recheck). U4 safe read tools `report_status`/`poc_package_status`, V5 six-tool parity preserved (`crypto_sweep_execute` OperatorOnly=false/PlannerSelectable=false/RequiresApproval=true/critical/exploit), operator-only denial normal+approved before side effects; targeted/package/build/full suite pass; no migration/context/ARTEX changes.**
+
+
 **Files:** Modify `internal/engine/tool_matrix.go` adapters/source registration as needed; create `internal/engine/tool_matrix_audit_test.go`; audit existing U4/V4/V5 tool registrations (no behavior changes except missing safe tools specified below if needed); tests.
 
 - Use H1 `ToolMatrix` concrete type/registry (no second ToolMatrix). Audit exact current names: U4 report/PoC (`report_render`/request_report/poc_runner/status APIs), V4 REA internal tools/platform manifests, V5 six `crypto_*` tools + supervisor `request_crypto_proof`/`crypto_proof_status`; list supervisor/assistant/V3 proposal tools; verify every agent-callable tool has roles/schema/risk/approval/operator flags; add missing safe worker read tools only if concrete gap (e.g. safe report status/PoC package status reads) with strict schema/roles; never add operator-only action tools.
@@ -179,6 +182,6 @@ type ApprovalGrant struct { ApprovalID, ApprovalHash, Kind, RunID, NodeID string
 
 ## 5. Counts / tracking
 
-- H1–H10 = 10 tasks outside 299 baseline (2 done / 8 remaining; H1 `3e03eec`, H8 merged).
-- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 186 done / 131 remaining** (ARTEX P2 6 tasks separate; P3 optional).
+- H1–H10 = 10 tasks outside 299 baseline (3 done / 7 remaining; H1 `3e03eec`, H5 `463b4e4`, H8 `2fd8c27`).
+- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 187 done / 130 remaining** (ARTEX P2 6 tasks separate; P3 optional).
 - Execution order: `... U5 → U8 (1–9) → H1–H10 → A1–A8 → U6 → Production Hardening ...`; A3 depends on H5; A1 may start once U8 Task 6 `internal/chaingraph` contract lands.
