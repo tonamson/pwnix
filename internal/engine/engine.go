@@ -35,6 +35,7 @@ import (
 	"pwnix/internal/inteltools"
 	"pwnix/internal/kbtools"
 	"pwnix/internal/labservice"
+	"pwnix/internal/notify"
 	"pwnix/internal/oast"
 	"pwnix/internal/playbooks"
 	"pwnix/internal/poc"
@@ -235,9 +236,15 @@ type Config struct {
 	// LabRuntime is the runtime provider used by lab replay jobs. Nil falls
 	// back to LabService.Runtime and then Runtimes["dind"]/["lab"].
 	LabRuntime RuntimeProvider
-	// Notifier dispatches campaign triggers (campaign.NotifyService in
+	// CampaignNotifier dispatches campaign triggers (campaign.NotifyService in
 	// production). Nil persists triggers without delivery.
-	Notifier campaign.Notifier
+	CampaignNotifier campaign.Notifier
+	// Notifier is the V2 U8 notification channel service used by the
+	// notify_finding job handler. Nil skips notification jobs.
+	Notifier *notify.Service
+	// Sleep optionally overrides retry backoff waits for notification jobs.
+	// Nil uses a context-aware timer.
+	Sleep func(ctx context.Context, d time.Duration) error
 	// LabInteractions optionally provides actual lab victim interaction
 	// callbacks; nil falls back to a runtime implementing LabInteractionSource.
 	LabInteractions LabInteractionSource
@@ -380,8 +387,13 @@ type Engine struct {
 	LabService *LabService
 	// LabRuntime is the runtime provider used by lab replay jobs.
 	LabRuntime RuntimeProvider
-	// Notifier dispatches campaign triggers.
-	Notifier campaign.Notifier
+	// CampaignNotifier dispatches campaign triggers.
+	CampaignNotifier campaign.Notifier
+	// Notifier is the V2 U8 notification channel service used by the
+	// notify_finding job handler.
+	Notifier *notify.Service
+	// Sleep optionally overrides retry backoff waits for notification jobs.
+	Sleep func(ctx context.Context, d time.Duration) error
 	// LabInteractions optionally provides actual lab interaction callbacks.
 	LabInteractions LabInteractionSource
 	// LabSourceMaxBytes bounds expanded lab source archive bytes.
@@ -536,7 +548,9 @@ func New(cfg Config) *Engine {
 		CoverageService:     cfg.CoverageService,
 		LabService:          cfg.LabService,
 		LabRuntime:          cfg.LabRuntime,
+		CampaignNotifier:    cfg.CampaignNotifier,
 		Notifier:            cfg.Notifier,
+		Sleep:               cfg.Sleep,
 		LabInteractions:     cfg.LabInteractions,
 		LabSourceMaxBytes:   cfg.LabSourceMaxBytes,
 		LabSourceMaxEntries: cfg.LabSourceMaxEntries,

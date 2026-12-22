@@ -85,7 +85,7 @@ func TestEmitCampaignTriggerValidatesRedactsAndDedupes(t *testing.T) {
 	// A trigger for a non-existent engagement fails closed without touching
 	// the store.
 	legacy := newLabReplayEnv(t)
-	legacy.eng.Notifier = nil
+	legacy.eng.CampaignNotifier = nil
 	legacy.eng.LabService = nil
 	_, err = legacy.eng.EmitCampaignTrigger(legacy.ctx, domain.CampaignTrigger{
 		EngagementID: "missing-eng", Phase: domain.TriggerPhaseLive,
@@ -132,7 +132,7 @@ func TestEmitCampaignTriggerValidatesRedactsAndDedupes(t *testing.T) {
 
 func TestEmitCampaignTriggerWithoutNotifierPersistsUndeliveredEvent(t *testing.T) {
 	env := newLabReplayEnv(t)
-	env.eng.Notifier = nil
+	env.eng.CampaignNotifier = nil
 	env.eng.LabService.Notifier = nil
 	id, err := env.eng.EmitCampaignTrigger(env.ctx, domain.CampaignTrigger{
 		EngagementID: env.engID, Phase: domain.TriggerPhaseLive,
@@ -177,7 +177,7 @@ func TestLiveOASTTriggerDedupeAndRedaction(t *testing.T) {
 	sender := &labFakeSender{}
 	notify := &campaign.NotifyService{Store: h.st, Redactor: red, Sender: sender, Now: func() time.Time { return now }}
 	h.eng.Redactor = red
-	h.eng.Notifier = notify
+	h.eng.CampaignNotifier = notify
 
 	const token = "engine-oast-token-secret-xyz"
 	var mu sync.Mutex

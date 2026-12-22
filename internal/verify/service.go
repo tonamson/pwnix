@@ -51,12 +51,31 @@ const (
 // parallel type.
 type POCRun = domain.POCRun
 
+// FindingEventHook is the optional best-effort callback invoked after finding
+// create/verify commits. It is declared here (not in engine) so verify never
+// imports engine; panics are recovered and hook problems never fail finding
+// creation or verification.
+type FindingEventHook func(ctx context.Context, finding domain.Finding, eventKind string)
+
 // Service coordinates finding/evidence/PoC persistence with the verification
 // gate. Store is required; Now (UTC) is injectable for deterministic tests.
 type Service struct {
 	Store         *store.Store
 	Now           func() time.Time
 	MinLabReplays int
+	// OnFindingEvent is an optional best-effort notification hook invoked with
+	// domain.NotificationEventNewFinding after CreateFinding commits and with
+	// domain.NotificationEventFindingVerified after RecordPOCRun transitions a
+	// finding to verified. Nil is a no-op.
+	OnFindingEvent FindingEventHook
+}
+
+func (s *Service) emitFindingEvent(ctx context.Context, finding domain.Finding, eventKind string) {
+	if s == nil || s.OnFindingEvent == nil {
+		return
+	}
+	defer func() { _ = recover() }()
+	s.OnFindingEvent(ctx, finding, eventKind)
 }
 
 func (s *Service) check(ctx context.Context) error {
@@ -131,6 +150,7 @@ func (s *Service) CreateFinding(ctx context.Context, f domain.Finding) (domain.F
 	if err != nil {
 		return domain.Finding{}, err
 	}
+	s.emitFindingEvent(ctx, *created, domain.NotificationEventNewFinding)
 	return *created, nil
 }
 
@@ -289,6 +309,8 @@ func (s *Service) RecordPOCRun(ctx context.Context, run domain.POCRun) (domain.P
 	}
 
 	var out domain.POCRun
+	var eventFinding domain.Finding
+	verifiedFinding := false
 	err := s.Store.WithImmediateTx(ctx, func(conn *sql.Conn) error {
 		finding, err := s.Store.GetFindingTx(ctx, conn, run.FindingID)
 		if err != nil {
@@ -329,7 +351,6 @@ func (s *Service) RecordPOCRun(ctx context.Context, run domain.POCRun) (domain.P
 			return fmt.Errorf("verify: encode last_run_json: %w", err)
 		}
 
-		verifiedFinding := false
 		shouldVerify := created.Result == domain.POCRunResultPass &&
 			created.Mode == domain.POCRunModeLabReplica &&
 			passing >= required
@@ -357,6 +378,8 @@ func (s *Service) RecordPOCRun(ctx context.Context, run domain.POCRun) (domain.P
 				if err := s.Store.UpdateFindingVerificationTx(ctx, conn, finding.ID, domain.FindingStatusVerified, string(recordRaw), now); err != nil {
 					return err
 				}
+				eventFinding = *finding
+				eventFinding.Status = domain.FindingStatusVerified
 				verifiedFinding = true
 			}
 		} else {
@@ -417,6 +440,12 @@ func (s *Service) RecordPOCRun(ctx context.Context, run domain.POCRun) (domain.P
 	})
 	if err != nil {
 		return domain.POCRun{}, err
+	}
+	if verifiedFinding {
+		if updated, getErr := s.Store.GetFinding(ctx, eventFinding.ID); getErr == nil && updated != nil {
+			eventFinding = *updated
+		}
+		s.emitFindingEvent(ctx, eventFinding, domain.NotificationEventFindingVerified)
 	}
 	return out, nil
 }

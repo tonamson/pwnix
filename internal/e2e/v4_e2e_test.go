@@ -264,7 +264,7 @@ func newV4E2EEnv(t *testing.T) *e2eEnv {
 	eng := engine.New(engine.Config{
 		Store: st, Queue: q, Now: nowFn, WorkerID: "v4-e2e-worker",
 		Artifacts: art, Redactor: redactor, EvidenceStore: evStore,
-		REAAnalyzer: reaadapter.NewCLI(exec), Notifier: notifySvc,
+		REAAnalyzer: reaadapter.NewCLI(exec), CampaignNotifier: notifySvc,
 		PlatformRunner: runner, PlatformCleaner: runner,
 	})
 
