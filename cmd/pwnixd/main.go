@@ -46,6 +46,7 @@ import (
 	"pwnix/internal/queue"
 	"pwnix/internal/reaadapter"
 	"pwnix/internal/report"
+	"pwnix/internal/research"
 	"pwnix/internal/secrets"
 	"pwnix/internal/services"
 	"pwnix/internal/store"
@@ -345,6 +346,16 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	}
 	cveAutoSvc.Distiller = distillSvc
 	cveAutoSvc.Lake = distillSvc.Lake
+	// V2 U5 research services wired in rtd for local reads, synchronous local
+	// operations (archive ingest, patch import, variant analysis, harness
+	// generation, approvals/caps prechecks) and job enqueueing. Dind work is
+	// dispatched to rtw through the shared queue.
+	researchServices, err := buildResearchAPIServices(cfg, st, artStore, sealer, redactor, approvalSvc, capTracker, verifySvc, reportSvc, pocSvc)
+	if err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: research services: %w", err)
+	}
+	runEngine.Research = researchServices
+	runEngine.ApprovalWorkflow = researchServices.Approvals
 	cryptoDefaultNetwork := cfg.CryptoDefaultNetwork
 	if cryptoDefaultNetwork == "" {
 		cryptoDefaultNetwork = domain.NetworkLabLocal
@@ -373,6 +384,8 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Vault:               vaultSvc,
 		Verify:              verifySvc,
 		Approvals:           approvalSvc,
+		Research:            researchServices,
+		ResearchJobs:        runEngine,
 		Notify:              notifySvc,
 		Chains:              chainSvc,
 		Reports:             reportSvc,
@@ -397,6 +410,119 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 			MainnetEnabled: cfg.CryptoLiveEnabled,
 			Caps:           policy.DefaultCryptoCaps(),
 		},
+	}, nil
+}
+
+func researchImageEnv(cfg config.Config) func(string) string {
+	return func(key string) string {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v
+		}
+		switch key {
+		case "PWNIX_BUILD_IMAGE_C", "PWNIX_REPLICA_IMAGE_C":
+			return strings.TrimSpace(cfg.BuildImageC)
+		case "PWNIX_BUILD_IMAGE_GO", "PWNIX_REPLICA_IMAGE_GO":
+			return strings.TrimSpace(cfg.BuildImageGO)
+		case "PWNIX_BUILD_IMAGE_PY", "PWNIX_REPLICA_IMAGE_PY":
+			return strings.TrimSpace(cfg.BuildImagePY)
+		}
+		return ""
+	}
+}
+
+func buildResearchAPIServices(
+	cfg config.Config,
+	st *store.Store,
+	artStore *artifacts.Store,
+	sealer *secrets.Sealer,
+	redactor *vault.Redactor,
+	approvalSvc *approval.Service,
+	capTracker *policy.CapTracker,
+	verifySvc *verify.Service,
+	reportSvc *report.Service,
+	pocSvc *poc.Service,
+) (*research.Services, error) {
+	if st == nil || artStore == nil {
+		return nil, errors.New("rtd: research store/artifacts are not configured")
+	}
+	now := time.Now
+	allowlist, err := research.ParseRepoAllowlist(cfg.ResearchRepoAllowlist)
+	if err != nil {
+		return nil, fmt.Errorf("parse repo allowlist: %w", err)
+	}
+	limits := research.Limits{
+		MaxArchiveBytes:     cfg.ResearchMaxArchiveBytes,
+		MaxExtractedBytes:   cfg.ResearchMaxExtractedBytes,
+		MaxFiles:            cfg.ResearchMaxFiles,
+		MaxFileBytes:        cfg.ResearchMaxFileBytes,
+		MaxPathLen:          cfg.ResearchMaxPathLen,
+		MaxLineRunes:        cfg.ResearchMaxLineRunes,
+		MaxCompressionRatio: cfg.ResearchMaxCompressionRatio,
+	}
+	approvals := &research.ResearchApprovals{Store: st, Service: approvalSvc, Now: now}
+	caps := &research.Caps{Tracker: capTracker, Store: st, Now: now}
+	getenv := researchImageEnv(cfg)
+	ingest := &research.IngestService{
+		Store: st, Artifacts: artStore, Redactor: redactor, Allowlist: allowlist,
+		Limits: limits, UploadTmpDir: cfg.ResearchUploadTmpDir, Now: now,
+	}
+	query := &research.QueryService{Store: st, Artifacts: artStore, Redactor: redactor, Now: now}
+	index := &research.IndexService{Store: st, Artifacts: artStore, Now: now}
+	build := &research.BuildService{
+		Store: st, Artifacts: artStore, Redactor: redactor, Caps: caps,
+		Enabled: cfg.ResearchEnableBuild, Profiles: research.DefaultBuildProfiles(),
+		NetworkMode: cfg.ResearchSandboxNetwork, Now: now, Getenv: getenv,
+	}
+	builtin := &research.BuiltinAnalyzer{Store: st, Artifacts: artStore, Redactor: redactor, Now: now}
+	static := &research.StaticService{
+		Store: st, Artifacts: artStore, Redactor: redactor, Source: query,
+		Builtin: builtin, Caps: caps, Now: now,
+	}
+	patches := &research.PatchService{Store: st, Artifacts: artStore, Redactor: redactor, Now: now}
+	patchPack := &research.PatchPackService{Patches: patches, Now: now}
+	variant := &research.VariantService{Store: st, Source: query, Patches: patches, Caps: caps, Now: now}
+	harness := &research.HarnessGenerator{Store: st, Artifacts: artStore, Source: query, Redactor: redactor, Now: now}
+	crash := &research.CrashService{Store: st, Artifacts: artStore, Redactor: redactor, Caps: caps, Now: now, Getenv: getenv}
+	fuzz := &research.FuzzService{
+		Store: st, Artifacts: artStore, Redactor: redactor, Harness: harness,
+		CrashIngest: crash, Approvals: approvals, Caps: caps,
+		Enabled: cfg.ResearchEnableFuzz, Now: now, Getenv: getenv,
+		NetworkMode:      cfg.ResearchSandboxNetwork,
+		MaxBudgetSeconds: cfg.ResearchFuzzBudgetSeconds, MaxCrashesLimit: cfg.ResearchMaxCrashes,
+		MaxFuzzInputBytes: cfg.ResearchMaxFuzzInputBytes, DeferAvailabilityProbe: true,
+	}
+	hypothesis := &research.HypothesisService{
+		Store: st, Caps: caps, Approvals: approvals, Now: now,
+		MaxIterations: cfg.ResearchMaxIterations,
+	}
+	differential := &research.DifferentialService{
+		Store: st, Artifacts: artStore, Redactor: redactor, Approvals: approvals, Caps: caps, Now: now,
+	}
+	replica := &research.ReplicaService{
+		Store: st, Source: query, Build: build, Artifacts: artStore, Redactor: redactor,
+		Approvals: approvals, Caps: caps, Now: now, Getenv: getenv,
+	}
+	oast := &research.OASTAdapter{
+		Store: st, Artifacts: artStore, Redactor: redactor, Sealer: sealer,
+		Approvals: approvals, Caps: caps, Now: now,
+		Config: research.OASTConfig{
+			Enabled: cfg.ResearchEnableOAST, ImageRef: cfg.InteractshImage,
+			Domain: strings.TrimSpace(cfg.OASTDomain), CallbackMode: cfg.OASTCallbackMode,
+			PollInterval: cfg.OASTPollInterval, DefaultTTL: cfg.OASTTTL,
+			MaxTTL: research.MaxOASTTTL, ServerBaseURL: strings.TrimSpace(cfg.OASTServerURL),
+		},
+	}
+	verifier := &research.ResearchVerifier{
+		Store: st, Verify: verifySvc, Artifacts: artStore, POC: pocSvc, Reports: reportSvc,
+		Redactor: redactor, KB: &research.StoreKBLookup{Store: st},
+		Approvals: approvals, Caps: caps, Now: now,
+	}
+	return &research.Services{
+		Store: st, Artifacts: artStore, Redactor: redactor, Approvals: approvals, Caps: caps,
+		Ingest: ingest, Index: index, Query: query, Build: build, Static: static,
+		Patches: patches, PatchPack: patchPack, Variant: variant, Harness: harness,
+		Fuzz: fuzz, Crash: crash, Hypothesis: hypothesis, Differential: differential,
+		Replica: replica, OAST: oast, Verify: verifier, UploadTmpDir: cfg.ResearchUploadTmpDir,
 	}, nil
 }
 

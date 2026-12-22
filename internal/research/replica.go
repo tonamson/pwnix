@@ -107,6 +107,12 @@ type ReplicaRequest struct {
 	TTL             time.Duration `json:"ttl,omitempty"`
 	ApprovalID      string        `json:"approval_id,omitempty"`
 	ApprovalHash    string        `json:"approval_hash,omitempty"`
+	// SessionID is an internal server-generated planned id used when the API
+	// pre-creates a creating session row and enqueues provisioning. External
+	// API requests cannot set it.
+	SessionID string `json:"-"`
+	// ApprovalRef marks an approval already consumed at the API boundary.
+	ApprovalRef string `json:"-"`
 }
 
 // Replica is the API-safe view of a provisioned lab replica. BaseURLInternal
@@ -756,7 +762,13 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 	} else if providerName == "" {
 		providerName = runtime.ProviderDind
 	}
-	sessionID := "repl_" + uuid.NewString()
+	sessionID := strings.TrimSpace(req.SessionID)
+	if sessionID == "" {
+		sessionID = "repl_" + uuid.NewString()
+	}
+	if err := validateReplicaSafeToken("session id", sessionID, 128); err != nil {
+		return nil, err
+	}
 	cleanupID := "cleanup_" + uuid.NewString()
 
 	decision, err := s.Approvals.Evaluate(ctx, engID, "experiment_run", "medium", "")
@@ -793,7 +805,11 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 			BlastRadiusJSON: string(blastRadius),
 			CleanupPlanJSON: `{"cleanup":"session_stop_verified"}`,
 		}
-		if !approvalProvided {
+		if strings.TrimSpace(req.ApprovalRef) != "" {
+			if _, err := ValidateConsumedActionApproval(ctx, s.Store, actionReq, req.ApprovalID, req.ApprovalHash, req.ApprovalRef); err != nil {
+				return nil, err
+			}
+		} else if !approvalProvided {
 			if _, err := s.Approvals.RequireOrConsume(ctx, actionReq, req.ApprovalID, req.ApprovalHash, "operator", "replica:"+sessionID); err != nil {
 				return nil, err
 			}
@@ -974,7 +990,27 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 		CleanupSpecJSON: string(cleanupPlan), MetadataJSON: string(metaBytes),
 		CreatedAt: now, UpdatedAt: now,
 	}
-	if err := s.Store.CreateSession(ctx, sess); err != nil {
+	existingSession := false
+	if prior, getErr := s.Store.GetSession(ctx, sessionID); getErr == nil && prior != nil {
+		if prior.EngagementID != engID || prior.RunID != runID {
+			_, cleanupErr := s.cleanupRuntimeRef(ctx, ref)
+			return nil, errors.Join(fmt.Errorf("%w: planned session scope mismatch", ErrReplicaUnavailable), cleanupErr)
+		}
+		if prior.Status != domain.SessionStatusCreating && prior.Status != domain.SessionStatusFailed {
+			_, cleanupErr := s.cleanupRuntimeRef(ctx, ref)
+			return nil, errors.Join(fmt.Errorf("%w: planned session %s is %s", ErrReplicaUnavailable, sessionID, prior.Status), cleanupErr)
+		}
+		existingSession = true
+		sess.Status = prior.Status
+		sess.CreatedAt = prior.CreatedAt
+		if err := s.Store.UpdateSession(ctx, sess); err != nil {
+			_, cleanupErr := s.cleanupRuntimeRef(ctx, ref)
+			return nil, errors.Join(err, cleanupErr)
+		}
+	} else if getErr != nil && !errors.Is(getErr, store.ErrNotFound) {
+		_, cleanupErr := s.cleanupRuntimeRef(ctx, ref)
+		return nil, errors.Join(getErr, cleanupErr)
+	} else if err := s.Store.CreateSession(ctx, sess); err != nil {
 		_, cleanupErr := s.cleanupRuntimeRef(ctx, ref)
 		return nil, errors.Join(err, cleanupErr)
 	}
@@ -988,7 +1024,11 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 	}
 	if err := s.registerCleanupAction(ctx, cleanupAction); err != nil {
 		_, cleanupErr := s.cleanupRuntimeRef(ctx, ref)
-		_, _ = s.Store.DB().ExecContext(context.WithoutCancel(ctx), `DELETE FROM sessions WHERE id=?`, sessionID)
+		if existingSession {
+			_ = s.Store.UpdateSessionStatus(context.WithoutCancel(ctx), sessionID, domain.SessionStatusFailed, "", "")
+		} else {
+			_, _ = s.Store.DB().ExecContext(context.WithoutCancel(ctx), `DELETE FROM sessions WHERE id=?`, sessionID)
+		}
 		return nil, errors.Join(fmt.Errorf("research: register replica cleanup: %w", err), cleanupErr)
 	}
 	cleanupRegistered = true

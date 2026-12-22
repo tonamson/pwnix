@@ -283,6 +283,10 @@ type Config struct {
 	// supported. Override with PWNIX_OAST_CALLBACK_MODE (default
 	// operator_tunnel).
 	OASTCallbackMode string
+	// OASTServerURL is the fixed operator-configured internal interactsh API
+	// base URL used by the self-hosted OAST adapter. Override with
+	// PWNIX_OAST_SERVER_URL; validated fail-closed by the research adapter.
+	OASTServerURL string
 	// OASTPollInterval bounds interaction polling cadence. Override with
 	// PWNIX_OAST_POLL_INTERVAL (1s..5m, default 5s).
 	OASTPollInterval time.Duration
@@ -725,6 +729,10 @@ func Load() (Config, error) {
 	if oastCallbackMode != DefaultOASTCallbackMode {
 		return Config{}, fmt.Errorf("PWNIX_OAST_CALLBACK_MODE must be %s", DefaultOASTCallbackMode)
 	}
+	oastServerURL := strings.TrimSpace(envx.Getenv("PWNIX_OAST_SERVER_URL"))
+	if len(oastServerURL) > 2048 {
+		return Config{}, fmt.Errorf("PWNIX_OAST_SERVER_URL must not exceed 2048 characters")
+	}
 	oastPollInterval, err := envPositiveDuration("PWNIX_OAST_POLL_INTERVAL", DefaultOASTPollInterval)
 	if err != nil {
 		return Config{}, err
@@ -824,6 +832,7 @@ func Load() (Config, error) {
 		InteractshImage:             interactshImage,
 		OASTDomain:                  oastDomain,
 		OASTCallbackMode:            oastCallbackMode,
+		OASTServerURL:               oastServerURL,
 		OASTPollInterval:            oastPollInterval,
 		OASTTTL:                     oastTTL,
 		ArgvGateEnabledRules:        argvGateEnabledRules,

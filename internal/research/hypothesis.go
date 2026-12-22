@@ -763,7 +763,8 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 	}
 	defer cancel()
 	var pendingActionReq *ResearchActionRequest
-	if needApproval {
+	approvalProvided := strings.TrimSpace(req.ApprovalID) != "" || strings.TrimSpace(req.ApprovalHash) != ""
+	if needApproval || approvalProvided {
 		actionReq := ResearchActionRequest{
 			EngagementID: engID, RunID: runID, NodeID: nodeID,
 			ActionClass: "experiment_run", Risk: "medium",
@@ -774,7 +775,7 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 			BlastRadiusJSON: `{"actions":1}`,
 			CleanupPlanJSON: `{"cleanup":"experiment_record_only"}`,
 		}
-		if strings.TrimSpace(req.ApprovalID) == "" && strings.TrimSpace(req.ApprovalHash) == "" {
+		if !approvalProvided {
 			if _, err := s.Approvals.RequireOrConsume(ctx, actionReq, req.ApprovalID, req.ApprovalHash, "operator", "experiment:"+plannedID); err != nil {
 				return nil, err
 			}

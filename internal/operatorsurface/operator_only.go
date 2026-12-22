@@ -224,6 +224,29 @@ var operatorOnlyMatrix = []OperatorOnlySurface{
 	{Action: "refresh_kb_packs", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator refreshes KB packs", Method: "POST", Path: "/api/v1/kb/packs/refresh"},
 	{Action: "delete_kb_cve", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator deletes a KB CVE", Method: "DELETE", Path: "/api/v1/kb/{cve_id}"},
 	{Action: "reset_iap_fixture", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator resets an IAP fixture", Method: "POST", Path: "/api/v1/iap/fixtures/{id}/reset"},
+
+	// --- V2 U5 zero-day research operator actions ---------------------------
+	{Action: "upload_research_source", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator uploads an archive or registers an allowlisted repo source", Method: "POST", Path: "/api/v1/sources"},
+	{Action: "index_research_source", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator enqueues source indexing", Method: "POST", Path: "/api/v1/sources/{id}/index"},
+	{Action: "build_research_source", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator requests an approval-gated sandboxed source build", Method: "POST", Path: "/api/v1/sources/{id}/build"},
+	{Action: "scan_research_source", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator requests an approval-gated static scan", Method: "POST", Path: "/api/v1/sources/{id}/static-scan"},
+	{Action: "compare_research_source_variants", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator runs local patch variant analysis", Method: "POST", Path: "/api/v1/sources/{id}/patch-variants"},
+	{Action: "diff_research_sources", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator computes a bounded source diff", Method: "POST", Path: "/api/v1/sources/{id}/diff"},
+	{Action: "import_research_patch", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator imports an advisory patch record", Method: "POST", Path: "/api/v1/research/patches"},
+	{Action: "refresh_research_patches", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator enqueues offline patch pack refresh", Method: "POST", Path: "/api/v1/research/patches/refresh"},
+	{Action: "generate_fuzz_harness", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator generates a local fuzz harness artifact", Method: "POST", Path: "/api/v1/fuzz-harnesses"},
+	{Action: "start_fuzz_campaign", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator requests an approval-gated fuzz campaign", Method: "POST", Path: "/api/v1/fuzz-campaigns"},
+	{Action: "stop_fuzz_campaign", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stops a fuzz campaign", Method: "POST", Path: "/api/v1/fuzz-campaigns/{id}/stop"},
+	{Action: "minimize_fuzz_crash", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator enqueues bounded crash minimization", Method: "POST", Path: "/api/v1/fuzz-crashes/{id}/minimize"},
+	{Action: "convert_fuzz_crash", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator converts a crash into a candidate research finding", Method: "POST", Path: "/api/v1/fuzz-crashes/{id}/convert"},
+	{Action: "start_research_experiment", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator starts an approval-gated research experiment", Method: "POST", Path: "/api/v1/research/experiments"},
+	{Action: "start_research_replica", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator requests an approval-gated lab replica", Method: "POST", Path: "/api/v1/research/replicas"},
+	{Action: "stop_research_replica", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stops a lab replica", Method: "POST", Path: "/api/v1/research/replicas/{id}/stop"},
+	{Action: "start_oast_session", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator requests an approval-gated self-hosted OAST session", Method: "POST", Path: "/api/v1/research/oast/sessions"},
+	{Action: "poll_oast_session", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator polls OAST interactions", Method: "POST", Path: "/api/v1/research/oast/sessions/{id}/poll"},
+	{Action: "stop_oast_session", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stops an OAST session", Method: "POST", Path: "/api/v1/research/oast/sessions/{id}/stop"},
+	{Action: "verify_research_finding", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator requests research verification replay", Method: "POST", Path: "/api/v1/research/findings/{id}/verify"},
+	{Action: "request_research_cve_candidate", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator requests a CVE candidate report", Method: "POST", Path: "/api/v1/research/findings/{id}/cve-candidate"},
 }
 
 // OperatorOnlyMatrix returns a deep copy of the declarative operator-only

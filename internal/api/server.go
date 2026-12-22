@@ -29,6 +29,7 @@ import (
 	"pwnix/internal/providers"
 	"pwnix/internal/reaadapter"
 	"pwnix/internal/report"
+	"pwnix/internal/research"
 	"pwnix/internal/secrets"
 	"pwnix/internal/services"
 	"pwnix/internal/store"
@@ -103,6 +104,10 @@ type Deps struct {
 	// closed with 503 when they are not wired.
 	Notify *notify.Service
 	Chains *verify.ChainService
+	// V2 U5 zero-day research services and job enqueue boundary. Nil fails
+	// research routes closed with 503.
+	Research     *research.Services
+	ResearchJobs ResearchJobEnqueuer
 	// U4 universal report/PoC services. Nil fails routes closed with 503.
 	Reports *report.Service
 	POC     *poc.Service
@@ -555,6 +560,68 @@ func New(deps Deps) *Server {
 		pr.Route("/api/v1/chains", func(pr chi.Router) {
 			pr.Post("/{id}/verify", s.verifyChain)
 			pr.Post("/{id}/reject", s.rejectChain)
+		})
+		// V2 U5 zero-day research APIs (sources, patches, fuzz, experiments,
+		// replicas, OAST, verify, CVE candidate).
+		pr.Route("/api/v1/sources", func(pr chi.Router) {
+			pr.Post("/", s.postSource)
+			pr.Get("/", s.listSources)
+			pr.Get("/{id}", s.getSource)
+			pr.Post("/{id}/index", s.postSourceIndex)
+			pr.Post("/{id}/build", s.postSourceBuild)
+			pr.Get("/{id}/files", s.listSourceFiles)
+			pr.Get("/{id}/files/{fileID}/content", s.getSourceFileContent)
+			pr.Get("/{id}/symbols", s.listSourceSymbols)
+			pr.Get("/{id}/edges", s.listSourceEdges)
+			pr.Get("/{id}/routes", s.listSourceRoutes)
+			pr.Get("/{id}/sinks", s.listSourceSinks)
+			pr.Get("/{id}/deps", s.listSourceDeps)
+			pr.Get("/{id}/search", s.searchSource)
+			pr.Post("/{id}/static-scan", s.postSourceStaticScan)
+			pr.Get("/{id}/findings", s.listSourceFindings)
+			pr.Post("/{id}/patch-variants", s.postSourcePatchVariants)
+			pr.Post("/{id}/diff", s.postSourceDiff)
+		})
+		pr.Route("/api/v1/research/patches", func(pr chi.Router) {
+			pr.Post("/", s.postResearchPatch)
+			pr.Get("/", s.listResearchPatches)
+			pr.Post("/refresh", s.postResearchPatchRefresh)
+		})
+		pr.Route("/api/v1/fuzz-harnesses", func(pr chi.Router) {
+			pr.Post("/", s.postFuzzHarness)
+		})
+		pr.Route("/api/v1/fuzz-campaigns", func(pr chi.Router) {
+			pr.Post("/", s.postFuzzCampaign)
+			pr.Get("/", s.listFuzzCampaigns)
+			pr.Get("/{id}", s.getFuzzCampaign)
+			pr.Post("/{id}/stop", s.stopFuzzCampaign)
+		})
+		pr.Route("/api/v1/fuzz-crashes", func(pr chi.Router) {
+			pr.Get("/", s.listFuzzCrashes)
+			pr.Get("/{id}", s.getFuzzCrash)
+			pr.Post("/{id}/minimize", s.minimizeFuzzCrash)
+			pr.Post("/{id}/convert", s.convertFuzzCrash)
+		})
+		pr.Route("/api/v1/research/experiments", func(pr chi.Router) {
+			pr.Post("/", s.postResearchExperiment)
+			pr.Get("/", s.listResearchExperiments)
+		})
+		pr.Route("/api/v1/research/replicas", func(pr chi.Router) {
+			pr.Post("/", s.postResearchReplica)
+			pr.Get("/{id}", s.getResearchReplica)
+			pr.Post("/{id}/stop", s.stopResearchReplica)
+		})
+		pr.Route("/api/v1/research/oast/sessions", func(pr chi.Router) {
+			pr.Post("/", s.postOASTSession)
+			pr.Get("/", s.listOASTSessions)
+			pr.Post("/{id}/poll", s.postOASTPoll)
+			pr.Post("/{id}/stop", s.postOASTStop)
+			pr.Get("/{id}/interactions", s.getOASTInteractions)
+		})
+		pr.Route("/api/v1/research/findings", func(pr chi.Router) {
+			pr.Post("/{id}/verify", s.postResearchVerify)
+			pr.Get("/{id}/cve-candidate", s.getResearchCVECandidate)
+			pr.Post("/{id}/cve-candidate", s.postResearchCVECandidate)
 		})
 		pr.Get("/api/v1/tools", s.listTools)
 		pr.Get("/api/v1/logs/events", s.listLogEvents)

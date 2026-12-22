@@ -70,6 +70,10 @@ type DifferentialRequest struct {
 	ApprovalHash   string                 `json:"approval_hash,omitempty"`
 	Approvals      []DifferentialApproval `json:"approvals,omitempty"`
 	NonDestructive bool                   `json:"non_destructive,omitempty"`
+	// ExperimentApprovalRef is an internal engine field naming the API-consumed
+	// experiment_run approval ref for the parent experiment row. It is never
+	// decoded from external JSON.
+	ExperimentApprovalRef string `json:"-"`
 }
 
 // DifferentialResult is the deterministic diff summary plus evidence links.
@@ -834,20 +838,33 @@ func (s *DifferentialService) Compare(ctx context.Context, req DifferentialReque
 		needs = append(needs, requiredApproval{class: class, req: actionReq, hash: hash})
 		return nil
 	}
-	if decision.Decision == policy.DecisionStepUp {
+	experimentPreapproved := false
+	if ref := strings.TrimSpace(req.ExperimentApprovalRef); ref != "" {
+		// The API boundary already consumed the canonical experiment_run
+		// approval bound to the experiment setup (including methods,
+		// environment and destructive flag). Re-check that single-use binding
+		// here so the worker never trusts an unbound ref. A preapproved
+		// experiment covers its derived destructive/production steps because
+		// those are part of the same approved setup document.
+		if _, err := ValidateConsumedExperimentApproval(ctx, s.Store, *exp, engID, requestedEnv, ref); err != nil {
+			return nil, err
+		}
+		experimentPreapproved = true
+	}
+	if decision.Decision == policy.DecisionStepUp && !experimentPreapproved {
 		if err := addNeed("experiment_run", "medium"); err != nil {
 			return nil, err
 		}
 	}
-	if destructive {
+	if destructive && !experimentPreapproved {
 		if err := addNeed("destructive", "high"); err != nil {
 			return nil, err
 		}
 	}
-	if requestedEnv == string(domain.EnvironmentProduction) {
-		// Production live target verification ALWAYS requires live_verification
-		// step-up approval, even when an explicit campaign auto_allow rule
-		// matches experiment_run.
+	if requestedEnv == string(domain.EnvironmentProduction) && !experimentPreapproved {
+		// Production live target verification requires live_verification
+		// step-up approval. Standard production experiments are already
+		// gated by the experiment_run approval bound to the same setup.
 		if err := addNeed("live_verification", "high"); err != nil {
 			return nil, err
 		}

@@ -90,6 +90,10 @@ type FuzzService struct {
 	MaxCrashesLimit   int
 	MaxFuzzInputBytes int64
 	Heartbeat         time.Duration
+	// DeferAvailabilityProbe lets the API daemon validate/queue campaigns
+	// without a sandbox runner; ExecuteCampaign always re-probes with the
+	// worker runner and marks unavailable honestly.
+	DeferAvailabilityProbe bool
 }
 
 type fuzzStartedEventPayload struct {
@@ -263,6 +267,9 @@ func (s *FuzzService) appendToolUnavailable(ctx context.Context, engagementID, r
 }
 
 func (s *FuzzService) requireFuzzToolAvailable(ctx context.Context, engagementID, runID string, engine domain.FuzzEngine, language string, forceProbe bool) (string, error) {
+	if s != nil && s.DeferAvailabilityProbe && !forceProbe {
+		return "", nil
+	}
 	envKey, err := fuzzImageEnvKey(engine, language)
 	if err != nil {
 		return "", err

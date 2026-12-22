@@ -63,6 +63,25 @@ func (d *ExperimentNodeDispatcher) RegisterExperimentKind(kind string, h Experim
 	return d.Register(kind, h)
 }
 
+// Has reports whether kind is already registered without mutating state.
+func (d *ExperimentNodeDispatcher) Has(kind string) bool {
+	if d == nil {
+		return false
+	}
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		return false
+	}
+	d.mu.RLock()
+	_, ok := d.handlers[kind]
+	d.mu.RUnlock()
+	return ok
+}
+
+// ExperimentRegistry is an additive compatibility alias for
+// ExperimentNodeDispatcher.
+type ExperimentRegistry = ExperimentNodeDispatcher
+
 // Dispatch runs the handler registered for kind. Unknown kinds fail closed.
 func (d *ExperimentNodeDispatcher) Dispatch(ctx context.Context, kind string, run *domain.Run, node *domain.Node, inputJSON string) error {
 	if d == nil {
