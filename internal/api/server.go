@@ -20,6 +20,7 @@ import (
 	"pwnix/internal/evidence"
 	"pwnix/internal/impactproof"
 	"pwnix/internal/kb"
+	"pwnix/internal/notify"
 	"pwnix/internal/oast"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/playbooks"
@@ -98,6 +99,10 @@ type Deps struct {
 	Verify    *verify.Service
 	Approvals *approval.Service
 	Caps      *policy.CapTracker
+	// V2 U8 notification settings and finding chain services. Routes fail
+	// closed with 503 when they are not wired.
+	Notify *notify.Service
+	Chains *verify.ChainService
 	// U4 universal report/PoC services. Nil fails routes closed with 503.
 	Reports *report.Service
 	POC     *poc.Service
@@ -310,6 +315,7 @@ func New(deps Deps) *Server {
 			pr.Get("/{id}/report/export", s.exportRunReport)
 			pr.Get("/{id}/events", s.runEvents)
 			pr.Get("/{id}/findings", s.listRunFindings)
+			pr.Get("/{id}/chains", s.listRunChains)
 			pr.Get("/{id}/playbook-runs", s.listRunPlaybookRuns)
 			pr.Get("/{id}/attack-steps", s.listRunAttackSteps)
 			pr.Get("/{id}/persistence", s.listRunPersistence)
@@ -365,6 +371,14 @@ func New(deps Deps) *Server {
 		pr.Route("/api/v1/settings/oast", func(pr chi.Router) {
 			pr.Get("/", s.getOASTSettings)
 			pr.Put("/", s.updateOASTSettings)
+		})
+		pr.Route("/api/v1/settings/notifications", func(pr chi.Router) {
+			pr.Get("/", s.listNotificationChannels)
+			pr.Post("/", s.createNotificationChannel)
+			pr.Put("/{id}", s.updateNotificationChannel)
+			pr.Delete("/{id}", s.deleteNotificationChannel)
+			pr.Post("/{id}/test", s.testNotificationChannel)
+			pr.Get("/{id}/deliveries", s.listNotificationDeliveries)
 		})
 		pr.Route("/api/v1/settings/cve-knowledge-distiller", func(pr chi.Router) {
 			pr.Get("/", s.getDistillSettings)
@@ -535,6 +549,12 @@ func New(deps Deps) *Server {
 			pr.Get("/{id}", s.getFinding)
 			pr.Get("/{id}/evidence", s.listFindingEvidence)
 			pr.Post("/{id}/evidence", s.createFindingEvidence)
+			pr.Get("/{id}/chains", s.listFindingChains)
+			pr.Post("/{id}/chains", s.createFindingChain)
+		})
+		pr.Route("/api/v1/chains", func(pr chi.Router) {
+			pr.Post("/{id}/verify", s.verifyChain)
+			pr.Post("/{id}/reject", s.rejectChain)
 		})
 		pr.Get("/api/v1/tools", s.listTools)
 		pr.Get("/api/v1/logs/events", s.listLogEvents)

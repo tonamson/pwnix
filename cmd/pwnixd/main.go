@@ -178,6 +178,34 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		return api.Deps{}, fmt.Errorf("rtd: build redactor: %w", err)
 	}
 	vaultSvc := &vault.Service{Store: st, Sealer: sealer, Redactor: redactor}
+	notifySvc := &notify.Service{
+		Store: st, Sealer: sealer, Redactor: redactor,
+		HTTP: &http.Client{Timeout: 10 * time.Second}, Now: time.Now,
+		TelegramBaseURL: notify.DefaultTelegramBaseURL,
+	}
+	var runEngine *engine.Engine
+	chainSvc := &verify.ChainService{
+		Store: st, Now: time.Now, Approvals: approvalSvc, Findings: verifySvc, Redactor: redactor,
+		OnChainEvent: func(ctx context.Context, chain domain.FindingChain, eventKind string) {
+			if runEngine == nil {
+				return
+			}
+			switch eventKind {
+			case domain.NotificationEventChainCreated, domain.NotificationEventChainUpgraded:
+			default:
+				return
+			}
+			payload := engine.NotifyFindingPayload{
+				ChainID:      chain.ID,
+				EventKind:    eventKind,
+				EngagementID: chain.EngagementID,
+				RunID:        chain.RunID,
+				Severity:     string(chain.ChainSeverity),
+				DedupeKey:    "chain:" + chain.ID + ":" + eventKind + ":" + string(chain.ChainSeverity),
+			}
+			_, _ = runEngine.EnqueueNotificationBestEffort(ctx, payload)
+		},
+	}
 	reportSvc, err := report.NewService(report.ServiceDeps{
 		Store: st, Artifacts: artStore, Verify: verifySvc, Redactor: redactor,
 		Approvals: approvalSvc, Now: time.Now, Narrator: nil, MaxTimeout: cfg.ReportTimeout,
@@ -224,7 +252,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		ArtifactSource: cryptoproof.NewV4ArtifactSource(st, artStore, &platformapp.ArtifactService{Store: st, Artifacts: artStore}),
 	}
 	reaAnalyzer := reaadapter.NewCLI(nil)
-	runEngine := engine.New(engine.Config{
+	runEngine = engine.New(engine.Config{
 		Store:             st,
 		Queue:             queue.NewSQLite(st.DB()),
 		WorkerID:          "rtd",
@@ -233,6 +261,9 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Redactor:          redactor,
 		Verify:            verifySvc,
 		Approvals:         approvalSvc,
+		Notifier:          notifySvc,
+		Chains:            chainSvc,
+		ChainService:      chainSvc,
 		Caps:              capTracker,
 		Playbooks:         playbookSvc,
 		CVEResearch:       cveAutoSvc,
@@ -245,6 +276,25 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		CryptoScanner:     cryptoScanner,
 		CryptoKeyProvider: cryptoEvidenceKeyProvider(cryptoEvidenceSvc),
 	})
+	verifySvc.OnFindingEvent = func(ctx context.Context, finding domain.Finding, eventKind string) {
+		if runEngine == nil {
+			return
+		}
+		switch eventKind {
+		case domain.NotificationEventNewFinding, domain.NotificationEventFindingVerified:
+		default:
+			return
+		}
+		payload := engine.NotifyFindingPayload{
+			FindingID:    finding.ID,
+			EventKind:    eventKind,
+			EngagementID: finding.EngagementID,
+			RunID:        finding.RunID,
+			Severity:     string(finding.Severity),
+			DedupeKey:    "finding:" + finding.ID + ":" + eventKind,
+		}
+		_, _ = runEngine.EnqueueNotificationBestEffort(ctx, payload)
+	}
 	campaignSvc := campaign.NewService(st, redactor)
 	campaignSvc.Now = time.Now
 	campaignSvc.Executor = runEngine
@@ -323,6 +373,8 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Vault:               vaultSvc,
 		Verify:              verifySvc,
 		Approvals:           approvalSvc,
+		Notify:              notifySvc,
+		Chains:              chainSvc,
 		Reports:             reportSvc,
 		POC:                 pocSvc,
 		Caps:                capTracker,
