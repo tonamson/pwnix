@@ -213,7 +213,7 @@ func (e *impactTestEnv) seedChain(engID, runID, id, title string, verified bool,
 		c.Status = domain.FindingChainStatusVerified
 		c.VerificationArtifactID = "art-chain-verify-" + id
 		c.ApprovalID = "appr-chain-" + id
-		c.VerificationRecordJSON = `{"mode":"lab_replica","evidence_ids":["ev-chain-` + id + `"]}`
+		c.VerificationRecordJSON = `{"mode":"lab_replica"}`
 		require.NoError(e.t, e.st.UpdateFindingChainStatus(e.ctx, c))
 	}
 	return c
@@ -524,8 +524,13 @@ func TestImpactGraphNoRawOperatorSecrets(t *testing.T) {
 	dbSecret := "credential-ciphertext-sentinel-9e8d7c"
 	sessionSecret := "session-metadata-sentinel-5b4a3c"
 	cloudSecret := "cloud-tags-sentinel-1f2e3d"
+	httpSecret := "cloud_secret_" + strings.Repeat("x", 16)
 	proofSecret := "proof-state-sentinel-abcdef"
-	asset := env.seedAsset("eng-a", "asset-a", "host-"+operator+".example", domain.AssetHost)
+	env.redactor.AddSecret(httpSecret)
+	env.redactor.AddSecret(cloudSecret)
+
+	assetID := "asset-" + operator
+	asset := env.seedAsset("eng-a", assetID, "host-"+operator+"-"+httpSecret+".example", domain.AssetHost)
 
 	finding := env.seedFinding("eng-a", "finding-a", "Title "+operator, domain.FindingStatusVerified, []string{asset.ID})
 	_, err := env.st.DB().ExecContext(env.ctx, `UPDATE findings SET metadata_json=? WHERE id=?`, `{"operator":"`+operator+`"}`, finding.ID)
@@ -533,13 +538,19 @@ func TestImpactGraphNoRawOperatorSecrets(t *testing.T) {
 	cap := env.captureEvidence("eng-a", finding.ID, domain.EvidenceKindFlag, "", []byte(rawTarget))
 	env.seedDomainEvidence("eng-a", finding.ID, "ev-a-domain")
 
-	env.seedCredential("eng-a", "cred-a", "principal-"+operator, []byte(dbSecret))
+	credID := "cred-" + operator
+	env.seedCredential("eng-a", credID, "principal-"+operator, []byte(dbSecret))
 	env.seedSession("eng-a", "sess-a", `{"secret_refs":[],"raw":"`+sessionSecret+`"}`)
 	env.seedSegment("eng-a", "seg-a", "seg-"+operator)
-	httpSecret := "cloud_secret_" + strings.Repeat("x", 16)
+	require.NoError(t, env.st.UpsertCloudAccountScope(env.ctx, domain.CloudAccountScope{
+		CredentialRef: credID, EngagementID: "eng-a", Provider: "aws-" + operator,
+		AccountID: "acct-" + operator, RegionsJSON: "[]", ProjectsJSON: "[]",
+		ScopesJSON: "[]", ReadOnly: true, CreatedAt: env.now, UpdatedAt: env.now,
+	}))
 	_, err = env.st.UpsertCloudResource(env.ctx, domain.CloudResource{
-		ID: "cloud-a", EngagementID: "eng-a", Provider: "aws", Account: "111122223333",
-		Region: "us-east-1", ResourceID: "res-1", Kind: "bucket", Name: "bucket-" + operator,
+		ID: "cloud-" + operator, EngagementID: "eng-a", Provider: "aws-" + operator,
+		Account: "acct-" + operator, Region: "us-east-" + httpSecret + "-" + cloudSecret,
+		ResourceID: "res-" + operator, Kind: "bucket", Name: "bucket-" + operator,
 		TagsJSON:  `{"secret":"` + cloudSecret + `"}`,
 		Status:    domain.CloudResourceStatusDiscovered,
 		FirstSeen: env.now, LastSeen: env.now, CreatedAt: env.now, UpdatedAt: env.now,
@@ -556,23 +567,184 @@ func TestImpactGraphNoRawOperatorSecrets(t *testing.T) {
 
 	view, err := BuildImpactGraph(env.ctx, env.deps(), "eng-a")
 	require.NoError(t, err)
+	sentinels := []string{operator, rawTarget, dbSecret, sessionSecret, cloudSecret, proofSecret, httpSecret}
 	raw := graphJSON(t, view)
-	for _, secret := range []string{operator, rawTarget, dbSecret, sessionSecret, cloudSecret, proofSecret, httpSecret} {
+	for _, secret := range sentinels {
 		require.NotContains(t, raw, secret)
 	}
+	sawCloudIdentity := false
+	sawCloudResource := false
 	for _, n := range view.Nodes {
 		require.LessOrEqual(t, len(n.MetadataJSON), MaxImpactMetadataBytes)
-		require.NotContains(t, n.Label, operator)
+		for _, secret := range sentinels {
+			require.NotContains(t, n.ID, secret)
+			require.NotContains(t, n.RefID, secret)
+			require.NotContains(t, n.Label, secret)
+			require.NotContains(t, n.MetadataJSON, secret)
+		}
+		if n.Kind == NodeKindIdentity && strings.HasPrefix(n.RefID, "cloud:") {
+			sawCloudIdentity = true
+			require.Contains(t, n.RefID, "[REDACTED]")
+		}
+		if n.Kind == NodeKindDataStore || n.Kind == NodeKindCloudResource {
+			sawCloudResource = true
+		}
 		var obj map[string]any
 		require.NoError(t, json.Unmarshal([]byte(n.MetadataJSON), &obj))
 		require.NotNil(t, obj)
 	}
+	require.True(t, sawCloudIdentity, "cloud identity node must be derived from the secret-bearing scope")
+	require.True(t, sawCloudResource, "cloud resource node must be derived")
 	for _, e := range view.Edges {
 		require.LessOrEqual(t, len(e.MetadataJSON), MaxImpactMetadataBytes)
+		for _, secret := range sentinels {
+			require.NotContains(t, e.ID, secret)
+			require.NotContains(t, e.MetadataJSON, secret)
+		}
 		var obj map[string]any
 		require.NoError(t, json.Unmarshal([]byte(e.MetadataJSON), &obj))
 		require.NotNil(t, obj)
 	}
+}
+
+func TestImpactGraphRejectsRedactedReferenceCollisions(t *testing.T) {
+	env := newImpactTestEnv(t)
+	collisionSecret := "collision-secret-value-123"
+	env.redactor.AddSecret(collisionSecret)
+	env.seedEngagement("eng-a")
+	env.seedAsset("eng-a", collisionSecret, "first.example", domain.AssetDomain)
+	env.seedAsset("eng-a", "[REDACTED]", "second.example", domain.AssetDomain)
+	_, err := BuildImpactGraph(env.ctx, env.deps(), "eng-a")
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrInvalidImpactGraph)
+	require.NotContains(t, err.Error(), collisionSecret)
+	require.NotContains(t, err.Error(), "[REDACTED]")
+}
+
+func TestImpactGraphRejectsNonCanonicalOrSecretGoals(t *testing.T) {
+	t.Run("noncanonical brief goal", func(t *testing.T) {
+		env := newImpactTestEnv(t)
+		env.seedEngagement("eng-a")
+		require.NoError(t, env.st.CreateCampaignBrief(env.ctx, domain.CampaignBrief{
+			ID: "brief-bad", EngagementID: "eng-a", Version: 1, Status: domain.CampaignBriefApproved,
+			BriefJSON: `{"title":"brief"}`, ScopeJSON: "[]", ImpactGoalsJSON: `["not_a_goal"]`,
+			TargetSnapshotHash: "sha256:" + strings.Repeat("b", 64),
+			ContentHash:        "sha256:" + strings.Repeat("c", 64),
+			ConfirmationText:   "confirmed", CreatedBy: "operator", ApprovedBy: "operator",
+			ApprovedAt: env.now, CreatedAt: env.now,
+		}))
+		_, err := BuildImpactGraph(env.ctx, env.deps(), "eng-a")
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrInvalidImpactGraph)
+		require.NotContains(t, err.Error(), "not_a_goal")
+	})
+
+	t.Run("secret-shaped coverage goal", func(t *testing.T) {
+		env := newImpactTestEnv(t)
+		env.seedEngagement("eng-a")
+		secretGoal := env.operator
+		require.NoError(t, env.st.UpsertCampaignCoverageItem(env.ctx, domain.CampaignCoverageItem{
+			ID: "cov-bad", EngagementID: "eng-a", Kind: domain.CoverageImpactGoal,
+			DedupeKey: secretGoal, Title: secretGoal, Status: domain.CoverageUntested,
+			Source: "operator_brief", EvidenceRefsJSON: "[]", FindingIDsJSON: "[]",
+			MetadataJSON: "{}", CreatedAt: env.now, UpdatedAt: env.now,
+		}))
+		_, err := BuildImpactGraph(env.ctx, env.deps(), "eng-a")
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrInvalidImpactGraph)
+		require.NotContains(t, err.Error(), secretGoal)
+	})
+
+	t.Run("canonical v3 goal accepted", func(t *testing.T) {
+		env := newImpactTestEnv(t)
+		env.seedEngagement("eng-a")
+		env.seedCampaignGoal("eng-a", "brief-a", "cov-a", "account_takeover_admin")
+		view, err := BuildImpactGraph(env.ctx, env.deps(), "eng-a")
+		require.NoError(t, err)
+		node, ok := findImpactNode(view, NodeKindImpactGoal, "account_takeover_admin")
+		require.True(t, ok)
+		require.False(t, node.Verified)
+	})
+}
+
+func TestImpactGraphStrictExplicitEvidenceAndVerifiedRequiresEvidence(t *testing.T) {
+	t.Run("unknown finding verification evidence", func(t *testing.T) {
+		env := newImpactTestEnv(t)
+		env.seedEngagement("eng-a")
+		finding := env.seedFinding("eng-a", "finding-a", "Finding", domain.FindingStatusCandidate, nil)
+		_, err := env.st.DB().ExecContext(env.ctx, `UPDATE findings SET verification_record_json=? WHERE id=?`,
+			`{"evidence_ids":["forged-finding-ev"]}`, finding.ID)
+		require.NoError(t, err)
+		_, err = BuildImpactGraph(env.ctx, env.deps(), "eng-a")
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrImpactEvidenceInvalid)
+		require.NotContains(t, err.Error(), "forged-finding-ev")
+	})
+
+	t.Run("unknown chain verification evidence", func(t *testing.T) {
+		env := newImpactTestEnv(t)
+		env.seedEngagement("eng-a")
+		finding := env.seedFinding("eng-a", "finding-a", "Finding", domain.FindingStatusCandidate, nil)
+		env.seedChain("eng-a", "", "chain-a", "Chain", false, []domain.FindingChainStep{{
+			ID: "step-a", Seq: 1, FindingID: finding.ID, StepRole: "initial", EvidenceRefJSON: "[]",
+		}})
+		_, err := env.st.DB().ExecContext(env.ctx, `UPDATE finding_chains SET verification_record_json=? WHERE id=?`,
+			`{"evidence_ids":["forged-chain-ev"]}`, "chain-a")
+		require.NoError(t, err)
+		_, err = BuildImpactGraph(env.ctx, env.deps(), "eng-a")
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrImpactEvidenceInvalid)
+		require.NotContains(t, err.Error(), "forged-chain-ev")
+	})
+
+	t.Run("unknown asset edge evidence", func(t *testing.T) {
+		env := newImpactTestEnv(t)
+		env.seedEngagement("eng-a")
+		env.seedAsset("eng-a", "asset-a", "a.example", domain.AssetHost)
+		env.seedAsset("eng-a", "asset-b", "b.example", domain.AssetHost)
+		require.NoError(t, env.st.CreateAssetEdge(env.ctx, domain.AssetEdge{
+			ID: "edge-a", EngagementID: "eng-a", FromAssetID: "asset-a", ToAssetID: "asset-b",
+			Kind: "can_access", EvidenceRef: "forged-asset-ev", CreatedAt: env.now,
+		}))
+		_, err := BuildImpactGraph(env.ctx, env.deps(), "eng-a")
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrImpactEvidenceInvalid)
+		require.NotContains(t, err.Error(), "forged-asset-ev")
+	})
+
+	t.Run("unknown coverage evidence", func(t *testing.T) {
+		env := newImpactTestEnv(t)
+		env.seedEngagement("eng-a")
+		require.NoError(t, env.st.UpsertCampaignCoverageItem(env.ctx, domain.CampaignCoverageItem{
+			ID: "cov-a", EngagementID: "eng-a", Kind: domain.CoverageImpactGoal,
+			DedupeKey: string(domain.GoalServerRCE), Title: string(domain.GoalServerRCE),
+			Status: domain.CoverageUntested, Source: "operator_brief",
+			EvidenceRefsJSON: `["forged-cov-ev"]`, FindingIDsJSON: "[]", MetadataJSON: "{}",
+			CreatedAt: env.now, UpdatedAt: env.now,
+		}))
+		_, err := BuildImpactGraph(env.ctx, env.deps(), "eng-a")
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrImpactEvidenceInvalid)
+		require.NotContains(t, err.Error(), "forged-cov-ev")
+	})
+
+	t.Run("verified status with zero evidence does not verify", func(t *testing.T) {
+		env := newImpactTestEnv(t)
+		env.seedEngagement("eng-a")
+		env.seedAsset("eng-a", "asset-a", "a.example", domain.AssetHost)
+		finding := env.seedFinding("eng-a", "finding-a", "Verified without evidence", domain.FindingStatusVerified, []string{"asset-a"})
+		env.seedChain("eng-a", "", "chain-a", "Verified chain without evidence", true, []domain.FindingChainStep{{
+			ID: "step-a", Seq: 1, FindingID: finding.ID, StepRole: "initial", EvidenceRefJSON: "[]",
+		}})
+		view, err := BuildImpactGraph(env.ctx, env.deps(), "eng-a")
+		require.NoError(t, err)
+		findingNode, ok := findImpactNode(view, NodeKindFinding, finding.ID)
+		require.True(t, ok)
+		require.False(t, findingNode.Verified)
+		chainNode, ok := findImpactNode(view, NodeKindChain, "chain-a")
+		require.True(t, ok)
+		require.False(t, chainNode.Verified)
+	})
 }
 
 func TestImpactGraphNilDepsAndEmptyEngagementFailClosed(t *testing.T) {
@@ -595,12 +767,20 @@ func TestImpactGraphNilDepsAndEmptyEngagementFailClosed(t *testing.T) {
 	require.Error(t, err)
 	_, err = BuildImpactGraph(env.ctx, GraphDeps{Evidence: env.evidence}, "eng-a")
 	require.Error(t, err)
+	_, err = BuildImpactGraph(env.ctx, GraphDeps{Store: env.st, Evidence: env.evidence}, "eng-a")
+	require.Error(t, err, "nil clock must fail closed")
 	_, err = BuildImpactGraph(env.ctx, env.deps(), "")
 	require.Error(t, err)
 	_, err = BuildImpactGraph(env.ctx, env.deps(), "   ")
 	require.Error(t, err)
 	_, err = BuildImpactGraph(env.ctx, GraphDeps{Store: env.st, Evidence: &evidence.Service{}}, "eng-a")
 	require.Error(t, err)
+	noRedactor := &evidence.Service{Store: env.st}
+	_, err = BuildImpactGraph(env.ctx, GraphDeps{
+		Store: env.st, Evidence: noRedactor, Now: func() time.Time { return env.now },
+	}, "eng-a")
+	require.Error(t, err, "missing evidence redactor must fail closed")
+	require.NotContains(t, err.Error(), env.operator)
 }
 
 func TestImpactGraphExcludesCandidatesFromVerifiedState(t *testing.T) {
@@ -724,5 +904,14 @@ func TestImpactGraphDerivesPlatformRouteAndCryptoLinks(t *testing.T) {
 	require.True(t, ok)
 	require.True(t, walletNode.Verified)
 	require.Contains(t, walletNode.EvidenceRefs, cap.ID)
-	require.True(t, hasImpactEdge(view, walletNode.ID, cryptoRun.ID, EdgeKindMemberOf))
+	var walletEdge *ImpactEdge
+	for i := range view.Edges {
+		e := view.Edges[i]
+		if e.FromNodeID == walletNode.ID && e.ToNodeID == cryptoRun.ID && e.Kind == EdgeKindMemberOf {
+			walletEdge = &e
+			break
+		}
+	}
+	require.NotNil(t, walletEdge)
+	require.True(t, walletEdge.Verified, "wallet->proof-run edge verifies only when both endpoints are verified")
 }

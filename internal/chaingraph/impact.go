@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"pwnix/internal/campaign"
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
 	"pwnix/internal/store"
@@ -110,9 +111,10 @@ type ImpactEdge struct {
 	MetadataJSON string   `json:"metadata_json"`
 }
 
-// GraphDeps are the read-only dependencies of BuildImpactGraph. Store and
-// Evidence (bound to the same store) are required; Now is optional and never
-// affects the derived graph or canonical state hash.
+// GraphDeps are the read-only dependencies of BuildImpactGraph. Store,
+// Evidence (bound to the same store and carrying a configured operator
+// redactor) and Now are required; Now never affects the derived graph or
+// canonical state hash. Missing dependencies fail closed.
 type GraphDeps struct {
 	Store    *store.Store
 	Evidence *evidence.Service
@@ -246,13 +248,17 @@ type impactBuilder struct {
 	redact       func(string) string
 	nodes        map[string]ImpactNode
 	edges        map[string]ImpactEdge
+	refByKey     map[string]string
+	refOwners    map[string]string
 }
 
-func newImpactBuilder(engagementID string, deps GraphDeps) *impactBuilder {
+func newImpactBuilder(engagementID string, deps GraphDeps) (*impactBuilder, error) {
 	b := &impactBuilder{
 		engagementID: engagementID,
 		nodes:        map[string]ImpactNode{},
 		edges:        map[string]ImpactEdge{},
+		refByKey:     map[string]string{},
+		refOwners:    map[string]string{},
 	}
 	if deps.Evidence != nil {
 		if deps.Evidence.Redactor != nil {
@@ -261,13 +267,46 @@ func newImpactBuilder(engagementID string, deps GraphDeps) *impactBuilder {
 			b.redact = deps.Evidence.Registry.BaseRedactor.RedactString
 		}
 	}
-	return b
+	if b.redact == nil {
+		return nil, fmt.Errorf("%w: evidence service requires a configured operator redactor", ErrInvalidImpactGraph)
+	}
+	return b, nil
+}
+
+// refFor maps a raw database identifier to a redacted, safe node RefID. The
+// raw key is retained only in memory for deterministic reuse; redaction never
+// reaches IDs/RefIDs/labels/metadata. Different raw keys that collapse to the
+// same redacted token fail closed rather than merging distinct entities.
+func (b *impactBuilder) refFor(namespace, keyRaw, displayRaw string) (string, error) {
+	if b == nil || b.redact == nil {
+		return "", fmt.Errorf("%w: operator redactor is required", ErrInvalidImpactGraph)
+	}
+	key := namespace + "\x00" + keyRaw
+	if ref, ok := b.refByKey[key]; ok {
+		return ref, nil
+	}
+	redacted := b.sanitizeText(displayRaw, 160)
+	if redacted == "" {
+		redacted = "redacted"
+	}
+	base := safeRefPart(redacted)
+	if base == "" {
+		base = "redacted"
+	}
+	ownerKey := namespace + "\x00" + base
+	if owner, exists := b.refOwners[ownerKey]; exists && owner != keyRaw {
+		return "", fmt.Errorf("%w: redacted reference collision", ErrInvalidImpactGraph)
+	}
+	b.refByKey[key] = base
+	b.refOwners[ownerKey] = keyRaw
+	return base, nil
 }
 
 func (b *impactBuilder) sanitizeText(raw string, max int) string {
-	if b.redact != nil {
-		raw = b.redact(raw)
+	if b.redact == nil {
+		return ""
 	}
+	raw = b.redact(raw)
 	raw = strings.ToValidUTF8(raw, "")
 	var sb strings.Builder
 	sb.Grow(len(raw))
@@ -650,6 +689,23 @@ func validateGraphDeps(deps GraphDeps) error {
 	if deps.Evidence.Store == nil || deps.Evidence.Store != deps.Store {
 		return fmt.Errorf("%w: evidence service must be bound to the same store", ErrInvalidImpactGraph)
 	}
+	if deps.Evidence.Redactor == nil &&
+		(deps.Evidence.Registry == nil || deps.Evidence.Registry.BaseRedactor == nil) {
+		return fmt.Errorf("%w: evidence service requires a configured operator redactor", ErrInvalidImpactGraph)
+	}
+	if deps.Now == nil {
+		return fmt.Errorf("%w: clock is required", ErrInvalidImpactGraph)
+	}
+	return nil
+}
+
+func (b *impactBuilder) validateCanonicalGoal(goal string) error {
+	if !campaign.ValidImpactGoal(goal) && !domain.ImpactGoalV4(goal).Valid() {
+		return fmt.Errorf("%w: non-canonical impact goal", ErrInvalidImpactGraph)
+	}
+	if b.redact == nil || b.redact(goal) != goal {
+		return fmt.Errorf("%w: impact goal rejected by secret policy", ErrInvalidImpactGraph)
+	}
 	return nil
 }
 
@@ -690,7 +746,10 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		return GraphView{}, fmt.Errorf("%w: engagement_id is required", ErrInvalidImpactGraph)
 	}
 	st := deps.Store
-	b := newImpactBuilder(engagementID, deps)
+	b, err := newImpactBuilder(engagementID, deps)
+	if err != nil {
+		return GraphView{}, err
+	}
 	resolver := newImpactEvidenceResolver(ctx, st, engagementID)
 
 	// Evidence scope: V5 captures through the evidence service manifest plus
@@ -751,7 +810,11 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if !validImpactGraphID(seg.ID) {
 			return GraphView{}, fmt.Errorf("%w: segment id is invalid", ErrInvalidImpactGraph)
 		}
-		id := b.nodeID(NodeKindSegment, seg.ID)
+		segRef, err := b.refFor("segment", seg.ID, seg.ID)
+		if err != nil {
+			return GraphView{}, err
+		}
+		id := b.nodeID(NodeKindSegment, segRef)
 		meta, err := b.metadata(map[string]any{
 			"zone": string(seg.Zone), "cidr": seg.CIDR, "profile": string(seg.Profile),
 		})
@@ -759,7 +822,7 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			return GraphView{}, err
 		}
 		if err := b.addNode(ImpactNode{
-			ID: id, Kind: NodeKindSegment, RefID: seg.ID, Label: b.labelText(seg.Name, seg.ID),
+			ID: id, Kind: NodeKindSegment, RefID: segRef, Label: b.labelText(seg.Name, segRef),
 			MetadataJSON: meta,
 		}); err != nil {
 			return GraphView{}, err
@@ -784,7 +847,11 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if asset.Kind == domain.AssetHost || asset.Kind == domain.AssetVM {
 			kind = NodeKindHost
 		}
-		id := b.nodeID(kind, asset.ID)
+		assetRef, err := b.refFor(string(kind), asset.ID, asset.ID)
+		if err != nil {
+			return GraphView{}, err
+		}
+		id := b.nodeID(kind, assetRef)
 		meta, err := b.metadata(map[string]any{
 			"asset_kind": string(asset.Kind), "status": asset.Status,
 		})
@@ -792,7 +859,7 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			return GraphView{}, err
 		}
 		if err := b.addNode(ImpactNode{
-			ID: id, Kind: kind, RefID: asset.ID, Label: b.labelText(asset.Name, asset.ID),
+			ID: id, Kind: kind, RefID: assetRef, Label: b.labelText(asset.Name, assetRef),
 			MetadataJSON: meta,
 		}); err != nil {
 			return GraphView{}, err
@@ -827,7 +894,11 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			if !validImpactGraphID(svc.ID) {
 				return GraphView{}, fmt.Errorf("%w: service id is invalid", ErrInvalidImpactGraph)
 			}
-			id := b.nodeID(NodeKindService, svc.ID)
+			svcRef, err := b.refFor("service", svc.ID, svc.ID)
+			if err != nil {
+				return GraphView{}, err
+			}
+			id := b.nodeID(NodeKindService, svcRef)
 			meta, err := b.metadata(map[string]any{
 				"protocol": svc.Protocol, "port": svc.Port, "asset_id": asset.ID,
 			})
@@ -835,8 +906,8 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 				return GraphView{}, err
 			}
 			if err := b.addNode(ImpactNode{
-				ID: id, Kind: NodeKindService, RefID: svc.ID,
-				Label:        b.labelText(svc.Protocol+":"+strconv.Itoa(svc.Port), svc.ID),
+				ID: id, Kind: NodeKindService, RefID: svcRef,
+				Label:        b.labelText(svc.Protocol+":"+strconv.Itoa(svc.Port), svcRef),
 				MetadataJSON: meta,
 			}); err != nil {
 				return GraphView{}, err
@@ -885,7 +956,7 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		}
 		var refs []string
 		if strings.TrimSpace(edge.EvidenceRef) != "" {
-			refs, err = resolver.resolve([]string{edge.EvidenceRef}, false)
+			refs, err = resolver.resolve([]string{edge.EvidenceRef}, true)
 			if err != nil {
 				return GraphView{}, err
 			}
@@ -908,7 +979,11 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if !validImpactGraphID(sa.ID) {
 			return GraphView{}, fmt.Errorf("%w: source asset id is invalid", ErrInvalidImpactGraph)
 		}
-		nodeID := "asset:source:" + sa.ID
+		saRef, err := b.refFor("asset:source", sa.ID, sa.ID)
+		if err != nil {
+			return GraphView{}, err
+		}
+		nodeID := "asset:source:" + saRef
 		meta, err := b.metadata(map[string]any{
 			"source_kind": string(sa.Kind), "status": string(sa.Status),
 		})
@@ -916,8 +991,8 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			return GraphView{}, err
 		}
 		if err := b.addNode(ImpactNode{
-			ID: nodeID, Kind: NodeKindAsset, RefID: sa.ID,
-			Label: b.labelText("source:"+string(sa.Kind), sa.ID), MetadataJSON: meta,
+			ID: nodeID, Kind: NodeKindAsset, RefID: saRef,
+			Label: b.labelText("source:"+string(sa.Kind), saRef), MetadataJSON: meta,
 		}); err != nil {
 			return GraphView{}, err
 		}
@@ -930,7 +1005,11 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			if !validImpactGraphID(route.ID) {
 				return GraphView{}, fmt.Errorf("%w: route id is invalid", ErrInvalidImpactGraph)
 			}
-			routeID := b.nodeID(NodeKindRoute, route.ID)
+			routeRef, err := b.refFor("route", route.ID, route.ID)
+			if err != nil {
+				return GraphView{}, err
+			}
+			routeID := b.nodeID(NodeKindRoute, routeRef)
 			meta, err := b.metadata(map[string]any{
 				"method": route.Method, "path": route.Path, "auth_required": route.AuthRequired,
 			})
@@ -938,8 +1017,8 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 				return GraphView{}, err
 			}
 			if err := b.addNode(ImpactNode{
-				ID: routeID, Kind: NodeKindRoute, RefID: route.ID,
-				Label: b.labelText(route.Method+" "+route.Path, route.ID), MetadataJSON: meta,
+				ID: routeID, Kind: NodeKindRoute, RefID: routeRef,
+				Label: b.labelText(route.Method+" "+route.Path, routeRef), MetadataJSON: meta,
 			}); err != nil {
 				return GraphView{}, err
 			}
@@ -973,7 +1052,11 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if !validImpactGraphID(cred.ID) {
 			return GraphView{}, fmt.Errorf("%w: credential id is invalid", ErrInvalidImpactGraph)
 		}
-		nodeID := b.nodeID(NodeKindCredential, cred.ID)
+		credRef, err := b.refFor("credential", cred.ID, cred.ID)
+		if err != nil {
+			return GraphView{}, err
+		}
+		nodeID := b.nodeID(NodeKindCredential, credRef)
 		meta, err := b.metadata(map[string]any{
 			"credential_kind": string(cred.Kind), "status": string(cred.Status),
 		})
@@ -985,20 +1068,18 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			label = string(cred.Kind) + ":" + cred.Principal
 		}
 		if err := b.addNode(ImpactNode{
-			ID: nodeID, Kind: NodeKindCredential, RefID: cred.ID,
-			Label: b.labelText(label, cred.ID), MetadataJSON: meta,
+			ID: nodeID, Kind: NodeKindCredential, RefID: credRef,
+			Label: b.labelText(label, credRef), MetadataJSON: meta,
 		}); err != nil {
 			return GraphView{}, err
 		}
 		credentialNodeIDs[cred.ID] = nodeID
 		if strings.TrimSpace(cred.Principal) != "" {
-			rawRef := strings.TrimSpace(cred.Domain) + ":" + strings.TrimSpace(cred.Principal)
-			if b.redact != nil {
-				rawRef = b.redact(rawRef)
-			}
-			identityRef := safeRefPart(rawRef)
-			if identityRef == "" {
-				identityRef = cred.ID + ":principal"
+			identityKey := strings.TrimSpace(cred.Domain) + "\x00" + strings.TrimSpace(cred.Principal)
+			identityDisplay := strings.TrimSpace(cred.Domain) + ":" + strings.TrimSpace(cred.Principal)
+			identityRef, err := b.refFor("identity:principal", identityKey, identityDisplay)
+			if err != nil {
+				return GraphView{}, err
 			}
 			identityID := b.nodeID(NodeKindIdentity, identityRef)
 			idMeta, err := b.metadata(map[string]any{"source": "credential_principal"})
@@ -1041,7 +1122,11 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if !validImpactGraphID(cred.ID) {
 			return GraphView{}, fmt.Errorf("%w: cloud credential id is invalid", ErrInvalidImpactGraph)
 		}
-		nodeID := "credential:cloud:" + cred.ID
+		cloudCredRef, err := b.refFor("credential:cloud", cred.ID, cred.ID)
+		if err != nil {
+			return GraphView{}, err
+		}
+		nodeID := "credential:cloud:" + cloudCredRef
 		meta, err := b.metadata(map[string]any{
 			"credential_kind": cred.CredentialType, "provider": string(cred.Provider), "status": string(cred.Status),
 		})
@@ -1049,8 +1134,8 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			return GraphView{}, err
 		}
 		if err := b.addNode(ImpactNode{
-			ID: nodeID, Kind: NodeKindCredential, RefID: cred.ID,
-			Label: b.labelText("cloud:"+string(cred.Provider)+":"+cred.CredentialType, cred.ID), MetadataJSON: meta,
+			ID: nodeID, Kind: NodeKindCredential, RefID: cloudCredRef,
+			Label: b.labelText("cloud:"+string(cred.Provider)+":"+cred.CredentialType, cloudCredRef), MetadataJSON: meta,
 		}); err != nil {
 			return GraphView{}, err
 		}
@@ -1064,9 +1149,9 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 	sort.Slice(cloudAccounts, func(i, j int) bool { return cloudAccounts[i].ID < cloudAccounts[j].ID })
 	cloudIdentityIDs := map[string]string{}
 	ensureCloudIdentity := func(provider, accountID string) (string, error) {
-		ref := safeRefPart(provider + ":" + accountID)
-		if ref == "" {
-			ref = "cloud:" + safeRefPart(provider)
+		ref, err := b.refFor("identity:cloud", provider+"\x00"+accountID, provider+":"+accountID)
+		if err != nil {
+			return "", err
 		}
 		if id, ok := cloudIdentityIDs[ref]; ok {
 			return id, nil
@@ -1164,7 +1249,11 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if isDataStoreKind(res) {
 			kind = NodeKindDataStore
 		}
-		id := b.nodeID(kind, res.ID)
+		resRef, err := b.refFor(string(kind), res.ID, res.ID)
+		if err != nil {
+			return GraphView{}, err
+		}
+		id := b.nodeID(kind, resRef)
 		meta, err := b.metadata(map[string]any{
 			"provider": res.Provider, "account": res.Account, "region": res.Region,
 			"resource_kind": res.Kind, "status": res.Status,
@@ -1173,7 +1262,7 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			return GraphView{}, err
 		}
 		if err := b.addNode(ImpactNode{
-			ID: id, Kind: kind, RefID: res.ID, Label: b.labelText(res.Name+" "+res.ResourceID, res.ID),
+			ID: id, Kind: kind, RefID: resRef, Label: b.labelText(res.Name+" "+res.ResourceID, resRef),
 			MetadataJSON: meta,
 		}); err != nil {
 			return GraphView{}, err
@@ -1210,7 +1299,11 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if !validImpactGraphID(target.ID) {
 			return GraphView{}, fmt.Errorf("%w: platform target id is invalid", ErrInvalidImpactGraph)
 		}
-		nodeID := "asset:platform:" + target.ID
+		targetRef, err := b.refFor("asset:platform", target.ID, target.ID)
+		if err != nil {
+			return GraphView{}, err
+		}
+		nodeID := "asset:platform:" + targetRef
 		meta, err := b.metadata(map[string]any{
 			"target_kind": string(target.TargetKind), "platform": target.Platform, "status": string(target.Status),
 		})
@@ -1218,8 +1311,8 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			return GraphView{}, err
 		}
 		if err := b.addNode(ImpactNode{
-			ID: nodeID, Kind: NodeKindAsset, RefID: target.ID,
-			Label: b.labelText(target.Name, target.ID), MetadataJSON: meta,
+			ID: nodeID, Kind: NodeKindAsset, RefID: targetRef,
+			Label: b.labelText(target.Name, targetRef), MetadataJSON: meta,
 		}); err != nil {
 			return GraphView{}, err
 		}
@@ -1238,7 +1331,11 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if !validImpactGraphID(mitm.ID) {
 			return GraphView{}, fmt.Errorf("%w: mitm session id is invalid", ErrInvalidImpactGraph)
 		}
-		nodeID := "session:mitm:" + mitm.ID
+		mitmRef, err := b.refFor("session:mitm", mitm.ID, mitm.ID)
+		if err != nil {
+			return GraphView{}, err
+		}
+		nodeID := "session:mitm:" + mitmRef
 		meta, err := b.metadata(map[string]any{
 			"session_kind": "mitm", "status": string(mitm.Status), "profile": mitm.Profile,
 		})
@@ -1246,8 +1343,8 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			return GraphView{}, err
 		}
 		if err := b.addNode(ImpactNode{
-			ID: nodeID, Kind: NodeKindSession, RefID: mitm.ID,
-			Label: b.labelText("mitm:"+string(mitm.Status), mitm.ID), MetadataJSON: meta,
+			ID: nodeID, Kind: NodeKindSession, RefID: mitmRef,
+			Label: b.labelText("mitm:"+string(mitm.Status), mitmRef), MetadataJSON: meta,
 		}); err != nil {
 			return GraphView{}, err
 		}
@@ -1284,7 +1381,11 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if !validImpactGraphID(sess.ID) {
 			return GraphView{}, fmt.Errorf("%w: session id is invalid", ErrInvalidImpactGraph)
 		}
-		nodeID := b.nodeID(NodeKindSession, sess.ID)
+		sessRef, err := b.refFor("session", sess.ID, sess.ID)
+		if err != nil {
+			return GraphView{}, err
+		}
+		nodeID := b.nodeID(NodeKindSession, sessRef)
 		meta, err := b.metadata(map[string]any{
 			"provider": string(sess.Provider), "session_kind": string(sess.Kind), "status": string(sess.Status),
 		})
@@ -1292,8 +1393,8 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			return GraphView{}, err
 		}
 		if err := b.addNode(ImpactNode{
-			ID: nodeID, Kind: NodeKindSession, RefID: sess.ID,
-			Label: b.labelText(string(sess.Kind)+":"+string(sess.Provider), sess.ID), MetadataJSON: meta,
+			ID: nodeID, Kind: NodeKindSession, RefID: sessRef,
+			Label: b.labelText(string(sess.Kind)+":"+string(sess.Provider), sessRef), MetadataJSON: meta,
 		}); err != nil {
 			return GraphView{}, err
 		}
@@ -1394,6 +1495,10 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if !validImpactGraphID(f.ID) {
 			return GraphView{}, fmt.Errorf("%w: finding id is invalid", ErrInvalidImpactGraph)
 		}
+		findingRef, err := b.refFor("finding", f.ID, f.ID)
+		if err != nil {
+			return GraphView{}, err
+		}
 		evSet := map[string]bool{}
 		evs, err := st.ListEvidenceByFinding(ctx, f.ID)
 		if err != nil {
@@ -1417,7 +1522,7 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if rerr != nil {
 			return GraphView{}, rerr
 		}
-		resolved, err := resolver.resolve(recordRefs, false)
+		resolved, err := resolver.resolve(recordRefs, true)
 		if err != nil {
 			return GraphView{}, err
 		}
@@ -1426,16 +1531,18 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		}
 		refs := sortedSetKeys(evSet)
 		findingEvidence[f.ID] = refs
-		nodeID := b.nodeID(NodeKindFinding, f.ID)
+		nodeID := b.nodeID(NodeKindFinding, findingRef)
 		meta, err := b.metadata(map[string]any{
 			"severity": string(f.Severity), "status": string(f.Status), "vuln_class": f.VulnClass,
 		})
 		if err != nil {
 			return GraphView{}, err
 		}
-		verified := f.Status == domain.FindingStatusVerified
+		// A verified finding must carry at least one validated in-scope
+		// evidence reference; otherwise it cannot contribute to verified state.
+		verified := f.Status == domain.FindingStatusVerified && len(refs) > 0
 		if err := b.addNode(ImpactNode{
-			ID: nodeID, Kind: NodeKindFinding, RefID: f.ID, Label: b.labelText(f.Title, f.ID),
+			ID: nodeID, Kind: NodeKindFinding, RefID: findingRef, Label: b.labelText(f.Title, findingRef),
 			Verified: verified, EvidenceRefs: refs, MetadataJSON: meta,
 		}); err != nil {
 			return GraphView{}, err
@@ -1501,6 +1608,10 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if !validImpactGraphID(chain.ID) {
 			return GraphView{}, fmt.Errorf("%w: chain id is invalid", ErrInvalidImpactGraph)
 		}
+		chainRef, err := b.refFor("chain", chain.ID, chain.ID)
+		if err != nil {
+			return GraphView{}, err
+		}
 		steps, err := st.ListFindingChainSteps(ctx, chain.ID)
 		if err != nil {
 			return GraphView{}, fmt.Errorf("chaingraph: list finding chain steps: %w", err)
@@ -1537,6 +1648,9 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			if rerr != nil {
 				return GraphView{}, fmt.Errorf("%w: parse chain step evidence", ErrInvalidImpactGraph)
 			}
+			// Chain-step evidence_ref_json keeps the legacy U8 contract:
+			// explicit foreign refs fail closed while non-evidence/unknown
+			// text is ignored; verification-record evidence_ids are strict.
 			refs, err := resolver.resolve(rawRefs, false)
 			if err != nil {
 				return GraphView{}, err
@@ -1550,7 +1664,7 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if rerr != nil {
 			return GraphView{}, rerr
 		}
-		recordResolved, err := resolver.resolve(recordRefs, false)
+		recordResolved, err := resolver.resolve(recordRefs, true)
 		if err != nil {
 			return GraphView{}, err
 		}
@@ -1558,7 +1672,7 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			chainEvidenceSet[ref] = true
 		}
 		chainRefs := sortedSetKeys(chainEvidenceSet)
-		chainNodeID := b.nodeID(NodeKindChain, chain.ID)
+		chainNodeID := b.nodeID(NodeKindChain, chainRef)
 		meta, err := b.metadata(map[string]any{
 			"status": string(chain.Status), "severity": string(chain.ChainSeverity),
 			"proposed_severity": string(chain.ProposedSeverity),
@@ -1566,10 +1680,13 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if err != nil {
 			return GraphView{}, err
 		}
-		chainVerified := chain.Status == domain.FindingChainStatusVerified
+		// A verified chain must carry validated evidence refs from its steps
+		// or verification record; zero-evidence chains stay candidate in the
+		// verified-state graph.
+		chainVerified := chain.Status == domain.FindingChainStatusVerified && len(chainRefs) > 0
 		if err := b.addNode(ImpactNode{
-			ID: chainNodeID, Kind: NodeKindChain, RefID: chain.ID,
-			Label: b.labelText(chain.Title, chain.ID), Verified: chainVerified,
+			ID: chainNodeID, Kind: NodeKindChain, RefID: chainRef,
+			Label: b.labelText(chain.Title, chainRef), Verified: chainVerified,
 			EvidenceRefs: chainRefs, MetadataJSON: meta,
 		}); err != nil {
 			return GraphView{}, err
@@ -1609,12 +1726,17 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 	}
 	sort.Slice(cryptoRuns, func(i, j int) bool { return cryptoRuns[i].ID < cryptoRuns[j].ID })
 	cryptoRunNodeIDs := map[string]string{}
+	cryptoRunVerified := map[string]bool{}
 	for _, run := range cryptoRuns {
 		if err := checkEngagement(run.EngagementID, engagementID); err != nil {
 			return GraphView{}, err
 		}
 		if !validImpactGraphID(run.ID) {
 			return GraphView{}, fmt.Errorf("%w: crypto proof run id is invalid", ErrInvalidImpactGraph)
+		}
+		runRef, err := b.refFor("crypto_asset", run.ID, run.ID)
+		if err != nil {
+			return GraphView{}, err
 		}
 		rawRefs, err := parseStringListJSON(run.EvidenceRefsJSON, "crypto proof run evidence_refs_json")
 		if err != nil {
@@ -1624,7 +1746,7 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if err != nil {
 			return GraphView{}, err
 		}
-		nodeID := b.nodeID(NodeKindCryptoAsset, run.ID)
+		nodeID := b.nodeID(NodeKindCryptoAsset, runRef)
 		meta, err := b.metadata(map[string]any{
 			"record": "crypto_proof_run", "proof_kind": string(run.Kind),
 			"status": string(run.Status), "chain": string(run.Chain),
@@ -1639,13 +1761,14 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			label += " " + run.WalletAddress
 		}
 		if err := b.addNode(ImpactNode{
-			ID: nodeID, Kind: NodeKindCryptoAsset, RefID: run.ID,
-			Label: b.labelText(label, run.ID), Verified: runVerified,
+			ID: nodeID, Kind: NodeKindCryptoAsset, RefID: runRef,
+			Label: b.labelText(label, runRef), Verified: runVerified,
 			EvidenceRefs: refs, MetadataJSON: meta,
 		}); err != nil {
 			return GraphView{}, err
 		}
 		cryptoRunNodeIDs[run.ID] = nodeID
+		cryptoRunVerified[run.ID] = runVerified
 		if strings.TrimSpace(run.KeyFindingID) != "" {
 			if findingNodeID, ok := findingNodeIDs[run.KeyFindingID]; ok {
 				if err := b.addEdge(findingNodeID, nodeID, EdgeKindImpacts,
@@ -1681,10 +1804,14 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 				return GraphView{}, fmt.Errorf("chaingraph: list crypto tx evidence: %w", err)
 			}
 			sort.Slice(txEvidence, func(i, j int) bool { return txEvidence[i].ID < txEvidence[j].ID })
+			transferRef, err := b.refFor("crypto_asset:transfer", transfer.ID, transfer.ID)
+			if err != nil {
+				return GraphView{}, err
+			}
 			var txRefs []string
 			for _, tx := range txEvidence {
 				if strings.TrimSpace(tx.EvidenceID) != "" {
-					resolved, err := resolver.resolve([]string{tx.EvidenceID}, false)
+					resolved, err := resolver.resolve([]string{tx.EvidenceID}, true)
 					if err != nil {
 						return GraphView{}, err
 					}
@@ -1695,7 +1822,7 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			if err != nil {
 				return GraphView{}, err
 			}
-			transferID := "crypto_asset:transfer:" + transfer.ID
+			transferID := "crypto_asset:transfer:" + transferRef
 			meta, err := b.metadata(map[string]any{
 				"record": "crypto_transfer", "chain": string(transfer.Chain),
 				"network": string(transfer.Network), "status": string(transfer.Status),
@@ -1710,8 +1837,8 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			}
 			transferVerified := transfer.Status == domain.TransferConfirmed && len(txEvidence) > 0 && len(txRefs) > 0
 			if err := b.addNode(ImpactNode{
-				ID: transferID, Kind: NodeKindCryptoAsset, RefID: transfer.ID,
-				Label: b.labelText(label, transfer.ID), Verified: transferVerified,
+				ID: transferID, Kind: NodeKindCryptoAsset, RefID: transferRef,
+				Label: b.labelText(label, transferRef), Verified: transferVerified,
 				EvidenceRefs: txRefs, MetadataJSON: meta,
 			}); err != nil {
 				return GraphView{}, err
@@ -1735,15 +1862,19 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if !validImpactGraphID(wf.ID) {
 			return GraphView{}, fmt.Errorf("%w: crypto wallet finding id is invalid", ErrInvalidImpactGraph)
 		}
+		walletRef, err := b.refFor("credential:wallet", wf.ID, wf.ID)
+		if err != nil {
+			return GraphView{}, err
+		}
 		var refs []string
 		if strings.TrimSpace(wf.EvidenceID) != "" {
-			resolved, err := resolver.resolve([]string{wf.EvidenceID}, false)
+			resolved, err := resolver.resolve([]string{wf.EvidenceID}, true)
 			if err != nil {
 				return GraphView{}, err
 			}
 			refs = resolved
 		}
-		nodeID := "credential:wallet:" + wf.ID
+		nodeID := "credential:wallet:" + walletRef
 		meta, err := b.metadata(map[string]any{
 			"credential_kind": "crypto_wallet", "format": string(wf.Format),
 			"chain": string(wf.Chain), "validated": wf.Validated,
@@ -1751,17 +1882,19 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if err != nil {
 			return GraphView{}, err
 		}
+		walletVerified := wf.Validated && wf.PurgedAt.IsZero() && len(refs) > 0
 		if err := b.addNode(ImpactNode{
-			ID: nodeID, Kind: NodeKindCredential, RefID: wf.ID,
-			Label:        b.labelText("crypto_wallet:"+string(wf.Format), wf.ID),
-			Verified:     wf.Validated && wf.PurgedAt.IsZero() && len(refs) > 0,
+			ID: nodeID, Kind: NodeKindCredential, RefID: walletRef,
+			Label:        b.labelText("crypto_wallet:"+string(wf.Format), walletRef),
+			Verified:     walletVerified,
 			EvidenceRefs: refs, MetadataJSON: meta,
 		}); err != nil {
 			return GraphView{}, err
 		}
 		if strings.TrimSpace(wf.ProofRunID) != "" {
 			if runNodeID, ok := cryptoRunNodeIDs[wf.ProofRunID]; ok {
-				if err := b.addEdge(nodeID, runNodeID, EdgeKindMemberOf, false, refs, "{}"); err != nil {
+				if err := b.addEdge(nodeID, runNodeID, EdgeKindMemberOf,
+					walletVerified && cryptoRunVerified[wf.ProofRunID], refs, "{}"); err != nil {
 					return GraphView{}, err
 				}
 			} else {
@@ -1807,8 +1940,8 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		}
 		for _, goal := range rawGoals {
 			goal = strings.TrimSpace(goal)
-			if !validImpactGraphID(goal) {
-				return GraphView{}, fmt.Errorf("%w: invalid impact goal", ErrInvalidImpactGraph)
+			if err := b.validateCanonicalGoal(goal); err != nil {
+				return GraphView{}, err
 			}
 			ensureGoal(goal).sources["campaign_brief"] = true
 		}
@@ -1826,7 +1959,7 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if rerr != nil {
 			return GraphView{}, fmt.Errorf("%w: parse coverage evidence refs", ErrInvalidImpactGraph)
 		}
-		if _, err := resolver.resolve(rawRefs, false); err != nil {
+		if _, err := resolver.resolve(rawRefs, true); err != nil {
 			return GraphView{}, err
 		}
 		findingIDs, ferr := parseStringListJSON(item.FindingIDsJSON, "coverage finding_ids_json")
@@ -1860,8 +1993,8 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if goal == "" {
 			goal = strings.TrimSpace(item.Title)
 		}
-		if !validImpactGraphID(goal) {
-			return GraphView{}, fmt.Errorf("%w: invalid coverage impact goal", ErrInvalidImpactGraph)
+		if err := b.validateCanonicalGoal(goal); err != nil {
+			return GraphView{}, err
 		}
 		ensureGoal(goal).sources["coverage_item"] = true
 	}
@@ -1882,7 +2015,7 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			return GraphView{}, err
 		}
 		goal := strings.TrimSpace(string(proof.Goal))
-		if !domain.ImpactGoalV4(goal).Valid() {
+		if !domain.ImpactGoalV4(goal).Valid() || b.redact == nil || b.redact(goal) != goal {
 			return GraphView{}, fmt.Errorf("%w: unknown impact proof goal", ErrInvalidImpactGraph)
 		}
 		refs, err := resolver.resolve(proof.EvidenceIDs, true)
@@ -1931,10 +2064,14 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if err != nil {
 			return GraphView{}, err
 		}
-		nodeID := b.nodeID(NodeKindImpactGoal, goal)
+		goalRef, err := b.refFor("impact_goal", goal, goal)
+		if err != nil {
+			return GraphView{}, err
+		}
+		nodeID := b.nodeID(NodeKindImpactGoal, goalRef)
 		if err := b.addNode(ImpactNode{
-			ID: nodeID, Kind: NodeKindImpactGoal, RefID: goal,
-			Label: b.labelText(goal, goal), Verified: gs.verified,
+			ID: nodeID, Kind: NodeKindImpactGoal, RefID: goalRef,
+			Label: b.labelText(goal, goalRef), Verified: gs.verified,
 			EvidenceRefs: refs, MetadataJSON: meta,
 		}); err != nil {
 			return GraphView{}, err
