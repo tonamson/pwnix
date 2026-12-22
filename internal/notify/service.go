@@ -84,6 +84,10 @@ type Service struct {
 	HTTP            *http.Client
 	Now             func() time.Time
 	TelegramBaseURL string
+	// PublicBaseURL is the optional validated http(s) base URL used to add
+	// run/finding/chain links in rendered messages when the event does not
+	// carry its own BaseURL. Invalid values are ignored by message rendering.
+	PublicBaseURL string
 }
 
 // ChannelInput is the create-channel configuration. ID is optional (a UUID is

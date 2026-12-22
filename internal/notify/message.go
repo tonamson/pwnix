@@ -64,6 +64,9 @@ func (s *Service) RenderMessage(ctx context.Context, evt NotifyEvent) (string, e
 	if err := checkNotifyContext(ctx); err != nil {
 		return "", err
 	}
+	if evt.BaseURL == "" && s != nil {
+		evt.BaseURL = s.PublicBaseURL
+	}
 	eventKind := strings.TrimSpace(evt.EventKind)
 	if eventKind == "" {
 		return "", errors.New("notify: event kind is required")

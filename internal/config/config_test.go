@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"pwnix/internal/domain"
+	"pwnix/internal/notify"
 )
 
 func TestLoadUsesEnvAndDefaults(t *testing.T) {
@@ -1117,4 +1118,177 @@ func TestOASTConfigDefaultsValidationAndCallbackPolicy(t *testing.T) {
 			require.Contains(t, err.Error(), tc.key)
 		})
 	}
+}
+
+func TestNotifyConfigDefaultsAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	baseEnv := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+		t.Setenv("PWNIX_PUBLIC_BASE_URL", "")
+		t.Setenv("PWNIX_TELEGRAM_API_BASE", "")
+		t.Setenv("PWNIX_ENV", "")
+		t.Setenv("PWNIX_TEST_MODE", "")
+		t.Setenv("PWNIX_DEPLOYMENT_MODE", "")
+		t.Setenv("PWNIX_V3_TELEGRAM_BOT_TOKEN", "")
+		t.Setenv("PWNIX_V3_TELEGRAM_CHAT_ID", "")
+	}
+
+	t.Run("defaults", func(t *testing.T) {
+		baseEnv(t)
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Empty(t, cfg.PublicBaseURL)
+		require.Equal(t, notify.DefaultTelegramBaseURL, cfg.TelegramAPIBase)
+		require.Equal(t, "https://api.telegram.org", cfg.TelegramAPIBase)
+		require.Equal(t, domain.SeverityLow, DefaultNotifyMinSeverity)
+		require.Equal(t, domain.DefaultNotifyOnJSON, DefaultNotifyOnJSON)
+		require.Equal(t, 10*time.Second, DefaultNotifyHTTPTimeout)
+	})
+
+	t.Run("public base URL valid", func(t *testing.T) {
+		for _, raw := range []string{
+			"https://pwnix.example",
+			"https://pwnix.example/base/",
+			"http://127.0.0.1:8787",
+			"http://localhost:8787/ui",
+		} {
+			baseEnv(t)
+			t.Setenv("PWNIX_PUBLIC_BASE_URL", raw)
+			cfg, err := Load()
+			require.NoError(t, err, raw)
+			require.Equal(t, raw, cfg.PublicBaseURL, raw)
+		}
+	})
+
+	t.Run("public base URL invalid", func(t *testing.T) {
+		for _, raw := range []string{
+			"ftp://pwnix.example",
+			"javascript:alert(1)",
+			"https://user:pass@pwnix.example",
+			"https://pwnix.example/?x=1",
+			"https://pwnix.example/#frag",
+			"https://pwnix.example/../admin",
+			"https://pwnix.example/%2e%2e/admin",
+			"https://bad host",
+			"https://pwnix.example/with space",
+			"//pwnix.example",
+			"not-a-url",
+		} {
+			baseEnv(t)
+			t.Setenv("PWNIX_PUBLIC_BASE_URL", raw)
+			_, err := Load()
+			require.Error(t, err, raw)
+			require.Contains(t, err.Error(), "PWNIX_PUBLIC_BASE_URL")
+		}
+	})
+
+	t.Run("telegram base default allowlist", func(t *testing.T) {
+		for _, raw := range []string{
+			"",
+			"https://api.telegram.org",
+			"https://api.telegram.org/",
+			"https://api.telegram.org:443",
+		} {
+			baseEnv(t)
+			t.Setenv("PWNIX_TELEGRAM_API_BASE", raw)
+			cfg, err := Load()
+			require.NoError(t, err, raw)
+			want := raw
+			if want == "" {
+				want = notify.DefaultTelegramBaseURL
+			}
+			require.Equal(t, want, cfg.TelegramAPIBase, raw)
+		}
+	})
+
+	t.Run("telegram base loopback rejected outside test or lab", func(t *testing.T) {
+		for _, raw := range []string{
+			"http://127.0.0.1:18081",
+			"https://localhost:18081",
+		} {
+			baseEnv(t)
+			t.Setenv("PWNIX_TELEGRAM_API_BASE", raw)
+			_, err := Load()
+			require.Error(t, err, raw)
+			require.Contains(t, err.Error(), "PWNIX_TELEGRAM_API_BASE")
+
+			baseEnv(t)
+			t.Setenv("PWNIX_ENV", "production")
+			t.Setenv("PWNIX_TEST_MODE", "1")
+			t.Setenv("PWNIX_TELEGRAM_API_BASE", raw)
+			_, err = Load()
+			require.Error(t, err, raw)
+			require.Contains(t, err.Error(), "PWNIX_TELEGRAM_API_BASE")
+
+			baseEnv(t)
+			t.Setenv("PWNIX_DEPLOYMENT_MODE", "production")
+			t.Setenv("PWNIX_ENV", "test")
+			t.Setenv("PWNIX_TELEGRAM_API_BASE", raw)
+			_, err = Load()
+			require.Error(t, err, raw)
+			require.Contains(t, err.Error(), "PWNIX_TELEGRAM_API_BASE")
+		}
+	})
+
+	t.Run("telegram base loopback allowed in test or lab", func(t *testing.T) {
+		for _, raw := range []string{
+			"http://127.0.0.1:18081",
+			"http://localhost:18081",
+			"https://127.0.0.1:18081",
+		} {
+			for _, testEnv := range []struct {
+				key, value string
+			}{
+				{"PWNIX_ENV", "test"},
+				{"PWNIX_ENV", "lab"},
+				{"PWNIX_TEST_MODE", "1"},
+				{"PWNIX_TEST_MODE", "true"},
+			} {
+				baseEnv(t)
+				t.Setenv(testEnv.key, testEnv.value)
+				t.Setenv("PWNIX_TELEGRAM_API_BASE", raw)
+				cfg, err := Load()
+				require.NoError(t, err, raw+" "+testEnv.key+"="+testEnv.value)
+				require.Equal(t, raw, cfg.TelegramAPIBase)
+			}
+		}
+	})
+
+	t.Run("telegram base rejects unsafe URLs even in test mode", func(t *testing.T) {
+		for _, raw := range []string{
+			"http://api.telegram.org",
+			"https://evil.example",
+			"https://api.telegram.org:8443",
+			"https://api.telegram.org/path",
+			"https://api.telegram.org/?x=1",
+			"https://api.telegram.org/#frag",
+			"https://user:pass@api.telegram.org",
+			"http://user:pass@127.0.0.1:18081",
+			"http://127.0.0.1:18081/path",
+			"http://127.0.0.1:18081?x=1",
+			"http://127.0.0.1:18081#frag",
+			"http://127.0.0.1:18081/../x",
+			"ftp://127.0.0.1:18081",
+			"http://10.0.0.5:18081",
+			"http://169.254.169.254",
+			"http://bad host",
+		} {
+			baseEnv(t)
+			t.Setenv("PWNIX_ENV", "test")
+			t.Setenv("PWNIX_TELEGRAM_API_BASE", raw)
+			_, err := Load()
+			require.Error(t, err, raw)
+			require.Contains(t, err.Error(), "PWNIX_TELEGRAM_API_BASE")
+		}
+	})
+
+	t.Run("telegram test mode env must be boolean", func(t *testing.T) {
+		baseEnv(t)
+		t.Setenv("PWNIX_TEST_MODE", "maybe")
+		t.Setenv("PWNIX_TELEGRAM_API_BASE", "http://127.0.0.1:18081")
+		_, err := Load()
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "PWNIX_TEST_MODE")
+	})
 }

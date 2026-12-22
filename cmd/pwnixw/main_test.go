@@ -28,10 +28,12 @@ import (
 	"pwnix/internal/kb"
 	"pwnix/internal/labrunner"
 	"pwnix/internal/labservice"
+	"pwnix/internal/notify"
 	"pwnix/internal/phase3tools"
 	"pwnix/internal/playbooks"
 	"pwnix/internal/poc"
 	"pwnix/internal/policy"
+	"pwnix/internal/queue"
 	"pwnix/internal/report"
 	"pwnix/internal/rtguard"
 	"pwnix/internal/rtnet"
@@ -894,4 +896,106 @@ func TestBuildAtomicRunnerWiresProductionDependencies(t *testing.T) {
 	_, err = buildAtomicRunner(st, rec, sessions, caps, approvals, vaultSvc, redactor, nil, config.Config{AtomicCatalogDir: atomicsDir})
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "artifact store")
+}
+
+func TestRtwWiresNotificationsChainsAndChainAnalysis(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	sealer, err := secrets.New(bytes.Repeat([]byte{0x6a}, 32))
+	require.NoError(t, err)
+	redactor := vault.NewRedactor()
+	vaultSvc := &vault.Service{Store: st, Sealer: sealer, Redactor: redactor}
+	engineClient, err := dind.New("http://127.0.0.1:1", nil)
+	require.NoError(t, err)
+
+	cfg := config.Config{
+		DataDir: dir, PublicBaseURL: "https://pwnix.example", MinLabReplays: 2,
+	}
+	wiring, err := buildV2Wiring(st, engineClient, vaultSvc, redactor, cfg)
+	require.NoError(t, err)
+	require.NotNil(t, wiring.Notify)
+	require.Same(t, st, wiring.Notify.Store)
+	require.Same(t, sealer, wiring.Notify.Sealer)
+	require.Same(t, redactor, wiring.Notify.Redactor)
+	require.NotNil(t, wiring.Notify.HTTP)
+	require.Equal(t, config.DefaultNotifyHTTPTimeout, wiring.Notify.HTTP.Timeout)
+	require.Equal(t, notify.DefaultTelegramBaseURL, wiring.Notify.TelegramBaseURL)
+	require.Equal(t, "https://pwnix.example", wiring.Notify.PublicBaseURL)
+	require.NotNil(t, wiring.Notify.Now)
+
+	require.NotNil(t, wiring.Chains)
+	require.Same(t, st, wiring.Chains.Store)
+	require.Same(t, wiring.Approvals, wiring.Chains.Approvals)
+	require.Same(t, wiring.Verify, wiring.Chains.Findings)
+	require.Same(t, redactor, wiring.Chains.Redactor)
+	require.NotNil(t, wiring.Chains.Now)
+
+	defaultWiring, err := buildV2Wiring(st, engineClient, vaultSvc, redactor, config.Config{DataDir: dir})
+	require.NoError(t, err)
+	require.Equal(t, notify.DefaultTelegramBaseURL, defaultWiring.Notify.TelegramBaseURL)
+	require.Empty(t, defaultWiring.Notify.PublicBaseURL)
+
+	eng := newWorkerEngine(cfg, engine.Config{Store: st, WorkerID: "rtw-notify-test"}, wiring)
+	require.Same(t, wiring.Notify, eng.Notifier)
+	require.Same(t, wiring.Chains, eng.Chains)
+	require.Same(t, wiring.Chains, eng.ChainService)
+	require.Same(t, wiring.Verify, eng.Verify)
+	require.NotNil(t, wiring.Verify.OnFindingEvent)
+	require.NotNil(t, wiring.Chains.OnChainEvent)
+
+	// chain_analysis is registered on the shared experiment dispatcher and
+	// dispatches to the chain handler (malformed input fails inside it rather
+	// than as an unknown experiment kind).
+	require.NotNil(t, eng.ExperimentKinds)
+	err = eng.ExperimentKinds.Dispatch(ctx, engine.ExperimentKindChainAnalysis,
+		&domain.Run{ID: "run-wire", EngagementID: "eng-wire"},
+		&domain.Node{ID: "node-wire", Type: domain.NodeExperiment}, `{}`)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "chain_analysis")
+	require.NotContains(t, err.Error(), "unknown experiment kind")
+
+	q := queue.NewSQLite(st.DB())
+	wiring.Verify.OnFindingEvent(ctx, domain.Finding{
+		ID: "finding-wire-1", EngagementID: "eng-wire-1", RunID: "run-wire-1",
+		Severity: domain.SeverityMedium,
+	}, domain.NotificationEventNewFinding)
+	job, err := q.Claim(ctx, "wiring-test", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, engine.JobKindNotifyFinding, job.Kind)
+	var payload map[string]string
+	require.NoError(t, json.Unmarshal(job.Payload, &payload))
+	require.Equal(t, "finding-wire-1", payload["finding_id"])
+	require.Equal(t, domain.NotificationEventNewFinding, payload["event_kind"])
+	require.Equal(t, "medium", payload["severity"])
+	require.Equal(t, "finding:finding-wire-1:new_finding", payload["dedupe_key"])
+	require.NoError(t, q.Complete(ctx, job.ID, "wiring-test"))
+
+	wiring.Chains.OnChainEvent(ctx, domain.FindingChain{
+		ID: "chain-wire-1", EngagementID: "eng-wire-1", RunID: "run-wire-1",
+		ChainSeverity: domain.SeverityCritical,
+	}, domain.NotificationEventChainUpgraded)
+	job, err = q.Claim(ctx, "wiring-test", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, engine.JobKindNotifyFinding, job.Kind)
+	payload = nil
+	require.NoError(t, json.Unmarshal(job.Payload, &payload))
+	require.Equal(t, "chain-wire-1", payload["chain_id"])
+	require.Equal(t, domain.NotificationEventChainUpgraded, payload["event_kind"])
+	require.Equal(t, "critical", payload["severity"])
+	require.Equal(t, "chain:chain-wire-1:chain_upgraded:critical", payload["dedupe_key"])
+	require.NoError(t, q.Complete(ctx, job.ID, "wiring-test"))
+
+	// Non-escalating chain_verified callbacks are audit-only and never enqueue.
+	wiring.Chains.OnChainEvent(ctx, domain.FindingChain{
+		ID: "chain-wire-1", EngagementID: "eng-wire-1", RunID: "run-wire-1",
+		ChainSeverity: domain.SeverityMedium,
+	}, "chain_verified")
+	job, err = q.Claim(ctx, "wiring-test", time.Minute)
+	require.NoError(t, err)
+	require.Nil(t, job)
 }
