@@ -609,6 +609,12 @@ var researchConfigEnvKeys = []string{
 	"PWNIX_RESEARCH_MAX_COMPRESSION_RATIO",
 	"PWNIX_RESEARCH_REPO_ALLOWLIST",
 	"PWNIX_RESEARCH_UPLOAD_TMP_DIR",
+	"PWNIX_RESEARCH_ENABLE_BUILD",
+	"PWNIX_BUILD_IMAGE_C",
+	"PWNIX_BUILD_IMAGE_GO",
+	"PWNIX_BUILD_IMAGE_PY",
+	"PWNIX_RESEARCH_BUILD_TIMEOUT",
+	"PWNIX_RESEARCH_SANDBOX_NETWORK",
 }
 
 func clearResearchConfigEnv(t *testing.T) {
@@ -720,6 +726,139 @@ func TestResearchConfigStrictValidation(t *testing.T) {
 		{"PWNIX_RESEARCH_REPO_ALLOWLIST", "*."},
 		{"PWNIX_RESEARCH_REPO_ALLOWLIST", "*"},
 		{"PWNIX_RESEARCH_REPO_ALLOWLIST", "github.com/acme\\evil"},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.key+"="+tc.value, func(t *testing.T) {
+			clearResearchConfigEnv(t)
+			t.Setenv(tc.key, tc.value)
+			_, err := Load()
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.key)
+		})
+	}
+}
+
+func TestValidatePinnedImageRefDigestAndTagRegression(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	valid := []string{
+		"golang:1.26",
+		"pwnix-build-go:local",
+		"localhost:5000/repo:tag",
+		"golang@sha256:" + digest,
+		"golang:1.26@sha256:" + digest,
+		"localhost:5000/repo@sha256:" + digest,
+	}
+	for _, ref := range valid {
+		require.NoError(t, ValidatePinnedImageRef(ref), ref)
+	}
+	invalid := []string{
+		"golang",
+		"golang:",
+		"golang:latest",
+		"golang:latest@sha256:" + digest,
+		"golang:-bad@sha256:" + digest,
+		"golang:@sha256:" + digest,
+		"golang@foo@sha256:" + digest,
+		"golang:1.26@sha256:" + strings.Repeat("A", 64),
+		"golang@sha256:" + strings.Repeat("a", 63),
+		"golang@sha256:" + digest + "@extra",
+		"golang:bad:tag@sha256:" + digest,
+		"localhost:5000/repo:latest@sha256:" + digest,
+	}
+	for _, ref := range invalid {
+		require.Error(t, ValidatePinnedImageRef(ref), ref)
+	}
+}
+
+func TestResearchBuildConfigDefaultsAndValidation(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	clearResearchConfigEnv(t)
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.False(t, cfg.ResearchEnableBuild)
+	require.Empty(t, cfg.BuildImageC)
+	require.Empty(t, cfg.BuildImageGO)
+	require.Empty(t, cfg.BuildImagePY)
+	require.Equal(t, 120*time.Second, cfg.ResearchBuildTimeout)
+	require.Equal(t, "none", cfg.ResearchSandboxNetwork)
+
+	for _, raw := range []string{"1", "true", "TRUE"} {
+		t.Setenv("PWNIX_RESEARCH_ENABLE_BUILD", raw)
+		cfg, err = Load()
+		require.NoError(t, err, raw)
+		require.True(t, cfg.ResearchEnableBuild, raw)
+	}
+	for _, raw := range []string{"0", "false", "FALSE", ""} {
+		t.Setenv("PWNIX_RESEARCH_ENABLE_BUILD", raw)
+		cfg, err = Load()
+		require.NoError(t, err, raw)
+		require.False(t, cfg.ResearchEnableBuild, raw)
+	}
+
+	imgC := "gcc@sha256:" + strings.Repeat("a", 64)
+	imgGo := "pwnix-build-go:local"
+	imgPy := "python@sha256:" + strings.Repeat("b", 64)
+	t.Setenv("PWNIX_BUILD_IMAGE_C", imgC)
+	t.Setenv("PWNIX_BUILD_IMAGE_GO", imgGo)
+	t.Setenv("PWNIX_BUILD_IMAGE_PY", imgPy)
+	t.Setenv("PWNIX_RESEARCH_BUILD_TIMEOUT", "5m")
+	t.Setenv("PWNIX_RESEARCH_SANDBOX_NETWORK", "internal-mirror")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, imgC, cfg.BuildImageC)
+	require.Equal(t, imgGo, cfg.BuildImageGO)
+	require.Equal(t, imgPy, cfg.BuildImagePY)
+	require.Equal(t, 5*time.Minute, cfg.ResearchBuildTimeout)
+	require.Equal(t, "internal-mirror", cfg.ResearchSandboxNetwork)
+
+	t.Setenv("PWNIX_RESEARCH_BUILD_TIMEOUT", "1s")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, time.Second, cfg.ResearchBuildTimeout)
+	t.Setenv("PWNIX_RESEARCH_BUILD_TIMEOUT", "600s")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, 600*time.Second, cfg.ResearchBuildTimeout)
+
+	t.Setenv("PWNIX_RESEARCH_SANDBOX_NETWORK", "none")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, "none", cfg.ResearchSandboxNetwork)
+
+	invalid := []struct {
+		key   string
+		value string
+	}{
+		{"PWNIX_RESEARCH_ENABLE_BUILD", "yes"},
+		{"PWNIX_RESEARCH_ENABLE_BUILD", "2"},
+		{"PWNIX_RESEARCH_BUILD_TIMEOUT", "0"},
+		{"PWNIX_RESEARCH_BUILD_TIMEOUT", "0s"},
+		{"PWNIX_RESEARCH_BUILD_TIMEOUT", "-1s"},
+		{"PWNIX_RESEARCH_BUILD_TIMEOUT", "500ms"},
+		{"PWNIX_RESEARCH_BUILD_TIMEOUT", "601s"},
+		{"PWNIX_RESEARCH_BUILD_TIMEOUT", "abc"},
+		{"PWNIX_RESEARCH_SANDBOX_NETWORK", "bridge"},
+		{"PWNIX_RESEARCH_SANDBOX_NETWORK", "host"},
+		{"PWNIX_RESEARCH_SANDBOX_NETWORK", "internal"},
+		{"PWNIX_RESEARCH_SANDBOX_NETWORK", "default"},
+		{"PWNIX_BUILD_IMAGE_C", "bad ref"},
+		{"PWNIX_BUILD_IMAGE_C", "http://127.0.0.1:8080"},
+		{"PWNIX_BUILD_IMAGE_C", "gcc:latest"},
+		{"PWNIX_BUILD_IMAGE_C", "gcc@sha256:short"},
+		{"PWNIX_BUILD_IMAGE_C", "-gcc:local"},
+		{"PWNIX_BUILD_IMAGE_C", "gcc@sha256:" + strings.Repeat("A", 64)},
+		{"PWNIX_BUILD_IMAGE_C", "golang"},
+		{"PWNIX_BUILD_IMAGE_C", "golang:"},
+		{"PWNIX_BUILD_IMAGE_C", "gcc@sha256:" + strings.Repeat("a", 63)},
+		{"PWNIX_BUILD_IMAGE_C", "golang:-bad@sha256:" + strings.Repeat("a", 64)},
+		{"PWNIX_BUILD_IMAGE_C", "golang:@sha256:" + strings.Repeat("a", 64)},
+		{"PWNIX_BUILD_IMAGE_C", "golang@foo@sha256:" + strings.Repeat("a", 64)},
+		{"PWNIX_BUILD_IMAGE_GO", "golang:latest"},
+		{"PWNIX_BUILD_IMAGE_GO", "golang@sha256:nothex"},
+		{"PWNIX_BUILD_IMAGE_PY", "python:latest"},
+		{"PWNIX_BUILD_IMAGE_PY", "python image:tag"},
 	}
 	for _, tc := range invalid {
 		t.Run(tc.key+"="+tc.value, func(t *testing.T) {

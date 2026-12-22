@@ -210,6 +210,23 @@ type Config struct {
 	// between rtd and rtw. Override with PWNIX_RESEARCH_UPLOAD_TMP_DIR (default
 	// ${PWNIX_DATA_DIR}/tmp/research-uploads).
 	ResearchUploadTmpDir string
+	// ResearchEnableBuild gates the V2 U5 isolated source build sandbox.
+	// Override with PWNIX_RESEARCH_ENABLE_BUILD (default false).
+	ResearchEnableBuild bool
+	// BuildImageC, BuildImageGO and BuildImagePY are pinned/lazy compiler image
+	// references for the C, Go and Python build profiles. Override with
+	// PWNIX_BUILD_IMAGE_C / PWNIX_BUILD_IMAGE_GO / PWNIX_BUILD_IMAGE_PY.
+	// Empty means the profile is explicitly unavailable until configured.
+	BuildImageC  string
+	BuildImageGO string
+	BuildImagePY string
+	// ResearchBuildTimeout bounds one isolated source build. Override with
+	// PWNIX_RESEARCH_BUILD_TIMEOUT (1s..600s, default 120s).
+	ResearchBuildTimeout time.Duration
+	// ResearchSandboxNetwork selects the build sandbox network: none (default)
+	// or internal-mirror (only with a dedicated verified internal network).
+	// Override with PWNIX_RESEARCH_SANDBOX_NETWORK.
+	ResearchSandboxNetwork string
 }
 
 // DefaultLabSourceMaxBytes is the default expanded lab source archive limit.
@@ -515,6 +532,36 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	researchEnableBuild, err := envBool("PWNIX_RESEARCH_ENABLE_BUILD", false)
+	if err != nil {
+		return Config{}, err
+	}
+	buildImageC := strings.TrimSpace(envx.Getenv("PWNIX_BUILD_IMAGE_C"))
+	if err := validateBuildImageRef("PWNIX_BUILD_IMAGE_C", buildImageC); err != nil {
+		return Config{}, err
+	}
+	buildImageGO := strings.TrimSpace(envx.Getenv("PWNIX_BUILD_IMAGE_GO"))
+	if err := validateBuildImageRef("PWNIX_BUILD_IMAGE_GO", buildImageGO); err != nil {
+		return Config{}, err
+	}
+	buildImagePY := strings.TrimSpace(envx.Getenv("PWNIX_BUILD_IMAGE_PY"))
+	if err := validateBuildImageRef("PWNIX_BUILD_IMAGE_PY", buildImagePY); err != nil {
+		return Config{}, err
+	}
+	researchBuildTimeout, err := envPositiveDuration("PWNIX_RESEARCH_BUILD_TIMEOUT", defaultResearchBuildTimeout)
+	if err != nil {
+		return Config{}, err
+	}
+	if researchBuildTimeout < minResearchBuildTimeout || researchBuildTimeout > maxResearchBuildTimeout {
+		return Config{}, fmt.Errorf("PWNIX_RESEARCH_BUILD_TIMEOUT must be between %s and %s", minResearchBuildTimeout, maxResearchBuildTimeout)
+	}
+	researchSandboxNetworkRaw := strings.ToLower(strings.TrimSpace(envx.Getenv("PWNIX_RESEARCH_SANDBOX_NETWORK")))
+	if researchSandboxNetworkRaw == "" {
+		researchSandboxNetworkRaw = defaultResearchSandboxNetwork
+	}
+	if researchSandboxNetworkRaw != "none" && researchSandboxNetworkRaw != "internal-mirror" {
+		return Config{}, fmt.Errorf("PWNIX_RESEARCH_SANDBOX_NETWORK must be none or internal-mirror")
+	}
 	return Config{
 		DataDir:                     abs,
 		DBPath:                      filepath.Join(abs, "rt.db"),
@@ -573,6 +620,12 @@ func Load() (Config, error) {
 		ResearchMaxCompressionRatio: int(researchMaxCompressionRatio),
 		ResearchRepoAllowlist:       researchRepoAllowlist,
 		ResearchUploadTmpDir:        researchUploadTmpDir,
+		ResearchEnableBuild:         researchEnableBuild,
+		BuildImageC:                 buildImageC,
+		BuildImageGO:                buildImageGO,
+		BuildImagePY:                buildImagePY,
+		ResearchBuildTimeout:        researchBuildTimeout,
+		ResearchSandboxNetwork:      researchSandboxNetworkRaw,
 	}, nil
 }
 
@@ -593,7 +646,88 @@ const (
 	maxResearchMaxLineRunes                  = 10000
 	defaultResearchMaxCompressionRatio       = 100
 	maxResearchMaxCompressionRatio           = 1000
+	defaultResearchBuildTimeout              = 120 * time.Second
+	minResearchBuildTimeout                  = time.Second
+	maxResearchBuildTimeout                  = 600 * time.Second
+	defaultResearchSandboxNetwork            = "none"
 )
+
+// validatePinnedImageBase validates the name[:tag] portion of a pinned image
+// reference. requireTag reports whether an explicit tag is mandatory (true for
+// tag-only refs, false for digest refs where name@sha256 is also valid).
+func validatePinnedImageBase(base string, requireTag bool) error {
+	if base == "" || strings.HasSuffix(base, "/") {
+		return fmt.Errorf("must include a valid image name before the digest")
+	}
+	if err := labrunner.ValidateImageRef(base); err != nil {
+		return fmt.Errorf("must use a valid pinned image reference: %w", err)
+	}
+	lastSlash := strings.LastIndex(base, "/")
+	lastColon := strings.LastIndex(base, ":")
+	if lastColon <= lastSlash {
+		if requireTag {
+			return fmt.Errorf("must include an explicit tag or @sha256 digest (untagged/latest refs rejected)")
+		}
+		return nil
+	}
+	name := base[lastSlash+1 : lastColon]
+	tag := base[lastColon+1:]
+	if name == "" || strings.Contains(name, ":") {
+		return fmt.Errorf("must include a valid image name before the tag")
+	}
+	if tag == "" || !imageTagPattern.MatchString(tag) {
+		return fmt.Errorf("must use a valid explicit image tag")
+	}
+	if strings.EqualFold(tag, "latest") {
+		return fmt.Errorf("must not use :latest")
+	}
+	return nil
+}
+
+// ValidatePinnedImageRef validates a non-empty Docker image reference pinned
+// by an explicit tag or @sha256:<64 lowercase hex> digest. Untagged/implicit
+// latest refs, :latest, schemes, traversal, whitespace, malformed digests and
+// malformed name/tag bases (including extra '@' or empty/bad tags) fail
+// closed. Callers must not include the raw reference in user-facing error
+// text unless it is already validated.
+func ValidatePinnedImageRef(ref string) error {
+	if ref == "" || ref != strings.TrimSpace(ref) || len(ref) > 512 ||
+		strings.ContainsAny(ref, " \t\r\n\x00") || strings.Contains(ref, "://") ||
+		strings.Contains(ref, "..") || strings.HasPrefix(ref, "-") {
+		return fmt.Errorf("must be a pinned image reference (explicit tag or @sha256 digest)")
+	}
+	if err := labrunner.ValidateImageRef(ref); err != nil {
+		return fmt.Errorf("must be a valid pinned image reference: %w", err)
+	}
+	if strings.Contains(ref, "@") {
+		if strings.Count(ref, "@") != 1 {
+			return fmt.Errorf("must contain at most one @sha256 digest separator")
+		}
+		if !digestPinnedImageRegexp.MatchString(ref) {
+			return fmt.Errorf("must use a valid @sha256:<64 lowercase hex> digest")
+		}
+		at := strings.Index(ref, "@")
+		if err := validatePinnedImageBase(ref[:at], false); err != nil {
+			return err
+		}
+		return nil
+	}
+	return validatePinnedImageBase(ref, true)
+}
+
+var imageTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+
+// validateBuildImageRef validates an optional PWNIX_BUILD_IMAGE_* reference.
+// Empty means the profile is unavailable until configured.
+func validateBuildImageRef(key, ref string) error {
+	if ref == "" {
+		return nil
+	}
+	if err := ValidatePinnedImageRef(ref); err != nil {
+		return fmt.Errorf("%s %w", key, err)
+	}
+	return nil
+}
 
 // parseResearchRepoAllowlist parses PWNIX_RESEARCH_REPO_ALLOWLIST into
 // normalized host[/path-prefix] entries. Empty input denies all repo URLs.
