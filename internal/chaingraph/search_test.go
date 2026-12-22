@@ -2,6 +2,8 @@ package chaingraph
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"testing"
@@ -264,4 +266,41 @@ func TestChainGraphSearchRequiresAnchorAndCapsCandidates(t *testing.T) {
 	raw, err := json.Marshal(all)
 	require.NoError(t, err)
 	require.NotContains(t, string(raw), "asset-x")
+}
+
+func TestChainGraphSearchDenseGraphBudgetFailsClosedDeterministically(t *testing.T) {
+	// A 12-node shared-asset clique has a bounded node/edge count but exceeds
+	// the path-expansion budget; Search must fail closed deterministically
+	// instead of enumerating all simple paths.
+	const n = 12
+	nodes := make([]Node, 0, n)
+	for i := 0; i < n; i++ {
+		id := fmt.Sprintf("dense-%02d", i)
+		nodes = append(nodes, Node{
+			FindingID: id, Severity: "medium", Status: "verified",
+			AssetIDs: []string{"asset-dense"}, EvidenceIDs: []string{"ev-" + id},
+		})
+	}
+	var edges []Edge
+	for i := 0; i < len(nodes); i++ {
+		for j := i + 1; j < len(nodes); j++ {
+			edges = append(edges, Edge{FromFindingID: nodes[i].FindingID, ToFindingID: nodes[j].FindingID, Kind: EdgeSharedAsset})
+		}
+	}
+	dense := Graph{EngagementID: "eng", RunID: "run", Nodes: nodes, Edges: edges}
+	_, err1 := Search(dense, Options{MaxDepth: 5, MaxMembers: 5, MaxCandidates: 20})
+	require.Error(t, err1)
+	require.ErrorIs(t, err1, ErrSearchBudgetExceeded)
+	_, err2 := Search(dense, Options{MaxDepth: 5, MaxMembers: 5, MaxCandidates: 20})
+	require.Error(t, err2)
+	require.Equal(t, err1.Error(), err2.Error(), "budget failure must be deterministic")
+
+	// Node-count cap fails closed even for an edgeless oversized graph.
+	tooMany := make([]Node, 0, MaxSearchNodes+1)
+	for i := 0; i < MaxSearchNodes+1; i++ {
+		tooMany = append(tooMany, Node{FindingID: fmt.Sprintf("n-%03d", i), Severity: "low"})
+	}
+	_, err := Search(Graph{Nodes: tooMany}, Options{})
+	require.Error(t, err)
+	require.True(t, errors.Is(err, ErrSearchBudgetExceeded))
 }

@@ -245,8 +245,17 @@ func TestChainAnalysisExperimentPersistsCandidatesOnly(t *testing.T) {
 			`{"engagement_id":"` + run.EngagementID + `"}`,
 			`{"run_id":"` + run.ID + `","engagement_id":"` + run.EngagementID + `","max_depth":6}`,
 			`{"run_id":"` + run.ID + `","engagement_id":"` + run.EngagementID + `","max_depth":1}`,
+			`{"run_id":"` + run.ID + `","engagement_id":"` + run.EngagementID + `","max_depth":0}`,
+			`{"run_id":"` + run.ID + `","engagement_id":"` + run.EngagementID + `","max_depth":-1}`,
+			`{"run_id":"` + run.ID + `","engagement_id":"` + run.EngagementID + `","max_depth":null}`,
 			`{"run_id":"` + run.ID + `","engagement_id":"` + run.EngagementID + `","max_members":11}`,
+			`{"run_id":"` + run.ID + `","engagement_id":"` + run.EngagementID + `","max_members":0}`,
+			`{"run_id":"` + run.ID + `","engagement_id":"` + run.EngagementID + `","max_members":-2}`,
+			`{"run_id":"` + run.ID + `","engagement_id":"` + run.EngagementID + `","max_members":null}`,
 			`{"run_id":"` + run.ID + `","engagement_id":"` + run.EngagementID + `","max_candidates":21}`,
+			`{"run_id":"` + run.ID + `","engagement_id":"` + run.EngagementID + `","max_candidates":0}`,
+			`{"run_id":"` + run.ID + `","engagement_id":"` + run.EngagementID + `","max_candidates":-1}`,
+			`{"run_id":"` + run.ID + `","engagement_id":"` + run.EngagementID + `","max_candidates":null}`,
 			`{"run_id":"` + run.ID + `","engagement_id":"` + run.EngagementID + `"} trailing`,
 			`{"kind":"atomic","run_id":"` + run.ID + `","engagement_id":"` + run.EngagementID + `"}`,
 		}
@@ -264,6 +273,21 @@ func TestChainAnalysisExperimentPersistsCandidatesOnly(t *testing.T) {
 		count, err := h.st.GetCapCounter(h.ctx, testEngagementID, run.ID, domain.CapMetricActions)
 		require.NoError(t, err)
 		require.Zero(t, count, "invalid input must not consume the actions cap")
+
+		// Explicit valid bounds are accepted after rejected zero/null/invalid input.
+		validBounds := analysisInput(run, `"max_depth":2,"max_members":2,"max_candidates":1`)
+		require.NoError(t, dispatcher.Dispatch(h.ctx, ExperimentKindChainAnalysis, run, node, validBounds))
+		chainsAfter, err = h.st.ListFindingChainsByRun(h.ctx, run.ID)
+		require.NoError(t, err)
+		require.Len(t, chainsAfter, 1)
+		completed := analysisEvents(t, h, run.ID, "chain_analysis_completed")
+		require.Len(t, completed, 1)
+		payload := analysisEventPayload(t, completed[0])
+		require.Equal(t, float64(1), payload["candidates"])
+		require.Equal(t, float64(1), payload["proposed"])
+		count, err = h.st.GetCapCounter(h.ctx, testEngagementID, run.ID, domain.CapMetricActions)
+		require.NoError(t, err)
+		require.Equal(t, 1, count)
 	})
 
 	t.Run("cap exceeded emits cap_reached and persists nothing", func(t *testing.T) {
@@ -363,6 +387,56 @@ func TestChainAnalysisExperimentPersistsCandidatesOnly(t *testing.T) {
 		require.Empty(t, analysisEvents(t, h, run.ID, "chain_analysis_completed"))
 		for _, ev := range h.events(run.ID) {
 			require.NotContains(t, ev.PayloadJSON, "OTHER ENG SECRET TITLE")
+			require.NotContains(t, ev.PayloadJSON, "ev-other-secret")
+		}
+	})
+
+	t.Run("forged cross-engagement chain step evidence fails closed without persistence or leakage", func(t *testing.T) {
+		h := newHarness(t)
+		h.seedAll(0)
+		run, node := newInternalRunNode(h, agents.RoleRecon)
+		node.Type = domain.NodeExperiment
+		chains := newAnalysisChainService(h)
+		clock := func() time.Time { return *h.now }
+		handler := &ChainAnalysisHandler{Store: h.st, Chains: chains, Now: clock}
+		seedAnalysisFinding(t, h, testEngagementID, run.ID, "ev-a1", "A one", domain.SeverityLow, domain.FindingStatusCandidate, []string{"asset-ev"}, nil, nil)
+		seedAnalysisFinding(t, h, testEngagementID, run.ID, "ev-a2", "A two", domain.SeverityMedium, domain.FindingStatusCandidate, []string{"asset-ev"}, nil, nil)
+		otherEng := "eng-evidence-isolation"
+		require.NoError(t, h.st.CreateEngagement(h.ctx, domain.Engagement{
+			ID: otherEng, Name: "Other", Status: domain.EngagementActive,
+			ValidFrom: h.now.Add(-time.Hour), ValidTo: h.now.Add(24 * time.Hour),
+			CreatedAt: *h.now, UpdatedAt: *h.now,
+		}))
+		seedAnalysisFinding(t, h, otherEng, "run-evidence-other", "ev-b1", "OTHER EVIDENCE SECRET TITLE", domain.SeverityCritical, domain.FindingStatusCandidate, []string{"asset-ev"}, nil, nil)
+		seedAnalysisEvidence(t, h, "ev-other-secret", otherEng, "run-evidence-other", "ev-b1")
+		now := *h.now
+		require.NoError(t, h.st.CreateFindingChain(h.ctx, domain.FindingChain{
+			ID: "chain-forged-evidence", EngagementID: testEngagementID, RunID: run.ID,
+			Title: "Existing forged evidence chain", Status: domain.FindingChainStatusCandidate,
+			ChainSeverity: domain.SeverityLow, PrerequisitesJSON: "[]", StepsJSON: "[]",
+			VerificationRecordJSON: "{}", CreatedAt: now, UpdatedAt: now,
+		}))
+		require.NoError(t, h.st.AddFindingChainStep(h.ctx, domain.FindingChainStep{
+			ID: "step-forged-evidence", ChainID: "chain-forged-evidence", Seq: 1,
+			FindingID: "ev-a1", StepRole: "step", Description: "existing step",
+			EvidenceRefJSON: `[{"evidence_id":"ev-other-secret"}]`,
+		}))
+
+		dispatcher := NewExperimentNodeDispatcher()
+		require.NoError(t, dispatcher.Register(ExperimentKindChainAnalysis, handler))
+		err := dispatcher.Dispatch(h.ctx, ExperimentKindChainAnalysis, run, node, analysisInput(run, ""))
+		require.Error(t, err)
+		require.ErrorIs(t, err, chaingraph.ErrCrossEngagement)
+		require.NotContains(t, err.Error(), "OTHER EVIDENCE SECRET TITLE")
+		require.NotContains(t, err.Error(), "ev-other-secret")
+		chainsAfter, lerr := h.st.ListFindingChainsByRun(h.ctx, run.ID)
+		require.NoError(t, lerr)
+		require.Len(t, chainsAfter, 1, "forged graph must not persist new candidate chains")
+		require.Equal(t, "chain-forged-evidence", chainsAfter[0].ID)
+		require.Empty(t, analysisEvents(t, h, run.ID, "chain_analysis_completed"))
+		require.Empty(t, analysisEvents(t, h, run.ID, "finding_chain_created"))
+		for _, ev := range h.events(run.ID) {
+			require.NotContains(t, ev.PayloadJSON, "OTHER EVIDENCE SECRET TITLE")
 			require.NotContains(t, ev.PayloadJSON, "ev-other-secret")
 		}
 	})

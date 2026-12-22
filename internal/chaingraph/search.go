@@ -1,6 +1,7 @@
 package chaingraph
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -20,10 +21,22 @@ const (
 	MinCandidates     = 1
 	MaxCandidatesCap  = 20
 	DefaultMaxCands   = 10
+
+	// MaxSearchNodes, MaxSearchEdges and MaxSearchExpansions bound dense-graph
+	// work independently of result bounds. Exceeding any of them fails closed
+	// with ErrSearchBudgetExceeded before unbounded path enumeration.
+	MaxSearchNodes      = 256
+	MaxSearchEdges      = 4096
+	MaxSearchExpansions = 10000
 )
 
-// Options bounds the deterministic graph search. Zero values use defaults;
-// non-zero values outside the documented ranges fail closed.
+// ErrSearchBudgetExceeded is returned when a graph exceeds the deterministic
+// node/edge/path-expansion budget. No partial candidates are returned.
+var ErrSearchBudgetExceeded = errors.New("chaingraph: search budget exceeded")
+
+// Options bounds the deterministic graph search. Zero values mean omitted
+// (use defaults) for direct callers; explicit JSON zero/null values are
+// rejected by the engine handler before reaching Search.
 type Options struct {
 	MaxDepth      int `json:"max_depth,omitempty"`
 	MaxMembers    int `json:"max_members,omitempty"`
@@ -298,6 +311,12 @@ func Search(g Graph, opts Options) ([]Candidate, error) {
 	if len(nodeByID) == 0 {
 		return []Candidate{}, nil
 	}
+	if len(nodeByID) > MaxSearchNodes {
+		return nil, fmt.Errorf("%w: graph has %d nodes (limit %d)", ErrSearchBudgetExceeded, len(nodeByID), MaxSearchNodes)
+	}
+	if len(g.Edges) > MaxSearchEdges {
+		return nil, fmt.Errorf("%w: graph has %d edges (limit %d)", ErrSearchBudgetExceeded, len(g.Edges), MaxSearchEdges)
+	}
 	nodeIDs := make([]string, 0, len(nodeByID))
 	for id := range nodeByID {
 		nodeIDs = append(nodeIDs, id)
@@ -365,8 +384,18 @@ func Search(g Graph, opts Options) ([]Candidate, error) {
 	path := make([]string, 0, maxLen)
 	kinds := make([]string, 0, maxLen-1)
 	visited := make(map[string]bool, maxLen)
+	expansions := 0
+	var budgetErr error
 	var dfs func(cur string)
 	dfs = func(cur string) {
+		if budgetErr != nil {
+			return
+		}
+		expansions++
+		if expansions > MaxSearchExpansions {
+			budgetErr = fmt.Errorf("%w: path expansion limit %d exceeded", ErrSearchBudgetExceeded, MaxSearchExpansions)
+			return
+		}
 		if len(path) >= 2 && pathHasAnchor(kinds) {
 			_, rc := buildCandidate(path, kinds, nodeByID)
 			ranked = append(ranked, rc)
@@ -385,6 +414,9 @@ func Search(g Graph, opts Options) ([]Candidate, error) {
 			kinds = kinds[:len(kinds)-1]
 			path = path[:len(path)-1]
 			visited[edge.to] = false
+			if budgetErr != nil {
+				return
+			}
 		}
 	}
 	for _, start := range nodeIDs {
@@ -393,6 +425,9 @@ func Search(g Graph, opts Options) ([]Candidate, error) {
 		dfs(start)
 		path = path[:len(path)-1]
 		visited[start] = false
+		if budgetErr != nil {
+			return nil, budgetErr
+		}
 	}
 
 	sort.SliceStable(ranked, func(i, j int) bool {

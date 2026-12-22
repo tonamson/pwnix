@@ -391,6 +391,18 @@ func BuildGraph(ctx context.Context, st *store.Store, engagementID, runID string
 	if engagementID == "" {
 		return Graph{}, errors.New("chaingraph: engagement_id is required")
 	}
+	if runID != "" {
+		run, rerr := st.GetRun(ctx, runID)
+		if errors.Is(rerr, store.ErrNotFound) {
+			return Graph{}, errors.New("chaingraph: requested run was not found")
+		}
+		if rerr != nil {
+			return Graph{}, fmt.Errorf("chaingraph: load requested run: %w", rerr)
+		}
+		if run.EngagementID != engagementID {
+			return Graph{}, crossEngagementError()
+		}
+	}
 	g := Graph{EngagementID: engagementID, RunID: runID, Nodes: []Node{}, Edges: []Edge{}}
 
 	var findings []domain.Finding
@@ -466,6 +478,47 @@ func BuildGraph(ctx context.Context, st *store.Store, engagementID, runID string
 		}
 	}
 
+	engagementEvidence, err := st.ListEvidenceByEngagement(ctx, engagementID)
+	if err != nil {
+		return Graph{}, fmt.Errorf("chaingraph: list engagement evidence: %w", err)
+	}
+	evidenceByID := make(map[string]domain.Evidence, len(engagementEvidence))
+	for _, ev := range engagementEvidence {
+		if ev.EngagementID != engagementID {
+			return Graph{}, crossEngagementError()
+		}
+		if strings.TrimSpace(ev.ID) != "" {
+			evidenceByID[ev.ID] = ev
+		}
+	}
+	var outsideEvidence map[string]bool
+	outsideEvidenceLoaded := false
+	isOutsideEvidence := func(ref string) (bool, error) {
+		if !outsideEvidenceLoaded {
+			outsideEvidence = map[string]bool{}
+			engagements, lerr := st.ListEngagements(ctx)
+			if lerr != nil {
+				return false, fmt.Errorf("chaingraph: list engagements for evidence scope: %w", lerr)
+			}
+			for _, eng := range engagements {
+				if eng.ID == engagementID {
+					continue
+				}
+				evs, eerr := st.ListEvidenceByEngagement(ctx, eng.ID)
+				if eerr != nil {
+					return false, fmt.Errorf("chaingraph: list evidence for engagement scope: %w", eerr)
+				}
+				for _, ev := range evs {
+					if strings.TrimSpace(ev.ID) != "" {
+						outsideEvidence[ev.ID] = true
+					}
+				}
+			}
+			outsideEvidenceLoaded = true
+		}
+		return outsideEvidence[ref], nil
+	}
+
 	var chains []domain.FindingChain
 	if runID != "" {
 		chains, err = st.ListFindingChainsByRun(ctx, runID)
@@ -490,14 +543,42 @@ func BuildGraph(ctx context.Context, st *store.Store, engagementID, runID string
 		for _, step := range steps {
 			nb, ok := builds[step.FindingID]
 			if !ok {
-				continue
+				f, ferr := st.GetFinding(ctx, step.FindingID)
+				if errors.Is(ferr, store.ErrNotFound) {
+					return Graph{}, errors.New("chaingraph: finding chain step references a missing finding")
+				}
+				if ferr != nil {
+					return Graph{}, fmt.Errorf("chaingraph: load finding chain step finding: %w", ferr)
+				}
+				if f.EngagementID != engagementID || (runID != "" && f.RunID != runID) {
+					return Graph{}, crossEngagementError()
+				}
+				return Graph{}, errors.New("chaingraph: finding chain step finding is outside the scoped graph")
 			}
 			refs, rerr := parseEvidenceRefs(step.EvidenceRefJSON)
 			if rerr != nil {
 				return Graph{}, fmt.Errorf("chaingraph: parse finding chain step evidence: %w", rerr)
 			}
 			for _, ref := range refs {
-				nb.evidenceSet[ref] = true
+				ev, ok := evidenceByID[ref]
+				if !ok {
+					outside, oerr := isOutsideEvidence(ref)
+					if oerr != nil {
+						return Graph{}, oerr
+					}
+					if outside {
+						return Graph{}, crossEngagementError()
+					}
+					// Non-evidence text or an unknown reference is ignored;
+					// only validated in-scope evidence IDs are emitted.
+					continue
+				}
+				if ev.EngagementID != engagementID || (runID != "" && ev.RunID != "" && ev.RunID != runID) {
+					return Graph{}, crossEngagementError()
+				}
+				if strings.TrimSpace(ev.ID) != "" {
+					nb.evidenceSet[ev.ID] = true
+				}
 			}
 		}
 	}

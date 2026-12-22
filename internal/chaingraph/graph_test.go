@@ -288,6 +288,116 @@ func TestChainGraphCrossEngagementIsolation(t *testing.T) {
 		require.NotContains(t, err.Error(), "ev-b-secret")
 		require.NotContains(t, err.Error(), "fb-forged")
 	})
+
+	t.Run("forged chain step evidence ref from other engagement fails closed without leakage", func(t *testing.T) {
+		st := openGraphTestStore(t)
+		seedGraphEngagement(t, st, "eng-a")
+		seedGraphEngagement(t, st, "eng-b")
+		seedGraphRun(t, st, "eng-a", "run-a")
+		seedGraphRun(t, st, "eng-b", "run-b")
+		seedGraphFinding(t, st, "fa1", "eng-a", "run-a", "A one", domain.SeverityLow, domain.FindingStatusCandidate, []string{"asset-a"}, nil, nil, nil)
+		seedGraphFinding(t, st, "fa2", "eng-a", "run-a", "A two", domain.SeverityMedium, domain.FindingStatusCandidate, []string{"asset-a"}, nil, nil, nil)
+		seedGraphFinding(t, st, "fb1", "eng-b", "run-b", "B SECRET TITLE", domain.SeverityCritical, domain.FindingStatusCandidate, []string{"asset-a"}, nil, nil, nil)
+		seedGraphEvidence(t, st, "ev-b-secret", "eng-b", "run-b", "fb1")
+		seedGraphChain(t, st, "chain-forged-ref", "eng-a", "run-a")
+		seedGraphChainStep(t, st, "chain-forged-ref", "step-fa1", "fa1", 1, `[{"evidence_id":"ev-b-secret"}]`)
+		seedGraphChainStep(t, st, "chain-forged-ref", "step-fa2", "fa2", 2, `[{"finding_id":"fa2","evidence":"free text evidence"}]`)
+
+		g, err := BuildGraph(ctx, st, "eng-a", "run-a")
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrCrossEngagement)
+		require.NotContains(t, err.Error(), "ev-b-secret")
+		require.NotContains(t, err.Error(), "B SECRET TITLE")
+		require.Empty(t, g.Nodes)
+		require.Empty(t, g.Edges)
+	})
+
+	t.Run("forged chain step evidence ref from other run in same engagement fails closed", func(t *testing.T) {
+		st := openGraphTestStore(t)
+		seedGraphEngagement(t, st, "eng-a")
+		seedGraphRun(t, st, "eng-a", "run-a")
+		seedGraphRun(t, st, "eng-a", "run-other")
+		seedGraphFinding(t, st, "fa1", "eng-a", "run-a", "A one", domain.SeverityLow, domain.FindingStatusCandidate, []string{"asset-a"}, nil, nil, nil)
+		seedGraphFinding(t, st, "fa-other", "eng-a", "run-other", "Other run finding", domain.SeverityHigh, domain.FindingStatusCandidate, []string{"asset-a"}, nil, nil, nil)
+		seedGraphEvidence(t, st, "ev-other-run", "eng-a", "run-other", "fa-other")
+		seedGraphChain(t, st, "chain-run-ref", "eng-a", "run-a")
+		seedGraphChainStep(t, st, "chain-run-ref", "step-fa1", "fa1", 1, `[{"evidence_id":"ev-other-run"}]`)
+
+		g, err := BuildGraph(ctx, st, "eng-a", "run-a")
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrCrossEngagement)
+		require.NotContains(t, err.Error(), "ev-other-run")
+		require.NotContains(t, err.Error(), "Other run finding")
+		require.Empty(t, g.Nodes)
+	})
+
+	t.Run("forged chain step finding from other engagement fails closed without leakage", func(t *testing.T) {
+		st := openGraphTestStore(t)
+		seedGraphEngagement(t, st, "eng-a")
+		seedGraphEngagement(t, st, "eng-b")
+		seedGraphRun(t, st, "eng-a", "run-a")
+		seedGraphRun(t, st, "eng-b", "run-b")
+		seedGraphFinding(t, st, "fa1", "eng-a", "run-a", "A one", domain.SeverityLow, domain.FindingStatusCandidate, []string{"asset-a"}, nil, nil, nil)
+		seedGraphFinding(t, st, "fa2", "eng-a", "run-a", "A two", domain.SeverityMedium, domain.FindingStatusCandidate, []string{"asset-a"}, nil, nil, nil)
+		seedGraphFinding(t, st, "fb1", "eng-b", "run-b", "B SECRET TITLE", domain.SeverityCritical, domain.FindingStatusCandidate, []string{"asset-a"}, nil, nil, nil)
+		seedGraphEvidence(t, st, "ev-b-secret", "eng-b", "run-b", "fb1")
+		seedGraphChain(t, st, "chain-forged-step", "eng-a", "run-a")
+		seedGraphChainStep(t, st, "chain-forged-step", "step-fa1", "fa1", 1, `[]`)
+		seedGraphChainStep(t, st, "chain-forged-step", "step-fb1", "fb1", 2, `[]`)
+
+		g, err := BuildGraph(ctx, st, "eng-a", "run-a")
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrCrossEngagement)
+		require.NotContains(t, err.Error(), "fb1")
+		require.NotContains(t, err.Error(), "B SECRET TITLE")
+		require.NotContains(t, err.Error(), "ev-b-secret")
+		require.Empty(t, g.Nodes)
+		require.Empty(t, g.Edges)
+	})
+
+	t.Run("missing chain step finding fails closed without leakage", func(t *testing.T) {
+		st := openGraphTestStore(t)
+		seedGraphEngagement(t, st, "eng-a")
+		seedGraphRun(t, st, "eng-a", "run-a")
+		seedGraphFinding(t, st, "fa1", "eng-a", "run-a", "A one", domain.SeverityLow, domain.FindingStatusCandidate, []string{"asset-a"}, nil, nil, nil)
+		seedGraphFinding(t, st, "fa2", "eng-a", "run-a", "A two", domain.SeverityMedium, domain.FindingStatusCandidate, []string{"asset-a"}, nil, nil, nil)
+		seedGraphChain(t, st, "chain-missing-step", "eng-a", "run-a")
+		seedGraphChainStep(t, st, "chain-missing-step", "step-fa1", "fa1", 1, `[]`)
+		seedGraphChainStep(t, st, "chain-missing-step", "step-missing", "missing-finding-secret", 2, `[]`)
+
+		g, err := BuildGraph(ctx, st, "eng-a", "run-a")
+		require.Error(t, err)
+		require.NotContains(t, err.Error(), "missing-finding-secret")
+		require.Empty(t, g.Nodes)
+	})
+
+	t.Run("non-evidence step text is ignored and only validated evidence IDs emitted", func(t *testing.T) {
+		st := openGraphTestStore(t)
+		seedGraphEngagement(t, st, "eng-a")
+		seedGraphRun(t, st, "eng-a", "run-a")
+		seedGraphFinding(t, st, "fa1", "eng-a", "run-a", "A one", domain.SeverityLow, domain.FindingStatusCandidate, []string{"asset-a"}, nil, nil, nil)
+		seedGraphFinding(t, st, "fa2", "eng-a", "run-a", "A two", domain.SeverityMedium, domain.FindingStatusCandidate, []string{"asset-a"}, nil, nil, nil)
+		seedGraphEvidence(t, st, "ev-valid", "eng-a", "run-a", "fa1")
+		seedGraphChain(t, st, "chain-text-step", "eng-a", "run-a")
+		seedGraphChainStep(t, st, "chain-text-step", "step-fa1", "fa1", 1,
+			`[{"finding_id":"fa1","evidence":"free text evidence"},{"evidence_id":"unknown-evidence-id"},{"evidence_id":"ev-valid"}]`)
+		seedGraphChainStep(t, st, "chain-text-step", "step-fa2", "fa2", 2, `["not-an-evidence-id"]`)
+
+		g, err := BuildGraph(ctx, st, "eng-a", "run-a")
+		require.NoError(t, err)
+		require.Len(t, g.Nodes, 2)
+		byID := map[string]Node{}
+		for _, n := range g.Nodes {
+			byID[n.FindingID] = n
+		}
+		require.Equal(t, []string{"ev-valid"}, byID["fa1"].EvidenceIDs)
+		require.Empty(t, byID["fa2"].EvidenceIDs)
+		raw, merr := json.Marshal(g)
+		require.NoError(t, merr)
+		require.NotContains(t, string(raw), "free text evidence")
+		require.NotContains(t, string(raw), "unknown-evidence-id")
+		require.NotContains(t, string(raw), "not-an-evidence-id")
+	})
 }
 
 func TestChainGraphBuildGraphSameEngagement(t *testing.T) {
@@ -312,6 +422,7 @@ func TestChainGraphBuildGraphSameEngagement(t *testing.T) {
 
 	seedGraphEvidence(t, st, "ev-f1", "eng-1", "run-1", f1.ID)
 	seedGraphEvidence(t, st, "ev-f2", "eng-1", "run-1", f2.ID)
+	seedGraphEvidence(t, st, "ev-shared", "eng-1", "run-1", f2.ID)
 	seedGraphCaseItem(t, st, "case-f1", "run-1", `{"finding_id":"f1","note":"metadata only"}`)
 	seedGraphCaseItem(t, st, "case-f2", "run-1", `{"finding_id":"f2"}`)
 	seedGraphCaseLink(t, st, "link-f1-f2", "case-f1", "case-f2", domain.CaseLinkEvidenceFor)
@@ -398,5 +509,19 @@ func TestChainGraphBuildGraphEmptyAndValidation(t *testing.T) {
 	require.Error(t, err)
 	var nilCtx context.Context
 	_, err = BuildGraph(nilCtx, st, "eng-empty", "")
+	require.Error(t, err)
+
+	// Scoped runs must exist and belong to the requested engagement, even when
+	// the graph would be empty.
+	seedGraphEngagement(t, st, "eng-other")
+	seedGraphRun(t, st, "eng-empty", "run-empty")
+	seedGraphRun(t, st, "eng-other", "run-foreign")
+	g, err = BuildGraph(ctx, st, "eng-empty", "run-empty")
+	require.NoError(t, err)
+	require.Empty(t, g.Nodes)
+	_, err = BuildGraph(ctx, st, "eng-empty", "run-foreign")
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrCrossEngagement)
+	_, err = BuildGraph(ctx, st, "eng-empty", "run-missing")
 	require.Error(t, err)
 }

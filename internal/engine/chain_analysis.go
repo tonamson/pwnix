@@ -46,13 +46,34 @@ type ChainAnalysisHandler struct {
 	proposeChainFn func(ctx context.Context, runID, engagementID, nodeID string, proposal agents.ChainProposal, memberFindingIDs []string) (*domain.FindingChain, error)
 }
 
+// optionalChainAnalysisInt distinguishes an omitted bound (Set=false, use
+// default) from an explicit JSON null or integer (both fail closed unless the
+// explicit integer is within the documented bounds).
+type optionalChainAnalysisInt struct {
+	Set   bool
+	Value int
+}
+
+func (o *optionalChainAnalysisInt) UnmarshalJSON(data []byte) error {
+	if strings.TrimSpace(string(data)) == "null" {
+		return errors.New("null is not allowed")
+	}
+	var value int
+	if err := json.Unmarshal(data, &value); err != nil {
+		return fmt.Errorf("expected integer: %w", err)
+	}
+	o.Set = true
+	o.Value = value
+	return nil
+}
+
 type chainAnalysisInput struct {
-	Kind          string `json:"kind,omitempty"`
-	RunID         string `json:"run_id"`
-	EngagementID  string `json:"engagement_id"`
-	MaxDepth      *int   `json:"max_depth,omitempty"`
-	MaxMembers    *int   `json:"max_members,omitempty"`
-	MaxCandidates *int   `json:"max_candidates,omitempty"`
+	Kind          string                   `json:"kind,omitempty"`
+	RunID         string                   `json:"run_id"`
+	EngagementID  string                   `json:"engagement_id"`
+	MaxDepth      optionalChainAnalysisInt `json:"max_depth"`
+	MaxMembers    optionalChainAnalysisInt `json:"max_members"`
+	MaxCandidates optionalChainAnalysisInt `json:"max_candidates"`
 }
 
 func (h *ChainAnalysisHandler) nowUTC() time.Time {
@@ -206,23 +227,23 @@ func (h *ChainAnalysisHandler) ExecuteExperiment(ctx context.Context, run *domai
 		return errors.New("engine: chain_analysis input run_id/engagement_id does not match run scope")
 	}
 	opts := chaingraph.Options{}
-	if in.MaxDepth != nil && *in.MaxDepth != 0 {
-		if *in.MaxDepth < chaingraph.MinDepth || *in.MaxDepth > chaingraph.MaxDepthLimit {
+	if in.MaxDepth.Set {
+		if in.MaxDepth.Value < chaingraph.MinDepth || in.MaxDepth.Value > chaingraph.MaxDepthLimit {
 			return fmt.Errorf("engine: chain_analysis max_depth must be between %d and %d", chaingraph.MinDepth, chaingraph.MaxDepthLimit)
 		}
-		opts.MaxDepth = *in.MaxDepth
+		opts.MaxDepth = in.MaxDepth.Value
 	}
-	if in.MaxMembers != nil && *in.MaxMembers != 0 {
-		if *in.MaxMembers < chaingraph.MinMembers || *in.MaxMembers > chaingraph.MaxMembersLimit {
+	if in.MaxMembers.Set {
+		if in.MaxMembers.Value < chaingraph.MinMembers || in.MaxMembers.Value > chaingraph.MaxMembersLimit {
 			return fmt.Errorf("engine: chain_analysis max_members must be between %d and %d", chaingraph.MinMembers, chaingraph.MaxMembersLimit)
 		}
-		opts.MaxMembers = *in.MaxMembers
+		opts.MaxMembers = in.MaxMembers.Value
 	}
-	if in.MaxCandidates != nil && *in.MaxCandidates != 0 {
-		if *in.MaxCandidates < chaingraph.MinCandidates || *in.MaxCandidates > chaingraph.MaxCandidatesCap {
+	if in.MaxCandidates.Set {
+		if in.MaxCandidates.Value < chaingraph.MinCandidates || in.MaxCandidates.Value > chaingraph.MaxCandidatesCap {
 			return fmt.Errorf("engine: chain_analysis max_candidates must be between %d and %d", chaingraph.MinCandidates, chaingraph.MaxCandidatesCap)
 		}
-		opts.MaxCandidates = *in.MaxCandidates
+		opts.MaxCandidates = in.MaxCandidates.Value
 	}
 
 	// Consume the U1 actions cap exactly once per analysis before any graph
