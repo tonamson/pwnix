@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -279,4 +280,268 @@ func telegramSnippet(s string, max int) string {
 		b = b[:len(b)-1]
 	}
 	return string(b)
+}
+
+// --- V2 U8 Task 2 Telegram Bot API client ---
+
+// ChatTestResult is the sanitized per-chat outcome of a test notification.
+type ChatTestResult struct {
+	ChatID int64  `json:"chat_id"`
+	OK     bool   `json:"ok"`
+	Error  string `json:"error"`
+}
+
+// RedactToken removes Telegram bot token material from arbitrary text: the
+// literal token (plus URL-escaped variants), bot-prefixed token shapes
+// (bot<digits>:<token>) and bare token shapes. The result contains no token
+// substrings and is safe for errors/logs.
+func RedactToken(text, token string) string {
+	if text == "" {
+		return text
+	}
+	if token != "" {
+		text = strings.ReplaceAll(text, token, telegramRedactionMarker)
+		for _, escaped := range []string{url.PathEscape(token), url.QueryEscape(token)} {
+			if escaped != "" && escaped != token {
+				text = strings.ReplaceAll(text, escaped, telegramRedactionMarker)
+			}
+		}
+	}
+	text = botTokenTextPattern.ReplaceAllString(text, "bot"+telegramRedactionMarker)
+	text = bareTokenTextPattern.ReplaceAllString(text, telegramRedactionMarker)
+	return text
+}
+
+// RedactToken is the service-bound alias for the package-level redactor.
+func (s *Service) RedactToken(text, token string) string {
+	return RedactToken(text, token)
+}
+
+// SendTelegram sends a message using the production Telegram Bot API default
+// (HTTPS https://api.telegram.org only). Callers needing a test base URL use
+// Service.SendTelegram.
+func SendTelegram(ctx context.Context, token string, chatID int64, text string) (messageID int64, retryAfter time.Duration, err error) {
+	return (&Service{}).SendTelegram(ctx, token, chatID, text)
+}
+
+type telegramAPIResponse struct {
+	OK          bool   `json:"ok"`
+	ErrorCode   int    `json:"error_code"`
+	Description string `json:"description"`
+	Result      struct {
+		MessageID int64 `json:"message_id"`
+	} `json:"result"`
+	Parameters struct {
+		RetryAfter int `json:"retry_after"`
+	} `json:"parameters"`
+}
+
+type telegramSendRequest struct {
+	ChatID                int64  `json:"chat_id"`
+	Text                  string `json:"text"`
+	DisableWebPagePreview bool   `json:"disable_web_page_preview"`
+}
+
+// SendTelegram posts a plain-text message to one allowlisted chat ID. The bot
+// token must match ^[0-9]+:[A-Za-z0-9_-]+$, the URL path preserves the literal
+// colon in the token, redirects are never followed, and every error is
+// sanitized so neither the token nor token-shaped text can leak. HTTP 429/5xx
+// (and transport failures) wrap ErrTelegramRetryable; 400/401/403 and other
+// permanent failures wrap ErrTelegramPermanent. For HTTP 429 the returned
+// retryAfter carries Telegram's retry_after seconds.
+func (s *Service) SendTelegram(ctx context.Context, token string, chatID int64, text string) (messageID int64, retryAfter time.Duration, err error) {
+	if s == nil {
+		s = &Service{}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := validateTelegramBotToken(token); err != nil {
+		return 0, 0, fmt.Errorf("%w: notify: invalid telegram bot token format", ErrTelegramPermanent)
+	}
+	if chatID == 0 {
+		return 0, 0, fmt.Errorf("%w: notify: telegram chat id is invalid", ErrTelegramPermanent)
+	}
+	if strings.TrimSpace(text) == "" {
+		return 0, 0, fmt.Errorf("%w: notify: telegram message is empty", ErrTelegramPermanent)
+	}
+	if !utf8.ValidString(text) {
+		return 0, 0, fmt.Errorf("%w: notify: telegram message is not valid UTF-8", ErrTelegramPermanent)
+	}
+	if utf8.RuneCountInString(text) > MaxTelegramMessageBytes {
+		return 0, 0, fmt.Errorf("%w: notify: telegram message exceeds %d characters", ErrTelegramPermanent, MaxTelegramMessageBytes)
+	}
+	base, err := validateTelegramBaseURL(s.TelegramBaseURL)
+	if err != nil {
+		return 0, 0, fmt.Errorf("%w: notify: telegram base url is invalid", ErrTelegramPermanent)
+	}
+	endpoint := url.URL{Scheme: base.Scheme, Host: base.Host, Path: "/bot" + token + "/sendMessage"}
+	body, err := json.Marshal(telegramSendRequest{
+		ChatID:                chatID,
+		Text:                  text,
+		DisableWebPagePreview: true,
+	})
+	if err != nil {
+		return 0, 0, fmt.Errorf("%w: notify: encode telegram request failed", ErrTelegramPermanent)
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, telegramDefaultTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, endpoint.String(), bytes.NewReader(body))
+	if err != nil {
+		return 0, 0, fmt.Errorf("%w: notify: build telegram request failed", ErrTelegramPermanent)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "pwnix-notify/2.0")
+
+	resp, err := s.telegramHTTPClient().Do(req)
+	if err != nil {
+		msg := RedactToken("notify: telegram request failed: "+err.Error(), token)
+		msg = sanitizeErrorMessage(msg, 512)
+		msg = RedactToken(msg, token)
+		return 0, 0, fmt.Errorf("%w: %s", ErrTelegramRetryable, msg)
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, telegramMaxResponseBytes+1))
+	if err != nil {
+		msg := RedactToken("notify: read telegram response failed: "+err.Error(), token)
+		msg = sanitizeErrorMessage(msg, 512)
+		msg = RedactToken(msg, token)
+		return 0, 0, fmt.Errorf("%w: %s", ErrTelegramRetryable, msg)
+	}
+	if len(data) > telegramMaxResponseBytes {
+		return 0, 0, fmt.Errorf("%w: notify: telegram response too large", ErrTelegramPermanent)
+	}
+
+	var apiResp telegramAPIResponse
+	parseErr := json.Unmarshal(data, &apiResp)
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		return 0, 0, fmt.Errorf("%w: %w: notify: telegram redirect rejected (http %d)",
+			ErrTelegramPermanent, ErrTelegramRedirect, resp.StatusCode)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		retryAfter = telegramRetryAfter(apiResp, resp.Header)
+		detail := strings.TrimSpace(apiResp.Description)
+		if detail == "" {
+			detail = string(data)
+		}
+		msg := fmt.Sprintf("notify: telegram http %d", resp.StatusCode)
+		if snippet := sanitizeErrorMessage(RedactToken(detail, token), telegramMaxErrorBytes); snippet != "" {
+			msg += ": " + snippet
+		}
+		msg = RedactToken(msg, token)
+		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+			return 0, retryAfter, fmt.Errorf("%w: %s", ErrTelegramRetryable, msg)
+		}
+		return 0, retryAfter, fmt.Errorf("%w: %s", ErrTelegramPermanent, msg)
+	}
+	if parseErr != nil {
+		msg := "notify: telegram response is not valid JSON"
+		if snippet := sanitizeErrorMessage(RedactToken(string(data), token), 120); snippet != "" {
+			msg += ": " + snippet
+		}
+		msg = RedactToken(msg, token)
+		return 0, 0, fmt.Errorf("%w: %s", ErrTelegramPermanent, msg)
+	}
+	if !apiResp.OK {
+		retryAfter = telegramRetryAfter(apiResp, resp.Header)
+		code := apiResp.ErrorCode
+		if code == 0 {
+			code = resp.StatusCode
+		}
+		msg := "notify: telegram api error"
+		if code != 0 {
+			msg += fmt.Sprintf(" %d", code)
+		}
+		detail := strings.TrimSpace(apiResp.Description)
+		if detail == "" {
+			detail = "request rejected"
+		}
+		if snippet := sanitizeErrorMessage(RedactToken(detail, token), telegramMaxErrorBytes); snippet != "" {
+			msg += ": " + snippet
+		}
+		msg = RedactToken(msg, token)
+		if code == http.StatusTooManyRequests || code >= 500 {
+			return 0, retryAfter, fmt.Errorf("%w: %s", ErrTelegramRetryable, msg)
+		}
+		return 0, retryAfter, fmt.Errorf("%w: %s", ErrTelegramPermanent, msg)
+	}
+	return apiResp.Result.MessageID, 0, nil
+}
+
+func telegramRetryAfter(resp telegramAPIResponse, header http.Header) time.Duration {
+	seconds := resp.Parameters.RetryAfter
+	if seconds <= 0 {
+		if raw := strings.TrimSpace(header.Get("Retry-After")); raw != "" {
+			if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+				seconds = parsed
+			}
+		}
+	}
+	if seconds <= 0 {
+		return 0
+	}
+	if seconds > 86400 {
+		seconds = 86400
+	}
+	return time.Duration(seconds) * time.Second
+}
+
+func (s *Service) telegramHTTPClient() *http.Client {
+	var base *http.Client
+	if s != nil && s.HTTP != nil {
+		base = s.HTTP
+	} else {
+		base = defaultTelegramHTTPClient
+	}
+	cloned := *base
+	if cloned.Timeout <= 0 || cloned.Timeout > telegramDefaultTimeout {
+		cloned.Timeout = telegramDefaultTimeout
+	}
+	cloned.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+	return &cloned
+}
+
+func isLoopbackTelegramHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func validateTelegramBaseURL(raw string) (*url.URL, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		raw = DefaultTelegramBaseURL
+	}
+	if strings.ContainsAny(raw, " \t\r\n") {
+		return nil, errors.New("notify: invalid telegram base url")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u == nil || u.Scheme == "" || u.Host == "" || u.Opaque != "" ||
+		u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, errors.New("notify: invalid telegram base url")
+	}
+	if u.Path != "" && u.Path != "/" {
+		return nil, errors.New("notify: invalid telegram base url")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	host := u.Hostname()
+	if host == "" {
+		return nil, errors.New("notify: invalid telegram base url")
+	}
+	switch {
+	case scheme == "https" && strings.EqualFold(host, "api.telegram.org"):
+		if port := u.Port(); port != "" && port != "443" {
+			return nil, errors.New("notify: invalid telegram base url")
+		}
+	case (scheme == "http" || scheme == "https") && isLoopbackTelegramHost(host):
+		// Loopback base URLs are permitted for httptest servers only.
+	default:
+		return nil, errors.New("notify: invalid telegram base url")
+	}
+	return &url.URL{Scheme: scheme, Host: u.Host}, nil
 }
