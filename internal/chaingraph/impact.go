@@ -250,6 +250,11 @@ type impactBuilder struct {
 	edges        map[string]ImpactEdge
 	refByKey     map[string]string
 	refOwners    map[string]string
+	nodeOwners   map[string]string
+}
+
+func impactRefOwnerKey(namespace, keyRaw string) string {
+	return namespace + "\x00" + keyRaw
 }
 
 func newImpactBuilder(engagementID string, deps GraphDeps) (*impactBuilder, error) {
@@ -259,6 +264,7 @@ func newImpactBuilder(engagementID string, deps GraphDeps) (*impactBuilder, erro
 		edges:        map[string]ImpactEdge{},
 		refByKey:     map[string]string{},
 		refOwners:    map[string]string{},
+		nodeOwners:   map[string]string{},
 	}
 	if deps.Evidence != nil {
 		if deps.Evidence.Redactor != nil {
@@ -281,7 +287,7 @@ func (b *impactBuilder) refFor(namespace, keyRaw, displayRaw string) (string, er
 	if b == nil || b.redact == nil {
 		return "", fmt.Errorf("%w: operator redactor is required", ErrInvalidImpactGraph)
 	}
-	key := namespace + "\x00" + keyRaw
+	key := impactRefOwnerKey(namespace, keyRaw)
 	if ref, ok := b.refByKey[key]; ok {
 		return ref, nil
 	}
@@ -376,10 +382,14 @@ func (b *impactBuilder) addNode(n ImpactNode) error {
 		return fmt.Errorf("%w: duplicate node id", ErrInvalidImpactGraph)
 	}
 	b.nodes[normalized.ID] = normalized
+	b.nodeOwners[normalized.ID] = impactRefOwnerKey("node", string(normalized.Kind)+"\x00"+normalized.RefID)
 	return nil
 }
 
-func (b *impactBuilder) ensureNode(n ImpactNode) error {
+func (b *impactBuilder) ensureNode(n ImpactNode, ownerKey string) error {
+	if ownerKey == "" {
+		return fmt.Errorf("%w: node owner is required", ErrInvalidImpactGraph)
+	}
 	n.EngagementID = b.engagementID
 	normalized, err := normalizeImpactNode(n, b.engagementID)
 	if err != nil {
@@ -387,8 +397,18 @@ func (b *impactBuilder) ensureNode(n ImpactNode) error {
 	}
 	existing, ok := b.nodes[normalized.ID]
 	if !ok {
+		if _, ownerExists := b.nodeOwners[normalized.ID]; ownerExists {
+			return fmt.Errorf("%w: redacted reference collision", ErrInvalidImpactGraph)
+		}
 		b.nodes[normalized.ID] = normalized
+		b.nodeOwners[normalized.ID] = ownerKey
 		return nil
+	}
+	if owner, ownerExists := b.nodeOwners[normalized.ID]; !ownerExists || owner != ownerKey {
+		// Different source identities (including different namespaces whose
+		// prefix-derived node IDs/RefIDs collapse after redaction) must never
+		// merge silently.
+		return fmt.Errorf("%w: redacted reference collision", ErrInvalidImpactGraph)
 	}
 	if existing.Kind != normalized.Kind || existing.RefID != normalized.RefID {
 		return fmt.Errorf("%w: conflicting node identity", ErrInvalidImpactGraph)
@@ -1082,6 +1102,7 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 				return GraphView{}, err
 			}
 			identityID := b.nodeID(NodeKindIdentity, identityRef)
+			identityOwner := impactRefOwnerKey("identity:principal", identityKey)
 			idMeta, err := b.metadata(map[string]any{"source": "credential_principal"})
 			if err != nil {
 				return GraphView{}, err
@@ -1089,7 +1110,7 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			if err := b.ensureNode(ImpactNode{
 				ID: identityID, Kind: NodeKindIdentity, RefID: identityRef,
 				Label: b.labelText(cred.Principal, identityRef), MetadataJSON: idMeta,
-			}); err != nil {
+			}, identityOwner); err != nil {
 				return GraphView{}, err
 			}
 			if err := b.addEdge(identityID, nodeID, EdgeKindHasCredential, false, nil, "{}"); err != nil {
@@ -1149,7 +1170,8 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 	sort.Slice(cloudAccounts, func(i, j int) bool { return cloudAccounts[i].ID < cloudAccounts[j].ID })
 	cloudIdentityIDs := map[string]string{}
 	ensureCloudIdentity := func(provider, accountID string) (string, error) {
-		ref, err := b.refFor("identity:cloud", provider+"\x00"+accountID, provider+":"+accountID)
+		cloudKeyRaw := provider + "\x00" + accountID
+		ref, err := b.refFor("identity:cloud", cloudKeyRaw, provider+":"+accountID)
 		if err != nil {
 			return "", err
 		}
@@ -1157,6 +1179,7 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 			return id, nil
 		}
 		id := b.nodeID(NodeKindIdentity, "cloud:"+ref)
+		cloudOwner := impactRefOwnerKey("identity:cloud", cloudKeyRaw)
 		meta, err := b.metadata(map[string]any{"source": "cloud_account", "provider": provider, "account": accountID})
 		if err != nil {
 			return "", err
@@ -1164,7 +1187,7 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if err := b.ensureNode(ImpactNode{
 			ID: id, Kind: NodeKindIdentity, RefID: "cloud:" + ref,
 			Label: b.labelText("cloud:"+ref, ref), MetadataJSON: meta,
-		}); err != nil {
+		}, cloudOwner); err != nil {
 			return "", err
 		}
 		cloudIdentityIDs[ref] = id

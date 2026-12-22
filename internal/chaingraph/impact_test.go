@@ -621,6 +621,29 @@ func TestImpactGraphRejectsRedactedReferenceCollisions(t *testing.T) {
 	require.NotContains(t, err.Error(), "[REDACTED]")
 }
 
+func TestImpactGraphRejectsCrossNamespaceIdentityCollision(t *testing.T) {
+	env := newImpactTestEnv(t)
+	env.seedEngagement("eng-a")
+	require.NoError(t, env.st.CreateCredential(env.ctx, domain.Credential{
+		ID: "cred-a", EngagementID: "eng-a", Kind: domain.CredentialPassword,
+		Domain: "cloud", Principal: "aws:" + env.operator,
+		SecretEncrypted: []byte("opaque"), MetadataJSON: "{}",
+		Status: domain.CredentialStatusActive, CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	require.NoError(t, env.st.UpsertCloudAccountScope(env.ctx, domain.CloudAccountScope{
+		CredentialRef: "cred-a", EngagementID: "eng-a", Provider: "aws",
+		AccountID: env.operator, RegionsJSON: "[]", ProjectsJSON: "[]", ScopesJSON: "[]",
+		ReadOnly: true, CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	view, err := BuildImpactGraph(env.ctx, env.deps(), "eng-a")
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrInvalidImpactGraph)
+	require.NotContains(t, err.Error(), env.operator)
+	require.NotContains(t, err.Error(), "[REDACTED]")
+	require.Empty(t, view.Nodes)
+	require.Empty(t, view.Edges)
+}
+
 func TestImpactGraphRejectsNonCanonicalOrSecretGoals(t *testing.T) {
 	t.Run("noncanonical brief goal", func(t *testing.T) {
 		env := newImpactTestEnv(t)
