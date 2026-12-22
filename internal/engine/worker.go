@@ -2280,12 +2280,16 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		"observations": len(report.Observations),
 		"hypotheses":   len(report.Hypotheses),
 		"findings":     len(report.Findings),
+		"chains":       len(report.Chains),
 	}
 	if observedTech := sanitizeObservedTech(agentObservedTechSpecs(report.ObservedTech)); len(observedTech) > 0 {
 		nodeDonePayload["observed_tech"] = observedTech
 	}
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "node_done", domain.EventActorSystem, "", nodeDonePayload); err != nil {
 		return err
+	}
+	if len(report.Chains) > 0 {
+		e.persistReportChains(ctx, run, node, report.Chains)
 	}
 	return e.saveCheckpoint(ctx, run, "node_done", map[string]any{"node_id": node.ID})
 }
