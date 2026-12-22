@@ -325,7 +325,8 @@ func TestAllSkillsNonEmptyAndExpectedSections(t *testing.T) {
 			"convergence", "waiver", "evidence-first", "impact chain", "business impact",
 			"reproduction", "remediation", "partial", "incomplete", "no unsupported claims",
 			"do not invent", "plain-text narrative", "reporter agent", "structured digest",
-			"never write markdown headings", "no tools are available", "english",
+			"never write markdown headings", "research_report_read", "research_case_read",
+			"read-only", "never request write", "english",
 			"derived=true", "language=vi", "source hash",
 		},
 	)

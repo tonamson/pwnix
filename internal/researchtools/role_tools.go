@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"pwnix/internal/policy"
 	"pwnix/internal/report"
 	"pwnix/internal/store"
+	"pwnix/internal/vault"
 	"pwnix/internal/verify"
 )
 
@@ -109,14 +111,18 @@ func (d *Default) verifyRoleRun(ctx context.Context, engagementID, runID string)
 	return run, nil
 }
 
-func redactRoleValue(v any, redactor interface {
-	RedactString(string) string
-}) any {
+func redactRoleValue(v any, redactor *vault.Redactor) any {
 	switch x := v.(type) {
 	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		keyMap := redactedKeyMap(keys, redactor)
 		out := make(map[string]any, len(x))
-		for k, val := range x {
-			out[k] = redactRoleValue(val, redactor)
+		for _, k := range keys {
+			out[keyMap[k]] = redactRoleValue(x[k], redactor)
 		}
 		return out
 	case []any:
@@ -126,15 +132,13 @@ func redactRoleValue(v any, redactor interface {
 		}
 		return out
 	case string:
-		return redactor.RedactString(x)
+		return redactPreservingMarkers(x, redactor)
 	default:
 		return v
 	}
 }
 
-func canonicalRoleJSONObject(v any, redactor interface {
-	RedactString(string) string
-}, maxBytes int) (string, error) {
+func canonicalRoleJSONObject(v any, redactor *vault.Redactor, maxBytes int) (string, error) {
 	if v == nil {
 		return "{}", nil
 	}
@@ -374,6 +378,9 @@ func (d *Default) recordExperiment(ctx context.Context, req Request, sanitized j
 				}
 			}
 			for k, v := range args.Result {
+				if existing == nil {
+					existing = map[string]any{}
+				}
 				existing[k] = v
 			}
 			if summary := strings.TrimSpace(args.Summary); summary != "" {

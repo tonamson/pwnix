@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -385,12 +386,50 @@ func (d *Default) Execute(ctx context.Context, req Request) (Result, error) {
 	}
 }
 
+// redactedKeyMap maps original object keys to deterministic, collision-free
+// redacted keys. Unchanged safe keys are reserved first so they keep their
+// exact name; changed keys that collide get a deterministic numeric suffix
+// instead of overwriting or merging another entry.
+func redactedKeyMap(keys []string, redactor *vault.Redactor) map[string]string {
+	sorted := append([]string(nil), keys...)
+	sort.Strings(sorted)
+	redacted := make(map[string]string, len(sorted))
+	used := make(map[string]bool, len(sorted))
+	for _, k := range sorted {
+		rk := redactPreservingMarkers(k, redactor)
+		redacted[k] = rk
+		if rk == k {
+			used[rk] = true
+		}
+	}
+	out := make(map[string]string, len(sorted))
+	for _, k := range sorted {
+		rk := redacted[k]
+		if rk == k {
+			out[k] = k
+			continue
+		}
+		candidate := rk
+		for suffix := 2; used[candidate]; suffix++ {
+			candidate = fmt.Sprintf("%s#%d", rk, suffix)
+		}
+		used[candidate] = true
+		out[k] = candidate
+	}
+	return out
+}
+
 func (d *Default) redactValue(v any) any {
 	switch x := v.(type) {
 	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		keyMap := redactedKeyMap(keys, d.redactor())
 		out := make(map[string]any, len(x))
-		for k, val := range x {
-			out[k] = d.redactValue(val)
+		for _, k := range keys {
+			out[keyMap[k]] = d.redactValue(x[k])
 		}
 		return out
 	case []any:

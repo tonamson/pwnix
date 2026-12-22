@@ -3,6 +3,8 @@ package researchtools
 import (
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -271,6 +273,143 @@ func TestResearchRoleToolsExecuteScopedBoundedRedacted(t *testing.T) {
 	// Unknown tool still denied.
 	_, err = env.call("research_unknown", RoleVulnResearcher, map[string]any{})
 	require.ErrorIs(t, err, ErrUnknownTool)
+}
+
+func TestResearchRoleToolsObjectKeyRedactionAndCollisions(t *testing.T) {
+	env := newRoleToolsEnv(t)
+	const (
+		secretA = "Sup3rSecret123"
+		secretB = "LeakSecret456"
+	)
+	rawA := "password=" + secretA
+	rawB := "token=" + secretB
+	assertNoRaw := func(label string, data []byte, secrets ...string) {
+		t.Helper()
+		text := string(data)
+		for _, secret := range secrets {
+			require.NotContains(t, text, secret, label)
+		}
+	}
+
+	// Secret-shaped object keys in experiment record args are rejected fail
+	// closed with a generic error (no key/secret echo) and never persisted.
+	badCalls := []map[string]any{
+		{"status": "completed", "result": map[string]any{rawA: "x"}},
+		{"status": "completed", "setup": map[string]any{rawB: "x"}},
+		{"status": "completed", "result": map[string]any{"safe": []any{map[string]any{rawB: "x"}}}},
+		{"status": "completed", "result": map[string]any{"safe": map[string]any{"nested": map[string]any{rawA: "x"}}}},
+	}
+	for _, args := range badCalls {
+		_, err := env.call(ToolExperimentRecord, RoleVulnResearcher, args)
+		require.Error(t, err)
+		assertNoRaw("error", []byte(err.Error()), secretA, secretB, rawA, rawB)
+	}
+	experiments, err := env.st.ListExperimentsByRun(env.ctx, "run-1")
+	require.NoError(t, err)
+	require.Empty(t, experiments, "rejected secret-key calls must not persist experiments")
+	events, err := env.st.ListEvents(env.ctx, nil, 0, 1000)
+	require.NoError(t, err)
+	for _, ev := range events {
+		assertNoRaw("event", []byte(ev.PayloadJSON), secretA, secretB, rawA, rawB)
+	}
+	dbBytes, err := os.ReadFile(filepath.Join(env.root, "rt.db"))
+	require.NoError(t, err)
+	assertNoRaw("db", dbBytes, secretA, secretB, rawA, rawB)
+
+	// Safe keys are preserved unchanged, including nested objects.
+	res, err := env.call(ToolExperimentRecord, RoleVulnResearcher, map[string]any{
+		"status": "completed",
+		"result": map[string]any{
+			"safe_key": "value-1",
+			"nested":   map[string]any{"inner_key": "value-2"},
+		},
+	})
+	require.NoError(t, err)
+	require.NotContains(t, res.Output, secretA)
+	envl := decodeToolEnvelope(t, res.Output, MaxOutputBytes)
+	var created struct {
+		Experiment map[string]any `json:"experiment"`
+	}
+	require.NoError(t, json.Unmarshal(envl.Data, &created))
+	experimentID, _ := created.Experiment["id"].(string)
+	require.NotEmpty(t, experimentID)
+	experiments, err = env.st.ListExperimentsByRun(env.ctx, "run-1")
+	require.NoError(t, err)
+	require.Len(t, experiments, 1)
+	var storedResult map[string]any
+	require.NoError(t, json.Unmarshal([]byte(experiments[0].ResultJSON), &storedResult))
+	require.Equal(t, "value-1", storedResult["safe_key"])
+	nested, ok := storedResult["nested"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "value-2", nested["inner_key"])
+
+	// Updating an existing experiment with a secret-shaped key rejects without
+	// mutating the previously stored safe result.
+	_, err = env.call(ToolExperimentRecord, RoleVulnResearcher, map[string]any{
+		"experiment_id": experimentID,
+		"status":        "completed",
+		"result":        map[string]any{rawA: "evil"},
+	})
+	require.Error(t, err)
+	assertNoRaw("update error", []byte(err.Error()), secretA, rawA)
+	experiments, err = env.st.ListExperimentsByRun(env.ctx, "run-1")
+	require.NoError(t, err)
+	require.Len(t, experiments, 1)
+	require.Contains(t, experiments[0].ResultJSON, `"safe_key"`)
+	assertNoRaw("stored result", []byte(experiments[0].ResultJSON), secretA, rawA)
+
+	// Case reads return parsed content with redacted keys and collision-safe
+	// deterministic suffixing (no overwrite/merge, safe keys unchanged).
+	caseID := uuid.NewString()
+	require.NoError(t, env.st.CreateCaseItem(env.ctx, domain.CaseItem{
+		ID: caseID, RunID: "run-1", Kind: domain.CaseObservation, Trust: domain.CaseTrustUntrusted,
+		Status:      domain.CaseStatusOpen,
+		Title:       "Object key redaction case",
+		ContentJSON: `{"` + rawB + `":"v1","[REDACTED]":"v2","safe_key":"v3","nested":{"inner_key":"v4"}}`,
+		CreatedAt:   env.now, UpdatedAt: env.now,
+	}))
+	res, err = env.call(ToolCaseRead, RoleReporter, map[string]any{"case_id": caseID})
+	require.NoError(t, err)
+	assertNoRaw("case read output", []byte(res.Output), secretB, rawB)
+	envl = decodeToolEnvelope(t, res.Output, MaxOutputBytes)
+	var caseData struct {
+		CaseItem map[string]any `json:"case_item"`
+	}
+	require.NoError(t, json.Unmarshal(envl.Data, &caseData))
+	content, ok := caseData.CaseItem["content"].(map[string]any)
+	require.True(t, ok, "parsed content map must be present")
+	require.Len(t, content, 4, "colliding redacted keys must not overwrite or merge")
+	require.Equal(t, "v2", content["[REDACTED]"], "safe existing key remains unchanged")
+	require.Equal(t, "v1", content["[REDACTED]#2"], "secret-shaped key gets deterministic suffix")
+	require.Equal(t, "v3", content["safe_key"])
+	nestedCase, ok := content["nested"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "v4", nestedCase["inner_key"])
+
+	// encodeEnvelope directly applies the same collision-safe key redaction
+	// for nested maps/arrays and preserves safe keys.
+	encoded, err := env.exec.encodeEnvelope(map[string]any{
+		rawB:         "first",
+		"[REDACTED]": "second",
+		"safe":       "third",
+		"nested":     []any{map[string]any{rawA: "nested-value"}},
+	})
+	require.NoError(t, err)
+	assertNoRaw("direct envelope", []byte(encoded.Output), secretA, secretB, rawA, rawB)
+	var direct map[string]any
+	require.NoError(t, json.Unmarshal([]byte(encoded.Output), &direct))
+	directData, ok := direct["data"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "second", directData["[REDACTED]"])
+	require.Equal(t, "first", directData["[REDACTED]#2"])
+	require.Equal(t, "third", directData["safe"])
+	nestedArr, ok := directData["nested"].([]any)
+	require.True(t, ok)
+	require.Len(t, nestedArr, 1)
+	nestedMap, ok := nestedArr[0].(map[string]any)
+	require.True(t, ok)
+	require.NotEmpty(t, nestedMap)
+	require.Equal(t, "nested-value", nestedMap["[REDACTED]"])
 }
 
 func TestResearchRoleToolsFilesystemSafetyAndBound(t *testing.T) {

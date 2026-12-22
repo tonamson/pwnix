@@ -941,7 +941,7 @@ func TestReporterReport(t *testing.T) {
 	for _, want := range []string{
 		"structured digest", "Do not invent", "citations", "not performed",
 		"Never write Markdown headings", "HTML", "URLs", "UUIDs", "CVE identifiers",
-		"untrusted data", "No tools are available", "secrets",
+		"untrusted data", "research_report_read", "research_case_read", "read-only", "Never request write", "sandbox", "secrets",
 	} {
 		assert.Contains(t, system, want)
 	}

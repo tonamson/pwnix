@@ -735,27 +735,46 @@ func sanitizeArgStringMode(s string, redactor *vault.Redactor, maxRunes int, all
 	return out
 }
 
-func sanitizeArgValue(key string, val any, redactor *vault.Redactor) any {
+func sanitizeArgValue(key string, val any, redactor *vault.Redactor) (any, error) {
 	switch x := val.(type) {
 	case string:
 		if key == "content" {
-			return sanitizeMultilineArgString(x, redactor, argFieldMaxRunes(key))
+			return sanitizeMultilineArgString(x, redactor, argFieldMaxRunes(key)), nil
 		}
-		return sanitizeArgString(x, redactor, argFieldMaxRunes(key))
+		return sanitizeArgString(x, redactor, argFieldMaxRunes(key)), nil
 	case []any:
 		out := make([]any, len(x))
 		for i, item := range x {
-			out[i] = sanitizeArgValue(key, item, redactor)
+			clean, err := sanitizeArgValue(key, item, redactor)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = clean
 		}
-		return out
+		return out, nil
 	case map[string]any:
-		out := make(map[string]any, len(x))
-		for k, item := range x {
-			out[k] = sanitizeArgValue(k, item, redactor)
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
 		}
-		return out
+		sort.Strings(keys)
+		out := make(map[string]any, len(x))
+		for _, k := range keys {
+			if strings.TrimSpace(k) == "" || len(k) > 256 || hasControlOrInvalidUTF8(k) {
+				return nil, errors.New("args: object key is invalid")
+			}
+			if redactedKey := redactPreservingMarkers(k, redactor); redactedKey != k {
+				return nil, errors.New("args: object key contains a secret-shaped value")
+			}
+			clean, err := sanitizeArgValue(k, x[k], redactor)
+			if err != nil {
+				return nil, err
+			}
+			out[k] = clean
+		}
+		return out, nil
 	default:
-		return val
+		return val, nil
 	}
 }
 
@@ -799,8 +818,17 @@ func SanitizeArgsForExecution(name string, canonical json.RawMessage, redactor *
 		return nil, errors.New("args must be a JSON object")
 	}
 	out := make(map[string]any, len(obj))
-	for key, val := range obj {
-		out[key] = sanitizeArgValue(key, val, redactor)
+	keys := make([]string, 0, len(obj))
+	for key := range obj {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		clean, err := sanitizeArgValue(key, obj[key], redactor)
+		if err != nil {
+			return nil, err
+		}
+		out[key] = clean
 	}
 	encoded, err := json.Marshal(out)
 	if err != nil {
