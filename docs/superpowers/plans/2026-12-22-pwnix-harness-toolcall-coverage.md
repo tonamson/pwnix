@@ -174,5 +174,5 @@ type ApprovalGrant struct { ApprovalID, ApprovalHash, Kind, RunID, NodeID string
 ## 5. Counts / tracking
 
 - H1–H10 = 10 tasks outside 299 baseline (0 done / 10 remaining).
-- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 169 done / 148 remaining** (ARTEX P2 6 tasks separate; P3 optional).
+- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 170 done / 147 remaining** (ARTEX P2 6 tasks separate; P3 optional).
 - Execution order: `... U5 → U8 (1–9) → H1–H10 → A1–A8 → U6 → Production Hardening ...`; A3 depends on H5; A1 may start once U8 Task 6 `internal/chaingraph` contract lands.

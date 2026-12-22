@@ -439,6 +439,9 @@ func TestSourceQueryToolsBoundsAndAllowlist(t *testing.T) {
 
 ### Task 4: Isolated build sandbox profile + lazy pinned tool availability + shared research caps helper
 
+**Status: DONE & reviewer fixes complete (2 rounds) — merged on `main` `d9f683e` (branch `task/u5-t4`: `20e0933`+fixes `a0aa16a`/`b6ec8c0`; reviewer `ses_d64ed8d63ffebLjGO0M0vvS3Bt` blockers fixed: gated Go fixture go.mod, strict pinned image ref validation/digest tag, reject `..`/`@` source paths before caps, atomic status+metadata with audit-failure rollback, root-owned 0444 source staging in anonymous /src; targeted research/config/sandbox pass, full branch gate 87 ok+3 no-test; no migration/domain/store/context changes; gated live compiler skip truthful).**
+
+
 **Files:**
 - Create: `internal/research/build.go`, `sandbox.go`, `availability.go`, `caps.go`, tests `build_test.go`, `availability_test.go`, `caps_test.go`
 - Modify: `internal/config/config.go` (`PWNIX_RESEARCH_ENABLE_BUILD` default false, `PWNIX_BUILD_IMAGE_C`, `PWNIX_BUILD_IMAGE_GO`, `PWNIX_BUILD_IMAGE_PY`, `PWNIX_RESEARCH_BUILD_TIMEOUT` default `120s`, `PWNIX_RESEARCH_SANDBOX_NETWORK` default `none`), `internal/config/config_test.go`, `internal/domain/source.go` only if metadata helpers needed.
@@ -520,7 +523,7 @@ func (c *Caps) Deadline(ctx context.Context, engagementID, runID string, timeBox
   - `Consume` validates metric in exact set `actions|hosts|accounts|sessions|vms|cloud_resources|time_box_minutes|max_tokens` and delta > 0; calls `Tracker.IncrementAndCheck(ctx, engagementID, runID, metric, delta)`; on `errors.As(err, *policy.CapExceededError)` (or `errors.Is(err, policy.ErrCapExceeded)`) append `cap_reached` event with `{engagement_id, run_id, node_id, metric, limit, value}` and return `fmt.Errorf("%w: %s", ErrCapReached, capErr.Metric)` (preserve `errors.Is` for `policy.ErrCapExceeded` via `%w` wrapping or return typed error containing both); other tracker/store errors fail closed (return error, append `cap_counter_error` event, no side effect). `Check` calls `Tracker.Check(ctx, engagementID, runID)` (fail closed). `Deadline`: if `timeBoxMinutes <= 0` return no-op cancel; read `Store.GetCapCounter(ctx, engagementID, runID, "time_box_minutes")` helper (U1 store) and compute remaining; if elapsed/remaining <=0 append `cap_reached` and return `ErrCapReached`; else `context.WithTimeout(ctx, remaining)`; callers map context deadline to `ErrCapReached` + event. Tests cover all 8 metrics, zero-unlimited for time_box/max_tokens, read/update store error fail-closed, event payload no secrets.
   - Caps service call points (implemented in later tasks): build/fuzz/static/variant/hypothesis/experiment actions; differential hosts/accounts; replica sessions/vms; OAST sessions; verify actions + live hosts; tokens/time box in hypothesis/experiment loop; cloud_resources checked in preflights.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 ```go
 func TestBuildSandboxHardeningAndAvailability(t *testing.T) {
     /* fake runner recording req: Build go fixture -> hardened spec (read-only rootfs, uid 65532, caps dropped, no-new-priv, no host mounts, /tmp noexec, /work ns, labels, timeout clamped, source files read-only bounded);
@@ -533,10 +536,10 @@ func TestResearchCapsAllMetricsEventsAndFailClosed(t *testing.T) {
        0 unlimited for time_box_minutes/max_tokens; store/tracker error fails closed with no side effect; deadline expiry returns ErrCapReached. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research ./internal/config -run 'TestBuildSandbox|TestToolAvailability|TestResearchCaps' -count=1` → FAIL.
-- [ ] **Step 3: Implement** sandbox adapter/availability/caps/config/profile validation; document image envs and pinned/lazy policy; keep no host exec; tests fake runner; gated real compiler test (`PWNIX_LAB_RESEARCH=1`) compiles tiny Go fixture in dind with pinned image else `t.Skip` explicit reason.
-- [ ] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research ./internal/config -run "TestBuildSandbox|TestToolAvailability|TestResearchCaps" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
-- [ ] **Step 5: Commit** `git add internal/research/build.go internal/research/sandbox.go internal/research/availability.go internal/research/caps.go internal/research/build_test.go internal/research/availability_test.go internal/research/caps_test.go internal/config/config.go internal/config/config_test.go && git commit -m "feat(v2-u5): add isolated build sandbox, tool availability and research caps"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research ./internal/config -run 'TestBuildSandbox|TestToolAvailability|TestResearchCaps' -count=1` → FAIL.
+- [x] **Step 3: Implement** sandbox adapter/availability/caps/config/profile validation; document image envs and pinned/lazy policy; keep no host exec; tests fake runner; gated real compiler test (`PWNIX_LAB_RESEARCH=1`) compiles tiny Go fixture in dind with pinned image else `t.Skip` explicit reason.
+- [x] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research ./internal/config -run "TestBuildSandbox|TestToolAvailability|TestResearchCaps" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
+- [x] **Step 5: Commit** `git add internal/research/build.go internal/research/sandbox.go internal/research/availability.go internal/research/caps.go internal/research/build_test.go internal/research/availability_test.go internal/research/caps_test.go internal/config/config.go internal/config/config_test.go && git commit -m "feat(v2-u5): add isolated build sandbox, tool availability and research caps"`
 
 ---
 
