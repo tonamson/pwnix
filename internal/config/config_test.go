@@ -738,6 +738,38 @@ func TestResearchConfigStrictValidation(t *testing.T) {
 	}
 }
 
+func TestValidatePinnedImageRefDigestAndTagRegression(t *testing.T) {
+	digest := strings.Repeat("a", 64)
+	valid := []string{
+		"golang:1.26",
+		"pwnix-build-go:local",
+		"localhost:5000/repo:tag",
+		"golang@sha256:" + digest,
+		"golang:1.26@sha256:" + digest,
+		"localhost:5000/repo@sha256:" + digest,
+	}
+	for _, ref := range valid {
+		require.NoError(t, ValidatePinnedImageRef(ref), ref)
+	}
+	invalid := []string{
+		"golang",
+		"golang:",
+		"golang:latest",
+		"golang:latest@sha256:" + digest,
+		"golang:-bad@sha256:" + digest,
+		"golang:@sha256:" + digest,
+		"golang@foo@sha256:" + digest,
+		"golang:1.26@sha256:" + strings.Repeat("A", 64),
+		"golang@sha256:" + strings.Repeat("a", 63),
+		"golang@sha256:" + digest + "@extra",
+		"golang:bad:tag@sha256:" + digest,
+		"localhost:5000/repo:latest@sha256:" + digest,
+	}
+	for _, ref := range invalid {
+		require.Error(t, ValidatePinnedImageRef(ref), ref)
+	}
+}
+
 func TestResearchBuildConfigDefaultsAndValidation(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
@@ -820,6 +852,9 @@ func TestResearchBuildConfigDefaultsAndValidation(t *testing.T) {
 		{"PWNIX_BUILD_IMAGE_C", "golang"},
 		{"PWNIX_BUILD_IMAGE_C", "golang:"},
 		{"PWNIX_BUILD_IMAGE_C", "gcc@sha256:" + strings.Repeat("a", 63)},
+		{"PWNIX_BUILD_IMAGE_C", "golang:-bad@sha256:" + strings.Repeat("a", 64)},
+		{"PWNIX_BUILD_IMAGE_C", "golang:@sha256:" + strings.Repeat("a", 64)},
+		{"PWNIX_BUILD_IMAGE_C", "golang@foo@sha256:" + strings.Repeat("a", 64)},
 		{"PWNIX_BUILD_IMAGE_GO", "golang:latest"},
 		{"PWNIX_BUILD_IMAGE_GO", "golang@sha256:nothex"},
 		{"PWNIX_BUILD_IMAGE_PY", "python:latest"},

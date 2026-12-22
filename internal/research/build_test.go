@@ -946,6 +946,9 @@ func TestBuildSandboxHardeningAndAvailability(t *testing.T) {
 			{"dotdot substring source path", func(r *SandboxRunRequest) {
 				r.SourceFiles = []SandboxFile{{Path: "a..b.c", Content: []byte("x"), ReadOnly: true}}
 			}, ""},
+			{"response file source path", func(r *SandboxRunRequest) {
+				r.SourceFiles = []SandboxFile{{Path: "@resp.c", Content: []byte("x"), ReadOnly: true}}
+			}, ""},
 			{"shell source path", func(r *SandboxRunRequest) {
 				r.SourceFiles = []SandboxFile{{Path: "a;b.c", Content: []byte("x"), ReadOnly: true}}
 			}, ""},

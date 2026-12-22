@@ -652,10 +652,43 @@ const (
 	defaultResearchSandboxNetwork            = "none"
 )
 
+// validatePinnedImageBase validates the name[:tag] portion of a pinned image
+// reference. requireTag reports whether an explicit tag is mandatory (true for
+// tag-only refs, false for digest refs where name@sha256 is also valid).
+func validatePinnedImageBase(base string, requireTag bool) error {
+	if base == "" || strings.HasSuffix(base, "/") {
+		return fmt.Errorf("must include a valid image name before the digest")
+	}
+	if err := labrunner.ValidateImageRef(base); err != nil {
+		return fmt.Errorf("must use a valid pinned image reference: %w", err)
+	}
+	lastSlash := strings.LastIndex(base, "/")
+	lastColon := strings.LastIndex(base, ":")
+	if lastColon <= lastSlash {
+		if requireTag {
+			return fmt.Errorf("must include an explicit tag or @sha256 digest (untagged/latest refs rejected)")
+		}
+		return nil
+	}
+	name := base[lastSlash+1 : lastColon]
+	tag := base[lastColon+1:]
+	if name == "" || strings.Contains(name, ":") {
+		return fmt.Errorf("must include a valid image name before the tag")
+	}
+	if tag == "" || !imageTagPattern.MatchString(tag) {
+		return fmt.Errorf("must use a valid explicit image tag")
+	}
+	if strings.EqualFold(tag, "latest") {
+		return fmt.Errorf("must not use :latest")
+	}
+	return nil
+}
+
 // ValidatePinnedImageRef validates a non-empty Docker image reference pinned
 // by an explicit tag or @sha256:<64 lowercase hex> digest. Untagged/implicit
-// latest refs, :latest, schemes, traversal, whitespace and malformed digests
-// fail closed. Callers must not include the raw reference in user-facing error
+// latest refs, :latest, schemes, traversal, whitespace, malformed digests and
+// malformed name/tag bases (including extra '@' or empty/bad tags) fail
+// closed. Callers must not include the raw reference in user-facing error
 // text unless it is already validated.
 func ValidatePinnedImageRef(ref string) error {
 	if ref == "" || ref != strings.TrimSpace(ref) || len(ref) > 512 ||
@@ -666,32 +699,20 @@ func ValidatePinnedImageRef(ref string) error {
 	if err := labrunner.ValidateImageRef(ref); err != nil {
 		return fmt.Errorf("must be a valid pinned image reference: %w", err)
 	}
-	if at := strings.Index(ref, "@"); at >= 0 {
+	if strings.Contains(ref, "@") {
+		if strings.Count(ref, "@") != 1 {
+			return fmt.Errorf("must contain at most one @sha256 digest separator")
+		}
 		if !digestPinnedImageRegexp.MatchString(ref) {
 			return fmt.Errorf("must use a valid @sha256:<64 lowercase hex> digest")
 		}
-		base := ref[:at]
-		if base == "" {
-			return fmt.Errorf("must include an image name before the digest")
-		}
-		if strings.HasSuffix(strings.ToLower(base), ":latest") {
-			return fmt.Errorf("must not use :latest")
+		at := strings.Index(ref, "@")
+		if err := validatePinnedImageBase(ref[:at], false); err != nil {
+			return err
 		}
 		return nil
 	}
-	lastSlash := strings.LastIndex(ref, "/")
-	lastColon := strings.LastIndex(ref, ":")
-	if lastColon <= lastSlash || lastColon == len(ref)-1 {
-		return fmt.Errorf("must include an explicit tag or @sha256 digest (untagged/latest refs rejected)")
-	}
-	tag := ref[lastColon+1:]
-	if !imageTagPattern.MatchString(tag) {
-		return fmt.Errorf("must use a valid explicit image tag")
-	}
-	if strings.EqualFold(tag, "latest") {
-		return fmt.Errorf("must not use :latest")
-	}
-	return nil
+	return validatePinnedImageBase(ref, true)
 }
 
 var imageTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)

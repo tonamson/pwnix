@@ -109,6 +109,9 @@ func TestToolAvailabilityCacheTTL(t *testing.T) {
 		"golang:latest",
 		"golang@sha256:abc",
 		"golang@sha256:" + strings.Repeat("A", 64),
+		"golang:-bad@sha256:" + strings.Repeat("a", 64),
+		"golang:@sha256:" + strings.Repeat("a", 64),
+		"golang@foo@sha256:" + strings.Repeat("a", 64),
 		"http://registry/golang:1.26",
 		"golang@sha256:" + strings.Repeat("a", 63),
 		"-golang:1.26",
@@ -116,6 +119,16 @@ func TestToolAvailabilityCacheTTL(t *testing.T) {
 		require.ErrorIs(t, strict.Require(ctx, bad), ErrToolUnavailable, bad)
 	}
 	require.Zero(t, probeCalls, "invalid image refs must not invoke Probe")
+
+	// Valid tag, digest and tag+digest refs still reach Probe exactly once.
+	for _, good := range []string{
+		"golang:1.26",
+		"golang@sha256:" + strings.Repeat("a", 64),
+		"golang:1.26@sha256:" + strings.Repeat("b", 64),
+	} {
+		require.NoError(t, strict.Require(ctx, good), good)
+	}
+	require.Equal(t, 3, probeCalls)
 }
 
 func availTestOpenStore(t *testing.T) *store.Store {

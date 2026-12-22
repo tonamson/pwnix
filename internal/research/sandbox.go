@@ -284,7 +284,8 @@ func validateSandboxSourcePath(p string) error {
 	if err := domain.ValidateSourcePath(p); err != nil {
 		return err
 	}
-	if len(p) > DefaultMaxPathLen || strings.Contains(p, "..") || hasShellMetacharacters(p) || strings.HasPrefix(p, "-") {
+	if len(p) > DefaultMaxPathLen || strings.Contains(p, "..") || hasShellMetacharacters(p) ||
+		strings.HasPrefix(p, "-") || strings.HasPrefix(p, "@") {
 		return fmt.Errorf("research: unsafe sandbox source path %q", p)
 	}
 	return nil
