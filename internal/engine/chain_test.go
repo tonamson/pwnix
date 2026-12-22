@@ -352,3 +352,177 @@ func TestEngineChainResearchApprovalKindAndReplayDerivation(t *testing.T) {
 	require.NoError(t, h.q.Complete(h.ctx, upgradeJob.ID, "test-worker"))
 	require.NoError(t, h.st.VerifyEventChain(h.ctx))
 }
+
+func TestEngineChainWorkerRejectsUncoveredChainSteps(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+	run, node := newInternalRunNode(h, agents.RoleRecon)
+	f1 := seedEngineChainFinding(t, h, run.ID, "Covered low", domain.SeverityLow, domain.VerificationPolicyStandard, true)
+	f2 := seedEngineChainFinding(t, h, run.ID, "Omitted high", domain.SeverityHigh, domain.VerificationPolicyStandard, true)
+
+	uncovered := agents.ChainProposal{
+		Title:            "Worker uncovered chain",
+		MemberFindingIDs: []string{f1.ID, f2.ID},
+		Steps: []agents.ChainStep{
+			{Order: 1, FindingID: f1.ID, Action: "only covered step", Evidence: "ev"},
+		},
+		Prerequisites:    []string{"prereq"},
+		ProposedSeverity: "critical",
+		Impact:           "impact",
+		Summary:          "summary",
+		Remediation:      "fix",
+	}
+	report := agents.AgentReport{
+		Status: agents.ReportStatusDone, Summary: "worker finished",
+		Observations: []string{}, Hypotheses: []string{}, Findings: []agents.AgentFinding{},
+		Artifacts: []string{}, ProposedNext: []string{}, Chains: []agents.ChainProposal{uncovered},
+	}
+	reportBytes, err := json.Marshal(report)
+	require.NoError(t, err)
+	h.gw.script = func(req gateway.CallRequest, _ int) (gateway.CallResult, error) {
+		require.Equal(t, agents.RoleRecon, req.AgentRole)
+		return gateway.CallResult{Text: string(reportBytes)}, nil
+	}
+	require.NoError(t, h.eng.executeWorkerNode(h.ctx, run, node))
+	storedNode, err := h.st.GetNode(h.ctx, node.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.NodeDone, storedNode.Status)
+
+	chains, err := h.st.ListFindingChainsByRun(h.ctx, run.ID)
+	require.NoError(t, err)
+	require.Empty(t, chains, "uncovered-step proposal must not persist a chain")
+	rejected := engineChainEvents(t, h.st, "finding_chain_rejected")
+	require.Len(t, rejected, 1)
+	require.Contains(t, rejected[0].PayloadJSON, "Worker uncovered chain")
+	require.Contains(t, rejected[0].PayloadJSON, "member_not_found")
+	require.Empty(t, engineChainEvents(t, h.st, "finding_chain_created"))
+
+	job, err := h.q.Claim(h.ctx, "test-worker", time.Minute)
+	require.NoError(t, err)
+	require.Nil(t, job, "rejected chain must not enqueue chain_created notification")
+	require.NoError(t, h.st.VerifyEventChain(h.ctx))
+}
+
+func TestEngineChainDeriveReplayPassesIgnoresFailedAttempts(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+	now := func() time.Time { return *h.now }
+	run, _ := newInternalRunNode(h, agents.RoleRecon)
+	verifier := &verify.Service{Store: h.st, Now: now, MinLabReplays: 1}
+	appr := &approval.Service{Store: h.st, Now: now}
+	h.eng.Verify = verifier
+	h.eng.Approvals = appr
+
+	f := seedEngineChainFinding(t, h, run.ID, "Retry finding", domain.SeverityLow, domain.VerificationPolicyStandard, true)
+	chain, err := h.eng.ProposeChain(h.ctx, run.ID, testEngagementID, "node-retry", engineChainProposal("Retry chain", []domain.Finding{f}, "high"), []string{f.ID})
+	require.NoError(t, err)
+	createdJob := h.claimJob("test-worker")
+	require.Equal(t, JobKindNotifyFinding, createdJob.Kind)
+	require.NoError(t, h.q.Complete(h.ctx, createdJob.ID, "test-worker"))
+
+	poc, err := verifier.SubmitPOC(h.ctx, domain.POC{
+		FindingID: f.ID, Title: "Retry POC", Language: domain.POCLanguagePython,
+		ScriptArtifactID: "script-retry-1", Entrypoint: "poc.py",
+		ExpectedCheckJSON: `{"kind":"marker","value":"PWNED"}`,
+	})
+	require.NoError(t, err)
+	evidenceID := "ev-retry-pass"
+	require.NoError(t, h.st.CreateEvidence(h.ctx, domain.Evidence{
+		ID: evidenceID, EngagementID: testEngagementID, RunID: run.ID, FindingID: f.ID,
+		Kind: domain.EvidenceKindPOCRun, Title: "PoC replay result", ArtifactID: "art-retry-pass",
+		Trust: domain.EvidenceTrustDerived, ProvenanceJSON: "{}", CreatedAt: *h.now,
+	}))
+	failedRun, err := verifier.RecordPOCRun(h.ctx, domain.POCRun{
+		POCID: poc.ID, FindingID: f.ID, RunID: run.ID,
+		Mode: domain.POCRunModeLabReplica, Result: domain.POCRunResultFail,
+	})
+	require.NoError(t, err)
+	passRun, err := verifier.RecordPOCRun(h.ctx, domain.POCRun{
+		POCID: poc.ID, FindingID: f.ID, RunID: run.ID,
+		Mode: domain.POCRunModeLabReplica, Result: domain.POCRunResultPass,
+		EvidenceID: evidenceID,
+	})
+	require.NoError(t, err)
+
+	req := ChainVerificationRequest{
+		ChainID:                 chain.ID,
+		Mode:                    domain.POCRunModeLabReplica,
+		DemonstratedImpact:      "chain demonstrated after retry",
+		DemonstratedSeverity:    "high",
+		VerifiedBy:              "verifier",
+		ReproductionArtifactIDs: []string{"repro-retry-1"},
+	}
+	_, err = h.eng.RequestChainVerification(h.ctx, req)
+	require.Error(t, err)
+	var stepUp *ChainStepUpRequiredError
+	require.True(t, errors.As(err, &stepUp))
+	require.Equal(t, []string{"poc_replay"}, stepUp.RequiredClasses)
+	_, err = appr.Decide(h.ctx, stepUp.ApprovalID, domain.ApprovalApproved, "approved")
+	require.NoError(t, err)
+	req.ApprovalID = stepUp.ApprovalID
+	req.ApprovalHash = stepUp.ApprovalHash
+	verified, err := h.eng.RequestChainVerification(h.ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingChainStatusVerified, verified.Status)
+	var record map[string]any
+	require.NoError(t, json.Unmarshal([]byte(verified.VerificationRecordJSON), &record))
+	require.Equal(t, []any{passRun.ID}, record["replay_poc_run_ids"])
+	require.NotContains(t, verified.VerificationRecordJSON, failedRun.ID)
+	require.NoError(t, h.st.VerifyEventChain(h.ctx))
+}
+
+func TestEngineChainVerifiedNonEscalationSkipsNotification(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+	now := func() time.Time { return *h.now }
+	run, _ := newInternalRunNode(h, agents.RoleRecon)
+	verifier := &verify.Service{Store: h.st, Now: now, MinLabReplays: 1}
+	appr := &approval.Service{Store: h.st, Now: now}
+	h.eng.Verify = verifier
+	h.eng.Approvals = appr
+
+	f := seedEngineChainFinding(t, h, run.ID, "Medium member", domain.SeverityMedium, domain.VerificationPolicyStandard, true)
+	chain, err := h.eng.ProposeChain(h.ctx, run.ID, testEngagementID, "node-no-upgrade", engineChainProposal("Non-escalation chain", []domain.Finding{f}, "critical"), []string{f.ID})
+	require.NoError(t, err)
+	createdJob := h.claimJob("test-worker")
+	require.Equal(t, JobKindNotifyFinding, createdJob.Kind)
+	require.NoError(t, h.q.Complete(h.ctx, createdJob.ID, "test-worker"))
+
+	stepUpChain, err := h.eng.RequestChainVerification(h.ctx, ChainVerificationRequest{
+		ChainID: chain.ID,
+		Mode:    domain.POCRunModeLabReplica,
+		ReplayPasses: []verify.ChainReplayPass{
+			{POCRunID: "pr-no-up-1", ArtifactID: "art-no-up-1", FindingID: f.ID, Passed: true, Mode: domain.POCRunModeLabReplica},
+		},
+		DemonstratedImpact:      "same severity demonstrated",
+		DemonstratedSeverity:    "medium",
+		VerifiedBy:              "verifier",
+		ReproductionArtifactIDs: []string{"repro-no-up-1"},
+	})
+	require.Nil(t, stepUpChain)
+	var stepUp *ChainStepUpRequiredError
+	require.True(t, errors.As(err, &stepUp))
+	_, err = appr.Decide(h.ctx, stepUp.ApprovalID, domain.ApprovalApproved, "approved")
+	require.NoError(t, err)
+	verified, err := h.eng.RequestChainVerification(h.ctx, ChainVerificationRequest{
+		ChainID: chain.ID,
+		Mode:    domain.POCRunModeLabReplica,
+		ReplayPasses: []verify.ChainReplayPass{
+			{POCRunID: "pr-no-up-1", ArtifactID: "art-no-up-1", FindingID: f.ID, Passed: true, Mode: domain.POCRunModeLabReplica},
+		},
+		DemonstratedImpact:      "same severity demonstrated",
+		DemonstratedSeverity:    "medium",
+		VerifiedBy:              "verifier",
+		ReproductionArtifactIDs: []string{"repro-no-up-1"},
+		ApprovalID:              stepUp.ApprovalID,
+		ApprovalHash:            stepUp.ApprovalHash,
+	})
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingChainStatusVerified, verified.Status)
+	require.Equal(t, domain.SeverityMedium, verified.ChainSeverity)
+	require.Len(t, engineChainEvents(t, h.st, "finding_chain_verified"), 1)
+	job, err := h.q.Claim(h.ctx, "test-worker", time.Minute)
+	require.NoError(t, err)
+	require.Nil(t, job, "chain_verified non-escalation is audit-only and must not enqueue notify_finding")
+	require.NoError(t, h.st.VerifyEventChain(h.ctx))
+}

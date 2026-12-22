@@ -182,8 +182,11 @@ func (e *Engine) effectiveChainService() *verify.ChainService {
 
 // onChainEvent dispatches chain_created/chain_upgraded through the existing
 // best-effort notify_finding enqueue path with dedupe
-// chain:<id>:<eventKind>:<severity>. chain_verified (no escalation) is not a
-// notification event in Task 3 and is intentionally skipped.
+// chain:<id>:<eventKind>:<severity>. Allowed Task 3 chain notification event
+// kinds are domain.NotificationEventChainCreated and
+// domain.NotificationEventChainUpgraded only; the chain_verified
+// (non-escalation) callback is audit-only and intentionally dropped here
+// because Task 3 notify payload validation rejects unknown chain event kinds.
 func (e *Engine) onChainEvent(ctx context.Context, chain domain.FindingChain, eventKind string) {
 	if e == nil || e.Queue == nil {
 		return
@@ -358,13 +361,23 @@ func (e *Engine) deriveChainReplayPasses(ctx context.Context, memberIDs []string
 			}
 		}
 		for _, r := range runs {
+			// Derive only passing lab_replica replay runs. Historical failed or
+			// error attempts (and in_scope_target runs) do not block a later
+			// passing lab_replica replay; VerifyChain still enforces sufficient
+			// per-member passes and rejects failed lab passes supplied explicitly.
+			if r.Mode != domain.POCRunModeLabReplica || r.Result != domain.POCRunResultPass {
+				continue
+			}
 			artifactID := artifactByEvidence[r.EvidenceID]
 			if artifactID == "" {
 				artifactID = r.EvidenceID
 			}
+			if artifactID == "" {
+				continue
+			}
 			out = append(out, verify.ChainReplayPass{
 				POCRunID: r.ID, ArtifactID: artifactID, FindingID: r.FindingID,
-				Passed: r.Result == domain.POCRunResultPass, Mode: r.Mode,
+				Passed: true, Mode: r.Mode,
 			})
 		}
 	}

@@ -171,6 +171,21 @@ func findingChainSeverityRank(sev domain.Severity) int {
 // the stored ownership. A missing row maps to ErrNotFound and an illegal
 // transition/ownership mismatch maps to ErrConflict.
 func (s *Store) UpdateFindingChainStatus(ctx context.Context, c domain.FindingChain) error {
+	return s.updateFindingChainStatus(ctx, c, "")
+}
+
+// UpdateFindingChainStatusCAS is UpdateFindingChainStatus with an additional
+// compare-and-swap guard on the stored status inside the BEGIN IMMEDIATE
+// transaction. Concurrent candidate->verified/rejected transitions fail closed
+// with ErrConflict instead of both succeeding.
+func (s *Store) UpdateFindingChainStatusCAS(ctx context.Context, c domain.FindingChain, expectedStatus string) error {
+	if !domain.ValidFindingChainStatus(expectedStatus) {
+		return fmt.Errorf("unknown expected finding chain status %q", expectedStatus)
+	}
+	return s.updateFindingChainStatus(ctx, c, expectedStatus)
+}
+
+func (s *Store) updateFindingChainStatus(ctx context.Context, c domain.FindingChain, expectedStatus string) error {
 	if err := validateNotifyStoreID("finding chain id", c.ID); err != nil {
 		return err
 	}
@@ -216,6 +231,10 @@ func (s *Store) UpdateFindingChainStatus(ctx context.Context, c domain.FindingCh
 		}
 		if c.RunID != "" && c.RunID != current.RunID {
 			return fmt.Errorf("%w: finding chain %s run mismatch", ErrConflict, c.ID)
+		}
+		if expectedStatus != "" && current.Status != expectedStatus {
+			return fmt.Errorf("%w: finding chain %s status is %s, expected %s",
+				ErrConflict, c.ID, current.Status, expectedStatus)
 		}
 		if !domain.FindingChainStatusCanTransition(current.Status, c.Status) {
 			return fmt.Errorf("%w: finding chain %s cannot transition from %s to %s",

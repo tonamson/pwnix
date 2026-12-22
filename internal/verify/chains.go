@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -50,6 +51,20 @@ var (
 	ErrChainApprovalRequired   = errors.New("verify: chain verification approval required")
 	ErrChainInvalid            = errors.New("verify: invalid chain proposal")
 )
+
+// chainStatusLocks serialize candidate->verified/rejected transitions for the
+// same chain within a process so concurrent VerifyChain calls cannot both read
+// candidate and consume two distinct approvals. The store CAS on the verified
+// update is the cross-process guard.
+var chainStatusLocks [64]sync.Mutex
+
+func chainStatusLock(chainID string) *sync.Mutex {
+	var hash uint32
+	for i := 0; i < len(chainID); i++ {
+		hash = hash*31 + uint32(chainID[i])
+	}
+	return &chainStatusLocks[hash%uint32(len(chainStatusLocks))]
+}
 
 // ChainReplayPass is one end-to-end chain replay pass record supplied by the
 // poc_verifier / U4 replay pipeline. Only Passed && Mode == lab_replica passes
@@ -460,6 +475,34 @@ func (s *ChainService) ProposeChain(ctx context.Context, runID, engagementID, no
 		return nil, err
 	}
 
+	title := truncateChainBytes(s.sanitizeText(proposal.Title, 255), 255)
+	if title == "" {
+		return nil, fmt.Errorf("%w: title is required", ErrChainInvalid)
+	}
+	proposed := domain.Severity(strings.TrimSpace(string(proposal.ProposedSeverity)))
+	if proposed != "" && !proposed.Valid() {
+		return nil, fmt.Errorf("%w: invalid proposed_severity %q", ErrChainInvalid, proposal.ProposedSeverity)
+	}
+	resolvedSteps, err := s.resolveChainProposalSteps(proposal, members)
+	if err != nil {
+		return nil, err
+	}
+	coveredMembers := make(map[string]struct{}, len(resolvedSteps))
+	for _, step := range resolvedSteps {
+		coveredMembers[step.findingID] = struct{}{}
+	}
+	missingMembers := make([]string, 0)
+	for _, id := range memberIDs {
+		if _, ok := coveredMembers[id]; !ok {
+			missingMembers = append(missingMembers, id)
+		}
+	}
+	if len(missingMembers) > 0 {
+		sort.Strings(missingMembers)
+		return nil, fmt.Errorf("%w: %w: chain steps must cover every member finding (missing %s)",
+			ErrChainInvalid, ErrChainMemberNotFound, strings.Join(missingMembers, ","))
+	}
+
 	existingChains, err := s.Store.ListFindingChainsByRun(ctx, runID)
 	if err != nil {
 		return nil, err
@@ -489,18 +532,6 @@ func (s *ChainService) ProposeChain(ctx context.Context, runID, engagementID, no
 		}
 	}
 
-	title := truncateChainBytes(s.sanitizeText(proposal.Title, 255), 255)
-	if title == "" {
-		return nil, fmt.Errorf("%w: title is required", ErrChainInvalid)
-	}
-	proposed := domain.Severity(strings.TrimSpace(string(proposal.ProposedSeverity)))
-	if proposed != "" && !proposed.Valid() {
-		return nil, fmt.Errorf("%w: invalid proposed_severity %q", ErrChainInvalid, proposal.ProposedSeverity)
-	}
-	resolvedSteps, err := s.resolveChainProposalSteps(proposal, members)
-	if err != nil {
-		return nil, err
-	}
 	prereqJSON, err := json.Marshal(s.sanitizeList(proposal.Prerequisites, 2000))
 	if err != nil {
 		return nil, fmt.Errorf("verify: encode chain prerequisites: %w", err)
@@ -578,6 +609,9 @@ func (s *ChainService) VerifyChain(ctx context.Context, chainID string, input Ch
 	if chainID == "" {
 		return nil, fmt.Errorf("%w: chain id is required", ErrChainNotVerified)
 	}
+	lock := chainStatusLock(chainID)
+	lock.Lock()
+	defer lock.Unlock()
 	chain, err := s.Store.GetFindingChain(ctx, chainID)
 	if err != nil {
 		return nil, err
@@ -621,6 +655,11 @@ func (s *ChainService) VerifyChain(ctx context.Context, chainID string, input Ch
 			return nil, fmt.Errorf("%w: %w: member finding %s has status %s", ErrChainNotVerified, ErrChainMemberNotVerified, f.ID, f.Status)
 		}
 		memberByID[f.ID] = f
+	}
+	expectedCandidateSeverity := maxChainMemberSeverity(members)
+	if chain.ChainSeverity != expectedCandidateSeverity {
+		return nil, fmt.Errorf("%w: %w: candidate chain severity %s does not match max member severity %s",
+			ErrChainNotVerified, ErrChainInvalid, chain.ChainSeverity, expectedCandidateSeverity)
 	}
 
 	if input.Mode != domain.POCRunModeLabReplica {
@@ -737,6 +776,12 @@ func (s *ChainService) VerifyChain(ctx context.Context, chainID string, input Ch
 	}
 	now := s.nowUTC()
 	consumedRef := "chain:" + chain.ID
+	updated := *chain
+	updated.Status = domain.FindingChainStatusVerified
+	updated.ChainSeverity = demonstrated
+	updated.VerificationArtifactID = artifactID
+	updated.ApprovalID = approvalID
+	updated.UpdatedAt = now
 	record := chainVerificationRecord{
 		MemberFindingIDs:        memberIDs,
 		ReplayPOCRunIDs:         replayPOCRunIDs,
@@ -757,20 +802,25 @@ func (s *ChainService) VerifyChain(ctx context.Context, chainID string, input Ch
 	if err != nil {
 		return nil, fmt.Errorf("verify: encode chain verification record: %w", err)
 	}
+	updated.VerificationRecordJSON = string(recordRaw)
+	// Prevalidate the full verified chain (artifact/approval IDs, record JSON
+	// bounds/object shape) BEFORE consuming the approval so malformed evidence
+	// cannot burn an approved shared approval.
+	if err := updated.Validate(); err != nil {
+		return nil, fmt.Errorf("%w: %w: %v", ErrChainNotVerified, ErrChainInvalid, err)
+	}
 
 	// Consume the shared approval atomically BEFORE persisting verified status.
 	if _, err := approvals.Consume(ctx, approvalID, approvalHash, "verifier", consumedRef); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrChainNotVerified, err)
 	}
-	updated := *chain
-	updated.Status = domain.FindingChainStatusVerified
-	updated.ChainSeverity = demonstrated
-	updated.VerificationRecordJSON = string(recordRaw)
-	updated.VerificationArtifactID = artifactID
-	updated.ApprovalID = approvalID
-	updated.UpdatedAt = now
-	if err := s.Store.UpdateFindingChainStatus(ctx, updated); err != nil {
-		return nil, err
+	if err := s.Store.UpdateFindingChainStatusCAS(ctx, updated, domain.FindingChainStatusCandidate); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			if current, getErr := s.Store.GetFindingChain(ctx, chain.ID); getErr == nil && current != nil && current.Status == domain.FindingChainStatusVerified {
+				return nil, fmt.Errorf("%w: chain %s was verified concurrently", ErrChainAlreadyVerified, chain.ID)
+			}
+		}
+		return nil, fmt.Errorf("%w: %w", ErrChainNotVerified, err)
 	}
 	stored, err := s.Store.GetFindingChain(ctx, chain.ID)
 	if err != nil {
@@ -823,6 +873,9 @@ func (s *ChainService) RejectChain(ctx context.Context, chainID, reason string) 
 	if chainID == "" {
 		return fmt.Errorf("%w: chain id is required", ErrChainInvalid)
 	}
+	lock := chainStatusLock(chainID)
+	lock.Lock()
+	defer lock.Unlock()
 	chain, err := s.Store.GetFindingChain(ctx, chainID)
 	if err != nil {
 		return err
@@ -844,7 +897,12 @@ func (s *ChainService) RejectChain(ctx context.Context, chainID, reason string) 
 	updated := *chain
 	updated.Status = domain.FindingChainStatusRejected
 	updated.UpdatedAt = now
-	if err := s.Store.UpdateFindingChainStatus(ctx, updated); err != nil {
+	if err := s.Store.UpdateFindingChainStatusCAS(ctx, updated, domain.FindingChainStatusCandidate); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			if current, getErr := s.Store.GetFindingChain(ctx, chain.ID); getErr == nil && current != nil && current.Status == domain.FindingChainStatusVerified {
+				return fmt.Errorf("%w: chain %s cannot be rejected", ErrChainAlreadyVerified, chain.ID)
+			}
+		}
 		return err
 	}
 	steps, err := s.Store.ListFindingChainSteps(ctx, chain.ID)

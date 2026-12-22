@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"pwnix/internal/approval"
 	"pwnix/internal/domain"
 	"pwnix/internal/store"
+	"pwnix/internal/vault"
 	"pwnix/internal/verify"
 )
 
@@ -521,5 +523,308 @@ func TestProposeChainDedupesMemberSet(t *testing.T) {
 	all, err = st.ListFindingChainsByRun(ctx, "run-dedupe")
 	require.NoError(t, err)
 	require.Len(t, all, 1)
+	require.NoError(t, st.VerifyEventChain(ctx))
+}
+
+func TestProposeChainRejectsUncoveredMemberSteps(t *testing.T) {
+	ctx := context.Background()
+	st := newVerifyStore(t)
+	now := time.Date(2026, 12, 22, 13, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	engID := seedVerifyEngagement(t, st, "chain-uncovered")
+	verifier := &verify.Service{Store: st, Now: clock, MinLabReplays: 1}
+	appr := &approval.Service{Store: st, Now: clock}
+	chains := &verify.ChainService{Store: st, Now: clock, Approvals: appr, Findings: verifier}
+	f1 := makeChainFinding(t, verifier, st, engID, "run-uncovered", "Low entry", domain.SeverityLow, domain.VerificationPolicyStandard, true)
+	f2 := makeChainFinding(t, verifier, st, engID, "run-uncovered", "High impact", domain.SeverityHigh, domain.VerificationPolicyStandard, true)
+
+	// Multi-member proposal whose steps omit f2 must fail closed and persist
+	// nothing: otherwise f2 would be silently dropped from the verified member
+	// set and its verification/replay/policy requirements bypassed.
+	uncovered := agents.ChainProposal{
+		Title:            "Uncovered member chain",
+		MemberFindingIDs: []string{f1.ID, f2.ID},
+		Steps:            []agents.ChainStep{{Order: 1, FindingID: f1.ID, Action: "entry", Evidence: "ev1"}},
+		Prerequisites:    []string{"prereq"},
+		ProposedSeverity: "critical",
+		Impact:           "impact",
+		Summary:          "summary",
+		Remediation:      "fix",
+	}
+	_, err := chains.ProposeChain(ctx, "run-uncovered", engID, "node-uncovered", uncovered, []string{f1.ID, f2.ID})
+	require.Error(t, err)
+	require.ErrorIs(t, err, verify.ErrChainInvalid)
+	require.ErrorIs(t, err, verify.ErrChainMemberNotFound)
+	all, err := st.ListFindingChainsByRun(ctx, "run-uncovered")
+	require.NoError(t, err)
+	require.Empty(t, all)
+	require.Empty(t, chainEventsByKind(t, st, "finding_chain_created"))
+
+	// A covered proposal succeeds with the canonical member set and still
+	// requires every member's replay/approval policy during verification.
+	covered := chainProposal([]domain.Finding{f1, f2}, "critical")
+	covered.Title = "Covered member chain"
+	chain, err := chains.ProposeChain(ctx, "run-uncovered", engID, "node-uncovered", covered, []string{f1.ID, f2.ID})
+	require.NoError(t, err)
+	steps, err := st.ListFindingChainSteps(ctx, chain.ID)
+	require.NoError(t, err)
+	require.Len(t, steps, 2)
+	require.ElementsMatch(t, []string{f1.ID, f2.ID}, []string{steps[0].FindingID, steps[1].FindingID})
+
+	hash := strings.Repeat("f", 64)
+	approvalRow := requestChainApproval(t, appr, engID, "run-uncovered", domain.ApprovalKindPocReplay, hash)
+	_, err = chains.VerifyChain(ctx, chain.ID, verify.ChainVerificationInput{
+		FindingIDs: []string{f1.ID, f2.ID},
+		ReplayPasses: []verify.ChainReplayPass{
+			{POCRunID: "pr-cov-1", ArtifactID: "art-cov-1", FindingID: f1.ID, Passed: true, Mode: domain.POCRunModeLabReplica},
+		},
+		Mode: domain.POCRunModeLabReplica, DemonstratedImpact: "impact",
+		DemonstratedSeverity: "high", VerifiedBy: "verifier",
+		ApprovalID: approvalRow.ID, ApprovalHash: hash,
+	})
+	require.Error(t, err)
+	require.ErrorIs(t, err, verify.ErrChainNotVerified)
+	require.ErrorIs(t, err, verify.ErrChainReplayInsufficient)
+	apr, err := st.GetApproval(ctx, approvalRow.ID)
+	require.NoError(t, err)
+	require.True(t, apr.ConsumedAt.IsZero())
+
+	// Defensive: a legacy/forged candidate chain whose steps omit a
+	// higher-severity member cannot verify even if only the covered member is
+	// replayed and verified.
+	legacy, err := chains.ProposeChain(ctx, "run-uncovered", engID, "node-legacy", agents.ChainProposal{
+		Title: "Legacy subset chain", MemberFindingIDs: []string{f1.ID},
+		Steps:            []agents.ChainStep{{Order: 1, FindingID: f1.ID, Action: "entry", Evidence: "ev"}},
+		ProposedSeverity: "high", Impact: "impact", Summary: "summary", Remediation: "fix",
+	}, []string{f1.ID})
+	require.NoError(t, err)
+	// Rewrite the candidate severity directly (simulating a pre-fix chain
+	// row whose omitted high member inflated chain_severity) and verify the
+	// defensive candidate-severity invariant rejects it.
+	legacy.ChainSeverity = domain.SeverityHigh
+	require.NoError(t, st.UpdateFindingChainStatus(ctx, *legacy))
+	hash2 := strings.Repeat("1", 64)
+	approval2 := requestChainApproval(t, appr, engID, "run-uncovered", domain.ApprovalKindPocReplay, hash2)
+	_, err = chains.VerifyChain(ctx, legacy.ID, verify.ChainVerificationInput{
+		FindingIDs: []string{f1.ID},
+		ReplayPasses: []verify.ChainReplayPass{
+			{POCRunID: "pr-legacy-1", ArtifactID: "art-legacy-1", FindingID: f1.ID, Passed: true, Mode: domain.POCRunModeLabReplica},
+		},
+		Mode: domain.POCRunModeLabReplica, DemonstratedImpact: "impact",
+		DemonstratedSeverity: "high", VerifiedBy: "verifier",
+		ApprovalID: approval2.ID, ApprovalHash: hash2,
+	})
+	require.Error(t, err)
+	require.ErrorIs(t, err, verify.ErrChainNotVerified)
+	apr2, err := st.GetApproval(ctx, approval2.ID)
+	require.NoError(t, err)
+	require.True(t, apr2.ConsumedAt.IsZero())
+	require.NoError(t, st.VerifyEventChain(ctx))
+}
+
+func TestChainVerifyMalformedArtifactDoesNotConsumeApproval(t *testing.T) {
+	ctx := context.Background()
+	st := newVerifyStore(t)
+	now := time.Date(2026, 12, 22, 14, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	engID := seedVerifyEngagement(t, st, "chain-prevalidate")
+	verifier := &verify.Service{Store: st, Now: clock, MinLabReplays: 1}
+	appr := &approval.Service{Store: st, Now: clock}
+	chains := &verify.ChainService{Store: st, Now: clock, Approvals: appr, Findings: verifier}
+	f := makeChainFinding(t, verifier, st, engID, "run-prevalidate", "Low finding", domain.SeverityLow, domain.VerificationPolicyStandard, true)
+	chain, err := chains.ProposeChain(ctx, "run-prevalidate", engID, "node-prevalidate", chainProposal([]domain.Finding{f}, "critical"), []string{f.ID})
+	require.NoError(t, err)
+	hash := strings.Repeat("2", 64)
+	approvalRow := requestChainApproval(t, appr, engID, "run-prevalidate", domain.ApprovalKindPocReplay, hash)
+	passes := []verify.ChainReplayPass{{POCRunID: "pr-prev-1", ArtifactID: "art-prev-1", FindingID: f.ID, Passed: true, Mode: domain.POCRunModeLabReplica}}
+
+	// Oversized artifact ID fails store-format prevalidation before Consume.
+	_, err = chains.VerifyChain(ctx, chain.ID, verify.ChainVerificationInput{
+		FindingIDs: []string{f.ID}, ReplayPasses: passes,
+		Mode: domain.POCRunModeLabReplica, DemonstratedImpact: "impact",
+		DemonstratedSeverity: "critical", VerifiedBy: "verifier",
+		ReproductionArtifactIDs: []string{strings.Repeat("x", 129)},
+		ApprovalID:              approvalRow.ID, ApprovalHash: hash,
+	})
+	require.Error(t, err)
+	require.ErrorIs(t, err, verify.ErrChainNotVerified)
+	require.ErrorIs(t, err, verify.ErrChainInvalid)
+	apr, err := st.GetApproval(ctx, approvalRow.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ApprovalApproved, apr.Status)
+	require.True(t, apr.ConsumedAt.IsZero())
+	got, err := st.GetFindingChain(ctx, chain.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingChainStatusCandidate, got.Status)
+
+	// The same approved approval still succeeds once evidence is valid.
+	verified, err := chains.VerifyChain(ctx, chain.ID, verify.ChainVerificationInput{
+		FindingIDs: []string{f.ID}, ReplayPasses: passes,
+		Mode: domain.POCRunModeLabReplica, DemonstratedImpact: "impact",
+		DemonstratedSeverity: "critical", VerifiedBy: "verifier",
+		ReproductionArtifactIDs: []string{"repro-prev-ok"},
+		ApprovalID:              approvalRow.ID, ApprovalHash: hash,
+	})
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingChainStatusVerified, verified.Status)
+	require.NoError(t, st.VerifyEventChain(ctx))
+}
+
+func TestChainVerifyConcurrentSingleConsumer(t *testing.T) {
+	ctx := context.Background()
+	st := newVerifyStore(t)
+	now := time.Date(2026, 12, 22, 15, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	engID := seedVerifyEngagement(t, st, "chain-concurrent")
+	verifier := &verify.Service{Store: st, Now: clock, MinLabReplays: 1}
+	appr := &approval.Service{Store: st, Now: clock}
+	var callbacks []chainCallbackCall
+	chains := &verify.ChainService{
+		Store: st, Now: clock, Approvals: appr, Findings: verifier,
+		OnChainEvent: func(_ context.Context, chain domain.FindingChain, eventKind string) {
+			callbacks = append(callbacks, chainCallbackCall{chain: chain, eventKind: eventKind})
+		},
+	}
+	f := makeChainFinding(t, verifier, st, engID, "run-concurrent", "Low finding", domain.SeverityLow, domain.VerificationPolicyStandard, true)
+	chain, err := chains.ProposeChain(ctx, "run-concurrent", engID, "node-concurrent", chainProposal([]domain.Finding{f}, "high"), []string{f.ID})
+	require.NoError(t, err)
+	hash1 := strings.Repeat("3", 64)
+	hash2 := strings.Repeat("4", 64)
+	approval1 := requestChainApproval(t, appr, engID, "run-concurrent", domain.ApprovalKindPocReplay, hash1)
+	approval2 := requestChainApproval(t, appr, engID, "run-concurrent", domain.ApprovalKindPocReplay, hash2)
+	passes := []verify.ChainReplayPass{{POCRunID: "pr-conc-1", ArtifactID: "art-conc-1", FindingID: f.ID, Passed: true, Mode: domain.POCRunModeLabReplica}}
+
+	type verifyResult struct {
+		chain *domain.FindingChain
+		err   error
+	}
+	results := make([]verifyResult, 2)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	run := func(idx int, approvalID, hash string) {
+		defer wg.Done()
+		<-start
+		results[idx].chain, results[idx].err = chains.VerifyChain(ctx, chain.ID, verify.ChainVerificationInput{
+			FindingIDs: []string{f.ID}, ReplayPasses: passes,
+			Mode: domain.POCRunModeLabReplica, DemonstratedImpact: "impact",
+			DemonstratedSeverity: "high", VerifiedBy: "verifier",
+			ReproductionArtifactIDs: []string{"repro-conc-1"},
+			ApprovalID:              approvalID, ApprovalHash: hash,
+		})
+	}
+	wg.Add(2)
+	go run(0, approval1.ID, hash1)
+	go run(1, approval2.ID, hash2)
+	close(start)
+	wg.Wait()
+
+	successes := 0
+	var failedErr error
+	for _, res := range results {
+		if res.err == nil {
+			successes++
+			require.NotNil(t, res.chain)
+			require.Equal(t, domain.FindingChainStatusVerified, res.chain.Status)
+		} else {
+			failedErr = res.err
+		}
+	}
+	require.Equal(t, 1, successes, "exactly one concurrent VerifyChain must succeed")
+	require.Error(t, failedErr)
+	require.ErrorIs(t, failedErr, verify.ErrChainAlreadyVerified)
+
+	apr1, err := st.GetApproval(ctx, approval1.ID)
+	require.NoError(t, err)
+	apr2, err := st.GetApproval(ctx, approval2.ID)
+	require.NoError(t, err)
+	consumed := 0
+	if !apr1.ConsumedAt.IsZero() {
+		consumed++
+		require.Equal(t, "chain:"+chain.ID, apr1.ConsumedRef)
+	}
+	if !apr2.ConsumedAt.IsZero() {
+		consumed++
+		require.Equal(t, "chain:"+chain.ID, apr2.ConsumedRef)
+	}
+	require.Equal(t, 1, consumed, "only the winning VerifyChain may consume an approval")
+	require.Len(t, chainEventsByKind(t, st, "finding_chain_verified"), 1)
+	upgrades := 0
+	for _, cb := range callbacks {
+		if cb.eventKind == domain.NotificationEventChainUpgraded {
+			upgrades++
+		}
+	}
+	require.Equal(t, 1, upgrades)
+	require.NoError(t, st.VerifyEventChain(ctx))
+}
+
+func TestChainVerifySecretRedactionProposalEventAndRecord(t *testing.T) {
+	ctx := context.Background()
+	st := newVerifyStore(t)
+	now := time.Date(2026, 12, 22, 16, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	engID := seedVerifyEngagement(t, st, "chain-redaction")
+	verifier := &verify.Service{Store: st, Now: clock, MinLabReplays: 1}
+	appr := &approval.Service{Store: st, Now: clock}
+	const secret = "SuperSecretChainValue"
+	red := vault.NewRedactor()
+	red.AddSecret(secret)
+	chains := &verify.ChainService{Store: st, Now: clock, Approvals: appr, Findings: verifier, Redactor: red}
+	f1 := makeChainFinding(t, verifier, st, engID, "run-redaction", "Low entry", domain.SeverityLow, domain.VerificationPolicyStandard, true)
+	f2 := makeChainFinding(t, verifier, st, engID, "run-redaction", "Medium impact", domain.SeverityMedium, domain.VerificationPolicyStandard, true)
+	proposal := chainProposal([]domain.Finding{f1, f2}, "critical")
+	proposal.Title = "Chain " + secret
+	proposal.Summary = "summary " + secret
+	proposal.Impact = "impact " + secret
+	proposal.Remediation = "remediation " + secret
+	proposal.Prerequisites = []string{"prereq " + secret}
+	proposal.Steps[0].Action = "action " + secret
+	proposal.Steps[0].Evidence = "evidence " + secret
+	chain, err := chains.ProposeChain(ctx, "run-redaction", engID, "node-redaction", proposal, []string{f1.ID, f2.ID})
+	require.NoError(t, err)
+	require.NotContains(t, chain.Title, secret)
+	require.NotContains(t, chain.Summary, secret)
+	require.NotContains(t, chain.Impact, secret)
+	require.NotContains(t, chain.Remediation, secret)
+	require.NotContains(t, chain.PrerequisitesJSON, secret)
+	require.NotContains(t, chain.StepsJSON, secret)
+	steps, err := st.ListFindingChainSteps(ctx, chain.ID)
+	require.NoError(t, err)
+	for _, step := range steps {
+		require.NotContains(t, step.Description, secret)
+		require.NotContains(t, step.EvidenceRefJSON, secret)
+	}
+	for _, ev := range chainEventsByKind(t, st, "finding_chain_created") {
+		require.NotContains(t, ev.PayloadJSON, secret)
+	}
+
+	hash := strings.Repeat("5", 64)
+	approvalRow := requestChainApproval(t, appr, engID, "run-redaction", domain.ApprovalKindPocReplay, hash)
+	verified, err := chains.VerifyChain(ctx, chain.ID, verify.ChainVerificationInput{
+		FindingIDs: []string{f1.ID, f2.ID},
+		ReplayPasses: []verify.ChainReplayPass{
+			{POCRunID: "pr-red-1", ArtifactID: "art-red-1", FindingID: f1.ID, Passed: true, Mode: domain.POCRunModeLabReplica},
+			{POCRunID: "pr-red-2", ArtifactID: "art-red-2", FindingID: f2.ID, Passed: true, Mode: domain.POCRunModeLabReplica},
+		},
+		Mode:                    domain.POCRunModeLabReplica,
+		ReproductionArtifactIDs: []string{"repro-red-1"},
+		DemonstratedImpact:      "demonstrated " + secret,
+		DemonstratedSeverity:    "critical",
+		VerifiedBy:              "verifier " + secret,
+		ApprovalID:              approvalRow.ID,
+		ApprovalHash:            hash,
+	})
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingChainStatusVerified, verified.Status)
+	require.NotContains(t, verified.VerificationRecordJSON, secret)
+	require.NotContains(t, verified.VerificationArtifactID, secret)
+	for _, ev := range chainEventsByKind(t, st, "finding_chain_verified") {
+		require.NotContains(t, ev.PayloadJSON, secret)
+	}
+	allEvents, err := st.ListEvents(ctx, nil, 0, 1000)
+	require.NoError(t, err)
+	for _, ev := range allEvents {
+		require.NotContains(t, ev.PayloadJSON, secret, "event %s leaked chain secret", ev.Kind)
+	}
 	require.NoError(t, st.VerifyEventChain(ctx))
 }
