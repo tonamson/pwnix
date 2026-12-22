@@ -867,6 +867,9 @@ func TestLabReplicaIsolationCleanupAndBindings(t *testing.T) {
 
 ### Task 10: Self-hosted OAST (interactsh) integration in dind + callback routing policy + interaction polling/evidence
 
+**Status: DONE & reviewer fixes complete (2 rounds) — merged on `main` `b02eac9` (branch `task/u5-t10`: `a749f70`+fixes `eab49e4`/`b75a139`, rebased `99f1615`; reviewer `ses_d62f1d6c8ffeIhxwDCUVNhNxxs` blockers fixed: interactsh v1.4.1 /register /poll RSA-OAEP/AES-256-CTR protocol + token 0400 /run/oast file, c2_listener mapping/deny precedence, ServerBaseURL prevalidation/DNS/IP policy/cleanup, poll secret-key redactor + raw/extra/tlddata redaction; docs container name exact; TTL/dedupe/RunID scope/interval/gated smoke). OASTAdapter create/poll/stop internal oast-net no host ports, approval/caps/cleanup, evidence/correlation; context tar 213 regenerated; targeted/package/IAP/build gates pass; no migration edits.**
+
+
 **Files:**
 - Create: `internal/research/oast.go`, tests `oast_test.go`
 - Modify: `internal/domain/oast.go` only if additive helpers, `internal/config/config.go` (`PWNIX_INTERACTSH_IMAGE`, `PWNIX_OAST_DOMAIN`, `PWNIX_OAST_POLL_INTERVAL` default 5s, `PWNIX_RESEARCH_ENABLE_OAST` default false, `PWNIX_OAST_TTL` default 60m, `PWNIX_OAST_CALLBACK_MODE` enum default `operator_tunnel`), `internal/config/config_test.go`; API wiring in Task 12.
@@ -904,7 +907,7 @@ type OASTConfig struct {
 ```
 - `CreateSession(ctx context.Context, req OASTRequest) (*domain.OASTSession, *Endpoint, error)`: validate config/domain/availability (disabled or image missing → `ErrToolUnavailable`/`ErrOASTNotConfigured`, event, no container); evaluate policy `oast_listener` (step-up class mapped to `c2_listener` default; lab campaign auto_allow allowed by campaign rule); call `Approvals.RequireOrConsume` with binding (engagement/run/node/domain/TTL) — missing approval returns `StepUpRequiredError` no session row; approval consumed before side effect; `Caps.Consume(actions,1)` + `sessions` before container; starts pinned interactsh container via `SandboxRunner`/runtime with labels, TTL, no host ports, on internal `oast-net`, token generated/sealed/stored `TokenEncrypted`; cleanup action registered; returns `Endpoint{CorrelationDomain, URL, SessionID}` (no token/token ref in response); status `running`; event `oast_session_created` IDs only; `Poll`: calls self-hosted interactsh API over fixed `ServerBaseURL` with transient auth via `Sealer.Open` (bounded timeout, response ≤4MiB, fixed URL), parses interactions (`protocol`, correlation ID, remote addr, bounded raw request/response), redacts secrets, stores raw artifact `untrusted`, dedupes `CreateOASTInteractionIfNew`, correlates `correlation_id` to experiment/hypothesis via lookup, creates `evidence_for` evidence, event `oast_interaction` IDs/protocol only; bounded polling interval; `Stop`: stops server + cleanup verified + status `stopped`, idempotent, event `oast_session_stopped`; TTL expiry checked by engine poll job; tests with fake OAST HTTP server (`httptest`), fake provider/runner, approval flow request→approve→consume→replay rejected/expired/tamper, policy denial, domain validation/invalid domain, no host ports in runner spec, token encrypted in DB and absent from response/events/logs/artifact bytes, duplicate poll dedupe, secret redaction in interaction body, auth failure sanitized, unavailable image explicit error/no fake session, stop cleanup; guarded lab smoke `PWNIX_LAB_RESEARCH=1` with fake server or live config skip reason when Docker/image/domain/tunnel unavailable (never fake pass).
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 ```go
 func TestOASTSessionApprovalDomainAvailabilityLifecycle(t *testing.T) {
     /* disabled/unavailable -> ErrToolUnavailable/no container/event; invalid PWNIX_OAST_DOMAIN rejected; policy step_up -> 409 StepUpRequiredError with pending approval;
@@ -917,10 +920,10 @@ func TestOASTPollCorrelationDedupeAndRedaction(t *testing.T) {
        secret redacted in raw artifact, evidence linked to experiment, event IDs only; poll again no duplicates; poll error sanitized/no token leak. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research ./internal/config -run 'TestOAST' -count=1` → FAIL.
-- [ ] **Step 3: Implement** adapter/provider/service with fixed endpoints/limits/redaction/approvals/caps/cleanup/domain validation/config envs; tests no real network; gated live smoke documented.
-- [ ] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research ./internal/config -run "TestOAST" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
-- [ ] **Step 5: Commit** `git add internal/research/oast.go internal/research/oast_test.go internal/config/config.go internal/config/config_test.go internal/domain/oast.go && git commit -m "feat(v2-u5): add self-hosted OAST adapter with approval and callback routing policy"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research ./internal/config -run 'TestOAST' -count=1` → FAIL.
+- [x] **Step 3: Implement** adapter/provider/service with fixed endpoints/limits/redaction/approvals/caps/cleanup/domain validation/config envs; tests no real network; gated live smoke documented.
+- [x] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research ./internal/config -run "TestOAST" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
+- [x] **Step 5: Commit** `git add internal/research/oast.go internal/research/oast_test.go internal/config/config.go internal/config/config_test.go internal/domain/oast.go && git commit -m "feat(v2-u5): add self-hosted OAST adapter with approval and callback routing policy"`
 
 ---
 
