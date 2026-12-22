@@ -27,6 +27,11 @@ func scoreTestHash(seed string) string {
 
 func scoreTestEngagement(t *testing.T, st *store.Store, id string, goals []string) domain.Engagement {
 	t.Helper()
+	return scoreTestEngagementWithBrief(t, st, id, goals, `{"objective":"verified impact scoring"}`)
+}
+
+func scoreTestEngagementWithBrief(t *testing.T, st *store.Store, id string, goals []string, briefJSON string) domain.Engagement {
+	t.Helper()
 	ctx := context.Background()
 	eng := seedCampaignEngagementID(t, st, id)
 	if goals == nil {
@@ -39,7 +44,7 @@ func scoreTestEngagement(t *testing.T, st *store.Store, id string, goals []strin
 		EngagementID:       id,
 		Version:            1,
 		Status:             domain.CampaignBriefApproved,
-		BriefJSON:          `{"objective":"verified impact scoring"}`,
+		BriefJSON:          briefJSON,
 		ScopeJSON:          `[]`,
 		ImpactGoalsJSON:    string(goalsJSON),
 		TargetSnapshotHash: scoreTestHash("a"),
@@ -305,6 +310,18 @@ func TestImpactScoreCountsOnlyVerifiedAndRequiresProof(t *testing.T) {
 	require.NoError(t, err)
 	vc := scoreTestChain(t, st, eng.ID, "chain-score-verified", domain.FindingChainStatusVerified, domain.SeverityMedium, domain.SeverityCritical, string(chainRecord), []string{vf.ID})
 
+	// A verified chain whose recorded evidence refs do not resolve to in-scope
+	// hashed evidence is not counted as verified impact.
+	unknownChainRecord, err := json.Marshal(map[string]any{
+		"member_finding_ids":    []string{vf.ID},
+		"evidence_ids":          []string{"missing-chain-evidence-id"},
+		"demonstrated_impact":   "unknown evidence chain",
+		"demonstrated_severity": "high",
+		"verified_at":           coverageTestNow.Format(time.RFC3339Nano),
+	})
+	require.NoError(t, err)
+	uc := scoreTestChain(t, st, eng.ID, "chain-score-unknown-evidence", domain.FindingChainStatusVerified, domain.SeverityHigh, domain.SeverityHigh, string(unknownChainRecord), []string{vf.ID})
+
 	// account_takeover_admin is verified with resolvable evidence; verify
 	// status alone is not enough for rce_code_execution without evidence.
 	atoItem, err := cs.AddCandidate(ctx, CoverageCandidate{
@@ -357,6 +374,9 @@ func TestImpactScoreCountsOnlyVerifiedAndRequiresProof(t *testing.T) {
 	vcComp := scoreTestComponent(t, score, "chain", vc.ID)
 	require.True(t, vcComp.Verified)
 	require.Equal(t, []string{vfEv.ID}, vcComp.EvidenceRefs)
+	ucComp := scoreTestComponent(t, score, "chain", uc.ID)
+	require.False(t, ucComp.Verified)
+	require.Empty(t, ucComp.EvidenceRefs)
 
 	atoComp := scoreTestComponent(t, score, "impact_goal", atoItem.ID)
 	require.True(t, atoComp.Verified)
@@ -716,4 +736,301 @@ func TestImpactScoreDeterministicEmptyAndModelValidation(t *testing.T) {
 	require.NoError(t, err)
 	assertImpactScoreInvariants(t, hugeScore)
 	require.LessOrEqual(t, scoreTestComponent(t, hugeScore, "finding", cand.ID).Weight, 100.0)
+}
+
+func TestImpactScoreV5RequiresEvidenceRefsAndRejectsInvalidHash(t *testing.T) {
+	cs, st := newCoverageService(t)
+	ctx := context.Background()
+	eng := scoreTestEngagement(t, st, "eng-score-v5-ev", []string{ImpactCryptoWalletCompromiseSweep})
+
+	// Verified status without evidence refs must not count as verified impact.
+	emptyRun := scoreTestCryptoProofRun(t, st, eng.ID, "proof-score-v5-empty-refs",
+		domain.ProofVerified, impactproof.VerificationModeIndependentRPC, []string{})
+	score, err := cs.ComputeImpactScore(ctx, eng.ID, ImpactValueModel{})
+	require.NoError(t, err)
+	assertImpactScoreInvariants(t, score)
+	emptyComp := scoreTestComponent(t, score, "crypto_proof_run", emptyRun.ID)
+	require.False(t, emptyComp.Verified)
+	require.Empty(t, emptyComp.EvidenceRefs)
+	require.Zero(t, score.VerifiedImpact)
+
+	// An evidence row with an invalid hash does not satisfy the hash gate.
+	badHashCapture := captureCampaignBalanceEvidence(t, st, eng.ID)
+	_, err = st.DB().ExecContext(ctx,
+		`UPDATE target_evidence SET plaintext_sha256=?, ciphertext_sha256=? WHERE id=?`,
+		"not-a-valid-hash", "not-a-valid-hash", badHashCapture.ID)
+	require.NoError(t, err)
+	badHashRun := scoreTestCryptoProofRun(t, st, eng.ID, "proof-score-v5-bad-evidence-hash",
+		domain.ProofVerified, impactproof.VerificationModeIndependentRPC, []string{badHashCapture.ID})
+	score, err = cs.ComputeImpactScore(ctx, eng.ID, ImpactValueModel{})
+	require.NoError(t, err)
+	assertImpactScoreInvariants(t, score)
+	badHashComp := scoreTestComponent(t, score, "crypto_proof_run", badHashRun.ID)
+	require.False(t, badHashComp.Verified)
+	require.Zero(t, score.VerifiedImpact)
+
+	// Malformed stored record hashes fail closed with a generic error.
+	validCapture := captureCampaignBalanceEvidence(t, st, eng.ID)
+	malformedRun := scoreTestCryptoProofRun(t, st, eng.ID, "proof-score-v5-malformed-hash",
+		domain.ProofVerified, impactproof.VerificationModeIndependentRPC, []string{validCapture.ID})
+	_, err = st.DB().ExecContext(ctx,
+		`UPDATE crypto_proof_runs SET intent_hash=? WHERE id=?`, "sha256:bad", malformedRun.ID)
+	require.NoError(t, err)
+	_, err = cs.ComputeImpactScore(ctx, eng.ID, ImpactValueModel{})
+	require.ErrorIs(t, err, ErrImpactScoreMalformed)
+	require.NotContains(t, err.Error(), malformedRun.ID)
+}
+
+func TestImpactScoreProofRunMetadataBindingRestricted(t *testing.T) {
+	cs, st := newCoverageService(t)
+	ctx := context.Background()
+	eng := scoreTestEngagement(t, st, "eng-score-meta-bind", []string{
+		ImpactRCECodeExecution, ImpactCryptoWalletCompromiseSweep, ImpactSecretPrivateKeyFlagExfil,
+	})
+	capture := captureCampaignBalanceEvidence(t, st, eng.ID)
+	run := scoreTestCryptoProofRun(t, st, eng.ID, "proof-score-meta-lab-sweep",
+		domain.ProofVerified, impactproof.VerificationModeIndependentRPC, []string{capture.ID})
+
+	// Candidate-writable proof_run_id metadata cannot bind a lab_sweep proof
+	// to a non-crypto RCE goal or bypass actual evidence hashes.
+	rceItem, err := cs.AddCandidate(ctx, CoverageCandidate{
+		EngagementID: eng.ID, Kind: domain.CoverageImpactGoal, DedupeKey: ImpactRCECodeExecution,
+		Title: "rce with injected proof binding", Source: "supervisor",
+		Metadata: map[string]any{"proof_run_id": run.ID},
+	})
+	require.NoError(t, err)
+	require.NoError(t, cs.UpdateStatus(ctx, eng.ID, rceItem.ID, domain.CoverageVerified, "", "", "verifier", []string{"not-a-real-evidence-row"}, nil))
+	score, err := cs.ComputeImpactScore(ctx, eng.ID, ImpactValueModel{})
+	require.NoError(t, err)
+	assertImpactScoreInvariants(t, score)
+	rceComp := scoreTestComponent(t, score, "impact_goal", rceItem.ID)
+	require.False(t, rceComp.Verified)
+	rceGap, ok := scoreTestGapByGoal(t, score.Missing, ImpactRCECodeExecution)
+	require.True(t, ok)
+	require.Equal(t, "impact_goal_unproven", rceGap.Reason)
+
+	// Even for the matching crypto goal, arbitrary evidence refs are rejected.
+	cryptoItem, err := cs.AddCandidate(ctx, CoverageCandidate{
+		EngagementID: eng.ID, Kind: domain.CoverageImpactGoal, DedupeKey: ImpactCryptoWalletCompromiseSweep,
+		Title: "crypto with arbitrary evidence", Source: "supervisor",
+		Metadata: map[string]any{"proof_run_id": run.ID},
+	})
+	require.NoError(t, err)
+	require.NoError(t, cs.UpdateStatus(ctx, eng.ID, cryptoItem.ID, domain.CoverageVerified, "", "", "verifier", []string{"not-a-real-evidence-row"}, nil))
+	score, err = cs.ComputeImpactScore(ctx, eng.ID, ImpactValueModel{})
+	require.NoError(t, err)
+	cryptoComp := scoreTestComponent(t, score, "impact_goal", cryptoItem.ID)
+	require.False(t, cryptoComp.Verified)
+	require.Empty(t, cryptoComp.EvidenceRefs)
+	cryptoGap, ok := scoreTestGapByGoal(t, score.Missing, ImpactCryptoWalletCompromiseSweep)
+	require.True(t, ok)
+	require.Equal(t, "impact_goal_unproven", cryptoGap.Reason)
+
+	// Matching crypto goal + matching proof kind + real hashed local evidence
+	// passes.
+	require.NoError(t, cs.UpdateStatus(ctx, eng.ID, cryptoItem.ID, domain.CoverageVerified, "", "", "verifier", []string{capture.ID}, nil))
+	score, err = cs.ComputeImpactScore(ctx, eng.ID, ImpactValueModel{})
+	require.NoError(t, err)
+	cryptoComp = scoreTestComponent(t, score, "impact_goal", cryptoItem.ID)
+	require.True(t, cryptoComp.Verified)
+	require.Equal(t, []string{capture.ID}, cryptoComp.EvidenceRefs)
+	_, stillGap := scoreTestGapByGoal(t, score.Missing, ImpactCryptoWalletCompromiseSweep)
+	require.False(t, stillGap)
+
+	// A proof kind that does not map to the goal cannot fulfill the goal even
+	// with real evidence and matching metadata.
+	keyItem, err := cs.AddCandidate(ctx, CoverageCandidate{
+		EngagementID: eng.ID, Kind: domain.CoverageImpactGoal, DedupeKey: ImpactSecretPrivateKeyFlagExfil,
+		Title: "key goal bound to lab sweep", Source: "supervisor",
+		Metadata: map[string]any{"proof_run_id": run.ID},
+	})
+	require.NoError(t, err)
+	require.NoError(t, cs.UpdateStatus(ctx, eng.ID, keyItem.ID, domain.CoverageVerified, "", "", "verifier", []string{capture.ID}, nil))
+	score, err = cs.ComputeImpactScore(ctx, eng.ID, ImpactValueModel{})
+	require.NoError(t, err)
+	keyComp := scoreTestComponent(t, score, "impact_goal", keyItem.ID)
+	require.False(t, keyComp.Verified)
+	keyGap, ok := scoreTestGapByGoal(t, score.Missing, ImpactSecretPrivateKeyFlagExfil)
+	require.True(t, ok)
+	require.Equal(t, "impact_goal_unproven", keyGap.Reason)
+}
+
+func TestImpactScoreCrossEngagementNonEvidenceIDsRejected(t *testing.T) {
+	cs, st := newCoverageService(t)
+	ctx := context.Background()
+	engB := scoreTestEngagement(t, st, "eng-score-cross-b", []string{ImpactRCECodeExecution})
+	bFinding := scoreTestFinding(t, st, engB.ID, "finding-cross-b", domain.FindingStatusCandidate, domain.SeverityHigh, []string{"asset-b"}, "")
+	bChain := scoreTestChain(t, st, engB.ID, "chain-cross-b", domain.FindingChainStatusCandidate, domain.SeverityHigh, domain.SeverityHigh, "{}", []string{bFinding.ID})
+	bTarget := seedV4TargetEvidence(t, st, engB.ID, domain.EvidenceKindLedgerState)
+	bProof := seedV4ImpactProof(t, st, "proof-cross-b", engB.ID, domain.GoalCurrencyOrItemMinting,
+		"server_ledger", []string{bTarget.ID}, domain.ImpactProofDraft)
+	bCapture := captureCampaignBalanceEvidence(t, st, engB.ID)
+	bRun := scoreTestCryptoProofRun(t, st, engB.ID, "run-cross-b",
+		domain.ProofRequested, "", []string{bCapture.ID})
+	bTransfer := scoreTestConfirmedTransfer(t, st, engB.ID, bRun.ID, "transfer-cross-b", "0xfake-cross-b", bCapture.ID)
+
+	foreign := map[string]string{
+		"finding":         bFinding.ID,
+		"chain":           bChain.ID,
+		"impact_proof":    bProof.ID,
+		"crypto_run":      bRun.ID,
+		"crypto_transfer": bTransfer.ID,
+		"capture":         bCapture.ID,
+	}
+	for name, foreignID := range foreign {
+		t.Run(name, func(t *testing.T) {
+			engA := scoreTestEngagement(t, st, "eng-score-cross-a-"+name, []string{ImpactAccountTakeoverAdmin})
+			item, err := cs.AddCandidate(ctx, CoverageCandidate{
+				EngagementID: engA.ID, Kind: domain.CoverageImpactGoal, DedupeKey: ImpactAccountTakeoverAdmin,
+				Title: "cross foreign " + name, Source: "supervisor",
+			})
+			require.NoError(t, err)
+			require.NoError(t, cs.UpdateStatus(ctx, engA.ID, item.ID, domain.CoverageVerified, "", "", "verifier", []string{foreignID}, nil))
+			_, err = cs.ComputeImpactScore(ctx, engA.ID, ImpactValueModel{})
+			require.ErrorIs(t, err, ErrImpactScoreCrossEngagement)
+			require.NotContains(t, err.Error(), foreignID)
+			require.NotContains(t, err.Error(), engB.ID)
+			require.NotContains(t, err.Error(), scoreTestSecret)
+			_, err = cs.GoalGaps(ctx, engA.ID, ImpactValueModel{})
+			require.ErrorIs(t, err, ErrImpactScoreCrossEngagement)
+			require.NotContains(t, err.Error(), foreignID)
+			require.NotContains(t, err.Error(), engB.ID)
+		})
+	}
+}
+
+func TestImpactScorePlatformGoalRefreshPreservesGoal(t *testing.T) {
+	cs, st := newCoverageService(t)
+	ctx := context.Background()
+	eng := scoreTestEngagement(t, st, "eng-score-platform-refresh", []string{ImpactAccountTakeoverAdmin})
+
+	// Candidate first, then operator platform goal, then untrusted candidate
+	// refresh rewrites Source to supervisor while preserving server-managed
+	// marker/identity.
+	_, err := cs.AddCandidate(ctx, CoverageCandidate{
+		EngagementID: eng.ID, Kind: domain.CoverageImpactGoal, DedupeKey: string(domain.GoalCurrencyOrItemMinting),
+		Title: "candidate currency", Source: "supervisor",
+	})
+	require.NoError(t, err)
+	require.NoError(t, cs.AddPlatformGoals(ctx, eng.ID, []domain.ImpactGoalV4{domain.GoalCurrencyOrItemMinting}))
+	item, err := st.GetCampaignCoverageItemByDedupe(ctx, eng.ID, domain.CoverageImpactGoal, string(domain.GoalCurrencyOrItemMinting))
+	require.NoError(t, err)
+	require.True(t, coverageMetadataFlag(item.MetadataJSON, "platform_goal"))
+	_, err = cs.AddCandidate(ctx, CoverageCandidate{
+		EngagementID: eng.ID, Kind: domain.CoverageImpactGoal, DedupeKey: string(domain.GoalCurrencyOrItemMinting),
+		Title: "refreshed candidate currency", Source: "supervisor",
+	})
+	require.NoError(t, err)
+
+	score, err := cs.ComputeImpactScore(ctx, eng.ID, ImpactValueModel{})
+	require.NoError(t, err)
+	assertImpactScoreInvariants(t, score)
+	require.Equal(t, []string{ImpactAccountTakeoverAdmin, string(domain.GoalCurrencyOrItemMinting)}, score.Goals)
+	platformGap, ok := scoreTestGapByGoal(t, score.Missing, string(domain.GoalCurrencyOrItemMinting))
+	require.True(t, ok)
+	require.Equal(t, "impact_goal_open", platformGap.Reason)
+	require.Contains(t, platformGap.BackingRefs, item.ID)
+	gaps, err := cs.GoalGaps(ctx, eng.ID, ImpactValueModel{})
+	require.NoError(t, err)
+	require.Equal(t, score.Missing, gaps)
+
+	// Verified proof state must survive another candidate refresh too.
+	targetEv := seedV4TargetEvidence(t, st, eng.ID, domain.EvidenceKindLedgerState)
+	_ = seedV4ImpactProof(t, st, "proof-score-refresh", eng.ID, domain.GoalCurrencyOrItemMinting,
+		"server_ledger", []string{targetEv.ID}, domain.ImpactProofVerified)
+	require.NoError(t, cs.UpdateStatus(ctx, eng.ID, item.ID, domain.CoverageVerified, "", "", "verifier", []string{targetEv.ID}, nil))
+	_, err = cs.AddCandidate(ctx, CoverageCandidate{
+		EngagementID: eng.ID, Kind: domain.CoverageImpactGoal, DedupeKey: string(domain.GoalCurrencyOrItemMinting),
+		Title: "second candidate refresh", Source: "supervisor",
+	})
+	require.NoError(t, err)
+	score, err = cs.ComputeImpactScore(ctx, eng.ID, ImpactValueModel{})
+	require.NoError(t, err)
+	assertImpactScoreInvariants(t, score)
+	require.Equal(t, []string{ImpactAccountTakeoverAdmin, string(domain.GoalCurrencyOrItemMinting)}, score.Goals)
+	_, stillGap := scoreTestGapByGoal(t, score.Missing, string(domain.GoalCurrencyOrItemMinting))
+	require.False(t, stillGap)
+	comp := scoreTestComponent(t, score, "impact_goal", item.ID)
+	require.True(t, comp.Verified)
+}
+
+func TestImpactScoreBriefSkipWaiverWithdrawalAndInvalidGoal(t *testing.T) {
+	t.Run("invalid approved brief goal fails closed", func(t *testing.T) {
+		cs, st := newCoverageService(t)
+		ctx := context.Background()
+		eng := scoreTestEngagement(t, st, "eng-score-invalid-brief-goal", []string{"not_a_real_goal"})
+		_, err := cs.ComputeImpactScore(ctx, eng.ID, ImpactValueModel{})
+		require.ErrorIs(t, err, ErrImpactScoreMalformed)
+		require.NotContains(t, err.Error(), "not_a_real_goal")
+		_, err = cs.GoalGaps(ctx, eng.ID, ImpactValueModel{})
+		require.ErrorIs(t, err, ErrImpactScoreMalformed)
+	})
+
+	t.Run("skip waiver and withdrawal reasons", func(t *testing.T) {
+		cs, st := newCoverageService(t)
+		ctx := context.Background()
+		eng := scoreTestEngagement(t, st, "eng-score-skip", []string{
+			ImpactAccountTakeoverAdmin, ImpactRCECodeExecution, ImpactDataExfilDBSourceEnv,
+		})
+		addAndSkip := func(goal, skipReason, source string) {
+			item, err := cs.AddCandidate(ctx, CoverageCandidate{
+				EngagementID: eng.ID, Kind: domain.CoverageImpactGoal, DedupeKey: goal,
+				Title: "skip " + goal, Source: "supervisor",
+			})
+			require.NoError(t, err)
+			require.NoError(t, cs.UpdateStatus(ctx, eng.ID, item.ID, domain.CoverageSkipped, skipReason, "", source, nil, nil))
+		}
+		addAndSkip(ImpactAccountTakeoverAdmin, string(domain.SkipOutOfScope), "engine")
+		addAndSkip(ImpactRCECodeExecution, string(domain.SkipOwnerWaived), "owner")
+		addAndSkip(ImpactDataExfilDBSourceEnv, string(domain.SkipCapabilityUnavailable), "engine")
+
+		score, err := cs.ComputeImpactScore(ctx, eng.ID, ImpactValueModel{})
+		require.NoError(t, err)
+		assertImpactScoreInvariants(t, score)
+		require.Len(t, score.Missing, 3)
+		for _, goal := range []string{ImpactAccountTakeoverAdmin, ImpactRCECodeExecution} {
+			gap, ok := scoreTestGapByGoal(t, score.Missing, goal)
+			require.True(t, ok)
+			require.Equal(t, "impact_goal_skipped", gap.Reason)
+		}
+		gap, ok := scoreTestGapByGoal(t, score.Missing, ImpactDataExfilDBSourceEnv)
+		require.True(t, ok)
+		require.Equal(t, "impact_goal_capability_skip_unwaived", gap.Reason)
+
+		state, err := st.GetCampaignState(ctx, eng.ID)
+		require.NoError(t, err)
+		state.WaiverJSON = `{"reason":"operator accepted incomplete coverage override","waived_at":"2026-12-20T12:00:00Z","waived_by":"operator","incomplete":true,"state":"iterating"}`
+		require.NoError(t, st.UpdateCampaignState(ctx, *state))
+		score, err = cs.ComputeImpactScore(ctx, eng.ID, ImpactValueModel{})
+		require.NoError(t, err)
+		gap, ok = scoreTestGapByGoal(t, score.Missing, ImpactDataExfilDBSourceEnv)
+		require.True(t, ok)
+		require.Equal(t, "impact_goal_skipped", gap.Reason)
+	})
+
+	t.Run("withdrawn coverage does not satisfy brief or platform goals", func(t *testing.T) {
+		cs, st := newCoverageService(t)
+		ctx := context.Background()
+		eng := scoreTestEngagementWithBrief(t, st, "eng-score-withdraw", []string{ImpactAccountTakeoverAdmin},
+			`{"withdrawn_dedupe_keys":["account_takeover_admin","currency_or_item_minting"]}`)
+		item, err := cs.AddCandidate(ctx, CoverageCandidate{
+			EngagementID: eng.ID, Kind: domain.CoverageImpactGoal, DedupeKey: ImpactAccountTakeoverAdmin,
+			Title: "withdrawn goal", Source: "supervisor",
+		})
+		require.NoError(t, err)
+		ev := scoreTestDomainEvidence(t, st, eng.ID, "", "ev-score-withdraw")
+		require.NoError(t, cs.UpdateStatus(ctx, eng.ID, item.ID, domain.CoverageVerified, "", "", "verifier", []string{ev.ID}, nil))
+		require.NoError(t, cs.AddPlatformGoals(ctx, eng.ID, []domain.ImpactGoalV4{domain.GoalCurrencyOrItemMinting}))
+
+		score, err := cs.ComputeImpactScore(ctx, eng.ID, ImpactValueModel{})
+		require.NoError(t, err)
+		assertImpactScoreInvariants(t, score)
+		require.Equal(t, []string{ImpactAccountTakeoverAdmin}, score.Goals)
+		require.Equal(t, []string{ImpactAccountTakeoverAdmin}, missingForGoalSet(score.Missing))
+		require.Equal(t, "impact_goal_missing", score.Missing[0].Reason)
+		require.Empty(t, score.Missing[0].BackingRefs)
+		gaps, err := cs.GoalGaps(ctx, eng.ID, ImpactValueModel{})
+		require.NoError(t, err)
+		require.Equal(t, score.Missing, gaps)
+	})
 }

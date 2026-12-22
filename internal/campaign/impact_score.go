@@ -25,24 +25,39 @@ import (
 //   - verified findings use U1/U5 stored verified status plus sealed evidence
 //     references/hashes;
 //   - verified chains use U8 stored verified FindingChain records plus
-//     verification-record evidence refs;
+//     validated in-scope verification-record evidence refs/hashes;
 //   - verified V4 proofs use domain.ImpactProof + canonical
 //     platformGoalProofState / target-evidence proof checks;
 //   - verified crypto impact uses V5 stored CryptoProofRun / transfer /
 //     CryptoTxEvidence records through the canonical CryptoProofRun trust
-//     predicate (proofVerifiedByVerifier). Stored V5 verified proof records are
-//     the source of truth and are never re-verified, re-fetched or recomputed.
+//     predicate (proofVerifiedByVerifier) AND non-empty validated in-scope
+//     evidence refs/hashes. Stored V5 verified proof records are the source of
+//     truth and are never re-verified, re-fetched or recomputed, but unbacked
+//     or malformed records fail closed and never contribute VerifiedImpact.
+//   - coverage proof_run_id metadata is only honored for matching V5 crypto
+//     goals (impactGoalForProofKind(run.Kind) == goal) with real local evidence
+//     refs/hashes; candidate-writable metadata can never bind arbitrary goals
+//     or substitute for evidence.
+//   - V4 platform goal identity uses canonical server-managed marker/ID
+//     detection (coverageItemPlatformGoal) independent of mutable candidate
+//     Source, so untrusted refreshes cannot hide an operator platform goal.
 //
 // Candidate, unverified and proposed records are emitted as components with
 // Verified=false and contribute ONLY to CandidateImpact. They never contribute
 // to VerifiedImpact. Missing goals are reported with fixed safe reasons and
 // backing IDs only; raw titles/metadata/evidence bytes/secrets never enter the
-// score output.
+// score output. Skipped/waived goals remain in Missing with the fixed
+// impact_goal_skipped (or skip-resolution) reason because Missing reports the
+// absence of proof-backed verified impact even when ConvergenceAudit can treat
+// a skip/waiver as coverage resolution.
 //
-// Cross-engagement data references fail closed with the generic
+// Cross-engagement data references to any engagement-owned entity (evidence,
+// captures, findings, chains, impact proofs, crypto runs, transfers, tx
+// evidence or coverage items) fail closed with the generic
 // ErrImpactScoreCrossEngagement error (which never embeds IDs or secrets).
-// Malformed stored rows/models fail closed with ErrImpactScoreMalformed /
-// ErrImpactScoreInvalidModel.
+// Unknown evidence refs are excluded (never retained/emitted) and cannot
+// satisfy verification. Malformed stored rows/models fail closed with
+// ErrImpactScoreMalformed / ErrImpactScoreInvalidModel.
 //
 // Concurrency and empty-engagement behavior:
 //   - ComputeImpactScore and GoalGaps perform no writes and append no events;
@@ -243,6 +258,34 @@ func safeImpactRef(red func(string) string, raw string) bool {
 	return true
 }
 
+// validImpactHashValue accepts the canonical sha256 reference forms used by
+// stored evidence records: "sha256:" + 64 lowercase hex or a bare 64 lowercase
+// hex digest. Anything else fails closed.
+func validImpactHashValue(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "sha256:") {
+		s = strings.TrimPrefix(s, "sha256:")
+	}
+	if len(s) != 64 {
+		return false
+	}
+	for _, r := range s {
+		if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+func impactEvidenceHasValidHash(values ...string) bool {
+	for _, value := range values {
+		if validImpactHashValue(value) {
+			return true
+		}
+	}
+	return false
+}
+
 type impactEvidenceIndex struct {
 	ctx               context.Context
 	st                *store.Store
@@ -250,6 +293,7 @@ type impactEvidenceIndex struct {
 	redact            func(string) string
 	inScope           map[string]bool
 	hasHash           map[string]bool
+	knownLocal        map[string]bool
 	capturesByFinding map[string][]string
 	foreignLoaded     bool
 	foreign           map[string]bool
@@ -259,7 +303,8 @@ func newImpactEvidenceIndex(ctx context.Context, st *store.Store, engagementID s
 	idx := &impactEvidenceIndex{
 		ctx: ctx, st: st, engagementID: engagementID, redact: red,
 		inScope: map[string]bool{}, hasHash: map[string]bool{},
-		capturesByFinding: map[string][]string{}, foreign: map[string]bool{},
+		knownLocal: map[string]bool{}, capturesByFinding: map[string][]string{},
+		foreign: map[string]bool{},
 	}
 	domainEvidence, err := st.ListEvidenceByEngagement(ctx, engagementID)
 	if err != nil {
@@ -273,7 +318,8 @@ func newImpactEvidenceIndex(ctx context.Context, st *store.Store, engagementID s
 			continue
 		}
 		idx.inScope[ev.ID] = true
-		if strings.TrimSpace(ev.SHA256) != "" {
+		idx.knownLocal[ev.ID] = true
+		if validImpactHashValue(ev.SHA256) {
 			idx.hasHash[ev.ID] = true
 		}
 	}
@@ -289,7 +335,8 @@ func newImpactEvidenceIndex(ctx context.Context, st *store.Store, engagementID s
 			continue
 		}
 		idx.inScope[cap.ID] = true
-		if cap.PurgedAt.IsZero() && (strings.TrimSpace(cap.PlaintextSHA256) != "" || strings.TrimSpace(cap.CiphertextSHA256) != "") {
+		idx.knownLocal[cap.ID] = true
+		if cap.PurgedAt.IsZero() && impactEvidenceHasValidHash(cap.PlaintextSHA256, cap.CiphertextSHA256) {
 			idx.hasHash[cap.ID] = true
 		}
 		if cap.FindingID != "" && cap.PurgedAt.IsZero() {
@@ -308,8 +355,9 @@ func newImpactEvidenceIndex(ctx context.Context, st *store.Store, engagementID s
 			continue
 		}
 		idx.inScope[ev.ID] = true
+		idx.knownLocal[ev.ID] = true
 		if ev.Custody != domain.CustodyPurged &&
-			(strings.TrimSpace(ev.PlaintextSHA256) != "" || strings.TrimSpace(ev.CiphertextSHA256) != "") {
+			impactEvidenceHasValidHash(ev.PlaintextSHA256, ev.CiphertextSHA256) {
 			idx.hasHash[ev.ID] = true
 		}
 		if ev.FindingID != "" && ev.Custody != domain.CustodyPurged {
@@ -320,6 +368,22 @@ func newImpactEvidenceIndex(ctx context.Context, st *store.Store, engagementID s
 		idx.capturesByFinding[findingID] = sortedUniqueStrings(idx.capturesByFinding[findingID])
 	}
 	return idx, nil
+}
+
+func (idx *impactEvidenceIndex) markLocal(ids ...string) {
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			idx.knownLocal[id] = true
+		}
+	}
+}
+
+func (idx *impactEvidenceIndex) addForeign(id string) {
+	id = strings.TrimSpace(id)
+	if id != "" {
+		idx.foreign[id] = true
+	}
 }
 
 func (idx *impactEvidenceIndex) loadForeign() error {
@@ -339,38 +403,110 @@ func (idx *impactEvidenceIndex) loadForeign() error {
 			return fmt.Errorf("%w: list foreign evidence", ErrImpactScoreMalformed)
 		}
 		for _, ev := range evs {
-			if ev.ID != "" {
-				idx.foreign[ev.ID] = true
-			}
+			idx.addForeign(ev.ID)
 		}
 		caps, err := idx.st.ListEvidenceCaptures(idx.ctx, eng.ID)
 		if err != nil {
 			return fmt.Errorf("%w: list foreign captures", ErrImpactScoreMalformed)
 		}
 		for _, cap := range caps {
-			if cap.ID != "" {
-				idx.foreign[cap.ID] = true
-			}
+			idx.addForeign(cap.ID)
 		}
 		targets, err := idx.st.ListTargetEvidence(idx.ctx, eng.ID)
 		if err != nil {
 			return fmt.Errorf("%w: list foreign target evidence", ErrImpactScoreMalformed)
 		}
 		for _, ev := range targets {
-			if ev.ID != "" {
-				idx.foreign[ev.ID] = true
+			idx.addForeign(ev.ID)
+		}
+		findings, err := idx.st.ListFindingsByEngagement(idx.ctx, eng.ID)
+		if err != nil {
+			return fmt.Errorf("%w: list foreign findings", ErrImpactScoreMalformed)
+		}
+		for _, f := range findings {
+			idx.addForeign(f.ID)
+		}
+		chains, err := idx.st.ListFindingChainsByEngagement(idx.ctx, eng.ID)
+		if err != nil {
+			return fmt.Errorf("%w: list foreign chains", ErrImpactScoreMalformed)
+		}
+		for _, chain := range chains {
+			idx.addForeign(chain.ID)
+		}
+		proofs, err := idx.st.ListImpactProofs(idx.ctx, eng.ID)
+		if err != nil {
+			return fmt.Errorf("%w: list foreign impact proofs", ErrImpactScoreMalformed)
+		}
+		for _, proof := range proofs {
+			idx.addForeign(proof.ID)
+		}
+		runs, err := idx.st.ListCryptoProofRuns(idx.ctx, eng.ID)
+		if err != nil {
+			return fmt.Errorf("%w: list foreign crypto runs", ErrImpactScoreMalformed)
+		}
+		for _, run := range runs {
+			idx.addForeign(run.ID)
+			transfers, err := idx.st.ListCryptoTransfersByProofRun(idx.ctx, run.ID)
+			if err != nil {
+				return fmt.Errorf("%w: list foreign crypto transfers", ErrImpactScoreMalformed)
 			}
+			for _, transfer := range transfers {
+				idx.addForeign(transfer.ID)
+				txRows, err := idx.st.ListCryptoTxEvidence(idx.ctx, transfer.ID)
+				if err != nil {
+					return fmt.Errorf("%w: list foreign crypto tx evidence", ErrImpactScoreMalformed)
+				}
+				for _, tx := range txRows {
+					idx.addForeign(tx.ID)
+				}
+			}
+		}
+		items, err := idx.st.ListCampaignCoverageItems(idx.ctx, eng.ID)
+		if err != nil {
+			return fmt.Errorf("%w: list foreign coverage items", ErrImpactScoreMalformed)
+		}
+		for _, item := range items {
+			idx.addForeign(item.ID)
 		}
 	}
 	idx.foreignLoaded = true
 	return nil
 }
 
+// checkForeignRefs rejects any reference to a known foreign-engagement entity
+// (evidence, capture, finding, chain, impact proof, crypto run, transfer, tx
+// evidence or coverage item) with the generic cross-engagement error. Unknown
+// IDs are left for the caller to exclude/fail closed and never emitted.
+func (idx *impactEvidenceIndex) checkForeignRefs(refs []string) error {
+	foreignChecked := false
+	for _, raw := range refs {
+		ref := strings.TrimSpace(raw)
+		if ref == "" || !safeImpactRef(idx.redact, ref) {
+			continue
+		}
+		if idx.inScope[ref] || idx.knownLocal[ref] {
+			continue
+		}
+		if !foreignChecked {
+			if err := idx.loadForeign(); err != nil {
+				return err
+			}
+			foreignChecked = true
+		}
+		if idx.foreign[ref] {
+			return ErrImpactScoreCrossEngagement
+		}
+	}
+	return nil
+}
+
 // resolveRefs validates referenced evidence IDs fail-closed:
-//   - foreign-engagement evidence IDs reject with ErrImpactScoreCrossEngagement;
-//   - malformed/redacted/unknown IDs are dropped (never emitted);
+//   - foreign-engagement entity IDs reject with ErrImpactScoreCrossEngagement;
+//   - local non-evidence entity IDs, malformed/redacted/unknown IDs are
+//     excluded (never emitted) and never satisfy the evidence requirement;
 //   - in-scope evidence IDs are returned sorted/deduped with hasHash reporting
-//     whether at least one resolves to a non-purged evidence record with a hash.
+//     whether at least one resolves to a non-purged evidence row with a valid
+//     evidence hash.
 func (idx *impactEvidenceIndex) resolveRefs(refs []string) ([]string, bool, error) {
 	out := make([]string, 0, len(refs))
 	seen := map[string]bool{}
@@ -391,6 +527,10 @@ func (idx *impactEvidenceIndex) resolveRefs(refs []string) ([]string, bool, erro
 			}
 			continue
 		}
+		if idx.knownLocal[ref] {
+			// Known local non-evidence entity IDs are not evidence refs.
+			continue
+		}
 		if !foreignChecked {
 			if err := idx.loadForeign(); err != nil {
 				return nil, false, err
@@ -402,51 +542,6 @@ func (idx *impactEvidenceIndex) resolveRefs(refs []string) ([]string, bool, erro
 		}
 		// Unknown/unresolvable refs are never emitted and never satisfy the
 		// evidence requirement.
-	}
-	sort.Strings(out)
-	return out, hasHashAny, nil
-}
-
-// validateRefsKeepSafe applies the same fail-closed foreign-engagement and
-// redaction checks as resolveRefs but retains safe unknown IDs. This is used
-// for canonical stored verification records (U8 chain verification record
-// evidence_ids, V5 proof/transfer evidence references) whose IDs are already
-// the source of truth even when the referenced evidence row is not present in
-// the local evidence tables. Known foreign IDs still reject; unknown IDs are
-// emitted as IDs only (never raw content).
-func (idx *impactEvidenceIndex) validateRefsKeepSafe(refs []string) ([]string, bool, error) {
-	out := make([]string, 0, len(refs))
-	seen := map[string]bool{}
-	hasHashAny := false
-	foreignChecked := false
-	for _, raw := range refs {
-		ref := strings.TrimSpace(raw)
-		if ref == "" || !safeImpactRef(idx.redact, ref) {
-			continue
-		}
-		if idx.inScope[ref] {
-			if !seen[ref] {
-				seen[ref] = true
-				out = append(out, ref)
-			}
-			if idx.hasHash[ref] {
-				hasHashAny = true
-			}
-			continue
-		}
-		if !foreignChecked {
-			if err := idx.loadForeign(); err != nil {
-				return nil, false, err
-			}
-			foreignChecked = true
-		}
-		if idx.foreign[ref] {
-			return nil, false, ErrImpactScoreCrossEngagement
-		}
-		if !seen[ref] {
-			seen[ref] = true
-			out = append(out, ref)
-		}
 	}
 	sort.Strings(out)
 	return out, hasHashAny, nil
@@ -498,30 +593,16 @@ func coverageMetadataProofRunID(raw string) (string, error) {
 	return strings.TrimSpace(id), nil
 }
 
-func coverageSourceTrusted(source string) bool {
-	switch strings.ToLower(strings.TrimSpace(source)) {
-	case "verifier", "engine":
-		return true
-	default:
-		return false
-	}
+func trustedPlatformGoalItem(item domain.CampaignCoverageItem) (domain.ImpactGoalV4, bool) {
+	// Canonical platform-goal identity relies only on server-managed markers
+	// and canonical platform item IDs (coverageItemPlatformGoal). Source is
+	// candidate-writable via AddCandidate refresh and must never hide or
+	// expose operator-confirmed platform goal trust.
+	return coverageItemPlatformGoal(item)
 }
 
-func trustedPlatformGoalItem(item domain.CampaignCoverageItem) (domain.ImpactGoalV4, bool) {
-	goal, isPlatform := coverageItemPlatformGoal(item)
-	if !isPlatform {
-		return "", false
-	}
-	if strings.HasPrefix(item.ID, platformGoalItemIDPrefix) {
-		return goal, true
-	}
-	marked := coverageMetadataFlag(item.MetadataJSON, "platform_goal") ||
-		coverageMetadataFlag(item.MetadataJSON, "impact_goal_v4")
-	source := strings.ToLower(strings.TrimSpace(item.Source))
-	if marked && (source == "engine" || source == "verifier" || source == "owner") {
-		return goal, true
-	}
-	return "", false
+func isV5CryptoGoal(goal string) bool {
+	return goal == ImpactSecretPrivateKeyFlagExfil || goal == ImpactCryptoWalletCompromiseSweep
 }
 
 func impactSeverityBase(severity domain.Severity) float64 {
@@ -580,10 +661,43 @@ type impactScoreData struct {
 	transfersByRun  map[string][]domain.CryptoAssetTransfer
 	txEvidenceByID  map[string][]domain.CryptoTxEvidence
 	runEvidenceRefs map[string][]string
+	runRefs         map[string][]string
+	runVerified     map[string]bool
+	runGoal         map[string]string
 	platformProofs  map[string]impactPlatformGoalState
 }
 
+func (e *impactScoreData) markLocalIDs() {
+	for _, item := range e.items {
+		e.evidence.markLocal(item.ID)
+	}
+	for _, f := range e.findings {
+		e.evidence.markLocal(f.ID)
+	}
+	for _, chain := range e.chains {
+		e.evidence.markLocal(chain.ID)
+		for _, step := range e.chainSteps[chain.ID] {
+			e.evidence.markLocal(step.ID)
+		}
+	}
+	for _, proof := range e.proofs {
+		e.evidence.markLocal(proof.ID)
+	}
+	for _, run := range e.proofRuns {
+		e.evidence.markLocal(run.ID)
+		for _, transfer := range e.transfersByRun[run.ID] {
+			e.evidence.markLocal(transfer.ID)
+			for _, tx := range e.txEvidenceByID[transfer.ID] {
+				e.evidence.markLocal(tx.ID)
+			}
+		}
+	}
+}
+
 func (e *impactScoreData) checkFindingRefs(ctx context.Context, ids []string) error {
+	if err := e.evidence.checkForeignRefs(ids); err != nil {
+		return err
+	}
 	for _, id := range ids {
 		id = strings.TrimSpace(id)
 		if id == "" {
@@ -604,6 +718,38 @@ func (e *impactScoreData) checkFindingRefs(ctx context.Context, ids []string) er
 		}
 	}
 	return nil
+}
+
+func (d *impactScoreData) verifiedCryptoRunInfo(ctx context.Context, runID string) (bool, string, error) {
+	if err := d.evidence.checkForeignRefs([]string{runID}); err != nil {
+		return false, "", err
+	}
+	if verified, ok := d.runVerified[runID]; ok {
+		return verified, d.runGoal[runID], nil
+	}
+	fetched, err := d.st.GetCryptoProofRun(ctx, runID)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, "", nil
+	}
+	if err != nil {
+		return false, "", fmt.Errorf("%w: load crypto proof run", ErrImpactScoreMalformed)
+	}
+	if fetched.EngagementID != d.engagementID {
+		return false, "", ErrImpactScoreCrossEngagement
+	}
+	if err := fetched.Validate(); err != nil {
+		return false, "", fmt.Errorf("%w: invalid crypto proof run", ErrImpactScoreMalformed)
+	}
+	rawRefs, err := parseImpactStringArray(fetched.EvidenceRefsJSON, "crypto proof run evidence_refs_json")
+	if err != nil {
+		return false, "", err
+	}
+	refs, hasHash, err := d.evidence.resolveRefs(rawRefs)
+	if err != nil {
+		return false, "", err
+	}
+	verified := proofVerifiedByVerifier(fetched) && len(refs) > 0 && hasHash
+	return verified, impactGoalForProofKind(fetched.Kind), nil
 }
 
 func (s *CoverageService) computeImpactReadModel(ctx context.Context, engagementID string, model ImpactValueModel) (ImpactScore, error) {
@@ -647,6 +793,9 @@ func (s *CoverageService) computeImpactReadModel(ctx context.Context, engagement
 		transfersByRun:  map[string][]domain.CryptoAssetTransfer{},
 		txEvidenceByID:  map[string][]domain.CryptoTxEvidence{},
 		runEvidenceRefs: map[string][]string{},
+		runRefs:         map[string][]string{},
+		runVerified:     map[string]bool{},
+		runGoal:         map[string]string{},
 		platformProofs:  map[string]impactPlatformGoalState{},
 	}
 
@@ -863,6 +1012,22 @@ func (s *CoverageService) computeImpactReadModel(ctx context.Context, engagement
 		}
 	}
 
+	data.markLocalIDs()
+
+	// Resolve V5 proof run evidence refs/hashes once for component and
+	// coverage-metadata binding checks. Stored verified runs remain source of
+	// truth via proofVerifiedByVerifier, but require non-empty validated
+	// in-scope evidence refs with valid hashes.
+	for _, run := range data.proofRuns {
+		refs, hasHash, err := data.evidence.resolveRefs(data.runEvidenceRefs[run.ID])
+		if err != nil {
+			return ImpactScore{}, err
+		}
+		data.runRefs[run.ID] = refs
+		data.runGoal[run.ID] = impactGoalForProofKind(run.Kind)
+		data.runVerified[run.ID] = proofVerifiedByVerifier(&run) && len(refs) > 0 && hasHash
+	}
+
 	// Canonical V4 platform proof state per V4 goal (RequireProof semantics).
 	for _, goal := range data.goals {
 		parsed := domain.ImpactGoalV4(goal)
@@ -1026,7 +1191,7 @@ func (d *impactScoreData) buildComponents(ctx context.Context, red func(string) 
 				continue
 			}
 			refSet[ev.ID] = true
-			if strings.TrimSpace(ev.SHA256) != "" {
+			if validImpactHashValue(ev.SHA256) {
 				hasHash = true
 			}
 		}
@@ -1060,11 +1225,11 @@ func (d *impactScoreData) buildComponents(ctx context.Context, red func(string) 
 		if err != nil {
 			return nil, err
 		}
-		refs, _, err := d.evidence.validateRefsKeepSafe(recordRefs)
+		refs, hasHash, err := d.evidence.resolveRefs(recordRefs)
 		if err != nil {
 			return nil, err
 		}
-		verified := chain.Status == domain.FindingChainStatusVerified && len(refs) > 0
+		verified := chain.Status == domain.FindingChainStatusVerified && len(refs) > 0 && hasHash
 		steps := d.chainSteps[chain.ID]
 		keys := []string{chain.ID, chain.RunID, chain.ProvenanceNode}
 		for _, step := range steps {
@@ -1089,6 +1254,9 @@ func (d *impactScoreData) buildComponents(ctx context.Context, red func(string) 
 		if proof.Status == domain.ImpactProofRejected {
 			continue
 		}
+		if err := d.evidence.checkForeignRefs(proof.EvidenceIDs); err != nil {
+			return nil, err
+		}
 		refSet := map[string]bool{}
 		hasHash := false
 		proves := false
@@ -1109,7 +1277,7 @@ func (d *impactScoreData) buildComponents(ctx context.Context, red func(string) 
 			}
 			refSet[ev.ID] = true
 			if ev.Custody != domain.CustodyPurged &&
-				(strings.TrimSpace(ev.PlaintextSHA256) != "" || strings.TrimSpace(ev.CiphertextSHA256) != "") {
+				impactEvidenceHasValidHash(ev.PlaintextSHA256, ev.CiphertextSHA256) {
 				hasHash = true
 			}
 			if targetEvidenceProvesGoal(*ev, d.engagementID, required) {
@@ -1166,8 +1334,7 @@ func (d *impactScoreData) buildComponents(ctx context.Context, red func(string) 
 			refs = sortedUniqueStrings(append(refs, proofEvidenceRefs...))
 			hasHash = hasHash || proofHasHash
 			keys = append(keys, state.proofIDs...)
-			if item.Status == domain.CoverageVerified && coverageSourceTrusted(item.Source) &&
-				state.proven && hasHash && len(refs) > 0 {
+			if item.Status == domain.CoverageVerified && state.proven && hasHash && len(refs) > 0 {
 				verified = true
 			}
 		} else {
@@ -1181,38 +1348,25 @@ func (d *impactScoreData) buildComponents(ctx context.Context, red func(string) 
 				return nil, err
 			}
 			proofRunOK := true
-			keepRefs := refs
-			hasEvidenceHash := hasHash
 			if proofRunID != "" {
-				keys = append(keys, proofRunID)
-				run, ok := d.proofRunByID[proofRunID]
-				if !ok {
-					fetched, gerr := st.GetCryptoProofRun(ctx, proofRunID)
-					if errors.Is(gerr, store.ErrNotFound) {
-						proofRunOK = false
-					} else if gerr != nil {
-						return nil, fmt.Errorf("%w: load crypto proof run", ErrImpactScoreMalformed)
-					} else if fetched.EngagementID != d.engagementID {
-						return nil, ErrImpactScoreCrossEngagement
-					} else {
-						run = *fetched
-						proofRunOK = proofVerifiedByVerifier(&run)
-					}
-				} else {
-					proofRunOK = proofVerifiedByVerifier(&run)
-				}
-				keepRefs, _, err = d.evidence.validateRefsKeepSafe(rawRefs)
-				if err != nil {
+				if err := d.evidence.checkForeignRefs([]string{proofRunID}); err != nil {
 					return nil, err
 				}
-				// Verified V5 proof records are the source of truth; the
-				// coverage row's evidence refs may be IDs from the V5 sink
-				// (capture/transfer/tx) that are not all local evidence rows.
-				refs = keepRefs
-				hasEvidenceHash = len(keepRefs) > 0
+				// Candidate-writable proof_run_id metadata can only bind a
+				// matching V5 crypto goal/run kind; for other goals it is
+				// ignored and can never verify/fulfill the goal.
+				if isV5CryptoGoal(goal) {
+					keys = append(keys, proofRunID)
+					verifiedRun, runGoal, err := d.verifiedCryptoRunInfo(ctx, proofRunID)
+					if err != nil {
+						return nil, err
+					}
+					if !verifiedRun || runGoal != goal {
+						proofRunOK = false
+					}
+				}
 			}
-			if item.Status == domain.CoverageVerified && coverageSourceTrusted(item.Source) &&
-				len(refs) > 0 && hasEvidenceHash && proofRunOK {
+			if item.Status == domain.CoverageVerified && len(refs) > 0 && hasHash && proofRunOK {
 				verified = true
 			}
 		}
@@ -1230,15 +1384,14 @@ func (d *impactScoreData) buildComponents(ctx context.Context, red func(string) 
 		case domain.ProofFailed, domain.ProofBlocked, domain.ProofSkipped, domain.ProofWaived:
 			continue
 		}
-		runRefs, _, err := d.evidence.validateRefsKeepSafe(d.runEvidenceRefs[run.ID])
-		if err != nil {
-			return nil, err
-		}
+		runRefs := d.runRefs[run.ID]
 		// Stored verified CryptoProofRun records are the source of truth;
 		// proofVerifiedByVerifier validates the canonical status, trusted
 		// verifier mode and intent/plan hashes without re-verifying chain data.
-		runVerified := proofVerifiedByVerifier(&run)
-		goal := impactGoalForProofKind(run.Kind)
+		// Verification additionally requires non-empty validated in-scope
+		// evidence refs with valid hashes.
+		runVerified := d.runVerified[run.ID]
+		goal := d.runGoal[run.ID]
 		runKeys := []string{run.ID, run.KeyFindingID, string(run.Chain), string(run.Network), string(run.Kind), goal}
 		if err := engine.add(impactCompKindCryptoRun, run.ID, impactCompSourceV5Proof,
 			runVerified, 5, runRefs, runKeys); err != nil {
@@ -1253,7 +1406,7 @@ func (d *impactScoreData) buildComponents(ctx context.Context, red func(string) 
 			txRows := d.txEvidenceByID[transfer.ID]
 			transferRefs := map[string]bool{}
 			transferHasHash := false
-			transferEvidenceRefs, transferEvHasHash, err := d.evidence.validateRefsKeepSafe([]string{transfer.EvidenceID})
+			transferEvidenceRefs, transferEvHasHash, err := d.evidence.resolveRefs([]string{transfer.EvidenceID})
 			if err != nil {
 				return nil, err
 			}
@@ -1271,7 +1424,7 @@ func (d *impactScoreData) buildComponents(ctx context.Context, red func(string) 
 			txChecks := make([]txCheck, 0, len(txRows))
 			anyTxVerified := false
 			for _, tx := range txRows {
-				txRefs, txHasHash, err := d.evidence.validateRefsKeepSafe([]string{tx.EvidenceID})
+				txRefs, txHasHash, err := d.evidence.resolveRefs([]string{tx.EvidenceID})
 				if err != nil {
 					return nil, err
 				}
@@ -1284,9 +1437,9 @@ func (d *impactScoreData) buildComponents(ctx context.Context, red func(string) 
 					strings.TrimSpace(transfer.TxHash) != "" &&
 					strings.TrimSpace(tx.TxHash) != "" &&
 					!tx.VerifiedAt.IsZero() &&
-					strings.TrimSpace(tx.RawResponseSHA256) != "" &&
+					validImpactHashValue(tx.RawResponseSHA256) &&
 					tx.VerificationMode.Valid() &&
-					len(txRefs) > 0
+					len(txRefs) > 0 && txHasHash
 				if txOK {
 					anyTxVerified = true
 				}
@@ -1297,7 +1450,7 @@ func (d *impactScoreData) buildComponents(ctx context.Context, red func(string) 
 				transfer.Status == domain.TransferConfirmed &&
 				strings.TrimSpace(transfer.TxHash) != "" &&
 				len(txRows) > 0 && anyTxVerified &&
-				len(transferRefsList) > 0 && (transferHasHash || anyTxVerified)
+				len(transferRefsList) > 0 && transferHasHash
 			transferKeys := []string{
 				transfer.ID, transfer.ProofRunID, transfer.PlanID, transfer.AssetID,
 				string(transfer.AssetKind), string(transfer.Chain), string(transfer.Network), goal,
@@ -1310,7 +1463,7 @@ func (d *impactScoreData) buildComponents(ctx context.Context, red func(string) 
 				if strings.TrimSpace(tx.row.ID) == "" {
 					return nil, fmt.Errorf("%w: missing crypto tx evidence id", ErrImpactScoreMalformed)
 				}
-				txVerified := transferVerified && tx.verified && len(tx.refs) > 0
+				txVerified := transferVerified && tx.verified && tx.hasHash && len(tx.refs) > 0
 				txKeys := []string{
 					tx.row.ID, tx.row.TransferID, tx.row.ProofRunID, transfer.AssetID,
 					string(tx.row.Chain), string(tx.row.Network), goal,
@@ -1392,10 +1545,6 @@ func (d *impactScoreData) buildGoalGaps(ctx context.Context) ([]GoalGap, error) 
 		reason := ""
 		switch item.Status {
 		case domain.CoverageVerified:
-			if !coverageSourceTrusted(item.Source) {
-				reason = "impact_goal_unproven"
-				break
-			}
 			if isPlatform && platformGoal.Valid() {
 				proofRefs, proofHasHash, err := d.evidence.resolveRefs(state.evidenceIDs)
 				if err != nil {
@@ -1430,40 +1579,33 @@ func (d *impactScoreData) buildGoalGaps(ctx context.Context) ([]GoalGap, error) 
 					return nil, err
 				}
 				proofOK := true
-				hasEvidenceHash := hasHash
 				proofRunID, err := coverageMetadataProofRunID(item.MetadataJSON)
 				if err != nil {
 					return nil, err
 				}
 				if proofRunID != "" {
-					run, ok := d.proofRunByID[proofRunID]
-					if !ok {
-						fetched, gerr := d.st.GetCryptoProofRun(ctx, proofRunID)
-						if errors.Is(gerr, store.ErrNotFound) {
-							proofOK = false
-						} else if gerr != nil {
-							return nil, fmt.Errorf("%w: load crypto proof run", ErrImpactScoreMalformed)
-						} else if fetched.EngagementID != d.engagementID {
-							return nil, ErrImpactScoreCrossEngagement
-						} else {
-							run = *fetched
-							proofOK = proofVerifiedByVerifier(&run)
+					if err := d.evidence.checkForeignRefs([]string{proofRunID}); err != nil {
+						return nil, err
+					}
+					if isV5CryptoGoal(goal) {
+						verifiedRun, runGoal, err := d.verifiedCryptoRunInfo(ctx, proofRunID)
+						if err != nil {
+							return nil, err
 						}
-					} else {
-						proofOK = proofVerifiedByVerifier(&run)
+						if !verifiedRun || runGoal != goal {
+							proofOK = false
+						}
 					}
-					keepRefs, _, kerr := d.evidence.validateRefsKeepSafe(rawRefs)
-					if kerr != nil {
-						return nil, kerr
-					}
-					refs = keepRefs
-					hasEvidenceHash = len(keepRefs) > 0
 				}
-				if len(refs) == 0 || !hasEvidenceHash || !proofOK {
+				if len(refs) == 0 || !hasHash || !proofOK {
 					reason = "impact_goal_unproven"
 				}
 			}
 		case domain.CoverageSkipped:
+			// Skipped/waived goals remain reported here with a fixed safe
+			// reason because Missing reports the absence of proof-backed
+			// verified impact even when ConvergenceAudit treats a valid
+			// skip/waiver as coverage resolution.
 			if !domain.CoverageSkipReason(item.Reason).Valid() {
 				reason = "coverage_invalid_skip_reason"
 			} else if ok, gapKind := impactGoalSkippedResolved(item, d.waiverPresent); !ok {
