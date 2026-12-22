@@ -967,6 +967,10 @@ func distillProbeTools() []string {
 	manifests := toolcatalog.List()
 	out := make([]string, 0, len(manifests))
 	for _, m := range manifests {
+		if m.Name == "gated_bash" {
+			// Disabled-by-default gated tool: never advertise as a probe tool.
+			continue
+		}
 		out = append(out, m.Name)
 	}
 	return out

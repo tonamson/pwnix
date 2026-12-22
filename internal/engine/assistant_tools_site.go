@@ -1246,6 +1246,7 @@ func (t *assistantTools) listTools(ctx context.Context, raw json.RawMessage) age
 		name, kind, pack, description, class, risk string
 		roles                                      []string
 		requiresApproval                           bool
+		requiresPolicyAllow                        bool
 		schema                                     json.RawMessage
 	}
 	entries := make([]toolEntry, 0, len(manifests))
@@ -1253,7 +1254,9 @@ func (t *assistantTools) listTools(ctx context.Context, raw json.RawMessage) age
 		entries = append(entries, toolEntry{
 			name: m.Name, kind: "sandbox", pack: m.Pack, description: m.Description,
 			class: m.Class, risk: m.Risk, roles: append([]string(nil), m.AllowedRoles...),
-			requiresApproval: m.RequiresApproval, schema: m.InputSchema,
+			requiresApproval:    m.RequiresApproval,
+			requiresPolicyAllow: m.Name == toolcatalog.GatedBashToolName,
+			schema:              m.InputSchema,
 		})
 	}
 	for _, spec := range ListInternalTools("") {
@@ -1280,6 +1283,12 @@ func (t *assistantTools) listTools(ctx context.Context, raw json.RawMessage) age
 			"description_excerpt": truncateBytes(entry.description, 300),
 			"class":               entry.class, "risk": entry.risk, "roles": nonNilStrings(entry.roles),
 			"requires_approval": entry.requiresApproval, "enabled": true,
+		}
+		if entry.requiresPolicyAllow {
+			// Disabled by default: available only when engagement policy
+			// explicitly lists gated_bash in allowed_packs_tools.
+			item["enabled"] = false
+			item["requires_policy_allow"] = true
 		}
 		if includeSchema && name != "" && entry.name == name && len(entry.schema) > 0 {
 			if len(entry.schema) <= 4096 {

@@ -2198,6 +2198,10 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 	if err != nil {
 		return fmt.Errorf("engine: encode case digest: %w", err)
 	}
+	pol, err := e.loadPolicy(ctx, run.EngagementID)
+	if err != nil {
+		return e.failNode(ctx, run, node.ID, err)
+	}
 	var initial []providers.Message
 	if len(messages) > 0 {
 		initial = messages
@@ -2219,7 +2223,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		SuccessCriteria: strings.TrimSpace(input.SuccessCriteria),
 		CaseDigest:      string(caseJSON),
 		UntrustedDigest: "",
-		ToolSpecs:       toolSpecsForNode(node.AgentRole, input),
+		ToolSpecs:       toolSpecsForNode(node.AgentRole, input, pol),
 		Nonce:           nonce,
 		InitialMessages: initial,
 		MaxIterations:   8,

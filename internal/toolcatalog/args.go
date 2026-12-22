@@ -62,6 +62,8 @@ func (m Manifest) BuildArgs(args json.RawMessage, ctx ...ArgBuildContext) ([]str
 
 func builtinArgBuilder(m Manifest, obj map[string]any) ([]string, error) {
 	switch m.Name {
+	case gatedBashTool:
+		return nil, fmt.Errorf("tool %q requires argvgate Gate validation; generic BuildArgs cannot build its argv", m.Name)
 	case toolHTTPFetch:
 		return m.buildHTTPFetchArgs(obj)
 	case toolPocRunner:

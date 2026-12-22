@@ -1,0 +1,48 @@
+{
+  "name": "gated_bash",
+  "description": "Disabled-by-default argv-gated command string executed without a shell through the pwnix-argv-runner structured plan runner. Accepts a strict shell-like grammar, validates every segment against the closed initial allowlist (read-only curl GET/HEAD and openssl x509/s_client subset), scope, policy, approval, rate/caps and network rules, then executes the approval-bound canonical plan. Expansions, shell builtins/interpreters, unknown commands/flags, pipelines unless explicitly paired, and unsafe redirects fail closed. Enable only by adding gated_bash to the engagement allowed packs/tools.",
+  "pack": "web-mvp",
+  "class": "active",
+  "image": "pwnix-sandbox-web:local",
+  "binary": "/usr/local/bin/pwnix-argv-runner",
+  "argv_prefix": ["/usr/local/bin/pwnix-argv-runner"],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "command": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2048
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 120
+      },
+      "input_artifact_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9_-]+$"
+      },
+      "input_name": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+      }
+    },
+    "required": ["command"]
+  },
+  "risk": "high",
+  "network_mode": "gateway",
+  "gateway_protocols": ["tcp"],
+  "output_parser": "text",
+  "allowed_roles": ["recon", "analyst", "exploit", "verifier"],
+  "timeout_max_s": 120,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "approval_class": "recon",
+  "version": "1"
+}

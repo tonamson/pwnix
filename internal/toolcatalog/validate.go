@@ -17,14 +17,22 @@ import (
 )
 
 const (
-	toolHTTPFetch   = "http_fetch"
-	toolPocRunner   = "poc_runner"
-	toolOSVScanner  = "osv_scanner"
-	toolTrivyScan   = "trivy_scan"
-	toolVulnxQuery  = "vulnx_query"
-	toolVulnxScan   = "vulnx_scan"
-	pocBinaryPath   = "/work/poc"
-	workMountTarget = "/work"
+	toolHTTPFetch  = "http_fetch"
+	toolPocRunner  = "poc_runner"
+	toolOSVScanner = "osv_scanner"
+	toolTrivyScan  = "trivy_scan"
+	toolVulnxQuery = "vulnx_query"
+	toolVulnxScan  = "vulnx_scan"
+	gatedBashTool  = "gated_bash"
+	// GatedBashToolName is the exported canonical name for the disabled-by-default
+	// argv-gated tool (for API/assistant default-deny annotations).
+	GatedBashToolName = gatedBashTool
+	gatedBashBinary   = "/usr/local/bin/pwnix-argv-runner"
+	gatedBashImage    = "pwnix-sandbox-web:local"
+	gatedBashMaxCmd   = 2048
+	gatedBashMaxTMO   = 120
+	pocBinaryPath     = "/work/poc"
+	workMountTarget   = "/work"
 
 	minSandboxMemoryBytes int64 = 64 * 1024 * 1024
 	maxSandboxMemoryBytes int64 = 4 * 1024 * 1024 * 1024
@@ -377,6 +385,188 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 	}
 	if err := validateAPTManifest(m, info); err != nil {
 		return err
+	}
+	if err := validateGatedBashManifest(m, info); err != nil {
+		return err
+	}
+	return nil
+}
+
+// validateGatedBashManifest locks the gated_bash manifest to the fixed
+// no-shell runner contract and strict input schema so the catalog cannot be
+// used to bypass argvgate.Gate, swap in a shell binary/image, add credential
+// or data staging, or widen network behavior.
+func validateGatedBashManifest(m Manifest, info inputSchemaInfo) error {
+	if m.Name != gatedBashTool {
+		return nil
+	}
+	if m.Class != "active" {
+		return fmt.Errorf("gated_bash class must be active; got %q", m.Class)
+	}
+	if m.Risk != "high" {
+		return fmt.Errorf("gated_bash risk must be high; got %q", m.Risk)
+	}
+	if !m.RequiresApproval {
+		return fmt.Errorf("gated_bash requires requires_approval:true")
+	}
+	if m.Image != gatedBashImage {
+		return fmt.Errorf("gated_bash image must be %q; got %q", gatedBashImage, m.Image)
+	}
+	if m.Binary != gatedBashBinary {
+		return fmt.Errorf("gated_bash binary must be %q; got %q", gatedBashBinary, m.Binary)
+	}
+	if len(m.ArgvPrefix) != 1 || m.ArgvPrefix[0] != gatedBashBinary {
+		return fmt.Errorf("gated_bash argv_prefix must be exactly [%q]", gatedBashBinary)
+	}
+	if m.NetworkMode != "proxy" && m.NetworkMode != "gateway" {
+		return fmt.Errorf("gated_bash network_mode must be proxy or gateway; got %q", m.NetworkMode)
+	}
+	if m.NetworkMode == "gateway" {
+		hasTCP := false
+		for _, proto := range m.GatewayProtocols {
+			if proto == "tcp" {
+				hasTCP = true
+				break
+			}
+		}
+		if !hasTCP {
+			return fmt.Errorf("gated_bash gateway mode requires gateway_protocols to include tcp")
+		}
+	}
+	if m.TimeoutMaxS < 1 || m.TimeoutMaxS > gatedBashMaxTMO {
+		return fmt.Errorf("gated_bash timeout_max_s must be between 1 and %d; got %d", gatedBashMaxTMO, m.TimeoutMaxS)
+	}
+	if m.MaxOutputBytes < 1 || m.MaxOutputBytes > 1<<20 {
+		return fmt.Errorf("gated_bash max_output_bytes must be between 1 and %d; got %d", 1<<20, m.MaxOutputBytes)
+	}
+	if m.OutputParser != "text" {
+		return fmt.Errorf("gated_bash output_parser must be text; got %q", m.OutputParser)
+	}
+	if m.UsesCredentials || m.CredentialsOptional {
+		return fmt.Errorf("gated_bash does not support credentials")
+	}
+	if len(m.DataInputs) > 0 || m.RawInputPath != "" {
+		return fmt.Errorf("gated_bash does not support data inputs or raw input paths")
+	}
+	if len(m.GatewayPorts) > 0 || m.GatewayPortsByArg != nil || len(m.GatewayPortProtocols) > 0 {
+		return fmt.Errorf("gated_bash gateway ports are resolved by argvgate.Gate and must not be declared in the manifest")
+	}
+	if len(m.ActionClasses) > 0 || len(m.ActionPolicy) > 0 || len(m.VariantPolicy) > 0 {
+		return fmt.Errorf("gated_bash action policy is resolved by argvgate.Gate and must not be declared in the manifest")
+	}
+	if m.LabProfile != "" || m.LabOnly || m.LabLimits != nil || len(m.ResearchHosts) > 0 {
+		return fmt.Errorf("gated_bash does not support lab/research manifest fields")
+	}
+	if m.SandboxLimits != nil {
+		return fmt.Errorf("gated_bash sandbox limits must use the fixed default hardening")
+	}
+	if info.hasAction {
+		return fmt.Errorf("gated_bash input_schema must not declare an action property")
+	}
+	schemaObj, err := decodeJSONValue(m.InputSchema)
+	if err != nil {
+		return fmt.Errorf("gated_bash input_schema: %w", err)
+	}
+	schemaMap, ok := schemaObj.(map[string]any)
+	if !ok || len(schemaMap) != 4 {
+		return fmt.Errorf("gated_bash input_schema must declare exactly type, additionalProperties, properties, and required")
+	}
+	for _, key := range []string{"type", "additionalProperties", "properties", "required"} {
+		if _, ok := schemaMap[key]; !ok {
+			return fmt.Errorf("gated_bash input_schema requires %s", key)
+		}
+	}
+	if len(info.properties) != 4 {
+		return fmt.Errorf("gated_bash input_schema must declare exactly command, timeout_s, input_artifact_id, and input_name properties")
+	}
+	if len(info.requiredSet) != 1 || !info.requiredSet["command"] {
+		return fmt.Errorf("gated_bash input_schema must require exactly command")
+	}
+	cmdProp, ok := info.property("command")
+	if !ok {
+		return fmt.Errorf("gated_bash input_schema requires command property")
+	}
+	if err := validateGatedBashSchemaProp(cmdProp, "string", "minLength", 1, "maxLength", gatedBashMaxCmd); err != nil {
+		return fmt.Errorf("gated_bash command schema: %w", err)
+	}
+	timeoutProp, ok := info.property("timeout_s")
+	if !ok {
+		return fmt.Errorf("gated_bash input_schema requires timeout_s property")
+	}
+	if err := validateGatedBashSchemaProp(timeoutProp, "integer", "minimum", 1, "maximum", m.TimeoutMaxS); err != nil {
+		return fmt.Errorf("gated_bash timeout_s schema: %w", err)
+	}
+	artifactIDProp, ok := info.property("input_artifact_id")
+	if !ok {
+		return fmt.Errorf("gated_bash input_schema requires input_artifact_id property")
+	}
+	if err := validateGatedBashPatternStringProp(artifactIDProp, 1, 128, "^[A-Za-z0-9_-]+$"); err != nil {
+		return fmt.Errorf("gated_bash input_artifact_id schema: %w", err)
+	}
+	inputNameProp, ok := info.property("input_name")
+	if !ok {
+		return fmt.Errorf("gated_bash input_schema requires input_name property")
+	}
+	if err := validateGatedBashPatternStringProp(inputNameProp, 1, 64, "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"); err != nil {
+		return fmt.Errorf("gated_bash input_name schema: %w", err)
+	}
+	return nil
+}
+
+func validateGatedBashPatternStringProp(prop map[string]any, wantMin, wantMax int, wantPattern string) error {
+	if len(prop) != 4 {
+		return fmt.Errorf("must declare exactly type, minLength, maxLength, and pattern")
+	}
+	typ, _ := prop["type"].(string)
+	if typ != "string" {
+		return fmt.Errorf("type must be string; got %q", typ)
+	}
+	minRaw, ok := prop["minLength"]
+	if !ok {
+		return fmt.Errorf("minLength is required")
+	}
+	minN, err := JSONIntValue(minRaw)
+	if err != nil || minN != wantMin {
+		return fmt.Errorf("minLength must be %d", wantMin)
+	}
+	maxRaw, ok := prop["maxLength"]
+	if !ok {
+		return fmt.Errorf("maxLength is required")
+	}
+	maxN, err := JSONIntValue(maxRaw)
+	if err != nil || maxN != wantMax {
+		return fmt.Errorf("maxLength must be %d", wantMax)
+	}
+	pattern, _ := prop["pattern"].(string)
+	if pattern != wantPattern {
+		return fmt.Errorf("pattern must be %q", wantPattern)
+	}
+	return nil
+}
+
+func validateGatedBashSchemaProp(prop map[string]any, wantType, minKey string, minVal int, maxKey string, maxVal int) error {
+	if len(prop) != 3 {
+		return fmt.Errorf("must declare exactly type, %s, and %s", minKey, maxKey)
+	}
+	typ, _ := prop["type"].(string)
+	if typ != wantType {
+		return fmt.Errorf("type must be %s; got %q", wantType, typ)
+	}
+	minRaw, ok := prop[minKey]
+	if !ok {
+		return fmt.Errorf("%s is required", minKey)
+	}
+	minN, err := JSONIntValue(minRaw)
+	if err != nil || minN != minVal {
+		return fmt.Errorf("%s must be %d", minKey, minVal)
+	}
+	maxRaw, ok := prop[maxKey]
+	if !ok {
+		return fmt.Errorf("%s is required", maxKey)
+	}
+	maxN, err := JSONIntValue(maxRaw)
+	if err != nil || maxN != maxVal {
+		return fmt.Errorf("%s must be %d", maxKey, maxVal)
 	}
 	return nil
 }

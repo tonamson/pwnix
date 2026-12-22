@@ -122,11 +122,12 @@ type fakeEngine struct {
 	pullStreamError  string
 	dropBuiltTag     string
 
-	waitBlock     bool
-	exitCode      int
-	logsBody      []byte
-	copiedArchive []byte
-	waitSignal    chan struct{}
+	waitBlock      bool
+	exitCode       int
+	logsBody       []byte
+	copiedArchive  []byte
+	copiedArchives map[string][]byte
+	waitSignal     chan struct{}
 }
 
 func newFakeEngine(t *testing.T) *fakeEngine {
@@ -256,6 +257,16 @@ func (fe *fakeEngine) setCopiedArchive(archive []byte) {
 	fe.mu.Lock()
 	defer fe.mu.Unlock()
 	fe.copiedArchive = append([]byte(nil), archive...)
+	fe.copiedArchives = nil
+}
+
+func (fe *fakeEngine) setCopiedArchiveForPath(path string, archive []byte) {
+	fe.mu.Lock()
+	defer fe.mu.Unlock()
+	if fe.copiedArchives == nil {
+		fe.copiedArchives = map[string][]byte{}
+	}
+	fe.copiedArchives[path] = append([]byte(nil), archive...)
 }
 
 func (fe *fakeEngine) record(op string, r *http.Request, body []byte) {
@@ -672,6 +683,9 @@ func (fe *fakeEngine) handle(w http.ResponseWriter, r *http.Request) {
 		fe.mu.Lock()
 		c := fe.containers[id]
 		archive := fe.copiedArchive
+		if fe.copiedArchives != nil {
+			archive = fe.copiedArchives[r.URL.Query().Get("path")]
+		}
 		fe.mu.Unlock()
 		if c == nil {
 			fakeJSONResponse(w, http.StatusNotFound, `{"message":"No such container"}`)
@@ -1023,8 +1037,10 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	dir := t.TempDir()
 	guardBin := []byte("guard-binary-content")
 	fetchBin := []byte("fetch-binary-content")
+	runnerBin := []byte("argv-runner-binary-content")
 	writeAsset(t, dir, "pwnixguard", guardBin)
 	writeAsset(t, dir, "pwnix-fetch", fetchBin)
+	writeAsset(t, dir, "pwnix-argv-runner", runnerBin)
 
 	m := NewManager(fe.client(t), dir)
 	require.NoError(t, m.EnsureImages(context.Background()))
@@ -1090,16 +1106,17 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	require.Equal(t, int64(0o755), guardEntries["pwnixguard"].Mode)
 
 	sandboxEntries := tarEntriesMap(t, builds[1].Tar)
-	require.ElementsMatch(t, []string{"Dockerfile", "pwnix-fetch"}, tarEntryNames(sandboxEntries))
+	require.ElementsMatch(t, []string{"Dockerfile", "pwnix-fetch", "pwnix-argv-runner"}, tarEntryNames(sandboxEntries))
 	sandboxDockerfile := string(sandboxEntries["Dockerfile"].Data)
 	for _, want := range []string{
 		"FROM alpine:3.22",
-		"apk add --no-cache ca-certificates curl python3 bash",
+		"apk add --no-cache ca-certificates curl openssl python3 bash",
 		"adduser -D -u 65532 rt",
-		"mkdir -p /work",
-		"chown 65532:65532 /work",
+		"mkdir -p /work /work/out",
+		"chown 65532:65532 /work /work/out",
 		"COPY pwnix-fetch /usr/local/bin/pwnix-fetch",
-		"chmod 0755 /usr/local/bin/pwnix-fetch",
+		"COPY pwnix-argv-runner /usr/local/bin/pwnix-argv-runner",
+		"chmod 0755 /usr/local/bin/pwnix-fetch /usr/local/bin/pwnix-argv-runner",
 		"WORKDIR /work",
 		"USER 65532:65532",
 	} {
@@ -1107,6 +1124,8 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	}
 	require.Equal(t, fetchBin, sandboxEntries["pwnix-fetch"].Data)
 	require.Equal(t, int64(0o755), sandboxEntries["pwnix-fetch"].Mode)
+	require.Equal(t, runnerBin, sandboxEntries["pwnix-argv-runner"].Data)
+	require.Equal(t, int64(0o755), sandboxEntries["pwnix-argv-runner"].Mode)
 
 	fe.requireBefore(t, "image-inspect", "image-pull")
 	fe.requireBefore(t, "image-pull", "image-build")
@@ -1316,11 +1335,26 @@ func TestEnsureImagesErrors(t *testing.T) {
 		require.Empty(t, fe.buildCalls())
 	})
 
+	t.Run("missing argv runner asset", func(t *testing.T) {
+		fe := newFakeEngine(t)
+		fe.markImage("rtguard:local")
+		dir := t.TempDir()
+		writeAsset(t, dir, "pwnixguard", []byte("guard"))
+		writeAsset(t, dir, "pwnix-fetch", []byte("fetch"))
+		m := NewManager(fe.client(t), dir)
+		err := m.EnsureImages(context.Background())
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "pwnix-argv-runner")
+		require.Empty(t, fe.pullCalls())
+		require.Empty(t, fe.buildCalls())
+	})
+
 	t.Run("pull error", func(t *testing.T) {
 		fe := newFakeEngine(t)
 		dir := t.TempDir()
 		writeAsset(t, dir, "pwnixguard", []byte("guard"))
 		writeAsset(t, dir, "pwnix-fetch", []byte("fetch"))
+		writeAsset(t, dir, "pwnix-argv-runner", []byte("runner"))
 		fe.fail("image-pull", http.StatusInternalServerError)
 		m := NewManager(fe.client(t), dir)
 		err := m.EnsureImages(context.Background())
@@ -1334,6 +1368,7 @@ func TestEnsureImagesErrors(t *testing.T) {
 		dir := t.TempDir()
 		writeAsset(t, dir, "pwnixguard", []byte("guard"))
 		writeAsset(t, dir, "pwnix-fetch", []byte("fetch"))
+		writeAsset(t, dir, "pwnix-argv-runner", []byte("runner"))
 		fe.setPullStreamError("registry denied pull")
 		m := NewManager(fe.client(t), dir)
 		err := m.EnsureImages(context.Background())
@@ -1346,6 +1381,7 @@ func TestEnsureImagesErrors(t *testing.T) {
 		dir := t.TempDir()
 		writeAsset(t, dir, "pwnixguard", []byte("guard"))
 		writeAsset(t, dir, "pwnix-fetch", []byte("fetch"))
+		writeAsset(t, dir, "pwnix-argv-runner", []byte("runner"))
 		fe.fail("image-build", http.StatusInternalServerError)
 		m := NewManager(fe.client(t), dir)
 		err := m.EnsureImages(context.Background())
@@ -1359,6 +1395,7 @@ func TestEnsureImagesErrors(t *testing.T) {
 		dir := t.TempDir()
 		writeAsset(t, dir, "pwnixguard", []byte("guard"))
 		writeAsset(t, dir, "pwnix-fetch", []byte("fetch"))
+		writeAsset(t, dir, "pwnix-argv-runner", []byte("runner"))
 		fe.setBuildStreamError("solver exploded")
 		m := NewManager(fe.client(t), dir)
 		err := m.EnsureImages(context.Background())

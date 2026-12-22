@@ -44,6 +44,7 @@ func TestListTools(t *testing.T) {
 		"data_inputs": true, "gateway_protocols": true, "approval_class": true,
 		"action_classes": true, "lab_profile": true, "lab_limits": true,
 		"sandbox_limits": true, "attack_technique_ids": true,
+		"requires_policy_allow": true,
 	}
 	allowedManifestKeys := map[string]bool{"internal": true}
 	for _, k := range baseKeys {
@@ -85,6 +86,12 @@ func TestListTools(t *testing.T) {
 		_, ok := byName[name]
 		require.True(t, ok, "missing core manifest tool %s", name)
 	}
+	gatedBash, ok := byName["gated_bash"]
+	require.True(t, ok, "missing gated_bash manifest")
+	require.Equal(t, true, gatedBash["requires_policy_allow"], "gated_bash must be annotated default-deny/requires policy allow")
+	require.Equal(t, true, gatedBash["requires_approval"])
+	require.Equal(t, "gateway", gatedBash["network_mode"])
+	require.Equal(t, "high", gatedBash["risk"])
 
 	fetch, ok := byName["http_fetch"]
 	require.True(t, ok)

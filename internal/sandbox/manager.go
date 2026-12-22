@@ -84,9 +84,10 @@ ENTRYPOINT ["/usr/local/bin/pwnixguard"]
 `
 
 const sandboxDockerfile = `FROM alpine:3.22
-RUN apk add --no-cache ca-certificates curl python3 bash && adduser -D -u 65532 rt && mkdir -p /work && chown 65532:65532 /work
+RUN apk add --no-cache ca-certificates curl openssl python3 bash && adduser -D -u 65532 rt && mkdir -p /work /work/out && chown 65532:65532 /work /work/out
 COPY pwnix-fetch /usr/local/bin/pwnix-fetch
-RUN chmod 0755 /usr/local/bin/pwnix-fetch
+COPY pwnix-argv-runner /usr/local/bin/pwnix-argv-runner
+RUN chmod 0755 /usr/local/bin/pwnix-fetch /usr/local/bin/pwnix-argv-runner
 WORKDIR /work
 USER 65532:65532
 `
@@ -504,8 +505,14 @@ type ToolRunSpec struct {
 	MaxOutputBytes int64
 	// CollectFiles lists allowlisted absolute /work/out/... paths to copy out
 	// of the container after exit and before removal (max 8 files, 4 MiB each,
-	// 12 MiB total).
+	// 12 MiB total). A missing mandatory collect file fails the run closed.
 	CollectFiles []string
+	// OptionalCollectFiles lists allowlisted absolute /work/out/... paths that
+	// are collected only when present (for example gated_bash redirect targets
+	// that a short-circuited sequence may never create). A missing optional
+	// path is skipped; every other collect error still fails closed. Mandatory
+	// and optional paths share the MaxCollectFiles limit and must not overlap.
+	OptionalCollectFiles []string
 	// ReadOnlyFiles maps absolute /work/... paths to content uploaded with
 	// mode 0444 and uid/gid 65532.
 	ReadOnlyFiles map[string][]byte
@@ -782,7 +789,7 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 		return nil
 	}
 
-	var guardBinary, fetchBinary []byte
+	var guardBinary, fetchBinary, argvRunnerBinary []byte
 	if !guardPresent {
 		assetPath := filepath.Join(m.AssetsDir, "pwnixguard")
 		data, err := os.ReadFile(assetPath)
@@ -798,6 +805,12 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 			return fmt.Errorf("load sandbox asset %q: %w", assetPath, err)
 		}
 		fetchBinary = data
+		runnerPath := filepath.Join(m.AssetsDir, "pwnix-argv-runner")
+		runnerData, err := os.ReadFile(runnerPath)
+		if err != nil {
+			return fmt.Errorf("load sandbox asset %q: %w", runnerPath, err)
+		}
+		argvRunnerBinary = runnerData
 	}
 
 	basePresent, err := engine.ImageInspect(ctx, baseImageRef)
@@ -826,6 +839,7 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 		contextTar, err := buildContextTar([]tarFile{
 			{name: "Dockerfile", data: []byte(sandboxDockerfile), mode: 0o644},
 			{name: "pwnix-fetch", data: fetchBinary, mode: 0o755},
+			{name: "pwnix-argv-runner", data: argvRunnerBinary, mode: 0o755},
 		})
 		if err != nil {
 			return fmt.Errorf("build sandbox image context: %w", err)
@@ -1295,6 +1309,11 @@ func buildToolEnv(base map[string]string, proxyURL string) []string {
 	return env
 }
 
+func isContainerPathNotFound(err error) bool {
+	var apiErr *dind.APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
+}
+
 func generateContainerName() (string, error) {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -1372,12 +1391,16 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 	}
 	sort.Slice(uploads, func(i, j int) bool { return uploads[i].path < uploads[j].path })
 
-	collectPaths := append([]string(nil), spec.CollectFiles...)
-	if len(collectPaths) > MaxCollectFiles {
-		return ToolRunResult{}, fmt.Errorf("sandbox: too many collect files: %d exceeds limit %d", len(collectPaths), MaxCollectFiles)
+	type collectSpec struct {
+		path     string
+		optional bool
 	}
-	seenCollect := make(map[string]bool, len(collectPaths))
-	for _, p := range collectPaths {
+	var collectSpecs []collectSpec
+	seenCollect := make(map[string]bool, len(spec.CollectFiles)+len(spec.OptionalCollectFiles))
+	if len(spec.CollectFiles)+len(spec.OptionalCollectFiles) > MaxCollectFiles {
+		return ToolRunResult{}, fmt.Errorf("sandbox: too many collect files: %d exceeds limit %d", len(spec.CollectFiles)+len(spec.OptionalCollectFiles), MaxCollectFiles)
+	}
+	for _, p := range spec.CollectFiles {
 		if err := validateCollectPath(p); err != nil {
 			return ToolRunResult{}, err
 		}
@@ -1385,8 +1408,19 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 			return ToolRunResult{}, fmt.Errorf("sandbox: duplicate collect path %q", p)
 		}
 		seenCollect[p] = true
+		collectSpecs = append(collectSpecs, collectSpec{path: p})
 	}
-	sort.Strings(collectPaths)
+	for _, p := range spec.OptionalCollectFiles {
+		if err := validateCollectPath(p); err != nil {
+			return ToolRunResult{}, err
+		}
+		if seenCollect[p] {
+			return ToolRunResult{}, fmt.Errorf("sandbox: duplicate collect path %q", p)
+		}
+		seenCollect[p] = true
+		collectSpecs = append(collectSpecs, collectSpec{path: p, optional: true})
+	}
+	sort.Slice(collectSpecs, func(i, j int) bool { return collectSpecs[i].path < collectSpecs[j].path })
 
 	var gatewayDNS, gatewayIP string
 	if spec.Gateway {
@@ -1549,15 +1583,18 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 		res.Stderr = stderr
 		res.Truncated = truncated
 		res.Duration = m.now().Sub(startedAt)
-		if len(collectPaths) > 0 {
-			collected := make([]CollectedFile, 0, len(collectPaths))
+		if len(collectSpecs) > 0 {
+			collected := make([]CollectedFile, 0, len(collectSpecs))
 			var total int64
-			for _, collectPath := range collectPaths {
-				archiveBytes, copyErr := engine.CopyFromContainer(ctx, id, collectPath)
+			for _, cs := range collectSpecs {
+				archiveBytes, copyErr := engine.CopyFromContainer(ctx, id, cs.path)
 				if copyErr != nil {
-					return fail(fmt.Errorf("collect file %q: %w", collectPath, copyErr))
+					if cs.optional && isContainerPathNotFound(copyErr) {
+						continue
+					}
+					return fail(fmt.Errorf("collect file %q: %w", cs.path, copyErr))
 				}
-				data, extractErr := extractCollectedTar(archiveBytes, collectPath)
+				data, extractErr := extractCollectedTar(archiveBytes, cs.path)
 				if extractErr != nil {
 					return fail(extractErr)
 				}
@@ -1565,7 +1602,7 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 				if total > MaxCollectTotalBytes {
 					return fail(fmt.Errorf("sandbox: collected files exceed total %d bytes", MaxCollectTotalBytes))
 				}
-				collected = append(collected, CollectedFile{Path: collectPath, Data: data})
+				collected = append(collected, CollectedFile{Path: cs.path, Data: data})
 			}
 			res.CollectedFiles = collected
 		}
