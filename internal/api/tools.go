@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 
+	"pwnix/internal/domain"
 	"pwnix/internal/engine"
 	"pwnix/internal/policy"
 	"pwnix/internal/toolcatalog"
@@ -36,6 +37,15 @@ type toolManifestResponse struct {
 	SandboxLimits       *toolcatalog.SandboxLimits `json:"sandbox_limits,omitempty"`
 	AttackTechniqueIDs  []string                   `json:"attack_technique_ids,omitempty"`
 	RequiresPolicyAllow bool                       `json:"requires_policy_allow,omitempty"`
+	// Shared ToolMatrix metadata (H1 additive fields; existing fields above
+	// keep their exact meaning/order).
+	Source            string   `json:"source"`
+	OperatorOnly      bool     `json:"operator_only"`
+	PlannerSelectable bool     `json:"planner_selectable"`
+	Capabilities      []string `json:"capabilities,omitempty"`
+	CapMetric         string   `json:"cap_metric,omitempty"`
+	Available         bool     `json:"available"`
+	UnavailableReason string   `json:"unavailable_reason,omitempty"`
 }
 
 func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
@@ -43,6 +53,23 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
 		return
+	}
+	matrixEntries, err := engine.BuildToolMatrix(s.deps.Store, nil, domain.EngagementPolicy{}, "", s.deps.Now().UTC(), nil)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
+		return
+	}
+	matrixByKey := make(map[string]engine.ToolMatrixEntry, len(matrixEntries))
+	matrixInternalByName := make(map[string]engine.ToolMatrixEntry)
+	for _, entry := range matrixEntries {
+		matrixByKey[entry.Source+"\x00"+entry.Name] = entry
+		switch engine.ToolSource(entry.Source) {
+		case engine.ToolSourceInternal, engine.ToolSourceV4, engine.ToolSourceU3,
+			engine.ToolSourceU5, engine.ToolSourceV5:
+			if _, exists := matrixInternalByName[entry.Name]; !exists {
+				matrixInternalByName[entry.Name] = entry
+			}
+		}
 	}
 	internalTools := engine.ListInternalTools("")
 	out := make([]toolManifestResponse, 0, len(manifests)+len(internalTools))
@@ -87,6 +114,17 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 				actionClasses[k] = v
 			}
 		}
+		matrixSource := engine.ToolSourceManifest
+		if m.Name == toolcatalog.GatedBashToolName {
+			matrixSource = engine.ToolSourceGatedBash
+		}
+		matrixEntry, ok := matrixByKey[string(matrixSource)+"\x00"+m.Name]
+		if !ok {
+			matrixEntry = engine.ToolMatrixEntry{
+				Name: m.Name, Source: string(matrixSource),
+				UnavailableReason: "tool matrix metadata unavailable",
+			}
+		}
 		out = append(out, toolManifestResponse{
 			Name:                m.Name,
 			Description:         m.Description,
@@ -113,6 +151,13 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 			SandboxLimits:       cloneSandboxLimits(m.SandboxLimits),
 			AttackTechniqueIDs:  append([]string(nil), m.AttackTechniqueIDs...),
 			RequiresPolicyAllow: m.Name == toolcatalog.GatedBashToolName,
+			Source:              matrixEntry.Source,
+			OperatorOnly:        matrixEntry.OperatorOnly,
+			PlannerSelectable:   matrixEntry.PlannerSelectable,
+			Capabilities:        append([]string(nil), matrixEntry.Capabilities...),
+			CapMetric:           matrixEntry.CapMetric,
+			Available:           matrixEntry.Available,
+			UnavailableReason:   matrixEntry.UnavailableReason,
 		})
 	}
 	for _, spec := range internalTools {
@@ -140,6 +185,13 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 				actionClasses[k] = v
 			}
 		}
+		matrixEntry, ok := matrixInternalByName[spec.Name]
+		if !ok {
+			matrixEntry = engine.ToolMatrixEntry{
+				Name: spec.Name, Source: string(engine.ToolSourceInternal),
+				UnavailableReason: "tool matrix metadata unavailable",
+			}
+		}
 		out = append(out, toolManifestResponse{
 			Name:               spec.Name,
 			Description:        spec.Description,
@@ -161,6 +213,13 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 			ActionClasses:      actionClasses,
 			LabProfile:         meta.LabProfile,
 			AttackTechniqueIDs: append([]string(nil), spec.AttackTechniqueIDs...),
+			Source:             matrixEntry.Source,
+			OperatorOnly:       matrixEntry.OperatorOnly,
+			PlannerSelectable:  matrixEntry.PlannerSelectable,
+			Capabilities:       append([]string(nil), matrixEntry.Capabilities...),
+			CapMetric:          matrixEntry.CapMetric,
+			Available:          matrixEntry.Available,
+			UnavailableReason:  matrixEntry.UnavailableReason,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": out})
