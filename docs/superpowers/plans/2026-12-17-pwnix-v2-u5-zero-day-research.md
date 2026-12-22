@@ -626,6 +626,9 @@ func TestCuratorOfflinePatchPackRefresh(t *testing.T) {
 
 ### Task 7: Shared research approval workflow + fuzz harness generation/validation + sandboxed fuzz campaign (no LLM)
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged on `main` `d089161` (branch `task/u5-t7`: `6d50ab8`+fix `3b688a0`, rebased; reviewer `ses_d63ee6bcbffeHNvMKPJgjFDDEt` blockers fixed: Java FuzzHarness.java class/static-instance entry resolution; ValidateHarness complete metadata/infer pairing; harness.json not code-scanned; notes StopCampaign atomic, StartCampaign compensation, CorpusArtifactID fail closed, approval JSON canonicalized). ResearchApprovals shared workflow, deterministic harness generator/validator, sandboxed fuzz campaigns no LLM/gateway, config fuzz envs, sandbox output collection; targeted research/config/sandbox pass; full branch gate pass; gated javac/live fuzz skips truthful; no migration/context changes.**
+
+
 **Files:**
 - Create: `internal/research/approvals.go`, `fuzz_harness.go`, `fuzz_campaign.go`, tests `approvals_test.go`, `fuzz_harness_test.go`, `fuzz_campaign_test.go`
 - Modify: `internal/config/config.go` (`PWNIX_RESEARCH_ENABLE_FUZZ` default false, `PWNIX_RESEARCH_FUZZ_BUDGET_SECONDS` default 600 max 3600, `PWNIX_RESEARCH_MAX_CRASHES` default 100 max 100, `PWNIX_RESEARCH_MAX_FUZZ_INPUT_BYTES` default `1<<20`, `PWNIX_FUZZ_IMAGE_GO/C/PY/JS/JAVA`), `internal/research/sandbox.go` (reuse runner), `internal/domain/fuzz.go` only if additive status constants needed (keep existing statuses).
@@ -713,7 +716,7 @@ func (s *FuzzService) StopCampaign(ctx context.Context, campaignID string) error
 ```
   - `StartCampaign`: validate engine enum supported + language pairing, availability probe (missing/disabled → explicit `ErrToolUnavailable`; if enabled but image missing during execution mark campaign `unavailable` + event `research_tool_unavailable`, no fake crashes); validate/load harness artifact + sha256; evaluate policy `fuzz_run` (`Evaluate`); if `step_up` call `RequireOrConsume(ctx, binding, approvalID, approvalHash, "operator", "fuzz_campaign:"+plannedID)` (binding includes engagement/run/target source/harness artifact id+sha/engine/clamped budget); if policy `deny` return `ErrScopeOrPolicyDenied`; `Caps.Consume(actions,1)` before creating row; clamp budget to server defaults/caps (`FuzzTimeSeconds` 1..min(cfg,3600) default 600, `CPUS` 1..4 default 1, `MemoryBytes` 64MiB..2GiB default 512MiB, `MaxCrashes` 1..100 default 100, `MaxInputBytes` ≤1MiB); create campaign row `queued`, event `fuzz_started` IDs/budget only.
   - `ExecuteCampaign`: callable by engine job and tests; loads campaign; uses `CrashIngest` interface (Task 8 `CrashService` implements it; nil → explicit error before running; no duplicate crash hashing in Task 7); runs harness build+target in hardened sandbox network off (or lab replica internal segment) with 1 CPU, wall-clock via context timeout + container timeout, polls `Store.GetFuzzCampaign` status for `stopped`/cancellation each heartbeat; enforces `maxCrashes` stop; persists corpus/coverage artifacts (inputs ≤ caps, redacted) refreshed only after run; collects crash files from `/out`/`/crashes` bounded (each ≤`MaxInputBytes`) and calls `CrashIngest.IngestCrash` (raw artifacts untrusted); **no LLM/gateway calls inside campaign execution** (assert via nil/instrumented gateway, no usage rows during run); updates campaign `completed|budget_exceeded|failed|stopped|unavailable`, counts, events `fuzz_completed`; crash input never executed outside sandbox; cleanup verified; `StopCampaign` sets status `stopped` + event `fuzz_stopped` (idempotent; worker observes and cancels); crash rows/triage enrichment in Task 8.
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 ```go
 func TestResearchApprovalWorkflowRequestApproveConsumeRejections(t *testing.T) {
     /* real store + U1 approval.Service + ResearchApprovals: policy step_up -> RequireOrConsume returns StepUpRequiredError with pending approval id/hash and no side effect;
@@ -731,10 +734,10 @@ func TestFuzzCampaignBudgetNoLLMAndArtifacts(t *testing.T) {
        campaign completed/budget_exceeded, crash ingestor called with inputs untrusted; instrumented gateway call count == 0; stop cancels + cleanup called; cap event blocks start. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research ./internal/config -run 'TestResearchApproval|TestHarness|TestFuzzCampaign' -count=1` → FAIL.
-- [ ] **Step 3: Implement** shared approval wrapper, harness generator/templates/validation, campaign service + runner invocation + budget/stop/artifacts/events/caps, config envs; keep `ExecuteCampaign` callable by engine job and tests now; engine job wiring in Task 12; Task 8 supplies `CrashIngestor`.
-- [ ] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research ./internal/config -run "TestResearchApproval|TestHarness|TestFuzzCampaign" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
-- [ ] **Step 5: Commit** `git add internal/research/approvals.go internal/research/approvals_test.go internal/research/fuzz_harness.go internal/research/fuzz_campaign.go internal/research/fuzz_harness_test.go internal/research/fuzz_campaign_test.go internal/config/config.go internal/config/config_test.go && git commit -m "feat(v2-u5): add research approvals and sandboxed fuzz campaign runner"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research ./internal/config -run 'TestResearchApproval|TestHarness|TestFuzzCampaign' -count=1` → FAIL.
+- [x] **Step 3: Implement** shared approval wrapper, harness generator/templates/validation, campaign service + runner invocation + budget/stop/artifacts/events/caps, config envs; keep `ExecuteCampaign` callable by engine job and tests now; engine job wiring in Task 12; Task 8 supplies `CrashIngestor`.
+- [x] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research ./internal/config -run "TestResearchApproval|TestHarness|TestFuzzCampaign" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
+- [x] **Step 5: Commit** `git add internal/research/approvals.go internal/research/approvals_test.go internal/research/fuzz_harness.go internal/research/fuzz_campaign.go internal/research/fuzz_harness_test.go internal/research/fuzz_campaign_test.go internal/config/config.go internal/config/config_test.go && git commit -m "feat(v2-u5): add research approvals and sandboxed fuzz campaign runner"`
 
 ---
 
