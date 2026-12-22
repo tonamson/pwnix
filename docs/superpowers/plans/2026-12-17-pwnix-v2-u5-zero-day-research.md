@@ -545,6 +545,9 @@ func TestResearchCapsAllMetricsEventsAndFailClosed(t *testing.T) {
 
 ### Task 5: Static analysis / taint pipeline — SARIF adapters, builtin queries, ranking, evidence hypotheses
 
+**Status: DONE & reviewer APPROVED — merged on `main` `f66c992` (branch `task/u5-t5` commit `d7d74ea`, rebased; reviewer `ses_d64406165ffeLRw1XGhebz1cyq` APPROVED no blockers). ParseSARIF bounded/redacted/strict; Semgrep/CodeQL adapters explicit unavailable + events; 6 builtin CWE intra-procedural taint packs + custom QuerySpec; StaticService per-analyzer status/ranking/hypotheses/evidence/caps/dedupe/no LLM/auto-verify; targeted research pass, full branch gate pass; non-blocking residuals (CodeQL 2-step shared container fails closed truthfully, SARIF decode amplification, adapter event edge, hypotheses only on new findings, cross-engagement test fixture) documented.**
+
+
 **Files:**
 - Create: `internal/research/static.go`, `sarif.go`, `builtin_queries.go`, `taint.go`, tests `static_test.go`, `sarif_test.go`, `builtin_queries_test.go`
 
@@ -555,7 +558,7 @@ func TestResearchCapsAllMetricsEventsAndFailClosed(t *testing.T) {
 - `StaticService{Store, Artifacts, Redactor, Source *QueryService, Builtin *BuiltinAnalyzer, Analyzers map[string]Analyzer, Availability *ToolAvailability, Caps *Caps, Now func() time.Time}`; `RunStaticScan(ctx context.Context, req StaticRequest{EngagementID, RunID, NodeID, SourceAssetID, Analyzer string, CreateHypotheses bool}) (*StaticResult, error)`:
   - `Analyzer` allowed `builtin|semgrep|codeql|all`; invalid rejected; `Caps.Consume(...,"actions",1)` before work; requested analyzers each produce status `ok|unavailable|error`; `all` runs builtin + semgrep + codeql with per-analyzer status, never pretends ok when unavailable; normalizes SARIF, validates/dedupes against existing `source_findings` (fingerprint = `sha256(asset|analyzer|rule|file|line|snippet_hash)`), stores `source_findings` + evidence artifacts; deterministic ranking score = reachable via route/callgraph + auth_required weight + sink severity + patch-touched file history → sorted; high-signal candidates may create `case_items` kind `hypothesis` (`content_json` includes `file:line`, `rule`, `snippet_hash`, `evidence_artifact_id`, `confidence`, advisory reasoning) + event `research_source_static_completed`; LLM `code_analyst` prompt not invoked here; no auto-verified findings.
   - SARIF evidence stored artifact `untrusted` redacted/capped + evidence rows `trust:"derived"` linked to hypothesis; tests assert no secret/raw HTML and grounding IDs.
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 ```go
 func TestBuiltinQueriesFindTaintGroundedEvidence(t *testing.T) {
     /* fixture Go/Python handlers with request input -> raw SQL query (CWE-89) and exec (CWE-78), safe parameterized handler no hit;
@@ -568,10 +571,10 @@ func TestAnalyzerAdaptersExplicitAvailabilityAndSARIFSanitization(t *testing.T) 
        analyzer args are server-defined only (agent cannot inject shell). */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research -run 'TestBuiltinQueries|TestAnalyzerAdapters' -count=1` → FAIL.
-- [ ] **Step 3: Implement** SARIF parser/normalizer, adapters, builtin queries + taint, static service/ranking/hypotheses/caps; fixtures from Task 3 tree plus `testdata/static-fixture/`; events sanitized.
-- [ ] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research -run "TestBuiltinQueries|TestAnalyzerAdapters" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
-- [ ] **Step 5: Commit** `git add internal/research/static.go internal/research/sarif.go internal/research/builtin_queries.go internal/research/taint.go internal/research/static_test.go internal/research/sarif_test.go internal/research/builtin_queries_test.go internal/research/testdata && git commit -m "feat(v2-u5): add SARIF static analyzers and builtin taint queries"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research -run 'TestBuiltinQueries|TestAnalyzerAdapters' -count=1` → FAIL.
+- [x] **Step 3: Implement** SARIF parser/normalizer, adapters, builtin queries + taint, static service/ranking/hypotheses/caps; fixtures from Task 3 tree plus `testdata/static-fixture/`; events sanitized.
+- [x] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research -run "TestBuiltinQueries|TestAnalyzerAdapters" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
+- [x] **Step 5: Commit** `git add internal/research/static.go internal/research/sarif.go internal/research/builtin_queries.go internal/research/taint.go internal/research/static_test.go internal/research/sarif_test.go internal/research/builtin_queries_test.go internal/research/testdata && git commit -m "feat(v2-u5): add SARIF static analyzers and builtin taint queries"`
 
 ---
 
