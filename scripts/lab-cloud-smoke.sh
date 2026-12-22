@@ -95,6 +95,21 @@ else
   sh -n "$SELF" || fail "sh -n syntax check failed for $SELF"
 fi
 
+assert_container_hardened() {
+  local cid="$1" label="$2" ports mounts
+  [ -n "$cid" ] || fail "${label} container id missing"
+  ports="$(docker inspect -f '{{json .NetworkSettings.Ports}}' "$cid")"
+  case "$ports" in
+    null|"{}"|"map[]") ;;
+    *) fail "${label} published host ports: ${ports}" ;;
+  esac
+  mounts="$(docker inspect -f '{{json .Mounts}}' "$cid" 2>/dev/null || echo '[]')"
+  case "$mounts" in
+    *'"Type":"bind"'*|*'"Source":"/var/run/docker.sock"'*)
+      fail "${label} has a host bind mount/socket: ${mounts}" ;;
+  esac
+}
+
 compose_available=0
 if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   compose_available=1
@@ -147,6 +162,7 @@ fi
 LAB_CLOUD_CONTAINER="$(docker compose --profile lab-cloud ps -q lab-cloud 2>/dev/null | head -n 1 || true)"
 [ -n "$LAB_CLOUD_CONTAINER" ] || fail "lab-cloud container not found after compose up"
 
+assert_container_hardened "$LAB_CLOUD_CONTAINER" "lab-cloud"
 LAB_CLOUD_NETWORK="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}' "$LAB_CLOUD_CONTAINER")"
 [ -n "$LAB_CLOUD_NETWORK" ] || fail "could not resolve lab-cloud network"
 LAB_CLOUD_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$LAB_CLOUD_CONTAINER")"
@@ -200,16 +216,12 @@ if [ "${PWNIX_LAB_CLOUD_LOCALSTACK:-${RT_LAB_CLOUD_LOCALSTACK:-0}}" = "1" ] || [
   docker compose --profile lab-cloud up -d --wait lab-cloud-localstack || fail "docker compose --profile lab-cloud up -d --wait lab-cloud-localstack failed"
   LS_CONTAINER="$(docker compose --profile lab-cloud ps -q lab-cloud-localstack 2>/dev/null | head -n 1 || true)"
   [ -n "$LS_CONTAINER" ] || fail "lab-cloud-localstack container not found after compose up"
+  assert_container_hardened "$LS_CONTAINER" "lab-cloud-localstack"
   LS_NETWORK="$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}}{{end}}' "$LS_CONTAINER")"
   [ "$LS_NETWORK" = "lab-cloud-net" ] || [ "$LS_NETWORK" = "${COMPOSE_PROJECT_NAME}_lab-cloud-net" ] || fail "localstack attached to unexpected network: ${LS_NETWORK}"
   LS_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$LS_CONTAINER")"
   [ -n "$LS_IP" ] || fail "could not resolve lab-cloud-localstack IP"
-  # Assert no published host ports (no host publication for lab-cloud services).
-  LS_PORTS="$(docker inspect -f '{{json .NetworkSettings.Ports}}' "$LS_CONTAINER")"
-  case "$LS_PORTS" in
-    null|"{}"|"map[]") ;;
-    *) fail "lab-cloud-localstack published host ports: ${LS_PORTS}" ;;
-  esac
+  # No published host ports / host bind mounts for lab-cloud services (asserted above).
   LS_ENDPOINT="http://${LS_IP}:${LAB_CLOUD_PORT}"
   echo "[lab-cloud-smoke] seeding LocalStack S3 bucket and IAM user at ${LS_ENDPOINT}"
   seeded=0

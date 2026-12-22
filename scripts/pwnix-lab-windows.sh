@@ -27,11 +27,14 @@ Pwnix — QEMU Windows lab preflight (U2) / provisioning scaffolding (U3)
 Usage: ./scripts/pwnix-lab-windows.sh <command>
 
 Commands:
-  validate  Check the qemu-windows compose contract and the operator-provided
-            windows.qcow2 checksum inside the Docker volume. Never starts a VM.
-  up        Start the qemu-windows compose service (requires PWNIX_LAB_WINDOWS_LIVE=1)
-  down      Stop/remove only the qemu-windows container (requires PWNIX_LAB_WINDOWS_LIVE=1)
-  help      Show this help
+  validate     Check the qemu-windows compose contract and the operator-provided
+               windows.qcow2 checksum inside the Docker volume. Never starts a VM.
+  up           Start the qemu-windows compose service (requires PWNIX_LAB_WINDOWS_LIVE=1)
+  down         Stop/remove only the qemu-windows container (requires PWNIX_LAB_WINDOWS_LIVE=1)
+  kill-switch  Emergency stop/remove of only the qemu-windows container
+               (never touches the VM volume or other compose services; no live flag needed)
+  status       Show qemu-windows compose/container status (read-only)
+  help         Show this help
 
 U3 Windows-native integration (Rubeus, Mimikatz, SharpHound):
   - rtw creates the isolated internal dind network rt-labwin-<engagementID>
@@ -119,6 +122,12 @@ assert_compose_contract() {
   if printf '%s\n' "$block" | grep -Eq '^    networks:|^      - (control|dind-net)$'; then
     fail "qemu-windows must not be attached to control or dind-net"
   fi
+  if printf '%s\n' "$block" | grep -Eq '^    ports:|^    privileged: true$'; then
+    fail "qemu-windows must not publish host ports or run privileged"
+  fi
+  if printf '%s\n' "$block" | grep -q '/var/run/docker.sock'; then
+    fail "qemu-windows must not mount the host Docker socket"
+  fi
 }
 
 verify_image_volume() {
@@ -185,12 +194,26 @@ cmd_up() {
 cmd_down() {
   need_docker
   if [ "${PWNIX_LAB_WINDOWS_LIVE:-${RT_LAB_WINDOWS_LIVE:-0}}" != "1" ]; then
-    echo "[pwnix-lab-windows] SKIP: PWNIX_LAB_WINDOWS_LIVE not set; qemu-windows not stopped" >&2
+    echo "[pwnix-lab-windows] SKIP: PWNIX_LAB_WINDOWS_LIVE not set; qemu-windows not stopped (use kill-switch for emergency teardown)" >&2
     exit 0
   fi
+  stop_windows_only
+}
+
+stop_windows_only() {
   compose --profile qemu-windows stop "$WINDOWS_SERVICE" >/dev/null 2>&1 || true
   compose --profile qemu-windows rm -f "$WINDOWS_SERVICE" >/dev/null 2>&1 || true
   echo "[pwnix-lab-windows] qemu-windows stopped (volume ${WINDOWS_VOLUME} preserved)"
+}
+
+cmd_kill_switch() {
+  need_docker
+  stop_windows_only
+}
+
+cmd_status() {
+  need_docker
+  compose --profile qemu-windows ps "$WINDOWS_SERVICE" || true
 }
 
 case "${1:-}" in
@@ -198,6 +221,8 @@ case "${1:-}" in
   validate) cmd_validate ;;
   up) cmd_up ;;
   down) cmd_down ;;
+  kill-switch) cmd_kill_switch ;;
+  status) cmd_status ;;
   *)
     echo "[pwnix-lab-windows] unknown command: $1" >&2
     usage >&2

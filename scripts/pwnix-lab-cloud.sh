@@ -17,7 +17,7 @@ SUBNET="${PWNIX_LAB_CLOUD_SUBNET:-${RT_LAB_CLOUD_SUBNET:-172.34.10.0/24}}"
 
 usage() {
   cat <<'EOF'
-Usage: scripts/pwnix-lab-cloud.sh <up|down|status|smoke> [--help]
+Usage: scripts/pwnix-lab-cloud.sh <up|down|kill-switch|status|smoke> [--help]
 
 Commands:
   up      Start the pinned LocalStack lab-cloud service (profile lab-cloud) on
@@ -26,7 +26,10 @@ Commands:
           when PWNIX_LAB_CLOUD_ATTACH_DIND=1 (lab-only explicit attach).
   down    Stop/remove the lab-cloud profile services and detach dind if this
           script attached it.
-  status  Show compose containers/networks and published-port assertion.
+  kill-switch  Emergency teardown: same as down (only lab-cloud profile
+          services are touched; never runs a global compose down).
+  status  Show compose containers/networks, published-port and host-mount
+          assertions.
   smoke   Run scripts/lab-cloud-smoke.sh with PWNIX_LAB_CLOUD_LIVE=1,
           PWNIX_LAB_CLOUD_LOCALSTACK=1 and PWNIX_M7_LAB_SMOKE=1 (default;
           seeds S3 bucket/IAM user and validates vault-backed materialization;
@@ -51,7 +54,7 @@ EOF
 
 case "${1:-}" in
   -h|--help) usage; exit 0 ;;
-  up|down|status|smoke) ACTION="$1" ;;
+  up|down|kill-switch|status|smoke) ACTION="$1" ;;
   *) usage >&2; exit 2 ;;
 esac
 if [ "${2:-}" = "--help" ]; then usage; exit 0; fi
@@ -97,7 +100,7 @@ detach_dind() {
 }
 
 assert_no_published_ports() {
-  local cid ports
+  local cid ports mounts
   cid="$(docker compose --profile lab-cloud ps -q "$SERVICE" 2>/dev/null | head -n 1 || true)"
   [ -n "$cid" ] || return 0
   ports="$(docker inspect -f '{{json .NetworkSettings.Ports}}' "$cid")"
@@ -105,29 +108,45 @@ assert_no_published_ports() {
     null|"{}"|"map[]") ;;
     *) fail "lab-cloud service published host ports: ${ports}" ;;
   esac
+  mounts="$(docker inspect -f '{{json .Mounts}}' "$cid" 2>/dev/null || echo '[]')"
+  case "$mounts" in
+    *'"Type":"bind"'*|*'"Source":"/var/run/docker.sock"'*)
+      fail "lab-cloud service has a host bind mount: ${mounts}" ;;
+  esac
+}
+
+validate_compose_config() {
+  docker compose --profile lab-cloud config >/dev/null || fail "docker compose --profile lab-cloud config failed"
 }
 
 case "$ACTION" in
   up)
     compose_ok || fail "docker compose is required"
+    validate_compose_config
     echo "[pwnix-lab-cloud] subnet=${SUBNET} service=${SERVICE}"
     docker compose --profile lab-cloud up -d --wait "$SERVICE" || fail "compose up ${SERVICE} failed"
     attach_dind_if_requested
     assert_no_published_ports
     echo "[pwnix-lab-cloud] up ok"
     ;;
-  down)
+  down|kill-switch)
     compose_ok || fail "docker compose is required"
+    validate_compose_config
     detach_dind
     docker compose --profile lab-cloud stop "$SERVICE" >/dev/null 2>&1 || true
     docker compose --profile lab-cloud rm -f "$SERVICE" >/dev/null 2>&1 || true
-    echo "[pwnix-lab-cloud] down ok"
+    if [ "$ACTION" = "kill-switch" ]; then
+      echo "[pwnix-lab-cloud] kill-switch ok (only ${SERVICE} stopped/removed; dind detached if attached)"
+    else
+      echo "[pwnix-lab-cloud] down ok"
+    fi
     ;;
   status)
     compose_ok || fail "docker compose is required"
+    validate_compose_config
     docker compose --profile lab-cloud ps "$SERVICE" || true
     assert_no_published_ports
-    echo "[pwnix-lab-cloud] status ok (no published host ports)"
+    echo "[pwnix-lab-cloud] status ok (no published host ports or host bind mounts)"
     ;;
   smoke)
     compose_ok || fail "docker compose is required"

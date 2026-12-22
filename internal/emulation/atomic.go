@@ -859,6 +859,9 @@ func (r *Runner) Run(ctx context.Context, input RunInput) (*RunResult, error) {
 		if aerr != nil {
 			if registered {
 				_ = r.Store.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusFailed, "", `{"verified":false,"reason":"executor"}`)
+				if uerr := r.Store.UpdatePersistenceRollbackStatus(ctx, item.ID, domain.RollbackStatusFailed); uerr != nil && !errors.Is(uerr, store.ErrConflict) {
+					runErrs = append(runErrs, fmt.Errorf("emulation: update persistence rollback status: %w", uerr))
+				}
 			}
 			runErrs = append(runErrs, fmt.Errorf("emulation: build cleanup command: %w", aerr))
 		} else {
@@ -893,7 +896,9 @@ func (r *Runner) Run(ctx context.Context, input RunInput) (*RunResult, error) {
 				runErrs = append(runErrs, fmt.Errorf("emulation: cleanup command exited %d", cleanupRes.ExitCode))
 			}
 			if registered {
+				rollbackStatus := domain.RollbackStatusDone
 				if cleanupFailed {
+					rollbackStatus = domain.RollbackStatusFailed
 					if uerr := r.Store.UpdateCleanupAction(ctx, action.ID, domain.CleanupStatusFailed, cleanupRes.ArtifactID, string(attJSON)); uerr != nil {
 						runErrs = append(runErrs, fmt.Errorf("emulation: mark cleanup failed: %w", uerr))
 					}
@@ -908,6 +913,9 @@ func (r *Runner) Run(ctx context.Context, input RunInput) (*RunResult, error) {
 						"engagement_id": input.EngagementID, "session_id": sess.ID,
 						"cleanup_action_id": action.ID, "technique_id": tech.TechniqueID, "verified": true,
 					})
+				}
+				if uerr := r.Store.UpdatePersistenceRollbackStatus(ctx, item.ID, rollbackStatus); uerr != nil && !errors.Is(uerr, store.ErrConflict) {
+					runErrs = append(runErrs, fmt.Errorf("emulation: update persistence rollback status: %w", uerr))
 				}
 			}
 		}

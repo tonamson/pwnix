@@ -104,3 +104,110 @@ cleanup but no host ports or OAST callback exposure are added by U3.
   fake provider. No real provider cleanup API is claimed.
 - No host Docker socket or host path is mounted by lab-cloud services; do not
   add host port publications.
+
+## Operator teardown, kill-switch, rotation and escalation (no secrets)
+
+All commands below use metadata/credential IDs only; never paste cloud keys
+into shell history, tickets, logs or chat. Export the API token through your
+normal secret-handling mechanism (for example an env var read from a secret
+store), not inline in the command line:
+
+```sh
+export PWNIX_TOKEN=...            # operator-provided rtd API bearer token
+API=http://127.0.0.1:8787
+```
+
+### Teardown / kill-switch
+
+```sh
+# Emergency stop of only the lab-cloud compose services (never a global compose down)
+scripts/pwnix-lab-cloud.sh kill-switch
+
+# Normal teardown (also detaches dind if this script attached it)
+scripts/pwnix-lab-cloud.sh down
+
+# Verify no lab-cloud containers/ports remain and no host bind mounts exist
+docker compose --profile lab-cloud ps -a || true
+docker ps --format '{{.Names}} {{.Ports}}' | grep -E 'lab-cloud|localstack' || true
+```
+
+The kill-switch stops/removes only `lab-cloud-localstack` (or
+`PWNIX_LAB_CLOUD_SERVICE`) and disconnects dind from `lab-cloud-net` if it was
+attached; the VM volume/state is not used (LocalStack runs `PERSISTENCE=0`).
+If an operator manually attached a container, remove the attachment:
+`docker network disconnect "${COMPOSE_PROJECT_NAME:-pwnix}_lab-cloud-net" <container>`.
+No host ports are published and no host paths/socket are mounted by these
+services; `scripts/lab-cloud-smoke.sh` asserts both on live runs.
+
+### Credential revocation and rotation
+
+```sh
+ENG=eng-lab
+
+# 1) List masked cloud credentials (credential_ref IDs only; secret_masked=****)
+curl -fsS -H "Authorization: Bearer $PWNIX_TOKEN" \
+  "$API/api/v1/engagements/$ENG/cloud/credentials"
+
+# 2) Revoke a compromised/old credential immediately (vault status revoked)
+curl -fsS -X POST -H "Authorization: Bearer $PWNIX_TOKEN" \
+  "$API/api/v1/engagements/$ENG/cloud/credentials/<credential_ref>/revoke"
+
+# 3) Rotate: create a replacement credential through the vault-backed API
+#    using your secret manager to build the JSON body without echoing secrets,
+#    then update engagement/operator references to the new credential_ref.
+#    (Any old credential_ref fails closed immediately after revoke.)
+```
+
+Broker-level rotation (`Broker.Rotate`/`RotateWithSecret`) bumps the credential
+version/updated_at and invalidates approvals bound to the old version; it is
+exercised by the security tests. Revoking a credential makes all subsequent
+broker preview/materialize/cleanup calls fail closed
+(`ErrCloudScopeDenied`/credential unavailable) before decrypt or use.
+
+### Credential compromise response
+
+1. **Contain:** revoke the affected `credential_ref` using the route above (or
+   `POST /api/v1/credentials/{id}/revoke` for the U1 vault record). If the lab
+   is suspect, run `scripts/pwnix-lab-cloud.sh kill-switch` to stop LocalStack
+   and detach dind.
+2. **Rotate at the provider/IdP:** the operator rotates the real
+   key/secret/token or disables the temporary lab principal out-of-band. Do
+   not reuse lab dummy credentials outside the isolated lab.
+3. **Audit evidence:** inspect `GET /api/v1/logs/events` (kinds
+   `cloud_credential_used`, `server_authenticated` etc.) and the SQLite
+   `secret_uses` table filtered by `credential_id` to see when the ref was
+   resolved. Secrets are not stored in events/attestations, only redacted
+   metadata.
+4. **Reprovision:** create a new credential_ref, update any engagement
+   topology/scope metadata if the provider account/region changed, and rerun
+   the gated smoke only after confirming the replacement is read-only or
+   scoped as intended.
+5. **Report:** record credential_ref ID, engagement ID, timestamps, revoked
+   status and affected runs — never the raw secret.
+
+### Cleanup failure escalation
+
+Cloud cleanup deletes only resources tagged `rt-engagement=<engagement>` (or
+recorded created/orphaned for the engagement), verifies absence and returns a
+redacted attestation artifact. If an action fails, `cleanup_failed` is emitted
+with `escalation:true` and the run attestation shows `all_done:false`.
+
+```sh
+RUN=run-1
+curl -fsS -H "Authorization: Bearer $PWNIX_TOKEN" \
+  "$API/api/v1/runs/$RUN/cleanup"
+curl -fsS -H "Authorization: Bearer $PWNIX_TOKEN" \
+  "$API/api/v1/runs/$RUN/cleanup-actions"
+
+# Kill-switch/idempotent re-run: trigger run stop/cleanup again only after
+# understanding the failure; never fake-verify a failed action.
+curl -fsS -X POST -H "Authorization: Bearer $PWNIX_TOKEN" \
+  "$API/api/v1/runs/$RUN/stop"
+```
+
+Escalation checklist: capture `cleanup_actions.id`, `kind`, `target_ref`,
+`status`, redacted attestation error and run ID; check for untagged/untracked
+or other-engagement resource refusal (fail-closed by design); verify no tagged
+provider resources remain out-of-band (LocalStack console/API is loopback
+only on `lab-cloud-net`); production has no authenticated cloud cleanup client
+and fails closed — never claim provider deletion succeeded without evidence.
