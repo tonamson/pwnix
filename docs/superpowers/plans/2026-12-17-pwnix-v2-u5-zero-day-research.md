@@ -743,6 +743,9 @@ func TestFuzzCampaignBudgetNoLLMAndArtifacts(t *testing.T) {
 
 ### Task 8: Crash dedupe/triage/minimization + crash→finding/evidence conversion
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged on `main` `0640663` (branch `task/u5-t8`: `038f069`+fix `ecfdf13`, rebased; reviewer `ses_d63715dbaffetIX9l3vWdA5s4l` blocker fixed: FaultType canonical-only secret discarded + legacy re-normalize; MetadataJSON cap before parse, NaN/Inf confidence reject, AffectedAssetIDs engagement validation, event failure compensation, single unavailable event, real deadline vs configured cap). CrashService CrashIngestor StackHash normalization/dedupe, redacted crash artifact, rule triage+agent_advisory, bounded ddmin ≤500/60s/1MiB + cap/deadline, candidate research_repro finding+crash evidence conversion; targeted research+full branch gate pass; external creduce/cvise unwired labeled builtin; no migration/context changes.**
+
+
 **Files:**
 - Create: `internal/research/crash.go`, `minimize.go`, tests `crash_test.go`, `minimize_test.go`
 - Modify: `internal/research/fuzz_campaign.go` only if interface wiring needs compile fix (no behavior change); `internal/domain/fuzz.go` only if additive helper constants.
@@ -754,7 +757,7 @@ func TestFuzzCampaignBudgetNoLLMAndArtifacts(t *testing.T) {
   - `Triage(ctx context.Context, crashID string, opts TriageOptions{Advisory TriageAdvisory}) error`: rule-based fault classification from sanitizer signature (`heap-buffer-overflow`, `stack-buffer-overflow`, `stack-overflow`, `use-after-free`, `null-deref`, `assertion`, `timeout`, `oom`); advisory root cause from `code_analyst`/`vuln_researcher` strict JSON `{root_cause, fault_class, confidence, reasoning}` validated/sanitized and stored in `TriageJSON` with `source:"agent_advisory"` truthfully; statuses `triaged|duplicate|rejected`; event `research_crash_triaged` IDs/hash only.
   - `Minimize(ctx context.Context, crashID string) (*MinimizedResult, error)`: target oracle interface `MinimizerOracle{Reproduces(ctx context.Context, input []byte) (bool, string, error)}`; production oracle runs target harness in sandbox (same hardening/network-off/budget) through `SandboxRunner`; caps `Caps.Consume(actions,1)` + deadline from `Caps.Deadline`; builtin deterministic delta-debugging (`ddmin`) bounded ≤500 trials, ≤60s, input ≤1MiB producing strictly smaller input that reproduces same `StackHash`/fault; optional external `creduce`/`cvise` adapter only if image available/configured (pinned lazy; unavailable → builtin labeled `builtin`, never fake external); store minimized input artifact (`untrusted`, redacted) and update `minimized_input_artifact_id` + `TriageJSON` (`minimizer`, `original_size`, `minimized_size`, `reproduced`, `stack_hash`); if oracle unavailable/not reproducible → no fake minimized artifact, status stays `new`/`triaged` with reason, event `research_crash_triaged`; on cap exceeded return `ErrCapReached` + event no artifact.
   - `ConvertToFinding(ctx context.Context, crashID string, req ConvertRequest{FindingDraft FindingDraft}) (*domain.Finding, error)`: creates canonical finding with status `candidate` and `VerificationPolicy:"research_repro"` (never verified), evidence kind `crash` linking crash input + minimized input artifacts + stack hash + provenance, sets crash `finding_id` and status `converted_finding`; validates engagement scope; event `finding_candidate` IDs only; no verification.
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 ```go
 func TestCrashStackHashDedupeTriageAndConversion(t *testing.T) {
     /* two stacks same frames different addresses/registers -> same stack_hash; empty stack fallback deterministic;
@@ -767,10 +770,10 @@ func TestCrashMinimizationBoundedAndCap(t *testing.T) {
        secrets in minimized input redacted. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research -run 'TestCrash' -count=1` → FAIL.
-- [ ] **Step 3: Implement** crash/minimize/triage/conversion per above; `CrashService` satisfies `CrashIngestor`; bounded/deterministic; integration with Task 7 verified in Task 12 wiring.
-- [ ] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research -run "TestCrash" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
-- [ ] **Step 5: Commit** `git add internal/research/crash.go internal/research/minimize.go internal/research/crash_test.go internal/research/minimize_test.go && git commit -m "feat(v2-u5): add crash dedupe, bounded minimization and triage"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research -run 'TestCrash' -count=1` → FAIL.
+- [x] **Step 3: Implement** crash/minimize/triage/conversion per above; `CrashService` satisfies `CrashIngestor`; bounded/deterministic; integration with Task 7 verified in Task 12 wiring.
+- [x] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research -run "TestCrash" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
+- [x] **Step 5: Commit** `git add internal/research/crash.go internal/research/minimize.go internal/research/crash_test.go internal/research/minimize_test.go && git commit -m "feat(v2-u5): add crash dedupe, bounded minimization and triage"`
 
 ---
 
