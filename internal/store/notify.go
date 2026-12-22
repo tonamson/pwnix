@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
@@ -36,6 +37,20 @@ func validateNotifyStoreID(field, v string) error {
 
 func validateNotifyStoreText(field, v string) error {
 	return validateAutoStoreText(field, v, 8192)
+}
+
+// telegramBotTokenPattern is the store-level defensive floor for redacting
+// Telegram bot tokens from persisted delivery errors even when no operator
+// redactor is installed. It strips "bot<digits>:<token>" and bare
+// "<digits>:<token>" forms before the optional shared redactor runs.
+var telegramBotTokenPattern = regexp.MustCompile(`bot\d+:[A-Za-z0-9_-]+|\d+:[A-Za-z0-9_-]{20,}`)
+
+func (s *Store) redactNotificationError(raw string) string {
+	if raw == "" {
+		return raw
+	}
+	redacted := telegramBotTokenPattern.ReplaceAllString(raw, "[REDACTED]")
+	return s.redactString(redacted)
 }
 
 func (s *Store) normalizeNotificationChannelForCreate(ch domain.NotificationChannel) domain.NotificationChannel {
@@ -195,7 +210,7 @@ func (s *Store) normalizeNotificationDeliveryForCreate(d domain.NotificationDeli
 	if d.Status == "" {
 		d.Status = domain.NotificationDeliveryStatusQueued
 	}
-	d.LastError = s.redactString(d.LastError)
+	d.LastError = s.redactNotificationError(d.LastError)
 	now := s.nowUTC()
 	if d.CreatedAt.IsZero() {
 		d.CreatedAt = now
@@ -213,7 +228,7 @@ func (s *Store) normalizeNotificationDeliveryForCreate(d domain.NotificationDeli
 	return d
 }
 
-func scanNotificationDelivery(sc scanner) (domain.NotificationDelivery, error) {
+func (s *Store) scanNotificationDelivery(sc scanner) (domain.NotificationDelivery, error) {
 	var d domain.NotificationDelivery
 	var sentAt, createdAt, updatedAt string
 	if err := sc.Scan(&d.ID, &d.ChannelID, &d.DedupeKey, &d.EventKind, &d.FindingID,
@@ -227,6 +242,7 @@ func scanNotificationDelivery(sc scanner) (domain.NotificationDelivery, error) {
 	if d.Attempts < 0 {
 		return domain.NotificationDelivery{}, fmt.Errorf("stored notification delivery %s has negative attempts", d.ID)
 	}
+	d.LastError = s.redactNotificationError(d.LastError)
 	if sentAt != "" {
 		d.SentAt = parseTime(sentAt)
 	}
@@ -297,7 +313,7 @@ func (s *Store) UpdateNotificationDelivery(ctx context.Context, d domain.Notific
 	if err := validateNotifyStoreText("notification delivery message_sha256", d.MessageSHA256); err != nil {
 		return err
 	}
-	lastError := s.redactString(d.LastError)
+	lastError := s.redactNotificationError(d.LastError)
 	updatedAt := d.UpdatedAt
 	if updatedAt.IsZero() {
 		updatedAt = s.nowUTC()
@@ -335,7 +351,7 @@ func (s *Store) ListNotificationDeliveries(ctx context.Context, channelID string
 	defer rows.Close()
 	out := []domain.NotificationDelivery{}
 	for rows.Next() {
-		d, err := scanNotificationDelivery(rows)
+		d, err := s.scanNotificationDelivery(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -364,7 +380,7 @@ func (s *Store) ListNotificationDeliveriesByDedupe(ctx context.Context, channelI
 	defer rows.Close()
 	out := []domain.NotificationDelivery{}
 	for rows.Next() {
-		d, err := scanNotificationDelivery(rows)
+		d, err := s.scanNotificationDelivery(rows)
 		if err != nil {
 			return nil, err
 		}

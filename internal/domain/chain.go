@@ -124,6 +124,9 @@ func (c FindingChain) Validate() error {
 		if strings.TrimSpace(c.ApprovalID) == "" {
 			return fmt.Errorf("finding chain approval_id is required when verified")
 		}
+		if trimmed := strings.TrimSpace(c.VerificationRecordJSON); trimmed == "" || trimmed == "{}" {
+			return fmt.Errorf("finding chain verification_record_json is required when verified")
+		}
 	}
 	return nil
 }

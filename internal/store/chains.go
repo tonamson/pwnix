@@ -21,6 +21,11 @@ const findingChainCols = `id, engagement_id, run_id, title, status, chain_severi
 
 const findingChainStepCols = `id, chain_id, seq, finding_id, step_role, description, evidence_ref_json`
 
+// ErrFindingChainNotCandidate is returned when CreateFindingChain is called
+// with a non-candidate status. Verified/rejected chains must be created as
+// candidates and transitioned through UpdateFindingChainStatus.
+var ErrFindingChainNotCandidate = errors.New("finding chain must be created with candidate status")
+
 func (s *Store) normalizeFindingChainForCreate(c domain.FindingChain) domain.FindingChain {
 	if c.Status == "" {
 		c.Status = domain.FindingChainStatusCandidate
@@ -90,6 +95,13 @@ func getFindingChainQ(ctx context.Context, q queryRower, id string) (*domain.Fin
 
 func (s *Store) CreateFindingChain(ctx context.Context, c domain.FindingChain) error {
 	c = s.normalizeFindingChainForCreate(c)
+	if c.Status != domain.FindingChainStatusCandidate {
+		if !domain.ValidFindingChainStatus(c.Status) {
+			return fmt.Errorf("unknown finding chain status %q", c.Status)
+		}
+		return fmt.Errorf("%w: %w: finding chain %s must be created as candidate (got %s)",
+			ErrConflict, ErrFindingChainNotCandidate, c.ID, c.Status)
+	}
 	if err := c.Validate(); err != nil {
 		return err
 	}
@@ -150,11 +162,14 @@ func findingChainSeverityRank(sev domain.Severity) int {
 // UpdateFindingChainStatus updates status, chain_severity, verification record
 // and verification artifact/approval references. Transitions are fail-closed:
 // candidate may become verified or rejected, while verified and rejected are
-// terminal (same-status idempotent updates are allowed). A verified chain
-// requires an explicit verification artifact ID, approval ID and JSON object
-// verification record, and its severity may not be downgraded. Provided
-// engagement/run IDs must match the stored ownership. A missing row maps to
-// ErrNotFound and an illegal transition/ownership mismatch maps to ErrConflict.
+// terminal (same-status idempotent updates are allowed). Effective values for
+// omitted fields are taken from the stored chain; a verified chain requires a
+// non-empty verification artifact ID, approval ID and JSON object verification
+// record (never "{}") and its severity may not be downgraded. Explicit input
+// overrides stored fields, while omitted/empty values preserve them so required
+// verified fields can never be cleared. Provided engagement/run IDs must match
+// the stored ownership. A missing row maps to ErrNotFound and an illegal
+// transition/ownership mismatch maps to ErrConflict.
 func (s *Store) UpdateFindingChainStatus(ctx context.Context, c domain.FindingChain) error {
 	if err := validateNotifyStoreID("finding chain id", c.ID); err != nil {
 		return err
@@ -209,38 +224,41 @@ func (s *Store) UpdateFindingChainStatus(ctx context.Context, c domain.FindingCh
 
 		severity := c.ChainSeverity
 		if severity == "" {
-			if c.Status == domain.FindingChainStatusVerified {
-				return fmt.Errorf("finding chain chain_severity is required when verified")
-			}
 			severity = current.ChainSeverity
 		}
-		if c.Status == domain.FindingChainStatusVerified {
-			if strings.TrimSpace(c.VerificationArtifactID) == "" {
-				return fmt.Errorf("finding chain verification_artifact_id is required when verified")
-			}
-			if strings.TrimSpace(c.ApprovalID) == "" {
-				return fmt.Errorf("finding chain approval_id is required when verified")
-			}
-			if strings.TrimSpace(c.VerificationRecordJSON) == "" {
-				return fmt.Errorf("finding chain verification_record_json is required when verified")
-			}
-			if current.Status == domain.FindingChainStatusVerified &&
-				findingChainSeverityRank(severity) < findingChainSeverityRank(current.ChainSeverity) {
-				return fmt.Errorf("%w: finding chain %s verified severity cannot be downgraded", ErrConflict, c.ID)
-			}
+		if !severity.Valid() {
+			return fmt.Errorf("unknown finding chain severity %q", severity)
 		}
-
 		record := c.VerificationRecordJSON
 		if strings.TrimSpace(record) == "" {
 			record = current.VerificationRecordJSON
 		}
 		artifact := c.VerificationArtifactID
-		if artifact == "" {
+		if strings.TrimSpace(artifact) == "" {
 			artifact = current.VerificationArtifactID
 		}
 		approval := c.ApprovalID
-		if approval == "" {
+		if strings.TrimSpace(approval) == "" {
 			approval = current.ApprovalID
+		}
+		if c.Status == domain.FindingChainStatusVerified {
+			if strings.TrimSpace(artifact) == "" {
+				return fmt.Errorf("finding chain verification_artifact_id is required when verified")
+			}
+			if strings.TrimSpace(approval) == "" {
+				return fmt.Errorf("finding chain approval_id is required when verified")
+			}
+			trimmedRecord := strings.TrimSpace(record)
+			if trimmedRecord == "" || trimmedRecord == "{}" {
+				return fmt.Errorf("finding chain verification_record_json is required when verified")
+			}
+			if err := validateFindingJSONColumn("finding chain verification_record_json", record, "object"); err != nil {
+				return err
+			}
+			if current.Status == domain.FindingChainStatusVerified &&
+				findingChainSeverityRank(severity) < findingChainSeverityRank(current.ChainSeverity) {
+				return fmt.Errorf("%w: finding chain %s verified severity cannot be downgraded", ErrConflict, c.ID)
+			}
 		}
 		updatedAt := c.UpdatedAt
 		if updatedAt.IsZero() {

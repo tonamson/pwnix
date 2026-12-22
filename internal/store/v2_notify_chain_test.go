@@ -591,6 +591,196 @@ func TestNotifyValidationErrorsAndNoTokenLeakage(t *testing.T) {
 	require.NotContains(t, string(fullJSON), sentinel)
 }
 
+func TestNotifyDeliveryLastErrorRedactsTelegramTokenWithoutRedactor(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	now := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { return now }
+	ch := domain.NotificationChannel{
+		ID: "ch-redact", Name: "Redact", Kind: domain.NotificationChannelKindTelegram,
+		BotTokenEncrypted: []byte{1}, Enabled: true,
+	}
+	require.NoError(t, st.CreateNotificationChannel(ctx, ch))
+
+	botToken := "bot123456789:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi"
+	bareToken := "987654321:ZYXWVUTSRQPONMLKJIHGFEDCBA987654321"
+	rawErr := "send failed for " + botToken + " and " + bareToken + " retry"
+	d := domain.NotificationDelivery{
+		ID: "del-redact", ChannelID: ch.ID, DedupeKey: "redact-key",
+		EventKind: domain.NotificationEventNewFinding, ChatID: "111",
+		Status: domain.NotificationDeliveryStatusFailed, Attempts: 1, LastError: rawErr,
+	}
+	require.NoError(t, st.CreateNotificationDelivery(ctx, d))
+	gotList, err := st.ListNotificationDeliveriesByDedupe(ctx, ch.ID, "redact-key")
+	require.NoError(t, err)
+	require.Len(t, gotList, 1)
+	got := gotList[0]
+	require.NotContains(t, got.LastError, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+	require.NotContains(t, got.LastError, "ZYXWVUTSRQPONMLKJIHGFEDCBA987654321")
+	require.NotContains(t, got.LastError, "123456789:")
+	require.NotContains(t, got.LastError, "987654321:")
+	require.Contains(t, got.LastError, "[REDACTED]")
+	require.Contains(t, got.LastError, "retry")
+
+	// Update path redacts too.
+	upd := got
+	upd.LastError = "retry failed bot555555555:TOKENtokenTOKENtokenTOKENtokenTOKEN"
+	require.NoError(t, st.UpdateNotificationDelivery(ctx, upd))
+	gotList, err = st.ListNotificationDeliveriesByDedupe(ctx, ch.ID, "redact-key")
+	require.NoError(t, err)
+	require.Len(t, gotList, 1)
+	require.NotContains(t, gotList[0].LastError, "TOKENtoken")
+	require.NotContains(t, gotList[0].LastError, "555555555:")
+	require.Contains(t, gotList[0].LastError, "[REDACTED]")
+
+	// Raw DB check: no plaintext token pattern is persisted either.
+	var stored string
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT last_error FROM notification_deliveries WHERE id=?`, d.ID).Scan(&stored))
+	require.NotContains(t, stored, "TOKENtoken")
+	require.NotContains(t, stored, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi")
+	require.NotContains(t, stored, "987654321:")
+}
+
+func TestChainPartialVerifiedUpdateAndCreateCandidateOnly(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	now := time.Date(2026, 12, 22, 19, 0, 0, 0, time.UTC)
+	st.now = func() time.Time { return now }
+	engID := seedV2Engagement(t, st)
+
+	// Direct creation of verified/rejected chains is rejected; only candidate
+	// rows may be created and lifecycle changes go through Update.
+	directVerified := domain.FindingChain{
+		ID: "chain-direct-verified", EngagementID: engID, RunID: "run-1",
+		Title: "Direct verified", Status: domain.FindingChainStatusVerified,
+		ChainSeverity: domain.SeverityHigh, VerificationArtifactID: "art-1",
+		ApprovalID: "appr-1", VerificationRecordJSON: `{"approval_id":"appr-1"}`,
+	}
+	err := st.CreateFindingChain(ctx, directVerified)
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrFindingChainNotCandidate)
+	require.ErrorIs(t, err, ErrConflict)
+	_, err = st.GetFindingChain(ctx, directVerified.ID)
+	require.ErrorIs(t, err, ErrNotFound)
+
+	directRejected := domain.FindingChain{
+		ID: "chain-direct-rejected", EngagementID: engID, Title: "Direct rejected",
+		Status: domain.FindingChainStatusRejected,
+	}
+	err = st.CreateFindingChain(ctx, directRejected)
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrFindingChainNotCandidate)
+	require.ErrorIs(t, err, ErrConflict)
+	_, err = st.GetFindingChain(ctx, directRejected.ID)
+	require.ErrorIs(t, err, ErrNotFound)
+
+	chain := domain.FindingChain{
+		ID: "chain-partial", EngagementID: engID, RunID: "run-1",
+		Title: "Partial verified chain", ChainSeverity: domain.SeverityMedium,
+	}
+	require.NoError(t, st.CreateFindingChain(ctx, chain))
+
+	verifiedUpdate := domain.FindingChain{
+		ID: chain.ID, Status: domain.FindingChainStatusVerified, ChainSeverity: domain.SeverityHigh,
+		VerificationArtifactID: "art-1", ApprovalID: "appr-1",
+		VerificationRecordJSON: `{"approval_id":"appr-1","demonstrated_severity":"high"}`,
+		UpdatedAt:              now.Add(time.Minute),
+	}
+	require.NoError(t, st.UpdateFindingChainStatus(ctx, verifiedUpdate))
+	got, err := st.GetFindingChain(ctx, chain.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingChainStatusVerified, got.Status)
+	require.Equal(t, domain.SeverityHigh, got.ChainSeverity)
+	require.Equal(t, "art-1", got.VerificationArtifactID)
+	require.Equal(t, "appr-1", got.ApprovalID)
+	require.Equal(t, verifiedUpdate.VerificationRecordJSON, got.VerificationRecordJSON)
+	require.Equal(t, now.Add(time.Minute), got.UpdatedAt)
+
+	// Verified->verified partial severity upgrade uses stored evidence fields.
+	upgrade := domain.FindingChain{
+		ID: chain.ID, Status: domain.FindingChainStatusVerified,
+		ChainSeverity: domain.SeverityCritical, UpdatedAt: now.Add(2 * time.Minute),
+	}
+	require.NoError(t, st.UpdateFindingChainStatus(ctx, upgrade))
+	got, err = st.GetFindingChain(ctx, chain.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingChainStatusVerified, got.Status)
+	require.Equal(t, domain.SeverityCritical, got.ChainSeverity)
+	require.Equal(t, "art-1", got.VerificationArtifactID)
+	require.Equal(t, "appr-1", got.ApprovalID)
+	require.Equal(t, verifiedUpdate.VerificationRecordJSON, got.VerificationRecordJSON)
+	require.Equal(t, now.Add(2*time.Minute), got.UpdatedAt)
+
+	// Idempotent verified->verified with no optional fields preserves all
+	// stored verification fields.
+	idempotent := domain.FindingChain{
+		ID: chain.ID, Status: domain.FindingChainStatusVerified, UpdatedAt: now.Add(3 * time.Minute),
+	}
+	require.NoError(t, st.UpdateFindingChainStatus(ctx, idempotent))
+	got, err = st.GetFindingChain(ctx, chain.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.SeverityCritical, got.ChainSeverity)
+	require.Equal(t, "art-1", got.VerificationArtifactID)
+	require.Equal(t, "appr-1", got.ApprovalID)
+	require.Equal(t, verifiedUpdate.VerificationRecordJSON, got.VerificationRecordJSON)
+	require.Equal(t, now.Add(3*time.Minute), got.UpdatedAt)
+
+	// Empty fields preserve required verified fields; explicit empty/whitespace
+	// or "{}" cannot clear them.
+	preserve := domain.FindingChain{
+		ID: chain.ID, Status: domain.FindingChainStatusVerified,
+		VerificationArtifactID: "", ApprovalID: "", VerificationRecordJSON: "",
+		UpdatedAt: now.Add(4 * time.Minute),
+	}
+	require.NoError(t, st.UpdateFindingChainStatus(ctx, preserve))
+	require.Error(t, st.UpdateFindingChainStatus(ctx, domain.FindingChain{
+		ID: chain.ID, Status: domain.FindingChainStatusVerified, VerificationRecordJSON: "{}",
+	}))
+	require.Error(t, st.UpdateFindingChainStatus(ctx, domain.FindingChain{
+		ID: chain.ID, Status: domain.FindingChainStatusVerified, VerificationArtifactID: " ",
+	}))
+	require.Error(t, st.UpdateFindingChainStatus(ctx, domain.FindingChain{
+		ID: chain.ID, Status: domain.FindingChainStatusVerified, ApprovalID: " ",
+	}))
+	got, err = st.GetFindingChain(ctx, chain.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.SeverityCritical, got.ChainSeverity)
+	require.Equal(t, "art-1", got.VerificationArtifactID)
+	require.Equal(t, "appr-1", got.ApprovalID)
+	require.Equal(t, verifiedUpdate.VerificationRecordJSON, got.VerificationRecordJSON)
+
+	// Forged ownership/transitions and severity downgrade are denied.
+	require.ErrorIs(t, st.UpdateFindingChainStatus(ctx, domain.FindingChain{
+		ID: chain.ID, Status: domain.FindingChainStatusVerified,
+		EngagementID: "other-eng", ChainSeverity: domain.SeverityCritical,
+	}), ErrConflict)
+	require.ErrorIs(t, st.UpdateFindingChainStatus(ctx, domain.FindingChain{
+		ID: chain.ID, Status: domain.FindingChainStatusVerified,
+		RunID: "run-other", ChainSeverity: domain.SeverityCritical,
+	}), ErrConflict)
+	require.ErrorIs(t, st.UpdateFindingChainStatus(ctx, domain.FindingChain{
+		ID: chain.ID, Status: domain.FindingChainStatusVerified, ChainSeverity: domain.SeverityHigh,
+	}), ErrConflict)
+	require.ErrorIs(t, st.UpdateFindingChainStatus(ctx, domain.FindingChain{
+		ID: chain.ID, Status: domain.FindingChainStatusRejected,
+	}), ErrConflict)
+	require.ErrorIs(t, st.UpdateFindingChainStatus(ctx, domain.FindingChain{
+		ID: chain.ID, Status: domain.FindingChainStatusCandidate,
+	}), ErrConflict)
+
+	// Candidate->verified still requires effective evidence (default "{}"
+	// placeholder record is not sufficient).
+	chain2 := domain.FindingChain{ID: "chain-missing-evidence", EngagementID: engID, Title: "Missing evidence"}
+	require.NoError(t, st.CreateFindingChain(ctx, chain2))
+	require.Error(t, st.UpdateFindingChainStatus(ctx, domain.FindingChain{
+		ID: chain2.ID, Status: domain.FindingChainStatusVerified, ChainSeverity: domain.SeverityHigh,
+		VerificationArtifactID: "art", ApprovalID: "appr", VerificationRecordJSON: "{}",
+	}))
+	got2, err := st.GetFindingChain(ctx, chain2.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingChainStatusCandidate, got2.Status)
+}
+
 func TestChainOrderingAndDeliveryLimits(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t)

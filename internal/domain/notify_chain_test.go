@@ -119,6 +119,9 @@ func TestNotifyChainDomainEnumsAndMasking(t *testing.T) {
 	verified.ApprovalID = "appr-1"
 	verified.VerificationRecordJSON = `{"approval_id":"appr-1"}`
 	require.NoError(t, verified.Validate())
+	emptyRecord := verified
+	emptyRecord.VerificationRecordJSON = "{}"
+	require.Error(t, emptyRecord.Validate())
 
 	step := FindingChainStep{ID: "step-1", ChainID: "chain-1", Seq: 1, FindingID: "f-1"}
 	require.NoError(t, step.Validate())
