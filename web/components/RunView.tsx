@@ -4,6 +4,8 @@ import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import ApprovalList from '@/components/ApprovalList';
 import AttackTimeline from '@/components/AttackTimeline';
+import ChainGraph from '@/components/ChainGraph';
+import ChainList from '@/components/ChainList';
 import GraphView from '@/components/GraphView';
 import SafeMarkdown from '@/components/SafeMarkdown';
 import {Link} from '@/i18n/navigation';
@@ -29,12 +31,15 @@ import {
   listApprovals,
   listCaseItems,
   listGraphSnapshots,
+  listRunChains,
   listRunEdges,
+  listRunFindings,
   listRunNodes,
   pauseRun,
   resumeRun,
   stopRun,
 } from '@/lib/api';
+import {safeChainsForScope} from '@/lib/chainsUi.mjs';
 import {formatDateTimeLocal, formatTokens, humanizeEnum, statusTone} from '@/lib/format';
 import {
   EVENT_ACTOR_LABEL_KEYS,
@@ -60,6 +65,8 @@ import type {
   Approval,
   CaseItem,
   EventRecord,
+  Finding,
+  FindingChainWithSteps,
   GraphSnapshot,
   Node,
   NodeEdge,
@@ -79,6 +86,15 @@ const CASE_KIND_TONES: Record<string, BadgeTone> = {
   question: 'info',
   note: 'neutral',
 };
+
+function queryParam(name: string): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    return new URLSearchParams(window.location.search).get(name) ?? '';
+  } catch {
+    return '';
+  }
+}
 
 function trustTone(trust: string): BadgeTone {
   if (trust === 'verified') return 'success';
@@ -112,6 +128,7 @@ function DetailItem({label, children}: {label: string; children: React.ReactNode
 export default function RunView({runId}: RunViewProps) {
   const t = useTranslations('Runs');
   const tEvents = useTranslations('Events');
+  const tChains = useTranslations('Chains');
   const locale = useLocale();
   const {token, ready} = useToken();
   const {toast} = useToast();
@@ -123,6 +140,9 @@ export default function RunView({runId}: RunViewProps) {
   const [snapshots, setSnapshots] = useState<GraphSnapshot[]>([]);
   const [report, setReport] = useState<CaseItem | null>(null);
   const [runApprovals, setRunApprovals] = useState<Approval[]>([]);
+  const [chains, setChains] = useState<FindingChainWithSteps[]>([]);
+  const [runFindings, setRunFindings] = useState<Finding[]>([]);
+  const [selectedChainId, setSelectedChainId] = useState<string | null>(null);
   const [events, setEvents] = useState<EventRecord[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
@@ -234,13 +254,24 @@ export default function RunView({runId}: RunViewProps) {
         setLoading(true);
       }
       try {
-        const [runData, nodeList, edgeList, caseList, snapshotList, approvals] = await Promise.all([
+        const [
+          runData,
+          nodeList,
+          edgeList,
+          caseList,
+          snapshotList,
+          approvals,
+          chainList,
+          findingList,
+        ] = await Promise.all([
           getRun(runId, {signal}),
           listRunNodes(runId, {signal}),
           listRunEdges(runId, {signal}),
           listCaseItems(runId, {signal}),
           listGraphSnapshots(runId, {signal}),
           listApprovals('pending', {signal}),
+          listRunChains(runId, {signal}).catch(() => []),
+          listRunFindings(runId, {signal}).catch(() => []),
         ]);
         if (signal.aborted || requestId !== refreshSeqRef.current) return;
         setRun(runData);
@@ -249,6 +280,8 @@ export default function RunView({runId}: RunViewProps) {
         setCaseItems(caseList);
         setSnapshots(snapshotList);
         setRunApprovals(approvals.filter((approval) => approval.run_id === runId));
+        setChains(Array.isArray(chainList) ? chainList : []);
+        setRunFindings(Array.isArray(findingList) ? findingList : []);
         setReport(pickReportFromCaseItems(caseList));
         setLoadError('');
       } catch (err) {
@@ -267,6 +300,17 @@ export default function RunView({runId}: RunViewProps) {
 
   useEffect(() => {
     if (!ready) return;
+    const sync = () => {
+      const fromQuery = queryParam('chain').trim();
+      setSelectedChainId(fromQuery === '' ? null : fromQuery);
+    };
+    sync();
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
+  }, [ready, token, runId]);
+
+  useEffect(() => {
+    if (!ready) return;
     if (!token) {
       refreshControllerRef.current?.abort();
       refreshControllerRef.current = null;
@@ -278,6 +322,9 @@ export default function RunView({runId}: RunViewProps) {
       setSnapshots([]);
       setReport(null);
       setRunApprovals([]);
+      setChains([]);
+      setRunFindings([]);
+      setSelectedChainId(null);
       setEvents([]);
       loadingRef.current = false;
       setLoading(false);
@@ -404,6 +451,31 @@ export default function RunView({runId}: RunViewProps) {
     () => nodes.find((node) => node.id === selectedNodeId) ?? null,
     [nodes, selectedNodeId],
   );
+  const safeChains = useMemo(
+    () =>
+      safeChainsForScope(chains, runFindings, {
+        engagementId: run?.engagement_id ?? '',
+        runId,
+      }),
+    [chains, runFindings, run?.engagement_id, runId],
+  );
+  const selectedChain = useMemo(
+    () => safeChains.find((chain) => chain.id === selectedChainId) ?? null,
+    [safeChains, selectedChainId],
+  );
+
+  function selectChain(chainId: string | null) {
+    setSelectedChainId(chainId);
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    if (chainId) params.set('chain', chainId);
+    else params.delete('chain');
+    const query = params.toString();
+    const next = `${window.location.pathname}${query ? `?${query}` : ''}`;
+    if (`${window.location.pathname}${window.location.search}` !== next) {
+      window.history.replaceState(null, '', next);
+    }
+  }
   const caseGroups = useMemo(() => groupCaseItems(caseItems), [caseItems]);
   const sortedSnapshots = useMemo(
     () => [...snapshots].sort((a, b) => b.seq - a.seq),
@@ -1027,6 +1099,36 @@ export default function RunView({runId}: RunViewProps) {
           )}
         </CardContent>
       </Card>
+
+      {safeChains.length > 0 ? (
+        <Card data-testid="run-chains-card">
+          <CardHeader>
+            <CardTitle>{tChains('title')}</CardTitle>
+            <p className="text-sm text-muted">{tChains('subtitle')}</p>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <ChainList
+              chains={safeChains}
+              findings={runFindings}
+              engagementId={run.engagement_id}
+              runId={runId}
+              selectedChainId={selectedChain?.id ?? null}
+              onSelectChain={(chainId) => {
+                selectChain(chainId === selectedChainId ? null : chainId);
+              }}
+              onChanged={() => loadAll(false)}
+            />
+            {selectedChain ? (
+              <ChainGraph
+                chain={selectedChain}
+                findings={runFindings}
+                engagementId={run.engagement_id}
+                runId={runId}
+              />
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
 
       <Card>
         <CardHeader>

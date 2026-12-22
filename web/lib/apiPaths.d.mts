@@ -50,6 +50,10 @@ export type CampaignCoverageQuery = {
   run_id?: string;
 };
 
+export type NotificationDeliveriesQuery = {
+  limit?: number | string;
+};
+
 export type ReportsListQuery = {
   engagement_id?: string;
   limit?: number | string;
@@ -303,6 +307,14 @@ export type ApiPaths = {
   runCleanup: (runId: string) => string;
   oastSettings: () => string;
   trainingCaptureSettings: () => string;
+  notificationSettings: () => string;
+  notificationChannel: (id: string) => string;
+  notificationChannelTest: (id: string) => string;
+  notificationDeliveries: (id: string, params?: NotificationDeliveriesQuery) => string;
+  runChains: (runId: string) => string;
+  findingChains: (findingId: string) => string;
+  chainVerify: (id: string) => string;
+  chainReject: (id: string) => string;
   cveResearchSettings: () => string;
   cveResearchCuratorSettings: () => string;
   cveResearchProviders: () => string;

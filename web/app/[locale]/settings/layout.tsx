@@ -65,6 +65,13 @@ const TABS: SettingsTab[] = [
     matches: (pathname) =>
       pathname === '/settings/crypto' || pathname.startsWith('/settings/crypto/'),
   },
+  {
+    href: '/settings/notifications',
+    labelKey: 'tabNotifications',
+    matches: (pathname) =>
+      pathname === '/settings/notifications' ||
+      pathname.startsWith('/settings/notifications/'),
+  },
 ];
 
 function isSettingsTabActive(pathname: string, tab: SettingsTab): boolean {

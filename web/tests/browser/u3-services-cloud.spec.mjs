@@ -567,6 +567,8 @@ test.describe('V2 U3 sessions/C2, cloud resources and cleanup UI', () => {
       if (method === 'GET' && path === '/api/v1/runs/run-1/edges') return json(route, {data: []});
       if (method === 'GET' && path === '/api/v1/runs/run-1/case-items') return json(route, {data: []});
       if (method === 'GET' && path === '/api/v1/runs/run-1/graph-snapshots') return json(route, {data: []});
+      if (method === 'GET' && path === '/api/v1/runs/run-1/chains') return json(route, {data: []});
+      if (method === 'GET' && path === '/api/v1/runs/run-1/findings') return json(route, {data: []});
       if (method === 'GET' && path === '/api/v1/approvals') return json(route, {data: []});
       if (method === 'GET' && path === '/api/v1/runs/run-1/events') {
         return route.fulfill({status: 200, contentType: 'text/event-stream', body: ': heartbeat\n\n'});

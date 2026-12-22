@@ -250,7 +250,9 @@ async function mockApi(page: Page) {
       path.endsWith('/nodes') ||
       path.endsWith('/edges') ||
       path.endsWith('/case-items') ||
-      path.endsWith('/graph-snapshots')
+      path.endsWith('/graph-snapshots') ||
+      path.endsWith('/chains') ||
+      path.endsWith('/findings')
     ) {
       await route.fulfill({status: 200, contentType: 'application/json', body: '{"data":[]}'});
       return;
