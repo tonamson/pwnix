@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -29,6 +30,7 @@ import (
 	"pwnix/internal/dind"
 	"pwnix/internal/domain"
 	"pwnix/internal/intel"
+	oastclient "pwnix/internal/oast"
 	"pwnix/internal/policy"
 	"pwnix/internal/runtime"
 	"pwnix/internal/secrets"
@@ -75,6 +77,11 @@ const (
 	OASTPollHTTPTimeout = 15 * time.Second
 	// MaxOASTPollInteractions bounds interactions parsed from one poll.
 	MaxOASTPollInteractions = 100
+	// OASTSecretDir is the anonymous-volume mount used to stage the listener's
+	// transient config file (token is never placed in args/env/labels).
+	OASTSecretDir = "/run/oast"
+	// OASTConfigPath is the in-container interactsh-server config path.
+	OASTConfigPath = OASTSecretDir + "/interactsh.yaml"
 )
 
 var (
@@ -148,14 +155,18 @@ type OASTRequest struct {
 
 // OASTConfig is the runtime configuration for the OAST adapter.
 type OASTConfig struct {
-	Enabled       bool
-	ImageRef      string
-	Domain        string
-	CallbackMode  string
-	PollInterval  time.Duration
-	DefaultTTL    time.Duration
-	MaxTTL        time.Duration
-	ServerBaseURL string // fixed internal API URL for polling (SSRF-safe)
+	Enabled      bool
+	ImageRef     string
+	Domain       string
+	CallbackMode string
+	// PollInterval is the bounded engine poll-job cadence (validated/normalized
+	// 1s..5m; Poll itself does not sleep or loop on this interval).
+	PollInterval time.Duration
+	DefaultTTL   time.Duration
+	MaxTTL       time.Duration
+	// ServerBaseURL is the fixed operator-configured internal interactsh API
+	// URL (required for the built-in provider; SSRF-safe validation applies).
+	ServerBaseURL string
 }
 
 // OASTAdapter implements approval-gated OAST listener lifecycle, bounded
@@ -177,6 +188,19 @@ type OASTAdapter struct {
 	// provider stages the pinned listener on internal oast-net with zero host
 	// port bindings.
 	Provider OASTProvider
+
+	oastMu       sync.Mutex
+	oastProtocol map[string]*oastclient.ProtocolSession
+}
+
+// SandboxServiceFile is one transient secret/config file staged into the
+// listener's anonymous /run/oast volume (mode 0400/0444, uid/gid 65532). The
+// content is excluded from JSON/log representations and never persisted in
+// artifacts or events.
+type SandboxServiceFile struct {
+	Path    string `json:"path"`
+	Content []byte `json:"-"`
+	Mode    int64  `json:"mode,omitempty"`
 }
 
 // SandboxServiceRequest describes one long-running hardened service container
@@ -193,6 +217,7 @@ type SandboxServiceRequest struct {
 	Args         []string
 	TTL          time.Duration
 	Labels       map[string]string
+	SecretFiles  []SandboxServiceFile
 }
 
 // SandboxServiceRef identifies a started service container. ContainerName is
@@ -349,6 +374,19 @@ func (s *OASTAdapter) validateStartConfig(ctx context.Context, engagementID, run
 	if err := domain.ValidateOASTDomain(cfg.Domain); err != nil {
 		return cfg, s.oastConfigError(ctx, engagementID, runID, "oast_domain_invalid")
 	}
+	// Fixed polling/registration URL is validated before availability probes,
+	// approvals, caps or container creation. The built-in provider requires it.
+	if strings.TrimSpace(cfg.ServerBaseURL) == "" {
+		if s.Provider == nil {
+			return cfg, s.oastConfigError(ctx, engagementID, runID, "oast_server_url_missing")
+		}
+	} else {
+		normalized, verr := validateOASTServerBaseURL(cfg.ServerBaseURL)
+		if verr != nil {
+			return cfg, s.oastConfigError(ctx, engagementID, runID, "oast_server_url_invalid")
+		}
+		cfg.ServerBaseURL = normalized
+	}
 	imageRef := strings.TrimSpace(cfg.ImageRef)
 	if imageRef == "" {
 		return cfg, s.oastToolError(ctx, engagementID, runID, "oast_image_unset", nil)
@@ -370,6 +408,23 @@ func (s *OASTAdapter) validateStartConfig(ctx context.Context, engagementID, run
 	}
 	cfg.ImageRef = imageRef
 	return cfg, nil
+}
+
+func (s *OASTAdapter) validateRunScope(ctx context.Context, engagementID, runID string) error {
+	if runID == "" {
+		return nil
+	}
+	run, err := s.Store.GetRun(ctx, runID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("%w: run not found in engagement", ErrScopeDenied)
+		}
+		return err
+	}
+	if run == nil || run.EngagementID != engagementID {
+		return fmt.Errorf("%w: run does not belong to engagement", ErrScopeDenied)
+	}
+	return nil
 }
 
 type oastApprovalBinding struct {
@@ -713,11 +768,94 @@ func (s *OASTAdapter) releaseOASTCaps(ctx context.Context, engagementID, runID s
 	s.releaseOASTCap(ctx, engagementID, runID, domain.CapMetricActions)
 }
 
+func (s *OASTAdapter) storeOASTProtocol(sessionID string, ps *oastclient.ProtocolSession) {
+	if s == nil || sessionID == "" || ps == nil {
+		return
+	}
+	s.oastMu.Lock()
+	defer s.oastMu.Unlock()
+	if s.oastProtocol == nil {
+		s.oastProtocol = map[string]*oastclient.ProtocolSession{}
+	}
+	s.oastProtocol[sessionID] = ps
+}
+
+func (s *OASTAdapter) loadOASTProtocol(sessionID string) (*oastclient.ProtocolSession, bool) {
+	if s == nil || sessionID == "" {
+		return nil, false
+	}
+	s.oastMu.Lock()
+	defer s.oastMu.Unlock()
+	ps, ok := s.oastProtocol[sessionID]
+	return ps, ok
+}
+
+func (s *OASTAdapter) deleteOASTProtocol(sessionID string) {
+	if s == nil || sessionID == "" {
+		return
+	}
+	s.oastMu.Lock()
+	defer s.oastMu.Unlock()
+	delete(s.oastProtocol, sessionID)
+}
+
 func (s *OASTAdapter) oastProvider() OASTProvider {
 	if s != nil && s.Provider != nil {
 		return s.Provider
 	}
 	return &interactshOASTProvider{adapter: s}
+}
+
+// evaluateOASTPolicy applies both the oauth_listener research action class and
+// the default mapped c2_listener approval class fail-closed: any deny wins,
+// and explicit c2_listener step-up/deny rules override an oast_listener
+// auto_allow campaign rule. The default c2_listener step-up-class floor does
+// not force approval when no c2_listener rule matches and an oast_listener
+// auto_allow rule explicitly allows the lab action.
+func (s *OASTAdapter) evaluateOASTPolicy(ctx context.Context, engagementID string) (policy.DecisionV2, bool, error) {
+	oastDecision, err := s.Approvals.Evaluate(ctx, engagementID, "oast_listener", "high", "")
+	if err != nil {
+		return policy.DecisionV2{}, false, err
+	}
+	c2Decision, err := s.Approvals.Evaluate(ctx, engagementID, "c2_listener", "high", "")
+	if err != nil {
+		return policy.DecisionV2{}, false, err
+	}
+	if oastDecision.Decision == policy.DecisionDeny {
+		return oastDecision, false, fmt.Errorf("%w: %s", ErrScopeOrPolicyDenied, sanitizeResearchEventLabel(oastDecision.Reason, 200))
+	}
+	if c2Decision.Decision == policy.DecisionDeny {
+		return c2Decision, false, fmt.Errorf("%w: %s", ErrScopeOrPolicyDenied, sanitizeResearchEventLabel(c2Decision.Reason, 200))
+	}
+	needApproval := false
+	switch oastDecision.Decision {
+	case policy.DecisionAutoAllow:
+	case policy.DecisionStepUp:
+		needApproval = true
+	default:
+		return policy.DecisionV2{}, false, fmt.Errorf("%w: %s", ErrScopeOrPolicyDenied, sanitizeResearchEventLabel(oastDecision.Reason, 200))
+	}
+	// An explicit c2_listener step_up campaign rule (RuleID non-empty) always
+	// requires step-up even when oast_listener is auto-allowed. A bare default
+	// c2_listener step-up-class result (no matching rule) preserves the
+	// documented lab oast_listener auto_allow behavior.
+	if c2Decision.Decision == policy.DecisionStepUp && c2Decision.RuleID != "" {
+		needApproval = true
+	}
+	return oastDecision, needApproval, nil
+}
+
+func addOASTStepUpApprovalClass(err error) error {
+	var step *StepUpRequiredError
+	if errors.As(err, &step) && step != nil {
+		for _, class := range step.RequiredClasses {
+			if class == "c2_listener" {
+				return err
+			}
+		}
+		step.RequiredClasses = append(step.RequiredClasses, "c2_listener")
+	}
+	return err
 }
 
 // CreateSession validates OAST configuration/domain/availability, evaluates
@@ -750,6 +888,9 @@ func (s *OASTAdapter) CreateSession(ctx context.Context, req OASTRequest) (*doma
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := s.validateRunScope(ctx, engID, runID); err != nil {
+		return nil, nil, err
+	}
 	if s.Approvals == nil || s.Caps == nil {
 		return nil, nil, errors.New("research: oast approvals/caps are not configured")
 	}
@@ -759,18 +900,11 @@ func (s *OASTAdapter) CreateSession(ctx context.Context, req OASTRequest) (*doma
 	}
 	plannedSessionID := uuid.NewString()
 
-	decision, err := s.Approvals.Evaluate(ctx, engID, "oast_listener", "high", "")
+	decision, needApproval, err := s.evaluateOASTPolicy(ctx, engID)
 	if err != nil {
 		return nil, nil, err
 	}
-	needApproval := false
-	switch decision.Decision {
-	case policy.DecisionAutoAllow:
-	case policy.DecisionStepUp:
-		needApproval = true
-	default:
-		return nil, nil, fmt.Errorf("%w: %s", ErrScopeOrPolicyDenied, sanitizeResearchEventLabel(decision.Reason, 200))
-	}
+	_ = decision
 	ttlSeconds := int(ttl / time.Second)
 	payload := oastApprovalBinding{
 		EngagementID: engID,
@@ -802,7 +936,7 @@ func (s *OASTAdapter) CreateSession(ctx context.Context, req OASTRequest) (*doma
 	if needApproval {
 		consumed, err := s.Approvals.RequireOrConsume(ctx, actionReq, approvalID, approvalHash, "operator", "oast_session:"+plannedSessionID)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, addOASTStepUpApprovalClass(err)
 		}
 		if consumed != nil {
 			approvalID = consumed.ID
@@ -845,10 +979,7 @@ func (s *OASTAdapter) CreateSession(ctx context.Context, req OASTRequest) (*doma
 		return nil, nil, err
 	}
 	now := s.nowUTC()
-	corrLabel := ""
-	if u, perr := url.Parse(endpoint.CorrelationDomain); perr == nil {
-		corrLabel = oastOpaqueLabel(strings.TrimSuffix(u.Hostname(), "."+strings.ToLower(cfg.Domain)), 128)
-	}
+	corrLabel := oastCorrelationHandleFromDomain(endpoint.CorrelationDomain, cfg.Domain)
 	session := &domain.OASTSession{
 		ID:                endpoint.SessionID,
 		EngagementID:      engID,
@@ -890,6 +1021,19 @@ func (s *OASTAdapter) CreateSession(ctx context.Context, req OASTRequest) (*doma
 		saved = session
 	}
 	return saved, &endpoint, nil
+}
+
+func oastCorrelationHandleFromDomain(corrDomain, cfgDomain string) string {
+	u, err := url.Parse(corrDomain)
+	if err != nil {
+		return ""
+	}
+	label := oastOpaqueLabel(strings.TrimSuffix(u.Hostname(), "."+strings.ToLower(cfgDomain)), 128)
+	if len(label) >= oastclient.ProtocolCorrelationLength &&
+		oastclient.ValidProtocolCorrelationID(label[:oastclient.ProtocolCorrelationLength]) {
+		return label[:oastclient.ProtocolCorrelationLength]
+	}
+	return label
 }
 
 func sanitizeOASTProviderError(err error) error {
@@ -955,6 +1099,11 @@ func (s *OASTAdapter) matchOASTCorrelation(ctx context.Context, session *domain.
 	}
 	var exps []domain.Experiment
 	if session.RunID != "" {
+		run, err := s.Store.GetRun(ctx, session.RunID)
+		if err != nil || run == nil || run.EngagementID != session.EngagementID {
+			// Never correlate across engagement boundaries.
+			return "", ""
+		}
 		if list, err := s.Store.ListExperimentsByRun(ctx, session.RunID); err == nil {
 			exps = list
 		}
@@ -1100,15 +1249,19 @@ func (s *OASTAdapter) Poll(ctx context.Context, sessionID string) ([]domain.OAST
 		rawReq := sanitizeOASTRawBytes(raw.RawRequest, redactor)
 		rawResp := sanitizeOASTRawBytes(raw.RawResponse, redactor)
 		receivedAt := raw.ReceivedAt.UTC()
-		if receivedAt.IsZero() {
-			receivedAt = now
+		receivedAtText := ""
+		if !receivedAt.IsZero() {
+			receivedAtText = receivedAt.Format(time.RFC3339Nano)
 		}
+		// Missing timestamps use a deterministic empty value in the hashed
+		// payload so repeated timestamp-less polls dedupe by raw sha256
+		// instead of minting a new artifact on every poll.
 		payloadBytes, err := json.Marshal(oastRawArtifactPayload{
 			Untrusted:     true,
 			Protocol:      protocol,
 			CorrelationID: correlationID,
 			RemoteAddr:    remoteAddr,
-			ReceivedAt:    receivedAt.Format(time.RFC3339Nano),
+			ReceivedAt:    receivedAtText,
 			RawRequest:    string(rawReq),
 			RawResponse:   string(rawResp),
 		})
@@ -1141,7 +1294,7 @@ func (s *OASTAdapter) Poll(ctx context.Context, sessionID string) ([]domain.OAST
 			"protocol":       protocol,
 			"raw_sha256":     rawSHA,
 			"artifact_id":    artifact.ID,
-			"received_at":    receivedAt.Format(time.RFC3339Nano),
+			"received_at":    receivedAtText,
 		})
 		ev := domain.Evidence{
 			ID:             evidenceID,
@@ -1317,6 +1470,36 @@ func (p *interactshOASTProvider) runner() (SandboxServiceRunner, error) {
 	return sr, nil
 }
 
+func oastInteractshServerArgs(domainName string) []string {
+	// Pinned interactsh-server v1.4.1 flags: high unprivileged ports,
+	// non-routable IP placeholder (avoids startup public-IP network lookup),
+	// internal-only bind, ACME/update checks disabled, and config file mounted
+	// from the anonymous secret volume. The token itself is never in argv.
+	return []string{
+		"-config", OASTConfigPath,
+		"-domain", domainName,
+		"-ip", "127.0.0.1",
+		"-listen-ip", "0.0.0.0",
+		"-dns-port", "5353",
+		"-http-port", "8080",
+		"-https-port", "8443",
+		"-smtp-port", "2525",
+		"-smtps-port", "5870",
+		"-smtp-autotls-port", "4650",
+		"-ldap-port", "1389",
+		"-skip-acme",
+		"-disable-update-check",
+		"-no-eviction",
+	}
+}
+
+func oastServerTokenConfigYAML(token string) []byte {
+	// goflags config YAML accepts top-level long-flag keys. Token is the only
+	// secret; it is uploaded into the anonymous /run/oast config volume with
+	// mode 0400 owned by 65532 and removed with the container volume.
+	return []byte("token: \"" + token + "\"\n")
+}
+
 func (p *interactshOASTProvider) Start(ctx context.Context, req StartRequest) (Endpoint, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -1332,6 +1515,10 @@ func (p *interactshOASTProvider) Start(ctx context.Context, req StartRequest) (E
 	if err := validateSandboxImageRef(cfg.ImageRef); err != nil {
 		return Endpoint{}, err
 	}
+	baseURL, err := validateOASTServerBaseURL(cfg.ServerBaseURL)
+	if err != nil {
+		return Endpoint{}, fmt.Errorf("%w: invalid oast server base url", ErrOASTNotConfigured)
+	}
 	sr, err := p.runner()
 	if err != nil {
 		return Endpoint{}, err
@@ -1341,13 +1528,19 @@ func (p *interactshOASTProvider) Start(ctx context.Context, req StartRequest) (E
 	if sessionID == "" {
 		sessionID = uuid.NewString()
 	}
-	correlationID := domain.GenerateCorrelationID(sessionID)
-	correlationDomain := "https://" + correlationID + "." + cfg.Domain
+	token := strings.TrimSpace(startCtx.Token)
+	if token == "" {
+		return Endpoint{}, fmt.Errorf("%w: oast auth token unavailable for listener", ErrOASTAuthFailed)
+	}
+	protocol, err := oastclient.NewProtocolSession()
+	if err != nil {
+		return Endpoint{}, fmt.Errorf("%w: oast protocol session unavailable", ErrToolUnavailable)
+	}
+	correlationDomain := "https://" + protocol.CallbackHost(cfg.Domain)
 	ttl, err := normalizeOASTTTL(req.TTL, cfg)
 	if err != nil {
 		return Endpoint{}, err
 	}
-	args := []string{"interactsh-server", "-listen", "0.0.0.0:8080", "-domain", cfg.Domain}
 	labels := map[string]string{
 		"research.kind":          "oast_listener",
 		"research.session_id":    sessionID,
@@ -1361,68 +1554,73 @@ func (p *interactshOASTProvider) Start(ctx context.Context, req StartRequest) (E
 		Kind:         "oast_listener",
 		ImageRef:     cfg.ImageRef,
 		NetworkName:  OASTNetworkName,
-		Args:         args,
+		Args:         oastInteractshServerArgs(cfg.Domain),
 		TTL:          ttl,
 		Labels:       labels,
+		SecretFiles: []SandboxServiceFile{{
+			Path:    "interactsh.yaml",
+			Content: oastServerTokenConfigYAML(token),
+			Mode:    0o400,
+		}},
 	})
 	if err != nil {
+		p.adapter.deleteOASTProtocol(sessionID)
 		return Endpoint{}, sanitizeOASTProviderError(err)
 	}
-	baseURL := ""
-	if strings.TrimSpace(cfg.ServerBaseURL) != "" {
-		normalized, verr := validateOASTServerBaseURL(cfg.ServerBaseURL)
-		if verr != nil {
-			_ = sr.StopService(ctx, ref)
-			return Endpoint{}, fmt.Errorf("%w: invalid oast server base url", ErrOASTNotConfigured)
-		}
-		baseURL = normalized
-		if err := p.registerCorrelation(ctx, baseURL, startCtx.Token, sessionID, correlationID, correlationDomain); err != nil {
-			_ = sr.StopService(ctx, ref)
-			return Endpoint{}, err
-		}
+	if err := p.registerProtocol(ctx, baseURL, token, protocol); err != nil {
+		_ = sr.StopService(ctx, ref)
+		p.adapter.deleteOASTProtocol(sessionID)
+		return Endpoint{}, err
 	}
-	internalURL := baseURL
-	if internalURL == "" {
-		internalURL = "http://" + oastContainerName(sessionID) + ":8080"
-	}
-	return Endpoint{SessionID: sessionID, CorrelationDomain: correlationDomain, URL: internalURL}, nil
+	p.adapter.storeOASTProtocol(sessionID, protocol)
+	return Endpoint{SessionID: sessionID, CorrelationDomain: correlationDomain, URL: baseURL}, nil
 }
 
-func (p *interactshOASTProvider) registerCorrelation(ctx context.Context, baseURL, token, sessionID, correlationID, correlationDomain string) error {
-	if strings.TrimSpace(token) == "" {
-		return fmt.Errorf("%w: oast auth token unavailable for registration", ErrOASTAuthFailed)
+func (p *interactshOASTProvider) registerProtocol(ctx context.Context, baseURL, token string, protocol *oastclient.ProtocolSession) error {
+	if protocol == nil {
+		return fmt.Errorf("%w: oast protocol session unavailable", ErrToolUnavailable)
 	}
-	body, err := json.Marshal(map[string]string{
-		"correlation_id":     correlationID,
-		"correlation_domain": correlationDomain,
-		"session_id":         sessionID,
-	})
+	body, err := protocol.RegisterJSON()
 	if err != nil {
-		return errors.New("research: encode oast callback registration failed")
+		return fmt.Errorf("%w: oast callback registration encode failed", ErrToolUnavailable)
 	}
-	requestCtx, cancel := context.WithTimeout(ctx, OASTPollHTTPTimeout)
-	defer cancel()
-	req, err := http.NewRequestWithContext(requestCtx, http.MethodPost, baseURL+"/register", bytes.NewReader(body))
+	client, err := newOASTHTTPClientForBase(baseURL)
 	if err != nil {
-		return errors.New("research: create oast callback registration request failed")
+		return fmt.Errorf("%w: oast callback registration client unavailable", ErrOASTNotConfigured)
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Authorization", token)
-	client := newOASTHTTPClient()
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("%w: oast callback registration request failed", ErrToolUnavailable)
-	}
-	defer resp.Body.Close()
-	_, _ = io.CopyN(io.Discard, resp.Body, 64<<10)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return fmt.Errorf("%w: oast callback registration rejected (http %d)", ErrOASTAuthFailed, resp.StatusCode)
+	var lastErr error
+	for attempt := 0; attempt < 20; attempt++ {
+		respBody, status, reqErr := oastProtocolHTTPRequest(ctx, client, http.MethodPost, baseURL, "/register", nil, body, token)
+		if reqErr != nil {
+			if errors.Is(reqErr, ErrOASTResponseTooLarge) {
+				return reqErr
+			}
+			lastErr = fmt.Errorf("%w: oast callback registration request failed", ErrToolUnavailable)
+			if attempt == 19 {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return fmt.Errorf("%w: oast callback registration request failed", ErrToolUnavailable)
+			case <-time.After(100 * time.Millisecond):
+			}
+			continue
 		}
-		return fmt.Errorf("%w: oast callback registration failed (http %d)", ErrToolUnavailable, resp.StatusCode)
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return fmt.Errorf("%w: oast callback registration rejected (http %d)", ErrOASTAuthFailed, status)
+		}
+		if status < 200 || status >= 300 {
+			return fmt.Errorf("%w: oast callback registration failed (http %d)", ErrToolUnavailable, status)
+		}
+		if err := oastclient.ValidateProtocolRegisterResponse(respBody); err != nil {
+			return fmt.Errorf("%w: oast callback registration response rejected", ErrToolUnavailable)
+		}
+		return nil
 	}
-	return nil
+	if lastErr == nil {
+		lastErr = fmt.Errorf("%w: oast callback registration failed", ErrToolUnavailable)
+	}
+	return lastErr
 }
 
 func (p *interactshOASTProvider) Poll(ctx context.Context, sessionID string) ([]Interaction, error) {
@@ -1452,53 +1650,64 @@ func (p *interactshOASTProvider) Poll(ctx context.Context, sessionID string) ([]
 	if err != nil {
 		return nil, fmt.Errorf("%w: oast server base url unavailable", ErrOASTNotConfigured)
 	}
-	requestCtx := ctx
-	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > OASTPollHTTPTimeout {
-		var cancel context.CancelFunc
-		requestCtx, cancel = context.WithTimeout(ctx, OASTPollHTTPTimeout)
-		defer cancel()
+	protocol, ok := s.loadOASTProtocol(sessionID)
+	if !ok || protocol == nil {
+		return nil, fmt.Errorf("%w: oast protocol state unavailable", ErrOASTNotConfigured)
 	}
-	queryID := strings.TrimSpace(session.ClientID)
-	if queryID == "" {
-		queryID = session.ID
-	}
-	pollURL := baseURL + "/poll?id=" + url.QueryEscape(queryID)
-	req, err := http.NewRequestWithContext(requestCtx, http.MethodGet, pollURL, nil)
+	client, err := newOASTHTTPClientForBase(baseURL)
 	if err != nil {
-		return nil, errors.New("research: create oast poll request failed")
+		return nil, fmt.Errorf("%w: oast poll client unavailable", ErrOASTNotConfigured)
 	}
-	req.Header.Set("Authorization", string(tokenBytes))
-	req.Header.Set("Accept", "application/json")
-	client := newOASTHTTPClient()
-	resp, err := client.Do(req)
-	if err != nil {
-		if errors.Is(requestCtx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("%w: oast poll request timed out", ErrToolUnavailable)
+	respBody, status, reqErr := oastProtocolHTTPRequest(ctx, client, http.MethodGet, baseURL, "/poll", protocol.PollQuery(), nil, string(tokenBytes))
+	if reqErr != nil {
+		if errors.Is(reqErr, ErrOASTResponseTooLarge) {
+			return nil, reqErr
 		}
 		return nil, fmt.Errorf("%w: oast poll request failed", ErrToolUnavailable)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		_, _ = io.CopyN(io.Discard, resp.Body, 4096)
-		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return nil, fmt.Errorf("%w: poll rejected (http %d)", ErrOASTAuthFailed, resp.StatusCode)
+	if status != http.StatusOK {
+		if status == http.StatusUnauthorized || status == http.StatusForbidden {
+			return nil, fmt.Errorf("%w: poll rejected (http %d)", ErrOASTAuthFailed, status)
 		}
-		return nil, fmt.Errorf("%w: poll rejected (http %d)", ErrToolUnavailable, resp.StatusCode)
+		return nil, fmt.Errorf("%w: poll rejected (http %d)", ErrToolUnavailable, status)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxOASTResponseBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("%w: oast poll response read failed", ErrToolUnavailable)
+	parsed, derr := protocol.DecodeProtocolPollResponse(respBody)
+	if derr != nil {
+		if errors.Is(derr, oastclient.ErrUnavailable) {
+			return nil, fmt.Errorf("%w: oast poll response invalid", ErrToolUnavailable)
+		}
+		return nil, fmt.Errorf("%w: oast poll response decode failed", ErrToolUnavailable)
 	}
-	if int64(len(body)) > MaxOASTResponseBytes {
-		return nil, fmt.Errorf("%w: > %d bytes", ErrOASTResponseTooLarge, MaxOASTResponseBytes)
+	out := make([]Interaction, 0, len(parsed))
+	for _, item := range parsed {
+		var receivedAt time.Time
+		if item.Timestamp != "" {
+			if t, perr := time.Parse(time.RFC3339Nano, item.Timestamp); perr == nil {
+				receivedAt = t.UTC()
+			} else if t, perr := time.Parse(time.RFC3339, item.Timestamp); perr == nil {
+				receivedAt = t.UTC()
+			}
+		}
+		out = append(out, Interaction{
+			CorrelationID: protocol.CorrelationID,
+			Protocol:      item.Protocol,
+			RemoteAddr:    item.RemoteAddress,
+			RawRequest:    []byte(item.RawRequest),
+			RawResponse:   []byte(item.RawResponse),
+			ReceivedAt:    receivedAt,
+		})
 	}
-	return parseOASTPollResponse(body)
+	return out, nil
 }
 
 func (p *interactshOASTProvider) Stop(ctx context.Context, sessionID string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if p == nil || p.adapter == nil {
+		return fmt.Errorf("%w: oast adapter is not configured", ErrOASTNotConfigured)
+	}
+	p.adapter.deleteOASTProtocol(sessionID)
 	sr, err := p.runner()
 	if err != nil {
 		return err
@@ -1514,15 +1723,89 @@ func (p *interactshOASTProvider) Stop(ctx context.Context, sessionID string) err
 	return nil
 }
 
-func newOASTHTTPClient() *http.Client {
+func oastProtocolHTTPRequest(ctx context.Context, client *http.Client, method, baseURL, endpoint string, query url.Values, body []byte, token string) ([]byte, int, error) {
+	requestCtx, cancel := context.WithTimeout(ctx, OASTPollHTTPTimeout)
+	defer cancel()
+	target := baseURL + endpoint
+	if len(query) > 0 {
+		target += "?" + query.Encode()
+	}
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(requestCtx, method, target, reader)
+	if err != nil {
+		return nil, 0, errors.New("oast request build failed")
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	req.Header.Set("Accept", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, 0, errors.New("oast request failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.CopyN(io.Discard, resp.Body, 4096)
+		return nil, resp.StatusCode, nil
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxOASTResponseBytes+1))
+	if err != nil {
+		return nil, resp.StatusCode, errors.New("oast response read failed")
+	}
+	if int64(len(data)) > MaxOASTResponseBytes {
+		return nil, resp.StatusCode, fmt.Errorf("%w: > %d bytes", ErrOASTResponseTooLarge, MaxOASTResponseBytes)
+	}
+	return data, resp.StatusCode, nil
+}
+
+func newOASTHTTPClientForBase(baseURL string) (*http.Client, error) {
+	normalized, err := validateOASTServerBaseURL(baseURL)
+	if err != nil {
+		return nil, err
+	}
+	u, err := url.Parse(normalized)
+	if err != nil || u.Hostname() == "" {
+		return nil, errors.New("oast server base url is invalid")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	expectedHost := strings.ToLower(u.Hostname())
 	dialer := &net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}
 	transport := &http.Transport{
-		Proxy:                 nil,
-		DialContext:           dialer.DialContext,
-		TLSHandshakeTimeout:   5 * time.Second,
-		TLSClientConfig:       &tls.Config{MinVersion: tls.VersionTLS12},
-		DisableKeepAlives:     true,
-		ResponseHeaderTimeout: 5 * time.Second,
+		Proxy:               nil,
+		TLSHandshakeTimeout: 5 * time.Second,
+		TLSClientConfig:     &tls.Config{MinVersion: tls.VersionTLS12},
+		DisableKeepAlives:   true,
+		DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, splitErr := net.SplitHostPort(addr)
+			if splitErr != nil {
+				return nil, errors.New("oast dial address invalid")
+			}
+			if !strings.EqualFold(host, expectedHost) {
+				return nil, errors.New("oast dial host mismatch")
+			}
+			addrs, resolveErr := resolveOASTServerHost(dctx, expectedHost, scheme)
+			if resolveErr != nil {
+				return nil, resolveErr
+			}
+			var lastErr error
+			for _, ip := range addrs {
+				conn, derr := dialer.DialContext(dctx, network, net.JoinHostPort(ip.String(), port))
+				if derr == nil {
+					return conn, nil
+				}
+				lastErr = derr
+			}
+			if lastErr == nil {
+				lastErr = errors.New("oast dial failed")
+			}
+			return nil, errors.New("oast dial failed")
+		},
 	}
 	return &http.Client{
 		Transport: transport,
@@ -1530,10 +1813,117 @@ func newOASTHTTPClient() *http.Client {
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
-	}
+	}, nil
 }
 
 var oastServerHostLabelRE = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func oastDangerousAddr(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	if !addr.IsValid() || addr.Zone() != "" {
+		return true
+	}
+	if addr == netip.MustParseAddr("169.254.169.254") || addr == netip.MustParseAddr("fd00:ec2::254") {
+		return true
+	}
+	if addr.IsUnspecified() || addr.IsMulticast() || addr.IsInterfaceLocalMulticast() ||
+		addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() {
+		return true
+	}
+	if addr.Is4() {
+		a4 := addr.As4()
+		if a4[0] == 0 || addr == netip.MustParseAddr("255.255.255.255") {
+			return true
+		}
+		for _, prefix := range []netip.Prefix{
+			netip.MustParsePrefix("100.64.0.0/10"),
+			netip.MustParsePrefix("192.0.0.0/24"),
+			netip.MustParsePrefix("198.18.0.0/15"),
+			netip.MustParsePrefix("240.0.0.0/4"),
+		} {
+			if prefix.Contains(addr) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// oastInternalConfiguredHost reports whether host is an explicit internal/lab
+// host form for which private or loopback addresses are permitted. Public
+// hostnames resolving to private/loopback addresses are rejected.
+func oastInternalConfiguredHost(host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return false
+	}
+	if host == "localhost" || host == "127.0.0.1" || host == "::1" {
+		return true
+	}
+	if !strings.Contains(host, ".") {
+		return true
+	}
+	for _, suffix := range []string{".localhost", ".local", ".lan", ".test", ".home.arpa"} {
+		if strings.HasSuffix(host, suffix) {
+			return true
+		}
+	}
+	return false
+}
+
+func validateOASTResolvedIP(host, scheme string, ip netip.Addr) error {
+	ip = ip.Unmap()
+	if oastDangerousAddr(ip) {
+		return errors.New("oast server address is not allowed")
+	}
+	if ip.IsPrivate() || ip.IsLoopback() {
+		if !oastInternalConfiguredHost(host) {
+			return errors.New("oast server host resolves to private/loopback address")
+		}
+		return nil
+	}
+	if !ip.IsGlobalUnicast() {
+		return errors.New("oast server address is not allowed")
+	}
+	if strings.EqualFold(scheme, "http") && !oastInternalConfiguredHost(host) {
+		return errors.New("oast server http requires internal host")
+	}
+	return nil
+}
+
+func resolveOASTServerHost(ctx context.Context, host, scheme string) ([]netip.Addr, error) {
+	host = strings.ToLower(strings.TrimSpace(host))
+	if host == "" {
+		return nil, errors.New("oast server host is required")
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if verr := validateOASTResolvedIP(host, scheme, ip); verr != nil {
+			return nil, verr
+		}
+		return []netip.Addr{ip.Unmap()}, nil
+	}
+	addrs, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil || len(addrs) == 0 {
+		return nil, errors.New("oast server host resolution failed")
+	}
+	seen := map[netip.Addr]bool{}
+	out := make([]netip.Addr, 0, len(addrs))
+	for _, ip := range addrs {
+		ip = ip.Unmap()
+		if seen[ip] {
+			continue
+		}
+		if verr := validateOASTResolvedIP(host, scheme, ip); verr != nil {
+			return nil, verr
+		}
+		seen[ip] = true
+		out = append(out, ip)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("oast server host resolution failed")
+	}
+	return out, nil
+}
 
 func validateOASTServerBaseURL(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
@@ -1542,6 +1932,9 @@ func validateOASTServerBaseURL(raw string) (string, error) {
 	}
 	if hasControlRune(trimmed) || strings.ContainsAny(trimmed, " \t\r\n") {
 		return "", errors.New("oast server base url contains invalid characters")
+	}
+	if strings.Contains(trimmed, "..") || strings.Contains(trimmed, "\\") {
+		return "", errors.New("oast server base url must not contain traversal")
 	}
 	u, err := url.Parse(trimmed)
 	if err != nil || u.Opaque != "" || u.Host == "" || u.Hostname() == "" {
@@ -1571,25 +1964,11 @@ func validateOASTServerBaseURL(raw string) (string, error) {
 			return "", errors.New("oast server base url port is invalid")
 		}
 	}
-	ipLiteral := false
 	if ip, ierr := netip.ParseAddr(host); ierr == nil {
-		ipLiteral = true
-		ip = ip.Unmap()
-		if !ip.IsValid() || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() ||
-			ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-			ip == netip.MustParseAddr("169.254.169.254") || ip == netip.MustParseAddr("fd00:ec2::254") {
-			return "", errors.New("oast server base url host is not allowed")
+		if verr := validateOASTResolvedIP(host, scheme, ip); verr != nil {
+			return "", verr
 		}
-		switch {
-		case ip.Is4() && ip.As4()[0] == 0:
-			return "", errors.New("oast server base url host is not allowed")
-		case ip.Is4() && ip == netip.MustParseAddr("255.255.255.255"):
-			return "", errors.New("oast server base url host is not allowed")
-		}
-		if scheme == "http" && !(ip.IsLoopback() || ip.IsPrivate()) {
-			return "", errors.New("oast server base url http requires loopback or private host")
-		}
-		host = ip.String()
+		host = ip.Unmap().String()
 	} else {
 		if len(host) > 253 {
 			return "", errors.New("oast server base url host is invalid")
@@ -1600,14 +1979,14 @@ func validateOASTServerBaseURL(raw string) (string, error) {
 			}
 		}
 		switch host {
-		case "metadata", "metadata.google.internal", "metadata.goog", "instance-data":
+		case "metadata", "metadata.google.internal", "metadata.goog", "instance-data", "instance-data.ec2.internal":
 			return "", errors.New("oast server base url metadata host is not allowed")
 		}
-		if strings.HasSuffix(host, ".metadata.google.internal") {
-			return "", errors.New("oast server base url metadata host is not allowed")
+		if strings.HasSuffix(host, ".internal") || strings.Contains(host, "metadata.") {
+			return "", errors.New("oast server base url host is not allowed")
 		}
-		if scheme == "http" && !oastLabHTTPHost(host) {
-			return "", errors.New("oast server base url http requires internal/lab host")
+		if scheme == "http" && !oastInternalConfiguredHost(host) {
+			return "", errors.New("oast server base url http requires internal host")
 		}
 	}
 	hostPort := host
@@ -1620,154 +1999,7 @@ func validateOASTServerBaseURL(raw string) (string, error) {
 	if _, err := url.Parse(normalized); err != nil {
 		return "", errors.New("oast server base url is invalid")
 	}
-	if ipLiteral && scheme == "http" && strings.HasPrefix(host, "127.") {
-		return normalized, nil
-	}
 	return normalized, nil
-}
-
-func oastLabHTTPHost(host string) bool {
-	if host == "localhost" || !strings.Contains(host, ".") {
-		return true
-	}
-	for _, suffix := range []string{".localhost", ".local", ".internal", ".lan", ".test", ".home.arpa"} {
-		if strings.HasSuffix(host, suffix) {
-			return true
-		}
-	}
-	return false
-}
-
-func oastRawString(m map[string]json.RawMessage, keys ...string) string {
-	for _, key := range keys {
-		raw, ok := m[key]
-		if !ok {
-			continue
-		}
-		var s string
-		if err := json.Unmarshal(raw, &s); err == nil {
-			return s
-		}
-	}
-	return ""
-}
-
-func oastRawTime(m map[string]json.RawMessage, keys ...string) time.Time {
-	for _, key := range keys {
-		raw, ok := m[key]
-		if !ok {
-			continue
-		}
-		var s string
-		if err := json.Unmarshal(raw, &s); err == nil {
-			s = strings.TrimSpace(s)
-			if s == "" {
-				continue
-			}
-			if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
-				return t.UTC()
-			}
-			if t, err := time.Parse(time.RFC3339, s); err == nil {
-				return t.UTC()
-			}
-			continue
-		}
-		var num int64
-		if err := json.Unmarshal(raw, &num); err == nil && num > 0 {
-			if num > 1<<50 {
-				num /= 1000
-			}
-			return time.Unix(num, 0).UTC()
-		}
-	}
-	return time.Time{}
-}
-
-func parseOASTInteractionArray(raw json.RawMessage, out *[]Interaction) error {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 {
-		return nil
-	}
-	if trimmed[0] != '[' {
-		return errors.New("research: invalid oast poll interactions array")
-	}
-	var entries []json.RawMessage
-	if err := json.Unmarshal(trimmed, &entries); err != nil {
-		return errors.New("research: invalid oast poll interactions")
-	}
-	for _, entry := range entries {
-		if len(*out) >= MaxOASTPollInteractions {
-			break
-		}
-		entry = bytes.TrimSpace(entry)
-		if len(entry) == 0 || entry[0] != '{' {
-			continue
-		}
-		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(entry, &obj); err != nil {
-			continue
-		}
-		corr := oastRawString(obj, "correlation_id", "correlation-id", "correlationId", "correlation")
-		if corr == "" {
-			full := oastRawString(obj, "full_id", "full-id", "fullId")
-			if full != "" {
-				if i := strings.IndexAny(full, ".-"); i > 0 {
-					corr = full[:i]
-				} else {
-					corr = full
-				}
-			}
-		}
-		if corr == "" {
-			continue
-		}
-		item := Interaction{
-			CorrelationID: corr,
-			Protocol:      oastRawString(obj, "protocol", "proto"),
-			RemoteAddr:    oastRawString(obj, "remote_addr", "remote-address", "remote_address", "remoteAddr", "remote"),
-			RawRequest:    []byte(oastRawString(obj, "raw_request", "raw-request", "rawRequest", "request")),
-			RawResponse:   []byte(oastRawString(obj, "raw_response", "raw-response", "rawResponse", "response")),
-			ReceivedAt:    oastRawTime(obj, "received_at", "received-at", "receivedAt", "timestamp"),
-		}
-		*out = append(*out, item)
-	}
-	return nil
-}
-
-func parseOASTPollResponse(body []byte) ([]Interaction, error) {
-	trimmed := bytes.TrimSpace(body)
-	if len(trimmed) == 0 {
-		return nil, errors.New("research: empty oast poll response")
-	}
-	out := []Interaction{}
-	switch trimmed[0] {
-	case '[':
-		if err := parseOASTInteractionArray(trimmed, &out); err != nil {
-			return nil, err
-		}
-	case '{':
-		var envelope map[string]json.RawMessage
-		if err := json.Unmarshal(trimmed, &envelope); err != nil {
-			return nil, errors.New("research: invalid oast poll response")
-		}
-		found := false
-		for _, key := range []string{"interactions", "data", "extra", "tlddata"} {
-			raw, ok := envelope[key]
-			if !ok {
-				continue
-			}
-			found = true
-			if err := parseOASTInteractionArray(raw, &out); err != nil {
-				return nil, err
-			}
-		}
-		if !found {
-			return nil, errors.New("research: oast poll response missing interactions")
-		}
-	default:
-		return nil, errors.New("research: invalid oast poll response")
-	}
-	return out, nil
 }
 
 // --- DindSandboxRunner persistent service extension -----------------------
@@ -1823,6 +2055,39 @@ func validateOASTServiceArgs(args []string) error {
 		return errors.New("research: shell interpreters are not allowed for oast service")
 	}
 	return nil
+}
+
+func validateOASTServiceSecretFiles(files []SandboxServiceFile) ([]dind.TarFile, error) {
+	if len(files) > 8 {
+		return nil, errors.New("research: too many oast service secret files")
+	}
+	seen := map[string]bool{}
+	tarFiles := make([]dind.TarFile, 0, len(files))
+	for _, f := range files {
+		if f.Path == "" || len(f.Path) > 128 || f.Path != strings.TrimSpace(f.Path) ||
+			hasControlRune(f.Path) || strings.ContainsAny(f.Path, "/\\") ||
+			strings.Contains(f.Path, "..") || f.Path == "." {
+			return nil, errors.New("research: invalid oast service secret file path")
+		}
+		if seen[f.Path] {
+			return nil, errors.New("research: duplicate oast service secret file path")
+		}
+		seen[f.Path] = true
+		if f.Mode != 0o400 && f.Mode != 0o444 {
+			return nil, errors.New("research: oast service secret file mode must be 0400 or 0444")
+		}
+		if len(f.Content) == 0 || len(f.Content) > 64<<10 {
+			return nil, errors.New("research: oast service secret file content is empty or too large")
+		}
+		tarFiles = append(tarFiles, dind.TarFile{
+			Name: f.Path,
+			Data: append([]byte(nil), f.Content...),
+			Mode: f.Mode,
+			UID:  sandboxFileUID,
+			GID:  sandboxFileGID,
+		})
+	}
+	return tarFiles, nil
 }
 
 // StartService creates and starts a hardened long-running listener container
@@ -1882,18 +2147,36 @@ func (r *DindSandboxRunner) StartService(ctx context.Context, req SandboxService
 	if err := ensureInternalOASTNetwork(ctx, engine); err != nil {
 		return SandboxServiceRef{}, fmt.Errorf("%w: %s", ErrToolUnavailable, "oast_network_unavailable")
 	}
+	if req.TTL < 0 {
+		return SandboxServiceRef{}, errors.New("research: oast service ttl must not be negative")
+	}
 	ttl := req.TTL
 	if ttl <= 0 {
 		ttl = DefaultOASTTTL
 	}
+	if ttl < time.Second {
+		ttl = time.Second
+	}
 	if ttl > MaxOASTTTL {
 		ttl = MaxOASTTTL
 	}
-	_ = ttl
+	// TTL is persisted as an enforcement/audit label; the engine poll job
+	// reconciles expiry and StopService verifies removal.
+	labels["research.ttl_seconds"] = strconv.Itoa(int(ttl / time.Second))
+	secretTars, err := validateOASTServiceSecretFiles(req.SecretFiles)
+	if err != nil {
+		return SandboxServiceRef{}, err
+	}
 	cpus, memory, pidsInt := normalizeSandboxLimits(SandboxLimits{})
 	pids := int64(pidsInt)
 	tmpfs := map[string]string{
 		"/tmp": "rw,noexec,nosuid,nodev,size=64m",
+	}
+	var mounts []dind.Mount
+	if len(secretTars) > 0 {
+		// Anonymous volume staged 0600/0400-owned by 65532 before start and
+		// removed with the container (v=1) on cleanup.
+		mounts = append(mounts, dind.Mount{Type: "volume", Target: OASTSecretDir})
 	}
 	spec := dind.ContainerSpec{
 		Image:          req.ImageRef,
@@ -1903,6 +2186,7 @@ func (r *DindSandboxRunner) StartService(ctx context.Context, req SandboxService
 		Labels:         labels,
 		ReadOnlyRootfs: true,
 		Tmpfs:          tmpfs,
+		Mounts:         mounts,
 		LogConfig: &dind.LogConfig{
 			Type:   "json-file",
 			Config: map[string]string{"max-size": "1m", "max-file": "1"},
@@ -1926,6 +2210,17 @@ func (r *DindSandboxRunner) StartService(ctx context.Context, req SandboxService
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), sandboxCleanupTimeout)
 		defer cancel()
 		_ = engine.ContainerRemoveWithVolumes(cleanupCtx, id, true, true)
+	}
+	if len(secretTars) > 0 {
+		tarBytes, tarErr := dind.BuildTarArchive(secretTars)
+		if tarErr != nil {
+			cleanupFailed()
+			return SandboxServiceRef{}, fmt.Errorf("%w: stage oast secret config failed", ErrToolUnavailable)
+		}
+		if err := engine.ContainerPutArchive(ctx, id, OASTSecretDir, tarBytes); err != nil {
+			cleanupFailed()
+			return SandboxServiceRef{}, fmt.Errorf("%w: upload oast secret config failed", ErrToolUnavailable)
+		}
 	}
 	if err := engine.ContainerStart(ctx, id); err != nil {
 		cleanupFailed()

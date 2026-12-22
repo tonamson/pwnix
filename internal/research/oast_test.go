@@ -3,13 +3,21 @@ package research
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -24,6 +32,7 @@ import (
 	"pwnix/internal/artifacts"
 	"pwnix/internal/dind"
 	"pwnix/internal/domain"
+	oastclient "pwnix/internal/oast"
 	"pwnix/internal/policy"
 	"pwnix/internal/secrets"
 	"pwnix/internal/store"
@@ -159,6 +168,7 @@ type oastTestEnv struct {
 	approvals   *ResearchApprovals
 	caps        *Caps
 	adapter     *OASTAdapter
+	fake        *oastFakeInteractsh
 }
 
 func newOASTTestEnv(t *testing.T, cfg OASTConfig) *oastTestEnv {
@@ -171,12 +181,17 @@ func newOASTTestEnv(t *testing.T, cfg OASTConfig) *oastTestEnv {
 	t.Cleanup(func() { _ = st.Close() })
 	now := time.Date(2026, 12, 22, 15, 0, 0, 0, time.UTC)
 	engID := "eng-u5-oast"
+	runID := "run-u5-oast"
 	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{
 		ID: engID, Name: "research oast", Client: "lab", AuthorizedBy: "operator",
 		Status: domain.EngagementActive, Profile: domain.EngagementProfileResearch,
 		Environment: domain.EnvironmentLab, TestType: domain.TestWhitebox,
 		ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(24 * time.Hour),
 		CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, st.CreateRun(ctx, domain.Run{
+		ID: runID, EngagementID: engID, Goal: "oast research", Origin: domain.OriginAPI,
+		Status: domain.RunQueued, CreatedAt: now,
 	}))
 	require.NoError(t, st.UpsertEngagementPolicy(ctx, domain.EngagementPolicy{
 		EngagementID: engID, ApprovalMode: domain.ApprovalModeRiskBased,
@@ -185,10 +200,11 @@ func newOASTTestEnv(t *testing.T, cfg OASTConfig) *oastTestEnv {
 	sealer, err := secrets.New(bytes.Repeat([]byte{0x5a}, 32))
 	require.NoError(t, err)
 	runner := &oastTestServiceRunner{}
+	fake := newOASTFakeInteractsh(t)
 	env := &oastTestEnv{
 		t: t, ctx: ctx, root: root, dbPath: dbPath, st: st, sealer: sealer,
-		engID: engID, runID: "run-u5-oast", nodeID: "node-u5-oast",
-		now: now, runner: runner,
+		engID: engID, runID: runID, nodeID: "node-u5-oast",
+		now: now, runner: runner, fake: fake,
 	}
 	clock := func() time.Time { return env.now }
 	arts := &artifacts.Store{Records: st, Dir: filepath.Join(root, "artifacts"), Now: clock}
@@ -214,6 +230,9 @@ func newOASTTestEnv(t *testing.T, cfg OASTConfig) *oastTestEnv {
 	}
 	if cfg.PollInterval == 0 {
 		cfg.PollInterval = 20 * time.Millisecond
+	}
+	if cfg.ServerBaseURL == "" {
+		cfg.ServerBaseURL = fake.server.URL
 	}
 	env.adapter = &OASTAdapter{
 		Store: st, Artifacts: arts, Redactor: vault.NewRedactor(), Runner: runner,
@@ -290,7 +309,8 @@ func (e *oastTestEnv) approveAndStart(req OASTRequest, status domain.ApprovalSta
 	require.ErrorAs(e.t, err, &step)
 	require.NotEmpty(e.t, step.ApprovalID)
 	require.NotEmpty(e.t, step.ApprovalHash)
-	require.Equal(e.t, []string{"oast_listener"}, step.RequiredClasses)
+	require.Contains(e.t, step.RequiredClasses, "oast_listener")
+	require.Contains(e.t, step.RequiredClasses, "c2_listener")
 	pending, err := e.st.GetApproval(e.ctx, step.ApprovalID)
 	require.NoError(e.t, err)
 	require.Equal(e.t, domain.ApprovalPending, pending.Status)
@@ -328,6 +348,39 @@ func TestOASTSessionApprovalDomainAvailabilityLifecycle(t *testing.T) {
 			payload := decodeEventPayload(t, evs[0])
 			require.Equal(t, "oast_listener", payload["tool"])
 			require.Equal(t, "oast_disabled", payload["reason"])
+		})
+		t.Run("missing_server_url", func(t *testing.T) {
+			env := newOASTTestEnv(t, OASTConfig{Enabled: true})
+			env.adapter.Config.ServerBaseURL = ""
+			_, _, err := env.adapter.CreateSession(env.ctx, baseReq())
+			require.ErrorIs(t, err, ErrOASTNotConfigured)
+			require.ErrorIs(t, err, ErrToolUnavailable)
+			require.Zero(t, env.rowCount("oast_sessions"))
+			require.Zero(t, env.rowCount("approvals"))
+			require.Empty(t, env.runner.startRequests())
+			require.Zero(t, env.capValue("run-u5-oast", domain.CapMetricActions))
+			evs := env.events("research_tool_unavailable")
+			require.NotEmpty(t, evs)
+			require.Equal(t, "oast_server_url_missing", decodeEventPayload(t, evs[len(evs)-1])["reason"])
+		})
+		t.Run("invalid_server_url", func(t *testing.T) {
+			for _, bad := range []string{
+				"ftp://oast.lab.test", "http://oast.example.com", "http://10.0.0.5",
+				"https://oast.internal", "http://169.254.169.254", "http://metadata.google.internal",
+				"https://user:pass@oast.lab.test", "https://oast.lab.test/../admin",
+				"https://oast.lab.test/path", "https://oast.lab.test?x=1",
+			} {
+				env := newOASTTestEnv(t, OASTConfig{Enabled: true})
+				env.adapter.Config.ServerBaseURL = bad
+				_, _, err := env.adapter.CreateSession(env.ctx, baseReq())
+				require.ErrorIs(t, err, ErrOASTNotConfigured, bad)
+				require.Zero(t, env.rowCount("oast_sessions"), bad)
+				require.Empty(t, env.runner.startRequests(), bad)
+				evs := env.events("research_tool_unavailable")
+				require.NotEmpty(t, evs, bad)
+				require.Equal(t, "oast_server_url_invalid", decodeEventPayload(t, evs[len(evs)-1])["reason"], bad)
+				require.NotContains(t, err.Error(), "user:pass", bad)
+			}
 		})
 		t.Run("missing_domain", func(t *testing.T) {
 			env := newOASTTestEnv(t, OASTConfig{Enabled: true})
@@ -397,7 +450,8 @@ func TestOASTSessionApprovalDomainAvailabilityLifecycle(t *testing.T) {
 		require.ErrorAs(t, err, &step)
 		require.NotEmpty(t, step.ApprovalID)
 		require.NotEmpty(t, step.ApprovalHash)
-		require.Equal(t, []string{"oast_listener"}, step.RequiredClasses)
+		require.Contains(t, step.RequiredClasses, "oast_listener")
+		require.Contains(t, step.RequiredClasses, "c2_listener")
 		require.Contains(t, step.Error(), "step-up")
 		require.Zero(t, env.rowCount("oast_sessions"))
 		require.Empty(t, env.runner.startRequests())
@@ -454,7 +508,7 @@ func TestOASTSessionApprovalDomainAvailabilityLifecycle(t *testing.T) {
 		require.Equal(t, ep.CorrelationDomain, session.CorrelationDomain)
 		require.Regexp(t, `^https://[a-z0-9]+\.oast\.lab\.test$`, ep.CorrelationDomain)
 		require.NotEmpty(t, ep.URL)
-		require.Contains(t, ep.URL, "pwnix-oast-")
+		require.Equal(t, env.adapter.Config.ServerBaseURL, ep.URL)
 		require.NotContains(t, fmt.Sprint(*ep), "token")
 		encodedEp, err := json.Marshal(ep)
 		require.NoError(t, err)
@@ -638,6 +692,47 @@ func TestOASTSessionApprovalDomainAvailabilityLifecycle(t *testing.T) {
 		})
 	})
 
+	t.Run("c2_listener_policy_mapping_deny_and_step_up", func(t *testing.T) {
+		t.Run("deny_c2_listener_rule_wins", func(t *testing.T) {
+			env := newOASTTestEnv(t, OASTConfig{Enabled: true})
+			require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+				EngagementID: env.engID, ApprovalMode: domain.ApprovalModeRiskBased,
+				CampaignRulesJSON: `[{"id":"deny-c2","action_class":"c2_listener","decision":"deny"},{"id":"allow-oast","action_class":"oast_listener","decision":"auto_allow"}]`,
+				CapsJSON:          `{"max_actions":50,"max_sessions":10}`, UpdatedAt: env.now,
+			}))
+			_, _, err := env.adapter.CreateSession(env.ctx, baseReq())
+			require.ErrorIs(t, err, ErrScopeOrPolicyDenied)
+			require.Zero(t, env.rowCount("oast_sessions"))
+			require.Empty(t, env.runner.startRequests())
+			require.Zero(t, env.capValue("run-u5-oast", domain.CapMetricActions))
+		})
+		t.Run("step_up_c2_listener_rule_requires_consumed_approval", func(t *testing.T) {
+			env := newOASTTestEnv(t, OASTConfig{Enabled: true})
+			require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+				EngagementID: env.engID, ApprovalMode: domain.ApprovalModeRiskBased,
+				CampaignRulesJSON: `[{"id":"allow-oast","action_class":"oast_listener","decision":"auto_allow"},{"id":"step-c2","action_class":"c2_listener","decision":"step_up"}]`,
+				CapsJSON:          `{"max_actions":50,"max_sessions":10}`, UpdatedAt: env.now,
+			}))
+			req := baseReq()
+			_, _, err := env.adapter.CreateSession(env.ctx, req)
+			var step *StepUpRequiredError
+			require.ErrorAs(t, err, &step)
+			require.Contains(t, step.RequiredClasses, "oast_listener")
+			require.Contains(t, step.RequiredClasses, "c2_listener")
+			require.Zero(t, env.rowCount("oast_sessions"))
+			require.Empty(t, env.runner.startRequests())
+			_, err = env.approvalSvc.Decide(env.ctx, step.ApprovalID, domain.ApprovalApproved, "ok")
+			require.NoError(t, err)
+			req.ApprovalID = step.ApprovalID
+			req.ApprovalHash = step.ApprovalHash
+			session, _, err := env.adapter.CreateSession(env.ctx, req)
+			require.NoError(t, err)
+			require.NotNil(t, session)
+			require.Equal(t, 1, env.rowCount("oast_sessions"))
+			require.NoError(t, env.adapter.Stop(env.ctx, session.ID))
+		})
+	})
+
 	t.Run("caps_enforced_before_container", func(t *testing.T) {
 		env := newOASTTestEnv(t, OASTConfig{Enabled: true})
 		require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
@@ -682,6 +777,107 @@ func TestOASTSessionApprovalDomainAvailabilityLifecycle(t *testing.T) {
 		require.True(t, maxSession.ExpiresAt.Equal(env.now.Add(4*time.Hour)))
 		require.NoError(t, env.adapter.Stop(env.ctx, defaultSession.ID))
 		require.NoError(t, env.adapter.Stop(env.ctx, maxSession.ID))
+	})
+
+	t.Run("registration_failure_stops_container_and_keeps_caps_released", func(t *testing.T) {
+		env := newOASTTestEnv(t, OASTConfig{Enabled: true})
+		require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+			EngagementID: env.engID, ApprovalMode: domain.ApprovalModeRiskBased,
+			CampaignRulesJSON: `[{"id":"allow-oast-lab","action_class":"oast_listener","decision":"auto_allow"}]`,
+			CapsJSON:          `{"max_actions":50,"max_sessions":10}`, UpdatedAt: env.now,
+		}))
+		env.fake.mu.Lock()
+		env.fake.registerBody = []byte(`{"message":"registration rejected"}`)
+		env.fake.mu.Unlock()
+		_, _, err := env.adapter.CreateSession(env.ctx, baseReq())
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrToolUnavailable)
+		require.Zero(t, env.rowCount("oast_sessions"))
+		require.Len(t, env.runner.startRequests(), 1)
+		require.Len(t, env.runner.stopRequests(), 1)
+		require.Zero(t, env.capValue("run-u5-oast", domain.CapMetricActions))
+		require.Zero(t, env.capValue("run-u5-oast", domain.CapMetricSessions))
+		// Captured register token and secret-key never leak into errors/events.
+		env.fake.mu.Lock()
+		authHeaders := append([]string(nil), env.fake.registerHeader...)
+		secrets := map[string]string{}
+		for k, v := range env.fake.secrets {
+			secrets[k] = v
+		}
+		env.fake.mu.Unlock()
+		for _, h := range authHeaders {
+			require.NotContains(t, err.Error(), h)
+		}
+		for _, sec := range secrets {
+			require.NotContains(t, err.Error(), sec)
+		}
+		for _, ev := range env.events("research_tool_unavailable") {
+			require.NotContains(t, ev.PayloadJSON, authHeaders[0])
+		}
+	})
+
+	t.Run("registration_transport_failure_cleans_up_and_sanitizes", func(t *testing.T) {
+		env := newOASTTestEnv(t, OASTConfig{Enabled: true})
+		require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+			EngagementID: env.engID, ApprovalMode: domain.ApprovalModeRiskBased,
+			CampaignRulesJSON: `[{"id":"allow-oast-lab","action_class":"oast_listener","decision":"auto_allow"}]`,
+			CapsJSON:          `{"max_actions":50,"max_sessions":10}`, UpdatedAt: env.now,
+		}))
+		env.fake.mu.Lock()
+		env.fake.registerStatus = http.StatusInternalServerError
+		env.fake.mu.Unlock()
+		_, _, err := env.adapter.CreateSession(env.ctx, baseReq())
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrToolUnavailable)
+		require.Zero(t, env.rowCount("oast_sessions"))
+		require.Len(t, env.runner.startRequests(), 1)
+		require.Len(t, env.runner.stopRequests(), 1)
+		require.Zero(t, env.capValue("run-u5-oast", domain.CapMetricActions))
+	})
+
+	t.Run("cross_engagement_run_rejected_and_correlation_scoped", func(t *testing.T) {
+		env := newOASTTestEnv(t, OASTConfig{Enabled: true})
+		require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+			EngagementID: env.engID, ApprovalMode: domain.ApprovalModeRiskBased,
+			CampaignRulesJSON: `[{"id":"allow-oast-lab","action_class":"oast_listener","decision":"auto_allow"}]`,
+			CapsJSON:          `{"max_actions":50,"max_sessions":10}`, UpdatedAt: env.now,
+		}))
+		otherEng := "eng-u5-oast-other"
+		otherRun := "run-u5-oast-other"
+		require.NoError(t, env.st.CreateEngagement(env.ctx, domain.Engagement{
+			ID: otherEng, Name: "other", Client: "lab", AuthorizedBy: "operator",
+			Status: domain.EngagementActive, Profile: domain.EngagementProfileResearch,
+			Environment: domain.EnvironmentLab, TestType: domain.TestWhitebox,
+			ValidFrom: env.now.Add(-time.Hour), ValidTo: env.now.Add(24 * time.Hour),
+			CreatedAt: env.now, UpdatedAt: env.now,
+		}))
+		require.NoError(t, env.st.CreateRun(env.ctx, domain.Run{
+			ID: otherRun, EngagementID: otherEng, Goal: "other", Origin: domain.OriginAPI,
+			Status: domain.RunQueued, CreatedAt: env.now,
+		}))
+		req := baseReq()
+		req.RunID = otherRun
+		_, _, err := env.adapter.CreateSession(env.ctx, req)
+		require.ErrorIs(t, err, ErrScopeDenied)
+		require.Zero(t, env.rowCount("oast_sessions"))
+		require.Empty(t, env.runner.startRequests())
+		require.Zero(t, env.capValue(otherRun, domain.CapMetricActions))
+
+		require.NoError(t, env.st.CreateCaseItem(env.ctx, domain.CaseItem{
+			ID: "hyp-other", RunID: otherRun, Kind: domain.CaseHypothesis, Trust: domain.CaseTrustDerived,
+			Status: domain.CaseStatusOpen, Title: "other", ContentJSON: `{"correlation_id":"corr-other"}`,
+			ArtifactRefsJSON: "[]", CreatedAt: env.now, UpdatedAt: env.now,
+		}))
+		require.NoError(t, env.st.CreateExperiment(env.ctx, domain.Experiment{
+			ID: "exp-other", RunID: otherRun, NodeID: "node-other", HypothesisID: "hyp-other",
+			SetupJSON: `{"correlation_id":"corr-other"}`, ResultJSON: "{}", EvidenceIDsJSON: "[]",
+			Status: domain.ExperimentStatusPending, CreatedAt: env.now, UpdatedAt: env.now,
+		}))
+		matched, target := env.adapter.matchOASTCorrelation(env.ctx, &domain.OASTSession{
+			ID: "sess-cross", EngagementID: env.engID, RunID: otherRun,
+		}, "corr-other")
+		require.Empty(t, matched)
+		require.Empty(t, target)
 	})
 
 	t.Run("fake_provider_start_failure_no_row_and_released_caps", func(t *testing.T) {
@@ -760,65 +956,260 @@ func mustJSON(t *testing.T, v any) []byte {
 	return raw
 }
 
-type oastPollServerState struct {
-	mu           sync.Mutex
-	authHeaders  []string
-	registerAuth []string
-	registerBody []map[string]any
-	pollBody     []byte
-	pollStatus   int
-	requests     int
+type oastFakeInteractsh struct {
+	t      *testing.T
+	server *httptest.Server
+
+	mu             sync.Mutex
+	token          string
+	failAuth       bool
+	redirect       bool
+	registerCalls  int
+	pollCalls      int
+	registerHeader []string
+	pollHeader     []string
+	pollAuthHeader []string
+	registerBodies []map[string]any
+	secrets        map[string]string
+	publicKeys     map[string]*rsa.PublicKey
+	interactions   []string
+	persistItems   bool
+	registerStatus int
+	registerBody   []byte
+	pollStatus     int
+	pollBody       []byte
+	pollIDs        []string
+	pollSecrets    []string
 }
 
-func newOASTFakeInteractshServer(t *testing.T) (*httptest.Server, *oastPollServerState) {
+func newOASTFakeInteractsh(t *testing.T) *oastFakeInteractsh {
 	t.Helper()
-	st := &oastPollServerState{pollStatus: http.StatusOK}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		st.mu.Lock()
-		defer st.mu.Unlock()
-		switch {
-		case r.Method == http.MethodPost && r.URL.Path == "/register":
-			raw, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
-			var body map[string]any
-			if json.Unmarshal(raw, &body) == nil {
-				st.registerBody = append(st.registerBody, body)
-			}
-			st.registerAuth = append(st.registerAuth, r.Header.Get("Authorization"))
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{"status":"registered"}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/poll":
-			st.requests++
-			st.authHeaders = append(st.authHeaders, r.Header.Get("Authorization"))
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(st.pollStatus)
-			_, _ = w.Write(st.pollBody)
-		default:
-			w.WriteHeader(http.StatusNotFound)
-			_, _ = w.Write([]byte(`{"message":"not found"}`))
+	f := &oastFakeInteractsh{
+		t: t, secrets: map[string]string{}, publicKeys: map[string]*rsa.PublicKey{},
+	}
+	f.server = httptest.NewServer(http.HandlerFunc(f.handle))
+	t.Cleanup(f.server.Close)
+	return f
+}
+
+func (f *oastFakeInteractsh) handle(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failAuth {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	auth := r.Header.Get("Authorization")
+	if auth == "" {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	// Per-session listener tokens may differ; tests verify the captured header
+	// equals the sealed session token. Auth rejection is exercised via failAuth.
+	f.token = auth
+	switch r.URL.Path {
+	case "/register":
+		f.registerCalls++
+		f.registerHeader = append(f.registerHeader, auth)
+		if f.redirect {
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data", http.StatusFound)
+			return
 		}
-	}))
-	t.Cleanup(srv.Close)
-	return srv, st
+		if f.registerStatus != 0 {
+			w.WriteHeader(f.registerStatus)
+			return
+		}
+		if f.registerBody != nil {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(f.registerBody)
+			return
+		}
+		if r.Method != http.MethodPost {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		raw, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
+		dec.DisallowUnknownFields()
+		var req struct {
+			PublicKey     string `json:"public-key"`
+			SecretKey     string `json:"secret-key"`
+			CorrelationID string `json:"correlation-id"`
+		}
+		if err := dec.Decode(&req); err != nil || req.PublicKey == "" || req.SecretKey == "" || req.CorrelationID == "" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var extra any
+		if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		decoded, err := base64.StdEncoding.DecodeString(req.PublicKey)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		block, _ := pem.Decode(decoded)
+		if block == nil || block.Type != "RSA PUBLIC KEY" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		pubAny, err := x509.ParsePKIXPublicKey(block.Bytes)
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		pub, ok := pubAny.(*rsa.PublicKey)
+		if !ok {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var captured map[string]any
+		if err := json.Unmarshal(raw, &captured); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		f.registerBodies = append(f.registerBodies, captured)
+		f.secrets[req.CorrelationID] = req.SecretKey
+		f.publicKeys[req.CorrelationID] = pub
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"message":"registration successful","capabilities":{}}`))
+	case "/poll":
+		f.pollCalls++
+		f.pollHeader = append(f.pollHeader, auth)
+		if f.redirect {
+			http.Redirect(w, r, "http://169.254.169.254/latest/meta-data", http.StatusFound)
+			return
+		}
+		if f.pollStatus != 0 {
+			w.WriteHeader(f.pollStatus)
+			return
+		}
+		if f.pollBody != nil {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(f.pollBody)
+			return
+		}
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		id := r.URL.Query().Get("id")
+		secret := r.URL.Query().Get("secret")
+		f.pollIDs = append(f.pollIDs, id)
+		f.pollSecrets = append(f.pollSecrets, secret)
+		if id == "" || secret == "" || f.secrets[id] == "" || f.secrets[id] != secret {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		pub := f.publicKeys[id]
+		if pub == nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		aesKey := make([]byte, 32)
+		if _, err := rand.Read(aesKey); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		encryptedKey, err := rsa.EncryptOAEP(sha256.New(), rand.Reader, pub, aesKey, nil)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		data := make([]string, 0, len(f.interactions))
+		for _, item := range f.interactions {
+			encrypted, err := fakeOASTAESEncrypt(aesKey, []byte(item))
+			if err != nil {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			data = append(data, encrypted)
+		}
+		if !f.persistItems {
+			f.interactions = nil
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": data, "extra": []string{}, "aes_key": base64.StdEncoding.EncodeToString(encryptedKey), "tlddata": []string{},
+		})
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
 }
 
-func (s *oastPollServerState) setPoll(status int, body []byte) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.pollStatus = status
-	s.pollBody = append([]byte(nil), body...)
+func fakeOASTAESEncrypt(key, message []byte) (string, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return "", err
+	}
+	cipherText := make([]byte, aes.BlockSize+len(message))
+	iv := cipherText[:aes.BlockSize]
+	if _, err := io.ReadFull(rand.Reader, iv); err != nil {
+		return "", err
+	}
+	stream := cipher.NewCTR(block, iv)
+	stream.XORKeyStream(cipherText[aes.BlockSize:], message)
+	return base64.StdEncoding.EncodeToString(cipherText), nil
 }
 
-func (s *oastPollServerState) authSeen() []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]string(nil), s.authHeaders...)
+func (f *oastFakeInteractsh) setPersistInteractions(v bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.persistItems = v
 }
 
-func (s *oastPollServerState) registerSeen() ([]string, []map[string]any) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return append([]string(nil), s.registerAuth...), append([]map[string]any(nil), s.registerBody...)
+func (f *oastFakeInteractsh) addInteraction(protocol, rawRequest, rawResponse, remoteAddr string, receivedAt time.Time) {
+	item := map[string]any{
+		"protocol":       protocol,
+		"unique-id":      "0123456789abcdefghij" + "ybndrfg8ejkmc",
+		"full-id":        "0123456789abcdefghijybndrfg8ejkmc.oast.lab.test",
+		"raw-request":    rawRequest,
+		"raw-response":   rawResponse,
+		"remote-address": remoteAddr,
+	}
+	if !receivedAt.IsZero() {
+		item["timestamp"] = receivedAt.UTC().Format(time.RFC3339Nano)
+	}
+	raw, _ := json.Marshal(item)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.interactions = append(f.interactions, string(raw))
+}
+
+func (f *oastFakeInteractsh) addRawInteraction(raw string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.interactions = append(f.interactions, raw)
+}
+
+func (f *oastFakeInteractsh) clearInteractions() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.interactions = nil
+}
+
+func (f *oastFakeInteractsh) snapshotRegister() (int, []string, []map[string]any) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.registerCalls, append([]string(nil), f.registerHeader...), append([]map[string]any(nil), f.registerBodies...)
+}
+
+func (f *oastFakeInteractsh) snapshotPoll() (int, []string, []string, []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.pollCalls, append([]string(nil), f.pollHeader...), append([]string(nil), f.pollIDs...), append([]string(nil), f.pollSecrets...)
+}
+
+func (f *oastFakeInteractsh) secretFor(correlationID string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.secrets[correlationID]
 }
 
 func TestOASTPollCorrelationDedupeAndRedaction(t *testing.T) {
@@ -828,8 +1219,6 @@ func TestOASTPollCorrelationDedupeAndRedaction(t *testing.T) {
 		CampaignRulesJSON: `[{"id":"allow-oast-lab","action_class":"oast_listener","decision":"auto_allow"}]`,
 		CapsJSON:          `{"max_actions":50,"max_sessions":10}`, UpdatedAt: env.now,
 	}))
-	srv, state := newOASTFakeInteractshServer(t)
-	env.adapter.Config.ServerBaseURL = srv.URL
 
 	session, ep, err := env.adapter.CreateSession(env.ctx, OASTRequest{
 		EngagementID: env.engID, RunID: env.runID, NodeID: env.nodeID, TTL: 10 * time.Minute,
@@ -837,16 +1226,42 @@ func TestOASTPollCorrelationDedupeAndRedaction(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, ep)
 	rawToken := env.rawToken(session)
-	registerAuth, registerBody := state.registerSeen()
-	require.Len(t, registerAuth, 1)
-	require.Equal(t, rawToken, registerAuth[0], "callback registration must use transient raw token")
-	require.Len(t, registerBody, 1)
-	require.Equal(t, session.ID, registerBody[0]["session_id"])
-	require.Equal(t, ep.CorrelationDomain, registerBody[0]["correlation_domain"])
-	require.Regexp(t, `^https://[a-z0-9]+\.oast\.lab\.test$`, registerBody[0]["correlation_domain"])
 
-	correlationID := strings.TrimPrefix(strings.TrimSuffix(ep.CorrelationDomain, "."+env.adapter.Config.Domain), "https://")
-	require.NotEmpty(t, correlationID)
+	// Pinned interactsh v1.4.1 registration contract: exactly
+	// {public-key, secret-key, correlation-id}, RSA-2048 PKIX PEM base64 public
+	// key, raw Authorization token, and a "registration successful" response.
+	regCalls, regHeaders, regBodies := env.fake.snapshotRegister()
+	require.Equal(t, 1, regCalls)
+	require.Len(t, regHeaders, 1)
+	require.Equal(t, rawToken, regHeaders[0], "registration must authenticate with transient token")
+	require.Len(t, regBodies, 1)
+	regBody := regBodies[0]
+	require.Len(t, regBody, 3)
+	pubEncoded, _ := regBody["public-key"].(string)
+	secretKey, _ := regBody["secret-key"].(string)
+	correlationID, _ := regBody["correlation-id"].(string)
+	require.NotEmpty(t, pubEncoded)
+	require.NotEmpty(t, secretKey)
+	require.True(t, oastclient.ValidProtocolCorrelationID(correlationID), "correlation-id must be v1.4.1 xid 20-char handle")
+	require.Equal(t, correlationID, session.ClientID)
+	decodedPub, err := base64.StdEncoding.DecodeString(pubEncoded)
+	require.NoError(t, err)
+	pubBlock, _ := pem.Decode(decodedPub)
+	require.NotNil(t, pubBlock)
+	require.Equal(t, "RSA PUBLIC KEY", pubBlock.Type)
+	parsedPub, err := x509.ParsePKIXPublicKey(pubBlock.Bytes)
+	require.NoError(t, err)
+	rsaPub, ok := parsedPub.(*rsa.PublicKey)
+	require.True(t, ok)
+	require.GreaterOrEqual(t, rsaPub.N.BitLen(), 2048)
+
+	label := strings.TrimSuffix(strings.TrimPrefix(ep.CorrelationDomain, "https://"), "."+env.adapter.Config.Domain)
+	require.Len(t, label, oastclient.ProtocolCorrelationLength+oastclient.ProtocolNonceLength)
+	require.True(t, strings.HasPrefix(label, correlationID))
+	require.Regexp(t, `^[a-z0-9]+$`, label)
+	require.Regexp(t, `^https://[a-z0-9.-]+$`, ep.CorrelationDomain)
+	require.Equal(t, secretKey, env.fake.secretFor(correlationID))
+
 	// Seed the hypothesis case item first (experiments.hypothesis_id references
 	// case_items), then the experiment this correlation is bound to.
 	require.NoError(t, env.st.CreateCaseItem(env.ctx, domain.CaseItem{
@@ -865,41 +1280,40 @@ func TestOASTPollCorrelationDedupeAndRedaction(t *testing.T) {
 
 	secretAuth := "OASTAUTHSECRET987654321"
 	secretCookie := "COOKIESECRET123456789"
-	interactionOne := map[string]any{
-		"correlation_id": correlationID,
-		"protocol":       "http",
-		"remote_addr":    "203.0.113.5:44444",
-		"raw_request":    "GET /cb?x=1 HTTP/1.1\r\nHost: cb.oast\r\n\r\n",
-		"raw_response":   "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
-		"received_at":    "2026-12-22T15:01:02Z",
-	}
-	interactionTwo := map[string]any{
-		"correlation_id": correlationID,
-		"protocol":       "dns",
-		"remote_addr":    "198.51.100.9:5353",
-		"raw_request":    "GET /cb HTTP/1.1\r\nAuthorization: Bearer " + secretAuth + "\r\n\r\n",
-		"raw_response":   "HTTP/1.1 200 OK\r\nSet-Cookie: session=" + secretCookie + "\r\n\r\n",
-		"received_at":    "2026-12-22T15:01:03Z",
-	}
-	dupBody, err := json.Marshal(map[string]any{
-		"interactions": []any{interactionOne, interactionOne, interactionTwo},
-	})
-	require.NoError(t, err)
-	state.setPoll(http.StatusOK, dupBody)
+	env.fake.setPersistInteractions(true)
+	env.fake.addInteraction("http",
+		"GET /cb?x=1 HTTP/1.1\r\nHost: cb.oast\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+		"203.0.113.5:44444", env.now.Add(time.Minute))
+	// Exact duplicate interaction in the encrypted data array.
+	env.fake.addInteraction("http",
+		"GET /cb?x=1 HTTP/1.1\r\nHost: cb.oast\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok",
+		"203.0.113.5:44444", env.now.Add(time.Minute))
+	env.fake.addInteraction("dns",
+		"GET /cb HTTP/1.1\r\nAuthorization: Bearer "+secretAuth+"\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nSet-Cookie: session="+secretCookie+"\r\n\r\n",
+		"198.51.100.9:5353", env.now.Add(time.Minute+time.Second))
+	env.fake.addInteraction("dns",
+		"GET /cb HTTP/1.1\r\nAuthorization: Bearer "+secretAuth+"\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nSet-Cookie: session="+secretCookie+"\r\n\r\n",
+		"198.51.100.9:5353", env.now.Add(time.Minute+time.Second))
 
 	got, err := env.adapter.Poll(env.ctx, session.ID)
 	require.NoError(t, err)
 	require.Len(t, got, 2)
-	authSeen := state.authSeen()
-	require.Len(t, authSeen, 1)
-	require.Equal(t, rawToken, authSeen[0], "poll must send transient bearer/auth token")
+	pollCalls, pollHeaders, pollIDs, pollSecrets := env.fake.snapshotPoll()
+	require.Equal(t, 1, pollCalls)
+	require.Len(t, pollHeaders, 1)
+	require.Equal(t, rawToken, pollHeaders[0], "poll must authenticate with transient token")
+	require.Equal(t, []string{correlationID}, pollIDs)
+	require.Equal(t, []string{secretKey}, pollSecrets, "poll must use id+secret query")
 
-	// Dedupe: duplicate in response persisted once; dedupe by raw sha.
+	// Dedupe: duplicate encrypted entries persisted once; dedupe by raw sha.
 	stored, err := env.st.ListOASTInteractionsBySession(env.ctx, session.ID)
 	require.NoError(t, err)
 	require.Len(t, stored, 2)
-	artifactRows := env.rowCount("artifacts")
-	require.Equal(t, 2, artifactRows)
+	require.Equal(t, 2, env.rowCount("artifacts"))
 	require.Equal(t, 2, env.rowCount("evidence"))
 	events := env.events("oast_interaction")
 	require.Len(t, events, 2)
@@ -926,6 +1340,7 @@ func TestOASTPollCorrelationDedupeAndRedaction(t *testing.T) {
 		require.NotContains(t, string(data), secretAuth)
 		require.NotContains(t, string(data), secretCookie)
 		require.NotContains(t, string(data), rawToken)
+		require.NotContains(t, string(data), secretKey)
 		if strings.Contains(string(data), "[REDACTED]") {
 			foundRedacted = true
 		}
@@ -946,6 +1361,7 @@ func TestOASTPollCorrelationDedupeAndRedaction(t *testing.T) {
 		require.NotContains(t, ev.ProvenanceJSON, secretAuth)
 		require.NotContains(t, ev.ProvenanceJSON, secretCookie)
 		require.NotContains(t, ev.ProvenanceJSON, rawToken)
+		require.NotContains(t, ev.ProvenanceJSON, secretKey)
 	}
 	links, err := env.st.ListCaseLinks(env.ctx, "hyp-oast-1")
 	require.NoError(t, err)
@@ -970,6 +1386,7 @@ func TestOASTPollCorrelationDedupeAndRedaction(t *testing.T) {
 			require.NotContains(t, item.ContentJSON, secretAuth)
 			require.NotContains(t, item.ContentJSON, secretCookie)
 			require.NotContains(t, item.ContentJSON, rawToken)
+			require.NotContains(t, item.ContentJSON, secretKey)
 		}
 	}
 	require.Equal(t, 2, observationCount)
@@ -982,15 +1399,17 @@ func TestOASTPollCorrelationDedupeAndRedaction(t *testing.T) {
 		require.NotContains(t, ev.PayloadJSON, secretAuth)
 		require.NotContains(t, ev.PayloadJSON, secretCookie)
 		require.NotContains(t, ev.PayloadJSON, rawToken)
+		require.NotContains(t, ev.PayloadJSON, secretKey)
 		require.NotContains(t, ev.PayloadJSON, "raw_request")
 		require.NotContains(t, ev.PayloadJSON, "remote_addr")
 	}
 
-	// Second poll with the same response is fully deduped.
+	// Second encrypted poll with the same interactions is fully deduped.
 	got2, err := env.adapter.Poll(env.ctx, session.ID)
 	require.NoError(t, err)
 	require.Len(t, got2, 2)
-	require.Len(t, state.authSeen(), 2)
+	pollCalls, _, _, _ = env.fake.snapshotPoll()
+	require.Equal(t, 2, pollCalls)
 	require.Equal(t, 2, env.rowCount("oast_interactions"))
 	require.Equal(t, 2, env.rowCount("artifacts"))
 	require.Equal(t, 2, env.rowCount("evidence"))
@@ -1000,17 +1419,22 @@ func TestOASTPollCorrelationDedupeAndRedaction(t *testing.T) {
 	require.Len(t, linksAfter, len(links))
 
 	// Auth failure is sanitized: no token/secret/body leak in the error.
-	state.setPoll(http.StatusUnauthorized, []byte(`{"error":"bad token `+rawToken+` auth=`+secretAuth+`"}`))
+	env.fake.mu.Lock()
+	env.fake.failAuth = true
+	env.fake.mu.Unlock()
 	_, err = env.adapter.Poll(env.ctx, session.ID)
 	require.ErrorIs(t, err, ErrOASTAuthFailed)
 	require.NotContains(t, err.Error(), rawToken)
+	require.NotContains(t, err.Error(), secretKey)
 	require.NotContains(t, err.Error(), secretAuth)
 	require.Equal(t, 2, env.rowCount("oast_interactions"))
 	require.Equal(t, 2, env.rowCount("artifacts"))
-	require.NotContains(t, env.events("research_tool_unavailable"), rawToken)
+	env.fake.mu.Lock()
+	env.fake.failAuth = false
+	env.fake.mu.Unlock()
 	env.assertSecretAbsentDBAndFiles(rawToken)
+	env.assertSecretAbsentDBAndFiles(secretKey)
 
-	// Secret-shaped raw fields in artifacts/events never persisted raw anywhere.
 	rows, err := env.st.DB().QueryContext(env.ctx, `SELECT payload_json FROM events`)
 	require.NoError(t, err)
 	defer rows.Close()
@@ -1019,7 +1443,37 @@ func TestOASTPollCorrelationDedupeAndRedaction(t *testing.T) {
 		require.NoError(t, rows.Scan(&payload))
 		require.NotContains(t, payload, secretAuth)
 		require.NotContains(t, payload, secretCookie)
+		require.NotContains(t, payload, secretKey)
 	}
+	require.NoError(t, env.adapter.Stop(env.ctx, session.ID))
+}
+
+func TestOASTPollTimestamplessDedupe(t *testing.T) {
+	env := newOASTTestEnv(t, OASTConfig{Enabled: true})
+	require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+		EngagementID: env.engID, ApprovalMode: domain.ApprovalModeRiskBased,
+		CampaignRulesJSON: `[{"id":"allow-oast-lab","action_class":"oast_listener","decision":"auto_allow"}]`,
+		CapsJSON:          `{"max_actions":50,"max_sessions":10}`, UpdatedAt: env.now,
+	}))
+	session, _, err := env.adapter.CreateSession(env.ctx, OASTRequest{
+		EngagementID: env.engID, RunID: env.runID, NodeID: env.nodeID, TTL: 10 * time.Minute,
+	})
+	require.NoError(t, err)
+	env.fake.setPersistInteractions(true)
+	// No timestamp field in the interaction JSON: dedupe must use a stable
+	// deterministic fallback hash, not wall-clock time.
+	env.fake.addInteraction("http", "GET /no-ts HTTP/1.1\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\n", "203.0.113.8:1234", time.Time{})
+	got, err := env.adapter.Poll(env.ctx, session.ID)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.Equal(t, 1, env.rowCount("artifacts"))
+	require.Equal(t, 1, env.rowCount("oast_interactions"))
+	got2, err := env.adapter.Poll(env.ctx, session.ID)
+	require.NoError(t, err)
+	require.Len(t, got2, 1)
+	require.Equal(t, 1, env.rowCount("artifacts"), "timestamp-less duplicate poll must not mint another artifact")
+	require.Equal(t, 1, env.rowCount("oast_interactions"))
+	require.Len(t, env.events("oast_interaction"), 1)
 	require.NoError(t, env.adapter.Stop(env.ctx, session.ID))
 }
 
@@ -1030,44 +1484,22 @@ func TestOASTPollBoundsServerURLAndErrorSanitization(t *testing.T) {
 		CampaignRulesJSON: `[{"id":"allow-oast-lab","action_class":"oast_listener","decision":"auto_allow"}]`,
 		CapsJSON:          `{"max_actions":50,"max_sessions":10}`, UpdatedAt: env.now,
 	}))
-	var handlerMode string
-	var handlerMu sync.Mutex
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		handlerMu.Lock()
-		mode := handlerMode
-		handlerMu.Unlock()
-		switch mode {
-		case "register":
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write([]byte(`{}`))
-		case "oversize":
-			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(bytes.Repeat([]byte("a"), int(MaxOASTResponseBytes)+1))
-		case "redirect":
-			w.Header().Set("Location", "http://169.254.169.254/latest/meta-data")
-			w.WriteHeader(http.StatusFound)
-		case "poll":
-			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"interactions":[{"correlation_id":"corr-bounds","protocol":"http","remote_addr":"203.0.113.66","raw_request":"` +
-				strings.Repeat("A", MaxOASTRawFieldBytes+2048) + ` Authorization: Bearer BOUNDSECRET123456","raw_response":"ok","received_at":"2026-12-22T15:02:00Z"}]}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer srv.Close()
-	env.adapter.Config.ServerBaseURL = srv.URL
-	handlerMu.Lock()
-	handlerMode = "register"
-	handlerMu.Unlock()
 	session, ep, err := env.adapter.CreateSession(env.ctx, OASTRequest{
-		EngagementID: env.engID, RunID: "run-bounds", NodeID: "node-bounds", TTL: 10 * time.Minute,
+		EngagementID: env.engID, RunID: env.runID, NodeID: env.nodeID, TTL: 10 * time.Minute,
 	})
 	require.NoError(t, err)
 	require.NotNil(t, ep)
+	rawToken := env.rawToken(session)
+	_, _, regBodies := env.fake.snapshotRegister()
+	require.Len(t, regBodies, 1)
+	secretKey, _ := regBodies[0]["secret-key"].(string)
+	require.NotEmpty(t, secretKey)
 
 	// Invalid poll base URLs fail closed before HTTP.
+	goodURL := env.adapter.Config.ServerBaseURL
 	for _, bad := range []string{
 		"", "ftp://oast.lab.test", "http://169.254.169.254", "http://metadata.google.internal",
+		"http://10.0.0.5", "https://oast.internal", "https://oast.lab.test/../x",
 		"https://oast.lab.test/path", "https://user:pass@oast.lab.test", "https://oast.lab.test?x=1",
 		"http://oast.example.com",
 	} {
@@ -1075,27 +1507,37 @@ func TestOASTPollBoundsServerURLAndErrorSanitization(t *testing.T) {
 		_, err := env.adapter.Poll(env.ctx, session.ID)
 		require.Error(t, err, bad)
 		require.NotContains(t, err.Error(), "user:pass")
+		require.NotContains(t, err.Error(), rawToken)
+		require.NotContains(t, err.Error(), secretKey)
 	}
-	env.adapter.Config.ServerBaseURL = srv.URL
+	env.adapter.Config.ServerBaseURL = goodURL
+	pollCalls, _, _, _ := env.fake.snapshotPoll()
+	require.Zero(t, pollCalls, "invalid base urls must not issue HTTP polls")
 
-	handlerMu.Lock()
-	handlerMode = "oversize"
-	handlerMu.Unlock()
+	// Oversized response body is rejected and sanitized.
+	env.fake.mu.Lock()
+	env.fake.pollBody = bytes.Repeat([]byte("a"), int(MaxOASTResponseBytes)+1)
+	env.fake.mu.Unlock()
 	_, err = env.adapter.Poll(env.ctx, session.ID)
 	require.ErrorIs(t, err, ErrOASTResponseTooLarge)
 	require.NotContains(t, err.Error(), "AAAA")
 
-	handlerMu.Lock()
-	handlerMode = "redirect"
-	handlerMu.Unlock()
+	// Redirects are never followed.
+	env.fake.mu.Lock()
+	env.fake.pollBody = nil
+	env.fake.redirect = true
+	env.fake.mu.Unlock()
 	_, err = env.adapter.Poll(env.ctx, session.ID)
 	require.Error(t, err)
 	require.NotContains(t, err.Error(), "169.254.169.254")
+	env.fake.mu.Lock()
+	env.fake.redirect = false
+	env.fake.mu.Unlock()
 
 	// Oversized raw fields are bounded and secret-shaped trailing text redacted.
-	handlerMu.Lock()
-	handlerMode = "poll"
-	handlerMu.Unlock()
+	env.fake.addInteraction("http",
+		strings.Repeat("A", MaxOASTRawFieldBytes+2048)+" Authorization: Bearer BOUNDSECRET123456",
+		"ok", "203.0.113.66", env.now.Add(2*time.Minute))
 	got, err := env.adapter.Poll(env.ctx, session.ID)
 	require.NoError(t, err)
 	require.Len(t, got, 1)
@@ -1161,21 +1603,65 @@ func TestOASTDomainCallbackPolicyAndConfigValidation(t *testing.T) {
 		})
 	}
 
-	// Fixed server base URL validation.
-	good := []string{"http://127.0.0.1:8080", "http://oast:8080", "https://oast.example.com"}
+	// Fixed server base URL validation policy: internal/lab hosts may use
+	// http; public hosts require https; private/loopback literals only explicit
+	// loopback; metadata/link-local/unspecified/reserved/traversal rejected.
+	good := []string{
+		"http://127.0.0.1:8080", "http://oast:8080", "http://pwnix-oast-deadbeef:8080",
+		"https://oast.example.com", "https://oast.lab.test",
+	}
 	for _, raw := range good {
 		_, err := validateOASTServerBaseURL(raw)
 		require.NoError(t, err, raw)
 	}
 	bad := []string{
 		"", "ftp://oast.example.com", "http://oast.example.com", "http://169.254.169.254",
-		"http://metadata.google.internal", "https://oast.example.com/path", "https://oast.example.com?x=1",
+		"http://metadata.google.internal", "https://metadata.google.internal",
+		"https://oast.example.com/path", "https://oast.example.com?x=1",
 		"https://user:pass@oast.example.com", "http://[fe80::1]", "http://oast.example.com:99999",
+		"http://10.0.0.5", "https://10.0.0.5", "http://192.168.1.5", "https://oast.internal",
+		"https://oast.example.com/../admin", "https://oast.example.com\\..\\admin",
 	}
 	for _, raw := range bad {
 		_, err := validateOASTServerBaseURL(raw)
 		require.Error(t, err, raw)
 	}
+	// DNS resolution policy: public hostnames must not resolve to
+	// private/loopback/metadata addresses; explicit internal hosts may resolve
+	// to private/loopback but never metadata/link-local/unspecified.
+	require.Error(t, validateOASTResolvedIP("oast.example.com", "https", netip.MustParseAddr("10.0.0.5")))
+	require.Error(t, validateOASTResolvedIP("oast.example.com", "https", netip.MustParseAddr("127.0.0.1")))
+	require.Error(t, validateOASTResolvedIP("oast.example.com", "https", netip.MustParseAddr("169.254.169.254")))
+	require.Error(t, validateOASTResolvedIP("oast", "http", netip.MustParseAddr("169.254.169.254")))
+	require.Error(t, validateOASTResolvedIP("oast", "http", netip.MustParseAddr("fd00:ec2::254")))
+	require.NoError(t, validateOASTResolvedIP("oast", "http", netip.MustParseAddr("10.0.0.5")))
+	require.NoError(t, validateOASTResolvedIP("oast.example.com", "https", netip.MustParseAddr("203.0.113.10")))
+
+	// PollInterval normalization is bounded and used as the engine poll-job
+	// scheduling cadence (documented; Poll itself never sleeps/loops).
+	require.Equal(t, DefaultOASTPollInterval, normalizeOASTConfig(OASTConfig{}).PollInterval)
+	require.Equal(t, MinOASTPollInterval, normalizeOASTConfig(OASTConfig{PollInterval: 50 * time.Millisecond}).PollInterval)
+	require.Equal(t, MaxOASTPollInterval, normalizeOASTConfig(OASTConfig{PollInterval: time.Hour}).PollInterval)
+	require.Equal(t, 2*time.Second, normalizeOASTConfig(OASTConfig{PollInterval: 2 * time.Second}).PollInterval)
+
+	// Correlation ID helper is the 20-char xid alphabet and safe lowercase DNS.
+	for _, r := range id1 {
+		require.Contains(t, "0123456789abcdefghijklmnopqrstuv", string(r))
+	}
+	require.Len(t, id1, 20)
+}
+
+func TestOASTDocsContainerNameMatchesImplementation(t *testing.T) {
+	docs, err := os.ReadFile(filepath.Join("..", "..", "docs", "guides", "zero-day-research.md"))
+	require.NoError(t, err)
+	text := string(docs)
+	require.NotContains(t, text, "pwnix-oast-<session-id>")
+	require.Contains(t, text, "pwnix-oast-container:v1:")
+	require.Contains(t, text, "sha256sum | cut -c1-16")
+	// Documented formula must match the helper's exact first-16-hex name.
+	sessionID := "sess-doc-check"
+	sum := sha256.Sum256([]byte("pwnix-oast-container:v1:" + sessionID))
+	require.Equal(t, "pwnix-oast-"+fmt.Sprintf("%x", sum[:8]), oastContainerName(sessionID))
 }
 
 func TestOASTDindServiceNoHostPortsAndCleanupVerification(t *testing.T) {
@@ -1185,6 +1671,8 @@ func TestOASTDindServiceNoHostPortsAndCleanupVerification(t *testing.T) {
 		containerBody []byte
 		networkBody   []byte
 		containerName string
+		archivePath   string
+		archiveBody   []byte
 		removed       bool
 		started       bool
 		networkFound  bool
@@ -1217,6 +1705,11 @@ func TestOASTDindServiceNoHostPortsAndCleanupVerification(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"Id":"cid-oast-1"}`))
+		case r.Method == http.MethodPut && strings.HasPrefix(p, "/containers/cid-oast-1/archive"):
+			raw, _ := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+			state.archivePath = r.URL.Query().Get("path")
+			state.archiveBody = raw
+			w.WriteHeader(http.StatusOK)
 		case strings.HasPrefix(p, "/containers/cid-oast-1/start"):
 			state.started = true
 			w.WriteHeader(http.StatusNoContent)
@@ -1241,11 +1734,15 @@ func TestOASTDindServiceNoHostPortsAndCleanupVerification(t *testing.T) {
 	client, err := dind.New(srv.URL, srv.Client())
 	require.NoError(t, err)
 	runner := &DindSandboxRunner{Engine: client, Redactor: vault.NewRedactor()}
+	const configSecret = "CONTAINERCONFIGSECRET123"
 	ref, err := runner.StartService(ctx, SandboxServiceRequest{
 		EngagementID: "eng-dind", RunID: "run-dind", NodeID: "node-dind",
 		SessionID: "sess-dind-1", Kind: "oast_listener", ImageRef: oastTestImageRef("interactsh"),
-		NetworkName: OASTNetworkName, Args: []string{"interactsh-server", "-listen", "0.0.0.0:8080"},
+		NetworkName: OASTNetworkName, Args: oastInteractshServerArgs("oast.lab.test"),
 		TTL: 10 * time.Minute, Labels: map[string]string{"research.kind": "oast_listener"},
+		SecretFiles: []SandboxServiceFile{{
+			Path: "interactsh.yaml", Content: []byte("token: \"" + configSecret + "\"\n"), Mode: 0o400,
+		}},
 	})
 	require.NoError(t, err)
 	require.Equal(t, "cid-oast-1", ref.ContainerID)
@@ -1275,7 +1772,25 @@ func TestOASTDindServiceNoHostPortsAndCleanupVerification(t *testing.T) {
 	require.Equal(t, "node-dind", labels["rt.node"])
 	require.Equal(t, "sess-dind-1", labels["rt.session"])
 	require.Equal(t, "oast_listener", labels["research.kind"])
+	require.Equal(t, "600", labels["research.ttl_seconds"])
+	mounts, ok := hostCfg["Mounts"].([]any)
+	require.True(t, ok)
+	require.Len(t, mounts, 1)
+	mount, ok := mounts[0].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "volume", mount["Type"])
+	require.Equal(t, OASTSecretDir, mount["Target"])
 	require.NotContains(t, string(state.containerBody), "token")
+	require.NotContains(t, string(state.containerBody), configSecret)
+	require.Equal(t, OASTSecretDir, state.archivePath)
+	require.NotEmpty(t, state.archiveBody)
+	entries := buildTestTarEntries(t, state.archiveBody)
+	secretEntry, ok := entries["interactsh.yaml"]
+	require.True(t, ok)
+	require.Equal(t, int64(0o400), secretEntry.Mode)
+	require.Equal(t, 65532, secretEntry.UID)
+	require.Equal(t, 65532, secretEntry.GID)
+	require.Contains(t, string(secretEntry.Body), configSecret)
 	state.mu.Unlock()
 
 	require.NoError(t, runner.StopService(ctx, ref))
@@ -1325,9 +1840,6 @@ func TestOASTLabSmokeGated(t *testing.T) {
 	if err := domain.ValidateOASTDomain(domainName); err != nil {
 		t.Skipf("PWNIX_OAST_DOMAIN is not configured/valid: %v", err)
 	}
-	if strings.TrimSpace(os.Getenv("PWNIX_OAST_SERVER_BASE_URL")) == "" {
-		t.Skip("PWNIX_OAST_SERVER_BASE_URL/operator tunnel endpoint is not configured: live OAST smoke skipped")
-	}
 	engine, err := dind.NewFromEnv()
 	if err != nil {
 		t.Skipf("dind client unavailable: %v", err)
@@ -1341,5 +1853,30 @@ func TestOASTLabSmokeGated(t *testing.T) {
 	if err := runner.ProbeImage(ctx, imageRef); err != nil {
 		t.Skipf("pinned interactsh image %q unavailable in dind: %v", imageRef, err)
 	}
-	t.Skip("live OAST listener smoke requires operator tunnel and wildcard DNS; use exported adapter with configured live server endpoint")
+	// Real dind listener container + protocol-accurate fake interactsh API
+	// contract (register/poll encryption/decryption) and cleanup verification.
+	env := newOASTTestEnv(t, OASTConfig{Enabled: true, ImageRef: imageRef, Domain: domainName})
+	env.adapter.Runner = runner
+	env.adapter.Availability = &ToolAvailability{Probe: runner.ProbeImage}
+	require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+		EngagementID: env.engID, ApprovalMode: domain.ApprovalModeRiskBased,
+		CampaignRulesJSON: `[{"id":"allow-oast-lab","action_class":"oast_listener","decision":"auto_allow"}]`,
+		CapsJSON:          `{"max_actions":50,"max_sessions":10}`, UpdatedAt: env.now,
+	}))
+	env.fake.addInteraction("http", "GET /live-smoke HTTP/1.1\r\nHost: smoke\r\n\r\n",
+		"HTTP/1.1 200 OK\r\n\r\nok", "203.0.113.99", env.now.Add(time.Second))
+	session, ep, err := env.adapter.CreateSession(ctx, OASTRequest{
+		EngagementID: env.engID, RunID: env.runID, NodeID: env.nodeID, TTL: 5 * time.Minute,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, ep)
+	info, err := engine.ContainerInspect(ctx, oastContainerName(session.ID))
+	require.NoError(t, err)
+	require.True(t, info.Running)
+	got, err := env.adapter.Poll(ctx, session.ID)
+	require.NoError(t, err)
+	require.Len(t, got, 1)
+	require.NoError(t, env.adapter.Stop(ctx, session.ID))
+	_, err = engine.ContainerInspect(ctx, oastContainerName(session.ID))
+	require.ErrorIs(t, err, dind.ErrNotFound)
 }

@@ -2,7 +2,6 @@ package domain
 
 import (
 	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -185,10 +184,26 @@ func ValidateOASTDomain(domain string) error {
 	return nil
 }
 
-// GenerateCorrelationID derives a deterministic safe lowercase DNS-label
-// correlation ID for an experiment/session identifier. The result uses only
-// [a-z0-9], is short (17 characters) and is non-secret.
+// oastCorrelationAlphabet matches the interactsh v1.4.1 20-character xid
+// correlation-ID alphabet (lowercase alphanumeric subset) so deterministic
+// correlation IDs are safe DNS labels and protocol-compatible.
+const oastCorrelationAlphabet = "0123456789abcdefghijklmnopqrstuv"
+
+// GenerateCorrelationID derives a deterministic safe lowercase 20-character
+// correlation ID for an experiment/session identifier using the interactsh
+// v1.4.1 xid alphabet. The result is non-secret and a valid DNS label.
 func GenerateCorrelationID(experimentID string) string {
 	sum := sha256.Sum256([]byte("pwnix-oast-correlation:v1:" + strings.TrimSpace(experimentID)))
-	return "o" + hex.EncodeToString(sum[:8])
+	out := make([]byte, 20)
+	// Expand the digest deterministically if needed (a single SHA-256 digest
+	// already provides 32 bytes; map each byte into the 32-char alphabet).
+	for i := 0; i < len(out); i++ {
+		if i < len(sum) {
+			out[i] = oastCorrelationAlphabet[int(sum[i])%len(oastCorrelationAlphabet)]
+			continue
+		}
+		next := sha256.Sum256(append(sum[:], byte(i)))
+		out[i] = oastCorrelationAlphabet[int(next[0])%len(oastCorrelationAlphabet)]
+	}
+	return string(out)
 }
