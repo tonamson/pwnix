@@ -242,6 +242,12 @@ type Config struct {
 	// Notifier is the V2 U8 notification channel service used by the
 	// notify_finding job handler. Nil skips notification jobs.
 	Notifier *notify.Service
+	// Chains is the V2 U8 chain proposal/verification service. Nil constructs
+	// one from Store/Now/Approvals/Verify with the chain notification callback
+	// wired to the notify_finding queue hook.
+	Chains *verify.ChainService
+	// ChainService is a compatibility alias for Chains.
+	ChainService *verify.ChainService
 	// Sleep optionally overrides retry backoff waits for notification jobs.
 	// Nil uses a context-aware timer.
 	Sleep func(ctx context.Context, d time.Duration) error
@@ -392,6 +398,10 @@ type Engine struct {
 	// Notifier is the V2 U8 notification channel service used by the
 	// notify_finding job handler.
 	Notifier *notify.Service
+	// Chains is the V2 U8 chain proposal/verification service.
+	Chains *verify.ChainService
+	// ChainService is a compatibility alias for Chains.
+	ChainService *verify.ChainService
 	// Sleep optionally overrides retry backoff waits for notification jobs.
 	Sleep func(ctx context.Context, d time.Duration) error
 	// LabInteractions optionally provides actual lab interaction callbacks.
@@ -550,6 +560,8 @@ func New(cfg Config) *Engine {
 		LabRuntime:          cfg.LabRuntime,
 		CampaignNotifier:    cfg.CampaignNotifier,
 		Notifier:            cfg.Notifier,
+		Chains:              cfg.Chains,
+		ChainService:        cfg.ChainService,
 		Sleep:               cfg.Sleep,
 		LabInteractions:     cfg.LabInteractions,
 		LabSourceMaxBytes:   cfg.LabSourceMaxBytes,
