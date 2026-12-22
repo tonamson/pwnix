@@ -519,6 +519,168 @@ func TestGuardedDifferentialClientScopeAuthRateAndGateway(t *testing.T) {
 		require.Error(t, err)
 	})
 
+	t.Run("gateway_merge_multi_engagement_unique_segment_and_rule_replacement", func(t *testing.T) {
+		rate := rtnet.RatePolicy{
+			PacketsPerSecond: 1000, PacketBurst: 1000,
+			ConnectionsPerMinute: 60, ConnectionBurst: 10, MaxConcurrent: 4,
+			DNSQueriesPerMinute: 60, DNSBurst: 10,
+		}
+		otherA := rtnet.EngagementNetPolicy{
+			SegmentID: "research-diff", SegmentName: "research-diff", SegmentCIDR: "10.0.0.0/24",
+			Allow: []rtnet.AllowRule{{IP: "10.99.0.1", Port: "443", Protocol: "tcp"}}, Rate: rate,
+		}
+		otherB := rtnet.EngagementNetPolicy{
+			SegmentID: "other-seg", SegmentName: "other-seg", SegmentCIDR: "10.1.0.0/24",
+			Allow: []rtnet.AllowRule{{IP: "10.99.0.2", Port: "443", Protocol: "tcp"}}, Rate: rate,
+		}
+		baseApp := rtnet.EngagementNetPolicy{
+			SegmentID: "app-seg", SegmentName: "app-seg", SegmentCIDR: "10.2.0.0/24",
+			Allow: []rtnet.AllowRule{{IP: "10.20.0.5", Port: "8080", Protocol: "tcp"}}, Rate: rate,
+		}
+		seeded := rtnet.PolicySnapshot{
+			Version: 5,
+			Engagements: map[string]rtnet.EngagementNetPolicy{
+				"eng-other-a": otherA,
+				"eng-other-b": otherB,
+				base.engID:    baseApp,
+			},
+		}
+		require.NoError(t, rtnet.ValidateSnapshot(seeded))
+
+		var mu sync.Mutex
+		current := seeded
+		var pushed []rtnet.PolicySnapshot
+		admin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer admin-token" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/admin/policy":
+				_ = json.NewEncoder(w).Encode(current)
+			case r.Method == http.MethodPost && r.URL.Path == "/admin/policy":
+				var snap rtnet.PolicySnapshot
+				require.NoError(t, json.NewDecoder(r.Body).Decode(&snap))
+				require.NoError(t, rtnet.ValidateSnapshot(snap))
+				current = snap
+				pushed = append(pushed, snap)
+				_ = json.NewEncoder(w).Encode(map[string]int64{"version": snap.Version})
+			case r.Method == http.MethodGet && r.URL.Path == "/admin/audit":
+				_ = json.NewEncoder(w).Encode(map[string]any{"entries": []rtnet.AuditEntry{}, "next_seq": 0})
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		}))
+		defer admin.Close()
+
+		mergeMatcher := compileTestMatcher(t, []domain.ScopeRule{
+			{ID: "allow-10-10-5", EngagementID: base.engID, Type: domain.ScopeIP, Value: "10.10.0.5", Ports: "8080"},
+			{ID: "allow-10-10-6", EngagementID: base.engID, Type: domain.ScopeIP, Value: "10.10.0.6", Ports: "8080"},
+			{ID: "allow-10-10-7", EngagementID: base.engID, Type: domain.ScopeIP, Value: "10.10.0.7", Ports: "8080"},
+		})
+		egress := &fakeEgress{ep: ProxyEndpoint{
+			ProxyURL: "http://gateway.internal:8080", NetworkMode: "gateway",
+			// Deliberately overlaps eng-other-a's seeded 10.0.0.0/24.
+			L3SegmentCIDR: "10.0.0.0/24",
+		}}
+		gatewayDo := func(ctx context.Context, engagementID, proxyURL string, req HTTPRequest) (HTTPResponse, error) {
+			return HTTPResponse{Status: 200, Body: []byte("ok")}, nil
+		}
+		client, err := NewGuardedDifferentialClient(GuardedDifferentialClient{
+			EngagementID: base.engID, Matcher: mergeMatcher, Limiter: testLimiter(0),
+			Egress: egress, Redactor: base.redactor, Store: base.st,
+			RTNet:     rtnet.NewAdminClient(admin.URL, "admin-token", admin.Client()),
+			GatewayDo: gatewayDo, Timeout: time.Second, Now: base.clock.Now,
+		})
+		require.NoError(t, err)
+
+		// First request adds a derived engagement-scoped segment preserving the
+		// seeded app-seg and other engagements despite overlapping configured CIDR.
+		_, err = client.Do(base.ctx, HTTPRequest{Method: "GET", URL: "http://10.10.0.5:8080/a", RunID: base.runID})
+		require.NoError(t, err)
+		mu.Lock()
+		require.Len(t, pushed, 1)
+		snap1 := pushed[0]
+		mu.Unlock()
+		require.NoError(t, rtnet.ValidateSnapshot(snap1))
+		require.Equal(t, otherA.SegmentID, snap1.Engagements["eng-other-a"].SegmentID)
+		require.Equal(t, otherA.SegmentName, snap1.Engagements["eng-other-a"].SegmentName)
+		require.Equal(t, otherA.SegmentCIDR, snap1.Engagements["eng-other-a"].SegmentCIDR)
+		require.Equal(t, otherA.Allow, snap1.Engagements["eng-other-a"].Allow)
+		require.Equal(t, otherB.Allow, snap1.Engagements["eng-other-b"].Allow)
+		basePol1 := snap1.Engagements[base.engID]
+		require.Equal(t, "app-seg", basePol1.SegmentID)
+		require.Equal(t, "app-seg", basePol1.SegmentName)
+		require.Equal(t, "10.2.0.0/24", basePol1.SegmentCIDR)
+		require.Equal(t, baseApp.Allow, basePol1.Allow)
+		require.Len(t, basePol1.Segments, 1)
+		var diffID1, diffName1, diffCIDR1 string
+		var diffSeg1 rtnet.SegmentPolicy
+		for id, seg := range basePol1.Segments {
+			diffID1 = id
+			diffSeg1 = seg
+			diffName1 = seg.SegmentName
+			diffCIDR1 = seg.SegmentCIDR
+		}
+		require.True(t, strings.HasPrefix(diffID1, "research-diff-"), diffID1)
+		require.NotEqual(t, "research-diff", diffID1)
+		require.True(t, strings.HasPrefix(diffName1, "rdiff-"), diffName1)
+		require.NotEqual(t, "10.0.0.0/24", diffCIDR1)
+		require.NotEqual(t, "10.1.0.0/24", diffCIDR1)
+		require.NotEqual(t, "10.2.0.0/24", diffCIDR1)
+		require.Equal(t, []rtnet.AllowRule{{IP: "10.10.0.5", Port: "8080", Protocol: "tcp"}}, diffSeg1.Allow)
+
+		// Second request for the same engagement replaces the differential-owned
+		// allow rule (old target pruned) while preserving app-seg and others.
+		_, err = client.Do(base.ctx, HTTPRequest{Method: "GET", URL: "http://10.10.0.6:8080/b", RunID: base.runID})
+		require.NoError(t, err)
+		mu.Lock()
+		require.Len(t, pushed, 2)
+		snap2 := pushed[1]
+		mu.Unlock()
+		require.NoError(t, rtnet.ValidateSnapshot(snap2))
+		require.Equal(t, otherA.Allow, snap2.Engagements["eng-other-a"].Allow)
+		require.Equal(t, otherB.Allow, snap2.Engagements["eng-other-b"].Allow)
+		basePol2 := snap2.Engagements[base.engID]
+		require.Equal(t, baseApp.Allow, basePol2.Allow)
+		require.Len(t, basePol2.Segments, 1)
+		diffSeg2 := basePol2.Segments[diffID1]
+		require.Equal(t, diffID1, diffSeg2.SegmentID)
+		require.Equal(t, diffName1, diffSeg2.SegmentName)
+		require.Equal(t, diffCIDR1, diffSeg2.SegmentCIDR)
+		require.Equal(t, []rtnet.AllowRule{{IP: "10.10.0.6", Port: "8080", Protocol: "tcp"}}, diffSeg2.Allow)
+		require.NotContains(t, diffSeg2.Allow, rtnet.AllowRule{IP: "10.10.0.5", Port: "8080", Protocol: "tcp"})
+
+		// A brand-new engagement also merges cleanly into the multi-engagement
+		// snapshot with its own unique segment name and non-overlapping CIDR.
+		clientD, err := NewGuardedDifferentialClient(GuardedDifferentialClient{
+			EngagementID: "eng-new-d", Matcher: mergeMatcher, Limiter: testLimiter(0),
+			Egress: egress, Redactor: base.redactor, Store: base.st,
+			RTNet:     rtnet.NewAdminClient(admin.URL, "admin-token", admin.Client()),
+			GatewayDo: gatewayDo, Timeout: time.Second, Now: base.clock.Now,
+		})
+		require.NoError(t, err)
+		_, err = clientD.Do(base.ctx, HTTPRequest{Method: "GET", URL: "http://10.10.0.7:8080/c", RunID: base.runID})
+		require.NoError(t, err)
+		mu.Lock()
+		require.Len(t, pushed, 3)
+		snap3 := pushed[2]
+		mu.Unlock()
+		require.NoError(t, rtnet.ValidateSnapshot(snap3))
+		require.Equal(t, otherA.Allow, snap3.Engagements["eng-other-a"].Allow)
+		require.Equal(t, otherB.Allow, snap3.Engagements["eng-other-b"].Allow)
+		require.Equal(t, baseApp.Allow, snap3.Engagements[base.engID].Allow)
+		newPol, ok := snap3.Engagements["eng-new-d"]
+		require.True(t, ok)
+		require.NotEqual(t, "research-diff", newPol.SegmentID)
+		require.True(t, strings.HasPrefix(newPol.SegmentName, "rdiff-"))
+		require.NotEqual(t, diffID1, newPol.SegmentID)
+		require.NotEqual(t, diffCIDR1, newPol.SegmentCIDR)
+		require.Equal(t, []rtnet.AllowRule{{IP: "10.10.0.7", Port: "8080", Protocol: "tcp"}}, newPol.Allow)
+	})
+
 	t.Run("egress_error_fails_closed_sanitized", func(t *testing.T) {
 		egress := &fakeEgress{err: errors.New("egress down password=SUPERSECRET123")}
 		client, err := NewGuardedDifferentialClient(GuardedDifferentialClient{

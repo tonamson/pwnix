@@ -3,13 +3,18 @@ package research
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -958,21 +963,126 @@ func cloneEngagementNetPolicy(in rtnet.EngagementNetPolicy) rtnet.EngagementNetP
 	return out
 }
 
-func mergeAllowRules(existing, add []rtnet.AllowRule) []rtnet.AllowRule {
-	out := append([]rtnet.AllowRule(nil), existing...)
-	for _, rule := range add {
-		dup := false
-		for _, cur := range out {
-			if cur == rule {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			out = append(out, rule)
-		}
+// differentialSegmentIdentity returns a deterministic engagement-scoped
+// segment ID/name. rtnet requires segment names to be globally unique across
+// engagements and disallows overlapping CIDRs, so a fixed "research-diff"
+// name would break multi-engagement gateway snapshots.
+func differentialSegmentIdentity(engagementID string) (segmentID, segmentName string) {
+	sum := sha256.Sum256([]byte("research-differential-segment\x00" + strings.TrimSpace(engagementID)))
+	h := hex.EncodeToString(sum[:8])
+	return "research-diff-" + h, "rdiff-" + h
+}
+
+func snapshotSegmentList(pol rtnet.EngagementNetPolicy) []rtnet.SegmentPolicy {
+	out := make([]rtnet.SegmentPolicy, 0, len(pol.Segments)+1)
+	if pol.SegmentID != "" || pol.SegmentName != "" || pol.SegmentCIDR != "" {
+		out = append(out, rtnet.SegmentPolicy{
+			SegmentID: pol.SegmentID, SegmentName: pol.SegmentName, SegmentCIDR: pol.SegmentCIDR,
+			Allow:   append([]rtnet.AllowRule(nil), pol.Allow...),
+			Exclude: append([]string(nil), pol.Exclude...), DNSAllow: append([]string(nil), pol.DNSAllow...),
+			Rate: pol.Rate,
+		})
+	}
+	keys := make([]string, 0, len(pol.Segments))
+	for k := range pol.Segments {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out = append(out, cloneSegmentPolicy(pol.Segments[k]))
 	}
 	return out
+}
+
+func isDifferentialSegmentIdentity(id, name, oursID, oursName string) bool {
+	return id == oursID || name == oursName || id == "research-diff" || name == "research-diff"
+}
+
+func findDifferentialSegment(pol rtnet.EngagementNetPolicy, oursID, oursName string) (rtnet.SegmentPolicy, bool, bool) {
+	if (pol.SegmentID != "" || pol.SegmentName != "" || pol.SegmentCIDR != "") &&
+		isDifferentialSegmentIdentity(pol.SegmentID, pol.SegmentName, oursID, oursName) {
+		return rtnet.SegmentPolicy{
+			SegmentID: pol.SegmentID, SegmentName: pol.SegmentName, SegmentCIDR: pol.SegmentCIDR,
+			Allow:   append([]rtnet.AllowRule(nil), pol.Allow...),
+			Exclude: append([]string(nil), pol.Exclude...), DNSAllow: append([]string(nil), pol.DNSAllow...),
+			Rate: pol.Rate,
+		}, true, true
+	}
+	keys := make([]string, 0, len(pol.Segments))
+	for k := range pol.Segments {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		seg := pol.Segments[k]
+		if isDifferentialSegmentIdentity(seg.SegmentID, seg.SegmentName, oursID, oursName) {
+			return cloneSegmentPolicy(seg), true, false
+		}
+	}
+	return rtnet.SegmentPolicy{}, false, false
+}
+
+func collectSegmentPrefixes(snapshot rtnet.PolicySnapshot, excludeEngagement, excludeSegmentID string) ([]netip.Prefix, error) {
+	seen := map[string]bool{}
+	out := []netip.Prefix{}
+	for engagementID, pol := range snapshot.Engagements {
+		for _, seg := range snapshotSegmentList(pol) {
+			key := engagementID + "\x00" + seg.SegmentID
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			if engagementID == excludeEngagement && seg.SegmentID == excludeSegmentID {
+				continue
+			}
+			prefix, err := netip.ParsePrefix(strings.TrimSpace(seg.SegmentCIDR))
+			if err != nil {
+				return nil, fmt.Errorf("existing segment %s/%s has invalid cidr: %w", engagementID, seg.SegmentID, err)
+			}
+			out = append(out, prefix.Masked())
+		}
+	}
+	return out, nil
+}
+
+func prefixOverlapsAny(prefix netip.Prefix, existing []netip.Prefix) bool {
+	for _, other := range existing {
+		if prefix.Overlaps(other) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveDifferentialSegmentCIDR(configured, engagementID string, existing []netip.Prefix) (string, error) {
+	if trimmed := strings.TrimSpace(configured); trimmed != "" {
+		prefix, err := netip.ParsePrefix(trimmed)
+		if err != nil {
+			return "", fmt.Errorf("invalid configured L3 segment cidr: %w", err)
+		}
+		if prefix.Addr().Is4In6() || prefix.Addr().Zone() != "" || prefix.Bits() <= 0 ||
+			prefix.Addr().IsMulticast() || prefix.Addr().IsLoopback() || prefix.Addr().IsUnspecified() {
+			return "", errors.New("invalid configured L3 segment cidr")
+		}
+		prefix = prefix.Masked()
+		if !prefixOverlapsAny(prefix, existing) {
+			return prefix.String(), nil
+		}
+	}
+	// Configured/default CIDR overlapped an existing engagement or another
+	// segment. Derive a deterministic non-overlapping private /24 from the
+	// 10.240.0.0/12 pool; fail closed if the pool is exhausted.
+	sum := sha256.Sum256([]byte("research-differential-cidr\x00" + strings.TrimSpace(engagementID)))
+	start := int(binary.BigEndian.Uint32(sum[:4]) % 4096)
+	for i := 0; i < 4096; i++ {
+		idx := (start + i) % 4096
+		addr := netip.AddrFrom4([4]byte{10, byte(240 + idx/256), byte(idx % 256), 0})
+		prefix := netip.PrefixFrom(addr, 24)
+		if !prefixOverlapsAny(prefix, existing) {
+			return prefix.String(), nil
+		}
+	}
+	return "", errors.New("no non-overlapping private /24 segment cidr available for differential gateway segment")
 }
 
 func mergeGatewaySnapshot(current rtnet.PolicySnapshot, engagementID string, ours rtnet.EngagementNetPolicy, version int64) (rtnet.PolicySnapshot, error) {
@@ -980,70 +1090,113 @@ func mergeGatewaySnapshot(current rtnet.PolicySnapshot, engagementID string, our
 	for id, pol := range current.Engagements {
 		out.Engagements[id] = cloneEngagementNetPolicy(pol)
 	}
-	oursSeg := rtnet.SegmentPolicy{
-		SegmentID: ours.SegmentID, SegmentName: ours.SegmentName, SegmentCIDR: ours.SegmentCIDR,
-		Allow: append([]rtnet.AllowRule(nil), ours.Allow...), Rate: ours.Rate,
+	oursID, oursName := differentialSegmentIdentity(engagementID)
+	existing, exists := out.Engagements[engagementID]
+	foundSeg := rtnet.SegmentPolicy{}
+	found := false
+	foundLegacy := false
+	excludeSegID := ""
+	if exists {
+		foundSeg, found, foundLegacy = findDifferentialSegment(existing, oursID, oursName)
+		if found {
+			excludeSegID = foundSeg.SegmentID
+		}
 	}
-	existing, ok := out.Engagements[engagementID]
-	if !ok {
-		out.Engagements[engagementID] = ours
-		if err := rtnet.ValidateSnapshot(out); err != nil {
-			return rtnet.PolicySnapshot{}, err
-		}
-		return out, nil
+	existingPrefixes, err := collectSegmentPrefixes(current, engagementID, excludeSegID)
+	if err != nil {
+		return rtnet.PolicySnapshot{}, err
 	}
-	hasLegacy := existing.SegmentID != "" || existing.SegmentName != "" || existing.SegmentCIDR != ""
-	if hasLegacy && existing.SegmentID == oursSeg.SegmentID {
-		merged := cloneEngagementNetPolicy(existing)
-		merged.Allow = mergeAllowRules(merged.Allow, oursSeg.Allow)
-		if strings.TrimSpace(merged.SegmentName) == "" {
-			merged.SegmentName = oursSeg.SegmentName
-		}
-		if strings.TrimSpace(merged.SegmentCIDR) == "" {
-			merged.SegmentCIDR = oursSeg.SegmentCIDR
-		}
-		if merged.Rate == (rtnet.RatePolicy{}) {
-			merged.Rate = oursSeg.Rate
-		}
-		if merged.Segments != nil {
-			if seg, exists := merged.Segments[merged.SegmentID]; exists {
-				seg.Allow = append([]rtnet.AllowRule(nil), merged.Allow...)
-				seg.SegmentName = merged.SegmentName
-				seg.SegmentCIDR = merged.SegmentCIDR
-				seg.Rate = merged.Rate
-				merged.Segments[merged.SegmentID] = seg
+	var seg rtnet.SegmentPolicy
+	if found {
+		seg = cloneSegmentPolicy(foundSeg)
+		if strings.TrimSpace(seg.SegmentCIDR) == "" {
+			cidr, cerr := resolveDifferentialSegmentCIDR(ours.SegmentCIDR, engagementID, existingPrefixes)
+			if cerr != nil {
+				return rtnet.PolicySnapshot{}, cerr
 			}
+			seg.SegmentCIDR = cidr
 		}
-		out.Engagements[engagementID] = merged
+	} else {
+		cidr, cerr := resolveDifferentialSegmentCIDR(ours.SegmentCIDR, engagementID, existingPrefixes)
+		if cerr != nil {
+			return rtnet.PolicySnapshot{}, cerr
+		}
+		seg = rtnet.SegmentPolicy{
+			SegmentID: oursID, SegmentName: oursName, SegmentCIDR: cidr,
+			Rate: ours.Rate,
+		}
+	}
+	if strings.TrimSpace(seg.SegmentID) == "" {
+		seg.SegmentID = oursID
+	}
+	if strings.TrimSpace(seg.SegmentName) == "" {
+		seg.SegmentName = oursName
+	}
+	// Replace (never accumulate) the differential-owned segment's allow rule
+	// set with the current validated request rule.
+	seg.Allow = append([]rtnet.AllowRule(nil), ours.Allow...)
+	if seg.Rate == (rtnet.RatePolicy{}) {
+		seg.Rate = ours.Rate
+	}
+	if !exists {
+		out.Engagements[engagementID] = rtnet.EngagementNetPolicy{
+			SegmentID: seg.SegmentID, SegmentName: seg.SegmentName, SegmentCIDR: seg.SegmentCIDR,
+			Allow:   append([]rtnet.AllowRule(nil), seg.Allow...),
+			Exclude: append([]string(nil), seg.Exclude...), DNSAllow: append([]string(nil), seg.DNSAllow...),
+			Rate: seg.Rate,
+		}
 	} else {
 		merged := cloneEngagementNetPolicy(existing)
-		if merged.Segments == nil {
-			merged.Segments = map[string]rtnet.SegmentPolicy{}
-		}
-		if hasLegacy {
-			if _, exists := merged.Segments[existing.SegmentID]; !exists {
-				merged.Segments[existing.SegmentID] = rtnet.SegmentPolicy{
-					SegmentID: existing.SegmentID, SegmentName: existing.SegmentName,
-					SegmentCIDR: existing.SegmentCIDR, Allow: append([]rtnet.AllowRule(nil), existing.Allow...),
-					Exclude: append([]string(nil), existing.Exclude...), DNSAllow: append([]string(nil), existing.DNSAllow...),
-					Rate: existing.Rate,
+		hasLegacy := merged.SegmentID != "" || merged.SegmentName != "" || merged.SegmentCIDR != ""
+		switch {
+		case foundLegacy:
+			merged.SegmentID = seg.SegmentID
+			merged.SegmentName = seg.SegmentName
+			merged.SegmentCIDR = seg.SegmentCIDR
+			merged.Allow = append([]rtnet.AllowRule(nil), seg.Allow...)
+			merged.Exclude = append([]string(nil), seg.Exclude...)
+			merged.DNSAllow = append([]string(nil), seg.DNSAllow...)
+			merged.Rate = seg.Rate
+			if merged.Segments != nil {
+				if mirrored, ok := merged.Segments[seg.SegmentID]; ok {
+					mirrored.SegmentID = seg.SegmentID
+					mirrored.SegmentName = seg.SegmentName
+					mirrored.SegmentCIDR = seg.SegmentCIDR
+					mirrored.Allow = append([]rtnet.AllowRule(nil), seg.Allow...)
+					mirrored.Exclude = append([]string(nil), seg.Exclude...)
+					mirrored.DNSAllow = append([]string(nil), seg.DNSAllow...)
+					mirrored.Rate = seg.Rate
+					merged.Segments[seg.SegmentID] = mirrored
 				}
 			}
-		}
-		if seg, exists := merged.Segments[oursSeg.SegmentID]; exists {
-			seg.Allow = mergeAllowRules(seg.Allow, oursSeg.Allow)
-			if strings.TrimSpace(seg.SegmentName) == "" {
-				seg.SegmentName = oursSeg.SegmentName
+		case found:
+			if merged.Segments == nil {
+				merged.Segments = map[string]rtnet.SegmentPolicy{}
 			}
-			if strings.TrimSpace(seg.SegmentCIDR) == "" {
-				seg.SegmentCIDR = oursSeg.SegmentCIDR
+			merged.Segments[seg.SegmentID] = cloneSegmentPolicy(seg)
+			if hasLegacy && merged.SegmentID == seg.SegmentID {
+				merged.SegmentName = seg.SegmentName
+				merged.SegmentCIDR = seg.SegmentCIDR
+				merged.Allow = append([]rtnet.AllowRule(nil), seg.Allow...)
+				merged.Exclude = append([]string(nil), seg.Exclude...)
+				merged.DNSAllow = append([]string(nil), seg.DNSAllow...)
+				merged.Rate = seg.Rate
 			}
-			if seg.Rate == (rtnet.RatePolicy{}) {
-				seg.Rate = oursSeg.Rate
+		default:
+			if !hasLegacy && len(merged.Segments) == 0 {
+				merged.SegmentID = seg.SegmentID
+				merged.SegmentName = seg.SegmentName
+				merged.SegmentCIDR = seg.SegmentCIDR
+				merged.Allow = append([]rtnet.AllowRule(nil), seg.Allow...)
+				merged.Exclude = append([]string(nil), seg.Exclude...)
+				merged.DNSAllow = append([]string(nil), seg.DNSAllow...)
+				merged.Rate = seg.Rate
+			} else {
+				if merged.Segments == nil {
+					merged.Segments = map[string]rtnet.SegmentPolicy{}
+				}
+				merged.Segments[seg.SegmentID] = cloneSegmentPolicy(seg)
 			}
-			merged.Segments[oursSeg.SegmentID] = seg
-		} else {
-			merged.Segments[oursSeg.SegmentID] = cloneSegmentPolicy(oursSeg)
 		}
 		out.Engagements[engagementID] = merged
 	}
@@ -1103,9 +1256,10 @@ func (c *GuardedDifferentialClient) doGateway(ctx context.Context, req HTTPReque
 		ConnectionsPerMinute: 60, ConnectionBurst: 10, MaxConcurrent: 4,
 		DNSQueriesPerMinute: 60, DNSBurst: 10,
 	}
+	segID, segName := differentialSegmentIdentity(c.EngagementID)
 	ours := rtnet.EngagementNetPolicy{
-		SegmentName: "research-diff",
-		SegmentID:   "research-diff",
+		SegmentName: segName,
+		SegmentID:   segID,
 		SegmentCIDR: cidr,
 		Allow: []rtnet.AllowRule{{
 			IP: ip, Port: strconv.Itoa(target.Port), Protocol: "tcp",
