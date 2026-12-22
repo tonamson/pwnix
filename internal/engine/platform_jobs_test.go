@@ -169,7 +169,7 @@ func newPlatformJobEnv(t *testing.T) *platformJobEnv {
 	q := queue.NewSQLite(st.DB(), queue.WithClock(func() time.Time { return now }))
 	eng := New(Config{
 		Store: st, Queue: q, Now: func() time.Time { return now }, WorkerID: "test-worker",
-		Redactor: red, EvidenceStore: ev, Notifier: notifySvc,
+		Redactor: red, EvidenceStore: ev, CampaignNotifier: notifySvc,
 		PlatformRunner: runner, PlatformCleaner: runner,
 	})
 	seq := 0

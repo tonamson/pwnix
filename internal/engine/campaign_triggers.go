@@ -141,8 +141,8 @@ func (e *Engine) campaignNotifier() campaign.Notifier {
 	if e == nil {
 		return nil
 	}
-	if e.Notifier != nil {
-		return e.Notifier
+	if e.CampaignNotifier != nil {
+		return e.CampaignNotifier
 	}
 	if e.LabService != nil && e.LabService.Notifier != nil {
 		return e.LabService.Notifier
@@ -158,8 +158,10 @@ func (e *Engine) effectiveRedactor() *vault.Redactor {
 			base = e.Redactor
 		case e.LabService != nil && e.LabService.Redactor != nil:
 			base = e.LabService.Redactor
+		case e.Notifier != nil && e.Notifier.Redactor != nil:
+			base = e.Notifier.Redactor
 		default:
-			if ns, ok := e.Notifier.(*campaign.NotifyService); ok && ns != nil && ns.Redactor != nil {
+			if ns, ok := e.CampaignNotifier.(*campaign.NotifyService); ok && ns != nil && ns.Redactor != nil {
 				base = ns.Redactor
 			}
 		}
@@ -181,7 +183,10 @@ func (e *Engine) effectiveRedactor() *vault.Redactor {
 	if e.LabService != nil && e.LabService.Redactor != nil && e.LabService.Redactor != merged {
 		others = append(others, e.LabService.Redactor)
 	}
-	if ns, ok := e.Notifier.(*campaign.NotifyService); ok && ns != nil && ns.Redactor != nil && ns.Redactor != merged {
+	if e.Notifier != nil && e.Notifier.Redactor != nil && e.Notifier.Redactor != merged {
+		others = append(others, e.Notifier.Redactor)
+	}
+	if ns, ok := e.CampaignNotifier.(*campaign.NotifyService); ok && ns != nil && ns.Redactor != nil && ns.Redactor != merged {
 		others = append(others, ns.Redactor)
 	}
 	for _, other := range others {

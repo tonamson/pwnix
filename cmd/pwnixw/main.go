@@ -686,7 +686,7 @@ func run() error {
 	eng.LabService = labSvc
 	eng.LabSourceMaxBytes = cfg.LabSourceMaxBytes
 	if cfg.TelegramConfigured() {
-		eng.Notifier = &campaign.NotifyService{
+		eng.CampaignNotifier = &campaign.NotifyService{
 			Store: st, Redactor: redactor, Now: time.Now,
 			Sender: notify.NewTelegramSender(cfg.TelegramBotToken, cfg.TelegramChatID, nil),
 		}

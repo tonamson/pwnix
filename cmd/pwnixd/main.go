@@ -260,7 +260,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 			Store: st, Redactor: redactor, Now: time.Now,
 			Sender: notify.NewTelegramSender(cfg.TelegramBotToken, cfg.TelegramChatID, nil),
 		}
-		runEngine.Notifier = campaignNotify
+		runEngine.CampaignNotifier = campaignNotify
 	}
 	logDir := strings.TrimSpace(cfg.LogDir)
 	if logDir == "" && strings.TrimSpace(cfg.DataDir) != "" {

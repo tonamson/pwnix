@@ -41,6 +41,7 @@ const (
 	JobKindREAAnalysis         = "rea_analysis"
 	JobKindCampaignReview      = "campaign_review"
 	JobKindCryptoProof         = "crypto_proof"
+	JobKindNotifyFinding       = "notify_finding"
 )
 
 // LabServiceJobPayload is the payload shared by Phase 3 lab service queue
@@ -437,6 +438,12 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 			return err
 		}
 		return e.ExecutePOCReplay(ctx, p)
+	case JobKindNotifyFinding:
+		p, err := decodeNotifyFindingPayload(job.Payload)
+		if err != nil {
+			return err
+		}
+		return e.ExecuteNotifyFinding(ctx, p)
 	default:
 		return fmt.Errorf("engine: unknown job kind %q", job.Kind)
 	}
