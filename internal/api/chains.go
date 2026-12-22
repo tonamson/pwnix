@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"sort"
@@ -14,7 +13,6 @@ import (
 	"pwnix/internal/agents"
 	"pwnix/internal/approval"
 	"pwnix/internal/domain"
-	"pwnix/internal/policy"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
 	"pwnix/internal/verify"
@@ -60,20 +58,6 @@ type chainVerifyRequest struct {
 
 type chainRejectRequest struct {
 	Reason string `json:"reason"`
-}
-
-type chainApprovalBindingAPI struct {
-	Kind                    string   `json:"kind"`
-	EngagementID            string   `json:"engagement_id"`
-	RunID                   string   `json:"run_id"`
-	ChainID                 string   `json:"chain_id"`
-	MemberFindingIDs        []string `json:"member_finding_ids"`
-	Mode                    string   `json:"mode"`
-	DemonstratedImpact      string   `json:"demonstrated_impact"`
-	DemonstratedSeverity    string   `json:"demonstrated_severity"`
-	ReplayPOCRunIDs         []string `json:"replay_poc_run_ids,omitempty"`
-	EvidenceIDs             []string `json:"evidence_ids,omitempty"`
-	ReproductionArtifactIDs []string `json:"reproduction_artifact_ids,omitempty"`
 }
 
 func (s *Server) requireChains(w http.ResponseWriter) bool {
@@ -310,6 +294,18 @@ func (s *Server) createFindingChain(w http.ResponseWriter, r *http.Request) {
 	memberIDs := req.MemberFindingIDs
 	if len(memberIDs) == 0 {
 		memberIDs = []string{finding.ID}
+	} else {
+		anchored := false
+		for _, memberID := range memberIDs {
+			if strings.TrimSpace(memberID) == finding.ID {
+				anchored = true
+				break
+			}
+		}
+		if !anchored {
+			writeError(w, http.StatusBadRequest, "bad_request", "member_finding_ids must include the path finding")
+			return
+		}
 	}
 	proposal := agents.ChainProposal{
 		Title:            req.Title,
@@ -334,72 +330,32 @@ func (s *Server) createFindingChain(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, resp)
 }
 
-func (s *Server) chainVerificationApprovalPayload(chain *domain.FindingChain, memberIDs []string, kind domain.ApprovalKind, req chainVerifyRequest, mode domain.POCRunMode) (string, string, error) {
-	passIDs := make([]string, 0, len(req.ReplayPasses))
-	for _, pass := range req.ReplayPasses {
-		if id := strings.TrimSpace(pass.POCRunID); id != "" {
-			passIDs = append(passIDs, id)
-		}
-	}
-	binding := chainApprovalBindingAPI{
-		Kind:                    string(kind),
-		EngagementID:            chain.EngagementID,
-		RunID:                   chain.RunID,
-		ChainID:                 chain.ID,
-		MemberFindingIDs:        normalizeChainIDsAPI(memberIDs),
-		Mode:                    string(mode),
-		DemonstratedImpact:      s.sanitizeChainText(req.DemonstratedImpact, 2000),
-		DemonstratedSeverity:    strings.TrimSpace(req.DemonstratedSeverity),
-		ReplayPOCRunIDs:         passIDs,
-		EvidenceIDs:             normalizeChainIDsAPI(req.EvidenceIDs),
-		ReproductionArtifactIDs: normalizeChainIDsAPI(req.ReproductionArtifactIDs),
-	}
-	proposedRaw, err := policy.CanonicalApprovalJSON(binding)
+func (s *Server) chainApprovalPayload(chain *domain.FindingChain, memberIDs []string, kind domain.ApprovalKind, input verify.ChainVerificationInput) (string, string, error) {
+	binding := verify.NewChainApprovalBinding(chain, memberIDs, kind, input, s.deps.Chains.Redactor)
+	raw, err := binding.CanonicalJSON()
 	if err != nil {
 		return "", "", err
 	}
-	hash, err := policy.CanonicalApprovalHash(string(kind), binding)
+	hash, err := binding.Hash()
 	if err != nil {
 		return "", "", err
 	}
-	return string(proposedRaw), hash, nil
+	return raw, hash, nil
 }
 
-func chainBindingFromProposedAction(raw, chainID, kind string) (chainApprovalBindingAPI, bool) {
-	if strings.TrimSpace(raw) == "" {
-		return chainApprovalBindingAPI{}, false
-	}
-	var binding chainApprovalBindingAPI
-	if err := json.Unmarshal([]byte(raw), &binding); err != nil {
-		return chainApprovalBindingAPI{}, false
-	}
-	if binding.ChainID == "" || binding.Kind == "" ||
-		binding.ChainID != chainID || binding.Kind != kind {
-		return chainApprovalBindingAPI{}, false
-	}
-	return binding, true
-}
-
-func stringSlicesEqual(a, b []string) bool {
-	if len(a) != len(b) {
+func chainApprovalMatchesProposedAction(raw, expectedRaw string) bool {
+	binding, err := verify.ParseChainApprovalBinding(raw)
+	if err != nil {
 		return false
 	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
+	canonical, err := binding.CanonicalJSON()
+	return err == nil && canonical == expectedRaw
 }
 
-func (s *Server) ensureChainVerificationApproval(ctx context.Context, chain *domain.FindingChain, memberIDs []string, kind domain.ApprovalKind, req chainVerifyRequest, mode domain.POCRunMode) (*domain.Approval, error) {
+func (s *Server) ensureChainVerificationApproval(ctx context.Context, chain *domain.FindingChain, kind domain.ApprovalKind, proposedRaw, hash string) (*domain.Approval, error) {
 	svc := s.approvalsService()
 	if svc == nil || svc.Store == nil {
 		return nil, errApprovalServiceUnavailable
-	}
-	proposedRaw, hash, err := s.chainVerificationApprovalPayload(chain, memberIDs, kind, req, mode)
-	if err != nil {
-		return nil, err
 	}
 	now := s.deps.Now().UTC()
 	_ = svc.Store.ExpireApprovals(ctx, now)
@@ -407,7 +363,8 @@ func (s *Server) ensureChainVerificationApproval(ctx context.Context, chain *dom
 		for i := range pending {
 			a := pending[i]
 			if a.ApprovalKind == kind && a.InvocationHash == hash &&
-				a.EngagementID == chain.EngagementID && a.RunID == chain.RunID {
+				a.EngagementID == chain.EngagementID && a.RunID == chain.RunID &&
+				chainApprovalMatchesProposedAction(a.ProposedActionJSON, proposedRaw) {
 				cp := a
 				return &cp, nil
 			}
@@ -491,8 +448,26 @@ func (s *Server) verifyChain(w http.ResponseWriter, r *http.Request) {
 	}
 	approvalID := strings.TrimSpace(req.ApprovalID)
 	approvalHash := strings.TrimSpace(req.ApprovalHash)
+	input := verify.ChainVerificationInput{
+		FindingIDs:              req.MemberFindingIDs,
+		ReplayPasses:            req.ReplayPasses,
+		Mode:                    mode,
+		EvidenceIDs:             req.EvidenceIDs,
+		ReproductionArtifactIDs: req.ReproductionArtifactIDs,
+		DemonstratedImpact:      req.DemonstratedImpact,
+		DemonstratedSeverity:    req.DemonstratedSeverity,
+		VerifiedBy:              req.VerifiedBy,
+		ApprovalID:              approvalID,
+		ApprovalHash:            approvalHash,
+		ResearchOrigin:          researchOrigin,
+	}
+	expectedRaw, expectedHash, err := s.chainApprovalPayload(chain, memberIDs, requiredKind, input)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid chain verification request")
+		return
+	}
 	if approvalID == "" || approvalHash == "" {
-		appr, err := s.ensureChainVerificationApproval(r.Context(), chain, memberIDs, requiredKind, req, mode)
+		appr, err := s.ensureChainVerificationApproval(r.Context(), chain, requiredKind, expectedRaw, expectedHash)
 		if err != nil {
 			if errors.Is(err, errApprovalServiceUnavailable) {
 				writeError(w, http.StatusServiceUnavailable, "unavailable", "approval service is not configured")
@@ -507,52 +482,30 @@ func (s *Server) verifyChain(w http.ResponseWriter, r *http.Request) {
 	now := s.deps.Now().UTC()
 	approvalRow, approvalLookupErr := st.GetApproval(r.Context(), approvalID)
 	if approvalLookupErr == nil && approvalRow != nil {
-		if approvalRow.Status == domain.ApprovalPending && approvalRow.ApprovalKind == requiredKind &&
-			(approvalRow.EngagementID == "" || approvalRow.EngagementID == chain.EngagementID) &&
-			(approvalRow.ExpiresAt.IsZero() || approvalRow.ExpiresAt.After(now)) {
-			cp := *approvalRow
-			if cp.InvocationHash == "" {
-				cp.InvocationHash = approvalHash
-			}
-			writeStepUpRequired(w, &cp, []string{string(requiredKind)}, "chain verification approval is pending")
+		if !approvalRow.ConsumedAt.IsZero() || strings.TrimSpace(approvalRow.ConsumedRef) != "" {
+			writeApprovalErr(w, approval.ErrApprovalConsumed)
 			return
 		}
-		// Server-created chain approvals bind the verified request; reject a
-		// tampered retry body before VerifyChain can consume the approval.
-		// Replay passes may be expanded/reduced between retries (for example
-		// adding the second research replay after an insufficient attempt), so
-		// the replay-run set change is allowed while all other bound fields
-		// must still match.
-		if approvalRow.ApprovalKind == requiredKind && approvalRow.EngagementID == chain.EngagementID {
-			if storedBinding, ok := chainBindingFromProposedAction(approvalRow.ProposedActionJSON, chain.ID, string(requiredKind)); ok {
-				proposedRaw, expectedHash, err := s.chainVerificationApprovalPayload(chain, memberIDs, requiredKind, req, mode)
-				if err != nil {
-					writeError(w, http.StatusBadRequest, "bad_request", "invalid chain verification request")
-					return
-				}
-				if subtle.ConstantTimeCompare([]byte(approvalHash), []byte(expectedHash)) != 1 {
-					var currentBinding chainApprovalBindingAPI
-					_ = json.Unmarshal([]byte(proposedRaw), &currentBinding)
-					if stringSlicesEqual(storedBinding.ReplayPOCRunIDs, currentBinding.ReplayPOCRunIDs) {
-						writeError(w, http.StatusBadRequest, "approval_hash_mismatch", "approval hash mismatch")
-						return
-					}
-				}
-			}
+		if approvalRow.ApprovalKind != requiredKind ||
+			approvalRow.EngagementID != chain.EngagementID ||
+			approvalRow.RunID != chain.RunID {
+			writeApprovalErr(w, approval.ErrApprovalInvalid)
+			return
 		}
-	}
-	input := verify.ChainVerificationInput{
-		FindingIDs:              req.MemberFindingIDs,
-		ReplayPasses:            req.ReplayPasses,
-		Mode:                    mode,
-		EvidenceIDs:             req.EvidenceIDs,
-		ReproductionArtifactIDs: req.ReproductionArtifactIDs,
-		DemonstratedImpact:      req.DemonstratedImpact,
-		DemonstratedSeverity:    req.DemonstratedSeverity,
-		VerifiedBy:              req.VerifiedBy,
-		ApprovalID:              approvalID,
-		ApprovalHash:            approvalHash,
-		ResearchOrigin:          researchOrigin,
+		// Every retry must match the canonical chain/run/body binding and the
+		// server-computed hash; never skip validation or trust a foreign hash.
+		if approvalRow.InvocationHash == "" ||
+			subtle.ConstantTimeCompare([]byte(approvalRow.InvocationHash), []byte(expectedHash)) != 1 ||
+			subtle.ConstantTimeCompare([]byte(approvalHash), []byte(expectedHash)) != 1 ||
+			!chainApprovalMatchesProposedAction(approvalRow.ProposedActionJSON, expectedRaw) {
+			writeError(w, http.StatusBadRequest, "approval_hash_mismatch", "approval hash mismatch")
+			return
+		}
+		if approvalRow.Status == domain.ApprovalPending &&
+			(approvalRow.ExpiresAt.IsZero() || approvalRow.ExpiresAt.After(now)) {
+			writeStepUpRequired(w, approvalRow, []string{string(requiredKind)}, "chain verification approval is pending")
+			return
+		}
 	}
 	verified, err := s.deps.Chains.VerifyChain(r.Context(), chain.ID, input)
 	if err != nil {

@@ -339,8 +339,9 @@ func TestChainsAPIVerifyStepUpApprovalConsumeAndErrors(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
 
-	// Presenting the still-pending approval keeps returning 409 step_up_required.
-	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainID+"/verify", verifyBody(approvalID, approvalHash, passes, "demonstrated impact", "critical"))
+	// Presenting the still-pending approval with the same bound body keeps
+	// returning 409 step_up_required.
+	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainID+"/verify", verifyBody(approvalID, approvalHash, passes, "demonstrated impact "+secret, "critical"))
 	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
 	require.Equal(t, "step_up_required", decodeObject(t, data)["error"])
 
@@ -354,28 +355,47 @@ func TestChainsAPIVerifyStepUpApprovalConsumeAndErrors(t *testing.T) {
 		{"poc_run_id": "pr-1", "artifact_id": "art-1", "finding_id": f1.ID, "passed": false, "mode": "lab_replica"},
 		{"poc_run_id": "pr-2", "artifact_id": "art-2", "finding_id": f2.ID, "passed": true, "mode": "lab_replica"},
 	}
-	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainID+"/verify", verifyBody(approvalID, approvalHash, failedPasses, "demonstrated impact "+secret, "critical"))
+	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainID+"/verify", verifyBody("", "", failedPasses, "demonstrated impact "+secret, "critical"))
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	failedStep := decodeObject(t, data)
+	require.Equal(t, "step_up_required", failedStep["error"])
+	failedApprovalID := failedStep["approval_id"].(string)
+	failedApprovalHash := failedStep["approval_hash"].(string)
+	resp, data = env.do(http.MethodPost, "/api/v1/approvals/"+failedApprovalID+"/approve", map[string]any{"reason": "ok"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainID+"/verify", verifyBody(failedApprovalID, failedApprovalHash, failedPasses, "demonstrated impact "+secret, "critical"))
 	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
 	require.Equal(t, "chain_replay_failed", errorCode(t, data))
 	storedChain, err = env.st.GetFindingChain(env.ctx, chainID)
 	require.NoError(t, err)
 	require.Equal(t, domain.FindingChainStatusCandidate, storedChain.Status)
-	approvalRow, err := env.st.GetApproval(env.ctx, approvalID)
+	approvalRow, err := env.st.GetApproval(env.ctx, failedApprovalID)
 	require.NoError(t, err)
 	require.True(t, approvalRow.ConsumedAt.IsZero(), "failed replay must not consume the approval")
+	approvalRow, err = env.st.GetApproval(env.ctx, approvalID)
+	require.NoError(t, err)
+	require.True(t, approvalRow.ConsumedAt.IsZero(), "unrelated approval must remain unconsumed")
 
 	// in_scope_target passes never verify a chain.
 	inScopePasses := []map[string]any{
 		{"poc_run_id": "pr-in-1", "artifact_id": "art-in-1", "finding_id": f1.ID, "passed": true, "mode": "in_scope_target"},
 		{"poc_run_id": "pr-in-2", "artifact_id": "art-in-2", "finding_id": f2.ID, "passed": true, "mode": "in_scope_target"},
 	}
-	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainID+"/verify", verifyBody(approvalID, approvalHash, inScopePasses, "demonstrated impact "+secret, "critical"))
+	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainID+"/verify", verifyBody("", "", inScopePasses, "demonstrated impact "+secret, "critical"))
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	inScopeStep := decodeObject(t, data)
+	require.Equal(t, "step_up_required", inScopeStep["error"])
+	inScopeApprovalID := inScopeStep["approval_id"].(string)
+	inScopeApprovalHash := inScopeStep["approval_hash"].(string)
+	resp, data = env.do(http.MethodPost, "/api/v1/approvals/"+inScopeApprovalID+"/approve", map[string]any{"reason": "ok"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainID+"/verify", verifyBody(inScopeApprovalID, inScopeApprovalHash, inScopePasses, "demonstrated impact "+secret, "critical"))
 	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
 	require.Equal(t, "chain_replay_insufficient", errorCode(t, data))
 	storedChain, err = env.st.GetFindingChain(env.ctx, chainID)
 	require.NoError(t, err)
 	require.Equal(t, domain.FindingChainStatusCandidate, storedChain.Status)
-	approvalRow, err = env.st.GetApproval(env.ctx, approvalID)
+	approvalRow, err = env.st.GetApproval(env.ctx, inScopeApprovalID)
 	require.NoError(t, err)
 	require.True(t, approvalRow.ConsumedAt.IsZero())
 
@@ -417,16 +437,36 @@ func TestChainsAPIVerifyStepUpApprovalConsumeAndErrors(t *testing.T) {
 		"proposed_severity": "low", "summary": "s", "impact": "i", "remediation": "r",
 	})
 	chain2ID := chain2["id"].(string)
-	// Member mismatch is rejected before approval consumption.
-	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chain2ID+"/verify", map[string]any{
+	// Member mismatch is rejected without consuming its own approval.
+	mismatchBody := map[string]any{
 		"member_finding_ids": []string{f2.ID}, "mode": "lab_replica",
 		"replay_passes": []map[string]any{
 			{"poc_run_id": "pr-mm", "artifact_id": "art-mm", "finding_id": f2.ID, "passed": true, "mode": "lab_replica"},
 		},
 		"demonstrated_impact": "impact", "demonstrated_severity": "low",
-		"approval_id": approvalID, "approval_hash": approvalHash,
-	})
+	}
+	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chain2ID+"/verify", mismatchBody)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	mismatchStep := decodeObject(t, data)
+	require.Equal(t, "step_up_required", mismatchStep["error"])
+	mismatchApprovalID := mismatchStep["approval_id"].(string)
+	mismatchApprovalHash := mismatchStep["approval_hash"].(string)
+	resp, data = env.do(http.MethodPost, "/api/v1/approvals/"+mismatchApprovalID+"/approve", map[string]any{"reason": "ok"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	mismatchRetry := map[string]any{
+		"member_finding_ids": []string{f2.ID}, "mode": "lab_replica",
+		"replay_passes": []map[string]any{
+			{"poc_run_id": "pr-mm", "artifact_id": "art-mm", "finding_id": f2.ID, "passed": true, "mode": "lab_replica"},
+		},
+		"demonstrated_impact": "impact", "demonstrated_severity": "low",
+		"approval_id": mismatchApprovalID, "approval_hash": mismatchApprovalHash,
+	}
+	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chain2ID+"/verify", mismatchRetry)
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	mismatchRow, err := env.st.GetApproval(env.ctx, mismatchApprovalID)
+	require.NoError(t, err)
+	require.True(t, mismatchRow.ConsumedAt.IsZero())
+	// Reusing the consumed chain-A approval on chain B is rejected.
 	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chain2ID+"/verify", map[string]any{
 		"member_finding_ids": []string{f1.ID}, "mode": "lab_replica",
 		"replay_passes": []map[string]any{
@@ -606,7 +646,17 @@ func TestChainsAPIResearchOriginRequiresResearchActionAndTwoReplays(t *testing.T
 	twoPasses := append(onePass, map[string]any{
 		"poc_run_id": "pr-r2", "artifact_id": "art-r2", "finding_id": fResearch.ID, "passed": true, "mode": "lab_replica",
 	})
-	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainID+"/verify", verifyBody(approvalID, approvalHash, twoPasses))
+	// The expanded replay set needs its own approval bound to that exact body.
+	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainID+"/verify", verifyBody("", "", twoPasses))
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	expandedStep := decodeObject(t, data)
+	require.Equal(t, "step_up_required", expandedStep["error"])
+	expandedApprovalID := expandedStep["approval_id"].(string)
+	expandedApprovalHash := expandedStep["approval_hash"].(string)
+	require.NotEqual(t, approvalID, expandedApprovalID)
+	resp, data = env.do(http.MethodPost, "/api/v1/approvals/"+expandedApprovalID+"/approve", map[string]any{"reason": "ok"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainID+"/verify", verifyBody(expandedApprovalID, expandedApprovalHash, twoPasses))
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 	verified := decodeObject(t, data)
 	require.Equal(t, domain.FindingChainStatusVerified, verified["status"])
@@ -614,7 +664,7 @@ func TestChainsAPIResearchOriginRequiresResearchActionAndTwoReplays(t *testing.T
 	recordJSON, _ := verified["verification_record_json"].(string)
 	require.Contains(t, recordJSON, "pr-r1")
 	require.Contains(t, recordJSON, "pr-r2")
-	approvalRow, err = env.st.GetApproval(env.ctx, approvalID)
+	approvalRow, err = env.st.GetApproval(env.ctx, expandedApprovalID)
 	require.NoError(t, err)
 	require.Equal(t, "chain:"+chainID, approvalRow.ConsumedRef)
 	require.NoError(t, env.st.VerifyEventChain(env.ctx))
@@ -626,4 +676,244 @@ func mustChainJSONBytes(v any) []byte {
 		panic(err)
 	}
 	return b
+}
+
+func cloneChainVerifyBody(base map[string]any) map[string]any {
+	clone := make(map[string]any, len(base))
+	for k, v := range base {
+		clone[k] = v
+	}
+	passes := make([]map[string]any, 0, len(base["replay_passes"].([]map[string]any)))
+	for _, pass := range base["replay_passes"].([]map[string]any) {
+		cp := make(map[string]any, len(pass))
+		for k, v := range pass {
+			cp[k] = v
+		}
+		passes = append(passes, cp)
+	}
+	clone["replay_passes"] = passes
+	for _, key := range []string{"member_finding_ids", "evidence_ids", "reproduction_artifact_ids"} {
+		if values, ok := base[key].([]string); ok {
+			clone[key] = append([]string(nil), values...)
+		}
+	}
+	return clone
+}
+
+func TestReviewerChainApprovalBindingCrossChainAndTamper(t *testing.T) {
+	env := newNotifyChainTestEnv(t)
+	eng1 := seedNotifyChainEngagement(t, env.st, *env.now, "Binding reviewer engagement")
+	run1 := seedNotifyChainRun(t, env.st, *env.now, eng1, "binding run")
+	f1 := seedNotifyChainFinding(t, env, eng1, run1.ID, "Low entry", domain.SeverityLow, domain.VerificationPolicyStandard, true)
+	f2 := seedNotifyChainFinding(t, env, eng1, run1.ID, "Medium impact", domain.SeverityMedium, domain.VerificationPolicyStandard, true)
+
+	chainA := createNotifyChainViaAPI(t, env, f1.ID, map[string]any{
+		"title": "Binding chain A", "member_finding_ids": []string{f1.ID},
+		"steps":             []map[string]any{{"order": 1, "finding_id": f1.ID, "action": "a", "evidence": "e"}},
+		"proposed_severity": "critical", "summary": "s", "impact": "i", "remediation": "r",
+	})
+	chainAID := chainA["id"].(string)
+	chainB := createNotifyChainViaAPI(t, env, f2.ID, map[string]any{
+		"title": "Binding chain B", "member_finding_ids": []string{f2.ID},
+		"steps":             []map[string]any{{"order": 1, "finding_id": f2.ID, "action": "a", "evidence": "e"}},
+		"proposed_severity": "critical", "summary": "s", "impact": "i", "remediation": "r",
+	})
+	chainBID := chainB["id"].(string)
+
+	base := map[string]any{
+		"member_finding_ids": []string{f1.ID},
+		"replay_passes": []map[string]any{
+			{"poc_run_id": "pr-a", "artifact_id": "art-a", "finding_id": f1.ID, "passed": true, "mode": "lab_replica"},
+		},
+		"mode":                      "lab_replica",
+		"evidence_ids":              []string{"ev-a"},
+		"reproduction_artifact_ids": []string{"repro-a"},
+		"demonstrated_impact":       "moderate impact",
+		"demonstrated_severity":     "medium",
+		"verified_by":               "verifier",
+	}
+	bodyB := map[string]any{
+		"member_finding_ids": []string{f2.ID},
+		"replay_passes": []map[string]any{
+			{"poc_run_id": "pr-b", "artifact_id": "art-b", "finding_id": f2.ID, "passed": true, "mode": "lab_replica"},
+		},
+		"mode":                      "lab_replica",
+		"reproduction_artifact_ids": []string{"repro-b"},
+		"demonstrated_impact":       "critical impact",
+		"demonstrated_severity":     "critical",
+		"verified_by":               "verifier",
+	}
+	resp, data := env.do(http.MethodPost, "/api/v1/chains/"+chainAID+"/verify", base)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	stepUp := decodeObject(t, data)
+	require.Equal(t, "step_up_required", stepUp["error"])
+	apprAID := stepUp["approval_id"].(string)
+	apprAHash := stepUp["approval_hash"].(string)
+
+	// Pending foreign approval cannot be reused as a step-up for another chain.
+	foreignPending := cloneChainVerifyBody(bodyB)
+	foreignPending["approval_id"] = apprAID
+	foreignPending["approval_hash"] = apprAHash
+	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainBID+"/verify", foreignPending)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	require.Equal(t, "approval_hash_mismatch", errorCode(t, data))
+	require.NotContains(t, string(data), "step_up_required")
+
+	resp, data = env.do(http.MethodPost, "/api/v1/approvals/"+apprAID+"/approve", map[string]any{"reason": "ok"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+
+	// Approved approval bound to chain A must not verify chain B.
+	foreignApproved := cloneChainVerifyBody(bodyB)
+	foreignApproved["approval_id"] = apprAID
+	foreignApproved["approval_hash"] = apprAHash
+	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainBID+"/verify", foreignApproved)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	require.Equal(t, "approval_hash_mismatch", errorCode(t, data))
+	storedB, err := env.st.GetFindingChain(env.ctx, chainBID)
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingChainStatusCandidate, storedB.Status)
+	apprARow, err := env.st.GetApproval(env.ctx, apprAID)
+	require.NoError(t, err)
+	require.True(t, apprARow.ConsumedAt.IsZero())
+
+	// Tampered retry bodies are rejected with 400 and never consume the approval.
+	tamperCases := []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{"extra replay pass", func(b map[string]any) {
+			b["replay_passes"] = append(b["replay_passes"].([]map[string]any), map[string]any{
+				"poc_run_id": "pr-a2", "artifact_id": "art-a2", "finding_id": f1.ID, "passed": true, "mode": "lab_replica",
+			})
+		}},
+		{"severity changed", func(b map[string]any) { b["demonstrated_severity"] = "critical" }},
+		{"impact changed", func(b map[string]any) { b["demonstrated_impact"] = "TAMPERED" }},
+		{"verified_by changed", func(b map[string]any) { b["verified_by"] = "attacker" }},
+		{"evidence changed", func(b map[string]any) { b["evidence_ids"] = []string{"ev-tampered"} }},
+		{"reproduction changed", func(b map[string]any) { b["reproduction_artifact_ids"] = []string{"repro-tampered"} }},
+		{"replay id changed", func(b map[string]any) {
+			b["replay_passes"].([]map[string]any)[0]["poc_run_id"] = "pr-tampered"
+		}},
+		{"artifact changed", func(b map[string]any) {
+			b["replay_passes"].([]map[string]any)[0]["artifact_id"] = "art-tampered"
+		}},
+		{"finding changed", func(b map[string]any) {
+			b["replay_passes"].([]map[string]any)[0]["finding_id"] = f2.ID
+		}},
+		{"passed changed", func(b map[string]any) {
+			b["replay_passes"].([]map[string]any)[0]["passed"] = false
+		}},
+		{"pass mode changed", func(b map[string]any) {
+			b["replay_passes"].([]map[string]any)[0]["mode"] = "in_scope_target"
+		}},
+		{"top-level mode changed", func(b map[string]any) { b["mode"] = "in_scope_target" }},
+		{"member list changed", func(b map[string]any) { b["member_finding_ids"] = []string{f1.ID, f2.ID} }},
+	}
+	for _, tc := range tamperCases {
+		body := cloneChainVerifyBody(base)
+		tc.mutate(body)
+		body["approval_id"] = apprAID
+		body["approval_hash"] = apprAHash
+		resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainAID+"/verify", body)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, tc.name+": "+string(data))
+		require.Equal(t, "approval_hash_mismatch", errorCode(t, data), tc.name)
+		storedA, getErr := env.st.GetFindingChain(env.ctx, chainAID)
+		require.NoError(t, getErr)
+		require.Equal(t, domain.FindingChainStatusCandidate, storedA.Status, tc.name)
+		row, getErr := env.st.GetApproval(env.ctx, apprAID)
+		require.NoError(t, getErr)
+		require.True(t, row.ConsumedAt.IsZero(), tc.name)
+	}
+
+	// Wrong-run reuse is rejected and leaves the approval unconsumed.
+	run2 := seedNotifyChainRun(t, env.st, *env.now, eng1, "binding run two")
+	fRun2 := seedNotifyChainFinding(t, env, eng1, run2.ID, "Other run finding", domain.SeverityLow, domain.VerificationPolicyStandard, true)
+	chainC := createNotifyChainViaAPI(t, env, fRun2.ID, map[string]any{
+		"title": "Binding chain C", "member_finding_ids": []string{fRun2.ID},
+		"steps":             []map[string]any{{"order": 1, "finding_id": fRun2.ID, "action": "a", "evidence": "e"}},
+		"proposed_severity": "high", "summary": "s", "impact": "i", "remediation": "r",
+	})
+	chainCID := chainC["id"].(string)
+	bodyC := map[string]any{
+		"member_finding_ids": []string{fRun2.ID},
+		"replay_passes": []map[string]any{
+			{"poc_run_id": "pr-c", "artifact_id": "art-c", "finding_id": fRun2.ID, "passed": true, "mode": "lab_replica"},
+		},
+		"mode":                      "lab_replica",
+		"reproduction_artifact_ids": []string{"repro-c"},
+		"demonstrated_impact":       "low impact",
+		"demonstrated_severity":     "low",
+		"verified_by":               "verifier",
+	}
+	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainCID+"/verify", bodyC)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	stepC := decodeObject(t, data)
+	apprCID := stepC["approval_id"].(string)
+	apprCHash := stepC["approval_hash"].(string)
+	resp, data = env.do(http.MethodPost, "/api/v1/approvals/"+apprCID+"/approve", map[string]any{"reason": "ok"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+
+	wrongRun := cloneChainVerifyBody(bodyB)
+	wrongRun["approval_id"] = apprCID
+	wrongRun["approval_hash"] = apprCHash
+	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainBID+"/verify", wrongRun)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	storedB, err = env.st.GetFindingChain(env.ctx, chainBID)
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingChainStatusCandidate, storedB.Status)
+	apprCRow, err := env.st.GetApproval(env.ctx, apprCID)
+	require.NoError(t, err)
+	require.True(t, apprCRow.ConsumedAt.IsZero())
+
+	// The untampered request still verifies with the original approval.
+	baseRetry := cloneChainVerifyBody(base)
+	baseRetry["approval_id"] = apprAID
+	baseRetry["approval_hash"] = apprAHash
+	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainAID+"/verify", baseRetry)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	verified := decodeObject(t, data)
+	require.Equal(t, domain.FindingChainStatusVerified, verified["status"])
+	require.Equal(t, "medium", verified["chain_severity"])
+	apprARow, err = env.st.GetApproval(env.ctx, apprAID)
+	require.NoError(t, err)
+	require.Equal(t, "chain:"+chainAID, apprARow.ConsumedRef)
+
+	// The other-run approval still verifies its own chain.
+	bodyCRetry := cloneChainVerifyBody(bodyC)
+	bodyCRetry["approval_id"] = apprCID
+	bodyCRetry["approval_hash"] = apprCHash
+	resp, data = env.do(http.MethodPost, "/api/v1/chains/"+chainCID+"/verify", bodyCRetry)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, domain.FindingChainStatusVerified, decodeObject(t, data)["status"])
+	require.NoError(t, env.st.VerifyEventChain(env.ctx))
+}
+
+func TestReviewerChainManualCreateRequiresPathFindingMember(t *testing.T) {
+	env := newNotifyChainTestEnv(t)
+	eng := seedNotifyChainEngagement(t, env.st, *env.now, "Anchor engagement")
+	run := seedNotifyChainRun(t, env.st, *env.now, eng, "anchor run")
+	f1 := seedNotifyChainFinding(t, env, eng, run.ID, "Anchor finding", domain.SeverityLow, domain.VerificationPolicyStandard, true)
+	f2 := seedNotifyChainFinding(t, env, eng, run.ID, "Other finding", domain.SeverityMedium, domain.VerificationPolicyStandard, true)
+
+	resp, data := env.do(http.MethodPost, "/api/v1/findings/"+f1.ID+"/chains", map[string]any{
+		"title": "Missing anchor", "member_finding_ids": []string{f2.ID},
+		"steps":             []map[string]any{{"order": 1, "finding_id": f2.ID, "action": "a", "evidence": "e"}},
+		"proposed_severity": "high", "summary": "s", "impact": "i", "remediation": "r",
+	})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	resp, data = env.do(http.MethodGet, "/api/v1/runs/"+run.ID+"/chains", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Contains(t, string(data), `"data":[]`)
+
+	// Omitting member_finding_ids explicitly anchors the chain to the path finding.
+	resp, data = env.do(http.MethodPost, "/api/v1/findings/"+f1.ID+"/chains", map[string]any{
+		"title": "Anchored solo", "proposed_severity": "low",
+		"summary": "s", "impact": "i", "remediation": "r",
+	})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	created := decodeObject(t, data)
+	steps, ok := created["steps"].([]any)
+	require.True(t, ok)
+	require.Len(t, steps, 1)
+	require.Equal(t, f1.ID, steps[0].(map[string]any)["finding_id"])
 }

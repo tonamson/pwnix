@@ -298,6 +298,21 @@ func TestNotificationSettingsCRUDAuthMaskingAndAudit(t *testing.T) {
 	resp, data = env.do(http.MethodPut, "/api/v1/settings/notifications/"+channelID, map[string]any{"bogus": true})
 	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
 
+	// Explicit JSON null is rejected for every non-nullable update/create field.
+	for _, field := range []string{"name", "kind", "bot_token", "enabled", "min_severity", "chat_ids", "notify_on", "engagement_filter"} {
+		resp, data = env.do(http.MethodPut, "/api/v1/settings/notifications/"+channelID, map[string]any{field: nil})
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, "update null "+field+": "+string(data))
+		body := base()
+		body[field] = nil
+		resp, data = env.do(http.MethodPost, "/api/v1/settings/notifications", body)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, "create null "+field+": "+string(data))
+	}
+	rawChannel, err = env.st.GetNotificationChannel(env.ctx, channelID)
+	require.NoError(t, err)
+	plain, err = env.sealer.Open(rawChannel.BotTokenEncrypted)
+	require.NoError(t, err)
+	require.Equal(t, newToken, string(plain), "rejected null updates must not change the stored token")
+
 	// Missing resources return 404.
 	resp, data = env.do(http.MethodPut, "/api/v1/settings/notifications/missing", map[string]any{"name": "X"})
 	require.Equal(t, http.StatusNotFound, resp.StatusCode, string(data))
@@ -496,7 +511,24 @@ func TestNotificationsAndChainsFailClosedWhenUnconfigured(t *testing.T) {
 	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/settings/notifications", token, nil)
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, string(data))
 	require.Equal(t, "unavailable", errorCode(t, data))
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/settings/notifications", token, map[string]any{"name": "x"})
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, string(data))
+	resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/settings/notifications/ch-1", token, map[string]any{"name": "x"})
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, string(data))
+	resp, data = doJSON(t, http.MethodDelete, ts.URL+"/api/v1/settings/notifications/ch-1", token, nil)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, string(data))
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/settings/notifications/ch-1/test", token, nil)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, string(data))
+	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/settings/notifications/ch-1/deliveries", token, nil)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, string(data))
+	require.Equal(t, "unavailable", errorCode(t, data))
 	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/runs/run-1/chains", token, nil)
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, string(data))
 	require.Equal(t, "unavailable", errorCode(t, data))
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/findings/f-1/chains", token, map[string]any{"title": "x"})
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, string(data))
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/chains/ch-1/verify", token, map[string]any{})
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, string(data))
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/chains/ch-1/reject", token, map[string]any{"reason": "x"})
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode, string(data))
 }

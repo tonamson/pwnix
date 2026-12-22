@@ -33,26 +33,74 @@ const (
 	notificationDeliveryMaxLimit     = 200
 )
 
+type optionalJSONField struct {
+	Set  bool
+	Null bool
+	Raw  json.RawMessage
+}
+
+func (f *optionalJSONField) UnmarshalJSON(data []byte) error {
+	f.Set = true
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
+		f.Null = true
+		f.Raw = nil
+		return nil
+	}
+	f.Null = false
+	f.Raw = append([]byte(nil), trimmed...)
+	return nil
+}
+
+func (f optionalJSONField) stringValue(field string) (string, error) {
+	if f.Null {
+		return "", fmt.Errorf("%s must not be null", field)
+	}
+	var value string
+	if err := json.Unmarshal(f.Raw, &value); err != nil {
+		return "", fmt.Errorf("%s must be a string", field)
+	}
+	return value, nil
+}
+
+func (f optionalJSONField) boolValue(field string) (bool, error) {
+	if f.Null {
+		return false, fmt.Errorf("%s must not be null", field)
+	}
+	var value bool
+	if err := json.Unmarshal(f.Raw, &value); err != nil {
+		return false, fmt.Errorf("%s must be a boolean", field)
+	}
+	return value, nil
+}
+
+func (f optionalJSONField) arrayValue(field string) (json.RawMessage, error) {
+	if f.Null {
+		return nil, fmt.Errorf("%s must not be null", field)
+	}
+	return f.Raw, nil
+}
+
 type notificationChannelCreateRequest struct {
-	Name             string          `json:"name"`
-	Kind             string          `json:"kind"`
-	BotToken         string          `json:"bot_token"`
-	ChatIDs          json.RawMessage `json:"chat_ids"`
-	Enabled          *bool           `json:"enabled"`
-	MinSeverity      string          `json:"min_severity"`
-	NotifyOn         json.RawMessage `json:"notify_on"`
-	EngagementFilter json.RawMessage `json:"engagement_filter"`
+	Name             optionalJSONField `json:"name"`
+	Kind             optionalJSONField `json:"kind"`
+	BotToken         optionalJSONField `json:"bot_token"`
+	ChatIDs          optionalJSONField `json:"chat_ids"`
+	Enabled          optionalJSONField `json:"enabled"`
+	MinSeverity      optionalJSONField `json:"min_severity"`
+	NotifyOn         optionalJSONField `json:"notify_on"`
+	EngagementFilter optionalJSONField `json:"engagement_filter"`
 }
 
 type notificationChannelUpdateRequest struct {
-	Name             *string         `json:"name"`
-	Kind             *string         `json:"kind"`
-	BotToken         *string         `json:"bot_token"`
-	ChatIDs          json.RawMessage `json:"chat_ids"`
-	Enabled          *bool           `json:"enabled"`
-	MinSeverity      *string         `json:"min_severity"`
-	NotifyOn         json.RawMessage `json:"notify_on"`
-	EngagementFilter json.RawMessage `json:"engagement_filter"`
+	Name             optionalJSONField `json:"name"`
+	Kind             optionalJSONField `json:"kind"`
+	BotToken         optionalJSONField `json:"bot_token"`
+	ChatIDs          optionalJSONField `json:"chat_ids"`
+	Enabled          optionalJSONField `json:"enabled"`
+	MinSeverity      optionalJSONField `json:"min_severity"`
+	NotifyOn         optionalJSONField `json:"notify_on"`
+	EngagementFilter optionalJSONField `json:"engagement_filter"`
 }
 
 func (s *Server) requireNotify(w http.ResponseWriter) bool {
@@ -238,57 +286,116 @@ func (s *Server) createNotificationChannel(w http.ResponseWriter, r *http.Reques
 		writeError(w, http.StatusBadRequest, "bad_request", s.sanitizeAPIError(err))
 		return
 	}
-	name := strings.TrimSpace(req.Name)
+	name := ""
+	if req.Name.Set {
+		value, err := req.Name.stringValue("name")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		name = strings.TrimSpace(value)
+	}
 	if name == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "name is required")
 		return
 	}
-	kind := strings.TrimSpace(req.Kind)
-	if kind == "" {
-		kind = domain.NotificationChannelKindTelegram
+	kind := domain.NotificationChannelKindTelegram
+	if req.Kind.Set {
+		value, err := req.Kind.stringValue("kind")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			kind = trimmed
+		}
 	}
 	if !domain.ValidNotificationChannelKind(kind) {
 		writeError(w, http.StatusBadRequest, "bad_request", "kind must be telegram")
 		return
 	}
-	if req.BotToken == "" {
+	botToken := ""
+	if req.BotToken.Set {
+		value, err := req.BotToken.stringValue("bot_token")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		botToken = value
+	}
+	if botToken == "" {
 		writeError(w, http.StatusBadRequest, "bad_request", "bot_token is required")
 		return
 	}
-	chatIDs, err := parseNotificationChatIDs(req.ChatIDs, true)
+	if !req.ChatIDs.Set {
+		writeError(w, http.StatusBadRequest, "bad_request", "chat_ids is required")
+		return
+	}
+	chatRaw, err := req.ChatIDs.arrayValue("chat_ids")
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	minSeverity, err := parseNotificationSeverity(req.MinSeverity)
+	chatIDs, err := parseNotificationChatIDs(chatRaw, true)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	notifyOn, hasNotifyOn, err := parseNotificationStringList(req.NotifyOn, "notify_on")
+	minSeverityRaw := ""
+	if req.MinSeverity.Set {
+		value, err := req.MinSeverity.stringValue("min_severity")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		minSeverityRaw = value
+	}
+	minSeverity, err := parseNotificationSeverity(minSeverityRaw)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	if !hasNotifyOn {
-		notifyOn = nil
+	var notifyOn []string
+	if req.NotifyOn.Set {
+		raw, err := req.NotifyOn.arrayValue("notify_on")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		list, _, err := parseNotificationStringList(raw, "notify_on")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		notifyOn = list
 	}
-	engagementFilter, hasFilter, err := parseNotificationStringList(req.EngagementFilter, "engagement_filter")
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
-		return
-	}
-	if !hasFilter {
-		engagementFilter = nil
+	var engagementFilter []string
+	if req.EngagementFilter.Set {
+		raw, err := req.EngagementFilter.arrayValue("engagement_filter")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		list, _, err := parseNotificationStringList(raw, "engagement_filter")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		engagementFilter = list
 	}
 	enabled := true
-	if req.Enabled != nil {
-		enabled = *req.Enabled
+	if req.Enabled.Set {
+		value, err := req.Enabled.boolValue("enabled")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		enabled = value
 	}
 	created, err := s.deps.Notify.CreateChannel(r.Context(), notify.ChannelInput{
 		Name:             name,
 		Kind:             kind,
-		BotToken:         req.BotToken,
+		BotToken:         botToken,
 		ChatIDs:          chatIDs,
 		Enabled:          enabled,
 		MinSeverity:      minSeverity,
@@ -315,16 +422,26 @@ func (s *Server) updateNotificationChannel(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var update notify.ChannelUpdate
-	if req.Name != nil {
-		name := strings.TrimSpace(*req.Name)
+	if req.Name.Set {
+		value, err := req.Name.stringValue("name")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		name := strings.TrimSpace(value)
 		if name == "" {
 			writeError(w, http.StatusBadRequest, "bad_request", "name must not be empty")
 			return
 		}
 		update.Name = name
 	}
-	if req.Kind != nil {
-		kind := strings.TrimSpace(*req.Kind)
+	if req.Kind.Set {
+		value, err := req.Kind.stringValue("kind")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		kind := strings.TrimSpace(value)
 		if kind == "" {
 			writeError(w, http.StatusBadRequest, "bad_request", "kind must not be empty")
 			return
@@ -335,23 +452,45 @@ func (s *Server) updateNotificationChannel(w http.ResponseWriter, r *http.Reques
 		}
 		update.Kind = kind
 	}
-	if req.BotToken != nil && *req.BotToken != "" {
-		update.BotToken = *req.BotToken
+	if req.BotToken.Set {
+		value, err := req.BotToken.stringValue("bot_token")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		if value != "" {
+			update.BotToken = value
+		}
 	}
-	if len(bytes.TrimSpace(req.ChatIDs)) > 0 {
-		chatIDs, err := parseNotificationChatIDs(req.ChatIDs, false)
+	if req.ChatIDs.Set {
+		raw, err := req.ChatIDs.arrayValue("chat_ids")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		chatIDs, err := parseNotificationChatIDs(raw, false)
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
 		update.ChatIDs = chatIDs
 	}
-	if req.Enabled != nil {
-		enabled := *req.Enabled
+	if req.Enabled.Set {
+		value, err := req.Enabled.boolValue("enabled")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		enabled := value
 		update.Enabled = &enabled
 	}
-	if req.MinSeverity != nil {
-		raw := strings.TrimSpace(*req.MinSeverity)
+	if req.MinSeverity.Set {
+		value, err := req.MinSeverity.stringValue("min_severity")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		raw := strings.TrimSpace(value)
 		if raw == "" {
 			writeError(w, http.StatusBadRequest, "bad_request", "min_severity must not be empty")
 			return
@@ -363,16 +502,26 @@ func (s *Server) updateNotificationChannel(w http.ResponseWriter, r *http.Reques
 		}
 		update.MinSeverity = sev
 	}
-	if len(bytes.TrimSpace(req.NotifyOn)) > 0 {
-		list, _, err := parseNotificationStringList(req.NotifyOn, "notify_on")
+	if req.NotifyOn.Set {
+		raw, err := req.NotifyOn.arrayValue("notify_on")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		list, _, err := parseNotificationStringList(raw, "notify_on")
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
 		update.NotifyOn = list
 	}
-	if len(bytes.TrimSpace(req.EngagementFilter)) > 0 {
-		list, _, err := parseNotificationStringList(req.EngagementFilter, "engagement_filter")
+	if req.EngagementFilter.Set {
+		raw, err := req.EngagementFilter.arrayValue("engagement_filter")
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+			return
+		}
+		list, _, err := parseNotificationStringList(raw, "engagement_filter")
 		if err != nil {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return

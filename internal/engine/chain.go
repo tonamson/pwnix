@@ -10,7 +10,6 @@ import (
 	"pwnix/internal/agents"
 	"pwnix/internal/approval"
 	"pwnix/internal/domain"
-	"pwnix/internal/policy"
 	"pwnix/internal/vault"
 	"pwnix/internal/verify"
 )
@@ -61,18 +60,13 @@ func (e *ChainStepUpRequiredError) Error() string {
 	return "engine: chain verification step_up_required for class " + classes
 }
 
-type chainApprovalBinding struct {
-	Kind                    string   `json:"kind"`
-	EngagementID            string   `json:"engagement_id"`
-	RunID                   string   `json:"run_id"`
-	ChainID                 string   `json:"chain_id"`
-	MemberFindingIDs        []string `json:"member_finding_ids"`
-	Mode                    string   `json:"mode"`
-	DemonstratedImpact      string   `json:"demonstrated_impact"`
-	DemonstratedSeverity    string   `json:"demonstrated_severity"`
-	ReplayPOCRunIDs         []string `json:"replay_poc_run_ids,omitempty"`
-	EvidenceIDs             []string `json:"evidence_ids,omitempty"`
-	ReproductionArtifactIDs []string `json:"reproduction_artifact_ids,omitempty"`
+func chainBindingMatchesProposedAction(raw, expectedRaw string) bool {
+	binding, err := verify.ParseChainApprovalBinding(raw)
+	if err != nil {
+		return false
+	}
+	canonical, err := binding.CanonicalJSON()
+	return err == nil && canonical == expectedRaw
 }
 
 func sanitizeEngineChainTextWithRedactor(red *vault.Redactor, raw string, maxRunes int) string {
@@ -384,43 +378,17 @@ func (e *Engine) deriveChainReplayPasses(ctx context.Context, memberIDs []string
 	return out
 }
 
-func (e *Engine) ensureChainVerificationApproval(ctx context.Context, chain *domain.FindingChain, memberIDs []string, kind domain.ApprovalKind, req ChainVerificationRequest, mode domain.POCRunMode, passes []verify.ChainReplayPass) (*domain.Approval, error) {
+func (e *Engine) ensureChainVerificationApproval(ctx context.Context, chain *domain.FindingChain, memberIDs []string, kind domain.ApprovalKind, nodeID, proposedRaw, hash string) (*domain.Approval, error) {
 	apprSvc := e.effectiveApprovals()
 	if apprSvc == nil || apprSvc.Store == nil {
 		return nil, errors.New("engine: approval service is not configured")
-	}
-	passIDs := make([]string, 0, len(passes))
-	for _, p := range passes {
-		if id := strings.TrimSpace(p.POCRunID); id != "" {
-			passIDs = append(passIDs, id)
-		}
-	}
-	binding := chainApprovalBinding{
-		Kind:                    string(kind),
-		EngagementID:            chain.EngagementID,
-		RunID:                   chain.RunID,
-		ChainID:                 chain.ID,
-		MemberFindingIDs:        normalizeEngineChainIDs(memberIDs),
-		Mode:                    string(mode),
-		DemonstratedImpact:      e.sanitizeChainText(req.DemonstratedImpact, 2000),
-		DemonstratedSeverity:    strings.TrimSpace(req.DemonstratedSeverity),
-		ReplayPOCRunIDs:         passIDs,
-		EvidenceIDs:             normalizeEngineChainIDs(req.EvidenceIDs),
-		ReproductionArtifactIDs: normalizeEngineChainIDs(req.ReproductionArtifactIDs),
-	}
-	proposedRaw, err := policy.CanonicalApprovalJSON(binding)
-	if err != nil {
-		return nil, fmt.Errorf("engine: encode chain approval payload: %w", err)
-	}
-	hash, err := policy.CanonicalApprovalHash(string(kind), binding)
-	if err != nil {
-		return nil, fmt.Errorf("engine: compute chain approval hash: %w", err)
 	}
 	if existing, err := e.Store.ListApprovals(ctx, domain.ApprovalPending, chain.EngagementID); err == nil {
 		for i := range existing {
 			a := existing[i]
 			if a.ApprovalKind == kind && a.InvocationHash == hash &&
-				a.EngagementID == chain.EngagementID && a.RunID == chain.RunID {
+				a.EngagementID == chain.EngagementID && a.RunID == chain.RunID &&
+				chainBindingMatchesProposedAction(a.ProposedActionJSON, proposedRaw) {
 				return &a, nil
 			}
 		}
@@ -429,9 +397,9 @@ func (e *Engine) ensureChainVerificationApproval(ctx context.Context, chain *dom
 	description := "Verify finding chain: " + e.sanitizeChainText(chain.Title, 120)
 	created, err := apprSvc.Request(ctx, approval.RequestInput{
 		EngagementID: chain.EngagementID, ApprovalKind: kind,
-		RunID: chain.RunID, NodeID: strings.TrimSpace(req.NodeID),
+		RunID: chain.RunID, NodeID: strings.TrimSpace(nodeID),
 		Description: description, Risk: "high",
-		ProposedActionJSON: string(proposedRaw), InvocationHash: hash,
+		ProposedActionJSON: proposedRaw, InvocationHash: hash,
 		RequestedAt: now, ExpiresAt: now.Add(approval.DefaultExpiry(kind)),
 	})
 	if err != nil {
@@ -491,8 +459,28 @@ func (e *Engine) RequestChainVerification(ctx context.Context, req ChainVerifica
 	if len(passes) == 0 {
 		passes = e.deriveChainReplayPasses(ctx, memberIDs)
 	}
+	input := verify.ChainVerificationInput{
+		FindingIDs:              req.FindingIDs,
+		ReplayPasses:            passes,
+		Mode:                    mode,
+		EvidenceIDs:             req.EvidenceIDs,
+		ReproductionArtifactIDs: req.ReproductionArtifactIDs,
+		DemonstratedImpact:      req.DemonstratedImpact,
+		DemonstratedSeverity:    req.DemonstratedSeverity,
+		VerifiedBy:              req.VerifiedBy,
+		ResearchOrigin:          researchOrigin,
+	}
+	binding := verify.NewChainApprovalBinding(chain, memberIDs, requiredKind, input, e.effectiveRedactor())
+	proposedRaw, err := binding.CanonicalJSON()
+	if err != nil {
+		return nil, fmt.Errorf("engine: encode chain approval payload: %w", err)
+	}
+	hash, err := binding.Hash()
+	if err != nil {
+		return nil, fmt.Errorf("engine: compute chain approval hash: %w", err)
+	}
 	if strings.TrimSpace(req.ApprovalID) == "" || strings.TrimSpace(req.ApprovalHash) == "" {
-		appr, err := e.ensureChainVerificationApproval(ctx, chain, memberIDs, requiredKind, req, mode, passes)
+		appr, err := e.ensureChainVerificationApproval(ctx, chain, memberIDs, requiredKind, req.NodeID, proposedRaw, hash)
 		if err != nil {
 			return nil, err
 		}
@@ -504,29 +492,16 @@ func (e *Engine) RequestChainVerification(ctx context.Context, req ChainVerifica
 	}
 	if pending, err := e.Store.GetApproval(ctx, strings.TrimSpace(req.ApprovalID)); err == nil && pending != nil &&
 		pending.Status == domain.ApprovalPending && pending.ApprovalKind == requiredKind &&
-		(pending.EngagementID == "" || pending.EngagementID == chain.EngagementID) {
-		hash := pending.InvocationHash
-		if hash == "" {
-			hash = strings.TrimSpace(req.ApprovalHash)
-		}
+		pending.EngagementID == chain.EngagementID && pending.RunID == chain.RunID &&
+		pending.InvocationHash == hash &&
+		chainBindingMatchesProposedAction(pending.ProposedActionJSON, proposedRaw) {
 		return nil, &ChainStepUpRequiredError{
-			ApprovalID: pending.ID, ApprovalHash: hash,
+			ApprovalID: pending.ID, ApprovalHash: pending.InvocationHash,
 			RequiredClasses: []string{string(requiredKind)},
 			Reason:          "chain verification approval is pending",
 		}
 	}
-	input := verify.ChainVerificationInput{
-		FindingIDs:              req.FindingIDs,
-		ReplayPasses:            passes,
-		Mode:                    mode,
-		EvidenceIDs:             req.EvidenceIDs,
-		ReproductionArtifactIDs: req.ReproductionArtifactIDs,
-		DemonstratedImpact:      req.DemonstratedImpact,
-		DemonstratedSeverity:    req.DemonstratedSeverity,
-		VerifiedBy:              req.VerifiedBy,
-		ApprovalID:              strings.TrimSpace(req.ApprovalID),
-		ApprovalHash:            strings.TrimSpace(req.ApprovalHash),
-		ResearchOrigin:          researchOrigin,
-	}
+	input.ApprovalID = strings.TrimSpace(req.ApprovalID)
+	input.ApprovalHash = strings.TrimSpace(req.ApprovalHash)
 	return e.effectiveChainService().VerifyChain(ctx, chain.ID, input)
 }
