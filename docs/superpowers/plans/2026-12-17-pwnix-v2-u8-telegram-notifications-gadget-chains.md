@@ -329,6 +329,9 @@ func TestChainAnalysisExperimentPersistsCandidatesOnly(t *testing.T) {
 
 ### Task 8: UI — Settings → Notifications page + chain list/graph display in findings/report (EN/VI + browser verification)
 
+**Status: DONE & reviewer APPROVED — merged `main` `20ef508` (branch `task/u8-t8` commit `d9700d0`, rebased on `fd6317d`; reviewer `ses_d614e0cf7ffeztk73FaTQiwyxn` APPROVED no blockers). Notifications settings UI (masked token, write-only edit, create/test/delete/deliveries), ChainList + ChainGraph (`?run&chain`, candidate vs verified, evidence links, 409 approval prompt), EN/VI parity, static export 69 pages; web tests 345 pass/2 pre-existing skips, Playwright EN/VI 4 pass; no Go/migration/context/ARTEX changes.**
+
+
 **Files:**
 - Create: `web/app/[locale]/settings/notifications/page.tsx`, `web/components/NotificationsClient.tsx`, `web/components/ChainList.tsx`, `web/components/ChainGraph.tsx`, `web/tests/notifications-ui.test.mjs`, `web/tests/chain-graph.test.mjs`, `web/e2e/notifications.spec.ts`, `web/e2e/chain-graph.spec.ts`
 - Modify: `web/app/[locale]/settings/layout.tsx` (tab link), `web/lib/api.ts`, `web/lib/types.ts`, `web/messages/en.json`, `web/messages/vi.json`, `web/tests/i18n.test.mjs` (existing parity), `web/components/RunView.tsx`/`ReportsClient.tsx` (integrate chain rendering where findings/run report displayed)
@@ -343,14 +346,14 @@ func TestChainAnalysisExperimentPersistsCandidatesOnly(t *testing.T) {
 - **Playwright/browser verification:** `web/e2e/notifications.spec.ts` runs against built/started app in Docker with mocked API routes: opens `/en/settings/notifications` and `/vi/settings/notifications`, asserts masked token `"****"` never shows a raw token, creates/tests channel, shows sanitized error; asserts chain display renders steps/status/severity and verify 409 approval prompt; no console errors. `web/e2e/chain-graph.spec.ts` opens the run view with `?run=...&chain=...` in EN and VI, asserts step nodes/edges/severity/verification badges/evidence links render, candidate vs verified styling, cross-engagement fixture is not rendered, and no console errors.
 - **Build cleanup rule:** after every `npm run build`, restore `web/tsconfig.json`/`web/next-env.d.ts` and delete `web/tsconfig.tsbuildinfo`; never commit `.next/`/`out/` changes unless tracked by repo; only commit intended source/message/test files.
 
-- [ ] **Step 1: Write failing tests** (`web/tests/notifications-ui.test.mjs`, `web/tests/chain-graph.test.mjs`, EN/VI parity assertion, Playwright specs) and run `docker compose run --rm web npm test` → FAIL.
-- [ ] **Step 2: Implement API client types/endpoints + components/pages + messages + chain list/graph integration.**
-- [ ] **Step 3: Run Docker-only web verification:**
+- [x] **Step 1: Write failing tests** (`web/tests/notifications-ui.test.mjs`, `web/tests/chain-graph.test.mjs`, EN/VI parity assertion, Playwright specs) and run `docker compose run --rm web npm test` → FAIL.
+- [x] **Step 2: Implement API client types/endpoints + components/pages + messages + chain list/graph integration.**
+- [x] **Step 3: Run Docker-only web verification:**
   - `docker compose run --rm web npm test`
   - `docker compose run --rm web npm run build` then restore `web/tsconfig.json`/`web/next-env.d.ts` and `rm -f web/tsconfig.tsbuildinfo`
   - Playwright browser check `docker compose run --rm web sh -lc 'npx playwright install chromium && npx playwright test e2e/notifications.spec.ts e2e/chain-graph.spec.ts'` (`@playwright/test` is added by U1 Task 16/M6 Task 12 and is not present at HEAD `38699e1`; verify it is present at U8 execution and do not re-add it; record truthful skip if browser binaries/network unavailable, never fake pass).
-- [ ] **Step 4: Confirm no forbidden/generated files are staged:** `git status --short` shows only intended source/message/test files (no `.next/`, `out/`, `tsconfig.tsbuildinfo`, `.superpowers/`, `.commandcode/`).
-- [ ] **Step 5: Commit:** `git add web/app/[locale]/settings/notifications/page.tsx web/components/NotificationsClient.tsx web/components/ChainList.tsx web/components/ChainGraph.tsx web/components/RunView.tsx web/components/ReportsClient.tsx web/app/[locale]/settings/layout.tsx web/lib/api.ts web/lib/types.ts web/messages/en.json web/messages/vi.json web/tests/notifications-ui.test.mjs web/tests/chain-graph.test.mjs web/tests/i18n.test.mjs web/e2e/notifications.spec.ts web/e2e/chain-graph.spec.ts && git commit -m "feat(web): add Telegram notification settings and chain list/graph display"`
+- [x] **Step 4: Confirm no forbidden/generated files are staged:** `git status --short` shows only intended source/message/test files (no `.next/`, `out/`, `tsconfig.tsbuildinfo`, `.superpowers/`, `.commandcode/`).
+- [x] **Step 5: Commit:** `git add web/app/[locale]/settings/notifications/page.tsx web/components/NotificationsClient.tsx web/components/ChainList.tsx web/components/ChainGraph.tsx web/components/RunView.tsx web/components/ReportsClient.tsx web/app/[locale]/settings/layout.tsx web/lib/api.ts web/lib/types.ts web/messages/en.json web/messages/vi.json web/tests/notifications-ui.test.mjs web/tests/chain-graph.test.mjs web/tests/i18n.test.mjs web/e2e/notifications.spec.ts web/e2e/chain-graph.spec.ts && git commit -m "feat(web): add Telegram notification settings and chain list/graph display"`
 
 ---
 
