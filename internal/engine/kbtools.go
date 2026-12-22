@@ -10,9 +10,10 @@ import (
 )
 
 const (
-	internalFamilyIntel  = "intel"
-	internalFamilyKB     = "kb"
-	internalFamilyAttack = "attack"
+	internalFamilyIntel    = "intel"
+	internalFamilyKB       = "kb"
+	internalFamilyAttack   = "attack"
+	internalFamilyResearch = "research"
 )
 
 // lookupInternalTool resolves an internal tool through the shared registry

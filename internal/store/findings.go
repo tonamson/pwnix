@@ -252,6 +252,34 @@ func (s *Store) UpdateFindingStatusTx(ctx context.Context, conn *sql.Conn, id st
 	return nil
 }
 
+// UpdateFindingRemediation updates the advisory remediation text on an
+// existing finding after validating the full finding record. It is used by the
+// U5 research verification/candidate-report path so the technical_writeup
+// report includes the grounded fix suggestion.
+func (s *Store) UpdateFindingRemediation(ctx context.Context, id, remediation string, updatedAt time.Time) error {
+	finding, err := s.GetFinding(ctx, id)
+	if err != nil {
+		return err
+	}
+	finding.Remediation = remediation
+	if updatedAt.IsZero() {
+		updatedAt = time.Now().UTC()
+	}
+	finding.UpdatedAt = updatedAt
+	if err := finding.Validate(); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE findings SET remediation=?, updated_at=? WHERE id=?`,
+		finding.Remediation, formatTime(updatedAt), id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // UpdateFindingMetadata replaces findings.metadata_json after validating it is
 // a bounded JSON object. Traffic evidence binding metadata (IDs, hashes and
 // masked previews only) is persisted through this method; raw evidence is
@@ -596,6 +624,26 @@ func (s *Store) GetPOCRun(ctx context.Context, id string) (*domain.POCRun, error
 // then id.
 func (s *Store) ListPOCRunByFinding(ctx context.Context, findingID string) ([]domain.POCRun, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+pocRunCols+` FROM poc_runs WHERE finding_id=? ORDER BY started_at, id`, findingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.POCRun{}
+	for rows.Next() {
+		r, err := scanPOCRun(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// ListPOCRunByFindingTx lists replay runs for a finding using an existing
+// transaction connection so verification can atomically validate and consume
+// matching runs without racing concurrent writers.
+func (s *Store) ListPOCRunByFindingTx(ctx context.Context, conn *sql.Conn, findingID string) ([]domain.POCRun, error) {
+	rows, err := conn.QueryContext(ctx, `SELECT `+pocRunCols+` FROM poc_runs WHERE finding_id=? ORDER BY started_at, id`, findingID)
 	if err != nil {
 		return nil, err
 	}

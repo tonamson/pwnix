@@ -89,16 +89,20 @@ var (
 		"l2_isolated":  true,
 	}
 	validRoles = map[string]bool{
-		"supervisor":  true,
-		"planner":     true,
-		"recon":       true,
-		"analyst":     true,
-		"exploit":     true,
-		"verifier":    true,
-		"lab_replay":  true,
-		"rea_analyst": true,
-		"reporter":    true,
-		"curator":     true,
+		"supervisor":      true,
+		"planner":         true,
+		"recon":           true,
+		"analyst":         true,
+		"exploit":         true,
+		"verifier":        true,
+		"lab_replay":      true,
+		"rea_analyst":     true,
+		"reporter":        true,
+		"curator":         true,
+		"code_analyst":    true,
+		"vuln_researcher": true,
+		"exploit_dev":     true,
+		"poc_verifier":    true,
 	}
 	// Specialist roles are capability-gated and fail closed at runtime; a
 	// manifest that allows a specialist role must allow only that specialist

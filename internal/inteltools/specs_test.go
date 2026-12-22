@@ -32,13 +32,13 @@ func TestBuiltInSpecsMetadata(t *testing.T) {
 		class string
 		roles []string
 	}{
-		ToolTechToCVE:      {"low", ClassIntel, []string{"recon", "analyst", "exploit", "verifier"}},
-		ToolCVESearch:      {"low", ClassIntel, []string{"recon", "analyst", "exploit", "verifier"}},
-		ToolCVEFresh:       {"low", ClassIntel, []string{"recon", "analyst", "exploit", "verifier"}},
-		ToolCVEEnrich:      {"low", ClassIntel, []string{"recon", "analyst", "exploit", "verifier"}},
-		ToolAdvisorySearch: {"low", ClassIntel, []string{"recon", "analyst", "exploit", "verifier"}},
-		ToolWebSearch:      {"medium", ClassWebResearch, []string{"analyst", "exploit", "recon"}},
-		ToolWebFetch:       {"medium", ClassWebResearch, []string{"analyst", "recon", "exploit", "verifier"}},
+		ToolTechToCVE:      {"low", ClassIntel, []string{"recon", "analyst", "exploit", "verifier", "vuln_researcher"}},
+		ToolCVESearch:      {"low", ClassIntel, []string{"recon", "analyst", "exploit", "verifier", "vuln_researcher"}},
+		ToolCVEFresh:       {"low", ClassIntel, []string{"recon", "analyst", "exploit", "verifier", "vuln_researcher"}},
+		ToolCVEEnrich:      {"low", ClassIntel, []string{"recon", "analyst", "exploit", "verifier", "vuln_researcher"}},
+		ToolAdvisorySearch: {"low", ClassIntel, []string{"recon", "analyst", "exploit", "verifier", "vuln_researcher"}},
+		ToolWebSearch:      {"medium", ClassWebResearch, []string{"analyst", "exploit", "recon", "vuln_researcher"}},
+		ToolWebFetch:       {"medium", ClassWebResearch, []string{"analyst", "recon", "exploit", "verifier", "vuln_researcher"}},
 	}
 	for name, w := range want {
 		spec, ok := byName[name]
@@ -71,6 +71,9 @@ func TestToolSpecsForRole(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		ToolTechToCVE, ToolCVESearch, ToolCVEFresh, ToolCVEEnrich, ToolAdvisorySearch, ToolWebFetch,
 	}, names("verifier"))
+	require.ElementsMatch(t, []string{
+		ToolTechToCVE, ToolCVESearch, ToolCVEFresh, ToolCVEEnrich, ToolAdvisorySearch, ToolWebSearch, ToolWebFetch,
+	}, names("vuln_researcher"))
 	require.Empty(t, names("reporter"))
 	require.Empty(t, names("planner"))
 	require.Empty(t, names("supervisor"))

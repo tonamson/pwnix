@@ -24,7 +24,9 @@ import (
 	"pwnix/internal/oast"
 	"pwnix/internal/policy"
 	"pwnix/internal/providers"
+	"pwnix/internal/researchtools"
 	"pwnix/internal/toolcatalog"
+	"pwnix/internal/vault"
 )
 
 const (
@@ -494,6 +496,7 @@ type internalToolExecutorSet struct {
 	attack        attackkb.Executor
 	payloadLookup *datatools.Service
 	oast          *oast.Service
+	research      researchtools.Executor
 }
 
 func internalToolEngine(ctx context.Context) *Engine {
@@ -524,6 +527,7 @@ func withInternalToolExecutors(ctx context.Context, e *Engine) context.Context {
 		attack:        e.AttackKB,
 		payloadLookup: e.PayloadLookup,
 		oast:          e.OAST,
+		research:      e.ResearchTools,
 	})
 }
 
@@ -615,6 +619,30 @@ func executeAdaptedBuiltin(ctx context.Context, family string, req InternalToolR
 		}
 		return InternalToolResult{Output: res.Output}, nil
 	}
+	if family == internalFamilyResearch {
+		if set.research == nil {
+			return InternalToolResult{}, errors.New("engine: research tool executor is not configured")
+		}
+		runID, nodeID := InternalToolRunInfo(ctx)
+		if runID == "" {
+			runID = req.RunID
+		}
+		if nodeID == "" {
+			nodeID = req.NodeID
+		}
+		res, err := set.research.Execute(ctx, researchtools.Request{
+			ToolName:     req.ToolName,
+			EngagementID: req.EngagementID,
+			RunID:        runID,
+			NodeID:       nodeID,
+			Role:         req.Role,
+			Args:         json.RawMessage(req.CanonicalArgs),
+		})
+		if err != nil {
+			return InternalToolResult{}, err
+		}
+		return InternalToolResult{Output: res.Output, ArtifactIDs: append([]string(nil), res.ArtifactIDs...)}, nil
+	}
 	if set.intel == nil {
 		return InternalToolResult{}, errors.New("engine: internal tool runner is not configured")
 	}
@@ -695,6 +723,60 @@ func registerBuiltinInternalTools() {
 	}
 }
 
+var researchToolsRegistered sync.Once
+
+// registerResearchInternalTools adapts the U5 source_* researchtools specs
+// into the shared M6 internal-tool registry exactly once. Dispatch goes
+// through Engine.ResearchTools via the research executor family; role
+// allowlists and strict schema validation come from the researchtools specs.
+func registerResearchInternalTools() {
+	researchToolsRegistered.Do(func() {
+		for _, base := range researchtools.AllSpecs() {
+			spec := base
+			name := spec.Name
+			err := RegisterInternalTool(InternalToolSpec{
+				Name:             name,
+				Description:      spec.Description,
+				Roles:            append([]string(nil), spec.AllowedRoles...),
+				AllowedRoles:     append([]string(nil), spec.AllowedRoles...),
+				Schema:           append(json.RawMessage(nil), spec.InputSchema...),
+				RequiresApproval: spec.RequiresApproval,
+				PolicyMeta:       func(json.RawMessage) (policy.ToolMeta, error) { return spec.PolicyMeta(), nil },
+				Validate:         func(raw json.RawMessage) (json.RawMessage, error) { return researchtools.ValidateArgs(name, raw) },
+				Sanitize: func(canonical json.RawMessage, _ domain.Engagement, _ []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error) {
+					var vr *vault.Redactor
+					if r, ok := redactor.(*vault.Redactor); ok {
+						vr = r
+					}
+					return researchtools.SanitizeArgsForExecution(name, canonical, vr)
+				},
+				ApprovalHash: func(engagementID string, canonical json.RawMessage, meta policy.ToolMeta) (string, error) {
+					h := sha256.New()
+					h.Write([]byte(engagementID))
+					h.Write([]byte{0})
+					h.Write([]byte(name))
+					h.Write([]byte{0})
+					h.Write([]byte(meta.ActionKey))
+					h.Write([]byte{0})
+					h.Write([]byte(meta.ApprovalClass))
+					h.Write([]byte{0})
+					h.Write([]byte(meta.LabProfile))
+					h.Write([]byte{0})
+					h.Write(canonical)
+					return hex.EncodeToString(h.Sum(nil)), nil
+				},
+				Execute: func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error) {
+					return executeAdaptedBuiltin(ctx, internalFamilyResearch, req)
+				},
+			})
+			if err != nil {
+				panic(fmt.Sprintf("engine: register research internal tool %s: %v", name, err))
+			}
+		}
+	})
+}
+
 func init() {
 	registerBuiltinInternalTools()
+	registerResearchInternalTools()
 }

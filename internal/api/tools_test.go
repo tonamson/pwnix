@@ -134,7 +134,7 @@ func TestListTools(t *testing.T) {
 	require.Equal(t, "pwnix-sandbox-web:local", poc["image"])
 	require.Equal(t, "proxy", poc["network_mode"])
 	require.Equal(t, true, poc["requires_approval"])
-	require.ElementsMatch(t, []any{"exploit", "verifier"}, poc["allowed_roles"])
+	require.ElementsMatch(t, []any{"exploit", "verifier", "exploit_dev", "poc_verifier"}, poc["allowed_roles"])
 	require.Equal(t, float64(120), poc["timeout_max_s"])
 	require.Equal(t, float64(262144), poc["max_output_bytes"])
 	require.Equal(t, "1", poc["version"])
@@ -170,9 +170,9 @@ func TestListTools(t *testing.T) {
 			require.False(t, present, "internal tool must omit empty %s", k)
 		}
 	}
-	require.ElementsMatch(t, []any{"analyst", "exploit", "recon"}, byName["web_search"]["allowed_roles"])
-	require.ElementsMatch(t, []any{"analyst", "recon", "exploit", "verifier"}, byName["web_fetch"]["allowed_roles"])
-	require.ElementsMatch(t, []any{"recon", "analyst", "exploit", "verifier"}, byName["tech_to_cve"]["allowed_roles"])
+	require.ElementsMatch(t, []any{"analyst", "exploit", "recon", "vuln_researcher"}, byName["web_search"]["allowed_roles"])
+	require.ElementsMatch(t, []any{"analyst", "recon", "exploit", "verifier", "vuln_researcher"}, byName["web_fetch"]["allowed_roles"])
+	require.ElementsMatch(t, []any{"recon", "analyst", "exploit", "verifier", "vuln_researcher"}, byName["tech_to_cve"]["allowed_roles"])
 
 	kbNames := []string{"kb_search", "kb_get", "kb_poc_get", "kb_tech_lookup", "kb_recent", "kb_related"}
 	for _, name := range kbNames {
@@ -188,7 +188,7 @@ func TestListTools(t *testing.T) {
 		require.Equal(t, float64(30), tool["timeout_max_s"])
 		require.Equal(t, float64(65536), tool["max_output_bytes"])
 		require.NotEmpty(t, tool["description"])
-		require.ElementsMatch(t, []any{"recon", "analyst", "exploit", "verifier"}, tool["allowed_roles"])
+		require.ElementsMatch(t, []any{"recon", "analyst", "exploit", "verifier", "code_analyst"}, tool["allowed_roles"])
 		schema, ok := tool["input_schema"].(map[string]any)
 		require.True(t, ok)
 		require.Equal(t, "object", schema["type"])

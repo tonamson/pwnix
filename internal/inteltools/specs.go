@@ -96,9 +96,9 @@ var (
 )
 
 var (
-	cveRoles    = []string{"recon", "analyst", "exploit", "verifier"}
-	webSearch   = []string{"analyst", "exploit", "recon"}
-	webFetch    = []string{"analyst", "recon", "exploit", "verifier"}
+	cveRoles    = []string{"recon", "analyst", "exploit", "verifier", "vuln_researcher"}
+	webSearch   = []string{"analyst", "exploit", "recon", "vuln_researcher"}
+	webFetch    = []string{"analyst", "recon", "exploit", "verifier", "vuln_researcher"}
 	techSchema  = `{"type":"object","additionalProperties":false,"properties":{"name":{"type":"string","minLength":1,"maxLength":256},"vendor":{"type":"string","maxLength":256},"version":{"type":"string","maxLength":128}},"required":["name"]}`
 	severityPat = `{"type":"string","minLength":1,"maxLength":16,"pattern":"(?i)^(low|medium|moderate|high|critical)$"}`
 )

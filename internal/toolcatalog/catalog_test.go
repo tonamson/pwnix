@@ -71,7 +71,7 @@ func TestLoadEmbeddedManifests(t *testing.T) {
 	require.True(t, poc.RequiresApproval)
 	require.Equal(t, 120, poc.TimeoutMaxS)
 	require.Equal(t, 262144, poc.MaxOutputBytes)
-	require.Equal(t, []string{"exploit", "verifier"}, poc.AllowedRoles)
+	require.Equal(t, []string{"exploit", "verifier", "exploit_dev", "poc_verifier"}, poc.AllowedRoles)
 	require.Equal(t, "1", poc.Version)
 	require.Empty(t, poc.Checksum)
 	require.True(t, json.Valid(poc.InputSchema))

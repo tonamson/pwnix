@@ -251,6 +251,10 @@ type Config struct {
 	FuzzImagePY   string
 	FuzzImageJS   string
 	FuzzImageJAVA string
+	// ResearchMaxIterations bounds the bounded hypothesis/experiment loop per
+	// hypothesis/run. Override with PWNIX_RESEARCH_MAX_ITERATIONS (1..100,
+	// default 5).
+	ResearchMaxIterations int
 	// ResearchEnableOAST gates the V2 U5 self-hosted OAST/interactsh
 	// integration. Override with PWNIX_RESEARCH_ENABLE_OAST (default false).
 	ResearchEnableOAST bool
@@ -659,6 +663,10 @@ func Load() (Config, error) {
 	if err := validateBuildImageRef("PWNIX_FUZZ_IMAGE_JAVA", fuzzImageJAVA); err != nil {
 		return Config{}, err
 	}
+	researchMaxIterations, err := envIntRange("PWNIX_RESEARCH_MAX_ITERATIONS", defaultResearchMaxIterations, 1, maxResearchMaxIterations)
+	if err != nil {
+		return Config{}, err
+	}
 	researchEnableOAST, err := envBool("PWNIX_RESEARCH_ENABLE_OAST", false)
 	if err != nil {
 		return Config{}, err
@@ -767,6 +775,7 @@ func Load() (Config, error) {
 		ResearchFuzzBudgetSeconds:   int(researchFuzzBudgetSeconds),
 		ResearchMaxCrashes:          int(researchMaxCrashes),
 		ResearchMaxFuzzInputBytes:   researchMaxFuzzInputBytes,
+		ResearchMaxIterations:       int(researchMaxIterations),
 		FuzzImageGO:                 fuzzImageGO,
 		FuzzImageC:                  fuzzImageC,
 		FuzzImagePY:                 fuzzImagePY,
@@ -843,6 +852,8 @@ const (
 	minResearchBuildTimeout                  = time.Second
 	maxResearchBuildTimeout                  = 600 * time.Second
 	defaultResearchSandboxNetwork            = "none"
+	defaultResearchMaxIterations             = 5
+	maxResearchMaxIterations                 = 100
 )
 
 // OAST callback routing and listener configuration constants (V2 U5 Task 10).

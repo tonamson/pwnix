@@ -456,12 +456,13 @@ func TestStatsOverview(t *testing.T) {
 	assert.EqualValues(t, 391, overview.Usage.Totals.AvgLatencyMS)
 
 	// Role breakdown includes every built-in role in canonical order.
-	require.Len(t, overview.Usage.ByRole, 10)
-	assert.Equal(t, []string{"supervisor", "planner", "recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst", "reporter", "curator"},
-		[]string{overview.Usage.ByRole[0].AgentRole, overview.Usage.ByRole[1].AgentRole, overview.Usage.ByRole[2].AgentRole,
-			overview.Usage.ByRole[3].AgentRole, overview.Usage.ByRole[4].AgentRole, overview.Usage.ByRole[5].AgentRole,
-			overview.Usage.ByRole[6].AgentRole, overview.Usage.ByRole[7].AgentRole, overview.Usage.ByRole[8].AgentRole,
-			overview.Usage.ByRole[9].AgentRole})
+	require.Len(t, overview.Usage.ByRole, 14)
+	wantRoles := []string{"supervisor", "planner", "recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst", "code_analyst", "vuln_researcher", "exploit_dev", "poc_verifier", "reporter", "curator"}
+	gotRoles := make([]string, 0, len(overview.Usage.ByRole))
+	for _, bucket := range overview.Usage.ByRole {
+		gotRoles = append(gotRoles, bucket.AgentRole)
+	}
+	assert.Equal(t, wantRoles, gotRoles)
 	roleTotals := map[string]int64{}
 	for _, b := range overview.Usage.ByRole {
 		roleTotals[b.AgentRole] = b.TotalTokens
@@ -528,7 +529,7 @@ func TestStatsOverviewEmpty(t *testing.T) {
 	require.NoError(t, err)
 	assert.EqualValues(t, 0, overview.Usage.Totals.TotalTokens)
 	assert.EqualValues(t, 0, overview.Usage.Totals.Requests)
-	require.Len(t, overview.Usage.ByRole, 10)
+	require.Len(t, overview.Usage.ByRole, 14)
 	for _, b := range overview.Usage.ByRole {
 		assert.NotEmpty(t, b.AgentRole)
 		assert.EqualValues(t, 0, b.TotalTokens)

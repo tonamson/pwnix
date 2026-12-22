@@ -63,6 +63,8 @@ import (
 	"pwnix/internal/providers"
 	"pwnix/internal/queue"
 	"pwnix/internal/report"
+	"pwnix/internal/research"
+	"pwnix/internal/researchtools"
 	"pwnix/internal/rtguard"
 	"pwnix/internal/rtnet"
 	runtimepkg "pwnix/internal/runtime"
@@ -626,6 +628,20 @@ func run() error {
 		logger.Error("build poc service", "error", err)
 		return err
 	}
+	researchQuerySvc := &research.QueryService{Store: st, Artifacts: artStore, Redactor: redactor, Now: time.Now}
+	researchPatchSvc := &research.PatchService{Store: st, Artifacts: artStore, Redactor: redactor, Now: time.Now}
+	researchVariantSvc := &research.VariantService{Store: st, Source: researchQuerySvc, Patches: researchPatchSvc, Now: time.Now}
+	researchToolsExecutor := &researchtools.Default{
+		Store: st, Query: researchQuerySvc, Patches: researchPatchSvc, Variant: researchVariantSvc,
+		Redactor: redactor, Now: time.Now,
+	}
+	researchVerifier := &research.ResearchVerifier{
+		Store: st, Verify: v2Wiring.Verify, Artifacts: artStore, POC: pocSvc, Reports: reportSvc,
+		Redactor: redactor, KB: &research.StoreKBLookup{Store: st},
+		Approvals: &research.ResearchApprovals{Store: st, Service: v2Wiring.Approvals, Now: time.Now},
+		Caps:      &research.Caps{Tracker: v2Wiring.Caps, Store: st, Now: time.Now},
+		Now:       time.Now,
+	}
 	eng := newWorkerEngine(cfg, engine.Config{
 		Store:               st,
 		Queue:               q,
@@ -638,6 +654,8 @@ func run() error {
 		AttackKB:            attackKBTools,
 		PayloadLookup:       payloadLookup,
 		OAST:                oastService,
+		ResearchTools:       researchToolsExecutor,
+		ResearchVerifier:    researchVerifier,
 		WatchIntel:          intelSvc,
 		Curator:             curatorPipeline,
 		Distiller:           distillSvc,

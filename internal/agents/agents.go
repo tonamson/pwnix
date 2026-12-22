@@ -46,6 +46,15 @@ const (
 	RoleReporter   = "reporter"
 	RoleCurator    = "curator"
 	RoleDistiller  = "distiller"
+	// U5 research worker roles. They receive only role-scoped internal
+	// research/KB/web tools through the shared registry; none receives raw
+	// sandbox/session execution authority. RoleCodeAnalyst/RoleVulnResearcher
+	// may read KB tools; RoleExploitDev/RolePOCVerifier may request poc_runner
+	// only through the shared approval flow.
+	RoleCodeAnalyst    = "code_analyst"
+	RoleVulnResearcher = "vuln_researcher"
+	RoleExploitDev     = "exploit_dev"
+	RolePOCVerifier    = "poc_verifier"
 	// RoleAssistant is the usage/prompt attribution role for the global site
 	// assistant. It is deliberately not a worker role and is never added to
 	// ValidWorkerRole or KBToolRoles.
@@ -172,22 +181,45 @@ func (s *Set) newNonce() string {
 // ValidWorkerRole reports whether role is one of the running worker roles.
 func ValidWorkerRole(role string) bool {
 	switch role {
-	case RoleRecon, RoleAnalyst, RoleExploit, RoleVerifier, RoleLabReplay, RoleREAAnalyst:
+	case RoleRecon, RoleAnalyst, RoleExploit, RoleVerifier, RoleLabReplay, RoleREAAnalyst,
+		RoleCodeAnalyst, RoleVulnResearcher, RoleExploitDev, RolePOCVerifier:
 		return true
 	}
 	return false
 }
 
 func workerRolesList() string {
-	return "recon|analyst|exploit|verifier|lab_replay|rea_analyst"
+	return "recon|analyst|exploit|verifier|lab_replay|rea_analyst|code_analyst|vuln_researcher|exploit_dev|poc_verifier"
+}
+
+// WorkerRoles returns all valid worker roles in canonical order. Supervisor,
+// planner, reporter, curator and usage-only attribution roles are excluded.
+func WorkerRoles() []string {
+	return []string{
+		RoleRecon, RoleAnalyst, RoleExploit, RoleVerifier, RoleLabReplay, RoleREAAnalyst,
+		RoleCodeAnalyst, RoleVulnResearcher, RoleExploitDev, RolePOCVerifier,
+	}
+}
+
+// isResearchWorkerRole reports whether role is one of the U5 research worker
+// roles with dedicated versioned prompts and strict JSON output contracts.
+func isResearchWorkerRole(role string) bool {
+	switch role {
+	case RoleCodeAnalyst, RoleVulnResearcher, RoleExploitDev, RolePOCVerifier:
+		return true
+	}
+	return false
 }
 
 // KBToolRoles returns the worker roles allowed to call local kb_* tools.
 // Supervisor, planner, reporter and curator are intentionally excluded: the
 // planner only references kb_* names in plan tool_intent and does not execute
-// tools; workers execute them through the policy-gated tool loop.
+// tools; workers execute them through the policy-gated tool loop. The
+// code_analyst research role receives KB reads for grounded CVE/patch analysis;
+// vuln_researcher/exploit_dev/poc_verifier stay scoped to their research
+// tools/APIs and never receive KB PoC execution authority.
 func KBToolRoles() []string {
-	return []string{RoleRecon, RoleAnalyst, RoleExploit, RoleVerifier}
+	return []string{RoleRecon, RoleAnalyst, RoleExploit, RoleVerifier, RoleCodeAnalyst}
 }
 
 // WrapUntrusted wraps untrusted content in per-run nonce delimiters so prompt

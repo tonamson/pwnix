@@ -17,6 +17,7 @@ func resetV2ConfigEnv(t *testing.T) {
 	t.Setenv("PWNIX_KB_PACKS_DIR", "")
 	t.Setenv("PWNIX_ATOMIC_DIR", "")
 	t.Setenv("PWNIX_MIN_LAB_REPLAYS", "")
+	t.Setenv("PWNIX_RESEARCH_MAX_ITERATIONS", "")
 	t.Setenv("PWNIX_QEMU_IMAGE_DIR", "")
 	t.Setenv("PWNIX_QEMU_RUNNER_IMAGE", "")
 	t.Setenv("PWNIX_QEMU_DATA_VOLUME", "")
@@ -32,6 +33,7 @@ func TestConfigV2Defaults(t *testing.T) {
 	require.Empty(t, cfg.KBPacksDir)
 	require.Equal(t, DefaultAtomicCatalogDir, cfg.AtomicCatalogDir)
 	require.Equal(t, 1, cfg.MinLabReplays)
+	require.Equal(t, 5, cfg.ResearchMaxIterations)
 	require.Equal(t, filepath.Join(cfg.DataDir, "vm-images"), cfg.QEMUImageDir)
 	require.Equal(t, "pwnix-qemu-runner:local", cfg.QEMURunnerImage)
 	require.Equal(t, "pwnix-lab-vm-images", cfg.QEMUDataVolume)
@@ -43,6 +45,7 @@ func TestConfigV2Overrides(t *testing.T) {
 	t.Setenv("PWNIX_SESSION_TTL", "90m")
 	t.Setenv("PWNIX_RECONCILE_INTERVAL", "15s")
 	t.Setenv("PWNIX_MIN_LAB_REPLAYS", "3")
+	t.Setenv("PWNIX_RESEARCH_MAX_ITERATIONS", "9")
 	packsDir := filepath.Join(t.TempDir(), "kb-packs")
 	t.Setenv("PWNIX_KB_PACKS_DIR", packsDir)
 	cfg, err := Load()
@@ -51,6 +54,7 @@ func TestConfigV2Overrides(t *testing.T) {
 	require.Equal(t, 90*time.Minute, cfg.SessionTTL)
 	require.Equal(t, 15*time.Second, cfg.ReconcileInterval)
 	require.Equal(t, 3, cfg.MinLabReplays)
+	require.Equal(t, 9, cfg.ResearchMaxIterations)
 	require.Equal(t, packsDir, cfg.KBPacksDir)
 	atomicDir := filepath.Join(t.TempDir(), "atomic")
 	t.Setenv("PWNIX_ATOMIC_DIR", atomicDir)
@@ -109,6 +113,9 @@ func TestConfigV2InvalidValues(t *testing.T) {
 		{"PWNIX_MIN_LAB_REPLAYS", "-2"},
 		{"PWNIX_MIN_LAB_REPLAYS", "abc"},
 		{"PWNIX_MIN_LAB_REPLAYS", "2.5"},
+		{"PWNIX_RESEARCH_MAX_ITERATIONS", "0"},
+		{"PWNIX_RESEARCH_MAX_ITERATIONS", "101"},
+		{"PWNIX_RESEARCH_MAX_ITERATIONS", "abc"},
 		{"PWNIX_QEMU_RUNNER_IMAGE", "http://bad:local"},
 		{"PWNIX_QEMU_RUNNER_IMAGE", "pwnix-qemu-runner"},
 		{"PWNIX_QEMU_DATA_VOLUME", "../escape"},

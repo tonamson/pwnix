@@ -160,14 +160,19 @@ func (r *ResearchApprovals) Evaluate(ctx context.Context, engagementID, actionCl
 	if pol == nil {
 		return policy.DecisionV2{Decision: policy.DecisionDeny, Reason: "engagement policy not found", Class: strings.ToLower(strings.TrimSpace(actionClass))}, nil
 	}
-	decision := policy.EvaluateV2(policy.ActionContext{
+	ac := policy.ActionContext{
 		ActionClass: actionClass,
 		Risk:        risk,
 		Engagement:  *eng,
 		Policy:      *pol,
 		TargetHost:  targetHost,
 		Now:         r.now(),
-	})
+	}
+	if meta, known := policy.ResearchActionMetaFor(actionClass); known &&
+		(strings.TrimSpace(risk) == "" || strings.EqualFold(strings.TrimSpace(risk), meta.Risk)) {
+		return policy.EvaluateResearchAction(ac), nil
+	}
+	decision := policy.EvaluateV2(ac)
 	return decision, nil
 }
 

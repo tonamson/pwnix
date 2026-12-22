@@ -35,7 +35,7 @@
   "risk": "high",
   "network_mode": "proxy",
   "output_parser": "poc-text",
-  "allowed_roles": ["exploit", "verifier"],
+  "allowed_roles": ["exploit", "verifier", "exploit_dev", "poc_verifier"],
   "timeout_max_s": 120,
   "max_output_bytes": 262144,
   "requires_approval": true,

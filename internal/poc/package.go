@@ -189,8 +189,23 @@ func sanitizeConfigPlaceholders(items []string, redactor *vault.Redactor) ([]byt
 	return []byte(strings.Join(lines, "\n") + "\n"), nil
 }
 
+// findingPackageReplayAllowed reports whether a finding may have a PoC package
+// built/validated and replayed. Standard findings still require verified
+// status; research_repro findings may build/replay while candidate/unverified
+// so the U5 verification gate can collect matching lab_replica passes before
+// MarkVerifiedFromResearch. A single research pass never verifies.
+func findingPackageReplayAllowed(f domain.Finding) bool {
+	if f.Status == domain.FindingStatusVerified {
+		return true
+	}
+	return f.VerificationPolicy == domain.VerificationPolicyResearchRepro &&
+		(f.Status == domain.FindingStatusCandidate || f.Status == domain.FindingStatusUnverified)
+}
+
 // BuildPackage builds a deterministic, redacted, reproducible PoC package for
-// a verified finding. It never executes script content or touches the sandbox.
+// a verified finding (or a candidate/unverified research_repro finding so the
+// U5 research verification gate can replay it in a lab replica). It never
+// executes script content or touches the sandbox.
 func BuildPackage(ctx context.Context, deps BuildDeps, in BuildInput) (*Package, error) {
 	if deps.Store == nil {
 		return nil, ErrStoreRequired
@@ -213,7 +228,7 @@ func BuildPackage(ctx context.Context, deps BuildDeps, in BuildInput) (*Package,
 	if err != nil {
 		return nil, err
 	}
-	if finding.Status != domain.FindingStatusVerified {
+	if !findingPackageReplayAllowed(*finding) {
 		return nil, ErrFindingNotVerified
 	}
 	if in.EngagementID != "" && finding.EngagementID != in.EngagementID {

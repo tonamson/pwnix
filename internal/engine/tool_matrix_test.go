@@ -23,7 +23,7 @@ func matrixTestAllPacks() []string {
 	return []string{
 		"web-mvp", "web-phase2", "apt-internal", "mobile", "desktop", "v4-platform",
 		"game_iap", "phase3", "cloud", policy.PackCVEResearch, policy.PackCVEKnowledgeBase,
-		policy.PackCuratedData, policy.PackCrypto,
+		policy.PackCuratedData, policy.PackCrypto, "research",
 	}
 }
 
@@ -217,8 +217,8 @@ func TestToolMatrixBuildIncludesAllSourcesAndDeterministic(t *testing.T) {
 	require.True(t, sweepPlan.RequiresApproval)
 	require.False(t, sweepPlan.PlannerSelectable)
 
-	// U5 source_* specs are represented from researchtools but truthfully
-	// unavailable until registered by U5 Task 11.
+	// U5 source_* specs are registered in the shared M6 internal tool registry
+	// and exposed via the U5 matrix source with matching role metadata.
 	u5Specs := researchtools.AllSpecs()
 	require.NotEmpty(t, u5Specs)
 	for _, spec := range u5Specs {
@@ -227,8 +227,8 @@ func TestToolMatrixBuildIncludesAllSourcesAndDeterministic(t *testing.T) {
 		require.ElementsMatch(t, spec.AllowedRoles, entry.Roles)
 		require.True(t, json.Valid(entry.InputSchema))
 		require.False(t, entry.OperatorOnly)
-		require.False(t, entry.Available)
-		require.Contains(t, entry.UnavailableReason, "not registered")
+		require.True(t, entry.Available, "%s must be registered/available", spec.Name)
+		require.Empty(t, entry.UnavailableReason)
 	}
 
 	requestReport, ok := findMatrixEntry(entries, ToolSourceSupervisor, agents.ToolRequestReport)

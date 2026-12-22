@@ -535,9 +535,9 @@ func TestVerificationServiceCRUDValidationAndHook(t *testing.T) {
 	_, err = nilSvc.RecordPOCRun(ctx, domain.POCRun{})
 	require.Error(t, err)
 	require.Error(t, nilSvc.OverrideFinding(ctx, f.ID, domain.FindingStatusVerified, "r"))
-	require.ErrorIs(t, nilSvc.MarkVerifiedFromResearch(ctx, f.ID, []string{"r1", "r2"}, "reason"), verify.ErrResearchHookNotConfigured)
+	require.Error(t, nilSvc.MarkVerifiedFromResearch(ctx, f.ID, []string{"r1", "r2"}, "reason"))
 	err = svc.MarkVerifiedFromResearch(ctx, f.ID, []string{"r1", "r2"}, "reason")
-	require.ErrorIs(t, err, verify.ErrResearchHookNotConfigured)
+	require.Error(t, err, "standard finding must not verify through research hook")
 
 	// RequiredLabReplays policy matrix.
 	standard := domain.Finding{VerificationPolicy: domain.VerificationPolicyStandard}

@@ -20,7 +20,8 @@ const (
 // ensures every built-in agent role is represented even before it has usage.
 var canonicalUsageRoles = []string{
 	"supervisor", "planner", "recon", "analyst", "exploit", "verifier",
-	"lab_replay", "rea_analyst", "reporter", "curator",
+	"lab_replay", "rea_analyst", "code_analyst", "vuln_researcher",
+	"exploit_dev", "poc_verifier", "reporter", "curator",
 }
 
 type usageBreakdownResponse struct {

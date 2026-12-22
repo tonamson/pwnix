@@ -1167,14 +1167,12 @@ func TestM5StatsAuditSystemLogsIntegrationE2E(t *testing.T) {
 	require.Equal(t, now, overview.GeneratedAt)
 	require.EqualValues(t, 190, overview.Usage.Totals.TotalTokens)
 	require.EqualValues(t, 8, overview.Usage.Totals.Requests)
-	require.Equal(t, []string{"supervisor", "planner", "recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst", "reporter", "curator"},
-		[]string{
-			overview.Usage.ByRole[0].AgentRole, overview.Usage.ByRole[1].AgentRole,
-			overview.Usage.ByRole[2].AgentRole, overview.Usage.ByRole[3].AgentRole,
-			overview.Usage.ByRole[4].AgentRole, overview.Usage.ByRole[5].AgentRole,
-			overview.Usage.ByRole[6].AgentRole, overview.Usage.ByRole[7].AgentRole,
-			overview.Usage.ByRole[8].AgentRole, overview.Usage.ByRole[9].AgentRole,
-		})
+	gotOverviewRoles := make([]string, 0, len(overview.Usage.ByRole))
+	for _, bucket := range overview.Usage.ByRole {
+		gotOverviewRoles = append(gotOverviewRoles, bucket.AgentRole)
+	}
+	require.Equal(t, []string{"supervisor", "planner", "recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst", "code_analyst", "vuln_researcher", "exploit_dev", "poc_verifier", "reporter", "curator"},
+		gotOverviewRoles)
 	require.Equal(t, 2, overview.KB.Total)
 	require.Equal(t, 1, overview.KB.Ready)
 	require.Equal(t, 1, overview.KB.Pending)
