@@ -736,3 +736,50 @@ func TestLigoloActionAndCleanupFailClosed(t *testing.T) {
 }
 
 var _ = errors.Is
+
+func TestLabServiceActionGateExtractsNestedPivotTargetsAndScopeCheck(t *testing.T) {
+	env := newTestEnv(t)
+	seedService(t, env.store, "svc-chisel", "chisel", "run-1", "running", env.clockNow)
+	spec := env.specs[ToolLabServiceAction]
+	eng, err := env.store.GetEngagement(env.ctx, "eng-1")
+	require.NoError(t, err)
+	pol, err := env.store.GetEngagementPolicy(env.ctx, "eng-1")
+	require.NoError(t, err)
+	rules, err := env.store.ListScopeRules(env.ctx, "eng-1")
+	require.NoError(t, err)
+
+	canonical, err := spec.ValidateContext(env.ctx, json.RawMessage(`{"service_id":"svc-chisel","action":"start_tunnel","params":{"remotes":["10.0.0.5:445"]}}`))
+	require.NoError(t, err)
+	gate := &engine.InternalToolGate{Store: env.store, Now: func() time.Time { return env.clockNow }}
+	res, err := gate.Authorize(env.ctx, engine.InternalToolGateRequest{
+		Engagement: *eng, Policy: *pol, ScopeRules: rules,
+		RunID: "run-1", NodeID: "node-1", Role: "exploit", Args: canonical, Spec: spec,
+	})
+	require.NoError(t, err)
+	require.True(t, res.Allowed, res.Reason)
+	require.True(t, res.RequiresApproval)
+	require.Equal(t, "10.0.0.5", res.TargetHost)
+	require.Len(t, res.Targets, 1)
+	require.Equal(t, "10.0.0.5", res.Targets[0].Host)
+	require.Equal(t, 445, res.Targets[0].Port)
+	require.Contains(t, res.ScopeCheckJSON, `"scope":"in_scope"`)
+	require.Contains(t, res.ScopeCheckJSON, `"matched_rule_ids"`)
+
+	// Out-of-scope nested pivot target is denied by the gate before any
+	// approval, action record or runner side effect.
+	outCanonical, err := spec.ValidateContext(env.ctx, json.RawMessage(`{"service_id":"svc-chisel","action":"start_tunnel","params":{"remote":"10.0.0.9:445"}}`))
+	require.NoError(t, err)
+	gate = &engine.InternalToolGate{Store: env.store, Now: func() time.Time { return env.clockNow }}
+	res, err = gate.Authorize(env.ctx, engine.InternalToolGateRequest{
+		Engagement: *eng, Policy: *pol, ScopeRules: rules,
+		RunID: "run-1", NodeID: "node-1", Role: "exploit", Args: outCanonical, Spec: spec,
+	})
+	require.NoError(t, err)
+	require.False(t, res.Allowed)
+	require.Equal(t, engine.GateDecisionDeny, res.Decision)
+	require.Equal(t, "scope_denied", res.ErrorCode)
+	require.Empty(t, env.runner.calls, "out-of-scope nested pivot must have no side effects")
+	actions, err := env.store.ListLabServiceActions(env.ctx, "svc-chisel")
+	require.NoError(t, err)
+	require.Empty(t, actions)
+}

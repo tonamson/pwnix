@@ -153,3 +153,45 @@ func TestREAAnalysisRejectsArbitraryCommand(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
 	require.NotEmpty(t, mustJSONBody(t, data)["analysis_id"])
 }
+
+func TestREAAnalysisCreationRejectsExcludedMissingAndForeignScopeRefs(t *testing.T) {
+	env := newV4TestEnv(t)
+	eng := env.seedEngagement("rea-scope-validation")
+	otherEng := env.seedEngagement("rea-scope-validation-other")
+	app := env.seedAppArtifact(eng)
+	env.seedProvider("rea-1", "rea", domain.REAProviderVerified, false)
+	env.seedCapability(platform.CapREAProvider, platform.CapabilityAvailable, "")
+
+	require.NoError(t, env.st.AddScopeRule(env.ctx, domain.ScopeRule{
+		ID: "scope-excluded", EngagementID: eng, Type: domain.ScopeExclude,
+		Value: "10.0.0.9", CreatedAt: env.now,
+	}))
+	require.NoError(t, env.st.AddScopeRule(env.ctx, domain.ScopeRule{
+		ID: "scope-foreign", EngagementID: otherEng, Type: domain.ScopeDomain,
+		Value: "other.example.test", CreatedAt: env.now,
+	}))
+
+	for _, scopeRef := range []string{"scope-excluded", "scope-missing", "scope-foreign"} {
+		resp, data := env.do(http.MethodPost, "/api/v1/campaigns/"+eng+"/rea-analyses", map[string]any{
+			"artifact_id": app.ID, "scope_ref": scopeRef,
+		})
+		require.NotEqual(t, http.StatusAccepted, resp.StatusCode, scopeRef+": "+string(data))
+		require.Equal(t, platform.CodeTargetEvidenceScopeDenied, errorCode(t, data), scopeRef+": "+string(data))
+	}
+	analyses, err := env.st.ListREAAnalyses(env.ctx, eng)
+	require.NoError(t, err)
+	require.Empty(t, analyses, "rejected scope_ref must not create analysis rows")
+	active, err := env.st.ListActiveJobsByKind(env.ctx, engine.JobKindREAAnalysis)
+	require.NoError(t, err)
+	require.Empty(t, active, "rejected scope_ref must not enqueue analysis jobs")
+
+	require.NoError(t, env.st.AddScopeRule(env.ctx, domain.ScopeRule{
+		ID: "scope-ok", EngagementID: eng, Type: domain.ScopeDomain,
+		Value: "example.test", CreatedAt: env.now,
+	}))
+	resp, data := env.do(http.MethodPost, "/api/v1/campaigns/"+eng+"/rea-analyses", map[string]any{
+		"artifact_id": app.ID, "scope_ref": "scope-ok",
+	})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+	require.NotEmpty(t, mustJSONBody(t, data)["analysis_id"])
+}

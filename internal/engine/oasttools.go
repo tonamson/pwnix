@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"pwnix/internal/domain"
 	"pwnix/internal/oasttools"
 )
 
@@ -14,6 +15,12 @@ func registerOASTInternalTool() error {
 		Description:        "Register or poll a self-hosted interactsh OAST session in the rtw control plane (no sandbox container, no L3 gateway rules). Returns structured statuses (oast_registered/oast_polled/oast_disabled/oast_unavailable/oast_allowlist_denied); interactions are bounded, redacted and untrusted with citations. The OAST token is never passed in arguments, sandbox containers, or audit events.",
 		Roles:              oasttools.Roles(),
 		Schema:             oasttools.Schema(),
+		GateMode:           GateModeGated,
+		ApprovalKind:       domain.ApprovalKindToolInvocation,
+		TargetExtractor:    NoTargetExtractor(),
+		NetworkMode:        "local",
+		CapMetric:          domain.CapMetricActions,
+		PlannerSelectable:  false,
 		PolicyMeta:         oasttools.PolicyMeta,
 		Validate:           oasttools.ValidateToolArgs,
 		Sanitize:           oasttools.SanitizeToolArgs,

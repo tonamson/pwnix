@@ -124,15 +124,20 @@ func listAvailableToolsPolicyMeta(json.RawMessage) (policy.ToolMeta, error) {
 
 func listAvailableToolsSpec() InternalToolSpec {
 	return InternalToolSpec{
-		Name:         ToolListAvailableTools,
-		Description:  "Read the policy-filtered, role-filtered ToolMatrix catalog for one engagement. Operator-only tools are omitted; unavailable tools include an exact reason. Read-only local control-plane tool; no sandbox/target execution, no secrets.",
-		Roles:        listAvailableToolsRoleList(),
-		AllowedRoles: listAvailableToolsRoleList(),
-		Schema:       json.RawMessage(listAvailableToolsSchema),
-		PolicyMeta:   listAvailableToolsPolicyMeta,
-		Validate:     validateListAvailableToolsArgs,
-		Sanitize:     sanitizeListAvailableToolsArgs,
-		Execute:      executeListAvailableTools,
+		Name:              ToolListAvailableTools,
+		Description:       "Read the policy-filtered, role-filtered ToolMatrix catalog for one engagement. Operator-only tools are omitted; unavailable tools include an exact reason. Read-only local control-plane tool; no sandbox/target execution, no secrets.",
+		Roles:             listAvailableToolsRoleList(),
+		AllowedRoles:      listAvailableToolsRoleList(),
+		Schema:            json.RawMessage(listAvailableToolsSchema),
+		PolicyMeta:        listAvailableToolsPolicyMeta,
+		GateMode:          GateModeReadonlyLocal,
+		ApprovalKind:      domain.ApprovalKindToolInvocation,
+		NetworkMode:       "local",
+		CapMetric:         "",
+		PlannerSelectable: true,
+		Validate:          validateListAvailableToolsArgs,
+		Sanitize:          sanitizeListAvailableToolsArgs,
+		Execute:           executeListAvailableTools,
 	}
 }
 

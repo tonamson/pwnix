@@ -127,10 +127,16 @@ func reaToolPolicyMeta(name string, risk string, requiresApproval bool, approval
 func registerREAInternalTools() error {
 	specs := []InternalToolSpec{
 		{
-			Name:        reaToolAnalyzeArtifact,
-			Description: "Analyze an owner-authorized app artifact with the pinned offline REA adapter (approval rea_static; offline artifact only).",
-			Roles:       []string{agents.RoleREAAnalyst},
-			Schema:      json.RawMessage(reaAnalyzeArtifactSchema),
+			Name:              reaToolAnalyzeArtifact,
+			Description:       "Analyze an owner-authorized app artifact with the pinned offline REA adapter (approval rea_static; offline artifact only).",
+			Roles:             []string{agents.RoleREAAnalyst},
+			Schema:            json.RawMessage(reaAnalyzeArtifactSchema),
+			GateMode:          GateModeGated,
+			ApprovalKind:      domain.ApprovalKindToolInvocation,
+			TargetExtractor:   ExtractScopeRefTarget(),
+			NetworkMode:       "offline",
+			CapMetric:         domain.CapMetricActions,
+			PlannerSelectable: true,
 			PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
 				return reaToolPolicyMeta(reaToolAnalyzeArtifact, "medium", true, "rea_static"), nil
 			},
@@ -166,10 +172,14 @@ func registerREAInternalTools() error {
 			Execute: executeREAAnalyzeArtifactTool,
 		},
 		{
-			Name:        reaToolQueryEvidence,
-			Description: "Query REA analysis/evidence metadata and bounded masked summaries (read-only; raw target proof is never returned to the role).",
-			Roles:       []string{agents.RoleREAAnalyst, agents.RoleAnalyst},
-			Schema:      json.RawMessage(reaQueryEvidenceSchema),
+			Name:              reaToolQueryEvidence,
+			Description:       "Query REA analysis/evidence metadata and bounded masked summaries (read-only; raw target proof is never returned to the role).",
+			Roles:             []string{agents.RoleREAAnalyst, agents.RoleAnalyst},
+			Schema:            json.RawMessage(reaQueryEvidenceSchema),
+			GateMode:          GateModeReadonlyLocal,
+			ApprovalKind:      domain.ApprovalKindToolInvocation,
+			NetworkMode:       "offline",
+			PlannerSelectable: true,
 			PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
 				return reaToolPolicyMeta(reaToolQueryEvidence, "low", false, "recon"), nil
 			},
@@ -214,7 +224,11 @@ func registerREAInternalTools() error {
 				agents.RoleRecon, agents.RoleAnalyst, agents.RoleExploit,
 				agents.RoleVerifier, agents.RoleLabReplay, agents.RoleREAAnalyst,
 			},
-			Schema: json.RawMessage(reaCapabilitySchema),
+			Schema:            json.RawMessage(reaCapabilitySchema),
+			GateMode:          GateModeReadonlyLocal,
+			ApprovalKind:      domain.ApprovalKindToolInvocation,
+			NetworkMode:       "offline",
+			PlannerSelectable: true,
 			PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
 				return reaToolPolicyMeta(reaToolCapabilityStatus, "low", false, "recon"), nil
 			},
@@ -235,10 +249,16 @@ func registerREAInternalTools() error {
 			Execute: executeREACapabilityStatusTool,
 		},
 		{
-			Name:        reaToolCoverageImport,
-			Description: "Import bounded REA coverage hypotheses in untested status only (never verified; approval rea_static).",
-			Roles:       []string{agents.RoleREAAnalyst},
-			Schema:      json.RawMessage(reaCoverageImportSchema),
+			Name:              reaToolCoverageImport,
+			Description:       "Import bounded REA coverage hypotheses in untested status only (never verified; approval rea_static).",
+			Roles:             []string{agents.RoleREAAnalyst},
+			Schema:            json.RawMessage(reaCoverageImportSchema),
+			GateMode:          GateModeGated,
+			ApprovalKind:      domain.ApprovalKindToolInvocation,
+			TargetExtractor:   ExtractAnalysisScopeTarget(),
+			NetworkMode:       "offline",
+			CapMetric:         domain.CapMetricActions,
+			PlannerSelectable: true,
 			PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
 				return reaToolPolicyMeta(reaToolCoverageImport, "medium", true, "rea_static"), nil
 			},
@@ -267,10 +287,16 @@ func registerREAInternalTools() error {
 			Execute: executeREACoverageImportTool,
 		},
 		{
-			Name:        reaToolEvidenceImport,
-			Description: "Bind owned target evidence IDs to an analysis row (bounded metadata update only; never captures raw proof and never writes verified status).",
-			Roles:       []string{agents.RoleREAAnalyst},
-			Schema:      json.RawMessage(reaEvidenceImportSchema),
+			Name:              reaToolEvidenceImport,
+			Description:       "Bind owned target evidence IDs to an analysis row (bounded metadata update only; never captures raw proof and never writes verified status).",
+			Roles:             []string{agents.RoleREAAnalyst},
+			Schema:            json.RawMessage(reaEvidenceImportSchema),
+			GateMode:          GateModeGated,
+			ApprovalKind:      domain.ApprovalKindToolInvocation,
+			TargetExtractor:   ExtractAnalysisScopeTarget(),
+			NetworkMode:       "offline",
+			CapMetric:         domain.CapMetricActions,
+			PlannerSelectable: true,
 			PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
 				return reaToolPolicyMeta(reaToolEvidenceImport, "medium", true, "rea_static"), nil
 			},

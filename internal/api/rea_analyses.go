@@ -86,14 +86,24 @@ func (s *Server) reaAnalysisView(a domain.REAAnalysis) reaAnalysisViewResponse {
 }
 
 func (s *Server) scopeRefOwnedByEngagement(ctx context.Context, engagementID, scopeRef string) (bool, error) {
+	if strings.TrimSpace(scopeRef) == "" || scopeRef != strings.TrimSpace(scopeRef) || len(scopeRef) > 256 || strings.Contains(scopeRef, "*") {
+		return false, nil
+	}
 	rules, err := s.deps.Store.ListScopeRules(ctx, engagementID)
 	if err != nil {
 		return false, err
 	}
 	for _, rule := range rules {
-		if rule.ID == scopeRef {
-			return true, nil
+		if rule.ID != scopeRef {
+			continue
 		}
+		if rule.EngagementID != "" && rule.EngagementID != engagementID {
+			return false, nil
+		}
+		if rule.Type == domain.ScopeExclude {
+			return false, nil
+		}
+		return true, nil
 	}
 	brief, err := s.deps.Store.GetCampaignBrief(ctx, scopeRef)
 	if errors.Is(err, store.ErrNotFound) {
@@ -102,7 +112,10 @@ func (s *Server) scopeRefOwnedByEngagement(ctx context.Context, engagementID, sc
 	if err != nil {
 		return false, err
 	}
-	return brief.EngagementID == engagementID && brief.Status == domain.CampaignBriefApproved, nil
+	if brief == nil || brief.EngagementID != engagementID || brief.Status != domain.CampaignBriefApproved {
+		return false, nil
+	}
+	return true, nil
 }
 
 func (s *Server) validateREARequestBindings(ctx context.Context, engagementID string, req reaAnalysisCreateRequest) error {

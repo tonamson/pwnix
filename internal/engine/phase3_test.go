@@ -596,10 +596,16 @@ func TestInternalToolContextHooksPreviewAndApprovalFlow(t *testing.T) {
 	var previewCalls, executeCalls int
 	hashExtra := "v1"
 	spec := InternalToolSpec{
-		Name:        name,
-		Description: "context hook test tool",
-		Roles:       []string{"recon", "analyst"},
-		Schema:      json.RawMessage(internalToolTestSchema),
+		Name:              name,
+		Description:       "context hook test tool",
+		Roles:             []string{"recon", "analyst"},
+		Schema:            json.RawMessage(internalToolTestSchema),
+		GateMode:          GateModeGated,
+		ApprovalKind:      domain.ApprovalKindToolInvocation,
+		TargetExtractor:   NoTargetExtractor(),
+		NetworkMode:       "research",
+		CapMetric:         domain.CapMetricActions,
+		PlannerSelectable: true,
 		ValidateContext: func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
 			gotRun, gotNode = InternalToolRunInfo(ctx)
 			return validateInternalTestArgs(raw)
@@ -700,13 +706,19 @@ func TestInternalToolPreviewErrorFailsClosed(t *testing.T) {
 		ApprovalClass: "research", ActionKey: "_default",
 	}
 	spec := InternalToolSpec{
-		Name:        name,
-		Description: "preview error tool",
-		Roles:       []string{"recon"},
-		Schema:      json.RawMessage(internalToolTestSchema),
-		Validate:    validateInternalTestArgs,
-		Sanitize:    sanitizeInternalTestArgs,
-		PolicyMeta:  func(json.RawMessage) (policy.ToolMeta, error) { return meta, nil },
+		Name:              name,
+		Description:       "preview error tool",
+		Roles:             []string{"recon"},
+		Schema:            json.RawMessage(internalToolTestSchema),
+		GateMode:          GateModeGated,
+		ApprovalKind:      domain.ApprovalKindToolInvocation,
+		TargetExtractor:   NoTargetExtractor(),
+		NetworkMode:       "research",
+		CapMetric:         domain.CapMetricActions,
+		PlannerSelectable: true,
+		Validate:          validateInternalTestArgs,
+		Sanitize:          sanitizeInternalTestArgs,
+		PolicyMeta:        func(json.RawMessage) (policy.ToolMeta, error) { return meta, nil },
 		ApprovalPreviewContext: func(context.Context, json.RawMessage, policy.ToolMeta) (json.RawMessage, error) {
 			return nil, errors.New("preview unavailable")
 		},

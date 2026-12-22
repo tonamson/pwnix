@@ -57,14 +57,19 @@ func payloadLookupSanitize(canonical json.RawMessage, _ domain.Engagement, _ []d
 
 func registerPayloadLookupTool() error {
 	return RegisterInternalTool(InternalToolSpec{
-		Name:         datatools.ToolName,
-		Description:  "Search the local pinned curated payload reference (PayloadsAllTheThings subset) by title, heading and snippet. Read-only, no network or payload execution; results are untrusted data with MIT citations.",
-		Roles:        datatools.PayloadLookupRoles(),
-		Schema:       datatools.PayloadLookupSchema(),
-		PolicyMeta:   payloadLookupPolicyMeta,
-		Validate:     payloadLookupValidate,
-		Sanitize:     payloadLookupSanitize,
-		ApprovalHash: payloadLookupApprovalHash,
+		Name:              datatools.ToolName,
+		Description:       "Search the local pinned curated payload reference (PayloadsAllTheThings subset) by title, heading and snippet. Read-only, no network or payload execution; results are untrusted data with MIT citations.",
+		Roles:             datatools.PayloadLookupRoles(),
+		Schema:            datatools.PayloadLookupSchema(),
+		GateMode:          GateModeReadonlyLocal,
+		ApprovalKind:      domain.ApprovalKindToolInvocation,
+		NetworkMode:       "local",
+		CapMetric:         "",
+		PlannerSelectable: true,
+		PolicyMeta:        payloadLookupPolicyMeta,
+		Validate:          payloadLookupValidate,
+		Sanitize:          payloadLookupSanitize,
+		ApprovalHash:      payloadLookupApprovalHash,
 		Execute: func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error) {
 			set, _ := ctx.Value(internalToolExecutorKey{}).(internalToolExecutorSet)
 			if set.payloadLookup == nil {

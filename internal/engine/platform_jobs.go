@@ -280,10 +280,16 @@ func validatePlatformPlanScope(ctx context.Context, eng *Engine, engagementID, s
 func RegisterPlatformInternalTools() error {
 	specs := []InternalToolSpec{
 		{
-			Name:        PlatformToolEvidenceCapture,
-			Description: "Capture authorized lab target proof into the encrypted evidence store (exploit/verifier; explicit approval and scope binding; server-side backend only).",
-			Roles:       []string{agents.RoleExploit, agents.RoleVerifier},
-			Schema:      json.RawMessage(platformEvidenceCaptureSchema),
+			Name:              PlatformToolEvidenceCapture,
+			Description:       "Capture authorized lab target proof into the encrypted evidence store (exploit/verifier; explicit approval and scope binding; server-side backend only).",
+			Roles:             []string{agents.RoleExploit, agents.RoleVerifier},
+			Schema:            json.RawMessage(platformEvidenceCaptureSchema),
+			GateMode:          GateModeGated,
+			ApprovalKind:      domain.ApprovalKindToolInvocation,
+			TargetExtractor:   ExtractScopeRefTarget(),
+			NetworkMode:       "lab_isolated",
+			CapMetric:         domain.CapMetricActions,
+			PlannerSelectable: false,
 			PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
 				return platformToolPolicyMeta(PlatformToolEvidenceCapture, "mobile_dynamic"), nil
 			},
@@ -347,10 +353,16 @@ func RegisterPlatformInternalTools() error {
 			Execute: executePlatformEvidenceCaptureTool,
 		},
 		{
-			Name:        PlatformToolImpactProof,
-			Description: "Verify server-side target evidence and record a verified impact proof row (verifier only; explicit approval and scope binding).",
-			Roles:       []string{agents.RoleVerifier},
-			Schema:      json.RawMessage(platformImpactProofSchema),
+			Name:              PlatformToolImpactProof,
+			Description:       "Verify server-side target evidence and record a verified impact proof row (verifier only; explicit approval and scope binding).",
+			Roles:             []string{agents.RoleVerifier},
+			Schema:            json.RawMessage(platformImpactProofSchema),
+			GateMode:          GateModeGated,
+			ApprovalKind:      domain.ApprovalKindToolInvocation,
+			TargetExtractor:   ExtractScopeRefTarget(),
+			NetworkMode:       "lab_isolated",
+			CapMetric:         domain.CapMetricActions,
+			PlannerSelectable: false,
 			PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
 				return platformToolPolicyMeta(PlatformToolImpactProof, "mobile_dynamic"), nil
 			},
@@ -399,10 +411,16 @@ func RegisterPlatformInternalTools() error {
 			Execute: executePlatformImpactProofTool,
 		},
 		{
-			Name:        PlatformToolLabPlan,
-			Description: "Validate and return a proposal-only platform lab plan (lab_replay role; no execution, scope + approval gated).",
-			Roles:       []string{agents.RoleLabReplay},
-			Schema:      json.RawMessage(platformLabPlanSchema),
+			Name:              PlatformToolLabPlan,
+			Description:       "Validate and return a proposal-only platform lab plan (lab_replay role; no execution, scope + approval gated).",
+			Roles:             []string{agents.RoleLabReplay},
+			Schema:            json.RawMessage(platformLabPlanSchema),
+			GateMode:          GateModeGated,
+			ApprovalKind:      domain.ApprovalKindToolInvocation,
+			TargetExtractor:   ExtractScopeRefTarget(),
+			NetworkMode:       "lab_isolated",
+			CapMetric:         domain.CapMetricActions,
+			PlannerSelectable: false,
 			PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
 				return platformToolPolicyMeta(PlatformToolLabPlan, "mobile_dynamic"), nil
 			},
