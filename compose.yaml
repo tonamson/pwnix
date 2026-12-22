@@ -778,8 +778,13 @@ networks:
         - subnet: "172.34.240.0/24"
 
 volumes:
+  # Fixed names: shared by every worktree. Without them each compose project
+  # (one per worktree) downloads its own ~700MB copy that outlives the worktree.
   go-mod:
-  web-node-modules:
+    name: rt-research-go-mod
   npm-cache:
+    name: rt-research-npm-cache
+  # Per project on purpose: dependencies can differ between branches.
+  web-node-modules:
   dind-data:
   pwnix-lab-vm-images:
