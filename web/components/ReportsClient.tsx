@@ -20,6 +20,8 @@ import {
   type BadgeTone,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import ChainGraph from '@/components/ChainGraph';
+import ChainList from '@/components/ChainList';
 import ReportProfilePanel from '@/components/ReportProfilePanel';
 import POCPackagePanel from '@/components/POCPackagePanel';
 import {
@@ -34,10 +36,13 @@ import {
   listEngagements,
   listGraphSnapshots,
   listReports,
+  listRunChains,
+  listRunFindings,
   listRunsByEngagement,
   rebuildRunReport,
   updateCaseItemStatus,
 } from '@/lib/api';
+import {safeChainsForScope} from '@/lib/chainsUi.mjs';
 import {triggerBlobDownload} from '@/lib/download.mjs';
 import {formatDateTimeLocal, humanizeEnum, severityTone, statusTone} from '@/lib/format';
 import {normalizeReportLang, reportFindingSections, reportSummaryFields, selectReportMarkdown} from '@/lib/report.mjs';
@@ -58,6 +63,8 @@ import type {
   CaseStatus,
   Engagement,
   EngagementReportResponse,
+  Finding,
+  FindingChainWithSteps,
   GraphSnapshot,
   ReportFinding,
   ReportListEntry,
@@ -81,11 +88,32 @@ function queryParam(name: string): string {
   }
 }
 
-function updateQuery(engagementId: string, runId: string | null) {
+function updateQuery(
+  engagementId: string,
+  runId: string | null,
+  chainId?: string | null,
+) {
   if (typeof window === 'undefined') return;
   const params = new URLSearchParams();
   if (engagementId) params.set('engagement_id', engagementId);
   if (runId) params.set('id', runId);
+  const chain =
+    chainId === undefined
+      ? new URLSearchParams(window.location.search).get('chain') ?? ''
+      : chainId ?? '';
+  if (chain) params.set('chain', chain);
+  const query = params.toString();
+  const next = `${window.location.pathname}${query ? `?${query}` : ''}`;
+  if (`${window.location.pathname}${window.location.search}` !== next) {
+    window.history.replaceState(null, '', next);
+  }
+}
+
+function updateChainQueryParam(chainId: string | null) {
+  if (typeof window === 'undefined') return;
+  const params = new URLSearchParams(window.location.search);
+  if (chainId) params.set('chain', chainId);
+  else params.delete('chain');
   const query = params.toString();
   const next = `${window.location.pathname}${query ? `?${query}` : ''}`;
   if (`${window.location.pathname}${window.location.search}` !== next) {
@@ -175,6 +203,7 @@ export default function ReportsClient() {
   const t = useTranslations('Reports');
   const tRuns = useTranslations('Runs');
   const tEngagements = useTranslations('Engagements');
+  const tChains = useTranslations('Chains');
   const locale = useLocale();
   const {token, ready} = useToken();
   const {toast} = useToast();
@@ -207,6 +236,9 @@ export default function ReportsClient() {
   const [reportError, setReportError] = useState('');
   const [snapshotsLoading, setSnapshotsLoading] = useState(false);
   const [snapshotsError, setSnapshotsError] = useState('');
+  const [chains, setChains] = useState<FindingChainWithSteps[]>([]);
+  const [runFindings, setRunFindings] = useState<Finding[]>([]);
+  const [selectedChainId, setSelectedChainId] = useState<string | null>(null);
   const [reportTick, setReportTick] = useState(0);
 
   const [reportLang, setReportLang] = useState<'en' | 'vi'>('en');
@@ -230,6 +262,16 @@ export default function ReportsClient() {
 
   useEffect(() => {
     setReportLang(readStoredReportLang());
+  }, []);
+
+  useEffect(() => {
+    const sync = () => {
+      const fromQuery = queryParam('chain').trim();
+      setSelectedChainId(fromQuery === '' ? null : fromQuery);
+    };
+    sync();
+    window.addEventListener('popstate', sync);
+    return () => window.removeEventListener('popstate', sync);
   }, []);
 
   useEffect(() => {
@@ -314,6 +356,9 @@ export default function ReportsClient() {
       setSelectedRunId(null);
       setReport(null);
       setSnapshots([]);
+      setChains([]);
+      setRunFindings([]);
+      setSelectedChainId(null);
       setReportLoading(false);
       setReportError('');
       setSnapshotsLoading(false);
@@ -486,6 +531,8 @@ export default function ReportsClient() {
     if (!ready || !token || !selectedRunId) {
       setReport(null);
       setSnapshots([]);
+      setChains([]);
+      setRunFindings([]);
       setReportLoading(false);
       setReportError('');
       setSnapshotsLoading(false);
@@ -504,6 +551,8 @@ export default function ReportsClient() {
     setSnapshotsLoading(true);
     setSnapshotsError('');
     setSnapshots([]);
+    setChains([]);
+    setRunFindings([]);
     async function loadReportData() {
       const reportTask = (async () => {
         try {
@@ -559,7 +608,22 @@ export default function ReportsClient() {
           if (!signal.aborted) setSnapshotsLoading(false);
         }
       })();
-      await Promise.all([reportTask, snapshotsTask]);
+      const chainsTask = (async () => {
+        try {
+          const [chainList, findingList] = await Promise.all([
+            listRunChains(runId, {signal}).catch(() => []),
+            listRunFindings(runId, {signal}).catch(() => []),
+          ]);
+          if (signal.aborted) return;
+          setChains(Array.isArray(chainList) ? chainList : []);
+          setRunFindings(Array.isArray(findingList) ? findingList : []);
+        } catch (err) {
+          if (signal.aborted || isAbortError(err)) return;
+          setChains([]);
+          setRunFindings([]);
+        }
+      })();
+      await Promise.all([reportTask, snapshotsTask, chainsTask]);
     }
     void loadReportData();
     return () => controller.abort();
@@ -583,11 +647,15 @@ export default function ReportsClient() {
   const selectEngagement = useCallback((value: string) => {
     actionRequestRef.current += 1;
     desiredRunIdRef.current = null;
+    setSelectedChainId(null);
+    updateChainQueryParam(null);
     setSelectedRunId(null);
     selectedRunIdRef.current = null;
     setRuns([]);
     setReport(null);
     setSnapshots([]);
+    setChains([]);
+    setRunFindings([]);
     setReportError('');
     setReportLoading(false);
     setSnapshotsError('');
@@ -611,8 +679,12 @@ export default function ReportsClient() {
     if (nextId !== selectedRunId) {
       actionRequestRef.current += 1;
       desiredRunIdRef.current = null;
+      setSelectedChainId(null);
+      updateChainQueryParam(null);
       setReport(null);
       setSnapshots([]);
+      setChains([]);
+      setRunFindings([]);
       setReportError('');
       setReportLoading(nextId !== null);
       setSnapshotsError('');
@@ -630,6 +702,8 @@ export default function ReportsClient() {
       actionRequestRef.current += 1;
       desiredRunIdRef.current = entry.run_id;
       loadedEngagementRef.current = null;
+      setSelectedChainId(null);
+      updateChainQueryParam(null);
       setSelectedRunId(null);
       selectedRunIdRef.current = null;
       setPendingAction(null);
@@ -637,6 +711,8 @@ export default function ReportsClient() {
       setConfirmReject(null);
       setReport(null);
       setSnapshots([]);
+      setChains([]);
+      setRunFindings([]);
       setReportsOffset(0);
       setSelectedEngagementId(entry.engagement_id);
     } else {
@@ -666,6 +742,24 @@ export default function ReportsClient() {
     () => runs.find((run) => run.id === selectedRunId) ?? null,
     [runs, selectedRunId],
   );
+
+  const safeChains = useMemo(
+    () =>
+      safeChainsForScope(chains, runFindings, {
+        engagementId: selectedEngagementId ?? '',
+        runId: selectedRunId ?? '',
+      }),
+    [chains, runFindings, selectedEngagementId, selectedRunId],
+  );
+  const selectedChain = useMemo(
+    () => safeChains.find((chain) => chain.id === selectedChainId) ?? null,
+    [safeChains, selectedChainId],
+  );
+
+  function selectChain(chainId: string | null) {
+    setSelectedChainId(chainId);
+    updateChainQueryParam(chainId);
+  }
 
   const reportContent = useMemo(() => {
     if (!report) return null;
@@ -1523,6 +1617,36 @@ export default function ReportsClient() {
                   )}
                 </CardContent>
               </Card>
+
+              {safeChains.length > 0 ? (
+                <Card data-testid="report-chains-card">
+                  <CardHeader>
+                    <CardTitle>{tChains('title')}</CardTitle>
+                    <p className="text-xs text-muted">{tChains('subtitle')}</p>
+                  </CardHeader>
+                  <CardContent className="space-y-4">
+                    <ChainList
+                      chains={safeChains}
+                      findings={runFindings}
+                      engagementId={selectedEngagementId ?? ''}
+                      runId={selectedRunId ?? ''}
+                      selectedChainId={selectedChain?.id ?? null}
+                      onSelectChain={(chainId) => {
+                        selectChain(chainId === selectedChainId ? null : chainId);
+                      }}
+                      onChanged={refreshReport}
+                    />
+                    {selectedChain ? (
+                      <ChainGraph
+                        chain={selectedChain}
+                        findings={runFindings}
+                        engagementId={selectedEngagementId ?? ''}
+                        runId={selectedRunId ?? ''}
+                      />
+                    ) : null}
+                  </CardContent>
+                </Card>
+              ) : null}
 
               {report && !reportLoading && reportContent ? (
                 <Card>

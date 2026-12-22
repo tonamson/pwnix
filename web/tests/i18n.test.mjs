@@ -137,6 +137,35 @@ test('auto-verify settings and verification provenance copy have EN/VI parity', 
   }
 });
 
+test('U8 notifications and chains namespaces have EN/VI parity and independent copy', () => {
+  const en = JSON.parse(readFileSync(new URL('../messages/en.json', import.meta.url), 'utf8'));
+  const vi = JSON.parse(readFileSync(new URL('../messages/vi.json', import.meta.url), 'utf8'));
+  for (const namespace of ['Notifications', 'Chains']) {
+    assert.ok(en[namespace] && typeof en[namespace] === 'object', `en.${namespace} exists`);
+    assert.ok(vi[namespace] && typeof vi[namespace] === 'object', `vi.${namespace} exists`);
+    assert.deepEqual(
+      flatten(vi[namespace]).sort(),
+      flatten(en[namespace]).sort(),
+      `${namespace} key parity`,
+    );
+  }
+  for (const [namespace, key] of [
+    ['Settings', 'tabNotifications'],
+    ['Notifications', 'title'],
+    ['Notifications', 'deliveriesTitle'],
+    ['Notifications', 'statusSent'],
+    ['Notifications', 'eventChainUpgraded'],
+    ['Chains', 'title'],
+    ['Chains', 'statusVerified'],
+    ['Chains', 'stepUpTitle'],
+    ['Chains', 'graphTitle'],
+  ]) {
+    assert.ok(en[namespace][key], `en ${namespace}.${key} exists`);
+    assert.ok(vi[namespace][key], `vi ${namespace}.${key} exists`);
+    assert.notEqual(en[namespace][key], vi[namespace][key], `${namespace}.${key} translated`);
+  }
+});
+
 test('campaign concierge namespace and nav keys have EN/VI parity', () => {
   const en = JSON.parse(readFileSync(new URL('../messages/en.json', import.meta.url), 'utf8'));
   const vi = JSON.parse(readFileSync(new URL('../messages/vi.json', import.meta.url), 'utf8'));

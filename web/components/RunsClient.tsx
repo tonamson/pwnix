@@ -45,14 +45,27 @@ function queryParam(name: string): string {
 
 function updateQuery(engagementId: string, runId: string | null) {
   if (typeof window === 'undefined') return;
-  const params = new URLSearchParams();
-  if (engagementId) params.set('engagement_id', engagementId);
-  if (runId) params.set('id', runId);
-  const query = params.toString();
+  const params = new URLSearchParams(window.location.search);
+  const chain = params.get('chain') ?? '';
+  const nextParams = new URLSearchParams();
+  if (engagementId) nextParams.set('engagement_id', engagementId);
+  if (runId) nextParams.set('id', runId);
+  if (chain) nextParams.set('chain', chain);
+  const query = nextParams.toString();
   const next = `${window.location.pathname}${query ? `?${query}` : ''}`;
   if (`${window.location.pathname}${window.location.search}` !== next) {
     window.history.replaceState(null, '', next);
   }
+}
+
+function clearChainQuery() {
+  if (typeof window === 'undefined') return;
+  const params = new URLSearchParams(window.location.search);
+  if (!params.has('chain')) return;
+  params.delete('chain');
+  const query = params.toString();
+  const next = `${window.location.pathname}${query ? `?${query}` : ''}`;
+  window.history.replaceState(null, '', next);
 }
 
 function parseExplicitEngagementParam(): string {
@@ -60,7 +73,7 @@ function parseExplicitEngagementParam(): string {
 }
 
 function parseExplicitRunParam(): string {
-  return queryParam('id');
+  return queryParam('run') || queryParam('id');
 }
 
 function RunsListSkeleton({label}: {label: string}) {
@@ -295,6 +308,7 @@ export default function RunsClient() {
 
   const selectEngagement = useCallback((value: string) => {
     desiredRunIdRef.current = null;
+    clearChainQuery();
     setSelectedRunId(null);
     selectedRunIdRef.current = null;
     if (value === '') {
@@ -308,6 +322,7 @@ export default function RunsClient() {
   function selectRun(id: string) {
     if (id !== selectedRunId) {
       desiredRunIdRef.current = null;
+      clearChainQuery();
       setSelectedRunId(id);
       selectedRunIdRef.current = id;
     }

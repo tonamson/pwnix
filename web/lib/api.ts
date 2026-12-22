@@ -14,6 +14,7 @@ import type {
   LogEventsQuery,
   PlaybooksQuery,
   AttackStepsQuery,
+  NotificationDeliveriesQuery,
   ReportsListQuery,
   SystemLogsQuery,
   UsageStatsQuery,
@@ -172,6 +173,14 @@ import type {
   PlaybookDetail,
   PlaybookRun,
   PlaybookRunInput,
+  FindingChainCreateInput,
+  FindingChainVerifyInput,
+  FindingChainWithSteps,
+  MaskedNotificationChannel,
+  NotificationChannelCreateInput,
+  NotificationChannelUpdateInput,
+  NotificationDelivery,
+  NotificationTestResponse,
   PlatformLab,
   PlatformLabActionResponse,
   PlatformLabCreateInput,
@@ -2564,4 +2573,86 @@ export async function getEvidenceRawForPurpose(
     headers,
     filename: downloadFilenameFromHeaders(headers, `evidence-${id}.bin`),
   };
+}
+
+// ---------------------------------------------------------------------------
+// V2 U8 notification settings and finding chains
+// ---------------------------------------------------------------------------
+
+export function listNotificationChannels(
+  options: ApiRequestOptions = {},
+): Promise<MaskedNotificationChannel[]> {
+  return apiList<MaskedNotificationChannel>(apiPaths.notificationSettings(), options);
+}
+
+export function createNotificationChannel(
+  input: NotificationChannelCreateInput,
+): Promise<MaskedNotificationChannel> {
+  return apiFetch<MaskedNotificationChannel>(
+    apiPaths.notificationSettings(),
+    jsonInit('POST', input),
+  );
+}
+
+export function updateNotificationChannel(
+  id: string,
+  input: NotificationChannelUpdateInput,
+): Promise<MaskedNotificationChannel> {
+  return apiFetch<MaskedNotificationChannel>(
+    apiPaths.notificationChannel(id),
+    jsonInit('PUT', input),
+  );
+}
+
+export async function deleteNotificationChannel(id: string): Promise<void> {
+  await apiFetch<null>(apiPaths.notificationChannel(id), {method: 'DELETE'});
+}
+
+export function testNotificationChannel(id: string): Promise<NotificationTestResponse> {
+  return apiFetch<NotificationTestResponse>(apiPaths.notificationChannelTest(id), {
+    method: 'POST',
+  });
+}
+
+export function listNotificationDeliveries(
+  id: string,
+  params: NotificationDeliveriesQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<NotificationDelivery[]> {
+  return apiList<NotificationDelivery>(apiPaths.notificationDeliveries(id, params), options);
+}
+
+export function listRunChains(
+  runId: string,
+  options: ApiRequestOptions = {},
+): Promise<FindingChainWithSteps[]> {
+  return apiList<FindingChainWithSteps>(apiPaths.runChains(runId), options);
+}
+
+export function listFindingChains(
+  findingId: string,
+  options: ApiRequestOptions = {},
+): Promise<FindingChainWithSteps[]> {
+  return apiList<FindingChainWithSteps>(apiPaths.findingChains(findingId), options);
+}
+
+export function createFindingChain(
+  findingId: string,
+  input: FindingChainCreateInput,
+): Promise<FindingChainWithSteps> {
+  return apiFetch<FindingChainWithSteps>(
+    apiPaths.findingChains(findingId),
+    jsonInit('POST', input),
+  );
+}
+
+export function verifyChain(
+  id: string,
+  input: FindingChainVerifyInput,
+): Promise<FindingChainWithSteps> {
+  return apiFetch<FindingChainWithSteps>(apiPaths.chainVerify(id), jsonInit('POST', input));
+}
+
+export function rejectChain(id: string, reason: string): Promise<FindingChainWithSteps> {
+  return apiFetch<FindingChainWithSteps>(apiPaths.chainReject(id), jsonInit('POST', {reason}));
 }

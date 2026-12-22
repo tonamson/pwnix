@@ -4096,3 +4096,151 @@ export type CryptoCapabilitiesResponse = {
   skips?: CryptoCapabilityRow[];
   registry: string[];
 };
+
+// V2 U8 Telegram notification channels, deliveries and finding chains.
+export type NotificationSeverity = 'info' | 'low' | 'medium' | 'high' | 'critical';
+export type NotificationEvent =
+  | 'new_finding'
+  | 'finding_verified'
+  | 'chain_created'
+  | 'chain_upgraded';
+
+export type MaskedNotificationChannel = {
+  id: string;
+  name: string;
+  kind: string;
+  token_set: boolean;
+  token_masked: string;
+  chat_ids_json: string;
+  enabled: boolean;
+  min_severity: NotificationSeverity | string;
+  notify_on_json: string;
+  engagement_filter_json: string;
+  updated_at: string;
+};
+
+export type NotificationChannelCreateInput = {
+  name: string;
+  kind?: string;
+  bot_token: string;
+  chat_ids: number[];
+  enabled: boolean;
+  min_severity: string;
+  notify_on: string[];
+  engagement_filter: string[];
+};
+
+export type NotificationChannelUpdateInput = {
+  name?: string;
+  kind?: string;
+  bot_token?: string;
+  chat_ids?: number[];
+  enabled?: boolean;
+  min_severity?: string;
+  notify_on?: string[];
+  engagement_filter?: string[];
+};
+
+export type NotificationTestResult = {
+  chat_id: number | string;
+  ok: boolean;
+  error: string;
+};
+
+export type NotificationTestResponse = {
+  results: NotificationTestResult[];
+};
+
+export type NotificationDelivery = {
+  id: string;
+  channel_id: string;
+  dedupe_key: string;
+  event_kind: string;
+  finding_id: string;
+  chain_id: string;
+  run_id: string;
+  chat_id: string;
+  status: string;
+  attempts: number;
+  last_error: string;
+  message_sha256: string;
+  sent_at: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type FindingChainStep = {
+  id: string;
+  chain_id: string;
+  seq: number;
+  finding_id: string;
+  step_role: string;
+  description: string;
+  evidence_ref_json: string;
+};
+
+export type FindingChain = {
+  id: string;
+  engagement_id: string;
+  run_id: string;
+  title: string;
+  status: string;
+  chain_severity: string;
+  proposed_severity: string;
+  summary: string;
+  prerequisites_json: string;
+  steps_json: string;
+  impact: string;
+  remediation: string;
+  verification_record_json: string;
+  verification_artifact_id: string;
+  approval_id: string;
+  provenance_agent: string;
+  provenance_node: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type FindingChainWithSteps = FindingChain & {
+  steps: FindingChainStep[];
+};
+
+export type ChainReplayPass = {
+  poc_run_id: string;
+  artifact_id: string;
+  finding_id: string;
+  passed: boolean;
+  mode: string;
+};
+
+export type FindingChainVerifyInput = {
+  member_finding_ids: string[];
+  replay_passes: ChainReplayPass[];
+  mode: string;
+  evidence_ids: string[];
+  reproduction_artifact_ids: string[];
+  demonstrated_impact: string;
+  demonstrated_severity: string;
+  verified_by: string;
+  approval_id?: string;
+  approval_hash?: string;
+};
+
+export type FindingChainCreateStepInput = {
+  order: number;
+  finding_id?: string;
+  finding_title?: string;
+  action: string;
+  evidence: string;
+};
+
+export type FindingChainCreateInput = {
+  title: string;
+  member_finding_ids: string[];
+  steps: FindingChainCreateStepInput[];
+  prerequisites: string[];
+  proposed_severity: string;
+  summary: string;
+  impact: string;
+  remediation: string;
+};

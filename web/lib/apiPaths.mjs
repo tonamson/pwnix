@@ -219,6 +219,20 @@ export const apiPaths = {
   // Global training-data capture settings (Settings → General).
   trainingCaptureSettings: () => '/api/v1/settings/training-capture',
 
+  // V2 U8 Telegram notification settings and finding chains.
+  notificationSettings: () => '/api/v1/settings/notifications',
+  notificationChannel: (id) => `/api/v1/settings/notifications/${encodeId(id)}`,
+  notificationChannelTest: (id) =>
+    `/api/v1/settings/notifications/${encodeId(id)}/test`,
+  notificationDeliveries: (id, params = {}) =>
+    `/api/v1/settings/notifications/${encodeId(id)}/deliveries${queryString({
+      limit: params.limit,
+    })}`,
+  runChains: (runId) => `/api/v1/runs/${encodeId(runId)}/chains`,
+  findingChains: (findingId) => `/api/v1/findings/${encodeId(findingId)}/chains`,
+  chainVerify: (id) => `/api/v1/chains/${encodeId(id)}/verify`,
+  chainReject: (id) => `/api/v1/chains/${encodeId(id)}/reject`,
+
   // CVE research settings and intel providers.
   cveResearchSettings: () => '/api/v1/settings/cve-research',
   cveResearchCuratorSettings: () => '/api/v1/settings/cve-research/curator',
