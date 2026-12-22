@@ -2,9 +2,11 @@ package impactplanner
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"pwnix/internal/agents"
@@ -14,6 +16,7 @@ import (
 	"pwnix/internal/operatorsurface"
 	"pwnix/internal/policy"
 	"pwnix/internal/researchtools"
+	"pwnix/internal/runtime"
 	"pwnix/internal/services"
 	"pwnix/internal/toolcatalog"
 )
@@ -29,6 +32,327 @@ const (
 	sourceV4        = "v4"
 	sourceV5        = "v5"
 )
+
+// builtinActionSource marks adapters registered by NewRegistry. Extension
+// adapters cannot implement this unexported marker, so their ID/ToolName
+// collisions with built-in/protected surfaces are rejected fail-closed.
+type builtinActionSource interface {
+	builtinActionSource()
+}
+
+func isBuiltinActionAdapter(adapter ActionSourceAdapter) bool {
+	_, ok := adapter.(builtinActionSource)
+	return ok
+}
+
+// canonicalActionKey folds case and separator variants onto one canonical key
+// so operator-only/hidden/protected names cannot be bypassed with uppercase,
+// dash/dot/colon or repeated-underscore variants.
+func canonicalActionKey(name string) string {
+	raw := strings.ToLower(strings.TrimSpace(name))
+	var b strings.Builder
+	lastUnderscore := false
+	for _, r := range raw {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+			lastUnderscore = false
+			continue
+		}
+		if r == '_' || r == '-' || r == '.' || r == ':' || r == ' ' {
+			if !lastUnderscore && b.Len() > 0 {
+				b.WriteByte('_')
+				lastUnderscore = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		lastUnderscore = false
+	}
+	return strings.Trim(b.String(), "_")
+}
+
+var (
+	operatorOnlyNamesOnce sync.Once
+	operatorOnlyNamesMap  map[string]bool
+)
+
+func operatorOnlyNames() map[string]bool {
+	operatorOnlyNamesOnce.Do(func() {
+		operatorOnlyNamesMap = map[string]bool{}
+		for _, surface := range operatorsurface.OperatorOnlyMatrix() {
+			operatorOnlyNamesMap[canonicalActionKey(surface.Action)] = true
+			for _, alias := range surface.Aliases {
+				operatorOnlyNamesMap[canonicalActionKey(alias)] = true
+			}
+		}
+	})
+	return operatorOnlyNamesMap
+}
+
+func isOperatorOnlyNameAnyCase(name string) bool {
+	key := canonicalActionKey(name)
+	return key != "" && operatorOnlyNames()[key]
+}
+
+var (
+	hiddenNamesOnce sync.Once
+	hiddenNames     map[string]bool
+)
+
+func hiddenSupervisorAssistantNames() map[string]bool {
+	hiddenNamesOnce.Do(func() {
+		hiddenNames = map[string]bool{}
+		for _, spec := range agents.SupervisorToolSpecs() {
+			hiddenNames[canonicalActionKey(spec.Name)] = true
+		}
+		for _, spec := range agents.AssistantToolSpecs() {
+			hiddenNames[canonicalActionKey(spec.Name)] = true
+		}
+	})
+	return hiddenNames
+}
+
+func isHiddenSupervisorAssistantName(name string) bool {
+	key := canonicalActionKey(name)
+	return key != "" && hiddenSupervisorAssistantNames()[key]
+}
+
+var blockedChainActionNames = map[string]bool{
+	"chain_propose":      true,
+	"chain_analysis_run": true,
+	"chain_verify":       true,
+	"chain_reject":       true,
+}
+
+func isBlockedChainActionName(name string) bool {
+	return blockedChainActionNames[canonicalActionKey(name)]
+}
+
+// providerActionExpectation is the fail-closed parity contract for provider
+// snapshots of V5 cryptotools and V4 platform/REA tools. The engine bridge
+// (A4/A6) owns the live InternalToolSpec registry and will parity-test it against
+// these expectations; forged low-risk/selectable descriptors are rejected.
+type providerActionExpectation struct {
+	source            string
+	risk              string
+	approvalClasses   []string
+	requiresApproval  bool
+	plannerSelectable bool
+	operatorOnly      bool
+}
+
+func (e providerActionExpectation) allowsApprovalClass(class string) bool {
+	for _, allowed := range e.approvalClasses {
+		if class == allowed {
+			return true
+		}
+	}
+	return false
+}
+
+var (
+	providerExpectationsOnce sync.Once
+	providerExpectationsMap  map[string]providerActionExpectation
+)
+
+func providerExpectations() map[string]providerActionExpectation {
+	providerExpectationsOnce.Do(func() {
+		providerExpectationsMap = map[string]providerActionExpectation{
+			// V5 six cryptotools (H1/H5/V5 contract).
+			"crypto_key_scan": {
+				source: sourceV5, risk: "medium",
+				approvalClasses:  []string{policy.ApprovalClassCryptoDiscovery},
+				requiresApproval: false, plannerSelectable: true, operatorOnly: false,
+			},
+			"crypto_wallet_inspect": {
+				source: sourceV5, risk: "low",
+				approvalClasses:  []string{policy.ApprovalClassCryptoDiscovery},
+				requiresApproval: false, plannerSelectable: true, operatorOnly: false,
+			},
+			"crypto_sweep_plan": {
+				source: sourceV5, risk: "high",
+				approvalClasses:  []string{policy.ApprovalClassCryptoTransfer},
+				requiresApproval: true, plannerSelectable: false, operatorOnly: false,
+			},
+			"crypto_sweep_execute": {
+				source: sourceV5, risk: "critical",
+				approvalClasses:  []string{policy.ApprovalClassCryptoTransfer},
+				requiresApproval: true, plannerSelectable: false, operatorOnly: false,
+			},
+			"crypto_sweep_verify": {
+				source: sourceV5, risk: "low",
+				approvalClasses:  []string{policy.ApprovalClassCryptoDiscovery},
+				requiresApproval: false, plannerSelectable: true, operatorOnly: false,
+			},
+			"crypto_capability_probe": {
+				source: sourceV5, risk: "low",
+				approvalClasses:  []string{policy.ApprovalClassCryptoDiscovery},
+				requiresApproval: false, plannerSelectable: true, operatorOnly: false,
+			},
+			// V4 REA/platform internal tools (H1/H5 contract; dynamic platform
+			// approval classes are bounded to the existing V4 class set).
+			"rea_analyze_artifact": {
+				source: sourceV4, risk: "medium",
+				approvalClasses:  []string{"rea_static"},
+				requiresApproval: true, plannerSelectable: true, operatorOnly: false,
+			},
+			"rea_query_evidence": {
+				source: sourceV4, risk: "low",
+				approvalClasses:  []string{"recon"},
+				requiresApproval: false, plannerSelectable: true, operatorOnly: false,
+			},
+			"app_capability_status": {
+				source: sourceV4, risk: "low",
+				approvalClasses:  []string{"recon"},
+				requiresApproval: false, plannerSelectable: true, operatorOnly: false,
+			},
+			"coverage_import": {
+				source: sourceV4, risk: "medium",
+				approvalClasses:  []string{"rea_static"},
+				requiresApproval: true, plannerSelectable: true, operatorOnly: false,
+			},
+			"evidence_import": {
+				source: sourceV4, risk: "medium",
+				approvalClasses:  []string{"rea_static"},
+				requiresApproval: true, plannerSelectable: true, operatorOnly: false,
+			},
+			"platform_evidence_capture": {
+				source: sourceV4, risk: "high",
+				approvalClasses:  []string{"mobile_dynamic", "mitm_capture", "iap_replay", "desktop_dynamic"},
+				requiresApproval: true, plannerSelectable: false, operatorOnly: false,
+			},
+			"platform_impact_proof": {
+				source: sourceV4, risk: "high",
+				approvalClasses:  []string{"mobile_dynamic", "mitm_capture", "iap_replay", "desktop_dynamic"},
+				requiresApproval: true, plannerSelectable: false, operatorOnly: false,
+			},
+			"platform_lab_plan": {
+				source: sourceV4, risk: "high",
+				approvalClasses:  []string{"mobile_dynamic", "mitm_capture", "iap_replay", "desktop_dynamic"},
+				requiresApproval: true, plannerSelectable: false, operatorOnly: false,
+			},
+		}
+	})
+	return providerExpectationsMap
+}
+
+var (
+	reservedNamesOnce sync.Once
+	reservedNamesMap  map[string]bool
+	protectedDenied   map[string]bool
+)
+
+func reservedBuiltinActionNames() map[string]bool {
+	reservedNamesOnce.Do(func() {
+		reservedNamesMap = map[string]bool{}
+		protectedDenied = map[string]bool{"gated_bash": true}
+		for name := range operatorOnlyNames() {
+			reservedNamesMap[name] = true
+		}
+		for name := range hiddenSupervisorAssistantNames() {
+			reservedNamesMap[name] = true
+		}
+		for _, manifest := range toolcatalog.List() {
+			name := canonicalActionKey(manifest.Name)
+			reservedNamesMap[name] = true
+			if manifest.Name == toolcatalog.GatedBashToolName {
+				protectedDenied[name] = true
+			}
+		}
+		for _, spec := range researchtools.AllSpecs() {
+			reservedNamesMap[canonicalActionKey(spec.Name)] = true
+		}
+		for _, profile := range services.BuiltinRegistry().List() {
+			for _, action := range profile.Actions {
+				reservedNamesMap[canonicalActionKey("service:"+profile.Name+":"+action.Name)] = true
+			}
+		}
+		reservedNamesMap["chain_analysis"] = true
+		for _, name := range []string{"chain_propose", "chain_analysis_run", "chain_verify", "chain_reject"} {
+			reservedNamesMap[name] = true
+			protectedDenied[name] = true
+		}
+		for name, expectation := range providerExpectations() {
+			reservedNamesMap[name] = true
+			if !expectation.plannerSelectable || expectation.operatorOnly {
+				protectedDenied[name] = true
+			}
+		}
+	})
+	return reservedNamesMap
+}
+
+func isReservedBuiltinActionName(name string) bool {
+	key := canonicalActionKey(name)
+	return key != "" && reservedBuiltinActionNames()[key]
+}
+
+func protectedPlannerDeniedName(name string) bool {
+	reservedBuiltinActionNames()
+	key := canonicalActionKey(name)
+	return key != "" && protectedDenied[key]
+}
+
+func validateProviderDescriptorIdentity(source, name string) error {
+	if isOperatorOnlyNameAnyCase(name) {
+		return fmt.Errorf("%w: provider descriptor %q is operator-only", ErrProtectedAction, name)
+	}
+	if isHiddenSupervisorAssistantName(name) {
+		return fmt.Errorf("%w: provider descriptor %q is a hidden supervisor/assistant tool", ErrProtectedAction, name)
+	}
+	if isBlockedChainActionName(name) {
+		return fmt.Errorf("%w: provider descriptor %q is a forbidden chain action", ErrProtectedAction, name)
+	}
+	key := canonicalActionKey(name)
+	if expectation, ok := providerExpectations()[key]; ok {
+		if name != key {
+			return fmt.Errorf("%w: provider descriptor %q is a non-canonical variant of protected %q", ErrProtectedAction, name, key)
+		}
+		if source != expectation.source {
+			return fmt.Errorf("%w: provider descriptor %q source %q does not match %q", ErrProtectedAction, name, source, expectation.source)
+		}
+		return nil
+	}
+	if source == sourceV5 || source == sourceV4 {
+		return fmt.Errorf("%w: provider descriptor %q is not on the fixed %s surface", ErrProtectedAction, name, source)
+	}
+	if isReservedBuiltinActionName(name) {
+		return fmt.Errorf("%w: provider descriptor %q collides with a built-in/protected action", ErrProtectedAction, name)
+	}
+	return nil
+}
+
+func validateProviderExpectation(source string, entry ActionEntry) error {
+	expectation, ok := providerExpectations()[canonicalActionKey(entry.ID)]
+	if !ok {
+		return nil
+	}
+	mismatch := func(field string) error {
+		return fmt.Errorf("%w: %w: provider descriptor %q violates %s parity contract", ErrInvalidActionEntry, ErrProtectedAction, entry.ID, field)
+	}
+	if source != expectation.source {
+		return mismatch("source")
+	}
+	if entry.Risk != expectation.risk {
+		return mismatch("risk")
+	}
+	if !expectation.allowsApprovalClass(entry.ApprovalClass) {
+		return mismatch("approval class")
+	}
+	if entry.ActionClass != entry.ApprovalClass {
+		return mismatch("action class")
+	}
+	if entry.RequiresApproval != expectation.requiresApproval {
+		return mismatch("requires_approval")
+	}
+	if entry.PlannerSelectable != expectation.plannerSelectable {
+		return mismatch("planner_selectable")
+	}
+	if entry.OperatorOnly != expectation.operatorOnly {
+		return mismatch("operator_only")
+	}
+	return nil
+}
 
 // InternalToolDescriptor is the import-safe snapshot of one M6 shared
 // InternalToolSpec (or V4/V5/U3/U4 internal tool) plus its existing policy
@@ -57,7 +381,9 @@ type InternalToolDescriptor struct {
 
 // InternalToolProvider supplies the existing M6 shared registry snapshot. The
 // engine package implements this bridge at wiring time without creating an
-// import cycle.
+// import cycle. Provider descriptors must omit operator-only, hidden
+// supervisor/assistant, manifest/research/service/chain built-in names and must
+// preserve the V4/V5 parity contract; violations are rejected fail-closed.
 type InternalToolProvider interface {
 	ListInternalTools(ctx context.Context, engagementID string) ([]InternalToolDescriptor, error)
 }
@@ -193,6 +519,9 @@ func resolvedFromDescriptor(source string, descriptor InternalToolDescriptor) (r
 	if !validActionIdentifier(descriptor.Name) {
 		return resolvedAction{}, fmt.Errorf("%w: provider descriptor has invalid name", ErrInvalidActionEntry)
 	}
+	if err := validateProviderDescriptorIdentity(source, descriptor.Name); err != nil {
+		return resolvedAction{}, err
+	}
 	risk := normalizeRisk(descriptor.Risk)
 	if !validActionRisk(risk) {
 		return resolvedAction{}, fmt.Errorf("%w: provider descriptor %q has invalid risk", ErrInvalidActionEntry, descriptor.Name)
@@ -202,7 +531,7 @@ func resolvedFromDescriptor(source string, descriptor InternalToolDescriptor) (r
 		class = string(policy.ClassInternal)
 	}
 	approvalClass := strings.TrimSpace(descriptor.ApprovalClass)
-	if approvalClass != "" && !policy.ValidApprovalClass(approvalClass) {
+	if !validActionApprovalClass(approvalClass) {
 		return resolvedAction{}, fmt.Errorf("%w: provider descriptor %q has invalid approval class", ErrInvalidActionEntry, descriptor.Name)
 	}
 	actionClass := strings.TrimSpace(descriptor.ActionClass)
@@ -250,6 +579,9 @@ func resolvedFromDescriptor(source string, descriptor InternalToolDescriptor) (r
 		OperatorOnly:      operatorOnly,
 		ApprovalKind:      approvalKind,
 	}
+	if err := validateProviderExpectation(source, entry); err != nil {
+		return resolvedAction{}, err
+	}
 	ensureApprovalPrecondition(&entry)
 	meta := policy.ToolMeta{
 		Name:             descriptor.Name,
@@ -282,6 +614,8 @@ type providerToolAdapter struct {
 }
 
 func (a providerToolAdapter) Source() string { return a.source }
+
+func (providerToolAdapter) builtinActionSource() {}
 
 func (a providerToolAdapter) List(ctx context.Context, engagementID string) ([]ActionEntry, error) {
 	actions, err := a.resolve(ctx, engagementID)
@@ -331,6 +665,8 @@ func (a providerToolAdapter) resolve(ctx context.Context, engagementID string) (
 type manifestToolAdapter struct{}
 
 func (manifestToolAdapter) Source() string { return sourceManifest }
+
+func (manifestToolAdapter) builtinActionSource() {}
 
 func (a manifestToolAdapter) List(ctx context.Context, engagementID string) ([]ActionEntry, error) {
 	actions, err := a.resolve(ctx, engagementID)
@@ -444,6 +780,8 @@ type gatedBashAdapter struct{}
 
 func (gatedBashAdapter) Source() string { return sourceGatedBash }
 
+func (gatedBashAdapter) builtinActionSource() {}
+
 func (a gatedBashAdapter) List(ctx context.Context, engagementID string) ([]ActionEntry, error) {
 	actions, err := a.resolve(ctx, engagementID)
 	if err != nil {
@@ -456,17 +794,42 @@ func (a gatedBashAdapter) List(ctx context.Context, engagementID string) ([]Acti
 	return out, nil
 }
 
+// gatedBashDefaultRulesExact verifies the compiled P2 default-enabled rule set
+// is exactly curl + openssl. Any drift fails closed (gated_bash unavailable)
+// and extension adapters cannot enable/redefine gated_bash.
+func gatedBashDefaultRulesExact() bool {
+	names := argvgate.DefaultEnabledRuleNames()
+	if len(names) != 2 {
+		return false
+	}
+	hasCurl, hasOpenssl := false, false
+	for _, name := range names {
+		switch name {
+		case argvgate.RuleNameCurl:
+			hasCurl = true
+		case argvgate.RuleNameOpenssl:
+			hasOpenssl = true
+		default:
+			return false
+		}
+	}
+	return hasCurl && hasOpenssl
+}
+
 func (gatedBashAdapter) resolve(context.Context, string) ([]resolvedAction, error) {
 	manifest, ok := toolcatalog.Get(toolcatalog.GatedBashToolName)
 	if !ok {
 		return nil, nil
 	}
-	// P2 is merged and argvgate is import-safe. If the compiled rule pack ever
-	// has no enabled rules, fail closed by not exposing gated_bash.
-	if len(argvgate.DefaultEnabledRuleNames()) == 0 {
+	// P2 is merged and argvgate is import-safe. Require the exact compiled
+	// default-enabled rule set (curl+openssl), not merely a non-empty rule pack.
+	if !gatedBashDefaultRulesExact() {
 		return nil, nil
 	}
 	check := func(_ domain.Engagement, pol domain.EngagementPolicy, _ time.Time) (bool, string) {
+		if !gatedBashDefaultRulesExact() {
+			return false, "gated_bash default-enabled argvgate rules are not exactly curl+openssl"
+		}
 		for _, allowed := range pol.AllowedPacksTools {
 			if strings.TrimSpace(allowed) == toolcatalog.GatedBashToolName {
 				return true, ""
@@ -488,6 +851,8 @@ type serviceToolAdapter struct {
 }
 
 func (serviceToolAdapter) Source() string { return sourceU3 }
+
+func (serviceToolAdapter) builtinActionSource() {}
 
 func (a serviceToolAdapter) List(ctx context.Context, engagementID string) ([]ActionEntry, error) {
 	actions, err := a.resolve(ctx, engagementID)
@@ -562,6 +927,7 @@ func (a serviceToolAdapter) resolve(ctx context.Context, engagementID string) ([
 			stepUp := p.StepUpClass
 			profileLabOnly := p.LabOnly
 			requiresLabDefault := p.RequiresLabDefault
+			requiresCapabilities := append([]string(nil), p.RequiresCapabilities...)
 			approvalClass := policyClass
 			actionRisk := risk
 			check := func(eng domain.Engagement, pol domain.EngagementPolicy, now time.Time) (bool, string) {
@@ -581,6 +947,21 @@ func (a serviceToolAdapter) resolve(ctx context.Context, engagementID string) ([
 						return false, "service requires an explicit production campaign rule"
 					}
 				}
+				if len(requiresCapabilities) > 0 {
+					if err := services.ValidateCapabilities(requiresCapabilities); err != nil {
+						return false, "service profile capabilities are invalid"
+					}
+					allowed, err := parseAllowedCapabilitiesJSON(pol.AllowedCapabilitiesJSON)
+					if err != nil {
+						return false, "invalid allowed capabilities policy"
+					}
+					if env != domain.EnvironmentLab {
+						return false, "requested capabilities require environment=lab"
+					}
+					if err := runtime.ValidateCapabilities(env, allowed, requiresCapabilities); err != nil {
+						return false, "requested capabilities are not allowed by policy"
+					}
+				}
 				return true, ""
 			}
 			out = append(out, resolvedAction{entry: entry, meta: meta, check: check})
@@ -598,6 +979,26 @@ func (a serviceToolAdapter) resolve(ctx context.Context, engagementID string) ([
 // serviceActionReadOnly mirrors internal/services.Manager authorization for
 // read-only service actions whose low-risk path bypasses the profile step-up
 // class. Only these actions are planner-selectable when policy allows them.
+func parseAllowedCapabilitiesJSON(raw string) ([]string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	if !strings.HasPrefix(trimmed, "[") {
+		return nil, fmt.Errorf("policy allowed_capabilities_json must be a JSON array")
+	}
+	var caps []string
+	if err := json.Unmarshal([]byte(trimmed), &caps); err != nil {
+		return nil, fmt.Errorf("policy allowed_capabilities_json: %w", err)
+	}
+	for _, c := range caps {
+		if c != runtime.CapabilityNetRaw && c != runtime.CapabilityNetAdmin {
+			return nil, fmt.Errorf("policy allowed capability %q is not allowlisted", c)
+		}
+	}
+	return caps, nil
+}
+
 func serviceActionReadOnly(profileName, action string) bool {
 	switch profileName {
 	case "metasploit":
@@ -619,6 +1020,8 @@ type researchToolAdapter struct {
 }
 
 func (researchToolAdapter) Source() string { return sourceU5 }
+
+func (researchToolAdapter) builtinActionSource() {}
 
 func (a researchToolAdapter) List(ctx context.Context, engagementID string) ([]ActionEntry, error) {
 	actions, err := a.resolve(ctx, engagementID)
@@ -689,10 +1092,17 @@ func (a researchToolAdapter) resolve(ctx context.Context, engagementID string) (
 }
 
 // --- U8 chain_analysis experiment-kind action ------------------------------
+//
+// "chain_analysis" mirrors engine.ExperimentKindChainAnalysis; this package
+// must not import engine (A4/A6 import direction), so the experiment-kind name
+// is the single intentional string reference and has no chain_propose/planner
+// tool duplication.
 
 type chainAnalysisAdapter struct{}
 
 func (chainAnalysisAdapter) Source() string { return sourceU8 }
+
+func (chainAnalysisAdapter) builtinActionSource() {}
 
 func (a chainAnalysisAdapter) List(ctx context.Context, engagementID string) ([]ActionEntry, error) {
 	actions, err := a.resolve(ctx, engagementID)

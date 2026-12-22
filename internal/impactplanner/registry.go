@@ -20,7 +20,6 @@ import (
 
 	"pwnix/internal/chaingraph"
 	"pwnix/internal/domain"
-	"pwnix/internal/operatorsurface"
 	"pwnix/internal/policy"
 	"pwnix/internal/scope"
 	"pwnix/internal/store"
@@ -115,6 +114,12 @@ var (
 	ErrDuplicateActionSource = errors.New("impactplanner: duplicate action source adapter")
 	// ErrDuplicateActionID rejects duplicate action IDs within one adapter.
 	ErrDuplicateActionID = errors.New("impactplanner: duplicate action id")
+	// ErrDuplicateToolName rejects duplicate tool names across actions/adapters.
+	ErrDuplicateToolName = errors.New("impactplanner: duplicate tool name")
+	// ErrProtectedAction rejects extension/provider entries that collide with
+	// protected/operator-only/hidden built-in actions or forged metadata on
+	// protected provider descriptors.
+	ErrProtectedAction = errors.New("impactplanner: protected action is not planner-exposable")
 	// ErrInvalidActionEntry rejects malformed action metadata fail-closed.
 	ErrInvalidActionEntry = errors.New("impactplanner: invalid action entry")
 	// ErrActionNotFound rejects unknown/unlisted action IDs.
@@ -246,13 +251,13 @@ func validActionIdentifier(value string) bool {
 	for i := 0; i < len(value); i++ {
 		c := value[i]
 		if i == 0 {
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9') {
 				return false
 			}
 			continue
 		}
 		switch {
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9',
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9',
 			c == '_', c == '.', c == ':', c == '-':
 		default:
 			return false
@@ -352,7 +357,7 @@ func (r *Registry) Get(ctx context.Context, engagementID, actionID string) (Acti
 	if actionID == "" || strings.TrimSpace(actionID) != actionID {
 		return ActionEntry{}, ErrActionNotFound
 	}
-	if operatorsurface.IsOperatorOnlyAction(actionID) {
+	if isOperatorOnlyNameAnyCase(actionID) {
 		return ActionEntry{}, fmt.Errorf("%w: %s", ErrActionOperatorOnly, actionID)
 	}
 	if !validActionIdentifier(actionID) {
@@ -373,8 +378,8 @@ func (r *Registry) Get(ctx context.Context, engagementID, actionID string) (Acti
 		return ActionEntry{}, ErrActionNotFound
 	}
 	if found.entry.OperatorOnly ||
-		operatorsurface.IsOperatorOnlyAction(found.entry.ID) ||
-		operatorsurface.IsOperatorOnlyAction(found.entry.ToolName) {
+		isOperatorOnlyNameAnyCase(found.entry.ID) ||
+		isOperatorOnlyNameAnyCase(found.entry.ToolName) {
 		return ActionEntry{}, fmt.Errorf("%w: %s", ErrActionOperatorOnly, actionID)
 	}
 	available, err := found.available(eng, pol, now)
@@ -448,6 +453,12 @@ type resolvedAction struct {
 }
 
 func (a resolvedAction) available(eng domain.Engagement, pol domain.EngagementPolicy, now time.Time) (bool, error) {
+	if a.meta.ApprovalClass == "operator_confirmation" {
+		// operator_confirmation is proposal-only metadata (never planner
+		// selectable); it is not a policy valid approval class and must not make
+		// the whole registry List fail. Get still rejects it below.
+		return true, nil
+	}
 	decision := policy.Evaluate(eng, pol, a.meta, now)
 	if decision.Kind == policy.DecisionDeny {
 		return false, nil
@@ -474,22 +485,29 @@ type candidateAction struct {
 }
 
 // resolve normalizes/filter-validates every adapter entry, rejects duplicate
-// IDs inside one source, and deduplicates cross-source IDs deterministically:
-// higher priority wins, ties break by lexicographically smaller source name.
-// An ActionEntry marked OperatorOnly or matching operatorsurface declarations is
-// forced OperatorOnly=true and PlannerSelectable=false here and again at Get,
-// so wrapping adapter surfaces can never bypass H1/H5 operator-only rules.
+// IDs inside one source, rejects duplicate ToolNames across actions/adapters,
+// rejects extension/provider entries colliding with protected built-in IDs or
+// ToolNames, and conservatively merges cross-source duplicates: if ANY
+// candidate for an ID/ToolName is operator-only, non-selectable, high/critical,
+// dangerous-approval or operator_confirmation, the merged action is forced
+// non-selectable/denied. Only when all candidates are safe planner-selectable
+// entries does higher priority win (ties break by lexicographically smaller
+// source name). This wires the H1/H5 operator-only and planner_selectable=false
+// contracts at the registry boundary so wrapping adapter surfaces cannot bypass
+// them.
 func (r *Registry) resolve(ctx context.Context, engagementID string) ([]resolvedAction, error) {
 	r.mu.RLock()
 	adapters := append([]ActionSourceAdapter(nil), r.adapters...)
 	r.mu.RUnlock()
 
-	winners := map[string]candidateAction{}
+	byID := map[string][]candidateAction{}
+	toolNameOwner := map[string]string{}
 	for idx, adapter := range adapters {
 		source := adapter.Source()
 		if !validActionSourceName(source) {
 			return nil, fmt.Errorf("%w: invalid source name", ErrInvalidActionSource)
 		}
+		builtin := isBuiltinActionAdapter(adapter)
 		var raw []resolvedAction
 		if resolvedSource, ok := adapter.(resolvedActionSource); ok {
 			var err error
@@ -514,22 +532,69 @@ func (r *Registry) resolve(ctx context.Context, engagementID string) ([]resolved
 			if err != nil {
 				return nil, fmt.Errorf("impactplanner: action source %s: %w", source, err)
 			}
+			if !builtin && (isReservedBuiltinActionName(entry.ID) || isReservedBuiltinActionName(entry.ToolName)) {
+				return nil, fmt.Errorf("%w: extension entry %q/%q collides with a built-in/protected action", ErrProtectedAction, entry.ID, entry.ToolName)
+			}
 			if seenLocal[entry.ID] {
 				return nil, fmt.Errorf("%w: %s in source %s", ErrDuplicateActionID, entry.ID, source)
 			}
 			seenLocal[entry.ID] = true
+			if ownerID, exists := toolNameOwner[entry.ToolName]; exists && ownerID != entry.ID {
+				return nil, fmt.Errorf("%w: tool %q used by %q and %q", ErrDuplicateToolName, entry.ToolName, ownerID, entry.ID)
+			}
+			toolNameOwner[entry.ToolName] = entry.ID
 			action.entry = entry
 			candidate := candidateAction{action: action, source: source, priority: priority, order: idx}
-			existing, exists := winners[entry.ID]
-			if !exists || candidateOutranks(candidate, existing) {
-				winners[entry.ID] = candidate
-			}
+			byID[entry.ID] = append(byID[entry.ID], candidate)
 		}
 	}
 
-	out := make([]resolvedAction, 0, len(winners))
-	for _, winner := range winners {
-		out = append(out, winner.action)
+	out := make([]resolvedAction, 0, len(byID))
+	for id, candidates := range byID {
+		toolName := candidates[0].action.entry.ToolName
+		for _, candidate := range candidates[1:] {
+			if candidate.action.entry.ToolName != toolName {
+				return nil, fmt.Errorf("%w: action %q has mismatched tool names %q and %q", ErrDuplicateToolName, id, toolName, candidate.action.entry.ToolName)
+			}
+		}
+		best := candidates[0]
+		anyRequiresApproval := false
+		forcedNonSelectable := false
+		forcedOperatorOnly := false
+		for _, candidate := range candidates {
+			entry := candidate.action.entry
+			if entry.RequiresApproval {
+				anyRequiresApproval = true
+			}
+			if entry.OperatorOnly {
+				forcedOperatorOnly = true
+				forcedNonSelectable = true
+			}
+			if !entry.PlannerSelectable ||
+				entry.Risk == "high" || entry.Risk == "critical" ||
+				policy.IsDangerousApprovalClass(entry.ApprovalClass) ||
+				entry.ApprovalClass == "operator_confirmation" ||
+				protectedPlannerDeniedName(entry.ID) || protectedPlannerDeniedName(entry.ToolName) {
+				forcedNonSelectable = true
+			}
+			if candidateOutranks(candidate, best) {
+				best = candidate
+			}
+		}
+		entry := best.action.entry
+		if forcedOperatorOnly {
+			entry.OperatorOnly = true
+		}
+		if forcedNonSelectable {
+			entry.PlannerSelectable = false
+		}
+		if anyRequiresApproval {
+			entry.RequiresApproval = true
+			ensureApprovalPrecondition(&entry)
+			sortPreconditions(entry.Preconditions)
+		}
+		best.action.entry = entry
+		out = append(out, best.action)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].entry.ID != out[j].entry.ID {
@@ -588,6 +653,15 @@ func normalizeActionEntry(adapterSource string, raw ActionEntry) (ActionEntry, e
 	if !validActionIdentifier(entry.ToolName) {
 		return ActionEntry{}, fmt.Errorf("%w: action %q has invalid tool name", ErrInvalidActionEntry, entry.ID)
 	}
+	if isOperatorOnlyNameAnyCase(entry.ID) || isOperatorOnlyNameAnyCase(entry.ToolName) {
+		return ActionEntry{}, fmt.Errorf("%w: operator-only action %q", ErrProtectedAction, entry.ID)
+	}
+	if isHiddenSupervisorAssistantName(entry.ID) || isHiddenSupervisorAssistantName(entry.ToolName) {
+		return ActionEntry{}, fmt.Errorf("%w: hidden supervisor/assistant tool %q", ErrProtectedAction, entry.ID)
+	}
+	if isBlockedChainActionName(entry.ID) || isBlockedChainActionName(entry.ToolName) {
+		return ActionEntry{}, fmt.Errorf("%w: forbidden chain action %q", ErrProtectedAction, entry.ID)
+	}
 	entry.Risk = strings.ToLower(strings.TrimSpace(entry.Risk))
 	if !validActionRisk(entry.Risk) {
 		return ActionEntry{}, fmt.Errorf("%w: action %q has invalid risk", ErrInvalidActionEntry, entry.ID)
@@ -597,7 +671,7 @@ func normalizeActionEntry(adapterSource string, raw ActionEntry) (ActionEntry, e
 		return ActionEntry{}, fmt.Errorf("%w: action %q requires an action class", ErrInvalidActionEntry, entry.ID)
 	}
 	entry.ApprovalClass = strings.TrimSpace(entry.ApprovalClass)
-	if entry.ApprovalClass != "" && !policy.ValidApprovalClass(entry.ApprovalClass) {
+	if entry.ApprovalClass != "" && !validActionApprovalClass(entry.ApprovalClass) {
 		return ActionEntry{}, fmt.Errorf("%w: action %q has invalid approval class", ErrInvalidActionEntry, entry.ID)
 	}
 	entry.NetworkMode = strings.TrimSpace(entry.NetworkMode)
@@ -606,8 +680,8 @@ func normalizeActionEntry(adapterSource string, raw ActionEntry) (ActionEntry, e
 		return ActionEntry{}, fmt.Errorf("%w: action %q has invalid approval kind", ErrInvalidActionEntry, entry.ID)
 	}
 
-	if operatorsurface.IsOperatorOnlyAction(entry.ID) || operatorsurface.IsOperatorOnlyAction(entry.ToolName) {
-		entry.OperatorOnly = true
+	if protectedPlannerDeniedName(entry.ID) || protectedPlannerDeniedName(entry.ToolName) {
+		entry.PlannerSelectable = false
 	}
 	if entry.OperatorOnly {
 		entry.PlannerSelectable = false
@@ -684,6 +758,10 @@ func validActionRisk(risk string) bool {
 		return true
 	}
 	return false
+}
+
+func validActionApprovalClass(class string) bool {
+	return class == "" || class == "operator_confirmation" || policy.ValidApprovalClass(class)
 }
 
 func normalizeStringSet(in []string) []string {
