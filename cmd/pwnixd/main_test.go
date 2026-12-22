@@ -21,6 +21,7 @@ import (
 	"pwnix/internal/config"
 	"pwnix/internal/domain"
 	"pwnix/internal/engine"
+	"pwnix/internal/notify"
 	"pwnix/internal/queue"
 	"pwnix/internal/secrets"
 	"pwnix/internal/store"
@@ -219,6 +220,72 @@ func TestHTTPServerShutdownCancelsActiveSSEStream(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("Serve did not return after Shutdown")
 	}
+}
+
+func TestBuildAPIDepsWiresNotifyAndChains(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cfg := config.Config{DataDir: dir}
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, st.Close()) })
+	sealer, err := secrets.New(bytes.Repeat([]byte{9}, 32))
+	require.NoError(t, err)
+	deps := buildTestAPIDeps(t, cfg, st, sealer, "notify-chain-wiring-token")
+
+	require.NotNil(t, deps.Notify)
+	require.Same(t, st, deps.Notify.Store)
+	require.Same(t, sealer, deps.Notify.Sealer)
+	require.NotNil(t, deps.Notify.Redactor)
+	require.Equal(t, notify.DefaultTelegramBaseURL, deps.Notify.TelegramBaseURL)
+	require.NotNil(t, deps.Notify.HTTP)
+	require.NotNil(t, deps.Chains)
+	require.Same(t, st, deps.Chains.Store)
+	require.Same(t, deps.Approvals, deps.Chains.Approvals)
+	require.Same(t, deps.Verify, deps.Chains.Findings)
+	require.NotNil(t, deps.Chains.Redactor)
+	require.NotNil(t, deps.Chains.OnChainEvent)
+	require.NotNil(t, deps.Verify.OnFindingEvent)
+	eng, ok := deps.Engine.(*engine.Engine)
+	require.True(t, ok, "rtd engine must be wired as the run controller")
+	require.Same(t, deps.Notify, eng.Notifier)
+	require.Same(t, deps.Chains, eng.Chains)
+	require.Same(t, deps.Chains, eng.ChainService)
+
+	// Chain events enqueue notify_finding jobs on the shared SQLite queue.
+	deps.Chains.OnChainEvent(ctx, domain.FindingChain{
+		ID: "chain-wire-1", EngagementID: "eng-wire-1", RunID: "run-wire-1",
+		ChainSeverity: domain.SeverityHigh,
+	}, domain.NotificationEventChainCreated)
+	q := queue.NewSQLite(st.DB())
+	job, err := q.Claim(ctx, "wiring-test", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, engine.JobKindNotifyFinding, job.Kind)
+	var payload map[string]string
+	require.NoError(t, json.Unmarshal(job.Payload, &payload))
+	require.Equal(t, "chain-wire-1", payload["chain_id"])
+	require.Equal(t, domain.NotificationEventChainCreated, payload["event_kind"])
+	require.Equal(t, "high", payload["severity"])
+	require.Equal(t, "chain:chain-wire-1:chain_created:high", payload["dedupe_key"])
+	require.NoError(t, q.Complete(ctx, job.ID, "wiring-test"))
+
+	// Finding hooks enqueue notify_finding jobs with finding dedupe keys.
+	deps.Verify.OnFindingEvent(ctx, domain.Finding{
+		ID: "finding-wire-1", EngagementID: "eng-wire-1", RunID: "run-wire-1",
+		Severity: domain.SeverityMedium,
+	}, domain.NotificationEventNewFinding)
+	job, err = q.Claim(ctx, "wiring-test", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, engine.JobKindNotifyFinding, job.Kind)
+	payload = nil
+	require.NoError(t, json.Unmarshal(job.Payload, &payload))
+	require.Equal(t, "finding-wire-1", payload["finding_id"])
+	require.Equal(t, domain.NotificationEventNewFinding, payload["event_kind"])
+	require.Equal(t, "medium", payload["severity"])
+	require.Equal(t, "finding:finding-wire-1:new_finding", payload["dedupe_key"])
+	require.NoError(t, q.Complete(ctx, job.ID, "wiring-test"))
 }
 
 func TestBuildAPIDepsWiresLabCommanderToSameEngineQueue(t *testing.T) {

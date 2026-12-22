@@ -1,10 +1,13 @@
 package verify
 
 import (
+	"bytes"
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"sort"
 	"strings"
 	"sync"
@@ -16,6 +19,7 @@ import (
 	"pwnix/internal/agents"
 	"pwnix/internal/approval"
 	"pwnix/internal/domain"
+	"pwnix/internal/policy"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
 )
@@ -75,6 +79,105 @@ type ChainReplayPass struct {
 	FindingID  string            `json:"finding_id"`
 	Passed     bool              `json:"passed"`
 	Mode       domain.POCRunMode `json:"mode"`
+}
+
+// ChainApprovalBinding is the canonical shared-approval binding for one chain
+// verification request. It binds the approval to the chain/engagement/run, the
+// canonical member set and the complete verification body (all replay pass
+// fields, evidence/artifact IDs, demonstrated impact/severity and verifier) so
+// an approval cannot be replayed for another chain/run or a tampered request.
+type ChainApprovalBinding struct {
+	Kind                    string            `json:"kind"`
+	EngagementID            string            `json:"engagement_id"`
+	RunID                   string            `json:"run_id"`
+	ChainID                 string            `json:"chain_id"`
+	MemberFindingIDs        []string          `json:"member_finding_ids"`
+	ReplayPasses            []ChainReplayPass `json:"replay_passes"`
+	Mode                    string            `json:"mode"`
+	EvidenceIDs             []string          `json:"evidence_ids"`
+	ReproductionArtifactIDs []string          `json:"reproduction_artifact_ids"`
+	DemonstratedImpact      string            `json:"demonstrated_impact"`
+	DemonstratedSeverity    string            `json:"demonstrated_severity"`
+	VerifiedBy              string            `json:"verified_by"`
+}
+
+// NewChainApprovalBinding builds the canonical binding from the chain and the
+// verification input. Slices are normalized and non-nil, impact/verified_by use
+// the same sanitization as verification, and every replay pass field is bound
+// exactly as supplied.
+func NewChainApprovalBinding(chain *domain.FindingChain, memberIDs []string, kind domain.ApprovalKind, input ChainVerificationInput, redactor *vault.Redactor) ChainApprovalBinding {
+	boundMemberIDs := memberIDs
+	if len(input.FindingIDs) > 0 {
+		boundMemberIDs = input.FindingIDs
+	}
+	binding := ChainApprovalBinding{
+		Kind:                    string(kind),
+		MemberFindingIDs:        normalizeChainIDs(boundMemberIDs),
+		ReplayPasses:            make([]ChainReplayPass, 0, len(input.ReplayPasses)),
+		Mode:                    strings.TrimSpace(string(input.Mode)),
+		EvidenceIDs:             normalizeChainIDs(input.EvidenceIDs),
+		ReproductionArtifactIDs: normalizeChainIDs(input.ReproductionArtifactIDs),
+		DemonstratedImpact:      sanitizeChainTextWithRedactor(redactor, input.DemonstratedImpact, 2000),
+		DemonstratedSeverity:    strings.TrimSpace(string(input.DemonstratedSeverity)),
+		VerifiedBy:              sanitizeChainTextWithRedactor(redactor, input.VerifiedBy, 200),
+	}
+	if binding.VerifiedBy == "" {
+		binding.VerifiedBy = "verifier"
+	}
+	if chain != nil {
+		binding.EngagementID = chain.EngagementID
+		binding.RunID = chain.RunID
+		binding.ChainID = chain.ID
+	}
+	for _, pass := range input.ReplayPasses {
+		binding.ReplayPasses = append(binding.ReplayPasses, ChainReplayPass{
+			POCRunID:   strings.TrimSpace(pass.POCRunID),
+			ArtifactID: strings.TrimSpace(pass.ArtifactID),
+			FindingID:  strings.TrimSpace(pass.FindingID),
+			Passed:     pass.Passed,
+			Mode:       pass.Mode,
+		})
+	}
+	return binding
+}
+
+// ParseChainApprovalBinding strictly parses a stored ProposedActionJSON chain
+// approval binding (unknown fields and trailing content are rejected).
+func ParseChainApprovalBinding(raw string) (ChainApprovalBinding, error) {
+	dec := json.NewDecoder(bytes.NewReader([]byte(raw)))
+	dec.DisallowUnknownFields()
+	var binding ChainApprovalBinding
+	if err := dec.Decode(&binding); err != nil {
+		return ChainApprovalBinding{}, err
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
+		if err == nil {
+			err = errors.New("unexpected trailing JSON content")
+		}
+		return ChainApprovalBinding{}, err
+	}
+	if strings.TrimSpace(binding.Kind) == "" {
+		return ChainApprovalBinding{}, errors.New("approval binding kind is required")
+	}
+	return binding, nil
+}
+
+// CanonicalJSON returns the deterministic canonical JSON for the binding.
+func (b ChainApprovalBinding) CanonicalJSON() (string, error) {
+	raw, err := policy.CanonicalApprovalJSON(b)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+// Hash returns the canonical shared-approval hash for the binding.
+func (b ChainApprovalBinding) Hash() (string, error) {
+	if strings.TrimSpace(b.Kind) == "" {
+		return "", errors.New("approval binding kind is required")
+	}
+	return policy.CanonicalApprovalHash(b.Kind, b)
 }
 
 // ChainVerificationInput carries the evidence and shared approval needed to
@@ -759,8 +862,14 @@ func (s *ChainService) VerifyChain(ctx context.Context, chainID string, input Ch
 		return nil, fmt.Errorf("%w: %w: approval kind %s is not valid for this chain (requires %s)",
 			ErrChainNotVerified, approval.ErrApprovalInvalid, approvalRow.ApprovalKind, requiredKind)
 	}
-	if approvalRow.EngagementID != "" && approvalRow.EngagementID != chain.EngagementID {
+	if approvalRow.EngagementID != chain.EngagementID {
 		return nil, fmt.Errorf("%w: %w: approval engagement mismatch", ErrChainNotVerified, approval.ErrApprovalInvalid)
+	}
+	if approvalRow.RunID != chain.RunID {
+		return nil, fmt.Errorf("%w: %w: approval run mismatch", ErrChainNotVerified, approval.ErrApprovalInvalid)
+	}
+	if !approvalRow.ConsumedAt.IsZero() || strings.TrimSpace(approvalRow.ConsumedRef) != "" {
+		return nil, fmt.Errorf("%w: %w: approval %s already consumed", ErrChainNotVerified, approval.ErrApprovalConsumed, approvalID)
 	}
 	evidenceIDs := normalizeChainIDs(input.EvidenceIDs)
 	reproductionArtifactIDs := normalizeChainIDs(input.ReproductionArtifactIDs)
@@ -808,6 +917,34 @@ func (s *ChainService) VerifyChain(ctx context.Context, chainID string, input Ch
 	// cannot burn an approved shared approval.
 	if err := updated.Validate(); err != nil {
 		return nil, fmt.Errorf("%w: %w: %v", ErrChainNotVerified, ErrChainInvalid, err)
+	}
+
+	// Independently validate the shared approval binding against the current
+	// chain/run/input and the presented hash BEFORE consuming the approval. A
+	// valid approval row/hash for another chain, run or tampered request must
+	// never verify or consume.
+	expectedBinding := NewChainApprovalBinding(chain, memberIDs, requiredKind, input, s.Redactor)
+	expectedRaw, err := expectedBinding.CanonicalJSON()
+	if err != nil {
+		return nil, fmt.Errorf("%w: encode chain approval binding: %w", ErrChainNotVerified, err)
+	}
+	expectedHash, err := expectedBinding.Hash()
+	if err != nil {
+		return nil, fmt.Errorf("%w: compute chain approval hash: %w", ErrChainNotVerified, err)
+	}
+	if subtle.ConstantTimeCompare([]byte(approvalRow.InvocationHash), []byte(expectedHash)) != 1 ||
+		subtle.ConstantTimeCompare([]byte(approvalHash), []byte(expectedHash)) != 1 {
+		return nil, fmt.Errorf("%w: %w: approval hash does not match the chain verification request",
+			ErrChainNotVerified, approval.ErrApprovalHashMismatch)
+	}
+	storedBinding, err := ParseChainApprovalBinding(approvalRow.ProposedActionJSON)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w: approval binding is invalid", ErrChainNotVerified, approval.ErrApprovalInvalid)
+	}
+	storedRaw, err := storedBinding.CanonicalJSON()
+	if err != nil || storedRaw != expectedRaw {
+		return nil, fmt.Errorf("%w: %w: approval binding does not match the chain verification request",
+			ErrChainNotVerified, approval.ErrApprovalHashMismatch)
 	}
 
 	// Consume the shared approval atomically BEFORE persisting verified status.
