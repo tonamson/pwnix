@@ -779,6 +779,9 @@ func TestCrashMinimizationBoundedAndCap(t *testing.T) {
 
 ### Task 9: Blackbox research — hypothesis/experiment loop, guarded differential client, lab replica
 
+**Status: DONE & reviewer fixes complete (2 rounds) — merged on `main` `a467319` (branch `task/u5-t9`: `fae9b00`+fixes `5719eb0`/`067ac9d`, rebased; reviewer `ses_d63538025ffemsN2dy2GVR9TyA` blockers fixed: replica cleanup verify/retryable, stable approval hash TargetBindingID, BaseURLInternal removed/sanitized API, multi-approval differential flow, nil Limiter reject, cross-engagement client refusal, unique ContainerName/BaseURL; gateway segments per-engagement unique/allow-prune/CIDR non-overlap; notes proxy DNS/gateway merge/audit delta/approval ordering/Hypothesis bounds/BuildService profiles). Targeted+package+api+runtime+full branch gate pass; no migration/context changes.**
+
+
 **Files:**
 - Create: `internal/research/hypothesis.go`, `differential.go`, `guardclient.go`, `replica.go`, tests `hypothesis_test.go`, `differential_test.go`, `guardclient_test.go`, `replica_test.go`
 - Modify: `internal/domain/research.go` only additive constants/helpers (do not replace U1 CaseLink/Experiment).
@@ -834,7 +837,7 @@ func (c *GuardedDifferentialClient) Do(ctx context.Context, req HTTPRequest) (HT
 - `ReplicaService{Store, Runtime runtime.RuntimeProvider, Source *QueryService, Build *BuildService, Artifacts, Redactor, Cleanup CleanupRegistrar, Approvals *ResearchApprovals, Caps *Caps, Now func() time.Time}`:
   - `ReplicaRequest{EngagementID, RunID, NodeID, SourceAssetID, BuildArtifactID, Version, TargetBindingID string; TTL time.Duration}`; `Provision(ctx, req) (*Replica, error)` with `Replica{SessionID, BaseURLInternal, SegmentID, SourceCommit, Status string; ExpiresAt time.Time}` (BaseURLInternal stored server-side only, never exposed in API responses): require approved/auto-allowed policy `experiment_run`; `Caps.Consume(actions,1)` + `sessions` (and `vms` when runtime provider is qemu/VM); derive image/command from BuildService result artifact for `SourceAssetID` (server-configured profiles; reject arbitrary image path/traversal); create isolated internal dind/QEMU network/segment via U1 `EnsureL3Segment`/`EnsureL2Segment` (internal, no default egress; only lab caller network attached), run server-configured target workload with U1 runtime `WorkloadSpec` labels/limits/TTL; wait healthcheck bounded; record `target_bindings` version↔source link; register cleanup action kind `session` (`cleanup_actions`) and verify on stop/TTL; unavailable runtime/build → explicit error, no live fallback; `Stop` idempotent + cleanup verified; `Reconcile` via runtime; tests fake runtime record network/container/cleanup labels/isolation/TTL/stop, missing build/image fails, binding version mapping, capability NET_RAW/NET_ADMIN only if policy allows lab, no host exec.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 ```go
 func TestHypothesisExperimentLinksBoundsApprovalAndCaps(t *testing.T) {
     /* create hypothesis case item + StartExperiment -> approval step_up (or lab auto) + experiment row pending + link;
@@ -855,10 +858,10 @@ func TestLabReplicaIsolationCleanupAndBindings(t *testing.T) {
        Stop cleanup verified + binding source/version present; missing build/image -> error no live fallback; sessions/vms caps. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research -run 'TestHypothesis|TestGuardedDifferential|TestDifferentialService|TestLabReplica' -count=1` → FAIL.
-- [ ] **Step 3: Implement** hypothesis/experiment, concrete guarded differential client, differential service, replica lifecycle/TTL/cleanup; use existing case/experiment/cleanup stores; no direct network except through `GuardedDifferentialClient`/injected client; tests fakes + httptest.
-- [ ] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research -run "TestHypothesis|TestGuardedDifferential|TestDifferentialService|TestLabReplica" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
-- [ ] **Step 5: Commit** `git add internal/research/hypothesis.go internal/research/differential.go internal/research/guardclient.go internal/research/replica.go internal/research/hypothesis_test.go internal/research/differential_test.go internal/research/guardclient_test.go internal/research/replica_test.go internal/domain/research.go && git commit -m "feat(v2-u5): add blackbox hypothesis, guarded differential client and lab replica"`
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/research -run 'TestHypothesis|TestGuardedDifferential|TestDifferentialService|TestLabReplica' -count=1` → FAIL.
+- [x] **Step 3: Implement** hypothesis/experiment, concrete guarded differential client, differential service, replica lifecycle/TTL/cleanup; use existing case/experiment/cleanup stores; no direct network except through `GuardedDifferentialClient`/injected client; tests fakes + httptest.
+- [x] **Step 4: Verify in Docker:** `docker compose run --rm gotool sh -c 'go test ./internal/research -run "TestHypothesis|TestGuardedDifferential|TestDifferentialService|TestLabReplica" -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
+- [x] **Step 5: Commit** `git add internal/research/hypothesis.go internal/research/differential.go internal/research/guardclient.go internal/research/replica.go internal/research/hypothesis_test.go internal/research/differential_test.go internal/research/guardclient_test.go internal/research/replica_test.go internal/domain/research.go && git commit -m "feat(v2-u5): add blackbox hypothesis, guarded differential client and lab replica"`
 
 ---
 
