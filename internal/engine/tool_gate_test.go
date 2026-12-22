@@ -852,6 +852,112 @@ func TestInternalToolGateScopeRefAndAnalysisExtractors(t *testing.T) {
 	require.Contains(t, res.ScopeCheckJSON, `"scope":"analysis"`)
 	require.Contains(t, res.ScopeCheckJSON, `"matched_rule_ids":["scope-1"]`)
 
+	// Empty request scope rules fall back to persisted engagement scope rules.
+	gate = &InternalToolGate{Store: h.st, Now: func() time.Time { return now }, RateWaitLimit: 5 * time.Millisecond}
+	res, err = gate.Authorize(h.ctx, InternalToolGateRequest{
+		Engagement: *eng, Policy: *pol, ScopeRules: nil,
+		RunID: "run-analysis-store-fallback", NodeID: "node-analysis-store-fallback", Role: agents.RoleREAAnalyst,
+		Args: json.RawMessage(`{"analysis_id":"an-gate-scope"}`), Spec: coverageSpec,
+	})
+	require.NoError(t, err)
+	require.True(t, res.Allowed, res.Reason)
+	require.True(t, res.RequiresApproval)
+	require.Contains(t, res.ScopeCheckJSON, `"scope":"analysis"`)
+	require.Contains(t, res.ScopeCheckJSON, `"matched_rule_ids":["scope-1"]`)
+
+	createAnalysis := func(id, requestJSON string) {
+		t.Helper()
+		require.NoError(t, h.st.CreateREAAnalysis(h.ctx, domain.REAAnalysis{
+			ID: id, EngagementID: testEngagementID, ArtifactID: "app-gate-scope",
+			ProviderID: "prov-1", TargetKind: domain.AppTargetGameIAP,
+			Status: domain.REAAnalysisQueued, RequestJSON: requestJSON,
+			CoverageJSON: "{}", CreatedAt: now, UpdatedAt: now,
+		}))
+	}
+	authorizeAnalysis := func(analysisID string, rules []domain.ScopeRule) (GateResult, error) {
+		t.Helper()
+		gate := &InternalToolGate{Store: h.st, Now: func() time.Time { return now }}
+		return gate.Authorize(h.ctx, InternalToolGateRequest{
+			Engagement: *eng, Policy: *pol, ScopeRules: rules,
+			RunID: "run-analysis-" + analysisID, NodeID: "node-analysis-" + analysisID, Role: agents.RoleREAAnalyst,
+			Args: json.RawMessage(`{"analysis_id":"` + analysisID + `"}`), Spec: coverageSpec,
+		})
+	}
+
+	// Excluded scope_ref rules are rejected fail-closed before approval or any
+	// coverage/evidence mutation side effect.
+	excludeRule := domain.ScopeRule{
+		ID: "scope-excluded", EngagementID: testEngagementID, Type: domain.ScopeExclude,
+		Value: "10.0.0.9", CreatedAt: now,
+	}
+	require.NoError(t, h.st.AddScopeRule(h.ctx, excludeRule))
+	scopeRules, err = h.st.ListScopeRules(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	createAnalysis("an-gate-excluded", `{"scope_ref":"scope-excluded"}`)
+	res, err = authorizeAnalysis("an-gate-excluded", scopeRules)
+	require.NoError(t, err)
+	require.False(t, res.Allowed)
+	require.Equal(t, GateDecisionDeny, res.Decision)
+	require.Equal(t, "scope_denied", res.ErrorCode)
+	require.False(t, res.RequiresApproval)
+	h.eng.WorkerRoleContexts = fakeWorkerRoleContextProvider{ctx: WorkerRoleContext{HasREAProvider: true}}
+	for _, toolName := range []string{reaToolCoverageImport, reaToolEvidenceImport} {
+		run, node := newInternalRunNode(h, agents.RoleREAAnalyst)
+		outcome, err := h.eng.executeToolCall(h.ctx, run, node, internalToolCall(toolName, `{"analysis_id":"an-gate-excluded"}`), "nonce-excluded", "")
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusDenied, outcome.Status, outcome.Error)
+		require.Equal(t, "scope_denied", outcome.ErrorCode)
+		approvals, err := h.st.ListApprovalsByRun(h.ctx, run.ID)
+		require.NoError(t, err)
+		require.Empty(t, approvals, "excluded scope_ref analysis must not create approval")
+		invocations, err := h.st.ListToolInvocationsByRun(h.ctx, run.ID)
+		require.NoError(t, err)
+		require.Empty(t, invocations, "excluded scope_ref analysis must not create invocation/side effect")
+	}
+	coverageItems, err := h.st.ListCampaignCoverageItems(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	require.Empty(t, coverageItems, "excluded scope_ref analysis must not write coverage")
+	excludedAnalysis, err := h.st.GetREAAnalysis(h.ctx, "an-gate-excluded")
+	require.NoError(t, err)
+	require.Empty(t, excludedAnalysis.EvidenceIDs)
+
+	// Analysis missing a scope_ref binding, missing a rule, or referring to a
+	// deleted rule is denied scope_denied.
+	createAnalysis("an-gate-no-ref", `{}`)
+	res, err = authorizeAnalysis("an-gate-no-ref", scopeRules)
+	require.NoError(t, err)
+	require.False(t, res.Allowed)
+	require.Equal(t, "scope_denied", res.ErrorCode)
+	createAnalysis("an-gate-missing-rule", `{"scope_ref":"scope-missing-rule"}`)
+	res, err = authorizeAnalysis("an-gate-missing-rule", scopeRules)
+	require.NoError(t, err)
+	require.False(t, res.Allowed)
+	require.Equal(t, "scope_denied", res.ErrorCode)
+	require.NoError(t, h.st.AddScopeRule(h.ctx, domain.ScopeRule{
+		ID: "scope-deleted", EngagementID: testEngagementID, Type: domain.ScopeDomain,
+		Value: "example.com", CreatedAt: now,
+	}))
+	createAnalysis("an-gate-deleted-rule", `{"scope_ref":"scope-deleted"}`)
+	require.NoError(t, h.st.DeleteScopeRule(h.ctx, "scope-deleted"))
+	scopeRules, err = h.st.ListScopeRules(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	res, err = authorizeAnalysis("an-gate-deleted-rule", scopeRules)
+	require.NoError(t, err)
+	require.False(t, res.Allowed)
+	require.Equal(t, "scope_denied", res.ErrorCode)
+
+	// A foreign rule with the same ID supplied in request scope rules is denied.
+	createAnalysis("an-gate-foreign-rule", `{"scope_ref":"scope-foreign-same"}`)
+	foreignRules := append([]domain.ScopeRule(nil), scopeRules...)
+	foreignRules = append(foreignRules, domain.ScopeRule{
+		ID: "scope-foreign-same", EngagementID: "other-engagement", Type: domain.ScopeDomain,
+		Value: "example.com", CreatedAt: now,
+	})
+	res, err = authorizeAnalysis("an-gate-foreign-rule", foreignRules)
+	require.NoError(t, err)
+	require.False(t, res.Allowed)
+	require.Equal(t, "scope_denied", res.ErrorCode)
+
 	// Foreign/missing analysis binding fails closed.
 	gate = &InternalToolGate{Store: h.st, Now: func() time.Time { return now }}
 	res, err = gate.Authorize(h.ctx, InternalToolGateRequest{

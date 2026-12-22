@@ -619,14 +619,26 @@ func (g *InternalToolGate) Authorize(ctx context.Context, req InternalToolGateRe
 			if analysis == nil || analysis.EngagementID != req.Engagement.ID {
 				return finishDeny("scope_denied", fmt.Sprintf("analysis %q belongs to another engagement", analysisID), "bind target to an existing engagement analysis")
 			}
+			// Analysis mutations must resolve the analysis's bound scope_ref
+			// using the same fail-closed ownership/exclude/unknown rules as a
+			// direct scope_ref target; missing or invalid bindings deny.
+			ref, refOK := reaAnalysisScopeRef(analysis)
+			if !refOK {
+				return finishDeny("scope_denied", fmt.Sprintf("analysis %q has no valid scope_ref binding", analysisID), "bind the analysis to an engagement scope rule")
+			}
+			bound, rule, serr := gateScopeRefForEngagement(ctx, g.Store, req.Engagement.ID, req.ScopeRules, ref)
+			if serr != nil {
+				return finishDeny("scope_resolution_failed", "verify analysis scope_ref: "+serr.Error(), "engagement scope is unavailable")
+			}
+			if !bound {
+				return finishDeny("scope_denied", fmt.Sprintf("analysis %q scope_ref %q is not an engagement scope binding", analysisID, ref), "bind the analysis to an engagement scope rule")
+			}
 			scopeKind = "analysis"
-			if reqRef, rule := reaAnalysisScopeBinding(analysis, req.ScopeRules); reqRef != "" {
-				if rule.ID != "" {
-					matchedIDs = appendUniqueString(matchedIDs, rule.ID)
-				}
-				if derived := scopeRuleTargetHost(rule); derived != "" && host == "" {
-					host = derived
-				}
+			if rule.ID != "" {
+				matchedIDs = appendUniqueString(matchedIDs, rule.ID)
+			}
+			if derived := scopeRuleTargetHost(rule); derived != "" && host == "" {
+				host = derived
 			}
 			if rawURL == "" && explicitHost == "" {
 				scopeBoundOnly = true
@@ -834,25 +846,23 @@ func scopeRuleTargetHost(rule domain.ScopeRule) string {
 	return ""
 }
 
-func reaAnalysisScopeBinding(analysis *domain.REAAnalysis, rules []domain.ScopeRule) (string, domain.ScopeRule) {
+func reaAnalysisScopeRef(analysis *domain.REAAnalysis) (string, bool) {
 	if analysis == nil || strings.TrimSpace(analysis.RequestJSON) == "" {
-		return "", domain.ScopeRule{}
+		return "", false
 	}
 	var request map[string]any
 	if err := json.Unmarshal([]byte(analysis.RequestJSON), &request); err != nil {
-		return "", domain.ScopeRule{}
+		return "", false
 	}
-	ref, _ := request["scope_ref"].(string)
-	ref = strings.TrimSpace(ref)
-	if ref == "" {
-		return "", domain.ScopeRule{}
+	raw, ok := request["scope_ref"].(string)
+	if !ok {
+		return "", false
 	}
-	for _, rule := range rules {
-		if rule.ID == ref && rule.Type != domain.ScopeExclude {
-			return ref, rule
-		}
+	ref := strings.TrimSpace(raw)
+	if ref == "" || ref != raw || len(ref) > 256 || strings.Contains(ref, "*") {
+		return "", false
 	}
-	return ref, domain.ScopeRule{}
+	return ref, true
 }
 
 type gateError struct {
