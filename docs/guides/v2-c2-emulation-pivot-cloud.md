@@ -404,7 +404,7 @@ M7 routes remain compatible and backed by the vault broker/`services.Manager`:
 U3 additive routes:
 
 - `GET /api/v1/service-profiles`, `GET/POST /api/v1/sessions`,
-  `GET /api/v1/sessions/{id}`, `POST /api/v1/sessions/{id}/{actions,stop,rotate}`,
+  `POST /api/v1/sessions/{id}/{actions,stop,rotate}`,
   `GET /api/v1/sessions/{id}/actions`, `GET /api/v1/sessions/{id}/logs`.
 - `GET /api/v1/engagements/{id}/cloud-resources` (status/provider filters),
   `GET /api/v1/engagements/{id}/cloud-credentials` (masked vault cloud-kind
@@ -412,9 +412,9 @@ U3 additive routes:
 - Run views: `GET /api/v1/runs/{id}/cleanup`, `.../cleanup-actions`,
   `.../persistence`, `.../attack-steps` (tactic/technique/outcome filters),
   plus engagement attack steps.
-- Approvals use the U1 shared endpoints `POST /api/v1/approvals`,
-  `POST /api/v1/approvals/{id}/decide` (`.../approve`, `.../deny`),
-  `GET /api/v1/approvals`; step-up responses are HTTP 409
+- Approvals use the U1 shared endpoints `GET/POST /api/v1/approvals`,
+  `POST /api/v1/approvals/{id}/approve`, `POST /api/v1/approvals/{id}/deny`;
+  step-up responses are HTTP 409
   `step_up_required` with `approval_id`, `approval_hash`,
   `required_classes`, `reason` and perform no side effect.
 

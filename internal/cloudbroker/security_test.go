@@ -3,7 +3,6 @@ package cloudbroker
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -454,5 +453,4 @@ func TestSecurityU3MigratedLegacyCloudCredentialWorksWithCredentialRef(t *testin
 		Provider: domain.CloudProviderAWS, Region: "us-west-2", Tool: "prowler_scan",
 	})
 	require.Error(t, err)
-	require.False(t, errors.Is(err, nil))
 }
