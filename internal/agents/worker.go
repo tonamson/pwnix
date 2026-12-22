@@ -103,6 +103,9 @@ type AgentReport struct {
 	Findings     []AgentFinding      `json:"findings"`
 	Artifacts    []string            `json:"artifacts"`
 	ProposedNext []string            `json:"proposed_next"`
+	// Chains holds optional gadget/exploit chain proposals. It is optional
+	// and omitted from JSON when absent so existing reports remain valid.
+	Chains []ChainProposal `json:"chains,omitempty"`
 }
 
 // AgentReport status values.
@@ -140,9 +143,13 @@ func (e *ToolApprovalPendingError) Error() string {
 func ValidateAgentReport(report AgentReport) error {
 	switch report.Status {
 	case ReportStatusDone, ReportStatusFailed, ReportStatusBlocked:
-		return nil
+	default:
+		return fmt.Errorf("invalid report status %q; allowed statuses: done|failed|blocked", report.Status)
 	}
-	return fmt.Errorf("invalid report status %q; allowed statuses: done|failed|blocked", report.Status)
+	if err := ValidateChainProposals(report.Chains, report.Findings); err != nil {
+		return err
+	}
+	return nil
 }
 
 const workerTaskContextTemplate = `Role: %s
@@ -171,24 +178,53 @@ const workerOutputSchema = `Final answer:
     }
   ],
   "artifacts": ["artifact reference"],
-  "proposed_next": ["suggested next step"]
+  "proposed_next": ["suggested next step"],
+  "chains": [
+    {
+      "title": "gadget/exploit chain title",
+      "member_finding_titles": ["member finding title (from this report or earlier findings)"],
+      "member_finding_ids": ["optional canonical member finding id"],
+      "steps": [
+        {
+          "order": 1,
+          "finding_id": "optional member finding id",
+          "finding_title": "optional member finding title",
+          "action": "action taken in this chain step",
+          "evidence": "evidence reference supporting this step"
+        }
+      ],
+      "prerequisites": ["prerequisite that must be verified before the chain is reachable"],
+      "proposed_severity": "low|medium|high|critical",
+      "impact": "maximum demonstrated impact",
+      "summary": "short chain summary",
+      "remediation": "chain remediation guidance"
+    }
+  ]
 }`
+
+// Chain proposals are optional; omit "chains" or use [] when no evidence-backed
+// chain exists. Limits: max 10 member finding references per chain, ordered
+// unique contiguous step orders starting at 1, every text field <= 2000 runes.
 
 func workerSystemPrompt(role, goal, instructions, successCriteria string) string {
 	core := roleCorePrompt(role) + "\n\n" + fmt.Sprintf(workerTaskContextTemplate, role, orNone(goal), orNone(instructions), orNone(successCriteria))
+	guidance := workerChainGuidance
+	if role == RoleVerifier {
+		guidance += "\n\n" + verifierChainGuidance
+	}
 	switch role {
 	case RoleLabReplay:
 		// Compose the embedded lab_replay skill with the shared doctrines. The
 		// engine separately fails closed unless lab context exists and rejects
 		// any live target scope/network tool call.
-		return composedRoleSystemPrompt(RoleLabReplay, core, workerOutputSchema)
+		return composedRoleSystemPromptWithGuidance(RoleLabReplay, core, guidance, workerOutputSchema)
 	case RoleREAAnalyst:
 		// Compose the embedded rea_analyst skill. The engine separately fails
 		// closed with rea_provider_unavailable when no REA provider/artifact
 		// source is configured and rejects live target tool calls.
-		return composedRoleSystemPrompt(RoleREAAnalyst, core, workerOutputSchema)
+		return composedRoleSystemPromptWithGuidance(RoleREAAnalyst, core, guidance, workerOutputSchema)
 	default:
-		return composedRoleSystemPrompt(role, core, workerOutputSchema)
+		return composedRoleSystemPromptWithGuidance(role, core, guidance, workerOutputSchema)
 	}
 }
 

@@ -71,7 +71,7 @@ const plannerOutputSchema = `Output schema:
 }`
 
 func plannerSystemPrompt() string {
-	return composedRoleSystemPrompt(RolePlanner, roleCorePrompt(RolePlanner), plannerOutputSchema)
+	return composedRoleSystemPromptWithGuidance(RolePlanner, roleCorePrompt(RolePlanner), plannerChainGuidance, plannerOutputSchema)
 }
 
 func buildPlannerUserMessage(req PlannerRequest, nonce string) string {

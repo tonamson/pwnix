@@ -278,6 +278,21 @@ func composedRoleSystemPrompt(role, core, outputSchema string) string {
 	return prompt
 }
 
+// composedRoleSystemPromptWithGuidance composes the immutable role core, the
+// role's fixed harness guidance (for example gadget-chain rules), shared
+// doctrines, embedded role skill and output schema in that order. Guidance is
+// trusted harness text only; untrusted content must never be passed here.
+func composedRoleSystemPromptWithGuidance(role, core, guidance, outputSchema string) string {
+	parts := make([]string, 0, 2)
+	if trimmed := strings.TrimSpace(core); trimmed != "" {
+		parts = append(parts, trimmed)
+	}
+	if trimmed := strings.TrimSpace(guidance); trimmed != "" {
+		parts = append(parts, trimmed)
+	}
+	return composedRoleSystemPrompt(role, strings.Join(parts, "\n\n"), outputSchema)
+}
+
 func userMessage(text string) providers.Message {
 	return textMessage(providers.RoleUser, text)
 }
