@@ -116,10 +116,12 @@ func TestResearchActionMatrixClassesEnvironmentScopeAndApprovalMode(t *testing.T
 		{name: "scope deny out of scope falls back", action: "experiment_run", env: domain.EnvironmentLab, mode: domain.ApprovalModeRiskBased,
 			rules:      `[{"id":"deny-host","action_class":"experiment_run","scope_constraint":"app.lab.test","decision":"deny"}]`,
 			targetHost: "other.lab.test", want: policy.DecisionAutoAllow},
-		{name: "disabled configured step-up class extends floor", action: "source_query", env: domain.EnvironmentLab, mode: domain.ApprovalModeRiskBased,
+		{name: "unrelated configured step-up class does not force low step_up", action: "source_query", env: domain.EnvironmentLab, mode: domain.ApprovalModeRiskBased,
 			stepUp: `["recon"]`, want: policy.DecisionAutoAllow},
-		{name: "configured step-up class respected", action: "source_query", env: domain.EnvironmentLab, mode: domain.ApprovalModeRiskBased,
-			stepUp: `["recon"]`, want: policy.DecisionAutoAllow},
+		{name: "configured step-up class forces low step_up", action: "source_query", env: domain.EnvironmentLab, mode: domain.ApprovalModeRiskBased,
+			stepUp: `["source_query"]`, want: policy.DecisionStepUp},
+		{name: "configured step-up class forces medium step_up in lab", action: "fuzz_run", env: domain.EnvironmentLab, mode: domain.ApprovalModeRiskBased,
+			stepUp: `["fuzz_run"]`, want: policy.DecisionStepUp},
 		// Engagement status / authorization / malformed policy fail closed.
 		{name: "inactive engagement denied", action: "source_query", env: domain.EnvironmentLab, active: true, mode: domain.ApprovalModeRiskBased, want: policy.DecisionDeny},
 		{name: "expired authorization denied", action: "source_query", env: domain.EnvironmentLab, expired: true, mode: domain.ApprovalModeRiskBased, want: policy.DecisionDeny},
@@ -144,9 +146,6 @@ func TestResearchActionMatrixClassesEnvironmentScopeAndApprovalMode(t *testing.T
 			pol.ApprovalMode = tt.mode
 			pol.CampaignRulesJSON = tt.rules
 			pol.StepUpClassesJSON = tt.stepUp
-			if tt.stepUp == `["recon"]` {
-				// custom configured step-up class test uses source_query when requested below
-			}
 			d := policy.EvaluateResearchAction(policy.ActionContext{
 				ActionClass: tt.action, Risk: "low", Engagement: eng, Policy: pol,
 				TargetHost: tt.targetHost, Now: now,
@@ -156,10 +155,16 @@ func TestResearchActionMatrixClassesEnvironmentScopeAndApprovalMode(t *testing.T
 	}
 
 	// Configured step-up classes extend the default floor and force step_up
-	// for the matching research action class.
-	pol := researchTestPolicy(domain.ApprovalModeRiskBased, "", `["live_verification"]`)
+	// for the matching low/medium/high research action classes.
 	eng := researchTestEngagement(domain.EnvironmentLab)
-	d := policy.EvaluateResearchAction(policy.ActionContext{ActionClass: "live_verification", Engagement: eng, Policy: pol, Now: now})
+	lowPol := researchTestPolicy(domain.ApprovalModeRiskBased, "", `["source_query"]`)
+	d := policy.EvaluateResearchAction(policy.ActionContext{ActionClass: "source_query", Engagement: eng, Policy: lowPol, Now: now})
+	require.Equal(t, policy.DecisionStepUp, d.Decision)
+	mediumPol := researchTestPolicy(domain.ApprovalModeRiskBased, "", `["fuzz_run"]`)
+	d = policy.EvaluateResearchAction(policy.ActionContext{ActionClass: "fuzz_run", Engagement: eng, Policy: mediumPol, Now: now})
+	require.Equal(t, policy.DecisionStepUp, d.Decision)
+	pol := researchTestPolicy(domain.ApprovalModeRiskBased, "", `["live_verification"]`)
+	d = policy.EvaluateResearchAction(policy.ActionContext{ActionClass: "live_verification", Engagement: eng, Policy: pol, Now: now})
 	require.Equal(t, policy.DecisionStepUp, d.Decision)
 
 	// oast_listener mapping/precedence matches U1 EvaluateV2 for the same

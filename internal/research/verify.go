@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -163,7 +164,7 @@ type CVECandidateReport struct {
 	ReproductionSteps       []string          `json:"reproduction_steps"`
 	FixSuggestion           FixSuggestion     `json:"fix_suggestion"`
 	References              []ReportReference `json:"references"`
-	WriteupReportID         string            `json:"writeup_report_id"`
+	WriteupReportID         string            `json:"writeup_report_id,omitempty"`
 }
 
 const (
@@ -1011,8 +1012,16 @@ func (v *ResearchVerifier) VerifyResearchFinding(ctx context.Context, req Verify
 	if len(pocs) == 0 {
 		return fail(append(reasons, "poc_missing"), errors.New("research: finding has no PoC"), researchVerifyStatusRejected)
 	}
+	required := v.Verify.RequiredLabReplays(*finding)
+	if required < 2 {
+		required = 2
+	}
 	var selectedPOC *domain.POC
 	var selectedPkg *validatedPOCPackage
+	var selectedLabRuns []domain.POCRun
+	var fallbackPOC *domain.POC
+	var fallbackPkg *validatedPOCPackage
+	var fallbackLabRuns []domain.POCRun
 	pocReasons := []string{}
 	for i := range pocs {
 		p := pocs[i]
@@ -1021,36 +1030,48 @@ func (v *ResearchVerifier) VerifyResearchFinding(ctx context.Context, req Verify
 			pocReasons = append(pocReasons, "poc_package_invalid")
 			continue
 		}
-		selectedPOC = &p
-		selectedPkg = pkg
-		rec.POCID = p.ID
-		rec.VerificationHash = verify.VerificationHash(p.ID, p.ScriptArtifactID, p.ExpectedCheckJSON)
-		break
-	}
-	if selectedPOC == nil || selectedPkg == nil {
-		reasons = append(reasons, pocReasons...)
-		if len(reasons) == 0 {
-			reasons = append(reasons, "poc_package_invalid")
+		computedHash := verify.VerificationHash(p.ID, p.ScriptArtifactID, p.ExpectedCheckJSON)
+		if p.VerificationHash != "" && p.VerificationHash != computedHash {
+			pocReasons = append(pocReasons, "poc_verification_hash_mismatch")
+			continue
 		}
-		return fail(reasons, errors.New("research: PoC package is missing or invalid"), researchVerifyStatusRejected)
+		labRuns, rerr := v.matchingLabPasses(ctx, *finding, p)
+		if rerr != nil {
+			return fail([]string{"poc_run_query_failed"}, rerr, researchVerifyStatusFailed)
+		}
+		if len(labRuns) >= required {
+			selectedPOC = &p
+			selectedPkg = pkg
+			selectedLabRuns = labRuns
+			break
+		}
+		if fallbackPOC == nil || len(labRuns) > len(fallbackLabRuns) {
+			pp := p
+			fallbackPOC = &pp
+			fallbackPkg = pkg
+			fallbackLabRuns = labRuns
+		}
 	}
-	if selectedPOC.VerificationHash != "" && selectedPOC.VerificationHash != rec.VerificationHash {
-		reasons = append(reasons, "poc_verification_hash_mismatch")
+	if selectedPOC == nil {
+		if fallbackPOC == nil || fallbackPkg == nil {
+			reasons = append(reasons, pocReasons...)
+			if len(reasons) == 0 {
+				reasons = append(reasons, "poc_package_invalid")
+			}
+			return fail(reasons, errors.New("research: PoC package is missing or invalid"), researchVerifyStatusRejected)
+		}
+		selectedPOC = fallbackPOC
+		selectedPkg = fallbackPkg
+		selectedLabRuns = fallbackLabRuns
 	}
-
-	labRuns, err := v.matchingLabPasses(ctx, *finding, *selectedPOC)
-	if err != nil {
-		return fail([]string{"poc_run_query_failed"}, err, researchVerifyStatusFailed)
-	}
+	rec.POCID = selectedPOC.ID
+	rec.VerificationHash = verify.VerificationHash(selectedPOC.ID, selectedPOC.ScriptArtifactID, selectedPOC.ExpectedCheckJSON)
+	labRuns := selectedLabRuns
 	labIDs := make([]string, 0, len(labRuns))
 	for _, r := range labRuns {
 		labIDs = append(labIDs, r.ID)
 	}
 	rec.LabReplayRunIDs = uniqueSorted(append([]string(nil), labIDs...))
-	required := v.Verify.RequiredLabReplays(*finding)
-	if required < 2 {
-		required = 2
-	}
 	if len(labIDs) < required {
 		reasons = append(reasons, "insufficient_lab_replays")
 	}
@@ -1269,29 +1290,10 @@ func contextOrBackground(ctx context.Context) context.Context {
 
 // --- CVE/KEV candidate report -------------------------------------------
 
-func parseCVSSFromMetadata(meta map[string]any) *CVSSGrounding {
-	raw, ok := meta["cvss"]
-	if !ok {
-		return nil
-	}
-	b, err := json.Marshal(raw)
-	if err != nil {
-		return nil
-	}
-	var g CVSSGrounding
-	if err := json.Unmarshal(b, &g); err != nil {
-		return nil
-	}
-	if strings.TrimSpace(g.Source) == "" {
-		return nil
-	}
-	if g.Score < 0 || g.Score > 10 {
-		return nil
-	}
-	if g.Score == 0 && strings.TrimSpace(g.Vector) == "" {
-		return nil
-	}
-	return &g
+var cvssValidVectorRE = regexp.MustCompile(`^CVSS:3\.[01]/AV:[NALP]/AC:[LH]/PR:[NLH]/UI:[NR]/S:[CU]/C:[HLN]/I:[HLN]/A:[HLN]$`)
+
+func validCVSSVector(vector string) bool {
+	return cvssValidVectorRE.MatchString(strings.TrimSpace(vector))
 }
 
 func sortedCWEIDs(raw string) []string {
@@ -1601,15 +1603,24 @@ func (v *ResearchVerifier) BuildCVECandidateReport(ctx context.Context, engageme
 	minArtID := verRec.MinArtID
 	minSHA := verRec.MinSHA
 	if minArtID != "" {
-		if art, err := v.Store.GetArtifact(ctx, minArtID); err == nil && art != nil {
-			if data, _, rerr := v.Artifacts.Read(ctx, minArtID, 2<<20); rerr == nil {
-				got := sha256BytesHex(data)
-				if got != art.SHA256 || (minSHA != "" && minSHA != got) {
-					return nil, errors.New("research: minimized testcase artifact hash mismatch")
-				}
-				minSHA = got
-			}
+		art, err := v.Store.GetArtifact(ctx, minArtID)
+		if err != nil {
+			return nil, fmt.Errorf("research: minimized testcase artifact unavailable: %w", err)
 		}
+		if art == nil || strings.TrimSpace(art.SHA256) == "" {
+			return nil, errors.New("research: minimized testcase artifact metadata missing")
+		}
+		data, _, rerr := v.Artifacts.Read(ctx, minArtID, 2<<20)
+		if rerr != nil {
+			return nil, errors.New("research: minimized testcase artifact unreadable")
+		}
+		got := sha256BytesHex(data)
+		if got != art.SHA256 || (minSHA != "" && minSHA != got) {
+			return nil, errors.New("research: minimized testcase artifact hash mismatch")
+		}
+		minSHA = got
+	} else if minSHA != "" {
+		return nil, errors.New("research: minimized testcase artifact id missing")
 	}
 
 	cves := []string{}
@@ -1648,18 +1659,19 @@ func (v *ResearchVerifier) BuildCVECandidateReport(ctx context.Context, engageme
 			} else if kevStatus != "known_exploited" {
 				kevStatus = "not_in_kev"
 			}
+			vector := strings.TrimSpace(entry.CVSSVector)
 			if cvss == nil && entry.CVSSScore >= 0 && entry.CVSSScore <= 10 &&
-				((entry.CVSSScore > 0) || strings.TrimSpace(entry.CVSSVector) != "") {
+				((entry.CVSSScore > 0) || vector != "") &&
+				(vector == "" || validCVSSVector(vector)) {
 				cvss = &CVSSGrounding{
-					Score: entry.CVSSScore, Vector: strings.TrimSpace(entry.CVSSVector),
+					Score: entry.CVSSScore, Vector: vector,
 					Source: "kb:" + cve,
 				}
 			}
 		}
 	}
-	if cvss == nil {
-		cvss = parseCVSSFromMetadata(meta)
-	}
+	// CVSS is never derived from finding/model metadata; only trusted KB/CVE
+	// records with a valid score/vector grounding populate this field.
 	refs, err := v.buildReferences(ctx, *finding, cves, kbEntries, kb)
 	if err != nil {
 		return nil, err
@@ -1739,7 +1751,12 @@ func (v *ResearchVerifier) BuildCVECandidateReport(ctx context.Context, engageme
 	if reportOut.References == nil {
 		reportOut.References = []ReportReference{}
 	}
-	raw, err := json.Marshal(reportOut)
+	// The persisted writeup report ID is volatile; persist the writeup
+	// separately and keep the deterministic candidate payload free of that ID
+	// (the returned struct still carries WriteupReportID for the caller).
+	deterministic := *reportOut
+	deterministic.WriteupReportID = ""
+	raw, err := json.Marshal(deterministic)
 	if err != nil {
 		return nil, err
 	}

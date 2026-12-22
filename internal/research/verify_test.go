@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -638,11 +639,47 @@ func TestCVECandidateReportGroundedKEVCVSSFixWriteupAndNoFabrication(t *testing.
 	require.Len(t, candidateEvidence, 1)
 	require.Equal(t, domain.EvidenceTrustDerived, candidateEvidence[0].Trust)
 	require.NotEmpty(t, candidateEvidence[0].ArtifactID)
+	firstArtifactBytes, _, err := env.arts.Read(env.ctx, candidateEvidence[0].ArtifactID, 2<<20)
+	require.NoError(t, err)
+	require.NotContains(t, string(firstArtifactBytes), "writeup_report_id")
+
+	// Determinism: the persisted candidate payload is identical across calls
+	// and omits the volatile writeup report ID; the writeup is persisted
+	// separately and returned in WriteupReportID.
+	reportOutAgain, err := env.verifier.BuildCVECandidateReport(env.ctx, env.engID, fix.finding.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, reportOutAgain.WriteupReportID)
+	firstDeterministic := *reportOut
+	firstDeterministic.WriteupReportID = ""
+	secondDeterministic := *reportOutAgain
+	secondDeterministic.WriteupReportID = ""
+	firstJSON, err := json.Marshal(firstDeterministic)
+	require.NoError(t, err)
+	secondJSON, err := json.Marshal(secondDeterministic)
+	require.NoError(t, err)
+	require.JSONEq(t, string(firstJSON), string(secondJSON))
+	evs, err = env.st.ListEvidenceByFinding(env.ctx, fix.finding.ID)
+	require.NoError(t, err)
+	var candidateArtifactIDs []string
+	for _, ev := range evs {
+		if strings.Contains(ev.Title, "CVE candidate report") {
+			candidateArtifactIDs = append(candidateArtifactIDs, ev.ArtifactID)
+		}
+	}
+	require.Len(t, candidateArtifactIDs, 2)
+	for _, artID := range candidateArtifactIDs[1:] {
+		secondBytes, _, rerr := env.arts.Read(env.ctx, artID, 2<<20)
+		require.NoError(t, rerr)
+		require.Equal(t, firstArtifactBytes, secondBytes, "deterministic candidate artifact payload must be byte-identical")
+		require.NotContains(t, string(secondBytes), "writeup_report_id")
+	}
 	reportEvs, err := env.st.ListEventsFiltered(env.ctx, store.EventFilter{Kind: "research_cve_candidate", Limit: 20})
 	require.NoError(t, err)
-	require.Len(t, reportEvs, 1)
-	require.Contains(t, reportEvs[0].PayloadJSON, `"status":"candidate_not_submitted"`)
-	require.Contains(t, reportEvs[0].PayloadJSON, `"no_external_submission":true`)
+	require.Len(t, reportEvs, 2)
+	for _, ev := range reportEvs {
+		require.Contains(t, ev.PayloadJSON, `"status":"candidate_not_submitted"`)
+		require.Contains(t, ev.PayloadJSON, `"no_external_submission":true`)
+	}
 
 	// Technical writeup report includes verified finding, PoC and fix.
 	reportRes, _, err := env.reportSvc.GetProfileReport(env.ctx, reportOut.WriteupReportID)
@@ -655,9 +692,10 @@ func TestCVECandidateReportGroundedKEVCVSSFixWriteupAndNoFabrication(t *testing.
 	require.Contains(t, md, "fix & remediation")
 	require.Contains(t, reportRes.Preview.Markdown, "replace strcpy with bounded copy")
 
-	// No fabricated CVSS when no KB CVE row and no sourced metadata; KEV unknown.
+	// No fabricated CVSS when no trusted KB CVE row exists; KEV unknown. Finding
+	// metadata CVSS (even with a plausible vector/source) is never trusted.
 	env2 := newResearchVerifyEnv(t)
-	meta2 := `{"root_cause":"overflow without CVE"}`
+	meta2 := `{"root_cause":"overflow without CVE","cvss":{"score":9.8,"vector":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H","source":"model_finding_metadata"}}`
 	fix2 := env2.createFinding("No CVE", meta2, domain.POCLanguagePython, "print('PWNED')\n", check)
 	env2.recordLabPass(fix2, "nocve-1")
 	env2.recordLabPass(fix2, "nocve-2")
@@ -674,4 +712,82 @@ func TestCVECandidateReportGroundedKEVCVSSFixWriteupAndNoFabrication(t *testing.
 	fix3 := env3.createFinding("Candidate only", meta2, domain.POCLanguagePython, "print('PWNED')\n", check)
 	_, err = env3.verifier.BuildCVECandidateReport(env3.ctx, env3.engID, fix3.finding.ID)
 	require.Error(t, err)
+}
+
+func TestResearchVerificationGateSelectsQualifyingPoCAmongMultiple(t *testing.T) {
+	const check = `{"kind":"marker","value":"PWNED"}`
+	env := newResearchVerifyEnv(t)
+	fix := env.createFinding("Multi POC", `{"root_cause":"unbounded copy overflow"}`, domain.POCLanguagePython, "print('PWNED')\n", check)
+	env.recordLabPass(fix, "replay-m1")
+	env.recordLabPass(fix, "replay-m2")
+	env.addCleanup(env.runID, domain.CleanupStatusDone, `{"cleanup_verified":true}`)
+
+	// Add a second package-valid PoC with zero lab passes and an earlier
+	// created_at so it appears before the qualifying PoC in the listing.
+	scriptArt, err := env.arts.Put(env.ctx, env.runID, "poc_script:second", domain.ArtifactUntrusted, "text/plain", []byte("print('PWNED')\n"))
+	require.NoError(t, err)
+	second := domain.POC{
+		ID: uuid.NewString(), FindingID: fix.finding.ID, Title: "Zero-pass PoC",
+		Language: domain.POCLanguagePython, ScriptArtifactID: scriptArt.ID, Entrypoint: "poc.py",
+		ExpectedCheckJSON: check, Status: domain.POCStatusDraft, LicenseNote: "MIT",
+		CreatedAt: env.now.Add(-time.Hour), UpdatedAt: env.now.Add(-time.Hour),
+	}
+	require.NoError(t, env.st.CreatePOC(env.ctx, second))
+	_, _, _, err = env.pocSvc.BuildStorePackage(env.ctx, poc.BuildInput{
+		EngagementID: env.engID, RunID: env.runID, FindingID: fix.finding.ID, POCID: second.ID, RedactPII: true,
+	})
+	require.NoError(t, err)
+
+	rec, err := env.verifier.VerifyResearchFinding(env.ctx, VerifyRequest{FindingID: fix.finding.ID})
+	require.NoError(t, err)
+	require.Equal(t, researchVerifyStatusVerified, rec.Status)
+	require.Equal(t, fix.poc.ID, rec.POCID, "must select the package-valid PoC with qualifying lab replays")
+	require.Len(t, rec.LabReplayRunIDs, 2)
+	gotSecond, err := env.st.GetPOC(env.ctx, second.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.POCStatusDraft, gotSecond.Status)
+}
+
+func TestCVECandidateReportMinimizedArtifactFailClosed(t *testing.T) {
+	const check = `{"kind":"marker","value":"PWNED"}`
+	script := "print('PWNED')\n"
+
+	// Missing minimized artifact referenced by metadata must reject.
+	env := newResearchVerifyEnv(t)
+	fix := env.createFinding("Missing minimized artifact", `{"root_cause":"bounded overflow"}`, domain.POCLanguagePython, script, check)
+	env.recordLabPass(fix, "min-missing-1")
+	env.recordLabPass(fix, "min-missing-2")
+	env.addCleanup(env.runID, domain.CleanupStatusDone, `{"cleanup_verified":true}`)
+	_, err := env.verifier.VerifyResearchFinding(env.ctx, VerifyRequest{FindingID: fix.finding.ID})
+	require.NoError(t, err)
+	metaMap := parseResearchMetadata(fix.finding)
+	metaMap["minimized_input_artifact_id"] = "missing-min-artifact"
+	rawMeta, err := json.Marshal(metaMap)
+	require.NoError(t, err)
+	require.NoError(t, env.st.UpdateFindingMetadata(env.ctx, fix.finding.ID, string(rawMeta), env.now))
+	_, err = env.verifier.BuildCVECandidateReport(env.ctx, env.engID, fix.finding.ID)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "minimized testcase artifact")
+
+	// Unreadable minimized artifact file must reject, not emit stale IDs/hash.
+	env2 := newResearchVerifyEnv(t)
+	fix2 := env2.createFinding("Unreadable minimized artifact", `{"root_cause":"bounded overflow"}`, domain.POCLanguagePython, script, check)
+	env2.recordLabPass(fix2, "min-unread-1")
+	env2.recordLabPass(fix2, "min-unread-2")
+	env2.addCleanup(env2.runID, domain.CleanupStatusDone, `{"cleanup_verified":true}`)
+	_, err = env2.verifier.VerifyResearchFinding(env2.ctx, VerifyRequest{FindingID: fix2.finding.ID})
+	require.NoError(t, err)
+	minArt, err := env2.arts.Put(env2.ctx, env2.runID, "fuzz:minimized", domain.ArtifactUntrusted, "application/octet-stream", []byte("MINIMIZED"))
+	require.NoError(t, err)
+	metaMap2 := parseResearchMetadata(fix2.finding)
+	metaMap2["minimized_input_artifact_id"] = minArt.ID
+	rawMeta2, err := json.Marshal(metaMap2)
+	require.NoError(t, err)
+	require.NoError(t, env2.st.UpdateFindingMetadata(env2.ctx, fix2.finding.ID, string(rawMeta2), env2.now))
+	storedArt, err := env2.st.GetArtifact(env2.ctx, minArt.ID)
+	require.NoError(t, err)
+	require.NoError(t, os.Remove(storedArt.Path))
+	_, err = env2.verifier.BuildCVECandidateReport(env2.ctx, env2.engID, fix2.finding.ID)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "minimized testcase artifact unreadable")
 }

@@ -10,6 +10,7 @@ import (
 	"pwnix/internal/agents"
 	"pwnix/internal/domain"
 	"pwnix/internal/policy"
+	"pwnix/internal/researchtools"
 )
 
 func listAvailableToolsRolesExpected() []string {
@@ -270,7 +271,7 @@ func TestListAvailableToolsExecutionFilteringScopeAndNoSecrets(t *testing.T) {
 
 	t.Run("reporter and curator get only their own safe read tools", func(t *testing.T) {
 		expected := map[string][]string{
-			agents.RoleReporter: {ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus},
+			agents.RoleReporter: {ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus, researchtools.ToolReportRead, researchtools.ToolCaseRead},
 			agents.RoleCurator:  {ToolListAvailableTools},
 		}
 		for _, role := range []string{agents.RoleReporter, agents.RoleCurator} {
@@ -286,6 +287,17 @@ func TestListAvailableToolsExecutionFilteringScopeAndNoSecrets(t *testing.T) {
 			require.ElementsMatch(t, expected[role], names, role)
 			require.NotContains(t, output, "catalog-secret-SENTINEL")
 		}
+		require.ElementsMatch(t, []string{ToolListAvailableTools, researchtools.ToolReportRead, researchtools.ToolCaseRead}, reporterNames)
+		require.NotContains(t, reporterOutput, "catalog-secret-SENTINEL")
+
+		curatorOutput, ok := callListAvailableTools(t, h, agents.RoleCurator, `{"engagement_id":"eng-1"}`)
+		require.True(t, ok, curatorOutput)
+		curatorPayload := decodeListAvailableTools(t, curatorOutput)
+		require.Equal(t, agents.RoleCurator, curatorPayload.Role)
+		require.Len(t, curatorPayload.Tools, 1)
+		require.Equal(t, ToolListAvailableTools, curatorPayload.Tools[0].Name)
+		require.True(t, curatorPayload.Tools[0].Available)
+		require.NotContains(t, curatorOutput, "catalog-secret-SENTINEL")
 	})
 
 	t.Run("specialist roles remain restricted to lab/artifact tools", func(t *testing.T) {

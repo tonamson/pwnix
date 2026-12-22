@@ -45,6 +45,14 @@ func (f *fakeResearchToolsExecutor) snapshot() []researchtools.Request {
 	return out
 }
 
+func combineNameLists(parts ...[]string) []string {
+	out := []string{}
+	for _, part := range parts {
+		out = append(out, part...)
+	}
+	return out
+}
+
 func researchSpecNames(role string) map[string]bool {
 	out := map[string]bool{}
 	for _, spec := range toolSpecsForRole(role) {
@@ -65,21 +73,26 @@ func seedResearchEnginePolicy(t *testing.T, h *harness) {
 }
 
 func TestResearchRoleToolAllowlistsRegistryRoutingAndCrossRoleDeny(t *testing.T) {
-	// Shared registry contains each source_* tool exactly once with expected roles.
+	// Shared registry contains every research tool exactly once with expected roles.
 	for _, spec := range researchtools.AllSpecs() {
 		registered, ok := LookupInternalTool(spec.Name)
 		require.True(t, ok, spec.Name)
-		require.ElementsMatch(t, []string{researchtools.RoleCodeAnalyst, researchtools.RoleVulnResearcher, researchtools.RoleExploitDev}, registered.Roles)
-		require.ElementsMatch(t, registered.Roles, registered.AllowedRoles)
+		require.ElementsMatch(t, spec.AllowedRoles, registered.Roles, spec.Name)
+		require.ElementsMatch(t, registered.Roles, registered.AllowedRoles, spec.Name)
 		count := 0
 		for _, listed := range ListInternalTools("") {
 			if listed.Name == spec.Name {
 				count++
 			}
 		}
-		require.Equal(t, 1, count, "source tool %s must not be registered twice", spec.Name)
+		require.Equal(t, 1, count, "research tool %s must not be registered twice", spec.Name)
 	}
+	sourceSpec, foundSourceSpec := researchtools.Get(researchtools.ToolSourceSearch)
+	require.True(t, foundSourceSpec)
+	require.ElementsMatch(t, []string{researchtools.RoleCodeAnalyst, researchtools.RoleVulnResearcher, researchtools.RoleExploitDev}, sourceSpec.AllowedRoles)
 	require.False(t, internalToolAllowsRole([]string{researchtools.RoleSupervisor}, researchtools.ToolSourceSearch))
+	require.False(t, internalToolAllowsRole([]string{researchtools.RoleSupervisor}, researchtools.ToolExperimentRecord))
+	require.False(t, internalToolAllowsRole([]string{researchtools.RoleReporter}, researchtools.ToolVerificationRead))
 
 	sourceNames := []string{
 		researchtools.ToolSourceSearch, researchtools.ToolSourceRead, researchtools.ToolSourceSymbol,
@@ -88,6 +101,8 @@ func TestResearchRoleToolAllowlistsRegistryRoutingAndCrossRoleDeny(t *testing.T)
 	}
 	kbNames := []string{"kb_search", "kb_get", "kb_poc_get", "kb_tech_lookup", "kb_recent", "kb_related"}
 	intelNames := []string{"tech_to_cve", "cve_search", "cve_fresh", "cve_enrich", "advisory_search", "web_search", "web_fetch"}
+	experimentTools := []string{researchtools.ToolExperimentRecord, researchtools.ToolExperimentStatus}
+	readTools := []string{researchtools.ToolVerificationRead, researchtools.ToolReportRead, researchtools.ToolCaseRead}
 
 	// Every role sees a unique tool list; exact allowlists match the role matrix.
 	for _, role := range []string{
@@ -100,48 +115,56 @@ func TestResearchRoleToolAllowlistsRegistryRoutingAndCrossRoleDeny(t *testing.T)
 			seen[spec.Name] = true
 		}
 	}
+	baseForbidden := []string{"poc_runner", "http_fetch", "web_search", "nmap_scan", "lab_service_start", "session_exec", "gated_bash"}
 	code := researchSpecNames(agents.RoleCodeAnalyst)
-	for _, name := range append(append([]string{}, sourceNames...), kbNames...) {
+	for _, name := range combineNameLists(sourceNames, kbNames) {
 		require.True(t, code[name], "code_analyst missing %s", name)
 	}
 	require.True(t, code[ToolListAvailableTools])
-	for _, forbidden := range []string{"poc_runner", "http_fetch", "web_search", "nmap_scan", "lab_service_start", "session_exec", "gated_bash"} {
+	for _, forbidden := range combineNameLists(baseForbidden, combineNameLists(experimentTools, readTools, []string{researchtools.ToolHarnessWrite})) {
 		require.False(t, code[forbidden], "code_analyst must not see %s", forbidden)
 	}
 
 	vuln := researchSpecNames(agents.RoleVulnResearcher)
-	for _, name := range append(append([]string{}, sourceNames...), intelNames...) {
+	for _, name := range combineNameLists(sourceNames, intelNames, experimentTools) {
 		require.True(t, vuln[name], "vuln_researcher missing %s", name)
 	}
 	require.True(t, vuln[ToolListAvailableTools])
-	for _, forbidden := range []string{"poc_runner", "http_fetch", "nmap_scan", "lab_service_start", "session_exec", "gated_bash"} {
+	vulnForbidden := []string{"poc_runner", "http_fetch", "nmap_scan", "lab_service_start", "session_exec", "gated_bash", researchtools.ToolHarnessWrite}
+	for _, forbidden := range combineNameLists(vulnForbidden, readTools, kbNames) {
 		require.False(t, vuln[forbidden], "vuln_researcher must not see %s", forbidden)
 	}
 
 	exploitDev := researchSpecNames(agents.RoleExploitDev)
-	for _, name := range append(sourceNames, "poc_runner") {
+	for _, name := range combineNameLists(sourceNames, []string{"poc_runner", researchtools.ToolHarnessWrite}) {
 		require.True(t, exploitDev[name], "exploit_dev missing %s", name)
 	}
 	require.True(t, exploitDev[ToolListAvailableTools])
-	for _, forbidden := range []string{"http_fetch", "web_search", "kb_search", "nmap_scan", "lab_service_start", "session_exec"} {
+	for _, forbidden := range combineNameLists([]string{"http_fetch", "web_search", "kb_search", "nmap_scan", "lab_service_start", "session_exec"}, experimentTools, readTools) {
 		require.False(t, exploitDev[forbidden], "exploit_dev must not see %s", forbidden)
 	}
 
 	verifier := researchSpecNames(agents.RolePOCVerifier)
-	require.True(t, verifier["poc_runner"])
-	require.True(t, verifier[ToolListAvailableTools])
-	for _, forbidden := range append(append([]string{}, sourceNames...), append(kbNames, "http_fetch", "web_search", "nmap_scan", "lab_service_start", "session_exec")...) {
+	for _, name := range []string{"poc_runner", researchtools.ToolVerificationRead, researchtools.ToolReportRead, ToolListAvailableTools} {
+		require.True(t, verifier[name], "poc_verifier missing %s", name)
+	}
+	verifierForbidden := combineNameLists(sourceNames, kbNames, []string{"http_fetch", "web_search", "nmap_scan", "lab_service_start", "session_exec"}, experimentTools, []string{researchtools.ToolHarnessWrite, researchtools.ToolCaseRead})
+	for _, forbidden := range verifierForbidden {
 		require.False(t, verifier[forbidden], "poc_verifier must not see %s", forbidden)
 	}
 
 	reporter := researchSpecNames(agents.RoleReporter)
-	require.True(t, reporter[ToolListAvailableTools])
-	for _, forbidden := range append(append([]string{}, sourceNames...), "poc_runner", "http_fetch", "web_search", "nmap_scan", "lab_service_start", "session_exec") {
+	for _, name := range []string{researchtools.ToolReportRead, researchtools.ToolCaseRead, ToolListAvailableTools} {
+		require.True(t, reporter[name], "reporter missing %s", name)
+	}
+	reporterForbidden := combineNameLists(sourceNames, experimentTools, []string{researchtools.ToolHarnessWrite, researchtools.ToolVerificationRead, "poc_runner", "http_fetch", "web_search", "nmap_scan", "lab_service_start", "session_exec"})
+	for _, forbidden := range reporterForbidden {
 		require.False(t, reporter[forbidden], "reporter must not see %s", forbidden)
 	}
+	orchestrationForbidden := combineNameLists(sourceNames, experimentTools, readTools, []string{researchtools.ToolHarnessWrite, "poc_runner", "http_fetch", "web_search", "nmap_scan", "lab_service_start", "session_exec"})
 	for _, role := range []string{agents.RoleSupervisor, agents.RolePlanner, agents.RoleCurator} {
 		names := researchSpecNames(role)
-		for _, forbidden := range append(append([]string{}, sourceNames...), "poc_runner", "http_fetch", "web_search", "nmap_scan", "lab_service_start", "session_exec") {
+		for _, forbidden := range orchestrationForbidden {
 			require.False(t, names[forbidden], "%s must not see %s", role, forbidden)
 		}
 	}
@@ -164,6 +187,20 @@ func TestResearchRoleToolAllowlistsRegistryRoutingAndCrossRoleDeny(t *testing.T)
 	require.Equal(t, agents.RoleCodeAnalyst, calls[0].Role)
 	require.Empty(t, h.tools.snapshot(), "research internal tool must never touch the sandbox runner")
 
+	// New role tools also dispatch through the shared research executor with
+	// RunID/NodeID/Role and never touch the sandbox.
+	runV, nodeV := newInternalRunNode(h, agents.RoleVulnResearcher)
+	outcomeV, err := h.eng.executeToolCall(h.ctx, runV, nodeV, internalToolCall(researchtools.ToolExperimentStatus, `{}`), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDone, outcomeV.Status, outcomeV.Error)
+	calls = fake.snapshot()
+	require.Len(t, calls, 2)
+	require.Equal(t, researchtools.ToolExperimentStatus, calls[1].ToolName)
+	require.Equal(t, runV.ID, calls[1].RunID)
+	require.Equal(t, nodeV.ID, calls[1].NodeID)
+	require.Equal(t, agents.RoleVulnResearcher, calls[1].Role)
+	require.Empty(t, h.tools.snapshot())
+
 	// Cross-role calls denied before executor/sandbox: code_analyst cannot call
 	// poc_runner, poc_verifier cannot call source tools, supervisor cannot call
 	// source tools, and exploit_dev poc_runner is lab-replica only.
@@ -173,11 +210,18 @@ func TestResearchRoleToolAllowlistsRegistryRoutingAndCrossRoleDeny(t *testing.T)
 		args string
 	}{
 		{agents.RoleCodeAnalyst, "poc_runner", `{"script_artifact_id":"art-1","interpreter":"python3"}`},
+		{agents.RoleCodeAnalyst, researchtools.ToolHarnessWrite, `{"name":"x.go","content":"x"}`},
+		{agents.RoleVulnResearcher, researchtools.ToolHarnessWrite, `{"name":"x.go","content":"x"}`},
+		{agents.RoleExploitDev, researchtools.ToolExperimentRecord, `{"status":"completed"}`},
 		{agents.RolePOCVerifier, researchtools.ToolSourceRoutes, `{"asset_id":"asset-1"}`},
+		{agents.RolePOCVerifier, researchtools.ToolCaseRead, `{}`},
 		{agents.RoleSupervisor, researchtools.ToolSourceRoutes, `{"asset_id":"asset-1"}`},
+		{agents.RoleSupervisor, researchtools.ToolCaseRead, `{}`},
 		{agents.RoleReporter, researchtools.ToolSourceRoutes, `{"asset_id":"asset-1"}`},
+		{agents.RoleReporter, researchtools.ToolVerificationRead, `{}`},
 		{agents.RolePlanner, "poc_runner", `{"script_artifact_id":"art-1","interpreter":"python3"}`},
 		{agents.RoleCurator, researchtools.ToolSourceSearch, `{"asset_id":"asset-1","query":"x"}`},
+		{agents.RoleCurator, researchtools.ToolReportRead, `{}`},
 	}
 	beforeCalls := len(fake.snapshot())
 	for _, tc := range crossCases {
@@ -277,4 +321,41 @@ func TestResearchRoleToolAllowlistsRegistryRoutingAndCrossRoleDeny(t *testing.T)
 		}
 	}
 	require.True(t, foundSource)
+
+	// New role tools appear only in their role-scoped matrix entries.
+	vulnEntries, err := BuildToolMatrix(h.st, engRow, *pol, agents.RoleVulnResearcher, now, nil)
+	require.NoError(t, err)
+	foundExperiment := false
+	for _, entry := range vulnEntries {
+		if entry.Name == researchtools.ToolExperimentRecord {
+			foundExperiment = true
+			require.Equal(t, string(ToolSourceU5), entry.Source)
+			require.True(t, entry.Available)
+			require.ElementsMatch(t, []string{agents.RoleVulnResearcher}, entry.Roles)
+		}
+		if entry.Name == researchtools.ToolHarnessWrite || entry.Name == researchtools.ToolVerificationRead {
+			t.Fatalf("vuln_researcher matrix must not include %s", entry.Name)
+		}
+	}
+	require.True(t, foundExperiment)
+
+	reporterEntries, err := BuildToolMatrix(h.st, engRow, *pol, agents.RoleReporter, now, nil)
+	require.NoError(t, err)
+	foundReportRead, foundCaseRead := false, false
+	for _, entry := range reporterEntries {
+		switch entry.Name {
+		case researchtools.ToolReportRead:
+			foundReportRead = true
+			require.True(t, entry.Available)
+			require.ElementsMatch(t, []string{agents.RolePOCVerifier, agents.RoleReporter}, entry.Roles)
+		case researchtools.ToolCaseRead:
+			foundCaseRead = true
+			require.True(t, entry.Available)
+			require.ElementsMatch(t, []string{agents.RoleReporter}, entry.Roles)
+		case researchtools.ToolVerificationRead, researchtools.ToolHarnessWrite:
+			t.Fatalf("reporter matrix must not include %s", entry.Name)
+		}
+	}
+	require.True(t, foundReportRead)
+	require.True(t, foundCaseRead)
 }

@@ -129,6 +129,10 @@ func fuzzTestImageRef(name string) string {
 func newFuzzTestEnv(t *testing.T) *fuzzTestEnv {
 	t.Helper()
 	base := newIngestEnv(t)
+	eng, err := base.st.GetEngagement(base.ctx, base.engID)
+	require.NoError(t, err)
+	eng.Environment = domain.EnvironmentProduction
+	require.NoError(t, base.st.UpdateEngagement(base.ctx, *eng))
 	require.NoError(t, base.st.UpsertEngagementPolicy(base.ctx, domain.EngagementPolicy{
 		EngagementID: base.engID, ApprovalMode: domain.ApprovalModeRiskBased,
 		CapsJSON: `{"max_actions":10}`, UpdatedAt: base.now,
@@ -397,7 +401,7 @@ func TestFuzzCampaignBudgetNoLLMAndArtifacts(t *testing.T) {
 		pending, err := env.st.GetApproval(env.ctx, step.ApprovalID)
 		require.NoError(t, err)
 		require.Equal(t, domain.ApprovalKindResearchAction, pending.ApprovalKind)
-		require.Equal(t, "high", pending.Risk)
+		require.Equal(t, "medium", pending.Risk)
 		require.True(t, pending.ExpiresAt.Equal(env.base.now.Add(15*time.Minute)))
 
 		_, err = env.approvalSvc.Decide(env.ctx, step.ApprovalID, domain.ApprovalApproved, "approved")

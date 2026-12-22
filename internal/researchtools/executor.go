@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"pwnix/internal/artifacts"
 	"pwnix/internal/domain"
 	"pwnix/internal/research"
 	"pwnix/internal/store"
@@ -48,6 +49,7 @@ type Executor interface {
 // local QueryService, redacts secrets and caps output to MaxOutputBytes.
 type Default struct {
 	Store          *store.Store
+	Artifacts      *artifacts.Store
 	Query          *research.QueryService
 	Patches        *research.PatchService
 	Variant        *research.VariantService
@@ -173,6 +175,9 @@ func (d *Default) Execute(ctx context.Context, req Request) (Result, error) {
 	sanitized, err := SanitizeArgsForExecution(req.ToolName, canonical, d.redactor())
 	if err != nil {
 		return Result{}, fmt.Errorf("researchtools: invalid arguments: %w", err)
+	}
+	if isRoleTool(req.ToolName) {
+		return d.executeRoleTool(ctx, req, sanitized)
 	}
 	q, err := d.queryService()
 	if err != nil {

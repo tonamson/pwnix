@@ -48,9 +48,9 @@ const (
 	RoleDistiller  = "distiller"
 	// U5 research worker roles. They receive only role-scoped internal
 	// research/KB/web tools through the shared registry; none receives raw
-	// sandbox/session execution authority. RoleCodeAnalyst/RoleVulnResearcher
-	// may read KB tools; RoleExploitDev/RolePOCVerifier may request poc_runner
-	// only through the shared approval flow.
+	// sandbox/session execution authority. RoleCodeAnalyst may read KB tools;
+	// RoleExploitDev/RolePOCVerifier may request poc_runner only through the
+	// shared approval flow and isolated lab replica context.
 	RoleCodeAnalyst    = "code_analyst"
 	RoleVulnResearcher = "vuln_researcher"
 	RoleExploitDev     = "exploit_dev"
@@ -180,12 +180,7 @@ func (s *Set) newNonce() string {
 
 // ValidWorkerRole reports whether role is one of the running worker roles.
 func ValidWorkerRole(role string) bool {
-	switch role {
-	case RoleRecon, RoleAnalyst, RoleExploit, RoleVerifier, RoleLabReplay, RoleREAAnalyst,
-		RoleCodeAnalyst, RoleVulnResearcher, RoleExploitDev, RolePOCVerifier:
-		return true
-	}
-	return false
+	return domain.ValidWorkerRole(role)
 }
 
 func workerRolesList() string {

@@ -817,7 +817,7 @@ func (s *OASTAdapter) evaluateOASTPolicy(ctx context.Context, engagementID strin
 	if err != nil {
 		return policy.DecisionV2{}, false, err
 	}
-	c2Decision, err := s.Approvals.Evaluate(ctx, engagementID, "c2_listener", "high", "")
+	c2Decision, err := s.Approvals.evaluateAuxiliaryHighRisk(ctx, engagementID, "c2_listener", "")
 	if err != nil {
 		return policy.DecisionV2{}, false, err
 	}

@@ -288,6 +288,13 @@ func loadSpecs() ([]Spec, error) {
 			}
 			out = append(out, spec)
 		}
+		for _, spec := range builtinRoleSpecs() {
+			if _, err := compileSpecSchema(spec); err != nil {
+				specsErr = fmt.Errorf("researchtools: schema for %s: %w", spec.Name, err)
+				return
+			}
+			out = append(out, spec)
+		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 		specs = out
 	})
@@ -461,6 +468,12 @@ func validateArgStrings(name string, obj map[string]any) error {
 		ToolSourceSecretScan:   {"asset_id"},
 		ToolSourceDiff:         {"from_source_id", "to_source_id", "path"},
 		ToolSourcePatchVariant: {},
+		ToolExperimentRecord:   {"status"},
+		ToolExperimentStatus:   {},
+		ToolHarnessWrite:       {"name"},
+		ToolVerificationRead:   {},
+		ToolReportRead:         {},
+		ToolCaseRead:           {},
 	}[name]
 	for _, field := range requiredNonEmpty {
 		raw, ok := obj[field]
@@ -542,6 +555,120 @@ func validateArgStrings(name string, obj map[string]any) error {
 			}
 		}
 	}
+	if err := validateRoleToolArgs(name, obj); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateOptionalRoleString(obj map[string]any, field string, required, allowNewlines bool) error {
+	raw, ok := obj[field]
+	if !ok {
+		if required {
+			return fmt.Errorf("args: %s is required", field)
+		}
+		return nil
+	}
+	s, ok := raw.(string)
+	if !ok {
+		return fmt.Errorf("args: %s must be a string", field)
+	}
+	if !utf8.ValidString(s) {
+		return fmt.Errorf("args: %s must be valid UTF-8", field)
+	}
+	if strings.TrimSpace(s) == "" {
+		return fmt.Errorf("args: %s must not be empty", field)
+	}
+	for _, r := range s {
+		if r == 0 || r == 0x7f {
+			return fmt.Errorf("args: %s contains a control character", field)
+		}
+		if unicode.IsControl(r) {
+			if allowNewlines && (r == '\n' || r == '\r' || r == '\t') {
+				continue
+			}
+			return fmt.Errorf("args: %s contains a control character", field)
+		}
+	}
+	return nil
+}
+
+func validateRoleToolArgs(name string, obj map[string]any) error {
+	switch name {
+	case ToolExperimentRecord:
+		if err := validateOptionalRoleString(obj, "engagement_id", false, false); err != nil {
+			return err
+		}
+		if err := validateOptionalRoleString(obj, "experiment_id", false, false); err != nil {
+			return err
+		}
+		if err := validateOptionalRoleString(obj, "hypothesis_id", false, false); err != nil {
+			return err
+		}
+		if err := validateOptionalRoleString(obj, "status", true, false); err != nil {
+			return err
+		}
+		if err := validateOptionalRoleString(obj, "summary", false, true); err != nil {
+			return err
+		}
+		if idsRaw, ok := obj["evidence_ids"]; ok {
+			ids, ok := idsRaw.([]any)
+			if !ok {
+				return errors.New("args: evidence_ids must be an array of strings")
+			}
+			if len(ids) > 50 {
+				return errors.New("args: evidence_ids exceeds 50 items")
+			}
+			for _, item := range ids {
+				id, ok := item.(string)
+				if !ok || strings.TrimSpace(id) == "" || hasControlOrInvalidUTF8(id) || len(id) > 128 {
+					return errors.New("args: evidence_ids entries must be non-empty bounded strings without control characters")
+				}
+			}
+		}
+	case ToolExperimentStatus, ToolVerificationRead, ToolReportRead, ToolCaseRead:
+		if err := validateOptionalRoleString(obj, "engagement_id", false, false); err != nil {
+			return err
+		}
+		for _, field := range []string{"experiment_id", "finding_id", "report_run_id", "case_id"} {
+			if _, exists := obj[field]; exists {
+				if err := validateOptionalRoleString(obj, field, false, false); err != nil {
+					return err
+				}
+			}
+		}
+	case ToolHarnessWrite:
+		if err := validateOptionalRoleString(obj, "engagement_id", false, false); err != nil {
+			return err
+		}
+		if err := validateOptionalRoleString(obj, "name", true, false); err != nil {
+			return err
+		}
+		name, _ := obj["name"].(string)
+		if strings.ContainsAny(name, "\\\x00") || strings.HasPrefix(name, "/") {
+			return errors.New("args: name must be a safe relative path")
+		}
+		if err := domain.ValidateSourcePath(name); err != nil {
+			return fmt.Errorf("args: invalid name: %w", err)
+		}
+		if err := validateOptionalRoleString(obj, "content", true, true); err != nil {
+			return err
+		}
+		content, _ := obj["content"].(string)
+		if len(content) > MaxHarnessWriteBytes {
+			return fmt.Errorf("args: content exceeds %d bytes", MaxHarnessWriteBytes)
+		}
+		if _, ok := obj["engine"]; ok {
+			if err := validateOptionalRoleString(obj, "engine", false, false); err != nil {
+				return err
+			}
+		}
+		if _, ok := obj["language"]; ok {
+			if err := validateOptionalRoleString(obj, "language", false, false); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
@@ -575,10 +702,22 @@ func ValidateArgs(name string, raw json.RawMessage) (json.RawMessage, error) {
 }
 
 func sanitizeArgString(s string, redactor *vault.Redactor, maxRunes int) string {
+	return sanitizeArgStringMode(s, redactor, maxRunes, false)
+}
+
+func sanitizeMultilineArgString(s string, redactor *vault.Redactor, maxRunes int) string {
+	return sanitizeArgStringMode(s, redactor, maxRunes, true)
+}
+
+func sanitizeArgStringMode(s string, redactor *vault.Redactor, maxRunes int, allowNewlines bool) string {
 	s = strings.ToValidUTF8(s, " ")
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
+		if allowNewlines && (r == '\n' || r == '\r' || r == '\t') {
+			b.WriteRune(r)
+			continue
+		}
 		if r == 0 || r == 0x7f || unicode.IsControl(r) {
 			b.WriteByte(' ')
 			continue
@@ -596,6 +735,30 @@ func sanitizeArgString(s string, redactor *vault.Redactor, maxRunes int) string 
 	return out
 }
 
+func sanitizeArgValue(key string, val any, redactor *vault.Redactor) any {
+	switch x := val.(type) {
+	case string:
+		if key == "content" {
+			return sanitizeMultilineArgString(x, redactor, argFieldMaxRunes(key))
+		}
+		return sanitizeArgString(x, redactor, argFieldMaxRunes(key))
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = sanitizeArgValue(key, item, redactor)
+		}
+		return out
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, item := range x {
+			out[k] = sanitizeArgValue(k, item, redactor)
+		}
+		return out
+	default:
+		return val
+	}
+}
+
 func truncateArgRunes(s string, max int) string {
 	if max <= 0 || utf8.RuneCountInString(s) <= max {
 		return s
@@ -605,14 +768,17 @@ func truncateArgRunes(s string, max int) string {
 
 func argFieldMaxRunes(key string) int {
 	switch key {
-	case "asset_id", "from_source_id", "to_source_id", "patch_id", "cve_id":
+	case "asset_id", "from_source_id", "to_source_id", "patch_id", "cve_id",
+		"engagement_id", "experiment_id", "hypothesis_id", "finding_id", "report_run_id", "case_id", "evidence_ids":
 		return 128
 	case "query":
 		return 256
-	case "path":
+	case "path", "name", "symbol":
 		return 512
-	case "name", "symbol":
-		return 256
+	case "summary":
+		return 4096
+	case "content":
+		return MaxHarnessWriteBytes
 	default:
 		return 1024
 	}
@@ -634,11 +800,7 @@ func SanitizeArgsForExecution(name string, canonical json.RawMessage, redactor *
 	}
 	out := make(map[string]any, len(obj))
 	for key, val := range obj {
-		if s, ok := val.(string); ok {
-			out[key] = sanitizeArgString(s, redactor, argFieldMaxRunes(key))
-			continue
-		}
-		out[key] = val
+		out[key] = sanitizeArgValue(key, val, redactor)
 	}
 	encoded, err := json.Marshal(out)
 	if err != nil {

@@ -443,7 +443,9 @@ func parseStepUpClasses(raw string) (map[string]bool, error) {
 			return nil, fmt.Errorf("step-up class must not be empty")
 		}
 		if !ValidApprovalClass(class) {
-			return nil, fmt.Errorf("unknown step-up class %q", entry)
+			if _, knownResearchAction := ResearchActionMetaFor(class); !knownResearchAction {
+				return nil, fmt.Errorf("unknown step-up class %q", entry)
+			}
 		}
 		if seen[class] {
 			return nil, fmt.Errorf("duplicate step-up class %q", entry)

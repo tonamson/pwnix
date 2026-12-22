@@ -38,7 +38,7 @@ func newResearchApprovalsTestEnv(t *testing.T) *researchApprovalsTestEnv {
 	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{
 		ID: engID, Name: "research approvals", Client: "lab", AuthorizedBy: "operator",
 		Status: domain.EngagementActive, Profile: domain.EngagementProfileResearch,
-		Environment: domain.EnvironmentLab, TestType: domain.TestWhitebox,
+		Environment: domain.EnvironmentProduction, TestType: domain.TestWhitebox,
 		ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour),
 		CreatedAt: now, UpdatedAt: now,
 	}))
@@ -55,7 +55,7 @@ func newResearchApprovalsTestEnv(t *testing.T) *researchApprovalsTestEnv {
 func researchApprovalActionRequest(engID string) ResearchActionRequest {
 	return ResearchActionRequest{
 		EngagementID: engID, RunID: "run-approval", NodeID: "node-approval",
-		ActionClass: "fuzz_run", Risk: "high",
+		ActionClass: "fuzz_run", Risk: "medium",
 		Description: "run fuzz campaign password=APPSECRET123",
 		Payload: map[string]any{
 			"target_source_id":    "source-1",
@@ -109,6 +109,74 @@ func TestResearchApprovalCanonicalJSONBinding(t *testing.T) {
 	require.Equal(t, approvalCount, afterCount)
 }
 
+func TestResearchApprovalsEvaluateCanonicalPolicyMatrix(t *testing.T) {
+	env := newResearchApprovalsTestEnv(t)
+	now := env.now
+	labID := "eng-u5-approvals-lab"
+	require.NoError(t, env.st.CreateEngagement(env.ctx, domain.Engagement{
+		ID: labID, Name: "research approvals lab", Client: "lab", AuthorizedBy: "operator",
+		Status: domain.EngagementActive, Profile: domain.EngagementProfileResearch,
+		Environment: domain.EnvironmentLab, TestType: domain.TestWhitebox,
+		ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour),
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	setPolicy := func(engID, rules, stepUp string) {
+		require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+			EngagementID: engID, ApprovalMode: domain.ApprovalModeRiskBased,
+			CampaignRulesJSON: rules, StepUpClassesJSON: stepUp,
+			CapsJSON: `{"max_actions":100}`, UpdatedAt: now,
+		}))
+	}
+	setPolicy(labID, "", "")
+	setPolicy(env.engID, "", "")
+
+	decision, err := env.ra.Evaluate(env.ctx, labID, "live_verification", "low", "")
+	require.NoError(t, err)
+	require.Equal(t, policy.DecisionStepUp, decision.Decision, "caller-supplied low risk cannot bypass canonical high live_verification")
+
+	decision, err = env.ra.Evaluate(env.ctx, labID, "unknown_action", "low", "")
+	require.NoError(t, err)
+	require.Equal(t, policy.DecisionDeny, decision.Decision, "unknown action must deny")
+	decision, err = env.ra.Evaluate(env.ctx, labID, "destructive", "low", "")
+	require.NoError(t, err)
+	require.Equal(t, policy.DecisionDeny, decision.Decision, "destructive is not a canonical research action here")
+
+	decision, err = env.ra.Evaluate(env.ctx, labID, "fuzz_run", "high", "")
+	require.NoError(t, err)
+	require.Equal(t, policy.DecisionAutoAllow, decision.Decision, "fuzz_run canonical medium auto-allows in lab risk_based")
+	decision, err = env.ra.Evaluate(env.ctx, labID, "fuzz_run", "low", "")
+	require.NoError(t, err)
+	require.Equal(t, policy.DecisionAutoAllow, decision.Decision)
+	decision, err = env.ra.Evaluate(env.ctx, env.engID, "fuzz_run", "low", "")
+	require.NoError(t, err)
+	require.Equal(t, policy.DecisionStepUp, decision.Decision, "fuzz_run canonical medium requires step-up in production")
+
+	setPolicy(labID, `{"not":"array"}`, "")
+	decision, err = env.ra.Evaluate(env.ctx, labID, "fuzz_run", "low", "")
+	require.NoError(t, err)
+	require.Equal(t, policy.DecisionDeny, decision.Decision, "malformed campaign rules deny")
+
+	setPolicy(labID, "", `{"bad":true}`)
+	decision, err = env.ra.Evaluate(env.ctx, labID, "fuzz_run", "low", "")
+	require.NoError(t, err)
+	require.Equal(t, policy.DecisionDeny, decision.Decision, "malformed step-up classes deny")
+
+	setPolicy(labID, "", `["source_query"]`)
+	decision, err = env.ra.Evaluate(env.ctx, labID, "source_query", "low", "")
+	require.NoError(t, err)
+	require.Equal(t, policy.DecisionStepUp, decision.Decision, "configured step-up class forces low action step-up")
+
+	setPolicy(labID, "", `["fuzz_run"]`)
+	decision, err = env.ra.Evaluate(env.ctx, labID, "fuzz_run", "low", "")
+	require.NoError(t, err)
+	require.Equal(t, policy.DecisionStepUp, decision.Decision, "configured step-up class forces medium action step-up in lab")
+
+	setPolicy(labID, "", `["recon"]`)
+	decision, err = env.ra.Evaluate(env.ctx, labID, "source_query", "low", "")
+	require.NoError(t, err)
+	require.Equal(t, policy.DecisionAutoAllow, decision.Decision, "unrelated configured step-up class does not force low action")
+}
+
 func TestResearchApprovalWorkflowRequestApproveConsumeRejections(t *testing.T) {
 	t.Run("step_up_request_approve_consume_then_replay", func(t *testing.T) {
 		env := newResearchApprovalsTestEnv(t)
@@ -133,7 +201,7 @@ func TestResearchApprovalWorkflowRequestApproveConsumeRejections(t *testing.T) {
 		require.Equal(t, env.engID, pending.EngagementID)
 		require.Equal(t, "run-approval", pending.RunID)
 		require.Equal(t, "node-approval", pending.NodeID)
-		require.Equal(t, "high", pending.Risk)
+		require.Equal(t, "medium", pending.Risk)
 		require.Equal(t, step.ApprovalHash, pending.InvocationHash)
 		require.True(t, pending.ExpiresAt.Equal(env.now.Add(15*time.Minute)))
 		require.Equal(t, `{"actions":1}`, pending.BlastRadiusJSON)

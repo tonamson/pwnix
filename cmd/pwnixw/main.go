@@ -632,7 +632,7 @@ func run() error {
 	researchPatchSvc := &research.PatchService{Store: st, Artifacts: artStore, Redactor: redactor, Now: time.Now}
 	researchVariantSvc := &research.VariantService{Store: st, Source: researchQuerySvc, Patches: researchPatchSvc, Now: time.Now}
 	researchToolsExecutor := &researchtools.Default{
-		Store: st, Query: researchQuerySvc, Patches: researchPatchSvc, Variant: researchVariantSvc,
+		Store: st, Artifacts: artStore, Query: researchQuerySvc, Patches: researchPatchSvc, Variant: researchVariantSvc,
 		Redactor: redactor, Now: time.Now,
 	}
 	researchVerifier := &research.ResearchVerifier{

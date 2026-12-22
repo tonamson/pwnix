@@ -70,6 +70,44 @@ func TestResearchPromptVersionAndRoleBoundary(t *testing.T) {
 	require.NotContains(t, ResearchPrompt(RoleCodeAnalyst), "nonce-123")
 }
 
+func TestResearchPromptParsersRedactSecretsInAllFields(t *testing.T) {
+	const (
+		awsSecret    = "AKIAIOSFODNN7EXAMPLE"
+		tokenSecret  = "token=PromptTokSecret123"
+		passwordSec  = "password=PromptPwdSecret456"
+		bearerSecret = "Bearer PromptBearerSecret789"
+	)
+	secrets := []string{awsSecret, "PromptTokSecret123", "PromptPwdSecret456", "PromptBearerSecret789"}
+	checkClean := func(label string, values ...string) {
+		t.Helper()
+		joined := strings.Join(values, "\n")
+		for _, secret := range secrets {
+			require.NotContains(t, joined, secret, label)
+		}
+	}
+
+	hyp, err := ParseHypothesisProposal(`{"title":"` + passwordSec + `","vuln_class":"` + awsSecret + `","file":"src/` + tokenSecret + `.c","symbol":"` + awsSecret + `","line":1,"rationale":"` + bearerSecret + `","confidence":"high","experiment_plan":"` + passwordSec + `"}`)
+	require.NoError(t, err)
+	checkClean("hypothesis", hyp.Title, hyp.VulnClass, hyp.File, hyp.Symbol, hyp.Rationale, hyp.ExperimentPlan)
+
+	variant, err := ParseVariantAssessment(`{"patch_id":"` + tokenSecret + `","source_asset_id":"` + awsSecret + `","file":"src/` + passwordSec + `.c","line":2,"confidence":"medium","reason":"` + bearerSecret + `"}`)
+	require.NoError(t, err)
+	checkClean("variant", variant.PatchID, variant.SourceAssetID, variant.File, variant.Reason)
+
+	advisory, err := ParseCrashTriageAdvisory(`{"root_cause":"` + passwordSec + `","fault_class":"crash","confidence":"low","reasoning":"` + bearerSecret + `"}`)
+	require.NoError(t, err)
+	checkClean("crash advisory", advisory.RootCause, advisory.Reasoning)
+
+	conclusion, err := ParseExperimentConclusion(`{"hypothesis_id":"` + tokenSecret + `","summary":"` + bearerSecret + `","next_step":"` + passwordSec + `","supported":true,"evidence_ids":["ev-1","` + awsSecret + `"]}`)
+	require.NoError(t, err)
+	checkClean("experiment conclusion", append([]string{conclusion.HypothesisID, conclusion.Summary, conclusion.NextStep}, conclusion.EvidenceIDs...)...)
+
+	fix, err := ParseFixSuggestion(`{"root_cause":"` + passwordSec + `","fix_summary":"` + awsSecret + `","test_guidance":"` + bearerSecret + `","files":[{"path":"src/` + tokenSecret + `.c","recommendation":"` + passwordSec + `"}]}`)
+	require.NoError(t, err)
+	require.Len(t, fix.Files, 1)
+	checkClean("fix suggestion", fix.RootCause, fix.FixSummary, fix.TestGuidance, fix.Files[0].Path, fix.Files[0].Recommendation)
+}
+
 func TestRunWorkerResearchRoleUsesVersionedPromptNoUntrustedOrSecretsInSystem(t *testing.T) {
 	report := `{"status":"done","summary":"grounded advisory","observations":[],"hypotheses":[],"findings":[],"artifacts":[],"proposed_next":[]}`
 	for _, role := range []string{RoleCodeAnalyst, RoleVulnResearcher, RoleExploitDev, RolePOCVerifier} {

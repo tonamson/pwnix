@@ -420,7 +420,7 @@ func (s *FuzzService) StartCampaign(ctx context.Context, req CampaignRequest) (*
 		return nil, err
 	}
 	_ = imageRef
-	decision, err := s.Approvals.Evaluate(ctx, strings.TrimSpace(req.EngagementID), "fuzz_run", "high", "")
+	decision, err := s.Approvals.Evaluate(ctx, strings.TrimSpace(req.EngagementID), "fuzz_run", "medium", "")
 	if err != nil {
 		return nil, err
 	}
@@ -453,7 +453,7 @@ func (s *FuzzService) StartCampaign(ctx context.Context, req CampaignRequest) (*
 		actionReq := ResearchActionRequest{
 			EngagementID: strings.TrimSpace(req.EngagementID),
 			RunID:        strings.TrimSpace(req.RunID), NodeID: strings.TrimSpace(req.NodeID),
-			ActionClass: "fuzz_run", Risk: "high",
+			ActionClass: "fuzz_run", Risk: "medium",
 			Description: "Run " + string(engine) + " fuzz campaign",
 			Payload:     payload, BlastRadiusJSON: string(blastJSON),
 			CleanupPlanJSON: fuzzCleanupPlanJSON,
