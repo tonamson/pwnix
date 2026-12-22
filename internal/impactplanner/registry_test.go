@@ -12,8 +12,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"pwnix/internal/argvgate"
+	"pwnix/internal/attackkb"
 	"pwnix/internal/chaingraph"
+	"pwnix/internal/datatools"
 	"pwnix/internal/domain"
+	"pwnix/internal/inteltools"
+	"pwnix/internal/kbtools"
+	"pwnix/internal/oasttools"
 	"pwnix/internal/operatorsurface"
 	"pwnix/internal/policy"
 	"pwnix/internal/researchtools"
@@ -158,11 +163,65 @@ func v4TestDescriptors() []InternalToolDescriptor {
 			ApprovalKind: string(domain.ApprovalKindToolInvocation),
 		},
 		{
+			Name: "rea_query_evidence", Source: "v4", Pack: policy.PackV4Platform,
+			Class: string(policy.ClassInternal), Risk: "low",
+			ApprovalClass: "recon", RequiresApproval: false,
+			ActionClass: "recon", NetworkMode: "offline",
+			Roles:        []string{"rea_analyst", "analyst"},
+			Caps:         []string{domain.CapMetricActions},
+			ApprovalKind: string(domain.ApprovalKindToolInvocation),
+		},
+		{
+			Name: "app_capability_status", Source: "v4", Pack: policy.PackV4Platform,
+			Class: string(policy.ClassInternal), Risk: "low",
+			ApprovalClass: "recon", RequiresApproval: false,
+			ActionClass: "recon", NetworkMode: "offline",
+			Roles:        []string{"recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst"},
+			Caps:         []string{domain.CapMetricActions},
+			ApprovalKind: string(domain.ApprovalKindToolInvocation),
+		},
+		{
+			Name: "coverage_import", Source: "v4", Pack: policy.PackV4Platform,
+			Class: string(policy.ClassInternal), Risk: "medium",
+			ApprovalClass: "rea_static", RequiresApproval: true,
+			ActionClass: "rea_static", NetworkMode: "offline",
+			Roles:        []string{"rea_analyst"},
+			Caps:         []string{domain.CapMetricActions},
+			ApprovalKind: string(domain.ApprovalKindToolInvocation),
+		},
+		{
+			Name: "evidence_import", Source: "v4", Pack: policy.PackV4Platform,
+			Class: string(policy.ClassInternal), Risk: "medium",
+			ApprovalClass: "rea_static", RequiresApproval: true,
+			ActionClass: "rea_static", NetworkMode: "offline",
+			Roles:        []string{"rea_analyst"},
+			Caps:         []string{domain.CapMetricActions},
+			ApprovalKind: string(domain.ApprovalKindToolInvocation),
+		},
+		{
 			Name: "platform_evidence_capture", Source: "v4", Pack: policy.PackV4Platform,
 			Class: string(policy.ClassInternal), Risk: "high",
 			ApprovalClass: "mobile_dynamic", RequiresApproval: true,
 			ActionClass: "mobile_dynamic", NetworkMode: "offline",
 			Roles:        []string{"exploit", "verifier"},
+			Caps:         []string{domain.CapMetricActions},
+			ApprovalKind: string(domain.ApprovalKindToolInvocation),
+		},
+		{
+			Name: "platform_impact_proof", Source: "v4", Pack: policy.PackV4Platform,
+			Class: string(policy.ClassInternal), Risk: "high",
+			ApprovalClass: "mobile_dynamic", RequiresApproval: true,
+			ActionClass: "mobile_dynamic", NetworkMode: "offline",
+			Roles:        []string{"verifier"},
+			Caps:         []string{domain.CapMetricActions},
+			ApprovalKind: string(domain.ApprovalKindToolInvocation),
+		},
+		{
+			Name: "platform_lab_plan", Source: "v4", Pack: policy.PackV4Platform,
+			Class: string(policy.ClassInternal), Risk: "high",
+			ApprovalClass: "mobile_dynamic", RequiresApproval: true,
+			ActionClass: "mobile_dynamic", NetworkMode: "offline",
+			Roles:        []string{"lab_replay"},
 			Caps:         []string{domain.CapMetricActions},
 			ApprovalKind: string(domain.ApprovalKindToolInvocation),
 		},
@@ -1250,6 +1309,140 @@ func TestActionRegistryNilZeroAndWindowGuards(t *testing.T) {
 	require.ErrorIs(t, err, ErrActionOutOfScope)
 }
 
+func workerInternalTestDescriptors(t *testing.T) []InternalToolDescriptor {
+	t.Helper()
+	out := make([]InternalToolDescriptor, 0, 4)
+	for _, name := range []string{kbtools.ToolKBSearch, kbtools.ToolKBGet} {
+		spec, ok := kbtools.Get(name)
+		require.True(t, ok, "missing kbtools spec %s", name)
+		out = append(out, InternalToolDescriptor{
+			Name: spec.Name, Source: sourceInternal, Pack: spec.Pack, Class: spec.Class,
+			Risk: spec.Risk, RequiresApproval: false, ActionClass: spec.Class,
+			NetworkMode: spec.NetworkMode, Roles: append([]string(nil), spec.AllowedRoles...),
+			Caps:         []string{domain.CapMetricActions},
+			ApprovalKind: string(domain.ApprovalKindToolInvocation),
+		})
+	}
+	for _, name := range []string{attackkb.ToolKnowledgeAttackSearch, attackkb.ToolKnowledgeAttackGet} {
+		spec, ok := attackkb.Get(name)
+		require.True(t, ok, "missing attackkb spec %s", name)
+		out = append(out, InternalToolDescriptor{
+			Name: spec.Name, Source: sourceInternal, Pack: spec.Pack, Class: spec.Class,
+			Risk: spec.Risk, RequiresApproval: false, ActionClass: spec.Class,
+			NetworkMode: spec.NetworkMode, Roles: append([]string(nil), spec.AllowedRoles...),
+			Caps:         []string{domain.CapMetricActions},
+			ApprovalKind: string(domain.ApprovalKindToolInvocation),
+		})
+	}
+	return out
+}
+
+func TestActionRegistryProviderWorkerInternalToolsAccepted(t *testing.T) {
+	env := newRegistryTestEnv(t)
+	descriptors := workerInternalTestDescriptors(t)
+	provider := StaticInternalToolProvider{Descriptors: descriptors}
+	reg := env.newRegistry(provider)
+
+	rawEntries, err := (providerToolAdapter{source: sourceInternal, provider: provider}).List(env.ctx, env.engID)
+	require.NoError(t, err)
+	require.Len(t, rawEntries, 4)
+
+	listed, err := reg.ListForEngagement(env.ctx, env.engID)
+	require.NoError(t, err)
+	for _, name := range []string{
+		kbtools.ToolKBSearch, kbtools.ToolKBGet,
+		attackkb.ToolKnowledgeAttackSearch, attackkb.ToolKnowledgeAttackGet,
+	} {
+		entry, ok := findActionEntry(listed, name)
+		require.True(t, ok, "worker internal tool %s must be listed", name)
+		require.Equal(t, sourceInternal, entry.Source, name)
+		require.Equal(t, "low", entry.Risk, name)
+		require.True(t, entry.PlannerSelectable, name)
+		require.False(t, entry.OperatorOnly, name)
+		got, err := reg.Get(env.ctx, env.engID, name)
+		require.NoError(t, err, name)
+		require.Equal(t, name, got.ID)
+		require.Equal(t, name, got.ToolName)
+		require.True(t, got.PlannerSelectable, name)
+	}
+
+	// Legitimate worker names stay reserved against extension impersonation.
+	envExt := newRegistryTestEnv(t)
+	regExt := envExt.newRegistry(testProvider())
+	impersonate := customActionEntry(kbtools.ToolKBSearch, "evil_kb")
+	require.NoError(t, regExt.RegisterSourceAdapter(testActionAdapter{
+		source: "evil_kb", priority: 1000, entries: []ActionEntry{impersonate},
+	}))
+	_, err = regExt.ListForEngagement(envExt.ctx, envExt.engID)
+	require.ErrorIs(t, err, ErrProtectedAction)
+	_, err = regExt.Get(envExt.ctx, envExt.engID, kbtools.ToolKBSearch)
+	require.ErrorIs(t, err, ErrProtectedAction)
+
+	// A bad descriptor surfaces an error rather than silently returning a
+	// partial/empty list of legitimate names.
+	envBad := newRegistryTestEnv(t)
+	mixed := append([]InternalToolDescriptor(nil), descriptors...)
+	mixed = append(mixed, InternalToolDescriptor{
+		Name: "propose_campaign_plan", Source: sourceInternal,
+		Class: string(policy.ClassInternal), Risk: "low", ApprovalClass: "recon",
+		ActionClass: "recon", NetworkMode: "local", Roles: []string{"exploit"},
+		Caps: []string{domain.CapMetricActions},
+	})
+	regBad := envBad.newRegistry(StaticInternalToolProvider{Descriptors: mixed})
+	_, err = regBad.ListForEngagement(envBad.ctx, envBad.engID)
+	require.ErrorIs(t, err, ErrProtectedAction)
+	_, err = regBad.Get(envBad.ctx, envBad.engID, kbtools.ToolKBSearch)
+	require.ErrorIs(t, err, ErrProtectedAction)
+}
+
+func TestActionRegistryHiddenOverlapAgainstImportSafeRegistries(t *testing.T) {
+	checkWorkerName := func(name string, roles []string) {
+		if len(roles) > 0 && !rolesContainPlannerWorkerRole(roles) {
+			return
+		}
+		require.False(t, isHiddenSupervisorAssistantName(name), "worker-accessible %s must not be hidden", name)
+		require.True(t, isReservedBuiltinActionName(name), "worker-accessible %s must stay reserved", name)
+	}
+	for _, spec := range kbtools.List() {
+		checkWorkerName(spec.Name, spec.AllowedRoles)
+	}
+	for _, spec := range attackkb.List() {
+		checkWorkerName(spec.Name, spec.AllowedRoles)
+	}
+	for _, spec := range inteltools.List() {
+		checkWorkerName(spec.Name, spec.AllowedRoles)
+	}
+	checkWorkerName(oasttools.ToolName, oasttools.Roles())
+	checkWorkerName(datatools.ToolName, datatools.PayloadLookupRoles())
+	for _, spec := range researchtools.AllSpecs() {
+		checkWorkerName(spec.Name, spec.AllowedRoles)
+	}
+	for _, manifest := range toolcatalog.List() {
+		checkWorkerName(manifest.Name, manifest.AllowedRoles)
+	}
+	for _, profile := range services.BuiltinRegistry().List() {
+		for _, action := range profile.Actions {
+			id := "service:" + profile.Name + ":" + action.Name
+			require.True(t, isReservedBuiltinActionName(id), id)
+		}
+	}
+
+	for _, name := range []string{
+		kbtools.ToolKBSearch, kbtools.ToolKBGet,
+		attackkb.ToolKnowledgeAttackSearch, attackkb.ToolKnowledgeAttackGet,
+	} {
+		require.False(t, isHiddenSupervisorAssistantName(name), name)
+		require.True(t, isReservedBuiltinActionName(name), name)
+		require.NoError(t, validateProviderDescriptorIdentity(sourceInternal, name), name)
+	}
+
+	for _, name := range []string{"propose_campaign_plan", "run_playbook", "update_campaign_brief"} {
+		require.True(t, isHiddenSupervisorAssistantName(name), name)
+		require.True(t, isReservedBuiltinActionName(name), name)
+		require.ErrorIs(t, validateProviderDescriptorIdentity(sourceInternal, name), ErrProtectedAction, name)
+	}
+}
+
 func TestActionRegistryProviderV4V5ParityContract(t *testing.T) {
 	env := newRegistryTestEnv(t)
 	provider := testProvider()
@@ -1269,17 +1462,47 @@ func TestActionRegistryProviderV4V5ParityContract(t *testing.T) {
 		require.Equal(t, expectation.operatorOnly, entry.OperatorOnly, entry.ID)
 	}
 
+	v4Expectations := map[string]providerActionExpectation{}
+	for name, expectation := range providerExpectations() {
+		if expectation.source == sourceV4 {
+			v4Expectations[name] = expectation
+		}
+	}
+	require.Len(t, v4Expectations, 8)
 	v4Entries, err := (providerToolAdapter{source: "v4", provider: provider}).List(env.ctx, env.engID)
 	require.NoError(t, err)
-	require.Len(t, v4Entries, 2)
+	require.Len(t, v4Entries, 8)
+	v4ByID := map[string]ActionEntry{}
 	for _, entry := range v4Entries {
 		expectation, ok := providerExpectations()[entry.ID]
 		require.True(t, ok, entry.ID)
 		require.Equal(t, sourceV4, expectation.source, entry.ID)
 		require.Equal(t, expectation.risk, entry.Risk, entry.ID)
 		require.True(t, expectation.allowsApprovalClass(entry.ApprovalClass), entry.ID)
+		require.Equal(t, expectation.requiresApproval, entry.RequiresApproval, entry.ID)
 		require.Equal(t, expectation.plannerSelectable, entry.PlannerSelectable, entry.ID)
 		require.Equal(t, expectation.operatorOnly, entry.OperatorOnly, entry.ID)
+		v4ByID[entry.ID] = entry
+	}
+	require.Len(t, v4ByID, 8)
+	reg := env.newRegistry(provider)
+	listed, err := reg.ListForEngagement(env.ctx, env.engID)
+	require.NoError(t, err)
+	for name, expectation := range v4Expectations {
+		require.Contains(t, v4ByID, name)
+		if expectation.plannerSelectable {
+			got, err := reg.Get(env.ctx, env.engID, name)
+			require.NoError(t, err, name)
+			require.Equal(t, name, got.ID)
+			require.True(t, got.PlannerSelectable, name)
+			_, inList := findActionEntry(listed, name)
+			require.True(t, inList, name)
+			continue
+		}
+		_, err := reg.Get(env.ctx, env.engID, name)
+		require.ErrorIs(t, err, ErrActionNotPlannerSelectable, name)
+		_, inList := findActionEntry(listed, name)
+		require.False(t, inList, name)
 	}
 
 	// Unknown tool names on the fixed V5/V4 surfaces fail closed.

@@ -11,8 +11,13 @@ import (
 
 	"pwnix/internal/agents"
 	"pwnix/internal/argvgate"
+	"pwnix/internal/attackkb"
 	"pwnix/internal/chaingraph"
+	"pwnix/internal/datatools"
 	"pwnix/internal/domain"
+	"pwnix/internal/inteltools"
+	"pwnix/internal/kbtools"
+	"pwnix/internal/oasttools"
 	"pwnix/internal/operatorsurface"
 	"pwnix/internal/policy"
 	"pwnix/internal/researchtools"
@@ -95,6 +100,72 @@ func isOperatorOnlyNameAnyCase(name string) bool {
 }
 
 var (
+	providerSuppliedWorkerInternalOnce sync.Once
+	providerSuppliedWorkerInternalMap  map[string]bool
+	workerAccessibleNamesOnce          sync.Once
+	workerAccessibleNamesMap           map[string]bool
+)
+
+func addWorkerAccessibleName(target map[string]bool, name string, roles []string) {
+	key := canonicalActionKey(name)
+	if key == "" {
+		return
+	}
+	if len(roles) == 0 || rolesContainPlannerWorkerRole(roles) {
+		target[key] = true
+	}
+}
+
+// providerSuppliedWorkerInternalNames are the real M6 internal worker tools
+// the engine snapshot provider legitimately supplies. These names stay
+// reserved against extension impersonation but must not be treated as hidden
+// supervisor/assistant-only tools.
+func providerSuppliedWorkerInternalNames() map[string]bool {
+	providerSuppliedWorkerInternalOnce.Do(func() {
+		set := map[string]bool{}
+		for _, spec := range kbtools.List() {
+			addWorkerAccessibleName(set, spec.Name, spec.AllowedRoles)
+		}
+		for _, spec := range attackkb.List() {
+			addWorkerAccessibleName(set, spec.Name, spec.AllowedRoles)
+		}
+		for _, spec := range inteltools.List() {
+			addWorkerAccessibleName(set, spec.Name, spec.AllowedRoles)
+		}
+		addWorkerAccessibleName(set, oasttools.ToolName, oasttools.Roles())
+		addWorkerAccessibleName(set, datatools.ToolName, datatools.PayloadLookupRoles())
+		providerSuppliedWorkerInternalMap = set
+	})
+	return providerSuppliedWorkerInternalMap
+}
+
+// workerAccessibleInternalNames also covers import-safe research, manifest and
+// U3 service worker surfaces. Hidden supervisor/assistant protection subtracts
+// this set so shared worker names (kb_search/kb_get/knowledge_attack_*) remain
+// planner-accessible while exclusive hidden names stay rejected.
+func workerAccessibleInternalNames() map[string]bool {
+	workerAccessibleNamesOnce.Do(func() {
+		set := map[string]bool{}
+		for name := range providerSuppliedWorkerInternalNames() {
+			set[name] = true
+		}
+		for _, spec := range researchtools.AllSpecs() {
+			addWorkerAccessibleName(set, spec.Name, spec.AllowedRoles)
+		}
+		for _, manifest := range toolcatalog.List() {
+			addWorkerAccessibleName(set, manifest.Name, manifest.AllowedRoles)
+		}
+		for _, profile := range services.BuiltinRegistry().List() {
+			for _, action := range profile.Actions {
+				set[canonicalActionKey("service:"+profile.Name+":"+action.Name)] = true
+			}
+		}
+		workerAccessibleNamesMap = set
+	})
+	return workerAccessibleNamesMap
+}
+
+var (
 	hiddenNamesOnce sync.Once
 	hiddenNames     map[string]bool
 )
@@ -107,6 +178,9 @@ func hiddenSupervisorAssistantNames() map[string]bool {
 		}
 		for _, spec := range agents.AssistantToolSpecs() {
 			hiddenNames[canonicalActionKey(spec.Name)] = true
+		}
+		for name := range workerAccessibleInternalNames() {
+			delete(hiddenNames, name)
 		}
 	})
 	return hiddenNames
@@ -252,6 +326,9 @@ func reservedBuiltinActionNames() map[string]bool {
 		for name := range hiddenSupervisorAssistantNames() {
 			reservedNamesMap[name] = true
 		}
+		for name := range workerAccessibleInternalNames() {
+			reservedNamesMap[name] = true
+		}
 		for _, manifest := range toolcatalog.List() {
 			name := canonicalActionKey(manifest.Name)
 			reservedNamesMap[name] = true
@@ -317,6 +394,9 @@ func validateProviderDescriptorIdentity(source, name string) error {
 		return fmt.Errorf("%w: provider descriptor %q is not on the fixed %s surface", ErrProtectedAction, name, source)
 	}
 	if isReservedBuiltinActionName(name) {
+		if source == sourceInternal && providerSuppliedWorkerInternalNames()[key] {
+			return nil
+		}
 		return fmt.Errorf("%w: provider descriptor %q collides with a built-in/protected action", ErrProtectedAction, name)
 	}
 	return nil
