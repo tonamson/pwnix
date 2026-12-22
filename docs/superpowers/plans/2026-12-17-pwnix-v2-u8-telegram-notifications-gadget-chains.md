@@ -82,6 +82,9 @@ func TestNotificationChannelDeliveryDedupeAndChainSteps(t *testing.T) {
 
 ### Task 2: Notify service — encrypted channel config, redacted message rendering, Telegram client
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged on `main` `976e8d7` (branch `task/u8-t2`: `4be279d`+fix `bb3b757`, rebased on `a2b892b`; reviewer `ses_d645a2615ffeyfJsdXqAl2ZSr5` blocker fixed: atomic `PatchNotificationChannel` BEGIN IMMEDIATE read-merge-write prevents token-rotation lost update; all-digit token regex; Telegram message_id>0 + 4096 byte/UTF-16 bounds; context tar 157 refreshed). Encrypted channel CRUD/masking, redacted RenderMessage, SendTelegram retry/redirect/token redaction, SendTest; notify/store/sandbox tests pass; legacy TelegramSender preserved; no migration edits.**
+
+
 **Files:**
 - Create: `internal/notify/message.go`, `internal/notify/telegram.go`, `internal/notify/service.go`, tests `message_test.go`, `telegram_test.go`, `service_test.go`
 
@@ -93,7 +96,7 @@ func TestNotificationChannelDeliveryDedupeAndChainSteps(t *testing.T) {
   - `SendTest(ctx, channelID string) ([]ChatTestResult, error)` sends test message to each configured chat id; returns per-chat sanitized ok/error.
   - `RedactToken(text, token string) string`.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 ```go
 func TestChannelTokenEncryptedAndMasked(t *testing.T) {
     /* real store + sealer; CreateChannel bot token "123:ABCxyz"; DB raw file bytes do not contain token; ListMasked shows TokenSet true, TokenMasked "****" no token; UpdateChannel empty token preserves encrypted value; new token replaces. */
@@ -105,11 +108,11 @@ func TestRenderMessageChainAndFindingSanitized(t *testing.T) {
     /* finding title/impact containing secret/email -> redacted, length <=4096, includes severity/engagement/target; chain message lists steps order + chain severity + member ids; no token. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/notify -run 'TestChannelToken|TestTelegramSend|TestRenderMessage' -count=1` → FAIL.
-- [ ] **Step 3: Implement** service/telegram/message; use `crypto/tls` default verification; context timeouts; token redaction helpers; never log token; `SendTelegram` validates token format `^[0-9]+:[A-Za-z0-9_-]+$` then builds URL via `url.URL{Scheme, Host, Path: "/bot" + token + "/sendMessage"}` preserving the literal colon in the path segment (colon is valid in URL path; do not `PathEscape` the token); test request path `/bot123:ABCxyz/sendMessage`. HTTP client redirects disabled; status handling; only HTTPS `api.telegram.org` in production (base URL injectable for tests).
-- [ ] **Step 4: Run tests/vet/gofmt in Docker.**
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/notify -run 'TestChannelToken|TestTelegramSend|TestRenderMessage' -count=1` → FAIL.
+- [x] **Step 3: Implement** service/telegram/message; use `crypto/tls` default verification; context timeouts; token redaction helpers; never log token; `SendTelegram` validates token format `^[0-9]+:[A-Za-z0-9_-]+$` then builds URL via `url.URL{Scheme, Host, Path: "/bot" + token + "/sendMessage"}` preserving the literal colon in the path segment (colon is valid in URL path; do not `PathEscape` the token); test request path `/bot123:ABCxyz/sendMessage`. HTTP client redirects disabled; status handling; only HTTPS `api.telegram.org` in production (base URL injectable for tests).
+- [x] **Step 4: Run tests/vet/gofmt in Docker.**
   - Verify: `docker compose run --rm gotool go test ./internal/notify -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit:** `git add internal/notify && git commit -m "feat(v2): add sanitized Telegram notification service"`
+- [x] **Step 5: Commit:** `git add internal/notify && git commit -m "feat(v2): add sanitized Telegram notification service"`
 
 ---
 
