@@ -43,7 +43,7 @@ type ReportResult struct {
 }
 
 func reporterSystemPrompt() string {
-	return composedRoleSystemPrompt(RoleReporter, roleCorePrompt(RoleReporter), "")
+	return composedRoleSystemPromptWithGuidance(RoleReporter, roleCorePrompt(RoleReporter), reporterChainGuidance, "")
 }
 
 func reporterLanguage(language string) string {
@@ -149,7 +149,7 @@ func reporterProfileOutline(profile domain.ReportProfile) string {
 	case domain.ReportProfileBugBounty:
 		return "Title; Severity & CVSS; Affected Asset; Summary; Steps to Reproduce; PoC Script; Impact; Evidence; Remediation; References"
 	case domain.ReportProfileClientRedteam:
-		return "Executive Summary; Scope & Authorization; Methodology; Recon & Attack Surface; Findings; Exploitation Results; Persistence & Evasion Timeline; Impact, Remediation & Detection; Attack Graph Snapshot; Appendix"
+		return "Executive Summary; Scope & Authorization; Methodology; Recon & Attack Surface; Findings; Exploitation Results — Gadget & Exploit Chains; Persistence & Evasion Timeline; Impact, Remediation & Detection; Attack Graph Snapshot; Appendix"
 	case domain.ReportProfileAPTAttack:
 		return "ATT&CK Matrix Coverage; Attack Timeline; Persistence & Evasion; Cleanup & Rollback Attestation; Detection Opportunities; Indicators; Environment & Scope; Appendix"
 	case domain.ReportProfileTechnicalWriteup:

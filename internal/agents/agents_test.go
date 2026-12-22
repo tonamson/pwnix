@@ -211,6 +211,9 @@ func TestPlannerValidPlan(t *testing.T) {
 	}
 	assert.Contains(t, system, "httpx")
 	assert.Contains(t, system, "http_fetch")
+	assert.Contains(t, system, "chain-building")
+	assert.Contains(t, system, "end-to-end chain verification")
+	assert.Contains(t, system, "validate chain prerequisites")
 	assert.NotContains(t, system, "CASE_SECRET_123")
 	assert.NotContains(t, system, "FRONTIER_SECRET_456")
 	assert.NotContains(t, system, "nonce-1")
@@ -498,6 +501,9 @@ func TestWorkerToolLoop(t *testing.T) {
 	assert.Contains(t, first.Req.System, "observations")
 	assert.Contains(t, first.Req.System, "proposed_next")
 	assert.Contains(t, first.Req.System, "tool_result")
+	assert.Contains(t, first.Req.System, "Always consider combining findings")
+	assert.Contains(t, first.Req.System, "member_finding_titles")
+	assert.Contains(t, first.Req.System, "proposed_severity")
 	assert.NotContains(t, first.Req.System, "CASE_SECRET_123")
 	assert.NotContains(t, first.Req.System, "UNTRUSTED_SECRET_456")
 	assert.NotContains(t, first.Req.System, "ARTIFACT_SECRET_789")
@@ -930,6 +936,8 @@ func TestReporterReport(t *testing.T) {
 	system := call.Req.System
 	assert.Contains(t, system, "Reporter agent")
 	assert.Contains(t, system, "plain-text narrative")
+	assert.Contains(t, system, "Gadget/Exploit Chains")
+	assert.Contains(t, system, "none identified")
 	for _, want := range []string{
 		"structured digest", "Do not invent", "citations", "not performed",
 		"Never write Markdown headings", "HTML", "URLs", "UUIDs", "CVE identifiers",
@@ -1395,6 +1403,8 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 	assert.Contains(t, system, "get_topology")
 	assert.Contains(t, system, "list_findings")
 	assert.Contains(t, system, "propose_cleanup")
+	assert.Contains(t, system, "Gadget/Exploit Chains")
+	assert.Contains(t, system, "end-to-end")
 	assert.Contains(t, system, "never call sandbox or target tools")
 	assert.Contains(t, system, "sandbox")
 	assert.Contains(t, system, "untrusted")
@@ -2318,6 +2328,50 @@ func TestCallModelPropagatesPromptSchemaVersion(t *testing.T) {
 		assert.Equal(t, RolePlanner, recorder.recs[0].AgentRole)
 		assert.Equal(t, "think", recorder.recs[0].ReasoningText)
 	})
+}
+
+func TestPlannerVerifierSupervisorPromptsIncludeGadgetChainGuidance(t *testing.T) {
+	planner := strings.ToLower(plannerSystemPrompt())
+	for _, want := range []string{
+		"gadget/exploit chain",
+		"chain-building",
+		"validate chain prerequisites",
+		"end-to-end chain verification",
+		"multiple related findings",
+	} {
+		assert.Contains(t, planner, want)
+	}
+
+	for _, role := range []string{RoleRecon, RoleAnalyst, RoleExploit, RoleVerifier, RoleLabReplay, RoleREAAnalyst} {
+		prompt := strings.ToLower(workerSystemPrompt(role, "goal", "instructions", "criteria"))
+		assert.Contains(t, prompt, "always consider combining findings", role)
+		assert.Contains(t, prompt, "gadget/exploit chains", role)
+		assert.Contains(t, prompt, "only claim chains supported by evidence", role)
+		assert.Contains(t, prompt, "verify prerequisites before claiming", role)
+	}
+
+	verifier := strings.ToLower(workerSystemPrompt(RoleVerifier, "goal", "instructions", "criteria"))
+	for _, want := range []string{
+		"end-to-end chain replay",
+		"reported chain severity must match the demonstrated impact",
+		"never theoretical summation",
+		"clean state",
+	} {
+		assert.Contains(t, verifier, want)
+	}
+
+	supervisor := strings.ToLower(supervisorSystemPrompt())
+	for _, want := range []string{
+		"gadget/exploit chain",
+		"combine",
+		"end-to-end",
+		"evidence-backed",
+	} {
+		assert.Contains(t, supervisor, want)
+	}
+	for _, spec := range SupervisorToolSpecs() {
+		assert.NotEqual(t, "chain_propose", spec.Name, "U8 Task 4 must not add a chain_propose internal tool")
+	}
 }
 
 func TestReporterProfilePromptFieldsNoToolsNonceWrapped(t *testing.T) {

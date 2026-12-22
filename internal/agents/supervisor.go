@@ -262,7 +262,7 @@ type SupervisorReply struct {
 }
 
 func supervisorSystemPrompt() string {
-	return composedRoleSystemPrompt(RoleSupervisor, roleCorePrompt(RoleSupervisor), "")
+	return composedRoleSystemPromptWithGuidance(RoleSupervisor, roleCorePrompt(RoleSupervisor), supervisorChainGuidance, "")
 }
 
 func authorizationRefusal(eng domain.Engagement, now time.Time) string {
