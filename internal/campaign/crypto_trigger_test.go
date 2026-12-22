@@ -285,11 +285,12 @@ func TestMilestoneNoNewNotifierTable(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	require.Equal(t, []string{"campaign_triggers"}, triggerTables)
-	require.Empty(t, notifierTables)
+	// V2 U8 Task 1 adds the encrypted channel config and delivery ledger
+	// tables; no other notifier tables may be introduced by the trigger path.
+	require.Equal(t, []string{"notification_channels", "notification_deliveries"}, notifierTables)
 
 	// Migration table names likewise add no notifier/trigger table beyond V3
-	// campaign_triggers (or a future U8 notification table with an expected
-	// notifier name only if explicitly present; this baseline has none).
+	// campaign_triggers and the explicit V2 U8 notification tables.
 	files, err := filepath.Glob("../store/migrations/*.sql")
 	require.NoError(t, err)
 	require.NotEmpty(t, files)
@@ -301,7 +302,9 @@ func TestMilestoneNoNewNotifierTable(t *testing.T) {
 			if !strings.Contains(lower, "create table") {
 				continue
 			}
-			if strings.Contains(lower, "notif") {
+			if strings.Contains(lower, "notif") &&
+				!strings.Contains(lower, "notification_channels") &&
+				!strings.Contains(lower, "notification_deliveries") {
 				t.Fatalf("%s creates unexpected notification table: %s", filepath.Base(file), strings.TrimSpace(line))
 			}
 			if strings.Contains(lower, "trigger") && !strings.Contains(lower, "campaign_triggers") {
