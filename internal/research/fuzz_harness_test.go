@@ -3,6 +3,9 @@ package research
 import (
 	"bytes"
 	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -130,9 +133,41 @@ func TestHarnessGenerateValidateAndApprovalBinding(t *testing.T) {
 		})
 		require.NoError(t, err)
 		require.NoError(t, ValidateHarness(javaDraft))
-		javaFile, ok := harnessFileContent(javaDraft, "fuzz_harness.java")
+		javaFile, ok := harnessFileContent(javaDraft, "FuzzHarness.java")
 		require.True(t, ok)
-		require.Contains(t, string(javaFile), "FuzzedDataProvider")
+		javaText := string(javaFile)
+		require.Contains(t, javaText, "public class FuzzHarness")
+		require.Contains(t, javaText, "public static void fuzzerTestOneInput(FuzzedDataProvider data)")
+		require.Contains(t, javaText, "Fixture.entry(data.consumeRemainingAsBytes());")
+		require.Contains(t, javaDraft.MetadataJSON, `"harness_file":"FuzzHarness.java"`)
+		javaJSON, ok := harnessFileContent(javaDraft, "harness.json")
+		require.True(t, ok)
+		require.Contains(t, string(javaJSON), `"harness_file":"FuzzHarness.java"`)
+
+		instanceAsset := env.seedFuzzAsset("harness-java-instance", "Greeter.java",
+			"public class Greeter {\n    public void greet(byte[] data) {}\n}\n")
+		instanceDraft, err := env.gen.Generate(env.ctx, HarnessRequest{
+			EngagementID: env.engID, SourceAssetID: instanceAsset.ID, Entrypoint: "greet", Engine: "jazzer",
+		})
+		require.NoError(t, err)
+		require.NoError(t, ValidateHarness(instanceDraft))
+		instanceFile, ok := harnessFileContent(instanceDraft, "FuzzHarness.java")
+		require.True(t, ok)
+		require.Contains(t, string(instanceFile), "new Greeter().greet(data.consumeRemainingAsBytes());")
+
+		// Indexed C source path socket.c must not trip harness metadata token
+		// scans while executable code/build files stay scanned.
+		socketAsset := env.seedFuzzAsset("harness-socket-c", "socket.c",
+			"int Parse(const unsigned char *data, size_t size) {\n    return (int)size;\n}\n")
+		socketDraft, err := env.gen.Generate(env.ctx, HarnessRequest{
+			EngagementID: env.engID, SourceAssetID: socketAsset.ID, Entrypoint: "Parse", Engine: "libfuzzer",
+		})
+		require.NoError(t, err)
+		require.NoError(t, ValidateHarness(socketDraft))
+		require.Contains(t, socketDraft.MetadataJSON, `"symbol_path":"socket.c"`)
+		socketJSON, ok := harnessFileContent(socketDraft, "harness.json")
+		require.True(t, ok)
+		require.Contains(t, string(socketJSON), `"symbol_path":"socket.c"`)
 
 		// Engine/language mismatches and missing symbols fail closed.
 		_, err = env.gen.Generate(env.ctx, HarnessRequest{
@@ -149,6 +184,10 @@ func TestHarnessGenerateValidateAndApprovalBinding(t *testing.T) {
 		require.Error(t, err)
 		_, err = env.gen.Generate(env.ctx, HarnessRequest{
 			EngagementID: env.engID, SourceAssetID: goAsset.ID, Entrypoint: "Parse", Engine: "afl",
+		})
+		require.Error(t, err)
+		_, err = env.gen.Generate(env.ctx, HarnessRequest{
+			EngagementID: env.engID, SourceAssetID: javaAsset.ID, Entrypoint: "entry;rm -rf", Engine: "jazzer",
 		})
 		require.Error(t, err)
 		// Cross-engagement source fails scope.
@@ -233,6 +272,35 @@ func TestHarnessGenerateValidateAndApprovalBinding(t *testing.T) {
 		mismatch := cloneHarnessDraft(base)
 		mismatch.MetadataJSON = strings.Replace(mismatch.MetadataJSON, `"engine":"go_fuzz"`, `"engine":"libfuzzer"`, 1)
 		require.Error(t, ValidateHarness(mismatch))
+
+		badSymbolPath := cloneHarnessDraft(base)
+		badSymbolPath.MetadataJSON = strings.Replace(badSymbolPath.MetadataJSON,
+			`"symbol_path":"parser.go"`, `"symbol_path":"../escape.c"`, 1)
+		require.Error(t, ValidateHarness(badSymbolPath))
+
+		incompleteMeta := cloneHarnessDraft(base)
+		incompleteMeta.MetadataJSON = `{"engine":"go_fuzz","language":"go"}`
+		require.Error(t, ValidateHarness(incompleteMeta))
+
+		// With metadata omitted, engine/language pairing is inferred from the
+		// harness file extension and mismatches are still rejected.
+		goHarness, ok := harnessFileContent(base, "fuzz_harness.go")
+		require.True(t, ok)
+		noMetaMismatch := cloneHarnessDraft(base)
+		noMetaMismatch.MetadataJSON = ""
+		noMetaMismatch.Files = []HarnessFile{{
+			Path: "fuzz_harness.py",
+			Content: []byte("import sys\nimport atheris\n\n\n" +
+				"def test_one_input(data):\n    pass\n\n\n" +
+				"def main():\n    atheris.Setup(sys.argv, test_one_input)\n    atheris.Fuzz()\n"),
+			ReadOnly: true,
+		}}
+		require.Error(t, ValidateHarness(noMetaMismatch))
+
+		noMetaMatching := cloneHarnessDraft(base)
+		noMetaMatching.MetadataJSON = ""
+		noMetaMatching.Files = []HarnessFile{{Path: "fuzz_harness.go", Content: goHarness, ReadOnly: true}}
+		require.NoError(t, ValidateHarness(noMetaMatching))
 
 		// build.sh is strict JSON argv with no shell binary or metacharacters.
 		badBuilds := []string{
@@ -443,4 +511,34 @@ func withApproval(req CampaignRequest, id, hash string) CampaignRequest {
 	req.ApprovalID = id
 	req.ApprovalHash = hash
 	return req
+}
+
+func TestHarnessGenerateJavaCompileGated(t *testing.T) {
+	javac, err := exec.LookPath("javac")
+	if err != nil {
+		t.Skip("javac is not available in this container: gated Java harness compile check skipped")
+	}
+	env := newFuzzTestEnv(t)
+	fixture := "public class Fixture {\n    public static void entry(byte[] data) {}\n}\n"
+	asset := env.seedFuzzAsset("harness-java-compile", "Fixture.java", fixture)
+	draft := env.generateHarness(asset.ID, "entry", "jazzer")
+	harnessFile, ok := harnessFileContent(draft, "FuzzHarness.java")
+	require.True(t, ok)
+	dir := t.TempDir()
+	fixturePath := filepath.Join(dir, "Fixture.java")
+	harnessPath := filepath.Join(dir, "FuzzHarness.java")
+	stubDir := filepath.Join(dir, "com", "code_intelligence", "jazzer", "api")
+	require.NoError(t, os.MkdirAll(stubDir, 0o700))
+	stubPath := filepath.Join(stubDir, "FuzzedDataProvider.java")
+	require.NoError(t, os.WriteFile(fixturePath, []byte(fixture), 0o600))
+	require.NoError(t, os.WriteFile(harnessPath, harnessFile, 0o600))
+	require.NoError(t, os.WriteFile(stubPath, []byte(
+		"package com.code_intelligence.jazzer.api;\n"+
+			"public class FuzzedDataProvider {\n"+
+			"    public byte[] consumeRemainingAsBytes() { return new byte[0]; }\n"+
+			"}\n"), 0o600))
+	out, compileErr := exec.Command(javac, "-d", dir, fixturePath, harnessPath, stubPath).CombinedOutput()
+	require.NoError(t, compileErr, string(out))
+	_, statErr := os.Stat(filepath.Join(dir, "FuzzHarness.class"))
+	require.NoError(t, statErr)
 }

@@ -67,6 +67,48 @@ func researchApprovalActionRequest(engID string) ResearchActionRequest {
 	}
 }
 
+func TestResearchApprovalCanonicalJSONBinding(t *testing.T) {
+	env := newResearchApprovalsTestEnv(t)
+	req := researchApprovalActionRequest(env.engID)
+	req.Payload = map[string]any{"b": 2, "a": 1}
+	req.BlastRadiusJSON = `{ "b": 2, "a": 1 }`
+	req.CleanupPlanJSON = `{ "z": 1, "a": 2 }`
+	appr, err := env.ra.Request(env.ctx, req)
+	require.NoError(t, err)
+	require.Equal(t, `{"a":1,"b":2}`, appr.BlastRadiusJSON)
+	require.Equal(t, `{"a":2,"z":1}`, appr.CleanupPlanJSON)
+
+	_, err = env.svc.Decide(env.ctx, appr.ID, domain.ApprovalApproved, "")
+	require.NoError(t, err)
+	req2 := req
+	req2.BlastRadiusJSON = `{"a":1,"b":2}`
+	req2.CleanupPlanJSON = `{"a":2,"z":1}`
+	consumed, err := env.ra.RequireOrConsume(env.ctx, req2, appr.ID, appr.InvocationHash, "operator", "ref-canonical")
+	require.NoError(t, err)
+	require.Equal(t, appr.ID, consumed.ID)
+
+	reqDifferent := req
+	reqDifferent.BlastRadiusJSON = `{"actions":2}`
+	_, err = env.ra.RequireOrConsume(env.ctx, reqDifferent, "", "", "operator", "")
+	var step *StepUpRequiredError
+	require.ErrorAs(t, err, &step)
+	require.NotEqual(t, appr.InvocationHash, step.ApprovalHash)
+
+	var approvalCount int
+	require.NoError(t, env.st.DB().QueryRowContext(env.ctx, `SELECT COUNT(*) FROM approvals`).Scan(&approvalCount))
+	for _, badJSON := range []string{`{"actions":`, `not json`, `["unterminated"`} {
+		bad := researchApprovalActionRequest(env.engID)
+		bad.BlastRadiusJSON = badJSON
+		_, err = env.ra.Request(env.ctx, bad)
+		require.Error(t, err, badJSON)
+		_, err = env.ra.RequireOrConsume(env.ctx, bad, "", "", "operator", "")
+		require.Error(t, err, badJSON)
+	}
+	var afterCount int
+	require.NoError(t, env.st.DB().QueryRowContext(env.ctx, `SELECT COUNT(*) FROM approvals`).Scan(&afterCount))
+	require.Equal(t, approvalCount, afterCount)
+}
+
 func TestResearchApprovalWorkflowRequestApproveConsumeRejections(t *testing.T) {
 	t.Run("step_up_request_approve_consume_then_replay", func(t *testing.T) {
 		env := newResearchApprovalsTestEnv(t)

@@ -255,6 +255,108 @@ func TestFuzzCampaignSandboxOutputCollectionBounded(t *testing.T) {
 	require.Equal(t, []string{"/crashes", "/out"}, dirs)
 }
 
+func TestFuzzCampaignStopConcurrentIdempotent(t *testing.T) {
+	env := newFuzzTestEnv(t)
+	asset := env.seedFuzzAsset("fuzz-stop-concurrent", "parser.go", "package fixture\n\nfunc Parse(data []byte) int { return len(data) }\n")
+	harness := env.generateHarness(asset.ID, "Parse", "go_fuzz")
+	campaign := env.startApprovedCampaign(CampaignRequest{
+		EngagementID: env.engID, RunID: "run-stop-concurrent", NodeID: "node-stop-concurrent",
+		TargetSourceID: asset.ID, HarnessArtifactID: harness.ArtifactID, Engine: "go_fuzz",
+	})
+	const workers = 8
+	start := make(chan struct{})
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			errs <- env.svc.StopCampaign(env.ctx, campaign.ID)
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		require.NoError(t, err)
+	}
+	reloaded, err := env.st.GetFuzzCampaign(env.ctx, campaign.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.FuzzCampaignStatusStopped, reloaded.Status)
+	require.Len(t, env.events("fuzz_stopped"), 1, "concurrent stops must emit exactly one fuzz_stopped event")
+	require.NoError(t, env.svc.StopCampaign(env.ctx, campaign.ID))
+	require.Len(t, env.events("fuzz_stopped"), 1)
+}
+
+func TestFuzzCampaignStartEventCompensation(t *testing.T) {
+	env := newFuzzTestEnv(t)
+	require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+		EngagementID: env.engID, ApprovalMode: domain.ApprovalModeRiskBased,
+		CapsJSON:          `{"max_actions":5}`,
+		CampaignRulesJSON: `[{"id":"auto-fuzz","action_class":"fuzz_run","decision":"auto_allow"}]`,
+		UpdatedAt:         env.base.now,
+	}))
+	asset := env.seedFuzzAsset("fuzz-event-fail", "parser.go", "package fixture\n\nfunc Parse(data []byte) int { return len(data) }\n")
+	harness := env.generateHarness(asset.ID, "Parse", "go_fuzz")
+	_, err := env.st.DB().ExecContext(env.ctx,
+		`CREATE TRIGGER fail_fuzz_started BEFORE INSERT ON events WHEN NEW.kind='fuzz_started' BEGIN SELECT RAISE(ABORT, 'fuzz_started fail'); END;`)
+	require.NoError(t, err)
+	req := CampaignRequest{
+		EngagementID: env.engID, RunID: "run-event-fail", NodeID: "node-event-fail",
+		TargetSourceID: asset.ID, HarnessArtifactID: harness.ArtifactID, Engine: "go_fuzz",
+	}
+	campaign, err := env.svc.StartCampaign(env.ctx, req)
+	require.Nil(t, campaign)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "fuzz_started")
+	require.Equal(t, 0, env.countRows("fuzz_campaigns"), "failed fuzz_started append must roll back the campaign row")
+	require.Equal(t, 0, env.actionsUsed("run-event-fail"), "failed fuzz_started append must release the actions cap")
+	require.Equal(t, 0, env.countRows("approvals"))
+	require.Empty(t, env.runner.requests())
+
+	_, err = env.st.DB().ExecContext(env.ctx, `DROP TRIGGER fail_fuzz_started`)
+	require.NoError(t, err)
+	started, err := env.svc.StartCampaign(env.ctx, req)
+	require.NoError(t, err)
+	require.NotNil(t, started)
+	require.Equal(t, 1, env.countRows("fuzz_campaigns"))
+	require.Equal(t, 1, env.actionsUsed("run-event-fail"))
+}
+
+func TestFuzzCampaignCorpusArtifactRejected(t *testing.T) {
+	env := newFuzzTestEnv(t)
+	asset := env.seedFuzzAsset("fuzz-corpus-artifact", "parser.go", "package fixture\n\nfunc Parse(data []byte) int { return len(data) }\n")
+	harness := env.generateHarness(asset.ID, "Parse", "go_fuzz")
+	corpus, err := env.arts.Put(env.ctx, "", "fuzz_corpus:seed", domain.ArtifactUntrusted, "application/x-tar", []byte("CORPUS-BYTES"))
+	require.NoError(t, err)
+	req := CampaignRequest{
+		EngagementID: env.engID, RunID: "run-corpus", NodeID: "node-corpus",
+		TargetSourceID: asset.ID, HarnessArtifactID: harness.ArtifactID, Engine: "go_fuzz",
+		CorpusArtifactID: corpus.ID,
+	}
+	campaign, err := env.svc.StartCampaign(env.ctx, req)
+	require.Nil(t, campaign)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "corpus_artifact_id")
+	require.Contains(t, err.Error(), "not supported")
+	require.Equal(t, 0, env.countRows("fuzz_campaigns"))
+	require.Equal(t, 0, env.countRows("approvals"))
+	require.Zero(t, env.actionsUsed("run-corpus"))
+	require.Empty(t, env.runner.probes())
+	require.Empty(t, env.runner.requests())
+
+	// Missing corpus artifacts still fail clearly before any side effect.
+	missingReq := req
+	missingReq.CorpusArtifactID = "missing-corpus"
+	campaign, err = env.svc.StartCampaign(env.ctx, missingReq)
+	require.Nil(t, campaign)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "corpus artifact unavailable")
+	require.Equal(t, 0, env.countRows("fuzz_campaigns"))
+	require.Zero(t, env.actionsUsed("run-corpus"))
+}
+
 func TestFuzzCampaignBudgetNoLLMAndArtifacts(t *testing.T) {
 	t.Run("clamped_budget_approval_caps_and_redacted_artifacts_no_llm", func(t *testing.T) {
 		env := newFuzzTestEnv(t)

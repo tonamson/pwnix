@@ -3,6 +3,7 @@ package research
 import (
 	"context"
 	"crypto/subtle"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -210,7 +211,14 @@ func normalizeResearchApprovalJSON(raw string, redactor *vault.Redactor) (string
 	if redactor != nil {
 		trimmed = redactor.RedactString(trimmed)
 	}
-	return trimmed, nil
+	canonical, err := policy.CanonicalApprovalJSON(json.RawMessage(trimmed))
+	if err != nil {
+		return "", fmt.Errorf("research: approval JSON field is invalid JSON: %w", err)
+	}
+	if len(canonical) == 0 || len(canonical) > MaxResearchActionTextBytes {
+		return "", errors.New("research: approval JSON field exceeds size limit")
+	}
+	return string(canonical), nil
 }
 
 func validateResearchActionField(name, value string, required bool) error {

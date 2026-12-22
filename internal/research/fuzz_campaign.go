@@ -62,7 +62,9 @@ type CampaignRequest struct {
 	Budget            Budget `json:"budget"`
 	ApprovalID        string `json:"approval_id"`
 	ApprovalHash      string `json:"approval_hash"`
-	CorpusArtifactID  string `json:"corpus_artifact_id"`
+	// CorpusArtifactID is accepted by the strict JSON schema but non-empty
+	// values fail closed until bounded corpus staging is supported.
+	CorpusArtifactID string `json:"corpus_artifact_id"`
 }
 
 // FuzzService manages approval-gated, budgeted fuzz campaigns executed only in
@@ -411,6 +413,7 @@ func (s *FuzzService) StartCampaign(ctx context.Context, req CampaignRequest) (*
 		if rec, getErr := s.Store.GetArtifact(ctx, corpusArtifactID); getErr != nil || rec == nil {
 			return nil, fmt.Errorf("research: corpus artifact unavailable: %w", getErr)
 		}
+		return nil, fmt.Errorf("%w: campaign corpus_artifact_id staging is not supported; omit corpus_artifact_id", ErrHarnessInvalid)
 	}
 	imageRef, err := s.requireFuzzToolAvailable(ctx, strings.TrimSpace(req.EngagementID), strings.TrimSpace(req.RunID), engine, loaded.Language, false)
 	if err != nil {
@@ -484,7 +487,18 @@ func (s *FuzzService) StartCampaign(ctx context.Context, req CampaignRequest) (*
 		Engine: string(engine), Status: string(domain.FuzzCampaignStatusQueued), Budget: budget,
 	}
 	if err := s.appendFuzzEvent(ctx, "fuzz_started", started, started.RunID, campaign.NodeID); err != nil {
-		return nil, err
+		// Compensate the just-created campaign row and the consumed actions cap
+		// so a failed audit event does not leave a half-started campaign.
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		compensationErrs := []error{err}
+		if _, delErr := s.Store.DB().ExecContext(cleanupCtx, `DELETE FROM fuzz_campaigns WHERE id=?`, plannedID); delErr != nil {
+			compensationErrs = append(compensationErrs, fmt.Errorf("research: rollback fuzz campaign row: %w", delErr))
+		}
+		if releaseErr := s.Store.ReleaseCapCounter(cleanupCtx, campaign.EngagementID, strings.TrimSpace(req.RunID), domain.CapMetricActions, 1, s.nowUTC()); releaseErr != nil {
+			compensationErrs = append(compensationErrs, fmt.Errorf("research: release fuzz campaign actions cap: %w", releaseErr))
+		}
+		return nil, errors.Join(compensationErrs...)
 	}
 	return s.Store.GetFuzzCampaign(ctx, plannedID)
 }
@@ -1158,11 +1172,27 @@ func (s *FuzzService) StopCampaign(ctx context.Context, campaignID string) error
 		return fmt.Errorf("%w: fuzz campaign is %s", store.ErrConflict, campaign.Status)
 	}
 	now := s.nowUTC()
-	campaign.Status = domain.FuzzCampaignStatusStopped
-	campaign.EndedAt = &now
-	campaign.UpdatedAt = now
-	if err := s.Store.UpdateFuzzCampaign(ctx, *campaign); err != nil {
+	res, err := s.Store.DB().ExecContext(ctx,
+		`UPDATE fuzz_campaigns SET status=?, ended_at=?, updated_at=? WHERE id=? AND status IN (?, ?)`,
+		string(domain.FuzzCampaignStatusStopped), now.Format("2006-01-02T15:04:05.000000000Z"),
+		now.Format("2006-01-02T15:04:05.000000000Z"), campaign.ID,
+		string(domain.FuzzCampaignStatusQueued), string(domain.FuzzCampaignStatusRunning))
+	if err != nil {
 		return err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		current, getErr := s.Store.GetFuzzCampaign(ctx, campaign.ID)
+		if getErr != nil {
+			return getErr
+		}
+		if current.Status == domain.FuzzCampaignStatusStopped {
+			return nil
+		}
+		return fmt.Errorf("%w: fuzz campaign is %s", store.ErrConflict, current.Status)
 	}
 	runID := s.campaignRunID(ctx, campaign)
 	payload := fuzzStoppedEventPayload{
