@@ -264,15 +264,22 @@ func TestListAvailableToolsExecutionFilteringScopeAndNoSecrets(t *testing.T) {
 		require.True(t, found)
 	})
 
-	t.Run("reporter and curator get only their own safe catalog read tool", func(t *testing.T) {
+	t.Run("reporter and curator get only their own safe read tools", func(t *testing.T) {
+		expected := map[string][]string{
+			agents.RoleReporter: {ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus},
+			agents.RoleCurator:  {ToolListAvailableTools},
+		}
 		for _, role := range []string{agents.RoleReporter, agents.RoleCurator} {
 			output, ok := callListAvailableTools(t, h, role, `{"engagement_id":"eng-1"}`)
 			require.True(t, ok, role+": "+output)
 			payload := decodeListAvailableTools(t, output)
 			require.Equal(t, role, payload.Role)
-			require.Len(t, payload.Tools, 1, role)
-			require.Equal(t, ToolListAvailableTools, payload.Tools[0].Name)
-			require.True(t, payload.Tools[0].Available)
+			names := make([]string, 0, len(payload.Tools))
+			for _, entry := range payload.Tools {
+				names = append(names, entry.Name)
+				require.True(t, entry.Available, "%s/%s", role, entry.Name)
+			}
+			require.ElementsMatch(t, expected[role], names, role)
 			require.NotContains(t, output, "catalog-secret-SENTINEL")
 		}
 	})

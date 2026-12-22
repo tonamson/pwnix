@@ -1097,6 +1097,9 @@ func (e *Engine) applyPlan(ctx context.Context, run *domain.Run, planNode *domai
 	if err := agents.ValidatePlan(plan); err != nil {
 		return nil, nil, fmt.Errorf("engine: invalid plan: %w", err)
 	}
+	if err := validatePlanToolIntents(plan); err != nil {
+		return nil, nil, fmt.Errorf("engine: invalid plan: %w", err)
+	}
 	existing, err := e.Store.ListNodesByRun(ctx, run.ID)
 	if err != nil {
 		return nil, nil, fmt.Errorf("engine: list nodes: %w", err)
@@ -1302,6 +1305,9 @@ func (e *Engine) ReplanPending(ctx context.Context, runID string, plan agents.Pl
 		return errors.New("engine: run_id is required")
 	}
 	if err := agents.ValidatePlan(plan); err != nil {
+		return fmt.Errorf("engine: invalid replan: %w", err)
+	}
+	if err := validatePlanToolIntents(plan); err != nil {
 		return fmt.Errorf("engine: invalid replan: %w", err)
 	}
 	if e != nil {

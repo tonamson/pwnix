@@ -559,6 +559,11 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	_ = nonce
 	var outcome agents.ToolCallOutcome
 	outcome.SanitizedArguments = "{}"
+	if operatorOnlyAgentToolDenied(call.Name) {
+		outcome.Status = agents.ToolStatusDenied
+		outcome.Error = "operator-only action is not agent-callable"
+		return outcome, nil
+	}
 	spec, ok := lookupInternalTool(call.Name)
 	if !ok {
 		return outcome, fmt.Errorf("engine: unknown internal tool %q", call.Name)
@@ -645,11 +650,10 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	}
 	now := e.now()
 	var decision policy.Decision
-	if spec.Name == ToolListAvailableTools {
-		// The read-only worker catalog tool is a control-plane read surface
-		// whose own availability must not depend on the engagement pack
-		// allowlist (the catalog output applies that policy per entry). It
-		// still fails closed when the engagement is not authorized.
+	if internalToolIsControlPlaneRead(spec.Name) {
+		// Read-only control-plane view tools (worker catalog and U4 status
+		// reads) must not depend on the engagement pack allowlist; they still
+		// enforce engagement authorization and per-engagement scope in Execute.
 		if !eng.Authorized(now) {
 			decision = policy.Decision{
 				Kind:   policy.DecisionDeny,
@@ -942,6 +946,12 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 	if err := e.guardBoundary(ctx, run.ID, node.ID); err != nil {
 		return outcome, err
 	}
+	if operatorOnlyAgentToolDenied(call.Name) {
+		outcome.Status = agents.ToolStatusDenied
+		outcome.Error = "operator-only action is not agent-callable"
+		outcome.SanitizedArguments = "{}"
+		return outcome, nil
+	}
 	if err := e.validateSpecialistToolCall(ctx, run, node, call); err != nil {
 		return e.denySpecialistRoleTool(ctx, run, node, call.Name, err)
 	}
@@ -1060,6 +1070,12 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 	var outcome agents.ToolCallOutcome
 	if err := e.guardBoundary(ctx, run.ID, node.ID); err != nil {
 		return outcome, err
+	}
+	if operatorOnlyAgentToolDenied(call.Name) {
+		outcome.Status = agents.ToolStatusDenied
+		outcome.Error = "operator-only action is not agent-callable"
+		outcome.SanitizedArguments = "{}"
+		return outcome, nil
 	}
 	if err := e.validateSpecialistToolCall(ctx, run, node, call); err != nil {
 		return e.denySpecialistRoleTool(ctx, run, node, call.Name, err)
