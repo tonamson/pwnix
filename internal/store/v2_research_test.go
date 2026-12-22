@@ -541,7 +541,7 @@ func TestPatchFTSProvenanceTrustAndMigrationRoundTrip(t *testing.T) {
 	require.Equal(t, 1, kept)
 
 	require.NoError(t, goose.UpContext(ctx, db, "migrations"))
-	require.Equal(t, int64(migNum), assistantMigrationVersion(t, db))
+	require.Equal(t, embeddedLatestMigrationVersion(t), assistantMigrationVersion(t, db))
 	require.True(t, objectExists(t, db, "table", "kb_patches_fts"))
 	require.True(t, objectExists(t, db, "trigger", "kb_patches_ai"))
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM kb_ttps WHERE id='ttp-u5-keep'`).Scan(&kept))

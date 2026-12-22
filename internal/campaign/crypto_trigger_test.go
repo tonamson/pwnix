@@ -285,11 +285,12 @@ func TestMilestoneNoNewNotifierTable(t *testing.T) {
 	}
 	require.NoError(t, rows.Err())
 	require.Equal(t, []string{"campaign_triggers"}, triggerTables)
-	require.Empty(t, notifierTables)
+	// V2 U8 Task 1 adds the encrypted channel config and delivery ledger
+	// tables; no other notifier tables may be introduced by the trigger path.
+	require.Equal(t, []string{"notification_channels", "notification_deliveries"}, notifierTables)
 
 	// Migration table names likewise add no notifier/trigger table beyond V3
-	// campaign_triggers (or a future U8 notification table with an expected
-	// notifier name only if explicitly present; this baseline has none).
+	// campaign_triggers and the explicit V2 U8 notification tables.
 	files, err := filepath.Glob("../store/migrations/*.sql")
 	require.NoError(t, err)
 	require.NotEmpty(t, files)
@@ -297,14 +298,30 @@ func TestMilestoneNoNewNotifierTable(t *testing.T) {
 		data, err := os.ReadFile(file)
 		require.NoError(t, err)
 		for _, line := range strings.Split(string(data), "\n") {
-			lower := strings.ToLower(line)
-			if !strings.Contains(lower, "create table") {
+			fields := strings.Fields(strings.ToLower(strings.TrimSpace(line)))
+			tableName := ""
+			for i := 0; i+1 < len(fields); i++ {
+				if fields[i] != "create" || fields[i+1] != "table" {
+					continue
+				}
+				j := i + 2
+				if j+2 < len(fields) && fields[j] == "if" && fields[j+1] == "not" && fields[j+2] == "exists" {
+					j += 3
+				}
+				if j < len(fields) {
+					tableName = strings.Trim(fields[j], "(\"`;")
+				}
+				break
+			}
+			if tableName == "" {
 				continue
 			}
-			if strings.Contains(lower, "notif") {
+			if strings.Contains(tableName, "notif") &&
+				tableName != "notification_channels" &&
+				tableName != "notification_deliveries" {
 				t.Fatalf("%s creates unexpected notification table: %s", filepath.Base(file), strings.TrimSpace(line))
 			}
-			if strings.Contains(lower, "trigger") && !strings.Contains(lower, "campaign_triggers") {
+			if strings.Contains(tableName, "trigger") && tableName != "campaign_triggers" {
 				t.Fatalf("%s creates unexpected trigger table: %s", filepath.Base(file), strings.TrimSpace(line))
 			}
 		}
