@@ -11,6 +11,7 @@ import (
 
 	"pwnix/internal/agents"
 	"pwnix/internal/domain"
+	"pwnix/internal/operatorsurface"
 	"pwnix/internal/policy"
 	"pwnix/internal/researchtools"
 	"pwnix/internal/store"
@@ -340,6 +341,7 @@ var matrixWorkerRoles = map[string]bool{
 	agents.RoleVerifier:              true,
 	agents.RoleLabReplay:             true,
 	agents.RoleREAAnalyst:            true,
+	agents.RoleReporter:              true,
 	researchtools.RoleCodeAnalyst:    true,
 	researchtools.RoleVulnResearcher: true,
 	researchtools.RoleExploitDev:     true,
@@ -360,7 +362,7 @@ func plannerSelectableFor(roles []string, risk, approvalClass string, operatorOn
 		return false
 	}
 	switch source {
-	case ToolSourceSupervisor, ToolSourceAssistant, ToolSourceU4, ToolSourceU8:
+	case ToolSourceSupervisor, ToolSourceAssistant, ToolSourceU8:
 		return false
 	}
 	if !rolesContainAnyWorkerRole(roles) {
@@ -370,7 +372,7 @@ func plannerSelectableFor(roles []string, risk, approvalClass string, operatorOn
 	if normalizedRisk != "low" && normalizedRisk != "medium" {
 		return false
 	}
-	if policy.IsDangerousApprovalClass(approvalClass) {
+	if approvalClass == "operator_confirmation" || policy.IsDangerousApprovalClass(approvalClass) {
 		return false
 	}
 	return true
@@ -496,7 +498,7 @@ func (internalSource) Entries(_ context.Context, _ *store.Store, eng *domain.Eng
 	specs := ListInternalTools("")
 	out := make([]ToolMatrixEntry, 0, len(specs))
 	for _, spec := range specs {
-		if isV5MatrixToolName(spec.Name) || isV4MatrixToolName(spec.Name) || isU5MatrixToolName(spec.Name) || isU3MatrixToolName(spec.Name) {
+		if isV5MatrixToolName(spec.Name) || isV4MatrixToolName(spec.Name) || isU5MatrixToolName(spec.Name) || isU3MatrixToolName(spec.Name) || isU4MatrixToolName(spec.Name) {
 			continue
 		}
 		out = append(out, buildInternalMatrixEntry(spec, ToolSourceInternal, eng, pol, now))
@@ -523,11 +525,20 @@ type u4Source struct{}
 
 func (u4Source) Source() ToolSource { return ToolSourceU4 }
 
-func (u4Source) Entries(context.Context, *store.Store, *domain.Engagement, domain.EngagementPolicy, string, time.Time) ([]ToolMatrixEntry, error) {
-	// U4 report/PoC surfaces reuse the existing manifest (poc_runner),
-	// supervisor (request_report) and assistant (propose_request_report)
-	// entries. No separate U4 agent tool registration exists on this base.
-	return nil, nil
+func (u4Source) Entries(_ context.Context, _ *store.Store, eng *domain.Engagement, pol domain.EngagementPolicy, _ string, now time.Time) ([]ToolMatrixEntry, error) {
+	// U4 report/PoC existing surfaces reuse the manifest (poc_runner),
+	// supervisor (request_report), assistant (propose_request_report) and
+	// workflow node (report_render, not a tool) entries. The safe worker read
+	// tools are registered internally and emitted here so the U4 source owns
+	// their concrete matrix entries without duplicating the internal source.
+	var out []ToolMatrixEntry
+	for _, spec := range ListInternalTools("") {
+		if !isU4MatrixToolName(spec.Name) {
+			continue
+		}
+		out = append(out, buildInternalMatrixEntry(spec, ToolSourceU4, eng, pol, now))
+	}
+	return out, nil
 }
 
 type u5Source struct{}
@@ -694,7 +705,7 @@ func buildInternalMatrixEntry(spec InternalToolSpec, source ToolSource, eng *dom
 		entry.UnavailableReason = "policy metadata requires invocation arguments"
 		return entry
 	}
-	if spec.Name == ToolListAvailableTools || spec.Name == agents.ToolRunPlaybook {
+	if internalToolIsControlPlaneRead(spec.Name) || spec.Name == agents.ToolRunPlaybook {
 		entry.Available, entry.UnavailableReason = matrixEngagementAvailability(eng, now)
 		return entry
 	}
@@ -702,12 +713,29 @@ func buildInternalMatrixEntry(spec InternalToolSpec, source ToolSource, eng *dom
 	return entry
 }
 
-// internalToolMatrixOperatorOnly is intentionally conservative: all tools
-// currently registered in the shared internal registry are agent-callable for
-// their allowed roles. Operator-only approval/confirmation/settings/waiver
-// actions are HTTP API operations with no internal tool spec and are never
-// emitted as hidden tools. H5 adds the declarative operator-only audit.
-func internalToolMatrixOperatorOnly(string) bool { return false }
+// internalToolMatrixOperatorOnly marks declarative operator-only actions (from
+// the shared operatorsurface.OperatorOnlyMatrix table) fail-closed if a future
+// internal spec were ever registered under one of those names. Existing
+// agent-callable internal tools are not in that table.
+func internalToolMatrixOperatorOnly(name string) bool { return IsOperatorOnlyAction(name) }
+
+func operatorOnlyAgentToolDenied(name string) bool { return IsOperatorOnlyAction(name) }
+
+func internalToolIsControlPlaneRead(name string) bool {
+	switch name {
+	case ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus:
+		return true
+	}
+	return false
+}
+
+func isU4MatrixToolName(name string) bool {
+	switch name {
+	case ToolReportStatus, ToolPOCPackageStatus:
+		return true
+	}
+	return false
+}
 
 func isV4MatrixToolName(name string) bool {
 	switch name {
@@ -910,3 +938,45 @@ func v5CryptoMatrixDeclarations() []v5CryptoDeclaration {
 		},
 	}
 }
+
+// --- declarative operator-only matrix helpers -----------------------------
+
+// OperatorOnlySurface aliases the shared operatorsurface type so callers can
+// use one concrete operator-only matrix without introducing another ToolMatrix
+// type.
+type OperatorOnlySurface = operatorsurface.OperatorOnlySurface
+
+// OperatorOnlyCategory aliases the operatorsurface category type.
+type OperatorOnlyCategory = operatorsurface.OperatorOnlyCategory
+
+const (
+	OperatorOnlyCategoryApprovalDecision        = operatorsurface.OperatorOnlyCategoryApprovalDecision
+	OperatorOnlyCategoryEngagementConfirmation  = operatorsurface.OperatorOnlyCategoryEngagementConfirmation
+	OperatorOnlyCategoryEngagementControl       = operatorsurface.OperatorOnlyCategoryEngagementControl
+	OperatorOnlyCategoryScopeControl            = operatorsurface.OperatorOnlyCategoryScopeControl
+	OperatorOnlyCategoryBriefConfirmation       = operatorsurface.OperatorOnlyCategoryBriefConfirmation
+	OperatorOnlyCategoryPlanConfirmation        = operatorsurface.OperatorOnlyCategoryPlanConfirmation
+	OperatorOnlyCategoryDestinationRegistration = operatorsurface.OperatorOnlyCategoryDestinationRegistration
+	OperatorOnlyCategoryMainnetSettings         = operatorsurface.OperatorOnlyCategoryMainnetSettings
+	OperatorOnlyCategoryWaiver                  = operatorsurface.OperatorOnlyCategoryWaiver
+	OperatorOnlyCategoryProviderAuthSettings    = operatorsurface.OperatorOnlyCategoryProviderAuthSettings
+	OperatorOnlyCategoryRawEvidenceRead         = operatorsurface.OperatorOnlyCategoryRawEvidenceRead
+	OperatorOnlyCategoryOperatorSettings        = operatorsurface.OperatorOnlyCategoryOperatorSettings
+	OperatorOnlyCategoryOperatorAction          = operatorsurface.OperatorOnlyCategoryOperatorAction
+	OperatorOnlyCategoryPOCExecution            = operatorsurface.OperatorOnlyCategoryPOCExecution
+	OperatorOnlyCategoryReportExport            = operatorsurface.OperatorOnlyCategoryReportExport
+)
+
+// OperatorOnlyMatrix returns the declarative operator-only surface matrix
+// (approval decisions, confirmations, destinations/mainnet/settings, waivers,
+// provider/auth/secret settings, raw evidence reads and operator-only actions).
+func OperatorOnlyMatrix() []OperatorOnlySurface { return operatorsurface.OperatorOnlyMatrix() }
+
+// OperatorOnlyAPIRoute resolves an exact operator-only API route declaration.
+func OperatorOnlyAPIRoute(method, path string) (OperatorOnlySurface, bool) {
+	return operatorsurface.OperatorOnlyAPIRoute(method, path)
+}
+
+// IsOperatorOnlyAction reports whether name is a declared operator-only action
+// or alias that must never be exposed as an agent tool or planner-proposable.
+func IsOperatorOnlyAction(name string) bool { return operatorsurface.IsOperatorOnlyAction(name) }

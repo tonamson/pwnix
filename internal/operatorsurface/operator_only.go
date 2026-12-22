@@ -1,0 +1,271 @@
+package operatorsurface
+
+import "strings"
+
+// OperatorOnlyCategory classifies an operator-only surface. These surfaces are
+// never exposed as agent tool specs, never planner-selectable and never
+// proposed as agent actions.
+type OperatorOnlyCategory string
+
+const (
+	OperatorOnlyCategoryApprovalDecision        OperatorOnlyCategory = "approval_decision"
+	OperatorOnlyCategoryEngagementConfirmation  OperatorOnlyCategory = "engagement_confirmation"
+	OperatorOnlyCategoryEngagementControl       OperatorOnlyCategory = "engagement_control"
+	OperatorOnlyCategoryScopeControl            OperatorOnlyCategory = "scope_control"
+	OperatorOnlyCategoryBriefConfirmation       OperatorOnlyCategory = "brief_confirmation"
+	OperatorOnlyCategoryPlanConfirmation        OperatorOnlyCategory = "plan_confirmation"
+	OperatorOnlyCategoryDestinationRegistration OperatorOnlyCategory = "destination_registration"
+	OperatorOnlyCategoryMainnetSettings         OperatorOnlyCategory = "mainnet_settings"
+	OperatorOnlyCategoryWaiver                  OperatorOnlyCategory = "waiver"
+	OperatorOnlyCategoryProviderAuthSettings    OperatorOnlyCategory = "provider_auth_settings"
+	OperatorOnlyCategoryRawEvidenceRead         OperatorOnlyCategory = "raw_evidence_read"
+	OperatorOnlyCategoryOperatorSettings        OperatorOnlyCategory = "operator_settings"
+	OperatorOnlyCategoryOperatorAction          OperatorOnlyCategory = "operator_action"
+	OperatorOnlyCategoryPOCExecution            OperatorOnlyCategory = "poc_execution"
+	OperatorOnlyCategoryReportExport            OperatorOnlyCategory = "report_export"
+)
+
+// OperatorOnlySurface is one declarative operator-only action/API route row.
+// Action (and every alias) must never appear as an agent tool spec name.
+// Method/Path use the exact chi route pattern registered by internal/api.
+type OperatorOnlySurface struct {
+	Action   string               `json:"action"`
+	Category OperatorOnlyCategory `json:"category"`
+	Summary  string               `json:"summary"`
+	Method   string               `json:"method,omitempty"`
+	Path     string               `json:"path,omitempty"`
+	Aliases  []string             `json:"aliases,omitempty"`
+}
+
+var operatorOnlyMatrix = []OperatorOnlySurface{
+	// --- approvals / decisions / confirmations -----------------------------
+	{Action: "create_approval", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator creates or requests a shared approval record", Method: "POST", Path: "/api/v1/approvals"},
+	{Action: "approve_approval", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator approves a shared approval record", Method: "POST", Path: "/api/v1/approvals/{id}/approve", Aliases: []string{"approve_action", "confirm_approval", "confirm_action"}},
+	{Action: "deny_approval", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator denies a shared approval record", Method: "POST", Path: "/api/v1/approvals/{id}/deny", Aliases: []string{"deny_action"}},
+	{Action: "confirm_assistant_action", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator confirms a pending assistant proposal action", Method: "POST", Path: "/api/v1/assistant/actions/{id}/confirm", Aliases: []string{"confirm_assistant_proposal"}},
+	{Action: "reject_assistant_action", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator rejects a pending assistant proposal action", Method: "POST", Path: "/api/v1/assistant/actions/{id}/reject", Aliases: []string{"reject_action", "reject_assistant_proposal"}},
+	{Action: "verify_finding_chain", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator verifies a finding chain", Method: "POST", Path: "/api/v1/chains/{id}/verify", Aliases: []string{"approve_finding_chain"}},
+	{Action: "reject_finding_chain", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator rejects a finding chain", Method: "POST", Path: "/api/v1/chains/{id}/reject"},
+	{Action: "verify_evidence", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator verifies or rejects target evidence", Method: "POST", Path: "/api/v1/evidence/{id}/verify", Aliases: []string{"approve_evidence"}},
+	{Action: "request_crypto_proof_approvals", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator requests tool and impact approvals for a crypto proof", Method: "POST", Path: "/api/v1/crypto-proofs/{proofID}/approvals", Aliases: []string{"request_proof_approvals"}},
+	{Action: "approve_crypto_proof", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator approves a crypto proof transfer", Method: "POST", Path: "/api/v1/crypto-proofs/{proofID}/approve"},
+
+	// --- engagement / scope / brief / plan confirmations -------------------
+	{Action: "create_engagement", Category: OperatorOnlyCategoryEngagementControl, Summary: "Operator creates an engagement", Method: "POST", Path: "/api/v1/engagements", Aliases: []string{"confirm_engagement"}},
+	{Action: "update_engagement", Category: OperatorOnlyCategoryEngagementControl, Summary: "Operator updates engagement metadata", Method: "PUT", Path: "/api/v1/engagements/{id}"},
+	{Action: "delete_engagement", Category: OperatorOnlyCategoryEngagementControl, Summary: "Operator deletes an engagement", Method: "DELETE", Path: "/api/v1/engagements/{id}"},
+	{Action: "activate_engagement", Category: OperatorOnlyCategoryEngagementConfirmation, Summary: "Operator activates an engagement", Method: "POST", Path: "/api/v1/engagements/{id}/activate", Aliases: []string{"confirm_engagement_activation"}},
+	{Action: "archive_engagement", Category: OperatorOnlyCategoryEngagementConfirmation, Summary: "Operator archives an engagement", Method: "POST", Path: "/api/v1/engagements/{id}/archive"},
+	{Action: "create_scope_rule", Category: OperatorOnlyCategoryScopeControl, Summary: "Operator creates a scope rule", Method: "POST", Path: "/api/v1/engagements/{id}/scope-rules", Aliases: []string{"apply_scope"}},
+	{Action: "delete_scope_rule", Category: OperatorOnlyCategoryScopeControl, Summary: "Operator deletes a scope rule", Method: "DELETE", Path: "/api/v1/engagements/{id}/scope-rules/{ruleID}"},
+	{Action: "update_policy", Category: OperatorOnlyCategoryScopeControl, Summary: "Operator updates engagement policy", Method: "PUT", Path: "/api/v1/engagements/{id}/policy", Aliases: []string{"update_engagement_policy"}},
+	{Action: "update_campaign_policy", Category: OperatorOnlyCategoryScopeControl, Summary: "Operator updates campaign policy", Method: "PUT", Path: "/api/v1/engagements/{id}/policy/campaign"},
+	{Action: "authorize_app", Category: OperatorOnlyCategoryEngagementConfirmation, Summary: "Operator authorizes an app target", Method: "POST", Path: "/api/v1/campaigns/{id}/app-authorizations"},
+	{Action: "create_asset", Category: OperatorOnlyCategoryEngagementControl, Summary: "Operator creates a topology asset", Method: "POST", Path: "/api/v1/engagements/{id}/assets"},
+	{Action: "create_segment", Category: OperatorOnlyCategoryEngagementControl, Summary: "Operator creates a network segment", Method: "POST", Path: "/api/v1/engagements/{id}/segments"},
+	{Action: "create_campaign", Category: OperatorOnlyCategoryEngagementControl, Summary: "Operator creates a campaign", Method: "POST", Path: "/api/v1/campaigns"},
+	{Action: "confirm_campaign_brief", Category: OperatorOnlyCategoryBriefConfirmation, Summary: "Operator confirms a campaign brief version", Method: "POST", Path: "/api/v1/campaigns/{id}/briefs/{version}/confirm", Aliases: []string{"confirm_brief", "approve_campaign_brief"}},
+	{Action: "confirm_campaign_plan", Category: OperatorOnlyCategoryPlanConfirmation, Summary: "Operator confirms a campaign plan", Method: "POST", Path: "/api/v1/campaigns/{id}/plans/{plan_id}/confirm", Aliases: []string{"confirm_plan", "approve_campaign_plan"}},
+	{Action: "confirm_campaign_scope_proposal", Category: OperatorOnlyCategoryScopeControl, Summary: "Operator confirms a campaign scope proposal", Method: "POST", Path: "/api/v1/campaigns/{id}/scope-proposals/{proposal_id}/confirm", Aliases: []string{"confirm_scope_proposal", "approve_scope_proposal"}},
+
+	// --- waivers ------------------------------------------------------------
+	{Action: "waive_campaign_report", Category: OperatorOnlyCategoryWaiver, Summary: "Operator waives a campaign report requirement", Method: "POST", Path: "/api/v1/campaigns/{id}/report-waiver", Aliases: []string{"waive_report"}},
+	{Action: "waive_crypto_proof", Category: OperatorOnlyCategoryWaiver, Summary: "Operator waives a crypto proof requirement", Method: "POST", Path: "/api/v1/crypto-proofs/{proofID}/waiver", Aliases: []string{"waive_crypto"}},
+
+	// --- destination registration / mainnet settings ------------------------
+	{Action: "list_crypto_destinations", Category: OperatorOnlyCategoryDestinationRegistration, Summary: "Operator lists registered crypto destinations", Method: "GET", Path: "/api/v1/engagements/{id}/crypto-destinations", Aliases: []string{"list_destinations"}},
+	{Action: "register_crypto_destination", Category: OperatorOnlyCategoryDestinationRegistration, Summary: "Operator registers a crypto destination", Method: "POST", Path: "/api/v1/engagements/{id}/crypto-destinations", Aliases: []string{"register_destination", "create_crypto_destination"}},
+	{Action: "delete_crypto_destination", Category: OperatorOnlyCategoryDestinationRegistration, Summary: "Operator revokes a crypto destination", Method: "DELETE", Path: "/api/v1/engagements/{id}/crypto-destinations", Aliases: []string{"revoke_crypto_destination"}},
+	{Action: "delete_crypto_destination_by_id", Category: OperatorOnlyCategoryDestinationRegistration, Summary: "Operator revokes a crypto destination by id", Method: "DELETE", Path: "/api/v1/engagements/{id}/crypto-destinations/{destID}", Aliases: []string{"revoke_crypto_destination_by_id"}},
+	{Action: "get_crypto_config", Category: OperatorOnlyCategoryMainnetSettings, Summary: "Operator reads engagement crypto/mainnet configuration", Method: "GET", Path: "/api/v1/engagements/{id}/crypto-config", Aliases: []string{"get_mainnet_settings"}},
+	{Action: "update_crypto_config", Category: OperatorOnlyCategoryMainnetSettings, Summary: "Operator updates engagement crypto/mainnet configuration", Method: "PUT", Path: "/api/v1/engagements/{id}/crypto-config", Aliases: []string{"enable_mainnet", "update_mainnet_settings"}},
+	{Action: "get_crypto_settings", Category: OperatorOnlyCategoryMainnetSettings, Summary: "Operator reads global crypto/mainnet settings", Method: "GET", Path: "/api/v1/settings/crypto", Aliases: []string{"get_crypto_global_settings"}},
+	{Action: "update_crypto_settings", Category: OperatorOnlyCategoryMainnetSettings, Summary: "Operator updates global crypto/mainnet settings", Method: "PUT", Path: "/api/v1/settings/crypto", Aliases: []string{"update_crypto_global_settings", "enable_mainnet_global"}},
+
+	// --- crypto proof operator actions --------------------------------------
+	{Action: "create_crypto_proof", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator creates a crypto proof run", Method: "POST", Path: "/api/v1/engagements/{id}/crypto-proofs", Aliases: []string{"create_proof"}},
+	{Action: "preview_crypto_proof", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator previews a crypto sweep", Method: "POST", Path: "/api/v1/crypto-proofs/{proofID}/preview"},
+	{Action: "sign_crypto_proof_preview", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator signs a crypto sweep preview", Method: "POST", Path: "/api/v1/crypto-proofs/{proofID}/preview/sign", Aliases: []string{"sign_preview"}},
+	{Action: "execute_crypto_proof", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator executes a crypto sweep proof", Method: "POST", Path: "/api/v1/crypto-proofs/{proofID}/execute", Aliases: []string{"execute_crypto_sweep"}},
+	{Action: "verify_crypto_proof", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator verifies a crypto proof", Method: "POST", Path: "/api/v1/crypto-proofs/{proofID}/verify", Aliases: []string{"verify_crypto_sweep"}},
+	{Action: "list_crypto_capabilities", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads crypto capability status", Method: "GET", Path: "/api/v1/crypto/capabilities"},
+
+	// --- U4 PoC execution / report export -----------------------------------
+	{Action: "build_poc_package", Category: OperatorOnlyCategoryPOCExecution, Summary: "Operator builds a redacted PoC package", Method: "POST", Path: "/api/v1/pocs/{id}/package", Aliases: []string{"create_poc_package"}},
+	{Action: "submit_poc_replay", Category: OperatorOnlyCategoryPOCExecution, Summary: "Operator submits an approved PoC replay", Method: "POST", Path: "/api/v1/pocs/{id}/replays", Aliases: []string{"execute_poc_replay", "run_poc_replay"}},
+	{Action: "export_report", Category: OperatorOnlyCategoryReportExport, Summary: "Operator exports an approved profile report", Method: "GET", Path: "/api/v1/reports/{id}/export", Aliases: []string{"export_profile_report"}},
+	{Action: "export_run_report", Category: OperatorOnlyCategoryReportExport, Summary: "Operator exports a run report", Method: "GET", Path: "/api/v1/runs/{id}/report/export"},
+	{Action: "export_engagement_report", Category: OperatorOnlyCategoryReportExport, Summary: "Operator exports an engagement report", Method: "GET", Path: "/api/v1/engagements/{id}/report/export"},
+
+	// --- raw evidence reads -------------------------------------------------
+	{Action: "read_raw_evidence", Category: OperatorOnlyCategoryRawEvidenceRead, Summary: "Operator reads raw target evidence bytes", Method: "GET", Path: "/api/v1/evidence/{id}/raw", Aliases: []string{"get_evidence_raw", "read_evidence_raw"}},
+	{Action: "read_raw_artifact", Category: OperatorOnlyCategoryRawEvidenceRead, Summary: "Operator reads raw artifact content", Method: "GET", Path: "/api/v1/artifacts/{id}/content", Aliases: []string{"get_artifact_content"}},
+
+	// --- provider/auth/secret settings --------------------------------------
+	{Action: "bootstrap_auth", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator bootstraps the operator auth token", Method: "POST", Path: "/api/v1/auth/bootstrap", Aliases: []string{"create_operator_token"}},
+	{Action: "create_provider", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator creates a provider profile with secrets", Method: "POST", Path: "/api/v1/providers"},
+	{Action: "update_provider", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator updates a provider profile with secrets", Method: "PUT", Path: "/api/v1/providers/{id}"},
+	{Action: "delete_provider", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator deletes a provider profile", Method: "DELETE", Path: "/api/v1/providers/{id}"},
+	{Action: "test_provider", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator tests provider credentials", Method: "POST", Path: "/api/v1/providers/{id}/test"},
+	{Action: "probe_provider", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator probes provider connectivity", Method: "POST", Path: "/api/v1/providers/{id}/probe"},
+	{Action: "create_credential", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator creates an engagement credential", Method: "POST", Path: "/api/v1/engagements/{id}/credentials"},
+	{Action: "revoke_credential", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator revokes an engagement credential", Method: "POST", Path: "/api/v1/credentials/{id}/revoke"},
+	{Action: "create_cloud_account", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator registers a cloud account", Method: "POST", Path: "/api/v1/engagements/{id}/cloud/accounts"},
+	{Action: "delete_cloud_account", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator deletes a cloud account", Method: "DELETE", Path: "/api/v1/engagements/{id}/cloud/accounts/{accountID}"},
+	{Action: "create_cloud_credential", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator stores a cloud credential", Method: "POST", Path: "/api/v1/engagements/{id}/cloud/credentials"},
+	{Action: "revoke_cloud_credential", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator revokes a cloud credential", Method: "POST", Path: "/api/v1/engagements/{id}/cloud/credentials/{credID}/revoke"},
+
+	// --- V4 platform operator actions ---------------------------------------
+	{Action: "upload_app_artifact", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator uploads an app artifact for REA", Method: "POST", Path: "/api/v1/app-artifacts"},
+	{Action: "create_rea_analysis", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator creates an REA analysis job", Method: "POST", Path: "/api/v1/campaigns/{id}/rea-analyses"},
+	{Action: "create_app_target", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator registers an app target", Method: "POST", Path: "/api/v1/campaigns/{id}/app-targets"},
+	{Action: "register_device", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator registers a mobile device", Method: "POST", Path: "/api/v1/campaigns/{id}/devices"},
+	{Action: "create_platform_lab", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator creates a platform lab", Method: "POST", Path: "/api/v1/campaigns/{id}/labs"},
+	{Action: "create_campaign_lab_source", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator imports a campaign lab source", Method: "POST", Path: "/api/v1/campaigns/{id}/labs/source"},
+	{Action: "promote_campaign_lab_live", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator promotes a campaign lab live", Method: "POST", Path: "/api/v1/campaigns/{id}/labs/{lab_id}/promote", Aliases: []string{"promote_lab_live"}},
+	{Action: "start_platform_lab", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator starts a platform lab", Method: "POST", Path: "/api/v1/campaigns/{id}/labs/{lab_id}/start"},
+	{Action: "stop_platform_lab", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stops a platform lab", Method: "POST", Path: "/api/v1/campaigns/{id}/labs/{lab_id}/stop"},
+	{Action: "replay_platform_lab", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator replays a platform lab", Method: "POST", Path: "/api/v1/campaigns/{id}/labs/{lab_id}/replay"},
+	{Action: "start_mitm_session", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator starts a MITM lab session", Method: "POST", Path: "/api/v1/campaigns/{id}/mitm-sessions"},
+	{Action: "stop_mitm_session", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stops a MITM lab session", Method: "POST", Path: "/api/v1/mitm-sessions/{id}/stop"},
+	{Action: "stop_lab_service", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stops a lab service", Method: "POST", Path: "/api/v1/engagements/{id}/lab/services/{serviceID}/stop"},
+
+	// --- profiles / playbooks / run / findings / loot / sessions ------------
+	{Action: "create_supervisor_thread", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator opens a supervisor thread", Method: "POST", Path: "/api/v1/engagements/{id}/threads"},
+	{Action: "start_playbook_run", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator starts a playbook run", Method: "POST", Path: "/api/v1/engagements/{id}/playbook-runs"},
+	{Action: "set_playbook_enabled", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator enables or disables a playbook", Method: "PUT", Path: "/api/v1/playbooks/{id}/enabled"},
+	{Action: "run_cve_watch", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator triggers CVE watch", Method: "POST", Path: "/api/v1/engagements/{id}/cve-watch/run"},
+	{Action: "create_run", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator creates a run", Method: "POST", Path: "/api/v1/engagements/{id}/runs"},
+	{Action: "pause_run", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator pauses a run", Method: "POST", Path: "/api/v1/runs/{id}/pause"},
+	{Action: "resume_run", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator resumes a run", Method: "POST", Path: "/api/v1/runs/{id}/resume"},
+	{Action: "stop_run", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stops a run", Method: "POST", Path: "/api/v1/runs/{id}/stop"},
+	{Action: "rebuild_run_report", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator rebuilds a run report", Method: "POST", Path: "/api/v1/runs/{id}/report/rebuild"},
+	{Action: "create_finding", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator creates a canonical finding", Method: "POST", Path: "/api/v1/findings"},
+	{Action: "bind_finding_evidence", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator binds evidence to a finding", Method: "POST", Path: "/api/v1/findings/{id}/evidence"},
+	{Action: "create_finding_chain", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator creates a finding chain", Method: "POST", Path: "/api/v1/findings/{id}/chains"},
+	{Action: "create_loot", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stores loot", Method: "POST", Path: "/api/v1/loot"},
+	{Action: "update_loot", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator updates loot", Method: "PUT", Path: "/api/v1/loot/{id}"},
+	{Action: "create_session", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator creates a session", Method: "POST", Path: "/api/v1/sessions"},
+	{Action: "stop_session", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stops a session", Method: "POST", Path: "/api/v1/sessions/{id}/stop"},
+	{Action: "rotate_session", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator rotates a session", Method: "POST", Path: "/api/v1/sessions/{id}/rotate"},
+	{Action: "create_session_action", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator records a session action", Method: "POST", Path: "/api/v1/sessions/{id}/actions"},
+
+	// --- operator settings --------------------------------------------------
+	{Action: "get_rate_limit_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads rate-limit settings", Method: "GET", Path: "/api/v1/settings/rate-limits"},
+	{Action: "update_rate_limit_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates rate-limit settings", Method: "PUT", Path: "/api/v1/settings/rate-limits"},
+	{Action: "get_effective_l3_rate", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads effective L3 rate settings", Method: "GET", Path: "/api/v1/settings/rate-limits/effective-l3"},
+	{Action: "list_rate_limit_rules", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator lists rate-limit rules", Method: "GET", Path: "/api/v1/settings/rate-limits/rules"},
+	{Action: "create_rate_limit_rule", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator creates a rate-limit rule", Method: "POST", Path: "/api/v1/settings/rate-limits/rules"},
+	{Action: "update_rate_limit_rule", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates a rate-limit rule", Method: "PUT", Path: "/api/v1/settings/rate-limits/rules/{id}"},
+	{Action: "delete_rate_limit_rule", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator deletes a rate-limit rule", Method: "DELETE", Path: "/api/v1/settings/rate-limits/rules/{id}"},
+	{Action: "get_cloud_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads cloud settings", Method: "GET", Path: "/api/v1/settings/cloud", Aliases: []string{"get_cloud_global_settings"}},
+	{Action: "update_cloud_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates cloud settings", Method: "PUT", Path: "/api/v1/settings/cloud"},
+	{Action: "get_lab_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads lab settings", Method: "GET", Path: "/api/v1/settings/lab", Aliases: []string{"get_lab_global_settings"}},
+	{Action: "update_lab_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates lab settings", Method: "PUT", Path: "/api/v1/settings/lab"},
+	{Action: "get_intel_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads intel settings", Method: "GET", Path: "/api/v1/settings/cve-research"},
+	{Action: "update_intel_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates intel settings", Method: "PUT", Path: "/api/v1/settings/cve-research"},
+	{Action: "get_curator_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads curator settings", Method: "GET", Path: "/api/v1/settings/cve-research/curator"},
+	{Action: "update_curator_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates curator settings", Method: "PUT", Path: "/api/v1/settings/cve-research/curator"},
+	{Action: "list_intel_providers", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator lists intel provider settings", Method: "GET", Path: "/api/v1/settings/cve-research/providers"},
+	{Action: "create_intel_provider", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator creates an intel provider", Method: "POST", Path: "/api/v1/settings/cve-research/providers"},
+	{Action: "update_intel_provider", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator updates an intel provider", Method: "PUT", Path: "/api/v1/settings/cve-research/providers/{id}"},
+	{Action: "delete_intel_provider", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator deletes an intel provider", Method: "DELETE", Path: "/api/v1/settings/cve-research/providers/{id}"},
+	{Action: "test_intel_provider", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator tests an intel provider", Method: "POST", Path: "/api/v1/settings/cve-research/providers/{id}/test"},
+	{Action: "get_training_capture_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads training capture settings", Method: "GET", Path: "/api/v1/settings/training-capture"},
+	{Action: "update_training_capture_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates training capture settings", Method: "PUT", Path: "/api/v1/settings/training-capture"},
+	{Action: "get_oast_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads OAST settings", Method: "GET", Path: "/api/v1/settings/oast"},
+	{Action: "update_oast_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates OAST settings", Method: "PUT", Path: "/api/v1/settings/oast"},
+	{Action: "list_notification_channels", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator lists notification channels", Method: "GET", Path: "/api/v1/settings/notifications"},
+	{Action: "create_notification_channel", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator creates a notification channel", Method: "POST", Path: "/api/v1/settings/notifications"},
+	{Action: "update_notification_channel", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates a notification channel", Method: "PUT", Path: "/api/v1/settings/notifications/{id}"},
+	{Action: "delete_notification_channel", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator deletes a notification channel", Method: "DELETE", Path: "/api/v1/settings/notifications/{id}"},
+	{Action: "test_notification_channel", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator tests a notification channel", Method: "POST", Path: "/api/v1/settings/notifications/{id}/test"},
+	{Action: "list_notification_deliveries", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator lists notification deliveries", Method: "GET", Path: "/api/v1/settings/notifications/{id}/deliveries"},
+	{Action: "get_distill_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads knowledge distiller settings", Method: "GET", Path: "/api/v1/settings/cve-knowledge-distiller"},
+	{Action: "update_distill_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates knowledge distiller settings", Method: "PUT", Path: "/api/v1/settings/cve-knowledge-distiller"},
+	{Action: "get_auto_verify_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads CVE auto-verify settings", Method: "GET", Path: "/api/v1/settings/cve-auto-verify"},
+	{Action: "update_auto_verify_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates CVE auto-verify settings", Method: "PUT", Path: "/api/v1/settings/cve-auto-verify"},
+	{Action: "get_rea_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads REA settings", Method: "GET", Path: "/api/v1/settings/rea"},
+	{Action: "update_rea_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates REA settings", Method: "PUT", Path: "/api/v1/settings/rea"},
+	{Action: "probe_rea_provider", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator probes an REA provider", Method: "POST", Path: "/api/v1/settings/rea/{provider_id}/probe"},
+	{Action: "list_capabilities", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator lists platform capabilities", Method: "GET", Path: "/api/v1/settings/capabilities"},
+	{Action: "probe_capability", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator probes a platform capability", Method: "POST", Path: "/api/v1/settings/capabilities/{name}/probe"},
+	{Action: "list_tool_profiles", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator lists lazy tool profiles", Method: "GET", Path: "/api/v1/settings/tool-profiles"},
+	{Action: "verify_tool_profile", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator verifies a lazy tool profile", Method: "POST", Path: "/api/v1/settings/tool-profiles/{name}/verify"},
+
+	// --- operator control actions -------------------------------------------
+	{Action: "start_auto_verify_research", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator starts CVE auto-verify research", Method: "POST", Path: "/api/v1/cve-auto-verify/research"},
+	{Action: "start_auto_verify_batch", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator starts a CVE auto-verify batch", Method: "POST", Path: "/api/v1/cve-auto-verify/batch"},
+	{Action: "pause_auto_verify", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator pauses CVE auto-verify", Method: "POST", Path: "/api/v1/cve-auto-verify/pause"},
+	{Action: "resume_auto_verify", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator resumes CVE auto-verify", Method: "POST", Path: "/api/v1/cve-auto-verify/resume"},
+	{Action: "compile_cve_distill", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator compiles a CVE distiller doc", Method: "POST", Path: "/api/v1/cve-distill/compile"},
+	{Action: "batch_cve_distill", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator starts a CVE distiller batch", Method: "POST", Path: "/api/v1/cve-distill/batch"},
+	{Action: "pause_cve_distill", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator pauses CVE distiller", Method: "POST", Path: "/api/v1/cve-distill/pause"},
+	{Action: "resume_cve_distill", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator resumes CVE distiller", Method: "POST", Path: "/api/v1/cve-distill/resume"},
+	{Action: "delete_distill_doc", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator deletes a distiller doc", Method: "DELETE", Path: "/api/v1/cve-distill/docs/{cve_id}"},
+	{Action: "promote_distill_doc", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator promotes a distiller doc", Method: "POST", Path: "/api/v1/cve-distill/docs/{cve_id}/promote"},
+	{Action: "run_curator", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator runs curator", Method: "POST", Path: "/api/v1/curator/run"},
+	{Action: "pause_curator", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator pauses curator", Method: "POST", Path: "/api/v1/curator/pause"},
+	{Action: "resume_curator", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator resumes curator", Method: "POST", Path: "/api/v1/curator/resume"},
+	{Action: "stop_curator", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stops curator", Method: "POST", Path: "/api/v1/curator/stop"},
+	{Action: "rebuild_kb_fts", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator rebuilds KB FTS index", Method: "POST", Path: "/api/v1/kb/rebuild-fts"},
+	{Action: "ingest_kb_pack", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator ingests an offline KB pack", Method: "POST", Path: "/api/v1/kb/packs/ingest"},
+	{Action: "refresh_kb_packs", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator refreshes KB packs", Method: "POST", Path: "/api/v1/kb/packs/refresh"},
+	{Action: "delete_kb_cve", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator deletes a KB CVE", Method: "DELETE", Path: "/api/v1/kb/{cve_id}"},
+	{Action: "reset_iap_fixture", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator resets an IAP fixture", Method: "POST", Path: "/api/v1/iap/fixtures/{id}/reset"},
+}
+
+// OperatorOnlyMatrix returns a deep copy of the declarative operator-only
+// surface matrix. It is intentionally data-only: operator-only surfaces never
+// become ToolMatrix entries or agent tool specs.
+func OperatorOnlyMatrix() []OperatorOnlySurface {
+	out := make([]OperatorOnlySurface, len(operatorOnlyMatrix))
+	for i, surface := range operatorOnlyMatrix {
+		out[i] = surface
+		out[i].Aliases = append([]string(nil), surface.Aliases...)
+	}
+	return out
+}
+
+func normalizeOperatorOnlyPath(path string) string {
+	path = strings.TrimSpace(path)
+	if len(path) > 1 {
+		path = strings.TrimSuffix(path, "/")
+	}
+	return path
+}
+
+// IsOperatorOnlyAction reports whether name is a declared operator-only action
+// or alias. Matching is exact after trimming whitespace.
+func IsOperatorOnlyAction(name string) bool {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return false
+	}
+	for _, surface := range operatorOnlyMatrix {
+		if surface.Action == name {
+			return true
+		}
+		for _, alias := range surface.Aliases {
+			if alias == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// OperatorOnlyAPIRoute returns the declared operator-only surface for an exact
+// HTTP method + chi route pattern. Paths are compared trailing-slash-insensitively.
+func OperatorOnlyAPIRoute(method, path string) (OperatorOnlySurface, bool) {
+	method = strings.ToUpper(strings.TrimSpace(method))
+	path = normalizeOperatorOnlyPath(path)
+	for _, surface := range operatorOnlyMatrix {
+		if surface.Method != "" && surface.Method == method && normalizeOperatorOnlyPath(surface.Path) == path {
+			cp := surface
+			cp.Aliases = append([]string(nil), surface.Aliases...)
+			return cp, true
+		}
+	}
+	return OperatorOnlySurface{}, false
+}
