@@ -1,0 +1,27 @@
+{
+  "name": "u5-patch-pack-fixture",
+  "version": "1.0.0",
+  "license": "MIT",
+  "license_note": "Fixture pack license",
+  "provenance": "{\"source\":\"operator-fixture\",\"note\":\"offline fixture pack\"}",
+  "patches": [
+    {
+      "path": "patches/cve-2024-1001.diff",
+      "cve_id": "CVE-2024-1001",
+      "source": "advisory-fixture",
+      "title": "Fix unsafe strcpy in copy_name",
+      "repo_url": "https://example.org/advisories/CVE-2024-1001",
+      "patch_ref": "commit-cve-2024-1001"
+    },
+    {
+      "path": "patches/cve-2024-1002.diff",
+      "cve_id": "CVE-2024-1002",
+      "source": "advisory-fixture",
+      "title": "Fix command invocation in runCmd",
+      "repo_url": "https://example.org/advisories/CVE-2024-1002",
+      "license": "Apache-2.0",
+      "provenance_json": "{\"advisory\":\"CVE-2024-1002\",\"source\":\"fixture\"}",
+      "patch_ref": "commit-cve-2024-1002"
+    }
+  ]
+}

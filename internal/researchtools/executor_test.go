@@ -17,6 +17,7 @@ import (
 
 	"pwnix/internal/artifacts"
 	"pwnix/internal/domain"
+	"pwnix/internal/policy"
 	"pwnix/internal/research"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
@@ -177,11 +178,11 @@ func decodeToolEnvelope(t *testing.T, output string, maxBytes int) toolEnvelope 
 
 func TestSourceToolSpecsAndValidation(t *testing.T) {
 	specs := AllSpecs()
-	require.Len(t, specs, 7)
+	require.Len(t, specs, 9)
 	names := make([]string, 0, len(specs))
 	wantNames := []string{
-		"source_callgraph", "source_read", "source_routes", "source_sbom",
-		"source_search", "source_secret_scan", "source_symbol",
+		"source_callgraph", "source_diff", "source_patch_variant", "source_read",
+		"source_routes", "source_sbom", "source_search", "source_secret_scan", "source_symbol",
 	}
 	for _, spec := range specs {
 		names = append(names, spec.Name)
@@ -198,7 +199,11 @@ func TestSourceToolSpecsAndValidation(t *testing.T) {
 		require.NoError(t, json.Unmarshal(spec.InputSchema, &schema))
 		require.Equal(t, "object", schema["type"])
 		require.Equal(t, false, schema["additionalProperties"])
-		require.NotEmpty(t, schema["required"])
+		if spec.Name == ToolSourcePatchVariant {
+			require.NotEmpty(t, schema["anyOf"], "patch variant requires at least one selector via anyOf")
+		} else {
+			require.NotEmpty(t, schema["required"])
+		}
 		got, ok := Get(spec.Name)
 		require.True(t, ok)
 		require.Equal(t, spec.Name, got.Name)
@@ -209,20 +214,25 @@ func TestSourceToolSpecsAndValidation(t *testing.T) {
 		require.False(t, spec.AllowsRole("supervisor"))
 	}
 	require.Equal(t, wantNames, names)
-	_, ok := Get("source_diff")
+	_, ok := Get("source_unknown")
 	require.False(t, ok)
 	require.False(t, IsTool("nope"))
 
 	// Valid minimal args canonicalize deterministically.
 	valid := map[string]json.RawMessage{
-		"source_search":      json.RawMessage(`{"asset_id":"asset-1","query":"strcpy","limit":5}`),
-		"source_read":        json.RawMessage(`{"asset_id":"asset-1","path":"go/main.go"}`),
-		"source_symbol":      json.RawMessage(`{"asset_id":"asset-1","name":"GetUser"}`),
-		"source_callgraph":   json.RawMessage(`{"asset_id":"asset-1","symbol":"GetUser","depth":2}`),
-		"source_routes":      json.RawMessage(`{"asset_id":"asset-1"}`),
-		"source_sbom":        json.RawMessage(`{"asset_id":"asset-1"}`),
-		"source_secret_scan": json.RawMessage(`{"asset_id":"asset-1"}`),
+		"source_search":        json.RawMessage(`{"asset_id":"asset-1","query":"strcpy","limit":5}`),
+		"source_read":          json.RawMessage(`{"asset_id":"asset-1","path":"go/main.go"}`),
+		"source_symbol":        json.RawMessage(`{"asset_id":"asset-1","name":"GetUser"}`),
+		"source_callgraph":     json.RawMessage(`{"asset_id":"asset-1","symbol":"GetUser","depth":2}`),
+		"source_routes":        json.RawMessage(`{"asset_id":"asset-1"}`),
+		"source_sbom":          json.RawMessage(`{"asset_id":"asset-1"}`),
+		"source_secret_scan":   json.RawMessage(`{"asset_id":"asset-1"}`),
+		"source_diff":          json.RawMessage(`{"from_source_id":"asset-1","to_source_id":"asset-2","path":"go/main.go"}`),
+		"source_patch_variant": json.RawMessage(`{"patch_id":"patch-1","source_asset_ids":["asset-1"]}`),
 	}
+	cveOnly, err := ValidateArgs("source_patch_variant", json.RawMessage(`{"cve_id":"CVE-2024-9001"}`))
+	require.NoError(t, err)
+	require.Equal(t, `{"cve_id":"CVE-2024-9001"}`, string(cveOnly))
 	for name, raw := range valid {
 		canon, err := ValidateArgs(name, raw)
 		require.NoError(t, err, name)
@@ -256,6 +266,20 @@ func TestSourceToolSpecsAndValidation(t *testing.T) {
 		{"source_routes", `{"asset_id":"a","path":"x"}`},
 		{"source_sbom", `{"asset_id":""}`},
 		{"source_secret_scan", `{"asset_id":"` + strings.Repeat("a", 129) + `"}`},
+		{"source_diff", `{"from_source_id":"a","to_source_id":"b","path":"../escape"}`},
+		{"source_diff", `{"from_source_id":"a","to_source_id":"b","path":"/etc/passwd"}`},
+		{"source_diff", `{"from_source_id":"a","to_source_id":"b","path":"a\b"}`},
+		{"source_diff", `{"from_source_id":"a","to_source_id":"b","path":"x","extra":1}`},
+		{"source_diff", `{"from_source_id":"","to_source_id":"b","path":"x"}`},
+		{"source_diff", `{"from_source_id":"a","to_source_id":"b"}`},
+		{"source_patch_variant", `{}`},
+		{"source_patch_variant", `{"patch_id":"p","cve_id":"CVE-2024-9001"}`},
+		{"source_patch_variant", `{"patch_id":""}`},
+		{"source_patch_variant", `{"cve_id":"not-a-cve"}`},
+		{"source_patch_variant", `{"patch_id":"p","extra":1}`},
+		{"source_patch_variant", `{"patch_id":"p","source_asset_ids":["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u"]}`},
+		{"source_patch_variant", `{"patch_id":"p","source_asset_ids":[1]}`},
+		{"source_patch_variant", `{"patch_id":"p\u0001"}`},
 		{"unknown_tool", `{}`},
 	}
 	for _, tc := range badArgs {
@@ -280,7 +304,7 @@ func TestSourceToolSpecsAndValidation(t *testing.T) {
 	// Role allowlist.
 	for _, role := range []string{"code_analyst", "vuln_researcher", "exploit_dev"} {
 		specs := ToolSpecsForRole(role)
-		require.Len(t, specs, 7, role)
+		require.Len(t, specs, 9, role)
 		gotNames := make([]string, 0, len(specs))
 		for _, s := range specs {
 			gotNames = append(gotNames, s.Name)
@@ -299,12 +323,12 @@ func TestSourceQueryToolsBoundsAndAllowlist(t *testing.T) {
 	// IsInternalTool and unknown tool denial.
 	for _, name := range []string{
 		"source_search", "source_read", "source_symbol", "source_callgraph",
-		"source_routes", "source_sbom", "source_secret_scan",
+		"source_routes", "source_sbom", "source_secret_scan", "source_diff", "source_patch_variant",
 	} {
 		require.True(t, env.exec.IsInternalTool(name), name)
 	}
-	require.False(t, env.exec.IsInternalTool("source_diff"))
-	_, err := env.call("source_diff", "code_analyst", map[string]any{"asset_id": env.assetID})
+	require.False(t, env.exec.IsInternalTool("unknown_tool"))
+	_, err := env.call("unknown_tool", "code_analyst", map[string]any{"asset_id": env.assetID})
 	require.Error(t, err)
 	require.True(t, errors.Is(err, ErrUnknownTool))
 
@@ -555,4 +579,156 @@ func pad3(n int) string {
 func sha256HexStr(s string) string {
 	sum := sha256.Sum256([]byte(s))
 	return hex.EncodeToString(sum[:])
+}
+
+func TestSourceDiffAndPatchVariantToolValidationAndScope(t *testing.T) {
+	env := newToolsEnv(t)
+	clock := func() time.Time { return env.now }
+	require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+		EngagementID: env.engID,
+		ApprovalMode: domain.ApprovalModeRiskBased,
+		CapsJSON:     `{"max_actions":100}`,
+		UpdatedAt:    env.now,
+	}))
+	patches := &research.PatchService{Store: env.st, Artifacts: env.arts, Redactor: vault.NewRedactor(), Now: clock}
+	caps := &research.Caps{
+		Tracker: &policy.CapTracker{Store: env.st, Now: clock},
+		Store:   env.st,
+		Now:     clock,
+	}
+	variants := &research.VariantService{
+		Store: env.st, Source: env.query, Patches: patches, Caps: caps, Now: clock,
+	}
+	env.exec.Patches = patches
+	env.exec.Variant = variants
+	diff, err := os.ReadFile(filepath.Join("..", "research", "testdata", "variant-fixture", "patch.diff"))
+	require.NoError(t, err)
+	patch, err := patches.ImportPatch(env.ctx, research.PatchImport{
+		CVEID: "CVE-2024-9001", Source: "advisory-fixture",
+		Title: "Fix unsafe strcpy in copy_name", License: "MIT",
+		ProvenanceJSON: `{"source":"fixture"}`, Diff: diff,
+	})
+	require.NoError(t, err)
+
+	// Schema rejects extra fields, ambiguous selectors and oversized asset lists.
+	for _, tc := range []struct {
+		tool string
+		raw  string
+	}{
+		{"source_diff", `{"from_source_id":"a","to_source_id":"b","path":"x","extra":1}`},
+		{"source_diff", `{"from_source_id":"a","to_source_id":"b","path":"../x"}`},
+		{"source_patch_variant", `{"patch_id":"p","cve_id":"CVE-2024-9001"}`},
+		{"source_patch_variant", `{}`},
+		{"source_patch_variant", `{"patch_id":"p","extra":true}`},
+		{"source_patch_variant", `{"patch_id":"p","source_asset_ids":["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q","r","s","t","u"]}`},
+	} {
+		_, err := ValidateArgs(tc.tool, json.RawMessage(tc.raw))
+		require.Error(t, err, "%s %s", tc.tool, tc.raw)
+	}
+
+	// Role denial for both new tools.
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"source_patch_variant", map[string]any{"patch_id": patch.ID}},
+		{"source_diff", map[string]any{"from_source_id": env.assetID, "to_source_id": env.assetID, "path": "go/main.go"}},
+	} {
+		_, err := env.call(tc.tool, "supervisor", tc.args)
+		require.ErrorIs(t, err, ErrRoleDenied, tc.tool)
+		_, err = env.call(tc.tool, "poc_verifier", tc.args)
+		require.ErrorIs(t, err, ErrRoleDenied, tc.tool)
+	}
+
+	// Engagement scope denial for explicit source assets and diff sources.
+	require.NoError(t, env.st.CreateSourceAsset(env.ctx, domain.SourceAsset{
+		ID: "asset-other-eng-tool", EngagementID: env.otherEng,
+		Kind: domain.SourceKindArchive, Status: domain.SourceStatusUploaded,
+	}))
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"other engagement asset", map[string]any{"patch_id": patch.ID, "source_asset_ids": []string{"asset-other-eng-tool"}}},
+		{"missing asset", map[string]any{"patch_id": patch.ID, "source_asset_ids": []string{"asset-missing"}}},
+	} {
+		_, err := env.call("source_patch_variant", "code_analyst", tc.args)
+		require.ErrorIs(t, err, ErrScopeDenied, tc.name)
+	}
+	for _, tc := range []struct {
+		name string
+		args map[string]any
+	}{
+		{"from other engagement", map[string]any{"from_source_id": "asset-other-eng-tool", "to_source_id": env.assetID, "path": "go/main.go"}},
+		{"to other engagement", map[string]any{"from_source_id": env.assetID, "to_source_id": "asset-other-eng-tool", "path": "go/main.go"}},
+		{"missing source", map[string]any{"from_source_id": "missing-asset", "to_source_id": env.assetID, "path": "go/main.go"}},
+	} {
+		_, err := env.call("source_diff", "code_analyst", tc.args)
+		require.ErrorIs(t, err, ErrScopeDenied, tc.name)
+	}
+
+	// Execute also rejects extra fields/ambiguous selectors (defense in depth).
+	_, err = env.call("source_patch_variant", "code_analyst", map[string]any{"patch_id": patch.ID, "cve_id": "CVE-2024-9001"})
+	require.Error(t, err)
+	_, err = env.call("source_diff", "code_analyst", map[string]any{
+		"from_source_id": env.assetID, "to_source_id": env.assetID, "path": "go/main.go", "extra": 1,
+	})
+	require.Error(t, err)
+
+	// Configured executor succeeds with patch_id and cve_id selectors.
+	for _, args := range []map[string]any{
+		{"patch_id": patch.ID},
+		{"cve_id": "CVE-2024-9001", "source_asset_ids": []string{env.assetID}},
+	} {
+		res, err := env.call("source_patch_variant", "vuln_researcher", args)
+		require.NoError(t, err)
+		envl := decodeToolEnvelope(t, res.Output, MaxOutputBytes)
+		var vr research.VariantResult
+		require.NoError(t, json.Unmarshal(envl.Data, &vr))
+		require.Equal(t, patch.ID, vr.PatchID)
+		require.Equal(t, "CVE-2024-9001", vr.CVEID)
+		require.NotEmpty(t, vr.Hits)
+		foundHigh := false
+		for _, hit := range vr.Hits {
+			if hit.SourceAssetID == env.assetID && hit.FilePath == "c/copy.c" && hit.Confidence == "high" {
+				foundHigh = true
+			}
+		}
+		require.True(t, foundHigh)
+	}
+
+	// source_patch_variant fails closed when Variant service is not configured.
+	unconfigured := *env.exec
+	unconfigured.Variant = nil
+	raw, err := json.Marshal(map[string]any{"patch_id": patch.ID})
+	require.NoError(t, err)
+	_, err = unconfigured.Execute(env.ctx, Request{
+		ToolName: "source_patch_variant", EngagementID: env.engID, RunID: "run-1", NodeID: "node-1",
+		Role: "code_analyst", Args: raw,
+	})
+	require.Error(t, err)
+
+	// source_diff returns a bounded untrusted diff with secrets redacted.
+	extra := env.extraAsset(research.CloneFile{
+		Path:    "go/secret.go",
+		Content: []byte("package app\n\nvar password = \"ToolDiffSecret123!\"\n"),
+	})
+	res, err := env.call("source_diff", "code_analyst", map[string]any{
+		"from_source_id": env.assetID, "to_source_id": extra.ID, "path": "go/secret.go",
+	})
+	require.NoError(t, err)
+	envl := decodeToolEnvelope(t, res.Output, MaxOutputBytes)
+	var dr research.DiffResult
+	require.NoError(t, json.Unmarshal(envl.Data, &dr))
+	require.Equal(t, env.assetID, dr.FromSourceID)
+	require.Equal(t, extra.ID, dr.ToSourceID)
+	require.Equal(t, "go/secret.go", dr.Path)
+	require.Contains(t, dr.Diff, "+")
+	require.Contains(t, dr.Diff, "secret.go")
+	require.NotContains(t, res.Output, "ToolDiffSecret123!")
+	require.Contains(t, res.Output, "[REDACTED")
+
+	actions, err := env.st.GetCapCounter(env.ctx, env.engID, "run-1", domain.CapMetricActions)
+	require.NoError(t, err)
+	require.Equal(t, 2, actions)
 }

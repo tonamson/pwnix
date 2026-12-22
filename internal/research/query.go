@@ -37,12 +37,6 @@ var (
 	ErrQueryNotConfigured = errors.New("research: query service not configured")
 )
 
-// PatchService and VariantService are forward-declared placeholders so the
-// Task 3 researchtools executor can hold nil-safe references. Task 6 extends
-// these types in patch.go/variant.go with their fields and methods.
-type PatchService struct{}
-type VariantService struct{}
-
 // QueryService is the read-only query surface over an indexed source asset.
 // It is nil-safe/fail-closed and content is always resolved from sanitized
 // file artifacts, never raw source or untrusted HTML.
@@ -638,4 +632,329 @@ func (s *QueryService) SecretFindings(ctx context.Context, assetID string) ([]Ma
 		return out[i].SnippetHash < out[j].SnippetHash
 	})
 	return out, nil
+}
+
+// DiffRequest selects the same relative path across two indexed source
+// assets for a deterministic, redacted, bounded unified diff.
+type DiffRequest struct {
+	FromSourceID string `json:"from_source_id"`
+	ToSourceID   string `json:"to_source_id"`
+	Path         string `json:"path"`
+}
+
+// DiffResult is the bounded untrusted unified diff output.
+type DiffResult struct {
+	FromSourceID string `json:"from_source_id"`
+	ToSourceID   string `json:"to_source_id"`
+	Path         string `json:"path"`
+	Diff         string `json:"diff"`
+	Lines        int    `json:"lines"`
+	Truncated    bool   `json:"truncated"`
+	Trust        string `json:"trust"`
+}
+
+func (s *QueryService) readDiffFile(ctx context.Context, assetID, filePath string) (string, bool, error) {
+	file, err := s.Store.GetSourceFileByPath(ctx, assetID, filePath)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if file == nil {
+		return "", false, nil
+	}
+	if strings.TrimSpace(file.ArtifactID) == "" {
+		return "", false, errors.New("research: source file artifact missing")
+	}
+	data, _, err := s.Artifacts.Read(ctx, file.ArtifactID, domain.MaxSourceContentBytes+1)
+	if err != nil {
+		return "", false, errors.New("research: source file artifact unavailable")
+	}
+	if len(data) > domain.MaxSourceContentBytes {
+		data = data[:domain.MaxSourceContentBytes]
+	}
+	content := strings.ToValidUTF8(string(data), " ")
+	content = redactSourceText(content, file.Path, s.redactor())
+	content = sanitizeQueryPlainText(content)
+	return content, true, nil
+}
+
+type diffLineOp struct {
+	kind byte // ' ', '-', '+'
+	text string
+}
+
+func computeDiffLineOps(oldLines, newLines []string) []diffLineOp {
+	if len(oldLines) == 0 && len(newLines) == 0 {
+		return nil
+	}
+	prefix := 0
+	for prefix < len(oldLines) && prefix < len(newLines) && oldLines[prefix] == newLines[prefix] {
+		prefix++
+	}
+	suffix := 0
+	for suffix < len(oldLines)-prefix && suffix < len(newLines)-prefix &&
+		oldLines[len(oldLines)-1-suffix] == newLines[len(newLines)-1-suffix] {
+		suffix++
+	}
+	ops := make([]diffLineOp, 0, len(oldLines)+len(newLines))
+	for i := 0; i < prefix; i++ {
+		ops = append(ops, diffLineOp{kind: ' ', text: oldLines[i]})
+	}
+	a := oldLines[prefix : len(oldLines)-suffix]
+	b := newLines[prefix : len(newLines)-suffix]
+	const maxDPCells = 250000
+	switch {
+	case len(a) == 0:
+		for _, line := range b {
+			ops = append(ops, diffLineOp{kind: '+', text: line})
+		}
+	case len(b) == 0:
+		for _, line := range a {
+			ops = append(ops, diffLineOp{kind: '-', text: line})
+		}
+	case len(a)*len(b) <= maxDPCells:
+		n, m := len(a), len(b)
+		dp := make([]int, (n+1)*(m+1))
+		at := func(i, j int) int { return i*(m+1) + j }
+		for i := n - 1; i >= 0; i-- {
+			for j := m - 1; j >= 0; j-- {
+				switch {
+				case a[i] == b[j]:
+					dp[at(i, j)] = dp[at(i+1, j+1)] + 1
+				case dp[at(i+1, j)] >= dp[at(i, j+1)]:
+					dp[at(i, j)] = dp[at(i+1, j)]
+				default:
+					dp[at(i, j)] = dp[at(i, j+1)]
+				}
+			}
+		}
+		i, j := 0, 0
+		for i < n && j < m {
+			switch {
+			case a[i] == b[j]:
+				ops = append(ops, diffLineOp{kind: ' ', text: a[i]})
+				i++
+				j++
+			case dp[at(i+1, j)] >= dp[at(i, j+1)]:
+				ops = append(ops, diffLineOp{kind: '-', text: a[i]})
+				i++
+			default:
+				ops = append(ops, diffLineOp{kind: '+', text: b[j]})
+				j++
+			}
+		}
+		for ; i < n; i++ {
+			ops = append(ops, diffLineOp{kind: '-', text: a[i]})
+		}
+		for ; j < m; j++ {
+			ops = append(ops, diffLineOp{kind: '+', text: b[j]})
+		}
+	default:
+		// Bounded fallback for very large rewrites: emit a deterministic
+		// full replacement; output is truncated by the diff bounds.
+		for _, line := range a {
+			ops = append(ops, diffLineOp{kind: '-', text: line})
+		}
+		for _, line := range b {
+			ops = append(ops, diffLineOp{kind: '+', text: line})
+		}
+	}
+	for i := len(oldLines) - suffix; i < len(oldLines); i++ {
+		ops = append(ops, diffLineOp{kind: ' ', text: oldLines[i]})
+	}
+	return ops
+}
+
+func boundDiffOutput(text string, maxBytes, maxLines int) (string, int, bool) {
+	if maxBytes <= 0 {
+		maxBytes = MaxPatchDiffBytes
+	}
+	if maxLines <= 0 {
+		maxLines = MaxPatchDiffLines
+	}
+	if text == "" {
+		return "", 0, false
+	}
+	lineCount := strings.Count(text, "\n")
+	truncated := false
+	if len(text) > maxBytes || lineCount > maxLines {
+		truncated = true
+		var b strings.Builder
+		lines := 0
+		for _, chunk := range strings.SplitAfter(text, "\n") {
+			if chunk == "" {
+				continue
+			}
+			if lines+1 > maxLines || b.Len()+len(chunk) > maxBytes {
+				break
+			}
+			b.WriteString(chunk)
+			lines++
+		}
+		return b.String(), lines, true
+	}
+	return text, lineCount, truncated
+}
+
+func (s *QueryService) buildUnifiedDiff(filePath string, existsFrom, existsTo bool, fromContent, toContent string) (string, int, bool) {
+	if existsFrom && existsTo && fromContent == toContent {
+		return "", 0, false
+	}
+	var oldLines, newLines []string
+	if existsFrom {
+		oldLines = splitSourceLines(fromContent)
+	}
+	if existsTo {
+		newLines = splitSourceLines(toContent)
+	}
+	ops := computeDiffLineOps(oldLines, newLines)
+	if len(ops) == 0 {
+		return "", 0, false
+	}
+	changes := make([]int, 0)
+	for i, op := range ops {
+		if op.kind != ' ' {
+			changes = append(changes, i)
+		}
+	}
+	if len(changes) == 0 {
+		return "", 0, false
+	}
+	oldBefore := make([]int, len(ops)+1)
+	newBefore := make([]int, len(ops)+1)
+	for i, op := range ops {
+		oldBefore[i+1] = oldBefore[i]
+		newBefore[i+1] = newBefore[i]
+		if op.kind == ' ' || op.kind == '-' {
+			oldBefore[i+1]++
+		}
+		if op.kind == ' ' || op.kind == '+' {
+			newBefore[i+1]++
+		}
+	}
+	const contextLines = 3
+	type hunkRange struct{ start, end int }
+	ranges := make([]hunkRange, 0)
+	start := changes[0] - contextLines
+	if start < 0 {
+		start = 0
+	}
+	end := changes[0] + contextLines + 1
+	if end > len(ops) {
+		end = len(ops)
+	}
+	for _, c := range changes[1:] {
+		cs := c - contextLines
+		if cs < 0 {
+			cs = 0
+		}
+		ce := c + contextLines + 1
+		if ce > len(ops) {
+			ce = len(ops)
+		}
+		if cs <= end {
+			if ce > end {
+				end = ce
+			}
+			continue
+		}
+		ranges = append(ranges, hunkRange{start: start, end: end})
+		start, end = cs, ce
+	}
+	ranges = append(ranges, hunkRange{start: start, end: end})
+
+	var b strings.Builder
+	if existsFrom {
+		b.WriteString("--- a/" + filePath + "\n")
+	} else {
+		b.WriteString("--- /dev/null\n")
+	}
+	if existsTo {
+		b.WriteString("+++ b/" + filePath + "\n")
+	} else {
+		b.WriteString("+++ /dev/null\n")
+	}
+	for _, rng := range ranges {
+		oldCount, newCount := 0, 0
+		for _, op := range ops[rng.start:rng.end] {
+			if op.kind == ' ' || op.kind == '-' {
+				oldCount++
+			}
+			if op.kind == ' ' || op.kind == '+' {
+				newCount++
+			}
+		}
+		oldStart := oldBefore[rng.start]
+		if oldCount > 0 {
+			oldStart++
+		}
+		newStart := newBefore[rng.start]
+		if newCount > 0 {
+			newStart++
+		}
+		b.WriteString("@@ -" + itoa(oldStart) + "," + itoa(oldCount) + " +" + itoa(newStart) + "," + itoa(newCount) + " @@\n")
+		for _, op := range ops[rng.start:rng.end] {
+			text := sanitizeQueryPlainText(op.text)
+			b.WriteByte(op.kind)
+			b.WriteString(text)
+			b.WriteByte('\n')
+		}
+	}
+	text := redactSourceText(b.String(), "diff", s.redactor())
+	text = sanitizeQueryPlainText(text)
+	return boundDiffOutput(text, MaxPatchDiffBytes, MaxPatchDiffLines)
+}
+
+// DiffSources computes a deterministic, redacted, bounded unified diff for one
+// relative path across two indexed source assets. Missing files on one side
+// are treated as added/deleted; a file missing on both sides fails closed.
+func (s *QueryService) DiffSources(ctx context.Context, req DiffRequest) (*DiffResult, error) {
+	if err := s.configured(); err != nil {
+		return nil, err
+	}
+	if s.Artifacts == nil {
+		return nil, ErrQueryNotConfigured
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	fromID := strings.TrimSpace(req.FromSourceID)
+	toID := strings.TrimSpace(req.ToSourceID)
+	if fromID == "" || toID == "" {
+		return nil, errors.New("research: from_source_id and to_source_id are required")
+	}
+	if err := domain.ValidateSourcePath(req.Path); err != nil {
+		return nil, fmt.Errorf("research: invalid source path: %w", err)
+	}
+	for _, id := range []string{fromID, toID} {
+		if _, err := s.Store.GetSourceAsset(ctx, id); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				return nil, fmt.Errorf("research: source asset not found: %w", store.ErrNotFound)
+			}
+			return nil, err
+		}
+	}
+	fromContent, fromExists, err := s.readDiffFile(ctx, fromID, req.Path)
+	if err != nil {
+		return nil, err
+	}
+	toContent, toExists, err := s.readDiffFile(ctx, toID, req.Path)
+	if err != nil {
+		return nil, err
+	}
+	if !fromExists && !toExists {
+		return nil, fmt.Errorf("research: source file not found in either source: %w", store.ErrNotFound)
+	}
+	diffText, lines, truncated := s.buildUnifiedDiff(req.Path, fromExists, toExists, fromContent, toContent)
+	return &DiffResult{
+		FromSourceID: fromID,
+		ToSourceID:   toID,
+		Path:         req.Path,
+		Diff:         diffText,
+		Lines:        lines,
+		Truncated:    truncated,
+		Trust:        "untrusted",
+	}, nil
 }

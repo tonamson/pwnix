@@ -615,6 +615,7 @@ var researchConfigEnvKeys = []string{
 	"PWNIX_BUILD_IMAGE_PY",
 	"PWNIX_RESEARCH_BUILD_TIMEOUT",
 	"PWNIX_RESEARCH_SANDBOX_NETWORK",
+	"PWNIX_RESEARCH_PATCH_PACK_DIRS",
 }
 
 func clearResearchConfigEnv(t *testing.T) {
@@ -868,5 +869,38 @@ func TestResearchBuildConfigDefaultsAndValidation(t *testing.T) {
 			require.Error(t, err)
 			require.Contains(t, err.Error(), tc.key)
 		})
+	}
+}
+
+func TestResearchPatchPackDirsConfig(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	clearResearchConfigEnv(t)
+
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Empty(t, cfg.ResearchPatchPackDirs)
+
+	packA := filepath.Join(dir, "patch-packs", "a")
+	packB := filepath.Join(dir, "patch-packs", "b")
+	t.Setenv("PWNIX_RESEARCH_PATCH_PACK_DIRS", " "+packA+" : "+packB+" ")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, []string{packA, packB}, cfg.ResearchPatchPackDirs)
+
+	// Duplicate entries collapse deterministically.
+	t.Setenv("PWNIX_RESEARCH_PATCH_PACK_DIRS", packA+":"+packB+":"+packA)
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, []string{packA, packB}, cfg.ResearchPatchPackDirs)
+
+	for _, bad := range []string{
+		"relative/packs",
+		packA + ":/etc/../packs",
+		"/tmp/pack\tevil",
+	} {
+		t.Setenv("PWNIX_RESEARCH_PATCH_PACK_DIRS", bad)
+		_, err := Load()
+		require.Error(t, err, bad)
 	}
 }

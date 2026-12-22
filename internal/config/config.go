@@ -227,6 +227,10 @@ type Config struct {
 	// or internal-mirror (only with a dedicated verified internal network).
 	// Override with PWNIX_RESEARCH_SANDBOX_NETWORK.
 	ResearchSandboxNetwork string
+	// ResearchPatchPackDirs holds offline read-only patch pack directories
+	// parsed from colon-separated PWNIX_RESEARCH_PATCH_PACK_DIRS (absolute
+	// paths only, no traversal). Empty disables offline patch pack refresh.
+	ResearchPatchPackDirs []string
 }
 
 // DefaultLabSourceMaxBytes is the default expanded lab source archive limit.
@@ -562,6 +566,10 @@ func Load() (Config, error) {
 	if researchSandboxNetworkRaw != "none" && researchSandboxNetworkRaw != "internal-mirror" {
 		return Config{}, fmt.Errorf("PWNIX_RESEARCH_SANDBOX_NETWORK must be none or internal-mirror")
 	}
+	researchPatchPackDirs, err := parseResearchPatchPackDirs(envx.Getenv("PWNIX_RESEARCH_PATCH_PACK_DIRS"))
+	if err != nil {
+		return Config{}, err
+	}
 	return Config{
 		DataDir:                     abs,
 		DBPath:                      filepath.Join(abs, "rt.db"),
@@ -626,7 +634,48 @@ func Load() (Config, error) {
 		BuildImagePY:                buildImagePY,
 		ResearchBuildTimeout:        researchBuildTimeout,
 		ResearchSandboxNetwork:      researchSandboxNetworkRaw,
+		ResearchPatchPackDirs:       researchPatchPackDirs,
 	}, nil
+}
+
+// parseResearchPatchPackDirs parses colon-separated offline patch pack dirs.
+// Empty input disables refresh; each dir must be absolute with no control
+// characters or traversal segments. Duplicates are removed preserving order.
+func parseResearchPatchPackDirs(raw string) ([]string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	seen := map[string]struct{}{}
+	out := []string{}
+	for _, part := range strings.Split(raw, ":") {
+		dir := strings.TrimSpace(part)
+		if dir == "" {
+			continue
+		}
+		for _, r := range dir {
+			if r == 0 || r == 0x7f || r < 0x20 {
+				return nil, fmt.Errorf("PWNIX_RESEARCH_PATCH_PACK_DIRS must not contain control characters")
+			}
+		}
+		if !filepath.IsAbs(dir) {
+			return nil, fmt.Errorf("PWNIX_RESEARCH_PATCH_PACK_DIRS entries must be absolute paths")
+		}
+		for _, seg := range strings.Split(filepath.ToSlash(dir), "/") {
+			if seg == ".." {
+				return nil, fmt.Errorf("PWNIX_RESEARCH_PATCH_PACK_DIRS must not contain traversal segments")
+			}
+		}
+		clean := filepath.Clean(dir)
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
 }
 
 // Research source ingestion configuration defaults and strict bounds.
