@@ -583,7 +583,7 @@ func normalizeTargetCandidate(raw string) string {
 
 func (e *Engine) denySpecialistRoleTool(ctx context.Context, run *domain.Run, node *domain.Node, toolName string, cause error) (agents.ToolCallOutcome, error) {
 	var outcome agents.ToolCallOutcome
-	reason := cause.Error()
+	reason := redactOutcomeText(e.effectiveRedactor(), cause.Error())
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_denied", domain.EventActorSystem, "", map[string]any{
 		"node_id":   node.ID,
 		"tool_name": toolName,

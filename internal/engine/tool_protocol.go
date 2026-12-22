@@ -162,8 +162,10 @@ func redactOutcomeText(red *vault.Redactor, raw string) string {
 }
 
 // NormalizeToolOutcome applies the result protocol (trust marker, structured
-// error classification, secret redaction, bounded fields) without changing
-// the authoritative status.
+// error classification, exact/static secret redaction, and bounded Error/
+// Hint/Output fields) without changing the authoritative status. It never
+// dereferences storage: when Artifacts is unavailable, oversized fields are
+// bounded and marked Truncated=true with no artifact_refs (nil-safe).
 func NormalizeToolOutcome(outcome *agents.ToolCallOutcome, redactor *vault.Redactor) {
 	if outcome == nil {
 		return
@@ -171,6 +173,7 @@ func NormalizeToolOutcome(outcome *agents.ToolCallOutcome, redactor *vault.Redac
 	outcome.Trust = ToolResultTrustUntrusted
 	outcome.Error = redactOutcomeText(redactor, outcome.Error)
 	outcome.Hint = redactOutcomeText(redactor, outcome.Hint)
+	outcome.Output = redactFullToolText(outcome.Output, redactor)
 	if outcome.Status == agents.ToolStatusNeedsApproval {
 		outcome.ApprovalRequired = true
 		if outcome.ErrorCode == "" {
@@ -194,23 +197,66 @@ func NormalizeToolOutcome(outcome *agents.ToolCallOutcome, redactor *vault.Redac
 		outcome.Hint = hint
 		outcome.Retryable = outcome.Retryable || retryable
 	}
-	outcome.ErrorCode = redactOutcomeText(redactor, outcome.ErrorCode)
+	outcome.ErrorCode = truncateRunes(redactOutcomeText(redactor, outcome.ErrorCode), 256)
+	// Final defense-in-depth bounds. Artifact-backed finalization runs before
+	// this for execution paths; direct Normalize callers get bounded fields
+	// with Truncated=true and no artifact refs when storage is unavailable.
+	if capped, truncated, _ := boundToolOutput(outcome.Output, DefaultToolResultMaxBytes, redactor); truncated {
+		outcome.Output = capped
+		outcome.Truncated = true
+	} else {
+		outcome.Output = capped
+	}
+	if capped, truncated, _ := boundToolOutput(outcome.Error, DefaultToolResultMaxBytes, redactor); truncated {
+		outcome.Error = capped
+		outcome.Truncated = true
+	} else {
+		outcome.Error = capped
+	}
+	if capped, truncated, _ := boundToolOutput(outcome.Hint, DefaultToolResultMaxBytes, redactor); truncated {
+		outcome.Hint = capped
+		outcome.Truncated = true
+	} else {
+		outcome.Hint = capped
+	}
 	outcome.ArtifactRefs = mergeUniqueRefs(outcome.ArtifactRefs, outcome.ArtifactIDs)
 	outcome.EvidenceRefs = mergeUniqueRefs(outcome.EvidenceRefs)
 }
 
-func boundToolOutput(raw string, maxBytes int) (capped string, truncated bool, redactedFull string) {
+func redactFullToolText(raw string, redactor *vault.Redactor) string {
+	if raw == "" {
+		return ""
+	}
+	// First apply the static JSON-aware redactor without truncation, then
+	// apply exact operator/vault secrets (idempotent markers preserved).
+	out := inteltools.RedactAndCap(raw, len(raw)*4+1024)
+	if redactor != nil {
+		out = redactor.RedactString(out)
+	}
+	return out
+}
+
+func boundToolOutput(raw string, maxBytes int, redactor *vault.Redactor) (capped string, truncated bool, redactedFull string) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultToolResultMaxBytes
 	}
 	if raw == "" {
 		return "", false, ""
 	}
-	redactedFull = inteltools.RedactAndCap(raw, len(raw)*4+1024)
+	redactedFull = redactFullToolText(raw, redactor)
 	if len(redactedFull) <= maxBytes {
 		return redactedFull, false, redactedFull
 	}
-	return inteltools.RedactAndCap(redactedFull, maxBytes), true, redactedFull
+	capped = inteltools.RedactAndCap(redactedFull, maxBytes)
+	if redactor != nil {
+		capped = redactor.RedactString(capped)
+	}
+	if len(capped) > maxBytes {
+		// Extremely defensive; redaction markers are protected and should not
+		// expand past the cap, but keep the byte bound absolute.
+		capped = inteltools.RedactAndCap(capped, maxBytes)
+	}
+	return capped, true, redactedFull
 }
 
 func toolOutputMediaType(output string) string {
@@ -220,25 +266,86 @@ func toolOutputMediaType(output string) string {
 	return "text/plain; charset=utf-8"
 }
 
+func prependUniqueArtifactID(ids []string, id string) []string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ids
+	}
+	out := []string{id}
+	for _, existing := range ids {
+		existing = strings.TrimSpace(existing)
+		if existing != "" && existing != id {
+			out = append(out, existing)
+		}
+	}
+	return out
+}
+
+// finalizeToolResultProtocol is the single bounded/redacted/artifact-backed
+// finalization for all internal and manifest tool outcomes (success, failure,
+// denied, approval and cancellation). Oversized Output/Error/Hint fields are
+// redacted, capped at DefaultToolResultMaxBytes and their full redacted values
+// are stored as untrusted artifacts when Engine.Artifacts is configured. When
+// Artifacts is nil the fields remain bounded and Truncated=true with no
+// artifact_refs (nil-safe fail-closed without storage).
+func (e *Engine) finalizeToolResultProtocol(ctx context.Context, runID, toolName string, outcome *agents.ToolCallOutcome) error {
+	if outcome == nil {
+		return nil
+	}
+	redactor := e.effectiveRedactor()
+	outcome.Trust = ToolResultTrustUntrusted
+	type artifactContent struct {
+		full string
+	}
+	var artifactsToStore []artifactContent
+	if capped, truncated, full := boundToolOutput(outcome.Output, DefaultToolResultMaxBytes, redactor); truncated {
+		outcome.Output = capped
+		outcome.Truncated = true
+		artifactsToStore = append(artifactsToStore, artifactContent{full: full})
+	} else {
+		outcome.Output = capped
+	}
+	if capped, truncated, full := boundToolOutput(outcome.Error, DefaultToolResultMaxBytes, redactor); truncated {
+		outcome.Error = capped
+		outcome.Truncated = true
+		artifactsToStore = append(artifactsToStore, artifactContent{full: full})
+	} else {
+		outcome.Error = capped
+	}
+	if capped, truncated, full := boundToolOutput(outcome.Hint, DefaultToolResultMaxBytes, redactor); truncated {
+		outcome.Hint = capped
+		outcome.Truncated = true
+		artifactsToStore = append(artifactsToStore, artifactContent{full: full})
+	} else {
+		outcome.Hint = capped
+	}
+	var storeErr error
+	for _, content := range artifactsToStore {
+		if e == nil || e.Artifacts == nil {
+			continue
+		}
+		art, err := e.Artifacts.Put(ctx, runID, "tool_result:"+toolName, domain.ArtifactUntrusted, toolOutputMediaType(content.full), []byte(content.full))
+		if err != nil {
+			storeErr = fmt.Errorf("engine: store truncated tool result artifact: %w", err)
+			break
+		}
+		if art != nil && art.ID != "" {
+			outcome.ArtifactIDs = prependUniqueArtifactID(outcome.ArtifactIDs, art.ID)
+		}
+	}
+	outcome.ArtifactRefs = mergeUniqueRefs(outcome.ArtifactIDs, outcome.ArtifactRefs)
+	NormalizeToolOutcome(outcome, redactor)
+	return storeErr
+}
+
 // finalizeInternalToolSuccess bounds, redacts and stores oversized internal
 // tool output as an untrusted artifact, updating the outcome protocol fields.
 func (e *Engine) finalizeInternalToolSuccess(ctx context.Context, runID, toolName string, result InternalToolResult, outcome *agents.ToolCallOutcome) error {
-	capped, truncated, redactedFull := boundToolOutput(result.Output, DefaultToolResultMaxBytes)
-	outcome.Output = capped
-	outcome.Truncated = truncated
-	outcome.Trust = ToolResultTrustUntrusted
-	artifactIDs := append([]string(nil), result.ArtifactIDs...)
-	if truncated && e != nil && e.Artifacts != nil {
-		art, err := e.Artifacts.Put(ctx, runID, "tool_result:"+toolName, domain.ArtifactUntrusted, toolOutputMediaType(redactedFull), []byte(redactedFull))
-		if err != nil {
-			return fmt.Errorf("engine: store truncated internal tool result artifact: %w", err)
-		}
-		artifactIDs = append([]string{art.ID}, artifactIDs...)
-	}
-	outcome.ArtifactIDs = artifactIDs
-	outcome.ArtifactRefs = mergeUniqueRefs(artifactIDs)
-	outcome.EvidenceRefs = mergeUniqueRefs(result.EvidenceIDs)
-	return nil
+	outcome.Output = result.Output
+	outcome.ArtifactIDs = mergeUniqueRefs(result.ArtifactIDs, outcome.ArtifactIDs)
+	outcome.ArtifactRefs = mergeUniqueRefs(outcome.ArtifactIDs, outcome.ArtifactRefs)
+	outcome.EvidenceRefs = mergeUniqueRefs(result.EvidenceIDs, outcome.EvidenceRefs)
+	return e.finalizeToolResultProtocol(ctx, runID, toolName, outcome)
 }
 
 // applyManifestToolResultProtocol bounds/redacts manifest outcomes additively
@@ -247,17 +354,7 @@ func (e *Engine) applyManifestToolResultProtocol(ctx context.Context, runID, too
 	if outcome == nil {
 		return
 	}
-	if outcome.Output != "" {
-		capped, truncated, redactedFull := boundToolOutput(outcome.Output, DefaultToolResultMaxBytes)
-		outcome.Output = capped
-		outcome.Truncated = outcome.Truncated || truncated
-		if truncated && e != nil && e.Artifacts != nil {
-			if art, err := e.Artifacts.Put(ctx, runID, "tool_result:"+toolName, domain.ArtifactUntrusted, toolOutputMediaType(redactedFull), []byte(redactedFull)); err == nil && art != nil {
-				outcome.ArtifactIDs = append(outcome.ArtifactIDs, art.ID)
-			}
-		}
-	}
-	NormalizeToolOutcome(outcome, e.effectiveRedactor())
+	_ = e.finalizeToolResultProtocol(ctx, runID, toolName, outcome)
 }
 
 // --- duplicate canonical tool-call guard ----------------------------------
@@ -448,7 +545,13 @@ func renderToolResultContent(outcome agents.ToolCallOutcome) (string, bool) {
 		}
 		isError = outcome.Error != ""
 	}
-	content := toolResultEnvelopeLine(outcome)
+	envelope := toolResultEnvelopeLine(outcome)
+	budget := DefaultToolResultMaxBytes - len(envelope) - 1
+	if budget < 0 {
+		budget = 0
+	}
+	body = inteltools.RedactAndCap(body, budget)
+	content := envelope
 	if body != "" {
 		content += "\n" + body
 	}

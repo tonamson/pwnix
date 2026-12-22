@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -599,6 +600,115 @@ func (x *Executor) CleanupRun(ctx context.Context, runID string) error {
 		return errors.New("phase3tools: lab service manager is not configured")
 	}
 	return x.Manager.CleanupForRun(ctx, runID)
+}
+
+// labServiceActionTargetExtractor extracts nested pivot/agent targets from
+// lab_service_action params so the shared internal tool gate applies scope,
+// segment, policy and rate checks before approval or side effects.
+func labServiceActionTargetExtractor(canonical json.RawMessage) ([]engine.InternalToolTarget, error) {
+	_, params, err := parseActionArgsStrict(canonical)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]engine.InternalToolTarget, 0, 4)
+	seen := map[string]bool{}
+	addTarget := func(raw string, requirePort bool) error {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			return errors.New("target is empty")
+		}
+		host := raw
+		port := 0
+		if h, p, splitErr := net.SplitHostPort(raw); splitErr == nil {
+			pv, convErr := strconv.Atoi(p)
+			if convErr != nil || pv < 1 || pv > 65535 {
+				return fmt.Errorf("target port is invalid")
+			}
+			host = h
+			port = pv
+		} else if strings.Contains(raw, "://") {
+			u, perr := url.Parse(raw)
+			if perr != nil || u.Hostname() == "" {
+				return fmt.Errorf("target URL is invalid")
+			}
+			host = u.Hostname()
+			if p := u.Port(); p != "" {
+				pv, convErr := strconv.Atoi(p)
+				if convErr != nil || pv < 1 || pv > 65535 {
+					return fmt.Errorf("target port is invalid")
+				}
+				port = pv
+			}
+		} else if requirePort {
+			return errors.New("target must be host:port")
+		}
+		host = strings.Trim(host, "[]")
+		if host == "" {
+			return errors.New("target host is empty")
+		}
+		key := host + ":" + strconv.Itoa(port)
+		if seen[key] {
+			return nil
+		}
+		seen[key] = true
+		out = append(out, engine.InternalToolTarget{Host: host, Port: port})
+		return nil
+	}
+	var walk func(any) error
+	walk = func(v any) error {
+		switch x := v.(type) {
+		case map[string]any:
+			for k, child := range x {
+				lk := strings.ToLower(strings.TrimSpace(k))
+				switch lk {
+				case "remote", "agent_addr":
+					text, ok := child.(string)
+					if !ok {
+						return fmt.Errorf("%s must be a string", k)
+					}
+					requirePort := lk == "remote"
+					if err := addTarget(text, requirePort); err != nil {
+						return err
+					}
+				case "remotes":
+					arr, ok := child.([]any)
+					if !ok {
+						return errors.New("remotes must be an array")
+					}
+					for _, item := range arr {
+						text, ok := item.(string)
+						if !ok {
+							return errors.New("remotes entries must be strings")
+						}
+						if err := addTarget(text, true); err != nil {
+							return err
+						}
+					}
+				case "target", "host":
+					if text, ok := child.(string); ok && strings.TrimSpace(text) != "" {
+						if err := addTarget(text, false); err != nil {
+							return err
+						}
+					}
+				default:
+					if err := walk(child); err != nil {
+						return err
+					}
+				}
+			}
+		case []any:
+			for _, item := range x {
+				if err := walk(item); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+	if err := walk(params); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // --- chisel pivoting -------------------------------------------------------

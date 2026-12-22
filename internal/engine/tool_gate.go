@@ -51,11 +51,12 @@ const (
 // External targets (for example web_fetch research URLs) must NOT match the
 // engagement scope; non-external targets must match an allow rule.
 type InternalToolTarget struct {
-	Host     string
-	URL      string
-	Port     int
-	External bool
-	ScopeRef string
+	Host       string
+	URL        string
+	Port       int
+	External   bool
+	ScopeRef   string
+	AnalysisID string
 }
 
 // TargetExtractor extracts target references from validated canonical args.
@@ -457,19 +458,26 @@ func (g *InternalToolGate) Authorize(ctx context.Context, req InternalToolGateRe
 		ctx = context.Background()
 	}
 	now := g.effectiveNow()
-	res := GateResult{Decision: GateDecisionDeny, GateMode: req.Spec.GateMode}
+	res := GateResult{
+		Decision:     GateDecisionDeny,
+		GateMode:     req.Spec.GateMode,
+		NetworkMode:  req.Spec.NetworkMode,
+		CapMetric:    req.Spec.CapMetric,
+		ApprovalKind: mustInternalToolApprovalKind(req.Spec),
+	}
+	finishDeny := func(code, reason, hint string) (GateResult, error) {
+		res = gateDenyResult(res, code, g.redactGateText(reason), false, hint)
+		return g.finishGate(ctx, req, res)
+	}
 	if req.Spec.GateMode == GateModeGated && req.Spec.TargetExtractor == nil {
-		res = gateDenyResult(res, "missing_target_extractor", "gated internal tool must declare a target extractor (TargetExtractor)", false, "declare a target extractor or use an explicitly listed readonly_local tool")
-		return res, nil
+		return finishDeny("missing_target_extractor", "gated internal tool must declare a target extractor (TargetExtractor)", "declare a target extractor or use an explicitly listed readonly_local tool")
 	}
 	if err := ValidateInternalToolGateMetadata(req.Spec); err != nil {
-		res = gateDenyResult(res, "invalid_gate_metadata", g.redactGateText(err.Error()), false, "internal tool gate metadata is incomplete")
-		return res, nil
+		return finishDeny("invalid_gate_metadata", err.Error(), "internal tool gate metadata is incomplete")
 	}
 	spec := req.Spec
 	if spec.OperatorOnly || IsOperatorOnlyAction(spec.Name) {
-		res = gateDenyResult(res, "operator_only", "operator-only action is not agent-callable", false, "operator-only actions require the operator API")
-		return res, nil
+		return finishDeny("operator_only", "operator-only action is not agent-callable", "operator-only actions require the operator API")
 	}
 	args := req.Args
 	if len(bytes.TrimSpace(args)) == 0 {
@@ -480,8 +488,7 @@ func (g *InternalToolGate) Authorize(ctx context.Context, req InternalToolGateRe
 		var err error
 		meta, err = internalToolPolicyMetaContext(ctx, spec, args)
 		if err != nil {
-			res = gateDenyResult(res, "invalid_policy_metadata", g.redactGateText("invalid tool policy metadata: "+err.Error()), false, "verify the tool arguments")
-			return res, nil
+			return finishDeny("invalid_policy_metadata", "invalid tool policy metadata: "+err.Error(), "verify the tool arguments")
 		}
 	}
 	if meta.Name == "" {
@@ -494,9 +501,17 @@ func (g *InternalToolGate) Authorize(ctx context.Context, req InternalToolGateRe
 	res.ApprovalKind = mustInternalToolApprovalKind(spec)
 
 	if !req.Engagement.Authorized(now) {
-		res = gateDenyResult(res, "engagement_not_authorized", "engagement is not active or is outside its authorized validity window", false, "engagement must be active and authorized")
-		return res, nil
+		return finishDeny("engagement_not_authorized", "engagement is not active or is outside its authorized validity window", "engagement must be active and authorized")
 	}
+
+	// Credential staging and raw-secret/approval-argument rejection apply to
+	// every internal tool, including readonly_local tools, before any branch
+	// or side effect.
+	credRefs, credErr, credCode := stageCredentialRefs(args, spec.Name)
+	if credErr != nil {
+		return finishDeny(credCode, credErr.Error(), "pass only credential_ref IDs, never raw secrets")
+	}
+	res.CredentialRefs = credRefs
 
 	if spec.GateMode == GateModeReadonlyLocal {
 		rationale, _ := ReadonlyLocalToolRationale(spec.Name)
@@ -510,19 +525,11 @@ func (g *InternalToolGate) Authorize(ctx context.Context, req InternalToolGateRe
 		return g.applyPolicyAndFinish(ctx, req, spec, meta, res, "", "", now)
 	}
 
-	// Gated pipeline: credentials first (never accept raw secrets), then
-	// targets/scope/segment, network/L3, policy, caps/rate and audit.
-	credRefs, credErr, credCode := stageCredentialRefs(args, spec.Name)
-	if credErr != nil {
-		res = gateDenyResult(res, credCode, g.redactGateText(credErr.Error()), false, "pass only credential_ref IDs, never raw secrets")
-		return res, nil
-	}
-	res.CredentialRefs = credRefs
-
+	// Gated pipeline: targets/scope/segment, network/L3, policy, caps/rate and
+	// audit (credentials were staged above).
 	targets, err := spec.TargetExtractor(args)
 	if err != nil {
-		res = gateDenyResult(res, "invalid_target", g.redactGateText("extract target: "+err.Error()), false, "provide a valid target")
-		return res, nil
+		return finishDeny("invalid_target", "extract target: "+err.Error(), "provide a valid target")
 	}
 	res.Targets = append([]InternalToolTarget(nil), targets...)
 
@@ -530,8 +537,7 @@ func (g *InternalToolGate) Authorize(ctx context.Context, req InternalToolGateRe
 	if len(req.ScopeRules) > 0 {
 		matcher, err = scope.Compile(req.ScopeRules)
 		if err != nil {
-			res = gateDenyResult(res, "invalid_scope_rules", g.redactGateText("compile scope rules: "+err.Error()), false, "fix engagement scope rules")
-			return res, nil
+			return finishDeny("invalid_scope_rules", "compile scope rules: "+err.Error(), "fix engagement scope rules")
 		}
 	}
 	matchedIDs := make([]string, 0, len(targets))
@@ -542,55 +548,114 @@ func (g *InternalToolGate) Authorize(ctx context.Context, req InternalToolGateRe
 	if g != nil && g.Store != nil && len(targets) > 0 {
 		listed, lerr := g.Store.ListAssetsByEngagement(ctx, req.Engagement.ID)
 		if lerr != nil {
-			res = gateDenyResult(res, "scope_resolution_failed", g.redactGateText("load engagement topology: "+lerr.Error()), false, "engagement topology is unavailable")
-			return res, nil
+			return finishDeny("scope_resolution_failed", "load engagement topology: "+lerr.Error(), "engagement topology is unavailable")
 		}
 		assets = listed
+	}
+	resolveSegment := func(host string) error {
+		if len(assets) == 0 || strings.TrimSpace(host) == "" {
+			return nil
+		}
+		seg, matched, serr := resolveTargetSegment(assets, host)
+		if serr != nil {
+			return serr
+		}
+		if matched {
+			if segmentID == "" {
+				segmentID = seg
+			} else if seg != "" && segmentID != seg {
+				return errors.New("targets span multiple engagement segments")
+			}
+		}
+		return nil
 	}
 	for _, target := range targets {
 		host := strings.TrimSpace(target.Host)
 		rawURL := strings.TrimSpace(target.URL)
+		explicitHost := host
 		if rawURL != "" {
 			parsed, perr := url.Parse(rawURL)
 			if perr != nil || parsed.Hostname() == "" {
-				res = gateDenyResult(res, "invalid_target", "target URL is invalid", false, "provide a valid URL")
-				return res, nil
+				return finishDeny("invalid_target", "target URL is invalid", "provide a valid URL")
 			}
 			if host == "" {
 				host = parsed.Hostname()
 			}
 		}
-		if strings.TrimSpace(target.ScopeRef) != "" {
+		scopeBoundOnly := false
+		if ref := strings.TrimSpace(target.ScopeRef); ref != "" {
 			if g == nil || g.Store == nil {
-				res = gateDenyResult(res, "scope_denied", "scope_ref cannot be verified without an engagement store", false, "use an engagement scope_ref")
-				return res, nil
+				return finishDeny("scope_denied", "scope_ref cannot be verified without an engagement store", "use an engagement scope_ref")
 			}
-			ok, serr := gateScopeRefBelongsToEngagement(ctx, g.Store, req.Engagement.ID, strings.TrimSpace(target.ScopeRef))
+			ok, rule, serr := gateScopeRefForEngagement(ctx, g.Store, req.Engagement.ID, req.ScopeRules, ref)
 			if serr != nil {
-				res = gateDenyResult(res, "scope_resolution_failed", g.redactGateText("verify scope_ref: "+serr.Error()), false, "engagement scope is unavailable")
-				return res, nil
+				return finishDeny("scope_resolution_failed", "verify scope_ref: "+serr.Error(), "engagement scope is unavailable")
 			}
 			if !ok {
-				res = gateDenyResult(res, "scope_denied", fmt.Sprintf("scope_ref %q is not an engagement scope binding", strings.TrimSpace(target.ScopeRef)), false, "bind target to an engagement scope rule")
-				return res, nil
+				return finishDeny("scope_denied", fmt.Sprintf("scope_ref %q is not an engagement scope binding", ref), "bind target to an engagement scope rule")
 			}
 			scopeKind = "scope_ref"
+			if rule.ID != "" {
+				matchedIDs = appendUniqueString(matchedIDs, rule.ID)
+			}
+			if derived := scopeRuleTargetHost(rule); derived != "" && host == "" {
+				host = derived
+			}
+			if rawURL == "" && explicitHost == "" {
+				scopeBoundOnly = true
+			}
+		}
+		if analysisID := strings.TrimSpace(target.AnalysisID); analysisID != "" {
+			if g == nil || g.Store == nil {
+				return finishDeny("scope_denied", "analysis binding cannot be verified without an engagement store", "use an engagement-bound analysis")
+			}
+			analysis, aerr := g.Store.GetREAAnalysis(ctx, analysisID)
+			if aerr != nil {
+				if errors.Is(aerr, store.ErrNotFound) {
+					return finishDeny("scope_denied", fmt.Sprintf("analysis %q is not an engagement scope binding", analysisID), "bind target to an existing engagement analysis")
+				}
+				return finishDeny("scope_resolution_failed", "verify analysis binding: "+aerr.Error(), "engagement analysis is unavailable")
+			}
+			if analysis == nil || analysis.EngagementID != req.Engagement.ID {
+				return finishDeny("scope_denied", fmt.Sprintf("analysis %q belongs to another engagement", analysisID), "bind target to an existing engagement analysis")
+			}
+			scopeKind = "analysis"
+			if reqRef, rule := reaAnalysisScopeBinding(analysis, req.ScopeRules); reqRef != "" {
+				if rule.ID != "" {
+					matchedIDs = appendUniqueString(matchedIDs, rule.ID)
+				}
+				if derived := scopeRuleTargetHost(rule); derived != "" && host == "" {
+					host = derived
+				}
+			}
+			if rawURL == "" && explicitHost == "" {
+				scopeBoundOnly = true
+			}
+		}
+		if scopeBoundOnly {
+			if primaryHost == "" && host != "" {
+				primaryHost = host
+			}
+			if serr := resolveSegment(host); serr != nil {
+				return finishDeny("scope_denied", serr.Error(), "target resolves to conflicting segments")
+			}
+			continue
 		}
 		if host == "" && rawURL == "" {
 			continue
 		}
-		primaryHost = host
+		if primaryHost == "" {
+			primaryHost = host
+		}
 		if target.External {
 			// External research egress must never touch an engagement target.
 			if matcher != nil && host != "" {
 				if rawURL != "" && matcher.CheckURL(rawURL).Allowed {
-					res = gateDenyResult(res, "scope_denied", "external target host is inside engagement scope", false, "web/research egress must not target engagement hosts")
-					return res, nil
+					return finishDeny("scope_denied", "external target host is inside engagement scope", "web/research egress must not target engagement hosts")
 				}
 				if rawURL == "" {
 					if matcher.CheckHost(host, 80).Allowed || matcher.CheckHost(host, 443).Allowed {
-						res = gateDenyResult(res, "scope_denied", "external target host is inside engagement scope", false, "web/research egress must not target engagement hosts")
-						return res, nil
+						return finishDeny("scope_denied", "external target host is inside engagement scope", "web/research egress must not target engagement hosts")
 					}
 				}
 			}
@@ -598,8 +663,7 @@ func (g *InternalToolGate) Authorize(ctx context.Context, req InternalToolGateRe
 			continue
 		}
 		if matcher == nil {
-			res = gateDenyResult(res, "scope_denied", "empty scope: fail closed", false, "add an engagement scope allow rule for the target")
-			return res, nil
+			return finishDeny("scope_denied", "empty scope: fail closed", "add an engagement scope allow rule for the target")
 		}
 		var match scope.MatchResult
 		if rawURL != "" {
@@ -628,27 +692,14 @@ func (g *InternalToolGate) Authorize(ctx context.Context, req InternalToolGateRe
 			if !strings.Contains(strings.ToLower(reason), "scope") {
 				reason = "scope denied: " + reason
 			}
-			res = gateDenyResult(res, "scope_denied", reason, false, "add the target to engagement scope before requesting this action")
-			return res, nil
+			return finishDeny("scope_denied", reason, "add the target to engagement scope before requesting this action")
 		}
 		if match.MatchedRuleID != "" {
 			matchedIDs = appendUniqueString(matchedIDs, match.MatchedRuleID)
 		}
 		scopeKind = "in_scope"
-		if len(assets) > 0 && host != "" {
-			seg, matched, serr := resolveTargetSegment(assets, host)
-			if serr != nil {
-				res = gateDenyResult(res, "scope_denied", g.redactGateText(serr.Error()), false, "target resolves to conflicting segments")
-				return res, nil
-			}
-			if matched {
-				if segmentID == "" {
-					segmentID = seg
-				} else if seg != "" && segmentID != seg {
-					res = gateDenyResult(res, "scope_denied", "targets span multiple engagement segments", false, "call one target segment at a time")
-					return res, nil
-				}
-			}
+		if serr := resolveSegment(host); serr != nil {
+			return finishDeny("scope_denied", serr.Error(), "target resolves to conflicting segments")
 		}
 	}
 	res.TargetHost = primaryHost
@@ -656,10 +707,152 @@ func (g *InternalToolGate) Authorize(ctx context.Context, req InternalToolGateRe
 	res.ScopeCheckJSON = encodeGateScopeCheck(true, "internal tool handled in control plane; scope verified by internal tool gate", GateModeGated, matchedIDs, scopeKind)
 
 	if err := g.checkNetworkMode(&res, req, meta, primaryHost, segmentID); err != nil {
-		res = gateDenyResult(res, err.code, g.redactGateText(err.reason), false, err.hint)
-		return res, nil
+		return finishDeny(err.code, err.reason, err.hint)
 	}
 	return g.applyPolicyAndFinish(ctx, req, spec, meta, res, primaryHost, segmentID, now)
+}
+
+// ExtractScopeRefTarget extracts a top-level scope_ref binding from canonical
+// args for scope-bound platform/REA tools. The gate verifies the reference
+// belongs to the active engagement before approval or side effects.
+func ExtractScopeRefTarget() TargetExtractor {
+	return func(canonicalArgs json.RawMessage) ([]InternalToolTarget, error) {
+		var obj map[string]any
+		dec := json.NewDecoder(bytes.NewReader(canonicalArgs))
+		dec.UseNumber()
+		if err := dec.Decode(&obj); err != nil {
+			return nil, fmt.Errorf("extract scope_ref: %w", err)
+		}
+		raw, ok := obj["scope_ref"]
+		if !ok || raw == nil {
+			return nil, nil
+		}
+		ref, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("scope_ref must be a string")
+		}
+		ref = strings.TrimSpace(ref)
+		if ref == "" {
+			return nil, errors.New("scope_ref must not be empty")
+		}
+		return []InternalToolTarget{{ScopeRef: ref}}, nil
+	}
+}
+
+// ExtractAnalysisScopeTarget extracts a top-level REA analysis_id binding for
+// tools that mutate or derive from an existing engagement analysis row.
+func ExtractAnalysisScopeTarget() TargetExtractor {
+	return func(canonicalArgs json.RawMessage) ([]InternalToolTarget, error) {
+		var obj map[string]any
+		dec := json.NewDecoder(bytes.NewReader(canonicalArgs))
+		dec.UseNumber()
+		if err := dec.Decode(&obj); err != nil {
+			return nil, fmt.Errorf("extract analysis_id: %w", err)
+		}
+		raw, ok := obj["analysis_id"]
+		if !ok || raw == nil {
+			return nil, nil
+		}
+		id, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("analysis_id must be a string")
+		}
+		id = strings.TrimSpace(id)
+		if id == "" {
+			return nil, errors.New("analysis_id must not be empty")
+		}
+		return []InternalToolTarget{{AnalysisID: id}}, nil
+	}
+}
+
+func gateScopeRefForEngagement(ctx context.Context, st *store.Store, engagementID string, rules []domain.ScopeRule, scopeRef string) (bool, domain.ScopeRule, error) {
+	if len(rules) == 0 && st != nil {
+		listed, err := st.ListScopeRules(ctx, engagementID)
+		if err != nil {
+			return false, domain.ScopeRule{}, err
+		}
+		rules = listed
+	}
+	lookupRule := func(list []domain.ScopeRule) (bool, domain.ScopeRule, bool) {
+		for _, candidate := range list {
+			if candidate.ID != scopeRef {
+				continue
+			}
+			if candidate.EngagementID != "" && candidate.EngagementID != engagementID {
+				return false, domain.ScopeRule{}, true
+			}
+			if candidate.Type == domain.ScopeExclude {
+				return false, domain.ScopeRule{}, true
+			}
+			return true, candidate, true
+		}
+		return false, domain.ScopeRule{}, false
+	}
+	found, rule, decided := lookupRule(rules)
+	if decided {
+		return found, rule, nil
+	}
+	if st == nil {
+		return false, domain.ScopeRule{}, errors.New("store is not configured")
+	}
+	if len(rules) > 0 {
+		listed, err := st.ListScopeRules(ctx, engagementID)
+		if err != nil {
+			return false, domain.ScopeRule{}, err
+		}
+		found, rule, decided = lookupRule(listed)
+		if decided {
+			return found, rule, nil
+		}
+	}
+	brief, err := st.GetCampaignBrief(ctx, scopeRef)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return false, domain.ScopeRule{}, nil
+		}
+		return false, domain.ScopeRule{}, err
+	}
+	if brief == nil || brief.EngagementID != engagementID || brief.Status != domain.CampaignBriefApproved {
+		return false, domain.ScopeRule{}, nil
+	}
+	return true, domain.ScopeRule{}, nil
+}
+
+func scopeRuleTargetHost(rule domain.ScopeRule) string {
+	value := strings.TrimSpace(rule.Value)
+	switch rule.Type {
+	case domain.ScopeIP, domain.ScopeDomain:
+		return value
+	case domain.ScopeWildcard:
+		value = strings.TrimPrefix(strings.ToLower(value), "*.")
+		return value
+	case domain.ScopeURL:
+		if u, err := url.Parse(value); err == nil && u.Hostname() != "" {
+			return u.Hostname()
+		}
+	}
+	return ""
+}
+
+func reaAnalysisScopeBinding(analysis *domain.REAAnalysis, rules []domain.ScopeRule) (string, domain.ScopeRule) {
+	if analysis == nil || strings.TrimSpace(analysis.RequestJSON) == "" {
+		return "", domain.ScopeRule{}
+	}
+	var request map[string]any
+	if err := json.Unmarshal([]byte(analysis.RequestJSON), &request); err != nil {
+		return "", domain.ScopeRule{}
+	}
+	ref, _ := request["scope_ref"].(string)
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", domain.ScopeRule{}
+	}
+	for _, rule := range rules {
+		if rule.ID == ref && rule.Type != domain.ScopeExclude {
+			return ref, rule
+		}
+	}
+	return ref, domain.ScopeRule{}
 }
 
 type gateError struct {
@@ -902,6 +1095,9 @@ func rateRulesFromGateRequest(rules []domain.RateLimitRule) []ratelimit.Rule {
 }
 
 func (g *InternalToolGate) effectiveLimiter(req InternalToolGateRequest) *ratelimit.Limiter {
+	if g == nil {
+		return nil
+	}
 	if g.RateLimiter != nil {
 		return g.RateLimiter
 	}
@@ -927,10 +1123,16 @@ func (g *InternalToolGate) checkRateLimit(ctx context.Context, req InternalToolG
 		return nil
 	}
 	limiter := g.effectiveLimiter(req)
+	if limiter == nil {
+		// Fail closed when a nil gate has rate limits configured.
+		res.RateLimitSnapshotJSON = `{"allowed":false,"reason":"rate_limit_error"}`
+		return &gateRateError{code: "rate_limit_error", reason: "rate limiter unavailable", hint: "rate limit enforcement is unavailable", retryable: true}
+	}
 	host := strings.TrimSpace(res.TargetHost)
 	explicitTarget := host != ""
 	for _, target := range res.Targets {
-		if strings.TrimSpace(target.URL) != "" || strings.TrimSpace(target.Host) != "" {
+		if strings.TrimSpace(target.URL) != "" || strings.TrimSpace(target.Host) != "" ||
+			strings.TrimSpace(target.ScopeRef) != "" || strings.TrimSpace(target.AnalysisID) != "" {
 			explicitTarget = true
 		}
 		if target.URL != "" {

@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -579,4 +581,285 @@ func TestInternalToolGateRejectsModelApprovalArgsExceptV5Contract(t *testing.T) 
 	if refs, err, code := stageCredentialRefs(json.RawMessage(`{"note":"x","credential_ref":"cred-9"}`), "web_search"); err != nil || code != "" || len(refs) != 1 || refs[0] != "cred-9" {
 		t.Fatalf("credential_ref staging failed: refs=%v err=%v code=%q", refs, err, code)
 	}
+}
+
+func TestInternalToolGateAuditHookInvokedForEveryDecisionPath(t *testing.T) {
+	h := newHarness(t)
+	seedIntelPolicy(t, h, nil)
+	now := *h.now
+	eng, err := h.st.GetEngagement(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	pol, err := h.st.GetEngagementPolicy(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	scopeRules, err := h.st.ListScopeRules(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	name := fmt.Sprintf("gate_audit_paths_%d", internalToolTestSeq.Add(1))
+	baseMeta := policy.ToolMeta{
+		Name: name, Pack: policy.PackCVEResearch, Class: policy.ClassInternal,
+		Risk: "low", RequiresApproval: false, NetworkMode: "local",
+		ApprovalClass: "recon", ActionKey: "_default", ActionClasses: map[string]string{"_default": "recon"},
+	}
+	mkSpec := func(mut func(*InternalToolSpec)) InternalToolSpec {
+		spec := newGateTestSpec(name, baseMeta, gateTestTargetExtractor, func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+			return InternalToolResult{Output: `{}`}, nil
+		})
+		if mut != nil {
+			mut(&spec)
+		}
+		return spec
+	}
+	mkReq := func(spec InternalToolSpec, args string, polMut func(*domain.EngagementPolicy), engMut func(*domain.Engagement)) InternalToolGateRequest {
+		p := *pol
+		if polMut != nil {
+			polMut(&p)
+		}
+		e := *eng
+		if engMut != nil {
+			engMut(&e)
+		}
+		return InternalToolGateRequest{
+			Engagement: e, Policy: p, ScopeRules: scopeRules,
+			RunID: "run-audit-paths", NodeID: "node-audit-paths", Role: agents.RoleRecon,
+			Args: json.RawMessage(args), Spec: spec, Meta: baseMeta,
+		}
+	}
+	check := func(t *testing.T, req InternalToolGateRequest, wantAllowed bool, wantCode string) {
+		t.Helper()
+		auditCalls := 0
+		var audited GateResult
+		gate := &InternalToolGate{
+			Store: h.st, Now: func() time.Time { return now },
+			Audit: func(_ context.Context, _ InternalToolGateRequest, result GateResult) error {
+				auditCalls++
+				audited = result
+				return nil
+			},
+		}
+		res, err := gate.Authorize(h.ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, 1, auditCalls, "audit hook must run for every allow/deny decision path")
+		require.Equal(t, res.Allowed, audited.Allowed)
+		require.Equal(t, res.Decision, audited.Decision)
+		require.Equal(t, res.ErrorCode, audited.ErrorCode)
+		require.Equal(t, wantAllowed, res.Allowed)
+		if wantCode != "" {
+			require.Equal(t, wantCode, res.ErrorCode)
+		}
+	}
+	t.Run("allow", func(t *testing.T) {
+		check(t, mkReq(mkSpec(nil), `{"target":"example.com"}`, nil, nil), true, "")
+	})
+	t.Run("policy deny", func(t *testing.T) {
+		req := mkReq(mkSpec(nil), `{"target":"example.com"}`, func(p *domain.EngagementPolicy) {
+			p.CampaignRulesJSON = `[{"id":"deny-audit-tool","tool":"` + name + `","decision":"deny"}]`
+		}, nil)
+		check(t, req, false, "policy_denied")
+	})
+	t.Run("scope deny", func(t *testing.T) {
+		check(t, mkReq(mkSpec(nil), `{"target":"evil.example"}`, nil, nil), false, "scope_denied")
+	})
+	t.Run("network deny", func(t *testing.T) {
+		spec := mkSpec(func(s *InternalToolSpec) { s.NetworkMode = "gateway" })
+		meta := baseMeta
+		meta.NetworkMode = "gateway"
+		req := mkReq(spec, `{"target":"example.com"}`, func(p *domain.EngagementPolicy) { p.L3GatewayEnabled = false }, nil)
+		req.Meta = meta
+		check(t, req, false, "l3_gateway_disabled")
+	})
+	t.Run("metadata deny", func(t *testing.T) {
+		spec := mkSpec(func(s *InternalToolSpec) { s.GateMode = "" })
+		check(t, mkReq(spec, `{"target":"example.com"}`, nil, nil), false, "invalid_gate_metadata")
+	})
+	t.Run("missing extractor deny", func(t *testing.T) {
+		spec := mkSpec(func(s *InternalToolSpec) { s.TargetExtractor = nil })
+		check(t, mkReq(spec, `{"target":"example.com"}`, nil, nil), false, "missing_target_extractor")
+	})
+	t.Run("operator only deny", func(t *testing.T) {
+		spec := mkSpec(func(s *InternalToolSpec) { s.OperatorOnly = true; s.PlannerSelectable = false })
+		check(t, mkReq(spec, `{"target":"example.com"}`, nil, nil), false, "operator_only")
+	})
+	t.Run("engagement not authorized deny", func(t *testing.T) {
+		req := mkReq(mkSpec(nil), `{"target":"example.com"}`, nil, func(e *domain.Engagement) {
+			e.ValidFrom = now.Add(time.Hour)
+		})
+		check(t, req, false, "engagement_not_authorized")
+	})
+	t.Run("credential raw secret deny", func(t *testing.T) {
+		check(t, mkReq(mkSpec(nil), `{"target":"example.com","password":"hunter2"}`, nil, nil), false, "raw_secret_argument")
+	})
+}
+
+func TestInternalToolGateReadonlyLocalRejectsRawSecretsAndModelApprovalArgs(t *testing.T) {
+	h := newHarness(t)
+	seedIntelPolicy(t, h, nil)
+	now := *h.now
+	eng, err := h.st.GetEngagement(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	pol, err := h.st.GetEngagementPolicy(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	spec, ok := LookupInternalTool(ToolListAvailableTools)
+	require.True(t, ok)
+	require.Equal(t, GateModeReadonlyLocal, spec.GateMode)
+	for _, args := range []string{
+		`{"engagement_id":"eng-1","password":"hunter2"}`,
+		`{"engagement_id":"eng-1","nested":{"approval_id":"apr-1"}}`,
+		`{"engagement_id":"eng-1","nested":{"approval_hash":"` + strings.Repeat("a", 64) + `"}}`,
+		`{"engagement_id":"eng-1","nested":{"secret":"vaultvalue"}}`,
+	} {
+		gate := &InternalToolGate{Store: h.st, Now: func() time.Time { return now }}
+		res, err := gate.Authorize(h.ctx, InternalToolGateRequest{
+			Engagement: *eng, Policy: *pol, RunID: "run-readonly-secret", NodeID: "node-readonly-secret",
+			Role: agents.RoleRecon, Args: json.RawMessage(args), Spec: spec,
+		})
+		require.NoError(t, err)
+		require.False(t, res.Allowed, "readonly_local must reject raw secret/approval args: %s", args)
+		require.Equal(t, "raw_secret_argument", res.ErrorCode)
+		require.NotContains(t, res.Reason, "hunter2")
+		require.NotContains(t, res.Reason, "vaultvalue")
+	}
+	// Nested future schema approval properties fail registration metadata audit.
+	nestedSpec := newGateTestSpec(fmt.Sprintf("gate_nested_approval_%d", internalToolTestSeq.Add(1)), policy.ToolMeta{
+		Pack: policy.PackCVEResearch, Class: policy.ClassInternal, Risk: "low", NetworkMode: "local", ApprovalClass: "recon",
+	}, NoTargetExtractor(), func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+		return InternalToolResult{Output: `{}`}, nil
+	})
+	nestedSpec.Schema = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"nested":{"type":"object","additionalProperties":false,"properties":{"approval_id":{"type":"string"},"approval_hash":{"type":"string"}}}}}`)
+	require.Error(t, ValidateInternalToolGateMetadata(nestedSpec))
+}
+
+func TestInternalToolGateNilReceiverRateLimitFailClosed(t *testing.T) {
+	now := time.Now().UTC()
+	name := fmt.Sprintf("gate_nil_receiver_%d", internalToolTestSeq.Add(1))
+	meta := policy.ToolMeta{
+		Name: name, Pack: policy.PackCVEResearch, Class: policy.ClassInternal,
+		Risk: "low", NetworkMode: "local", ApprovalClass: "recon", ActionKey: "_default",
+	}
+	spec := newGateTestSpec(name, meta, NoTargetExtractor(), func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+		return InternalToolResult{Output: `{}`}, nil
+	})
+	req := InternalToolGateRequest{
+		Engagement: domain.Engagement{
+			ID: "eng-nil-gate", Status: domain.EngagementActive,
+			ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour),
+		},
+		Policy: domain.EngagementPolicy{
+			EngagementID: "eng-nil-gate", ApprovalMode: domain.ApprovalModeRiskBased,
+			AllowedPacksTools: []string{policy.PackCVEResearch}, UpdatedAt: now,
+		},
+		RateRules: []domain.RateLimitRule{{
+			ID: "nil-gate-rule", Pattern: "example.com", RequestsPerMinute: 1, Burst: 1,
+			MaxConcurrent: 1, Enabled: true, UpdatedAt: now,
+		}},
+		RunID: "run-nil-gate", NodeID: "node-nil-gate", Role: agents.RoleRecon,
+		Args: json.RawMessage(`{"note":"nil gate"}`), Spec: spec, Meta: meta,
+	}
+	var gate *InternalToolGate
+	res, err := gate.Authorize(context.Background(), req)
+	require.NoError(t, err)
+	require.False(t, res.Allowed)
+	require.Equal(t, GateDecisionDeny, res.Decision)
+	require.Equal(t, "rate_limit_error", res.ErrorCode)
+	require.Nil(t, gate.effectiveLimiter(req))
+}
+
+func TestInternalToolGateScopeRefAndAnalysisExtractors(t *testing.T) {
+	h := newHarness(t)
+	seedIntelPolicy(t, h, func(p *domain.EngagementPolicy) {
+		p.AllowedPacksTools = []string{policy.PackCVEResearch, "v4-platform"}
+	})
+	now := *h.now
+	eng, err := h.st.GetEngagement(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	pol, err := h.st.GetEngagementPolicy(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	scopeRules, err := h.st.ListScopeRules(h.ctx, testEngagementID)
+	require.NoError(t, err)
+
+	// Platform scope_ref tools extract and verify the scope binding, propagate
+	// target host to policy/rate and emit an accurate scope_ref check.
+	platformSpec, ok := LookupInternalTool(PlatformToolEvidenceCapture)
+	require.True(t, ok)
+	platformArgs := `{"capture_source":"iap_fixture","kind":"ledger_state","scope_ref":"scope-1","artifact_id":"app-1"}`
+	gate := &InternalToolGate{Store: h.st, Now: func() time.Time { return now }, RateWaitLimit: 5 * time.Millisecond}
+	res, err := gate.Authorize(h.ctx, InternalToolGateRequest{
+		Engagement: *eng, Policy: *pol, ScopeRules: scopeRules,
+		RunID: "run-scope-ref", NodeID: "node-scope-ref", Role: agents.RoleExploit,
+		Args: json.RawMessage(platformArgs), Spec: platformSpec,
+	})
+	require.NoError(t, err)
+	require.True(t, res.Allowed, res.Reason)
+	require.True(t, res.RequiresApproval)
+	require.Equal(t, "example.com", res.TargetHost)
+	require.Len(t, res.Targets, 1)
+	require.Equal(t, "scope-1", res.Targets[0].ScopeRef)
+	require.Contains(t, res.ScopeCheckJSON, `"scope":"scope_ref"`)
+	require.Contains(t, res.ScopeCheckJSON, `"matched_rule_ids":["scope-1"]`)
+
+	// Foreign scope_ref is denied before approval/side effects.
+	foreignArgs := strings.Replace(platformArgs, `"scope-1"`, `"scope-foreign"`, 1)
+	gate = &InternalToolGate{Store: h.st, Now: func() time.Time { return now }}
+	res, err = gate.Authorize(h.ctx, InternalToolGateRequest{
+		Engagement: *eng, Policy: *pol, ScopeRules: scopeRules,
+		RunID: "run-scope-ref-foreign", NodeID: "node-scope-ref-foreign", Role: agents.RoleExploit,
+		Args: json.RawMessage(foreignArgs), Spec: platformSpec,
+	})
+	require.NoError(t, err)
+	require.False(t, res.Allowed)
+	require.Equal(t, GateDecisionDeny, res.Decision)
+	require.Equal(t, "scope_denied", res.ErrorCode)
+
+	// REA analysis_id mutation tools bind to an existing engagement analysis
+	// row and resolve its scope_ref target host without claiming scope:none.
+	sha := sha256.Sum256([]byte("gate-scope-artifact"))
+	hexSHA := hex.EncodeToString(sha[:])
+	require.NoError(t, h.st.CreateArtifact(h.ctx, domain.Artifact{
+		ID: "artifact-gate-scope", Path: "/tmp/gate-scope-artifact.bin",
+		MediaType: "application/octet-stream", Size: 8, SHA256: hexSHA,
+		Provenance: "test", Trust: "untrusted", CreatedAt: now,
+	}))
+	require.NoError(t, h.st.CreateValidatedAppArtifact(h.ctx, domain.AppArtifact{
+		ID: "app-gate-scope", EngagementID: testEngagementID, ArtifactID: "artifact-gate-scope",
+		Kind: "apk", TargetKind: domain.AppTargetGameIAP, Filename: "fixture.apk",
+		SHA256: hexSHA, SizeBytes: 8, Version: "1", Trust: "untrusted",
+		Status: domain.AppArtifactValidated, MetadataJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, h.st.CreateREAProvider(h.ctx, domain.REAProvider{
+		ID: "prov-1", Name: "rea", Kind: "cli/mcp", Version: "1.0.0", NodeVersion: "20.0.0",
+		ImageRef: "pwnix-tools-rea:local", Status: domain.REAProviderUnverified,
+		CapabilitiesJSON: "[]", LicenseJSON: "{}",
+		VerifiedAt: now, CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, h.st.CreateREAAnalysis(h.ctx, domain.REAAnalysis{
+		ID: "an-gate-scope", EngagementID: testEngagementID, ArtifactID: "app-gate-scope",
+		ProviderID: "prov-1", TargetKind: domain.AppTargetGameIAP,
+		Status: domain.REAAnalysisQueued, RequestJSON: `{"scope_ref":"scope-1"}`,
+		CoverageJSON: "{}", CreatedAt: now, UpdatedAt: now,
+	}))
+	coverageSpec, ok := LookupInternalTool(reaToolCoverageImport)
+	require.True(t, ok)
+	gate = &InternalToolGate{Store: h.st, Now: func() time.Time { return now }, RateWaitLimit: 5 * time.Millisecond}
+	res, err = gate.Authorize(h.ctx, InternalToolGateRequest{
+		Engagement: *eng, Policy: *pol, ScopeRules: scopeRules,
+		RunID: "run-analysis-scope", NodeID: "node-analysis-scope", Role: agents.RoleREAAnalyst,
+		Args: json.RawMessage(`{"analysis_id":"an-gate-scope"}`), Spec: coverageSpec,
+	})
+	require.NoError(t, err)
+	require.True(t, res.Allowed, res.Reason)
+	require.True(t, res.RequiresApproval)
+	require.Equal(t, "example.com", res.TargetHost)
+	require.Len(t, res.Targets, 1)
+	require.Equal(t, "an-gate-scope", res.Targets[0].AnalysisID)
+	require.Contains(t, res.ScopeCheckJSON, `"scope":"analysis"`)
+	require.Contains(t, res.ScopeCheckJSON, `"matched_rule_ids":["scope-1"]`)
+
+	// Foreign/missing analysis binding fails closed.
+	gate = &InternalToolGate{Store: h.st, Now: func() time.Time { return now }}
+	res, err = gate.Authorize(h.ctx, InternalToolGateRequest{
+		Engagement: *eng, Policy: *pol, ScopeRules: scopeRules,
+		RunID: "run-analysis-foreign", NodeID: "node-analysis-foreign", Role: agents.RoleREAAnalyst,
+		Args: json.RawMessage(`{"analysis_id":"an-missing"}`), Spec: coverageSpec,
+	})
+	require.NoError(t, err)
+	require.False(t, res.Allowed)
+	require.Equal(t, "scope_denied", res.ErrorCode)
 }

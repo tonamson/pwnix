@@ -490,7 +490,7 @@ func (e *Engine) sanitizeInternalCallArgs(ctx context.Context, engagementID, too
 	if err != nil {
 		return "", err
 	}
-	sanitized, err := internalToolSanitizeArgsContext(toolCtx, spec, canonical, *eng, scopeRules, nil)
+	sanitized, err := internalToolSanitizeArgsContext(toolCtx, spec, canonical, *eng, scopeRules, e.effectiveRedactor())
 	if err != nil {
 		return "", err
 	}
@@ -568,7 +568,7 @@ func (e *Engine) appendInternalToolResult(ctx context.Context, runID, nodeID, to
 		"approval_id":   approvalID,
 	}
 	if strings.TrimSpace(errText) != "" {
-		payload["error"] = truncateRunes(errText, maxEventTextRunes)
+		payload["error"] = truncateRunes(redactOutcomeText(e.effectiveRedactor(), errText), maxEventTextRunes)
 	}
 	return e.appendEvent(ctx, &runID, nodeID, "tool_result", domain.EventActorTool, toolName, payload)
 }
@@ -610,6 +610,11 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		return outcome, err
 	}
 	finish := func(invocationID, errText string) (agents.ToolCallOutcome, error) {
+		// One bounded/redacted/artifact-backed finalization for every outcome
+		// status (success, failure, denied, needs_approval).
+		if ferr := e.finalizeToolResultProtocol(ctx, run.ID, call.Name, &outcome); ferr != nil {
+			outcome.Hint = redactOutcomeText(e.effectiveRedactor(), strings.TrimSpace(outcome.Hint+"; truncated result artifact storage failed"))
+		}
 		NormalizeToolOutcome(&outcome, e.effectiveRedactor())
 		aid := approvalID
 		if outcome.ApprovalID != "" {
@@ -671,7 +676,7 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	} else if rs != nil {
 		rateSettings = *rs
 	}
-	canonicalArgs, serr := internalToolSanitizeArgsContext(toolCtx, spec, canonicalArgs, *eng, scopeRules, nil)
+	canonicalArgs, serr := internalToolSanitizeArgsContext(toolCtx, spec, canonicalArgs, *eng, scopeRules, e.effectiveRedactor())
 	if serr != nil {
 		outcome.SanitizedArguments = "{}"
 		return fail(fmt.Sprintf("invalid arguments for %s: %v", call.Name, serr))
@@ -1021,15 +1026,22 @@ func (e *Engine) runInternalToolExecution(
 			inv.UpdatedAt = e.now()
 			_ = e.Store.UpdateToolInvocation(context.WithoutCancel(ctx), inv)
 			msg := redactOutcomeText(e.effectiveRedactor(), cerr.Error())
+			if execErr != nil {
+				raw := strings.TrimSpace(execErr.Error())
+				if raw != "" && raw != cerr.Error() {
+					msg = strings.TrimSpace(msg + ": " + redactOutcomeText(e.effectiveRedactor(), raw))
+				}
+			}
 			outcome.Status = agents.ToolStatusFailed
 			outcome.Error = msg
 			outcome.ErrorCode = "canceled"
 			outcome.Retryable = false
 			outcome.Hint = "tool execution was canceled"
 			outcome.Output = internalErrorOutput(toolName, msg)
+			if ferr := e.finalizeToolResultProtocol(context.WithoutCancel(ctx), run.ID, toolName, outcome); ferr != nil {
+				outcome.Hint = redactOutcomeText(e.effectiveRedactor(), strings.TrimSpace(outcome.Hint+"; truncated result artifact storage failed"))
+			}
 			NormalizeToolOutcome(outcome, e.effectiveRedactor())
-			outcome.Status = agents.ToolStatusFailed
-			outcome.Error = msg
 			return *outcome, cerr
 		}
 		msg := redactOutcomeText(e.effectiveRedactor(), execErr.Error())
@@ -1224,7 +1236,7 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 		payload["error_code"] = outcome.ErrorCode
 	}
 	if execErr != nil {
-		payload["error"] = truncateRunes(execErr.Error(), maxEventTextRunes)
+		payload["error"] = truncateRunes(redactOutcomeText(e.effectiveRedactor(), execErr.Error()), maxEventTextRunes)
 	}
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, call.Name, payload); err != nil {
 		return outcome, err
@@ -1322,6 +1334,7 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 	if denial != "" {
 		outcome.Status = agents.ToolStatusDenied
 		outcome.Error = denial
+		NormalizeToolOutcome(&outcome, e.effectiveRedactor())
 		return outcome, nil
 	}
 	req.ApprovalID = approval.ID
@@ -1379,7 +1392,7 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 		payload["error_code"] = outcome.ErrorCode
 	}
 	if execErr != nil {
-		payload["error"] = truncateRunes(execErr.Error(), maxEventTextRunes)
+		payload["error"] = truncateRunes(redactOutcomeText(e.effectiveRedactor(), execErr.Error()), maxEventTextRunes)
 	}
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, call.Name, payload); err != nil {
 		return outcome, err
@@ -2321,12 +2334,26 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 					reason = "approval denied by operator"
 				}
 			}
+			deniedOutcome := agents.ToolCallOutcome{
+				Status:             agents.ToolStatusDenied,
+				Error:              reason,
+				SanitizedArguments: "{}",
+			}
+			if apr.Status == domain.ApprovalExpired {
+				deniedOutcome.ErrorCode = "approval_expired"
+				deniedOutcome.Hint = "request a fresh approval"
+			} else {
+				deniedOutcome.ErrorCode = "approval_denied"
+				deniedOutcome.Hint = "operator denied the approval request"
+			}
+			NormalizeToolOutcome(&deniedOutcome, e.effectiveRedactor())
+			content, isError := renderToolResultContent(deniedOutcome)
 			msg := providers.Message{Role: providers.RoleTool, Content: []providers.ContentPart{{
 				Type:       "tool_result",
 				ToolCallID: call.ID,
 				ToolName:   call.Name,
-				Output:     agents.WrapUntrusted(nonce, "tool_denied", reason),
-				IsError:    true,
+				Output:     agents.WrapUntrusted(nonce, "tool_denied", content),
+				IsError:    isError,
 			}}}
 			if err := appendPersisted(ctx, msg); err != nil {
 				return err

@@ -341,10 +341,99 @@ func internalToolValidateArgsContext(ctx context.Context, spec InternalToolSpec,
 }
 
 func internalToolSanitizeArgsContext(ctx context.Context, spec InternalToolSpec, canonical json.RawMessage, eng domain.Engagement, scopeRules []domain.ScopeRule, redactor intel.Redactor) (json.RawMessage, error) {
+	var (
+		sanitized json.RawMessage
+		err       error
+	)
 	if spec.SanitizeContext != nil {
-		return spec.SanitizeContext(ctx, canonical, eng, scopeRules, redactor)
+		sanitized, err = spec.SanitizeContext(ctx, canonical, eng, scopeRules, redactor)
+	} else {
+		sanitized, err = spec.Sanitize(canonical, eng, scopeRules, redactor)
 	}
-	return spec.Sanitize(canonical, eng, scopeRules, redactor)
+	if err != nil {
+		return nil, err
+	}
+	// Tool-specific sanitizers may not apply the exact operator/vault redactor
+	// to free-text string values. Apply an idempotent exact-secret pass to the
+	// final canonical args so SanitizedArguments, invocation ArgsJSON, approval
+	// previews and persisted awaiting-approval state never retain exact secrets.
+	var vr *vault.Redactor
+	switch r := redactor.(type) {
+	case *vault.Redactor:
+		vr = r
+	}
+	if vr == nil && ctx != nil {
+		if set, ok := ctx.Value(internalToolExecutorKey{}).(internalToolExecutorSet); ok && set.engine != nil {
+			vr = set.engine.effectiveRedactor()
+		}
+	}
+	if vr != nil {
+		redacted, rerr := redactExactSecretsInJSON(sanitized, vr)
+		if rerr != nil {
+			return nil, rerr
+		}
+		sanitized = redacted
+	}
+	return sanitized, nil
+}
+
+// redactExactSecretsInJSON replaces registered exact operator/vault secrets in
+// every string value of a canonical JSON object/array without touching values
+// that contain no exact secret (preserving existing canonical args output).
+// Existing [REDACTED] markers are preserved by vault.Redactor idempotence.
+func redactExactSecretsInJSON(raw json.RawMessage, redactor *vault.Redactor) (json.RawMessage, error) {
+	if redactor == nil {
+		return append(json.RawMessage(nil), raw...), nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return append(json.RawMessage(nil), raw...), nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return nil, fmt.Errorf("redact args: %w", err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, errors.New("redact args: unexpected trailing content")
+	}
+	changed := false
+	var walk func(any) any
+	walk = func(v any) any {
+		switch x := v.(type) {
+		case map[string]any:
+			out := make(map[string]any, len(x))
+			for k, child := range x {
+				out[k] = walk(child)
+			}
+			return out
+		case []any:
+			out := make([]any, len(x))
+			for i, child := range x {
+				out[i] = walk(child)
+			}
+			return out
+		case string:
+			if redactor.ContainsExactSecret(x) {
+				changed = true
+				return redactor.RedactString(x)
+			}
+			return x
+		default:
+			return v
+		}
+	}
+	redacted := walk(value)
+	if !changed {
+		return append(json.RawMessage(nil), raw...), nil
+	}
+	b, err := json.Marshal(redacted)
+	if err != nil {
+		return nil, fmt.Errorf("redact args: encode: %w", err)
+	}
+	return json.RawMessage(b), nil
 }
 
 func internalEffectivePolicyFromMeta(meta policy.ToolMeta) toolcatalog.ResolvedActionPolicy {

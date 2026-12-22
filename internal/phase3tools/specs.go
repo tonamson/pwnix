@@ -255,6 +255,10 @@ func Specs(exec *Executor) []engine.InternalToolSpec {
 }
 
 func phase3Spec(exec *Executor, name, description string, roles []string, schema json.RawMessage) engine.InternalToolSpec {
+	targetExtractor := engine.NoTargetExtractor()
+	if name == ToolLabServiceAction {
+		targetExtractor = labServiceActionTargetExtractor
+	}
 	return engine.InternalToolSpec{
 		Name:              name,
 		Description:       description,
@@ -262,7 +266,7 @@ func phase3Spec(exec *Executor, name, description string, roles []string, schema
 		Schema:            schema,
 		GateMode:          engine.GateModeGated,
 		ApprovalKind:      domain.ApprovalKindToolInvocation,
-		TargetExtractor:   engine.NoTargetExtractor(),
+		TargetExtractor:   targetExtractor,
 		NetworkMode:       "lab_isolated",
 		CapMetric:         domain.CapMetricActions,
 		PlannerSelectable: false,

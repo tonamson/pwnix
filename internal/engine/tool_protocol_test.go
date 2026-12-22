@@ -18,8 +18,10 @@ import (
 	"pwnix/internal/artifacts"
 	"pwnix/internal/domain"
 	"pwnix/internal/gateway"
+	"pwnix/internal/intel"
 	"pwnix/internal/policy"
 	"pwnix/internal/providers"
+	"pwnix/internal/vault"
 )
 
 func registerProtocolTool(t *testing.T, h *harness, name string, meta policy.ToolMeta, execute func(context.Context, InternalToolRequest) (InternalToolResult, error)) {
@@ -454,5 +456,415 @@ func TestToolProtocolPromptInjectionDelimitersAndSecretWorkflowRedaction(t *test
 	require.NotContains(t, invocations[0].ArgsJSON, secret)
 	for _, ev := range h.events(run.ID) {
 		require.NotContains(t, ev.PayloadJSON, secret)
+	}
+}
+
+func registerProtocolToolRawSanitize(t *testing.T, h *harness, name string, meta policy.ToolMeta, execute func(context.Context, InternalToolRequest) (InternalToolResult, error)) {
+	t.Helper()
+	if meta.Pack == "" {
+		meta.Pack = policy.PackCVEResearch
+	}
+	if meta.Class == "" {
+		meta.Class = policy.ClassInternal
+	}
+	if meta.Risk == "" {
+		meta.Risk = "low"
+	}
+	if meta.NetworkMode == "" {
+		meta.NetworkMode = "local"
+	}
+	if meta.ApprovalClass == "" {
+		meta.ApprovalClass = "recon"
+	}
+	spec := InternalToolSpec{
+		Name:              name,
+		Description:       "raw sanitize protocol test tool " + name,
+		Roles:             []string{agents.RoleRecon, agents.RoleAnalyst},
+		AllowedRoles:      []string{agents.RoleRecon, agents.RoleAnalyst},
+		Schema:            json.RawMessage(internalToolTestSchema),
+		GateMode:          GateModeGated,
+		ApprovalKind:      domain.ApprovalKindToolInvocation,
+		TargetExtractor:   NoTargetExtractor(),
+		NetworkMode:       meta.NetworkMode,
+		CapMetric:         domain.CapMetricActions,
+		PlannerSelectable: true,
+		RequiresApproval:  meta.RequiresApproval,
+		PolicyMeta:        func(json.RawMessage) (policy.ToolMeta, error) { return meta, nil },
+		Validate:          validateInternalTestArgs,
+		Sanitize: func(canonical json.RawMessage, _ domain.Engagement, _ []domain.ScopeRule, _ intel.Redactor) (json.RawMessage, error) {
+			return append(json.RawMessage(nil), canonical...), nil
+		},
+		Execute: execute,
+	}
+	require.NoError(t, RegisterInternalTool(spec))
+}
+
+func assertRawAbsentFromDatabase(t *testing.T, h *harness, secret string) {
+	t.Helper()
+	queries := []struct {
+		query string
+		args  []any
+	}{
+		{query: `SELECT proposed_action_json FROM approvals`},
+		{query: `SELECT invocation_hash FROM approvals`},
+		{query: `SELECT args_json FROM tool_invocations`},
+		{query: `SELECT payload_json FROM events`},
+		{query: `SELECT content_json FROM agent_messages`},
+		{query: `SELECT output_json FROM nodes`},
+	}
+	for _, q := range queries {
+		rows, err := h.st.DB().Query(q.query, q.args...)
+		require.NoError(t, err)
+		for rows.Next() {
+			var value string
+			require.NoError(t, rows.Scan(&value))
+			require.NotContains(t, value, secret, "query %q persisted raw exact secret", q.query)
+		}
+		require.NoError(t, rows.Close())
+	}
+}
+
+func TestToolProtocolExactVaultSecretRedactionAcrossArgsPreviewEventsDBOutputArtifact(t *testing.T) {
+	h := newHarness(t)
+	seedIntelPolicy(t, h, nil)
+	secret := "vault-secret-operator-9f3a"
+	red := vault.NewRedactor()
+	red.AddSecret(secret)
+	h.eng.Redactor = red
+	h.eng.Approvals = &approval.Service{Store: h.st, Now: func() time.Time { return *h.now }}
+	arts := &artifacts.Store{Records: h.st, Dir: t.TempDir(), Now: func() time.Time { return *h.now }}
+	h.eng.Artifacts = arts
+
+	name := fmt.Sprintf("protocol_exact_%d", internalToolTestSeq.Add(1))
+	bigOutput := `{"result":"` + secret + `","pad":"` + strings.Repeat("q", 70000) + `"}`
+	registerProtocolToolRawSanitize(t, h, name, policy.ToolMeta{Risk: "low", RequiresApproval: true}, func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+		return InternalToolResult{Output: bigOutput}, nil
+	})
+	run, node := newInternalRunNode(h, agents.RoleRecon)
+	call := internalToolCall(name, `{"note":"free text `+secret+` end"}`)
+	require.False(t, strings.Contains(call.Arguments, "[REDACTED]"))
+	outcome, err := h.eng.executeToolCall(h.ctx, run, node, call, "nonce-exact", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusNeedsApproval, outcome.Status, outcome.Error)
+	require.NotContains(t, outcome.SanitizedArguments, secret)
+	require.Contains(t, outcome.SanitizedArguments, "[REDACTED]")
+
+	// Sanitized args helper (used for history/awaiting approval) must also
+	// exact-redact a tool sanitizer that ignores the redactor.
+	sanitized, err := h.eng.sanitizeInternalCallArgs(h.ctx, testEngagementID, name, call.Arguments)
+	require.NoError(t, err)
+	require.NotContains(t, sanitized, secret)
+	require.Contains(t, sanitized, "[REDACTED]")
+
+	invocations, err := h.st.ListToolInvocationsByRun(h.ctx, run.ID)
+	require.NoError(t, err)
+	require.Len(t, invocations, 1)
+	require.NotContains(t, invocations[0].ArgsJSON, secret)
+	require.Contains(t, invocations[0].ArgsJSON, "[REDACTED]")
+	approvalID := outcome.ApprovalID
+	require.NotEmpty(t, approvalID)
+	approvalRow, err := h.st.GetApproval(h.ctx, approvalID)
+	require.NoError(t, err)
+	require.NotContains(t, approvalRow.ProposedActionJSON, secret)
+	require.Contains(t, approvalRow.ProposedActionJSON, "[REDACTED]")
+	for _, ev := range h.events(run.ID) {
+		require.NotContains(t, ev.PayloadJSON, secret)
+	}
+	assertRawAbsentFromDatabase(t, h, secret)
+
+	// Approve/resume: oversized output is exact-redacted, bounded and
+	// artifact-backed; message and stored untrusted artifact contain no secret.
+	require.NoError(t, h.st.DecideApproval(h.ctx, approvalID, domain.ApprovalApproved, "ok", *h.now))
+	done, err := h.eng.executeApprovedToolCall(h.ctx, run, node, call, approvalID)
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDone, done.Status, done.Error)
+	require.True(t, done.Truncated)
+	require.LessOrEqual(t, len(done.Output), DefaultToolResultMaxBytes)
+	require.NotContains(t, done.Output, secret)
+	require.NotEmpty(t, done.ArtifactRefs)
+	art, err := h.st.GetArtifact(h.ctx, done.ArtifactRefs[0])
+	require.NoError(t, err)
+	require.Equal(t, domain.ArtifactUntrusted, art.Trust)
+	require.Contains(t, art.Provenance, name)
+	data, err := os.ReadFile(art.Path)
+	require.NoError(t, err)
+	require.NotContains(t, string(data), secret)
+	require.Contains(t, string(data), "[REDACTED]")
+	require.Contains(t, string(data), "qqqq")
+	msg := toolResultMessageFromOutcome(call, done, "nonce-exact")
+	content := msg.Content[0].Output
+	require.NotContains(t, content, secret)
+	require.Contains(t, content, `"truncated":true`)
+	require.Contains(t, content, done.ArtifactRefs[0])
+	assertRawAbsentFromDatabase(t, h, secret)
+
+	// Redaction is idempotent and markers are preserved across repeated passes.
+	redacted := red.RedactString("prefix " + secret + " suffix")
+	require.Contains(t, redacted, "[REDACTED]")
+	require.Equal(t, redacted, red.RedactString(redacted))
+	_, _, full := boundToolOutput(bigOutput, DefaultToolResultMaxBytes, red)
+	require.NotContains(t, full, secret)
+	require.Equal(t, full, red.RedactString(full))
+	recapped, truncated, _ := boundToolOutput(done.Output, DefaultToolResultMaxBytes, red)
+	require.False(t, truncated)
+	require.Equal(t, done.Output, recapped)
+}
+
+func TestToolProtocolFailureCancellationManifestBoundsAndNilArtifacts(t *testing.T) {
+	t.Run("oversized internal failure error and output artifact-backed", func(t *testing.T) {
+		h := newHarness(t)
+		seedIntelPolicy(t, h, nil)
+		secret := "vault-failure-secret-77c1"
+		red := vault.NewRedactor()
+		red.AddSecret(secret)
+		h.eng.Redactor = red
+		h.eng.Artifacts = &artifacts.Store{Records: h.st, Dir: t.TempDir(), Now: func() time.Time { return *h.now }}
+		name := fmt.Sprintf("protocol_fail_huge_%d", internalToolTestSeq.Add(1))
+		registerProtocolTool(t, h, name, policy.ToolMeta{Risk: "low"}, func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+			return InternalToolResult{}, errors.New(strings.Repeat("x", 70000) + secret)
+		})
+		run, node := newInternalRunNode(h, agents.RoleRecon)
+		call := internalToolCall(name, `{"note":"huge failure"}`)
+		outcome, err := h.eng.executeToolCall(h.ctx, run, node, call, "nonce-fail-huge", "")
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusFailed, outcome.Status)
+		require.True(t, outcome.Truncated)
+		require.LessOrEqual(t, len(outcome.Error), DefaultToolResultMaxBytes)
+		require.LessOrEqual(t, len(outcome.Output), DefaultToolResultMaxBytes)
+		require.NotEmpty(t, outcome.ArtifactRefs)
+		require.NotContains(t, outcome.Error, secret)
+		require.NotContains(t, outcome.Output, secret)
+		// At least one artifact stores the full redacted error untrusted.
+		foundFull := false
+		for _, ref := range outcome.ArtifactRefs {
+			art, aerr := h.st.GetArtifact(h.ctx, ref)
+			require.NoError(t, aerr)
+			require.Equal(t, domain.ArtifactUntrusted, art.Trust)
+			data, rerr := os.ReadFile(art.Path)
+			require.NoError(t, rerr)
+			require.NotContains(t, string(data), secret)
+			if strings.Contains(string(data), strings.Repeat("x", 1000)) {
+				require.Contains(t, string(data), "[REDACTED]")
+				foundFull = true
+			}
+		}
+		require.True(t, foundFull, "full redacted error must be stored in an untrusted artifact")
+		msg := toolResultMessageFromOutcome(call, outcome, "nonce-fail-huge")
+		content := msg.Content[0].Output
+		require.NotContains(t, content, secret)
+		require.Contains(t, content, "[tool_result_envelope]")
+		require.Contains(t, content, `"error_code":"tool_error"`)
+		require.LessOrEqual(t, len(content), DefaultToolResultMaxBytes+1024)
+		for _, ev := range h.events(run.ID) {
+			require.NotContains(t, ev.PayloadJSON, secret)
+		}
+	})
+
+	t.Run("cancellation path bounded normalized artifact-backed and message bounded", func(t *testing.T) {
+		h := newHarness(t)
+		seedIntelPolicy(t, h, nil)
+		secret := "vault-cancel-secret-22bb"
+		red := vault.NewRedactor()
+		red.AddSecret(secret)
+		h.eng.Redactor = red
+		h.eng.Artifacts = &artifacts.Store{Records: h.st, Dir: t.TempDir(), Now: func() time.Time { return *h.now }}
+		name := fmt.Sprintf("protocol_cancel_huge_%d", internalToolTestSeq.Add(1))
+		registerProtocolTool(t, h, name, policy.ToolMeta{Risk: "low"}, func(ctx context.Context, _ InternalToolRequest) (InternalToolResult, error) {
+			<-ctx.Done()
+			return InternalToolResult{}, fmt.Errorf("cancelled %s %s", secret, strings.Repeat("c", 70000))
+		})
+		run, node := newInternalRunNode(h, agents.RoleRecon)
+		call := internalToolCall(name, `{"note":"cancel"}`)
+		timeoutCtx, cancel := context.WithTimeout(h.ctx, 20*time.Millisecond)
+		defer cancel()
+		outcome, err := h.eng.executeToolCall(timeoutCtx, run, node, call, "nonce-cancel", "")
+		require.Error(t, err)
+		require.ErrorIs(t, err, context.DeadlineExceeded)
+		require.Equal(t, agents.ToolStatusFailed, outcome.Status)
+		require.Equal(t, "canceled", outcome.ErrorCode)
+		require.False(t, outcome.Retryable)
+		require.True(t, outcome.Truncated)
+		require.NotEmpty(t, outcome.ArtifactRefs)
+		require.LessOrEqual(t, len(outcome.Error), DefaultToolResultMaxBytes)
+		require.LessOrEqual(t, len(outcome.Output), DefaultToolResultMaxBytes)
+		require.NotContains(t, outcome.Error, secret)
+		require.NotContains(t, outcome.Output, secret)
+		foundRedacted := false
+		for _, ref := range outcome.ArtifactRefs {
+			art, aerr := h.st.GetArtifact(h.ctx, ref)
+			require.NoError(t, aerr)
+			require.Equal(t, domain.ArtifactUntrusted, art.Trust)
+			data, rerr := os.ReadFile(art.Path)
+			require.NoError(t, rerr)
+			require.NotContains(t, string(data), secret)
+			if strings.Contains(string(data), "[REDACTED]") {
+				foundRedacted = true
+			}
+		}
+		require.True(t, foundRedacted)
+		content := toolResultMessageFromOutcome(call, outcome, "nonce-cancel").Content[0].Output
+		require.Contains(t, content, "[tool_result_envelope]")
+		require.Contains(t, content, `"error_code":"canceled"`)
+		require.NotContains(t, content, secret)
+		require.LessOrEqual(t, len(content), DefaultToolResultMaxBytes+1024)
+	})
+
+	t.Run("manifest oversized error and output redacted/artifact-backed", func(t *testing.T) {
+		h := newHarness(t)
+		seedIntelPolicy(t, h, nil)
+		secret := "vault-manifest-secret-88d2"
+		red := vault.NewRedactor()
+		red.AddSecret(secret)
+		h.eng.Redactor = red
+		h.eng.Artifacts = &artifacts.Store{Records: h.st, Dir: t.TempDir(), Now: func() time.Time { return *h.now }}
+		run, _ := newInternalRunNode(h, agents.RoleRecon)
+		outcome := agents.ToolCallOutcome{
+			Status: agents.ToolStatusFailed,
+			Error:  "manifest error " + secret + " " + strings.Repeat("y", 70000),
+			Output: `{"pad":"` + strings.Repeat("z", 70000) + `","secret":"` + secret + `"}`,
+		}
+		h.eng.applyManifestToolResultProtocol(h.ctx, run.ID, "manifest_tool", &outcome)
+		require.True(t, outcome.Truncated)
+		require.LessOrEqual(t, len(outcome.Error), DefaultToolResultMaxBytes)
+		require.LessOrEqual(t, len(outcome.Output), DefaultToolResultMaxBytes)
+		require.NotEmpty(t, outcome.ArtifactRefs)
+		require.NotContains(t, outcome.Error, secret)
+		require.NotContains(t, outcome.Output, secret)
+		require.Contains(t, outcome.Error, "[REDACTED]")
+		foundRedacted := false
+		for _, ref := range outcome.ArtifactRefs {
+			art, aerr := h.st.GetArtifact(h.ctx, ref)
+			require.NoError(t, aerr)
+			require.Equal(t, domain.ArtifactUntrusted, art.Trust)
+			data, rerr := os.ReadFile(art.Path)
+			require.NoError(t, rerr)
+			require.NotContains(t, string(data), secret)
+			if strings.Contains(string(data), "[REDACTED]") {
+				foundRedacted = true
+			}
+		}
+		require.True(t, foundRedacted)
+		call := internalToolCall("manifest_tool", `{}`)
+		content := toolResultMessageFromOutcome(call, outcome, "nonce-manifest").Content[0].Output
+		require.NotContains(t, content, secret)
+		require.Contains(t, content, "[tool_result_envelope]")
+		require.Contains(t, content, outcome.ArtifactRefs[0])
+		require.LessOrEqual(t, len(content), DefaultToolResultMaxBytes+1024)
+		rendered, _ := renderToolResultContent(outcome)
+		require.LessOrEqual(t, len(rendered), DefaultToolResultMaxBytes)
+	})
+
+	t.Run("nil artifacts truncation nil-safe and marked", func(t *testing.T) {
+		h := newHarness(t)
+		seedIntelPolicy(t, h, nil)
+		secret := "vault-nil-art-secret-11aa"
+		red := vault.NewRedactor()
+		red.AddSecret(secret)
+		h.eng.Redactor = red
+		h.eng.Artifacts = nil
+		name := fmt.Sprintf("protocol_nil_art_%d", internalToolTestSeq.Add(1))
+		registerProtocolTool(t, h, name, policy.ToolMeta{Risk: "low"}, func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+			return InternalToolResult{Output: `{"pad":"` + strings.Repeat("n", 70000) + `","secret":"` + secret + `"}`}, nil
+		})
+		run, node := newInternalRunNode(h, agents.RoleRecon)
+		outcome, err := h.eng.executeToolCall(h.ctx, run, node, internalToolCall(name, `{"note":"nil artifacts"}`), "nonce-nil", "")
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusDone, outcome.Status, outcome.Error)
+		require.True(t, outcome.Truncated)
+		require.LessOrEqual(t, len(outcome.Output), DefaultToolResultMaxBytes)
+		require.Empty(t, outcome.ArtifactRefs)
+		require.NotContains(t, outcome.Output, secret)
+
+		direct := agents.ToolCallOutcome{Status: agents.ToolStatusFailed, Error: strings.Repeat("e", 70000), Output: strings.Repeat("o", 70000)}
+		NormalizeToolOutcome(&direct, red)
+		require.True(t, direct.Truncated)
+		require.LessOrEqual(t, len(direct.Error), DefaultToolResultMaxBytes)
+		require.LessOrEqual(t, len(direct.Output), DefaultToolResultMaxBytes)
+		require.Empty(t, direct.ArtifactRefs)
+	})
+}
+
+func TestApprovalDeniedExpiredResumeMessagesCarryDeniedEnvelope(t *testing.T) {
+	cases := []struct {
+		name          string
+		expire        bool
+		reason        string
+		wantErrorCode string
+	}{
+		{name: "denied", reason: "out of policy", wantErrorCode: "approval_denied"},
+		{name: "expired", expire: true, wantErrorCode: "approval_expired"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			seedIntelPolicy(t, h, nil)
+			h.eng.Approvals = &approval.Service{Store: h.st, Now: func() time.Time { return *h.now }}
+			name := fmt.Sprintf("protocol_approval_msg_%d", internalToolTestSeq.Add(1))
+			var calls atomic.Int64
+			registerProtocolTool(t, h, name, policy.ToolMeta{Risk: "low", RequiresApproval: true}, func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+				calls.Add(1)
+				return InternalToolResult{Output: `{"ok":true}`}, nil
+			})
+			plan := planJSON(t, []agents.PlanNode{{
+				Title: "Recon step", AgentRole: agents.RoleRecon, Instructions: "request approval", SuccessCriteria: "done",
+			}})
+			reconCalls := 0
+			h.gw.script = func(req gateway.CallRequest, _ int) (gateway.CallResult, error) {
+				switch req.AgentRole {
+				case agents.RolePlanner:
+					return gateway.CallResult{Text: plan}, nil
+				case agents.RoleRecon:
+					reconCalls++
+					if reconCalls == 1 {
+						return gateway.CallResult{ToolCalls: []providers.ToolCall{{
+							ID: "call-approval-msg", Name: name, Arguments: `{"note":"needs approval"}`,
+						}}}, nil
+					}
+					return gateway.CallResult{Text: reportJSON(t, "continued after denial", []string{"denied"}, nil, nil)}, nil
+				case agents.RoleReporter:
+					return gateway.CallResult{Text: "# Report"}, nil
+				default:
+					return gateway.CallResult{}, fmt.Errorf("unexpected role %q", req.AgentRole)
+				}
+			}
+			run, err := h.eng.StartRun(h.ctx, testEngagementID, "approval envelope test", "", "")
+			require.NoError(t, err)
+			require.NoError(t, h.eng.HandleJob(h.ctx, *h.claimJob("test-worker")))
+			h.requireRunStatus(run.ID, domain.RunPaused)
+			node := h.nodeByRole(run.ID, agents.RoleRecon)
+			approvals, err := h.st.ListApprovalsByRun(h.ctx, run.ID)
+			require.NoError(t, err)
+			require.Len(t, approvals, 1)
+			if tc.expire {
+				*h.now = h.now.Add(16 * time.Minute)
+			} else {
+				require.NoError(t, h.st.DecideApproval(h.ctx, approvals[0].ID, domain.ApprovalDenied, tc.reason, *h.now))
+			}
+			_, err = h.enqueueResumeAndCheck(run.ID)
+			require.NoError(t, err)
+			require.NoError(t, h.eng.HandleJob(h.ctx, *h.claimJob("test-worker")))
+			h.requireRunStatus(run.ID, domain.RunCompleted)
+			require.Equal(t, int64(0), calls.Load(), "denied/expired approval must not execute the tool")
+			thread, err := h.st.GetOrCreateAgentThread(h.ctx, run.ID, node.ID)
+			require.NoError(t, err)
+			msgs, err := h.st.ListAgentMessages(h.ctx, thread.ID)
+			require.NoError(t, err)
+			found := false
+			for _, m := range msgs {
+				if m.Role != "tool" {
+					continue
+				}
+				if strings.Contains(m.ContentJSON, "[tool_result_envelope]") {
+					found = true
+					require.Contains(t, m.ContentJSON, `\"status\":\"denied\"`)
+					require.Contains(t, m.ContentJSON, `\"error_code\":\"`+tc.wantErrorCode+`\"`)
+					if !tc.expire {
+						require.Contains(t, m.ContentJSON, tc.reason)
+					}
+				}
+			}
+			require.True(t, found, "approval denied/expired tool message must carry [tool_result_envelope]")
+			require.NoError(t, h.st.VerifyEventChain(h.ctx))
+		})
 	}
 }
