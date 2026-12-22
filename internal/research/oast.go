@@ -1050,6 +1050,26 @@ func sanitizeOASTProviderError(err error) error {
 	}
 }
 
+type oastRedactedError struct {
+	msg   string
+	cause error
+}
+
+func (e *oastRedactedError) Error() string { return e.msg }
+func (e *oastRedactedError) Unwrap() error { return e.cause }
+
+func sanitizeOASTProviderErrorWithRedactor(err error, redactor *vault.Redactor) error {
+	sanitized := sanitizeOASTProviderError(err)
+	if sanitized == nil || redactor == nil {
+		return sanitized
+	}
+	msg := redactor.RedactString(sanitized.Error())
+	if msg == sanitized.Error() {
+		return sanitized
+	}
+	return &oastRedactedError{msg: msg, cause: sanitized}
+}
+
 func sanitizeOASTRawBytes(raw []byte, redactor *vault.Redactor) []byte {
 	if len(raw) == 0 {
 		return nil
@@ -1220,9 +1240,15 @@ func (s *OASTAdapter) Poll(ctx context.Context, sessionID string) ([]domain.OAST
 	rawToken := string(tokenBytes)
 	redactor := s.redactor().Clone()
 	redactor.AddSecret(rawToken)
+	// The per-session interactsh poll secret-key is also a credential sent to
+	// /poll. Register it with the interaction redactor before any provider
+	// response/error is sanitized or persisted.
+	if protocolSession, ok := s.loadOASTProtocol(session.ID); ok && protocolSession != nil {
+		redactor.AddSecret(protocolSession.SecretKey)
+	}
 	rawInteractions, err := s.oastProvider().Poll(ctx, session.ID)
 	if err != nil {
-		return nil, sanitizeOASTProviderError(err)
+		return nil, sanitizeOASTProviderErrorWithRedactor(err, redactor)
 	}
 	if len(rawInteractions) > MaxOASTPollInteractions {
 		rawInteractions = rawInteractions[:MaxOASTPollInteractions]
@@ -1237,15 +1263,15 @@ func (s *OASTAdapter) Poll(ctx context.Context, sessionID string) ([]domain.OAST
 	}
 	matchCache := map[string][2]string{}
 	for _, raw := range rawInteractions {
-		correlationID := oastOpaqueLabel(raw.CorrelationID, 128)
+		correlationID := oastOpaqueLabel(redactor.RedactString(raw.CorrelationID), 128)
 		if correlationID == "" {
 			continue
 		}
-		protocol := sanitizeOASTPlainText(raw.Protocol, 32)
+		protocol := sanitizeOASTPlainText(redactor.RedactString(raw.Protocol), 32)
 		if protocol == "" {
 			protocol = "unknown"
 		}
-		remoteAddr := sanitizeOASTPlainText(raw.RemoteAddr, 128)
+		remoteAddr := sanitizeOASTPlainText(redactor.RedactString(raw.RemoteAddr), 128)
 		rawReq := sanitizeOASTRawBytes(raw.RawRequest, redactor)
 		rawResp := sanitizeOASTRawBytes(raw.RawResponse, redactor)
 		receivedAt := raw.ReceivedAt.UTC()

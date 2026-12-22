@@ -960,26 +960,28 @@ type oastFakeInteractsh struct {
 	t      *testing.T
 	server *httptest.Server
 
-	mu             sync.Mutex
-	token          string
-	failAuth       bool
-	redirect       bool
-	registerCalls  int
-	pollCalls      int
-	registerHeader []string
-	pollHeader     []string
-	pollAuthHeader []string
-	registerBodies []map[string]any
-	secrets        map[string]string
-	publicKeys     map[string]*rsa.PublicKey
-	interactions   []string
-	persistItems   bool
-	registerStatus int
-	registerBody   []byte
-	pollStatus     int
-	pollBody       []byte
-	pollIDs        []string
-	pollSecrets    []string
+	mu                  sync.Mutex
+	token               string
+	failAuth            bool
+	redirect            bool
+	registerCalls       int
+	pollCalls           int
+	registerHeader      []string
+	pollHeader          []string
+	pollAuthHeader      []string
+	registerBodies      []map[string]any
+	secrets             map[string]string
+	publicKeys          map[string]*rsa.PublicKey
+	interactions        []string
+	extraInteractions   []string
+	tldDataInteractions []string
+	persistItems        bool
+	registerStatus      int
+	registerBody        []byte
+	pollStatus          int
+	pollBody            []byte
+	pollIDs             []string
+	pollSecrets         []string
 }
 
 func newOASTFakeInteractsh(t *testing.T) *oastFakeInteractsh {
@@ -1131,12 +1133,16 @@ func (f *oastFakeInteractsh) handle(w http.ResponseWriter, r *http.Request) {
 			}
 			data = append(data, encrypted)
 		}
+		extra := append([]string{}, f.extraInteractions...)
+		tldData := append([]string{}, f.tldDataInteractions...)
 		if !f.persistItems {
 			f.interactions = nil
+			f.extraInteractions = nil
+			f.tldDataInteractions = nil
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"data": data, "extra": []string{}, "aes_key": base64.StdEncoding.EncodeToString(encryptedKey), "tlddata": []string{},
+			"data": data, "extra": extra, "aes_key": base64.StdEncoding.EncodeToString(encryptedKey), "tlddata": tldData,
 		})
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -1164,7 +1170,7 @@ func (f *oastFakeInteractsh) setPersistInteractions(v bool) {
 	f.persistItems = v
 }
 
-func (f *oastFakeInteractsh) addInteraction(protocol, rawRequest, rawResponse, remoteAddr string, receivedAt time.Time) {
+func oastFakeInteractionJSON(protocol, rawRequest, rawResponse, remoteAddr string, receivedAt time.Time) string {
 	item := map[string]any{
 		"protocol":       protocol,
 		"unique-id":      "0123456789abcdefghij" + "ybndrfg8ejkmc",
@@ -1177,9 +1183,28 @@ func (f *oastFakeInteractsh) addInteraction(protocol, rawRequest, rawResponse, r
 		item["timestamp"] = receivedAt.UTC().Format(time.RFC3339Nano)
 	}
 	raw, _ := json.Marshal(item)
+	return string(raw)
+}
+
+func (f *oastFakeInteractsh) addInteraction(protocol, rawRequest, rawResponse, remoteAddr string, receivedAt time.Time) {
+	raw := oastFakeInteractionJSON(protocol, rawRequest, rawResponse, remoteAddr, receivedAt)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.interactions = append(f.interactions, string(raw))
+	f.interactions = append(f.interactions, raw)
+}
+
+func (f *oastFakeInteractsh) addExtraInteraction(protocol, rawRequest, rawResponse, remoteAddr string, receivedAt time.Time) {
+	raw := oastFakeInteractionJSON(protocol, rawRequest, rawResponse, remoteAddr, receivedAt)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.extraInteractions = append(f.extraInteractions, raw)
+}
+
+func (f *oastFakeInteractsh) addTLDDataInteraction(protocol, rawRequest, rawResponse, remoteAddr string, receivedAt time.Time) {
+	raw := oastFakeInteractionJSON(protocol, rawRequest, rawResponse, remoteAddr, receivedAt)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.tldDataInteractions = append(f.tldDataInteractions, raw)
 }
 
 func (f *oastFakeInteractsh) addRawInteraction(raw string) {
@@ -1192,6 +1217,8 @@ func (f *oastFakeInteractsh) clearInteractions() {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.interactions = nil
+	f.extraInteractions = nil
+	f.tldDataInteractions = nil
 }
 
 func (f *oastFakeInteractsh) snapshotRegister() (int, []string, []map[string]any) {
@@ -1445,6 +1472,123 @@ func TestOASTPollCorrelationDedupeAndRedaction(t *testing.T) {
 		require.NotContains(t, payload, secretCookie)
 		require.NotContains(t, payload, secretKey)
 	}
+	require.NoError(t, env.adapter.Stop(env.ctx, session.ID))
+}
+
+func TestOASTPollRedactsProtocolSecretKeyAndTokenInRawExtraAndTLDData(t *testing.T) {
+	env := newOASTTestEnv(t, OASTConfig{Enabled: true})
+	require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+		EngagementID: env.engID, ApprovalMode: domain.ApprovalModeRiskBased,
+		CampaignRulesJSON: `[{"id":"allow-oast-lab","action_class":"oast_listener","decision":"auto_allow"}]`,
+		CapsJSON:          `{"max_actions":50,"max_sessions":10}`, UpdatedAt: env.now,
+	}))
+	session, _, err := env.adapter.CreateSession(env.ctx, OASTRequest{
+		EngagementID: env.engID, RunID: env.runID, NodeID: env.nodeID, TTL: 10 * time.Minute,
+	})
+	require.NoError(t, err)
+	rawToken := env.rawToken(session)
+	_, _, regBodies := env.fake.snapshotRegister()
+	require.Len(t, regBodies, 1)
+	secretKey, _ := regBodies[0]["secret-key"].(string)
+	require.NotEmpty(t, secretKey)
+	require.NotEqual(t, rawToken, secretKey)
+
+	// Bare secret-key/token values in request/response path/body (no
+	// secret=/token= assignment or Authorization header that the default
+	// redaction patterns would catch on their own). This reproduces the poll
+	// secret-key leak and exercises encrypted data plus plaintext extra and
+	// tlddata entries.
+	env.fake.addInteraction("http",
+		"GET /"+secretKey+"/"+rawToken+"?data=1 HTTP/1.1\r\nX-Marker: DATA-MARKER\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nX-Echo: "+secretKey+"/"+rawToken+"\r\n\r\n",
+		"203.0.113.77:12345", env.now.Add(time.Minute))
+	env.fake.addExtraInteraction("dns",
+		"GET /"+secretKey+"/extra/"+rawToken+" HTTP/1.1\r\nX-Marker: EXTRA-MARKER\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nX-Echo: "+secretKey+"/"+rawToken+"\r\n\r\n",
+		"203.0.113.78:5353", env.now.Add(time.Minute+time.Second))
+	env.fake.addTLDDataInteraction("dns",
+		"GET /"+secretKey+"/tld/"+rawToken+" HTTP/1.1\r\nX-Marker: TLD-MARKER\r\n\r\n",
+		"HTTP/1.1 200 OK\r\nX-Echo: "+secretKey+"/"+rawToken+"\r\n\r\n",
+		"203.0.113.79:5353", env.now.Add(time.Minute+2*time.Second))
+
+	got, err := env.adapter.Poll(env.ctx, session.ID)
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	require.Equal(t, 3, env.rowCount("oast_interactions"))
+	require.Equal(t, 3, env.rowCount("artifacts"))
+	require.Equal(t, 3, env.rowCount("evidence"))
+	markers := map[string]bool{"DATA-MARKER": false, "EXTRA-MARKER": false, "TLD-MARKER": false}
+	for _, interaction := range got {
+		art, err := env.st.GetArtifact(env.ctx, interaction.RawArtifactID)
+		require.NoError(t, err)
+		require.Equal(t, domain.ArtifactUntrusted, art.Trust)
+		data, rec, err := env.arts.Read(env.ctx, art.ID, 0)
+		require.NoError(t, err)
+		require.NotNil(t, rec)
+		text := string(data)
+		require.NotContains(t, text, secretKey, "poll secret-key must be redacted from %s", art.ID)
+		require.NotContains(t, text, rawToken, "session token must be redacted from %s", art.ID)
+		require.Contains(t, text, vault.RedactionMarker, "redacted placeholder must be present in %s", art.ID)
+		require.Contains(t, text, `"untrusted":true`)
+		for marker := range markers {
+			if strings.Contains(text, marker) {
+				markers[marker] = true
+			}
+		}
+	}
+	for marker, seen := range markers {
+		require.True(t, seen, "expected %s interaction to be stored as a redacted artifact", marker)
+	}
+	events := env.events("oast_interaction")
+	require.Len(t, events, 3)
+	for _, ev := range events {
+		require.NotContains(t, ev.PayloadJSON, secretKey)
+		require.NotContains(t, ev.PayloadJSON, rawToken)
+		require.NotContains(t, ev.PayloadJSON, "DATA-MARKER")
+		require.NotContains(t, ev.PayloadJSON, "EXTRA-MARKER")
+		require.NotContains(t, ev.PayloadJSON, "TLD-MARKER")
+		require.NotContains(t, ev.PayloadJSON, "raw_request")
+	}
+	evs, err := env.st.ListEvidenceByRun(env.ctx, env.runID)
+	require.NoError(t, err)
+	require.Len(t, evs, 3)
+	for _, ev := range evs {
+		require.NotContains(t, ev.Title, secretKey)
+		require.NotContains(t, ev.ProvenanceJSON, secretKey)
+		require.NotContains(t, ev.ProvenanceJSON, rawToken)
+	}
+	rows, err := env.st.DB().QueryContext(env.ctx, `SELECT content_json FROM case_items`)
+	require.NoError(t, err)
+	for rows.Next() {
+		var content string
+		require.NoError(t, rows.Scan(&content))
+		require.NotContains(t, content, secretKey)
+		require.NotContains(t, content, rawToken)
+	}
+	require.NoError(t, rows.Close())
+	env.assertSecretAbsentDBAndFiles(rawToken)
+	env.assertSecretAbsentDBAndFiles(secretKey)
+
+	// Provider error text is redacted while preserving sentinel identity.
+	env.adapter.Provider = &fakeOASTProvider{pollErr: fmt.Errorf("%w: leaked %s and %s", ErrOASTAuthFailed, rawToken, secretKey)}
+	_, err = env.adapter.Poll(env.ctx, session.ID)
+	require.ErrorIs(t, err, ErrOASTAuthFailed)
+	require.NotContains(t, err.Error(), rawToken)
+	require.NotContains(t, err.Error(), secretKey)
+	require.Contains(t, err.Error(), vault.RedactionMarker)
+	env.adapter.Provider = nil
+
+	// Built-in auth failure responses remain sanitized too.
+	env.fake.mu.Lock()
+	env.fake.failAuth = true
+	env.fake.mu.Unlock()
+	_, err = env.adapter.Poll(env.ctx, session.ID)
+	require.ErrorIs(t, err, ErrOASTAuthFailed)
+	require.NotContains(t, err.Error(), rawToken)
+	require.NotContains(t, err.Error(), secretKey)
+	env.fake.mu.Lock()
+	env.fake.failAuth = false
+	env.fake.mu.Unlock()
 	require.NoError(t, env.adapter.Stop(env.ctx, session.ID))
 }
 
