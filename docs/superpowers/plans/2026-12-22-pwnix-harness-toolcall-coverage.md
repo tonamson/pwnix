@@ -1,6 +1,6 @@
 # Pwnix Harness Tool-Call Coverage & Control Addendum
 
-> **Status: PLANNED — addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 0 done / 10 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 168 done / 149 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
+> **Status: PLANNED — addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 0 done / 10 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 169 done / 148 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
 >
 > **Constraint:** authorized pentest/red-team harness only. All tool calls flow through existing policy/scope/approval/caps/rate/L3/ATEC/redaction/cleanup invariants; no secrets in schemas/results/events/traces; no ARTEX code/deps. Never duplicate existing registries/routes/tables/types (`toolcatalog`, M6 `InternalToolSpec`, existing `/api/v1/tools`, GA `list_tools`, U3/U4/U5/U8/V4/V5 surfaces); extend/adapt them. Never edit applied migrations; one allocator at a time; no migration by default (explicit approval if a durable field/table is proven necessary).
 
@@ -174,5 +174,5 @@ type ApprovalGrant struct { ApprovalID, ApprovalHash, Kind, RunID, NodeID string
 ## 5. Counts / tracking
 
 - H1–H10 = 10 tasks outside 299 baseline (0 done / 10 remaining).
-- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 168 done / 149 remaining** (ARTEX P2 6 tasks separate; P3 optional).
+- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 169 done / 148 remaining** (ARTEX P2 6 tasks separate; P3 optional).
 - Execution order: `... U5 → U8 (1–9) → H1–H10 → A1–A8 → U6 → Production Hardening ...`; A3 depends on H5; A1 may start once U8 Task 6 `internal/chaingraph` contract lands.
