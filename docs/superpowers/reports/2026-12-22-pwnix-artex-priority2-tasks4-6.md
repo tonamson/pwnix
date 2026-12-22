@@ -27,7 +27,8 @@ added or edited. Embedded IAP build context roots were unchanged.
 
 - `3fc8783` — `feat(argvgate): add no-shell structured runner and sandbox image integration`
 - `9ba79e8` — `feat(argvgate): add disabled-by-default gated_bash manifest and routing`
-- Task 6 tests/docs/acceptance commit follows on the same branch (see `git log -1`).
+- `210c3e1` — `feat(argvgate): add bypass corpus runtime gates docs and acceptance`
+- Review follow-up fixes (blockers 1–3 + cheap notes): current branch HEAD commit (see `git log -1`); no amend, no push/merge.
 
 ## Files
 
@@ -91,6 +92,15 @@ exhausted address pools, the gotool gates used the locked
 - `git diff --check`: clean. `git status`: clean after commits.
 - IAP embedded context: unchanged (no embedded roots modified); sandbox IAP
   sync/buildable tests passed as part of the sandbox package in targeted/full gates.
+- Review follow-up gate rerun:
+  - `gofmt -l .`: clean; `go build ./...`: ok; `go vet ./...`: ok.
+  - Targeted: `go test ./internal/argvgate ./internal/argvrunner ./internal/toolcatalog ./internal/toolexec ./internal/sandbox ./internal/policy ./internal/scope -count=1` → all ok.
+  - Extra affected: `internal/api`, `internal/e2e`, `internal/impactproof`, `internal/playbooks`, `internal/attack`, `internal/agents`, `internal/services`, `internal/engine`, `cmd/...` → all ok.
+  - Env-gated dind test still skips with exact reason above.
+  - Fuzz (`-fuzztime=5s`, all PASS): `FuzzParseStrict` 32,095 execs; `FuzzParseStrictSecurity` 54,338; `FuzzGateFailClosed` 50,960; `FuzzParseAndValidatePlan` 215,742.
+  - Full `go test -p 1 ./... -count=1`: PASS (exit 0; 90 `ok` packages, 4 `[no test files]`, 0 failures; run once).
+  - Focused race (`CGO_ENABLED=1` gotool-race image, locked docker run): argvgate ok 1.788s; gated toolexec ok 159.159s; argvrunner ok 25.671s; no `WARNING: DATA RACE`.
+  - `git diff --check`: clean; worktree clean after follow-up commit.
 
 ### Compose/network fallback
 
@@ -112,14 +122,49 @@ Docker command at a time under the shared lock.
 - Runner unit tests, canonical-plan compatibility test, sandbox image
   build-context tests, and all targeted/full tests ran in the gotool container.
 
+## Review follow-up (blockers + cheap notes)
+
+- Blocker 1 fixed: `argvgate.Gate`, canonical plan validation, and the runner
+  reject mixed proxy+gateway sequences (and inconsistent effective network
+  modes); the runner additionally fails closed when a proxy segment has no
+  validated proxy environment. Regression tests cover the exact
+  `curl ...; openssl s_client ...` repro with L3 gateway/scope, valid
+  single-mode sequences, and runner defense-in-depth. Docs corrected.
+- Blocker 2 fixed: `sandbox.ToolRunSpec.OptionalCollectFiles` allows
+  gated_bash redirect outputs to be collected only when present (missing 404
+  skipped; other errors fail closed). Mandatory `CollectFiles` remains
+  fail-closed for manifest tools. Executor registers gated_bash redirects as
+  optional; tests cover short-circuit absent allowed and present collected
+  (sandbox manager + executor integration).
+- Blocker 3 fixed: gated_bash manifest accepts optional paired
+  `input_artifact_id` + safe `input_name`; executor validates run/engagement
+  ownership, ≤ 1 MiB size, stored hash/size, stages read-only at
+  `/work/input/<name>`, and binds artifact ID/name/sha256/size into the
+  canonical plan and approval hash. Gate/rule require x509 `-in` to match the
+  staged path exactly; runner re-validates the binding/path reference. Tests
+  cover real store/artifacts/executor staging, ownership/engagement/size
+  failures, approval mutation binding, mismatch/missing staging rejection, and
+  no artifact bytes in plan/approval/events.
+- Cheap notes fixed: docs example `curl -s -S -I`; removed `max_output_bytes`
+  from the input contract; secret-like unknown-command errors omit echoed
+  command names; `/api/v1/tools` annotates gated_bash with
+  `requires_policy_allow: true` and assistant `list_tools` reports it
+  `enabled: false, requires_policy_allow: true`; sandbox container timeout adds
+  a 2s margin over plan timeout so runner timeout is deterministic; runner
+  defense-in-depth allowlist defaults to `curl`/`openssl`; report wording
+  updated.
+
 ## Residuals / notes
 
 - Runner output cap is a fixed 262144-byte defense-in-depth limit (includes
   stdout/stderr/regular redirect files; `/dev/null` discard does not count); the
   sandbox independently enforces manifest `max_output_bytes`.
-- Mixed proxy+gateway sequences resolve to the highest effective network mode;
-  proxy segments then lack proxy env and fail closed. Prefer separate commands.
+- Mixed proxy+gateway sequences are rejected by Gate/plan/runner; use separate
+  commands per network mode.
 - v1 has no pipeline pairs registered and no credential support.
+- `openssl x509` requires a run-owned staged input artifact (`input_artifact_id`
+  + `input_name`, ≤ 1 MiB) whose staged `/work/input/<name>` matches `-in`;
+  there is no implicit `/work/input` or `/work/data` staging.
 - Existing dind deployments with a cached `pwnix-sandbox-web:local` image must
   remove/rebuild it once to pick up `pwnix-argv-runner` and `openssl`.
 - Independent code/security review (Task 6 Step 4) and merge/roadmap/ledger

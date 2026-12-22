@@ -51,7 +51,7 @@ func FuzzParseAndValidatePlan(f *testing.F) {
 		if err != nil {
 			return
 		}
-		if err := validatePlan(p, []string{"/usr/bin"}); err != nil {
+		if err := validatePlan(p, []string{"/usr/bin"}, defaultAllowedCommands); err != nil {
 			return
 		}
 		if p.SchemaVersion != 1 || p.Tool != "gated_bash" {

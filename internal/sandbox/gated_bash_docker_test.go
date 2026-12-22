@@ -90,11 +90,22 @@ func TestGatedBashSandboxImageDockerIntegration(t *testing.T) {
 		Manifest: manifest,
 		Now:      now,
 	}
+	certPEM := dockerIntegrationCertPEM(t)
+	gateCtx.InputArtifact = &argvgate.InputArtifact{
+		ID:     "art_docker_cert",
+		Name:   "cert.pem",
+		SHA256: argvgate.SHA256Hex(certPEM),
+		Size:   int64(len(certPEM)),
+	}
 	command := "openssl x509 -in /work/input/cert.pem -noout -subject > /work/out/subject.txt"
-	gateRes, err := argvgate.Gate(gateCtx, command, map[string]any{"command": command, "timeout_s": 30})
+	gateRes, err := argvgate.Gate(gateCtx, command, map[string]any{
+		"command":           command,
+		"timeout_s":         30,
+		"input_artifact_id": "art_docker_cert",
+		"input_name":        "cert.pem",
+	})
 	require.NoError(t, err)
 	require.Equal(t, argvgate.NetworkOffline, gateRes.EffectiveNetworkMode)
-	certPEM := dockerIntegrationCertPEM(t)
 
 	result, err := m.RunTool(ctx, ToolRunSpec{
 		EngagementID:  "eng-argv-docker",

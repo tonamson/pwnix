@@ -29,7 +29,9 @@ There is **no new API route, UI control, or global feature flag** in v1.
 - An empty allowlist, or a list that contains only the pack name `web-mvp`,
   does **not** enable `gated_bash`. `argvgate.Gate` requires the exact
   `gated_bash` entry, and worker model tool exposure filters `gated_bash` out
-  unless the engagement policy explicitly lists it.
+  unless the engagement policy explicitly lists it. `/api/v1/tools` annotates
+  the manifest with `requires_policy_allow: true`, and assistant `list_tools`
+  reports it as `enabled: false, requires_policy_allow: true` until enabled.
 - The supervisor/assistant orchestration tool lists do not include sandbox
   tools; the distiller probe-tool list omits disabled `gated_bash`.
 - When enabled, every invocation still requires explicit operator approval
@@ -71,9 +73,11 @@ catch-all rule and no pipeline pair in v1.
 
 - `openssl x509`: `-noout`, `-text`, `-subject`, `-issuer`, `-serial`,
   `-dates`, `-fingerprint`, `-hash`, `-modulus`, `-pubkey`, `-in
-  /work/input/<file>` or `-in /work/data/<file>` (required), and
-  `-checkend <digits>`. No `-engine`, `-provider`, `-CAfile`, `-pass`,
-  arbitrary paths, or write options. Offline network mode.
+  /work/input/<safe-name>` (required; must exactly match a staged input
+  artifact, see below), and `-checkend <digits>`. No `-engine`, `-provider`,
+  `-CAfile`, `-pass`, `/work/data` or arbitrary paths, or write options.
+  Offline network mode. Commands referencing `/work/input` without a matching
+  staged input artifact are denied fail-closed.
 - `openssl s_client`: `-brief`, `-showcerts`, `-verify_return_error`,
   `-tls1_2`, `-tls1_3`, `-connect host:port` (required, target must pass
   scope), `-servername <hostname>`. No `-engine`, `-provider`, `-pass`,
@@ -89,17 +93,30 @@ Strict schema, `additionalProperties: false`:
 
 ```json
 {
-  "command": "curl -s https://example.com/path",
-  "timeout_s": 10
+  "command": "openssl x509 -in /work/input/cert.pem -noout -subject",
+  "timeout_s": 10,
+  "input_artifact_id": "art_cert_123",
+  "input_name": "cert.pem"
 }
 ```
 
 - `command`: required string, 1..2048 bytes (parser `MaxCommandBytes`).
 - `timeout_s`: optional integer 1..120; defaults to the manifest
   `timeout_max_s` (120s) when omitted.
-- `max_output_bytes`: 262144.
-- No `targets`, credential, action, or extra fields. Unknown arguments are
-  rejected before parsing.
+- `input_artifact_id` + `input_name`: optional paired fields for a run-owned
+  input artifact. Both must be supplied together. `input_artifact_id` matches
+  `^[A-Za-z0-9_-]{1,128}$`; `input_name` is a safe single basename matching
+  `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$` (no `/`, `\`, `..`, control characters,
+  or leading dot). The artifact must belong to the current run and that run to
+  the current engagement, must be a non-empty regular artifact ≤ 1 MiB, and its
+  stored hash/size must match the bytes. The executor stages it read-only
+  (`0444`, uid/gid `65532`) at `/work/input/<input_name>`; the command must
+  reference exactly that path (for `openssl x509 -in`) and the artifact cannot
+  be declared unused. The canonical plan and approval hash bind the artifact
+  ID, staged name, SHA-256, and size; artifact bytes never appear in the plan,
+  approval payload, invocation, events, or logs.
+- Unknown arguments or unpaired/mismatched input fields are rejected before
+  parsing/staging.
 
 ## Examples
 
@@ -108,11 +125,22 @@ Allowed (assuming `example.com` is in scope and the engagement policy lists
 
 ```text
 curl -s https://example.com/path
-curl -sS -I --max-time 10 https://example.com/
+curl -s -S -I --max-time 10 https://example.com/
 curl -s https://example.com/api -H 'Accept: application/json' > /work/out/api.json
-openssl x509 -in /work/input/cert.pem -noout -subject -issuer
+openssl x509 -in /work/input/cert.pem -noout -subject -issuer   # with matching input_artifact_id/input_name
 openssl s_client -connect 10.20.30.40:8080 -brief -servername example.com
 LC_ALL=C curl -s https://example.com/
+```
+
+`openssl x509` example request:
+
+```json
+{
+  "command": "openssl x509 -in /work/input/cert.pem -noout -subject",
+  "timeout_s": 10,
+  "input_artifact_id": "art_cert_123",
+  "input_name": "cert.pem"
+}
 ```
 
 Rejected fail-closed (before approval/container):
@@ -134,6 +162,8 @@ env -S curl https://example.com
 python3 -c 'import os'
 sudo id
 nc -e /bin/sh 127.0.0.1 4444
+curl -s https://example.com; openssl s_client -connect 10.20.30.40:8080 -brief  # mixed proxy+gateway rejected
+openssl x509 -in /work/input/cert.pem -noout   # rejected unless input_artifact_id/input_name staged and matched
 ```
 
 ## Execution path and plan binding
@@ -149,13 +179,19 @@ nc -e /bin/sh 127.0.0.1 4444
    environment allowlist. Secret-bearing arguments and unknown credential
    placeholders are rejected without echoing values. It produces deterministic
    canonical plan JSON and SHA-256.
-3. The executor stages the canonical plan read-only at `/work/plan.json`
-   (mode `0444`, uid/gid `65532`), registers safe redirect targets for
-   artifact collection, and runs:
+3. The executor resolves and validates any optional gated_bash input artifact
+   (run/engagement ownership, ≤ 1 MiB, hash/size) before Gate, passes the
+   binding into `argvgate.Gate`, and after approval stages the plan read-only
+   at `/work/plan.json` plus the artifact read-only at `/work/input/<name>`
+   (mode `0444`, uid/gid `65532`). Safe redirect targets are registered as
+   optional collect files; manifest tools keep mandatory fail-closed
+   collection. It runs:
    `/usr/local/bin/pwnix-argv-runner /work/plan.json sha256:<plan-hash>`
    inside the hardened `pwnix-sandbox-web:local` container (non-root 65532,
    read-only rootfs, `cap-drop ALL`, `no-new-privileges`, no host mounts,
-   `/work` volume, `/tmp` tmpfs, existing network/proxy/gateway setup).
+   `/work` volume, `/tmp` tmpfs, existing network/proxy/gateway setup). The
+   sandbox container timeout adds a 2s margin over the plan timeout so the
+   runner can enforce and report its deterministic timeout first.
 4. Existing approval request/resume, single-use approval replay protection,
    caps increment, rate-limit snapshot, L3 gateway push/audit, artifact
    capture, redaction, and evidence paths apply unchanged.
@@ -177,12 +213,15 @@ Before executing anything, the runner:
   SHA-256 before any child starts;
 - strictly decodes the plan JSON (schema version 1, tool `gated_bash`, no
   unknown fields, no duplicate keys, no trailing data) and re-validates the
-  structure defense-in-depth: segments/ops/kind consistency, allowlisted
-  executable basenames (shell/interpreter/dangerous deny list), absolute
-  executable paths directly under the fixed executable dirs, exact argv/env/
-  redirect metadata match, env only `LC_ALL=C`/`LANG=C`, safe redirects,
-  network/risk/approval/output-parser fields, gateway metadata, scope checks
-  all allowed, and no credential-requiring segments.
+  structure defense-in-depth: segments/ops/kind consistency, runner
+  defense-in-depth command allowlist (`curl`/`openssl`), shell/interpreter/
+  dangerous deny list, absolute executable paths directly under the fixed
+  executable dirs, exact argv/env/redirect metadata match, env only
+  `LC_ALL=C`/`LANG=C`, safe redirects, network/risk/approval/output-parser
+  fields, gateway metadata, mixed proxy+gateway rejection and effective-mode
+  consistency, optional input artifact binding (`artifact_id`/safe `name`/
+  `sha256`/`size` ≤ 1 MiB) with `/work/input/<name>` path-reference matching,
+  scope checks all allowed, and no credential-requiring segments.
 
 Execution:
 
@@ -200,9 +239,11 @@ Execution:
   variables (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, lowercase equivalents,
   `NO_PROXY`/`no_proxy`) only for segments whose validated network mode is
   `proxy`, and only when those values validate as HTTP(S)/SOCKS proxy URLs or
-  printable `NO_PROXY`. Runner environment variables such as `LD_PRELOAD`,
-  `BASH_ENV`, `ENV`, `HOME`, `IFS`, `SHELLOPTS`, `PS4`, or `PATH` overrides
-  are never forwarded.
+  printable `NO_PROXY`. If a plan contains a `proxy` segment, at least one
+  valid proxy URL variable is required; missing/invalid proxy environment
+  fails closed before any child starts. Runner environment variables such as
+  `LD_PRELOAD`, `BASH_ENV`, `ENV`, `HOME`, `IFS`, `SHELLOPTS`, `PS4`, or `PATH`
+  overrides are never forwarded.
 - Literal arguments containing spaces or shell metacharacters (`;`, `|`,
   `$()`, backticks, quotes, `%0a`) are passed directly to the child and are
   never shell-interpreted.
@@ -210,8 +251,13 @@ Execution:
   (single leaf name matching `^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, no `..`,
   no slashes) or `/dev/null`. `/work/out` is opened as a non-symlink directory
   (`O_DIRECTORY|O_NOFOLLOW` on Linux), the leaf is opened with `O_NOFOLLOW`
-  and verified regular, mode is forced to `0600`, and fsync/close errors fail
-  the run. Plan/input/credential paths can never be redirect targets.
+  (and `O_NONBLOCK` to avoid FIFO hangs) and verified regular, mode is forced
+  to `0600`, and fsync/close errors fail the run. Plan/input/credential paths
+  can never be redirect targets. Redirect targets are registered as optional
+  collect files for `gated_bash`: if a sequence short-circuits before creating
+  the file, the absent optional file is skipped instead of failing the run;
+  if created, it is collected normally. Manifest-pinned tools keep mandatory
+  fail-closed collection.
 - Total runner output (stdout, stderr, and redirected output in v1) is bounded
   by the runner cap (default 262144 bytes; the sandbox also enforces the
   manifest `max_output_bytes`). Exceeding the cap kills the process group and
@@ -257,7 +303,10 @@ Execution:
 - **Network/scope:** targets are extracted and scope-checked per segment
   before approval/container; curl is proxy-only; x509 is offline; s_client is
   gateway-only with L3 policy enabled and explicit target ports; manifest
-  network mode can never widen rule privilege.
+  network mode can never widen rule privilege. Mixed proxy+gateway sequences
+  are rejected by Gate, canonical plan validation, and the runner (a proxy
+  segment would otherwise run on the gateway network without the validated
+  egress proxy environment); single-mode sequences remain allowed.
 
 ## Deviations, limits, and residuals
 
@@ -271,12 +320,19 @@ Execution:
   output. Sandbox log capture independently enforces the manifest
   `max_output_bytes`.
 - Timeout is whole-plan (`timeout_s`, 1..120s), not per-segment; a timeout
-  kills all process groups in the plan.
-- Mixed proxy+gateway sequences in one command can resolve to the gateway
-  network mode (highest privilege); proxy segments will then lack proxy env
-  vars and fail closed. Prefer separate invocations per network mode.
+  kills all process groups in the plan. The executor adds a 2s sandbox
+  container timeout margin so the runner's deterministic timeout status/logs
+  win before the sandbox hard kill backstop.
+- Mixed proxy+gateway sequences are rejected before approval/container; use
+  separate invocations per network mode.
 - `openssl s_client` gateway mode supports a single target host and requires
   the engagement policy L3 gateway switch plus explicit scope for the host:port.
+- `openssl x509` requires an optional run-owned input artifact staged read-only
+  at `/work/input/<input_name>` (≤ 1 MiB) with `-in` matching that exact path;
+  there is no ambient `/work/data` or implicit `/work/input` staging.
+- Short-circuited gated_bash redirect targets use optional collection: absent
+  files are skipped only for gated_bash; mandatory manifest collect files still
+  fail closed when missing.
 - Landlock/process sandboxing inside the runner is out of scope (separate
   Priority 3 proposal); the container hardening flags remain the boundary.
 - Live Docker integration test

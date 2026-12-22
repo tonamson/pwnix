@@ -26,7 +26,12 @@ type GateContext struct {
 	RateRules  []domain.RateLimitRule
 	Manifest   toolcatalog.Manifest
 	Registry   *Registry
-	Now        time.Time
+	// InputArtifact optionally binds an executor-validated, run-owned input
+	// artifact staged read-only at /work/input/<name>. It must exactly match
+	// the gated_bash args input_artifact_id/input_name and be referenced by a
+	// validated segment path argument.
+	InputArtifact *InputArtifact
+	Now           time.Time
 }
 
 // GateResult is the canonical, approval-bound result of Gate.
@@ -416,6 +421,12 @@ func Gate(ctx GateContext, command string, args map[string]any) (GateResult, err
 		return GateResult{}, gateDeny("secret-bearing argument rejected")
 	}
 	timeoutSeconds := ctx.Manifest.TimeoutMaxS
+	var (
+		argArtifactID string
+		argInputName  string
+		hasArtifactID bool
+		hasInputName  bool
+	)
 	if args != nil {
 		rawCommand, ok := args["command"]
 		if !ok {
@@ -439,13 +450,74 @@ func Gate(ctx GateContext, command string, args map[string]any) (GateResult, err
 				return GateResult{}, gateDeny("timeout_s is out of range")
 			}
 			timeoutSeconds = secs
+		case "input_artifact_id":
+			s, ok := raw.(string)
+			if !ok {
+				return GateResult{}, gateDeny("input_artifact_id must be a string")
+			}
+			if err := ValidateInputArtifactID(s); err != nil {
+				return GateResult{}, gateDeny("input_artifact_id is invalid")
+			}
+			argArtifactID = s
+			hasArtifactID = true
+		case "input_name":
+			s, ok := raw.(string)
+			if !ok {
+				return GateResult{}, gateDeny("input_name must be a string")
+			}
+			if err := ValidateInputArtifactName(s); err != nil {
+				return GateResult{}, gateDeny("input_name is invalid")
+			}
+			argInputName = s
+			hasInputName = true
 		default:
 			return GateResult{}, gateDeny("unknown gated_bash argument")
+		}
+	}
+	if hasArtifactID != hasInputName {
+		return GateResult{}, gateDeny("input_artifact_id and input_name must be provided together")
+	}
+	if hasArtifactID {
+		if ctx.InputArtifact == nil {
+			return GateResult{}, gateDeny("input artifact binding is required")
+		}
+		if ctx.InputArtifact.ID != argArtifactID || ctx.InputArtifact.Name != argInputName {
+			return GateResult{}, gateDeny("input artifact binding mismatch")
+		}
+	} else if ctx.InputArtifact != nil {
+		return GateResult{}, gateDeny("input artifact binding requires input_artifact_id and input_name args")
+	}
+	if ctx.InputArtifact != nil {
+		if err := validateInputArtifactBinding(ctx.InputArtifact); err != nil {
+			return GateResult{}, gateDeny("input artifact binding is invalid")
 		}
 	}
 	cmd, err := Parse(command, DefaultParseOptions())
 	if err != nil {
 		return GateResult{}, gateDeny("invalid command: %v", err)
+	}
+
+	var inputPathRefs []string
+	for _, seg := range cmd.Segments {
+		for _, arg := range seg.Argv {
+			if arg == "/work/input" || strings.HasPrefix(arg, "/work/input/") ||
+				arg == "/work/data" || strings.HasPrefix(arg, "/work/data/") {
+				inputPathRefs = append(inputPathRefs, arg)
+			}
+		}
+	}
+	if len(inputPathRefs) > 0 {
+		if ctx.InputArtifact == nil {
+			return GateResult{}, gateDeny("command references staged input without an input artifact")
+		}
+		expected := "/work/input/" + ctx.InputArtifact.Name
+		for _, ref := range inputPathRefs {
+			if ref != expected {
+				return GateResult{}, gateDeny("command input path does not match the staged input artifact")
+			}
+		}
+	} else if ctx.InputArtifact != nil {
+		return GateResult{}, gateDeny("input artifact is not referenced by command")
 	}
 
 	now := ctx.Now
@@ -493,6 +565,9 @@ func Gate(ctx GateContext, command string, args map[string]any) (GateResult, err
 		name := seg.Argv[0]
 		rule, ok := reg.Lookup(name)
 		if !ok {
+			if ContainsSecretBearingValue(name) || len(name) > 64 {
+				return GateResult{}, gateDeny("command is not allowed")
+			}
 			return GateResult{}, gateDeny("command %q is not allowed", name)
 		}
 		// v1 gated_bash has no plan-file credential placeholder staging or
@@ -674,6 +749,18 @@ func Gate(ctx GateContext, command string, args map[string]any) (GateResult, err
 			OutputParser:       rule.OutputParser,
 			Classification:     classification,
 		})
+	}
+	sawProxy, sawGateway := false, false
+	for _, ps := range planSegments {
+		switch ps.NetworkMode {
+		case NetworkProxy:
+			sawProxy = true
+		case NetworkGateway:
+			sawGateway = true
+		}
+	}
+	if sawProxy && sawGateway {
+		return GateResult{}, gateDeny("mixed proxy and gateway network modes are not allowed")
 	}
 	if destructiveDetected {
 		return GateResult{}, gateDeny("destructive command classification is denied")
@@ -886,6 +973,11 @@ func Gate(ctx GateContext, command string, args map[string]any) (GateResult, err
 	if planSegments == nil {
 		planSegments = []PlanSegment{}
 	}
+	var planInputArtifact *InputArtifact
+	if ctx.InputArtifact != nil {
+		cp := *ctx.InputArtifact
+		planInputArtifact = &cp
+	}
 	plan := Plan{
 		SchemaVersion:    PlanSchemaVersion,
 		Tool:             ToolName,
@@ -904,6 +996,7 @@ func Gate(ctx GateContext, command string, args map[string]any) (GateResult, err
 		ScopeRulesSHA256: scopeRulesHash,
 		RateRulesSHA256:  rateRulesHash,
 		OutputParser:     outputParser,
+		InputArtifact:    planInputArtifact,
 		LabProfile:       effectiveLabProfile,
 		LabOnly:          effectiveLabOnly,
 	}

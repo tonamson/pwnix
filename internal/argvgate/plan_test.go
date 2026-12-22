@@ -17,7 +17,9 @@ func gateTestManifest(networkMode string) toolcatalog.Manifest {
 		"additionalProperties":false,
 		"properties":{
 			"command":{"type":"string","minLength":1,"maxLength":2048},
-			"timeout_s":{"type":"integer","minimum":1,"maximum":30}
+			"timeout_s":{"type":"integer","minimum":1,"maximum":30},
+			"input_artifact_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},
+			"input_name":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}
 		},
 		"required":["command"]
 	}`)
@@ -84,6 +86,25 @@ func gateOK(t *testing.T, ctx GateContext, command string, args map[string]any) 
 		t.Fatalf("Gate(%q) unexpected error: %v", command, err)
 	}
 	return res
+}
+
+func gateWithInputArtifact(ctx GateContext) GateContext {
+	data := []byte("test-certificate")
+	ctx.InputArtifact = &InputArtifact{
+		ID:     "art_cert1",
+		Name:   "cert.pem",
+		SHA256: SHA256Hex(data),
+		Size:   int64(len(data)),
+	}
+	return ctx
+}
+
+func gateInputArgs(command string) map[string]any {
+	return map[string]any{
+		"command":           command,
+		"input_artifact_id": "art_cert1",
+		"input_name":        "cert.pem",
+	}
 }
 
 func gateErrIs(t *testing.T, ctx GateContext, command string, args map[string]any, want error) error {
@@ -173,11 +194,15 @@ func TestGateCurlProxySuccess(t *testing.T) {
 
 func TestGateOpensslModes(t *testing.T) {
 	t.Run("x509 narrows offline", func(t *testing.T) {
-		ctx := gateTestContext("gateway")
+		ctx := gateWithInputArtifact(gateTestContext("gateway"))
 		ctx.Policy.L3GatewayEnabled = false
-		res := gateOK(t, ctx, "openssl x509 -in /work/input/cert.pem -noout -subject", nil)
+		x509Cmd := "openssl x509 -in /work/input/cert.pem -noout -subject"
+		res := gateOK(t, ctx, x509Cmd, gateInputArgs(x509Cmd))
 		if res.EffectiveNetworkMode != NetworkOffline {
 			t.Fatalf("mode = %q, want offline", res.EffectiveNetworkMode)
+		}
+		if res.Plan.InputArtifact == nil || res.Plan.InputArtifact.Name != "cert.pem" {
+			t.Fatalf("plan input artifact = %#v", res.Plan.InputArtifact)
 		}
 		if len(res.Targets) != 0 || res.Plan.Gateway != nil {
 			t.Fatalf("unexpected targets/gateway: %#v %#v", res.Targets, res.Plan.Gateway)
@@ -185,6 +210,21 @@ func TestGateOpensslModes(t *testing.T) {
 		if res.Plan.Segments[0].NetworkMode != NetworkOffline {
 			t.Fatalf("segment mode = %q", res.Plan.Segments[0].NetworkMode)
 		}
+	})
+	t.Run("x509 without staged input artifact denied", func(t *testing.T) {
+		ctx := gateTestContext("gateway")
+		gateErrIs(t, ctx, "openssl x509 -in /work/input/cert.pem -noout -subject", nil, ErrDenied)
+	})
+	t.Run("x509 input name mismatch denied", func(t *testing.T) {
+		ctx := gateWithInputArtifact(gateTestContext("gateway"))
+		cmd := "openssl x509 -in /work/input/other.pem -noout -subject"
+		gateErrIs(t, ctx, cmd, map[string]any{"command": cmd, "input_artifact_id": "art_cert1", "input_name": "cert.pem"}, ErrDenied)
+	})
+	t.Run("x509 artifact binding mismatch denied", func(t *testing.T) {
+		ctx := gateWithInputArtifact(gateTestContext("gateway"))
+		cmd := "openssl x509 -in /work/input/cert.pem -noout -subject"
+		gateErrIs(t, ctx, cmd, map[string]any{"command": cmd, "input_artifact_id": "other-art", "input_name": "cert.pem"}, ErrDenied)
+		gateErrIs(t, ctx, cmd, map[string]any{"command": cmd}, ErrDenied)
 	})
 	t.Run("s_client gateway", func(t *testing.T) {
 		ctx := gateTestContext("gateway")
@@ -321,8 +361,11 @@ func TestGateScopeDenied(t *testing.T) {
 	empty := gateTestContext("proxy")
 	empty.ScopeRules = nil
 	gateErrIs(t, empty, "curl -s https://example.com", nil, ErrScopeDenied)
-	// Offline x509 has no network target and remains allowed with empty scope.
-	gateOK(t, empty, "openssl x509 -in /work/input/cert.pem -noout", nil)
+	// Offline x509 has no network target and remains allowed with empty scope
+	// when the input artifact binding is staged and matches the -in path.
+	empty = gateWithInputArtifact(empty)
+	x509Cmd := "openssl x509 -in /work/input/cert.pem -noout"
+	gateOK(t, empty, x509Cmd, gateInputArgs(x509Cmd))
 }
 
 func TestGateSecretRejectionRedactsSentinel(t *testing.T) {
@@ -383,9 +426,10 @@ func TestGateRedirectsAndCollectSafety(t *testing.T) {
 }
 
 func TestGatePipelinePairs(t *testing.T) {
-	ctx := gateTestContext("proxy")
+	ctx := gateWithInputArtifact(gateTestContext("proxy"))
 	cmd := "curl -s https://example.com | openssl x509 -in /work/input/cert.pem -noout"
-	gateErrIs(t, ctx, cmd, nil, ErrDenied)
+	args := gateInputArgs(cmd)
+	gateErrIs(t, ctx, cmd, args, ErrDenied)
 
 	curlRule := newCurlRule()
 	curlRule.AllowPipelineOut = true
@@ -396,14 +440,16 @@ func TestGatePipelinePairs(t *testing.T) {
 		t.Fatalf("NewRegistryWithPipelines: %v", err)
 	}
 	ctx.Registry = reg
-	res := gateOK(t, ctx, cmd, nil)
+	res := gateOK(t, ctx, cmd, args)
 	if res.EffectiveNetworkMode != NetworkProxy {
 		t.Fatalf("pipeline effective mode = %q, want proxy", res.EffectiveNetworkMode)
 	}
 	// Reverse direction and unregistered pair remain denied.
-	gateErrIs(t, ctx, "openssl x509 -in /work/input/cert.pem -noout | curl -s https://example.com", nil, ErrDenied)
+	reverse := "openssl x509 -in /work/input/cert.pem -noout | curl -s https://example.com"
+	gateErrIs(t, ctx, reverse, gateInputArgs(reverse), ErrDenied)
 	// Redirects in a pipeline are ambiguous and denied.
-	gateErrIs(t, ctx, "curl -s https://example.com > /work/out/a | openssl x509 -in /work/input/cert.pem -noout", nil, ErrDenied)
+	redir := "curl -s https://example.com > /work/out/a | openssl x509 -in /work/input/cert.pem -noout"
+	gateErrIs(t, ctx, redir, gateInputArgs(redir), ErrDenied)
 	// Multi-segment pipeline chain without a pair for second hop is denied.
 	gateErrIs(t, ctx, "curl -s https://example.com | curl -s https://example.com", nil, ErrDenied)
 }

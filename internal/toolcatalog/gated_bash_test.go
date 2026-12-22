@@ -37,7 +37,7 @@ func TestGatedBashManifestLoadsAndValidates(t *testing.T) {
 	require.Equal(t, false, schema["additionalProperties"])
 	props, ok := schema["properties"].(map[string]any)
 	require.True(t, ok)
-	require.Len(t, props, 2)
+	require.Len(t, props, 4)
 	cmdProp, ok := props["command"].(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, "string", cmdProp["type"])
@@ -48,10 +48,24 @@ func TestGatedBashManifestLoadsAndValidates(t *testing.T) {
 	require.Equal(t, "integer", timeoutProp["type"])
 	require.Equal(t, float64(1), timeoutProp["minimum"])
 	require.Equal(t, float64(120), timeoutProp["maximum"])
+	artifactIDProp, ok := props["input_artifact_id"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "string", artifactIDProp["type"])
+	require.Equal(t, float64(1), artifactIDProp["minLength"])
+	require.Equal(t, float64(128), artifactIDProp["maxLength"])
+	require.Equal(t, "^[A-Za-z0-9_-]+$", artifactIDProp["pattern"])
+	inputNameProp, ok := props["input_name"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "string", inputNameProp["type"])
+	require.Equal(t, float64(1), inputNameProp["minLength"])
+	require.Equal(t, float64(64), inputNameProp["maxLength"])
+	require.Equal(t, "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", inputNameProp["pattern"])
 	require.ElementsMatch(t, []any{"command"}, schema["required"])
 
 	// Strict argument validation: extra fields and oversized commands rejected.
 	_, err := m.ValidateArgs(json.RawMessage(`{"command":"curl -s https://example.com"}`))
+	require.NoError(t, err)
+	_, err = m.ValidateArgs(json.RawMessage(`{"command":"openssl x509 -in /work/input/cert.pem -noout","input_artifact_id":"art_123","input_name":"cert.pem"}`))
 	require.NoError(t, err)
 	_, err = m.ValidateArgs(json.RawMessage(`{"command":"curl -s https://example.com","extra":true}`))
 	require.Error(t, err)
@@ -61,6 +75,12 @@ func TestGatedBashManifestLoadsAndValidates(t *testing.T) {
 	require.Error(t, err)
 	_, err = m.ValidateArgs(json.RawMessage(`{"command":"curl -s https://example.com","timeout_s":0}`))
 	require.Error(t, err)
+	_, err = m.ValidateArgs(json.RawMessage(`{"command":"curl -s https://example.com","input_artifact_id":"../escape","input_name":"cert.pem"}`))
+	require.Error(t, err)
+	_, err = m.ValidateArgs(json.RawMessage(`{"command":"curl -s https://example.com","input_artifact_id":"art_1","input_name":"../cert.pem"}`))
+	require.Error(t, err)
+	_, err = m.ValidateArgs(json.RawMessage(`{"command":"curl -s https://example.com","input_name":"cert.pem"}`))
+	require.NoError(t, err) // schema optional; Gate enforces paired binding
 }
 
 func TestGatedBashManifestGenericBuildArgsCannotBypassGate(t *testing.T) {
@@ -144,7 +164,16 @@ func TestGatedBashManifestRejectsUnsafeFields(t *testing.T) {
 			m.InputSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"command":{"type":"string","minLength":1,"maxLength":2048},"timeout_s":{"type":"integer","minimum":1,"maximum":120}},"required":["command","timeout_s"]}`)
 		}},
 		{"schema extra unknown property", func(m *Manifest) {
-			m.InputSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"command":{"type":"string","minLength":1,"maxLength":2048},"timeout_s":{"type":"integer","minimum":1,"maximum":120}},"required":["command"],"$defs":{}}`)
+			m.InputSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"command":{"type":"string","minLength":1,"maxLength":2048},"timeout_s":{"type":"integer","minimum":1,"maximum":120},"input_artifact_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"input_name":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}},"required":["command"],"$defs":{}}`)
+		}},
+		{"schema bad input artifact pattern", func(m *Manifest) {
+			m.InputSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"command":{"type":"string","minLength":1,"maxLength":2048},"timeout_s":{"type":"integer","minimum":1,"maximum":120},"input_artifact_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^.*$"},"input_name":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}},"required":["command"]}`)
+		}},
+		{"schema bad input name max", func(m *Manifest) {
+			m.InputSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"command":{"type":"string","minLength":1,"maxLength":2048},"timeout_s":{"type":"integer","minimum":1,"maximum":120},"input_artifact_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},"input_name":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}},"required":["command"]}`)
+		}},
+		{"schema missing input props", func(m *Manifest) {
+			m.InputSchema = json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"command":{"type":"string","minLength":1,"maxLength":2048},"timeout_s":{"type":"integer","minimum":1,"maximum":120}},"required":["command"]}`)
 		}},
 	}
 	for _, tc := range cases {

@@ -23,6 +23,30 @@ func integrationRealManifest(t *testing.T) toolcatalog.Manifest {
 	return m
 }
 
+func ensureGatedBashRun(t *testing.T, h *harness) {
+	t.Helper()
+	if _, err := h.records.GetRun(h.ctx, testRunID); err == nil {
+		return
+	}
+	require.NoError(t, h.records.CreateRun(h.ctx, domain.Run{
+		ID:               testRunID,
+		EngagementID:     testEngagementID,
+		Goal:             "gated_bash test run",
+		Origin:           "test",
+		Status:           domain.RunRunning,
+		ModelRoutingJSON: "{}",
+		CreatedAt:        h.clock.Now(),
+	}))
+}
+
+func seedGatedBashRunAndArtifact(t *testing.T, h *harness, data []byte) *domain.Artifact {
+	t.Helper()
+	ensureGatedBashRun(t, h)
+	art, err := h.art.Put(h.ctx, testRunID, "agent:gated_bash_test", domain.ArtifactGenerated, "application/x-pem-file", data)
+	require.NoError(t, err)
+	return art
+}
+
 func TestGatedBashIntegrationEndToEndRealManifest(t *testing.T) {
 	const sentinel = "OPERATOR_SECRET_SENTINEL"
 	h := newHarness(t)
@@ -90,11 +114,12 @@ func TestGatedBashIntegrationEndToEndRealManifest(t *testing.T) {
 	require.Equal(t, "pwnix-sandbox-web:local", spec.Image)
 	require.Equal(t, "rt-eng-eng-1", spec.NetworkName)
 	require.Equal(t, []string{argvgate.RunnerPath, argvgate.PlanPath, "sha256:" + planHash}, spec.Cmd)
-	require.Equal(t, 10*time.Second, spec.Timeout)
+	require.Equal(t, 12*time.Second, spec.Timeout)
 	require.Equal(t, int64(262144), spec.MaxOutputBytes)
 	require.False(t, spec.Gateway)
 	require.False(t, spec.Offline)
-	require.Contains(t, spec.CollectFiles, "/work/out/body.txt")
+	require.Contains(t, spec.OptionalCollectFiles, "/work/out/body.txt")
+	require.NotContains(t, spec.CollectFiles, "/work/out/body.txt")
 	stagedPlan, ok := spec.ReadOnlyFiles[argvgate.PlanPath]
 	require.True(t, ok)
 	require.Equal(t, planHash, argvgate.SHA256Hex(stagedPlan))
@@ -292,15 +317,19 @@ func TestGatedBashIntegrationRealManifestGatewayAndOffline(t *testing.T) {
 	require.Equal(t, "tcp", netPolicy.Allow[0].Protocol)
 	require.NotEmpty(t, audit.getSinceCalls())
 
-	// Offline openssl x509 under the same gateway-compatible manifest.
+	// Offline openssl x509 under the same gateway-compatible manifest with a
+	// run-owned input artifact staged read-only at /work/input/<name>.
 	h2 := newHarness(t)
 	injectGatedBashManifest(h2, integrationRealManifest(t))
 	h2.policy.AllowedPacksTools = []string{argvgate.ToolName}
+	certData := []byte("cert-data-x509")
+	art2 := seedGatedBashRunAndArtifact(t, h2, certData)
 	x509 := "openssl x509 -in /work/input/cert.pem -noout -subject"
-	are2 := h2.requireApproval(gatedBashRequest(h2, "", x509, 10))
+	req2 := gatedBashRequestWithInput(h2, "", x509, 10, art2.ID, "cert.pem")
+	are2 := h2.requireApproval(req2)
 	h2.approve(are2.ApprovalID)
 	h2.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-int-x509", ExitCode: 0, Stdout: []byte("subject=CN=test")})
-	_, err = h2.ex.Execute(h2.ctx, gatedBashRequest(h2, are2.ApprovalID, x509, 10))
+	_, err = h2.ex.Execute(h2.ctx, gatedBashRequestWithInput(h2, are2.ApprovalID, x509, 10, art2.ID, "cert.pem"))
 	require.NoError(t, err)
 	specs2 := h2.sb.getRunSpecs()
 	require.Len(t, specs2, 1)
@@ -310,9 +339,212 @@ func TestGatedBashIntegrationRealManifestGatewayAndOffline(t *testing.T) {
 	require.Empty(t, h2.sb.getNetworkCalls())
 	require.Empty(t, h2.guard.getSnapshots())
 	require.Contains(t, specs2[0].ReadOnlyFiles, argvgate.PlanPath)
+	require.Equal(t, certData, specs2[0].ReadOnlyFiles["/work/input/cert.pem"])
 	var plan2 argvgate.Plan
 	require.NoError(t, json.Unmarshal(specs2[0].ReadOnlyFiles[argvgate.PlanPath], &plan2))
 	require.Equal(t, argvgate.NetworkOffline, plan2.NetworkMode)
+	require.NotNil(t, plan2.InputArtifact)
+	require.Equal(t, art2.ID, plan2.InputArtifact.ID)
+	require.Equal(t, "cert.pem", plan2.InputArtifact.Name)
+	require.Equal(t, art2.SHA256, plan2.InputArtifact.SHA256)
+	require.Equal(t, art2.Size, plan2.InputArtifact.Size)
+}
+
+func TestGatedBashIntegrationMixedProxyGatewayRejected(t *testing.T) {
+	h, guard, _, _ := setupGatewayHarness(t)
+	injectGatedBashManifest(h, integrationRealManifest(t))
+	h.policy.AllowedPacksTools = []string{argvgate.ToolName}
+	h.scopeRules = append(h.scopeRules, domain.ScopeRule{
+		ID: "rule-domain", EngagementID: testEngagementID, Type: domain.ScopeDomain, Value: "example.com", CreatedAt: h.clock.Now(),
+	})
+	for _, cmd := range []string{
+		"curl -s https://example.com; openssl s_client -connect 10.20.30.40:8080 -brief",
+		"openssl s_client -connect 10.20.30.40:8080 -brief; curl -s https://example.com",
+	} {
+		_, err := h.ex.Execute(h.ctx, gatedBashRequest(h, "", cmd, 10))
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrDenied)
+		require.Contains(t, err.Error(), "mixed proxy and gateway")
+	}
+	require.Empty(t, h.sb.getRunSpecs())
+	require.Empty(t, h.sb.getNetworkCalls())
+	require.Empty(t, guard.getSnapshots())
+	invs, err := h.records.ListToolInvocationsByRun(h.ctx, testRunID)
+	require.NoError(t, err)
+	require.Empty(t, invs)
+	approvals, err := h.records.ListApprovals(h.ctx, "", testEngagementID)
+	require.NoError(t, err)
+	require.Empty(t, approvals)
+
+	// Valid single-mode sequences remain supported (gateway s_client pair).
+	sclientSeq := "openssl s_client -connect 10.20.30.40:8080 -brief; openssl s_client -connect 10.20.30.40:8080 -brief"
+	are := h.requireApproval(gatedBashRequest(h, "", sclientSeq, 10))
+	h.approve(are.ApprovalID)
+	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-gw-seq", ExitCode: 0})
+	_, err = h.ex.Execute(h.ctx, gatedBashRequest(h, are.ApprovalID, sclientSeq, 10))
+	require.NoError(t, err)
+	specs := h.sb.getRunSpecs()
+	require.Len(t, specs, 1)
+	require.True(t, specs[0].Gateway)
+
+	// Valid single-mode proxy sequence remains supported.
+	h2 := newHarness(t)
+	injectGatedBashManifest(h2, integrationRealManifest(t))
+	h2.policy.AllowedPacksTools = []string{argvgate.ToolName}
+	curlSeq := "curl -s https://example.com; curl -s https://example.com"
+	are2 := h2.requireApproval(gatedBashRequest(h2, "", curlSeq, 10))
+	h2.approve(are2.ApprovalID)
+	h2.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-proxy-seq", ExitCode: 0})
+	_, err = h2.ex.Execute(h2.ctx, gatedBashRequest(h2, are2.ApprovalID, curlSeq, 10))
+	require.NoError(t, err)
+	specs2 := h2.sb.getRunSpecs()
+	require.Len(t, specs2, 1)
+	require.False(t, specs2[0].Gateway)
+	require.False(t, specs2[0].Offline)
+}
+
+func TestGatedBashIntegrationShortCircuitOptionalCollect(t *testing.T) {
+	h := newHarness(t)
+	injectGatedBashManifest(h, integrationRealManifest(t))
+	h.policy.AllowedPacksTools = []string{argvgate.ToolName}
+	cmd := "curl -s https://example.com || curl -s https://example.com > /work/out/body.txt"
+
+	// First command succeeds, second redirect target is never created: absent
+	// optional collect must not fail the invocation.
+	are := h.requireApproval(gatedBashRequest(h, "", cmd, 10))
+	h.approve(are.ApprovalID)
+	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-short", ExitCode: 0})
+	res, err := h.ex.Execute(h.ctx, gatedBashRequest(h, are.ApprovalID, cmd, 10))
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+	specs := h.sb.getRunSpecs()
+	require.Len(t, specs, 1)
+	require.Contains(t, specs[0].OptionalCollectFiles, "/work/out/body.txt")
+	require.NotContains(t, specs[0].CollectFiles, "/work/out/body.txt")
+
+	// When the redirect file is created, optional collect still returns it and
+	// it is attached as an artifact.
+	are2 := h.requireApproval(gatedBashRequest(h, "", cmd, 10))
+	h.approve(are2.ApprovalID)
+	h.sb.setRunResult(sandbox.ToolRunResult{
+		ContainerID: "cid-present",
+		ExitCode:    0,
+		CollectedFiles: []sandbox.CollectedFile{
+			{Path: "/work/out/body.txt", Data: []byte("body-data")},
+		},
+	})
+	res2, err := h.ex.Execute(h.ctx, gatedBashRequest(h, are2.ApprovalID, cmd, 10))
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, res2.Invocation.Status)
+	specs = h.sb.getRunSpecs()
+	require.Len(t, specs, 2)
+	require.Contains(t, specs[1].OptionalCollectFiles, "/work/out/body.txt")
+	require.NotContains(t, specs[1].CollectFiles, "/work/out/body.txt")
+	var found bool
+	for _, art := range res2.Artifacts {
+		if strings.Contains(art.Provenance, "body.txt") {
+			found = true
+			data, _, readErr := h.art.Read(h.ctx, art.ID, 0)
+			require.NoError(t, readErr)
+			require.Equal(t, []byte("body-data"), data)
+		}
+	}
+	require.True(t, found, "collected redirect artifact missing")
+}
+
+func TestGatedBashIntegrationInputArtifactStagingAndOwnership(t *testing.T) {
+	const certSentinel = "CERT_BYTES_SENTINEL_ABC"
+	h := newHarness(t)
+	injectGatedBashManifest(h, integrationRealManifest(t))
+	h.policy.AllowedPacksTools = []string{argvgate.ToolName}
+	certData := []byte("-----BEGIN CERTIFICATE-----\n" + certSentinel + "\n-----END CERTIFICATE-----\n")
+	art := seedGatedBashRunAndArtifact(t, h, certData)
+	cmd := "openssl x509 -in /work/input/cert.pem -noout -subject"
+	req := gatedBashRequestWithInput(h, "", cmd, 10, art.ID, "cert.pem")
+	are := h.requireApproval(req)
+	require.Contains(t, are.Approval.ProposedActionJSON, art.ID)
+	require.Contains(t, are.Approval.ProposedActionJSON, art.SHA256)
+	require.NotContains(t, are.Approval.ProposedActionJSON, certSentinel)
+	require.NotContains(t, are.Approval.ProposedActionJSON, "BEGIN CERTIFICATE")
+	require.Empty(t, h.sb.getRunSpecs())
+	h.approve(are.ApprovalID)
+
+	// Changing the artifact (new id/hash) after approval fails closed as
+	// ErrApprovalInvalid before any sandbox call.
+	art2 := seedGatedBashRunAndArtifact(t, h, []byte("different-certificate"))
+	_, err := h.ex.Execute(h.ctx, gatedBashRequestWithInput(h, are.ApprovalID, cmd, 10, art2.ID, "cert.pem"))
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrApprovalInvalid)
+	require.Empty(t, h.sb.getRunSpecs())
+
+	// Original approved artifact stages read-only at /work/input/<safe-name>.
+	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-cert", ExitCode: 0, Stdout: []byte("subject=CN=test")})
+	res, err := h.ex.Execute(h.ctx, gatedBashRequestWithInput(h, are.ApprovalID, cmd, 10, art.ID, "cert.pem"))
+	require.NoError(t, err)
+	require.Equal(t, domain.InvocationDone, res.Invocation.Status)
+	specs := h.sb.getRunSpecs()
+	require.Len(t, specs, 1)
+	spec := specs[0]
+	require.Equal(t, certData, spec.ReadOnlyFiles["/work/input/cert.pem"])
+	planBytes := spec.ReadOnlyFiles[argvgate.PlanPath]
+	var plan argvgate.Plan
+	require.NoError(t, json.Unmarshal(planBytes, &plan))
+	require.NotNil(t, plan.InputArtifact)
+	require.Equal(t, art.ID, plan.InputArtifact.ID)
+	require.Equal(t, "cert.pem", plan.InputArtifact.Name)
+	require.Equal(t, art.SHA256, plan.InputArtifact.SHA256)
+	require.Equal(t, art.Size, plan.InputArtifact.Size)
+	require.NotContains(t, string(planBytes), certSentinel)
+	require.Contains(t, res.Invocation.ArgsJSON, art.ID)
+	require.Contains(t, res.Invocation.ArgsJSON, `"input_name":"cert.pem"`)
+	runID := testRunID
+	events, err := h.records.ListEvents(h.ctx, &runID, 0, 200)
+	require.NoError(t, err)
+	for _, ev := range events {
+		require.NotContains(t, ev.PayloadJSON, certSentinel)
+	}
+	storedApproval, err := h.records.GetApproval(h.ctx, are.ApprovalID)
+	require.NoError(t, err)
+	require.NotContains(t, storedApproval.ProposedActionJSON, certSentinel)
+
+	// x509 path/name mismatch and missing staging args fail before approval.
+	mismatchCmd := "openssl x509 -in /work/input/other.pem -noout -subject"
+	_, err = h.ex.Execute(h.ctx, gatedBashRequestWithInput(h, "", mismatchCmd, 10, art.ID, "cert.pem"))
+	require.ErrorIs(t, err, ErrDenied)
+	_, err = h.ex.Execute(h.ctx, gatedBashRequest(h, "", cmd, 10))
+	require.ErrorIs(t, err, ErrDenied)
+	_, err = h.ex.Execute(h.ctx, gatedBashRequestWithInput(h, "", cmd, 10, art.ID, "../cert.pem"))
+	require.Error(t, err)
+	require.Len(t, h.sb.getRunSpecs(), 1, "rejected input staging must not start another sandbox run")
+
+	// Ownership: artifact must belong to the current run and the run must
+	// belong to the current engagement.
+	require.NoError(t, h.records.CreateRun(h.ctx, domain.Run{
+		ID: "other-run", EngagementID: testEngagementID, Goal: "other", Origin: "test",
+		Status: domain.RunRunning, ModelRoutingJSON: "{}", CreatedAt: h.clock.Now(),
+	}))
+	otherRunArt, err := h.art.Put(h.ctx, "other-run", "agent:test", domain.ArtifactGenerated, "application/x-pem-file", certData)
+	require.NoError(t, err)
+	_, err = h.ex.Execute(h.ctx, gatedBashRequestWithInput(h, "", cmd, 10, otherRunArt.ID, "cert.pem"))
+	require.ErrorIs(t, err, ErrDenied)
+
+	otherEng := h.engagement
+	otherEng.ID = "eng-other"
+	require.NoError(t, h.records.CreateEngagement(h.ctx, otherEng))
+	require.NoError(t, h.records.CreateRun(h.ctx, domain.Run{
+		ID: "other-eng-run", EngagementID: "eng-other", Goal: "other", Origin: "test",
+		Status: domain.RunRunning, ModelRoutingJSON: "{}", CreatedAt: h.clock.Now(),
+	}))
+	otherEngArt, err := h.art.Put(h.ctx, "other-eng-run", "agent:test", domain.ArtifactGenerated, "application/x-pem-file", certData)
+	require.NoError(t, err)
+	_, err = h.ex.Execute(h.ctx, gatedBashRequestWithInput(h, "", cmd, 10, otherEngArt.ID, "cert.pem"))
+	require.ErrorIs(t, err, ErrDenied)
+
+	// Oversized artifacts fail closed (> 1 MiB).
+	bigArt := seedGatedBashRunAndArtifact(t, h, make([]byte, maxGatedBashInputArtifactBytes+1))
+	_, err = h.ex.Execute(h.ctx, gatedBashRequestWithInput(h, "", cmd, 10, bigArt.ID, "cert.pem"))
+	require.ErrorIs(t, err, ErrDenied)
+	require.Len(t, h.sb.getRunSpecs(), 1)
 }
 
 func TestGatedBashIntegrationErrorsStayClassified(t *testing.T) {

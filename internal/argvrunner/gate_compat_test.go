@@ -42,15 +42,29 @@ func TestRunnerAcceptsCanonicalArgvgatePlan(t *testing.T) {
 	cases := []struct {
 		name    string
 		command string
+		input   bool
 	}{
-		{"simple proxy curl redirect", "curl -s https://example.com/path > /work/out/body.txt"},
-		{"sequence curl env", "LC_ALL=C curl -s https://example.com; curl -s https://example.com"},
-		{"offline x509", "openssl x509 -in /work/input/cert.pem -noout -subject"},
-		{"gateway s_client", "openssl s_client -connect 10.20.30.40:8080 -brief"},
+		{"simple proxy curl redirect", "curl -s https://example.com/path > /work/out/body.txt", false},
+		{"sequence curl env", "LC_ALL=C curl -s https://example.com; curl -s https://example.com", false},
+		{"offline x509", "openssl x509 -in /work/input/cert.pem -noout -subject", true},
+		{"gateway s_client", "openssl s_client -connect 10.20.30.40:8080 -brief", false},
 	}
+	certData := []byte("test-certificate")
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := argvgate.Gate(baseCtx, tc.command, map[string]any{"command": tc.command, "timeout_s": 10})
+			ctx := baseCtx
+			args := map[string]any{"command": tc.command, "timeout_s": 10}
+			if tc.input {
+				ctx.InputArtifact = &argvgate.InputArtifact{
+					ID:     "art_cert1",
+					Name:   "cert.pem",
+					SHA256: argvgate.SHA256Hex(certData),
+					Size:   int64(len(certData)),
+				}
+				args["input_artifact_id"] = "art_cert1"
+				args["input_name"] = "cert.pem"
+			}
+			res, err := argvgate.Gate(ctx, tc.command, args)
 			if err != nil {
 				t.Fatalf("Gate(%q): %v", tc.command, err)
 			}
@@ -58,7 +72,7 @@ func TestRunnerAcceptsCanonicalArgvgatePlan(t *testing.T) {
 			if err != nil {
 				t.Fatalf("runner parsePlan rejected canonical argvgate plan: %v", err)
 			}
-			if err := validatePlan(p, fixedPathDirs); err != nil {
+			if err := validatePlan(p, fixedPathDirs, defaultAllowedCommands); err != nil {
 				t.Fatalf("runner validatePlan rejected canonical argvgate plan: %v", err)
 			}
 		})

@@ -16,7 +16,52 @@ const (
 	PlanPath = "/work/plan.json"
 	// RunnerPath is the fixed sandbox path of the no-shell structured runner.
 	RunnerPath = "/usr/local/bin/pwnix-argv-runner"
+	// MaxInputArtifactBytes bounds a gated_bash staged read-only input artifact.
+	MaxInputArtifactBytes = 1 << 20
 )
+
+// InputArtifact binds an executor-staged read-only input artifact into the
+// canonical plan/approval hash. Only the non-secret artifact id, safe staged
+// basename, content SHA-256, and byte size are recorded; artifact bytes are
+// staged separately at /work/input/<name>.
+type InputArtifact struct {
+	ID     string `json:"artifact_id"`
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
+func validSHA256Hex(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func validateInputArtifactBinding(a *InputArtifact) error {
+	if a == nil {
+		return nil
+	}
+	if err := ValidateInputArtifactID(a.ID); err != nil {
+		return err
+	}
+	if err := ValidateInputArtifactName(a.Name); err != nil {
+		return err
+	}
+	if !validSHA256Hex(a.SHA256) {
+		return errors.New("argvgate: input artifact sha256 is invalid")
+	}
+	if a.Size < 1 || a.Size > MaxInputArtifactBytes {
+		return errors.New("argvgate: input artifact size is out of range")
+	}
+	return nil
+}
 
 // GatewayPlan binds the single-target L3 gateway destination for gateway-mode
 // gated commands.
@@ -73,6 +118,7 @@ type Plan struct {
 	ScopeRulesSHA256 string         `json:"scope_rules_sha256"`
 	RateRulesSHA256  string         `json:"rate_rules_sha256"`
 	OutputParser     string         `json:"output_parser"`
+	InputArtifact    *InputArtifact `json:"input_artifact,omitempty"`
 	LabProfile       string         `json:"lab_profile,omitempty"`
 	LabOnly          bool           `json:"lab_only,omitempty"`
 }
@@ -124,6 +170,9 @@ func CanonicalPlanJSON(plan Plan) ([]byte, error) {
 	if strings.TrimSpace(plan.OutputParser) == "" {
 		return nil, errors.New("argvgate: plan: output parser is required")
 	}
+	if err := validateInputArtifactBinding(plan.InputArtifact); err != nil {
+		return nil, fmt.Errorf("argvgate: plan: invalid input artifact: %w", err)
+	}
 	if plan.Gateway != nil {
 		if plan.NetworkMode != NetworkGateway {
 			return nil, errors.New("argvgate: plan: gateway metadata requires gateway network mode")
@@ -147,6 +196,10 @@ func CanonicalPlanJSON(plan Plan) ([]byte, error) {
 	out.Targets = append([]string{}, plan.Targets...)
 	out.Redirects = append([]SafeRedirect{}, plan.Redirects...)
 	out.ScopeCheck = append([]ScopeCheck{}, plan.ScopeCheck...)
+	if plan.InputArtifact != nil {
+		cp := *plan.InputArtifact
+		out.InputArtifact = &cp
+	}
 	if plan.Gateway != nil {
 		g := *plan.Gateway
 		g.Ports = append([]int{}, plan.Gateway.Ports...)

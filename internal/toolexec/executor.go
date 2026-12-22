@@ -57,8 +57,14 @@ const (
 	// maxRawInputArtifactBytes bounds raw (non-extracted) desktop input
 	// staging for asar/native artifacts, mirroring the 128 MiB lab input cap.
 	maxRawInputArtifactBytes = 128 << 20
-	defaultToolTimeout       = 30 * time.Second
-	workInputFile            = "/work/input"
+	// maxGatedBashInputArtifactBytes bounds gated_bash read-only input staging.
+	maxGatedBashInputArtifactBytes = 1 << 20
+	// gatedBashSandboxTimeoutMargin lets the runner enforce the plan timeout
+	// and emit its deterministic timeout status/logs before the sandbox
+	// manager's hard container timeout backstop fires.
+	gatedBashSandboxTimeoutMargin = 2 * time.Second
+	defaultToolTimeout            = 30 * time.Second
+	workInputFile                 = "/work/input"
 	// Separate defaults for the research egress principal so research tools
 	// never consume target-domain rate-limit buckets.
 	researchDefaultRPM        = 120
@@ -413,19 +419,38 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	}
 	policyManifest := manifest
 	var gateRes *argvgate.GateResult
+	var gatedInput *gatedBashInput
 	if manifest.Name == argvgate.ToolName {
 		if _, err := manifest.ValidateArgs(rawArgs); err != nil {
 			return ExecuteResult{}, fmt.Errorf("toolexec: invalid args for %s: %w", manifest.Name, err)
 		}
 		command, _ := argsObj["command"].(string)
+		var gateInputBinding *argvgate.InputArtifact
+		var inputErr error
+		gatedInput, inputErr = e.resolveGatedBashInputArtifact(ctx, req, argsObj)
+		if inputErr != nil {
+			if strings.TrimSpace(req.ApprovalID) != "" {
+				return ExecuteResult{}, fmt.Errorf("%w: gated_bash input artifact validation failed for approved invocation: %v", ErrApprovalInvalid, inputErr)
+			}
+			return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, inputErr)
+		}
+		if gatedInput != nil {
+			gateInputBinding = &argvgate.InputArtifact{
+				ID:     gatedInput.ID,
+				Name:   gatedInput.Name,
+				SHA256: gatedInput.SHA256,
+				Size:   gatedInput.Size,
+			}
+		}
 		res, gerr := argvgate.Gate(argvgate.GateContext{
-			Engagement: req.Engagement,
-			Policy:     req.Policy,
-			ScopeRules: req.ScopeRules,
-			RateRules:  req.RateRules,
-			Manifest:   manifest,
-			Registry:   e.argvGateRegistry(),
-			Now:        now,
+			Engagement:    req.Engagement,
+			Policy:        req.Policy,
+			ScopeRules:    req.ScopeRules,
+			RateRules:     req.RateRules,
+			Manifest:      manifest,
+			Registry:      e.argvGateRegistry(),
+			InputArtifact: gateInputBinding,
+			Now:           now,
 		}, command, argsObj)
 		if gerr != nil {
 			if strings.TrimSpace(req.ApprovalID) != "" {
@@ -950,22 +975,64 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			return ExecuteResult{Invocation: failedInv}, planErr
 		}
 		prep.readOnlyFiles[argvgate.PlanPath] = append([]byte(nil), gateRes.CanonicalJSON...)
+		if gateRes.Plan.InputArtifact != nil {
+			binding := gateRes.Plan.InputArtifact
+			if gatedInput == nil || gatedInput.ID != binding.ID || gatedInput.Name != binding.Name ||
+				gatedInput.SHA256 != binding.SHA256 || gatedInput.Size != binding.Size || len(gatedInput.Data) == 0 {
+				planErr := fmt.Errorf("%w: gated_bash input artifact binding does not match resolved artifact", ErrDenied)
+				failedInv, updErr := e.markFailed(ctx, inv)
+				if updErr != nil {
+					planErr = errors.Join(planErr, updErr)
+				}
+				return ExecuteResult{Invocation: failedInv}, planErr
+			}
+			stagedPath := "/work/input/" + binding.Name
+			if _, exists := prep.readOnlyFiles[stagedPath]; exists {
+				planErr := fmt.Errorf("%w: gated_bash input path collides with staged input", ErrDenied)
+				failedInv, updErr := e.markFailed(ctx, inv)
+				if updErr != nil {
+					planErr = errors.Join(planErr, updErr)
+				}
+				return ExecuteResult{Invocation: failedInv}, planErr
+			}
+			prep.readOnlyFiles[stagedPath] = append([]byte(nil), gatedInput.Data...)
+		} else if gatedInput != nil {
+			planErr := fmt.Errorf("%w: gated_bash resolved input artifact missing from plan", ErrDenied)
+			failedInv, updErr := e.markFailed(ctx, inv)
+			if updErr != nil {
+				planErr = errors.Join(planErr, updErr)
+			}
+			return ExecuteResult{Invocation: failedInv}, planErr
+		}
 		for _, redir := range gateRes.Redirects {
 			if redir.Target == "/dev/null" || !strings.HasPrefix(redir.Target, "/work/out/") {
 				continue
 			}
-			seen := false
+			// Redirect outputs may be skipped by sequence short-circuiting, so
+			// they are optional collect files for gated_bash only. Manifest
+			// tools keep mandatory fail-closed collection.
 			for _, existing := range prep.collectFiles {
+				if existing == redir.Target {
+					planErr := fmt.Errorf("%w: gated_bash redirect collect path collides with mandatory collect", ErrDenied)
+					failedInv, updErr := e.markFailed(ctx, inv)
+					if updErr != nil {
+						planErr = errors.Join(planErr, updErr)
+					}
+					return ExecuteResult{Invocation: failedInv}, planErr
+				}
+			}
+			seen := false
+			for _, existing := range prep.optionalCollectFiles {
 				if existing == redir.Target {
 					seen = true
 					break
 				}
 			}
 			if !seen {
-				prep.collectFiles = append(prep.collectFiles, redir.Target)
+				prep.optionalCollectFiles = append(prep.optionalCollectFiles, redir.Target)
 			}
 		}
-		if len(prep.collectFiles) > maxCollectedFiles {
+		if len(prep.collectFiles)+len(prep.optionalCollectFiles) > maxCollectedFiles {
 			planErr := fmt.Errorf("%w: gated_bash redirect collect files exceed limit", ErrDenied)
 			failedInv, updErr := e.markFailed(ctx, inv)
 			if updErr != nil {
@@ -973,7 +1040,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			}
 			return ExecuteResult{Invocation: failedInv}, planErr
 		}
-		prep.timeout = time.Duration(gateRes.TimeoutSeconds) * time.Second
+		prep.timeout = time.Duration(gateRes.TimeoutSeconds)*time.Second + gatedBashSandboxTimeoutMargin
 	}
 	if len(prep.stagedDatasetIDs) > 0 {
 		_ = e.appendGatewayEvent(ctx, req, &inv, "data_staged", map[string]any{
@@ -1181,25 +1248,26 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	}, redactor)
 
 	spec := sandbox.ToolRunSpec{
-		EngagementID:    req.Engagement.ID,
-		RunID:           inv.RunID,
-		ContainerName:   "rt-tool-" + shortID(inv.ID),
-		Image:           manifest.Image,
-		NetworkName:     network.Name,
-		ProxyURL:        network.ProxyURL,
-		Cmd:             runtimeArgv,
-		Env:             runtimeEnv,
-		MaxOutputBytes:  int64(manifest.MaxOutputBytes),
-		Timeout:         prep.timeout,
-		Files:           prep.files,
-		CollectFiles:    prep.collectFiles,
-		ReadOnlyFiles:   prep.readOnlyFiles,
-		CredentialFiles: credentialFiles,
-		MemoryBytes:     limits.MemoryBytes,
-		NanoCPUs:        limits.NanoCPUs,
-		PidsLimit:       limits.PidsLimit,
-		Offline:         offline,
-		Gateway:         gatewayMode,
+		EngagementID:         req.Engagement.ID,
+		RunID:                inv.RunID,
+		ContainerName:        "rt-tool-" + shortID(inv.ID),
+		Image:                manifest.Image,
+		NetworkName:          network.Name,
+		ProxyURL:             network.ProxyURL,
+		Cmd:                  runtimeArgv,
+		Env:                  runtimeEnv,
+		MaxOutputBytes:       int64(manifest.MaxOutputBytes),
+		Timeout:              prep.timeout,
+		Files:                prep.files,
+		CollectFiles:         prep.collectFiles,
+		OptionalCollectFiles: prep.optionalCollectFiles,
+		ReadOnlyFiles:        prep.readOnlyFiles,
+		CredentialFiles:      credentialFiles,
+		MemoryBytes:          limits.MemoryBytes,
+		NanoCPUs:             limits.NanoCPUs,
+		PidsLimit:            limits.PidsLimit,
+		Offline:              offline,
+		Gateway:              gatewayMode,
 	}
 	started := e.now()
 	result, runErr := e.Sandbox.RunTool(ctx, spec)
@@ -2060,16 +2128,17 @@ func (e *Executor) resolveApprovedInvocationV2(
 }
 
 type runPreparation struct {
-	timeout            time.Duration
-	files              map[string][]byte
-	readOnlyFiles      map[string][]byte
-	credentialFiles    map[string][]byte
-	credentialEnv      map[string]string
-	credentialRedactor *vault.Redactor
-	credentialPrepared bool
-	collectFiles       []string
-	stagedDatasetIDs   []string
-	credential         *CredentialMaterial
+	timeout              time.Duration
+	files                map[string][]byte
+	readOnlyFiles        map[string][]byte
+	credentialFiles      map[string][]byte
+	credentialEnv        map[string]string
+	credentialRedactor   *vault.Redactor
+	credentialPrepared   bool
+	collectFiles         []string
+	optionalCollectFiles []string
+	stagedDatasetIDs     []string
+	credential           *CredentialMaterial
 }
 
 func (e *Executor) prepareRun(
@@ -2145,7 +2214,7 @@ func (e *Executor) prepareRun(
 		}
 		prep.readOnlyFiles = readOnly
 	case isSourceArchiveScanTool(manifest.Name) ||
-		(strings.EqualFold(strings.TrimSpace(manifest.NetworkMode), "offline") && hasNonEmptyStringArg(argsObj, "input_artifact_id")):
+		(manifest.Name != argvgate.ToolName && strings.EqualFold(strings.TrimSpace(manifest.NetworkMode), "offline") && hasNonEmptyStringArg(argsObj, "input_artifact_id")):
 		readOnly, err := e.prepareSourceArchiveInput(ctx, argsObj)
 		if err != nil {
 			return nil, err
@@ -2297,6 +2366,72 @@ func validateRawInputDestination(raw string) (string, error) {
 		}
 	}
 	return cleaned, nil
+}
+
+type gatedBashInput struct {
+	ID     string
+	Name   string
+	SHA256 string
+	Size   int64
+	Data   []byte
+}
+
+// resolveGatedBashInputArtifact validates and reads an optional run-owned input
+// artifact for gated_bash staging. It returns nil when no input artifact args
+// are present. Ownership is fail-closed: the artifact must belong to the
+// current run and that run must belong to the current engagement.
+func (e *Executor) resolveGatedBashInputArtifact(ctx context.Context, req ExecuteRequest, argsObj map[string]any) (*gatedBashInput, error) {
+	rawID, hasID := argsObj["input_artifact_id"]
+	rawName, hasName := argsObj["input_name"]
+	if !hasID && !hasName {
+		return nil, nil
+	}
+	if hasID != hasName {
+		return nil, errors.New("gated_bash input_artifact_id and input_name must be provided together")
+	}
+	artifactID, ok := rawID.(string)
+	if !ok || argvgate.ValidateInputArtifactID(artifactID) != nil {
+		return nil, errors.New("gated_bash input_artifact_id is invalid")
+	}
+	inputName, ok := rawName.(string)
+	if !ok || argvgate.ValidateInputArtifactName(inputName) != nil {
+		return nil, errors.New("gated_bash input_name is invalid")
+	}
+	if strings.TrimSpace(req.RunID) == "" || strings.TrimSpace(req.Engagement.ID) == "" {
+		return nil, errors.New("gated_bash input artifact requires run and engagement context")
+	}
+	data, rec, err := e.Artifacts.Read(ctx, artifactID, maxGatedBashInputArtifactBytes)
+	if err != nil {
+		return nil, fmt.Errorf("gated_bash load input artifact %q: %w", artifactID, err)
+	}
+	if rec == nil || rec.RunID == "" {
+		return nil, fmt.Errorf("gated_bash input artifact %q metadata is missing", artifactID)
+	}
+	if rec.RunID != req.RunID {
+		return nil, fmt.Errorf("gated_bash input artifact %q does not belong to this run", artifactID)
+	}
+	run, err := e.Store.GetRun(ctx, rec.RunID)
+	if err != nil || run == nil {
+		return nil, fmt.Errorf("gated_bash input artifact %q run ownership cannot be verified", artifactID)
+	}
+	if run.EngagementID != req.Engagement.ID {
+		return nil, fmt.Errorf("gated_bash input artifact %q run does not belong to this engagement", artifactID)
+	}
+	if rec.Size <= 0 || rec.Size > maxGatedBashInputArtifactBytes || int64(len(data)) != rec.Size {
+		return nil, fmt.Errorf("gated_bash input artifact %q is empty or exceeds %d bytes", artifactID, maxGatedBashInputArtifactBytes)
+	}
+	sum := sha256.Sum256(data)
+	sha := hex.EncodeToString(sum[:])
+	if rec.SHA256 == "" || rec.SHA256 != sha {
+		return nil, fmt.Errorf("gated_bash input artifact %q hash does not match metadata", artifactID)
+	}
+	return &gatedBashInput{
+		ID:     artifactID,
+		Name:   inputName,
+		SHA256: sha,
+		Size:   rec.Size,
+		Data:   data,
+	}, nil
 }
 
 // prepareRawInput stages one bounded raw input_artifact_id byte-for-byte to the

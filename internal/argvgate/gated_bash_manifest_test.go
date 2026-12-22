@@ -2,6 +2,7 @@ package argvgate
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"pwnix/internal/domain"
@@ -63,9 +64,17 @@ func TestGateRealManifestAllowedApprovalAndNetworkModes(t *testing.T) {
 
 	// openssl x509 is offline and does not require the L3 gateway.
 	x509Cmd := "openssl x509 -in /work/input/cert.pem -noout -subject"
-	res = gateOK(t, ctx, x509Cmd, map[string]any{"command": x509Cmd})
+	x509Ctx := gateWithInputArtifact(ctx)
+	res = gateOK(t, x509Ctx, x509Cmd, gateInputArgs(x509Cmd))
 	if res.EffectiveNetworkMode != NetworkOffline {
 		t.Fatalf("x509 network mode = %q, want offline", res.EffectiveNetworkMode)
+	}
+	if res.Plan.InputArtifact == nil || res.Plan.InputArtifact.ID != "art_cert1" || res.Plan.InputArtifact.Name != "cert.pem" {
+		t.Fatalf("x509 plan input artifact = %#v", res.Plan.InputArtifact)
+	}
+	// x509 without a matching staged input artifact fails closed.
+	if _, gerr := Gate(ctx, x509Cmd, map[string]any{"command": x509Cmd}); gerr == nil || !errors.Is(gerr, ErrDenied) {
+		t.Fatalf("x509 without input artifact error = %v, want denied", gerr)
 	}
 
 	// openssl s_client requires the gateway policy switch.
@@ -81,6 +90,33 @@ func TestGateRealManifestAllowedApprovalAndNetworkModes(t *testing.T) {
 	res = gateOK(t, ctx, sclientCmd, map[string]any{"command": sclientCmd})
 	if res.EffectiveNetworkMode != NetworkGateway || res.GatewayTarget != "10.20.30.40" {
 		t.Fatalf("s_client gate result mode=%q target=%q", res.EffectiveNetworkMode, res.GatewayTarget)
+	}
+
+	// Mixed proxy+gateway sequences are rejected before approval/container:
+	// a proxy segment would otherwise run on the gateway network without the
+	// validated egress proxy environment.
+	for _, mixed := range []string{
+		"curl -s https://example.com; openssl s_client -connect 10.20.30.40:8080 -brief",
+		"openssl s_client -connect 10.20.30.40:8080 -brief; curl -s https://example.com",
+	} {
+		_, gerr := Gate(ctx, mixed, map[string]any{"command": mixed})
+		if gerr == nil || !errors.Is(gerr, ErrDenied) {
+			t.Fatalf("mixed proxy+gateway %q error = %v, want denied", mixed, gerr)
+		}
+		if !strings.Contains(gerr.Error(), "mixed proxy and gateway") {
+			t.Fatalf("mixed proxy+gateway error = %v, want mixed-mode reason", gerr)
+		}
+	}
+	// Single-mode sequences remain valid.
+	sclientSeq := "openssl s_client -connect 10.20.30.40:8080 -brief; openssl s_client -connect 10.20.30.40:8080 -brief"
+	res = gateOK(t, ctx, sclientSeq, map[string]any{"command": sclientSeq})
+	if res.EffectiveNetworkMode != NetworkGateway {
+		t.Fatalf("s_client sequence mode = %q, want gateway", res.EffectiveNetworkMode)
+	}
+	curlSeq := "curl -s https://example.com; curl -s https://example.com"
+	res = gateOK(t, ctx, curlSeq, map[string]any{"command": curlSeq})
+	if res.EffectiveNetworkMode != NetworkProxy {
+		t.Fatalf("curl sequence mode = %q, want proxy", res.EffectiveNetworkMode)
 	}
 
 	// timeout_s above the manifest maximum is rejected.

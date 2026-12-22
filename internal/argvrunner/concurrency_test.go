@@ -21,9 +21,10 @@ func TestRunnerConcurrentInvocations(t *testing.T) {
 	jobs := make([]job, workers)
 	for i := 0; i < workers; i++ {
 		opts := &Options{
-			WorkDir:  t.TempDir(),
-			OutDir:   filepath.Join(t.TempDir(), "out"),
-			PathDirs: []string{binDir},
+			WorkDir:         t.TempDir(),
+			OutDir:          filepath.Join(t.TempDir(), "out"),
+			PathDirs:        []string{binDir},
+			AllowedCommands: []string{"fakecmd"},
 		}
 		p := simplePlan(t, binDir, opts.WorkDir, "fakecmd", "printargs", fmt.Sprintf("worker-%d", i))
 		path, expected := writePlanBytes(t, marshalPlan(t, p))

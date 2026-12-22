@@ -84,6 +84,26 @@ type Target struct {
 }
 
 var safeFilenamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+var inputArtifactIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+
+// ValidateInputArtifactID validates the safe gated_bash input artifact id
+// format accepted by the manifest schema and executor staging path.
+func ValidateInputArtifactID(id string) error {
+	if !inputArtifactIDPattern.MatchString(id) {
+		return errors.New("argvgate: input artifact id is not safe")
+	}
+	return nil
+}
+
+// ValidateInputArtifactName validates the safe staged basename under
+// /work/input for gated_bash. It rejects path separators, traversal, control
+// characters, leading dots, and names longer than 64 characters.
+func ValidateInputArtifactName(name string) error {
+	if name == "" || strings.ContainsAny(name, "/\\") || strings.Contains(name, "..") || !safeFilenamePattern.MatchString(name) {
+		return errors.New("argvgate: input artifact name is not safe")
+	}
+	return nil
+}
 
 // ValidateEnv enforces the closed input environment allowlist: only LC_ALL=C
 // and LANG=C, with no duplicates and no other variables or values.

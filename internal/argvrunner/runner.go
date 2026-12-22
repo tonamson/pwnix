@@ -71,11 +71,20 @@ var fixedPathDirs = []string{
 }
 
 var (
-	commandNamePattern  = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
-	outputParserPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
-	safeLeafPattern     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	approvalClassRegexp = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
+	commandNamePattern   = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
+	outputParserPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+	safeLeafPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
+	approvalClassRegexp  = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
+	inputArtifactIDRegex = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 )
+
+// defaultAllowedCommands is the runner's defense-in-depth command allowlist
+// matching the initial gated_bash registry. A future rule must be added here
+// explicitly as well as to the server-side registry.
+var defaultAllowedCommands = map[string]bool{
+	"curl":    true,
+	"openssl": true,
+}
 
 // deniedCommandNames mirrors the closed parser/registry deny list as
 // defense-in-depth: even a tampered plan must never execute a shell,
@@ -112,25 +121,33 @@ var noProxyEnvKeys = []string{"NO_PROXY", "no_proxy"}
 // intentionally duplicated so the runner does not depend on policy/catalog
 // packages and re-validates every security-relevant field itself.
 type plan struct {
-	SchemaVersion    int              `json:"schema_version"`
-	Tool             string           `json:"tool"`
-	Command          planCommand      `json:"command"`
-	Segments         []planSegment    `json:"segments"`
-	Targets          []string         `json:"targets"`
-	NetworkMode      string           `json:"network_mode"`
-	Gateway          *planGateway     `json:"gateway,omitempty"`
-	TimeoutSeconds   int              `json:"timeout_seconds"`
-	Image            string           `json:"image"`
-	Risk             string           `json:"risk"`
-	ApprovalClass    string           `json:"approval_class"`
-	RequiresApproval bool             `json:"requires_approval"`
-	Redirects        []planRedirect   `json:"redirects"`
-	ScopeCheck       []planScopeCheck `json:"scope_check"`
-	ScopeRulesSHA256 string           `json:"scope_rules_sha256"`
-	RateRulesSHA256  string           `json:"rate_rules_sha256"`
-	OutputParser     string           `json:"output_parser"`
-	LabProfile       string           `json:"lab_profile,omitempty"`
-	LabOnly          bool             `json:"lab_only,omitempty"`
+	SchemaVersion    int                `json:"schema_version"`
+	Tool             string             `json:"tool"`
+	Command          planCommand        `json:"command"`
+	Segments         []planSegment      `json:"segments"`
+	Targets          []string           `json:"targets"`
+	NetworkMode      string             `json:"network_mode"`
+	Gateway          *planGateway       `json:"gateway,omitempty"`
+	TimeoutSeconds   int                `json:"timeout_seconds"`
+	Image            string             `json:"image"`
+	Risk             string             `json:"risk"`
+	ApprovalClass    string             `json:"approval_class"`
+	RequiresApproval bool               `json:"requires_approval"`
+	Redirects        []planRedirect     `json:"redirects"`
+	ScopeCheck       []planScopeCheck   `json:"scope_check"`
+	ScopeRulesSHA256 string             `json:"scope_rules_sha256"`
+	RateRulesSHA256  string             `json:"rate_rules_sha256"`
+	OutputParser     string             `json:"output_parser"`
+	InputArtifact    *planInputArtifact `json:"input_artifact,omitempty"`
+	LabProfile       string             `json:"lab_profile,omitempty"`
+	LabOnly          bool               `json:"lab_only,omitempty"`
+}
+
+type planInputArtifact struct {
+	ID     string `json:"artifact_id"`
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
 }
 
 type planCommand struct {
@@ -196,6 +213,9 @@ type Options struct {
 	PathDirs       []string
 	MaxOutputBytes int
 	Getenv         func(string) string
+	// AllowedCommands overrides the runner defense-in-depth command allowlist
+	// (tests/embedding seam). Empty uses {"curl","openssl"}.
+	AllowedCommands []string
 }
 
 // Main is the CLI entry point. It requires exactly the fixed runner contract:
@@ -230,6 +250,19 @@ func RunFile(ctx context.Context, planPath, expectedHash string, stdout, stderr 
 		r.pathDirs = append([]string(nil), opts.PathDirs...)
 		r.maxOutputBytes = opts.MaxOutputBytes
 		r.getenv = opts.Getenv
+		if len(opts.AllowedCommands) > 0 {
+			r.allowedCommands = make(map[string]bool, len(opts.AllowedCommands))
+			for _, name := range opts.AllowedCommands {
+				if !commandNamePattern.MatchString(name) || deniedCommandNames[name] {
+					writeSafe(stderr, "argv-runner: invalid runner configuration\n")
+					return ExitUsage
+				}
+				r.allowedCommands[name] = true
+			}
+		}
+	}
+	if r.allowedCommands == nil {
+		r.allowedCommands = defaultAllowedCommands
 	}
 	if r.workDir == "" {
 		r.workDir = DefaultWorkDir
@@ -264,7 +297,7 @@ func RunFile(ctx context.Context, planPath, expectedHash string, stdout, stderr 
 		writeSafe(stderr, "argv-runner: invalid plan\n")
 		return ExitUsage
 	}
-	if err := validatePlan(p, r.pathDirs); err != nil {
+	if err := validatePlan(p, r.pathDirs, r.allowedCommands); err != nil {
 		writeSafe(stderr, "argv-runner: invalid plan\n")
 		return ExitUsage
 	}
@@ -279,13 +312,14 @@ func RunFile(ctx context.Context, planPath, expectedHash string, stdout, stderr 
 // Runner holds the per-invocation execution configuration and outputs. It has
 // no shared mutable package state so concurrent invocations are independent.
 type Runner struct {
-	workDir        string
-	outDir         string
-	pathDirs       []string
-	maxOutputBytes int
-	getenv         func(string) string
-	stdout         io.Writer
-	stderr         io.Writer
+	workDir         string
+	outDir          string
+	pathDirs        []string
+	maxOutputBytes  int
+	getenv          func(string) string
+	stdout          io.Writer
+	stderr          io.Writer
+	allowedCommands map[string]bool
 }
 
 func writeSafe(w io.Writer, msg string) {
@@ -525,7 +559,10 @@ func redirectsEqual(a, b []planRedirect) bool {
 	return true
 }
 
-func validatePlan(p plan, pathDirs []string) error {
+func validatePlan(p plan, pathDirs []string, allowedCommands map[string]bool) error {
+	if allowedCommands == nil {
+		allowedCommands = defaultAllowedCommands
+	}
 	if p.SchemaVersion != 1 {
 		return errors.New("unsupported plan schema version")
 	}
@@ -552,6 +589,15 @@ func validatePlan(p plan, pathDirs []string) error {
 	}
 	if !isLowerHex64(p.ScopeRulesSHA256) || !isLowerHex64(p.RateRulesSHA256) {
 		return errors.New("invalid rule hashes")
+	}
+	if p.InputArtifact != nil {
+		a := p.InputArtifact
+		if !inputArtifactIDRegex.MatchString(a.ID) || a.Name == "" ||
+			strings.ContainsAny(a.Name, "/\\") || strings.Contains(a.Name, "..") ||
+			!safeLeafPattern.MatchString(a.Name) || !isLowerHex64(a.SHA256) ||
+			a.Size < 1 || a.Size > 1<<20 {
+			return errors.New("invalid input artifact binding")
+		}
 	}
 	if p.LabOnly && strings.TrimSpace(p.LabProfile) == "" {
 		return errors.New("lab_only requires lab_profile")
@@ -669,6 +715,8 @@ func validatePlan(p plan, pathDirs []string) error {
 	}
 	seenRedirects := map[string]bool{}
 	var flattened []planRedirect
+	var inputRefs []string
+	hasProxy, hasGateway := false, false
 	for i, cs := range p.Command.Segments {
 		meta := p.Segments[i]
 		if cs.Argv == nil || len(cs.Argv) == 0 || len(cs.Argv) > 64 {
@@ -681,12 +729,16 @@ func validatePlan(p plan, pathDirs []string) error {
 			return errors.New("multiple redirects on one segment")
 		}
 		name := cs.Argv[0]
-		if !commandNamePattern.MatchString(name) || deniedCommandNames[name] {
+		if !commandNamePattern.MatchString(name) || deniedCommandNames[name] || !allowedCommands[name] {
 			return errors.New("command name not allowed")
 		}
 		for _, arg := range cs.Argv {
 			if !printableText(arg, 2048) {
 				return errors.New("invalid argv argument")
+			}
+			if arg == "/work/input" || strings.HasPrefix(arg, "/work/input/") ||
+				arg == "/work/data" || strings.HasPrefix(arg, "/work/data/") {
+				inputRefs = append(inputRefs, arg)
 			}
 		}
 		if err := validateEnvList(cs.Env); err != nil {
@@ -741,6 +793,12 @@ func validatePlan(p plan, pathDirs []string) error {
 			!approvalClassRegexp.MatchString(meta.ApprovalClass) {
 			return errors.New("invalid segment policy metadata")
 		}
+		switch meta.NetworkMode {
+		case "gateway":
+			hasGateway = true
+		case "proxy":
+			hasProxy = true
+		}
 		if meta.RequiresCredential {
 			return errors.New("credential-requiring segments are not supported")
 		}
@@ -760,6 +818,31 @@ func validatePlan(p plan, pathDirs []string) error {
 	}
 	if !redirectsEqual(p.Redirects, flattened) {
 		return errors.New("top-level redirects mismatch")
+	}
+	if hasProxy && hasGateway {
+		return errors.New("mixed proxy and gateway network modes are not allowed")
+	}
+	wantMode := "offline"
+	if hasGateway {
+		wantMode = "gateway"
+	} else if hasProxy {
+		wantMode = "proxy"
+	}
+	if p.NetworkMode != wantMode {
+		return errors.New("plan network mode does not match segment modes")
+	}
+	if len(inputRefs) > 0 {
+		if p.InputArtifact == nil {
+			return errors.New("staged input path without input artifact binding")
+		}
+		expected := "/work/input/" + p.InputArtifact.Name
+		for _, ref := range inputRefs {
+			if ref != expected {
+				return errors.New("input path does not match staged input artifact")
+			}
+		}
+	} else if p.InputArtifact != nil {
+		return errors.New("input artifact binding is not referenced by command")
 	}
 	return nil
 }
@@ -808,6 +891,7 @@ func (r *Runner) collectProxyEnv(p plan) (map[string]string, error) {
 		return nil, nil
 	}
 	out := map[string]string{}
+	foundProxyURL := false
 	for _, key := range proxyEnvKeys {
 		v := r.getenv(key)
 		if v == "" {
@@ -817,6 +901,10 @@ func (r *Runner) collectProxyEnv(p plan) (map[string]string, error) {
 			return nil, errors.New("invalid proxy URL")
 		}
 		out[key] = v
+		foundProxyURL = true
+	}
+	if !foundProxyURL {
+		return nil, errors.New("missing proxy environment for proxy segment")
 	}
 	for _, key := range noProxyEnvKeys {
 		v := r.getenv(key)

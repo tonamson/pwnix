@@ -122,11 +122,12 @@ type fakeEngine struct {
 	pullStreamError  string
 	dropBuiltTag     string
 
-	waitBlock     bool
-	exitCode      int
-	logsBody      []byte
-	copiedArchive []byte
-	waitSignal    chan struct{}
+	waitBlock      bool
+	exitCode       int
+	logsBody       []byte
+	copiedArchive  []byte
+	copiedArchives map[string][]byte
+	waitSignal     chan struct{}
 }
 
 func newFakeEngine(t *testing.T) *fakeEngine {
@@ -256,6 +257,16 @@ func (fe *fakeEngine) setCopiedArchive(archive []byte) {
 	fe.mu.Lock()
 	defer fe.mu.Unlock()
 	fe.copiedArchive = append([]byte(nil), archive...)
+	fe.copiedArchives = nil
+}
+
+func (fe *fakeEngine) setCopiedArchiveForPath(path string, archive []byte) {
+	fe.mu.Lock()
+	defer fe.mu.Unlock()
+	if fe.copiedArchives == nil {
+		fe.copiedArchives = map[string][]byte{}
+	}
+	fe.copiedArchives[path] = append([]byte(nil), archive...)
 }
 
 func (fe *fakeEngine) record(op string, r *http.Request, body []byte) {
@@ -672,6 +683,9 @@ func (fe *fakeEngine) handle(w http.ResponseWriter, r *http.Request) {
 		fe.mu.Lock()
 		c := fe.containers[id]
 		archive := fe.copiedArchive
+		if fe.copiedArchives != nil {
+			archive = fe.copiedArchives[r.URL.Query().Get("path")]
+		}
 		fe.mu.Unlock()
 		if c == nil {
 			fakeJSONResponse(w, http.StatusNotFound, `{"message":"No such container"}`)

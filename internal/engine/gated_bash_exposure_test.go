@@ -50,3 +50,19 @@ func TestGatedBashToolExposureRequiresExplicitPolicy(t *testing.T) {
 	require.False(t, names[argvgate.ToolName])
 	require.True(t, names["http_fetch"])
 }
+
+func TestGatedBashAssistantListToolsDefaultDenyAnnotation(t *testing.T) {
+	h := newHarness(t)
+	tools := newAssistantTools(t, h)
+	payload, isErr := invokeAssistantTool(t, tools, "list_tools", `{"name":"gated_bash"}`)
+	require.False(t, isErr, payload)
+	data, ok := payload["data"].([]any)
+	require.True(t, ok)
+	require.Len(t, data, 1)
+	item, ok := data[0].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "gated_bash", item["name"])
+	require.Equal(t, false, item["enabled"])
+	require.Equal(t, true, item["requires_policy_allow"])
+	require.Equal(t, true, item["requires_approval"])
+}

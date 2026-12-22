@@ -10,31 +10,32 @@ import (
 )
 
 type toolManifestResponse struct {
-	Name               string                     `json:"name"`
-	Description        string                     `json:"description"`
-	Pack               string                     `json:"pack"`
-	Class              string                     `json:"class"`
-	Image              string                     `json:"image"`
-	Risk               string                     `json:"risk"`
-	NetworkMode        string                     `json:"network_mode"`
-	InputSchema        json.RawMessage            `json:"input_schema"`
-	RequiresApproval   bool                       `json:"requires_approval"`
-	AllowedRoles       []string                   `json:"allowed_roles"`
-	TimeoutMaxS        int                        `json:"timeout_max_s"`
-	MaxOutputBytes     int                        `json:"max_output_bytes"`
-	Version            string                     `json:"version"`
-	Internal           bool                       `json:"internal,omitempty"`
-	License            string                     `json:"license,omitempty"`
-	LicenseNote        string                     `json:"license_note,omitempty"`
-	UsesCredentials    bool                       `json:"uses_credentials,omitempty"`
-	DataInputs         []string                   `json:"data_inputs,omitempty"`
-	GatewayProtocols   []string                   `json:"gateway_protocols,omitempty"`
-	ApprovalClass      string                     `json:"approval_class,omitempty"`
-	ActionClasses      map[string]string          `json:"action_classes,omitempty"`
-	LabProfile         string                     `json:"lab_profile,omitempty"`
-	LabLimits          *toolcatalog.LabLimits     `json:"lab_limits,omitempty"`
-	SandboxLimits      *toolcatalog.SandboxLimits `json:"sandbox_limits,omitempty"`
-	AttackTechniqueIDs []string                   `json:"attack_technique_ids,omitempty"`
+	Name                string                     `json:"name"`
+	Description         string                     `json:"description"`
+	Pack                string                     `json:"pack"`
+	Class               string                     `json:"class"`
+	Image               string                     `json:"image"`
+	Risk                string                     `json:"risk"`
+	NetworkMode         string                     `json:"network_mode"`
+	InputSchema         json.RawMessage            `json:"input_schema"`
+	RequiresApproval    bool                       `json:"requires_approval"`
+	AllowedRoles        []string                   `json:"allowed_roles"`
+	TimeoutMaxS         int                        `json:"timeout_max_s"`
+	MaxOutputBytes      int                        `json:"max_output_bytes"`
+	Version             string                     `json:"version"`
+	Internal            bool                       `json:"internal,omitempty"`
+	License             string                     `json:"license,omitempty"`
+	LicenseNote         string                     `json:"license_note,omitempty"`
+	UsesCredentials     bool                       `json:"uses_credentials,omitempty"`
+	DataInputs          []string                   `json:"data_inputs,omitempty"`
+	GatewayProtocols    []string                   `json:"gateway_protocols,omitempty"`
+	ApprovalClass       string                     `json:"approval_class,omitempty"`
+	ActionClasses       map[string]string          `json:"action_classes,omitempty"`
+	LabProfile          string                     `json:"lab_profile,omitempty"`
+	LabLimits           *toolcatalog.LabLimits     `json:"lab_limits,omitempty"`
+	SandboxLimits       *toolcatalog.SandboxLimits `json:"sandbox_limits,omitempty"`
+	AttackTechniqueIDs  []string                   `json:"attack_technique_ids,omitempty"`
+	RequiresPolicyAllow bool                       `json:"requires_policy_allow,omitempty"`
 }
 
 func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
@@ -87,30 +88,31 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		out = append(out, toolManifestResponse{
-			Name:               m.Name,
-			Description:        m.Description,
-			Pack:               m.Pack,
-			Class:              class,
-			Image:              m.Image,
-			Risk:               risk,
-			NetworkMode:        networkMode,
-			InputSchema:        m.InputSchema,
-			RequiresApproval:   requiresApproval,
-			AllowedRoles:       roles,
-			TimeoutMaxS:        m.TimeoutMaxS,
-			MaxOutputBytes:     m.MaxOutputBytes,
-			Version:            m.Version,
-			License:            m.License,
-			LicenseNote:        m.LicenseNote,
-			UsesCredentials:    m.UsesCredentials,
-			DataInputs:         append([]string(nil), m.DataInputs...),
-			GatewayProtocols:   append([]string(nil), m.GatewayProtocols...),
-			ApprovalClass:      approvalClass,
-			ActionClasses:      actionClasses,
-			LabProfile:         labProfile,
-			LabLimits:          cloneLabLimits(m.LabLimits),
-			SandboxLimits:      cloneSandboxLimits(m.SandboxLimits),
-			AttackTechniqueIDs: append([]string(nil), m.AttackTechniqueIDs...),
+			Name:                m.Name,
+			Description:         m.Description,
+			Pack:                m.Pack,
+			Class:               class,
+			Image:               m.Image,
+			Risk:                risk,
+			NetworkMode:         networkMode,
+			InputSchema:         m.InputSchema,
+			RequiresApproval:    requiresApproval,
+			AllowedRoles:        roles,
+			TimeoutMaxS:         m.TimeoutMaxS,
+			MaxOutputBytes:      m.MaxOutputBytes,
+			Version:             m.Version,
+			License:             m.License,
+			LicenseNote:         m.LicenseNote,
+			UsesCredentials:     m.UsesCredentials,
+			DataInputs:          append([]string(nil), m.DataInputs...),
+			GatewayProtocols:    append([]string(nil), m.GatewayProtocols...),
+			ApprovalClass:       approvalClass,
+			ActionClasses:       actionClasses,
+			LabProfile:          labProfile,
+			LabLimits:           cloneLabLimits(m.LabLimits),
+			SandboxLimits:       cloneSandboxLimits(m.SandboxLimits),
+			AttackTechniqueIDs:  append([]string(nil), m.AttackTechniqueIDs...),
+			RequiresPolicyAllow: m.Name == toolcatalog.GatedBashToolName,
 		})
 	}
 	for _, spec := range internalTools {

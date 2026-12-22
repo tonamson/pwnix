@@ -17,19 +17,22 @@ import (
 )
 
 const (
-	toolHTTPFetch   = "http_fetch"
-	toolPocRunner   = "poc_runner"
-	toolOSVScanner  = "osv_scanner"
-	toolTrivyScan   = "trivy_scan"
-	toolVulnxQuery  = "vulnx_query"
-	toolVulnxScan   = "vulnx_scan"
-	gatedBashTool   = "gated_bash"
-	gatedBashBinary = "/usr/local/bin/pwnix-argv-runner"
-	gatedBashImage  = "pwnix-sandbox-web:local"
-	gatedBashMaxCmd = 2048
-	gatedBashMaxTMO = 120
-	pocBinaryPath   = "/work/poc"
-	workMountTarget = "/work"
+	toolHTTPFetch  = "http_fetch"
+	toolPocRunner  = "poc_runner"
+	toolOSVScanner = "osv_scanner"
+	toolTrivyScan  = "trivy_scan"
+	toolVulnxQuery = "vulnx_query"
+	toolVulnxScan  = "vulnx_scan"
+	gatedBashTool  = "gated_bash"
+	// GatedBashToolName is the exported canonical name for the disabled-by-default
+	// argv-gated tool (for API/assistant default-deny annotations).
+	GatedBashToolName = gatedBashTool
+	gatedBashBinary   = "/usr/local/bin/pwnix-argv-runner"
+	gatedBashImage    = "pwnix-sandbox-web:local"
+	gatedBashMaxCmd   = 2048
+	gatedBashMaxTMO   = 120
+	pocBinaryPath     = "/work/poc"
+	workMountTarget   = "/work"
 
 	minSandboxMemoryBytes int64 = 64 * 1024 * 1024
 	maxSandboxMemoryBytes int64 = 4 * 1024 * 1024 * 1024
@@ -473,8 +476,8 @@ func validateGatedBashManifest(m Manifest, info inputSchemaInfo) error {
 			return fmt.Errorf("gated_bash input_schema requires %s", key)
 		}
 	}
-	if len(info.properties) != 2 {
-		return fmt.Errorf("gated_bash input_schema must declare exactly command and timeout_s properties")
+	if len(info.properties) != 4 {
+		return fmt.Errorf("gated_bash input_schema must declare exactly command, timeout_s, input_artifact_id, and input_name properties")
 	}
 	if len(info.requiredSet) != 1 || !info.requiredSet["command"] {
 		return fmt.Errorf("gated_bash input_schema must require exactly command")
@@ -492,6 +495,51 @@ func validateGatedBashManifest(m Manifest, info inputSchemaInfo) error {
 	}
 	if err := validateGatedBashSchemaProp(timeoutProp, "integer", "minimum", 1, "maximum", m.TimeoutMaxS); err != nil {
 		return fmt.Errorf("gated_bash timeout_s schema: %w", err)
+	}
+	artifactIDProp, ok := info.property("input_artifact_id")
+	if !ok {
+		return fmt.Errorf("gated_bash input_schema requires input_artifact_id property")
+	}
+	if err := validateGatedBashPatternStringProp(artifactIDProp, 1, 128, "^[A-Za-z0-9_-]+$"); err != nil {
+		return fmt.Errorf("gated_bash input_artifact_id schema: %w", err)
+	}
+	inputNameProp, ok := info.property("input_name")
+	if !ok {
+		return fmt.Errorf("gated_bash input_schema requires input_name property")
+	}
+	if err := validateGatedBashPatternStringProp(inputNameProp, 1, 64, "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"); err != nil {
+		return fmt.Errorf("gated_bash input_name schema: %w", err)
+	}
+	return nil
+}
+
+func validateGatedBashPatternStringProp(prop map[string]any, wantMin, wantMax int, wantPattern string) error {
+	if len(prop) != 4 {
+		return fmt.Errorf("must declare exactly type, minLength, maxLength, and pattern")
+	}
+	typ, _ := prop["type"].(string)
+	if typ != "string" {
+		return fmt.Errorf("type must be string; got %q", typ)
+	}
+	minRaw, ok := prop["minLength"]
+	if !ok {
+		return fmt.Errorf("minLength is required")
+	}
+	minN, err := JSONIntValue(minRaw)
+	if err != nil || minN != wantMin {
+		return fmt.Errorf("minLength must be %d", wantMin)
+	}
+	maxRaw, ok := prop["maxLength"]
+	if !ok {
+		return fmt.Errorf("maxLength is required")
+	}
+	maxN, err := JSONIntValue(maxRaw)
+	if err != nil || maxN != wantMax {
+		return fmt.Errorf("maxLength must be %d", wantMax)
+	}
+	pattern, _ := prop["pattern"].(string)
+	if pattern != wantPattern {
+		return fmt.Errorf("pattern must be %q", wantPattern)
 	}
 	return nil
 }

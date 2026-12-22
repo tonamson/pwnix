@@ -172,24 +172,32 @@ type testScopeCheck struct {
 	Reason          string `json:"reason,omitempty"`
 }
 
+type testInputArtifact struct {
+	ID     string `json:"artifact_id"`
+	Name   string `json:"name"`
+	SHA256 string `json:"sha256"`
+	Size   int64  `json:"size"`
+}
+
 type testPlan struct {
-	SchemaVersion    int               `json:"schema_version"`
-	Tool             string            `json:"tool"`
-	Command          testCmd           `json:"command"`
-	Segments         []testPlanSegment `json:"segments"`
-	Targets          []string          `json:"targets"`
-	NetworkMode      string            `json:"network_mode"`
-	Gateway          *testGateway      `json:"gateway,omitempty"`
-	TimeoutSeconds   int               `json:"timeout_seconds"`
-	Image            string            `json:"image"`
-	Risk             string            `json:"risk"`
-	ApprovalClass    string            `json:"approval_class"`
-	RequiresApproval bool              `json:"requires_approval"`
-	Redirects        []testRedirect    `json:"redirects"`
-	ScopeCheck       []testScopeCheck  `json:"scope_check"`
-	ScopeRulesSHA256 string            `json:"scope_rules_sha256"`
-	RateRulesSHA256  string            `json:"rate_rules_sha256"`
-	OutputParser     string            `json:"output_parser"`
+	SchemaVersion    int                `json:"schema_version"`
+	Tool             string             `json:"tool"`
+	Command          testCmd            `json:"command"`
+	Segments         []testPlanSegment  `json:"segments"`
+	Targets          []string           `json:"targets"`
+	NetworkMode      string             `json:"network_mode"`
+	Gateway          *testGateway       `json:"gateway,omitempty"`
+	TimeoutSeconds   int                `json:"timeout_seconds"`
+	Image            string             `json:"image"`
+	Risk             string             `json:"risk"`
+	ApprovalClass    string             `json:"approval_class"`
+	RequiresApproval bool               `json:"requires_approval"`
+	Redirects        []testRedirect     `json:"redirects"`
+	ScopeCheck       []testScopeCheck   `json:"scope_check"`
+	ScopeRulesSHA256 string             `json:"scope_rules_sha256"`
+	RateRulesSHA256  string             `json:"rate_rules_sha256"`
+	OutputParser     string             `json:"output_parser"`
+	InputArtifact    *testInputArtifact `json:"input_artifact,omitempty"`
 }
 
 type segSpec struct {
@@ -316,9 +324,10 @@ func installFake(t *testing.T, names ...string) (binDir string) {
 func defaultOptions(t *testing.T, binDir string) *Options {
 	t.Helper()
 	return &Options{
-		WorkDir:  t.TempDir(),
-		OutDir:   filepath.Join(t.TempDir(), "out"),
-		PathDirs: []string{binDir},
+		WorkDir:         t.TempDir(),
+		OutDir:          filepath.Join(t.TempDir(), "out"),
+		PathDirs:        []string{binDir},
+		AllowedCommands: []string{"fakecmd"},
 	}
 }
 
@@ -648,7 +657,7 @@ func TestRunnerRedirectRejectsSymlinkTargetAndParent(t *testing.T) {
 	if err := os.Symlink(realOut, linkOut); err != nil {
 		t.Fatal(err)
 	}
-	opts2 := &Options{WorkDir: t.TempDir(), OutDir: linkOut, PathDirs: []string{binDir}}
+	opts2 := &Options{WorkDir: t.TempDir(), OutDir: linkOut, PathDirs: []string{binDir}, AllowedCommands: []string{"fakecmd"}}
 	p2 := simplePlan(t, binDir, opts2.WorkDir, "fakecmd", "printargs", "x")
 	p2.Command.Segments[0].Redirects = []testRedirect{{Fd: 1, Op: ">", Target: "/work/out/body.txt"}}
 	p2.Segments[0].Redirects = p2.Command.Segments[0].Redirects
@@ -737,6 +746,21 @@ func TestRunnerEnvAllowlistAndProxy(t *testing.T) {
 	}
 	if strings.Contains(stderr, "bad host") {
 		t.Fatalf("stderr leaked proxy value: %q", stderr)
+	}
+
+	// Proxy segment without validated proxy environment fails closed before
+	// any child starts (defense-in-depth for gateway/offline containers).
+	marker2 := filepath.Join(t.TempDir(), "marker-missing-proxy")
+	opts.Getenv = func(k string) string { return "" }
+	p = simplePlan(t, binDir, opts.WorkDir, "fakecmd", "marker", marker2)
+	p.NetworkMode = "proxy"
+	p.Segments[0].NetworkMode = "proxy"
+	code, _, stderr = runPlan(t, p, opts)
+	if code != ExitUsage {
+		t.Fatalf("missing proxy env code=%d want %d stderr=%q", code, ExitUsage, stderr)
+	}
+	if _, err := os.Stat(marker2); !os.IsNotExist(err) {
+		t.Fatalf("command executed without proxy env: %v", err)
 	}
 }
 
@@ -939,6 +963,7 @@ func TestRunnerPlanFileStrictAndHash(t *testing.T) {
 func TestRunnerMissingAndNonExecutableAndShadowing(t *testing.T) {
 	binDir := installFake(t)
 	opts := defaultOptions(t, binDir)
+	opts.AllowedCommands = []string{"fakecmd", "missingcmd", "noexec"}
 
 	p := simplePlan(t, binDir, opts.WorkDir, "missingcmd")
 	p.Command.Segments[0].Argv = []string{"missingcmd"}
@@ -978,7 +1003,7 @@ func TestRunnerMissingAndNonExecutableAndShadowing(t *testing.T) {
 	if err := os.WriteFile(shadow, copyData, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	opts2 := &Options{WorkDir: t.TempDir(), OutDir: filepath.Join(t.TempDir(), "out"), PathDirs: []string{binDir, bin2}}
+	opts2 := &Options{WorkDir: t.TempDir(), OutDir: filepath.Join(t.TempDir(), "out"), PathDirs: []string{binDir, bin2}, AllowedCommands: []string{"fakecmd"}}
 	p = simplePlan(t, binDir, opts2.WorkDir, "fakecmd", "printargs", "shadow")
 	p.Segments[0].Executable = shadow
 	code, stdout, stderr = runPlan(t, p, opts2)

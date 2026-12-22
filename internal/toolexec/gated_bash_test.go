@@ -21,7 +21,9 @@ func gatedBashTestManifest(networkMode string) toolcatalog.Manifest {
 		"additionalProperties":false,
 		"properties":{
 			"command":{"type":"string","minLength":1,"maxLength":2048},
-			"timeout_s":{"type":"integer","minimum":1,"maximum":30}
+			"timeout_s":{"type":"integer","minimum":1,"maximum":30},
+			"input_artifact_id":{"type":"string","minLength":1,"maxLength":128,"pattern":"^[A-Za-z0-9_-]+$"},
+			"input_name":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"}
 		},
 		"required":["command"]
 	}`)
@@ -61,9 +63,19 @@ func injectGatedBashManifest(h *harness, m toolcatalog.Manifest) {
 }
 
 func gatedBashRequest(h *harness, approvalID, command string, timeoutS int) ExecuteRequest {
+	return gatedBashRequestWithInput(h, approvalID, command, timeoutS, "", "")
+}
+
+func gatedBashRequestWithInput(h *harness, approvalID, command string, timeoutS int, artifactID, inputName string) ExecuteRequest {
 	args := map[string]any{"command": command}
 	if timeoutS > 0 {
 		args["timeout_s"] = timeoutS
+	}
+	if artifactID != "" {
+		args["input_artifact_id"] = artifactID
+	}
+	if inputName != "" {
+		args["input_name"] = inputName
 	}
 	raw, err := json.Marshal(args)
 	if err != nil {
@@ -211,11 +223,12 @@ func TestGatedBashCurlApprovalStagingCapsRateAndRedaction(t *testing.T) {
 	require.Equal(t, "pwnix-sandbox-web:local", spec.Image)
 	require.Equal(t, "rt-eng-eng-1", spec.NetworkName)
 	require.Equal(t, []string{"/usr/local/bin/pwnix-argv-runner", "/work/plan.json", "sha256:" + planHash}, spec.Cmd)
-	require.Equal(t, 10*time.Second, spec.Timeout)
+	require.Equal(t, 12*time.Second, spec.Timeout)
 	require.Equal(t, int64(262144), spec.MaxOutputBytes)
 	require.False(t, spec.Gateway)
 	require.False(t, spec.Offline)
-	require.Contains(t, spec.CollectFiles, "/work/out/body.txt")
+	require.Contains(t, spec.OptionalCollectFiles, "/work/out/body.txt")
+	require.NotContains(t, spec.CollectFiles, "/work/out/body.txt")
 	stagedPlan, ok := spec.ReadOnlyFiles["/work/plan.json"]
 	require.True(t, ok)
 	require.Equal(t, planHash, argvgate.SHA256Hex(stagedPlan))
@@ -332,11 +345,13 @@ func TestGatedBashOfflineX509UsesOfflineNetwork(t *testing.T) {
 	h := newHarness(t)
 	injectGatedBashManifest(h, gatedBashTestManifest("proxy"))
 	h.policy.AllowedPacksTools = []string{argvgate.ToolName}
+	art := seedGatedBashRunAndArtifact(t, h, []byte("cert-data"))
 	cmd := "openssl x509 -in /work/input/cert.pem -noout -subject"
-	are := h.requireApproval(gatedBashRequest(h, "", cmd, 10))
+	req := gatedBashRequestWithInput(h, "", cmd, 10, art.ID, "cert.pem")
+	are := h.requireApproval(req)
 	h.approve(are.ApprovalID)
 	h.sb.setRunResult(sandbox.ToolRunResult{ContainerID: "cid-x509", ExitCode: 0})
-	_, err := h.ex.Execute(h.ctx, gatedBashRequest(h, are.ApprovalID, cmd, 10))
+	_, err := h.ex.Execute(h.ctx, gatedBashRequestWithInput(h, are.ApprovalID, cmd, 10, art.ID, "cert.pem"))
 	require.NoError(t, err)
 	specs := h.sb.getRunSpecs()
 	require.Len(t, specs, 1)
@@ -346,6 +361,14 @@ func TestGatedBashOfflineX509UsesOfflineNetwork(t *testing.T) {
 	require.Empty(t, h.sb.getNetworkCalls())
 	require.Empty(t, h.guard.getSnapshots())
 	require.Contains(t, specs[0].ReadOnlyFiles, "/work/plan.json")
+	require.Equal(t, []byte("cert-data"), specs[0].ReadOnlyFiles["/work/input/cert.pem"])
+	var plan argvgate.Plan
+	require.NoError(t, json.Unmarshal(specs[0].ReadOnlyFiles["/work/plan.json"], &plan))
+	require.NotNil(t, plan.InputArtifact)
+	require.Equal(t, art.ID, plan.InputArtifact.ID)
+	require.Equal(t, "cert.pem", plan.InputArtifact.Name)
+	require.Equal(t, art.SHA256, plan.InputArtifact.SHA256)
+	require.Equal(t, art.Size, plan.InputArtifact.Size)
 }
 
 func TestGatedBashGatewayPlanWired(t *testing.T) {
@@ -563,7 +586,8 @@ func TestGatedBashRealManifestApprovalAndStaging(t *testing.T) {
 	require.Equal(t, argvgate.PlanPath, spec.Cmd[1])
 	require.True(t, strings.HasPrefix(spec.Cmd[2], "sha256:"))
 	require.Contains(t, spec.ReadOnlyFiles, argvgate.PlanPath)
-	require.Contains(t, spec.CollectFiles, "/work/out/body.txt")
+	require.Contains(t, spec.OptionalCollectFiles, "/work/out/body.txt")
+	require.NotContains(t, spec.CollectFiles, "/work/out/body.txt")
 	planBytes := spec.ReadOnlyFiles[argvgate.PlanPath]
 	require.Equal(t, strings.TrimPrefix(spec.Cmd[2], "sha256:"), argvgate.SHA256Hex(planBytes))
 	var plan argvgate.Plan
@@ -588,5 +612,5 @@ func TestGatedBashRealManifestApprovalAndStaging(t *testing.T) {
 	require.NoError(t, err)
 	specs = h.sb.getRunSpecs()
 	require.Len(t, specs, 2)
-	require.Equal(t, 120*time.Second, specs[1].Timeout)
+	require.Equal(t, 122*time.Second, specs[1].Timeout)
 }
