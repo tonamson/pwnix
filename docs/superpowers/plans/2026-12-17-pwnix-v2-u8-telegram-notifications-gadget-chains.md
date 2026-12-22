@@ -118,6 +118,9 @@ func TestRenderMessageChainAndFindingSanitized(t *testing.T) {
 
 ### Task 3: Notification job handler, hooks and dedupe/retry policy
 
+**Status: DONE & reviewer APPROVED — merged on `main` `4a78f2e` (branch `task/u8-t3` commit `5a7f5e1`, rebased on `ef52f3b`; reviewer `ses_d6394b127ffeK41qLFF52K0Sij` APPROVED no blockers). notify_finding job strict payload/severity-engagement-notify_on matching/per-chat dedupe insert/bounded 3 retries 429 backoff injectable sleep/redacted errors & events; enqueue/best-effort; Config.Notifier collision resolved via CampaignNotifier rename; verify OnFindingEvent hooks new_finding/finding_verified panic-safe; context tar 157 refreshed; engine/verify/sandbox/IAP/full branch gate pass; production wiring/hook deferred Task9; no migration edits.**
+
+
 **Files:**
 - Create: `internal/engine/notify_job.go`, `internal/engine/notify_job_test.go`
 - Modify: `internal/engine/jobs.go` (job kind `notify_finding`), `internal/engine/engine.go` (Config `Notifier *notify.Service`), `internal/verify/service.go` (optional `OnFindingEvent` callback on finding create/verify; coordinate with U5 Task 11 edits to the same file — U8 adds only the optional callback and invocation points). No changes to `api/approvals` or approval tables (U1 owns approvals).
@@ -127,7 +130,7 @@ func TestRenderMessageChainAndFindingSanitized(t *testing.T) {
 - `Engine.ExecuteNotifyFinding(ctx, payload) error`: load finding/chain (via store) for facts; get enabled channels; for each channel matching severity (`severityRank(payload.Severity) >= severityRank(channel.MinSeverity)` and engagement filter empty or contains engagement) and `NotifyOnJSON` containing `payload.EventKind`; for each chat id: insert delivery if new (dedupe key `payload.DedupeKey + ":" + chatID`), render message via notify.Service, send via Telegram with retries inline in the job (loop up to 3 attempts with Retry-After/backoff respecting ctx/timeout cap), update delivery attempts/status/last_error/sent_at, append events `notification_sent`/`notification_failed`; skip disabled channels/no channels; use redactor; never fail job on per-channel permanent error (record failed, continue other chats); all failures are recorded on deliveries/events and the job returns nil (best-effort, never fails runs/findings).
 - Hooks: `verify.Service` gains optional `OnFindingEvent func(ctx context.Context, finding domain.Finding, eventKind string)` callback wired in rtw to enqueue `notify_finding` with dedupe `finding:<id>:<eventKind>`; in `verify.RecordPOCRun` after verify success enqueue `finding_verified`; in `verify.CreateFinding` enqueue `new_finding` (severity from finding); chain handlers (Task 5) enqueue `chain_created`/`chain_upgraded`; hook errors are ignored/logged best-effort and never fail verify/run paths; if callback nil (tests/U1) no-op.
 
-- [ ] **Step 1: Write failing tests** (`notify_job_test.go`)
+- [x] **Step 1: Write failing tests** (`notify_job_test.go`)
 ```go
 func TestNotifyFindingJobSeverityFilterAndDedupe(t *testing.T) {
     /* real store/queue + fake Telegram httptest server; channel enabled min_severity=medium chat ids [111,222]; finding low -> no sends; finding high -> 2 messages (one per chat), deliveries sent; re-run same payload/dedupe -> no duplicate sends; engagement filter mismatch -> skip. */
@@ -136,11 +139,11 @@ func TestNotifyFindingJobRetryThenFailedRedactsToken(t *testing.T) {
     /* fake Telegram returns 500 twice per chat -> deliveries retrying/failed, last_error redacted no token; 429 retry_after=1 handled (use small wait/clock injection); disabled channel skipped. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/engine ./internal/verify -run 'TestNotifyFindingJob' -count=1` → FAIL.
-- [ ] **Step 3: Implement** job dispatch in `HandleJob`, payload validation, channel matching, delivery creation with dedupe, send loop with bounded retries (inject `Sleep func(ctx,d) error` in Engine or notifier; default time.Sleep via timer), events appended with redacted errors; hooks via optional callback in verify service (callback type defined in verify to avoid import cycle; rtw wiring in Task 9).
-- [ ] **Step 4: Run tests/vet/gofmt in Docker.**
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/engine ./internal/verify -run 'TestNotifyFindingJob' -count=1` → FAIL.
+- [x] **Step 3: Implement** job dispatch in `HandleJob`, payload validation, channel matching, delivery creation with dedupe, send loop with bounded retries (inject `Sleep func(ctx,d) error` in Engine or notifier; default time.Sleep via timer), events appended with redacted errors; hooks via optional callback in verify service (callback type defined in verify to avoid import cycle; rtw wiring in Task 9).
+- [x] **Step 4: Run tests/vet/gofmt in Docker.**
   - Verify: `docker compose run --rm gotool go test ./internal/engine ./internal/verify -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit:** `git add internal/engine internal/verify && git commit -m "feat(v2): add notify_finding job handler and finding hooks"`
+- [x] **Step 5: Commit:** `git add internal/engine internal/verify && git commit -m "feat(v2): add notify_finding job handler and finding hooks"`
 
 ---
 
