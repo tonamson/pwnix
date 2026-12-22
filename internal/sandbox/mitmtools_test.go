@@ -97,6 +97,7 @@ func TestMITMImageLazy(t *testing.T) {
 	assetsDir := t.TempDir()
 	require.NoError(t, os.WriteFile(filepath.Join(assetsDir, "pwnixguard"), []byte("guard"), 0o755))
 	require.NoError(t, os.WriteFile(filepath.Join(assetsDir, "pwnix-fetch"), []byte("fetch"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(assetsDir, "pwnix-argv-runner"), []byte("runner"), 0o755))
 	fe := newFakeEngine(t)
 	m := NewManager(fe.client(t), assetsDir)
 

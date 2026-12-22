@@ -84,9 +84,10 @@ ENTRYPOINT ["/usr/local/bin/pwnixguard"]
 `
 
 const sandboxDockerfile = `FROM alpine:3.22
-RUN apk add --no-cache ca-certificates curl python3 bash && adduser -D -u 65532 rt && mkdir -p /work && chown 65532:65532 /work
+RUN apk add --no-cache ca-certificates curl openssl python3 bash && adduser -D -u 65532 rt && mkdir -p /work /work/out && chown 65532:65532 /work /work/out
 COPY pwnix-fetch /usr/local/bin/pwnix-fetch
-RUN chmod 0755 /usr/local/bin/pwnix-fetch
+COPY pwnix-argv-runner /usr/local/bin/pwnix-argv-runner
+RUN chmod 0755 /usr/local/bin/pwnix-fetch /usr/local/bin/pwnix-argv-runner
 WORKDIR /work
 USER 65532:65532
 `
@@ -782,7 +783,7 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 		return nil
 	}
 
-	var guardBinary, fetchBinary []byte
+	var guardBinary, fetchBinary, argvRunnerBinary []byte
 	if !guardPresent {
 		assetPath := filepath.Join(m.AssetsDir, "pwnixguard")
 		data, err := os.ReadFile(assetPath)
@@ -798,6 +799,12 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 			return fmt.Errorf("load sandbox asset %q: %w", assetPath, err)
 		}
 		fetchBinary = data
+		runnerPath := filepath.Join(m.AssetsDir, "pwnix-argv-runner")
+		runnerData, err := os.ReadFile(runnerPath)
+		if err != nil {
+			return fmt.Errorf("load sandbox asset %q: %w", runnerPath, err)
+		}
+		argvRunnerBinary = runnerData
 	}
 
 	basePresent, err := engine.ImageInspect(ctx, baseImageRef)
@@ -826,6 +833,7 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 		contextTar, err := buildContextTar([]tarFile{
 			{name: "Dockerfile", data: []byte(sandboxDockerfile), mode: 0o644},
 			{name: "pwnix-fetch", data: fetchBinary, mode: 0o755},
+			{name: "pwnix-argv-runner", data: argvRunnerBinary, mode: 0o755},
 		})
 		if err != nil {
 			return fmt.Errorf("build sandbox image context: %w", err)
