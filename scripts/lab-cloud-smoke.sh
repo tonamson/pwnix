@@ -96,12 +96,16 @@ else
 fi
 
 assert_container_hardened() {
-  local cid="$1" label="$2" ports mounts
+  local cid="$1" label="$2" ports mounts netmode
   [ -n "$cid" ] || fail "${label} container id missing"
   ports="$(docker inspect -f '{{json .NetworkSettings.Ports}}' "$cid")"
   case "$ports" in
     null|"{}"|"map[]") ;;
     *) fail "${label} published host ports: ${ports}" ;;
+  esac
+  netmode="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$cid" 2>/dev/null || echo '')"
+  case "$netmode" in
+    host) fail "${label} attached to host network namespace (NetworkMode=host)" ;;
   esac
   mounts="$(docker inspect -f '{{json .Mounts}}' "$cid" 2>/dev/null || echo '[]')"
   case "$mounts" in

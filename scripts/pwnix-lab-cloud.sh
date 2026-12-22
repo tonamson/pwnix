@@ -108,6 +108,11 @@ assert_no_published_ports() {
     null|"{}"|"map[]") ;;
     *) fail "lab-cloud service published host ports: ${ports}" ;;
   esac
+  local netmode
+  netmode="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$cid" 2>/dev/null || echo '')"
+  case "$netmode" in
+    host) fail "lab-cloud service attached to host network namespace (NetworkMode=host)" ;;
+  esac
   mounts="$(docker inspect -f '{{json .Mounts}}' "$cid" 2>/dev/null || echo '[]')"
   case "$mounts" in
     *'"Type":"bind"'*|*'"Source":"/var/run/docker.sock"'*)
