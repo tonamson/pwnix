@@ -45,10 +45,44 @@ There is **no new API route, UI control, or global feature flag** in v1.
   gateway policy are applied by the existing executor paths exactly as for
   manifest tools. There is no bypass path.
 
+## Compiled rule pack and operator rule-name selection
+
+`argvgate` rules are **compiled Go code only**. Each built-in rule has a
+stable name (`curl`, `openssl`) mapped to a Go constructor that supplies its
+validator, target extractor, strict flag allowlist, path bounds, network mode,
+risk/approval class, and redirect policy. Configuration can never provide
+validators, argv, command strings, catch-all rules, placeholder rules, or a
+regex rule DSL.
+
+- Default (empty/unset): the compiled default allowlist is exactly `curl`
+  (strict read-only GET/HEAD) + `openssl` (strict `x509`/`s_client` subset),
+  unchanged from v1.
+- Optional operator selection: set `PWNIX_ARGVGATE_ENABLED_RULES` to a strict
+  comma-separated list of compiled built-in rule names, for example
+  `PWNIX_ARGVGATE_ENABLED_RULES=curl` to restrict this process to the compiled
+  curl rule, or `PWNIX_ARGVGATE_ENABLED_RULES=curl,openssl` (same as default).
+  Explicit names replace the default selection; names must match a compiled,
+  enabled built-in rule exactly.
+- Invalid configuration fails startup closed: unknown or disabled rule names,
+  duplicates, empty entries (for example `curl,,openssl` or trailing commas),
+  whitespace-only values, malformed/validator-like tokens, command strings,
+  paths, wildcards, or catch-all tokens are rejected by config load and again
+  by registry construction. Rejected values are not echoed in errors.
+- Rule selection cannot add commands or widen any rule's flags/paths/network
+  policy, and it is **not** a global enablement toggle: `gated_bash` must
+  still be listed in the engagement policy's `allowed_packs_tools`, and every
+  invocation still requires explicit approval with the same scope/policy/caps
+  gates.
+- Adding any new command requires explicit operator approval recorded in the
+  P2 plan/operator approval gate and ledger, with an individually specified
+  exact flag allowlist/path bounds, compiled Go validator/target extractor,
+  and bypass tests. No placeholder or unapproved commands are present; the
+  compiled pack currently contains only `curl` and `openssl`.
+
 ## Initial allowlist
 
-Only the following commands/rules are registered by default. There is no
-catch-all rule and no pipeline pair in v1.
+Only the following commands/rules are registered. There is no catch-all rule
+and no pipeline pair in v1.
 
 ### `curl` (read-only GET/HEAD, proxy network mode)
 

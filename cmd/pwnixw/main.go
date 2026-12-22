@@ -21,6 +21,7 @@ import (
 
 	"pwnix/internal/agents"
 	"pwnix/internal/approval"
+	"pwnix/internal/argvgate"
 	"pwnix/internal/artifacts"
 	"pwnix/internal/attack"
 	"pwnix/internal/attackkb"
@@ -437,6 +438,10 @@ func run() error {
 	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")}
 	proxySecrets := &proxySecretStore{}
 	tools := buildToolExecutor(st, artStore, manager, adminClient, netAdminClient, proxySecrets.get, netAdminToken)
+	if err := configureArgvGateExecutor(tools, cfg); err != nil {
+		logger.Error("configure argvgate rule pack", "error", err)
+		return err
+	}
 	configureCredentialExecutor(tools, vaultSvc, redactor)
 	cloudBroker := buildCloudBroker(st, sealer, cfg.AllowInsecureLabEndpoints, vaultSvc)
 	if _, merr := cloudBroker.MigrateLegacyCloudCredentials(ctx); merr != nil {
@@ -1070,6 +1075,23 @@ func buildToolExecutor(
 		// validated catalog reader (Task 8).
 		DataStager: datatools.Stager{Reader: manager},
 	}
+}
+
+// configureArgvGateExecutor builds the closed argvgate registry from the
+// compiled built-in rule pack using the operator's validated rule-name
+// selection (PWNIX_ARGVGATE_ENABLED_RULES). Empty selection keeps the compiled
+// default (curl + openssl). Selection cannot add commands/validators or bypass
+// engagement policy default-deny.
+func configureArgvGateExecutor(ex *toolexec.Executor, cfg config.Config) error {
+	if ex == nil {
+		return errors.New("rtw: tool executor is not configured")
+	}
+	reg, err := argvgate.NewRegistryFromEnabledRules(cfg.ArgvGateEnabledRules)
+	if err != nil {
+		return fmt.Errorf("rtw: build argvgate rule pack: %w", err)
+	}
+	ex.ArgvGateRegistry = reg
+	return nil
 }
 
 // configureCredentialExecutor wires the U2 vault-backed credential injector
