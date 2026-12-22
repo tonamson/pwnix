@@ -359,6 +359,9 @@ func TestChainAnalysisExperimentPersistsCandidatesOnly(t *testing.T) {
 
 ### Task 9: Wiring, docs, end-to-end tests (fake Telegram + chain flow with shared approvals)
 
+**Status: DONE & reviewer APPROVED — merged `main` `348c537` (branch `task/u8-t9` commit `5f8b7cc`, rebased on `edf378c`; reviewer `ses_d60e0a39fffe11OTqHj9cewr3w` APPROVED no blockers). rtw wiring notify.Service/verify.ChainService/Engine Notifier+Chains+ChainService/shared dispatcher chain_analysis/event hooks, config PWNIX_PUBLIC_BASE_URL + test-only PWNIX_TELEGRAM_API_BASE, notify PublicBaseURL links, fake Telegram e2e incl approval/chain/graph persistence/dedupe/cross-engagement/token-absence, guide; targeted/packages/full suite pass; no migration/context/ARTEX changes.**
+
+
 **Files:**
 - Modify: `cmd/pwnixw/main.go`, `internal/config/config.go`, `internal/config/config_test.go` (optional `PWNIX_PUBLIC_BASE_URL`; `PWNIX_TELEGRAM_API_BASE` test-only override; notifier config defaults)
 - Create: `internal/notify/e2e_test.go`
@@ -369,13 +372,13 @@ func TestChainAnalysisExperimentPersistsCandidatesOnly(t *testing.T) {
 - e2e test: real store/queue + notify service + fake Telegram httptest server + engine `notify_finding` job + verify finding flow + chain proposal/verification + graph analysis: create finding low → no notification (min medium), high → message sent; verify flow updates → `finding_verified` notification; propose chain low+medium → request+approve shared approval → verify with matching lab_replica replay passes + demonstrated critical → verified + notification `chain_upgraded`; dispatch a `chain_analysis` experiment node over the same-engagement finding graph → candidate chain persisted, rerun deduped, cross-engagement finding absent; assert deliveries deduped, message contents redacted/capped, token absent from raw DB/deliveries/events/errors, Telegram request count, replay of consumed approval rejected.
 - Docs guide includes no real secrets, keep token in DB encrypted only (no env/logs), test button, severity filter, chain verification rules (lab_replica only, ≥2 replays for research_repro, shared approvals), U6 coverage checklist for U8 tables/token blobs/routes, limitations.
 
-- [ ] **Step 1: Write failing tests (config + e2e) and run:** `docker compose run --rm gotool go test ./internal/config ./internal/notify -run 'TestNotifyConfig|TestNotificationChainE2E' -count=1` → FAIL.
-- [ ] **Step 2: Implement wiring/config/docs.**
-- [ ] **Step 3: Run full verification in Docker:**
+- [x] **Step 1: Write failing tests (config + e2e) and run:** `docker compose run --rm gotool go test ./internal/config ./internal/notify -run 'TestNotifyConfig|TestNotificationChainE2E' -count=1` → FAIL.
+- [x] **Step 2: Implement wiring/config/docs.**
+- [x] **Step 3: Run full verification in Docker:**
   - `docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
   - If Task 8 UI files changed in this task: `docker compose run --rm web npm test` and build cleanup rule; otherwise no web change.
-- [ ] **Step 4: Confirm no forbidden/generated files are staged:** `git status --short` shows only intended source/config/docs files.
-- [ ] **Step 5: Commit:** `git add cmd/pwnixw/main.go internal/config/config.go internal/config/config_test.go internal/notify/e2e_test.go docs/guides/notifications-and-gadget-chains.md && git commit -m "feat(v2): wire notifications and chains end-to-end with docs"`
+- [x] **Step 4: Confirm no forbidden/generated files are staged:** `git status --short` shows only intended source/config/docs files.
+- [x] **Step 5: Commit:** `git add cmd/pwnixw/main.go internal/config/config.go internal/config/config_test.go internal/notify/e2e_test.go docs/guides/notifications-and-gadget-chains.md && git commit -m "feat(v2): wire notifications and chains end-to-end with docs"`
 
 ---
 
