@@ -1,0 +1,248 @@
+package argvgate
+
+import (
+	"errors"
+	"fmt"
+	"path"
+	"regexp"
+	"sort"
+	"strings"
+
+	"pwnix/internal/domain"
+	"pwnix/internal/policy"
+)
+
+// PipelinePair explicitly allowlists one producer -> consumer stdout pipe.
+type PipelinePair struct {
+	Producer string
+	Consumer string
+}
+
+// Registry is a closed, immutable command rule registry. Pipelines are denied
+// unless an explicit pair is registered and both rules opt in.
+type Registry struct {
+	rules     map[string]Rule
+	order     []string
+	pipelines map[string]map[string]bool
+}
+
+var ruleNamePattern = regexp.MustCompile(`^[a-z][a-z0-9._-]{0,63}$`)
+var parserNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
+
+var deniedRuleNames = map[string]bool{
+	"bash": true, "sh": true, "dash": true, "zsh": true, "ksh": true, "csh": true,
+	"tcsh": true, "fish": true, "ash": true, "busybox": true,
+	"python": true, "python2": true, "python3": true, "perl": true, "ruby": true,
+	"php": true, "node": true, "nodejs": true, "lua": true, "awk": true, "gawk": true,
+	"mawk": true, "sed": true,
+	"env": true, "xargs": true, "find": true, "sudo": true, "doas": true, "su": true,
+	"tee": true, "dd": true, "mount": true, "umount": true, "chmod": true, "chown": true,
+	"chgrp": true, "rm": true, "rmdir": true, "mv": true, "cp": true, "ln": true,
+	"nc": true, "ncat": true, "netcat": true, "socat": true, "ssh": true, "scp": true,
+	"sftp": true, "rsync": true, "git": true, "make": true,
+	"eval": true, "exec": true, "source": true, "command": true, "builtin": true,
+	"cd": true, "export": true, "unset": true, "set": true, "shopt": true, "trap": true,
+	"umask": true, "alias": true, "declare": true, "typeset": true, "read": true,
+	"printf": true, "echo": true, "cat": true, "head": true, "tail": true, "grep": true,
+	"cut": true, "tr": true, "sort": true, "uniq": true, "wc": true, "tar": true,
+	"gzip": true, "gunzip": true, "unzip": true, "zip": true, "kill": true, "pkill": true,
+	"killall": true, "ps": true, "top": true, "systemctl": true, "service": true,
+	"crontab": true, "at": true, "batch": true, "nohup": true, "screen": true, "tmux": true,
+}
+
+func validRuleNetworkMode(mode string) bool {
+	switch mode {
+	case NetworkNone, NetworkOffline, NetworkProxy, NetworkGateway:
+		return true
+	}
+	return false
+}
+
+func validRiskClass(risk string) bool {
+	switch RiskClass(risk) {
+	case RiskLow, RiskMedium, RiskHigh, RiskCritical:
+		return true
+	}
+	return false
+}
+
+func validateRulePaths(name string, paths []string) error {
+	if len(paths) == 0 {
+		return errors.New("paths is required")
+	}
+	seen := map[string]bool{}
+	for _, p := range paths {
+		if p == "" || strings.TrimSpace(p) != p || strings.ContainsAny(p, " \t\r\n\x00") {
+			return errors.New("path is invalid")
+		}
+		if !strings.HasPrefix(p, "/") || path.Clean(p) != p || strings.Contains(p, "..") {
+			return errors.New("path must be a clean absolute path")
+		}
+		if !(strings.HasPrefix(p, "/usr/bin/") || strings.HasPrefix(p, "/bin/") || strings.HasPrefix(p, "/usr/local/bin/")) {
+			return errors.New("path must be under a fixed executable directory")
+		}
+		if path.Base(p) != name {
+			return errors.New("path basename must match rule name")
+		}
+		if strings.ContainsAny(path.Base(p), "*?[]") {
+			return errors.New("path must not contain wildcards")
+		}
+		if seen[p] {
+			return errors.New("duplicate path")
+		}
+		seen[p] = true
+	}
+	return nil
+}
+
+func validateRule(rule Rule) error {
+	if rule.Name == "" || !ruleNamePattern.MatchString(rule.Name) {
+		return errors.New("name must be a lowercase canonical executable basename")
+	}
+	if deniedRuleNames[rule.Name] || shellKeywords[rule.Name] {
+		return fmt.Errorf("command %q is denied by the shared deny list", rule.Name)
+	}
+	if err := validateRulePaths(rule.Name, rule.Paths); err != nil {
+		return err
+	}
+	if !validRuleNetworkMode(rule.NetworkMode) {
+		return fmt.Errorf("unknown network mode %q", rule.NetworkMode)
+	}
+	if rule.NetworkMode == NetworkProxy || rule.NetworkMode == NetworkGateway {
+		if rule.ExtractTargets == nil {
+			return errors.New("network mode requires an explicit target extractor")
+		}
+	}
+	if rule.Validate == nil {
+		return errors.New("validator is required")
+	}
+	if rule.RedirectAllowed == nil {
+		return errors.New("redirect policy is required")
+	}
+	if rule.MaxArgs <= 0 || rule.MaxArgs > 128 {
+		return errors.New("max_args must be between 1 and 128")
+	}
+	if !validRiskClass(rule.Risk) {
+		return fmt.Errorf("unknown risk %q", rule.Risk)
+	}
+	if rule.ApprovalClass == "" || !policy.ValidApprovalClass(rule.ApprovalClass) {
+		return fmt.Errorf("unknown approval class %q", rule.ApprovalClass)
+	}
+	if (rule.Risk == string(RiskHigh) || rule.Risk == string(RiskCritical) || policy.IsDangerousApprovalClass(rule.ApprovalClass)) && !rule.RequiresApproval {
+		return errors.New("high/critical/dangerous rules must require approval")
+	}
+	if rule.Risk == string(RiskCritical) && rule.ApprovalClass == "" {
+		return errors.New("critical risk requires an approval class")
+	}
+	if rule.OutputParser == "" || !parserNamePattern.MatchString(rule.OutputParser) {
+		return fmt.Errorf("invalid output parser %q", rule.OutputParser)
+	}
+	if rule.LabProfile != "" && !domain.ValidLabProfile(rule.LabProfile) {
+		return fmt.Errorf("unknown lab profile %q", rule.LabProfile)
+	}
+	if rule.LabOnly && rule.LabProfile == "" {
+		return errors.New("lab_only requires lab_profile")
+	}
+	return nil
+}
+
+// NewRegistry validates and builds a closed registry with no pipeline pairs.
+func NewRegistry(rules ...Rule) (*Registry, error) {
+	return NewRegistryWithPipelines(nil, rules...)
+}
+
+// NewRegistryWithPipelines validates and builds a closed registry with an
+// explicit pipeline pair allowlist. Both rules must opt in and be registered.
+func NewRegistryWithPipelines(pairs []PipelinePair, rules ...Rule) (*Registry, error) {
+	if len(rules) == 0 {
+		return nil, errors.New("argvgate: registry requires at least one rule")
+	}
+	reg := &Registry{
+		rules:     make(map[string]Rule, len(rules)),
+		order:     make([]string, 0, len(rules)),
+		pipelines: map[string]map[string]bool{},
+	}
+	for _, rule := range rules {
+		if err := validateRule(rule); err != nil {
+			name := rule.Name
+			if name == "" {
+				name = "<empty>"
+			}
+			return nil, fmt.Errorf("argvgate: invalid rule %q: %w", name, err)
+		}
+		if _, exists := reg.rules[rule.Name]; exists {
+			return nil, fmt.Errorf("argvgate: duplicate rule %q", rule.Name)
+		}
+		reg.rules[rule.Name] = copyRule(rule)
+		reg.order = append(reg.order, rule.Name)
+	}
+	sort.Strings(reg.order)
+	for _, pair := range pairs {
+		if pair.Producer == "" || pair.Consumer == "" {
+			return nil, errors.New("argvgate: pipeline pair requires producer and consumer")
+		}
+		if pair.Producer == pair.Consumer {
+			return nil, errors.New("argvgate: self pipeline pair is not allowed")
+		}
+		producer, ok := reg.rules[pair.Producer]
+		if !ok {
+			return nil, fmt.Errorf("argvgate: pipeline producer %q is not registered", pair.Producer)
+		}
+		consumer, ok := reg.rules[pair.Consumer]
+		if !ok {
+			return nil, fmt.Errorf("argvgate: pipeline consumer %q is not registered", pair.Consumer)
+		}
+		if !producer.AllowPipelineOut {
+			return nil, fmt.Errorf("argvgate: pipeline producer %q does not allow pipeline output", pair.Producer)
+		}
+		if !consumer.AllowPipelineIn {
+			return nil, fmt.Errorf("argvgate: pipeline consumer %q does not allow pipeline input", pair.Consumer)
+		}
+		if reg.pipelines[pair.Producer] == nil {
+			reg.pipelines[pair.Producer] = map[string]bool{}
+		}
+		if reg.pipelines[pair.Producer][pair.Consumer] {
+			return nil, fmt.Errorf("argvgate: duplicate pipeline pair %s|%s", pair.Producer, pair.Consumer)
+		}
+		reg.pipelines[pair.Producer][pair.Consumer] = true
+	}
+	return reg, nil
+}
+
+// Lookup returns a defensive copy of the named rule.
+func (r *Registry) Lookup(name string) (Rule, bool) {
+	if r == nil {
+		return Rule{}, false
+	}
+	rule, ok := r.rules[name]
+	if !ok {
+		return Rule{}, false
+	}
+	return copyRule(rule), true
+}
+
+// Names returns the sorted rule names.
+func (r *Registry) Names() []string {
+	if r == nil {
+		return nil
+	}
+	out := make([]string, len(r.order))
+	copy(out, r.order)
+	return out
+}
+
+// AllowPipeline reports whether an explicit producer -> consumer pipe pair is
+// registered and allowed.
+func (r *Registry) AllowPipeline(producer, consumer string) bool {
+	if r == nil || r.pipelines == nil {
+		return false
+	}
+	return r.pipelines[producer][consumer]
+}
+
+// DefaultRegistry returns the approved conservative initial allowlist: strict
+// curl (GET/HEAD read-only) and openssl (x509/s_client subset) only. There is
+// no catch-all rule and no pipeline pair.
+func DefaultRegistry() (*Registry, error) {
+	return NewRegistry(newCurlRule(), newOpensslRule())
+}
