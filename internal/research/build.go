@@ -168,7 +168,8 @@ func validateBuildSourcePath(p string) error {
 	if err := domain.ValidateSourcePath(p); err != nil {
 		return err
 	}
-	if len(p) > DefaultMaxPathLen || hasShellMetacharacters(p) || strings.HasPrefix(p, "-") {
+	if len(p) > DefaultMaxPathLen || strings.Contains(p, "..") || hasShellMetacharacters(p) ||
+		strings.HasPrefix(p, "-") || strings.HasPrefix(p, "@") {
 		return fmt.Errorf("research: unsafe build source path %q", p)
 	}
 	return nil
@@ -307,7 +308,7 @@ func (s *BuildService) appendCapCounterError(ctx context.Context, engagementID, 
 	})
 }
 
-func (s *BuildService) updateAssetBuildMetadata(ctx context.Context, asset *domain.SourceAsset, profile BuildProfile, status domain.SourceAssetStatus, exitCode int, logArtifactID string, now time.Time) error {
+func (s *BuildService) buildMetadataJSON(asset *domain.SourceAsset, profile BuildProfile, status domain.SourceAssetStatus, exitCode int, logArtifactID string) (string, error) {
 	meta := map[string]any{}
 	if strings.TrimSpace(asset.MetadataJSON) != "" {
 		_ = json.Unmarshal([]byte(asset.MetadataJSON), &meta)
@@ -330,13 +331,47 @@ func (s *BuildService) updateAssetBuildMetadata(ctx context.Context, asset *doma
 	meta["build"] = build
 	encoded, err := json.Marshal(meta)
 	if err != nil {
-		return fmt.Errorf("research: encode source build metadata: %w", err)
+		return "", fmt.Errorf("research: encode source build metadata: %w", err)
+	}
+	return string(encoded), nil
+}
+
+// updateAssetBuildResult persists status + metadata in one conditional-ish
+// UPDATE so a failure never leaves status updated without its warning metadata.
+func (s *BuildService) updateAssetBuildResult(ctx context.Context, asset *domain.SourceAsset, profile BuildProfile, status domain.SourceAssetStatus, exitCode int, logArtifactID string, now time.Time) error {
+	if !status.Valid() {
+		return fmt.Errorf("research: invalid source asset status %q", status)
+	}
+	metadataJSON, err := s.buildMetadataJSON(asset, profile, status, exitCode, logArtifactID)
+	if err != nil {
+		return err
 	}
 	res, err := s.Store.DB().ExecContext(ctx,
-		`UPDATE source_assets SET metadata_json=?, updated_at=? WHERE id=?`,
-		string(encoded), now.UTC().Format("2006-01-02T15:04:05.000000000Z"), asset.ID)
+		`UPDATE source_assets SET status=?, metadata_json=?, updated_at=? WHERE id=?`,
+		string(status), metadataJSON, now.UTC().Format("2006-01-02T15:04:05.000000000Z"), asset.ID)
 	if err != nil {
-		return fmt.Errorf("research: update source build metadata: %w", err)
+		return fmt.Errorf("research: update source build result: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return store.ErrNotFound
+	}
+	return nil
+}
+
+func (s *BuildService) restoreAssetBuildState(ctx context.Context, asset *domain.SourceAsset) error {
+	updatedAt := asset.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = s.nowUTC()
+	}
+	metadataJSON := asset.MetadataJSON
+	if strings.TrimSpace(metadataJSON) == "" {
+		metadataJSON = "{}"
+	}
+	res, err := s.Store.DB().ExecContext(ctx,
+		`UPDATE source_assets SET status=?, metadata_json=?, updated_at=? WHERE id=?`,
+		string(asset.Status), metadataJSON, updatedAt.UTC().Format("2006-01-02T15:04:05.000000000Z"), asset.ID)
+	if err != nil {
+		return fmt.Errorf("research: restore source asset state: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return store.ErrNotFound
@@ -488,6 +523,9 @@ func (s *BuildService) Build(ctx context.Context, req BuildRequest) (*BuildResul
 			return nil, fmt.Errorf("research: too many C source files for c_compile (%d exceeds %d)", len(matching), MaxCCompileSources)
 		}
 		for _, f := range matching {
+			if strings.HasPrefix(f.Path, "@") {
+				return nil, errors.New("research: C source path must not start with @ (response files are not allowed)")
+			}
 			args = append(args, f.Path)
 		}
 	}
@@ -581,13 +619,10 @@ func (s *BuildService) Build(ctx context.Context, req BuildRequest) (*BuildResul
 	if err != nil {
 		return nil, fmt.Errorf("research: store build log artifact: %w", err)
 	}
-	if err := s.Store.UpdateSourceAssetStatus(ctx, asset.ID, status); err != nil {
+	if err := s.updateAssetBuildResult(ctx, asset, profile, status, sandboxRes.ExitCode, logArt.ID, now); err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		_, _ = s.Artifacts.DeleteIfUnreferenced(cleanupCtx, logArt.ID)
 		cancel()
-		return nil, fmt.Errorf("research: update source asset build status: %w", err)
-	}
-	if err := s.updateAssetBuildMetadata(ctx, asset, profile, status, sandboxRes.ExitCode, logArt.ID, now); err != nil {
 		return nil, err
 	}
 	payload := sourceBuildEventPayload{
@@ -600,7 +635,15 @@ func (s *BuildService) Build(ctx context.Context, req BuildRequest) (*BuildResul
 		LogArtifactID: logArt.ID,
 	}
 	if err := s.appendBuildEvent(ctx, payload); err != nil {
-		return nil, err
+		rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		restoreErr := s.restoreAssetBuildState(rollbackCtx, asset)
+		_, _ = s.Artifacts.DeleteIfUnreferenced(rollbackCtx, logArt.ID)
+		cancel()
+		wrapped := fmt.Errorf("research: record source build event: %w", err)
+		if restoreErr != nil {
+			return nil, errors.Join(wrapped, restoreErr)
+		}
+		return nil, wrapped
 	}
 	return &BuildResult{
 		Status:        string(status),

@@ -62,9 +62,8 @@ func (a *ToolAvailability) Require(ctx context.Context, image string) error {
 	if a == nil {
 		return fmt.Errorf("%w: availability not configured", ErrToolUnavailable)
 	}
-	if image == "" || image != strings.TrimSpace(image) || len(image) > 512 ||
-		strings.ContainsAny(image, " \t\r\n\x00") || strings.HasPrefix(image, "-") {
-		return fmt.Errorf("%w: invalid image reference", ErrToolUnavailable)
+	if err := validateSandboxImageRef(image); err != nil {
+		return err
 	}
 	if ctx == nil {
 		ctx = context.Background()

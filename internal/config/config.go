@@ -652,31 +652,58 @@ const (
 	defaultResearchSandboxNetwork            = "none"
 )
 
-// validateBuildImageRef validates an optional PWNIX_BUILD_IMAGE_* reference.
-// Empty means the profile is unavailable until configured. Non-empty refs must
-// be valid Docker image references pinned by an explicit tag or @sha256
-// digest; :latest, whitespace, schemes and malformed digests fail closed.
-func validateBuildImageRef(key, ref string) error {
-	if ref == "" {
-		return nil
+// ValidatePinnedImageRef validates a non-empty Docker image reference pinned
+// by an explicit tag or @sha256:<64 lowercase hex> digest. Untagged/implicit
+// latest refs, :latest, schemes, traversal, whitespace and malformed digests
+// fail closed. Callers must not include the raw reference in user-facing error
+// text unless it is already validated.
+func ValidatePinnedImageRef(ref string) error {
+	if ref == "" || ref != strings.TrimSpace(ref) || len(ref) > 512 ||
+		strings.ContainsAny(ref, " \t\r\n\x00") || strings.Contains(ref, "://") ||
+		strings.Contains(ref, "..") || strings.HasPrefix(ref, "-") {
+		return fmt.Errorf("must be a pinned image reference (explicit tag or @sha256 digest)")
 	}
 	if err := labrunner.ValidateImageRef(ref); err != nil {
-		return fmt.Errorf("%s must be a valid pinned image reference: %w", key, err)
+		return fmt.Errorf("must be a valid pinned image reference: %w", err)
 	}
-	lower := strings.ToLower(ref)
-	if strings.Contains(ref, "://") || strings.Contains(lower, ":latest") {
-		return fmt.Errorf("%s must not use a scheme or :latest", key)
-	}
-	if i := strings.Index(ref, "@"); i >= 0 {
+	if at := strings.Index(ref, "@"); at >= 0 {
 		if !digestPinnedImageRegexp.MatchString(ref) {
-			return fmt.Errorf("%s must use a valid @sha256:<64hex> digest", key)
+			return fmt.Errorf("must use a valid @sha256:<64 lowercase hex> digest")
+		}
+		base := ref[:at]
+		if base == "" {
+			return fmt.Errorf("must include an image name before the digest")
+		}
+		if strings.HasSuffix(strings.ToLower(base), ":latest") {
+			return fmt.Errorf("must not use :latest")
 		}
 		return nil
 	}
 	lastSlash := strings.LastIndex(ref, "/")
 	lastColon := strings.LastIndex(ref, ":")
 	if lastColon <= lastSlash || lastColon == len(ref)-1 {
-		return fmt.Errorf("%s must include an explicit tag or @sha256 digest", key)
+		return fmt.Errorf("must include an explicit tag or @sha256 digest (untagged/latest refs rejected)")
+	}
+	tag := ref[lastColon+1:]
+	if !imageTagPattern.MatchString(tag) {
+		return fmt.Errorf("must use a valid explicit image tag")
+	}
+	if strings.EqualFold(tag, "latest") {
+		return fmt.Errorf("must not use :latest")
+	}
+	return nil
+}
+
+var imageTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+
+// validateBuildImageRef validates an optional PWNIX_BUILD_IMAGE_* reference.
+// Empty means the profile is unavailable until configured.
+func validateBuildImageRef(key, ref string) error {
+	if ref == "" {
+		return nil
+	}
+	if err := ValidatePinnedImageRef(ref); err != nil {
+		return fmt.Errorf("%s %w", key, err)
 	}
 	return nil
 }

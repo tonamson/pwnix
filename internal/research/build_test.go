@@ -279,6 +279,7 @@ func TestBuildSandboxHardeningAndAvailability(t *testing.T) {
 		require.Equal(t, "/work/go", got.Env["GOPATH"])
 		require.Equal(t, "/work", got.Env["GOTMPDIR"])
 		require.Equal(t, "local", got.Env["GOTOOLCHAIN"])
+		require.Equal(t, "-o=/work", got.Env["GOFLAGS"])
 		require.Len(t, got.SourceFiles, 2)
 		require.Equal(t, "main.go", got.SourceFiles[0].Path)
 		require.Equal(t, "pkg/util.go", got.SourceFiles[1].Path)
@@ -451,6 +452,21 @@ func TestBuildSandboxHardeningAndAvailability(t *testing.T) {
 		require.Equal(t, domain.SourceStatusIndexed, env.assetStatus(asset.ID))
 		require.Len(t, env.events("research_tool_unavailable"), 1)
 
+		t.Setenv("PWNIX_BUILD_IMAGE_GO", "golang")
+		_, err = env.svc.Build(env.ctx, BuildRequest{
+			EngagementID: env.engID, RunID: "run-badref", NodeID: "node-badref",
+			SourceAssetID: asset.ID, Profile: "go_build",
+		})
+		require.ErrorIs(t, err, ErrToolUnavailable)
+		require.Contains(t, err.Error(), "PWNIX_BUILD_IMAGE_GO")
+		require.Empty(t, env.runner.requests())
+		require.Empty(t, env.runner.probes())
+		require.Zero(t, env.actionsUsed("run-badref"))
+		require.Equal(t, domain.SourceStatusIndexed, env.assetStatus(asset.ID))
+		evs := env.events("research_tool_unavailable")
+		require.Len(t, evs, 2)
+		require.Equal(t, "image_ref_invalid", decodeEventPayload(t, evs[1])["reason"])
+
 		env2 := newBuildTestEnv(t, true)
 		asset2 := env2.seedAsset("go", domain.SourceStatusIndexed, map[string]string{"main.go": "package main\n"})
 		env2.svc.Runner = nil
@@ -524,8 +540,8 @@ func TestBuildSandboxHardeningAndAvailability(t *testing.T) {
 			require.Equal(t, domain.SourceStatusIndexed, env.assetStatus(asset.ID))
 		})
 
-		t.Run("c source paths reject leading dash and shell metacharacters", func(t *testing.T) {
-			for _, badPath := range []string{"-bad.c", "a;b.c", "a$b.c", "a|b.c", "a(b).c", "a<b.c"} {
+		t.Run("c source paths reject leading dash shell metacharacters traversal-like names and response files", func(t *testing.T) {
+			for _, badPath := range []string{"-bad.c", "a;b.c", "a$b.c", "a|b.c", "a(b).c", "a<b.c", "a..b.c", "@bad.c"} {
 				env := newBuildTestEnv(t, true)
 				asset := env.seedAsset("c", domain.SourceStatusIndexed, map[string]string{badPath: "int main(){return 0;}\n"})
 				reject(t, env, env.svc, asset.ID, "c_compile")
@@ -730,6 +746,26 @@ func TestBuildSandboxHardeningAndAvailability(t *testing.T) {
 		require.Equal(t, 1, env.actionsUsed("run-cleanup"))
 	})
 
+	t.Run("audit event failure rolls back status metadata and log artifact", func(t *testing.T) {
+		env := newBuildTestEnv(t, true)
+		asset := env.seedAsset("go", domain.SourceStatusIndexed, map[string]string{"main.go": "package main\n"})
+		beforeArtifacts := env.artifactCount()
+		_, err := env.st.DB().ExecContext(env.ctx, `ALTER TABLE events RENAME TO events_unavailable`)
+		require.NoError(t, err)
+		res, err := env.svc.Build(env.ctx, BuildRequest{
+			EngagementID: env.engID, RunID: "run-event-fail", NodeID: "node-event-fail",
+			SourceAssetID: asset.ID, Profile: "go_build",
+		})
+		require.Nil(t, res)
+		require.Error(t, err)
+		require.ErrorContains(t, err, "record source build event")
+		assetAfter, getErr := env.st.GetSourceAsset(env.ctx, asset.ID)
+		require.NoError(t, getErr)
+		require.Equal(t, domain.SourceStatusIndexed, assetAfter.Status)
+		require.Equal(t, "{}", assetAfter.MetadataJSON)
+		require.Equal(t, beforeArtifacts, env.artifactCount())
+	})
+
 	t.Run("dind sandbox runner hardening archive redaction cleanup and network", func(t *testing.T) {
 		ctx := context.Background()
 		imageRef := buildTestImageRef("golang")
@@ -847,14 +883,14 @@ func TestBuildSandboxHardeningAndAvailability(t *testing.T) {
 		mainEntry, ok := entries["main.go"]
 		require.True(t, ok)
 		require.Equal(t, int64(0o444), mainEntry.Mode)
-		require.Equal(t, 65532, mainEntry.UID)
-		require.Equal(t, 65532, mainEntry.GID)
+		require.Equal(t, 0, mainEntry.UID)
+		require.Equal(t, 0, mainEntry.GID)
 		require.Equal(t, "package main\n", string(mainEntry.Body))
 		utilEntry, ok := entries["pkg/util.go"]
 		require.True(t, ok)
 		require.Equal(t, int64(0o444), utilEntry.Mode)
-		require.Equal(t, 65532, utilEntry.UID)
-		require.Equal(t, 65532, utilEntry.GID)
+		require.Equal(t, 0, utilEntry.UID)
+		require.Equal(t, 0, utilEntry.GID)
 		require.Equal(t, "package pkg\n", string(utilEntry.Body))
 		require.True(t, fake.state.removed)
 		require.NotEmpty(t, removeCalls)
@@ -907,6 +943,9 @@ func TestBuildSandboxHardeningAndAvailability(t *testing.T) {
 			{"unsafe source path", func(r *SandboxRunRequest) {
 				r.SourceFiles = []SandboxFile{{Path: "../escape.go", Content: []byte("x"), ReadOnly: true}}
 			}, ""},
+			{"dotdot substring source path", func(r *SandboxRunRequest) {
+				r.SourceFiles = []SandboxFile{{Path: "a..b.c", Content: []byte("x"), ReadOnly: true}}
+			}, ""},
 			{"shell source path", func(r *SandboxRunRequest) {
 				r.SourceFiles = []SandboxFile{{Path: "a;b.c", Content: []byte("x"), ReadOnly: true}}
 			}, ""},
@@ -923,6 +962,8 @@ func TestBuildSandboxHardeningAndAvailability(t *testing.T) {
 			{"bridge network", func(r *SandboxRunRequest) { r.NetworkMode = "bridge" }, ""},
 			{"internal mirror not configured", func(r *SandboxRunRequest) { r.NetworkMode = "internal-mirror" }, ""},
 			{"invalid image ref", func(r *SandboxRunRequest) { r.ImageRef = "bad ref" }, ""},
+			{"untagged image ref", func(r *SandboxRunRequest) { r.ImageRef = "golang" }, ""},
+			{"malformed digest image ref", func(r *SandboxRunRequest) { r.ImageRef = "golang@sha256:abc" }, ""},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1118,14 +1159,30 @@ func TestBuildLiveGoCompilerGated(t *testing.T) {
 		CreatedAt: now, UpdatedAt: now,
 	}
 	require.NoError(t, st.CreateSourceAsset(ctx, asset))
-	content := "package main\n\nfunc main() {}\n"
-	art, err := arts.Put(ctx, "", "source:sa-u5-live:main.go", domain.ArtifactUntrusted, "text/plain; charset=utf-8", []byte(content))
+	liveFiles := map[string]string{
+		"go.mod":  "module example.com/pwnix/livebuild\n\ngo 1.21\n",
+		"main.go": "package main\n\nfunc main() {}\n",
+	}
+	paths := make([]string, 0, len(liveFiles))
+	for p := range liveFiles {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	rows := make([]domain.SourceFile, 0, len(paths))
+	for _, p := range paths {
+		content := liveFiles[p]
+		art, err := arts.Put(ctx, "", "source:sa-u5-live:"+p, domain.ArtifactUntrusted, "text/plain; charset=utf-8", []byte(content))
+		require.NoError(t, err)
+		rows = append(rows, domain.SourceFile{
+			ID: "f-u5-live-" + p, SourceAssetID: asset.ID, Path: p, Language: "go",
+			SHA256: art.SHA256, ArtifactID: art.ID, Size: art.Size, IndexedAt: now,
+			Content: content,
+		})
+	}
+	require.NoError(t, st.ReplaceSourceIndex(ctx, asset.ID, rows, nil, nil, nil, nil, nil))
+	rowsBefore, err := st.ListSourceFilesByAsset(ctx, asset.ID)
 	require.NoError(t, err)
-	require.NoError(t, st.ReplaceSourceIndex(ctx, asset.ID, []domain.SourceFile{{
-		ID: "f-u5-live", SourceAssetID: asset.ID, Path: "main.go", Language: "go",
-		SHA256: art.SHA256, ArtifactID: art.ID, Size: art.Size, IndexedAt: now,
-		Content: content,
-	}}, nil, nil, nil, nil, nil))
+	require.Len(t, rowsBefore, 2)
 	res, err := svc.Build(ctx, BuildRequest{
 		EngagementID: engID, RunID: "run-live-build", NodeID: "node-live-build",
 		SourceAssetID: asset.ID, Profile: "go_build", Timeout: 2 * time.Minute,

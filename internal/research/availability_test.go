@@ -94,7 +94,28 @@ func TestToolAvailabilityCacheTTL(t *testing.T) {
 	// Missing probe fails closed rather than assuming availability.
 	unconfigured := &ToolAvailability{}
 	require.ErrorIs(t, unconfigured.Require(ctx, imageGo), ErrToolUnavailable)
-	require.ErrorIs(t, avail.Require(ctx, "   "), ErrToolUnavailable)
+
+	// Invalid/unpinned references fail before any probe call (same strict
+	// pinned tag/digest validation as config/DindSandboxRunner).
+	probeCalls := 0
+	strict := &ToolAvailability{Probe: func(ctx context.Context, image string) error {
+		probeCalls++
+		return nil
+	}}
+	for _, bad := range []string{
+		"",
+		"   ",
+		"golang",
+		"golang:latest",
+		"golang@sha256:abc",
+		"golang@sha256:" + strings.Repeat("A", 64),
+		"http://registry/golang:1.26",
+		"golang@sha256:" + strings.Repeat("a", 63),
+		"-golang:1.26",
+	} {
+		require.ErrorIs(t, strict.Require(ctx, bad), ErrToolUnavailable, bad)
+	}
+	require.Zero(t, probeCalls, "invalid image refs must not invoke Probe")
 }
 
 func availTestOpenStore(t *testing.T) *store.Store {

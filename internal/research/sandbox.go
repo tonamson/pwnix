@@ -12,6 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"pwnix/internal/config"
 	"pwnix/internal/dind"
 	"pwnix/internal/domain"
 	"pwnix/internal/runtime"
@@ -32,6 +33,8 @@ const (
 const (
 	sandboxUser           = "65532:65532"
 	sandboxWorkDir        = "/src"
+	sandboxSourceUID      = 0
+	sandboxSourceGID      = 0
 	sandboxFileUID        = 65532
 	sandboxFileGID        = 65532
 	sandboxReadOnlyMode   = 0o444
@@ -108,10 +111,11 @@ type SandboxRunner interface {
 // exec /work tmpfs for compiled artifacts, anonymous /src volume for the
 // read-only source tree, labels rt.engagement/run/node/kind=tool, network none
 // by default or a configured verified internal mirror network. Source files
-// are staged read-only (mode 0444, uid/gid 65532) into /src via the dind
-// archive helpers. The container is always force-removed with its volumes and
-// removal is verified through ContainerInspect; cleanup failures are returned
-// as errors (never fake success). No host command execution is ever performed.
+// are staged root-owned read-only (mode 0444) into /src via the dind archive
+// helpers so the non-root sandbox user can read but not modify/chmod them. The
+// container is always force-removed with its volumes and removal is verified
+// through ContainerInspect; cleanup failures are returned as errors (never
+// fake success). No host command execution is ever performed.
 type DindSandboxRunner struct {
 	Engine   *dind.Client
 	Provider runtime.RuntimeProvider
@@ -188,13 +192,8 @@ func (r *DindSandboxRunner) ProbeImage(ctx context.Context, image string) error 
 }
 
 func validateSandboxImageRef(ref string) error {
-	if ref == "" || ref != strings.TrimSpace(ref) || len(ref) > 512 ||
-		!utf8.ValidString(ref) || strings.HasPrefix(ref, "-") ||
-		strings.ContainsAny(ref, " \t\r\n\x00;|&$()<>`\\") {
-		return fmt.Errorf("%w: invalid image reference", ErrToolUnavailable)
-	}
-	if strings.HasSuffix(strings.ToLower(ref), ":latest") {
-		return fmt.Errorf("%w: image reference must be pinned (latest is not allowed)", ErrToolUnavailable)
+	if err := config.ValidatePinnedImageRef(ref); err != nil {
+		return fmt.Errorf("%w: invalid pinned image reference", ErrToolUnavailable)
 	}
 	return nil
 }
@@ -285,7 +284,7 @@ func validateSandboxSourcePath(p string) error {
 	if err := domain.ValidateSourcePath(p); err != nil {
 		return err
 	}
-	if len(p) > DefaultMaxPathLen || hasShellMetacharacters(p) || strings.HasPrefix(p, "-") {
+	if len(p) > DefaultMaxPathLen || strings.Contains(p, "..") || hasShellMetacharacters(p) || strings.HasPrefix(p, "-") {
 		return fmt.Errorf("research: unsafe sandbox source path %q", p)
 	}
 	return nil
@@ -319,8 +318,11 @@ func validateSandboxSourceFiles(files []SandboxFile) ([]dind.TarFile, error) {
 			Name: f.Path,
 			Data: append([]byte(nil), f.Content...),
 			Mode: sandboxReadOnlyMode,
-			UID:  sandboxFileUID,
-			GID:  sandboxFileGID,
+			// Root-owned 0444 inside the anonymous /src volume: the non-root
+			// sandbox user (65532) can read sources but cannot modify or chmod
+			// them (unlike owner-writable 0444 files owned by 65532).
+			UID: sandboxSourceUID,
+			GID: sandboxSourceGID,
 		})
 	}
 	return tarFiles, nil
