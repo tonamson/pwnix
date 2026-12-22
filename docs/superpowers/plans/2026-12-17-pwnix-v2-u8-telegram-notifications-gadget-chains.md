@@ -224,6 +224,9 @@ func TestProposeChainDedupesMemberSet(t *testing.T) { /* propose (f1,f2) twice a
 
 ### Task 6: Graph-aware chain analysis (`chain_analysis` experiment node kind) with cross-engagement isolation
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged on `main` `8301437` (branch `task/u8-t6`: `3f5f3e0`+fix `ae6d376`, rebased on `5fec0d3`; reviewer `ses_d61f13754ffe29wHM6SCNawxRF` blockers fixed: step evidence refs resolve only in-scope engagement/run evidence rows (foreign ErrCrossEngagement, non-evidence ignored, only validated IDs emitted), foreign/missing chain steps fail closed, upfront run ownership check, explicit invalid/null bounds fail closed, deterministic dense-graph search budget; tests/full suite pass). `internal/chaingraph` Node/Edge/Graph deterministic bounded search + cross-engagement isolation; `ChainAnalysisHandler` experiment node candidate-only ProposeChain/dedupe/actions-cap/events; no migration/context changes.**
+
+
 **Files:**
 - Create: `internal/chaingraph/graph.go`, `internal/chaingraph/prereq.go`, `internal/chaingraph/search.go`, `internal/chaingraph/graph_test.go`, `internal/chaingraph/search_test.go`, `internal/chaingraph/testdata/search_graph.json`, `internal/chaingraph/testdata/isolation_graph.json`, `internal/engine/chain_analysis.go`, `internal/engine/chain_analysis_test.go`
 - Modify: `internal/verify/chains.go` only if an additive dedupe helper is needed (never a second chain service), `internal/engine/engine.go` only for the experiment-kind registration hook (no migration), `cmd/pwnixw/main.go` in Task 9 wiring
@@ -268,7 +271,7 @@ func (h *ChainAnalysisHandler) HandleExperiment(ctx context.Context, run domain.
   - Registers in Task 9 wiring through the U2 shared `ExperimentNodeDispatcher` (post-M8 registration API verified at execution: U2 Task 11 defines `Register(kind, handler)`, U3 Task 4 refers to `RegisterExperimentKind`; adapt to the real method and record it in the ledger, never add a second dispatcher); no new agent role, no planner tool, no sandbox, no LLM call, and no migration (reuses Task 1 `finding_chains`/`finding_chain_steps`; extra analysis metadata lives in existing `prerequisites_json`/`steps_json`).
 - Severity/verification boundary: the handler only creates `candidate` chains and never writes `chain_severity` above the maximum member severity. Only Task 5 `VerifyChain` can set `verified`/escalated severity after member verification, end-to-end `lab_replica` replay, demonstrated impact and atomic shared-approval consumption; research-origin members with `verification_policy='research_repro'` still require ≥2 matching `lab_replica` passes via `MinLabReplays`. UI graph rendering is Task 8.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
 ```go
 func TestChainGraphSearchBoundedAndDeterministic(t *testing.T) {
     /* fixture graph with verified/unverified findings across assets/CWEs/techniques:
@@ -286,11 +289,11 @@ func TestChainAnalysisExperimentPersistsCandidatesOnly(t *testing.T) {
        malformed/mismatched engagement_id/run_id input fails closed. */
 }
 ```
-- [ ] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/chaingraph ./internal/engine -run 'TestChainGraph|TestChainAnalysis' -count=1` → FAIL.
-- [ ] **Step 3: Implement** graph/prereq/search/handler, register the experiment kind in Task 9 wiring, add the additive chain-service helper only if dedupe cannot be done with existing list APIs; tests.
-- [ ] **Step 4: Run tests/vet/gofmt in Docker.**
+- [x] **Step 2: Run failing:** `docker compose run --rm gotool go test ./internal/chaingraph ./internal/engine -run 'TestChainGraph|TestChainAnalysis' -count=1` → FAIL.
+- [x] **Step 3: Implement** graph/prereq/search/handler, register the experiment kind in Task 9 wiring, add the additive chain-service helper only if dedupe cannot be done with existing list APIs; tests.
+- [x] **Step 4: Run tests/vet/gofmt in Docker.**
   - Verify: `docker compose run --rm gotool go test ./internal/chaingraph ./internal/engine -count=1 && docker compose run --rm gotool go test ./... -count=1 && docker compose run --rm gotool go vet ./... && docker compose run --rm gotool gofmt -l .`
-- [ ] **Step 5: Commit:** `git add internal/chaingraph internal/engine/chain_analysis.go internal/engine/chain_analysis_test.go internal/engine/engine.go && git commit -m "feat(v2): add graph-aware chain analysis experiment node"` (add `internal/verify/chains.go` only if it changed).
+- [x] **Step 5: Commit:** `git add internal/chaingraph internal/engine/chain_analysis.go internal/engine/chain_analysis_test.go internal/engine/engine.go && git commit -m "feat(v2): add graph-aware chain analysis experiment node"` (add `internal/verify/chains.go` only if it changed).
 
 ---
 
