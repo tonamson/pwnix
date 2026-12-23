@@ -1895,6 +1895,7 @@ func (m *Manager) Action(ctx context.Context, req ActionRequest) error {
 		releaseCap()
 	}
 	outJSON := "{}"
+	outputArtifactID := ""
 	if out != nil {
 		safeOut := map[string]any{}
 		for k, v := range out {
@@ -1902,11 +1903,25 @@ func (m *Manager) Action(ctx context.Context, req ActionRequest) error {
 		}
 		b, _ := json.Marshal(safeOut)
 		outJSON = redactor.RedactString(string(b))
+		if err == nil && req.Action == "file_download" && m.Artifacts != nil && m.Artifacts.Records != nil {
+			if content, ok := safeOut["content"].(string); ok && content != "" {
+				art, putErr := m.Artifacts.Put(ctx, s.RunID, "session:"+s.ID+":file_download:"+actionID, domain.ArtifactUntrusted, "text/plain", []byte(content))
+				if putErr != nil {
+					err = putErr
+					status = domain.SessionActionFailed
+					errMsg = redactor.RedactString(putErr.Error())
+					releaseCap()
+				} else if art != nil {
+					outputArtifactID = art.ID
+				}
+			}
+		}
 	}
 	actRow := domain.SessionAction{
 		ID: actionID, SessionID: s.ID, RunID: s.RunID, NodeID: s.NodeID,
 		ApprovalID: approvalID, Action: req.Action, InputJSON: sanitizedInput,
-		Status: status, Error: errMsg, CreatedAt: m.now(), StartedAt: m.now(), EndedAt: m.now(),
+		OutputArtifactID: outputArtifactID,
+		Status:           status, Error: errMsg, CreatedAt: m.now(), StartedAt: m.now(), EndedAt: m.now(),
 	}
 	if err := ac.createActionRecord(ctx, actRow); err != nil {
 		return err

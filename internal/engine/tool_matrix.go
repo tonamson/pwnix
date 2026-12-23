@@ -729,7 +729,9 @@ func operatorOnlyAgentToolDenied(name string) bool { return IsOperatorOnlyAction
 
 func internalToolIsControlPlaneRead(name string) bool {
 	switch name {
-	case ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus:
+	case ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus,
+		ToolServiceProfilesList, ToolSessionGet, ToolSessionActionsList,
+		ToolCloudResourcesList, ToolCleanupAttestationGet:
 		return true
 	}
 	return false
