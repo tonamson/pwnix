@@ -1892,7 +1892,10 @@ func buildResearchWorkerServices(
 	}
 	tools := &researchtools.Default{
 		Store: st, Artifacts: artStore, Query: query, Patches: patches, Variant: variant,
-		Redactor: redactor, Now: now,
+		Build: build, Static: static, Fuzz: fuzz, Crash: crash,
+		Hypothesis: hypothesis, Differential: differential, OAST: oast, Replica: replica,
+		Verify: verifier, VerifyService: wiring.Verify, POCs: pocSvc, Caps: caps,
+		Services: services, Redactor: redactor, Now: now,
 	}
 	patchCurator := &curator.PatchCurator{
 		Store: st, Importer: patchPack, PackDirs: cfg.ResearchPatchPackDirs, Now: now,

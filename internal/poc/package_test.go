@@ -111,12 +111,27 @@ func TestBuildPackageForVerifiedFindingRedactsSecrets(t *testing.T) {
 	}
 	// ValidatePackage passes.
 	require.Empty(t, ValidatePackage(pkg, &ValidateLedger{FindingID: f.fnd.ID, POCID: f.poc.ID, ScriptArtifactID: f.poc.ScriptArtifactID, ExpectedCheckJSON: f.poc.ExpectedCheckJSON, FindingVerified: true}, f.red))
-	// Unverified finding rejected.
+	// Candidate/unverified findings can be packaged for approved verification
+	// replay; rejected findings remain rejected.
 	unv := f.fnd
 	unv.ID = "f-unverified"
 	unv.Status = domain.FindingStatusUnverified
 	require.NoError(t, f.st.CreateFinding(f.ctx, unv))
-	_, err = BuildPackage(f.ctx, f.deps, BuildInput{EngagementID: f.engID, RunID: f.runID, FindingID: unv.ID, POCID: f.poc.ID})
+	unvPoc := f.poc
+	unvPoc.ID = "poc-unverified"
+	unvPoc.FindingID = unv.ID
+	require.NoError(t, f.st.CreatePOC(f.ctx, unvPoc))
+	_, err = BuildPackage(f.ctx, f.deps, BuildInput{EngagementID: f.engID, RunID: f.runID, FindingID: unv.ID, POCID: unvPoc.ID})
+	require.NoError(t, err)
+	rej := f.fnd
+	rej.ID = "f-rejected-package"
+	rej.Status = domain.FindingStatusRejected
+	require.NoError(t, f.st.CreateFinding(f.ctx, rej))
+	rejPoc := f.poc
+	rejPoc.ID = "poc-rejected"
+	rejPoc.FindingID = rej.ID
+	require.NoError(t, f.st.CreatePOC(f.ctx, rejPoc))
+	_, err = BuildPackage(f.ctx, f.deps, BuildInput{EngagementID: f.engID, RunID: f.runID, FindingID: rej.ID, POCID: rejPoc.ID})
 	require.ErrorIs(t, err, ErrFindingNotVerified)
 	// invalid expected check
 	badPoc := f.poc

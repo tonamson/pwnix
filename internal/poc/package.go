@@ -190,16 +190,17 @@ func sanitizeConfigPlaceholders(items []string, redactor *vault.Redactor) ([]byt
 }
 
 // findingPackageReplayAllowed reports whether a finding may have a PoC package
-// built/validated and replayed. Standard findings still require verified
-// status; research_repro findings may build/replay while candidate/unverified
-// so the U5 verification gate can collect matching lab_replica passes before
-// MarkVerifiedFromResearch. A single research pass never verifies.
+// built/validated and replayed. Candidate/unverified findings may be packaged
+// so approved lab replica replay can supply the verification evidence (standard
+// policy verifies via verify.Service policy; research_repro verifies only via
+// the U5 ResearchVerifier gate). Rejected findings remain terminal.
 func findingPackageReplayAllowed(f domain.Finding) bool {
-	if f.Status == domain.FindingStatusVerified {
+	switch f.Status {
+	case domain.FindingStatusVerified, domain.FindingStatusCandidate, domain.FindingStatusUnverified:
 		return true
+	default:
+		return false
 	}
-	return f.VerificationPolicy == domain.VerificationPolicyResearchRepro &&
-		(f.Status == domain.FindingStatusCandidate || f.Status == domain.FindingStatusUnverified)
 }
 
 // BuildPackage builds a deterministic, redacted, reproducible PoC package for

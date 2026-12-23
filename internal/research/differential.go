@@ -715,6 +715,13 @@ func validateExperimentSetupMatchesCompareRequest(exp domain.Experiment, request
 	return nil
 }
 
+// ValidateExperimentSetupMatchesRequest exposes the setup binding validation
+// to control-plane tool adapters so a persisted experiment cannot be driven
+// with a mismatched setup document before any cap reservation or side effect.
+func ValidateExperimentSetupMatchesRequest(exp domain.Experiment, requestedEnv string, baseline, test RequestSpec, compare CompareSpec, nonDestructive, destructive bool) error {
+	return validateExperimentSetupMatchesCompareRequest(exp, requestedEnv, baseline, test, compare, nonDestructive, destructive)
+}
+
 // Compare runs the guarded baseline/test requests after scope, policy,
 // approval, and cap enforcement, then persists redacted response artifacts,
 // a deterministic diff summary artifact/evidence, case links, and sanitized
@@ -860,6 +867,7 @@ func (s *DifferentialService) Compare(ctx context.Context, req DifferentialReque
 	if decision.Decision != policy.DecisionAutoAllow && decision.Decision != policy.DecisionStepUp {
 		return nil, fmt.Errorf("%w: %s", ErrScopeOrPolicyDenied, decision.Reason)
 	}
+	destructiveStepUp := false
 	if destructive {
 		dDecision, err := s.Approvals.evaluateAuxiliaryHighRisk(ctx, engID, "destructive", baselineTarget.Host)
 		if err != nil {
@@ -868,7 +876,11 @@ func (s *DifferentialService) Compare(ctx context.Context, req DifferentialReque
 		if dDecision.Decision == policy.DecisionDeny {
 			return nil, fmt.Errorf("%w: %s", ErrScopeOrPolicyDenied, dDecision.Reason)
 		}
+		if dDecision.Decision == policy.DecisionStepUp {
+			destructiveStepUp = true
+		}
 	}
+	liveStepUp := false
 	if requestedEnv == string(domain.EnvironmentProduction) {
 		lDecision, err := s.Approvals.Evaluate(ctx, engID, "live_verification", "high", baselineTarget.Host)
 		if err != nil {
@@ -877,14 +889,23 @@ func (s *DifferentialService) Compare(ctx context.Context, req DifferentialReque
 		if lDecision.Decision == policy.DecisionDeny {
 			return nil, fmt.Errorf("%w: %s", ErrScopeOrPolicyDenied, lDecision.Reason)
 		}
+		if lDecision.Decision == policy.DecisionStepUp {
+			liveStepUp = true
+		}
 	}
 
+	toolPreapproved := hasToolInvocationApproval(ctx, s.Store, engID, runID, nodeID)
+	if !toolPreapproved && hasInvalidEngineApprovalMarker(ctx) {
+		return nil, fmt.Errorf("%w: forged or stale engine approval marker", store.ErrApprovalInvalid)
+	}
 	preapproved := strings.TrimSpace(req.ExperimentApprovalRef) != "" || len(req.ConsumedApprovals) > 0
 	approvalRef := strings.TrimSpace(req.ExperimentApprovalRef)
-	if preapproved {
-		if approvalRef == "" {
+	if toolPreapproved || preapproved {
+		if preapproved && !toolPreapproved && approvalRef == "" {
 			return nil, fmt.Errorf("%w: experiment approval_ref is required for consumed approvals", store.ErrApprovalInvalid)
 		}
+		// Setup binding is validated even when the outer tool invocation was
+		// approved, so a mismatched experiment setup can never reach the client.
 		if err := validateExperimentSetupMatchesCompareRequest(*exp, requestedEnv, baseline, testSpec, compareSpec, req.NonDestructive, destructive); err != nil {
 			return nil, err
 		}
@@ -895,144 +916,147 @@ func (s *DifferentialService) Compare(ctx context.Context, req DifferentialReque
 		req   ResearchActionRequest
 		hash  string
 	}
-	needs := make([]requiredApproval, 0, 3)
-	addNeed := func(class, risk string) error {
-		var actionReq ResearchActionRequest
-		var err error
-		if preapproved {
-			actionReq, err = ExperimentApprovalRequestForSetupClass(engID, exp.RunID, exp.NodeID, exp.HypothesisID, exp.SetupJSON, requestedEnv, class)
-		} else {
-			actionReq = ResearchActionRequest{
-				EngagementID: engID, RunID: runID, NodeID: nodeID,
-				ActionClass: class, Risk: risk,
-				Description: "Differential experiment " + class,
-				Payload:     payload, BlastRadiusJSON: string(blastRadius),
-				CleanupPlanJSON: `{"cleanup":"no_persistent_state"}`,
-			}
-		}
-		if err != nil {
-			return err
-		}
-		_, hash, _, err := buildResearchActionBinding(actionReq)
-		if err != nil {
-			return err
-		}
-		needs = append(needs, requiredApproval{class: class, req: actionReq, hash: hash})
-		return nil
-	}
-	if decision.Decision == policy.DecisionStepUp {
-		if err := addNeed("experiment_run", "medium"); err != nil {
-			return nil, err
-		}
-	}
-	if destructive {
-		if err := addNeed("destructive", "high"); err != nil {
-			return nil, err
-		}
-	}
-	if requestedEnv == string(domain.EnvironmentProduction) {
-		if err := addNeed("live_verification", "high"); err != nil {
-			return nil, err
-		}
-	}
-
 	type providedApproval struct {
 		class string
 		id    string
 		hash  string
 	}
-	provided := make([]providedApproval, 0, len(req.Approvals)+1)
-	if preapproved {
-		provided = append(provided, make([]providedApproval, 0, len(req.ConsumedApprovals))...)
-		for _, ap := range req.ConsumedApprovals {
-			id := strings.TrimSpace(ap.ApprovalID)
-			hash := strings.TrimSpace(ap.ApprovalHash)
-			if id == "" || hash == "" {
-				return nil, fmt.Errorf("%w: approval_id and approval_hash must be provided together", store.ErrApprovalInvalid)
+	needs := make([]requiredApproval, 0, 3)
+	matched := make(map[int]providedApproval, 3)
+	if !toolPreapproved || destructiveStepUp || liveStepUp {
+		addNeed := func(class, risk string) error {
+			var actionReq ResearchActionRequest
+			var err error
+			if preapproved {
+				actionReq, err = ExperimentApprovalRequestForSetupClass(engID, exp.RunID, exp.NodeID, exp.HypothesisID, exp.SetupJSON, requestedEnv, class)
+			} else {
+				actionReq = ResearchActionRequest{
+					EngagementID: engID, RunID: runID, NodeID: nodeID,
+					ActionClass: class, Risk: risk,
+					Description: "Differential experiment " + class,
+					Payload:     payload, BlastRadiusJSON: string(blastRadius),
+					CleanupPlanJSON: `{"cleanup":"no_persistent_state"}`,
+				}
 			}
-			provided = append(provided, providedApproval{class: strings.ToLower(strings.TrimSpace(ap.ActionClass)), id: id, hash: hash})
-		}
-	} else {
-		if strings.TrimSpace(req.ApprovalID) != "" || strings.TrimSpace(req.ApprovalHash) != "" {
-			id := strings.TrimSpace(req.ApprovalID)
-			hash := strings.TrimSpace(req.ApprovalHash)
-			if id == "" || hash == "" {
-				return nil, fmt.Errorf("%w: approval_id and approval_hash must be provided together", store.ErrApprovalInvalid)
+			if err != nil {
+				return err
 			}
-			provided = append(provided, providedApproval{id: id, hash: hash})
-		}
-		for _, ap := range req.Approvals {
-			id := strings.TrimSpace(ap.ApprovalID)
-			hash := strings.TrimSpace(ap.ApprovalHash)
-			if id == "" || hash == "" {
-				return nil, fmt.Errorf("%w: approval_id and approval_hash must be provided together", store.ErrApprovalInvalid)
+			_, hash, _, err := buildResearchActionBinding(actionReq)
+			if err != nil {
+				return err
 			}
-			provided = append(provided, providedApproval{class: strings.ToLower(strings.TrimSpace(ap.ActionClass)), id: id, hash: hash})
+			needs = append(needs, requiredApproval{class: class, req: actionReq, hash: hash})
+			return nil
 		}
-	}
-	matched := make(map[int]providedApproval, len(needs))
-	if len(provided) > 0 && len(needs) == 0 {
-		return nil, fmt.Errorf("%w: approval is not required for this differential action", store.ErrApprovalInvalid)
-	}
-	for _, cred := range provided {
-		idx := -1
-		for i := range needs {
-			if subtle.ConstantTimeCompare([]byte(cred.hash), []byte(needs[i].hash)) == 1 {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
-			return nil, fmt.Errorf("%w: approval hash does not match any required differential action", store.ErrApprovalHashMismatch)
-		}
-		if cred.class != "" && cred.class != needs[idx].class {
-			return nil, fmt.Errorf("%w: approval action class mismatch", store.ErrApprovalHashMismatch)
-		}
-		if _, dup := matched[idx]; dup {
-			return nil, fmt.Errorf("%w: duplicate approval for class %s", store.ErrApprovalInvalid, needs[idx].class)
-		}
-		matched[idx] = cred
-	}
-	if preapproved {
-		for i := range needs {
-			cred, ok := matched[i]
-			if !ok {
-				return nil, fmt.Errorf("%w: missing consumed experiment approval for class %s", store.ErrApprovalInvalid, needs[i].class)
-			}
-			if _, err := ValidateConsumedActionApproval(ctx, s.Store, needs[i].req, cred.id, cred.hash, approvalRef); err != nil {
+		if !toolPreapproved && decision.Decision == policy.DecisionStepUp {
+			if err := addNeed("experiment_run", "medium"); err != nil {
 				return nil, err
 			}
 		}
-	} else {
-		// Validate every supplied approval before creating pending rows or
-		// consuming anything.
-		for i, cred := range matched {
-			if err := s.Approvals.Validate(ctx, needs[i].req, cred.id, cred.hash); err != nil {
+		if destructive && (!toolPreapproved || destructiveStepUp) {
+			if err := addNeed("destructive", "high"); err != nil {
 				return nil, err
 			}
 		}
-		missing := make([]int, 0, len(needs))
-		for i := range needs {
-			if _, ok := matched[i]; !ok {
-				missing = append(missing, i)
+		if requestedEnv == string(domain.EnvironmentProduction) && (!toolPreapproved || liveStepUp) {
+			if err := addNeed("live_verification", "high"); err != nil {
+				return nil, err
 			}
 		}
-		if len(missing) > 0 {
-			requiredClasses := make([]string, 0, len(missing))
-			requiredApprovals := make([]RequiredApproval, 0, len(missing))
-			for _, idx := range missing {
-				pending, err := s.ensurePendingApproval(ctx, needs[idx].req, needs[idx].hash)
-				if err != nil {
+
+		provided := make([]providedApproval, 0, len(req.Approvals)+1)
+		if preapproved {
+			provided = append(provided, make([]providedApproval, 0, len(req.ConsumedApprovals))...)
+			for _, ap := range req.ConsumedApprovals {
+				id := strings.TrimSpace(ap.ApprovalID)
+				hash := strings.TrimSpace(ap.ApprovalHash)
+				if id == "" || hash == "" {
+					return nil, fmt.Errorf("%w: approval_id and approval_hash must be provided together", store.ErrApprovalInvalid)
+				}
+				provided = append(provided, providedApproval{class: strings.ToLower(strings.TrimSpace(ap.ActionClass)), id: id, hash: hash})
+			}
+		} else {
+			if strings.TrimSpace(req.ApprovalID) != "" || strings.TrimSpace(req.ApprovalHash) != "" {
+				id := strings.TrimSpace(req.ApprovalID)
+				hash := strings.TrimSpace(req.ApprovalHash)
+				if id == "" || hash == "" {
+					return nil, fmt.Errorf("%w: approval_id and approval_hash must be provided together", store.ErrApprovalInvalid)
+				}
+				provided = append(provided, providedApproval{id: id, hash: hash})
+			}
+			for _, ap := range req.Approvals {
+				id := strings.TrimSpace(ap.ApprovalID)
+				hash := strings.TrimSpace(ap.ApprovalHash)
+				if id == "" || hash == "" {
+					return nil, fmt.Errorf("%w: approval_id and approval_hash must be provided together", store.ErrApprovalInvalid)
+				}
+				provided = append(provided, providedApproval{class: strings.ToLower(strings.TrimSpace(ap.ActionClass)), id: id, hash: hash})
+			}
+		}
+		matched = make(map[int]providedApproval, len(needs))
+		if len(provided) > 0 && len(needs) == 0 {
+			return nil, fmt.Errorf("%w: approval is not required for this differential action", store.ErrApprovalInvalid)
+		}
+		for _, cred := range provided {
+			idx := -1
+			for i := range needs {
+				if subtle.ConstantTimeCompare([]byte(cred.hash), []byte(needs[i].hash)) == 1 {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				return nil, fmt.Errorf("%w: approval hash does not match any required differential action", store.ErrApprovalHashMismatch)
+			}
+			if cred.class != "" && cred.class != needs[idx].class {
+				return nil, fmt.Errorf("%w: approval action class mismatch", store.ErrApprovalHashMismatch)
+			}
+			if _, dup := matched[idx]; dup {
+				return nil, fmt.Errorf("%w: duplicate approval for class %s", store.ErrApprovalInvalid, needs[idx].class)
+			}
+			matched[idx] = cred
+		}
+		if preapproved {
+			for i := range needs {
+				cred, ok := matched[i]
+				if !ok {
+					return nil, fmt.Errorf("%w: missing consumed experiment approval for class %s", store.ErrApprovalInvalid, needs[i].class)
+				}
+				if _, err := ValidateConsumedActionApproval(ctx, s.Store, needs[i].req, cred.id, cred.hash, approvalRef); err != nil {
 					return nil, err
 				}
-				requiredClasses = append(requiredClasses, needs[idx].class)
-				requiredApprovals = append(requiredApprovals, RequiredApproval{
-					ActionClass: needs[idx].class, ApprovalID: pending.ID, ApprovalHash: pending.InvocationHash,
-				})
 			}
-			return nil, &StepUpRequiredError{
-				ApprovalID: requiredApprovals[0].ApprovalID, ApprovalHash: requiredApprovals[0].ApprovalHash,
-				RequiredClasses: requiredClasses, RequiredApprovals: requiredApprovals,
+		} else {
+			// Validate every supplied approval before creating pending rows or
+			// consuming anything.
+			for i, cred := range matched {
+				if err := s.Approvals.Validate(ctx, needs[i].req, cred.id, cred.hash); err != nil {
+					return nil, err
+				}
+			}
+			missing := make([]int, 0, len(needs))
+			for i := range needs {
+				if _, ok := matched[i]; !ok {
+					missing = append(missing, i)
+				}
+			}
+			if len(missing) > 0 {
+				requiredClasses := make([]string, 0, len(missing))
+				requiredApprovals := make([]RequiredApproval, 0, len(missing))
+				for _, idx := range missing {
+					pending, err := s.ensurePendingApproval(ctx, needs[idx].req, needs[idx].hash)
+					if err != nil {
+						return nil, err
+					}
+					requiredClasses = append(requiredClasses, needs[idx].class)
+					requiredApprovals = append(requiredApprovals, RequiredApproval{
+						ActionClass: needs[idx].class, ApprovalID: pending.ID, ApprovalHash: pending.InvocationHash,
+					})
+				}
+				return nil, &StepUpRequiredError{
+					ApprovalID: requiredApprovals[0].ApprovalID, ApprovalHash: requiredApprovals[0].ApprovalHash,
+					RequiredClasses: requiredClasses, RequiredApprovals: requiredApprovals,
+				}
 			}
 		}
 	}
@@ -1052,16 +1076,20 @@ func (s *DifferentialService) Compare(ctx context.Context, req DifferentialReque
 			_ = s.Store.ReleaseCapCounter(releaseCtx, engID, runID, metric, delta, s.nowUTC())
 		}
 	}
-	if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricActions, 1); err != nil {
-		return nil, err
+	if !capsAlreadyReserved(ctx, runID, nodeID, domain.CapMetricActions) {
+		if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricActions, 1); err != nil {
+			return nil, err
+		}
+		consumedCaps[domain.CapMetricActions] = 1
 	}
-	consumedCaps[domain.CapMetricActions] = 1
-	if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricHosts, len(hosts)); err != nil {
-		releaseConsumedCaps()
-		return nil, err
+	if !capsAlreadyReserved(ctx, runID, nodeID, domain.CapMetricHosts) {
+		if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricHosts, len(hosts)); err != nil {
+			releaseConsumedCaps()
+			return nil, err
+		}
+		consumedCaps[domain.CapMetricHosts] = len(hosts)
 	}
-	consumedCaps[domain.CapMetricHosts] = len(hosts)
-	if len(accounts) > 0 {
+	if !capsAlreadyReserved(ctx, runID, nodeID, domain.CapMetricAccounts) && len(accounts) > 0 {
 		if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricAccounts, len(accounts)); err != nil {
 			releaseConsumedCaps()
 			return nil, err
@@ -1069,7 +1097,9 @@ func (s *DifferentialService) Compare(ctx context.Context, req DifferentialReque
 		consumedCaps[domain.CapMetricAccounts] = len(accounts)
 	}
 	destructiveApproved := false
-	if preapproved {
+	if toolPreapproved {
+		destructiveApproved = destructive && !destructiveStepUp
+	} else if preapproved {
 		for i := range needs {
 			if needs[i].class == "destructive" {
 				destructiveApproved = true

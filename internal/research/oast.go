@@ -933,7 +933,11 @@ func (s *OASTAdapter) CreateSession(ctx context.Context, req OASTRequest) (*doma
 	}
 	approvalID := strings.TrimSpace(req.ApprovalID)
 	approvalHash := strings.TrimSpace(req.ApprovalHash)
-	if needApproval {
+	toolPreapproved := hasToolInvocationApproval(ctx, s.Store, engID, runID, nodeID)
+	if !toolPreapproved && hasInvalidEngineApprovalMarker(ctx) {
+		return nil, nil, fmt.Errorf("%w: forged or stale engine approval marker", store.ErrApprovalInvalid)
+	}
+	if needApproval && !toolPreapproved {
 		consumed, err := s.Approvals.RequireOrConsume(ctx, actionReq, approvalID, approvalHash, "operator", "oast_session:"+plannedSessionID)
 		if err != nil {
 			return nil, nil, addOASTStepUpApprovalClass(err)
@@ -944,19 +948,37 @@ func (s *OASTAdapter) CreateSession(ctx context.Context, req OASTRequest) (*doma
 		}
 	}
 
-	if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricActions, 1); err != nil {
-		return nil, nil, err
+	consumedActions := false
+	consumedSessions := false
+	if !capsAlreadyReserved(ctx, runID, nodeID, domain.CapMetricActions) {
+		if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricActions, 1); err != nil {
+			return nil, nil, err
+		}
+		consumedActions = true
 	}
-	if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricSessions, 1); err != nil {
-		// Only the actions reservation succeeded; release it without
-		// decrementing the sessions counter that was never incremented.
-		s.releaseOASTCap(ctx, engID, runID, domain.CapMetricActions)
-		return nil, nil, err
+	if !capsAlreadyReserved(ctx, runID, nodeID, domain.CapMetricSessions) {
+		if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricSessions, 1); err != nil {
+			if consumedActions {
+				s.releaseOASTCap(ctx, engID, runID, domain.CapMetricActions)
+			}
+			return nil, nil, err
+		}
+		consumedSessions = true
+	}
+	releaseCreateCaps := func() {
+		if consumedSessions {
+			s.releaseOASTCap(ctx, engID, runID, domain.CapMetricSessions)
+			consumedSessions = false
+		}
+		if consumedActions {
+			s.releaseOASTCap(ctx, engID, runID, domain.CapMetricActions)
+			consumedActions = false
+		}
 	}
 
 	token, sealedToken, err := s.newOASTTokenSealed()
 	if err != nil {
-		s.releaseOASTCaps(ctx, engID, runID)
+		releaseCreateCaps()
 		return nil, nil, err
 	}
 	startCtx := withOASTStartContext(ctx, plannedSessionID, token)
@@ -970,12 +992,12 @@ func (s *OASTAdapter) CreateSession(ctx context.Context, req OASTRequest) (*doma
 	})
 	token = ""
 	if err != nil {
-		s.releaseOASTCaps(ctx, engID, runID)
+		releaseCreateCaps()
 		return nil, nil, sanitizeOASTProviderError(err)
 	}
 	if err := validateOASTEndpoint(endpoint, cfg.Domain); err != nil {
 		_ = s.oastProvider().Stop(ctx, endpoint.SessionID)
-		s.releaseOASTCaps(ctx, engID, runID)
+		releaseCreateCaps()
 		return nil, nil, err
 	}
 	now := s.nowUTC()
@@ -997,14 +1019,14 @@ func (s *OASTAdapter) CreateSession(ctx context.Context, req OASTRequest) (*doma
 	}
 	if err := s.Store.CreateOASTSession(ctx, *session); err != nil {
 		_ = s.oastProvider().Stop(ctx, endpoint.SessionID)
-		s.releaseOASTCaps(ctx, engID, runID)
+		releaseCreateCaps()
 		return nil, nil, fmt.Errorf("research: create oast session: %w", err)
 	}
 	cleanupID, err := s.registerOASTCleanup(ctx, session, cfg.ImageRef)
 	if err != nil {
 		_ = s.oastProvider().Stop(ctx, endpoint.SessionID)
 		_ = s.Store.UpdateOASTSession(ctx, domain.OASTSession{ID: session.ID, Status: domain.OASTStatusFailed, UpdatedAt: s.nowUTC()})
-		s.releaseOASTCaps(ctx, engID, runID)
+		releaseCreateCaps()
 		return nil, nil, err
 	}
 	_ = cleanupID
@@ -1013,7 +1035,7 @@ func (s *OASTAdapter) CreateSession(ctx context.Context, req OASTRequest) (*doma
 	}, runID, nodeID); err != nil {
 		_ = s.oastProvider().Stop(ctx, endpoint.SessionID)
 		_ = s.Store.UpdateOASTSession(ctx, domain.OASTSession{ID: session.ID, Status: domain.OASTStatusFailed, UpdatedAt: s.nowUTC()})
-		s.releaseOASTCaps(ctx, engID, runID)
+		releaseCreateCaps()
 		return nil, nil, err
 	}
 	saved, err := s.Store.GetOASTSession(ctx, session.ID)

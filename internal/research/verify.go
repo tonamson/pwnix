@@ -1160,13 +1160,16 @@ func (v *ResearchVerifier) VerifyResearchFinding(ctx context.Context, req Verify
 		}
 	}
 
-	// Caps consume one action before any replay/verification side effect.
-	if err := v.Caps.Consume(ctx, finding.EngagementID, runID, "", domain.CapMetricActions, 1); err != nil {
-		status := researchVerifyStatusFailed
-		if errors.Is(err, ErrCapReached) {
-			status = researchVerifyStatusFailed
+	// Caps consume one action before any replay/verification side effect
+	// unless an enclosing tool invocation already reserved it.
+	if !capsAlreadyReserved(ctx, runID, "", domain.CapMetricActions) {
+		if err := v.Caps.Consume(ctx, finding.EngagementID, runID, "", domain.CapMetricActions, 1); err != nil {
+			status := researchVerifyStatusFailed
+			if errors.Is(err, ErrCapReached) {
+				status = researchVerifyStatusFailed
+			}
+			return fail([]string{"cap_reached"}, err, status)
 		}
-		return fail([]string{"cap_reached"}, err, status)
 	}
 
 	if mode == "live_target" && liveApprovalReq != nil {

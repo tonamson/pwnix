@@ -617,6 +617,11 @@ func TestNotificationChainE2E(t *testing.T) {
 	researchPass2 := e2eRecordPass(t, ctx, verifier, researchPOC)
 	researchStored, err := st.GetFinding(ctx, researchFinding.ID)
 	require.NoError(t, err)
+	require.Equal(t, domain.FindingStatusCandidate, researchStored.Status, "raw research passes never auto-verify")
+	require.NoError(t, verifier.MarkVerifiedFromResearch(ctx, researchFinding.ID,
+		[]string{researchPass1.ID, researchPass2.ID}, "two matching lab replays"))
+	researchStored, err = st.GetFinding(ctx, researchFinding.ID)
+	require.NoError(t, err)
 	require.Equal(t, domain.FindingStatusVerified, researchStored.Status)
 
 	partnerFinding := e2eFinding(t, verifier, engID, researchRunID, "Research partner finding", domain.SeverityLow, []string{"asset-partner"}, nil)

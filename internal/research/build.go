@@ -557,8 +557,10 @@ func (s *BuildService) Build(ctx context.Context, req BuildRequest) (*BuildResul
 		s.appendCapCounterError(ctx, req.EngagementID, req.RunID, req.NodeID, domain.CapMetricActions)
 		return nil, err
 	}
-	if err := s.Caps.Consume(ctx, req.EngagementID, req.RunID, req.NodeID, domain.CapMetricActions, 1); err != nil {
-		return nil, err
+	if !capsAlreadyReserved(ctx, req.RunID, req.NodeID, domain.CapMetricActions) {
+		if err := s.Caps.Consume(ctx, req.EngagementID, req.RunID, req.NodeID, domain.CapMetricActions, 1); err != nil {
+			return nil, err
+		}
 	}
 
 	env := map[string]string{"HOME": "/work", "TMPDIR": "/tmp"}

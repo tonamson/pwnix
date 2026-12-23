@@ -1131,6 +1131,10 @@ func (a researchToolAdapter) resolve(ctx context.Context, engagementID string) (
 			approvalClass == "operator_confirmation"
 		labOnly := strings.TrimSpace(spec.LabProfile) != ""
 		operatorOnly := operatorsurface.IsOperatorOnlyAction(spec.Name)
+		approvalKind := string(domain.ApprovalKindToolInvocation)
+		if spec.Name == researchtools.ToolResearchVerifySubmit {
+			approvalKind = string(domain.ApprovalKindPocReplay)
+		}
 		entry := ActionEntry{
 			ID:                spec.Name,
 			Source:            sourceU5,
@@ -1144,7 +1148,7 @@ func (a researchToolAdapter) resolve(ctx context.Context, engagementID string) (
 			NetworkMode:       strings.TrimSpace(spec.NetworkMode),
 			PlannerSelectable: plannerSelectableFor(spec.AllowedRoles, risk, approvalClass, operatorOnly),
 			OperatorOnly:      operatorOnly,
-			ApprovalKind:      string(domain.ApprovalKindToolInvocation),
+			ApprovalKind:      approvalKind,
 		}
 		ensureApprovalPrecondition(&entry)
 		sortPreconditions(entry.Preconditions)

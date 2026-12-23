@@ -179,7 +179,8 @@ func TestVerificationPoliciesZeroOneTwoPasses(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, labRun.VerificationHash, gotPOC.VerificationHash)
 
-	// --- research_repro: 0 candidate; 1 lab pass still candidate; 2 matching passes verify.
+	// --- research_repro: 0/1/2 raw lab passes stay candidate; only the
+	// explicit MarkVerifiedFromResearch gate with 2 matching passes verifies.
 	res := makeFinding(t, svc, engID, "Research Sup3rSecret!", domain.VerificationPolicyResearchRepro)
 	resPOC := makePOC(t, svc, res.ID, "script-res", check)
 	gotRes, err := st.GetFinding(ctx, res.ID)
@@ -187,7 +188,7 @@ func TestVerificationPoliciesZeroOneTwoPasses(t *testing.T) {
 	require.Equal(t, domain.FindingStatusCandidate, gotRes.Status)
 	require.Equal(t, domain.VerificationPolicyResearchRepro, gotRes.VerificationPolicy)
 
-	runPass(t, svc, resPOC, domain.POCRunModeLabReplica, domain.POCRunResultPass, "run-res-1")
+	r1 := runPass(t, svc, resPOC, domain.POCRunModeLabReplica, domain.POCRunResultPass, "run-res-1")
 	gotRes, err = st.GetFinding(ctx, res.ID)
 	require.NoError(t, err)
 	require.Contains(t, []domain.FindingStatus{domain.FindingStatusCandidate, domain.FindingStatusUnverified}, gotRes.Status)
@@ -199,12 +200,15 @@ func TestVerificationPoliciesZeroOneTwoPasses(t *testing.T) {
 	require.Len(t, eventsForFindingByKind(t, st, res.ID, "poc_replayed"), 1)
 	require.Empty(t, eventsForFindingByKind(t, st, res.ID, "finding_verified"))
 
-	runPass(t, svc, resPOC, domain.POCRunModeLabReplica, domain.POCRunResultPass, "run-res-2")
+	r2 := runPass(t, svc, resPOC, domain.POCRunModeLabReplica, domain.POCRunResultPass, "run-res-2")
+	gotRes, err = st.GetFinding(ctx, res.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingStatusCandidate, gotRes.Status, "research_repro raw passes never auto-verify")
+	require.Empty(t, eventsForFindingByKind(t, st, res.ID, "finding_verified"))
+	require.NoError(t, svc.MarkVerifiedFromResearch(ctx, res.ID, []string{r1.ID, r2.ID}, "two matching lab replays"))
 	gotRes, err = st.GetFinding(ctx, res.ID)
 	require.NoError(t, err)
 	require.Equal(t, domain.FindingStatusVerified, gotRes.Status)
-	require.Contains(t, gotRes.VerificationRecordJSON, `"required_lab_replays":2`)
-	require.Contains(t, gotRes.VerificationRecordJSON, `"passing_lab_replays":2`)
 	require.Contains(t, gotRes.VerificationRecordJSON, `"verification_policy":"research_repro"`)
 	gotResPOC, err = st.GetPOC(ctx, resPOC.ID)
 	require.NoError(t, err)
@@ -341,8 +345,16 @@ func TestVerificationMatchingIdentityScopeRejectedAndMultiplePOCs(t *testing.T) 
 	countNew, err := st.CountMatchingLabReplicaPasses(ctx, rp.ID, "script-r", `{"kind":"marker","value":"R2"}`, engA)
 	require.NoError(t, err)
 	require.Equal(t, 1, countNew)
-	// A second pass with the new identity verifies.
-	runPass(t, svcResearch, rp, domain.POCRunModeLabReplica, domain.POCRunResultPass, "run-r-3")
+	// A second pass with the new identity + explicit U5 gate verifies; mixing
+	// the stale identity run is rejected.
+	r3 := runPass(t, svcResearch, rp, domain.POCRunModeLabReplica, domain.POCRunResultPass, "run-r-3")
+	gotRF, err = st.GetFinding(ctx, rf.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingStatusCandidate, gotRF.Status)
+	err = svcResearch.MarkVerifiedFromResearch(ctx, rf.ID, []string{r1.ID, r3.ID}, "mixed stale")
+	require.ErrorIs(t, err, verify.ErrVerificationIncomplete)
+	err = svcResearch.MarkVerifiedFromResearch(ctx, rf.ID, []string{r2.ID, r3.ID}, "new identity")
+	require.NoError(t, err)
 	gotRF, err = st.GetFinding(ctx, rf.ID)
 	require.NoError(t, err)
 	require.Equal(t, domain.FindingStatusVerified, gotRF.Status)

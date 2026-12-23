@@ -17,8 +17,8 @@ import (
 
 // seedResearchPOCRun inserts a poc_runs row directly at the store layer so the
 // finding stays candidate until MarkVerifiedFromResearch runs. RecordPOCRun
-// retains its U1 auto-verify behavior at 2 research passes, which is tested
-// separately in service_test.go.
+// never auto-verifies research_repro findings (even at 2 passes); the explicit
+// research verification gate is required and tested in service_test.go.
 func seedResearchPOCRun(t *testing.T, st *store.Store, poc domain.POC, mode domain.POCRunMode, result domain.POCRunResult, runID string) domain.POCRun {
 	t.Helper()
 	clock := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)

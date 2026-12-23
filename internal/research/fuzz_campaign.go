@@ -448,6 +448,10 @@ func (s *FuzzService) StartCampaign(ctx context.Context, req CampaignRequest) (*
 	if !needApproval && (strings.TrimSpace(req.ApprovalID) != "" || strings.TrimSpace(req.ApprovalHash) != "") {
 		return nil, fmt.Errorf("%w: approval is not required for this action", store.ErrApprovalInvalid)
 	}
+	toolPreapproved := hasToolInvocationApproval(ctx, s.Store, strings.TrimSpace(req.EngagementID), strings.TrimSpace(req.RunID), strings.TrimSpace(req.NodeID))
+	if !toolPreapproved && hasInvalidEngineApprovalMarker(ctx) {
+		return nil, fmt.Errorf("%w: forged or stale engine approval marker", store.ErrApprovalInvalid)
+	}
 	budget := s.clampBudget(req.Budget)
 	payload := fuzzCampaignApprovalPayload{
 		TargetSourceID:    strings.TrimSpace(req.TargetSourceID),
@@ -466,20 +470,26 @@ func (s *FuzzService) StartCampaign(ctx context.Context, req CampaignRequest) (*
 	}
 	plannedID := uuid.NewString()
 	if needApproval {
-		actionReq := ResearchActionRequest{
-			EngagementID: strings.TrimSpace(req.EngagementID),
-			RunID:        strings.TrimSpace(req.RunID), NodeID: strings.TrimSpace(req.NodeID),
-			ActionClass: "fuzz_run", Risk: "medium",
-			Description: "Run " + string(engine) + " fuzz campaign",
-			Payload:     payload, BlastRadiusJSON: string(blastJSON),
-			CleanupPlanJSON: fuzzCleanupPlanJSON,
-		}
-		if _, err := s.Approvals.RequireOrConsume(ctx, actionReq, req.ApprovalID, req.ApprovalHash, "operator", "fuzz_campaign:"+plannedID); err != nil {
-			return nil, err
+		if !toolPreapproved {
+			actionReq := ResearchActionRequest{
+				EngagementID: strings.TrimSpace(req.EngagementID),
+				RunID:        strings.TrimSpace(req.RunID), NodeID: strings.TrimSpace(req.NodeID),
+				ActionClass: "fuzz_run", Risk: "medium",
+				Description: "Run " + string(engine) + " fuzz campaign",
+				Payload:     payload, BlastRadiusJSON: string(blastJSON),
+				CleanupPlanJSON: fuzzCleanupPlanJSON,
+			}
+			if _, err := s.Approvals.RequireOrConsume(ctx, actionReq, req.ApprovalID, req.ApprovalHash, "operator", "fuzz_campaign:"+plannedID); err != nil {
+				return nil, err
+			}
 		}
 	}
-	if err := s.Caps.Consume(ctx, strings.TrimSpace(req.EngagementID), strings.TrimSpace(req.RunID), strings.TrimSpace(req.NodeID), domain.CapMetricActions, 1); err != nil {
-		return nil, err
+	actionConsumed := false
+	if !capsAlreadyReserved(ctx, strings.TrimSpace(req.RunID), strings.TrimSpace(req.NodeID), domain.CapMetricActions) {
+		if err := s.Caps.Consume(ctx, strings.TrimSpace(req.EngagementID), strings.TrimSpace(req.RunID), strings.TrimSpace(req.NodeID), domain.CapMetricActions, 1); err != nil {
+			return nil, err
+		}
+		actionConsumed = true
 	}
 	budgetBytes, err := policy.CanonicalApprovalJSON(budget)
 	if err != nil {
@@ -511,8 +521,10 @@ func (s *FuzzService) StartCampaign(ctx context.Context, req CampaignRequest) (*
 		if _, delErr := s.Store.DB().ExecContext(cleanupCtx, `DELETE FROM fuzz_campaigns WHERE id=?`, plannedID); delErr != nil {
 			compensationErrs = append(compensationErrs, fmt.Errorf("research: rollback fuzz campaign row: %w", delErr))
 		}
-		if releaseErr := s.Store.ReleaseCapCounter(cleanupCtx, campaign.EngagementID, strings.TrimSpace(req.RunID), domain.CapMetricActions, 1, s.nowUTC()); releaseErr != nil {
-			compensationErrs = append(compensationErrs, fmt.Errorf("research: release fuzz campaign actions cap: %w", releaseErr))
+		if actionConsumed {
+			if releaseErr := s.Store.ReleaseCapCounter(cleanupCtx, campaign.EngagementID, strings.TrimSpace(req.RunID), domain.CapMetricActions, 1, s.nowUTC()); releaseErr != nil {
+				compensationErrs = append(compensationErrs, fmt.Errorf("research: release fuzz campaign actions cap: %w", releaseErr))
+			}
 		}
 		return nil, errors.Join(compensationErrs...)
 	}

@@ -351,8 +351,13 @@ func (s *Service) RecordPOCRun(ctx context.Context, run domain.POCRun) (domain.P
 			return fmt.Errorf("verify: encode last_run_json: %w", err)
 		}
 
+		// research_repro findings verify ONLY through the U5
+		// MarkVerifiedFromResearch gate (grounding/minimized/cleanup plus
+		// matching lab_replica passes). Recording a second raw pass here must
+		// not bypass that gate; standard findings keep U1 policy behavior.
 		shouldVerify := created.Result == domain.POCRunResultPass &&
 			created.Mode == domain.POCRunModeLabReplica &&
+			domain.EffectiveVerificationPolicy(finding.VerificationPolicy) != domain.VerificationPolicyResearchRepro &&
 			passing >= required
 
 		if shouldVerify {

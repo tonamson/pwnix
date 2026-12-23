@@ -22,11 +22,12 @@ func listAvailableToolsRolesExpected() []string {
 }
 
 type listAvailableToolsPayload struct {
-	Trust        string            `json:"trust"`
-	EngagementID string            `json:"engagement_id"`
-	Role         string            `json:"role"`
-	Count        int               `json:"count"`
-	Tools        []ToolMatrixEntry `json:"tools"`
+	Trust          string            `json:"trust"`
+	EngagementID   string            `json:"engagement_id"`
+	Role           string            `json:"role"`
+	Count          int               `json:"count"`
+	Tools          []ToolMatrixEntry `json:"tools"`
+	SchemasOmitted bool              `json:"schemas_omitted,omitempty"`
 }
 
 func callListAvailableTools(t *testing.T, h *harness, role, args string) (string, bool) {
@@ -189,7 +190,11 @@ func TestListAvailableToolsExecutionFilteringScopeAndNoSecrets(t *testing.T) {
 		require.True(t, found)
 		require.Equal(t, "manifest", httpFetch.Source)
 		require.True(t, httpFetch.Available)
-		require.True(t, json.Valid(httpFetch.InputSchema))
+		if payload.SchemasOmitted {
+			require.Empty(t, httpFetch.InputSchema, "bounded catalog may omit schemas when the full matrix exceeds the output cap")
+		} else {
+			require.True(t, json.Valid(httpFetch.InputSchema))
+		}
 		require.NotEmpty(t, httpFetch.Roles)
 		gated, found := findCatalogTool(t, payload, "gated_bash")
 		require.True(t, found)
@@ -271,7 +276,7 @@ func TestListAvailableToolsExecutionFilteringScopeAndNoSecrets(t *testing.T) {
 
 	t.Run("reporter and curator get only their own safe read tools", func(t *testing.T) {
 		expected := map[string][]string{
-			agents.RoleReporter: {ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus, ToolChainList, ToolChainGet, researchtools.ToolReportRead, researchtools.ToolCaseRead},
+			agents.RoleReporter: {ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus, ToolChainList, ToolChainGet, researchtools.ToolReportRead, researchtools.ToolCaseRead, researchtools.ToolResearchCandidateReport},
 			agents.RoleCurator:  {ToolListAvailableTools, ToolChainList, ToolChainGet},
 		}
 		for _, role := range []string{agents.RoleReporter, agents.RoleCurator} {

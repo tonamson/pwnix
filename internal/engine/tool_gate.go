@@ -169,6 +169,9 @@ var readOnlyLocalToolAudit = map[string]string{
 	"cleanup_attestation_get":    "local engagement-scoped U3 cleanup/persistence/ATT&CK metadata read; no target/network/side effects",
 	"chain_list":                 "local engagement-scoped U8 finding chain metadata list read; no raw evidence/credentials/network/side effects",
 	"chain_get":                  "local engagement-scoped U8 finding chain detail metadata read; no raw evidence/credentials/network/side effects",
+	"research_patch_search":      "local engagement-scoped imported KB patch metadata search",
+	"research_oast_interactions": "local engagement-scoped redacted OAST interaction metadata read",
+	"research_candidate_report":  "local engagement-scoped candidate report metadata read",
 }
 
 // ReadonlyLocalToolRationale returns the audited rationale for a readonly
@@ -1078,6 +1081,15 @@ func (g *InternalToolGate) applyPolicyAndFinish(ctx context.Context, req Interna
 	}
 
 	if requireApproval && !req.ForceEffectChecks {
+		// An H3 additional-research tool paused for operator approval has
+		// performed no side effect yet; release the worker's pending action
+		// reservation so the approved resume reserves that single action once
+		// instead of charging twice across pending+resume.
+		if g != nil && req.ActionsReserved && g.Store != nil {
+			if _, _, _, _, _, ok := additionalResearchToolGateMeta(req.Spec.Name); ok {
+				_ = g.Store.ReleaseCapCounter(ctx, req.Engagement.ID, req.RunID, domain.CapMetricActions, 1, g.effectiveNow())
+			}
+		}
 		res.Allowed = true
 		res.Decision = GateDecisionRequireApproval
 		res.RequiresApproval = true
@@ -1460,6 +1472,9 @@ func builtinReadonlyToolGateMeta() (GateMode, string, string, string, bool) {
 }
 
 func builtinResearchToolGateMeta(name string) (TargetExtractor, GateMode, string, string, bool) {
+	if extractor, mode, networkMode, capMetric, plannerSelectable, ok := additionalResearchToolGateMeta(name); ok {
+		return extractor, mode, networkMode, capMetric, plannerSelectable
+	}
 	if name == researchtoolsToolExperimentRecord || name == researchtoolsToolHarnessWrite {
 		return NoTargetExtractor(), GateModeGated, "local", domain.CapMetricActions, true
 	}

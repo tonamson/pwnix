@@ -774,107 +774,114 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 		req   ResearchActionRequest
 		hash  string
 	}
-	needs := make([]experimentNeed, 0, 3)
-	addNeed := func(class string) error {
-		req, aerr := ExperimentApprovalRequestForSetupClass(engID, runID, nodeID, hypID, setupJSON, requestedEnv, class)
-		if aerr != nil {
-			return aerr
-		}
-		_, hash, _, herr := buildResearchActionBinding(req)
-		if herr != nil {
-			return herr
-		}
-		needs = append(needs, experimentNeed{class: class, req: req, hash: hash})
-		return nil
-	}
-	if decision.Decision == policy.DecisionStepUp {
-		if err := addNeed("experiment_run"); err != nil {
-			return nil, err
-		}
-	}
-	if destructive {
-		if err := addNeed("destructive"); err != nil {
-			return nil, err
-		}
-	}
-	if requestedEnv == string(domain.EnvironmentProduction) {
-		if err := addNeed("live_verification"); err != nil {
-			return nil, err
-		}
-	}
-
 	type providedApproval struct {
 		class string
 		id    string
 		hash  string
 	}
-	provided := make([]providedApproval, 0, len(req.Approvals)+1)
-	singularID := strings.TrimSpace(req.ApprovalID)
-	singularHash := strings.TrimSpace(req.ApprovalHash)
-	if (singularID == "") != (singularHash == "") {
-		return nil, fmt.Errorf("%w: approval_id and approval_hash must be provided together", store.ErrApprovalInvalid)
+	needs := make([]experimentNeed, 0, 3)
+	matched := make(map[int]providedApproval, 3)
+	toolPreapproved := hasToolInvocationApproval(ctx, s.Store, engID, runID, nodeID)
+	if !toolPreapproved && hasInvalidEngineApprovalMarker(ctx) {
+		return nil, fmt.Errorf("%w: forged or stale engine approval marker", store.ErrApprovalInvalid)
 	}
-	if singularID != "" || singularHash != "" {
-		provided = append(provided, providedApproval{id: singularID, hash: singularHash})
-	}
-	for _, ap := range req.Approvals {
-		id := strings.TrimSpace(ap.ApprovalID)
-		hash := strings.TrimSpace(ap.ApprovalHash)
-		if id == "" || hash == "" {
+	if !toolPreapproved {
+		addNeed := func(class string) error {
+			req, aerr := ExperimentApprovalRequestForSetupClass(engID, runID, nodeID, hypID, setupJSON, requestedEnv, class)
+			if aerr != nil {
+				return aerr
+			}
+			_, hash, _, herr := buildResearchActionBinding(req)
+			if herr != nil {
+				return herr
+			}
+			needs = append(needs, experimentNeed{class: class, req: req, hash: hash})
+			return nil
+		}
+		if decision.Decision == policy.DecisionStepUp {
+			if err := addNeed("experiment_run"); err != nil {
+				return nil, err
+			}
+		}
+		if destructive {
+			if err := addNeed("destructive"); err != nil {
+				return nil, err
+			}
+		}
+		if requestedEnv == string(domain.EnvironmentProduction) {
+			if err := addNeed("live_verification"); err != nil {
+				return nil, err
+			}
+		}
+
+		provided := make([]providedApproval, 0, len(req.Approvals)+1)
+		singularID := strings.TrimSpace(req.ApprovalID)
+		singularHash := strings.TrimSpace(req.ApprovalHash)
+		if (singularID == "") != (singularHash == "") {
 			return nil, fmt.Errorf("%w: approval_id and approval_hash must be provided together", store.ErrApprovalInvalid)
 		}
-		provided = append(provided, providedApproval{class: strings.ToLower(strings.TrimSpace(ap.ActionClass)), id: id, hash: hash})
-	}
-	matched := make(map[int]providedApproval, len(needs))
-	if len(provided) > 0 && len(needs) == 0 {
-		return nil, fmt.Errorf("%w: approval is not required for this action", store.ErrApprovalInvalid)
-	}
-	for _, cred := range provided {
-		idx := -1
+		if singularID != "" || singularHash != "" {
+			provided = append(provided, providedApproval{id: singularID, hash: singularHash})
+		}
+		for _, ap := range req.Approvals {
+			id := strings.TrimSpace(ap.ApprovalID)
+			hash := strings.TrimSpace(ap.ApprovalHash)
+			if id == "" || hash == "" {
+				return nil, fmt.Errorf("%w: approval_id and approval_hash must be provided together", store.ErrApprovalInvalid)
+			}
+			provided = append(provided, providedApproval{class: strings.ToLower(strings.TrimSpace(ap.ActionClass)), id: id, hash: hash})
+		}
+		matched = make(map[int]providedApproval, len(needs))
+		if len(provided) > 0 && len(needs) == 0 {
+			return nil, fmt.Errorf("%w: approval is not required for this action", store.ErrApprovalInvalid)
+		}
+		for _, cred := range provided {
+			idx := -1
+			for i := range needs {
+				if subtle.ConstantTimeCompare([]byte(cred.hash), []byte(needs[i].hash)) == 1 {
+					idx = i
+					break
+				}
+			}
+			if idx < 0 {
+				return nil, fmt.Errorf("%w: approval hash does not match any required experiment action", store.ErrApprovalHashMismatch)
+			}
+			if cred.class != "" && cred.class != needs[idx].class {
+				return nil, fmt.Errorf("%w: approval action class mismatch", store.ErrApprovalHashMismatch)
+			}
+			if _, dup := matched[idx]; dup {
+				return nil, fmt.Errorf("%w: duplicate approval for class %s", store.ErrApprovalInvalid, needs[idx].class)
+			}
+			matched[idx] = cred
+		}
+		for i, cred := range matched {
+			if err := s.Approvals.Validate(ctx, needs[i].req, cred.id, cred.hash); err != nil {
+				return nil, err
+			}
+		}
+		missing := make([]int, 0, len(needs))
 		for i := range needs {
-			if subtle.ConstantTimeCompare([]byte(cred.hash), []byte(needs[i].hash)) == 1 {
-				idx = i
-				break
+			if _, ok := matched[i]; !ok {
+				missing = append(missing, i)
 			}
 		}
-		if idx < 0 {
-			return nil, fmt.Errorf("%w: approval hash does not match any required experiment action", store.ErrApprovalHashMismatch)
-		}
-		if cred.class != "" && cred.class != needs[idx].class {
-			return nil, fmt.Errorf("%w: approval action class mismatch", store.ErrApprovalHashMismatch)
-		}
-		if _, dup := matched[idx]; dup {
-			return nil, fmt.Errorf("%w: duplicate approval for class %s", store.ErrApprovalInvalid, needs[idx].class)
-		}
-		matched[idx] = cred
-	}
-	for i, cred := range matched {
-		if err := s.Approvals.Validate(ctx, needs[i].req, cred.id, cred.hash); err != nil {
-			return nil, err
-		}
-	}
-	missing := make([]int, 0, len(needs))
-	for i := range needs {
-		if _, ok := matched[i]; !ok {
-			missing = append(missing, i)
-		}
-	}
-	if len(missing) > 0 {
-		requiredClasses := make([]string, 0, len(missing))
-		requiredApprovals := make([]RequiredApproval, 0, len(missing))
-		for _, idx := range missing {
-			pending, perr := ensurePendingResearchApproval(ctx, s.Store, s.Approvals, needs[idx].req, needs[idx].hash, now)
-			if perr != nil {
-				return nil, perr
+		if len(missing) > 0 {
+			requiredClasses := make([]string, 0, len(missing))
+			requiredApprovals := make([]RequiredApproval, 0, len(missing))
+			for _, idx := range missing {
+				pending, perr := ensurePendingResearchApproval(ctx, s.Store, s.Approvals, needs[idx].req, needs[idx].hash, now)
+				if perr != nil {
+					return nil, perr
+				}
+				requiredClasses = append(requiredClasses, needs[idx].class)
+				requiredApprovals = append(requiredApprovals, RequiredApproval{
+					ActionClass: needs[idx].class, ApprovalID: pending.ID, ApprovalHash: pending.InvocationHash,
+				})
 			}
-			requiredClasses = append(requiredClasses, needs[idx].class)
-			requiredApprovals = append(requiredApprovals, RequiredApproval{
-				ActionClass: needs[idx].class, ApprovalID: pending.ID, ApprovalHash: pending.InvocationHash,
-			})
-		}
-		return nil, &StepUpRequiredError{
-			ApprovalID: requiredApprovals[0].ApprovalID, ApprovalHash: requiredApprovals[0].ApprovalHash,
-			RequiredClasses: requiredClasses, RequiredApprovals: requiredApprovals,
+			return nil, &StepUpRequiredError{
+				ApprovalID: requiredApprovals[0].ApprovalID, ApprovalHash: requiredApprovals[0].ApprovalHash,
+				RequiredClasses: requiredClasses, RequiredApprovals: requiredApprovals,
+			}
 		}
 	}
 
@@ -904,8 +911,21 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 		return nil, err
 	}
 	defer cancel()
-	if err := s.Caps.Consume(workCtx, engID, runID, nodeID, domain.CapMetricActions, 1); err != nil {
-		return nil, err
+	actionConsumed := false
+	if !capsAlreadyReserved(workCtx, runID, nodeID, domain.CapMetricActions) {
+		if err := s.Caps.Consume(workCtx, engID, runID, nodeID, domain.CapMetricActions, 1); err != nil {
+			return nil, err
+		}
+		actionConsumed = true
+	}
+	releaseAction := func() {
+		if !actionConsumed {
+			return
+		}
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = s.Store.ReleaseCapCounter(cleanupCtx, engID, runID, domain.CapMetricActions, 1, now)
+		cleanupCancel()
+		actionConsumed = false
 	}
 	// Revalidate every approval immediately before sequential consumption so a
 	// concurrent consume/decision change fails before burning this request's
@@ -913,18 +933,14 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 	for i := range needs {
 		cred := matched[i]
 		if err := s.Approvals.Validate(ctx, needs[i].req, cred.id, cred.hash); err != nil {
-			cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_ = s.Store.ReleaseCapCounter(cleanupCtx, engID, runID, domain.CapMetricActions, 1, now)
-			cleanupCancel()
+			releaseAction()
 			return nil, err
 		}
 	}
 	for i := range needs {
 		cred := matched[i]
 		if _, err := s.Approvals.RequireOrConsume(ctx, needs[i].req, cred.id, cred.hash, "operator", "experiment:"+plannedID); err != nil {
-			cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_ = s.Store.ReleaseCapCounter(cleanupCtx, engID, runID, domain.CapMetricActions, 1, now)
-			cleanupCancel()
+			releaseAction()
 			return nil, err
 		}
 	}
@@ -934,9 +950,7 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 		Status: domain.ExperimentStatusPending, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.Store.CreateExperiment(workCtx, exp); err != nil {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		_ = s.Store.ReleaseCapCounter(cleanupCtx, engID, runID, domain.CapMetricActions, 1, now)
-		cleanupCancel()
+		releaseAction()
 		return nil, err
 	}
 	markerContent, _ := json.Marshal(map[string]any{
@@ -951,7 +965,7 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 		ArtifactRefsJSON: "[]", CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.Store.CreateCaseItem(workCtx, marker); err != nil {
-		s.rollbackExperimentStart(ctx, plannedID, engID, runID, "", now)
+		s.rollbackExperimentStart(ctx, plannedID, engID, runID, "", now, actionConsumed)
 		return nil, err
 	}
 	link := domain.CaseLink{
@@ -959,7 +973,7 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 		Kind: domain.CaseLinkHypothesisExperiment, CreatedAt: now,
 	}
 	if err := s.Store.CreateCaseLink(workCtx, link); err != nil {
-		s.rollbackExperimentStart(ctx, plannedID, engID, runID, link.ID, now)
+		s.rollbackExperimentStart(ctx, plannedID, engID, runID, link.ID, now, actionConsumed)
 		return nil, err
 	}
 	payload := experimentStartedPayload{
@@ -967,13 +981,13 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 		HypothesisID: hypID, Status: string(domain.ExperimentStatusPending),
 	}
 	if err := s.appendHypothesisEvent(workCtx, hypothesisEventStarted, engID, runID, nodeID, payload); err != nil {
-		s.rollbackExperimentStart(ctx, plannedID, engID, runID, link.ID, now)
+		s.rollbackExperimentStart(ctx, plannedID, engID, runID, link.ID, now, actionConsumed)
 		return nil, err
 	}
 	return &exp, nil
 }
 
-func (s *HypothesisService) rollbackExperimentStart(ctx context.Context, expID, engID, runID, linkID string, now time.Time) {
+func (s *HypothesisService) rollbackExperimentStart(ctx context.Context, expID, engID, runID, linkID string, now time.Time, releaseAction bool) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if linkID != "" {
@@ -981,7 +995,9 @@ func (s *HypothesisService) rollbackExperimentStart(ctx context.Context, expID, 
 	}
 	_, _ = s.Store.DB().ExecContext(cleanupCtx, `DELETE FROM case_items WHERE id=?`, expID)
 	_, _ = s.Store.DB().ExecContext(cleanupCtx, `DELETE FROM experiments WHERE id=?`, expID)
-	_ = s.Store.ReleaseCapCounter(cleanupCtx, engID, runID, domain.CapMetricActions, 1, now)
+	if releaseAction {
+		_ = s.Store.ReleaseCapCounter(cleanupCtx, engID, runID, domain.CapMetricActions, 1, now)
+	}
 }
 
 func getExperimentByID(ctx context.Context, st *store.Store, id string) (*domain.Experiment, error) {

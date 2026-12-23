@@ -852,7 +852,13 @@ func TestActionRegistryRealExistingRegistryParity(t *testing.T) {
 		require.Equal(t, spec.NetworkMode, entry.NetworkMode)
 		require.Equal(t, spec.ActionClass, entry.ActionClass)
 		require.False(t, entry.OperatorOnly)
-		require.True(t, entry.PlannerSelectable, spec.Name)
+		require.Equal(t, plannerSelectableFor(spec.AllowedRoles, normalizeRisk(spec.Risk), spec.ApprovalClass, false), entry.PlannerSelectable, spec.Name)
+		require.Equal(t, spec.Risk != "low" && spec.Risk != "medium", entry.RequiresApproval, spec.Name)
+		if spec.Name == researchtools.ToolResearchVerifySubmit {
+			require.Equal(t, string(domain.ApprovalKindPocReplay), entry.ApprovalKind, spec.Name)
+		} else {
+			require.Equal(t, string(domain.ApprovalKindToolInvocation), entry.ApprovalKind, spec.Name)
+		}
 	}
 
 	// U3 service adapter parity with services.BuiltinRegistry actions.
