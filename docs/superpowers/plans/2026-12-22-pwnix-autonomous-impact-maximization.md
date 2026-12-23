@@ -1,6 +1,6 @@
 # Pwnix Autonomous Maximum-Damage Impact Goal Addendum
 
-> **Status: IN PROGRESS — A1–A3 DONE & reviewer APPROVED/verified; original plan REVIEWED & APPROVED (round 2, session `ses_d651b6bebffebrlwnAd79P3xkp`, commit `f247548`) — addendum beyond the 299-task baseline (A1–A8 = 8 tasks, 3 done / 5 remaining (A1 `2929f17`, A2 `aaee30a`, A3 `27fe7a3`); combined with H1–H10: 317 tasks / 194 done / 123 remaining). Execute after U8 Tasks 1–9 and H1–H10 (tool-call coverage), before U6/Production Hardening (see §2); A1 may start once the U8 Task 6 `internal/chaingraph` contract lands; A3 additionally depends on H5 ToolMatrix/H1.**
+> **Status: IN PROGRESS — A1, A2, A3, A5 DONE & reviewer APPROVED/verified; A4 fixes in progress; original plan REVIEWED & APPROVED (round 2, session `ses_d651b6bebffebrlwnAd79P3xkp`, commit `f247548`) — addendum beyond the 299-task baseline (A1–A8 = 8 tasks, 4 done / 4 remaining (A1 `2929f17`, A2 `aaee30a`, A3 `27fe7a3`, A5 `5e8f794`); combined with H1–H10: 317 tasks / 195 done / 122 remaining). Execute after U8 Tasks 1–9 and H1–H10 (tool-call coverage), before U6/Production Hardening (see §2); A1 may start once the U8 Task 6 `internal/chaingraph` contract lands; A3 additionally depends on H5 ToolMatrix/H1.**
 >
 > **Constraint:** authorized pentest/red-team harness only. "Maximum damage" means maximum **verified, evidenced impact** inside an authorized engagement/lab with rollback/cleanup and audit — never uncontrolled destructive behavior, never out-of-scope targets. ARTEX is AGPL-3.0: no copied code/deps/schemas/tests. Do not duplicate existing V3/V4/V5/U8 tables, types, graphs, verification state machines, or migration files. Never edit applied migrations; only one agent allocates a migration number at a time.
 
@@ -23,7 +23,7 @@ Evolve Pwnix from an impact-proof harness into an **autonomous maximum-impact ac
 
 - **Execution order:** `... U5 → U8 (1–9) → H1–H10 → A1–A8 → U6 → Production Hardening ...`. A1 depends on U8 Task 6 (`internal/chaingraph` graph build/traversal contract); A2 depends on A1 + V3/V4/V5 contracts; A3 depends on A2 + H1 filtered catalog + H5 ToolMatrix (fields aligned: OperatorOnly/PlannerSelectable/roles/schema/approval) + existing registries; A4–A6 depend on A1–A3 + H6 result/gate protocol + U5 Task 11 verification policy + U8 Task 5 chain verification + V5 impactproof; A7 depends on A4–A6 + lab fixtures; A8 after A7.
 - A2–A3 may run in parallel with late U8 tasks only if they reuse the fixed U8 Task 6 `chaingraph` types and do not edit `internal/chaingraph` concurrently with U8; merge order is stable (U8 first, then addendum).
-- Addendum tasks are tracked **outside** the 299-task baseline (combined with H1–H10 counts: 317/194/123); never inflate existing plan counts.
+- Addendum tasks are tracked **outside** the 299-task baseline (combined with H1–H10 counts: 317/195/122); never inflate existing plan counts.
 
 ### U6/Production Hardening handoff checklist (must be implemented in A8 + verified by U6/PH)
 
@@ -158,6 +158,9 @@ func (p *Planner) Stop(ctx context.Context, campaignID, reason string) error
 
 ### Task A5: Evaluation-only claim/evidence verifier (no fake bugs)
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged `main` `5e8f794` (branch `task/a5-impact-verify`: `9cacd4c`+`56f5dc3`, rebased on `001c0b4`; reviewer `ses_d5f9e4bf3ffeuFb304QjZIFD0s` blockers fixed: top-level TargetRef always cross-checked structured tool result, all substring/cross-product fallbacks removed with same-object file/line, balance/amount numeric decimal + recognized stored numeric fields, Redactor required/ID sanitized, proof evidence retention/scope, dedupe pipe reject; targeted/package/build/full gate pass). Evaluation-only `Evaluate`/`DedupeKey`, real evidence hash/scope/tamper/purged/expired checks, tool-result crosscheck, V5 stored proof consume no re-verify, delegated verify, no verified writes; no migration/context/ARTEX changes.**
+
+
 **Files:** Create `internal/impactverify/{claim.go,crosscheck.go,dedupe.go,errors.go,verify_test.go}`.
 
 **Interfaces:**
@@ -202,7 +205,7 @@ func DedupeKey(engagementID, target, class, location, normalizedEvidenceHash str
 
 ## 7. Counts / tracking
 
-- Addendum A1–A8: 8 tasks outside 299 baseline (3 done / 5 remaining; A1 `2929f17`, A2 `aaee30a`, A3 `27fe7a3`).
-- Combined tracked progress (with H1–H10): 317 tasks / 194 done / 123 remaining; A1 `2929f17`, A2 `aaee30a`, A3 `27fe7a3`.
+- Addendum A1–A8: 8 tasks outside 299 baseline (4 done / 4 remaining; A1 `2929f17`, A2 `aaee30a`, A3 `27fe7a3`, A5 `5e8f794`).
+- Combined tracked progress (with H1–H10): 317 tasks / 195 done / 122 remaining; A1 `2929f17`, A2 `aaee30a`, A3 `27fe7a3`.
 - ARTEX Priority 2 (6 tasks) tracked separately; Priority 3 Landlock optional/deferred.
 - Update counts only after independent review + gates + merge; never fake pass.
