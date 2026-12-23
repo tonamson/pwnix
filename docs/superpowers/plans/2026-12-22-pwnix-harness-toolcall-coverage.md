@@ -1,6 +1,6 @@
 # Pwnix Harness Tool-Call Coverage & Control Addendum
 
-> **Status: IN PROGRESS — H1, H2, H4, H5, H6, H8 DONE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 6 done / 4 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 200 done / 117 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
+> **Status: IN PROGRESS — H1, H2, H4, H5, H6, H7, H8 DONE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 7 done / 3 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 201 done / 116 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
 >
 > **Constraint:** authorized pentest/red-team harness only. All tool calls flow through existing policy/scope/approval/caps/rate/L3/ATEC/redaction/cleanup invariants; no secrets in schemas/results/events/traces; no ARTEX code/deps. Never duplicate existing registries/routes/tables/types (`toolcatalog`, M6 `InternalToolSpec`, existing `/api/v1/tools`, GA `list_tools`, U3/U4/U5/U8/V4/V5 surfaces); extend/adapt them. Never edit applied migrations; one allocator at a time; no migration by default (explicit approval if a durable field/table is proven necessary).
 
@@ -161,6 +161,9 @@ type ApprovalGrant struct { ApprovalID, ApprovalHash, Kind, RunID, NodeID string
 
 ### Task H7: Tool-result artifact/evidence provenance
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged `main` `ee4e68d` (branch `task/h7-tool-provenance`: `97aadae`+fix `0a93add`, rebased on `938a332`; reviewer `ses_d5e462a56ffe3CJdB87HL22G2Z` blockers fixed: ProvenanceArtifactID mandatory + VerifyToolResultProvenance + stored terminal ToolInvocation match, run engagement/finding.RunID ownership validation, record fail-closed missing artifact safe hint, purge/custody checks, secret-shaped identifiers rejected). Structured ToolResultProvenance artifact JSON (`RunID/NodeID/ToolName/InvocationID/CanonicalArgsHash/ExitCode/SHA256`), legacy manifest `tool:<name>`/`tool:<name>:out:<file>` strings unchanged, evidence linker sealed ATEC target/hash/class/foreign reject, no P1 misuse; targeted/packages/build/full gate pass; context tar unchanged; no migration/ARTEX changes.**
+
+
 **Files:** Create `internal/engine/tool_result_provenance.go`, tests `tool_result_provenance_test.go`; integrate `internal/artifacts`, `internal/domain/invocation.go` existing fields, `internal/evidence`; no new `internal/tools` package.
 
 - **Preserve existing manifest artifact provenance contract:** existing manifest output artifacts MUST keep exact provenance strings `tool:<toolName>` and `tool:<toolName>:out:<file>` (existing tests/consumers in `internal/toolexec`/`internal/engine` unchanged). Structured `ToolResultProvenance` (`RunID/NodeID/ToolName/InvocationID/CanonicalArgsHash/ExitCode/SHA256`) is written to a dedicated result/provenance artifact (e.g. `tool-result-provenance` artifact linked by artifact ID) and/or existing `domain.ToolInvocation` fields; internal-tool results may store structured JSON provenance only where no existing contract exists; shared writer links provenance artifact/ref without replacing manifest `tool:` strings. No migration by default; tests assert legacy `tool:` provenance strings/tests/report consumers unchanged, provenance artifact round-trip, tamper/missing hash fail closed, no raw secrets in artifacts/DB/events, findings/evidence link sealed artifact/evidence hashes via existing `evidence.Service` ATEC (P1 traffic binding is request/response-specific, not generic); raw target evidence only scoped ATEC; operator-class secrets never.
@@ -191,6 +194,6 @@ type ApprovalGrant struct { ApprovalID, ApprovalHash, Kind, RunID, NodeID string
 
 ## 5. Counts / tracking
 
-- H1–H10 = 10 tasks outside 299 baseline (6 done / 4 remaining; H1 `3e03eec`, H2 `711295e`, H4 `8de69d4`, H5 `463b4e4`, H6 `3788360`, H8 `2fd8c27`).
-- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 200 done / 117 remaining** (ARTEX P2 6 tasks separate; P3 optional).
+- H1–H10 = 10 tasks outside 299 baseline (7 done / 3 remaining; H1 `3e03eec`, H2 `711295e`, H4 `8de69d4`, H5 `463b4e4`, H6 `3788360`, H7 `ee4e68d`, H8 `2fd8c27`).
+- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 201 done / 116 remaining** (ARTEX P2 6 tasks separate; P3 optional).
 - Execution order: `... U5 → U8 (1–9) → H1–H10 → A1–A8 → U6 → Production Hardening ...`; A3 depends on H5; A1 may start once U8 Task 6 `internal/chaingraph` contract lands.
