@@ -5176,6 +5176,25 @@
     "replicaTtlLabel": "TTL phút",
     "trustCurated": "Đã tuyển chọn",
     "policyStandard": "Tiêu chuẩn",
-    "policyResearchRepro": "Tái lập nghiên cứu"
+    "policyResearchRepro": "Tái lập nghiên cứu",
+    "stepUpCredentialHint": "Phê duyệt yêu cầu trong mục Phê duyệt, sau đó xác nhận đúng approval_id và approval_hash tại đây rồi thử lại. Đây là mã phê duyệt, không phải token API của người vận hành.",
+    "retryWithApproval": "Thử lại với thông tin phê duyệt",
+    "clearApproval": "Xoá phê duyệt",
+    "compareBodyNormalize": "Chuẩn hoá body",
+    "compareBodyHash": "Băm body",
+    "compareBodyJson": "Cấu trúc JSON",
+    "compareBodyText": "Văn bản chuẩn hoá",
+    "sourceEdgesCount": "Liên kết",
+    "buildUnavailableButton": "Build không khả dụng",
+    "patchImportLicenseNote": "Ghi chú giấy phép",
+    "statusPending": "Đang chờ duyệt",
+    "statusStarting": "Đang khởi động",
+    "statusStopping": "Đang dừng",
+    "statusStopped": "Đã dừng",
+    "statusCreating": "Đang tạo",
+    "statusNew": "Mới",
+    "statusDuplicate": "Trùng lặp",
+    "statusBudgetExceeded": "Vượt ngân sách",
+    "statusUnavailable": "Không khả dụng"
   }
 }

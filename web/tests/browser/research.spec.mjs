@@ -308,6 +308,42 @@ test.describe('V2 U5 research UI', () => {
     page.on('pageerror', (err) => errors.push(`pageerror: ${err.message}`));
 
     const uploads = [];
+    const approved = new Set();
+    const payloads = {
+      staticScans: [],
+      variants: [],
+      verifications: [],
+      experiments: [],
+      replicas: [],
+      campaigns: [],
+      oast: [],
+    };
+    const stepUp = (approvalId, approvalHash, requiredClasses, reason) => ({
+      error: 'step_up_required',
+      approval_id: approvalId,
+      approval_hash: approvalHash,
+      approval_kind: 'research_action',
+      required_classes: requiredClasses,
+      reason,
+    });
+    const requireApproval = (body, approvalId, approvalHash) =>
+      approved.has(approvalId) &&
+      body &&
+      body.approval_id === approvalId &&
+      body.approval_hash === approvalHash;
+    const approveStepUp = async (approvalId) => {
+      await page.evaluate(async (id) => {
+        const response = await fetch(`/api/v1/approvals/${id}/approve`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: 'Bearer browser-research-operator-token',
+          },
+          body: '{}',
+        });
+        if (!response.ok) throw new Error(`approve failed ${response.status}`);
+      }, approvalId);
+    };
     await page.route('**/api/v1/**', async (route) => {
       const request = route.request();
       const url = new URL(request.url());
@@ -349,13 +385,33 @@ test.describe('V2 U5 research UI', () => {
       if (pathname === '/api/v1/sources/src-1/search' && method === 'GET') {
         return json(route, {data: [{source_file_id: 'file-1', path: 'src/server.go', snippet: 'SAFECONTENT-UI', score: 1}]});
       }
-      if (pathname === '/api/v1/sources/src-1/static-scan' && method === 'POST') return json(route, {job_id: 'job-scan-1'}, 202);
+      if (pathname === '/api/v1/sources/src-1/static-scan' && method === 'POST') {
+        const body = request.postDataJSON() || {};
+        payloads.staticScans.push(body);
+        if (!requireApproval(body, 'appr-scan-1', 'hash-scan-1-abcdef0123456789')) {
+          return json(
+            route,
+            stepUp('appr-scan-1', 'hash-scan-1-abcdef0123456789', ['static_scan'], 'static scan approval required'),
+            409,
+          );
+        }
+        return json(route, {job_id: 'job-scan-1'}, 202);
+      }
       if (pathname === '/api/v1/sources/src-1/build' && method === 'POST') {
         return json(route, {error: 'tool_unavailable', message: 'build disabled'}, 409);
       }
       if (pathname === '/api/v1/research/patches' && method === 'GET') return json(route, {data: [PATCH]});
       if (pathname === '/api/v1/research/patches/refresh' && method === 'POST') return json(route, {job_id: 'job-refresh-1'}, 202);
       if (pathname === '/api/v1/sources/src-1/patch-variants' && method === 'POST') {
+        const body = request.postDataJSON() || {};
+        payloads.variants.push(body);
+        if (!requireApproval(body, 'appr-variant-1', 'hash-variant-1-abcdef0123456789')) {
+          return json(
+            route,
+            stepUp('appr-variant-1', 'hash-variant-1-abcdef0123456789', ['source_patch_variant'], 'variant approval required'),
+            409,
+          );
+        }
         return json(route, {
           patch_id: 'patch-1',
           cve_id: 'CVE-2022-46175',
@@ -378,15 +434,60 @@ test.describe('V2 U5 research UI', () => {
         return json(route, {schema_version: 'u5-cve-candidate-v1', status: 'candidate_not_submitted', root_cause: 'unbounded copy'});
       }
       if (pathname === '/api/v1/research/findings/finding-1/cve-candidate' && method === 'POST') return json(route, {finding_id: 'finding-1', job_id: 'job-cve-1'}, 202);
+      if (pathname === '/api/v1/research/findings/finding-1/verify' && method === 'POST') {
+        const body = request.postDataJSON() || {};
+        payloads.verifications.push(body);
+        if (!requireApproval(body, 'appr-verify-1', 'hash-verify-1-abcdef0123456789')) {
+          return json(
+            route,
+            stepUp('appr-verify-1', 'hash-verify-1-abcdef0123456789', ['live_verification'], 'verification approval required'),
+            409,
+          );
+        }
+        return json(route, {finding_id: 'finding-1', job_id: 'job-verify-1', mode: body.mode || 'lab_replica'}, 202);
+      }
       if (pathname === '/api/v1/research/experiments' && method === 'GET') {
         return json(route, {data: [{id: 'exp-1', run_id: 'run-1', node_id: 'node-exp', hypothesis_id: 'hyp-1', setup_json: '{"environment":"lab"}', result_json: '{}', evidence_ids_json: '[]', status: 'pending', created_at: NOW, updated_at: NOW}]});
       }
       if (pathname === '/api/v1/research/experiments' && method === 'POST') {
-        return json(route, {error: 'step_up_required', approval_id: 'appr-exp-1', approval_hash: 'hash-exp-1-abcdef0123456789', approval_kind: 'research_action', required_classes: ['experiment_run'], reason: 'step-up approval required', required_approvals: [{action_class: 'experiment_run', approval_id: 'appr-exp-1', approval_hash: 'hash-exp-1-abcdef0123456789'}]}, 409);
+        const body = request.postDataJSON() || {};
+        payloads.experiments.push(body);
+        if (!requireApproval(body, 'appr-exp-1', 'hash-exp-1-abcdef0123456789')) {
+          return json(
+            route,
+            {
+              ...stepUp('appr-exp-1', 'hash-exp-1-abcdef0123456789', ['experiment_run'], 'step-up approval required'),
+              required_approvals: [{action_class: 'experiment_run', approval_id: 'appr-exp-1', approval_hash: 'hash-exp-1-abcdef0123456789'}],
+            },
+            409,
+          );
+        }
+        return json(route, {experiment_id: 'exp-1', id: 'exp-1', job_id: 'job-exp-1', status: 'queued'}, 202);
+      }
+      if (pathname === '/api/v1/research/replicas' && method === 'POST') {
+        const body = request.postDataJSON() || {};
+        payloads.replicas.push(body);
+        if (!requireApproval(body, 'appr-replica-1', 'hash-replica-1-abcdef0123456789')) {
+          return json(
+            route,
+            stepUp('appr-replica-1', 'hash-replica-1-abcdef0123456789', ['experiment_run'], 'replica approval required'),
+            409,
+          );
+        }
+        return json(route, {replica_id: 'rep-1', id: 'rep-1', job_id: 'job-rep-1', status: 'creating'}, 202);
       }
       if (pathname === '/api/v1/fuzz-campaigns' && method === 'GET') return json(route, {data: [CAMPAIGN]});
       if (pathname === '/api/v1/fuzz-campaigns' && method === 'POST') {
-        return json(route, {error: 'step_up_required', approval_id: 'appr-fuzz-1', approval_hash: 'hash-fuzz-1-abcdef0123456789', required_classes: ['fuzz_run'], reason: 'fuzz approval required'}, 409);
+        const body = request.postDataJSON() || {};
+        payloads.campaigns.push(body);
+        if (!requireApproval(body, 'appr-fuzz-1', 'hash-fuzz-1-abcdef0123456789')) {
+          return json(
+            route,
+            stepUp('appr-fuzz-1', 'hash-fuzz-1-abcdef0123456789', ['fuzz_run'], 'fuzz approval required'),
+            409,
+          );
+        }
+        return json(route, {campaign_id: 'camp-1', job_id: 'job-fuzz-1'}, 202);
       }
       if (pathname === '/api/v1/fuzz-crashes' && method === 'GET') return json(route, {data: [CRASH]});
       if (pathname === '/api/v1/fuzz-crashes/crash-1/minimize' && method === 'POST') return json(route, {job_id: 'job-min-1'}, 202);
@@ -398,13 +499,47 @@ test.describe('V2 U5 research UI', () => {
       }
       if (pathname === '/api/v1/research/oast/sessions' && method === 'GET') return json(route, {data: [OAST_SESSION]});
       if (pathname === '/api/v1/research/oast/sessions' && method === 'POST') {
-        return json(route, {error: 'step_up_required', approval_id: 'appr-oast-1', approval_hash: 'hash-oast-1-abcdef0123456789', required_classes: ['c2_listener'], reason: 'oast listener approval required'}, 409);
+        const body = request.postDataJSON() || {};
+        payloads.oast.push(body);
+        if (!requireApproval(body, 'appr-oast-1', 'hash-oast-1-abcdef0123456789')) {
+          return json(
+            route,
+            stepUp('appr-oast-1', 'hash-oast-1-abcdef0123456789', ['c2_listener'], 'oast listener approval required'),
+            409,
+          );
+        }
+        return json(route, {session_id: 'oast-created-1', id: 'oast-created-1', status: 'starting', job_id: 'job-oast-1'}, 202);
       }
       if (pathname === '/api/v1/research/oast/sessions/oast-1/interactions' && method === 'GET') return json(route, {data: [OAST_INTERACTION]});
       if (pathname === '/api/v1/research/oast/sessions/oast-1/poll' && method === 'POST') return json(route, {session_id: 'oast-1', job_id: 'job-oast-poll'}, 202);
       if (pathname === '/api/v1/research/oast/sessions/oast-1/stop' && method === 'POST') return json(route, {session_id: 'oast-1', job_id: 'job-oast-stop'}, 202);
       if (pathname === '/api/v1/logs/events' && method === 'GET') {
-        return json(route, {data: [{seq: 10, kind: 'research_benchmark', ts: NOW, actor_type: 'system', actor_id: 'research_benchmark', node_id: '', payload_json: JSON.stringify(BENCHMARK_METRICS)}], verify: {ok: true}});
+        const data = Array.from({length: 12}, (_, index) => {
+          const newest = index === 11;
+          const metrics = {
+            ...BENCHMARK_METRICS,
+            fixture: newest ? 'mini-go' : `old-${index}`,
+            status: newest ? 'skipped' : 'failed',
+            skip_reason: newest ? 'no_lab_targets' : '',
+            operator_deviation: newest ? 'operator approved lab unavailable' : '',
+            tokens_used: newest ? 321 : 987654 + index,
+          };
+          return {
+            seq: 10 + index,
+            kind: 'research_benchmark',
+            ts: NOW,
+            actor_type: 'system',
+            actor_id: 'research_benchmark',
+            node_id: '',
+            payload_json: JSON.stringify(metrics),
+          };
+        });
+        return json(route, {data, verify: {ok: true}});
+      }
+      if (pathname.startsWith('/api/v1/approvals/') && pathname.endsWith('/approve') && method === 'POST') {
+        const approvalId = pathname.split('/')[4];
+        approved.add(approvalId);
+        return json(route, {id: approvalId, status: 'approved'});
       }
       if (pathname === '/api/v1/approvals' && method === 'GET') return json(route, {data: []});
       return json(route, {data: []});
@@ -428,11 +563,25 @@ test.describe('V2 U5 research UI', () => {
     const pre = page.locator('pre');
     await expect(pre.first()).toContainText('<img src=x onerror="window.__researchXss=1"> SAFECONTENT-UI');
     expect(await page.evaluate(() => window.__researchXss)).toBeUndefined();
-    // Static scan + build unavailable states.
+    // Step-up approval for static scan, then build unavailable state.
     await page.getByRole('button', {name: 'Run static scan'}).click();
+    await expect(page.getByText('Step-up approval required', {exact: true})).toBeVisible();
+    await expect(page.locator('#research-source-step-up-approval-id')).toHaveValue('appr-scan-1');
+    await approveStepUp('appr-scan-1');
+    await page.getByRole('button', {name: 'Retry with approved credentials'}).click();
     await expect(page.getByText('Static scan job queued.')).toBeVisible();
+    expect(payloads.staticScans).toHaveLength(2);
+    expect(payloads.staticScans[0]).not.toHaveProperty('approval_id');
+    expect(payloads.staticScans[1]).toMatchObject({
+      analyzer: 'builtin',
+      create_hypotheses: true,
+      approval_id: 'appr-scan-1',
+      approval_hash: 'hash-scan-1-abcdef0123456789',
+    });
+    await expect(page.locator('#research-source-step-up-approval-id')).toHaveCount(0);
     await page.getByRole('button', {name: 'Queue build'}).click();
     await expect(page.getByText('Tool unavailable').first()).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Build unavailable'})).toBeDisabled();
     // Upload form validation + bounded upload without echoing bytes.
     const fileInput = page.locator('#research-archive-file');
     await fileInput.setInputFiles({name: 'fixture.zip', mimeType: 'application/zip', buffer: Buffer.from('RAW-UPLOAD-BYTES-NOT-ECHOED')});
@@ -450,9 +599,21 @@ test.describe('V2 U5 research UI', () => {
     await expect(page.getByText('CVE-2022-46175 — Fix prototype pollution in json5 parse').first()).toBeVisible();
     await page.locator('#research-variant-source').selectOption('src-1');
     await page.getByRole('button', {name: 'Search variants'}).click();
+    await expect(page.getByText('Step-up approval required', {exact: true})).toBeVisible();
+    await expect(page.locator('#research-patch-step-up-approval-id')).toHaveValue('appr-variant-1');
+    await approveStepUp('appr-variant-1');
+    await page.getByRole('button', {name: 'Retry with approved credentials'}).click();
     await expect(page.getByText('Variant hits', {exact: true})).toBeVisible();
     await expect(page.getByText('src/server.go')).toBeVisible();
     await expect(page.getByText(/Variant hits are candidate-only/).first()).toBeVisible();
+    expect(payloads.variants).toHaveLength(2);
+    expect(payloads.variants[0]).not.toHaveProperty('approval_id');
+    expect(payloads.variants[1]).toMatchObject({
+      patch_id: 'patch-1',
+      source_asset_ids: ['src-1'],
+      approval_id: 'appr-variant-1',
+      approval_hash: 'hash-variant-1-abcdef0123456789',
+    });
 
     // Findings & Hypotheses.
     await page.getByRole('tab', {name: 'Findings & Hypotheses'}).click();
@@ -463,17 +624,59 @@ test.describe('V2 U5 research UI', () => {
     await page.getByRole('button', {name: 'Load candidate report'}).first().click();
     await expect(page.getByText(/candidate_not_submitted/).first()).toBeVisible();
     await expect(page.getByText('Static hypothesis at src/server.go:12')).toBeVisible();
+    await page.locator('#verify-mode-finding-1').selectOption('live_target');
+    await page.getByRole('button', {name: 'Request verification'}).click();
+    await expect(page.getByText('Step-up approval required', {exact: true})).toBeVisible();
+    await expect(page.locator('#research-finding-step-up-approval-id')).toHaveValue('appr-verify-1');
+    await approveStepUp('appr-verify-1');
+    await page.getByRole('button', {name: 'Retry with approved credentials'}).click();
+    await expect(page.getByText(/Verification job queued/).first()).toBeVisible();
+    expect(payloads.verifications).toHaveLength(2);
+    expect(payloads.verifications[0]).not.toHaveProperty('approval_id');
+    expect(payloads.verifications[1]).toMatchObject({
+      mode: 'live_target',
+      require_minimized: false,
+      approval_id: 'appr-verify-1',
+      approval_hash: 'hash-verify-1-abcdef0123456789',
+    });
 
-    // Experiments & Differential step-up link.
+    // Experiments & Differential step-up approve + retry.
     await page.getByRole('tab', {name: 'Experiments & Differential'}).click();
     await page.locator('#research-hypothesis-id').fill('hyp-1');
     await page.getByLabel('Baseline request URL').fill('https://lab.example/baseline');
     await page.getByLabel('Test request URL').fill('https://lab.example/test');
+    await page.locator('#research-compare-body-normalize').selectOption('json');
     await page.getByRole('button', {name: 'Start experiment'}).click();
     await expect(page.getByText('Step-up approval required', {exact: true})).toBeVisible();
-    await expect(page.getByText('appr-exp-1')).toBeVisible();
+    await expect(page.locator('#research-experiment-step-up-approval-id')).toHaveValue('appr-exp-1');
+    await expect(page.getByText('appr-exp-1').first()).toBeVisible();
     const approvalsLink = page.locator('a[href*="/approvals"]').filter({hasText: 'Open approvals'});
     await expect(approvalsLink.first()).toBeVisible();
+    await approveStepUp('appr-exp-1');
+    await page.getByRole('button', {name: 'Retry with approved credentials'}).click();
+    await expect(page.getByText(/Experiment job queued/).first()).toBeVisible();
+    expect(payloads.experiments).toHaveLength(2);
+    expect(payloads.experiments[0]).not.toHaveProperty('approval_id');
+    expect(payloads.experiments[0].compare).toEqual({status: true, hash: true, body_normalize: 'json'});
+    expect(payloads.experiments[0].compare).not.toHaveProperty('body');
+    expect(payloads.experiments[1]).toMatchObject({
+      approval_id: 'appr-exp-1',
+      approval_hash: 'hash-exp-1-abcdef0123456789',
+    });
+    await page.locator('#research-replica-source').selectOption('src-1');
+    await page.getByRole('button', {name: 'Request replica'}).click();
+    await expect(page.getByText('Step-up approval required', {exact: true})).toBeVisible();
+    await expect(page.locator('#research-experiment-step-up-approval-id')).toHaveValue('appr-replica-1');
+    await approveStepUp('appr-replica-1');
+    await page.getByRole('button', {name: 'Retry with approved credentials'}).click();
+    await expect(page.getByText(/Replica provisioning job queued/).first()).toBeVisible();
+    expect(payloads.replicas).toHaveLength(2);
+    expect(payloads.replicas[0]).not.toHaveProperty('approval_id');
+    expect(payloads.replicas[1]).toMatchObject({
+      source_asset_id: 'src-1',
+      approval_id: 'appr-replica-1',
+      approval_hash: 'hash-replica-1-abcdef0123456789',
+    });
 
     // Fuzz campaigns & crashes.
     await page.getByRole('tab', {name: 'Fuzz Campaigns & Crashes'}).click();
@@ -487,13 +690,44 @@ test.describe('V2 U5 research UI', () => {
     await expect(page.getByText(/Candidate finding created/)).toBeVisible();
     // Clamped budget visible.
     await expect(page.getByText(/600s · 1 CPU/)).toBeVisible();
+    // Campaign step-up approve + retry.
+    await expect(page.locator('#research-fuzz-source option[value="src-1"]')).toHaveCount(1);
+    await page.locator('#research-fuzz-source').selectOption('src-1');
+    await page.locator('#research-fuzz-entrypoint').fill('Handle');
+    await page.getByRole('button', {name: 'Generate harness'}).click();
+    await expect(page.locator('#research-fuzz-harness-id')).toHaveValue('harness-1');
+    await page.getByRole('button', {name: 'Request campaign'}).click();
+    await expect(page.getByText('Step-up approval required', {exact: true})).toBeVisible();
+    await expect(page.locator('#research-fuzz-step-up-approval-id')).toHaveValue('appr-fuzz-1');
+    await approveStepUp('appr-fuzz-1');
+    await page.getByRole('button', {name: 'Retry with approved credentials'}).click();
+    await expect(page.getByText(/Fuzz campaign queued/).first()).toBeVisible();
+    expect(payloads.campaigns).toHaveLength(2);
+    expect(payloads.campaigns[0]).not.toHaveProperty('approval_id');
+    expect(payloads.campaigns[1]).toMatchObject({
+      target_source_id: 'src-1',
+      harness_artifact_id: 'harness-1',
+      engine: 'go_fuzz',
+      approval_id: 'appr-fuzz-1',
+      approval_hash: 'hash-fuzz-1-abcdef0123456789',
+    });
 
     // OAST sessions & redacted interactions.
     await page.getByRole('tab', {name: 'OAST Sessions & Interactions'}).click();
     await expect(page.getByText('oast-1').first()).toBeVisible();
     await page.getByRole('button', {name: 'Create session'}).click();
     await expect(page.getByText('Step-up approval required', {exact: true})).toBeVisible();
-    await expect(page.getByText('appr-oast-1')).toBeVisible();
+    await expect(page.locator('#research-oast-step-up-approval-id')).toHaveValue('appr-oast-1');
+    await expect(page.getByText('appr-oast-1').first()).toBeVisible();
+    await approveStepUp('appr-oast-1');
+    await page.getByRole('button', {name: 'Retry with approved credentials'}).click();
+    await expect(page.getByText(/OAST session queued/).first()).toBeVisible();
+    expect(payloads.oast).toHaveLength(2);
+    expect(payloads.oast[0]).not.toHaveProperty('approval_id');
+    expect(payloads.oast[1]).toMatchObject({
+      approval_id: 'appr-oast-1',
+      approval_hash: 'hash-oast-1-abcdef0123456789',
+    });
     await page.getByRole('button', {name: 'Load interactions'}).click();
     await expect(page.getByText('Redacted interactions')).toBeVisible();
     await expect(page.getByText('corr-redacted-1')).toBeVisible();
@@ -503,13 +737,17 @@ test.describe('V2 U5 research UI', () => {
 
     // Benchmarks & metrics.
     await page.getByRole('tab', {name: 'Benchmarks & Metrics'}).click();
-    await expect(page.getByText('Benchmark metrics')).toBeVisible();
+    await expect(page.getByText('Benchmark metrics').first()).toBeVisible();
     await expect(page.getByText('no_lab_targets')).toBeVisible();
     await expect(page.getByText('operator approved lab unavailable')).toBeVisible();
     await expect(page.getByText('321')).toBeVisible();
     await expect(page.getByText('500 ms').first()).toBeVisible();
     const metricsText = await page.locator('body').innerText();
     expect(metricsText).toContain('100%');
+    expect(metricsText).not.toContain('987654');
+    await expect(page.getByText('old-0')).toHaveCount(0);
+    await expect(page.getByText('old-2').first()).toBeVisible();
+    await expect(page.locator('tbody tr').first()).toContainText('mini-go');
 
     // VI locale parity.
     await page.goto(`${baseURL}/vi/research?engagement_id=eng-1&run_id=run-1`, {waitUntil: 'networkidle'});

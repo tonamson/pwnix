@@ -40,6 +40,31 @@ func labComposeNetworkKeys(svc map[string]any) []string {
 	return out
 }
 
+func TestU5LabWebScriptForbiddenNetworksAreProjectPrefixed(t *testing.T) {
+	root := filepath.Join("..", "..")
+	raw, err := os.ReadFile(filepath.Join(root, "scripts", "pwnix-lab-web.sh"))
+	require.NoError(t, err)
+	text := string(raw)
+	require.Contains(t, text, "network_is_forbidden")
+	require.Contains(t, text, `"${COMPOSE_PROJECT_NAME}_control"`)
+	require.Contains(t, text, `"${COMPOSE_PROJECT_NAME}_dind-net"`)
+	require.Contains(t, text, `grep -Fq "\"${forbidden}\":"`)
+	require.Contains(t, text, "PWNIX_LAB_WEB_HELPERS_ONLY")
+	require.NotContains(t, text, `grep -q '"dind-net"\|"control"'`)
+}
+
+func TestU5LabSmokeScriptPartialStartCleanupAndProbeRetries(t *testing.T) {
+	root := filepath.Join("..", "..")
+	raw, err := os.ReadFile(filepath.Join(root, "scripts", "lab-research-smoke.sh"))
+	require.NoError(t, err)
+	text := string(raw)
+	require.Contains(t, text, "started_research=1\n  if ! docker compose --profile lab-research up")
+	require.Contains(t, text, "started_web=1\n  if ! docker compose --profile lab-web up")
+	require.Contains(t, text, "for attempt in $(seq 1 30)")
+	require.Contains(t, text, "for attempt in $(seq 1 60)")
+	require.Contains(t, text, "trap cleanup EXIT INT TERM")
+}
+
 func TestU5LabComposeScriptsAndPinnedDockerfileContract(t *testing.T) {
 	root := filepath.Join("..", "..")
 	raw, err := os.ReadFile(filepath.Join(root, "compose.yaml"))

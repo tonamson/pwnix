@@ -16,6 +16,23 @@ LAB_WEB_SERVICES=(lab lab-webgoat lab-web-owasp-benchmark lab-web-dvwa)
 LEGACY_PORT_SERVICES=(lab lab-webgoat)
 ZERO_PORT_SERVICES=(lab-web-owasp-benchmark lab-web-dvwa)
 LAB_WEB_NET="${COMPOSE_PROJECT_NAME}_lab-web-net"
+FORBIDDEN_NETWORKS=(
+  "${COMPOSE_PROJECT_NAME}_control"
+  "control"
+  "${COMPOSE_PROJECT_NAME}_dind-net"
+  "dind-net"
+)
+
+network_is_forbidden() {
+  local networks="$1" forbidden
+  for forbidden in "${FORBIDDEN_NETWORKS[@]}"; do
+    if printf '%s' "$networks" | grep -Fq "\"${forbidden}\":"; then
+      printf '%s' "$forbidden"
+      return 0
+    fi
+  done
+  return 1
+}
 
 usage() {
   cat <<USAGE
@@ -109,8 +126,9 @@ validate_ports() {
     netmode="$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$cid" 2>/dev/null || echo unknown)"
     [ "$netmode" != "host" ] || fail "${svc} uses host network mode"
     networks="$(docker inspect -f '{{json .NetworkSettings.Networks}}' "$cid" 2>/dev/null || echo '{}')"
-    if printf '%s' "$networks" | grep -q '"dind-net"\|"control"'; then
-      fail "${svc} is attached to control/dind-net: ${networks}"
+    local forbidden
+    if forbidden="$(network_is_forbidden "$networks")"; then
+      fail "${svc} is attached to forbidden control/dind network ${forbidden}: ${networks}"
     fi
     ports="$(docker inspect -f '{{json .NetworkSettings.Ports}}' "$cid" 2>/dev/null || echo '{}')"
     for zero_svc in "${ZERO_PORT_SERVICES[@]}"; do
@@ -172,6 +190,10 @@ cmd_status() {
   validate_ports
   echo "[pwnix-lab-web] status ok"
 }
+
+if [ "${PWNIX_LAB_WEB_HELPERS_ONLY:-0}" = "1" ]; then
+  return 0 2>/dev/null || exit 0
+fi
 
 if [ "$#" -lt 1 ]; then
   usage

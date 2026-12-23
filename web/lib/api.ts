@@ -265,6 +265,7 @@ import type {
   FuzzHarnessDraft,
   OastResearchInteraction,
   OastResearchSession,
+  ResearchCompareSpec,
   ResearchExperiment,
   ResearchPatch,
   ResearchReplica,
@@ -2992,7 +2993,7 @@ export function createResearchExperiment(input: {
   environment?: string;
   baseline: Record<string, unknown>;
   test: Record<string, unknown>;
-  compare: Record<string, unknown>;
+  compare: ResearchCompareSpec;
   non_destructive?: boolean;
   approval_id?: string;
   approval_hash?: string;

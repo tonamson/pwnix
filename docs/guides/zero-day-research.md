@@ -141,7 +141,11 @@ provenance JSON, `diff_sha256`, diff artifact and FTS5 index. Variant search
 (`POST /api/v1/sources/{id}/patch-variants`) resolves a patch by ID or CVE and
 scans indexed engagement sources for removed/added line patterns and touched
 functions; hits are candidate-only source findings/hypotheses with
-`candidate:true`, `verification:"unverified"`. Offline patch packs are placed
+`candidate:true`, `verification:"unverified"`. Multi-line real diffs are handled
+by ignoring punctuation-only added lines and re-indented copies of removed
+lines when determining whether a function already contains the fix, and removed
+line overlap uses symmetric token coverage (`least(pattern coverage, target
+coverage)`). Offline patch packs are placed
 by the operator under `PWNIX_RESEARCH_PATCH_PACK_DIRS` (absolute colon-separated
 directories, no traversal/symlinks); refresh enqueues
 `research_kb_patch_refresh`, reads only local pack files, never fetches remote
@@ -330,8 +334,13 @@ step-up approval and approved `poc_replay`.
   Benchmarks & Metrics. All untrusted source/crash/interaction content is
   rendered as plain React text nodes (`<pre>` for source) with no
   `dangerouslySetInnerHTML`; EN/VI message keys/placeholders are identical.
-  Step-up `409` responses render approval IDs/hashes/classes and link to
-  `/approvals`; cap/tool-unavailable/loading/empty/token states are explicit.
+  Step-up `409` responses render approval IDs/hashes/classes, approval ID/hash
+  input fields (non-secret identifiers, never persisted) and a retry action that
+  sends exact `approval_id`/`approval_hash` payload fields, cleared on
+  success/cancel; cap/tool-unavailable/loading/empty/token states are explicit.
+  Differential compare options send `body_normalize` (`hash|json|text`) matching
+  `CompareSpec` with no unknown fields. Benchmark metrics paginate ascending
+  event pages with `after_seq`, sort newest-first and retain the latest 10.
 - Verification commands (Docker only): `web/tests/research.test.mjs` runs in
   `npm test`; static export requires `npm run build`; Playwright spec
   `web/tests/browser/research.spec.mjs` skips honestly when `web/out` is absent

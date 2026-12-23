@@ -450,6 +450,50 @@ func TestBenchmarkFuzzTargetFixtureManifest(t *testing.T) {
 	require.Contains(t, m.Expected.RootCause, "CRASH")
 }
 
+func TestBenchmarkManifestRejectsUnsafePathFields(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "unsafe")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	base := func() map[string]any {
+		return map[string]any{
+			"name": "unsafe", "kind": "oss_cve", "language": "javascript",
+			"engine": "jazzer", "entrypoint": "internalize", "source_dir": "src",
+			"patch_file": "patch.json", "diff_file": "fix.diff", "patched_dir": "patched",
+			"license": "MIT", "license_note": "test",
+			"expected": map[string]any{
+				"finding_title": "x", "vuln_class": "x", "cwe_ids": []string{"CWE-1"},
+				"cve_ids": []string{"CVE-2026-0001"}, "root_cause": "x", "fix_summary": "x",
+				"fix_files": []map[string]any{{"path": "x.js", "recommendation": "y"}},
+			},
+		}
+	}
+	for _, field := range []string{"patch_file", "diff_file", "patched_dir"} {
+		doc := base()
+		doc[field] = "../escape"
+		raw, err := json.Marshal(doc)
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "manifest.json"), raw, 0o600))
+		_, _, err = readBenchmarkManifest(root, "unsafe")
+		require.Error(t, err, field)
+	}
+}
+
+func TestBenchmarkGatedEmptyFixtureFailsClosed(t *testing.T) {
+	t.Setenv("PWNIX_LAB_RESEARCH", "1")
+	t.Setenv("PWNIX_LAB_WEB", "")
+	env := newBenchEnv(t, "")
+	env.runner.LabTargets = func(context.Context, string) ([]LabTarget, error) {
+		return []LabTarget{{Name: "lab-research-c", Profile: "lab-research", Healthy: true}}, nil
+	}
+	res, err := env.runner.Run(env.ctx, BenchmarkRequest{
+		EngagementID: env.engID, RunID: env.runID, Fixture: "", Gated: true,
+	})
+	require.Error(t, err)
+	require.Nil(t, res)
+	require.Contains(t, err.Error(), "fixture is required")
+	require.Empty(t, env.events(benchmarkEventKind))
+}
+
 func TestBenchmarkUnavailableToolsAndCaps(t *testing.T) {
 	t.Run("unavailable_build_fails_explicitly_without_fake_success", func(t *testing.T) {
 		env := newBenchEnv(t, "")

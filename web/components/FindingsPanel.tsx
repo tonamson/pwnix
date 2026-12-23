@@ -27,6 +27,8 @@ import {
   StepUpNotice,
   StatusBadge,
   ToolUnavailableNotice,
+  useResearchStepUp,
+  type ResearchApprovalCredentials,
 } from '@/components/ResearchShared';
 import {
   ApiError,
@@ -98,7 +100,8 @@ export default function FindingsPanel({
 
   const [verifyMode, setVerifyMode] = useState<'lab_replica' | 'live_target'>('lab_replica');
   const [requireMinimized, setRequireMinimized] = useState(false);
-  const [stepError, setStepError] = useState<unknown>(null);
+  const step = useResearchStepUp();
+  const [pendingVerify, setPendingVerify] = useState<Finding | null>(null);
   const [capError, setCapError] = useState<unknown>(null);
   const [toolError, setToolError] = useState('');
   const [job, setJob] = useState<{label: string; id: string} | null>(null);
@@ -169,15 +172,20 @@ export default function FindingsPanel({
     [selectedFinding],
   );
 
-  function handleErr(err: unknown): string {
-    setStepError(null);
+  function clearStepUp() {
+    step.clear();
+    setPendingVerify(null);
+  }
+
+  function handleErr(err: unknown, verifyFinding?: Finding): string {
     setCapError(null);
     setToolError('');
-    const code = errCode(err);
-    if (code === 'step_up_required') {
-      setStepError(err);
+    if (step.capture(err)) {
+      if (verifyFinding) setPendingVerify(verifyFinding);
       return '';
     }
+    if (verifyFinding) setPendingVerify(null);
+    const code = errCode(err);
     if (code === 'cap_reached') {
       setCapError(err);
       return '';
@@ -196,7 +204,7 @@ export default function FindingsPanel({
     setCandidate(null);
     setCandidateNotice('');
     setActionNotice('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     setToolError('');
     setEvidenceLoading(true);
@@ -210,9 +218,12 @@ export default function FindingsPanel({
     }
   }
 
-  async function requestVerify(finding: Finding) {
+  async function requestVerify(
+    finding: Finding,
+    credentials: ResearchApprovalCredentials = step.credentials,
+  ) {
     setActionNotice('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     setToolError('');
     setBusy(`verify-${finding.id}`);
@@ -220,21 +231,34 @@ export default function FindingsPanel({
       const res = await verifyResearchFinding(finding.id, {
         mode: verifyMode,
         require_minimized: requireMinimized,
+        ...credentials,
       });
+      clearStepUp();
       setActionNotice(`${t('verifyQueued')} (${res.job_id})`);
       setJob({label: t('verifyQueued'), id: res.job_id});
     } catch (err) {
-      const message = handleErr(err);
+      const message = handleErr(err, finding);
       if (message) setActionNotice(message);
     } finally {
       setBusy('');
     }
   }
 
+  async function retryStepUp() {
+    const credentials = step.credentials;
+    if (!pendingVerify || !credentials.approval_id || !credentials.approval_hash) return;
+    step.setRetrying(true);
+    try {
+      await requestVerify(pendingVerify, credentials);
+    } finally {
+      step.setRetrying(false);
+    }
+  }
+
   async function loadCandidate(finding: Finding) {
     setCandidateNotice('');
     setCandidate(null);
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     setBusy(`candidate-load-${finding.id}`);
     try {
@@ -250,7 +274,7 @@ export default function FindingsPanel({
 
   async function buildCandidate(finding: Finding) {
     setCandidateNotice('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     setBusy(`candidate-build-${finding.id}`);
     try {
@@ -272,7 +296,18 @@ export default function FindingsPanel({
 
   return (
     <div className="space-y-5">
-      <StepUpNotice error={stepError} engagementId={engagementId} />
+      <StepUpNotice
+        error={step.error}
+        engagementId={engagementId}
+        approvalId={step.approvalId}
+        approvalHash={step.approvalHash}
+        onApprovalIdChange={step.setApprovalId}
+        onApprovalHashChange={step.setApprovalHash}
+        onRetry={() => void retryStepUp()}
+        onClear={clearStepUp}
+        retrying={step.retrying}
+        idPrefix="research-finding-step-up"
+      />
       <CapNotice error={capError} />
       {toolError ? <ToolUnavailableNotice message={toolError} /> : null}
       {job ? <JobNotice jobId={job.id} label={job.label} /> : null}

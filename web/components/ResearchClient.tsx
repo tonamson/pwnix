@@ -17,6 +17,7 @@ import {
   TabsTrigger,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import {LoadingBlock} from '@/components/ResearchShared';
 import SourcePanel from '@/components/SourcePanel';
 import PatchesPanel from '@/components/PatchesPanel';
 import FindingsPanel from '@/components/FindingsPanel';
@@ -226,6 +227,8 @@ export default function ResearchClient() {
         />
       ) : engagementsLoaded && engagements.length === 0 ? (
         <EmptyState title={t('noEngagement')} />
+      ) : !engagementsLoaded ? (
+        <LoadingBlock label={t('loading')} />
       ) : !selectedEngagementId ? (
         <EmptyState title={t('noEngagement')} />
       ) : (

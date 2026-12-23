@@ -6,10 +6,12 @@ import {fileURLToPath} from 'node:url';
 import {apiPaths} from '../lib/apiPaths.mjs';
 import {
   benchmarkEntriesFromEvents,
+  buildResearchCompareSpec,
   clampResearchBudget,
   formatResearchDurationMs,
   formatResearchPercent,
   formatResearchScore,
+  latestBenchmarkEntries,
   parseBenchmarkPayload,
   statusLabelKey,
 } from '../lib/researchUi.mjs';
@@ -239,6 +241,7 @@ test('api client exports research functions and uses bounded FormData upload wit
     'OastResearchSession',
     'OastResearchInteraction',
     'ResearchBenchmarkMetrics',
+    'ResearchCompareSpec',
   ]) {
     assert.ok(types.includes(`export type ${typeName} =`), `types exports ${typeName}`);
   }
@@ -266,6 +269,7 @@ test('Research UI enforces static export, safe text-only rendering and all seven
   assert.ok(client.includes("href=\"/approvals\""));
   assert.ok(client.includes('authRequiredTitle'));
   assert.ok(client.includes('noEngagement'));
+  assert.ok(client.includes('LoadingBlock') && client.includes('engagementsLoaded'), 'initial engagement loader rendered');
 
   const appRoot = resolve(fileURLToPath(new URL('../app', import.meta.url)));
   const topEntries = readdirSync(appRoot, {withFileTypes: true});
@@ -292,7 +296,25 @@ test('Research UI enforces static export, safe text-only rendering and all seven
   for (const source of allResearchSources) {
     assert.ok(!source.includes('dangerouslySetInnerHTML'), 'no raw HTML injection');
     assert.ok(!source.includes('innerHTML'), 'no direct innerHTML writes');
+    assert.ok(!source.includes('localStorage'), 'approval credentials are never persisted');
   }
+  for (const [name, source] of [
+    ['SourcePanel', sourcePanel],
+    ['PatchesPanel', patchesPanel],
+    ['FindingsPanel', findingsPanel],
+    ['ExperimentPanel', experimentPanel],
+    ['FuzzPanel', fuzzPanel],
+    ['OASTPanel', oastPanel],
+  ]) {
+    assert.ok(source.includes('useResearchStepUp'), `${name} uses reusable step-up state`);
+    assert.ok(source.includes('onRetry={() => void retryStepUp()}'), `${name} wires retry action`);
+    assert.ok(source.includes('...credentials'), `${name} sends approval credentials`);
+  }
+  assert.ok(shared.includes('stepUpCredentialHint'));
+  assert.ok(shared.includes('retryWithApproval'));
+  assert.ok(shared.includes('clearApproval'));
+  assert.ok(shared.includes('onApprovalIdChange') && shared.includes('onApprovalHashChange'));
+  assert.ok(shared.includes('autoComplete="off"'), 'approval credential inputs do not autocomplete secrets');
   assert.ok(sourcePanel.includes('<ResearchPre'), 'source content renders in pre text nodes');
   assert.ok(shared.includes('<pre'), 'pre element present');
   assert.ok(sourcePanel.includes('type="file"'), 'archive file input');
@@ -304,11 +326,14 @@ test('Research UI enforces static export, safe text-only rendering and all seven
   assert.ok(sourcePanel.includes('setTimeout'), 'polling progress refresh scheduled');
   assert.ok(sourcePanel.includes('browserTabSymbols') && sourcePanel.includes('browserTabDeps'));
   assert.ok(sourcePanel.includes('readAs') === false);
+  assert.ok(sourcePanel.includes('sourceEdgesCount'), 'edges count label is not symbolKind');
+  assert.ok(sourcePanel.includes('buildUnavailableButton'), 'explicit unavailable build button state');
 
   assert.ok(patchesPanel.includes('variantCandidateNote'));
   assert.ok(patchesPanel.includes('requestSourcePatchVariants'));
   assert.ok(patchesPanel.includes('StepUpNotice'));
   assert.ok(patchesPanel.includes('patchRefreshButton'));
+  assert.ok(patchesPanel.includes('patchImportLicenseNote'));
 
   assert.ok(findingsPanel.includes('StatusBadge'));
   assert.ok(findingsPanel.includes('candidateOnly'));
@@ -322,6 +347,9 @@ test('Research UI enforces static export, safe text-only rendering and all seven
   assert.ok(experimentPanel.includes('experimentScopeError'));
   assert.ok(experimentPanel.includes('createResearchExperiment'));
   assert.ok(experimentPanel.includes('createResearchReplica'));
+  assert.ok(experimentPanel.includes('buildResearchCompareSpec'));
+  assert.ok(experimentPanel.includes('body_normalize: compareBodyNormalize'));
+  assert.ok(!experimentPanel.includes('body: compareBody'));
 
   assert.ok(fuzzPanel.includes('clampResearchBudget'));
   assert.ok(fuzzPanel.includes('fuzzCampaignApprovalNote'));
@@ -336,7 +364,8 @@ test('Research UI enforces static export, safe text-only rendering and all seven
   assert.ok(!oastPanel.includes('correlation_domain'), 'OAST UI never references server correlation domain');
   assert.ok(!oastPanel.includes('server_url'), 'OAST UI never references internal server URL');
 
-  assert.ok(metricsPanel.includes('benchmarkEntriesFromEvents'));
+  assert.ok(metricsPanel.includes('latestBenchmarkEntries'));
+  assert.ok(metricsPanel.includes('after_seq') && metricsPanel.includes('limit: 500'));
   for (const key of [
     'metricsPrecision',
     'metricsRecall',
@@ -382,6 +411,10 @@ test('EN/VI research messages have identical keys, placeholders and independent 
     'tabOast',
     'tabMetrics',
     'stepUpTitle',
+    'stepUpCredentialHint',
+    'retryWithApproval',
+    'compareBodyNormalize',
+    'sourceEdgesCount',
     'metricsPrecision',
     'oastInteractionsHint',
   ]) {
@@ -457,11 +490,54 @@ test('researchUi helpers clamp budgets and parse benchmark events without fabric
   assert.equal(entries[0].metrics.status, 'skipped');
   assert.equal(entries[0].metrics.skip_reason, 'no_lab_targets');
   assert.equal(entries[0].recordedAt, '2026-12-23T10:00:00Z');
+
+  const manyEvents = Array.from({length: 12}, (_, index) => ({
+    seq: 100 + index,
+    kind: 'research_benchmark',
+    ts: '2026-12-23T10:00:00Z',
+    payload_json: JSON.stringify({
+      fixture: `fixture-${index}`,
+      gated: false,
+      status: index === 11 ? 'passed' : 'failed',
+      tokens_used: index === 11 ? 321 : 900000 + index,
+    }),
+  }));
+  assert.equal(benchmarkEntriesFromEvents(manyEvents)[0].eventSeq, 111);
+  const newest = latestBenchmarkEntries(manyEvents, 10);
+  assert.equal(newest.length, 10);
+  assert.equal(newest[0].eventSeq, 111);
+  assert.equal(newest[0].metrics.status, 'passed');
+  assert.equal(newest[9].eventSeq, 102);
+  assert.ok(!newest.some((entry) => entry.eventSeq === 100 || entry.eventSeq === 101));
+
+  assert.deepEqual(
+    buildResearchCompareSpec({status: true, hash: true, body_normalize: 'json'}),
+    {status: true, hash: true, body_normalize: 'json'},
+  );
+  assert.deepEqual(
+    buildResearchCompareSpec({status: true, hash: false, body_normalize: 'text'}),
+    {status: true, hash: false, body_normalize: 'text'},
+  );
+  assert.deepEqual(
+    buildResearchCompareSpec({status: true, body_normalize: 'invalid'}),
+    {status: true, hash: false, body_normalize: 'hash'},
+  );
+  assert.ok(!('body' in buildResearchCompareSpec({status: true, body_normalize: 'json'})));
+
   assert.equal(formatResearchPercent(0.5), '50%');
   assert.equal(formatResearchScore(0.12345), '0.123');
   assert.equal(formatResearchDurationMs(1500), '1.5 s');
   assert.equal(statusLabelKey('candidate'), 'statusCandidate');
   assert.equal(statusLabelKey('verified'), 'statusVerified');
+  assert.equal(statusLabelKey('pending'), 'statusPending');
+  assert.equal(statusLabelKey('starting'), 'statusStarting');
+  assert.equal(statusLabelKey('stopping'), 'statusStopping');
+  assert.equal(statusLabelKey('stopped'), 'statusStopped');
+  assert.equal(statusLabelKey('creating'), 'statusCreating');
+  assert.equal(statusLabelKey('new'), 'statusNew');
+  assert.equal(statusLabelKey('duplicate'), 'statusDuplicate');
+  assert.equal(statusLabelKey('budget_exceeded'), 'statusBudgetExceeded');
+  assert.equal(statusLabelKey('unavailable'), 'statusUnavailable');
   assert.equal(statusLabelKey('unknown'), '');
 });
 

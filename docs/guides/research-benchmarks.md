@@ -26,7 +26,13 @@ policy. No fabricated metric or digest is ever reported.
 
 Every fixture manifest records language, engine, entrypoint, build profile,
 license/license note, optional planted secret marker and expected ground truth.
-The fixture source is never executed on the host.
+Manifest path fields (`source_dir`, `patch_file`, `diff_file`, `patched_dir`) are
+validated as safe relative paths (absolute/traversal rejected). Empty fixture
+names fail closed even for gated runs; external gated runs require explicit
+`PWNIX_LAB_RESEARCH=1`/`PWNIX_LAB_WEB=1` and healthy target discovery. The
+fixture source is never executed on the host. `testdata/bench/.gitattributes`
+exempts `*.diff` patch-format context whitespace from `git diff --check` so the
+real upstream OSS-CVE diff bytes and SHA-256 remain unchanged.
 
 ## Deterministic benchmark pipeline and metrics
 
@@ -99,11 +105,13 @@ Compose (`compose.yaml`) owns the labs canonically (U2 `lab-apt` is unchanged):
   Benchmark (`lab-web-owasp-benchmark`) and DVWA (`lab-web-dvwa`) on the
   internal `lab-web-net` (default `172.35.10.0/24`). New services OWASP
   Benchmark/DVWA publish **no host ports** and join only the internal network.
-  Existing `lab`/`lab-webgoat` reuse the prior OWASP validation services
-  (single canonical owner, no duplicate service names) and keep their
-  pre-existing loopback-only validation port mappings; the helper fails closed
-  if any lab-web container binds a non-loopback address or joins control/dind
-  network.
+  Documented legacy deviation: existing `lab`/`lab-webgoat` reuse the prior U2/U3
+  OWASP validation services (single canonical owner, no duplicate service
+  names) and keep their pre-existing `127.0.0.1`-only validation port mappings
+  plus `lab-net` membership only to preserve existing profile compatibility;
+  the helper fails closed if any lab-web container binds a non-loopback address
+  or joins control/dind network (including project-prefixed
+  `${COMPOSE_PROJECT_NAME}_control` / `${COMPOSE_PROJECT_NAME}_dind-net`).
 - **`lab-research` profile** — `lab-research-c`, `lab-research-go`,
   `lab-research-py`, `lab-research-fuzz` built from
   `docker/lab-research-fixtures.Dockerfile` on the internal
@@ -132,10 +140,11 @@ manifests on 2026-12-23; never guessed):
   `docker compose --profile lab-web --profile lab-research config >/dev/null`
   when Docker Compose is available. Without `PWNIX_LAB_RESEARCH=1` /
   `PWNIX_LAB_WEB=1` it prints an explicit SKIP and exits 0 after the
-  syntax/compose checks. With flags enabled it starts only the requested
-  services, waits for health, probes targets inside the isolated networks with
-  actual output, and cleans up unless `PWNIX_KEEP_LAB_RESEARCH=1` /
-  `PWNIX_KEEP_LAB_WEB=1`. Missing Docker/images fail clearly (never fake pass).
+  syntax/compose checks. With flags enabled it marks each profile started before
+  `compose up` (so partial failures are cleaned up), waits for health, retries
+  probes inside the isolated networks with actual output, and cleans up unless
+  `PWNIX_KEEP_LAB_RESEARCH=1` / `PWNIX_KEEP_LAB_WEB=1`. Missing Docker/images
+  fail clearly (never fake pass).
 
 Example gated runs:
 

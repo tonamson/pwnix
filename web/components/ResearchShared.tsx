@@ -1,28 +1,100 @@
 'use client';
 
-import type {ReactNode} from 'react';
+import {useCallback, useMemo, useState, type ReactNode} from 'react';
 import {useTranslations} from 'next-intl';
 import {Link} from '@/i18n/navigation';
-import {Badge, Card, CardContent, Skeleton} from '@/components/ui';
+import {Badge, Button, Card, CardContent, Input, Skeleton} from '@/components/ui';
 import {capFromError, stepUpFromError} from '@/lib/servicesCloudUi.mjs';
 import {statusLabelKey} from '@/lib/researchUi.mjs';
 import {humanizeEnum} from '@/lib/format';
 
+export type ResearchApprovalCredentials = {
+  approval_id?: string;
+  approval_hash?: string;
+};
+
+export function useResearchStepUp() {
+  const [error, setError] = useState<unknown>(null);
+  const [approvalId, setApprovalId] = useState('');
+  const [approvalHash, setApprovalHash] = useState('');
+  const [retrying, setRetrying] = useState(false);
+
+  const capture = useCallback((err: unknown) => {
+    const step = stepUpFromError(err);
+    if (!step) return false;
+    setError(err);
+    setApprovalId(step.approvalId);
+    setApprovalHash(step.approvalHash);
+    setRetrying(false);
+    return true;
+  }, []);
+
+  const clearError = useCallback(() => {
+    setError(null);
+  }, []);
+
+  const clear = useCallback(() => {
+    setError(null);
+    setApprovalId('');
+    setApprovalHash('');
+    setRetrying(false);
+  }, []);
+
+  const credentials = useMemo<ResearchApprovalCredentials>(() => {
+    const id = approvalId.trim();
+    const hash = approvalHash.trim();
+    return id && hash ? {approval_id: id, approval_hash: hash} : {};
+  }, [approvalId, approvalHash]);
+
+  return {
+    error,
+    approvalId,
+    approvalHash,
+    setApprovalId,
+    setApprovalHash,
+    retrying,
+    setRetrying,
+    capture,
+    clearError,
+    clear,
+    credentials,
+  };
+}
+
 export function StepUpNotice({
   error,
   engagementId,
+  approvalId = '',
+  approvalHash = '',
+  onApprovalIdChange,
+  onApprovalHashChange,
+  onRetry,
+  onClear,
+  retrying = false,
+  idPrefix = 'research-step-up',
 }: {
   error: unknown;
   engagementId?: string;
+  approvalId?: string;
+  approvalHash?: string;
+  onApprovalIdChange?: (value: string) => void;
+  onApprovalHashChange?: (value: string) => void;
+  onRetry?: () => void;
+  onClear?: () => void;
+  retrying?: boolean;
+  idPrefix?: string;
 }) {
   const t = useTranslations('Research');
   const step = stepUpFromError(error);
   if (!step) return null;
+  const canRetry = Boolean(approvalId.trim() && approvalHash.trim());
   return (
     <Card className="border-warning/40 bg-warning/10" role="alert">
-      <CardContent className="space-y-2 p-4 text-xs">
-        <p className="text-sm font-semibold text-warning">{t('stepUpTitle')}</p>
-        <p className="text-muted">{t('stepUpDescription')}</p>
+      <CardContent className="space-y-3 p-4 text-xs">
+        <div>
+          <p className="text-sm font-semibold text-warning">{t('stepUpTitle')}</p>
+          <p className="mt-1 text-muted">{t('stepUpDescription')}</p>
+        </div>
         <dl className="grid gap-1 sm:grid-cols-2">
           <div>
             <dt className="text-muted">{t('approvalId')}</dt>
@@ -43,6 +115,61 @@ export function StepUpNotice({
             <dd className="break-words text-text">{step.reason || t('na')}</dd>
           </div>
         </dl>
+        {onRetry ? (
+          <div className="space-y-2 rounded-md border border-warning/30 bg-surface/40 p-3">
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div className="space-y-1">
+                <label htmlFor={`${idPrefix}-approval-id`} className="font-medium text-text">
+                  {t('approvalId')}
+                </label>
+                <Input
+                  id={`${idPrefix}-approval-id`}
+                  value={approvalId}
+                  onChange={(event) => onApprovalIdChange?.(event.target.value)}
+                  placeholder={step.approvalId}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </div>
+              <div className="space-y-1">
+                <label htmlFor={`${idPrefix}-approval-hash`} className="font-medium text-text">
+                  {t('approvalHash')}
+                </label>
+                <Input
+                  id={`${idPrefix}-approval-hash`}
+                  value={approvalHash}
+                  onChange={(event) => onApprovalHashChange?.(event.target.value)}
+                  placeholder={step.approvalHash}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </div>
+            </div>
+            <p className="text-muted">{t('stepUpCredentialHint')}</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                loading={retrying}
+                disabled={!canRetry || retrying}
+                onClick={onRetry}
+              >
+                {t('retryWithApproval')}
+              </Button>
+              {onClear ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  disabled={retrying}
+                  onClick={onClear}
+                >
+                  {t('clearApproval')}
+                </Button>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
         <Link
           href={{
             pathname: '/approvals',

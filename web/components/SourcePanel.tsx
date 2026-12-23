@@ -34,6 +34,8 @@ import {
   StepUpNotice,
   StatusBadge,
   ToolUnavailableNotice,
+  useResearchStepUp,
+  type ResearchApprovalCredentials,
 } from '@/components/ResearchShared';
 import {
   ApiError,
@@ -118,9 +120,11 @@ export default function SourcePanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [retryTick, setRetryTick] = useState(0);
-  const [stepError, setStepError] = useState<unknown>(null);
+  const step = useResearchStepUp();
+  const [pendingStepAction, setPendingStepAction] = useState<'build' | 'static' | ''>('');
   const [capError, setCapError] = useState<unknown>(null);
   const [toolUnavailable, setToolUnavailable] = useState('');
+  const [buildUnavailable, setBuildUnavailable] = useState(false);
   const [job, setJob] = useState<{label: string; id: string} | null>(null);
   const [busy, setBusy] = useState('');
 
@@ -213,13 +217,28 @@ export default function SourcePanel({
     return () => controller.abort();
   }, [ready, loadSources, retryTick]);
 
-  const handleActionError = useCallback((err: unknown, fallback: string) => {
-    const kind = errorKind(err);
-    if (kind === 'step_up') setStepError(err);
-    else if (kind === 'cap') setCapError(err);
-    else if (kind === 'tool') setToolUnavailable(errorMessage(err));
-    else setError(errorMessage(err) || fallback);
-  }, []);
+  const handleActionError = useCallback(
+    (err: unknown, fallback: string, action?: 'build' | 'static') => {
+      setCapError(null);
+      setToolUnavailable('');
+      if (step.capture(err)) {
+        if (action) setPendingStepAction(action);
+        return '';
+      }
+      setPendingStepAction('');
+      const kind = errorKind(err);
+      if (kind === 'cap') setCapError(err);
+      else if (kind === 'tool') setToolUnavailable(errorMessage(err));
+      else setError(errorMessage(err) || fallback);
+      return '';
+    },
+    [step.capture],
+  );
+
+  function clearStepUp() {
+    step.clear();
+    setPendingStepAction('');
+  }
 
   const selected = useMemo(() => sources.find((s) => s.id === selectedId) ?? null, [sources, selectedId]);
 
@@ -262,7 +281,7 @@ export default function SourcePanel({
       setHits([]);
       setSearchError('');
       setError('');
-      setStepError(null);
+      clearStepUp();
       setCapError(null);
       setToolUnavailable('');
       setJob(null);
@@ -354,7 +373,7 @@ export default function SourcePanel({
   async function indexSelected() {
     if (!selectedId) return;
     setError('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     setToolUnavailable('');
     setJob(null);
@@ -373,21 +392,28 @@ export default function SourcePanel({
     }
   }
 
-  async function buildSelected() {
+  async function buildSelected(credentials: ResearchApprovalCredentials = step.credentials) {
     if (!selectedId) return;
     setError('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     setToolUnavailable('');
     setJob(null);
     setBusy('build');
     try {
-      const res = await buildSource(selectedId, {profile: buildProfile});
+      const res = await buildSource(selectedId, {profile: buildProfile, ...credentials});
+      clearStepUp();
+      setBuildUnavailable(false);
       setJob({label: t('buildQueued'), id: res.job_id});
       addPoll(() => void loadSources(), 1500);
     } catch (err) {
+      if (step.capture(err)) {
+        setPendingStepAction('build');
+        return;
+      }
       const kind = errorKind(err);
       if (kind === 'tool') {
+        setBuildUnavailable(true);
         setToolUnavailable(t('buildUnavailable'));
       } else {
         handleActionError(err, t('buildUnavailable'));
@@ -397,11 +423,14 @@ export default function SourcePanel({
     }
   }
 
-  async function runStaticScan(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function runStaticScan(
+    event?: FormEvent<HTMLFormElement>,
+    credentials: ResearchApprovalCredentials = step.credentials,
+  ) {
+    event?.preventDefault();
     if (!selectedId) return;
     setError('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     setToolUnavailable('');
     setJob(null);
@@ -410,13 +439,27 @@ export default function SourcePanel({
       const res = await runSourceStaticScan(selectedId, {
         analyzer,
         create_hypotheses: createHypotheses,
+        ...credentials,
       });
+      clearStepUp();
       setJob({label: t('staticScanQueued'), id: res.job_id});
       addPoll(() => void loadSourceDetails(selectedId), 1500);
     } catch (err) {
-      handleActionError(err, t('toolUnavailableDescription'));
+      handleActionError(err, t('toolUnavailableDescription'), 'static');
     } finally {
       setBusy('');
+    }
+  }
+
+  async function retryStepUp() {
+    const credentials = step.credentials;
+    if (!pendingStepAction || !credentials.approval_id || !credentials.approval_hash) return;
+    step.setRetrying(true);
+    try {
+      if (pendingStepAction === 'build') await buildSelected(credentials);
+      else if (pendingStepAction === 'static') await runStaticScan(undefined, credentials);
+    } finally {
+      step.setRetrying(false);
     }
   }
 
@@ -453,7 +496,18 @@ export default function SourcePanel({
 
   return (
     <div className="space-y-5">
-      <StepUpNotice error={stepError} engagementId={engagementId} />
+      <StepUpNotice
+        error={step.error}
+        engagementId={engagementId}
+        approvalId={step.approvalId}
+        approvalHash={step.approvalHash}
+        onApprovalIdChange={step.setApprovalId}
+        onApprovalHashChange={step.setApprovalHash}
+        onRetry={() => void retryStepUp()}
+        onClear={clearStepUp}
+        retrying={step.retrying}
+        idPrefix="research-source-step-up"
+      />
       <CapNotice error={capError} />
       {toolUnavailable ? <ToolUnavailableNotice message={toolUnavailable} /> : null}
       {job ? <JobNotice jobId={job.id} label={job.label} /> : null}
@@ -719,11 +773,20 @@ export default function SourcePanel({
                       ))}
                     </Select>
                   </div>
-                  <Button variant="secondary" loading={busy === 'build'} onClick={buildSelected}>
-                    {busy === 'build' ? t('building') : t('buildButton')}
+                  <Button
+                    variant="secondary"
+                    loading={busy === 'build'}
+                    disabled={buildUnavailable}
+                    onClick={() => void buildSelected()}
+                  >
+                    {busy === 'build'
+                      ? t('building')
+                      : buildUnavailable
+                        ? t('buildUnavailableButton')
+                        : t('buildButton')}
                   </Button>
                 </div>
-                {toolUnavailable ? <p className="text-xs text-warning">{t('buildUnavailable')}</p> : null}
+                {toolUnavailable ? <p className="text-xs text-warning">{buildUnavailable ? t('buildUnavailable') : toolUnavailable}</p> : null}
               </div>
 
               <form className="space-y-2 rounded-md border border-border p-3" onSubmit={runStaticScan}>
@@ -1011,7 +1074,7 @@ export default function SourcePanel({
                 </Tabs>
                 {edges.length > 0 ? (
                   <p className="text-xs text-muted">
-                    {t('symbolKind')}: {edges.length}
+                    {t('sourceEdgesCount')}: {edges.length}
                   </p>
                 ) : null}
               </div>

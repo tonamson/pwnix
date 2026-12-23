@@ -220,6 +220,16 @@ func readBenchmarkManifest(root, fixture string) (benchmarkManifest, string, err
 	if err := domain.ValidateSourcePath(m.SourceDir); err != nil || strings.TrimSpace(m.SourceDir) == "" {
 		return benchmarkManifest{}, "", errors.New("research: invalid benchmark source_dir")
 	}
+	for field, value := range map[string]string{
+		"patch_file": m.PatchFile, "diff_file": m.DiffFile, "patched_dir": m.PatchedDir,
+	} {
+		if value == "" {
+			continue
+		}
+		if value != strings.TrimSpace(value) || domain.ValidateSourcePath(value) != nil {
+			return benchmarkManifest{}, "", fmt.Errorf("research: invalid benchmark %s path", field)
+		}
+	}
 	if strings.TrimSpace(m.License) == "" || strings.TrimSpace(m.LicenseNote) == "" {
 		return benchmarkManifest{}, "", errors.New("research: benchmark fixture license is required")
 	}
@@ -984,6 +994,9 @@ func (r *BenchmarkRunner) Run(ctx context.Context, req BenchmarkRequest) (*Bench
 	if req.EngagementID == "" || req.RunID == "" {
 		return nil, errors.New("research: benchmark engagement_id and run_id are required")
 	}
+	if req.Fixture == "" {
+		return nil, errors.New("research: benchmark fixture is required")
+	}
 	if _, err := r.Store.GetEngagement(ctx, req.EngagementID); err != nil {
 		return nil, fmt.Errorf("research: benchmark engagement unavailable: %w", err)
 	}
@@ -1031,14 +1044,11 @@ func (r *BenchmarkRunner) Run(ctx context.Context, req BenchmarkRequest) (*Bench
 			return r.gatedResult(ctx, req, profile, "no_healthy_lab_targets",
 				targets, sanitizeBenchmarkLabel(r.redactor(), os.Getenv("PWNIX_LAB_OPERATOR_DEVIATION"), 512))
 		}
-		if req.Fixture == "" || req.Fixture == "lab-web" {
+		if req.Fixture == "lab-web" {
 			start := r.nowUTC()
 			metrics := BenchmarkMetrics{
 				Fixture: req.Fixture, Gated: true, Status: BenchmarkStatusPassed,
 				TimeToFindMS: 0, CPUMS: r.nowUTC().Sub(start).Milliseconds(),
-			}
-			if metrics.Fixture == "" {
-				metrics.Fixture = "lab-web"
 			}
 			if metrics.CPUMS < 0 {
 				metrics.CPUMS = 0
@@ -1071,9 +1081,6 @@ func (r *BenchmarkRunner) Run(ctx context.Context, req BenchmarkRequest) (*Bench
 		return r.recordBenchmarkResult(ctx, req, metrics, map[string]any{
 			"gate_profile": profile, "targets": sanitizeLabTargets(healthy),
 		})
-	}
-	if req.Fixture == "" {
-		return nil, errors.New("research: benchmark fixture is required")
 	}
 	manifest, fixtureDir, err := readBenchmarkManifest(r.fixturesRoot(), req.Fixture)
 	if err != nil {

@@ -5176,6 +5176,25 @@
     "replicaTtlLabel": "TTL minutes",
     "trustCurated": "Curated",
     "policyStandard": "Standard",
-    "policyResearchRepro": "Research reproduction"
+    "policyResearchRepro": "Research reproduction",
+    "stepUpCredentialHint": "Approve the request in Approvals, then confirm the exact approval_id and approval_hash here and retry. These are approval identifiers, not operator API tokens.",
+    "retryWithApproval": "Retry with approved credentials",
+    "clearApproval": "Clear approval",
+    "compareBodyNormalize": "Body normalization",
+    "compareBodyHash": "Body hash",
+    "compareBodyJson": "JSON structure",
+    "compareBodyText": "Normalized text",
+    "sourceEdgesCount": "Edges",
+    "buildUnavailableButton": "Build unavailable",
+    "patchImportLicenseNote": "License note",
+    "statusPending": "Pending",
+    "statusStarting": "Starting",
+    "statusStopping": "Stopping",
+    "statusStopped": "Stopped",
+    "statusCreating": "Creating",
+    "statusNew": "New",
+    "statusDuplicate": "Duplicate",
+    "statusBudgetExceeded": "Budget exceeded",
+    "statusUnavailable": "Unavailable"
   }
 }

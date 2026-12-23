@@ -28,6 +28,8 @@ import {
   StepUpNotice,
   StatusBadge,
   ToolUnavailableNotice,
+  useResearchStepUp,
+  type ResearchApprovalCredentials,
 } from '@/components/ResearchShared';
 import {
   ApiError,
@@ -63,7 +65,8 @@ export default function OASTPanel({
   const [sessions, setSessions] = useState<OastResearchSession[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [stepError, setStepError] = useState<unknown>(null);
+  const step = useResearchStepUp();
+  const [pendingStepAction, setPendingStepAction] = useState<'create' | ''>('');
   const [capError, setCapError] = useState<unknown>(null);
   const [toolError, setToolError] = useState('');
   const [job, setJob] = useState<{label: string; id: string} | null>(null);
@@ -101,15 +104,20 @@ export default function OASTPanel({
     return () => controller.abort();
   }, [ready, token, loadSessions]);
 
-  function handleErr(err: unknown): string {
-    setStepError(null);
+  function clearStepUp() {
+    step.clear();
+    setPendingStepAction('');
+  }
+
+  function handleErr(err: unknown, action?: 'create'): string {
     setCapError(null);
     setToolError('');
-    const code = errCode(err);
-    if (code === 'step_up_required') {
-      setStepError(err);
+    if (step.capture(err)) {
+      if (action) setPendingStepAction(action);
       return '';
     }
+    setPendingStepAction('');
+    const code = errCode(err);
     if (code === 'cap_reached') {
       setCapError(err);
       return '';
@@ -121,11 +129,14 @@ export default function OASTPanel({
     return errorMessage(err);
   }
 
-  async function createSession(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function createSession(
+    event?: FormEvent<HTMLFormElement>,
+    credentials: ResearchApprovalCredentials = step.credentials,
+  ) {
+    event?.preventDefault();
     setNotice('');
     setError('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     setToolError('');
     if (!engagementId) return;
@@ -136,21 +147,34 @@ export default function OASTPanel({
         engagement_id: engagementId,
         run_id: runId || undefined,
         ttl_minutes: Number.isFinite(parsedTtl) ? Math.min(240, Math.max(0, Math.trunc(parsedTtl))) : 15,
+        ...credentials,
       });
+      clearStepUp();
       setNotice(`${t('oastCreated')} (${res.session_id || res.id} — ${res.status})`);
       setJob(res.job_id ? {label: t('oastCreated'), id: res.job_id} : null);
       toast({title: t('oastCreated'), tone: 'success'});
       await loadSessions();
     } catch (err) {
-      const message = handleErr(err);
+      const message = handleErr(err, 'create');
       if (message) setError(message);
     } finally {
       setBusy('');
     }
   }
 
+  async function retryStepUp() {
+    const credentials = step.credentials;
+    if (pendingStepAction !== 'create' || !credentials.approval_id || !credentials.approval_hash) return;
+    step.setRetrying(true);
+    try {
+      await createSession(undefined, credentials);
+    } finally {
+      step.setRetrying(false);
+    }
+  }
+
   async function pollSession(id: string) {
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     setToolError('');
     setBusy(`poll-${id}`);
@@ -166,7 +190,7 @@ export default function OASTPanel({
   }
 
   async function stopSession(id: string) {
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     setToolError('');
     setBusy(`stop-${id}`);
@@ -210,7 +234,18 @@ export default function OASTPanel({
 
   return (
     <div className="space-y-5">
-      <StepUpNotice error={stepError} engagementId={engagementId} />
+      <StepUpNotice
+        error={step.error}
+        engagementId={engagementId}
+        approvalId={step.approvalId}
+        approvalHash={step.approvalHash}
+        onApprovalIdChange={step.setApprovalId}
+        onApprovalHashChange={step.setApprovalHash}
+        onRetry={() => void retryStepUp()}
+        onClear={clearStepUp}
+        retrying={step.retrying}
+        idPrefix="research-oast-step-up"
+      />
       <CapNotice error={capError} />
       {toolError ? <ToolUnavailableNotice message={toolError} /> : null}
       {job ? <JobNotice jobId={job.id} label={job.label} /> : null}

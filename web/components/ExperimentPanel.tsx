@@ -29,6 +29,8 @@ import {
   StepUpNotice,
   StatusBadge,
   ToolUnavailableNotice,
+  useResearchStepUp,
+  type ResearchApprovalCredentials,
 } from '@/components/ResearchShared';
 import {
   ApiError,
@@ -38,6 +40,7 @@ import {
   listSources,
   stopResearchReplica,
 } from '@/lib/api';
+import {buildResearchCompareSpec} from '@/lib/researchUi.mjs';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {
@@ -47,10 +50,6 @@ import type {
 
 function errCode(err: unknown): string {
   return err instanceof ApiError ? err.code : '';
-}
-
-function isStepUp(err: unknown): boolean {
-  return errCode(err) === 'step_up_required';
 }
 
 export default function ExperimentPanel({
@@ -67,7 +66,8 @@ export default function ExperimentPanel({
   const [experiments, setExperiments] = useState<ResearchExperiment[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [stepError, setStepError] = useState<unknown>(null);
+  const step = useResearchStepUp();
+  const [pendingStepAction, setPendingStepAction] = useState<'experiment' | 'replica' | ''>('');
   const [capError, setCapError] = useState<unknown>(null);
   const [toolError, setToolError] = useState('');
   const [job, setJob] = useState<{label: string; id: string} | null>(null);
@@ -81,7 +81,7 @@ export default function ExperimentPanel({
   const [testUrl, setTestUrl] = useState('');
   const [compareStatus, setCompareStatus] = useState(true);
   const [compareHash, setCompareHash] = useState(true);
-  const [compareBody, setCompareBody] = useState(false);
+  const [compareBodyNormalize, setCompareBodyNormalize] = useState('hash');
   const [nonDestructive, setNonDestructive] = useState(true);
   const [formError, setFormError] = useState('');
   const [notice, setNotice] = useState('');
@@ -138,14 +138,23 @@ export default function ExperimentPanel({
     return () => controller.abort();
   }, [engagementId, ready, token]);
 
-  function handleActionError(err: unknown, fallback: string): string {
-    setStepError(null);
+  function clearStepUp() {
+    step.clear();
+    setPendingStepAction('');
+  }
+
+  function handleActionError(
+    err: unknown,
+    fallback: string,
+    action?: 'experiment' | 'replica',
+  ): string {
     setCapError(null);
     setToolError('');
-    if (isStepUp(err)) {
-      setStepError(err);
+    if (step.capture(err)) {
+      if (action) setPendingStepAction(action);
       return '';
     }
+    setPendingStepAction('');
     if (errCode(err) === 'cap_reached') {
       setCapError(err);
       return '';
@@ -159,11 +168,14 @@ export default function ExperimentPanel({
     return errorMessage(err) || fallback;
   }
 
-  async function submitExperiment(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function submitExperiment(
+    event?: FormEvent<HTMLFormElement>,
+    credentials: ResearchApprovalCredentials = step.credentials,
+  ) {
+    event?.preventDefault();
     setFormError('');
     setNotice('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     if (!engagementId || !runId || !hypothesisId.trim() || !baselineUrl.trim() || !testUrl.trim()) {
       setFormError(t('experimentRequired'));
@@ -179,24 +191,35 @@ export default function ExperimentPanel({
         non_destructive: nonDestructive,
         baseline: {method: baselineMethod, url: baselineUrl.trim()},
         test: {method: testMethod, url: testUrl.trim()},
-        compare: {status: compareStatus, hash: compareHash, body: compareBody},
+        compare: {
+          ...buildResearchCompareSpec({
+            status: compareStatus,
+            hash: compareHash,
+            body_normalize: compareBodyNormalize,
+          }),
+        },
+        ...credentials,
       });
+      clearStepUp();
       setNotice(`${t('experimentQueued')} (${res.experiment_id})`);
       toast({title: t('experimentQueued'), tone: 'success'});
       await loadExperiments();
     } catch (err) {
-      const message = handleActionError(err, t('requestFailed'));
+      const message = handleActionError(err, t('requestFailed'), 'experiment');
       if (message) setFormError(message);
     } finally {
       setBusy('');
     }
   }
 
-  async function submitReplica(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function submitReplica(
+    event?: FormEvent<HTMLFormElement>,
+    credentials: ResearchApprovalCredentials = step.credentials,
+  ) {
+    event?.preventDefault();
     setReplicaError('');
     setReplicaNotice('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     if (!engagementId || !runId || !replicaSourceId) {
       setReplicaError(t('replicaRequired'));
@@ -211,22 +234,39 @@ export default function ExperimentPanel({
         source_asset_id: replicaSourceId,
         version: replicaVersion.trim() || undefined,
         ttl_minutes: Number.isFinite(ttl) ? Math.min(1440, Math.max(0, Math.trunc(ttl))) : 15,
+        ...credentials,
       });
+      clearStepUp();
       setReplicaId(res.replica_id);
       setReplicaStatus(res.status || 'creating');
       setReplicaNotice(`${t('replicaQueued')} (${res.replica_id})`);
     } catch (err) {
-      const message = handleActionError(err, t('requestFailed'));
+      const message = handleActionError(err, t('requestFailed'), 'replica');
       if (message) setReplicaError(message);
     } finally {
       setBusy('');
     }
   }
 
+  async function retryStepUp() {
+    const credentials = step.credentials;
+    if (!pendingStepAction || !credentials.approval_id || !credentials.approval_hash) return;
+    step.setRetrying(true);
+    try {
+      if (pendingStepAction === 'experiment') {
+        await submitExperiment(undefined, credentials);
+      } else if (pendingStepAction === 'replica') {
+        await submitReplica(undefined, credentials);
+      }
+    } finally {
+      step.setRetrying(false);
+    }
+  }
+
   async function stopReplica() {
     if (!replicaId) return;
     setReplicaError('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     setBusy('replica-stop');
     try {
@@ -254,7 +294,18 @@ export default function ExperimentPanel({
 
   return (
     <div className="space-y-5">
-      <StepUpNotice error={stepError} engagementId={engagementId} />
+      <StepUpNotice
+        error={step.error}
+        engagementId={engagementId}
+        approvalId={step.approvalId}
+        approvalHash={step.approvalHash}
+        onApprovalIdChange={step.setApprovalId}
+        onApprovalHashChange={step.setApprovalHash}
+        onRetry={() => void retryStepUp()}
+        onClear={clearStepUp}
+        retrying={step.retrying}
+        idPrefix="research-experiment-step-up"
+      />
       <CapNotice error={capError} />
       {toolError ? <ToolUnavailableNotice message={toolError} /> : null}
       {job ? <JobNotice jobId={job.id} label={job.label} /> : null}
@@ -339,7 +390,7 @@ export default function ExperimentPanel({
               </fieldset>
               <fieldset className="space-y-2 rounded-md border border-border p-3">
                 <legend className="px-1 text-xs font-semibold text-text">{t('compareTitle')}</legend>
-                <div className="flex flex-wrap gap-4 text-xs text-text">
+                <div className="flex flex-wrap items-end gap-4 text-xs text-text">
                   <label className="flex items-center gap-2">
                     <input
                       type="checkbox"
@@ -356,14 +407,20 @@ export default function ExperimentPanel({
                     />
                     {t('compareHash')}
                   </label>
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={compareBody}
-                      onChange={(event) => setCompareBody(event.target.checked)}
-                    />
-                    {t('compareBody')}
-                  </label>
+                  <div className="min-w-44 space-y-1">
+                    <label htmlFor="research-compare-body-normalize" className="text-muted">
+                      {t('compareBodyNormalize')}
+                    </label>
+                    <Select
+                      id="research-compare-body-normalize"
+                      value={compareBodyNormalize}
+                      onChange={(event) => setCompareBodyNormalize(event.target.value)}
+                    >
+                      <option value="hash">{t('compareBodyHash')}</option>
+                      <option value="json">{t('compareBodyJson')}</option>
+                      <option value="text">{t('compareBodyText')}</option>
+                    </Select>
+                  </div>
                 </div>
               </fieldset>
               <label className="flex items-center gap-2 text-xs text-text">

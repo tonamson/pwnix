@@ -30,6 +30,8 @@ import {
   StepUpNotice,
   StatusBadge,
   ToolUnavailableNotice,
+  useResearchStepUp,
+  type ResearchApprovalCredentials,
 } from '@/components/ResearchShared';
 import {
   ApiError,
@@ -65,7 +67,8 @@ export default function PatchesPanel({engagementId}: {engagementId: string}) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [retryTick, setRetryTick] = useState(0);
-  const [stepError, setStepError] = useState<unknown>(null);
+  const step = useResearchStepUp();
+  const [pendingStepAction, setPendingStepAction] = useState<'import' | 'variant' | ''>('');
   const [capError, setCapError] = useState<unknown>(null);
   const [toolError, setToolError] = useState('');
   const [job, setJob] = useState<{label: string; id: string} | null>(null);
@@ -143,14 +146,28 @@ export default function PatchesPanel({engagementId}: {engagementId: string}) {
     [patches, patchId],
   );
 
-  const handleErr = useCallback((err: unknown, fallback: string) => {
-    const kind = errorKind(err);
-    if (kind === 'step_up') setStepError(err);
-    else if (kind === 'cap') setCapError(err);
-    else if (kind === 'tool') setToolError(errorMessage(err));
-    else return errorMessage(err) || fallback;
-    return '';
-  }, []);
+  const handleErr = useCallback(
+    (err: unknown, fallback: string, action?: 'import' | 'variant') => {
+      setCapError(null);
+      setToolError('');
+      if (step.capture(err)) {
+        if (action) setPendingStepAction(action);
+        return '';
+      }
+      setPendingStepAction('');
+      const kind = errorKind(err);
+      if (kind === 'cap') setCapError(err);
+      else if (kind === 'tool') setToolError(errorMessage(err));
+      else return errorMessage(err) || fallback;
+      return '';
+    },
+    [step.capture],
+  );
+
+  function clearStepUp() {
+    step.clear();
+    setPendingStepAction('');
+  }
 
   async function searchPatches(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -159,7 +176,7 @@ export default function PatchesPanel({engagementId}: {engagementId: string}) {
 
   async function refreshPatches() {
     setError('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     setToolError('');
     setJob(null);
@@ -176,11 +193,14 @@ export default function PatchesPanel({engagementId}: {engagementId: string}) {
     }
   }
 
-  async function submitImport(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function submitImport(
+    event?: FormEvent<HTMLFormElement>,
+    credentials: ResearchApprovalCredentials = step.credentials,
+  ) {
+    event?.preventDefault();
     setImportError('');
     setImportNotice('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     if (
       !importCve.trim() ||
@@ -204,7 +224,9 @@ export default function PatchesPanel({engagementId}: {engagementId: string}) {
         license_note: importLicenseNote.trim() || undefined,
         provenance: importProvenance.trim(),
         diff: importDiff,
+        ...credentials,
       });
+      clearStepUp();
       setImportNotice(t('patchImportSuccess'));
       setImportCve('');
       setImportTitle('');
@@ -217,17 +239,20 @@ export default function PatchesPanel({engagementId}: {engagementId: string}) {
       toast({title: t('patchImportSuccess'), tone: 'success'});
       await loadPatches();
     } catch (err) {
-      const message = handleErr(err, t('patchImportError'));
+      const message = handleErr(err, t('patchImportError'), 'import');
       setImportError(message ? `${t('patchImportError')} ${message}` : '');
     } finally {
       setBusy('');
     }
   }
 
-  async function runVariants(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function runVariants(
+    event?: FormEvent<HTMLFormElement>,
+    credentials: ResearchApprovalCredentials = step.credentials,
+  ) {
+    event?.preventDefault();
     setVariantError('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     if (!selectedPatch) {
       setVariantError(t('variantNoPatch'));
@@ -243,13 +268,27 @@ export default function PatchesPanel({engagementId}: {engagementId: string}) {
       const result = await requestSourcePatchVariants(sourceId, {
         patch_id: selectedPatch.id,
         source_asset_ids: [sourceId],
+        ...credentials,
       });
+      clearStepUp();
       setVariantResult(result);
     } catch (err) {
-      const message = handleErr(err, t('requestFailed'));
+      const message = handleErr(err, t('requestFailed'), 'variant');
       setVariantError(message ? `${t('requestFailed')} ${message}` : '');
     } finally {
       setBusy('');
+    }
+  }
+
+  async function retryStepUp() {
+    const credentials = step.credentials;
+    if (!pendingStepAction || !credentials.approval_id || !credentials.approval_hash) return;
+    step.setRetrying(true);
+    try {
+      if (pendingStepAction === 'import') await submitImport(undefined, credentials);
+      else if (pendingStepAction === 'variant') await runVariants(undefined, credentials);
+    } finally {
+      step.setRetrying(false);
     }
   }
 
@@ -265,7 +304,18 @@ export default function PatchesPanel({engagementId}: {engagementId: string}) {
 
   return (
     <div className="space-y-5">
-      <StepUpNotice error={stepError} engagementId={engagementId} />
+      <StepUpNotice
+        error={step.error}
+        engagementId={engagementId}
+        approvalId={step.approvalId}
+        approvalHash={step.approvalHash}
+        onApprovalIdChange={step.setApprovalId}
+        onApprovalHashChange={step.setApprovalHash}
+        onRetry={() => void retryStepUp()}
+        onClear={clearStepUp}
+        retrying={step.retrying}
+        idPrefix="research-patch-step-up"
+      />
       <CapNotice error={capError} />
       {toolError ? <ToolUnavailableNotice message={toolError} /> : null}
       {job ? <JobNotice jobId={job.id} label={job.label} /> : null}
@@ -450,6 +500,17 @@ export default function PatchesPanel({engagementId}: {engagementId: string}) {
                     value={importLicense}
                     placeholder={t('licensePlaceholder')}
                     onChange={(event) => setImportLicense(event.target.value)}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label htmlFor="research-import-license-note" className="text-xs text-muted">
+                    {t('patchImportLicenseNote')}
+                  </label>
+                  <Input
+                    id="research-import-license-note"
+                    value={importLicenseNote}
+                    placeholder={t('licensePlaceholder')}
+                    onChange={(event) => setImportLicenseNote(event.target.value)}
                   />
                 </div>
               </div>

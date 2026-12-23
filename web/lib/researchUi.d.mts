@@ -14,6 +14,18 @@ export type ClampedResearchBudget = {
   max_input_bytes: number;
 };
 
+export type ResearchCompareSpecInput = {
+  status?: boolean;
+  hash?: boolean;
+  body_normalize?: 'json' | 'text' | 'hash' | string;
+};
+
+export type ResearchCompareSpec = {
+  status: boolean;
+  hash: boolean;
+  body_normalize: 'json' | 'text' | 'hash';
+};
+
 export const FUZZ_BUDGET_LIMITS: Readonly<Record<keyof ClampedResearchBudget, {min: number; max: number; fallback: number}>>;
 
 export function clampResearchBudget(input?: ResearchBudgetInput | null): ClampedResearchBudget;
@@ -55,6 +67,8 @@ export type ResearchBenchmarkEntry = {
 
 export function parseBenchmarkPayload(payload: unknown): ResearchBenchmarkMetricsView | null;
 export function benchmarkEntriesFromEvents(events: unknown[]): ResearchBenchmarkEntry[];
+export function latestBenchmarkEntries(events: unknown[], limit?: number): ResearchBenchmarkEntry[];
+export function buildResearchCompareSpec(input: ResearchCompareSpecInput): ResearchCompareSpec;
 export function formatResearchPercent(value: number): string;
 export function formatResearchScore(value: number): string;
 export function formatResearchDurationMs(value: number): string;

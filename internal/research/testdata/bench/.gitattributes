@@ -1,0 +1,3 @@
+# Unified diff fixtures preserve standard patch context lines (leading space
+# and trailing blank context) and the real upstream OSS-CVE diff bytes/SHA-256.
+*.diff whitespace=-trailing-space,-space-before-tab

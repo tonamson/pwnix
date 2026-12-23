@@ -124,13 +124,22 @@ trap cleanup EXIT INT TERM
 
 if [ "$live_research" = "1" ]; then
   echo "[lab-research-smoke] starting lab-research profile (${RESEARCH_SERVICES[*]})"
+  # Mark before the compose attempt so a partial creation is cleaned up.
+  started_research=1
   if ! docker compose --profile lab-research up -d --wait "${RESEARCH_SERVICES[@]}"; then
     fail "docker compose --profile lab-research up failed (missing base image/build?)"
   fi
-  started_research=1
   for target in "${RESEARCH_SERVICES[@]}"; do
     probe_cmd="wget -qO- http://${target}:8080/ | grep -q '\"service\":\"${target}\"'"
-    if ! docker compose --profile lab-research exec -T lab-research-c sh -c "$probe_cmd"; then
+    probe_ok=0
+    for attempt in $(seq 1 30); do
+      if docker compose --profile lab-research exec -T lab-research-c sh -c "$probe_cmd" >/dev/null 2>&1; then
+        probe_ok=1
+        break
+      fi
+      sleep 1
+    done
+    if [ "$probe_ok" -ne 1 ]; then
       fail "lab-research probe failed: lab-research-c -> ${target}:8080"
     fi
     echo "[lab-research-smoke] PASS: lab-research-c -> http://${target}:8080/ ({service:${target}})"
@@ -139,15 +148,24 @@ fi
 
 if [ "$live_web" = "1" ]; then
   echo "[lab-research-smoke] starting lab-web profile (${WEB_SERVICES[*]})"
+  # Mark before the compose attempt so a partial creation is cleaned up.
+  started_web=1
   if ! docker compose --profile lab-web up -d --wait "${WEB_SERVICES[@]}"; then
     fail "docker compose --profile lab-web up failed (missing pinned images?)"
   fi
-  started_web=1
   probe_ports=("lab:3000" "lab-webgoat:8080" "lab-web-owasp-benchmark:8443" "lab-web-dvwa:80")
   for probe in "${probe_ports[@]}"; do
     host="${probe%%:*}"
     port="${probe##*:}"
-    if ! docker compose --profile lab-web exec -T lab-webgoat bash -c "exec 3<>/dev/tcp/${host}/${port}"; then
+    probe_ok=0
+    for attempt in $(seq 1 60); do
+      if docker compose --profile lab-web exec -T lab-webgoat bash -c "exec 3<>/dev/tcp/${host}/${port}" >/dev/null 2>&1; then
+        probe_ok=1
+        break
+      fi
+      sleep 1
+    done
+    if [ "$probe_ok" -ne 1 ]; then
       fail "lab-web probe failed: lab-webgoat -> ${host}:${port}"
     fi
     echo "[lab-research-smoke] PASS: lab-webgoat -> ${host}:${port} reachable on lab-web-net"

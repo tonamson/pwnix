@@ -24,6 +24,8 @@ import {
   StepUpNotice,
   StatusBadge,
   ToolUnavailableNotice,
+  useResearchStepUp,
+  type ResearchApprovalCredentials,
 } from '@/components/ResearchShared';
 import {
   ApiError,
@@ -68,7 +70,8 @@ export default function FuzzPanel({
   const [campaigns, setCampaigns] = useState<FuzzCampaign[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [stepError, setStepError] = useState<unknown>(null);
+  const step = useResearchStepUp();
+  const [pendingStepAction, setPendingStepAction] = useState<'campaign' | ''>('');
   const [capError, setCapError] = useState<unknown>(null);
   const [toolError, setToolError] = useState('');
   const [job, setJob] = useState<{label: string; id: string} | null>(null);
@@ -114,25 +117,32 @@ export default function FuzzPanel({
     [budgetTime, budgetCpus, budgetMemory, budgetCrashes, budgetInput],
   );
 
-  const handleErr = useCallback((err: unknown, fallback: string): string => {
-    setStepError(null);
-    setCapError(null);
-    setToolError('');
-    const code = errCode(err);
-    if (code === 'step_up_required') {
-      setStepError(err);
-      return '';
-    }
-    if (code === 'cap_reached') {
-      setCapError(err);
-      return '';
-    }
-    if (code === 'tool_unavailable') {
-      setToolError(errorMessage(err));
-      return '';
-    }
-    return errorMessage(err) || fallback;
-  }, []);
+  const handleErr = useCallback(
+    (err: unknown, fallback: string, action?: 'campaign'): string => {
+      setCapError(null);
+      setToolError('');
+      if (step.capture(err)) {
+        if (action) setPendingStepAction(action);
+        return '';
+      }
+      setPendingStepAction('');
+      if (errCode(err) === 'cap_reached') {
+        setCapError(err);
+        return '';
+      }
+      if (errCode(err) === 'tool_unavailable') {
+        setToolError(errorMessage(err));
+        return '';
+      }
+      return errorMessage(err) || fallback;
+    },
+    [step.capture],
+  );
+
+  function clearStepUp() {
+    step.clear();
+    setPendingStepAction('');
+  }
 
   const loadCampaigns = useCallback(
     async (signal?: AbortSignal) => {
@@ -201,7 +211,7 @@ export default function FuzzPanel({
     event.preventDefault();
     setHarnessError('');
     setHarness(null);
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     setToolError('');
     if (!engagementId || !sourceId || !entrypoint.trim() || !engine) {
@@ -229,11 +239,14 @@ export default function FuzzPanel({
     }
   }
 
-  async function submitCampaign(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  async function submitCampaign(
+    event?: FormEvent<HTMLFormElement>,
+    credentials: ResearchApprovalCredentials = step.credentials,
+  ) {
+    event?.preventDefault();
     setCampaignError('');
     setCampaignNotice('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     if (!engagementId || !runId || !targetSourceId || !harnessArtifactId.trim() || !campaignEngine) {
       setCampaignError(t('fuzzCampaignRequired'));
@@ -255,17 +268,19 @@ export default function FuzzPanel({
         harness_artifact_id: harnessArtifactId.trim(),
         engine: campaignEngine,
         budget,
+        ...credentials,
       });
+      clearStepUp();
       setCampaignNotice(`${t('fuzzCampaignQueued')} (${res.campaign_id})`);
       setSelectedCampaignId(res.campaign_id);
       setJob({label: t('fuzzCampaignQueued'), id: res.job_id});
       window.setTimeout(() => void loadCampaigns(), 1500);
     } catch (err) {
-      const code = errCode(err);
-      if (code === 'step_up_required') {
-        setStepError(err);
+      if (step.capture(err)) {
+        setPendingStepAction('campaign');
         setCampaignNotice(t('fuzzCampaignApprovalNote'));
       } else {
+        setPendingStepAction('');
         const message = handleErr(err, t('requestFailed'));
         if (message) setCampaignError(message);
       }
@@ -274,8 +289,19 @@ export default function FuzzPanel({
     }
   }
 
+  async function retryStepUp() {
+    const credentials = step.credentials;
+    if (pendingStepAction !== 'campaign' || !credentials.approval_id || !credentials.approval_hash) return;
+    step.setRetrying(true);
+    try {
+      await submitCampaign(undefined, credentials);
+    } finally {
+      step.setRetrying(false);
+    }
+  }
+
   async function stopCampaign(id: string) {
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     setBusy(`stop-${id}`);
     try {
@@ -292,7 +318,7 @@ export default function FuzzPanel({
 
   async function minimize(crashId: string) {
     setCrashError('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     setBusy(`minimize-${crashId}`);
     try {
@@ -312,7 +338,7 @@ export default function FuzzPanel({
   async function convert(crash: FuzzCrash) {
     setConvertError('');
     setConvertNotice('');
-    setStepError(null);
+    step.clearError();
     setCapError(null);
     if (!convertTitle.trim()) {
       setConvertError(t('fuzzCrashConvertTitle'));
@@ -353,7 +379,18 @@ export default function FuzzPanel({
 
   return (
     <div className="space-y-5">
-      <StepUpNotice error={stepError} engagementId={engagementId} />
+      <StepUpNotice
+        error={step.error}
+        engagementId={engagementId}
+        approvalId={step.approvalId}
+        approvalHash={step.approvalHash}
+        onApprovalIdChange={step.setApprovalId}
+        onApprovalHashChange={step.setApprovalHash}
+        onRetry={() => void retryStepUp()}
+        onClear={clearStepUp}
+        retrying={step.retrying}
+        idPrefix="research-fuzz-step-up"
+      />
       <CapNotice error={capError} />
       {toolError ? <ToolUnavailableNotice message={toolError} /> : null}
       {job ? <JobNotice jobId={job.id} label={job.label} /> : null}

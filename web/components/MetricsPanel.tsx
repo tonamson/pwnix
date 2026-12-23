@@ -22,10 +22,10 @@ import ApiUnavailable from '@/components/ApiUnavailable';
 import {LoadingBlock, StatusBadge} from '@/components/ResearchShared';
 import {getLogEvents} from '@/lib/api';
 import {
-  benchmarkEntriesFromEvents,
   formatResearchDurationMs,
   formatResearchPercent,
   formatResearchScore,
+  latestBenchmarkEntries,
 } from '@/lib/researchUi.mjs';
 import {formatDateTimeLocal} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
@@ -64,10 +64,32 @@ export default function MetricsPanel() {
       if (!token) return;
       setLoading(true);
       try {
-        const res = await getLogEvents({kind: 'research_benchmark', limit: 10}, {signal});
-        if (signal?.aborted) return;
-        const events = Array.isArray(res?.data) ? res.data : [];
-        setEntries(benchmarkEntriesFromEvents(events));
+        // GET /api/v1/logs/events returns ascending seq pages. Page forward
+        // with after_seq so newer benchmark events are never dropped, then
+        // sort newest-first and keep the latest 10 for the UI.
+        const allEvents: unknown[] = [];
+        let afterSeq = 0;
+        for (let page = 0; page < 20; page += 1) {
+          const res = await getLogEvents(
+            {
+              kind: 'research_benchmark',
+              limit: 500,
+              ...(afterSeq > 0 ? {after_seq: afterSeq} : {}),
+            },
+            {signal},
+          );
+          if (signal?.aborted) return;
+          const pageEvents = Array.isArray(res?.data) ? res.data : [];
+          for (const ev of pageEvents) allEvents.push(ev);
+          if (pageEvents.length < 500) break;
+          let maxSeq = afterSeq;
+          for (const ev of pageEvents) {
+            if (typeof ev?.seq === 'number' && ev.seq > maxSeq) maxSeq = ev.seq;
+          }
+          if (maxSeq <= afterSeq) break;
+          afterSeq = maxSeq;
+        }
+        setEntries(latestBenchmarkEntries(allEvents, 10));
         setError('');
       } catch (err) {
         if (signal?.aborted) return;

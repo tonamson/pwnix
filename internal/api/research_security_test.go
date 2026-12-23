@@ -132,6 +132,23 @@ func (e *apiResearchEnv) postJSONOn(baseURL, path string, body any) (*http.Respo
 	return doJSON(e.t, http.MethodPost, baseURL+path, e.token, body)
 }
 
+func TestResearchSecurityExperimentUIComparePayloadContract(t *testing.T) {
+	env := newResearchAPIEnv(t, researchAPIEnvOptions{Environment: domain.EnvironmentLab})
+	hyp, err := env.services.Hypothesis.CreateHypothesis(env.ctx, research.HypothesisRequest{
+		EngagementID: env.engID, RunID: env.runID, Title: "UI compare contract hypothesis",
+	})
+	require.NoError(t, err)
+	resp, data := env.postJSON("/api/v1/research/experiments", map[string]any{
+		"engagement_id": env.engID, "run_id": env.runID, "hypothesis_id": hyp.ID,
+		"environment": "lab", "non_destructive": true,
+		"baseline": map[string]any{"method": "GET", "url": "https://example.com/baseline"},
+		"test":     map[string]any{"method": "GET", "url": "https://example.com/test"},
+		"compare":  map[string]any{"status": true, "hash": true, "body_normalize": "json"},
+	})
+	require.NotEqual(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	require.NotContains(t, string(data), "unknown field")
+}
+
 func TestResearchSecurityApprovalReplayTamperExpiryAndAuthz(t *testing.T) {
 	env := newResearchAPIEnv(t, researchAPIEnvOptions{})
 

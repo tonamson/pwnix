@@ -88,7 +88,8 @@ export function parseBenchmarkPayload(payload) {
 export function benchmarkEntriesFromEvents(events) {
   const list = Array.isArray(events) ? events : [];
   const out = [];
-  for (const ev of list) {
+  for (let index = 0; index < list.length; index += 1) {
+    const ev = list[index];
     if (!ev || typeof ev !== 'object') continue;
     if (ev.kind !== 'research_benchmark') continue;
     const metrics = parseBenchmarkPayload(ev.payload_json);
@@ -97,9 +98,36 @@ export function benchmarkEntriesFromEvents(events) {
       metrics,
       recordedAt: stringOr(ev.ts),
       eventSeq: typeof ev.seq === 'number' ? ev.seq : undefined,
+      sourceIndex: index,
     });
   }
-  return out;
+  out.sort((a, b) => {
+    const aSeq = typeof a.eventSeq === 'number' ? a.eventSeq : -Infinity;
+    const bSeq = typeof b.eventSeq === 'number' ? b.eventSeq : -Infinity;
+    if (aSeq !== bSeq) return bSeq - aSeq;
+    if (a.recordedAt !== b.recordedAt) return b.recordedAt < a.recordedAt ? 1 : -1;
+    return b.sourceIndex - a.sourceIndex;
+  });
+  return out.map(({sourceIndex: _sourceIndex, ...entry}) => entry);
+}
+
+export function latestBenchmarkEntries(events, limit = 10) {
+  const bounded = Number.isInteger(limit) && limit > 0 ? limit : 10;
+  return benchmarkEntriesFromEvents(events).slice(0, bounded);
+}
+
+export function buildResearchCompareSpec(input) {
+  const source = input && typeof input === 'object' ? input : {};
+  const normalize = typeof source.body_normalize === 'string'
+    ? source.body_normalize.trim().toLowerCase()
+    : '';
+  return {
+    status: boolOr(source.status, false),
+    hash: boolOr(source.hash, false),
+    body_normalize: normalize === 'json' || normalize === 'text' || normalize === 'hash'
+      ? normalize
+      : 'hash',
+  };
 }
 
 export function formatResearchPercent(value) {
@@ -122,6 +150,24 @@ export function statusLabelKey(status) {
   switch (String(status ?? '').trim().toLowerCase()) {
     case 'candidate':
       return 'statusCandidate';
+    case 'pending':
+      return 'statusPending';
+    case 'starting':
+      return 'statusStarting';
+    case 'stopping':
+      return 'statusStopping';
+    case 'stopped':
+      return 'statusStopped';
+    case 'creating':
+      return 'statusCreating';
+    case 'new':
+      return 'statusNew';
+    case 'duplicate':
+      return 'statusDuplicate';
+    case 'budget_exceeded':
+      return 'statusBudgetExceeded';
+    case 'unavailable':
+      return 'statusUnavailable';
     case 'unverified':
       return 'statusUnverified';
     case 'verified':

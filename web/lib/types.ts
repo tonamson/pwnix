@@ -4472,6 +4472,13 @@ export type FuzzCrash = {
   updated_at: string;
 };
 
+export type ResearchCompareSpec = {
+  status?: boolean;
+  headers?: string[];
+  body_normalize?: 'json' | 'text' | 'hash';
+  hash?: boolean;
+};
+
 export type ResearchExperiment = {
   id: string;
   run_id: string;
