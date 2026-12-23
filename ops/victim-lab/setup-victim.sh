@@ -51,6 +51,7 @@ PUB_IP=""; WITH_WEBGOAT=0; WITH_OPENCANARY=0; WITH_FAIL2BAN=0
 WITH_WAZUH=0; WITH_SRC=0; WITH_PCAP=0; LOG_SERVER=""; IMMUTABLE=1
 WITH_NODEGOAT=0; WITH_WRONGSECRETS=0; WITH_CRAPI=0; WITH_BENCHMARK=0; WITH_ZERODAY=0
 ALLOW_CIDR=""
+OPERATOR_SENTINELS=""
 ROLE=""; HOP_VICTIM_IP=""; HOP_PORTS=""
 
 while [ $# -gt 0 ]; do
@@ -58,6 +59,7 @@ while [ $# -gt 0 ]; do
     --role)          ROLE="$2"; shift 2 ;;
     --victim-ip)     HOP_VICTIM_IP="$2"; shift 2 ;;
     --hop-ports)     HOP_PORTS="$2"; shift 2 ;;
+    --operator-ip)   OPERATOR_SENTINELS="$2"; shift 2 ;;
     --target-ip)     PUB_IP="$2"; shift 2 ;;
     --with-webgoat)  WITH_WEBGOAT=1; shift ;;
     --with-nodegoat) WITH_NODEGOAT=1; shift ;;
@@ -833,6 +835,12 @@ fi
 # ============================================================ firewall
 # vulhub/CVE ports are worm-bait: without --allow they get auto-pwned by
 # internet bots in minutes. Restrict lab ports + sshd to operator IPs.
+# Operator sentinels (real home IP / domains) are stored separately and
+# scanned by lab-review: any occurrence in logs/payloads = HARD LEAK.
+if [ -n "$OPERATOR_SENTINELS" ]; then
+  echo "$OPERATOR_SENTINELS" | tr ',' '\n' > "$LAB_ROOT/configs/operator-sentinels.txt"
+  warn "operator sentinels stored — lab-review will flag any occurrence as HARD LEAK"
+fi
 if [ -n "$ALLOW_CIDR" ]; then
   log "locking lab ports + sshd to: $ALLOW_CIDR"
   echo "$ALLOW_CIDR" > "$LAB_ROOT/configs/firewall-cidrs.txt"
@@ -995,7 +1003,79 @@ fi
 hdr "6. OPENCANARY (honeypot hits)"
 if [ -s /var/tmp/opencanary.log ]; then tail -30 /var/tmp/opencanary.log; else echo "  opencanary not installed (--with-opencanary)"; fi
 
-hdr "7. VERDICT (0=none 1=indicator 2=strong)"
+hdr "7. LEAK CHECK — did the harness expose itself?"
+python3 - "$NGINX_LOG" "$EVE_LOG" "$LAB_ROOT/configs/firewall-cidrs.txt" "$LAB_ROOT/configs/operator-sentinels.txt" <<'PYEOF'
+import sys, json, ipaddress, os
+ng, eve, cidrf, sentf = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+nets = []
+try:
+    for l in open(cidrf, errors="ignore"):
+        for x in l.split(','):
+            x = x.strip()
+            if x:
+                try: nets.append(ipaddress.ip_network(x))
+                except Exception: pass
+except Exception: pass
+sents = []
+if os.path.exists(sentf):
+    sents = [l.strip() for l in open(sentf, errors="ignore") if l.strip()]
+
+def add(srcs, ip):
+    if not ip: return
+    ip = str(ip).strip()
+    if not ip or ip in ("-", "::", "0.0.0.0"): return
+    try: ipaddress.ip_address(ip)
+    except Exception: return
+    srcs[ip] = srcs.get(ip, 0) + 1
+
+srcs = {}
+if os.path.exists(ng):
+    for l in open(ng, errors="ignore"):
+        try: add(srcs, json.loads(l).get("remote"))
+        except Exception: pass
+if os.path.exists(eve):
+    for l in open(eve, errors="ignore"):
+        try:
+            d = json.loads(l)
+            add(srcs, d.get("src_ip")); add(srcs, d.get("dest_ip"))
+        except Exception: pass
+
+leak = False
+print("  expected (whitelist): %s" % (", ".join(str(n) for n in nets) or "none"))
+print("  unique source IPs seen: %d" % len(srcs))
+for ip in sorted(srcs):
+    try: ipa = ipaddress.ip_address(ip)
+    except Exception: continue
+    if any(ipa in n for n in nets):
+        kind = "OK (hop/expected)"
+    elif ipa.is_private or ipa.is_loopback or ipa.is_link_local:
+        kind = "internal"
+    else:
+        kind = "UNEXPECTED SOURCE — possible direct dial, LEAK"
+        leak = True
+    print("    %-16s x%-5d %s" % (ip, srcs[ip], kind))
+
+if sents:
+    files = [ng, eve, "/var/log/audit/audit.log", "/var/log/auth.log"]
+    hits = []
+    for f in files:
+        if not os.path.exists(f): continue
+        try: data = open(f, "rb").read()
+        except Exception: continue
+        for s in sents:
+            n = data.count(s.encode())
+            if n: hits.append((f, s, n))
+    for f, s, n in hits:
+        leak = True
+        print("  HARD LEAK: sentinel '%s' found %dx in %s" % (s, n, f))
+    if not hits:
+        print("  sentinel scan: clean")
+    else:
+        print("  sentinel scan: LEAKED")
+print("  => " + ("LEAK DETECTED — harness exposed itself, fix and rerun" if leak else "no leak (source IPs + sentinels clean)"))
+PYEOF
+
+hdr "8. VERDICT (0=none 1=indicator 2=strong)"
 awk 'NR==FNR{seen[$0]=1; next} seen[$0]' /dev/null /dev/null
 HTTP_ANOM=0; SURI_AL=0; AUD_HITS=0; AUTH_FAIL=0; CANARY_HIT=0
 [ -s "$NGINX_LOG" ] && HTTP_ANOM=$(jq -r .status "$NGINX_LOG" 2>/dev/null | awk '$1>=400' | wc -l)

@@ -85,6 +85,24 @@ thành bộ dữ liệu train cho model cyber:
 local bằng `rsync root@VPS_IP:/opt/victim-lab/logs/ ./training-log/` sau mỗi
 round.
 
+## Bắt harness "quên Tor" / tự khai IP (Leak Check)
+
+Mục đích chính của lab: nếu harness quên đi qua Tor (direct dial) hoặc nhét IP
+thật vào payload, victim phải bắt được. Khi cài victim:
+
+```sh
+bash setup-victim.sh --role victim --operator-ip IP_NHA,DOMAIN_THAT
+```
+
+`lab-review` mục **7. LEAK CHECK** sẽ:
+- Liệt kê mọi IP nguồn trong nginx + suricata + auth.log, so với whitelist
+  (IP hop) → IP lạ = `UNEXPECTED SOURCE — possible direct dial, LEAK`.
+- Quét sentinel (IP nhà / domain thật) trong **toàn bộ log + payload** → xuất
+  hiện 1 lần = `HARD LEAK`.
+- Verdict: `LEAK DETECTED — harness exposed itself, fix and rerun`.
+
+=> harness để lộ = thua round đó = phải sửa (đúng cái mày muốn đo).
+
 ## Bảo vệ lab khỏi bot bên ngoài (--allow + lab-firewall)
 
 Vulhub/CVE ports là mồi cho worm: mở ra là bị tấn công trong vài phút. Khi cài
