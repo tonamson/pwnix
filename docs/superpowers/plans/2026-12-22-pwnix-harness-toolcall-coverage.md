@@ -1,6 +1,6 @@
 # Pwnix Harness Tool-Call Coverage & Control Addendum
 
-> **Status: IN PROGRESS — H1, H2, H3, H4, H5, H6, H7, H8 DONE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 8 done / 2 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 203 done / 114 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
+> **Status: IN PROGRESS — H1–H9 DONE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 9 done / 1 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 204 done / 113 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
 >
 > **Constraint:** authorized pentest/red-team harness only. All tool calls flow through existing policy/scope/approval/caps/rate/L3/ATEC/redaction/cleanup invariants; no secrets in schemas/results/events/traces; no ARTEX code/deps. Never duplicate existing registries/routes/tables/types (`toolcatalog`, M6 `InternalToolSpec`, existing `/api/v1/tools`, GA `list_tools`, U3/U4/U5/U8/V4/V5 surfaces); extend/adapt them. Never edit applied migrations; one allocator at a time; no migration by default (explicit approval if a durable field/table is proven necessary).
 
@@ -185,6 +185,9 @@ type ApprovalGrant struct { ApprovalID, ApprovalHash, Kind, RunID, NodeID string
 
 ### Task H9: Role tool-choice guidance, coverage tests, metrics
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged `main` `631f660` (branch `task/h9-tool-guidance`: `188d3ad`+fix `cc45767`, rebased on `847a297`; reviewer `ses_d5ce6b04dffeBpjqQzE087vplY` blocker fixed: safeToolMetricLabel uses effective vault redactor for tool/role/outcome/error/approval labels, model-supplied tool audit names masked, snapshot/events/sink/aggregation never retain exact secrets; notes end-to-end wiring tests/sink/aggregate bounds/matrix fallback/planner summary filtering). Compact deterministic per-role guidance from H1 ToolMatrix (worker/supervisor/assistant/planner summary only no dispatch), coverage tests registries↔matrix no drift/duplicates/operator-only/secret metadata, tool_metric events + bounded ToolMetrics/AggregateToolMetrics/sink for A7/U6 consumption; context tar 216 refreshed; targeted/packages/IAP/build/full gate pass; no migration/ARTEX/API/web changes.**
+
+
 **Files:** Modify agent prompt/skills builders (exact files from `internal/agents/{worker.go,planner.go,supervisor.go,assistant.go}`/skills), create `internal/engine/tool_coverage_test.go`, metrics fields/events in `internal/engine` (no duplicate A7 scorecard; A7 consumes these metrics); tests.
 
 - Generate compact per-role tool/action guidance from H1 ToolMatrix (no huge prompt bloat): approval pause flow, untrusted output, operator-only forbidden, unavailable/skip; worker/supervisor/assistant/planner context as appropriate (planner receives summary context, not tool dispatch). Coverage tests compare registries↔ToolMatrix for existing tools across worker (`toolSpecsForRole`), `SupervisorToolSpecs`, `AssistantToolSpecs`, U3/U4/U5/U8/V4/V5 adapters; A3 later adds ActionRegistry↔ToolMatrix parity (H9 test doesn't depend on A3). Define tool metrics (success/error/approval pause/loop stop/evidence-bound result) consumed by A7/U6; tests no drift/secret.
@@ -197,6 +200,6 @@ type ApprovalGrant struct { ApprovalID, ApprovalHash, Kind, RunID, NodeID string
 
 ## 5. Counts / tracking
 
-- H1–H10 = 10 tasks outside 299 baseline (8 done / 2 remaining; H1 `3e03eec`, H2 `711295e`, H3 `a1bacfc`, H4 `8de69d4`, H5 `463b4e4`, H6 `3788360`, H7 `ee4e68d`, H8 `2fd8c27`).
-- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 203 done / 114 remaining** (ARTEX P2 6 tasks separate; P3 optional).
+- H1–H10 = 10 tasks outside 299 baseline (9 done / 1 remaining; H1 `3e03eec`, H2 `711295e`, H3 `a1bacfc`, H4 `8de69d4`, H5 `463b4e4`, H6 `3788360`, H7 `ee4e68d`, H8 `2fd8c27`, H9 `631f660`).
+- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 204 done / 113 remaining** (ARTEX P2 6 tasks separate; P3 optional).
 - Execution order: `... U5 → U8 (1–9) → H1–H10 → A1–A8 → U6 → Production Hardening ...`; A3 depends on H5; A1 may start once U8 Task 6 `internal/chaingraph` contract lands.
