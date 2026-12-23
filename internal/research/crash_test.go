@@ -110,7 +110,45 @@ func newCrashTestEnv(t *testing.T, capsJSON string) (*ingestEnv, *CrashService, 
 		UpdatedAt:         env.now,
 	}
 	require.NoError(t, env.st.CreateFuzzCampaign(env.ctx, *campaign))
+	runID := "run-crash-test"
+	require.NoError(t, env.st.CreateRun(env.ctx, domain.Run{
+		ID: runID, EngagementID: env.engID, Goal: "crash test run",
+		Origin: domain.OriginAPI, Status: domain.RunQueued, ModelRoutingJSON: "{}",
+		CreatedAt: env.now,
+	}))
+	eventPayload, _ := json.Marshal(map[string]any{
+		"campaign_id": campaign.ID, "engagement_id": env.engID, "run_id": runID,
+	})
+	_, err := env.st.AppendEvent(env.ctx, domain.Event{
+		RunID: &runID, Ts: env.now, Kind: "fuzz_started",
+		ActorType: domain.EventActorSystem, ActorID: env.engID,
+		NodeID: campaign.NodeID, PayloadJSON: string(eventPayload),
+	})
+	require.NoError(t, err)
 	return env, svc, campaign
+}
+
+func seedFuzzRunForCampaign(t *testing.T, st interface {
+	CreateRun(context.Context, domain.Run) error
+	AppendEvent(context.Context, domain.Event) (domain.Event, error)
+}, ctx context.Context, engID string, now time.Time, campaignID, runID, nodeID string) {
+	t.Helper()
+	require.NoError(t, st.CreateRun(ctx, domain.Run{
+		ID: runID, EngagementID: engID, Goal: "fuzz run",
+		Origin: domain.OriginAPI, Status: domain.RunQueued, ModelRoutingJSON: "{}",
+		CreatedAt: now,
+	}))
+	payload, err := json.Marshal(map[string]any{
+		"campaign_id": campaignID, "engagement_id": engID, "run_id": runID,
+	})
+	require.NoError(t, err)
+	run := runID
+	_, err = st.AppendEvent(ctx, domain.Event{
+		RunID: &run, Ts: now, Kind: "fuzz_started",
+		ActorType: domain.EventActorSystem, ActorID: engID,
+		NodeID: nodeID, PayloadJSON: string(payload),
+	})
+	require.NoError(t, err)
 }
 
 func findCrashRow(t *testing.T, env *ingestEnv, campaignID, crashID string) *domain.FuzzCrash {

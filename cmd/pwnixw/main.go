@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	mathrand "math/rand/v2"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strings"
@@ -62,6 +64,7 @@ import (
 	"pwnix/internal/policy"
 	"pwnix/internal/providers"
 	"pwnix/internal/queue"
+	"pwnix/internal/ratelimit"
 	"pwnix/internal/report"
 	"pwnix/internal/research"
 	"pwnix/internal/researchtools"
@@ -69,6 +72,7 @@ import (
 	"pwnix/internal/rtnet"
 	runtimepkg "pwnix/internal/runtime"
 	"pwnix/internal/sandbox"
+	"pwnix/internal/scope"
 	"pwnix/internal/secrets"
 	"pwnix/internal/services"
 	"pwnix/internal/store"
@@ -628,20 +632,14 @@ func run() error {
 		logger.Error("build poc service", "error", err)
 		return err
 	}
-	researchQuerySvc := &research.QueryService{Store: st, Artifacts: artStore, Redactor: redactor, Now: time.Now}
-	researchPatchSvc := &research.PatchService{Store: st, Artifacts: artStore, Redactor: redactor, Now: time.Now}
-	researchVariantSvc := &research.VariantService{Store: st, Source: researchQuerySvc, Patches: researchPatchSvc, Now: time.Now}
-	researchToolsExecutor := &researchtools.Default{
-		Store: st, Artifacts: artStore, Query: researchQuerySvc, Patches: researchPatchSvc, Variant: researchVariantSvc,
-		Redactor: redactor, Now: time.Now,
+	researchServices, researchVerifier, researchToolsExecutor, patchCurator, err := buildResearchWorkerServices(
+		cfg, st, artStore, sealer, redactor, vaultSvc, dindClient, manager, v2Wiring, pocSvc, reportSvc, proxySecrets.get,
+	)
+	if err != nil {
+		logger.Error("build research services", "error", err)
+		return err
 	}
-	researchVerifier := &research.ResearchVerifier{
-		Store: st, Verify: v2Wiring.Verify, Artifacts: artStore, POC: pocSvc, Reports: reportSvc,
-		Redactor: redactor, KB: &research.StoreKBLookup{Store: st},
-		Approvals: &research.ResearchApprovals{Store: st, Service: v2Wiring.Approvals, Now: time.Now},
-		Caps:      &research.Caps{Tracker: v2Wiring.Caps, Store: st, Now: time.Now},
-		Now:       time.Now,
-	}
+	_ = patchCurator
 	eng := newWorkerEngine(cfg, engine.Config{
 		Store:               st,
 		Queue:               q,
@@ -656,6 +654,9 @@ func run() error {
 		OAST:                oastService,
 		ResearchTools:       researchToolsExecutor,
 		ResearchVerifier:    researchVerifier,
+		Research:            researchServices,
+		ApprovalWorkflow:    researchServices.Approvals,
+		PatchCurator:        patchCurator,
 		WatchIntel:          intelSvc,
 		Curator:             curatorPipeline,
 		Distiller:           distillSvc,
@@ -734,6 +735,9 @@ func run() error {
 	}
 	if err := runOrphanReconcileOnce(ctx, st, v2Wiring.Runtimes, logger); err != nil {
 		logger.Warn("startup orphan reconcile failed", "error", err)
+	}
+	if err := eng.ReconcileResearch(ctx); err != nil {
+		logger.Warn("startup research reconcile failed", "error", err)
 	}
 	if rep, serr := eng.SweepOrphanPersistence(ctx, ""); serr != nil {
 		logger.Warn("startup orphan persistence sweep failed", "error", serr)
@@ -828,6 +832,24 @@ func run() error {
 	} else {
 		close(reconcileDone)
 	}
+	researchReconcileDone := make(chan struct{})
+	if cfg.ReconcileInterval > 0 {
+		go func() {
+			defer close(researchReconcileDone)
+			eng.RunResearchReconcileScheduler(schedCtx, cfg.ReconcileInterval, logger)
+		}()
+	} else {
+		close(researchReconcileDone)
+	}
+	patchRefreshDone := make(chan struct{})
+	if cfg.CuratorTickInterval > 0 && patchCurator != nil && len(patchCurator.PackDirs) > 0 {
+		go func() {
+			defer close(patchRefreshDone)
+			eng.RunResearchPatchRefreshScheduler(schedCtx, cfg.CuratorTickInterval, logger)
+		}()
+	} else {
+		close(patchRefreshDone)
+	}
 
 	// The worker loop owns all job execution, including notify_finding. When
 	// ctx is cancelled on stop/shutdown, in-flight notification HTTP requests
@@ -859,6 +881,8 @@ func run() error {
 	<-labSchedDone
 	<-servicesSchedDone
 	<-reconcileDone
+	<-researchReconcileDone
+	<-patchRefreshDone
 	if labRuntime != nil {
 		if cleanupErr := cleanupLabServicesOnShutdown(ctx, labRuntime.Manager); cleanupErr != nil {
 			logger.Warn("shutdown lab cleanup failed", "error", cleanupErr)
@@ -1460,6 +1484,420 @@ func runOrphanReconcileScheduler(ctx context.Context, interval time.Duration, lo
 			}
 		}
 	}
+}
+
+func researchImageEnv(cfg config.Config) func(string) string {
+	return func(key string) string {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return v
+		}
+		switch key {
+		case "PWNIX_BUILD_IMAGE_C", "PWNIX_REPLICA_IMAGE_C":
+			return strings.TrimSpace(cfg.BuildImageC)
+		case "PWNIX_BUILD_IMAGE_GO", "PWNIX_REPLICA_IMAGE_GO":
+			return strings.TrimSpace(cfg.BuildImageGO)
+		case "PWNIX_BUILD_IMAGE_PY", "PWNIX_REPLICA_IMAGE_PY":
+			return strings.TrimSpace(cfg.BuildImagePY)
+		case "PWNIX_SEMGREP_IMAGE":
+			return strings.TrimSpace(os.Getenv("PWNIX_SEMGREP_IMAGE"))
+		case "PWNIX_CODEQL_IMAGE":
+			return strings.TrimSpace(os.Getenv("PWNIX_CODEQL_IMAGE"))
+		}
+		return ""
+	}
+}
+
+// gitCLICloner is the rtw GitCloner for authorized allowlisted repositories.
+// It never uses a shell, disables hooks/file protocols/prompts, bounds the
+// checkout bytes and removes the temporary checkout after reading regular
+// files (skipping .git and symlinks).
+type gitCLICloner struct{}
+
+func (g *gitCLICloner) Clone(ctx context.Context, req research.CloneRequest) (research.CloneResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	repoURL := strings.TrimSpace(req.RepoURL)
+	if !strings.HasPrefix(strings.ToLower(repoURL), "https://") || strings.ContainsAny(repoURL, " \t\r\n\x00") {
+		return research.CloneResult{}, errors.New("research: git clone requires an https repository URL")
+	}
+	ref := strings.TrimSpace(req.Ref)
+	if strings.HasPrefix(ref, "-") || strings.Contains(ref, "..") || strings.ContainsAny(ref, " \t\r\n\x00") {
+		return research.CloneResult{}, errors.New("research: invalid git ref")
+	}
+	maxBytes := req.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = 128 << 20
+	}
+	dir, err := os.MkdirTemp("", "pwnix-research-git-*")
+	if err != nil {
+		return research.CloneResult{}, errors.New("research: git clone workspace unavailable")
+	}
+	_ = os.Chmod(dir, 0o700)
+	defer os.RemoveAll(dir)
+	baseEnv := append([]string{}, os.Environ()...)
+	baseEnv = append(baseEnv,
+		"HOME="+dir, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1",
+		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_ASKPASS=/bin/false",
+		"GIT_LFS_SKIP_SMUDGE=1",
+	)
+	args := []string{
+		"-c", "protocol.file.allow=never",
+		"-c", "core.symlinks=false",
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "advice.detachedHead=false",
+		"clone", "--depth=1", "--no-tags", "--single-branch",
+	}
+	if ref != "" {
+		args = append(args, "--branch", ref)
+	}
+	args = append(args, repoURL, dir)
+	clone := exec.CommandContext(ctx, "git", args...)
+	clone.Env = baseEnv
+	if err := clone.Run(); err != nil {
+		return research.CloneResult{}, errors.New("research: git clone failed")
+	}
+	rev := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "HEAD")
+	rev.Env = baseEnv
+	commitBytes, err := rev.Output()
+	if err != nil {
+		return research.CloneResult{}, errors.New("research: git rev-parse failed")
+	}
+	commit := strings.TrimSpace(string(commitBytes))
+	if commit != "" {
+		for _, r := range commit {
+			if r == 0 || r == 0x7f || r < 0x20 {
+				return research.CloneResult{}, errors.New("research: invalid git commit")
+			}
+		}
+	}
+	files := []research.CloneFile{}
+	var total int64
+	rootPrefix := filepath.Clean(dir) + string(filepath.Separator)
+	err = filepath.WalkDir(dir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if p == dir {
+			return nil
+		}
+		name := d.Name()
+		if name == ".git" {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			return ierr
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
+		if info.Size() > maxBytes || total+info.Size() > maxBytes {
+			return errors.New("research: git checkout exceeds size limit")
+		}
+		rel := strings.TrimPrefix(p, rootPrefix)
+		rel = filepath.ToSlash(rel)
+		data, rerr := os.ReadFile(p)
+		if rerr != nil {
+			return rerr
+		}
+		total += int64(len(data))
+		if total > maxBytes {
+			return errors.New("research: git checkout exceeds size limit")
+		}
+		if len(files) >= 20000 {
+			return errors.New("research: git checkout exceeds file count limit")
+		}
+		files = append(files, research.CloneFile{Path: rel, Content: data})
+		return nil
+	})
+	if err != nil {
+		return research.CloneResult{}, errors.New("research: git checkout bounded read failed")
+	}
+	return research.CloneResult{RefCommit: commit, Files: files}, nil
+}
+
+type researchManagerEgress struct {
+	manager     *sandbox.Manager
+	proxySecret func(string) string
+}
+
+func (e *researchManagerEgress) EnsureEgress(ctx context.Context, engagementID string) (research.ProxyEndpoint, error) {
+	if e == nil || e.manager == nil {
+		return research.ProxyEndpoint{}, errors.New("research: egress manager is not configured")
+	}
+	secret := ""
+	if e.proxySecret != nil {
+		secret = strings.TrimSpace(e.proxySecret(engagementID))
+	}
+	if secret == "" {
+		return research.ProxyEndpoint{}, errors.New("research: engagement egress secret unavailable")
+	}
+	info, err := e.manager.EnsureResearchNetwork(ctx, engagementID, secret)
+	if err != nil {
+		return research.ProxyEndpoint{}, err
+	}
+	return research.ProxyEndpoint{
+		ProxyURL: info.ProxyURL, NetworkMode: "proxy",
+	}, nil
+}
+
+// researchDifferentialRouter builds one guarded differential client per
+// engagement on demand using stored scope rules and rate-limit settings.
+type researchDifferentialRouter struct {
+	Store       *store.Store
+	Manager     *sandbox.Manager
+	ProxySecret func(string) string
+	Redactor    *vault.Redactor
+	Now         func() time.Time
+
+	mu      sync.Mutex
+	clients map[string]*research.GuardedDifferentialClient
+}
+
+func (r *researchDifferentialRouter) clientFor(ctx context.Context, engagementID string) (*research.GuardedDifferentialClient, error) {
+	if r == nil || r.Store == nil {
+		return nil, errors.New("research: differential router store is not configured")
+	}
+	engagementID = strings.TrimSpace(engagementID)
+	if engagementID == "" {
+		return nil, research.ErrScopeDenied
+	}
+	r.mu.Lock()
+	if c := r.clients[engagementID]; c != nil {
+		r.mu.Unlock()
+		return c, nil
+	}
+	r.mu.Unlock()
+	rules, err := r.Store.ListScopeRules(ctx, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	matcher, err := scope.Compile(rules)
+	if err != nil {
+		return nil, err
+	}
+	settings, err := r.Store.GetRateLimitSettings(ctx)
+	if err != nil {
+		return nil, err
+	}
+	domainRules, err := r.Store.ListRateLimitRules(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rlSettings := ratelimit.Settings{
+		DefaultRequestsPerMinute:          settings.DefaultRequestsPerMinute,
+		DefaultBurst:                      settings.DefaultBurst,
+		DefaultMaxConcurrent:              settings.DefaultMaxConcurrent,
+		DefaultDNSQueriesPerMinute:        settings.DefaultDNSQueriesPerMinute,
+		DefaultMaxRequestsPerRunPerDomain: settings.DefaultMaxRequestsPerRunPerDomain,
+	}
+	rlRules := make([]ratelimit.Rule, 0, len(domainRules))
+	for _, rule := range domainRules {
+		rlRules = append(rlRules, ratelimit.Rule{
+			Pattern:                    rule.Pattern,
+			RequestsPerMinute:          rule.RequestsPerMinute,
+			Burst:                      rule.Burst,
+			MaxConcurrent:              rule.MaxConcurrent,
+			DNSQueriesPerMinute:        rule.DNSQueriesPerMinute,
+			MaxRequestsPerRunPerDomain: rule.MaxRequestsPerRunPerDomain,
+			Enabled:                    rule.Enabled,
+		})
+	}
+	limiter := ratelimit.New(rlSettings, rlRules, r.Now)
+	client, err := research.NewGuardedDifferentialClient(research.GuardedDifferentialClient{
+		EngagementID: engagementID,
+		Matcher:      matcher,
+		Limiter:      limiter,
+		Egress:       &researchManagerEgress{manager: r.Manager, proxySecret: r.ProxySecret},
+		Redactor:     r.Redactor,
+		Store:        r.Store,
+		Now:          r.Now,
+	})
+	if err != nil {
+		return nil, err
+	}
+	r.mu.Lock()
+	if r.clients == nil {
+		r.clients = map[string]*research.GuardedDifferentialClient{}
+	}
+	if existing := r.clients[engagementID]; existing != nil {
+		r.mu.Unlock()
+		return existing, nil
+	}
+	r.clients[engagementID] = client
+	r.mu.Unlock()
+	return client, nil
+}
+
+func (r *researchDifferentialRouter) Do(ctx context.Context, req research.HTTPRequest) (research.HTTPResponse, error) {
+	if r == nil || r.Store == nil {
+		return research.HTTPResponse{}, errors.New("research: differential router store is not configured")
+	}
+	runID := strings.TrimSpace(req.RunID)
+	if runID == "" {
+		return research.HTTPResponse{}, research.ErrDifferentialRequestRejected
+	}
+	run, err := r.Store.GetRun(ctx, runID)
+	if err != nil {
+		return research.HTTPResponse{}, research.ErrDifferentialRequestRejected
+	}
+	client, err := r.clientFor(ctx, run.EngagementID)
+	if err != nil {
+		return research.HTTPResponse{}, err
+	}
+	return client.Do(ctx, req)
+}
+
+func buildResearchWorkerServices(
+	cfg config.Config,
+	st *store.Store,
+	artStore *artifacts.Store,
+	sealer *secrets.Sealer,
+	redactor *vault.Redactor,
+	vaultSvc *vault.Service,
+	dindClient *dind.Client,
+	manager *sandbox.Manager,
+	wiring *v2Wiring,
+	pocSvc *poc.Service,
+	reportSvc *report.Service,
+	proxySecret func(string) string,
+) (*research.Services, *research.ResearchVerifier, *researchtools.Default, *curator.PatchCurator, error) {
+	if st == nil || artStore == nil {
+		return nil, nil, nil, nil, errors.New("rtw: research store/artifacts are not configured")
+	}
+	now := time.Now
+	runner := &research.DindSandboxRunner{
+		Engine:   dindClient,
+		Provider: wiring.Runtimes[runtimepkg.ProviderDind],
+		Vault:    vaultSvc, Redactor: redactor,
+		AllowInternalMirror: cfg.ResearchSandboxNetwork == "internal-mirror",
+		MirrorNetwork:       "pwnix-research-mirror",
+	}
+	availability := &research.ToolAvailability{
+		Probe: runner.ProbeImage, Now: now, CacheTTL: research.DefaultToolAvailabilityTTL,
+	}
+	approvals := &research.ResearchApprovals{Store: st, Service: wiring.Approvals, Now: now}
+	caps := &research.Caps{Tracker: wiring.Caps, Store: st, Now: now}
+	allowlist, err := research.ParseRepoAllowlist(cfg.ResearchRepoAllowlist)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
+	limits := research.Limits{
+		MaxArchiveBytes: cfg.ResearchMaxArchiveBytes, MaxExtractedBytes: cfg.ResearchMaxExtractedBytes,
+		MaxFiles: cfg.ResearchMaxFiles, MaxFileBytes: cfg.ResearchMaxFileBytes,
+		MaxPathLen: cfg.ResearchMaxPathLen, MaxLineRunes: cfg.ResearchMaxLineRunes,
+		MaxCompressionRatio: cfg.ResearchMaxCompressionRatio,
+	}
+	getenv := researchImageEnv(cfg)
+	ingest := &research.IngestService{
+		Store: st, Artifacts: artStore, Redactor: redactor,
+		Cloner: &gitCLICloner{}, Allowlist: allowlist, Limits: limits,
+		UploadTmpDir: cfg.ResearchUploadTmpDir, Now: now,
+	}
+	query := &research.QueryService{Store: st, Artifacts: artStore, Redactor: redactor, Now: now}
+	index := &research.IndexService{Store: st, Artifacts: artStore, Now: now}
+	build := &research.BuildService{
+		Store: st, Artifacts: artStore, Redactor: redactor, Runner: runner,
+		Availability: research.ToolAvailability{
+			Probe: runner.ProbeImage, Now: now, CacheTTL: research.DefaultToolAvailabilityTTL,
+		},
+		Caps: caps, Enabled: cfg.ResearchEnableBuild,
+		Profiles: research.DefaultBuildProfiles(), NetworkMode: cfg.ResearchSandboxNetwork,
+		Now: now, Getenv: getenv,
+	}
+	builtin := &research.BuiltinAnalyzer{Store: st, Artifacts: artStore, Redactor: redactor, Now: now}
+	static := &research.StaticService{
+		Store: st, Artifacts: artStore, Redactor: redactor, Source: query,
+		Builtin: builtin,
+		Analyzers: map[string]research.Analyzer{
+			"semgrep": &research.SemgrepAdapter{
+				Runner: runner, Availability: availability, Store: st, Artifacts: artStore,
+				Redactor: redactor, Getenv: getenv,
+			},
+			"codeql": &research.CodeQLAdapter{
+				Runner: runner, Availability: availability, Store: st, Artifacts: artStore,
+				Redactor: redactor, Getenv: getenv,
+			},
+		},
+		Availability: availability, Caps: caps, Now: now,
+	}
+	patches := &research.PatchService{Store: st, Artifacts: artStore, Redactor: redactor, Now: now}
+	patchPack := &research.PatchPackService{Patches: patches, Now: now}
+	variant := &research.VariantService{Store: st, Source: query, Patches: patches, Caps: caps, Now: now}
+	harness := &research.HarnessGenerator{Store: st, Artifacts: artStore, Source: query, Redactor: redactor, Now: now}
+	crash := &research.CrashService{
+		Store: st, Artifacts: artStore, Redactor: redactor, Runner: runner,
+		Availability: availability, Caps: caps, Now: now, Getenv: getenv,
+	}
+	fuzz := &research.FuzzService{
+		Store: st, Artifacts: artStore, Redactor: redactor, Runner: runner,
+		Availability: availability, Harness: harness, CrashIngest: crash,
+		Approvals: approvals, Caps: caps, Enabled: cfg.ResearchEnableFuzz,
+		Now: now, Getenv: getenv, NetworkMode: cfg.ResearchSandboxNetwork,
+		MaxBudgetSeconds: cfg.ResearchFuzzBudgetSeconds, MaxCrashesLimit: cfg.ResearchMaxCrashes,
+		MaxFuzzInputBytes: cfg.ResearchMaxFuzzInputBytes, Heartbeat: 100 * time.Millisecond,
+	}
+	hypothesis := &research.HypothesisService{
+		Store: st, Caps: caps, Approvals: approvals, Redactor: redactor, Now: now,
+		MaxIterations: cfg.ResearchMaxIterations,
+	}
+	differential := &research.DifferentialService{
+		Store: st, Artifacts: artStore, Redactor: redactor, Approvals: approvals, Caps: caps,
+		Client: &researchDifferentialRouter{
+			Store: st, Manager: manager, ProxySecret: proxySecret, Redactor: redactor, Now: now,
+		},
+		Now: now,
+	}
+	replica := &research.ReplicaService{
+		Store: st, Runtime: wiring.Runtimes[runtimepkg.ProviderDind], Source: query,
+		Build: build, Artifacts: artStore, Redactor: redactor,
+		Approvals: approvals, Caps: caps, Now: now, Getenv: getenv,
+		Profiles: research.DefaultReplicaProfiles(),
+	}
+	oast := &research.OASTAdapter{
+		Store: st, Artifacts: artStore, Redactor: redactor, Runner: runner,
+		Availability: availability, Sealer: sealer, Approvals: approvals, Caps: caps, Now: now,
+		Config: research.OASTConfig{
+			Enabled: cfg.ResearchEnableOAST, ImageRef: cfg.InteractshImage,
+			Domain: strings.TrimSpace(cfg.OASTDomain), CallbackMode: cfg.OASTCallbackMode,
+			PollInterval: cfg.OASTPollInterval, DefaultTTL: cfg.OASTTTL,
+			MaxTTL: research.MaxOASTTTL, ServerBaseURL: strings.TrimSpace(cfg.OASTServerURL),
+		},
+	}
+	verifier := &research.ResearchVerifier{
+		Store: st, Verify: wiring.Verify, Artifacts: artStore, POC: pocSvc, Reports: reportSvc,
+		Redactor: redactor, KB: &research.StoreKBLookup{Store: st},
+		Approvals: approvals, Caps: caps, Now: now,
+	}
+	services := &research.Services{
+		Store: st, Artifacts: artStore, Redactor: redactor, Approvals: approvals, Caps: caps,
+		Availability: availability, Ingest: ingest, Index: index, Query: query, Build: build,
+		Static: static, Patches: patches, PatchPack: patchPack, Variant: variant,
+		Harness: harness, Fuzz: fuzz, Crash: crash, Hypothesis: hypothesis,
+		Differential: differential, Replica: replica, OAST: oast, Verify: verifier,
+		UploadTmpDir: cfg.ResearchUploadTmpDir,
+	}
+	tools := &researchtools.Default{
+		Store: st, Artifacts: artStore, Query: query, Patches: patches, Variant: variant,
+		Redactor: redactor, Now: now,
+	}
+	patchCurator := &curator.PatchCurator{
+		Store: st, Importer: patchPack, PackDirs: cfg.ResearchPatchPackDirs, Now: now,
+	}
+	return services, verifier, tools, patchCurator, nil
 }
 
 func buildCryptoEvidenceService(ctx context.Context, st *store.Store, artStore *artifacts.Store, sealer *secrets.Sealer, verifySvc *verify.Service, redactor *vault.Redactor, now func() time.Time) (*evidence.Service, error) {

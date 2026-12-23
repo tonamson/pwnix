@@ -388,3 +388,26 @@ func TestDiffSourcesDeterministicRedactedAndBounded(t *testing.T) {
 		require.NotContains(t, string(data), "DiffSecretSentinel123!")
 	}
 }
+
+func TestPatchImportRedactsProvenanceSecretsBeforePersistence(t *testing.T) {
+	env := newIngestEnv(t)
+	svc := newPatchTestService(env)
+	svc.Redactor.AddSecret("PATCH-EXACT-SECRET-900")
+	diff := []byte("--- a/src/app.go\n+++ b/src/app.go\n@@ -1,1 +1,1 @@\n-int x;\n+int y;\n")
+	rec, created, err := svc.ImportPatchIfNew(env.ctx, PatchImport{
+		CVEID: "CVE-2026-9100", Source: "advisory", Title: "redacted provenance",
+		License:        "MIT",
+		ProvenanceJSON: `{"advisory":"safe-source","license":"MIT","provenance":"{\"password\":\"hunter2-patch\",\"api_key\":\"sk-live-patch-123456\"}","note":"PATCH-EXACT-SECRET-900","sk-key-patch-123456":"value"}`,
+		Diff:           diff,
+	})
+	require.NoError(t, err)
+	require.True(t, created)
+	var storedProv string
+	require.NoError(t, env.st.DB().QueryRowContext(env.ctx, `SELECT provenance_json FROM kb_patches WHERE id=?`, rec.ID).Scan(&storedProv))
+	for _, sentinel := range []string{"hunter2-patch", "sk-live-patch-123456", "PATCH-EXACT-SECRET-900", "sk-key-patch-123456", `"password"`, `"api_key"`} {
+		require.NotContains(t, storedProv, sentinel)
+		require.NotContains(t, rec.ProvenanceJSON, sentinel)
+	}
+	require.Contains(t, storedProv, "MIT")
+	require.Contains(t, storedProv, "advisory")
+}

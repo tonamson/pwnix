@@ -804,6 +804,21 @@ func (s *PatchService) ImportPatchIfNew(ctx context.Context, imp PatchImport) (*
 	if err != nil {
 		return nil, false, err
 	}
+	// Provenance is untrusted metadata: apply key-aware redaction (including
+	// exact registered secrets and nested JSON strings) before persistence.
+	redactor := s.redactor()
+	provenance, err = vault.RedactJSONStrict(provenance, redactor)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: provenance_invalid", ErrPatchInvalid)
+	}
+	if len(provenance) > MaxPatchProvenanceBytes {
+		return nil, false, fmt.Errorf("%w: provenance_too_large", ErrPatchInvalid)
+	}
+	imp.Source = strings.TrimSpace(redactor.RedactString(imp.Source))
+	imp.Title = strings.TrimSpace(redactor.RedactString(imp.Title))
+	imp.LicenseNote = strings.TrimSpace(redactor.RedactString(imp.LicenseNote))
+	imp.PatchRef = strings.TrimSpace(redactor.RedactString(imp.PatchRef))
+	imp.RepoURL = strings.TrimSpace(redactor.RedactString(imp.RepoURL))
 	trust := strings.TrimSpace(imp.Trust)
 	if trust == "" {
 		trust = DefaultPatchImportTrust

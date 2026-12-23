@@ -2,6 +2,7 @@ package research
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -280,7 +281,12 @@ func TestHypothesisExperimentLinksBoundsApprovalAndCaps(t *testing.T) {
 		var step *StepUpRequiredError
 		require.ErrorAs(t, err, &step)
 		require.NotEmpty(t, step.ApprovalID)
-		require.Contains(t, step.RequiredClasses, "experiment_run")
+		require.Len(t, step.RequiredApprovals, 2)
+		classes := []string{}
+		for _, need := range step.RequiredApprovals {
+			classes = append(classes, need.ActionClass)
+		}
+		require.ElementsMatch(t, []string{"experiment_run", "live_verification"}, classes)
 
 		var expCount int
 		require.NoError(t, base.st.DB().QueryRowContext(base.ctx, `SELECT COUNT(*) FROM experiments`).Scan(&expCount))
@@ -289,16 +295,25 @@ func TestHypothesisExperimentLinksBoundsApprovalAndCaps(t *testing.T) {
 		require.NoError(t, err)
 		require.Zero(t, used, "step_up must not consume actions")
 
-		base.approve(step.ApprovalID, step.ApprovalHash)
+		creds := make([]DifferentialApproval, 0, len(step.RequiredApprovals))
+		for _, need := range step.RequiredApprovals {
+			base.approve(need.ApprovalID, need.ApprovalHash)
+			creds = append(creds, DifferentialApproval{ActionClass: need.ActionClass, ApprovalID: need.ApprovalID, ApprovalHash: need.ApprovalHash})
+		}
 
-		// Tampered setup hash fails closed without consuming.
+		// Tampered setup hash fails closed without consuming either approval.
 		tampered := req
 		tampered.SetupJSON = `{"probe":"b"}`
-		tampered.ApprovalID, tampered.ApprovalHash = step.ApprovalID, step.ApprovalHash
+		tampered.Approvals = creds
 		_, err = svc.StartExperiment(base.ctx, tampered)
 		require.ErrorIs(t, err, store.ErrApprovalHashMismatch)
+		for _, need := range step.RequiredApprovals {
+			apr, aerr := base.st.GetApproval(base.ctx, need.ApprovalID)
+			require.NoError(t, aerr)
+			require.True(t, apr.ConsumedAt.IsZero(), "tampered retry must not consume approvals")
+		}
 
-		req.ApprovalID, req.ApprovalHash = step.ApprovalID, step.ApprovalHash
+		req.Approvals = creds
 		exp, err := svc.StartExperiment(base.ctx, req)
 		require.NoError(t, err)
 		require.NotNil(t, exp)
@@ -492,4 +507,34 @@ func TestHypothesisExperimentLinksBoundsApprovalAndCaps(t *testing.T) {
 		require.NoError(t, base.st.DB().QueryRowContext(base.ctx, `SELECT status FROM experiments WHERE id=?`, exp.ID).Scan(&status))
 		require.Equal(t, "pending", status)
 	})
+}
+
+func TestHypothesisExperimentRejectsConfiguredExactSecrets(t *testing.T) {
+	base := newTask9Base(t, domain.EnvironmentLab, domain.ApprovalModeRiskBased,
+		`{"max_actions":10}`, "", "", `[]`)
+	const exactSecret = "EXACT-SVC-SECRET-456"
+	base.redactor.AddSecret(exactSecret)
+	svc := &HypothesisService{Store: base.st, Caps: base.caps, Approvals: base.approvals, Redactor: base.redactor, Now: base.clock.Now}
+	hyp, err := svc.CreateHypothesis(base.ctx, HypothesisRequest{
+		EngagementID: base.engID, RunID: base.runID, Title: "exact secret test",
+	})
+	require.NoError(t, err)
+	setups := []string{
+		`{"hypothesis_id":"` + hyp.ID + `","environment":"lab","baseline":{"method":"GET","url":"https://example.com/baseline","headers":{"X-Trace":"` + exactSecret + `"}},"test":{"method":"GET","url":"https://example.com/test"},"compare":{"status":true},"non_destructive":true,"destructive":false}`,
+		`{"hypothesis_id":"` + hyp.ID + `","environment":"lab","baseline":{"method":"GET","url":"https://example.com/baseline?x=` + exactSecret + `"},"test":{"method":"GET","url":"https://example.com/test"},"compare":{"status":true},"non_destructive":true,"destructive":false}`,
+		`{"hypothesis_id":"` + hyp.ID + `","environment":"lab","baseline":{"method":"POST","url":"https://example.com/baseline","body":"` + base64.StdEncoding.EncodeToString([]byte(exactSecret)) + `"},"test":{"method":"GET","url":"https://example.com/test"},"compare":{"status":true},"non_destructive":true,"destructive":false}`,
+	}
+	for _, setup := range setups {
+		_, err = svc.StartExperiment(base.ctx, ExperimentRequest{
+			EngagementID: base.engID, RunID: base.runID, NodeID: "node-exact",
+			HypothesisID: hyp.ID, SetupJSON: setup, Environment: "lab",
+		})
+		require.ErrorIs(t, err, ErrDifferentialHeaderRejected)
+	}
+	var count int
+	require.NoError(t, base.st.DB().QueryRowContext(base.ctx, `SELECT COUNT(*) FROM experiments`).Scan(&count))
+	require.Zero(t, count)
+	used, err := base.st.GetCapCounter(base.ctx, base.engID, base.runID, domain.CapMetricActions)
+	require.NoError(t, err)
+	require.Zero(t, used)
 }

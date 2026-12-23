@@ -45,6 +45,10 @@ type RepoRequest struct {
 	Ref               string
 	License           string
 	AuthorizationNote string
+	// AssetID optionally binds ingestion to a pre-created source_assets row
+	// (API queue boundary). The authorization note remains stored only on that
+	// row and is never carried in job payloads.
+	AssetID string
 }
 
 // CloneRequest is passed to a GitCloner. Production implementations must clone
@@ -457,6 +461,7 @@ func (s *IngestService) manifestLimit(limits Limits) int64 {
 }
 
 type persistSourceInput struct {
+	assetID           string
 	engagementID      string
 	kind              domain.SourceAssetKind
 	uri               string
@@ -503,7 +508,10 @@ func buildSourceFinding(assetID string, finding SecretFinding, id string, now ti
 }
 
 func (s *IngestService) persistIngestedSource(ctx context.Context, in persistSourceInput) (*domain.SourceAsset, error) {
-	assetID := s.nextID()
+	assetID := strings.TrimSpace(in.assetID)
+	if assetID == "" {
+		assetID = s.nextID()
+	}
 	now := s.nowUTC()
 	writtenArtifactIDs := []string{}
 	cleanupArtifacts := func() {
@@ -587,7 +595,12 @@ func (s *IngestService) persistIngestedSource(ctx context.Context, in persistSou
 		CreatedAt:         now,
 		UpdatedAt:         now,
 	}
-	if err := s.Store.CreateSourceAsset(ctx, asset); err != nil {
+	if strings.TrimSpace(in.assetID) != "" {
+		if err := s.Store.UpdateSourceAssetIngested(ctx, assetID, manifestArt.ID, in.refCommit, in.license, in.authorizationNote, now); err != nil {
+			cleanupArtifacts()
+			return nil, newReasonError(errSourceIngestFailed, "asset_persist_failed")
+		}
+	} else if err := s.Store.CreateSourceAsset(ctx, asset); err != nil {
 		cleanupArtifacts()
 		return nil, newReasonError(errSourceIngestFailed, "asset_persist_failed")
 	}
@@ -1016,6 +1029,18 @@ func (s *IngestService) ingestRepo(ctx context.Context, req RepoRequest) (*domai
 	if err := s.requireAuthorizedEngagement(ctx, req.EngagementID); err != nil {
 		return nil, err
 	}
+	if req.AssetID != "" {
+		asset, aerr := s.Store.GetSourceAsset(ctx, strings.TrimSpace(req.AssetID))
+		if aerr != nil {
+			if errors.Is(aerr, store.ErrNotFound) {
+				return nil, newReasonError(errSourceIngestFailed, "asset_persist_failed")
+			}
+			return nil, aerr
+		}
+		if asset == nil || asset.EngagementID != strings.TrimSpace(req.EngagementID) || asset.Kind != domain.SourceKindRepo {
+			return nil, newReasonError(ErrScopeDenied, "asset_scope_mismatch")
+		}
+	}
 	if s.Cloner == nil {
 		return nil, newReasonError(ErrClonerUnavailable, "cloner_unavailable")
 	}
@@ -1106,6 +1131,7 @@ func (s *IngestService) ingestRepo(ctx context.Context, req RepoRequest) (*domai
 		return nil, err
 	}
 	return s.persistIngestedSource(ctx, persistSourceInput{
+		assetID:           strings.TrimSpace(req.AssetID),
 		engagementID:      req.EngagementID,
 		kind:              domain.SourceKindRepo,
 		uri:               strings.TrimSpace(req.URL),

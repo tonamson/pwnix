@@ -42,7 +42,59 @@ const (
 	JobKindCampaignReview      = "campaign_review"
 	JobKindCryptoProof         = "crypto_proof"
 	JobKindNotifyFinding       = "notify_finding"
+
+	// V2 U5 zero-day research job kinds.
+	JobKindResearchSourceIngest     = "research_source_ingest"
+	JobKindResearchSourceIndex      = "research_source_index"
+	JobKindResearchSourceBuild      = "research_source_build"
+	JobKindResearchStaticScan       = "research_static_scan"
+	JobKindFuzzCampaign             = "fuzz_campaign"
+	JobKindResearchExperimentRun    = "research_experiment_run"
+	JobKindResearchReplicaProvision = "research_replica_provision"
+	JobKindResearchReplicaStop      = "research_replica_stop"
+	JobKindResearchOASTStart        = "research_oast_start"
+	JobKindResearchOASTPoll         = "research_oast_poll"
+	JobKindResearchOASTStop         = "research_oast_stop"
+	JobKindResearchVerify           = "research_verify"
+	JobKindResearchCrashMinimize    = "research_crash_minimize"
+	JobKindResearchCVECandidate     = "research_cve_candidate"
+	JobKindResearchPatchRefresh     = "research_kb_patch_refresh"
 )
+
+// ResearchJobKinds returns the complete additive U5 research job kind set.
+func ResearchJobKinds() []string {
+	return []string{
+		JobKindResearchSourceIngest,
+		JobKindResearchSourceIndex,
+		JobKindResearchSourceBuild,
+		JobKindResearchStaticScan,
+		JobKindFuzzCampaign,
+		JobKindResearchExperimentRun,
+		JobKindResearchReplicaProvision,
+		JobKindResearchReplicaStop,
+		JobKindResearchOASTStart,
+		JobKindResearchOASTPoll,
+		JobKindResearchOASTStop,
+		JobKindResearchVerify,
+		JobKindResearchCrashMinimize,
+		JobKindResearchCVECandidate,
+		JobKindResearchPatchRefresh,
+	}
+}
+
+// IsResearchJobKind reports whether kind is a U5 research queue job kind.
+func IsResearchJobKind(kind string) bool {
+	switch kind {
+	case JobKindResearchSourceIngest, JobKindResearchSourceIndex, JobKindResearchSourceBuild,
+		JobKindResearchStaticScan, JobKindFuzzCampaign, JobKindResearchExperimentRun,
+		JobKindResearchReplicaProvision, JobKindResearchReplicaStop,
+		JobKindResearchOASTStart, JobKindResearchOASTPoll, JobKindResearchOASTStop,
+		JobKindResearchVerify, JobKindResearchCrashMinimize,
+		JobKindResearchCVECandidate, JobKindResearchPatchRefresh:
+		return true
+	}
+	return false
+}
 
 // LabServiceJobPayload is the payload shared by Phase 3 lab service queue
 // jobs (start/stop/reconcile). Fields unused by a job kind are omitted.
@@ -445,6 +497,9 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 		}
 		return e.ExecuteNotifyFinding(ctx, p)
 	default:
+		if IsResearchJobKind(job.Kind) {
+			return e.dispatchResearchJob(ctx, job.Kind, job.Payload)
+		}
 		return fmt.Errorf("engine: unknown job kind %q", job.Kind)
 	}
 }

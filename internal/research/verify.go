@@ -87,6 +87,9 @@ type VerifyRequest struct {
 	// TargetRef is required for live_target HTTP PoC replay against authorized
 	// engagement scope. It is bound into the live_verification approval hash.
 	TargetRef string
+	// PreapprovedLiveApprovalRef marks a live_verification approval consumed at
+	// the API boundary for this exact finding/mode/target. Internal engine field.
+	PreapprovedLiveApprovalRef string `json:"-"`
 }
 
 // ResearchVerificationRecord is the durable outcome of one verification gate
@@ -1129,21 +1132,31 @@ func (v *ResearchVerifier) VerifyResearchFinding(ctx context.Context, req Verify
 		if decision.Decision == policy.DecisionDeny {
 			return fail([]string{"live_policy_denied"}, fmt.Errorf("research: live_verification denied: %s", decision.Reason), researchVerifyStatusRejected)
 		}
-		actionReq := v.liveVerificationApprovalRequest(*finding, runID, *selectedPOC, selectedPkg, liveTargetRef)
-		liveApprovalReq = &actionReq
-		if strings.TrimSpace(req.ApprovalID) == "" && strings.TrimSpace(req.ApprovalHash) == "" {
-			_, err := v.Approvals.RequireOrConsume(ctx, actionReq, "", "", "research_verifier", "")
-			if err != nil {
-				var step *StepUpRequiredError
-				if errors.As(err, &step) {
-					return nil, err
-				}
-				return fail([]string{"live_approval_request_failed"}, err, researchVerifyStatusFailed)
+		if strings.TrimSpace(req.PreapprovedLiveApprovalRef) != "" {
+			genericReq, gerr := VerifyApprovalRequestForFinding(ctx, v.Store, *finding, runID, "live_target", req.RequireMinimized, liveTargetRef)
+			if gerr != nil {
+				return fail([]string{"live_approval_invalid"}, gerr, researchVerifyStatusRejected)
 			}
-			return nil, errors.New("research: live approval request returned no pending approval")
-		}
-		if err := v.Approvals.Validate(ctx, actionReq, req.ApprovalID, req.ApprovalHash); err != nil {
-			return fail([]string{"live_approval_invalid"}, err, researchVerifyStatusRejected)
+			if _, cerr := ValidateConsumedActionApproval(ctx, v.Store, genericReq, req.ApprovalID, req.ApprovalHash, req.PreapprovedLiveApprovalRef); cerr != nil {
+				return fail([]string{"live_approval_invalid"}, cerr, researchVerifyStatusRejected)
+			}
+		} else {
+			actionReq := v.liveVerificationApprovalRequest(*finding, runID, *selectedPOC, selectedPkg, liveTargetRef)
+			liveApprovalReq = &actionReq
+			if strings.TrimSpace(req.ApprovalID) == "" && strings.TrimSpace(req.ApprovalHash) == "" {
+				_, err := v.Approvals.RequireOrConsume(ctx, actionReq, "", "", "research_verifier", "")
+				if err != nil {
+					var step *StepUpRequiredError
+					if errors.As(err, &step) {
+						return nil, err
+					}
+					return fail([]string{"live_approval_request_failed"}, err, researchVerifyStatusFailed)
+				}
+				return nil, errors.New("research: live approval request returned no pending approval")
+			}
+			if err := v.Approvals.Validate(ctx, actionReq, req.ApprovalID, req.ApprovalHash); err != nil {
+				return fail([]string{"live_approval_invalid"}, err, researchVerifyStatusRejected)
+			}
 		}
 	}
 

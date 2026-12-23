@@ -294,6 +294,18 @@ func (s *Store) UpsertFuzzCrashByStackHash(ctx context.Context, crash domain.Fuz
 	return result, created, nil
 }
 
+// GetFuzzCrash loads one fuzz crash by id.
+func (s *Store) GetFuzzCrash(ctx context.Context, id string) (*domain.FuzzCrash, error) {
+	c, err := scanFuzzCrash(s.db.QueryRowContext(ctx, `SELECT `+fuzzCrashCols+` FROM fuzz_crashes WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
 func (s *Store) ListFuzzCrashesByCampaign(ctx context.Context, campaignID string) ([]domain.FuzzCrash, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+fuzzCrashCols+` FROM fuzz_crashes WHERE campaign_id=? ORDER BY created_at, id`, campaignID)
 	if err != nil {

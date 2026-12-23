@@ -1292,6 +1292,9 @@ func (e *Engine) executeVerificationNode(ctx context.Context, run *domain.Run, n
 		}
 		return e.failNode(ctx, run, node.ID, err)
 	}
+	if handled, herr := e.executeResearchVerificationNode(ctx, run, node); handled {
+		return herr
+	}
 	if e.VerificationRunner == nil {
 		return e.failNode(ctx, run, node.ID, errors.New("engine: verification runner is not configured"))
 	}
@@ -1370,6 +1373,9 @@ func (e *Engine) executeHandlerNode(ctx context.Context, run *domain.Run, node *
 			return err
 		}
 		return e.failNode(ctx, run, node.ID, err)
+	}
+	if node.Type == domain.NodeExperiment && e.ExperimentKinds == nil && e.Research != nil {
+		_ = e.registerResearchExperimentNodes()
 	}
 	if node.Type == domain.NodeExperiment && e.ExperimentKinds != nil {
 		var input struct {

@@ -131,6 +131,18 @@ func newFuzzTestEnv(t *testing.T) *fuzzTestEnv {
 	base := newIngestEnv(t)
 	eng, err := base.st.GetEngagement(base.ctx, base.engID)
 	require.NoError(t, err)
+	for _, runID := range []string{
+		"run-stop-concurrent", "run-event-fail", "run-corpus", "run-fuzz-1",
+		"run-max-crashes", "run-timeout", "run-stop", "run-cap", "run-nil-ingest",
+		"run-unavail", "run-probe-fail", "run-runner-fail", "run-binding",
+		"run-missing-harness", "run-bad-engine", "run-harness-disabled", "run-deny",
+	} {
+		require.NoError(t, base.st.CreateRun(base.ctx, domain.Run{
+			ID: runID, EngagementID: base.engID, Goal: "fuzz test run",
+			Origin: domain.OriginAPI, Status: domain.RunQueued, ModelRoutingJSON: "{}",
+			CreatedAt: base.now,
+		}))
+	}
 	eng.Environment = domain.EnvironmentProduction
 	require.NoError(t, base.st.UpdateEngagement(base.ctx, *eng))
 	require.NoError(t, base.st.UpsertEngagementPolicy(base.ctx, domain.EngagementPolicy{

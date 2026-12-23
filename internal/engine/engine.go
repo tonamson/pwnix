@@ -141,6 +141,15 @@ type Config struct {
 	// ResearchVerifier runs the U5 research verification gate for research
 	// findings. Nil fails research verification closed.
 	ResearchVerifier *research.ResearchVerifier
+	// Research holds the V2 U5 research service wiring used by research queue
+	// jobs and experiment nodes. Nil fails research jobs/nodes closed.
+	Research *research.Services
+	// ApprovalWorkflow is the shared research_action approval wrapper used for
+	// job-side binding re-checks. Nil falls back to Research.Approvals.
+	ApprovalWorkflow *research.ResearchApprovals
+	// PatchCurator ingests configured offline patch packs for the
+	// research_kb_patch_refresh job. Nil fails refresh jobs closed.
+	PatchCurator *curator.PatchCurator
 	// WatchIntel supplies the CVE freshness query used by ExecuteCVEWatch.
 	// Production wires the shared *intel.Service; nil causes cve_watch jobs
 	// to fail with a clear configuration error.
@@ -346,6 +355,9 @@ type Engine struct {
 	OAST             *oast.Service
 	ResearchTools    researchtools.Executor
 	ResearchVerifier *research.ResearchVerifier
+	Research         *research.Services
+	ApprovalWorkflow *research.ResearchApprovals
+	PatchCurator     *curator.PatchCurator
 	WatchIntel       WatchIntel
 	NotifyCVEWatch   func(ctx context.Context, engagementID string, matches []WatchMatch) error
 	Curator          Curator
@@ -540,6 +552,9 @@ func New(cfg Config) *Engine {
 		OAST:                cfg.OAST,
 		ResearchTools:       cfg.ResearchTools,
 		ResearchVerifier:    cfg.ResearchVerifier,
+		Research:            cfg.Research,
+		ApprovalWorkflow:    cfg.ApprovalWorkflow,
+		PatchCurator:        cfg.PatchCurator,
 		WatchIntel:          cfg.WatchIntel,
 		NotifyCVEWatch:      cfg.NotifyCVEWatch,
 		Curator:             cfg.Curator,
@@ -608,11 +623,26 @@ func New(cfg Config) *Engine {
 	if e.CapTracker == nil {
 		e.CapTracker = e.Caps
 	}
+	if e.ApprovalWorkflow == nil && e.Research != nil {
+		e.ApprovalWorkflow = e.Research.Approvals
+	}
+	if e.ResearchVerifier == nil && e.Research != nil {
+		e.ResearchVerifier = e.Research.Verify
+	}
 	if e.Now == nil {
 		e.Now = time.Now
 	}
 	if e.WorkerID == "" {
 		e.WorkerID = "worker"
+	}
+	// Register the additive U5 research experiment node kinds when research
+	// services are configured; existing/dispatcher-registered kinds (U3 atomic,
+	// chain_analysis, test fakes) are never clobbered.
+	if e.Research != nil {
+		_ = e.registerResearchExperimentNodes()
+	}
+	if e.Cleanup != nil && e.Research != nil {
+		_ = e.Cleanup.RegisterResearchCleanup(e.Research)
 	}
 	return e
 }

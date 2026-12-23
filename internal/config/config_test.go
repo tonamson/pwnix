@@ -629,6 +629,7 @@ var researchConfigEnvKeys = []string{
 	"PWNIX_FUZZ_IMAGE_JAVA",
 	"PWNIX_INTERACTSH_IMAGE",
 	"PWNIX_OAST_DOMAIN",
+	"PWNIX_OAST_SERVER_URL",
 	"PWNIX_OAST_POLL_INTERVAL",
 	"PWNIX_RESEARCH_ENABLE_OAST",
 	"PWNIX_OAST_TTL",
@@ -658,6 +659,7 @@ func TestResearchConfigDefaultsAndOverrides(t *testing.T) {
 	require.Equal(t, 400, cfg.ResearchMaxLineRunes)
 	require.Equal(t, 100, cfg.ResearchMaxCompressionRatio)
 	require.Empty(t, cfg.ResearchRepoAllowlist)
+	require.Empty(t, cfg.OASTServerURL)
 	require.Equal(t, filepath.Join(dataDir, "tmp", "research-uploads"), cfg.ResearchUploadTmpDir)
 
 	t.Setenv("PWNIX_RESEARCH_MAX_ARCHIVE_MB", "1")
@@ -670,8 +672,10 @@ func TestResearchConfigDefaultsAndOverrides(t *testing.T) {
 	t.Setenv("PWNIX_RESEARCH_REPO_ALLOWLIST", " GitHub.com/acme , *.Example.org/org/ ")
 	customUpload := filepath.Join(dir, "custom-uploads")
 	t.Setenv("PWNIX_RESEARCH_UPLOAD_TMP_DIR", customUpload)
+	t.Setenv("PWNIX_OAST_SERVER_URL", " http://pwnix-oast:8080 ")
 	cfg, err = Load()
 	require.NoError(t, err)
+	require.Equal(t, "http://pwnix-oast:8080", cfg.OASTServerURL)
 	require.Equal(t, int64(1<<20), cfg.ResearchMaxArchiveBytes)
 	require.Equal(t, int64(1<<20), cfg.ResearchMaxExtractedBytes)
 	require.Equal(t, 1, cfg.ResearchMaxFiles)

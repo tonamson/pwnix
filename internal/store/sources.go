@@ -191,6 +191,27 @@ func (s *Store) CreateSourceAsset(ctx context.Context, asset domain.SourceAsset)
 	return mapConstraintErr(err)
 }
 
+// UpdateSourceAssetIngested updates the pre-created placeholder source asset
+// with finalized ingestion metadata. It preserves the row id and the
+// authorization_note stored on source_assets only.
+func (s *Store) UpdateSourceAssetIngested(ctx context.Context, id, artifactID, refCommit, license, authorizationNote string, updatedAt time.Time) error {
+	if strings.TrimSpace(id) == "" {
+		return fmt.Errorf("source asset id is required")
+	}
+	if updatedAt.IsZero() {
+		updatedAt = s.nowUTC()
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE source_assets SET artifact_id=?, ref_commit=?, license=?, authorization_note=?, status=?, metadata_json=?, updated_at=? WHERE id=?`,
+		artifactID, refCommit, license, authorizationNote, string(domain.SourceStatusUploaded), "{}", formatTime(updatedAt.UTC()), id)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) GetSourceAsset(ctx context.Context, id string) (*domain.SourceAsset, error) {
 	a, err := scanSourceAsset(s.db.QueryRowContext(ctx, `SELECT `+sourceAssetCols+` FROM source_assets WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {

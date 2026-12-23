@@ -92,8 +92,18 @@ func seedExperimentForCompare(t *testing.T, base *task9Base, production bool) (h
 	if err != nil {
 		var step *StepUpRequiredError
 		if errors.As(err, &step) {
-			base.approve(step.ApprovalID, step.ApprovalHash)
-			req.ApprovalID, req.ApprovalHash = step.ApprovalID, step.ApprovalHash
+			creds := make([]DifferentialApproval, 0, len(step.RequiredApprovals))
+			for _, need := range step.RequiredApprovals {
+				base.approve(need.ApprovalID, need.ApprovalHash)
+				creds = append(creds, DifferentialApproval{
+					ActionClass: need.ActionClass, ApprovalID: need.ApprovalID, ApprovalHash: need.ApprovalHash,
+				})
+			}
+			if len(creds) == 0 && step.ApprovalID != "" {
+				base.approve(step.ApprovalID, step.ApprovalHash)
+				creds = append(creds, DifferentialApproval{ApprovalID: step.ApprovalID, ApprovalHash: step.ApprovalHash})
+			}
+			req.Approvals = creds
 			exp, err = svc.StartExperiment(base.ctx, req)
 		}
 	}

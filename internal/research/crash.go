@@ -779,11 +779,7 @@ func (s *CrashService) crashRunID(ctx context.Context, campaign *domain.FuzzCamp
 	if s == nil || s.Store == nil || campaign == nil {
 		return ""
 	}
-	fs := &FuzzService{Store: s.Store}
-	if runID := strings.TrimSpace(fs.campaignRunID(ctx, campaign)); runID != "" {
-		return runID
-	}
-	return strings.TrimSpace(campaign.ID)
+	return CampaignRunID(ctx, s.Store, campaign)
 }
 
 func (s *CrashService) getCrashByID(ctx context.Context, id string) (*domain.FuzzCrash, error) {
@@ -1342,6 +1338,10 @@ func (s *CrashService) ConvertToFinding(ctx context.Context, crashID string, req
 	if err != nil {
 		return nil, err
 	}
+	runID, err := ResolveCrashRunScope(ctx, s.Store, crash, campaign, req.FindingDraft.RunID)
+	if err != nil {
+		return nil, err
+	}
 	now := s.nowUTC()
 	eng, err := s.Store.GetEngagement(ctx, crash.EngagementID)
 	if err != nil || eng == nil || eng.Status != domain.EngagementActive || !eng.Authorized(now) {
@@ -1405,10 +1405,6 @@ func (s *CrashService) ConvertToFinding(ctx context.Context, crashID string, req
 	if err != nil {
 		return nil, err
 	}
-	runID := strings.TrimSpace(draft.RunID)
-	if runID == "" {
-		runID = s.crashRunID(ctx, campaign)
-	}
 	nodeID := strings.TrimSpace(draft.NodeID)
 	if nodeID == "" {
 		nodeID = strings.TrimSpace(campaign.NodeID)
@@ -1453,11 +1449,33 @@ func (s *CrashService) ConvertToFinding(ctx context.Context, crashID string, req
 	if err := finding.Validate(); err != nil {
 		return nil, fmt.Errorf("research: invalid crash finding draft: %w", err)
 	}
+	if s.Caps == nil || s.Caps.Tracker == nil {
+		return nil, errors.New("research: crash caps tracker is not configured")
+	}
+	if err := s.Caps.CheckAtCap(ctx, crash.EngagementID, runID, nodeID); err != nil {
+		s.blockCrashForCap(ctx, runID, campaign, err)
+		return nil, err
+	}
+	if err := s.Caps.CheckUsageTokens(ctx, crash.EngagementID, runID, nodeID); err != nil {
+		s.blockCrashForCap(ctx, runID, campaign, err)
+		return nil, err
+	}
+	if err := s.Caps.Consume(ctx, crash.EngagementID, runID, nodeID, domain.CapMetricActions, 1); err != nil {
+		s.blockCrashForCap(ctx, runID, campaign, err)
+		return nil, err
+	}
+	releaseActionCap := func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = s.Store.ReleaseCapCounter(cleanupCtx, crash.EngagementID, runID, domain.CapMetricActions, 1, s.nowUTC())
+	}
 	if err := s.Store.CreateFinding(ctx, finding); err != nil {
+		releaseActionCap()
 		return nil, err
 	}
 	rollback := func(cause error) (*domain.Finding, error) {
 		s.compensateFinding(ctx, finding.ID)
+		releaseActionCap()
 		return nil, cause
 	}
 	if err := s.createCrashEvidence(ctx, crash, finding.ID, runID,
@@ -1490,6 +1508,7 @@ func (s *CrashService) ConvertToFinding(ctx context.Context, crashID string, req
 	if err := s.appendCrashEvent(ctx, "finding_candidate", crash.EngagementID, runID, nodeID, payload); err != nil {
 		restoreErr := s.restoreFuzzCrashState(ctx, crash.ID, origStatus, origTriage, origMinimized, origFinding, origUpdated)
 		s.compensateFinding(ctx, finding.ID)
+		releaseActionCap()
 		return nil, errors.Join(err, restoreErr)
 	}
 	created, err := s.Store.GetFinding(ctx, finding.ID)
