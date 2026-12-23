@@ -313,7 +313,7 @@ func (o *CleanupOrchestrator) RunForRun(ctx context.Context, runID string) (Clea
 		errs = append(errs, fmt.Errorf("cleanup: refresh cleanup actions for run %s: %w", runID, ferr))
 	}
 
-	attestationJSON, attErr := buildCleanupAttestation(runID, actions)
+	attestationJSON, attErr := BuildCleanupAttestation(runID, actions)
 	if attErr != nil {
 		errs = append(errs, attErr)
 	} else {
@@ -738,7 +738,10 @@ func normalizeCleanupAttestation(raw string, action domain.CleanupAction) (strin
 	return redacted, nil
 }
 
-func buildCleanupAttestation(runID string, actions []domain.CleanupAction) (string, error) {
+// BuildCleanupAttestation renders the canonical run cleanup attestation summary
+// JSON (run_id, all_done and per-action id/kind/status rows). It is shared by
+// the cleanup orchestrator and read-only engine tools.
+func BuildCleanupAttestation(runID string, actions []domain.CleanupAction) (string, error) {
 	type actionSummary struct {
 		ID     string               `json:"id"`
 		Kind   domain.CleanupKind   `json:"kind"`
@@ -766,6 +769,75 @@ func buildCleanupAttestation(runID string, actions []domain.CleanupAction) (stri
 		return "", fmt.Errorf("cleanup: encode attestation: %w", err)
 	}
 	return string(b), nil
+}
+
+// RunCleanupAttestation is the read-only cleanup/persistence/ATT&CK snapshot
+// for one run shared by engine tools (and available to callers without going
+// through HTTP handlers). Callers must redact/bound before exposing it.
+type RunCleanupAttestation struct {
+	RunID            string
+	EngagementID     string
+	Actions          []domain.CleanupAction
+	PersistenceItems []domain.PersistenceItem
+	AttackSteps      []domain.AttackStep
+	AttestationJSON  string
+	AllDone          bool
+	Counts           map[domain.CleanupStatus]int
+}
+
+// LoadRunCleanupAttestation reads a run's cleanup actions, persistence items,
+// ATT&CK steps and computed cleanup attestation summary without side effects.
+func LoadRunCleanupAttestation(ctx context.Context, st *store.Store, runID string) (RunCleanupAttestation, error) {
+	var out RunCleanupAttestation
+	runID = strings.TrimSpace(runID)
+	if st == nil {
+		return out, errors.New("cleanup: store is not configured")
+	}
+	if runID == "" {
+		return out, errors.New("cleanup: run_id is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	run, err := st.GetRun(ctx, runID)
+	if err != nil {
+		return out, fmt.Errorf("cleanup: load run %s: %w", runID, err)
+	}
+	actions, err := st.ListCleanupActionsByRun(ctx, runID)
+	if err != nil {
+		return out, fmt.Errorf("cleanup: list cleanup actions for run %s: %w", runID, err)
+	}
+	items, err := st.ListPersistenceItemsByRun(ctx, runID)
+	if err != nil {
+		return out, fmt.Errorf("cleanup: list persistence items for run %s: %w", runID, err)
+	}
+	steps, err := st.ListAttackStepsByRun(ctx, runID)
+	if err != nil {
+		return out, fmt.Errorf("cleanup: list attack steps for run %s: %w", runID, err)
+	}
+	attestation, err := BuildCleanupAttestation(runID, actions)
+	if err != nil {
+		return out, err
+	}
+	counts := map[domain.CleanupStatus]int{}
+	allDone := true
+	for _, action := range actions {
+		counts[action.Status]++
+		if action.Status != domain.CleanupStatusDone && action.Status != domain.CleanupStatusSkipped {
+			allDone = false
+		}
+	}
+	out = RunCleanupAttestation{
+		RunID:            run.ID,
+		EngagementID:     run.EngagementID,
+		Actions:          append([]domain.CleanupAction(nil), actions...),
+		PersistenceItems: append([]domain.PersistenceItem(nil), items...),
+		AttackSteps:      append([]domain.AttackStep(nil), steps...),
+		AttestationJSON:  attestation,
+		AllDone:          allDone,
+		Counts:           counts,
+	}
+	return out, nil
 }
 
 func (o *CleanupOrchestrator) hasAttestationEvent(ctx context.Context, runID string) bool {

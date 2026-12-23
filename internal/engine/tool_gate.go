@@ -57,6 +57,18 @@ type InternalToolTarget struct {
 	External   bool
 	ScopeRef   string
 	AnalysisID string
+	// SegmentID binds a tool target to an engagement segment (verified to
+	// belong to the active engagement) without implying a scannable host.
+	SegmentID string
+	// SegmentIDs binds an explicit same-engagement segment pair/group (for
+	// example a pivot route from-segment -> to-segment). Every segment must
+	// belong to the engagement and the first segment must match the primary
+	// session segment; ordinary tools use single SegmentID targets so
+	// multi-segment conflicts still fail closed.
+	SegmentIDs []string
+	// SessionID binds a tool target to an engagement session; the gate
+	// verifies ownership and resolves the session's segment before approval.
+	SessionID string
 }
 
 // TargetExtractor extracts target references from validated canonical args.
@@ -150,6 +162,11 @@ var readOnlyLocalToolAudit = map[string]string{
 	"research_verification_read": "local engagement-scoped verification state read",
 	"research_report_read":       "local engagement-scoped report metadata read",
 	"research_case_read":         "local engagement-scoped case item read",
+	"service_profiles_list":      "local engagement-scoped U3 service profile metadata read; no target/network/side effects",
+	"session_get":                "local engagement-scoped U3 session metadata read; no target/network/side effects",
+	"session_actions_list":       "local engagement-scoped U3 session action metadata read; no target/network/side effects",
+	"cloud_resources_list":       "local engagement-scoped U3 cloud resource metadata read; no secrets/credentials",
+	"cleanup_attestation_get":    "local engagement-scoped U3 cleanup/persistence/ATT&CK metadata read; no target/network/side effects",
 }
 
 // ReadonlyLocalToolRationale returns the audited rationale for a readonly
@@ -583,6 +600,103 @@ func (g *InternalToolGate) Authorize(ctx context.Context, req InternalToolGateRe
 			}
 		}
 		scopeBoundOnly := false
+		verifyTargetSegment := func(segID string, label string) (GateResult, bool) {
+			segID = strings.TrimSpace(segID)
+			if segID == "" {
+				return GateResult{}, false
+			}
+			if g == nil || g.Store == nil {
+				denied, _ := finishDeny("scope_denied", label+" segment cannot be verified without an engagement store", "bind the target to an engagement segment")
+				return denied, true
+			}
+			seg, serr := g.Store.GetSegment(ctx, segID)
+			if errors.Is(serr, store.ErrNotFound) || (serr == nil && (seg == nil || seg.EngagementID != req.Engagement.ID)) {
+				denied, _ := finishDeny("scope_denied", fmt.Sprintf("%s segment %q is not in engagement", label, segID), "bind the target to an engagement segment")
+				return denied, true
+			}
+			if serr != nil {
+				denied, _ := finishDeny("scope_resolution_failed", "verify "+label+" segment: "+serr.Error(), "engagement topology is unavailable")
+				return denied, true
+			}
+			if segmentID == "" {
+				segmentID = segID
+			} else if segmentID != segID {
+				denied, _ := finishDeny("scope_denied", "targets span multiple engagement segments", "use targets from one engagement segment")
+				return denied, true
+			}
+			if scopeKind == "none" {
+				scopeKind = "segment"
+			}
+			return GateResult{}, false
+		}
+		if sid := strings.TrimSpace(target.SessionID); sid != "" {
+			if g == nil || g.Store == nil {
+				denied, _ := finishDeny("scope_denied", "session target cannot be verified without an engagement store", "bind the session to the active engagement")
+				return denied, nil
+			}
+			sess, serr := g.Store.GetSession(ctx, sid)
+			if errors.Is(serr, store.ErrNotFound) || (serr == nil && sess == nil) {
+				denied, _ := finishDeny("scope_denied", fmt.Sprintf("session %q is not an engagement session", sid), "use a session in the active engagement")
+				return denied, nil
+			}
+			if serr != nil {
+				denied, _ := finishDeny("scope_resolution_failed", "verify session target: "+serr.Error(), "engagement sessions are unavailable")
+				return denied, nil
+			}
+			if sess.EngagementID != req.Engagement.ID {
+				denied, _ := finishDeny("scope_denied", fmt.Sprintf("session %q belongs to another engagement", sid), "use a session in the active engagement")
+				return denied, nil
+			}
+			if denied, failed := verifyTargetSegment(sess.SegmentID, "session"); failed {
+				return denied, nil
+			}
+		}
+		if len(target.SegmentIDs) > 0 {
+			if len(target.SegmentIDs) > 2 {
+				denied, _ := finishDeny("scope_denied", "target segment group contains too many segments", "bind a route to one source and one target segment")
+				return denied, nil
+			}
+			if g == nil || g.Store == nil {
+				denied, _ := finishDeny("scope_denied", "target segments cannot be verified without an engagement store", "bind the target to engagement segments")
+				return denied, nil
+			}
+			for i, rawSeg := range target.SegmentIDs {
+				segID := strings.TrimSpace(rawSeg)
+				if segID == "" || segID != rawSeg {
+					denied, _ := finishDeny("scope_denied", "target segment group contains an invalid segment", "bind the target to engagement segments")
+					return denied, nil
+				}
+				seg, serr := g.Store.GetSegment(ctx, segID)
+				if errors.Is(serr, store.ErrNotFound) || (serr == nil && (seg == nil || seg.EngagementID != req.Engagement.ID)) {
+					denied, _ := finishDeny("scope_denied", fmt.Sprintf("target segment %q is not in engagement", segID), "bind the target to an engagement segment")
+					return denied, nil
+				}
+				if serr != nil {
+					denied, _ := finishDeny("scope_resolution_failed", "verify target segment: "+serr.Error(), "engagement topology is unavailable")
+					return denied, nil
+				}
+				if i == 0 {
+					if segmentID != "" && segmentID != segID {
+						denied, _ := finishDeny("scope_denied", fmt.Sprintf("route source segment %q does not match session segment %q", segID, segmentID), "route source must be the session's engagement segment")
+						return denied, nil
+					}
+					if segmentID == "" {
+						segmentID = segID
+					}
+				}
+			}
+			if scopeKind == "none" {
+				scopeKind = "segment"
+			}
+		}
+		if denied, failed := verifyTargetSegment(target.SegmentID, "target"); failed {
+			return denied, nil
+		}
+		if strings.TrimSpace(target.SessionID) != "" || strings.TrimSpace(target.SegmentID) != "" || len(target.SegmentIDs) > 0 {
+			if host == "" && rawURL == "" && strings.TrimSpace(target.ScopeRef) == "" && strings.TrimSpace(target.AnalysisID) == "" {
+				continue
+			}
+		}
 		if ref := strings.TrimSpace(target.ScopeRef); ref != "" {
 			if g == nil || g.Store == nil {
 				return finishDeny("scope_denied", "scope_ref cannot be verified without an engagement store", "use an engagement scope_ref")
@@ -1021,6 +1135,25 @@ func (g *InternalToolGate) checkCaps(ctx context.Context, req InternalToolGateRe
 	metric := strings.TrimSpace(req.Spec.CapMetric)
 	if metric == "" {
 		metric = domain.CapMetricActions
+	}
+	if req.Spec.CapMetricCheckOnly {
+		if err := tracker.IncrementAndCheck(ctx, req.Engagement.ID, req.RunID, metric, 1); err != nil {
+			if errors.Is(err, policy.ErrCapExceeded) {
+				var capErr *policy.CapExceededError
+				if errors.As(err, &capErr) && capErr != nil {
+					return &gateError{code: "cap_exceeded", reason: g.redactGateText(capErr.Error()), hint: "increase the engagement cap or wait for the operator"}
+				}
+				return &gateError{code: "cap_exceeded", reason: "cap exceeded", hint: "increase the engagement cap or wait for the operator"}
+			}
+			return &gateError{code: "cap_counter_error", reason: g.redactGateText(err.Error()), hint: "cap enforcement is unavailable"}
+		}
+		if tracker.Store == nil {
+			return &gateError{code: "cap_counter_error", reason: "cap counter store is unavailable", hint: "cap enforcement is unavailable"}
+		}
+		if err := tracker.Store.ReleaseCapCounter(ctx, req.Engagement.ID, req.RunID, metric, 1, g.effectiveNow()); err != nil {
+			return &gateError{code: "cap_counter_error", reason: g.redactGateText(err.Error()), hint: "cap enforcement is unavailable"}
+		}
+		return nil
 	}
 	if metric == domain.CapMetricActions && req.ActionsReserved {
 		if err := tracker.Check(ctx, req.Engagement.ID, req.RunID); err != nil {

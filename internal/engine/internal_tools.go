@@ -92,8 +92,13 @@ type InternalToolSpec struct {
 	TargetExtractor        TargetExtractor
 	NetworkMode            string
 	CapMetric              string
-	OperatorOnly           bool
-	PlannerSelectable      bool
+	// CapMetricCheckOnly makes the gate verify cap availability atomically
+	// (increment then release in the same call) when the underlying executor
+	// owns the authoritative reservation before its side effect (for example
+	// services.Manager.Create reserves sessions/vms before creating a row).
+	CapMetricCheckOnly bool
+	OperatorOnly       bool
+	PlannerSelectable  bool
 }
 
 // InternalToolRequest is the execution context passed to an internal tool.
@@ -109,6 +114,9 @@ type InternalToolRequest struct {
 	ApprovalGrant *ApprovalGrant
 	// CredentialRefs are staged credential reference IDs (never raw secrets).
 	CredentialRefs []string
+	// ActionsReserved reports that the engine worker already charged the
+	// current tool attempt against the run actions cap before execution.
+	ActionsReserved bool
 }
 
 // InternalToolResult is the output of an internal tool execution.

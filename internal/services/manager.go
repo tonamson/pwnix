@@ -281,27 +281,29 @@ type CreateInput struct {
 }
 
 type ActionRequest struct {
-	SessionID     string
-	ActionID      string
-	Action        string
-	InputJSON     string
-	ApprovalID    string
-	ApprovalHash  string
-	CredentialRef string
-	ProfileHint   string
-	ActionIDRef   string
+	SessionID          string
+	ActionID           string
+	Action             string
+	InputJSON          string
+	ApprovalID         string
+	ApprovalHash       string
+	CredentialRef      string
+	ProfileHint        string
+	ActionIDRef        string
+	ActionCapsReserved bool
 }
 
 type OpRequest struct {
-	Op             string
-	SessionID      string
-	ActionID       string
-	ApprovalID     string
-	ApprovalHash   string
-	ServiceProfile string
-	Action         string
-	InputJSON      string
-	CredentialRef  string
+	Op                 string
+	SessionID          string
+	ActionID           string
+	ApprovalID         string
+	ApprovalHash       string
+	ServiceProfile     string
+	Action             string
+	InputJSON          string
+	CredentialRef      string
+	ActionCapsReserved bool
 }
 
 type ServiceReport struct {
@@ -448,6 +450,15 @@ func effectiveApprovalClass(profile domain.ServiceProfile, spec domain.ServiceAc
 		return strings.TrimSpace(spec.ApprovalClass)
 	}
 	return profile.StepUpClass
+}
+
+func profileAllowsAction(profile domain.ServiceProfile, action string) bool {
+	for _, candidate := range profile.AllowedActions {
+		if candidate == action {
+			return true
+		}
+	}
+	return false
 }
 
 func findActionSpec(profile domain.ServiceProfile, action string) (domain.ServiceActionSpec, bool) {
@@ -1660,13 +1671,20 @@ func (m *Manager) Action(ctx context.Context, req ActionRequest) error {
 	if s.Status != domain.SessionStatusRunning && req.Action != "stop" {
 		return fmt.Errorf("%w: session %s is %s", store.ErrConflict, s.ID, s.Status)
 	}
+	if !profileAllowsAction(profile, req.Action) {
+		return &DeniedError{Reason: fmt.Sprintf("action %q is not allowlisted for profile %q", req.Action, profile.Name)}
+	}
 	spec, found := findActionSpec(profile, req.Action)
 	if !found {
-		return &DeniedError{Reason: fmt.Sprintf("action %q is not allowlisted for profile %q", req.Action, profile.Name)}
+		return &DeniedError{Reason: fmt.Sprintf("action %q has no schema for profile %q", req.Action, profile.Name)}
 	}
 	inputJSON := strings.TrimSpace(req.InputJSON)
 	if inputJSON == "" {
 		inputJSON = "{}"
+	}
+	inputJSON, err = resolveServiceFileUploadInput(ctx, m, s, req.Action, inputJSON)
+	if err != nil {
+		return err
 	}
 	args, err := ValidateActionInput(spec.InputSchema, inputJSON)
 	if err != nil {
@@ -1784,11 +1802,24 @@ func (m *Manager) Action(ctx context.Context, req ActionRequest) error {
 		return approval.ErrApprovalHashMismatch
 	}
 	// Check/increment actions cap before consuming approval and side effects;
-	// release on approval/policy/handler failure.
-	if err := m.reserveCap(ctx, s, domain.CapMetricActions); err != nil {
-		return err
+	// release on approval/policy/handler failure. Callers such as the governed
+	// U3 session_action tool may have already reserved the action cap at the
+	// tool boundary; in that case skip the second reservation but still verify
+	// the tracker/policy is available and not already exceeded.
+	capReserved := false
+	if req.ActionCapsReserved {
+		if m.Caps == nil || m.Caps.Store == nil {
+			return errors.New("services: cap tracker is not configured for action")
+		}
+		if err := m.Caps.Check(ctx, s.EngagementID, s.RunID); err != nil {
+			return err
+		}
+	} else {
+		if err := m.reserveCap(ctx, s, domain.CapMetricActions); err != nil {
+			return err
+		}
+		capReserved = true
 	}
-	capReserved := true
 	releaseCap := func() {
 		if capReserved {
 			capReserved = false
@@ -1895,6 +1926,7 @@ func (m *Manager) Action(ctx context.Context, req ActionRequest) error {
 		releaseCap()
 	}
 	outJSON := "{}"
+	outputArtifactID := ""
 	if out != nil {
 		safeOut := map[string]any{}
 		for k, v := range out {
@@ -1902,11 +1934,25 @@ func (m *Manager) Action(ctx context.Context, req ActionRequest) error {
 		}
 		b, _ := json.Marshal(safeOut)
 		outJSON = redactor.RedactString(string(b))
+		if err == nil && req.Action == "file_download" && m.Artifacts != nil && m.Artifacts.Records != nil {
+			if content, ok := safeOut["content"].(string); ok && content != "" {
+				art, putErr := m.Artifacts.Put(ctx, s.RunID, "session:"+s.ID+":file_download:"+actionID, domain.ArtifactUntrusted, "text/plain", []byte(content))
+				if putErr != nil {
+					err = putErr
+					status = domain.SessionActionFailed
+					errMsg = redactor.RedactString(putErr.Error())
+					releaseCap()
+				} else if art != nil {
+					outputArtifactID = art.ID
+				}
+			}
+		}
 	}
 	actRow := domain.SessionAction{
 		ID: actionID, SessionID: s.ID, RunID: s.RunID, NodeID: s.NodeID,
 		ApprovalID: approvalID, Action: req.Action, InputJSON: sanitizedInput,
-		Status: status, Error: errMsg, CreatedAt: m.now(), StartedAt: m.now(), EndedAt: m.now(),
+		OutputArtifactID: outputArtifactID,
+		Status:           status, Error: errMsg, CreatedAt: m.now(), StartedAt: m.now(), EndedAt: m.now(),
 	}
 	if err := ac.createActionRecord(ctx, actRow); err != nil {
 		return err
@@ -2393,7 +2439,7 @@ func (m *Manager) HandleOp(ctx context.Context, req OpRequest) error {
 	return m.Action(ctx, ActionRequest{
 		SessionID: req.SessionID, ActionID: req.ActionID, Action: action,
 		InputJSON: inputJSON, ApprovalID: req.ApprovalID, ApprovalHash: req.ApprovalHash,
-		CredentialRef: req.CredentialRef,
+		CredentialRef: req.CredentialRef, ActionCapsReserved: req.ActionCapsReserved,
 	})
 }
 

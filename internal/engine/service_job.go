@@ -131,6 +131,7 @@ func (e *Engine) executeServiceSessionOp(ctx context.Context, op SessionOpPayloa
 		ApprovalID: op.ApprovalID, ApprovalHash: op.ApprovalHash,
 		ServiceProfile: op.ServiceProfile, Action: action,
 		InputJSON: inputJSON, CredentialRef: op.CredentialRef,
+		ActionCapsReserved: op.ActionCapsReserved,
 	}
 	err := e.Services.HandleOp(ctx, req)
 	if strings.TrimSpace(op.ActionID) != "" {
