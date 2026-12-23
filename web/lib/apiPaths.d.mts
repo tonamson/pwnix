@@ -243,6 +243,16 @@ export type IAPFixtureLedgerQuery = {
   account_id?: string;
 };
 
+export type ImpactCampaignQuery = {
+  engagement_id?: string;
+};
+
+export type ImpactIterationsQuery = {
+  limit?: number | string;
+  cursor?: string;
+  engagement_id?: string;
+};
+
 export type ApiPaths = {
   health: () => string;
   providers: () => string;
@@ -448,6 +458,12 @@ export type ApiPaths = {
   campaignTriggers: (id: string) => string;
   campaignEvents: (id: string) => string;
   agentSkills: () => string;
+  engagementImpactGoals: (id: string) => string;
+  engagementImpactCampaigns: (id: string) => string;
+  impactCampaign: (id: string, params?: ImpactCampaignQuery) => string;
+  impactCampaignIterations: (id: string, params?: ImpactIterationsQuery) => string;
+  impactCampaignScorecard: (id: string, params?: ImpactCampaignQuery) => string;
+  impactCampaignStop: (id: string) => string;
   kbSearch: (params?: KBSearchQuery) => string;
   kbStats: () => string;
   kbRebuildFTS: () => string;

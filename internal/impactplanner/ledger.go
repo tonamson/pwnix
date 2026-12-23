@@ -75,6 +75,7 @@ type ledgerState struct {
 	seenLLMProposalHashes map[string]bool
 	seenLLMPlanHashes     map[string]bool
 	goalSet               []string
+	nodeID                string
 	lastStateHash         string
 	lastRecord            *ledgerRecord
 	terminalStop          *ledgerRecord
@@ -147,6 +148,9 @@ func (s *ledgerState) clone() *ledgerState {
 func (s *ledgerState) applyRecord(rec ledgerRecord) error {
 	if rec.RecordType == "" {
 		return fmt.Errorf("%w: missing record type", ErrLedgerCorrupt)
+	}
+	if rec.NodeID != "" {
+		s.nodeID = rec.NodeID
 	}
 	if len(rec.GoalSet) > 0 {
 		goalSet := normalizeStringSetSorted(rec.GoalSet)

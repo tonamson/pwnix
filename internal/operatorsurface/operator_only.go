@@ -67,6 +67,8 @@ var operatorOnlyMatrix = []OperatorOnlySurface{
 	{Action: "confirm_campaign_brief", Category: OperatorOnlyCategoryBriefConfirmation, Summary: "Operator confirms a campaign brief version", Method: "POST", Path: "/api/v1/campaigns/{id}/briefs/{version}/confirm", Aliases: []string{"confirm_brief", "approve_campaign_brief"}},
 	{Action: "confirm_campaign_plan", Category: OperatorOnlyCategoryPlanConfirmation, Summary: "Operator confirms a campaign plan", Method: "POST", Path: "/api/v1/campaigns/{id}/plans/{plan_id}/confirm", Aliases: []string{"confirm_plan", "approve_campaign_plan"}},
 	{Action: "confirm_campaign_scope_proposal", Category: OperatorOnlyCategoryScopeControl, Summary: "Operator confirms a campaign scope proposal", Method: "POST", Path: "/api/v1/campaigns/{id}/scope-proposals/{proposal_id}/confirm", Aliases: []string{"confirm_scope_proposal", "approve_scope_proposal"}},
+	{Action: "start_impact_campaign", Category: OperatorOnlyCategoryEngagementControl, Summary: "Operator starts a bounded autonomous impact campaign", Method: "POST", Path: "/api/v1/engagements/{id}/impact-campaigns", Aliases: []string{"start_autonomous_impact_campaign"}},
+	{Action: "stop_impact_campaign", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stops an autonomous impact campaign and requires cleanup attestation", Method: "POST", Path: "/api/v1/impact-campaigns/{id}/stop", Aliases: []string{"kill_impact_campaign"}},
 
 	// --- waivers ------------------------------------------------------------
 	{Action: "waive_campaign_report", Category: OperatorOnlyCategoryWaiver, Summary: "Operator waives a campaign report requirement", Method: "POST", Path: "/api/v1/campaigns/{id}/report-waiver", Aliases: []string{"waive_report"}},
