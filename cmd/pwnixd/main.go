@@ -38,6 +38,7 @@ import (
 	"pwnix/internal/kb"
 	"pwnix/internal/knowledge"
 	"pwnix/internal/logging"
+	"pwnix/internal/metrics"
 	"pwnix/internal/notify"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/playbooks"
@@ -380,6 +381,19 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	if cryptoDefaultNetwork == "" {
 		cryptoDefaultNetwork = domain.NetworkLabLocal
 	}
+	datasetDir := strings.TrimSpace(cfg.DatasetDir)
+	if datasetDir == "" {
+		datasetDir = filepath.Join(cfg.DataDir, "datasets")
+	}
+	metricsSvc := &metrics.Service{
+		Store:        st,
+		DataDir:      cfg.DataDir,
+		LogDir:       logDir,
+		BackupDir:    filepath.Join(cfg.DataDir, "backups"),
+		ArtifactsDir: filepath.Join(cfg.DataDir, "artifacts"),
+		DatasetDir:   datasetDir,
+		Now:          time.Now,
+	}
 	return api.Deps{
 		Store:              st,
 		Sealer:             sealer,
@@ -398,6 +412,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		AutoVerify:         cveAutoSvc,
 		AutoVerifyEnqueuer: runEngine,
 		RetentionEnqueuer:  runEngine,
+		Metrics:            metricsSvc,
 		// rtd enqueues lab_service_stop jobs on the same SQLite queue that rtw
 		// claims from; it never touches dind or lab runners.
 		LabCommander:        runEngine,

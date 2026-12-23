@@ -166,6 +166,7 @@ var operatorOnlyMatrix = []OperatorOnlySurface{
 	// --- operator settings --------------------------------------------------
 	{Action: "get_rate_limit_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads rate-limit settings", Method: "GET", Path: "/api/v1/settings/rate-limits"},
 	{Action: "update_rate_limit_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates rate-limit settings", Method: "PUT", Path: "/api/v1/settings/rate-limits"},
+	{Action: "get_operational_metrics", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads the read-only operational health metrics snapshot", Method: "GET", Path: "/api/v1/metrics/operational"},
 	{Action: "get_retention_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads retention policy and last run summary", Method: "GET", Path: "/api/v1/settings/retention"},
 	{Action: "update_retention_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates retention policy", Method: "PUT", Path: "/api/v1/settings/retention"},
 	{Action: "run_retention", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator requests a retention dry-run or apply job", Method: "POST", Path: "/api/v1/retention/run"},
