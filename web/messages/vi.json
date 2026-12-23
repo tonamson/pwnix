@@ -5362,6 +5362,16 @@
     "gapReasonOpen": "Mục phủ của mục tiêu vẫn đang mở.",
     "gapReasonUnknown": "Mục tiêu này chưa có bằng chứng tác động đã xác minh.",
     "labLabel": "Phòng lab",
-    "reasonLabel": "Lý do"
+    "reasonLabel": "Lý do",
+    "pendingActionApprovalTitle": "Cần phê duyệt hành động",
+    "pendingActionApprovalDescription": "Bộ lập kế hoạch đã tạm dừng trước khi thực hiện hành động này. Hãy phê duyệt phê duyệt U1 dùng chung trong mục Phê duyệt, sau đó thử lại với cùng yêu cầu và thông tin phê duyệt.",
+    "pendingActionApprovalId": "ID phê duyệt",
+    "pendingActionApprovalHash": "Hash phê duyệt",
+    "pendingActionApprovalKind": "Loại phê duyệt",
+    "pendingActionApprovalAction": "ID hành động",
+    "pendingActionApprovalClass": "Lớp phê duyệt bắt buộc",
+    "pendingActionApprovalRetry": "Thử lại với phê duyệt hành động",
+    "pendingActionApprovalHint": "Thông tin phê duyệt chỉ lưu trên trang này và không bao giờ được đưa vào URL. Phê duyệt hết hạn, bị sửa hoặc phát lại đều bị từ chối.",
+    "pendingActionApprovalMissing": "Hãy nhập cả ID phê duyệt và hash phê duyệt."
   }
 }

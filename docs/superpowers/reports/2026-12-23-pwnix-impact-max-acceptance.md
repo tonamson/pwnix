@@ -9,54 +9,63 @@
 
 - **API** `internal/api/impact.go`, `internal/api/impact_security_test.go`, wiring in `internal/api/server.go`, `internal/operatorsurface/operator_only.go`, `cmd/pwnixd/main.go` and fail-closed rtd-side adapter in `internal/engine/impact_planner.go`.
   - `GET /api/v1/engagements/{id}/impact-goals` — operator-confirmed goals/gaps via A2 `ComputeImpactScore`/`GoalGaps` + planner confirmed-goal validation; verified/candidate components split; masked refs/IDs only; no fake goals.
-  - `POST /api/v1/engagements/{id}/impact-campaigns` — strict JSON, confirmed-goal subset, bounded budget, policy `EvaluateV2` (`impact_campaign`, risk medium), shared U1 `phase` step-up approval, canonical hash binding engagement/run/node/goals/normalized budget/approval kind, single-use consume, replay/expired/tamper/cross-engagement rejected; synchronous bounded A4 planner execution with per-campaign `WithConfig`.
+  - `POST /api/v1/engagements/{id}/impact-campaigns` — strict JSON, confirmed-goal subset, bounded budget, policy `EvaluateV2` (`impact_campaign`, risk medium), shared U1 `phase` step-up approval, canonical hash binding engagement/run/node/goals/normalized budget/approval kind, single-use consume, replay/expired/tamper/cross-engagement rejected; synchronous bounded A4 planner execution with per-campaign `WithConfig`. An atomic per-run claim is taken before approval creation/consumption, ledger writes or action side effects: overlapping start/resume requests for the same run return 409 `conflict` (`impact campaign is already running`) with no side effects while independent campaigns run concurrently. Bound planner action approvals are created/reused as pending shared U1 rows, exposed as `pending_approval` (ID/hash/kind/action/required class) while `approval_wait`, validated against the canonical `impact-action-approval-v1` binding and consumed once on retry with `approval_id`/`approval_hash` (`consumed_ref=impact_action:<iteration_id>`); pending action approvals cannot bypass initial strict start step-up.
   - `GET /api/v1/impact-campaigns/{id}`, `GET .../iterations` (bounded deterministic cursor pagination, refs/hashes only), `GET .../scorecard` (A7 fields + thresholds + live_skips), `POST .../stop` (kill switch, sanitized/redacted reason, cleanup pending/failed 409, idempotent retry, audit sanitized, denied requests have no side effect).
   - Both new mutations declared in H5 operator-only matrix (`start_impact_campaign`, `stop_impact_campaign`) with aliases; exhaustive route audit test passes.
   - Audit events `impact_campaign_approval_requested`, `impact_campaign_started`, `impact_campaign_stopped` appended to the existing hash-chained events table with redacted payloads.
-- **Planner/scorecard read-models** `internal/impactplanner/readmodel.go` (`ConfirmedGoals`, `CampaignState`, `WithConfig`, `NormalizePlannerConfig`, status mapping), `internal/impactplanner/ledger.go` (node ID tracking), `internal/impactmax/campaign_scorecard.go` (`BuildCampaignScorecard`), `internal/impactmax/handoff.go` + `handoff_test.go`.
+- **Planner/scorecard read-models** `internal/impactplanner/readmodel.go` (`ConfirmedGoals`, `CampaignState`, `WithConfig`, `NormalizePlannerConfig`, status mapping), `internal/impactplanner/action_approval.go` (canonical shared U1 action approval binding/create/reuse/validate/consume lifecycle), `internal/impactplanner/planner.go` (shared process-wide planner runtime across `WithConfig` clones, atomic campaign claim, `ErrCampaignBusy`), `internal/impactplanner/loop.go` (action approval pause/resume, shared-runtime stop), `internal/impactplanner/ledger.go` (node ID tracking, pending approval fields in ledger/checkpoint, duplicate iteration-ID rejection), `internal/impactmax/campaign_scorecard.go` (`BuildCampaignScorecard`), `internal/impactmax/handoff.go` + `handoff_test.go`.
 - **Web UI** `web/app/[locale]/impact/page.tsx`, `web/components/ImpactCampaignClient.tsx`, `web/components/ImpactScorecard.tsx`, `web/lib/impactUi.mjs`/`.d.mts`, `web/lib/apiPaths.mjs`/`.d.mts`, `web/lib/api.ts`, `web/lib/types.ts`, `web/components/Sidebar.tsx`, `web/messages/{en,vi}.json`; tests `web/tests/impact.test.mjs`, `web/tests/browser/impact.spec.mjs`.
-  - Operator engagement/run selection, confirmed-goal subset selection with explicit confirmation, bounded budget fields, step-up approval retry via shared StepUpNotice, progress/budget, approval-wait/stalled/budget/cleanup alerts, candidate vs verified separation, A7 scorecard cards/thresholds/live skips, iteration refs/hashes table with load-more, stop confirmation with cleanup status, loading/empty/error/401 states, EN/VI parity, static-export query params `?campaign=&engagement=` only (no secrets/raw evidence in URLs), no raw HTML/console/direct localStorage/raw evidence calls.
+  - Operator engagement/run selection, confirmed-goal subset selection with explicit confirmation, bounded budget fields, step-up approval retry via shared StepUpNotice, pending action approval panel with shared approval ID/hash/kind/action/required class, Approvals link (`/approvals?engagement_id=<id>&id=<approval_id>`) and prefilled credential retry, progress/budget, approval-wait/stalled/budget/cleanup alerts, candidate vs verified separation, A7 scorecard cards/thresholds/live skips, iteration refs/hashes table with load-more, stop confirmation with cleanup status (Stop disabled for completed/terminal campaigns with complete cleanup so no misleading stopped action is sent), loading/empty/error/401 states, EN/VI parity, static-export query params `?campaign=&engagement=` only (no secrets/raw evidence in URLs), no raw HTML/console/direct localStorage/raw evidence calls.
 - **Docs/observability** `docs/guides/autonomous-impact-planner.md`, `docs/runbooks/impact-campaign.md`, this acceptance report; durable-ref/event/metric handoff registry and documentation tests.
+
+## Follow-up review fixes (before final A8 sign-off)
+
+- **Concurrency blocker fixed**: `Planner` clones returned by `WithConfig` now share one process-wide runtime (per-campaign locks, active cancellation, atomic start claims); `RunGoal` atomically claims the campaign before any ledger/action side effect and returns the new `ErrCampaignBusy` sentinel. The HTTP start/resume route takes an atomic per-run claim before approval creation/consumption/planner execution, returns 409 `conflict` (`impact campaign is already running`) to an overlapping request with zero side effects, and Stop cancels the actual active planner across clones. Real-SQLite concurrency tests use blocking executors and assert one success/one 409, no duplicate executions, unique iteration IDs and consistent budget/scorecard.
+- **Action approval lifecycle fixed**: gated planner actions now create/reuse a pending shared U1 approval (no duplicate table/route) with canonical `impact-action-approval-v1` binding and pause ledger/checkpoint fields (`approval_id`, `approval_hash`, `approval_kind`, `action_id`, `required_approval_class`). Campaign responses expose top-level pending approval fields and nested `pending_approval`; resume distinguishes phase start approvals from bound action approvals, requires presented `approval_id`/`approval_hash` even for approved rows (never auto-consumes), validates canonical binding/expiry/status/hash and consumes once via shared `approval.Service.Consume` (`consumed_ref=impact_action:<iteration_id>`), while keeping legacy unbound direct-test compatibility only when no presented hash and empty/`{}` row hash/payload. Replay/tamper/wrong-kind/wrong-binding/expired/cross-engagement attempts fail closed without consuming/executing, and a pending action approval cannot bypass strict initial-start phase step-up.
+- **UI/docs cheap notes fixed**: `/impact` shows a pending action approval panel with ID/hash/kind/action/required class, Approvals deep link (`/approvals?engagement_id=...&id=...`) and prefilled retry credentials; Stop is disabled for completed/stopped terminal campaigns with complete cleanup and the API suppresses misleading `impact_campaign_stopped` audit events for already terminal completed/stalled/budget-exhausted cleanup-complete no-ops. Start approval risk matches policy medium; checkpoint docs use `impact_planner`; live campaign `live_skips` wording is exact (`[]` until a live acceptance run records skips).
 
 ## Verification (actual results)
 
-Environment: all Go/web/Playwright commands ran under the shared Docker lock (`/Volumes/Code/Opensource/rt-research/.superpowers/sdd/supervisor/docker_lock.sh`). `docker compose --profile dev run --rm gotool ...` failed before tests in this environment because Docker address pools were exhausted (`failed to create network ... all predefined address pools have been fully subnetted`), the same environment limitation recorded by A7; every Go gate below therefore used the permitted locked fallback `docker run --network none --rm -v <worktree>:/src -v /Users/tonamson/go/pkg/mod:/go/pkg/mod ... rt-research-gotool:latest`. No host Go/Node was used for the final gates.
+All final gates below were rerun after the review-fix follow-up commit on the same worktree, under the shared Docker lock (`/Volumes/Code/Opensource/rt-research/.superpowers/sdd/supervisor/docker_lock.sh`). `docker compose --profile dev run --rm gotool ...` remains unavailable in this environment because Docker address pools are exhausted (`failed to create network ... all predefined address pools have been fully subnetted`); all Go gates therefore used the permitted locked fallback `docker run --network none --rm -v <worktree>:/src -v /Users/tonamson/go/pkg/mod:/go/pkg/mod -v <go-build-cache>:/tmp/go-build -w /src -e CGO_ENABLED=0 -e GOCACHE=/tmp/go-build rt-research-gotool:latest`. No host Go/Node was used for final gates.
 
 ### Go gates (locked Docker fallback)
 
-- Targeted: `go test ./internal/api ./internal/impactplanner ./internal/impactmax -run "TestImpact|TestAutonomous" -count=1` -> PASS:
-  - `ok pwnix/internal/api 1.575s`
-  - `ok pwnix/internal/impactplanner 0.559s`
-  - `ok pwnix/internal/impactmax 0.630s`
-- Build/vet/gofmt: `go build ./... && go vet ./... && test -z "$(gofmt -l .)"` -> PASS (no output).
-- Packages: `go test ./internal/api ./internal/impactplanner ./internal/impactmax ./internal/operatorsurface ./internal/store ./internal/verify ./cmd/pwnixd -count=1` -> PASS:
-  - `ok pwnix/internal/api 113.588s` (includes exhaustive operator-only route audit)
-  - `ok pwnix/internal/impactplanner 40.421s`
-  - `ok pwnix/internal/impactmax 8.276s`
-  - `ok pwnix/internal/store 63.607s`
-  - `ok pwnix/internal/verify 6.140s`
-  - `ok pwnix/cmd/pwnixd 6.528s`
-  - `? pwnix/internal/operatorsurface [no test files]`
-- Full Go gate: `go build ./... && go vet ./... && test -z "$(gofmt -l .)" && go test -p 1 ./... -count=1 -timeout 30m` -> PASS, exit 0: **94 `ok` packages + 5 `[no test files]` packages** (`pwnix/cmd/pwnix-argv-runner`, `pwnix/docker/crypto-lab-target`, `pwnix/docker/lab-xenforo`, `pwnix/internal/kbtools`, `pwnix/internal/operatorsurface`), **0 failures**; build/vet/gofmt clean.
+- Targeted: `go test ./internal/api ./internal/impactplanner ./internal/impactmax -run 'TestImpact|TestAutonomous|TestPlanner' -count=1` -> PASS:
+  - `ok pwnix/internal/api 5.516s`
+  - `ok pwnix/internal/impactplanner 11.969s`
+  - `ok pwnix/internal/impactmax 0.984s`
+- Packages: `go test ./internal/api ./internal/impactplanner ./internal/impactmax ./internal/store ./internal/verify ./cmd/pwnixd -count=1` -> PASS:
+  - `ok pwnix/internal/api 156.013s` (includes exhaustive operator-only route audit and new concurrent-start/action-approval tests)
+  - `ok pwnix/internal/impactplanner 78.713s`
+  - `ok pwnix/internal/impactmax 18.156s`
+  - `ok pwnix/internal/store 117.040s`
+  - `ok pwnix/internal/verify 11.418s`
+  - `ok pwnix/cmd/pwnixd 12.981s`
+- Build/vet/gofmt: `go build ./... && go vet ./... && test -z "$(gofmt -l .)"` -> PASS (no output, exit 0).
+- Full Go gate: `go test -p 1 ./... -count=1 -timeout 30m` -> PASS, exit 0: **94 `ok` packages + 5 `[no test files]` packages** (`pwnix/cmd/pwnix-argv-runner`, `pwnix/docker/crypto-lab-target`, `pwnix/docker/lab-xenforo`, `pwnix/internal/kbtools`, `pwnix/internal/operatorsurface`), **0 failures**. Key packages include `ok pwnix/internal/api`, `ok pwnix/internal/impactplanner 60.260s`, `ok pwnix/internal/impactmax 8.450s`, `ok pwnix/internal/store 56.545s`, `ok pwnix/internal/verify 2.787s`, `ok pwnix/cmd/pwnixd`.
 
 ### Web gates (locked Docker `node:24-alpine` + Linux node_modules volume)
 
-`web/node_modules` was absent in this worktree. Because the temporary host dependency tree contains darwin-only Next SWC binaries, web build/test used the existing Linux arm64 `rt-research-wt-u5-t13_web-node-modules` Docker volume mounted read-only at `/src/web/node_modules`; nothing in the main worktree was modified. Generated files were removed afterwards and `web/tsconfig.json`/`web/next-env.d.ts` restored.
+`web/node_modules` is absent in this worktree; web build/test used the existing Linux arm64 `rt-research-wt-u5-t13_web-node-modules` Docker volume mounted read-only at `/src/web/node_modules`; nothing in the main worktree was modified. Generated files were removed afterwards and `web/tsconfig.json`/`web/next-env.d.ts` restored.
 
 - `npm test` (prebuild) -> PASS: 359 tests, 356 pass, 0 fail, 3 skipped (built-export checks before build).
-- `./node_modules/.bin/tsc --noEmit -p .` -> PASS, exit 0 (no errors; the previously tolerated `e2e/v2-pages.ts:466` also did not appear).
+- `./node_modules/.bin/tsc --noEmit -p .` -> PASS, exit 0 (no errors).
 - `npm run build` -> PASS, exit 0; static export generated `out/en/impact.html` and `out/vi/impact.html` (EN/VI).
 - `npm test` (post-build) -> PASS: 359 tests, 359 pass, 0 fail, 0 skipped.
 
 ### Playwright (locked Docker pinned browser image)
 
-`./node_modules/.bin/playwright test tests/browser/impact.spec.mjs` inside `mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199` with `PLAYWRIGHT_BROWSERS_PATH=/ms-playwright`, `--network none`, static `web/out` served by the spec -> PASS: **2 passed (EN goal selection + step-up retry + scorecard/iterations refs + stop/cleanup; VI locale + 401 state), 0 failed**.
+`./node_modules/.bin/playwright test tests/browser/impact.spec.mjs` inside `mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199` with `PLAYWRIGHT_BROWSERS_PATH=/ms-playwright`, `--network none`, static `web/out` served by the spec -> PASS: **3 passed (2.0s), 0 failed**:
+1. EN goal selection + phase step-up retry + pending action approval panel/Approvals link/prefilled retry + scorecard/iterations refs + stop/cleanup.
+2. Terminal completed campaign disables Stop and sends no stop request.
+3. VI locale + 401 state.
 
 ### Cleanup/context checks
 
-- Cleanup: removed `web/out`, `web/.next`, `web/tsconfig.tsbuildinfo`, `web/test-results`, temporary node_modules mount and restored `web/tsconfig.json`/`web/next-env.d.ts`.
-- Embedded IAP context tar (`internal/sandbox/iapbuild/context.tar.gz`) was not changed; no context-tar refresh or IAP rerun was required. No migration added (latest applied `00030_v2_notifications_chains.sql`; next free `00031`).
-- `git diff --check` and final clean status are recorded in the final commit report.
+- Cleanup: removed `web/out`, `web/.next`, `web/tsconfig.tsbuildinfo`, `web/test-results`, temporary empty `web/node_modules` mountpoint and restored `web/tsconfig.json`/`web/next-env.d.ts`.
+- Embedded IAP context tar (`internal/sandbox/iapbuild/context.tar.gz`) was not changed; no context-tar refresh or IAP rerun was required. No migration added (latest applied `00030_v2_notifications_chains.sql`; next free `00031`). No ARTEX/dependency, duplicate approval route/table or roadmap count changes were made.
+- `git diff --check` -> PASS, exit 0 (no output).
+- `git status --porcelain` after the follow-up commit -> clean (empty output).
 
 ## Honest skips / limitations
 

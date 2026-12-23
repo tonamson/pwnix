@@ -46,6 +46,9 @@ type ledgerRecord struct {
 	CleanupAttestationRef string      `json:"cleanup_attestation_ref,omitempty"`
 	CleanupComplete       bool        `json:"cleanup_complete"`
 	ApprovalID            string      `json:"approval_id,omitempty"`
+	ApprovalHash          string      `json:"approval_hash,omitempty"`
+	ApprovalKind          string      `json:"approval_kind,omitempty"`
+	RequiredApprovalClass string      `json:"required_approval_class,omitempty"`
 	ActiveElapsedMS       int64       `json:"active_elapsed_ms,omitempty"`
 	ApprovalWaitMS        int64       `json:"approval_wait_ms,omitempty"`
 	TokensUsed            int64       `json:"tokens_used,omitempty"`
@@ -72,6 +75,7 @@ type ledgerState struct {
 	attemptsByActionKey   map[string]int
 	blockedActionKeys     map[string]bool
 	seenActionResult      map[string]bool
+	seenIterationIDs      map[string]bool
 	seenLLMProposalHashes map[string]bool
 	seenLLMPlanHashes     map[string]bool
 	goalSet               []string
@@ -89,6 +93,7 @@ func newLedgerState() *ledgerState {
 		attemptsByActionKey:   map[string]int{},
 		blockedActionKeys:     map[string]bool{},
 		seenActionResult:      map[string]bool{},
+		seenIterationIDs:      map[string]bool{},
 		seenLLMProposalHashes: map[string]bool{},
 		seenLLMPlanHashes:     map[string]bool{},
 	}
@@ -122,6 +127,10 @@ func (s *ledgerState) clone() *ledgerState {
 	c.seenActionResult = make(map[string]bool, len(s.seenActionResult))
 	for k, v := range s.seenActionResult {
 		c.seenActionResult[k] = v
+	}
+	c.seenIterationIDs = make(map[string]bool, len(s.seenIterationIDs))
+	for k, v := range s.seenIterationIDs {
+		c.seenIterationIDs[k] = v
 	}
 	c.seenLLMProposalHashes = make(map[string]bool, len(s.seenLLMProposalHashes))
 	for k, v := range s.seenLLMProposalHashes {
@@ -184,6 +193,12 @@ func (s *ledgerState) applyRecord(rec ledgerRecord) error {
 
 	switch rec.RecordType {
 	case recordTypeIteration:
+		if rec.IterationID != "" {
+			if s.seenIterationIDs[rec.IterationID] {
+				return fmt.Errorf("%w: duplicate iteration id", ErrLedgerCorrupt)
+			}
+			s.seenIterationIDs[rec.IterationID] = true
+		}
 		s.iterationsUsed++
 		if rec.ActionID != "" {
 			s.actionsUsed++
@@ -481,6 +496,10 @@ func (p *Planner) saveCheckpoint(ctx context.Context, req RunGoalRequest, campai
 		"progress_delta":          rec.ProgressDelta,
 		"budget_after":            rec.BudgetAfter,
 		"stop_reason":             rec.StopReason,
+		"approval_id":             rec.ApprovalID,
+		"approval_hash":           rec.ApprovalHash,
+		"approval_kind":           rec.ApprovalKind,
+		"required_approval_class": rec.RequiredApprovalClass,
 		"cleanup_attestation_ref": rec.CleanupAttestationRef,
 		"cleanup_complete":        rec.CleanupComplete,
 		"llm_calls_delta":         rec.LLMCallsDelta,

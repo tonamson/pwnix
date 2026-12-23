@@ -129,36 +129,44 @@ func (s *Server) impactScorecard(ctx context.Context, engagementID, campaignID s
 	return impactmax.BuildCampaignScorecard(ctx, deps, engagementID, campaignID)
 }
 
-func (s *Server) registerActiveImpactPlanner(campaignID string, planner *impactplanner.Planner) {
-	if s == nil || planner == nil || campaignID == "" {
-		return
+// claimImpactRun atomically reserves a run/campaign for one HTTP start/resume
+// request before any approval consumption, approval creation, planner ledger
+// write or action side effect. A concurrent start for the same run fails with
+// 409 and makes no side effect.
+func (s *Server) claimImpactRun(campaignID string) bool {
+	if s == nil || campaignID == "" {
+		return false
 	}
 	s.impactMu.Lock()
 	defer s.impactMu.Unlock()
-	if s.impactActive == nil {
-		s.impactActive = map[string]*impactplanner.Planner{}
+	if s.impactClaims == nil {
+		s.impactClaims = map[string]bool{}
 	}
-	s.impactActive[campaignID] = planner
+	if s.impactClaims[campaignID] {
+		return false
+	}
+	s.impactClaims[campaignID] = true
+	return true
 }
 
-func (s *Server) unregisterActiveImpactPlanner(campaignID string, planner *impactplanner.Planner) {
+func (s *Server) releaseImpactRun(campaignID string) {
 	if s == nil || campaignID == "" {
 		return
 	}
 	s.impactMu.Lock()
 	defer s.impactMu.Unlock()
-	if s.impactActive != nil && s.impactActive[campaignID] == planner {
-		delete(s.impactActive, campaignID)
+	if s.impactClaims != nil {
+		delete(s.impactClaims, campaignID)
 	}
 }
 
-func (s *Server) activeImpactPlanner(campaignID string) *impactplanner.Planner {
+func (s *Server) impactRunClaimed(campaignID string) bool {
 	if s == nil || campaignID == "" {
-		return nil
+		return false
 	}
 	s.impactMu.Lock()
 	defer s.impactMu.Unlock()
-	return s.impactActive[campaignID]
+	return s.impactClaims != nil && s.impactClaims[campaignID]
 }
 
 func writeImpactErr(w http.ResponseWriter, err error, notFoundMsg string) {
@@ -190,6 +198,8 @@ func writeImpactErr(w http.ResponseWriter, err error, notFoundMsg string) {
 		writeError(w, http.StatusConflict, "cleanup_pending", "cleanup attestation is incomplete")
 	case errors.Is(err, impactplanner.ErrCampaignNotFound):
 		writeError(w, http.StatusNotFound, "not_found", notFoundMsg)
+	case errors.Is(err, impactplanner.ErrCampaignBusy):
+		writeError(w, http.StatusConflict, "conflict", "impact campaign is already running")
 	case errors.Is(err, impactplanner.ErrCampaignStalled), errors.Is(err, impactplanner.ErrStopRequested):
 		writeError(w, http.StatusConflict, "conflict", "impact campaign stopped")
 	case errors.Is(err, store.ErrNotFound):
@@ -555,7 +565,7 @@ func (s *Server) ensureImpactStartApproval(ctx context.Context, engagementID, ru
 		RunID:              runID,
 		NodeID:             nodeID,
 		Description:        impactApprovalDescription,
-		Risk:               "high",
+		Risk:               impactApprovalRisk,
 		ProposedActionJSON: canonical,
 		InvocationHash:     hash,
 		RequestedAt:        now,
@@ -657,23 +667,43 @@ func (s *Server) impactScorecardResponseFor(ctx context.Context, state impactpla
 	}, nil
 }
 
+type impactPendingApprovalView struct {
+	ID              string   `json:"id"`
+	Hash            string   `json:"hash"`
+	Kind            string   `json:"kind"`
+	ActionID        string   `json:"action_id,omitempty"`
+	RequiredClass   string   `json:"required_class,omitempty"`
+	RequiredClasses []string `json:"required_classes,omitempty"`
+	EngagementID    string   `json:"engagement_id,omitempty"`
+	RunID           string   `json:"run_id,omitempty"`
+	CampaignID      string   `json:"campaign_id,omitempty"`
+	NodeID          string   `json:"node_id,omitempty"`
+}
+
 type impactCampaignResponse struct {
-	ID                         string                    `json:"id"`
-	CampaignID                 string                    `json:"campaign_id"`
-	EngagementID               string                    `json:"engagement_id"`
-	RunID                      string                    `json:"run_id"`
-	NodeID                     string                    `json:"node_id"`
-	Goals                      []string                  `json:"goals"`
-	Status                     string                    `json:"status"`
-	StopReason                 string                    `json:"stop_reason"`
-	Iterations                 int                       `json:"iterations"`
-	Actions                    int                       `json:"actions"`
-	Budget                     impactplanner.BudgetAfter `json:"budget"`
-	ActiveElapsedMS            int64                     `json:"active_elapsed_ms"`
-	ApprovalWaitMS             int64                     `json:"approval_wait_ms"`
-	CleanupAttestationRef      string                    `json:"cleanup_attestation_ref"`
-	CleanupAttestationComplete bool                      `json:"cleanup_attestation_complete"`
-	Scorecard                  impactScorecardResponse   `json:"scorecard"`
+	ID                         string                     `json:"id"`
+	CampaignID                 string                     `json:"campaign_id"`
+	EngagementID               string                     `json:"engagement_id"`
+	RunID                      string                     `json:"run_id"`
+	NodeID                     string                     `json:"node_id"`
+	Goals                      []string                   `json:"goals"`
+	Status                     string                     `json:"status"`
+	StopReason                 string                     `json:"stop_reason"`
+	Iterations                 int                        `json:"iterations"`
+	Actions                    int                        `json:"actions"`
+	Budget                     impactplanner.BudgetAfter  `json:"budget"`
+	ActiveElapsedMS            int64                      `json:"active_elapsed_ms"`
+	ApprovalWaitMS             int64                      `json:"approval_wait_ms"`
+	CleanupAttestationRef      string                     `json:"cleanup_attestation_ref"`
+	CleanupAttestationComplete bool                       `json:"cleanup_attestation_complete"`
+	ApprovalID                 string                     `json:"approval_id,omitempty"`
+	ApprovalHash               string                     `json:"approval_hash,omitempty"`
+	ApprovalKind               string                     `json:"approval_kind,omitempty"`
+	ApprovalActionID           string                     `json:"approval_action_id,omitempty"`
+	RequiredApprovalClass      string                     `json:"required_approval_class,omitempty"`
+	RequiredClasses            []string                   `json:"required_classes,omitempty"`
+	PendingApproval            *impactPendingApprovalView `json:"pending_approval,omitempty"`
+	Scorecard                  impactScorecardResponse    `json:"scorecard"`
 }
 
 func (s *Server) impactCampaignView(ctx context.Context, state impactplanner.CampaignState) (impactCampaignResponse, error) {
@@ -685,7 +715,7 @@ func (s *Server) impactCampaignView(ctx context.Context, state impactplanner.Cam
 	for _, goal := range state.Goals {
 		goals = append(goals, s.impactCleanString(goal))
 	}
-	return impactCampaignResponse{
+	view := impactCampaignResponse{
 		ID:                         state.CampaignID,
 		CampaignID:                 state.CampaignID,
 		EngagementID:               state.EngagementID,
@@ -702,7 +732,39 @@ func (s *Server) impactCampaignView(ctx context.Context, state impactplanner.Cam
 		CleanupAttestationRef:      s.impactCleanString(state.CleanupAttestationRef),
 		CleanupAttestationComplete: state.CleanupComplete,
 		Scorecard:                  sc,
-	}, nil
+	}
+	if state.Status == impactplanner.CampaignStatusApprovalWait {
+		approvalID := s.impactCleanString(state.ApprovalID)
+		if approvalID != "" {
+			approvalHash := s.impactCleanString(state.ApprovalHash)
+			approvalKind := s.impactCleanString(state.ApprovalKind)
+			actionID := s.impactCleanString(state.ApprovalActionID)
+			reqClass := s.impactCleanString(state.RequiredApprovalClass)
+			classes := make([]string, 0, 2)
+			seen := map[string]bool{}
+			for _, value := range []string{reqClass, approvalKind} {
+				if value != "" && !seen[value] {
+					seen[value] = true
+					classes = append(classes, value)
+				}
+			}
+			view.ApprovalID = approvalID
+			view.ApprovalHash = approvalHash
+			view.ApprovalKind = approvalKind
+			view.ApprovalActionID = actionID
+			view.RequiredApprovalClass = reqClass
+			view.RequiredClasses = classes
+			view.PendingApproval = &impactPendingApprovalView{
+				ID: approvalID, Hash: approvalHash, Kind: approvalKind,
+				ActionID: actionID, RequiredClass: reqClass, RequiredClasses: classes,
+				EngagementID: s.impactCleanString(state.EngagementID),
+				RunID:        s.impactCleanString(state.RunID),
+				CampaignID:   s.impactCleanString(state.CampaignID),
+				NodeID:       s.impactCleanString(state.NodeID),
+			}
+		}
+	}
+	return view, nil
 }
 
 func (s *Server) loadImpactCampaignState(w http.ResponseWriter, r *http.Request) (impactplanner.CampaignState, bool) {
@@ -762,6 +824,64 @@ func (s *Server) appendImpactAuditEvent(ctx context.Context, runID, kind string,
 }
 
 // --- start campaign ---------------------------------------------------------
+
+func (s *Server) loadImpactApprovalForStart(ctx context.Context, approvalID string, now time.Time) (*domain.Approval, error) {
+	svc := s.approvalsService()
+	if svc == nil || svc.Store == nil {
+		return nil, errApprovalServiceUnavailable
+	}
+	if err := svc.Store.ExpireApprovals(ctx, now); err != nil {
+		return nil, fmt.Errorf("impact: expire approvals: %w", err)
+	}
+	apr, err := svc.Store.GetApproval(ctx, strings.TrimSpace(approvalID))
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, approval.ErrApprovalInvalid
+		}
+		return nil, fmt.Errorf("impact: load approval: %w", err)
+	}
+	return apr, nil
+}
+
+func validateImpactActionApprovalPre(apr *domain.Approval, approvalHash, engagementID, runID, nodeID string, now time.Time) error {
+	if apr == nil {
+		return approval.ErrApprovalInvalid
+	}
+	if apr.EngagementID != engagementID {
+		return errImpactCrossScope
+	}
+	if apr.ApprovalKind == domain.ApprovalKindPhase {
+		return approval.ErrApprovalInvalid
+	}
+	if apr.RunID != runID || apr.NodeID != nodeID {
+		return approval.ErrApprovalInvalid
+	}
+	rowHash := strings.TrimSpace(apr.InvocationHash)
+	approvalHash = strings.TrimSpace(approvalHash)
+	if rowHash == "" || subtle.ConstantTimeCompare([]byte(rowHash), []byte(approvalHash)) != 1 {
+		return approval.ErrApprovalHashMismatch
+	}
+	proposed := strings.TrimSpace(apr.ProposedActionJSON)
+	if proposed == "" || proposed == "{}" || proposed == "null" {
+		return approval.ErrApprovalInvalid
+	}
+	if !apr.ExpiresAt.IsZero() && !apr.ExpiresAt.After(now) {
+		return approval.ErrApprovalExpired
+	}
+	switch apr.Status {
+	case domain.ApprovalPending:
+		return nil
+	case domain.ApprovalApproved:
+		if !apr.ConsumedAt.IsZero() || strings.TrimSpace(apr.ConsumedRef) != "" {
+			return approval.ErrApprovalConsumed
+		}
+		return nil
+	case domain.ApprovalExpired:
+		return approval.ErrApprovalExpired
+	default:
+		return approval.ErrApprovalInvalid
+	}
+}
 
 func (s *Server) startImpactCampaign(w http.ResponseWriter, r *http.Request) {
 	if !s.requireImpact(w) {
@@ -875,17 +995,70 @@ func (s *Server) startImpactCampaign(w http.ResponseWriter, r *http.Request) {
 
 	approvalID := strings.TrimSpace(req.ApprovalID)
 	approvalHash := strings.TrimSpace(req.ApprovalHash)
-	if approvalID != "" || approvalHash != "" {
-		if approvalID == "" || approvalHash == "" {
-			writeError(w, http.StatusBadRequest, "bad_request", "approval_id and approval_hash must be provided together")
+	if (approvalID == "") != (approvalHash == "") {
+		writeError(w, http.StatusBadRequest, "bad_request", "approval_id and approval_hash must be provided together")
+		return
+	}
+	if !s.claimImpactRun(runID) {
+		writeError(w, http.StatusConflict, "conflict", "impact campaign is already running")
+		return
+	}
+	defer s.releaseImpactRun(runID)
+
+	campaignStarted := false
+	if _, serr := s.deps.ImpactPlanner.CampaignState(r.Context(), runID); serr == nil {
+		campaignStarted = true
+	} else if !errors.Is(serr, impactplanner.ErrCampaignNotFound) {
+		writeImpactErr(w, serr, "impact campaign not found")
+		return
+	}
+
+	var approvalRow *domain.Approval
+	if approvalID != "" {
+		loaded, lerr := s.loadImpactApprovalForStart(r.Context(), approvalID, now)
+		if lerr != nil {
+			writeImpactErr(w, lerr, "approval not found")
 			return
 		}
+		approvalRow = loaded
+		if approvalRow.EngagementID != engagementID {
+			writeImpactErr(w, errImpactCrossScope, "approval not found")
+			return
+		}
+	}
+	actionApprovalID := ""
+	actionApprovalHash := ""
+	switch {
+	case approvalRow != nil && approvalRow.ApprovalKind == domain.ApprovalKindPhase:
 		ref := "impact_campaign:" + runID
 		if err := s.consumeImpactStartApproval(r.Context(), approvalID, approvalHash, hash, engagementID, runID, nodeID, canonical, ref); err != nil {
 			writeImpactErr(w, err, "approval not found")
 			return
 		}
-	} else if approvalRequired {
+	case approvalRow != nil:
+		if approvalRequired && !campaignStarted {
+			apr, created, aerr := s.ensureImpactStartApproval(r.Context(), engagementID, runID, nodeID, canonical, hash, now)
+			if aerr != nil {
+				writeImpactErr(w, aerr, "approval not found")
+				return
+			}
+			if created {
+				s.appendImpactAuditEvent(r.Context(), runID, impactEventApprovalRequested, map[string]any{
+					"campaign_id": runID, "engagement_id": engagementID, "run_id": runID,
+					"node_id": nodeID, "approval_id": apr.ID, "approval_kind": string(apr.ApprovalKind),
+					"goals": requested, "budget": budget,
+				})
+			}
+			writeStepUpRequired(w, apr, []string{impactApprovalActionClass, string(domain.ApprovalKindPhase)}, impactApprovalRationaleText)
+			return
+		}
+		if err := validateImpactActionApprovalPre(approvalRow, approvalHash, engagementID, runID, nodeID, now); err != nil {
+			writeImpactErr(w, err, "approval not found")
+			return
+		}
+		actionApprovalID = approvalID
+		actionApprovalHash = approvalHash
+	case approvalRequired && !campaignStarted:
 		apr, created, aerr := s.ensureImpactStartApproval(r.Context(), engagementID, runID, nodeID, canonical, hash, now)
 		if aerr != nil {
 			writeImpactErr(w, aerr, "approval not found")
@@ -893,14 +1066,9 @@ func (s *Server) startImpactCampaign(w http.ResponseWriter, r *http.Request) {
 		}
 		if created {
 			s.appendImpactAuditEvent(r.Context(), runID, impactEventApprovalRequested, map[string]any{
-				"campaign_id":   runID,
-				"engagement_id": engagementID,
-				"run_id":        runID,
-				"node_id":       nodeID,
-				"approval_id":   apr.ID,
-				"approval_kind": string(apr.ApprovalKind),
-				"goals":         requested,
-				"budget":        budget,
+				"campaign_id": runID, "engagement_id": engagementID, "run_id": runID,
+				"node_id": nodeID, "approval_id": apr.ID, "approval_kind": string(apr.ApprovalKind),
+				"goals": requested, "budget": budget,
 			})
 		}
 		writeStepUpRequired(w, apr, []string{impactApprovalActionClass, string(domain.ApprovalKindPhase)}, impactApprovalRationaleText)
@@ -912,14 +1080,14 @@ func (s *Server) startImpactCampaign(w http.ResponseWriter, r *http.Request) {
 		writeImpactErr(w, err, "impact campaign not found")
 		return
 	}
-	s.registerActiveImpactPlanner(runID, runPlanner)
-	defer s.unregisterActiveImpactPlanner(runID, runPlanner)
 
 	summary, runErr := runPlanner.RunGoal(r.Context(), impactplanner.RunGoalRequest{
 		EngagementID: engagementID,
 		RunID:        runID,
 		NodeID:       nodeID,
 		Goals:        requested,
+		ApprovalID:   actionApprovalID,
+		ApprovalHash: actionApprovalHash,
 	})
 	if runErr != nil {
 		if errors.Is(runErr, impactplanner.ErrCleanupPending) {
@@ -1192,29 +1360,59 @@ func (s *Server) stopImpactCampaign(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "reason exceeds maximum length")
 		return
 	}
-	state, ok := s.loadImpactCampaignState(w, r)
-	if !ok {
+	campaignID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if campaignID == "" || len(campaignID) > 128 {
+		writeError(w, http.StatusNotFound, "not_found", "impact campaign not found")
 		return
 	}
-	reason := sanitizeImpactStopReason(s.impactRedactor(), req.Reason)
-	target := s.deps.ImpactPlanner
-	if active := s.activeImpactPlanner(state.CampaignID); active != nil {
-		target = active
+	run, err := s.deps.Store.GetRun(r.Context(), campaignID)
+	if err != nil {
+		writeStoreErr(w, err, "impact campaign not found")
+		return
 	}
-	if err := target.Stop(r.Context(), state.CampaignID, reason); err != nil {
+	if requested := strings.TrimSpace(r.URL.Query().Get("engagement_id")); requested != "" && requested != run.EngagementID {
+		writeError(w, http.StatusNotFound, "not_found", "impact campaign not found")
+		return
+	}
+	if _, err := s.deps.Store.GetEngagement(r.Context(), run.EngagementID); err != nil {
+		writeStoreErr(w, err, "impact campaign not found")
+		return
+	}
+	beforeState, stateErr := s.deps.ImpactPlanner.CampaignState(r.Context(), campaignID)
+	if stateErr != nil {
+		if !errors.Is(stateErr, impactplanner.ErrCampaignNotFound) {
+			writeImpactErr(w, stateErr, "impact campaign not found")
+			return
+		}
+		if !s.impactRunClaimed(campaignID) {
+			writeError(w, http.StatusNotFound, "not_found", "impact campaign not found")
+			return
+		}
+	}
+	// A completed/terminal campaign with a complete cleanup attestation is
+	// already stopped for audit purposes: the kill switch is an idempotent
+	// no-op and must not append a misleading stopped audit event.
+	suppressStoppedAudit := stateErr == nil && beforeState.CleanupComplete &&
+		(beforeState.Status == impactplanner.CampaignStatusCompleted ||
+			beforeState.Status == impactplanner.CampaignStatusStalled ||
+			beforeState.Status == impactplanner.CampaignStatusBudgetExhausted)
+	reason := sanitizeImpactStopReason(s.impactRedactor(), req.Reason)
+	if err := s.deps.ImpactPlanner.Stop(r.Context(), campaignID, reason); err != nil {
 		if errors.Is(err, impactplanner.ErrCleanupPending) {
-			after, serr := s.deps.ImpactPlanner.CampaignState(r.Context(), state.CampaignID)
+			after, serr := s.deps.ImpactPlanner.CampaignState(r.Context(), campaignID)
 			if serr == nil {
-				s.appendImpactAuditEvent(r.Context(), state.CampaignID, impactEventStopped, map[string]any{
-					"campaign_id":                  state.CampaignID,
-					"engagement_id":                state.EngagementID,
-					"run_id":                       state.RunID,
-					"reason":                       reason,
-					"status":                       after.Status,
-					"stop_reason":                  after.StopReason,
-					"cleanup_attestation_ref":      after.CleanupAttestationRef,
-					"cleanup_attestation_complete": false,
-				})
+				if !suppressStoppedAudit {
+					s.appendImpactAuditEvent(r.Context(), campaignID, impactEventStopped, map[string]any{
+						"campaign_id":                  campaignID,
+						"engagement_id":                after.EngagementID,
+						"run_id":                       after.RunID,
+						"reason":                       reason,
+						"status":                       after.Status,
+						"stop_reason":                  after.StopReason,
+						"cleanup_attestation_ref":      after.CleanupAttestationRef,
+						"cleanup_attestation_complete": false,
+					})
+				}
 				writeJSON(w, http.StatusConflict, map[string]any{
 					"error":                        map[string]string{"code": "cleanup_pending", "message": "cleanup attestation is incomplete"},
 					"campaign_id":                  after.CampaignID,
@@ -1230,21 +1428,23 @@ func (s *Server) stopImpactCampaign(w http.ResponseWriter, r *http.Request) {
 		writeImpactErr(w, err, "impact campaign not found")
 		return
 	}
-	after, err := s.deps.ImpactPlanner.CampaignState(r.Context(), state.CampaignID)
+	after, err := s.deps.ImpactPlanner.CampaignState(r.Context(), campaignID)
 	if err != nil {
 		writeImpactErr(w, err, "impact campaign not found")
 		return
 	}
-	s.appendImpactAuditEvent(r.Context(), state.CampaignID, impactEventStopped, map[string]any{
-		"campaign_id":                  state.CampaignID,
-		"engagement_id":                state.EngagementID,
-		"run_id":                       state.RunID,
-		"reason":                       reason,
-		"status":                       after.Status,
-		"stop_reason":                  after.StopReason,
-		"cleanup_attestation_ref":      after.CleanupAttestationRef,
-		"cleanup_attestation_complete": after.CleanupComplete,
-	})
+	if !suppressStoppedAudit {
+		s.appendImpactAuditEvent(r.Context(), campaignID, impactEventStopped, map[string]any{
+			"campaign_id":                  campaignID,
+			"engagement_id":                after.EngagementID,
+			"run_id":                       after.RunID,
+			"reason":                       reason,
+			"status":                       after.Status,
+			"stop_reason":                  after.StopReason,
+			"cleanup_attestation_ref":      after.CleanupAttestationRef,
+			"cleanup_attestation_complete": after.CleanupComplete,
+		})
+	}
 	view, err := s.impactCampaignView(r.Context(), after)
 	if err != nil {
 		writeImpactErr(w, err, "impact campaign not found")

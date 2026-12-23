@@ -73,6 +73,8 @@ const NOW = '2026-12-23T12:00:00Z';
 const RAW_SENTINEL = 'RAW_TARGET_EVIDENCE_IMPACT_BROWSER_SENTINEL_9f3a';
 const APPROVAL_ID = 'apr-impact-1';
 const APPROVAL_HASH = 'a'.repeat(64);
+const ACTION_APPROVAL_ID = 'apr-impact-action-1';
+const ACTION_APPROVAL_HASH = 'b'.repeat(64);
 const PLAN_HASH = 'sha256:' + '1'.repeat(64);
 const RESULT_HASH = 'sha256:' + '2'.repeat(64);
 const STATE_HASH = 'sha256:' + '3'.repeat(64);
@@ -145,6 +147,44 @@ function makeCampaign(overrides = {}) {
     scorecard,
     ...overrides,
   };
+}
+
+function makePendingCampaign() {
+  return makeCampaign({
+    status: 'approval_wait',
+    stop_reason: 'approval_wait',
+    iterations: 0,
+    actions: 0,
+    budget: {...budgetState, iterations_used: 0, iterations_remaining: 2, actions_used: 0, actions_remaining: 2},
+    cleanup_attestation_ref: '',
+    cleanup_attestation_complete: false,
+    approval_id: ACTION_APPROVAL_ID,
+    approval_hash: ACTION_APPROVAL_HASH,
+    approval_kind: 'tool_invocation',
+    approval_action_id: 'api_impact_scan',
+    required_approval_class: 'recon',
+    required_classes: ['recon', 'tool_invocation'],
+    pending_approval: {
+      id: ACTION_APPROVAL_ID,
+      hash: ACTION_APPROVAL_HASH,
+      kind: 'tool_invocation',
+      action_id: 'api_impact_scan',
+      required_class: 'recon',
+      required_classes: ['recon', 'tool_invocation'],
+      engagement_id: 'eng-1',
+      run_id: 'run-1',
+      campaign_id: 'run-1',
+      node_id: 'node-1',
+    },
+    scorecard: {
+      ...scorecard,
+      status: 'approval_wait',
+      stop_reason: 'approval_wait',
+      iterations: 0,
+      actions: 0,
+      cleanup_attestation_complete: false,
+    },
+  });
 }
 
 const goalsResponse = {
@@ -403,13 +443,30 @@ test.describe('Autonomous impact campaign UI (EN/VI)', () => {
             },
           };
         }
-        if (ctx.body.approval_id !== APPROVAL_ID || ctx.body.approval_hash !== APPROVAL_HASH) {
-          return {
-            status: 400,
-            body: {error: {code: 'approval_hash_mismatch', message: 'approval hash mismatch'}},
-          };
+        if (ctx.body.approval_id === APPROVAL_ID) {
+          if (ctx.body.approval_hash !== APPROVAL_HASH) {
+            return {
+              status: 400,
+              body: {error: {code: 'approval_hash_mismatch', message: 'approval hash mismatch'}},
+            };
+          }
+          state.campaign = makePendingCampaign();
+          return {status: 201, body: state.campaign};
         }
-        return {status: 201, body: makeCampaign()};
+        if (ctx.body.approval_id === ACTION_APPROVAL_ID) {
+          if (ctx.body.approval_hash !== ACTION_APPROVAL_HASH) {
+            return {
+              status: 400,
+              body: {error: {code: 'approval_hash_mismatch', message: 'approval hash mismatch'}},
+            };
+          }
+          state.campaign = makeCampaign();
+          return {status: 201, body: state.campaign};
+        }
+        return {
+          status: 409,
+          body: {error: {code: 'conflict', message: 'approval is invalid or not approved'}},
+        };
       }
       if (method === 'GET' && path === '/api/v1/impact-campaigns/run-1') {
         return {body: state.campaign};
@@ -482,6 +539,34 @@ test.describe('Autonomous impact campaign UI (EN/VI)', () => {
     expect(state.startBodies.length).toBe(2);
     expect(state.startBodies[1].approval_id).toBe(APPROVAL_ID);
     expect(state.startBodies[1].approval_hash).toBe(APPROVAL_HASH);
+    expect(state.startBodies[1].goals).toEqual(['info_exposure']);
+    expect(state.startBodies[1].budget).toEqual({max_iterations: 2});
+
+    // The planner pauses for the gated action with a shared U1 pending approval.
+    await expect(page.getByTestId('impact-campaign-status')).toHaveText('Waiting for approval');
+    await expect(page.getByTestId('impact-alert-approval')).toBeVisible();
+    await expect(page.getByTestId('impact-pending-approval')).toBeVisible();
+    await expect(page.getByTestId('impact-pending-approval-id')).toHaveText(ACTION_APPROVAL_ID);
+    await expect(page.getByTestId('impact-pending-approval-hash')).toHaveText(ACTION_APPROVAL_HASH);
+    await expect(page.locator('#impact-pending-approval-id')).toHaveValue(ACTION_APPROVAL_ID);
+    await expect(page.locator('#impact-pending-approval-hash')).toHaveValue(ACTION_APPROVAL_HASH);
+    await expect(page.getByText('api_impact_scan').first()).toBeVisible();
+    await expect(page.getByText('recon, tool_invocation').first()).toBeVisible();
+    const approvalsLink = page.getByRole('link', {name: 'Open approvals'});
+    await expect(approvalsLink).toBeVisible();
+    const approvalsHref = await approvalsLink.getAttribute('href');
+    expect(approvalsHref).toContain('/approvals?');
+    expect(approvalsHref).toContain('engagement_id=eng-1');
+    expect(approvalsHref).toContain(`id=${ACTION_APPROVAL_ID}`);
+    expect(page.url()).not.toContain(ACTION_APPROVAL_HASH);
+
+    // Retry with the action approval credentials resumes and completes the run.
+    await page.getByRole('button', {name: 'Retry with action approval'}).click();
+    expect(state.startBodies.length).toBe(3);
+    expect(state.startBodies[2].approval_id).toBe(ACTION_APPROVAL_ID);
+    expect(state.startBodies[2].approval_hash).toBe(ACTION_APPROVAL_HASH);
+    expect(state.startBodies[2].goals).toEqual(['info_exposure']);
+    expect(state.startBodies[2].budget).toEqual({max_iterations: 2});
 
     await expect(page.getByTestId('impact-campaign-status')).toHaveText('Budget exhausted');
     await expect(page.getByTestId('impact-alert-budget')).toBeVisible();
@@ -500,6 +585,9 @@ test.describe('Autonomous impact campaign UI (EN/VI)', () => {
     expect(await page.locator('img[src="x"]').count()).toBe(0);
     expect(page.url()).toContain('campaign=run-1');
     expect(page.url()).not.toContain(APPROVAL_HASH);
+    expect(page.url()).not.toContain(ACTION_APPROVAL_HASH);
+    expect(page.url()).not.toContain(APPROVAL_ID);
+    expect(page.url()).not.toContain(ACTION_APPROVAL_ID);
     expect(page.url()).not.toContain('browser-smoke-operator-token');
 
     // Kill switch with cleanup attestation.
@@ -511,6 +599,37 @@ test.describe('Autonomous impact campaign UI (EN/VI)', () => {
     expect(state.stopBodies[0]).toEqual({reason: 'operator requested stop'});
     await expect(page.getByTestId('impact-campaign-status')).toHaveText('Stopped');
     await expect(page.getByText(CLEANUP_REF).first()).toBeVisible();
+    expect(errors, errors.join('\n')).toEqual([]);
+  });
+
+  test('TestImpactTerminalCompletedDisablesStop', async ({page}) => {
+    const errors = trackErrors(page);
+    const completedScorecard = {
+      ...scorecard,
+      status: 'completed',
+      stop_reason: 'goals_complete',
+      cleanup_attestation_complete: true,
+    };
+    const completedCampaign = makeCampaign({
+      status: 'completed',
+      stop_reason: 'goals_complete',
+      cleanup_attestation_complete: true,
+      cleanup_attestation_ref: CLEANUP_REF,
+      scorecard: completedScorecard,
+    });
+    const state = {
+      campaign: completedCampaign,
+      scorecard: completedScorecard,
+      startBodies: [],
+      stopBodies: [],
+    };
+    await mockApi(page, baseHandler(state));
+    await gotoOperator(page, '/en/impact?campaign=run-1&engagement=eng-1');
+
+    await expect(page.getByTestId('impact-campaign-status')).toHaveText('Completed');
+    await expect(page.getByRole('button', {name: 'Stop campaign'})).toBeDisabled();
+    await expect(page.getByTestId('impact-scorecard')).toBeVisible();
+    expect(state.stopBodies.length).toBe(0);
     expect(errors, errors.join('\n')).toEqual([]);
   });
 

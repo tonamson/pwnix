@@ -8,7 +8,7 @@ Authorized pentest/red-team harness only. Run impact campaigns only inside an ac
 2. An approved campaign brief version exists with the impact goals you intend to use (V3/V4 goals). The planner cannot invent goals; `GET /api/v1/engagements/{id}/impact-goals` shows confirmed goals and gaps.
 3. An existing run in the engagement is available (`POST /api/v1/engagements/{id}/runs` or the UI) because campaign ID equals run ID and the canonical start approval binds engagement/run/node/goals/budget.
 4. Operator auth token is available locally (never paste tokens or approval hashes into URLs, tickets or docs).
-5. For strict mode or risk-based production policy, expect step-up approval on campaign start; per-action approvals still pause the campaign (`approval_wait`) for operator decision in Approvals.
+5. For strict mode or risk-based production policy, expect step-up approval on campaign start. When the planner reaches an action that requires approval, it creates/reuses a pending shared U1 action approval and pauses (`approval_wait`) before any action side effect; approve it in Approvals and retry the exact request with that action approval's `approval_id`/`approval_hash`.
 
 ## Start from UI
 
@@ -16,6 +16,7 @@ Authorized pentest/red-team harness only. Run impact campaigns only inside an ac
 2. Review confirmed goals/gaps and verified vs candidate components. Raw evidence is not shown here; use the existing scoped evidence viewer/audit when raw bytes are required.
 3. Select a goal subset, tick the explicit confirmation checkbox, optionally set bounded budget fields, and click **Start impact campaign**.
 4. If `step_up_required` appears, approve the U1 `phase` approval in Approvals, then click **Retry with approved credentials** with the prefilled approval ID/hash. Expired, tampered or replayed approvals are rejected.
+5. If the campaign pauses with `approval_wait` and shows a pending action approval, open the linked approval in Approvals and approve it, then click **Retry with action approval** with the prefilled action approval ID/hash. The startup phase approval cannot be substituted for a bound action approval; expired, tampered, wrong-binding or replayed approvals are rejected without executing the action.
 
 ## Start from API (operator shell)
 
@@ -35,14 +36,23 @@ curl -sS -X POST -H "Authorization: Bearer $PWNIX_TOKEN" \
 curl -sS -X POST -H "Authorization: Bearer $PWNIX_TOKEN" \
   -H 'Content-Type: application/json' -d '{"reason":"operator approved bounded impact campaign"}' \
   "$API/api/v1/approvals/$APPROVAL_ID/approve"
+
+# If the start response is 201 with status=approval_wait, read the pending action
+# approval fields (approval_id, approval_hash, approval_kind, approval_action_id,
+# required_approval_class, pending_approval), approve that shared U1 row, then
+# retry the SAME request body with those action approval_id/approval_hash values.
+# The action approval is single-use (consumed_ref=impact_action:<iteration_id>).
+# The phase start approval cannot substitute for it, and a concurrent start/resume
+# for the same run returns 409 conflict (impact campaign is already running) with
+# no side effects.
 ```
 
 ## Monitor progress and scorecard
 
 - `GET /api/v1/impact-campaigns/{id}`: status (`running`, `approval_wait`, `completed`, `stalled`, `budget_exhausted`, `stopped`), stop reason, budget counters, cleanup attestation ref/complete and nested scorecard.
 - `GET /api/v1/impact-campaigns/{id}/iterations?limit=50&cursor=...`: deterministic refs/hashes only (plan/result/state hashes, action, goal, progress delta, evidence IDs). Raw prompts/evidence/secrets are never returned.
-- `GET /api/v1/impact-campaigns/{id}/scorecard`: A7 fields and thresholds. Always read `verified_impact` separately from `candidate_impact`; verified chains/impact require existing verification records and evidence, never advisory planner output. `fake_claim_rejects` counts durable rejected advisory proposal/claim records for live campaigns; `live_skips` is empty unless live acceptance ran.
-- Alerts: `approval_wait` (open Approvals), `campaign_stalled` (no verified-state progress/cycles; review goal gaps), `campaign_budget_exhausted` (aggregate budget/cap), cleanup pending (completion refused).
+- `GET /api/v1/impact-campaigns/{id}/scorecard`: A7 fields and thresholds. Always read `verified_impact` separately from `candidate_impact`; verified chains/impact require existing verification records and evidence, never advisory planner output. `fake_claim_rejects` counts durable rejected advisory proposal/claim records for live campaigns; `live_skips` is `[]` for live campaigns unless a live acceptance run recorded skips.
+- Alerts: `approval_wait` (open the linked Approvals row using `pending_approval.id`/`approval_id` and retry with `approval_id`/`approval_hash`), `campaign_stalled` (no verified-state progress/cycles; review goal gaps), `campaign_budget_exhausted` (aggregate budget/cap), cleanup pending (completion refused). A terminal campaign (`completed`, `stopped`, `stalled`, `budget_exhausted`) with complete cleanup treats stop as an idempotent no-op; no misleading stopped audit event is appended for an already completed/terminal campaign.
 
 ## Stop / kill switch and cleanup
 
@@ -60,11 +70,10 @@ curl -sS -X POST -H "Authorization: Bearer $PWNIX_TOKEN" \
 | 404 `not_found` | Unknown engagement/run/node/campaign or mismatched `engagement_id` query. |
 | 409 `step_up_required` | Approve shared U1 approval then retry exact body with `approval_id`/`approval_hash`. |
 | 409 `approval_consumed` / expired / 400 `approval_hash_mismatch` | Single-use approval replay, expiry or tampered goal/budget/approval; request a new approval; do not reuse. |
+| 409 `conflict` (already running) | Another start/resume for the same run is in flight; wait for it to finish or stop it; rejected concurrent request has no side effects. |
 | 409 `cleanup_pending` | Cleanup incomplete/failed; fix cleanup and retry stop. |
 | 400 `bad_request` | Strict JSON unknown/trailing fields, invalid goal subset, invalid budget bounds or oversized stop reason. |
 | 503 `unavailable` | Impact planner/evidence dependency not wired; check rtd startup configuration. |
-
-## U6/Production Hardening handoff checklist
 
 ## U6/Production Hardening handoff checklist
 
@@ -131,7 +140,7 @@ The addendum adds zero tables and zero migrations (latest applied migration rema
 
 ### Backup/restore/DR and restore drill mapping
 
-- Backup/restore must include all durable refs marked Backup/restore = yes: `impact_planner_iteration` ledger events, `impact_planner_phase` checkpoints, shared U1 `approvals` rows, evidence/artifact refs, finding/chain verification records and V4/V5 impact proof refs.
+- Backup/restore must include all durable refs marked Backup/restore = yes: `impact_planner_iteration` ledger events, `impact_planner` checkpoints, shared U1 `approvals` rows, evidence/artifact refs, finding/chain verification records and V4/V5 impact proof refs.
 - The restore drill must prove budget/iteration state (iterations/actions/no-progress/budget_after/stop reason/cleanup attestation ref) and verified refs survive by rebuilding `BuildCampaignScorecard` deterministically after restore and comparing the A7 scorecard values; candidate impact must remain separated from verified impact.
 - Restore must preserve the event hash chain and never prune `impact_planner_iteration`/impact audit events; no raw evidence is copied into the scorecard or ledger.
 

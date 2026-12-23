@@ -5362,6 +5362,16 @@
     "gapReasonOpen": "The goal coverage item is still open.",
     "gapReasonUnknown": "This goal has no verified impact proof yet.",
     "labLabel": "Lab",
-    "reasonLabel": "Reason"
+    "reasonLabel": "Reason",
+    "pendingActionApprovalTitle": "Action approval required",
+    "pendingActionApprovalDescription": "The planner paused before executing this action. Approve the shared U1 approval in Approvals, then retry with the same request and approval credentials.",
+    "pendingActionApprovalId": "Approval ID",
+    "pendingActionApprovalHash": "Approval hash",
+    "pendingActionApprovalKind": "Approval kind",
+    "pendingActionApprovalAction": "Action ID",
+    "pendingActionApprovalClass": "Required approval class",
+    "pendingActionApprovalRetry": "Retry with action approval",
+    "pendingActionApprovalHint": "Approval credentials stay on this page only and are never placed in the URL. Expired, tampered or replayed approvals are rejected.",
+    "pendingActionApprovalMissing": "Enter both approval ID and approval hash."
   }
 }

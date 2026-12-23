@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	"pwnix/internal/store"
@@ -53,6 +52,11 @@ type CampaignState struct {
 	BudgetAfter           BudgetAfter
 	CleanupAttestationRef string
 	CleanupComplete       bool
+	ApprovalID            string
+	ApprovalHash          string
+	ApprovalKind          string
+	ApprovalActionID      string
+	RequiredApprovalClass string
 	ActiveElapsedMS       int64
 	ApprovalWaitMS        int64
 	LLMCallsCampaign      int
@@ -67,9 +71,11 @@ func NormalizePlannerConfig(cfg PlannerConfig) (PlannerConfig, error) {
 }
 
 // WithConfig returns a new Planner over the same dependencies with a
-// normalized per-campaign budget config. The clone has independent campaign
-// locks and active-campaign tracking so concurrent API campaigns cannot
-// interfere with each other; durable state remains shared via Store.
+// normalized per-campaign budget config. The clone shares the process-wide
+// planner runtime (per-campaign locks, active-campaign cancellation and
+// atomic start claims) with its parent so concurrent API requests for the
+// same run are serialized/rejected atomically and Stop cancels the actual
+// active planner instance; durable state remains shared via Store.
 func (p *Planner) WithConfig(cfg PlannerConfig) (*Planner, error) {
 	if p == nil || p.store == nil || p.registry == nil || p.evidence == nil ||
 		p.coverage == nil || p.approvals == nil || p.caps == nil ||
@@ -98,8 +104,7 @@ func (p *Planner) WithConfig(cfg PlannerConfig) (*Planner, error) {
 		now:           now,
 		cfg:           normalized,
 		redactor:      p.redactor,
-		campaignLocks: map[string]*sync.Mutex{},
-		active:        map[string]*activeCampaign{},
+		runtime:       p.planRuntime(),
 	}, nil
 }
 
@@ -219,6 +224,14 @@ func (p *Planner) CampaignState(ctx context.Context, campaignID string) (Campaig
 		state.lastRecord.StopReason == StopReasonApprovalWait {
 		out.Status = CampaignStatusApprovalWait
 		out.StopReason = StopReasonApprovalWait
+		out.ApprovalID = state.lastRecord.ApprovalID
+		out.ApprovalHash = state.lastRecord.ApprovalHash
+		out.ApprovalKind = state.lastRecord.ApprovalKind
+		out.ApprovalActionID = state.lastRecord.ActionID
+		out.RequiredApprovalClass = state.lastRecord.RequiredApprovalClass
+		if out.RequiredApprovalClass == "" && out.ApprovalKind != "" {
+			out.RequiredApprovalClass = out.ApprovalKind
+		}
 		return out, nil
 	}
 	out.Status = CampaignStatusRunning

@@ -128,6 +128,10 @@ test('impact API client and types mirror the A8 contract', () => {
     'cleanup_attestation_complete',
     'live_skips',
     'next_cursor',
+    'pending_approval',
+    'approval_id',
+    'approval_hash',
+    'required_classes',
   ]) {
     assert.ok(types.includes(field), `types includes ${field}`);
   }
@@ -148,6 +152,11 @@ test('impact page, client, scorecard, nav and messages are complete and safe', (
   assert.ok(client.includes('candidateComponents'));
   assert.ok(client.includes('verifiedComponents'));
   assert.ok(client.includes('confirmGoalsLabel'));
+  assert.ok(client.includes('impact-pending-approval'));
+  assert.ok(client.includes('pending_approval'));
+  assert.ok(client.includes('pendingActionApprovalRetry'));
+  assert.ok(client.includes("campaign.status === 'completed'"));
+  assert.ok(client.includes('terminalCleanupComplete'));
   assert.ok(scorecard.includes('verifiedCardHint'));
   assert.ok(scorecard.includes('candidateCardHint'));
   assert.ok(scorecard.includes('thresholds'));
@@ -254,6 +263,9 @@ test('impact messages have EN/VI parity and independent copy', () => {
     'scorecardTitle',
     'cleanupPending',
     'iterationsHint',
+    'pendingActionApprovalTitle',
+    'pendingActionApprovalDescription',
+    'pendingActionApprovalRetry',
   ]) {
     assert.ok(typeof en.Impact[key] === 'string' && en.Impact[key].trim() !== '', `EN Impact.${key}`);
     assert.ok(typeof vi.Impact[key] === 'string' && vi.Impact[key].trim() !== '', `VI Impact.${key}`);

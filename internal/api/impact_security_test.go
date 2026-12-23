@@ -1087,3 +1087,525 @@ func TestImpactOperatorOnlyMatrixDeclaresRoutes(t *testing.T) {
 		require.Equal(t, mutationDispositionRead, disposition)
 	}
 }
+
+func TestImpactActionApprovalLifecycleAndResume(t *testing.T) {
+	action := impactTestAction("api_impact_gated", func(entry *impactplanner.ActionEntry) {
+		entry.RequiresApproval = true
+	})
+	env := newImpactAPIEnv(t, impactAPIEnvOpts{
+		actions: []impactplanner.ActionEntry{action},
+	})
+	startPath := "/api/v1/engagements/" + env.engID + "/impact-campaigns"
+	campaignPath := "/api/v1/impact-campaigns/" + env.runID
+	startBody := func() map[string]any {
+		return map[string]any{
+			"run_id": env.runID, "node_id": env.nodeID,
+			"goals":  []string{impactAPITestGoalOne},
+			"budget": map[string]any{"max_iterations": 1, "max_actions": 1, "max_no_progress": 5},
+		}
+	}
+	withApproval := func(id, hash string) map[string]any {
+		body := startBody()
+		body["approval_id"] = id
+		body["approval_hash"] = hash
+		return body
+	}
+
+	// Risk-based lab start auto-allows the campaign, then the planner pauses
+	// before the gated action and creates one pending shared U1 action approval.
+	resp, data := env.do(http.MethodPost, startPath, startBody())
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	require.NotContains(t, string(data), impactAPISecret)
+	require.NotContains(t, string(data), impactAPIRawSentinel)
+	paused := decodeObject(t, data)
+	require.Equal(t, "approval_wait", paused["status"])
+	require.Equal(t, impactplanner.StopReasonApprovalWait, paused["stop_reason"])
+	require.Zero(t, paused["iterations"])
+	require.Zero(t, paused["actions"])
+	require.Equal(t, false, paused["cleanup_attestation_complete"])
+	pendingID, _ := paused["approval_id"].(string)
+	pendingHash, _ := paused["approval_hash"].(string)
+	require.NotEmpty(t, pendingID)
+	require.Len(t, pendingHash, 64)
+	require.Equal(t, "tool_invocation", paused["approval_kind"])
+	require.Equal(t, "api_impact_gated", paused["approval_action_id"])
+	require.Equal(t, "recon", paused["required_approval_class"])
+	require.Equal(t, []any{"recon", "tool_invocation"}, paused["required_classes"])
+	pendingView, ok := paused["pending_approval"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, pendingID, pendingView["id"])
+	require.Equal(t, pendingHash, pendingView["hash"])
+	require.Equal(t, "tool_invocation", pendingView["kind"])
+	require.Equal(t, "api_impact_gated", pendingView["action_id"])
+	require.Equal(t, "recon", pendingView["required_class"])
+	require.Equal(t, []any{"recon", "tool_invocation"}, pendingView["required_classes"])
+	require.Equal(t, env.engID, pendingView["engagement_id"])
+	require.Equal(t, env.runID, pendingView["run_id"])
+	require.Equal(t, env.nodeID, pendingView["node_id"])
+	require.Empty(t, env.executor.Calls(), "pause must occur before action side effects")
+
+	pending, err := env.st.ListApprovals(env.ctx, domain.ApprovalPending, env.engID)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	aprRow := pending[0]
+	require.Equal(t, pendingID, aprRow.ID)
+	require.Equal(t, pendingHash, aprRow.InvocationHash)
+	require.Equal(t, domain.ApprovalKindToolInvocation, aprRow.ApprovalKind)
+	require.Equal(t, env.engID, aprRow.EngagementID)
+	require.Equal(t, env.runID, aprRow.RunID)
+	require.Equal(t, env.nodeID, aprRow.NodeID)
+	var binding impactplanner.ActionApprovalBinding
+	require.NoError(t, json.Unmarshal([]byte(aprRow.ProposedActionJSON), &binding))
+	require.Equal(t, impactplanner.ActionApprovalBindingVersion, binding.Version)
+	require.Equal(t, "api_impact_gated", binding.ActionID)
+	require.Equal(t, "api_impact_gated", binding.ToolName)
+	require.Equal(t, impactAPITestGoalOne, binding.Goal)
+	require.Equal(t, env.engID, binding.EngagementID)
+	require.Equal(t, env.runID, binding.RunID)
+	require.Equal(t, env.runID, binding.CampaignID)
+	require.Equal(t, env.nodeID, binding.NodeID)
+	require.Equal(t, "recon", binding.ApprovalClass)
+	require.Equal(t, "low", binding.Risk)
+	require.NotEmpty(t, binding.PlanHash)
+	require.NotEmpty(t, binding.StateHash)
+	require.NotEmpty(t, binding.ActionKey)
+	require.NotContains(t, aprRow.ProposedActionJSON, impactAPISecret)
+	require.NotContains(t, aprRow.ProposedActionJSON, impactAPIRawSentinel)
+	bindingHash, err := binding.Hash()
+	require.NoError(t, err)
+	require.Equal(t, aprRow.InvocationHash, bindingHash)
+
+	// Campaign read-model exposes the same pending approval metadata.
+	resp, data = env.do(http.MethodGet, campaignPath, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	readBack := decodeObject(t, data)
+	require.Equal(t, "approval_wait", readBack["status"])
+	require.Equal(t, pendingID, readBack["approval_id"])
+	require.Equal(t, pendingHash, readBack["approval_hash"])
+	require.Equal(t, "api_impact_gated", readBack["approval_action_id"])
+
+	// Repeating start without credentials reuses the pending approval.
+	resp, data = env.do(http.MethodPost, startPath, startBody())
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	require.Equal(t, pendingID, decodeObject(t, data)["approval_id"])
+	pendingAgain, err := env.st.ListApprovals(env.ctx, domain.ApprovalPending, env.engID)
+	require.NoError(t, err)
+	require.Len(t, pendingAgain, 1, "pending action approval must be reused")
+
+	// Presenting the pending approval still pauses without consuming it.
+	resp, data = env.do(http.MethodPost, startPath, withApproval(pendingID, pendingHash))
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	require.Equal(t, pendingID, decodeObject(t, data)["approval_id"])
+	row, err := env.st.GetApproval(env.ctx, pendingID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ApprovalPending, row.Status)
+	require.True(t, row.ConsumedAt.IsZero())
+
+	// Wrong presented hash fails closed without consuming the approval.
+	resp, data = env.do(http.MethodPost, startPath, withApproval(pendingID, strings.Repeat("0", 64)))
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	require.Equal(t, "approval_hash_mismatch", errorCode(t, data))
+	row, err = env.st.GetApproval(env.ctx, pendingID)
+	require.NoError(t, err)
+	require.True(t, row.ConsumedAt.IsZero())
+
+	// A self-consistent approval for a different action binding is rejected
+	// by the planner and remains unconsumed.
+	now := env.nowFn()
+	wrongBinding := impactplanner.ActionApprovalBinding{
+		Version: impactplanner.ActionApprovalBindingVersion, Kind: string(domain.ApprovalKindToolInvocation),
+		EngagementID: env.engID, RunID: env.runID, CampaignID: env.runID, NodeID: env.nodeID,
+		Goal: impactAPITestGoalOne, ActionID: "other_action", ToolName: "other_action",
+		ActionClass: "recon", ApprovalClass: "recon", Risk: "low",
+		PlanHash: "sha256:" + strings.Repeat("1", 64), StateHash: "sha256:" + strings.Repeat("2", 64),
+		ActionKey: "wrong-action-key", Params: map[string]string{},
+	}
+	wrongCanonical, err := wrongBinding.CanonicalJSON()
+	require.NoError(t, err)
+	wrongHash, err := wrongBinding.Hash()
+	require.NoError(t, err)
+	wrongApr, err := env.approvals.Request(env.ctx, approval.RequestInput{
+		EngagementID: env.engID, RunID: env.runID, NodeID: env.nodeID,
+		ApprovalKind: domain.ApprovalKindToolInvocation, Description: "wrong action binding",
+		Risk: "low", ProposedActionJSON: wrongCanonical, InvocationHash: wrongHash,
+		RequestedAt: now, ExpiresAt: now.Add(5 * time.Minute),
+	})
+	require.NoError(t, err)
+	_, err = env.approvals.Decide(env.ctx, wrongApr.ID, domain.ApprovalApproved, "approved wrong fixture")
+	require.NoError(t, err)
+	resp, data = env.do(http.MethodPost, startPath, withApproval(wrongApr.ID, wrongHash))
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	require.Equal(t, "approval_hash_mismatch", errorCode(t, data))
+	row, err = env.st.GetApproval(env.ctx, wrongApr.ID)
+	require.NoError(t, err)
+	require.True(t, row.ConsumedAt.IsZero())
+
+	// A tampered canonical binding carrying the expected hash is rejected by
+	// the planner canonical comparison and remains unconsumed.
+	tampered := binding
+	tampered.ActionID = "tampered_action"
+	tamperedCanonical, err := tampered.CanonicalJSON()
+	require.NoError(t, err)
+	tamperedApr, err := env.approvals.Request(env.ctx, approval.RequestInput{
+		EngagementID: env.engID, RunID: env.runID, NodeID: env.nodeID,
+		ApprovalKind: domain.ApprovalKindToolInvocation, Description: "tampered action binding",
+		Risk: "low", ProposedActionJSON: tamperedCanonical, InvocationHash: pendingHash,
+		RequestedAt: now, ExpiresAt: now.Add(5 * time.Minute),
+	})
+	require.NoError(t, err)
+	_, err = env.approvals.Decide(env.ctx, tamperedApr.ID, domain.ApprovalApproved, "approved tampered fixture")
+	require.NoError(t, err)
+	resp, data = env.do(http.MethodPost, startPath, withApproval(tamperedApr.ID, pendingHash))
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "conflict", errorCode(t, data))
+	row, err = env.st.GetApproval(env.ctx, tamperedApr.ID)
+	require.NoError(t, err)
+	require.True(t, row.ConsumedAt.IsZero())
+	require.Empty(t, env.executor.Calls())
+
+	// Approve the real pending action approval through the shared U1 route.
+	resp, data = env.do(http.MethodPost, "/api/v1/approvals/"+pendingID+"/approve", map[string]any{"reason": "operator approved action"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, "approved", decodeObject(t, data)["status"])
+
+	// An approved bound action approval is not auto-consumed without presented
+	// credentials: retry without them stays paused on the same approval.
+	resp, data = env.do(http.MethodPost, startPath, startBody())
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	waitingAfterApprove := decodeObject(t, data)
+	require.Equal(t, "approval_wait", waitingAfterApprove["status"])
+	require.Equal(t, pendingID, waitingAfterApprove["approval_id"])
+	row, err = env.st.GetApproval(env.ctx, pendingID)
+	require.NoError(t, err)
+	require.True(t, row.ConsumedAt.IsZero())
+	require.Empty(t, env.executor.Calls())
+	pendingAfterApprove, err := env.st.ListApprovals(env.ctx, domain.ApprovalPending, env.engID)
+	require.NoError(t, err)
+	require.Empty(t, pendingAfterApprove, "approved action approval must not create a duplicate pending row")
+
+	// Resuming with the approved action credentials consumes the approval once
+	// and executes the bounded action.
+	resp, data = env.do(http.MethodPost, startPath, withApproval(pendingID, pendingHash))
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	require.NotContains(t, string(data), impactAPISecret)
+	require.NotContains(t, string(data), impactAPIRawSentinel)
+	resumed := decodeObject(t, data)
+	require.Equal(t, "budget_exhausted", resumed["status"])
+	require.Equal(t, float64(1), resumed["iterations"])
+	require.Equal(t, float64(1), resumed["actions"])
+	require.Equal(t, true, resumed["cleanup_attestation_complete"])
+	require.NotContains(t, resumed, "pending_approval")
+	require.Nil(t, resumed["pending_approval"])
+	budget, ok := resumed["budget"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, float64(1), budget["iterations_used"])
+	require.Equal(t, float64(1), budget["actions_used"])
+	require.Equal(t, float64(0), budget["actions_remaining"])
+	sc, ok := resumed["scorecard"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, float64(1), sc["iterations"])
+	require.Equal(t, float64(1), sc["actions"])
+	calls := env.executor.Calls()
+	require.Len(t, calls, 1)
+	require.Equal(t, "api_impact_gated", calls[0].ActionID)
+	require.Equal(t, pendingID, calls[0].ApprovalID)
+	require.Equal(t, pendingHash, calls[0].ApprovalHash)
+	require.Equal(t, "tool_invocation", calls[0].ApprovalKind)
+	consumed, err := env.st.GetApproval(env.ctx, pendingID)
+	require.NoError(t, err)
+	require.False(t, consumed.ConsumedAt.IsZero())
+	iterations, err := env.planner.ListIterations(env.ctx, env.runID)
+	require.NoError(t, err)
+	require.Len(t, iterations, 1)
+	require.Equal(t, "impact_action:"+iterations[0].ID, consumed.ConsumedRef)
+
+	// Replaying the consumed approval fails closed with no new side effects.
+	resp, data = env.do(http.MethodPost, startPath, withApproval(pendingID, pendingHash))
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "approval_consumed", errorCode(t, data))
+	require.Len(t, env.executor.Calls(), 1)
+	iterationsAfter, err := env.planner.ListIterations(env.ctx, env.runID)
+	require.NoError(t, err)
+	require.Len(t, iterationsAfter, 1)
+
+	// Stop on a terminal campaign with complete cleanup is an idempotent
+	// no-op that does not append a misleading stopped audit event.
+	stoppedBefore, err := env.st.ListEventsFiltered(env.ctx, store.EventFilter{Kind: impactEventStopped, Limit: 100})
+	require.NoError(t, err)
+	require.Empty(t, stoppedBefore)
+	resp, data = env.do(http.MethodPost, campaignPath+"/stop", map[string]any{"reason": "noop"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, "budget_exhausted", decodeObject(t, data)["status"])
+	stoppedAfter, err := env.st.ListEventsFiltered(env.ctx, store.EventFilter{Kind: impactEventStopped, Limit: 100})
+	require.NoError(t, err)
+	require.Empty(t, stoppedAfter)
+	startedEvents, err := env.st.ListEventsFiltered(env.ctx, store.EventFilter{Kind: impactEventStarted, Limit: 100})
+	require.NoError(t, err)
+	require.NotEmpty(t, startedEvents)
+	for _, ev := range startedEvents {
+		require.NotContains(t, ev.PayloadJSON, impactAPISecret)
+		require.NotContains(t, ev.PayloadJSON, impactAPIRawSentinel)
+		require.NotContains(t, ev.PayloadJSON, pendingHash)
+	}
+	require.NoError(t, env.st.VerifyEventChain(env.ctx))
+}
+
+func TestImpactActionApprovalExpiredRejected(t *testing.T) {
+	action := impactTestAction("api_impact_gated", func(entry *impactplanner.ActionEntry) {
+		entry.RequiresApproval = true
+	})
+	env := newImpactAPIEnv(t, impactAPIEnvOpts{actions: []impactplanner.ActionEntry{action}})
+	startPath := "/api/v1/engagements/" + env.engID + "/impact-campaigns"
+	body := map[string]any{
+		"run_id": env.runID, "node_id": env.nodeID,
+		"goals":  []string{impactAPITestGoalOne},
+		"budget": map[string]any{"max_iterations": 1, "max_actions": 1, "max_no_progress": 5},
+	}
+	resp, data := env.do(http.MethodPost, startPath, body)
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	paused := decodeObject(t, data)
+	approvalID, _ := paused["approval_id"].(string)
+	approvalHash, _ := paused["approval_hash"].(string)
+	require.NotEmpty(t, approvalID)
+	require.NotEmpty(t, approvalHash)
+	resp, data = env.do(http.MethodPost, "/api/v1/approvals/"+approvalID+"/approve", map[string]any{"reason": "approved then expired"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+
+	env.clock.Advance(16 * time.Minute)
+	expiredBody := map[string]any{}
+	for k, v := range body {
+		expiredBody[k] = v
+	}
+	expiredBody["approval_id"] = approvalID
+	expiredBody["approval_hash"] = approvalHash
+	resp, data = env.do(http.MethodPost, startPath, expiredBody)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "conflict", errorCode(t, data))
+	require.Contains(t, string(data), "expired")
+	row, err := env.st.GetApproval(env.ctx, approvalID)
+	require.NoError(t, err)
+	require.True(t, row.ConsumedAt.IsZero())
+	require.Empty(t, env.executor.Calls())
+
+	// Retrying without credentials creates a fresh pending action approval
+	// instead of reusing the expired one.
+	resp, data = env.do(http.MethodPost, startPath, body)
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	fresh := decodeObject(t, data)
+	require.Equal(t, "approval_wait", fresh["status"])
+	require.NotEqual(t, approvalID, fresh["approval_id"])
+	pending, err := env.st.ListApprovals(env.ctx, domain.ApprovalPending, env.engID)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Equal(t, fresh["approval_id"], pending[0].ID)
+	require.Empty(t, env.executor.Calls())
+}
+
+type impactConcurrentHTTPResult struct {
+	status int
+	body   []byte
+	err    error
+}
+
+func startImpactCampaignAsync(t *testing.T, url, token string, payload map[string]any) chan impactConcurrentHTTPResult {
+	t.Helper()
+	raw, err := json.Marshal(payload)
+	require.NoError(t, err)
+	out := make(chan impactConcurrentHTTPResult, 1)
+	go func() {
+		req, reqErr := http.NewRequest(http.MethodPost, url, bytes.NewReader(raw))
+		if reqErr != nil {
+			out <- impactConcurrentHTTPResult{err: reqErr}
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		client := &http.Client{Timeout: 15 * time.Second}
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			out <- impactConcurrentHTTPResult{err: doErr}
+			return
+		}
+		defer resp.Body.Close()
+		body, readErr := io.ReadAll(resp.Body)
+		out <- impactConcurrentHTTPResult{status: resp.StatusCode, body: body, err: readErr}
+	}()
+	return out
+}
+
+func TestImpactConcurrentStartRejectsSecondBeforeSideEffects(t *testing.T) {
+	t.Run("risk based same run claim serializes execution", func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var closeOnce sync.Once
+		releaseAll := func() { closeOnce.Do(func() { close(release) }) }
+		defer releaseAll()
+		var calls atomic.Int32
+		env := newImpactAPIEnv(t, impactAPIEnvOpts{
+			execFn: func(ctx context.Context, req impactplanner.ActionRequest) (impactplanner.ActionResult, error) {
+				if calls.Add(1) == 1 {
+					close(started)
+				}
+				select {
+				case <-release:
+					return impactplanner.ActionResult{Status: "ok"}, nil
+				case <-ctx.Done():
+					return impactplanner.ActionResult{}, ctx.Err()
+				}
+			},
+		})
+		startPath := "/api/v1/engagements/" + env.engID + "/impact-campaigns"
+		body := map[string]any{
+			"run_id": env.runID, "node_id": env.nodeID,
+			"goals":  env.tags(),
+			"budget": map[string]any{"max_iterations": 2, "max_actions": 2, "max_no_progress": 5},
+		}
+		firstCh := startImpactCampaignAsync(t, env.ts.URL+startPath, env.token, body)
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("first start did not reach the executor")
+		}
+
+		resp, data := env.do(http.MethodPost, startPath, body)
+		require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+		require.Equal(t, "conflict", errorCode(t, data))
+		require.Contains(t, string(data), "already running")
+		require.Equal(t, int32(1), calls.Load(), "rejected concurrent start must not execute an action")
+		capCount, err := env.st.GetCapCounter(env.ctx, env.engID, env.runID, domain.CapMetricActions)
+		require.NoError(t, err)
+		require.Equal(t, 1, capCount, "rejected concurrent start must not reserve action caps")
+		iterationsDuring, err := env.planner.ListIterations(env.ctx, env.runID)
+		require.NoError(t, err)
+		require.Empty(t, iterationsDuring)
+		approvalsDuring, err := env.st.ListApprovals(env.ctx, "", env.engID)
+		require.NoError(t, err)
+		require.Empty(t, approvalsDuring)
+
+		releaseAll()
+		var first impactConcurrentHTTPResult
+		select {
+		case first = <-firstCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("first start did not finish after release")
+		}
+		require.NoError(t, first.err)
+		require.Equal(t, http.StatusCreated, first.status, string(first.body))
+		require.NotContains(t, string(first.body), impactAPISecret)
+		require.NotContains(t, string(first.body), impactAPIRawSentinel)
+		startedView := decodeObject(t, first.body)
+		require.Equal(t, "budget_exhausted", startedView["status"])
+		require.Equal(t, float64(2), startedView["iterations"])
+		require.Equal(t, float64(2), startedView["actions"])
+		require.Equal(t, int32(2), calls.Load(), "executed actions must not exceed max_actions")
+		capAfter, err := env.st.GetCapCounter(env.ctx, env.engID, env.runID, domain.CapMetricActions)
+		require.NoError(t, err)
+		require.Equal(t, 2, capAfter)
+		iterations, err := env.planner.ListIterations(env.ctx, env.runID)
+		require.NoError(t, err)
+		require.Len(t, iterations, 2)
+		seen := map[string]bool{}
+		for _, it := range iterations {
+			require.NotEmpty(t, it.ID)
+			require.False(t, seen[it.ID], "iteration ids must be unique")
+			seen[it.ID] = true
+		}
+		budget, ok := startedView["budget"].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, float64(2), budget["iterations_used"])
+		require.Equal(t, float64(0), budget["iterations_remaining"])
+		require.Equal(t, float64(2), budget["actions_used"])
+		require.Equal(t, float64(0), budget["actions_remaining"])
+		scorecard, ok := startedView["scorecard"].(map[string]any)
+		require.True(t, ok)
+		require.Equal(t, float64(2), scorecard["iterations"])
+		require.Equal(t, float64(2), scorecard["actions"])
+		require.Equal(t, true, scorecard["cleanup_attestation_complete"])
+		require.NoError(t, env.st.VerifyEventChain(env.ctx))
+	})
+
+	t.Run("strict start approval claimed before validation and consumed once", func(t *testing.T) {
+		started := make(chan struct{})
+		release := make(chan struct{})
+		var closeOnce sync.Once
+		releaseAll := func() { closeOnce.Do(func() { close(release) }) }
+		defer releaseAll()
+		var calls atomic.Int32
+		env := newImpactAPIEnv(t, impactAPIEnvOpts{
+			approval: domain.ApprovalModeStrict,
+			execFn: func(ctx context.Context, req impactplanner.ActionRequest) (impactplanner.ActionResult, error) {
+				if calls.Add(1) == 1 {
+					close(started)
+				}
+				select {
+				case <-release:
+					return impactplanner.ActionResult{Status: "ok"}, nil
+				case <-ctx.Done():
+					return impactplanner.ActionResult{}, ctx.Err()
+				}
+			},
+		})
+		startPath := "/api/v1/engagements/" + env.engID + "/impact-campaigns"
+		body := map[string]any{
+			"run_id": env.runID, "node_id": env.nodeID,
+			"goals":  env.tags(),
+			"budget": map[string]any{"max_iterations": 1, "max_actions": 1, "max_no_progress": 5},
+		}
+		resp, data := env.do(http.MethodPost, startPath, body)
+		require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+		stepUp := decodeObject(t, data)
+		approvalID, _ := stepUp["approval_id"].(string)
+		approvalHash, _ := stepUp["approval_hash"].(string)
+		require.NotEmpty(t, approvalID)
+		require.NotEmpty(t, approvalHash)
+		resp, data = env.do(http.MethodPost, "/api/v1/approvals/"+approvalID+"/approve", map[string]any{"reason": "approved phase start"})
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+		approvedBody := map[string]any{}
+		for k, v := range body {
+			approvedBody[k] = v
+		}
+		approvedBody["approval_id"] = approvalID
+		approvedBody["approval_hash"] = approvalHash
+
+		firstCh := startImpactCampaignAsync(t, env.ts.URL+startPath, env.token, approvedBody)
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("approved start did not reach the executor")
+		}
+		resp, data = env.do(http.MethodPost, startPath, approvedBody)
+		require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+		require.Equal(t, "conflict", errorCode(t, data))
+		require.Contains(t, string(data), "already running")
+		require.Equal(t, int32(1), calls.Load())
+		capCount, err := env.st.GetCapCounter(env.ctx, env.engID, env.runID, domain.CapMetricActions)
+		require.NoError(t, err)
+		require.Equal(t, 1, capCount)
+		startedEventsDuring, err := env.st.ListEventsFiltered(env.ctx, store.EventFilter{Kind: impactEventStarted, Limit: 100})
+		require.NoError(t, err)
+		require.Empty(t, startedEventsDuring)
+
+		releaseAll()
+		var first impactConcurrentHTTPResult
+		select {
+		case first = <-firstCh:
+		case <-time.After(5 * time.Second):
+			t.Fatal("approved start did not finish after release")
+		}
+		require.NoError(t, first.err)
+		require.Equal(t, http.StatusCreated, first.status, string(first.body))
+		view := decodeObject(t, first.body)
+		require.Equal(t, "budget_exhausted", view["status"])
+		require.Equal(t, float64(1), view["iterations"])
+		require.Equal(t, float64(1), view["actions"])
+		require.Equal(t, int32(1), calls.Load())
+		phaseRow, err := env.st.GetApproval(env.ctx, approvalID)
+		require.NoError(t, err)
+		require.False(t, phaseRow.ConsumedAt.IsZero())
+		require.Equal(t, "impact_campaign:"+env.runID, phaseRow.ConsumedRef)
+		startedEvents, err := env.st.ListEventsFiltered(env.ctx, store.EventFilter{Kind: impactEventStarted, Limit: 100})
+		require.NoError(t, err)
+		require.Len(t, startedEvents, 1)
+		require.NoError(t, env.st.VerifyEventChain(env.ctx))
+	})
+}

@@ -176,7 +176,7 @@ type Server struct {
 	oast         *oast.Service
 	v4Mu         sync.Mutex
 	impactMu     sync.Mutex
-	impactActive map[string]*impactplanner.Planner
+	impactClaims map[string]bool
 }
 
 func New(deps Deps) *Server {

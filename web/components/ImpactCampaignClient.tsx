@@ -178,6 +178,8 @@ export default function ImpactCampaignClient() {
   const [stepUpError, setStepUpError] = useState<unknown>(null);
   const [stepUpApprovalId, setStepUpApprovalId] = useState('');
   const [stepUpApprovalHash, setStepUpApprovalHash] = useState('');
+  const [actionApprovalId, setActionApprovalId] = useState('');
+  const [actionApprovalHash, setActionApprovalHash] = useState('');
 
   const [campaignId, setCampaignId] = useState<string | null>(null);
   const [campaign, setCampaign] = useState<ImpactCampaignStatus | null>(null);
@@ -367,6 +369,27 @@ export default function ImpactCampaignClient() {
     };
   }, [ready, token, campaignId, campaignReloadTick]);
 
+  useEffect(() => {
+    if (!campaign) return;
+    if (Array.isArray(campaign.goals) && campaign.goals.length > 0) {
+      setSelectedGoals([...campaign.goals]);
+    }
+    if (campaign.run_id) setRunId(campaign.run_id);
+  }, [campaign?.campaign_id]);
+
+  useEffect(() => {
+    if (campaign?.status !== 'approval_wait') {
+      setActionApprovalId('');
+      setActionApprovalHash('');
+      return;
+    }
+    const pending = campaign.pending_approval;
+    if (pending?.id && pending?.hash) {
+      setActionApprovalId(pending.id);
+      setActionApprovalHash(pending.hash);
+    }
+  }, [campaign?.status, campaign?.pending_approval?.id, campaign?.pending_approval?.hash]);
+
   const goalText = useCallback(
     (goal: string) => {
       const key = impactGoalKey(goal);
@@ -437,7 +460,11 @@ export default function ImpactCampaignClient() {
       setStartError(t('selectAtLeastOneGoal'));
       return;
     }
-    if (!confirmGoals) return;
+    if (!confirmGoals && !approval) return;
+    if (approval && (!approval.id.trim() || !approval.hash.trim())) {
+      setStartError(t('pendingActionApprovalMissing'));
+      return;
+    }
     const budgetResult = buildBudget(budgetDraft);
     if (!budgetResult.ok) {
       setStartError(t('budgetInvalid'));
@@ -460,6 +487,8 @@ export default function ImpactCampaignClient() {
       setStepUpError(null);
       setStepUpApprovalId('');
       setStepUpApprovalHash('');
+      setActionApprovalId('');
+      setActionApprovalHash('');
       setStopError('');
       updateImpactQuery({campaign: started.campaign_id, engagement: engagementId});
       setCampaignReloadTick((tick) => tick + 1);
@@ -575,11 +604,20 @@ export default function ImpactCampaignClient() {
   const alertKind = campaign
     ? impactAlertKind(campaign.status, campaign.stop_reason, campaign.cleanup_attestation_complete)
     : '';
-  const stopDisabled =
-    starting ||
-    stopping ||
-    !campaign ||
-    (campaign.status === 'stopped' && campaign.cleanup_attestation_complete);
+  const terminalCleanupComplete =
+    !!campaign &&
+    campaign.cleanup_attestation_complete &&
+    (campaign.status === 'completed' || campaign.status === 'stopped');
+  const stopDisabled = starting || stopping || !campaign || terminalCleanupComplete;
+  const pendingApproval = campaign?.pending_approval;
+  const pendingApprovalId = pendingApproval?.id || campaign?.approval_id || '';
+  const pendingApprovalHash = pendingApproval?.hash || campaign?.approval_hash || '';
+  const pendingApprovalKind = pendingApproval?.kind || campaign?.approval_kind || '';
+  const pendingApprovalActionId = pendingApproval?.action_id || campaign?.approval_action_id || '';
+  const pendingApprovalRequiredClass =
+    pendingApproval?.required_class || campaign?.required_approval_class || '';
+  const pendingApprovalClasses =
+    pendingApproval?.required_classes ?? campaign?.required_classes ?? [];
   const startDisabled =
     starting ||
     !engagementId ||
@@ -1085,12 +1123,124 @@ export default function ImpactCampaignClient() {
                       <Link
                         href={{
                           pathname: '/approvals',
-                          query: {engagement_id: campaign.engagement_id},
+                          query: pendingApprovalId
+                            ? {engagement_id: campaign.engagement_id, id: pendingApprovalId}
+                            : {engagement_id: campaign.engagement_id},
                         }}
                         className="mt-2 inline-flex text-xs font-medium text-primary hover:underline"
                       >
                         {t('openApprovals')}
                       </Link>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {alertKind === 'approval' && pendingApprovalId && pendingApprovalHash ? (
+                  <div
+                    data-testid="impact-pending-approval"
+                    className="space-y-3 rounded-card border border-warning/40 bg-warning/10 p-3 text-xs"
+                  >
+                    <div>
+                      <p className="font-semibold text-text">
+                        {t('pendingActionApprovalTitle')}
+                      </p>
+                      <p className="mt-1 text-muted">
+                        {t('pendingActionApprovalDescription')}
+                      </p>
+                    </div>
+                    <dl className="grid gap-2 sm:grid-cols-2">
+                      <div>
+                        <dt className="text-muted">{t('pendingActionApprovalId')}</dt>
+                        <dd className="break-all font-mono text-text" data-testid="impact-pending-approval-id">
+                          {pendingApprovalId}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-muted">{t('pendingActionApprovalHash')}</dt>
+                        <dd className="break-all font-mono text-text" data-testid="impact-pending-approval-hash">
+                          {pendingApprovalHash}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-muted">{t('pendingActionApprovalKind')}</dt>
+                        <dd className="text-text">
+                          {pendingApprovalKind ? humanizeEnum(pendingApprovalKind) : t('na')}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-muted">{t('pendingActionApprovalAction')}</dt>
+                        <dd className="font-mono text-text">
+                          {pendingApprovalActionId || t('na')}
+                        </dd>
+                      </div>
+                      <div>
+                        <dt className="text-muted">{t('pendingActionApprovalClass')}</dt>
+                        <dd className="break-words text-text">
+                          {pendingApprovalClasses.length > 0
+                            ? pendingApprovalClasses.join(', ')
+                            : pendingApprovalRequiredClass || t('na')}
+                        </dd>
+                      </div>
+                    </dl>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="impact-pending-approval-id"
+                          className="font-medium text-text"
+                        >
+                          {t('pendingActionApprovalId')}
+                        </label>
+                        <Input
+                          id="impact-pending-approval-id"
+                          value={actionApprovalId}
+                          onChange={(event) => setActionApprovalId(event.target.value)}
+                          autoComplete="off"
+                          spellCheck={false}
+                          disabled={starting}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="impact-pending-approval-hash"
+                          className="font-medium text-text"
+                        >
+                          {t('pendingActionApprovalHash')}
+                        </label>
+                        <Input
+                          id="impact-pending-approval-hash"
+                          value={actionApprovalHash}
+                          onChange={(event) => setActionApprovalHash(event.target.value)}
+                          autoComplete="off"
+                          spellCheck={false}
+                          disabled={starting}
+                        />
+                      </div>
+                    </div>
+                    <p className="text-muted">{t('pendingActionApprovalHint')}</p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        type="button"
+                        size="sm"
+                        loading={starting}
+                        disabled={
+                          starting ||
+                          !actionApprovalId.trim() ||
+                          !actionApprovalHash.trim()
+                        }
+                        onClick={() =>
+                          void submitStart({
+                            id: actionApprovalId.trim(),
+                            hash: actionApprovalHash.trim(),
+                          })
+                        }
+                      >
+                        {starting ? t('starting') : t('pendingActionApprovalRetry')}
+                      </Button>
+                    </div>
+                    {startError ? (
+                      <p role="alert" data-testid="impact-action-approval-error" className="text-danger">
+                        {startError}
+                      </p>
                     ) : null}
                   </div>
                 ) : null}

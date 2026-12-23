@@ -21,7 +21,8 @@ func TestImpactReadModelConfirmedGoalsCampaignStateAndWithConfig(t *testing.T) {
 	require.ErrorIs(t, err, ErrCampaignNotFound)
 
 	// NormalizePlannerConfig and WithConfig expose the exact same normalized
-	// defaults and per-campaign bounded config without sharing campaign locks.
+	// defaults and per-campaign bounded config; clones share the process-wide
+	// planner runtime so same-run claims/locks/cancellation are coordinated.
 	norm, err := NormalizePlannerConfig(PlannerConfig{})
 	require.NoError(t, err)
 	require.Equal(t, defaultMaxIterations, norm.MaxIterations)

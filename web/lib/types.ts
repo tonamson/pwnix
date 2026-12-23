@@ -4676,6 +4676,19 @@ export type ImpactScorecardResponse = ImpactScorecard & {
   thresholds: ImpactThresholds;
 };
 
+export type ImpactPendingApproval = {
+  id: string;
+  hash: string;
+  kind: string;
+  action_id?: string;
+  required_class?: string;
+  required_classes?: string[];
+  engagement_id?: string;
+  run_id?: string;
+  campaign_id?: string;
+  node_id?: string;
+};
+
 export type ImpactCampaignStatus = {
   id: string;
   campaign_id: string;
@@ -4692,6 +4705,13 @@ export type ImpactCampaignStatus = {
   approval_wait_ms: number;
   cleanup_attestation_ref: string;
   cleanup_attestation_complete: boolean;
+  approval_id?: string;
+  approval_hash?: string;
+  approval_kind?: string;
+  approval_action_id?: string;
+  required_approval_class?: string;
+  required_classes?: string[];
+  pending_approval?: ImpactPendingApproval;
   scorecard: ImpactScorecardResponse;
 };
 
