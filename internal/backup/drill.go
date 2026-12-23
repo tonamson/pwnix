@@ -36,10 +36,14 @@ type DrillSummary struct {
 	EventCount                    int   `json:"event_count"`
 	ProviderKeysDecrypted         int   `json:"provider_keys_decrypted"`
 	NotificationChannelsDecrypted int   `json:"notification_channels_decrypted"`
-	DatasetBlobsDecrypted         int   `json:"dataset_blobs_decrypted"`
-	Artifacts                     int   `json:"artifacts"`
-	Reports                       int   `json:"reports"`
-	Logs                          int   `json:"logs"`
+	// DatasetBlobsDecrypted is the number of U7 encrypted dataset blob samples
+	// decrypted during the drill (up to one sample per restored blobs/objects
+	// and datasets/objects directory). It is a sample count, not the total
+	// number of dataset blobs in the manifest.
+	DatasetBlobsDecrypted int `json:"dataset_blobs_decrypted"`
+	Artifacts             int `json:"artifacts"`
+	Reports               int `json:"reports"`
+	Logs                  int `json:"logs"`
 }
 
 // Drill performs a full create -> verify -> restore drill into temporary

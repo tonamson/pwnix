@@ -560,6 +560,108 @@ func createAt(t *testing.T, fx *backupFixture, archive string) {
 	require.Equal(t, store.ExpectedSchemaVersion(), manifest.DBSchemaVersion)
 }
 
+func TestRestoreStagesInsideDataDirWhenParentUnwritable(t *testing.T) {
+	ctx := context.Background()
+	fx := newBackupFixture(t)
+	archivePath := filepath.Join(fx.Dir, "inside-staging.rtbak")
+	_, err := Create(ctx, Options{
+		DataDir: fx.DataDir, OutPath: archivePath, Passphrase: fx.Passphrase,
+		KDFIterations: 10000, IncludeLogs: true, Now: func() time.Time { return fx.Now },
+	})
+	require.NoError(t, err)
+
+	parent := filepath.Join(fx.Dir, "readonly-parent")
+	require.NoError(t, os.Mkdir(parent, 0o700))
+	t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
+	target := filepath.Join(parent, "data")
+	require.NoError(t, os.Mkdir(target, 0o700))
+	require.NoError(t, os.MkdirAll(filepath.Join(target, "backups"), 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(target, "backups", "keep.rtbak"), []byte("keep-old-backup"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(target, "master.key"), []byte("old-master"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(target, "rt.db"), []byte("old-db"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(target, "unmanaged.txt"), []byte("unmanaged"), 0o600))
+	require.NoError(t, os.Chmod(parent, 0o500))
+
+	seam := restoreStagingMkdirTemp
+	t.Cleanup(func() { restoreStagingMkdirTemp = seam })
+	var stagingCalls []string
+	var stagingPath string
+	restoreStagingMkdirTemp = func(dir, pattern string) (string, error) {
+		stagingCalls = append(stagingCalls, dir)
+		if dir != target {
+			return "", errors.New("injected: staging must be created inside DataDir, not its parent")
+		}
+		created, err := os.MkdirTemp(dir, pattern)
+		if err == nil {
+			stagingPath = created
+		}
+		return created, err
+	}
+
+	summary, err := Restore(ctx, RestoreOptions{
+		ArchivePath: archivePath, DataDir: target, Passphrase: fx.Passphrase,
+		Force: true, Now: func() time.Time { return fx.Now },
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, stagingCalls)
+	for _, dir := range stagingCalls {
+		require.Equal(t, target, dir)
+	}
+	require.NotEmpty(t, stagingPath)
+	require.Equal(t, target, filepath.Dir(stagingPath), "staging must be a child of DataDir on the same filesystem")
+	require.Greater(t, summary.OldEntriesPreserved, 0)
+
+	// Parent directory contains only DataDir; staging and old-restore dirs live
+	// inside DataDir so no parent writes or cross-device renames are required.
+	parentEntries, err := os.ReadDir(parent)
+	require.NoError(t, err)
+	require.Len(t, parentEntries, 1)
+	require.Equal(t, "data", parentEntries[0].Name())
+	stagedLeftovers, err := filepath.Glob(filepath.Join(target, ".restore-staging-*"))
+	require.NoError(t, err)
+	require.Empty(t, stagedLeftovers)
+	oldDirs, err := filepath.Glob(filepath.Join(target, ".restore-old-*"))
+	require.NoError(t, err)
+	require.Len(t, oldDirs, 1)
+	require.Equal(t, []byte("old-master"), mustReadFile(t, filepath.Join(oldDirs[0], "master.key")))
+	require.Equal(t, []byte("old-db"), mustReadFile(t, filepath.Join(oldDirs[0], "rt.db")))
+	require.Equal(t, []byte("keep-old-backup"), mustReadFile(t, filepath.Join(target, "backups", "keep.rtbak")))
+	require.Equal(t, []byte("unmanaged"), mustReadFile(t, filepath.Join(target, "unmanaged.txt")))
+	require.Equal(t, fx.MasterKey, mustReadFile(t, filepath.Join(target, "master.key")))
+	require.Equal(t, fx.ReportBytes, mustReadFile(t, filepath.Join(target, "reports", "report.md")))
+	requirePrivateModes(t, target)
+}
+
+func TestRestoreFailureRemovesNewlyCreatedTargetDir(t *testing.T) {
+	ctx := context.Background()
+	fx := newBackupFixture(t)
+	// Replace master.key with a different 32-byte key after fixture rows were
+	// sealed with the original key; Create succeeds but restore validation must
+	// fail with ErrEncryptionKeyMismatch.
+	wrongKey := testKeyBytes(123)
+	require.NoError(t, os.WriteFile(filepath.Join(fx.DataDir, "master.key"), wrongKey, 0o600))
+	archivePath := filepath.Join(fx.Dir, "mismatch-key.rtbak")
+	_, err := Create(ctx, Options{
+		DataDir: fx.DataDir, OutPath: archivePath, Passphrase: fx.Passphrase,
+		KDFIterations: 10000, IncludeLogs: true, Now: func() time.Time { return fx.Now },
+	})
+	require.NoError(t, err)
+
+	parent := filepath.Join(fx.Dir, "fresh-parent")
+	require.NoError(t, os.Mkdir(parent, 0o700))
+	target := filepath.Join(parent, "new-data")
+	_, err = Restore(ctx, RestoreOptions{
+		ArchivePath: archivePath, DataDir: target, Passphrase: fx.Passphrase,
+		Now: func() time.Time { return fx.Now },
+	})
+	require.ErrorIs(t, err, ErrEncryptionKeyMismatch)
+	_, statErr := os.Lstat(target)
+	require.ErrorIs(t, statErr, os.ErrNotExist, "failed restore must remove newly created empty target dir")
+	entries, readErr := os.ReadDir(parent)
+	require.NoError(t, readErr)
+	require.Empty(t, entries)
+}
+
 func TestRestoreFailInMiddleRollsBackTarget(t *testing.T) {
 	ctx := context.Background()
 	parent := t.TempDir()

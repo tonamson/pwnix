@@ -27,6 +27,12 @@ func TestDrillSucceedsAndCleansTemporaryDirs(t *testing.T) {
 	ctx := context.Background()
 	fx := newBackupFixture(t)
 	workDir := filepath.Join(fx.Dir, "drill-work")
+	// A second encrypted dataset blob proves DatasetBlobsDecrypted is a sample
+	// count (one sample per objects directory), not the total blob count.
+	secondPlain := []byte("second U7 drill blob plaintext sentinel")
+	secondSealed, err := fx.Sealer.Seal(secondPlain)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(fx.DataDir, "blobs", "objects", shaHex(secondPlain)), append([]byte("RTENC1"), secondSealed...), 0o600))
 	before := liveTreeSnapshot(t, fx.DataDir)
 
 	summary, err := Drill(ctx, DrillOptions{
@@ -42,7 +48,7 @@ func TestDrillSucceedsAndCleansTemporaryDirs(t *testing.T) {
 	require.GreaterOrEqual(t, summary.EventCount, 2)
 	require.GreaterOrEqual(t, summary.ProviderKeysDecrypted, 1)
 	require.Equal(t, 1, summary.NotificationChannelsDecrypted)
-	require.Equal(t, 1, summary.DatasetBlobsDecrypted)
+	require.Equal(t, 1, summary.DatasetBlobsDecrypted, "dataset blob count is a sample count")
 	require.GreaterOrEqual(t, summary.Artifacts, 1)
 	require.GreaterOrEqual(t, summary.Reports, 2)
 	require.GreaterOrEqual(t, summary.Logs, 2)

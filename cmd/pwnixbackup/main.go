@@ -83,8 +83,7 @@ func runMain(args []string, getenv func(string) string, stdin io.Reader, stdout,
 	case "retention":
 		return runRetention(rest, getenv, jsonMode, stdout, stderr)
 	default:
-		msg := fmt.Sprintf("unknown subcommand %q (see --help)", cmd)
-		return emitError(jsonMode, cmd, exitUsage, msg, nil, stdout, stderr)
+		return emitError(jsonMode, "usage", exitUsage, "unknown subcommand or invalid usage (see --help)", nil, stdout, stderr)
 	}
 }
 
@@ -138,7 +137,7 @@ func printSubcommandHelp(cmd string, stdout, stderr io.Writer) int {
 		printUsage(stdout)
 		return exitOK
 	default:
-		fmt.Fprintf(stderr, "rtbackup: unknown help topic %q\n", cmd)
+		fmt.Fprintln(stderr, "rtbackup: unknown help topic (see --help)")
 		return exitUsage
 	}
 }
@@ -339,6 +338,11 @@ func runCreate(args []string, getenv func(string) string, stdin io.Reader, jsonM
 	}
 	if len(pos) != 0 {
 		return emitError(jsonMode, "create", exitUsage, "create accepts no positional arguments", nil, stdout, stderr)
+	}
+	if cf.kdfIter != 0 && (cf.kdfIter < backup.MinKDFIterations || cf.kdfIter > backup.MaxKDFIterations) {
+		return emitError(jsonMode, "create", exitUsage,
+			fmt.Sprintf("--kdf-iterations must be between %d and %d", backup.MinKDFIterations, backup.MaxKDFIterations),
+			nil, stdout, stderr)
 	}
 	dataDir, err := resolveDataDir(cf.dataDir, getenv)
 	if err != nil {

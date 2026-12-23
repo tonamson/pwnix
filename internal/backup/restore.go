@@ -41,8 +41,31 @@ type RestoreSummary struct {
 	EventCount                   int   `json:"event_count"`
 	ProviderKeysVerified         int   `json:"provider_keys_verified"`
 	NotificationChannelsVerified int   `json:"notification_channels_verified"`
-	DatasetBlobsVerified         int   `json:"dataset_blobs_verified"`
-	OldEntriesPreserved          int   `json:"old_entries_preserved"`
+	// DatasetBlobsVerified is the number of U7 encrypted dataset blob samples
+	// successfully decrypted with the restored master key (0 or 1 per restored
+	// blobs/objects or datasets/objects directory). It is a sample count, not
+	// the total number of dataset blobs in the archive.
+	DatasetBlobsVerified int `json:"dataset_blobs_verified"`
+	OldEntriesPreserved  int `json:"old_entries_preserved"`
+}
+
+// restoreStagingMkdirTemp is a test seam over os.MkdirTemp. Restore always
+// stages inside DataDir so the staging tree shares DataDir's filesystem
+// (uninterrupted rename during swap) and never needs write access to DataDir's
+// parent (for example container /data whose parent / is unwritable and a
+// different mount).
+var restoreStagingMkdirTemp = os.MkdirTemp
+
+func createRestoreStaging(dataDir string) (string, error) {
+	dir, err := restoreStagingMkdirTemp(dataDir, ".restore-staging-*")
+	if err != nil {
+		return "", fmt.Errorf("backup: create staging directory inside restore data directory: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", fmt.Errorf("backup: secure staging directory: %w", err)
+	}
+	return dir, nil
 }
 
 var managedCoreTopLevels = []string{
@@ -167,7 +190,8 @@ func topLevelsForManifest(m Manifest) []string {
 	return out
 }
 
-// Restore validates and extracts an archive into a sibling staging directory,
+// Restore validates and extracts an archive into a staging directory created
+// inside DataDir (same filesystem, writable without parent-directory access),
 // performs read-only database/event/encryption validation before any store
 // open or migration, then swaps staged files into place.
 func Restore(ctx context.Context, opts RestoreOptions) (RestoreSummary, error) {
@@ -191,19 +215,38 @@ func Restore(ctx context.Context, opts RestoreOptions) (RestoreSummary, error) {
 	if err != nil {
 		return zero, fmt.Errorf("backup: resolve restore data directory: %w", err)
 	}
-	parent := filepath.Dir(absDataDir)
-	if err := ensureOutputDir(parent); err != nil {
+	dataDirCreated := false
+	dataInfo, statErr := os.Lstat(absDataDir)
+	switch {
+	case errors.Is(statErr, os.ErrNotExist):
+		if err := os.MkdirAll(absDataDir, 0o700); err != nil {
+			return zero, fmt.Errorf("backup: create restore data directory: %w", err)
+		}
+		if err := os.Chmod(absDataDir, 0o700); err != nil {
+			_ = os.Remove(absDataDir)
+			return zero, fmt.Errorf("backup: secure restore data directory: %w", err)
+		}
+		dataDirCreated = true
+	case statErr != nil:
+		return zero, fmt.Errorf("backup: inspect restore data directory: %w", statErr)
+	default:
+		if dataInfo.Mode()&os.ModeSymlink != 0 || !dataInfo.IsDir() {
+			return zero, errors.New("backup: restore target must be a real directory")
+		}
+	}
+	staging, err := createRestoreStaging(absDataDir)
+	if err != nil {
+		if dataDirCreated {
+			_ = os.Remove(absDataDir)
+		}
 		return zero, err
 	}
-	staging, err := os.MkdirTemp(parent, ".restore-staging-*")
-	if err != nil {
-		return zero, fmt.Errorf("backup: create staging directory: %w", err)
-	}
-	if err := os.Chmod(staging, 0o700); err != nil {
+	defer func() {
 		_ = os.RemoveAll(staging)
-		return zero, fmt.Errorf("backup: secure staging directory: %w", err)
-	}
-	defer os.RemoveAll(staging)
+		if dataDirCreated {
+			_ = os.Remove(absDataDir)
+		}
+	}()
 
 	expectedSchema := store.ExpectedSchemaVersion()
 	manifest, err := walkArchive(ctx, opts.ArchivePath, opts.Passphrase, func(m Manifest) error {

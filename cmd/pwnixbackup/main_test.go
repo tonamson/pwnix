@@ -319,6 +319,39 @@ func TestCLIErrorsSanitizedAndUsageCodes(t *testing.T) {
 		require.NotEqual(t, 0, code)
 		require.Contains(t, strings.ToLower(stderr), "not")
 	})
+
+	t.Run("unknown_top_level_args_not_echoed", func(t *testing.T) {
+		secret := "top-level-secret-passphrase-value"
+		for _, args := range [][]string{
+			{secret},
+			{"--json", secret},
+			{"help", secret},
+		} {
+			code, stdout, stderr := runCLI(args, nil, "")
+			require.Equal(t, 2, code, "args %v", args)
+			require.NotContains(t, stdout+stderr, secret)
+		}
+	})
+}
+
+func TestCLIInvalidKDFIterationsIsUsageError(t *testing.T) {
+	fx := newCLIFixture(t)
+	passFile := writePassFile(t, fx.Dir, "pass.kdf.txt", fx.Passphrase, 0o600)
+	for _, iterations := range []string{"5000", "9999", "10000001", "-1"} {
+		t.Run(iterations, func(t *testing.T) {
+			archive := filepath.Join(fx.Dir, "bad-kdf-"+iterations+".rtbak")
+			code, stdout, stderr := runCLI([]string{
+				"create", "--data-dir", fx.DataDir, "--out", archive,
+				"--kdf-iterations=" + iterations, "--passphrase-file", passFile, "--json",
+			}, nil, "")
+			require.Equal(t, 2, code)
+			combined := stdout + stderr
+			require.Contains(t, combined, "kdf-iterations")
+			require.NotContains(t, combined, fx.Passphrase)
+			_, statErr := os.Stat(archive)
+			require.Error(t, statErr, "invalid KDF usage must not create an archive")
+		})
+	}
 }
 
 func TestCLIFileAndDirModesAndPassphraseNotStored(t *testing.T) {

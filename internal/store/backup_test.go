@@ -136,13 +136,35 @@ func TestSnapshotDBIncludesUncheckpointedWALRow(t *testing.T) {
 	require.NoError(t, raw.QueryRow(`PRAGMA integrity_check`).Scan(&integrity))
 	require.Equal(t, "ok", integrity)
 
+	// Snapshotting a live WAL-mode database may checkpoint the source WAL;
+	// that is accepted. Committed data stays visible and writes continue.
+	var liveValue string
+	require.NoError(t, st.DB().QueryRowContext(ctx, `SELECT value FROM settings WHERE key='wal-sentinel'`).Scan(&liveValue))
+	require.Equal(t, "committed-in-wal", liveValue)
+	_, err = st.DB().ExecContext(ctx, `INSERT INTO settings(key, value, updated_at) VALUES('post-snapshot','ok','2026-12-24T10:00:01.000000000Z')`)
+	require.NoError(t, err)
+	// The snapshot remains a point-in-time copy and does not include the later write.
+	var postSnapshot int
+	require.NoError(t, raw.QueryRow(`SELECT COUNT(*) FROM settings WHERE key='post-snapshot'`).Scan(&postSnapshot))
+	require.Zero(t, postSnapshot)
+
 	// Refuses to overwrite an existing snapshot destination.
 	require.Error(t, st.SnapshotDB(ctx, dest))
 }
 
 func TestValidateRestoredDBValid(t *testing.T) {
 	ctx := context.Background()
-	_, snapshot := newStoreBackupFixture(t)
+	dir, snapshot := newStoreBackupFixture(t)
+	// Add a second encrypted dataset blob; DatasetBlobsVerified is explicitly a
+	// sample count (one sample verified, not the total blob count).
+	sealer := mustStoreSealer(t, testMasterKey(1))
+	secondPlain := []byte("second U7 encrypted blob plaintext sentinel")
+	secondSum := sha256.Sum256(secondPlain)
+	secondID := hex.EncodeToString(secondSum[:])
+	secondSealed, err := sealer.Seal(secondPlain)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "blobs", "objects", secondID), append([]byte("RTENC1"), secondSealed...), 0o600))
+
 	validation, err := ValidateRestoredDB(ctx, snapshot, testMasterKey(1))
 	require.NoError(t, err)
 	require.Equal(t, ExpectedSchemaVersion(), validation.SchemaVersion)
@@ -150,7 +172,7 @@ func TestValidateRestoredDBValid(t *testing.T) {
 	require.GreaterOrEqual(t, validation.EventCount, 1)
 	require.GreaterOrEqual(t, validation.ProviderKeysVerified, 1)
 	require.Equal(t, 1, validation.NotificationChannelsVerified)
-	require.Equal(t, 1, validation.DatasetBlobsVerified)
+	require.Equal(t, 1, validation.DatasetBlobsVerified, "dataset blob count is a sample count")
 	require.Greater(t, validation.RequiredTables, 0)
 }
 

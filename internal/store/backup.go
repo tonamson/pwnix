@@ -41,8 +41,12 @@ type RestoreValidation struct {
 	EventCount                   int   `json:"event_count"`
 	ProviderKeysVerified         int   `json:"provider_keys_verified"`
 	NotificationChannelsVerified int   `json:"notification_channels_verified"`
-	DatasetBlobsVerified         int   `json:"dataset_blobs_verified"`
-	RequiredTables               int   `json:"required_tables"`
+	// DatasetBlobsVerified is the number of U7 encrypted dataset blob samples
+	// successfully decrypted during validation (0 or 1 per restored
+	// blobs/objects or datasets/objects directory). It is a sample count, not
+	// the total number of encrypted dataset blobs.
+	DatasetBlobsVerified int `json:"dataset_blobs_verified"`
+	RequiredTables       int `json:"required_tables"`
 }
 
 // requiredCoreTables are tables that must exist in any schema-compatible
@@ -118,7 +122,9 @@ func sqliteURI(path string, readOnly, immutable bool) string {
 // SnapshotDB writes a consistent standalone SQLite snapshot of the store's
 // database to destPath using VACUUM INTO, then verifies the snapshot with
 // PRAGMA integrity_check. destPath must not already exist; the resulting file
-// is forced to mode 0600 and is removed on failure.
+// is forced to mode 0600 and is removed on failure. Taking a snapshot of a
+// live WAL-mode database may checkpoint its WAL; that is accepted and never
+// runs migrations or modifies schema/data.
 func (s *Store) SnapshotDB(ctx context.Context, destPath string) error {
 	if s == nil || s.db == nil {
 		return errors.New("store: snapshot requires an open store")
@@ -129,6 +135,9 @@ func (s *Store) SnapshotDB(ctx context.Context, destPath string) error {
 // SnapshotDBFile snapshots the SQLite database file at srcDBPath without
 // running migrations against the source database. It is used by the backup
 // CLI so taking a backup never mutates the live data directory schema.
+// Reading a live WAL-mode source database to run VACUUM INTO may cause SQLite
+// to checkpoint the source WAL; this is an accepted side effect (committed
+// data remains visible and no schema/data is modified).
 func SnapshotDBFile(ctx context.Context, srcDBPath, destPath string) error {
 	if ctx == nil {
 		ctx = context.Background()
