@@ -21,6 +21,7 @@ import (
 	"pwnix/internal/impactplanner"
 	"pwnix/internal/impactproof"
 	"pwnix/internal/kb"
+	"pwnix/internal/metrics"
 	"pwnix/internal/notify"
 	"pwnix/internal/oast"
 	"pwnix/internal/platformapp"
@@ -171,6 +172,9 @@ type Deps struct {
 	// RetentionEnqueuer queues retention jobs for the U6 retention settings/run
 	// API. Nil fails POST /api/v1/retention/run closed with 503.
 	RetentionEnqueuer RetentionEnqueuer
+	// Metrics backs the U6 read-only operational health snapshot route. Nil
+	// fails GET /api/v1/metrics/operational closed with 503.
+	Metrics *metrics.Service
 }
 
 type Server struct {
@@ -226,6 +230,7 @@ func New(deps Deps) *Server {
 		})
 		pr.Get("/api/v1/stats/usage", s.usageStats)
 		pr.Get("/api/v1/stats/overview", s.statsOverview)
+		pr.Get("/api/v1/metrics/operational", s.getOperationalMetrics)
 		pr.Route("/api/v1/engagements", func(pr chi.Router) {
 			pr.Get("/", s.listEngagements)
 			pr.Post("/", s.createEngagement)
