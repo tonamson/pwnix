@@ -180,6 +180,10 @@ type RunSummary struct {
 	CampaignID            string
 	Iterations            int
 	VerifiedImpact        float64
+	VerifiedImpactRefs    []string
+	VerifiedChains        []string
+	CandidateChains       []string
+	CandidateImpact       float64
 	StopReason            string
 	CleanupAttestationRef string
 }
@@ -276,6 +280,7 @@ type PlannerDeps struct {
 	Caps          *policy.CapTracker
 	Cleanup       CleanupRunner
 	Executor      ActionExecutor
+	ChainAnalysis ChainAnalysisRunner
 	LLM           LLMClient
 	Now           func() time.Time
 	Config        PlannerConfig
@@ -320,18 +325,19 @@ func (a *activeCampaign) result() (RunSummary, error) {
 // safe for concurrent use across campaigns; a single campaign is serialized by
 // a per-campaign lock and can be canceled by Stop from another goroutine.
 type Planner struct {
-	store     *store.Store
-	registry  *Registry
-	evidence  *evidence.Service
-	coverage  *campaign.CoverageService
-	approvals *approval.Service
-	caps      *policy.CapTracker
-	cleanup   CleanupRunner
-	executor  ActionExecutor
-	llm       LLMClient
-	now       func() time.Time
-	cfg       PlannerConfig
-	redactor  *vault.Redactor
+	store         *store.Store
+	registry      *Registry
+	evidence      *evidence.Service
+	coverage      *campaign.CoverageService
+	approvals     *approval.Service
+	caps          *policy.CapTracker
+	cleanup       CleanupRunner
+	executor      ActionExecutor
+	chainAnalysis ChainAnalysisRunner
+	llm           LLMClient
+	now           func() time.Time
+	cfg           PlannerConfig
+	redactor      *vault.Redactor
 
 	mu            sync.Mutex
 	campaignLocks map[string]*sync.Mutex
@@ -391,8 +397,8 @@ func NewPlanner(deps PlannerDeps) (*Planner, error) {
 	return &Planner{
 		store: deps.Store, registry: registry, evidence: deps.Evidence,
 		coverage: coverage, approvals: approvals, caps: caps,
-		cleanup: deps.Cleanup, executor: deps.Executor, llm: deps.LLM,
-		now: now, cfg: cfg, redactor: redactor,
+		cleanup: deps.Cleanup, executor: deps.Executor, chainAnalysis: deps.ChainAnalysis,
+		llm: deps.LLM, now: now, cfg: cfg, redactor: redactor,
 		campaignLocks: map[string]*sync.Mutex{},
 		active:        map[string]*activeCampaign{},
 	}, nil
@@ -420,6 +426,7 @@ type stateSnapshot struct {
 	StateHash     string
 	Graph         chaingraph.GraphView
 	Score         campaign.ImpactScore
+	ChainProgress ChainProgress
 	Available     []ActionEntry
 	LocalEvidence map[string]bool
 	LocalNodes    map[string]bool
@@ -444,20 +451,10 @@ func (p *Planner) buildSnapshot(ctx context.Context, engagementID string) (*stat
 		}
 		return nil, fmt.Errorf("impactplanner: compute impact score: %w", err)
 	}
-	refsSet := map[string]bool{}
-	for _, comp := range score.Components {
-		if comp.Verified && comp.RefID != "" {
-			refsSet[comp.RefID] = true
-		}
-	}
-	refs := make([]string, 0, len(refsSet))
-	for ref := range refsSet {
-		refs = append(refs, ref)
-	}
-	sort.Strings(refs)
+	progress := chainProgressFromScore(score)
 	stateHash, err := chaingraph.CanonicalStateHash(chaingraph.StateHashInput{
 		EngagementID: engagementID, Nodes: graph.Nodes, Edges: graph.Edges,
-		VerifiedImpactRefs: refs,
+		VerifiedImpactRefs: progress.VerifiedImpactRefs,
 	})
 	if err != nil {
 		if errors.Is(err, chaingraph.ErrCrossEngagement) {
@@ -528,8 +525,9 @@ func (p *Planner) buildSnapshot(ctx context.Context, engagementID string) (*stat
 		gaps[gap.Goal] = true
 	}
 	return &stateSnapshot{
-		StateHash: stateHash, Graph: graph, Score: score, Available: available,
-		LocalEvidence: localEvidence, LocalNodes: localNodes, GoalNodes: goalNodes, Gaps: gaps,
+		StateHash: stateHash, Graph: graph, Score: score, ChainProgress: progress,
+		Available: available, LocalEvidence: localEvidence, LocalNodes: localNodes,
+		GoalNodes: goalNodes, Gaps: gaps,
 	}, nil
 }
 
@@ -928,6 +926,13 @@ func (p *Planner) validatePlan(ctx context.Context, engagementID, selectedGoal s
 }
 
 func validateChainAnalysisParams(params map[string]string) error {
+	for key := range params {
+		switch key {
+		case "max_depth", "max_members", "max_candidates":
+		default:
+			return fmt.Errorf("%w: chain_analysis parameter is not allowed", ErrPlanRejected)
+		}
+	}
 	parseBounded := func(key string, min, max int) error {
 		raw, ok := params[key]
 		if !ok {
