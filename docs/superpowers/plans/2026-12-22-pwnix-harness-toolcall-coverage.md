@@ -1,6 +1,6 @@
 # Pwnix Harness Tool-Call Coverage & Control Addendum
 
-> **Status: IN PROGRESS — H1, H5, H6, H8 DONE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 4 done / 6 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 196 done / 121 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
+> **Status: IN PROGRESS — H1, H2, H5, H6, H8 DONE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 5 done / 5 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 197 done / 120 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
 >
 > **Constraint:** authorized pentest/red-team harness only. All tool calls flow through existing policy/scope/approval/caps/rate/L3/ATEC/redaction/cleanup invariants; no secrets in schemas/results/events/traces; no ARTEX code/deps. Never duplicate existing registries/routes/tables/types (`toolcatalog`, M6 `InternalToolSpec`, existing `/api/v1/tools`, GA `list_tools`, U3/U4/U5/U8/V4/V5 surfaces); extend/adapt them. Never edit applied migrations; one allocator at a time; no migration by default (explicit approval if a durable field/table is proven necessary).
 
@@ -80,6 +80,9 @@ func BuildToolMatrix(st *store.Store, engagement *domain.Engagement, policy doma
 - Reuse: `toolcatalog.List()` + `toolSpecsForRole`; `InternalToolSpecsForRole`; `agents.SupervisorToolSpecs()`; `agents.AssistantToolSpecs()`; existing `/api/v1/tools` listing logic; U3/U4/U5/U8/V4/V5 source adapters registered via explicit `ToolMatrixSource` interface (extensible for later tools, no duplicate names). Worker internal read tool `list_available_tools` (registered via internal registry, roles: worker roles only; exact allowlist from `validRoles` including `recon`, `analyst`, `exploit`, `verifier`, `lab_replay`, `rea_analyst`, `reporter`, `curator`, `code_analyst`, `vuln_researcher`, `exploit_dev`, `poc_verifier` — subject to U5 Task11/role registry; specialist roles remain restricted). Supervisor gets `list_available_tools` only if added to `SupervisorToolSpecs` + dispatch; Assistant keeps/reuses `list_tools` (do not add duplicate global tool); Planner receives matrix summary via prompt context (no planner tool dispatch). Available/policy computed from actual engagement validity/allowed packs/lab/cloud flags, `toolcatalog.ActionPolicyForManifest`, image availability; marks operator-only/unavailable with reason; no secrets; tests parity for every surface, specialist role restrictions, operator-only marks, no duplicate registration, API/GA reuse.
 
 ### Task H2: U3 session/service/cleanup/cloud tools (governed, no API coupling)
+
+**Status: DONE & reviewer rounds complete + supervisor verified — merged `main` `711295e` (branch `task/h2-u3-action-tools`: `592be69`+`7f793e2`+`35f9d11`, rebased on `e898fbd`; reviewer `ses_d5fb02e0effezakkyjZumsyZib` rounds 1–2 blockers fixed: same-engagement cross-segment route allowed while foreign/multi-seg other tools denied, unowned/foreign artifacts rejected, single actions cap charge + caps before approval consume/rollback, service upload job payload refs/hash only, generic upload hash verify + bind artifact_sha256, strict nested schema/profile EvaluateToolV2/cleanup ownership/direct bindings/tests; supervisor targeted pass). 7 governed U3 tools (service_profiles_list/session_create/session_action unified ops/session_get/session_actions_list/cloud_resources_list/cleanup_attestation_get) shared registry + H6 gate/approval bridge/single-consume/caps/artifact refs + BuildCleanupAttestation; targeted/packages/IAP/build/full gate pass; no migration/ARTEX changes.**
+
 
 **Files:** Create `internal/engine/u3_action_tools.go`, `internal/engine/u3_action_tools_test.go`; modify `internal/engine/internal_tools.go`/worker gate wiring; export minimal reusable helper from `internal/engine/cleanup.go` (`BuildCleanupAttestation` / read query method) if needed; no duplicate registry/routes.
 
@@ -185,6 +188,6 @@ type ApprovalGrant struct { ApprovalID, ApprovalHash, Kind, RunID, NodeID string
 
 ## 5. Counts / tracking
 
-- H1–H10 = 10 tasks outside 299 baseline (4 done / 6 remaining; H1 `3e03eec`, H5 `463b4e4`, H6 `3788360`, H8 `2fd8c27`).
-- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 196 done / 121 remaining** (ARTEX P2 6 tasks separate; P3 optional).
+- H1–H10 = 10 tasks outside 299 baseline (5 done / 5 remaining; H1 `3e03eec`, H2 `711295e`, H5 `463b4e4`, H6 `3788360`, H8 `2fd8c27`).
+- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 197 done / 120 remaining** (ARTEX P2 6 tasks separate; P3 optional).
 - Execution order: `... U5 → U8 (1–9) → H1–H10 → A1–A8 → U6 → Production Hardening ...`; A3 depends on H5; A1 may start once U8 Task 6 `internal/chaingraph` contract lands.
