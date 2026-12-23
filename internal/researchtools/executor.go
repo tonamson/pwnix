@@ -18,6 +18,7 @@ import (
 	"pwnix/internal/research"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
+	"pwnix/internal/verify"
 )
 
 // Request is one validated source tool invocation dispatched by the engine.
@@ -51,9 +52,25 @@ type Executor interface {
 type Default struct {
 	Store          *store.Store
 	Artifacts      *artifacts.Store
+	Artifact       *artifacts.Store
 	Query          *research.QueryService
 	Patches        *research.PatchService
+	Patch          *research.PatchService
 	Variant        *research.VariantService
+	Build          *research.BuildService
+	Static         *research.StaticService
+	Fuzz           *research.FuzzService
+	Crash          *research.CrashService
+	Hypothesis     *research.HypothesisService
+	Experiment     *research.HypothesisService
+	Differential   *research.DifferentialService
+	OAST           *research.OASTAdapter
+	Replica        *research.ReplicaService
+	Verify         *research.ResearchVerifier
+	Candidate      *research.ResearchVerifier
+	VerifyService  *verify.Service
+	Caps           *research.Caps
+	Services       *research.Services
 	Redactor       *vault.Redactor
 	MaxOutputBytes int
 	Now            func() time.Time
@@ -81,20 +98,33 @@ func (d *Default) maxOutputBytes() int {
 }
 
 func (d *Default) queryService() (*research.QueryService, error) {
-	if d == nil || d.Query == nil {
+	if d == nil {
 		return nil, errors.New("researchtools: query service is not configured")
 	}
-	q := *d.Query
+	var q *research.QueryService
+	if d.Query != nil {
+		cp := *d.Query
+		q = &cp
+	} else if d.Services != nil && d.Services.Query != nil {
+		cp := *d.Services.Query
+		q = &cp
+	}
+	if q == nil {
+		return nil, errors.New("researchtools: query service is not configured")
+	}
 	if q.Store == nil {
-		q.Store = d.Store
+		q.Store = d.baseStore()
 	}
 	if q.Store == nil {
 		return nil, errors.New("researchtools: store is not configured")
 	}
+	if q.Artifacts == nil {
+		q.Artifacts = d.baseArtifacts()
+	}
 	if q.Redactor == nil {
 		q.Redactor = d.redactor()
 	}
-	return &q, nil
+	return q, nil
 }
 
 func decodeStrict(raw json.RawMessage, out any) error {
@@ -179,6 +209,9 @@ func (d *Default) Execute(ctx context.Context, req Request) (Result, error) {
 	}
 	if isRoleTool(req.ToolName) {
 		return d.executeRoleTool(ctx, req, sanitized)
+	}
+	if isAdditionalTool(req.ToolName) {
+		return d.executeAdditionalTool(ctx, req, sanitized)
 	}
 	q, err := d.queryService()
 	if err != nil {

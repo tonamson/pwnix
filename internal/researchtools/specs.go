@@ -295,6 +295,13 @@ func loadSpecs() ([]Spec, error) {
 			}
 			out = append(out, spec)
 		}
+		for _, spec := range additionalSpecs() {
+			if _, err := compileSpecSchema(spec); err != nil {
+				specsErr = fmt.Errorf("researchtools: schema for %s: %w", spec.Name, err)
+				return
+			}
+			out = append(out, spec)
+		}
 		sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 		specs = out
 	})
@@ -558,6 +565,9 @@ func validateArgStrings(name string, obj map[string]any) error {
 	if err := validateRoleToolArgs(name, obj); err != nil {
 		return err
 	}
+	if err := validateAdditionalArgs(name, obj); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -788,8 +798,15 @@ func truncateArgRunes(s string, max int) string {
 func argFieldMaxRunes(key string) int {
 	switch key {
 	case "asset_id", "from_source_id", "to_source_id", "patch_id", "cve_id",
-		"engagement_id", "experiment_id", "hypothesis_id", "finding_id", "report_run_id", "case_id", "evidence_ids":
+		"engagement_id", "experiment_id", "hypothesis_id", "finding_id", "report_run_id", "case_id", "evidence_ids",
+		"source_asset_id", "harness_artifact_id", "campaign_id", "crash_id", "session_id", "poc_artifact_id":
 		return 128
+	case "ruleset":
+		return MaxRulesetLength
+	case "target_ref":
+		return MaxTargetRefLength
+	case "budget_json":
+		return MaxBudgetJSONBytes
 	case "query":
 		return 256
 	case "path", "name", "symbol":

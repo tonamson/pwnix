@@ -135,7 +135,7 @@ func TestInternalToolRegistryRegisterLookupListDuplicate(t *testing.T) {
 	for _, spec := range reporterSpecs {
 		reporterNames = append(reporterNames, spec.Name)
 	}
-	require.ElementsMatch(t, []string{ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus, ToolChainList, ToolChainGet, researchtools.ToolReportRead, researchtools.ToolCaseRead}, reporterNames, "reporter internal tools are the additive H1 catalog plus safe U4/U8 reads and bounded research report/case reads")
+	require.ElementsMatch(t, []string{ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus, ToolChainList, ToolChainGet, researchtools.ToolReportRead, researchtools.ToolCaseRead, researchtools.ToolResearchCandidateReport}, reporterNames, "reporter internal tools are the additive H1 catalog plus safe U4/U8 reads and bounded research report/case/candidate reads")
 	analystSpecs := ListInternalTools("analyst")
 	require.NotEmpty(t, analystSpecs)
 	for _, spec := range analystSpecs {

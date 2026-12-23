@@ -933,7 +933,7 @@ func (s *OASTAdapter) CreateSession(ctx context.Context, req OASTRequest) (*doma
 	}
 	approvalID := strings.TrimSpace(req.ApprovalID)
 	approvalHash := strings.TrimSpace(req.ApprovalHash)
-	if needApproval {
+	if needApproval && !HasToolInvocationApproval(ctx) {
 		consumed, err := s.Approvals.RequireOrConsume(ctx, actionReq, approvalID, approvalHash, "operator", "oast_session:"+plannedSessionID)
 		if err != nil {
 			return nil, nil, addOASTStepUpApprovalClass(err)

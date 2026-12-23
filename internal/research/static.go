@@ -65,6 +65,7 @@ type StaticRequest struct {
 	NodeID           string
 	SourceAssetID    string
 	Analyzer         string
+	Ruleset          string
 	CreateHypotheses bool
 }
 
@@ -1327,7 +1328,7 @@ func (s *StaticService) RunStaticScan(ctx context.Context, req StaticRequest) (*
 		}
 		report, analyzeErr := analyzer.Analyze(ctx, AnalyzeRequest{
 			EngagementID: req.EngagementID, RunID: req.RunID,
-			SourceAssetID: req.SourceAssetID, Timeout: DefaultStaticTimeout,
+			SourceAssetID: req.SourceAssetID, Ruleset: req.Ruleset, Timeout: DefaultStaticTimeout,
 		})
 		if analyzeErr != nil {
 			if errors.Is(analyzeErr, ErrToolUnavailable) {

@@ -178,7 +178,7 @@ func decodeToolEnvelope(t *testing.T, output string, maxBytes int) toolEnvelope 
 
 func TestSourceToolSpecsAndValidation(t *testing.T) {
 	allSpecs := AllSpecs()
-	require.Len(t, allSpecs, 15)
+	require.Len(t, allSpecs, 26)
 	specs := make([]Spec, 0, 9)
 	for _, spec := range allSpecs {
 		if strings.HasPrefix(spec.Name, "source_") {
@@ -314,13 +314,31 @@ func TestSourceToolSpecsAndValidation(t *testing.T) {
 	_, err = SanitizeArgsForExecution("unknown_tool", canon, nil)
 	require.Error(t, err)
 
-	// Role allowlist.
+	// Role allowlist (additive: H3 additional research tools follow the same
+	// exact role matrix; source_* roles remain unchanged).
 	wantByRole := map[string][]string{
-		"code_analyst":    append([]string(nil), wantNames...),
-		"vuln_researcher": {"research_experiment_record", "research_experiment_status", "source_callgraph", "source_diff", "source_patch_variant", "source_read", "source_routes", "source_sbom", "source_search", "source_secret_scan", "source_symbol"},
-		"exploit_dev":     {"research_harness_write", "source_callgraph", "source_diff", "source_patch_variant", "source_read", "source_routes", "source_sbom", "source_search", "source_secret_scan", "source_symbol"},
-		"poc_verifier":    {"research_report_read", "research_verification_read"},
-		"reporter":        {"research_case_read", "research_report_read"},
+		"code_analyst": append(append([]string(nil), wantNames...),
+			"research_source_build", "research_static_scan", "research_patch_search", "research_variant_analyze"),
+		"vuln_researcher": {
+			"research_experiment_record", "research_experiment_status", "source_callgraph", "source_diff",
+			"source_patch_variant", "source_read", "source_routes", "source_sbom", "source_search",
+			"source_secret_scan", "source_symbol",
+			"research_source_build", "research_static_scan", "research_patch_search", "research_variant_analyze",
+			"research_fuzz_run", "research_crash_triage", "research_experiment_run",
+			"research_oast_session", "research_oast_interactions", "research_candidate_report",
+		},
+		"exploit_dev": {
+			"research_harness_write", "source_callgraph", "source_diff", "source_patch_variant",
+			"source_read", "source_routes", "source_sbom", "source_search", "source_secret_scan", "source_symbol",
+			"research_source_build", "research_static_scan", "research_patch_search", "research_variant_analyze",
+			"research_fuzz_run", "research_crash_triage", "research_experiment_run",
+			"research_oast_session", "research_oast_interactions",
+		},
+		"poc_verifier": {
+			"research_report_read", "research_verification_read",
+			"research_crash_triage", "research_verify_submit", "research_candidate_report",
+		},
+		"reporter": {"research_case_read", "research_report_read", "research_candidate_report"},
 	}
 	for role, want := range wantByRole {
 		specs := ToolSpecsForRole(role)

@@ -466,16 +466,18 @@ func (s *FuzzService) StartCampaign(ctx context.Context, req CampaignRequest) (*
 	}
 	plannedID := uuid.NewString()
 	if needApproval {
-		actionReq := ResearchActionRequest{
-			EngagementID: strings.TrimSpace(req.EngagementID),
-			RunID:        strings.TrimSpace(req.RunID), NodeID: strings.TrimSpace(req.NodeID),
-			ActionClass: "fuzz_run", Risk: "medium",
-			Description: "Run " + string(engine) + " fuzz campaign",
-			Payload:     payload, BlastRadiusJSON: string(blastJSON),
-			CleanupPlanJSON: fuzzCleanupPlanJSON,
-		}
-		if _, err := s.Approvals.RequireOrConsume(ctx, actionReq, req.ApprovalID, req.ApprovalHash, "operator", "fuzz_campaign:"+plannedID); err != nil {
-			return nil, err
+		if !HasToolInvocationApproval(ctx) {
+			actionReq := ResearchActionRequest{
+				EngagementID: strings.TrimSpace(req.EngagementID),
+				RunID:        strings.TrimSpace(req.RunID), NodeID: strings.TrimSpace(req.NodeID),
+				ActionClass: "fuzz_run", Risk: "medium",
+				Description: "Run " + string(engine) + " fuzz campaign",
+				Payload:     payload, BlastRadiusJSON: string(blastJSON),
+				CleanupPlanJSON: fuzzCleanupPlanJSON,
+			}
+			if _, err := s.Approvals.RequireOrConsume(ctx, actionReq, req.ApprovalID, req.ApprovalHash, "operator", "fuzz_campaign:"+plannedID); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if err := s.Caps.Consume(ctx, strings.TrimSpace(req.EngagementID), strings.TrimSpace(req.RunID), strings.TrimSpace(req.NodeID), domain.CapMetricActions, 1); err != nil {

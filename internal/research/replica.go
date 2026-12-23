@@ -791,7 +791,7 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 	}
 	var pendingActionReq *ResearchActionRequest
 	approvalProvided := strings.TrimSpace(req.ApprovalID) != "" || strings.TrimSpace(req.ApprovalHash) != ""
-	if needApproval {
+	if needApproval && !HasToolInvocationApproval(ctx) {
 		actionReq := ResearchActionRequest{
 			EngagementID: engID, RunID: runID, NodeID: nodeID,
 			ActionClass: "experiment_run", Risk: "medium",
