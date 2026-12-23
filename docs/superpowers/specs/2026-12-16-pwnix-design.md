@@ -1,5 +1,7 @@
 # Pwnix — AI Red-Team Agent Harness Design Spec
 
+> **GLOBAL MANDATORY — Tor-only Internet target egress (operator decision 2026-12-24):** every request to any Internet target or victim in every engagement/plan/tool/job/API MUST use the Tor proxy chain (Tor SOCKS5 + DNS-over-Tor via single shared rtguard/Tor); direct dial/resolver/IPv6/system DNS/host networking/real-IP fallback are forbidden; Tor unavailable/failure fails closed `tor_unavailable` terminal, never direct/real-IP retry; real IP never persisted/logged; only explicitly approved private/internal local lab segments are exempt. Full policy: `docs/superpowers/specs/2026-12-24-pwnix-tor-only-egress-policy.md`.
+
 - Ngày: 2026-12-16
 - Trạng thái: Chờ operator review
 - Tài liệu liên quan:
