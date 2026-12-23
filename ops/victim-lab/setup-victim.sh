@@ -1041,12 +1041,15 @@ if os.path.exists(eve):
         except Exception: pass
 
 leak = False
-print("  expected (whitelist): %s" % (", ".join(str(n) for n in nets) or "none"))
+print("  expected (whitelist incl. operator trap): %s" % (", ".join(str(n) for n in nets) or "none"))
 print("  unique source IPs seen: %d" % len(srcs))
 for ip in sorted(srcs):
     try: ipa = ipaddress.ip_address(ip)
     except Exception: continue
-    if any(ipa in n for n in nets):
+    if ip in sents:
+        kind = "OPERATOR REAL IP SEEN — direct dial, LEAK"
+        leak = True
+    elif any(ipa in n for n in nets):
         kind = "OK (hop/expected)"
     elif ipa.is_private or ipa.is_loopback or ipa.is_link_local:
         kind = "internal"

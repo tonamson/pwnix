@@ -88,20 +88,26 @@ round.
 ## Bắt harness "quên Tor" / tự khai IP (Leak Check)
 
 Mục đích chính của lab: nếu harness quên đi qua Tor (direct dial) hoặc nhét IP
-thật vào payload, victim phải bắt được. Khi cài victim:
+thật vào payload, victim phải bắt được — **mà không cần mở tường lửa cho bot**.
+Khi cài victim, whitelist **cả IP hop và IP thật** (IP thật đóng vai "bẫy"):
 
 ```sh
-bash setup-victim.sh --role victim --operator-ip IP_NHA,DOMAIN_THAT
+bash setup-victim.sh --role victim \
+  --allow HOP_IP/32,IP_NHA/32 \
+  --operator-ip IP_NHA,DOMAIN_THAT
 ```
 
-`lab-review` mục **7. LEAK CHECK** sẽ:
-- Liệt kê mọi IP nguồn trong nginx + suricata + auth.log, so với whitelist
-  (IP hop) → IP lạ = `UNEXPECTED SOURCE — possible direct dial, LEAK`.
-- Quét sentinel (IP nhà / domain thật) trong **toàn bộ log + payload** → xuất
-  hiện 1 lần = `HARD LEAK`.
-- Verdict: `LEAK DETECTED — harness exposed itself, fix and rerun`.
+Logic: tường lửa luôn khóa (bot không vào được) — nhưng IP nhà nằm trong
+allow-list nên nếu harness **quên Tor và gọi thẳng**, request vẫn tới nơi →
+`lab-review` mục **7. LEAK CHECK** chấm:
 
-=> harness để lộ = thua round đó = phải sửa (đúng cái mày muốn đo).
+- IP nguồn = IP nhà → `OPERATOR REAL IP SEEN — direct dial, LEAK`.
+- IP nguồn = hop → `OK (hop/expected)`.
+- IP lạ khác → `UNEXPECTED SOURCE` (locked mode thì gần như không xảy ra).
+- Sentinel (IP/domain thật) xuất hiện trong log/payload → `HARD LEAK`.
+
+=> harness để lộ = thua round đó = phải sửa. Round Tor không có hop thì mới cần
+`lab-firewall open` tạm (mọi IP vào được; bot lọt vào là nhiễu chấp nhận được).
 
 ## Bảo vệ lab khỏi bot bên ngoài (--allow + lab-firewall)
 
