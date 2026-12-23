@@ -190,6 +190,9 @@ func TestPlannerActionApprovalLifecycle(t *testing.T) {
 		require.NotEmpty(t, binding.PlanHash)
 		require.NotEmpty(t, binding.StateHash)
 		require.NotEmpty(t, binding.ActionKey)
+		normalizedCfg, cfgErr := normalizePlannerConfig(plannerActionApprovalCfg())
+		require.NoError(t, cfgErr)
+		require.Equal(t, normalizedCfg, binding.Budget)
 		hash, err := binding.Hash()
 		require.NoError(t, err)
 		require.Equal(t, apr.InvocationHash, hash)
@@ -399,4 +402,122 @@ func TestPlannerActionApprovalLifecycle(t *testing.T) {
 		require.Equal(t, fresh.PendingApprovalID, pending[0].ID)
 		require.Empty(t, env.executor.Calls())
 	})
+}
+
+func TestPlannerDurableBudgetBoundsPersistedAndReusedOnResume(t *testing.T) {
+	env := newPlannerEnv(t, []string{"info_exposure"}, []ActionEntry{
+		testAction("test_gated", func(e *ActionEntry) { e.RequiresApproval = true }),
+	})
+	boundedCfg := PlannerConfig{
+		MaxIterations: 1, MaxActions: 1, MaxNoProgress: 5,
+		MaxTokens: 1000, MaxWallClockSeconds: 60,
+	}
+	normalizedBounded, err := normalizePlannerConfig(boundedCfg)
+	require.NoError(t, err)
+	p := env.newPlanner(boundedCfg, nil)
+	summary, err := p.RunGoal(env.ctx, env.runRequest())
+	require.NoError(t, err)
+	require.Equal(t, StopReasonApprovalWait, summary.StopReason)
+
+	state, err := p.CampaignState(env.ctx, env.runID)
+	require.NoError(t, err)
+	require.NotNil(t, state.BudgetConfig)
+	require.Equal(t, normalizedBounded, *state.BudgetConfig)
+
+	pending, err := env.st.ListApprovals(env.ctx, domain.ApprovalPending, env.engID)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	var binding ActionApprovalBinding
+	require.NoError(t, json.Unmarshal([]byte(pending[0].ProposedActionJSON), &binding))
+	require.Equal(t, normalizedBounded, binding.Budget)
+
+	events, err := env.st.ListEventsFiltered(env.ctx, store.EventFilter{Kind: EventKindImpactPlannerIteration, Limit: 100})
+	require.NoError(t, err)
+	require.NotEmpty(t, events)
+	var pausePayload map[string]any
+	require.NoError(t, json.Unmarshal([]byte(events[0].PayloadJSON), &pausePayload))
+	storedBudget, ok := pausePayload["budget_config"].(map[string]any)
+	require.True(t, ok, "pause ledger record must persist effective budget bounds")
+	require.Equal(t, float64(1), storedBudget["max_iterations"])
+	require.Equal(t, float64(1), storedBudget["max_actions"])
+	checkpoints, err := env.st.ListCheckpointsByRun(env.ctx, env.runID)
+	require.NoError(t, err)
+	require.NotEmpty(t, checkpoints)
+	var checkpointDoc map[string]any
+	require.NoError(t, json.Unmarshal([]byte(checkpoints[len(checkpoints)-1].StateJSON), &checkpointDoc))
+	checkpointBudget, ok := checkpointDoc["budget_config"].(map[string]any)
+	require.True(t, ok, "checkpoint must persist effective budget bounds")
+	require.Equal(t, float64(1), checkpointBudget["max_iterations"])
+	require.Equal(t, float64(1), checkpointBudget["max_actions"])
+
+	// A resuming caller with a more permissive config must keep the durable
+	// 1/1 bound: the pending approval is reused and the resumed action stops
+	// budget-exhausted with zero remaining iterations/actions.
+	laxCfg := PlannerConfig{
+		MaxIterations: 20, MaxActions: 40, MaxNoProgress: 5,
+		MaxTokens: 20000, MaxWallClockSeconds: 600,
+	}
+	p2 := env.newPlanner(laxCfg, nil)
+	waiting, err := p2.RunGoal(env.ctx, env.runRequest())
+	require.NoError(t, err)
+	require.Equal(t, StopReasonApprovalWait, waiting.StopReason)
+	require.Equal(t, pending[0].ID, waiting.PendingApprovalID)
+	pendingAgain, err := env.st.ListApprovals(env.ctx, domain.ApprovalPending, env.engID)
+	require.NoError(t, err)
+	require.Len(t, pendingAgain, 1, "resume with permissive config must not create another pending approval")
+
+	_, err = env.approvals.Decide(env.ctx, pending[0].ID, domain.ApprovalApproved, "operator approved budgeted action")
+	require.NoError(t, err)
+	resumeReq := env.runRequest()
+	resumeReq.ApprovalID = pending[0].ID
+	resumeReq.ApprovalHash = pending[0].InvocationHash
+	resumed, err := p2.RunGoal(env.ctx, resumeReq)
+	require.NoError(t, err)
+	require.Equal(t, StopReasonBudgetExhausted, resumed.StopReason)
+	require.Equal(t, 1, resumed.Iterations)
+	require.Len(t, env.executor.Calls(), 1)
+	after, err := p2.CampaignState(env.ctx, env.runID)
+	require.NoError(t, err)
+	require.Equal(t, CampaignStatusBudgetExhausted, after.Status)
+	require.Equal(t, 1, after.BudgetAfter.IterationsUsed)
+	require.Zero(t, after.BudgetAfter.IterationsRemaining)
+	require.Equal(t, 1, after.BudgetAfter.ActionsUsed)
+	require.Zero(t, after.BudgetAfter.ActionsRemaining)
+	require.NotNil(t, after.BudgetConfig)
+	require.Equal(t, normalizedBounded, *after.BudgetConfig)
+
+	// Persisted checkpoint history keeps the same bounded config after resume.
+	checkpointsAfter, err := env.st.ListCheckpointsByRun(env.ctx, env.runID)
+	require.NoError(t, err)
+	require.NotEmpty(t, checkpointsAfter)
+	var lastCheckpoint map[string]any
+	require.NoError(t, json.Unmarshal([]byte(checkpointsAfter[len(checkpointsAfter)-1].StateJSON), &lastCheckpoint))
+	finalBudget, ok := lastCheckpoint["budget_config"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, float64(1), finalBudget["max_iterations"])
+	require.Equal(t, float64(1), finalBudget["max_actions"])
+	require.NoError(t, env.st.VerifyEventChain(env.ctx))
+}
+
+func TestPlannerActionApprovalRejectsPhaseKind(t *testing.T) {
+	phaseAction := testAction("test_phase", func(e *ActionEntry) {
+		e.RequiresApproval = true
+		e.ApprovalKind = string(domain.ApprovalKindPhase)
+	})
+	_, err := normalizeActionEntry("test", phaseAction)
+	require.ErrorIs(t, err, ErrInvalidActionEntry)
+
+	env := newPlannerEnv(t, []string{"info_exposure"}, []ActionEntry{
+		testAction("test_gated", func(e *ActionEntry) { e.RequiresApproval = true }),
+	})
+	p := env.newPlanner(plannerActionApprovalCfg(), nil)
+	step := PlanStep{ID: "step-phase", ActionID: phaseAction.ID, Params: map[string]string{}}
+	_, err = p.resolveActionApproval(
+		env.ctx, env.runRequest(), env.runID, "info_exposure", phaseAction, step,
+		"sha256:"+strings.Repeat("1", 64), "sha256:"+strings.Repeat("2", 64), "phase-kind-action-key", nil, false,
+	)
+	require.ErrorIs(t, err, ErrApprovalInvalid)
+	approvals, err := env.st.ListApprovals(env.ctx, "", env.engID)
+	require.NoError(t, err)
+	require.Empty(t, approvals, "phase-kind action must fail before creating approvals")
 }

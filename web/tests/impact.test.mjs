@@ -132,6 +132,7 @@ test('impact API client and types mirror the A8 contract', () => {
     'approval_id',
     'approval_hash',
     'required_classes',
+    'budget_config',
   ]) {
     assert.ok(types.includes(field), `types includes ${field}`);
   }
@@ -155,6 +156,8 @@ test('impact page, client, scorecard, nav and messages are complete and safe', (
   assert.ok(client.includes('impact-pending-approval'));
   assert.ok(client.includes('pending_approval'));
   assert.ok(client.includes('pendingActionApprovalRetry'));
+  assert.ok(client.includes('budgetDraftFromConfig'));
+  assert.ok(client.includes('restoredBudgetConfig'));
   assert.ok(client.includes("campaign.status === 'completed'"));
   assert.ok(client.includes('terminalCleanupComplete'));
   assert.ok(scorecard.includes('verifiedCardHint'));

@@ -124,7 +124,22 @@ const EMPTY_BUDGET: BudgetDraft = {
   maxTokens: '',
 };
 
-function buildBudget(draft: BudgetDraft): {ok: true; budget?: Partial<ImpactBudgetConfig>} | {ok: false} {
+function budgetDraftFromConfig(config: Partial<ImpactBudgetConfig>): BudgetDraft {
+  const value = (raw: unknown) =>
+    typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? String(raw) : '';
+  return {
+    maxIterations: value(config.max_iterations),
+    maxActions: value(config.max_actions),
+    maxNoProgress: value(config.max_no_progress),
+    maxWallClock: value(config.max_wall_clock_seconds),
+    maxTokens: value(config.max_tokens),
+  };
+}
+
+function buildBudget(
+  draft: BudgetDraft,
+  restored?: ImpactBudgetConfig | null,
+): {ok: true; budget?: Partial<ImpactBudgetConfig>} | {ok: false} {
   const entries: Array<[keyof BudgetDraft, keyof ImpactBudgetConfig]> = [
     ['maxIterations', 'max_iterations'],
     ['maxActions', 'max_actions'],
@@ -132,18 +147,19 @@ function buildBudget(draft: BudgetDraft): {ok: true; budget?: Partial<ImpactBudg
     ['maxWallClock', 'max_wall_clock_seconds'],
     ['maxTokens', 'max_tokens'],
   ];
-  const budget: Partial<ImpactBudgetConfig> = {};
-  let count = 0;
+  const budget: Partial<ImpactBudgetConfig> = restored ? {...restored} : {};
   for (const [draftKey, field] of entries) {
     const raw = draft[draftKey].trim();
-    if (raw === '') continue;
+    if (raw === '') {
+      delete budget[field];
+      continue;
+    }
     if (!/^[0-9]+$/.test(raw)) return {ok: false};
     const value = Number(raw);
     if (!Number.isSafeInteger(value) || value <= 0) return {ok: false};
     budget[field] = value;
-    count += 1;
   }
-  return count === 0 ? {ok: true} : {ok: true, budget};
+  return Object.keys(budget).length === 0 ? {ok: true} : {ok: true, budget};
 }
 
 export default function ImpactCampaignClient() {
@@ -173,6 +189,7 @@ export default function ImpactCampaignClient() {
   const [confirmGoals, setConfirmGoals] = useState(false);
 
   const [budgetDraft, setBudgetDraft] = useState<BudgetDraft>(EMPTY_BUDGET);
+  const [restoredBudgetConfig, setRestoredBudgetConfig] = useState<ImpactBudgetConfig | null>(null);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState('');
   const [stepUpError, setStepUpError] = useState<unknown>(null);
@@ -375,6 +392,11 @@ export default function ImpactCampaignClient() {
       setSelectedGoals([...campaign.goals]);
     }
     if (campaign.run_id) setRunId(campaign.run_id);
+    const budgetConfig = campaign.budget_config ?? campaign.pending_approval?.budget_config;
+    if (budgetConfig) {
+      setRestoredBudgetConfig(budgetConfig);
+      setBudgetDraft(budgetDraftFromConfig(budgetConfig));
+    }
   }, [campaign?.campaign_id]);
 
   useEffect(() => {
@@ -445,6 +467,8 @@ export default function ImpactCampaignClient() {
     setCampaignId(null);
     setCampaign(null);
     setScorecard(null);
+    setRestoredBudgetConfig(null);
+    setBudgetDraft(EMPTY_BUDGET);
     setIterations([]);
     setIterationsPagination(null);
     updateImpactQuery({engagement: nextId, campaign: null});
@@ -465,7 +489,7 @@ export default function ImpactCampaignClient() {
       setStartError(t('pendingActionApprovalMissing'));
       return;
     }
-    const budgetResult = buildBudget(budgetDraft);
+    const budgetResult = buildBudget(budgetDraft, restoredBudgetConfig);
     if (!budgetResult.ok) {
       setStartError(t('budgetInvalid'));
       return;
@@ -481,6 +505,11 @@ export default function ImpactCampaignClient() {
     try {
       const started = await startImpactCampaign(engagementId, input);
       setCampaign(started);
+      const startedBudget = started.budget_config ?? started.pending_approval?.budget_config;
+      if (startedBudget) {
+        setRestoredBudgetConfig(startedBudget);
+        setBudgetDraft(budgetDraftFromConfig(startedBudget));
+      }
       setScorecard(started.scorecard);
       setCampaignId(started.campaign_id);
       setConfirmGoals(false);

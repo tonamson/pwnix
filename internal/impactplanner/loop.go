@@ -127,6 +127,19 @@ func (p *Planner) RunGoal(ctx context.Context, req RunGoalRequest) (summary RunS
 	if len(state.goalSet) == 0 {
 		state.goalSet = requested
 	}
+	if state.budgetConfig != nil {
+		persisted, cfgErr := normalizePlannerConfig(*state.budgetConfig)
+		if cfgErr != nil || persisted != *state.budgetConfig {
+			return summary, fmt.Errorf("%w: invalid durable budget config", ErrLedgerCorrupt)
+		}
+		if p.cfg != persisted {
+			effective, werr := p.WithConfig(persisted)
+			if werr != nil {
+				return summary, werr
+			}
+			p = effective
+		}
+	}
 	snap, err := p.buildSnapshot(ctx, req.EngagementID)
 	if err != nil {
 		return summary, err

@@ -16,7 +16,7 @@ Authorized pentest/red-team harness only. Run impact campaigns only inside an ac
 2. Review confirmed goals/gaps and verified vs candidate components. Raw evidence is not shown here; use the existing scoped evidence viewer/audit when raw bytes are required.
 3. Select a goal subset, tick the explicit confirmation checkbox, optionally set bounded budget fields, and click **Start impact campaign**.
 4. If `step_up_required` appears, approve the U1 `phase` approval in Approvals, then click **Retry with approved credentials** with the prefilled approval ID/hash. Expired, tampered or replayed approvals are rejected.
-5. If the campaign pauses with `approval_wait` and shows a pending action approval, open the linked approval in Approvals and approve it, then click **Retry with action approval** with the prefilled action approval ID/hash. The startup phase approval cannot be substituted for a bound action approval; expired, tampered, wrong-binding or replayed approvals are rejected without executing the action.
+5. If the campaign pauses with `approval_wait` and shows a pending action approval, open the linked approval in Approvals and approve it, then click **Retry with action approval** with the prefilled action approval ID/hash. The UI restores the original normalized budget draft (`budget_config`) after reload, so retrying without budget changes preserves the approved bounds; changed budget bounds are rejected with 409 `conflict`. The startup phase approval cannot be substituted for a bound action approval (planner actions with `approval_kind=phase` are rejected at validation); expired, tampered, wrong-binding or replayed approvals are rejected without executing the action.
 
 ## Start from API (operator shell)
 
@@ -39,8 +39,10 @@ curl -sS -X POST -H "Authorization: Bearer $PWNIX_TOKEN" \
 
 # If the start response is 201 with status=approval_wait, read the pending action
 # approval fields (approval_id, approval_hash, approval_kind, approval_action_id,
-# required_approval_class, pending_approval), approve that shared U1 row, then
-# retry the SAME request body with those action approval_id/approval_hash values.
+# required_approval_class, budget_config, pending_approval), approve that shared
+# U1 row, then retry the same request with those approval_id/approval_hash values.
+# Omitting budget reuses the durable effective budget bounds (budget_config); a
+# different budget is rejected with 409 conflict before consuming the approval.
 # The action approval is single-use (consumed_ref=impact_action:<iteration_id>).
 # The phase start approval cannot substitute for it, and a concurrent start/resume
 # for the same run returns 409 conflict (impact campaign is already running) with
@@ -49,10 +51,10 @@ curl -sS -X POST -H "Authorization: Bearer $PWNIX_TOKEN" \
 
 ## Monitor progress and scorecard
 
-- `GET /api/v1/impact-campaigns/{id}`: status (`running`, `approval_wait`, `completed`, `stalled`, `budget_exhausted`, `stopped`), stop reason, budget counters, cleanup attestation ref/complete and nested scorecard.
+- `GET /api/v1/impact-campaigns/{id}`: status (`running`, `approval_wait`, `completed`, `stalled`, `budget_exhausted`, `stopped`), stop reason, budget counters, durable `budget_config` bounds, pending approval fields (`approval_id`/`approval_hash`/`approval_kind`/`approval_action_id`/`required_approval_class`/`required_classes`/`pending_approval`), cleanup attestation ref/complete and nested scorecard.
 - `GET /api/v1/impact-campaigns/{id}/iterations?limit=50&cursor=...`: deterministic refs/hashes only (plan/result/state hashes, action, goal, progress delta, evidence IDs). Raw prompts/evidence/secrets are never returned.
 - `GET /api/v1/impact-campaigns/{id}/scorecard`: A7 fields and thresholds. Always read `verified_impact` separately from `candidate_impact`; verified chains/impact require existing verification records and evidence, never advisory planner output. `fake_claim_rejects` counts durable rejected advisory proposal/claim records for live campaigns; `live_skips` is `[]` for live campaigns unless a live acceptance run recorded skips.
-- Alerts: `approval_wait` (open the linked Approvals row using `pending_approval.id`/`approval_id` and retry with `approval_id`/`approval_hash`), `campaign_stalled` (no verified-state progress/cycles; review goal gaps), `campaign_budget_exhausted` (aggregate budget/cap), cleanup pending (completion refused). A terminal campaign (`completed`, `stopped`, `stalled`, `budget_exhausted`) with complete cleanup treats stop as an idempotent no-op; no misleading stopped audit event is appended for an already completed/terminal campaign.
+- Alerts: `approval_wait` (open the linked Approvals row using `pending_approval.id`/`approval_id` and retry with `approval_id`/`approval_hash`), `campaign_stalled` (no verified-state progress/cycles; review goal gaps), `campaign_budget_exhausted` (aggregate budget/cap), cleanup pending (completion refused). A terminal campaign (`completed`, `stopped`, `stalled`, `budget_exhausted`) with complete cleanup treats stop as an idempotent no-op; repeated stop on an already completed/terminal/stopped campaign appends no misleading stopped audit event.
 
 ## Stop / kill switch and cleanup
 
@@ -71,6 +73,7 @@ curl -sS -X POST -H "Authorization: Bearer $PWNIX_TOKEN" \
 | 409 `step_up_required` | Approve shared U1 approval then retry exact body with `approval_id`/`approval_hash`. |
 | 409 `approval_consumed` / expired / 400 `approval_hash_mismatch` | Single-use approval replay, expiry or tampered goal/budget/approval; request a new approval; do not reuse. |
 | 409 `conflict` (already running) | Another start/resume for the same run is in flight; wait for it to finish or stop it; rejected concurrent request has no side effects. |
+| 409 `conflict` (`campaign budget cannot change`) | Action-approval resume presented different budget bounds; omit `budget` to reuse `budget_config` or use the original bounds. No approval consumed/side effect. |
 | 409 `cleanup_pending` | Cleanup incomplete/failed; fix cleanup and retry stop. |
 | 400 `bad_request` | Strict JSON unknown/trailing fields, invalid goal subset, invalid budget bounds or oversized stop reason. |
 | 503 `unavailable` | Impact planner/evidence dependency not wired; check rtd startup configuration. |
@@ -91,7 +94,7 @@ The addendum adds zero tables and zero migrations (latest applied migration rema
 | `graph_edge_metadata_json` | internal/chaingraph.ImpactEdge.MetadataJSON | derived_read_model_no_table | `chaingraph:impact_edge.metadata_json` | no | Bounded redacted edge metadata (no raw evidence or secrets). |
 | `iteration_ledger_event` | internal/impactplanner.EventKindImpactPlannerIteration (events table) | events.payload_json | `events:impact_planner_iteration` | yes | Durable append-only A4 ledger event (iteration/pause/stop/llm_call/llm_reject) identified by actor_id=campaign_id; never pruned by retention. |
 | `iteration_ledger_evidence_refs` | internal/impactplanner.ledgerRecord.EvidenceRefs | events.payload_json | `events:impact_planner_iteration.evidence_refs` | yes | Validated in-engagement evidence IDs recorded per iteration; IDs only, never raw bytes or secrets. |
-| `iteration_checkpoint` | internal/impactplanner.saveCheckpoint (checkpoints table, phase=impact_planner) | checkpoints.state_json | `checkpoints:impact_planner` | yes | Durable restart checkpoint carrying campaign ID, goal set, state/plan/result hashes, budget_after, stop reason and cleanup attestation ref. |
+| `iteration_checkpoint` | internal/impactplanner.saveCheckpoint (checkpoints table, phase=impact_planner) | checkpoints.state_json | `checkpoints:impact_planner` | yes | Durable restart checkpoint carrying campaign ID, goal set, state/plan/result hashes, budget_after, normalized budget_config bounds, stop reason and cleanup attestation ref. |
 | `plan_hash` | internal/impactplanner.Plan.Hash / ledgerRecord.PlanHash | events.payload_json+checkpoints.state_json | `events:impact_planner_iteration.plan_hash` | yes | Canonical SHA-256 plan digest (rt-impact-plan-v1) bound into the iteration ledger; no plan text/raw evidence required for restore. |
 | `result_hash` | internal/impactplanner.Iteration.ResultHash | events.payload_json+checkpoints.state_json | `events:impact_planner_iteration.result_hash` | yes | Canonical action result hash recorded per iteration; artifact/evidence bytes live in their canonical scoped stores. |
 | `state_hash` | internal/chaingraph.CanonicalStateHash / ledgerRecord.StateHashBefore/After | events.payload_json | `events:impact_planner_iteration.state_hash` | yes | Canonical verified-progress state hash; recomputed deterministically after restore from canonical records. |

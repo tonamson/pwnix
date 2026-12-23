@@ -668,16 +668,17 @@ func (s *Server) impactScorecardResponseFor(ctx context.Context, state impactpla
 }
 
 type impactPendingApprovalView struct {
-	ID              string   `json:"id"`
-	Hash            string   `json:"hash"`
-	Kind            string   `json:"kind"`
-	ActionID        string   `json:"action_id,omitempty"`
-	RequiredClass   string   `json:"required_class,omitempty"`
-	RequiredClasses []string `json:"required_classes,omitempty"`
-	EngagementID    string   `json:"engagement_id,omitempty"`
-	RunID           string   `json:"run_id,omitempty"`
-	CampaignID      string   `json:"campaign_id,omitempty"`
-	NodeID          string   `json:"node_id,omitempty"`
+	ID              string                `json:"id"`
+	Hash            string                `json:"hash"`
+	Kind            string                `json:"kind"`
+	ActionID        string                `json:"action_id,omitempty"`
+	RequiredClass   string                `json:"required_class,omitempty"`
+	RequiredClasses []string              `json:"required_classes,omitempty"`
+	EngagementID    string                `json:"engagement_id,omitempty"`
+	RunID           string                `json:"run_id,omitempty"`
+	CampaignID      string                `json:"campaign_id,omitempty"`
+	NodeID          string                `json:"node_id,omitempty"`
+	BudgetConfig    *impactCampaignBudget `json:"budget_config,omitempty"`
 }
 
 type impactCampaignResponse struct {
@@ -692,6 +693,7 @@ type impactCampaignResponse struct {
 	Iterations                 int                        `json:"iterations"`
 	Actions                    int                        `json:"actions"`
 	Budget                     impactplanner.BudgetAfter  `json:"budget"`
+	BudgetConfig               *impactCampaignBudget      `json:"budget_config,omitempty"`
 	ActiveElapsedMS            int64                      `json:"active_elapsed_ms"`
 	ApprovalWaitMS             int64                      `json:"approval_wait_ms"`
 	CleanupAttestationRef      string                     `json:"cleanup_attestation_ref"`
@@ -715,6 +717,11 @@ func (s *Server) impactCampaignView(ctx context.Context, state impactplanner.Cam
 	for _, goal := range state.Goals {
 		goals = append(goals, s.impactCleanString(goal))
 	}
+	var budgetConfig *impactCampaignBudget
+	if state.BudgetConfig != nil {
+		cfgBudget := impactBudgetFromConfig(*state.BudgetConfig)
+		budgetConfig = &cfgBudget
+	}
 	view := impactCampaignResponse{
 		ID:                         state.CampaignID,
 		CampaignID:                 state.CampaignID,
@@ -727,6 +734,7 @@ func (s *Server) impactCampaignView(ctx context.Context, state impactplanner.Cam
 		Iterations:                 state.Iterations,
 		Actions:                    state.Actions,
 		Budget:                     state.BudgetAfter,
+		BudgetConfig:               budgetConfig,
 		ActiveElapsedMS:            state.ActiveElapsedMS,
 		ApprovalWaitMS:             state.ApprovalWaitMS,
 		CleanupAttestationRef:      s.impactCleanString(state.CleanupAttestationRef),
@@ -761,6 +769,7 @@ func (s *Server) impactCampaignView(ctx context.Context, state impactplanner.Cam
 				RunID:        s.impactCleanString(state.RunID),
 				CampaignID:   s.impactCleanString(state.CampaignID),
 				NodeID:       s.impactCleanString(state.NodeID),
+				BudgetConfig: budgetConfig,
 			}
 		}
 	}
@@ -955,27 +964,9 @@ func (s *Server) startImpactCampaign(w http.ResponseWriter, r *http.Request) {
 		writeImpactErr(w, err, "engagement not found")
 		return
 	}
-	cfg, budget, err := parseImpactCampaignBudget(req.Budget)
+	requestedCfg, requestedBudget, err := parseImpactCampaignBudget(req.Budget)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", s.impactCleanString(err.Error()))
-		return
-	}
-	binding := impactCampaignApprovalBinding{
-		Kind:         string(domain.ApprovalKindPhase),
-		EngagementID: engagementID,
-		RunID:        runID,
-		NodeID:       nodeID,
-		Goals:        requested,
-		Budget:       budget,
-	}
-	canonical, err := binding.CanonicalJSON()
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid approval binding")
-		return
-	}
-	hash, err := binding.Hash()
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "invalid approval binding")
 		return
 	}
 	now := s.deps.Now().UTC()
@@ -1005,11 +996,53 @@ func (s *Server) startImpactCampaign(w http.ResponseWriter, r *http.Request) {
 	}
 	defer s.releaseImpactRun(runID)
 
+	var campaignState impactplanner.CampaignState
 	campaignStarted := false
-	if _, serr := s.deps.ImpactPlanner.CampaignState(r.Context(), runID); serr == nil {
+	if loaded, serr := s.deps.ImpactPlanner.CampaignState(r.Context(), runID); serr == nil {
 		campaignStarted = true
+		campaignState = loaded
 	} else if !errors.Is(serr, impactplanner.ErrCampaignNotFound) {
 		writeImpactErr(w, serr, "impact campaign not found")
+		return
+	}
+	// A campaign's effective budget bounds are durable campaign state. Missing
+	// budget on a retry reuses those bounds; presenting changed bounds is
+	// rejected before any approval or planner side effect.
+	cfg := requestedCfg
+	budget := requestedBudget
+	if campaignStarted {
+		if campaignState.BudgetConfig == nil {
+			writeError(w, http.StatusConflict, "conflict", "campaign budget is not available")
+			return
+		}
+		persisted, nerr := impactplanner.NormalizePlannerConfig(*campaignState.BudgetConfig)
+		if nerr != nil || persisted != *campaignState.BudgetConfig {
+			writeError(w, http.StatusConflict, "conflict", "campaign budget is invalid")
+			return
+		}
+		if req.Budget != nil && requestedCfg != persisted {
+			writeError(w, http.StatusConflict, "conflict", "campaign budget cannot change")
+			return
+		}
+		cfg = persisted
+		budget = impactBudgetFromConfig(persisted)
+	}
+	binding := impactCampaignApprovalBinding{
+		Kind:         string(domain.ApprovalKindPhase),
+		EngagementID: engagementID,
+		RunID:        runID,
+		NodeID:       nodeID,
+		Goals:        requested,
+		Budget:       budget,
+	}
+	canonical, err := binding.CanonicalJSON()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid approval binding")
+		return
+	}
+	hash, err := binding.Hash()
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid approval binding")
 		return
 	}
 
@@ -1394,6 +1427,7 @@ func (s *Server) stopImpactCampaign(w http.ResponseWriter, r *http.Request) {
 	// no-op and must not append a misleading stopped audit event.
 	suppressStoppedAudit := stateErr == nil && beforeState.CleanupComplete &&
 		(beforeState.Status == impactplanner.CampaignStatusCompleted ||
+			beforeState.Status == impactplanner.CampaignStatusStopped ||
 			beforeState.Status == impactplanner.CampaignStatusStalled ||
 			beforeState.Status == impactplanner.CampaignStatusBudgetExhausted)
 	reason := sanitizeImpactStopReason(s.impactRedactor(), req.Reason)

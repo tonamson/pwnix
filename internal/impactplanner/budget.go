@@ -96,7 +96,10 @@ func clampRemainingInt64(limit, used int64) int64 {
 }
 
 func (p *Planner) budgetAfter(state *ledgerState, goal string, iterLLMCalls int) BudgetAfter {
-	cfg := p.cfg
+	return p.budgetAfterWithConfig(state, p.cfg, goal, iterLLMCalls)
+}
+
+func (p *Planner) budgetAfterWithConfig(state *ledgerState, cfg PlannerConfig, goal string, iterLLMCalls int) BudgetAfter {
 	goalCalls := 0
 	if state != nil && state.llmCallsByGoal != nil {
 		goalCalls = state.llmCallsByGoal[goal]

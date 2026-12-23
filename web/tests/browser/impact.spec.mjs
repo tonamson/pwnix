@@ -127,6 +127,21 @@ const scorecard = {
   live_skips: [{lab: 'dind', reason: 'lab runner unavailable'}],
 };
 
+function makeBudgetConfig(overrides = {}) {
+  return {
+    max_iterations: 2,
+    max_actions: 2,
+    max_no_progress: 5,
+    max_llm_calls_per_iteration: 1,
+    max_llm_calls_per_goal: 4,
+    max_llm_calls_per_campaign: 8,
+    max_wall_clock_seconds: 600,
+    max_tokens: 20000,
+    utility_threshold: 0,
+    ...overrides,
+  };
+}
+
 function makeCampaign(overrides = {}) {
   return {
     id: 'run-1',
@@ -140,6 +155,7 @@ function makeCampaign(overrides = {}) {
     iterations: 2,
     actions: 2,
     budget: budgetState,
+    budget_config: makeBudgetConfig(),
     active_elapsed_ms: 2500,
     approval_wait_ms: 0,
     cleanup_attestation_ref: CLEANUP_REF,
@@ -155,7 +171,8 @@ function makePendingCampaign() {
     stop_reason: 'approval_wait',
     iterations: 0,
     actions: 0,
-    budget: {...budgetState, iterations_used: 0, iterations_remaining: 2, actions_used: 0, actions_remaining: 2},
+    budget: {...budgetState, iterations_used: 0, iterations_remaining: 2, actions_used: 0, actions_remaining: 40},
+    budget_config: makeBudgetConfig({max_iterations: 2}),
     cleanup_attestation_ref: '',
     cleanup_attestation_complete: false,
     approval_id: ACTION_APPROVAL_ID,
@@ -175,6 +192,7 @@ function makePendingCampaign() {
       run_id: 'run-1',
       campaign_id: 'run-1',
       node_id: 'node-1',
+      budget_config: makeBudgetConfig({max_iterations: 2}),
     },
     scorecard: {
       ...scorecard,
@@ -460,7 +478,9 @@ test.describe('Autonomous impact campaign UI (EN/VI)', () => {
               body: {error: {code: 'approval_hash_mismatch', message: 'approval hash mismatch'}},
             };
           }
-          state.campaign = makeCampaign();
+          const persistedConfig =
+            state.campaign?.budget_config ?? makeBudgetConfig({max_iterations: 2, max_actions: 2});
+          state.campaign = makeCampaign({budget_config: persistedConfig});
           return {status: 201, body: state.campaign};
         }
         return {
@@ -566,7 +586,7 @@ test.describe('Autonomous impact campaign UI (EN/VI)', () => {
     expect(state.startBodies[2].approval_id).toBe(ACTION_APPROVAL_ID);
     expect(state.startBodies[2].approval_hash).toBe(ACTION_APPROVAL_HASH);
     expect(state.startBodies[2].goals).toEqual(['info_exposure']);
-    expect(state.startBodies[2].budget).toEqual({max_iterations: 2});
+    expect(state.startBodies[2].budget).toEqual(makeBudgetConfig({max_iterations: 2}));
 
     await expect(page.getByTestId('impact-campaign-status')).toHaveText('Budget exhausted');
     await expect(page.getByTestId('impact-alert-budget')).toBeVisible();
@@ -599,6 +619,50 @@ test.describe('Autonomous impact campaign UI (EN/VI)', () => {
     expect(state.stopBodies[0]).toEqual({reason: 'operator requested stop'});
     await expect(page.getByTestId('impact-campaign-status')).toHaveText('Stopped');
     await expect(page.getByText(CLEANUP_REF).first()).toBeVisible();
+    expect(errors, errors.join('\n')).toEqual([]);
+  });
+
+  test('TestImpactActionApprovalReloadRestoresBudget', async ({page}) => {
+    const errors = trackErrors(page);
+    const persistedConfig = makeBudgetConfig({max_iterations: 1, max_actions: 1});
+    const pending = makePendingCampaign();
+    pending.budget_config = persistedConfig;
+    pending.budget = {
+      ...budgetState,
+      iterations_used: 0,
+      iterations_remaining: 1,
+      actions_used: 0,
+      actions_remaining: 1,
+    };
+    pending.pending_approval = {
+      ...pending.pending_approval,
+      budget_config: persistedConfig,
+    };
+    const state = {
+      campaign: pending,
+      scorecard,
+      startBodies: [],
+      stopBodies: [],
+    };
+    await mockApi(page, baseHandler(state));
+    await gotoOperator(page, '/en/impact?campaign=run-1&engagement=eng-1');
+
+    await expect(page.getByTestId('impact-pending-approval')).toBeVisible();
+    await expect(page.locator('#impact-max-iterations')).toHaveValue('1');
+    await expect(page.locator('#impact-max-actions')).toHaveValue('1');
+    await expect(page.locator('#impact-max-no-progress')).toHaveValue('5');
+    await expect(page.locator('#impact-max-wall-clock')).toHaveValue('600');
+    await expect(page.locator('#impact-max-tokens')).toHaveValue('20000');
+    await expect(page.locator('#impact-pending-approval-id')).toHaveValue(ACTION_APPROVAL_ID);
+    await expect(page.locator('#impact-pending-approval-hash')).toHaveValue(ACTION_APPROVAL_HASH);
+
+    await page.getByRole('button', {name: 'Retry with action approval'}).click();
+    expect(state.startBodies.length).toBe(1);
+    expect(state.startBodies[0].approval_id).toBe(ACTION_APPROVAL_ID);
+    expect(state.startBodies[0].approval_hash).toBe(ACTION_APPROVAL_HASH);
+    expect(state.startBodies[0].goals).toEqual(['info_exposure']);
+    expect(state.startBodies[0].budget).toEqual(persistedConfig);
+    await expect(page.getByTestId('impact-campaign-status')).toHaveText('Budget exhausted');
     expect(errors, errors.join('\n')).toEqual([]);
   });
 

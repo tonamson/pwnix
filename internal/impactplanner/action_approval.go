@@ -36,7 +36,7 @@ import (
 const (
 	// ActionApprovalBindingVersion is the fixed schema version of the
 	// canonical planner action approval binding.
-	ActionApprovalBindingVersion = "impact-action-approval-v1"
+	ActionApprovalBindingVersion = "impact-action-approval-v2"
 )
 
 // ActionApprovalBinding is the canonical shared-approval payload for one
@@ -59,6 +59,7 @@ type ActionApprovalBinding struct {
 	StateHash     string            `json:"state_hash"`
 	ActionKey     string            `json:"action_key"`
 	Params        map[string]string `json:"params"`
+	Budget        PlannerConfig     `json:"budget"`
 }
 
 func (b ActionApprovalBinding) normalized() ActionApprovalBinding {
@@ -103,9 +104,16 @@ type actionApprovalResolution struct {
 	RequireCredentials bool
 }
 
+func validateActionApprovalEntryKind(entry ActionEntry) error {
+	if strings.TrimSpace(entry.ApprovalKind) == string(domain.ApprovalKindPhase) {
+		return fmt.Errorf("%w: planner action approval kind phase is reserved for campaign start", ErrApprovalInvalid)
+	}
+	return nil
+}
+
 func actionApprovalKind(entry ActionEntry) domain.ApprovalKind {
 	kind := domain.ApprovalKind(strings.TrimSpace(entry.ApprovalKind))
-	if kind.Valid() {
+	if kind.Valid() && kind != domain.ApprovalKindPhase {
 		return kind
 	}
 	return domain.ApprovalKindToolInvocation
@@ -127,7 +135,7 @@ func requiredActionApprovalClass(entry ActionEntry, kind domain.ApprovalKind) st
 	return string(kind)
 }
 
-func newActionApprovalBinding(req RunGoalRequest, campaignID, goal string, entry ActionEntry, step PlanStep, planHash, stateHash, actionKey string) ActionApprovalBinding {
+func newActionApprovalBinding(cfg PlannerConfig, req RunGoalRequest, campaignID, goal string, entry ActionEntry, step PlanStep, planHash, stateHash, actionKey string) ActionApprovalBinding {
 	kind := actionApprovalKind(entry)
 	approvalClass := strings.TrimSpace(entry.ApprovalClass)
 	if approvalClass == "" {
@@ -158,6 +166,7 @@ func newActionApprovalBinding(req RunGoalRequest, campaignID, goal string, entry
 		StateHash:     stateHash,
 		ActionKey:     actionKey,
 		Params:        params,
+		Budget:        cfg,
 	}
 }
 
@@ -279,7 +288,10 @@ func (p *Planner) findReusableActionApproval(ctx context.Context, req RunGoalReq
 
 func (p *Planner) resolveActionApproval(ctx context.Context, req RunGoalRequest, campaignID, goal string, entry ActionEntry, step PlanStep, planHash, stateHash, actionKey string, provided *domain.Approval, providedUsed bool) (actionApprovalResolution, error) {
 	var out actionApprovalResolution
-	binding := newActionApprovalBinding(req, campaignID, goal, entry, step, planHash, stateHash, actionKey)
+	if err := validateActionApprovalEntryKind(entry); err != nil {
+		return out, err
+	}
+	binding := newActionApprovalBinding(p.cfg, req, campaignID, goal, entry, step, planHash, stateHash, actionKey)
 	canonical, err := binding.CanonicalJSON()
 	if err != nil {
 		return out, fmt.Errorf("impactplanner: encode action approval binding: %w", err)

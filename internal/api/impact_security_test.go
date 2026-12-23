@@ -1609,3 +1609,208 @@ func TestImpactConcurrentStartRejectsSecondBeforeSideEffects(t *testing.T) {
 		require.NoError(t, env.st.VerifyEventChain(env.ctx))
 	})
 }
+
+func TestImpactActionApprovalResumePreservesBudgetAndRejectsChanges(t *testing.T) {
+	action := impactTestAction("api_impact_gated", func(entry *impactplanner.ActionEntry) {
+		entry.RequiresApproval = true
+	})
+	env := newImpactAPIEnv(t, impactAPIEnvOpts{actions: []impactplanner.ActionEntry{action}})
+	startPath := "/api/v1/engagements/" + env.engID + "/impact-campaigns"
+	campaignPath := "/api/v1/impact-campaigns/" + env.runID
+	startBody := func() map[string]any {
+		return map[string]any{
+			"run_id": env.runID, "node_id": env.nodeID,
+			"goals":  []string{impactAPITestGoalOne},
+			"budget": map[string]any{"max_iterations": 1, "max_actions": 1, "max_no_progress": 5},
+		}
+	}
+	withApproval := func(id, hash string, withBudget bool) map[string]any {
+		body := startBody()
+		if !withBudget {
+			delete(body, "budget")
+		}
+		body["approval_id"] = id
+		body["approval_hash"] = hash
+		return body
+	}
+
+	expectedCfg, expectedBudget, err := parseImpactCampaignBudget(&impactCampaignBudget{
+		MaxIterations: 1, MaxActions: 1, MaxNoProgress: 5,
+	})
+	require.NoError(t, err)
+
+	resp, data := env.do(http.MethodPost, startPath, startBody())
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	paused := decodeObject(t, data)
+	require.Equal(t, "approval_wait", paused["status"])
+	pendingID, _ := paused["approval_id"].(string)
+	pendingHash, _ := paused["approval_hash"].(string)
+	require.NotEmpty(t, pendingID)
+	require.NotEmpty(t, pendingHash)
+	storedView, ok := paused["budget_config"].(map[string]any)
+	require.True(t, ok, "campaign response must expose durable effective budget bounds")
+	require.Equal(t, float64(1), storedView["max_iterations"])
+	require.Equal(t, float64(1), storedView["max_actions"])
+	pendingView, ok := paused["pending_approval"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, storedView, pendingView["budget_config"])
+
+	resp, data = env.do(http.MethodGet, campaignPath, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	gotBudgetConfig, ok := decodeObject(t, data)["budget_config"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, storedView, gotBudgetConfig)
+
+	pending, err := env.st.ListApprovals(env.ctx, domain.ApprovalPending, env.engID)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Equal(t, pendingID, pending[0].ID)
+	var binding impactplanner.ActionApprovalBinding
+	require.NoError(t, json.Unmarshal([]byte(pending[0].ProposedActionJSON), &binding))
+	require.Equal(t, expectedCfg, binding.Budget)
+	require.Equal(t, int(expectedBudget.MaxIterations), binding.Budget.MaxIterations)
+	require.Equal(t, int(expectedBudget.MaxActions), binding.Budget.MaxActions)
+
+	// A self-consistent approval row whose canonical budget binding was
+	// tampered is rejected before consuming or executing the action.
+	now := env.nowFn()
+	tampered := binding
+	tampered.Budget.MaxIterations = 2
+	tamperedCanonical, err := tampered.CanonicalJSON()
+	require.NoError(t, err)
+	tamperedRow, err := env.approvals.Request(env.ctx, approval.RequestInput{
+		EngagementID: env.engID, RunID: env.runID, NodeID: env.nodeID,
+		ApprovalKind: domain.ApprovalKindToolInvocation, Description: "tampered budget binding",
+		Risk: "low", ProposedActionJSON: tamperedCanonical, InvocationHash: pendingHash,
+		RequestedAt: now, ExpiresAt: now.Add(5 * time.Minute),
+	})
+	require.NoError(t, err)
+	_, err = env.approvals.Decide(env.ctx, tamperedRow.ID, domain.ApprovalApproved, "approved tampered budget")
+	require.NoError(t, err)
+	resp, data = env.do(http.MethodPost, startPath, withApproval(tamperedRow.ID, pendingHash, true))
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "conflict", errorCode(t, data))
+	tamperedStored, err := env.st.GetApproval(env.ctx, tamperedRow.ID)
+	require.NoError(t, err)
+	require.True(t, tamperedStored.ConsumedAt.IsZero())
+	require.Empty(t, env.executor.Calls())
+
+	// Changed budget bounds on retry are rejected before any approval consume,
+	// planner run or duplicate pending approval creation.
+	changedBudget := startBody()
+	changedBudget["budget"] = map[string]any{"max_iterations": 2, "max_actions": 2, "max_no_progress": 5}
+	changedBudget["approval_id"] = pendingID
+	changedBudget["approval_hash"] = pendingHash
+	resp, data = env.do(http.MethodPost, startPath, changedBudget)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "conflict", errorCode(t, data))
+	require.Contains(t, string(data), "budget cannot change")
+	row, err := env.st.GetApproval(env.ctx, pendingID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ApprovalPending, row.Status)
+	require.True(t, row.ConsumedAt.IsZero())
+	require.Empty(t, env.executor.Calls())
+	pendingAfterReject, err := env.st.ListApprovals(env.ctx, domain.ApprovalPending, env.engID)
+	require.NoError(t, err)
+	require.Len(t, pendingAfterReject, 1, "budget rejection must not create another pending approval")
+	require.Equal(t, pendingID, pendingAfterReject[0].ID)
+
+	// Even without credentials, a changed budget is rejected with no effects.
+	changedNoCreds := startBody()
+	changedNoCreds["budget"] = map[string]any{"max_iterations": 2}
+	resp, data = env.do(http.MethodPost, startPath, changedNoCreds)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	require.Equal(t, "conflict", errorCode(t, data))
+	require.Empty(t, env.executor.Calls())
+
+	// Approve the original budget-bound approval through U1.
+	resp, data = env.do(http.MethodPost, "/api/v1/approvals/"+pendingID+"/approve", map[string]any{"reason": "operator approved budgeted action"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, "approved", decodeObject(t, data)["status"])
+
+	// Changed budget is still rejected after approval without consuming it.
+	resp, data = env.do(http.MethodPost, startPath, changedBudget)
+	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
+	row, err = env.st.GetApproval(env.ctx, pendingID)
+	require.NoError(t, err)
+	require.True(t, row.ConsumedAt.IsZero())
+	require.Empty(t, env.executor.Calls())
+	pendingAfterReject, err = env.st.ListApprovals(env.ctx, domain.ApprovalPending, env.engID)
+	require.NoError(t, err)
+	require.Empty(t, pendingAfterReject)
+
+	// Retrying without budget reuses the durable 1/1 bounds: the action runs
+	// once and the campaign stops budget-exhausted with zero remaining.
+	resp, data = env.do(http.MethodPost, startPath, withApproval(pendingID, pendingHash, false))
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	require.NotContains(t, string(data), impactAPISecret)
+	require.NotContains(t, string(data), impactAPIRawSentinel)
+	resumed := decodeObject(t, data)
+	require.Equal(t, "budget_exhausted", resumed["status"])
+	require.Equal(t, float64(1), resumed["iterations"])
+	require.Equal(t, float64(1), resumed["actions"])
+	require.Nil(t, resumed["pending_approval"])
+	budget, ok := resumed["budget"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, float64(1), budget["iterations_used"])
+	require.Equal(t, float64(0), budget["iterations_remaining"])
+	require.Equal(t, float64(1), budget["actions_used"])
+	require.Equal(t, float64(0), budget["actions_remaining"])
+	afterBudgetConfig, ok := resumed["budget_config"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, float64(1), afterBudgetConfig["max_iterations"])
+	require.Equal(t, float64(1), afterBudgetConfig["max_actions"])
+	calls := env.executor.Calls()
+	require.Len(t, calls, 1)
+	require.Equal(t, pendingID, calls[0].ApprovalID)
+	require.Equal(t, pendingHash, calls[0].ApprovalHash)
+	iterations, err := env.planner.ListIterations(env.ctx, env.runID)
+	require.NoError(t, err)
+	require.Len(t, iterations, 1)
+	consumed, err := env.st.GetApproval(env.ctx, pendingID)
+	require.NoError(t, err)
+	require.False(t, consumed.ConsumedAt.IsZero())
+	require.Equal(t, "impact_action:"+iterations[0].ID, consumed.ConsumedRef)
+	allApprovals, err := env.st.ListApprovals(env.ctx, "", env.engID)
+	require.NoError(t, err)
+	require.Len(t, allApprovals, 2, "only original pending plus tampered fixture; no duplicate approval rows")
+	require.NoError(t, env.st.VerifyEventChain(env.ctx))
+}
+
+func TestImpactRepeatedStopOnStoppedCampaignAuditsOnce(t *testing.T) {
+	action := impactTestAction("api_impact_gated", func(entry *impactplanner.ActionEntry) {
+		entry.RequiresApproval = true
+	})
+	env := newImpactAPIEnv(t, impactAPIEnvOpts{actions: []impactplanner.ActionEntry{action}})
+	startPath := "/api/v1/engagements/" + env.engID + "/impact-campaigns"
+	campaignPath := "/api/v1/impact-campaigns/" + env.runID
+	resp, data := env.do(http.MethodPost, startPath, map[string]any{
+		"run_id": env.runID, "node_id": env.nodeID,
+		"goals": []string{impactAPITestGoalOne},
+	})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	require.Equal(t, "approval_wait", decodeObject(t, data)["status"])
+
+	stoppedBefore, err := env.st.ListEventsFiltered(env.ctx, store.EventFilter{Kind: impactEventStopped, Limit: 100})
+	require.NoError(t, err)
+	require.Empty(t, stoppedBefore)
+
+	resp, data = env.do(http.MethodPost, campaignPath+"/stop", map[string]any{"reason": "first stop"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	first := decodeObject(t, data)
+	require.Equal(t, "stopped", first["status"])
+	require.Equal(t, true, first["cleanup_attestation_complete"])
+	stoppedAfterFirst, err := env.st.ListEventsFiltered(env.ctx, store.EventFilter{Kind: impactEventStopped, Limit: 100})
+	require.NoError(t, err)
+	require.Len(t, stoppedAfterFirst, 1)
+
+	resp, data = env.do(http.MethodPost, campaignPath+"/stop", map[string]any{"reason": "second stop"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	second := decodeObject(t, data)
+	require.Equal(t, "stopped", second["status"])
+	require.Equal(t, true, second["cleanup_attestation_complete"])
+	stoppedAfterSecond, err := env.st.ListEventsFiltered(env.ctx, store.EventFilter{Kind: impactEventStopped, Limit: 100})
+	require.NoError(t, err)
+	require.Len(t, stoppedAfterSecond, 1, "repeated stop on a stopped campaign must not append duplicate audit events")
+	require.NoError(t, env.st.VerifyEventChain(env.ctx))
+}

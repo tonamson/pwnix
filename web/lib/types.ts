@@ -4687,6 +4687,7 @@ export type ImpactPendingApproval = {
   run_id?: string;
   campaign_id?: string;
   node_id?: string;
+  budget_config?: ImpactBudgetConfig;
 };
 
 export type ImpactCampaignStatus = {
@@ -4712,6 +4713,7 @@ export type ImpactCampaignStatus = {
   required_approval_class?: string;
   required_classes?: string[];
   pending_approval?: ImpactPendingApproval;
+  budget_config?: ImpactBudgetConfig;
   scorecard: ImpactScorecardResponse;
 };
 

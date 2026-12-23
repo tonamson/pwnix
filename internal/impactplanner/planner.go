@@ -157,15 +157,15 @@ type Iteration struct {
 // PlannerConfig bounds one campaign aggregate across all goals. Zero values
 // select conservative finite defaults; negative values fail closed.
 type PlannerConfig struct {
-	MaxIterations           int
-	MaxActions              int
-	MaxNoProgress           int
-	MaxLLMCallsPerIteration int
-	MaxLLMCallsPerGoal      int
-	MaxLLMCallsPerCampaign  int
-	MaxWallClockSeconds     int64
-	MaxTokens               int64
-	UtilityThreshold        float64
+	MaxIterations           int     `json:"max_iterations"`
+	MaxActions              int     `json:"max_actions"`
+	MaxNoProgress           int     `json:"max_no_progress"`
+	MaxLLMCallsPerIteration int     `json:"max_llm_calls_per_iteration"`
+	MaxLLMCallsPerGoal      int     `json:"max_llm_calls_per_goal"`
+	MaxLLMCallsPerCampaign  int     `json:"max_llm_calls_per_campaign"`
+	MaxWallClockSeconds     int64   `json:"max_wall_clock_seconds"`
+	MaxTokens               int64   `json:"max_tokens"`
+	UtilityThreshold        float64 `json:"utility_threshold"`
 }
 
 // RunGoalRequest starts or resumes one bounded planner campaign on a run. Goals

@@ -50,6 +50,7 @@ type CampaignState struct {
 	Iterations            int
 	Actions               int
 	BudgetAfter           BudgetAfter
+	BudgetConfig          *PlannerConfig
 	CleanupAttestationRef string
 	CleanupComplete       bool
 	ApprovalID            string
@@ -209,6 +210,10 @@ func (p *Planner) CampaignState(ctx context.Context, campaignID string) (Campaig
 		if out.NodeID == "" {
 			out.NodeID = state.lastRecord.NodeID
 		}
+	}
+	if state.budgetConfig != nil {
+		cfg := *state.budgetConfig
+		out.BudgetConfig = &cfg
 	}
 	if state.terminalStop != nil {
 		out.StopReason = state.terminalStop.StopReason
