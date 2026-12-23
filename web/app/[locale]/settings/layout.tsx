@@ -72,6 +72,12 @@ const TABS: SettingsTab[] = [
       pathname === '/settings/notifications' ||
       pathname.startsWith('/settings/notifications/'),
   },
+  {
+    href: '/settings/retention',
+    labelKey: 'tabRetention',
+    matches: (pathname) =>
+      pathname === '/settings/retention' || pathname.startsWith('/settings/retention/'),
+  },
 ];
 
 function isSettingsTabActive(pathname: string, tab: SettingsTab): boolean {

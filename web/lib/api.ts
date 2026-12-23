@@ -184,6 +184,7 @@ import type {
   NodeEdge,
   OastSettings,
   OastSettingsInput,
+  OperationalMetrics,
   PersistenceItem,
   PlaybookDetail,
   PlaybookRun,
@@ -276,6 +277,9 @@ import type {
   ResearchExperiment,
   ResearchPatch,
   ResearchReplica,
+  RetentionPolicy,
+  RetentionRunResponse,
+  RetentionSettings,
   SourceAsset,
   SourceDep,
   SourceEdge,
@@ -3181,5 +3185,38 @@ export function stopImpactCampaign(
   return apiFetch<ImpactCampaignStatus>(
     apiPaths.impactCampaignStop(campaignId),
     jsonInit('POST', payload),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// V2 U6 operational metrics and retention settings
+// ---------------------------------------------------------------------------
+
+export function getMetricsOperational(
+  options: ApiRequestOptions = {},
+): Promise<OperationalMetrics> {
+  return apiFetch<OperationalMetrics>(apiPaths.metricsOperational(), {
+    signal: options.signal,
+  });
+}
+
+export function getRetentionSettings(
+  options: ApiRequestOptions = {},
+): Promise<RetentionSettings> {
+  return apiFetch<RetentionSettings>(apiPaths.retentionSettings(), {
+    signal: options.signal,
+  });
+}
+
+export function updateRetentionSettings(
+  input: RetentionPolicy,
+): Promise<RetentionSettings> {
+  return apiFetch<RetentionSettings>(apiPaths.retentionSettings(), jsonInit('PUT', input));
+}
+
+export function runRetention(input: {dry_run: boolean}): Promise<RetentionRunResponse> {
+  return apiFetch<RetentionRunResponse>(
+    apiPaths.retentionRun(),
+    jsonInit('POST', {dry_run: input.dry_run}),
   );
 }

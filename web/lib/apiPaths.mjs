@@ -174,6 +174,11 @@ export const apiPaths = {
 
   // Rate limits.
   rateLimitSettings: () => '/api/v1/settings/rate-limits',
+
+  // V2 U6 operational metrics and retention settings.
+  metricsOperational: () => '/api/v1/metrics/operational',
+  retentionSettings: () => '/api/v1/settings/retention',
+  retentionRun: () => '/api/v1/retention/run',
   effectiveL3Rate: (engagementId) =>
     `/api/v1/settings/rate-limits/effective-l3${queryString({engagement_id: engagementId})}`,
   rateLimitRules: () => '/api/v1/settings/rate-limits/rules',
