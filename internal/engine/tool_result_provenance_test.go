@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -181,6 +182,25 @@ func TestToolResultProvenanceRoundTripVerifyAndFailClosed(t *testing.T) {
 	require.ErrorIs(t, err, ErrToolResultProvenanceInvalid)
 	require.ErrorIs(t, VerifyToolResultProvenance(ctx, nil, provArt.ID, prov), ErrToolResultProvenanceInvalid)
 	require.ErrorIs(t, VerifyToolResultProvenance(ctx, arts, "missing-artifact-id", prov), ErrToolResultProvenanceInvalid)
+
+	// Caller-supplied identifiers must not carry exact or secret-shaped values.
+	secretRedactor := vault.NewRedactor()
+	secretRedactor.AddSecret("provenance-exact-secret-3f9c")
+	_, _, err = WriteToolResultProvenance(ctx, arts, ToolResultProvenanceRequest{
+		RunID: runID, NodeID: nodeID, ToolName: "provenance-exact-secret-3f9c", InvocationID: "inv-secret-id",
+		CanonicalArgs: `{}`, ResultArtifactID: result.ID, Redactor: secretRedactor,
+	})
+	require.ErrorIs(t, err, ErrToolResultProvenanceInvalid)
+	_, _, err = WriteToolResultProvenance(ctx, arts, ToolResultProvenanceRequest{
+		RunID: runID, NodeID: nodeID, ToolName: "sk-live-secret-tool-name", InvocationID: "inv-secret-id",
+		CanonicalArgs: `{}`, ResultArtifactID: result.ID,
+	})
+	require.ErrorIs(t, err, ErrToolResultProvenanceInvalid)
+	_, _, err = WriteToolResultProvenance(ctx, arts, ToolResultProvenanceRequest{
+		RunID: runID, NodeID: nodeID, ToolName: "http_fetch", InvocationID: "inv-sk-live-secret-id",
+		CanonicalArgs: `{}`, ResultArtifactID: result.ID,
+	})
+	require.ErrorIs(t, err, ErrToolResultProvenanceInvalid)
 }
 
 func TestToolResultProvenanceEngineHooksInternalAndManifest(t *testing.T) {
@@ -299,6 +319,26 @@ func TestToolResultProvenanceEngineHooksInternalAndManifest(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, collectedBody, gotOutData)
 	})
+
+	t.Run("missing stored result artifact reports safe provenance hint", func(t *testing.T) {
+		h := newHarness(t)
+		seedIntelPolicy(t, h, nil)
+		arts := &artifacts.Store{Records: h.st, Dir: t.TempDir(), Now: func() time.Time { return *h.now }}
+		h.eng.Artifacts = arts
+		run, node := newInternalRunNode(h, agents.RoleRecon)
+		name := "protocol_provenance_missing_result"
+		registerProtocolTool(t, h, name, policy.ToolMeta{Risk: "low"}, func(context.Context, InternalToolRequest) (InternalToolResult, error) {
+			return InternalToolResult{Output: `{"ok":true}`, ArtifactIDs: []string{"missing-result-artifact-id"}}, nil
+		})
+		outcome, err := h.eng.executeToolCall(h.ctx, run, node, internalToolCall(name, `{"note":"missing artifact"}`), "nonce-missing-result", "")
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusDone, outcome.Status, outcome.Error)
+		require.Contains(t, outcome.Hint, "tool result provenance storage failed")
+		require.NotContains(t, outcome.Hint, "missing-result-artifact-id")
+		rows, err := h.st.ListArtifactsByRun(h.ctx, run.ID)
+		require.NoError(t, err)
+		require.Empty(t, rows)
+	})
 }
 
 func TestToolResultProvenanceNoRawSecretInArtifactsDBEvents(t *testing.T) {
@@ -382,6 +422,7 @@ type toolEvidenceLinkEnv struct {
 	engID     string
 	runID     string
 	findingID string
+	provSeq   int
 }
 
 func newToolEvidenceLinkEnv(t *testing.T) *toolEvidenceLinkEnv {
@@ -446,28 +487,40 @@ func (e *toolEvidenceLinkEnv) captureTarget(t *testing.T, idSuffix string, data 
 	return cap
 }
 
-func (e *toolEvidenceLinkEnv) provenance(t *testing.T, resultData []byte) ToolResultProvenance {
+func (e *toolEvidenceLinkEnv) provenance(t *testing.T, resultData []byte) (ToolResultProvenance, *domain.Artifact) {
 	t.Helper()
+	e.provSeq++
+	invID := "inv-h7-link"
+	if e.provSeq > 1 {
+		invID = fmt.Sprintf("inv-h7-link-%d", e.provSeq)
+	}
+	argsJSON := `{"url":"https://target.example/flag"}`
+	require.NoError(t, e.st.CreateToolInvocation(e.ctx, domain.ToolInvocation{
+		ID: invID, RunID: e.runID, NodeID: "node-h7-link", ToolName: "http_fetch",
+		ArgsJSON: argsJSON, NormalizedArgvJSON: "[]", Status: domain.InvocationDone,
+		ExitCode: 0, Risk: "low", CreatedAt: e.now, UpdatedAt: e.now,
+	}))
 	result, err := e.art.Put(e.ctx, e.runID, "tool:http_fetch", domain.ArtifactUntrusted, "text/plain", resultData)
 	require.NoError(t, err)
-	_, prov, err := WriteToolResultProvenance(e.ctx, e.art, ToolResultProvenanceRequest{
-		RunID: e.runID, NodeID: "node-h7-link", ToolName: "http_fetch", InvocationID: "inv-h7-link",
-		CanonicalArgs: `{"url":"https://target.example/flag"}`, ExitCode: 0, ResultArtifactID: result.ID,
+	provArt, prov, err := WriteToolResultProvenance(e.ctx, e.art, ToolResultProvenanceRequest{
+		RunID: e.runID, NodeID: "node-h7-link", ToolName: "http_fetch", InvocationID: invID,
+		CanonicalArgs: argsJSON, ExitCode: 0, ResultArtifactID: result.ID, Redactor: e.red,
 	})
 	require.NoError(t, err)
-	return prov
+	return prov, provArt
 }
 
 func TestToolResultProvenanceEvidenceLinkATECSealedFailClosed(t *testing.T) {
 	env := newToolEvidenceLinkEnv(t)
 	targetProof := "flag{synthetic_target_proof_h7_sealed_9c1e}"
 	cap := env.captureTarget(t, "capture-1", []byte(targetProof))
-	prov := env.provenance(t, []byte("tool result metadata only"))
+	prov, provArt := env.provenance(t, []byte("tool result metadata only"))
 	req := ToolResultEvidenceLinkRequest{
-		EngagementID: env.engID,
-		FindingID:    env.findingID,
-		CaptureID:    cap.ID,
-		Provenance:   prov,
+		EngagementID:         env.engID,
+		FindingID:            env.findingID,
+		CaptureID:            cap.ID,
+		Provenance:           prov,
+		ProvenanceArtifactID: provArt.ID,
 	}
 	linked, err := LinkToolResultEvidence(env.ctx, env.svc, req)
 	require.NoError(t, err)
@@ -491,6 +544,7 @@ func TestToolResultProvenanceEvidenceLinkATECSealedFailClosed(t *testing.T) {
 	require.Equal(t, "inv-h7-link", provenanceMeta["invocation_id"])
 	require.Equal(t, prov.CanonicalArgsHash, provenanceMeta["canonical_args_hash"])
 	require.Equal(t, prov.SHA256, provenanceMeta["tool_result_sha256"])
+	require.Equal(t, provArt.ID, provenanceMeta["provenance_artifact_id"])
 	require.Equal(t, cap.ArtifactID, provenanceMeta["artifact_id"])
 
 	rows, err := env.st.ListEvidenceByFinding(env.ctx, env.findingID)
@@ -544,15 +598,19 @@ func TestToolResultProvenanceEvidenceLinkATECSealedFailClosed(t *testing.T) {
 		}))
 	}
 
-	assertRejected := func(t *testing.T, svc *evidence.Service, req ToolResultEvidenceLinkRequest) {
+	assertRejectedForFinding := func(t *testing.T, svc *evidence.Service, findingID string, linkReq ToolResultEvidenceLinkRequest) {
 		t.Helper()
-		before, lerr := env.st.ListEvidenceByFinding(env.ctx, env.findingID)
+		before, lerr := env.st.ListEvidenceByFinding(env.ctx, findingID)
 		require.NoError(t, lerr)
-		_, linkErr := LinkToolResultEvidence(env.ctx, svc, req)
+		_, linkErr := LinkToolResultEvidence(env.ctx, svc, linkReq)
 		require.Error(t, linkErr)
-		after, lerr := env.st.ListEvidenceByFinding(env.ctx, env.findingID)
+		after, lerr := env.st.ListEvidenceByFinding(env.ctx, findingID)
 		require.NoError(t, lerr)
 		require.Len(t, after, len(before), "failed evidence link must not persist evidence")
+	}
+	assertRejected := func(t *testing.T, svc *evidence.Service, linkReq ToolResultEvidenceLinkRequest) {
+		t.Helper()
+		assertRejectedForFinding(t, svc, env.findingID, linkReq)
 	}
 
 	// Nil dependencies and missing/invalid bindings fail closed.
@@ -572,6 +630,87 @@ func TestToolResultProvenanceEvidenceLinkATECSealedFailClosed(t *testing.T) {
 	badReq = req
 	badReq.CaptureID = "missing-capture"
 	assertRejected(t, env.svc, badReq)
+
+	writeProv := func(t *testing.T, runID, toolName, invID, args string, exit int, resultData []byte) (ToolResultProvenance, *domain.Artifact) {
+		t.Helper()
+		result, err := env.art.Put(env.ctx, runID, "tool:"+toolName, domain.ArtifactUntrusted, "text/plain", resultData)
+		require.NoError(t, err)
+		provArt, prov, err := WriteToolResultProvenance(env.ctx, env.art, ToolResultProvenanceRequest{
+			RunID: runID, NodeID: "node-h7-link", ToolName: toolName, InvocationID: invID,
+			CanonicalArgs: args, ExitCode: exit, ResultArtifactID: result.ID, Redactor: env.red,
+		})
+		require.NoError(t, err)
+		return prov, provArt
+	}
+
+	// Provenance metadata is never accepted unverified: a non-empty verified
+	// provenance artifact binding is mandatory, and a forged unbound copy must
+	// fail without persisting evidence.
+	unboundReq := req
+	unboundReq.ProvenanceArtifactID = ""
+	assertRejected(t, env.svc, unboundReq)
+	missingProvReq := req
+	missingProvReq.ProvenanceArtifactID = "missing-provenance-artifact"
+	assertRejected(t, env.svc, missingProvReq)
+	wrongHashReq := req
+	wrongHashReq.Provenance.SHA256 = strings.Repeat("0", 64)
+	assertRejected(t, env.svc, wrongHashReq)
+
+	// Forged provenance artifact metadata (no stored invocation, wrong tool,
+	// wrong args hash, wrong exit code, wrong result hash) is rejected even
+	// when the artifact itself is well-formed and hash-valid.
+	forgedProv, forgedArt := writeProv(t, env.runID, "forged_tool", "forged-invocation", `{"x":1}`, 1, []byte("forged result no invocation"))
+	forgedReq := req
+	forgedReq.Provenance = forgedProv
+	forgedReq.ProvenanceArtifactID = forgedArt.ID
+	assertRejected(t, env.svc, forgedReq)
+
+	toolMismatchProv, toolMismatchArt := writeProv(t, env.runID, "forged_tool", "inv-h7-link", `{"url":"https://target.example/flag"}`, 0, []byte("forged result tool mismatch"))
+	toolMismatchReq := req
+	toolMismatchReq.Provenance = toolMismatchProv
+	toolMismatchReq.ProvenanceArtifactID = toolMismatchArt.ID
+	assertRejected(t, env.svc, toolMismatchReq)
+
+	argsMismatchProv, argsMismatchArt := writeProv(t, env.runID, "http_fetch", "inv-h7-link", `{"url":"https://other.example/flag"}`, 0, []byte("forged result args mismatch"))
+	argsMismatchReq := req
+	argsMismatchReq.Provenance = argsMismatchProv
+	argsMismatchReq.ProvenanceArtifactID = argsMismatchArt.ID
+	assertRejected(t, env.svc, argsMismatchReq)
+
+	exitMismatchProv, exitMismatchArt := writeProv(t, env.runID, "http_fetch", "inv-h7-link", `{"url":"https://target.example/flag"}`, 9, []byte("forged result exit mismatch"))
+	exitMismatchReq := req
+	exitMismatchReq.Provenance = exitMismatchProv
+	exitMismatchReq.ProvenanceArtifactID = exitMismatchArt.ID
+	assertRejected(t, env.svc, exitMismatchReq)
+
+	missingInvProv, missingInvArt := writeProv(t, env.runID, "http_fetch", "inv-missing-h7", `{"url":"https://target.example/flag"}`, 0, []byte("missing invocation result"))
+	missingInvReq := req
+	missingInvReq.Provenance = missingInvProv
+	missingInvReq.ProvenanceArtifactID = missingInvArt.ID
+	assertRejected(t, env.svc, missingInvReq)
+
+	missingResultArt, err := env.art.Put(env.ctx, env.runID, "tool:http_fetch", domain.ArtifactUntrusted, "text/plain", []byte("missing result artifact data"))
+	require.NoError(t, err)
+	missingResultProvArt, missingResultProv, err := WriteToolResultProvenance(env.ctx, env.art, ToolResultProvenanceRequest{
+		RunID: env.runID, NodeID: "node-h7-link", ToolName: "http_fetch", InvocationID: "inv-h7-link",
+		CanonicalArgs: `{"url":"https://target.example/flag"}`, ExitCode: 0, ResultArtifactID: missingResultArt.ID, Redactor: env.red,
+	})
+	require.NoError(t, err)
+	deletedResult, err := env.art.DeleteIfUnreferenced(env.ctx, missingResultArt.ID)
+	require.NoError(t, err)
+	require.True(t, deletedResult)
+	missingResultReq := req
+	missingResultReq.Provenance = missingResultProv
+	missingResultReq.ProvenanceArtifactID = missingResultProvArt.ID
+	assertRejected(t, env.svc, missingResultReq)
+
+	// Caller-supplied secret-shaped identifiers are rejected before any link.
+	secretShapedReq := req
+	secretShapedReq.Provenance.ToolName = "OPERATOR_SECRET_H7_SENTINEL_4b2a"
+	assertRejected(t, env.svc, secretShapedReq)
+	secretPatternReq := req
+	secretPatternReq.Provenance.ToolName = "sk-live-h7-secret-token"
+	assertRejected(t, env.svc, secretPatternReq)
 
 	// Foreign engagement/finding references fail closed.
 	otherEng := domain.Engagement{
@@ -597,6 +736,100 @@ func TestToolResultProvenanceEvidenceLinkATECSealedFailClosed(t *testing.T) {
 	foreignReq = req
 	foreignReq.FindingID = otherFinding.ID
 	assertRejected(t, env.svc, foreignReq)
+
+	// Foreign run references are rejected even when the capture and provenance
+	// artifacts are otherwise valid and share the same foreign run ID.
+	otherRunID := "run-h7-other"
+	require.NoError(t, env.st.CreateRun(env.ctx, domain.Run{
+		ID: otherRunID, EngagementID: otherEng.ID, Goal: "foreign run ownership", Origin: domain.OriginAPI,
+		Status: domain.RunRunning, ModelRoutingJSON: "{}", CreatedAt: env.now,
+	}))
+	foreignRunFinding := domain.Finding{
+		ID: "finding-h7-foreign-run", EngagementID: env.engID, RunID: otherRunID, NodeID: "node-h7-link",
+		Title: "Foreign run finding", Severity: domain.SeverityHigh, VulnClass: "web",
+		Status: domain.FindingStatusCandidate, Summary: "summary", Impact: "impact",
+		Remediation: "remediate", Confidence: 0.9, ProvenanceAgent: "analyst",
+		ProvenanceNode: "node-h7-link", VerificationPolicy: domain.VerificationPolicyStandard,
+		MetadataJSON: "{}", CreatedAt: env.now, UpdatedAt: env.now,
+	}
+	require.NoError(t, env.st.CreateFinding(env.ctx, foreignRunFinding))
+	foreignRunCap, err := env.svc.Capture(env.ctx, evidence.CaptureRequest{
+		EngagementID: env.engID, RunID: otherRunID, NodeID: "node-h7-link", FindingID: foreignRunFinding.ID,
+		Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindFlag,
+		Format: string(domain.KeyFormatCTFFlag), Source: "tool_result_provenance",
+		SourceRef: "tool-result:capture-foreign-run", Data: []byte("flag{foreign_run_capture}"),
+		ProvenanceJSON:         []byte(`{"tool":"http_fetch","source":"unit_test"}`),
+		RequestExemptionScopes: []string{domain.EvidenceScopeUI, domain.EvidenceScopeVerifier, domain.EvidenceScopeReport, domain.EvidenceScopeExport},
+		CapturedBy:             "operator",
+	})
+	require.NoError(t, err)
+	foreignRunArgs := `{"url":"https://target.example/flag"}`
+	require.NoError(t, env.st.CreateToolInvocation(env.ctx, domain.ToolInvocation{
+		ID: "inv-h7-foreign-run", RunID: otherRunID, NodeID: "node-h7-link", ToolName: "http_fetch",
+		ArgsJSON: foreignRunArgs, NormalizedArgvJSON: "[]", Status: domain.InvocationDone,
+		ExitCode: 0, Risk: "low", CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	foreignRunResult, err := env.art.Put(env.ctx, otherRunID, "tool:http_fetch", domain.ArtifactUntrusted, "text/plain", []byte("foreign run result"))
+	require.NoError(t, err)
+	foreignRunProvArt, foreignRunProv, err := WriteToolResultProvenance(env.ctx, env.art, ToolResultProvenanceRequest{
+		RunID: otherRunID, NodeID: "node-h7-link", ToolName: "http_fetch", InvocationID: "inv-h7-foreign-run",
+		CanonicalArgs: foreignRunArgs, ExitCode: 0, ResultArtifactID: foreignRunResult.ID, Redactor: env.red,
+	})
+	require.NoError(t, err)
+	foreignRunReq := ToolResultEvidenceLinkRequest{
+		EngagementID: env.engID, FindingID: foreignRunFinding.ID, CaptureID: foreignRunCap.ID,
+		Provenance: foreignRunProv, ProvenanceArtifactID: foreignRunProvArt.ID,
+	}
+	assertRejectedForFinding(t, env.svc, foreignRunFinding.ID, foreignRunReq)
+
+	// Nonexistent run references fail closed as well.
+	missingRunID := "run-h7-missing"
+	missingRunFinding := domain.Finding{
+		ID: "finding-h7-missing-run", EngagementID: env.engID, RunID: missingRunID, NodeID: "node-h7-link",
+		Title: "Missing run finding", Severity: domain.SeverityHigh, VulnClass: "web",
+		Status: domain.FindingStatusCandidate, Summary: "summary", Impact: "impact",
+		Remediation: "remediate", Confidence: 0.9, ProvenanceAgent: "analyst",
+		ProvenanceNode: "node-h7-link", VerificationPolicy: domain.VerificationPolicyStandard,
+		MetadataJSON: "{}", CreatedAt: env.now, UpdatedAt: env.now,
+	}
+	require.NoError(t, env.st.CreateFinding(env.ctx, missingRunFinding))
+	missingRunCap, err := env.svc.Capture(env.ctx, evidence.CaptureRequest{
+		EngagementID: env.engID, RunID: missingRunID, NodeID: "node-h7-link", FindingID: missingRunFinding.ID,
+		Class: domain.SecretClassTargetEvidence, Kind: domain.EvidenceKindFlag,
+		Format: string(domain.KeyFormatCTFFlag), Source: "tool_result_provenance",
+		SourceRef: "tool-result:capture-missing-run", Data: []byte("flag{missing_run_capture}"),
+		ProvenanceJSON:         []byte(`{"tool":"http_fetch","source":"unit_test"}`),
+		RequestExemptionScopes: []string{domain.EvidenceScopeUI, domain.EvidenceScopeVerifier, domain.EvidenceScopeReport, domain.EvidenceScopeExport},
+		CapturedBy:             "operator",
+	})
+	require.NoError(t, err)
+	require.NoError(t, env.st.CreateToolInvocation(env.ctx, domain.ToolInvocation{
+		ID: "inv-h7-missing-run", RunID: missingRunID, NodeID: "node-h7-link", ToolName: "http_fetch",
+		ArgsJSON: foreignRunArgs, NormalizedArgvJSON: "[]", Status: domain.InvocationDone,
+		ExitCode: 0, Risk: "low", CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	missingRunResult, err := env.art.Put(env.ctx, missingRunID, "tool:http_fetch", domain.ArtifactUntrusted, "text/plain", []byte("missing run result"))
+	require.NoError(t, err)
+	missingRunProvArt, missingRunProv, err := WriteToolResultProvenance(env.ctx, env.art, ToolResultProvenanceRequest{
+		RunID: missingRunID, NodeID: "node-h7-link", ToolName: "http_fetch", InvocationID: "inv-h7-missing-run",
+		CanonicalArgs: foreignRunArgs, ExitCode: 0, ResultArtifactID: missingRunResult.ID, Redactor: env.red,
+	})
+	require.NoError(t, err)
+	missingRunReq := ToolResultEvidenceLinkRequest{
+		EngagementID: env.engID, FindingID: missingRunFinding.ID, CaptureID: missingRunCap.ID,
+		Provenance: missingRunProv, ProvenanceArtifactID: missingRunProvArt.ID,
+	}
+	assertRejectedForFinding(t, env.svc, missingRunFinding.ID, missingRunReq)
+
+	// Purged / custody-inactive captures are rejected defense-in-depth.
+	purgedCap := env.captureTarget(t, "capture-purged", []byte("flag{purged_capture_target}"))
+	_, err = env.st.DB().ExecContext(env.ctx,
+		`UPDATE target_evidence SET custody_status='purged', purged_at=?, raw_readable=0 WHERE id=?`,
+		env.now.UTC().Format("2006-01-02T15:04:05.000000000Z"), purgedCap.ID)
+	require.NoError(t, err)
+	purgedReq := req
+	purgedReq.CaptureID = purgedCap.ID
+	assertRejected(t, env.svc, purgedReq)
 
 	// Operator-class values are never capturable; lab-seed and class-tampered
 	// captures are rejected as ATEC class mismatches.

@@ -15,7 +15,9 @@ import (
 	"pwnix/internal/artifacts"
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
+	"pwnix/internal/inteltools"
 	"pwnix/internal/store"
+	"pwnix/internal/vault"
 )
 
 const (
@@ -75,6 +77,9 @@ type ToolResultProvenanceRequest struct {
 	ExitCode         int
 	ResultArtifactID string
 	ResultSHA256     string
+	// Redactor, when configured, rejects identifiers carrying exact operator
+	// secrets. Secret-shaped identifiers are always rejected statically.
+	Redactor *vault.Redactor
 }
 
 // ToolResultCanonicalArgsHash returns "sha256:<hex>" over the canonical JSON
@@ -116,19 +121,30 @@ func toolResultValidProvenanceID(field, v string) error {
 	return nil
 }
 
-// ValidateToolResultProvenance validates all required fields, identifier
-// bounds and hash formats fail-closed without echoing any values.
-func ValidateToolResultProvenance(p ToolResultProvenance) error {
-	if err := toolResultValidProvenanceID("run_id", p.RunID); err != nil {
+func validateToolResultProvenanceID(field, value string, redactor *vault.Redactor) error {
+	if err := toolResultValidProvenanceID(field, value); err != nil {
 		return err
 	}
-	if err := toolResultValidProvenanceID("node_id", p.NodeID); err != nil {
+	if redactor != nil && (redactor.ContainsExactSecret(value) || redactor.RedactString(value) != value) {
+		return fmt.Errorf("%w: %s contains secret-like content", ErrToolResultProvenanceInvalid, field)
+	}
+	if inteltools.RedactText(value) != value {
+		return fmt.Errorf("%w: %s contains secret-like content", ErrToolResultProvenanceInvalid, field)
+	}
+	return nil
+}
+
+func validateToolResultProvenance(p ToolResultProvenance, redactor *vault.Redactor) error {
+	if err := validateToolResultProvenanceID("run_id", p.RunID, redactor); err != nil {
 		return err
 	}
-	if err := toolResultValidProvenanceID("tool_name", p.ToolName); err != nil {
+	if err := validateToolResultProvenanceID("node_id", p.NodeID, redactor); err != nil {
 		return err
 	}
-	if err := toolResultValidProvenanceID("invocation_id", p.InvocationID); err != nil {
+	if err := validateToolResultProvenanceID("tool_name", p.ToolName, redactor); err != nil {
+		return err
+	}
+	if err := validateToolResultProvenanceID("invocation_id", p.InvocationID, redactor); err != nil {
 		return err
 	}
 	if !toolResultValidSHA256Ref(p.CanonicalArgsHash) {
@@ -138,6 +154,12 @@ func ValidateToolResultProvenance(p ToolResultProvenance) error {
 		return fmt.Errorf("%w: sha256 is required", ErrToolResultProvenanceInvalid)
 	}
 	return nil
+}
+
+// ValidateToolResultProvenance validates all required fields, identifier
+// bounds and hash formats fail-closed without echoing any values.
+func ValidateToolResultProvenance(p ToolResultProvenance) error {
+	return validateToolResultProvenance(p, nil)
 }
 
 func readVerifiedToolResultArtifact(ctx context.Context, arts *artifacts.Store, rec domain.Artifact) (domain.Artifact, error) {
@@ -173,16 +195,16 @@ func WriteToolResultProvenance(ctx context.Context, arts *artifacts.Store, req T
 	if err := ctx.Err(); err != nil {
 		return nil, zero, err
 	}
-	if err := toolResultValidProvenanceID("run_id", req.RunID); err != nil {
+	if err := validateToolResultProvenanceID("run_id", req.RunID, req.Redactor); err != nil {
 		return nil, zero, err
 	}
-	if err := toolResultValidProvenanceID("node_id", req.NodeID); err != nil {
+	if err := validateToolResultProvenanceID("node_id", req.NodeID, req.Redactor); err != nil {
 		return nil, zero, err
 	}
-	if err := toolResultValidProvenanceID("tool_name", req.ToolName); err != nil {
+	if err := validateToolResultProvenanceID("tool_name", req.ToolName, req.Redactor); err != nil {
 		return nil, zero, err
 	}
-	if err := toolResultValidProvenanceID("invocation_id", req.InvocationID); err != nil {
+	if err := validateToolResultProvenanceID("invocation_id", req.InvocationID, req.Redactor); err != nil {
 		return nil, zero, err
 	}
 	if req.ResultArtifactID == "" || strings.TrimSpace(req.ResultArtifactID) != req.ResultArtifactID || len(req.ResultArtifactID) > 256 {
@@ -220,7 +242,7 @@ func WriteToolResultProvenance(ctx context.Context, arts *artifacts.Store, req T
 		ExitCode:          req.ExitCode,
 		SHA256:            verified.SHA256,
 	}
-	if err := ValidateToolResultProvenance(prov); err != nil {
+	if err := validateToolResultProvenance(prov, req.Redactor); err != nil {
 		return nil, zero, err
 	}
 	provJSON, err := json.Marshal(prov)
@@ -356,11 +378,13 @@ func (e *Engine) recordToolResultProvenance(
 		return nil
 	}
 	seen := map[string]bool{}
+	sawArtifactID := false
 	for _, rawID := range artifactIDs {
 		id := strings.TrimSpace(rawID)
 		if id == "" || seen[id] {
 			continue
 		}
+		sawArtifactID = true
 		seen[id] = true
 		rec, err := e.Artifacts.Records.GetArtifact(ctx, id)
 		if err != nil {
@@ -380,6 +404,7 @@ func (e *Engine) recordToolResultProvenance(
 			CanonicalArgs:    canonicalArgs,
 			ExitCode:         exitCode,
 			ResultArtifactID: id,
+			Redactor:         e.effectiveRedactor(),
 		})
 		if err != nil {
 			return err
@@ -389,6 +414,9 @@ func (e *Engine) recordToolResultProvenance(
 			outcome.Trust = ToolResultTrustUntrusted
 		}
 		return nil
+	}
+	if sawArtifactID {
+		return fmt.Errorf("%w: stored result artifact missing", ErrToolResultProvenanceHashMismatch)
 	}
 	return nil
 }
@@ -406,9 +434,36 @@ func (e *Engine) recordManifestToolResultProvenance(ctx context.Context, run *do
 	}
 }
 
+// verifyToolResultProvenanceInvocation verifies the stored ToolInvocation
+// referenced by provenance exists, is terminal and binds the same run, node,
+// tool, exit code and canonical arguments hash.
+func verifyToolResultProvenanceInvocation(ctx context.Context, st *store.Store, prov ToolResultProvenance) error {
+	if st == nil {
+		return fmt.Errorf("%w: store is not configured", ErrEvidenceLinkInvalid)
+	}
+	inv, err := st.GetToolInvocation(ctx, prov.InvocationID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return fmt.Errorf("%w: tool invocation not found", ErrEvidenceLinkInvalid)
+		}
+		return fmt.Errorf("%w: load tool invocation", ErrEvidenceLinkInvalid)
+	}
+	if inv == nil || inv.ID != prov.InvocationID || inv.RunID != prov.RunID ||
+		inv.NodeID != prov.NodeID || inv.ToolName != prov.ToolName || inv.ExitCode != prov.ExitCode {
+		return fmt.Errorf("%w: tool invocation binding mismatch", ErrEvidenceLinkInvalid)
+	}
+	if inv.Status != domain.InvocationDone && inv.Status != domain.InvocationFailed {
+		return fmt.Errorf("%w: tool invocation is not terminal", ErrEvidenceLinkInvalid)
+	}
+	if ToolResultCanonicalArgsHash(inv.ArgsJSON) != prov.CanonicalArgsHash {
+		return fmt.Errorf("%w: tool invocation args hash mismatch", ErrEvidenceLinkInvalid)
+	}
+	return nil
+}
+
 // ToolResultEvidenceLinkRequest binds one stored sealed ATEC target evidence
-// capture and its hashes to an existing finding evidence row together with
-// the tool result provenance metadata. Only IDs and hashes are persisted.
+// capture and its hashes to an existing finding evidence row together with the
+// tool result provenance metadata. Only IDs and hashes are persisted.
 type ToolResultEvidenceLinkRequest struct {
 	EngagementID         string
 	FindingID            string
@@ -453,16 +508,15 @@ func LinkToolResultEvidence(ctx context.Context, svc *evidence.Service, req Tool
 	if err != nil {
 		return zero, err
 	}
-	if err := ValidateToolResultProvenance(req.Provenance); err != nil {
-		return zero, fmt.Errorf("%w: %s", ErrEvidenceLinkInvalid, strings.TrimPrefix(err.Error(), ErrToolResultProvenanceInvalid.Error()+": "))
+	if err := validateToolResultProvenance(req.Provenance, svc.Redactor); err != nil {
+		return zero, fmt.Errorf("%w: invalid provenance metadata", ErrEvidenceLinkInvalid)
 	}
-	if req.ProvenanceArtifactID != "" {
-		if strings.TrimSpace(req.ProvenanceArtifactID) != req.ProvenanceArtifactID {
-			return zero, fmt.Errorf("%w: provenance artifact id is malformed", ErrEvidenceLinkInvalid)
-		}
-		if err := VerifyToolResultProvenance(ctx, svc.Artifacts, req.ProvenanceArtifactID, req.Provenance); err != nil {
-			return zero, fmt.Errorf("%w: provenance artifact verification failed", ErrEvidenceLinkInvalid)
-		}
+	provArtifactID, err := requireTrimmed("provenance_artifact_id", req.ProvenanceArtifactID)
+	if err != nil {
+		return zero, err
+	}
+	if err := VerifyToolResultProvenance(ctx, svc.Artifacts, provArtifactID, req.Provenance); err != nil {
+		return zero, fmt.Errorf("%w: provenance artifact verification failed", ErrEvidenceLinkInvalid)
 	}
 
 	finding, err := svc.Store.GetFinding(ctx, findingID)
@@ -474,6 +528,22 @@ func LinkToolResultEvidence(ctx context.Context, svc *evidence.Service, req Tool
 	}
 	if finding == nil || finding.EngagementID != engID {
 		return zero, fmt.Errorf("%w: finding belongs to another engagement", ErrEvidenceLinkScope)
+	}
+	run, err := svc.Store.GetRun(ctx, req.Provenance.RunID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return zero, fmt.Errorf("%w: run not found", ErrEvidenceLinkScope)
+		}
+		return zero, fmt.Errorf("%w: load run", ErrEvidenceLinkInvalid)
+	}
+	if run == nil || run.EngagementID != engID {
+		return zero, fmt.Errorf("%w: run belongs to another engagement", ErrEvidenceLinkScope)
+	}
+	if finding.RunID != "" && finding.RunID != req.Provenance.RunID {
+		return zero, fmt.Errorf("%w: finding belongs to another run", ErrEvidenceLinkScope)
+	}
+	if err := verifyToolResultProvenanceInvocation(ctx, svc.Store, req.Provenance); err != nil {
+		return zero, err
 	}
 
 	cap, err := svc.Store.GetEvidenceCapture(ctx, captureID)
@@ -494,6 +564,9 @@ func LinkToolResultEvidence(ctx context.Context, svc *evidence.Service, req Tool
 	}
 	if cap.NodeID != "" && cap.NodeID != req.Provenance.NodeID {
 		return zero, fmt.Errorf("%w: evidence capture belongs to another node", ErrEvidenceLinkScope)
+	}
+	if cap.Custody == domain.CustodyPurged || !cap.PurgedAt.IsZero() {
+		return zero, fmt.Errorf("%w: evidence capture is purged or custody-inactive", ErrEvidenceLinkInvalid)
 	}
 	if cap.Class == domain.SecretClassOperator || cap.OriginClass == domain.SecretClassOperator {
 		return zero, fmt.Errorf("%w: operator-class secrets are never linked", ErrEvidenceLinkATECClass)
@@ -554,26 +627,24 @@ func LinkToolResultEvidence(ctx context.Context, svc *evidence.Service, req Tool
 	}
 
 	provenance := map[string]any{
-		"evidence_capture_id": cap.ID,
-		"secret_class":        string(cap.Class),
-		"origin_class":        string(cap.OriginClass),
-		"evidence_kind":       string(cap.Kind),
-		"artifact_id":         cap.ArtifactID,
-		"artifact_sha256":     rec.SHA256,
-		"plaintext_sha256":    cap.PlaintextSHA256,
-		"ciphertext_sha256":   cap.CiphertextSHA256,
-		"size_bytes":          cap.SizeBytes,
-		"run_id":              req.Provenance.RunID,
-		"node_id":             req.Provenance.NodeID,
-		"tool_name":           req.Provenance.ToolName,
-		"invocation_id":       req.Provenance.InvocationID,
-		"canonical_args_hash": req.Provenance.CanonicalArgsHash,
-		"exit_code":           req.Provenance.ExitCode,
-		"tool_result_sha256":  req.Provenance.SHA256,
-		"link_source":         "tool_result_provenance",
-	}
-	if req.ProvenanceArtifactID != "" {
-		provenance["provenance_artifact_id"] = req.ProvenanceArtifactID
+		"evidence_capture_id":    cap.ID,
+		"secret_class":           string(cap.Class),
+		"origin_class":           string(cap.OriginClass),
+		"evidence_kind":          string(cap.Kind),
+		"artifact_id":            cap.ArtifactID,
+		"artifact_sha256":        rec.SHA256,
+		"plaintext_sha256":       cap.PlaintextSHA256,
+		"ciphertext_sha256":      cap.CiphertextSHA256,
+		"size_bytes":             cap.SizeBytes,
+		"run_id":                 req.Provenance.RunID,
+		"node_id":                req.Provenance.NodeID,
+		"tool_name":              req.Provenance.ToolName,
+		"invocation_id":          req.Provenance.InvocationID,
+		"canonical_args_hash":    req.Provenance.CanonicalArgsHash,
+		"exit_code":              req.Provenance.ExitCode,
+		"tool_result_sha256":     req.Provenance.SHA256,
+		"provenance_artifact_id": req.ProvenanceArtifactID,
+		"link_source":            "tool_result_provenance",
 	}
 	provenanceJSON, err := json.Marshal(provenance)
 	if err != nil {
