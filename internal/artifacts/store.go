@@ -327,8 +327,14 @@ func (s *Store) DeleteIfUnreferencedForEvidencePurge(ctx context.Context, id, ca
 	if remaining > 0 {
 		return true, nil
 	}
-	if strings.TrimSpace(rec.SHA256) != "" && captureID != "" {
-		referenced, rerr := s.Records.ArtifactReferencedForEvidencePurge(ctx, rec.SHA256, captureID)
+	if strings.TrimSpace(rec.SHA256) != "" {
+		var referenced bool
+		var rerr error
+		if captureID != "" {
+			referenced, rerr = s.Records.ArtifactReferencedForEvidencePurge(ctx, rec.SHA256, captureID)
+		} else {
+			referenced, rerr = s.Records.ArtifactReferenced(ctx, rec.SHA256)
+		}
 		if rerr != nil || referenced {
 			return true, nil
 		}

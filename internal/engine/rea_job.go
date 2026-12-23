@@ -500,6 +500,7 @@ type reaJobCheckpoint struct {
 
 type reaJobRollback struct {
 	e           *Engine
+	analysisID  string
 	evidenceIDs []string
 	coverageIDs []string
 	artifactID  string
@@ -511,6 +512,13 @@ func (r *reaJobRollback) rollback(parent context.Context) {
 	}
 	ctx, cancel := reaPersistenceContext(parent)
 	defer cancel()
+	// Clear this analysis's own checkpoint/coverage JSON before removing the
+	// transient summary artifact. The checkpoint records EvidenceArtifactID
+	// and is an artifact-bearing JSON registry row; clearing it first avoids
+	// self-blocking the rollback while retention still preserves real refs.
+	if r.analysisID != "" {
+		r.e.clearREAJobOutputs(ctx, r.analysisID)
+	}
 	if r.artifactID != "" && r.e.Artifacts != nil {
 		_, _ = r.e.Artifacts.DeleteIfUnreferenced(ctx, r.artifactID)
 	}
@@ -713,7 +721,7 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 			if cp.Stage == "ready" {
 				return e.finishREAJobCheckpoint(ctx, analysis, p, cp)
 			}
-			stale := &reaJobRollback{e: e, evidenceIDs: cp.CapturedEvidenceIDs, coverageIDs: cp.CoverageItemIDs, artifactID: cp.EvidenceArtifactID}
+			stale := &reaJobRollback{e: e, analysisID: analysis.ID, evidenceIDs: cp.CapturedEvidenceIDs, coverageIDs: cp.CoverageItemIDs, artifactID: cp.EvidenceArtifactID}
 			stale.rollback(ctx)
 			e.clearREAJobOutputs(ctx, analysis.ID)
 			analysis.CoverageJSON = "{}"
@@ -731,7 +739,7 @@ func (e *Engine) handleREAAnalysis(ctx context.Context, payload REAAnalysisPaylo
 		return fmt.Errorf("engine: rea analysis %q has invalid status %q", analysis.ID, analysis.Status)
 	}
 
-	rb := &reaJobRollback{e: e}
+	rb := &reaJobRollback{e: e, analysisID: analysis.ID}
 	fail := func(cause error) error {
 		rb.rollback(ctx)
 		return e.failREAAnalysisWithError(ctx, analysis, p, cause)

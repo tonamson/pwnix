@@ -111,12 +111,8 @@ func (s *Server) updateRetentionSettings(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, resp)
 }
 
-type retentionRunRequest struct {
-	DryRun bool `json:"dry_run"`
-}
-
 func (s *Server) postRetentionRun(w http.ResponseWriter, r *http.Request) {
-	var req retentionRunRequest
+	dryRun := false
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	raw, err := io.ReadAll(r.Body)
 	if err != nil {
@@ -129,9 +125,12 @@ func (s *Server) postRetentionRun(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "bad_request", "request body must be a single JSON object")
 			return
 		}
+		var wire struct {
+			DryRun json.RawMessage `json:"dry_run"`
+		}
 		dec := json.NewDecoder(bytes.NewReader(trimmed))
 		dec.DisallowUnknownFields()
-		if err := dec.Decode(&req); err != nil {
+		if err := dec.Decode(&wire); err != nil {
 			writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
 		}
@@ -140,23 +139,36 @@ func (s *Server) postRetentionRun(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "bad_request", "request body must contain a single JSON object")
 			return
 		}
+		if len(wire.DryRun) > 0 {
+			rawBool := bytes.TrimSpace(wire.DryRun)
+			if bytes.Equal(rawBool, []byte("null")) {
+				writeError(w, http.StatusBadRequest, "bad_request", "dry_run must be a boolean")
+				return
+			}
+			var parsed bool
+			if err := json.Unmarshal(rawBool, &parsed); err != nil {
+				writeError(w, http.StatusBadRequest, "bad_request", "dry_run must be a boolean")
+				return
+			}
+			dryRun = parsed
+		}
 	}
 	if s.deps.RetentionEnqueuer == nil {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "retention enqueuer is not configured")
 		return
 	}
-	jobID, err := s.deps.RetentionEnqueuer.EnqueueRetention(r.Context(), req.DryRun)
+	jobID, err := s.deps.RetentionEnqueuer.EnqueueRetention(r.Context(), dryRun)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "retention enqueue failed")
 		return
 	}
 	s.recordOperatorAuditEvent(r, retention.EventRetentionRunRequested, map[string]any{
 		"job_id":  jobID,
-		"dry_run": req.DryRun,
+		"dry_run": dryRun,
 	}, s.deps.Now().UTC())
 	writeJSON(w, http.StatusAccepted, map[string]any{
 		"job_id":  jobID,
 		"status":  "queued",
-		"dry_run": req.DryRun,
+		"dry_run": dryRun,
 	})
 }

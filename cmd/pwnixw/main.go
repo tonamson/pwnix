@@ -643,13 +643,14 @@ func run() error {
 	_ = patchCurator
 	retentionBackupDir := filepath.Join(cfg.DataDir, "backups")
 	retentionService := &retention.Service{
-		Store:      st,
-		Artifacts:  artStore,
-		DataDir:    cfg.DataDir,
-		LogDir:     cfg.LogDir,
-		BackupDir:  retentionBackupDir,
-		DatasetDir: cfg.DatasetDir,
-		Now:        time.Now,
+		Store:             st,
+		Artifacts:         artStore,
+		DataDir:           cfg.DataDir,
+		LogDir:            cfg.LogDir,
+		BackupDir:         retentionBackupDir,
+		DatasetDir:        cfg.DatasetDir,
+		TrajectoryBlobDir: cfg.TrajectoryBlobDir,
+		Now:               time.Now,
 	}
 	eng := newWorkerEngine(cfg, engine.Config{
 		Store:               st,

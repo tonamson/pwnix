@@ -161,6 +161,11 @@ func TestRetentionRunAPIAuthEnqueueCoalesceValidationAndAudit(t *testing.T) {
 	require.Equal(t, false, second["dry_run"])
 	require.Equal(t, 1, env.st.JobCountByKind(env.ctx, engine.JobKindRetention))
 
+	resp, data = env.do(http.MethodPost, "/api/v1/retention/run", map[string]any{"dry_run": false})
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+	require.Equal(t, jobID, mustJSONBody(t, data)["job_id"])
+	require.Equal(t, 1, env.st.JobCountByKind(env.ctx, engine.JobKindRetention))
+
 	resp, data = env.do(http.MethodPost, "/api/v1/retention/run", map[string]any{"dry_run": true})
 	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
 	dry := mustJSONBody(t, data)
@@ -176,6 +181,8 @@ func TestRetentionRunAPIAuthEnqueueCoalesceValidationAndAudit(t *testing.T) {
 
 	for _, raw := range []string{
 		`{"dry_run":"yes"}`,
+		`{"dry_run":null}`,
+		`{"dry_run":0}`,
 		`{"dry_run":true,"unknown":1}`,
 		`{"dry_run":true}{}`,
 		`null`,

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"time"
@@ -59,7 +60,7 @@ func (s *Store) GetRetentionPolicy(ctx context.Context) (RetentionPolicyRecord, 
 		return RetentionPolicyRecord{}, fmt.Errorf("store: decode retention policy setting: %w", err)
 	}
 	var trailing any
-	if err := dec.Decode(&trailing); err == nil {
+	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return RetentionPolicyRecord{}, errors.New("store: retention policy setting has trailing data")
 	}
 	if err := wire.Validate(); err != nil {
@@ -138,6 +139,7 @@ var artifactReferenceRegistry = []ArtifactReferenceColumn{
 	{Table: "tool_invocations", Column: "stdout_artifact_id"},
 	{Table: "tool_invocations", Column: "stderr_artifact_id"},
 	{Table: "tool_invocations", Column: "args_json", JSON: true},
+	{Table: "tool_invocations", Column: "normalized_argv_json", JSON: true},
 	{Table: "case_items", Column: "artifact_refs_json", JSON: true},
 	{Table: "graph_snapshots", Column: "artifact_id"},
 	{Table: "asset_edges", Column: "evidence_ref"},
@@ -163,6 +165,8 @@ var artifactReferenceRegistry = []ArtifactReferenceColumn{
 	{Table: "evidence", Column: "provenance_json", JSON: true},
 	{Table: "pocs", Column: "script_artifact_id"},
 	{Table: "pocs", Column: "readme_artifact_id"},
+	{Table: "pocs", Column: "args_json", JSON: true},
+	{Table: "pocs", Column: "expected_check_json", JSON: true},
 	{Table: "pocs", Column: "last_run_json", JSON: true},
 	{Table: "attack_steps", Column: "evidence_ref_json", JSON: true},
 	{Table: "cleanup_actions", Column: "result_artifact_id"},
@@ -173,26 +177,46 @@ var artifactReferenceRegistry = []ArtifactReferenceColumn{
 	{Table: "experiments", Column: "result_json", JSON: true},
 	{Table: "experiments", Column: "evidence_ids_json", JSON: true},
 	{Table: "approvals", Column: "proposed_action_json", JSON: true},
+	{Table: "approvals", Column: "blast_radius_json", JSON: true},
+	{Table: "approvals", Column: "cleanup_plan_json", JSON: true},
 	{Table: "checkpoints", Column: "state_json", JSON: true},
 
 	// V3 campaigns and labs.
+	{Table: "campaign_briefs", Column: "brief_json", JSON: true},
+	{Table: "campaign_briefs", Column: "scope_json", JSON: true},
+	{Table: "campaign_briefs", Column: "impact_goals_json", JSON: true},
+	{Table: "campaign_plans", Column: "plan_json", JSON: true},
+	{Table: "campaign_plans", Column: "reason_json", JSON: true},
+	{Table: "campaign_scope_proposals", Column: "delta_json", JSON: true},
+	{Table: "campaign_states", Column: "convergence_json", JSON: true},
+	{Table: "campaign_states", Column: "waiver_json", JSON: true},
+	{Table: "campaign_triggers", Column: "payload_redacted_json", JSON: true},
 	{Table: "campaign_coverage_items", Column: "evidence_refs_json", JSON: true},
+	{Table: "campaign_coverage_items", Column: "metadata_json", JSON: true},
 	{Table: "campaign_labs", Column: "source_artifact_id"},
+	{Table: "campaign_labs", Column: "spec_json", JSON: true},
 	{Table: "campaign_labs", Column: "credentials_refs_json", JSON: true},
 	{Table: "campaign_labs", Column: "runtime_refs_json", JSON: true},
 	{Table: "campaign_labs", Column: "evidence_refs_json", JSON: true},
 
 	// M7 lab services and cloud evidence metadata.
 	{Table: "lab_service_actions", Column: "output_artifact_id"},
+	{Table: "lab_service_actions", Column: "input_json", JSON: true},
 	{Table: "lab_services", Column: "metadata_json", JSON: true},
 	{Table: "lab_services", Column: "cleanup_spec_json", JSON: true},
 
 	// V4 mobile/desktop/game evidence and platform artifacts.
 	{Table: "app_artifacts", Column: "artifact_id"},
 	{Table: "app_artifacts", Column: "metadata_json", JSON: true},
+	{Table: "mobile_devices", Column: "metadata_json", JSON: true},
+	{Table: "platform_targets", Column: "artifact_id"},
+	{Table: "platform_targets", Column: "metadata_json", JSON: true},
 	{Table: "rea_analyses", Column: "artifact_id"},
 	{Table: "rea_analyses", Column: "evidence_artifact_id"},
-	{Table: "platform_targets", Column: "artifact_id"},
+	{Table: "rea_analyses", Column: "request_json", JSON: true},
+	{Table: "rea_analyses", Column: "coverage_json", JSON: true},
+	{Table: "rea_analyses", Column: "evidence_ids_json", JSON: true},
+	{Table: "rea_analyses", Column: "limitations_json", JSON: true},
 	{Table: "mobile_app_authorizations", Column: "artifact_id"},
 	{Table: "mitm_sessions", Column: "app_artifact_id"},
 	{Table: "mitm_sessions", Column: "capture_artifact_id"},
@@ -207,8 +231,13 @@ var artifactReferenceRegistry = []ArtifactReferenceColumn{
 	// V5 crypto evidence/proof rows.
 	{Table: "crypto_proof_runs", Column: "source_ref"},
 	{Table: "crypto_proof_runs", Column: "evidence_refs_json", JSON: true},
+	{Table: "crypto_proof_runs", Column: "result_json", JSON: true},
+	{Table: "crypto_proof_runs", Column: "capability_json", JSON: true},
+	{Table: "crypto_proof_runs", Column: "caps_json", JSON: true},
 	{Table: "crypto_wallet_findings", Column: "artifact_id"},
 	{Table: "crypto_wallet_findings", Column: "source_ref"},
+	{Table: "crypto_wallet_findings", Column: "provenance_json", JSON: true},
+	{Table: "crypto_sweep_plans", Column: "plan_json", JSON: true},
 	{Table: "crypto_asset_transfers", Column: "raw_signed_artifact_id"},
 
 	// U4 reports, exports and PoC packages.
@@ -237,6 +266,19 @@ var artifactReferenceRegistry = []ArtifactReferenceColumn{
 	{Table: "cve_auto_evidence", Column: "artifact_id"},
 	{Table: "cve_auto_evidence", Column: "provenance_json", JSON: true},
 
+	// D1/CVE knowledge distiller and CVE auto research/verification JSON refs.
+	// Distilled documents serialize supplied source artifact IDs/hashes in
+	// sources_json, references_json and the embedded doc_json snapshot; attack
+	// ideas and research runs persist citation/claim artifacts in JSON.
+	{Table: "cve_distill_docs", Column: "sources_json", JSON: true},
+	{Table: "cve_distill_docs", Column: "references_json", JSON: true},
+	{Table: "cve_distill_docs", Column: "doc_json", JSON: true},
+	{Table: "cve_distill_docs", Column: "provenance_json", JSON: true},
+	{Table: "cve_attack_ideas", Column: "citations_json", JSON: true},
+	{Table: "cve_attack_ideas", Column: "provenance_json", JSON: true},
+	{Table: "cve_research_runs", Column: "claims_json", JSON: true},
+	{Table: "cve_research_runs", Column: "evidence_ids_json", JSON: true},
+
 	// U7 trajectory capture, knowledge lake and dataset export metadata.
 	{Table: "llm_calls", Column: "request_artifact_id"},
 	{Table: "llm_calls", Column: "response_artifact_id"},
@@ -244,6 +286,7 @@ var artifactReferenceRegistry = []ArtifactReferenceColumn{
 	{Table: "trajectory_steps", Column: "content_artifact_id"},
 	{Table: "trajectory_steps", Column: "reasoning_artifact_id"},
 	{Table: "knowledge_items", Column: "content_artifact_id"},
+	{Table: "knowledge_items", Column: "provenance_json", JSON: true},
 	{Table: "dataset_exports", Column: "manifest_artifact_id"},
 
 	// U8 finding chains/steps. Notification channels/tokens/deliveries/chains
@@ -258,6 +301,158 @@ var artifactReferenceRegistry = []ArtifactReferenceColumn{
 func ArtifactReferenceRegistry() []ArtifactReferenceColumn {
 	out := make([]ArtifactReferenceColumn, len(artifactReferenceRegistry))
 	copy(out, artifactReferenceRegistry)
+	return out
+}
+
+// retentionKnownNonArtifactJSON explicitly classifies every other *_json
+// column in the present schema as non-artifact-bearing. The schema-audit test
+// enumerates all real *_json columns and fails if a column is neither in the
+// artifact reference registry nor in this explicit known-non-artifact map, so
+// new JSON columns cannot silently bypass retention safety.
+var retentionKnownNonArtifactJSON = map[string]string{
+	"agent_messages.content_json":                    "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"approvals.plan_node_ids_json":                   "approval metadata/scope payload; artifact refs use explicit registry JSON/columns",
+	"assets.attributes_json":                         "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"assets.ports_services_json":                     "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"assets.tech_json":                               "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"assistant_actions.context_json":                 "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"assistant_actions.payload_json":                 "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"assistant_actions.result_json":                  "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"assistant_actions.summary_json":                 "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"assistant_messages.content_json":                "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"assistant_messages.context_json":                "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"assistant_threads.context_json":                 "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"campaign_coverage_items.finding_ids_json":       "campaign metadata/configuration; artifact references have dedicated columns",
+	"capability_registry.detail_json":                "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"case_items.content_json":                        "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"cloud_account_scopes.projects_json":             "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"cloud_account_scopes.regions_json":              "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"cloud_account_scopes.scopes_json":               "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"cloud_accounts.labels_json":                     "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"cloud_accounts.regions_json":                    "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"cloud_credentials.metadata_json":                "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"cloud_resources.tags_json":                      "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"cloud_settings.cloud_rate_limit_json":           "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"cloud_settings.endpoint_allowlist_json":         "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"crypto_asset_transfers.asset_ids_json":          "crypto/REA metadata, policy or comparison payload; artifact references have dedicated columns",
+	"crypto_capabilities.detail_json":                "crypto/REA metadata, policy or comparison payload; artifact references have dedicated columns",
+	"crypto_proof_configs.caps_json":                 "crypto/REA metadata, policy or comparison payload; artifact references have dedicated columns",
+	"crypto_proof_configs.token_allowlist_json":      "crypto/REA metadata, policy or comparison payload; artifact references have dedicated columns",
+	"crypto_sweep_plans.discovered_tokens_json":      "crypto/REA metadata, policy or comparison payload; artifact references have dedicated columns",
+	"crypto_sweep_plans.fee_policy_json":             "crypto/REA metadata, policy or comparison payload; artifact references have dedicated columns",
+	"crypto_sweep_plans.gas_policy_json":             "crypto/REA metadata, policy or comparison payload; artifact references have dedicated columns",
+	"crypto_sweep_plans.token_scope_json":            "crypto/REA metadata, policy or comparison payload; artifact references have dedicated columns",
+	"crypto_tx_evidence.after_balances_json":         "crypto/REA metadata, policy or comparison payload; artifact references have dedicated columns",
+	"crypto_tx_evidence.before_balances_json":        "crypto/REA metadata, policy or comparison payload; artifact references have dedicated columns",
+	"crypto_tx_evidence.receipt_json":                "crypto/REA metadata, policy or comparison payload; artifact references have dedicated columns",
+	"curator_settings.enabled_sources_json":          "validated non-artifact JSON column",
+	"curator_settings.model_routing_json":            "validated non-artifact JSON column",
+	"cve_attack_ideas.applies_when_json":             "validated non-artifact JSON column",
+	"cve_attack_ideas.attack_technique_ids_json":     "validated non-artifact JSON column",
+	"cve_attack_ideas.capec_json":                    "validated non-artifact JSON column",
+	"cve_attack_ideas.cwe_json":                      "validated non-artifact JSON column",
+	"cve_attack_ideas.grep_heuristics_json":          "validated non-artifact JSON column",
+	"cve_attack_ideas.source_code_signals_json":      "validated non-artifact JSON column",
+	"cve_attack_ideas.suggested_probes_json":         "validated non-artifact JSON column",
+	"cve_attack_ideas.target_clues_json":             "validated non-artifact JSON column",
+	"cve_attack_ideas.tools_json":                    "validated non-artifact JSON column",
+	"cve_auto_evidence.warnings_json":                "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"cve_auto_states.warning_codes_json":             "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"cve_distill_docs.capec_json":                    "validated non-artifact JSON column",
+	"cve_distill_docs.constraints_json":              "validated non-artifact JSON column",
+	"cve_distill_docs.cwe_json":                      "validated non-artifact JSON column",
+	"cve_distill_docs.exploitation_methodology_json": "validated non-artifact JSON column",
+	"cve_distill_docs.failure_modes_json":            "validated non-artifact JSON column",
+	"cve_distill_docs.future_target_hypotheses_json": "validated non-artifact JSON column",
+	"cve_distill_docs.preconditions_json":            "validated non-artifact JSON column",
+	"cve_distill_docs.unresolved_gaps_json":          "validated non-artifact JSON column",
+	"cve_distill_runs.cve_ids_json":                  "validated non-artifact JSON column",
+	"cve_research_runs.skill_hashes_json":            "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"cve_research_runs.usage_record_ids_json":        "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"cve_research_runs.warnings_json":                "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"cve_verifications.gate_reasons_json":            "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"cve_verifications.skill_hashes_json":            "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"cve_verifications.usage_record_ids_json":        "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"cve_verifications.verdict_json":                 "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"cve_verifications.warnings_json":                "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"dataset_exports.filter_json":                    "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"engagement_policies.allowed_capabilities_json":  "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"engagement_policies.campaign_rules_json":        "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"engagement_policies.caps_json":                  "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"engagement_policies.lab_profiles_json":          "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"engagement_policies.step_up_classes_json":       "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"events.payload_json":                            "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"evidence_access_log.detail_json":                "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"finding_chains.prerequisites_json":              "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"finding_chains.steps_json":                      "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"findings.affected_asset_ids_json":               "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"findings.attack_technique_ids_json":             "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"findings.cve_ids_json":                          "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"findings.cwe_ids_json":                          "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"graph_snapshots.edges_json":                     "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"graph_snapshots.nodes_json":                     "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"iap_fixtures.seed_json":                         "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"iap_skus.metadata_json":                         "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"impact_proofs.after_json":                       "validated non-artifact JSON column",
+	"impact_proofs.before_json":                      "validated non-artifact JSON column",
+	"impact_proofs.evidence_ids_json":                "validated non-artifact JSON column",
+	"intel_cache.payload_json":                       "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"intel_providers.config_json":                    "validated non-artifact JSON column",
+	"intel_settings.enabled_sources_json":            "validated non-artifact JSON column",
+	"intel_settings.research_allowlist_json":         "validated non-artifact JSON column",
+	"kb_curation_runs.counters_json":                 "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"kb_curation_runs.cursor_json":                   "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"kb_curation_runs.usage_json":                    "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"kb_cursors.cursor_json":                         "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"kb_cves.exploitation_steps_json":                "KB corpus content/metadata; artifact references use dedicated artifact_id columns",
+	"kb_cves.prerequisites_json":                     "KB corpus content/metadata; artifact references use dedicated artifact_id columns",
+	"kb_cves.references_json":                        "KB corpus content/metadata; artifact references use dedicated artifact_id columns",
+	"kb_cves.tags_json":                              "KB corpus content/metadata; artifact references use dedicated artifact_id columns",
+	"kb_detection_rules.provenance_json":             "KB corpus content/metadata; artifact references use dedicated artifact_id columns",
+	"kb_products.cpe_entries_json":                   "KB corpus content/metadata; artifact references use dedicated artifact_id columns",
+	"kb_products.versions_json":                      "KB corpus content/metadata; artifact references use dedicated artifact_id columns",
+	"kb_ttps.playbook_ids_json":                      "KB corpus content/metadata; artifact references use dedicated artifact_id columns",
+	"kb_ttps.provenance_json":                        "KB corpus content/metadata; artifact references use dedicated artifact_id columns",
+	"kb_writeups.extracted_steps_json":               "KB corpus content/metadata; artifact references use dedicated artifact_id columns",
+	"lab_services.limits_json":                       "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"lab_settings.allowed_lab_profiles_json":         "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"lab_settings.enabled_services_json":             "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"llm_calls.sampling_params_json":                 "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"llm_calls.usage_json":                           "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"nodes.input_json":                               "validated non-artifact JSON column",
+	"nodes.output_json":                              "validated non-artifact JSON column",
+	"notification_channels.chat_ids_json":            "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"notification_channels.engagement_filter_json":   "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"notification_channels.notify_on_json":           "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"playbook_runs.params_json":                      "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"playbooks.provenance_json":                      "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"playbooks.spec_json":                            "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"provider_profiles.models_json":                  "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"provider_profiles.price_table_json":             "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"rea_providers.capabilities_json":                "crypto/REA metadata, policy or comparison payload; artifact references have dedicated columns",
+	"rea_providers.license_json":                     "crypto/REA metadata, policy or comparison payload; artifact references have dedicated columns",
+	"rtnet_segment_policies.policy_json":             "validated non-artifact JSON column",
+	"segments.attributes_json":                       "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"services.tls_json":                              "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"source_routes.metadata_json":                    "U5 source index metadata; artifact references use dedicated artifact_id columns",
+	"source_sinks.metadata_json":                     "U5 source index metadata; artifact references use dedicated artifact_id columns",
+	"source_symbols.metadata_json":                   "U5 source index metadata; artifact references use dedicated artifact_id columns",
+	"supervisor_messages.content_json":               "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"tool_invocations.rate_limit_snapshot_json":      "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"tool_invocations.scope_check_json":              "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"tool_profiles.capabilities_json":                "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"tool_profiles.requirements_json":                "validated domain JSON without artifact ownership references (artifact refs use explicit columns/registry JSON)",
+	"trajectories.reward_json":                       "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"trajectory_rewards.details_json":                "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+}
+
+// KnownNonArtifactJSON returns a copy of the explicit non-artifact JSON column
+// classification used by the retention schema audit.
+func KnownNonArtifactJSON() map[string]string {
+	out := make(map[string]string, len(retentionKnownNonArtifactJSON))
+	for k, v := range retentionKnownNonArtifactJSON {
+		out[k] = v
+	}
 	return out
 }
 

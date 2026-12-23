@@ -485,6 +485,86 @@ func TestArtifactReferencedByRealTablesPreserved(t *testing.T) {
 				require.NoError(t, err)
 			},
 		},
+		{
+			name: "approvals_proposed_action_json", table: "approvals",
+			seed: func(id string) {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO approvals (id, proposed_action_json, requested_at, expires_at) VALUES ('apr-ref',?,?,?)`, `{"artifact_id":"`+id+`"}`, ts, ts)
+				require.NoError(t, err)
+			},
+			clean: func() {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `DELETE FROM approvals WHERE id='apr-ref'`)
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "campaign_labs_spec_json", table: "campaign_labs",
+			seed: func(id string) {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO campaign_labs (id, engagement_id, status, spec_json, created_at, updated_at) VALUES ('cl-ref','eng-ret','planned',?,?,?)`, `{"source_artifact_id":"`+id+`"}`, ts, ts)
+				require.NoError(t, err)
+			},
+			clean: func() {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `DELETE FROM campaign_labs WHERE id='cl-ref'`)
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "lab_service_actions_input_json", table: "lab_service_actions",
+			seed: func(id string) {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO lab_services (id, engagement_id, service_name, image_ref, status, created_at, updated_at) VALUES ('ls-ref','eng-ret','lab','image','running',?,?)`, ts, ts)
+				require.NoError(t, err)
+				_, err = fx.st.DB().ExecContext(fx.ctx, `INSERT INTO lab_service_actions (id, service_id, engagement_id, action, status, input_json, created_at) VALUES ('lsa-ref','ls-ref','eng-ret','step','pending',?,?)`, `{"artifact_id":"`+id+`"}`, ts)
+				require.NoError(t, err)
+			},
+			clean: func() {
+				_, _ = fx.st.DB().ExecContext(fx.ctx, `DELETE FROM lab_services WHERE id='ls-ref'`)
+			},
+		},
+		{
+			name: "sessions_metadata_json", table: "sessions",
+			seed: func(id string) {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO sessions (id, engagement_id, provider, kind, status, image_ref, metadata_json, created_at, updated_at) VALUES ('sess-json-ref','eng-ret','dind','shell','running','img',?,?,?)`, `{"artifact_id":"`+id+`"}`, ts, ts)
+				require.NoError(t, err)
+			},
+			clean: func() {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `DELETE FROM sessions WHERE id='sess-json-ref'`)
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "finding_chains_verification_record_json", table: "finding_chains",
+			seed: func(id string) {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO finding_chains (id, engagement_id, run_id, title, verification_record_json, created_at, updated_at) VALUES ('chain-json-ref','eng-ret','run-ret','t',?,?,?)`, `{"artifact_id":"`+id+`"}`, ts, ts)
+				require.NoError(t, err)
+			},
+			clean: func() {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `DELETE FROM finding_chains WHERE id='chain-json-ref'`)
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "source_findings_provenance_json", table: "source_findings",
+			seed: func(id string) {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO source_assets (id, engagement_id, kind, created_at, updated_at) VALUES ('sa-json-ref','eng-ret','archive',?,?)`, ts, ts)
+				require.NoError(t, err)
+				_, err = fx.st.DB().ExecContext(fx.ctx, `INSERT INTO source_findings (id, source_asset_id, kind, title, provenance_json, created_at, updated_at) VALUES ('sf-json-ref','sa-json-ref','sast','f',?,?,?)`, `{"artifact_id":"`+id+`"}`, ts, ts)
+				require.NoError(t, err)
+			},
+			clean: func() {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `DELETE FROM source_assets WHERE id='sa-json-ref'`)
+				require.NoError(t, err)
+			},
+		},
+		{
+			name: "fuzz_campaigns_coverage_json", table: "fuzz_campaigns",
+			seed: func(id string) {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO fuzz_campaigns (id, engagement_id, engine, coverage_json, created_at, updated_at) VALUES ('fz-json-ref','eng-ret','libfuzzer',?,?,?)`, `{"artifact_id":"`+id+`"}`, ts, ts)
+				require.NoError(t, err)
+			},
+			clean: func() {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `DELETE FROM fuzz_campaigns WHERE id='fz-json-ref'`)
+				require.NoError(t, err)
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -978,4 +1058,150 @@ func TestRetentionReportJSONHasNoPathsOrSecrets(t *testing.T) {
 	require.NotContains(t, events[0].PayloadJSON, secret)
 	require.NotContains(t, events[0].PayloadJSON, fx.dir)
 	require.NotContains(t, strings.ToLower(events[0].PayloadJSON), "path")
+}
+
+func TestRetentionDistillAndResearchJSONRefsPreserved(t *testing.T) {
+	fx := newRetentionFixture(t)
+	old := fx.now.AddDate(0, 0, -60)
+	ts := formatRetentionTime(old)
+	policy := policyOnly(func(p *domain.RetentionPolicy) { p.ArtifactsOrphanDays = 30 })
+	_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO kb_cves (id, cve_id, title, status, created_at, updated_at) VALUES ('kb-json-ref','CVE-2026-8101','json refs','ready',?,?)`, ts, ts)
+	require.NoError(t, err)
+
+	type jsonRefCase struct {
+		name  string
+		seed  func(artifactID string)
+		clean func()
+	}
+	cases := []jsonRefCase{
+		{
+			name: "cve_distill_docs.sources_json",
+			seed: func(id string) {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO cve_distill_docs (id, cve_id, sources_json) VALUES ('kdoc_ref','CVE-2026-8101',?)`, `[{"artifact_id":"`+id+`","sha256":"`+strings.Repeat("c", 64)+`"}]`)
+				require.NoError(t, err)
+			},
+			clean: func() { _, _ = fx.st.DB().ExecContext(fx.ctx, `DELETE FROM cve_distill_docs WHERE id='kdoc_ref'`) },
+		},
+		{
+			name: "cve_distill_docs.references_json",
+			seed: func(id string) {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO cve_distill_docs (id, cve_id, references_json) VALUES ('kdoc_ref','CVE-2026-8101',?)`, `[{"url":"https://example.test/advisory","artifact_id":"`+id+`"}]`)
+				require.NoError(t, err)
+			},
+			clean: func() { _, _ = fx.st.DB().ExecContext(fx.ctx, `DELETE FROM cve_distill_docs WHERE id='kdoc_ref'`) },
+		},
+		{
+			name: "cve_distill_docs.doc_json",
+			seed: func(id string) {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO cve_distill_docs (id, cve_id, doc_json) VALUES ('kdoc_ref','CVE-2026-8101',?)`, `{"schema_version":"1","references":[{"artifact_id":"`+id+`"}],"attack_ideas":[{"citations":[{"artifact_id":"`+id+`"}]}]}`)
+				require.NoError(t, err)
+			},
+			clean: func() { _, _ = fx.st.DB().ExecContext(fx.ctx, `DELETE FROM cve_distill_docs WHERE id='kdoc_ref'`) },
+		},
+		{
+			name: "cve_distill_docs.provenance_json",
+			seed: func(id string) {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO cve_distill_docs (id, cve_id, provenance_json) VALUES ('kdoc_ref','CVE-2026-8101',?)`, `{"source":{"artifact_id":"`+id+`"}}`)
+				require.NoError(t, err)
+			},
+			clean: func() { _, _ = fx.st.DB().ExecContext(fx.ctx, `DELETE FROM cve_distill_docs WHERE id='kdoc_ref'`) },
+		},
+		{
+			name: "cve_attack_ideas.citations_json",
+			seed: func(id string) {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO cve_distill_docs (id, cve_id) VALUES ('kdoc_idea_ref','CVE-2026-8101')`)
+				require.NoError(t, err)
+				_, err = fx.st.DB().ExecContext(fx.ctx, `INSERT INTO cve_attack_ideas (id, doc_id, cve_id, title, pattern_type, citations_json) VALUES ('idea_ref','kdoc_idea_ref','CVE-2026-8101','idea','root_cause',?)`, `[{"title":"t","url":"https://example.test/a","artifact_id":"`+id+`","sha256":"`+strings.Repeat("d", 64)+`"}]`)
+				require.NoError(t, err)
+			},
+			clean: func() { _, _ = fx.st.DB().ExecContext(fx.ctx, `DELETE FROM cve_distill_docs WHERE id='kdoc_idea_ref'`) },
+		},
+		{
+			name: "cve_attack_ideas.provenance_json",
+			seed: func(id string) {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO cve_distill_docs (id, cve_id) VALUES ('kdoc_idea_ref','CVE-2026-8101')`)
+				require.NoError(t, err)
+				_, err = fx.st.DB().ExecContext(fx.ctx, `INSERT INTO cve_attack_ideas (id, doc_id, cve_id, title, pattern_type, provenance_json) VALUES ('idea_ref','kdoc_idea_ref','CVE-2026-8101','idea','root_cause',?)`, `{"idea_id":"idea_ref","artifact_id":"`+id+`"}`)
+				require.NoError(t, err)
+			},
+			clean: func() { _, _ = fx.st.DB().ExecContext(fx.ctx, `DELETE FROM cve_distill_docs WHERE id='kdoc_idea_ref'`) },
+		},
+		{
+			name: "cve_research_runs.claims_json",
+			seed: func(id string) {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO cve_research_runs (id, cve_id, trigger, claims_json, created_at, updated_at) VALUES ('cres_ref','CVE-2026-8101','manual',?,?,?)`, `[{"claim_id":"clm_1","evidence_ids":["ev_1"],"citations":[{"title":"t","url":"https://example.test/a","artifact_id":"`+id+`","sha256":"`+strings.Repeat("e", 64)+`"}]}]`, ts, ts)
+				require.NoError(t, err)
+			},
+			clean: func() { _, _ = fx.st.DB().ExecContext(fx.ctx, `DELETE FROM cve_research_runs WHERE id='cres_ref'`) },
+		},
+		{
+			name: "cve_research_runs.evidence_ids_json",
+			seed: func(id string) {
+				_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO cve_research_runs (id, cve_id, trigger, evidence_ids_json, created_at, updated_at) VALUES ('cres_ref','CVE-2026-8101','manual',?,?,?)`, `["`+id+`"]`, ts, ts)
+				require.NoError(t, err)
+			},
+			clean: func() { _, _ = fx.st.DB().ExecContext(fx.ctx, `DELETE FROM cve_research_runs WHERE id='cres_ref'`) },
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			artID := "art-json-" + strings.ReplaceAll(tc.name, ".", "-")
+			data := []byte("content-" + tc.name)
+			fx.seedArtifact(artID, data, old)
+			artPath := filepath.Join(fx.artifactsDir, shaHex(data))
+			tc.seed(artID)
+			repo, err := fx.svc.Run(fx.ctx, policy, false)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, repo.SkippedReferenced, 1, "JSON reference must be seen by retention")
+			_, err = fx.st.GetArtifact(fx.ctx, artID)
+			require.NoError(t, err, "JSON reference must preserve artifact row")
+			_, statErr := os.Stat(artPath)
+			require.NoError(t, statErr, "JSON reference must preserve artifact file")
+			tc.clean()
+			repo, err = fx.svc.Run(fx.ctx, policy, false)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, repo.ArtifactsRowsDeleted, 1)
+			_, err = fx.st.GetArtifact(fx.ctx, artID)
+			require.ErrorIs(t, err, store.ErrNotFound)
+			_, statErr = os.Stat(artPath)
+			require.True(t, os.IsNotExist(statErr))
+		})
+	}
+}
+
+func TestU7ConfiguredTrajectoryBlobDirScan(t *testing.T) {
+	fx := newRetentionFixture(t)
+	customBlobRoot := filepath.Join(fx.dir, "custom-trajectory-blobs")
+	objectsDir := filepath.Join(customBlobRoot, "objects")
+	require.NoError(t, os.MkdirAll(objectsDir, 0o700))
+	fx.svc.TrajectoryBlobDir = customBlobRoot
+	old := fx.now.AddDate(0, 0, -60)
+	recent := fx.now.AddDate(0, 0, -1)
+	ts := formatRetentionTime(old)
+	writeObj := func(data []byte, mtime time.Time) string {
+		name := shaHex(data)
+		writeFixtureFile(t, filepath.Join(objectsDir, name), data, mtime, 0o600)
+		return name
+	}
+	referenced := writeObj([]byte("custom-referenced-blob"), old)
+	orphan := writeObj([]byte("custom-orphan-blob"), old)
+	fresh := writeObj([]byte("custom-fresh-blob"), recent)
+	_, err := fx.st.DB().ExecContext(fx.ctx, `INSERT INTO llm_calls (id, kind, request_artifact_id, created_at) VALUES ('llm-custom-blob','chat',?,?)`, referenced, ts)
+	require.NoError(t, err)
+	policy := policyOnly(func(p *domain.RetentionPolicy) { p.ArtifactsOrphanDays = 30 })
+	plan, err := fx.svc.Plan(fx.ctx, policy)
+	require.NoError(t, err)
+	require.Equal(t, 1, plan.DatasetBlobFilesDeleted)
+	require.Equal(t, int64(len("custom-orphan-blob")), plan.DatasetBlobBytesDeleted)
+	require.GreaterOrEqual(t, plan.SkippedReferenced, 1)
+	apply, err := fx.svc.Run(fx.ctx, policy, false)
+	require.NoError(t, err)
+	require.Equal(t, plan.DatasetBlobFilesDeleted, apply.DatasetBlobFilesDeleted)
+	require.Equal(t, plan.DatasetBlobBytesDeleted, apply.DatasetBlobBytesDeleted)
+	_, statErr := os.Stat(filepath.Join(objectsDir, referenced))
+	require.NoError(t, statErr, "referenced custom trajectory blob must be preserved")
+	_, statErr = os.Stat(filepath.Join(objectsDir, orphan))
+	require.True(t, os.IsNotExist(statErr), "unreferenced old custom trajectory blob must be pruned")
+	_, statErr = os.Stat(filepath.Join(objectsDir, fresh))
+	require.NoError(t, statErr, "recent custom trajectory blob must be preserved")
 }

@@ -46,13 +46,14 @@ type Report struct {
 // the store, content-addressed artifacts, U7 encrypted blob roots, backup
 // archives and rotated logs.
 type Service struct {
-	Store      *store.Store
-	Artifacts  *artifacts.Store
-	DataDir    string
-	LogDir     string
-	BackupDir  string
-	DatasetDir string
-	Now        func() time.Time
+	Store             *store.Store
+	Artifacts         *artifacts.Store
+	DataDir           string
+	LogDir            string
+	BackupDir         string
+	DatasetDir        string
+	TrajectoryBlobDir string
+	Now               func() time.Time
 	// MaxCandidates bounds each cleanup category per run (default 1000).
 	MaxCandidates int
 }
@@ -106,9 +107,9 @@ func (s *Service) maxCandidates() int {
 	return defaultMaxCandidates
 }
 
-func (s *Service) effectiveDirs() (dataDir, logDir, backupDir, datasetDir string) {
+func (s *Service) effectiveDirs() (dataDir, logDir, backupDir, datasetDir, trajectoryBlobDir string) {
 	if s == nil {
-		return "", "", "", ""
+		return "", "", "", "", ""
 	}
 	clean := func(v string) string {
 		v = strings.TrimSpace(v)
@@ -124,6 +125,7 @@ func (s *Service) effectiveDirs() (dataDir, logDir, backupDir, datasetDir string
 	logDir = clean(s.LogDir)
 	backupDir = clean(s.BackupDir)
 	datasetDir = clean(s.DatasetDir)
+	trajectoryBlobDir = clean(s.TrajectoryBlobDir)
 	if dataDir != "" {
 		if logDir == "" {
 			logDir = filepath.Join(dataDir, "logs")
@@ -134,8 +136,11 @@ func (s *Service) effectiveDirs() (dataDir, logDir, backupDir, datasetDir string
 		if datasetDir == "" {
 			datasetDir = filepath.Join(dataDir, "datasets")
 		}
+		if trajectoryBlobDir == "" {
+			trajectoryBlobDir = filepath.Join(dataDir, "blobs")
+		}
 	}
-	return dataDir, logDir, backupDir, datasetDir
+	return dataDir, logDir, backupDir, datasetDir, trajectoryBlobDir
 }
 
 // Plan computes the exact retention actions without mutating the store,
@@ -168,7 +173,7 @@ func (s *Service) Run(ctx context.Context, policy domain.RetentionPolicy, dryRun
 		now = time.Now().UTC()
 	}
 	report := Report{DryRun: dryRun, StartedAt: started.UTC()}
-	dataDir, logDir, backupDir, datasetDir := s.effectiveDirs()
+	dataDir, logDir, backupDir, datasetDir, trajectoryBlobDir := s.effectiveDirs()
 
 	// All database mutations happen on one connection/transaction so the
 	// dry-run rollback leaves zero mutations while computing identical counts.
@@ -458,7 +463,9 @@ func (s *Service) Run(ctx context.Context, policy domain.RetentionPolicy, dryRun
 		if datasetDir != "" {
 			addRoot(filepath.Join(datasetDir, "objects"))
 		}
-		if dataDir != "" {
+		if trajectoryBlobDir != "" {
+			addRoot(filepath.Join(trajectoryBlobDir, "objects"))
+		} else if dataDir != "" {
 			addRoot(filepath.Join(dataDir, "blobs", "objects"))
 		}
 		sort.Strings(roots)

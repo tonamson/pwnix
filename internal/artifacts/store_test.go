@@ -269,3 +269,34 @@ func TestSanitizeSnippet(t *testing.T) {
 		})
 	}
 }
+
+func TestDeleteIfUnreferencedForEvidencePurgeEmptyCaptureChecksContentHashRegistry(t *testing.T) {
+	ctx := context.Background()
+	records := newRecordsStore(t)
+	dir := filepath.Join(t.TempDir(), "artifacts")
+	s := &artifacts.Store{Records: records, Dir: dir}
+	rec, err := s.Put(ctx, "run-1", "test", domain.ArtifactGenerated, "text/plain", []byte("hash-referenced-file"))
+	require.NoError(t, err)
+	_, err = records.DB().ExecContext(ctx, `INSERT INTO llm_calls (id, kind, request_artifact_id, created_at)
+		VALUES ('llm-hash-ref','chat',?,'2026-12-20T00:00:00.000000000Z')`, rec.SHA256)
+	require.NoError(t, err)
+
+	deleted, err := s.DeleteIfUnreferencedForEvidencePurge(ctx, rec.ID, "")
+	require.NoError(t, err)
+	require.True(t, deleted)
+	_, err = records.GetArtifact(ctx, rec.ID)
+	require.ErrorIs(t, err, store.ErrNotFound)
+	_, statErr := os.Stat(rec.Path)
+	require.NoError(t, statErr, "empty captureID purge path must preserve file referenced by content-hash registry entry")
+
+	// Without the external content-hash reference, the same path removes the file.
+	_, err = records.DB().ExecContext(ctx, `DELETE FROM llm_calls WHERE id='llm-hash-ref'`)
+	require.NoError(t, err)
+	rec2, err := s.Put(ctx, "run-1", "test", domain.ArtifactGenerated, "text/plain", []byte("unreferenced-file"))
+	require.NoError(t, err)
+	deleted, err = s.DeleteIfUnreferencedForEvidencePurge(ctx, rec2.ID, "")
+	require.NoError(t, err)
+	require.True(t, deleted)
+	_, statErr = os.Stat(rec2.Path)
+	require.True(t, os.IsNotExist(statErr))
+}

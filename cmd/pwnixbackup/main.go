@@ -640,12 +640,13 @@ func runDrill(args []string, getenv func(string) string, stdin io.Reader, jsonMo
 }
 
 type retentionFlags struct {
-	dataDir    string
-	backupDir  string
-	logDir     string
-	datasetDir string
-	dryRun     bool
-	apply      bool
+	dataDir           string
+	backupDir         string
+	logDir            string
+	datasetDir        string
+	trajectoryBlobDir string
+	dryRun            bool
+	apply             bool
 }
 
 func newRetentionFlags() (*flag.FlagSet, *retentionFlags) {
@@ -655,10 +656,11 @@ func newRetentionFlags() (*flag.FlagSet, *retentionFlags) {
 	fs.StringVar(&rf.backupDir, "backup-dir", "", "backup archive directory (default <data-dir>/backups)")
 	fs.StringVar(&rf.logDir, "log-dir", "", "log directory (default <data-dir>/logs)")
 	fs.StringVar(&rf.datasetDir, "dataset-dir", "", "dataset/blob root (default <data-dir>/datasets)")
+	fs.StringVar(&rf.trajectoryBlobDir, "trajectory-blob-dir", "", "trajectory encrypted blob root (default PWNIX_TRAJECTORY_BLOB_DIR or <data-dir>/blobs)")
 	fs.BoolVar(&rf.dryRun, "dry-run", false, "plan only without mutating store/files/events (default)")
 	fs.BoolVar(&rf.apply, "apply", false, "apply retention cleanup and append retention_completed event")
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: rtbackup retention --data-dir DIR [--dry-run | --apply] [--backup-dir DIR] [--log-dir DIR] [--dataset-dir DIR] [--json]\n\nRuns the stored U6 retention policy (defaults when absent). Dry-run is the default and makes no changes.\n\nFlags:\n")
+		fmt.Fprintf(fs.Output(), "Usage: rtbackup retention --data-dir DIR [--dry-run | --apply] [--backup-dir DIR] [--log-dir DIR] [--dataset-dir DIR] [--trajectory-blob-dir DIR] [--json]\n\nRuns the stored U6 retention policy (defaults when absent). Dry-run is the default and makes no changes.\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 	return fs, rf
@@ -708,6 +710,18 @@ func runRetention(args []string, getenv func(string) string, jsonMode bool, stdo
 	if err != nil {
 		return emitError(jsonMode, "retention", exitUsage, err.Error(), nil, stdout, stderr)
 	}
+	trajectoryBlobDefault := filepath.Join(dataDir, "blobs")
+	if envDir := strings.TrimSpace(getenv("PWNIX_TRAJECTORY_BLOB_DIR")); envDir != "" {
+		absEnv, envErr := filepath.Abs(envDir)
+		if envErr != nil {
+			return emitError(jsonMode, "retention", exitUsage, "resolve PWNIX_TRAJECTORY_BLOB_DIR failed", nil, stdout, stderr)
+		}
+		trajectoryBlobDefault = absEnv
+	}
+	trajectoryBlobDir, err := resolveFlagDir(rf.trajectoryBlobDir, trajectoryBlobDefault)
+	if err != nil {
+		return emitError(jsonMode, "retention", exitUsage, err.Error(), nil, stdout, stderr)
+	}
 	ctx := context.Background()
 	st, err := store.Open(ctx, filepath.Join(dataDir, "rt.db"))
 	if err != nil {
@@ -722,7 +736,8 @@ func runRetention(args []string, getenv func(string) string, jsonMode bool, stdo
 	svc := &retention.Service{
 		Store: st, Artifacts: artStore,
 		DataDir: dataDir, LogDir: logDir, BackupDir: backupDir, DatasetDir: datasetDir,
-		Now: time.Now,
+		TrajectoryBlobDir: trajectoryBlobDir,
+		Now:               time.Now,
 	}
 	report, err := svc.Run(ctx, policy, dryRun)
 	if err != nil {
