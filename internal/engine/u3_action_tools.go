@@ -1021,6 +1021,7 @@ func u3PrepareSessionAction(ctx context.Context, e *Engine, engagementID, runID,
 		return nil, errors.New("engine: credential_ref requires a service session")
 	}
 	inputJSON := "{}"
+	artifactSHA := ""
 	switch args.Op {
 	case SessionOpExec:
 		if len(bytes.TrimSpace(args.Input)) == 0 {
@@ -1031,10 +1032,21 @@ func u3PrepareSessionAction(ctx context.Context, e *Engine, engagementID, runID,
 		}
 		inputJSON = string(args.Input)
 	case SessionOpFileUpload:
-		if _, _, err := u3VerifyArtifactForEngagement(ctx, e, sess.EngagementID, args.ArtifactID, false); err != nil {
+		data, rec, err := u3VerifyArtifactForEngagement(ctx, e, sess.EngagementID, args.ArtifactID, true)
+		if err != nil {
 			return nil, err
 		}
-		b, _ := json.Marshal(map[string]any{"path": args.Path, "artifact_id": args.ArtifactID})
+		sum := sha256.Sum256(data)
+		sha := hex.EncodeToString(sum[:])
+		if rec == nil || strings.TrimSpace(rec.SHA256) == "" || !strings.EqualFold(rec.SHA256, sha) {
+			return nil, fmt.Errorf("engine: artifact %q content hash verification failed", args.ArtifactID)
+		}
+		artifactSHA = sha
+		b, _ := json.Marshal(map[string]any{
+			"path":            args.Path,
+			"artifact_id":     args.ArtifactID,
+			"artifact_sha256": sha,
+		})
 		inputJSON = string(b)
 	case SessionOpFileDownload:
 		if e.Artifacts == nil || e.Artifacts.Records == nil {
@@ -1061,6 +1073,9 @@ func u3PrepareSessionAction(ctx context.Context, e *Engine, engagementID, runID,
 		"input":          inputValue,
 		"path":           args.Path,
 		"artifact_id":    args.ArtifactID,
+	}
+	if artifactSHA != "" {
+		payloadMap["artifact_sha256"] = artifactSHA
 	}
 	raw, err := json.Marshal(payloadMap)
 	if err != nil {
@@ -1477,9 +1492,8 @@ func executeU3SessionAction(ctx context.Context, req InternalToolRequest) (Inter
 	consumeRef := "session_action:" + actionID
 	consumeApproval := func() error {
 		if _, cerr := svc.Consume(ctx, grant.ApprovalID, grant.ApprovalHash, "service", consumeRef); cerr != nil {
-			// Manager.Action in the queued job may win the consume race using
-			// the same approval/ref; treat that single service-side consume as
-			// success and keep all other consume errors fail-closed.
+			// Tolerate only an already-consumed exact approval/ref (one
+			// successful service consume); keep all other errors fail-closed.
 			if approval, aerr := e.Store.GetApproval(ctx, grant.ApprovalID); aerr == nil && approval != nil &&
 				!approval.ConsumedAt.IsZero() && approval.ConsumedRef == consumeRef &&
 				approval.InvocationHash == grant.ApprovalHash {
@@ -1525,27 +1539,18 @@ func executeU3SessionAction(ctx context.Context, req InternalToolRequest) (Inter
 			// directly and accept only the base payload fields.
 		}
 	}
-	if !managerActionCharged {
-		// Lifecycle/generic jobs do not consume or validate the tool approval
-		// themselves: consume it before enqueue so a queued side effect is
-		// always backed by a single-use approval.
-		if err := consumeApproval(); err != nil {
-			return InternalToolResult{}, err
-		}
+	// Consume the single-use approval after all validation and cap checks but
+	// before enqueueing. A consume failure must never leave an executable
+	// queued job behind (Manager.Action would otherwise run with
+	// ActionCapsReserved=true and skip its own reservation).
+	if err := consumeApproval(); err != nil {
+		return InternalToolResult{}, err
 	}
 	jobID, err := e.EnqueueSessionOp(ctx, opPayload)
 	if err != nil {
 		_ = e.Store.UpdateSessionAction(context.WithoutCancel(ctx), act.ID, domain.SessionActionFailed, "", "failed to enqueue session op")
 		releaseLocalActionCap()
 		return InternalToolResult{}, fmt.Errorf("session_action: enqueue session op: %w", err)
-	}
-	if managerActionCharged {
-		// Enqueue first so an enqueue failure leaves the approval unconsumed;
-		// Manager.Action validates/consumes the same approval row/hash/ref in
-		// the job if this consume does not win the race.
-		if err := consumeApproval(); err != nil {
-			return InternalToolResult{}, err
-		}
 	}
 	result := u3QueuedActionResult{
 		Trust:     ToolResultTrustUntrusted,

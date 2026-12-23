@@ -2,11 +2,13 @@ package engine
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -1298,6 +1300,201 @@ func TestU3ActionToolsArtifactEngagementFailClosedAndServiceUploadRefOnly(t *tes
 	require.NoError(t, err)
 	require.NotContains(t, string(rawEvents), sentinel)
 	require.NoError(t, fx.st.VerifyEventChain(fx.h.ctx))
+}
+
+func u3DecodeApprovalProposal(t *testing.T, raw string) string {
+	t.Helper()
+	var encoded string
+	if err := json.Unmarshal([]byte(raw), &encoded); err == nil {
+		if decoded, derr := base64.StdEncoding.DecodeString(encoded); derr == nil {
+			return string(decoded)
+		}
+	}
+	return raw
+}
+
+func TestU3ActionToolsGenericFileUploadArtifactHashTamperAndNear64K(t *testing.T) {
+	// Tamper after approval request but before approved execution fails at
+	// prepare/approval validation; approval stays unconsumed and no action/job
+	// or upload side effect occurs.
+	fx := newU3ActionToolFixture(t, `{"max_actions":100}`)
+	run, node := newInternalRunNode(fx.h, agents.RoleExploit)
+	sess := fx.seedGenericRunningSession(t, run.ID, node.ID)
+	art, err := fx.artifacts.Put(fx.h.ctx, run.ID, "generic-upload", domain.ArtifactUntrusted, "text/plain", []byte("original-generic-content"))
+	require.NoError(t, err)
+	args := fmt.Sprintf(`{"engagement_id":%q,"session_id":%q,"op":"file_upload","path":"notes/generic.txt","artifact_id":%q}`, testEngagementID, sess.ID, art.ID)
+	call := internalToolCall(ToolSessionAction, args)
+	outcome, err := fx.eng.executeToolCall(fx.h.ctx, run, node, call, "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusNeedsApproval, outcome.Status, outcome.Error)
+	apr, err := fx.st.GetApproval(fx.h.ctx, outcome.ApprovalID)
+	require.NoError(t, err)
+	proposal := u3DecodeApprovalProposal(t, apr.ProposedActionJSON)
+	require.Contains(t, proposal, art.SHA256, "generic approval payload must bind artifact_sha256")
+	_, err = fx.approvals.Decide(fx.h.ctx, outcome.ApprovalID, domain.ApprovalApproved, "ok")
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(art.Path, []byte("TAMPERED-CONTENT"), 0o600))
+	tampered, err := fx.eng.executeApprovedToolCall(fx.h.ctx, run, node, call, outcome.ApprovalID)
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusFailed, tampered.Status, tampered.Output)
+	require.Contains(t, strings.ToLower(tampered.Error), "hash")
+	apr, err = fx.st.GetApproval(fx.h.ctx, outcome.ApprovalID)
+	require.NoError(t, err)
+	require.True(t, apr.ConsumedAt.IsZero(), "tamper failure must not consume approval")
+	actions, err := fx.st.ListSessionActionsBySession(fx.h.ctx, sess.ID)
+	require.NoError(t, err)
+	require.Empty(t, actions, "tamper failure must not create action rows")
+	jobs, err := fx.st.ListActiveJobsByKind(fx.h.ctx, JobKindSessionOp)
+	require.NoError(t, err)
+	require.Empty(t, jobs, "tamper failure must not queue a job")
+	require.Empty(t, fx.rt.snapshotUploads())
+
+	// Tamper after approval/queueing but before worker execution fails closed
+	// before upload.
+	fx2 := newU3ActionToolFixture(t, `{"max_actions":100}`)
+	run2, node2 := newInternalRunNode(fx2.h, agents.RoleExploit)
+	sess2 := fx2.seedGenericRunningSession(t, run2.ID, node2.ID)
+	art2, err := fx2.artifacts.Put(fx2.h.ctx, run2.ID, "generic-upload-2", domain.ArtifactUntrusted, "text/plain", []byte("original-generic-content-2"))
+	require.NoError(t, err)
+	args2 := fmt.Sprintf(`{"engagement_id":%q,"session_id":%q,"op":"file_upload","path":"notes/generic2.txt","artifact_id":%q}`, testEngagementID, sess2.ID, art2.ID)
+	_, res := fx2.requestAndApprove(t, run2, node2, ToolSessionAction, args2)
+	require.Equal(t, agents.ToolStatusDone, res.Status, res.Error)
+	var queued u3QueuedActionResult
+	require.NoError(t, json.Unmarshal([]byte(res.Output), &queued))
+	require.Equal(t, SessionOpFileUpload, queued.Op)
+	require.NoError(t, os.WriteFile(art2.Path, []byte("TAMPERED-CONTENT"), 0o600))
+	job, err := fx2.h.q.Claim(fx2.h.ctx, "test-worker", time.Minute)
+	require.NoError(t, err)
+	require.NotNil(t, job)
+	require.Equal(t, queued.JobID, job.ID)
+	require.Equal(t, JobKindSessionOp, job.Kind)
+	err = fx2.eng.HandleJob(fx2.h.ctx, *job)
+	require.Error(t, err)
+	require.Contains(t, strings.ToLower(err.Error()), "hash")
+	require.NoError(t, fx2.h.q.Fail(fx2.h.ctx, job.ID, job.LeaseOwner, "tampered artifact"))
+	require.Empty(t, fx2.rt.snapshotUploads(), "tampered artifact bytes must not be uploaded")
+	actions2, err := fx2.st.ListSessionActionsBySession(fx2.h.ctx, sess2.ID)
+	require.NoError(t, err)
+	require.Len(t, actions2, 1)
+	require.Equal(t, domain.SessionActionFailed, actions2[0].Status)
+	require.Contains(t, strings.ToLower(actions2[0].Error), "hash")
+
+	// Valid near-64KiB generic artifact upload works, binds artifact_sha256 in
+	// the approval/action payload, and never persists raw bytes or sentinel in
+	// durable jobs/actions/approvals/events.
+	fx3 := newU3ActionToolFixture(t, `{"max_actions":100}`)
+	run3, node3 := newInternalRunNode(fx3.h, agents.RoleExploit)
+	sess3 := fx3.seedGenericRunningSession(t, run3.ID, node3.ID)
+	const sentinel = "GenericUploadNote123!"
+	content := sentinel + strings.Repeat("Z", 60*1024)
+	art3, err := fx3.artifacts.Put(fx3.h.ctx, run3.ID, "generic-near64k", domain.ArtifactUntrusted, "text/plain", []byte(content))
+	require.NoError(t, err)
+	args3 := fmt.Sprintf(`{"engagement_id":%q,"session_id":%q,"op":"file_upload","path":"notes/generic-large.txt","artifact_id":%q}`, testEngagementID, sess3.ID, art3.ID)
+	approvalID3, res3 := fx3.requestAndApprove(t, run3, node3, ToolSessionAction, args3)
+	require.Equal(t, agents.ToolStatusDone, res3.Status, res3.Error)
+	require.NotContains(t, res3.Output, sentinel)
+	require.NoError(t, json.Unmarshal([]byte(res3.Output), &queued))
+	require.Equal(t, SessionOpFileUpload, queued.Op)
+	apr3, err := fx3.st.GetApproval(fx3.h.ctx, approvalID3)
+	require.NoError(t, err)
+	proposal3 := u3DecodeApprovalProposal(t, apr3.ProposedActionJSON)
+	require.Contains(t, proposal3, art3.SHA256)
+	require.NotContains(t, proposal3, sentinel)
+	actions3, err := fx3.st.ListSessionActionsBySession(fx3.h.ctx, sess3.ID)
+	require.NoError(t, err)
+	require.Len(t, actions3, 1)
+	require.Contains(t, actions3[0].InputJSON, art3.ID)
+	require.Contains(t, actions3[0].InputJSON, art3.SHA256)
+	require.NotContains(t, actions3[0].InputJSON, sentinel)
+
+	jobs3, err := fx3.st.ListActiveJobsByKind(fx3.h.ctx, JobKindSessionOp)
+	require.NoError(t, err)
+	var uploadJob []byte
+	for _, j := range jobs3 {
+		if j.ID == queued.JobID {
+			uploadJob = j.Payload
+		}
+	}
+	require.NotEmpty(t, uploadJob)
+	require.Contains(t, string(uploadJob), queued.ActionID)
+	require.NotContains(t, string(uploadJob), sentinel)
+	require.NotContains(t, string(uploadJob), content)
+	require.NotContains(t, string(uploadJob), art3.SHA256+":raw")
+
+	fx3.runQueuedSessionJob(t)
+	uploads := fx3.rt.snapshotUploads()
+	require.Len(t, uploads, 1)
+	require.Equal(t, "generic-large.txt", uploads[0].Filename)
+	require.Contains(t, string(uploads[0].Data), sentinel)
+	require.Greater(t, len(uploads[0].Data), 60*1024)
+	actions3, err = fx3.st.ListSessionActionsBySession(fx3.h.ctx, sess3.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.SessionActionDone, actions3[0].Status, actions3[0].Error)
+	require.Contains(t, actions3[0].InputJSON, art3.ID)
+	require.Contains(t, actions3[0].InputJSON, art3.SHA256)
+	require.NotContains(t, actions3[0].InputJSON, sentinel)
+
+	var durablePayload string
+	require.NoError(t, fx3.st.DB().QueryRowContext(fx3.h.ctx, `SELECT payload FROM jobs WHERE id=?`, queued.JobID).Scan(&durablePayload))
+	require.Contains(t, durablePayload, queued.ActionID)
+	require.NotContains(t, durablePayload, sentinel)
+	require.NotContains(t, durablePayload, content)
+	evs, err := fx3.st.ListEventsFiltered(fx3.h.ctx, store.EventFilter{RunID: run3.ID, Limit: 1000})
+	require.NoError(t, err)
+	rawEvents, err := json.Marshal(evs)
+	require.NoError(t, err)
+	require.NotContains(t, string(rawEvents), sentinel)
+	require.NoError(t, fx3.st.VerifyEventChain(fx3.h.ctx))
+}
+
+func TestU3ActionToolsDirectConsumeFailureLeavesNoQueuedJobOrCapBypass(t *testing.T) {
+	fx := newU3ActionToolFixture(t, `{"max_actions":10,"max_sessions":10}`)
+	run, node := newInternalRunNode(fx.h, agents.RoleExploit)
+	sess := fx.seedServiceSession(t, "sliver", "seg-1", run.ID, node.ID)
+	execArgs := fmt.Sprintf(`{"engagement_id":%q,"session_id":%q,"op":"exec","input":{"cmd":["version"]}}`, testEngagementID, sess.ID)
+	call := internalToolCall(ToolSessionAction, execArgs)
+	outcome, err := fx.eng.executeToolCall(fx.h.ctx, run, node, call, "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusNeedsApproval, outcome.Status, outcome.Error)
+	_, err = fx.approvals.Decide(fx.h.ctx, outcome.ApprovalID, domain.ApprovalApproved, "ok")
+	require.NoError(t, err)
+	capBefore, err := fx.st.GetCapCounter(fx.h.ctx, testEngagementID, run.ID, domain.CapMetricActions)
+	require.NoError(t, err)
+
+	// Break the approval service store so consume fails after grant validation.
+	fx.eng.Approvals = &approval.Service{}
+	spec, ok := LookupInternalTool(ToolSessionAction)
+	require.True(t, ok)
+	canonical, err := spec.Validate(json.RawMessage(execArgs))
+	require.NoError(t, err)
+	grant := &ApprovalGrant{
+		ApprovalID: outcome.ApprovalID, ApprovalHash: outcome.ApprovalHash,
+		Kind: string(domain.ApprovalKindServiceAction), RunID: run.ID, NodeID: node.ID,
+	}
+	_, err = spec.Execute(withInternalToolExecutors(fx.h.ctx, fx.eng), InternalToolRequest{
+		EngagementID: testEngagementID, RunID: run.ID, NodeID: node.ID,
+		Role: agents.RoleExploit, ToolName: ToolSessionAction,
+		CanonicalArgs: string(canonical), ApprovalID: outcome.ApprovalID, ApprovalGrant: grant,
+	})
+	require.Error(t, err)
+	require.Contains(t, strings.ToLower(err.Error()), "approval")
+
+	jobs, err := fx.st.ListActiveJobsByKind(fx.h.ctx, JobKindSessionOp)
+	require.NoError(t, err)
+	require.Empty(t, jobs, "consume failure must not leave an executable queued job")
+	apr, err := fx.st.GetApproval(fx.h.ctx, outcome.ApprovalID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ApprovalApproved, apr.Status)
+	require.True(t, apr.ConsumedAt.IsZero())
+	require.Empty(t, apr.ConsumedRef)
+	capAfter, err := fx.st.GetCapCounter(fx.h.ctx, testEngagementID, run.ID, domain.CapMetricActions)
+	require.NoError(t, err)
+	require.Equal(t, capBefore, capAfter, "local action cap reservation must roll back on consume failure")
+	actions, err := fx.st.ListSessionActionsBySession(fx.h.ctx, sess.ID)
+	require.NoError(t, err)
+	require.Len(t, actions, 1)
+	require.Equal(t, domain.SessionActionFailed, actions[0].Status)
+	require.Empty(t, fx.rt.snapshotExecs())
 }
 
 func TestU3ActionToolsServiceActionCapSingleChargeAndRejectBeforeApproval(t *testing.T) {

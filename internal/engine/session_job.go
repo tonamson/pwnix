@@ -2,6 +2,8 @@ package engine
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1088,13 +1090,14 @@ func (e *Engine) sessionExec(ctx context.Context, op SessionOpPayload) error {
 }
 
 type sessionFileUploadInput struct {
-	Path       string          `json:"path"`
-	ArtifactID string          `json:"artifact_id"`
-	Content    *string         `json:"content"`
-	Mode       json.RawMessage `json:"mode"`
-	Credential *bool           `json:"credential"`
-	Secret     *bool           `json:"secret"`
-	Kind       string          `json:"kind"`
+	Path           string          `json:"path"`
+	ArtifactID     string          `json:"artifact_id"`
+	ArtifactSHA256 string          `json:"artifact_sha256,omitempty"`
+	Content        *string         `json:"content"`
+	Mode           json.RawMessage `json:"mode"`
+	Credential     *bool           `json:"credential"`
+	Secret         *bool           `json:"secret"`
+	Kind           string          `json:"kind"`
 }
 
 func validateSessionRelativePath(raw string) (string, error) {
@@ -1215,6 +1218,18 @@ func (e *Engine) sessionFileUpload(ctx context.Context, op SessionOpPayload) err
 		}
 		if rec != nil && rec.Size > maxSessionFileBytes || len(raw) > maxSessionFileBytes {
 			cause := fmt.Errorf("session file_upload artifact exceeds %d bytes", maxSessionFileBytes)
+			_ = e.finishSessionAction(ctx, action, domain.SessionActionFailed, "", cause.Error(), nil)
+			return cause
+		}
+		sum := sha256.Sum256(raw)
+		actual := hex.EncodeToString(sum[:])
+		if rec == nil || strings.TrimSpace(rec.SHA256) == "" || !strings.EqualFold(rec.SHA256, actual) {
+			cause := fmt.Errorf("session file_upload artifact %q hash verification failed", strings.TrimSpace(in.ArtifactID))
+			_ = e.finishSessionAction(ctx, action, domain.SessionActionFailed, "", cause.Error(), nil)
+			return cause
+		}
+		if expected := strings.ToLower(strings.TrimSpace(in.ArtifactSHA256)); expected != "" && expected != actual {
+			cause := fmt.Errorf("session file_upload artifact %q hash mismatch", strings.TrimSpace(in.ArtifactID))
 			_ = e.finishSessionAction(ctx, action, domain.SessionActionFailed, "", cause.Error(), nil)
 			return cause
 		}
