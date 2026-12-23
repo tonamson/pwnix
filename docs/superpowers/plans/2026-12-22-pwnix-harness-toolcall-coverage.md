@@ -195,6 +195,8 @@ type ApprovalGrant struct { ApprovalID, ApprovalHash, Kind, RunID, NodeID string
 
 ### Task H10: Full gates, independent review, docs/acceptance
 
+**Status: IMPLEMENTED ON BRANCH `task/h10-acceptance` — pending independent review/merge.** Added `docs/guides/harness-tool-calls.md`, `docs/runbooks/harness-tool-calls.md` and `docs/superpowers/reports/2026-12-23-pwnix-harness-toolcall-acceptance.md`; Docker gates, honest skips (race image absent; no web/live-lab changes), context tar/IAP verification and residual notes are recorded in the acceptance report. Counts remain unchanged (H1–H9 9/10; combined 204/113; A1–A7 7/8 with A8 separate) until supervisor review/merge. No runtime code/test, migration, context, web/UI or ARTEX change.
+
 - Docker-only: targeted engine/agents/researchtools/argvgate; full Go gate `go build ./... && go vet ./... && test -z "$(gofmt -l .)" && go test -p 1 ./... -count=1` once (honest ok/no-test/skips/flake reruns); `gotool-race` focused tool loop/gate/approval concurrency; web tests/build if UI/API touched; `git diff --check`; clean status; context tar + IAP only if embedded roots change; no migration edits by default; update Autonomous plan §1/§2/§7 + roadmap §18/§19 + goal prompt counts/order after actual merges only.
 - Independent security review 2 rounds max (scope/policy/approval bridge/caps/ATEC/redaction/cleanup, operator-only matrix, loop guard, tool result untrusted, no secrets/ARTEX); fix blockers; docs `docs/guides/harness-tool-calls.md`, runbook; acceptance report actual commands/counts/skips/limitations; counts only after review/gates/merge.
 
