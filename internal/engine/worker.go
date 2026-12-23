@@ -609,11 +609,19 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_call", domain.EventActorTool, call.Name, callPayload); err != nil {
 		return outcome, err
 	}
+	provenanceArgs := "{}"
 	finish := func(invocationID, errText string) (agents.ToolCallOutcome, error) {
 		// One bounded/redacted/artifact-backed finalization for every outcome
 		// status (success, failure, denied, needs_approval).
 		if ferr := e.finalizeToolResultProtocol(ctx, run.ID, call.Name, &outcome); ferr != nil {
 			outcome.Hint = redactOutcomeText(e.effectiveRedactor(), strings.TrimSpace(outcome.Hint+"; truncated result artifact storage failed"))
+		}
+		exitCode := 0
+		if outcome.Status != agents.ToolStatusDone {
+			exitCode = 1
+		}
+		if perr := e.recordToolResultProvenance(ctx, run.ID, node.ID, call.Name, invocationID, provenanceArgs, exitCode, outcome.ArtifactIDs, &outcome); perr != nil {
+			outcome.Hint = redactOutcomeText(e.effectiveRedactor(), strings.TrimSpace(outcome.Hint+"; tool result provenance storage failed"))
 		}
 		NormalizeToolOutcome(&outcome, e.effectiveRedactor())
 		aid := approvalID
@@ -688,6 +696,7 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		canonicalArgs = validatedArgs
 	}
 	outcome.SanitizedArguments = string(canonicalArgs)
+	provenanceArgs = string(canonicalArgs)
 	meta, merr := internalToolPolicyMetaContext(toolCtx, spec, canonicalArgs)
 	if merr != nil {
 		outcome.SanitizedArguments = "{}"
@@ -1223,6 +1232,7 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 		}
 	}
 	e.applyManifestToolResultProtocol(ctx, run.ID, call.Name, &outcome)
+	e.recordManifestToolResultProvenance(ctx, run, node, call.Name, res.Invocation, call.Arguments, &outcome)
 	if outcome.Status == agents.ToolStatusDone || outcome.Status == agents.ToolStatusFailed {
 		e.toolLoopGuardRecord(guardKey)
 	}
@@ -1382,6 +1392,7 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 		}
 	}
 	e.applyManifestToolResultProtocol(ctx, run.ID, call.Name, &outcome)
+	e.recordManifestToolResultProvenance(ctx, run, node, call.Name, res.Invocation, call.Arguments, &outcome)
 	payload := map[string]any{
 		"node_id":       node.ID,
 		"tool_name":     call.Name,
