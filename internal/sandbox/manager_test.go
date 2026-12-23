@@ -1045,7 +1045,7 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	m := NewManager(fe.client(t), dir)
 	require.NoError(t, m.EnsureImages(context.Background()))
 
-	require.True(t, fe.imagePresent("alpine:3.22"))
+	require.True(t, fe.imagePresent(baseImageRef))
 	require.True(t, fe.imagePresent("rtguard:local"))
 	require.True(t, fe.imagePresent("pwnix-sandbox-web:local"))
 	require.False(t, fe.imagePresent("pwnix-intel-tools:local"), "optional intel tools image must not be built at startup")
@@ -1062,8 +1062,8 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 
 	pulls := fe.pullCalls()
 	require.Len(t, pulls, 1)
-	require.Equal(t, "alpine", pulls[0].FromImage)
-	require.Equal(t, "3.22", pulls[0].Tag)
+	require.Equal(t, baseImageRef, pulls[0].FromImage)
+	require.Equal(t, "", pulls[0].Tag)
 	pullReqs := fe.requestsFor("image-pull")
 	require.Len(t, pullReqs, 1)
 	require.Equal(t, http.MethodPost, pullReqs[0].Method)
@@ -1092,8 +1092,8 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	require.ElementsMatch(t, []string{"Dockerfile", "pwnixguard"}, tarEntryNames(guardEntries))
 	guardDockerfile := string(guardEntries["Dockerfile"].Data)
 	for _, want := range []string{
-		"FROM alpine:3.22",
-		"apk add --no-cache ca-certificates",
+		"FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f",
+		"apk add --no-cache ca-certificates=20261020-r0",
 		"chmod 1777 /tmp",
 		"COPY pwnixguard /usr/local/bin/pwnixguard",
 		"chmod 0755 /usr/local/bin/pwnixguard",
@@ -1109,8 +1109,8 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	require.ElementsMatch(t, []string{"Dockerfile", "pwnix-fetch", "pwnix-argv-runner"}, tarEntryNames(sandboxEntries))
 	sandboxDockerfile := string(sandboxEntries["Dockerfile"].Data)
 	for _, want := range []string{
-		"FROM alpine:3.22",
-		"apk add --no-cache ca-certificates curl openssl python3 bash",
+		"FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f",
+		"apk add --no-cache ca-certificates=20261020-r0 curl=8.14.1-r4 openssl=3.5.10-r0 python3=3.12.16-r0 bash=5.2.37-r0",
 		"adduser -D -u 65532 rt",
 		"mkdir -p /work /work/out",
 		"chown 65532:65532 /work /work/out",

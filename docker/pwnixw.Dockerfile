@@ -19,19 +19,19 @@ RUN set -eux; \
     rm -rf /tmp/atomic.tar.gz /tmp/atomic-extract 2>/dev/null || true; \
     test -f /out/atomic-red-team/atomics/T1016/T1016.yaml
 
-FROM golang:1.26-alpine AS go-build
+FROM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS go-build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -trimpath -o /out/pwnixw ./cmd/pwnixw && \
-    CGO_ENABLED=0 go build -trimpath -o /out/pwnixguard ./cmd/pwnixguard && \
-    CGO_ENABLED=0 go build -trimpath -o /out/pwnix-fetch ./cmd/pwnix-fetch && \
-    CGO_ENABLED=0 go build -trimpath -o /out/pwnix-argv-runner ./cmd/pwnix-argv-runner && \
-    CGO_ENABLED=0 go build -trimpath -o /out/pwnixnet ./cmd/pwnixnet
+RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnixw ./cmd/pwnixw && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnixguard ./cmd/pwnixguard && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnix-fetch ./cmd/pwnix-fetch && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnix-argv-runner ./cmd/pwnix-argv-runner && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnixnet ./cmd/pwnixnet
 
-FROM alpine:3.22
-RUN apk add --no-cache ca-certificates && adduser -D -u 65532 rt && mkdir -p /data /opt/pwnix-assets /opt/pwnix-atomic /usr/share/licenses/pwnix-atomic && chown 65532:65532 /data
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+RUN apk add --no-cache ca-certificates=20261020-r0 && adduser -D -u 65532 rt && mkdir -p /data /opt/pwnix-assets /opt/pwnix-atomic /usr/share/licenses/pwnix-atomic && chown 65532:65532 /data
 COPY --from=go-build /out/pwnixw /usr/local/bin/pwnixw
 COPY --from=go-build /out/pwnixguard /opt/pwnix-assets/pwnixguard
 COPY --from=go-build /out/pwnix-fetch /opt/pwnix-assets/pwnix-fetch

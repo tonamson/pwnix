@@ -111,7 +111,7 @@ code="$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "${LAB_HOST_URL}/"
 echo "[lab-smoke] PASS: ${LAB_HOST_URL} reachable (HTTP ${code})"
 
 echo "== 6/6 verify inner dind egress network can reach lab static IP =="
-inner_body="$(compose exec -T dind docker run --name "$TMP_CONTAINER" --network rt-egress alpine:3.22 \
+inner_body="$(compose exec -T dind docker run --name "$TMP_CONTAINER" --network rt-egress alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f \
   wget -qO- --timeout=5 "${LAB_SANDBOX_URL}/")" || fail "inner container on rt-egress could not fetch ${LAB_SANDBOX_URL}/"
 compose exec -T dind docker rm -f "$TMP_CONTAINER" >/dev/null 2>&1 || true
 printf '%s\n' "$inner_body" | grep -q 'OWASP Juice Shop' || fail "unexpected response body from ${LAB_SANDBOX_URL}/"

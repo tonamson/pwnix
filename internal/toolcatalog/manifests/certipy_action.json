@@ -73,7 +73,7 @@
   "max_output_bytes": 1048576,
   "requires_approval": true,
   "version": "1",
-  "checksum": "sha256:7e5df405a1e02272f945883565b4092d0a75ffadf2e4302c73bc71ef7565e6b1",
+  "checksum": "sha256:fd16b63f23e7ad6cd09bb875ae836436c83b15caffebf71f9dd1a859beeae7f7",
   "license": "MIT",
   "license_note": "Certipy MIT; internal-only; license at /opt/rt/licenses/certipy",
   "uses_credentials": true,

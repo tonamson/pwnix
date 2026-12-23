@@ -1235,8 +1235,8 @@ func TestQEMUHelperFailureCleansUpAndDockerfile(t *testing.T) {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "docker", "qemu-runner.Dockerfile"))
 		require.NoError(t, err)
 		content := string(raw)
-		require.Contains(t, content, "FROM alpine:3.22")
-		require.Contains(t, content, "apk add --no-cache qemu-system-x86_64 qemu-img")
+		require.Contains(t, content, "FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f")
+		require.Contains(t, content, "apk add --no-cache qemu-system-x86_64=10.0.0-r1 qemu-img=10.0.0-r1")
 		require.Contains(t, content, `ENTRYPOINT ["/bin/sh","-c"]`)
 	})
 }

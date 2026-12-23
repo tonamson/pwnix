@@ -1,20 +1,20 @@
-FROM node:24-alpine AS web-build
+FROM node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f AS web-build
 WORKDIR /web
 COPY web/package*.json ./
 RUN npm ci
 COPY web/ ./
 RUN npm run build
 
-FROM golang:1.26-alpine AS go-build
+FROM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS go-build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web-build /web/out ./cmd/pwnixd/webdist
-RUN CGO_ENABLED=0 go build -trimpath -o /out/pwnixd ./cmd/pwnixd
+RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnixd ./cmd/pwnixd
 
-FROM alpine:3.22
-RUN apk add --no-cache ca-certificates && adduser -D -u 65532 rt && mkdir -p /data && chown 65532:65532 /data
+FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+RUN apk add --no-cache ca-certificates=20261020-r0 && adduser -D -u 65532 rt && mkdir -p /data && chown 65532:65532 /data
 COPY --from=go-build /out/pwnixd /usr/local/bin/pwnixd
 USER 65532:65532
 EXPOSE 8787
