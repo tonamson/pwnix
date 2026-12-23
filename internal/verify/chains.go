@@ -454,7 +454,7 @@ func (s *ChainService) resolveChainProposalSteps(proposal agents.ChainProposal, 
 		fid := strings.TrimSpace(step.FindingID)
 		if fid != "" {
 			if _, ok := byID[fid]; !ok {
-				return nil, fmt.Errorf("%w: step references member %q outside proposal", ErrChainMemberNotFound, fid)
+				return nil, fmt.Errorf("%w: step references a member outside proposal", ErrChainMemberNotFound)
 			}
 		} else {
 			titleKey := normalizeChainKey(step.FindingTitle)
@@ -505,10 +505,10 @@ func (s *ChainService) resolveChainMembers(ctx context.Context, runID, engagemen
 	byID := make(map[string]domain.Finding, len(findings))
 	for _, f := range findings {
 		if f.EngagementID != engagementID || f.RunID != runID {
-			return nil, fmt.Errorf("%w: finding %s is outside engagement/run", ErrChainMemberNotFound, f.ID)
+			return nil, fmt.Errorf("%w: member finding is outside engagement/run", ErrChainMemberNotFound)
 		}
 		if _, ok := runByID[f.ID]; !ok {
-			return nil, fmt.Errorf("%w: finding %s is not in run %s", ErrChainMemberNotFound, f.ID, runID)
+			return nil, fmt.Errorf("%w: member finding is not in scope", ErrChainMemberNotFound)
 		}
 		byID[f.ID] = f
 	}
@@ -516,7 +516,7 @@ func (s *ChainService) resolveChainMembers(ctx context.Context, runID, engagemen
 	for _, id := range memberIDs {
 		f, ok := byID[id]
 		if !ok {
-			return nil, fmt.Errorf("%w: finding %s is not in engagement/run", ErrChainMemberNotFound, id)
+			return nil, fmt.Errorf("%w: member finding is not in engagement/run", ErrChainMemberNotFound)
 		}
 		out = append(out, f)
 	}
@@ -752,10 +752,10 @@ func (s *ChainService) VerifyChain(ctx context.Context, chainID string, input Ch
 	memberByID := make(map[string]domain.Finding, len(members))
 	for _, f := range members {
 		if f.EngagementID != chain.EngagementID || (chain.RunID != "" && f.RunID != chain.RunID) {
-			return nil, fmt.Errorf("%w: %w: member finding %s is outside chain engagement/run", ErrChainNotVerified, ErrChainMemberNotFound, f.ID)
+			return nil, fmt.Errorf("%w: %w: member finding is outside chain engagement/run", ErrChainNotVerified, ErrChainMemberNotFound)
 		}
 		if f.Status != domain.FindingStatusVerified {
-			return nil, fmt.Errorf("%w: %w: member finding %s has status %s", ErrChainNotVerified, ErrChainMemberNotVerified, f.ID, f.Status)
+			return nil, fmt.Errorf("%w: %w: member finding is not verified", ErrChainNotVerified, ErrChainMemberNotVerified)
 		}
 		memberByID[f.ID] = f
 	}
@@ -793,16 +793,16 @@ func (s *ChainService) VerifyChain(ctx context.Context, chainID string, input Ch
 		}
 		fid := strings.TrimSpace(pass.FindingID)
 		if _, ok := memberByID[fid]; !ok {
-			return nil, fmt.Errorf("%w: replay pass %s references non-member finding %q", ErrChainNotVerified, pass.POCRunID, fid)
+			return nil, fmt.Errorf("%w: replay pass references a non-member finding", ErrChainNotVerified)
 		}
 		runID := strings.TrimSpace(pass.POCRunID)
 		artifactID := strings.TrimSpace(pass.ArtifactID)
 		if runID == "" || artifactID == "" {
-			return nil, fmt.Errorf("%w: replay pass for finding %s is missing poc_run_id or artifact_id", ErrChainNotVerified, fid)
+			return nil, fmt.Errorf("%w: replay pass is missing poc_run_id or artifact_id", ErrChainNotVerified)
 		}
 		key := fid + "\x00" + runID
 		if _, dup := seenPasses[key]; dup {
-			return nil, fmt.Errorf("%w: duplicate replay poc_run_id %s for finding %s", ErrChainNotVerified, runID, fid)
+			return nil, fmt.Errorf("%w: duplicate replay pass for member finding", ErrChainNotVerified)
 		}
 		seenPasses[key] = struct{}{}
 		passCounts[fid]++
@@ -814,8 +814,8 @@ func (s *ChainService) VerifyChain(ctx context.Context, chainID string, input Ch
 	}
 	for _, id := range memberIDs {
 		if passCounts[id] < requiredPasses {
-			return nil, fmt.Errorf("%w: %w: finding %s has %d matching lab_replica passes, requires %d",
-				ErrChainNotVerified, ErrChainReplayInsufficient, id, passCounts[id], requiredPasses)
+			return nil, fmt.Errorf("%w: %w: member finding has insufficient matching lab_replica passes (requires %d)",
+				ErrChainNotVerified, ErrChainReplayInsufficient, requiredPasses)
 		}
 	}
 

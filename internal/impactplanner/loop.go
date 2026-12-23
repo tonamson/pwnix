@@ -299,7 +299,13 @@ func (p *Planner) RunGoal(ctx context.Context, req RunGoalRequest) (summary RunS
 			if remainingWallMS > 0 {
 				actCtx, cancelAct = context.WithTimeout(runCtx, time.Duration(remainingWallMS)*time.Millisecond)
 			}
-			res, execErr := p.executor.Execute(actCtx, actionReq)
+			var res ActionResult
+			var execErr error
+			if p.chainAnalysis != nil && entry.ID == "chain_analysis" && entry.PlannerSelectable && !entry.OperatorOnly {
+				res, execErr = p.runChainAnalysisAction(actCtx, actionReq)
+			} else {
+				res, execErr = p.executor.Execute(actCtx, actionReq)
+			}
 			cancelAct()
 			elapsedMS := p.nowUTC().Sub(iterStart).Milliseconds()
 			if elapsedMS < 0 {
@@ -628,10 +634,7 @@ func (p *Planner) pauseForApproval(ctx context.Context, runCtx context.Context, 
 	if reason := p.stopReason(runCtx, active); reason != "" {
 		return p.finishTerminal(ctx, req, campaignID, state, snap, reason)
 	}
-	summary := RunSummary{
-		CampaignID: campaignID, Iterations: state.iterationsUsed,
-		VerifiedImpact: snap.Score.VerifiedImpact, StopReason: StopReasonApprovalWait,
-	}
+	summary := summaryWithSnapshot(campaignID, state.iterationsUsed, snap, StopReasonApprovalWait)
 	var approvalID string
 	var delta int64
 	if apr != nil {
@@ -839,17 +842,12 @@ func (p *Planner) finishTerminal(ctx context.Context, req RunGoalRequest, campai
 		CleanupComplete: cleanup.Complete,
 	}
 	if err := p.commitRecord(ctx, req, campaignID, state, rec); err != nil {
-		return RunSummary{
-			CampaignID: campaignID, Iterations: state.iterationsUsed,
-			VerifiedImpact: snap.Score.VerifiedImpact, StopReason: reason,
-			CleanupAttestationRef: cleanup.AttestationRef,
-		}, err
+		failedSummary := summaryWithSnapshot(campaignID, state.iterationsUsed, snap, reason)
+		failedSummary.CleanupAttestationRef = cleanup.AttestationRef
+		return failedSummary, err
 	}
-	summary := RunSummary{
-		CampaignID: campaignID, Iterations: state.iterationsUsed,
-		VerifiedImpact: snap.Score.VerifiedImpact, StopReason: reason,
-		CleanupAttestationRef: cleanup.AttestationRef,
-	}
+	summary := summaryWithSnapshot(campaignID, state.iterationsUsed, snap, reason)
+	summary.CleanupAttestationRef = cleanup.AttestationRef
 	if !cleanup.Complete {
 		return summary, fmt.Errorf("%w: cleanup did not complete", ErrCleanupPending)
 	}
@@ -868,11 +866,8 @@ func (p *Planner) finishPostActionError(ctx context.Context, req RunGoalRequest,
 }
 
 func (p *Planner) finishFromTerminal(ctx context.Context, req RunGoalRequest, campaignID string, state *ledgerState, snap *stateSnapshot, terminal ledgerRecord) (RunSummary, error) {
-	summary := RunSummary{
-		CampaignID: campaignID, Iterations: state.iterationsUsed,
-		VerifiedImpact: snap.Score.VerifiedImpact, StopReason: terminal.StopReason,
-		CleanupAttestationRef: terminal.CleanupAttestationRef,
-	}
+	summary := summaryWithSnapshot(campaignID, state.iterationsUsed, snap, terminal.StopReason)
+	summary.CleanupAttestationRef = terminal.CleanupAttestationRef
 	if terminal.CleanupComplete && terminal.CleanupAttestationRef != "" {
 		return summary, nil
 	}
