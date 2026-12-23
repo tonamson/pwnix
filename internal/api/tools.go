@@ -65,7 +65,7 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 		matrixByKey[entry.Source+"\x00"+entry.Name] = entry
 		switch engine.ToolSource(entry.Source) {
 		case engine.ToolSourceInternal, engine.ToolSourceV4, engine.ToolSourceU3,
-			engine.ToolSourceU4, engine.ToolSourceU5, engine.ToolSourceV5:
+			engine.ToolSourceU4, engine.ToolSourceU5, engine.ToolSourceU8, engine.ToolSourceV5:
 			if _, exists := matrixInternalByName[entry.Name]; !exists {
 				matrixInternalByName[entry.Name] = entry
 			}

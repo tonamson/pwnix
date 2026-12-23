@@ -271,8 +271,8 @@ func TestListAvailableToolsExecutionFilteringScopeAndNoSecrets(t *testing.T) {
 
 	t.Run("reporter and curator get only their own safe read tools", func(t *testing.T) {
 		expected := map[string][]string{
-			agents.RoleReporter: {ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus, researchtools.ToolReportRead, researchtools.ToolCaseRead},
-			agents.RoleCurator:  {ToolListAvailableTools},
+			agents.RoleReporter: {ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus, ToolChainList, ToolChainGet, researchtools.ToolReportRead, researchtools.ToolCaseRead},
+			agents.RoleCurator:  {ToolListAvailableTools, ToolChainList, ToolChainGet},
 		}
 		for _, role := range []string{agents.RoleReporter, agents.RoleCurator} {
 			output, ok := callListAvailableTools(t, h, role, `{"engagement_id":"eng-1"}`)

@@ -362,7 +362,7 @@ func plannerSelectableFor(roles []string, risk, approvalClass string, operatorOn
 		return false
 	}
 	switch source {
-	case ToolSourceSupervisor, ToolSourceAssistant, ToolSourceU8:
+	case ToolSourceSupervisor, ToolSourceAssistant:
 		return false
 	}
 	if !rolesContainAnyWorkerRole(roles) {
@@ -498,7 +498,7 @@ func (internalSource) Entries(_ context.Context, _ *store.Store, eng *domain.Eng
 	specs := ListInternalTools("")
 	out := make([]ToolMatrixEntry, 0, len(specs))
 	for _, spec := range specs {
-		if isV5MatrixToolName(spec.Name) || isV4MatrixToolName(spec.Name) || isU5MatrixToolName(spec.Name) || isU3MatrixToolName(spec.Name) || isU4MatrixToolName(spec.Name) {
+		if isV5MatrixToolName(spec.Name) || isV4MatrixToolName(spec.Name) || isU5MatrixToolName(spec.Name) || isU3MatrixToolName(spec.Name) || isU4MatrixToolName(spec.Name) || isU8MatrixToolName(spec.Name) {
 			continue
 		}
 		out = append(out, buildInternalMatrixEntry(spec, ToolSourceInternal, eng, pol, now))
@@ -584,10 +584,19 @@ type u8Source struct{}
 
 func (u8Source) Source() ToolSource { return ToolSourceU8 }
 
-func (u8Source) Entries(context.Context, *store.Store, *domain.Engagement, domain.EngagementPolicy, string, time.Time) ([]ToolMatrixEntry, error) {
-	// U8 chain read tools are not implemented on this base (H4); candidate
-	// persistence/verification stays on existing AgentReport/engine paths.
-	return nil, nil
+func (u8Source) Entries(_ context.Context, _ *store.Store, eng *domain.Engagement, pol domain.EngagementPolicy, _ string, now time.Time) ([]ToolMatrixEntry, error) {
+	// U8 read-only chain tools are registered in the shared internal registry
+	// and emitted here so the U8 source owns their concrete matrix entries
+	// without duplicating the internal source. No chain_propose/chain_analysis
+	// planner/internal tool is exposed.
+	var out []ToolMatrixEntry
+	for _, spec := range ListInternalTools("") {
+		if !isU8MatrixToolName(spec.Name) {
+			continue
+		}
+		out = append(out, buildInternalMatrixEntry(spec, ToolSourceU8, eng, pol, now))
+	}
+	return out, nil
 }
 
 type v4Source struct{}
@@ -731,7 +740,8 @@ func internalToolIsControlPlaneRead(name string) bool {
 	switch name {
 	case ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus,
 		ToolServiceProfilesList, ToolSessionGet, ToolSessionActionsList,
-		ToolCloudResourcesList, ToolCleanupAttestationGet:
+		ToolCloudResourcesList, ToolCleanupAttestationGet,
+		ToolChainList, ToolChainGet:
 		return true
 	}
 	return false
@@ -766,6 +776,14 @@ func isV5MatrixToolName(name string) bool {
 
 func isU5MatrixToolName(name string) bool {
 	return researchtools.IsTool(name)
+}
+
+func isU8MatrixToolName(name string) bool {
+	switch name {
+	case ToolChainList, ToolChainGet:
+		return true
+	}
+	return false
 }
 
 func isU3MatrixToolName(name string) bool {
