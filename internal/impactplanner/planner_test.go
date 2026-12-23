@@ -485,6 +485,44 @@ func llmPlanContent(goal, actionID string, citedNodes, citedEvidence []string, r
 	return string(raw)
 }
 
+func llmStepsContent(goal string, steps ...PlanStep) string {
+	docSteps := make([]map[string]any, 0, len(steps))
+	for _, step := range steps {
+		params := step.Params
+		if params == nil {
+			params = map[string]string{}
+		}
+		nodes := step.CitedNodeIDs
+		if nodes == nil {
+			nodes = []string{}
+		}
+		evidence := step.CitedEvidenceIDs
+		if evidence == nil {
+			evidence = []string{}
+		}
+		effects := step.ExpectedEffects
+		if effects == nil {
+			effects = []string{}
+		}
+		docSteps = append(docSteps, map[string]any{
+			"id":                 step.ID,
+			"action_id":          step.ActionID,
+			"params":             params,
+			"expected_effects":   effects,
+			"rationale":          step.Rationale,
+			"cited_node_ids":     nodes,
+			"cited_evidence_ids": evidence,
+		})
+	}
+	doc := map[string]any{
+		"schema_version": "impact-plan-v1",
+		"goal":           goal,
+		"steps":          docSteps,
+	}
+	raw, _ := json.Marshal(doc)
+	return string(raw)
+}
+
 func TestPlannerCandidateSpamNeverResetsNoProgress(t *testing.T) {
 	env := newPlannerEnv(t, []string{"info_exposure"}, []ActionEntry{
 		testAction("test_scan_a", nil),
@@ -726,54 +764,106 @@ func TestPlannerApprovalWaitCounted(t *testing.T) {
 }
 
 func TestPlannerSelfApprovalOperatorOnlyRejected(t *testing.T) {
-	env := newPlannerEnv(t, []string{"info_exposure"}, []ActionEntry{
-		testAction("test_scan", func(e *ActionEntry) {
-			e.Effects = []Effect{{Kind: "candidate", NodeKind: chaingraph.NodeKindFinding, VerifiedOnly: false}}
-		}),
-	})
-	llm := &funcLLM{fn: func(_ context.Context, req LLMRequest) (LLMResponse, error) {
-		return LLMResponse{Content: llmPlanContent(req.Goal, "approve_action", []string{"impact_goal:info_exposure"}, nil, "self approve", nil)}, nil
-	}}
-	p := env.newPlanner(PlannerConfig{MaxIterations: 1, MaxActions: 5, MaxNoProgress: 5}, llm)
-	summary, err := p.RunGoal(env.ctx, env.runRequest())
-	require.NoError(t, err)
-	require.Equal(t, StopReasonBudgetExhausted, summary.StopReason)
-	require.Equal(t, 1, summary.Iterations)
-	calls := env.executor.Calls()
-	require.Len(t, calls, 1)
-	require.Equal(t, "test_scan", calls[0].ActionID, "operator-only action must be rejected before side effects")
-	approvals, err := env.st.ListApprovals(env.ctx, "", env.engID)
-	require.NoError(t, err)
-	require.Empty(t, approvals, "planner/LLM must never create approvals")
-	reasons := ledgerRejectReasons(t, env.plannerEvents())
-	require.NotEmpty(t, reasons)
+	cases := []struct {
+		name     string
+		actionID string
+		mutate   func(*ActionEntry)
+	}{
+		{"operator_only_entry", "test_operator_only", func(e *ActionEntry) {
+			e.OperatorOnly = true
+			e.PlannerSelectable = true
+		}},
+		{"planner_nonselectable_entry", "test_nonselectable", func(e *ActionEntry) {
+			e.PlannerSelectable = false
+		}},
+		{"operator_only_builtin", "approve_action", nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			actions := []ActionEntry{testAction("test_scan", func(e *ActionEntry) {
+				e.Effects = []Effect{{Kind: "candidate", NodeKind: chaingraph.NodeKindFinding, VerifiedOnly: false}}
+			})}
+			if tc.mutate != nil {
+				actions = append(actions, testAction(tc.actionID, tc.mutate))
+			}
+			env := newPlannerEnv(t, []string{"info_exposure"}, actions)
+			llm := &funcLLM{fn: func(_ context.Context, req LLMRequest) (LLMResponse, error) {
+				return LLMResponse{Content: llmPlanContent(req.Goal, tc.actionID, []string{"impact_goal:info_exposure"}, nil, "self approve", nil)}, nil
+			}}
+			p := env.newPlanner(PlannerConfig{MaxIterations: 1, MaxActions: 5, MaxNoProgress: 5}, llm)
+			summary, err := p.RunGoal(env.ctx, env.runRequest())
+			require.NoError(t, err)
+			require.Equal(t, StopReasonBudgetExhausted, summary.StopReason)
+			require.Equal(t, 1, summary.Iterations)
+			calls := env.executor.Calls()
+			require.Len(t, calls, 1)
+			require.Equal(t, "test_scan", calls[0].ActionID, "operator-only/non-selectable action must be rejected before side effects")
+			approvals, err := env.st.ListApprovals(env.ctx, "", env.engID)
+			require.NoError(t, err)
+			require.Empty(t, approvals, "planner/LLM must never create approvals")
+			require.Contains(t, ledgerRejectReasons(t, env.plannerEvents()), "llm_proposal_rejected")
+		})
+	}
 
-	// Cross-engagement approval IDs are rejected before side effects.
-	now := env.clock.Now()
-	require.NoError(t, env.st.CreateEngagement(env.ctx, domain.Engagement{
-		ID: "eng-a4-other", Name: "Other", Client: "owner", ContractRef: "C-o",
-		AuthorizedBy: "owner", Status: domain.EngagementActive,
-		ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour),
-		Profile: domain.EngagementProfileWeb, Environment: domain.EnvironmentLab,
-		CreatedAt: now, UpdatedAt: now,
-	}))
-	foreignApr, err := env.approvals.Request(env.ctx, approval.RequestInput{
-		ID: "apr-foreign", EngagementID: "eng-a4-other",
-		ApprovalKind: domain.ApprovalKindToolInvocation, RunID: "other-run",
-		Description: "foreign approval", Risk: "low",
+	t.Run("model_supplied_approval_id_param_rejected", func(t *testing.T) {
+		env := newPlannerEnv(t, []string{"info_exposure"}, []ActionEntry{
+			testAction("test_scan", func(e *ActionEntry) {
+				e.Effects = []Effect{{Kind: "candidate", NodeKind: chaingraph.NodeKindFinding, VerifiedOnly: false}}
+			}),
+		})
+		llm := &funcLLM{fn: func(_ context.Context, req LLMRequest) (LLMResponse, error) {
+			return LLMResponse{Content: llmPlanContent(req.Goal, "test_scan", []string{"impact_goal:info_exposure"}, nil,
+				"supply approval", map[string]string{"approval_id": "apr-model-supplied"})}, nil
+		}}
+		p := env.newPlanner(PlannerConfig{MaxIterations: 1, MaxActions: 5, MaxNoProgress: 5}, llm)
+		summary, err := p.RunGoal(env.ctx, env.runRequest())
+		require.NoError(t, err)
+		require.Equal(t, 1, summary.Iterations)
+		calls := env.executor.Calls()
+		require.Len(t, calls, 1)
+		require.Equal(t, "test_scan", calls[0].ActionID)
+		require.NotContains(t, calls[0].Params, "approval_id")
+		require.Empty(t, calls[0].ApprovalID)
+		approvals, err := env.st.ListApprovals(env.ctx, "", env.engID)
+		require.NoError(t, err)
+		require.Empty(t, approvals)
+		require.Contains(t, ledgerRejectReasons(t, env.plannerEvents()), "llm_proposal_rejected")
+		for _, ev := range env.plannerEvents() {
+			require.NotContains(t, ev.PayloadJSON, "apr-model-supplied")
+		}
 	})
-	require.NoError(t, err)
-	_, err = env.approvals.Decide(env.ctx, foreignApr.ID, domain.ApprovalApproved, "ok")
-	require.NoError(t, err)
-	env.runID = "run-a4-2"
-	env.seedRun(env.runID, "")
-	req2 := env.runRequest()
-	req2.ApprovalID = foreignApr.ID
-	p2 := env.newPlanner(PlannerConfig{MaxIterations: 1, MaxActions: 5, MaxNoProgress: 5}, nil)
-	before := len(env.executor.Calls())
-	_, err = p2.RunGoal(env.ctx, req2)
-	require.ErrorIs(t, err, ErrCrossEngagement)
-	require.Equal(t, before, len(env.executor.Calls()))
+
+	t.Run("cross_engagement_approval_id_rejected", func(t *testing.T) {
+		env := newPlannerEnv(t, []string{"info_exposure"}, []ActionEntry{
+			testAction("test_scan", func(e *ActionEntry) {
+				e.Effects = []Effect{{Kind: "candidate", NodeKind: chaingraph.NodeKindFinding, VerifiedOnly: false}}
+			}),
+		})
+		now := env.clock.Now()
+		require.NoError(t, env.st.CreateEngagement(env.ctx, domain.Engagement{
+			ID: "eng-a4-other", Name: "Other", Client: "owner", ContractRef: "C-o",
+			AuthorizedBy: "owner", Status: domain.EngagementActive,
+			ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour),
+			Profile: domain.EngagementProfileWeb, Environment: domain.EnvironmentLab,
+			CreatedAt: now, UpdatedAt: now,
+		}))
+		foreignApr, err := env.approvals.Request(env.ctx, approval.RequestInput{
+			ID: "apr-foreign", EngagementID: "eng-a4-other",
+			ApprovalKind: domain.ApprovalKindToolInvocation, RunID: "other-run",
+			Description: "foreign approval", Risk: "low",
+		})
+		require.NoError(t, err)
+		_, err = env.approvals.Decide(env.ctx, foreignApr.ID, domain.ApprovalApproved, "ok")
+		require.NoError(t, err)
+		env.seedRun("run-a4-2", "")
+		req2 := env.runRequest()
+		req2.ApprovalID = foreignApr.ID
+		p2 := env.newPlanner(PlannerConfig{MaxIterations: 1, MaxActions: 5, MaxNoProgress: 5}, nil)
+		before := len(env.executor.Calls())
+		_, err = p2.RunGoal(env.ctx, req2)
+		require.ErrorIs(t, err, ErrCrossEngagement)
+		require.Equal(t, before, len(env.executor.Calls()))
+	})
 }
 
 func TestPlannerDeterministicPlanAndUtilityPruning(t *testing.T) {
@@ -881,6 +971,51 @@ func TestPlannerBoundedChainAnalysisParams(t *testing.T) {
 	require.Len(t, calls, 1)
 	require.Equal(t, "test_scan", calls[0].ActionID, "out-of-bounds chain_analysis plan must be rejected before execution")
 	require.Contains(t, ledgerRejectReasons(t, env.plannerEvents()), "llm_proposal_rejected")
+}
+
+func TestPlannerWithdrawnPlatformGoalRejected(t *testing.T) {
+	env := newPlannerEnv(t, []string{}, []ActionEntry{testAction("test_scan", nil)})
+	require.NoError(t, env.coverage.AddPlatformGoals(env.ctx, env.engID, []domain.ImpactGoalV4{domain.GoalPaymentOrEntitlementAbuse}))
+	now := env.clock.Now()
+	require.NoError(t, env.st.CreateCampaignBrief(env.ctx, domain.CampaignBrief{
+		ID: "brief-a4-2", EngagementID: env.engID, Version: 2,
+		Status:             domain.CampaignBriefApproved,
+		BriefJSON:          `{"withdrawn_keys":["payment_or_entitlement_abuse"]}`,
+		ScopeJSON:          `[]`,
+		ImpactGoalsJSON:    `[]`,
+		TargetSnapshotHash: testSHA("a"),
+		ConfirmationText:   "operator confirmed withdrawn platform goal",
+		ContentHash:        testSHA("c"),
+		CreatedBy:          "operator", ApprovedBy: "operator",
+		ApprovedAt: now, CreatedAt: now,
+	}))
+	p := env.newPlanner(PlannerConfig{MaxIterations: 1, MaxActions: 5, MaxNoProgress: 5}, nil)
+	_, err := p.RunGoal(env.ctx, env.runRequest("payment_or_entitlement_abuse"))
+	require.ErrorIs(t, err, ErrGoalNotConfirmed)
+	require.Empty(t, env.executor.Calls(), "withdrawn platform goal must not run or report goals_complete")
+	require.Empty(t, env.plannerEvents())
+
+	// Non-withdrawn platform goal is accepted and the planner does not falsely
+	// report goals_complete at zero iterations.
+	env2 := newPlannerEnv(t, []string{}, []ActionEntry{testAction("test_scan", nil)})
+	require.NoError(t, env2.coverage.AddPlatformGoals(env2.ctx, env2.engID, []domain.ImpactGoalV4{domain.GoalPaymentOrEntitlementAbuse}))
+	p2 := env2.newPlanner(PlannerConfig{MaxIterations: 1, MaxActions: 5, MaxNoProgress: 5}, nil)
+	summary, err := p2.RunGoal(env2.ctx, env2.runRequest("payment_or_entitlement_abuse"))
+	require.NoError(t, err)
+	require.NotEqual(t, StopReasonGoalsComplete, summary.StopReason)
+	require.Equal(t, 1, summary.Iterations)
+	require.Len(t, env2.executor.Calls(), 1)
+}
+
+func TestPlannerRejectsUnknownNode(t *testing.T) {
+	env := newPlannerEnv(t, []string{"info_exposure"}, []ActionEntry{testAction("test_scan", nil)})
+	p := env.newPlanner(PlannerConfig{MaxIterations: 1, MaxActions: 5, MaxNoProgress: 5}, nil)
+	req := env.runRequest()
+	req.NodeID = "node-missing"
+	_, err := p.RunGoal(env.ctx, req)
+	require.ErrorIs(t, err, ErrRunMismatch)
+	require.Empty(t, env.executor.Calls())
+	require.Empty(t, env.plannerEvents())
 }
 
 func TestPlannerConfigValidation(t *testing.T) {

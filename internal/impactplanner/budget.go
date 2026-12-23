@@ -159,13 +159,15 @@ func (p *Planner) checkBudgetPre(ctx context.Context, engagementID, runID string
 
 // consumeActionCaps atomically reserves the action counter plus any declared
 // action caps before a side effect. If a later metric fails, earlier
-// reservations are rolled back so budget exhaustion has no side effect.
-func (p *Planner) consumeActionCaps(ctx context.Context, engagementID, runID string, entry ActionEntry, now time.Time) error {
+// reservations are rolled back so budget exhaustion has no side effect. On
+// success the reserved metric names are returned so a later pre-execution gate
+// failure (approval consumption) can release them.
+func (p *Planner) consumeActionCaps(ctx context.Context, engagementID, runID string, entry ActionEntry, now time.Time) ([]string, error) {
 	metricSet := map[string]bool{domain.CapMetricActions: true}
 	for _, raw := range entry.Caps {
 		metric := raw
 		if !domain.ValidCapMetric(metric) {
-			return fmt.Errorf("%w: action %q declares unknown cap metric", ErrInvalidActionEntry, entry.ID)
+			return nil, fmt.Errorf("%w: action %q declares unknown cap metric", ErrInvalidActionEntry, entry.ID)
 		}
 		if metric == domain.CapMetricTimeBox || metric == domain.CapMetricTokens {
 			continue
@@ -186,13 +188,28 @@ func (p *Planner) consumeActionCaps(ctx context.Context, engagementID, runID str
 				_ = p.store.ReleaseCapCounter(capCtx, engagementID, runID, done, 1, now)
 			}
 			if errors.Is(err, policy.ErrCapExceeded) {
-				return err
+				return nil, err
 			}
-			return fmt.Errorf("impactplanner: reserve cap %s: %w", metric, err)
+			return nil, fmt.Errorf("impactplanner: reserve cap %s: %w", metric, err)
 		}
 		reserved = append(reserved, metric)
 	}
-	return nil
+	return reserved, nil
+}
+
+func (p *Planner) releaseActionCaps(ctx context.Context, engagementID, runID string, metrics []string, now time.Time) error {
+	if len(metrics) == 0 {
+		return nil
+	}
+	capCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	var errs []error
+	for _, metric := range metrics {
+		if err := p.store.ReleaseCapCounter(capCtx, engagementID, runID, metric, 1, now); err != nil {
+			errs = append(errs, fmt.Errorf("impactplanner: release cap %s: %w", metric, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (p *Planner) consumePolicyTokens(ctx context.Context, engagementID, runID string, tokens int64) error {

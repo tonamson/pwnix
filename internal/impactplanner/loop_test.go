@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"pwnix/internal/approval"
 	"pwnix/internal/chaingraph"
 	"pwnix/internal/domain"
 )
@@ -499,6 +501,294 @@ func TestLoopLLMTokensBudgetStopsBeforeSideEffect(t *testing.T) {
 		}
 	}
 	require.GreaterOrEqual(t, total, float64(60))
+}
+
+func TestLoopStopDuringApprovalPause(t *testing.T) {
+	t.Run("stop after approval pause records terminal stop and cleanup", func(t *testing.T) {
+		env := newPlannerEnv(t, []string{"info_exposure"}, []ActionEntry{
+			testAction("test_approved", func(e *ActionEntry) { e.RequiresApproval = true }),
+		})
+		now := env.clock.Now()
+		apr, err := env.approvals.Request(env.ctx, approval.RequestInput{
+			ID: "apr-pause-stop", EngagementID: env.engID,
+			ApprovalKind: domain.ApprovalKindToolInvocation, RunID: env.runID, NodeID: env.nodeID,
+			Description: "approve pause stop", Risk: "low",
+			RequestedAt: now.Add(-30 * time.Second), ExpiresAt: now.Add(5 * time.Minute),
+		})
+		require.NoError(t, err)
+		p := env.newPlanner(PlannerConfig{MaxIterations: 3, MaxActions: 5, MaxNoProgress: 5}, nil)
+		req := env.runRequest()
+		req.ApprovalID = apr.ID
+		summary, err := p.RunGoal(env.ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, StopReasonApprovalWait, summary.StopReason)
+		require.Zero(t, summary.Iterations)
+		require.Empty(t, env.cleanup.Calls())
+
+		require.NoError(t, p.Stop(env.ctx, env.runID, "kill_paused"))
+		require.NotEmpty(t, env.cleanup.Calls(), "Stop must invoke cleanup")
+		events := env.plannerEvents()
+		require.NotEmpty(t, events)
+		last := decodeEventPayload(t, events[len(events)-1])
+		require.Equal(t, "stop", last["record_type"])
+		require.Equal(t, "kill_paused", last["stop_reason"])
+		require.Equal(t, true, last["cleanup_complete"])
+		require.NotEmpty(t, last["cleanup_attestation_ref"])
+
+		summary, err = p.RunGoal(env.ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, "kill_paused", summary.StopReason)
+		require.Zero(t, summary.Iterations)
+		require.Empty(t, env.executor.Calls())
+	})
+
+	t.Run("stop during pauseForApproval terminates with cleanup", func(t *testing.T) {
+		env := newPlannerEnv(t, []string{"info_exposure"}, []ActionEntry{
+			testAction("test_approved", func(e *ActionEntry) { e.RequiresApproval = true }),
+		})
+		now := env.clock.Now()
+		apr, err := env.approvals.Request(env.ctx, approval.RequestInput{
+			ID: "apr-pause-race", EngagementID: env.engID,
+			ApprovalKind: domain.ApprovalKindToolInvocation, RunID: env.runID, NodeID: env.nodeID,
+			Description: "approve pause race", Risk: "low",
+			RequestedAt: now.Add(-10 * time.Second), ExpiresAt: now.Add(5 * time.Minute),
+		})
+		require.NoError(t, err)
+		p := env.newPlanner(PlannerConfig{MaxIterations: 3, MaxActions: 5, MaxNoProgress: 5}, nil)
+		req := env.runRequest()
+		req.ApprovalID = apr.ID
+		state, _, err := p.deriveLedger(env.ctx, env.engID, env.runID, env.runID)
+		require.NoError(t, err)
+		state.goalSet = []string{"info_exposure"}
+		snap, err := p.buildSnapshot(env.ctx, env.engID)
+		require.NoError(t, err)
+		state.reconcileCurrentState(snap.StateHash)
+
+		runCtx, cancel := context.WithCancel(env.ctx)
+		active := &activeCampaign{stopReason: "operator_kill", cancel: cancel}
+		cancel()
+		summary, err := p.pauseForApproval(env.ctx, runCtx, active, req, env.runID, state, snap, "info_exposure", apr)
+		require.NoError(t, err)
+		require.Equal(t, "operator_kill", summary.StopReason)
+		require.NotEmpty(t, summary.CleanupAttestationRef)
+		require.NotEmpty(t, env.cleanup.Calls())
+		events := env.plannerEvents()
+		last := decodeEventPayload(t, events[len(events)-1])
+		require.Equal(t, "stop", last["record_type"])
+		require.Equal(t, "operator_kill", last["stop_reason"])
+		require.Equal(t, true, last["cleanup_complete"])
+
+		summary, err = p.RunGoal(env.ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, "operator_kill", summary.StopReason)
+		require.Empty(t, env.executor.Calls())
+	})
+
+	t.Run("cancel during pauseForApproval terminates with cleanup", func(t *testing.T) {
+		env := newPlannerEnv(t, []string{"info_exposure"}, []ActionEntry{
+			testAction("test_approved", func(e *ActionEntry) { e.RequiresApproval = true }),
+		})
+		now := env.clock.Now()
+		apr, err := env.approvals.Request(env.ctx, approval.RequestInput{
+			ID: "apr-pause-cancel", EngagementID: env.engID,
+			ApprovalKind: domain.ApprovalKindToolInvocation, RunID: env.runID, NodeID: env.nodeID,
+			Description: "approve pause cancel", Risk: "low",
+			RequestedAt: now.Add(-10 * time.Second), ExpiresAt: now.Add(5 * time.Minute),
+		})
+		require.NoError(t, err)
+		p := env.newPlanner(PlannerConfig{MaxIterations: 3, MaxActions: 5, MaxNoProgress: 5}, nil)
+		req := env.runRequest()
+		req.ApprovalID = apr.ID
+		state, _, err := p.deriveLedger(env.ctx, env.engID, env.runID, env.runID)
+		require.NoError(t, err)
+		state.goalSet = []string{"info_exposure"}
+		snap, err := p.buildSnapshot(env.ctx, env.engID)
+		require.NoError(t, err)
+		state.reconcileCurrentState(snap.StateHash)
+
+		runCtx, cancel := context.WithCancel(env.ctx)
+		cancel()
+		active := &activeCampaign{cancel: cancel}
+		summary, err := p.pauseForApproval(env.ctx, runCtx, active, req, env.runID, state, snap, "info_exposure", apr)
+		require.NoError(t, err)
+		require.Equal(t, StopReasonStopped, summary.StopReason)
+		require.NotEmpty(t, summary.CleanupAttestationRef)
+		require.NotEmpty(t, env.cleanup.Calls())
+		events := env.plannerEvents()
+		last := decodeEventPayload(t, events[len(events)-1])
+		require.Equal(t, "stop", last["record_type"])
+		require.Equal(t, StopReasonStopped, last["stop_reason"])
+		require.Equal(t, true, last["cleanup_complete"])
+	})
+}
+
+func TestLoopApprovalReservedAfterCapCheck(t *testing.T) {
+	t.Run("cap exhaustion leaves approval unconsumed", func(t *testing.T) {
+		env := newPlannerEnv(t, []string{"info_exposure"}, []ActionEntry{
+			testAction("test_a", func(e *ActionEntry) {
+				e.Effects = []Effect{{Kind: "a", NodeKind: chaingraph.NodeKindFinding}}
+			}),
+			testAction("test_b", func(e *ActionEntry) { e.RequiresApproval = true }),
+		})
+		env.updatePolicyCaps(`{"max_actions":1}`)
+		now := env.clock.Now()
+		apr, err := env.approvals.Request(env.ctx, approval.RequestInput{
+			ID: "apr-cap-step2", EngagementID: env.engID,
+			ApprovalKind: domain.ApprovalKindToolInvocation, RunID: env.runID, NodeID: env.nodeID,
+			Description: "approve step2", Risk: "low",
+			RequestedAt: now, ExpiresAt: now.Add(5 * time.Minute),
+		})
+		require.NoError(t, err)
+		_, err = env.approvals.Decide(env.ctx, apr.ID, domain.ApprovalApproved, "ok")
+		require.NoError(t, err)
+		llm := &funcLLM{fn: func(_ context.Context, req LLMRequest) (LLMResponse, error) {
+			return LLMResponse{Content: llmStepsContent(req.Goal,
+				PlanStep{ID: "step-1", ActionID: "test_a", Rationale: "first", CitedNodeIDs: []string{"impact_goal:info_exposure"}},
+				PlanStep{ID: "step-2", ActionID: "test_b", Rationale: "second", CitedNodeIDs: []string{"impact_goal:info_exposure"}},
+			)}, nil
+		}}
+		p := env.newPlanner(PlannerConfig{
+			MaxIterations: 5, MaxActions: 10, MaxNoProgress: 10, MaxTokens: 1000,
+			MaxLLMCallsPerIteration: 1, MaxLLMCallsPerGoal: 1, MaxLLMCallsPerCampaign: 1,
+		}, llm)
+		req := env.runRequest()
+		req.ApprovalID = apr.ID
+		summary, err := p.RunGoal(env.ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, StopReasonBudgetExhausted, summary.StopReason)
+		require.Equal(t, 1, summary.Iterations)
+		calls := env.executor.Calls()
+		require.Len(t, calls, 1)
+		require.Equal(t, "test_a", calls[0].ActionID)
+		require.Empty(t, calls[0].ApprovalID)
+		gotApr, err := env.st.GetApproval(env.ctx, apr.ID)
+		require.NoError(t, err)
+		require.True(t, gotApr.ConsumedAt.IsZero(), "cap exhaustion must not consume approval")
+		require.Empty(t, gotApr.ConsumedRef)
+	})
+
+	t.Run("approval consumption failure releases cap reservation", func(t *testing.T) {
+		env := newPlannerEnv(t, []string{"info_exposure"}, []ActionEntry{
+			testAction("test_b", func(e *ActionEntry) { e.RequiresApproval = true }),
+		})
+		now := env.clock.Now()
+		apr, err := env.approvals.Request(env.ctx, approval.RequestInput{
+			ID: "apr-consumed-other", EngagementID: env.engID,
+			ApprovalKind: domain.ApprovalKindToolInvocation, RunID: env.runID, NodeID: env.nodeID,
+			Description: "approve test_b", Risk: "low",
+			RequestedAt: now, ExpiresAt: now.Add(5 * time.Minute),
+		})
+		require.NoError(t, err)
+		_, err = env.approvals.Decide(env.ctx, apr.ID, domain.ApprovalApproved, "ok")
+		require.NoError(t, err)
+		_, err = env.st.ConsumeApprovalForRef(env.ctx, apr.ID, "impact_action:other", now)
+		require.NoError(t, err)
+		llm := &funcLLM{fn: func(_ context.Context, req LLMRequest) (LLMResponse, error) {
+			return LLMResponse{Content: llmPlanContent(req.Goal, "test_b", []string{"impact_goal:info_exposure"}, nil, "approved", nil)}, nil
+		}}
+		p := env.newPlanner(PlannerConfig{
+			MaxIterations: 2, MaxActions: 5, MaxNoProgress: 5, MaxTokens: 1000,
+			MaxLLMCallsPerIteration: 1, MaxLLMCallsPerGoal: 1, MaxLLMCallsPerCampaign: 1,
+		}, llm)
+		req := env.runRequest()
+		req.ApprovalID = apr.ID
+		_, err = p.RunGoal(env.ctx, req)
+		require.ErrorIs(t, err, ErrApprovalInvalid)
+		require.Empty(t, env.executor.Calls())
+		actions, err := env.st.GetCapCounter(env.ctx, env.engID, env.runID, domain.CapMetricActions)
+		require.NoError(t, err)
+		require.Zero(t, actions, "approval failure must release reserved action cap")
+	})
+}
+
+func TestLoopLLMNegativeTokensRejected(t *testing.T) {
+	env := newPlannerEnv(t, []string{"info_exposure"}, []ActionEntry{testAction("test_scan", nil)})
+	llm := &funcLLM{fn: func(_ context.Context, req LLMRequest) (LLMResponse, error) {
+		return LLMResponse{Content: llmPlanContent(req.Goal, "test_scan", []string{"impact_goal:info_exposure"}, nil, "bad tokens", nil), TokensUsed: -5}, nil
+	}}
+	p := env.newPlanner(PlannerConfig{
+		MaxIterations: 2, MaxActions: 5, MaxNoProgress: 5, MaxTokens: 1000,
+		MaxLLMCallsPerIteration: 1, MaxLLMCallsPerGoal: 1, MaxLLMCallsPerCampaign: 1,
+	}, llm)
+	_, err := p.RunGoal(env.ctx, env.runRequest())
+	require.ErrorIs(t, err, ErrPlanRejected)
+	require.Empty(t, env.executor.Calls())
+	require.Contains(t, ledgerRejectReasons(t, env.plannerEvents()), "llm_invalid_tokens")
+}
+
+func TestLoopPostActionErrorRecordsTerminalCleanup(t *testing.T) {
+	env := newPlannerEnv(t, []string{"info_exposure"}, []ActionEntry{testAction("test_scan", nil)})
+	env.executor.fn = func(context.Context, ActionRequest) (ActionResult, error) {
+		return ActionResult{ResultHash: "not-a-hash"}, nil
+	}
+	p := env.newPlanner(PlannerConfig{MaxIterations: 2, MaxActions: 5, MaxNoProgress: 5}, nil)
+	_, err := p.RunGoal(env.ctx, env.runRequest())
+	require.ErrorIs(t, err, ErrPlanRejected)
+	require.NotEmpty(t, env.cleanup.Calls(), "post-action error must invoke cleanup")
+	events := env.plannerEvents()
+	require.NotEmpty(t, events)
+	last := decodeEventPayload(t, events[len(events)-1])
+	require.Equal(t, "stop", last["record_type"])
+	require.Equal(t, stopReasonPostActionError, last["stop_reason"])
+	require.Equal(t, true, last["cleanup_complete"])
+	summary, err := p.RunGoal(env.ctx, env.runRequest())
+	require.NoError(t, err)
+	require.Equal(t, stopReasonPostActionError, summary.StopReason)
+	require.Len(t, env.executor.Calls(), 1)
+}
+
+func TestLedgerPaginationOver10000EventsRestart(t *testing.T) {
+	env := newPlannerEnv(t, []string{"info_exposure"}, []ActionEntry{testAction("test_scan", nil)})
+	stateHash, _ := env.stateSnapshot()
+	now := env.clock.Now()
+	goalSet := []string{"info_exposure"}
+	runID := env.runID
+	for i := 0; i < 10000; i++ {
+		rec := ledgerRecord{
+			SchemaVersion: LedgerSchemaVersion, RecordType: recordTypeIteration,
+			IterationID: fmt.Sprintf("seed-iter-%05d", i+1), CampaignID: env.runID,
+			EngagementID: env.engID, RunID: env.runID, NodeID: env.nodeID,
+			Goal: "info_exposure", GoalSet: goalSet,
+			StateHashBefore: stateHash, StateHashAfter: stateHash,
+			PlanHash: testSHA("c"), PlanSource: planSourceDeterministic,
+			ActionStatus: "ok", ProgressDelta: "0",
+		}
+		raw, err := canonicalJSON(rec)
+		require.NoError(t, err)
+		_, err = env.st.AppendEvent(env.ctx, domain.Event{
+			RunID: &runID, Ts: now, Kind: EventKindImpactPlannerIteration,
+			ActorType: domain.EventActorSystem, ActorID: env.runID, NodeID: env.nodeID,
+			PayloadJSON: string(raw),
+		})
+		require.NoError(t, err)
+	}
+	stopRec := ledgerRecord{
+		SchemaVersion: LedgerSchemaVersion, RecordType: recordTypeStop,
+		CampaignID: env.runID, EngagementID: env.engID, RunID: env.runID, NodeID: env.nodeID,
+		GoalSet: goalSet, StateHashBefore: stateHash, StateHashAfter: stateHash,
+		StopReason: "operator_kill", CleanupAttestationRef: "cleanup-attestation:seed",
+		CleanupComplete: true,
+	}
+	rawStop, err := canonicalJSON(stopRec)
+	require.NoError(t, err)
+	_, err = env.st.AppendEvent(env.ctx, domain.Event{
+		RunID: &runID, Ts: now, Kind: EventKindImpactPlannerIteration,
+		ActorType: domain.EventActorSystem, ActorID: env.runID, NodeID: env.nodeID,
+		PayloadJSON: string(rawStop),
+	})
+	require.NoError(t, err)
+
+	p := env.newPlanner(PlannerConfig{MaxIterations: 10, MaxActions: 10, MaxNoProgress: 5}, nil)
+	summary, err := p.RunGoal(env.ctx, env.runRequest())
+	require.NoError(t, err)
+	require.Equal(t, "operator_kill", summary.StopReason)
+	require.Equal(t, 10000, summary.Iterations)
+	require.Equal(t, "cleanup-attestation:seed", summary.CleanupAttestationRef)
+	require.Empty(t, env.executor.Calls())
+	require.Empty(t, env.cleanup.Calls(), "terminal stop from >10k ledger must not re-run or be ignored")
+	iterations, err := p.ListIterations(env.ctx, env.runID)
+	require.NoError(t, err)
+	require.Len(t, iterations, 10000)
 }
 
 func TestLoopNoAvailableActionsStopsCleanly(t *testing.T) {

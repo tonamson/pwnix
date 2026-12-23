@@ -292,9 +292,38 @@ func iterationFromRecord(rec ledgerRecord, createdAt time.Time) (Iteration, erro
 	}, nil
 }
 
+const ledgerEventPageSize = 10000
+
+func (p *Planner) listLedgerEvents(ctx context.Context, filter store.EventFilter) ([]domain.Event, error) {
+	var all []domain.Event
+	after := filter.AfterSeq
+	for {
+		page := filter
+		page.AfterSeq = after
+		page.Limit = ledgerEventPageSize
+		events, err := p.store.ListEventsFiltered(ctx, page)
+		if err != nil {
+			return nil, err
+		}
+		if len(events) == 0 {
+			break
+		}
+		all = append(all, events...)
+		lastSeq := events[len(events)-1].Seq
+		if lastSeq <= after {
+			return nil, fmt.Errorf("%w: event pagination did not advance", ErrLedgerCorrupt)
+		}
+		after = lastSeq
+		if len(events) < ledgerEventPageSize {
+			break
+		}
+	}
+	return all, nil
+}
+
 func (p *Planner) deriveLedger(ctx context.Context, engagementID, runID, campaignID string) (*ledgerState, []Iteration, error) {
-	events, err := p.store.ListEventsFiltered(ctx, store.EventFilter{
-		RunID: runID, Kind: EventKindImpactPlannerIteration, ActorID: campaignID, Limit: 10000,
+	events, err := p.listLedgerEvents(ctx, store.EventFilter{
+		RunID: runID, Kind: EventKindImpactPlannerIteration, ActorID: campaignID,
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("impactplanner: load ledger events: %w", err)
@@ -341,8 +370,8 @@ func (p *Planner) ListIterations(ctx context.Context, campaignID string) ([]Iter
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	events, err := p.store.ListEventsFiltered(ctx, store.EventFilter{
-		Kind: EventKindImpactPlannerIteration, ActorID: campaignID, Limit: 10000,
+	events, err := p.listLedgerEvents(ctx, store.EventFilter{
+		Kind: EventKindImpactPlannerIteration, ActorID: campaignID,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("impactplanner: list iterations: %w", err)

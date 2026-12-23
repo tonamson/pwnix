@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -535,44 +534,29 @@ func (p *Planner) buildSnapshot(ctx context.Context, engagementID string) (*stat
 }
 
 func (p *Planner) confirmedGoals(ctx context.Context, engagementID string) (map[string]bool, []string, error) {
-	confirmed := map[string]bool{}
-	brief, err := p.store.GetLatestApprovedCampaignBrief(ctx, engagementID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, nil, fmt.Errorf("impactplanner: load approved brief: %w", err)
-	}
-	if err == nil && brief != nil {
-		if brief.EngagementID != engagementID {
-			return nil, nil, fmt.Errorf("%w: brief engagement mismatch", ErrCrossEngagement)
-		}
-		if err := brief.Validate(); err != nil {
-			return nil, nil, fmt.Errorf("%w: invalid approved brief", ErrGoalNotConfirmed)
-		}
-		var goals []string
-		if err := json.Unmarshal([]byte(brief.ImpactGoalsJSON), &goals); err != nil {
-			return nil, nil, fmt.Errorf("%w: invalid approved brief goals", ErrGoalNotConfirmed)
-		}
-		for _, goal := range goals {
-			goal = strings.TrimSpace(goal)
-			if goal == "" {
-				continue
-			}
-			if !campaign.ValidImpactGoal(goal) {
-				return nil, nil, fmt.Errorf("%w: unknown brief goal", ErrGoalNotConfirmed)
-			}
-			confirmed[goal] = true
-		}
-	}
-	items, err := p.store.ListCampaignCoverageItems(ctx, engagementID)
+	// Reuse the canonical A2 scoring read-model goal set so withdrawn coverage
+	// goals (brief withdrawn_item_ids/withdrawn_keys) and trusted platform-goal
+	// rules are applied identically to impact scoring.
+	score, err := p.coverage.ComputeImpactScore(ctx, engagementID, campaign.ImpactValueModel{})
 	if err != nil {
-		return nil, nil, fmt.Errorf("impactplanner: list coverage items: %w", err)
+		if errors.Is(err, campaign.ErrImpactScoreCrossEngagement) || errors.Is(err, chaingraph.ErrCrossEngagement) {
+			return nil, nil, fmt.Errorf("%w: %w", ErrCrossEngagement, err)
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, nil, fmt.Errorf("%w: engagement not found", ErrInvalidRunRequest)
+		}
+		return nil, nil, fmt.Errorf("impactplanner: derive operator-confirmed goals: %w", err)
 	}
-	for _, item := range items {
-		if item.EngagementID != engagementID {
-			return nil, nil, fmt.Errorf("%w: coverage engagement mismatch", ErrCrossEngagement)
+	confirmed := map[string]bool{}
+	for _, goal := range score.Goals {
+		goal = strings.TrimSpace(goal)
+		if goal == "" {
+			continue
 		}
-		if goal, ok := trustedPlatformGoal(item); ok {
-			confirmed[string(goal)] = true
+		if !campaign.ValidImpactGoal(goal) && !domain.ImpactGoalV4(goal).Valid() {
+			return nil, nil, fmt.Errorf("%w: unknown confirmed goal", ErrGoalNotConfirmed)
 		}
+		confirmed[goal] = true
 	}
 	if len(confirmed) == 0 {
 		return nil, nil, fmt.Errorf("%w: no operator-confirmed impact goals", ErrGoalNotConfirmed)
@@ -583,38 +567,6 @@ func (p *Planner) confirmedGoals(ctx context.Context, engagementID string) (map[
 	}
 	sort.Strings(list)
 	return confirmed, list, nil
-}
-
-func trustedPlatformGoal(item domain.CampaignCoverageItem) (domain.ImpactGoalV4, bool) {
-	if item.Kind != domain.CoverageImpactGoal {
-		return "", false
-	}
-	goal := domain.ImpactGoalV4(strings.TrimSpace(item.DedupeKey))
-	if !goal.Valid() {
-		return "", false
-	}
-	if strings.HasPrefix(item.ID, "covp_") {
-		return goal, true
-	}
-	if goal == domain.GoalPrivilegeEscalation {
-		var meta map[string]any
-		if err := json.Unmarshal([]byte(item.MetadataJSON), &meta); err != nil || meta == nil {
-			return "", false
-		}
-		flag := false
-		for _, key := range []string{"platform_goal", "impact_goal_v4"} {
-			switch v := meta[key].(type) {
-			case bool:
-				flag = flag || v
-			case string:
-				flag = flag || strings.EqualFold(strings.TrimSpace(v), "true")
-			}
-		}
-		if !flag {
-			return "", false
-		}
-	}
-	return goal, true
 }
 
 func normalizeRequestedGoals(requested []string, confirmed map[string]bool, confirmedList []string) ([]string, error) {
@@ -709,8 +661,56 @@ func planParamsHash(params map[string]string) string {
 	return sha256Ref("rt-impact-params-v1", string(raw))
 }
 
-func actionKeyFor(stateHash, actionID string, params map[string]string) string {
-	return sha256Ref("rt-impact-action-v1", stateHash, actionID, planParamsHash(params))
+func actionTargetFor(entry ActionEntry, params map[string]string) string {
+	if target := strings.TrimSpace(params["target"]); target != "" {
+		return target
+	}
+	refs := make([]string, 0, len(entry.Effects))
+	for _, eff := range entry.Effects {
+		if ref := strings.TrimSpace(eff.TargetRef); ref != "" {
+			refs = append(refs, ref)
+		}
+	}
+	return strings.Join(normalizeStringSetSorted(refs), ",")
+}
+
+type actionPolicyContextDoc struct {
+	Source            string   `json:"source,omitempty"`
+	ToolName          string   `json:"tool_name,omitempty"`
+	ActionClass       string   `json:"action_class,omitempty"`
+	Risk              string   `json:"risk,omitempty"`
+	ApprovalClass     string   `json:"approval_class,omitempty"`
+	RequiresApproval  bool     `json:"requires_approval"`
+	ApprovalKind      string   `json:"approval_kind,omitempty"`
+	LabOnly           bool     `json:"lab_only"`
+	NetworkMode       string   `json:"network_mode,omitempty"`
+	Caps              []string `json:"caps,omitempty"`
+	PlannerSelectable bool     `json:"planner_selectable"`
+	OperatorOnly      bool     `json:"operator_only"`
+}
+
+func actionPolicyContext(entry ActionEntry) string {
+	doc := actionPolicyContextDoc{
+		Source: entry.Source, ToolName: entry.ToolName, ActionClass: entry.ActionClass,
+		Risk: entry.Risk, ApprovalClass: entry.ApprovalClass,
+		RequiresApproval: entry.RequiresApproval, ApprovalKind: entry.ApprovalKind,
+		LabOnly: entry.LabOnly, NetworkMode: entry.NetworkMode,
+		Caps:              normalizeStringSetSorted(entry.Caps),
+		PlannerSelectable: entry.PlannerSelectable, OperatorOnly: entry.OperatorOnly,
+	}
+	raw, err := canonicalJSON(doc)
+	if err != nil {
+		return entry.ID
+	}
+	return string(raw)
+}
+
+// actionKeyFor computes the canonical state-hash dedupe key over the §5 tuple
+// (action, canonical args, target, state hash, policy/approval context).
+func actionKeyFor(stateHash string, entry ActionEntry, params map[string]string) string {
+	return sha256Ref("rt-impact-action-v2",
+		stateHash, entry.ID, entry.ToolName,
+		actionTargetFor(entry, params), planParamsHash(params), actionPolicyContext(entry))
 }
 
 func computePlanHash(plan Plan) (string, error) {

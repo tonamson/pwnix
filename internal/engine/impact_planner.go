@@ -21,11 +21,7 @@ type ImpactPlannerCleanupRunner struct {
 
 var _ impactplanner.CleanupRunner = ImpactPlannerCleanupRunner{}
 
-func (r ImpactPlannerCleanupRunner) RunCleanup(ctx context.Context, _ string, runID string) (impactplanner.CleanupAttestation, error) {
-	if r.Orchestrator == nil {
-		return impactplanner.CleanupAttestation{}, errors.New("engine: cleanup orchestrator is not configured")
-	}
-	report, err := r.Orchestrator.RunForRun(ctx, runID)
+func impactPlannerCleanupAttestation(report CleanupReport, err error) impactplanner.CleanupAttestation {
 	out := impactplanner.CleanupAttestation{Complete: err == nil, Pending: 0}
 	for _, action := range report.Actions {
 		switch action.Status {
@@ -44,5 +40,13 @@ func (r ImpactPlannerCleanupRunner) RunCleanup(ctx context.Context, _ string, ru
 	if err != nil {
 		out.Complete = false
 	}
-	return out, err
+	return out
+}
+
+func (r ImpactPlannerCleanupRunner) RunCleanup(ctx context.Context, _ string, runID string) (impactplanner.CleanupAttestation, error) {
+	if r.Orchestrator == nil {
+		return impactplanner.CleanupAttestation{}, errors.New("engine: cleanup orchestrator is not configured")
+	}
+	report, err := r.Orchestrator.RunForRun(ctx, runID)
+	return impactPlannerCleanupAttestation(report, err), err
 }
