@@ -1,0 +1,10 @@
+{
+  "cve_id": "CVE-2022-46175",
+  "source": "GitHub Advisory GHSA-9c47-m6qq-7p4h / json5 commit 7774c1097993bc3ce9f0ac4b722a32bf7d6871c8",
+  "title": "Fix prototype pollution via __proto__ keys in json5 parse",
+  "repo_url": "https://github.com/json5/json5",
+  "license": "MIT",
+  "license_note": "MIT license verified from upstream LICENSE.md at tag v2.2.1 (retrieved 2026-12-23); copyright Aseem Kishore and contributors.",
+  "provenance": "{\"advisory\":\"GHSA-9c47-m6qq-7p4h\",\"cve_id\":\"CVE-2022-46175\",\"fix_commit\":\"7774c1097993bc3ce9f0ac4b722a32bf7d6871c8\",\"patch_url\":\"https://github.com/json5/json5/commit/7774c1097993bc3ce9f0ac4b722a32bf7d6871c8.patch\",\"license_url\":\"https://raw.githubusercontent.com/json5/json5/v2.2.1/LICENSE.md\",\"fix_diff_scope\":\"lib/parse.js diff between v2.2.1 and fix commit 7774c1097993bc3ce9f0ac4b722a32bf7d6871c8\",\"retrieved\":\"2026-12-23\"}",
+  "diff_sha256": "934d50a7995d380fd0a700d550d5838f5c0c285bd4fd3d5a7c0b5bc8ddcdf51c"
+}

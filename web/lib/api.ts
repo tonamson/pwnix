@@ -18,6 +18,14 @@ import type {
   ReportsListQuery,
   SystemLogsQuery,
   UsageStatsQuery,
+  SourcesQuery,
+  SourceSearchQuery,
+  SourceSymbolsQuery,
+  ResearchPatchesQuery,
+  FuzzCampaignsQuery,
+  FuzzCrashesQuery,
+  ResearchExperimentsQuery,
+  ResearchOastSessionsQuery,
 } from '@/lib/apiPaths.mjs';
 import {
   parseContentDispositionFilename,
@@ -251,6 +259,26 @@ import type {
   TrainingCaptureSettings,
   UsageBreakdownResponse,
   UsageStats,
+  FuzzBudget,
+  FuzzCampaign,
+  FuzzCrash,
+  FuzzHarnessDraft,
+  OastResearchInteraction,
+  OastResearchSession,
+  ResearchExperiment,
+  ResearchPatch,
+  ResearchReplica,
+  SourceAsset,
+  SourceDep,
+  SourceEdge,
+  SourceFileContent,
+  SourceFileRecord,
+  SourceFinding,
+  SourcePatchVariantResult,
+  SourceRoute,
+  SourceSearchHit,
+  SourceSink,
+  SourceSymbol,
 } from '@/lib/types';
 
 export {getToken, setToken};
@@ -2655,4 +2683,430 @@ export function verifyChain(
 
 export function rejectChain(id: string, reason: string): Promise<FindingChainWithSteps> {
   return apiFetch<FindingChainWithSteps>(apiPaths.chainReject(id), jsonInit('POST', {reason}));
+}
+
+// ---------------------------------------------------------------------------
+// V2 U5 zero-day research: sources, patches/variants, fuzz, experiments,
+// replicas, OAST sessions and verification/CVE candidate.
+// ---------------------------------------------------------------------------
+
+export function listSources(
+  params: SourcesQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<SourceAsset[]> {
+  return apiList<SourceAsset>(apiPaths.sources(params), options);
+}
+
+export function getSource(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<SourceAsset> {
+  return apiFetch<SourceAsset>(apiPaths.source(id), {signal: options.signal});
+}
+
+export function registerSourceRepo(input: {
+  engagement_id: string;
+  repo_url: string;
+  ref?: string;
+  license: string;
+  authorization_note: string;
+}): Promise<{job_id: string; source_asset_id: string}> {
+  return apiFetch<{job_id: string; source_asset_id: string}>(
+    apiPaths.sources(),
+    jsonInit('POST', {kind: 'repo', ...input}),
+  );
+}
+
+export async function uploadSourceArchive(
+  input: {
+    engagement_id: string;
+    license: string;
+    authorization_note: string;
+    file: File;
+  },
+  options: ApiRequestOptions = {},
+): Promise<SourceAsset> {
+  const form = new FormData();
+  form.append('archive', input.file, input.file.name);
+  form.append('engagement_id', input.engagement_id);
+  form.append('license', input.license);
+  form.append('authorization_note', input.authorization_note);
+  const headers = new Headers({Accept: 'application/json'});
+  const token = getToken();
+  if (token) headers.set('Authorization', `Bearer ${token}`);
+  const response = await fetch(`${API_BASE}${apiPaths.sources()}`, {
+    method: 'POST',
+    body: form,
+    headers,
+    signal: options.signal,
+  });
+  if (!response.ok) {
+    let text = '';
+    try {
+      text = await response.text();
+    } catch {
+      // ignore unreadable error body
+    }
+    throw parseErrorEnvelope(response.status, text);
+  }
+  return (await response.json()) as SourceAsset;
+}
+
+export function indexSource(id: string): Promise<{job_id: string}> {
+  return apiFetch<{job_id: string}>(apiPaths.sourceIndex(id), jsonInit('POST', {}));
+}
+
+export function buildSource(
+  id: string,
+  input: {profile: string; language?: string; approval_id?: string; approval_hash?: string},
+): Promise<{job_id: string}> {
+  return apiFetch<{job_id: string}>(apiPaths.sourceBuild(id), jsonInit('POST', input));
+}
+
+export function listSourceFiles(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<SourceFileRecord[]> {
+  return apiList<SourceFileRecord>(apiPaths.sourceFiles(id), options);
+}
+
+export function getSourceFileContent(
+  id: string,
+  fileId: string,
+  options: ApiRequestOptions = {},
+): Promise<SourceFileContent> {
+  return apiFetch<SourceFileContent>(apiPaths.sourceFileContent(id, fileId), {
+    signal: options.signal,
+  });
+}
+
+export function listSourceSymbols(
+  id: string,
+  params: SourceSymbolsQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<SourceSymbol[]> {
+  return apiList<SourceSymbol>(apiPaths.sourceSymbols(id, params), options);
+}
+
+export function listSourceEdges(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<SourceEdge[]> {
+  return apiList<SourceEdge>(apiPaths.sourceEdges(id), options);
+}
+
+export function listSourceRoutes(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<SourceRoute[]> {
+  return apiList<SourceRoute>(apiPaths.sourceRoutes(id), options);
+}
+
+export function listSourceSinks(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<SourceSink[]> {
+  return apiList<SourceSink>(apiPaths.sourceSinks(id), options);
+}
+
+export function listSourceDeps(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<SourceDep[]> {
+  return apiList<SourceDep>(apiPaths.sourceDeps(id), options);
+}
+
+export function searchSource(
+  id: string,
+  params: SourceSearchQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<SourceSearchHit[]> {
+  return apiList<SourceSearchHit>(apiPaths.sourceSearch(id, params), options);
+}
+
+export function runSourceStaticScan(
+  id: string,
+  input: {
+    analyzer: string;
+    create_hypotheses?: boolean;
+    approval_id?: string;
+    approval_hash?: string;
+  },
+): Promise<{job_id: string}> {
+  return apiFetch<{job_id: string}>(apiPaths.sourceStaticScan(id), jsonInit('POST', input));
+}
+
+export function listSourceFindings(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<SourceFinding[]> {
+  return apiList<SourceFinding>(apiPaths.sourceFindings(id), options);
+}
+
+export function requestSourcePatchVariants(
+  id: string,
+  input: {
+    patch_id?: string;
+    cve_id?: string;
+    source_asset_ids?: string[];
+    approval_id?: string;
+    approval_hash?: string;
+  },
+): Promise<SourcePatchVariantResult> {
+  return apiFetch<SourcePatchVariantResult>(
+    apiPaths.sourcePatchVariants(id),
+    jsonInit('POST', input),
+  );
+}
+
+export function diffSources(
+  id: string,
+  input: {from_source_id: string; to_source_id: string; path: string},
+): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(apiPaths.sourceDiff(id), jsonInit('POST', input));
+}
+
+export function listResearchPatches(
+  params: ResearchPatchesQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<ResearchPatch[]> {
+  return apiList<ResearchPatch>(apiPaths.researchPatches(params), options);
+}
+
+export function importResearchPatch(input: {
+  engagement_id?: string;
+  cve_id?: string;
+  source?: string;
+  title?: string;
+  repo_url?: string;
+  license: string;
+  license_note?: string;
+  patch_ref?: string;
+  trust?: string;
+  provenance: string;
+  diff?: string;
+  approval_id?: string;
+  approval_hash?: string;
+}): Promise<ResearchPatch & {created?: boolean}> {
+  return apiFetch<ResearchPatch & {created?: boolean}>(
+    apiPaths.researchPatches(),
+    jsonInit('POST', input),
+  );
+}
+
+export function refreshResearchPatches(): Promise<{job_id: string}> {
+  return apiFetch<{job_id: string}>(apiPaths.researchPatchRefresh(), jsonInit('POST', {}));
+}
+
+export function generateFuzzHarness(input: {
+  engagement_id: string;
+  source_asset_id: string;
+  entrypoint: string;
+  engine: string;
+}): Promise<FuzzHarnessDraft> {
+  return apiFetch<FuzzHarnessDraft>(apiPaths.fuzzHarness(), jsonInit('POST', input));
+}
+
+export function listFuzzCampaigns(
+  params: FuzzCampaignsQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<FuzzCampaign[]> {
+  return apiList<FuzzCampaign>(apiPaths.fuzzCampaigns(params), options);
+}
+
+export function getFuzzCampaign(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<FuzzCampaign> {
+  return apiFetch<FuzzCampaign>(apiPaths.fuzzCampaign(id), {signal: options.signal});
+}
+
+export function startFuzzCampaign(input: {
+  engagement_id: string;
+  run_id: string;
+  node_id?: string;
+  target_source_id: string;
+  harness_artifact_id: string;
+  engine: string;
+  budget: FuzzBudget;
+  approval_id?: string;
+  approval_hash?: string;
+}): Promise<{campaign_id: string; job_id: string}> {
+  return apiFetch<{campaign_id: string; job_id: string}>(
+    apiPaths.fuzzCampaigns(),
+    jsonInit('POST', input),
+  );
+}
+
+export function stopFuzzCampaign(id: string): Promise<FuzzCampaign> {
+  return apiFetch<FuzzCampaign>(apiPaths.fuzzCampaignStop(id), jsonInit('POST', {}));
+}
+
+export function listFuzzCrashes(
+  params: FuzzCrashesQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<FuzzCrash[]> {
+  return apiList<FuzzCrash>(apiPaths.fuzzCrashes(params), options);
+}
+
+export function getFuzzCrash(id: string, options: ApiRequestOptions = {}): Promise<FuzzCrash> {
+  return apiFetch<FuzzCrash>(apiPaths.fuzzCrash(id), {signal: options.signal});
+}
+
+export function minimizeFuzzCrash(id: string): Promise<{job_id: string}> {
+  return apiFetch<{job_id: string}>(apiPaths.fuzzCrashMinimize(id), jsonInit('POST', {}));
+}
+
+export function convertFuzzCrash(
+  id: string,
+  input: {
+    title: string;
+    severity: string;
+    vuln_class?: string;
+    summary?: string;
+    impact?: string;
+    remediation?: string;
+    confidence?: number;
+    cwe_ids?: string[];
+    cve_ids?: string[];
+    run_id?: string;
+    node_id?: string;
+    metadata_json?: string;
+  },
+): Promise<Finding> {
+  return apiFetch<Finding>(apiPaths.fuzzCrashConvert(id), jsonInit('POST', input));
+}
+
+export function listResearchExperiments(
+  params: ResearchExperimentsQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<ResearchExperiment[]> {
+  return apiList<ResearchExperiment>(apiPaths.researchExperiments(params), options);
+}
+
+export function createResearchExperiment(input: {
+  engagement_id: string;
+  run_id: string;
+  node_id?: string;
+  hypothesis_id: string;
+  environment?: string;
+  baseline: Record<string, unknown>;
+  test: Record<string, unknown>;
+  compare: Record<string, unknown>;
+  non_destructive?: boolean;
+  approval_id?: string;
+  approval_hash?: string;
+  approvals?: Array<{action_class: string; approval_id: string; approval_hash: string}>;
+}): Promise<{experiment_id: string; id: string; job_id: string; status: string}> {
+  return apiFetch<{experiment_id: string; id: string; job_id: string; status: string}>(
+    apiPaths.researchExperiments(),
+    jsonInit('POST', input),
+  );
+}
+
+export function createResearchReplica(input: {
+  engagement_id: string;
+  run_id: string;
+  node_id?: string;
+  source_asset_id: string;
+  build_artifact_id?: string;
+  version?: string;
+  target_binding_id?: string;
+  ttl_minutes?: number;
+  approval_id?: string;
+  approval_hash?: string;
+}): Promise<{replica_id: string; id: string; job_id: string; status: string}> {
+  return apiFetch<{replica_id: string; id: string; job_id: string; status: string}>(
+    apiPaths.researchReplicas(),
+    jsonInit('POST', input),
+  );
+}
+
+export function getResearchReplica(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<ResearchReplica> {
+  return apiFetch<ResearchReplica>(apiPaths.researchReplica(id), {signal: options.signal});
+}
+
+export function stopResearchReplica(id: string): Promise<{replica_id: string; job_id: string}> {
+  return apiFetch<{replica_id: string; job_id: string}>(
+    apiPaths.researchReplicaStop(id),
+    jsonInit('POST', {}),
+  );
+}
+
+export function listResearchOastSessions(
+  params: ResearchOastSessionsQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<OastResearchSession[]> {
+  return apiList<OastResearchSession>(apiPaths.researchOastSessions(params), options);
+}
+
+export function createResearchOastSession(input: {
+  engagement_id: string;
+  run_id?: string;
+  node_id?: string;
+  ttl_minutes?: number;
+  approval_id?: string;
+  approval_hash?: string;
+}): Promise<OastResearchSession & {job_id?: string}> {
+  return apiFetch<OastResearchSession & {job_id?: string}>(
+    apiPaths.researchOastSessions(),
+    jsonInit('POST', input),
+  );
+}
+
+export function pollResearchOastSession(id: string): Promise<{session_id: string; job_id: string}> {
+  return apiFetch<{session_id: string; job_id: string}>(
+    apiPaths.researchOastSessionPoll(id),
+    jsonInit('POST', {}),
+  );
+}
+
+export function stopResearchOastSession(id: string): Promise<{session_id: string; job_id: string}> {
+  return apiFetch<{session_id: string; job_id: string}>(
+    apiPaths.researchOastSessionStop(id),
+    jsonInit('POST', {}),
+  );
+}
+
+export function listResearchOastInteractions(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<OastResearchInteraction[]> {
+  return apiList<OastResearchInteraction>(apiPaths.researchOastInteractions(id), options);
+}
+
+export function verifyResearchFinding(
+  id: string,
+  input: {
+    mode: 'lab_replica' | 'live_target' | string;
+    require_minimized?: boolean;
+    approval_id?: string;
+    approval_hash?: string;
+  },
+): Promise<{finding_id: string; job_id: string; mode: string}> {
+  return apiFetch<{finding_id: string; job_id: string; mode: string}>(
+    apiPaths.researchFindingVerify(id),
+    jsonInit('POST', input),
+  );
+}
+
+export function getResearchCveCandidate(
+  id: string,
+  options: ApiRequestOptions = {},
+): Promise<Record<string, unknown>> {
+  return apiFetch<Record<string, unknown>>(apiPaths.researchFindingCveCandidate(id), {
+    signal: options.signal,
+  });
+}
+
+export function buildResearchCveCandidate(
+  id: string,
+): Promise<{finding_id: string; job_id: string}> {
+  return apiFetch<{finding_id: string; job_id: string}>(
+    apiPaths.researchFindingCveCandidate(id),
+    jsonInit('POST', {}),
+  );
 }

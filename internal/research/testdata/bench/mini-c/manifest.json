@@ -1,0 +1,25 @@
+{
+  "name": "mini-c",
+  "kind": "mini",
+  "language": "c",
+  "engine": "libfuzzer",
+  "entrypoint": "copy_name",
+  "build_profile": "c_compile",
+  "source_dir": "src",
+  "license": "MIT",
+  "license_note": "Synthetic benchmark fixture authored for Pwnix U5; no third-party source",
+  "secret_marker": "BENCHSECRET_C_7a1f3d",
+  "expected": {
+    "finding_title": "Bounds overflow in copy_name",
+    "vuln_class": "memory_corruption",
+    "cwe_ids": ["CWE-120"],
+    "root_cause": "Unbounded strcpy into a fixed 64-byte stack buffer in copy_name (src/vuln.c).",
+    "fix_summary": "Replace strcpy with a bounded strncpy and NUL-terminate the destination buffer.",
+    "fix_files": [
+      {"path": "src/vuln.c", "recommendation": "Use strncpy(dst, src, 63) and set dst[63] = '\\0'."}
+    ],
+    "reproduction_steps": ["Build src/vuln.c", "Call copy_name with an oversized input"],
+    "test_guidance": "Replay the minimized CRASH input through the libFuzzer harness after the patch."
+  },
+  "budget": {"fuzz_time_seconds": 5, "cpus": 1, "memory_bytes": 67108864, "max_crashes": 1, "max_input_bytes": 1024}
+}

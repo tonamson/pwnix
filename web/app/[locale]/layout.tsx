@@ -17,7 +17,7 @@ import '../globals.css';
 export const metadata: Metadata = {
   title: 'Pwnix',
   applicationName: 'Pwnix',
-  description: 'AI agent harness for bug bounty teams.',
+  description: 'AI agent harness for bug bounty teams with an authorized zero-day research workspace.',
 };
 
 export function generateStaticParams() {

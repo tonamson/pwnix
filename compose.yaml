@@ -207,10 +207,12 @@ services:
   # the *_HOST_PORT variables if a host port is already in use.
   lab:
     image: bkimminich/juice-shop@sha256:4ad6595d7d2163136f8e54aaf6a38dea37aa1d470f46cd4da1160e659f6ccccd
-    profiles: ["lab", "lab-owasp10"]
+    profiles: ["lab", "lab-owasp10", "lab-web"]
     networks:
       lab-net:
         ipv4_address: "${PWNIX_LAB_IP:-${RT_LAB_IP:-172.31.240.10}}"
+      lab-web-net:
+        ipv4_address: "${PWNIX_LAB_WEB_IP:-172.35.10.10}"
     ports:
       - "127.0.0.1:${PWNIX_LAB_HOST_PORT:-${RT_LAB_HOST_PORT:-3000}}:3000"
     healthcheck:
@@ -234,10 +236,12 @@ services:
   # Never attached to control or dind-net. Localhost-only port mapping.
   lab-webgoat:
     image: webgoat/webgoat@sha256:95c23e70502d0e0e11a826a73889e2ca93f965171202c17c0c59353ba67be86a
-    profiles: ["lab-owasp10"]
+    profiles: ["lab-owasp10", "lab-web"]
     networks:
       lab-net:
         ipv4_address: "${PWNIX_OWASP_WEBGOAT_IP:-${RT_OWASP_WEBGOAT_IP:-172.31.240.11}}"
+      lab-web-net:
+        ipv4_address: "${PWNIX_LAB_WEB_WEBGOAT_IP:-172.35.10.11}"
     ports:
       - "127.0.0.1:${PWNIX_OWASP_WEBGOAT_HOST_PORT:-${RT_OWASP_WEBGOAT_HOST_PORT:-3101}}:8080"
     healthcheck:
@@ -277,6 +281,174 @@ services:
       timeout: 5s
       retries: 60
       start_period: 25s
+
+  # OWASP Top 10 validation lab target (on lab-web-net, internal only, no
+  # published host ports). Wrapper Dockerfile pins the upstream OWASP
+  # Benchmark image digest; the profile is opt-in and isolated from control.
+  lab-web-owasp-benchmark:
+    build:
+      context: .
+      dockerfile: docker/lab-owasp-benchmark.Dockerfile
+      tags:
+        - pwnix-lab-web-owasp-benchmark:local
+    image: pwnix-lab-web-owasp-benchmark:local
+    profiles: ["lab-web"]
+    platform: linux/amd64
+    security_opt:
+      - "no-new-privileges:true"
+    networks:
+      lab-web-net:
+        ipv4_address: "${PWNIX_LAB_WEB_OWASP_BENCHMARK_IP:-172.35.10.12}"
+    expose:
+      - "8443"
+
+  # Damn Vulnerable Web Application lab target (on lab-web-net, internal
+  # only, no published host ports). Wrapper Dockerfile pins the upstream
+  # vulnerables/web-dvwa digest.
+  lab-web-dvwa:
+    build:
+      context: .
+      dockerfile: docker/lab-web-dvwa.Dockerfile
+      tags:
+        - pwnix-lab-web-dvwa:local
+    image: pwnix-lab-web-dvwa:local
+    profiles: ["lab-web"]
+    platform: linux/amd64
+    security_opt:
+      - "no-new-privileges:true"
+    networks:
+      lab-web-net:
+        ipv4_address: "${PWNIX_LAB_WEB_DVWA_IP:-172.35.10.13}"
+    expose:
+      - "80"
+
+  # V2 U5 lab-research fixture targets (profile "lab-research"). Built from
+  # the checked-in benchmark fixtures and the verified digest-pinned alpine
+  # base; internal lab-research-net only, no published host ports and no host
+  # mounts. Useful for gated benchmark smoke checks and local fixture probes.
+  lab-research-c:
+    build:
+      context: .
+      dockerfile: docker/lab-research-fixtures.Dockerfile
+      tags:
+        - pwnix-lab-research-c:local
+    image: pwnix-lab-research-c:local
+    profiles: ["lab-research"]
+    command: ["httpd", "-f", "-p", "8080", "-h", "/www/c"]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    user: "65532:65532"
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 64
+    networks:
+      lab-research-net:
+        ipv4_address: "${PWNIX_LAB_RESEARCH_C_IP:-172.36.10.10}"
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  lab-research-go:
+    build:
+      context: .
+      dockerfile: docker/lab-research-fixtures.Dockerfile
+      tags:
+        - pwnix-lab-research-go:local
+    image: pwnix-lab-research-go:local
+    profiles: ["lab-research"]
+    command: ["httpd", "-f", "-p", "8080", "-h", "/www/go"]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    user: "65532:65532"
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 64
+    networks:
+      lab-research-net:
+        ipv4_address: "${PWNIX_LAB_RESEARCH_GO_IP:-172.36.10.11}"
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  lab-research-py:
+    build:
+      context: .
+      dockerfile: docker/lab-research-fixtures.Dockerfile
+      tags:
+        - pwnix-lab-research-py:local
+    image: pwnix-lab-research-py:local
+    profiles: ["lab-research"]
+    command: ["httpd", "-f", "-p", "8080", "-h", "/www/py"]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    user: "65532:65532"
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 64
+    networks:
+      lab-research-net:
+        ipv4_address: "${PWNIX_LAB_RESEARCH_PY_IP:-172.36.10.12}"
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+  lab-research-fuzz:
+    build:
+      context: .
+      dockerfile: docker/lab-research-fixtures.Dockerfile
+      tags:
+        - pwnix-lab-research-fuzz:local
+    image: pwnix-lab-research-fuzz:local
+    profiles: ["lab-research"]
+    command: ["httpd", "-f", "-p", "8080", "-h", "/www/fuzz"]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=16m
+    security_opt:
+      - "no-new-privileges:true"
+    cap_drop:
+      - ALL
+    user: "65532:65532"
+    mem_limit: 64m
+    cpus: 0.25
+    pids_limit: 64
+    networks:
+      lab-research-net:
+        ipv4_address: "${PWNIX_LAB_RESEARCH_FUZZ_IP:-172.36.10.13}"
+    expose:
+      - "8080"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
 
   # Optional isolated cloud mock for lab-cloud profile smoke (no published
   # ports, no host socket/mounts). The image is the verified digest-pinned
@@ -752,6 +924,16 @@ networks:
     ipam:
       config:
         - subnet: "${PWNIX_LAB_SUBNET:-${RT_LAB_SUBNET:-172.31.240.0/24}}"
+  lab-web-net:
+    internal: true
+    ipam:
+      config:
+        - subnet: "${PWNIX_LAB_WEB_SUBNET:-172.35.10.0/24}"
+  lab-research-net:
+    internal: true
+    ipam:
+      config:
+        - subnet: "${PWNIX_LAB_RESEARCH_SUBNET:-172.36.10.0/24}"
   lab-cloud-net:
     internal: true
     ipam:

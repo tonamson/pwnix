@@ -145,6 +145,11 @@ func newVariantLinePatterns(lines []string) []variantLinePattern {
 			continue
 		}
 		tokens := patchLineTokens(norm)
+		if len(tokens) == 0 {
+			// Punctuation-only lines (braces, closing parens) are not
+			// meaningful variant or fix signatures.
+			continue
+		}
 		set := make(map[string]struct{}, len(tokens))
 		for _, tok := range tokens {
 			set[tok] = struct{}{}
@@ -152,6 +157,31 @@ func newVariantLinePatterns(lines []string) []variantLinePattern {
 		out = append(out, variantLinePattern{norm: norm, tokens: tokens, tokenSet: set})
 	}
 	return out
+}
+
+// newVariantFixPatterns keeps added lines that are not merely re-indented
+// copies of lines removed by the same patch. Multi-line patches often move
+// unchanged statements under new indentation; treating those as fix patterns
+// would mark the vulnerable function as already fixed.
+func newVariantFixPatterns(addedLines, removedLines []string) []variantLinePattern {
+	removed := map[string]struct{}{}
+	for _, raw := range removedLines {
+		if norm := normalizePatchLine(raw); norm != "" {
+			removed[norm] = struct{}{}
+		}
+	}
+	filtered := make([]string, 0, len(addedLines))
+	for _, raw := range addedLines {
+		norm := normalizePatchLine(raw)
+		if norm == "" {
+			continue
+		}
+		if _, dup := removed[norm]; dup {
+			continue
+		}
+		filtered = append(filtered, raw)
+	}
+	return newVariantLinePatterns(filtered)
 }
 
 func tokenSetForLine(s string) (map[string]struct{}, []string) {
@@ -182,7 +212,11 @@ func linePatternRatio(pattern variantLinePattern, norm string, targetSet map[str
 			matched++
 		}
 	}
-	return float64(matched) / float64(len(pattern.tokens))
+	pairs := len(pattern.tokens) + len(targetSet) - matched
+	if matched == 0 || pairs <= 0 {
+		return 0
+	}
+	return float64(matched) / float64(pairs)
 }
 
 func bestLinePatternRatio(patterns []variantLinePattern, norm string, targetSet map[string]struct{}) (float64, int) {
@@ -349,7 +383,7 @@ func (s *VariantService) FindVariants(ctx context.Context, req VariantRequest) (
 
 	now := s.nowUTC()
 	removedPatterns := newVariantLinePatterns(sig.RemovedLines)
-	addedPatterns := newVariantLinePatterns(sig.AddedLines)
+	addedPatterns := newVariantFixPatterns(sig.AddedLines, sig.RemovedLines)
 	touchedFuncs := map[string]string{}
 	for _, name := range sig.TouchedFunctions {
 		lower := strings.ToLower(strings.TrimSpace(name))

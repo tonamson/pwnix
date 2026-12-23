@@ -1,0 +1,25 @@
+{
+  "name": "fuzz-target",
+  "kind": "mini",
+  "language": "c",
+  "engine": "libfuzzer",
+  "entrypoint": "ParseInput",
+  "build_profile": "c_compile",
+  "source_dir": "src",
+  "license": "MIT",
+  "license_note": "Synthetic benchmark fuzz target authored for Pwnix U5; no third-party source",
+  "secret_marker": "",
+  "expected": {
+    "finding_title": "Parser abort on CRASH marker",
+    "vuln_class": "memory_corruption",
+    "cwe_ids": ["CWE-617"],
+    "root_cause": "ParseInput aborts when an input starts with the synthetic CRASH marker.",
+    "fix_summary": "Return an error for the CRASH marker instead of aborting and add a regression test.",
+    "fix_files": [
+      {"path": "src/fuzz_target.c", "recommendation": "Replace abort() with a bounded error return."}
+    ],
+    "reproduction_steps": ["Build src/fuzz_target.c", "Run ParseInput with a CRASH-prefixed input"],
+    "test_guidance": "Replay the minimized CRASH input after the patch and assert no abort."
+  },
+  "budget": {"fuzz_time_seconds": 5, "cpus": 1, "memory_bytes": 67108864, "max_crashes": 1, "max_input_bytes": 1024}
+}

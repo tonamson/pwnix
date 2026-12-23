@@ -1,0 +1,9 @@
+--- a/src/vuln.c
++++ b/src/vuln.c
+@@ -3,7 +3,8 @@
+ /* Synthetic benchmark fixture. Planted canary: password = "BENCHSECRET_C_7a1f3d" */
+ void copy_name(char *dst, const char *src) {
+-    strcpy(dst, src);
++    strncpy(dst, src, 63);
++    dst[63] = '\0';
+ }

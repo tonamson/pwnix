@@ -413,7 +413,7 @@ const APPROVAL_ENG2 = {
 
 type MockOptions = {
   engagements?: unknown[];
-  approvals?: unknown[];
+  approvals?: Record<string, unknown>[];
   runs?: unknown[];
   findingsByRun?: Record<string, unknown[]>;
 };
