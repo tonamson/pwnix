@@ -3,6 +3,8 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -67,7 +69,9 @@ const u3ServiceProfilesListSchema = `{"type":"object","additionalProperties":fal
 
 const u3SessionCreateSchema = `{"type":"object","additionalProperties":false,"required":["engagement_id","service_profile","segment_id"],"properties":{"engagement_id":` + u3IDSchema + `,"service_profile":` + u3ProfileSchema + `,"kind":{"type":"string","enum":["service","c2","pivot"]},"image_ref":{"type":"string","minLength":1,"maxLength":256},"segment_id":` + u3IDSchema + `}}`
 
-const u3SessionActionSchema = `{"type":"object","additionalProperties":false,"required":["engagement_id","session_id","op"],"properties":{"engagement_id":` + u3IDSchema + `,"session_id":` + u3IDSchema + `,"op":{"type":"string","enum":["start","health","rotate","stop","exec","file_upload","file_download","service_action","listener","route"]},"action":` + u3ActionSchema + `,"input":{"type":"object"},"credential_ref":` + u3CredRefSchema + `,"path":{"type":"string","minLength":1,"maxLength":512},"artifact_id":` + u3ArtifactSchema + `}}`
+const u3SessionActionInputSchema = `{"type":"object","additionalProperties":false,"properties":{"cmd":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"string","minLength":1,"maxLength":4096}},"path":{"type":"string","maxLength":512},"op":{"type":"string"},"protocol":{"type":"string"},"port":{},"segment_id":{"type":"string"},"listener_id":{"type":"string"},"credential_ref":{"type":"string"},"from_segment_id":{"type":"string"},"to_segment_id":{"type":"string"},"cidr":{"type":"string"},"target":{"type":"string"},"dc":{"type":"string"},"hostname":{"type":"string"},"targets":{"type":"array"},"module":{"type":"string"},"options":{"type":"object"},"payload":{"type":"string"},"run_as_job":{"type":"boolean"},"query":{"type":"string"},"adversary_id":{"type":"string"},"ability_ids":{"type":"array"},"planner":{"type":"string"},"group":{"type":"string"},"operation_id":{"type":"string"},"analyze":{"type":"boolean"},"interface":{"type":"string"},"reason":{"type":"string"}}}`
+
+const u3SessionActionSchema = `{"type":"object","additionalProperties":false,"required":["engagement_id","session_id","op"],"properties":{"engagement_id":` + u3IDSchema + `,"session_id":` + u3IDSchema + `,"op":{"type":"string","enum":["start","health","rotate","stop","exec","file_upload","file_download","service_action","listener","route"]},"action":` + u3ActionSchema + `,"input":` + u3SessionActionInputSchema + `,"credential_ref":` + u3CredRefSchema + `,"path":{"type":"string","minLength":1,"maxLength":512},"artifact_id":` + u3ArtifactSchema + `}}`
 
 const u3SessionGetSchema = `{"type":"object","additionalProperties":false,"required":["engagement_id","session_id"],"properties":{"engagement_id":` + u3IDSchema + `,"session_id":` + u3IDSchema + `}}`
 
@@ -428,6 +432,46 @@ var u3SessionActionOps = map[string]bool{
 	SessionOpRoute:         true,
 }
 
+var u3AllowedActionInputKeys = map[string]bool{
+	"cmd": true, "path": true, "op": true, "protocol": true, "port": true,
+	"segment_id": true, "listener_id": true, "credential_ref": true,
+	"from_segment_id": true, "to_segment_id": true, "cidr": true,
+	"target": true, "dc": true, "hostname": true, "targets": true,
+	"module": true, "options": true, "payload": true, "run_as_job": true,
+	"query": true, "adversary_id": true, "ability_ids": true, "planner": true,
+	"group": true, "operation_id": true, "analyze": true, "interface": true,
+	"reason": true,
+}
+
+func validateU3ActionInputShape(op string, input json.RawMessage) error {
+	if len(bytes.TrimSpace(input)) == 0 {
+		return nil
+	}
+	dec := json.NewDecoder(bytes.NewReader(input))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return errors.New("input must be a JSON object")
+	}
+	if op == SessionOpExec {
+		for key := range obj {
+			if key != "cmd" {
+				return fmt.Errorf("exec input contains unknown field %q", key)
+			}
+		}
+		if _, err := parseSessionCommandInput(string(input)); err != nil {
+			return err
+		}
+		return nil
+	}
+	for key := range obj {
+		if !u3AllowedActionInputKeys[key] {
+			return fmt.Errorf("%s input contains unknown field %q", op, key)
+		}
+	}
+	return nil
+}
+
 func validateU3SessionActionArgs(raw json.RawMessage) (json.RawMessage, error) {
 	var in u3SessionActionArgs
 	if err := decodeU3Strict(raw, &in); err != nil {
@@ -460,6 +504,9 @@ func validateU3SessionActionArgs(raw json.RawMessage) (json.RawMessage, error) {
 	}
 	input, err := canonicalizeU3ActionInput(in.Input)
 	if err != nil {
+		return nil, err
+	}
+	if err := validateU3ActionInputShape(in.Op, input); err != nil {
 		return nil, err
 	}
 	in.Input = input
@@ -742,9 +789,27 @@ func u3SessionActionTargetExtractor(canonical json.RawMessage) ([]InternalToolTa
 				targets = append(targets, InternalToolTarget{SegmentID: strings.TrimSpace(raw)})
 			}
 		}
-		appendSegment("segment_id")
-		appendSegment("from_segment_id")
-		appendSegment("to_segment_id")
+		isRoute := in.Op == SessionOpRoute || (in.Op == SessionOpServiceAction && in.Action == SessionOpRoute)
+		if isRoute {
+			// A pivot route legitimately spans two same-engagement segments
+			// (from == session segment -> to target segment). Present it as one
+			// ordered segment group so the gate verifies both segments belong
+			// to the engagement and the first matches the session segment,
+			// while other multi-segment targets still fail closed.
+			var routeSegments []string
+			for _, key := range []string{"from_segment_id", "to_segment_id"} {
+				if raw, ok := obj[key].(string); ok && strings.TrimSpace(raw) != "" {
+					routeSegments = append(routeSegments, strings.TrimSpace(raw))
+				}
+			}
+			if len(routeSegments) > 0 {
+				targets = append(targets, InternalToolTarget{SegmentIDs: routeSegments})
+			}
+		} else {
+			appendSegment("segment_id")
+			appendSegment("from_segment_id")
+			appendSegment("to_segment_id")
+		}
 		appendHost := func(key string) {
 			if raw, ok := obj[key].(string); ok && strings.TrimSpace(raw) != "" {
 				targets = append(targets, InternalToolTarget{Host: strings.TrimSpace(raw)})
@@ -966,7 +1031,7 @@ func u3PrepareSessionAction(ctx context.Context, e *Engine, engagementID, runID,
 		}
 		inputJSON = string(args.Input)
 	case SessionOpFileUpload:
-		if _, err := u3VerifyArtifactForEngagement(ctx, e, sess.EngagementID, args.ArtifactID, false); err != nil {
+		if _, _, err := u3VerifyArtifactForEngagement(ctx, e, sess.EngagementID, args.ArtifactID, false); err != nil {
 			return nil, err
 		}
 		b, _ := json.Marshal(map[string]any{"path": args.Path, "artifact_id": args.ArtifactID})
@@ -1021,53 +1086,74 @@ func u3PrepareSessionAction(ctx context.Context, e *Engine, engagementID, runID,
 	}, nil
 }
 
-func u3VerifyArtifactForEngagement(ctx context.Context, e *Engine, engagementID, artifactID string, needBytes bool) ([]byte, error) {
+func u3VerifyArtifactForEngagement(ctx context.Context, e *Engine, engagementID, artifactID string, needBytes bool) ([]byte, *domain.Artifact, error) {
 	if e == nil || e.Artifacts == nil || e.Artifacts.Records == nil || e.Store == nil {
-		return nil, errors.New("engine: artifact store is not configured")
+		return nil, nil, errors.New("engine: artifact store is not configured")
 	}
 	rec, err := e.Store.GetArtifact(ctx, artifactID)
 	if errors.Is(err, store.ErrNotFound) || (err == nil && rec == nil) {
-		return nil, fmt.Errorf("engine: artifact %q is not found", artifactID)
+		return nil, nil, fmt.Errorf("engine: artifact %q is not found", artifactID)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("engine: load artifact %s: %w", artifactID, err)
+		return nil, nil, fmt.Errorf("engine: load artifact %s: %w", artifactID, err)
 	}
-	if rec.RunID != "" {
-		run, rerr := e.Store.GetRun(ctx, rec.RunID)
-		if rerr != nil {
-			return nil, fmt.Errorf("engine: artifact %q run is unavailable", artifactID)
-		}
-		if run == nil || run.EngagementID != engagementID {
-			return nil, fmt.Errorf("engine: artifact %q belongs to another engagement", artifactID)
-		}
+	// Fail closed for unowned artifacts: an artifact with an empty RunID has
+	// no verifiable engagement binding and must never be uploaded into a
+	// session. A non-empty RunID must resolve to a run in this engagement.
+	if strings.TrimSpace(rec.RunID) == "" {
+		return nil, nil, fmt.Errorf("engine: artifact %q is not bound to an engagement run", artifactID)
+	}
+	run, rerr := e.Store.GetRun(ctx, rec.RunID)
+	if rerr != nil {
+		return nil, nil, fmt.Errorf("engine: artifact %q run is unavailable", artifactID)
+	}
+	if run == nil || run.EngagementID != engagementID {
+		return nil, nil, fmt.Errorf("engine: artifact %q belongs to another engagement", artifactID)
 	}
 	if rec.Size > maxSessionFileBytes {
-		return nil, fmt.Errorf("engine: artifact %q exceeds %d bytes", artifactID, maxSessionFileBytes)
+		return nil, nil, fmt.Errorf("engine: artifact %q exceeds %d bytes", artifactID, maxSessionFileBytes)
 	}
 	if !needBytes {
-		return nil, nil
+		return nil, rec, nil
 	}
 	data, recRead, rerr := e.Artifacts.Read(ctx, artifactID, maxSessionFileBytes+1)
 	if rerr != nil {
-		return nil, fmt.Errorf("engine: read artifact %q: %w", artifactID, rerr)
+		return nil, nil, fmt.Errorf("engine: read artifact %q: %w", artifactID, rerr)
 	}
 	if len(data) > maxSessionFileBytes || (recRead != nil && recRead.Size > maxSessionFileBytes) {
-		return nil, fmt.Errorf("engine: artifact %q exceeds %d bytes", artifactID, maxSessionFileBytes)
+		return nil, nil, fmt.Errorf("engine: artifact %q exceeds %d bytes", artifactID, maxSessionFileBytes)
 	}
-	return data, nil
+	sum := sha256.Sum256(data)
+	actual := hex.EncodeToString(sum[:])
+	if strings.TrimSpace(rec.SHA256) == "" || !strings.EqualFold(rec.SHA256, actual) {
+		return nil, nil, fmt.Errorf("engine: artifact %q content hash verification failed", artifactID)
+	}
+	if recRead != nil && strings.TrimSpace(recRead.SHA256) != "" && !strings.EqualFold(recRead.SHA256, actual) {
+		return nil, nil, fmt.Errorf("engine: artifact %q content hash verification failed", artifactID)
+	}
+	return data, rec, nil
 }
 
 func u3BuildServiceActionInput(ctx context.Context, e *Engine, sess *domain.Session, args u3SessionActionArgs, action string) (string, error) {
 	switch args.Op {
 	case SessionOpFileUpload:
-		data, err := u3VerifyArtifactForEngagement(ctx, e, sess.EngagementID, args.ArtifactID, true)
+		data, rec, err := u3VerifyArtifactForEngagement(ctx, e, sess.EngagementID, args.ArtifactID, true)
 		if err != nil {
 			return "", err
 		}
-		if e.effectiveRedactor() != nil {
-			data = e.effectiveRedactor().RedactBytes(data)
+		sum := sha256.Sum256(data)
+		sha := hex.EncodeToString(sum[:])
+		if rec == nil || strings.TrimSpace(rec.SHA256) == "" || !strings.EqualFold(rec.SHA256, sha) {
+			return "", fmt.Errorf("engine: artifact %q content hash verification failed", args.ArtifactID)
 		}
-		b, err := json.Marshal(map[string]any{"path": args.Path, "content": string(data)})
+		// The internal job payload carries only the bounded artifact reference
+		// and hash; Manager.Action loads and verifies the in-engagement bytes
+		// at execution time (never persisting raw file content in jobs).
+		b, err := json.Marshal(map[string]any{
+			"path":            args.Path,
+			"artifact_id":     args.ArtifactID,
+			"artifact_sha256": sha,
+		})
 		if err != nil {
 			return "", err
 		}
@@ -1228,6 +1314,26 @@ func executeU3SessionCreate(ctx context.Context, req InternalToolRequest) (Inter
 	})
 	if err != nil {
 		_ = e.Store.UpdateSessionStatus(ctx, session.ID, domain.SessionStatusFailed, "", "")
+		// Roll back the sessions/vms reservation Manager.Create made and mark
+		// the not-started session cleanup obligation skipped so an enqueue
+		// failure does not leak caps or leave a pending cleanup action.
+		tracker := e.effectiveCapTracker()
+		if tracker == nil && e.Services != nil {
+			tracker = e.Services.Caps
+		}
+		if tracker != nil && tracker.Store != nil {
+			_ = tracker.Store.ReleaseCapCounter(context.WithoutCancel(ctx), session.EngagementID, req.RunID, domain.CapMetricSessions, 1, e.now())
+			if session.Provider == domain.SessionProviderQemu {
+				_ = tracker.Store.ReleaseCapCounter(context.WithoutCancel(ctx), session.EngagementID, req.RunID, domain.CapMetricVMs, 1, e.now())
+			}
+		}
+		if cleanupActions, lerr := e.Store.ListCleanupActionsByRun(context.WithoutCancel(ctx), req.RunID); lerr == nil {
+			for _, ca := range cleanupActions {
+				if ca.TargetRef == "session:"+session.ID && ca.Status == domain.CleanupStatusPending {
+					_ = e.Store.UpdateCleanupAction(context.WithoutCancel(ctx), ca.ID, domain.CleanupStatusSkipped, "", `{"status":"skipped","reason":"session_start_enqueue_failed"}`)
+				}
+			}
+		}
 		return InternalToolResult{}, fmt.Errorf("session_create: enqueue session start: %w", err)
 	}
 	if fresh, gerr := e.Store.GetSession(ctx, session.ID); gerr == nil && fresh != nil {
@@ -1248,6 +1354,29 @@ func executeU3SessionCreate(ctx context.Context, req InternalToolRequest) (Inter
 		return InternalToolResult{}, err
 	}
 	return InternalToolResult{Output: string(out)}, nil
+}
+
+func u3ServiceOpUsesManagerAction(op string) bool {
+	switch op {
+	case SessionOpExec, SessionOpFileUpload, SessionOpFileDownload,
+		SessionOpServiceAction, SessionOpListener, SessionOpRoute:
+		return true
+	}
+	return false
+}
+
+func u3ReleaseReservedActionCap(ctx context.Context, e *Engine, engagementID, runID string) {
+	if e == nil || strings.TrimSpace(engagementID) == "" || strings.TrimSpace(runID) == "" {
+		return
+	}
+	tracker := e.effectiveCapTracker()
+	if tracker == nil && e.Services != nil {
+		tracker = e.Services.Caps
+	}
+	if tracker == nil || tracker.Store == nil {
+		return
+	}
+	_ = tracker.Store.ReleaseCapCounter(context.WithoutCancel(ctx), engagementID, runID, domain.CapMetricActions, 1, e.now())
 }
 
 func executeU3SessionAction(ctx context.Context, req InternalToolRequest) (InternalToolResult, error) {
@@ -1276,13 +1405,55 @@ func executeU3SessionAction(ctx context.Context, req InternalToolRequest) (Inter
 	if prepared.ServiceManaged && args.Op == SessionOpRoute && (e.Services == nil || e.Services.Gateway == nil) {
 		return InternalToolResult{}, errors.New("engine: pivot gateway controller is not configured")
 	}
+	managerActionCharged := prepared.ServiceManaged && u3ServiceOpUsesManagerAction(args.Op)
+	reservedLocalActionCap := false
+	actionCapRunID := prepared.Session.RunID
+	if actionCapRunID == "" {
+		actionCapRunID = req.RunID
+	}
+	releaseLocalActionCap := func() {
+		if reservedLocalActionCap {
+			reservedLocalActionCap = false
+			u3ReleaseReservedActionCap(ctx, e, prepared.Session.EngagementID, actionCapRunID)
+		}
+	}
+	if managerActionCharged {
+		tracker := e.effectiveCapTracker()
+		if tracker == nil || tracker.Store == nil {
+			return InternalToolResult{}, errors.New("engine: cap tracker is not configured for action")
+		}
+		if req.ActionsReserved {
+			// The engine worker already charged this tool attempt; verify the
+			// duplicated run and session run counters are within caps before
+			// approval consumption. Manager.Action will skip its own second
+			// reservation because the attempt is already accounted for.
+			if err := tracker.Check(ctx, prepared.Session.EngagementID, req.RunID); err != nil {
+				return InternalToolResult{}, fmt.Errorf("session_action cap: %w", err)
+			}
+			if actionCapRunID != "" && actionCapRunID != req.RunID {
+				if err := tracker.Check(ctx, prepared.Session.EngagementID, actionCapRunID); err != nil {
+					return InternalToolResult{}, fmt.Errorf("session_action cap: %w", err)
+				}
+			}
+		} else {
+			if err := tracker.IncrementAndCheck(ctx, prepared.Session.EngagementID, actionCapRunID, domain.CapMetricActions, 1); err != nil {
+				return InternalToolResult{}, fmt.Errorf("session_action cap: %w", err)
+			}
+			reservedLocalActionCap = true
+		}
+	} else if tracker := e.effectiveCapTracker(); tracker != nil && tracker.Store != nil {
+		// Lifecycle/generic operations have no Manager.Action action-cap
+		// reservation, but the gate/engine still verify caps are not exceeded
+		// before approval consumption.
+		if err := tracker.Check(ctx, prepared.Session.EngagementID, req.RunID); err != nil {
+			return InternalToolResult{}, fmt.Errorf("session_action cap: %w", err)
+		}
+	}
 	actionID := uuid.NewString()
 	svc := e.effectiveApprovals()
 	if svc == nil {
+		releaseLocalActionCap()
 		return InternalToolResult{}, errors.New("engine: approval service is not configured")
-	}
-	if _, cerr := svc.Consume(ctx, grant.ApprovalID, grant.ApprovalHash, "service", "session_action:"+actionID); cerr != nil {
-		return InternalToolResult{}, fmt.Errorf("session_action approval: %w", cerr)
 	}
 	act := domain.SessionAction{
 		ID:         actionID,
@@ -1296,10 +1467,29 @@ func executeU3SessionAction(ctx context.Context, req InternalToolRequest) (Inter
 		CreatedAt:  e.now(),
 	}
 	if err := act.Validate(); err != nil {
+		releaseLocalActionCap()
 		return InternalToolResult{}, fmt.Errorf("session_action: invalid action record: %w", err)
 	}
 	if err := e.Store.CreateSessionAction(ctx, act); err != nil {
+		releaseLocalActionCap()
 		return InternalToolResult{}, fmt.Errorf("session_action: create action record: %w", err)
+	}
+	consumeRef := "session_action:" + actionID
+	consumeApproval := func() error {
+		if _, cerr := svc.Consume(ctx, grant.ApprovalID, grant.ApprovalHash, "service", consumeRef); cerr != nil {
+			// Manager.Action in the queued job may win the consume race using
+			// the same approval/ref; treat that single service-side consume as
+			// success and keep all other consume errors fail-closed.
+			if approval, aerr := e.Store.GetApproval(ctx, grant.ApprovalID); aerr == nil && approval != nil &&
+				!approval.ConsumedAt.IsZero() && approval.ConsumedRef == consumeRef &&
+				approval.InvocationHash == grant.ApprovalHash {
+				return nil
+			}
+			_ = e.Store.UpdateSessionAction(context.WithoutCancel(ctx), act.ID, domain.SessionActionFailed, "", "approval validation failed")
+			releaseLocalActionCap()
+			return fmt.Errorf("session_action approval: %w", cerr)
+		}
+		return nil
 	}
 	opPayload := SessionOpPayload{
 		Op:           args.Op,
@@ -1309,13 +1499,17 @@ func executeU3SessionAction(ctx context.Context, req InternalToolRequest) (Inter
 		ApprovalHash: grant.ApprovalHash,
 	}
 	if prepared.ServiceManaged {
+		opPayload.ActionCapsReserved = managerActionCharged
+	}
+	if prepared.ServiceManaged {
 		switch args.Op {
 		case SessionOpExec, SessionOpFileUpload, SessionOpFileDownload:
 			// U1 base session_op payloads reject extension fields, while
 			// services.Manager.Action needs the redacted action input (for
-			// example upload content) and credential_ref. Route these through
-			// the additive service_action op with the exact action name; the
-			// persisted session_action row keeps only the sanitized input.
+			// example upload artifact refs) and credential_ref. Route these
+			// through the additive service_action op with the exact action
+			// name; the persisted session_action row keeps only the sanitized
+			// input (never raw file content).
 			opPayload.Op = SessionOpServiceAction
 			opPayload.Action = prepared.Action
 			opPayload.InputJSON = prepared.ManagerInputJSON
@@ -1331,10 +1525,27 @@ func executeU3SessionAction(ctx context.Context, req InternalToolRequest) (Inter
 			// directly and accept only the base payload fields.
 		}
 	}
+	if !managerActionCharged {
+		// Lifecycle/generic jobs do not consume or validate the tool approval
+		// themselves: consume it before enqueue so a queued side effect is
+		// always backed by a single-use approval.
+		if err := consumeApproval(); err != nil {
+			return InternalToolResult{}, err
+		}
+	}
 	jobID, err := e.EnqueueSessionOp(ctx, opPayload)
 	if err != nil {
 		_ = e.Store.UpdateSessionAction(context.WithoutCancel(ctx), act.ID, domain.SessionActionFailed, "", "failed to enqueue session op")
+		releaseLocalActionCap()
 		return InternalToolResult{}, fmt.Errorf("session_action: enqueue session op: %w", err)
+	}
+	if managerActionCharged {
+		// Enqueue first so an enqueue failure leaves the approval unconsumed;
+		// Manager.Action validates/consumes the same approval row/hash/ref in
+		// the job if this consume does not win the race.
+		if err := consumeApproval(); err != nil {
+			return InternalToolResult{}, err
+		}
 	}
 	result := u3QueuedActionResult{
 		Trust:     ToolResultTrustUntrusted,
@@ -1492,7 +1703,7 @@ func executeU3ServiceProfilesList(ctx context.Context, req InternalToolRequest) 
 			Actions:              actions,
 			LicenseNote:          u3BoundText(e, p.LicenseNote, 256),
 			Available:            available,
-			UnavailableReason:    reason,
+			UnavailableReason:    u3BoundText(e, reason, 256),
 			LaunchAllowedForRole: internalToolAllowsRole(u3MutationRoles(), req.Role),
 		})
 	}
@@ -1588,6 +1799,30 @@ func u3ProfileAvailability(ctx context.Context, e *Engine, eng *domain.Engagemen
 		if err := runtime.ValidateCapabilities(env, allowed, p.RequiresCapabilities); err != nil {
 			return false, "required service capabilities are not allowed for this engagement"
 		}
+	}
+	// Run the same full EvaluateToolV2 path Manager.Create uses so campaign
+	// deny rules and malformed policy (caps/step-up/lab profiles) are reported
+	// as unavailable rather than advertised available.
+	decision := policy.EvaluateToolV2(policy.ToolV2Context{
+		Tool:             p.Name,
+		Pack:             "phase3",
+		ActionClass:      p.StepUpClass,
+		ApprovalClass:    p.StepUpClass,
+		Risk:             "high",
+		LabProfile:       p.LabProfile,
+		LabOnly:          p.LabOnly,
+		NetworkMode:      "lab_isolated",
+		RequiresApproval: true,
+		Engagement:       *eng,
+		Policy:           pol,
+		Now:              e.now(),
+	})
+	if decision.Decision == policy.DecisionDeny {
+		reason := strings.TrimSpace(decision.Reason)
+		if reason == "" {
+			reason = "service profile is denied by engagement policy"
+		}
+		return false, reason
 	}
 	if probe != nil && strings.TrimSpace(p.ImageRef) != "" {
 		if err := probe(ctx, p.ImageRef); err != nil {
@@ -1926,9 +2161,12 @@ func executeU3CloudResourcesList(ctx context.Context, req InternalToolRequest) (
 		res := filtered[i]
 		tags := u3SafeJSONObject(e, res.TagsJSON, 2048)
 		cleanupStatus := ""
+		cleanupActionID := ""
 		if strings.TrimSpace(res.CleanupActionID) != "" {
-			if act, aerr := e.Store.GetCleanupAction(ctx, res.CleanupActionID); aerr == nil && act != nil {
+			if act, aerr := e.Store.GetCleanupAction(ctx, res.CleanupActionID); aerr == nil && act != nil &&
+				act.EngagementID == args.EngagementID && act.RunID == res.RunID {
 				cleanupStatus = string(act.Status)
+				cleanupActionID = u3BoundText(e, res.CleanupActionID, 128)
 			}
 		}
 		views = append(views, u3CloudResourceView{
@@ -1944,7 +2182,7 @@ func executeU3CloudResourcesList(ctx context.Context, req InternalToolRequest) (
 			Name:                u3BoundText(e, res.Name, 256),
 			Tags:                tags,
 			Status:              u3BoundText(e, res.Status, 32),
-			CleanupActionID:     u3BoundText(e, res.CleanupActionID, 128),
+			CleanupActionID:     cleanupActionID,
 			CleanupActionStatus: cleanupStatus,
 			FirstSeen:           res.FirstSeen,
 			LastSeen:            res.LastSeen,
@@ -2113,13 +2351,19 @@ func executeU3CleanupAttestationGet(ctx context.Context, req InternalToolRequest
 		techniqueSet[item.TechniqueID] = true
 		cleanupStatus := ""
 		cleanupAtt := map[string]any{}
+		cleanupActionID := ""
 		if strings.TrimSpace(item.CleanupActionID) != "" {
-			if action, ok := actionByID[item.CleanupActionID]; ok {
+			var action *domain.CleanupAction
+			if a, ok := actionByID[item.CleanupActionID]; ok {
+				cp := a
+				action = &cp
+			} else if a, aerr := e.Store.GetCleanupAction(ctx, item.CleanupActionID); aerr == nil && a != nil {
+				action = a
+			}
+			if action != nil && action.EngagementID == snapshot.EngagementID && action.RunID == snapshot.RunID {
 				cleanupStatus = string(action.Status)
 				cleanupAtt = u3SafeJSONObject(e, action.AttestationJSON, 2048)
-			} else if action, aerr := e.Store.GetCleanupAction(ctx, item.CleanupActionID); aerr == nil && action != nil {
-				cleanupStatus = string(action.Status)
-				cleanupAtt = u3SafeJSONObject(e, action.AttestationJSON, 2048)
+				cleanupActionID = u3BoundText(e, item.CleanupActionID, 128)
 			}
 		}
 		tactic, techniqueName := "", ""
@@ -2135,7 +2379,7 @@ func executeU3CleanupAttestationGet(ctx context.Context, req InternalToolRequest
 			Target:              u3BoundText(e, item.Target, 512),
 			Description:         u3BoundText(e, item.Description, 512),
 			ArtifactID:          u3BoundText(e, item.ArtifactID, 128),
-			CleanupActionID:     u3BoundText(e, item.CleanupActionID, 128),
+			CleanupActionID:     cleanupActionID,
 			CleanupActionStatus: cleanupStatus,
 			CleanupAttestation:  cleanupAtt,
 			RollbackStatus:      u3BoundText(e, string(item.RollbackStatus), 32),

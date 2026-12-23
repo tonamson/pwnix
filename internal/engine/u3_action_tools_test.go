@@ -3,9 +3,13 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,7 +20,10 @@ import (
 	"pwnix/internal/approval"
 	"pwnix/internal/artifacts"
 	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
 	"pwnix/internal/policy"
+	"pwnix/internal/queue"
+	"pwnix/internal/rtnet"
 	"pwnix/internal/runtime"
 	"pwnix/internal/secrets"
 	"pwnix/internal/services"
@@ -56,6 +63,13 @@ func TestU3ActionToolsSpecsMetadataAndNoDuplicates(t *testing.T) {
 		require.NoError(t, json.Unmarshal(spec.Schema, &doc), name)
 		require.Equal(t, "object", doc["type"], name)
 		require.Equal(t, false, doc["additionalProperties"], name)
+		if name == ToolSessionAction {
+			props, ok := doc["properties"].(map[string]any)
+			require.True(t, ok)
+			inputSchema, ok := props["input"].(map[string]any)
+			require.True(t, ok)
+			require.Equal(t, false, inputSchema["additionalProperties"], "session_action nested input schema must be strict")
+		}
 	}
 	for _, forbidden := range []string{"session_stop", "session_rotate", "pivot_route_add", "lab_service_start"} {
 		if forbidden == "lab_service_start" {
@@ -182,6 +196,8 @@ func TestU3ActionToolsSchemasStrictBoundedNoApprovalArgs(t *testing.T) {
 				`{"engagement_id":"eng-1","session_id":"sess-1","op":"exec","input":{"cmd":["id"],"approval_id":"a"}}`,
 				`{"engagement_id":"eng-1","session_id":"sess-1","op":"exec","input":{"cmd":["id"],"password":"raw"}}`,
 				`{"engagement_id":"eng-1","session_id":"sess-1","op":"exec","input":{"cmd":["id"],"content":"raw"}}`,
+				`{"engagement_id":"eng-1","session_id":"sess-1","op":"exec","input":{"cmd":["id"],"unknown":1}}`,
+				`{"engagement_id":"eng-1","session_id":"sess-1","op":"service_action","action":"list_sessions","input":{"bogus":1}}`,
 				`{"engagement_id":"eng-1","session_id":"sess-1","op":"health","extra":1}`,
 			},
 		},
@@ -1122,6 +1138,421 @@ func TestU3ActionToolsReadToolsRedactionFiltersAndCleanupRefs(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, agents.ToolStatusFailed, crossCleanup.Status, crossCleanup.Error)
 	require.Contains(t, crossCleanup.Error, "run")
+}
+
+// --- review follow-up regression tests ------------------------------------
+
+func TestU3ActionToolsCrossSegmentRouteGateAndApproval(t *testing.T) {
+	fx := newU3ActionToolFixture(t, `{"max_actions":100}`)
+	pol, err := fx.st.GetEngagementPolicy(fx.h.ctx, testEngagementID)
+	require.NoError(t, err)
+	pol.L3GatewayEnabled = true
+	require.NoError(t, fx.st.UpsertEngagementPolicy(fx.h.ctx, *pol))
+	var pushed atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/admin/policy" {
+			http.NotFound(w, r)
+			return
+		}
+		var snap rtnet.PolicySnapshot
+		if derr := json.NewDecoder(r.Body).Decode(&snap); derr != nil {
+			http.Error(w, "bad snapshot", http.StatusBadRequest)
+			return
+		}
+		v := pushed.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]int64{"version": v})
+	}))
+	t.Cleanup(srv.Close)
+	fx.services.Gateway = &gateway.Controller{
+		Store: fx.st, Admin: rtnet.NewAdminClient(srv.URL, "tok", srv.Client()),
+		Now: func() time.Time { return *fx.h.now },
+	}
+	run, node := newInternalRunNode(fx.h, agents.RoleExploit)
+	sess := fx.seedServiceSession(t, "chisel", "seg-1", run.ID, node.ID)
+
+	routeArgs := fmt.Sprintf(`{"engagement_id":%q,"session_id":%q,"op":"route","input":{"op":"add","from_segment_id":"seg-1","to_segment_id":"seg-2","cidr":"10.20.0.0/24","port":443,"protocol":"tcp"}}`, testEngagementID, sess.ID)
+	approvalID, res := fx.requestAndApprove(t, run, node, ToolSessionAction, routeArgs)
+	require.Equal(t, agents.ToolStatusDone, res.Status, res.Error)
+	var queued u3QueuedActionResult
+	require.NoError(t, json.Unmarshal([]byte(res.Output), &queued))
+	require.Equal(t, "queued", queued.Status)
+	require.Equal(t, SessionOpRoute, queued.Op)
+	fx.runQueuedSessionJob(t)
+	actions, err := fx.st.ListSessionActionsBySession(fx.h.ctx, sess.ID)
+	require.NoError(t, err)
+	var routeAction *domain.SessionAction
+	for i := range actions {
+		if actions[i].ID == queued.ActionID {
+			routeAction = &actions[i]
+		}
+	}
+	require.NotNil(t, routeAction)
+	require.Equal(t, domain.SessionActionDone, routeAction.Status, routeAction.Error)
+	require.GreaterOrEqual(t, pushed.Load(), int64(1))
+	stored, err := fx.st.GetRTNetSegmentPolicy(fx.h.ctx, testEngagementID, "seg-2")
+	require.NoError(t, err)
+	require.Contains(t, stored.PolicyJSON, "10.20.0.0/24")
+	consumed, err := fx.st.GetApproval(fx.h.ctx, approvalID)
+	require.NoError(t, err)
+	require.False(t, consumed.ConsumedAt.IsZero())
+	require.Equal(t, "session_action:"+queued.ActionID, consumed.ConsumedRef)
+
+	// Route source must match the session segment; wrong source denied at gate.
+	wrongSource := fmt.Sprintf(`{"engagement_id":%q,"session_id":%q,"op":"route","input":{"op":"add","from_segment_id":"seg-2","to_segment_id":"seg-2","cidr":"10.20.0.0/24","port":443,"protocol":"tcp"}}`, testEngagementID, sess.ID)
+	wrongOut, err := fx.eng.executeToolCall(fx.h.ctx, run, node, internalToolCall(ToolSessionAction, wrongSource), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDenied, wrongOut.Status, wrongOut.Error)
+	require.Equal(t, "scope_denied", wrongOut.ErrorCode)
+	require.Contains(t, wrongOut.Error, "does not match session segment")
+
+	// Ordinary non-route multi-segment targets still fail closed.
+	multiArgs := fmt.Sprintf(`{"engagement_id":%q,"session_id":%q,"op":"service_action","action":"status","input":{"segment_id":"seg-2"}}`, testEngagementID, sess.ID)
+	multiOut, err := fx.eng.executeToolCall(fx.h.ctx, run, node, internalToolCall(ToolSessionAction, multiArgs), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDenied, multiOut.Status, multiOut.Error)
+	require.Equal(t, "scope_denied", multiOut.ErrorCode)
+	require.Contains(t, multiOut.Error, "multiple engagement segments")
+}
+
+func TestU3ActionToolsArtifactEngagementFailClosedAndServiceUploadRefOnly(t *testing.T) {
+	fx := newU3ActionToolFixture(t, `{"max_actions":100}`)
+	run, node := newInternalRunNode(fx.h, agents.RoleExploit)
+	sess := fx.seedServiceSession(t, "sliver", "seg-1", run.ID, node.ID)
+	approvalsBefore, err := fx.st.ListApprovalsByRun(fx.h.ctx, run.ID)
+	require.NoError(t, err)
+
+	// Unowned artifact (empty RunID) must fail closed before approval request.
+	unowned, err := fx.artifacts.Put(fx.h.ctx, "", "unowned", domain.ArtifactUntrusted, "text/plain", []byte("unowned content"))
+	require.NoError(t, err)
+	require.Empty(t, unowned.RunID)
+	unownedArgs := fmt.Sprintf(`{"engagement_id":%q,"session_id":%q,"op":"file_upload","path":"notes/unowned.txt","artifact_id":%q}`, testEngagementID, sess.ID, unowned.ID)
+	out, err := fx.eng.executeToolCall(fx.h.ctx, run, node, internalToolCall(ToolSessionAction, unownedArgs), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusFailed, out.Status, out.Error)
+	require.Contains(t, out.Error, "not bound to an engagement run")
+	approvalsAfter, err := fx.st.ListApprovalsByRun(fx.h.ctx, run.ID)
+	require.NoError(t, err)
+	require.Len(t, approvalsAfter, len(approvalsBefore), "unowned artifact must not create approval")
+	actions, err := fx.st.ListSessionActionsBySession(fx.h.ctx, sess.ID)
+	require.NoError(t, err)
+	require.Empty(t, actions)
+
+	// Near-64KiB in-engagement artifact upload keeps only redacted content in
+	// action rows and artifact refs (never raw bytes) in durable job payloads.
+	const sentinel = "U3UploadNote123!"
+	content := sentinel + strings.Repeat("Z", 60*1024)
+	art, err := fx.artifacts.Put(fx.h.ctx, run.ID, "near64k", domain.ArtifactUntrusted, "text/plain", []byte(content))
+	require.NoError(t, err)
+	uploadArgs := fmt.Sprintf(`{"engagement_id":%q,"session_id":%q,"op":"file_upload","path":"notes/large.txt","artifact_id":%q}`, testEngagementID, sess.ID, art.ID)
+	_, res := fx.requestAndApprove(t, run, node, ToolSessionAction, uploadArgs)
+	require.Equal(t, agents.ToolStatusDone, res.Status, res.Error)
+	require.NotContains(t, res.Output, sentinel)
+	var queued u3QueuedActionResult
+	require.NoError(t, json.Unmarshal([]byte(res.Output), &queued))
+	require.Equal(t, art.ID, queued.ArtifactID)
+
+	// Durable job payload before execution carries artifact ref/hash only.
+	jobs, err := fx.st.ListActiveJobsByKind(fx.h.ctx, JobKindSessionOp)
+	require.NoError(t, err)
+	var uploadJob []byte
+	for _, j := range jobs {
+		if j.ID == queued.JobID {
+			uploadJob = j.Payload
+		}
+	}
+	require.NotEmpty(t, uploadJob)
+	require.NotContains(t, string(uploadJob), sentinel)
+	require.NotContains(t, string(uploadJob), content)
+	require.Contains(t, string(uploadJob), art.ID)
+	require.Contains(t, string(uploadJob), art.SHA256)
+
+	fx.runQueuedSessionJob(t)
+	uploads := fx.rt.snapshotUploads()
+	require.NotEmpty(t, uploads)
+	require.Contains(t, string(uploads[len(uploads)-1].Data), sentinel)
+	require.Greater(t, len(uploads[len(uploads)-1].Data), 60*1024)
+
+	actions, err = fx.st.ListSessionActionsBySession(fx.h.ctx, sess.ID)
+	require.NoError(t, err)
+	var uploadAction *domain.SessionAction
+	for i := range actions {
+		if actions[i].ID == queued.ActionID {
+			uploadAction = &actions[i]
+		}
+	}
+	require.NotNil(t, uploadAction)
+	require.Equal(t, domain.SessionActionDone, uploadAction.Status, uploadAction.Error)
+	require.NotContains(t, uploadAction.InputJSON, sentinel)
+	require.NotContains(t, uploadAction.InputJSON, content)
+	require.Contains(t, uploadAction.InputJSON, "[REDACTED sha256=")
+
+	// Durable jobs row and event chain must not retain raw upload bytes.
+	var durablePayload string
+	require.NoError(t, fx.st.DB().QueryRowContext(fx.h.ctx, `SELECT payload FROM jobs WHERE id=?`, queued.JobID).Scan(&durablePayload))
+	require.NotContains(t, durablePayload, sentinel)
+	require.Contains(t, durablePayload, art.ID)
+	evs, err := fx.st.ListEventsFiltered(fx.h.ctx, store.EventFilter{RunID: run.ID, Limit: 1000})
+	require.NoError(t, err)
+	rawEvents, err := json.Marshal(evs)
+	require.NoError(t, err)
+	require.NotContains(t, string(rawEvents), sentinel)
+	require.NoError(t, fx.st.VerifyEventChain(fx.h.ctx))
+}
+
+func TestU3ActionToolsServiceActionCapSingleChargeAndRejectBeforeApproval(t *testing.T) {
+	// max_actions=2: approval request + approved resume each charge one action;
+	// services.Manager.Action must not charge a third time.
+	fx := newU3ActionToolFixture(t, `{"max_actions":2,"max_sessions":10}`)
+	run, node := newInternalRunNode(fx.h, agents.RoleExploit)
+	sess := fx.seedServiceSession(t, "sliver", "seg-1", run.ID, node.ID)
+	fx.rt.execFn = func(_ runtime.WorkloadRef, _ []string, _ runtime.ExecOptions) (runtime.ExecResult, error) {
+		return runtime.ExecResult{ExitCode: 0, Stdout: []byte("ok\n")}, nil
+	}
+	execArgs := fmt.Sprintf(`{"engagement_id":%q,"session_id":%q,"op":"exec","input":{"cmd":["version"]}}`, testEngagementID, sess.ID)
+	approvalID, res := fx.requestAndApprove(t, run, node, ToolSessionAction, execArgs)
+	require.Equal(t, agents.ToolStatusDone, res.Status, res.Error)
+	count, err := fx.st.GetCapCounter(fx.h.ctx, testEngagementID, run.ID, domain.CapMetricActions)
+	require.NoError(t, err)
+	require.Equal(t, 2, count, "request + resume must charge actions exactly twice")
+	consumed, err := fx.st.GetApproval(fx.h.ctx, approvalID)
+	require.NoError(t, err)
+	require.False(t, consumed.ConsumedAt.IsZero())
+	fx.runQueuedSessionJob(t)
+	require.Len(t, fx.rt.snapshotExecs(), 1)
+	count, err = fx.st.GetCapCounter(fx.h.ctx, testEngagementID, run.ID, domain.CapMetricActions)
+	require.NoError(t, err)
+	require.Equal(t, 2, count, "Manager.Action must not charge actions a third time")
+	actions, err := fx.st.ListSessionActionsBySession(fx.h.ctx, sess.ID)
+	require.NoError(t, err)
+	require.Len(t, actions, 1)
+	require.Equal(t, domain.SessionActionDone, actions[0].Status, actions[0].Error)
+
+	// Exhausted cap at direct tool execution boundary rejects before approval
+	// consumption, action row, queue job or runtime side effect.
+	fx2 := newU3ActionToolFixture(t, `{"max_actions":3,"max_sessions":10}`)
+	run2, node2 := newInternalRunNode(fx2.h, agents.RoleExploit)
+	sess2 := fx2.seedServiceSession(t, "sliver", "seg-1", run2.ID, node2.ID)
+	execArgs2 := fmt.Sprintf(`{"engagement_id":%q,"session_id":%q,"op":"exec","input":{"cmd":["version"]}}`, testEngagementID, sess2.ID)
+	call := internalToolCall(ToolSessionAction, execArgs2)
+	outcome, err := fx2.eng.executeToolCall(fx2.h.ctx, run2, node2, call, "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusNeedsApproval, outcome.Status, outcome.Error)
+	_, err = fx2.approvals.Decide(fx2.h.ctx, outcome.ApprovalID, domain.ApprovalApproved, "ok")
+	require.NoError(t, err)
+	count2, err := fx2.st.GetCapCounter(fx2.h.ctx, testEngagementID, run2.ID, domain.CapMetricActions)
+	require.NoError(t, err)
+	require.Equal(t, 1, count2)
+	require.NoError(t, fx2.caps.IncrementAndCheck(fx2.h.ctx, testEngagementID, run2.ID, domain.CapMetricActions, 2))
+	spec, ok := LookupInternalTool(ToolSessionAction)
+	require.True(t, ok)
+	canonical, err := spec.Validate(json.RawMessage(execArgs2))
+	require.NoError(t, err)
+	grant := &ApprovalGrant{
+		ApprovalID: outcome.ApprovalID, ApprovalHash: outcome.ApprovalHash,
+		Kind: string(domain.ApprovalKindServiceAction), RunID: run2.ID, NodeID: node2.ID,
+	}
+	_, err = spec.Execute(withInternalToolExecutors(fx2.h.ctx, fx2.eng), InternalToolRequest{
+		EngagementID: testEngagementID, RunID: run2.ID, NodeID: node2.ID,
+		Role: agents.RoleExploit, ToolName: ToolSessionAction, CanonicalArgs: string(canonical),
+		ApprovalGrant: grant,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "cap")
+	apr, err := fx2.st.GetApproval(fx2.h.ctx, outcome.ApprovalID)
+	require.NoError(t, err)
+	require.True(t, apr.ConsumedAt.IsZero(), "cap failure must not consume approval")
+	require.Empty(t, apr.ConsumedRef)
+	actions2, err := fx2.st.ListSessionActionsBySession(fx2.h.ctx, sess2.ID)
+	require.NoError(t, err)
+	require.Empty(t, actions2, "cap failure must not create an action row")
+	jobs2, err := fx2.st.ListActiveJobsByKind(fx2.h.ctx, JobKindSessionOp)
+	require.NoError(t, err)
+	require.Empty(t, jobs2, "cap failure must not queue a job")
+	require.Empty(t, fx2.rt.snapshotExecs())
+	// Worker boundary also rejects past cap before approval consumption.
+	_, pausedErr := fx2.eng.executeApprovedToolCall(fx2.h.ctx, run2, node2, call, outcome.ApprovalID)
+	require.ErrorIs(t, pausedErr, errPaused)
+	apr, err = fx2.st.GetApproval(fx2.h.ctx, outcome.ApprovalID)
+	require.NoError(t, err)
+	require.True(t, apr.ConsumedAt.IsZero())
+	require.Empty(t, fx2.rt.snapshotExecs())
+}
+
+func TestU3ActionToolsSessionCreateEnqueueFailureReleasesCapsAndCleanup(t *testing.T) {
+	fx := newU3ActionToolFixture(t, `{"max_sessions":2,"max_actions":100}`)
+	run, node := newInternalRunNode(fx.h, agents.RoleExploit)
+	args := `{"engagement_id":"` + testEngagementID + `","service_profile":"sliver","segment_id":"seg-1"}`
+	call := internalToolCall(ToolSessionCreate, args)
+	outcome, err := fx.eng.executeToolCall(fx.h.ctx, run, node, call, "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusNeedsApproval, outcome.Status, outcome.Error)
+	_, err = fx.approvals.Decide(fx.h.ctx, outcome.ApprovalID, domain.ApprovalApproved, "ok")
+	require.NoError(t, err)
+	// Force session_op enqueue failure after Manager.Create created the row.
+	fx.eng.Queue = u3FailEnqueueQueue{Queue: fx.eng.Queue, err: errors.New("queue down")}
+	res, err := fx.eng.executeApprovedToolCall(fx.h.ctx, run, node, call, outcome.ApprovalID)
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusFailed, res.Status, res.Error)
+	require.Contains(t, res.Error, "enqueue session start")
+	count, err := fx.st.GetCapCounter(fx.h.ctx, testEngagementID, run.ID, domain.CapMetricSessions)
+	require.NoError(t, err)
+	require.Equal(t, 0, count, "enqueue failure must release sessions cap")
+	sessions, err := fx.st.ListSessionsByEngagement(fx.h.ctx, testEngagementID)
+	require.NoError(t, err)
+	require.Len(t, sessions, 1)
+	require.Equal(t, domain.SessionStatusFailed, sessions[0].Status)
+	cleanups, err := fx.st.ListCleanupActionsByRun(fx.h.ctx, run.ID)
+	require.NoError(t, err)
+	require.Len(t, cleanups, 1)
+	require.Equal(t, domain.CleanupStatusSkipped, cleanups[0].Status)
+	require.Empty(t, fx.rt.snapshotCreates())
+}
+
+func TestU3ActionToolsLoopGuardAndProfileAvailabilityPolicyDeny(t *testing.T) {
+	fx := newU3ActionToolFixture(t, `{"max_actions":100}`)
+	run, node := newInternalRunNode(fx.h, agents.RoleRecon)
+	sess := fx.seedGenericRunningSession(t, run.ID, node.ID)
+	getArgs := fmt.Sprintf(`{"engagement_id":%q,"session_id":%q}`, testEngagementID, sess.ID)
+	call := internalToolCall(ToolSessionGet, getArgs)
+	for i := 0; i < 2; i++ {
+		out, err := fx.eng.executeToolCall(fx.h.ctx, run, node, call, "nonce", "")
+		require.NoError(t, err)
+		require.Equal(t, agents.ToolStatusDone, out.Status, out.Error)
+	}
+	dup, err := fx.eng.executeToolCall(fx.h.ctx, run, node, call, "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDenied, dup.Status)
+	require.Equal(t, "duplicate_tool_call", dup.ErrorCode)
+	require.Contains(t, dup.Error, "duplicate tool call")
+
+	// service_profiles_list availability uses the full policy evaluation path:
+	// a campaign deny rule makes the profile unavailable with the deny reason.
+	pol, err := fx.st.GetEngagementPolicy(fx.h.ctx, testEngagementID)
+	require.NoError(t, err)
+	pol.CampaignRulesJSON = `[{"id":"deny-sliver","tool":"sliver","decision":"deny"}]`
+	require.NoError(t, fx.st.UpsertEngagementPolicy(fx.h.ctx, *pol))
+	exploitRun, exploitNode := newInternalRunNode(fx.h, agents.RoleExploit)
+	profOut, err := fx.eng.executeToolCall(fx.h.ctx, exploitRun, exploitNode, internalToolCall(ToolServiceProfilesList, `{"engagement_id":"`+testEngagementID+`"}`), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDone, profOut.Status, profOut.Error)
+	var resp u3ServiceProfilesResponse
+	require.NoError(t, json.Unmarshal([]byte(profOut.Output), &resp))
+	found := false
+	for _, p := range resp.Profiles {
+		if p.Name == "sliver" {
+			found = true
+			require.False(t, p.Available)
+			require.Contains(t, p.UnavailableReason, "denied by campaign rule")
+		}
+	}
+	require.True(t, found)
+}
+
+func TestU3ActionToolsCleanupOwnershipChecks(t *testing.T) {
+	fx := newU3ActionToolFixture(t, "{}")
+	run, node := newInternalRunNode(fx.h, agents.RoleExploit)
+	// Resource with a cleanup action from another engagement and same-engagement
+	// resource with a matching cleanup action.
+	require.NoError(t, fx.st.CreateCleanupAction(fx.h.ctx, domain.CleanupAction{
+		ID: "clean-other-eng", EngagementID: "eng-other", RunID: run.ID,
+		Kind: domain.CleanupKindCloudResource, TargetRef: "cloud:aws:other",
+		CommandJSON: "{}", Status: domain.CleanupStatusDone, AttestationJSON: `{"note":"foreign"}`,
+		CreatedAt: *fx.h.now, UpdatedAt: *fx.h.now,
+	}))
+	require.NoError(t, fx.st.CreateCleanupAction(fx.h.ctx, domain.CleanupAction{
+		ID: "clean-good", EngagementID: testEngagementID, RunID: run.ID,
+		Kind: domain.CleanupKindCloudResource, TargetRef: "cloud:aws:good",
+		CommandJSON: "{}", Status: domain.CleanupStatusDone, AttestationJSON: `{"note":"good"}`,
+		CreatedAt: *fx.h.now, UpdatedAt: *fx.h.now,
+	}))
+	for _, res := range []domain.CloudResource{
+		{ID: "cr-foreign-clean", EngagementID: testEngagementID, RunID: run.ID, Provider: "aws", Account: "123", Region: "us-east-1", ResourceID: "i-foreign", Kind: "ec2", Name: "foreign", TagsJSON: `{}`, Status: domain.CloudResourceStatusCreated, CleanupActionID: "clean-other-eng", CreatedAt: *fx.h.now, UpdatedAt: *fx.h.now},
+		{ID: "cr-good-clean", EngagementID: testEngagementID, RunID: run.ID, Provider: "aws", Account: "123", Region: "us-east-1", ResourceID: "i-good", Kind: "ec2", Name: "good", TagsJSON: `{}`, Status: domain.CloudResourceStatusCreated, CleanupActionID: "clean-good", CreatedAt: *fx.h.now, UpdatedAt: *fx.h.now},
+	} {
+		_, err := fx.st.UpsertCloudResource(fx.h.ctx, res)
+		require.NoError(t, err)
+	}
+	cloudOut, err := fx.eng.executeToolCall(fx.h.ctx, run, node, internalToolCall(ToolCloudResourcesList, fmt.Sprintf(`{"engagement_id":%q,"provider":"aws"}`, testEngagementID)), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDone, cloudOut.Status, cloudOut.Error)
+	var cloudResp u3CloudResourcesListResponse
+	require.NoError(t, json.Unmarshal([]byte(cloudOut.Output), &cloudResp))
+	byID := map[string]u3CloudResourceView{}
+	for _, v := range cloudResp.Resources {
+		byID[v.ID] = v
+	}
+	foreign := byID["cr-foreign-clean"]
+	require.Empty(t, foreign.CleanupActionID)
+	require.Empty(t, foreign.CleanupActionStatus)
+	good := byID["cr-good-clean"]
+	require.Equal(t, "clean-good", good.CleanupActionID)
+	require.Equal(t, string(domain.CleanupStatusDone), good.CleanupActionStatus)
+
+	// cleanup_attestation_get ignores persistence cleanup refs that do not
+	// belong to the requested run/engagement.
+	cleanupRun, _ := newInternalRunNode(fx.h, agents.RoleExploit)
+	require.NoError(t, fx.st.CreateCleanupAction(fx.h.ctx, domain.CleanupAction{
+		ID: "clean-foreign-run", EngagementID: testEngagementID, RunID: "run-other",
+		Kind: domain.CleanupKindPersistence, TargetRef: "host:box",
+		CommandJSON: "{}", Status: domain.CleanupStatusDone, AttestationJSON: `{"note":"foreign-run"}`,
+		CreatedAt: *fx.h.now, UpdatedAt: *fx.h.now,
+	}))
+	require.NoError(t, fx.st.CreatePersistenceItem(fx.h.ctx, domain.PersistenceItem{
+		ID: "persist-foreign-clean", EngagementID: testEngagementID, RunID: cleanupRun.ID,
+		TechniqueID: "T1547.001", Target: "host:box", Description: "desc",
+		CleanupActionID: "clean-foreign-run", RollbackStatus: domain.RollbackStatusPending,
+		DetectionGuidance: "guide", InstalledAt: *fx.h.now, CreatedAt: *fx.h.now, UpdatedAt: *fx.h.now,
+	}))
+	cleanupOut, err := fx.eng.executeToolCall(fx.h.ctx, run, node, internalToolCall(ToolCleanupAttestationGet, fmt.Sprintf(`{"engagement_id":%q,"run_id":%q}`, testEngagementID, cleanupRun.ID)), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDone, cleanupOut.Status, cleanupOut.Error)
+	var cleanupResp u3CleanupAttestationResponse
+	require.NoError(t, json.Unmarshal([]byte(cleanupOut.Output), &cleanupResp))
+	require.Len(t, cleanupResp.Persistence, 1)
+	require.Empty(t, cleanupResp.Persistence[0].CleanupActionID)
+	require.Empty(t, cleanupResp.Persistence[0].CleanupActionStatus)
+	require.Empty(t, cleanupResp.Persistence[0].CleanupAttestation)
+}
+
+type u3FailEnqueueQueue struct {
+	queue.Queue
+	err error
+}
+
+func (q u3FailEnqueueQueue) Enqueue(context.Context, string, []byte, time.Time) (string, error) {
+	return "", q.err
+}
+
+func TestU3ActionToolsCloudResourcesListRealCloudBroker(t *testing.T) {
+	h, _, clock := u3PrepareHarness(t)
+	env := u3AttachCloud(t, h, clock)
+	run, node := newInternalRunNode(h.harness, agents.RoleExploit)
+	fres := env.runStratusWrite(t, run.ID, node.ID)
+	require.NotEmpty(t, fres.Resources)
+	resourceID := ""
+	for _, r := range fres.Resources {
+		if r.Status == domain.CloudResourceStatusCreated {
+			resourceID = r.ID
+			break
+		}
+	}
+	require.NotEmpty(t, resourceID)
+	out, err := h.eng.executeToolCall(h.ctx, run, node, internalToolCall(ToolCloudResourcesList, fmt.Sprintf(`{"engagement_id":%q,"provider":"aws","status":"created"}`, testEngagementID)), "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDone, out.Status, out.Error)
+	require.NotContains(t, out.Output, u3E2ECloudSecretKey)
+	var resp u3CloudResourcesListResponse
+	require.NoError(t, json.Unmarshal([]byte(out.Output), &resp))
+	found := false
+	for _, v := range resp.Resources {
+		if v.ID == resourceID {
+			found = true
+			require.Equal(t, "123456789012", v.Account)
+			require.Equal(t, "aws", v.Provider)
+		}
+	}
+	require.True(t, found, "real cloudbroker Stratus resource must be listed")
 }
 
 type u3ProbeTools struct {

@@ -60,6 +60,12 @@ type InternalToolTarget struct {
 	// SegmentID binds a tool target to an engagement segment (verified to
 	// belong to the active engagement) without implying a scannable host.
 	SegmentID string
+	// SegmentIDs binds an explicit same-engagement segment pair/group (for
+	// example a pivot route from-segment -> to-segment). Every segment must
+	// belong to the engagement and the first segment must match the primary
+	// session segment; ordinary tools use single SegmentID targets so
+	// multi-segment conflicts still fail closed.
+	SegmentIDs []string
 	// SessionID binds a tool target to an engagement session; the gate
 	// verifies ownership and resolves the session's segment before approval.
 	SessionID string
@@ -645,10 +651,48 @@ func (g *InternalToolGate) Authorize(ctx context.Context, req InternalToolGateRe
 				return denied, nil
 			}
 		}
+		if len(target.SegmentIDs) > 0 {
+			if len(target.SegmentIDs) > 2 {
+				denied, _ := finishDeny("scope_denied", "target segment group contains too many segments", "bind a route to one source and one target segment")
+				return denied, nil
+			}
+			if g == nil || g.Store == nil {
+				denied, _ := finishDeny("scope_denied", "target segments cannot be verified without an engagement store", "bind the target to engagement segments")
+				return denied, nil
+			}
+			for i, rawSeg := range target.SegmentIDs {
+				segID := strings.TrimSpace(rawSeg)
+				if segID == "" || segID != rawSeg {
+					denied, _ := finishDeny("scope_denied", "target segment group contains an invalid segment", "bind the target to engagement segments")
+					return denied, nil
+				}
+				seg, serr := g.Store.GetSegment(ctx, segID)
+				if errors.Is(serr, store.ErrNotFound) || (serr == nil && (seg == nil || seg.EngagementID != req.Engagement.ID)) {
+					denied, _ := finishDeny("scope_denied", fmt.Sprintf("target segment %q is not in engagement", segID), "bind the target to an engagement segment")
+					return denied, nil
+				}
+				if serr != nil {
+					denied, _ := finishDeny("scope_resolution_failed", "verify target segment: "+serr.Error(), "engagement topology is unavailable")
+					return denied, nil
+				}
+				if i == 0 {
+					if segmentID != "" && segmentID != segID {
+						denied, _ := finishDeny("scope_denied", fmt.Sprintf("route source segment %q does not match session segment %q", segID, segmentID), "route source must be the session's engagement segment")
+						return denied, nil
+					}
+					if segmentID == "" {
+						segmentID = segID
+					}
+				}
+			}
+			if scopeKind == "none" {
+				scopeKind = "segment"
+			}
+		}
 		if denied, failed := verifyTargetSegment(target.SegmentID, "target"); failed {
 			return denied, nil
 		}
-		if strings.TrimSpace(target.SessionID) != "" || strings.TrimSpace(target.SegmentID) != "" {
+		if strings.TrimSpace(target.SessionID) != "" || strings.TrimSpace(target.SegmentID) != "" || len(target.SegmentIDs) > 0 {
 			if host == "" && rawURL == "" && strings.TrimSpace(target.ScopeRef) == "" && strings.TrimSpace(target.AnalysisID) == "" {
 				continue
 			}

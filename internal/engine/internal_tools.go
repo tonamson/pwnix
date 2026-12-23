@@ -114,6 +114,9 @@ type InternalToolRequest struct {
 	ApprovalGrant *ApprovalGrant
 	// CredentialRefs are staged credential reference IDs (never raw secrets).
 	CredentialRefs []string
+	// ActionsReserved reports that the engine worker already charged the
+	// current tool attempt against the run actions cap before execution.
+	ActionsReserved bool
 }
 
 // InternalToolResult is the output of an internal tool execution.

@@ -1003,15 +1003,16 @@ func (e *Engine) runInternalToolExecution(
 		execCtx = WithApprovalGrant(execCtx, *grant)
 	}
 	res, execErr := e.executeRegisteredInternalTool(execCtx, spec, InternalToolRequest{
-		EngagementID:   run.EngagementID,
-		RunID:          run.ID,
-		NodeID:         node.ID,
-		Role:           node.AgentRole,
-		ToolName:       toolName,
-		CanonicalArgs:  canonicalArgs,
-		ApprovalID:     approvalID,
-		ApprovalGrant:  grant,
-		CredentialRefs: append([]string(nil), credentialRefs...),
+		EngagementID:    run.EngagementID,
+		RunID:           run.ID,
+		NodeID:          node.ID,
+		Role:            node.AgentRole,
+		ToolName:        toolName,
+		CanonicalArgs:   canonicalArgs,
+		ApprovalID:      approvalID,
+		ApprovalGrant:   grant,
+		CredentialRefs:  append([]string(nil), credentialRefs...),
+		ActionsReserved: e.effectiveCapTracker() != nil,
 	})
 	output := res.Output
 	artifactIDs := res.ArtifactIDs

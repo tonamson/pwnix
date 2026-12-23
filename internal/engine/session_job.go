@@ -68,6 +68,10 @@ type SessionOpPayload struct {
 	// already incremented sessions/vms caps for a create request so the worker
 	// start op does not double-count.
 	CapsReserved bool `json:"caps_reserved,omitempty"`
+	// ActionCapsReserved is an internal additive marker set by governed
+	// callers (U3 session_action tool) after the actions cap was checked or
+	// reserved at the tool boundary so Manager.Action does not double-charge.
+	ActionCapsReserved bool `json:"action_caps_reserved,omitempty"`
 }
 
 // BaseSessionOps returns a copy of the U1 base session operation names.
