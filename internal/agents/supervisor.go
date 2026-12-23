@@ -242,7 +242,11 @@ type SupervisorRequest struct {
 	// that is intentionally not yet operator-authorized/active. The engine
 	// only sets it when a draft campaign_states row and draft engagement exist;
 	// tool handlers still enforce campaign/plan gates fail-closed.
-	AllowDraft      bool
+	AllowDraft bool
+	// ToolGuidance is trusted harness-generated role tool-choice guidance from
+	// the H1 ToolMatrix. Supervisor tool specs/behavior are unchanged; when
+	// empty the fixed static role rules are used.
+	ToolGuidance    string
 	Messages        []domain.SupervisorMessage
 	UntrustedDigest string
 	Tools           SupervisorTools
@@ -262,7 +266,19 @@ type SupervisorReply struct {
 }
 
 func supervisorSystemPrompt() string {
-	return composedRoleSystemPromptWithGuidance(RoleSupervisor, roleCorePrompt(RoleSupervisor), supervisorChainGuidance, "")
+	return supervisorSystemPromptWithToolGuidance("")
+}
+
+func supervisorSystemPromptWithToolGuidance(toolGuidance string) string {
+	tg := strings.TrimSpace(toolGuidance)
+	if tg == "" {
+		tg = StaticToolGuidance(RoleSupervisor)
+	}
+	guidance := supervisorChainGuidance
+	if tg != "" {
+		guidance += "\n\n" + tg
+	}
+	return composedRoleSystemPromptWithGuidance(RoleSupervisor, roleCorePrompt(RoleSupervisor), guidance, "")
 }
 
 func authorizationRefusal(eng domain.Engagement, now time.Time) string {
@@ -1275,7 +1291,7 @@ func (s *Set) SupervisorRespond(ctx context.Context, req SupervisorRequest) (Sup
 	if cc.AgentRole == "" {
 		cc.AgentRole = RoleSupervisor
 	}
-	system := supervisorSystemPrompt()
+	system := supervisorSystemPromptWithToolGuidance(req.ToolGuidance)
 	messages := buildSupervisorMessages(req, nonce)
 	tools := SupervisorToolSpecs()
 

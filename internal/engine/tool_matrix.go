@@ -432,6 +432,16 @@ func buildManifestMatrixEntry(ctx context.Context, manifest toolcatalog.Manifest
 			requiresApproval = true
 		}
 	}
+	if approvalClass == "" {
+		// Manifests without an explicit approval class still need complete
+		// matrix metadata for guidance/parity checks; derive a conservative
+		// class from effective risk without changing manifest policy metadata.
+		if risk == "high" || risk == "critical" {
+			approvalClass = "exploit"
+		} else {
+			approvalClass = "recon"
+		}
+	}
 	roles := append([]string(nil), manifest.AllowedRoles...)
 	entry := ToolMatrixEntry{
 		Name:              manifest.Name,
@@ -690,6 +700,17 @@ func buildInternalMatrixEntry(spec InternalToolSpec, source ToolSource, eng *dom
 	if metaErr != nil {
 		risk = "high"
 		requiresApproval = true
+	}
+	if approvalClass == "" {
+		// Internal specs without an explicit approval class still need
+		// complete matrix metadata for guidance/parity checks; use a safe
+		// conservative class derived from the final effective risk without
+		// altering policy meta (meta errors force high risk/exploit class).
+		if risk == "high" || risk == "critical" {
+			approvalClass = "exploit"
+		} else {
+			approvalClass = "recon"
+		}
 	}
 	operatorOnly := spec.OperatorOnly || internalToolMatrixOperatorOnly(spec.Name)
 	capMetric := spec.CapMetric

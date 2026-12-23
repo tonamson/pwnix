@@ -370,12 +370,12 @@ func (e *Engine) recordToolResultProvenance(
 	exitCode int,
 	artifactIDs []string,
 	outcome *agents.ToolCallOutcome,
-) error {
+) (bool, error) {
 	if e == nil || e.Artifacts == nil || e.Artifacts.Records == nil || strings.TrimSpace(e.Artifacts.Dir) == "" || outcome == nil {
-		return nil
+		return false, nil
 	}
 	if strings.TrimSpace(invocationID) == "" || strings.TrimSpace(toolName) == "" {
-		return nil
+		return false, nil
 	}
 	seen := map[string]bool{}
 	sawArtifactID := false
@@ -391,7 +391,7 @@ func (e *Engine) recordToolResultProvenance(
 			if errors.Is(err, store.ErrNotFound) {
 				continue
 			}
-			return fmt.Errorf("engine: load tool result artifact for provenance: %w", err)
+			return false, fmt.Errorf("engine: load tool result artifact for provenance: %w", err)
 		}
 		if rec == nil || rec.ID == "" || rec.MediaType == ToolResultProvenanceMediaType {
 			continue
@@ -407,31 +407,36 @@ func (e *Engine) recordToolResultProvenance(
 			Redactor:         e.effectiveRedactor(),
 		})
 		if err != nil {
-			return err
+			return false, err
 		}
+		linked := false
 		if art != nil && art.ID != "" {
 			outcome.ArtifactRefs = mergeUniqueRefs(outcome.ArtifactRefs, []string{art.ID})
 			outcome.Trust = ToolResultTrustUntrusted
+			linked = true
 		}
-		return nil
+		return linked, nil
 	}
 	if sawArtifactID {
-		return fmt.Errorf("%w: stored result artifact missing", ErrToolResultProvenanceHashMismatch)
+		return false, fmt.Errorf("%w: stored result artifact missing", ErrToolResultProvenanceHashMismatch)
 	}
-	return nil
+	return false, nil
 }
 
-func (e *Engine) recordManifestToolResultProvenance(ctx context.Context, run *domain.Run, node *domain.Node, toolName string, inv domain.ToolInvocation, callArgs string, outcome *agents.ToolCallOutcome) {
+func (e *Engine) recordManifestToolResultProvenance(ctx context.Context, run *domain.Run, node *domain.Node, toolName string, inv domain.ToolInvocation, callArgs string, outcome *agents.ToolCallOutcome) bool {
 	if e == nil || outcome == nil || run == nil || node == nil {
-		return
+		return false
 	}
 	args := inv.ArgsJSON
 	if strings.TrimSpace(args) == "" {
 		args = callArgs
 	}
-	if err := e.recordToolResultProvenance(ctx, run.ID, node.ID, toolName, inv.ID, args, inv.ExitCode, outcome.ArtifactIDs, outcome); err != nil {
+	linked, err := e.recordToolResultProvenance(ctx, run.ID, node.ID, toolName, inv.ID, args, inv.ExitCode, outcome.ArtifactIDs, outcome)
+	if err != nil {
 		outcome.Hint = redactOutcomeText(e.effectiveRedactor(), strings.TrimSpace(outcome.Hint+"; tool result provenance storage failed"))
+		return false
 	}
+	return linked
 }
 
 // verifyToolResultProvenanceInvocation verifies the stored ToolInvocation

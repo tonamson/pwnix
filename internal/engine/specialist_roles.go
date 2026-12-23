@@ -584,9 +584,10 @@ func normalizeTargetCandidate(raw string) string {
 func (e *Engine) denySpecialistRoleTool(ctx context.Context, run *domain.Run, node *domain.Node, toolName string, cause error) (agents.ToolCallOutcome, error) {
 	var outcome agents.ToolCallOutcome
 	reason := redactOutcomeText(e.effectiveRedactor(), cause.Error())
+	eventTool := e.auditToolName(toolName)
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_denied", domain.EventActorSystem, "", map[string]any{
 		"node_id":   node.ID,
-		"tool_name": toolName,
+		"tool_name": eventTool,
 		"reason":    truncateRunes(reason, maxEventTextRunes),
 	}); err != nil {
 		return outcome, err
@@ -595,9 +596,10 @@ func (e *Engine) denySpecialistRoleTool(ctx context.Context, run *domain.Run, no
 	outcome.Error = reason
 	outcome.SanitizedArguments = "{}"
 	NormalizeToolOutcome(&outcome, e.effectiveRedactor())
-	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, toolName, map[string]any{
+	e.recordToolMetrics(ctx, run, node, toolName, "", &outcome, false)
+	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, eventTool, map[string]any{
 		"node_id":   node.ID,
-		"tool_name": toolName,
+		"tool_name": eventTool,
 		"status":    agents.ToolStatusDenied,
 		"error":     truncateRunes(reason, maxEventTextRunes),
 	}); err != nil {

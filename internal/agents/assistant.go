@@ -78,10 +78,14 @@ type AssistantReply struct {
 // AssistantRequest is one global assistant turn. Messages already includes the
 // current operator message (the engine loads it); it must not be duplicated.
 type AssistantRequest struct {
-	Call          CallContext
-	Thread        domain.AssistantThread
-	Messages      []domain.AssistantMessage
-	ContextJSON   string
+	Call        CallContext
+	Thread      domain.AssistantThread
+	Messages    []domain.AssistantMessage
+	ContextJSON string
+	// ToolGuidance is trusted harness-generated role tool-choice guidance from
+	// the H1 ToolMatrix. Assistant tool specs/behavior are unchanged; when
+	// empty the fixed static role rules are used.
+	ToolGuidance  string
 	Tools         AssistantTools
 	Nonce         string
 	MaxIterations int
@@ -436,7 +440,7 @@ func (s *Set) AssistantRespond(ctx context.Context, req AssistantRequest) (Assis
 		return reply, err
 	}
 	specs := AssistantToolSpecs()
-	system := assistantSystemPrompt()
+	system := assistantSystemPromptWithToolGuidance(req.ToolGuidance)
 	messages := buildAssistantMessages(req)
 
 	toolCallsUsed := 0
@@ -563,7 +567,19 @@ func (e *assistantGatewayError) Unwrap() error {
 }
 
 func assistantSystemPrompt() string {
-	return systemPrompt(RoleAssistant, assistantPromptInstructions)
+	return assistantSystemPromptWithToolGuidance("")
+}
+
+func assistantSystemPromptWithToolGuidance(toolGuidance string) string {
+	tg := strings.TrimSpace(toolGuidance)
+	if tg == "" {
+		tg = StaticToolGuidance(RoleAssistant)
+	}
+	instructions := assistantPromptInstructions
+	if tg != "" {
+		instructions += "\n\n" + tg
+	}
+	return systemPrompt(RoleAssistant, instructions)
 }
 
 const assistantPromptInstructions = `You are the site-wide Pwnix Supervisor assistant. You answer operator questions on any page of the site and can inspect site data across all engagements, runs, findings, reports, the CVE knowledge base and settings. You are not an engagement-bound worker agent and you are not an operator: you can read and propose, but only the operator can confirm or execute actions.

@@ -168,9 +168,10 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 			ThreadSource: domain.TrajectorySourceAssistant,
 			ThreadID:     thread.ID,
 		},
-		Thread:      *thread,
-		Messages:    history,
-		ContextJSON: contextJSON,
+		Thread:       *thread,
+		Messages:     history,
+		ContextJSON:  contextJSON,
+		ToolGuidance: e.assistantToolGuidance(turnCtx),
 		Tools: &assistantTools{
 			engine:           e,
 			threadID:         thread.ID,

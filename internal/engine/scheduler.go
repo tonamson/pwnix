@@ -1003,6 +1003,7 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 		CaseDigest:        "",
 		Frontier:          "",
 		AttackIdeasDigest: attackDigest,
+		ToolMatrixSummary: e.plannerToolMatrixSummaryFor(ctx, run.EngagementID),
 		Nonce:             e.newNonce(),
 	})
 	if err != nil {

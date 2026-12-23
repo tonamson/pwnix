@@ -477,6 +477,9 @@ type Engine struct {
 	// POCs is the U4 PoC package/replay service.
 	POCs *poc.Service
 
+	// toolMetrics aggregates bounded tool-call metrics for ToolMetrics().
+	toolMetrics toolMetricsRecorder
+
 	// stateMu serializes run/node durable state transitions (checkpoints,
 	// pause/stop/fail/finalize and control mutations) while parallel node
 	// goroutines execute. Node execution itself runs outside this lock.
