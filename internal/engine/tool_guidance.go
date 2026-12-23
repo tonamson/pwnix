@@ -5,6 +5,7 @@ import (
 
 	"pwnix/internal/agents"
 	"pwnix/internal/domain"
+	"pwnix/internal/inteltools"
 )
 
 // FormatRoleToolGuidance projects a role-filtered ToolMatrix into the compact,
@@ -25,7 +26,7 @@ func FormatRoleToolGuidance(entries []ToolMatrixEntry, role string) string {
 			ApprovalClass:     entry.ApprovalClass,
 			RequiresApproval:  entry.RequiresApproval,
 			Available:         entry.Available,
-			UnavailableReason: entry.UnavailableReason,
+			UnavailableReason: inteltools.RedactText(entry.UnavailableReason),
 			OperatorOnly:      entry.OperatorOnly,
 			PlannerSelectable: entry.PlannerSelectable,
 		})

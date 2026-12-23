@@ -3,8 +3,11 @@ package agents
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"pwnix/internal/policy"
 )
 
 // Role tool-choice guidance is generated deterministically from the H1
@@ -218,6 +221,103 @@ func BuildRoleToolGuidance(role string, entries []ToolGuidanceEntry) string {
 	return boundGuidanceText(static+"\n\n"+list, MaxRoleToolGuidanceBytes)
 }
 
+func validPlannerGuidanceToken(value string, max int) bool {
+	if value == "" || max <= 0 || len(value) > max {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+			c == '_' || c == '-' || c == '.' || c == ':' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+// validPlannerSummaryLine accepts only the bounded planner-selectable summary
+// line shape produced by the engine's FormatToolMatrixSummary. Arbitrary text,
+// operator-only/proposal/high-risk/dangerous entries and hidden tool names are
+// dropped at the helper boundary even if a caller passes an unfiltered string.
+func validPlannerSummaryLine(raw string) (string, bool) {
+	line := sanitizeGuidanceValue(raw, 512)
+	if !strings.HasPrefix(line, "- ") {
+		return "", false
+	}
+	fields := strings.Fields(line)
+	if len(fields) < 7 {
+		return "", false
+	}
+	name := fields[1]
+	if !validPlannerGuidanceToken(name, 128) {
+		return "", false
+	}
+	source := fields[2]
+	if len(source) < 3 || !strings.HasPrefix(source, "[") || !strings.HasSuffix(source, "]") ||
+		!validPlannerGuidanceToken(source[1:len(source)-1], 64) {
+		return "", false
+	}
+	if !strings.HasPrefix(fields[3], "risk=") {
+		return "", false
+	}
+	risk := strings.TrimPrefix(fields[3], "risk=")
+	if risk != "low" && risk != "medium" {
+		return "", false
+	}
+	if !strings.HasPrefix(fields[4], "approval=") {
+		return "", false
+	}
+	approvalClass := strings.TrimPrefix(fields[4], "approval=")
+	if !policy.ValidApprovalClass(approvalClass) || policy.IsDangerousApprovalClass(approvalClass) ||
+		approvalClass == "operator_confirmation" || strings.Contains(strings.ToLower(approvalClass), "operator") {
+		return "", false
+	}
+	if !strings.HasPrefix(fields[5], "requires_approval=") {
+		return "", false
+	}
+	if _, err := strconv.ParseBool(strings.TrimPrefix(fields[5], "requires_approval=")); err != nil {
+		return "", false
+	}
+	if !strings.HasPrefix(fields[6], "available=") {
+		return "", false
+	}
+	if _, err := strconv.ParseBool(strings.TrimPrefix(fields[6], "available=")); err != nil {
+		return "", false
+	}
+	if len(fields) > 7 {
+		rest := strings.Join(fields[7:], " ")
+		if !strings.HasPrefix(rest, "unavailable=") {
+			return "", false
+		}
+		reason := strings.TrimPrefix(rest, "unavailable=")
+		if reason == "" || len(reason) > 256 || strings.Contains(reason, "<<<") || strings.Contains(reason, ">>>") {
+			return "", false
+		}
+	}
+	return line, true
+}
+
+func filterPlannerMatrixSummary(summary string, maxBytes int) string {
+	summary = strings.ReplaceAll(summary, "\r\n", "\n")
+	summary = strings.ReplaceAll(summary, "\r", "\n")
+	seen := map[string]bool{}
+	lines := make([]string, 0)
+	for _, raw := range strings.Split(summary, "\n") {
+		line, ok := validPlannerSummaryLine(raw)
+		if !ok || seen[line] {
+			continue
+		}
+		seen[line] = true
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	sort.Strings(lines)
+	return boundGuidanceText(strings.Join(lines, "\n"), maxBytes)
+}
+
 // BuildPlannerToolGuidance returns the bounded planner guidance with the
 // trusted ToolMatrix summary context. The summary contains planner-selectable
 // tool names/static metadata only and never enables direct tool dispatch.
@@ -228,7 +328,7 @@ func BuildPlannerToolGuidance(summary string) string {
 	if remaining < 0 {
 		remaining = 0
 	}
-	safeSummary := sanitizeGuidanceText(summary, remaining)
+	safeSummary := filterPlannerMatrixSummary(summary, remaining)
 	if strings.TrimSpace(safeSummary) == "" {
 		safeSummary = "(no planner-selectable tools currently available; do not invent tool_intent names)"
 	}
@@ -237,9 +337,10 @@ func BuildPlannerToolGuidance(summary string) string {
 
 // PlannerMatrixSummarySection renders the trusted user-context section for a
 // ToolMatrix summary supplied to the planner request. It returns "" when no
-// summary is supplied so existing prompts remain unchanged for direct callers.
+// valid planner-selectable summary line is supplied so existing prompts remain
+// unchanged for direct callers.
 func PlannerMatrixSummarySection(summary string) string {
-	safe := sanitizeGuidanceText(summary, MaxPlannerToolGuidanceBytes)
+	safe := filterPlannerMatrixSummary(summary, MaxPlannerToolGuidanceBytes)
 	if strings.TrimSpace(safe) == "" {
 		return ""
 	}

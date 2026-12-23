@@ -1171,27 +1171,29 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 		outcome.Hint = "change arguments or wait for durable state to change"
 		outcome.SanitizedArguments = "{}"
 		NormalizeToolOutcome(&outcome, e.effectiveRedactor())
-		if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_call", domain.EventActorTool, call.Name, map[string]any{
+		eventTool := e.auditToolName(call.Name)
+		if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_call", domain.EventActorTool, eventTool, map[string]any{
 			"node_id":   node.ID,
-			"tool_name": call.Name,
+			"tool_name": eventTool,
 		}); err != nil {
 			return outcome, err
 		}
 		payload := map[string]any{
 			"node_id":    node.ID,
-			"tool_name":  call.Name,
+			"tool_name":  eventTool,
 			"status":     outcome.Status,
 			"error_code": outcome.ErrorCode,
 		}
 		e.recordToolMetrics(ctx, run, node, call.Name, "", &outcome, false)
-		if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, call.Name, payload); err != nil {
+		if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, eventTool, payload); err != nil {
 			return outcome, err
 		}
 		return outcome, nil
 	}
-	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_call", domain.EventActorTool, call.Name, map[string]any{
+	eventTool := e.auditToolName(call.Name)
+	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_call", domain.EventActorTool, eventTool, map[string]any{
 		"node_id":   node.ID,
-		"tool_name": call.Name,
+		"tool_name": eventTool,
 	}); err != nil {
 		return outcome, err
 	}
@@ -1244,7 +1246,7 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 	}
 	payload := map[string]any{
 		"node_id":       node.ID,
-		"tool_name":     call.Name,
+		"tool_name":     eventTool,
 		"status":        outcome.Status,
 		"invocation_id": res.Invocation.ID,
 		"approval_id":   outcome.ApprovalID,
@@ -1256,7 +1258,7 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 		payload["error"] = truncateRunes(redactOutcomeText(e.effectiveRedactor(), execErr.Error()), maxEventTextRunes)
 	}
 	e.recordToolMetrics(ctx, run, node, call.Name, res.Invocation.ID, &outcome, provenanceLinked)
-	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, call.Name, payload); err != nil {
+	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, eventTool, payload); err != nil {
 		return outcome, err
 	}
 	if policyErr == nil && e.Attack != nil && outcome.Status != agents.ToolStatusNeedsApproval {
@@ -1356,9 +1358,10 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 		return outcome, nil
 	}
 	req.ApprovalID = approval.ID
-	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_call", domain.EventActorTool, call.Name, map[string]any{
+	eventTool := e.auditToolName(call.Name)
+	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_call", domain.EventActorTool, eventTool, map[string]any{
 		"node_id":     node.ID,
-		"tool_name":   call.Name,
+		"tool_name":   eventTool,
 		"approval_id": approval.ID,
 	}); err != nil {
 		return outcome, err
@@ -1402,7 +1405,7 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 	provenanceLinked := e.recordManifestToolResultProvenance(ctx, run, node, call.Name, res.Invocation, call.Arguments, &outcome)
 	payload := map[string]any{
 		"node_id":       node.ID,
-		"tool_name":     call.Name,
+		"tool_name":     eventTool,
 		"status":        outcome.Status,
 		"invocation_id": res.Invocation.ID,
 		"approval_id":   approval.ID,
@@ -1414,7 +1417,7 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 		payload["error"] = truncateRunes(redactOutcomeText(e.effectiveRedactor(), execErr.Error()), maxEventTextRunes)
 	}
 	e.recordToolMetrics(ctx, run, node, call.Name, res.Invocation.ID, &outcome, provenanceLinked)
-	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, call.Name, payload); err != nil {
+	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, eventTool, payload); err != nil {
 		return outcome, err
 	}
 	if policyErr == nil && e.Attack != nil && outcome.Status != agents.ToolStatusNeedsApproval {

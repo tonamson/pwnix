@@ -692,16 +692,6 @@ func buildInternalMatrixEntry(spec InternalToolSpec, source ToolSource, eng *dom
 	}
 	risk := meta.Risk
 	approvalClass := meta.ApprovalClass
-	if approvalClass == "" {
-		// Internal specs without an explicit approval class still need
-		// complete matrix metadata for guidance/parity checks; use a safe
-		// conservative class derived from risk without altering policy meta.
-		if risk == "high" || risk == "critical" {
-			approvalClass = "exploit"
-		} else {
-			approvalClass = "recon"
-		}
-	}
 	requiresApproval := meta.RequiresApproval ||
 		meta.Class == policy.ClassWebResearch ||
 		meta.Risk == "high" || meta.Risk == "critical" ||
@@ -710,6 +700,17 @@ func buildInternalMatrixEntry(spec InternalToolSpec, source ToolSource, eng *dom
 	if metaErr != nil {
 		risk = "high"
 		requiresApproval = true
+	}
+	if approvalClass == "" {
+		// Internal specs without an explicit approval class still need
+		// complete matrix metadata for guidance/parity checks; use a safe
+		// conservative class derived from the final effective risk without
+		// altering policy meta (meta errors force high risk/exploit class).
+		if risk == "high" || risk == "critical" {
+			approvalClass = "exploit"
+		} else {
+			approvalClass = "recon"
+		}
 	}
 	operatorOnly := spec.OperatorOnly || internalToolMatrixOperatorOnly(spec.Name)
 	capMetric := spec.CapMetric

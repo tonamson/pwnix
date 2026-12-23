@@ -2,9 +2,11 @@ package engine
 
 import (
 	"encoding/json"
+	"errors"
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -86,6 +88,27 @@ func h9ContainsBareToolName(text, name string) bool {
 		start = idx + 1
 	}
 	return false
+}
+
+func TestToolCoverageMatrixMetaErrApprovalClassConservative(t *testing.T) {
+	spec := InternalToolSpec{
+		Name:              "matrix_meta_err_tool",
+		Description:       "policy metadata requires invocation arguments",
+		Roles:             []string{agents.RoleRecon},
+		Schema:            json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`),
+		GateMode:          GateModeGated,
+		PlannerSelectable: true,
+		PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
+			return policy.ToolMeta{}, errors.New("args required")
+		},
+	}
+	entry := buildInternalMatrixEntry(spec, ToolSourceInternal, nil, domain.EngagementPolicy{}, time.Now())
+	require.Equal(t, "high", entry.Risk)
+	require.Equal(t, "exploit", entry.ApprovalClass, "meta error must use conservative high-risk approval class")
+	require.True(t, entry.RequiresApproval)
+	require.False(t, entry.PlannerSelectable)
+	require.False(t, entry.Available)
+	require.NotEmpty(t, entry.UnavailableReason)
 }
 
 func TestToolCoverageRegistriesMirrorToolMatrixAndGuidance(t *testing.T) {

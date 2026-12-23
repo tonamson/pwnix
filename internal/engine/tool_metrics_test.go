@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -15,11 +16,33 @@ import (
 	"pwnix/internal/agents"
 	"pwnix/internal/artifacts"
 	"pwnix/internal/domain"
+	"pwnix/internal/gateway"
 	"pwnix/internal/impactmax"
 	"pwnix/internal/policy"
+	"pwnix/internal/providers"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
 )
+
+type h9SinkCall struct {
+	metric, tool, outcome, errorCode string
+	retryable                        bool
+}
+
+type h9MetricSink struct {
+	calls []h9SinkCall
+}
+
+func (s *h9MetricSink) ToolMetric(metric, toolName, outcome, errorCode string, retryable bool) {
+	s.calls = append(s.calls, h9SinkCall{metric: metric, tool: toolName, outcome: outcome, errorCode: errorCode, retryable: retryable})
+}
+func (s *h9MetricSink) CryptoProofRun(string, string, string) {}
+func (s *h9MetricSink) CryptoFinding(string, string)          {}
+func (s *h9MetricSink) CryptoSweep(string, string)            {}
+func (s *h9MetricSink) EvidenceCapture(string, string)        {}
+func (s *h9MetricSink) MainnetBlocked(string)                 {}
+func (s *h9MetricSink) VerifierFailure()                      {}
+func (s *h9MetricSink) CapabilitySkip(string)                 {}
 
 const h9MetricSecretSentinel = "METRIC_SECRET_SENTINEL_4c2a"
 
@@ -269,6 +292,181 @@ func TestToolMetricsSuccessErrorApprovalLoopEvidenceTruncatedCounts(t *testing.T
 		require.Equal(t, bigSnap, bigAgg)
 		require.NoError(t, h2.st.VerifyEventChain(h2.ctx))
 	})
+}
+
+func TestToolMetricsSecretToolNameNeverLeaksSnapshotEventsSinkAggregation(t *testing.T) {
+	const secret = "METRIC_SECRET_SENTINEL_4c2a"
+	redactor := vault.NewRedactor()
+	redactor.AddSecret(secret)
+
+	t.Run("executeToolCall model-supplied secret tool name", func(t *testing.T) {
+		h := newHarness(t)
+		seedIntelPolicy(t, h, nil)
+		h.eng.Redactor = redactor
+		sink := &h9MetricSink{}
+		h.eng.Metrics = sink
+		run, node := newInternalRunNode(h, agents.RoleRecon)
+		call := providers.ToolCall{ID: "call-secret-name", Name: secret, Arguments: `{"note":"raw-args-SENTINEL"}`}
+		_, err := h.eng.executeToolCall(h.ctx, run, node, call, "nonce", "")
+		require.NoError(t, err)
+
+		snap := h.eng.ToolMetrics()
+		require.NotEmpty(t, snap.Total.Error)
+		snapJSON, err := json.Marshal(snap)
+		require.NoError(t, err)
+		require.NotContains(t, string(snapJSON), secret)
+		require.Contains(t, snap.ByTool, "unknown")
+		for tool := range snap.ByTool {
+			require.NotEqual(t, secret, tool)
+			require.NotContains(t, tool, secret)
+		}
+		for _, ev := range h.events(run.ID) {
+			require.NotContains(t, ev.PayloadJSON, secret, "event %s leaked secret tool name", ev.Kind)
+			require.NotContains(t, ev.ActorID, secret)
+		}
+		metricEvents := h9MetricEvents(t, h, run.ID)
+		require.Len(t, metricEvents, 1)
+		payload := h9AssertMetricEventSafe(t, metricEvents[0])
+		require.Equal(t, "unknown", payload["tool"])
+		require.NotEmpty(t, sink.calls)
+		for _, sc := range sink.calls {
+			require.Equal(t, "unknown", sc.tool)
+			require.NotContains(t, sc.tool, secret)
+			require.NotContains(t, sc.outcome, secret)
+			require.NotContains(t, sc.errorCode, secret)
+		}
+		agg, err := AggregateToolMetrics(h.events(run.ID))
+		require.NoError(t, err)
+		aggJSON, err := json.Marshal(agg)
+		require.NoError(t, err)
+		require.NotContains(t, string(aggJSON), secret)
+		require.NoError(t, h.st.VerifyEventChain(h.ctx))
+	})
+
+	t.Run("worker loop model-supplied secret tool name", func(t *testing.T) {
+		h := newHarness(t)
+		h.seedAll(0)
+		h.eng.Redactor = redactor
+		sink := &h9MetricSink{}
+		h.eng.Metrics = sink
+		turn := 0
+		h.gw.script = func(req gateway.CallRequest, _ int) (gateway.CallResult, error) {
+			turn++
+			if turn == 1 {
+				return gateway.CallResult{ToolCalls: []providers.ToolCall{{
+					ID: "call-secret-worker", Name: secret, Arguments: `{"note":"raw-args-SENTINEL"}`,
+				}}}, nil
+			}
+			return gateway.CallResult{Text: reportJSON(t, "handled unknown tool", []string{"tool failed safely"}, nil, nil)}, nil
+		}
+		run, node := newInternalRunNode(h, agents.RoleRecon)
+		require.NoError(t, h.eng.executeWorkerNode(h.ctx, run, node))
+		snapJSON, err := json.Marshal(h.eng.ToolMetrics())
+		require.NoError(t, err)
+		require.NotContains(t, string(snapJSON), secret)
+		for _, ev := range h.events(run.ID) {
+			require.NotContains(t, ev.PayloadJSON, secret)
+			require.NotContains(t, ev.ActorID, secret)
+		}
+		require.NotEmpty(t, sink.calls)
+		for _, sc := range sink.calls {
+			require.NotContains(t, sc.tool, secret)
+			require.NotContains(t, sc.outcome, secret)
+			require.NotContains(t, sc.errorCode, secret)
+		}
+		agg, err := AggregateToolMetrics(h.events(run.ID))
+		require.NoError(t, err)
+		aggJSON, err := json.Marshal(agg)
+		require.NoError(t, err)
+		require.NotContains(t, string(aggJSON), secret)
+		require.NoError(t, h.st.VerifyEventChain(h.ctx))
+	})
+
+	t.Run("direct record secret tool role error approval", func(t *testing.T) {
+		h := newHarness(t)
+		h.seedEngagement()
+		h.eng.Redactor = redactor
+		sink := &h9MetricSink{}
+		h.eng.Metrics = sink
+		run, node := newInternalRunNode(h, agents.RoleRecon)
+		node.AgentRole = secret
+		h.eng.recordToolMetrics(h.ctx, run, node, secret, secret, &agents.ToolCallOutcome{
+			Status:           agents.ToolStatusFailed,
+			Error:            "failed " + secret,
+			ErrorCode:        secret,
+			Retryable:        true,
+			ApprovalKind:     secret,
+			ApprovalID:       secret,
+			ApprovalRequired: true,
+			ArtifactRefs:     []string{secret, "art-safe"},
+			EvidenceRefs:     []string{secret, "ev-safe"},
+		}, false)
+		snapJSON, err := json.Marshal(h.eng.ToolMetrics())
+		require.NoError(t, err)
+		require.NotContains(t, string(snapJSON), secret)
+		for _, ev := range h.events(run.ID) {
+			require.NotContains(t, ev.PayloadJSON, secret)
+			require.NotContains(t, ev.ActorID, secret)
+		}
+		for _, sc := range sink.calls {
+			require.NotContains(t, sc.tool, secret)
+			require.NotContains(t, sc.outcome, secret)
+			require.NotContains(t, sc.errorCode, secret)
+		}
+		agg, err := AggregateToolMetrics(h.events(run.ID))
+		require.NoError(t, err)
+		aggJSON, err := json.Marshal(agg)
+		require.NoError(t, err)
+		require.NotContains(t, string(aggJSON), secret)
+	})
+}
+
+func TestToolMetricsSinkForwardingAndAggregateHardening(t *testing.T) {
+	h := newHarness(t)
+	h.seedEngagement()
+	sink := &h9MetricSink{}
+	h.eng.Metrics = sink
+	run, node := newInternalRunNode(h, agents.RoleRecon)
+	h.eng.recordToolMetrics(h.ctx, run, node, "http_fetch", "inv-1", &agents.ToolCallOutcome{
+		Status: agents.ToolStatusFailed, ErrorCode: "timeout", Retryable: true,
+	}, false)
+	require.Len(t, sink.calls, 1)
+	require.Equal(t, h9SinkCall{metric: ToolMetricError, tool: "http_fetch", outcome: "failed", errorCode: "timeout", retryable: true}, sink.calls[0])
+
+	// Ref lists are bounded and deterministic.
+	refs := make([]string, 0, 40)
+	for i := 0; i < 40; i++ {
+		refs = append(refs, fmt.Sprintf("ref-%02d", i))
+	}
+	bounded := safeToolMetricRefs(refs, nil)
+	require.Len(t, bounded, maxToolMetricRefs)
+	require.Equal(t, bounded, safeToolMetricRefs(refs, nil))
+	require.True(t, sort.StringsAreSorted(bounded))
+
+	// Durable aggregation rejects arbitrary/invalid labels and oversized refs.
+	valid := `{"schema_version":"` + ToolMetricsSchemaVersion + `","metric":"tool_success","tool":"alpha","role":"recon","outcome":"done"}`
+	for _, tc := range []struct {
+		name    string
+		payload string
+	}{
+		{name: "invalid tool chars", payload: `{"schema_version":"` + ToolMetricsSchemaVersion + `","metric":"tool_success","tool":"bad tool"}`},
+		{name: "too long tool", payload: `{"schema_version":"` + ToolMetricsSchemaVersion + `","metric":"tool_success","tool":"` + strings.Repeat("a", 129) + `"}`},
+		{name: "secret pattern tool", payload: `{"schema_version":"` + ToolMetricsSchemaVersion + `","metric":"tool_success","tool":"sk-live-abcdef123456"}`},
+		{name: "invalid error_code", payload: `{"schema_version":"` + ToolMetricsSchemaVersion + `","metric":"tool_error","tool":"alpha","error_code":"bad code"}`},
+		{name: "invalid role", payload: `{"schema_version":"` + ToolMetricsSchemaVersion + `","metric":"tool_success","tool":"alpha","role":"bad role"}`},
+		{name: "invalid outcome", payload: `{"schema_version":"` + ToolMetricsSchemaVersion + `","metric":"tool_success","tool":"alpha","outcome":"bad outcome"}`},
+		{name: "invalid approval_kind", payload: `{"schema_version":"` + ToolMetricsSchemaVersion + `","metric":"tool_success","tool":"alpha","approval_kind":"bad kind"}`},
+		{name: "too many artifact refs", payload: `{"schema_version":"` + ToolMetricsSchemaVersion + `","metric":"tool_success","tool":"alpha","artifact_refs":[` + strings.TrimSuffix(strings.Repeat(`"r",`, maxToolMetricRefs+1), ",") + `]}`},
+		{name: "invalid ref", payload: `{"schema_version":"` + ToolMetricsSchemaVersion + `","metric":"tool_success","tool":"alpha","evidence_refs":["bad ref"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := AggregateToolMetrics([]domain.Event{{Kind: EventKindToolMetric, PayloadJSON: tc.payload}})
+			require.Error(t, err)
+		})
+	}
+	agg, err := AggregateToolMetrics([]domain.Event{{Kind: EventKindToolMetric, PayloadJSON: valid}})
+	require.NoError(t, err)
+	require.Equal(t, 1, agg.ByTool["alpha"].Success)
 }
 
 func TestToolMetricsNoDuplicateA7ScorecardAndDurableAggregation(t *testing.T) {

@@ -285,17 +285,18 @@ func resolveInvocationPolicy(call providers.ToolCall) (toolcatalog.Manifest, map
 
 func (e *Engine) denyPlaybookTool(ctx context.Context, run *domain.Run, node *domain.Node, toolName, reason string) (agents.ToolCallOutcome, error) {
 	reason = redactOutcomeText(e.effectiveRedactor(), reason)
+	eventTool := e.auditToolName(toolName)
 	_ = e.appendEvent(ctx, &run.ID, node.ID, "tool_denied", domain.EventActorSystem, "", map[string]any{
 		"node_id":   node.ID,
-		"tool_name": toolName,
+		"tool_name": eventTool,
 		"reason":    reason,
 	})
 	outcome := agents.ToolCallOutcome{Status: agents.ToolStatusDenied, Error: reason}
 	NormalizeToolOutcome(&outcome, e.effectiveRedactor())
 	e.recordToolMetrics(ctx, run, node, toolName, "", &outcome, false)
-	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, toolName, map[string]any{
+	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, eventTool, map[string]any{
 		"node_id":   node.ID,
-		"tool_name": toolName,
+		"tool_name": eventTool,
 		"status":    agents.ToolStatusDenied,
 		"error":     truncateRunes(reason, maxEventTextRunes),
 	}); err != nil {

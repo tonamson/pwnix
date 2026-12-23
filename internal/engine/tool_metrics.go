@@ -31,7 +31,13 @@ const (
 
 	maxToolMetricToolBuckets  = 256
 	maxToolMetricErrorBuckets = 64
+	maxToolMetricRefs         = 32
 )
+
+type toolMetricRedactor interface {
+	ContainsExactSecret(string) bool
+	RedactString(string) string
+}
 
 // ToolMetricSink is an optional low-cardinality hook that existing metrics
 // implementations (for example U6 later) may implement alongside
@@ -217,12 +223,43 @@ func AggregateToolMetrics(events []domain.Event) (ToolMetricsSnapshot, error) {
 		if strings.TrimSpace(payload.Tool) == "" {
 			return ToolMetricsSnapshot{}, fmt.Errorf("engine: %s event missing tool", EventKindToolMetric)
 		}
+		if safeToolMetricLabel(payload.Tool, 128, nil) != payload.Tool {
+			return ToolMetricsSnapshot{}, fmt.Errorf("engine: %s event has invalid tool label", EventKindToolMetric)
+		}
+		if payload.ErrorCode != "" && safeToolMetricLabel(payload.ErrorCode, 64, nil) != payload.ErrorCode {
+			return ToolMetricsSnapshot{}, fmt.Errorf("engine: %s event has invalid error_code label", EventKindToolMetric)
+		}
+		if payload.Role != "" && safeToolMetricLabel(payload.Role, 64, nil) != payload.Role {
+			return ToolMetricsSnapshot{}, fmt.Errorf("engine: %s event has invalid role label", EventKindToolMetric)
+		}
+		if payload.Outcome != "" && safeToolMetricLabel(payload.Outcome, 32, nil) != payload.Outcome {
+			return ToolMetricsSnapshot{}, fmt.Errorf("engine: %s event has invalid outcome label", EventKindToolMetric)
+		}
+		if payload.ApprovalKind != "" && safeToolMetricLabel(payload.ApprovalKind, 64, nil) != payload.ApprovalKind {
+			return ToolMetricsSnapshot{}, fmt.Errorf("engine: %s event has invalid approval_kind label", EventKindToolMetric)
+		}
+		if payload.InvocationID != "" && safeToolMetricRef(payload.InvocationID, nil) != payload.InvocationID {
+			return ToolMetricsSnapshot{}, fmt.Errorf("engine: %s event has invalid invocation_id", EventKindToolMetric)
+		}
+		if payload.ApprovalID != "" && safeToolMetricRef(payload.ApprovalID, nil) != payload.ApprovalID {
+			return ToolMetricsSnapshot{}, fmt.Errorf("engine: %s event has invalid approval_id", EventKindToolMetric)
+		}
+		if len(payload.ArtifactRefs) > maxToolMetricRefs || len(payload.EvidenceRefs) > maxToolMetricRefs {
+			return ToolMetricsSnapshot{}, fmt.Errorf("engine: %s event has too many refs", EventKindToolMetric)
+		}
+		for _, refs := range [][]string{payload.ArtifactRefs, payload.EvidenceRefs} {
+			for _, ref := range refs {
+				if safeToolMetricRef(ref, nil) != ref {
+					return ToolMetricsSnapshot{}, fmt.Errorf("engine: %s event has invalid ref", EventKindToolMetric)
+				}
+			}
+		}
 		snap.add(payload.Metric, payload.Tool, payload.ErrorCode)
 	}
 	return snap, nil
 }
 
-func safeToolMetricLabel(raw string, max int) string {
+func safeToolMetricLabel(raw string, max int, redactor toolMetricRedactor) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || max <= 0 {
 		return ""
@@ -230,8 +267,11 @@ func safeToolMetricLabel(raw string, max int) string {
 	if inteltools.RedactText(raw) != raw {
 		return ""
 	}
+	if redactor != nil && (redactor.ContainsExactSecret(raw) || redactor.RedactString(raw) != raw) {
+		return ""
+	}
 	out := sanitizeMatrixSummaryField(raw)
-	if out == "" || len(out) > max {
+	if out == "" || out != raw || len(out) > max {
 		return ""
 	}
 	for i := 0; i < len(out); i++ {
@@ -245,10 +285,7 @@ func safeToolMetricLabel(raw string, max int) string {
 	return out
 }
 
-func safeToolMetricRef(raw string, redactor interface {
-	ContainsExactSecret(string) bool
-	RedactString(string) string
-}) string {
+func safeToolMetricRef(raw string, redactor toolMetricRedactor) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || len(raw) > 256 {
 		return ""
@@ -268,10 +305,7 @@ func safeToolMetricRef(raw string, redactor interface {
 	return raw
 }
 
-func safeToolMetricRefs(values []string, redactor interface {
-	ContainsExactSecret(string) bool
-	RedactString(string) string
-}) []string {
+func safeToolMetricRefs(values []string, redactor toolMetricRedactor) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(values))
 	for _, raw := range values {
@@ -283,7 +317,25 @@ func safeToolMetricRefs(values []string, redactor interface {
 		out = append(out, ref)
 	}
 	sort.Strings(out)
+	if len(out) > maxToolMetricRefs {
+		out = out[:maxToolMetricRefs]
+	}
 	return out
+}
+
+// auditToolName redacts a model-supplied tool name before it is written to
+// durable tool audit/metric events. Known registry names are unchanged; exact
+// operator/vault secrets or secret-shaped names are masked.
+func (e *Engine) auditToolName(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return "unknown"
+	}
+	redacted := redactOutcomeText(e.effectiveRedactor(), name)
+	if strings.TrimSpace(redacted) == "" {
+		return "unknown"
+	}
+	return redacted
 }
 
 // recordToolMetrics emits bounded tool_metric events + counters for one tool
@@ -310,23 +362,19 @@ func (e *Engine) recordToolMetrics(
 		role = node.AgentRole
 	}
 	redactor := e.effectiveRedactor()
-	safeTool := safeToolMetricLabel(toolName, 128)
+	safeTool := safeToolMetricLabel(toolName, 128, redactor)
 	if safeTool == "" {
 		safeTool = "unknown"
 	}
-	safeRole := safeToolMetricLabel(role, 64)
-	safeOutcome := safeToolMetricLabel(outcome.Status, 32)
+	safeRole := safeToolMetricLabel(role, 64, redactor)
+	safeOutcome := safeToolMetricLabel(outcome.Status, 32, redactor)
 	if safeOutcome == "" {
 		safeOutcome = "unknown"
 	}
-	safeErrorCode := safeToolMetricLabel(outcome.ErrorCode, 64)
+	safeErrorCode := safeToolMetricLabel(outcome.ErrorCode, 64, redactor)
 	safeInvocationID := safeToolMetricRef(invocationID, redactor)
-	approvalID := outcome.ApprovalID
-	if approvalID == "" && outcome.ApprovalRequired {
-		approvalID = ""
-	}
-	safeApprovalID := safeToolMetricRef(approvalID, redactor)
-	safeApprovalKind := safeToolMetricLabel(outcome.ApprovalKind, 64)
+	safeApprovalID := safeToolMetricRef(outcome.ApprovalID, redactor)
+	safeApprovalKind := safeToolMetricLabel(outcome.ApprovalKind, 64, redactor)
 	artifactRefs := safeToolMetricRefs(mergeUniqueRefs(outcome.ArtifactRefs, outcome.ArtifactIDs), redactor)
 	evidenceRefs := safeToolMetricRefs(outcome.EvidenceRefs, redactor)
 
