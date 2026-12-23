@@ -170,6 +170,9 @@ git commit -m "feat(v2-u6): add encrypted backup, restore and drill"
 
 ### Task 3: Retention policy service + settings/run API + worker job
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged `main` `bd18d7c` (branch `task/u6-t3-retention`: `1b3dd8e`+fix `c628e0d`, rebased on `1e15ac5`; reviewer `ses_d5b2a8de9ffewr6R8NnZkl9yTr` blockers fixed: full artifact JSON registry coverage incl distill/attack ideas/research runs/high-risk columns + KnownNonArtifactJSON all *_json classification schema audit + real-schema FK tests, strict POST retention/run rejects null/non-bool/unknown/trailing; notes trailing policy fail-closed, TrajectoryBlobDir scan/wiring, compose env passthrough, empty-capture purge guard, REA own checkpoint rollback). Retention policy/settings GET/PUT + run API operator-only route/research audit, engine job/coalescing/scheduler/rtbackup retention CLI, schema-audited reference-checked artifact/U7/U8/M7/audit safe cleanup Plan=apply/dry-run/event chain, V5 evidence purge purge-aware path preserved, context tar 219 deterministic; targeted/packages/IAP/image-pin/build/full suite gates pass; no migration/ARTEX changes.**
+
+
 **Files:**
 - Create: `internal/domain/retention.go`, `internal/retention/{policy.go,service.go,service_test.go}`, `internal/store/retention.go` (includes artifact-reference registry and safe reference-checked deletion helpers; no migration), `internal/api/retention.go`, `internal/api/retention_test.go`, `internal/engine/retention_job.go`, `internal/engine/retention_job_test.go`.
 - Modify: `internal/config/config.go` (+tests), `cmd/pwnixw/main.go`, `internal/api/server.go`, `cmd/pwnixd/main.go` (wire enqueuer), `internal/engine/jobs.go` (job kind + enqueue), `internal/store/artifacts.go` (add reference-checked delete helper that consults the retention reference registry), `cmd/pwnixbackup/main.go` (+ retention subcommand).
