@@ -439,6 +439,25 @@ func TestToolMatrixAPIToolsMetadata(t *testing.T) {
 	require.Equal(t, "object", schema["type"])
 	require.Equal(t, false, schema["additionalProperties"])
 
+	// H4 U8 read-only chain tools reuse the H1 matrix metadata/API listing with
+	// the dedicated u8 source and no operator-only/planner-hidden flags.
+	for _, name := range []string{"chain_list", "chain_get"} {
+		entry, ok := byName[name]
+		require.True(t, ok, "U8 chain read tool %s missing from /api/v1/tools", name)
+		require.Equal(t, "u8", entry["source"], name)
+		require.Equal(t, true, entry["internal"], name)
+		require.Equal(t, false, entry["operator_only"], name)
+		require.Equal(t, true, entry["planner_selectable"], name)
+		require.Equal(t, true, entry["available"], name)
+		require.Equal(t, "low", entry["risk"], name)
+		require.Equal(t, "recon", entry["approval_class"], name)
+		require.Equal(t, false, entry["requires_approval"], name)
+		entrySchema, ok := entry["input_schema"].(map[string]any)
+		require.True(t, ok, name)
+		require.Equal(t, "object", entrySchema["type"], name)
+		require.Equal(t, false, entrySchema["additionalProperties"], name)
+	}
+
 	rubeus, ok := byName["rubeus_action"]
 	require.True(t, ok)
 	require.Equal(t, "manifest", rubeus["source"])

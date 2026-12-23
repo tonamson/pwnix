@@ -115,7 +115,7 @@ func TestInternalToolGateAuditRegistryMetadata(t *testing.T) {
 		kbtools.ToolKBTechLookup, kbtools.ToolKBRecent, kbtools.ToolKBRelated,
 		attackkb.ToolKnowledgeAttackSearch, attackkb.ToolKnowledgeAttackGet,
 		oasttools.ToolName, datatools.ToolName, ToolListAvailableTools,
-		ToolReportStatus, ToolPOCPackageStatus,
+		ToolReportStatus, ToolPOCPackageStatus, ToolChainList, ToolChainGet,
 		"rea_analyze_artifact", "rea_query_evidence", "app_capability_status",
 		"coverage_import", "evidence_import",
 		PlatformToolEvidenceCapture, PlatformToolImpactProof, PlatformToolLabPlan,
@@ -165,7 +165,7 @@ func TestInternalToolGateAuditRegistryMetadata(t *testing.T) {
 		require.Equal(t, GateModeGated, spec.GateMode, "%s must be gated", name)
 	}
 	for _, name := range []string{kbtools.ToolKBSearch, attackkb.ToolKnowledgeAttackSearch, datatools.ToolName,
-		ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus, researchtools.ToolSourceSearch,
+		ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus, ToolChainList, ToolChainGet, researchtools.ToolSourceSearch,
 		researchtools.ToolExperimentStatus, researchtools.ToolCaseRead} {
 		spec, ok := byName[name]
 		require.True(t, ok, name)

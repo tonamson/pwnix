@@ -125,7 +125,8 @@ func TestToolCoverageMatrixCoversAllAgentToolSourcesAndMetadata(t *testing.T) {
 	internalSources := map[string]bool{
 		string(ToolSourceInternal): true, string(ToolSourceV4): true,
 		string(ToolSourceU3): true, string(ToolSourceU4): true,
-		string(ToolSourceU5): true, string(ToolSourceV5): true,
+		string(ToolSourceU5): true, string(ToolSourceU8): true,
+		string(ToolSourceV5): true,
 	}
 	for _, spec := range ListInternalTools("") {
 		var matches []ToolMatrixEntry

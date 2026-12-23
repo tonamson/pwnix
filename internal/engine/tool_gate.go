@@ -167,6 +167,8 @@ var readOnlyLocalToolAudit = map[string]string{
 	"session_actions_list":       "local engagement-scoped U3 session action metadata read; no target/network/side effects",
 	"cloud_resources_list":       "local engagement-scoped U3 cloud resource metadata read; no secrets/credentials",
 	"cleanup_attestation_get":    "local engagement-scoped U3 cleanup/persistence/ATT&CK metadata read; no target/network/side effects",
+	"chain_list":                 "local engagement-scoped U8 finding chain metadata list read; no raw evidence/credentials/network/side effects",
+	"chain_get":                  "local engagement-scoped U8 finding chain detail metadata read; no raw evidence/credentials/network/side effects",
 }
 
 // ReadonlyLocalToolRationale returns the audited rationale for a readonly
