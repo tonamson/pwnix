@@ -59,8 +59,6 @@ LOCAL_LIST="$TMP_DIR/local.txt"
 : > "$EXTERNAL_LIST"
 : > "$LOCAL_LIST"
 
-KNOWN_REPOS='(ghcr\.io/foundry-rs/foundry|mcr\.microsoft/playwright|localstack/localstack|bkimminich/juice-shop|webgoat/webgoat|jeroenwillemsen/wrongsecrets|owasp/benchmark|vulnerables/web-dvwa|solanalabs/solana|bitcoin/bitcoin|alpine|golang|node|docker|debian|python|gradle)'
-
 # 1) Dockerfiles: every FROM ref that is not scratch or a stage alias.
 while IFS= read -r df; do
   [ -n "$df" ] || continue
@@ -95,23 +93,193 @@ if [ -f compose.yaml ]; then
   grep -oE '[A-Za-z0-9._/-]+:local' compose.yaml | grep -E '^(pwnix-|rtguard:|rtnet:)' >> "$LOCAL_LIST" || true
 fi
 
-# 3) Embedded Go constants under internal/sandbox and internal/runtime (non-test).
+# 3) Embedded Go constants/string literals under internal/sandbox/internal/runtime (non-test).
 if [ -d internal/sandbox ]; then
-  grep -rhoE "${KNOWN_REPOS}(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}" \
+  grep -rhoE '[A-Za-z0-9][A-Za-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}' \
     --include='*.go' --exclude='*_test.go' internal/sandbox internal/runtime 2>/dev/null \
     >> "$EXTERNAL_LIST" || true
+  grep -rhoE '"[A-Za-z0-9][A-Za-z0-9._/-]*:[A-Za-z0-9._-]+(@sha256:[0-9a-f]{64})?"' \
+    --include='*.go' --exclude='*_test.go' internal/sandbox internal/runtime 2>/dev/null \
+    | tr -d '"' >> "$TMP_DIR/go_quoted.txt" || true
+  grep -rhoE '"[A-Za-z0-9][A-Za-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}"' \
+    --include='*.go' --exclude='*_test.go' internal/sandbox internal/runtime 2>/dev/null \
+    | tr -d '"' >> "$TMP_DIR/go_quoted.txt" || true
+  if [ -f "$TMP_DIR/go_quoted.txt" ]; then
+    sort -u "$TMP_DIR/go_quoted.txt" | awk '
+      function is_known_base_ref(ref, repo, tag) {
+        if (repo == "debian") return (tag ~ /^[a-z]/)
+        if (repo ~ /^(alpine|golang|node|docker|python|ubuntu|gradle|redis|postgres)$/) return (tag ~ /^[0-9]/)
+        return (ref ~ /^(localstack\/localstack|solanalabs\/solana|bitcoin\/bitcoin|webgoat\/webgoat|owasp\/benchmark|vulnerables\/web-dvwa|bkimminich\/juice-shop|jeroenwillemsen\/wrongsecrets):/)
+      }
+      {
+        ref=$0
+        if (ref == "" || ref ~ /^(sha256:|127\.|localhost:|[0-9])/) next
+        if (ref ~ /@sha256:/) { print ref; next }
+        pos = match(ref, /:[^:\/]*$/)
+        if (pos == 0) next
+        repo = substr(ref, 1, RSTART-1)
+        tag = substr(ref, RSTART+1)
+        if (ref ~ /\// || repo ~ /\./) { print ref; next }
+        if (is_known_base_ref(ref, repo, tag)) { print ref; next }
+        if (tag ~ /[0-9]/ && tag !~ /^[0-9]+$/) { print ref; next }
+      }
+    ' | while IFS= read -r ref; do
+      if printf '%s\n' "$ref" | grep -Eq '^(pwnix-[a-z0-9-]+|rtguard|rtnet):local$'; then
+        printf '%s\n' "$ref" >> "$LOCAL_LIST"
+      else
+        printf '%s\n' "$ref" >> "$EXTERNAL_LIST"
+      fi
+    done
+  fi
   grep -rhoE '^FROM[[:space:]]+[^[:space:]]+' --include='*.go' --exclude='*_test.go' \
     internal/sandbox internal/runtime 2>/dev/null | awk '{print $2}' \
     | grep -E '[:@/]' | grep -v '^scratch$' >> "$EXTERNAL_LIST" || true
 fi
 
-# 4) scripts/*.sh known external refs on non-comment lines.
+# 4) scripts/*.sh generic external image refs (no repository allowlist).
 if [ -d scripts ]; then
+  cat > "$TMP_DIR/docker-args.awk" <<'AWK'
+function dequote(t) {
+  gsub(/^["'\'']/, "", t)
+  gsub(/["'\'']$/, "", t)
+  return t
+}
+function shell_words(line, words,   i, n, c, q, cur, inw) {
+  n = 0; q = ""; cur = ""; inw = 0
+  for (i = 1; i <= length(line); i++) {
+    c = substr(line, i, 1)
+    if (q == "'\''") {
+      if (c == "'\''") q = ""
+      else { cur = cur c; inw = 1 }
+      continue
+    }
+    if (q == "\"") {
+      if (c == "\"") q = ""
+      else { cur = cur c; inw = 1 }
+      continue
+    }
+    if (c == "'\''" || c == "\"") { q = c; inw = 1; continue }
+    if (c == " " || c == "\t") {
+      if (inw) { n++; words[n] = cur; cur = ""; inw = 0 }
+      continue
+    }
+    if (c == ";" || c == "|" || c == "&" || c == "(" || c == ")" || c == "<" || c == ">") {
+      if (inw) { n++; words[n] = cur; cur = ""; inw = 0 }
+      continue
+    }
+    if (c == "#" && !inw) break
+    cur = cur c; inw = 1
+  }
+  if (inw) { n++; words[n] = cur }
+  return n
+}
+function is_val_flag(f) {
+  return f=="--name" || f=="--network" || f=="--net" || f=="--network-alias" ||
+    f=="--volume" || f=="-v" || f=="--volume-driver" || f=="--volumes-from" ||
+    f=="--entrypoint" || f=="--env" || f=="-e" || f=="--env-file" ||
+    f=="--publish" || f=="-p" || f=="--user" || f=="-u" || f=="--workdir" ||
+    f=="-w" || f=="--mount" || f=="--label" || f=="-l" || f=="--platform" ||
+    f=="--cap-drop" || f=="--cap-add" || f=="--security-opt" || f=="--memory" ||
+    f=="-m" || f=="--cpus" || f=="--pids-limit" || f=="--restart" ||
+    f=="--log-driver" || f=="--log-opt" || f=="--tmpfs" || f=="--add-host" ||
+    f=="--dns" || f=="--hostname" || f=="-h" || f=="--cidfile" || f=="--ipc" ||
+    f=="--pid" || f=="--uts" || f=="--shm-size" || f=="--ulimit" ||
+    f=="--device" || f=="--group-add" || f=="--health-cmd" || f=="--attach" ||
+    f=="-a" || f=="--link" || f=="--expose" || f=="--mac-address" ||
+    f=="--ip" || f=="--ip6" || f=="--pull" || f=="--runtime" || f=="--sysctl" ||
+    f=="--domainname" || f=="--stop-signal" || f=="--stop-timeout" ||
+    f=="--detach-keys" || f=="--storage-opt" || f=="--cgroupns" ||
+    f=="--isolation" || f=="--userns" || f=="--gpus"
+}
+function emit_ref(t) {
+  t = dequote(t)
+  if (t == "" || t ~ /^\$/ || t ~ /^-/ || t ~ /@[A-Za-z0-9]+\[/) return
+  if (t !~ /[:@\/]/ && t !~ /^(alpine|golang|node|docker|debian|python|ubuntu|redis|postgres|gradle)$/) return
+  print t
+}
+function flush(line,   i, n, toks, tok, k, j, t, words) {
+  n = shell_words(line, words)
+  for (i = 1; i <= n; i++) {
+    tok = dequote(words[i])
+    if (tok ~ /^--image=/) { emit_ref(substr(tok, index(tok, "=") + 1)); continue }
+    if (tok == "--image" && i + 1 <= n) { emit_ref(words[i + 1]); continue }
+    if (tok != "docker") continue
+    k = i + 1
+    if (k <= n && dequote(words[k]) == "container") k++
+    if (k > n) continue
+    t = dequote(words[k])
+    if (t == "pull") {
+      for (j = k + 1; j <= n; j++) {
+        if (dequote(words[j]) ~ /^-/) continue
+        emit_ref(words[j])
+        break
+      }
+      continue
+    }
+    if (t == "image" && k + 1 <= n && dequote(words[k + 1]) == "pull") {
+      for (j = k + 2; j <= n; j++) {
+        if (dequote(words[j]) ~ /^-/) continue
+        emit_ref(words[j])
+        break
+      }
+      continue
+    }
+    if (t != "run" && t != "create") continue
+    for (j = k + 1; j <= n; j++) {
+      t = dequote(words[j])
+      if (t == "") continue
+      if (t ~ /^\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}$/) continue
+      if (t ~ /^--image=/) { emit_ref(substr(t, index(t, "=") + 1)); continue }
+      if (t == "--image" && j + 1 <= n) { emit_ref(words[j + 1]); j++; continue }
+      if (t == "--") {
+        if (j + 1 <= n) emit_ref(words[j + 1])
+        break
+      }
+      if (t ~ /^-/) {
+        if (t !~ /=/ && is_val_flag(t)) j++
+        continue
+      }
+      if (t ~ /^\$/) break
+      emit_ref(t)
+      break
+    }
+  }
+}
+{
+  line = $0
+  sub(/\r$/, "", line)
+  if (line ~ /^[[:space:]]*#/) next
+  if (line ~ /\\[[:space:]]*$/) {
+    sub(/\\[[:space:]]*$/, "", line)
+    buf = buf " " line
+    next
+  }
+  if (buf != "") { line = buf " " line; buf = "" }
+  flush(line)
+}
+END { if (buf != "") flush(buf) }
+AWK
   for sh in scripts/*.sh; do
     [ -f "$sh" ] || continue
     grep -v '^[[:space:]]*#' "$sh" \
-      | grep -oE "${KNOWN_REPOS}(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?" \
-      | grep -E '[:@]' >> "$EXTERNAL_LIST" || true
+      | grep -oE '[A-Za-z0-9][A-Za-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}' \
+      >> "$EXTERNAL_LIST" || true
+    grep -v '^[[:space:]]*#' "$sh" \
+      | grep -oE '(mcr\.microsoft\.com|ghcr\.io|gcr\.io|docker\.io|public\.ecr\.aws|quay\.io|registry\.k8s\.io)/[A-Za-z0-9._/-]+(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?|(alpine|golang|node|docker|debian|python|ubuntu|redis|postgres|gradle)(:[A-Za-z0-9._-]+|@sha256:[0-9a-f]{64})(@sha256:[0-9a-f]{64})?' \
+      >> "$EXTERNAL_LIST" || true
+    awk -f "$TMP_DIR/docker-args.awk" "$sh" >> "$TMP_DIR/script_docker_args.txt" || true
+    sort -u "$TMP_DIR/script_docker_args.txt" | while IFS= read -r ref; do
+      [ -n "$ref" ] || continue
+      case "$ref" in
+        *'$'*|*'${'*|*'}'*|*=*) continue ;;
+      esac
+      if printf '%s\n' "$ref" | grep -Eq '^(pwnix-[a-z0-9-]+|rtguard|rtnet):local$'; then
+        printf '%s\n' "$ref" >> "$LOCAL_LIST"
+      else
+        printf '%s\n' "$ref" >> "$EXTERNAL_LIST"
+      fi
+    done
+    : > "$TMP_DIR/script_docker_args.txt"
   done
 fi
 

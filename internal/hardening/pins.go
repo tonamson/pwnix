@@ -115,7 +115,6 @@ const (
 	digestWebDVWA          = "sha256:dae203fe11646a86937bf04db0079adef295f426da68a92b40e3b181f337daa7"
 
 	task1BuildSkipReason = "build_not_verified_in_task1: Dockerfile base digest and embedded sync are verified by CheckImagePins; no lazy dind build was run in U6 Task 1, so live availability remains unverified until the guarded live build recorded in the Task 10 digest-pinning guide"
-	buildSkipPrefix      = "build_not_verified_in_task1"
 )
 
 var (
@@ -126,26 +125,26 @@ var (
 	// 2026-12-23 (or reused only after the same confirmation).
 	DefaultPinManifest = buildDefaultPinManifest()
 
-	pinnedRefRE     = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
-	digestRE        = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
-	localRefRE      = regexp.MustCompile(`^(?:pwnix-[a-z0-9-]+|rtguard|rtnet):local$`)
-	localRefFindRE  = regexp.MustCompile(`(?:pwnix-[a-z0-9-]+|rtguard|rtnet):local`)
-	baseConstNameRE = regexp.MustCompile(`(?i)^(?:baseImageRef|[A-Za-z0-9_]*BaseImageRef|[A-Za-z0-9_]*BaseImageDigest|[A-Za-z0-9_]*BuildImageRef)$`)
-	// scriptImageRE matches known external image repository tokens on script
-	// lines (with tag and/or digest) so bare references are caught too.
-	scriptImageRE = regexp.MustCompile(`(?i)(?:ghcr\.io/foundry-rs/foundry|mcr\.microsoft/playwright|localstack/localstack|bkimminich/juice-shop|webgoat/webgoat|jeroenwillemsen/wrongsecrets|owasp/benchmark|vulnerables/web-dvwa|solanalabs/solana|bitcoin/bitcoin|alpine|golang|node|docker|debian|python|gradle)(?::[A-Za-z0-9._-]+(?:@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})`)
+	pinnedRefRE      = regexp.MustCompile(`^[^@\s]+@sha256:[0-9a-f]{64}$`)
+	digestRE         = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+	localRefRE       = regexp.MustCompile(`^(?:pwnix-[a-z0-9-]+|rtguard|rtnet):local$`)
+	localRefFindRE   = regexp.MustCompile(`(?:pwnix-[a-z0-9-]+|rtguard|rtnet):local`)
+	baseConstNameRE  = regexp.MustCompile(`(?i)^(?:baseImageRef|[A-Za-z0-9_]*BaseImageRef|[A-Za-z0-9_]*BaseImageDigest|[A-Za-z0-9_]*BuildImageRef)$`)
+	dockerfileFromRE = regexp.MustCompile(`(?mi)^[ \t]*FROM[ \t]+\S+`)
+	// Generic Go image-reference discovery patterns (no repository allowlist):
+	goPinnedRefRE   = regexp.MustCompile(`[A-Za-z0-9][A-Za-z0-9._/-]*(?::[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}`)
+	goKnownBaseRE   = regexp.MustCompile(`(?i)\b(?:alpine|golang|node|docker|debian|python|ubuntu|redis|postgres|gradle)(?::[a-z0-9._-]+(?:@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})`)
+	goRegistryRE    = regexp.MustCompile(`(?i)\b(?:mcr\.microsoft\.com|ghcr\.io|gcr\.io|docker\.io|public\.ecr\.aws|quay\.io|registry\.k8s\.io|[a-z0-9-]+(?:\.[a-z0-9-]+)+)(?::[0-9]+)?/[a-z0-9._/-]+(?::[a-z0-9._-]+)?(?:@sha256:[0-9a-f]{64})?`)
+	goKnownRepoRE   = regexp.MustCompile(`(?i)\b(?:localstack/localstack|solanalabs/solana|bitcoin/bitcoin|webgoat/webgoat|owasp/benchmark|vulnerables/web-dvwa|bkimminich/juice-shop|jeroenwillemsen/wrongsecrets)(?::[a-z0-9._-]+|@sha256:[0-9a-f]{64})`)
+	imageTestFuncRE = regexp.MustCompile(`(?m)^func[ \t]+(Test[A-Za-z0-9_]+)[ \t]*\(`)
 )
 
 func defaultImagePins() []ImagePin {
 	mk := func(name, tag, digest string) ImagePin {
-		ref := name
-		if tag != "" {
-			ref += ":" + tag
-		}
 		return ImagePin{
 			Name: name, Tag: tag, Digest: digest,
 			VerifiedAt: verifiedDate,
-			Source:     "docker buildx imagetools inspect " + ref,
+			Source:     "docker buildx imagetools inspect " + name + "@" + digest,
 		}
 	}
 	return []ImagePin{
@@ -220,6 +219,9 @@ func buildDefaultPinManifest() PinManifest {
 	baseConst := func(name, file, digest string) EmbeddedConstant {
 		return EmbeddedConstant{Name: name, File: file, Kind: "base", Digest: digest}
 	}
+	imageConst := func(name, file, digest string) EmbeddedConstant {
+		return EmbeddedConstant{Name: name, File: file, Kind: "image", Digest: digest}
+	}
 	alpine := digestAlpine322
 	golang := digestGolang126
 	bookworm := digestDebianBookworm
@@ -260,6 +262,7 @@ func buildDefaultPinManifest() PinManifest {
 
 		dfConst("desktopToolsDockerfile", "internal/sandbox/desktoptools.go", "docker/desktop-tools.Dockerfile", []string{node24}),
 		baseConst("DesktopToolsBaseImageRef", "internal/sandbox/desktoptools.go", node24),
+		imageConst("DesktopToolsBrowserImageRef", "internal/sandbox/desktoptools.go", digestPlaywright),
 
 		dfConst("oastDockerfile", "internal/sandbox/oastimage.go", "docker/oast.Dockerfile", []string{alpine}),
 		baseConst("oastBaseImageRef", "internal/sandbox/oastimage.go", alpine),
@@ -307,13 +310,9 @@ func buildDefaultPinManifest() PinManifest {
 		{Image: "docker/lab-apt-member.Dockerfile", Package: "cifs-utils", Version: "7.3-r1"},
 		{Image: "docker/lab-apt-member.Dockerfile", Package: "python3", Version: "3.12.16-r0"},
 	}
-	m.PackageLimitations = []PackageLimitation{
-		{Path: "docker/apt-tools.Dockerfile", Reason: "builder-stage apk toolchain packages are unpinned; base alpine:3.22 is digest-pinned and Dockerfile content is checksum-locked by APT manifests/embedded sync, so versions are resolved from the pinned Alpine 3.22 repository at build time"},
-		{Path: "docker/cloud-tools.Dockerfile", Reason: "builder/runtime apk packages (git, curl, ca-certificates, tar, etc.) are unpinned; base alpine:3.22 is digest-pinned and Dockerfile content is checksum-locked by embedded sync, so remaining apk versions are resolved from the pinned Alpine 3.22 repository at build time"},
-		{Path: "docker/cloud-scoutsuite.Dockerfile", Reason: "builder/runtime apk packages are unpinned; base alpine:3.22 is digest-pinned and Dockerfile content is checksum-locked by embedded sync, so remaining apk versions are resolved from the pinned Alpine 3.22 repository at build time"},
-		{Path: "docker/lab-tools.Dockerfile", Reason: "some lab-tools builder/runtime apk packages remain unpinned; base alpine:3.22 is digest-pinned and Dockerfile content is checksum-locked by embedded sync, so remaining apk versions are resolved from the pinned Alpine 3.22 repository at build time"},
-		{Path: "docker/web2-tools.Dockerfile", Reason: "web2-tools apk packages remain unpinned; base alpine:3.22 is digest-pinned and Dockerfile content is checksum-locked by embedded sync, so remaining apk versions are resolved from the pinned Alpine 3.22 repository at build time"},
-	}
+	// All repo Dockerfile apk packages are exact-pinned; any shell expansion
+	// or literal unpinned package requires an honest per-token limitation.
+	m.PackageLimitations = nil
 
 	// Canonical local images with Dockerfile/embedded sources. Live dind
 	// builds were not executed in Task 1; they carry explicit build-skip
@@ -327,9 +326,6 @@ func buildDefaultPinManifest() PinManifest {
 		m.Canonical = append(m.Canonical, entry)
 		m.Skips = append(m.Skips, SkipEntry{Name: imageRef, Reason: skipReason, CapabilityTest: capTest})
 	}
-	embeddedSource := "embedded Dockerfile in internal/sandbox"
-	_ = embeddedSource
-	// (kept out of manifest data; BuildSource strings carry exact file refs)
 	addCanonical("rtguard:local", "", "guardDockerfile", "TestEnsureImagesBuildsMissingImages", "embedded guardDockerfile in internal/sandbox/manager.go", task1BuildSkipReason)
 	addCanonical("pwnix-sandbox-web:local", "", "sandboxDockerfile", "TestEnsureImagesBuildsMissingImages", "embedded sandboxDockerfile in internal/sandbox/manager.go", task1BuildSkipReason)
 	addCanonical("pwnix-intel-tools:local", "docker/intel-tools.Dockerfile", "intelToolsDockerfile", "TestIntelToolsDockerfileMatchesRepoFile", "embedded intelToolsDockerfile; docker/intel-tools.Dockerfile; docs/guides/cve-research.md", task1BuildSkipReason)
@@ -357,12 +353,12 @@ func buildDefaultPinManifest() PinManifest {
 	addCanonical("pwnix-tools-crypto-btc:local", "docker/crypto-btc.Dockerfile", "", "TestImagePinManifest", "docker/crypto-btc.Dockerfile; docs/guides/crypto-impact-proof.md", task1BuildSkipReason)
 	addCanonical("pwnix-lab-xenforo:local", "docker/lab-xenforo/Dockerfile", "", "TestXenForoComposeIsolation", "docker/lab-xenforo/Dockerfile; compose.yaml", task1BuildSkipReason)
 	addCanonical("pwnix-lab-xenforo-apk:local", "docker/lab-xenforo-apk/Dockerfile", "", "TestXenForoComposeIsolation", "docker/lab-xenforo-apk/Dockerfile; compose.yaml", task1BuildSkipReason)
-	addCanonical("pwnix-lab-web-owasp-benchmark:local", "docker/lab-owasp-benchmark.Dockerfile", "", "TestLabResearchSmokeAndFixtures", "docker/lab-owasp-benchmark.Dockerfile; compose.yaml", task1BuildSkipReason)
-	addCanonical("pwnix-lab-web-dvwa:local", "docker/lab-web-dvwa.Dockerfile", "", "TestLabResearchSmokeAndFixtures", "docker/lab-web-dvwa.Dockerfile; compose.yaml", task1BuildSkipReason)
-	addCanonical("pwnix-lab-research-c:local", "docker/lab-research-fixtures.Dockerfile", "", "TestLabResearchSmokeAndFixtures", "docker/lab-research-fixtures.Dockerfile; compose.yaml", task1BuildSkipReason)
-	addCanonical("pwnix-lab-research-go:local", "docker/lab-research-fixtures.Dockerfile", "", "TestLabResearchSmokeAndFixtures", "docker/lab-research-fixtures.Dockerfile; compose.yaml", task1BuildSkipReason)
-	addCanonical("pwnix-lab-research-py:local", "docker/lab-research-fixtures.Dockerfile", "", "TestLabResearchSmokeAndFixtures", "docker/lab-research-fixtures.Dockerfile; compose.yaml", task1BuildSkipReason)
-	addCanonical("pwnix-lab-research-fuzz:local", "docker/lab-research-fixtures.Dockerfile", "", "TestLabResearchSmokeAndFixtures", "docker/lab-research-fixtures.Dockerfile; compose.yaml", task1BuildSkipReason)
+	addCanonical("pwnix-lab-web-owasp-benchmark:local", "docker/lab-owasp-benchmark.Dockerfile", "", "TestU5LabComposeScriptsAndPinnedDockerfileContract", "docker/lab-owasp-benchmark.Dockerfile; compose.yaml", task1BuildSkipReason)
+	addCanonical("pwnix-lab-web-dvwa:local", "docker/lab-web-dvwa.Dockerfile", "", "TestU5LabComposeScriptsAndPinnedDockerfileContract", "docker/lab-web-dvwa.Dockerfile; compose.yaml", task1BuildSkipReason)
+	addCanonical("pwnix-lab-research-c:local", "docker/lab-research-fixtures.Dockerfile", "", "TestU5LabComposeScriptsAndPinnedDockerfileContract", "docker/lab-research-fixtures.Dockerfile; compose.yaml", task1BuildSkipReason)
+	addCanonical("pwnix-lab-research-go:local", "docker/lab-research-fixtures.Dockerfile", "", "TestU5LabComposeScriptsAndPinnedDockerfileContract", "docker/lab-research-fixtures.Dockerfile; compose.yaml", task1BuildSkipReason)
+	addCanonical("pwnix-lab-research-py:local", "docker/lab-research-fixtures.Dockerfile", "", "TestU5LabComposeScriptsAndPinnedDockerfileContract", "docker/lab-research-fixtures.Dockerfile; compose.yaml", task1BuildSkipReason)
+	addCanonical("pwnix-lab-research-fuzz:local", "docker/lab-research-fixtures.Dockerfile", "", "TestU5LabComposeScriptsAndPinnedDockerfileContract", "docker/lab-research-fixtures.Dockerfile; compose.yaml", task1BuildSkipReason)
 
 	// Canonical images that are genuinely unavailable/skipped (no image
 	// built or registered).
@@ -424,6 +420,7 @@ type checker struct {
 	discoveredEmb map[string]embeddedDiscovery
 	allLocalRefs  map[string]bool
 	externalRefs  []refOccurrence
+	testFuncs     map[string]bool
 }
 
 func checkImagePinsWithManifest(repoRoot string, manifest PinManifest) ([]PinViolation, error) {
@@ -465,6 +462,11 @@ func checkImagePinsWithManifest(repoRoot string, manifest PinManifest) ([]PinVio
 	if err := c.discoverLocalRefs(); err != nil {
 		return nil, err
 	}
+	testFuncs, err := collectTestFunctions(root)
+	if err != nil {
+		return nil, err
+	}
+	c.testFuncs = testFuncs
 	c.finalizeManifestChecks()
 	sort.SliceStable(c.violations, func(i, j int) bool {
 		a, b := c.violations[i], c.violations[j]
@@ -544,7 +546,7 @@ func (c *checker) validateManifestBasics() error {
 	}
 	seenEmb := map[string]bool{}
 	for _, e := range c.manifest.Embedded {
-		if strings.TrimSpace(e.File) == "" || strings.TrimSpace(e.Name) == "" || (e.Kind != "dockerfile" && e.Kind != "base") {
+		if strings.TrimSpace(e.File) == "" || strings.TrimSpace(e.Name) == "" || (e.Kind != "dockerfile" && e.Kind != "base" && e.Kind != "image") {
 			c.add("pin-manifest", 0, e.Name, fmt.Sprintf("invalid embedded constant manifest entry %+v", e))
 			continue
 		}
@@ -553,8 +555,8 @@ func (c *checker) validateManifestBasics() error {
 			c.add("pin-manifest", 0, e.Name, fmt.Sprintf("duplicate embedded manifest entry %s in %s", e.Name, e.File))
 		}
 		seenEmb[key] = true
-		if e.Kind == "base" && e.Digest != "" && !digestRE.MatchString(e.Digest) {
-			c.add("pin-manifest", 0, e.Name, fmt.Sprintf("embedded base constant %s has invalid digest %q", e.Name, e.Digest))
+		if (e.Kind == "base" || e.Kind == "image") && e.Digest != "" && !digestRE.MatchString(e.Digest) {
+			c.add("pin-manifest", 0, e.Name, fmt.Sprintf("embedded %s constant %s has invalid digest %q", e.Kind, e.Name, e.Digest))
 		}
 		for _, d := range e.BaseDigests {
 			if !digestRE.MatchString(d) {
@@ -967,6 +969,171 @@ func evalStringExpr(expr ast.Expr, index map[string]string) (string, bool) {
 	}
 }
 
+func looksLikeDockerfile(val string) bool {
+	for _, line := range strings.Split(val, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		upper := strings.ToUpper(trimmed)
+		return strings.HasPrefix(upper, "FROM ") || strings.HasPrefix(upper, "FROM\t")
+	}
+	return false
+}
+
+func imageRefExact(s string) (string, bool) {
+	ref := strings.TrimSpace(s)
+	if ref == "" || strings.ContainsAny(ref, " \t\r\n\\$(){}'\"%,=") || strings.Contains(ref, "://") || strings.HasPrefix(ref, "-") || strings.HasPrefix(ref, "/") {
+		return "", false
+	}
+	if localRefRE.MatchString(ref) {
+		return ref, true
+	}
+	if strings.HasPrefix(strings.ToLower(ref), "sha256:") {
+		return "", false
+	}
+	if strings.Contains(ref, "@") {
+		at := strings.Index(ref, "@")
+		if at <= 0 || at == len(ref)-1 {
+			return "", false
+		}
+		digestPart := ref[at+1:]
+		if !strings.HasPrefix(digestPart, "sha256:") {
+			return "", false
+		}
+		hexPart := strings.TrimPrefix(digestPart, "sha256:")
+		if hexPart == "" || strings.Trim(hexPart, "0123456789abcdefABCDEF") != "" {
+			return "", false
+		}
+		base := ref[:at]
+		if strings.HasSuffix(base, ":") || strings.HasSuffix(base, "/") {
+			return "", false
+		}
+		return ref, true
+	}
+	lastSlash := strings.LastIndex(ref, "/")
+	lastColon := strings.LastIndex(ref, ":")
+	if lastColon <= lastSlash || lastColon == len(ref)-1 {
+		return "", false
+	}
+	repo := ref[:lastColon]
+	tag := ref[lastColon+1:]
+	if repo == "" || strings.HasPrefix(repo, ".") || strings.Contains(repo, "..") || strings.HasSuffix(repo, ":") {
+		return "", false
+	}
+	if repo[0] >= '0' && repo[0] <= '9' {
+		return "", false
+	}
+	if tag == "" || strings.ContainsAny(tag, ":@/") {
+		return "", false
+	}
+	knownBase := false
+	for _, base := range []string{"alpine", "golang", "node", "docker", "debian", "python", "ubuntu", "redis", "postgres", "gradle", "localstack/localstack", "solanalabs/solana", "bitcoin/bitcoin", "webgoat/webgoat", "owasp/benchmark", "vulnerables/web-dvwa", "bkimminich/juice-shop", "jeroenwillemsen/wrongsecrets"} {
+		if strings.EqualFold(repo, base) || strings.HasSuffix(strings.ToLower(repo), "/"+base) {
+			knownBase = true
+			break
+		}
+	}
+	// Avoid host:port and non-image word:word tokens masquerading as repo:tag.
+	if !knownBase && !strings.ContainsAny(repo, "/.") {
+		if strings.Trim(tag, "0123456789") == "" || strings.Trim(tag, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == "" {
+			return "", false
+		}
+		if !strings.ContainsAny(tag, "0123456789") {
+			return "", false
+		}
+	}
+	return ref, true
+}
+
+func extractImageRefsInString(val string) []string {
+	trimmed := strings.TrimSpace(val)
+	if ref, ok := imageRefExact(trimmed); ok {
+		return []string{ref}
+	}
+	seen := map[string]bool{}
+	var out []string
+	add := func(s string) {
+		s = strings.TrimSpace(strings.TrimRight(s, ".,);\"'"))
+		if s == "" {
+			return
+		}
+		if _, ok := imageRefExact(s); !ok && !pinnedRefRE.MatchString(s) && !strings.Contains(s, "@sha256:") && !localRefRE.MatchString(s) {
+			return
+		}
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, m := range goPinnedRefRE.FindAllString(val, -1) {
+		add(m)
+	}
+	for _, re := range []*regexp.Regexp{goRegistryRE, goKnownBaseRE, goKnownRepoRE} {
+		for _, m := range re.FindAllString(val, -1) {
+			add(m)
+		}
+	}
+	return out
+}
+
+func (c *checker) isDocumentedSkipRef(ref string) bool {
+	if strings.TrimSpace(ref) == "" {
+		return false
+	}
+	ref = strings.TrimSpace(ref)
+	base := ref
+	if idx := strings.Index(base, "@"); idx >= 0 {
+		base = base[:idx]
+	}
+	name, tag, _, ok := parseImageRef(ref)
+	for _, skip := range c.manifest.Skips {
+		if strings.TrimSpace(skip.Reason) == "" || strings.TrimSpace(skip.Name) == "" {
+			continue
+		}
+		if skip.Name == ref || skip.Name == base {
+			return true
+		}
+		if ok {
+			if skip.Name == name || (tag != "" && skip.Name == name+":"+tag) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (c *checker) checkGoImageRef(path string, line int, constName, ref string) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return
+	}
+	if localRefRE.MatchString(ref) {
+		c.allLocalRefs[ref] = true
+		if !c.knownLocalOrSkip(ref) {
+			c.add(path, line, ref, fmt.Sprintf("canonical local image %s referenced by embedded Go constant %s is absent from the verified/skip pin manifest", ref, constName))
+		}
+		return
+	}
+	if c.isDocumentedSkipRef(ref) {
+		return
+	}
+	if !pinnedRefRE.MatchString(ref) {
+		c.add(path, line, ref, fmt.Sprintf("embedded Go image reference %s in constant %s is not digest-pinned as <ref>@sha256:<64 lowercase hex>", ref, constName))
+		return
+	}
+	c.checkPinnedRef(path, line, ref, "embedded Go image reference")
+}
+
+func (c *checker) findEmbeddedImageEntry(file, name string) (EmbeddedConstant, bool) {
+	for _, e := range c.manifest.Embedded {
+		if e.Kind == "image" && e.File == file && e.Name == name {
+			return e, true
+		}
+	}
+	return EmbeddedConstant{}, false
+}
+
 func (c *checker) scanEmbeddedConstants() error {
 	index, err := buildConstIndex(c.root)
 	if err != nil {
@@ -998,9 +1165,10 @@ func (c *checker) scanEmbeddedConstants() error {
 			if err != nil {
 				return err
 			}
+			handledLitPos := map[token.Pos]bool{}
 			for _, decl := range file.Decls {
 				gen, ok := decl.(*ast.GenDecl)
-				if !ok || gen.Tok != token.CONST {
+				if !ok || (gen.Tok != token.CONST && gen.Tok != token.VAR) {
 					continue
 				}
 				for _, spec := range gen.Specs {
@@ -1009,11 +1177,8 @@ func (c *checker) scanEmbeddedConstants() error {
 						continue
 					}
 					for i, name := range vs.Names {
-						isDockerfile := strings.HasSuffix(name.Name, "Dockerfile")
+						isDockerName := strings.HasSuffix(name.Name, "Dockerfile")
 						isBase := baseConstNameRE.MatchString(name.Name)
-						if !isDockerfile && !isBase {
-							continue
-						}
 						line := fset.Position(name.Pos()).Line
 						var expr ast.Expr
 						if len(vs.Values) > 0 {
@@ -1023,36 +1188,75 @@ func (c *checker) scanEmbeddedConstants() error {
 								expr = vs.Values[0]
 							}
 						}
+						if lit, ok := expr.(*ast.BasicLit); ok {
+							handledLitPos[lit.Pos()] = true
+						}
 						val, ok := "", false
 						if expr != nil {
 							val, ok = evalStringExpr(expr, index)
 						}
-						disc := embeddedDiscovery{file: rel, name: name.Name, line: line}
 						if !ok {
-							disc.evalErr = fmt.Errorf("embedded constant %s in %s is not an evaluable string", name.Name, rel)
-						} else {
-							disc.value = val
-						}
-						if isDockerfile {
-							disc.kind = "dockerfile"
-							if !ok {
-								c.add(rel, line, name.Name, disc.evalErr.Error())
-							} else {
-								c.scanDockerfileContent(rel, val, line-1)
+							if isDockerName || isBase {
+								c.add(rel, line, name.Name, fmt.Sprintf("embedded constant %s in %s is not an evaluable string", name.Name, rel))
 							}
-						} else {
-							disc.kind = "base"
-							if !ok {
-								c.add(rel, line, name.Name, disc.evalErr.Error())
-							} else {
-								c.checkEmbeddedBase(rel, line, name.Name, val)
-							}
+							continue
 						}
-						key := disc.kind + "|" + rel + "|" + name.Name
-						c.discoveredEmb[key] = disc
+						if isDockerName || looksLikeDockerfile(val) {
+							disc := embeddedDiscovery{file: rel, name: name.Name, kind: "dockerfile", line: line, value: val}
+							c.scanDockerfileContent(rel, val, line-1)
+							c.discoveredEmb["dockerfile|"+rel+"|"+name.Name] = disc
+							continue
+						}
+						if isBase {
+							disc := embeddedDiscovery{file: rel, name: name.Name, kind: "base", line: line, value: val}
+							c.checkEmbeddedBase(rel, line, name.Name, val)
+							c.discoveredEmb["base|"+rel+"|"+name.Name] = disc
+							continue
+						}
+						refs := extractImageRefsInString(val)
+						if len(refs) == 0 {
+							continue
+						}
+						var extRefs []string
+						for _, ref := range refs {
+							if !localRefRE.MatchString(ref) {
+								extRefs = append(extRefs, ref)
+							}
+							c.checkGoImageRef(rel, line, name.Name, ref)
+						}
+						if len(extRefs) > 0 {
+							entry, found := c.findEmbeddedImageEntry(rel, name.Name)
+							if !found {
+								c.add(rel, line, name.Name, fmt.Sprintf("embedded image constant %s is not registered in the pin manifest", name.Name))
+							} else if entry.Digest != "" {
+								for _, ref := range extRefs {
+									_, _, digest, ok := parseImageRef(ref)
+									if !ok || digest != entry.Digest {
+										c.add(rel, line, ref, fmt.Sprintf("embedded image constant %s value %s does not match manifest digest %s", name.Name, ref, entry.Digest))
+									}
+								}
+							}
+							disc := embeddedDiscovery{file: rel, name: name.Name, kind: "image", line: line, value: val}
+							c.discoveredEmb["image|"+rel+"|"+name.Name] = disc
+						}
 					}
 				}
 			}
+			ast.Inspect(file, func(node ast.Node) bool {
+				lit, ok := node.(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING || handledLitPos[lit.Pos()] {
+					return true
+				}
+				val, ok := evalStringExpr(lit, index)
+				if !ok || looksLikeDockerfile(val) {
+					return true
+				}
+				line := fset.Position(lit.Pos()).Line
+				for _, ref := range extractImageRefsInString(val) {
+					c.checkGoImageRef(rel, line, "string literal", ref)
+				}
+				return true
+			})
 			return nil
 		})
 		if err != nil {
@@ -1237,6 +1441,328 @@ func yamlMapValue(node *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
+type shellLogicalLine struct {
+	line int
+	text string
+}
+
+func joinShellLines(content string) []shellLogicalLine {
+	physical := strings.Split(content, "\n")
+	var out []shellLogicalLine
+	var buf strings.Builder
+	start := 0
+	for i, raw := range physical {
+		line := strings.TrimRight(raw, "\r")
+		trimmedRight := strings.TrimRight(line, " \t")
+		trailing := 0
+		for j := len(trimmedRight) - 1; j >= 0 && trimmedRight[j] == '\\'; j-- {
+			trailing++
+		}
+		continuation := trailing%2 == 1
+		text := line
+		if continuation {
+			text = strings.TrimSuffix(trimmedRight, "\\")
+		}
+		if buf.Len() == 0 {
+			start = i + 1
+		} else {
+			buf.WriteByte(' ')
+		}
+		buf.WriteString(text)
+		if !continuation {
+			out = append(out, shellLogicalLine{line: start, text: buf.String()})
+			buf.Reset()
+		}
+	}
+	if buf.Len() > 0 {
+		out = append(out, shellLogicalLine{line: start, text: buf.String()})
+	}
+	return out
+}
+
+func splitShellWords(line string) []string {
+	var words []string
+	var b strings.Builder
+	var quote byte
+	inWord := false
+	flush := func() {
+		if inWord {
+			words = append(words, b.String())
+			b.Reset()
+			inWord = false
+		}
+	}
+	for i := 0; i < len(line); i++ {
+		ch := line[i]
+		if quote == '\'' {
+			if ch == '\'' {
+				quote = 0
+			} else {
+				b.WriteByte(ch)
+			}
+			continue
+		}
+		if quote == '"' {
+			if ch == '"' {
+				quote = 0
+				continue
+			}
+			if ch == '\\' && i+1 < len(line) && (line[i+1] == '"' || line[i+1] == '\\' || line[i+1] == '$' || line[i+1] == '`') {
+				b.WriteByte(line[i+1])
+				i++
+				inWord = true
+				continue
+			}
+			b.WriteByte(ch)
+			inWord = true
+			continue
+		}
+		switch ch {
+		case ' ', '\t', '\r', '\n':
+			flush()
+		case '\'':
+			quote = '\''
+			inWord = true
+		case '"':
+			quote = '"'
+			inWord = true
+		case '\\':
+			if i+1 < len(line) {
+				b.WriteByte(line[i+1])
+				i++
+				inWord = true
+			}
+		case '#':
+			if !inWord {
+				return words
+			}
+			b.WriteByte(ch)
+			inWord = true
+		case ';', '|', '&', '(', ')', '<', '>':
+			flush()
+		default:
+			b.WriteByte(ch)
+			inWord = true
+		}
+	}
+	flush()
+	return words
+}
+
+func isShellIdentStart(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_'
+}
+
+func isShellIdentChar(b byte) bool {
+	return isShellIdentStart(b) || (b >= '0' && b <= '9')
+}
+
+func isShellIdent(s string) bool {
+	if s == "" || !isShellIdentStart(s[0]) {
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if !isShellIdentChar(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func isShellArrayExpansion(tok string) bool {
+	if !strings.HasPrefix(tok, "${") || !strings.HasSuffix(tok, "}") {
+		return false
+	}
+	inner := tok[2 : len(tok)-1]
+	return strings.Contains(inner, "[@]") || strings.Contains(inner, "[*]")
+}
+
+func resolveShellValue(raw string, vars map[string]string, depth int) (string, bool) {
+	if depth > 16 {
+		return "", false
+	}
+	s := strings.TrimSpace(raw)
+	var out strings.Builder
+	for i := 0; i < len(s); {
+		ch := s[i]
+		if ch == '`' {
+			return "", false
+		}
+		if ch != '$' {
+			out.WriteByte(ch)
+			i++
+			continue
+		}
+		if i+1 >= len(s) {
+			return "", false
+		}
+		next := s[i+1]
+		if next == '(' {
+			return "", false
+		}
+		if next == '{' {
+			level := 1
+			j := i + 2
+			for j < len(s) && level > 0 {
+				if s[j] == '{' {
+					level++
+				} else if s[j] == '}' {
+					level--
+				}
+				if level > 0 {
+					j++
+				}
+			}
+			if level != 0 || j >= len(s) {
+				return "", false
+			}
+			inner := s[i+2 : j]
+			if strings.Contains(inner, "[@]") || strings.Contains(inner, "[*]") {
+				return "", false
+			}
+			sep := -1
+			lvl := 0
+			for k := 0; k < len(inner); k++ {
+				switch inner[k] {
+				case '{':
+					lvl++
+				case '}':
+					lvl--
+				case ':':
+					if lvl == 0 && k+1 < len(inner) && inner[k+1] == '-' {
+						sep = k
+					}
+				}
+				if sep >= 0 {
+					break
+				}
+			}
+			varName, def := inner, ""
+			hasDef := false
+			if sep >= 0 {
+				varName = inner[:sep]
+				def = inner[sep+2:]
+				hasDef = true
+			}
+			varName = strings.TrimSpace(varName)
+			if !isShellIdent(varName) {
+				return "", false
+			}
+			resolved := ""
+			ok := false
+			if v, exists := vars[varName]; exists {
+				resolved, ok = resolveShellValue(v, vars, depth+1)
+			}
+			if (!ok || resolved == "") && hasDef {
+				resolved, ok = resolveShellValue(def, vars, depth+1)
+			}
+			if !ok {
+				return "", false
+			}
+			out.WriteString(resolved)
+			i = j + 1
+			continue
+		}
+		if isShellIdentStart(next) {
+			j := i + 1
+			for j < len(s) && isShellIdentChar(s[j]) {
+				j++
+			}
+			name := s[i+1 : j]
+			v, exists := vars[name]
+			if !exists {
+				return "", false
+			}
+			resolved, ok := resolveShellValue(v, vars, depth+1)
+			if !ok {
+				return "", false
+			}
+			out.WriteString(resolved)
+			i = j
+			continue
+		}
+		return "", false
+	}
+	return out.String(), true
+}
+
+var dockerRunValueFlags = map[string]bool{
+	"--name": true, "--network": true, "--net": true, "--network-alias": true,
+	"--volume": true, "-v": true, "--volume-driver": true, "--volumes-from": true,
+	"--entrypoint": true, "--env": true, "-e": true, "--env-file": true,
+	"--publish": true, "-p": true, "--publish-all": false, "-P": false,
+	"--user": true, "-u": true, "--workdir": true, "-w": true, "--mount": true,
+	"--label": true, "-l": true, "--platform": true, "--cap-drop": true,
+	"--cap-add": true, "--security-opt": true, "--memory": true, "-m": true,
+	"--cpus": true, "--pids-limit": true, "--restart": true, "--log-driver": true,
+	"--log-opt": true, "--tmpfs": true, "--add-host": true, "--dns": true,
+	"--hostname": true, "-h": true, "--cidfile": true, "--ipc": true, "--pid": true,
+	"--uts": true, "--shm-size": true, "--ulimit": true, "--device": true,
+	"--group-add": true, "--health-cmd": true, "--health-interval": true,
+	"--health-timeout": true, "--health-retries": true, "--attach": true, "-a": true,
+	"--link": true, "--expose": true, "--mac-address": true, "--ip": true,
+	"--ip6": true, "--pull": true, "--runtime": true, "--sysctl": true,
+	"--domainname": true, "--stop-signal": true, "--stop-timeout": true,
+	"--detach-keys": true, "--storage-opt": true, "--cgroupns": true,
+	"--isolation": true, "--userns": true, "--gpus": true,
+}
+
+func shellDirectImageRef(raw string) bool {
+	ref := strings.TrimSpace(raw)
+	if ref == "" || strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, " \t\r\n") {
+		return false
+	}
+	if strings.Contains(ref, "@") || strings.Contains(ref, ":") || strings.Contains(ref, "/") {
+		return true
+	}
+	for _, base := range []string{"alpine", "golang", "node", "docker", "debian", "python", "ubuntu", "redis", "postgres", "gradle"} {
+		if ref == base {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *checker) validateScriptImageToken(rel string, line int, tok string, vars map[string]string, context string) {
+	raw := strings.TrimSpace(tok)
+	if raw == "" || isShellArrayExpansion(raw) {
+		return
+	}
+	resolved, ok := resolveShellValue(raw, vars, 0)
+	if !ok {
+		// Runtime-only environment overrides (for example
+		// "$PWNIX_GOTOOL_IMAGE") are not literal refs in the script.
+		return
+	}
+	ref := strings.TrimSpace(resolved)
+	if ref == "" || isShellArrayExpansion(ref) {
+		return
+	}
+	if localRefRE.MatchString(ref) {
+		c.allLocalRefs[ref] = true
+		if !c.knownLocalOrSkip(ref) {
+			c.add(rel, line, ref, fmt.Sprintf("canonical local image %s referenced by script is absent from the verified/skip pin manifest", ref))
+		}
+		return
+	}
+	if c.isDocumentedSkipRef(ref) {
+		return
+	}
+	if !shellDirectImageRef(ref) {
+		return
+	}
+	name, _, _, okDigest := parseImageRef(ref)
+	if !okDigest || !pinnedRefRE.MatchString(ref) {
+		c.add(rel, line, ref, fmt.Sprintf("%s reference %s is not digest-pinned as <ref>@sha256:<64 lowercase hex>", context, ref))
+		return
+	}
+	if name == "" {
+		c.add(rel, line, ref, fmt.Sprintf("%s reference %s has an empty image name", context, ref))
+		return
+	}
+	c.checkPinnedRef(rel, line, ref, context)
+}
+
 func (c *checker) scanScripts() error {
 	scriptsDir := filepath.Join(c.root, "scripts")
 	entries, err := os.ReadDir(scriptsDir)
@@ -1255,67 +1781,120 @@ func (c *checker) scanScripts() error {
 		if err != nil {
 			return err
 		}
-		lines := strings.Split(string(data), "\n")
-		for i, raw := range lines {
-			trimmed := strings.TrimSpace(raw)
-			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-				continue
-			}
-			lineNo := i + 1
-			// Known external/base repository references anywhere on the line.
-			matches := scriptImageRE.FindAllStringIndex(raw, -1)
-			for _, m := range matches {
-				start, end := m[0], m[1]
-				if start > 0 {
-					prev := raw[start-1]
-					if isRepoChar(prev) {
-						continue
-					}
-				}
-				token := raw[start:end]
-				// Trim any trailing punctuation that cannot be part of a ref.
-				token = strings.TrimRight(token, ".,);\"'")
-				if token == "" {
+		lines := joinShellLines(string(data))
+		vars := map[string]string{}
+		ambiguous := map[string]bool{}
+		for _, ll := range lines {
+			for _, tok := range splitShellWords(ll.text) {
+				eq := strings.Index(tok, "=")
+				if eq <= 0 || strings.HasPrefix(tok, "--") || strings.HasPrefix(tok, "-") {
 					continue
 				}
-				if strings.Contains(token, "@sha256:") {
-					c.checkPinnedRef(rel, lineNo, token, "script image")
+				name := tok[:eq]
+				if !isShellIdent(name) {
+					continue
+				}
+				val := tok[eq+1:]
+				if prev, exists := vars[name]; exists && prev != val {
+					ambiguous[name] = true
 				} else {
-					c.add(rel, lineNo, token, fmt.Sprintf("script image reference %s is not digest-pinned as <ref>@sha256:<64 lowercase hex>", token))
+					vars[name] = val
 				}
 			}
-			for _, loc := range localRefFindRE.FindAllString(raw, -1) {
-				c.allLocalRefs[loc] = true
-			}
 		}
-	}
-	// Any script-referenced local image must be registered canonically.
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sh") {
-			continue
+		for name := range ambiguous {
+			delete(vars, name)
 		}
-		rel := "scripts/" + entry.Name()
-		data, err := os.ReadFile(filepath.Join(scriptsDir, entry.Name()))
-		if err != nil {
-			return err
-		}
-		for i, raw := range strings.Split(string(data), "\n") {
-			trimmed := strings.TrimSpace(raw)
+		for _, ll := range lines {
+			trimmed := strings.TrimSpace(ll.text)
 			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
 				continue
 			}
-			for _, loc := range localRefFindRE.FindAllString(raw, -1) {
+			words := splitShellWords(ll.text)
+			for wi, tok := range words {
+				if strings.HasPrefix(tok, "--image=") {
+					c.validateScriptImageToken(rel, ll.line, tok[len("--image="):], vars, "script image")
+				}
+				if tok == "--image" && wi+1 < len(words) {
+					c.validateScriptImageToken(rel, ll.line, words[wi+1], vars, "script image")
+				}
+			}
+			for i := 0; i < len(words); i++ {
+				if words[i] != "docker" {
+					continue
+				}
+				j := i + 1
+				if j < len(words) && words[j] == "container" {
+					j++
+				}
+				if j >= len(words) {
+					continue
+				}
+				switch words[j] {
+				case "run", "create":
+					for k := j + 1; k < len(words); k++ {
+						tok := words[k]
+						if tok == "" || isShellArrayExpansion(tok) {
+							continue
+						}
+						if strings.HasPrefix(tok, "--image=") {
+							c.validateScriptImageToken(rel, ll.line, tok[len("--image="):], vars, "script image")
+							continue
+						}
+						if tok == "--image" && k+1 < len(words) {
+							c.validateScriptImageToken(rel, ll.line, words[k+1], vars, "script image")
+							k++
+							continue
+						}
+						if tok == "--" {
+							if k+1 < len(words) {
+								c.validateScriptImageToken(rel, ll.line, words[k+1], vars, "script image")
+							}
+							break
+						}
+						if strings.HasPrefix(tok, "-") {
+							if !strings.Contains(tok, "=") && dockerRunValueFlags[tok] {
+								k++
+							}
+							continue
+						}
+						c.validateScriptImageToken(rel, ll.line, tok, vars, "script image")
+						break
+					}
+				case "pull":
+					for k := j + 1; k < len(words); k++ {
+						tok := words[k]
+						if strings.HasPrefix(tok, "-") {
+							if !strings.Contains(tok, "=") && dockerRunValueFlags[tok] {
+								k++
+							}
+							continue
+						}
+						c.validateScriptImageToken(rel, ll.line, tok, vars, "script image")
+						break
+					}
+				case "image":
+					if j+1 < len(words) && words[j+1] == "pull" {
+						for k := j + 2; k < len(words); k++ {
+							tok := words[k]
+							if strings.HasPrefix(tok, "-") {
+								continue
+							}
+							c.validateScriptImageToken(rel, ll.line, tok, vars, "script image")
+							break
+						}
+					}
+				}
+			}
+			for _, loc := range localRefFindRE.FindAllString(ll.text, -1) {
+				c.allLocalRefs[loc] = true
 				if !c.knownLocalOrSkip(loc) {
-					c.add(rel, i+1, loc, fmt.Sprintf("canonical local image %s referenced by script is absent from the verified/skip pin manifest", loc))
+					c.add(rel, ll.line, loc, fmt.Sprintf("canonical local image %s referenced by script is absent from the verified/skip pin manifest", loc))
 				}
 			}
 		}
 	}
 	return nil
-}
-
-func isRepoChar(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '/' || b == '-'
 }
 
 func (c *checker) knownLocalOrSkip(ref string) bool {
@@ -1529,24 +2108,38 @@ func (c *checker) finalizeManifestChecks() {
 		}
 	}
 
-	// Unpinned apk packages must be documented in PackageLimitations.
-	limitations := map[string]string{}
+	// Unpinned apk packages: literal unpinned packages always fail; only
+	// shell-expansion tokens may be documented by an honest per-path
+	// PackageLimitations entry whose reason names the actual unpinned token.
+	limitations := map[string]PackageLimitation{}
 	for _, lim := range c.manifest.PackageLimitations {
 		if strings.TrimSpace(lim.Path) == "" || strings.TrimSpace(lim.Reason) == "" {
 			continue
 		}
-		limitations[lim.Path] = lim.Reason
+		limitations[lim.Path] = lim
 		if !c.discoveredDFs[lim.Path] {
 			c.add(lim.Path, 0, "", fmt.Sprintf("package limitation entry references missing Dockerfile %s", lim.Path))
 		}
 	}
+	usedLimitations := map[string]bool{}
 	for df := range c.discoveredDFs {
 		content := readFileCached(df)
-		unpinned := unpinnedApkPackages(content)
-		if len(unpinned) > 0 {
-			if _, ok := limitations[df]; !ok {
-				c.add(df, 0, unpinned[0], fmt.Sprintf("Dockerfile has unpinned apk packages (%s); pin exact verified versions or document the limitation in the pin manifest", strings.Join(unpinned, ", ")))
+		for _, tok := range unpinnedApkPackages(content) {
+			if !apkTokenHasExpansion(tok) {
+				c.add(df, 0, tok, fmt.Sprintf("Dockerfile has unpinned literal apk package %s; pin it to an exact verified version (literal packages cannot be waived by PackageLimitations)", tok))
+				continue
 			}
+			lim, ok := limitations[df]
+			if !ok || !limitationNamesToken(lim.Reason, tok) {
+				c.add(df, 0, tok, fmt.Sprintf("Dockerfile has unpinned apk shell expansion %s; pin exact versions or document it honestly in PackageLimitations naming the token", tok))
+				continue
+			}
+			usedLimitations[df] = true
+		}
+	}
+	for path := range limitations {
+		if !usedLimitations[path] {
+			c.add(path, 0, "", fmt.Sprintf("package limitation entry for %s has no unpinned apk tokens to document", path))
 		}
 	}
 
@@ -1609,8 +2202,45 @@ func (c *checker) finalizeManifestChecks() {
 				c.add("pin-manifest", 0, cimg.ImageRef, fmt.Sprintf("canonical image %s skip is absent from the pin manifest skip table", cimg.ImageRef))
 			}
 		}
+		if strings.TrimSpace(cimg.CapabilityTest) != "" && !c.testFuncs[cimg.CapabilityTest] {
+			c.add("pin-manifest", 0, cimg.ImageRef, fmt.Sprintf("capability test %s referenced by canonical image %s does not exist in repo tests", cimg.CapabilityTest, cimg.ImageRef))
+		}
+	}
+	for _, skip := range c.manifest.Skips {
+		if strings.TrimSpace(skip.CapabilityTest) != "" && !c.testFuncs[skip.CapabilityTest] {
+			c.add("pin-manifest", 0, skip.Name, fmt.Sprintf("capability test %s referenced by skip entry %s does not exist in repo tests", skip.CapabilityTest, skip.Name))
+		}
 	}
 
+}
+
+func collectTestFunctions(root string) (map[string]bool, error) {
+	out := map[string]bool{}
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			name := d.Name()
+			switch name {
+			case ".git", "web", "docs", ".superpowers", ".commandcode", "vendor", "node_modules", "testdata":
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), "_test.go") {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, m := range imageTestFuncRE.FindAllStringSubmatch(string(data), -1) {
+			out[m[1]] = true
+		}
+		return nil
+	})
+	return out, err
 }
 
 func (c *checker) knownCanonicalRef(ref string) bool {
@@ -1622,40 +2252,93 @@ func (c *checker) knownCanonicalRef(ref string) bool {
 	return false
 }
 
-var apkAddLineRE = regexp.MustCompile(`(?i)\bapk\s+add\b([^\n;|&]*)`)
+var (
+	apkAddLineRE    = regexp.MustCompile(`(?i)\bapk\s+add\b([^\n;|&]*)`)
+	apkPinPatternRE = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._+-]*)=([A-Za-z0-9][A-Za-z0-9._+~:-]*)$`)
+	apkVarNameRE    = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+)
+
+var apkValueFlags = map[string]bool{
+	"--repository": true, "-X": true, "--virtual": true, "-t": true,
+	"--arch": true, "--keys-dir": true, "--repositories-file": true,
+	"--root": true, "--progress-fd": true, "--wait": true,
+}
+
+func apkTokenHasExpansion(tok string) bool {
+	return strings.ContainsAny(tok, "$`{}()*?")
+}
 
 func unpinnedApkPackages(content string) []string {
-	// Join Dockerfile backslash continuations so multiline apk add lists are
-	// scanned as one logical instruction.
-	joined := strings.ReplaceAll(content, "\\\r\n", " ")
+	// Drop comment-only lines, then join Dockerfile backslash continuations
+	// so multiline apk add lists are scanned as one logical instruction.
+	var kept []string
+	for _, raw := range strings.Split(content, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(raw), "#") {
+			continue
+		}
+		kept = append(kept, raw)
+	}
+	joined := strings.Join(kept, "\n")
+	joined = strings.ReplaceAll(joined, "\\\r\n", " ")
 	joined = strings.ReplaceAll(joined, "\\\n", " ")
 	var out []string
 	seen := map[string]bool{}
-	for _, m := range apkAddLineRE.FindAllStringSubmatch(joined, -1) {
-		rest := m[1]
-		// Stop at shell command separators already handled by regex; also stop
-		// at a semicolon/pipe if present in rest.
-		if idx := strings.IndexAny(rest, ";|&"); idx >= 0 {
-			rest = rest[:idx]
+	add := func(tok string) {
+		if tok != "" && !seen[tok] {
+			seen[tok] = true
+			out = append(out, tok)
 		}
-		for _, tok := range strings.Fields(rest) {
-			tok = strings.Trim(tok, `"'`)
-			if tok == "" || strings.HasPrefix(tok, "--") || strings.HasPrefix(tok, "-") ||
-				strings.HasPrefix(tok, "#") || strings.ContainsAny(tok, "=$(){}") ||
-				tok == "\\" || strings.HasSuffix(tok, "\\") {
+	}
+	for _, m := range apkAddLineRE.FindAllStringSubmatch(joined, -1) {
+		tokens := strings.Fields(m[1])
+		for i := 0; i < len(tokens); i++ {
+			tok := strings.Trim(tokens[i], `"'`)
+			if tok == "" || tok == "\\" {
 				continue
 			}
-			if strings.Contains(tok, "=") {
+			if strings.HasPrefix(tok, "--") {
+				name := tok
+				if eq := strings.Index(tok, "="); eq >= 0 {
+					name = tok[:eq]
+				}
+				if apkValueFlags[name] && !strings.Contains(tok, "=") {
+					i++
+				}
 				continue
 			}
-			if !seen[tok] {
-				seen[tok] = true
-				out = append(out, tok)
+			if strings.HasPrefix(tok, "-") {
+				if apkValueFlags[tok] {
+					i++
+				}
+				continue
 			}
+			if strings.HasPrefix(tok, "#") {
+				break
+			}
+			if apkTokenHasExpansion(tok) {
+				add(tok)
+				continue
+			}
+			if m2 := apkPinPatternRE.FindStringSubmatch(tok); m2 != nil {
+				continue
+			}
+			add(strings.TrimRight(tok, ",;"))
 		}
 	}
 	sort.Strings(out)
 	return out
+}
+
+func limitationNamesToken(reason, tok string) bool {
+	if strings.Contains(reason, tok) {
+		return true
+	}
+	for _, name := range apkVarNameRE.FindAllString(tok, -1) {
+		if name != "" && strings.Contains(reason, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // PinManifestJSON returns the manifest as indented JSON (for tooling/audits).

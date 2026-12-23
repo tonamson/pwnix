@@ -70,15 +70,21 @@ fi
 
 WEB_OUT_PREEXISTED=0
 WEB_NEXT_PREEXISTED=0
-if [ "$WEB" = "1" ]; then
-  [ -d "$ROOT/web/out" ] && WEB_OUT_PREEXISTED=1
-  [ -d "$ROOT/web/.next" ] && WEB_NEXT_PREEXISTED=1
-fi
-
+WEB_BACKUP_DIR=""
 cleanup_web() {
   if [ "$WEB" = "1" ]; then
-    if [ -e "$ROOT/.git" ]; then
-      git -C "$ROOT" checkout -- web/tsconfig.json web/next-env.d.ts >/dev/null 2>&1 || true
+    if [ -n "$WEB_BACKUP_DIR" ] && [ -d "$WEB_BACKUP_DIR" ]; then
+      if [ -f "$WEB_BACKUP_DIR/tsconfig.json" ]; then
+        cp -p "$WEB_BACKUP_DIR/tsconfig.json" "$ROOT/web/tsconfig.json"
+      elif [ -f "$WEB_BACKUP_DIR/tsconfig.json.absent" ]; then
+        rm -f "$ROOT/web/tsconfig.json"
+      fi
+      if [ -f "$WEB_BACKUP_DIR/next-env.d.ts" ]; then
+        cp -p "$WEB_BACKUP_DIR/next-env.d.ts" "$ROOT/web/next-env.d.ts"
+      elif [ -f "$WEB_BACKUP_DIR/next-env.d.ts.absent" ]; then
+        rm -f "$ROOT/web/next-env.d.ts"
+      fi
+      rm -rf "$WEB_BACKUP_DIR"
     fi
     rm -f "$ROOT/web/tsconfig.tsbuildinfo"
     if [ "$WEB_OUT_PREEXISTED" = "0" ]; then
@@ -90,6 +96,21 @@ cleanup_web() {
   fi
 }
 trap cleanup_web EXIT
+if [ "$WEB" = "1" ]; then
+  [ -d "$ROOT/web/out" ] && WEB_OUT_PREEXISTED=1
+  [ -d "$ROOT/web/.next" ] && WEB_NEXT_PREEXISTED=1
+  WEB_BACKUP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/pwnix-repro-web.XXXXXX")"
+  if [ -f "$ROOT/web/tsconfig.json" ]; then
+    cp -p "$ROOT/web/tsconfig.json" "$WEB_BACKUP_DIR/tsconfig.json"
+  else
+    : > "$WEB_BACKUP_DIR/tsconfig.json.absent"
+  fi
+  if [ -f "$ROOT/web/next-env.d.ts" ]; then
+    cp -p "$ROOT/web/next-env.d.ts" "$WEB_BACKUP_DIR/next-env.d.ts"
+  else
+    : > "$WEB_BACKUP_DIR/next-env.d.ts.absent"
+  fi
+fi
 
 # run_gotool <shell-script>: executes inside the gotool container at /src.
 run_gotool() {
@@ -157,7 +178,7 @@ else
 fi
 
 if [ "$WEB" != "1" ]; then
-  echo "[repro-build-check] PASS: reproducible build check complete (web build not requested)"
+  echo "[repro-build-check] PASS: deterministic cmd/* Go binaries and pinned compose build verified (web build not requested)"
   exit 0
 fi
 
@@ -186,7 +207,9 @@ else
 fi
 '
 
-echo "[repro-build-check] web static export twice (traps restore tsconfig.json/next-env.d.ts and remove tsconfig.tsbuildinfo)"
+echo "[repro-build-check] web static export twice (EXIT trap restores original tsconfig.json/next-env.d.ts bytes and removes tsconfig.tsbuildinfo)"
+WEB_RUN_LOG="$WEB_BACKUP_DIR/web-run.log"
+set +e
 if [ -n "${PWNIX_WEB_IMAGE:-}" ]; then
   web_node_args=()
   if [ -n "${PWNIX_WEB_NODE_MODULES_VOLUME:-}" ]; then
@@ -196,8 +219,25 @@ if [ -n "${PWNIX_WEB_IMAGE:-}" ]; then
     -v "$ROOT/web:/src/web" \
     "${web_node_args[@]}" \
     -w /src/web -e NEXT_TELEMETRY_DISABLED=1 \
-    "$PWNIX_WEB_IMAGE" sh -c "$WEB_SCRIPT"
+    "$PWNIX_WEB_IMAGE" sh -c "$WEB_SCRIPT" > "$WEB_RUN_LOG" 2>&1
+  web_rc=$?
 else
-  docker compose run --rm -e NEXT_TELEMETRY_DISABLED=1 web sh -c "$WEB_SCRIPT"
+  docker compose run --rm -e NEXT_TELEMETRY_DISABLED=1 web sh -c "$WEB_SCRIPT" > "$WEB_RUN_LOG" 2>&1
+  web_rc=$?
 fi
-echo "[repro-build-check] PASS: reproducible build check complete"
+set -e
+cat "$WEB_RUN_LOG"
+if [ "$web_rc" -ne 0 ]; then
+  echo "[repro-build-check] FAIL: web build verification exited $web_rc" >&2
+  exit "$web_rc"
+fi
+if grep -q '^\[repro-web\] PASS:' "$WEB_RUN_LOG"; then
+  echo "[repro-build-check] SUMMARY: PASS deterministic cmd/* Go binaries; PASS two web static-export builds matched; compose build verified"
+  exit 0
+fi
+if grep -q '^\[repro-web\] LIMITATION:' "$WEB_RUN_LOG"; then
+  echo "[repro-build-check] SUMMARY: PASS deterministic cmd/* Go binaries (two clean builds matched); LIMITATION web static-export determinism (differing web/out files listed above; no determinism claim for web; web build config untouched)"
+  exit 0
+fi
+echo "[repro-build-check] FAIL: unexpected web verification output (no PASS/LIMITATION marker)" >&2
+exit 1

@@ -366,6 +366,35 @@ func TestCheckImagePinsManifestCompleteness(t *testing.T) {
 		require.Contains(t, joined, "skip is absent from the pin manifest skip table")
 	})
 
+	t.Run("unknown capability test fails and existing test accepted", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"internal/sandbox/probe.go": "package sandbox\n\nconst probeImage = \"pwnix-test:local\"\n",
+		})
+		manifest := PinManifest{
+			Canonical: []CanonicalImage{{
+				ImageRef: "pwnix-test:local", BuildStatus: "skipped",
+				SkipReason: "documented skip for fixture", CapabilityTest: "TestMissingCapability",
+			}},
+			Skips: []SkipEntry{{
+				Name: "pwnix-test:local", Reason: "documented skip for fixture", CapabilityTest: "TestMissingCapability",
+			}},
+		}
+		vs, err := checkImagePinsWithManifest(root, manifest)
+		require.NoError(t, err)
+		joined := formatViolations(vs)
+		require.Contains(t, joined, "capability test TestMissingCapability referenced by canonical image pwnix-test:local does not exist in repo tests")
+
+		root = writeFixtureFiles(t, map[string]string{
+			"internal/sandbox/probe.go":      "package sandbox\n\nconst probeImage = \"pwnix-test:local\"\n",
+			"internal/sandbox/probe_test.go": "package sandbox\n\nimport \"testing\"\n\nfunc TestExistingCapability(t *testing.T) {}\n",
+		})
+		manifest.Canonical[0].CapabilityTest = "TestExistingCapability"
+		manifest.Skips[0].CapabilityTest = "TestExistingCapability"
+		vs, err = checkImagePinsWithManifest(root, manifest)
+		require.NoError(t, err)
+		require.Empty(t, vs, "existing capability test must pass: %s", formatViolations(vs))
+	})
+
 	t.Run("manifest embedded registry entry nonexistent", func(t *testing.T) {
 		root := writeFixtureFiles(t, map[string]string{})
 		manifest := PinManifest{Embedded: []EmbeddedConstant{{Name: "missingDockerfile", File: "internal/sandbox/missing.go", Kind: "dockerfile"}}}
@@ -383,14 +412,17 @@ func TestCheckImagePinsManifestCompleteness(t *testing.T) {
 
 func TestCheckImagePinsExclusions(t *testing.T) {
 	root := writeFixtureFiles(t, map[string]string{
-		"docs/example.md":                  "FROM alpine:3.22\n",
-		"web/node_modules/pkg/Dockerfile":  "FROM alpine:3.22\n",
-		"web/.next/cache/Dockerfile":       "FROM alpine:3.22\n",
-		"web/out/index.txt":                "FROM alpine:3.22\n",
-		".superpowers/note.md":             "FROM alpine:3.22\n",
-		".commandcode/taste/taste.md":      "FROM alpine:3.22\n",
-		"internal/sandbox/fixture_test.go": "package sandbox\nconst testDockerfile = `FROM alpine:3.22\n`\n",
-		"internal/runtime/fixture_test.go": "package runtime\nconst testDockerfile = `FROM alpine:3.22\n`\n",
+		"docs/example.md":                      "FROM alpine:3.22\n",
+		"web/node_modules/pkg/Dockerfile":      "FROM alpine:3.22\nRUN apk add --no-cache ${EXTRA_PKGS}\n",
+		"web/node_modules/pkg/scripts/fake.sh": "docker run --rm ubuntu:24.04 true\n",
+		"web/.next/cache/Dockerfile":           "FROM alpine:3.22\n",
+		"web/out/index.txt":                    "FROM alpine:3.22\n",
+		".superpowers/note.md":                 "FROM alpine:3.22\n",
+		".commandcode/taste/taste.md":          "FROM alpine:3.22\n",
+		"docs/scripts/fake.sh":                 "docker run --rm alpine:3.22 true\n",
+		"internal/sandbox/fixture_test.go":     "package sandbox\nconst testDockerfile = `FROM alpine:3.22\n`\nconst testImage = \"ubuntu:24.04\"\nconst packageExtra = \"${EXTRA_PKGS}\"\n",
+		"internal/runtime/fixture_test.go":     "package runtime\nconst testDockerfile = `FROM alpine:3.22\n`\nconst testPinned = \"unknown.example/x:1@sha256:" + strings.Repeat("a", 64) + "\"\n",
+		"scripts/comment-only.sh":              "#!/bin/sh\n# docker run --rm ubuntu:24.04 true\n# probeImage=\"alpine:3.22\"\n# apk add --no-cache ${EXTRA_PKGS}\necho ok\n",
 	})
 	vs, err := checkImagePinsWithManifest(root, PinManifest{})
 	require.NoError(t, err)
@@ -438,6 +470,8 @@ func TestPinManifestDigestAndMetadataShape(t *testing.T) {
 		require.Regexp(t, digestRE, pin.Digest, "pin %s", pin.Name)
 		require.NotEmpty(t, pin.VerifiedAt, "pin %s", pin.Name)
 		require.NotEmpty(t, pin.Source, "pin %s", pin.Name)
+		require.Contains(t, pin.Source, "@"+pin.Digest, "pin source must be digest-qualified")
+		require.Contains(t, pin.Source, "docker buildx imagetools inspect ")
 		key := pin.Name + ":" + pin.Tag + "@" + pin.Digest
 		require.False(t, seen[key], "duplicate pin %s", key)
 		seen[key] = true
@@ -447,6 +481,276 @@ func TestPinManifestDigestAndMetadataShape(t *testing.T) {
 		require.NotEmpty(t, skip.Reason)
 		require.NotEmpty(t, skip.CapabilityTest)
 	}
+}
+
+func TestCheckImagePinsScriptsGenericImageRefs(t *testing.T) {
+	digest := fixtureDigest("unknown-example-app:v1")
+
+	t.Run("unpinned ubuntu docker run violation", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"scripts/probe-unknown.sh": "#!/bin/sh\ndocker run --rm ubuntu:24.04 true\n",
+		})
+		vs, err := checkImagePinsWithManifest(root, PinManifest{})
+		require.NoError(t, err)
+		found := false
+		for _, v := range vs {
+			if strings.Contains(v.Reason, "script image reference ubuntu:24.04 is not digest-pinned") {
+				found = true
+			}
+		}
+		require.True(t, found, "expected generic ubuntu:24.04 violation, got %s", formatViolations(vs))
+	})
+
+	t.Run("alpine probe fails", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"scripts/probe-unknown.sh": "docker run --rm alpine:3.22 true\n",
+		})
+		vs, err := checkImagePinsWithManifest(root, PinManifest{})
+		require.NoError(t, err)
+		found := false
+		for _, v := range vs {
+			if strings.Contains(v.Reason, "script image reference alpine:3.22 is not digest-pinned") {
+				found = true
+			}
+		}
+		require.True(t, found, "expected alpine probe violation, got %s", formatViolations(vs))
+	})
+
+	t.Run("pinned unknown repo requires manifest pin and checked when present", func(t *testing.T) {
+		ref := "unknown.example/team/app:v1@" + digest
+		root := writeFixtureFiles(t, map[string]string{
+			"scripts/probe-pinned.sh": "#!/bin/sh\ndocker run --rm --network none " + ref + " true\n",
+		})
+		vs, err := checkImagePinsWithManifest(root, PinManifest{})
+		require.NoError(t, err)
+		found := false
+		for _, v := range vs {
+			if strings.Contains(v.Reason, "has no matching verified pin in the pin manifest") {
+				found = true
+			}
+		}
+		require.True(t, found, "pinned unknown repo without manifest pin must fail, got %s", formatViolations(vs))
+
+		manifest := PinManifest{Images: []ImagePin{fixturePin("unknown.example/team/app", "v1", digest)}}
+		vs, err = checkImagePinsWithManifest(root, manifest)
+		require.NoError(t, err)
+		require.Empty(t, vs, "pinned unknown repo registered in manifest must pass: %s", formatViolations(vs))
+	})
+
+	t.Run("--image flag generic checks", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"scripts/probe-image-flag.sh": "docker run --rm --image=ubuntu:24.04 true\n",
+		})
+		vs, err := checkImagePinsWithManifest(root, PinManifest{})
+		require.NoError(t, err)
+		require.NotEmpty(t, vs)
+		pinnedRef := "unknown.example/team/app:v1@" + digest
+		root = writeFixtureFiles(t, map[string]string{
+			"scripts/probe-image-flag.sh": "#!/bin/sh\nIMAGE_REF=" + pinnedRef + "\ndocker run --rm --image \"$IMAGE_REF\" true\n",
+		})
+		vs, err = checkImagePinsWithManifest(root, PinManifest{})
+		require.NoError(t, err)
+		found := false
+		for _, v := range vs {
+			if strings.Contains(v.Reason, "has no matching verified pin") {
+				found = true
+			}
+		}
+		require.True(t, found, "pinned unknown --image ref without manifest pin must fail, got %s", formatViolations(vs))
+		manifest := PinManifest{Images: []ImagePin{fixturePin("unknown.example/team/app", "v1", digest)}}
+		vs, err = checkImagePinsWithManifest(root, manifest)
+		require.NoError(t, err)
+		require.Empty(t, vs, "pinned unknown --image ref registered must pass: %s", formatViolations(vs))
+	})
+
+	t.Run("shell variable literal resolved", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"scripts/probe-var.sh": "#!/bin/sh\nIMG=ubuntu:24.04\ndocker run --rm \"$IMG\" true\n",
+		})
+		vs, err := checkImagePinsWithManifest(root, PinManifest{})
+		require.NoError(t, err)
+		found := false
+		for _, v := range vs {
+			if strings.Contains(v.Reason, "script image reference ubuntu:24.04 is not digest-pinned") {
+				found = true
+			}
+		}
+		require.True(t, found, "expected shell variable-resolved ubuntu:24.04 violation, got %s", formatViolations(vs))
+	})
+}
+
+func TestCheckImagePinsEmbeddedImageConstants(t *testing.T) {
+	digest := fixtureDigest("unknown.example/tool:v1")
+
+	t.Run("unregistered bare known base const fails", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"internal/sandbox/probe.go": "package sandbox\n\nconst probeImage = \"alpine:3.22\"\n",
+		})
+		vs, err := checkImagePinsWithManifest(root, PinManifest{})
+		require.NoError(t, err)
+		var joined strings.Builder
+		for _, v := range vs {
+			joined.WriteString(v.Reason)
+			joined.WriteString("\n")
+		}
+		require.Contains(t, joined.String(), "embedded image constant probeImage is not registered in the pin manifest")
+		require.Contains(t, joined.String(), "embedded Go image reference alpine:3.22")
+		require.Contains(t, joined.String(), "is not digest-pinned")
+	})
+
+	t.Run("pinned unknown repo const requires manifest pin and registration", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"internal/sandbox/probe.go": "package sandbox\n\nconst probeImage = \"unknown.example/tool:v1@" + digest + "\"\n",
+		})
+		vs, err := checkImagePinsWithManifest(root, PinManifest{})
+		require.NoError(t, err)
+		require.NotEmpty(t, vs)
+		joined := formatViolations(vs)
+		require.Contains(t, joined, "has no matching verified pin in the pin manifest")
+		require.Contains(t, joined, "embedded image constant probeImage is not registered")
+
+		manifest := PinManifest{
+			Images: []ImagePin{fixturePin("unknown.example/tool", "v1", digest)},
+			Embedded: []EmbeddedConstant{{
+				Name: "probeImage", File: "internal/sandbox/probe.go", Kind: "image", Digest: digest,
+			}},
+		}
+		vs, err = checkImagePinsWithManifest(root, manifest)
+		require.NoError(t, err)
+		require.Empty(t, vs, "registered pinned unknown repo const must pass: %s", formatViolations(vs))
+	})
+
+	t.Run("registered bare known base const still rejected", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"internal/sandbox/probe.go": "package sandbox\n\nconst probeImage = \"alpine:3.22\"\n",
+		})
+		alpineDigest := fixtureDigest("alpine:3.22")
+		manifest := PinManifest{
+			Images: []ImagePin{fixturePin("alpine", "3.22", alpineDigest)},
+			Embedded: []EmbeddedConstant{{
+				Name: "probeImage", File: "internal/sandbox/probe.go", Kind: "image", Digest: alpineDigest,
+			}},
+		}
+		vs, err := checkImagePinsWithManifest(root, manifest)
+		require.NoError(t, err)
+		found := false
+		for _, v := range vs {
+			if strings.Contains(v.Reason, "embedded Go image reference alpine:3.22") && strings.Contains(v.Reason, "is not digest-pinned") {
+				found = true
+			}
+		}
+		require.True(t, found, "registered bare const must still be rejected as unpinned: %s", formatViolations(vs))
+	})
+
+	t.Run("desktop browser image constant registered in manifest", func(t *testing.T) {
+		found := false
+		for _, entry := range DefaultPinManifest.Embedded {
+			if entry.Kind == "image" && entry.Name == "DesktopToolsBrowserImageRef" &&
+				entry.File == "internal/sandbox/desktoptools.go" && entry.Digest == digestPlaywright {
+				found = true
+			}
+		}
+		require.True(t, found, "DesktopToolsBrowserImageRef must be registered in Embedded manifest")
+	})
+}
+
+func TestCheckImagePinsApkPackageRules(t *testing.T) {
+	digest := fixtureDigest("apk-alpine")
+	base := "FROM alpine:3.22@" + digest + "\n"
+	manifestFor := func(lims ...PackageLimitation) PinManifest {
+		return PinManifest{
+			Dockerfiles:        []string{"docker/a.Dockerfile"},
+			Images:             []ImagePin{fixturePin("alpine", "3.22", digest)},
+			PackageLimitations: lims,
+		}
+	}
+
+	t.Run("exact pinned package allowed", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"docker/a.Dockerfile": base + "RUN apk add --no-cache bash=5.2.37-r0\n",
+		})
+		vs, err := checkImagePinsWithManifest(root, manifestFor())
+		require.NoError(t, err)
+		require.Empty(t, vs, "pinned apk package must pass: %s", formatViolations(vs))
+	})
+
+	t.Run("gotool style shell expansion violation", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"docker/a.Dockerfile": base + "RUN apk add --no-cache ${EXTRA_PKGS}\n",
+		})
+		vs, err := checkImagePinsWithManifest(root, manifestFor())
+		require.NoError(t, err)
+		found := false
+		for _, v := range vs {
+			if strings.Contains(v.Reason, "unpinned apk shell expansion ${EXTRA_PKGS}") {
+				found = true
+			}
+		}
+		require.True(t, found, "expected shell expansion violation, got %s", formatViolations(vs))
+	})
+
+	t.Run("dollar variable expansion violation", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"docker/a.Dockerfile": base + "RUN apk add --no-cache $EXTRA_PKGS\n",
+		})
+		vs, err := checkImagePinsWithManifest(root, manifestFor())
+		require.NoError(t, err)
+		found := false
+		for _, v := range vs {
+			if strings.Contains(v.Reason, "unpinned apk shell expansion $EXTRA_PKGS") {
+				found = true
+			}
+		}
+		require.True(t, found, "expected dollar expansion violation, got %s", formatViolations(vs))
+	})
+
+	t.Run("literal unpinned package rejected even with limitation waiver", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"docker/a.Dockerfile": base + "RUN apk add --no-cache jq\n",
+		})
+		manifest := manifestFor(PackageLimitation{
+			Path:   "docker/a.Dockerfile",
+			Reason: "blanket waiver mentioning jq and ${EXTRA_PKGS}",
+		})
+		vs, err := checkImagePinsWithManifest(root, manifest)
+		require.NoError(t, err)
+		found := false
+		for _, v := range vs {
+			if strings.Contains(v.Reason, "unpinned literal apk package jq") {
+				found = true
+			}
+		}
+		require.True(t, found, "literal unpinned jq must fail despite blanket limitation, got %s", formatViolations(vs))
+	})
+
+	t.Run("honest expansion limitation allowed", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"docker/a.Dockerfile": base + "RUN apk add --no-cache ${EXTRA_PKGS}\n",
+		})
+		manifest := manifestFor(PackageLimitation{
+			Path:   "docker/a.Dockerfile",
+			Reason: "optional EXTRA_PKGS expansion is operator-provided; base image is digest-pinned",
+		})
+		vs, err := checkImagePinsWithManifest(root, manifest)
+		require.NoError(t, err)
+		require.Empty(t, vs, "honest limitation naming actual expansion token must pass: %s", formatViolations(vs))
+	})
+
+	t.Run("stale limitation without unpinned apk tokens rejected", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"docker/a.Dockerfile": base + "RUN apk add --no-cache bash=5.2.37-r0\n",
+		})
+		manifest := manifestFor(PackageLimitation{Path: "docker/a.Dockerfile", Reason: "stale blanket waiver"})
+		vs, err := checkImagePinsWithManifest(root, manifest)
+		require.NoError(t, err)
+		found := false
+		for _, v := range vs {
+			if strings.Contains(v.Reason, "has no unpinned apk tokens to document") {
+				found = true
+			}
+		}
+		require.True(t, found, "expected stale limitation violation, got %s", formatViolations(vs))
+	})
 }
 
 func TestGotoolDockerfilePinsBashAndToolchain(t *testing.T) {

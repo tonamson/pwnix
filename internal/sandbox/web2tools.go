@@ -43,7 +43,7 @@ var web2ToolCapabilitySkips = []ToolCapabilitySkip{
 	{
 		ImageRef: defaultWeb2ToolsImage,
 		Tool:     "feroxbuster",
-		Reason:   "feroxbuster 2.14.0 Linux release binaries (x86_64/aarch64) are dynamically linked against glibc; on alpine:3.22 even with gcompat 1.1.0-r4 + libgcc 14.2.0-r6 it fails at startup with '__res_init: symbol not found' and upstream publishes no musl release asset; omitted from pwnix-tools-web2:local and manifests until a pinned static/musl build is verified",
+		Reason:   "feroxbuster 2.14.0 Linux release binaries (x86_64/aarch64) are dynamically linked against glibc; on the pinned Alpine 3.22 base even with gcompat 1.1.0-r4 + libgcc 14.2.0-r6 it fails at startup with '__res_init: symbol not found' and upstream publishes no musl release asset; omitted from pwnix-tools-web2:local and manifests until a pinned static/musl build is verified",
 	},
 	{
 		ImageRef: defaultBrowserToolsImage,
