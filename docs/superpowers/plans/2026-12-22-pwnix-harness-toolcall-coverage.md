@@ -1,6 +1,6 @@
 # Pwnix Harness Tool-Call Coverage & Control Addendum
 
-> **Status: IN PROGRESS — H1–H9 DONE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 9 done / 1 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 204 done / 113 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
+> **Status: IN PROGRESS — H1–H10 COMPLETE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 10 done / 0 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 205 done / 112 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
 >
 > **Constraint:** authorized pentest/red-team harness only. All tool calls flow through existing policy/scope/approval/caps/rate/L3/ATEC/redaction/cleanup invariants; no secrets in schemas/results/events/traces; no ARTEX code/deps. Never duplicate existing registries/routes/tables/types (`toolcatalog`, M6 `InternalToolSpec`, existing `/api/v1/tools`, GA `list_tools`, U3/U4/U5/U8/V4/V5 surfaces); extend/adapt them. Never edit applied migrations; one allocator at a time; no migration by default (explicit approval if a durable field/table is proven necessary).
 
@@ -195,13 +195,13 @@ type ApprovalGrant struct { ApprovalID, ApprovalHash, Kind, RunID, NodeID string
 
 ### Task H10: Full gates, independent review, docs/acceptance
 
-**Status: IMPLEMENTED ON BRANCH `task/h10-acceptance` — pending independent review/merge.** Added `docs/guides/harness-tool-calls.md`, `docs/runbooks/harness-tool-calls.md` and `docs/superpowers/reports/2026-12-23-pwnix-harness-toolcall-acceptance.md`; Docker gates, honest skips (race image absent; no web/live-lab changes), context tar/IAP verification and residual notes are recorded in the acceptance report. Counts remain unchanged (H1–H9 9/10; combined 204/113; A1–A7 7/8 with A8 separate) until supervisor review/merge. No runtime code/test, migration, context, web/UI or ARTEX change.
+**Status: DONE & reviewer APPROVED — merged `main` `6583eea` (branch `task/h10-acceptance`: `14683e9`+`9dfe324`, rebased on `3565062`; reviewer `ses_d5c576180ffeepvwYb2tJ5Xfzl` APPROVED no blockers). Docs-only: `docs/guides/harness-tool-calls.md`, `docs/runbooks/harness-tool-calls.md`, acceptance report `docs/superpowers/reports/2026-12-23-pwnix-harness-toolcall-acceptance.md` with actual gates (targeted/fresh full 94 ok/6 no-test/0 fail, focused API route audit 324/159/156/3, IAP pass, gotool-race image absent honest skip, no web changes, context tar 216 deterministic byte-equal), H1–H10 evidence hashes, checklist/residuals/A7-U6 handoff; no runtime code/test/migration/context/ARTEX changes.**
 
 - Docker-only: targeted engine/agents/researchtools/argvgate; full Go gate `go build ./... && go vet ./... && test -z "$(gofmt -l .)" && go test -p 1 ./... -count=1` once (honest ok/no-test/skips/flake reruns); `gotool-race` focused tool loop/gate/approval concurrency; web tests/build if UI/API touched; `git diff --check`; clean status; context tar + IAP only if embedded roots change; no migration edits by default; update Autonomous plan §1/§2/§7 + roadmap §18/§19 + goal prompt counts/order after actual merges only.
 - Independent security review 2 rounds max (scope/policy/approval bridge/caps/ATEC/redaction/cleanup, operator-only matrix, loop guard, tool result untrusted, no secrets/ARTEX); fix blockers; docs `docs/guides/harness-tool-calls.md`, runbook; acceptance report actual commands/counts/skips/limitations; counts only after review/gates/merge.
 
 ## 5. Counts / tracking
 
-- H1–H10 = 10 tasks outside 299 baseline (9 done / 1 remaining; H1 `3e03eec`, H2 `711295e`, H3 `a1bacfc`, H4 `8de69d4`, H5 `463b4e4`, H6 `3788360`, H7 `ee4e68d`, H8 `2fd8c27`, H9 `631f660`).
-- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 204 done / 113 remaining** (ARTEX P2 6 tasks separate; P3 optional).
+- H1–H10 = 10 tasks outside 299 baseline (10 done / 0 remaining COMPLETE; H1 `3e03eec`, H2 `711295e`, H3 `a1bacfc`, H4 `8de69d4`, H5 `463b4e4`, H6 `3788360`, H7 `ee4e68d`, H8 `2fd8c27`, H9 `631f660`, H10 `6583eea`).
+- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 205 done / 112 remaining** (ARTEX P2 6 tasks separate; P3 optional).
 - Execution order: `... U5 → U8 (1–9) → H1–H10 → A1–A8 → U6 → Production Hardening ...`; A3 depends on H5; A1 may start once U8 Task 6 `internal/chaingraph` contract lands.
