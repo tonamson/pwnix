@@ -711,6 +711,7 @@ func (e *Engine) ExecuteSupervisorTurn(ctx context.Context, threadID, messageID 
 		ScopeSummary:    scopeSummary,
 		CampaignSummary: campaignSummary,
 		AllowDraft:      allowDraft,
+		ToolGuidance:    e.roleToolGuidanceFor(ctx, thread.EngagementID, agents.RoleSupervisor),
 		Messages:        messages,
 		UntrustedDigest: digest,
 		Tools:           &supervisorTools{engine: e, threadID: thread.ID, engagementID: thread.EngagementID},

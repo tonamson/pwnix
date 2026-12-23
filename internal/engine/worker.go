@@ -610,6 +610,7 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		return outcome, err
 	}
 	provenanceArgs := "{}"
+	provenanceLinked := false
 	finish := func(invocationID, errText string) (agents.ToolCallOutcome, error) {
 		// One bounded/redacted/artifact-backed finalization for every outcome
 		// status (success, failure, denied, needs_approval).
@@ -620,14 +621,18 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		if outcome.Status != agents.ToolStatusDone {
 			exitCode = 1
 		}
-		if perr := e.recordToolResultProvenance(ctx, run.ID, node.ID, call.Name, invocationID, provenanceArgs, exitCode, outcome.ArtifactIDs, &outcome); perr != nil {
+		linked, perr := e.recordToolResultProvenance(ctx, run.ID, node.ID, call.Name, invocationID, provenanceArgs, exitCode, outcome.ArtifactIDs, &outcome)
+		if perr != nil {
 			outcome.Hint = redactOutcomeText(e.effectiveRedactor(), strings.TrimSpace(outcome.Hint+"; tool result provenance storage failed"))
+		} else {
+			provenanceLinked = linked
 		}
 		NormalizeToolOutcome(&outcome, e.effectiveRedactor())
 		aid := approvalID
 		if outcome.ApprovalID != "" {
 			aid = outcome.ApprovalID
 		}
+		e.recordToolMetrics(ctx, run, node, call.Name, invocationID, &outcome, provenanceLinked)
 		if err := e.appendInternalToolResult(ctx, run.ID, node.ID, call.Name, outcome.Status, invocationID, aid, errText); err != nil {
 			return outcome, err
 		}
@@ -1178,6 +1183,7 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 			"status":     outcome.Status,
 			"error_code": outcome.ErrorCode,
 		}
+		e.recordToolMetrics(ctx, run, node, call.Name, "", &outcome, false)
 		if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, call.Name, payload); err != nil {
 			return outcome, err
 		}
@@ -1232,7 +1238,7 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 		}
 	}
 	e.applyManifestToolResultProtocol(ctx, run.ID, call.Name, &outcome)
-	e.recordManifestToolResultProvenance(ctx, run, node, call.Name, res.Invocation, call.Arguments, &outcome)
+	provenanceLinked := e.recordManifestToolResultProvenance(ctx, run, node, call.Name, res.Invocation, call.Arguments, &outcome)
 	if outcome.Status == agents.ToolStatusDone || outcome.Status == agents.ToolStatusFailed {
 		e.toolLoopGuardRecord(guardKey)
 	}
@@ -1249,6 +1255,7 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 	if execErr != nil {
 		payload["error"] = truncateRunes(redactOutcomeText(e.effectiveRedactor(), execErr.Error()), maxEventTextRunes)
 	}
+	e.recordToolMetrics(ctx, run, node, call.Name, res.Invocation.ID, &outcome, provenanceLinked)
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, call.Name, payload); err != nil {
 		return outcome, err
 	}
@@ -1392,7 +1399,7 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 		}
 	}
 	e.applyManifestToolResultProtocol(ctx, run.ID, call.Name, &outcome)
-	e.recordManifestToolResultProvenance(ctx, run, node, call.Name, res.Invocation, call.Arguments, &outcome)
+	provenanceLinked := e.recordManifestToolResultProvenance(ctx, run, node, call.Name, res.Invocation, call.Arguments, &outcome)
 	payload := map[string]any{
 		"node_id":       node.ID,
 		"tool_name":     call.Name,
@@ -1406,6 +1413,7 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 	if execErr != nil {
 		payload["error"] = truncateRunes(redactOutcomeText(e.effectiveRedactor(), execErr.Error()), maxEventTextRunes)
 	}
+	e.recordToolMetrics(ctx, run, node, call.Name, res.Invocation.ID, &outcome, provenanceLinked)
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, call.Name, payload); err != nil {
 		return outcome, err
 	}
@@ -2465,6 +2473,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		CaseDigest:      string(caseJSON),
 		UntrustedDigest: "",
 		ToolSpecs:       toolSpecsForNode(node.AgentRole, input, pol),
+		ToolGuidance:    e.roleToolGuidanceFor(ctx, run.EngagementID, node.AgentRole),
 		Nonce:           nonce,
 		InitialMessages: initial,
 		MaxIterations:   8,

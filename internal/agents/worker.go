@@ -130,10 +130,14 @@ type WorkerRequest struct {
 	UntrustedDigest  string
 	ArtifactSnippets string
 	ToolSpecs        []providers.ToolSpec
-	Nonce            string
-	InitialMessages  []providers.Message
-	MaxIterations    int
-	ExecuteTool      func(ctx context.Context, call providers.ToolCall) (ToolCallOutcome, error)
+	// ToolGuidance is trusted harness-generated role tool-choice guidance from
+	// the H1 ToolMatrix (safe metadata only). When empty, the fixed static
+	// role rules are used.
+	ToolGuidance    string
+	Nonce           string
+	InitialMessages []providers.Message
+	MaxIterations   int
+	ExecuteTool     func(ctx context.Context, call providers.ToolCall) (ToolCallOutcome, error)
 	// SanitizeToolCallArguments, when non-nil, maps a model tool call to the
 	// safe canonical arguments echoed back in assistant history before the
 	// tool executes. Any error or empty result falls back to "{}" (never the
@@ -279,10 +283,21 @@ const workerOutputSchema = `Final answer:
 // unique contiguous step orders starting at 1, every text field <= 2000 runes.
 
 func workerSystemPrompt(role, goal, instructions, successCriteria string) string {
+	return workerSystemPromptWithToolGuidance(role, goal, instructions, successCriteria, "")
+}
+
+func workerSystemPromptWithToolGuidance(role, goal, instructions, successCriteria, toolGuidance string) string {
 	core := roleCorePrompt(role) + "\n\n" + fmt.Sprintf(workerTaskContextTemplate, role, orNone(goal), orNone(instructions), orNone(successCriteria))
 	guidance := workerChainGuidance
 	if role == RoleVerifier {
 		guidance += "\n\n" + verifierChainGuidance
+	}
+	tg := strings.TrimSpace(toolGuidance)
+	if tg == "" {
+		tg = StaticToolGuidance(role)
+	}
+	if tg != "" {
+		guidance += "\n\n" + tg
 	}
 	switch role {
 	case RoleLabReplay:
@@ -373,7 +388,7 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 		cc.PromptVersion = PromptVersionResearch
 	}
 
-	system := workerSystemPrompt(req.Role, req.Goal, req.Instructions, req.SuccessCriteria)
+	system := workerSystemPromptWithToolGuidance(req.Role, req.Goal, req.Instructions, req.SuccessCriteria, req.ToolGuidance)
 	var messages []providers.Message
 	emit := func(m providers.Message) error {
 		if req.OnMessage == nil {

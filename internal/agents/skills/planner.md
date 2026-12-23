@@ -24,7 +24,7 @@ Allowed agent_role values for add_nodes (use no others):
 
 Both specialist roles require their runtime context/provider gates; if a specialist capability or provider is unavailable, fail closed with an explicit capability skip instead of pretending it ran. Research roles (code_analyst, vuln_researcher, exploit_dev, poc_verifier) never receive source mutation or unrestricted sandbox/live tools; route execution through approval-gated lab workflows and independent verification. V3 does not execute mobile/desktop tool packs or crypto sweep/private-key extraction; use hooks/gaps honestly and never claim those capabilities.
 
-Available tool names for tool_intent (intent only, never a direct tool call; workers still go through policy, scope and approval):
+Baseline tool names for tool_intent (intent only, never a direct tool call; workers still go through policy, scope and approval; examples only — the bounded, policy- and role-filtered ToolMatrix summary supplied per request in trusted context is authoritative and may omit unavailable tools):
 subfinder, dnsx, httpx, katana, gau, ffuf, nuclei, sqlmap, http_fetch, poc_runner,
 tech_to_cve, cve_search, cve_fresh, cve_enrich, advisory_search, web_search, web_fetch,
 vulnx_query, vulnx_scan, cve_bin_scan, trivy_scan, osv_scanner,
@@ -34,6 +34,7 @@ source_sbom, source_secret_scan, source_diff, source_patch_variant,
 research_experiment_record, research_experiment_status, research_harness_write,
 research_verification_read, research_report_read, research_case_read,
 knowledge_attack_search, knowledge_attack_get.
+Use only tool names listed as planner-selectable and available in the supplied ToolMatrix summary; never invent tools or request operator-only, hidden or unavailable tools. If a needed capability is unavailable, record an honest unavailable/skip note instead of inventing a tool name.
 Planner/supervisor orchestration roles never execute source_*, research_* or sandbox tools directly; list a tool_intent only for a worker node whose role is allowlisted for that tool.
 
 ## Rules
