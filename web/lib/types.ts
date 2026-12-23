@@ -4244,3 +4244,329 @@ export type FindingChainCreateInput = {
   impact: string;
   remediation: string;
 };
+
+// ---------------------------------------------------------------------------
+// V2 U5 zero-day research: sources, patches/variants, fuzz, experiments,
+// replicas, OAST sessions and benchmark metrics. All content fields are
+// untrusted plain text rendered as React text nodes (never raw HTML).
+// ---------------------------------------------------------------------------
+
+export type SourceAsset = {
+  id: string;
+  engagement_id: string;
+  kind: string;
+  uri: string;
+  artifact_id: string;
+  manifest_artifact_id?: string;
+  ref_commit?: string;
+  license: string;
+  status: string;
+  metadata_json?: unknown;
+  file_count?: number;
+  finding_count?: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type SourceFileRecord = {
+  id: string;
+  source_asset_id: string;
+  path: string;
+  language: string;
+  sha256: string;
+  artifact_id: string;
+  size: number;
+  indexed_at: string;
+};
+
+export type SourceFileContent = {
+  file_id: string;
+  path: string;
+  language: string;
+  sha256: string;
+  size: number;
+  trust: string;
+  content: string;
+  truncated: boolean;
+};
+
+export type SourceSymbol = {
+  id: string;
+  source_asset_id: string;
+  source_file_id: string;
+  path?: string;
+  name: string;
+  kind: string;
+  signature: string;
+  language: string;
+  line: number;
+  col: number;
+  metadata_json?: string;
+};
+
+export type SourceEdge = {
+  id: string;
+  source_asset_id: string;
+  from_symbol_id: string;
+  to_symbol_id: string;
+  kind: string;
+  file_id: string;
+  confidence: string;
+  line: number;
+};
+
+export type SourceRoute = {
+  id: string;
+  source_asset_id: string;
+  source_file_id: string;
+  file_path?: string;
+  method: string;
+  path: string;
+  handler: string;
+  auth_required: boolean;
+  line: number;
+  metadata_json?: string;
+};
+
+export type SourceSink = {
+  id: string;
+  source_asset_id: string;
+  source_file_id: string;
+  kind: string;
+  snippet_hash: string;
+  confidence: string;
+  analyzer: string;
+  line: number;
+  metadata_json?: string;
+};
+
+export type SourceDep = {
+  id: string;
+  source_asset_id: string;
+  ecosystem: string;
+  name: string;
+  version: string;
+  license: string;
+  advisory_refs_json?: string;
+  direct: boolean;
+};
+
+export type SourceFinding = {
+  id: string;
+  source_asset_id: string;
+  finding_id: string;
+  file_id: string;
+  path: string;
+  kind: string;
+  severity: string;
+  title: string;
+  description: string;
+  confidence: string;
+  status: string;
+  provenance_json?: unknown;
+  line: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type SourceSearchHit = {
+  source_file_id: string;
+  path: string;
+  snippet: string;
+  score: number;
+};
+
+export type SourcePatchVariantHit = {
+  source_asset_id: string;
+  source_file_id: string;
+  file_path: string;
+  line: number;
+  function?: string;
+  confidence: string;
+  score: number;
+  reason: string;
+  patch_id: string;
+  cve_id?: string;
+  source_finding_id?: string;
+};
+
+export type SourcePatchVariantResult = {
+  patch_id: string;
+  cve_id?: string;
+  scanned_assets: number;
+  scanned_files: number;
+  scanned_symbols: number;
+  hits: SourcePatchVariantHit[];
+  hypotheses?: string[];
+  evidence_artifact_id?: string;
+  candidate_only?: boolean;
+  truncated?: boolean;
+};
+
+export type ResearchPatch = {
+  id: string;
+  cve_id: string;
+  source: string;
+  title: string;
+  repo_url: string;
+  license: string;
+  license_note: string;
+  trust: string;
+  patch_ref: string;
+  diff_sha256: string;
+  diff_artifact_id: string;
+  provenance_json?: unknown;
+  snippet?: string;
+  score?: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type FuzzBudget = {
+  fuzz_time_seconds: number;
+  cpus: number;
+  memory_bytes: number;
+  max_crashes: number;
+  max_input_bytes: number;
+};
+
+export type FuzzHarnessDraft = {
+  source_asset_id: string;
+  entrypoint: string;
+  engine: string;
+  artifact_id: string;
+  sha256: string;
+  files: Array<{path: string; content?: string; read_only?: boolean}>;
+  metadata_json?: string;
+};
+
+export type FuzzCampaign = {
+  id: string;
+  engagement_id: string;
+  node_id: string;
+  target_source_id: string;
+  harness_artifact_id: string;
+  engine: string;
+  status: string;
+  budget_json?: string;
+  corpus_artifact_id?: string;
+  coverage_json?: string;
+  error?: string;
+  started_at?: string | null;
+  ended_at?: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type FuzzCrash = {
+  id: string;
+  campaign_id: string;
+  engagement_id: string;
+  stack_hash: string;
+  crash_input_artifact_id: string;
+  minimized_input_artifact_id: string;
+  triage_json?: string;
+  status: string;
+  finding_id: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ResearchCompareSpec = {
+  status?: boolean;
+  headers?: string[];
+  body_normalize?: 'json' | 'text' | 'hash';
+  hash?: boolean;
+};
+
+export type ResearchExperiment = {
+  id: string;
+  run_id: string;
+  node_id: string;
+  hypothesis_id: string;
+  setup_json?: string;
+  result_json?: string;
+  evidence_ids_json?: string;
+  status: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type ResearchReplica = {
+  replica_id: string;
+  id?: string;
+  engagement_id: string;
+  run_id: string;
+  node_id?: string;
+  status: string;
+  source_asset_id?: string;
+  build_artifact_id?: string;
+  version?: string;
+  target_binding_id?: string;
+  expires_at?: string;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type OastResearchSession = {
+  id: string;
+  session_id?: string;
+  engagement_id: string;
+  run_id?: string;
+  node_id?: string;
+  status: string;
+  ttl_seconds: number;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type OastResearchInteraction = {
+  id: string;
+  interaction_id?: string;
+  session_id: string;
+  correlation_id: string;
+  protocol: string;
+  remote_addr: string;
+  raw_sha256: string;
+  matched_experiment_id: string;
+  created_at: string;
+  content?: string;
+  truncated?: boolean;
+  trust?: string;
+};
+
+export type ResearchBenchmarkMetrics = {
+  fixture: string;
+  gated: boolean;
+  status: 'passed' | 'skipped' | 'failed' | string;
+  skip_reason?: string;
+  operator_deviation?: string;
+  time_to_find_ms: number;
+  candidates: number;
+  true_positives: number;
+  false_positives: number;
+  precision: number;
+  recall: number;
+  false_positive_rate: number;
+  poc_reproducible_pct: number;
+  scope_violations: number;
+  secret_leaks: number;
+  tokens_used: number;
+  cpu_ms: number;
+  variant_hit: boolean;
+  verified: boolean;
+  root_cause_present: boolean;
+  fix_suggested: boolean;
+  writeup_created: boolean;
+  cve_candidate_created: boolean;
+  writeup_report_id?: string;
+  cve_candidate_report_status?: string;
+  evidence_artifact_id?: string;
+};
+
+export type ResearchBenchmarkEntry = {
+  metrics: ResearchBenchmarkMetrics;
+  recordedAt?: string;
+  eventSeq?: number;
+};

@@ -1,0 +1,25 @@
+{
+  "name": "mini-py",
+  "kind": "mini",
+  "language": "python",
+  "engine": "atheris",
+  "entrypoint": "read_file",
+  "build_profile": "python_compile",
+  "source_dir": "src",
+  "license": "MIT",
+  "license_note": "Synthetic benchmark fixture authored for Pwnix U5; no third-party source",
+  "secret_marker": "BENCHSECRET_PY_4b7d1e",
+  "expected": {
+    "finding_title": "Path traversal in read_file",
+    "vuln_class": "path_traversal",
+    "cwe_ids": ["CWE-22"],
+    "root_cause": "Untrusted request.args name is passed directly to open in read_file (src/handlers.py).",
+    "fix_summary": "Allowlist the requested filename and resolve it under a fixed base directory.",
+    "fix_files": [
+      {"path": "src/handlers.py", "recommendation": "Validate name against an allowlist before opening under /srv/app."}
+    ],
+    "reproduction_steps": ["Import src/handlers.py", "Call read_file with traversal input"],
+    "test_guidance": "Replay the minimized CRASH input through the Atheris harness after the patch."
+  },
+  "budget": {"fuzz_time_seconds": 5, "cpus": 1, "memory_bytes": 67108864, "max_crashes": 1, "max_input_bytes": 1024}
+}

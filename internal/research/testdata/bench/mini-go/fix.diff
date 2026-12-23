@@ -1,0 +1,16 @@
+--- a/src/server.go
++++ b/src/server.go
+@@ -9,11 +9,11 @@
+ func Handle(w http.ResponseWriter, r *http.Request, db *sql.DB) {
+ 	id := r.URL.Query().Get("id")
+-	query := "SELECT * FROM users WHERE id = '" + id + "'"
+-	rows, err := db.Query(query)
++	query := "SELECT * FROM users WHERE id = ?"
++	rows, err := db.Query(query, id)
+ 	_ = rows
+ 	_ = err
+-	cmd := "sh -c echo " + id
+-	exec.Command("sh", "-c", cmd).Run()
++	cmd := exec.Command("echo", id)
++	cmd.Run()
+ }

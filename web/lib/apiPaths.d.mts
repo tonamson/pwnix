@@ -26,6 +26,43 @@ export type LogEventsQuery = {
   until?: string;
 };
 
+export type SourcesQuery = {
+  engagement_id?: string;
+};
+
+export type SourceSearchQuery = {
+  q?: string;
+  limit?: number | string;
+};
+
+export type SourceSymbolsQuery = {
+  name?: string;
+  limit?: number | string;
+};
+
+export type ResearchPatchesQuery = {
+  query?: string;
+  cve_id?: string;
+  limit?: number | string;
+};
+
+export type FuzzCampaignsQuery = {
+  engagement_id?: string;
+};
+
+export type FuzzCrashesQuery = {
+  campaign_id?: string;
+};
+
+export type ResearchExperimentsQuery = {
+  engagement_id?: string;
+  run_id?: string;
+};
+
+export type ResearchOastSessionsQuery = {
+  engagement_id?: string;
+};
+
 export type LogAuditExportQuery = LogEventsQuery;
 
 export type CryptoCapabilitiesQuery = {
@@ -425,6 +462,42 @@ export type ApiPaths = {
   logsAuditExport: (params?: LogAuditExportQuery) => string;
   logsSystem: (params?: SystemLogsQuery) => string;
   logsSystemExport: (params?: {file?: string}) => string;
+  sources: (params?: SourcesQuery) => string;
+  source: (id: string) => string;
+  sourceIndex: (id: string) => string;
+  sourceBuild: (id: string) => string;
+  sourceFiles: (id: string) => string;
+  sourceFileContent: (id: string, fileId: string) => string;
+  sourceSymbols: (id: string, params?: SourceSymbolsQuery) => string;
+  sourceEdges: (id: string) => string;
+  sourceRoutes: (id: string) => string;
+  sourceSinks: (id: string) => string;
+  sourceDeps: (id: string) => string;
+  sourceSearch: (id: string, params?: SourceSearchQuery) => string;
+  sourceStaticScan: (id: string) => string;
+  sourceFindings: (id: string) => string;
+  sourcePatchVariants: (id: string) => string;
+  sourceDiff: (id: string) => string;
+  researchPatches: (params?: ResearchPatchesQuery) => string;
+  researchPatchRefresh: () => string;
+  fuzzHarness: () => string;
+  fuzzCampaigns: (params?: FuzzCampaignsQuery) => string;
+  fuzzCampaign: (id: string) => string;
+  fuzzCampaignStop: (id: string) => string;
+  fuzzCrashes: (params?: FuzzCrashesQuery) => string;
+  fuzzCrash: (id: string) => string;
+  fuzzCrashMinimize: (id: string) => string;
+  fuzzCrashConvert: (id: string) => string;
+  researchExperiments: (params?: ResearchExperimentsQuery) => string;
+  researchReplicas: () => string;
+  researchReplica: (id: string) => string;
+  researchReplicaStop: (id: string) => string;
+  researchOastSessions: (params?: ResearchOastSessionsQuery) => string;
+  researchOastSessionPoll: (id: string) => string;
+  researchOastSessionStop: (id: string) => string;
+  researchOastInteractions: (id: string) => string;
+  researchFindingVerify: (id: string) => string;
+  researchFindingCveCandidate: (id: string) => string;
 };
 
 export const apiPaths: ApiPaths;

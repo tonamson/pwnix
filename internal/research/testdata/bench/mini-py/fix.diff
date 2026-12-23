@@ -1,0 +1,11 @@
+--- a/src/handlers.py
++++ b/src/handlers.py
+@@ -2,6 +2,8 @@
+ 
+ 
+ def read_file(request):
+     name = request.args.get("name")
+-    return open(name).read()
++    if name not in {"readme.txt", "notes.txt"}:
++        raise ValueError("blocked path")
++    return open("/srv/app/" + name).read()

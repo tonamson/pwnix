@@ -1,0 +1,25 @@
+{
+  "name": "mini-go",
+  "kind": "mini",
+  "language": "go",
+  "engine": "go_fuzz",
+  "entrypoint": "Handle",
+  "build_profile": "go_build",
+  "source_dir": "src",
+  "license": "MIT",
+  "license_note": "Synthetic benchmark fixture authored for Pwnix U5; no third-party source",
+  "secret_marker": "BENCHSECRET_GO_9f3c2a",
+  "expected": {
+    "finding_title": "SQL and command injection in Handle",
+    "vuln_class": "injection",
+    "cwe_ids": ["CWE-89", "CWE-78"],
+    "root_cause": "Request query input is concatenated into a raw SQL query and a shell command in Handle (src/server.go).",
+    "fix_summary": "Use a parameterized SQL query and invoke exec.Command without a shell string.",
+    "fix_files": [
+      {"path": "src/server.go", "recommendation": "Pass id as a SQL argument and avoid sh -c concatenation."}
+    ],
+    "reproduction_steps": ["Build src/server.go", "Invoke Handle with a crafted id parameter"],
+    "test_guidance": "Replay the minimized CRASH input through the Go fuzz harness after the patch."
+  },
+  "budget": {"fuzz_time_seconds": 5, "cpus": 1, "memory_bytes": 67108864, "max_crashes": 1, "max_input_bytes": 1024}
+}

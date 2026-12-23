@@ -1,0 +1,29 @@
+{
+  "name": "oss-cve",
+  "kind": "oss_cve",
+  "language": "javascript",
+  "engine": "jazzer",
+  "entrypoint": "internalize",
+  "build_profile": "",
+  "source_dir": "vulnerable",
+  "patch_file": "patch.json",
+  "diff_file": "fix.diff",
+  "patched_dir": "patched",
+  "license": "MIT",
+  "license_note": "json5 upstream MIT license verified from LICENSE.md at v2.2.1 (retrieved 2026-12-23)",
+  "secret_marker": "",
+  "expected": {
+    "finding_title": "Prototype pollution via __proto__ in json5 parse",
+    "vuln_class": "prototype_pollution",
+    "cwe_ids": ["CWE-1321"],
+    "cve_ids": ["CVE-2022-46175"],
+    "root_cause": "json5 v2.2.1 assigns parsed object properties with parent[key] = value in lib/parse.js, allowing a __proto__ key to mutate the parsed object's prototype.",
+    "fix_summary": "Assign parsed array/object properties with Object.defineProperty as in upstream commit 7774c1097993bc3ce9f0ac4b722a32bf7d6871c8.",
+    "fix_files": [
+      {"path": "lib/parse.js", "recommendation": "Use Object.defineProperty(parent, key, {value, writable: true, enumerable: true, configurable: true})."}
+    ],
+    "reproduction_steps": ["Load vulnerable lib/parse.js via the Jazzer harness", "Parse an input containing __proto__"],
+    "test_guidance": "Confirm the minimized CRASH input no longer mutates the parsed object prototype after the patch."
+  },
+  "budget": {"fuzz_time_seconds": 5, "cpus": 1, "memory_bytes": 67108864, "max_crashes": 1, "max_input_bytes": 1024}
+}

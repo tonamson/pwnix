@@ -196,19 +196,38 @@ export function stepUpFromError(error) {
   if (!error || typeof error !== 'object') return null;
   if (error.code !== 'step_up_required') return null;
   const details = error.details && typeof error.details === 'object' ? error.details : {};
-  const approvalId = typeof details.approvalId === 'string' ? details.approvalId : '';
-  const approvalHash = typeof details.approvalHash === 'string' ? details.approvalHash : '';
+  const requiredApprovals = Array.isArray(details.requiredApprovals)
+    ? details.requiredApprovals.filter(
+        (item) =>
+          item &&
+          typeof item === 'object' &&
+          typeof item.approvalId === 'string' &&
+          item.approvalId !== '' &&
+          typeof item.approvalHash === 'string' &&
+          item.approvalHash !== '',
+      )
+    : [];
+  let approvalId = typeof details.approvalId === 'string' ? details.approvalId : '';
+  let approvalHash = typeof details.approvalHash === 'string' ? details.approvalHash : '';
+  if ((!approvalId || !approvalHash) && requiredApprovals.length > 0) {
+    approvalId = requiredApprovals[0].approvalId;
+    approvalHash = requiredApprovals[0].approvalHash;
+  }
   if (!approvalId || !approvalHash) return null;
   const requiredClasses = Array.isArray(details.requiredClasses)
     ? details.requiredClasses.filter((item) => typeof item === 'string' && item.trim() !== '')
     : [];
   const reason = typeof details.reason === 'string' ? details.reason : '';
-  return {
+  const result = {
     approvalId,
     approvalHash,
     requiredClasses,
     reason: reason || (typeof error.message === 'string' ? error.message : ''),
   };
+  if (requiredApprovals.length > 0) {
+    result.requiredApprovals = requiredApprovals;
+  }
+  return result;
 }
 
 export function capFromError(error) {

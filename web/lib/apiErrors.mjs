@@ -59,6 +59,19 @@ export function parseErrorEnvelope(status, text) {
                 (item) => typeof item === 'string' && item.trim() !== '',
               )
             : [];
+          const requiredApprovals = Array.isArray(record.required_approvals)
+            ? record.required_approvals
+                .filter((item) => item && typeof item === 'object' && !Array.isArray(item))
+                .map((item) => ({
+                  actionClass:
+                    typeof item.action_class === 'string' ? item.action_class : '',
+                  approvalId:
+                    typeof item.approval_id === 'string' ? item.approval_id : '',
+                  approvalHash:
+                    typeof item.approval_hash === 'string' ? item.approval_hash : '',
+                }))
+                .filter((item) => item.approvalId && item.approvalHash)
+            : [];
           const metric = stringField(record, 'metric');
           const limit = numberField(record, 'limit');
           const value = numberField(record, 'value');
@@ -68,6 +81,7 @@ export function parseErrorEnvelope(status, text) {
             approvalHash: approvalHash || undefined,
             approvalKind: approvalKind || undefined,
             requiredClasses: requiredClasses.length > 0 ? requiredClasses : undefined,
+            requiredApprovals: requiredApprovals.length > 0 ? requiredApprovals : undefined,
             reason: reason || undefined,
             metric: metric || undefined,
             limit,

@@ -3,6 +3,11 @@ export type ApiErrorDetails = {
   approvalHash?: string;
   approvalKind?: string;
   requiredClasses?: string[];
+  requiredApprovals?: Array<{
+    actionClass: string;
+    approvalId: string;
+    approvalHash: string;
+  }>;
   reason?: string;
   metric?: string;
   limit?: number;

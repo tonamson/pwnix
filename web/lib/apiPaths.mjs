@@ -511,4 +511,69 @@ export const apiPaths = {
     })}`,
   logsSystemExport: (params = {}) =>
     `/api/v1/logs/system/export${queryString({file: params.file})}`,
+
+  // V2 U5 zero-day research: sources, patches/variants, fuzz, experiments,
+  // replicas, OAST sessions and verification/CVE candidate.
+  sources: (params = {}) =>
+    `/api/v1/sources${queryString({engagement_id: params.engagement_id})}`,
+  source: (id) => `/api/v1/sources/${encodeId(id)}`,
+  sourceIndex: (id) => `/api/v1/sources/${encodeId(id)}/index`,
+  sourceBuild: (id) => `/api/v1/sources/${encodeId(id)}/build`,
+  sourceFiles: (id) => `/api/v1/sources/${encodeId(id)}/files`,
+  sourceFileContent: (id, fileId) =>
+    `/api/v1/sources/${encodeId(id)}/files/${encodeId(fileId)}/content`,
+  sourceSymbols: (id, params = {}) =>
+    `/api/v1/sources/${encodeId(id)}/symbols${queryString({
+      name: params.name,
+      limit: params.limit,
+    })}`,
+  sourceEdges: (id) => `/api/v1/sources/${encodeId(id)}/edges`,
+  sourceRoutes: (id) => `/api/v1/sources/${encodeId(id)}/routes`,
+  sourceSinks: (id) => `/api/v1/sources/${encodeId(id)}/sinks`,
+  sourceDeps: (id) => `/api/v1/sources/${encodeId(id)}/deps`,
+  sourceSearch: (id, params = {}) =>
+    `/api/v1/sources/${encodeId(id)}/search${queryString({
+      q: params.q,
+      limit: params.limit,
+    })}`,
+  sourceStaticScan: (id) => `/api/v1/sources/${encodeId(id)}/static-scan`,
+  sourceFindings: (id) => `/api/v1/sources/${encodeId(id)}/findings`,
+  sourcePatchVariants: (id) => `/api/v1/sources/${encodeId(id)}/patch-variants`,
+  sourceDiff: (id) => `/api/v1/sources/${encodeId(id)}/diff`,
+  researchPatches: (params = {}) =>
+    `/api/v1/research/patches${queryString({
+      query: params.query,
+      cve_id: params.cve_id,
+      limit: params.limit,
+    })}`,
+  researchPatchRefresh: () => '/api/v1/research/patches/refresh',
+  fuzzHarness: () => '/api/v1/fuzz-harnesses',
+  fuzzCampaigns: (params = {}) =>
+    `/api/v1/fuzz-campaigns${queryString({engagement_id: params.engagement_id})}`,
+  fuzzCampaign: (id) => `/api/v1/fuzz-campaigns/${encodeId(id)}`,
+  fuzzCampaignStop: (id) => `/api/v1/fuzz-campaigns/${encodeId(id)}/stop`,
+  fuzzCrashes: (params = {}) =>
+    `/api/v1/fuzz-crashes${queryString({campaign_id: params.campaign_id})}`,
+  fuzzCrash: (id) => `/api/v1/fuzz-crashes/${encodeId(id)}`,
+  fuzzCrashMinimize: (id) => `/api/v1/fuzz-crashes/${encodeId(id)}/minimize`,
+  fuzzCrashConvert: (id) => `/api/v1/fuzz-crashes/${encodeId(id)}/convert`,
+  researchExperiments: (params = {}) =>
+    `/api/v1/research/experiments${queryString({
+      engagement_id: params.engagement_id,
+      run_id: params.run_id,
+    })}`,
+  researchReplicas: () => '/api/v1/research/replicas',
+  researchReplica: (id) => `/api/v1/research/replicas/${encodeId(id)}`,
+  researchReplicaStop: (id) => `/api/v1/research/replicas/${encodeId(id)}/stop`,
+  researchOastSessions: (params = {}) =>
+    `/api/v1/research/oast/sessions${queryString({engagement_id: params.engagement_id})}`,
+  researchOastSessionPoll: (id) =>
+    `/api/v1/research/oast/sessions/${encodeId(id)}/poll`,
+  researchOastSessionStop: (id) =>
+    `/api/v1/research/oast/sessions/${encodeId(id)}/stop`,
+  researchOastInteractions: (id) =>
+    `/api/v1/research/oast/sessions/${encodeId(id)}/interactions`,
+  researchFindingVerify: (id) => `/api/v1/research/findings/${encodeId(id)}/verify`,
+  researchFindingCveCandidate: (id) =>
+    `/api/v1/research/findings/${encodeId(id)}/cve-candidate`,
 };
