@@ -40,7 +40,7 @@ const (
 	defaultGuardName       = "rtguard"
 	defaultGuardAdminPort  = 18080
 
-	baseImageRef        = "alpine:3.22"
+	baseImageRef        = "alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
 	egressNetworkName   = "rt-egress"
 	guardNetworkAlias   = "rtguard"
 	guardHealthPath     = "/admin/health"
@@ -74,8 +74,8 @@ const (
 	toolNanoCPUs     int64 = 500_000_000
 )
 
-const guardDockerfile = `FROM alpine:3.22
-RUN apk add --no-cache ca-certificates
+const guardDockerfile = `FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+RUN apk add --no-cache ca-certificates=20261020-r0
 RUN mkdir -p /tmp && chmod 1777 /tmp
 COPY pwnixguard /usr/local/bin/pwnixguard
 RUN chmod 0755 /usr/local/bin/pwnixguard
@@ -83,8 +83,8 @@ USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/pwnixguard"]
 `
 
-const sandboxDockerfile = `FROM alpine:3.22
-RUN apk add --no-cache ca-certificates curl openssl python3 bash && adduser -D -u 65532 rt && mkdir -p /work /work/out && chown 65532:65532 /work /work/out
+const sandboxDockerfile = `FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
+RUN apk add --no-cache ca-certificates=20261020-r0 curl=8.14.1-r4 openssl=3.5.10-r0 python3=3.12.16-r0 bash=5.2.37-r0 && adduser -D -u 65532 rt && mkdir -p /work /work/out && chown 65532:65532 /work /work/out
 COPY pwnix-fetch /usr/local/bin/pwnix-fetch
 COPY pwnix-argv-runner /usr/local/bin/pwnix-argv-runner
 RUN chmod 0755 /usr/local/bin/pwnix-fetch /usr/local/bin/pwnix-argv-runner

@@ -62,7 +62,7 @@ Environment:
   PWNIX_LAB_WINDOWS_LIVE=1       gate for up/down (unset => SKIP exit 0)
   PWNIX_LAB_VM_VOLUME            Docker volume name (default <project>_pwnix-lab-vm-images)
   PWNIX_LAB_WINDOWS_PREFLIGHT_IMAGE  small helper image for checksumming
-                                  (default alpine:3.22; must already be local
+                                  (default pinned alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f; must already be local
                                   or pullable on the lab host)
   PWNIX_LAB_WINDOWS_HOST_PATH    refused: host-path fallback is not supported
   COMPOSE_PROJECT_NAME        compose project (default pwnix)

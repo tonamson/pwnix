@@ -71,7 +71,7 @@ func aptManifestArgs(t *testing.T, name string) json.RawMessage {
 
 func TestAPTManifestsValidAndMetadata(t *testing.T) {
 	expectedChecksum := aptDockerfileChecksum(t)
-	require.Equal(t, expectedChecksum, "sha256:7e5df405a1e02272f945883565b4092d0a75ffadf2e4302c73bc71ef7565e6b1",
+	require.Equal(t, expectedChecksum, "sha256:fd16b63f23e7ad6cd09bb875ae836436c83b15caffebf71f9dd1a859beeae7f7",
 		"apt-tools.Dockerfile changed; update APT manifest checksums and tool image metadata")
 
 	expectedRoles := map[string][]string{

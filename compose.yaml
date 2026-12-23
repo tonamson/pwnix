@@ -69,7 +69,7 @@ services:
     networks: [control, dind-net]
 
   web:
-    image: node:24-alpine
+    image: node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f
     profiles: ["dev"]
     working_dir: /src/web
     volumes:
@@ -97,7 +97,7 @@ services:
     networks: [control]
 
   dind:
-    image: docker:29-dind
+    image: docker:29-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c
     privileged: true
     environment:
       DOCKER_TLS_CERTDIR: ""

@@ -150,7 +150,7 @@ RUN set -eux; \
         tar -xzf kerbrute-src.tar.gz -C /tmp/build/kerbrute-src --strip-components=1; \
         (cd /tmp/build/kerbrute-src && CGO_ENABLED=0 GOTOOLCHAIN=local \
            GOMODCACHE=/tmp/build/go-mod GOCACHE=/tmp/build/go-cache \
-           go build -trimpath -ldflags="-s -w" -o /tmp/build/kerbrute .); \
+           go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o /tmp/build/kerbrute .); \
         ;; \
       *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;; \
     esac; \
