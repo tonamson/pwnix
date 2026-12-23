@@ -13,14 +13,24 @@ import (
 // two engagements can never merge. class is case-folded and the evidence hash
 // is normalized (trimmed, lowercased, optional "sha256:" prefix removed).
 // The returned value is a bare lowercase 64-character hex SHA-256 digest.
+//
+// Because the preimage uses "|" as an unambiguous separator, callers must not
+// supply parts containing "|". Invalid/ambiguous parts fail closed and return
+// an empty string; Evaluate additionally rejects such claims as invalid.
 func DedupeKey(engagementID, target, class, location, normalizedEvidenceHash string) string {
-	preimage := strings.Join([]string{
+	parts := []string{
 		strings.TrimSpace(engagementID),
 		strings.TrimSpace(target),
 		strings.ToLower(strings.TrimSpace(class)),
 		strings.TrimSpace(location),
 		normalizeHashValue(normalizedEvidenceHash),
-	}, "|")
+	}
+	for _, part := range parts {
+		if strings.Contains(part, "|") {
+			return ""
+		}
+	}
+	preimage := strings.Join(parts, "|")
 	sum := sha256.Sum256([]byte(preimage))
 	return hex.EncodeToString(sum[:])
 }

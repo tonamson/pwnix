@@ -642,6 +642,21 @@ func TestEvaluateWrongTargetURLLineExit(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, verdict.Accepted)
 
+	// Top-level TargetRef alone (without a duplicate Fields["target"]) must
+	// still cross-check against the structured tool result target.
+	boundOnly := cloneClaim(claim)
+	delete(boundOnly.Fields, "target")
+	verdict, err = Evaluate(env.ctx, env.deps, boundOnly)
+	require.NoError(t, err)
+	require.True(t, verdict.Accepted)
+	evilTopLevel := cloneClaim(boundOnly)
+	evilTopLevel.ID = "claim-a5-evil-top-target"
+	evilTopLevel.TargetRef = "evil.example"
+	verdict, err = Evaluate(env.ctx, env.deps, evilTopLevel)
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrToolResultMismatch)
+	require.False(t, verdict.Accepted)
+
 	cases := []struct {
 		name   string
 		mutate func(*Claim)
@@ -649,6 +664,7 @@ func TestEvaluateWrongTargetURLLineExit(t *testing.T) {
 		{"wrong target ref", func(c *Claim) { c.TargetRef = "10.0.0.99"; c.Fields["target"] = "10.0.0.99" }},
 		{"wrong URL", func(c *Claim) { c.Fields["url"] = "https://evil.example/other" }},
 		{"wrong file", func(c *Claim) { c.Fields["file"] = "other/file.go" }},
+		{"substring file equal tool name", func(c *Claim) { c.Fields["file"] = "curl" }},
 		{"wrong line", func(c *Claim) { c.Fields["line"] = "99" }},
 		{"wrong exit code", func(c *Claim) { c.Fields["exit_code"] = "1" }},
 		{"wrong status", func(c *Claim) { c.Fields["status"] = "failed" }},
@@ -677,6 +693,65 @@ func TestEvaluateWrongTargetURLLineExit(t *testing.T) {
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrToolResultMissing)
 	require.False(t, verdict.Accepted)
+
+	t.Run("target substring is not a bound target", func(t *testing.T) {
+		subEnv := newA5Env(t)
+		subEnv.seedFinding(subEnv.engA.ID, "finding-a5-candidate", domain.FindingStatusCandidate)
+		subData := []byte(`{"tool_name":"curl","status":"done","exit_code":0,"target":"10.0.0.5","url":"http://10.0.0.99/"}`)
+		capRow := subEnv.captureVerifierOnly(subEnv.engA.ID, subData)
+		inv, _ := subEnv.seedToolResult(subEnv.engA.ID, subEnv.runA.ID, "inv-a5-substring", "curl", subData, `{"url":"http://10.0.0.99/"}`, 0, domain.InvocationDone)
+		subClaim := Claim{
+			ID: "claim-a5-substring-target", EngagementID: subEnv.engA.ID, Kind: ClaimKindFinding,
+			TargetRef: "10.0.0.9", FindingRef: "finding-a5-candidate",
+			EvidenceRef: capRow.ID, ToolResultRef: inv.ID,
+			ArtifactSHA256: capRow.PlaintextSHA256,
+			Fields:         map[string]string{"url": "http://10.0.0.99/"},
+			Status:         ClaimStatusCandidate,
+		}
+		verdict, err := Evaluate(subEnv.ctx, subEnv.deps, subClaim)
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrToolResultMismatch)
+		require.False(t, verdict.Accepted)
+	})
+
+	t.Run("file and line from separate objects are not cross-multiplied", func(t *testing.T) {
+		splitEnv := newA5Env(t)
+		splitEnv.seedFinding(splitEnv.engA.ID, "finding-a5-candidate", domain.FindingStatusCandidate)
+		splitData := []byte(`{"tool_name":"curl","status":"done","exit_code":0,"target":"10.0.0.5","results":[{"file":"src/app.py"},{"line":42}]}`)
+		capRow := splitEnv.captureVerifierOnly(splitEnv.engA.ID, splitData)
+		inv, _ := splitEnv.seedToolResult(splitEnv.engA.ID, splitEnv.runA.ID, "inv-a5-split", "curl", splitData, `{}`, 0, domain.InvocationDone)
+		splitClaim := Claim{
+			ID: "claim-a5-split", EngagementID: splitEnv.engA.ID, Kind: ClaimKindFinding,
+			TargetRef: "10.0.0.5", FindingRef: "finding-a5-candidate",
+			EvidenceRef: capRow.ID, ToolResultRef: inv.ID,
+			ArtifactSHA256: capRow.PlaintextSHA256,
+			Fields:         map[string]string{"file": "src/app.py", "line": "42"},
+			Status:         ClaimStatusCandidate,
+		}
+		verdict, err := Evaluate(splitEnv.ctx, splitEnv.deps, splitClaim)
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrToolResultMismatch)
+		require.False(t, verdict.Accepted)
+	})
+
+	t.Run("structured same-object file line passes", func(t *testing.T) {
+		okEnv := newA5Env(t)
+		okEnv.seedFinding(okEnv.engA.ID, "finding-a5-candidate", domain.FindingStatusCandidate)
+		okData := []byte(`{"tool_name":"curl","status":"done","exit_code":0,"target":"10.0.0.5","results":[{"file":"src/app.py","line":42}]}`)
+		capRow := okEnv.captureVerifierOnly(okEnv.engA.ID, okData)
+		inv, _ := okEnv.seedToolResult(okEnv.engA.ID, okEnv.runA.ID, "inv-a5-same-obj", "curl", okData, `{}`, 0, domain.InvocationDone)
+		okClaim := Claim{
+			ID: "claim-a5-same-object", EngagementID: okEnv.engA.ID, Kind: ClaimKindFinding,
+			TargetRef: "10.0.0.5", FindingRef: "finding-a5-candidate",
+			EvidenceRef: capRow.ID, ToolResultRef: inv.ID,
+			ArtifactSHA256: capRow.PlaintextSHA256,
+			Fields:         map[string]string{"file": "src/app.py", "line": "42", "file_line": "src/app.py:42"},
+			Status:         ClaimStatusCandidate,
+		}
+		verdict, err := Evaluate(okEnv.ctx, okEnv.deps, okClaim)
+		require.NoError(t, err)
+		require.True(t, verdict.Accepted)
+	})
 }
 
 func TestEvaluateForgedToolArtifact(t *testing.T) {
@@ -761,6 +836,10 @@ func TestDedupeIncludesEngagement(t *testing.T) {
 	require.NotEqual(t, got, DedupeKey("eng-a", "10.0.0.6", "finding", "src/app.py:42", hx("a")))
 	require.NotEqual(t, got, DedupeKey("eng-a", "10.0.0.5", "finding", "src/app.py:43", hx("a")))
 	require.NotEqual(t, got, DedupeKey("eng-a", "10.0.0.5", "finding", "src/app.py:42", hx("b")))
+	// Pipe separators in any dedupe part are ambiguous and fail closed.
+	require.Empty(t, DedupeKey("eng|a", "10.0.0.5", "finding", "src/app.py:42", hx("a")))
+	require.Empty(t, DedupeKey("eng-a", "target|other", "finding", "src/app.py:42", hx("a")))
+	require.Empty(t, DedupeKey("eng-a", "10.0.0.5", "finding", "src|app.py:42", hx("a")))
 
 	env := newA5Env(t)
 	env.seedFinding(env.engA.ID, "finding-a5-candidate", domain.FindingStatusCandidate)
@@ -790,6 +869,14 @@ func TestDedupeIncludesEngagement(t *testing.T) {
 	require.NotEqual(t, verdictA.DedupeKey, verdictB.DedupeKey)
 	require.Equal(t, DedupeKey(env.engA.ID, "10.0.0.5", ClaimKindFinding, "src/app.py:42", capA.PlaintextSHA256), verdictA.DedupeKey)
 	require.Equal(t, DedupeKey(env.engB.ID, "10.0.0.5", ClaimKindFinding, "src/app.py:42", capB.PlaintextSHA256), verdictB.DedupeKey)
+
+	pipeClaim := cloneClaim(claimA)
+	pipeClaim.ID = "claim-a5-dedupe-pipe"
+	pipeClaim.Fields = map[string]string{"location": "src/app.py:42|injected"}
+	verdict, err := Evaluate(env.ctx, env.deps, pipeClaim)
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrInvalidClaim)
+	require.False(t, verdict.Accepted)
 }
 
 func TestEvaluateNeverWritesVerifiedAndDelegatesToVerify(t *testing.T) {
@@ -820,6 +907,11 @@ func TestEvaluateNeverWritesVerifiedAndDelegatesToVerify(t *testing.T) {
 	require.False(t, verdict.Verified, "candidate finding cannot become verified by evaluation")
 	require.Equal(t, DelegateVerifyService, verdict.DelegatedTo)
 	require.NotEmpty(t, verdict.DedupeKey)
+	// Scoped evidence reads append access-audit rows only; verification state
+	// (finding/chain/proof status and timestamps) stays unchanged.
+	accessLogs, err := env.st.ListEvidenceAccessLogs(env.ctx, capRow.ID)
+	require.NoError(t, err)
+	require.NotEmpty(t, accessLogs)
 
 	candidateAfter, err := env.st.GetFinding(env.ctx, candidate.ID)
 	require.NoError(t, err)
@@ -986,6 +1078,64 @@ func TestFakeTxReceiptBalanceRejected(t *testing.T) {
 	require.Equal(t, proofBefore.ResultJSON, proofAfter.ResultJSON)
 	require.Equal(t, proofBefore.UpdatedAt, proofAfter.UpdatedAt)
 
+	// Numeric decimal normalization ("02500.00" and "2500.0" both match stored
+	// "2500") is documented and deterministic.
+	normalizedClaim := claimWithProof(verified.ID)
+	normalizedClaim.ID = "claim-a5-normalized-numeric"
+	normalizedClaim.Fields["balance"] = "2500.00"
+	normalizedClaim.Fields["amount"] = "02500.0"
+	verdict, err = Evaluate(env.ctx, env.deps, normalizedClaim)
+	require.NoError(t, err)
+	require.True(t, verdict.Accepted)
+	require.True(t, verdict.Verified)
+
+	// Boolean/status/id/signed/scientific balance or amount values are rejected
+	// as malformed numeric claims.
+	for name, value := range map[string]string{
+		"bool true": "true", "status string": "verified", "hex id": "0xabc",
+		"negative": "-1", "scientific": "1e3",
+	} {
+		t.Run("non-numeric "+name, func(t *testing.T) {
+			bad := claimWithProof(verified.ID)
+			bad.ID = "claim-a5-nonnumeric-" + strings.ReplaceAll(name, " ", "-")
+			bad.Fields["balance"] = value
+			verdict, err := Evaluate(env.ctx, env.deps, bad)
+			require.Error(t, err)
+			require.ErrorIs(t, err, ErrInvalidClaim)
+			require.False(t, verdict.Accepted)
+			require.False(t, verdict.Verified)
+			require.Contains(t, verdict.Reasons, ReasonInvalidClaim)
+		})
+	}
+
+	// A stored non-balance scalar (status/id) cannot back a balance claim.
+	arbitrary := env.seedProof(env.engA.ID, "proof-a5-arbitrary-scalar", domain.ProofVerified,
+		impactproof.VerificationModeIndependentRPC, []string{capRow.ID},
+		`{"verified":true,"status":"verified","id":"999"}`)
+	arbitraryClaim := Claim{
+		ID: "claim-a5-arbitrary-scalar", EngagementID: env.engA.ID, Kind: ClaimKindCrypto,
+		TargetRef: "0xwallet", FindingRef: finding.ID, EvidenceRef: capRow.ID,
+		ArtifactSHA256: capRow.PlaintextSHA256,
+		Fields:         map[string]string{"proof_run_id": arbitrary.ID, "balance": "999"},
+		Status:         ClaimStatusCandidate,
+	}
+	verdict, err = Evaluate(env.ctx, env.deps, arbitraryClaim)
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrCryptoProofInvalid)
+	require.False(t, verdict.Accepted)
+
+	// Proof evidence references require readable target evidence with an active
+	// verifier-scoped exemption, not just any stored target-evidence row.
+	noScopeCap := env.capture(env.engA.ID, []byte(`{"probe":"no-scope"}`), func(r *evidence.CaptureRequest) {
+		r.RequestExemptionScopes = nil
+	})
+	noScopeProof := env.seedProof(env.engA.ID, "proof-a5-no-scope", domain.ProofVerified,
+		impactproof.VerificationModeIndependentRPC, []string{noScopeCap.ID}, resultJSON)
+	verdict, err = Evaluate(env.ctx, env.deps, claimWithProof(noScopeProof.ID))
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrCryptoProofInvalid)
+	require.False(t, verdict.Accepted)
+
 	// Fake model-prose tx hash/receipt/balance do not match stored proof facts.
 	for name, mutate := range map[string]func(*Claim){
 		"fake tx hash": func(c *Claim) { c.Fields["tx_hash"] = "0xmodel-fake" },
@@ -1123,6 +1273,16 @@ func TestEvaluatePromptInjectionAndNoSecrets(t *testing.T) {
 		require.Error(t, err)
 		require.ErrorIs(t, err, ErrOperatorSecretDetected)
 		require.False(t, verdict.Accepted)
+		require.Empty(t, verdict.ClaimID, "secret claim ID must never be echoed in verdict")
+		require.NotContains(t, fmt.Sprintf("%+v %v", verdict, err), a5OperatorSecret)
+
+		noRedactorDeps := env.deps
+		noRedactorDeps.Redactor = nil
+		verdict, err = Evaluate(env.ctx, noRedactorDeps, idSecret)
+		require.Error(t, err)
+		require.ErrorIs(t, err, ErrNotConfigured)
+		require.False(t, verdict.Accepted)
+		require.Empty(t, verdict.ClaimID)
 		require.NotContains(t, fmt.Sprintf("%+v %v", verdict, err), a5OperatorSecret)
 	})
 
@@ -1198,6 +1358,13 @@ func TestEvaluateNilDepsFailClosed(t *testing.T) {
 	partial := env.deps
 	partial.Artifacts = nil
 	verdict, err = Evaluate(env.ctx, partial, claim)
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrNotConfigured)
+	require.False(t, verdict.Accepted)
+
+	noRedactor := env.deps
+	noRedactor.Redactor = nil
+	verdict, err = Evaluate(env.ctx, noRedactor, claim)
 	require.Error(t, err)
 	require.ErrorIs(t, err, ErrNotConfigured)
 	require.False(t, verdict.Accepted)

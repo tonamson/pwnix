@@ -62,9 +62,9 @@ type Deps struct {
 	Chains    *verify.ChainService
 	Proof     *impactproof.Service
 	Artifacts *artifacts.Store
-	// Redactor is optional exact-secret defense-in-depth. When configured, any
-	// claim string containing a registered operator secret is rejected without
-	// echoing the secret.
+	// Redactor is required so exact operator secrets in any claim string
+	// (including Claim.ID) are rejected without echoing the secret. Missing
+	// Redactor fails closed with ErrNotConfigured.
 	Redactor *vault.Redactor
 	Now      func() time.Time
 }
@@ -90,7 +90,7 @@ const (
 
 func (d Deps) validate() error {
 	if d.Store == nil || d.Evidence == nil || d.Verify == nil || d.Chains == nil ||
-		d.Proof == nil || d.Artifacts == nil {
+		d.Proof == nil || d.Artifacts == nil || d.Redactor == nil {
 		return ErrNotConfigured
 	}
 	if d.Evidence.Store == nil || d.Evidence.Artifacts == nil || d.Evidence.Sealer == nil ||
@@ -199,6 +199,15 @@ func validClaimRef(s string) bool {
 	}
 	for _, r := range s {
 		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+			return false
+		}
+	}
+	return true
+}
+
+func dedupePartsSafe(parts ...string) bool {
+	for _, part := range parts {
+		if strings.Contains(part, "|") {
 			return false
 		}
 	}
@@ -337,6 +346,19 @@ func parseClaimFields(raw map[string]string) (parsedClaimFields, string, error) 
 	if value, ok := out.active["artifact_sha256"]; ok && !validSHA256Hash(value) {
 		return parsedClaimFields{}, ReasonInvalidClaim, fmt.Errorf("%w: invalid artifact hash field", ErrInvalidClaim)
 	}
+	// Balance/amount claims must be non-negative decimal numeric strings.
+	// Leading zeros and trailing fractional zeros are normalized for matching
+	// (for example "002500.00" -> "2500"); booleans, status strings, IDs, hex,
+	// signs and scientific notation are rejected as malformed claims.
+	for _, key := range []string{"balance", "amount"} {
+		if value, ok := out.active[key]; ok {
+			normalized, valid := normalizeDecimalString(value)
+			if !valid {
+				return parsedClaimFields{}, ReasonInvalidClaim, fmt.Errorf("%w: invalid numeric claim field", ErrInvalidClaim)
+			}
+			out.active[key] = normalized
+		}
+	}
 	return out, "", nil
 }
 
@@ -434,6 +456,11 @@ func validateClaimSchema(claim Claim) (kind, delegate string, parsed parsedClaim
 	if value, ok := parsed.active["target"]; ok && value != claim.TargetRef {
 		return kind, delegate, parsed, ReasonToolResultMismatch, fmt.Errorf("%w: claim target fields disagree", ErrToolResultMismatch)
 	}
+	if !dedupePartsSafe(claim.EngagementID, claim.TargetRef,
+		claimDedupeClass(claim, kind, parsed.active), claimDedupeLocation(claim, parsed.active),
+		normalizeHashValue(claim.ArtifactSHA256)) {
+		return kind, delegate, parsed, ReasonInvalidClaim, fmt.Errorf("%w: ambiguous dedupe separator in claim", ErrInvalidClaim)
+	}
 	if kind == ClaimKindCrypto {
 		if _, ok := parsed.active["proof_run_id"]; !ok {
 			return kind, delegate, parsed, ReasonMissingRequiredField, fmt.Errorf("%w: crypto claims require proof_run_id", ErrMissingRequiredField)
@@ -505,12 +532,7 @@ func rejectVerdict(verdict Verdict, reason string, err error) (Verdict, error) {
 // verify.Service, verify.ChainService or the V5 impactproof verifier, and any
 // state transition must be performed by that service with its existing policy.
 func Evaluate(ctx context.Context, deps Deps, claim Claim) (Verdict, error) {
-	safeID := ""
-	if validClaimRef(claim.ID) && !containsInjectionMarker(claim.ID) &&
-		!stringContainsOperatorSecret(deps.Redactor, claim.ID) {
-		safeID = claim.ID
-	}
-	verdict := Verdict{ClaimID: safeID, Reasons: []string{}}
+	verdict := Verdict{Reasons: []string{}}
 	if err := deps.validate(); err != nil {
 		return verdict, err
 	}
@@ -520,13 +542,21 @@ func Evaluate(ctx context.Context, deps Deps, claim Claim) (Verdict, error) {
 	if err := ctx.Err(); err != nil {
 		return verdict, err
 	}
+	// ClaimID is echoed only after the ID is known to be a safe reference with
+	// no operator secret or untrusted delimiter content.
+	safeID := ""
+	if validClaimRef(claim.ID) && !containsInjectionMarker(claim.ID) &&
+		!stringContainsOperatorSecret(deps.Redactor, claim.ID) {
+		safeID = claim.ID
+	}
+	verdict.ClaimID = safeID
 	if claim.containsOperatorSecret(deps.Redactor) {
 		return rejectVerdict(verdict, ReasonOperatorSecret, fmt.Errorf("%w: claim content rejected", ErrOperatorSecretDetected))
 	}
 	if claim.containsUnsafeContent() {
 		return rejectVerdict(verdict, ReasonPromptInjection, fmt.Errorf("%w: claim content rejected", ErrPromptInjection))
 	}
-	verdict.ClaimID = claim.ID
+	verdict.ClaimID = safeID
 
 	kind, delegate, parsed, reason, err := validateClaimSchema(claim)
 	verdict.DelegatedTo = delegate
@@ -703,6 +733,10 @@ func verifyEvidence(ctx context.Context, deps Deps, claim Claim, now time.Time) 
 	if !validSHA256Hash(plainHash) || (claimHash != plainHash && claimHash != cipherHash) {
 		return ReasonArtifactHashMismatch, fmt.Errorf("%w: %w: claim hash does not match sealed evidence", ErrArtifactHashMismatch, evidence.ErrEvidenceHashMismatch)
 	}
+	// Scoped evidence verification uses evidence.Reader.Verify, which performs
+	// an audited read via OpenRaw and appends evidence access/custody/reveal
+	// audit rows. It never mutates findings, chains, proof records or any
+	// verification status field; evaluation remains transition-free.
 	reader := evidence.NewReader(deps.Evidence)
 	result, err := reader.Verify(ctx, capture.ID, evidence.Actor{Kind: "verifier", ID: "impactverify"})
 	if err != nil {

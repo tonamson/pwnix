@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
@@ -77,30 +79,30 @@ func findJSONScalars(doc any, aliases ...string) []string {
 	return out
 }
 
-func jsonHasExactScalar(doc any, expected string) bool {
-	var found bool
-	var walk func(any)
-	walk = func(v any) {
-		if found {
-			return
-		}
-		switch tv := v.(type) {
-		case map[string]any:
-			for _, value := range tv {
-				walk(value)
-			}
-		case []any:
-			for _, item := range tv {
-				walk(item)
-			}
-		default:
-			if s, ok := scalarString(v); ok && strings.TrimSpace(s) == strings.TrimSpace(expected) {
-				found = true
-			}
-		}
+var decimalStringPattern = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+
+// normalizeDecimalString validates a non-negative base-10 decimal numeric
+// string and returns its canonical form: leading integer zeros and trailing
+// fractional zeros are removed (e.g. "002500.00" -> "2500", "0.500" -> "0.5").
+// Booleans, status/id strings, signs, hex and scientific notation are invalid.
+func normalizeDecimalString(raw string) (string, bool) {
+	s := strings.TrimSpace(raw)
+	if !decimalStringPattern.MatchString(s) {
+		return "", false
 	}
-	walk(doc)
-	return found
+	parts := strings.SplitN(s, ".", 2)
+	intPart := strings.TrimLeft(parts[0], "0")
+	if intPart == "" {
+		intPart = "0"
+	}
+	if len(parts) == 1 {
+		return intPart, true
+	}
+	frac := strings.TrimRight(parts[1], "0")
+	if frac == "" {
+		return intPart, true
+	}
+	return intPart + "." + frac, true
 }
 
 func numbersEqual(a, b string) bool {
@@ -131,6 +133,58 @@ func jsonValuesContain(doc any, aliases []string, expected string, numeric bool)
 		}
 	}
 	return true, false
+}
+
+type structuredFileLinePair struct {
+	file string
+	line string
+}
+
+var (
+	structuredFileAliases = map[string]bool{"file": true, "path": true, "filename": true}
+	structuredLineAliases = map[string]bool{"line": true, "line_number": true}
+)
+
+// findStructuredFileLinePairs returns file/line pairs that occur inside the
+// same structured JSON object. Separate objects (for example one result with
+// file and another with line) are never cross-multiplied.
+func findStructuredFileLinePairs(doc any) []structuredFileLinePair {
+	var out []structuredFileLinePair
+	var walk func(any)
+	walk = func(v any) {
+		switch tv := v.(type) {
+		case map[string]any:
+			file, line := "", ""
+			hasFile, hasLine := false, false
+			for key, value := range tv {
+				lower := strings.ToLower(strings.TrimSpace(key))
+				if structuredFileAliases[lower] && !hasFile {
+					if s, ok := scalarString(value); ok {
+						file = strings.TrimSpace(s)
+						hasFile = true
+					}
+				}
+				if structuredLineAliases[lower] && !hasLine {
+					if s, ok := scalarString(value); ok {
+						line = strings.TrimSpace(s)
+						hasLine = true
+					}
+				}
+			}
+			if hasFile && hasLine {
+				out = append(out, structuredFileLinePair{file: file, line: line})
+			}
+			for _, value := range tv {
+				walk(value)
+			}
+		case []any:
+			for _, item := range tv {
+				walk(item)
+			}
+		}
+	}
+	walk(doc)
+	return out
 }
 
 func crosscheckToolResult(ctx context.Context, deps Deps, claim Claim, fields map[string]string) (string, error) {
@@ -236,40 +290,43 @@ func crosscheckToolResult(ctx context.Context, deps Deps, claim Claim, fields ma
 	}
 
 	doc, jsonValid := decodeJSONDocument(data)
-	var argsDoc any
-	argsValid := false
-	if strings.TrimSpace(inv.ArgsJSON) != "" {
-		argsDoc, argsValid = decodeJSONDocument([]byte(inv.ArgsJSON))
+	if !jsonValid {
+		return ReasonToolResultMismatch, fmt.Errorf("%w: tool result has no structured JSON output", ErrToolResultMismatch)
+	}
+
+	// Always bind Claim.TargetRef itself to structured target fields in the
+	// tool result, even when Fields has no duplicate "target" entry. A tool
+	// result that cannot bind a target fails closed.
+	targetPresent, targetMatch := jsonValuesContain(doc, []string{"target", "target_ref", "host", "hostname", "asset"}, claim.TargetRef, false)
+	if !targetPresent || !targetMatch {
+		return ReasonToolResultMismatch, fmt.Errorf("%w: claim target is not bound to tool result structured target", ErrToolResultMismatch)
+	}
+	if value, ok := fields["target"]; ok && value != claim.TargetRef {
+		return ReasonToolResultMismatch, fmt.Errorf("%w: claim target does not match target reference", ErrToolResultMismatch)
 	}
 
 	if value, ok := fields["status"]; ok {
 		if value != string(inv.Status) {
 			return ReasonToolResultMismatch, fmt.Errorf("%w: claim status does not match tool invocation", ErrToolResultMismatch)
 		}
-		if jsonValid {
-			if present, match := jsonValuesContain(doc, []string{"status"}, value, false); present && !match {
-				return ReasonToolResultMismatch, fmt.Errorf("%w: claim status does not match tool output", ErrToolResultMismatch)
-			}
+		if present, match := jsonValuesContain(doc, []string{"status"}, value, false); present && !match {
+			return ReasonToolResultMismatch, fmt.Errorf("%w: claim status does not match tool output", ErrToolResultMismatch)
 		}
 	}
 	if value, ok := fields["tool_name"]; ok {
 		if value != inv.ToolName {
 			return ReasonToolResultMismatch, fmt.Errorf("%w: claim tool name does not match tool invocation", ErrToolResultMismatch)
 		}
-		if jsonValid {
-			if present, match := jsonValuesContain(doc, []string{"tool_name", "tool"}, value, false); present && !match {
-				return ReasonToolResultMismatch, fmt.Errorf("%w: claim tool name does not match tool output", ErrToolResultMismatch)
-			}
+		if present, match := jsonValuesContain(doc, []string{"tool_name", "tool"}, value, false); present && !match {
+			return ReasonToolResultMismatch, fmt.Errorf("%w: claim tool name does not match tool output", ErrToolResultMismatch)
 		}
 	}
 	if value, ok := fields["exit_code"]; ok {
 		if !numbersEqual(value, strconv.Itoa(inv.ExitCode)) {
 			return ReasonToolResultMismatch, fmt.Errorf("%w: claim exit code does not match tool invocation", ErrToolResultMismatch)
 		}
-		if jsonValid {
-			if present, match := jsonValuesContain(doc, []string{"exit_code", "exitcode", "exit_status"}, value, true); present && !match {
-				return ReasonToolResultMismatch, fmt.Errorf("%w: claim exit code does not match tool output", ErrToolResultMismatch)
-			}
+		if present, match := jsonValuesContain(doc, []string{"exit_code", "exitcode", "exit_status"}, value, true); present && !match {
+			return ReasonToolResultMismatch, fmt.Errorf("%w: claim exit code does not match tool output", ErrToolResultMismatch)
 		}
 	}
 	if value, ok := fields["run_id"]; ok && value != inv.RunID {
@@ -281,142 +338,84 @@ func crosscheckToolResult(ctx context.Context, deps Deps, claim Claim, fields ma
 	if value, ok := fields["invocation_id"]; ok && value != inv.ID {
 		return ReasonToolResultMismatch, fmt.Errorf("%w: claim invocation does not match tool invocation", ErrToolResultMismatch)
 	}
-	if value, ok := fields["target"]; ok {
-		if value != claim.TargetRef {
-			return ReasonToolResultMismatch, fmt.Errorf("%w: claim target does not match target reference", ErrToolResultMismatch)
-		}
-		matched := false
-		backed := false
-		if jsonValid {
-			present, match := jsonValuesContain(doc, []string{"target", "target_ref", "host", "hostname", "asset"}, value, false)
-			if present {
-				backed = true
-				if match {
-					matched = true
-				}
-			}
-		}
-		if argsValid {
-			present, match := jsonValuesContain(argsDoc, []string{"target", "target_ref", "url", "host", "hostname"}, value, false)
-			if present {
-				backed = true
-				if match {
-					matched = true
-				}
-			}
-		}
-		if !backed && bytes.Contains(data, []byte(value)) {
-			matched = true
-			backed = true
-		}
-		if !backed || !matched {
-			return ReasonToolResultMismatch, fmt.Errorf("%w: claim target does not match tool result", ErrToolResultMismatch)
-		}
-	}
 	if value, ok := fields["url"]; ok {
-		matched := false
-		backed := false
-		if jsonValid {
-			present, match := jsonValuesContain(doc, []string{"url", "uri", "endpoint", "link"}, value, false)
-			if present {
-				backed = true
-				if match {
-					matched = true
-				}
-			}
-			if !backed && jsonHasExactScalar(doc, value) {
-				backed = true
-				matched = true
-			}
-		} else if bytes.Contains(data, []byte(value)) {
-			backed = true
-			matched = true
-		}
-		if !backed || !matched {
-			return ReasonToolResultMismatch, fmt.Errorf("%w: claim URL does not match tool output", ErrToolResultMismatch)
+		present, match := jsonValuesContain(doc, []string{"url", "uri", "endpoint", "link"}, value, false)
+		if !present || !match {
+			return ReasonToolResultMismatch, fmt.Errorf("%w: claim URL does not match structured tool output", ErrToolResultMismatch)
 		}
 	}
 	if value, ok := fields["file"]; ok {
-		matched := false
-		backed := false
-		if jsonValid {
-			present, match := jsonValuesContain(doc, []string{"file", "path", "filename"}, value, false)
-			if present {
-				backed = true
-				if match {
-					matched = true
-				}
-			}
-		}
-		if !backed && bytes.Contains(data, []byte(value)) {
-			backed = true
-			matched = true
-		}
-		if !backed || !matched {
-			return ReasonToolResultMismatch, fmt.Errorf("%w: claim file does not match tool output", ErrToolResultMismatch)
+		present, match := jsonValuesContain(doc, []string{"file", "path", "filename"}, value, false)
+		if !present || !match {
+			return ReasonToolResultMismatch, fmt.Errorf("%w: claim file does not match structured tool output", ErrToolResultMismatch)
 		}
 	}
 	if value, ok := fields["line"]; ok {
-		if !jsonValid {
-			matched := false
-			if file, fok := fields["file"]; fok && file != "" && bytes.Contains(data, []byte(file+":"+value)) {
-				matched = true
+		present, match := jsonValuesContain(doc, []string{"line", "line_number"}, value, true)
+		if !present || !match {
+			return ReasonToolResultMismatch, fmt.Errorf("%w: claim line does not match structured tool output", ErrToolResultMismatch)
+		}
+	}
+	if fileValue, fileOK := fields["file"]; fileOK {
+		if lineValue, lineOK := fields["line"]; lineOK {
+			paired := false
+			for _, pair := range findStructuredFileLinePairs(doc) {
+				if strings.TrimSpace(pair.file) == strings.TrimSpace(fileValue) &&
+					numbersEqual(pair.line, lineValue) {
+					paired = true
+					break
+				}
 			}
-			if !matched {
-				return ReasonToolResultMismatch, fmt.Errorf("%w: claim line has no structured tool output", ErrToolResultMismatch)
-			}
-		} else {
-			present, match := jsonValuesContain(doc, []string{"line", "line_number"}, value, true)
-			if !present || !match {
-				return ReasonToolResultMismatch, fmt.Errorf("%w: claim line does not match tool output", ErrToolResultMismatch)
+			if !paired {
+				return ReasonToolResultMismatch, fmt.Errorf("%w: claim file and line are not bound in the same tool result object", ErrToolResultMismatch)
 			}
 		}
 	}
 	if value, ok := fields["file_line"]; ok {
-		matched := false
-		backed := false
-		if jsonValid {
-			if present, match := jsonValuesContain(doc, []string{"file_line", "location"}, value, false); present {
-				backed = true
-				if match {
+		present, match := jsonValuesContain(doc, []string{"file_line", "location"}, value, false)
+		if present {
+			if !match {
+				return ReasonToolResultMismatch, fmt.Errorf("%w: claim file/line does not match structured tool output", ErrToolResultMismatch)
+			}
+		} else {
+			matched := false
+			for _, pair := range findStructuredFileLinePairs(doc) {
+				if strings.TrimSpace(pair.file+":"+pair.line) == strings.TrimSpace(value) {
 					matched = true
+					break
 				}
 			}
-			if !backed {
-				files := findJSONScalars(doc, "file", "path", "filename")
-				lines := findJSONScalars(doc, "line", "line_number")
-				for _, f := range files {
-					for _, l := range lines {
-						backed = true
-						if strings.TrimSpace(f+":"+l) == strings.TrimSpace(value) {
-							matched = true
-						}
-					}
-				}
+			if !matched {
+				return ReasonToolResultMismatch, fmt.Errorf("%w: claim file/line does not match a single structured tool result object", ErrToolResultMismatch)
 			}
-		}
-		if !backed || !matched {
-			return ReasonToolResultMismatch, fmt.Errorf("%w: claim file/line does not match tool output", ErrToolResultMismatch)
 		}
 	}
-	if value, ok := fields["location"]; ok && jsonValid {
-		if present, match := jsonValuesContain(doc, []string{"location"}, value, false); present && !match {
-			return ReasonToolResultMismatch, fmt.Errorf("%w: claim location does not match tool output", ErrToolResultMismatch)
+	if value, ok := fields["location"]; ok {
+		present, match := jsonValuesContain(doc, []string{"location"}, value, false)
+		if present {
+			if !match {
+				return ReasonToolResultMismatch, fmt.Errorf("%w: claim location does not match structured tool output", ErrToolResultMismatch)
+			}
+		} else {
+			matched := false
+			for _, pair := range findStructuredFileLinePairs(doc) {
+				if strings.TrimSpace(pair.file+":"+pair.line) == strings.TrimSpace(value) {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				return ReasonToolResultMismatch, fmt.Errorf("%w: claim location does not match structured tool output", ErrToolResultMismatch)
+			}
 		}
 	}
 	if value, ok := fields["method"]; ok {
-		if !jsonValid {
-			return ReasonToolResultMismatch, fmt.Errorf("%w: claim method has no structured tool output", ErrToolResultMismatch)
-		}
 		present, match := jsonValuesContain(doc, []string{"method", "http_method"}, value, false)
 		if !present || !match {
 			return ReasonToolResultMismatch, fmt.Errorf("%w: claim method does not match tool output", ErrToolResultMismatch)
 		}
 	}
 	if value, ok := fields["status_code"]; ok {
-		if !jsonValid {
-			return ReasonToolResultMismatch, fmt.Errorf("%w: claim status code has no structured tool output", ErrToolResultMismatch)
-		}
 		present, match := jsonValuesContain(doc, []string{"status_code", "statuscode", "http_status"}, value, true)
 		if !present || !match {
 			return ReasonToolResultMismatch, fmt.Errorf("%w: claim status code does not match tool output", ErrToolResultMismatch)
@@ -477,7 +476,7 @@ func parseProofEvidenceRefs(raw string) ([]string, bool) {
 	return out, true
 }
 
-func proofEvidenceRefsValid(ctx context.Context, deps Deps, engagementID string, refs []string) (bool, error) {
+func proofEvidenceRefsValid(ctx context.Context, deps Deps, engagementID string, refs []string, now time.Time) (bool, error) {
 	if len(refs) == 0 {
 		return false, nil
 	}
@@ -489,11 +488,24 @@ func proofEvidenceRefsValid(ctx context.Context, deps Deps, engagementID string,
 			if capture.EngagementID != engagementID {
 				return false, ErrCrossEngagement
 			}
-			if capture.Class == domain.SecretClassTargetEvidence &&
-				validSHA256Hash(capture.PlaintextSHA256) &&
-				capture.PurgedAt.IsZero() {
-				valid = true
+			if capture.Class != domain.SecretClassTargetEvidence ||
+				!validSHA256Hash(capture.PlaintextSHA256) ||
+				!validSHA256Hash(capture.CiphertextSHA256) ||
+				!capture.PurgedAt.IsZero() ||
+				!capture.RawReadable ||
+				evidence.RetentionExpired(capture.RetentionUntil, now) {
+				continue
 			}
+			// Stored verified proof evidence must remain readable under an
+			// active verifier-scoped exemption, matching the scoped raw-evidence
+			// contract rather than trusting the row hash alone.
+			if _, exErr := deps.Store.GetActiveEvidenceExemption(ctx, capture.ID, domain.EvidenceScopeVerifier, capture.PlaintextSHA256, now); exErr != nil {
+				if errors.Is(exErr, store.ErrNotFound) {
+					continue
+				}
+				return false, fmt.Errorf("%w: proof evidence scope lookup failed", ErrCryptoProofInvalid)
+			}
+			valid = true
 			continue
 		}
 		if !errors.Is(err, store.ErrNotFound) {
@@ -518,35 +530,57 @@ func proofEvidenceRefsValid(ctx context.Context, deps Deps, engagementID string,
 	return valid, nil
 }
 
-func collectStoredJSONScalars(rows ...string) []string {
+var (
+	balanceNumericFieldAliases = map[string]bool{
+		"balance": true, "balance_atomic": true, "wallet_balance": true,
+		"native_balance": true, "token_balance": true, "eth_balance": true,
+		"btc_balance": true, "sol_balance": true, "balance_before": true,
+		"balance_before_atomic": true, "balance_after": true,
+		"balance_after_atomic": true, "before_balance": true, "after_balance": true,
+	}
+	amountNumericFieldAliases = map[string]bool{
+		"amount": true, "amount_atomic": true, "transfer_amount": true,
+		"transfer_amount_atomic": true, "value_atomic": true,
+		"tx_amount": true, "tx_amount_atomic": true,
+	}
+)
+
+// collectNumericFieldValues extracts only values stored under recognized
+// balance/amount JSON field names and only when they are valid decimal numeric
+// strings. Arbitrary stored scalars (booleans, statuses, IDs, hashes) are
+// never treated as balances or amounts.
+func collectNumericFieldValues(raw string, aliases map[string]bool) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	doc, ok := decodeJSONDocument([]byte(trimmed))
+	if !ok {
+		return nil
+	}
 	var out []string
 	var walk func(any)
 	walk = func(v any) {
 		switch tv := v.(type) {
 		case map[string]any:
-			for _, value := range tv {
+			for key, value := range tv {
+				lower := strings.ToLower(strings.TrimSpace(key))
+				if aliases[lower] {
+					if s, ok := scalarString(value); ok {
+						if normalized, ok := normalizeDecimalString(s); ok {
+							out = append(out, normalized)
+						}
+					}
+				}
 				walk(value)
 			}
 		case []any:
 			for _, item := range tv {
 				walk(item)
 			}
-		default:
-			if s, ok := scalarString(v); ok {
-				out = append(out, strings.TrimSpace(s))
-			}
 		}
 	}
-	for _, raw := range rows {
-		if strings.TrimSpace(raw) == "" {
-			continue
-		}
-		doc, ok := decodeJSONDocument([]byte(raw))
-		if !ok {
-			continue
-		}
-		walk(doc)
-	}
+	walk(doc)
 	return out
 }
 
@@ -578,7 +612,7 @@ func crosscheckCryptoClaim(ctx context.Context, deps Deps, claim Claim, fields m
 	if !ok {
 		return ReasonCryptoProofInvalid, fmt.Errorf("%w: stored V5 proof has no valid evidence references", ErrCryptoProofInvalid)
 	}
-	validRefs, err := proofEvidenceRefsValid(ctx, deps, claim.EngagementID, refs)
+	validRefs, err := proofEvidenceRefsValid(ctx, deps, claim.EngagementID, refs, deps.nowUTC())
 	if err != nil {
 		if errors.Is(err, ErrCrossEngagement) {
 			return ReasonCrossEngagement, ErrCrossEngagement
@@ -675,22 +709,41 @@ func crosscheckCryptoClaim(ctx context.Context, deps Deps, claim Claim, fields m
 		if !ok {
 			continue
 		}
-		storedScalars := collectStoredJSONScalars(proof.ResultJSON)
-		for _, transfer := range transfers {
-			storedScalars = append(storedScalars, strings.TrimSpace(transfer.AmountAtomic), strings.TrimSpace(transfer.FeeAmountAtomic))
+		claimedNormalized, valid := normalizeDecimalString(value)
+		if !valid {
+			return ReasonInvalidClaim, fmt.Errorf("%w: invalid numeric claim field", ErrInvalidClaim)
 		}
-		for _, tx := range txs {
-			storedScalars = append(storedScalars, collectStoredJSONScalars(tx.receipt, tx.before, tx.after)...)
+		var stored []string
+		switch key {
+		case "balance":
+			stored = append(stored, collectNumericFieldValues(proof.ResultJSON, balanceNumericFieldAliases)...)
+			for _, tx := range txs {
+				stored = append(stored, collectNumericFieldValues(tx.receipt, balanceNumericFieldAliases)...)
+				stored = append(stored, collectNumericFieldValues(tx.before, balanceNumericFieldAliases)...)
+				stored = append(stored, collectNumericFieldValues(tx.after, balanceNumericFieldAliases)...)
+			}
+		case "amount":
+			stored = append(stored, collectNumericFieldValues(proof.ResultJSON, amountNumericFieldAliases)...)
+			for _, transfer := range transfers {
+				if normalized, ok := normalizeDecimalString(transfer.AmountAtomic); ok {
+					stored = append(stored, normalized)
+				}
+			}
+			for _, tx := range txs {
+				stored = append(stored, collectNumericFieldValues(tx.receipt, amountNumericFieldAliases)...)
+				stored = append(stored, collectNumericFieldValues(tx.before, amountNumericFieldAliases)...)
+				stored = append(stored, collectNumericFieldValues(tx.after, amountNumericFieldAliases)...)
+			}
 		}
 		backed := false
-		for _, stored := range storedScalars {
-			if stored == strings.TrimSpace(value) {
+		for _, storedValue := range stored {
+			if storedValue == claimedNormalized {
 				backed = true
 				break
 			}
 		}
 		if !backed {
-			return ReasonCryptoProofInvalid, fmt.Errorf("%w: claim %s is not backed by stored proof records", ErrCryptoProofInvalid, key)
+			return ReasonCryptoProofInvalid, fmt.Errorf("%w: claim %s is not backed by stored numeric proof fields", ErrCryptoProofInvalid, key)
 		}
 	}
 	return "", nil
