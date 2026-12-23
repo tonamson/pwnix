@@ -229,6 +229,9 @@ git commit -m "feat(v2-u6): add backup retention policy and safe cleanup"
 
 ### Task 4: Operational metrics backend + read-only API
 
+**Status: DONE & reviewer APPROVED (1 round) — merged `main` `bd03163` (branch `task/u6-t4-metrics`, commit `d33a9e2`→rebased `33f9d96` on `d69a01d`; reviewer `ses_d5ac81613ffemaRe2ph9UmORzw` approved). `store.OperationalCounts` schema-verified phase tables + sanitized `ErrMetricsSchemaMissing`, exact counters across M1–M7/U1–U8 (runs/jobs/leases/approvals/usage no cost/KB/curator/events-security/U4/U5/U7/U8/L3/cloud-lab no identifiers/secrets); `metrics.Service` full snapshot with 15s mutex-cached `VerifyEventChain` + sanitized chain error, bounded metadata-only fs walk (symlink skip/max-walk truncated/missing dirs), Linux Statfs + non-Linux fallback, no absolute paths/IDs/payloads/contents/secrets; auth read-only `GET /api/v1/metrics/operational` `Cache-Control: no-store`, strict non-empty raw query → 400 `{"error":"unknown query parameter"}`, sanitized 500/503, operator-only route classification, pwnixd wiring; tests exhaustive secret/sentinel/cache/fs/API; context tar 220 deterministic; focused build/vet/gofmt/store/metrics/api/hardening/sandbox/IAP/operatorsurface matrix pass; full suite had only IAP drift pre-refresh fixed and rerun; no migration/ARTEX changes.**
+
+
 **Files:**
 - Create: `internal/store/metrics.go`, `internal/store/metrics_test.go`, `internal/metrics/{service.go,fs.go,disk_linux.go,disk_other.go,service_test.go,fs_test.go}`, `internal/api/metrics.go`, `internal/api/metrics_test.go`.
 - Modify: `internal/api/server.go`, `cmd/pwnixd/main.go`.
