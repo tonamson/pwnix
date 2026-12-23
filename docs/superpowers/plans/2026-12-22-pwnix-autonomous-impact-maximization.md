@@ -1,6 +1,6 @@
 # Pwnix Autonomous Maximum-Damage Impact Goal Addendum
 
-> **Status: IN PROGRESS — A1–A7 DONE & reviewer APPROVED/verified; A8 remaining; original plan REVIEWED & APPROVED (round 2, session `ses_d651b6bebffebrlwnAd79P3xkp`, commit `f247548`) — addendum beyond the 299-task baseline (A1–A8 = 8 tasks, 7 done / 1 remaining (A1 `2929f17`, A2 `aaee30a`, A3 `27fe7a3`, A4 `c82dba0`, A5 `5e8f794`, A6 `ecf447e`, A7 `0da17f2`); combined with H1–H10: 317 tasks / 205 done / 112 remaining). Execute after U8 Tasks 1–9 and H1–H10 (tool-call coverage), before U6/Production Hardening (see §2); A1 may start once the U8 Task 6 `internal/chaingraph` contract lands; A3 additionally depends on H5 ToolMatrix/H1.**
+> **Status: COMPLETE — A1–A8 DONE & reviewer APPROVED/verified; original plan REVIEWED & APPROVED (round 2, session `ses_d651b6bebffebrlwnAd79P3xkp`, commit `f247548`) — addendum beyond the 299-task baseline (A1–A8 = 8 tasks COMPLETE, 8 done / 0 remaining (A1 `2929f17`, A2 `aaee30a`, A3 `27fe7a3`, A4 `c82dba0`, A5 `5e8f794`, A6 `ecf447e`, A7 `0da17f2`, A8 `402d64f`); combined with H1–H10: 317 tasks / 206 done / 111 remaining). Execute after U8 Tasks 1–9 and H1–H10 (tool-call coverage), before U6/Production Hardening (see §2); A1 may start once the U8 Task 6 `internal/chaingraph` contract lands; A3 additionally depends on H5 ToolMatrix/H1.**
 >
 > **Constraint:** authorized pentest/red-team harness only. "Maximum damage" means maximum **verified, evidenced impact** inside an authorized engagement/lab with rollback/cleanup and audit — never uncontrolled destructive behavior, never out-of-scope targets. ARTEX is AGPL-3.0: no copied code/deps/schemas/tests. Do not duplicate existing V3/V4/V5/U8 tables, types, graphs, verification state machines, or migration files. Never edit applied migrations; only one agent allocates a migration number at a time.
 
@@ -23,7 +23,7 @@ Evolve Pwnix from an impact-proof harness into an **autonomous maximum-impact ac
 
 - **Execution order:** `... U5 → U8 (1–9) → H1–H10 → A1–A8 → U6 → Production Hardening ...`. A1 depends on U8 Task 6 (`internal/chaingraph` graph build/traversal contract); A2 depends on A1 + V3/V4/V5 contracts; A3 depends on A2 + H1 filtered catalog + H5 ToolMatrix (fields aligned: OperatorOnly/PlannerSelectable/roles/schema/approval) + existing registries; A4–A6 depend on A1–A3 + H6 result/gate protocol + U5 Task 11 verification policy + U8 Task 5 chain verification + V5 impactproof; A7 depends on A4–A6 + lab fixtures; A8 after A7.
 - A2–A3 may run in parallel with late U8 tasks only if they reuse the fixed U8 Task 6 `chaingraph` types and do not edit `internal/chaingraph` concurrently with U8; merge order is stable (U8 first, then addendum).
-- Addendum tasks are tracked **outside** the 299-task baseline (combined with H1–H10 counts: 317/205/112); never inflate existing plan counts.
+- Addendum tasks are tracked **outside** the 299-task baseline (combined with H1–H10 counts: 317/206/111); never inflate existing plan counts.
 
 ### U6/Production Hardening handoff checklist (must be implemented in A8 + verified by U6/PH)
 
@@ -204,6 +204,9 @@ func DedupeKey(engagementID, target, class, location, normalizedEvidenceHash str
 
 ### Task A8: API/UI/observability/docs/acceptance + U6/PH handoff
 
+**Status: DONE & reviewer rounds complete + supervisor verified — merged `main` `402d64f` (branch `task/a8-impact-api-ui`: `c94b1f4`+`e6b6074`+`11abcb1`+`36c22d0`, rebased on `2ca5ca2`; reviewer `ses_d5d11a21dffexXLGjFWG8qpOKz` rounds 1–2 blockers fixed: shared plannerRuntime/atomic claims concurrent start 409 no side effects, gated action approval creates/reuses shared U1 approval canonical binding exposed/pause/resume single-consume/replay/tamper/expired reject, budget_config durable reused on resume/reject change/UI restore, repeated stop audit once, phase kind rejected; supervisor targeted verification pass). API impact goals/campaigns/iterations/scorecard/stop + shared approval/operator-only matrix, readmodel/wiring/impactmax scorecard/rtd fail-closed adapter, UI `/impact` EN/VI static export + Playwright 4 pass, U6/PH handoff mapping/tests, guides/runbook/acceptance report; Go targeted/packages/full 94 ok/6 no-test + build/vet/gofmt, web 359 pass/tsc/build; no migration/context/ARTEX changes.**
+
+
 **Files:** Create `internal/api/impact.go`, `internal/api/impact_security_test.go`; web `web/app/[locale]/impact/page.tsx`, `web/components/ImpactCampaignClient.tsx`, `web/components/ImpactScorecard.tsx`, `web/lib/*`, `web/messages/{en,vi}.json`, `web/tests/impact.test.mjs`, `web/tests/browser/impact.spec.mjs`; docs `docs/guides/autonomous-impact-planner.md`, `docs/runbooks/impact-campaign.md`, acceptance report `docs/superpowers/reports/<date>-pwnix-impact-max-acceptance.md` (actual UTC date); modify roadmap/ledger.
 
 - **API routes (auth Bearer, strict JSON, ownership/engagement):** `GET /api/v1/engagements/{id}/impact-goals` (operator-confirmed goals/gaps), `POST /api/v1/engagements/{id}/impact-campaigns` (start with goal subset + approval id/hash where policy requires; request->approve->consume->replay/expired/tamper tests), `GET /api/v1/impact-campaigns/{id}` (progress/budget/stop reason/scorecard), `GET /api/v1/impact-campaigns/{id}/iterations` (paged refs/hashes only), `GET /api/v1/impact-campaigns/{id}/scorecard`, `POST /api/v1/impact-campaigns/{id}/stop` (kill switch/cleanup attestation); no secrets/raw evidence in responses; cross-engagement 403/404.
@@ -214,7 +217,7 @@ func DedupeKey(engagementID, target, class, location, normalizedEvidenceHash str
 
 ## 7. Counts / tracking
 
-- Addendum A1–A8: 8 tasks outside 299 baseline (7 done / 1 remaining; A1 `2929f17`, A2 `aaee30a`, A3 `27fe7a3`, A4 `c82dba0`, A5 `5e8f794`, A6 `ecf447e`, A7 `0da17f2`).
-- Combined tracked progress (with H1–H10): 317 tasks / 205 done / 112 remaining; A1 `2929f17`, A2 `aaee30a`, A3 `27fe7a3`, A4 `c82dba0`, A5 `5e8f794`, A6 `ecf447e`, A7 `0da17f2`.
+- Addendum A1–A8: 8 tasks outside 299 baseline COMPLETE (8 done / 0 remaining; A1 `2929f17`, A2 `aaee30a`, A3 `27fe7a3`, A4 `c82dba0`, A5 `5e8f794`, A6 `ecf447e`, A7 `0da17f2`, A8 `402d64f`).
+- Combined tracked progress (with H1–H10): 317 tasks / 206 done / 111 remaining; A1 `2929f17`, A2 `aaee30a`, A3 `27fe7a3`, A4 `c82dba0`, A5 `5e8f794`, A6 `ecf447e`, A7 `0da17f2`, A8 `402d64f`.
 - ARTEX Priority 2 (6 tasks) tracked separately; Priority 3 Landlock optional/deferred.
 - Update counts only after independent review + gates + merge; never fake pass.
