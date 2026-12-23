@@ -19,7 +19,10 @@ import (
 	"strings"
 	"time"
 
+	"pwnix/internal/artifacts"
 	"pwnix/internal/backup"
+	"pwnix/internal/retention"
+	"pwnix/internal/store"
 )
 
 const (
@@ -101,7 +104,7 @@ Subcommands:
   verify    Verify an archive (<archive>, passphrase flags)
   restore   Restore an archive (<archive>, --data-dir, --force, passphrase flags)
   drill     Create, verify and restore into temporary dirs (--data-dir, --work-dir, passphrase flags)
-  retention Run retention policy (reserved; wired in the retention task)
+  retention Run safe retention policy (dry-run by default; --apply to delete)
   help      Show this help (or help <subcommand>)
 `)
 }
@@ -637,22 +640,41 @@ func runDrill(args []string, getenv func(string) string, stdin io.Reader, jsonMo
 }
 
 type retentionFlags struct {
-	dataDir string
-	dryRun  bool
-	apply   bool
+	dataDir           string
+	backupDir         string
+	logDir            string
+	datasetDir        string
+	trajectoryBlobDir string
+	dryRun            bool
+	apply             bool
 }
 
 func newRetentionFlags() (*flag.FlagSet, *retentionFlags) {
 	rf := &retentionFlags{}
 	fs := flag.NewFlagSet("retention", flag.ContinueOnError)
 	fs.StringVar(&rf.dataDir, "data-dir", "", "Pwnix data directory (default PWNIX_DATA_DIR)")
-	fs.BoolVar(&rf.dryRun, "dry-run", false, "plan only (default)")
-	fs.BoolVar(&rf.apply, "apply", false, "apply retention policy")
+	fs.StringVar(&rf.backupDir, "backup-dir", "", "backup archive directory (default <data-dir>/backups)")
+	fs.StringVar(&rf.logDir, "log-dir", "", "log directory (default <data-dir>/logs)")
+	fs.StringVar(&rf.datasetDir, "dataset-dir", "", "dataset/blob root (default <data-dir>/datasets)")
+	fs.StringVar(&rf.trajectoryBlobDir, "trajectory-blob-dir", "", "trajectory encrypted blob root (default PWNIX_TRAJECTORY_BLOB_DIR or <data-dir>/blobs)")
+	fs.BoolVar(&rf.dryRun, "dry-run", false, "plan only without mutating store/files/events (default)")
+	fs.BoolVar(&rf.apply, "apply", false, "apply retention cleanup and append retention_completed event")
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), "Usage: rtbackup retention --data-dir DIR [--dry-run | --apply] [--json]\n\nRetention policy execution (wired in the U6 retention task).\n\nFlags:\n")
+		fmt.Fprintf(fs.Output(), "Usage: rtbackup retention --data-dir DIR [--dry-run | --apply] [--backup-dir DIR] [--log-dir DIR] [--dataset-dir DIR] [--trajectory-blob-dir DIR] [--json]\n\nRuns the stored U6 retention policy (defaults when absent). Dry-run is the default and makes no changes.\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 	return fs, rf
+}
+
+func resolveFlagDir(raw, fallback string) (string, error) {
+	if strings.TrimSpace(raw) == "" {
+		return fallback, nil
+	}
+	abs, err := filepath.Abs(raw)
+	if err != nil {
+		return "", errors.New("resolve directory flag failed")
+	}
+	return abs, nil
 }
 
 func runRetention(args []string, getenv func(string) string, jsonMode bool, stdout, stderr io.Writer) int {
@@ -668,8 +690,75 @@ func runRetention(args []string, getenv func(string) string, jsonMode bool, stdo
 	if len(pos) != 0 {
 		return emitError(jsonMode, "retention", exitUsage, "retention accepts no positional arguments", nil, stdout, stderr)
 	}
-	if _, err := resolveDataDir(rf.dataDir, getenv); err != nil {
+	if rf.dryRun && rf.apply {
+		return emitError(jsonMode, "retention", exitUsage, "choose either --dry-run or --apply", nil, stdout, stderr)
+	}
+	dataDir, err := resolveDataDir(rf.dataDir, getenv)
+	if err != nil {
 		return emitError(jsonMode, "retention", exitUsage, err.Error(), nil, stdout, stderr)
 	}
-	return emitError(jsonMode, "retention", exitFailure, "retention subcommand is not yet wired in this build", nil, stdout, stderr)
+	dryRun := !rf.apply
+	backupDir, err := resolveFlagDir(rf.backupDir, filepath.Join(dataDir, "backups"))
+	if err != nil {
+		return emitError(jsonMode, "retention", exitUsage, err.Error(), nil, stdout, stderr)
+	}
+	logDir, err := resolveFlagDir(rf.logDir, filepath.Join(dataDir, "logs"))
+	if err != nil {
+		return emitError(jsonMode, "retention", exitUsage, err.Error(), nil, stdout, stderr)
+	}
+	datasetDir, err := resolveFlagDir(rf.datasetDir, filepath.Join(dataDir, "datasets"))
+	if err != nil {
+		return emitError(jsonMode, "retention", exitUsage, err.Error(), nil, stdout, stderr)
+	}
+	trajectoryBlobDefault := filepath.Join(dataDir, "blobs")
+	if envDir := strings.TrimSpace(getenv("PWNIX_TRAJECTORY_BLOB_DIR")); envDir != "" {
+		absEnv, envErr := filepath.Abs(envDir)
+		if envErr != nil {
+			return emitError(jsonMode, "retention", exitUsage, "resolve PWNIX_TRAJECTORY_BLOB_DIR failed", nil, stdout, stderr)
+		}
+		trajectoryBlobDefault = absEnv
+	}
+	trajectoryBlobDir, err := resolveFlagDir(rf.trajectoryBlobDir, trajectoryBlobDefault)
+	if err != nil {
+		return emitError(jsonMode, "retention", exitUsage, err.Error(), nil, stdout, stderr)
+	}
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(dataDir, "rt.db"))
+	if err != nil {
+		return emitError(jsonMode, "retention", exitFailure, "open store failed", nil, stdout, stderr)
+	}
+	defer st.Close()
+	policy, err := retention.LoadPolicy(ctx, st)
+	if err != nil {
+		return emitError(jsonMode, "retention", exitFailure, "load retention policy failed", nil, stdout, stderr)
+	}
+	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(dataDir, "artifacts"), Now: time.Now}
+	svc := &retention.Service{
+		Store: st, Artifacts: artStore,
+		DataDir: dataDir, LogDir: logDir, BackupDir: backupDir, DatasetDir: datasetDir,
+		TrajectoryBlobDir: trajectoryBlobDir,
+		Now:               time.Now,
+	}
+	report, err := svc.Run(ctx, policy, dryRun)
+	if err != nil {
+		return emitError(jsonMode, "retention", exitFailure, "retention run failed", nil, stdout, stderr)
+	}
+	if jsonMode {
+		payload := struct {
+			OK     bool   `json:"ok"`
+			Action string `json:"action"`
+			retention.Report
+		}{OK: true, Action: "retention", Report: report}
+		if err := emitJSON(stdout, payload); err != nil {
+			return emitError(jsonMode, "retention", exitFailure, "write JSON summary failed", nil, stdout, stderr)
+		}
+		return exitOK
+	}
+	fmt.Fprintf(stdout, "retention ok: dry_run=%t artifacts_rows=%d artifact_files=%d artifact_bytes=%d orphan_files=%d orphan_bytes=%d dataset_blob_files=%d dataset_blob_bytes=%d backups_deleted=%d backups_kept=%d logs_deleted=%d kb_entries=%d report_items=%d skipped_referenced=%d errors=%d\n",
+		report.DryRun, report.ArtifactsRowsDeleted, report.ArtifactFilesDeleted, report.ArtifactBytesDeleted,
+		report.OrphanFilesDeleted, report.OrphanBytesDeleted,
+		report.DatasetBlobFilesDeleted, report.DatasetBlobBytesDeleted,
+		report.BackupsDeleted, report.BackupsKept, report.LogsDeleted,
+		report.KBEntriesDeleted, report.ReportItemsDeleted, report.SkippedReferenced, report.Errors)
+	return exitOK
 }

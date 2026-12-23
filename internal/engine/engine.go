@@ -45,6 +45,7 @@ import (
 	"pwnix/internal/report"
 	"pwnix/internal/research"
 	"pwnix/internal/researchtools"
+	"pwnix/internal/retention"
 	"pwnix/internal/runtime"
 	"pwnix/internal/services"
 	"pwnix/internal/store"
@@ -336,6 +337,9 @@ type Config struct {
 	Reports *report.Service
 	// POCs is the U4 PoC package/replay service. Nil fails poc_replay jobs closed.
 	POCs *poc.Service
+	// Retention runs safe U6 retention plan/apply jobs. Nil fails retention
+	// jobs closed with a clear configuration error.
+	Retention *retention.Service
 }
 
 // Engine is the durable run engine.
@@ -476,6 +480,8 @@ type Engine struct {
 	Reports *report.Service
 	// POCs is the U4 PoC package/replay service.
 	POCs *poc.Service
+	// Retention runs safe U6 retention plan/apply jobs.
+	Retention *retention.Service
 
 	// toolMetrics aggregates bounded tool-call metrics for ToolMetrics().
 	toolMetrics toolMetricsRecorder
@@ -535,6 +541,10 @@ type Engine struct {
 	// cryptoEnqueueMu serializes the fallback non-atomic crypto_proof enqueue
 	// check+insert; the SQLite queue provides an atomic transaction.
 	cryptoEnqueueMu sync.Mutex
+
+	// retentionEnqueueMu serializes the fallback non-atomic retention enqueue
+	// check+insert; the SQLite queue provides an atomic transaction.
+	retentionEnqueueMu sync.Mutex
 }
 
 // New constructs an Engine with production clock/worker defaults.
@@ -616,6 +626,7 @@ func New(cfg Config) *Engine {
 		MilestoneSink:       cfg.MilestoneSink,
 		Reports:             cfg.Reports,
 		POCs:                cfg.POCs,
+		Retention:           cfg.Retention,
 	}
 	if e.Metrics == nil {
 		e.Metrics = impactproof.NopMetrics{}

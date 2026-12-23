@@ -42,6 +42,11 @@ type Config struct {
 	// disables periodic scheduling. Override with PWNIX_CURATOR_TICK_SECONDS
 	// (default 60).
 	CuratorTickInterval time.Duration
+	// RetentionTickInterval controls how often the rtw worker checks the
+	// stored retention policy schedule_enabled flag and enqueues a coalesced
+	// retention job. Zero disables periodic scheduling. Override with
+	// PWNIX_RETENTION_TICK_SECONDS (default 3600).
+	RetentionTickInterval time.Duration
 	// KBPacksDir is the offline ATT&CK TTP/detection/playbook pack directory
 	// read by kb_pack_refresh jobs. Override with PWNIX_KB_PACKS_DIR (default
 	// empty: offline pack ingest/refresh fail closed).
@@ -392,6 +397,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	curatorTick, err := envSeconds("PWNIX_CURATOR_TICK_SECONDS", 60*time.Second)
+	if err != nil {
+		return Config{}, err
+	}
+	retentionTick, err := envSeconds("PWNIX_RETENTION_TICK_SECONDS", time.Hour)
 	if err != nil {
 		return Config{}, err
 	}
@@ -763,6 +772,7 @@ func Load() (Config, error) {
 		AssetsDir:                   envOr("PWNIX_ASSETS_DIR", "/opt/pwnix-assets"),
 		CVEWatchTickInterval:        watchTick,
 		CuratorTickInterval:         curatorTick,
+		RetentionTickInterval:       retentionTick,
 		KBPacksDir:                  kbPacksDir,
 		AtomicCatalogDir:            atomicCatalogDir,
 		LogDir:                      logDir,

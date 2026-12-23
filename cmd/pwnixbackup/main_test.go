@@ -117,7 +117,7 @@ func runCLI(args []string, env map[string]string, stdin string) (int, string, st
 }
 
 func TestCLIHelp(t *testing.T) {
-	for _, args := range [][]string{{"--help"}, {"help"}, {"create", "--help"}, {"verify", "--help"}, {"restore", "--help"}, {"drill", "--help"}} {
+	for _, args := range [][]string{{"--help"}, {"help"}, {"create", "--help"}, {"verify", "--help"}, {"restore", "--help"}, {"drill", "--help"}, {"retention", "--help"}} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
 			code, stdout, stderr := runCLI(args, nil, "")
 			require.Equal(t, 0, code, "stderr: %s", stderr)
@@ -314,10 +314,12 @@ func TestCLIErrorsSanitizedAndUsageCodes(t *testing.T) {
 		}
 	})
 
-	t.Run("retention_not_faked", func(t *testing.T) {
-		code, _, stderr := runCLI([]string{"retention", "--data-dir", fx.DataDir}, nil, "")
-		require.NotEqual(t, 0, code)
-		require.Contains(t, strings.ToLower(stderr), "not")
+	t.Run("retention_defaults_dry_run", func(t *testing.T) {
+		code, stdout, stderr := runCLI([]string{"retention", "--data-dir", fx.DataDir}, nil, "")
+		require.Equal(t, 0, code, "stderr: %s", stderr)
+		require.Contains(t, stdout, "retention ok: dry_run=true")
+		require.NotContains(t, stdout+stderr, fx.DataDir)
+		require.NotContains(t, stdout+stderr, fx.Passphrase)
 	})
 
 	t.Run("unknown_top_level_args_not_echoed", func(t *testing.T) {
@@ -332,6 +334,106 @@ func TestCLIErrorsSanitizedAndUsageCodes(t *testing.T) {
 			require.NotContains(t, stdout+stderr, secret)
 		}
 	})
+}
+
+func TestCLIRetentionTempDataDirDryRunApplyAndFlags(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	dataDir := filepath.Join(base, "data")
+	artDir := filepath.Join(dataDir, "artifacts")
+	backDir := filepath.Join(base, "custom-backups")
+	logDir := filepath.Join(base, "custom-logs")
+	dataSetDir := filepath.Join(base, "custom-datasets")
+	for _, d := range []string{dataDir, artDir, backDir, logDir, filepath.Join(dataSetDir, "objects")} {
+		require.NoError(t, os.MkdirAll(d, 0o700))
+	}
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	old := now.AddDate(0, 0, -60)
+	st, err := store.Open(ctx, filepath.Join(dataDir, "rt.db"))
+	require.NoError(t, err)
+	data := []byte("cli-retention-old-artifact")
+	sum := sha256.Sum256(data)
+	sha := hex.EncodeToString(sum[:])
+	artPath := filepath.Join(artDir, sha)
+	require.NoError(t, os.WriteFile(artPath, data, 0o600))
+	require.NoError(t, st.CreateArtifact(ctx, domain.Artifact{
+		ID: "cli-old-art", RunID: "r", Path: artPath, MediaType: "text/plain",
+		Size: int64(len(data)), SHA256: sha, Provenance: "test",
+		Trust: domain.ArtifactUntrusted, CreatedAt: old,
+	}))
+	backupPath := filepath.Join(backDir, "rt-backup-20260101T000000Z.rtbak")
+	logPath := filepath.Join(logDir, "rtd.jsonl.1")
+	blobName := shaHexCLI([]byte("cli-old-blob"))
+	blobPath := filepath.Join(dataSetDir, "objects", blobName)
+	require.NoError(t, os.WriteFile(backupPath, []byte("old-backup"), 0o600))
+	require.NoError(t, os.WriteFile(logPath, []byte("old-log"), 0o600))
+	require.NoError(t, os.WriteFile(blobPath, []byte("old-blob"), 0o600))
+	for _, p := range []string{backupPath, logPath, blobPath} {
+		require.NoError(t, os.Chtimes(p, old, old))
+	}
+	require.NoError(t, st.Close())
+
+	jsonArgs := []string{
+		"--json", "retention", "--data-dir", dataDir,
+		"--backup-dir", backDir, "--log-dir", logDir, "--dataset-dir", dataSetDir,
+	}
+	code, stdout, stderr := runCLI(jsonArgs, nil, "")
+	require.Equal(t, 0, code, "stderr: %s", stderr)
+	var dry map[string]any
+	require.NoError(t, json.Unmarshal([]byte(stdout), &dry))
+	require.Equal(t, true, dry["ok"])
+	require.Equal(t, "retention", dry["action"])
+	require.Equal(t, true, dry["dry_run"])
+	require.EqualValues(t, 1, dry["artifacts_rows_deleted"])
+	require.EqualValues(t, 1, dry["artifact_files_deleted"])
+	require.EqualValues(t, 1, dry["backups_deleted"])
+	require.EqualValues(t, 1, dry["logs_deleted"])
+	require.EqualValues(t, 1, dry["dataset_blob_files_deleted"])
+	require.NotContains(t, stdout+stderr, base)
+	require.NotContains(t, stdout+stderr, "cli-retention-old-artifact")
+
+	for _, p := range []string{artPath, backupPath, logPath, blobPath} {
+		_, err := os.Stat(p)
+		require.NoError(t, err, "dry-run deleted %s", p)
+	}
+
+	code, stdout, stderr = runCLI([]string{
+		"retention", "--apply", "--json", "--data-dir", dataDir,
+		"--backup-dir", backDir, "--log-dir", logDir, "--dataset-dir", dataSetDir,
+	}, nil, "")
+	require.Equal(t, 0, code, "stderr: %s", stderr)
+	var apply map[string]any
+	require.NoError(t, json.Unmarshal([]byte(stdout), &apply))
+	require.Equal(t, true, apply["ok"])
+	require.Equal(t, false, apply["dry_run"])
+	require.EqualValues(t, 1, apply["artifacts_rows_deleted"])
+	require.NotContains(t, stdout+stderr, base)
+	for _, p := range []string{artPath, backupPath, logPath, blobPath} {
+		_, statErr := os.Stat(p)
+		require.True(t, os.IsNotExist(statErr), "apply left %s", p)
+	}
+
+	st2, err := store.Open(ctx, filepath.Join(dataDir, "rt.db"))
+	require.NoError(t, err)
+	defer st2.Close()
+	_, err = st2.GetArtifact(ctx, "cli-old-art")
+	require.ErrorIs(t, err, store.ErrNotFound)
+	require.NoError(t, st2.VerifyEventChain(ctx))
+	events, err := st2.ListEventsFiltered(ctx, store.EventFilter{Kind: "retention_completed", Limit: 10})
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Contains(t, events[0].PayloadJSON, `"dry_run":false`)
+
+	// Conflicting mode flags and missing data dir are usage errors.
+	code, _, _ = runCLI([]string{"retention", "--data-dir", dataDir, "--dry-run", "--apply"}, nil, "")
+	require.Equal(t, 2, code)
+	code, _, _ = runCLI([]string{"retention"}, nil, "")
+	require.Equal(t, 2, code)
+}
+
+func shaHexCLI(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
 }
 
 func TestCLIInvalidKDFIterationsIsUsageError(t *testing.T) {

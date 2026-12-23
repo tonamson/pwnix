@@ -397,6 +397,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		DistillEnqueuer:    runEngine,
 		AutoVerify:         cveAutoSvc,
 		AutoVerifyEnqueuer: runEngine,
+		RetentionEnqueuer:  runEngine,
 		// rtd enqueues lab_service_stop jobs on the same SQLite queue that rtw
 		// claims from; it never touches dind or lab runners.
 		LabCommander:        runEngine,

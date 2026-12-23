@@ -168,6 +168,9 @@ type Deps struct {
 	// existing store/evidence/coverage/approvals/caps/cleanup/chain services).
 	// Nil fails all impact routes closed with 503.
 	ImpactPlanner *impactplanner.Planner
+	// RetentionEnqueuer queues retention jobs for the U6 retention settings/run
+	// API. Nil fails POST /api/v1/retention/run closed with 503.
+	RetentionEnqueuer RetentionEnqueuer
 }
 
 type Server struct {
@@ -361,6 +364,11 @@ func New(deps Deps) *Server {
 			pr.Put("/rules/{id}", s.updateRateLimitRule)
 			pr.Delete("/rules/{id}", s.deleteRateLimitRule)
 		})
+		pr.Route("/api/v1/settings/retention", func(pr chi.Router) {
+			pr.Get("/", s.getRetentionSettings)
+			pr.Put("/", s.updateRetentionSettings)
+		})
+		pr.Post("/api/v1/retention/run", s.postRetentionRun)
 		pr.Route("/api/v1/settings/cloud", func(pr chi.Router) {
 			pr.Get("/", s.getCloudSettings)
 			pr.Put("/", s.updateCloudSettings)

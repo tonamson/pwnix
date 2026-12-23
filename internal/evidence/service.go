@@ -1253,7 +1253,7 @@ func (s *Service) purgeCaptureArtifact(ctx context.Context, cap domain.EvidenceC
 	if beforeErr != nil && !errors.Is(beforeErr, store.ErrNotFound) {
 		return out, beforeErr
 	}
-	deleted, err := s.Artifacts.DeleteIfUnreferenced(ctx, cap.ArtifactID)
+	deleted, err := s.Artifacts.DeleteIfUnreferencedForEvidencePurge(ctx, cap.ArtifactID, cap.ID)
 	if err != nil {
 		return out, fmt.Errorf("evidence: delete sealed artifact ciphertext: %w", err)
 	}

@@ -167,6 +167,10 @@ services:
       PWNIX_QEMU_RUNNER_IMAGE: "${PWNIX_QEMU_RUNNER_IMAGE:-${RT_QEMU_RUNNER_IMAGE:-pwnix-qemu-runner:local}}"
       PWNIX_QEMU_DATA_VOLUME: "${PWNIX_QEMU_DATA_VOLUME:-${RT_QEMU_DATA_VOLUME:-pwnix-lab-vm-images}}"
       PWNIX_KB_PACKS_DIR: "${PWNIX_KB_PACKS_DIR:-${RT_KB_PACKS_DIR:-}}"
+      PWNIX_RETENTION_TICK_SECONDS: "${PWNIX_RETENTION_TICK_SECONDS:-3600}"
+      PWNIX_DATASET_DIR: "${PWNIX_DATASET_DIR:-/data/datasets}"
+      PWNIX_TRAJECTORY_BLOB_DIR: "${PWNIX_TRAJECTORY_BLOB_DIR:-/data/blobs}"
+      PWNIX_LOG_DIR: "${PWNIX_LOG_DIR:-/data/logs}"
       # Host-side iap_server_replay runs in rtw (not an inner dind container),
       # reaching the isolated lab-iap fixture over the internal lab-v4-iap
       # network; override with the loopback-published endpoint if needed.
