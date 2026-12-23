@@ -106,11 +106,6 @@ if [ -d internal/sandbox ]; then
     | tr -d '"' >> "$TMP_DIR/go_quoted.txt" || true
   if [ -f "$TMP_DIR/go_quoted.txt" ]; then
     sort -u "$TMP_DIR/go_quoted.txt" | awk '
-      function is_known_base_ref(ref, repo, tag) {
-        if (repo == "debian") return (tag ~ /^[a-z]/)
-        if (repo ~ /^(alpine|golang|node|docker|python|ubuntu|gradle|redis|postgres)$/) return (tag ~ /^[0-9]/)
-        return (ref ~ /^(localstack\/localstack|solanalabs\/solana|bitcoin\/bitcoin|webgoat\/webgoat|owasp\/benchmark|vulnerables\/web-dvwa|bkimminich\/juice-shop|jeroenwillemsen\/wrongsecrets):/)
-      }
       {
         ref=$0
         if (ref == "" || ref ~ /^(sha256:|127\.|localhost:|[0-9])/) next
@@ -120,8 +115,8 @@ if [ -d internal/sandbox ]; then
         repo = substr(ref, 1, RSTART-1)
         tag = substr(ref, RSTART+1)
         if (ref ~ /\// || repo ~ /\./) { print ref; next }
-        if (is_known_base_ref(ref, repo, tag)) { print ref; next }
         if (tag ~ /[0-9]/ && tag !~ /^[0-9]+$/) { print ref; next }
+        if (tag ~ /^(latest|bookworm|bullseye|buster|trixie|slim|stable|edge|rolling)(-|$)/) { print ref; next }
       }
     ' | while IFS= read -r ref; do
       if printf '%s\n' "$ref" | grep -Eq '^(pwnix-[a-z0-9-]+|rtguard|rtnet):local$'; then
@@ -139,6 +134,23 @@ fi
 # 4) scripts/*.sh generic external image refs (no repository allowlist).
 if [ -d scripts ]; then
   cat > "$TMP_DIR/docker-args.awk" <<'AWK'
+function is_bool_flag(f) {
+  return f ~ /^(--rm|-d|--detach|-i|--interactive|-t|--tty|--init|--privileged|--read-only|--publish-all|-P|--no-healthcheck|--oom-kill-disable|--sig-proxy|--quiet|-q|--disable-content-trust|--help|--tls|--tlsverify)$/
+}
+function is_val_flag(f) {
+  return f ~ /^(--add-host|--annotation|--attach|-a|--blkio-weight|--blkio-weight-device|--cap-add|--cap-drop|--cgroup-parent|--cgroupns|--cidfile|--cpu-count|--cpu-percent|--cpu-period|--cpu-quota|--cpu-rt-period|--cpu-rt-runtime|--cpu-shares|-c|--cpus|--cpuset-cpus|--cpuset-mems|--device|--device-cgroup-rule|--device-read-bps|--device-read-iops|--device-write-bps|--device-write-iops|--detach-keys|--dns|--dns-option|--dns-search|--domainname|--entrypoint|--env|-e|--env-file|--expose|--gpus|--group-add|--health-cmd|--health-interval|--health-retries|--health-start-interval|--health-start-period|--health-timeout|--hostname|-h|--ip|--ip6|--ipc|--isolation|--kernel-memory|--label|-l|--label-file|--link|--link-local-ip|--log-driver|--log-opt|--mac-address|--memory|-m|--memory-reservation|--memory-swap|--memory-swappiness|--mount|--name|--network|--net|--network-alias|--oom-score-adj|--pid|--pids-limit|--platform|--publish|-p|--pull|--restart|--runtime|--security-opt|--shm-size|--stop-signal|--stop-timeout|--storage-opt|--sysctl|--tmpfs|--ulimit|--user|-u|--userns|--uts|--volume|-v|--volume-driver|--volumes-from|--workdir|-w)$/
+}
+function is_pull_bool(f) {
+  return f ~ /^(-a|--all-tags|-q|--quiet|--disable-content-trust|--help)$/
+}
+function is_pull_val(f) {
+  return f ~ /^(--platform|--auth-config)$/
+}
+function is_combined_bool(t,   i) {
+  if (length(t) < 2 || substr(t,1,1) != "-" || substr(t,1,2) == "--") return 0
+  for (i=2; i<=length(t); i++) if (index("ditPq", substr(t,i,1)) == 0) return 0
+  return 1
+}
 function dequote(t) {
   gsub(/^["'\'']/, "", t)
   gsub(/["'\'']$/, "", t)
@@ -173,76 +185,65 @@ function shell_words(line, words,   i, n, c, q, cur, inw) {
   if (inw) { n++; words[n] = cur }
   return n
 }
-function is_val_flag(f) {
-  return f=="--name" || f=="--network" || f=="--net" || f=="--network-alias" ||
-    f=="--volume" || f=="-v" || f=="--volume-driver" || f=="--volumes-from" ||
-    f=="--entrypoint" || f=="--env" || f=="-e" || f=="--env-file" ||
-    f=="--publish" || f=="-p" || f=="--user" || f=="-u" || f=="--workdir" ||
-    f=="-w" || f=="--mount" || f=="--label" || f=="-l" || f=="--platform" ||
-    f=="--cap-drop" || f=="--cap-add" || f=="--security-opt" || f=="--memory" ||
-    f=="-m" || f=="--cpus" || f=="--pids-limit" || f=="--restart" ||
-    f=="--log-driver" || f=="--log-opt" || f=="--tmpfs" || f=="--add-host" ||
-    f=="--dns" || f=="--hostname" || f=="-h" || f=="--cidfile" || f=="--ipc" ||
-    f=="--pid" || f=="--uts" || f=="--shm-size" || f=="--ulimit" ||
-    f=="--device" || f=="--group-add" || f=="--health-cmd" || f=="--attach" ||
-    f=="-a" || f=="--link" || f=="--expose" || f=="--mac-address" ||
-    f=="--ip" || f=="--ip6" || f=="--pull" || f=="--runtime" || f=="--sysctl" ||
-    f=="--domainname" || f=="--stop-signal" || f=="--stop-timeout" ||
-    f=="--detach-keys" || f=="--storage-opt" || f=="--cgroupns" ||
-    f=="--isolation" || f=="--userns" || f=="--gpus"
-}
 function emit_ref(t) {
   t = dequote(t)
   if (t == "" || t ~ /^\$/ || t ~ /^-/ || t ~ /@[A-Za-z0-9]+\[/) return
-  if (t !~ /[:@\/]/ && t !~ /^(alpine|golang|node|docker|debian|python|ubuntu|redis|postgres|gradle)$/) return
   print t
 }
-function flush(line,   i, n, toks, tok, k, j, t, words) {
+function handle_flags(words, start, n, mode,   j, t, name, eq) {
+  for (j = start; j <= n; j++) {
+    t = dequote(words[j])
+    if (t == "") continue
+    if (t ~ /^\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}$/) continue
+    if (t == "--") {
+      if (j + 1 <= n) emit_ref(words[j + 1])
+      return
+    }
+    if (t ~ /^--image=/) { emit_ref(substr(t, index(t, "=") + 1)); continue }
+    if (t == "--image" && j + 1 <= n) { emit_ref(words[j + 1]); j++; continue }
+    if (t ~ /^-/) {
+      eq = index(t, "=")
+      name = t
+      if (eq > 0) name = substr(t, 1, eq - 1)
+      if (mode == "pull") {
+        if (is_pull_bool(name) || is_pull_val(name)) { if (eq == 0 && is_pull_val(name)) j++; continue }
+        print "[resolve-image-pins] WARN unknown docker pull flag " name > "/dev/stderr"
+        return
+      }
+      if (is_bool_flag(name)) continue
+      if (is_val_flag(name)) { if (eq == 0) j++; continue }
+      if (eq == 0 && is_combined_bool(t)) continue
+      if (eq == 0 && length(t) > 2 && is_val_flag(substr(t,1,2))) continue
+      print "[resolve-image-pins] WARN unknown docker run flag " name > "/dev/stderr"
+      return
+    }
+    if (t ~ /^\$/) return
+    emit_ref(t)
+    return
+  }
+}
+function flush(line,   i, n, tok, k, j, t, words, has_docker) {
   n = shell_words(line, words)
+  has_docker = 0
+  for (i = 1; i <= n; i++) if (dequote(words[i]) == "docker") has_docker = 1
+  if (has_docker) {
+    for (i = 1; i <= n; i++) {
+      tok = dequote(words[i])
+      if (tok ~ /^--image=/) emit_ref(substr(tok, index(tok, "=") + 1))
+      if (tok == "--image" && i + 1 <= n) emit_ref(words[i + 1])
+    }
+  }
   for (i = 1; i <= n; i++) {
     tok = dequote(words[i])
-    if (tok ~ /^--image=/) { emit_ref(substr(tok, index(tok, "=") + 1)); continue }
-    if (tok == "--image" && i + 1 <= n) { emit_ref(words[i + 1]); continue }
     if (tok != "docker") continue
     k = i + 1
     if (k <= n && dequote(words[k]) == "container") k++
     if (k > n) continue
     t = dequote(words[k])
-    if (t == "pull") {
-      for (j = k + 1; j <= n; j++) {
-        if (dequote(words[j]) ~ /^-/) continue
-        emit_ref(words[j])
-        break
-      }
-      continue
-    }
-    if (t == "image" && k + 1 <= n && dequote(words[k + 1]) == "pull") {
-      for (j = k + 2; j <= n; j++) {
-        if (dequote(words[j]) ~ /^-/) continue
-        emit_ref(words[j])
-        break
-      }
-      continue
-    }
+    if (t == "pull") { handle_flags(words, k + 1, n, "pull"); continue }
+    if (t == "image" && k + 1 <= n && dequote(words[k + 1]) == "pull") { handle_flags(words, k + 2, n, "pull"); continue }
     if (t != "run" && t != "create") continue
-    for (j = k + 1; j <= n; j++) {
-      t = dequote(words[j])
-      if (t == "") continue
-      if (t ~ /^\$\{[A-Za-z_][A-Za-z0-9_]*\[@\]\}$/) continue
-      if (t ~ /^--image=/) { emit_ref(substr(t, index(t, "=") + 1)); continue }
-      if (t == "--image" && j + 1 <= n) { emit_ref(words[j + 1]); j++; continue }
-      if (t == "--") {
-        if (j + 1 <= n) emit_ref(words[j + 1])
-        break
-      }
-      if (t ~ /^-/) {
-        if (t !~ /=/ && is_val_flag(t)) j++
-        continue
-      }
-      if (t ~ /^\$/) break
-      emit_ref(t)
-      break
-    }
+    handle_flags(words, k + 1, n, "run")
   }
 }
 {
@@ -263,9 +264,6 @@ AWK
     [ -f "$sh" ] || continue
     grep -v '^[[:space:]]*#' "$sh" \
       | grep -oE '[A-Za-z0-9][A-Za-z0-9._/-]*(:[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}' \
-      >> "$EXTERNAL_LIST" || true
-    grep -v '^[[:space:]]*#' "$sh" \
-      | grep -oE '(mcr\.microsoft\.com|ghcr\.io|gcr\.io|docker\.io|public\.ecr\.aws|quay\.io|registry\.k8s\.io)/[A-Za-z0-9._/-]+(:[A-Za-z0-9._-]+)?(@sha256:[0-9a-f]{64})?|(alpine|golang|node|docker|debian|python|ubuntu|redis|postgres|gradle)(:[A-Za-z0-9._-]+|@sha256:[0-9a-f]{64})(@sha256:[0-9a-f]{64})?' \
       >> "$EXTERNAL_LIST" || true
     awk -f "$TMP_DIR/docker-args.awk" "$sh" >> "$TMP_DIR/script_docker_args.txt" || true
     sort -u "$TMP_DIR/script_docker_args.txt" | while IFS= read -r ref; do

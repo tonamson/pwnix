@@ -1577,6 +1577,20 @@ func isShellArrayExpansion(tok string) bool {
 	return strings.Contains(inner, "[@]") || strings.Contains(inner, "[*]")
 }
 
+func shellVarSelfReferences(name, val string) bool {
+	for _, prefix := range []string{"${" + name + "}", "${" + name + ":", "${" + name + ":-", "$" + name} {
+		idx := strings.Index(val, prefix)
+		if idx < 0 {
+			continue
+		}
+		end := idx + len(prefix)
+		if end >= len(val) || !isShellIdentChar(val[end]) {
+			return true
+		}
+	}
+	return false
+}
+
 func resolveShellValue(raw string, vars map[string]string, depth int) (string, bool) {
 	if depth > 16 {
 		return "", false
@@ -1651,6 +1665,9 @@ func resolveShellValue(raw string, vars map[string]string, depth int) (string, b
 			resolved := ""
 			ok := false
 			if v, exists := vars[varName]; exists {
+				if shellVarSelfReferences(varName, v) {
+					return "", false
+				}
 				resolved, ok = resolveShellValue(v, vars, depth+1)
 			}
 			if (!ok || resolved == "") && hasDef {
@@ -1673,6 +1690,9 @@ func resolveShellValue(raw string, vars map[string]string, depth int) (string, b
 			if !exists {
 				return "", false
 			}
+			if shellVarSelfReferences(name, v) {
+				return "", false
+			}
 			resolved, ok := resolveShellValue(v, vars, depth+1)
 			if !ok {
 				return "", false
@@ -1686,41 +1706,198 @@ func resolveShellValue(raw string, vars map[string]string, depth int) (string, b
 	return out.String(), true
 }
 
-var dockerRunValueFlags = map[string]bool{
-	"--name": true, "--network": true, "--net": true, "--network-alias": true,
-	"--volume": true, "-v": true, "--volume-driver": true, "--volumes-from": true,
-	"--entrypoint": true, "--env": true, "-e": true, "--env-file": true,
-	"--publish": true, "-p": true, "--publish-all": false, "-P": false,
-	"--user": true, "-u": true, "--workdir": true, "-w": true, "--mount": true,
-	"--label": true, "-l": true, "--platform": true, "--cap-drop": true,
-	"--cap-add": true, "--security-opt": true, "--memory": true, "-m": true,
-	"--cpus": true, "--pids-limit": true, "--restart": true, "--log-driver": true,
-	"--log-opt": true, "--tmpfs": true, "--add-host": true, "--dns": true,
-	"--hostname": true, "-h": true, "--cidfile": true, "--ipc": true, "--pid": true,
-	"--uts": true, "--shm-size": true, "--ulimit": true, "--device": true,
-	"--group-add": true, "--health-cmd": true, "--health-interval": true,
-	"--health-timeout": true, "--health-retries": true, "--attach": true, "-a": true,
-	"--link": true, "--expose": true, "--mac-address": true, "--ip": true,
-	"--ip6": true, "--pull": true, "--runtime": true, "--sysctl": true,
-	"--domainname": true, "--stop-signal": true, "--stop-timeout": true,
-	"--detach-keys": true, "--storage-opt": true, "--cgroupns": true,
-	"--isolation": true, "--userns": true, "--gpus": true,
+var dockerBoolFlags = map[string]bool{
+	"--rm": true, "-d": true, "--detach": true, "-i": true, "--interactive": true,
+	"-t": true, "--tty": true, "--init": true, "--privileged": true,
+	"--read-only": true, "--publish-all": true, "-P": true, "--no-healthcheck": true,
+	"--oom-kill-disable": true, "--sig-proxy": true, "--quiet": true, "-q": true,
+	"--disable-content-trust": true, "--help": true, "--tls": true, "--tlsverify": true,
 }
 
-func shellDirectImageRef(raw string) bool {
-	ref := strings.TrimSpace(raw)
-	if ref == "" || strings.HasPrefix(ref, "-") || strings.ContainsAny(ref, " \t\r\n") {
+var dockerValueFlags = map[string]bool{
+	"--add-host": true, "--annotation": true, "--attach": true, "-a": true,
+	"--blkio-weight": true, "--blkio-weight-device": true, "--cap-add": true,
+	"--cap-drop": true, "--cgroup-parent": true, "--cgroupns": true,
+	"--cidfile": true, "--cpu-count": true, "--cpu-percent": true,
+	"--cpu-period": true, "--cpu-quota": true, "--cpu-rt-period": true,
+	"--cpu-rt-runtime": true, "--cpu-shares": true, "-c": true, "--cpus": true,
+	"--cpuset-cpus": true, "--cpuset-mems": true, "--device": true,
+	"--device-cgroup-rule": true, "--device-read-bps": true,
+	"--device-read-iops": true, "--device-write-bps": true,
+	"--device-write-iops": true, "--detach-keys": true, "--dns": true,
+	"--dns-option": true, "--dns-search": true, "--domainname": true,
+	"--entrypoint": true, "--env": true, "-e": true, "--env-file": true,
+	"--expose": true, "--gpus": true, "--group-add": true, "--health-cmd": true,
+	"--health-interval": true, "--health-retries": true,
+	"--health-start-interval": true, "--health-start-period": true,
+	"--health-timeout": true, "--hostname": true, "-h": true, "--ip": true,
+	"--ip6": true, "--ipc": true, "--isolation": true, "--kernel-memory": true,
+	"--label": true, "-l": true, "--label-file": true, "--link": true,
+	"--link-local-ip": true, "--log-driver": true, "--log-opt": true,
+	"--mac-address": true, "--memory": true, "-m": true,
+	"--memory-reservation": true, "--memory-swap": true,
+	"--memory-swappiness": true, "--mount": true, "--name": true,
+	"--network": true, "--net": true, "--network-alias": true,
+	"--oom-score-adj": true, "--pid": true, "--pids-limit": true,
+	"--platform": true, "--publish": true, "-p": true, "--pull": true,
+	"--restart": true, "--runtime": true, "--security-opt": true,
+	"--shm-size": true, "--stop-signal": true, "--stop-timeout": true,
+	"--storage-opt": true, "--sysctl": true, "--tmpfs": true, "--ulimit": true,
+	"--user": true, "-u": true, "--userns": true, "--uts": true,
+	"--volume": true, "-v": true, "--volume-driver": true, "--volumes-from": true,
+	"--workdir": true, "-w": true,
+}
+
+var dockerPullBoolFlags = map[string]bool{
+	"-a": true, "--all-tags": true, "-q": true, "--quiet": true,
+	"--disable-content-trust": true, "--help": true,
+}
+
+var dockerPullValueFlags = map[string]bool{
+	"--platform": true, "--auth-config": true,
+}
+
+func splitDockerFlag(tok string) (name, inline string, hasInline bool) {
+	if idx := strings.Index(tok, "="); idx > 0 {
+		return tok[:idx], tok[idx+1:], true
+	}
+	return tok, "", false
+}
+
+func isCombinedDockerBool(tok string) bool {
+	if len(tok) < 2 || tok[0] != '-' || tok[1] == '-' {
 		return false
 	}
-	if strings.Contains(ref, "@") || strings.Contains(ref, ":") || strings.Contains(ref, "/") {
-		return true
-	}
-	for _, base := range []string{"alpine", "golang", "node", "docker", "debian", "python", "ubuntu", "redis", "postgres", "gradle"} {
-		if ref == base {
-			return true
+	for i := 1; i < len(tok); i++ {
+		switch tok[i] {
+		case 'd', 'i', 't', 'P', 'q':
+		default:
+			return false
 		}
 	}
-	return false
+	return true
+}
+
+func (c *checker) unknownDockerFlag(rel string, line int, tok, cmd string) {
+	c.add(rel, line, tok, fmt.Sprintf("unknown Docker flag %s in docker %s; cannot verify image argument safely (fail closed)", tok, cmd))
+}
+
+func (c *checker) scanDockerRunLike(rel string, line int, words []string, start int, vars map[string]string, cmd string) {
+	imageFromFlag := false
+	seenHelp := false
+	for j := start; j < len(words); j++ {
+		tok := words[j]
+		if tok == "" {
+			continue
+		}
+		if isShellArrayExpansion(tok) {
+			continue
+		}
+		if tok == "--" {
+			if imageFromFlag {
+				return
+			}
+			if j+1 < len(words) {
+				c.validateScriptImageToken(rel, line, words[j+1], vars, "script image")
+			}
+			return
+		}
+		if strings.HasPrefix(tok, "--") {
+			name, inline, hasInline := splitDockerFlag(tok)
+			if name == "--image" {
+				imageFromFlag = true
+				if hasInline {
+					c.validateScriptImageToken(rel, line, inline, vars, "script image")
+				} else if j+1 < len(words) {
+					j++
+					c.validateScriptImageToken(rel, line, words[j], vars, "script image")
+				} else {
+					c.add(rel, line, tok, "Docker flag --image requires a value")
+				}
+				continue
+			}
+			if name == "--help" {
+				seenHelp = true
+				continue
+			}
+			if dockerBoolFlags[name] {
+				continue
+			}
+			if dockerValueFlags[name] {
+				if !hasInline {
+					if j+1 >= len(words) {
+						c.add(rel, line, name, fmt.Sprintf("Docker flag %s in docker %s requires a value", name, cmd))
+						return
+					}
+					j++
+				}
+				continue
+			}
+			c.unknownDockerFlag(rel, line, tok, cmd)
+			return
+		}
+		if strings.HasPrefix(tok, "-") && tok != "-" {
+			if dockerBoolFlags[tok] {
+				continue
+			}
+			if dockerValueFlags[tok] {
+				if j+1 >= len(words) {
+					c.add(rel, line, tok, fmt.Sprintf("Docker flag %s in docker %s requires a value", tok, cmd))
+					return
+				}
+				j++
+				continue
+			}
+			if len(tok) > 2 && dockerValueFlags[tok[:2]] {
+				continue
+			}
+			if isCombinedDockerBool(tok) {
+				continue
+			}
+			c.unknownDockerFlag(rel, line, tok, cmd)
+			return
+		}
+		if imageFromFlag {
+			return
+		}
+		c.validateScriptImageToken(rel, line, tok, vars, "script image")
+		return
+	}
+	if !imageFromFlag && !seenHelp {
+		c.add(rel, line, "docker "+cmd, fmt.Sprintf("docker %s has no discoverable image argument (fail closed)", cmd))
+	}
+}
+
+func (c *checker) scanDockerPull(rel string, line int, words []string, start int, vars map[string]string) {
+	for j := start; j < len(words); j++ {
+		tok := words[j]
+		if tok == "" {
+			continue
+		}
+		if tok == "--" {
+			if j+1 < len(words) {
+				c.validateScriptImageToken(rel, line, words[j+1], vars, "script image")
+			}
+			return
+		}
+		if strings.HasPrefix(tok, "-") {
+			name, _, hasInline := splitDockerFlag(tok)
+			if dockerPullBoolFlags[name] {
+				continue
+			}
+			if dockerPullValueFlags[name] {
+				if !hasInline && j+1 < len(words) {
+					j++
+				}
+				continue
+			}
+			c.unknownDockerFlag(rel, line, tok, "pull")
+			return
+		}
+		c.validateScriptImageToken(rel, line, tok, vars, "script image")
+		return
+	}
+	c.add(rel, line, "docker pull", "docker pull has no discoverable image argument (fail closed)")
 }
 
 func (c *checker) validateScriptImageToken(rel string, line int, tok string, vars map[string]string, context string) {
@@ -1748,7 +1925,7 @@ func (c *checker) validateScriptImageToken(rel string, line int, tok string, var
 	if c.isDocumentedSkipRef(ref) {
 		return
 	}
-	if !shellDirectImageRef(ref) {
+	if strings.HasPrefix(ref, "-") {
 		return
 	}
 	name, _, _, okDigest := parseImageRef(ref)
@@ -1811,11 +1988,18 @@ func (c *checker) scanScripts() error {
 				continue
 			}
 			words := splitShellWords(ll.text)
+			hasDocker := false
+			for _, w := range words {
+				if w == "docker" {
+					hasDocker = true
+					break
+				}
+			}
 			for wi, tok := range words {
 				if strings.HasPrefix(tok, "--image=") {
 					c.validateScriptImageToken(rel, ll.line, tok[len("--image="):], vars, "script image")
 				}
-				if tok == "--image" && wi+1 < len(words) {
+				if hasDocker && tok == "--image" && wi+1 < len(words) {
 					c.validateScriptImageToken(rel, ll.line, words[wi+1], vars, "script image")
 				}
 			}
@@ -1832,57 +2016,15 @@ func (c *checker) scanScripts() error {
 				}
 				switch words[j] {
 				case "run", "create":
-					for k := j + 1; k < len(words); k++ {
-						tok := words[k]
-						if tok == "" || isShellArrayExpansion(tok) {
-							continue
-						}
-						if strings.HasPrefix(tok, "--image=") {
-							c.validateScriptImageToken(rel, ll.line, tok[len("--image="):], vars, "script image")
-							continue
-						}
-						if tok == "--image" && k+1 < len(words) {
-							c.validateScriptImageToken(rel, ll.line, words[k+1], vars, "script image")
-							k++
-							continue
-						}
-						if tok == "--" {
-							if k+1 < len(words) {
-								c.validateScriptImageToken(rel, ll.line, words[k+1], vars, "script image")
-							}
-							break
-						}
-						if strings.HasPrefix(tok, "-") {
-							if !strings.Contains(tok, "=") && dockerRunValueFlags[tok] {
-								k++
-							}
-							continue
-						}
-						c.validateScriptImageToken(rel, ll.line, tok, vars, "script image")
-						break
-					}
+					c.scanDockerRunLike(rel, ll.line, words, j+1, vars, words[j])
+					i = len(words)
 				case "pull":
-					for k := j + 1; k < len(words); k++ {
-						tok := words[k]
-						if strings.HasPrefix(tok, "-") {
-							if !strings.Contains(tok, "=") && dockerRunValueFlags[tok] {
-								k++
-							}
-							continue
-						}
-						c.validateScriptImageToken(rel, ll.line, tok, vars, "script image")
-						break
-					}
+					c.scanDockerPull(rel, ll.line, words, j+1, vars)
+					i = len(words)
 				case "image":
 					if j+1 < len(words) && words[j+1] == "pull" {
-						for k := j + 2; k < len(words); k++ {
-							tok := words[k]
-							if strings.HasPrefix(tok, "-") {
-								continue
-							}
-							c.validateScriptImageToken(rel, ll.line, tok, vars, "script image")
-							break
-						}
+						c.scanDockerPull(rel, ll.line, words, j+2, vars)
+						i = len(words)
 					}
 				}
 			}

@@ -577,6 +577,98 @@ func TestCheckImagePinsScriptsGenericImageRefs(t *testing.T) {
 		}
 		require.True(t, found, "expected shell variable-resolved ubuntu:24.04 violation, got %s", formatViolations(vs))
 	})
+
+	t.Run("bare busybox image name violation", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"scripts/probe.sh": "docker run --rm busybox true\n",
+		})
+		vs, err := checkImagePinsWithManifest(root, PinManifest{})
+		require.NoError(t, err)
+		found := false
+		for _, v := range vs {
+			if strings.Contains(v.Reason, "script image reference busybox is not digest-pinned") {
+				found = true
+			}
+		}
+		require.True(t, found, "expected bare busybox violation, got %s", formatViolations(vs))
+	})
+
+	t.Run("value-taking flags skipped including health-start-period", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"scripts/probe.sh": "docker run --rm --health-start-period 5s --health-cmd \"check\" ubuntu:24.04 true\n",
+		})
+		vs, err := checkImagePinsWithManifest(root, PinManifest{})
+		require.NoError(t, err)
+		foundUbuntu := false
+		for _, v := range vs {
+			if strings.Contains(v.Reason, "script image reference ubuntu:24.04 is not digest-pinned") {
+				foundUbuntu = true
+			}
+			require.NotContains(t, v.Ref, "5s", "value flag must not be treated as image")
+			require.NotContains(t, v.Ref, "check", "value flag must not be treated as image")
+		}
+		require.True(t, foundUbuntu, "expected ubuntu:24.04 after --health-start-period 5s, got %s", formatViolations(vs))
+	})
+
+	t.Run("flag=value and boolean forms", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"scripts/probe.sh": "docker run --rm=true --health-start-period=5s ubuntu:24.04 true\n",
+		})
+		vs, err := checkImagePinsWithManifest(root, PinManifest{})
+		require.NoError(t, err)
+		found := false
+		for _, v := range vs {
+			if strings.Contains(v.Reason, "script image reference ubuntu:24.04 is not digest-pinned") {
+				found = true
+			}
+		}
+		require.True(t, found, "expected ubuntu:24.04 with --flag=value forms, got %s", formatViolations(vs))
+	})
+
+	t.Run("docker pull and create bare names fail", func(t *testing.T) {
+		for _, line := range []string{"docker pull busybox\n", "docker create --name x ubuntu true\n"} {
+			root := writeFixtureFiles(t, map[string]string{"scripts/probe.sh": line})
+			vs, err := checkImagePinsWithManifest(root, PinManifest{})
+			require.NoError(t, err)
+			found := false
+			for _, v := range vs {
+				if strings.Contains(v.Reason, "is not digest-pinned") && strings.Contains(v.Reason, "script image reference") {
+					found = true
+				}
+			}
+			require.True(t, found, "expected bare image violation for %q, got %s", line, formatViolations(vs))
+		}
+	})
+
+	t.Run("variable indirection through value flag", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"scripts/probe.sh": "IMG=busybox\ndocker run --rm --health-start-period 5s \"$IMG\" true\n",
+		})
+		vs, err := checkImagePinsWithManifest(root, PinManifest{})
+		require.NoError(t, err)
+		found := false
+		for _, v := range vs {
+			if strings.Contains(v.Reason, "script image reference busybox is not digest-pinned") {
+				found = true
+			}
+		}
+		require.True(t, found, "expected variable-indirected busybox violation, got %s", formatViolations(vs))
+	})
+
+	t.Run("unknown docker flag fails closed", func(t *testing.T) {
+		root := writeFixtureFiles(t, map[string]string{
+			"scripts/probe.sh": "docker run --rm --definitely-unknown-flag value busybox true\n",
+		})
+		vs, err := checkImagePinsWithManifest(root, PinManifest{})
+		require.NoError(t, err)
+		found := false
+		for _, v := range vs {
+			if strings.Contains(v.Reason, "unknown Docker flag --definitely-unknown-flag") {
+				found = true
+			}
+		}
+		require.True(t, found, "expected fail-closed unknown flag violation, got %s", formatViolations(vs))
+	})
 }
 
 func TestCheckImagePinsEmbeddedImageConstants(t *testing.T) {
