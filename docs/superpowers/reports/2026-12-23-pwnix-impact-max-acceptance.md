@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-23 (UTC)
 **Task:** A8 — API/UI/observability/docs/acceptance + U6/PH handoff
-**Branch:** `task/a8-impact-api-ui` (base `main@a416f91` with A1–A7, H1/H2/H4/H5/H6/H7/H8, U8 9/9, U5 13/13, P2; H3 rebase runs separately and was not touched)
+**Branch:** `task/a8-impact-api-ui` rebased onto `main@3565062` (includes A1–A7, H1/H2/H3/H4/H5/H6/H7/H8/H9, U8 9/9, U5 13/13, P2)
 **Scope:** Authorized engagement/lab harness only. No migration, duplicate approval route/table, ARTEX code/deps, or roadmap count inflation. Cross-engagement/cross-ownership access is denied generically; candidate impact is never counted as verified.
 
 ## Delivered
@@ -30,25 +30,32 @@
 - **Repeated-stop audit blocker fixed:** terminal cleanup-complete suppression now includes `CampaignStatusStopped`, so repeated stop on an already-stopped campaign is a 200 idempotent no-op with no duplicate `impact_campaign_stopped` audit event; regression test asserts one event/status across repeated stops.
 - **Phase-kind edge fixed:** planner action registry validation and action-approval validation reject `approval_kind=phase` (reserved for campaign-start step-up), with regression tests ensuring no approval is created for a phase-kind action.
 
+## Rebase onto current main (`3565062`)
+
+`git rebase main` cleanly replayed the A8 commits onto `3565062` with zero conflicts, preserving H3 (`a1bacfc`/`847a297`), H9 (`631f660`/`3565062`) and all A8 fixes/tests. The embedded IAP context tar (`internal/sandbox/iapbuild/context.tar.gz`) is byte-equal to main (`sha256 1efd6b7f159019e71da10c53730af0c18a883f64f56d1449fb6d31d904129b96`, 216 entries); no context refresh was needed.
+
 ## Verification (actual results)
 
-All final gates below were rerun after the Round 2 review-fix follow-up on the same worktree, under the shared Docker lock (`/Volumes/Code/Opensource/rt-research/.superpowers/sdd/supervisor/docker_lock.sh`). `docker compose --profile dev run --rm gotool ...` remains unavailable in this environment because Docker address pools are exhausted (`failed to create network ... all predefined address pools have been fully subnetted`); all Go gates therefore used the permitted locked fallback `docker run --network none --rm -v <worktree>:/src -v /Users/tonamson/go/pkg/mod:/go/pkg/mod -v <go-build-cache>:/tmp/go-build -w /src -e CGO_ENABLED=0 -e GOCACHE=/tmp/go-build rt-research-gotool:latest`. No host Go/Node was used for final gates.
+All final gates below were rerun after rebasing `task/a8-impact-api-ui` onto `main@3565062`, under the shared Docker lock (`/Volumes/Code/Opensource/rt-research/.superpowers/sdd/supervisor/docker_lock.sh`). `docker compose --profile dev run --rm gotool ...` remains unavailable in this environment because Docker address pools are exhausted (`failed to create network ... all predefined address pools have been fully subnetted`); all Go gates therefore used the permitted locked fallback `docker run --network none --rm -v <worktree>:/src -v /Users/tonamson/go/pkg/mod:/go/pkg/mod -v <go-build-cache>:/tmp/go-build -w /src -e CGO_ENABLED=0 -e GOCACHE=/tmp/go-build rt-research-gotool:latest`. No host Go/Node was used for final gates.
 
 ### Go gates (locked Docker fallback)
 
-- Targeted: `go test ./internal/api ./internal/impactplanner ./internal/impactmax -run 'TestImpact|TestAutonomous|TestPlanner' -count=1` -> PASS:
-  - `ok pwnix/internal/api 4.978s`
-  - `ok pwnix/internal/impactplanner 10.327s`
-  - `ok pwnix/internal/impactmax 0.935s`
-- Packages: `go test ./internal/api ./internal/impactplanner ./internal/impactmax ./internal/store ./internal/verify ./cmd/pwnixd -count=1` -> PASS:
-  - `ok pwnix/internal/api 84.788s` (includes exhaustive operator-only route audit, concurrency tests and new budget/stop regressions)
-  - `ok pwnix/internal/impactplanner 34.696s`
-  - `ok pwnix/internal/impactmax 8.401s`
-  - `ok pwnix/internal/store 56.827s`
-  - `ok pwnix/internal/verify 5.240s`
-  - `ok pwnix/cmd/pwnixd 5.715s`
 - Build/vet/gofmt: `go build ./... && go vet ./... && test -z "$(gofmt -l .)"` -> PASS (no output, exit 0).
-- Full Go gate: `go test -p 1 ./... -count=1 -timeout 30m` -> PASS, exit 0: **94 `ok` packages + 5 `[no test files]` packages** (`pwnix/cmd/pwnix-argv-runner`, `pwnix/docker/crypto-lab-target`, `pwnix/docker/lab-xenforo`, `pwnix/internal/kbtools`, `pwnix/internal/operatorsurface`), **0 failures**. Key packages include `ok pwnix/internal/api 135.618s`, `ok pwnix/internal/impactplanner 34.395s`, `ok pwnix/internal/impactmax 6.898s`, `ok pwnix/internal/store 66.428s`, `ok pwnix/internal/verify 3.482s`, `ok pwnix/cmd/pwnixd 4.918s`.
+- Targeted: `go test ./internal/api ./internal/impactplanner ./internal/impactmax -run 'TestImpact|TestAutonomous|TestPlanner|TestActionApproval' -count=1` -> PASS:
+  - `ok pwnix/internal/api 4.998s`
+  - `ok pwnix/internal/impactplanner 10.230s`
+  - `ok pwnix/internal/impactmax 0.677s`
+- Packages: `go test -p 1 -count=1 ./internal/api ./internal/impactplanner ./internal/impactmax ./internal/store ./internal/verify ./cmd/pwnixd ./internal/engine ./internal/agents` -> PASS:
+  - `ok pwnix/internal/api 80.289s`
+  - `ok pwnix/internal/impactplanner 29.556s`
+  - `ok pwnix/internal/impactmax 4.688s`
+  - `ok pwnix/internal/store 50.122s`
+  - `ok pwnix/internal/verify 2.690s`
+  - `ok pwnix/cmd/pwnixd 2.932s`
+  - `ok pwnix/internal/engine 156.801s` (includes H3/H9/H7 engine coverage with A8 wiring)
+  - `ok pwnix/internal/agents 0.400s`
+- IAP: `go test ./internal/sandbox -run '^TestIAP' -count=1` -> PASS: `ok pwnix/internal/sandbox 1.942s`.
+- Full Go gate: `go test -p 1 ./... -count=1 -timeout 30m` -> PASS, exit 0: **94 `ok` packages + 6 `[no test files]` packages** (`pwnix/cmd/pwnix-argv-runner`, `pwnix/docker/crypto-lab-target`, `pwnix/docker/lab-xenforo`, `pwnix/internal/kbtools`, `pwnix/internal/operatorsurface`, `pwnix/internal/toolctx`), **0 failures**. Key packages include `ok pwnix/internal/api 76.057s`, `ok pwnix/internal/impactplanner 29.964s`, `ok pwnix/internal/impactmax 4.553s`, `ok pwnix/internal/engine 147.209s`, `ok pwnix/internal/agents 0.505s`, `ok pwnix/internal/store 58.140s`, `ok pwnix/internal/verify 3.036s`, `ok pwnix/cmd/pwnixd 3.336s`.
 
 ### Web gates (locked Docker `node:24-alpine` + Linux node_modules volume)
 
@@ -61,7 +68,7 @@ All final gates below were rerun after the Round 2 review-fix follow-up on the s
 
 ### Playwright (locked Docker pinned browser image)
 
-`./node_modules/.bin/playwright test tests/browser/impact.spec.mjs` inside `mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199` with `PLAYWRIGHT_BROWSERS_PATH=/ms-playwright`, `--network none`, static `web/out` served by the spec -> PASS: **4 passed (3.1s), 0 failed**:
+`./node_modules/.bin/playwright test tests/browser/impact.spec.mjs` inside `mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199` with `PLAYWRIGHT_BROWSERS_PATH=/ms-playwright`, `--network none`, static `web/out` served by the spec -> PASS: **4 passed (3.9s), 0 failed**:
 1. EN goal selection + phase step-up retry + pending action approval panel/Approvals link/prefilled retry with restored normalized budget + scorecard/iterations refs + stop/cleanup.
 2. Action-approval reload restores original 1/1 budget draft/config and retry sends the persisted bounds.
 3. Terminal completed campaign disables Stop and sends no stop request.
@@ -69,10 +76,12 @@ All final gates below were rerun after the Round 2 review-fix follow-up on the s
 
 ### Cleanup/context checks
 
+- Rebase: `git rebase main` cleanly replayed all three A8 commits onto `main@3565062` with **zero conflicts**; H3/H9/H7 and A8 changes are preserved as a union. No commit was amended, pushed or merged.
+- Embedded IAP context tar (`internal/sandbox/iapbuild/context.tar.gz`) is byte-equal to main (`sha256 1efd6b7f159019e71da10c53730af0c18a883f64f56d1449fb6d31d904129b96`, 216 entries); no context-tar refresh was needed and the IAP test passed.
 - Cleanup: removed `web/out`, `web/.next`, `web/tsconfig.tsbuildinfo`, `web/test-results`, temporary empty `web/node_modules` mountpoint and restored `web/tsconfig.json`/`web/next-env.d.ts`.
-- Embedded IAP context tar (`internal/sandbox/iapbuild/context.tar.gz`) was not changed; no context-tar refresh or IAP rerun was required. No migration added (latest applied `00030_v2_notifications_chains.sql`; next free `00031`). No ARTEX/dependency, duplicate approval route/table or roadmap count changes were made.
+- No migration added (latest applied `00030_v2_notifications_chains.sql`; next free `00031`). No ARTEX/dependency, duplicate approval route/table or roadmap count changes were made.
 - `git diff --check` -> PASS, exit 0 (no output).
-- `git status --porcelain` after the follow-up commit -> clean (empty output).
+- `git status --porcelain` after the follow-up rebase/report commit -> clean (empty output).
 
 ## Honest skips / limitations
 
