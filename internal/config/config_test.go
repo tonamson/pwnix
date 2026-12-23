@@ -206,6 +206,43 @@ func TestLoadCVEWatchTickSecondsFromEnv(t *testing.T) {
 	require.Contains(t, err.Error(), "PWNIX_CVE_WATCH_TICK_SECONDS")
 }
 
+func TestLoadRetentionTickSecondsFromEnv(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+	t.Setenv("PWNIX_CURATOR_TICK_SECONDS", "")
+	t.Setenv("PWNIX_CVE_WATCH_TICK_SECONDS", "")
+
+	t.Setenv("PWNIX_RETENTION_TICK_SECONDS", "")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Equal(t, time.Hour, cfg.RetentionTickInterval)
+
+	t.Setenv("PWNIX_RETENTION_TICK_SECONDS", "45")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, 45*time.Second, cfg.RetentionTickInterval)
+
+	t.Setenv("PWNIX_RETENTION_TICK_SECONDS", "0")
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Zero(t, cfg.RetentionTickInterval)
+
+	t.Setenv("PWNIX_RETENTION_TICK_SECONDS", "-1")
+	_, err = Load()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "PWNIX_RETENTION_TICK_SECONDS")
+
+	t.Setenv("PWNIX_RETENTION_TICK_SECONDS", "abc")
+	_, err = Load()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "PWNIX_RETENTION_TICK_SECONDS")
+
+	t.Setenv("PWNIX_RETENTION_TICK_SECONDS", "9223372036854775807")
+	_, err = Load()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "PWNIX_RETENTION_TICK_SECONDS")
+}
+
 func TestLoadAllowInsecureLabEndpointsFromEnv(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))

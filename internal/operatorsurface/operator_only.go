@@ -166,6 +166,9 @@ var operatorOnlyMatrix = []OperatorOnlySurface{
 	// --- operator settings --------------------------------------------------
 	{Action: "get_rate_limit_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads rate-limit settings", Method: "GET", Path: "/api/v1/settings/rate-limits"},
 	{Action: "update_rate_limit_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates rate-limit settings", Method: "PUT", Path: "/api/v1/settings/rate-limits"},
+	{Action: "get_retention_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads retention policy and last run summary", Method: "GET", Path: "/api/v1/settings/retention"},
+	{Action: "update_retention_settings", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates retention policy", Method: "PUT", Path: "/api/v1/settings/retention"},
+	{Action: "run_retention", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator requests a retention dry-run or apply job", Method: "POST", Path: "/api/v1/retention/run"},
 	{Action: "get_effective_l3_rate", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator reads effective L3 rate settings", Method: "GET", Path: "/api/v1/settings/rate-limits/effective-l3"},
 	{Action: "list_rate_limit_rules", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator lists rate-limit rules", Method: "GET", Path: "/api/v1/settings/rate-limits/rules"},
 	{Action: "create_rate_limit_rule", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator creates a rate-limit rule", Method: "POST", Path: "/api/v1/settings/rate-limits/rules"},

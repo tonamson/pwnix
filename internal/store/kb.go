@@ -364,35 +364,12 @@ type txQueryer interface {
 }
 
 // kbArtifactReferencedTx reports whether an artifact ID is still referenced by
-// any remaining KB row or by an external run/case/graph table. JSON columns are
-// scanned only when json_valid() succeeds so malformed legacy JSON is treated
-// as no reference rather than aborting deletion.
+// any remaining KB row or any table/column in the complete retention
+// artifact-reference registry. JSON columns are scanned only when
+// json_valid() succeeds so malformed legacy JSON is treated as no reference
+// rather than aborting deletion.
 func kbArtifactReferencedTx(ctx context.Context, tx txQueryer, artifactID string) (bool, error) {
-	var referenced int
-	err := tx.QueryRowContext(ctx, `
-		SELECT
-			EXISTS(SELECT 1 FROM kb_sources WHERE artifact_id=?)
-			OR EXISTS(SELECT 1 FROM kb_writeups WHERE artifact_id=?)
-			OR EXISTS(SELECT 1 FROM kb_pocs WHERE artifact_id=?)
-			OR EXISTS(SELECT 1 FROM tool_invocations WHERE stdout_artifact_id=? OR stderr_artifact_id=?)
-			OR EXISTS(SELECT 1 FROM graph_snapshots WHERE artifact_id=?)
-			OR EXISTS(
-				SELECT 1 FROM case_items ci
-				WHERE CASE WHEN json_valid(ci.artifact_refs_json)
-					THEN EXISTS (SELECT 1 FROM json_tree(ci.artifact_refs_json) jt WHERE jt.type='text' AND jt.value=?)
-					ELSE 0 END
-			)
-			OR EXISTS(
-				SELECT 1 FROM tool_invocations ti
-				WHERE CASE WHEN json_valid(ti.args_json)
-					THEN EXISTS (SELECT 1 FROM json_tree(ti.args_json) jt WHERE jt.type='text' AND jt.value=?)
-					ELSE 0 END
-			)`,
-		artifactID, artifactID, artifactID, artifactID, artifactID, artifactID, artifactID, artifactID).Scan(&referenced)
-	if err != nil {
-		return false, err
-	}
-	return referenced != 0, nil
+	return artifactReferencedTx(ctx, tx, artifactID)
 }
 
 func kbArtifactIDsTx(ctx context.Context, tx txQueryer, cveID string) ([]string, error) {

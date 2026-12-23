@@ -68,6 +68,7 @@ import (
 	"pwnix/internal/report"
 	"pwnix/internal/research"
 	"pwnix/internal/researchtools"
+	"pwnix/internal/retention"
 	"pwnix/internal/rtguard"
 	"pwnix/internal/rtnet"
 	runtimepkg "pwnix/internal/runtime"
@@ -640,6 +641,16 @@ func run() error {
 		return err
 	}
 	_ = patchCurator
+	retentionBackupDir := filepath.Join(cfg.DataDir, "backups")
+	retentionService := &retention.Service{
+		Store:      st,
+		Artifacts:  artStore,
+		DataDir:    cfg.DataDir,
+		LogDir:     cfg.LogDir,
+		BackupDir:  retentionBackupDir,
+		DatasetDir: cfg.DatasetDir,
+		Now:        time.Now,
+	}
 	eng := newWorkerEngine(cfg, engine.Config{
 		Store:               st,
 		Queue:               q,
@@ -681,6 +692,7 @@ func run() error {
 		CryptoKeyProvider:   cryptoEvidenceKeyProvider(cryptoEvidenceSvc),
 		Reports:             reportSvc,
 		POCs:                pocSvc,
+		Retention:           retentionService,
 		NodeHandlers: map[domain.NodeType]engine.NodeHandler{
 			domain.NodeReportRender: &engine.ReportRenderHandler{Reports: reportSvc, Store: st, Now: time.Now},
 		},
@@ -841,6 +853,15 @@ func run() error {
 	} else {
 		close(researchReconcileDone)
 	}
+	retentionSchedDone := make(chan struct{})
+	if cfg.RetentionTickInterval > 0 {
+		go func() {
+			defer close(retentionSchedDone)
+			eng.RunRetentionScheduler(schedCtx, cfg.RetentionTickInterval, logger)
+		}()
+	} else {
+		close(retentionSchedDone)
+	}
 	patchRefreshDone := make(chan struct{})
 	if cfg.CuratorTickInterval > 0 && patchCurator != nil && len(patchCurator.PackDirs) > 0 {
 		go func() {
@@ -882,6 +903,7 @@ func run() error {
 	<-servicesSchedDone
 	<-reconcileDone
 	<-researchReconcileDone
+	<-retentionSchedDone
 	<-patchRefreshDone
 	if labRuntime != nil {
 		if cleanupErr := cleanupLabServicesOnShutdown(ctx, labRuntime.Manager); cleanupErr != nil {

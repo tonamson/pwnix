@@ -42,6 +42,7 @@ const (
 	JobKindCampaignReview      = "campaign_review"
 	JobKindCryptoProof         = "crypto_proof"
 	JobKindNotifyFinding       = "notify_finding"
+	JobKindRetention           = "retention"
 
 	// V2 U5 zero-day research job kinds.
 	JobKindResearchSourceIngest     = "research_source_ingest"
@@ -496,6 +497,12 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 			return err
 		}
 		return e.ExecuteNotifyFinding(ctx, p)
+	case JobKindRetention:
+		p, err := decodeRetentionJobPayload(job.Payload)
+		if err != nil {
+			return err
+		}
+		return e.executeRetentionJob(ctx, p)
 	default:
 		if IsResearchJobKind(job.Kind) {
 			return e.dispatchResearchJob(ctx, job.Kind, job.Payload)

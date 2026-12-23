@@ -293,6 +293,56 @@ func (s *Store) DeleteIfUnreferenced(ctx context.Context, id string) (bool, erro
 	return true, nil
 }
 
+// DeleteIfUnreferencedForEvidencePurge is the dedicated V5 evidence purge
+// path. It detaches the capture's artifact metadata row while ignoring only
+// purge-owned metadata rows for captureID (and already-purged wallet
+// findings); active wallet findings, shared artifact rows, and all other
+// registry owners still preserve the metadata row/file. Physical files are
+// removed only when no metadata row shares the SHA256 and no other (non-purge-
+// owned) registry reference holds the content hash.
+func (s *Store) DeleteIfUnreferencedForEvidencePurge(ctx context.Context, id, captureID string) (bool, error) {
+	if s == nil || s.Records == nil {
+		return false, errors.New("artifacts: records store is not configured")
+	}
+	id = strings.TrimSpace(id)
+	captureID = strings.TrimSpace(captureID)
+	if id == "" {
+		return false, nil
+	}
+	rec, err := s.Records.GetArtifact(ctx, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	deleted, err := s.Records.DeleteArtifactIfUnreferencedForEvidencePurge(ctx, id, captureID)
+	if err != nil || !deleted {
+		return deleted, err
+	}
+	remaining, err := s.Records.CountArtifactsBySHA(ctx, rec.SHA256)
+	if err != nil {
+		return true, nil
+	}
+	if remaining > 0 {
+		return true, nil
+	}
+	if strings.TrimSpace(rec.SHA256) != "" && captureID != "" {
+		referenced, rerr := s.Records.ArtifactReferencedForEvidencePurge(ctx, rec.SHA256, captureID)
+		if rerr != nil || referenced {
+			return true, nil
+		}
+	}
+	if strings.TrimSpace(s.Dir) != "" {
+		if path, perr := s.resolvePath(rec.Path); perr == nil {
+			if rerr := os.Remove(path); rerr != nil && !os.IsNotExist(rerr) {
+				return true, nil
+			}
+		}
+	}
+	return true, nil
+}
+
 // RemoveArtifactFile removes the physical file described by rec when it
 // exists. The path is verified to resolve strictly inside Dir (symlink-safe)
 // before removal; missing files are ignored and metadata rows are never

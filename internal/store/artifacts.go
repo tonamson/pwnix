@@ -87,10 +87,11 @@ func (s *Store) CountArtifactsBySHA(ctx context.Context, sha256 string) (int, er
 }
 
 // DeleteArtifactIfUnreferenced deletes an artifact metadata row only when no
-// KB child row or external owner (tool invocation, case item artifact refs, or
-// graph snapshot) references it. It returns true when the row was deleted and
-// false when the row was missing or still referenced. Physical file cleanup is
-// owned by the artifacts store layer.
+// table/column in the complete retention artifact-reference registry (KB
+// children, tool invocations, case/graph refs, U1-U8 evidence/report/research/
+// trajectory/chains/cloud/lab metadata) references it. It returns true when
+// the row was deleted and false when the row was missing or still referenced.
+// Physical file cleanup is owned by the artifacts store layer.
 func (s *Store) DeleteArtifactIfUnreferenced(ctx context.Context, artifactID string) (bool, error) {
 	artifactID = strings.TrimSpace(artifactID)
 	if artifactID == "" {
@@ -98,24 +99,11 @@ func (s *Store) DeleteArtifactIfUnreferenced(ctx context.Context, artifactID str
 	}
 	deleted := false
 	err := s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
-		var exists int
-		if err := conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM artifacts WHERE id=?`, artifactID).Scan(&exists); err != nil {
-			return err
-		}
-		if exists == 0 {
-			return nil
-		}
-		referenced, err := kbArtifactReferencedTx(ctx, conn, artifactID)
+		_, removed, err := deleteUnreferencedArtifactRow(ctx, conn, artifactID)
 		if err != nil {
 			return err
 		}
-		if referenced {
-			return nil
-		}
-		if _, err := conn.ExecContext(ctx, `DELETE FROM artifacts WHERE id=?`, artifactID); err != nil {
-			return err
-		}
-		deleted = true
+		deleted = removed
 		return nil
 	})
 	if err != nil {
