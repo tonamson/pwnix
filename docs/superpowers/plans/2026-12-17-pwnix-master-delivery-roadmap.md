@@ -31,7 +31,7 @@ Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi m
 - Mỗi task: brief → implementer subagent → review diff/package → fix loop tới khi spec ✅ + quality Approved → ledger + commit + push `origin main` sau full Docker verification; giữ toàn bộ test cũ xanh; không stage `.commandcode/taste/taste.md` hoặc `.superpowers/`.
 - Secrets không vào log/event/artifact/report/dataset/commit; provider/intel/Telegram keys lưu mã hoá DB.
 - Không placeholders; fail-closed; untrusted content luôn nonce-wrap; durable state SQLite/queue lease.
-- Repo tests: `docker compose run --rm gotool go test ./... -count=1`, `docker compose run --rm web npm test`, `docker compose run --rm web npm run build` (restore `web/tsconfig.json`, `web/next-env.d.ts` sau build).
+- Repo tests: `docker compose run --rm gotool go test ./... -count=1`, `docker compose run --rm web npm test`, `docker compose run --rm web npm run build` (restore `web/tsconfig.json`, `web/next-env.d.ts` sau build). Fallback khi compose network không tạo được: `docker run --rm --network none -v <worktree>:/src -v rt-research-go-mod:/go/pkg/mod -v rt-research-go-build:/root/.cache/go-build -w /src -e CGO_ENABLED=0 rt-research-gotool:latest sh -c '...'` (dùng persistent build cache volume, không đặt `-e GOCACHE=/tmp/go-build`).
 
 ## Chuẩn bằng chứng & fix lỗi (bắt buộc)
 
