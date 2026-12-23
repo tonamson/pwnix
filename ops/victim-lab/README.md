@@ -104,10 +104,13 @@ allow-list nên nếu harness **quên Tor và gọi thẳng**, request vẫn t�
 - IP nguồn = IP nhà → `OPERATOR REAL IP SEEN — direct dial, LEAK`.
 - IP nguồn = hop → `OK (hop/expected)`.
 - IP lạ khác → `UNEXPECTED SOURCE` (locked mode thì gần như không xảy ra).
-- Sentinel (IP/domain thật) xuất hiện trong log/payload → `HARD LEAK`.
+- Sentinel (IP/domain thật) xuất hiện trong nginx/suricata → `HARD LEAK`.
 
-=> harness để lộ = thua round đó = phải sửa. Round Tor không có hop thì mới cần
-`lab-firewall open` tạm (mọi IP vào được; bot lọt vào là nhiễu chấp nhận được).
+**Quan trọng — cài bằng IP thật không bị tính là lộ:** leak check chỉ xét dữ
+liệu **sau snapshot baseline** (SSH session mới + nginx/suricata đã reset giữa
+các round). Toàn bộ phiên admin cài lab bằng IP thật nằm trước baseline →
+bị loại. Quy tắc: **đừng** SSH/browse lab bằng IP thật *trong lúc* chạy round
+(admin qua hop: `ssh -p 2222 HOP.onion`), vì lúc đó nó mới tính là leak.
 
 ## Bảo vệ lab khỏi bot bên ngoài (--allow + lab-firewall)
 

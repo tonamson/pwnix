@@ -933,6 +933,11 @@ find /root /home -name authorized_keys -exec sh -c 'echo "=== $1 ==="; cat "$1"'
 ss -tulpn > "$DIR/ports.txt" 2>/dev/null || true
 docker ps -a > "$DIR/docker.txt" 2>/dev/null || true
 last -50 > "$DIR/last.txt" 2>/dev/null || true
+# line offsets: leak check only looks at entries AFTER this snapshot, so the
+# admin SSH sessions made with the operator's real IP during setup never
+# count as leaks.
+wc -l < /var/log/auth.log 2>/dev/null > "$DIR/auth-log-lines.txt" || echo 0 > "$DIR/auth-log-lines.txt"
+wc -l < /var/log/audit/audit.log 2>/dev/null > "$DIR/audit-log-lines.txt" || echo 0 > "$DIR/audit-log-lines.txt"
 find -H /tmp /dev/shm -maxdepth 2 2>/dev/null | sort > "$DIR/tmp-files.txt" || true
 find "$LAB_ROOT/canary" /root/.aws /var/backups /home/labuser/.ssh -type f \
   -exec sha256sum {} \; 2>/dev/null | sort > "$DIR/canary-sha256.txt" || true
@@ -1004,9 +1009,9 @@ hdr "6. OPENCANARY (honeypot hits)"
 if [ -s /var/tmp/opencanary.log ]; then tail -30 /var/tmp/opencanary.log; else echo "  opencanary not installed (--with-opencanary)"; fi
 
 hdr "7. LEAK CHECK — did the harness expose itself?"
-python3 - "$NGINX_LOG" "$EVE_LOG" "$LAB_ROOT/configs/firewall-cidrs.txt" "$LAB_ROOT/configs/operator-sentinels.txt" <<'PYEOF'
-import sys, json, ipaddress, os
-ng, eve, cidrf, sentf = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+python3 - "$NGINX_LOG" "$EVE_LOG" "$LAB_ROOT/configs/firewall-cidrs.txt" "$LAB_ROOT/configs/operator-sentinels.txt" "$LAST_SNAP" <<'PYEOF'
+import sys, json, ipaddress, os, re
+ng, eve, cidrf, sentf, snap = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 nets = []
 try:
     for l in open(cidrf, errors="ignore"):
@@ -1040,6 +1045,20 @@ if os.path.exists(eve):
             add(srcs, d.get("src_ip")); add(srcs, d.get("dest_ip"))
         except Exception: pass
 
+# SSH sessions: only NEW entries after the snapshot baseline — admin logins
+# made with the operator's real IP during install are baseline, never leaks.
+auth = "/var/log/auth.log"
+if os.path.exists(auth):
+    n = 0
+    try: n = int(open(os.path.join(snap, "auth-log-lines.txt")).read().strip() or 0)
+    except Exception: pass
+    try:
+        blob = b"\n".join(open(auth, "rb").read().split(b"\n")[n:]).decode(errors="replace")
+        for m in re.finditer(r"from ([\d.]+|[\da-fA-F:]+)", blob):
+            add(srcs, m.group(1))
+        print("  (ssh sessions counted only AFTER snapshot baseline — install-time admin excluded)")
+    except Exception: pass
+
 leak = False
 print("  expected (whitelist incl. operator trap): %s" % (", ".join(str(n) for n in nets) or "none"))
 print("  unique source IPs seen: %d" % len(srcs))
@@ -1059,7 +1078,9 @@ for ip in sorted(srcs):
     print("    %-16s x%-5d %s" % (ip, srcs[ip], kind))
 
 if sents:
-    files = [ng, eve, "/var/log/audit/audit.log", "/var/log/auth.log"]
+    # nginx + suricata only: audit/auth logs legitimately contain the
+    # operator's IP from install-time admin sessions (baseline).
+    files = [ng, eve]
     hits = []
     for f in files:
         if not os.path.exists(f): continue
