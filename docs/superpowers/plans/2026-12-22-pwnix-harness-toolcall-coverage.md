@@ -1,6 +1,6 @@
 # Pwnix Harness Tool-Call Coverage & Control Addendum
 
-> **Status: IN PROGRESS — H1, H2, H5, H6, H8 DONE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 5 done / 5 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 199 done / 118 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
+> **Status: IN PROGRESS — H1, H2, H4, H5, H6, H8 DONE & reviewer APPROVED; addendum beyond the 299-task baseline (Tasks H1–H10 = 10 tasks, 6 done / 4 remaining; combined tracked scope 317 tasks (299 baseline + 8 A + 10 H) / 200 done / 117 remaining). Execute after U8 Tasks 1–9, U5 Tasks 4–12 + Task 11, ARTEX P2 Tasks 1–6 (as each H task's dependency matrix in §2 requires), before Autonomous Max A1–A8/U6/Production Hardening acceptance. H1–H10 supply the tool matrix, agent-callable tools, approval bridge, result protocol and evidence binding that A3/A4 consume.**
 >
 > **Constraint:** authorized pentest/red-team harness only. All tool calls flow through existing policy/scope/approval/caps/rate/L3/ATEC/redaction/cleanup invariants; no secrets in schemas/results/events/traces; no ARTEX code/deps. Never duplicate existing registries/routes/tables/types (`toolcatalog`, M6 `InternalToolSpec`, existing `/api/v1/tools`, GA `list_tools`, U3/U4/U5/U8/V4/V5 surfaces); extend/adapt them. Never edit applied migrations; one allocator at a time; no migration by default (explicit approval if a durable field/table is proven necessary).
 
@@ -120,6 +120,9 @@ func BuildToolMatrix(st *store.Store, engagement *domain.Engagement, policy doma
 
 ### Task H4: U8 chain integration (no duplicate proposal/analysis tools)
 
+**Status: DONE & reviewer APPROVED — merged `main` `8de69d4` (branch `task/h4-chain-read-tools` commit `2388eca`, rebased on `0bb1ea0`; reviewer `ses_d5e2cd3a2ffeFdda7rYVWYEadS` APPROVED no blockers). Read-only `chain_list`/`chain_get` once shared registry strict schema/10-role allowlist/same-engagement-bounded redacted untrusted envelopes/no raw evidence/secrets/side effects; no chain_propose/chain_verify/chain_reject/chain_analysis_run tools; existing AgentReport.chains persistence/shared approval single-consume and chain_analysis experiment bounds verified; U8 ToolMatrix/API additive mapping; H6 gate audit/H5 exclusions preserved; targeted/packages/build/full gate pass; no migration/context/ARTEX changes.**
+
+
 **Files:** Create `internal/engine/chain_read_tools.go`/`chain_read_tools_test.go` only for safe read/status exposure if U8 Task 7 API lacks read access for agents; modify engine wiring only as needed; reuse `internal/chaingraph`, `verify.ChainService`, U8 Task 4 `AgentReport.chains` persistence, Task 5 `VerifyChain`, Task 6 `chain_analysis` experiment handler, Task 7 API.
 
 - **Do not add `chain_propose` or `chain_analysis_run` internal/planner tools** (U8 Task 4 explicitly forbids new `chain_propose`; Task 6 is experiment node kind, no planner tool). H4 ensures: (a) worker `AgentReport.chains` persists candidates through existing engine/U8 Task 5 path under same gates; (b) `chain_analysis` experiment node runs via existing experiment dispatcher with U8 exact bounds depth 2–5/≤10 members/≤20 candidates and same-engagement isolation; (c) read-only agent tool(s) `chain_get`/`chain_list` via existing store/ChainService (strict schema, same-engagement, bounded, no raw evidence/secrets, untrusted envelope) if needed; (d) verification/severity escalation/approval remains U8 Task 5/7 API + shared approval (`poc_replay`/`research_action` via ApprovalBridge when engine-triggered), never agent-mutated verified state.
@@ -188,6 +191,6 @@ type ApprovalGrant struct { ApprovalID, ApprovalHash, Kind, RunID, NodeID string
 
 ## 5. Counts / tracking
 
-- H1–H10 = 10 tasks outside 299 baseline (5 done / 5 remaining; H1 `3e03eec`, H2 `711295e`, H5 `463b4e4`, H6 `3788360`, H8 `2fd8c27`).
-- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 199 done / 118 remaining** (ARTEX P2 6 tasks separate; P3 optional).
+- H1–H10 = 10 tasks outside 299 baseline (6 done / 4 remaining; H1 `3e03eec`, H2 `711295e`, H4 `8de69d4`, H5 `463b4e4`, H6 `3788360`, H8 `2fd8c27`).
+- Combined tracked scope: 299 baseline + 8 A + 10 H = **317 tasks / 200 done / 117 remaining** (ARTEX P2 6 tasks separate; P3 optional).
 - Execution order: `... U5 → U8 (1–9) → H1–H10 → A1–A8 → U6 → Production Hardening ...`; A3 depends on H5; A1 may start once U8 Task 6 `internal/chaingraph` contract lands.
