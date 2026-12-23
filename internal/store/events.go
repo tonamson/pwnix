@@ -315,38 +315,52 @@ func (s *Store) ListEventsByKindAndActor(ctx context.Context, kind, actorID stri
 	return out, rows.Err()
 }
 
-// VerifyEventChain verifies sequential continuity and hash integrity of the
-// entire append-only events chain from genesis (seq 1, prev_hash "").
-func (s *Store) VerifyEventChain(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT seq, ts, kind, actor_type, actor_id, node_id, payload_json, prev_hash, hash FROM events ORDER BY seq ASC`)
+type eventQueryer interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// verifyEventChainQuery verifies the append-only event chain using any query
+// provider. It is shared by Store.VerifyEventChain and restore validation so a
+// restored database can be verified read-only without running migrations.
+func verifyEventChainQuery(ctx context.Context, q eventQueryer) (int, error) {
+	rows, err := q.QueryContext(ctx, `SELECT seq, ts, kind, actor_type, actor_id, node_id, payload_json, prev_hash, hash FROM events ORDER BY seq ASC`)
 	if err != nil {
-		return fmt.Errorf("event chain: query: %w", err)
+		return 0, fmt.Errorf("event chain: query: %w", err)
 	}
 	defer rows.Close()
 
 	expectedPrev := ""
 	expectedSeq := int64(1)
+	count := 0
 	for rows.Next() {
 		var seq int64
 		var ts, kind, actorType, actorID, nodeID, payloadJSON, prevHash, hash string
 		if err := rows.Scan(&seq, &ts, &kind, &actorType, &actorID, &nodeID, &payloadJSON, &prevHash, &hash); err != nil {
-			return fmt.Errorf("event chain: scan: %w", err)
+			return count, fmt.Errorf("event chain: scan: %w", err)
 		}
 		if seq != expectedSeq {
-			return fmt.Errorf("event chain gap: expected seq %d, got %d", expectedSeq, seq)
+			return count, fmt.Errorf("event chain gap: expected seq %d, got %d", expectedSeq, seq)
 		}
 		if prevHash != expectedPrev {
-			return fmt.Errorf("event chain broken at seq %d: prev_hash mismatch (want %q, got %q)", seq, expectedPrev, prevHash)
+			return count, fmt.Errorf("event chain broken at seq %d: prev_hash mismatch (want %q, got %q)", seq, expectedPrev, prevHash)
 		}
 		want := eventHash(prevHash, kind, actorType, actorID, nodeID, payloadJSON, ts)
 		if hash != want {
-			return fmt.Errorf("event chain hash mismatch at seq %d", seq)
+			return count, fmt.Errorf("event chain hash mismatch at seq %d", seq)
 		}
 		expectedPrev = hash
 		expectedSeq++
+		count++
 	}
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("event chain: rows: %w", err)
+		return count, fmt.Errorf("event chain: rows: %w", err)
 	}
-	return nil
+	return count, nil
+}
+
+// VerifyEventChain verifies sequential continuity and hash integrity of the
+// entire append-only events chain from genesis (seq 1, prev_hash "").
+func (s *Store) VerifyEventChain(ctx context.Context) error {
+	_, err := verifyEventChainQuery(ctx, s.db)
+	return err
 }

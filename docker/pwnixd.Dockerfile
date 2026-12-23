@@ -11,11 +11,13 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web-build /web/out ./cmd/pwnixd/webdist
-RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnixd ./cmd/pwnixd
+RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnixd ./cmd/pwnixd && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/rtbackup ./cmd/pwnixbackup
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 RUN apk add --no-cache ca-certificates=20261020-r0 && adduser -D -u 65532 rt && mkdir -p /data && chown 65532:65532 /data
 COPY --from=go-build /out/pwnixd /usr/local/bin/pwnixd
+COPY --from=go-build /out/rtbackup /usr/local/bin/rtbackup
 USER 65532:65532
 EXPOSE 8787
 ENTRYPOINT ["/usr/local/bin/pwnixd"]

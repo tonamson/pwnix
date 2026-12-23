@@ -28,11 +28,13 @@ RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /ou
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnixguard ./cmd/pwnixguard && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnix-fetch ./cmd/pwnix-fetch && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnix-argv-runner ./cmd/pwnix-argv-runner && \
-    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnixnet ./cmd/pwnixnet
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnixnet ./cmd/pwnixnet && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/rtbackup ./cmd/pwnixbackup
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 RUN apk add --no-cache ca-certificates=20261020-r0 && adduser -D -u 65532 rt && mkdir -p /data /opt/pwnix-assets /opt/pwnix-atomic /usr/share/licenses/pwnix-atomic && chown 65532:65532 /data
 COPY --from=go-build /out/pwnixw /usr/local/bin/pwnixw
+COPY --from=go-build /out/rtbackup /usr/local/bin/rtbackup
 COPY --from=go-build /out/pwnixguard /opt/pwnix-assets/pwnixguard
 COPY --from=go-build /out/pwnix-fetch /opt/pwnix-assets/pwnix-fetch
 COPY --from=go-build /out/pwnix-argv-runner /opt/pwnix-assets/pwnix-argv-runner
