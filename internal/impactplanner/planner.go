@@ -108,6 +108,9 @@ var (
 	ErrLedgerCorrupt = errors.New("impactplanner: iteration ledger is corrupt")
 	// ErrStopRequested reports an explicit stop/kill request.
 	ErrStopRequested = errors.New("impactplanner: stop requested")
+	// ErrCampaignBusy rejects a concurrent start/resume for a campaign/run that
+	// is already executing in this process before any ledger/action side effect.
+	ErrCampaignBusy = errors.New("impactplanner: campaign is already running")
 )
 
 // PlanStep is one candidate action step proposed by the deterministic or
@@ -154,15 +157,15 @@ type Iteration struct {
 // PlannerConfig bounds one campaign aggregate across all goals. Zero values
 // select conservative finite defaults; negative values fail closed.
 type PlannerConfig struct {
-	MaxIterations           int
-	MaxActions              int
-	MaxNoProgress           int
-	MaxLLMCallsPerIteration int
-	MaxLLMCallsPerGoal      int
-	MaxLLMCallsPerCampaign  int
-	MaxWallClockSeconds     int64
-	MaxTokens               int64
-	UtilityThreshold        float64
+	MaxIterations           int     `json:"max_iterations"`
+	MaxActions              int     `json:"max_actions"`
+	MaxNoProgress           int     `json:"max_no_progress"`
+	MaxLLMCallsPerIteration int     `json:"max_llm_calls_per_iteration"`
+	MaxLLMCallsPerGoal      int     `json:"max_llm_calls_per_goal"`
+	MaxLLMCallsPerCampaign  int     `json:"max_llm_calls_per_campaign"`
+	MaxWallClockSeconds     int64   `json:"max_wall_clock_seconds"`
+	MaxTokens               int64   `json:"max_tokens"`
+	UtilityThreshold        float64 `json:"utility_threshold"`
 }
 
 // RunGoalRequest starts or resumes one bounded planner campaign on a run. Goals
@@ -173,19 +176,28 @@ type RunGoalRequest struct {
 	NodeID       string
 	Goals        []string
 	ApprovalID   string
+	// ApprovalHash is the operator-presented canonical approval digest for
+	// bound U1 action approvals. Legacy direct callers may leave it empty when
+	// supplying an unbound approval fixture; the API always sets both.
+	ApprovalHash string
 }
 
 // RunSummary is the durable outcome/handoff view for one planner campaign.
 type RunSummary struct {
-	CampaignID            string
-	Iterations            int
-	VerifiedImpact        float64
-	VerifiedImpactRefs    []string
-	VerifiedChains        []string
-	CandidateChains       []string
-	CandidateImpact       float64
-	StopReason            string
-	CleanupAttestationRef string
+	CampaignID              string
+	Iterations              int
+	VerifiedImpact          float64
+	VerifiedImpactRefs      []string
+	VerifiedChains          []string
+	CandidateChains         []string
+	CandidateImpact         float64
+	StopReason              string
+	CleanupAttestationRef   string
+	PendingApprovalID       string
+	PendingApprovalHash     string
+	PendingApprovalKind     string
+	PendingApprovalActionID string
+	RequiredApprovalClass   string
 }
 
 // CleanupAttestation is the planner-facing cleanup outcome returned by an
@@ -218,6 +230,7 @@ type ActionRequest struct {
 	Params       map[string]string
 	ApprovalID   string
 	ApprovalHash string
+	ApprovalKind string
 }
 
 // ActionResult is the redacted execution outcome. Only hashes/refs are
@@ -321,9 +334,27 @@ func (a *activeCampaign) result() (RunSummary, error) {
 	return a.summary, a.err
 }
 
+// plannerRuntime is the process-wide coordination state shared by a Planner
+// and all clones returned from WithConfig.
+type plannerRuntime struct {
+	mu            sync.Mutex
+	campaignLocks map[string]*sync.Mutex
+	active        map[string]*activeCampaign
+	claims        map[string]bool
+}
+
+func newPlannerRuntime() *plannerRuntime {
+	return &plannerRuntime{
+		campaignLocks: map[string]*sync.Mutex{},
+		active:        map[string]*activeCampaign{},
+		claims:        map[string]bool{},
+	}
+}
+
 // Planner is the bounded planner loop and durable ledger coordinator. It is
 // safe for concurrent use across campaigns; a single campaign is serialized by
-// a per-campaign lock and can be canceled by Stop from another goroutine.
+// a per-campaign lock and claim, and can be canceled by Stop from another
+// goroutine or WithConfig clone.
 type Planner struct {
 	store         *store.Store
 	registry      *Registry
@@ -339,10 +370,11 @@ type Planner struct {
 	cfg           PlannerConfig
 	redactor      *vault.Redactor
 
-	mu            sync.Mutex
-	campaignLocks map[string]*sync.Mutex
-	active        map[string]*activeCampaign
-	appendMu      sync.Mutex
+	// runtime is shared by clones returned from WithConfig so per-campaign
+	// locks, active-campaign cancellation and start claims are process-wide
+	// across API requests and planner splits.
+	runtime  *plannerRuntime
+	appendMu sync.Mutex
 }
 
 // NewPlanner validates dependencies/config and constructs a Planner.
@@ -399,8 +431,7 @@ func NewPlanner(deps PlannerDeps) (*Planner, error) {
 		coverage: coverage, approvals: approvals, caps: caps,
 		cleanup: deps.Cleanup, executor: deps.Executor, chainAnalysis: deps.ChainAnalysis,
 		llm: deps.LLM, now: now, cfg: cfg, redactor: redactor,
-		campaignLocks: map[string]*sync.Mutex{},
-		active:        map[string]*activeCampaign{},
+		runtime: newPlannerRuntime(),
 	}, nil
 }
 
@@ -411,15 +442,82 @@ func (p *Planner) nowUTC() time.Time {
 	return time.Now().UTC()
 }
 
+func (p *Planner) planRuntime() *plannerRuntime {
+	if p == nil {
+		return nil
+	}
+	if p.runtime == nil {
+		p.runtime = newPlannerRuntime()
+	}
+	return p.runtime
+}
+
 func (p *Planner) campaignLock(campaignID string) *sync.Mutex {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	lock := p.campaignLocks[campaignID]
+	rt := p.planRuntime()
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	lock := rt.campaignLocks[campaignID]
 	if lock == nil {
 		lock = &sync.Mutex{}
-		p.campaignLocks[campaignID] = lock
+		rt.campaignLocks[campaignID] = lock
 	}
 	return lock
+}
+
+func (p *Planner) claimCampaign(campaignID string) bool {
+	rt := p.planRuntime()
+	if rt == nil {
+		return false
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.claims[campaignID] {
+		return false
+	}
+	rt.claims[campaignID] = true
+	return true
+}
+
+func (p *Planner) releaseCampaignClaim(campaignID string) {
+	rt := p.planRuntime()
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	delete(rt.claims, campaignID)
+	rt.mu.Unlock()
+}
+
+func (p *Planner) setActiveCampaign(campaignID string, active *activeCampaign) {
+	rt := p.planRuntime()
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	rt.active[campaignID] = active
+	rt.mu.Unlock()
+}
+
+func (p *Planner) clearActiveCampaign(campaignID string, active *activeCampaign) {
+	rt := p.planRuntime()
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	if rt.active[campaignID] == active {
+		delete(rt.active, campaignID)
+	}
+	rt.mu.Unlock()
+}
+
+func (p *Planner) activeCampaign(campaignID string) *activeCampaign {
+	rt := p.planRuntime()
+	if rt == nil {
+		return nil
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.active[campaignID]
 }
 
 type stateSnapshot struct {

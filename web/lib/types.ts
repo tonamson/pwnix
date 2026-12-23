@@ -4570,3 +4570,187 @@ export type ResearchBenchmarkEntry = {
   recordedAt?: string;
   eventSeq?: number;
 };
+
+export type ImpactGoalDetail = {
+  goal: string;
+  confirmed: boolean;
+  gap: boolean;
+  reason: string;
+  backing_refs: string[];
+};
+
+export type ImpactGap = {
+  goal: string;
+  reason: string;
+  backing_refs: string[];
+};
+
+export type ImpactComponent = {
+  ref_id: string;
+  kind: string;
+  source: string;
+  verified: boolean;
+  weight: number;
+  evidence_refs: string[];
+};
+
+export type ImpactGoalsResponse = {
+  engagement_id: string;
+  goals: string[];
+  confirmed_goals: string[];
+  goal_details: ImpactGoalDetail[];
+  gaps: ImpactGap[];
+  verified_impact: number;
+  candidate_impact: number;
+  verified_components: ImpactComponent[];
+  candidate_components: ImpactComponent[];
+  computed_at: string;
+};
+
+export type ImpactBudgetConfig = {
+  max_iterations: number;
+  max_actions: number;
+  max_no_progress: number;
+  max_llm_calls_per_iteration: number;
+  max_llm_calls_per_goal: number;
+  max_llm_calls_per_campaign: number;
+  max_wall_clock_seconds: number;
+  max_tokens: number;
+  utility_threshold: number;
+};
+
+export type ImpactBudgetState = {
+  iterations_used: number;
+  iterations_remaining: number;
+  actions_used: number;
+  actions_remaining: number;
+  no_progress: number;
+  max_no_progress: number;
+  active_elapsed_ms: number;
+  wall_clock_remaining_ms: number;
+  approval_wait_ms: number;
+  tokens_used: number;
+  tokens_remaining: number;
+  llm_calls_campaign: number;
+  llm_calls_campaign_remaining: number;
+  llm_calls_goal: number;
+  llm_calls_goal_remaining: number;
+  llm_calls_iteration: number;
+  llm_calls_iteration_remaining: number;
+};
+
+export type ImpactLiveSkip = {
+  lab: string;
+  reason: string;
+};
+
+export type ImpactScorecard = {
+  iterations: number;
+  actions: number;
+  verified_impact: number;
+  candidate_impact: number;
+  verified_chains: number;
+  attack_coverage: number;
+  time_to_impact: number;
+  interventions: number;
+  cleanup_attestation_complete: boolean;
+  fake_claim_rejects: number;
+  loop_stalls: number;
+  budget_exhausted: number;
+  live_skips: ImpactLiveSkip[];
+};
+
+export type ImpactThresholds = {
+  max_candidate_counted_as_verified: number;
+  max_fake_claims_verified: number;
+  max_operator_secret_leaks: number;
+  required_simulated_rejection_percent: number;
+};
+
+export type ImpactScorecardResponse = ImpactScorecard & {
+  campaign_id: string;
+  engagement_id: string;
+  run_id: string;
+  status: string;
+  stop_reason: string;
+  thresholds: ImpactThresholds;
+};
+
+export type ImpactPendingApproval = {
+  id: string;
+  hash: string;
+  kind: string;
+  action_id?: string;
+  required_class?: string;
+  required_classes?: string[];
+  engagement_id?: string;
+  run_id?: string;
+  campaign_id?: string;
+  node_id?: string;
+  budget_config?: ImpactBudgetConfig;
+};
+
+export type ImpactCampaignStatus = {
+  id: string;
+  campaign_id: string;
+  engagement_id: string;
+  run_id: string;
+  node_id: string;
+  goals: string[];
+  status: string;
+  stop_reason: string;
+  iterations: number;
+  actions: number;
+  budget: ImpactBudgetState;
+  active_elapsed_ms: number;
+  approval_wait_ms: number;
+  cleanup_attestation_ref: string;
+  cleanup_attestation_complete: boolean;
+  approval_id?: string;
+  approval_hash?: string;
+  approval_kind?: string;
+  approval_action_id?: string;
+  required_approval_class?: string;
+  required_classes?: string[];
+  pending_approval?: ImpactPendingApproval;
+  budget_config?: ImpactBudgetConfig;
+  scorecard: ImpactScorecardResponse;
+};
+
+export type ImpactCampaignStartInput = {
+  run_id: string;
+  node_id?: string;
+  goals?: string[];
+  budget?: Partial<ImpactBudgetConfig>;
+  approval_id?: string;
+  approval_hash?: string;
+};
+
+export type ImpactIteration = {
+  id: string;
+  campaign_id: string;
+  goal: string;
+  state_hash_before: string;
+  state_hash_after: string;
+  plan_hash: string;
+  action_id: string;
+  result_hash: string;
+  progress_delta: string;
+  budget_after: Partial<ImpactBudgetState>;
+  stop_reason: string;
+  evidence_refs: string[];
+  created_at: string;
+};
+
+export type ImpactIterationsResponse = {
+  campaign_id: string;
+  engagement_id: string;
+  goals: string[];
+  data: ImpactIteration[];
+  pagination: {
+    limit: number;
+    total: number;
+    next_cursor: string;
+    has_more: boolean;
+  };
+};

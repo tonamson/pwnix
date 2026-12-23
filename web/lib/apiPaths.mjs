@@ -436,6 +436,21 @@ export const apiPaths = {
   campaignEvents: (id) => `/api/v1/campaigns/${encodeId(id)}/events`,
   agentSkills: () => '/api/v1/agents/skills',
 
+  // Autonomous Impact Maximization A8 goals, campaign, iterations, scorecard, stop.
+  engagementImpactGoals: (id) => `/api/v1/engagements/${encodeId(id)}/impact-goals`,
+  engagementImpactCampaigns: (id) => `/api/v1/engagements/${encodeId(id)}/impact-campaigns`,
+  impactCampaign: (id, params = {}) =>
+    `/api/v1/impact-campaigns/${encodeId(id)}${queryString({engagement_id: params.engagement_id})}`,
+  impactCampaignIterations: (id, params = {}) =>
+    `/api/v1/impact-campaigns/${encodeId(id)}/iterations${queryString({
+      limit: params.limit,
+      cursor: params.cursor,
+      engagement_id: params.engagement_id,
+    })}`,
+  impactCampaignScorecard: (id, params = {}) =>
+    `/api/v1/impact-campaigns/${encodeId(id)}/scorecard${queryString({engagement_id: params.engagement_id})}`,
+  impactCampaignStop: (id) => `/api/v1/impact-campaigns/${encodeId(id)}/stop`,
+
   // Knowledge base search, entries, PoC text view and maintenance.
   kbSearch: (params = {}) =>
     `/api/v1/kb/search${queryString({

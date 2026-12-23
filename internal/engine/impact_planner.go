@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 
 	"pwnix/internal/domain"
 	"pwnix/internal/impactplanner"
@@ -49,4 +50,24 @@ func (r ImpactPlannerCleanupRunner) RunCleanup(ctx context.Context, _ string, ru
 	}
 	report, err := r.Orchestrator.RunForRun(ctx, runID)
 	return impactPlannerCleanupAttestation(report, err), err
+}
+
+// ImpactPlannerActionExecutor is the conservative rtd-side adapter for the A4
+// planner ActionExecutor contract. rtd does not own sandbox/runtime tool
+// execution, so this adapter fails closed with a typed error instead of
+// fabricating a successful result or performing side effects. The planner still
+// records the bounded failed iteration, applies anti-loop/budget guards and
+// invokes cleanup; real tool execution remains behind the existing engine
+// worker protocol and registry gates.
+type ImpactPlannerActionExecutor struct{}
+
+var _ impactplanner.ActionExecutor = ImpactPlannerActionExecutor{}
+
+func (ImpactPlannerActionExecutor) Execute(ctx context.Context, req impactplanner.ActionRequest) (impactplanner.ActionResult, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return impactplanner.ActionResult{Status: "failed"}, err
+		}
+	}
+	return impactplanner.ActionResult{Status: "failed"}, fmt.Errorf("engine: impact planner action executor is not wired for %q", req.ActionID)
 }

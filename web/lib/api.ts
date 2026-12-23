@@ -15,6 +15,8 @@ import type {
   PlaybooksQuery,
   AttackStepsQuery,
   NotificationDeliveriesQuery,
+  ImpactCampaignQuery,
+  ImpactIterationsQuery,
   ReportsListQuery,
   SystemLogsQuery,
   UsageStatsQuery,
@@ -150,7 +152,12 @@ import type {
   IAPFixture,
   IAPFixtureLedgerResponse,
   IAPFixtureResetResponse,
+  ImpactCampaignStartInput,
+  ImpactCampaignStatus,
+  ImpactGoalsResponse,
+  ImpactIterationsResponse,
   ImpactProof,
+  ImpactScorecardResponse,
   KBEntry,
   LabService,
   LabServiceActions,
@@ -3109,5 +3116,70 @@ export function buildResearchCveCandidate(
   return apiFetch<{finding_id: string; job_id: string}>(
     apiPaths.researchFindingCveCandidate(id),
     jsonInit('POST', {}),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Autonomous Impact Maximization A8
+// ---------------------------------------------------------------------------
+
+export function getEngagementImpactGoals(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<ImpactGoalsResponse> {
+  return apiFetch<ImpactGoalsResponse>(apiPaths.engagementImpactGoals(engagementId), {
+    signal: options.signal,
+  });
+}
+
+export function startImpactCampaign(
+  engagementId: string,
+  input: ImpactCampaignStartInput,
+): Promise<ImpactCampaignStatus> {
+  return apiFetch<ImpactCampaignStatus>(
+    apiPaths.engagementImpactCampaigns(engagementId),
+    jsonInit('POST', input),
+  );
+}
+
+export function getImpactCampaign(
+  campaignId: string,
+  params: ImpactCampaignQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<ImpactCampaignStatus> {
+  return apiFetch<ImpactCampaignStatus>(apiPaths.impactCampaign(campaignId, params), {
+    signal: options.signal,
+  });
+}
+
+export function listImpactCampaignIterations(
+  campaignId: string,
+  params: ImpactIterationsQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<ImpactIterationsResponse> {
+  return apiFetch<ImpactIterationsResponse>(
+    apiPaths.impactCampaignIterations(campaignId, params),
+    {signal: options.signal},
+  );
+}
+
+export function getImpactCampaignScorecard(
+  campaignId: string,
+  params: ImpactCampaignQuery = {},
+  options: ApiRequestOptions = {},
+): Promise<ImpactScorecardResponse> {
+  return apiFetch<ImpactScorecardResponse>(apiPaths.impactCampaignScorecard(campaignId, params), {
+    signal: options.signal,
+  });
+}
+
+export function stopImpactCampaign(
+  campaignId: string,
+  reason?: string,
+): Promise<ImpactCampaignStatus> {
+  const payload = reason && reason.trim() !== '' ? {reason} : {};
+  return apiFetch<ImpactCampaignStatus>(
+    apiPaths.impactCampaignStop(campaignId),
+    jsonInit('POST', payload),
   );
 }

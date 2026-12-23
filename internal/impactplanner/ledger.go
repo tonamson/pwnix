@@ -22,38 +22,42 @@ const (
 )
 
 type ledgerRecord struct {
-	SchemaVersion         string      `json:"schema_version"`
-	RecordType            string      `json:"record_type"`
-	IterationID           string      `json:"iteration_id,omitempty"`
-	CampaignID            string      `json:"campaign_id"`
-	EngagementID          string      `json:"engagement_id"`
-	RunID                 string      `json:"run_id,omitempty"`
-	NodeID                string      `json:"node_id,omitempty"`
-	Goal                  string      `json:"goal,omitempty"`
-	GoalSet               []string    `json:"goal_set,omitempty"`
-	StateHashBefore       string      `json:"state_hash_before,omitempty"`
-	StateHashAfter        string      `json:"state_hash_after,omitempty"`
-	PlanHash              string      `json:"plan_hash,omitempty"`
-	PlanSource            string      `json:"plan_source,omitempty"`
-	ActionID              string      `json:"action_id,omitempty"`
-	ActionKey             string      `json:"action_key,omitempty"`
-	ActionStatus          string      `json:"action_status,omitempty"`
-	ResultHash            string      `json:"result_hash,omitempty"`
-	ProgressDelta         string      `json:"progress_delta,omitempty"`
-	EvidenceRefs          []string    `json:"evidence_refs,omitempty"`
-	BudgetAfter           BudgetAfter `json:"budget_after"`
-	StopReason            string      `json:"stop_reason,omitempty"`
-	CleanupAttestationRef string      `json:"cleanup_attestation_ref,omitempty"`
-	CleanupComplete       bool        `json:"cleanup_complete"`
-	ApprovalID            string      `json:"approval_id,omitempty"`
-	ActiveElapsedMS       int64       `json:"active_elapsed_ms,omitempty"`
-	ApprovalWaitMS        int64       `json:"approval_wait_ms,omitempty"`
-	TokensUsed            int64       `json:"tokens_used,omitempty"`
-	LLMCalled             bool        `json:"llm_called,omitempty"`
-	LLMCallsDelta         int         `json:"llm_calls_delta,omitempty"`
-	LLMTokensUsed         int64       `json:"llm_tokens_used,omitempty"`
-	LLMProposalHash       string      `json:"llm_proposal_hash,omitempty"`
-	LLMCallsIteration     int         `json:"llm_calls_iteration,omitempty"`
+	SchemaVersion         string         `json:"schema_version"`
+	RecordType            string         `json:"record_type"`
+	IterationID           string         `json:"iteration_id,omitempty"`
+	CampaignID            string         `json:"campaign_id"`
+	EngagementID          string         `json:"engagement_id"`
+	RunID                 string         `json:"run_id,omitempty"`
+	NodeID                string         `json:"node_id,omitempty"`
+	Goal                  string         `json:"goal,omitempty"`
+	GoalSet               []string       `json:"goal_set,omitempty"`
+	StateHashBefore       string         `json:"state_hash_before,omitempty"`
+	StateHashAfter        string         `json:"state_hash_after,omitempty"`
+	PlanHash              string         `json:"plan_hash,omitempty"`
+	PlanSource            string         `json:"plan_source,omitempty"`
+	ActionID              string         `json:"action_id,omitempty"`
+	ActionKey             string         `json:"action_key,omitempty"`
+	ActionStatus          string         `json:"action_status,omitempty"`
+	ResultHash            string         `json:"result_hash,omitempty"`
+	ProgressDelta         string         `json:"progress_delta,omitempty"`
+	EvidenceRefs          []string       `json:"evidence_refs,omitempty"`
+	BudgetAfter           BudgetAfter    `json:"budget_after"`
+	StopReason            string         `json:"stop_reason,omitempty"`
+	CleanupAttestationRef string         `json:"cleanup_attestation_ref,omitempty"`
+	CleanupComplete       bool           `json:"cleanup_complete"`
+	ApprovalID            string         `json:"approval_id,omitempty"`
+	ApprovalHash          string         `json:"approval_hash,omitempty"`
+	ApprovalKind          string         `json:"approval_kind,omitempty"`
+	RequiredApprovalClass string         `json:"required_approval_class,omitempty"`
+	ActiveElapsedMS       int64          `json:"active_elapsed_ms,omitempty"`
+	ApprovalWaitMS        int64          `json:"approval_wait_ms,omitempty"`
+	TokensUsed            int64          `json:"tokens_used,omitempty"`
+	LLMCalled             bool           `json:"llm_called,omitempty"`
+	LLMCallsDelta         int            `json:"llm_calls_delta,omitempty"`
+	LLMTokensUsed         int64          `json:"llm_tokens_used,omitempty"`
+	LLMProposalHash       string         `json:"llm_proposal_hash,omitempty"`
+	LLMCallsIteration     int            `json:"llm_calls_iteration,omitempty"`
+	BudgetConfig          *PlannerConfig `json:"budget_config,omitempty"`
 }
 
 type ledgerState struct {
@@ -72,9 +76,12 @@ type ledgerState struct {
 	attemptsByActionKey   map[string]int
 	blockedActionKeys     map[string]bool
 	seenActionResult      map[string]bool
+	seenIterationIDs      map[string]bool
 	seenLLMProposalHashes map[string]bool
 	seenLLMPlanHashes     map[string]bool
 	goalSet               []string
+	budgetConfig          *PlannerConfig
+	nodeID                string
 	lastStateHash         string
 	lastRecord            *ledgerRecord
 	terminalStop          *ledgerRecord
@@ -88,6 +95,7 @@ func newLedgerState() *ledgerState {
 		attemptsByActionKey:   map[string]int{},
 		blockedActionKeys:     map[string]bool{},
 		seenActionResult:      map[string]bool{},
+		seenIterationIDs:      map[string]bool{},
 		seenLLMProposalHashes: map[string]bool{},
 		seenLLMPlanHashes:     map[string]bool{},
 	}
@@ -122,6 +130,10 @@ func (s *ledgerState) clone() *ledgerState {
 	for k, v := range s.seenActionResult {
 		c.seenActionResult[k] = v
 	}
+	c.seenIterationIDs = make(map[string]bool, len(s.seenIterationIDs))
+	for k, v := range s.seenIterationIDs {
+		c.seenIterationIDs[k] = v
+	}
 	c.seenLLMProposalHashes = make(map[string]bool, len(s.seenLLMProposalHashes))
 	for k, v := range s.seenLLMProposalHashes {
 		c.seenLLMProposalHashes[k] = v
@@ -133,6 +145,10 @@ func (s *ledgerState) clone() *ledgerState {
 	c.stateSeq = append([]string(nil), s.stateSeq...)
 	c.transitionKeys = append([]string(nil), s.transitionKeys...)
 	c.goalSet = append([]string(nil), s.goalSet...)
+	if s.budgetConfig != nil {
+		cfg := *s.budgetConfig
+		c.budgetConfig = &cfg
+	}
 	if s.lastRecord != nil {
 		rec := *s.lastRecord
 		c.lastRecord = &rec
@@ -147,6 +163,21 @@ func (s *ledgerState) clone() *ledgerState {
 func (s *ledgerState) applyRecord(rec ledgerRecord) error {
 	if rec.RecordType == "" {
 		return fmt.Errorf("%w: missing record type", ErrLedgerCorrupt)
+	}
+	if rec.NodeID != "" {
+		s.nodeID = rec.NodeID
+	}
+	if rec.BudgetConfig != nil {
+		normalized, err := normalizePlannerConfig(*rec.BudgetConfig)
+		if err != nil || normalized != *rec.BudgetConfig {
+			return fmt.Errorf("%w: invalid durable budget config", ErrLedgerCorrupt)
+		}
+		if s.budgetConfig == nil {
+			cfg := normalized
+			s.budgetConfig = &cfg
+		} else if *s.budgetConfig != normalized {
+			return fmt.Errorf("%w: campaign budget changed in ledger", ErrLedgerCorrupt)
+		}
 	}
 	if len(rec.GoalSet) > 0 {
 		goalSet := normalizeStringSetSorted(rec.GoalSet)
@@ -180,6 +211,12 @@ func (s *ledgerState) applyRecord(rec ledgerRecord) error {
 
 	switch rec.RecordType {
 	case recordTypeIteration:
+		if rec.IterationID != "" {
+			if s.seenIterationIDs[rec.IterationID] {
+				return fmt.Errorf("%w: duplicate iteration id", ErrLedgerCorrupt)
+			}
+			s.seenIterationIDs[rec.IterationID] = true
+		}
 		s.iterationsUsed++
 		if rec.ActionID != "" {
 			s.actionsUsed++
@@ -407,11 +444,16 @@ func (p *Planner) commitRecord(ctx context.Context, req RunGoalRequest, campaign
 		rec.GoalSet = append([]string(nil), state.goalSet...)
 	}
 	rec.EvidenceRefs = normalizeStringSetSorted(rec.EvidenceRefs)
+	budgetCfg := p.cfg
+	if state.budgetConfig != nil {
+		budgetCfg = *state.budgetConfig
+	}
+	rec.BudgetConfig = &budgetCfg
 	next := state.clone()
 	if err := next.applyRecord(rec); err != nil {
 		return err
 	}
-	rec.BudgetAfter = p.budgetAfter(next, rec.Goal, rec.LLMCallsIteration)
+	rec.BudgetAfter = p.budgetAfterWithConfig(next, budgetCfg, rec.Goal, rec.LLMCallsIteration)
 	if _, err := p.persistRecord(ctx, req, campaignID, rec); err != nil {
 		return err
 	}
@@ -460,6 +502,10 @@ func (p *Planner) saveCheckpoint(ctx context.Context, req RunGoalRequest, campai
 		return fmt.Errorf("impactplanner: list checkpoints: %w", err)
 	}
 	seq := len(existing) + 1
+	checkpointBudget := p.cfg
+	if rec.BudgetConfig != nil {
+		checkpointBudget = *rec.BudgetConfig
+	}
 	stateDoc := map[string]any{
 		"phase":                   "impact_planner",
 		"campaign_id":             campaignID,
@@ -476,7 +522,12 @@ func (p *Planner) saveCheckpoint(ctx context.Context, req RunGoalRequest, campai
 		"result_hash":             rec.ResultHash,
 		"progress_delta":          rec.ProgressDelta,
 		"budget_after":            rec.BudgetAfter,
+		"budget_config":           checkpointBudget,
 		"stop_reason":             rec.StopReason,
+		"approval_id":             rec.ApprovalID,
+		"approval_hash":           rec.ApprovalHash,
+		"approval_kind":           rec.ApprovalKind,
+		"required_approval_class": rec.RequiredApprovalClass,
 		"cleanup_attestation_ref": rec.CleanupAttestationRef,
 		"cleanup_complete":        rec.CleanupComplete,
 		"llm_calls_delta":         rec.LLMCallsDelta,

@@ -18,6 +18,7 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/engine"
 	"pwnix/internal/evidence"
+	"pwnix/internal/impactplanner"
 	"pwnix/internal/impactproof"
 	"pwnix/internal/kb"
 	"pwnix/internal/notify"
@@ -162,13 +163,20 @@ type Deps struct {
 	ImpactProof    *impactproof.Service
 	CryptoEngine   CryptoProofEnqueuer
 	CryptoSettings *CryptoSettings
+
+	// Autonomous Impact Maximization A8 planner service (built over the
+	// existing store/evidence/coverage/approvals/caps/cleanup/chain services).
+	// Nil fails all impact routes closed with 503.
+	ImpactPlanner *impactplanner.Planner
 }
 
 type Server struct {
-	deps   Deps
-	router chi.Router
-	oast   *oast.Service
-	v4Mu   sync.Mutex
+	deps         Deps
+	router       chi.Router
+	oast         *oast.Service
+	v4Mu         sync.Mutex
+	impactMu     sync.Mutex
+	impactClaims map[string]bool
 }
 
 func New(deps Deps) *Server {
@@ -279,6 +287,9 @@ func New(deps Deps) *Server {
 			pr.Post("/{id}/crypto-destinations", s.createCryptoDestination)
 			pr.Delete("/{id}/crypto-destinations", s.deleteCryptoDestination)
 			pr.Delete("/{id}/crypto-destinations/{destID}", s.deleteCryptoDestination)
+			// Autonomous Impact Maximization A8 operator API.
+			pr.Get("/{id}/impact-goals", s.getImpactGoals)
+			pr.Post("/{id}/impact-campaigns", s.startImpactCampaign)
 		})
 		pr.Route("/api/v1/supervisor/threads", func(pr chi.Router) {
 			pr.Post("/", s.createSupervisorThreadFromBody)
@@ -532,6 +543,14 @@ func New(deps Deps) *Server {
 			pr.Post("/", s.createApproval)
 			pr.Post("/{id}/approve", s.approveApproval)
 			pr.Post("/{id}/deny", s.denyApproval)
+		})
+		pr.Route("/api/v1/impact-campaigns", func(pr chi.Router) {
+			pr.Route("/{id}", func(pr chi.Router) {
+				pr.Get("/", s.getImpactCampaign)
+				pr.Get("/iterations", s.listImpactCampaignIterations)
+				pr.Get("/scorecard", s.getImpactCampaignScorecard)
+				pr.Post("/stop", s.stopImpactCampaign)
+			})
 		})
 		pr.Post("/api/v1/credentials/{id}/revoke", s.revokeCredential)
 		pr.Route("/api/v1/loot", func(pr chi.Router) {

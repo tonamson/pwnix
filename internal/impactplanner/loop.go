@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"pwnix/internal/approval"
 	"pwnix/internal/domain"
 	"pwnix/internal/policy"
 	"pwnix/internal/store"
@@ -94,7 +95,8 @@ func (p *Planner) RunGoal(ctx context.Context, req RunGoalRequest) (summary RunS
 			return summary, fmt.Errorf("%w: node belongs to another run", ErrCrossEngagement)
 		}
 	}
-	if _, err := p.loadApprovalForRequest(ctx, req); err != nil {
+	providedApproval, err := p.loadApprovalForRequest(ctx, req)
+	if err != nil {
 		return summary, err
 	}
 	confirmed, confirmedList, err := p.confirmedGoals(ctx, req.EngagementID)
@@ -107,6 +109,10 @@ func (p *Planner) RunGoal(ctx context.Context, req RunGoalRequest) (summary RunS
 	}
 
 	campaignID := req.RunID
+	if !p.claimCampaign(campaignID) {
+		return summary, fmt.Errorf("%w: campaign is already running", ErrCampaignBusy)
+	}
+	defer p.releaseCampaignClaim(campaignID)
 	lock := p.campaignLock(campaignID)
 	lock.Lock()
 	defer lock.Unlock()
@@ -121,16 +127,25 @@ func (p *Planner) RunGoal(ctx context.Context, req RunGoalRequest) (summary RunS
 	if len(state.goalSet) == 0 {
 		state.goalSet = requested
 	}
+	if state.budgetConfig != nil {
+		persisted, cfgErr := normalizePlannerConfig(*state.budgetConfig)
+		if cfgErr != nil || persisted != *state.budgetConfig {
+			return summary, fmt.Errorf("%w: invalid durable budget config", ErrLedgerCorrupt)
+		}
+		if p.cfg != persisted {
+			effective, werr := p.WithConfig(persisted)
+			if werr != nil {
+				return summary, werr
+			}
+			p = effective
+		}
+	}
 	snap, err := p.buildSnapshot(ctx, req.EngagementID)
 	if err != nil {
 		return summary, err
 	}
 	state.reconcileCurrentState(snap.StateHash)
 
-	apr, err := p.loadApprovalForRequest(ctx, req)
-	if err != nil {
-		return summary, err
-	}
 	if state.terminalStop != nil {
 		return p.finishFromTerminal(ctx, req, campaignID, state, snap, *state.terminalStop)
 	}
@@ -139,11 +154,10 @@ func (p *Planner) RunGoal(ctx context.Context, req RunGoalRequest) (summary RunS
 	if err != nil {
 		return summary, err
 	}
+	providedApprovalUsed := false
 	runCtx, cancel := context.WithCancel(ctx)
 	active := &activeCampaign{cancel: cancel, done: make(chan struct{})}
-	p.mu.Lock()
-	p.active[campaignID] = active
-	p.mu.Unlock()
+	p.setActiveCampaign(campaignID, active)
 	defer func() {
 		cancel()
 		if summary.StopReason == StopReasonApprovalWait && state.terminalStop == nil {
@@ -160,18 +174,11 @@ func (p *Planner) RunGoal(ctx context.Context, req RunGoalRequest) (summary RunS
 		active.err = err
 		active.mu.Unlock()
 		close(active.done)
-		p.mu.Lock()
-		if p.active[campaignID] == active {
-			delete(p.active, campaignID)
-		}
-		p.mu.Unlock()
+		p.clearActiveCampaign(campaignID, active)
 	}()
 
 	if reason := p.stopReason(runCtx, active); reason != "" {
 		return p.finishTerminal(ctx, req, campaignID, state, snap, reason)
-	}
-	if apr != nil && apr.Status == domain.ApprovalPending {
-		return p.pauseForApproval(ctx, runCtx, active, req, campaignID, state, snap, requested[0], apr)
 	}
 
 	for {
@@ -236,30 +243,45 @@ func (p *Planner) RunGoal(ctx context.Context, req RunGoalRequest) (summary RunS
 			}
 			iterID := deterministicIterationID(campaignID, state.iterationsUsed+1, plan.Hash, snap.StateHash)
 
-			var approvalID, approvalHash string
+			var approvalID, approvalHash, approvalKind string
 			var approvalWaitDelta int64
 			var actionApr *domain.Approval
+			var actionLegacy bool
 			var expectedApprovalRef string
 			if entry.RequiresApproval {
-				var aerr error
-				actionApr, aerr = p.loadApprovalForRequest(runCtx, req)
+				resolution, aerr := p.resolveActionApproval(
+					runCtx, req, campaignID, plan.Goal, entry, step,
+					plan.Hash, snap.StateHash, actionKey, providedApproval, providedApprovalUsed,
+				)
 				if aerr != nil {
 					return summary, aerr
 				}
-				if actionApr == nil {
-					return p.pauseForApproval(ctx, runCtx, active, req, campaignID, state, snap, plan.Goal, nil)
+				actionApr = resolution.Approval
+				actionLegacy = resolution.LegacyOnly
+				if providedApproval != nil && !providedApprovalUsed && actionApr.ID == providedApproval.ID {
+					providedApprovalUsed = true
 				}
-				if actionApr.Status == domain.ApprovalPending {
-					return p.pauseForApproval(ctx, runCtx, active, req, campaignID, state, snap, plan.Goal, actionApr)
+				if actionApr.Status == domain.ApprovalPending || resolution.RequireCredentials {
+					return p.pauseForApproval(ctx, runCtx, active, req, campaignID, state, snap, plan.Goal, actionApr, resolution.Info)
 				}
 				approvalWaitDelta = p.approvalWaitDelta(actionApr, state, p.nowUTC())
-				if strings.TrimSpace(actionApr.InvocationHash) != "" {
-					return summary, fmt.Errorf("%w: invocation-hash-bound approvals are not accepted as planner action grants", ErrApprovalInvalid)
-				}
 				expectedApprovalRef = "impact_action:" + iterID
 				approvalID = actionApr.ID
-			} else if apr != nil && apr.Status == domain.ApprovalPending {
-				return p.pauseForApproval(ctx, runCtx, active, req, campaignID, state, snap, plan.Goal, apr)
+				approvalHash = resolution.Info.ApprovalHash
+				approvalKind = string(actionApr.ApprovalKind)
+			} else if providedApproval != nil && !providedApprovalUsed && providedApproval.Status == domain.ApprovalPending &&
+				isLegacyUnboundActionApproval(providedApproval) {
+				// Legacy direct-call compatibility only: an unbound pending
+				// fixture pauses the loop as before. Bound action approvals are
+				// only meaningful for the gated action whose canonical binding
+				// matches; non-gated steps never pause or consume them.
+				meta := actionApprovalInfo{
+					ActionID:              step.ActionID,
+					ApprovalHash:          strings.TrimSpace(providedApproval.InvocationHash),
+					ApprovalKind:          string(providedApproval.ApprovalKind),
+					RequiredApprovalClass: string(providedApproval.ApprovalKind),
+				}
+				return p.pauseForApproval(ctx, runCtx, active, req, campaignID, state, snap, plan.Goal, providedApproval, meta)
 			}
 
 			reservedCaps, cerr := p.consumeActionCaps(runCtx, req.EngagementID, req.RunID, entry, p.nowUTC())
@@ -271,12 +293,18 @@ func (p *Planner) RunGoal(ctx context.Context, req RunGoalRequest) (summary RunS
 			}
 			if entry.RequiresApproval && actionApr != nil {
 				consumeErr := error(nil)
-				if actionApr.ConsumedAt.IsZero() && strings.TrimSpace(actionApr.ConsumedRef) == "" {
-					if _, cerr := p.store.ConsumeApprovalForRef(runCtx, actionApr.ID, expectedApprovalRef, p.nowUTC()); cerr != nil {
+				if actionLegacy || strings.TrimSpace(actionApr.InvocationHash) == "" {
+					if actionApr.ConsumedAt.IsZero() && strings.TrimSpace(actionApr.ConsumedRef) == "" {
+						if _, cerr := p.store.ConsumeApprovalForRef(runCtx, actionApr.ID, expectedApprovalRef, p.nowUTC()); cerr != nil {
+							consumeErr = fmt.Errorf("%w: %w", ErrApprovalInvalid, cerr)
+						}
+					} else if actionApr.ConsumedRef != expectedApprovalRef {
+						consumeErr = fmt.Errorf("%w: approval already consumed", ErrApprovalInvalid)
+					}
+				} else {
+					if _, cerr := p.approvals.Consume(runCtx, actionApr.ID, approvalHash, "impactplanner", expectedApprovalRef); cerr != nil {
 						consumeErr = fmt.Errorf("%w: %w", ErrApprovalInvalid, cerr)
 					}
-				} else if actionApr.ConsumedRef != expectedApprovalRef {
-					consumeErr = fmt.Errorf("%w: approval already consumed", ErrApprovalInvalid)
 				}
 				if consumeErr != nil {
 					if relErr := p.releaseActionCaps(ctx, req.EngagementID, req.RunID, reservedCaps, p.nowUTC()); relErr != nil {
@@ -291,7 +319,7 @@ func (p *Planner) RunGoal(ctx context.Context, req RunGoalRequest) (summary RunS
 				CampaignID: campaignID, Goal: plan.Goal, ActionID: step.ActionID, StepID: step.ID,
 				PlanHash: plan.Hash, StateHash: snap.StateHash,
 				Params:     cloneStringMap(step.Params),
-				ApprovalID: approvalID, ApprovalHash: approvalHash,
+				ApprovalID: approvalID, ApprovalHash: approvalHash, ApprovalKind: approvalKind,
 			}
 			actCtx := runCtx
 			cancelAct := func() {}
@@ -362,7 +390,8 @@ func (p *Planner) RunGoal(ctx context.Context, req RunGoalRequest) (summary RunS
 				PlanHash: plan.Hash, PlanSource: plan.Source, ActionID: step.ActionID,
 				ActionKey: actionKey, ActionStatus: status, ResultHash: resultHash,
 				ProgressDelta: progressDelta, EvidenceRefs: evidenceRefs,
-				ActiveElapsedMS: elapsedMS, ApprovalID: approvalID, ApprovalWaitMS: approvalWaitDelta,
+				ActiveElapsedMS: elapsedMS, ApprovalID: approvalID, ApprovalHash: approvalHash,
+				ApprovalKind: approvalKind, ApprovalWaitMS: approvalWaitDelta,
 				TokensUsed: res.TokensUsed,
 			}
 			if err := p.commitRecord(runCtx, req, campaignID, state, rec); err != nil {
@@ -630,16 +659,36 @@ func (p *Planner) deterministicPlan(ctx context.Context, engagementID, goal stri
 	return Plan{}, ErrCampaignStalled
 }
 
-func (p *Planner) pauseForApproval(ctx context.Context, runCtx context.Context, active *activeCampaign, req RunGoalRequest, campaignID string, state *ledgerState, snap *stateSnapshot, goal string, apr *domain.Approval) (RunSummary, error) {
+func (p *Planner) pauseForApproval(ctx context.Context, runCtx context.Context, active *activeCampaign, req RunGoalRequest, campaignID string, state *ledgerState, snap *stateSnapshot, goal string, apr *domain.Approval, meta ...actionApprovalInfo) (RunSummary, error) {
 	if reason := p.stopReason(runCtx, active); reason != "" {
 		return p.finishTerminal(ctx, req, campaignID, state, snap, reason)
 	}
-	summary := summaryWithSnapshot(campaignID, state.iterationsUsed, snap, StopReasonApprovalWait)
+	info := actionApprovalInfo{}
+	if len(meta) > 0 {
+		info = meta[0]
+	}
 	var approvalID string
 	var delta int64
 	if apr != nil {
 		approvalID = apr.ID
 		delta = p.approvalWaitDelta(apr, state, p.nowUTC())
+		if strings.TrimSpace(info.ApprovalHash) == "" {
+			info.ApprovalHash = strings.TrimSpace(apr.InvocationHash)
+		}
+		if strings.TrimSpace(info.ApprovalKind) == "" {
+			info.ApprovalKind = string(apr.ApprovalKind)
+		}
+	}
+	if strings.TrimSpace(info.RequiredApprovalClass) == "" && strings.TrimSpace(info.ApprovalKind) != "" {
+		info.RequiredApprovalClass = strings.TrimSpace(info.ApprovalKind)
+	}
+	summary := summaryWithSnapshot(campaignID, state.iterationsUsed, snap, StopReasonApprovalWait)
+	if approvalID != "" {
+		summary.PendingApprovalID = approvalID
+		summary.PendingApprovalHash = info.ApprovalHash
+		summary.PendingApprovalKind = info.ApprovalKind
+		summary.PendingApprovalActionID = info.ActionID
+		summary.RequiredApprovalClass = info.RequiredApprovalClass
 	}
 	if state.lastRecord != nil && state.lastRecord.RecordType == recordTypePause &&
 		state.lastRecord.StopReason == StopReasonApprovalWait &&
@@ -650,9 +699,11 @@ func (p *Planner) pauseForApproval(ctx context.Context, runCtx context.Context, 
 		return summary, nil
 	}
 	rec := ledgerRecord{
-		RecordType: recordTypePause, Goal: goal,
+		RecordType: recordTypePause, Goal: goal, ActionID: info.ActionID,
 		StateHashBefore: snap.StateHash, StateHashAfter: snap.StateHash,
-		StopReason: StopReasonApprovalWait, ApprovalID: approvalID, ApprovalWaitMS: delta,
+		StopReason: StopReasonApprovalWait, ApprovalID: approvalID,
+		ApprovalHash: info.ApprovalHash, ApprovalKind: info.ApprovalKind,
+		RequiredApprovalClass: info.RequiredApprovalClass, ApprovalWaitMS: delta,
 	}
 	if err := p.commitRecord(ctx, req, campaignID, state, rec); err != nil {
 		return summary, err
@@ -687,21 +738,21 @@ func (p *Planner) loadApprovalForRequest(ctx context.Context, req RunGoalRequest
 	switch apr.Status {
 	case domain.ApprovalPending:
 		if !apr.ExpiresAt.IsZero() && !apr.ExpiresAt.After(now) {
-			return nil, fmt.Errorf("%w: approval expired", ErrApprovalInvalid)
+			return nil, fmt.Errorf("%w: %w: approval expired", ErrApprovalInvalid, approval.ErrApprovalExpired)
 		}
 		return apr, nil
 	case domain.ApprovalApproved:
 		if !apr.ExpiresAt.IsZero() && !apr.ExpiresAt.After(now) {
-			return nil, fmt.Errorf("%w: approval expired", ErrApprovalInvalid)
+			return nil, fmt.Errorf("%w: %w: approval expired", ErrApprovalInvalid, approval.ErrApprovalExpired)
 		}
 		if !apr.ConsumedAt.IsZero() || strings.TrimSpace(apr.ConsumedRef) != "" {
-			if !strings.HasPrefix(apr.ConsumedRef, "impact_action:") && !strings.HasPrefix(apr.ConsumedRef, "impact_campaign:") {
-				return nil, fmt.Errorf("%w: approval already consumed", ErrApprovalInvalid)
-			}
+			return nil, fmt.Errorf("%w: %w: approval already consumed", ErrApprovalInvalid, approval.ErrApprovalConsumed)
 		}
 		return apr, nil
-	case domain.ApprovalDenied, domain.ApprovalExpired:
+	case domain.ApprovalDenied:
 		return nil, fmt.Errorf("%w: approval is not approved", ErrApprovalInvalid)
+	case domain.ApprovalExpired:
+		return nil, fmt.Errorf("%w: %w: approval is expired", ErrApprovalInvalid, approval.ErrApprovalExpired)
 	default:
 		return nil, fmt.Errorf("%w: invalid approval status", ErrApprovalInvalid)
 	}
@@ -906,9 +957,7 @@ func (p *Planner) Stop(ctx context.Context, campaignID, reason string) error {
 		return fmt.Errorf("%w: campaign_id is required", ErrInvalidRunRequest)
 	}
 	reason = sanitizeReason(p.redactor, reason, StopReasonStopped)
-	p.mu.Lock()
-	active := p.active[campaignID]
-	p.mu.Unlock()
+	active := p.activeCampaign(campaignID)
 	if active != nil {
 		active.requestStop(reason)
 		select {

@@ -676,6 +676,9 @@ func normalizeActionEntry(adapterSource string, raw ActionEntry) (ActionEntry, e
 	}
 	entry.NetworkMode = strings.TrimSpace(entry.NetworkMode)
 	entry.ApprovalKind = strings.TrimSpace(entry.ApprovalKind)
+	if entry.ApprovalKind == string(domain.ApprovalKindPhase) {
+		return ActionEntry{}, fmt.Errorf("%w: action %q approval kind phase is reserved for campaign start", ErrInvalidActionEntry, entry.ID)
+	}
 	if entry.ApprovalKind != "" && !domain.ApprovalKind(entry.ApprovalKind).Valid() {
 		return ActionEntry{}, fmt.Errorf("%w: action %q has invalid approval kind", ErrInvalidActionEntry, entry.ID)
 	}

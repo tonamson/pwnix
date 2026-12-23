@@ -33,6 +33,7 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/engine"
 	"pwnix/internal/evidence"
+	"pwnix/internal/impactplanner"
 	"pwnix/internal/impactproof"
 	"pwnix/internal/kb"
 	"pwnix/internal/knowledge"
@@ -356,6 +357,25 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	}
 	runEngine.Research = researchServices
 	runEngine.ApprovalWorkflow = researchServices.Approvals
+	impactRegistry, err := impactplanner.NewRegistry(impactplanner.RegistryDeps{Store: st, Now: time.Now})
+	if err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: impact planner registry: %w", err)
+	}
+	impactCleanup := runEngine.Cleanup
+	if impactCleanup == nil {
+		impactCleanup = &engine.CleanupOrchestrator{Store: st, Now: time.Now}
+	}
+	impactPlanner, err := impactplanner.NewPlanner(impactplanner.PlannerDeps{
+		Store: st, Registry: impactRegistry, Evidence: cryptoEvidenceSvc,
+		Coverage: coverageSvc, Approvals: approvalSvc, Caps: capTracker,
+		Cleanup:       engine.ImpactPlannerCleanupRunner{Orchestrator: impactCleanup},
+		Executor:      engine.ImpactPlannerActionExecutor{},
+		ChainAnalysis: impactplanner.CandidateChainAnalysisRunner{Store: st, Proposer: chainSvc},
+		Now:           time.Now,
+	})
+	if err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: impact planner: %w", err)
+	}
 	cryptoDefaultNetwork := cfg.CryptoDefaultNetwork
 	if cryptoDefaultNetwork == "" {
 		cryptoDefaultNetwork = domain.NetworkLabLocal
@@ -410,6 +430,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 			MainnetEnabled: cfg.CryptoLiveEnabled,
 			Caps:           policy.DefaultCryptoCaps(),
 		},
+		ImpactPlanner: impactPlanner,
 	}, nil
 }
 
