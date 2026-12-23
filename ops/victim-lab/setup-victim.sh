@@ -97,6 +97,13 @@ if [ -z "$ROLE" ]; then
   esac
 fi
 
+if [ "$ROLE" = "victim" ] && [ -z "$ALLOW_CIDR" ]; then
+  echo ""
+  echo "  whitelist: ai được phép vào lab? (nhập IP hop hoặc IP của mày)"
+  printf "  IP/CIDR, phân cách dấu phẩy, ví dụ 123.45.67.89/32  [để trống = mở toang, KHÔNG khuyến khích]: "
+  read -r ALLOW_CIDR
+fi
+
 # ================================================================ HOP role
 if [ "$ROLE" = "hop" ]; then
   log "== installing HOP role (anonymous relay) =="
