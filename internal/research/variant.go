@@ -377,8 +377,10 @@ func (s *VariantService) FindVariants(ctx context.Context, req VariantRequest) (
 	if s.Caps == nil {
 		return nil, errors.New("research: variant caps not configured")
 	}
-	if err := s.Caps.Consume(ctx, engagementID, req.RunID, req.NodeID, domain.CapMetricActions, 1); err != nil {
-		return nil, err
+	if !capsAlreadyReserved(ctx, req.RunID, req.NodeID, domain.CapMetricActions) {
+		if err := s.Caps.Consume(ctx, engagementID, req.RunID, req.NodeID, domain.CapMetricActions, 1); err != nil {
+			return nil, err
+		}
 	}
 
 	now := s.nowUTC()

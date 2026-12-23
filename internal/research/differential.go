@@ -715,6 +715,13 @@ func validateExperimentSetupMatchesCompareRequest(exp domain.Experiment, request
 	return nil
 }
 
+// ValidateExperimentSetupMatchesRequest exposes the setup binding validation
+// to control-plane tool adapters so a persisted experiment cannot be driven
+// with a mismatched setup document before any cap reservation or side effect.
+func ValidateExperimentSetupMatchesRequest(exp domain.Experiment, requestedEnv string, baseline, test RequestSpec, compare CompareSpec, nonDestructive, destructive bool) error {
+	return validateExperimentSetupMatchesCompareRequest(exp, requestedEnv, baseline, test, compare, nonDestructive, destructive)
+}
+
 // Compare runs the guarded baseline/test requests after scope, policy,
 // approval, and cap enforcement, then persists redacted response artifacts,
 // a deterministic diff summary artifact/evidence, case links, and sanitized
@@ -860,6 +867,7 @@ func (s *DifferentialService) Compare(ctx context.Context, req DifferentialReque
 	if decision.Decision != policy.DecisionAutoAllow && decision.Decision != policy.DecisionStepUp {
 		return nil, fmt.Errorf("%w: %s", ErrScopeOrPolicyDenied, decision.Reason)
 	}
+	destructiveStepUp := false
 	if destructive {
 		dDecision, err := s.Approvals.evaluateAuxiliaryHighRisk(ctx, engID, "destructive", baselineTarget.Host)
 		if err != nil {
@@ -868,7 +876,11 @@ func (s *DifferentialService) Compare(ctx context.Context, req DifferentialReque
 		if dDecision.Decision == policy.DecisionDeny {
 			return nil, fmt.Errorf("%w: %s", ErrScopeOrPolicyDenied, dDecision.Reason)
 		}
+		if dDecision.Decision == policy.DecisionStepUp {
+			destructiveStepUp = true
+		}
 	}
+	liveStepUp := false
 	if requestedEnv == string(domain.EnvironmentProduction) {
 		lDecision, err := s.Approvals.Evaluate(ctx, engID, "live_verification", "high", baselineTarget.Host)
 		if err != nil {
@@ -877,15 +889,23 @@ func (s *DifferentialService) Compare(ctx context.Context, req DifferentialReque
 		if lDecision.Decision == policy.DecisionDeny {
 			return nil, fmt.Errorf("%w: %s", ErrScopeOrPolicyDenied, lDecision.Reason)
 		}
+		if lDecision.Decision == policy.DecisionStepUp {
+			liveStepUp = true
+		}
 	}
 
-	toolPreapproved := HasToolInvocationApproval(ctx)
+	toolPreapproved := hasToolInvocationApproval(ctx, s.Store, engID, runID, nodeID)
+	if !toolPreapproved && hasInvalidEngineApprovalMarker(ctx) {
+		return nil, fmt.Errorf("%w: forged or stale engine approval marker", store.ErrApprovalInvalid)
+	}
 	preapproved := strings.TrimSpace(req.ExperimentApprovalRef) != "" || len(req.ConsumedApprovals) > 0
 	approvalRef := strings.TrimSpace(req.ExperimentApprovalRef)
-	if preapproved && !toolPreapproved {
-		if approvalRef == "" {
+	if toolPreapproved || preapproved {
+		if preapproved && !toolPreapproved && approvalRef == "" {
 			return nil, fmt.Errorf("%w: experiment approval_ref is required for consumed approvals", store.ErrApprovalInvalid)
 		}
+		// Setup binding is validated even when the outer tool invocation was
+		// approved, so a mismatched experiment setup can never reach the client.
 		if err := validateExperimentSetupMatchesCompareRequest(*exp, requestedEnv, baseline, testSpec, compareSpec, req.NonDestructive, destructive); err != nil {
 			return nil, err
 		}
@@ -903,7 +923,7 @@ func (s *DifferentialService) Compare(ctx context.Context, req DifferentialReque
 	}
 	needs := make([]requiredApproval, 0, 3)
 	matched := make(map[int]providedApproval, 3)
-	if !toolPreapproved {
+	if !toolPreapproved || destructiveStepUp || liveStepUp {
 		addNeed := func(class, risk string) error {
 			var actionReq ResearchActionRequest
 			var err error
@@ -928,17 +948,17 @@ func (s *DifferentialService) Compare(ctx context.Context, req DifferentialReque
 			needs = append(needs, requiredApproval{class: class, req: actionReq, hash: hash})
 			return nil
 		}
-		if decision.Decision == policy.DecisionStepUp {
+		if !toolPreapproved && decision.Decision == policy.DecisionStepUp {
 			if err := addNeed("experiment_run", "medium"); err != nil {
 				return nil, err
 			}
 		}
-		if destructive {
+		if destructive && (!toolPreapproved || destructiveStepUp) {
 			if err := addNeed("destructive", "high"); err != nil {
 				return nil, err
 			}
 		}
-		if requestedEnv == string(domain.EnvironmentProduction) {
+		if requestedEnv == string(domain.EnvironmentProduction) && (!toolPreapproved || liveStepUp) {
 			if err := addNeed("live_verification", "high"); err != nil {
 				return nil, err
 			}
@@ -1056,16 +1076,20 @@ func (s *DifferentialService) Compare(ctx context.Context, req DifferentialReque
 			_ = s.Store.ReleaseCapCounter(releaseCtx, engID, runID, metric, delta, s.nowUTC())
 		}
 	}
-	if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricActions, 1); err != nil {
-		return nil, err
+	if !capsAlreadyReserved(ctx, runID, nodeID, domain.CapMetricActions) {
+		if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricActions, 1); err != nil {
+			return nil, err
+		}
+		consumedCaps[domain.CapMetricActions] = 1
 	}
-	consumedCaps[domain.CapMetricActions] = 1
-	if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricHosts, len(hosts)); err != nil {
-		releaseConsumedCaps()
-		return nil, err
+	if !capsAlreadyReserved(ctx, runID, nodeID, domain.CapMetricHosts) {
+		if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricHosts, len(hosts)); err != nil {
+			releaseConsumedCaps()
+			return nil, err
+		}
+		consumedCaps[domain.CapMetricHosts] = len(hosts)
 	}
-	consumedCaps[domain.CapMetricHosts] = len(hosts)
-	if len(accounts) > 0 {
+	if !capsAlreadyReserved(ctx, runID, nodeID, domain.CapMetricAccounts) && len(accounts) > 0 {
 		if err := s.Caps.Consume(ctx, engID, runID, nodeID, domain.CapMetricAccounts, len(accounts)); err != nil {
 			releaseConsumedCaps()
 			return nil, err
@@ -1074,7 +1098,7 @@ func (s *DifferentialService) Compare(ctx context.Context, req DifferentialReque
 	}
 	destructiveApproved := false
 	if toolPreapproved {
-		destructiveApproved = destructive
+		destructiveApproved = destructive && !destructiveStepUp
 	} else if preapproved {
 		for i := range needs {
 			if needs[i].class == "destructive" {

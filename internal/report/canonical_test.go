@@ -216,15 +216,17 @@ func TestBuildDocumentVerificationPoliciesZeroOneTwoPasses(t *testing.T) {
 	require.Equal(t, 2, fa.Verification.RequiredReplays)
 	require.Empty(t, find(doc2, "f-2b").AppendixReason)
 
-	// research_repro MinLabReplays=1: 1 pass insufficient, 2 passes main.
+	// research_repro MinLabReplays=1: 1 pass insufficient, 2 passes + the
+	// explicit MarkVerifiedFromResearch gate -> main.
 	f3 := newCanonicalFixture(t, 1)
 	f3.seedFinding(t, "f-r1", "research one", domain.FindingStatusVerified, domain.VerificationPolicyResearchRepro)
 	pr1 := f3.seedPOC(t, "poc-r1", "f-r1", "script-r1", check)
 	f3.replayPass(t, pr1, domain.POCRunModeLabReplica)
-	f3.seedFinding(t, "f-r2", "research two", domain.FindingStatusVerified, domain.VerificationPolicyResearchRepro)
+	f3.seedFinding(t, "f-r2", "research two", domain.FindingStatusCandidate, domain.VerificationPolicyResearchRepro)
 	pr2 := f3.seedPOC(t, "poc-r2", "f-r2", "script-r2", check)
-	f3.replayPass(t, pr2, domain.POCRunModeLabReplica)
-	f3.replayPass(t, pr2, domain.POCRunModeLabReplica)
+	r2a := f3.replayPass(t, pr2, domain.POCRunModeLabReplica)
+	r2b := f3.replayPass(t, pr2, domain.POCRunModeLabReplica)
+	require.NoError(t, f3.ver.MarkVerifiedFromResearch(f3.ctx, "f-r2", []string{r2a.ID, r2b.ID}, "two matching lab replays"))
 	doc3, _, err := BuildDocument(f3.ctx, f3.deps, BuildDocumentOptions{EngagementID: f3.engID, RunID: f3.runID, Profile: domain.ReportProfileAPTAttack})
 	require.NoError(t, err)
 	require.Equal(t, "insufficient_lab_replays", find(doc3, "f-r1").AppendixReason)

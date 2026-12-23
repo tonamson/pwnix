@@ -292,6 +292,29 @@ func (s *Service) buildReplayPayload(ctx context.Context, in *loadedReplayInputs
 	}, nil
 }
 
+// ResolveReplayPayload validates the exact replay binding (scope, package
+// integrity, hashes, mode/args/target) and returns the canonical replay
+// payload plus its approval hash. It creates no approval row and performs no
+// replay or other state mutation.
+func (s *Service) ResolveReplayPayload(ctx context.Context, req ReplayApprovalRequest) (ReplayApprovalPayload, string, error) {
+	if s == nil || s.Store == nil || s.Redactor == nil {
+		return ReplayApprovalPayload{}, "", errors.New("poc: service is not configured")
+	}
+	in, err := s.loadReplayInputs(ctx, req.EngagementID, req.RunID, req.FindingID, req.POCID, req.PackageID)
+	if err != nil {
+		return ReplayApprovalPayload{}, "", err
+	}
+	payload, err := s.buildReplayPayload(ctx, in, req)
+	if err != nil {
+		return ReplayApprovalPayload{}, "", err
+	}
+	hash, err := ReplayApprovalHash(payload)
+	if err != nil {
+		return ReplayApprovalPayload{}, "", err
+	}
+	return payload, hash, nil
+}
+
 func (s *Service) RequestReplayApproval(ctx context.Context, req ReplayApprovalRequest) (*domain.Approval, error) {
 	if s == nil || s.Store == nil || s.Redactor == nil || s.Approvals == nil {
 		return nil, errors.New("poc: service is not configured")

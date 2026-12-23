@@ -186,10 +186,11 @@ func TestU4VerificationGatePoliciesAndHashEquality(t *testing.T) {
 			require.NotEmpty(t, fd.AppendixReason)
 		}
 	}
-	_, err = f3.ver.RecordPOCRun(f3.ctx, domain.POCRun{POCID: p3.ID, FindingID: "f-res", RunID: f3.runID, Mode: domain.POCRunModeLabReplica, Result: domain.POCRunResultPass})
+	r3a, err := f3.ver.RecordPOCRun(f3.ctx, domain.POCRun{POCID: p3.ID, FindingID: "f-res", RunID: f3.runID, Mode: domain.POCRunModeLabReplica, Result: domain.POCRunResultPass})
 	require.NoError(t, err)
-	_, err = f3.ver.RecordPOCRun(f3.ctx, domain.POCRun{POCID: p3.ID, FindingID: "f-res", RunID: f3.runID, Mode: domain.POCRunModeLabReplica, Result: domain.POCRunResultPass})
+	r3b, err := f3.ver.RecordPOCRun(f3.ctx, domain.POCRun{POCID: p3.ID, FindingID: "f-res", RunID: f3.runID, Mode: domain.POCRunModeLabReplica, Result: domain.POCRunResultPass})
 	require.NoError(t, err)
+	require.NoError(t, f3.ver.MarkVerifiedFromResearch(f3.ctx, "f-res", []string{r3a.ID, r3b.ID}, "two matching lab replays"))
 	doc3b, _, err := BuildDocument(f3.ctx, f3.deps, BuildDocumentOptions{EngagementID: f3.engID, RunID: f3.runID, Profile: domain.ReportProfileTechnicalWriteup})
 	require.NoError(t, err)
 	for _, fd := range doc3b.Findings {

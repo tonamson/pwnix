@@ -52,7 +52,7 @@ func additionalSpec(name, description, schema, actionClass, risk, approvalClass 
 		ApprovalClass:    approvalClass,
 		AllowedRoles:     additionalRoleNames(roles...),
 		InputSchema:      json.RawMessage(schema),
-		RequiresApproval: false,
+		RequiresApproval: risk == "high" || risk == "critical",
 	}
 }
 
@@ -188,7 +188,7 @@ func additionalSpecs() []Spec {
     "ttl_s":{"type":"integer","minimum":60,"maximum":3600}
   }
 }`,
-			"oast_listener", "medium", "research", additionalRoleNames(RoleRecon, RoleVulnResearcher, RoleExploitDev),
+			"oast_listener", "high", "research", additionalRoleNames(RoleRecon, RoleVulnResearcher, RoleExploitDev),
 		),
 		additionalSpec(
 			ToolResearchOASTInteractions,
@@ -219,7 +219,7 @@ func additionalSpecs() []Spec {
     "lab_replay":{"type":"boolean"}
   }
 }`,
-			"experiment_run", "medium", "research", additionalRoleNames(RolePOCVerifier),
+			"poc_replay", "high", "research", additionalRoleNames(RolePOCVerifier),
 		),
 		additionalSpec(
 			ToolResearchCandidateReport,
@@ -237,6 +237,12 @@ func additionalSpecs() []Spec {
 			"source_query", "low", "recon", additionalRoleNames(RoleVulnResearcher, RolePOCVerifier, RoleReporter),
 		),
 	}
+}
+
+// IsAdditionalTool reports whether name is one of the H3 additional research
+// tools.
+func IsAdditionalTool(name string) bool {
+	return isAdditionalTool(name)
 }
 
 func isAdditionalTool(name string) bool {

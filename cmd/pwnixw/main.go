@@ -1894,7 +1894,7 @@ func buildResearchWorkerServices(
 		Store: st, Artifacts: artStore, Query: query, Patches: patches, Variant: variant,
 		Build: build, Static: static, Fuzz: fuzz, Crash: crash,
 		Hypothesis: hypothesis, Differential: differential, OAST: oast, Replica: replica,
-		Verify: verifier, VerifyService: wiring.Verify, Caps: caps,
+		Verify: verifier, VerifyService: wiring.Verify, POCs: pocSvc, Caps: caps,
 		Services: services, Redactor: redactor, Now: now,
 	}
 	patchCurator := &curator.PatchCurator{

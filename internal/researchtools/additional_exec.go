@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"pwnix/internal/artifacts"
 	"pwnix/internal/domain"
+	"pwnix/internal/poc"
 	"pwnix/internal/research"
 	"pwnix/internal/store"
 	"pwnix/internal/verify"
@@ -826,10 +828,14 @@ func maskToolOpaque(s string) string {
 		return ""
 	}
 	runes := []rune(s)
-	if len(runes) > 4 {
-		runes = runes[:4]
+	if len(runes) <= 4 {
+		return "***"
 	}
-	return string(runes) + "***"
+	prefix := 4
+	if len(runes) < 8 {
+		prefix = 2
+	}
+	return string(runes[:prefix]) + "***"
 }
 
 func (d *Default) executeResearchVariantAnalyze(ctx context.Context, req Request, sanitized json.RawMessage) (Result, error) {
@@ -971,9 +977,8 @@ func (d *Default) executeResearchFuzzRun(ctx context.Context, req Request, sanit
 		workCtx, timeoutCancel = context.WithTimeout(workCtx, time.Duration(args.TimeoutS)*time.Second)
 		defer timeoutCancel()
 	}
-	approvedCtx := research.WithToolInvocationApproval(workCtx)
 	started := d.nowTime()
-	campaign, err := fuzz.StartCampaign(approvedCtx, research.CampaignRequest{
+	campaign, err := fuzz.StartCampaign(workCtx, research.CampaignRequest{
 		EngagementID: engID, RunID: runID, NodeID: strings.TrimSpace(req.NodeID),
 		TargetSourceID: asset.ID, HarnessArtifactID: strings.TrimSpace(args.HarnessArtifactID),
 		Engine: strings.TrimSpace(args.Engine), Budget: budget,
@@ -987,7 +992,7 @@ func (d *Default) executeResearchFuzzRun(ctx context.Context, req Request, sanit
 	if campaign == nil {
 		return Result{}, errors.New("researchtools: fuzz campaign returned no result")
 	}
-	execErr := fuzz.ExecuteCampaign(approvedCtx, campaign.ID)
+	execErr := fuzz.ExecuteCampaign(workCtx, campaign.ID)
 	if caps != nil {
 		_ = caps.RecordElapsedMinutes(ctx, engID, runID, req.NodeID, d.nowTime().Sub(started))
 	}
@@ -1078,15 +1083,29 @@ func (d *Default) executeResearchCrashTriage(ctx context.Context, req Request, s
 	if err != nil {
 		return Result{}, d.redactToolError(err)
 	}
-	if err := caps.Consume(ctx, engID, runID, strings.TrimSpace(req.NodeID), domain.CapMetricActions, 1); err != nil {
+	nodeID := strings.TrimSpace(req.NodeID)
+	if _, _, err := precheckAdditionalCaps(ctx, caps, engID, runID, nodeID); err != nil {
 		return Result{}, d.redactToolError(err)
 	}
-	if err := crashSvc.Triage(ctx, crash.ID, research.TriageOptions{}); err != nil {
+	reservedCtx, releaseCaps, err := research.ReserveToolCaps(ctx, caps, engID, runID, nodeID, map[string]int{
+		domain.CapMetricActions: 1,
+	})
+	if err != nil {
+		return Result{}, d.redactToolError(err)
+	}
+	keepReservation := false
+	defer func() {
+		if !keepReservation {
+			releaseCaps()
+		}
+	}()
+	if err := crashSvc.Triage(reservedCtx, crash.ID, research.TriageOptions{}); err != nil {
 		if reason, ok := unavailableReason(ToolResearchCrashTriage, err); ok {
 			return d.unavailableResult(ToolResearchCrashTriage, reason, err)
 		}
 		return Result{}, d.redactToolError(err)
 	}
+	keepReservation = true
 	updated, err := st.GetFuzzCrash(ctx, crash.ID)
 	if err != nil {
 		return Result{}, d.redactToolError(err)
@@ -1220,6 +1239,61 @@ func (d *Default) ensureToolHypothesis(ctx context.Context, hs *research.Hypothe
 	return item.ID, nil
 }
 
+func differentialRequestShape(baseline, test research.RequestSpec) (normalizedBaseline, normalizedTest research.RequestSpec, destructive bool, hosts, accounts int, err error) {
+	normalize := func(spec research.RequestSpec) (research.RequestSpec, bool, error) {
+		out := spec
+		out.Method = strings.ToUpper(strings.TrimSpace(spec.Method))
+		switch out.Method {
+		case "GET", "HEAD", "POST":
+		case "PUT", "PATCH", "DELETE":
+		default:
+			return research.RequestSpec{}, false, errors.New("invalid differential method")
+		}
+		out.URL = strings.TrimSpace(spec.URL)
+		u, perr := url.Parse(out.URL)
+		if perr != nil || u.Scheme == "" || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return research.RequestSpec{}, false, errors.New("invalid differential URL")
+		}
+		out.AccountLabel = strings.TrimSpace(spec.AccountLabel)
+		out.CredentialRef = strings.TrimSpace(spec.CredentialRef)
+		if out.Headers != nil {
+			headers := make(map[string]string, len(spec.Headers))
+			for k, v := range spec.Headers {
+				headers[k] = v
+			}
+			out.Headers = headers
+		}
+		if spec.Body != nil {
+			out.Body = append([]byte(nil), spec.Body...)
+		}
+		return out, out.Method == "PUT" || out.Method == "PATCH" || out.Method == "DELETE", nil
+	}
+	nb, bd, err := normalize(baseline)
+	if err != nil {
+		return research.RequestSpec{}, research.RequestSpec{}, false, 0, 0, err
+	}
+	nt, td, err := normalize(test)
+	if err != nil {
+		return research.RequestSpec{}, research.RequestSpec{}, false, 0, 0, err
+	}
+	hostSet := map[string]bool{}
+	for _, spec := range []research.RequestSpec{nb, nt} {
+		u, perr := url.Parse(spec.URL)
+		if perr != nil || u.Hostname() == "" {
+			return research.RequestSpec{}, research.RequestSpec{}, false, 0, 0, errors.New("invalid differential URL")
+		}
+		hostSet[strings.ToLower(u.Hostname())] = true
+	}
+	accountSet := map[string]bool{}
+	if nb.AccountLabel != "" {
+		accountSet[nb.AccountLabel] = true
+	}
+	if nt.AccountLabel != "" {
+		accountSet[nt.AccountLabel] = true
+	}
+	return nb, nt, bd || td, len(hostSet), len(accountSet), nil
+}
+
 func (d *Default) executeResearchExperimentRun(ctx context.Context, req Request, sanitized json.RawMessage) (Result, error) {
 	var args struct {
 		EngagementID  string `json:"engagement_id"`
@@ -1245,6 +1319,7 @@ func (d *Default) executeResearchExperimentRun(ctx context.Context, req Request,
 		return Result{}, fmt.Errorf("researchtools: invalid arguments: %w", err)
 	}
 	kind := strings.ToLower(strings.TrimSpace(args.Kind))
+	nodeID := strings.TrimSpace(req.NodeID)
 	started := d.nowTime()
 	switch kind {
 	case "oast":
@@ -1253,19 +1328,31 @@ func (d *Default) executeResearchExperimentRun(ctx context.Context, req Request,
 			return Result{}, err
 		}
 		caps := d.capsService(oast.Caps)
-		workCtx, cancel, err := precheckAdditionalCaps(ctx, caps, engID, runID, strings.TrimSpace(req.NodeID))
+		workCtx, cancel, err := precheckAdditionalCaps(ctx, caps, engID, runID, nodeID)
 		if err != nil {
 			return Result{}, d.redactToolError(err)
 		}
 		defer cancel()
-		ttl := time.Duration(cfg.TTLSeconds) * time.Second
-		if cfg.TokensUsed > 0 {
-			if err := caps.Consume(workCtx, engID, runID, strings.TrimSpace(req.NodeID), domain.CapMetricTokens, cfg.TokensUsed); err != nil {
-				return Result{}, d.redactToolError(err)
-			}
+		deltas := map[string]int{
+			domain.CapMetricActions:  1,
+			domain.CapMetricSessions: 1,
 		}
-		sess, _, err := oast.CreateSession(research.WithToolInvocationApproval(workCtx), research.OASTRequest{
-			EngagementID: engID, RunID: runID, NodeID: strings.TrimSpace(req.NodeID), TTL: ttl,
+		if cfg.TokensUsed > 0 {
+			deltas[domain.CapMetricTokens] = cfg.TokensUsed
+		}
+		reservedCtx, releaseCaps, err := research.ReserveToolCaps(workCtx, caps, engID, runID, nodeID, deltas)
+		if err != nil {
+			return Result{}, d.redactToolError(err)
+		}
+		keepReservation := false
+		defer func() {
+			if !keepReservation {
+				releaseCaps()
+			}
+		}()
+		ttl := time.Duration(cfg.TTLSeconds) * time.Second
+		sess, _, err := oast.CreateSession(reservedCtx, research.OASTRequest{
+			EngagementID: engID, RunID: runID, NodeID: nodeID, TTL: ttl,
 		})
 		if err != nil {
 			if reason, ok := unavailableReason(ToolResearchExperimentRun, err); ok {
@@ -1273,8 +1360,9 @@ func (d *Default) executeResearchExperimentRun(ctx context.Context, req Request,
 			}
 			return Result{}, d.redactToolError(err)
 		}
+		keepReservation = true
 		if caps != nil {
-			_ = caps.RecordElapsedMinutes(ctx, engID, runID, strings.TrimSpace(req.NodeID), d.nowTime().Sub(started))
+			_ = caps.RecordElapsedMinutes(ctx, engID, runID, nodeID, d.nowTime().Sub(started))
 		}
 		return d.encodeEnvelope(map[string]any{"kind": kind, "session": safeOASTSessionView(sess)})
 	case "replica":
@@ -1290,18 +1378,30 @@ func (d *Default) executeResearchExperimentRun(ctx context.Context, req Request,
 		if err := requireCaps(caps); err != nil {
 			return Result{}, err
 		}
-		workCtx, cancel, err := precheckAdditionalCaps(ctx, caps, engID, runID, strings.TrimSpace(req.NodeID))
+		workCtx, cancel, err := precheckAdditionalCaps(ctx, caps, engID, runID, nodeID)
 		if err != nil {
 			return Result{}, d.redactToolError(err)
 		}
 		defer cancel()
-		if cfg.TokensUsed > 0 {
-			if err := caps.Consume(workCtx, engID, runID, strings.TrimSpace(req.NodeID), domain.CapMetricTokens, cfg.TokensUsed); err != nil {
-				return Result{}, d.redactToolError(err)
-			}
+		deltas := map[string]int{
+			domain.CapMetricActions:  1,
+			domain.CapMetricSessions: 1,
 		}
-		rep, err := replica.Provision(research.WithToolInvocationApproval(workCtx), research.ReplicaRequest{
-			EngagementID: engID, RunID: runID, NodeID: strings.TrimSpace(req.NodeID),
+		if cfg.TokensUsed > 0 {
+			deltas[domain.CapMetricTokens] = cfg.TokensUsed
+		}
+		reservedCtx, releaseCaps, err := research.ReserveToolCaps(workCtx, caps, engID, runID, nodeID, deltas)
+		if err != nil {
+			return Result{}, d.redactToolError(err)
+		}
+		keepReservation := false
+		defer func() {
+			if !keepReservation {
+				releaseCaps()
+			}
+		}()
+		rep, err := replica.Provision(reservedCtx, research.ReplicaRequest{
+			EngagementID: engID, RunID: runID, NodeID: nodeID,
 			SourceAssetID: sourceAssetID, BuildArtifactID: cfg.BuildArtifact,
 			Version: cfg.Version, TargetBindingID: cfg.TargetBinding,
 			TTL: time.Duration(cfg.TTLMinutes) * time.Minute,
@@ -1312,8 +1412,9 @@ func (d *Default) executeResearchExperimentRun(ctx context.Context, req Request,
 			}
 			return Result{}, d.redactToolError(err)
 		}
+		keepReservation = true
 		if caps != nil {
-			_ = caps.RecordElapsedMinutes(ctx, engID, runID, strings.TrimSpace(req.NodeID), d.nowTime().Sub(started))
+			_ = caps.RecordElapsedMinutes(ctx, engID, runID, nodeID, d.nowTime().Sub(started))
 		}
 		if rep == nil {
 			return Result{}, errors.New("researchtools: replica provision returned no result")
@@ -1331,22 +1432,15 @@ func (d *Default) executeResearchExperimentRun(ctx context.Context, req Request,
 		if err := requireCaps(caps); err != nil {
 			return Result{}, err
 		}
-		workCtx, cancel, err := precheckAdditionalCaps(ctx, caps, engID, runID, strings.TrimSpace(req.NodeID))
-		if err != nil {
-			return Result{}, d.redactToolError(err)
-		}
-		defer cancel()
-		if cfg.TokensUsed > 0 {
-			if err := caps.Consume(workCtx, engID, runID, strings.TrimSpace(req.NodeID), domain.CapMetricTokens, cfg.TokensUsed); err != nil {
-				return Result{}, d.redactToolError(err)
-			}
-		}
-		approvedCtx := research.WithToolInvocationApproval(workCtx)
 		experimentID := strings.TrimSpace(cfg.ExperimentID)
 		var baseline, test research.RequestSpec
 		var compare research.CompareSpec
+		var setupJSON string
 		environment := strings.TrimSpace(cfg.Environment)
 		nonDestructive := cfg.NonDestructive
+		var existingExperiment bool
+		var existingExp *domain.Experiment
+		hypothesisID := strings.TrimSpace(args.HypothesisID)
 		if experimentID != "" {
 			exp, gerr := research.GetExperiment(ctx, d.baseStore(), experimentID)
 			if gerr != nil {
@@ -1355,7 +1449,7 @@ func (d *Default) executeResearchExperimentRun(ctx context.Context, req Request,
 			if exp == nil || exp.RunID != runID {
 				return Result{}, fmt.Errorf("%w: experiment outside run", ErrScopeDenied)
 			}
-			if hyp := strings.TrimSpace(args.HypothesisID); hyp != "" && exp.HypothesisID != hyp {
+			if hypothesisID != "" && exp.HypothesisID != hypothesisID {
 				return Result{}, fmt.Errorf("%w: experiment hypothesis mismatch", ErrScopeDenied)
 			}
 			doc, perr := research.ParseExperimentSetupDocument(exp.SetupJSON)
@@ -1369,6 +1463,10 @@ func (d *Default) executeResearchExperimentRun(ctx context.Context, req Request,
 			if !nonDestructive {
 				nonDestructive = doc.NonDestructive
 			}
+			hypothesisID = exp.HypothesisID
+			setupJSON = exp.SetupJSON
+			existingExperiment = true
+			existingExp = exp
 		} else {
 			if cfg.Baseline != nil {
 				baseline = *cfg.Baseline
@@ -1386,31 +1484,70 @@ func (d *Default) executeResearchExperimentRun(ctx context.Context, req Request,
 			if strings.TrimSpace(test.URL) == "" && targetRef != "" {
 				test = research.RequestSpec{Method: "GET", URL: targetRef}
 			}
-			if baseline.URL == "" || test.URL == "" {
+			if strings.TrimSpace(baseline.URL) == "" || strings.TrimSpace(test.URL) == "" {
 				return Result{}, errors.New("researchtools: differential experiment requires baseline/test specs in budget_json or target_ref")
-			}
-			hs, herr := d.hypothesisService()
-			if herr != nil {
-				return Result{}, herr
-			}
-			hypID, herr := d.ensureToolHypothesis(approvedCtx, hs, engID, runID, strings.TrimSpace(req.NodeID), args.HypothesisID, "Research differential experiment")
-			if herr != nil {
-				return Result{}, d.redactToolError(herr)
 			}
 			if environment == "" {
 				environment = string(eng.Environment.Effective())
 			}
+		}
+		baseline, test, destructive, hosts, accounts, shapeErr := differentialRequestShape(baseline, test)
+		if shapeErr != nil {
+			return Result{}, fmt.Errorf("%w: %s", ErrScopeDenied, shapeErr.Error())
+		}
+		if destructive && nonDestructive {
+			return Result{}, fmt.Errorf("%w: destructive method contradicts non_destructive request", ErrScopeDenied)
+		}
+		if environment == "" {
+			environment = string(eng.Environment.Effective())
+		}
+		workCtx, cancel, err := precheckAdditionalCaps(ctx, caps, engID, runID, nodeID)
+		if err != nil {
+			return Result{}, d.redactToolError(err)
+		}
+		defer cancel()
+		deltas := map[string]int{
+			domain.CapMetricActions: 1,
+			domain.CapMetricHosts:   hosts,
+		}
+		if accounts > 0 {
+			deltas[domain.CapMetricAccounts] = accounts
+		}
+		if cfg.TokensUsed > 0 {
+			deltas[domain.CapMetricTokens] = cfg.TokensUsed
+		}
+		reservedCtx, releaseCaps, err := research.ReserveToolCaps(workCtx, caps, engID, runID, nodeID, deltas)
+		if err != nil {
+			return Result{}, d.redactToolError(err)
+		}
+		keepReservation := false
+		defer func() {
+			if !keepReservation {
+				releaseCaps()
+			}
+		}()
+		if !existingExperiment {
+			hs, herr := d.hypothesisService()
+			if herr != nil {
+				return Result{}, herr
+			}
+			hypID, herr := d.ensureToolHypothesis(reservedCtx, hs, engID, runID, nodeID, hypothesisID, "Research differential experiment")
+			if herr != nil {
+				return Result{}, d.redactToolError(herr)
+			}
+			hypothesisID = hypID
 			setupRaw, merr := json.Marshal(map[string]any{
 				"hypothesis_id": hypID, "environment": environment,
 				"baseline": baseline, "test": test, "compare": compare,
-				"non_destructive": nonDestructive,
+				"non_destructive": nonDestructive, "destructive": destructive,
 			})
 			if merr != nil {
 				return Result{}, errors.New("researchtools: encode experiment setup failed")
 			}
-			exp, eerr := hs.StartExperiment(approvedCtx, research.ExperimentRequest{
-				EngagementID: engID, RunID: runID, NodeID: strings.TrimSpace(req.NodeID),
-				HypothesisID: hypID, SetupJSON: string(setupRaw), Environment: environment,
+			setupJSON = string(setupRaw)
+			exp, eerr := hs.StartExperiment(reservedCtx, research.ExperimentRequest{
+				EngagementID: engID, RunID: runID, NodeID: nodeID,
+				HypothesisID: hypID, SetupJSON: setupJSON, Environment: environment,
 			})
 			if eerr != nil {
 				return Result{}, d.redactToolError(eerr)
@@ -1419,9 +1556,13 @@ func (d *Default) executeResearchExperimentRun(ctx context.Context, req Request,
 				return Result{}, errors.New("researchtools: experiment start returned no result")
 			}
 			experimentID = exp.ID
+		} else if existingExp != nil {
+			if err := research.ValidateExperimentSetupMatchesRequest(*existingExp, environment, baseline, test, compare, nonDestructive, destructive); err != nil {
+				return Result{}, d.redactToolError(err)
+			}
 		}
-		dr, err := diff.Compare(approvedCtx, research.DifferentialRequest{
-			EngagementID: engID, RunID: runID, NodeID: strings.TrimSpace(req.NodeID),
+		dr, err := diff.Compare(reservedCtx, research.DifferentialRequest{
+			EngagementID: engID, RunID: runID, NodeID: nodeID,
 			ExperimentID: experimentID, Baseline: baseline, Test: test, Compare: compare,
 			Environment: environment, NonDestructive: nonDestructive,
 		})
@@ -1431,8 +1572,9 @@ func (d *Default) executeResearchExperimentRun(ctx context.Context, req Request,
 			}
 			return Result{}, d.redactToolError(err)
 		}
+		keepReservation = true
 		if caps != nil {
-			_ = caps.RecordElapsedMinutes(ctx, engID, runID, strings.TrimSpace(req.NodeID), d.nowTime().Sub(started))
+			_ = caps.RecordElapsedMinutes(ctx, engID, runID, nodeID, d.nowTime().Sub(started))
 		}
 		return d.encodeEnvelope(map[string]any{
 			"kind": kind, "experiment_id": experimentID, "result": dr,
@@ -1446,18 +1588,26 @@ func (d *Default) executeResearchExperimentRun(ctx context.Context, req Request,
 		if err := requireCaps(caps); err != nil {
 			return Result{}, err
 		}
-		workCtx, cancel, err := precheckAdditionalCaps(ctx, caps, engID, runID, strings.TrimSpace(req.NodeID))
+		workCtx, cancel, err := precheckAdditionalCaps(ctx, caps, engID, runID, nodeID)
 		if err != nil {
 			return Result{}, d.redactToolError(err)
 		}
 		defer cancel()
+		deltas := map[string]int{domain.CapMetricActions: 1}
 		if cfg.TokensUsed > 0 {
-			if err := caps.Consume(workCtx, engID, runID, strings.TrimSpace(req.NodeID), domain.CapMetricTokens, cfg.TokensUsed); err != nil {
-				return Result{}, d.redactToolError(err)
-			}
+			deltas[domain.CapMetricTokens] = cfg.TokensUsed
 		}
-		approvedCtx := research.WithToolInvocationApproval(workCtx)
-		hypID, err := d.ensureToolHypothesis(approvedCtx, hs, engID, runID, strings.TrimSpace(req.NodeID), args.HypothesisID,
+		reservedCtx, releaseCaps, err := research.ReserveToolCaps(workCtx, caps, engID, runID, nodeID, deltas)
+		if err != nil {
+			return Result{}, d.redactToolError(err)
+		}
+		keepReservation := false
+		defer func() {
+			if !keepReservation {
+				releaseCaps()
+			}
+		}()
+		hypID, err := d.ensureToolHypothesis(reservedCtx, hs, engID, runID, nodeID, args.HypothesisID,
 			"Research "+kind+" experiment")
 		if err != nil {
 			return Result{}, d.redactToolError(err)
@@ -1466,15 +1616,16 @@ func (d *Default) executeResearchExperimentRun(ctx context.Context, req Request,
 		if setup == "" {
 			setup = "{}"
 		}
-		exp, err := hs.StartExperiment(approvedCtx, research.ExperimentRequest{
-			EngagementID: engID, RunID: runID, NodeID: strings.TrimSpace(req.NodeID),
+		exp, err := hs.StartExperiment(reservedCtx, research.ExperimentRequest{
+			EngagementID: engID, RunID: runID, NodeID: nodeID,
 			HypothesisID: hypID, SetupJSON: setup, Environment: cfg.Environment,
 		})
 		if err != nil {
 			return Result{}, d.redactToolError(err)
 		}
+		keepReservation = true
 		if caps != nil {
-			_ = caps.RecordElapsedMinutes(ctx, engID, runID, strings.TrimSpace(req.NodeID), d.nowTime().Sub(started))
+			_ = caps.RecordElapsedMinutes(ctx, engID, runID, nodeID, d.nowTime().Sub(started))
 		}
 		return d.encodeEnvelope(map[string]any{"kind": kind, "experiment": additionalExperimentToolView(exp)})
 	default:
@@ -1496,7 +1647,8 @@ func (d *Default) executeResearchOASTSession(ctx context.Context, req Request, s
 	if err != nil {
 		return Result{}, err
 	}
-	if err := d.verifyOptionalToolRun(ctx, engID, req.RunID, false); err != nil {
+	runID := strings.TrimSpace(req.RunID)
+	if err := d.verifyOptionalToolRun(ctx, engID, runID, false); err != nil {
 		return Result{}, err
 	}
 	oast, err := d.oastService()
@@ -1507,17 +1659,18 @@ func (d *Default) executeResearchOASTSession(ctx context.Context, req Request, s
 	if err != nil {
 		return Result{}, err
 	}
+	nodeID := strings.TrimSpace(req.NodeID)
 	op := strings.ToLower(strings.TrimSpace(args.Op))
 	switch op {
 	case "start":
 		caps := d.capsService(oast.Caps)
-		workCtx, cancel, err := precheckAdditionalCaps(ctx, caps, engID, strings.TrimSpace(req.RunID), strings.TrimSpace(req.NodeID))
+		workCtx, cancel, err := precheckAdditionalCaps(ctx, caps, engID, runID, nodeID)
 		if err != nil {
 			return Result{}, d.redactToolError(err)
 		}
 		defer cancel()
-		sess, _, err := oast.CreateSession(research.WithToolInvocationApproval(workCtx), research.OASTRequest{
-			EngagementID: engID, RunID: strings.TrimSpace(req.RunID), NodeID: strings.TrimSpace(req.NodeID),
+		sess, _, err := oast.CreateSession(workCtx, research.OASTRequest{
+			EngagementID: engID, RunID: runID, NodeID: nodeID,
 			TTL: time.Duration(args.TTLS) * time.Second,
 		})
 		if err != nil {
@@ -1539,7 +1692,7 @@ func (d *Default) executeResearchOASTSession(ctx context.Context, req Request, s
 		if sess == nil || sess.EngagementID != engID {
 			return Result{}, fmt.Errorf("%w: OAST session outside engagement", ErrScopeDenied)
 		}
-		if err := oast.Stop(research.WithToolInvocationApproval(ctx), sess.ID); err != nil {
+		if err := oast.Stop(ctx, sess.ID); err != nil {
 			if reason, ok := unavailableReason(ToolResearchOASTSession, err); ok {
 				return d.unavailableResult(ToolResearchOASTSession, reason, err)
 			}
@@ -1637,6 +1790,22 @@ func (d *Default) executeResearchOASTInteractions(ctx context.Context, req Reque
 	})
 }
 
+func (d *Default) pocService() *poc.Service {
+	if d == nil {
+		return nil
+	}
+	if d.POCs != nil {
+		return d.POCs
+	}
+	if d.Verify != nil && d.Verify.POC != nil {
+		return d.Verify.POC
+	}
+	if d.Candidate != nil && d.Candidate.POC != nil {
+		return d.Candidate.POC
+	}
+	return nil
+}
+
 func (d *Default) executeResearchVerifySubmit(ctx context.Context, req Request, sanitized json.RawMessage) (Result, error) {
 	var args struct {
 		EngagementID  string `json:"engagement_id"`
@@ -1651,71 +1820,40 @@ func (d *Default) executeResearchVerifySubmit(ctx context.Context, req Request, 
 	if err != nil {
 		return Result{}, err
 	}
-	runID := strings.TrimSpace(req.RunID)
-	if err := d.verifyOptionalToolRun(ctx, engID, runID, false); err != nil {
+	rawRunID := strings.TrimSpace(req.RunID)
+	if err := d.verifyOptionalToolRun(ctx, engID, rawRunID, false); err != nil {
 		return Result{}, err
 	}
 	st, err := d.resolveAdditionalStore()
 	if err != nil {
 		return Result{}, err
 	}
-	finding, err := st.GetFinding(ctx, strings.TrimSpace(args.FindingID))
+	pocSvc := d.pocService()
+	if pocSvc == nil || pocSvc.Store == nil || pocSvc.Artifacts == nil || pocSvc.Verify == nil ||
+		pocSvc.Redactor == nil || pocSvc.Approvals == nil || pocSvc.Executor == nil {
+		return d.unavailableResult(ToolResearchVerifySubmit, "replay_runner_unavailable", ErrVerifyReplayUnavailable)
+	}
+	plan, err := ResolveVerifyReplayPlan(ctx, pocSvc, engID, rawRunID, args.FindingID, args.POCArtifactID, args.LabReplay)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return Result{}, fmt.Errorf("%w: finding not found", ErrScopeDenied)
+		if errors.Is(err, ErrVerifyReplayUnavailable) {
+			return d.unavailableResult(ToolResearchVerifySubmit, "replay_runner_unavailable", err)
 		}
 		return Result{}, d.redactToolError(err)
 	}
-	if finding == nil || finding.EngagementID != engID {
+	researchPolicy := domain.EffectiveVerificationPolicy(plan.Finding.VerificationPolicy) == domain.VerificationPolicyResearchRepro
+	verifier, verr := d.verifierService()
+	if researchPolicy && (verr != nil || verifier == nil) {
+		return d.unavailableResult(ToolResearchVerifySubmit, "verifier_unavailable", errors.New("researchtools: research verifier is not configured"))
+	}
+	if plan.Finding.EngagementID != engID {
 		return Result{}, fmt.Errorf("%w: finding outside engagement", ErrScopeDenied)
 	}
-	switch finding.Status {
-	case domain.FindingStatusCandidate, domain.FindingStatusUnverified:
-	default:
-		return Result{}, fmt.Errorf("%w: finding status %q is not verifiable", ErrScopeDenied, finding.Status)
-	}
-	pocArtifactID := strings.TrimSpace(args.POCArtifactID)
-	if pocArtifactID == "" {
-		return Result{}, errors.New("researchtools: poc_artifact_id is required")
-	}
-	if _, err := st.GetArtifact(ctx, pocArtifactID); err != nil {
-		return Result{}, fmt.Errorf("%w: poc artifact not found", ErrScopeDenied)
-	}
-	verifySvc, err := d.verifyService()
-	if err != nil {
-		return Result{}, err
-	}
-	pocs, err := st.ListPOCsByFinding(ctx, finding.ID)
+	runID := plan.Request.RunID
+	nodeID := strings.TrimSpace(req.NodeID)
+	approvalID, approvalHash, err := d.resolveVerifySubmitApproval(ctx, st, plan, engID, runID, nodeID)
 	if err != nil {
 		return Result{}, d.redactToolError(err)
 	}
-	var selected *domain.POC
-	for i := range pocs {
-		if pocs[i].ScriptArtifactID == pocArtifactID {
-			p := pocs[i]
-			selected = &p
-			break
-		}
-	}
-	if selected == nil {
-		pkgs, perr := st.ListPOCPackagesByFinding(ctx, finding.ID)
-		if perr == nil {
-			for _, pkg := range pkgs {
-				if pkg.PackageArtifactID != pocArtifactID {
-					continue
-				}
-				p, gerr := st.GetPOC(ctx, pkg.POCID)
-				if gerr == nil && p != nil && p.FindingID == finding.ID {
-					selected = p
-					break
-				}
-			}
-		}
-	}
-	if selected == nil {
-		return Result{}, fmt.Errorf("%w: poc_artifact_id does not match a PoC for the finding", ErrScopeDenied)
-	}
-	verifier, _ := d.verifierService()
 	caps := d.capsService(nil)
 	if verifier != nil && verifier.Caps != nil {
 		caps = d.capsService(verifier.Caps)
@@ -1723,48 +1861,80 @@ func (d *Default) executeResearchVerifySubmit(ctx context.Context, req Request, 
 	if err := requireCaps(caps); err != nil {
 		return Result{}, err
 	}
-	if runID == "" {
-		runID = strings.TrimSpace(finding.RunID)
-	}
-	if err := caps.Consume(ctx, engID, runID, strings.TrimSpace(req.NodeID), domain.CapMetricActions, 1); err != nil {
+	if _, _, err := precheckAdditionalCaps(ctx, caps, engID, runID, nodeID); err != nil {
 		return Result{}, d.redactToolError(err)
 	}
-	mode := domain.POCRunModeInScopeTarget
-	if args.LabReplay {
-		mode = domain.POCRunModeLabReplica
-	}
-	now := d.nowTime()
-	recorded, err := verifySvc.RecordPOCRun(ctx, domain.POCRun{
-		POCID: selected.ID, FindingID: finding.ID, RunID: runID,
-		InvocationID: "research_verify_submit:" + uuid.NewString(),
-		Mode:         mode, Result: domain.POCRunResultPass,
-		StartedAt: now, EndedAt: now,
+	reservedCtx, releaseCaps, err := research.ReserveToolCaps(ctx, caps, engID, runID, nodeID, map[string]int{
+		domain.CapMetricActions: 1,
 	})
 	if err != nil {
 		return Result{}, d.redactToolError(err)
 	}
-	updated, _ := st.GetFinding(ctx, finding.ID)
-	if updated == nil {
-		updated = finding
+	keepReservation := false
+	defer func() {
+		if !keepReservation {
+			releaseCaps()
+		}
+	}()
+	replayReq := plan.Request
+	replayReq.NodeID = nodeID
+	replayReq.ApprovalID = approvalID
+	replayReq.ApprovalHash = approvalHash
+	replayReq.ReplayRequestID = "research_verify_submit:" + uuid.NewString()
+	recorded, err := pocSvc.Replay(reservedCtx, replayReq)
+	if err != nil {
+		if runs, lerr := st.ListPOCRunByPOC(ctx, plan.POC.ID); lerr == nil {
+			for i := range runs {
+				if runs[i].InvocationID == replayReq.ReplayRequestID {
+					keepReservation = true
+					break
+				}
+			}
+		}
+		return Result{}, d.redactToolError(err)
 	}
-	updatedPOC, _ := st.GetPOC(ctx, selected.ID)
-	if updatedPOC == nil {
-		updatedPOC = selected
+	keepReservation = true
+	if recorded.Result != domain.POCRunResultPass {
+		return Result{}, fmt.Errorf("researchtools: poc replay result %s (no verification)", recorded.Result)
 	}
-	passes, _ := st.CountMatchingLabReplicaPasses(ctx, selected.ID, selected.ScriptArtifactID, selected.ExpectedCheckJSON, engID)
-	required := verifySvc.RequiredLabReplays(*finding)
-	if domain.EffectiveVerificationPolicy(finding.VerificationPolicy) == domain.VerificationPolicyResearchRepro && required < 2 {
+	verificationStatus := ""
+	if researchPolicy && recorded.Mode == domain.POCRunModeLabReplica {
+		rec, gerr := verifier.VerifyResearchFinding(reservedCtx, research.VerifyRequest{
+			EngagementID: engID, RunID: runID, FindingID: plan.Finding.ID, Mode: "lab_replica",
+		})
+		if gerr != nil {
+			return Result{}, d.redactToolError(gerr)
+		}
+		if rec != nil {
+			verificationStatus = rec.Status
+		}
+	}
+	updated, err := st.GetFinding(ctx, plan.Finding.ID)
+	if err != nil || updated == nil {
+		updated = &plan.Finding
+	}
+	updatedPOC, err := st.GetPOC(ctx, plan.POC.ID)
+	if err != nil || updatedPOC == nil {
+		updatedPOC = &plan.POC
+	}
+	passes, _ := st.CountMatchingLabReplicaPasses(ctx, plan.POC.ID, plan.POC.ScriptArtifactID, plan.POC.ExpectedCheckJSON, engID)
+	required := 1
+	if pocSvc.Verify != nil {
+		required = pocSvc.Verify.RequiredLabReplays(*updated)
+	}
+	if researchPolicy && required < 2 {
 		required = 2
 	}
-	return d.encodeEnvelope(map[string]any{
-		"finding_id":           finding.ID,
-		"poc_id":               selected.ID,
-		"poc_artifact_id":      pocArtifactID,
+	res, err := d.encodeEnvelope(map[string]any{
+		"finding_id":           plan.Finding.ID,
+		"poc_id":               plan.POC.ID,
+		"poc_artifact_id":      strings.TrimSpace(args.POCArtifactID),
 		"poc_run_id":           recorded.ID,
 		"run_id":               recorded.RunID,
 		"mode":                 string(recorded.Mode),
 		"result":               string(recorded.Result),
-		"verification_policy":  domain.EffectiveVerificationPolicy(finding.VerificationPolicy),
+		"verification_policy":  domain.EffectiveVerificationPolicy(plan.Finding.VerificationPolicy),
+		"verification_status":  verificationStatus,
 		"required_lab_replays": required,
 		"passing_lab_replays":  passes,
 		"verification_hash":    recorded.VerificationHash,
@@ -1772,6 +1942,10 @@ func (d *Default) executeResearchVerifySubmit(ctx context.Context, req Request, 
 		"poc_status":           string(updatedPOC.Status),
 		"verified":             updated.Status == domain.FindingStatusVerified,
 	})
+	if err != nil {
+		return Result{}, err
+	}
+	return res, nil
 }
 
 func parseFindingCVEIDs(raw string) []string {

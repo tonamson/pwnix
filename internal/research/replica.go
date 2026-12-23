@@ -791,7 +791,11 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 	}
 	var pendingActionReq *ResearchActionRequest
 	approvalProvided := strings.TrimSpace(req.ApprovalID) != "" || strings.TrimSpace(req.ApprovalHash) != ""
-	if needApproval && !HasToolInvocationApproval(ctx) {
+	toolPreapproved := hasToolInvocationApproval(ctx, s.Store, engID, runID, nodeID)
+	if !toolPreapproved && hasInvalidEngineApprovalMarker(ctx) {
+		return nil, fmt.Errorf("%w: forged or stale engine approval marker", store.ErrApprovalInvalid)
+	}
+	if needApproval && !toolPreapproved {
 		actionReq := ResearchActionRequest{
 			EngagementID: engID, RunID: runID, NodeID: nodeID,
 			ActionClass: "experiment_run", Risk: "medium",
@@ -833,6 +837,9 @@ func (s *ReplicaService) Provision(ctx context.Context, req ReplicaRequest) (*Re
 		}
 	}
 	consumeCap := func(metric string, delta int) error {
+		if capsAlreadyReserved(ctx, runID, nodeID, metric) {
+			return nil
+		}
 		if err := s.Caps.Consume(ctx, engID, runID, nodeID, metric, delta); err != nil {
 			releaseCaps()
 			return err

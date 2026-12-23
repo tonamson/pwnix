@@ -781,7 +781,11 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 	}
 	needs := make([]experimentNeed, 0, 3)
 	matched := make(map[int]providedApproval, 3)
-	if !HasToolInvocationApproval(ctx) {
+	toolPreapproved := hasToolInvocationApproval(ctx, s.Store, engID, runID, nodeID)
+	if !toolPreapproved && hasInvalidEngineApprovalMarker(ctx) {
+		return nil, fmt.Errorf("%w: forged or stale engine approval marker", store.ErrApprovalInvalid)
+	}
+	if !toolPreapproved {
 		addNeed := func(class string) error {
 			req, aerr := ExperimentApprovalRequestForSetupClass(engID, runID, nodeID, hypID, setupJSON, requestedEnv, class)
 			if aerr != nil {
@@ -907,8 +911,21 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 		return nil, err
 	}
 	defer cancel()
-	if err := s.Caps.Consume(workCtx, engID, runID, nodeID, domain.CapMetricActions, 1); err != nil {
-		return nil, err
+	actionConsumed := false
+	if !capsAlreadyReserved(workCtx, runID, nodeID, domain.CapMetricActions) {
+		if err := s.Caps.Consume(workCtx, engID, runID, nodeID, domain.CapMetricActions, 1); err != nil {
+			return nil, err
+		}
+		actionConsumed = true
+	}
+	releaseAction := func() {
+		if !actionConsumed {
+			return
+		}
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		_ = s.Store.ReleaseCapCounter(cleanupCtx, engID, runID, domain.CapMetricActions, 1, now)
+		cleanupCancel()
+		actionConsumed = false
 	}
 	// Revalidate every approval immediately before sequential consumption so a
 	// concurrent consume/decision change fails before burning this request's
@@ -916,18 +933,14 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 	for i := range needs {
 		cred := matched[i]
 		if err := s.Approvals.Validate(ctx, needs[i].req, cred.id, cred.hash); err != nil {
-			cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_ = s.Store.ReleaseCapCounter(cleanupCtx, engID, runID, domain.CapMetricActions, 1, now)
-			cleanupCancel()
+			releaseAction()
 			return nil, err
 		}
 	}
 	for i := range needs {
 		cred := matched[i]
 		if _, err := s.Approvals.RequireOrConsume(ctx, needs[i].req, cred.id, cred.hash, "operator", "experiment:"+plannedID); err != nil {
-			cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-			_ = s.Store.ReleaseCapCounter(cleanupCtx, engID, runID, domain.CapMetricActions, 1, now)
-			cleanupCancel()
+			releaseAction()
 			return nil, err
 		}
 	}
@@ -937,9 +950,7 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 		Status: domain.ExperimentStatusPending, CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.Store.CreateExperiment(workCtx, exp); err != nil {
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		_ = s.Store.ReleaseCapCounter(cleanupCtx, engID, runID, domain.CapMetricActions, 1, now)
-		cleanupCancel()
+		releaseAction()
 		return nil, err
 	}
 	markerContent, _ := json.Marshal(map[string]any{
@@ -954,7 +965,7 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 		ArtifactRefsJSON: "[]", CreatedAt: now, UpdatedAt: now,
 	}
 	if err := s.Store.CreateCaseItem(workCtx, marker); err != nil {
-		s.rollbackExperimentStart(ctx, plannedID, engID, runID, "", now)
+		s.rollbackExperimentStart(ctx, plannedID, engID, runID, "", now, actionConsumed)
 		return nil, err
 	}
 	link := domain.CaseLink{
@@ -962,7 +973,7 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 		Kind: domain.CaseLinkHypothesisExperiment, CreatedAt: now,
 	}
 	if err := s.Store.CreateCaseLink(workCtx, link); err != nil {
-		s.rollbackExperimentStart(ctx, plannedID, engID, runID, link.ID, now)
+		s.rollbackExperimentStart(ctx, plannedID, engID, runID, link.ID, now, actionConsumed)
 		return nil, err
 	}
 	payload := experimentStartedPayload{
@@ -970,13 +981,13 @@ func (s *HypothesisService) StartExperiment(ctx context.Context, req ExperimentR
 		HypothesisID: hypID, Status: string(domain.ExperimentStatusPending),
 	}
 	if err := s.appendHypothesisEvent(workCtx, hypothesisEventStarted, engID, runID, nodeID, payload); err != nil {
-		s.rollbackExperimentStart(ctx, plannedID, engID, runID, link.ID, now)
+		s.rollbackExperimentStart(ctx, plannedID, engID, runID, link.ID, now, actionConsumed)
 		return nil, err
 	}
 	return &exp, nil
 }
 
-func (s *HypothesisService) rollbackExperimentStart(ctx context.Context, expID, engID, runID, linkID string, now time.Time) {
+func (s *HypothesisService) rollbackExperimentStart(ctx context.Context, expID, engID, runID, linkID string, now time.Time, releaseAction bool) {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	if linkID != "" {
@@ -984,7 +995,9 @@ func (s *HypothesisService) rollbackExperimentStart(ctx context.Context, expID, 
 	}
 	_, _ = s.Store.DB().ExecContext(cleanupCtx, `DELETE FROM case_items WHERE id=?`, expID)
 	_, _ = s.Store.DB().ExecContext(cleanupCtx, `DELETE FROM experiments WHERE id=?`, expID)
-	_ = s.Store.ReleaseCapCounter(cleanupCtx, engID, runID, domain.CapMetricActions, 1, now)
+	if releaseAction {
+		_ = s.Store.ReleaseCapCounter(cleanupCtx, engID, runID, domain.CapMetricActions, 1, now)
+	}
 }
 
 func getExperimentByID(ctx context.Context, st *store.Store, id string) (*domain.Experiment, error) {

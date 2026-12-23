@@ -79,11 +79,17 @@ type internalToolApprovalResolution struct {
 
 func resolveInternalToolApprovalBinding(spec InternalToolSpec) (internalToolApprovalResolution, error) {
 	var binding ApprovalBinding
+	specKind := strings.TrimSpace(string(spec.ApprovalKind))
 	if spec.ApprovalBinding != nil {
 		binding = *spec.ApprovalBinding
+	} else if hook, ok := additionalResearchToolApprovalBinding(spec.Name); ok {
+		// H3 adapter-declared binding (for example verify_submit -> poc_replay)
+		// takes precedence over the shared registry's default tool_invocation
+		// kind; the adapter validates its own kind/payload/hash contract.
+		binding = hook
+		specKind = ""
 	}
 	kindStr := strings.TrimSpace(binding.Kind)
-	specKind := strings.TrimSpace(string(spec.ApprovalKind))
 	if specKind != "" {
 		if !domain.ApprovalKind(specKind).Valid() {
 			return internalToolApprovalResolution{}, fmt.Errorf("invalid approval kind %q", specKind)

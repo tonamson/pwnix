@@ -1283,8 +1283,10 @@ func (s *StaticService) RunStaticScan(ctx context.Context, req StaticRequest) (*
 	if s.Caps == nil {
 		return nil, errors.New("research: static caps tracker is not configured")
 	}
-	if err := s.Caps.Consume(ctx, req.EngagementID, req.RunID, req.NodeID, domain.CapMetricActions, 1); err != nil {
-		return nil, err
+	if !capsAlreadyReserved(ctx, req.RunID, req.NodeID, domain.CapMetricActions) {
+		if err := s.Caps.Consume(ctx, req.EngagementID, req.RunID, req.NodeID, domain.CapMetricActions, 1); err != nil {
+			return nil, err
+		}
 	}
 
 	snap, err := s.loadFileSnapshot(ctx, req.SourceAssetID)

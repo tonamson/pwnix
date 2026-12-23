@@ -15,6 +15,7 @@ import (
 
 	"pwnix/internal/artifacts"
 	"pwnix/internal/domain"
+	"pwnix/internal/poc"
 	"pwnix/internal/research"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
@@ -69,6 +70,7 @@ type Default struct {
 	Verify         *research.ResearchVerifier
 	Candidate      *research.ResearchVerifier
 	VerifyService  *verify.Service
+	POCs           *poc.Service
 	Caps           *research.Caps
 	Services       *research.Services
 	Redactor       *vault.Redactor

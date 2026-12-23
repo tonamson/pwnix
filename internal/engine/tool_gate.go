@@ -1081,6 +1081,15 @@ func (g *InternalToolGate) applyPolicyAndFinish(ctx context.Context, req Interna
 	}
 
 	if requireApproval && !req.ForceEffectChecks {
+		// An H3 additional-research tool paused for operator approval has
+		// performed no side effect yet; release the worker's pending action
+		// reservation so the approved resume reserves that single action once
+		// instead of charging twice across pending+resume.
+		if g != nil && req.ActionsReserved && g.Store != nil {
+			if _, _, _, _, _, ok := additionalResearchToolGateMeta(req.Spec.Name); ok {
+				_ = g.Store.ReleaseCapCounter(ctx, req.Engagement.ID, req.RunID, domain.CapMetricActions, 1, g.effectiveNow())
+			}
+		}
 		res.Allowed = true
 		res.Decision = GateDecisionRequireApproval
 		res.RequiresApproval = true

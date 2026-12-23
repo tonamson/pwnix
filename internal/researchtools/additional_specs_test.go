@@ -39,7 +39,16 @@ func TestAdditionalResearchToolSpecsSchemasAndRoleAllowlists(t *testing.T) {
 		require.Equal(t, ClassInternal, spec.Class, tc.name)
 		require.Equal(t, NetworkModeLocal, spec.NetworkMode, tc.name)
 		require.ElementsMatch(t, tc.roles, spec.AllowedRoles, tc.name)
-		require.False(t, spec.RequiresApproval, tc.name)
+		wantApproval := tc.name == ToolResearchOASTSession || tc.name == ToolResearchVerifySubmit
+		require.Equal(t, wantApproval, spec.RequiresApproval, tc.name)
+		if tc.name == ToolResearchOASTSession {
+			require.Equal(t, "high", spec.Risk, tc.name)
+			require.Equal(t, "oast_listener", spec.ActionClass, tc.name)
+		}
+		if tc.name == ToolResearchVerifySubmit {
+			require.Equal(t, "high", spec.Risk, tc.name)
+			require.Equal(t, "poc_replay", spec.ActionClass, tc.name)
+		}
 		require.True(t, IsTool(tc.name), tc.name)
 
 		var schema map[string]any
@@ -62,6 +71,14 @@ func TestAdditionalResearchToolSpecsSchemasAndRoleAllowlists(t *testing.T) {
 			}
 			require.False(t, spec.AllowsRole(role), "%s must deny %s", tc.name, role)
 		}
+	}
+
+	// OAST tools include recon in their exact role matrix.
+	for _, name := range []string{ToolResearchOASTSession, ToolResearchOASTInteractions} {
+		spec, ok := Get(name)
+		require.True(t, ok, name)
+		require.True(t, spec.AllowsRole("recon"), name)
+		require.False(t, spec.AllowsRole(RoleCodeAnalyst), name)
 	}
 
 	// Source_* roles unchanged.
@@ -94,6 +111,9 @@ func TestAdditionalResearchToolSpecsSchemasAndRoleAllowlists(t *testing.T) {
 		{ToolResearchVariantAnalyze, `{"engagement_id":"e","source_asset_id":"a"}`},
 		{ToolResearchFuzzRun, `{"engagement_id":"e","source_asset_id":"a","harness_artifact_id":"h","engine":"bogus"}`},
 		{ToolResearchFuzzRun, `{"engagement_id":"e","source_asset_id":"a","harness_artifact_id":"h","engine":"go_fuzz","budget_json":"` + strings.Repeat("x", 8193) + `"}`},
+		{ToolResearchFuzzRun, `{"engagement_id":"e","source_asset_id":"a","harness_artifact_id":"h","engine":"go_fuzz","budget_json":"{\"approval_id\":\"x\"}"}`},
+		{ToolResearchExperimentRun, `{"engagement_id":"e","kind":"differential","budget_json":"{\"baseline\":{\"approval_id\":\"x\"}}"}`},
+		{ToolResearchExperimentRun, `{"engagement_id":"e","kind":"generic","budget_json":"{\"approval_hash\":\"deadbeef\"}"}`},
 		{ToolResearchCrashTriage, `{"engagement_id":"e","campaign_id":"c"}`},
 		{ToolResearchExperimentRun, `{"engagement_id":"e","kind":"bogus"}`},
 		{ToolResearchOASTSession, `{"engagement_id":"e","op":"poll"}`},

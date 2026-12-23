@@ -1244,6 +1244,12 @@ func (c *Caps) CheckAtCap(ctx context.Context, engagementID, runID, nodeID strin
 		if limit <= 0 {
 			continue
 		}
+		if metric == domain.CapMetricActions && capsAlreadyReserved(ctx, runID, nodeID, metric) {
+			// The engine worker (or an enclosing reserve) already charged the
+			// single action for this invocation; an action counter equal to
+			// max_actions must not block the call that owns that reservation.
+			continue
+		}
 		value, getErr := c.Tracker.Store.GetCapCounter(ctx, engagementID, runID, metric)
 		if getErr != nil {
 			return c.handleCapError(ctx, engagementID, runID, nodeID, metric, getErr)

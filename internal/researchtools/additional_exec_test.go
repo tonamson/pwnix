@@ -16,11 +16,46 @@ import (
 
 	"pwnix/internal/approval"
 	"pwnix/internal/domain"
+	"pwnix/internal/poc"
 	"pwnix/internal/policy"
 	"pwnix/internal/research"
 	"pwnix/internal/store"
 	"pwnix/internal/verify"
 )
+
+type additionalPOCExecutor struct {
+	mu    sync.Mutex
+	calls []poc.SandboxRequest
+	res   poc.SandboxResult
+	err   error
+}
+
+func (f *additionalPOCExecutor) RunPOC(_ context.Context, req poc.SandboxRequest) (poc.SandboxResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, req)
+	return f.res, f.err
+}
+
+func (f *additionalPOCExecutor) setResult(res poc.SandboxResult, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.res, f.err = res, err
+}
+
+func (f *additionalPOCExecutor) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.calls)
+}
+
+func (f *additionalPOCExecutor) snapshot() []poc.SandboxRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]poc.SandboxRequest, len(f.calls))
+	copy(out, f.calls)
+	return out
+}
 
 type additionalDifferentialClient struct{}
 
@@ -81,6 +116,8 @@ type additionalTestEnv struct {
 	differential *research.DifferentialService
 	verifySvc    *verify.Service
 	verify       *research.ResearchVerifier
+	pocSvc       *poc.Service
+	pocExec      *additionalPOCExecutor
 	approvals    *approval.Service
 	oast         *research.OASTAdapter
 	getenv       func(string) string
@@ -156,7 +193,17 @@ func newAdditionalTestEnv(t *testing.T) *additionalTestEnv {
 	fuzz.Approvals = approvals
 	hypothesis := &research.HypothesisService{Store: base.st, Caps: caps, Approvals: approvals, Redactor: red, Now: clock}
 	verifySvc := &verify.Service{Store: base.st, Now: clock, MinLabReplays: 1}
-	verifier := &research.ResearchVerifier{Store: base.st, Verify: verifySvc, Artifacts: base.arts, Redactor: red, KB: &research.StoreKBLookup{Store: base.st}, Approvals: approvals, Caps: caps, Now: clock}
+	pocExec := &additionalPOCExecutor{res: poc.SandboxResult{
+		ExitCode: 0, Stdout: []byte("PWNED\n"), Stderr: []byte(""), ResponseStatus: 200,
+		ContainerCleaned: true, CleanStateVerified: true, SnapshotReset: true,
+	}}
+	pocSvc, err := poc.NewService(poc.ServiceDeps{
+		Store: base.st, Artifacts: base.arts, Verify: verifySvc, Redactor: red, Approvals: approvalSvc,
+		Executor: pocExec, Scope: &poc.StoreScopeValidator{Store: base.st, Now: clock}, Now: clock,
+		DefaultTimeout: 120 * time.Second, SandboxImageRef: "pwnix-sandbox-web:local",
+	})
+	require.NoError(t, err)
+	verifier := &research.ResearchVerifier{Store: base.st, Verify: verifySvc, Artifacts: base.arts, POC: pocSvc, Redactor: red, KB: &research.StoreKBLookup{Store: base.st}, Approvals: approvals, Caps: caps, Now: clock}
 	oast := &research.OASTAdapter{Store: base.st, Artifacts: base.arts, Redactor: red, Caps: caps, Approvals: approvals, Now: clock}
 	differential := &research.DifferentialService{
 		Store: base.st, Artifacts: base.arts, Redactor: red,
@@ -172,14 +219,15 @@ func newAdditionalTestEnv(t *testing.T) *additionalTestEnv {
 	base.exec.Differential = differential
 	base.exec.Verify = verifier
 	base.exec.VerifyService = verifySvc
+	base.exec.POCs = pocSvc
 	base.exec.OAST = oast
 	base.exec.Caps = caps
 	return &additionalTestEnv{
 		toolsEnv: base, caps: caps, runner: runner, build: build, static: static,
 		patches: patches, variant: variant, crash: crash, fuzz: fuzz,
 		hypothesis: hypothesis, differential: differential,
-		verifySvc: verifySvc, verify: verifier, approvals: approvalSvc, oast: oast,
-		getenv: getenv,
+		verifySvc: verifySvc, verify: verifier, pocSvc: pocSvc, pocExec: pocExec,
+		approvals: approvalSvc, oast: oast, getenv: getenv,
 	}
 }
 
@@ -242,7 +290,32 @@ func (e *additionalTestEnv) seedFindingAndPoC(policyName string) (*domain.Findin
 	poc := domain.POC{
 		ID: "poc-" + uuid.NewString(), FindingID: findingID, Title: "parser PoC",
 		Language: domain.POCLanguagePython, ScriptArtifactID: scriptArtID,
-		Entrypoint: "poc.py", ExpectedCheckJSON: `{"kind":"stdout_contains","value":"PWNED"}`,
+		Entrypoint: "poc.py", ExpectedCheckJSON: `{"kind":"marker","value":"PWNED"}`,
+		Status: domain.POCStatusDraft, CreatedAt: e.now, UpdatedAt: e.now,
+	}
+	require.NoError(e.t, e.st.CreatePOC(e.ctx, poc))
+	storedFinding, err := e.st.GetFinding(e.ctx, findingID)
+	require.NoError(e.t, err)
+	return storedFinding, &poc, scriptArtID
+}
+
+func (e *additionalTestEnv) seedHTTPFindingAndPoC(policyName, targetRef string) (*domain.Finding, *domain.POC, string) {
+	e.t.Helper()
+	findingID := "finding-" + uuid.NewString()
+	meta := `{"root_cause":"http marker reflects target behavior","reasoning":"source sink reachable","target_ref":"` + targetRef + `"}`
+	finding := domain.Finding{
+		ID: findingID, EngagementID: e.engID, RunID: "run-1", NodeID: "node-1",
+		Title: "HTTP finding", Severity: domain.SeverityHigh,
+		Status: domain.FindingStatusCandidate, VerificationPolicy: policyName,
+		Summary: "summary", Impact: "impact", Remediation: "fix",
+		MetadataJSON: meta, CreatedAt: e.now, UpdatedAt: e.now,
+	}
+	require.NoError(e.t, e.st.CreateFinding(e.ctx, finding))
+	scriptArtID := e.seedArtifact("poc-http", []byte("GET {{PWNIX_POC_TARGET}} HTTP/1.1\n"))
+	poc := domain.POC{
+		ID: "poc-" + uuid.NewString(), FindingID: findingID, Title: "HTTP PoC",
+		Language: domain.POCLanguageHTTP, ScriptArtifactID: scriptArtID,
+		Entrypoint: "poc.http", ExpectedCheckJSON: `{"kind":"http_status","status_code":200}`,
 		Status: domain.POCStatusDraft, CreatedAt: e.now, UpdatedAt: e.now,
 	}
 	require.NoError(e.t, e.st.CreatePOC(e.ctx, poc))
@@ -263,6 +336,74 @@ func (e *additionalTestEnv) capsUsed(runID, metric string) int {
 	n, err := e.st.GetCapCounter(e.ctx, e.engID, runID, metric)
 	require.NoError(e.t, err)
 	return n
+}
+
+func (e *additionalTestEnv) buildReplayPackage(findingID, pocID string) domain.POCPackage {
+	e.t.Helper()
+	_, row, _, err := e.pocSvc.BuildStorePackage(e.ctx, poc.BuildInput{
+		EngagementID: e.engID, RunID: "run-1", FindingID: findingID, POCID: pocID, RedactPII: true,
+	})
+	require.NoError(e.t, err)
+	return row
+}
+
+func (e *additionalTestEnv) approveReplayFor(findingID, pocID string, lab bool) *domain.Approval {
+	e.t.Helper()
+	mode := domain.POCRunModeInScopeTarget
+	interpreter := "curl"
+	target := "https://example.com/item"
+	if lab {
+		mode = domain.POCRunModeLabReplica
+		interpreter = "python3"
+		target = ""
+	}
+	appr, err := e.pocSvc.RequestReplayApproval(e.ctx, poc.ReplayApprovalRequest{
+		EngagementID: e.engID, RunID: "run-1", FindingID: findingID, POCID: pocID,
+		Mode: mode, Interpreter: interpreter, TargetRef: target,
+	})
+	require.NoError(e.t, err)
+	_, err = e.approvals.Decide(e.ctx, appr.ID, domain.ApprovalApproved, "approved")
+	require.NoError(e.t, err)
+	return appr
+}
+
+func (e *additionalTestEnv) pocRunCount(findingID string) int {
+	e.t.Helper()
+	runs, err := e.st.ListPOCRunByFinding(e.ctx, findingID)
+	require.NoError(e.t, err)
+	return len(runs)
+}
+
+func (e *additionalTestEnv) setPOCExecResult(stdout string, exitCode, responseStatus int, err error) {
+	e.t.Helper()
+	e.pocExec.setResult(poc.SandboxResult{
+		ExitCode: exitCode, Stdout: []byte(stdout), Stderr: []byte(""), ResponseStatus: responseStatus,
+		ContainerCleaned: true, CleanStateVerified: true, SnapshotReset: true,
+	}, err)
+}
+
+func (e *additionalTestEnv) addGroundedResearchEvidence(findingID string, metadata string) {
+	e.t.Helper()
+	_, err := e.st.DB().ExecContext(e.ctx, `UPDATE findings SET metadata_json=? WHERE id=?`, metadata, findingID)
+	require.NoError(e.t, err)
+	scriptArt := e.seedArtifact("source-evidence", []byte("int copy(char *dst, const char *src) { return 0; }"))
+	_, err = e.verifySvc.AddEvidence(e.ctx, domain.Evidence{
+		FindingID: findingID, EngagementID: e.engID, RunID: "run-1",
+		Kind: domain.EvidenceKindArtifact, Title: "Source evidence: src/copy.c:12",
+		ArtifactID: scriptArt, Citation: "src/copy.c:12", Trust: domain.EvidenceTrustDerived,
+	})
+	require.NoError(e.t, err)
+}
+
+func (e *additionalTestEnv) addVerifiedCleanup(runID string) {
+	e.t.Helper()
+	action := domain.CleanupAction{
+		ID: "cleanup-" + uuid.NewString(), EngagementID: e.engID, RunID: runID,
+		Kind: domain.CleanupKindSession, TargetRef: "sess-" + runID,
+		CommandJSON: "{}", Status: domain.CleanupStatusDone,
+		AttestationJSON: `{"cleanup_verified":true}`, CreatedAt: e.now, UpdatedAt: e.now,
+	}
+	require.NoError(e.t, e.st.CreateCleanupAction(e.ctx, action))
 }
 
 func TestAdditionalResearchToolsNilDepsFailClosed(t *testing.T) {
@@ -298,6 +439,97 @@ func TestAdditionalResearchToolsNilDepsFailClosed(t *testing.T) {
 		require.Error(t, err, name)
 		require.Empty(t, res.Output, name)
 		require.False(t, strings.Contains(res.Output, `"status":"ok"`), name)
+	}
+}
+
+func TestAdditionalResearchToolsNilServiceDepsFailClosedWithValidStore(t *testing.T) {
+	env := newAdditionalTestEnv(t)
+	campaignID, crashID := env.seedCampaignCrash()
+	callingArt := env.seedArtifact("poc-call", []byte("print('PWNED')\n"))
+	// Verify stdin/config args for nil services are otherwise valid; each tool
+	// must still fail closed because the concrete service dependency is nil.
+	cases := []struct {
+		name string
+		tool string
+		role string
+		args map[string]any
+		mut  func(*Default)
+	}{
+		{ToolResearchSourceBuild, ToolResearchSourceBuild, RoleCodeAnalyst, map[string]any{
+			"engagement_id": env.engID, "source_asset_id": env.assetID,
+		}, func(d *Default) { d.Build = nil }},
+		{ToolResearchStaticScan, ToolResearchStaticScan, RoleCodeAnalyst, map[string]any{
+			"engagement_id": env.engID, "source_asset_id": env.assetID,
+		}, func(d *Default) { d.Static = nil }},
+		{ToolResearchPatchSearch, ToolResearchPatchSearch, RoleCodeAnalyst, map[string]any{
+			"engagement_id": env.engID, "query": "overflow",
+		}, func(d *Default) { d.Patches = nil; d.Patch = nil }},
+		{ToolResearchVariantAnalyze, ToolResearchVariantAnalyze, RoleCodeAnalyst, map[string]any{
+			"engagement_id": env.engID, "source_asset_id": env.assetID, "patch_id": "patch-1",
+		}, func(d *Default) { d.Variant = nil }},
+		{ToolResearchFuzzRun, ToolResearchFuzzRun, RoleVulnResearcher, map[string]any{
+			"engagement_id": env.engID, "source_asset_id": env.assetID,
+			"harness_artifact_id": callingArt, "engine": "go_fuzz",
+		}, func(d *Default) { d.Fuzz = nil }},
+		{ToolResearchCrashTriage, ToolResearchCrashTriage, RoleVulnResearcher, map[string]any{
+			"engagement_id": env.engID, "campaign_id": campaignID, "crash_id": crashID,
+		}, func(d *Default) { d.Crash = nil }},
+		{ToolResearchExperimentRun + ":hypothesis", ToolResearchExperimentRun, RoleVulnResearcher, map[string]any{
+			"engagement_id": env.engID, "kind": "hypothesis",
+		}, func(d *Default) { d.Hypothesis = nil; d.Experiment = nil }},
+		{ToolResearchExperimentRun + ":differential", ToolResearchExperimentRun, RoleVulnResearcher, map[string]any{
+			"engagement_id": env.engID, "kind": "differential",
+			"budget_json": `{"baseline":{"method":"GET","url":"http://example.com/base"},"test":{"method":"GET","url":"http://example.com/test"},"compare":{"status":true}}`,
+		}, func(d *Default) { d.Differential = nil }},
+		{ToolResearchExperimentRun + ":replica", ToolResearchExperimentRun, RoleVulnResearcher, map[string]any{
+			"engagement_id": env.engID, "kind": "replica", "source_asset_id": env.assetID,
+		}, func(d *Default) { d.Replica = nil }},
+		{ToolResearchExperimentRun + ":oast", ToolResearchExperimentRun, RoleVulnResearcher, map[string]any{
+			"engagement_id": env.engID, "kind": "oast",
+		}, func(d *Default) { d.OAST = nil }},
+		{ToolResearchOASTSession, ToolResearchOASTSession, RoleRecon, map[string]any{
+			"engagement_id": env.engID, "op": "status", "session_id": "sess-1",
+		}, func(d *Default) { d.OAST = nil }},
+		{ToolResearchOASTInteractions, ToolResearchOASTInteractions, RoleRecon, map[string]any{
+			"engagement_id": env.engID, "session_id": "sess-1",
+		}, func(d *Default) { d.OAST = nil }},
+		{ToolResearchVerifySubmit, ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
+			"engagement_id": env.engID, "finding_id": "finding-1", "poc_artifact_id": callingArt,
+		}, func(d *Default) {
+			d.POCs = nil
+			if d.Verify != nil {
+				v := *d.Verify
+				v.POC = nil
+				d.Verify = &v
+			}
+			d.Candidate = nil
+		}},
+		{ToolResearchCandidateReport, ToolResearchCandidateReport, RoleVulnResearcher, map[string]any{
+			"engagement_id": env.engID, "kind": "cve_candidate",
+		}, func(d *Default) { d.Verify = nil; d.Candidate = nil }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			copyExec := *env.exec
+			// Isolate service lookups from any fallback aliases not under test.
+			copyExec.Services = nil
+			if tc.mut != nil {
+				tc.mut(&copyExec)
+			}
+			beforeActions := env.actionsUsed("run-1")
+			beforeRuns := env.runner.runCount()
+			beforePOC := env.pocExec.count()
+			res, err := env.callWith(&copyExec, tc.tool, env.engID, tc.role, tc.args)
+			require.Error(t, err, tc.name)
+			if tc.tool == ToolResearchVerifySubmit {
+				require.Contains(t, res.Output, `"status":"unavailable"`, tc.name)
+			} else {
+				require.Empty(t, res.Output, tc.name)
+			}
+			require.Equal(t, beforeActions, env.actionsUsed("run-1"), tc.name)
+			require.Equal(t, beforeRuns, env.runner.runCount(), tc.name)
+			require.Equal(t, beforePOC, env.pocExec.count(), tc.name)
+		})
 	}
 }
 
@@ -404,6 +636,17 @@ func TestAdditionalResearchToolOutputCappedAndUntrusted(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(res.Output), &envl))
 	require.Equal(t, "untrusted", envl.Trust)
 	require.True(t, envl.Truncated)
+}
+
+func TestAdditionalResearchToolMaskOpaqueShortIDs(t *testing.T) {
+	for _, id := range []string{"ab", "abcd", "abcde", "abcdef", "abcdefgh", "corr-123456"} {
+		masked := maskToolOpaque(id)
+		require.NotEqual(t, id, masked)
+		require.NotContains(t, masked, id)
+	}
+	require.Equal(t, "***", maskToolOpaque("ab"))
+	require.Equal(t, "***", maskToolOpaque("abcd"))
+	require.Equal(t, "ab***", maskToolOpaque("abcde"))
 }
 
 func TestAdditionalResearchToolSourceBuildSuccessUnavailableAndCaps(t *testing.T) {
@@ -696,8 +939,93 @@ func TestAdditionalResearchToolExperimentRunDifferentialCreatesHypothesisAndComp
 	require.NotEmpty(t, data.ExperimentID)
 	require.False(t, data.Result.Same)
 	require.True(t, data.Result.StatusDiff)
-	require.Equal(t, 2, env.actionsUsed("run-1"), "StartExperiment + Compare consume actions once each")
+	require.Equal(t, 1, env.actionsUsed("run-1"), "one action per differential tool invocation")
 	require.Equal(t, 1, env.capsUsed("run-1", domain.CapMetricHosts))
+}
+
+func TestAdditionalResearchToolDifferentialCapBoundaryAndOASTUnavailable(t *testing.T) {
+	t.Run("direct max_actions=1 differential succeeds once with no double charge", func(t *testing.T) {
+		env := newAdditionalTestEnv(t)
+		require.NoError(t, env.st.AddScopeRule(env.ctx, domain.ScopeRule{
+			ID: "scope-diff-cap", EngagementID: env.engID, Type: domain.ScopeDomain,
+			Value: "example.com", Ports: "80,443", Note: "diff scope", CreatedAt: env.now,
+		}))
+		require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+			EngagementID: env.engID, ApprovalMode: domain.ApprovalModeRiskBased,
+			AllowedPacksTools: []string{"research"},
+			CapsJSON:          `{"max_actions":1,"max_hosts":5,"max_accounts":5,"max_tokens":1000,"time_box_minutes":10}`,
+			UpdatedAt:         env.now,
+		}))
+		_, err := env.call(ToolResearchExperimentRun, RoleVulnResearcher, map[string]any{
+			"engagement_id": env.engID, "kind": "differential",
+			"budget_json": `{"baseline":{"method":"GET","url":"http://example.com/base"},` +
+				`"test":{"method":"GET","url":"http://example.com/test"},` +
+				`"compare":{"status":true},"non_destructive":true}`,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, env.actionsUsed("run-1"))
+		require.Equal(t, 1, env.capsUsed("run-1", domain.CapMetricHosts))
+		exps, err := env.st.ListExperimentsByRun(env.ctx, "run-1")
+		require.NoError(t, err)
+		require.Len(t, exps, 1)
+	})
+
+	t.Run("cap exhaustion before differential creates no partial rows or events", func(t *testing.T) {
+		env := newAdditionalTestEnv(t)
+		require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+			EngagementID: env.engID, ApprovalMode: domain.ApprovalModeRiskBased,
+			AllowedPacksTools: []string{"research"},
+			CapsJSON:          `{"max_actions":1,"max_hosts":5,"max_accounts":5,"max_tokens":1000,"time_box_minutes":10}`,
+			UpdatedAt:         env.now,
+		}))
+		require.NoError(t, capsIncrement(env.ctx, env.st, env.engID, "run-1", domain.CapMetricActions, 1))
+		require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+			EngagementID: env.engID, ApprovalMode: domain.ApprovalModeRiskBased,
+			AllowedPacksTools: []string{"research"},
+			CapsJSON:          `{"max_actions":1,"max_hosts":1,"max_accounts":5,"max_tokens":1000,"time_box_minutes":10}`,
+			UpdatedAt:         env.now,
+		}))
+		beforeExps, err := env.st.ListExperimentsByRun(env.ctx, "run-1")
+		require.NoError(t, err)
+		beforeCases, err := env.st.ListCaseItemsByRun(env.ctx, "run-1")
+		require.NoError(t, err)
+		beforeEvents, err := env.st.ListEventsFiltered(env.ctx, store.EventFilter{Limit: 500})
+		require.NoError(t, err)
+		_, err = env.call(ToolResearchExperimentRun, RoleVulnResearcher, map[string]any{
+			"engagement_id": env.engID, "kind": "differential",
+			"budget_json": `{"baseline":{"method":"GET","url":"http://example.com/base"},` +
+				`"test":{"method":"GET","url":"http://example.com/test"},` +
+				`"compare":{"status":true},"non_destructive":true}`,
+		})
+		require.Error(t, err)
+		afterExps, err := env.st.ListExperimentsByRun(env.ctx, "run-1")
+		require.NoError(t, err)
+		require.Len(t, afterExps, len(beforeExps))
+		afterCases, err := env.st.ListCaseItemsByRun(env.ctx, "run-1")
+		require.NoError(t, err)
+		require.Len(t, afterCases, len(beforeCases))
+		require.Equal(t, 1, env.actionsUsed("run-1"))
+		require.Zero(t, env.capsUsed("run-1", domain.CapMetricHosts))
+		afterEvents, err := env.st.ListEventsFiltered(env.ctx, store.EventFilter{Limit: 500})
+		require.NoError(t, err)
+		require.Len(t, afterEvents, len(beforeEvents)+1, "only the cap_reached event may be appended")
+		require.Equal(t, "cap_reached", afterEvents[len(afterEvents)-1].Kind)
+	})
+
+	t.Run("oast experiment unavailable leaves tokens/sessions unchanged", func(t *testing.T) {
+		env := newAdditionalTestEnv(t)
+		beforeActions := env.actionsUsed("run-1")
+		_, err := env.call(ToolResearchExperimentRun, RoleVulnResearcher, map[string]any{
+			"engagement_id": env.engID, "kind": "oast", "budget_json": `{"tokens_used":3,"ttl_s":60}`,
+		})
+		require.Error(t, err)
+		require.Equal(t, beforeActions, env.actionsUsed("run-1"))
+		require.Zero(t, env.capsUsed("run-1", domain.CapMetricSessions))
+		require.Zero(t, env.capsUsed("run-1", domain.CapMetricTokens))
+		exps, lerr := env.st.ListExperimentsByRun(env.ctx, "run-1")
+		require.NoError(t, lerr)
+		require.Empty(t, exps)
+	})
 }
 
 func TestAdditionalResearchToolOASTSessionAndInteractionsRedacted(t *testing.T) {
@@ -769,78 +1097,314 @@ func TestAdditionalResearchToolOASTStartUnavailable(t *testing.T) {
 	require.Empty(t, sessions)
 }
 
-func TestAdditionalResearchToolVerifySubmitPolicy(t *testing.T) {
+func TestAdditionalResearchToolVerifySubmitNoRunnerOrApprovalNoState(t *testing.T) {
+	t.Run("nil replay service unavailable no state", func(t *testing.T) {
+		env := newAdditionalTestEnv(t)
+		fix, _, art := env.seedFindingAndPoC(domain.VerificationPolicyStandard)
+		v := *env.exec.Verify
+		v.POC = nil
+		env.exec.Verify = &v
+		env.exec.POCs = nil
+		env.exec.Candidate = nil
+		beforeActions := env.actionsUsed("run-1")
+		res, err := env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
+			"engagement_id": env.engID, "finding_id": fix.ID, "poc_artifact_id": art, "lab_replay": true,
+		})
+		require.Error(t, err)
+		var unavailable struct {
+			Data struct {
+				Status string `json:"status"`
+				Reason string `json:"reason"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(res.Output), &unavailable))
+		require.Equal(t, "unavailable", unavailable.Data.Status)
+		require.Equal(t, "replay_runner_unavailable", unavailable.Data.Reason)
+		require.Zero(t, env.pocExec.count())
+		require.Zero(t, env.pocRunCount(fix.ID))
+		require.Equal(t, beforeActions, env.actionsUsed("run-1"))
+		got, gerr := env.st.GetFinding(env.ctx, fix.ID)
+		require.NoError(t, gerr)
+		require.Equal(t, domain.FindingStatusCandidate, got.Status)
+	})
+
+	t.Run("nil executor unavailable no state", func(t *testing.T) {
+		env := newAdditionalTestEnv(t)
+		fix, _, art := env.seedFindingAndPoC(domain.VerificationPolicyStandard)
+		env.pocSvc.Executor = nil
+		beforeActions := env.actionsUsed("run-1")
+		res, err := env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
+			"engagement_id": env.engID, "finding_id": fix.ID, "poc_artifact_id": art, "lab_replay": true,
+		})
+		require.Error(t, err)
+		var unavailable struct {
+			Data struct {
+				Status string `json:"status"`
+				Reason string `json:"reason"`
+			} `json:"data"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(res.Output), &unavailable))
+		require.Equal(t, "unavailable", unavailable.Data.Status)
+		require.Equal(t, "replay_runner_unavailable", unavailable.Data.Reason)
+		require.Zero(t, env.pocRunCount(fix.ID))
+		require.Equal(t, beforeActions, env.actionsUsed("run-1"))
+	})
+
+	t.Run("no approved replay approval rejected without execution", func(t *testing.T) {
+		env := newAdditionalTestEnv(t)
+		fix, pocRow, art := env.seedFindingAndPoC(domain.VerificationPolicyStandard)
+		env.buildReplayPackage(fix.ID, pocRow.ID)
+		beforeActions := env.actionsUsed("run-1")
+		_, err := env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
+			"engagement_id": env.engID, "finding_id": fix.ID, "poc_artifact_id": art, "lab_replay": true,
+		})
+		require.Error(t, err)
+		require.Zero(t, env.pocExec.count())
+		require.Zero(t, env.pocRunCount(fix.ID))
+		require.Equal(t, beforeActions, env.actionsUsed("run-1"))
+	})
+}
+
+func TestAdditionalResearchToolVerifySubmitRealReplayAndResearchGate(t *testing.T) {
+	t.Run("standard policy uses actual runner result and verifies on pass", func(t *testing.T) {
+		env := newAdditionalTestEnv(t)
+		fix, pocRow, art := env.seedFindingAndPoC(domain.VerificationPolicyStandard)
+		env.buildReplayPackage(fix.ID, pocRow.ID)
+		appr := env.approveReplayFor(fix.ID, pocRow.ID, true)
+		res, err := env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
+			"engagement_id": env.engID, "finding_id": fix.ID, "poc_artifact_id": art, "lab_replay": true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, env.pocExec.count(), "replay must execute in the runner")
+		reqs := env.pocExec.snapshot()
+		require.Equal(t, "offline", reqs[0].NetworkMode)
+		require.Equal(t, string(domain.POCRunModeLabReplica), reqs[0].Env["PWNIX_POC_MODE"])
+		apr, gerr := env.st.GetApproval(env.ctx, appr.ID)
+		require.NoError(t, gerr)
+		require.False(t, apr.ConsumedAt.IsZero(), "poc_replay approval consumed once by poc.Service")
+		envelope := decodeToolEnvelope(t, res.Output, MaxOutputBytes)
+		var data struct {
+			Mode             string `json:"mode"`
+			Result           string `json:"result"`
+			VerificationHash string `json:"verification_hash"`
+			FindingStatus    string `json:"finding_status"`
+			Verified         bool   `json:"verified"`
+		}
+		require.NoError(t, json.Unmarshal(envelope.Data, &data))
+		require.Equal(t, string(domain.POCRunModeLabReplica), data.Mode)
+		require.Equal(t, string(domain.POCRunResultPass), data.Result)
+		require.Equal(t, verify.VerificationHash(pocRow.ID, pocRow.ScriptArtifactID, pocRow.ExpectedCheckJSON), data.VerificationHash)
+		require.Equal(t, string(domain.FindingStatusVerified), data.FindingStatus)
+		require.True(t, data.Verified)
+		got, gerr := env.st.GetFinding(env.ctx, fix.ID)
+		require.NoError(t, gerr)
+		require.Equal(t, domain.FindingStatusVerified, got.Status)
+		// Approval replay is rejected without another runner call.
+		_, err = env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
+			"engagement_id": env.engID, "finding_id": fix.ID, "poc_artifact_id": art, "lab_replay": true,
+		})
+		require.Error(t, err)
+		require.Equal(t, 1, env.pocExec.count())
+	})
+
+	t.Run("failing replay records fail and never verifies", func(t *testing.T) {
+		env := newAdditionalTestEnv(t)
+		fix, pocRow, art := env.seedFindingAndPoC(domain.VerificationPolicyStandard)
+		env.buildReplayPackage(fix.ID, pocRow.ID)
+		env.setPOCExecResult("NO_MATCH", 1, 200, nil)
+		env.approveReplayFor(fix.ID, pocRow.ID, true)
+		_, err := env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
+			"engagement_id": env.engID, "finding_id": fix.ID, "poc_artifact_id": art, "lab_replay": true,
+		})
+		require.Error(t, err)
+		runs, lerr := env.st.ListPOCRunByFinding(env.ctx, fix.ID)
+		require.NoError(t, lerr)
+		require.Len(t, runs, 1)
+		require.Equal(t, domain.POCRunResultFail, runs[0].Result)
+		got, gerr := env.st.GetFinding(env.ctx, fix.ID)
+		require.NoError(t, gerr)
+		require.Equal(t, domain.FindingStatusCandidate, got.Status)
+		require.Equal(t, 1, env.pocExec.count())
+	})
+
+	t.Run("research_repro one pass stays candidate and two real passes plus gate verify", func(t *testing.T) {
+		env := newAdditionalTestEnv(t)
+		fix, pocRow, art := env.seedFindingAndPoC(domain.VerificationPolicyResearchRepro)
+		env.addGroundedResearchEvidence(fix.ID, `{"root_cause":"heap overflow in parser","reasoning":"source sink reachable"}`)
+		env.addVerifiedCleanup("run-1")
+		env.buildReplayPackage(fix.ID, pocRow.ID)
+
+		env.approveReplayFor(fix.ID, pocRow.ID, true)
+		_, err := env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
+			"engagement_id": env.engID, "finding_id": fix.ID, "poc_artifact_id": art, "lab_replay": true,
+		})
+		require.Error(t, err, "first research pass must not verify")
+		require.Equal(t, 1, env.pocExec.count())
+		require.Equal(t, 1, env.pocRunCount(fix.ID))
+		got, gerr := env.st.GetFinding(env.ctx, fix.ID)
+		require.NoError(t, gerr)
+		require.Equal(t, domain.FindingStatusCandidate, got.Status)
+
+		env.approveReplayFor(fix.ID, pocRow.ID, true)
+		res, err := env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
+			"engagement_id": env.engID, "finding_id": fix.ID, "poc_artifact_id": art, "lab_replay": true,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 2, env.pocExec.count())
+		require.Equal(t, 2, env.pocRunCount(fix.ID))
+		envelope := decodeToolEnvelope(t, res.Output, MaxOutputBytes)
+		var data struct {
+			FindingStatus    string `json:"finding_status"`
+			VerificationStat string `json:"verification_status"`
+			Verified         bool   `json:"verified"`
+		}
+		require.NoError(t, json.Unmarshal(envelope.Data, &data))
+		require.Equal(t, "verified", data.VerificationStat)
+		require.Equal(t, string(domain.FindingStatusVerified), data.FindingStatus)
+		require.True(t, data.Verified)
+		got, gerr = env.st.GetFinding(env.ctx, fix.ID)
+		require.NoError(t, gerr)
+		require.Equal(t, domain.FindingStatusVerified, got.Status)
+		require.Contains(t, got.VerificationRecordJSON, `"verification_policy":"research_repro"`)
+		require.Len(t, env.verifiedEventsForBot(fix.ID), 1)
+	})
+
+	t.Run("research_repro gate blocks ungrounded even with two real passes", func(t *testing.T) {
+		env := newAdditionalTestEnv(t)
+		fix, pocRow, art := env.seedFindingAndPoC(domain.VerificationPolicyResearchRepro)
+		env.addVerifiedCleanup("run-1")
+		env.buildReplayPackage(fix.ID, pocRow.ID)
+		for i := 0; i < 2; i++ {
+			env.approveReplayFor(fix.ID, pocRow.ID, true)
+			_, err := env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
+				"engagement_id": env.engID, "finding_id": fix.ID, "poc_artifact_id": art, "lab_replay": true,
+			})
+			require.Error(t, err)
+		}
+		require.Equal(t, 2, env.pocExec.count())
+		require.Equal(t, 2, env.pocRunCount(fix.ID))
+		got, gerr := env.st.GetFinding(env.ctx, fix.ID)
+		require.NoError(t, gerr)
+		require.Equal(t, domain.FindingStatusCandidate, got.Status)
+	})
+
+	t.Run("research_repro gate blocks unminimized fuzz origin and pending cleanup", func(t *testing.T) {
+		t.Run("unminimized fuzz origin", func(t *testing.T) {
+			env := newAdditionalTestEnv(t)
+			fix, pocRow, art := env.seedFindingAndPoC(domain.VerificationPolicyResearchRepro)
+			env.addGroundedResearchEvidence(fix.ID, `{"root_cause":"heap overflow in parser","crash_id":"crash-1","campaign_id":"camp-1"}`)
+			env.addVerifiedCleanup("run-1")
+			env.buildReplayPackage(fix.ID, pocRow.ID)
+			for i := 0; i < 2; i++ {
+				env.approveReplayFor(fix.ID, pocRow.ID, true)
+				_, err := env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
+					"engagement_id": env.engID, "finding_id": fix.ID, "poc_artifact_id": art, "lab_replay": true,
+				})
+				require.Error(t, err)
+			}
+			got, gerr := env.st.GetFinding(env.ctx, fix.ID)
+			require.NoError(t, gerr)
+			require.Equal(t, domain.FindingStatusCandidate, got.Status)
+		})
+		t.Run("pending cleanup", func(t *testing.T) {
+			env := newAdditionalTestEnv(t)
+			fix, pocRow, art := env.seedFindingAndPoC(domain.VerificationPolicyResearchRepro)
+			env.addGroundedResearchEvidence(fix.ID, `{"root_cause":"heap overflow in parser","reasoning":"source sink reachable"}`)
+			require.NoError(t, env.st.CreateCleanupAction(env.ctx, domain.CleanupAction{
+				ID: "cleanup-pending-" + uuid.NewString(), EngagementID: env.engID, RunID: "run-1",
+				Kind: domain.CleanupKindSession, TargetRef: "sess-run-1", CommandJSON: "{}",
+				Status: domain.CleanupStatusPending, AttestationJSON: "{}", CreatedAt: env.now, UpdatedAt: env.now,
+			}))
+			env.buildReplayPackage(fix.ID, pocRow.ID)
+			for i := 0; i < 2; i++ {
+				env.approveReplayFor(fix.ID, pocRow.ID, true)
+				_, err := env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
+					"engagement_id": env.engID, "finding_id": fix.ID, "poc_artifact_id": art, "lab_replay": true,
+				})
+				require.Error(t, err)
+			}
+			got, gerr := env.st.GetFinding(env.ctx, fix.ID)
+			require.NoError(t, gerr)
+			require.Equal(t, domain.FindingStatusCandidate, got.Status)
+		})
+	})
+
+	t.Run("in_scope_target real replay never verifies research", func(t *testing.T) {
+		env := newAdditionalTestEnv(t)
+		require.NoError(t, env.st.AddScopeRule(env.ctx, domain.ScopeRule{
+			ID: "scope-http-1", EngagementID: env.engID, Type: domain.ScopeDomain,
+			Value: "example.com", Ports: "443", Note: "test target", CreatedAt: env.now,
+		}))
+		fix, pocRow, art := env.seedHTTPFindingAndPoC(domain.VerificationPolicyResearchRepro, "https://example.com/item")
+		env.addVerifiedCleanup("run-1")
+		env.buildReplayPackage(fix.ID, pocRow.ID)
+		appr := env.approveReplayFor(fix.ID, pocRow.ID, false)
+		require.NotEmpty(t, appr.ID)
+		res, err := env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
+			"engagement_id": env.engID, "finding_id": fix.ID, "poc_artifact_id": art, "lab_replay": false,
+		})
+		require.NoError(t, err)
+		require.Equal(t, 1, env.pocExec.count())
+		envelope := decodeToolEnvelope(t, res.Output, MaxOutputBytes)
+		var data struct {
+			Mode          string `json:"mode"`
+			FindingStatus string `json:"finding_status"`
+			Verified      bool   `json:"verified"`
+		}
+		require.NoError(t, json.Unmarshal(envelope.Data, &data))
+		require.Equal(t, string(domain.POCRunModeInScopeTarget), data.Mode)
+		require.Equal(t, string(domain.FindingStatusCandidate), data.FindingStatus)
+		require.False(t, data.Verified)
+		runs, lerr := env.st.ListPOCRunByFinding(env.ctx, fix.ID)
+		require.NoError(t, lerr)
+		require.Len(t, runs, 1)
+		require.Equal(t, domain.POCRunModeInScopeTarget, runs[0].Mode)
+		require.Equal(t, domain.POCRunResultPass, runs[0].Result)
+		got, gerr := env.st.GetFinding(env.ctx, fix.ID)
+		require.NoError(t, gerr)
+		require.Equal(t, domain.FindingStatusCandidate, got.Status)
+	})
+}
+
+func (e *additionalTestEnv) verifiedEventsForBot(findingID string) []domain.Event {
+	e.t.Helper()
+	evs, err := e.st.ListEventsFiltered(e.ctx, store.EventFilter{Kind: "finding_verified", Limit: 200})
+	require.NoError(e.t, err)
+	out := []domain.Event{}
+	for _, ev := range evs {
+		if strings.Contains(ev.PayloadJSON, findingID) {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func TestAdditionalResearchToolOASTInteractionsShortCorrelationMasked(t *testing.T) {
 	env := newAdditionalTestEnv(t)
-
-	// Standard finding: one lab_replica pass verifies; in_scope_target never verifies.
-	stdFinding, _, stdArt := env.seedFindingAndPoC(domain.VerificationPolicyStandard)
-	res, err := env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
-		"engagement_id": env.engID, "finding_id": stdFinding.ID, "poc_artifact_id": stdArt,
+	session := domain.OASTSession{
+		ID: "oast-" + uuid.NewString(), EngagementID: env.engID, RunID: "run-1", NodeID: "node-1",
+		ServerURL: "https://internal.oast.invalid", Status: domain.OASTStatusRunning,
+		TokenEncrypted: []byte("sealed"), TTLSeconds: 600,
+		ExpiresAt: env.now.Add(10 * time.Minute), CreatedAt: env.now, UpdatedAt: env.now,
+	}
+	require.NoError(t, env.st.CreateOASTSession(env.ctx, session))
+	_, _, err := env.st.CreateOASTInteractionIfNew(env.ctx, domain.OASTInteraction{
+		ID: "oi-" + uuid.NewString(), SessionID: session.ID, CorrelationID: "ab",
+		Protocol: "http", RemoteAddr: "127.0.0.1", RawArtifactID: env.seedArtifact("raw-short", []byte("raw")),
+		RawSHA256: strings.Repeat("d", 64), CreatedAt: env.now,
 	})
 	require.NoError(t, err)
-	envl := decodeToolEnvelope(t, res.Output, MaxOutputBytes)
-	var statusData struct {
-		FindingStatus string `json:"finding_status"`
-		Mode          string `json:"mode"`
-		Verified      bool   `json:"verified"`
-	}
-	require.NoError(t, json.Unmarshal(envl.Data, &statusData))
-	require.Equal(t, string(domain.POCRunModeInScopeTarget), statusData.Mode)
-	require.Equal(t, string(domain.FindingStatusCandidate), statusData.FindingStatus)
-	require.False(t, statusData.Verified)
-	// Now a lab_replay pass verifies standard.
-	res, err = env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
-		"engagement_id": env.engID, "finding_id": stdFinding.ID, "poc_artifact_id": stdArt, "lab_replay": true,
+	res, err := env.call(ToolResearchOASTInteractions, RoleRecon, map[string]any{
+		"engagement_id": env.engID, "session_id": session.ID,
 	})
 	require.NoError(t, err)
-	require.NoError(t, json.Unmarshal(envl.Data, &statusData))
-	require.NoError(t, json.Unmarshal([]byte(res.Output), &envl))
-	require.NoError(t, json.Unmarshal(envl.Data, &statusData))
-	require.Equal(t, string(domain.POCRunModeLabReplica), statusData.Mode)
-	require.Equal(t, string(domain.POCRunModeLabReplica), statusData.Mode)
-	require.Equal(t, string(domain.FindingStatusVerified), statusData.FindingStatus)
-	require.True(t, statusData.Verified)
-
-	// research_repro: one lab pass doesn't verify, second matching lab pass verifies;
-	// in_scope passes never verify.
-	researchFinding, _, researchArt := env.seedFindingAndPoC(domain.VerificationPolicyResearchRepro)
-	for i := 0; i < 2; i++ {
-		res, err = env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
-			"engagement_id": env.engID, "finding_id": researchFinding.ID, "poc_artifact_id": researchArt,
-		})
-		require.NoError(t, err)
+	envelope := decodeToolEnvelope(t, res.Output, MaxOutputBytes)
+	var data struct {
+		Interactions []map[string]any `json:"interactions"`
 	}
-	updated, err := env.st.GetFinding(env.ctx, researchFinding.ID)
-	require.NoError(t, err)
-	require.Equal(t, domain.FindingStatusCandidate, updated.Status)
-	require.NoError(t, json.Unmarshal([]byte(res.Output), &envl))
-	var countData struct {
-		PassingLabReplays  int  `json:"passing_lab_replays"`
-		RequiredLabReplays int  `json:"required_lab_replays"`
-		Verified           bool `json:"verified"`
-	}
-	require.NoError(t, json.Unmarshal(envl.Data, &countData))
-	require.Equal(t, 0, countData.PassingLabReplays)
-	require.Equal(t, 2, countData.RequiredLabReplays)
-	require.False(t, countData.Verified)
-	for i := 0; i < 2; i++ {
-		res, err = env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
-			"engagement_id": env.engID, "finding_id": researchFinding.ID, "poc_artifact_id": researchArt, "lab_replay": true,
-		})
-		require.NoError(t, err)
-	}
-	updated, err = env.st.GetFinding(env.ctx, researchFinding.ID)
-	require.NoError(t, err)
-	require.Equal(t, domain.FindingStatusVerified, updated.Status)
-	require.NoError(t, json.Unmarshal([]byte(res.Output), &envl))
-	require.NoError(t, json.Unmarshal(envl.Data, &countData))
-	require.Equal(t, 2, countData.PassingLabReplays)
-	require.True(t, countData.Verified)
-	// Wrong artifact rejected.
-	_, err = env.call(ToolResearchVerifySubmit, RolePOCVerifier, map[string]any{
-		"engagement_id": env.engID, "finding_id": researchFinding.ID, "poc_artifact_id": stdArt,
-	})
-	require.Error(t, err)
+	require.NoError(t, json.Unmarshal(envelope.Data, &data))
+	require.Len(t, data.Interactions, 1)
+	require.Equal(t, "***", data.Interactions[0]["correlation_id"])
 }
 
 func TestAdditionalResearchToolCandidateReportReadOnly(t *testing.T) {

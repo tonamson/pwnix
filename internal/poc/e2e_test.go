@@ -190,15 +190,19 @@ func TestPOCE2EVerificationPoliciesStandardAndResearch(t *testing.T) {
 	got2, _ = e2.st.GetFinding(e2.ctx, f2.ID)
 	require.Equal(t, domain.FindingStatusVerified, got2.Status)
 
-	// research_repro with MinLabReplays=1: 1 lab pass insufficient; 2 passes verified.
+	// research_repro with MinLabReplays=1: raw passes never auto-verify; the
+	// explicit U5 MarkVerifiedFromResearch gate verifies with 2 matching runs.
 	e3 := newE2EEnv(t, 1)
 	f3, p3 := e3.seedFindingPOC(t, "f-res", domain.VerificationPolicyResearchRepro, domain.POCLanguagePython, "poc.py", "print('PWNED')\n", check)
-	_, err = e3.ver.RecordPOCRun(e3.ctx, domain.POCRun{POCID: p3.ID, FindingID: f3.ID, RunID: e3.runID, Mode: domain.POCRunModeLabReplica, Result: domain.POCRunResultPass})
+	r31, err := e3.ver.RecordPOCRun(e3.ctx, domain.POCRun{POCID: p3.ID, FindingID: f3.ID, RunID: e3.runID, Mode: domain.POCRunModeLabReplica, Result: domain.POCRunResultPass})
 	require.NoError(t, err)
 	got3, _ := e3.st.GetFinding(e3.ctx, f3.ID)
 	require.NotEqual(t, domain.FindingStatusVerified, got3.Status)
-	_, err = e3.ver.RecordPOCRun(e3.ctx, domain.POCRun{POCID: p3.ID, FindingID: f3.ID, RunID: e3.runID, Mode: domain.POCRunModeLabReplica, Result: domain.POCRunResultPass})
+	r32, err := e3.ver.RecordPOCRun(e3.ctx, domain.POCRun{POCID: p3.ID, FindingID: f3.ID, RunID: e3.runID, Mode: domain.POCRunModeLabReplica, Result: domain.POCRunResultPass})
 	require.NoError(t, err)
+	got3, _ = e3.st.GetFinding(e3.ctx, f3.ID)
+	require.Equal(t, domain.FindingStatusCandidate, got3.Status)
+	require.NoError(t, e3.ver.MarkVerifiedFromResearch(e3.ctx, f3.ID, []string{r31.ID, r32.ID}, "two matching lab replays"))
 	got3, _ = e3.st.GetFinding(e3.ctx, f3.ID)
 	require.Equal(t, domain.FindingStatusVerified, got3.Status)
 }

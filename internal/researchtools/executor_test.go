@@ -317,6 +317,7 @@ func TestSourceToolSpecsAndValidation(t *testing.T) {
 	// Role allowlist (additive: H3 additional research tools follow the same
 	// exact role matrix; source_* roles remain unchanged).
 	wantByRole := map[string][]string{
+		"recon": {"research_oast_session", "research_oast_interactions"},
 		"code_analyst": append(append([]string(nil), wantNames...),
 			"research_source_build", "research_static_scan", "research_patch_search", "research_variant_analyze"),
 		"vuln_researcher": {

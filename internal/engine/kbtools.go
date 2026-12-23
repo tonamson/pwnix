@@ -51,5 +51,6 @@ func (e *Engine) executeRegisteredInternalTool(ctx context.Context, spec Interna
 	if spec.Execute == nil {
 		return InternalToolResult{}, fmt.Errorf("engine: internal tool %q has no executor", spec.Name)
 	}
+	ctx = withAdditionalResearchToolExecution(ctx, req)
 	return spec.Execute(withInternalToolExecutors(ctx, e), req)
 }
