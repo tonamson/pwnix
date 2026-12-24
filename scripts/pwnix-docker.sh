@@ -28,6 +28,9 @@ Commands:
                           cookies and sessions (prints no token)
   metrics                Fetch authenticated GET /api/v1/metrics/operational
   test [go|web|all]      Run Go/web tests in containers (default: all)
+  certify [args]         Run the Docker-only certification runner via
+                          scripts/run-certification.sh (passes all args through;
+                          try `certify --help`)
   clean [options]        Remove project containers, volumes, images, build cache
                           (host data dir ./data is always preserved; back up via
                           scripts/pwnix-backup.sh)
@@ -51,6 +54,7 @@ Examples:
   ./scripts/pwnix-docker.sh metrics
   ./scripts/pwnix-docker.sh backup --no-logs
   ./scripts/pwnix-docker.sh restore /data/backups/rt-backup-20261224T120000Z.rtbak --force
+  ./scripts/pwnix-docker.sh certify --quick --out /tmp/rt-cert-quick
 USAGE
 }
 
@@ -287,6 +291,10 @@ cmd_restore() {
   "$ROOT/scripts/pwnix-backup.sh" restore "$@"
 }
 
+cmd_certify() {
+  "$ROOT/scripts/run-certification.sh" "$@"
+}
+
 cmd_clean() {
   need_docker
   local assume_yes=0 keep_data=0 system=0
@@ -391,6 +399,7 @@ case "$command" in
   test) cmd_test "$@" ;;
   backup) cmd_backup "$@" ;;
   restore) cmd_restore "$@" ;;
+  certify) cmd_certify "$@" ;;
   clean|prune) cmd_clean "$@" ;;
   help|-h|--help) usage ;;
   *)

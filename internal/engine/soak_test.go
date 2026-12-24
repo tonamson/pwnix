@@ -74,7 +74,7 @@ func newSoakHarnessAt(t *testing.T, dbPath string, now time.Time, workerID strin
 }
 
 func TestSoakWorkerLoopManyJobsReclaimAndBounds(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	iter := soakEngineIterations(t, 5, 20, 20, 60)
 	h := newHarness(t)
@@ -176,7 +176,7 @@ func TestSoakWorkerLoopManyJobsReclaimAndBounds(t *testing.T) {
 }
 
 func TestSoakEngineCrashRecoveryNoAutoRetryPersistenceAction(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "rt.db")
@@ -507,13 +507,15 @@ func TestSoakEngineCrashRecoveryPocRunnerAndReadRetryPolicy(t *testing.T) {
 }
 
 func TestSoakEnginePauseResumeStopCyclesAndLeaseRelease(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cycles := soakEngineIterations(t, 2, 6, 4, 10)
 	h := newHarness(t)
 	h.seedAll(0)
 	h.eng.ControlPollInterval = 5 * time.Millisecond
-	h.eng.HeartbeatInterval = 50 * time.Millisecond
+	// Keep heartbeat call timeout (equal to this interval) comfortably above
+	// SQLite latency under the race detector while still exercising renewal.
+	h.eng.HeartbeatInterval = 500 * time.Millisecond
 	h.eng.LeaseTTL = 30 * time.Second
 
 	soakGw := &soakCallGateway{}
@@ -566,7 +568,13 @@ func TestSoakEnginePauseResumeStopCyclesAndLeaseRelease(t *testing.T) {
 		require.Equal(t, JobKindRun, runJob.Kind)
 		errCh := make(chan error, 1)
 		go func() { errCh <- h.eng.HandleJob(ctx, *runJob) }()
-		waitForSignal(t, streamStarted, "fake LLM stream to start")
+		select {
+		case <-streamStarted:
+		case err := <-errCh:
+			t.Fatalf("run job exited before fake LLM stream started: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("timed out waiting for fake LLM stream to start")
+		}
 		require.NoError(t, h.eng.PauseRun(ctx, run.ID))
 		require.NoError(t, h.eng.PauseRun(ctx, run.ID), "repeated pause request while running must be idempotent")
 		close(streamRelease)
@@ -735,7 +743,7 @@ func soakAssertNoGoroutineLeak(t *testing.T, baseline, slack int) {
 }
 
 func TestChaosConcurrentApprovalsCuratorAndResumeCoalescing(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	workers := soakEngineIterations(t, 5, 20, 20, 60)
 	if workers < 4 {
@@ -981,7 +989,7 @@ func TestChaosConcurrentApprovalsCuratorAndResumeCoalescing(t *testing.T) {
 }
 
 func TestSoakParallelSchedulerResourceLocksBounded(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	cycles := soakEngineIterations(t, 2, 5, 2, 8)
 	h := newHarness(t)

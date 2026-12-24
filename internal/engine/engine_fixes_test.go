@@ -21,11 +21,13 @@ import (
 	"pwnix/internal/toolexec"
 )
 
+// waitForSignal/waitForError allow enough headroom for goroutine startup when
+// the test binary runs under the race detector (the assertions are unchanged).
 func waitForSignal(t *testing.T, ch <-chan struct{}, what string) {
 	t.Helper()
 	select {
 	case <-ch:
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("timed out waiting for %s", what)
 	}
 }
@@ -35,7 +37,7 @@ func waitForError(t *testing.T, ch <-chan error, what string) error {
 	select {
 	case err := <-ch:
 		return err
-	case <-time.After(3 * time.Second):
+	case <-time.After(10 * time.Second):
 		t.Fatalf("timed out waiting for %s", what)
 		return nil
 	}
