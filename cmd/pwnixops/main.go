@@ -82,6 +82,16 @@ Commands:
       Dry-run the U6 retention planner and assert it is reference-safe (every
       cited artifact/evidence/dataset/backup/log preserved). Never deletes.
       Exit codes: 0 ok, 2 usage/config, 3 planner error.
+  capacity [--profile quick|full] [--concurrency N] [--iterations N] [--enforce] [--json]
+      Run bounded capacity/performance benchmarks against a temp data dir with
+      synthetic fixtures; report p50/p95/p99 + resource budgets. --enforce fails
+      on a budget breach. Exit codes: 0 ok, 2 usage/config, 3 budget failure.
+  sbom [--images a@sha256:..,b:tag] [--out PATH] [--json]
+      Build a deterministic SBOM (Go/npm deps + pinned images) with a SHA256.
+  release-check [--version V] [--commit C] [--scan-report PATH] [--sbom PATH] [--allowlist PATH] [--allow-missing-scan] [--json]
+      Evaluate the release gate: SBOM, scan status, image pins, migration,
+      backup/readiness, time-bounded vuln allowlist (expired entries fail).
+      Exit codes: 0 ok, 2 usage/config, 3 gate failure.
 
 Options:
   -h, --help    Show this help`)
@@ -120,6 +130,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runVerifyIntegrity(args[1:], stdout, stderr)
 	case "verify-retention":
 		return runVerifyRetention(args[1:], stdout, stderr)
+	case "capacity":
+		return runCapacity(args[1:], stdout, stderr)
+	case "release-check":
+		return runReleaseCheck(args[1:], stdout, stderr)
+	case "sbom":
+		return runSBOM(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "pwnixops: unknown command %q\n", args[0])
 		usage(stderr)
