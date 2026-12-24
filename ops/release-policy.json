@@ -1,0 +1,38 @@
+{
+  "_comment": "Pwnix release / dependency / vulnerability policy. Reference document consumed by operators and by `pwnixops release-check`. Contains no secrets and no target evidence.",
+  "block_levels": ["critical", "high"],
+  "block_rule": "A critical or high severity vulnerability blocks the release unless a non-expired, owner-approved allowlist waiver covers it. Medium/low are reported but do not block.",
+  "allowlist_schema": {
+    "id": "vulnerability identifier, e.g. CVE-2026-12345 or a scanner rule id",
+    "reason": "why the finding is accepted (false positive, not reachable, upstream fix pending, etc.)",
+    "owner": "the human who approved the waiver",
+    "expires_at": "RFC3339 timestamp; a waiver with no future expiry is invalid and blocks the release"
+  },
+  "allowlist_example": [
+    {
+      "id": "CVE-2026-00000",
+      "reason": "vulnerable code path is not compiled into the shipped binary",
+      "owner": "security-owner",
+      "expires_at": "2027-01-31T00:00:00Z"
+    }
+  ],
+  "required_gates": [
+    "version string present",
+    "commit present",
+    "SBOM present and sha256 verified",
+    "vulnerability scan status (critical/high block unless allowlisted)",
+    "unit / race / integration suites pass (CI)",
+    "security linters pass (scripts/security-scan.sh)",
+    "image pins verified (scripts/verify-image-pins.sh)",
+    "migration status reviewed (pwnixops migrate-plan)",
+    "backup/restore drill passes (scripts/ops-backup-drill.sh)",
+    "readiness / SLO verified against the live stack",
+    "rollback command documented (docs/guides/release-checklist.md)"
+  ],
+  "sbom": {
+    "tool": "pwnixops sbom",
+    "contents": ["go modules (go.mod require blocks)", "npm production dependencies (web/package.json dependencies)", "pinned container images (U6 pin manifest digests)"],
+    "excludes": ["operator secrets", "target or campaign evidence"],
+    "integrity": "self-describing sha256 over the canonical JSON with the sha256 field cleared"
+  }
+}
