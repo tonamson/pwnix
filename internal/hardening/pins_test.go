@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -979,11 +980,15 @@ func TestCertificationAndSoakRunnerScriptsContract(t *testing.T) {
 		"web/out", "web/.next",
 		"TestU3", "TestU4", "TestPOC", "TestBenchmark", "TestPlaybookE2E",
 		"TestM6Engine", "TestM7CloudE2E",
+		"pwnix-certification-v1", "canonicalize_out_path", "dir_is_prior_certification",
+		"summary_has_schema_marker", "umask 077", "pwd -P",
+		"must not be an ancestor", "not a prior pwnix-certification-v1 directory",
 	} {
 		require.Contains(t, cert, needle, "run-certification.sh contract missing %q", needle)
 	}
 	for _, forbidden := range []string{
 		"GOCACHE=/tmp/go-build", "git push", "git commit", "npm audit fix",
+		`chmod 700 "$OUT_DIR"`, `rm -rf "$OUT_DIR"`,
 	} {
 		require.NotContains(t, cert, forbidden, "run-certification.sh must not contain %q", forbidden)
 	}
@@ -995,6 +1000,223 @@ func TestCertificationAndSoakRunnerScriptsContract(t *testing.T) {
 	} {
 		require.Contains(t, dockerScript, needle, "pwnix-docker.sh contract missing %q", needle)
 	}
+}
+
+func runCertificationScriptForTest(t *testing.T, root, script string, env []string, args ...string) (string, string, int) {
+	t.Helper()
+	cmd := exec.Command(script, args...)
+	cmd.Dir = root
+	cmd.Env = env
+	var stdout, stderr strings.Builder
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	if err == nil {
+		return stdout.String(), stderr.String(), 0
+	}
+	exitErr, ok := err.(*exec.ExitError)
+	require.True(t, ok, "unexpected script error: %v", err)
+	return stdout.String(), stderr.String(), exitErr.ExitCode()
+}
+
+func fakeDockerCertificationEnv(t *testing.T) []string {
+	t.Helper()
+	binDir := t.TempDir()
+	dockerPath := filepath.Join(binDir, "docker")
+	require.NoError(t, os.WriteFile(dockerPath, []byte("#!/bin/sh\necho 'fake docker invoked' >&2\nexit 1\n"), 0o755))
+	env := make([]string, 0, len(os.Environ())+2)
+	for _, entry := range os.Environ() {
+		key := entry
+		if i := strings.IndexByte(entry, '='); i >= 0 {
+			key = entry[:i]
+		}
+		switch key {
+		case "PATH", "PWNIX_CERT_OUT", "PWNIX_CERT_LIVE_LAB", "PWNIX_GOTOOL_IMAGE", "PWNIX_SKIP_COMPOSE_BUILD":
+			continue
+		}
+		env = append(env, entry)
+	}
+	env = append(env, "PATH="+binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	env = append(env, "COMPOSE_PROJECT_NAME=pwnix")
+	return env
+}
+
+func TestCertificationRunnerOutputDirSafety(t *testing.T) {
+	root := filepath.Join("..", "..")
+	rootAbs, err := filepath.Abs(root)
+	require.NoError(t, err)
+	scriptPath := filepath.Join(rootAbs, "scripts", "run-certification.sh")
+	env := fakeDockerCertificationEnv(t)
+	const schemaMarker = `"schema": "pwnix-certification-v1"`
+
+	t.Run("rejects traversal root and ancestor paths", func(t *testing.T) {
+		for _, args := range [][]string{
+			{"--out", "/tmp/.."},
+			{"--out=.."},
+			{"--out", ".."},
+			{"--out", "/"},
+			{"--out", filepath.Dir(rootAbs)},
+			{"--out", ""},
+			{"--out="},
+		} {
+			stdout, stderr, code := runCertificationScriptForTest(t, rootAbs, scriptPath, env, args...)
+			require.Equal(t, 2, code, "args=%v stdout=%s stderr=%s", args, stdout, stderr)
+			require.Empty(t, stdout)
+			require.Contains(t, stderr, "ERROR", "args=%v", args)
+		}
+	})
+
+	t.Run("rejects inside worktree and non-directory file", func(t *testing.T) {
+		inside := filepath.Join(rootAbs, ".cert-out-inside-test-must-not-exist")
+		_, stderr, code := runCertificationScriptForTest(t, rootAbs, scriptPath, env, "--out", inside)
+		require.Equal(t, 2, code, stderr)
+		_, statErr := os.Lstat(inside)
+		require.True(t, os.IsNotExist(statErr), "inside-repo path must not be created")
+
+		base := t.TempDir()
+		filePath := filepath.Join(base, "not-a-dir")
+		require.NoError(t, os.WriteFile(filePath, []byte("keep-file"), 0o644))
+		_, stderr, code = runCertificationScriptForTest(t, rootAbs, scriptPath, env, "--out", filePath)
+		require.Equal(t, 2, code, stderr)
+		data, readErr := os.ReadFile(filePath)
+		require.NoError(t, readErr)
+		require.Equal(t, "keep-file", string(data))
+		info, statErr := os.Stat(filePath)
+		require.NoError(t, statErr)
+		require.Equal(t, os.FileMode(0o644), info.Mode().Perm())
+	})
+
+	t.Run("preserves unrelated non-empty directory sentinel and mode", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.Chmod(dir, 0o755))
+		sentinelPath := filepath.Join(dir, "summary.json")
+		sentinel := []byte(`{"sentinel":"keep"}`)
+		require.NoError(t, os.WriteFile(sentinelPath, sentinel, 0o644))
+		other := filepath.Join(dir, "notes.txt")
+		require.NoError(t, os.WriteFile(other, []byte("keep"), 0o644))
+		_, stderr, code := runCertificationScriptForTest(t, rootAbs, scriptPath, env, "--out", dir)
+		require.Equal(t, 2, code, stderr)
+		require.Contains(t, stderr, "non-empty")
+		data, readErr := os.ReadFile(sentinelPath)
+		require.NoError(t, readErr)
+		require.Equal(t, sentinel, data)
+		info, statErr := os.Stat(dir)
+		require.NoError(t, statErr)
+		require.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+		_, statErr = os.Stat(filepath.Join(dir, "step-1-verify-image-pins.log"))
+		require.True(t, os.IsNotExist(statErr))
+	})
+
+	t.Run("rejects marker summary with unrelated files without touching it", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.Chmod(dir, 0o755))
+		summaryPath := filepath.Join(dir, "summary.json")
+		require.NoError(t, os.WriteFile(summaryPath, []byte(`{"schema":"pwnix-certification-v1","steps":[]}`+"\n"), 0o644))
+		extra := filepath.Join(dir, "keep.txt")
+		require.NoError(t, os.WriteFile(extra, []byte("unrelated"), 0o644))
+		_, stderr, code := runCertificationScriptForTest(t, rootAbs, scriptPath, env, "--out", dir)
+		require.Equal(t, 2, code, stderr)
+		data, readErr := os.ReadFile(extra)
+		require.NoError(t, readErr)
+		require.Equal(t, "unrelated", string(data))
+		summaryData, readErr := os.ReadFile(summaryPath)
+		require.NoError(t, readErr)
+		require.Contains(t, string(summaryData), "pwnix-certification-v1")
+		info, statErr := os.Stat(dir)
+		require.NoError(t, statErr)
+		require.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+	})
+
+	t.Run("rejects malformed prior summary without modifying it", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.Chmod(dir, 0o755))
+		summaryPath := filepath.Join(dir, "summary.json")
+		bad := []byte("{\"schema\":\"pwnix-certification-v1\",")
+		require.NoError(t, os.WriteFile(summaryPath, bad, 0o644))
+		_, stderr, code := runCertificationScriptForTest(t, rootAbs, scriptPath, env, "--out", dir)
+		require.Equal(t, 2, code, stderr)
+		data, readErr := os.ReadFile(summaryPath)
+		require.NoError(t, readErr)
+		require.Equal(t, bad, data)
+		info, statErr := os.Stat(dir)
+		require.NoError(t, statErr)
+		require.Equal(t, os.FileMode(0o755), info.Mode().Perm())
+	})
+
+	t.Run("allows existing empty dir without chmod and writes failure summary", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.Chmod(dir, 0o755))
+		_, stderr, code := runCertificationScriptForTest(t, rootAbs, scriptPath, env, "--out", dir)
+		require.Equal(t, 1, code, stderr)
+		info, statErr := os.Stat(dir)
+		require.NoError(t, statErr)
+		require.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "pre-existing output dir mode must not be changed")
+		summaryData, readErr := os.ReadFile(filepath.Join(dir, "summary.json"))
+		require.NoError(t, readErr)
+		summary := string(summaryData)
+		require.Contains(t, summary, schemaMarker)
+		require.Contains(t, summary, `"ok": false`)
+		_, statErr = os.Stat(filepath.Join(dir, "step-1-verify-image-pins.log"))
+		require.NoError(t, statErr, "failure path must still record step log")
+	})
+
+	t.Run("fresh dir is created 0700 and records failure summary", func(t *testing.T) {
+		base := t.TempDir()
+		out := filepath.Join(base, "fresh-parent", "cert")
+		_, stderr, code := runCertificationScriptForTest(t, rootAbs, scriptPath, env, "--out", out)
+		require.Equal(t, 1, code, stderr)
+		info, statErr := os.Stat(out)
+		require.NoError(t, statErr)
+		require.True(t, info.IsDir())
+		require.Equal(t, os.FileMode(0o700), info.Mode().Perm())
+		summaryData, readErr := os.ReadFile(filepath.Join(out, "summary.json"))
+		require.NoError(t, readErr)
+		summary := string(summaryData)
+		require.Contains(t, summary, schemaMarker)
+		require.Contains(t, summary, `"ok": false`)
+		_, statErr = os.Stat(filepath.Join(out, "step-1-verify-image-pins.log"))
+		require.NoError(t, statErr)
+	})
+
+	t.Run("reuses valid prior certification dir and only cleans known files", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.Chmod(dir, 0o755))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "summary.json"),
+			[]byte(`{"schema":"pwnix-certification-v1","mode":"quick","steps":[]}`+"\n"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "step-99-old.log"), []byte("old"), 0o644))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "summary.json.tmp"), []byte("tmp"), 0o644))
+		_, stderr, code := runCertificationScriptForTest(t, rootAbs, scriptPath, env, "--out", dir)
+		require.Equal(t, 1, code, stderr)
+		info, statErr := os.Stat(dir)
+		require.NoError(t, statErr)
+		require.Equal(t, os.FileMode(0o755), info.Mode().Perm(), "pre-existing cert dir mode must not be changed")
+		_, statErr = os.Stat(filepath.Join(dir, "step-99-old.log"))
+		require.True(t, os.IsNotExist(statErr), "known prior log must be cleaned")
+		_, statErr = os.Stat(filepath.Join(dir, "summary.json.tmp"))
+		require.True(t, os.IsNotExist(statErr), "known prior tmp summary must be cleaned")
+		summaryData, readErr := os.ReadFile(filepath.Join(dir, "summary.json"))
+		require.NoError(t, readErr)
+		summary := string(summaryData)
+		require.Contains(t, summary, schemaMarker)
+		require.Contains(t, summary, `"ok": false`)
+		_, statErr = os.Stat(filepath.Join(dir, "step-1-verify-image-pins.log"))
+		require.NoError(t, statErr)
+	})
+
+	t.Run("help exits zero without docker", func(t *testing.T) {
+		noDockerEnv := make([]string, 0, len(os.Environ()))
+		for _, entry := range os.Environ() {
+			if strings.HasPrefix(entry, "PATH=") {
+				continue
+			}
+			noDockerEnv = append(noDockerEnv, entry)
+		}
+		noDockerEnv = append(noDockerEnv, "PATH=/usr/bin:/bin")
+		stdout, stderr, code := runCertificationScriptForTest(t, rootAbs, scriptPath, noDockerEnv, "--help")
+		require.Equal(t, 0, code, stderr)
+		require.Contains(t, stdout, "Usage: scripts/run-certification.sh")
+		require.Contains(t, stdout, "pwnix-certification-v1")
+	})
 }
 
 func packageVersionFor(t *testing.T, image, pkg string) string {

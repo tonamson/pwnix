@@ -44,7 +44,10 @@ Options:
   --full              run full profile (full soak/race/all packages, repro --web)
   --out DIR           output directory for logs and summary.json
                       (default: $PWNIX_CERT_OUT or /tmp/rt-cert-<UTC>-<pid>;
-                       must not be inside the repository)
+                       must be outside the repository and not an ancestor of
+                       it; a new path is created 0700, an existing directory
+                       must be empty or a prior pwnix-certification-v1 output
+                       directory with a valid marker summary.json)
   --skip-web-build    record web step as skipped (does not run npm/build)
   --skip-race         record race step as skipped (does not run -race)
   --with-vuln-scan    opt in to PWNIX_ENABLE_VULN_SCAN=1 --vuln scan
@@ -91,6 +94,9 @@ while [ "$#" -gt 0 ]; do
     --out)
       if [ "$#" -lt 2 ]; then
         die_usage "--out requires a directory path"
+      fi
+      if [ -z "$2" ]; then
+        die_usage "--out must not be empty"
       fi
       OUT_DIR="$2"
       shift 2
@@ -140,6 +146,105 @@ ROOT_REAL="$(cd "$ROOT" && pwd -P)"
 cd "$ROOT"
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 
+canonicalize_out_path() {
+  local abs="$1" part out="" p suffix="" base real
+  local -a parts=()
+  IFS='/' read -r -a parts <<< "$abs"
+  for part in "${parts[@]}"; do
+    case "$part" in
+      ""|".") continue ;;
+      "..") return 1 ;;
+      *) out="$out/$part" ;;
+    esac
+  done
+  if [ -z "$out" ]; then
+    printf '%s' "/"
+    return 0
+  fi
+  p="$out"
+  while [ ! -e "$p" ] && [ ! -L "$p" ]; do
+    base="${p##*/}"
+    suffix="/$base$suffix"
+    p="${p%/*}"
+    if [ -z "$p" ]; then
+      p="/"
+    fi
+  done
+  if [ ! -d "$p" ]; then
+    return 1
+  fi
+  if ! real="$(CDPATH= cd -- "$p" 2>/dev/null && pwd -P)"; then
+    return 1
+  fi
+  if [ "$real" = "/" ]; then
+    printf '/%s' "${suffix#/}"
+  else
+    printf '%s%s' "$real" "$suffix"
+  fi
+}
+
+dir_is_empty() {
+  local dir="$1" entry
+  for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    if [ -e "$entry" ] || [ -L "$entry" ]; then
+      return 1
+    fi
+  done
+  return 0
+}
+
+summary_has_schema_marker() {
+  local summary="$1" size
+  if [ ! -f "$summary" ] || [ ! -r "$summary" ] || [ -L "$summary" ]; then
+    return 1
+  fi
+  size="$(wc -c < "$summary" 2>/dev/null | tr -d '[:space:]')"
+  case "$size" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  if [ "$size" -le 0 ] || [ "$size" -gt 1048576 ]; then
+    return 1
+  fi
+  awk '
+    { s = s $0 }
+    END {
+      sub(/^[[:space:]]+/, "", s)
+      sub(/[[:space:]]+$/, "", s)
+      if (s !~ /^\{.*\}$/) exit 1
+      if (s !~ /"schema"[[:space:]]*:[[:space:]]*"pwnix-certification-v1"/) exit 1
+      o = gsub(/\{/, "{", s)
+      c = gsub(/\}/, "}", s)
+      if (o < 1 || o != c) exit 1
+    }
+  ' "$summary"
+}
+
+dir_is_prior_certification() {
+  local dir="$1" entry base summary
+  summary="$dir/summary.json"
+  if [ ! -f "$summary" ] || [ -L "$summary" ]; then
+    return 1
+  fi
+  if ! summary_has_schema_marker "$summary"; then
+    return 1
+  fi
+  for entry in "$dir"/* "$dir"/.[!.]* "$dir"/..?*; do
+    if [ -e "$entry" ] || [ -L "$entry" ]; then
+      base="${entry##*/}"
+      case "$base" in
+        summary.json) ;;
+        summary.json.tmp|step-*.log)
+          if [ ! -f "$entry" ] || [ -L "$entry" ]; then
+            return 1
+          fi
+          ;;
+        *) return 1 ;;
+      esac
+    fi
+  done
+  return 0
+}
+
 if [ -z "$OUT_DIR" ]; then
   if [ -n "${PWNIX_CERT_OUT:-}" ]; then
     OUT_DIR="$PWNIX_CERT_OUT"
@@ -147,33 +252,83 @@ if [ -z "$OUT_DIR" ]; then
     OUT_DIR="/tmp/rt-cert-$(date -u +%Y%m%dT%H%M%SZ)-$$"
   fi
 fi
+if [ -z "$OUT_DIR" ]; then
+  die_usage "--out must not be empty"
+fi
 case "$OUT_DIR" in
-  /*) ;;
-  *) OUT_DIR="$CALLER_PWD/$OUT_DIR" ;;
+  *$'\n'*|*$'\r'*)
+    die_usage "output directory path must not contain newlines"
+    ;;
 esac
-if [ "$OUT_DIR" = "/" ]; then
-  die_usage "refusing to use / as --out"
+case "$OUT_DIR" in
+  /*) ABS_OUT="$OUT_DIR" ;;
+  *) ABS_OUT="$CALLER_PWD/$OUT_DIR" ;;
+esac
+if ! OUT_DIR="$(canonicalize_out_path "$ABS_OUT")"; then
+  die_usage "invalid output directory path (traversal, non-directory component, or unresolved symlink)"
+fi
+if [ -z "$OUT_DIR" ] || [ "$OUT_DIR" = "/" ]; then
+  die_usage "refusing to use / as output directory"
 fi
 case "$OUT_DIR/" in
   "$ROOT/"*|"$ROOT_REAL/"*)
     die_usage "output directory must not be inside the repository (never commit certification evidence)"
     ;;
 esac
+case "$ROOT/" in
+  "$OUT_DIR/"*)
+    die_usage "output directory must not be an ancestor of the repository"
+    ;;
+esac
+case "$ROOT_REAL/" in
+  "$OUT_DIR/"*)
+    die_usage "output directory must not be an ancestor of the repository"
+    ;;
+esac
+if [ -n "${HOME:-}" ]; then
+  HOME_REAL="$HOME"
+  if HOME_REAL="$(CDPATH= cd -- "$HOME" 2>/dev/null && pwd -P)"; then
+    :
+  else
+    HOME_REAL="$HOME"
+  fi
+  if [ "$OUT_DIR" = "$HOME" ] || [ "$OUT_DIR" = "$HOME_REAL" ]; then
+    die_usage "refusing to use the home directory as the output directory"
+  fi
+fi
+
+OUT_DIR_STATE="fresh"
+if [ -e "$OUT_DIR" ] || [ -L "$OUT_DIR" ]; then
+  if [ ! -d "$OUT_DIR" ]; then
+    die_usage "output path exists but is not a directory"
+  fi
+  if dir_is_empty "$OUT_DIR"; then
+    OUT_DIR_STATE="empty-existing"
+  elif dir_is_prior_certification "$OUT_DIR"; then
+    OUT_DIR_STATE="prior-certification"
+  else
+    die_usage "refusing to use non-empty output directory that is not a prior pwnix-certification-v1 directory"
+  fi
+fi
 
 if ! command -v docker >/dev/null 2>&1; then
   echo "[cert] ERROR: docker CLI not found on PATH" >&2
   exit 1
 fi
 
-mkdir -p "$OUT_DIR"
-OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
-case "$OUT_DIR/" in
-  "$ROOT/"*|"$ROOT_REAL/"*)
-    die_usage "output directory must not be inside the repository (never commit certification evidence)"
+case "$OUT_DIR_STATE" in
+  fresh)
+    if ! (umask 077; mkdir -p "$OUT_DIR"); then
+      echo "[cert] ERROR: failed to create output directory" >&2
+      exit 1
+    fi
+    ;;
+  prior-certification)
+    rm -f "$OUT_DIR/summary.json" "$OUT_DIR/summary.json.tmp" "$OUT_DIR"/step-*.log
+    ;;
+  empty-existing)
     ;;
 esac
-chmod 700 "$OUT_DIR"
-rm -f "$OUT_DIR"/step-*.log "$OUT_DIR/summary.json" "$OUT_DIR/summary.json.tmp"
 
 CERT_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 CERT_START_S="$(date +%s)"
