@@ -1084,7 +1084,8 @@ func (q *selectiveFailQueue) Complete(ctx context.Context, id, owner string) err
 func (q *selectiveFailQueue) Fail(ctx context.Context, id, owner, reason string) error {
 	return nil
 }
-func (q *selectiveFailQueue) ReclaimExpired(ctx context.Context) (int64, error) { return 0, nil }
+func (q *selectiveFailQueue) Release(ctx context.Context, id, owner string) error { return nil }
+func (q *selectiveFailQueue) ReclaimExpired(ctx context.Context) (int64, error)   { return 0, nil }
 
 func TestScheduleCVEWatchesContinuesAfterPerEngagementError(t *testing.T) {
 	h := newHarness(t)

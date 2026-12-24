@@ -198,6 +198,9 @@ services:
     volumes:
       - ${PWNIX_HOST_DATA_DIR:-${RT_HOST_DATA_DIR:-./data}}:/data
     networks: [control, dind-net, lab-v4-iap]
+    # Must exceed PWNIX_SHUTDOWN_TIMEOUT (45s) so the worker finishes its
+    # graceful lease drain before Docker escalates SIGTERM to SIGKILL.
+    stop_grace_period: 60s
     depends_on:
       dind:
         condition: service_healthy

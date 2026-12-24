@@ -433,7 +433,8 @@ func (q *gatedHeartbeatQueue) Complete(ctx context.Context, id, owner string) er
 func (q *gatedHeartbeatQueue) Fail(ctx context.Context, id, owner, reason string) error {
 	return nil
 }
-func (q *gatedHeartbeatQueue) ReclaimExpired(ctx context.Context) (int64, error) { return 0, nil }
+func (q *gatedHeartbeatQueue) Release(ctx context.Context, id, owner string) error { return nil }
+func (q *gatedHeartbeatQueue) ReclaimExpired(ctx context.Context) (int64, error)   { return 0, nil }
 
 func TestHandleJobHeartbeatErrorCancelsRun(t *testing.T) {
 	h := newHarness(t)

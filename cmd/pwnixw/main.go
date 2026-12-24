@@ -879,7 +879,7 @@ func run() error {
 	// ctx is cancelled on stop/shutdown, in-flight notification HTTP requests
 	// and retry waits observe cancellation; the loop exits and releases the
 	// lease path cleanly. No separate notifier goroutine is started.
-	loop := engine.NewWorkerLoop(eng, logger)
+	loop := newWorkerLoop(eng, logger, cfg)
 	loopStarted := make(chan struct{})
 	var loopStartOnce sync.Once
 	loop.OnStart = func() {
@@ -1378,6 +1378,15 @@ func buildV2Wiring(st *store.Store, dindClient *dind.Client, vaultSvc *vault.Ser
 // newWorkerEngine constructs the rtw worker engine with the V2 U1 scheduler,
 // session TTL, runtimes, cleanup, vault, approvals, caps, redactor and verify
 // wiring applied to ec.
+// newWorkerLoop builds the rtw worker loop and binds its graceful-drain
+// timeout to config (PWNIX_SHUTDOWN_TIMEOUT, default 45s). Compose sets rtw's
+// stop_grace_period above this so the drain completes before SIGKILL.
+func newWorkerLoop(eng *engine.Engine, logger *slog.Logger, cfg config.Config) *engine.WorkerLoop {
+	loop := engine.NewWorkerLoop(eng, logger)
+	loop.ShutdownTimeout = cfg.ShutdownTimeout
+	return loop
+}
+
 func newWorkerEngine(cfg config.Config, ec engine.Config, wiring *v2Wiring) *engine.Engine {
 	ec.MaxConcurrentNodes = cfg.MaxConcurrentNodes
 	ec.SessionTTL = cfg.SessionTTL
