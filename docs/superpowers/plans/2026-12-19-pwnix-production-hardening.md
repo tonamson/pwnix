@@ -445,6 +445,8 @@ git commit -m "feat(ops): add backup restore and disaster recovery drills"
 
 ### Task 6: Authorized Target Evidence Capture (ATEC) — classification, encrypted custody, exemption and report/dataset/UI
 
+**Status: DONE — merged `main` `2c23b1a` (branch `task/ph-t6`: `76c7b85`). RECONCILE: the ATEC core was already built and merged by V4 (`00025_v4_mobile_desktop.sql` `target_evidence`/`evidence_access_log`) and V5 (`00026_v5_crypto_impact.sql` additive `target_evidence`/`evidence_exemptions`/`evidence_custody_entries`): `internal/domain/evidence.go` secret classes (`operator`/`target_evidence`/`lab_seed`), `internal/evidence/{service,access,appendix,exempt,...}.go` (`Service.Capture`/`OpenRaw` with actor+purpose+active-exemption gate, `ScopedExemptor.RedactExcept(engagementID,text)`, custody/retention/audit), `internal/store/evidence.go`, `internal/api/evidence.go` (`GET /engagements/{id}/evidence`, `/evidence/{id}`, `/evidence/{id}/raw`, `POST /evidence/{id}/verify`), U4 report ZIP appendix raw-proof inclusion via the exemptor, and `web/components/EvidenceViewer.tsx` (wired in `EngagementDetail.tsx`: class/custody/retention/provenance/hashes + audited raw reveal). Claude completed the remaining plan surfaces: (1) `cmd/pwnixexport -include-target-evidence` — requires `-engagement`; `loadTargetEvidenceExemptor` reads only captures that hold an active `export` exemption (`Service.OpenRaw` + `PurposeExport`, operator actor), registers them in a `ScopedExemptor`, and `exportEngine.clean` applies `RedactExcept` so authorized proof survives while operator secrets stay redacted; manifest gains `target_evidence_rows` + `operator_secret_redactions` (omitted for default exports); captures without an export exemption are skipped (left redacted), never failing the export. (2) `docs/guides/evidence-custody.md` operator custody guide (classes, authorization, encryption/custody, raw-access audit, redact-except, report/dataset/UI surfaces, retention/purge). Tests: `cmd/pwnixexport/target_evidence_test.go` (flag requires engagement; clean preserves exempted proof + counts operator redactions; default path redacts everything) — pass. ADAPTATION: U7 `SanitizeForCapture` is intentionally left aggressive at capture time (proof is retained separately in `target_evidence` and surfaced at output time via the report appendix + export exemptor), rather than threading an exemptor into every trajectory capture — the authorization-gated output-time exemption is the single contract. Gates: `go build`/`go vet`/`gofmt -l` clean + full Go suite `go test ./internal/... ./cmd/... -count=1 -timeout 30m` 0 FAIL. Also added top-level built-binary names to `.gitignore`. No new migration. Live-stack UI acceptance is a truthful SKIP (no running web stack in this env); the viewer is verified by its existing component tests + wiring.**
+
 **Files:**
 - Create: `internal/domain/evidence_class.go`, `internal/evidence/class.go`, `capture.go`, `vault.go`, `exempt.go`, `retention.go`, `service.go`, tests; `internal/store/evidence.go` (no migration; uses existing `evidence`/`artifacts`/`events`/`settings`); `internal/api/evidence.go`, tests; `web/app/[locale]/evidence/page.tsx`, `web/components/EvidenceViewer.tsx`, `web/lib/api.ts` types, EN/VI messages, tests; `docs/guides/evidence-custody.md`.
 - Modify: `internal/trajectory/capture.go` and `sanitize` to accept an exemptor; `internal/knowledge/service.go` to apply the same exemptor before FTS indexing; U4 `internal/report/*` to accept target evidence/exemptor and include proof; `cmd/pwnixexport/main.go` add `-include-target-evidence`; `cmd/pwnixd/main.go`/`cmd/pwnixw/main.go` wiring; `internal/notify`/U8 check no raw values; `artifacts.Store` add explicit purge after retention (coordinate with U6/M11).
@@ -499,7 +501,7 @@ func (r *Registry) RedactExcept(text string) string
 - API/UI: `GET /api/v1/evidence?engagement_id=&finding_id=&limit=`, `GET /api/v1/evidence/{id}`, `GET /api/v1/evidence/{id}/content`; auth + engagement access; view/export audit. UI shows class/custody/retention/provenance/hash and explicit raw reveal; no raw in list previews.
 
 **Steps:**
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```go
 func TestCaptureTargetEvidenceEncryptedAndAudited(t *testing.T) {
@@ -535,17 +537,17 @@ func TestRedactExceptPreservesTargetEvidenceButNotOperator(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run failing tests**
+- [x] **Step 2: Run failing tests**
 
 ```bash
 docker compose run --rm gotool go test ./internal/evidence ./internal/trajectory ./internal/report ./cmd/pwnixexport ./internal/api -run 'TestCapture|TestOperatorSecret|TestRedactExcept|TestEvidence|TestReportTargetEvidence|TestExportTargetEvidence' -count=1
 ```
 
-- [ ] **Step 3: Implement domain/store/capture/exemption**
+- [x] **Step 3: Implement domain/store/capture/exemption**
 
 Use existing `evidence` rows (`kind=artifact`) and `artifacts`/`events`; no migration. `evidence.sha256` = plaintext hash; `provenance_json` holds custody. Ensure `Capture` fails closed if sealer/artifact/store/scope/approval missing. Do not log data on error.
 
-- [ ] **Step 4: Wire U7 capture, U4 report, rtexport, Telegram**
+- [x] **Step 4: Wire U7 capture, U4 report, rtexport, Telegram**
 
 - U7: apply `Registry.RedactExcept` after base sanitize; add test that target proof survives encrypted blob and operator sentinel does not.
 - Knowledge: pass the exemptor into `knowledge.Service.Ingest`/`Search` content path; add test that a report summary containing an authorized target proof is FTS-searchable/readable while an operator sentinel is absent.
@@ -553,11 +555,11 @@ Use existing `evidence` rows (`kind=artifact`) and `artifacts`/`events`; no migr
 - `rtexport`: load registry; `-include-target-evidence`; manifest counts; operator scan.
 - Telegram: add explicit test that a captured target value never appears in payload; only ID/hash.
 
-- [ ] **Step 5: Add API and minimal UI**
+- [x] **Step 5: Add API and minimal UI**
 
 Implement authenticated routes + audit; add EN/VI strings and a viewer with explicit reveal, retention/custody labels and download. Do not show raw values in list previews. Run web tests/build in Docker.
 
-- [ ] **Step 6: Verify per-class scans**
+- [x] **Step 6: Verify per-class scans**
 
 ```bash
 docker compose run --rm gotool go test ./internal/evidence ./internal/store ./internal/trajectory ./internal/knowledge ./internal/report ./cmd/pwnixexport ./internal/api ./internal/ops -count=1
@@ -571,7 +573,7 @@ rm -f web/tsconfig.tsbuildinfo
 The boundary test seeds operator and target sentinels, exercises capture/report/export/API/Telegram, and asserts:
 operator sentinels absent everywhere; target sentinel present in decrypted artifact, report, evidence content API and `-include-target-evidence` dataset, absent from Telegram/logs, absent from default dataset/plaintext artifact.
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add internal/domain/evidence_class.go internal/evidence internal/store/evidence.go internal/api/evidence.go internal/api/server.go internal/trajectory internal/knowledge internal/report cmd/pwnixexport cmd/pwnixd cmd/pwnixw internal/notify web/app web/components web/lib web/messages docs/guides/evidence-custody.md
