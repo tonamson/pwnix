@@ -37,7 +37,7 @@ stack) by `rtbackup create`. Managed archive entries are:
 | `artifacts/` | Regular files under `artifacts/` (report exports, PoC packages, KB/research/evidence artifacts). 64-hex-named content files are validated against their content SHA-256; mismatches fail creation. |
 | `reports/` | Regular files under `reports/` (any managed report files), byte-preserved. |
 | `logs/` | `rtd.jsonl`/`rtw.jsonl` and their rotated files matching `(rtd|rtw).jsonl.*` when logs are included (default `--include-logs=true`; `--no-logs`/`--include-logs=false` excludes them). |
-| `datasets/objects/<64hex>` | U7 encrypted dataset blobs from `PWNIX_DATASET_DIR` (default `<data dir>/datasets`). Other regular files under the dataset dir (except the `objects` directory itself, which is handled specially) are also archived. |
+| `datasets/objects/<64hex>` | Reserved U7 dataset-blob path under `PWNIX_DATASET_DIR` (default `<data dir>/datasets`). U6 backup/restore validation/retention/metrics scan, archive and validate it when present, but no non-test production writer currently populates this directory (`cmd/pwnixexport` writes its encrypted manifest blob under `PWNIX_TRAJECTORY_BLOB_DIR/objects` and dataset JSONL/manifest outputs under the dataset directory). Other regular files under the dataset dir (except the `objects` directory itself, which is handled specially) are also archived. |
 | `blobs/objects/<64hex>` | U7 encrypted trajectory/capture blobs from `PWNIX_TRAJECTORY_BLOB_DIR` (default `<data dir>/blobs`). Other regular files under the blob root are also archived. |
 | Any other managed regular file/dir | Other regular files/directories under the data dir, except the excluded names below. |
 
@@ -306,10 +306,13 @@ database read-only. It fails closed on any mismatch and does not call
      `master.key`;
    - notification channel bot tokens decrypt with the restored master key and
      are non-empty;
-   - restored U7 dataset/trajectory blob samples decrypt with the restored
-     master key (restore validation decrypts a sample from the first existing
+   - restored U7 encrypted blob samples (`blobs/objects` and the reserved
+     `datasets/objects` path, if present) decrypt with the restored master
+     key (restore validation decrypts a sample from the first existing
      `blobs/objects` or `datasets/objects` directory; `drill` samples up to
-     one per directory; each sample is plaintext-hash verified, not every blob).
+     one per directory; each sample is plaintext-hash verified, not every
+     blob). `datasets/objects` is reserved/scanned/validated because no
+     non-test production writer currently populates it.
    Wrong/mismatched master key, corrupted ciphertext or tampered blob headers
    fail with an encryption-key-mismatch error.
 
@@ -426,7 +429,7 @@ value disables the corresponding cleanup.
 
 | Field | Default | Range | Meaning / 0 behavior |
 |---|---|---|---|
-| `artifacts_orphan_days` | `30` | 0..3650 | Delete old unreferenced artifact metadata rows and their physical files, old unreferenced 64-hex files in `artifacts/`, and old unreferenced U7 blob files in `<dataset dir>/objects` and `<trajectory blob dir>/objects`. `0` disables all of these artifact/orphan/blob cleanups. |
+| `artifacts_orphan_days` | `30` | 0..3650 | Delete old unreferenced artifact metadata rows and their physical files, old unreferenced 64-hex files in `artifacts/`, and old unreferenced encrypted blob files in `<dataset dir>/objects` (reserved path; no current non-test production writer) and `<trajectory blob dir>/objects` (`blobs/objects`). `0` disables all of these artifact/orphan/blob cleanups. |
 | `backup_keep_count` | `7` | 0..100 | Keep the newest N regular `rt-backup-*.rtbak` files in the backup directory (by mtime, name tiebreak); older ones are deleted. `0` disables count-based pruning. |
 | `backup_max_age_days` | `30` | 0..3650 | Delete `rt-backup-*.rtbak` files older than the cutoff. `0` disables age-based backup pruning. |
 | `logs_max_age_days` | `30` | 0..3650 | Delete rotated logs matching `^(rtd|rtw)\.jsonl\.[1-9][0-9]*$` older than cutoff; active `rtd.jsonl`/`rtw.jsonl` are never touched. `0` disables. |
@@ -477,10 +480,13 @@ Retention is designed to avoid deleting live/shared data:
   only when zero metadata rows and zero U7 blob references remain, and only
   when the resolved path is strictly inside the managed directory (symlinks,
   non-regular files, temp/staging names and path escapes are skipped/refused).
-- **U7 blobs:** encrypted dataset/trajectory `objects/<64hex>` files are only
-  deleted when unreferenced and older than `artifacts_orphan_days`; blobs
+- **U7 blobs:** encrypted trajectory/capture `objects/<64hex>` files under
+  `blobs/objects` (and the reserved `datasets/objects` path when present) are
+  only deleted when unreferenced and older than `artifacts_orphan_days`; blobs
   referenced by U7 tables or artifact metadata are preserved. Shared blobs are
-  preserved until the last reference is gone.
+  preserved until the last reference is gone. No non-test production writer
+  currently populates `datasets/objects`; `cmd/pwnixexport` writes its
+  manifest blob under `blobs/objects`.
 - **Shared artifacts:** two artifact rows or an artifact plus a KB/session/
   report/etc. row sharing SHA-256/path prevent physical deletion until all
   references are gone.

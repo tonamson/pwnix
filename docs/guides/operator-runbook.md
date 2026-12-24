@@ -15,6 +15,9 @@ name, use it consistently.
 
 Related guides: [Backup, restore and retention](backup-restore-retention.md),
 [Digest pinning](digest-pinning.md), [Secrets rotation](secrets-rotation.md),
+[Security model](security-model.md),
+[Incident response and safety SOP](incident-safety-sop.md),
+[Security test matrix](security-test-matrix.md),
 [Troubleshooting](troubleshooting.md),
 [Reporting, stats and logs](reporting-stats-logs.md),
 [L3 gateway](l3-gateway.md) and [Training data pipeline](training-data-pipeline.md).
@@ -218,7 +221,7 @@ project resources first (see cleanup warnings in section 8).
   `audit_log_exported` event after the query; headers include
   `X-Audit-Verify-Ok`, `X-Audit-Truncated`, `X-Audit-Exported`). If
   `chain_ok`/`verify.ok` is false, follow
-  [Troubleshooting § metrics chain_ok false](troubleshooting.md#7-metrics-shows-chain_ok-false-audit-chain-verification-failure).
+  [Troubleshooting § metrics chain_ok false](troubleshooting.md#7-metrics-shows-chainok-false-audit-chain-verification-failure).
 
 ## 6. Upgrading
 
@@ -361,7 +364,11 @@ before applying; see
 ## 10. Escalation
 
 For failures, see [Troubleshooting](troubleshooting.md). For credential
-compromise, see [Secrets rotation](secrets-rotation.md). For chain verification
-failure or suspected tampering, stop writes, preserve the data directory/audit
-export, and restore from a verified backup; do not edit the database or event
-chain.
+compromise, see [Secrets rotation](secrets-rotation.md). For first-response
+containment, evidence handling, restore/escalation steps and prohibited
+actions, follow the
+[Incident response and safety SOP](incident-safety-sop.md); verify required
+checks against the [Security test matrix](security-test-matrix.md). For chain
+verification failure or suspected tampering, stop writes, preserve the data
+directory/audit export, and restore from a verified backup; do not edit the
+database or event chain.

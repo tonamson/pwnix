@@ -159,6 +159,15 @@ New operator and hardening guides:
   verified pin table, skips, embedded Dockerfile sync and pin-update workflow.
 - [Secrets rotation](docs/guides/secrets-rotation.md) — secret inventory,
   rotation procedures, emergency rotation and master-key limitations.
+- [Security model and threat model](docs/guides/security-model.md) —
+  protected assets, trust boundaries/data flows, controls mapped to code/tests,
+  STRIDE-style threats, residual risks and Tor-only egress policy status.
+- [Incident response and safety SOP](docs/guides/incident-safety-sop.md) —
+  pre-engagement authorization checks, kill switch, incident categories,
+  evidence preservation, rotation/restore, escalation and prohibited actions.
+- [Security test matrix](docs/guides/security-test-matrix.md) — requirement to
+  exact test/script mapping, soak/chaos suite, V2 §12 DoD rows, run commands,
+  pass criteria and honest gated/skipped policy.
 - [Troubleshooting](docs/guides/troubleshooting.md) — common failure modes and
   exact diagnostic commands.
 
