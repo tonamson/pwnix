@@ -292,6 +292,9 @@ git commit -m "feat(ops): drain worker leases on graceful shutdown"
 
 ### Task 4: Upgrade preflight, migration plan and restore-based rollback
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged `main` `71312cc` (branch `task/ph-t4-upgrade`: `f89ad02`+fix `3988f49`, rebased on `42e393e`; reviewer `ses_d57cd1e84ffeUPIbY1pakxBh1v` blocker fixed: preflight active_runs includes `pausing` alongside queued/running/paused/stopping + test/docs; notes docs standalone migrate services-stopped/preflight window caveat, rollback verify-after-stop, rtw T1016 drill caveat). Added `internal/ops/{preflight,migration,disk_linux,disk_other}.go` + tests, `cmd/pwnixops/{preflight,migrate}.go` + tests, read-only store helpers, `scripts/pwnix-upgrade.sh`/`pwnix-rollback.sh`, `docs/guides/upgrade-rollback.md`; pwnixd Dockerfile builds/copies pwnixops; context tar deterministic; full suite PASS, runtime preflight/migrate-plan exit 0/3, disposable backup/preflight/migrate/rollback verified with pre-existing rtw T1016 limitation honest; no migration/ARTEX/U6 backup changes.**
+
+
 **Files:**
 - Create: `internal/ops/preflight.go`, `internal/ops/migration.go`, tests; `cmd/pwnixops/preflight.go`, `cmd/pwnixops/migrate.go`; `scripts/pwnix-upgrade.sh`, `scripts/pwnix-rollback.sh`; `docs/guides/upgrade-rollback.md`; `internal/ops/scripts_contract_test.go` additions.
 - Modify: `cmd/pwnixops/main.go`, maybe `internal/store/store.go` add read-only inspect helper (no migration side effect).
@@ -313,7 +316,7 @@ Preflight checks: config production validation; data/DB/log dirs writable; token
 - Do not modify U6 backup scripts/format.
 
 **Steps:**
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```go
 func TestPreflightFailsClosedOnNewerSchema(t *testing.T) {
@@ -331,17 +334,17 @@ func TestMigrationPlanNoUnknownWhenSchemaMatches(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run failing tests**
+- [x] **Step 2: Run failing tests**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops ./cmd/pwnixops -run 'TestPreflight|TestMigrationPlan' -count=1
 ```
 
-- [ ] **Step 3: Implement read-only inspection, upgrade/rollback scripts and runbook**
+- [x] **Step 3: Implement read-only inspection, upgrade/rollback scripts and runbook**
 
 Readiness/integrity must use a raw DB connection (`sql.Open` + goose version query) and never `store.Open` before deciding, because `store.Open` auto-migrates. Scripts must be idempotent where safe, abort on active jobs, and never print the passphrase.
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops ./cmd/pwnixops -count=1
@@ -354,7 +357,7 @@ COMPOSE_PROJECT_NAME=rt-ops-upgrade-test ./scripts/pwnix-upgrade.sh --backup-pas
 COMPOSE_PROJECT_NAME=rt-ops-upgrade-test ./scripts/pwnix-rollback.sh --backup-passphrase-file "$PWD/.superpowers/test-backup.pass" --confirm
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/ops cmd/pwnixops scripts/pwnix-upgrade.sh scripts/pwnix-rollback.sh docs/guides/upgrade-rollback.md
