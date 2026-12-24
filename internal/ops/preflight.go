@@ -214,7 +214,7 @@ func Preflight(ctx context.Context, opts PreflightOptions) (PreflightReport, err
 		add("active_runs", checkStatusFail, "active runs cannot be inspected")
 		add("active_jobs", checkStatusFail, "active jobs cannot be inspected")
 	} else {
-		if n, err := countActiveRows(ctx, db, `SELECT COUNT(*) FROM runs WHERE status IN ('queued','running','paused','stopping')`); err != nil {
+		if n, err := countActiveRows(ctx, db, `SELECT COUNT(*) FROM runs WHERE status IN ('queued','running','pausing','paused','stopping')`); err != nil {
 			add("active_runs", checkStatusFail, "active runs cannot be inspected")
 		} else if n > 0 {
 			add("active_runs", checkStatusFail, fmt.Sprintf("active runs: %d", n))

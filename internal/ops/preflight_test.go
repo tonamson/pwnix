@@ -248,6 +248,9 @@ func TestPreflightActiveRunsAndJobsFail(t *testing.T) {
 	require.NoError(t, err)
 	_, err = st.DB().Exec(`INSERT INTO runs (id, engagement_id, goal, origin, status, created_at) VALUES ('run-pf','eng-pf','g','api','running',?)`, ts)
 	require.NoError(t, err)
+	// pausing is a valid non-terminal domain.RunStatus and must fail closed too.
+	_, err = st.DB().Exec(`INSERT INTO runs (id, engagement_id, goal, origin, status, created_at) VALUES ('run-pf-pausing','eng-pf','g','api','pausing',?)`, ts)
+	require.NoError(t, err)
 	_, err = st.DB().Exec(`INSERT INTO jobs (id, kind, payload, status, run_at, created_at, updated_at) VALUES ('job-pf','fixture','{}','queued',?,?,?)`, ts, ts, ts)
 	require.NoError(t, err)
 	rep, err := Preflight(context.Background(), testPreflightOptions(st))
@@ -255,7 +258,7 @@ func TestPreflightActiveRunsAndJobsFail(t *testing.T) {
 	require.False(t, rep.OK)
 	require.Equal(t, "fail", checkByName(t, rep, "active_runs").Status)
 	require.Equal(t, "fail", checkByName(t, rep, "active_jobs").Status)
-	require.Contains(t, checkByName(t, rep, "active_runs").Detail, "1")
+	require.Contains(t, checkByName(t, rep, "active_runs").Detail, "2")
 	require.Contains(t, checkByName(t, rep, "active_jobs").Detail, "1")
 	assertPreflightSanitized(t, rep, fixtureForStore(t, st).dataDir)
 }

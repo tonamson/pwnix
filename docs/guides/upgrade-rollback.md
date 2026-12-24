@@ -74,11 +74,11 @@ Checks (statuses are `ok`, `warn`, `fail`, `skipped`):
 |---|---|
 | `config` | `Config.ValidateProduction` (local mode is a no-op; production enforces single-operator ack, no insecure lab endpoints, non-debug logs, loopback/TLS HTTP address, safe paths). |
 | `data_dir`, `db_dir`, `log_dir` | Real non-symlink writable directories (probe unless `PWNIX_OPS_PREFLIGHT_RO=1`). |
-| `master_key`, `auth_token` | Existing regular non-symlink files, owner-only permissions (0600/0400), readable; master key is 32 bytes and valid for `secrets.New`; token is non-empty. Contents are never printed. |
+| `master_key`, `auth_token` | Existing regular non-symlink files with mode `0600` or `0400` (owner-readable, no group/other permission bits), readable; master key is 32 bytes and valid for `secrets.New`; token is non-empty. Contents are never printed. |
 | `db_integrity` | `PRAGMA quick_check` on a raw read-only SQLite connection (`ops.OpenReadOnlyDB`, never `store.Open`). |
 | `schema_version` | Current goose version compared with the embedded target (`store.ExpectedSchemaVersion`). Newer or unknown/inconsistent schema fails closed. Older known schema is a `warn` (pending upgrade). |
 | `migrations_pending` | Pending embedded migration versions from the read-only plan (`warn` when pending, `fail` when schema is unknown/newer). |
-| `active_runs`, `active_jobs` | Fails when any run is `queued/running/paused/stopping` or any job is `queued/leased`; upgrades abort on active work. |
+| `active_runs`, `active_jobs` | Fails when any run is `queued/running/pausing/paused/stopping` or any job is `queued/leased`; upgrades abort on active work. |
 | `backup_age` | Newest regular `rt-backup-*.rtbak` in `<DataDir>/backups` (or `BackupDir`) compared with the default 24h window (`warn` by default, `fail` with `--require-backup-fresh`). |
 | `disk_free` | Free space on the data directory filesystem (minimum 512 MiB; `skipped` where the platform probe is unsupported). |
 | `pinned_images` | U6 pin verification result from `hardening.CheckImagePins` or a precomputed result (`skipped` when unavailable). |
@@ -87,8 +87,9 @@ Checks (statuses are `ok`, `warn`, `fail`, `skipped`):
 | `evidence_custody` | Read-only V4/V5 check: `target_evidence` artifact references exist in `artifacts`, and every existing per-capture custody chain hashes/links monotonically (`domain.EvidenceCustodyHash`). |
 
 Preflight is strictly read-only against the database: it selects only
-`goose_db_version`, `settings`/counters, `lab_settings`, `events` and
-evidence metadata through a `mode=ro` handle, and does not run migrations.
+`goose_db_version`, `settings`/counters, `lab_settings`, `runs`, `jobs`,
+`events` and evidence metadata through a `mode=ro` handle, and does not run
+migrations.
 The optional directory write probe creates/removes a temporary file only when
 the directory is writable.
 
@@ -139,6 +140,13 @@ pwnixops migrate --confirm --require-backup-fresh --json
 
 `migrate-plan` and `preflight` never mutate the schema; only `migrate` does
 after the checks above.
+
+Standalone `pwnixops migrate` requires services to be stopped by the operator
+first (it does not stop containers itself). Use `scripts/pwnix-upgrade.sh` for
+the coordinated stop/migrate/start flow. Preflight observes active runs/jobs at
+check time only; avoid writes or starting new work between preflight and the
+service stop, because a run/job created in that window is not re-checked by
+`migrate` itself.
 
 ## 4. Upgrade script
 
@@ -209,6 +217,9 @@ Rollback is restore-based only; **no down migrations are run**. Sequence:
 3. Stop `rtw` and `rtd` (U6 `restore` refuses while they are running/paused/
    restarting).
 4. Verify the archive with `scripts/pwnix-backup.sh verify <archive> --json`.
+   Note: rollback stops services before archive verification so U6 restore is
+   not blocked by a running service; if verification fails, live data is
+   unchanged and services remain stopped for operator recovery.
 5. Restore with `scripts/pwnix-backup.sh restore <archive> --force`. U6
    restore validates archive/encryption, schema/DB integrity, event hash
    chain, sealed key/channel decryption and dataset blob sample in a staging
@@ -251,6 +262,18 @@ recovery.
   available.
 - **Tor-only egress:** Task 4 performs no target/Internet traffic and does not
   implement Tor. Production/Internet-target use remains blocked by M11.
+- **Drill environment caveat:** in this environment a pre-existing `rtw`
+  atomic-catalog guard (`T1016/T1016.yaml contains forbidden download/URL
+  reference "http://"`) makes `rtw` exit during startup. The disposable drill
+  verified preflight, encrypted backup, migration orchestration, automatic
+  rollback invocation, archive SHA-256/verify and U6 restore
+  (`restore ok ... preserved_old=4`), but full `up --wait` readiness and
+  post-restore service verification could not complete until that pre-existing
+  `rtw` guard is fixed. Restore success is distinct from service readiness.
+- **Preflight-to-stop window:** active runs/jobs are checked at preflight time.
+  The upgrade script stops `rtw` then `rtd` immediately after the fresh-backup
+  preflight, but an operator API call or worker job started between the check
+  and stop is not re-checked; avoid concurrent writes during an upgrade.
 - **Disposable drill:** use an isolated project and temporary mode-0600
   passphrase file, for example:
   ```bash
