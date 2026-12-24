@@ -221,7 +221,7 @@ project resources first (see cleanup warnings in section 8).
   `audit_log_exported` event after the query; headers include
   `X-Audit-Verify-Ok`, `X-Audit-Truncated`, `X-Audit-Exported`). If
   `chain_ok`/`verify.ok` is false, follow
-  [Troubleshooting § metrics chain_ok false](troubleshooting.md#7-metrics-shows-chain_ok-false-audit-chain-verification-failure).
+  [Troubleshooting § metrics chain_ok false](troubleshooting.md#7-metrics-shows-chainok-false-audit-chain-verification-failure).
 
 ## 6. Upgrading
 
