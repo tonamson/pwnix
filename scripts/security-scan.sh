@@ -5,12 +5,13 @@
 #   - Go module inventory (`go list -m all`) in the pinned gotool container
 #     (or the documented PWNIX_GOTOOL_IMAGE docker-run fallback for worktrees
 #     without a populated compose module volume)
-#   - npm dependency inventory (`npm ls --all --json`) in the pinned node
-#     image with the populated read-only node_modules volume (compose fallback
-#     available via PWNIX_SCAN_WEB_USE_COMPOSE=1)
+#   - npm dependency inventory (`npm ls --all --json --package-lock-only`) in
+#     the pinned node image with only <repo>/web mounted read-only and
+#     --network none (lockfile-only; no node_modules volume or network needed)
 #   - offline pinned-image reference inventory parsed from Dockerfiles,
 #     compose.yaml, embedded Go constants and scripts
-#   - image pin verification via scripts/verify-image-pins.sh
+#   - image pin verification via scripts/verify-image-pins.sh (report paths
+#     sanitized to <repo>)
 #
 # Every inventory command output is captured under security-reports/ (ignored
 # by git) and its status is recorded in summary.json. Any inventory failure
@@ -28,12 +29,14 @@ Default offline inventory (no network required):
       docker compose run --rm gotool sh -c 'GOPROXY=off go list -m -e all'
         (offline variant of `go list -m all`: emits the full module list without
          remote module metadata lookups)
-      docker compose run --rm web sh -c 'npm ls --all --json'
-        (if npm reports ELSPROBLEMS it exits nonzero; the failure is recorded
-         explicitly and summary.json sets inventory_failed=true)
-    (docker-run fallbacks use the pinned node image + PWNIX_SCAN_NODE_MODULES_VOLUME
-     default u6-web-node-modules, and PWNIX_GOTOOL_IMAGE/PWNIX_GOTOOL_MOD_VOLUME
-     for the offline Go inventory when configured)
+      docker run --rm --network none -v '<repo>/web:/src/web:ro' -w /src/web \
+        -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
+        node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f \
+        sh -c 'npm ls --all --json --package-lock-only'
+        (lockfile-only dependency tree; mounts only <repo>/web read-only,
+         requires no node_modules volume and no network; clean checkouts work)
+    (PWNIX_GOTOOL_IMAGE/PWNIX_GOTOOL_MOD_VOLUME/PWNIX_GOTOOL_BUILD_VOLUME select
+     the offline Go inventory container when configured)
   - pinned image reference/digest inventory under security-reports/images.txt
   - ./scripts/verify-image-pins.sh
 
@@ -83,9 +86,12 @@ mkdir -p "$REPORT_DIR"
 chmod 700 "$REPORT_DIR"
 
 # The node image is pinned in compose.yaml and verified in internal/hardening
-# (node:24-alpine@sha256:deb5...). It is used only for offline npm inventory.
+# (node:24-alpine@sha256:deb5...). It is used only for offline lockfile inventory.
 NODE_IMAGE_REF="node:24-alpine@sha256:deb5d6677935319519001805859a80efb24b45a7e9e291f574809f3b938eba6f"
-NODE_MODULES_VOLUME="${PWNIX_SCAN_NODE_MODULES_VOLUME:-u6-web-node-modules}"
+GO_METHOD="go list -m -e all (GOPROXY=off; offline module cache)"
+WEB_METHOD="npm ls --all --json --package-lock-only (lockfile-only; read-only web mount; --network none)"
+IMAGE_METHOD="offline repo pinned-image reference scan"
+PIN_METHOD="scripts/verify-image-pins.sh hardening pin tests"
 
 INVENTORY_FAILED=0
 GO_STATUS="failed"
@@ -135,32 +141,20 @@ fi
 # ---------------------------------------------------------------------------
 # 2) Web dependency inventory
 # ---------------------------------------------------------------------------
-if [ "${PWNIX_SCAN_WEB_USE_COMPOSE:-0}" = "1" ]; then
-  WEB_COMMAND="docker compose run --rm web sh -c 'npm ls --all --json'"
-  if docker compose run --rm web sh -c 'npm ls --all --json' \
-      >"$REPORT_DIR/npm-ls.json" 2>"$REPORT_DIR/npm-ls.stderr.log"; then
-    WEB_STATUS="ok"
-    WEB_RC=0
-  else
-    WEB_RC=$?
-    INVENTORY_FAILED=1
-  fi
+WEB_COMMAND="docker run --rm --network none -v <repo>/web:/src/web:ro -w /src/web -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache $NODE_IMAGE_REF sh -c 'npm ls --all --json --package-lock-only'"
+if docker run --rm --network none \
+    -v "$ROOT/web:/src/web:ro" \
+    -w /src/web \
+    -e HOME=/tmp \
+    -e npm_config_cache=/tmp/npm-cache \
+    "$NODE_IMAGE_REF" \
+    sh -c 'npm ls --all --json --package-lock-only' \
+    >"$REPORT_DIR/npm-ls.json" 2>"$REPORT_DIR/npm-ls.stderr.log"; then
+  WEB_STATUS="ok"
+  WEB_RC=0
 else
-  WEB_COMMAND="docker run --rm --network none -v <repo>/web/package.json:/src/web/package.json:ro -v <repo>/web/package-lock.json:/src/web/package-lock.json:ro -v ${NODE_MODULES_VOLUME}:/src/web/node_modules:ro -w /src/web ${NODE_IMAGE_REF} sh -c 'npm ls --all --json'"
-  if docker run --rm --network none \
-      -v "$ROOT/web/package.json:/src/web/package.json:ro" \
-      -v "$ROOT/web/package-lock.json:/src/web/package-lock.json:ro" \
-      -v "${NODE_MODULES_VOLUME}:/src/web/node_modules:ro" \
-      -w /src/web \
-      "$NODE_IMAGE_REF" \
-      sh -c 'npm ls --all --json' \
-      >"$REPORT_DIR/npm-ls.json" 2>"$REPORT_DIR/npm-ls.stderr.log"; then
-    WEB_STATUS="ok"
-    WEB_RC=0
-  else
-    WEB_RC=$?
-    INVENTORY_FAILED=1
-  fi
+  WEB_RC=$?
+  INVENTORY_FAILED=1
 fi
 WEB_PROBLEMS="false"
 if grep -q '"problems"' "$REPORT_DIR/npm-ls.json"; then
@@ -231,8 +225,9 @@ fi
 # ---------------------------------------------------------------------------
 # 4) Image pin verification
 # ---------------------------------------------------------------------------
+PIN_TMP_OUT="$(mktemp "${TMPDIR:-/tmp}/pwnix-verify-pins.XXXXXX")"
 if ./scripts/verify-image-pins.sh \
-    >"$REPORT_DIR/verify-image-pins.txt" 2>"$REPORT_DIR/verify-image-pins.stderr.log"; then
+    >"$PIN_TMP_OUT" 2>"$REPORT_DIR/verify-image-pins.stderr.log"; then
   PIN_STATUS="ok"
   PIN_RC=0
 else
@@ -240,6 +235,10 @@ else
   PIN_STATUS="failed"
   INVENTORY_FAILED=1
 fi
+while IFS= read -r line; do
+  printf '%s\n' "${line//"$ROOT"/<repo>}"
+done <"$PIN_TMP_OUT" >"$REPORT_DIR/verify-image-pins.txt"
+rm -f "$PIN_TMP_OUT"
 
 # ---------------------------------------------------------------------------
 # 5) Optional gated vulnerability scan (never claims zero when skipped)
@@ -272,6 +271,13 @@ cat > "$REPORT_DIR/summary.json" <<EOF
 {
   "generated_at": "$GENERATED_AT",
   "mode": "$MODE",
+  "inventory_method": {
+    "summary": "offline dependency, image-reference and pin inventory; no network-dependent CVE scan",
+    "go_modules": "$GO_METHOD",
+    "web_packages": "$WEB_METHOD",
+    "pinned_images": "$IMAGE_METHOD",
+    "image_pin_verification": "$PIN_METHOD"
+  },
   "inventory_failed": $INVENTORY_FAILED_JSON,
   "inventory": {
     "go_modules": {

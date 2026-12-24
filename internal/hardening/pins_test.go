@@ -859,7 +859,10 @@ func TestSecurityScanScriptContract(t *testing.T) {
 	for _, needle := range []string{
 		"go list -m -e all",
 		"go list -m all",
-		"npm ls --all --json",
+		"npm ls --all --json --package-lock-only",
+		"<repo>/web:/src/web:ro",
+		"--network none",
+		"inventory_method",
 		"verify-image-pins.sh",
 		"security-reports",
 		"inventory_failed",
@@ -872,8 +875,18 @@ func TestSecurityScanScriptContract(t *testing.T) {
 	}
 	require.NotContains(t, script, "|| true", "security-scan.sh must not swallow failures")
 	require.NotContains(t, script, "set +e", "security-scan.sh must keep strict mode")
+	// Web inventory must be lockfile-only and self-contained: no ad-hoc
+	// node_modules volume or compose web path dependency.
+	for _, forbidden := range []string{
+		"u6-web-node-modules",
+		"web-node-modules",
+		"PWNIX_SCAN_NODE_MODULES_VOLUME",
+		"PWNIX_SCAN_WEB_USE_COMPOSE",
+	} {
+		require.NotContains(t, script, forbidden, "security-scan.sh must not depend on %q", forbidden)
+	}
 	// Any literal image reference in the script must be a verified pin from
-	// the manifest (currently the pinned node image used for offline npm ls).
+	// the manifest (currently the pinned node image used for offline lockfile inventory).
 	for _, match := range goPinnedRefRE.FindAllString(script, -1) {
 		name, tag, digest, ok := parseImageRef(match)
 		require.True(t, ok, "invalid pinned ref in security-scan.sh: %s", match)
