@@ -204,7 +204,8 @@ All names below are actual exports/commands at `main@ce3994a`, not plan placehol
 - API/UI: `GET/PUT /api/v1/settings/retention`, `POST /api/v1/retention/run`
   (`{"dry_run":bool}` -> 202 `job_id/status/dry_run`; audited
   `retention_run_requested`), `internal/api/retention.go`,
-  `web/app/[locale]/settings/retention/page.tsx`, `RetentionClient.tsx`.
+  `web/app/[locale]/settings/retention/page.tsx`,
+  `web/components/RetentionClient.tsx`.
 - CLI/script: `rtbackup retention --dry-run|--apply`; `./scripts/pwnix-backup.sh
   retention [--dry-run|--apply] [--json]`; `./scripts/pwnix-docker.sh backup`/`restore`.
 
@@ -231,7 +232,7 @@ All names below are actual exports/commands at `main@ce3994a`, not plan placehol
   DataDirBytes,DiskTotalBytes,DiskFreeBytes,DiskSupported,Truncated}`.
 - API/UI: authenticated GET-only `GET /api/v1/metrics/operational` (`Cache-Control:
   no-store`, unknown query rejected 400; `internal/api/metrics.go`); UI
-  `web/app/[locale]/system/page.tsx` + `SystemMetricsClient.tsx`.
+  `web/app/[locale]/system/page.tsx` + `web/components/SystemMetricsClient.tsx`.
 - Tests include `TestServiceSnapshotEmptyStoreZerosMapsAndChainOK`,
   `TestServiceSnapshotCachesChainVerificationWithFakeClock`,
   `TestServiceSnapshotTamperedChainSanitizedWithoutPayloadOrHashLeak`,
@@ -773,8 +774,10 @@ All names below are actual exports/commands at `main@ce3994a`, not plan placehol
   (`Capture`, `OpenRaw`, `PromoteLabSeed`, `GrantExemption`, `RevokeExemption`,
   `Purge`, `Reader`, `BuildManifest`, actor restriction operator/verifier/report,
   events `crypto_evidence_*`/`crypto_custody_updated`/`operator_secret_in_target`),
-  `internal/api/evidence.go` V5 raw handling, `internal/api/crypto.go`/related files,
-  report/chaingraph evidence manifest integration, M11 reuse adapter
+  `internal/api/evidence.go` V5 raw handling, `internal/api/cryptoproof.go` V5
+  crypto settings/proof handlers (with related cloud handlers in
+  `internal/api/m7_cloud.go`/`internal/api/cloud.go`), report/chaingraph evidence
+  manifest integration, M11 reuse adapter
   `impactproof.PartnerFlagSource`/`PartnerFlagRef`/`CreateFromPartnerFlag` (V5 Task 14,
   merged `f0ab7f0`). No `partner_asset_transfers` table exists; canonical evidence
   table remains `target_evidence`.
@@ -798,7 +801,8 @@ All names below are actual exports/commands at `main@ce3994a`, not plan placehol
   `ProviderClient`, caps), `internal/cloudbroker` (`Broker`, `Lease`, `MaterializeInput`,
   `Materialize`, `Revoke`, `Rotate`, `RotateWithSecret`,
   `MigrateLegacyCloudCredentials`, `storeBackend`, vault backend), `internal/api/cloud.go`
-  and cloud settings/account/credential routes, `internal/store/cloud.go`/`cloudbroker.go`;
+  and cloud settings/account/credential routes, `internal/store/cloud.go` and
+  `internal/store/m7.go`, broker persistence in `internal/cloudbroker/store_backend.go`;
   sealed columns: `cloud_credentials.secret_encrypted` (00008),
   `credentials.secret_encrypted` (legacy 00010, extended 00027), vault
   `vault_credentials.secret_encrypted`/`credentials.secret_encrypted` and
@@ -1012,7 +1016,7 @@ All names below are actual exports/commands at `main@ce3994a`, not plan placehol
   and channel token sealing; `internal/store` redaction helpers for rows/events.
 - **Report/export/dataset paths present:** U4 `report.Deps.Evidence` + profile/run/
   engagement ZIP `evidence/` folder and `manifest.evidence` (`ExportEvidenceRef`;
-  `CollectEvidenceBundle`); `evidence.AppendixSource` package; report API export routes;
+  `collectEvidenceBundle`); `evidence.AppendixSource` package; report API export routes;
   `cmd/pwnixexport` dataset formats (`sft/dpo/rl/raw`) with encrypted manifest blob and
   `dataset_exports` rows (base redactor only, no target-evidence include flag yet);
   U7 `trajectory.BlobStore` RTENC1 encrypted blobs; `knowledge_items_fts` FTS; U6
