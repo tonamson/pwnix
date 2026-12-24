@@ -700,6 +700,10 @@ func run() error {
 			domain.NodeReportRender: &engine.ReportRenderHandler{Reports: reportSvc, Store: st, Now: time.Now},
 		},
 	}, v2Wiring)
+	if eng != nil {
+		eng.IntegrityDataDir = cfg.DataDir
+		eng.IntegritySealer = sealer
+	}
 	atomicRunner, err := buildAtomicRunner(
 		st, attackRecorder, &engine.AtomicSessionExecutor{Engine: eng},
 		v2Wiring.Caps, v2Wiring.Approvals, vaultSvc, redactor, artStore, cfg,
@@ -865,6 +869,15 @@ func run() error {
 	} else {
 		close(retentionSchedDone)
 	}
+	integritySchedDone := make(chan struct{})
+	if cfg.IntegrityTickInterval > 0 {
+		go func() {
+			defer close(integritySchedDone)
+			eng.RunIntegrityScheduler(schedCtx, cfg.IntegrityTickInterval, logger)
+		}()
+	} else {
+		close(integritySchedDone)
+	}
 	patchRefreshDone := make(chan struct{})
 	if cfg.CuratorTickInterval > 0 && patchCurator != nil && len(patchCurator.PackDirs) > 0 {
 		go func() {
@@ -925,6 +938,7 @@ func run() error {
 	<-reconcileDone
 	<-researchReconcileDone
 	<-retentionSchedDone
+	<-integritySchedDone
 	<-patchRefreshDone
 	if labRuntime != nil {
 		if cleanupErr := cleanupLabServicesOnShutdown(ctx, labRuntime.Manager); cleanupErr != nil {

@@ -73,6 +73,15 @@ Commands:
   logs verify [--max-bytes N] [--max-files N] [--json]
       Verify log rotation: active log present, rotated siblings, oversize files
       and file-count budget. Exit codes: 0 ok, 2 usage/config, 3 verify failure.
+  verify-integrity [--json]
+      Read-only data-integrity check: PRAGMA integrity_check/foreign_key_check,
+      schema version, required tables, event hash chain, artifact/blob hashes
+      and sampled ATEC evidence decryption. Never mutates data.
+      Exit codes: 0 ok, 2 usage/config, 3 integrity failure.
+  verify-retention [--json]
+      Dry-run the U6 retention planner and assert it is reference-safe (every
+      cited artifact/evidence/dataset/backup/log preserved). Never deletes.
+      Exit codes: 0 ok, 2 usage/config, 3 planner error.
 
 Options:
   -h, --help    Show this help`)
@@ -107,6 +116,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runAlerts(args[1:], stdout, stderr)
 	case "logs":
 		return runLogs(args[1:], stdout, stderr)
+	case "verify-integrity":
+		return runVerifyIntegrity(args[1:], stdout, stderr)
+	case "verify-retention":
+		return runVerifyRetention(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "pwnixops: unknown command %q\n", args[0])
 		usage(stderr)

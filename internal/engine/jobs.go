@@ -43,6 +43,7 @@ const (
 	JobKindCryptoProof         = "crypto_proof"
 	JobKindNotifyFinding       = "notify_finding"
 	JobKindRetention           = "retention"
+	JobKindIntegrity           = "integrity_check"
 
 	// V2 U5 zero-day research job kinds.
 	JobKindResearchSourceIngest     = "research_source_ingest"
@@ -503,6 +504,8 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 			return err
 		}
 		return e.executeRetentionJob(ctx, p)
+	case JobKindIntegrity:
+		return e.executeIntegrityJob(ctx, job.Payload)
 	default:
 		if IsResearchJobKind(job.Kind) {
 			return e.dispatchResearchJob(ctx, job.Kind, job.Payload)
