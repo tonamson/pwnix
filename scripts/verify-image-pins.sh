@@ -44,12 +44,16 @@ set +e
 if [ -n "${PWNIX_GOTOOL_IMAGE:-}" ]; then
   mod_args=()
   if [ -n "${PWNIX_GOTOOL_MOD_VOLUME:-}" ]; then
-    mod_args=(-v "${PWNIX_GOTOOL_MOD_VOLUME}:/go/pkg/mod:ro")
+    mod_args=(-v "${PWNIX_GOTOOL_MOD_VOLUME}:/go/pkg/mod")
+  fi
+  build_args=()
+  if [ -n "${PWNIX_GOTOOL_BUILD_VOLUME:-}" ]; then
+    build_args=(-v "${PWNIX_GOTOOL_BUILD_VOLUME}:/root/.cache/go-build")
   fi
   echo "[verify-image-pins] command: docker run --rm --network none -v $ROOT:/src ... $PWNIX_GOTOOL_IMAGE go test ./internal/hardening -run '$FILTER' -count=1"
   docker run --rm --network none \
-    -v "$ROOT:/src" -w /src -e CGO_ENABLED=0 -e GOCACHE=/tmp/go-build \
-    "${mod_args[@]}" "$PWNIX_GOTOOL_IMAGE" \
+    -v "$ROOT:/src" -w /src -e CGO_ENABLED=0 \
+    "${mod_args[@]}" "${build_args[@]}" "$PWNIX_GOTOOL_IMAGE" \
     go test ./internal/hardening -run "$FILTER" -count=1
   rc=$?
 else

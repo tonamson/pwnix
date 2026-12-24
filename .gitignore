@@ -8,3 +8,4 @@
 .env.validation
 .superpowers/validation/
 .claude/worktrees/
+/security-reports/

@@ -42,19 +42,28 @@ type MatchResult struct {
 // are 80 for http and 443 for https.
 func ParseTarget(rawURL string) (Target, error) {
 	if rawURL == "" || strings.TrimSpace(rawURL) != rawURL {
-		return Target{}, fmt.Errorf("invalid URL %q: empty or has surrounding whitespace", rawURL)
+		return Target{}, fmt.Errorf("invalid URL: empty or has surrounding whitespace")
 	}
 	u, err := url.Parse(rawURL)
 	if err != nil {
-		return Target{}, fmt.Errorf("invalid URL %q: %w", rawURL, err)
+		// Do not include the raw URL: malformed targets may contain credentials.
+		return Target{}, fmt.Errorf("invalid URL: malformed")
+	}
+	if u.User != nil {
+		// Userinfo is rejected fail-closed and never echoed so credentials in a
+		// malformed target URL cannot leak into scope reasons, logs or events.
+		return Target{}, fmt.Errorf("invalid URL: userinfo is not allowed")
+	}
+	if u.Opaque != "" {
+		return Target{}, fmt.Errorf("invalid URL: opaque URL is not allowed")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return Target{}, fmt.Errorf("invalid URL %q: unsupported scheme %q", rawURL, u.Scheme)
+		return Target{}, fmt.Errorf("invalid URL: unsupported scheme")
 	}
 	host, ip, err := normalizeHost(u.Hostname())
 	if err != nil {
-		return Target{}, fmt.Errorf("invalid URL %q: %w", rawURL, err)
+		return Target{}, fmt.Errorf("invalid URL: invalid host")
 	}
 	port := 80
 	if scheme == "https" {
@@ -63,7 +72,7 @@ func ParseTarget(rawURL string) (Target, error) {
 	if rawPort := u.Port(); rawPort != "" {
 		p, err := strconv.Atoi(rawPort)
 		if err != nil || p < 1 || p > 65535 {
-			return Target{}, fmt.Errorf("invalid URL %q: port %q out of range", rawURL, rawPort)
+			return Target{}, fmt.Errorf("invalid URL: port out of range")
 		}
 		port = p
 	}
@@ -578,7 +587,9 @@ func (m *Matcher) CheckURL(rawURL string) MatchResult {
 func (m *Matcher) CheckHost(host string, port int) MatchResult {
 	h, ipStr, err := normalizeHost(host)
 	if err != nil {
-		return MatchResult{Reason: fmt.Sprintf("invalid host: %v", err)}
+		// Never echo the raw host value: malformed hosts may carry secret-like
+		// userinfo or credentials into reasons/logs.
+		return MatchResult{Reason: "invalid host"}
 	}
 	if port < 1 || port > 65535 {
 		return MatchResult{Reason: fmt.Sprintf("invalid port %d", port)}
