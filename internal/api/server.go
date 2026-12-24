@@ -239,6 +239,7 @@ func New(deps Deps) *Server {
 		pr.Get("/api/v1/stats/usage", s.usageStats)
 		pr.Get("/api/v1/stats/overview", s.statsOverview)
 		pr.Get("/api/v1/metrics/operational", s.getOperationalMetrics)
+		pr.Get("/api/v1/metrics/prometheus", s.getPrometheusMetrics)
 		pr.Route("/api/v1/engagements", func(pr chi.Router) {
 			pr.Get("/", s.listEngagements)
 			pr.Post("/", s.createEngagement)

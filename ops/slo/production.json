@@ -1,0 +1,10 @@
+{
+  "window": "24h",
+  "objectives": [
+    { "name": "event_chain_integrity", "metric": "event_chain_ok", "comparator": ">=", "threshold": 1, "min_samples": 1, "unit": "bool", "description": "Event hash chain must verify." },
+    { "name": "disk_headroom", "metric": "disk_free_bytes", "comparator": ">=", "threshold": 1073741824, "min_samples": 1, "unit": "bytes", "description": "At least 1 GiB free disk." },
+    { "name": "queue_freshness", "metric": "jobs_oldest_queued_age_seconds", "comparator": "<=", "threshold": 900, "min_samples": 1, "unit": "seconds", "description": "Oldest queued job under 15m." },
+    { "name": "no_expired_approvals", "metric": "approvals_expired_pending", "comparator": "<=", "threshold": 0, "min_samples": 1, "unit": "count", "description": "No expired pending approvals." },
+    { "name": "run_success", "metric": "run_failure_ratio", "comparator": "<=", "threshold": 0.2, "min_samples": 1, "unit": "ratio", "description": "Run failure ratio under 20%." }
+  ]
+}

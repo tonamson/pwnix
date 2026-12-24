@@ -62,6 +62,17 @@ Commands:
       key last. Fails closed on any unregistered sealed column. Run with
       services stopped and a fresh backup (scripts/rt-rotate-keys.sh).
       Exit codes: 0 ok, 2 usage/config, 3 rekey failure.
+  slo check [--slo <path>] [--json]
+      Evaluate SLO objectives against a point-in-time operational snapshot.
+      Objectives needing historical sampling report insufficient_data (never a
+      false pass). Exit codes: 0 pass, 2 usage/config, 3 fail/insufficient data.
+  alerts check [--rules <path>] [--json]
+      Validate that every rt_* metric referenced by the alert rules exists in
+      the live Prometheus exposition (no Prometheus binary needed).
+      Exit codes: 0 ok, 2 usage/config, 3 unknown metric referenced.
+  logs verify [--max-bytes N] [--max-files N] [--json]
+      Verify log rotation: active log present, rotated siblings, oversize files
+      and file-count budget. Exit codes: 0 ok, 2 usage/config, 3 verify failure.
 
 Options:
   -h, --help    Show this help`)
@@ -90,6 +101,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runDRDrill(args[1:], stdout, stderr)
 	case "rekey":
 		return runRekey(args[1:], stdout, stderr)
+	case "slo":
+		return runSLO(args[1:], stdout, stderr)
+	case "alerts":
+		return runAlerts(args[1:], stdout, stderr)
+	case "logs":
+		return runLogs(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "pwnixops: unknown command %q\n", args[0])
 		usage(stderr)
