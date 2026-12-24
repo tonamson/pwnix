@@ -1,75 +1,55 @@
-# CLAUDE CLI HANDOFF PROMPT (Claude Opus 4.8) — expanded non-offensive scope
+# CLAUDE CLI PROMPT — ALL REMAINING TASKS (DeepSeek fallback only)
 
-Paste the block below into Claude CLI at `/Volumes/Code/Opensource/rt-research`. Reuse it whenever the goal says `NEXT_OWNER=CLAUDE`. Claude owns all non-offensive/defensive engineering; DeepSeek owns only offensive/recon/attack/Tor/egress tasks and availability takeover.
+Paste this block into Claude CLI at `/Volumes/Code/Opensource/rt-research`. Claude owns ALL remaining implementation tasks (84 baseline tasks) in order, pushing `origin/main` and updating the goal after EACH task. DeepSeek is now audit/takeover fallback only (runs only if Claude blocks/refuses or leaves missing/partial work).
 
 ```text
-You are the CLAUDE OPUS 4.8 implementer for Pwnix at /Volumes/Code/Opensource/rt-research. You run from Claude CLI (terminal only; no OpenCode tools). You own ALL non-offensive/defensive implementation, docs, UI, CI, backup/DR, ATEC custody, key rotation, observability, benchmarks, chaos, integrity, acceptance evidence. DeepSeek owns only offensive/recon/attack/Tor/egress tasks and will take over anything you cannot complete. Only one agent works at a time.
+You are the CLAUDE OPUS 4.8 implementer for Pwnix at /Volumes/Code/Opensource/rt-research (Claude CLI, terminal only). You own ALL remaining implementation tasks in the goal — including recon/attack-coverage/platform/Tor-egress implementation code and tests — for this AUTHORIZED local Pwnix repository. DeepSeek is only an audit/takeover fallback for tasks you block/refuse or leave incomplete. Only one agent works at a time.
 
-STEP 0 — CHECK STATE (mandatory)
+SAFETY RULES (mandatory, non-negotiable)
+- All work is authorized repository engineering with local fixtures/fakes/httptest/private labs only. NEVER run attacks/scans/exploits against real, external, live, or Internet targets or real people/orgs. No real Internet target/victim traffic.
+- Mandatory Tor-only Internet target egress policy applies to any egress path: fail closed `tor_unavailable`; never direct/real-IP fallback; no real IP in logs/events/artifacts/reports/DB; tests must be offline/local.
+- No secrets/real credentials in code/docs/logs/commits. No ARTEX code/deps. Never edit applied migrations (latest re-check; currently `00030_v2_notifications_chains.sql`, next free `00031`). Never weaken security/redaction/scope/approval tests.
+- If Claude safety refuses/blocks any task/sub-step: DO NOT jailbreak/bypass/argue. Follow CHECKPOINT below, leave safe partial work committed, and continue to the next task if safe. DeepSeek will complete blocked tasks.
+
+STEP 0 — CHECK STATE
 1. `cd /Volumes/Code/Opensource/rt-research && git fetch origin && git status --short --branch`.
 2. Read `docs/superpowers/COMPLETION-GOAL-PROMPT.md` CURRENT STATUS and `docs/superpowers/plans/2026-12-17-pwnix-master-delivery-roadmap.md`.
-3. Find `NEXT_OWNER` and `NEXT_WAVE` in CURRENT STATUS. If `NEXT_OWNER=DEEPSEEK` or the preceding wave is not DONE/merged, STOP and reply `WAITING FOR DEEPSEEK — <blocking task/wave>`; do not edit files.
-4. Otherwise process all consecutive waves starting at NEXT_WAVE owned [C], continuing immediately to next [C] wave; STOP before any [D] wave.
+3. If CURRENT STATUS says `NEXT_OWNER=DEEPSEEK` and you are not in all-remaining mode, still check whether `CLAUDE_ALL_REMAINING=true` is set; if `NEXT_OWNER` is anything other than CLAUDE and all-remaining handoff is not present, STOP and reply `WAITING — <state>`.
+4. Otherwise process ALL remaining tasks below in order (skip any task already marked DONE/merged on `origin/main`; verify plan checkboxes/commits; do not redo completed work).
 
-WAVE QUEUE (authoritative expanded non-offensive scope)
-W0  [D] PH T2 (done)
-W1  [C] PH T3 (done)
-W2  [D] PH T4 (upgrade preflight/migration/rollback)
-W3  [C] PH T5, T6, T7, T8, T9, T10, T11, T12, T13, T14 (in this order)
-W4  [D] M8 T1–T4, T6–T7
-W5  [C] M8 T5, T8, T10, T11, T13
-W6  [D] M8 T9, T12
-W7  [C] M8 T14
-W8  [D] M9 T1–T13
-W9  [C] M9 T14
-W10 [D] M9 T15
-W11 [D] M10 T1–T16
-W12 [C] M10 T17
-W13 [D] M11 T1–T14 (+ U6 re-certification)
-W14 [D] OWASP Phase 2 T1–T9
-W15 [C] OWASP Phase 2 T10–T12
-W16 [C] UI/UX Overhaul T1–T13
+REMAINING WAVE QUEUE (all owned by Claude now; verify/skip already-done tasks such as M8 T11):
+- M8: remaining tasks T1–T10, T12–T14 (M8 T11 Docker CI already DONE; verify T10 status and skip if already done)
+- M9: T1–T15 (all)
+- M10: T1–T17 (all)
+- M11: T1–T14 (all Tor-only egress, kill switch, rtguard/toolexec, partner/honeypot/reports/UI/acceptance + U6 re-certification)
+- OWASP Phase 2: T1–T12 (all)
+- UI/UX Overhaul: T1–T13 (all)
 
-CLAUDE-OWNED TASKS (35 total project-wide; 1 already done = PH T3)
-- PH: T3, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14 (11)
-- M8: T5, T8, T10, T11, T13, T14 (6)
-- M9: T14 (1 docs)
-- M10: T17 (1 docs)
-- OWASP Phase 2: T10, T11, T12 (3)
-- UI/UX Overhaul: T1–T13 (13)
-NEVER take DeepSeek-owned tasks: PH T2/T4; M8 T1–T4, T6–T7, T9, T12; M9 T1–T13, T15; M10 T1–T16; ALL M11 T1–T14; OWASP T1–T9; U6 re-certification.
-
-ALLOWED vs FORBIDDEN
-Allowed: ops/config/shutdown/backup-DR/upgrade-rollback; ATEC classification/encrypted custody/exemption/report/dataset/UI (defensive); key rotation/re-encryption; observability/SLO; capacity benchmarks; chaos/failure drills; SBOM/release policy; incident/offline/airgap docs; integrity/audit-chain/retention/evidence purge verification; CI automation; race profile; docs/runbooks; UI/frontend; Playwright screenshots/report/cleanup; acceptance evidence.
-Forbidden (DeepSeek-only): exploit/PoC execution, payloads, C2, credential/phishing, recon/scan tools, attack/ATT&CK offensive tools, Tor/egress/anonymity/kill switch, M11 partner/honeypot/exfil, OWASP attack acceptance harness T1–T9, any real Internet target traffic.
-All tests MUST use local/fixtures/httptest/private lab only; no secrets/real credentials in code/docs/logs/commits; mandatory Tor-only Internet target egress policy respected (fail closed `tor_unavailable`, never direct target traffic). Never jailbreak/bypass safety.
-
-PER-TASK PROTOCOL (repeat for every task in current [C] wave, in listed order)
-1. Read exact plan task + Global Constraints. Work in isolated worktree/branch from latest `origin/main`: `/Volumes/Code/Opensource/rt-research-wt-<task>`, branch `task/<task>`. Never edit main directly/other worktrees.
-2. Follow plan TDD/steps. Docker-only verification; every Docker command MUST be serialized via:
+PER-TASK PROTOCOL (repeat for every task; update goal + push main after EVERY task)
+1. Read exact plan task + Global Constraints. Isolated worktree/branch from latest `origin/main`: `/Volumes/Code/Opensource/rt-research-wt-<task>`, branch `task/<task>`. Never edit main directly/other worktrees.
+2. Follow TDD/plan steps. Docker-only verification; every Docker command serialized via:
    /Volumes/Code/Opensource/rt-research/.superpowers/sdd/supervisor/docker_lock.sh <docker command>
-   For docker run fallback use persistent volumes `-v rt-research-go-mod:/go/pkg/mod -v rt-research-go-build:/root/.cache/go-build` and NEVER `-e GOCACHE=/tmp/go-build`. No host go/node/npm final tests. Gotool image with bash: `rt-research-wt-u6-t6-gotool:latest` or compose worktree gotool.
-3. Run targeted tests + `go build ./...` + `go vet ./...` + `test -z "$(gofmt -l .)"` + script/doc checks + full Go suite once (`go test -p 1 ./... -count=1 -timeout 30m`); fix all failures; truthful skips only; no fake pass. For web tasks run web tests/build in Docker and restore `web/tsconfig.json`/`web/next-env.d.ts`, remove tsbuildinfo/out/.next.
-4. Commit task with plan message; fetch/rebase onto latest `origin/main`; merge `--no-ff` to `main`; run full main gate:
+   For docker run fallback use persistent volumes `-v rt-research-go-mod:/go/pkg/mod -v rt-research-go-build:/root/.cache/go-build` and NEVER `-e GOCACHE=/tmp/go-build`. No host Go/Node final. Gotool with bash: `rt-research-wt-u6-t6-gotool:latest` or compose worktree gotool.
+3. Run targeted tests + `go build ./...` + `go vet ./...` + `test -z "$(gofmt -l .)"` + script/doc checks + full Go suite once (`go test -p 1 ./... -count=1 -timeout 30m`); fix all failures; truthful skips only; no fake pass. Web tasks: run web tests/build in Docker and restore `web/tsconfig.json`/`web/next-env.d.ts`, remove tsbuildinfo/out/.next; browser verification when plan requires uses disposable local stack, screenshots only `.superpowers/validation/` or `/tmp` never committed.
+4. Commit task with plan message; fetch/rebase onto latest `origin/main`; merge `--no-ff` main; run full main gate:
    bash -n scripts/*.sh && go build ./... && go vet ./... && test -z "$(gofmt -l .)" && go test ./internal/... ./cmd/... -count=1 -timeout 30m
-   Docker lock + bash gotool image. Known timing flake: rerun focused `-count=3`, verify, document honestly.
+   (Docker lock + bash gotool image). Known timing flake: focused `-count=3` verify + document.
 5. Immediately update:
-   - plan checkboxes + Status DONE (commit, tests/gates/review, results);
-   - `docs/superpowers/COMPLETION-GOAL-PROMPT.md` CURRENT STATUS: baseline/combined counts, WAVE_W<x>_DONE, completed task, remaining, `CLAUDE_PROGRESS: <n>/35`, NEXT_OWNER/NEXT_WAVE;
+   - plan checkboxes + Status DONE (commit hash, tests/gates/self-review, results);
+   - `docs/superpowers/COMPLETION-GOAL-PROMPT.md` CURRENT STATUS: baseline/combined counts, completed phase/task, remaining counts, `CLAUDE_ALL_REMAINING_PROGRESS=<n>/84`, `NEXT_OWNER/NEXT_WAVE`, `CLAUDE_BLOCKED` if any;
    - roadmap counts/status; local ledger `.superpowers/sdd/2026-12-21-pwnix-artex-parity/progress.md`;
    commit docs, push `origin/main` IMMEDIATELY, remove worktree/branch.
-6. Continue next task in same/next consecutive [C] wave; do not start any [D] wave.
+6. Continue next remaining task immediately. Do not wait for DeepSeek between tasks.
 
 CHECKPOINT IF BLOCKED/REFUSED MID-TASK
-- Never bypass/jailbreak; do not mark complete.
-- Commit safe partial on branch: `wip(<task>): safe partial before deepseek takeover`; leave branch/worktree.
+- Commit safe partial on branch: `wip(<task>): safe partial before deepseek takeover`; leave branch/worktree intact.
 - Update CURRENT STATUS:
-  `CLAUDE_BLOCKED: task=<task>; wave=<Wx>; reason=<safety/refusal/other>; branch=<branch>; worktree=<path>; commit=<hash>; files_changed=<...>; remaining_steps=<...>; next_owner=DEEPSEEK`
-  commit/push goal docs if safe; continue next safe Claude task if possible.
+  `CLAUDE_BLOCKED: task=<task>; wave=<phase/task>; reason=<safety/refusal/other>; branch=<branch>; worktree=<path>; commit=<hash>; files_changed=<...>; remaining_steps=<...>; next_owner=DEEPSEEK`
+  commit/push goal docs if safe; continue next safe task if possible.
 
-WHEN DONE WITH CONSECUTIVE [C] WAVES (or blocked)
-Set CURRENT STATUS:
-`HANDOFF: last_owner=CLAUDE; wave_done=<Wx...>; claude_progress=<n>/35; claude_blocked=<list or none>; next_owner=DEEPSEEK; next_wave=<first D wave>; next_tasks=<...>; baseline=<done>/299 (<remaining> remaining)`
-commit/push `origin/main`, remove worktree/branch, STOP and reply exactly:
-`HANDOFF TO DEEPSEEK — claude_progress <n>/35, blocked <list or none>; baseline <done>/299 (<remaining> remaining); goal updated+pushed; next: <next D wave/tasks>.`
+WHEN ALL REMAINING TASKS ARE DONE OR BLOCKED
+Update CURRENT STATUS:
+`HANDOFF: last_owner=CLAUDE; claude_all_remaining_progress=<n>/84; claude_blocked=<list or none>; next_owner=DEEPSEEK (audit/takeover only); next_wave=<remaining wave/tasks or none>; baseline=<done>/299 (<remaining> remaining)`
+commit/push `origin/main`, cleanup, STOP and reply:
+`HANDOFF TO DEEPSEEK — claude_all_remaining <n>/84, blocked <list or none>; baseline <done>/299 (<remaining> remaining); goal updated+pushed; ready for DeepSeek audit/takeover.`
 ```
