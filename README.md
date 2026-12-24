@@ -52,7 +52,7 @@ It is built for people who hunt and prove vulnerabilities:
             │                        → egress via rtguard (scope + per-domain rate limit)
             │                        → parse untrusted output → evidence / graph
             ▼
-   realtime graph · SSE timeline · pause / resume / kill switch · token/cost stats
+   interactive run graph (pan/zoom/minimap) · SSE timeline · pause / resume / kill switch · token/cost stats
 ```
 
 1. **Chat.** The operator messages the **Supervisor**; it validates the engagement is active, the target is in scope, and authorization is valid — otherwise it refuses. Valid → it starts a run.
@@ -69,7 +69,7 @@ It is built for people who hunt and prove vulnerabilities:
 
 | Area | What it does |
 |------|--------------|
-| **Agent orchestration** | Supervisor chat → Planner DAG → role workers → Reporter, over a provider gateway (Anthropic Messages · OpenAI Responses/Codex · OpenAI Chat); realtime graph, pause/resume, crash recovery, kill switch, per-model/agent/run token & cost stats |
+| **Agent orchestration** | Supervisor chat → Planner DAG → role workers → Reporter, over a provider gateway (Anthropic Messages · OpenAI Responses/Codex · OpenAI Chat); interactive run graph (pan/zoom/minimap), pause/resume, crash recovery, kill switch, per-model/agent/run token & cost stats |
 | **Recon & CVE intel** | Tech fingerprint → CVE lookup (`tech_to_cve`, `cve_search`, `cve_fresh`, `cve_enrich`, advisory search), controlled web research, CLI scanners (`vulnx`, `cve-bin-tool`, `trivy`, `osv-scanner`) |
 | **CVE knowledge base** | A background **Curator** agent ingests fresh CVEs with write-ups/PoCs into a local SQLite FTS5 KB; agents query it offline first (`kb_search`, `kb_get`, `kb_tech_lookup`, `kb_recent`, `kb_related`, `kb_poc_get`) |
 | **Exploitation & labs** | APT pack & playbooks · C2 / emulation / pivot / cloud · Phase 3 (Windows-native) · OWASP Top 10 lab · platform labs (mobile / desktop / game / IAP / XenForo) — targets run loopback-only |
