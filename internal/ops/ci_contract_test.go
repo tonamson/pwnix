@@ -57,7 +57,7 @@ func TestCIScriptContract(t *testing.T) {
 		"trap cleanup EXIT",
 		"docker compose down --remove-orphans --volumes",
 		"docker compose build gotool gotool-race rtw rtd",
-		"docker compose run --rm gotool",
+		"docker compose run --rm -e GOFLAGS=-buildvcs=false gotool",
 		"go test ./... -count=1 -timeout 25m",
 		"./scripts/race-tests.sh",
 		"npm ci",
