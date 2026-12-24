@@ -718,6 +718,8 @@ git commit -m "feat(ops): add metrics alerts slo and log verification"
 
 ### Task 9: Capacity/load/performance benchmarks and resource budgets
 
+**Status: DONE — merged `main` (branch `task/ph-t9`). `internal/ops/capacity.go` (`RunCapacity` over a throwaway data dir + synthetic non-secret fixtures: event append/chain-verify, queue enqueue/claim/complete, artifact write/read, retention dry-run; p50/p95/p99 + ops/sec; `CapacityOptions.OverrideLimits` lets tests/operators tighten a p99 ceiling; honest skips — a failed workload records Errors>0 + a `skipped:<name>` note, never a fake zero; Commit from buildinfo, Arch from GOARCH, RSS from `runtime.MemStats.Sys` labelled as a Go-heap proxy not a cgroup limit; `--enforce` fails on a budget breach). CLI `cmd/pwnixops/capacity.go` (wired into main.go dispatch+usage), `scripts/ops-capacity-bench.sh` (gotool temp-binary, data dir `:ro` — benchmark writes only its own scratch dir), `docs/guides/capacity.md`. Tests `TestCapacityReportDeterministicSchema`/`TestCapacityBudgetFailureIsReported`. No migration.**
+
 **Files:**
 - Create: `internal/ops/capacity.go`, `capacity_test.go`; `cmd/pwnixops/capacity.go`; `ops/budgets/production.json` (shared with Task 8); `scripts/ops-capacity-bench.sh`; `docs/guides/production-readiness.md` section.
 - Modify: `cmd/pwnixops/main.go`.
@@ -743,7 +745,7 @@ func RunCapacity(ctx context.Context, opts CapacityOptions) (CapacityReport, err
 Workloads: event append/chain verify, queue enqueue/claim/complete, API read/write latency, artifact/blob write/read, backup create/verify, retention plan, ATEC capture/decrypt. Use temp data dir + synthetic non-secret fixtures; never real engagement data. `quick` bounded (seconds), `full` operator-run. `--enforce` applies budgets; default report-only. Record container CPU/memory limits, image digests, host arch, commit; no invented numbers.
 
 **Steps:**
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```go
 func TestCapacityReportDeterministicSchema(t *testing.T) {
@@ -755,17 +757,17 @@ func TestCapacityReportDeterministicSchema(t *testing.T) {
 func TestCapacityBudgetFailureIsReported(t *testing.T) { /* enforce with impossible budget -> !OK + reason */ }
 ```
 
-- [ ] **Step 2: Run failing tests**
+- [x] **Step 2: Run failing tests**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops -run 'TestCapacity' -count=1
 ```
 
-- [ ] **Step 3: Implement benchmarks/CLI/script and reference budgets**
+- [x] **Step 3: Implement benchmarks/CLI/script and reference budgets**
 
 Keep runtime bounded and cleanup temp dirs. Write JSON to stdout/file; include actual elapsed and sample count. If a workload cannot run (e.g. dind unavailable), mark `skipped` with reason, not zero.
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops -run 'TestCapacity' -count=1
@@ -773,7 +775,7 @@ docker compose run --rm gotool go test ./internal/ops -run 'TestCapacity' -count
 docker compose run --rm gotool sh -c 'go run ./cmd/pwnixops capacity --profile quick --enforce --json'
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/ops cmd/pwnixops ops/budgets scripts/ops-capacity-bench.sh docs/guides/production-readiness.md
@@ -783,6 +785,8 @@ git commit -m "feat(ops): add capacity benchmarks and resource budgets"
 ---
 
 ### Task 10: Failure injection, crash/restart and dind-outage drills
+
+**Status: DONE — merged `main` (branch `task/ph-t10`). `internal/ops/chaos.go` (`ChaosReport` + `Finalize`/`computeOK`: a destructive drill — Killed/Restarted — is OK only with RecoveryVerified && ReadinessOK && ChainOK; a skipped drill is never OK — pure Go so the invariant is unit-tested without a runtime). `scripts/ops-chaos.sh <drain|kill-worker|restart-dind|disk-full|sqlite-lock|backup-under-write|all> [--confirm] [--json]` (disposable COMPOSE_PROJECT_NAME, refuses pwnix/prod names; trap cleanup only `down -v` the disposable project, never `docker system prune`; bounded timeouts; --confirm required for destructive drills; drills needing host privileges emit a truthful `skipped` JSON, never green-as-pass). `docs/guides/chaos-drills.md`. Test `TestChaosReportRequiresRecoveryEvidence` (+positive+skipped). No CLI (script is the interface). No migration.**
 
 **Files:**
 - Create: `internal/ops/chaos.go`, `chaos_test.go`; `scripts/ops-chaos.sh`; `docs/guides/production-readiness.md` drill section.
@@ -798,7 +802,7 @@ git commit -m "feat(ops): add capacity benchmarks and resource budgets"
 - `backup-under-write`: run U6 backup drill while writer active (Task 5).
 
 **Steps:**
-- [ ] **Step 1: Failing test (helper invariants)**
+- [x] **Step 1: Failing test (helper invariants)**
 
 ```go
 func TestChaosReportRequiresRecoveryEvidence(t *testing.T) {
@@ -807,17 +811,17 @@ func TestChaosReportRequiresRecoveryEvidence(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run failing test**
+- [x] **Step 2: Run failing test**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops -run 'TestChaos' -count=1
 ```
 
-- [ ] **Step 3: Implement script/drills and docs**
+- [x] **Step 3: Implement script/drills and docs**
 
 Use Docker/service health/API/DB checks. Do not call `docker system prune`; cleanup only the disposable project. If a drill cannot run on the host (privileges), record skipped with reason and do not mark the acceptance gate green.
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops -run 'TestChaos' -count=1
@@ -826,7 +830,7 @@ COMPOSE_PROJECT_NAME=rt-ops-chaos-test ./scripts/ops-chaos.sh kill-worker --conf
 COMPOSE_PROJECT_NAME=rt-ops-chaos-test ./scripts/ops-chaos.sh restart-dind --confirm --json
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/ops scripts/ops-chaos.sh docs/guides/production-readiness.md
@@ -836,6 +840,8 @@ git commit -m "feat(ops): add crash and failure injection drills"
 ---
 
 ### Task 11: Dependency/vulnerability/SBOM policy and release checklist
+
+**Status: DONE — merged `main` (branch `task/ph-t11`). `internal/ops/sbom.go` (`BuildSBOM`: Go modules from go.mod line-parser, npm PRODUCTION deps from web/package.json dependencies only, images split into Ref/Digest/Tag; every slice sorted; `SHA256` over canonical JSON with the hash field cleared — deterministic; versions/digests only, no secrets). `internal/ops/release.go` (`CheckRelease`: version/commit present, SBOM present+hash-verified, scan status; a critical/high scan finding BLOCKS unless a valid non-expired owner+reason allowlist waiver covers it; a zero-expiry/expired/malformed waiver fails; gates this process cannot evaluate — tests/race/security/image-pins/migration/backup/readiness-SLO — are `Skipped` with a reason, never faked OK; `OK` = AND of non-skipped checks. Type `ReleaseCheck` renamed to avoid colliding with preflight's `Check`). Image pins read from `internal/hardening.DefaultPinManifest` (embedded Go var, not JSON). CLI `cmd/pwnixops/release.go` (`release-check` + `sbom`, wired into main.go). `ops/release-policy.json`, `scripts/ops-release-check.sh`, `scripts/ops-sbom.sh`, `docs/guides/release-checklist.md`. Tests `TestSBOMPinsAllImages`/`TestSBOMDeterministicHash`/`TestReleaseFailsOnExpiredAllowlist`/`TestReleasePassesWithValidWaiver`/`TestReleaseFailsOnMissingVersion`. No new dep (x/mod stayed indirect). No migration.**
 
 **Files:**
 - Create: `internal/ops/release.go`, `sbom.go`, tests; `cmd/pwnixops/release.go`; `ops/release-policy.json`; `scripts/ops-release-check.sh`, `scripts/ops-sbom.sh`; `docs/guides/release-checklist.md`; `internal/ops/scripts_contract_test.go` additions.
@@ -854,7 +860,7 @@ func CheckRelease(ctx context.Context, opts ReleaseCheckOptions) (ReleaseReport,
 - `scripts/ops-release-check.sh` runs Docker gates and writes JSON; `ops-sbom.sh` writes SBOM + checksum.
 
 **Steps:**
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```go
 func TestReleaseFailsOnExpiredAllowlist(t *testing.T) {
@@ -868,17 +874,17 @@ func TestSBOMPinsAllImages(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run failing tests**
+- [x] **Step 2: Run failing tests**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops -run 'TestRelease|TestSBOM' -count=1
 ```
 
-- [ ] **Step 3: Implement SBOM/release gate/checklist**
+- [x] **Step 3: Implement SBOM/release gate/checklist**
 
 Read the U6 pin manifest instead of a new list. Do not embed secrets; SBOM includes versions/digests only. Release report records skipped scan reason and owner acceptance.
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops -run 'TestRelease|TestSBOM' -count=1
@@ -887,7 +893,7 @@ docker compose run --rm gotool go test ./internal/ops -run 'TestRelease|TestSBOM
 docker compose run --rm gotool sh -c 'go run ./cmd/pwnixops release-check --version dev --commit "$(git rev-parse --short HEAD)" --json'
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/ops cmd/pwnixops ops/release-policy.json scripts/ops-release-check.sh scripts/ops-sbom.sh docs/guides/release-checklist.md docker
@@ -897,6 +903,8 @@ git commit -m "feat(ops): add sbom and release readiness policy"
 ---
 
 ### Task 12: Incident response/security disclosure, single-operator boundary and offline/air-gapped operation
+
+**Status: DONE — merged `main` (branch `task/ph-t12`). `internal/ops/offline.go` (`BundleManifest.Validate` fails closed on any secret file by base name — master.key/auth.token/id_rsa/id_ed25519/.netrc/credentials, `.env*` prefix, `.key/.pem/.passphrase/.secret/.p12/.pfx` suffixes — and on empty version/commit/checksum or non-digest-pinned image; `ErrSecretInBundle`/`ErrInvalidManifest`). `compose.offline.yaml` (pins rtd→`rt-research-rtd:${PWNIX_VERSION}`/rtw→`rt-research-rtw:${PWNIX_VERSION}`, `pull_policy: never`, container_name pwnix-rtd/rtw; base loopback/healthcheck/security inherited). `scripts/offline-bundle.sh` (verify pins, `docker save`, write bundle-manifest.json, exclude secrets) + `scripts/offline-install.sh` (verify checksums/manifest via python3, `docker load`, load tool images into dind, `up --no-build --wait`, verify pins+readyz, `--confirm` required). Docs `security-disclosure.md` (private channel + safe harbor, not a fake bounty), `deployment-boundaries.md` (single operator, no RBAC/MFA/tenancy; PWNIX_SINGLE_OPERATOR_ACK), `offline-airgap.md` (degraded CVE/LLM/OAST truthfully). `ops/tabletop/incident-tabletop-template.md`. Tests `TestOfflineManifestRejectsSecretFiles` + `TestOfflineComposePinsImages` (t.Skip when docker absent). No migration.**
 
 **Files:**
 - Create: `docs/guides/security-disclosure.md`, `docs/guides/deployment-boundaries.md`, `docs/guides/offline-airgap.md`, `compose.offline.yaml`; `scripts/offline-bundle.sh`, `scripts/offline-install.sh`; `internal/ops/offline.go`, tests; `internal/ops/scripts_contract_test.go` additions.
@@ -912,7 +920,7 @@ git commit -m "feat(ops): add sbom and release readiness policy"
 - Offline limits: no CVE feed, package downloads, external LLM, OAST/Internet egress; UI/readiness shows degraded/disabled truthfully; document which checks skip.
 
 **Steps:**
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```go
 func TestOfflineManifestRejectsSecretFiles(t *testing.T) {
@@ -930,17 +938,17 @@ func TestOfflineComposePinsImages(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run failing tests**
+- [x] **Step 2: Run failing tests**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops -run 'TestOffline|TestBoundary' -count=1
 ```
 
-- [ ] **Step 3: Implement bundle/install/offline override and docs**
+- [x] **Step 3: Implement bundle/install/offline override and docs**
 
 Bundle must be reproducible enough to verify; no network on install. If prebuilt images are unavailable, fail with a clear message rather than rebuilding online. Document key escrow separately from the bundle. Add script contract tests for strict mode, no operator secrets in argv/logs, `--confirm`.
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops -run 'TestOffline|TestBoundary' -count=1
@@ -951,7 +959,7 @@ docker compose -f compose.yaml -f compose.offline.yaml config >/dev/null
 COMPOSE_PROJECT_NAME=rt-ops-offline-test PWNIX_VERSION=test ./scripts/offline-bundle.sh --out .superpowers/offline-bundle-test
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add docs/guides/security-disclosure.md docs/guides/deployment-boundaries.md docs/guides/offline-airgap.md compose.offline.yaml scripts/offline-bundle.sh scripts/offline-install.sh internal/ops ops/tabletop
@@ -961,6 +969,8 @@ git commit -m "feat(ops): add incident disclosure boundaries and offline operati
 ---
 
 ### Task 13: Data integrity, audit chain, retention/evidence purge verification
+
+**Status: DONE — merged `main` (branch `task/ph-t13`). `internal/ops/integrity.go` (`VerifyIntegrity` read-only, reuses the Task-5 drill verify helpers in-package: PRAGMA integrity_check + foreign_key_check, schema version vs `store.ExpectedSchemaVersion()`, required tables, `VerifyEventChain`, content-addressed artifact hashes, sampled U7 blob hashes, sampled ATEC evidence decrypt; never mutates; sanitized errors, truncation reported; nil sealer → blob/evidence portions reported skipped). `internal/ops/retention_verify.go` (`VerifyRetention` wraps the U6 retention planner dry-run; OK iff planner Errors==0; `skipped_referenced` = preserved candidates). CLI `cmd/pwnixops/integrity.go` (`verify-integrity`/`verify-retention`, wired into main.go) + `scripts/ops-integrity.sh` (data dir `:ro`). Scheduled job: `internal/engine/integrity_job.go` (`JobKindIntegrity="integrity_check"`, coalesced `EnqueueIntegrity`, `executeIntegrityJob` runs VerifyIntegrity + writes a sanitized `integrity_check_completed` event + errors on failure — never deletes, dispatched from jobs.go), `RunIntegrityScheduler`; config `PWNIX_INTEGRITY_TICK_SECONDS` (default 86400, 0 disables) → `IntegrityTickInterval`; pwnixw sets `eng.IntegrityDataDir`/`IntegritySealer` and starts the scheduler. `docs/guides/data-integrity.md`. Evidence PURGE reuses the pre-built `evidence.Service.Purge` (retention/legal-hold enforced, custody→purged, hash/audit kept) — documented, not re-implemented. Tests `TestIntegrityVerifiesHealthyFixture`/`TestIntegrityDetectsTamperedArtifactAndChain` (tamper artifact file + event payload). No migration (no new table).**
 
 **Files:**
 - Create: `internal/ops/integrity.go`, `retention_verify.go`, tests; `cmd/pwnixops/integrity.go`; `internal/engine/integrity_job.go`, tests; `scripts/ops-integrity.sh`; extend `docs/guides/production-readiness.md`.
@@ -986,7 +996,7 @@ func PurgeEvidence(ctx context.Context, opts PurgeOptions) (PurgeReport, error)
 - Script `ops-integrity.sh` runs CLI, writes JSON evidence, exit nonzero on failure.
 
 **Steps:**
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```go
 func TestIntegrityDetectsTamperedArtifactAndChain(t *testing.T) {
@@ -1005,17 +1015,17 @@ func TestPurgeEvidenceRespectsRetentionAndAudits(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run failing tests**
+- [x] **Step 2: Run failing tests**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops ./internal/engine -run 'TestIntegrity|TestRetention|TestPurgeEvidence|TestIntegrityJob' -count=1
 ```
 
-- [ ] **Step 3: Implement verification/scheduled job/purge**
+- [x] **Step 3: Implement verification/scheduled job/purge**
 
 Sanitize errors (IDs only, no paths/content). Bound hash walks; report truncation and sample size. Ensure the job does not run concurrently with itself and does not block worker shutdown (Task 3).
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops ./internal/engine ./cmd/pwnixops -count=1
@@ -1024,7 +1034,7 @@ docker compose run --rm gotool sh -c 'go run ./cmd/pwnixops verify-retention --j
 docker compose run --rm gotool sh -c 'go run ./cmd/pwnixops verify-integrity --json'
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/ops cmd/pwnixops internal/engine internal/config cmd/pwnixw scripts/ops-integrity.sh docs/guides/production-readiness.md
