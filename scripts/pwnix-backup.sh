@@ -11,6 +11,9 @@ CALLER_PWD="$(pwd)"
 cd "$ROOT"
 export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT_NAME:-pwnix}"
 
+unset PASS_PHRASE PASS_FILE_ENV
+PASS_FILE_ENV="${PWNIX_BACKUP_PASSPHRASE_FILE:-}"
+unset PWNIX_BACKUP_PASSPHRASE_FILE
 PASS_MODE=""
 PASS_FILE=""
 PASS_PHRASE=""
@@ -93,6 +96,26 @@ need_docker() {
 
 compose() {
   docker compose "$@"
+}
+
+active_services() {
+  local state services svc active=""
+  for state in running paused restarting; do
+    if ! services="$(compose ps --status "$state" --services)"; then
+      return 2
+    fi
+    while IFS= read -r svc; do
+      case "$svc" in
+        rtd|rtw)
+          case " $active " in
+            *" $svc "*) ;;
+            *) active="${active:+$active }$svc" ;;
+          esac
+          ;;
+      esac
+    done <<< "$services"
+  done
+  printf '%s\n' "$active"
 }
 
 cleanup() {
@@ -188,7 +211,7 @@ validate_passphrase_file() {
 }
 
 acquire_passphrase() {
-  local env_file="${PWNIX_BACKUP_PASSPHRASE_FILE:-}"
+  local env_file="${PASS_FILE_ENV:-}"
   if [ -n "$env_file" ]; then
     case "$env_file" in
       /*) ;;
@@ -197,9 +220,10 @@ acquire_passphrase() {
     validate_passphrase_file "$env_file"
     PASS_FILE="$env_file"
     PASS_MODE="file"
-    unset PWNIX_BACKUP_PASSPHRASE_FILE
+    PASS_FILE_ENV=""
     return 0
   fi
+  PASS_FILE_ENV=""
   if [ ! -t 0 ]; then
     die "passphrase required: set PWNIX_BACKUP_PASSPHRASE_FILE to a 0600/0400 host file or run interactively"
   fi
@@ -296,6 +320,9 @@ cmd_create() {
       status=$?
     fi
     if [ "$status" -ne 0 ]; then
+      if [ -n "$json_out" ]; then
+        printf '%s\n' "$json_out"
+      fi
       exit "$status"
     fi
     case "$json_out" in
@@ -454,19 +481,12 @@ cmd_restore() {
   fi
   validate_safe_container_path "archive path" "$archive"
   need_docker
-  local services=""
-  if ! services="$(compose ps --status running --services)"; then
-    die "unable to query running compose services; refusing restore"
+  local active=""
+  if ! active="$(active_services)"; then
+    die "unable to query running, paused or restarting compose services; refusing restore"
   fi
-  local running=""
-  local svc
-  while IFS= read -r svc; do
-    case "$svc" in
-      rtd|rtw) running="${running:+$running }$svc" ;;
-    esac
-  done <<< "$services"
-  if [ -n "$running" ]; then
-    echo "[rt-backup] ERROR: restore requires rtd and rtw to be stopped (running: $running)" >&2
+  if [ -n "$active" ]; then
+    echo "[rt-backup] ERROR: restore requires rtd and rtw to be stopped (active: $active)" >&2
     echo "[rt-backup] stop services first: docker compose stop rtd rtw" >&2
     echo "[rt-backup] then rerun: ./scripts/pwnix-backup.sh restore $archive" >&2
     exit 1

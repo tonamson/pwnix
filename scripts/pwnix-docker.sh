@@ -69,6 +69,26 @@ compose() {
   docker compose "$@"
 }
 
+compose_active_services() {
+  local state services svc active=""
+  for state in running paused restarting; do
+    if ! services="$(compose ps --status "$state" --services)"; then
+      return 2
+    fi
+    while IFS= read -r svc; do
+      case "$svc" in
+        rtd|rtw)
+          case " $active " in
+            *" $svc "*) ;;
+            *) active="${active:+$active }$svc" ;;
+          esac
+          ;;
+      esac
+    done <<< "$services"
+  done
+  printf '%s\n' "$active"
+}
+
 prune_build_cache() {
   # Keep the Docker VM root disk bounded: drop dangling images and build cache
   # older than 24h. Never touches running containers or tagged project images.
@@ -160,22 +180,24 @@ cmd_rotate_token() {
         ;;
     esac
   fi
-  local services=""
-  if ! services="$(compose ps --status running --services)"; then
-    echo "[rt-docker] unable to query running services; refusing token rotation" >&2
+  local active=""
+  if ! active="$(compose_active_services)"; then
+    echo "[rt-docker] unable to query active services; refusing token rotation" >&2
     exit 1
   fi
-  local running=""
+  local paused_services=""
+  if ! paused_services="$(compose ps --status paused --services)"; then
+    echo "[rt-docker] unable to query paused services; refusing token rotation" >&2
+    exit 1
+  fi
   local svc
-  while IFS= read -r svc; do
-    case "$svc" in
-      rtd|rtw) running="${running:+$running }$svc" ;;
-    esac
-  done <<< "$services"
   for svc in rtw rtd; do
-    case " $running " in
+    case " $active " in
       *" $svc "*)
         echo "[rt-docker] stopping $svc..."
+        case " $paused_services " in
+          *" $svc "*) compose unpause "$svc" ;;
+        esac
         compose stop "$svc"
         ;;
     esac
@@ -185,17 +207,17 @@ cmd_rotate_token() {
   compose up -d --wait rtd
   echo "[rt-docker] operator token rotated; previous token, cookies and sessions are invalid"
   echo "[rt-docker] retrieve the new token with: ./scripts/pwnix-docker.sh token"
-  case " $running " in
+  case " $active " in
     *" rtw "*) echo "[rt-docker] rtw was stopped during rotation; restart with: ./scripts/pwnix-docker.sh up" ;;
   esac
 }
 
 cmd_metrics() {
-  need_docker
   if [ "$#" -ne 0 ]; then
     echo "[rt-docker] metrics accepts no arguments" >&2
     exit 2
   fi
+  need_docker
   local services=""
   if ! services="$(compose ps --status running --services)"; then
     echo "[rt-docker] unable to query running services" >&2
@@ -226,7 +248,7 @@ cmd_metrics() {
     exit 1
   fi
   if ! printf 'header = "Authorization: Bearer %s"\nheader = "Accept: application/json"\n' "$token" \
-    | curl -fsS --max-time 15 --noproxy '*' --config - "http://127.0.0.1:8787/api/v1/metrics/operational"; then
+    | curl -q -fsS --max-time 15 --noproxy '*' --config - "http://127.0.0.1:8787/api/v1/metrics/operational"; then
     unset token
     echo "[rt-docker] metrics request failed (check rtd health/logs)" >&2
     exit 1
@@ -365,7 +387,7 @@ case "$command" in
   logs) cmd_logs "$@" ;;
   token) cmd_token ;;
   rotate-token) cmd_rotate_token "$@" ;;
-  metrics) cmd_metrics ;;
+  metrics) cmd_metrics "$@" ;;
   test) cmd_test "$@" ;;
   backup) cmd_backup "$@" ;;
   restore) cmd_restore "$@" ;;
