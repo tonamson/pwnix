@@ -9,7 +9,11 @@ Related guides: [CVE Research](cve-research.md),
 [Universal Report / PoC Engine (V2 U4)](universal-report-poc-engine.md) — the
 canonical four-profile report/PoC engine, shared `report_export`/`poc_replay`
 approvals, sanitized reproducible PoC packages and sandbox replay layered on
-this M5 baseline.
+this M5 baseline. For operations, see the
+[Operator runbook](operator-runbook.md),
+[Backup, restore and retention](backup-restore-retention.md) for backup/drill/
+retention policy and scheduling, and
+[Troubleshooting](troubleshooting.md) for auth/log/chain-verification failures.
 
 ## Grounded reports
 
