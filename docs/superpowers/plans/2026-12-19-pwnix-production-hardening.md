@@ -116,6 +116,9 @@ git commit -m "docs(ops): record production hardening baseline and contracts"
 
 ### Task 2: Production config validation, bootstrap, health/readiness and version
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged `main` `3505fa5` (branch `task/ph-t2-readiness`: `fabf6d6`+fix `496dc89`, rebased on `d9103cc`; reviewer `ses_d58344e23ffeO0WzVmaA4Bw49e` blockers fixed: ops-config-check forwards non-secret host PWNIX_* allowlist + mounts host data dir RO `PWNIX_OPS_CONFIG_CHECK_RO=1`; temp binary preserves exit 0/2/3; rtw healthcheck `${PWNIX_READY_PATH:-/data/rtw.ready}` freshness; notes bootstrap failure teardown, `--mode` before config.Load, cache volume aligned; legacy `RT_READY_PATH` healthcheck parity noted follow-up). Added production config validation, api readyz/version, buildinfo ldflags, rtw atomic readiness heartbeat, bootstrap/ops-config-check scripts + compose healthchecks, route audits; full suite all ok, runtime production/local config-check exit 0/2/3, pins/IAP pass, no migration/ARTEX.**
+
+
 **Files:**
 - Create: `internal/config/production.go`, `internal/config/production_test.go`, `internal/api/readiness.go`, `internal/api/version.go`, tests; `internal/ops/readiness.go`, `internal/ops/readiness_test.go`; `cmd/pwnixops/main.go` (minimal dispatch), `cmd/pwnixops/main_test.go`; `scripts/pwnix-bootstrap.sh`, `scripts/ops-config-check.sh`, `internal/ops/scripts_contract_test.go`; `internal/buildinfo/buildinfo.go` (version/commit/date).
 - Modify: `internal/config/config.go`, `cmd/pwnixd/main.go`, `cmd/pwnixw/main.go`, `internal/api/server.go`, `compose.yaml`, Dockerfiles only if buildinfo/rtops binary is needed in rtd/rtw images.
@@ -148,7 +151,7 @@ type ReadyReport struct { OK bool; Reason string; SchemaVersion int64 }
 - `cmd/pwnixops config-check --mode production --json` exits 0/2/3 with sanitized checks.
 
 **Steps:**
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```go
 func TestProductionModeRejectsUnsafeConfig(t *testing.T) {
@@ -176,23 +179,23 @@ func TestReadyzSanitizesFailure(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run failing tests**
+- [x] **Step 2: Run failing tests**
 
 ```bash
 docker compose run --rm gotool go test ./internal/config ./internal/api ./internal/ops -run 'TestProduction|TestReady|TestVersion|TestConfigCheck' -count=1
 ```
 
-- [ ] **Step 3: Implement config/readiness/version/worker heartbeat/bootstrap**
+- [x] **Step 3: Implement config/readiness/version/worker heartbeat/bootstrap**
 
 Keep `local` behavior unchanged. Production checks must be additive and fail closed. Readiness opens/inspects the DB without running migrations; schema mismatch is unavailable. `rtw` heartbeat must not be written before the worker loop starts or after it stops.
 
-- [ ] **Step 4: Update compose healthchecks**
+- [x] **Step 4: Update compose healthchecks**
 
 - `rtd`: `GET /api/v1/readyz`.
 - `rtw`: freshness of `/data/rtw.ready`.
 - Keep ports loopback; add `stop_grace_period` in Task 3.
 
-- [ ] **Step 5: Verify**
+- [x] **Step 5: Verify**
 
 ```bash
 docker compose run --rm gotool go test ./internal/config ./internal/api ./internal/ops ./cmd/pwnixops -count=1
@@ -202,7 +205,7 @@ COMPOSE_PROJECT_NAME=rt-ops-bootstrap-test ./scripts/pwnix-bootstrap.sh --mode l
 docker compose build rtd rtw
 ```
 
-- [ ] **Step 6: Commit**
+- [x] **Step 6: Commit**
 
 ```bash
 git add internal/config internal/api internal/ops cmd/pwnixops scripts/pwnix-bootstrap.sh scripts/ops-config-check.sh internal/buildinfo compose.yaml cmd/pwnixd cmd/pwnixw docker
