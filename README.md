@@ -15,6 +15,10 @@ Self-hosted red-team &amp; bug-bounty harness for **authorized** security testin
 ![Bind](https://img.shields.io/badge/bind-loopback--only-2ea44f)
 ![Posture](https://img.shields.io/badge/posture-fail--closed-d73a49)
 
+<br/>
+
+**English** · [Tiếng Việt](README.vi.md)
+
 </div>
 
 > [!WARNING]
@@ -60,10 +64,11 @@ Go and web toolchains run inside containers — no host Go/Node install required
 
 ```bash
 ./scripts/pwnix-docker.sh deploy   # build + start dind + rtd + rtw, wait until healthy
-./scripts/pwnix-docker.sh token    # print the operator token (/data/auth.token)
 ```
 
-Open **http://127.0.0.1:8787/en** (loopback only). The UI auto-bootstraps the operator token; API clients use `Authorization: Bearer <token>` or the `rt_token` cookie from `POST /api/v1/auth/login`.
+Then open **http://127.0.0.1:8787/en** (loopback only) — that's it. The UI auto-bootstraps the operator token on loopback; no manual token step.
+
+> **API clients** (optional): print the token with `./scripts/pwnix-docker.sh token` and send `Authorization: Bearer <token>`, or use the `rt_token` cookie from `POST /api/v1/auth/login`.
 
 > [!IMPORTANT]
 > Never expose `127.0.0.1:8787` to an untrusted network. The bootstrap endpoint serves its full-permission token to **loopback callers only**, and the daemon rejects non-allow-listed `Host` headers (DNS-rebinding defense).
