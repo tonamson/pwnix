@@ -467,6 +467,9 @@ git commit -m "feat(v2-u6): add security test matrix and secret leak scans"
 
 ### Task 9: Certification runner, soak runner, race support
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged `main` `0207de1` (branch `task/u6-t9-cert`: `da9a8fa`+fix `54cd40e` on `83e7cf9`; reviewer `ses_d593f9406ffe5DebIWS4sxaeae` blocker fixed: `--out` canonicalized via `pwd -P`, rejects traversal/root/ancestor/inside worktree/`$HOME`/non-dir/symlink; only fresh/empty or prior valid `pwnix-certification-v1` dirs accepted without chmod/rm of unrelated dirs; fresh created umask 077 0700; failure summary schema marked; fake-docker runtime safety tests). `scripts/soak-suite.sh` quick/full JSON per-package status; `scripts/run-certification.sh --quick` exit0 20 passed/0 failed/6 truthful skipped (1191s) covering verify pins/repro/build/full Go/race selected (full queue/backup/retention/metrics/ratelimit/hardening + bounded soak race store/engine/api; `--full` all)/web npm ci+test+build cleanup/soak/security-scan/rtbackup+backup tests/DoD e2e actual names/phase summaries/live lab skip; `--with-vuln-scan` honest skip; `pwnix-docker.sh certify`; gotool Dockerfile pinned `gcc=15.2.0-r9` + `musl-dev=1.2.6-r7` keeping digest base + CGO_ENABLED=0 + hardening pin manifest/tests; test-only race timing fix in engine soak/fixes tests assertions unchanged; no migration (latest `00030`)/ARTEX; context tar unchanged.**
+
+
 **Files:**
 - Create: `scripts/run-certification.sh`, `scripts/soak-suite.sh`.
 - Modify: `docker/gotool.Dockerfile` (add `gcc` and `musl-dev` for Go race detector; pin exact package versions verified from the pinned base at execution; `bash` pinned in Task 1; keep digest-pinned base; document dev-only toolchain growth; keep `CGO_ENABLED=0` default env for normal builds), `scripts/pwnix-docker.sh` (add `certify` command dispatching `run-certification.sh` with args; keep existing commands).
