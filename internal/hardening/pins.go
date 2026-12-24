@@ -292,6 +292,8 @@ func buildDefaultPinManifest() PinManifest {
 		{Image: "docker/gotool.Dockerfile", Package: "ca-certificates", Version: "20261020-r0"},
 		{Image: "docker/gotool.Dockerfile", Package: "python3", Version: "3.14.11-r0"},
 		{Image: "docker/gotool.Dockerfile", Package: "bash", Version: "5.3.9-r2"},
+		{Image: "docker/gotool.Dockerfile", Package: "gcc", Version: "15.2.0-r9"},
+		{Image: "docker/gotool.Dockerfile", Package: "musl-dev", Version: "1.2.6-r7"},
 		{Image: "docker/gotool-race.Dockerfile", Package: "gcc", Version: "15.2.0-r9"},
 		{Image: "docker/gotool-race.Dockerfile", Package: "musl-dev", Version: "1.2.6-r7"},
 		{Image: "docker/gotool-race.Dockerfile", Package: "git", Version: "2.56.1-r0"},

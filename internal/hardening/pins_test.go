@@ -924,6 +924,77 @@ func TestGotoolDockerfilePinsBashAndToolchain(t *testing.T) {
 	require.NotNil(t, bashPin, "gotool Dockerfile must have a verified bash PackagePin")
 	require.Contains(t, body, "bash="+bashPin.Version)
 	require.Contains(t, body, "python3="+packageVersionFor(t, "docker/gotool.Dockerfile", "python3"))
+	// Race detector dev-only C toolchain: exact verified pins are required,
+	// while normal builds keep CGO disabled by default.
+	require.Contains(t, body, "gcc="+packageVersionFor(t, "docker/gotool.Dockerfile", "gcc"))
+	require.Contains(t, body, "musl-dev="+packageVersionFor(t, "docker/gotool.Dockerfile", "musl-dev"))
+	require.Contains(t, body, "ENV CGO_ENABLED=0")
+}
+
+func TestCertificationAndSoakRunnerScriptsContract(t *testing.T) {
+	root := filepath.Join("..", "..")
+	read := func(rel string) string {
+		t.Helper()
+		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel)))
+		require.NoError(t, err)
+		require.NotZero(t, info.Mode().Perm()&0o111, "%s must be executable", rel)
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
+		require.NoError(t, err)
+		script := string(data)
+		require.True(t, strings.HasPrefix(script, "#!/usr/bin/env bash\n"), "%s shebang", rel)
+		require.Contains(t, script, "set -euo pipefail", "%s strict mode", rel)
+		return script
+	}
+
+	soak := read("scripts/soak-suite.sh")
+	for _, needle := range []string{
+		"--profile", "--json", "quick", "full", "PWNIX_SOAK_FULL",
+		"TestSoak|TestChaos", "-count=1", "-timeout",
+		"./internal/store", "./internal/queue", "./internal/engine",
+		"./internal/ratelimit", "./internal/api", "./internal/backup",
+		"./internal/retention", "./internal/metrics", "./internal/hardening",
+		"COMPOSE_PROJECT_NAME", "gotool",
+	} {
+		require.Contains(t, soak, needle, "soak-suite.sh contract missing %q", needle)
+	}
+	for _, forbidden := range []string{
+		"GOCACHE=/tmp/go-build", "npm ", "npx ",
+	} {
+		require.NotContains(t, soak, forbidden, "soak-suite.sh must remain Docker-only")
+	}
+
+	cert := read("scripts/run-certification.sh")
+	for _, needle := range []string{
+		"--quick", "--full", "--out", "--skip-web-build", "--skip-race", "--with-vuln-scan",
+		"verify-image-pins.sh", "repro-build-check.sh", "--web",
+		"docker compose build rtd rtw", "gofmt -l .", "go vet ./...",
+		"go test ./... -count=1 -timeout 20m",
+		"CGO_ENABLED=1", "-race", "internal/store", "internal/hardening",
+		"npm test", "npm run build", "docker compose build rtd",
+		"soak-suite.sh", "security-scan.sh", "PWNIX_ENABLE_VULN_SCAN=1", "--vuln",
+		"rtbackup", "TestBackup|TestDrill|TestRestore", "pwnix-backup.sh",
+		"PWNIX_CERT_LIVE_LAB", "PWNIX_CERT_LIVE_LAB not set",
+		"lab-apt-validate.sh", "lab-cloud-smoke.sh", "lab-research-smoke.sh", "lab-smoke.sh",
+		"summary.json", "tsconfig.json", "next-env.d.ts", "tsconfig.tsbuildinfo",
+		"web/out", "web/.next",
+		"TestU3", "TestU4", "TestPOC", "TestBenchmark", "TestPlaybookE2E",
+		"TestM6Engine", "TestM7CloudE2E",
+	} {
+		require.Contains(t, cert, needle, "run-certification.sh contract missing %q", needle)
+	}
+	for _, forbidden := range []string{
+		"GOCACHE=/tmp/go-build", "git push", "git commit", "npm audit fix",
+	} {
+		require.NotContains(t, cert, forbidden, "run-certification.sh must not contain %q", forbidden)
+	}
+
+	dockerScript := read("scripts/pwnix-docker.sh")
+	for _, needle := range []string{
+		"certify [args]", "cmd_certify()", `certify) cmd_certify "$@" ;;`,
+		`"$ROOT/scripts/run-certification.sh" "$@"`,
+	} {
+		require.Contains(t, dockerScript, needle, "pwnix-docker.sh contract missing %q", needle)
+	}
 }
 
 func packageVersionFor(t *testing.T, image, pkg string) string {
