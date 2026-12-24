@@ -121,7 +121,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	// graceful shutdown begins instead of blocking http.Server.Shutdown.
 	baseCtx, cancelBase := context.WithCancel(context.Background())
 	defer cancelBase()
-	httpSrv := newHTTPServer(cfg.HTTPAddr, root, baseCtx, cancelBase)
+	httpSrv := newHTTPServer(cfg.HTTPAddr, hostGuard(allowedHosts(cfg.HTTPAddr), root), baseCtx, cancelBase)
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("rtd listening", "addr", cfg.HTTPAddr)
@@ -150,6 +150,50 @@ func newHTTPServer(addr string, handler http.Handler, baseCtx context.Context, c
 		srv.RegisterOnShutdown(cancelBase)
 	}
 	return srv
+}
+
+// allowedHosts builds the set of Host-header hostnames the daemon accepts. It is
+// the DNS-rebinding defense: the daemon binds loopback and serves a full-perm
+// operator token from an unauthenticated bootstrap endpoint, so a browser lured
+// to a malicious page must not be able to reach it under an attacker-owned
+// hostname. Loopback literals are always allowed; the configured bind host is
+// added when it is specific (not a wildcard); PWNIX_ALLOWED_HOSTS (trusted env,
+// comma-separated) extends the set for reverse-proxy / remote deployments.
+func allowedHosts(bindAddr string) map[string]bool {
+	set := map[string]bool{"127.0.0.1": true, "::1": true, "localhost": true}
+	if h, _, err := net.SplitHostPort(bindAddr); err == nil {
+		switch h = strings.ToLower(strings.TrimSpace(h)); h {
+		case "", "0.0.0.0", "::":
+			// wildcard bind: no single expected host; rely on loopback + env.
+		default:
+			set[h] = true
+		}
+	}
+	for _, h := range strings.Split(os.Getenv("PWNIX_ALLOWED_HOSTS"), ",") {
+		if h = strings.ToLower(strings.TrimSpace(h)); h != "" {
+			set[h] = true
+		}
+	}
+	return set
+}
+
+// hostGuard rejects any request whose Host-header hostname is not in allow,
+// before routing. This blocks DNS-rebinding: after a rebind the request still
+// carries the attacker's hostname in Host, which is not allow-listed.
+func hostGuard(allow map[string]bool, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		} else {
+			host = strings.Trim(host, "[]")
+		}
+		if host = strings.ToLower(strings.TrimSpace(host)); host == "" || !allow[host] {
+			http.Error(w, "forbidden: host not allowed", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // buildAPIDeps assembles the API dependencies used by rtd, including the

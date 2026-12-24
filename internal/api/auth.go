@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -312,13 +313,41 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// sameOriginBootstrap permits browser-local token bootstrap only for
-// same-origin requests (or non-browser local callers with no cross-origin
-// headers). Cross-site browser requests always carry Sec-Fetch-Site or a
-// mismatched Origin and are denied before the token is returned.
+// isLoopbackHost reports whether a Host header refers to the local loopback
+// interface. The unauthenticated bootstrap endpoint hands out a full-permission
+// token, so it is served to loopback callers only: a non-loopback Host (such as
+// an attacker hostname surfaced via DNS rebinding) is refused here, independent
+// of the daemon-level host guard.
+func isLoopbackHost(host string) bool {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return false
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	} else {
+		host = strings.Trim(host, "[]")
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+// sameOriginBootstrap gates the unauthenticated token-bootstrap endpoint. The
+// token is full-permission, so bootstrap is loopback-only (a second line of
+// defense behind the daemon host guard). On loopback, a same-origin CSRF check
+// still applies: a browser fetch from the local UI is same-origin, while a
+// cross-site request carries a non-same-origin Sec-Fetch-Site or a mismatched
+// Origin and is denied. Non-browser local callers (CLI) send neither header.
+// Remote deployments must authenticate via the login endpoint instead.
 func sameOriginBootstrap(r *http.Request) bool {
+	if !isLoopbackHost(r.Host) {
+		return false
+	}
 	if site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); site != "" {
-		return site == "same-origin" || site == "none"
+		return site == "same-origin"
 	}
 	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
 		u, err := url.Parse(origin)
