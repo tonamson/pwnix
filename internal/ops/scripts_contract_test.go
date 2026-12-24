@@ -159,6 +159,37 @@ func TestDrillScriptsContract(t *testing.T) {
 	}
 }
 
+func TestRekeyScriptContract(t *testing.T) {
+	rel := "scripts/rt-rotate-keys.sh"
+	root := repoRoot(t)
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode().Perm()&0o111, "%s must be executable", rel)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	script := string(data)
+	require.True(t, strings.HasPrefix(script, "#!/usr/bin/env bash\n"), "%s shebang", rel)
+	require.Contains(t, script, "set -euo pipefail", "%s strict mode", rel)
+	for _, needle := range []string{
+		"--help", "--json", "--master-key", "--dry-run", "--confirm",
+		"--new-key-file", "pwnixops", "rekey", "go build -o",
+	} {
+		require.Contains(t, script, needle, "%s contract missing %q", rel, needle)
+	}
+	// Rotation must not print key material or run the un-compiled CLI (which
+	// would mask exit codes), and must not use --mode (not a rekey flag).
+	for _, forbidden := range []string{
+		"go run ./cmd/pwnixops", "--mode", "cat /data/master.key", "echo \"$NEW_KEY",
+	} {
+		require.NotContains(t, script, forbidden, "%s must not contain %q", rel, forbidden)
+	}
+	if bash, err := exec.LookPath("bash"); err == nil {
+		out, err := exec.Command(bash, "-n", path).CombinedOutput()
+		require.NoError(t, err, "bash -n %s: %s", rel, out)
+	}
+}
+
 func TestComposeReadinessHealthchecksAndLoopbackPorts(t *testing.T) {
 	root := repoRoot(t)
 	raw, err := os.ReadFile(filepath.Join(root, "compose.yaml"))
