@@ -40,6 +40,7 @@ import (
 	"pwnix/internal/logging"
 	"pwnix/internal/metrics"
 	"pwnix/internal/notify"
+	"pwnix/internal/ops"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/playbooks"
 	"pwnix/internal/poc"
@@ -134,7 +135,11 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		return err
 	case <-ctx.Done():
 	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	shutdownTimeout := cfg.HTTPShutdownTimeout
+	if shutdownTimeout <= 0 {
+		shutdownTimeout = config.DefaultHTTPShutdownTimeout
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
 	return httpSrv.Shutdown(shutdownCtx)
 }
@@ -438,9 +443,18 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		DatasetDir:   datasetDir,
 		Now:          time.Now,
 	}
+	dbPath := cfg.DBPath
+	if strings.TrimSpace(dbPath) == "" && strings.TrimSpace(cfg.DataDir) != "" {
+		dbPath = filepath.Join(cfg.DataDir, "rt.db")
+	}
+	masterKeyPath := cfg.MasterKeyPath
+	if strings.TrimSpace(masterKeyPath) == "" && strings.TrimSpace(cfg.DataDir) != "" {
+		masterKeyPath = filepath.Join(cfg.DataDir, "master.key")
+	}
 	return api.Deps{
 		Store:              st,
 		Sealer:             sealer,
+		Readiness:          &ops.ReadinessDeps{DBPath: dbPath, DataDir: cfg.DataDir, MasterKeyPath: masterKeyPath},
 		Auth:               api.NewAuth(token),
 		Tester:             providers.NewRegistry(),
 		IntelTester:        api.NewIntelConnectivityTester(nil),

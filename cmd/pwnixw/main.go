@@ -27,6 +27,7 @@ import (
 	"pwnix/internal/artifacts"
 	"pwnix/internal/attack"
 	"pwnix/internal/attackkb"
+	"pwnix/internal/buildinfo"
 	"pwnix/internal/campaign"
 	cloudpkg "pwnix/internal/cloud"
 	"pwnix/internal/cloudbroker"
@@ -57,6 +58,7 @@ import (
 	"pwnix/internal/logging"
 	"pwnix/internal/notify"
 	"pwnix/internal/oast"
+	"pwnix/internal/ops"
 	"pwnix/internal/phase3tools"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/playbooks"
@@ -878,6 +880,20 @@ func run() error {
 	// and retry waits observe cancellation; the loop exits and releases the
 	// lease path cleanly. No separate notifier goroutine is started.
 	loop := engine.NewWorkerLoop(eng, logger)
+	loopStarted := make(chan struct{})
+	var loopStartOnce sync.Once
+	loop.OnStart = func() {
+		loopStartOnce.Do(func() { close(loopStarted) })
+	}
+	heartbeat := ops.NewWorkerHeartbeat(cfg.ReadyPath, cfg.WorkerID, buildinfo.Current().Version)
+	heartbeatCtx, cancelHeartbeat := context.WithCancel(ctx)
+	heartbeatDone := make(chan struct{})
+	go func() {
+		defer close(heartbeatDone)
+		if err := heartbeat.Run(heartbeatCtx, loopStarted); err != nil && ctx.Err() == nil {
+			logger.Warn("worker readiness heartbeat stopped", "error", err)
+		}
+	}()
 	loopErr := make(chan error, 1)
 	go func() {
 		loopErr <- loop.Run(ctx)
@@ -895,6 +911,10 @@ func run() error {
 	if !received {
 		runErr = <-loopErr
 	}
+	// Stop heartbeating as soon as the worker loop has stopped and wait for
+	// the final atomic removal so a stale ready file is never left behind.
+	cancelHeartbeat()
+	<-heartbeatDone
 	cancelSched()
 	<-schedDone
 	<-curatorSchedDone

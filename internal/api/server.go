@@ -24,6 +24,7 @@ import (
 	"pwnix/internal/metrics"
 	"pwnix/internal/notify"
 	"pwnix/internal/oast"
+	"pwnix/internal/ops"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/playbooks"
 	"pwnix/internal/poc"
@@ -175,6 +176,11 @@ type Deps struct {
 	// Metrics backs the U6 read-only operational health snapshot route. Nil
 	// fails GET /api/v1/metrics/operational closed with 503.
 	Metrics *metrics.Service
+	// Readiness configures the public GET /api/v1/readyz dependency/schema
+	// probe. Ready, when set, takes precedence and is primarily for tests or
+	// alternate wiring.
+	Readiness *ops.ReadinessDeps
+	Ready     ReadyProvider
 }
 
 type Server struct {
@@ -214,6 +220,8 @@ func New(deps Deps) *Server {
 	s := &Server{deps: deps, oast: oast.NewService(deps.Store, deps.Sealer)}
 	r := chi.NewRouter()
 	r.Get("/api/v1/health", s.handleHealth)
+	r.Get("/api/v1/readyz", s.handleReadyz)
+	r.Get("/api/v1/version", s.handleVersion)
 	r.Post("/api/v1/auth/bootstrap", deps.Auth.BootstrapToken)
 	r.Post("/api/v1/auth/login", deps.Auth.Login)
 	r.Group(func(pr chi.Router) {

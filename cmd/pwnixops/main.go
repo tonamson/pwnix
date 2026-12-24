@@ -1,0 +1,220 @@
+// Command pwnixops is the production-operations operator CLI. Task 2 wires
+// the minimal config-check dispatch; later production-hardening tasks add
+// preflight, migration, drill, rekey, observability, capacity and integrity
+// subcommands.
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"regexp"
+	"strings"
+
+	"pwnix/internal/config"
+	"pwnix/internal/ops"
+)
+
+const (
+	exitOK          = 0
+	exitConfigError = 2
+	exitEnvironment = 3
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func usage(w io.Writer) {
+	fmt.Fprintln(w, `Pwnix production operations CLI
+
+Usage: pwnixops <command> [flags]
+
+Commands:
+  config-check --mode local|production [--json]
+      Validate configuration and local path safety without starting services.
+      Exit codes: 0 valid, 2 invalid configuration/usage, 3 environment/path failure.
+
+Options:
+  -h, --help    Show this help`)
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		usage(stderr)
+		return exitConfigError
+	}
+	switch args[0] {
+	case "-h", "--help", "help":
+		usage(stdout)
+		return exitOK
+	case "config-check":
+		return runConfigCheck(args[1:], stdout, stderr)
+	default:
+		fmt.Fprintf(stderr, "pwnixops: unknown command %q\n", args[0])
+		usage(stderr)
+		return exitConfigError
+	}
+}
+
+func runConfigCheck(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("config-check", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	modeRaw := fs.String("mode", "", "deployment mode (local|production)")
+	jsonOut := fs.Bool("json", false, "emit sanitized JSON")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			usage(stdout)
+			return exitOK
+		}
+		return writeConfigCheck(stdout, stderr, *jsonOut, ops.ConfigCheckResult{
+			OK:     false,
+			Checks: []ops.ConfigCheckItem{{Name: "usage", OK: false, Code: "invalid_arguments", Message: "invalid config-check arguments"}},
+		}, exitConfigError)
+	}
+	if fs.NArg() != 0 {
+		return writeConfigCheck(stdout, stderr, *jsonOut, ops.ConfigCheckResult{
+			OK:     false,
+			Checks: []ops.ConfigCheckItem{{Name: "usage", OK: false, Code: "invalid_arguments", Message: "unexpected positional arguments"}},
+		}, exitConfigError)
+	}
+	mode := strings.ToLower(strings.TrimSpace(*modeRaw))
+	if mode != "" && mode != string(config.DeploymentLocal) && mode != string(config.DeploymentProduction) {
+		return writeConfigCheck(stdout, stderr, *jsonOut, ops.ConfigCheckResult{
+			OK:     false,
+			Mode:   mode,
+			Checks: []ops.ConfigCheckItem{{Name: "config", OK: false, Code: "invalid_mode", Message: "deployment mode must be local or production"}},
+		}, exitConfigError)
+	}
+
+	cfg, err := loadConfigForMode(mode)
+	if err != nil {
+		var pathErr *config.ProductionPathError
+		if errors.As(err, &pathErr) {
+			return writeConfigCheck(stdout, stderr, *jsonOut, ops.ConfigCheckResult{
+				OK:   false,
+				Mode: modeOrDefault(mode),
+				Checks: []ops.ConfigCheckItem{{
+					Name: pathErr.Check, OK: false, Code: "environment_invalid", Message: pathErr.Message,
+				}},
+			}, exitEnvironment)
+		}
+		return writeConfigCheck(stdout, stderr, *jsonOut, ops.ConfigCheckResult{
+			OK:     false,
+			Mode:   modeOrDefault(mode),
+			Checks: []ops.ConfigCheckItem{{Name: "config", OK: false, Code: "config_invalid", Message: safeConfigError(err)}},
+		}, exitConfigError)
+	}
+	if mode == "" {
+		mode = string(cfg.DeploymentMode)
+		if mode == "" {
+			mode = string(config.DeploymentLocal)
+		}
+	}
+	cfg.DeploymentMode = config.DeploymentMode(mode)
+	if err := cfg.ValidateProduction(); err != nil {
+		var pathErr *config.ProductionPathError
+		if errors.As(err, &pathErr) {
+			return writeConfigCheck(stdout, stderr, *jsonOut, ops.ConfigCheckResult{
+				OK:   false,
+				Mode: mode,
+				Checks: []ops.ConfigCheckItem{{
+					Name: pathErr.Check, OK: false, Code: "environment_invalid", Message: pathErr.Message,
+				}},
+			}, exitEnvironment)
+		}
+		return writeConfigCheck(stdout, stderr, *jsonOut, ops.ConfigCheckResult{
+			OK:     false,
+			Mode:   mode,
+			Checks: []ops.ConfigCheckItem{{Name: "config", OK: false, Code: "config_invalid", Message: err.Error()}},
+		}, exitConfigError)
+	}
+
+	result := ops.CheckConfigEnvironmentWithOptions(cfg, ops.ConfigCheckOptions{
+		ReadOnlyProbe: os.Getenv("PWNIX_OPS_CONFIG_CHECK_RO") == "1",
+	})
+	result.Mode = mode
+	checks := make([]ops.ConfigCheckItem, 0, len(result.Checks)+1)
+	checks = append(checks, ops.ConfigCheckItem{Name: "config", OK: true})
+	checks = append(checks, result.Checks...)
+	result.Checks = checks
+	if !result.OK {
+		return writeConfigCheck(stdout, stderr, *jsonOut, result, exitEnvironment)
+	}
+	return writeConfigCheck(stdout, stderr, *jsonOut, result, exitOK)
+}
+
+func modeOrDefault(mode string) string {
+	if mode == "" {
+		return string(config.DeploymentLocal)
+	}
+	return mode
+}
+
+// loadConfigForMode applies an explicit --mode flag before config.Load so an
+// operator can validate/check a mode that differs from PWNIX_DEPLOYMENT_MODE
+// in the ambient environment (for example --mode local with a production env).
+func loadConfigForMode(mode string) (config.Config, error) {
+	if mode == "" {
+		return config.Load()
+	}
+	prev, hadPrev := os.LookupEnv("PWNIX_DEPLOYMENT_MODE")
+	if err := os.Setenv("PWNIX_DEPLOYMENT_MODE", mode); err != nil {
+		return config.Config{}, fmt.Errorf("set PWNIX_DEPLOYMENT_MODE: %w", err)
+	}
+	defer func() {
+		if hadPrev {
+			_ = os.Setenv("PWNIX_DEPLOYMENT_MODE", prev)
+		} else {
+			_ = os.Unsetenv("PWNIX_DEPLOYMENT_MODE")
+		}
+	}()
+	return config.Load()
+}
+
+var envKeyPattern = regexp.MustCompile(`PWNIX_[A-Z0-9_]+`)
+
+// safeConfigError extracts only an environment variable name from a config
+// load error. Values, paths and raw error chains are never echoed.
+func safeConfigError(err error) string {
+	if err == nil {
+		return "configuration is invalid"
+	}
+	msg := err.Error()
+	if len(msg) <= 256 && !strings.ContainsAny(msg, "/\\\r\n\t") && !strings.Contains(msg, "secret") {
+		return msg
+	}
+	if key := envKeyPattern.FindString(msg); key != "" {
+		return "invalid " + key
+	}
+	return "configuration is invalid"
+}
+
+func writeConfigCheck(stdout, stderr io.Writer, jsonOut bool, result ops.ConfigCheckResult, exitCode int) int {
+	if jsonOut {
+		enc := json.NewEncoder(stdout)
+		enc.SetEscapeHTML(false)
+		_ = enc.Encode(result)
+		return exitCode
+	}
+	status := "ok"
+	if !result.OK {
+		status = "failed"
+	}
+	fmt.Fprintf(stdout, "config-check: %s (mode=%s)\n", status, result.Mode)
+	for _, check := range result.Checks {
+		line := fmt.Sprintf("  [%s] %s", map[bool]string{true: "ok", false: "fail"}[check.OK], check.Name)
+		if check.Code != "" {
+			line += " (" + check.Code + ")"
+		}
+		if check.Message != "" {
+			line += ": " + check.Message
+		}
+		fmt.Fprintln(stdout, line)
+	}
+	_ = stderr
+	return exitCode
+}

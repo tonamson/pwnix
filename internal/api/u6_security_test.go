@@ -508,6 +508,8 @@ GET /api/v1/artifacts/{id}/content
 
 var u6SecurityPublicRoutes = map[string]bool{
 	"GET /api/v1/health":          true,
+	"GET /api/v1/readyz":          true,
+	"GET /api/v1/version":         true,
 	"POST /api/v1/auth/bootstrap": true,
 	"POST /api/v1/auth/login":     true,
 }
@@ -695,11 +697,23 @@ func TestU6SecurityAuthzMatrixAllRoutes(t *testing.T) {
 		}
 	}
 
-	// Anonymous health/metrics must not leak tokens/secrets.
+	// Anonymous health/readiness/version/metrics must not leak tokens/secrets.
 	resp, data := doJSON(t, http.MethodGet, env.ts.URL+"/api/v1/health", "", nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 	require.JSONEq(t, `{"status":"ok"}`, string(data))
 	u6AssertNoSentinels(t, "anonymous health", data, forbidden...)
+	resp, data = doJSON(t, http.MethodGet, env.ts.URL+"/api/v1/readyz", "", nil)
+	require.Contains(t, []int{http.StatusOK, http.StatusServiceUnavailable}, resp.StatusCode, string(data))
+	u6AssertNoSentinels(t, "anonymous readyz", data, forbidden...)
+	for _, bad := range []string{"sqlite", "SELECT", "goose_db_version", "rt.db"} {
+		require.NotContains(t, string(data), bad, "anonymous readyz leaked internals")
+	}
+	resp, data = doJSON(t, http.MethodGet, env.ts.URL+"/api/v1/version", "", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	var versionBody map[string]any
+	require.NoError(t, json.Unmarshal(data, &versionBody))
+	require.Len(t, versionBody, 3)
+	u6AssertNoSentinels(t, "anonymous version", data, forbidden...)
 	resp, data = doJSON(t, http.MethodGet, env.ts.URL+"/api/v1/metrics/operational", "", nil)
 	require.Equal(t, http.StatusUnauthorized, resp.StatusCode, string(data))
 	require.Equal(t, "application/json", resp.Header.Get("Content-Type"))

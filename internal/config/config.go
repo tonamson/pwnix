@@ -71,6 +71,25 @@ type Config struct {
 	// lab-cloud profile before insecure/private/metadata cloud endpoints are
 	// accepted. Override with PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS (default false).
 	AllowInsecureLabEndpoints bool
+	// DeploymentMode selects local (default) or production safety validation.
+	// Override with PWNIX_DEPLOYMENT_MODE (local|production).
+	DeploymentMode DeploymentMode
+	// SingleOperatorAck is the explicit production single-operator boundary
+	// acknowledgement. Override with PWNIX_SINGLE_OPERATOR_ACK (default false).
+	SingleOperatorAck bool
+	// TLSTerminated acknowledges an authenticating TLS reverse proxy in front
+	// of a non-loopback production HTTP address. Override with
+	// PWNIX_TLS_TERMINATED (default false).
+	TLSTerminated bool
+	// ReadyPath is the rtw worker heartbeat/readiness file path. Override with
+	// PWNIX_READY_PATH (default <DataDir>/rtw.ready).
+	ReadyPath string
+	// ShutdownTimeout bounds rtw graceful job drain. Override with
+	// PWNIX_SHUTDOWN_TIMEOUT (default 45s).
+	ShutdownTimeout time.Duration
+	// HTTPShutdownTimeout bounds rtd HTTP graceful shutdown. Override with
+	// PWNIX_HTTP_SHUTDOWN_TIMEOUT (default 10s).
+	HTTPShutdownTimeout time.Duration
 	// LabReconcileInterval controls periodic Phase 3 lab service TTL cleanup
 	// and orphan reconcile. Override with PWNIX_LAB_RECONCILE_SECONDS (default
 	// 60; zero disables periodic scheduling).
@@ -438,6 +457,39 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	deploymentMode, err := parseDeploymentMode(envx.Getenv("PWNIX_DEPLOYMENT_MODE"))
+	if err != nil {
+		return Config{}, err
+	}
+	singleOperatorAck, err := envBool("PWNIX_SINGLE_OPERATOR_ACK", false)
+	if err != nil {
+		return Config{}, err
+	}
+	tlsTerminated, err := envBool("PWNIX_TLS_TERMINATED", false)
+	if err != nil {
+		return Config{}, err
+	}
+	readyPath := strings.TrimSpace(envx.Getenv("PWNIX_READY_PATH"))
+	if readyPath == "" {
+		readyPath = filepath.Join(abs, "rtw.ready")
+	} else {
+		if strings.IndexFunc(readyPath, func(r rune) bool { return r < 0x20 || r == 0x7f }) >= 0 {
+			return Config{}, fmt.Errorf("PWNIX_READY_PATH must not contain control characters")
+		}
+		readyPath, err = filepath.Abs(readyPath)
+		if err != nil {
+			return Config{}, fmt.Errorf("PWNIX_READY_PATH must be a valid path")
+		}
+		readyPath = filepath.Clean(readyPath)
+	}
+	shutdownTimeout, err := envPositiveDuration("PWNIX_SHUTDOWN_TIMEOUT", DefaultShutdownTimeout)
+	if err != nil {
+		return Config{}, err
+	}
+	httpShutdownTimeout, err := envPositiveDuration("PWNIX_HTTP_SHUTDOWN_TIMEOUT", DefaultHTTPShutdownTimeout)
+	if err != nil {
+		return Config{}, err
+	}
 	labReconcile, err := envSeconds("PWNIX_LAB_RECONCILE_SECONDS", 60*time.Second)
 	if err != nil {
 		return Config{}, err
@@ -760,13 +812,19 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("PWNIX_ARGVGATE_ENABLED_RULES: %w", err)
 	}
-	return Config{
+	cfg := Config{
 		DataDir:                     abs,
 		DBPath:                      filepath.Join(abs, "rt.db"),
 		MasterKeyPath:               filepath.Join(abs, "master.key"),
 		AuthTokenPath:               filepath.Join(abs, "auth.token"),
 		HTTPAddr:                    envOr("PWNIX_HTTP_ADDR", "127.0.0.1:8787"),
 		LogLevel:                    envOr("PWNIX_LOG_LEVEL", "info"),
+		DeploymentMode:              deploymentMode,
+		SingleOperatorAck:           singleOperatorAck,
+		TLSTerminated:               tlsTerminated,
+		ReadyPath:                   readyPath,
+		ShutdownTimeout:             shutdownTimeout,
+		HTTPShutdownTimeout:         httpShutdownTimeout,
 		WorkerID:                    envOr("PWNIX_WORKER_ID", defaultWorkerID()),
 		DockerHost:                  envOr("PWNIX_DOCKER_HOST", "tcp://dind:2375"),
 		AssetsDir:                   envOr("PWNIX_ASSETS_DIR", "/opt/pwnix-assets"),
@@ -846,7 +904,11 @@ func Load() (Config, error) {
 		OASTPollInterval:            oastPollInterval,
 		OASTTTL:                     oastTTL,
 		ArgvGateEnabledRules:        argvGateEnabledRules,
-	}, nil
+	}
+	if err := cfg.ValidateProduction(); err != nil {
+		return Config{}, err
+	}
+	return cfg, nil
 }
 
 // parsePublicBaseURL validates the optional PWNIX_PUBLIC_BASE_URL. It accepts
