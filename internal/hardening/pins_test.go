@@ -1229,3 +1229,26 @@ func packageVersionFor(t *testing.T, image, pkg string) string {
 	t.Fatalf("missing package pin %s in %s", pkg, image)
 	return ""
 }
+
+func TestReconImagesInPinManifest(t *testing.T) {
+	required := map[string]string{
+		"pwnix-tools-web:local":     "docker/recon-web.Dockerfile",
+		"pwnix-tools-web-gpl:local": "docker/recon-web-gpl.Dockerfile",
+		"pwnix-tools-pcap:local":    "docker/recon-pcap.Dockerfile",
+	}
+	found := map[string]CanonicalImage{}
+	for _, c := range DefaultPinManifest.Canonical {
+		found[c.ImageRef] = c
+	}
+	for ref, df := range required {
+		c, ok := found[ref]
+		require.True(t, ok, "canonical image %s missing from pin manifest", ref)
+		require.Equal(t, df, c.Dockerfile)
+		require.Equal(t, "verified", c.BuildStatus)
+		require.NotEmpty(t, c.BuildSource)
+		require.NotEmpty(t, c.VerifiedAt)
+		require.NotEmpty(t, c.EmbeddedConst)
+		require.Equal(t, "TestReconImagesEmbeddedSyncAndPins", c.CapabilityTest)
+		require.Contains(t, DefaultPinManifest.Dockerfiles, df)
+	}
+}

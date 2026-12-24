@@ -208,6 +208,9 @@ func buildDefaultPinManifest() PinManifest {
 			"docker/pwnixw.Dockerfile",
 			"docker/qemu-runner.Dockerfile",
 			"docker/rea-tools.Dockerfile",
+			"docker/recon-pcap.Dockerfile",
+			"docker/recon-web-gpl.Dockerfile",
+			"docker/recon-web.Dockerfile",
 			"docker/web-e2e.Dockerfile",
 			"docker/web2-tools.Dockerfile",
 		},
@@ -283,6 +286,11 @@ func buildDefaultPinManifest() PinManifest {
 
 		dfConst("web2ToolsDockerfile", "internal/sandbox/web2tools.go", "docker/web2-tools.Dockerfile", []string{alpine}),
 		baseConst("web2ToolsBaseImageRef", "internal/sandbox/web2tools.go", alpine),
+
+		dfConst("reconWebDockerfile", "internal/sandbox/reconweb.go", "docker/recon-web.Dockerfile", []string{alpine}),
+		dfConst("reconWebGPLDockerfile", "internal/sandbox/reconweb.go", "docker/recon-web-gpl.Dockerfile", []string{alpine}),
+		dfConst("reconPCAPDockerfile", "internal/sandbox/reconweb.go", "docker/recon-pcap.Dockerfile", []string{alpine}),
+		baseConst("reconToolsBaseImageRef", "internal/sandbox/reconweb.go", alpine),
 	}
 
 	// Documented package pinning limitations for embedded/checksum-locked
@@ -333,6 +341,16 @@ func buildDefaultPinManifest() PinManifest {
 	addCanonical("pwnix-intel-tools:local", "docker/intel-tools.Dockerfile", "intelToolsDockerfile", "TestIntelToolsDockerfileMatchesRepoFile", "embedded intelToolsDockerfile; docker/intel-tools.Dockerfile; docs/guides/cve-research.md", task1BuildSkipReason)
 	addCanonical("pwnix-tools-apt:local", "docker/apt-tools.Dockerfile", "aptToolsDockerfile", "TestAPTToolImageEmbeddedSyncAndSpec", "embedded aptToolsDockerfile; docker/apt-tools.Dockerfile; docs/guides/tool-packs.md", task1BuildSkipReason)
 	addCanonical("pwnix-tools-web2:local", "docker/web2-tools.Dockerfile", "web2ToolsDockerfile", "TestWeb2ToolImageDockerfileSyncAndPins", "embedded web2ToolsDockerfile; docker/web2-tools.Dockerfile; docs/guides/tool-packs.md", task1BuildSkipReason)
+	addReconVerified := func(imageRef, dockerfile, embedded, source string) {
+		m.Canonical = append(m.Canonical, CanonicalImage{
+			ImageRef: imageRef, Dockerfile: dockerfile, EmbeddedConst: embedded,
+			CapabilityTest: "TestReconImagesEmbeddedSyncAndPins", VerifiedAt: "2026-12-25",
+			BuildStatus: "verified", BuildSource: source,
+		})
+	}
+	addReconVerified("pwnix-tools-web:local", "docker/recon-web.Dockerfile", "reconWebDockerfile", "M8 Task 2 host Docker build+smoke verified 2026-12-25 (7 binaries subfinder 2.17.0/dnsx 1.3.1/httpx 1.13.1/katana 1.9.0/gau 2.2.4/ffuf 2.3.0/nuclei 3.11.1, dig 9.20.30, curated 6084 nuclei templates, checksums.sha256); embedded reconWebDockerfile; docker/recon-web.Dockerfile")
+	addReconVerified("pwnix-tools-web-gpl:local", "docker/recon-web-gpl.Dockerfile", "reconWebGPLDockerfile", "M8 Task 2 host Docker build+smoke verified 2026-12-25 (sqlmap 1.10 --version, python3 3.12.16); embedded reconWebGPLDockerfile; docker/recon-web-gpl.Dockerfile")
+	addReconVerified("pwnix-tools-pcap:local", "docker/recon-pcap.Dockerfile", "reconPCAPDockerfile", "M8 Task 2 host Docker build+smoke verified 2026-12-25 (tshark 4.4.7 from pinned Alpine 3.22 tshark=4.4.7-r0); embedded reconPCAPDockerfile; docker/recon-pcap.Dockerfile")
 	addCanonical("pwnix-oast:local", "docker/oast.Dockerfile", "oastDockerfile", "TestOASTImageDockerfileSyncAndPins", "embedded oastDockerfile; docker/oast.Dockerfile; docs/guides/tool-packs.md", task1BuildSkipReason)
 	addCanonical("pwnix-data:local", "docker/data-pack.Dockerfile", "dataPackDockerfile", "TestDataPackImageEmbeddedSyncAndPins", "embedded dataPackDockerfile; docker/data-pack.Dockerfile; docs/guides/tool-packs.md", task1BuildSkipReason)
 	addCanonical("pwnix-cloud-tools:local", "docker/cloud-tools.Dockerfile", "cloudToolsDockerfile", "TestCloudToolsDockerfileSyncAndPins", "embedded cloudToolsDockerfile; docker/cloud-tools.Dockerfile; docs/guides/cloud-pack.md", task1BuildSkipReason)
