@@ -52,7 +52,7 @@ Dành cho người săn và chứng minh lỗ hổng:
             │                        → egress qua rtguard (scope + rate limit theo domain)
             │                        → parse output untrusted → bằng chứng / graph
             ▼
-   graph realtime · timeline SSE · pause / resume / kill switch · thống kê token/chi phí
+   graph run tương tác (pan/zoom/minimap) · timeline SSE · pause / resume / kill switch · thống kê token/chi phí
 ```
 
 1. **Chat.** Operator nhắn **Supervisor**; nó validate engagement đang hoạt động, target trong scope, authorization còn hiệu lực — nếu không thì từ chối. Hợp lệ → tạo run.
@@ -69,7 +69,7 @@ Dành cho người săn và chứng minh lỗ hổng:
 
 | Mảng | Làm gì |
 |------|--------|
-| **Điều phối agent** | Supervisor chat → Planner DAG → worker theo role → Reporter, qua provider gateway (Anthropic Messages · OpenAI Responses/Codex · OpenAI Chat); graph realtime, pause/resume, crash recovery, kill switch, thống kê token &amp; chi phí theo model/agent/run |
+| **Điều phối agent** | Supervisor chat → Planner DAG → worker theo role → Reporter, qua provider gateway (Anthropic Messages · OpenAI Responses/Codex · OpenAI Chat); graph run tương tác (pan/zoom/minimap), pause/resume, crash recovery, kill switch, thống kê token &amp; chi phí theo model/agent/run |
 | **Recon &amp; CVE intel** | Fingerprint công nghệ → tra CVE (`tech_to_cve`, `cve_search`, `cve_fresh`, `cve_enrich`, advisory search), web research có kiểm soát, scanner CLI (`vulnx`, `cve-bin-tool`, `trivy`, `osv-scanner`) |
 | **Knowledge base CVE** | Agent **Curator** nền ingest CVE mới có writeup/PoC vào KB SQLite FTS5 local; agent tra offline trước (`kb_search`, `kb_get`, `kb_tech_lookup`, `kb_recent`, `kb_related`, `kb_poc_get`) |
 | **Khai thác &amp; lab** | APT pack &amp; playbook · C2 / emulation / pivot / cloud · Phase 3 (Windows-native) · lab OWASP Top 10 · platform lab (mobile / desktop / game / IAP / XenForo) — target chạy chỉ loopback |
