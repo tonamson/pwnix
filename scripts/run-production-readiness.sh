@@ -45,7 +45,7 @@ DATE="$(date -u +%F)"
 OUTDIR="$ROOT/.superpowers/validation/production-readiness/$DATE"
 mkdir -p "$OUTDIR"
 
-GOTOOL_IMAGE="${PWNIX_GOTOOL_IMAGE:-rt-research-wt-u6-t6-gotool:latest}"
+GOTOOL_IMAGE="${PWNIX_GOTOOL_IMAGE:-}"
 OPS_PROJECT="${PWNIX_OPS_COMPOSE_PROJECT:-pwnix}"
 MOD_VOL="${PWNIX_GOTOOL_MOD_VOLUME:-rt-research-go-mod}"
 BUILD_VOL="${PWNIX_GOTOOL_BUILD_VOLUME:-rt-research-go-build}"
@@ -64,9 +64,14 @@ record() { # name status detail
 }
 
 gotool() { # runs a command in the gotool container with persistent caches
-  docker run --rm --network none -v "$ROOT:/src" -w /src -e CGO_ENABLED=0 \
-    -v "${MOD_VOL}:/go/pkg/mod" -v "${BUILD_VOL}:/root/.cache/go-build" \
-    "$GOTOOL_IMAGE" bash -c "$1"
+  if [ -n "$GOTOOL_IMAGE" ]; then
+    docker run --rm --network none -v "$ROOT:/src" -w /src -e CGO_ENABLED=0 \
+      -v "${MOD_VOL}:/go/pkg/mod" -v "${BUILD_VOL}:/root/.cache/go-build" \
+      "$GOTOOL_IMAGE" bash -c "$1"
+  else
+    docker compose -p "$OPS_PROJECT" --profile dev run --rm --no-deps -T \
+      -e CGO_ENABLED=0 gotool bash -c "$1"
+  fi
 }
 
 # 1. Go build/vet/gofmt + full suite.
