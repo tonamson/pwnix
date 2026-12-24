@@ -384,9 +384,24 @@ type ConfigCheckResult struct {
 	Checks []ConfigCheckItem `json:"checks"`
 }
 
+// ConfigCheckOptions controls optional config-check path probing behavior.
+type ConfigCheckOptions struct {
+	// ReadOnlyProbe skips creating temporary probe files. It is used when the
+	// host data directory is bind-mounted read-only into the gotool check
+	// container so permission bits and existing secret files are still
+	// inspected without mutating the host path.
+	ReadOnlyProbe bool
+}
+
 // CheckConfigEnvironment validates local path safety/writability without
 // reading secret contents into output. It returns sanitized checks only.
 func CheckConfigEnvironment(cfg config.Config) ConfigCheckResult {
+	return CheckConfigEnvironmentWithOptions(cfg, ConfigCheckOptions{})
+}
+
+// CheckConfigEnvironmentWithOptions validates local path safety/writability
+// using the given options.
+func CheckConfigEnvironmentWithOptions(cfg config.Config, opts ConfigCheckOptions) ConfigCheckResult {
 	mode := cfg.DeploymentMode
 	if mode == "" {
 		mode = config.DeploymentLocal
@@ -402,16 +417,16 @@ func CheckConfigEnvironment(cfg config.Config) ConfigCheckResult {
 		result.Checks = append(result.Checks, item)
 	}
 
-	add("data_dir", checkWritablePath("", cfg.DataDir, true), "data_dir_unwritable", "data directory is not writable")
-	add("master_key_path", checkConfigSecretPath(cfg.MasterKeyPath, true), "key_unreadable", "master key path is not safe/readable")
-	add("auth_token_path", checkConfigSecretPath(cfg.AuthTokenPath, false), "token_unreadable", "auth token path is not safe/readable")
-	add("db_path", checkConfigPathEntry(cfg.DBPath, false, "db_unavailable"), "db_unavailable", "database path is not safe")
-	add("log_dir", checkWritablePath("", cfg.LogDir, true), "log_dir_unwritable", "log directory is not writable")
-	add("ready_path", checkWritablePath(cfg.ReadyPath, filepath.Dir(cfg.ReadyPath), false), "ready_path_unwritable", "worker ready path is not writable")
+	add("data_dir", checkWritablePath("", cfg.DataDir, true, opts), "data_dir_unwritable", "data directory is not writable")
+	add("master_key_path", checkConfigSecretPath(cfg.MasterKeyPath, true, opts), "key_unreadable", "master key path is not safe/readable")
+	add("auth_token_path", checkConfigSecretPath(cfg.AuthTokenPath, false, opts), "token_unreadable", "auth token path is not safe/readable")
+	add("db_path", checkConfigPathEntry(cfg.DBPath, false, "db_unavailable", opts), "db_unavailable", "database path is not safe")
+	add("log_dir", checkWritablePath("", cfg.LogDir, true, opts), "log_dir_unwritable", "log directory is not writable")
+	add("ready_path", checkWritablePath(cfg.ReadyPath, filepath.Dir(cfg.ReadyPath), false, opts), "ready_path_unwritable", "worker ready path is not writable")
 	return result
 }
 
-func checkWritablePath(path, fallbackDir string, wantDir bool) error {
+func checkWritablePath(path, fallbackDir string, wantDir bool, opts ConfigCheckOptions) error {
 	target := strings.TrimSpace(path)
 	if target == "" {
 		target = strings.TrimSpace(fallbackDir)
@@ -433,7 +448,7 @@ func checkWritablePath(path, fallbackDir string, wantDir bool) error {
 		if !wantDir {
 			probeDir = filepath.Dir(target)
 		}
-		return probeWritableDir(probeDir)
+		return probeWritableDir(probeDir, opts)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -449,7 +464,7 @@ func checkWritablePath(path, fallbackDir string, wantDir bool) error {
 			if info.Mode().Perm()&0o222 == 0 {
 				return errors.New("parent directory is not writable")
 			}
-			return probeWritableDir(dir)
+			return probeWritableDir(dir, opts)
 		}
 		if !errors.Is(err, os.ErrNotExist) {
 			return err
@@ -462,7 +477,7 @@ func checkWritablePath(path, fallbackDir string, wantDir bool) error {
 	}
 }
 
-func probeWritableDir(dir string) error {
+func probeWritableDir(dir string, opts ConfigCheckOptions) error {
 	info, err := os.Lstat(dir)
 	if err != nil {
 		return err
@@ -472,6 +487,9 @@ func probeWritableDir(dir string) error {
 	}
 	if info.Mode().Perm()&0o222 == 0 {
 		return errors.New("directory is not writable")
+	}
+	if opts.ReadOnlyProbe {
+		return nil
 	}
 	f, err := os.CreateTemp(dir, ".pwnix-config-check-*")
 	if err != nil {
@@ -483,14 +501,14 @@ func probeWritableDir(dir string) error {
 	return nil
 }
 
-func checkConfigPathEntry(pathValue string, wantDir bool, _ string) error {
+func checkConfigPathEntry(pathValue string, wantDir bool, _ string, opts ConfigCheckOptions) error {
 	pathValue = strings.TrimSpace(pathValue)
 	if pathValue == "" {
 		return errors.New("path is not configured")
 	}
 	info, err := os.Lstat(pathValue)
 	if errors.Is(err, os.ErrNotExist) {
-		return checkWritablePath("", filepath.Dir(pathValue), true)
+		return checkWritablePath("", filepath.Dir(pathValue), true, opts)
 	}
 	if err != nil {
 		return err
@@ -507,14 +525,14 @@ func checkConfigPathEntry(pathValue string, wantDir bool, _ string) error {
 	return nil
 }
 
-func checkConfigSecretPath(pathValue string, isMasterKey bool) error {
+func checkConfigSecretPath(pathValue string, isMasterKey bool, opts ConfigCheckOptions) error {
 	pathValue = strings.TrimSpace(pathValue)
 	if pathValue == "" {
 		return errors.New("path is not configured")
 	}
 	info, err := os.Lstat(pathValue)
 	if errors.Is(err, os.ErrNotExist) {
-		return checkWritablePath("", filepath.Dir(pathValue), true)
+		return checkWritablePath("", filepath.Dir(pathValue), true, opts)
 	}
 	if err != nil {
 		return err

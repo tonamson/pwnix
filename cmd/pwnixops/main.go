@@ -90,7 +90,7 @@ func runConfigCheck(args []string, stdout, stderr io.Writer) int {
 		}, exitConfigError)
 	}
 
-	cfg, err := config.Load()
+	cfg, err := loadConfigForMode(mode)
 	if err != nil {
 		var pathErr *config.ProductionPathError
 		if errors.As(err, &pathErr) {
@@ -133,7 +133,9 @@ func runConfigCheck(args []string, stdout, stderr io.Writer) int {
 		}, exitConfigError)
 	}
 
-	result := ops.CheckConfigEnvironment(cfg)
+	result := ops.CheckConfigEnvironmentWithOptions(cfg, ops.ConfigCheckOptions{
+		ReadOnlyProbe: os.Getenv("PWNIX_OPS_CONFIG_CHECK_RO") == "1",
+	})
 	result.Mode = mode
 	checks := make([]ops.ConfigCheckItem, 0, len(result.Checks)+1)
 	checks = append(checks, ops.ConfigCheckItem{Name: "config", OK: true})
@@ -150,6 +152,27 @@ func modeOrDefault(mode string) string {
 		return string(config.DeploymentLocal)
 	}
 	return mode
+}
+
+// loadConfigForMode applies an explicit --mode flag before config.Load so an
+// operator can validate/check a mode that differs from PWNIX_DEPLOYMENT_MODE
+// in the ambient environment (for example --mode local with a production env).
+func loadConfigForMode(mode string) (config.Config, error) {
+	if mode == "" {
+		return config.Load()
+	}
+	prev, hadPrev := os.LookupEnv("PWNIX_DEPLOYMENT_MODE")
+	if err := os.Setenv("PWNIX_DEPLOYMENT_MODE", mode); err != nil {
+		return config.Config{}, fmt.Errorf("set PWNIX_DEPLOYMENT_MODE: %w", err)
+	}
+	defer func() {
+		if hadPrev {
+			_ = os.Setenv("PWNIX_DEPLOYMENT_MODE", prev)
+		} else {
+			_ = os.Unsetenv("PWNIX_DEPLOYMENT_MODE")
+		}
+	}()
+	return config.Load()
 }
 
 var envKeyPattern = regexp.MustCompile(`PWNIX_[A-Z0-9_]+`)

@@ -312,6 +312,29 @@ func TestWorkerHeartbeatRunCancelsCleanlyAndConcurrentSafe(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
 
+func TestConfigCheckEnvironmentReadOnlyProbe(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "master.key"), make([]byte, 32), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "auth.token"), []byte("token"), 0o600))
+	cfg := config.Config{
+		DataDir:       dir,
+		DBPath:        filepath.Join(dir, "rt.db"),
+		MasterKeyPath: filepath.Join(dir, "master.key"),
+		AuthTokenPath: filepath.Join(dir, "auth.token"),
+		LogDir:        filepath.Join(dir, "logs"),
+		ReadyPath:     filepath.Join(dir, "rtw.ready"),
+		HTTPAddr:      "127.0.0.1:8787",
+		LogLevel:      "info",
+	}
+	result := CheckConfigEnvironmentWithOptions(cfg, ConfigCheckOptions{ReadOnlyProbe: true})
+	require.True(t, result.OK, "%+v", result.Checks)
+
+	// World-readable host secret is still rejected in read-only mode.
+	require.NoError(t, os.Chmod(filepath.Join(dir, "master.key"), 0o644))
+	result = CheckConfigEnvironmentWithOptions(cfg, ConfigCheckOptions{ReadOnlyProbe: true})
+	require.False(t, result.OK)
+}
+
 func TestConfigCheckEnvironmentSanitized(t *testing.T) {
 	dir := t.TempDir()
 	cfg := config.Config{

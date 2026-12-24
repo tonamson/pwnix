@@ -18,6 +18,7 @@ func clearOpsTestEnv(t *testing.T) string {
 		"PWNIX_TLS_TERMINATED", "PWNIX_READY_PATH", "PWNIX_SHUTDOWN_TIMEOUT",
 		"PWNIX_HTTP_SHUTDOWN_TIMEOUT", "PWNIX_HTTP_ADDR", "PWNIX_LOG_LEVEL",
 		"PWNIX_ALLOW_INSECURE_LAB_ENDPOINTS", "PWNIX_LOG_DIR",
+		"PWNIX_OPS_CONFIG_CHECK_RO",
 	} {
 		t.Setenv(key, "")
 	}
@@ -134,6 +135,48 @@ func TestConfigCheckProductionEnvironmentFailureExit3(t *testing.T) {
 	require.Equal(t, false, out["ok"])
 	require.Contains(t, stdout, "data_dir")
 	require.NotContains(t, stdout, link)
+	require.NotContains(t, stdout, dir)
+}
+
+func TestConfigCheckModeFlagOverridesEnvMode(t *testing.T) {
+	dir := clearOpsTestEnv(t)
+	// Ambient production env is invalid (missing ack); explicit --mode local
+	// must take effect before Load validation.
+	t.Setenv("PWNIX_DEPLOYMENT_MODE", "production")
+	t.Setenv("PWNIX_LOG_LEVEL", "info")
+	t.Setenv("PWNIX_HTTP_ADDR", "127.0.0.1:8787")
+	code, stdout, stderr := runOpsCLI(t, "config-check", "--mode", "local", "--json")
+	require.Equal(t, 0, code, "stderr=%s stdout=%s", stderr, stdout)
+	require.Contains(t, stdout, `"ok":true`)
+	require.Contains(t, stdout, `"mode":"local"`)
+	require.NotContains(t, stdout, dir)
+
+	// Ambient local env with ack set; explicit --mode production validates
+	// production and succeeds with safe settings.
+	clearOpsTestEnv(t)
+	t.Setenv("PWNIX_SINGLE_OPERATOR_ACK", "1")
+	t.Setenv("PWNIX_LOG_LEVEL", "info")
+	t.Setenv("PWNIX_HTTP_ADDR", "127.0.0.1:8787")
+	code, stdout, stderr = runOpsCLI(t, "config-check", "--mode", "production", "--json")
+	require.Equal(t, 0, code, "stderr=%s stdout=%s", stderr, stdout)
+	require.Contains(t, stdout, `"ok":true`)
+	require.Contains(t, stdout, `"mode":"production"`)
+
+	// Ambient local env without ack; explicit --mode production must fail 2.
+	clearOpsTestEnv(t)
+	t.Setenv("PWNIX_LOG_LEVEL", "info")
+	t.Setenv("PWNIX_HTTP_ADDR", "127.0.0.1:8787")
+	code, stdout, stderr = runOpsCLI(t, "config-check", "--mode", "production", "--json")
+	require.Equal(t, 2, code, "stderr=%s stdout=%s", stderr, stdout)
+	require.Contains(t, stdout, "PWNIX_SINGLE_OPERATOR_ACK")
+}
+
+func TestConfigCheckReadOnlyProbeEnvAccepted(t *testing.T) {
+	dir := clearOpsTestEnv(t)
+	t.Setenv("PWNIX_OPS_CONFIG_CHECK_RO", "1")
+	code, stdout, stderr := runOpsCLI(t, "config-check", "--mode", "local", "--json")
+	require.Equal(t, 0, code, "stderr=%s stdout=%s", stderr, stdout)
+	require.Contains(t, stdout, `"ok":true`)
 	require.NotContains(t, stdout, dir)
 }
 

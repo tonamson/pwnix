@@ -105,8 +105,18 @@ case "$HOST_DATA_DIR_RAW" in
 esac
 
 TMP_LOG="$(mktemp "${TMPDIR:-/tmp}/pwnix-bootstrap.XXXXXX")"
+STACK_START_ATTEMPTED=0
+PROJECT_PREEXISTED=0
 cleanup() {
+  local rc=$?
   rm -f "$TMP_LOG"
+  # Tear down a stack created in a brand-new (temporary) project on failure so
+  # failed smoke/bootstrap runs never leave containers/volumes/images behind.
+  # Existing projects and PWNIX_BOOTSTRAP_KEEP_FAILED=1 are left untouched.
+  if [ "$rc" -ne 0 ] && [ "$STACK_START_ATTEMPTED" -eq 1 ] && [ "$PROJECT_PREEXISTED" -eq 0 ] && [ "${PWNIX_BOOTSTRAP_KEEP_FAILED:-0}" != "1" ]; then
+    compose down -v --remove-orphans >/dev/null 2>&1 || true
+    docker image rm -f "${PROJECT}-rtd:latest" "${PROJECT}-rtw:latest" >/dev/null 2>&1 || true
+  fi
 }
 trap cleanup EXIT
 
@@ -161,6 +171,10 @@ check_secret_file() {
 if ! command -v docker >/dev/null 2>&1; then
   fail "docker CLI is required"
 fi
+if [ -n "$(docker ps -aq --filter "label=com.docker.compose.project=${PROJECT}" 2>/dev/null || true)" ] || \
+   docker volume ls --format '{{.Name}}' 2>/dev/null | grep -q "^${PROJECT}_"; then
+  PROJECT_PREEXISTED=1
+fi
 if ! compose config -q >>"$TMP_LOG" 2>&1; then
   cat "$TMP_LOG" >&2
   fail "docker compose config validation failed"
@@ -212,7 +226,7 @@ fi
 OPS_PROJECT="${PWNIX_OPS_COMPOSE_PROJECT:-pwnix}"
 if [ "$JSON" -eq 1 ]; then
   set +e
-  COMPOSE_PROJECT_NAME="$OPS_PROJECT" "$ROOT/scripts/ops-config-check.sh" --mode "$MODE" --json >>"$TMP_LOG" 2>&1
+  PWNIX_DATA_DIR="$DATA_DIR" COMPOSE_PROJECT_NAME="$OPS_PROJECT" "$ROOT/scripts/ops-config-check.sh" --mode "$MODE" --json >>"$TMP_LOG" 2>&1
   config_rc=$?
   set -e
   if [ "$config_rc" -ne 0 ]; then
@@ -220,13 +234,14 @@ if [ "$JSON" -eq 1 ]; then
     fail "configuration check failed (exit $config_rc)"
   fi
 else
-  if ! COMPOSE_PROJECT_NAME="$OPS_PROJECT" "$ROOT/scripts/ops-config-check.sh" --mode "$MODE"; then
+  if ! PWNIX_DATA_DIR="$DATA_DIR" COMPOSE_PROJECT_NAME="$OPS_PROJECT" "$ROOT/scripts/ops-config-check.sh" --mode "$MODE"; then
     fail "configuration check failed"
   fi
 fi
 
 # 4. Start dind/rtd/rtw. Build by default; --no-build starts existing images.
 log "starting stack (mode=$MODE project=$PROJECT)"
+STACK_START_ATTEMPTED=1
 if [ "$NO_BUILD" -eq 1 ]; then
   if ! run_step env PWNIX_DOCKER_NO_BUILD=1 "$ROOT/scripts/pwnix-docker.sh" up; then
     fail "pwnix-docker.sh up --no-build failed"
