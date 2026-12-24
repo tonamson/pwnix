@@ -1534,11 +1534,26 @@ func (e *Engine) toolCallWriteOrPersistence(ctx context.Context, call providers.
 	if cls, ok := manifest.ActionClasses["_default"]; ok && toolClassNonRetryable(cls) {
 		return true
 	}
+	legacyHighRisk := func(risk string) bool {
+		switch strings.ToLower(strings.TrimSpace(risk)) {
+		case "high", "critical":
+			return true
+		}
+		return false
+	}
 	resolved, err := toolcatalog.ActionPolicyForManifest(manifest, args)
 	if err != nil {
-		return toolClassNonRetryable(manifest.ApprovalClass)
+		return toolClassNonRetryable(manifest.ApprovalClass) || legacyHighRisk(manifest.Risk)
 	}
-	return toolClassNonRetryable(resolved.ActionClass) || toolClassNonRetryable(resolved.ApprovalClass)
+	if toolClassNonRetryable(resolved.ActionClass) || toolClassNonRetryable(resolved.ApprovalClass) {
+		return true
+	}
+	// Fail closed for legacy execution-capable manifests (for example
+	// arbitrary-script runners) that predate approval metadata: high/critical
+	// risk without any resolved class must not be auto-retried after an
+	// interruption, while medium/low read manifests (http_fetch, scanners)
+	// retain their retry behavior.
+	return resolved.ActionClass == "" && resolved.ApprovalClass == "" && legacyHighRisk(manifest.Risk)
 }
 
 // danglingWriteActionInterrupted reports whether call is a write/persistence

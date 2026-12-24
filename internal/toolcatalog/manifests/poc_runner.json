@@ -39,5 +39,9 @@
   "timeout_max_s": 120,
   "max_output_bytes": 262144,
   "requires_approval": true,
+  "approval_class": "exploit",
+  "action_classes": {
+    "_default": "exploit"
+  },
   "version": "1"
 }

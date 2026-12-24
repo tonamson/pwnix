@@ -196,7 +196,7 @@ func TestSoakEngineCrashRecoveryNoAutoRetryPersistenceAction(t *testing.T) {
 	inputJSON, err := json.Marshal(workerNodeInput{Instructions: "persist action", SuccessCriteria: "done"})
 	require.NoError(t, err)
 	require.NoError(t, h1.st.CreateNode(h1.ctx, domain.Node{
-		ID: nodeID, RunID: run.ID, Type: domain.NodeAgent, AgentRole: agents.RoleRecon,
+		ID: nodeID, RunID: run.ID, Type: domain.NodeAgent, AgentRole: agents.RoleExploit,
 		Status: domain.NodeRunning, Title: "Persist action", InputJSON: string(inputJSON), OutputJSON: "{}",
 		Attempts: 1, CreatedAt: now0.Add(time.Second), UpdatedAt: now0.Add(time.Second),
 	}))
@@ -248,7 +248,7 @@ func TestSoakEngineCrashRecoveryNoAutoRetryPersistenceAction(t *testing.T) {
 		switch req.AgentRole {
 		case agents.RolePlanner:
 			return gateway.CallResult{}, errors.New("planner must not run after crash recovery with done plan")
-		case agents.RoleRecon:
+		case agents.RoleExploit:
 			return gateway.CallResult{Text: reportJSON(t, "recovered after crash", []string{"recovered observation"}, nil, nil)}, nil
 		case agents.RoleReporter:
 			return gateway.CallResult{Text: "# Report"}, nil
@@ -316,6 +316,194 @@ func TestSoakEngineCrashRecoveryNoAutoRetryPersistenceAction(t *testing.T) {
 		seenItems[item.ID] = true
 	}
 	require.NoError(t, h2.st.VerifyEventChain(h2.ctx))
+}
+
+func TestSoakEngineCrashRecoveryPocRunnerAndReadRetryPolicy(t *testing.T) {
+	classifier := &Engine{}
+	require.True(t, classifier.toolCallWriteOrPersistence(context.Background(), providers.ToolCall{
+		Name: "poc_runner", Arguments: `{"script_artifact_id":"art-1","interpreter":"python3"}`,
+	}), "poc_runner arbitrary script execution must be non-retryable")
+	require.False(t, classifier.toolCallWriteOrPersistence(context.Background(), providers.ToolCall{
+		Name: "http_fetch", Arguments: `{"url":"http://example.com"}`,
+	}), "read-only http_fetch retry must remain allowed")
+
+	cases := []struct {
+		name        string
+		toolName    string
+		args        string
+		role        string
+		invStatus   domain.ToolInvocationStatus
+		wantBlocked bool
+	}{
+		{
+			name: "poc_runner_running_blocked", toolName: "poc_runner",
+			args: `{"script_artifact_id":"art-1","interpreter":"python3"}`, role: agents.RoleExploit,
+			invStatus: domain.InvocationRunning, wantBlocked: true,
+		},
+		{
+			name: "poc_runner_already_interrupted_blocked", toolName: "poc_runner",
+			args: `{"script_artifact_id":"art-1","interpreter":"bash"}`, role: agents.RoleExploit,
+			invStatus: domain.InvocationInterrupted, wantBlocked: true,
+		},
+		{
+			name: "poc_runner_approved_blocked", toolName: "poc_runner",
+			args: `{"script_artifact_id":"art-1","interpreter":"python3"}`, role: agents.RoleExploit,
+			invStatus: domain.InvocationApproved, wantBlocked: true,
+		},
+		{
+			name: "pacu_cloud_write_running_blocked", toolName: "pacu_action",
+			args: `{"action":"iam_backdoor_users_keys","cloud_account_id":"acct-soak","credential_ref":"cred-soak"}`,
+			role: agents.RoleExploit, invStatus: domain.InvocationRunning, wantBlocked: true,
+		},
+		{
+			name: "http_fetch_interrupted_retries", toolName: "http_fetch",
+			args: `{"url":"http://example.com"}`, role: agents.RoleRecon,
+			invStatus: domain.InvocationInterrupted, wantBlocked: false,
+		},
+		{
+			name: "http_fetch_approved_retries", toolName: "http_fetch",
+			args: `{"url":"http://example.com"}`, role: agents.RoleRecon,
+			invStatus: domain.InvocationApproved, wantBlocked: false,
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			dbPath := filepath.Join(t.TempDir(), "rt.db")
+			now0 := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+			h1 := newSoakHarnessAt(t, dbPath, now0, "soak-original")
+			h1.seedAll(0)
+
+			run, err := h1.eng.StartRun(ctx, testEngagementID, "crash policy "+tc.name, "", "")
+			require.NoError(t, err)
+			planNode := h1.nodeByRole(run.ID, agents.RolePlanner)
+			planNode.Status = domain.NodeDone
+			planNode.OutputJSON = "{}"
+			planNode.UpdatedAt = now0
+			require.NoError(t, h1.st.UpdateNode(h1.ctx, *planNode))
+
+			nodeID := "soak-node-" + strings.ReplaceAll(tc.name, "_", "-")
+			inputJSON, err := json.Marshal(workerNodeInput{Instructions: "recover " + tc.toolName, SuccessCriteria: "done"})
+			require.NoError(t, err)
+			require.NoError(t, h1.st.CreateNode(h1.ctx, domain.Node{
+				ID: nodeID, RunID: run.ID, Type: domain.NodeAgent, AgentRole: tc.role,
+				Status: domain.NodeRunning, Title: "Recovery " + tc.toolName, InputJSON: string(inputJSON), OutputJSON: "{}",
+				Attempts: 1, CreatedAt: now0.Add(time.Second), UpdatedAt: now0.Add(time.Second),
+			}))
+			thread, err := h1.st.GetOrCreateAgentThread(h1.ctx, run.ID, nodeID)
+			require.NoError(t, err)
+			userMsg := providers.Message{Role: providers.RoleUser, Content: []providers.ContentPart{{Type: "text", Text: "recover"}}}
+			userJSON, err := json.Marshal(userMsg)
+			require.NoError(t, err)
+			require.NoError(t, h1.st.AppendAgentMessage(h1.ctx, domain.AgentMessage{
+				ID: "soak-msg-user", ThreadID: thread.ID, Role: "user", ContentJSON: string(userJSON), CreatedAt: now0.Add(2 * time.Second),
+			}))
+			callID := "call-soak-" + tc.toolName
+			assistantMsg := providers.Message{Role: providers.RoleAssistant, Content: []providers.ContentPart{{
+				Type: "tool_call", ToolCallID: callID, ToolName: tc.toolName, Arguments: tc.args,
+			}}}
+			assistantJSON, err := json.Marshal(assistantMsg)
+			require.NoError(t, err)
+			require.NoError(t, h1.st.AppendAgentMessage(h1.ctx, domain.AgentMessage{
+				ID: "soak-msg-assistant", ThreadID: thread.ID, Role: "assistant", ContentJSON: string(assistantJSON), CreatedAt: now0.Add(3 * time.Second),
+			}))
+			require.NoError(t, h1.st.CreateToolInvocation(h1.ctx, domain.ToolInvocation{
+				ID: "inv-soak-stale", RunID: run.ID, NodeID: nodeID, ToolName: tc.toolName,
+				ArgsJSON: tc.args, NormalizedArgvJSON: "[]", Status: tc.invStatus,
+				CreatedAt: now0.Add(4 * time.Second), UpdatedAt: now0.Add(4 * time.Second),
+			}))
+			run.Status = domain.RunRunning
+			run.StartedAt = now0
+			require.NoError(t, h1.st.UpdateRun(h1.ctx, *run))
+			deadJob, err := h1.q.Claim(h1.ctx, "dead-worker", 30*time.Second)
+			require.NoError(t, err)
+			require.NotNil(t, deadJob)
+			require.Equal(t, JobKindRun, deadJob.Kind)
+			require.NoError(t, h1.st.Close())
+
+			h2 := newSoakHarnessAt(t, dbPath, now0.Add(31*time.Second), "soak-reclaimer")
+			h2.gw.script = func(req gateway.CallRequest, _ int) (gateway.CallResult, error) {
+				switch req.AgentRole {
+				case agents.RolePlanner:
+					return gateway.CallResult{}, errors.New("planner must not run after crash recovery with done plan")
+				case tc.role:
+					return gateway.CallResult{Text: reportJSON(t, "recovered "+tc.name, []string{"recovered observation"}, nil, nil)}, nil
+				case agents.RoleReporter:
+					return gateway.CallResult{Text: "# Report"}, nil
+				default:
+					return gateway.CallResult{}, fmt.Errorf("unexpected role %q", req.AgentRole)
+				}
+			}
+			var toolCalls atomic.Int32
+			h2.tools.fn = func(ctx context.Context, req toolexec.ExecuteRequest, _ int) (toolexec.ExecuteResult, error) {
+				toolCalls.Add(1)
+				return toolCallResult("inv-rerun-"+tc.toolName, req.RunID, req.NodeID, req.ToolName, "SOAK_TOOL_OUTPUT"), nil
+			}
+			loop := NewWorkerLoop(h2.eng, discardLogger())
+			loop.PollInterval = 2 * time.Millisecond
+			loop.ReclaimInterval = 5 * time.Millisecond
+			loop.LeaseTTL = 30 * time.Second
+			loopCtx, stopLoop := context.WithCancel(ctx)
+			errCh := make(chan error, 1)
+			go func() { errCh <- loop.Run(loopCtx) }()
+			_ = waitForRunStatus(t, ctx, h2.st, run.ID, domain.RunCompleted)
+			row := waitForJobStatus(t, h2, deadJob.ID, "done")
+			require.Equal(t, 2, row.attempts)
+			stopLoop()
+			require.NoError(t, waitForError(t, errCh, "recovery worker loop to stop"))
+
+			if tc.wantBlocked {
+				require.Zero(t, toolCalls.Load(), "blocked recovery action must not execute the tool")
+			} else {
+				require.EqualValues(t, 1, toolCalls.Load(), "read-only action should retry once")
+			}
+			msgs, err := h2.st.ListAgentMessages(h2.ctx, thread.ID)
+			require.NoError(t, err)
+			joined := ""
+			for _, m := range msgs {
+				joined += m.ContentJSON + "\n"
+			}
+			require.Contains(t, joined, callID)
+			if tc.wantBlocked {
+				require.Contains(t, joined, "interrupted_not_retried")
+				require.NotContains(t, joined, "SOAK_TOOL_OUTPUT")
+			} else {
+				require.Contains(t, joined, "SOAK_TOOL_OUTPUT")
+				require.NotContains(t, joined, "interrupted_not_retried")
+			}
+			evs, err := h2.st.ListEvents(h2.ctx, &run.ID, 0, 1000)
+			require.NoError(t, err)
+			sawExpectedResult := false
+			for _, ev := range evs {
+				if ev.Kind != "tool_result" || ev.NodeID != nodeID {
+					continue
+				}
+				var payload map[string]any
+				require.NoError(t, json.Unmarshal([]byte(ev.PayloadJSON), &payload))
+				if tc.wantBlocked {
+					if payload["error_code"] == "interrupted_not_retried" && payload["status"] == agents.ToolStatusFailed {
+						sawExpectedResult = true
+					}
+				} else if payload["status"] == agents.ToolStatusDone && payload["error_code"] == nil {
+					sawExpectedResult = true
+				}
+			}
+			require.True(t, sawExpectedResult, "expected tool_result event for %s", tc.name)
+			inv, err := h2.st.GetToolInvocation(h2.ctx, "inv-soak-stale")
+			require.NoError(t, err)
+			if tc.invStatus == domain.InvocationRunning {
+				require.Equal(t, domain.InvocationInterrupted, inv.Status)
+			} else {
+				require.Equal(t, tc.invStatus, inv.Status)
+			}
+			node, err := h2.st.GetNode(h2.ctx, nodeID)
+			require.NoError(t, err)
+			require.Equal(t, domain.NodeDone, node.Status)
+			require.NoError(t, h2.st.VerifyEventChain(h2.ctx))
+		})
+	}
 }
 
 func TestSoakEnginePauseResumeStopCyclesAndLeaseRelease(t *testing.T) {
