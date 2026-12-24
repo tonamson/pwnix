@@ -845,6 +845,70 @@ func TestCheckImagePinsApkPackageRules(t *testing.T) {
 	})
 }
 
+func TestSecurityScanScriptContract(t *testing.T) {
+	root := filepath.Join("..", "..")
+	scriptPath := filepath.Join(root, "scripts", "security-scan.sh")
+	info, err := os.Stat(scriptPath)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode().Perm()&0o111, "security-scan.sh must be executable")
+	data, err := os.ReadFile(scriptPath)
+	require.NoError(t, err)
+	script := string(data)
+	require.True(t, strings.HasPrefix(script, "#!/usr/bin/env bash\n"))
+	require.Contains(t, script, "set -euo pipefail")
+	for _, needle := range []string{
+		"go list -m -e all",
+		"go list -m all",
+		"npm ls --all --json --package-lock-only",
+		"<repo>/web:/src/web:ro",
+		"--network none",
+		"inventory_method",
+		"verify-image-pins.sh",
+		"security-reports",
+		"inventory_failed",
+		"--vuln",
+		"PWNIX_ENABLE_VULN_SCAN=1",
+		"skipped",
+		"residual_risk",
+	} {
+		require.Contains(t, script, needle, "security-scan.sh contract missing %q", needle)
+	}
+	require.NotContains(t, script, "|| true", "security-scan.sh must not swallow failures")
+	require.NotContains(t, script, "set +e", "security-scan.sh must keep strict mode")
+	// Web inventory must be lockfile-only and self-contained: no ad-hoc
+	// node_modules volume or compose web path dependency.
+	for _, forbidden := range []string{
+		"u6-web-node-modules",
+		"web-node-modules",
+		"PWNIX_SCAN_NODE_MODULES_VOLUME",
+		"PWNIX_SCAN_WEB_USE_COMPOSE",
+	} {
+		require.NotContains(t, script, forbidden, "security-scan.sh must not depend on %q", forbidden)
+	}
+	// Any literal image reference in the script must be a verified pin from
+	// the manifest (currently the pinned node image used for offline lockfile inventory).
+	for _, match := range goPinnedRefRE.FindAllString(script, -1) {
+		name, tag, digest, ok := parseImageRef(match)
+		require.True(t, ok, "invalid pinned ref in security-scan.sh: %s", match)
+		found := false
+		for _, pin := range DefaultPinManifest.Images {
+			if pin.Name == name && pin.Digest == digest && (tag == "" || pin.Tag == tag) {
+				found = true
+				break
+			}
+		}
+		require.True(t, found, "security-scan.sh image reference %s is not in the verified pin manifest", match)
+	}
+	// No scanner service is claimed unless a digest-pinned one is verified.
+	composePath := filepath.Join(root, "compose.yaml")
+	composeData, err := os.ReadFile(composePath)
+	require.NoError(t, err)
+	compose := string(composeData)
+	if strings.Contains(compose, "scanner:") {
+		require.Regexp(t, `image:\s+\S+@sha256:[0-9a-f]{64}`, compose)
+	}
+}
+
 func TestGotoolDockerfilePinsBashAndToolchain(t *testing.T) {
 	root := filepath.Join("..", "..")
 	data, err := os.ReadFile(filepath.Join(root, "docker", "gotool.Dockerfile"))

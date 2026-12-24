@@ -63,7 +63,9 @@ func (s *Server) getArtifactContent(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "artifact not found")
 			return
 		}
-		writeError(w, http.StatusInternalServerError, "internal_error", err.Error())
+		// Path-confinement and filesystem errors may include stored record
+		// paths; never echo them to clients.
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
 	name := ""
