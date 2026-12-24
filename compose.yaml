@@ -116,9 +116,19 @@ services:
     build:
       context: .
       dockerfile: docker/pwnixd.Dockerfile
+      args:
+        PWNIX_VERSION: "${PWNIX_VERSION:-dev}"
+        PWNIX_COMMIT: "${PWNIX_COMMIT:-unknown}"
+        PWNIX_DATE: "${PWNIX_DATE:-unknown}"
     environment:
       PWNIX_DATA_DIR: /data
       PWNIX_HTTP_ADDR: 0.0.0.0:8787
+      PWNIX_DEPLOYMENT_MODE: "${PWNIX_DEPLOYMENT_MODE:-${RT_DEPLOYMENT_MODE:-local}}"
+      PWNIX_SINGLE_OPERATOR_ACK: "${PWNIX_SINGLE_OPERATOR_ACK:-${RT_SINGLE_OPERATOR_ACK:-0}}"
+      PWNIX_TLS_TERMINATED: "${PWNIX_TLS_TERMINATED:-${RT_TLS_TERMINATED:-0}}"
+      PWNIX_READY_PATH: "${PWNIX_READY_PATH:-${RT_READY_PATH:-/data/rtw.ready}}"
+      PWNIX_SHUTDOWN_TIMEOUT: "${PWNIX_SHUTDOWN_TIMEOUT:-${RT_SHUTDOWN_TIMEOUT:-45s}}"
+      PWNIX_HTTP_SHUTDOWN_TIMEOUT: "${PWNIX_HTTP_SHUTDOWN_TIMEOUT:-${RT_HTTP_SHUTDOWN_TIMEOUT:-10s}}"
       # V2 config/tuning/QEMU env vars are passed through with defaults
       # matching config.Load() so host .env/shell overrides reach the daemon.
       PWNIX_MAX_CONCURRENT_NODES: "${PWNIX_MAX_CONCURRENT_NODES:-${RT_MAX_CONCURRENT_NODES:-4}}"
@@ -139,7 +149,7 @@ services:
       - ${PWNIX_HOST_DATA_DIR:-${RT_HOST_DATA_DIR:-./data}}:/data
     networks: [control]
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/api/v1/health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/api/v1/readyz"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -148,11 +158,21 @@ services:
     build:
       context: .
       dockerfile: docker/pwnixw.Dockerfile
+      args:
+        PWNIX_VERSION: "${PWNIX_VERSION:-dev}"
+        PWNIX_COMMIT: "${PWNIX_COMMIT:-unknown}"
+        PWNIX_DATE: "${PWNIX_DATE:-unknown}"
     environment:
       PWNIX_DATA_DIR: /data
       DOCKER_HOST: tcp://dind:2375
       PWNIX_DOCKER_HOST: tcp://dind:2375
       PWNIX_ASSETS_DIR: /opt/pwnix-assets
+      PWNIX_DEPLOYMENT_MODE: "${PWNIX_DEPLOYMENT_MODE:-${RT_DEPLOYMENT_MODE:-local}}"
+      PWNIX_SINGLE_OPERATOR_ACK: "${PWNIX_SINGLE_OPERATOR_ACK:-${RT_SINGLE_OPERATOR_ACK:-0}}"
+      PWNIX_TLS_TERMINATED: "${PWNIX_TLS_TERMINATED:-${RT_TLS_TERMINATED:-0}}"
+      PWNIX_READY_PATH: "${PWNIX_READY_PATH:-${RT_READY_PATH:-/data/rtw.ready}}"
+      PWNIX_SHUTDOWN_TIMEOUT: "${PWNIX_SHUTDOWN_TIMEOUT:-${RT_SHUTDOWN_TIMEOUT:-45s}}"
+      PWNIX_HTTP_SHUTDOWN_TIMEOUT: "${PWNIX_HTTP_SHUTDOWN_TIMEOUT:-${RT_HTTP_SHUTDOWN_TIMEOUT:-10s}}"
       # Pinned Atomic Red Team catalog baked into the rtw image (same commit
       # and curated six-technique Linux subset as pwnix-lab-tools:local).
       PWNIX_ATOMIC_DIR: "${PWNIX_ATOMIC_DIR:-${RT_ATOMIC_DIR:-/opt/pwnix-atomic/atomics}}"
@@ -181,6 +201,12 @@ services:
     depends_on:
       dind:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "test -f /data/rtw.ready && find /data/rtw.ready -mmin -2 -type f | grep -q ."]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 90s
 
   # OWASP Top 10 validation lab targets (localhost-only, deliberately
   # vulnerable: NEVER expose to the public internet or run on an untrusted

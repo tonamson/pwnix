@@ -11,7 +11,11 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web-build /web/out ./cmd/pwnixd/webdist
-RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnixd ./cmd/pwnixd && \
+ARG PWNIX_VERSION=dev
+ARG PWNIX_COMMIT=unknown
+ARG PWNIX_DATE=unknown
+RUN LDFLAGS="-buildid= -X pwnix/internal/buildinfo.Version=${PWNIX_VERSION} -X pwnix/internal/buildinfo.Commit=${PWNIX_COMMIT} -X pwnix/internal/buildinfo.Date=${PWNIX_DATE}" && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="$LDFLAGS" -o /out/pwnixd ./cmd/pwnixd && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/rtbackup ./cmd/pwnixbackup
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f

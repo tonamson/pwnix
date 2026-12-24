@@ -245,6 +245,10 @@ func TestOperatorOnlyAPIRoutesDeclaredAndUnexposedToAgentTools(t *testing.T) {
 	// Helper behavior for unknown/non-operator routes is fail-closed false.
 	_, ok := engine.OperatorOnlyAPIRoute(http.MethodGet, "/api/v1/health")
 	require.False(t, ok)
+	for _, path := range []string{"/api/v1/readyz", "/api/v1/version"} {
+		_, ok := engine.OperatorOnlyAPIRoute(http.MethodGet, path)
+		require.False(t, ok, "%s must not be declared operator-only", path)
+	}
 	require.False(t, engine.IsOperatorOnlyAction("http_fetch"))
 	require.True(t, engine.IsOperatorOnlyAction("approve_crypto_proof"))
 	for _, surface := range engine.OperatorOnlyMatrix() {

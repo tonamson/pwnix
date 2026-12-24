@@ -114,8 +114,12 @@ cmd_build() {
 
 cmd_up() {
   need_docker
+  local up_args=(-d --remove-orphans --wait dind rtd rtw)
+  if [ "${PWNIX_DOCKER_NO_BUILD:-0}" = "1" ]; then
+    up_args=(--no-build "${up_args[@]}")
+  fi
   echo "[rt-docker] starting dind rtd rtw..."
-  compose up -d --remove-orphans --wait dind rtd rtw
+  compose up "${up_args[@]}"
   echo "[rt-docker] stack is up: http://127.0.0.1:8787/en/providers"
   echo "[rt-docker] operator token: ./scripts/pwnix-docker.sh token"
 }

@@ -34,6 +34,10 @@ type WorkerLoop struct {
 	// LeaseTTL is the lease duration requested when claiming a job. Zero means
 	// 30s.
 	LeaseTTL time.Duration
+	// OnStart, when set, is called once after the loop validates its
+	// configuration and before the first claim/reclaim pass. It is used by rtw
+	// to signal that the worker readiness heartbeat may begin.
+	OnStart func()
 }
 
 // NewWorkerLoop constructs a worker loop with default intervals.
@@ -90,6 +94,9 @@ func (w *WorkerLoop) Run(ctx context.Context) error {
 	reclaimEvery := w.reclaimInterval()
 	leaseTTL := w.leaseTTL()
 	claimBackoff := poll
+	if w.OnStart != nil {
+		w.OnStart()
+	}
 
 	var nextReclaim time.Time
 	for {
