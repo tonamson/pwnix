@@ -40,6 +40,9 @@
 
 ### Task 1: Execution-time contract gate, U6 coverage inventory and baseline report
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged `main` `ead871f` (branch `task/ph-t1-baseline`: `697070c`+fix `2a7e3ea`, rebased onto `main@1de1dff`; reviewer `ses_d58872c87ffeaEvp9vo15bXfSW` blockers fixed: baseline report corrected nonexistent `internal/api/crypto.go`→`cryptoproof.go`+related, `internal/store/cloudbroker.go`→`store/cloud.go`+`m7.go`+`cloudbroker/store_backend.go`, `CollectEvidenceBundle`→`collectEvidenceBundle`; full component paths noted). Created `internal/ops/doc.go`, `internal/ops/contract_test.go` (env baseline report required, module-root resolution, asserts Planning HEAD + required sections), baseline report `docs/superpowers/reports/2026-12-24-production-hardening-baseline.md` (UTC date 2026-12-24) covering U6 contracts, actual interfaces/routes/migrations/compose, V3/U4/U7 chat sources/V4/V5/M6/M7 contracts, ATEC/evidence classification baseline, gap register Tasks 2–14 + M8–M11 hand-offs, deviations, Tor residual; full suite 100 ok+6 no-test PASS; docs/contract only; no migration/ARTEX.**
+
+
 **Files:**
 - Create: `internal/ops/doc.go`, `internal/ops/contract_test.go`, `docs/superpowers/reports/${REPORT_DATE}-production-hardening-baseline.md` (computed at execution).
 - Read/record: U6 plan + actual `internal/hardening`, `internal/backup`, `cmd/pwnixbackup`, `internal/retention`, `internal/metrics`, `scripts/pwnix-backup.sh`, `scripts/verify-image-pins.sh`, `docs/guides/operator-runbook.md`; U4 `internal/report`, U7 `internal/trajectory`/`internal/knowledge`/`cmd/pwnixexport`, V3 campaign/report gate files, V4/V5 files if present.
@@ -51,7 +54,7 @@
 - Baseline report records: commits/task status of U6; exact U6 exported identifiers/flags/scripts; config fields; API routes; migration list; compose services/profiles/images; V3 report gate/trigger/skills contracts; U4 report profile/export/Navigator contracts; U7 capture/blob/rtexport contracts; V4/V5 presence; gap mapping to Tasks 2–14; any interface rename.
 
 **Steps:**
-- [ ] **Step 1: Write the failing contract test**
+- [x] **Step 1: Write the failing contract test**
 
 ```go
 package ops
@@ -83,13 +86,13 @@ func TestBaselineReportCoversContracts(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run it and confirm failure**
+- [x] **Step 2: Run it and confirm failure**
 
 ```bash
 docker compose run --rm gotool sh -c 'PWNIX_BASELINE_REPORT=docs/superpowers/reports/$(date -u +%F)-production-hardening-baseline.md go test ./internal/ops -run TestBaselineReportCoversContracts -count=1'
 ```
 
-- [ ] **Step 3: Inspect the actual tree and write the baseline report**
+- [x] **Step 3: Inspect the actual tree and write the baseline report**
 
 ```bash
 ls internal/store/migrations
@@ -101,7 +104,7 @@ docker compose config --services
 
 Record what exists, what U6 renamed, and which task must adapt. If U6 has not landed, stop and complete U6 first — do not implement production operations against a guessed contract. If V3/V4/V5 are absent, mark them `not present at execution; hooks remain additive` and keep M8–M11 hand-offs.
 
-- [ ] **Step 4: Re-run the contract test and commit**
+- [x] **Step 4: Re-run the contract test and commit**
 
 ```bash
 docker compose run --rm gotool sh -c 'PWNIX_BASELINE_REPORT=docs/superpowers/reports/$(date -u +%F)-production-hardening-baseline.md go test ./internal/ops -run TestBaselineReportCoversContracts -count=1'
