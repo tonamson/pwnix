@@ -29,6 +29,7 @@ type opsDrillFixture struct {
 	now        time.Time
 	st         *store.Store
 	captureID  string
+	sealer     *secrets.Sealer
 }
 
 const opsDrillPassphrase = "drill-passphrase-sentinel-123456"
@@ -105,7 +106,7 @@ func newOpsFixture(t *testing.T) *opsDrillFixture {
 	require.NoError(t, err)
 	require.NotEmpty(t, cap.ArtifactID)
 
-	return &opsDrillFixture{DataDir: dataDir, Passphrase: opsDrillPassphrase, now: now, st: st, captureID: cap.ID}
+	return &opsDrillFixture{DataDir: dataDir, Passphrase: opsDrillPassphrase, now: now, st: st, captureID: cap.ID, sealer: sealer}
 }
 
 func newSeqID() func() string {

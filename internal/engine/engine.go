@@ -47,6 +47,7 @@ import (
 	"pwnix/internal/researchtools"
 	"pwnix/internal/retention"
 	"pwnix/internal/runtime"
+	"pwnix/internal/secrets"
 	"pwnix/internal/services"
 	"pwnix/internal/store"
 	"pwnix/internal/toolexec"
@@ -483,6 +484,12 @@ type Engine struct {
 	// Retention runs safe U6 retention plan/apply jobs.
 	Retention *retention.Service
 
+	// IntegrityDataDir and IntegritySealer back the scheduled integrity_check
+	// job. When either is unset the job runs the DB-only checks and reports the
+	// blob/evidence decryption portions as skipped rather than failing.
+	IntegrityDataDir string
+	IntegritySealer  *secrets.Sealer
+
 	// toolMetrics aggregates bounded tool-call metrics for ToolMetrics().
 	toolMetrics toolMetricsRecorder
 
@@ -545,6 +552,9 @@ type Engine struct {
 	// retentionEnqueueMu serializes the fallback non-atomic retention enqueue
 	// check+insert; the SQLite queue provides an atomic transaction.
 	retentionEnqueueMu sync.Mutex
+
+	// integrityEnqueueMu serializes the fallback non-atomic integrity enqueue.
+	integrityEnqueueMu sync.Mutex
 }
 
 // New constructs an Engine with production clock/worker defaults.

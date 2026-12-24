@@ -47,6 +47,11 @@ type Config struct {
 	// retention job. Zero disables periodic scheduling. Override with
 	// PWNIX_RETENTION_TICK_SECONDS (default 3600).
 	RetentionTickInterval time.Duration
+	// IntegrityTickInterval controls how often the rtw worker enqueues a
+	// coalesced read-only integrity_check job (PRAGMA integrity/foreign-key,
+	// schema, event chain, artifact/blob/evidence hashes). Zero disables it.
+	// Override with PWNIX_INTEGRITY_TICK_SECONDS (default 86400).
+	IntegrityTickInterval time.Duration
 	// KBPacksDir is the offline ATT&CK TTP/detection/playbook pack directory
 	// read by kb_pack_refresh jobs. Override with PWNIX_KB_PACKS_DIR (default
 	// empty: offline pack ingest/refresh fail closed).
@@ -420,6 +425,10 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	retentionTick, err := envSeconds("PWNIX_RETENTION_TICK_SECONDS", time.Hour)
+	if err != nil {
+		return Config{}, err
+	}
+	integrityTick, err := envSeconds("PWNIX_INTEGRITY_TICK_SECONDS", 24*time.Hour)
 	if err != nil {
 		return Config{}, err
 	}
@@ -831,6 +840,7 @@ func Load() (Config, error) {
 		CVEWatchTickInterval:        watchTick,
 		CuratorTickInterval:         curatorTick,
 		RetentionTickInterval:       retentionTick,
+		IntegrityTickInterval:       integrityTick,
 		KBPacksDir:                  kbPacksDir,
 		AtomicCatalogDir:            atomicCatalogDir,
 		LogDir:                      logDir,
