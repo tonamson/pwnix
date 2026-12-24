@@ -524,6 +524,9 @@ git commit -m "feat(v2-u6): add certification and soak runners"
 
 ### Task 10: Operator docs/runbooks (README, deploy, backup/restore, digest pinning, secrets rotation, troubleshooting)
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged `main` `1f85c71` (branch `task/u6-t10-docs`: `cee8400`+fix `fc481a4` on `08b2551`; reviewer `ses_d591dfa62ffe2fTg4xQzTpZFAQ` blockers fixed: cloud credentials truthful vault-backed path (`NewVaultBroker`/`MigrateLegacyCloudCredentials`, vault `credentials.secret_encrypted`/`cloud_account_scopes`/`secret_uses`, legacy retired, delete account no cascade history), compose `-p pwnix`/export project guidance + accurate script pinning qualification, auth token only `rtd` owns generation/validation; notes restore plain/JSON fields, lab nets non-internal wording, digest pin phrasing/`PackagePins` manifest match, prune/dev network wording, removed dangling incident ref, separated `RotateCredential` vs `rotateSessionToken`). Created `README.md`, `docs/guides/{operator-runbook,backup-restore-retention,digest-pinning,secrets-rotation,troubleshooting}.md`, cross-links 3 existing guides only; Tor-only policy + audit gap documented truthfully; doc link/anchor checker 122 links BAD 0, scripts paths exist, pin table 18/18 images+37 skips accurate, `verify-image-pins.sh` PASS, no secrets/fake outputs, docs-only.**
+
+
 **Files:**
 - Create: `README.md`, `docs/guides/operator-runbook.md`, `docs/guides/backup-restore-retention.md`, `docs/guides/digest-pinning.md`, `docs/guides/secrets-rotation.md`, `docs/guides/troubleshooting.md` (separate quick-reference guide).
 - Modify: `docs/guides/reporting-stats-logs.md`, `docs/guides/cve-research.md`, `docs/guides/cve-curator-kb.md` cross-links only where helpful.
