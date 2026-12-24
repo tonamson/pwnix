@@ -28,9 +28,8 @@ type Layout = {
 
 const CARD_WIDTH = 240;
 const CARD_HEIGHT = 76;
-const GAP_X = 24;
-const GAP_Y = 48;
-const LANE_WIDTH = 16; // width reserved for an edge passing through a layer
+const GAP_X = 80; // horizontal gap between columns (layers); leaves room for edges
+const GAP_Y = 28; // vertical gap between rows within a column
 const PADDING = 24;
 const ZOOM_MIN = 0.4;
 const ZOOM_MAX = 1.5;
@@ -75,17 +74,18 @@ function clampZoom(value: number): number {
   return Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, Math.round(value * 100) / 100));
 }
 
-// Top-to-bottom layered layout (Sugiyama-style): longest-path layers, a lane
-// for every edge that skips layers so it never runs under a card, then a few
-// barycenter sweeps to cut crossings.
+// Left-to-right layered layout (Sugiyama-style): longest-path columns, then a
+// few barycenter sweeps over the row order within each column to cut crossings.
+// Forward edges draw as a direct curve from the source's right edge to the
+// target's left edge; back edges (cycles) loop above via loopPath.
 // ponytail: heuristic ordering; swap in a real crossing minimiser if runs grow past ~200 nodes.
 function computeLayout(nodes: Node[], edges: NodeEdge[]): Layout {
   const ids = new Set(nodes.map((node) => node.id));
-  const layerOf = new Map<string, number>();
+  const columnOf = new Map<string, number>();
   const indegree = new Map<string, number>();
   const outgoing = new Map<string, string[]>();
   for (const node of nodes) {
-    layerOf.set(node.id, 0);
+    columnOf.set(node.id, 0);
     indegree.set(node.id, 0);
     outgoing.set(node.id, []);
   }
@@ -97,135 +97,108 @@ function computeLayout(nodes: Node[], edges: NodeEdge[]): Layout {
     indegree.set(edge.to_node, (indegree.get(edge.to_node) ?? 0) + 1);
   }
 
-  // Kahn. Nodes inside a cycle keep the deepest layer reached before the cycle.
+  // Kahn longest-path. Nodes inside a cycle keep the deepest column reached.
   const queue = nodes.filter((node) => indegree.get(node.id) === 0).map((node) => node.id);
   for (let i = 0; i < queue.length; i++) {
-    const next = (layerOf.get(queue[i]) ?? 0) + 1;
+    const next = (columnOf.get(queue[i]) ?? 0) + 1;
     for (const to of outgoing.get(queue[i]) ?? []) {
-      layerOf.set(to, Math.max(layerOf.get(to) ?? 0, next));
+      columnOf.set(to, Math.max(columnOf.get(to) ?? 0, next));
       const remaining = (indegree.get(to) ?? 0) - 1;
       indegree.set(to, remaining);
       if (remaining === 0) queue.push(to);
     }
   }
 
-  const layers: string[][] = [];
-  for (const node of nodes) (layers[layerOf.get(node.id) ?? 0] ??= []).push(node.id);
-  for (let i = 0; i < layers.length; i++) layers[i] ??= [];
+  const columns: string[][] = [];
+  for (const node of nodes) (columns[columnOf.get(node.id) ?? 0] ??= []).push(node.id);
+  for (let i = 0; i < columns.length; i++) columns[i] ??= [];
 
-  // Forward edges become chains through one lane per skipped layer.
-  const lanes = new Set<string>();
-  const chains = new Map<number, string[]>();
+  // Undirected neighbours for barycenter ordering.
   const neighbors = new Map<string, string[]>();
-  const link = (a: string, b: string) => {
-    (neighbors.get(a) ?? neighbors.set(a, []).get(a)!).push(b);
-    (neighbors.get(b) ?? neighbors.set(b, []).get(b)!).push(a);
-  };
-  edges.forEach((edge, index) => {
-    if (!valid(edge)) return;
-    const from = layerOf.get(edge.from_node) ?? 0;
-    const to = layerOf.get(edge.to_node) ?? 0;
-    if (to <= from) return; // back edge
-    const chain = [edge.from_node];
-    for (let layer = from + 1; layer < to; layer++) {
-      const lane = `lane:${index}:${layer}`;
-      lanes.add(lane);
-      layers[layer].push(lane);
-      chain.push(lane);
-    }
-    chain.push(edge.to_node);
-    for (let i = 1; i < chain.length; i++) link(chain[i - 1], chain[i]);
-    chains.set(index, chain);
-  });
+  for (const node of nodes) neighbors.set(node.id, []);
+  for (const edge of edges) {
+    if (!valid(edge)) continue;
+    neighbors.get(edge.from_node)?.push(edge.to_node);
+    neighbors.get(edge.to_node)?.push(edge.from_node);
+  }
 
-  const rankOf = new Map<string, number>();
-  const rank = (layer: string[]) =>
-    layer.forEach((id, i) => rankOf.set(id, i - (layer.length - 1) / 2));
-  layers.forEach(rank);
+  const rowOf = new Map<string, number>();
+  const rank = (column: string[]) =>
+    column.forEach((id, i) => rowOf.set(id, i - (column.length - 1) / 2));
+  columns.forEach(rank);
   for (let pass = 0; pass < 6; pass++) {
-    const sequence = pass % 2 === 0 ? layers : [...layers].reverse();
-    for (const layer of sequence) {
+    const sequence = pass % 2 === 0 ? columns : [...columns].reverse();
+    for (const column of sequence) {
       const score = new Map<string, number>();
-      for (const id of layer) {
+      for (const id of column) {
         const around = neighbors.get(id) ?? [];
         score.set(
           id,
           around.length === 0
-            ? (rankOf.get(id) ?? 0)
-            : around.reduce((sum, other) => sum + (rankOf.get(other) ?? 0), 0) / around.length,
+            ? (rowOf.get(id) ?? 0)
+            : around.reduce((sum, other) => sum + (rowOf.get(other) ?? 0), 0) / around.length,
         );
       }
-      layer.sort((a, b) => (score.get(a) ?? 0) - (score.get(b) ?? 0));
-      rank(layer);
+      column.sort((a, b) => (score.get(a) ?? 0) - (score.get(b) ?? 0));
+      rank(column);
     }
   }
 
-  const widthOf = (id: string) => (lanes.has(id) ? LANE_WIDTH : CARD_WIDTH);
-  const rowWidth = (layer: string[]) =>
-    layer.reduce((sum, id) => sum + widthOf(id), 0) + Math.max(0, layer.length - 1) * GAP_X;
-  const contentWidth = Math.max(CARD_WIDTH, ...layers.map(rowWidth));
+  const columnHeight = (column: string[]) =>
+    column.length * CARD_HEIGHT + Math.max(0, column.length - 1) * GAP_Y;
+  const contentHeight = Math.max(CARD_HEIGHT, ...columns.map(columnHeight));
   const positions = new Map<string, Point>();
-  const laneX = new Map<string, number>();
-  layers.forEach((layer, depth) => {
-    let x = PADDING + (contentWidth - rowWidth(layer)) / 2;
-    const y = PADDING + depth * (CARD_HEIGHT + GAP_Y);
-    for (const id of layer) {
-      if (lanes.has(id)) laneX.set(id, x + LANE_WIDTH / 2);
-      else positions.set(id, {x, y});
-      x += widthOf(id) + GAP_X;
+  columns.forEach((column, depth) => {
+    const x = PADDING + depth * (CARD_WIDTH + GAP_X);
+    let y = PADDING + (contentHeight - columnHeight(column)) / 2;
+    for (const id of column) {
+      positions.set(id, {x, y});
+      y += CARD_HEIGHT + GAP_Y;
     }
   });
 
-  // Waypoints: source bottom-center, through each lane top and bottom, target top-center.
+  // Forward edge: source right-center → target left-center (two endpoints; the
+  // curve itself is drawn by routePath). Back edges get no route and loop above.
   const routes = new Map<number, Point[]>();
-  for (const [index, chain] of chains) {
-    const points: Point[] = [];
-    chain.forEach((id, i) => {
-      const position = positions.get(id);
-      if (position) {
-        const cx = position.x + CARD_WIDTH / 2;
-        points.push({x: cx, y: i === 0 ? position.y + CARD_HEIGHT : position.y});
-        return;
-      }
-      const top = PADDING + (layerOf.get(chain[0])! + i) * (CARD_HEIGHT + GAP_Y);
-      points.push({x: laneX.get(id)!, y: top}, {x: laneX.get(id)!, y: top + CARD_HEIGHT});
-    });
-    routes.set(index, points);
-  }
+  edges.forEach((edge, index) => {
+    if (!valid(edge)) return;
+    const from = positions.get(edge.from_node);
+    const to = positions.get(edge.to_node);
+    if (!from || !to) return;
+    if ((columnOf.get(edge.to_node) ?? 0) <= (columnOf.get(edge.from_node) ?? 0)) return;
+    routes.set(index, [
+      {x: from.x + CARD_WIDTH, y: from.y + CARD_HEIGHT / 2},
+      {x: to.x, y: to.y + CARD_HEIGHT / 2},
+    ]);
+  });
 
   return {
     positions,
     routes,
-    order: layers.flat().filter((id) => !lanes.has(id)),
-    width: PADDING * 2 + contentWidth,
-    height: PADDING * 2 + layers.length * CARD_HEIGHT + Math.max(0, layers.length - 1) * GAP_Y,
+    order: columns.flat(),
+    width: PADDING * 2 + columns.length * CARD_WIDTH + Math.max(0, columns.length - 1) * GAP_X,
+    height: PADDING * 2 + contentHeight,
   };
 }
 
 function routePath(points: Point[]): string {
-  // Pairs alternate: curve across a gap (vertical tangents), straight line through a lane.
-  let d = `M${points[0].x},${points[0].y}`;
-  for (let i = 1; i < points.length; i++) {
-    const a = points[i - 1];
-    const b = points[i];
-    if (i % 2 === 0) {
-      d += ` L${b.x},${b.y}`;
-    } else {
-      const midY = (a.y + b.y) / 2;
-      d += ` C${a.x},${midY} ${b.x},${midY} ${b.x},${b.y}`;
-    }
-  }
-  return d;
+  // Horizontal S-curve from source right-center to target left-center, with
+  // horizontal tangents so the arrowhead enters the target cleanly.
+  const a = points[0];
+  const b = points[points.length - 1];
+  const midX = (a.x + b.x) / 2;
+  return `M${a.x},${a.y} C${midX},${a.y} ${midX},${b.y} ${b.x},${b.y}`;
 }
 
 function loopPath(from: Point, to: Point): string {
-  // Back edge (cycle): leave the source's right side, enter the target's right side.
-  const x1 = from.x + CARD_WIDTH;
+  // Back edge (cycle): leave the source's left side, loop above, enter the
+  // target's right side.
+  const x1 = from.x;
   const y1 = from.y + CARD_HEIGHT / 2;
   const x2 = to.x + CARD_WIDTH;
   const y2 = to.y + CARD_HEIGHT / 2;
-  const bulge = Math.max(x1, x2) + 56;
-  return `M${x1},${y1} C${bulge},${y1} ${bulge},${y2} ${x2},${y2}`;
+  const bulge = Math.min(y1, y2) - 48;
+  return `M${x1},${y1} C${x1 - 40},${bulge} ${x2 + 40},${bulge} ${x2},${y2}`;
 }
 
 export default function GraphView({
@@ -297,9 +270,10 @@ export default function GraphView({
   }
 
   const {positions, routes, order, width, height} = layout;
-  // Default: fit the width but never upscale, so cards stay at their designed size.
+  // Default: cards at their designed size; a graph wider than the viewport
+  // scrolls horizontally (operator can zoom out or Fit to see it all at once).
   const widthZoom = viewportWidth > 0 ? clampZoom(Math.min(1, (viewportWidth - 2) / width)) : 1;
-  const zoom = manualZoom ?? widthZoom;
+  const zoom = manualZoom ?? 1;
   const fitAll = () => {
     const element = viewportRef.current;
     const maxHeight = element ? parseFloat(getComputedStyle(element).maxHeight) : NaN;
