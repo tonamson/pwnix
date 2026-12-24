@@ -1479,6 +1479,97 @@ func nextDanglingToolCall(messages []providers.Message) (providers.ToolCall, boo
 	return providers.ToolCall{}, false
 }
 
+// toolClassNonRetryable reports whether an action/approval class may produce a
+// target or control-plane side effect that must not be retried automatically
+// after an interruption (write, persistence, destructive, remote execution,
+// cloud write, etc.).
+func toolClassNonRetryable(class string) bool {
+	class = strings.ToLower(strings.TrimSpace(class))
+	if class == "" {
+		return false
+	}
+	if class == "exploit" || class == policy.ApprovalClassCryptoTransfer {
+		return true
+	}
+	return policy.IsDangerousApprovalClass(class)
+}
+
+// toolCallWriteOrPersistence classifies a dangling tool call using the same
+// tool-catalog/internal metadata the executor uses. Unknown read-only calls
+// return false; malformed internal metadata fails closed as non-retryable.
+func (e *Engine) toolCallWriteOrPersistence(ctx context.Context, call providers.ToolCall) bool {
+	name := strings.TrimSpace(call.Name)
+	if spec, ok := LookupInternalTool(name); ok {
+		canonical := json.RawMessage(canonicalToolCallArgs(call.Arguments))
+		meta, err := internalToolPolicyMetaContext(ctx, spec, canonical)
+		if err != nil {
+			return true
+		}
+		if toolClassNonRetryable(meta.ApprovalClass) {
+			return true
+		}
+		if cls, ok := meta.ActionClasses[meta.ActionKey]; ok && toolClassNonRetryable(cls) {
+			return true
+		}
+		if cls, ok := meta.ActionClasses["_default"]; ok && toolClassNonRetryable(cls) {
+			return true
+		}
+		return false
+	}
+	manifest, ok := toolcatalog.Get(name)
+	if !ok {
+		return false
+	}
+	args := map[string]any{}
+	if trimmed := strings.TrimSpace(call.Arguments); trimmed != "" {
+		if err := json.Unmarshal([]byte(trimmed), &args); err != nil {
+			return toolClassNonRetryable(manifest.ApprovalClass)
+		}
+	}
+	if action, ok := args["action"].(string); ok && strings.TrimSpace(action) != "" {
+		if cls, ok := manifest.ActionClasses[strings.TrimSpace(action)]; ok && toolClassNonRetryable(cls) {
+			return true
+		}
+	}
+	if cls, ok := manifest.ActionClasses["_default"]; ok && toolClassNonRetryable(cls) {
+		return true
+	}
+	resolved, err := toolcatalog.ActionPolicyForManifest(manifest, args)
+	if err != nil {
+		return toolClassNonRetryable(manifest.ApprovalClass)
+	}
+	return toolClassNonRetryable(resolved.ActionClass) || toolClassNonRetryable(resolved.ApprovalClass)
+}
+
+// danglingWriteActionInterrupted reports whether call is a write/persistence
+// action matching a durable interrupted invocation for this run/node. Such a
+// call may have partially executed before the crash and must not be replayed
+// automatically.
+func (e *Engine) danglingWriteActionInterrupted(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall) (bool, error) {
+	if e == nil || e.Store == nil || run == nil || node == nil {
+		return false, nil
+	}
+	if !e.toolCallWriteOrPersistence(ctx, call) {
+		return false, nil
+	}
+	invs, err := e.Store.ListToolInvocationsByRun(ctx, run.ID)
+	if err != nil {
+		return false, fmt.Errorf("engine: list tool invocations for recovery: %w", err)
+	}
+	wantTool := strings.TrimSpace(call.Name)
+	for i := range invs {
+		inv := invs[i]
+		if inv.NodeID != node.ID || inv.ToolName != wantTool {
+			continue
+		}
+		switch inv.Status {
+		case domain.InvocationInterrupted, domain.InvocationRunning, domain.InvocationApproved:
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 type approvalAwaitMeta struct {
 	Hash         string
 	Canonical    bool
@@ -2402,6 +2493,33 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		call, ok := nextDanglingToolCall(messages)
 		if !ok {
 			break
+		}
+		blocked, berr := e.danglingWriteActionInterrupted(ctx, run, node, call)
+		if berr != nil {
+			return e.failNode(ctx, run, node.ID, berr)
+		}
+		if blocked {
+			outcome := agents.ToolCallOutcome{
+				Status:    agents.ToolStatusFailed,
+				Error:     "tool call was interrupted before completion; write/persistence action is not retried automatically",
+				ErrorCode: "interrupted_not_retried",
+				Retryable: false,
+				Hint:      "verify no partial side effects before requesting the action again",
+			}
+			NormalizeToolOutcome(&outcome, e.effectiveRedactor())
+			eventTool := e.auditToolName(call.Name)
+			if err := e.appendEvent(ctx, &run.ID, node.ID, "tool_result", domain.EventActorTool, eventTool, map[string]any{
+				"node_id":    node.ID,
+				"tool_name":  eventTool,
+				"status":     outcome.Status,
+				"error_code": outcome.ErrorCode,
+			}); err != nil {
+				return err
+			}
+			if err := appendPersisted(ctx, toolResultMessageFromOutcome(call, outcome, nonce)); err != nil {
+				return err
+			}
+			continue
 		}
 		outcome, err := e.executeToolCall(ctx, run, node, call, nonce, "")
 		if err != nil {
