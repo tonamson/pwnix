@@ -8,10 +8,10 @@ Keep the deferred items deferred unless told otherwise. Never fake pass counts.
 
 ## CURRENT STATUS (updated 2026-12-24 UTC)
 
-- **Baseline: 203 / 299 done — 96 remaining.** Combined scope with addenda A1–A8 + H1–H10: **317 total / 221 done / 96 remaining**.
+- **Baseline: 204 / 299 done — 95 remaining.** Combined scope with addenda A1–A8 + H1–H10: **317 total / 222 done / 95 remaining**.
 - **Completed phases:** M6 13/13, M7 12/12, V2 U1 16/16, U7 9/9, U2 15/15, D1b 12/12, V3 13/13, V4 16/16, V5 14/14, U3 13/13, U4 11/11, U5 13/13, U8 9/9, H1–H10 10/10, A1–A8 8/8, and **U6 Hardening/Certification 12/12 COMPLETE** (main `ce3994a`; evidence `docs/superpowers/reports/2026-12-24-pwnix-v2-u6-certification.md`; checklist `docs/guides/certification.md`).
 - **U6 sign-off limit / residual blocker:** mandatory Tor-only Internet target egress is **not implemented** (audit `docs/superpowers/reports/2026-12-24-pwnix-tor-egress-audit.md`); U6 sign-off is limited to private/internal lab and fixture use until M11 remediation + re-certification. No production/Internet-target Tor compliance claim.
-- **Remaining baseline (96):** Production Hardening 11 (Tasks 1–3 DONE/merged: `ead871f`+`9a0d248` baseline, `3505fa5` config/readiness/bootstrap, `39240f3` graceful shutdown + queue-lease drain; Tasks 4–14 remaining), M8 14, M9 15, M10 17, M11 14 (includes implementing fail-closed Tor-only egress per policy/audit), OWASP Phase 2 12, UI/UX 13.
+- **Remaining baseline (95):** Production Hardening 10 (Tasks 1–4 DONE/merged: `ead871f`+`9a0d248` baseline, `3505fa5` config/readiness/bootstrap, `39240f3` shutdown/drain, `71312cc` upgrade preflight/migration/rollback; Tasks 5–14 remaining), M8 14, M9 15, M10 17, M11 14 (includes implementing fail-closed Tor-only egress per policy/audit), OWASP Phase 2 12, UI/UX 13.
 - **Execution order from here:** Production Hardening → M8 → M9 → M10 → M11 (Tor-only egress wiring + re-certification) → OWASP Phase 2 → UI/UX.
 - **Parallelization/model directive:** run 2–3 independent tasks per wave when file scopes are disjoint; serialize Docker lock, migrations, shared hot files, review/merge. OpenCode Go weekly limit reached — subagents use `fpt-ai/DeepSeek-V4.1-Flash-1214#high`.
 - **Migrations:** latest applied on main `00030_v2_notifications_chains.sql`; next free `00031` (always re-check `ls internal/store/migrations`; U6 added none).
