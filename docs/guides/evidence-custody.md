@@ -107,6 +107,33 @@ row. A capture under `legal_hold` is not purged.
 5. Purge on engagement close or when retention expires; keep the hash for the
    record.
 
+## Master-key rotation (rekey)
+
+All of the above — ATEC evidence artifacts, sealed DB columns (provider/intel
+keys, cloud/vault/loot credentials, OAST tokens, notification bot tokens) and
+trajectory/dataset blobs — are sealed with the master key. Rotating that key
+re-encrypts every one of them:
+
+- Run with **services stopped** and a **fresh backup** taken first.
+- `scripts/rt-rotate-keys.sh --master-key --dry-run` previews the counts and
+  verifies everything decrypts with the current key.
+- `scripts/rt-rotate-keys.sh --master-key --confirm` re-encrypts all sealed
+  columns, all blobs (re-sealed in place; blobs are plaintext-addressed so ids
+  are unchanged) and all ATEC evidence (a new ciphertext artifact is written and
+  the capture + its exemptions are rebound to it, updating `ciphertext_sha256`
+  and `key_version`; `plaintext_sha256` and the custody hash chain are
+  unchanged), then swaps the live `master.key` as the final step.
+- Rotation **fails closed** if any `*_encrypted` column is not in the rekey
+  registry (`internal/ops/sealed_registry.go`); a contract test enforces that a
+  new sealed column cannot ship without a registry entry.
+- On any failure the old key is still live and new-key data may be unreadable —
+  **restore the pre-rotation backup**. After rotation, run a backup drill to
+  confirm ATEC ciphertext decrypts under the new key.
+
+Token rotation (operator API token) stays in `scripts/pwnix-docker.sh
+rotate-token` (old token → 401, new token → 200). Backup-passphrase rotation
+creates a new archive and a restore-verify; retire the old archive explicitly.
+
 ## Related
 
 - Disaster recovery / backup drills verify ATEC ciphertext decrypts on restore:

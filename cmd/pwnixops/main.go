@@ -56,6 +56,12 @@ Commands:
       Disaster-recovery drill: same restore-and-verify as backup-drill; the live
       container stop/volume-move/start/readiness is driven by scripts/ops-dr.sh.
       Exit codes: 0 ok, 2 usage/config, 3 drill failure.
+  rekey (--dry-run | --confirm --new-key-file <path>) [--json]
+      Rotate the master key: re-encrypt every registered sealed DB column,
+      trajectory/dataset blob and ATEC evidence artifact, then swap the live
+      key last. Fails closed on any unregistered sealed column. Run with
+      services stopped and a fresh backup (scripts/rt-rotate-keys.sh).
+      Exit codes: 0 ok, 2 usage/config, 3 rekey failure.
 
 Options:
   -h, --help    Show this help`)
@@ -82,6 +88,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runBackupDrill(args[1:], stdout, stderr)
 	case "dr-drill":
 		return runDRDrill(args[1:], stdout, stderr)
+	case "rekey":
+		return runRekey(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "pwnixops: unknown command %q\n", args[0])
 		usage(stderr)
