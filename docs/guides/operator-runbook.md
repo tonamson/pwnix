@@ -1,5 +1,7 @@
 # Operator Runbook
 
+> See [production-readiness](production-readiness.md) for the consolidated production operations hub (bootstrap, backup/DR, observability, capacity, chaos, SBOM/release, offline, integrity).
+
 Operational guide for deploying, operating, upgrading and maintaining Pwnix.
 All commands run from the repository root. `./scripts/pwnix-docker.sh` and
 `./scripts/pwnix-backup.sh` pin `COMPOSE_PROJECT_NAME=pwnix` by default (some
