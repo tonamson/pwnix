@@ -1,0 +1,23 @@
+# Offline / air-gapped override for the production stack.
+#
+# Layer this over compose.yaml to run from prebuilt, digest-free local image
+# tags that `scripts/offline-install.sh` loads from an offline bundle instead of
+# building or pulling from a registry:
+#
+#   docker compose -f compose.yaml -f compose.offline.yaml up -d \
+#     --no-build --wait dind rtd rtw
+#
+# The base loopback port bindings, healthchecks, networks, volumes and security
+# settings from compose.yaml are inherited unchanged — this file only pins the
+# rtd/rtw images and forbids any registry pull so an air-gapped host never
+# reaches the network. PWNIX_VERSION must match the tag saved into the bundle.
+services:
+  rtd:
+    image: rt-research-rtd:${PWNIX_VERSION:-dev}
+    container_name: pwnix-rtd
+    pull_policy: never
+
+  rtw:
+    image: rt-research-rtw:${PWNIX_VERSION:-dev}
+    container_name: pwnix-rtw
+    pull_policy: never
