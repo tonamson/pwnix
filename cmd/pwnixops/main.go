@@ -48,6 +48,14 @@ Commands:
   migrate --confirm [--require-backup-fresh] [--json]
       Apply pending embedded migrations via store.Open only after read-only
       planning and preflight checks. Never runs down migrations.
+  backup-drill (--passphrase-file <path>|--passphrase-stdin) [--work-dir <dir>] [--include-evidence] [--json]
+      Create a U6 archive, verify it, restore to a throwaway dir and check
+      schema/event-chain/artifact-hash/vault/U7-blob/ATEC-evidence/retention.
+      Never touches the live data dir. Exit codes: 0 ok, 2 usage/config, 3 drill failure.
+  dr-drill --confirm (--passphrase-file <path>|--passphrase-stdin) [--work-dir <dir>] [--json]
+      Disaster-recovery drill: same restore-and-verify as backup-drill; the live
+      container stop/volume-move/start/readiness is driven by scripts/ops-dr.sh.
+      Exit codes: 0 ok, 2 usage/config, 3 drill failure.
 
 Options:
   -h, --help    Show this help`)
@@ -70,6 +78,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runMigratePlan(args[1:], stdout, stderr)
 	case "migrate":
 		return runMigrate(args[1:], stdout, stderr)
+	case "backup-drill":
+		return runBackupDrill(args[1:], stdout, stderr)
+	case "dr-drill":
+		return runDRDrill(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "pwnixops: unknown command %q\n", args[0])
 		usage(stderr)

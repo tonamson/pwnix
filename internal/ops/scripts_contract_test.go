@@ -115,6 +115,50 @@ func TestOpsConfigCheckScriptContract(t *testing.T) {
 	}
 }
 
+func TestDrillScriptsContract(t *testing.T) {
+	cases := []struct {
+		rel     string
+		command string
+		needles []string
+	}{
+		{"scripts/ops-backup-drill.sh", "backup-drill", []string{"--passphrase-file", "--passphrase-stdin", "< \"$PASS_FILE\"", "ro"}},
+		{"scripts/ops-dr.sh", "dr-drill", []string{"--passphrase-file", "--passphrase-stdin", "--confirm", "< \"$PASS_FILE\"", "ro", "disposable"}},
+	}
+	for _, tc := range cases {
+		root := repoRoot(t)
+		path := filepath.Join(root, filepath.FromSlash(tc.rel))
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		require.NotZero(t, info.Mode().Perm()&0o111, "%s must be executable", tc.rel)
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		script := string(data)
+		require.True(t, strings.HasPrefix(script, "#!/usr/bin/env bash\n"), "%s shebang", tc.rel)
+		require.Contains(t, script, "set -euo pipefail", "%s strict mode", tc.rel)
+		require.Contains(t, script, "--help", "%s help flag", tc.rel)
+		require.Contains(t, script, "--json", "%s json flag", tc.rel)
+		require.Contains(t, script, "pwnixops", "%s builds the ops CLI", tc.rel)
+		require.Contains(t, script, tc.command, "%s runs the %s subcommand", tc.rel, tc.command)
+		require.Contains(t, script, "go build -o", "%s builds a temp binary to preserve exit codes", tc.rel)
+		for _, needle := range tc.needles {
+			require.Contains(t, script, needle, "%s contract missing %q", tc.rel, needle)
+		}
+		for _, forbidden := range []string{
+			"PWNIX_BACKUP_PASSPHRASE",
+			"--passphrase ",
+			"echo \"$PASS",
+			"cat \"$PASS_FILE\"",
+			"go run ./cmd/pwnixops",
+		} {
+			require.NotContains(t, script, forbidden, "%s must never pass/print the passphrase via %q", tc.rel, forbidden)
+		}
+		if bash, err := exec.LookPath("bash"); err == nil {
+			out, err := exec.Command(bash, "-n", path).CombinedOutput()
+			require.NoError(t, err, "bash -n %s: %s", tc.rel, out)
+		}
+	}
+}
+
 func TestComposeReadinessHealthchecksAndLoopbackPorts(t *testing.T) {
 	root := repoRoot(t)
 	raw, err := os.ReadFile(filepath.Join(root, "compose.yaml"))
