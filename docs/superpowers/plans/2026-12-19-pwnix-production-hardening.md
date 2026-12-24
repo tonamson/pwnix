@@ -216,6 +216,8 @@ git commit -m "feat(ops): add production config validation, readiness and bootst
 
 ### Task 3: Graceful shutdown and queue-lease drain
 
+**Status: DONE — merged `main` `39240f3` (branch `task/ph-t3`: `d60e0c1`, rebased on `origin/main@f93ca79`). Added `Queue.Release` (queued, no failure, attempts/payload preserved, ownership-guarded → `ErrLeaseLost`) in `internal/queue/{queue,sqlite}.go`; `WorkerLoop.ShutdownTimeout` (default 45s) + drain logic in `internal/engine/loop.go` — the job now runs under a detached `jobCtx` so shutdown waits `ShutdownTimeout` for it to finish on its own (heartbeat kept), then cancels it and, within a bounded 5s grace, releases a cooperative job back to queued or leaves a stubborn job's lease for expiry/reclaim (never a second concurrent handler); rtw wires `loop.ShutdownTimeout = cfg.ShutdownTimeout` via new `newWorkerLoop` helper; `compose.yaml` adds `rtw.stop_grace_period: 60s` (> 45s). Config fields (`ShutdownTimeout`/`PWNIX_SHUTDOWN_TIMEOUT`) and rtd HTTP graceful shutdown already landed in Task 2, so `internal/config/config.go` and `cmd/pwnixd/main.go` needed no change (adaptation recorded). Tests: `internal/queue/release_test.go` (requeue + ownership mismatch), `internal/engine/drain_test.go` (release in-flight + stubborn-lease-left), `cmd/pwnixw/shutdown_test.go` (config→loop wiring); repurposed `loop_test.go` `TestWorkerLoopShutdownDrainsInFlightJobRunState` from the old leave-lease contract to the new drain-release contract; added `Release` to 4 fake queues. Gates (Docker, bash gotool, persistent cache): `bash -n scripts/*.sh` + `go build` + `go vet` + `gofmt -l` clean + full Go suite `go test ./internal/... ./cmd/... -count=1 -timeout 30m` all `ok`/no-test, 0 FAIL. No migration/ARTEX.**
+
 **Files:**
 - Modify: `internal/queue/queue.go`, `internal/queue/sqlite.go`, `internal/engine/loop.go`, `cmd/pwnixw/main.go`, `cmd/pwnixd/main.go`, `internal/config/config.go`, `compose.yaml`.
 - Create tests: `internal/queue/release_test.go`, `internal/engine/drain_test.go`, `cmd/pwnixw/shutdown_test.go`.
@@ -238,7 +240,7 @@ Behavior:
 - Compose `rtw.stop_grace_period` > shutdown timeout (e.g. `60s`).
 
 **Steps:**
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```go
 func TestWorkerDrainReleasesInFlightJob(t *testing.T) {
@@ -256,17 +258,17 @@ func TestWorkerDrainReleasesInFlightJob(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run failing test**
+- [x] **Step 2: Run failing test**
 
 ```bash
 docker compose run --rm gotool go test ./internal/queue ./internal/engine ./cmd/pwnixw -run 'TestRelease|TestWorkerDrain|TestShutdown' -count=1
 ```
 
-- [ ] **Step 3: Implement queue release + loop drain + signal handling**
+- [x] **Step 3: Implement queue release + loop drain + signal handling**
 
 Ensure `Engine.HandleJob` accepts a cancellable context; do not mark a canceled job as failed before release. Add audit/system log fields: job id, stage, duration, outcome; never payload.
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 ```bash
 docker compose run --rm gotool go test ./internal/queue ./internal/engine ./cmd/pwnixw ./cmd/pwnixd -count=1
@@ -279,7 +281,7 @@ docker compose up -d --wait rtw
 
 Confirm logs show drain, no duplicate job execution, and the worker becomes ready again.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/queue internal/engine cmd/pwnixw cmd/pwnixd internal/config compose.yaml
