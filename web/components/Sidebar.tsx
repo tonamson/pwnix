@@ -27,6 +27,7 @@ export type NavIconName =
   | 'crypto'
   | 'sessions'
   | 'cloud'
+  | 'system'
   | 'settings';
 
 export interface NavItem {
@@ -74,6 +75,7 @@ export const NAV_GROUPS: NavGroup[] = [
       {href: '/stats', labelKey: 'stats', icon: 'stats'},
       {href: '/cve-library', labelKey: 'cveLibrary', icon: 'cveLibrary'},
       {href: '/logs', labelKey: 'logs', icon: 'logs'},
+      {href: '/system', labelKey: 'system', icon: 'system'},
     ],
   },
   {
@@ -311,6 +313,13 @@ function NavIcon({name}: {name: NavIconName}) {
       return (
         <svg {...common}>
           <path d="M7 18h10a4 4 0 0 0 .8-7.9A5.5 5.5 0 0 0 7.2 9 4.5 4.5 0 0 0 7 18z" />
+        </svg>
+      );
+    case 'system':
+      return (
+        <svg {...common}>
+          <rect x="3" y="4" width="18" height="16" rx="2" />
+          <path d="M6 12h3l1.5-3 3 6L15 12h3" />
         </svg>
       );
     case 'settings':

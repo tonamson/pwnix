@@ -4754,3 +4754,323 @@ export type ImpactIterationsResponse = {
     has_more: boolean;
   };
 };
+
+// ---------------------------------------------------------------------------
+// V2 U6 operational metrics (GET /api/v1/metrics/operational)
+// ---------------------------------------------------------------------------
+
+export type OperationalStatusCounts = {
+  total: number;
+  by_status: Record<string, number>;
+};
+
+export type OperationalRunCounts = {
+  total: number;
+  by_status: Record<string, number>;
+  active: number;
+  created_since_24h: number;
+};
+
+export type OperationalJobCounts = {
+  total: number;
+  by_status: Record<string, number>;
+  queued: number;
+  leased: number;
+  oldest_queued_at: string;
+  expired_leases: number;
+  active_lease_owners: number;
+};
+
+export type OperationalWorkerCounts = {
+  active_lease_owners: number;
+  expired_leases: number;
+};
+
+export type OperationalApprovalCounts = {
+  total: number;
+  by_status: Record<string, number>;
+  pending: number;
+  expired_pending: number;
+  expiring_soon: number;
+};
+
+export type OperationalUsageWindow = {
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  requests: number;
+  estimated_requests: number;
+};
+
+export type OperationalUsageCounts = {
+  today: OperationalUsageWindow;
+  last_7_days: OperationalUsageWindow;
+  all_time: OperationalUsageWindow;
+};
+
+export type OperationalKBCounts = {
+  total: number;
+  ready: number;
+  pending: number;
+  pending_no_poc: number;
+  needs_review: number;
+  stale: number;
+  kev: number;
+  has_poc: number;
+  has_writeup: number;
+  products: number;
+  sources: number;
+  writeups: number;
+  pocs: number;
+  last_updated: string;
+  last_checked_at: string;
+};
+
+export type OperationalCuratorCounts = {
+  enabled: boolean;
+  paused: boolean;
+  latest_run_status: string;
+  last_run_at: string;
+};
+
+export type OperationalReportFormatCounts = {
+  count: number;
+  size_bytes: number;
+};
+
+export type OperationalReportsCounts = {
+  runs: {
+    total: number;
+    by_status: Record<string, number>;
+    by_profile: Record<string, number>;
+  };
+  exports: {
+    total: number;
+    size_bytes: number;
+    by_format: Record<string, OperationalReportFormatCounts>;
+  };
+  poc: {
+    total: number;
+    by_status: Record<string, number>;
+  };
+};
+
+export type OperationalOASTCounts = {
+  sessions: number;
+  interactions: number;
+};
+
+export type OperationalBenchmarkMetrics = {
+  candidates: number;
+  true_positives: number;
+  false_positives: number;
+  avg_precision: number;
+  avg_recall: number;
+  avg_false_positive_rate: number;
+  avg_poc_reproducible_pct: number;
+  scope_violations: number;
+  secret_leaks: number;
+  tokens_used: number;
+  cpu_ms: number;
+  verified: number;
+  variant_hit: number;
+  root_cause_present: number;
+  fix_suggested: number;
+  writeup_created: number;
+  cve_candidate_created: number;
+};
+
+export type OperationalBenchmarkCounts = {
+  experiments: OperationalStatusCounts;
+  runs: number;
+  by_status: Record<string, number>;
+  metrics: OperationalBenchmarkMetrics;
+};
+
+export type OperationalResearchCounts = {
+  sources: OperationalStatusCounts;
+  findings: OperationalStatusCounts;
+  fuzz: OperationalStatusCounts;
+  crashes: OperationalStatusCounts;
+  oast: OperationalOASTCounts;
+  benchmark: OperationalBenchmarkCounts;
+  kb_patches: number;
+};
+
+export type OperationalLLMCallKindCounts = {
+  count: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+};
+
+export type OperationalLLMCallCounts = {
+  total: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_read_tokens: number;
+  cache_write_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  by_kind: Record<string, OperationalLLMCallKindCounts>;
+};
+
+export type OperationalKnowledgeCounts = {
+  total: number;
+  by_kind: Record<string, number>;
+  by_trust: Record<string, number>;
+};
+
+export type OperationalCaptureCounts = {
+  llm_calls: OperationalLLMCallCounts;
+  trajectories: number;
+  steps: number;
+  knowledge: OperationalKnowledgeCounts;
+  dataset_exports: {
+    count: number;
+    bytes: number;
+  };
+  dataset_blobs: {
+    files: number;
+    bytes: number;
+  };
+};
+
+export type OperationalNotificationCounts = {
+  channels: {
+    total: number;
+    enabled: number;
+  };
+  deliveries: {
+    total: number;
+    by_status: Record<string, number>;
+  };
+  chains: {
+    total: number;
+    by_status: Record<string, number>;
+    by_severity: Record<string, number>;
+  };
+};
+
+export type OperationalL3Counts = {
+  cursors: number;
+  max_last_seq: number;
+  counters: Record<string, number>;
+};
+
+export type OperationalLabServiceCounts = {
+  total: number;
+  active: number;
+  cleaned: number;
+  by_status: Record<string, number>;
+};
+
+export type OperationalLabActionCounts = {
+  total: number;
+  by_status: Record<string, number>;
+};
+
+export type OperationalCloudLabCounts = {
+  accounts: number;
+  credentials: OperationalStatusCounts;
+  lab_services: OperationalLabServiceCounts;
+  lab_actions: OperationalLabActionCounts;
+};
+
+export type OperationalEventsCounts = {
+  total: number;
+  last_seq: number;
+  chain_ok: boolean;
+  chain_error: string;
+};
+
+export type OperationalStorageCounts = {
+  db_bytes: number;
+  wal_bytes: number;
+  shm_bytes: number;
+  logs_bytes: number;
+  log_files: number;
+  artifacts_bytes: number;
+  artifacts_files: number;
+  backups_bytes: number;
+  backups_files: number;
+  dataset_blobs_bytes: number;
+  dataset_blobs_files: number;
+  data_dir_bytes: number;
+  disk_total_bytes: number;
+  disk_free_bytes: number;
+  disk_supported: boolean;
+  truncated: boolean;
+};
+
+export type OperationalMetrics = {
+  generated_at: string;
+  runs: OperationalRunCounts;
+  jobs: OperationalJobCounts;
+  workers: OperationalWorkerCounts;
+  approvals: OperationalApprovalCounts;
+  usage: OperationalUsageCounts;
+  kb: OperationalKBCounts;
+  curator: OperationalCuratorCounts;
+  reports: OperationalReportsCounts;
+  research: OperationalResearchCounts;
+  capture: OperationalCaptureCounts;
+  notifications: OperationalNotificationCounts;
+  l3: OperationalL3Counts;
+  cloud_lab: OperationalCloudLabCounts;
+  events: OperationalEventsCounts;
+  security: Record<string, number>;
+  storage: OperationalStorageCounts;
+};
+
+// ---------------------------------------------------------------------------
+// V2 U6 retention settings and run API
+// ---------------------------------------------------------------------------
+
+export type RetentionPolicy = {
+  artifacts_orphan_days: number;
+  backup_keep_count: number;
+  backup_max_age_days: number;
+  logs_max_age_days: number;
+  kb_pending_days: number;
+  report_days: number;
+  schedule_enabled: boolean;
+};
+
+export type RetentionLastRun = {
+  dry_run: boolean;
+  artifacts_rows_deleted: number;
+  artifact_files_deleted: number;
+  artifact_bytes_deleted: number;
+  orphan_files_deleted: number;
+  orphan_bytes_deleted: number;
+  dataset_blob_files_deleted: number;
+  dataset_blob_bytes_deleted: number;
+  backups_deleted: number;
+  backups_kept: number;
+  logs_deleted: number;
+  kb_entries_deleted: number;
+  report_items_deleted: number;
+  skipped_referenced: number;
+  errors: number;
+  started_at: string;
+  finished_at: string;
+};
+
+export type RetentionSettings = RetentionPolicy & {
+  updated_at: string;
+  updated_by: string;
+  last_run: RetentionLastRun | null;
+};
+
+export type RetentionRunResponse = {
+  job_id: string;
+  status: string;
+  dry_run: boolean;
+};
