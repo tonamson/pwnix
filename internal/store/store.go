@@ -4,7 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
+	"io/fs"
+	"sort"
 	"sync"
 	"time"
 
@@ -90,4 +93,49 @@ func parseTime(v string) time.Time {
 		return time.Time{}
 	}
 	return t
+}
+
+// EmbeddedMigrationVersions returns the sorted positive migration versions
+// embedded in the current binary. It is a pure read-only helper used by
+// upgrade preflight and migration planning; it never opens or migrates a
+// database.
+func EmbeddedMigrationVersions() []int64 {
+	entries, err := fs.ReadDir(migrationsFS, "migrations")
+	if err != nil {
+		return []int64{}
+	}
+	versions := make([]int64, 0, len(entries))
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		match := migrationFilenamePattern.FindStringSubmatch(entry.Name())
+		if match == nil {
+			continue
+		}
+		var version int64
+		if _, err := fmt.Sscanf(match[1], "%d", &version); err != nil || version <= 0 {
+			continue
+		}
+		versions = append(versions, version)
+	}
+	sort.Slice(versions, func(i, j int) bool { return versions[i] < versions[j] })
+	return versions
+}
+
+// VerifyEventChainReadOnly verifies the append-only event hash chain using a
+// raw SQLite handle without running migrations or mutating the database. It
+// is intended for upgrade preflight and restore verification.
+func VerifyEventChainReadOnly(ctx context.Context, db *sql.DB) error {
+	if db == nil {
+		return errors.New("store: read-only database is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := verifyEventChainQuery(ctx, db)
+	return err
 }
