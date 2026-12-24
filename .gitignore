@@ -9,3 +9,16 @@
 .superpowers/validation/
 .claude/worktrees/
 /security-reports/
+
+# Built command binaries (top-level, from `go build ./cmd/...` without -o)
+/pwnix-argv-runner
+/pwnix-fetch
+/pwnixbackup
+/pwnixd
+/pwnixexport
+/pwnixguard
+/pwnixlabmap
+/pwnixnet
+/pwnixops
+/pwnixval
+/pwnixw

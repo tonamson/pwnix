@@ -49,9 +49,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"pwnix/internal/artifacts"
 	"pwnix/internal/config"
 	"pwnix/internal/domain"
 	"pwnix/internal/envx"
+	"pwnix/internal/evidence"
 	"pwnix/internal/providers"
 	"pwnix/internal/secrets"
 	"pwnix/internal/store"
@@ -100,6 +102,11 @@ type exportOptions struct {
 	BlobDir       string
 	DatasetDir    string
 	EnvSecrets    []string
+	// IncludeTargetEvidence, when set, preserves export-authorized raw
+	// target-evidence proof (ATEC) in the dataset instead of redacting it,
+	// and records provenance counts in the manifest. Requires an engagement
+	// filter; operator secrets are still always redacted.
+	IncludeTargetEvidence bool
 }
 
 // exportFilters is persisted in the manifest and dataset_exports.filter_json.
@@ -123,6 +130,13 @@ type exportManifest struct {
 	SHA256        string         `json:"sha256"`
 	CreatedAt     time.Time      `json:"created_at"`
 	Splits        map[string]int `json:"splits"`
+	// TargetEvidenceRows counts export-authorized target-evidence captures
+	// whose raw proof was preserved in this dataset (ATEC). Zero/omitted for
+	// default exports that carry only refs and hashes.
+	TargetEvidenceRows int `json:"target_evidence_rows,omitempty"`
+	// OperatorSecretRedactions counts operator-secret redaction markers
+	// emitted while preserving target proof. Omitted when not applicable.
+	OperatorSecretRedactions int `json:"operator_secret_redactions,omitempty"`
 }
 
 type exportSummary struct {
@@ -164,6 +178,7 @@ func runMain(args []string, env func(string) string, writers ...io.Writer) int {
 	minReward := fs.String("min-reward", "", "include trajectories with total reward >= value")
 	split := fs.String("split", splitAll, "filter/display split: train|val|test|all")
 	schemaVersion := fs.String("schema-version", schemaVersionV1, "dataset schema version (only v1 supported)")
+	includeTargetEvidence := fs.Bool("include-target-evidence", false, "preserve export-authorized raw target-evidence proof (ATEC) in the dataset; requires -engagement; operator secrets are still redacted")
 	fs.Usage = func() {
 		fmt.Fprintln(stderr, "Usage: rtexport -out PATH -format sft|dpo|rl|raw [flags]")
 		fs.PrintDefaults()
@@ -182,7 +197,7 @@ func runMain(args []string, env func(string) string, writers ...io.Writer) int {
 	opts, err := buildOptions(env, flagInput{
 		Out: *out, Format: *format, Since: *since, Until: *until,
 		Engagement: *engagement, Profile: *profile, Source: *source, MinReward: *minReward,
-		Split: *split, SchemaVersion: *schemaVersion,
+		Split: *split, SchemaVersion: *schemaVersion, IncludeTargetEvidence: *includeTargetEvidence,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "rtexport: %v\n", err)
@@ -217,6 +232,8 @@ type flagInput struct {
 	MinReward     string
 	Split         string
 	SchemaVersion string
+
+	IncludeTargetEvidence bool
 }
 
 // allTrajectorySources is the default -source set, in canonical order.
@@ -294,6 +311,10 @@ func buildOptions(getenv func(string) string, in flagInput) (exportOptions, erro
 	sources, err := parseSources(in.Source)
 	if err != nil {
 		return exportOptions{}, err
+	}
+
+	if in.IncludeTargetEvidence && strings.TrimSpace(in.Engagement) == "" {
+		return exportOptions{}, errors.New("-include-target-evidence requires -engagement to scope authorized target proof")
 	}
 
 	var sincePtr, untilPtr *time.Time
@@ -418,6 +439,8 @@ func buildOptions(getenv func(string) string, in flagInput) (exportOptions, erro
 		BlobDir:       blobDir,
 		DatasetDir:    datasetDir,
 		EnvSecrets:    envSecrets,
+
+		IncludeTargetEvidence: in.IncludeTargetEvidence,
 	}, nil
 }
 
@@ -459,6 +482,14 @@ type exportEngine struct {
 	runCache        map[string]*domain.Run
 	runLoaded       map[string]bool
 	usageByArtifact map[string]map[string]any
+
+	// exemptor, when set (via -include-target-evidence), preserves raw
+	// target-evidence proof scoped to engagementID while still redacting
+	// operator secrets. operatorRedactions counts redaction markers emitted
+	// on that path for the manifest provenance record.
+	exemptor           evidence.Exemptor
+	engagementID       string
+	operatorRedactions int
 }
 
 func newExportEngine(ctx context.Context, st *store.Store, blobs *trajectory.BlobStore, redactor *vault.Redactor, exact []string, knowledge []domain.KnowledgeItem) *exportEngine {
@@ -516,6 +547,16 @@ func runExport(ctx context.Context, opts exportOptions) (exportSummary, error) {
 	}
 
 	eng := newExportEngine(ctx, st, blobs, redactor, exactSecrets, knowledge)
+	targetEvidenceRows := 0
+	if opts.IncludeTargetEvidence {
+		exemptor, count, err := loadTargetEvidenceExemptor(ctx, st, sealer, opts.DataDir, redactor, opts.EngagementID)
+		if err != nil {
+			return zero, fmt.Errorf("load target evidence: %w", err)
+		}
+		eng.exemptor = exemptor
+		eng.engagementID = opts.EngagementID
+		targetEvidenceRows = count
+	}
 	var rows []rowWithSplit
 	switch opts.Format {
 	case domain.DatasetKindSFT:
@@ -561,6 +602,9 @@ func runExport(ctx context.Context, opts exportOptions) (exportSummary, error) {
 		SHA256:        hashHex,
 		CreatedAt:     now,
 		Splits:        splits,
+
+		TargetEvidenceRows:       targetEvidenceRows,
+		OperatorSecretRedactions: eng.operatorRedactions,
 	}
 	filterBytes, err := json.Marshal(filters)
 	if err != nil {
@@ -716,6 +760,43 @@ func buildExportRedactor(ctx context.Context, st *store.Store, sealer *secrets.S
 		}
 	}
 	return r, exact
+}
+
+// loadTargetEvidenceExemptor builds an ATEC exemptor that preserves raw
+// target-evidence proof for the given engagement while redacting operator
+// secrets via the base redactor. Only captures that carry an active "export"
+// exemption are read (via Service.OpenRaw with PurposeExport); captures
+// without one are skipped so their proof stays redacted. Returns the exemptor
+// and the number of captures whose raw proof was authorized for this export.
+func loadTargetEvidenceExemptor(ctx context.Context, st *store.Store, sealer *secrets.Sealer, dataDir string, redactor *vault.Redactor, engagementID string) (evidence.Exemptor, int, error) {
+	svc := &evidence.Service{
+		Store:     st,
+		Artifacts: &artifacts.Store{Records: st, Dir: filepath.Join(dataDir, "artifacts")},
+		Sealer:    sealer,
+	}
+	exemptor := evidence.NewExemptor(redactor)
+	captures, err := st.ListEvidenceCaptures(ctx, engagementID)
+	if err != nil {
+		return nil, 0, err
+	}
+	actor := evidence.Actor{Kind: "operator", ID: "rtexport"}
+	count := 0
+	for _, cap := range captures {
+		if cap.Class != domain.SecretClassTargetEvidence || !cap.RawReadable {
+			continue
+		}
+		raw, err := svc.OpenRaw(ctx, cap.ID, actor, evidence.PurposeExport)
+		if err != nil {
+			// Not export-authorized (no active export exemption) or purged:
+			// leave this capture's proof redacted. Never fail the export.
+			continue
+		}
+		if err := exemptor.AddScoped(engagementID, cap.ID, raw); err != nil {
+			return nil, 0, err
+		}
+		count++
+	}
+	return exemptor, count, nil
 }
 
 const exportTimeLayout = "2006-01-02T15:04:05.000000000Z"
@@ -1122,6 +1203,14 @@ func splitForEngagement(engagementID string) string {
 func (e *exportEngine) clean(s string) (string, error) {
 	if e.redactor == nil {
 		return "", trajectory.ErrRedactorRequired
+	}
+	if e.exemptor != nil {
+		// Authorized ATEC export: redact operator secrets with the base
+		// patterns but preserve exact target-evidence proof registered for
+		// this engagement. Count operator redaction markers for provenance.
+		out := e.exemptor.RedactExcept(e.engagementID, s)
+		e.operatorRedactions += strings.Count(out, vault.RedactionMarker)
+		return strings.ToValidUTF8(out, "\uFFFD"), nil
 	}
 	out, err := trajectory.SanitizeForCapture(e.redactor, []byte(s))
 	if err != nil {
