@@ -78,10 +78,16 @@ scripts through Docker; host Go/Node toolchains are not required.
 # http://127.0.0.1:8787/en  (or /vi, /en/providers)
 ```
 
-The compose project name is pinned to `pwnix` by the helper scripts so running
-from another checkout/worktree does not create duplicate stacks. If you invoke
-`docker compose` directly, keep `COMPOSE_PROJECT_NAME=pwnix` (or your chosen
-isolated project name).
+`./scripts/pwnix-docker.sh` and `./scripts/pwnix-backup.sh` pin the compose
+project to `pwnix` by default (several lab/certification helpers also export
+`COMPOSE_PROJECT_NAME=pwnix`). Other scripts do not pin a project—for example
+`scripts/verify-image-pins.sh`, `scripts/repro-build-check.sh`,
+`scripts/race-tests.sh` and `scripts/resolve-image-pins.sh`—and follow an
+exported `COMPOSE_PROJECT_NAME` or the checkout/worktree directory name. Raw
+`docker compose` commands also follow `COMPOSE_PROJECT_NAME` or the directory
+name. To mix raw compose or those scripts with the default stack, export
+`COMPOSE_PROJECT_NAME=pwnix` (or use `docker compose -p pwnix ...`)
+consistently; if you deliberately use another project name, use it everywhere.
 
 The data directory is mounted at `/data` in `rtd` and `rtw` (host default
 `./data`, override with `PWNIX_HOST_DATA_DIR`). It contains `rt.db`,
@@ -100,13 +106,13 @@ Optional profiles and local tests:
 ```bash
 # Dev profile: gotool (Go tests/build) and web (Node tests/build).
 # On a fresh web volume, install dependencies once:
-docker compose run --rm web npm ci
+docker compose -p pwnix run --rm web npm ci
 
 # Run Go + web tests in containers.
 ./scripts/pwnix-docker.sh test
 
 # Optional local validation lab (Juice Shop, loopback only).
-docker compose --profile lab up -d --wait lab
+docker compose -p pwnix --profile lab up -d --wait lab
 # or the OWASP Top 10 three-target lab:
 ./scripts/owasp-lab.sh up
 

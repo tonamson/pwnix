@@ -22,11 +22,11 @@ Related: [Operator runbook](operator-runbook.md),
 
 | Secret | Where it lives | Protection | Rotation summary |
 |---|---|---|---|
-| Operator auth token | `/data/auth.token` (host data dir); cookie/bearer at runtime | Random 32 bytes hex (64 hex chars + newline), file mode `0600`; startup rejects tokens shorter than 32 chars and re-applies `0600`. Cookie `rt_token` is HttpOnly/SameSite=Strict on loopback HTTP. | `./scripts/pwnix-docker.sh rotate-token` (see §2). Invalidates tokens/cookies/sessions. |
+| Operator auth token | `/data/auth.token` (host data dir); cookie/bearer at runtime | Random 32 bytes hex (64 hex chars + newline), file mode `0600`; only `rtd` reads/creates it at startup (`rtw` does not read it), and `rtd` rejects tokens shorter than 32 chars and re-applies `0600`. Cookie `rt_token` is HttpOnly/SameSite=Strict on loopback HTTP. | `./scripts/pwnix-docker.sh rotate-token` (see §2). Invalidates tokens/cookies/sessions. |
 | LLM provider API key + extra headers | `provider_profiles.api_key_encrypted`, `provider_profiles.extra_headers_encrypted` in SQLite | AES-256-GCM ciphertext sealed with `master.key`; write-only API/UI, responses show `api_key_set`/`api_key_masked` and header names only. | `PUT /api/v1/providers/{id}` with new non-empty `api_key`; replace extra headers (or `clear_extra_headers`). UI `/providers`. Omit/empty `api_key` preserves existing. |
 | CVE intel/search provider API key + extra headers | `intel_providers.api_key_encrypted`; extra headers sealed (`extra_headers_encrypted`) inside `config_json` | AES-256-GCM sealed with `master.key`; write-only API/UI; responses expose `api_key_set`/`api_key_masked`. | `PUT /api/v1/settings/cve-research/providers/{id}` with `api_key`, or `clear_api_key:true` to remove; `clear_extra_headers:true` for headers. UI `/settings/cve-research`. Cached `intel_cache` responses remain until TTL. |
-| U1 vault credentials | `credentials.secret_encrypted` (sealed secret) and redacted metadata in SQLite | AES-256-GCM sealed with `master.key`; masked lists; plaintext resolved only for an owning engagement through vault/service use. | Add replacement via `POST /api/v1/engagements/{id}/credentials`, revoke old via `POST /api/v1/credentials/{id}/revoke`; update references. Internal `vault.Service.RotateCredential`/approved service-session `rotate` actions handle managed session/service tokens. |
-| U3/M7 cloud credentials | `cloud_credentials.secret_encrypted` (vault-backed) + scope rows | AES-256-GCM sealed with `master.key`; write-only API/UI, masked `secret_masked:"****"`; revoked credentials fail closed and have no un-revoke API. | Revoke via `POST /api/v1/engagements/{id}/cloud/credentials/{credID}/revoke`, create replacement via `POST /api/v1/engagements/{id}/cloud/credentials`; update engagement/run references. Deleting an account cascades credentials/use history. |
+| U1 vault credentials | `credentials.secret_encrypted` (sealed secret) and redacted metadata in SQLite | AES-256-GCM sealed with `master.key`; masked lists; plaintext resolved only for an owning engagement through vault/service use. | Add replacement via `POST /api/v1/engagements/{id}/credentials`, revoke old via `POST /api/v1/credentials/{id}/revoke`; update references. Internal `vault.Service.RotateCredential` re-seals a stored credential's secret in place and bumps `updated_at` (invalidating approvals bound to the prior version); approved service/session `rotate` actions generate a new token and revoke the old one. |
+| U3/M7 cloud credentials | `credentials.secret_encrypted` (vault credential kind `cloud`) + scope metadata in `cloud_account_scopes`; legacy M7 sealed credential/use tables (`cloud_credentials`, `cloud_credential_uses`) are retired after startup migration, while `cloud_accounts` holds non-secret account metadata | AES-256-GCM sealed with `master.key`; write-only API/UI, masked `secret_masked:"****"`; revoked credentials fail closed and have no un-revoke API; vault-path uses are recorded in `secret_uses`. | Create replacement via `POST /api/v1/engagements/{id}/cloud/credentials`, revoke old via `POST /api/v1/engagements/{id}/cloud/credentials/{credID}/revoke`; update engagement/run references/approvals. Deleting a cloud account revokes matching credentials and removes scopes/account metadata; it does not delete vault credential rows or `secret_uses` history. |
 | U8 Telegram bot tokens | `notification_channels.bot_token_encrypted` in SQLite | AES-256-GCM sealed with `master.key`; write-only; reads return only `token_set` and `token_masked:"****"`; messages/errors/deliveries redact token patterns. | `PUT /api/v1/settings/notifications/{id}` with a non-empty `bot_token` (empty/omitted preserves); UI `/settings/notifications`; revoke old bot token with BotFather. |
 | OAST API token (U5/research) | Settings key `oast.config` JSON field `token_encrypted` (base64 AES-256-GCM sealed); per-session auth tokens in `oast_sessions.token_encrypted` | Sealed with `master.key`; token write-only, responses expose only `token_set`; audit/settings never include token or ciphertext. | `PUT /api/v1/settings/oast` with new `token` (omitted/empty preserves); UI Settings → Tools (`/settings/tools`) OAST card. Per-session tokens are random and rotate per session. |
 | U7 dataset/trajectory encrypted blobs | `datasets/objects/<sha256>` and `blobs/objects/<sha256>` (paths controlled by `PWNIX_DATASET_DIR` / `PWNIX_TRAJECTORY_BLOB_DIR`, defaults `/data/datasets` and `/data/blobs`) | On-disk `RTENC1` header + AES-256-GCM ciphertext with `master.key`, mode `0600`, dirs `0700`; content-addressed by plaintext SHA-256; no separate per-blob key. | Rotate by the master-key procedure (§4); per-blob rekey is not provided. Re-capture/re-ingest into a new data dir as needed. |
@@ -38,8 +38,10 @@ Related: [Operator runbook](operator-runbook.md),
 Internal service/session tokens (U1/U3 lab services/sessions) are generated with
 `crypto/rand` and stored/sealed through the vault; rotate them through the
 approved service/session `rotate` actions/APIs (for example
-`POST /api/v1/sessions/{id}/rotate`), which create a fresh token and invalidate
-prior approval bindings. They are not operator-entered secrets.
+`POST /api/v1/sessions/{id}/rotate`): `services.Manager.rotateSessionToken`
+generates a fresh random token, adds it as a new sealed vault credential
+(kind `api_token`), updates session metadata, and revokes the previous token.
+They are not operator-entered secrets.
 
 ## 2. Rotating the operator auth token
 
@@ -90,8 +92,8 @@ After rotation:
 - Rotate at the provider first or after updating: issue the new key, update
   Pwnix, run a provider test/probe if available, then revoke the old key at the
   provider. If an in-process client state is suspected, restart `rtd`/`rtw`
-  (`docker compose restart rtd rtw`); API updates take effect for subsequent
-  calls.
+  with `docker compose -p pwnix restart rtd rtw`; API updates take effect for
+  subsequent calls.
 
 ### CVE intel/search providers
 
@@ -120,27 +122,56 @@ After rotation:
   rotation/revocation; update playbooks/runs/refs to the new credential ID and
   re-request approval where needed. Audit events record credential IDs/status
   only, never secret values.
-- Session/service token rotation uses the existing approved `rotate` action
-  (`POST /api/v1/sessions/{id}/rotate` or service action routes) and creates a
-  new sealed token; it is distinct from rotating user-entered vault
-  credentials.
+- Session/service token rotation is separate from operator-entered vault
+  credentials: the approved `rotate` action (`POST /api/v1/sessions/{id}/rotate`
+  or service action routes) calls `services.Manager.rotateSessionToken`, which
+  creates a new sealed vault credential and revokes the previous token.
+  `vault.Service.RotateCredential` is the vault primitive that re-seals an
+  existing active credential's secret in place and bumps `updated_at`; it is
+  used by internal rotation paths (such as the cloud broker) and invalidates
+  approvals bound to the old credential version/timestamp.
 
 ### Cloud credentials (U3/M7)
 
-- List masked credentials:
-  `GET /api/v1/engagements/{id}/cloud/credentials` (or vault alias
-  `GET /api/v1/engagements/{id}/cloud-credentials`); create replacement:
-  `POST /api/v1/engagements/{id}/cloud/credentials` with strict provider
-  `credential_type` and `secret` JSON (write-only; stored sealed in
-  `cloud_credentials.secret_encrypted`); revoke old:
-  `POST /api/v1/engagements/{id}/cloud/credentials/{credID}/revoke`.
-- There is no un-revoke API and no operator HTTP rotate endpoint for cloud
-  credentials; the broker's internal `Rotate`/`RotateWithSecret` path is
-  exercised by tests. The operator procedure is: revoke the old credential
-  (and disable/rotate it at the cloud provider/IAM), create a replacement
-  credential, update references/approvals, and verify a scoped preview/use.
-  Revoked credentials fail closed in preview/materialization. Deleting a cloud
-  account removes its credentials and `cloud_credential_uses` history.
+- Production path: `rtd` and `rtw` construct `cloudbroker.NewVaultBroker` and
+  run `MigrateLegacyCloudCredentials` at startup. The idempotent migration
+  converts active legacy M7 sealed credentials (using their legacy account
+  metadata) into vault credentials (kind `cloud`) plus `cloud_account_scopes`
+  rows, copies legacy use rows into `secret_uses`, and records the
+  `cloud_legacy_migration` marker. After that marker, legacy
+  `cloud_credentials`/`cloud_credential_uses` store writes fail closed with
+  `legacy cloud credential store retired` (`ErrLegacyCloudStoreRetired`); new
+  credentials are vault-backed only, while `cloud_accounts` holds non-secret
+  account metadata for the vault-backed APIs.
+- Create replacement: `POST /api/v1/engagements/{id}/cloud/credentials` routes
+  to `Broker.addVaultCredential`, validates provider/`credential_type`/secret
+  JSON, and calls `Vault.AddCredential`. The secret is AES-256-GCM sealed in
+  `credentials.secret_encrypted` (kind `cloud`) with `master.key`; provider/
+  account/region/project/scope/read-only metadata lives in vault credential
+  metadata and `cloud_account_scopes`. Vault-path uses are recorded in
+  `secret_uses` (legacy `cloud_credential_uses` rows are migrated to
+  `secret_uses`). Responses and masked lists never include secret material
+  (`secret_masked:"****"`); list with
+  `GET /api/v1/engagements/{id}/cloud/credentials` (or the vault alias
+  `GET /api/v1/engagements/{id}/cloud-credentials`).
+- Revocation: `POST /api/v1/engagements/{id}/cloud/credentials/{credID}/revoke`
+  marks the vault credential revoked. It fails closed in preview and
+  materialization, leaves the vault credential row, scope and use history for
+  audit, and has no un-revoke API.
+- Operator rotation procedure: rotate/issue the new credential at the cloud
+  provider or IAM, create the replacement credential via the API, revoke the
+  old credential via the API, update run/playbook/approval references to the
+  new credential, and verify with a scoped preview/use. There is currently no
+  operator HTTP endpoint for the broker's internal
+  `Rotate`/`RotateWithSecret` path; that path calls
+  `Vault.RotateCredential` to re-seal the secret in place and bump metadata
+  version/`updated_at` (updating the scope row and audit event), invalidating
+  approvals bound to the old credential version/timestamp.
+- Deleting a cloud account (`DELETE /api/v1/engagements/{id}/cloud/accounts/{accountID}`)
+  in vault mode calls `deleteVaultAccount`: it revokes matching active vault
+  credentials and deletes their `cloud_account_scopes` rows and vault cloud
+  account metadata. It does **not** cascade-delete vault credential rows or
+  `secret_uses` history; revoked credentials and use history remain for audit.
 - Keep provider scopes minimal/read-only where the workflow allows; masked
   lists show metadata only.
 
@@ -184,7 +215,7 @@ Facts:
   - provider profile API keys and extra headers;
   - intel provider API keys and extra headers;
   - vault credentials (`secret_encrypted`);
-  - cloud credentials (`secret_encrypted`);
+  - vault credentials (`secret_encrypted`, including kind `cloud`);
   - U8 notification channel bot tokens;
   - OAST setting token and per-session OAST tokens;
   - U7 encrypted dataset/trajectory blobs (`RTENC1` + sealed ciphertext).
@@ -327,8 +358,8 @@ Act according to what leaked:
    audit events, tool/approval activity or notification failures.
 6. **Record the incident** with credential IDs/provider names, timestamps,
    rotation/revocation steps and verification results only — never record the
-   secret values themselves. Follow your organization's incident process and
-   the safety/incident guidance published with the hardening docs.
+   secret values themselves. Follow your organization's incident-response
+   process and preserve the evidence/audit exports described above.
 
 ## 7. Secret handling rules and file permissions
 

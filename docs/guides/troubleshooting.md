@@ -1,9 +1,16 @@
 # Troubleshooting
 
 Quick-reference diagnosis for common Pwnix failures. Run commands from the
-repository root; helper scripts pin `COMPOSE_PROJECT_NAME=pwnix` by default.
-If you run `docker compose` directly, export `COMPOSE_PROJECT_NAME=pwnix` (or
-your chosen project name) so you inspect the same stack/volumes.
+repository root. `./scripts/pwnix-docker.sh` and `./scripts/pwnix-backup.sh`
+pin `COMPOSE_PROJECT_NAME=pwnix` by default (some lab/certification scripts
+also export it); generic `docker compose` and scripts that do not export it
+(for example `scripts/verify-image-pins.sh`, `scripts/repro-build-check.sh`,
+`scripts/race-tests.sh`, `scripts/resolve-image-pins.sh`) follow an exported
+`COMPOSE_PROJECT_NAME` or the checkout/worktree directory name. Use
+`docker compose -p pwnix` (or export `COMPOSE_PROJECT_NAME=pwnix`) so raw
+compose commands and non-pinning scripts target the same stack/volumes as the
+pinned wrappers; use another project name consistently only if you chose one
+deliberately.
 
 Related: [Operator runbook](operator-runbook.md),
 [Backup, restore and retention](backup-restore-retention.md),
@@ -26,13 +33,13 @@ curl -fsS http://127.0.0.1:8787/api/v1/health
 
 Also check the UI: `/en/system` (or `/vi/system`) for operational metrics and
 on-chain status, `/en/logs` (or `/vi/logs`) for audit/system logs, and
-`docker compose ps -a` for exited/unhealthy containers. Never paste tokens or
-secrets into diagnostic output.
+`docker compose -p pwnix ps -a` for exited/unhealthy containers. Never paste
+tokens or secrets into diagnostic output.
 
 ## 1. `dind` not ready, healthcheck failing or port conflicts
 
-**Symptoms:** `rtd` or `rtw` not started, `docker compose up --wait` hangs,
-`dind` unhealthy/restarting, `rtw` exits early, or port binding errors.
+**Symptoms:** `rtd` or `rtw` not started, `docker compose -p pwnix up --wait`
+hangs, `dind` unhealthy/restarting, `rtw` exits early, or port binding errors.
 
 - `dind` runs `docker:29-dind` with `privileged: true` and
   `DOCKER_TLS_CERTDIR=""`; its healthcheck is `docker info` (5s interval, 3s
@@ -63,11 +70,11 @@ secrets into diagnostic output.
   the `/data` bind must be writable), port/listener errors, or fatal
   migration/store failures. `rtd` health does not require auth. `rtw` has no
   compose healthcheck; verify it via `logs rtw`, metrics/job counters and a
-  small run rather than `docker compose ps` health alone.
+  small run rather than `docker compose -p pwnix ps` health alone.
 
 ## 2. Lab subnet or IPAM conflicts
 
-**Symptoms:** `docker compose --profile lab up` fails creating `lab-net` or
+**Symptoms:** `docker compose -p pwnix --profile lab up` fails creating `lab-net` or
 container IPs (`address already in use`, subnet overlap, IPAM error).
 
 The `lab-net` default is `172.31.240.0/24` with static IPs. If another Docker
@@ -79,7 +86,7 @@ export PWNIX_LAB_SUBNET=172.31.241.0/24
 export PWNIX_LAB_IP=172.31.241.10
 export PWNIX_OWASP_WEBGOAT_IP=172.31.241.11
 export PWNIX_OWASP_WRONGSECRETS_IP=172.31.241.12
-./scripts/owasp-lab.sh up   # or: docker compose --profile lab up -d --wait lab
+./scripts/owasp-lab.sh up   # or: docker compose -p pwnix --profile lab up -d --wait lab
 ```
 
 Mismatched subnet/IP values fail compose validation or container creation.
@@ -199,7 +206,7 @@ Use `./scripts/pwnix-backup.sh` commands and see
 | Tampered, truncated or invalid archive | Archive bytes changed/corrupted or format invalid (`invalid archive`, `corrupt tar stream`, hash/size mismatch, unexpected/missing entry, path traversal/symlink rejection). Do not restore; restore from another verified copy/off-host backup. |
 | `/data/backups` archive missing / empty on export | Wrong basename or archive not present; `export` requires a basename matching `^rt-backup-[0-9TZ-]+\.rtbak$` and reads `/data/backups/<name>`. Check `./scripts/pwnix-backup.sh list`; verify file mode/size. |
 | Non-empty restore target (`restore target has managed entries`) | Restoring into `/data` with existing managed entries requires `--force`. Back up current data first; `--force` preserves old entries under `/data/.restore-old-<UTC>/`. Without `--force`, move/rename the target or use `--force` after review. |
-| Restore refuses while services run (`restore requires rtd and rtw to be stopped`) | The wrapper sees active running/paused/restarting `rtd`/`rtw`. Run `docker compose stop rtd rtw` (and ensure no paused/restarting state), then retry. There is no override. |
+| Restore refuses while services run (`restore requires rtd and rtw to be stopped`) | The wrapper sees active running/paused/restarting `rtd`/`rtw` in its compose project (default `pwnix`). Run `docker compose -p pwnix stop rtd rtw` (and ensure no paused/restarting state), then retry. If you started the stack under another compose project without `-p pwnix`/`COMPOSE_PROJECT_NAME=pwnix`, stop that project instead and keep the project consistent. There is no override. |
 | `restore archive database schema version X, expected Y` or `restored schema version mismatch` | Archive DB schema is older/newer than the executing binary's embedded schema. Restore is fail-closed without migration. Use the binary/image version matching the archive schema; do not hand-edit `goose_db_version`. After upgrading, keep old images to restore old backups. |
 | `master key must be 32 bytes` / `invalid master key` / `provider API key decryption failed` / `notification channel token decryption failed` / `restored dataset blob decryption failed` (`encryption key mismatch`) | The restored `master.key` does not match sealed data in the archive, or sealed ciphertext is corrupt/tampered. Restore from an intact archive that includes its matching `master.key`; never swap `master.key` alone. See [Secrets rotation § master key](secrets-rotation.md#4-master-key-facts-safe-rotation-and-limitations). |
 | `event chain invalid` on restore/drill | Restored database's audit hash chain does not verify (tampering/corruption/bad backup). Do not restore over live data; use an earlier verified backup and investigate. |
@@ -255,7 +262,7 @@ Actions (do not attempt to repair or rewrite the chain by editing the DB):
 - **Image pull/build fails in offline/air-gapped environment:** pinned bases
   must exist in the Docker daemon cache (or an internal registry mirror serving
   the same digests). Pre-pull the exact pinned images and `docker save`/
-  `docker load` them, or use `docker compose build` after loading; do not
+  `docker load` them, or use `docker compose -p pwnix build` after loading; do not
   retag/pin to an unpinned tag to get a build through. `repro-build-check.sh`
   Go builds use `GOPROXY=off` and need the Go module cache populated in the
   `go-mod` volume; web build needs npm cache/node_modules.
@@ -284,7 +291,7 @@ generated outputs.
   `cmd/pwnixd/webdist`). Editing `web/` while only running the old image does
   not change the served UI. Rebuild `rtd` after web changes:
   ```bash
-  docker compose build rtd
+  docker compose -p pwnix build rtd
   ./scripts/pwnix-docker.sh up
   ```
   (or `./scripts/pwnix-docker.sh deploy`).
@@ -293,7 +300,7 @@ generated outputs.
   `web/tsconfig.tsbuildinfo`. After any manual `npm run build`, restore tracked
   config files and remove generated outputs:
   ```bash
-  docker compose run --rm gotool sh -c \
+  docker compose -p pwnix run --rm gotool sh -c \
     'git -c safe.directory=/src checkout -- web/tsconfig.json web/next-env.d.ts && rm -f web/tsconfig.tsbuildinfo'
   rm -rf web/out web/.next web/test-results
   ```
@@ -303,7 +310,7 @@ generated outputs.
   still check `git status` after interrupted runs.
 - On a fresh checkout, install web dependencies into the named volume before
   running `./scripts/pwnix-docker.sh test` or web builds:
-  `docker compose run --rm web npm ci` (or run certification, which runs
+  `docker compose -p pwnix run --rm web npm ci` (or run certification, which runs
   `npm ci --no-audit --no-fund`).
 - If web source-contract tests fail reading `../../docs`/`../../internal`,
   run them through `run-certification.sh` (it mounts the repo root at `/src`
@@ -327,7 +334,7 @@ generated outputs.
   `GET /api/v1/logs/system` (`file`, `limit` 1..500, `level`) and
   `GET /api/v1/logs/system/export?file=<name>` (16 MiB cap).
 - Compose/container stdout: `./scripts/pwnix-docker.sh logs` (defaults to
-  `rtd rtw dind`), or `docker compose logs <service>`.
+  `rtd rtw dind`), or `docker compose -p pwnix logs <service>`.
 - Audit events: `GET /api/v1/logs/events` (filters `run_id`, `kind`,
   `actor_type`, `actor_id`, `since`, `until`, `after_seq`, `limit`) returns
   `data` + `verify {ok,error}`. Export JSONL at `GET /api/v1/logs/audit/export`

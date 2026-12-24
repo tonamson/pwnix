@@ -1,11 +1,17 @@
 # Operator Runbook
 
 Operational guide for deploying, operating, upgrading and maintaining Pwnix.
-All commands run from the repository root. Shell scripts are Docker-only
-wrappers; they pin `COMPOSE_PROJECT_NAME=pwnix` by default so multiple
-checkouts do not create duplicate stacks. If you run `docker compose` directly,
-export `COMPOSE_PROJECT_NAME=pwnix` (or deliberately choose another isolated
-project name).
+All commands run from the repository root. `./scripts/pwnix-docker.sh` and
+`./scripts/pwnix-backup.sh` pin `COMPOSE_PROJECT_NAME=pwnix` by default (some
+lab/certification helpers also export it), while generic `docker compose`
+commands and scripts that do not export it (for example
+`scripts/verify-image-pins.sh`, `scripts/repro-build-check.sh`,
+`scripts/race-tests.sh`, `scripts/resolve-image-pins.sh`) follow an exported
+`COMPOSE_PROJECT_NAME` or derive the project from the checkout/worktree
+directory name. Use `docker compose -p pwnix ...` (or
+`export COMPOSE_PROJECT_NAME=pwnix`) for raw compose and those scripts when
+mixing them with the default stack; if you intentionally choose another project
+name, use it consistently.
 
 Related guides: [Backup, restore and retention](backup-restore-retention.md),
 [Digest pinning](digest-pinning.md), [Secrets rotation](secrets-rotation.md),
@@ -79,19 +85,19 @@ networks.
 
 | Profile | Services | Purpose / isolation |
 |---|---|---|
-| `dev` | `gotool`, `web` | Go build/test and Node test/build containers; `gotool` mounts repo at `/src` and `go-mod`, `web` mounts `./web` and `web-node-modules`; network `control`. |
+| `dev` | `gotool`, `web` | Go build/test and Node test/build containers; `gotool` mounts repo at `/src` and `go-mod` and attaches to `control`, `lab-v4-iap`, `lab-v4-xenforo`; `web` mounts `./web` and `web-node-modules` on `control`. |
 | `race` | `gotool-race` | CGO race-detector test runner (`CGO_ENABLED=1`). |
 | `dind` | `gotool-dind` | Go tool container attached to `dind-net` for gated dind integration tests. |
 | `e2e` | `web-e2e` | Playwright browser image runner; works against built static export with mocked API routes. |
-| `lab` | `lab` (Juice Shop) | Loopback-only `127.0.0.1:3000`; deliberately vulnerable; internal `lab-net`. |
-| `lab-owasp10` | `lab`, `lab-webgoat`, `lab-wrongsecrets` | OWASP Top 10 validation lab; loopback ports 3000/3101/3102; internal networks. |
-| `lab-web` | `lab`, `lab-webgoat`, `lab-web-owasp-benchmark`, `lab-web-dvwa` | Web validation fixtures; benchmark/DVWA expose only inside `lab-web-net` (no host ports). |
+| `lab` | `lab` (Juice Shop) | Loopback-published `127.0.0.1:3000`; deliberately vulnerable; ordinary bridge `lab-net` with static IPs (not `internal: true`; dind also joins `lab-net`). |
+| `lab-owasp10` | `lab`, `lab-webgoat`, `lab-wrongsecrets` | OWASP Top 10 validation lab; loopback ports 3000/3101/3102 on ordinary bridge `lab-net` (not `internal: true`). |
+| `lab-web` | `lab`, `lab-webgoat`, `lab-web-owasp-benchmark`, `lab-web-dvwa` | Web validation fixtures; benchmark/DVWA expose only inside `lab-web-net` (internal, no host ports). |
 | `lab-research` | `lab-research-c`, `lab-research-go`, `lab-research-py`, `lab-research-fuzz` | U5 benchmark/fuzz fixture targets; internal `lab-research-net`, no host ports. |
 | `lab-cloud` | `lab-cloud`, `lab-cloud-localstack` | Provider mock (`alpine` HTTP on 4566) and LocalStack 4.0.3; internal `lab-cloud-net`, no host ports. |
-| `lab-apt` | `samba-ad`, `member` | Hybrid APT lab; internal `lab-apt-net`; requires operator-supplied lab passwords (fails closed when unset). |
+| `lab-apt` | `samba-ad`, `member` | Hybrid APT lab; ordinary bridge `lab-apt-net` with static IPs (not `internal: true`), no published host ports; requires operator-supplied lab passwords (fails closed when unset). |
 | `qemu-windows` | `qemu-windows` | Optional QEMU Windows helper service; requires operator-provisioned image/volume. |
 | `lab-v4-android` | `mobile-lab` | V4 mobile lab fixture; internal network only. |
-| `lab-v4-iap` | `lab-iap` | Game/IAP fixture; loopback `127.0.0.1:18090`; internal networks. `rtw` is also attached to the `lab-v4-iap` network (reaching `http://lab-iap:8080` by default via `PWNIX_IAP_ENDPOINT`). |
+| `lab-v4-iap` | `lab-iap` | Game/IAP fixture; loopback `127.0.0.1:18090`; internal `lab-v4-iap` plus loopback bridge `lab-v4-iap-loopback` (IP masquerade disabled). `rtw` is also attached to the `lab-v4-iap` network (reaching `http://lab-iap:8080` by default via `PWNIX_IAP_ENDPOINT`). |
 | `lab-v4-xenforo` | `lab-xenforo` | XenForo-style fixture; internal only. |
 | `lab-v4-xenforo-apk` | `lab-xenforo-apk` | Build-only Android WebView fixture (`network_mode: none`). |
 | `crypto-lab` | `crypto-lab-evm`, `crypto-lab-solana`, `crypto-lab-bitcoin`, `crypto-lab-fixture` | V5 lazy local chain lab; internal `crypto-lab-net`, no host ports. |
@@ -113,7 +119,7 @@ volume). The host bind data directory is separate from these volumes.
 ```bash
 ./scripts/pwnix-docker.sh deploy   # build rtd/rtw, then start dind rtd rtw and wait
 ./scripts/pwnix-docker.sh up       # start existing images without rebuilding
-./scripts/pwnix-docker.sh status   # docker compose ps
+./scripts/pwnix-docker.sh status   # docker compose -p pwnix ps
 ./scripts/pwnix-docker.sh logs     # follow logs for rtd rtw dind
 ./scripts/pwnix-docker.sh logs rtd # follow one service
 ./scripts/pwnix-docker.sh down     # stop/remove containers and networks, keep data
@@ -122,18 +128,21 @@ volume). The host bind data directory is separate from these volumes.
 ./scripts/pwnix-docker.sh fresh --keep-data  # keep compose named volumes
 ```
 
-`up` runs `docker compose up -d --remove-orphans --wait dind rtd rtw`; it
-prints `http://127.0.0.1:8787/en/providers`. `build` prunes old dangling
-images/build cache (older than 24h) without touching running containers or
-tagged project images. `fresh` removes project resources first (see cleanup
-warnings in section 8).
+`up` runs `docker compose up -d --remove-orphans --wait dind rtd rtw` with the
+project pinned to `pwnix`; it prints `http://127.0.0.1:8787/en/providers`.
+`build` runs `docker builder prune -f --filter until=24h` (build cache older
+than 24h) and `docker image prune -f` (all dangling images, regardless of age);
+it never removes running containers or tagged project images. `fresh` removes
+project resources first (see cleanup warnings in section 8).
 
 ## 4. Token, login and cookie management
 
 - The operator token is stored at `/data/auth.token` in `rtd`/`rtw` (host:
-  `<data dir>/auth.token`), file mode `0600`. `rtd`/`rtw` generate it as 64
-  lowercase hex characters if missing; existing tokens shorter than 32
-  characters fail startup.
+  `<data dir>/auth.token`), file mode `0600`. Only `rtd` calls
+  `api.LoadOrCreateToken` at startup: it generates a 64-hex-character token if
+  missing, re-applies `0600`, and fails startup for existing tokens shorter
+  than 32 characters. `rtw` does not read or validate `/data/auth.token` (both
+  containers mount `/data`; backups include the token file).
 - Print it only when needed:
   ```bash
   ./scripts/pwnix-docker.sh token
@@ -260,10 +269,11 @@ or `rtw` is running, paused or restarting.
 
 1. Stop services:
    ```bash
-   docker compose stop rtd rtw
+   docker compose -p pwnix stop rtd rtw
    ```
    `rtw` must be stopped as well; leave `dind` running or stop it separately if
-   desired.
+   desired. Use `-p pwnix` (or export `COMPOSE_PROJECT_NAME=pwnix`) so you stop
+   the same project the backup wrapper targets.
 2. Ensure the chosen archive is available under `/data/backups/` (for example
    copy an off-host exported `.rtbak` into the host data dir with mode `0600`).
    Restore with `--force` to move conflicting managed entries aside:
@@ -273,8 +283,12 @@ or `rtw` is running, paused or restarting.
    `--force` moves existing managed entries to
    `/data/.restore-old-<UTC>/` (with `.1`, `.2`, ... suffix if needed) before
    installing the restored files. Without `--force`, restore fails if managed
-   entries exist. The wrapper prints the restore summary including
-   `old_entries_preserved`.
+   entries exist. The wrapper prints the plain `rtbackup` restore summary:
+   `restore ok: files=<N> bytes=<N> schema=<N> events=<N> preserved_old=<N>`.
+   The extra JSON fields (`provider_keys_verified`,
+   `notification_channels_verified`, `dataset_blobs_verified`,
+   `old_entries_preserved`) are available only from a direct
+   `rtbackup restore --json`; `pwnix-backup.sh restore` accepts only `--force`.
 3. If the rollback crosses a schema/upgrade boundary, run the **matching old
    binary/image** for the restored database schema. Rebuild from the previous
    revision (or load/retag the previously saved local images for
@@ -284,7 +298,7 @@ or `rtw` is running, paused or restarting.
    binary against an older restored schema.
 4. Start and verify:
    ```bash
-   docker compose up -d --wait dind rtd rtw
+   docker compose -p pwnix up -d --wait dind rtd rtw
    curl -fsS http://127.0.0.1:8787/api/v1/health
    ./scripts/pwnix-docker.sh metrics
    ```
@@ -341,7 +355,7 @@ before applying; see
   `--keep-data`), rebuilds `rtd`/`rtw` with `--no-cache`, then starts the stack.
 - `down` removes containers/networks and keeps data and named volumes.
 - Stop lab profiles individually (for example `./scripts/owasp-lab.sh down`
-  or `docker compose --profile lab stop lab`) rather than global `down` when
+  or `docker compose -p pwnix --profile lab stop lab`) rather than global `down` when
   other work is running.
 
 ## 10. Escalation

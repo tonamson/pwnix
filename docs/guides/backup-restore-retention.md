@@ -12,6 +12,18 @@ Related: [Operator runbook](operator-runbook.md),
 [Notifications and gadget chains (U8)](notifications-and-gadget-chains.md)
 and [CVE curator and knowledge base](cve-curator-kb.md).
 
+**Compose project name:** `scripts/pwnix-backup.sh` pins
+`COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME:-pwnix}` by default, and its
+restore guard inspects `rtd`/`rtw` in that project. Raw `docker compose`
+commands in this guide use `-p pwnix` so they target the same stack/volumes.
+Bare `docker compose` from another checkout/worktree derives a different
+project name from the directory and can miss running services (letting restore
+proceed while another stack writes `/data`) or target the wrong containers;
+export `COMPOSE_PROJECT_NAME=pwnix` or pass `-p pwnix` consistently. Scripts
+that do not pin a project (for example `verify-image-pins.sh`,
+`repro-build-check.sh`, `race-tests.sh`) follow `COMPOSE_PROJECT_NAME` or the
+checkout directory name as well.
+
 ## 1. What is backed up and what is excluded
 
 The backup is created from the live `PWNIX_DATA_DIR` (`/data` in the compose
@@ -19,7 +31,7 @@ stack) by `rtbackup create`. Managed archive entries are:
 
 | Entry | Details |
 |---|---|
-| `rt.db` | Consistent SQLite snapshot via `VACUUM INTO` (with integrity check), taken without running migrations on the source. It contains all database tables, including provider/intel/vault/cloud credentials (sealed ciphertext), U4 report/PoC metadata, U5 research metadata, U7 trajectory/knowledge/dataset metadata, U8 `notification_channels` (including `bot_token_encrypted`), notification deliveries/chains and append-only audit events. |
+| `rt.db` | Consistent SQLite snapshot via `VACUUM INTO` (with integrity check), taken without running migrations on the source. It contains all database tables, including provider/intel keys, vault credentials (including cloud credentials sealed under `credentials.secret_encrypted` with scope metadata in `cloud_account_scopes`), U4 report/PoC metadata, U5 research metadata, U7 trajectory/knowledge/dataset metadata, U8 `notification_channels` (including `bot_token_encrypted`), notification deliveries/chains and append-only audit events. |
 | `master.key` | The 32-byte raw master key, archived so the restored data can decrypt sealed secrets and U7 blobs. It is inside the encrypted archive only. |
 | `auth.token` | Operator auth token file contents (validated non-empty). |
 | `artifacts/` | Regular files under `artifacts/` (report exports, PoC packages, KB/research/evidence artifacts). 64-hex-named content files are validated against their content SHA-256; mismatches fail creation. |
@@ -85,7 +97,7 @@ Passphrase rules and handling:
   appears in argv:
 
   ```bash
-  docker compose run --rm --no-deps -T --entrypoint rtbackup rtd \
+  docker compose -p pwnix run --rm --no-deps -T --entrypoint rtbackup rtd \
     verify /data/backups/<archive>.rtbak --passphrase-stdin \
     < ~/.config/pwnix/backup.pass
   ```
@@ -176,12 +188,12 @@ Details and defaults:
 appear before or after the subcommand. Help:
 
 ```bash
-docker compose run --rm --no-deps --entrypoint rtbackup rtd --help
-docker compose run --rm --no-deps --entrypoint rtbackup rtd help create
-docker compose run --rm --no-deps --entrypoint rtbackup rtd help verify
-docker compose run --rm --no-deps --entrypoint rtbackup rtd help restore
-docker compose run --rm --no-deps --entrypoint rtbackup rtd help drill
-docker compose run --rm --no-deps --entrypoint rtbackup rtd help retention
+docker compose -p pwnix run --rm --no-deps --entrypoint rtbackup rtd --help
+docker compose -p pwnix run --rm --no-deps --entrypoint rtbackup rtd help create
+docker compose -p pwnix run --rm --no-deps --entrypoint rtbackup rtd help verify
+docker compose -p pwnix run --rm --no-deps --entrypoint rtbackup rtd help restore
+docker compose -p pwnix run --rm --no-deps --entrypoint rtbackup rtd help drill
+docker compose -p pwnix run --rm --no-deps --entrypoint rtbackup rtd help retention
 ```
 
 Subcommands and flags:
@@ -233,27 +245,32 @@ rtbackup retention --data-dir DIR [--dry-run | --apply]
 Examples (passphrase piped on stdin; never put the passphrase in args):
 
 ```bash
-docker compose run --rm --no-deps -T --entrypoint rtbackup rtd \
+docker compose -p pwnix run --rm --no-deps -T --entrypoint rtbackup rtd \
   create --data-dir /data --out /data/backups/rt-backup-<UTC>.rtbak \
   --passphrase-stdin < ~/.config/pwnix/backup.pass
 
-docker compose run --rm --no-deps -T --entrypoint rtbackup rtd \
+docker compose -p pwnix run --rm --no-deps -T --entrypoint rtbackup rtd \
   verify /data/backups/rt-backup-<UTC>.rtbak --passphrase-stdin \
   < ~/.config/pwnix/backup.pass
 
-docker compose stop rtd rtw
-docker compose run --rm --no-deps -T --entrypoint rtbackup rtd \
+docker compose -p pwnix stop rtd rtw
+docker compose -p pwnix run --rm --no-deps -T --entrypoint rtbackup rtd \
   restore /data/backups/rt-backup-<UTC>.rtbak --data-dir /data --force \
   --passphrase-stdin < ~/.config/pwnix/backup.pass
-docker compose up -d --wait dind rtd rtw
+docker compose -p pwnix up -d --wait dind rtd rtw
 
-docker compose run --rm --no-deps -T --entrypoint rtbackup rtd \
+docker compose -p pwnix run --rm --no-deps -T --entrypoint rtbackup rtd \
   drill --data-dir /data --work-dir /tmp/rt-drill-manual \
   --passphrase-stdin < ~/.config/pwnix/backup.pass
 
-docker compose run --rm --no-deps --entrypoint rtbackup rtd \
+docker compose -p pwnix run --rm --no-deps --entrypoint rtbackup rtd \
   retention --data-dir /data --dry-run --json
 ```
+
+Add `--json` to direct `rtbackup` invocations (`create`, `verify`, `restore`,
+`drill`, `retention`) for sanitized JSON output. The `pwnix-backup.sh` wrapper
+supports `--json` on `create`, `verify`, `drill` and `retention`, but **not**
+on `restore` (which accepts only `--force`).
 
 ## 5. Restore validation
 
@@ -296,21 +313,29 @@ database read-only. It fails closed on any mismatch and does not call
    Wrong/mismatched master key, corrupted ciphertext or tampered blob headers
    fail with an encryption-key-mismatch error.
 
-Restore summary fields (plain or JSON): `files`, `total_bytes`,
-`schema_version`, `event_count`, `provider_keys_verified`,
-`notification_channels_verified`, `dataset_blobs_verified`,
-`old_entries_preserved`.
+Restore output differs between plain CLI/wrapper and direct JSON:
+
+- Plain output (direct `rtbackup restore` and `scripts/pwnix-backup.sh
+  restore`, which accepts only `--force` and has no `--json` flag) prints:
+  `restore ok: files=<N> bytes=<N> schema=<N> events=<N> preserved_old=<N>`.
+- Direct `rtbackup restore ... --json` prints a JSON object with `ok`,
+  `action`, `files`, `total_bytes`, `schema_version`, `event_count`,
+  `provider_keys_verified`, `notification_channels_verified`,
+  `dataset_blobs_verified` and `old_entries_preserved`. The extra verification
+  fields (`provider_keys_verified`, `notification_channels_verified`,
+  `dataset_blobs_verified`, `old_entries_preserved`) are JSON-only and are not
+  printed by the plain wrapper output.
 
 ## 6. Restore procedure
 
 1. **Stop the control plane** (`rtd` and `rtw`; `dind` may remain):
    ```bash
-   docker compose stop rtd rtw
+   docker compose -p pwnix stop rtd rtw
    ```
-   Confirm with `./scripts/pwnix-docker.sh status` (or `docker compose ps -a`).
-   The wrapper refuses if any `rtd`/`rtw` service is running, paused or
-   restarting. Stop any lab workloads that may still be running first if they
-   depend on the data.
+   Confirm with `./scripts/pwnix-docker.sh status` (or
+   `docker compose -p pwnix ps -a`). The wrapper refuses if any `rtd`/`rtw`
+   service is running, paused or restarting. Stop any lab workloads that may
+   still be running first if they depend on the data.
 2. **Stage the archive** in `/data/backups/` (if restoring an off-host export,
    copy it back with mode `0600`; ensure it is a regular file).
 3. **Restore** using `--force` when managed data already exists:
@@ -326,23 +351,30 @@ Restore summary fields (plain or JSON): `files`, `total_bytes`,
      entries where possible.
    - Staging happens inside `/data` (same filesystem). Restore never leaves
      staging directories after completion/failure.
+   - The wrapper prints the plain summary
+     `restore ok: files=<N> bytes=<N> schema=<N> events=<N> preserved_old=<N>`
+     (it does not accept `--json`; use direct `rtbackup restore --json` if you
+     need the JSON verification fields).
 4. **Start and verify**:
    ```bash
-   docker compose up -d --wait dind rtd rtw
+   docker compose -p pwnix up -d --wait dind rtd rtw
    curl -fsS http://127.0.0.1:8787/api/v1/health
    ./scripts/pwnix-docker.sh metrics
    ./scripts/pwnix-docker.sh token
    ```
-   Check `/en/system` (`events.chain_ok=true`), logs, retention settings and
-   representative data/UI pages. Verify the restored `auth.token` matches what
-   you expect (use `token`; never share it). If you restored an archive from an
-   older schema/version, use the matching binary as described in the
+   The wrapper's final hint prints `docker compose up -d --wait dind rtd rtw`;
+   run that with `-p pwnix` (or exported `COMPOSE_PROJECT_NAME=pwnix`) from
+   another checkout/worktree. Check `/en/system` (`events.chain_ok=true`),
+   logs, retention settings and representative data/UI pages. Verify the
+   restored `auth.token` matches what you expect (use `token`; never share it).
+   If you restored an archive from an older schema/version, use the matching
+   binary as described in the
    [operator runbook rollback section](operator-runbook.md#7-rollback).
 5. **Retain then remove `.restore-old-*`:** keep
    `/data/.restore-old-<UTC>/` until you have verified the restore and no
    longer need the previous data. Then remove it (it can contain old secrets):
    ```bash
-   docker compose run --rm --no-deps --entrypoint rm rtd \
+   docker compose -p pwnix run --rm --no-deps --entrypoint rm rtd \
      -rf /data/.restore-old-<UTC>
    ```
    Or remove the host path if running under your host UID. Never delete it
@@ -475,7 +507,7 @@ they must be absolute and visible inside the container (under `/data` or a
 mounted path). `scripts/pwnix-backup.sh` runs through `rtd`, whose compose
 environment does not define those three variables; to back up or retain
 non-default directories, pass matching env vars to the `rtd` run (for example
-`docker compose run --rm -e PWNIX_DATASET_DIR=/data/... ...`) or use the
+`docker compose -p pwnix run --rm -e PWNIX_DATASET_DIR=/data/... ...`) or use the
 manual `rtbackup` flags. Prefer keeping all managed data under `/data`.
 
 ## 9. Off-host storage guidance

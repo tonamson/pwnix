@@ -67,13 +67,16 @@ a new architecture or platform.
 
 How the verified pins are used:
 
-- `alpine:3.22` — runtime/tool/lab bases (`gotool` runtime? `gotool` uses
-  golang base; alpine is used by tool/lab images, runtime stages, `pwnixnet`,
-  `oast`, `data-pack`, `cloud-*`, `lab-tools`, `lab-services/*`,
-  `lab-research-fixtures`, `qemu-runner`, `lab-cloud` mock, etc.).
-- `golang:1.26-alpine` — Go build stages (`gotool`, `gotool-race`, `rtd`, `rtw`,
-  `pwnixguard`, `pwnixnet`? build assets are in `rtw`; `lab-iap`,
-  `lab-xenforo`, `crypto-lab-target`).
+- `alpine:3.22` — runtime/tool/lab base for the runtime stages of `rtd`,
+  `rtw` and `pwnixguard`, and for `pwnixnet`, `intel-tools`, `apt-tools`,
+  `web2-tools`, `oast`, `data-pack`, `cloud-tools`, `cloud-scoutsuite`,
+  `lab-tools`, `lab-services/sliver`, `lab-services/pivot`,
+  `lab-research-fixtures`, `qemu-runner`, `lab-apt-member`, and the `lab-cloud`
+  mock.
+- `golang:1.26-alpine` — Go build stages for `gotool`, `gotool-race`, `rtd`,
+  `rtw`, `pwnixguard`, `lab-iap`, `lab-xenforo` and `crypto-lab-target`; the
+  `pwnixnet` binary is built in the `docker/pwnixw.Dockerfile` Go build stage
+  and copied into the alpine-based `pwnixnet` runtime image.
 - `node:24-alpine` — `rtd` web static-export build stage.
 - `node:24.22.1-bookworm-slim` — `desktop-tools`, `rea-tools`, `mobile-lab`.
 - `debian:bookworm-slim` — `android-tools`, `lab-iap`, `lab-samba-ad`,
@@ -159,15 +162,21 @@ pins (and the scanner checks each token exists in its Dockerfile):
 | `docker/gotool-race.Dockerfile` | `gcc=15.2.0-r9`, `musl-dev=1.2.6-r7`, `git=2.56.1-r0`, `ca-certificates=20261020-r0`, `python3=3.14.11-r0` |
 | `docker/pwnixd.Dockerfile` | `ca-certificates=20261020-r0` |
 | `docker/pwnixguard.Dockerfile` | `ca-certificates=20261020-r0` |
-| `docker/pwnixw.Dockerfile` | `ca-certificates=20261020-r0` (plus build-stage `tar=1.35-r3`, `wget=1.25.0-r1`) |
+| `docker/pwnixw.Dockerfile` | `ca-certificates=20261020-r0` |
 | `docker/pwnixnet.Dockerfile` | `nftables=1.1.3-r0`, `ca-certificates=20261020-r0` |
 | `docker/qemu-runner.Dockerfile` | `qemu-system-x86_64=10.0.0-r1`, `qemu-img=10.0.0-r1` |
 | `docker/lab-apt-member.Dockerfile` | `samba-client=4.21.9-r1`, `openldap-clients=2.6.8-r0`, `krb5=1.21.3-r0`, `cifs-utils=7.3-r1`, `python3=3.12.16-r0` |
 
-Other repo Dockerfiles also carry literal exact-version apk pins (for example
-`apt-tools`, `web2-tools`, `cloud-tools`, `cloud-scoutsuite`, `lab-tools`,
-`lab-services/*`, `data-pack`, `oast`, `android-tools`, `mobile-lab`,
-`intel-tools`, `web2-tools`), all validated by the scanner. Package versions
+`DefaultPinManifest.PackagePins` records the entries in the table above. In
+addition, Dockerfiles contain further literal exact-version apk tokens that the
+scanner validates without requiring every token to be duplicated in
+`PackagePins` (for example the `docker/pwnixw.Dockerfile` build stage uses
+`tar=1.35-r3` and `wget=1.25.0-r1`; `docker/apt-tools.Dockerfile`,
+`docker/web2-tools.Dockerfile`, `docker/cloud-tools.Dockerfile`,
+`docker/cloud-scoutsuite.Dockerfile`, `docker/lab-tools.Dockerfile`,
+`docker/lab-services/*.Dockerfile`, `docker/data-pack.Dockerfile`,
+`docker/oast.Dockerfile`, `docker/android-tools.Dockerfile` and
+`docker/mobile-lab.Dockerfile` also carry literal exact pins). Package versions
 were verified against the pinned base images (for example Alpine 3.25.1 for
 `golang:1.26-alpine` and Alpine 3.22.8 for `alpine:3.22` in Task 1 notes).
 Re-verify with the pinned base (`apk policy`/`apk add --simulate`) before
@@ -292,8 +301,12 @@ Update workflow when intentionally moving a pin:
    `checksum` values affected by Dockerfile edits.
 4. Re-verify package pins from the pinned base and update `PackagePins` if
    versions change (use exact verified versions only).
-5. Run:
+5. Run with the same compose project as the stack (these scripts do not pin a
+   project name themselves; export `COMPOSE_PROJECT_NAME=pwnix` first, or
+   prefix each command with it, so `gotool`/`web` match the `pwnix` project;
+   otherwise they use the checkout/worktree directory name):
    ```bash
+   export COMPOSE_PROJECT_NAME=pwnix
    ./scripts/verify-image-pins.sh
    ./scripts/repro-build-check.sh            # deterministic Go + compose build
    ./scripts/repro-build-check.sh --web      # if web build changed; restores configs
@@ -314,8 +327,8 @@ Update workflow when intentionally moving a pin:
 
 - Pwnix does not pull images at runtime for external bases beyond normal
   Docker build/pull behavior. Once a digest-pinned base or external image is
-  present in the local Docker daemon cache, `docker compose build`/lazy dind
-  builds reuse it without network access.
+  present in the local Docker daemon cache, `docker compose -p pwnix build`/
+  lazy dind builds reuse it without network access.
 - For offline/air-gapped builds, pre-pull the exact pinned images on a
   connected host and transfer them (`docker save` / `docker load`) to the
   build host/daemon, or point Docker at an internal registry mirror that serves
@@ -340,9 +353,9 @@ Update workflow when intentionally moving a pin:
   -ldflags="-buildid="` (repro-build-check uses separate clean build caches,
   `GOPROXY=off`, a copy without `.git`). Task 1 recorded: all 9 `cmd/*` Go
   builds present at that baseline were byte-identical across two clean builds
-  (`repro-build-check.sh` PASS) and `docker compose build gotool rtd rtw`
-  passed with pinned bases. `cmd/pwnixbackup` was added in U6 Task 2 and is
-  included by the script's `cmd/*` loop on every subsequent run.
+  (`repro-build-check.sh` PASS) and the pinned `docker compose -p pwnix build
+  gotool rtd rtw` passed with pinned bases. `cmd/pwnixbackup` was added in U6
+  Task 2 and is included by the script's `cmd/*` loop on every subsequent run.
 - **Web static export:** `scripts/repro-build-check.sh --web` builds the
   Next.js static export twice and compares `web/out` file SHA-256 hashes, then
   restores original `web/tsconfig.json`/`web/next-env.d.ts` bytes and removes
@@ -354,9 +367,9 @@ Update workflow when intentionally moving a pin:
   the differing list rather than claiming PASS.
 - `scripts/run-certification.sh --quick|--full` runs the hardening gates
   including `verify-image-pins.sh`, `repro-build-check.sh` (Go always; web with
-  `--full`), `docker compose build gotool rtd rtw`, Go tests/vet/gofmt, race
-  tests, web tests/build, soak suite, security scan, backup/drill checks and
-  DoD checks. Use `--out DIR` outside the repository; `--with-vuln-scan` is
+  `--full`), the pinned compose build of `gotool rtd rtw`, Go tests/vet/gofmt,
+  race tests, web tests/build, soak suite, security scan, backup/drill checks
+  and DoD checks. Use `--out DIR` outside the repository; `--with-vuln-scan` is
   opt-in only.
 
 ## 10. Optional vulnerability scan
