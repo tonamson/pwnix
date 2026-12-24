@@ -650,6 +650,10 @@ git commit -m "feat(ops): add key and secret rotation with evidence rekey"
 
 ---
 
+### Task 8 — DONE (merged `main` `9e32ee0`, branch `task/ph-t8`)
+
+Observability: Prometheus exposition + SLO + alert-rule validation + log verification. `internal/metrics/prometheus.go` (`RenderPrometheus(snap,BuildInfo,now)` renders the operational `Snapshot` as a `0.0.4` text exposition — `rt_*` gauges for storage/runs/jobs/approvals/events/capture/security, every name `[a-zA-Z_:][a-zA-Z0-9_:]*`, label values escaped+bounded, chain_ok as 1/0; `MetricNames()` enumerates emitted names for rule validation). API `GET /api/v1/metrics/prometheus` (`internal/api/metrics.go`, operator-auth, no-store, strict-query-reject, `text/plain; version=0.0.4`) wired in server.go + added to the U6 authz route matrix. `internal/ops/{slo.go,slo_window.go,alerts.go,logs.go}`: `EvaluateSLO` (objectives with comparator/threshold/min_samples; **insufficient_data is never a pass**; `SLOWindowFromSnapshot` gives one sample per metric so history-needing objectives honestly report insufficient_data), `ValidateAlertRules` (regex-extracts `rt_*` refs, fails on any not in `MetricNames()` — no Prometheus binary), `VerifyLogs` (active+rotated counts, oversize/file-count budgets, never reads contents). Config `ops/{prometheus/production.rules.yml,slo/production.json,budgets/production.json}` (rules reference only live metrics — contract-tested). CLI `cmd/pwnixops/observability.go` (`slo check`/`alerts check`/`logs verify`, exit 0/2/3) + `scripts/ops-check-alerts.sh` (gotool temp-binary build, data dir `:ro` for slo/logs, alerts needs no data dir) + `docs/guides/observability.md`. Tests: metrics `TestPrometheusExpositionHasNoSecretsAndValidNames`; ops `TestSLOInsufficientDataIsNotGreen`/`TestSLOSnapshotEvaluatesHealthyAndUnhealthy`/`TestProductionAlertRulesReferenceKnownMetrics`/`TestAlertRulesRejectUnknownMetric`/`TestVerifyLogsActiveAndRotated`/`TestObservabilityScriptContract`; api `TestPrometheusMetricsAPIAuthAndExposition` + U6 authz matrix updated. Gate: build/vet/gofmt clean, full suite TESTRC=0 (one authz-matrix failure from the new route, fixed by adding it to the matrix). No new migration.
+
 ### Task 8: Prometheus exposition, alerts, SLOs, log rotation and resource budgets
 
 **Files:**
@@ -664,7 +668,7 @@ git commit -m "feat(ops): add key and secret rotation with evidence rekey"
 - Resource budgets JSON: warn/fail thresholds for disk, DB/WAL, queue age, evidence/blob growth; reported by `slo`/alerts; hard failure only when operator configured.
 
 **Steps:**
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```go
 func TestPrometheusExpositionHasNoSecretsAndValidNames(t *testing.T) {
@@ -682,17 +686,17 @@ func TestSLOInsufficientDataIsNotGreen(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: Run failing tests**
+- [x] **Step 2: Run failing tests**
 
 ```bash
 docker compose run --rm gotool go test ./internal/metrics ./internal/api ./internal/ops -run 'TestPrometheus|TestSLO|TestAlerts|TestLogs' -count=1
 ```
 
-- [ ] **Step 3: Implement exposition/SLO/alerts/log checks and rules**
+- [x] **Step 3: Implement exposition/SLO/alerts/log checks and rules**
 
 No anonymous scrape. Include no absolute paths, worker IDs, provider names or account names. Rule validation extracts metric names and compares with exposition; unknown metric = fail. Document reference thresholds as reference only.
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 ```bash
 docker compose run --rm gotool go test ./internal/metrics ./internal/api ./internal/ops -count=1
@@ -703,7 +707,7 @@ curl -fsS -H "Authorization: Bearer ${TOKEN_FILE}" http://127.0.0.1:8787/api/v1/
 docker compose run --rm gotool sh -c 'go run ./cmd/pwnixops slo check --window 1h --json'
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/metrics internal/api internal/ops cmd/pwnixops ops scripts/ops-check-alerts.sh docs/guides/observability.md
