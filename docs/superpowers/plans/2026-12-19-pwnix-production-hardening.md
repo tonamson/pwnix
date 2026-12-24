@@ -584,6 +584,8 @@ git commit -m "feat(ops): add authorized target evidence capture and custody"
 
 ### Task 7: Master-key/token/backup-passphrase rotation with evidence re-encryption
 
+**Status: DONE — merged `main` `2b18634` (branch `task/ph-t7`: `76c7b85`→rebased). Added `internal/ops/sealed_registry.go` (`SealedColumn`, authoritative `SealedColumns()` list of the 8 master-key-sealed BLOB columns — provider api_key/extra_headers, intel api_key, cloud/vault/loot secret, oast token, notification bot_token — and `ScanUnregisteredSealedColumns` which PRAGMA-scans every `%_encrypted` column and makes rotation fail closed on any unregistered one) and `internal/ops/rekey.go` (`RekeyOptions`/`RekeyReport`, `Rekey`): loads the old sealer, fails closed on unregistered sealed columns, then (DB columns: open-old/seal-new/UPDATE per column in a tx) + (BlobStore objects re-sealed in place — blobs are plaintext-addressed so filenames are unchanged) + (ATEC evidence: read sealed artifact, verify ciphertext+plaintext hashes, re-seal to a NEW artifact, rebind `target_evidence.{artifact_id,ciphertext_sha256,key_version}` + `evidence_exemptions.artifact_id` via `rebindEvidenceArtifact` using `st.DB()`, best-effort delete old artifact) and finally swaps the live `master.key` atomically LAST. `--dry-run` counts + verifies decryption with the old key without writing. Values are zeroized; nothing secret is logged. CLI `cmd/pwnixops/rekey.go` (`rekey --dry-run | --confirm --new-key-file <path> [--json]`, exit 0/2/3) wired into `main.go`. Script `scripts/rt-rotate-keys.sh --master-key (--dry-run|--confirm)` (strict mode, data dir RW for a real rotation / RO for dry-run, generates the new key in-container, temp-binary build to preserve exit codes). `docs/guides/evidence-custody.md` gained a rotation section. Tests: `internal/ops/rekey_test.go` (full re-encrypt + old-key-fails + new-key-opens-evidence via `OpenRaw`; unregistered-column fail-closed with master.key untouched; dry-run counts-without-writing) and the `TestNoUnregisteredSealedColumns` contract test — all pass. DESIGN: the evidence rebind is done via raw SQL in `ops` (not a new `store` file) so no file is added to the IAP lazy-build closure (`internal/sandbox/iapbuild/context.tar.gz`); the custody hash chain is append-only and left intact (it records the original sealing). Token rotation stays in `pwnix-docker.sh rotate-token` (U6); backup-passphrase rotation is a new-archive + restore-verify. ROLLBACK model (per plan): services stopped + fresh backup first; on failure the old key is still live and the backup is the rollback. Gates: `bash -n scripts/*.sh` + `go build`/`go vet`/`gofmt -l` clean + full Go suite `go test ./internal/... ./cmd/... -count=1 -timeout 30m` TESTRC=0, 0 FAIL (after freeing Docker-VM disk; preflight's 512 MiB `disk_free` check had flaked on a 99%-full overlay — environmental, isolation-clean). Step-4 LIVE rotation against a running disposable stack is a truthful SKIP (no live stack in this env); scripts verified by `--help`/`bash -n`/contract test. No new migration.**
+
 **Files:**
 - Create: `internal/ops/rekey.go`, `internal/ops/sealed_registry.go`, tests; `cmd/pwnixops/rekey.go`; `scripts/rt-rotate-keys.sh`; extend `docs/guides/evidence-custody.md`/U6 secrets rotation docs.
 - Modify: `cmd/pwnixops/main.go`, `scripts/pwnix-docker.sh` only if linking token rotation (reuse U6).
@@ -604,7 +606,7 @@ func Rekey(ctx context.Context, opts RekeyOptions) (RekeyReport, error)
 - Token rotation remains U6 `pwnix-docker.sh rotate-token`; script verifies old token 401/new token 200. Backup passphrase rotation creates a new archive + restore verify; old archive retention explicit.
 
 **Steps:**
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```go
 func TestRekeyReencryptsSealedSecretsAndEvidence(t *testing.T) {
@@ -619,17 +621,17 @@ func TestRekeyReencryptsSealedSecretsAndEvidence(t *testing.T) {
 func TestRekeyRollsBackOnUnregisteredSealedColumn(t *testing.T) { /* expect error; old key still valid; no partial writes */ }
 ```
 
-- [ ] **Step 2: Run failing tests**
+- [x] **Step 2: Run failing tests**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops -run 'TestRekey' -count=1
 ```
 
-- [ ] **Step 3: Implement rekey + rotation script + docs**
+- [x] **Step 3: Implement rekey + rotation script + docs**
 
 No values in logs/errors. Use temp files and fsync/rename. Verify every registered item after re-encryption. Add a contract test that fails when a new sealed column is added without registry update (reflection/schema scan + allowlist).
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops -count=1
@@ -639,7 +641,7 @@ COMPOSE_PROJECT_NAME=rt-ops-rekey-test ./scripts/rt-rotate-keys.sh --master-key 
 COMPOSE_PROJECT_NAME=rt-ops-rekey-test ./scripts/pwnix-docker.sh up
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/ops cmd/pwnixops scripts/rt-rotate-keys.sh docs/guides
