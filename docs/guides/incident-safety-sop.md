@@ -1,5 +1,7 @@
 # Incident Response and Safety SOP
 
+> See [production-readiness](production-readiness.md) for the consolidated production operations hub (bootstrap, backup/DR, observability, capacity, chaos, SBOM/release, offline, integrity).
+
 This is the operator procedure for keeping Pwnix testing within authorization
 and for containing, preserving evidence from, rotating credentials after, and
 reviewing a safety or security incident. It describes real commands, APIs and

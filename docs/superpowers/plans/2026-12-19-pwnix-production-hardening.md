@@ -1045,6 +1045,9 @@ git commit -m "feat(ops): add integrity audit and retention verification"
 
 ### Task 14: Production runbooks, final acceptance evidence and roadmap status
 
+**Status: DONE — merged `main` (branch `task/ph-t14`). `scripts/run-production-readiness.sh [--quick|--full] [--json]` orchestrates the Docker gates (Go build/vet/gofmt+full suite, config-check, alerts, capacity, release-check, offline compose validation), writes per-check JSON/logs under `.superpowers/validation/production-readiness/<date>/`, marks live-stack/web/race checks skip-with-reason, exits 3 on any non-skipped failure. `docs/guides/production-readiness.md` = consolidated ops hub linking every PH guide (observability/capacity/chaos-drills/release-checklist/offline-airgap/deployment-boundaries/data-integrity/evidence-custody/disaster-recovery) + U6 docs; operator-runbook/security-model/incident-safety-sop gained a one-line cross-link (no duplication). `docs/superpowers/reports/2026-12-24-production-hardening.md` = acceptance report from ACTUAL outputs: Go build/vet/gofmt/full-suite PASS (TESTRC=0, 0 FAIL at `287291b`); web npm, live readiness/drain/upgrade/backup/DR/chaos, and `-race` recorded as truthful SKIP with reasons (no live stack / no web toolchain / CGO-disabled image); ATEC class-boundary evidence (operator sentinel absent everywhere, target evidence encrypted at rest + decrypt-verified, custody append-only, retention reference-safe); known limitations + rollback command + sign-off. No invented green results. No migration.**
+
+
 **Files:**
 - Create: `docs/guides/production-readiness.md` (consolidated operations, links to U6 docs), `scripts/run-production-readiness.sh`; `docs/superpowers/reports/${REPORT_DATE}-production-hardening.md`.
 - Modify: `docs/guides/operator-runbook.md`, `docs/guides/security-model.md`, `docs/guides/incident-safety-sop.md` with cross-links only; master roadmap status after gates; local ledger untracked.
@@ -1055,7 +1058,7 @@ git commit -m "feat(ops): add integrity audit and retention verification"
 - Report sections: environment/commit; U6/V3/V4/V5 contract baseline; exact commands; pass/fail/skip per gate; ATEC class-boundary evidence (operator absent/target present in required locations/encrypted at rest); capacity numbers with reference limits; RPO/RTO; screenshots (readiness, evidence viewer, report ZIP, metrics) in `docs/superpowers/reports/assets/` only for synthetic fixtures; limitations; rollback command; sign-off.
 
 **Steps:**
-- [ ] **Step 1: Re-run every gate in Docker**
+- [x] **Step 1: Re-run every gate in Docker**
 
 ```bash
 docker compose run --rm gotool go test -count=1 ./...
@@ -1068,7 +1071,7 @@ rm -f web/tsconfig.tsbuildinfo
 
 Also run race where feasible and record actual outcome; run U6 soak/security suites; run gated live/lab checks only when environment supports, otherwise record exact skip reason.
 
-- [ ] **Step 2: Write the acceptance report from actual outputs**
+- [x] **Step 2: Write the acceptance report from actual outputs**
 
 ```bash
 REPORT_DATE=$(date -u +%F)
@@ -1077,7 +1080,7 @@ REPORT_DATE=$(date -u +%F)
 
 Do not invent green results. If a gate fails, fix (commit `fix(ops): ...`) and re-run. Record any absent V3/V4/V5 hooks as `not present at execution`, not as pass.
 
-- [ ] **Step 3: Self-review**
+- [x] **Step 3: Self-review**
 
 - U6 pin/backup/retention/metrics schemas reused; no duplicates.
 - ATEC classes correct; operator sentinel absent everywhere; target evidence present in required locations; ciphertext at rest; audit/retention.
@@ -1086,7 +1089,7 @@ Do not invent green results. If a gate fails, fix (commit `fix(ops): ...`) and r
 - Migration check: no applied migration edited; any new migration renumbered and justified.
 - Roadmap/ledger updated only after gates pass.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add docs/guides/production-readiness.md docs/guides/operator-runbook.md docs/guides/security-model.md docs/guides/incident-safety-sop.md docs/superpowers/reports scripts/run-production-readiness.sh docs/superpowers/plans/2026-12-17-pwnix-master-delivery-roadmap.md

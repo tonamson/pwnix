@@ -1,5 +1,7 @@
 # Security Model and Threat Model
 
+> See [production-readiness](production-readiness.md) for the consolidated production operations hub (bootstrap, backup/DR, observability, capacity, chaos, SBOM/release, offline, integrity).
+
 This document describes the implemented security model of Pwnix V2 (M1–M7,
 V2 U1–U5/U7/U8, V2 U6 hardening) and the threats it is designed to resist.
 It is a description of actual behavior in this repository, not a
