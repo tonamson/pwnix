@@ -184,6 +184,7 @@ POST /api/v1/providers/{id}/probe
 GET /api/v1/stats/usage
 GET /api/v1/stats/overview
 GET /api/v1/metrics/operational
+GET /api/v1/metrics/prometheus
 GET /api/v1/engagements
 POST /api/v1/engagements
 GET /api/v1/engagements/{id}

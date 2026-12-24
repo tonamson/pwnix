@@ -1,0 +1,10 @@
+{
+  "budgets": [
+    { "name": "disk_free", "metric": "disk_free_bytes", "warn_below": 2147483648, "fail_below": 1073741824, "unit": "bytes" },
+    { "name": "db_size", "metric": "db_bytes", "warn_above": 5368709120, "fail_above": 10737418240, "unit": "bytes" },
+    { "name": "wal_size", "metric": "wal_bytes", "warn_above": 536870912, "fail_above": 2147483648, "unit": "bytes" },
+    { "name": "queue_age", "metric": "jobs_oldest_queued_age_seconds", "warn_above": 600, "fail_above": 1800, "unit": "seconds" },
+    { "name": "artifacts_size", "metric": "artifacts_bytes", "warn_above": 10737418240, "fail_above": 53687091200, "unit": "bytes" },
+    { "name": "dataset_blobs_size", "metric": "dataset_blobs_bytes", "warn_above": 10737418240, "fail_above": 53687091200, "unit": "bytes" }
+  ]
+}

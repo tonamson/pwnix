@@ -1,0 +1,36 @@
+# Pwnix production alert rules (reference). Metric names are validated against
+# the live exposition by `pwnixops alerts check` — no Prometheus binary needed.
+# Thresholds are reference defaults; tune per deployment.
+groups:
+  - name: pwnix-production
+    rules:
+      - alert: PwnixEventChainBroken
+        expr: rt_event_chain_ok == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "Event hash chain failed verification" }
+      - alert: PwnixDiskLow
+        expr: rt_disk_free_bytes < 1073741824
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Free disk below 1 GiB" }
+      - alert: PwnixQueueBacklog
+        expr: rt_jobs_oldest_queued_age_seconds > 900
+        for: 10m
+        labels: { severity: warning }
+        annotations: { summary: "Oldest queued job older than 15m" }
+      - alert: PwnixExpiredLeases
+        expr: rt_jobs_expired_leases > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Jobs with expired leases await reclaim" }
+      - alert: PwnixApprovalsStuck
+        expr: rt_approvals_expired_pending > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Expired pending approvals" }
+      - alert: PwnixDBGrowth
+        expr: rt_db_bytes > 10737418240
+        for: 30m
+        labels: { severity: warning }
+        annotations: { summary: "Database over 10 GiB" }

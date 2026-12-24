@@ -190,6 +190,37 @@ func TestRekeyScriptContract(t *testing.T) {
 	}
 }
 
+func TestObservabilityScriptContract(t *testing.T) {
+	rel := "scripts/ops-check-alerts.sh"
+	root := repoRoot(t)
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode().Perm()&0o111, "%s must be executable", rel)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	script := string(data)
+	require.True(t, strings.HasPrefix(script, "#!/usr/bin/env bash\n"), "%s shebang", rel)
+	require.Contains(t, script, "set -euo pipefail", "%s strict mode", rel)
+	for _, needle := range []string{
+		"--help", "--json", "--check", "alerts check", "slo check", "logs verify",
+		"pwnixops", "go build -o", ":ro",
+	} {
+		require.Contains(t, script, needle, "%s contract missing %q", rel, needle)
+	}
+	// Must build the CLI (not run it un-compiled, which masks exit codes) and
+	// never mount the data dir writable or print secrets.
+	for _, forbidden := range []string{
+		"go run ./cmd/pwnixops", "-v \"$HOST_DATA_DIR:/data\"\n", "master.key",
+	} {
+		require.NotContains(t, script, forbidden, "%s must not contain %q", rel, forbidden)
+	}
+	if bash, err := exec.LookPath("bash"); err == nil {
+		out, err := exec.Command(bash, "-n", path).CombinedOutput()
+		require.NoError(t, err, "bash -n %s: %s", rel, out)
+	}
+}
+
 func TestComposeReadinessHealthchecksAndLoopbackPorts(t *testing.T) {
 	root := repoRoot(t)
 	raw, err := os.ReadFile(filepath.Join(root, "compose.yaml"))

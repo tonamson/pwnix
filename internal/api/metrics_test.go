@@ -303,3 +303,26 @@ func TestOperationalMetricsAPINilServiceSanitizedAndExistingRoutesUnaffected(t *
 	require.NotContains(t, string(data), token)
 	_ = st
 }
+
+func TestPrometheusMetricsAPIAuthAndExposition(t *testing.T) {
+	env := newMetricsAPIEnv(t)
+	base := env.ts.URL + "/api/v1/metrics/prometheus"
+
+	// Unauthenticated requests are rejected.
+	resp, data := env.request(t, http.MethodGet, base, "")
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode, string(data))
+
+	// Strict query rejection.
+	resp, data = env.request(t, http.MethodGet, base+"?x=1", env.token)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+
+	// Authenticated request returns a text exposition with no-store caching.
+	resp, data = env.request(t, http.MethodGet, base, env.token)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Contains(t, resp.Header.Get("Content-Type"), "text/plain")
+	require.Equal(t, "no-store", resp.Header.Get("Cache-Control"))
+	body := string(data)
+	require.Contains(t, body, "# TYPE rt_db_bytes gauge")
+	require.Contains(t, body, "rt_event_chain_ok")
+	require.NotContains(t, body, env.token)
+}
