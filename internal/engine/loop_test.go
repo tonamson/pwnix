@@ -156,7 +156,12 @@ func TestWorkerLoopReclaimsExpiredJobAndProcessesIt(t *testing.T) {
 	require.NoError(t, waitForError(t, errCh, "worker loop to stop"))
 }
 
-func TestWorkerLoopShutdownLeavesInFlightLeaseForReclaim(t *testing.T) {
+// TestWorkerLoopShutdownDrainsInFlightJobRunState checks the run-side contract
+// of graceful drain (the queue-row contract is covered by drain_test.go): when
+// shutdown cancels a cooperative in-flight job, the lease is released back to
+// queued promptly (no lease-expiry wait) and the run itself is left Running —
+// not failed or stopped — so a peer resumes it.
+func TestWorkerLoopShutdownDrainsInFlightJobRunState(t *testing.T) {
 	h := newHarness(t)
 	h.seedAll(0)
 	h.eng.ControlPollInterval = 5 * time.Millisecond
@@ -184,6 +189,7 @@ func TestWorkerLoopShutdownLeavesInFlightLeaseForReclaim(t *testing.T) {
 	loop := NewWorkerLoop(h.eng, discardLogger())
 	loop.PollInterval = 5 * time.Millisecond
 	loop.ReclaimInterval = time.Hour
+	loop.ShutdownTimeout = 100 * time.Millisecond
 	ctx, cancel := context.WithCancel(h.ctx)
 	errCh := make(chan error, 1)
 	go func() { errCh <- loop.Run(ctx) }()
@@ -193,23 +199,16 @@ func TestWorkerLoopShutdownLeavesInFlightLeaseForReclaim(t *testing.T) {
 	require.NoError(t, waitForError(t, errCh, "worker loop to stop after cancellation"))
 	require.True(t, toolCanceled.Load())
 
-	// The job lease must be left untouched (neither done nor failed).
+	// The cooperative job was released straight back to queued (no reclaim
+	// clock advance needed) with no failure recorded.
 	var jobID, status, leaseOwner, lastError string
 	err = h.st.DB().QueryRowContext(h.ctx,
 		`SELECT id, status, lease_owner, last_error FROM jobs`).Scan(&jobID, &status, &leaseOwner, &lastError)
 	require.NoError(t, err)
-	require.Equal(t, "leased", status)
-	require.Equal(t, "test-worker", leaseOwner)
+	require.Equal(t, "queued", status)
+	require.Empty(t, leaseOwner)
 	require.Empty(t, lastError)
-
-	// Advance the queue clock and confirm the abandoned lease is reclaimable.
-	*h.now = h.now.Add(31 * time.Second)
-	reclaimed, err := h.q.ReclaimExpired(h.ctx)
-	require.NoError(t, err)
-	require.EqualValues(t, 1, reclaimed)
-	row := getJobRow(t, h, jobID)
-	require.Equal(t, "queued", row.status)
-	require.Equal(t, 1, row.attempts)
+	require.Equal(t, 1, getJobRow(t, h, jobID).attempts)
 
 	// The run itself was not failed/stopped by shutdown.
 	stored, err := h.st.GetRun(h.ctx, run.ID)

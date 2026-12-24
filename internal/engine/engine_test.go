@@ -40,7 +40,8 @@ func (f *failingQueue) Complete(ctx context.Context, id, owner string) error { r
 func (f *failingQueue) Fail(ctx context.Context, id, owner, reason string) error {
 	return nil
 }
-func (f *failingQueue) ReclaimExpired(ctx context.Context) (int64, error) { return 0, nil }
+func (f *failingQueue) Release(ctx context.Context, id, owner string) error { return nil }
+func (f *failingQueue) ReclaimExpired(ctx context.Context) (int64, error)   { return 0, nil }
 
 type heartbeatRecordingQueue struct {
 	mu        sync.Mutex
@@ -74,7 +75,8 @@ func (q *heartbeatRecordingQueue) Complete(ctx context.Context, id, owner string
 func (q *heartbeatRecordingQueue) Fail(ctx context.Context, id, owner, reason string) error {
 	return nil
 }
-func (q *heartbeatRecordingQueue) ReclaimExpired(ctx context.Context) (int64, error) { return 0, nil }
+func (q *heartbeatRecordingQueue) Release(ctx context.Context, id, owner string) error { return nil }
+func (q *heartbeatRecordingQueue) ReclaimExpired(ctx context.Context) (int64, error)   { return 0, nil }
 
 // --- StoreRouter tests ---
 

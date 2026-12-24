@@ -14,9 +14,15 @@ const (
 	defaultWorkerPollInterval    = 500 * time.Millisecond
 	defaultWorkerReclaimInterval = 30 * time.Second
 	defaultWorkerLeaseTTL        = 30 * time.Second
+	defaultWorkerShutdownTimeout = 45 * time.Second
 	workerCompleteTimeout        = 10 * time.Second
-	maxWorkerClaimBackoff        = 5 * time.Second
-	maxJobFailureReasonRunes     = 500
+	// workerDrainCancelGrace bounds how long the loop waits for an in-flight
+	// job to return after its context is cancelled during shutdown drain. If
+	// the handler ignores cancellation past this grace the lease is left for
+	// expiry/reclaim rather than blocking shutdown forever.
+	workerDrainCancelGrace   = 5 * time.Second
+	maxWorkerClaimBackoff    = 5 * time.Second
+	maxJobFailureReasonRunes = 500
 )
 
 // WorkerLoop polls the queue for jobs, runs each through Engine.HandleJob
@@ -34,6 +40,11 @@ type WorkerLoop struct {
 	// LeaseTTL is the lease duration requested when claiming a job. Zero means
 	// 30s.
 	LeaseTTL time.Duration
+	// ShutdownTimeout bounds how long a graceful drain waits for the in-flight
+	// job to finish on its own after the run context is cancelled, before the
+	// job's own context is cancelled. Zero means 45s. rtw sets this from
+	// config PWNIX_SHUTDOWN_TIMEOUT.
+	ShutdownTimeout time.Duration
 	// OnStart, when set, is called once after the loop validates its
 	// configuration and before the first claim/reclaim pass. It is used by rtw
 	// to signal that the worker readiness heartbeat may begin.
@@ -66,6 +77,13 @@ func (w *WorkerLoop) leaseTTL() time.Duration {
 	return defaultWorkerLeaseTTL
 }
 
+func (w *WorkerLoop) shutdownTimeout() time.Duration {
+	if w != nil && w.ShutdownTimeout > 0 {
+		return w.ShutdownTimeout
+	}
+	return defaultWorkerShutdownTimeout
+}
+
 func (w *WorkerLoop) logger() *slog.Logger {
 	if w != nil && w.Logger != nil {
 		return w.Logger
@@ -75,8 +93,12 @@ func (w *WorkerLoop) logger() *slog.Logger {
 
 // Run blocks until ctx is cancelled or the loop hits a fatal configuration
 // error. Claim, reclaim, heartbeat-lease-loss and completion failures are
-// logged and the loop keeps running. Graceful shutdown leaves any in-flight
-// job lease untouched so another worker can reclaim it, and returns nil.
+// logged and the loop keeps running. On ctx cancellation the loop stops
+// claiming and drains the in-flight job: it waits up to ShutdownTimeout for the
+// job to finish on its own (heartbeat continues), then cancels the job and, if
+// the handler honors cancellation within a bounded grace, releases the lease so
+// another worker reclaims it immediately; a handler that ignores cancellation
+// leaves its lease for expiry/reclaim. Run returns nil on graceful shutdown.
 func (w *WorkerLoop) Run(ctx context.Context) error {
 	if w == nil || w.Engine == nil {
 		return errors.New("engine: worker loop engine is not configured")
@@ -143,7 +165,14 @@ func (w *WorkerLoop) Run(ctx context.Context) error {
 }
 
 // processJob runs one claimed job and reports whether the loop should stop
-// because a graceful shutdown cancelled the job context.
+// because a graceful shutdown occurred while the job was in flight.
+//
+// The job runs under jobCtx, which is detached from the run ctx so a shutdown
+// does not yank the handler mid-flight. Normal (non-shutdown) completion is
+// unchanged. On shutdown the loop waits ShutdownTimeout for the job to finish
+// on its own, then cancels jobCtx and waits a bounded grace: a handler that
+// returns is released back to queued; one that ignores cancellation keeps its
+// lease for expiry/reclaim. A second handler is never run concurrently.
 func (w *WorkerLoop) processJob(ctx context.Context, job queue.Job, owner string, logger *slog.Logger) (stop bool) {
 	e := w.Engine
 	logger.Info("job claimed",
@@ -152,14 +181,27 @@ func (w *WorkerLoop) processJob(ctx context.Context, job queue.Job, owner string
 		"kind", job.Kind,
 		"attempts", job.Attempts,
 	)
-	err := e.HandleJob(ctx, job)
-	if err != nil && ctx.Err() != nil {
-		logger.Info("job interrupted by shutdown; leaving lease for reclaim",
-			"worker_id", owner,
-			"job_id", job.ID,
-			"kind", job.Kind,
-		)
-		return true
+	start := time.Now()
+	jobCtx, cancelJob := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelJob()
+	result := make(chan error, 1)
+	go func() { result <- e.HandleJob(jobCtx, job) }()
+
+	var err error
+	select {
+	case err = <-result:
+		// Job finished before any shutdown; fall through to complete/fail.
+	case <-ctx.Done():
+		stop = true
+		released, drainErr, ok := w.drainJob(ctx, cancelJob, result, job, owner, start, logger)
+		if !ok {
+			return true
+		}
+		if released {
+			return true
+		}
+		// Job finished on its own within the drain window; record its outcome.
+		err = drainErr
 	}
 
 	// Durable completion/failure writes must not be aborted by parent
@@ -191,6 +233,55 @@ func (w *WorkerLoop) processJob(ctx context.Context, job queue.Job, owner string
 		logger.Warn("job failed", "worker_id", owner, "job_id", job.ID, "kind", job.Kind, "error", reason)
 	}
 	return false
+}
+
+// drainJob handles an in-flight job once the run context is cancelled. It
+// first waits ShutdownTimeout for the job to finish on its own (returning
+// ok=true, released=false and the job's own outcome so the caller completes or
+// fails it normally). On timeout it cancels the job and waits a bounded grace:
+// if the handler returns it releases the lease (released=true) so a peer
+// reclaims it promptly; if the handler ignores cancellation it returns ok=false
+// to signal the lease is left for expiry/reclaim. A second handler is never
+// started.
+func (w *WorkerLoop) drainJob(ctx context.Context, cancelJob context.CancelFunc, result <-chan error, job queue.Job, owner string, start time.Time, logger *slog.Logger) (released bool, drainErr error, ok bool) {
+	e := w.Engine
+	timer := time.NewTimer(w.shutdownTimeout())
+	defer timer.Stop()
+	select {
+	case err := <-result:
+		// Finished on its own within the drain window: normal outcome.
+		return false, err, true
+	case <-timer.C:
+	}
+
+	logger.Info("shutdown drain timeout; cancelling in-flight job",
+		"worker_id", owner, "job_id", job.ID, "kind", job.Kind,
+		"timeout", w.shutdownTimeout().String())
+	cancelJob()
+	grace := time.NewTimer(workerDrainCancelGrace)
+	defer grace.Stop()
+	select {
+	case <-result:
+		dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), workerCompleteTimeout)
+		defer cancel()
+		if rerr := e.Queue.Release(dctx, job.ID, owner); rerr != nil {
+			if errors.Is(rerr, queue.ErrLeaseLost) {
+				logger.Warn("release drained job lease lost", "worker_id", owner, "job_id", job.ID, "kind", job.Kind)
+			} else {
+				logger.Error("release drained job failed", "worker_id", owner, "job_id", job.ID, "kind", job.Kind, "error", rerr)
+			}
+		} else {
+			logger.Info("drained in-flight job released to queue",
+				"worker_id", owner, "job_id", job.ID, "kind", job.Kind,
+				"duration", time.Since(start).String(), "outcome", "released")
+		}
+		return true, nil, true
+	case <-grace.C:
+		logger.Warn("in-flight job ignored cancellation; leaving lease for reclaim",
+			"worker_id", owner, "job_id", job.ID, "kind", job.Kind,
+			"duration", time.Since(start).String(), "outcome", "lease_left")
+		return false, nil, false
+	}
 }
 
 // jobFailureReason produces a concise single-line queue failure reason.

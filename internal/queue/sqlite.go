@@ -180,6 +180,24 @@ func (q *SQLiteQueue) Fail(ctx context.Context, id, owner, reason string) error 
 	return nil
 }
 
+// Release returns a leased job owned by owner to the queued state. Unlike Fail
+// it records no last_error and does not count against the job: attempts and
+// payload are preserved so another worker reclaims identical work. The guarded
+// WHERE (status='leased' AND lease_owner=?) makes a lost or mismatched lease a
+// no-op that surfaces as ErrLeaseLost, so a second worker that already took the
+// job is never clobbered.
+func (q *SQLiteQueue) Release(ctx context.Context, id, owner string) error {
+	now := q.now().UTC()
+	res, err := q.db.ExecContext(ctx, `UPDATE jobs SET status='queued', lease_owner='', lease_expires_at='', updated_at=? WHERE id=? AND status='leased' AND lease_owner=?`, ts(now), id, owner)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrLeaseLost
+	}
+	return nil
+}
+
 func (q *SQLiteQueue) ReclaimExpired(ctx context.Context) (int64, error) {
 	now := q.now().UTC()
 	res, err := q.db.ExecContext(ctx, `UPDATE jobs SET status='queued', lease_owner='', lease_expires_at='', updated_at=? WHERE status='leased' AND lease_expires_at <= ?`, ts(now), ts(now))
