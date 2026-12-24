@@ -168,6 +168,9 @@ New operator and hardening guides:
 - [Security test matrix](docs/guides/security-test-matrix.md) — requirement to
   exact test/script mapping, soak/chaos suite, V2 §12 DoD rows, run commands,
   pass criteria and honest gated/skipped policy.
+- [Certification checklist](docs/guides/certification.md) — V2 §12 DoD, U6
+  exit criteria, evidence pointers/commands/expected results/status, truthful
+  skipped/gated items and the explicit Tor-only egress sign-off blocker.
 - [Troubleshooting](docs/guides/troubleshooting.md) — common failure modes and
   exact diagnostic commands.
 
