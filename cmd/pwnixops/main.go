@@ -37,6 +37,17 @@ Commands:
   config-check --mode local|production [--json]
       Validate configuration and local path safety without starting services.
       Exit codes: 0 valid, 2 invalid configuration/usage, 3 environment/path failure.
+  preflight [--json] [--require-backup-fresh] [--mode local|production]
+      Run read-only upgrade preflight checks (config, dirs, secret modes, DB
+      integrity/schema/pending migrations, active runs/jobs, backup age, disk,
+      pinned images, lab markers, event chain/evidence custody).
+      Exit codes: 0 ok, 2 invalid configuration/usage, 3 environment/check failure.
+  migrate-plan [--json]
+      Print the read-only migration plan (current/target/pending/unknown).
+      Exit codes: 0 known schema, 2 usage/config error, 3 unknown/newer/unavailable DB.
+  migrate --confirm [--require-backup-fresh] [--json]
+      Apply pending embedded migrations via store.Open only after read-only
+      planning and preflight checks. Never runs down migrations.
 
 Options:
   -h, --help    Show this help`)
@@ -53,6 +64,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return exitOK
 	case "config-check":
 		return runConfigCheck(args[1:], stdout, stderr)
+	case "preflight":
+		return runPreflight(args[1:], stdout, stderr)
+	case "migrate-plan":
+		return runMigratePlan(args[1:], stdout, stderr)
+	case "migrate":
+		return runMigrate(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "pwnixops: unknown command %q\n", args[0])
 		usage(stderr)

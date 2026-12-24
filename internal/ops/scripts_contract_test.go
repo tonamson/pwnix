@@ -425,3 +425,465 @@ func TestOpsConfigCheckForwardsEnvMountsDataDirAndPreservesExitCodes(t *testing.
 	require.Equal(t, 3, code, "stdout=%s stderr=%s", stdout, stderr)
 	require.Contains(t, stdout, "data_dir")
 }
+
+func readOpsScript(t *testing.T, rel string) string {
+	t.Helper()
+	root := repoRoot(t)
+	path := filepath.Join(root, filepath.FromSlash(rel))
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode().Perm()&0o111, "%s must be executable", rel)
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	script := string(data)
+	require.True(t, strings.HasPrefix(script, "#!/usr/bin/env bash\n"), "%s shebang", rel)
+	require.Contains(t, script, "set -euo pipefail", "%s strict mode", rel)
+	require.Contains(t, script, "--help", "%s help flag", rel)
+	if bash, err := exec.LookPath("bash"); err == nil {
+		cmd := exec.Command(bash, "-n", path)
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "bash -n %s: %s", rel, out)
+	}
+	return script
+}
+
+func TestUpgradeAndRollbackScriptContracts(t *testing.T) {
+	upgrade := readOpsScript(t, "scripts/pwnix-upgrade.sh")
+	for _, needle := range []string{
+		"--backup-passphrase-file",
+		"--confirm",
+		"COMPOSE_PROJECT_NAME",
+		`docker compose -p "$PROJECT"`,
+		"run_pwnixops",
+		"--entrypoint pwnixops",
+		"preflight --json",
+		"preflight --require-backup-fresh --json",
+		"scripts/pwnix-backup.sh\" create --json",
+		"PWNIX_BACKUP_PASSPHRASE_FILE=\"$PASS_FILE\"",
+		"compose stop rtw",
+		"compose stop rtd",
+		"migrate --confirm --require-backup-fresh --json",
+		"up -d --remove-orphans --wait dind rtd rtw",
+		"/api/v1/readyz",
+		"migrate-plan --json",
+		"scripts/pwnix-rollback.sh",
+		"rollback_now",
+		"trap cleanup EXIT",
+		"never printed",
+	} {
+		require.Contains(t, upgrade, needle, "pwnix-upgrade.sh contract missing %q", needle)
+	}
+	for _, forbidden := range []string{
+		`cat "$PASS_FILE"`,
+		`cat "$PASS"`,
+		`--passphrase `,
+		"goose down",
+		"restore-old",
+		`rm -rf /data`,
+	} {
+		require.NotContains(t, upgrade, forbidden, "pwnix-upgrade.sh must not contain %q", forbidden)
+	}
+
+	rollback := readOpsScript(t, "scripts/pwnix-rollback.sh")
+	for _, needle := range []string{
+		"--backup-passphrase-file",
+		"--archive",
+		"--confirm",
+		"COMPOSE_PROJECT_NAME",
+		`docker compose -p "$PROJECT"`,
+		"--entrypoint pwnixops",
+		"scripts/pwnix-backup.sh\" list",
+		"--entrypoint sha256sum",
+		"backup sha256:",
+		"compose stop rtw rtd",
+		"scripts/pwnix-backup.sh\" verify",
+		"scripts/pwnix-backup.sh\" restore \"$ARCHIVE_CONTAINER\" --force",
+		".restore-old-",
+		"up -d --remove-orphans --wait dind rtd rtw",
+		"/api/v1/readyz",
+		"preflight --json",
+		"migrate-plan --json",
+		"PWNIX_BACKUP_PASSPHRASE_FILE=\"$PASS_FILE\"",
+		"never deleted",
+	} {
+		require.Contains(t, rollback, needle, "pwnix-rollback.sh contract missing %q", needle)
+	}
+	for _, forbidden := range []string{
+		`cat "$PASS_FILE"`,
+		`cat "$PASS"`,
+		`--passphrase `,
+		"goose down",
+		"rm -rf /data",
+		"down -v",
+	} {
+		require.NotContains(t, rollback, forbidden, "pwnix-rollback.sh must not contain %q", forbidden)
+	}
+}
+
+func writeUpgradeFakeDocker(t *testing.T) (binDir, logPath string) {
+	t.Helper()
+	dir := t.TempDir()
+	logPath = filepath.Join(dir, "fake-docker.log")
+	script := `#!/usr/bin/env bash
+set -euo pipefail
+log_line() {
+  if [ -n "${FAKE_DOCKER_LOG:-}" ]; then
+    {
+      printf 'PROJECT:%s ARGS:' "${COMPOSE_PROJECT_NAME:-}"
+      printf ' %s' "$@"
+      printf '\n'
+    } >> "$FAKE_DOCKER_LOG"
+    if env | grep -qiE '(^|_)(PASS|PASS_PHRASE|BACKUP_PASSPHRASE)='; then
+      env | grep -iE '(^|_)(PASS|PASS_PHRASE|BACKUP_PASSPHRASE)=' | sed 's/^/ENV:/' >> "$FAKE_DOCKER_LOG" || true
+    fi
+  fi
+}
+log_line "$@"
+if [ "${1:-}" = "info" ]; then
+  exit 0
+fi
+if [ "${1:-}" != "compose" ]; then
+  exit 0
+fi
+shift
+if [ "${1:-}" = "-p" ]; then
+  shift 2
+fi
+sub="${1:-}"
+shift || true
+case "$sub" in
+  stop)
+    exit 0
+    ;;
+  ps|config|down)
+    exit 0
+    ;;
+  up)
+    if [ "${FAKE_DOCKER_FAIL_UP:-0}" = "1" ]; then
+      echo "fake up failure" >&2
+      exit 1
+    fi
+    exit 0
+    ;;
+  exec)
+    printf '{"status":"ok"}\n'
+    exit 0
+    ;;
+  run)
+    args=("$@")
+    entrypoint=""
+    cmd=()
+    i=0
+    while [ "$i" -lt "${#args[@]}" ]; do
+      a="${args[$i]}"
+      case "$a" in
+        --entrypoint)
+          entrypoint="${args[$((i+1))]}"
+          i=$((i+2))
+          ;;
+        -e|-v|-w|--network|-p)
+          i=$((i+2))
+          ;;
+        -T|--rm|--no-deps|--no-build)
+          i=$((i+1))
+          ;;
+        rtd|rtw|gotool|gotool-race)
+          i=$((i+1))
+          cmd=("${args[@]:$i}")
+          break
+          ;;
+        *)
+          i=$((i+1))
+          ;;
+      esac
+    done
+    case "$entrypoint" in
+      rtbackup)
+        case "${cmd[0]:-}" in
+          create)
+            printf '{"schema_version":30,"files":2}\n'
+            ;;
+          verify)
+            printf '{"ok":true}\n'
+            ;;
+          restore)
+            printf '{"restored":true,"schema_version":30}\n'
+            ;;
+          *)
+            printf '{"ok":true}\n'
+            ;;
+        esac
+        exit 0
+        ;;
+      sh)
+        # U6 backup list implementation.
+        printf '         123  rt-backup-20261224T110000Z.rtbak\n'
+        exit 0
+        ;;
+      sha256sum)
+        printf '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  /data/backups/rt-backup-20261224T110000Z.rtbak\n'
+        exit 0
+        ;;
+      pwnixops)
+        case "${cmd[0]:-}" in
+          preflight)
+            printf '{"ok":true,"schema_version":30,"pending":0,"checks":[{"name":"config","status":"ok","detail":"configuration valid (local)"}]}\n'
+            exit 0
+            ;;
+          migrate)
+            if [ "${FAKE_DOCKER_FAIL_MIGRATE:-0}" = "1" ]; then
+              printf '{"ok":false,"error":"migration_failed"}\n'
+              exit 3
+            fi
+            printf '{"ok":true,"current_before":29,"target":30,"current_after":30,"pending_before":1,"migrated":true,"unknown":false}\n'
+            exit 0
+            ;;
+          migrate-plan)
+            printf '{"current":30,"target":30,"pending":[],"unknown":false}\n'
+            exit 0
+            ;;
+        esac
+        ;;
+    esac
+    exit 0
+    ;;
+esac
+exit 0
+`
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755))
+	return dir, logPath
+}
+
+func upgradeScriptEnv(binDir, logPath string, extra map[string]string) []string {
+	base := os.Environ()
+	env := make([]string, 0, len(base)+8)
+	for _, kv := range base {
+		if strings.HasPrefix(kv, "PWNIX_") || strings.HasPrefix(kv, "COMPOSE_PROJECT_NAME=") ||
+			strings.HasPrefix(kv, "FAKE_DOCKER_") || strings.HasPrefix(kv, "PATH=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	path := binDir + string(os.PathListSeparator) + os.Getenv("PATH")
+	env = append(env,
+		"PATH="+path,
+		"FAKE_DOCKER_LOG="+logPath,
+		"COMPOSE_PROJECT_NAME=rt-ops-upgrade-test",
+	)
+	for k, v := range extra {
+		env = append(env, k+"="+v)
+	}
+	return env
+}
+
+func writeUpgradePassphraseFile(t *testing.T, dir, content string, mode os.FileMode) string {
+	t.Helper()
+	path := filepath.Join(dir, "upgrade.pass")
+	require.NoError(t, os.WriteFile(path, []byte(content), mode))
+	require.NoError(t, os.Chmod(path, mode))
+	return path
+}
+
+func runOpsScript(t *testing.T, root, scriptPath string, env []string, stdin string, args ...string) (int, string, string) {
+	t.Helper()
+	cmd := exec.Command(scriptPath, args...)
+	cmd.Dir = root
+	cmd.Env = env
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	} else {
+		cmd.Stdin = strings.NewReader("")
+	}
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			code = ee.ExitCode()
+		} else {
+			t.Fatalf("run %s: %v", scriptPath, err)
+		}
+	}
+	return code, stdout.String(), stderr.String()
+}
+
+func TestUpgradeScriptFakeDockerSequenceAndPassphraseHygiene(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash unavailable")
+	}
+	root := repoRoot(t)
+	binDir, logPath := writeUpgradeFakeDocker(t)
+	passSentinel := "UPGRADE-PASS-SENTINEL-0123456789abcdef"
+	passDir := t.TempDir()
+	passFile := writeUpgradePassphraseFile(t, passDir, passSentinel+"\n", 0o600)
+	env := upgradeScriptEnv(binDir, logPath, nil)
+	code, stdout, stderr := runOpsScript(t, root, filepath.Join(root, "scripts", "pwnix-upgrade.sh"), env, "", "--backup-passphrase-file", passFile, "--confirm")
+	require.Equal(t, 0, code, "stdout=%s\nstderr=%s", stdout, stderr)
+	require.NotContains(t, stdout, passSentinel)
+	require.NotContains(t, stderr, passSentinel)
+	logData, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	logText := string(logData)
+	require.NotContains(t, logText, passSentinel, "passphrase leaked to docker args/env")
+	require.Contains(t, logText, "PROJECT:rt-ops-upgrade-test ARGS: compose -p rt-ops-upgrade-test")
+	require.Contains(t, logText, "-p rt-ops-upgrade-test run --rm --no-deps -T --entrypoint pwnixops rtd preflight --json")
+
+	lines := strings.Split(strings.TrimSpace(logText), "\n")
+	findLine := func(needle string) int {
+		for i, line := range lines {
+			if strings.Contains(line, needle) {
+				return i
+			}
+		}
+		return -1
+	}
+	backupIdx := findLine("--entrypoint rtbackup rtd create")
+	stopIdx := findLine("compose -p rt-ops-upgrade-test stop rtw")
+	migrateIdx := findLine("--entrypoint pwnixops rtd migrate --confirm --require-backup-fresh --json")
+	upIdx := findLine("compose -p rt-ops-upgrade-test up -d --remove-orphans --wait dind rtd rtw")
+	readyIdx := findLine("compose -p rt-ops-upgrade-test exec -T rtd wget -qO- http://127.0.0.1:8787/api/v1/readyz")
+	planIdx := findLine("--entrypoint pwnixops rtd migrate-plan --json")
+	require.NotEqual(t, -1, backupIdx, logText)
+	require.NotEqual(t, -1, stopIdx, logText)
+	require.NotEqual(t, -1, migrateIdx, logText)
+	require.NotEqual(t, -1, upIdx, logText)
+	require.NotEqual(t, -1, readyIdx, logText)
+	require.NotEqual(t, -1, planIdx, logText)
+	require.Less(t, backupIdx, stopIdx, logText)
+	require.Less(t, stopIdx, migrateIdx, logText)
+	require.Less(t, migrateIdx, upIdx, logText)
+	require.Less(t, upIdx, readyIdx, logText)
+	require.Less(t, readyIdx, planIdx, logText)
+	require.Contains(t, logText, "preflight --require-backup-fresh --json")
+	require.Contains(t, stdout, "upgrade complete")
+	require.Contains(t, stdout, "/data/backups/rt-backup-")
+}
+
+func TestUpgradeScriptFailureTriggersRollback(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash unavailable")
+	}
+	root := repoRoot(t)
+	binDir, logPath := writeUpgradeFakeDocker(t)
+	passSentinel := "UPGRADE-FAIL-PASS-SENTINEL-0123456789"
+	passFile := writeUpgradePassphraseFile(t, t.TempDir(), passSentinel+"\n", 0o600)
+	env := upgradeScriptEnv(binDir, logPath, map[string]string{"FAKE_DOCKER_FAIL_MIGRATE": "1"})
+	code, stdout, stderr := runOpsScript(t, root, filepath.Join(root, "scripts", "pwnix-upgrade.sh"), env, "", "--backup-passphrase-file", passFile, "--confirm")
+	require.NotEqual(t, 0, code, "stdout=%s\nstderr=%s", stdout, stderr)
+	require.Contains(t, stderr, "rollback")
+	logData, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	logText := string(logData)
+	require.NotContains(t, logText, passSentinel)
+	require.NotContains(t, stdout+stderr, passSentinel)
+	require.Contains(t, logText, "--entrypoint sha256sum rtd /data/backups/rt-backup-")
+	require.Contains(t, logText, "--entrypoint rtbackup rtd verify /data/backups/rt-backup-")
+	require.Contains(t, logText, "--entrypoint rtbackup rtd restore /data/backups/rt-backup-")
+	require.Contains(t, logText, "compose -p rt-ops-upgrade-test stop rtw rtd")
+	require.Contains(t, logText, "compose -p rt-ops-upgrade-test up -d --remove-orphans --wait dind rtd rtw")
+	require.Equal(t, 1, strings.Count(logText, "--entrypoint rtbackup rtd restore"), logText)
+}
+
+func TestUpgradeAndRollbackScriptValidationAndConfirm(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash unavailable")
+	}
+	root := repoRoot(t)
+	binDir, logPath := writeUpgradeFakeDocker(t)
+	passSentinel := "VALIDATION-PASS-SENTINEL-0123456789"
+	passFile := writeUpgradePassphraseFile(t, t.TempDir(), passSentinel+"\n", 0o600)
+	upgrade := filepath.Join(root, "scripts", "pwnix-upgrade.sh")
+	rollback := filepath.Join(root, "scripts", "pwnix-rollback.sh")
+	env := upgradeScriptEnv(binDir, logPath, nil)
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"help", []string{"--help"}, 0},
+		{"missing_args", nil, 2},
+		{"unknown_arg", []string{"--unknown"}, 2},
+		{"missing_pass_file", []string{"--backup-passphrase-file", filepath.Join(t.TempDir(), "missing.pass"), "--confirm"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code, _, _ := runOpsScript(t, root, upgrade, env, "", tc.args...)
+			require.Equal(t, tc.want, code)
+		})
+	}
+
+	wideFile := writeUpgradePassphraseFile(t, t.TempDir(), "wide-pass-sentinel-0123456789\n", 0o644)
+	code, _, _ := runOpsScript(t, root, upgrade, env, "", "--backup-passphrase-file", wideFile, "--confirm")
+	require.NotEqual(t, 0, code)
+	require.NotEqual(t, 0, func() int {
+		code, _, _ := runOpsScript(t, root, rollback, env, "", "--backup-passphrase-file", wideFile, "--confirm")
+		return code
+	}())
+
+	symlink := filepath.Join(t.TempDir(), "link.pass")
+	require.NoError(t, os.Symlink(passFile, symlink))
+	code, _, _ = runOpsScript(t, root, upgrade, env, "", "--backup-passphrase-file", symlink, "--confirm")
+	require.NotEqual(t, 0, code)
+
+	// Confirm is required: non-interactive run aborts without docker calls.
+	_ = os.Remove(logPath)
+	code, _, stderr := runOpsScript(t, root, upgrade, env, "", "--backup-passphrase-file", passFile)
+	require.NotEqual(t, 0, code)
+	require.Contains(t, stderr, "aborted")
+	_, err := os.Stat(logPath)
+	require.Error(t, err, "upgrade must abort before docker when --confirm is omitted")
+	code, _, stderr = runOpsScript(t, root, rollback, env, "", "--backup-passphrase-file", passFile)
+	require.NotEqual(t, 0, code)
+	require.Contains(t, stderr, "aborted")
+
+	// Rollback help/usage.
+	code, _, _ = runOpsScript(t, root, rollback, env, "", "--help")
+	require.Equal(t, 0, code)
+	code, _, _ = runOpsScript(t, root, rollback, env, "", "--backup-passphrase-file", passFile, "--archive", "/etc/passwd", "--confirm")
+	require.Equal(t, 2, code)
+}
+
+func TestRollbackScriptFakeDockerVerifyRestoreAndHash(t *testing.T) {
+	if _, err := exec.LookPath("bash"); err != nil {
+		t.Skip("bash unavailable")
+	}
+	root := repoRoot(t)
+	binDir, logPath := writeUpgradeFakeDocker(t)
+	passSentinel := "ROLLBACK-PASS-SENTINEL-0123456789"
+	passFile := writeUpgradePassphraseFile(t, t.TempDir(), passSentinel+"\n", 0o600)
+	env := upgradeScriptEnv(binDir, logPath, nil)
+	rollback := filepath.Join(root, "scripts", "pwnix-rollback.sh")
+
+	// Explicit archive path.
+	code, stdout, stderr := runOpsScript(t, root, rollback, env, "", "--backup-passphrase-file", passFile, "--archive", "/data/backups/rt-backup-20261224T110000Z.rtbak", "--confirm")
+	require.Equal(t, 0, code, "stdout=%s\nstderr=%s", stdout, stderr)
+	require.Contains(t, stdout, "backup sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	require.Contains(t, stdout, "rt-backup-20261224T110000Z.rtbak")
+	require.Contains(t, stdout, "restore complete and verified")
+	require.NotContains(t, stdout+stderr, passSentinel)
+	logData, err := os.ReadFile(logPath)
+	require.NoError(t, err)
+	logText := string(logData)
+	require.NotContains(t, logText, passSentinel)
+	require.Contains(t, logText, "--entrypoint sha256sum rtd /data/backups/rt-backup-20261224T110000Z.rtbak")
+	require.Contains(t, logText, "compose -p rt-ops-upgrade-test stop rtw rtd")
+	require.Contains(t, logText, "--entrypoint rtbackup rtd verify /data/backups/rt-backup-20261224T110000Z.rtbak")
+	require.Contains(t, logText, "--entrypoint rtbackup rtd restore /data/backups/rt-backup-20261224T110000Z.rtbak --data-dir /data --force --passphrase-stdin")
+	require.Contains(t, logText, "compose -p rt-ops-upgrade-test up -d --remove-orphans --wait dind rtd rtw")
+	require.Contains(t, logText, "compose -p rt-ops-upgrade-test exec -T rtd wget -qO- http://127.0.0.1:8787/api/v1/readyz")
+	require.Contains(t, logText, "--entrypoint pwnixops rtd preflight --json")
+	require.Contains(t, logText, "--entrypoint pwnixops rtd migrate-plan --json")
+
+	// Default archive selection uses U6 list and picks the latest archive.
+	_ = os.Remove(logPath)
+	code, stdout, stderr = runOpsScript(t, root, rollback, env, "", "--backup-passphrase-file", passFile, "--confirm")
+	require.Equal(t, 0, code, "stdout=%s\nstderr=%s", stdout, stderr)
+	logData, err = os.ReadFile(logPath)
+	require.NoError(t, err)
+	logText = string(logData)
+	require.Contains(t, logText, "--entrypoint sh rtd -c")
+	require.Contains(t, stdout, "rt-backup-20261224T110000Z.rtbak")
+	require.Contains(t, stdout, "backup sha256:")
+}
