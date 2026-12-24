@@ -368,6 +368,8 @@ git commit -m "feat(ops): add upgrade preflight, migration plan and rollback"
 
 ### Task 5: Backup/restore/DR drill automation with WAL, artifacts, vault, blobs and evidence
 
+**Status: DONE — merged `main` `c545cac` (branch `task/ph-t5`: `83ec1d7`, rebased on `origin/main@9c537a5`). Added `internal/ops/drill.go` (`DrillOptions`/`DrillReport`, `BackupDrill`, `DRDrill`) as thin orchestration over the existing U6 `backup` package (`Create`/`Verify`/`Restore`) plus `store`/`artifacts`/`retention`: creates a consistent archive, computes `ArchiveSHA256`, restores to a throwaway dir and verifies schema, event chain (`VerifyEventChain`), per-row artifact content-address hashes, vault/provider+notification decryption, U7 `RTENC1` dataset-blob sample, ATEC `target_evidence` ciphertext decrypt + plaintext/ciphertext SHA, and a retention dry-run (`retention.Service.Plan`); records RPO/RTO from timestamps; `OK` only when every required check passed. Adaptation: artifacts persist absolute paths + `sha256:`-prefixed hashes, so the drill locates restored artifacts by content address under the restore dir and strips the prefix (recorded here). `DRDrill` reuses the verification and discloses that the live container stop/volume-move/start cycle is script-driven. CLI `cmd/pwnixops/drill.go` adds `backup-drill`/`dr-drill` (passphrase from a mode-600 file or stdin, never argv/env; sanitized JSON; exit 0/2/3) wired into `main.go`. Scripts `scripts/ops-backup-drill.sh` + `scripts/ops-dr.sh` (strict mode, datadir mounted RO, passphrase piped on stdin, `dr-drill` gated by `--confirm` + disposable-project guidance). Doc `docs/guides/disaster-recovery.md`. Tests: `internal/ops/drill_test.go` (restore+evidence ciphertext, weak-passphrase reject, missing-passphrase, DR limitation) with a real `evidence.Service.Capture` fixture; `scripts_contract_test.go` `TestDrillScriptsContract`. Gates (Docker, bash gotool, persistent cache): `bash -n scripts/*.sh` + `go build` + `go vet` + `gofmt -l` clean + full Go suite `go test ./internal/... ./cmd/... -count=1 -timeout 30m` all `ok`/no-test, 0 FAIL. Step-4 LIVE dind drill against a running stack is a truthful SKIP (no live stack in this environment); scripts verified by `--help` + `bash -n` + contract test. No migration/ARTEX.**
+
 **Files:**
 - Create: `internal/ops/drill.go`, `internal/ops/drill_test.go`, `cmd/pwnixops/drill.go`; `scripts/ops-backup-drill.sh`, `scripts/ops-dr.sh`; `docs/guides/disaster-recovery.md`; script contract tests.
 - Modify: `cmd/pwnixops/main.go`; wire U6 `internal/backup` APIs (Task 1 records exact names).
@@ -398,7 +400,7 @@ func DRDrill(ctx context.Context, opts DrillOptions) (DrillReport, error)
 - No new archive format; call U6 `Create/Verify/Restore`.
 
 **Steps:**
-- [ ] **Step 1: Failing tests**
+- [x] **Step 1: Failing tests**
 
 ```go
 func TestBackupDrillRestoresEvidenceCiphertext(t *testing.T) {
@@ -411,17 +413,17 @@ func TestBackupDrillRestoresEvidenceCiphertext(t *testing.T) {
 func TestBackupDrillRejectsWrongPassphrase(t *testing.T) { /* expect error, no partial output */ }
 ```
 
-- [ ] **Step 2: Run failing tests**
+- [x] **Step 2: Run failing tests**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops -run 'TestBackupDrill|TestDRDrill' -count=1
 ```
 
-- [ ] **Step 3: Implement drill orchestration and scripts**
+- [x] **Step 3: Implement drill orchestration and scripts**
 
 Use U6 backup APIs; do not reimplement archive parsing. Add a `DrillReport` JSON artifact under the work dir and copy the summary to `.superpowers/validation/` for acceptance. Record actual RPO/RTO from timestamps; if a check cannot run, set `Limitations` with why and do not set `OK`.
 
-- [ ] **Step 4: Verify**
+- [x] **Step 4: Verify**
 
 ```bash
 docker compose run --rm gotool go test ./internal/ops -run 'TestBackupDrill|TestDRDrill' -count=1
@@ -432,7 +434,7 @@ COMPOSE_PROJECT_NAME=rt-ops-dr-test ./scripts/ops-backup-drill.sh --passphrase-f
 COMPOSE_PROJECT_NAME=rt-ops-dr-test ./scripts/ops-dr.sh --passphrase-file "$PWD/.superpowers/test-backup.pass" --confirm
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add internal/ops cmd/pwnixops scripts/ops-backup-drill.sh scripts/ops-dr.sh docs/guides/disaster-recovery.md
