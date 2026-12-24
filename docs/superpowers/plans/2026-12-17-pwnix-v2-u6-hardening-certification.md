@@ -553,6 +553,9 @@ git commit -m "feat(v2-u6): add operator runbooks and hardening documentation"
 
 ### Task 11: Security model/threat model + incident/safety SOP + security test matrix docs
 
+**Status: DONE & reviewer APPROVED (2 rounds) — merged `main` `085f847` (branch `task/u6-t11-security-docs`: `5f141c4`+fix `8631f71` on `b237438`; reviewer `ses_d58f8570cffeQmeZgtv41QUCsB` blockers fixed: backup test-file attribution corrected to actual files/tests, approval authorization claim corrected truthfully — approval API/service checks existence only/no `Authorized`, enforcement at `engine.StartRun`/tool gates; notes rtw-only dind flow, `SanitizeForCapture` redact.go, `DeleteArtifactIfUnreferenced` artifacts.go, datasets/objects reserved path no prod writer, vuln skip reasons `opt_in_env_not_set` vs `scanner_unavailable`, step 9.2 store test zero-match, operator anchor fixed). Created `docs/guides/{security-model,incident-safety-sop,security-test-matrix}.md`, cross-links README/operator-runbook; protected assets/trust boundaries/controls mapped to code, threat table, residual risks incl Tor-only policy+audit gap; SOP authorization/kill-switch/incidents/evidence/rotation/restore/escalation/prohibited actions; test matrix 232 test names verified + 22 soak/chaos names all mapped, paths/links BAD 0, secret grep clean; docs-only.**
+
+
 **Files:**
 - Create: `docs/guides/security-model.md`, `docs/guides/incident-safety-sop.md`, `docs/guides/security-test-matrix.md`.
 - Modify: cross-links in `docs/guides/operator-runbook.md`/`README.md` as needed.
