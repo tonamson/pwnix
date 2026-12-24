@@ -20,7 +20,7 @@ echo "[ci] building toolchain and app images"
 docker compose build gotool gotool-race rtw rtd
 
 echo "[ci] go build / gofmt / vet / test"
-docker compose run --rm gotool sh -c \
+docker compose run --rm -e GOFLAGS=-buildvcs=false gotool sh -c \
   'go build ./... && test -z "$(gofmt -l .)" && go vet ./... && go test ./... -count=1 -timeout 25m'
 
 echo "[ci] race suite"
