@@ -15,6 +15,7 @@ Keep the deferred items deferred unless told otherwise. Never fake pass counts.
 - **Execution order from here:** Production Hardening → M8 → M9 → M10 → M11 (Tor-only egress wiring + re-certification) → OWASP Phase 2 → UI/UX.
 - **Parallelization/model directive:** run 2–3 independent tasks per wave when file scopes are disjoint; serialize Docker lock, migrations, shared hot files, review/merge. OpenCode Go weekly limit reached — subagents use `fpt-ai/DeepSeek-V4.1-Flash-1214#high`.
 - **Migrations:** latest applied on main `00030_v2_notifications_chains.sql`; next free `00031` (always re-check `ls internal/store/migrations`; U6 added none).
+- **Agent handoff prompts:** Claude CLI `docs/superpowers/prompts/claude-cli-handoff-prompt.md`; DeepSeek OpenCode `docs/superpowers/prompts/deepseek-handoff-prompt.md` (dependency-safe wave queue, push main + update goal per task, audit/takeover fallback).
 
 ---
 
