@@ -49,7 +49,10 @@ jobs:
   race:
     name: Race detector suite
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The race suite builds the race toolchain image and runs -race on the
+    # concurrency-prone packages; on a cold cache this exceeds 30m. Match the
+    # Go-gates job budget so a cold run completes instead of being cancelled.
+    timeout-minutes: 45
     env:
       COMPOSE_FILE: compose.yaml:compose.ci-cache.yaml
     steps:

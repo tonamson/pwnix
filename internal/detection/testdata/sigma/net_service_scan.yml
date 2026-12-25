@@ -1,0 +1,17 @@
+title: Network Service Scanning Burst
+id: 22222222-2222-4222-8222-222222222222
+status: stable
+description: Detects a burst of denied connections indicative of service scanning.
+logsource:
+  category: firewall
+  product: network
+detection:
+  selection:
+    action: denied
+    protocol|contains: tcp
+  condition: selection
+level: medium
+tags:
+  - attack.discovery
+  - attack.t1046
+license: DRL-1.1

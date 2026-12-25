@@ -1,0 +1,14 @@
+title: Fictional Technique Rule
+id: 33333333-3333-4333-8333-333333333333
+description: References a technique that is not in the verified map.
+logsource:
+  product: windows
+  category: process_creation
+detection:
+  selection:
+    Image|endswith: \notepad.exe
+  condition: selection
+level: low
+tags:
+  - attack.t9999
+license: DRL-1.1
