@@ -102,6 +102,7 @@ func TestEvaluateV2StepUpClassesAndRiskFallbacks(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"c2_listener", "credential_dump", "persistence", "destructive",
 		"cloud_write", "l2_poisoning", "pivot_tunnel",
+		"exfiltration", "defense_impairment", "impact", "initial_access",
 	}, domain.DefaultStepUpClasses())
 	for _, class := range domain.DefaultStepUpClasses() {
 		d := policy.EvaluateV2(policy.ActionContext{

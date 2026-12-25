@@ -113,6 +113,14 @@ var validApprovalClasses = approvalClassSet{
 	// V5 crypto approval classes (additive).
 	ApprovalClassCryptoDiscovery: true,
 	ApprovalClassCryptoTransfer:  true,
+	// M9 attack coverage approval classes (additive): collection is
+	// per-invocation; exfiltration/defense_impairment/impact/initial_access are
+	// dangerous and always require explicit approval.
+	ApprovalClassCollection:        true,
+	ApprovalClassExfiltration:      true,
+	ApprovalClassDefenseImpairment: true,
+	ApprovalClassImpact:            true,
+	ApprovalClassInitialAccess:     true,
 }
 
 // dangerousApprovalClasses always require explicit per-invocation approval
@@ -140,6 +148,12 @@ var dangerousApprovalClasses = approvalClassSet{
 	"evidence_purge":   true,
 	// V5 crypto transfer always requires explicit step-up approval.
 	ApprovalClassCryptoTransfer: true,
+	// M9 dangerous approval classes (collection is intentionally excluded:
+	// per-invocation approval only when declared by the tool).
+	ApprovalClassExfiltration:      true,
+	ApprovalClassDefenseImpairment: true,
+	ApprovalClassImpact:            true,
+	ApprovalClassInitialAccess:     true,
 }
 
 // ValidApprovalClass reports whether name is one of the allowlisted manifest
@@ -337,8 +351,11 @@ func evaluateRiskBased(p domain.EngagementPolicy, tool ToolMeta, risk string) De
 		case ClassAPT:
 			return Decision{Kind: DecisionRequireApproval, Reason: "apt tools require approval"}
 		case ClassCloud, ClassCloudOSINT, ClassPhase3, ClassWindowsNative, ClassIntrusive,
-			ClassCryptoTransfer:
+			ClassCryptoTransfer, ClassExfiltration, ClassDefenseImpairment,
+			ClassImpact, ClassInitialAccess:
 			return Decision{Kind: DecisionRequireApproval, Reason: fmt.Sprintf("%s tools require approval under risk_based policy", tool.Class)}
+		case ClassCollection:
+			return Decision{Kind: DecisionAllow, Reason: "low-risk collection tool allowed under risk_based policy"}
 		default:
 			return Decision{Kind: DecisionDeny, Reason: fmt.Sprintf("tool class %q is not permitted under risk_based policy", tool.Class)}
 		}

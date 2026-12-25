@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"pwnix/internal/domain"
 )
@@ -182,8 +183,17 @@ func marshalStringList(v []string) (string, error) {
 	return string(b), nil
 }
 
+const engagementAssignedTargetsSettingPrefix = "engagement_policy.assigned_targets_json:"
+
+func engagementAssignedTargetsSettingKey(engagementID string) string {
+	return engagementAssignedTargetsSettingPrefix + engagementID
+}
+
 func (s *Store) UpsertEngagementPolicy(ctx context.Context, p domain.EngagementPolicy) error {
 	if err := domain.ValidateLabProfiles(p.LabProfiles); err != nil {
+		return err
+	}
+	if err := p.ValidateAssignedTargets(); err != nil {
 		return err
 	}
 	passive, err := marshalStringList(p.PassiveSourcesEnabled)
@@ -235,7 +245,17 @@ func (s *Store) UpsertEngagementPolicy(ctx context.Context, p domain.EngagementP
 		p.L3DNSQueriesPerMinute, p.L3DNSBurst,
 		boolInt(p.CloudEnabled), boolInt(p.Phase3Enabled), labProfilesJSON,
 		p.CampaignRulesJSON, p.CapsJSON, p.StepUpClassesJSON, p.AllowedCapabilitiesJSON)
-	return err
+	if err != nil {
+		return err
+	}
+	key := engagementAssignedTargetsSettingKey(p.EngagementID)
+	if strings.TrimSpace(p.AssignedTargetsJSON) == "" {
+		if derr := s.DeleteSetting(ctx, key); derr != nil && !errors.Is(derr, ErrNotFound) {
+			return derr
+		}
+		return nil
+	}
+	return s.PutSetting(ctx, key, p.AssignedTargetsJSON, p.UpdatedAt)
 }
 
 func (s *Store) GetEngagementPolicy(ctx context.Context, engagementID string) (*domain.EngagementPolicy, error) {
@@ -262,6 +282,11 @@ func (s *Store) GetEngagementPolicy(ctx context.Context, engagementID string) (*
 	p.L3GatewayEnabled = gateway != 0
 	p.CloudEnabled = cloudEnabled != 0
 	p.Phase3Enabled = phase3Enabled != 0
+	if raw, aerr := s.GetSetting(ctx, engagementAssignedTargetsSettingKey(engagementID)); aerr == nil {
+		p.AssignedTargetsJSON = raw
+	} else if !errors.Is(aerr, ErrNotFound) {
+		return nil, aerr
+	}
 	profiles, err := domain.LabProfilesFromJSON([]byte(labProfilesJSON))
 	if err != nil {
 		return nil, err
