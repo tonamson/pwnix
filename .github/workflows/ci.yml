@@ -3,6 +3,9 @@ name: CI
 on:
   push:
   pull_request:
+  schedule:
+    # Nightly full race run on the default branch (07:00 UTC).
+    - cron: "0 7 * * *"
 
 permissions:
   contents: read
@@ -47,24 +50,38 @@ jobs:
         run: sudo chown -R "$(id -u):$(id -g)" /tmp/pwnix-ci-cache/go || true
 
   race:
-    name: Race detector suite
+    name: Race detector suite (${{ matrix.shard.name }})
+    # Race is heavy, so it does NOT gate pull requests — PR gating is the fast
+    # go / web / images jobs (~5-6m). Race runs on pushes to the default branch
+    # and on the nightly schedule, sharded across package groups so each shard
+    # stays short and never approaches the timeout. The shards together cover
+    # exactly the same packages as scripts/race-tests.sh's default set.
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    # The race suite builds the race toolchain image and runs -race on the
-    # concurrency-prone packages; on a cold cache this exceeds 30m. Match the
-    # Go-gates job budget so a cold run completes instead of being cancelled.
-    timeout-minutes: 45
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - name: a
+            packages: "./internal/cryptoproof/... ./internal/queue ./internal/approval"
+          - name: b
+            packages: "./internal/sandbox ./internal/verify ./internal/scope"
+          - name: c
+            packages: "./internal/recon ./internal/rtnet ./internal/intel"
     env:
       COMPOSE_FILE: compose.yaml:compose.ci-cache.yaml
+      RACE_PACKAGES: ${{ matrix.shard.packages }}
     steps:
       - uses: actions/checkout@v4
       - name: Restore race Go cache
         uses: actions/cache@v4
         with:
           path: /tmp/pwnix-ci-cache/go-race
-          key: ci-race-${{ hashFiles('go.sum') }}-${{ github.run_id }}
+          key: ci-race-${{ matrix.shard.name }}-${{ hashFiles('go.sum') }}-${{ github.run_id }}
           restore-keys: |
-            ci-race-${{ hashFiles('go.sum') }}-
-            ci-race-
+            ci-race-${{ matrix.shard.name }}-${{ hashFiles('go.sum') }}-
+            ci-race-${{ matrix.shard.name }}-
       - name: Prepare cache dir
         run: mkdir -p /tmp/pwnix-ci-cache/go-race
       - name: Race suite
