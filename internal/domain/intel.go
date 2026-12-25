@@ -15,13 +15,35 @@ const (
 	IntelProviderSearchTavily IntelProviderKind = "search:tavily"
 	IntelProviderSearchSerper IntelProviderKind = "search:serper"
 	IntelProviderSearchSearx  IntelProviderKind = "search:searxng"
+
+	// M8 OSINT passive recon providers (no migration; intel_providers.kind is
+	// free-form TEXT and these kinds share the existing encrypted key/cache/
+	// quota tables).
+	IntelProviderCRTSh          IntelProviderKind = "crtsh"
+	IntelProviderURLScan        IntelProviderKind = "urlscan"
+	IntelProviderShodan         IntelProviderKind = "shodan"
+	IntelProviderCensys         IntelProviderKind = "censys"
+	IntelProviderSecurityTrails IntelProviderKind = "securitytrails"
 )
+
+// IsOSINTProviderKind reports whether kind is one of the M8 OSINT passive
+// recon provider kinds.
+func (k IntelProviderKind) IsOSINT() bool {
+	switch k {
+	case IntelProviderCRTSh, IntelProviderURLScan, IntelProviderShodan,
+		IntelProviderCensys, IntelProviderSecurityTrails:
+		return true
+	}
+	return false
+}
 
 func (k IntelProviderKind) Valid() bool {
 	switch k {
 	case IntelProviderNVD, IntelProviderOSV, IntelProviderGitHub, IntelProviderKEV,
 		IntelProviderEPSS, IntelProviderExploitDB, IntelProviderSearchBrave,
-		IntelProviderSearchTavily, IntelProviderSearchSerper, IntelProviderSearchSearx:
+		IntelProviderSearchTavily, IntelProviderSearchSerper, IntelProviderSearchSearx,
+		IntelProviderCRTSh, IntelProviderURLScan, IntelProviderShodan,
+		IntelProviderCensys, IntelProviderSecurityTrails:
 		return true
 	}
 	return false

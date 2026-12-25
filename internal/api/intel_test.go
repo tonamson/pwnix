@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -586,4 +587,113 @@ func TestIntelSettingsUpdateFallbackDefaults(t *testing.T) {
 	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/settings/cve-research", token, nil)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 	require.Equal(t, []any{"osv"}, decodeObject(t, data)["enabled_sources"])
+}
+
+func TestIntelProvidersOSINTKindsEncryptedAndTested(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		kind    domain.IntelProviderKind
+		baseURL string
+		key     string
+	}{
+		{"crtsh", "https://crt.sh", ""},
+		{"urlscan", "https://urlscan.io", "urlscan-secret-key-1"},
+		{"shodan", "https://api.shodan.io", "shodan-secret-key-2"},
+		{"censys", "https://search.censys.io", "censys-id:censys-secret-3"},
+		{"securitytrails", "https://api.securitytrails.com", "st-secret-key-4"},
+	}
+	for _, tc := range cases {
+		t.Run(string(tc.kind), func(t *testing.T) {
+			tester := &fakeIntelConnectionTester{}
+			ts, st, sealer, token := newIntelEnv(t, nil, tester)
+			body := map[string]any{
+				"kind":     string(tc.kind),
+				"name":     "OSINT " + string(tc.kind),
+				"base_url": tc.baseURL,
+				"enabled":  true,
+			}
+			if tc.key != "" {
+				body["api_key"] = tc.key
+			}
+			resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/settings/cve-research/providers", token, body)
+			require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+			if tc.key != "" {
+				require.NotContains(t, string(data), tc.key)
+			}
+			require.NotContains(t, string(data), "encrypted")
+			created := decodeObject(t, data)
+			require.Equal(t, string(tc.kind), created["kind"])
+			require.Equal(t, tc.baseURL, created["base_url"])
+			if tc.key != "" {
+				require.Equal(t, true, created["api_key_set"])
+				require.Equal(t, "****", created["api_key_masked"])
+			} else {
+				require.Equal(t, false, created["api_key_set"])
+				require.Equal(t, "", created["api_key_masked"])
+			}
+			providerID := created["id"].(string)
+
+			stored, err := st.GetIntelProvider(ctx, providerID)
+			require.NoError(t, err)
+			if tc.key != "" {
+				require.NotEmpty(t, stored.APIKeyEncrypted)
+				require.NotContains(t, string(stored.APIKeyEncrypted), tc.key)
+				plain, err := sealer.Open(stored.APIKeyEncrypted)
+				require.NoError(t, err)
+				require.Equal(t, tc.key, string(plain))
+			}
+
+			// List and settings include the OSINT kind, masked only.
+			resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/settings/cve-research/providers", token, nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+			if tc.key != "" {
+				require.NotContains(t, string(data), tc.key)
+			}
+			var list struct {
+				Data []map[string]any `json:"data"`
+			}
+			require.NoError(t, json.Unmarshal(data, &list))
+			require.Len(t, list.Data, 1)
+			require.Equal(t, string(tc.kind), list.Data[0]["kind"])
+
+			// Update via PUT keeps the kind and preserves masked key.
+			resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/settings/cve-research/providers/"+providerID, token, map[string]any{
+				"name": "Renamed " + string(tc.kind),
+			})
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+			updated := decodeObject(t, data)
+			require.Equal(t, "Renamed "+string(tc.kind), updated["name"])
+			require.Equal(t, string(tc.kind), updated["kind"])
+
+			// Test connection endpoint decrypts key for the tester and never
+			// records the key in audit.
+			resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/settings/cve-research/providers/"+providerID+"/test", token, nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+			tester.mu.Lock()
+			gotKind := tester.gotProvider.Kind
+			gotKey := tester.gotKey
+			tester.mu.Unlock()
+			require.Equal(t, tc.kind, gotKind)
+			require.Equal(t, tc.key, gotKey)
+			if tc.key != "" {
+				require.NotContains(t, string(data), tc.key)
+			}
+			events := allEvents(t, st)
+			for _, ev := range events {
+				if tc.key != "" && strings.Contains(ev.PayloadJSON, tc.key) {
+					t.Fatalf("audit event %s leaked provider key", ev.Kind)
+				}
+			}
+			// Delete works for OSINT kinds.
+			resp, _ = doJSON(t, http.MethodDelete, ts.URL+"/api/v1/settings/cve-research/providers/"+providerID, token, nil)
+			require.Equal(t, http.StatusNoContent, resp.StatusCode)
+		})
+	}
+
+	// Invalid kind remains rejected.
+	ts, _, _, token := newIntelEnv(t, nil, nil)
+	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/settings/cve-research/providers", token, map[string]any{
+		"kind": "not-a-kind", "name": "bad",
+	})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
 }

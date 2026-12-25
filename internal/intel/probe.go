@@ -86,6 +86,9 @@ func ProbeProvider(ctx context.Context, client *Client, p domain.IntelProvider, 
 		_, err = src.FetchEPSSBatch(probeCtx, []string{"CVE-2021-44228"})
 	case domain.IntelProviderExploitDB:
 		_, err = src.SearchExploitDB(probeCtx, ExploitDBQuery{CVEID: "CVE-2021-44228", Limit: 1})
+	case domain.IntelProviderCRTSh, domain.IntelProviderURLScan, domain.IntelProviderShodan,
+		domain.IntelProviderCensys, domain.IntelProviderSecurityTrails:
+		err = probeOSINT(probeCtx, client, p, apiKey)
 	default:
 		if isSearchProviderKind(p.Kind) {
 			prov := p

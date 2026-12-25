@@ -1870,3 +1870,36 @@ func TestServiceCacheKeyKeywordCaseNormalized(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, env.adapter.count("SearchNVD"), "keyword case differences share cache entry")
 }
+
+func TestIntelCacheHitFlags(t *testing.T) {
+	env := newTestEnv(t)
+	ctx := context.Background()
+	loaderCalls := 0
+	loader := func(context.Context) (map[string]string, error) {
+		loaderCalls++
+		return map[string]string{"value": "fresh"}, nil
+	}
+	// First call misses the cache and runs the loader.
+	v, stale, cached, err := cachedJSONWithFlags(env.svc, ctx, "osint:crtsh", "key-1", time.Hour, loader)
+	require.NoError(t, err)
+	require.Equal(t, "fresh", v["value"])
+	require.False(t, stale)
+	require.False(t, cached)
+	require.Equal(t, 1, loaderCalls)
+
+	// Second call is a fresh cache hit with no loader invocation.
+	v, stale, cached, err = cachedJSONWithFlags(env.svc, ctx, "osint:crtsh", "key-1", time.Hour, loader)
+	require.NoError(t, err)
+	require.Equal(t, "fresh", v["value"])
+	require.False(t, stale)
+	require.True(t, cached)
+	require.Equal(t, 1, loaderCalls)
+
+	// Existing cachedJSON callers keep the same (value, stale, error) shape.
+	env.clock.Advance(2 * time.Hour)
+	_, stale, err = cachedJSON(env.svc, ctx, "osint:crtsh", "key-1", time.Hour, func(context.Context) (map[string]string, error) {
+		return nil, errors.New("upstream down")
+	})
+	require.NoError(t, err)
+	require.True(t, stale)
+}
