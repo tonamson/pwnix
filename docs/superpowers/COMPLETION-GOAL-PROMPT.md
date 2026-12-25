@@ -8,10 +8,10 @@ Keep the deferred items deferred unless told otherwise. Never fake pass counts.
 
 ## CURRENT STATUS (updated 2026-12-25 UTC)
 
-- **Baseline: 219 / 299 done — 80 remaining.** Combined scope with addenda A1–A8 + H1–H10: **317 total / 237 done / 80 remaining**.
+- **Baseline: 220 / 299 done — 79 remaining.** Combined scope with addenda A1–A8 + H1–H10: **317 total / 238 done / 79 remaining**.
 - **Completed phases:** M6 13/13, M7 12/12, V2 U1 16/16, U7 9/9, U2 15/15, D1b 12/12, V3 13/13, V4 16/16, V5 14/14, U3 13/13, U4 11/11, U5 13/13, U8 9/9, H1–H10 10/10, A1–A8 8/8, and **U6 Hardening/Certification 12/12 COMPLETE** (main `ce3994a`; evidence `docs/superpowers/reports/2026-12-24-pwnix-v2-u6-certification.md`; checklist `docs/guides/certification.md`).
 - **U6 sign-off limit / residual blocker:** mandatory Tor-only Internet target egress is **not implemented** (audit `docs/superpowers/reports/2026-12-24-pwnix-tor-egress-audit.md`); U6 sign-off is limited to private/internal lab and fixture use until M11 remediation + re-certification. No production/Internet-target Tor compliance claim.
-- **Remaining baseline (80):** Production Hardening 0 — COMPLETE (PH 14/14), M8 9 (T1–T4, T11 DONE; T5–T10,T12–T14 remaining), M9 15, M10 17, M11 14 (includes implementing fail-closed Tor-only egress per policy/audit), OWASP Phase 2 12, UI/UX 13.
+- **Remaining baseline (79):** Production Hardening 0 — COMPLETE (PH 14/14), M8 8 (T1–T4, T6, T11 DONE; T5–T10,T12–T14 remaining), M9 15, M10 17, M11 14 (includes implementing fail-closed Tor-only egress per policy/audit), OWASP Phase 2 12, UI/UX 13.
 - **Execution order from here:** Production Hardening → M8 → M9 → M10 → M11 (Tor-only egress wiring + re-certification) → OWASP Phase 2 → UI/UX.
 - **Parallelization/model directive:** run 2–3 independent tasks per wave when file scopes are disjoint; serialize Docker lock, migrations, shared hot files, review/merge. OpenCode Go weekly limit reached — subagents use `fpt-ai/DeepSeek-V4.1-Flash-1214#high`.
 - **Migrations:** latest applied on main `00030_v2_notifications_chains.sql`; next free `00031` (always re-check `ls internal/store/migrations`; U6 added none).
@@ -20,7 +20,7 @@ Keep the deferred items deferred unless told otherwise. Never fake pass counts.
   - Claude M8 tasks: T5 planner/worker spec sync, T8 OSINT settings UI, T10 race harness runner, T13 recon docs. M8 T11 Docker CI already DONE by Claude.
   - DeepSeek M8 tasks: T1 recon foundation/contract gate, T2 pinned recon images/templates, T3/T4 web recon tool manifests/builders/parsers/scope, T6 OSINT providers, T7 osint_lookup tool, T9 integration/security/e2e/guarded lab smoke, T12 recon eval harness, T14 final acceptance/eval/closeout.
   - M9 T14 + M10 T17 docs, OWASP T10–T12 UI/report/cleanup, UI/UX T1–T13 are Claude; all M9/M10 offensive tasks, M11 T1–T14 and OWASP T1–T9 are DeepSeek.
-- **HANDOFF STATE (2026-12-25, DeepSeek W4 in progress):** `last_owner=DEEPSEEK`; audit: PH 14/14 verified on origin/main, M8 T11 verified, no `CLAUDE_BLOCKED`/`PUSH_PENDING`/stale Claude claims → `TAKEOVER_LIST=empty`; `DEEPSEEK_PROGRESS=W4: T1,T2,T3,T4 done`; `WAVE_W4_DONE=T1,T2,T3,T4`; M8 T1 DONE (`b24c64f`), T2 DONE (`b7a5eb0`), T3 DONE (`192c6cb`), T4 DONE (`10078ae` merge; `3f3c715`; ffuf/nuclei/sqlmap/dns_axfr/pcap_analyze manifests/builders/parsers/fixtures, SQLMap forbidden-flag matrix, dns_axfr gateway reuse, pcap offline artifact staging); `next_owner=DEEPSEEK`; `NEXT_WAVE=W4 (remaining T6,T7)`; `next_tasks=M8 T6,T7 (OSINT providers + osint_lookup — DeepSeek only)`; `CLAUDE_REMAINING_PROGRESS=0/22`; `claude_blocked=none`; `baseline=219/299 (80 remaining)`.
+- **HANDOFF STATE (2026-12-25, DeepSeek W4 in progress):** `last_owner=DEEPSEEK`; audit: PH 14/14 verified on origin/main, M8 T11 verified, no `CLAUDE_BLOCKED`/`PUSH_PENDING`/stale Claude claims → `TAKEOVER_LIST=empty`; `DEEPSEEK_PROGRESS=W4: T1,T2,T3,T4,T6 done`; `WAVE_W4_DONE=T1,T2,T3,T4,T6`; M8 T1 DONE (`b24c64f`), T2 DONE (`b7a5eb0`), T3 DONE (`192c6cb`), T4 DONE (`10078ae`), T6 DONE (`4ca31bd` merge; five OSINT provider kinds + lookup/cache/quota/stale/redaction/probe + API tests, no migration); `next_owner=DEEPSEEK`; `NEXT_WAVE=W4 (remaining T7)`; `next_tasks=M8 T7 (osint_lookup internal tool — DeepSeek only)`; `CLAUDE_REMAINING_PROGRESS=0/22`; `claude_blocked=none`; `baseline=220/299 (79 remaining)`.
 
 ---
 
