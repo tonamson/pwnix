@@ -185,7 +185,7 @@ The Planner prompt's available-tool list and node validation are driven from the
   Docker-only smoke against the private lab (Juice Shop at `172.31.240.10:3000`);
   unset env prints an explicit SKIP and exits 0 — wired by M8 Task 9. No external
   hosts, bounded requests.
-- Acceptance report: `docs/superpowers/reports/*-pwnix-m8-recon-acceptance.md`
+- Acceptance report: `docs/superpowers/reports/2026-12-25-pwnix-m8-recon-acceptance.md`
   (M8 Task 14). Truthful skips only — a skipped/unsupported check is reported as
   SKIP, never as PASS.
 
