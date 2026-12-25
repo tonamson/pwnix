@@ -22,6 +22,7 @@ import (
 	"pwnix/internal/inteltools"
 	"pwnix/internal/kbtools"
 	"pwnix/internal/oast"
+	"pwnix/internal/osinttools"
 	"pwnix/internal/policy"
 	"pwnix/internal/providers"
 	"pwnix/internal/researchtools"
@@ -588,6 +589,7 @@ func registerSupervisorInternalTools() {
 			PolicyMeta: func(json.RawMessage) (policy.ToolMeta, error) {
 				return policy.ToolMeta{
 					Name:          agents.ToolRunPlaybook,
+					Pack:          policy.PackAPTInternal,
 					Class:         policy.ClassInternal,
 					ApprovalClass: "recon",
 					Risk:          "low",
@@ -639,6 +641,7 @@ type internalToolExecutorSet struct {
 	attack        attackkb.Executor
 	payloadLookup *datatools.Service
 	oast          *oast.Service
+	osint         *osinttools.Service
 	research      researchtools.Executor
 }
 
@@ -670,6 +673,7 @@ func withInternalToolExecutors(ctx context.Context, e *Engine) context.Context {
 		attack:        e.AttackKB,
 		payloadLookup: e.PayloadLookup,
 		oast:          e.OAST,
+		osint:         e.OSINT,
 		research:      e.ResearchTools,
 	})
 }
@@ -946,6 +950,7 @@ func registerResearchInternalTools() {
 }
 
 func init() {
-	registerBuiltinInternalTools()
-	registerResearchInternalTools()
+	if err := EnsureInternalToolsRegistered(); err != nil {
+		panic(err.Error())
+	}
 }

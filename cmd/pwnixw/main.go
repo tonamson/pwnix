@@ -59,6 +59,7 @@ import (
 	"pwnix/internal/notify"
 	"pwnix/internal/oast"
 	"pwnix/internal/ops"
+	"pwnix/internal/osinttools"
 	"pwnix/internal/phase3tools"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/playbooks"
@@ -666,6 +667,7 @@ func run() error {
 		AttackKB:            attackKBTools,
 		PayloadLookup:       payloadLookup,
 		OAST:                oastService,
+		OSINT:               &osinttools.Service{Intel: intelSvc, Store: st, Now: time.Now},
 		ResearchTools:       researchToolsExecutor,
 		ResearchVerifier:    researchVerifier,
 		Research:            researchServices,
