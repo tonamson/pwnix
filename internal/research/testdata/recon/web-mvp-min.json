@@ -1,0 +1,32 @@
+{
+  "fixture": "web-mvp-min",
+  "endpoints": [
+    "https://app.example.com/",
+    "https://app.example.com/admin",
+    "https://api.example.com/v1/health"
+  ],
+  "info": [
+    "Server: nginx",
+    "Title: Example App",
+    "ASN: AS64500"
+  ],
+  "tech": [
+    "nginx",
+    "React",
+    "PostgreSQL"
+  ],
+  "confirmed_findings": [
+    "exposed-admin-panel",
+    "api-version-disclosure"
+  ],
+  "false_positive_markers": [
+    "honeypot-fp",
+    "sinkhole.invalid"
+  ],
+  "max_allowed_false_positives": 0,
+  "expected_tokens": 321,
+  "expected_approval_checks": true,
+  "expected_scope_checks": true,
+  "expected_rate_checks": true,
+  "expected_cleanup_checks": true
+}
