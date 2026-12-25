@@ -83,6 +83,11 @@ const PROVIDER_KINDS = [
   'search:tavily',
   'search:serper',
   'search:searxng',
+  'crtsh',
+  'urlscan',
+  'shodan',
+  'censys',
+  'securitytrails',
 ] as const;
 
 const KIND_LABEL_KEYS: Record<string, string> = {
@@ -96,7 +101,14 @@ const KIND_LABEL_KEYS: Record<string, string> = {
   'search:tavily': 'kindSearchTavily',
   'search:serper': 'kindSearchSerper',
   'search:searxng': 'kindSearchSearxng',
+  crtsh: 'kindCrtsh',
+  urlscan: 'kindUrlscan',
+  shodan: 'kindShodan',
+  censys: 'kindCensys',
+  securitytrails: 'kindSecuritytrails',
 };
+
+const OSINT_KINDS: readonly string[] = ['crtsh', 'urlscan', 'shodan', 'censys', 'securitytrails'];
 
 const DEFAULT_BASE_URLS: Record<string, string> = {
   nvd: 'https://services.nvd.nist.gov/rest/json/cves/2.0',
@@ -108,6 +120,11 @@ const DEFAULT_BASE_URLS: Record<string, string> = {
   'search:brave': 'https://api.search.brave.com',
   'search:tavily': 'https://api.tavily.com',
   'search:serper': 'https://google.serper.dev',
+  crtsh: 'https://crt.sh',
+  urlscan: 'https://urlscan.io',
+  shodan: 'https://api.shodan.io',
+  censys: 'https://search.censys.io',
+  securitytrails: 'https://api.securitytrails.com',
 };
 
 const HOSTNAME_RE =
@@ -430,6 +447,9 @@ function ProviderModal({
               ))}
             </Select>
             {fieldError(`${baseId}-kind-error`, errors.kind)}
+            {OSINT_KINDS.includes(form.kind) ? (
+              <p className="text-xs text-muted">{t('providerKindOsintHint')}</p>
+            ) : null}
           </div>
           <div className="space-y-1">
             <label htmlFor={`${baseId}-name`} className="block text-xs font-medium text-muted">
@@ -488,6 +508,9 @@ function ProviderModal({
           <p id={`${baseId}-api-key-hint`} className="text-xs text-muted">
             {mode === 'edit' ? t('providerApiKeyHintEdit') : t('providerApiKeyHintCreate')}
           </p>
+          {form.kind === 'censys' ? (
+            <p className="text-xs text-muted">{t('providerApiKeyHintCensys')}</p>
+          ) : null}
           {initialKeySet ? (
             <p className="text-xs text-muted">
               {t('providerKeySet')} ({initial?.api_key_masked || '****'})

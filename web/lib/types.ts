@@ -937,7 +937,12 @@ export type IntelProviderKind =
   | 'search:brave'
   | 'search:tavily'
   | 'search:serper'
-  | 'search:searxng';
+  | 'search:searxng'
+  | 'crtsh'
+  | 'urlscan'
+  | 'shodan'
+  | 'censys'
+  | 'securitytrails';
 
 export type IntelProvider = {
   id: string;
