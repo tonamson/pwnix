@@ -1,0 +1,70 @@
+{
+  "name": "dns_axfr",
+  "description": "DNS zone transfer attempt with pinned bind-tools dig 9.20.30 against one validated in-scope domain and nameserver IP literal through the per-segment L3 gateway (TCP port 53, explicit scope port 53 rules required). Fixed argv only; bounded parsed RR records.",
+  "pack": "recon-ext",
+  "class": "active",
+  "image": "pwnix-tools-web:local",
+  "binary": "/usr/bin/dig",
+  "argv_prefix": [
+    "/usr/bin/dig"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "domain": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 253,
+        "pattern": "^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"
+      },
+      "nameserver": {
+        "type": "string",
+        "minLength": 2,
+        "maxLength": 45,
+        "pattern": "^[0-9A-Fa-f:.]+$"
+      },
+      "ports": {
+        "type": "string",
+        "enum": [
+          "53"
+        ],
+        "default": "53"
+      }
+    },
+    "required": [
+      "domain",
+      "nameserver"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "gateway",
+  "gateway_protocols": [
+    "tcp"
+  ],
+  "output_parser": "dig-axfr",
+  "allowed_roles": [
+    "recon",
+    "analyst",
+    "exploit"
+  ],
+  "timeout_max_s": 30,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1",
+  "license": "MPL-2.0",
+  "license_note": "bind-tools dig MPL-2.0; internal build only, not redistributed",
+  "approval_class": "scan",
+  "action_classes": {
+    "_default": "scan"
+  },
+  "sandbox_limits": {
+    "memory_bytes": 134217728,
+    "nano_cpus": 0.25,
+    "pids_limit": 64
+  },
+  "attack_technique_ids": [
+    "T1590.001",
+    "T1590.002"
+  ]
+}

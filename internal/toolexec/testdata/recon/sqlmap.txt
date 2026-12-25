@@ -1,0 +1,6 @@
+[00:00:00] [INFO] testing connection to the target URL
+[00:00:01] [INFO] testing if the target URL content is stable
+[00:00:02] [INFO] GET parameter 'id' is 'AND boolean-based blind - WHERE or HAVING clause' injectable
+[00:00:03] [INFO] POST parameter 'user' is vulnerable
+[00:00:04] [WARNING] parameter 'q' does not seem to be injectable
+[00:00:05] [INFO] the back-end DBMS is MySQL

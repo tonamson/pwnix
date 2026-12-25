@@ -1,0 +1,89 @@
+[
+  {
+    "_index": "packets-1",
+    "_source": {
+      "layers": {
+        "frame": {
+          "frame.protocols": "eth:ethertype:ip:udp:dns"
+        },
+        "ip": {
+          "ip.src": "10.0.0.5",
+          "ip.dst": "10.0.0.2"
+        },
+        "udp": {
+          "udp.srcport": "53123",
+          "udp.dstport": "53"
+        },
+        "dns": {
+          "dns.qry.name": "example.com"
+        }
+      }
+    }
+  },
+  {
+    "_index": "packets-2",
+    "_source": {
+      "layers": {
+        "frame": {
+          "frame.protocols": "eth:ethertype:ip:udp:dns"
+        },
+        "ip": {
+          "ip.src": "10.0.0.2",
+          "ip.dst": "10.0.0.5"
+        },
+        "udp": {
+          "udp.srcport": "53",
+          "udp.dstport": "53123"
+        },
+        "dns": {
+          "dns.qry.name": "example.com",
+          "dns.resp.name": "example.com"
+        }
+      }
+    }
+  },
+  {
+    "_index": "packets-3",
+    "_source": {
+      "layers": {
+        "frame": {
+          "frame.protocols": "eth:ethertype:ip:tcp:tls"
+        },
+        "ip": {
+          "ip.src": "10.0.0.5",
+          "ip.dst": "203.0.113.10"
+        },
+        "tcp": {
+          "tcp.srcport": "40000",
+          "tcp.dstport": "443"
+        },
+        "tls": {
+          "tls.handshake.extensions_server_name": "app.example.com"
+        }
+      }
+    }
+  },
+  {
+    "_index": "packets-4",
+    "_source": {
+      "layers": {
+        "frame": {
+          "frame.protocols": "eth:ethertype:ip:tcp:http"
+        },
+        "ip": {
+          "ip.src": "10.0.0.5",
+          "ip.dst": "203.0.113.10"
+        },
+        "tcp": {
+          "tcp.srcport": "40001",
+          "tcp.dstport": "80"
+        },
+        "http": {
+          "http.host": "app.example.com",
+          "http.request.method": "GET",
+          "http.request.uri": "/login"
+        }
+      }
+    }
+  }
+]

@@ -1,0 +1,95 @@
+{
+  "name": "ffuf",
+  "description": "Content discovery with pinned ffuf 2.3.0 against a validated in-scope URL template containing FUZZ. Uses a curated wordlist from the read-only data image (/work/data/<id>), clamped rate/threads/delay (rate 1, t 1, p 1), fixed argv and JSON output collected from /work/out/ffuf.json; bounded hits only.",
+  "pack": "web-mvp",
+  "class": "active",
+  "image": "pwnix-tools-web:local",
+  "binary": "/usr/local/bin/ffuf",
+  "argv_prefix": [
+    "/usr/local/bin/ffuf"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "url_template": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2048,
+        "pattern": "^(https?://)?[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~!$&'()*+,;=:@%/?#{}-]*)?$"
+      },
+      "wordlist_id": {
+        "type": "string",
+        "enum": [
+          "dir-small",
+          "dir-medium"
+        ]
+      },
+      "method": {
+        "type": "string",
+        "enum": [
+          "GET",
+          "POST"
+        ],
+        "default": "GET"
+      },
+      "match_codes": {
+        "type": "array",
+        "maxItems": 8,
+        "uniqueItems": true,
+        "items": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 599
+        },
+        "default": [
+          200,
+          204,
+          301,
+          302,
+          307,
+          401,
+          403
+        ]
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 180,
+        "default": 10
+      }
+    },
+    "required": [
+      "url_template",
+      "wordlist_id"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "proxy",
+  "output_parser": "ffuf-json",
+  "data_inputs": [
+    "wordlist_id"
+  ],
+  "allowed_roles": [
+    "exploit",
+    "verifier"
+  ],
+  "timeout_max_s": 180,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1",
+  "license": "MIT",
+  "license_note": "ffuf MIT; internal build only, not redistributed",
+  "approval_class": "web_scan",
+  "action_classes": {
+    "_default": "web_scan"
+  },
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "attack_technique_ids": [
+    "T1595.003"
+  ]
+}

@@ -24,6 +24,8 @@ func reconStagedInputs(manifest toolcatalog.Manifest, argsObj map[string]any) (m
 		field, maxN = "targets", 50
 	case "katana":
 		field, maxN = "urls", 10
+	case "nuclei":
+		field, maxN = "targets", 25
 	default:
 		return nil, nil
 	}
