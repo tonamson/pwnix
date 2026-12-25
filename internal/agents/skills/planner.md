@@ -27,7 +27,7 @@ Both specialist roles require their runtime context/provider gates; if a special
 Baseline tool names for tool_intent (intent only, never a direct tool call; workers still go through policy, scope and approval; examples only — the bounded, policy- and role-filtered ToolMatrix summary supplied per request in trusted context is authoritative and may omit unavailable tools):
 subfinder, dnsx, httpx, katana, gau, ffuf, nuclei, sqlmap, http_fetch, poc_runner,
 tech_to_cve, cve_search, cve_fresh, cve_enrich, advisory_search, web_search, web_fetch,
-vulnx_query, vulnx_scan, cve_bin_scan, trivy_scan, osv_scanner,
+vulnx_query, vulnx_scan, trivy_scan, osv_scanner,
 kb_search, kb_get, kb_poc_get, kb_tech_lookup, kb_recent, kb_related,
 source_search, source_read, source_symbol, source_callgraph, source_routes,
 source_sbom, source_secret_scan, source_diff, source_patch_variant,
