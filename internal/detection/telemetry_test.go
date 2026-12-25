@@ -37,6 +37,34 @@ func TestTelemetryParseNormalizesAndRedacts(t *testing.T) {
 	}
 }
 
+func TestTelemetryRedactsWhitespaceSpanningSecrets(t *testing.T) {
+	// Patterns that span whitespace must still be redacted (per-token scrubbing
+	// alone would miss them).
+	cases := []struct {
+		name string
+		raw  string
+	}{
+		{"key-value-space", "password: hunter2supersecret"},
+		{"bearer", "Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123"},
+		{"pem-header", "-----BEGIN RSA PRIVATE KEY-----"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			line := `{"channel":"c","event_id":"1","fields":{"msg":"` + tc.raw + `"},"raw":"` + tc.raw + `"}`
+			b, err := ParseTelemetryJSONL("harness", []byte(line), 0)
+			if err != nil {
+				t.Fatalf("ParseTelemetryJSONL: %v", err)
+			}
+			if got := b.Events[0].Fields["msg"]; got != redactedToken {
+				t.Fatalf("field not redacted: %q", got)
+			}
+			if b.Events[0].Raw != redactedToken {
+				t.Fatalf("raw not redacted: %q", b.Events[0].Raw)
+			}
+		})
+	}
+}
+
 func TestTelemetryParseBounds(t *testing.T) {
 	var lines []string
 	for i := 0; i < 50; i++ {

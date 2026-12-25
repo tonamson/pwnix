@@ -81,6 +81,13 @@ func TestCoverageReportStatuses(t *testing.T) {
 	if m.DetectionRate != 0.5 {
 		t.Fatalf("detection rate want 0.5, got %v", m.DetectionRate)
 	}
+	if m.UnsupportedRule != 1 {
+		t.Fatalf("metrics unsupported-rule want 1, got %d", m.UnsupportedRule)
+	}
+	// The status breakdown must reconcile to the requested total.
+	if m.Detected+m.Missed+m.NoRule+m.NotExecuted+m.UnsupportedRule != m.TechniquesRequested {
+		t.Fatalf("metric status breakdown does not sum to requested: %+v", m)
+	}
 	if m.Fixture != "cov" {
 		t.Fatalf("benchmark base not embedded: %+v", m.BenchmarkMetrics)
 	}

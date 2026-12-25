@@ -72,6 +72,7 @@ type Metrics struct {
 	Missed              int     `json:"missed"`
 	NoRule              int     `json:"no_rule"`
 	NotExecuted         int     `json:"not_executed"`
+	UnsupportedRule     int     `json:"unsupported_rule"`
 	RulesLoaded         int     `json:"rules_loaded"`
 	RulesMatched        int     `json:"rules_matched"`
 	RulesUnsupported    int     `json:"rules_unsupported"`
@@ -177,6 +178,7 @@ func ComputeMetrics(r CoverageReport, rules []Rule, matches map[string][]Match, 
 	m.Missed = r.Summary.Missed
 	m.NoRule = r.Summary.NoRule
 	m.NotExecuted = r.Summary.NotExecuted
+	m.UnsupportedRule = r.Summary.UnsupportedRule
 
 	loaded := map[string]bool{}
 	unsupported := map[string]bool{}

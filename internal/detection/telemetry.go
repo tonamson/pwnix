@@ -147,13 +147,22 @@ func redactValue(s string) string {
 	}
 	if len(s) > MaxTelemetryFieldBytes {
 		s = s[:MaxTelemetryFieldBytes]
+		for len(s) > 0 && !utf8.ValidString(s) {
+			s = s[:len(s)-1] // back off to a rune boundary
+		}
+	}
+	// Whole-value check first: several secret patterns span whitespace (e.g.
+	// "password: x", "Authorization: Bearer <token>", PEM headers) and would be
+	// missed by the per-token pass below, so test the entire bounded value and
+	// redact it wholesale on a hit.
+	if looksSecretLike(s) {
+		return redactedToken
 	}
 	if !strings.ContainsAny(s, " \t\r\n") {
-		if looksSecretLike(s) {
-			return redactedToken
-		}
 		return s
 	}
+	// Scrub standalone secret-like tokens (cloud keys, JWTs) embedded in an
+	// otherwise clean line, preserving the surrounding text.
 	var b strings.Builder
 	b.Grow(len(s))
 	last := 0

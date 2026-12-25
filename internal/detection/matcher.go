@@ -332,6 +332,10 @@ func (p *condParser) parseAtom() (condNode, error) {
 		p.pos++
 		return node, nil
 	}
+	// Grammar keywords (1/all/any/and/or/not/of/them) are reserved: a selection
+	// named exactly like one is treated as the operator, so such a condition is
+	// rejected as unsupported rather than silently mismatched. SigmaHQ rules do
+	// not use these as selection names.
 	low := strings.ToLower(tok)
 	if low == "1" || low == "all" || low == "any" {
 		return p.parseQuantifier()
