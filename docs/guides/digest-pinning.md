@@ -1,5 +1,7 @@
 # Digest Pinning and Reproducible Builds
 
+> M8 recon images (`pwnix-tools-web`/`-web-gpl`/`-pcap`) verified pins and skips are listed in the [recon pack guide](recon-pack.md).
+
 Pwnix pins every external container image by registry-confirmed digest and
 verifies that pins, embedded Dockerfiles, compose references and script image
 references stay complete. Pinning is enforced fail-closed by

@@ -1,5 +1,7 @@
 # APT/Internal, Web Phase 2 and Curated Data Tool Packs
 
+> The M8 web-mvp/recon-ext recon pack is documented separately in the [recon pack guide](recon-pack.md).
+
 This guide documents the tool packs delivered by M6: **APT/Internal**
 (`apt-internal`), **Web Phase 2** (`web-phase2`) and **Curated Data**
 (`curated-data`). It records the final manifests, fixed-argv builders, strict

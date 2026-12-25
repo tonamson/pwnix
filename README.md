@@ -172,7 +172,7 @@ Keep the data directory private (`0700` dirs, `0600` secrets) and back it up wit
 <summary><b>Recon, CVE &amp; research</b></summary><br/>
 
 - [CVE research](docs/guides/cve-research.md) · [CVE curator &amp; KB](docs/guides/cve-curator-kb.md) · [CVE knowledge distiller](docs/guides/cve-knowledge-distiller.md) · [CVE auto-verification](docs/guides/cve-auto-verification.md)
-- [Zero-day research](docs/guides/zero-day-research.md) · [Research benchmarks](docs/guides/research-benchmarks.md) · [Tool packs](docs/guides/tool-packs.md) · [Gated Bash tool](docs/guides/gated-bash-tool.md) · [Harness tool calls](docs/guides/harness-tool-calls.md)
+- [Zero-day research](docs/guides/zero-day-research.md) · [Research benchmarks](docs/guides/research-benchmarks.md) · [Tool packs](docs/guides/tool-packs.md) · [Recon pack](docs/guides/recon-pack.md) · [Gated Bash tool](docs/guides/gated-bash-tool.md) · [Harness tool calls](docs/guides/harness-tool-calls.md)
 
 </details>
 
