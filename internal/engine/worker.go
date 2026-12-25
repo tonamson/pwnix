@@ -72,6 +72,25 @@ type workerNodeState struct {
 	Nonce                string               `json:"nonce,omitempty"`
 }
 
+// manifestToolAllowsRole enforces a sandbox manifest's allowed_roles at
+// worker dispatch time so a hallucinated or injected tool call from a role
+// that was never offered the tool (planner/reporter/supervisor or the wrong
+// worker role) is denied before any approval, policy or sandbox work. Unknown
+// tool names return true here so the executor/registry keeps its own
+// fail-closed unknown-tool denial.
+func manifestToolAllowsRole(toolName, role string) bool {
+	m, ok := toolcatalog.Get(toolName)
+	if !ok {
+		return true
+	}
+	for _, r := range m.AllowedRoles {
+		if r == role {
+			return true
+		}
+	}
+	return false
+}
+
 func toolSpecsForRole(role string) []providers.ToolSpec {
 	manifests := toolcatalog.List()
 	specs := make([]providers.ToolSpec, 0, len(manifests))
@@ -1128,6 +1147,13 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 	if err := e.enforceResearchRoleToolPolicy(ctx, run, node, call); err != nil {
 		return e.denySpecialistRoleTool(ctx, run, node, call.Name, err)
 	}
+	if _, internal := LookupInternalTool(call.Name); !internal && !manifestToolAllowsRole(call.Name, node.AgentRole) {
+		outcome.Status = agents.ToolStatusDenied
+		outcome.Error = fmt.Sprintf("tool %q is not allowed for role %q", call.Name, node.AgentRole)
+		outcome.SanitizedArguments = "{}"
+		NormalizeToolOutcome(&outcome, e.effectiveRedactor())
+		return outcome, nil
+	}
 	input, err := decodeWorkerNodeInput(node)
 	if err != nil {
 		return outcome, err
@@ -1304,6 +1330,13 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 	}
 	if err := e.enforceResearchRoleToolPolicy(ctx, run, node, call); err != nil {
 		return e.denySpecialistRoleTool(ctx, run, node, call.Name, err)
+	}
+	if _, internal := LookupInternalTool(call.Name); !internal && !manifestToolAllowsRole(call.Name, node.AgentRole) {
+		outcome.Status = agents.ToolStatusDenied
+		outcome.Error = fmt.Sprintf("tool %q is not allowed for role %q", call.Name, node.AgentRole)
+		outcome.SanitizedArguments = "{}"
+		NormalizeToolOutcome(&outcome, e.effectiveRedactor())
+		return outcome, nil
 	}
 	input, err := decodeWorkerNodeInput(node)
 	if err != nil {

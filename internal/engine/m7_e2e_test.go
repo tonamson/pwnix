@@ -345,7 +345,7 @@ func newM7CloudE2E(t *testing.T) *m7CloudE2E {
 	require.NoError(t, h.st.CreateRun(h.ctx, *run))
 	node := &domain.Node{
 		ID: "node-cloud-e2e", RunID: run.ID, Type: domain.NodeAgent,
-		AgentRole: "recon", Status: domain.NodeRunning, CreatedAt: *h.now, UpdatedAt: *h.now,
+		AgentRole: "exploit", Status: domain.NodeRunning, CreatedAt: *h.now, UpdatedAt: *h.now,
 	}
 	return &m7CloudE2E{
 		h: h, dind: d, broker: broker, counter: counter, art: art, ex: ex, guard: guard,

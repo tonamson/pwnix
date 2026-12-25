@@ -79,6 +79,10 @@ type InternalToolSpec struct {
 	License            string
 	LicenseNote        string
 	AttackTechniqueIDs []string
+	// Optional static pack/class metadata used by /api/v1/tools when a spec's
+	// PolicyMeta needs invocation arguments and cannot resolve without them.
+	Pack  string
+	Class string
 
 	// H6 internal-tool gate, approval bridge and matrix metadata. Every
 	// registered spec must declare GateMode; gated specs must declare

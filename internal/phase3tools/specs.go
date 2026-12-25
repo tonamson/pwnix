@@ -266,6 +266,8 @@ func phase3Spec(exec *Executor, name, description string, roles []string, schema
 		Schema:            schema,
 		GateMode:          engine.GateModeGated,
 		ApprovalKind:      domain.ApprovalKindToolInvocation,
+		Pack:              policy.PackPhase3,
+		Class:             string(policy.ClassPhase3),
 		TargetExtractor:   targetExtractor,
 		NetworkMode:       "lab_isolated",
 		CapMetric:         domain.CapMetricActions,

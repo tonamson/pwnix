@@ -250,6 +250,12 @@ func (f *fakeSandbox) getEnsureImageRefs() []string {
 	return append([]string(nil), f.ensureImageRefs...)
 }
 
+func (f *fakeSandbox) getOfflineNetworkCalls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.offlineNetworkCalls...)
+}
+
 func (f *fakeSandbox) getResearchNetworkCalls() []networkCall {
 	f.mu.Lock()
 	defer f.mu.Unlock()

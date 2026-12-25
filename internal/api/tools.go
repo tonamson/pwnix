@@ -167,7 +167,16 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 		}
 		meta, metaErr := spec.PolicyMeta(json.RawMessage(`{}`))
 		if metaErr != nil {
-			meta = policy.ToolMeta{}
+			// Specs whose policy metadata requires invocation arguments still
+			// need complete listing metadata; fall back to conservative
+			// static metadata (never expose an argument error in the listing).
+			meta = policy.ToolMeta{
+				Name:        spec.Name,
+				Pack:        spec.Pack,
+				Class:       policy.ToolClass(spec.Class),
+				NetworkMode: spec.NetworkMode,
+				Risk:        "high",
+			}
 		}
 		if meta.Name == "" {
 			meta.Name = spec.Name
@@ -191,6 +200,13 @@ func (s *Server) listTools(w http.ResponseWriter, r *http.Request) {
 				Name: spec.Name, Source: string(engine.ToolSourceInternal),
 				UnavailableReason: "tool matrix metadata unavailable",
 			}
+		}
+		if metaErr != nil {
+			if matrixEntry.Risk != "" {
+				meta.Risk = matrixEntry.Risk
+			}
+			meta.ApprovalClass = matrixEntry.ApprovalClass
+			meta.RequiresApproval = matrixEntry.RequiresApproval || meta.Risk == "high" || meta.Risk == "critical"
 		}
 		out = append(out, toolManifestResponse{
 			Name:               spec.Name,
