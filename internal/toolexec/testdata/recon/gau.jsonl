@@ -1,0 +1,5 @@
+{"url":"https://app.example.com/api/v1/users","source":"wayback"}
+{"url":"https://app.example.com/api/v1/users","source":"commoncrawl"}
+{"url":"https://out.example.net/secret","source":"wayback"}
+{"url":"javascript:alert(1)","source":"wayback"}
+{"source":"wayback"}

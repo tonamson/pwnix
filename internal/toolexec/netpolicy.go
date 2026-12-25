@@ -71,6 +71,7 @@ type approvalL3Policy struct {
 	Ports               []int             `json:"ports,omitempty"`
 	EffectivePorts      []int             `json:"effective_ports,omitempty"`
 	Protocols           []string          `json:"protocols,omitempty"`
+	Targets             []string          `json:"targets,omitempty"`
 }
 
 type gatewayTarget struct {

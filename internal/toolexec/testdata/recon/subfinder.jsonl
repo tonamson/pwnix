@@ -1,0 +1,7 @@
+{"host":"api.example.com","source":"crtsh","input":"example.com"}
+{"host":"www.example.com","source":"hackertarget","input":"example.com"}
+{"host":"API.EXAMPLE.COM","source":"crtsh"}
+{"host":"www.example.com","source":"crtsh"}
+not-json-line
+{"host":"evil<script>.example.com","source":"crtsh"}
+{"host":"sub.example.com","source":"crtsh\u0000"}

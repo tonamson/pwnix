@@ -50,6 +50,14 @@ const PackCVEResearch = "cve-research"
 // under risk_based policy; strict mode still requires approval.
 const PackCVEKnowledgeBase = "cve-kb"
 
+// M8 recon packs. web-mvp is shared with the core M1-M5 web manifests; M8
+// canonical manifests in web-mvp carry the strict license/approval metadata
+// while the legacy http_fetch/poc_runner manifests remain unchanged.
+const (
+	PackWebMVP   = "web-mvp"
+	PackReconExt = "recon-ext"
+)
+
 // M6 tool packs. New-pack manifests carry mandatory license/approval metadata
 // and use the per-action policy resolution in toolcatalog.
 const (
@@ -166,6 +174,11 @@ type ToolMeta struct {
 	ActionClasses    map[string]string
 	LabProfile       string
 	LabOnly          bool
+	// PassiveSource names the exact passive-source token an M8 passive tool
+	// requires in PassiveSourcesEnabled (the sandbox tool name such as
+	// subfinder/gau/dnsx, or "osint:<provider>" for OSINT lookups). When set,
+	// a missing token denies the tool in both risk_based and strict modes.
+	PassiveSource string
 }
 
 // DecisionKind is the outcome of a policy evaluation. It is an alias for
@@ -256,6 +269,14 @@ func Evaluate(engagement domain.Engagement, p domain.EngagementPolicy, tool Tool
 		return Decision{Kind: DecisionDeny, Reason: "critical-risk tool requires a known approval class"}
 	}
 
+	// M8 passive-source tokens are enforced in both risk_based and strict
+	// modes: a tool that declares an exact PassiveSource must have that token
+	// listed (case-insensitive) in PassiveSourcesEnabled, otherwise it is
+	// denied before any strict-mode step-up. Existing passive tools with an
+	// empty PassiveSource keep the len(PassiveSourcesEnabled) > 0 behavior.
+	if tool.PassiveSource != "" && !passiveSourceEnabled(p.PassiveSourcesEnabled, tool.PassiveSource) {
+		return Decision{Kind: DecisionDeny, Reason: fmt.Sprintf("passive source %q is not enabled for this engagement", tool.PassiveSource)}
+	}
 	if tool.Class == ClassCryptoTransfer || tool.ApprovalClass == ApprovalClassCryptoTransfer {
 		return Decision{Kind: DecisionRequireApproval, Reason: "crypto transfer requires explicit step-up approval"}
 	}
@@ -339,6 +360,21 @@ func listed(allowed []string, tool ToolMeta) bool {
 			return true
 		}
 		if tool.Pack != "" && e == tool.Pack {
+			return true
+		}
+	}
+	return false
+}
+
+// passiveSourceEnabled reports whether the exact passive-source token is
+// present (case-insensitive) in the engagement's PassiveSourcesEnabled list.
+func passiveSourceEnabled(enabled []string, source string) bool {
+	source = strings.TrimSpace(source)
+	if source == "" {
+		return false
+	}
+	for _, entry := range enabled {
+		if strings.EqualFold(strings.TrimSpace(entry), source) {
 			return true
 		}
 	}

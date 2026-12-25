@@ -1,0 +1,84 @@
+{
+  "name": "httpx",
+  "description": "HTTP probing with pinned httpx 1.13.1 against validated targets through the engagement proxy with clamped concurrency (threads 1, rate 1). Fixed argv via staged target list, allowlisted boolean flags only, no screenshot/headless/body-saving flags; bounded JSONL results.",
+  "pack": "web-mvp",
+  "class": "active",
+  "image": "pwnix-tools-web:local",
+  "binary": "/usr/local/bin/httpx",
+  "argv_prefix": [
+    "/usr/local/bin/httpx"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "targets": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 50,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^(https?://)?[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~!$&'()*+,;=:@%/?#-]*)?$"
+        }
+      },
+      "status": {
+        "type": "boolean",
+        "default": true
+      },
+      "title": {
+        "type": "boolean",
+        "default": true
+      },
+      "tech_detect": {
+        "type": "boolean",
+        "default": true
+      },
+      "tls": {
+        "type": "boolean",
+        "default": false
+      },
+      "follow_redirects": {
+        "type": "boolean",
+        "default": false
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 120,
+        "default": 10
+      }
+    },
+    "required": [
+      "targets"
+    ]
+  },
+  "risk": "medium",
+  "network_mode": "proxy",
+  "output_parser": "httpx-jsonl",
+  "allowed_roles": [
+    "recon",
+    "analyst"
+  ],
+  "timeout_max_s": 120,
+  "max_output_bytes": 524288,
+  "requires_approval": true,
+  "version": "1",
+  "license": "MIT",
+  "license_note": "projectdiscovery/httpx MIT; internal build only, not redistributed",
+  "approval_class": "web_scan",
+  "action_classes": {
+    "_default": "web_scan"
+  },
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "attack_technique_ids": [
+    "T1592",
+    "T1592.002"
+  ]
+}

@@ -1,0 +1,5 @@
+{"url":"https://app.example.com/","status_code":200,"title":"Example App","tech":["nginx","React"],"tls":{"subject_cn":"app.example.com"},"location":"","host":"app.example.com"}
+{"url":"http://www.example.com/","status_code":301,"title":"","tech":["Apache"],"location":"https://www.example.com/"}
+{"url":"https://app.example.com/","status_code":500}
+{"url":"ftp://bad.example.com/","status_code":200}
+{"title":"no url"}

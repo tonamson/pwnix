@@ -131,6 +131,31 @@ type inputSchemaInfo struct {
 	actionEnumSet map[string]bool
 }
 
+// m8ReconManifestNames lists the M8 canonical manifests that live in the
+// shared web-mvp pack (legacy http_fetch/poc_runner in the same pack remain
+// exempt from the strict M8 metadata requirements).
+var m8ReconManifestNames = map[string]bool{
+	"subfinder":    true,
+	"dnsx":         true,
+	"httpx":        true,
+	"katana":       true,
+	"gau":          true,
+	"ffuf":         true,
+	"nuclei":       true,
+	"sqlmap":       true,
+	"dns_axfr":     true,
+	"pcap_analyze": true,
+}
+
+// isM8ReconManifest reports whether m is an M8 recon manifest (pack recon-ext
+// or one of the canonical M8 manifest names added to web-mvp).
+func isM8ReconManifest(m Manifest) bool {
+	if m.Pack == policy.PackReconExt {
+		return true
+	}
+	return m.Pack == policy.PackWebMVP && m8ReconManifestNames[m.Name]
+}
+
 func isNewPack(pack string) bool {
 	switch pack {
 	case policy.PackAPTInternal, policy.PackWebPhase2, policy.PackCuratedData,
@@ -290,6 +315,31 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 		}
 		if strings.TrimSpace(m.LicenseNote) == "" {
 			return fmt.Errorf("license_note is required for pack %q", m.Pack)
+		}
+	}
+	if isM8ReconManifest(m) {
+		if strings.TrimSpace(m.License) == "" {
+			return fmt.Errorf("license is required for M8 recon manifests")
+		}
+		if strings.TrimSpace(m.LicenseNote) == "" {
+			return fmt.Errorf("license_note is required for M8 recon manifests")
+		}
+		if strings.TrimSpace(m.ApprovalClass) == "" {
+			return fmt.Errorf("approval_class is required for M8 recon manifests")
+		}
+		if len(m.ActionClasses) == 0 {
+			return fmt.Errorf("action_classes is required for M8 recon manifests")
+		}
+		if !info.hasAction {
+			if _, ok := m.ActionClasses["_default"]; !ok {
+				return fmt.Errorf("action_classes must define _default for an action-less M8 recon schema")
+			}
+		}
+		if m.SandboxLimits == nil {
+			return fmt.Errorf("sandbox_limits is required for M8 recon manifests")
+		}
+		if m.NetworkMode == "gateway" && len(m.GatewayProtocols) == 0 {
+			return fmt.Errorf("gateway_protocols is required for M8 recon gateway manifests")
 		}
 	}
 	if m.ApprovalClass != "" && !policy.ValidApprovalClass(m.ApprovalClass) {
@@ -1162,6 +1212,9 @@ func validateGatewayTargetArgs(m Manifest, info inputSchemaInfo) error {
 }
 
 func validateAttackTechniqueIDs(m Manifest) error {
+	if isM8ReconManifest(m) && len(m.AttackTechniqueIDs) == 0 {
+		return fmt.Errorf("attack_technique_ids is required for M8 recon manifests")
+	}
 	if (m.Pack == policy.PackAPTInternal || m.Pack == policy.PackWebPhase2) && len(m.AttackTechniqueIDs) == 0 {
 		return fmt.Errorf("attack_technique_ids is required for pack %q", m.Pack)
 	}

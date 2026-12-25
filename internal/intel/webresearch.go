@@ -56,6 +56,13 @@ var defaultResearchAllowlist = []string{
 	"mirror.gcr.io",
 	"gcr.io",
 	"api.securitycontext.com",
+	// M8 passive recon endpoints (subfinder keyless sources, gau passive URL
+	// providers, OTX passive DNS). Public passive recon only; no target traffic.
+	"crt.sh",
+	"api.hackertarget.com",
+	"web.archive.org",
+	"index.commoncrawl.org",
+	"otx.alienvault.com",
 }
 
 // DefaultResearchAllowlist returns a copy of the built-in research fetch
