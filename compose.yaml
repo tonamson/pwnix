@@ -73,6 +73,11 @@ services:
     profiles: ["dev"]
     working_dir: /src/web
     volumes:
+      # Full repo at /src so the web contract tests (e.g. cve-auto-verify-e2e)
+      # can read repo-root files via ../../internal and ../../docs. The ./web
+      # bind and the node_modules volume still overlay the web subtree. This
+      # keeps `scripts/ci-docker.sh web` identical locally and in CI.
+      - .:/src
       - ./web:/src/web
       - web-node-modules:/src/web/node_modules
       - npm-cache:/root/.npm
