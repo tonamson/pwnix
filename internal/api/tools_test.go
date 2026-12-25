@@ -471,3 +471,50 @@ func TestToolMatrixAPIToolsMetadata(t *testing.T) {
 		require.False(t, present, "existing /api/v1/tools listing must not add supervisor/assistant/operator-only entries (%s)", hidden)
 	}
 }
+
+func TestToolsAPIListsOSINT(t *testing.T) {
+	ts, _, token, _ := newM2Env(t)
+	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/tools", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	var body struct {
+		Data []map[string]any `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(data, &body))
+	byName := map[string]map[string]any{}
+	for _, tool := range body.Data {
+		name, _ := tool["name"].(string)
+		byName[name] = tool
+	}
+	osintTool, ok := byName["osint_lookup"]
+	require.True(t, ok, "osint_lookup must be listed by /api/v1/tools")
+	require.Equal(t, true, osintTool["internal"])
+	require.Equal(t, "recon-ext", osintTool["pack"])
+	require.Equal(t, "passive", osintTool["class"])
+	require.Equal(t, "medium", osintTool["risk"])
+	require.Equal(t, "research", osintTool["network_mode"])
+	require.Equal(t, "recon", osintTool["approval_class"])
+	require.Equal(t, true, osintTool["requires_approval"])
+	require.ElementsMatch(t, []any{"recon", "analyst"}, osintTool["allowed_roles"])
+	require.NotEmpty(t, osintTool["description"])
+	schema, ok := osintTool["input_schema"].(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, "object", schema["type"])
+	require.Equal(t, false, schema["additionalProperties"])
+	require.NotEmpty(t, schema["properties"])
+	require.Equal(t, "internal", osintTool["source"])
+	require.Equal(t, false, osintTool["operator_only"])
+	require.Equal(t, true, osintTool["planner_selectable"])
+
+	// Post-U6 registry internal tools remain listed too.
+	for _, name := range []string{"payload_lookup", "interactsh_poll", "run_playbook", "source_search"} {
+		tool, ok := byName[name]
+		require.True(t, ok, "post-U6 internal tool %s must be listed", name)
+		require.Equal(t, true, tool["internal"], name)
+		require.NotEmpty(t, tool["pack"], name)
+		require.NotEmpty(t, tool["class"], name)
+		require.NotEmpty(t, tool["risk"], name)
+		require.NotEmpty(t, tool["network_mode"], name)
+		require.NotEmpty(t, tool["approval_class"], name)
+		require.NotEmpty(t, tool["input_schema"], name)
+	}
+}

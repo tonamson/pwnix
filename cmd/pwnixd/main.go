@@ -219,6 +219,9 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	if err := engine.RegisterInternalToolRoles(); err != nil {
 		return api.Deps{}, fmt.Errorf("rtd: register internal tool roles: %w", err)
 	}
+	if err := engine.EnsureInternalToolsRegistered(); err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: register internal tools: %w", err)
+	}
 	syncResult, err := playbookSvc.SyncCatalog(context.Background())
 	if err != nil {
 		return api.Deps{}, fmt.Errorf("rtd: sync playbook catalog: %w", err)

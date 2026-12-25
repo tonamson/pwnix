@@ -37,6 +37,7 @@ import (
 	"pwnix/internal/labservice"
 	"pwnix/internal/notify"
 	"pwnix/internal/oast"
+	"pwnix/internal/osinttools"
 	"pwnix/internal/playbooks"
 	"pwnix/internal/poc"
 	"pwnix/internal/policy"
@@ -137,6 +138,10 @@ type Config struct {
 	// OAST executes the control-plane interactsh_poll internal tool. Nil
 	// returns structured oast_unavailable without touching any sandbox.
 	OAST *oast.Service
+	// OSINT executes the control-plane osint_lookup internal tool against the
+	// configured encrypted OSINT providers. Nil fails closed with
+	// "osint service is not configured".
+	OSINT *osinttools.Service
 	// ResearchTools executes the control-plane source_* research internal
 	// tools (U5 Task 11). Nil fails closed without touching the sandbox.
 	ResearchTools researchtools.Executor
@@ -358,6 +363,7 @@ type Engine struct {
 	AttackKB         attackkb.Executor
 	PayloadLookup    *datatools.Service
 	OAST             *oast.Service
+	OSINT            *osinttools.Service
 	ResearchTools    researchtools.Executor
 	ResearchVerifier *research.ResearchVerifier
 	Research         *research.Services
@@ -559,6 +565,7 @@ type Engine struct {
 
 // New constructs an Engine with production clock/worker defaults.
 func New(cfg Config) *Engine {
+	_ = EnsureInternalToolsRegistered()
 	e := &Engine{
 		Store:               cfg.Store,
 		Queue:               cfg.Queue,
@@ -573,6 +580,7 @@ func New(cfg Config) *Engine {
 		AttackKB:            cfg.AttackKB,
 		PayloadLookup:       cfg.PayloadLookup,
 		OAST:                cfg.OAST,
+		OSINT:               cfg.OSINT,
 		ResearchTools:       cfg.ResearchTools,
 		ResearchVerifier:    cfg.ResearchVerifier,
 		Research:            cfg.Research,
