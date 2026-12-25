@@ -1,0 +1,32 @@
+# CI-only compose override. Redirects the Go build + module caches and npm's
+# download cache to host directories so GitHub Actions can persist them between
+# runs (actions/cache). Activated by .github/workflows/ci.yml via COMPOSE_FILE;
+# it has NO effect on a local `scripts/ci-docker.sh` run (that uses compose.yaml
+# alone).
+#
+# The cache root (PWNIX_CI_CACHE) is deliberately OUTSIDE the repo so the mount
+# does not appear under /src — otherwise `gofmt -l .` and `go ...` in the gate
+# would descend into the module cache and flag vendored dependency sources.
+#
+# Volumes here are appended to each service's existing volumes; environment
+# keys override the base values for the same names.
+services:
+  gotool:
+    volumes:
+      - ${PWNIX_CI_CACHE:-/tmp/pwnix-ci-cache}/go:/ci-cache
+    environment:
+      GOCACHE: /ci-cache/build
+      GOMODCACHE: /ci-cache/mod
+
+  gotool-race:
+    volumes:
+      - ${PWNIX_CI_CACHE:-/tmp/pwnix-ci-cache}/go-race:/ci-cache
+    environment:
+      GOCACHE: /ci-cache/build
+      GOMODCACHE: /ci-cache/mod
+
+  web:
+    volumes:
+      - ${PWNIX_CI_CACHE:-/tmp/pwnix-ci-cache}/npm:/ci-npm-cache
+    environment:
+      npm_config_cache: /ci-npm-cache

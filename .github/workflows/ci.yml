@@ -11,11 +11,103 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# The Docker-only gates are split into independent jobs so they run in parallel
+# (wall-clock = the slowest job, not the sum). Each job runs one slice of
+# scripts/ci-docker.sh and persists its Go/npm caches across runs via
+# actions/cache + compose.ci-cache.yaml. Pull requests run the Go test gate with
+# the test-result cache enabled (fast incremental feedback); pushes to the
+# default branch run the authoritative full suite (go test -count=1).
 jobs:
-  docker-compose:
+  go-gate:
+    name: Go build / vet / test + security inventory
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      COMPOSE_FILE: compose.yaml:compose.ci-cache.yaml
     steps:
       - uses: actions/checkout@v4
-      - name: Docker-only gates
-        run: bash scripts/ci-docker.sh
+      - name: Restore Go build + module cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/pwnix-ci-cache/go
+          key: ci-go-gate-${{ hashFiles('go.sum') }}-${{ github.run_id }}
+          restore-keys: |
+            ci-go-gate-${{ hashFiles('go.sum') }}-
+            ci-go-gate-
+      - name: Prepare cache dir
+        run: mkdir -p /tmp/pwnix-ci-cache/go
+      - name: Go gates
+        env:
+          # Full authoritative run (-count=1) only on pushes to the default
+          # branch; PRs reuse Go's test-result cache for unchanged packages.
+          CI_GO_FULL: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && '1' || '0' }}
+        run: bash scripts/ci-docker.sh go
+      - name: Reclaim cache ownership
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" /tmp/pwnix-ci-cache/go || true
+
+  race:
+    name: Race detector suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COMPOSE_FILE: compose.yaml:compose.ci-cache.yaml
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore race Go cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/pwnix-ci-cache/go-race
+          key: ci-race-${{ hashFiles('go.sum') }}-${{ github.run_id }}
+          restore-keys: |
+            ci-race-${{ hashFiles('go.sum') }}-
+            ci-race-
+      - name: Prepare cache dir
+        run: mkdir -p /tmp/pwnix-ci-cache/go-race
+      - name: Race suite
+        run: bash scripts/ci-docker.sh race
+      - name: Reclaim cache ownership
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" /tmp/pwnix-ci-cache/go-race || true
+
+  web:
+    name: Web install / test / build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE_FILE: compose.yaml:compose.ci-cache.yaml
+      CI_NO_TREE_RESTORE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore npm cache
+        uses: actions/cache@v4
+        with:
+          path: /tmp/pwnix-ci-cache/npm
+          key: ci-web-npm-${{ hashFiles('web/package-lock.json') }}-${{ github.run_id }}
+          restore-keys: |
+            ci-web-npm-${{ hashFiles('web/package-lock.json') }}-
+            ci-web-npm-
+      - name: Restore Next.js build cache
+        uses: actions/cache@v4
+        with:
+          path: web/.next/cache
+          key: ci-web-next-${{ hashFiles('web/package-lock.json') }}-${{ github.sha }}
+          restore-keys: |
+            ci-web-next-${{ hashFiles('web/package-lock.json') }}-
+            ci-web-next-
+      - name: Prepare cache dir
+        run: mkdir -p /tmp/pwnix-ci-cache/npm
+      - name: Web gates
+        run: bash scripts/ci-docker.sh web
+      - name: Reclaim cache ownership
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" /tmp/pwnix-ci-cache/npm web/.next/cache || true
+
+  images:
+    name: Build app images (rtw / rtd)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build images
+        run: bash scripts/ci-docker.sh images
