@@ -200,6 +200,61 @@ func TestSigmaMatcherUnsupported(t *testing.T) {
 	}
 }
 
+// FuzzSigmaMatcher asserts the bounded condition parser and selection evaluator
+// never panic on an adversarial condition string: it must always return cleanly
+// (a match result or an error), never crash. The seed corpus also runs under a
+// normal `go test`, so CI exercises these inputs without -fuzz.
+func FuzzSigmaMatcher(f *testing.F) {
+	seeds := []string{
+		"selection",
+		"selection and filter",
+		"selection or filter",
+		"not selection",
+		"not (selection or filter)",
+		"1 of them",
+		"all of them",
+		"1 of selection_*",
+		"all of selection_*",
+		"((((",
+		"))))",
+		"1 of",
+		"all of",
+		"selection and and filter",
+		"them of 1",
+		"of them all",
+		"1 1 1 of them",
+		"selection )",
+		"( selection",
+		"and or not",
+		"",
+		"   ",
+	}
+	for _, s := range seeds {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, cond string) {
+		rule := Rule{
+			ID:        "fuzz-rule",
+			Title:     "fuzz",
+			Level:     "low",
+			LogSource: map[string]any{"product": "windows"},
+			Detection: map[string]any{
+				"selection":   map[string]any{"CommandLine|contains": "x"},
+				"filter":      map[string]any{"User|contains": "y"},
+				"selection_a": map[string]any{"Image|endswith": "z"},
+				"condition":   cond,
+			},
+			Tags: []string{"attack.t1059"},
+		}
+		events := []Event{
+			{Fields: map[string]string{"CommandLine": "run x", "User": "y", "Image": "a\\z"}},
+			{Fields: map[string]string{}},
+		}
+		// Must never panic; any error is acceptable.
+		_, _ = (&Matcher{}).Match(rule, events)
+	})
+}
+
 func TestSigmaMatcherNastyConditionsNoPanic(t *testing.T) {
 	bodies := []string{
 		"condition: (((selection",
