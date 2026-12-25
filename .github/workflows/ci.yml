@@ -56,7 +56,9 @@ jobs:
     # and on the nightly schedule, sharded across package groups so each shard
     # stays short and never approaches the timeout. The shards together cover
     # exactly the same packages as scripts/race-tests.sh's default set.
-    if: github.event_name != 'pull_request'
+    # Runs only on pushes to the default branch and on the nightly schedule —
+    # never on pull requests or on feature-branch pushes.
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
