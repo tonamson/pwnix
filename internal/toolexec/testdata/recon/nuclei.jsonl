@@ -1,0 +1,4 @@
+{"template-id": "aftership-takeover", "info": {"name": "Aftership - Subdomain Takeover Detection", "severity": "high", "tags": ["takeover", "vuln"]}, "type": "http", "host": "app.example.com", "matched-at": "https://app.example.com/", "url": "https://app.example.com/", "timestamp": "2026-12-25T00:00:00Z"}
+{"template-id": "exposed-panel", "info": {"name": "Exposed Panel", "severity": "medium", "tags": ["exposure"]}, "type": "http", "host": "www.example.com", "matched-at": "https://www.example.com/admin", "url": "https://www.example.com/admin", "timestamp": "2026-12-25T00:00:01Z"}
+{"template-id": "aftership-takeover", "info": {"name": "Aftership - Subdomain Takeover Detection", "severity": "high", "tags": ["takeover", "vuln"]}, "type": "http", "host": "app.example.com", "matched-at": "https://app.example.com/", "url": "https://app.example.com/", "timestamp": "2026-12-25T00:00:02Z"}
+not-json-line

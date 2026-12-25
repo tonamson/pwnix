@@ -57,3 +57,34 @@ func TestCapabilitySkips(t *testing.T) {
 		t.Fatal("DocumentedSkips must contain the cve_bin_scan M2b skip")
 	}
 }
+
+func TestCVEBinScanSkipped(t *testing.T) {
+	if _, ok := toolcatalog.Get(recon.ToolCVEBinScan); ok {
+		t.Fatal("cve_bin_scan must not have a manifest")
+	}
+	root := repoRoot(t)
+	manifestPath := filepath.Join(root, "internal", "toolcatalog", "manifests", recon.ToolCVEBinScan+".json")
+	if _, err := os.Stat(manifestPath); err == nil {
+		t.Fatalf("cve_bin_scan manifest file must not exist: %s", manifestPath)
+	}
+	found := false
+	for _, skip := range recon.DocumentedSkips() {
+		if skip.Name != recon.ToolCVEBinScan {
+			continue
+		}
+		found = true
+		for _, want := range []string{
+			"cve-bin-tool", "GPL-3.0", "PyPI 3.4",
+			"unpinned transitive Python dependency tree",
+			"downloaded CVE database",
+			"tech_to_cve/cve_search/cve_enrich or trivy_scan/osv_scanner",
+		} {
+			if !strings.Contains(skip.Reason, want) {
+				t.Fatalf("cve_bin_scan skip reason must contain %q: %s", want, skip.Reason)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("DocumentedSkips must contain cve_bin_scan")
+	}
+}

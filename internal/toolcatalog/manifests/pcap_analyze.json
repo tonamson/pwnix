@@ -1,0 +1,60 @@
+{
+  "name": "pcap_analyze",
+  "description": "Offline read-only PCAP analysis with pinned tshark 4.4.7 against a staged input_artifact_id capture (/work/input/capture.pcap, <=8 MiB). No live interface or capture flags, offline network only; bounded structured packet fields (src/dst, ports, DNS/HTTP/TLS hints).",
+  "pack": "recon-ext",
+  "class": "passive",
+  "image": "pwnix-tools-pcap:local",
+  "binary": "/usr/bin/tshark",
+  "argv_prefix": [
+    "/usr/bin/tshark"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "input_artifact_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128,
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+      },
+      "max_packets": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 1000,
+        "default": 200
+      }
+    },
+    "required": [
+      "input_artifact_id"
+    ]
+  },
+  "raw_input_path": "/work/input/capture.pcap",
+  "risk": "medium",
+  "network_mode": "offline",
+  "output_parser": "tshark-json",
+  "allowed_roles": [
+    "recon",
+    "analyst",
+    "exploit",
+    "verifier"
+  ],
+  "timeout_max_s": 60,
+  "max_output_bytes": 524288,
+  "requires_approval": true,
+  "version": "1",
+  "license": "GPL-2.0-or-later",
+  "license_note": "wireshark/tshark GPL-2.0-or-later; internal-only, not redistributed; offline read-only analysis only",
+  "approval_class": "scan",
+  "action_classes": {
+    "_default": "scan"
+  },
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "attack_technique_ids": [
+    "T1040"
+  ]
+}

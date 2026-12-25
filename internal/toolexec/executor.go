@@ -57,6 +57,8 @@ const (
 	// maxRawInputArtifactBytes bounds raw (non-extracted) desktop input
 	// staging for asar/native artifacts, mirroring the 128 MiB lab input cap.
 	maxRawInputArtifactBytes = 128 << 20
+	// maxPcapAnalyzeArtifactBytes bounds the staged offline PCAP input (8 MiB).
+	maxPcapAnalyzeArtifactBytes = 8 << 20
 	// maxGatedBashInputArtifactBytes bounds gated_bash read-only input staging.
 	maxGatedBashInputArtifactBytes = 1 << 20
 	// gatedBashSandboxTimeoutMargin lets the runner enforce the plan timeout
@@ -2304,6 +2306,12 @@ func (e *Executor) prepareRun(
 		prep.readOnlyFiles = readOnly
 	}
 
+	if manifest.Name == "pcap_analyze" && prep.readOnlyFiles != nil {
+		if data, ok := prep.readOnlyFiles[toolcatalog.ReconPCAPInputPath]; ok && len(data) > maxPcapAnalyzeArtifactBytes {
+			return nil, fmt.Errorf("toolexec: pcap input artifact exceeds %d bytes", maxPcapAnalyzeArtifactBytes)
+		}
+	}
+
 	reconInputs, err := reconStagedInputs(manifest, argsObj)
 	if err != nil {
 		return nil, err
@@ -2921,6 +2929,9 @@ func (e *Executor) formatOutputWithRedactor(
 	if parserName := outputParserForToolWithArgs(toolName, argsObj); parserName != "" {
 		if result.ExitCode == 0 {
 			if out, ok := ParseToolOutputWithRedactor(parserName, parserInputForTool(parserName, result), maxBytes, redactor); ok {
+				if parserName == "dig-axfr" {
+					out = enrichDigAXFROutput(out, argsObj)
+				}
 				return redactString(redactor, out), nil, nil
 			}
 		}

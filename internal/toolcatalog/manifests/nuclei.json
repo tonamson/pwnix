@@ -1,0 +1,95 @@
+{
+  "name": "nuclei",
+  "description": "Template-based vulnerability scanning with pinned nuclei 3.11.1 against validated targets through the engagement proxy with clamped concurrency (c 1, rl 1). Runs only curated pinned template groups (takeover/exposures/misconfig/cves); update checks and interactsh disabled (-duc -ni -no-interactsh); targets staged via /work/input/targets.txt; bounded JSONL findings.",
+  "pack": "web-mvp",
+  "class": "active",
+  "image": "pwnix-tools-web:local",
+  "binary": "/usr/local/bin/nuclei",
+  "argv_prefix": [
+    "/usr/local/bin/nuclei"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "targets": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 25,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^(https?://)?[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~!$&'()*+,;=:@%/?#{}-]*)?$"
+        }
+      },
+      "template_group_ids": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 4,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "enum": [
+            "takeover",
+            "exposures",
+            "misconfig",
+            "cves"
+          ]
+        }
+      },
+      "severities": {
+        "type": "array",
+        "maxItems": 5,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "enum": [
+            "info",
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ]
+        }
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 300,
+        "default": 10
+      }
+    },
+    "required": [
+      "targets",
+      "template_group_ids"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "proxy",
+  "output_parser": "nuclei-jsonl",
+  "allowed_roles": [
+    "exploit",
+    "verifier"
+  ],
+  "timeout_max_s": 300,
+  "max_output_bytes": 524288,
+  "requires_approval": true,
+  "version": "1",
+  "license": "MIT",
+  "license_note": "projectdiscovery/nuclei and curated nuclei-templates MIT; curated bundle pinned; no auto-update/OOB",
+  "approval_class": "web_scan",
+  "action_classes": {
+    "_default": "web_scan"
+  },
+  "sandbox_limits": {
+    "memory_bytes": 1073741824,
+    "nano_cpus": 1.0,
+    "pids_limit": 512
+  },
+  "attack_technique_ids": [
+    "T1190",
+    "T1595.002"
+  ]
+}
