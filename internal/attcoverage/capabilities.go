@@ -55,6 +55,12 @@ func documentedSkips() []CapabilitySkip {
 			PlanOrigin: "M9 Task 1",
 		},
 		{
+			Name:       "browser_screenshot",
+			Kind:       "capability",
+			Reason:     "optional pwnix-tools-browser:local image was not verified by M6 (no digest-pinned Chromium runtime + gowitness combination passed hardened non-root headless smoke; Chromium requires --no-sandbox); image is not registered, no gowitness_scan manifest exists and no M9 screenshot manifest/tool is added",
+			PlanOrigin: "M9 Task 3",
+		},
+		{
 			Name:       "apt_cloud_chain",
 			Kind:       "capability",
 			Reason:     "T1078.004 cloud account valid-accounts chain is deferred: U3 cloud account/credential_ref + CloudEnabled are outside the assigned-target descriptor",
