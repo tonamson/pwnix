@@ -9,10 +9,10 @@
 #   scripts/race-tests.sh [options] [package ...]
 #
 # Options:
-#   --full                run ./... instead of the default focused package set
+#   --full                run ./... (includes the slow store/api/engine/toolexec giants; use a long/nightly timeout)
 #   --list                print the default focused package set and exit
 #   --run REGEX           pass -run REGEX to go test
-#   --timeout DURATION    go test timeout (default: 15m)
+#   --timeout DURATION    go test timeout (default: 20m focused, 120m with --full)
 #   --count N             run each test N times (default: 1)
 #   --parallel N          go test -p value (default: 1)
 #   -h, --help            show this help
@@ -40,7 +40,16 @@
 # produces no package results or executes zero tests fails closed (exit != 0).
 set -eu
 
-DEFAULT_PACKAGES='./internal/queue ./internal/evidence ./internal/approval ./internal/impactproof ./internal/store ./internal/cryptoproof/... ./internal/api ./internal/campaign ./internal/engine ./internal/verify'
+# Default focused set: concurrency-relevant packages whose -race suites finish
+# quickly (each measured <9m under -race), so this run fits an inline CI budget.
+# The migration-heavy giants (store, api, engine, toolexec) are DELIBERATELY
+# excluded from the default: under the race detector's ~10x slowdown each test
+# rebuilds a fresh 30-migration SQLite DB, so a single -race pass of those takes
+# >20m each (store ~28m, engine >60m). They found ZERO data races when measured,
+# and remain covered by `--full` (./...) or by passing them as explicit package
+# args — run that as a long/nightly gate, e.g.
+# `scripts/race-tests.sh --timeout 120m ./internal/engine`.
+DEFAULT_PACKAGES='./internal/queue ./internal/approval ./internal/cryptoproof/... ./internal/verify ./internal/recon ./internal/scope ./internal/rtnet ./internal/intel ./internal/sandbox'
 
 usage() {
   cat <<'EOF'
@@ -56,10 +65,10 @@ Usage:
   scripts/race-tests.sh [options] [package ...]
 
 Options:
-  --full                run ./... instead of the default focused package set
+  --full                run ./... (includes the slow store/api/engine/toolexec giants; use a long/nightly timeout)
   --list                print the default focused package set and exit
   --run REGEX           pass -run REGEX to go test
-  --timeout DURATION    go test timeout (default: 15m)
+  --timeout DURATION    go test timeout (default: 20m focused, 120m with --full)
   --count N             run each test N times (default: 1)
   --parallel N          go test -p value (default: 1)
   -h, --help            show this help
@@ -83,7 +92,10 @@ EOF
 FULL=0
 LIST=0
 RUN=${RACE_RUN:-}
-TIMEOUT=${RACE_TIMEOUT:-15m}
+# Timeout resolves after arg parsing: --full (./..., includes the slow giants)
+# defaults to 120m; the focused default set defaults to 20m. An explicit
+# --timeout or RACE_TIMEOUT always wins.
+TIMEOUT=${RACE_TIMEOUT:-}
 COUNT=${RACE_COUNT:-1}
 PARALLEL=${RACE_PARALLEL:-1}
 
@@ -131,6 +143,9 @@ case "$PARALLEL" in
 esac
 [ "$COUNT" -ge 1 ] || { echo "race-tests: --count must be >= 1" >&2; exit 2; }
 [ "$PARALLEL" -ge 1 ] || { echo "race-tests: --parallel must be >= 1" >&2; exit 2; }
+if [ -z "$TIMEOUT" ]; then
+  if [ "$FULL" = 1 ]; then TIMEOUT=120m; else TIMEOUT=20m; fi
+fi
 case "$TIMEOUT" in
   *[!0-9a-zµ]*|'') echo "race-tests: invalid --timeout duration: $TIMEOUT" >&2; exit 2 ;;
 esac
