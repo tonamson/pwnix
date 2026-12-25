@@ -119,9 +119,9 @@ func DefaultStepUpClasses() []string {
 // crypto).
 func ValidPack(pack string) bool {
 	switch pack {
-	case PackCVEResearch, PackCVEKnowledgeBase, PackAPTInternal, PackWebPhase2,
-		PackCuratedData, PackCloud, PackPhase3, PackMobile, PackDesktop,
-		PackV4Platform, PackGameIAP, PackCrypto,
+	case "apt", PackCVEResearch, PackCVEKnowledgeBase, PackWebMVP, PackReconExt,
+		PackAPTInternal, PackWebPhase2, PackCuratedData, PackCloud, PackPhase3,
+		PackMobile, PackDesktop, PackV4Platform, PackGameIAP, PackCrypto,
 		PackCollection, PackExfiltration, PackDefenseImpairment,
 		PackAttackValidation, PackImpact, PackInitialAccess, PackAPTCampaign:
 		return true

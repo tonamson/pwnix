@@ -1,6 +1,8 @@
 package attcoverage_test
 
 import (
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -128,4 +130,33 @@ func TestM9NamesAndCapabilitySkips(t *testing.T) {
 	}
 	require.Contains(t, strings.Join([]string{attcoverage.ToolExfilSend}, ","), "exfil_send")
 	require.True(t, policy.ValidM9Pack(policy.PackExfiltration))
+}
+
+func TestCollectionCapabilitySkips(t *testing.T) {
+	skips := map[string]attcoverage.CapabilitySkip{}
+	for _, skip := range attcoverage.DocumentedSkips() {
+		skips[skip.Name] = skip
+	}
+	browser, ok := skips["browser_screenshot"]
+	require.True(t, ok, "browser_screenshot skip record must be documented")
+	require.NotEmpty(t, browser.Reason)
+	require.Contains(t, browser.Reason, "pwnix-tools-browser")
+	require.Equal(t, "M9 Task 3", browser.PlanOrigin)
+
+	// No M9 screenshot manifest, image registration or tool name exists.
+	if _, ok := toolcatalog.Get("gowitness_scan"); ok {
+		t.Fatal("gowitness_scan must not have a manifest when the browser image is skipped")
+	}
+	for _, name := range attcoverage.ManifestNames() {
+		require.NotEqual(t, "gowitness_scan", name)
+	}
+	root := attcoverageRepoRoot(t)
+	if _, err := os.Stat(filepath.Join(root, "internal", "toolcatalog", "manifests", "gowitness_scan.json")); err == nil {
+		t.Fatal("no M9 gowitness_scan manifest file may exist when the browser image is skipped")
+	}
+	for _, skip := range []string{"clipboard_capture", "input_capture", "m365_collection", "windows_vm_screenshot"} {
+		require.Contains(t, skips, skip)
+		_, hasManifest := toolcatalog.Get(skip)
+		require.False(t, hasManifest, "skipped capability %s must not have a manifest", skip)
+	}
 }

@@ -68,6 +68,12 @@ var (
 		// explicit-approval transfer manifests.
 		"crypto_discovery": true,
 		"crypto_transfer":  true,
+		// M9 attack coverage classes (additive).
+		"collection":         true,
+		"exfiltration":       true,
+		"defense_impairment": true,
+		"impact":             true,
+		"initial_access":     true,
 	}
 	validRisks = map[string]bool{
 		"low":      true,
@@ -160,7 +166,10 @@ func isNewPack(pack string) bool {
 	switch pack {
 	case policy.PackAPTInternal, policy.PackWebPhase2, policy.PackCuratedData,
 		policy.PackCloud, policy.PackPhase3, policy.PackMobile, policy.PackDesktop,
-		policy.PackV4Platform, policy.PackGameIAP, policy.PackCrypto:
+		policy.PackV4Platform, policy.PackGameIAP, policy.PackCrypto,
+		policy.PackCollection, policy.PackExfiltration, policy.PackDefenseImpairment,
+		policy.PackAttackValidation, policy.PackImpact, policy.PackInitialAccess,
+		policy.PackAPTCampaign:
 		return true
 	}
 	return false
@@ -261,7 +270,7 @@ func Validate(m Manifest) error {
 		return fmt.Errorf("checksum must be sha256: followed by 64 lowercase hex characters; got %q", m.Checksum)
 	}
 	if !validClasses[m.Class] {
-		return fmt.Errorf("class must be one of internal, passive, active, web_research, intel, kb, apt; got %q", m.Class)
+		return fmt.Errorf("class must be one of internal, passive, active, web_research, intel, kb, apt, cloud, cloud_osint, phase3, windows_native, intrusive, crypto_discovery, crypto_transfer, collection, exfiltration, defense_impairment, impact, initial_access; got %q", m.Class)
 	}
 	if !validRisks[m.Risk] {
 		return fmt.Errorf("risk must be one of low, medium, high, critical; got %q", m.Risk)
@@ -442,6 +451,9 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 	}
 	if err := validateGatedBashManifest(m, info); err != nil {
 		return err
+	}
+	if !policy.ValidPack(m.Pack) {
+		return fmt.Errorf("pack must be a known policy pack; got %q", m.Pack)
 	}
 	return nil
 }
