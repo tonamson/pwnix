@@ -48,7 +48,7 @@ PER-TASK PROTOCOL (repeat for each task; commit/push goal after EVERY task)
 4. Commit task with plan message; fetch/rebase onto latest `origin/main`; merge `--no-ff` main; run full main gate:
    bash -n scripts/*.sh && go build ./... && go vet ./... && test -z "$(gofmt -l .)" && go test ./internal/... ./cmd/... -count=1 -timeout 30m
    Docker lock + bash gotool image. Known flake: rerun focused `-count=3`, verify, document.
-5. Immediately update plan checkboxes/Status DONE, `docs/superpowers/COMPLETION-GOAL-PROMPT.md` CURRENT STATUS (counts, WAVE_W<x>_DONE, CLAUDE_REMAINING_PROGRESS=<n>/22, NEXT_OWNER/NEXT_WAVE), roadmap counts, ledger; commit docs; push origin/main IMMEDIATELY; cleanup worktree/branch.
+5. Immediately update plan checkboxes/Status DONE, `docs/superpowers/COMPLETION-GOAL-PROMPT.md` CURRENT STATUS (counts, WAVE_W<x>_DONE, CLAUDE_REMAINING_PROGRESS=<n>/22, NEXT_OWNER/NEXT_WAVE), roadmap counts, ledger; commit docs; push origin/main IMMEDIATELY; cleanup worktree/branch THEN reclaim its Docker leftovers: `git worktree remove <path> --force && git branch -D <branch> && scripts/pwnix-worktree-clean.sh <worktree-dir-basename>` (removes the per-project networks + dind/lab-vm volumes by name; shared caches `rt-research-go-mod`/`rt-research-web-node-modules`/`rt-research-npm-cache` are fixed-name and preserved). NEVER leave per-worktree volumes/networks behind — they fill the Docker VM disk and exhaust the network address pool.
 6. Continue next task in same/next consecutive [C] wave; do NOT start any [D] wave.
 
 CHECKPOINT IF BLOCKED/REFUSED MID-TASK

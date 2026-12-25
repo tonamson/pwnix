@@ -46,7 +46,7 @@ PER-TASK PROTOCOL (repeat for every task; commit/push goal after EVERY task)
 6. Commit plan message; fetch/rebase onto latest origin/main; merge --no-ff main; full main gate:
    bash -n scripts/*.sh && go build ./... && go vet ./... && test -z "$(gofmt -l .)" && go test ./internal/... ./cmd/... -count=1 -timeout 30m
    Docker lock + bash gotool image; known flake focused `-count=3` verify/document.
-7. Immediately update plan checkboxes/Status DONE, CURRENT STATUS (counts, WAVE_W<x>_DONE, DEEPSEEK_PROGRESS, NEXT_OWNER/NEXT_WAVE), roadmap counts, ledger; commit docs; push origin/main; cleanup worktree/branch.
+7. Immediately update plan checkboxes/Status DONE, CURRENT STATUS (counts, WAVE_W<x>_DONE, DEEPSEEK_PROGRESS, NEXT_OWNER/NEXT_WAVE), roadmap counts, ledger; commit docs; push origin/main; cleanup worktree/branch THEN reclaim its Docker leftovers: `git worktree remove <path> --force && git branch -D <branch> && scripts/pwnix-worktree-clean.sh <worktree-dir-basename>` (removes the per-project networks + dind/lab-vm volumes by name; shared caches `rt-research-go-mod`/`rt-research-web-node-modules`/`rt-research-npm-cache` are fixed-name and preserved). NEVER leave per-worktree volumes/networks behind — they fill the Docker VM disk and exhaust the network address pool.
 8. Continue next task in same/consecutive [D] wave; do NOT start a [C] wave.
 
 WHEN DONE WITH CONSECUTIVE [D] WAVES (or blocked)

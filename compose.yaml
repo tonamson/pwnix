@@ -992,9 +992,21 @@ networks:
       config:
         - subnet: "172.34.240.0/24"
 
+# Cache volumes use a fixed, non-project-prefixed `name:` so every git worktree
+# (each a distinct compose project) shares ONE module/npm cache instead of
+# creating its own `<project>_go-mod` copy on first run. This stops the recurring
+# Docker-VM disk fill: previously each worktree re-downloaded the full Go module
+# cache into a separate ~0.5-1GB volume that persisted after the worktree was
+# removed. Shared caches are safe here because docker_lock.sh serializes all
+# gotool/gotool-race runs across worktrees. See scripts/pwnix-worktree-clean.sh
+# for removing a worktree's per-project networks (and any stray volumes) on
+# teardown.
 volumes:
   go-mod:
+    name: rt-research-go-mod
   web-node-modules:
+    name: rt-research-web-node-modules
   npm-cache:
+    name: rt-research-npm-cache
   dind-data:
   pwnix-lab-vm-images:
