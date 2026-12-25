@@ -198,4 +198,6 @@ Giữ thư mục dữ liệu riêng tư (`0700` thư mục, `0600` secret) và b
 
 ## Giấy phép
 
-Repo không có file license cấp dự án. Chỉ dùng cho kiểm thử bảo mật &amp; nghiên cứu **được cấp phép**, tuân thủ pháp luật hiện hành và điều khoản engagement. Công cụ, image và fixture đi kèm mang license riêng (GPL/AGPL/NPSL/BSD/MIT/Apache-2.0) — xem Dockerfile liên quan và [tool packs](docs/guides/tool-packs.md) trước khi phân phối lại. Cung cấp **không bảo hành**; operator chịu trách nhiệm về scope, cấp phép, giữ secret, backup và cleanup.
+Pwnix là **source-available** theo [PolyForm Noncommercial License 1.0.0](LICENSE). Bạn được dùng, nghiên cứu, chỉnh sửa và chia sẻ cho mục đích **phi thương mại** — dùng cá nhân, nghiên cứu, giáo dục, thử nghiệm và kiểm thử. **Mọi hình thức sử dụng thương mại / kinh doanh** — bao gồm sao chép, bán lại, phân phối lại, hay host Pwnix (hoặc sản phẩm phái sinh) cho mục đích thương mại — **phải có sự cho phép bằng văn bản của chủ sở hữu bản quyền** (GitHub: `soutechnology`). Liên hệ chủ sở hữu bản quyền để thỏa thuận giấy phép thương mại.
+
+Ngoài ra, chỉ dùng cho kiểm thử bảo mật &amp; nghiên cứu **được cấp phép**, tuân thủ pháp luật hiện hành và điều khoản engagement. Công cụ, image và fixture đi kèm mang license riêng (GPL/AGPL/NPSL/BSD/MIT/Apache-2.0) — xem Dockerfile liên quan và [tool packs](docs/guides/tool-packs.md) trước khi phân phối lại. Cung cấp **không bảo hành**; operator chịu trách nhiệm về scope, cấp phép, giữ secret, backup và cleanup.
