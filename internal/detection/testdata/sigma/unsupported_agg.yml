@@ -1,0 +1,14 @@
+title: Aggregation Rule Unsupported
+id: 44444444-4444-4444-8444-444444444444
+description: Uses an aggregation condition the bounded matcher cannot evaluate.
+logsource:
+  product: windows
+  category: authentication
+detection:
+  selection:
+    EventID: 4625
+  condition: selection | count() by TargetUserName > 5
+level: medium
+tags:
+  - attack.t1046
+license: DRL-1.1

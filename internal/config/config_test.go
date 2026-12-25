@@ -1333,3 +1333,43 @@ func TestNotifyConfigDefaultsAndValidation(t *testing.T) {
 		require.Contains(t, err.Error(), "PWNIX_TEST_MODE")
 	})
 }
+
+func TestLoadSigmaConfigFromEnv(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PWNIX_DATA_DIR", filepath.Join(dir, "data"))
+
+	// Defaults: all Sigma config empty, fetch/ingest fail closed.
+	t.Setenv("PWNIX_SIGMA_PACKS_DIR", "")
+	t.Setenv("PWNIX_SIGMA_ARCHIVE_URL", "")
+	t.Setenv("PWNIX_SIGMA_ARCHIVE_SHA256", "")
+	cfg, err := Load()
+	require.NoError(t, err)
+	require.Empty(t, cfg.SigmaPacksDir)
+	require.Empty(t, cfg.SigmaArchiveURL)
+	require.Empty(t, cfg.SigmaArchiveSHA256)
+
+	// Valid overrides are accepted; SHA-256 is lowercased.
+	packs := filepath.Join(dir, "sigma")
+	sha := "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789"
+	t.Setenv("PWNIX_SIGMA_PACKS_DIR", packs)
+	t.Setenv("PWNIX_SIGMA_ARCHIVE_URL", "https://github.com/SigmaHQ/sigma/archive/refs/tags/r2026-12-01.tar.gz")
+	t.Setenv("PWNIX_SIGMA_ARCHIVE_SHA256", sha)
+	cfg, err = Load()
+	require.NoError(t, err)
+	require.Equal(t, packs, cfg.SigmaPacksDir)
+	require.Equal(t, "https://github.com/SigmaHQ/sigma/archive/refs/tags/r2026-12-01.tar.gz", cfg.SigmaArchiveURL)
+	require.Equal(t, strings.ToLower(sha), cfg.SigmaArchiveSHA256)
+
+	// A relative packs dir is rejected.
+	t.Setenv("PWNIX_SIGMA_PACKS_DIR", "relative/sigma")
+	_, err = Load()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "PWNIX_SIGMA_PACKS_DIR must be an absolute path")
+
+	// A malformed SHA-256 is rejected.
+	t.Setenv("PWNIX_SIGMA_PACKS_DIR", packs)
+	t.Setenv("PWNIX_SIGMA_ARCHIVE_SHA256", "not-a-digest")
+	_, err = Load()
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "PWNIX_SIGMA_ARCHIVE_SHA256")
+}

@@ -56,6 +56,19 @@ type Config struct {
 	// read by kb_pack_refresh jobs. Override with PWNIX_KB_PACKS_DIR (default
 	// empty: offline pack ingest/refresh fail closed).
 	KBPacksDir string
+	// SigmaPacksDir is the directory the Sigma ingest reads and writes (the
+	// extracted Sigma YAML rules and the ingest manifest). Override with
+	// PWNIX_SIGMA_PACKS_DIR (absolute path; default empty: Sigma fetch/ingest
+	// fail closed). Distinct from KBPacksDir, which is never written by Sigma.
+	SigmaPacksDir string
+	// SigmaArchiveURL is the pinned SigmaHQ release archive URL fetched by
+	// cmd/pwnixsigmafetch. Override with PWNIX_SIGMA_ARCHIVE_URL (default empty:
+	// live fetch fails closed until an operator pins a verified archive).
+	SigmaArchiveURL string
+	// SigmaArchiveSHA256 is the pinned SHA-256 of SigmaArchiveURL. The fetcher
+	// refuses to extract an archive whose digest does not match. Override with
+	// PWNIX_SIGMA_ARCHIVE_SHA256 (default empty: live fetch fails closed).
+	SigmaArchiveSHA256 string
 	// AtomicCatalogDir is the pinned Atomic Red Team atomics directory loaded by
 	// the U3 atomic experiment runner. Override with PWNIX_ATOMIC_DIR (absolute
 	// path; default /opt/pwnix-atomic/atomics baked into the rtw and
@@ -435,6 +448,15 @@ func Load() (Config, error) {
 	kbPacksDir := strings.TrimSpace(envx.Getenv("PWNIX_KB_PACKS_DIR"))
 	if kbPacksDir != "" && !filepath.IsAbs(kbPacksDir) {
 		return Config{}, fmt.Errorf("PWNIX_KB_PACKS_DIR must be an absolute path")
+	}
+	sigmaPacksDir := strings.TrimSpace(envx.Getenv("PWNIX_SIGMA_PACKS_DIR"))
+	if sigmaPacksDir != "" && !filepath.IsAbs(sigmaPacksDir) {
+		return Config{}, fmt.Errorf("PWNIX_SIGMA_PACKS_DIR must be an absolute path")
+	}
+	sigmaArchiveURL := strings.TrimSpace(envx.Getenv("PWNIX_SIGMA_ARCHIVE_URL"))
+	sigmaArchiveSHA := strings.ToLower(strings.TrimSpace(envx.Getenv("PWNIX_SIGMA_ARCHIVE_SHA256")))
+	if sigmaArchiveSHA != "" && !sha256HexPattern.MatchString(sigmaArchiveSHA) {
+		return Config{}, fmt.Errorf("PWNIX_SIGMA_ARCHIVE_SHA256 must be a 64-character hex digest")
 	}
 	atomicCatalogDir := strings.TrimSpace(envx.Getenv("PWNIX_ATOMIC_DIR"))
 	if atomicCatalogDir == "" {
@@ -842,6 +864,9 @@ func Load() (Config, error) {
 		RetentionTickInterval:       retentionTick,
 		IntegrityTickInterval:       integrityTick,
 		KBPacksDir:                  kbPacksDir,
+		SigmaPacksDir:               sigmaPacksDir,
+		SigmaArchiveURL:             sigmaArchiveURL,
+		SigmaArchiveSHA256:          sigmaArchiveSHA,
 		AtomicCatalogDir:            atomicCatalogDir,
 		LogDir:                      logDir,
 		LogMaxBytes:                 logMaxMB * 1024 * 1024,
@@ -1181,6 +1206,9 @@ func ValidateOASTDomain(domainName string) error {
 }
 
 var imageTagPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$`)
+
+// sha256HexPattern matches a lowercase 64-character hex SHA-256 digest.
+var sha256HexPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // validateBuildImageRef validates an optional PWNIX_BUILD_IMAGE_* reference.
 // Empty means the profile is unavailable until configured.
