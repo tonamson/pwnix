@@ -2,6 +2,8 @@
 
 Khảo sát: 2026-12-16 (số sao qua GitHub API). Tất cả tool chạy trong Docker sandbox, egress qua scope-guard, approval theo mức rủi ro. Tool call do wrapper Go sinh argv cố định (không nhận arbitrary flags).
 
+> M8 recon pack (subfinder/dnsx/httpx/katana/gau/ffuf/nuclei/sqlmap/dns_axfr/pcap_analyze/osint_lookup) implementation status: xem [recon pack guide](../guides/recon-pack.md).
+
 ## 1. Web Bug Bounty — Pack MVP (10)
 
 | Tool | Repo / ★ / License | Mục đích làm gì | Agent dùng thế nào |

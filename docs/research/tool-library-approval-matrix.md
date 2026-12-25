@@ -1,6 +1,8 @@
 # Ma trận duyệt thư viện & tool red-team cho AI agent
 
 Ngày khảo sát: 2026-12-16. Số sao/license/last-push lấy qua GitHub API (`gh api`), có thể thay đổi theo thời gian.
+
+> M8 recon pack implementation status / skips: xem [recon pack guide](../guides/recon-pack.md).
 Trạng thái: **đã được operator duyệt toàn bộ** (thư viện nền + tất cả pack tool) ngày 2026-12-16.
 Đã chốt: SQLite `modernc` pure-Go; queue thử River (MPL-2.0) + fallback SQLite; approval mặc định **risk-based**; làm hết các pack; danh sách mục đích từng tool: `docs/research/redteam-tool-inventory.md`.
 Bổ sung 2026-12-16: **CVE Research pack** (tra CVE cũ + mới/updated + research web).
