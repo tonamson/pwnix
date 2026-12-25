@@ -1,0 +1,76 @@
+{
+  "name": "katana",
+  "description": "Web crawling with pinned katana 1.9.0 against validated URLs through the engagement proxy with clamped concurrency (c 1, rl 1). Fixed argv via staged target list, no headless flags; bounded JSONL endpoints filtered to scope.",
+  "pack": "web-mvp",
+  "class": "active",
+  "image": "pwnix-tools-web:local",
+  "binary": "/usr/local/bin/katana",
+  "argv_prefix": [
+    "/usr/local/bin/katana"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "urls": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 10,
+        "uniqueItems": true,
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^(https?://)?[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~!$&'()*+,;=:@%/?#-]*)?$"
+        }
+      },
+      "depth": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 3,
+        "default": 2
+      },
+      "max_urls": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 200,
+        "default": 100
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 180,
+        "default": 10
+      }
+    },
+    "required": [
+      "urls"
+    ]
+  },
+  "risk": "medium",
+  "network_mode": "proxy",
+  "output_parser": "katana-jsonl",
+  "allowed_roles": [
+    "recon",
+    "analyst"
+  ],
+  "timeout_max_s": 180,
+  "max_output_bytes": 524288,
+  "requires_approval": true,
+  "version": "1",
+  "license": "MIT",
+  "license_note": "projectdiscovery/katana MIT; internal build only, not redistributed",
+  "approval_class": "web_scan",
+  "action_classes": {
+    "_default": "web_scan"
+  },
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "attack_technique_ids": [
+    "T1595.001",
+    "T1592.002"
+  ]
+}

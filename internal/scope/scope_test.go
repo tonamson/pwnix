@@ -694,3 +694,81 @@ func TestMatcherResultReasons(t *testing.T) {
 	excluded := assertURL(t, m2, "http://secret.example.com/", false, "e1")
 	require.Contains(t, excluded.Reason, "e1")
 }
+
+func TestCheckHostAnyPort(t *testing.T) {
+	t.Run("empty matcher fails closed", func(t *testing.T) {
+		m := mustCompile(t)
+		res := m.CheckHostAnyPort("example.com")
+		require.False(t, res.Allowed)
+		require.NotEmpty(t, res.Reason)
+	})
+	t.Run("nil matcher fails closed", func(t *testing.T) {
+		var m *scope.Matcher
+		res := m.CheckHostAnyPort("example.com")
+		require.False(t, res.Allowed)
+	})
+	t.Run("domain and wildcard allow ignore ports", func(t *testing.T) {
+		m := mustCompile(t,
+			domain.ScopeRule{ID: "r-domain", Type: domain.ScopeDomain, Value: "example.com", Ports: "80"},
+			domain.ScopeRule{ID: "r-wild", Type: domain.ScopeWildcard, Value: "*.example.com"},
+		)
+		for _, host := range []string{"example.com", "a.example.com"} {
+			res := m.CheckHostAnyPort(host)
+			require.True(t, res.Allowed, "host %q should be allowed any port", host)
+		}
+		require.False(t, m.CheckHostAnyPort("other.org").Allowed)
+	})
+	t.Run("ip and cidr allow match any port", func(t *testing.T) {
+		m := mustCompile(t,
+			domain.ScopeRule{ID: "r-ip", Type: domain.ScopeIP, Value: "203.0.113.10", Ports: "443"},
+			domain.ScopeRule{ID: "r-cidr", Type: domain.ScopeCIDR, Value: "198.51.100.0/24"},
+		)
+		require.True(t, m.CheckHostAnyPort("203.0.113.10").Allowed)
+		require.True(t, m.CheckHostAnyPort("198.51.100.77").Allowed)
+		require.False(t, m.CheckHostAnyPort("192.0.2.1").Allowed)
+	})
+	t.Run("url allow rules never match", func(t *testing.T) {
+		m := mustCompile(t,
+			domain.ScopeRule{ID: "r-url", Type: domain.ScopeURL, Value: "https://example.com/app"},
+		)
+		require.False(t, m.CheckHostAnyPort("example.com").Allowed)
+	})
+	t.Run("exclude wins regardless of ports", func(t *testing.T) {
+		m := mustCompile(t,
+			domain.ScopeRule{ID: "r-allow", Type: domain.ScopeDomain, Value: "example.com"},
+			domain.ScopeRule{ID: "r-ex", Type: domain.ScopeExclude, Value: "secret.example.com"},
+		)
+		res := m.CheckHostAnyPort("secret.example.com")
+		require.False(t, res.Allowed)
+		require.True(t, res.Excluded)
+		require.Equal(t, "r-ex", res.MatchedRuleID)
+	})
+	t.Run("url exclude matches by host regardless of port or path", func(t *testing.T) {
+		m := mustCompile(t,
+			domain.ScopeRule{ID: "r-allow", Type: domain.ScopeDomain, Value: "example.com"},
+			domain.ScopeRule{ID: "r-url-ex", Type: domain.ScopeExclude, Value: "http://blocked.example.com:8080/admin"},
+		)
+		res := m.CheckHostAnyPort("blocked.example.com")
+		require.False(t, res.Allowed)
+		require.True(t, res.Excluded)
+		require.Equal(t, "r-url-ex", res.MatchedRuleID)
+		// Same host under the allowed domain is otherwise allowed; use a
+		// separate exclude to confirm other hosts remain allowed.
+		m2 := mustCompile(t,
+			domain.ScopeRule{ID: "r-allow", Type: domain.ScopeDomain, Value: "example.com"},
+			domain.ScopeRule{ID: "r-url-ex", Type: domain.ScopeExclude, Value: "http://blocked.example.com:8080/admin"},
+		)
+		require.True(t, m2.CheckHostAnyPort("ok.example.com").Allowed)
+	})
+	t.Run("exclude domain with ports still excludes any port", func(t *testing.T) {
+		m := mustCompile(t,
+			domain.ScopeRule{ID: "r-allow", Type: domain.ScopeDomain, Value: "example.com"},
+			domain.ScopeRule{ID: "r-ex", Type: domain.ScopeExclude, Value: "nope.example.com", Ports: "80"},
+		)
+		require.False(t, m.CheckHostAnyPort("nope.example.com").Allowed)
+	})
+	t.Run("invalid host denied", func(t *testing.T) {
+		m := mustCompile(t, domain.ScopeRule{ID: "r", Type: domain.ScopeDomain, Value: "example.com"})
+		require.False(t, m.CheckHostAnyPort("bad host/x").Allowed)
+	})
+}

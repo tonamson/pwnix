@@ -1,0 +1,4 @@
+{"host":"api.example.com","a":["203.0.113.10"],"aaaa":["2001:db8::10"],"cname":["api.example.com.cdn.net"],"mx":["mail.example.com"],"resolver":["10.0.0.2"]}
+{"host":"www.example.com","a":["203.0.113.11"],"txt":["v=spf1 -all"],"ns":["ns1.example.com"],"resolver":["10.0.0.2"]}
+{"host":"api.example.com","a":["203.0.113.10"]}
+{"bad":true}

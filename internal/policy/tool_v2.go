@@ -21,12 +21,16 @@ type ToolV2Context struct {
 	LabOnly          bool
 	NetworkMode      string
 	RequiresApproval bool
-	Engagement       domain.Engagement
-	Policy           domain.EngagementPolicy
-	TargetHost       string
-	SegmentID        string
-	Caps             domain.Caps
-	Now              time.Time
+	// PassiveSource names the exact passive-source token an M8 passive tool
+	// requires in PassiveSourcesEnabled. Zero value leaves existing behavior
+	// unchanged.
+	PassiveSource string
+	Engagement    domain.Engagement
+	Policy        domain.EngagementPolicy
+	TargetHost    string
+	SegmentID     string
+	Caps          domain.Caps
+	Now           time.Time
 }
 
 // EvaluateToolV2 adapts a resolved tool manifest invocation onto the shared
@@ -67,6 +71,9 @@ func EvaluateToolV2(ctx ToolV2Context) DecisionV2 {
 	}
 	if !toolContextListed(ctx.Policy.AllowedPacksTools, ctx.Tool, ctx.Pack) {
 		return deny(fmt.Sprintf("tool %q is outside the engagement allowed packs/tools", ctx.Tool))
+	}
+	if ctx.PassiveSource != "" && !passiveSourceEnabled(ctx.Policy.PassiveSourcesEnabled, ctx.PassiveSource) {
+		return deny(fmt.Sprintf("passive source %q is not enabled for this engagement", ctx.PassiveSource))
 	}
 	if _, err := EffectiveCaps(ctx.Policy); err != nil {
 		return deny("malformed caps policy: " + err.Error())

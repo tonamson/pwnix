@@ -596,6 +596,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		ActionKey:        effective.ActionKey,
 		LabProfile:       effective.LabProfile,
 		LabOnly:          effective.LabOnly,
+		PassiveSource:    passiveSourceForManifest(manifest),
 	}
 	usePolicyV2 := e.policyV2Enabled(req.Engagement, manifest)
 	requireApproval := false
@@ -621,6 +622,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			LabOnly:          effective.LabOnly,
 			NetworkMode:      effective.NetworkMode,
 			RequiresApproval: effective.RequiresApproval,
+			PassiveSource:    passiveSourceForManifest(manifest),
 			Engagement:       req.Engagement,
 			Policy:           req.Policy,
 			TargetHost:       targetHost,
@@ -712,68 +714,47 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			})
 			return ExecuteResult{}, fmt.Errorf("%w: ensure rtnet: %v", ErrDenied, err)
 		}
-		// Array target fields must be single-valued on the legacy
-		// (non-controller) path too. Task 9's optional scalar companion DC
-		// remains allowed for manifests that do not narrow gateway_target_args.
-		if err := gatewayArrayTargetArgError(argsObj, gatewayTargetArgKeysForManifest(manifest)); err != nil {
-			_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
-				"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
-			})
-			return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
-		}
-		if len(manifest.GatewayTargetArgs) > 0 {
-			if err := gatewayArgsTargetHost(manifest, argsObj, targetHost); err != nil {
+		if isReconGatewayManifest(manifest) {
+			if e.L3 == nil {
 				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
-					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+					"tool": manifest.Name, "reason": "gateway_controller_required",
 				})
-				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+				return ExecuteResult{}, fmt.Errorf("%w: recon gateway tool %s requires the per-segment gateway controller", ErrDenied, manifest.Name)
 			}
-		}
-		if e.L3 != nil {
-			if err := gatewayArgsTargetHost(manifest, argsObj, targetHost); err != nil {
+			planReq := req
+			if strings.TrimSpace(planReq.SegmentID) == "" {
+				segID, segErr := e.resolveSoleGatewaySegment(ctx, req.Engagement.ID)
+				if segErr != nil {
+					_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+						"tool": manifest.Name, "reason": "gateway_segment_required",
+					})
+					return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, segErr)
+				}
+				planReq.SegmentID = segID
+			}
+			targets, reconPorts, reconProtocols, planSegment, planErr := reconGatewayPlan(manifest, matcher, argsObj, planReq, e.L3)
+			if planErr != nil {
 				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
-					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+					"tool": manifest.Name, "reason": boundedSummaryString(planErr.Error()),
 				})
-				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+				if errors.Is(planErr, ErrScopeDenied) {
+					return ExecuteResult{}, fmt.Errorf("%w: %w: %v", ErrDenied, ErrScopeDenied, planErr)
+				}
+				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, planErr)
 			}
-			if strings.TrimSpace(req.SegmentID) == "" {
-				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
-					"tool": manifest.Name, "reason": "gateway_segment_required",
-				})
-				return ExecuteResult{}, fmt.Errorf("%w: gateway requires a verified segment", ErrDenied)
-			}
-			if err := gatewayArgsTargetHost(manifest, argsObj, targetHost); err != nil {
-				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
-					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
-				})
-				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
-			}
-			if err := toolcatalog.ValidateAPTRequiredGatewayProtocols(manifest.Name, manifest.GatewayProtocols); err != nil {
-				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
-					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
-				})
-				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
-			}
-
-			argPorts, err := gatewayArgPorts(manifest, argsObj)
-			if err != nil {
-				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
-					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
-				})
-				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
-			}
-			portProtocols, err := gatewayPortProtocolsForArgs(manifest, argsObj)
-			if err != nil {
-				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
-					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
-				})
-				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
-			}
+			req.SegmentID = planSegment
 			var prepared PreparedGateway
-			if controller, ok := e.L3.(GatewayPortProtocolController); ok && len(portProtocols) > 0 {
-				prepared, err = controller.PrepareGatewayWithPortProtocols(ctx, req.Engagement.ID, req.SegmentID, targetHost, argPorts, manifest.GatewayProtocols, portProtocols)
+			if len(targets) > 1 {
+				controller, ok := e.L3.(GatewayTargetsController)
+				if !ok {
+					_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+						"tool": manifest.Name, "reason": "multi_target_gateway_unsupported",
+					})
+					return ExecuteResult{}, fmt.Errorf("%w: multi_target_gateway_unsupported: gateway controller lacks multi-target support", ErrDenied)
+				}
+				prepared, err = controller.PrepareGatewayTargets(ctx, req.Engagement.ID, planSegment, targets, reconPorts, reconProtocols)
 			} else {
-				prepared, err = e.L3.PrepareGateway(ctx, req.Engagement.ID, req.SegmentID, targetHost, argPorts, manifest.GatewayProtocols)
+				prepared, err = e.L3.PrepareGateway(ctx, req.Engagement.ID, planSegment, targets[0], reconPorts, reconProtocols)
 			}
 			if err != nil {
 				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
@@ -782,11 +763,14 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 				return ExecuteResult{}, fmt.Errorf("%w: gateway policy denied: %v", ErrDenied, err)
 			}
 			preparedGateway = &prepared
-			plan, err := gatewayPlanFromPrepared(prepared)
-			if err != nil {
-				return ExecuteResult{}, fmt.Errorf("%w: gateway policy denied: %v", ErrDenied, err)
+			plan, perr := gatewayPlanFromPrepared(prepared)
+			if perr != nil {
+				return ExecuteResult{}, fmt.Errorf("%w: gateway policy denied: %v", ErrDenied, perr)
 			}
 			gatewayPlanRes = plan
+			if strings.TrimSpace(targetHost) == "" && len(targets) > 0 {
+				targetHost = targets[0]
+			}
 			record := map[string]any{
 				"allowed":                true,
 				"reason":                 "scope enforced by rtnet per-segment L3 gateway",
@@ -794,44 +778,133 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 				"matched_scope_rule_ids": plan.MatchedScopeRuleIDs,
 				"resolved_ips":           plan.ResolvedIPs,
 			}
-			encoded, err := json.Marshal(record)
-			if err != nil {
-				return ExecuteResult{}, fmt.Errorf("toolexec: encode gateway scope check: %w", err)
+			encoded, jerr := json.Marshal(record)
+			if jerr != nil {
+				return ExecuteResult{}, fmt.Errorf("toolexec: encode gateway scope check: %w", jerr)
 			}
 			scopeCheckJSON = string(encoded)
 		} else {
-			provider, ok := e.Sandbox.(engagementL3Provider)
-			if !ok {
-				_ = e.appendGatewayEvent(ctx, req, nil, "l3_gateway_unavailable", map[string]any{
-					"tool": manifest.Name, "reason": "sandbox runner does not support L3 network provisioning",
+			// Array target fields must be single-valued on the legacy
+			// (non-controller) path too. Task 9's optional scalar companion DC
+			// remains allowed for manifests that do not narrow gateway_target_args.
+			if err := gatewayArrayTargetArgError(argsObj, gatewayTargetArgKeysForManifest(manifest)); err != nil {
+				_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+					"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
 				})
-				return ExecuteResult{}, fmt.Errorf("%w: L3 gateway is unavailable", ErrDenied)
+				return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
 			}
-			info, err := provider.EnsureEngagementL3Network(ctx, req.Engagement.ID)
-			if err != nil {
-				_ = e.appendGatewayEvent(ctx, req, nil, "l3_gateway_unavailable", map[string]any{
-					"tool": manifest.Name, "reason": err.Error(),
-				})
-				return ExecuteResult{}, fmt.Errorf("%w: ensure L3 network: %v", ErrDenied, err)
+			if len(manifest.GatewayTargetArgs) > 0 {
+				if err := gatewayArgsTargetHost(manifest, argsObj, targetHost); err != nil {
+					_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+						"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+					})
+					return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+				}
 			}
-			plan, err := e.compileGatewayPlan(ctx, req, manifest, argsObj, info)
-			if err != nil {
-				return ExecuteResult{}, fmt.Errorf("%w: %w: gateway policy denied: %v", ErrDenied, ErrScopeDenied, err)
+			if e.L3 != nil {
+				if err := gatewayArgsTargetHost(manifest, argsObj, targetHost); err != nil {
+					_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+						"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+					})
+					return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+				}
+				if strings.TrimSpace(req.SegmentID) == "" {
+					_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+						"tool": manifest.Name, "reason": "gateway_segment_required",
+					})
+					return ExecuteResult{}, fmt.Errorf("%w: gateway requires a verified segment", ErrDenied)
+				}
+				if err := gatewayArgsTargetHost(manifest, argsObj, targetHost); err != nil {
+					_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+						"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+					})
+					return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+				}
+				if err := toolcatalog.ValidateAPTRequiredGatewayProtocols(manifest.Name, manifest.GatewayProtocols); err != nil {
+					_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+						"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+					})
+					return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+				}
+
+				argPorts, err := gatewayArgPorts(manifest, argsObj)
+				if err != nil {
+					_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+						"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+					})
+					return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+				}
+				portProtocols, err := gatewayPortProtocolsForArgs(manifest, argsObj)
+				if err != nil {
+					_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+						"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+					})
+					return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, err)
+				}
+				var prepared PreparedGateway
+				if controller, ok := e.L3.(GatewayPortProtocolController); ok && len(portProtocols) > 0 {
+					prepared, err = controller.PrepareGatewayWithPortProtocols(ctx, req.Engagement.ID, req.SegmentID, targetHost, argPorts, manifest.GatewayProtocols, portProtocols)
+				} else {
+					prepared, err = e.L3.PrepareGateway(ctx, req.Engagement.ID, req.SegmentID, targetHost, argPorts, manifest.GatewayProtocols)
+				}
+				if err != nil {
+					_ = e.appendGatewayEvent(ctx, req, nil, "gateway_denied", map[string]any{
+						"tool": manifest.Name, "reason": boundedSummaryString(err.Error()),
+					})
+					return ExecuteResult{}, fmt.Errorf("%w: gateway policy denied: %v", ErrDenied, err)
+				}
+				preparedGateway = &prepared
+				plan, err := gatewayPlanFromPrepared(prepared)
+				if err != nil {
+					return ExecuteResult{}, fmt.Errorf("%w: gateway policy denied: %v", ErrDenied, err)
+				}
+				gatewayPlanRes = plan
+				record := map[string]any{
+					"allowed":                true,
+					"reason":                 "scope enforced by rtnet per-segment L3 gateway",
+					"delegated_to_guard":     false,
+					"matched_scope_rule_ids": plan.MatchedScopeRuleIDs,
+					"resolved_ips":           plan.ResolvedIPs,
+				}
+				encoded, err := json.Marshal(record)
+				if err != nil {
+					return ExecuteResult{}, fmt.Errorf("toolexec: encode gateway scope check: %w", err)
+				}
+				scopeCheckJSON = string(encoded)
+			} else {
+				provider, ok := e.Sandbox.(engagementL3Provider)
+				if !ok {
+					_ = e.appendGatewayEvent(ctx, req, nil, "l3_gateway_unavailable", map[string]any{
+						"tool": manifest.Name, "reason": "sandbox runner does not support L3 network provisioning",
+					})
+					return ExecuteResult{}, fmt.Errorf("%w: L3 gateway is unavailable", ErrDenied)
+				}
+				info, err := provider.EnsureEngagementL3Network(ctx, req.Engagement.ID)
+				if err != nil {
+					_ = e.appendGatewayEvent(ctx, req, nil, "l3_gateway_unavailable", map[string]any{
+						"tool": manifest.Name, "reason": err.Error(),
+					})
+					return ExecuteResult{}, fmt.Errorf("%w: ensure L3 network: %v", ErrDenied, err)
+				}
+				plan, err := e.compileGatewayPlan(ctx, req, manifest, argsObj, info)
+				if err != nil {
+					return ExecuteResult{}, fmt.Errorf("%w: %w: gateway policy denied: %v", ErrDenied, ErrScopeDenied, err)
+				}
+				gatewayPlanRes = plan
+				e.rememberGatewayPlan(req.Engagement.ID, info)
+				record := map[string]any{
+					"allowed":                true,
+					"reason":                 "scope enforced by rtnet L3 gateway",
+					"delegated_to_guard":     false,
+					"matched_scope_rule_ids": plan.MatchedScopeRuleIDs,
+					"resolved_ips":           plan.ResolvedIPs,
+				}
+				encoded, err := json.Marshal(record)
+				if err != nil {
+					return ExecuteResult{}, fmt.Errorf("toolexec: encode gateway scope check: %w", err)
+				}
+				scopeCheckJSON = string(encoded)
 			}
-			gatewayPlanRes = plan
-			e.rememberGatewayPlan(req.Engagement.ID, info)
-			record := map[string]any{
-				"allowed":                true,
-				"reason":                 "scope enforced by rtnet L3 gateway",
-				"delegated_to_guard":     false,
-				"matched_scope_rule_ids": plan.MatchedScopeRuleIDs,
-				"resolved_ips":           plan.ResolvedIPs,
-			}
-			encoded, err := json.Marshal(record)
-			if err != nil {
-				return ExecuteResult{}, fmt.Errorf("toolexec: encode gateway scope check: %w", err)
-			}
-			scopeCheckJSON = string(encoded)
 		}
 	} else {
 		if e.Guard == nil {
@@ -1392,6 +1465,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if artErr == nil {
 		output, extra, formatErr = e.formatOutputWithRedactor(ctx, inv.RunID, manifest.Name, argsObj, formatInput, &inv, redactor)
 		created = append(created, extra...)
+		if formatErr == nil && matcher != nil && (manifest.Name == "katana" || manifest.Name == "gau") {
+			output = filterScopeURLs(manifest.Name, matcher, output)
+		}
 	}
 	// Gateway audit draining must always happen whenever a tool container
 	// executed, even if artifact persistence or output formatting failed.
@@ -2228,6 +2304,23 @@ func (e *Executor) prepareRun(
 		prep.readOnlyFiles = readOnly
 	}
 
+	reconInputs, err := reconStagedInputs(manifest, argsObj)
+	if err != nil {
+		return nil, err
+	}
+	if len(reconInputs) > 0 {
+		if prep.readOnlyFiles == nil {
+			prep.readOnlyFiles = reconInputs
+		} else {
+			for p, data := range reconInputs {
+				if _, exists := prep.readOnlyFiles[p]; exists {
+					return nil, fmt.Errorf("toolexec: duplicate read-only input path %q", p)
+				}
+				prep.readOnlyFiles[p] = data
+			}
+		}
+	}
+
 	stageReadOnly, datasetIDs, err := e.stageDataInputs(ctx, manifest, argsObj)
 	if err != nil {
 		return nil, err
@@ -2976,9 +3069,17 @@ func buildScopeCheck(toolName string, matcher *scope.Matcher, argsObj map[string
 		record.Reason = "scope enforced by rtguard at egress"
 		record.DelegatedToGuard = true
 	default:
-		record.Allowed = true
-		record.Reason = "scope enforced by rtguard at egress"
-		record.DelegatedToGuard = true
+		if manifest, ok := lookupManifest(toolName); ok && isReconScopeTool(manifest.Name) {
+			rec, err := checkReconScope(manifest, matcher, argsObj)
+			if err != nil {
+				return "", err
+			}
+			record = rec
+		} else {
+			record.Allowed = true
+			record.Reason = "scope enforced by rtguard at egress"
+			record.DelegatedToGuard = true
+		}
 	}
 	encoded, err := json.Marshal(record)
 	if err != nil {

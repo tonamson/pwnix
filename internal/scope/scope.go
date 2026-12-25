@@ -631,6 +631,50 @@ func (m *Matcher) CheckHost(host string, port int) MatchResult {
 	return MatchResult{Reason: "no matching allow rule"}
 }
 
+// CheckHostAnyPort evaluates a host (hostname or IP literal) ignoring all
+// port restrictions. Allow matches only domain/wildcard/ip/cidr rules; URL
+// allow rules never match. Any matching exclude rule (a URL exclude whose host
+// matches, or a domain/wildcard/ip/cidr exclude) wins regardless of ports.
+// Port rules and per-rule Ports are ignored by this any-port check. An empty
+// matcher fails closed.
+func (m *Matcher) CheckHostAnyPort(host string) MatchResult {
+	h, ipStr, err := normalizeHost(host)
+	if err != nil {
+		// Never echo the raw host value: malformed hosts may carry secret-like
+		// userinfo or credentials into reasons/logs.
+		return MatchResult{Reason: "invalid host"}
+	}
+	if m == nil || m.total == 0 {
+		return MatchResult{Reason: "empty scope: fail closed"}
+	}
+	var ip net.IP
+	if ipStr != "" {
+		ip = net.ParseIP(ipStr)
+	}
+	for i := range m.excludes {
+		r := &m.excludes[i]
+		if r.kind == domain.ScopeURL {
+			if r.host == h {
+				return MatchResult{MatchedRuleID: r.id, MatchedRuleKind: string(r.kind), Excluded: true, Reason: fmt.Sprintf("excluded by scope rule %s", ruleLabel(r))}
+			}
+			continue
+		}
+		if ruleMatchesHost(r, h, ip) {
+			return MatchResult{MatchedRuleID: r.id, MatchedRuleKind: string(r.kind), Excluded: true, Reason: fmt.Sprintf("excluded by scope rule %s", ruleLabel(r))}
+		}
+	}
+	for i := range m.allow {
+		r := &m.allow[i]
+		if r.kind == domain.ScopeURL || r.kind == domain.ScopePort {
+			continue
+		}
+		if ruleMatchesHost(r, h, ip) {
+			return MatchResult{Allowed: true, MatchedRuleID: r.id, MatchedRuleKind: string(r.kind), Reason: fmt.Sprintf("allowed by scope rule %s", ruleLabel(r))}
+		}
+	}
+	return MatchResult{Reason: "no matching allow rule"}
+}
+
 // HasIPAllowRules reports whether the matcher contains at least one explicit
 // ip or cidr allow rule.
 func (m *Matcher) HasIPAllowRules() bool {

@@ -1,0 +1,5 @@
+{"timestamp":"2026-12-25T00:00:00Z","request":{"endpoint":"https://app.example.com/"},"response":{}}
+{"timestamp":"2026-12-25T00:00:01Z","endpoint":"https://app.example.com/admin"}
+{"request":{"endpoint":"https://app.example.com/"}}
+{"request":{"endpoint":"https://out.example.net/x"},"error":"connection refused"}
+{"request":{"endpoint":"http://127.0.0.1:1/"}}

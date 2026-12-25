@@ -36,6 +36,9 @@ type PreparedGateway struct {
 	Protocols           []string
 	MatchedScopeRuleIDs []string
 	TargetHost          string
+	// TargetHosts holds every validated target for multi-target gateway plans
+	// (for example dnsx multiple domains); single-target plans carry one entry.
+	TargetHosts []string
 }
 
 // GatewayController prepares and releases the per-segment L3 gateway state
@@ -56,6 +59,19 @@ type GatewayController interface {
 type GatewayPortProtocolController interface {
 	PrepareGatewayWithPortProtocols(ctx context.Context, engagementID, segmentID, targetHost string, argPorts []int, protocols []string, portProtocols map[int][]string) (PreparedGateway, error)
 }
+
+// GatewayTargetsController is implemented by gateway controllers that can
+// compile one combined per-segment policy for multiple targets (M8 dnsx).
+// Controllers that lack it fail closed multi_target_gateway_unsupported for
+// multi-target plans while single-target plans keep using PrepareGateway.
+type GatewayTargetsController interface {
+	PrepareGatewayTargets(ctx context.Context, engagementID, segmentID string, targetHosts []string, argPorts []int, protocols []string) (PreparedGateway, error)
+}
+
+// maxMultiTargetGatewayAllowRules bounds the combined allow rules of a
+// multi-target gateway plan (single-target plans keep the 64 rule cap in
+// compileGatewayPlan; 50 dnsx domains x resolved IPs x two protocols fit here).
+const maxMultiTargetGatewayAllowRules = 512
 
 // RateResolver returns the effective global L3 caps for an engagement. The
 // engagement policy override is applied by EffectiveL3Rate.
@@ -176,16 +192,23 @@ func (r *topologyResolver) LookupIPAddr(ctx context.Context, host string) ([]net
 // rtnet policy; PushGateway publishes the prepared policy only after approval
 // and credential/image resolution succeed.
 func (g *L3Gateway) PrepareGateway(ctx context.Context, engagementID, segmentID, targetHost string, argPorts []int, protocols []string) (PreparedGateway, error) {
-	return g.prepareGateway(ctx, engagementID, segmentID, targetHost, argPorts, protocols, nil)
+	return g.prepareGatewayTargets(ctx, engagementID, segmentID, []string{targetHost}, argPorts, protocols, nil)
 }
 
 // PrepareGatewayWithPortProtocols applies exact per-port protocol grants
 // declared by a manifest's gateway_port_protocols metadata.
 func (g *L3Gateway) PrepareGatewayWithPortProtocols(ctx context.Context, engagementID, segmentID, targetHost string, argPorts []int, protocols []string, portProtocols map[int][]string) (PreparedGateway, error) {
-	return g.prepareGateway(ctx, engagementID, segmentID, targetHost, argPorts, protocols, portProtocols)
+	return g.prepareGatewayTargets(ctx, engagementID, segmentID, []string{targetHost}, argPorts, protocols, portProtocols)
 }
 
-func (g *L3Gateway) prepareGateway(ctx context.Context, engagementID, segmentID, targetHost string, argPorts []int, protocols []string, portProtocols map[int][]string) (PreparedGateway, error) {
+// PrepareGatewayTargets compiles ONE combined per-segment policy covering all
+// target hosts in a single PreparedGateway (for example dnsx multiple
+// domains). A single-target call is identical to PrepareGateway.
+func (g *L3Gateway) PrepareGatewayTargets(ctx context.Context, engagementID, segmentID string, targetHosts []string, argPorts []int, protocols []string) (PreparedGateway, error) {
+	return g.prepareGatewayTargets(ctx, engagementID, segmentID, targetHosts, argPorts, protocols, nil)
+}
+
+func (g *L3Gateway) prepareGatewayTargets(ctx context.Context, engagementID, segmentID string, targetHosts []string, argPorts []int, protocols []string, portProtocols map[int][]string) (PreparedGateway, error) {
 	if g == nil {
 		return PreparedGateway{}, errors.New("toolexec: L3 gateway is not configured")
 	}
@@ -205,9 +228,25 @@ func (g *L3Gateway) prepareGateway(ctx context.Context, engagementID, segmentID,
 	if strings.TrimSpace(engagementID) == "" || strings.TrimSpace(segmentID) == "" {
 		return PreparedGateway{}, errors.New("toolexec: gateway requires engagement and segment ids")
 	}
-	if strings.TrimSpace(targetHost) == "" {
+	hostByKey := map[string]string{}
+	for _, raw := range targetHosts {
+		host := strings.TrimSpace(raw)
+		if host == "" {
+			return PreparedGateway{}, errors.New("toolexec: gateway requires a target host")
+		}
+		key := normalizeGatewayHost(host)
+		if _, exists := hostByKey[key]; !exists {
+			hostByKey[key] = host
+		}
+	}
+	if len(hostByKey) == 0 {
 		return PreparedGateway{}, errors.New("toolexec: gateway requires a target host")
 	}
+	hosts := make([]string, 0, len(hostByKey))
+	for _, host := range hostByKey {
+		hosts = append(hosts, host)
+	}
+	sort.Strings(hosts)
 	engagement, err := g.Store.GetEngagement(ctx, engagementID)
 	if err != nil {
 		return PreparedGateway{}, fmt.Errorf("toolexec: load engagement %q: %w", engagementID, err)
@@ -298,58 +337,113 @@ func (g *L3Gateway) prepareGateway(ctx context.Context, engagementID, segmentID,
 		info.SegmentID = segmentID
 	}
 
-	req := ExecuteRequest{
+	baseReq := ExecuteRequest{
 		Engagement: *engagement,
 		Policy:     *policy,
 		ScopeRules: scopeRules,
 		SegmentID:  segmentID,
-		TargetHost: targetHost,
 	}
 	if g.Rates != nil {
 		caps, err := g.Rates.EffectiveL3Rate(ctx, engagementID)
 		if err != nil {
 			return PreparedGateway{}, err
 		}
-		req.RateSettings = rateSettingsFromCaps(caps)
-	}
-	manifest := toolcatalog.Manifest{Name: "l3_gateway", GatewayProtocols: normalizedProtocols}
-	argsObj := map[string]any{"target": targetHost}
-	if len(normalizedPorts) > 0 {
-		if len(portProtocols) > 0 {
-			if len(portProtocols) != len(normalizedPorts) {
-				return PreparedGateway{}, errors.New("toolexec: per-port protocols do not cover the exact prepared ports")
-			}
-			encodedProtocols := make(map[string][]string, len(portProtocols))
-			for _, port := range normalizedPorts {
-				values, ok := portProtocols[port]
-				if !ok || len(values) == 0 {
-					return PreparedGateway{}, fmt.Errorf("toolexec: missing protocols for prepared port %d", port)
-				}
-				encodedProtocols[strconv.Itoa(port)] = append([]string(nil), values...)
-			}
-			manifest.GatewayPorts = append([]int(nil), normalizedPorts...)
-			manifest.GatewayPortProtocols = encodedProtocols
-		} else {
-			manifest.InputSchema = json.RawMessage(`{"type":"object","properties":{"ports":{"type":"string"}}}`)
-			argsObj["ports"] = gatewayPortsSpec(normalizedPorts)
-		}
+		baseReq.RateSettings = rateSettingsFromCaps(caps)
 	}
 	compiler := &Executor{Store: g.Store, Resolver: g.resolver(engagementID)}
-	plan, err := compiler.compileGatewayPlan(ctx, req, manifest, argsObj, info)
-	if err != nil {
-		return PreparedGateway{}, fmt.Errorf("toolexec: compile gateway policy: %w", err)
+	allowSet := map[string]rtnet.AllowRule{}
+	excludeSet := map[string]bool{}
+	dnsSet := map[string]bool{}
+	resolvedSet := map[string]bool{}
+	matchedSet := map[string]bool{}
+	var effectiveCaps l3policy.RateCaps
+	for _, targetHost := range hosts {
+		req := baseReq
+		req.TargetHost = targetHost
+		manifest := toolcatalog.Manifest{Name: "l3_gateway", GatewayProtocols: normalizedProtocols}
+		argsObj := map[string]any{"target": targetHost}
+		if len(normalizedPorts) > 0 {
+			if len(portProtocols) > 0 {
+				if len(portProtocols) != len(normalizedPorts) {
+					return PreparedGateway{}, errors.New("toolexec: per-port protocols do not cover the exact prepared ports")
+				}
+				encodedProtocols := make(map[string][]string, len(portProtocols))
+				for _, port := range normalizedPorts {
+					values, ok := portProtocols[port]
+					if !ok || len(values) == 0 {
+						return PreparedGateway{}, fmt.Errorf("toolexec: missing protocols for prepared port %d", port)
+					}
+					encodedProtocols[strconv.Itoa(port)] = append([]string(nil), values...)
+				}
+				manifest.GatewayPorts = append([]int(nil), normalizedPorts...)
+				manifest.GatewayPortProtocols = encodedProtocols
+			} else {
+				manifest.InputSchema = json.RawMessage(`{"type":"object","properties":{"ports":{"type":"string"}}}`)
+				argsObj["ports"] = gatewayPortsSpec(normalizedPorts)
+			}
+		}
+		plan, err := compiler.compileGatewayPlan(ctx, req, manifest, argsObj, info)
+		if err != nil {
+			return PreparedGateway{}, fmt.Errorf("toolexec: compile gateway policy: %w", err)
+		}
+		if err := validateResolvedInScope(scopeRules, targetHost, plan.ResolvedIPs); err != nil {
+			return PreparedGateway{}, err
+		}
+		for _, rule := range plan.Policy.Allow {
+			allowSet[allowRuleKey(rule)] = rule
+		}
+		for _, ex := range plan.Policy.Exclude {
+			excludeSet[ex] = true
+		}
+		for _, d := range plan.Policy.DNSAllow {
+			dnsSet[d] = true
+		}
+		for _, ip := range plan.ResolvedIPs {
+			resolvedSet[ip] = true
+		}
+		for _, id := range plan.MatchedScopeRuleIDs {
+			matchedSet[id] = true
+		}
+		effectiveCaps = plan.EffectiveCaps
 	}
-	if err := validateResolvedInScope(scopeRules, targetHost, plan.ResolvedIPs); err != nil {
-		return PreparedGateway{}, err
+	if len(allowSet) == 0 {
+		return PreparedGateway{}, errors.New("toolexec: gateway policy has no allow rules")
 	}
+	allowCap := maxGatewayAllowRules
+	if len(hosts) > 1 {
+		allowCap = maxMultiTargetGatewayAllowRules
+	}
+	if len(allowSet) > allowCap {
+		return PreparedGateway{}, fmt.Errorf("toolexec: gateway allow rules (%d) exceed cap %d", len(allowSet), allowCap)
+	}
+	allow := make([]rtnet.AllowRule, 0, len(allowSet))
+	for _, rule := range allowSet {
+		allow = append(allow, rule)
+	}
+	sort.Slice(allow, func(i, j int) bool { return allowRuleLess(allow[i], allow[j]) })
+	sortedKeys := func(set map[string]bool) []string {
+		out := make([]string, 0, len(set))
+		for key := range set {
+			out = append(out, key)
+		}
+		sort.Strings(out)
+		return out
+	}
+	excludes := sortedKeys(excludeSet)
+	dnsAllow := sortedKeys(dnsSet)
+	if len(dnsAllow) > allowCap {
+		return PreparedGateway{}, fmt.Errorf("toolexec: gateway DNS allow entries (%d) exceed cap %d", len(dnsAllow), allowCap)
+	}
+	resolved := sortedKeys(resolvedSet)
+	matched := sortedKeys(matchedSet)
 	segmentPolicy := rtnet.SegmentPolicy{
 		SegmentID:   info.SegmentID,
 		SegmentName: info.SegmentName,
 		SegmentCIDR: info.SegmentCIDR,
-		Allow:       plan.Policy.Allow,
-		Exclude:     plan.Policy.Exclude,
-		DNSAllow:    plan.Policy.DNSAllow,
-		Rate:        plan.Policy.Rate,
+		Allow:       allow,
+		Exclude:     excludes,
+		DNSAllow:    dnsAllow,
+		Rate:        rtnetRateFromCaps(effectiveCaps),
 	}
 	if err := rtnet.ValidateSegmentPolicy(segmentPolicy); err != nil {
 		return PreparedGateway{}, fmt.Errorf("toolexec: invalid gateway segment policy: %w", err)
@@ -361,13 +455,14 @@ func (g *L3Gateway) prepareGateway(ctx context.Context, engagementID, segmentID,
 		Info:                info,
 		Segment:             *segment,
 		Policy:              segmentPolicy,
-		EffectiveCaps:       plan.EffectiveCaps,
-		ResolvedIPs:         append([]string(nil), plan.ResolvedIPs...),
+		EffectiveCaps:       effectiveCaps,
+		ResolvedIPs:         resolved,
 		Ports:               append([]int(nil), normalizedPorts...),
 		EffectivePorts:      effectiveGatewayPorts(segmentPolicy, normalizedPorts),
 		Protocols:           append([]string(nil), normalizedProtocols...),
-		MatchedScopeRuleIDs: append([]string(nil), plan.MatchedScopeRuleIDs...),
-		TargetHost:          targetHost,
+		MatchedScopeRuleIDs: matched,
+		TargetHost:          hosts[0],
+		TargetHosts:         hosts,
 	}, nil
 }
 
@@ -395,7 +490,7 @@ func (g *L3Gateway) PushGateway(ctx context.Context, engagementID, segmentID str
 	if version <= 0 {
 		return 0, fmt.Errorf("toolexec: invalid rtnet segment policy version %d", version)
 	}
-	if err := g.appendPolicySnapshotEvent(ctx, engagementID, segmentID, prepared.TargetHost, prepared.Ports, prepared.Protocols, prepared.Policy, version); err != nil {
+	if err := g.appendPolicySnapshotEvent(ctx, engagementID, segmentID, prepared.TargetHost, prepared.TargetHosts, prepared.Ports, prepared.Protocols, prepared.Policy, version); err != nil {
 		return 0, err
 	}
 	return version, nil
@@ -409,12 +504,18 @@ func (g *L3Gateway) ReleaseGateway(ctx context.Context, engagementID, segmentID 
 	return nil
 }
 
-func (g *L3Gateway) appendPolicySnapshotEvent(ctx context.Context, engagementID, segmentID, targetHost string, ports []int, protocols []string, policy rtnet.SegmentPolicy, version int64) error {
+func (g *L3Gateway) appendPolicySnapshotEvent(ctx context.Context, engagementID, segmentID, targetHost string, targetHosts []string, ports []int, protocols []string, policy rtnet.SegmentPolicy, version int64) error {
+	targetHostsSorted := append([]string(nil), targetHosts...)
+	if len(targetHostsSorted) == 0 && strings.TrimSpace(targetHost) != "" {
+		targetHostsSorted = []string{targetHost}
+	}
+	sort.Strings(targetHostsSorted)
 	payload := map[string]any{
 		"engagement_id": engagementID,
 		"segment_id":    segmentID,
 		"version":       version,
 		"target_host":   targetHost,
+		"target_hosts":  targetHostsSorted,
 		"ports":         ports,
 		"protocols":     protocols,
 		"rate": map[string]int{
@@ -710,6 +811,10 @@ func gatewayPlanFromPrepared(prepared PreparedGateway) (*gatewayPlan, error) {
 		DNSAllow:    append([]string(nil), prepared.Policy.DNSAllow...),
 		Rate:        prepared.Policy.Rate,
 	}
+	targets := append([]string(nil), prepared.TargetHosts...)
+	if len(targets) == 0 {
+		targets = []string{prepared.TargetHost}
+	}
 	summary := approvalL3Policy{
 		Gateway:        true,
 		NetworkMode:    "gateway",
@@ -725,6 +830,7 @@ func gatewayPlanFromPrepared(prepared PreparedGateway) (*gatewayPlan, error) {
 		Ports:          append([]int(nil), prepared.Ports...),
 		EffectivePorts: append([]int(nil), prepared.EffectivePorts...),
 		Protocols:      append([]string(nil), prepared.Protocols...),
+		Targets:        targets,
 	}
 	encoded, err := json.Marshal(summary)
 	if err != nil {
@@ -736,7 +842,7 @@ func gatewayPlanFromPrepared(prepared PreparedGateway) (*gatewayPlan, error) {
 		EffectiveCaps:       prepared.EffectiveCaps,
 		ResolvedIPs:         append([]string(nil), prepared.ResolvedIPs...),
 		MatchedScopeRuleIDs: append([]string(nil), prepared.MatchedScopeRuleIDs...),
-		Targets:             []string{prepared.TargetHost},
+		Targets:             targets,
 		Protocols:           append([]string(nil), prepared.Protocols...),
 		L3PolicyJSON:        encoded,
 		Controller:          true,

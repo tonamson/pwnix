@@ -1066,3 +1066,31 @@ func TestWebFetchAuditRedactsSensitiveQueryParams(t *testing.T) {
 	require.NotContains(t, ev.PayloadJSON, "supersecret")
 	require.Contains(t, ev.PayloadJSON, "x=1")
 }
+
+func TestResearchAllowlistPassiveReconHosts(t *testing.T) {
+	allow := DefaultResearchAllowlist()
+	for _, host := range []string{
+		"crt.sh",
+		"api.hackertarget.com",
+		"web.archive.org",
+		"index.commoncrawl.org",
+		"otx.alienvault.com",
+	} {
+		require.True(t, hostAllowed(host, allow), "passive recon host %q must be in the default research allowlist", host)
+	}
+	require.False(t, hostAllowed("evil.example.com", allow))
+	require.False(t, hostAllowed("127.0.0.1", allow))
+	// A subdomain of an allowlisted research host is allowed by suffix match.
+	require.True(t, hostAllowed("sub.crt.sh", allow))
+
+	// Custom settings override behavior is unchanged: once an override is
+	// stored, the passive recon hosts are no longer allowed unless listed.
+	now := time.Date(2026, 12, 18, 11, 0, 0, 0, time.UTC)
+	env := newWebTestEnv(t, now)
+	env.setResearchAllowlist(`["github.com"]`)
+	resolved, err := env.svc.researchAllowlist(env.ctx)
+	require.NoError(t, err)
+	require.True(t, hostAllowed("github.com", resolved))
+	require.False(t, hostAllowed("crt.sh", resolved))
+	require.False(t, hostAllowed("otx.alienvault.com", resolved))
+}
