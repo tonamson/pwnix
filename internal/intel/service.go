@@ -425,6 +425,9 @@ func callSourceValue[T any](s *Service, ctx context.Context, ps *preparedSource,
 type cachedResult struct {
 	Value []byte
 	Stale bool
+	// Cached reports whether the value came from the cache (fresh hit or stale
+	// fallback) instead of a fresh loader run.
+	Cached bool
 }
 
 func (s *Service) resolveTTL(ctx context.Context) time.Duration {
@@ -510,7 +513,7 @@ func (s *Service) getCachedLeader(ctx context.Context, source, key string, ttl t
 		payload := []byte(e.PayloadJSON)
 		if valid == nil || valid(payload) {
 			if now.Before(e.ExpiresAt) {
-				return cachedResult{Value: payload, Stale: false}, nil
+				return cachedResult{Value: payload, Stale: false, Cached: true}, nil
 			}
 			staleEntry = e
 		}
@@ -552,7 +555,7 @@ func (s *Service) getCachedLeader(ctx context.Context, source, key string, ttl t
 		}
 	}
 	if staleEntry != nil {
-		return cachedResult{Value: []byte(staleEntry.PayloadJSON), Stale: true}, nil
+		return cachedResult{Value: []byte(staleEntry.PayloadJSON), Stale: true, Cached: true}, nil
 	}
 	return cachedResult{}, lerr
 }
@@ -574,6 +577,14 @@ func retryDelay(err error) (time.Duration, bool) {
 // cached payload fails validation and is treated as a miss (and never used as
 // stale fallback).
 func cachedJSON[T any](s *Service, ctx context.Context, source, key string, ttl time.Duration, loader func(context.Context) (T, error)) (T, bool, error) {
+	out, stale, _, err := cachedJSONWithFlags[T](s, ctx, source, key, ttl, loader)
+	return out, stale, err
+}
+
+// cachedJSONWithFlags is the additive cache helper used by M8 OSINT lookups:
+// it returns the value plus Stale and Cached flags so callers can report cache
+// hits without changing existing cachedJSON callers.
+func cachedJSONWithFlags[T any](s *Service, ctx context.Context, source, key string, ttl time.Duration, loader func(context.Context) (T, error)) (T, bool, bool, error) {
 	var zero T
 	res, err := s.getCachedValidated(ctx, source, key, ttl, func(b []byte) bool {
 		var v T
@@ -586,13 +597,13 @@ func cachedJSON[T any](s *Service, ctx context.Context, source, key string, ttl 
 		return json.Marshal(v)
 	})
 	if err != nil {
-		return zero, false, err
+		return zero, false, false, err
 	}
 	var out T
 	if err := json.Unmarshal(res.Value, &out); err != nil {
-		return zero, false, fmt.Errorf("intel: decode cached %s data failed", source)
+		return zero, false, false, fmt.Errorf("intel: decode cached %s data failed", source)
 	}
-	return out, res.Stale, nil
+	return out, res.Stale, res.Cached, nil
 }
 
 func (s *Service) nvdPageSizeValue() int {
