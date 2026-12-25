@@ -988,6 +988,7 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 	}
 
 	set := e.agentSet(run, node.ID)
+	availableTools := toolInventoryForPlanner()
 	plan, err := set.Plan(ctx, agents.PlannerRequest{
 		Call: agents.CallContext{
 			Profile:   route.Profile,
@@ -1004,6 +1005,7 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 		Frontier:          "",
 		AttackIdeasDigest: attackDigest,
 		ToolMatrixSummary: e.plannerToolMatrixSummaryFor(ctx, run.EngagementID),
+		AvailableTools:    availableTools,
 		Nonce:             e.newNonce(),
 	})
 	if err != nil {
@@ -1013,6 +1015,14 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		return e.failNode(ctx, run, node.ID, err)
+	}
+
+	// Reject a plan that references an unavailable tool or a tool not permitted
+	// for the node's role before any DAG mutation. The worker re-authorizes each
+	// call, but catching a hallucinated or wrong-role tool_intent here fails the
+	// planner node cleanly instead of creating nodes that can never run.
+	if err := agents.ValidatePlanTools(plan, availableTools); err != nil {
 		return e.failNode(ctx, run, node.ID, err)
 	}
 
