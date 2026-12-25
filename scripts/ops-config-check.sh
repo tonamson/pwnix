@@ -175,7 +175,7 @@ set -eu
 bin="/tmp/pwnixops-config-check.$$"
 cleanup() { rm -f "$bin"; }
 trap cleanup EXIT
-CGO_ENABLED=0 go build -o "$bin" ./cmd/pwnixops
+CGO_ENABLED=0 go build -o "$bin" -buildvcs=false ./cmd/pwnixops
 set +e
 "$bin" config-check "$@"
 rc=$?
