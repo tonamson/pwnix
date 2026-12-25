@@ -198,4 +198,6 @@ Keep the data directory private (`0700` dirs, `0600` secrets) and back it up wit
 
 ## License
 
-No project-level license file. Use is limited to **authorized** security testing and research in compliance with applicable law and any engagement terms. Bundled tools, container images, and fixtures carry their own licenses (GPL/AGPL/NPSL/BSD/MIT/Apache-2.0) — review the relevant Dockerfiles and [tool packs](docs/guides/tool-packs.md) before redistributing. Provided **without warranty**; the operator owns scope, authorization, secret custody, backups, and cleanup.
+Pwnix is **source-available** under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may use, study, modify, and share it for **noncommercial** purposes — personal use, research, education, experimentation, and testing. **Any commercial or business use** — including copying, reselling, redistributing, or hosting Pwnix (or works based on it) for commercial purposes — **requires the prior written permission of the copyright holder** (GitHub: `soutechnology`). Contact the copyright holder to arrange a commercial license.
+
+Use is additionally limited to **authorized** security testing and research in compliance with applicable law and any engagement terms. Bundled tools, container images, and fixtures carry their own licenses (GPL/AGPL/NPSL/BSD/MIT/Apache-2.0) — review the relevant Dockerfiles and [tool packs](docs/guides/tool-packs.md) before redistributing. Provided **without warranty**; the operator owns scope, authorization, secret custody, backups, and cleanup.
