@@ -28,6 +28,7 @@ func TestPolicyCryptoPackClassesAndStepUp(t *testing.T) {
 	require.Equal(t, []string{
 		"c2_listener", "credential_dump", "persistence", "destructive",
 		"cloud_write", "l2_poisoning", "pivot_tunnel",
+		"exfiltration", "defense_impairment", "impact", "initial_access",
 	}, base)
 	require.Equal(t, append(append([]string(nil), base...), "crypto_transfer"), policy.DefaultStepUpClasses())
 

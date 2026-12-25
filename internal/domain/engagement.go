@@ -190,6 +190,10 @@ type EngagementPolicy struct {
 	CapsJSON                string
 	StepUpClassesJSON       string
 	AllowedCapabilitiesJSON string
+	// AssignedTargetsJSON is the additive M9 operator-assigned target
+	// descriptor JSON (array of assigned targets; empty for engagements that
+	// never use M9). Validated by ValidateAssignedTargetsJSON.
+	AssignedTargetsJSON string `json:"assigned_targets_json,omitempty"`
 }
 
 // Caps is the effective blast-radius budget for an engagement/run. A zero
@@ -232,7 +236,18 @@ func DefaultStepUpClasses() []string {
 		"cloud_write",
 		"l2_poisoning",
 		"pivot_tunnel",
+		// M9 attack coverage step-up defaults (collection stays per-invocation).
+		"exfiltration",
+		"defense_impairment",
+		"impact",
+		"initial_access",
 	}
+}
+
+// ValidateAssignedTargets validates the additive assigned_targets_json policy
+// value (empty is allowed for engagements that never use M9).
+func (p EngagementPolicy) ValidateAssignedTargets() error {
+	return ValidateAssignedTargetsJSON([]byte(p.AssignedTargetsJSON))
 }
 
 // Cap counter metric names (stored in cap_counters.metric).
