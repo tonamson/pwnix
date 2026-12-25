@@ -109,9 +109,16 @@ func TestExtractSigmaArchiveRejectsUnpinned(t *testing.T) {
 func TestExtractSigmaArchiveDigestMismatch(t *testing.T) {
 	data, _ := buildArchive(t, []tarEntry{{name: "sigma/rules/windows/a.yml", body: winRule}})
 	bad := "0000000000000000000000000000000000000000000000000000000000000000"
-	_, err := extractSigmaArchive(writeArchive(t, data), bad, t.TempDir())
+	out := t.TempDir()
+	_, err := extractSigmaArchive(writeArchive(t, data), bad, out)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "mismatch")
+
+	// On digest mismatch, nothing is promoted: outDir is left empty so a later
+	// --ingest cannot pick up unpinned files.
+	entries, rerr := os.ReadDir(out)
+	require.NoError(t, rerr)
+	require.Empty(t, entries)
 }
 
 func TestExtractSigmaArchiveRejectsSymlink(t *testing.T) {

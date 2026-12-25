@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"pwnix/internal/curator"
 	"pwnix/internal/domain"
@@ -31,7 +32,9 @@ const (
 	StatusUnknownTechnique = "skipped_unknown_technique"
 	StatusUnsupported      = "skipped_unsupported"
 	StatusSecretLike       = "skipped_secret_like"
+	StatusBadContent       = "skipped_bad_content"
 	StatusInvalid          = "skipped_invalid"
+	StatusIngestFailed     = "ingest_failed"
 )
 
 // PackMeta is the operator-supplied provenance for one Sigma pack source.
@@ -52,6 +55,7 @@ type IngestManifestEntry struct {
 	Path         string   `json:"path,omitempty"`
 	SHA256       string   `json:"sha256"`
 	TechniqueIDs []string `json:"technique_ids,omitempty"`
+	PackID       string   `json:"pack_id,omitempty"`
 	Status       string   `json:"status"`
 }
 
@@ -64,6 +68,10 @@ type IngestManifest struct {
 	Packs                   int                   `json:"packs"`
 	SkippedUnsupported      int                   `json:"skipped_unsupported"`
 	SkippedUnknownTechnique int                   `json:"skipped_unknown_technique"`
+	SkippedSecretLike       int                   `json:"skipped_secret_like"`
+	SkippedBadContent       int                   `json:"skipped_bad_content"`
+	SkippedInvalid          int                   `json:"skipped_invalid"`
+	IngestFailed            int                   `json:"ingest_failed"`
 	Entries                 []IngestManifestEntry `json:"entries"`
 }
 
@@ -97,13 +105,26 @@ var (
 	}
 )
 
+// pendingRule is one rule accepted for ingestion, with its detection-rule
+// entries and the index of its manifest entry.
+type pendingRule struct {
+	entryIdx int
+	drs      []curator.KBPackDetectionRule
+	bytes    int
+}
+
 // ToKBPack converts parsed Sigma rules into one or more U2 KB pack envelopes
 // (JSON bytes) plus a manifest. One detection-rule entry is emitted per
 // (rule, known-technique) pair; a rule with several ATT&CK tags yields several
 // entries. Rules whose only tags are unknown techniques, that the bounded
-// matcher cannot evaluate, or whose content trips the KB secret floor are
-// counted and skipped, never ingested. Entries are chunked into packs of at
-// most 200 detection rules and under the envelope byte budget.
+// matcher cannot evaluate, whose content trips the KB secret floor, or whose
+// content carries characters the KB envelope rejects are counted and skipped
+// individually, never ingested, so no single bad rule can poison a pack. A
+// rule's detection-rule entries are never split across packs, so each rule maps
+// to exactly one pack; packs hold at most 200 rules and stay under the envelope
+// byte budget. The detection-rule name embeds the rule id so distinct SigmaHQ
+// rules that share a title never collide on the curator's
+// (technique_id, source, name) uniqueness key.
 func ToKBPack(rules []Rule, meta PackMeta, knownTechniques map[string]bool) ([][]byte, IngestManifest, error) {
 	basePackID := sanitizePackID(meta.PackID)
 	if basePackID == "" {
@@ -130,14 +151,78 @@ func ToKBPack(rules []Rule, meta PackMeta, knownTechniques map[string]bool) ([][
 
 	manifest := IngestManifest{Commit: strings.TrimSpace(meta.Commit), Rules: len(rules)}
 
+	// Classification pass: decide each rule's fate and build its entries.
+	var pend []pendingRule
+	for _, rule := range rules {
+		entry := IngestManifestEntry{RuleID: rule.ID, SHA256: rule.SHA256}
+
+		ids, err := AttackTechniqueIDs(rule)
+		if err != nil {
+			entry.Status = StatusInvalid
+			manifest.SkippedInvalid++
+			manifest.Entries = append(manifest.Entries, entry)
+			continue
+		}
+		known := filterKnown(ids, knownTechniques)
+		if len(known) == 0 {
+			entry.Status = StatusUnknownTechnique
+			manifest.SkippedUnknownTechnique++
+			manifest.Entries = append(manifest.Entries, entry)
+			continue
+		}
+		entry.TechniqueIDs = known
+
+		if err := Supported(rule); err != nil {
+			entry.Status = StatusUnsupported
+			manifest.SkippedUnsupported++
+			manifest.Entries = append(manifest.Entries, entry)
+			continue
+		}
+		content := string(rule.RawYAML)
+		if looksSecretLike(content) {
+			entry.Status = StatusSecretLike
+			manifest.SkippedSecretLike++
+			manifest.Entries = append(manifest.Entries, entry)
+			continue
+		}
+		if !contentIngestable(content) {
+			// Characters the U2 envelope rejects (control chars / invalid UTF-8)
+			// would otherwise fail the whole pack at ingest time.
+			entry.Status = StatusBadContent
+			manifest.SkippedBadContent++
+			manifest.Entries = append(manifest.Entries, entry)
+			continue
+		}
+
+		ruleName := uniqueRuleName(rule.Title, rule.ID)
+		var drs []curator.KBPackDetectionRule
+		b := 0
+		for _, id := range known {
+			dr := curator.KBPackDetectionRule{
+				TechniqueID: id,
+				Source:      "sigma",
+				Name:        ruleName,
+				Description: truncate(rule.ID, 4096),
+				Content:     content,
+			}
+			drs = append(drs, dr)
+			b += len(dr.Content) + len(dr.Name) + len(dr.Description) + 256
+		}
+		entry.Status = StatusIngested // tentative; reconciled after ingest
+		idx := len(manifest.Entries)
+		manifest.Entries = append(manifest.Entries, entry)
+		pend = append(pend, pendingRule{entryIdx: idx, drs: drs, bytes: b})
+	}
+
+	// Packing pass: chunk accepted rules into envelopes without splitting a rule.
 	var (
-		packs     [][]byte
-		cur       []curator.KBPackDetectionRule
-		curBytes  int
-		packIndex int
-		flush     func() error
+		packs       [][]byte
+		cur         []curator.KBPackDetectionRule
+		curBytes    int
+		curEntryIdx []int
+		packIndex   int
 	)
-	flush = func() error {
+	flush := func() error {
 		if len(cur) == 0 {
 			return nil
 		}
@@ -163,63 +248,25 @@ func ToKBPack(rules []Rule, meta PackMeta, knownTechniques map[string]bool) ([][
 		}
 		packs = append(packs, raw)
 		manifest.PackIDs = append(manifest.PackIDs, pid)
+		for _, ei := range curEntryIdx {
+			manifest.Entries[ei].PackID = pid
+		}
 		cur = nil
 		curBytes = 0
+		curEntryIdx = nil
 		return nil
 	}
 
-	for _, rule := range rules {
-		entry := IngestManifestEntry{RuleID: rule.ID, SHA256: rule.SHA256}
-
-		ids, err := AttackTechniqueIDs(rule)
-		if err != nil {
-			entry.Status = StatusInvalid
-			manifest.Entries = append(manifest.Entries, entry)
-			continue
-		}
-		known := filterKnown(ids, knownTechniques)
-		if len(known) == 0 {
-			entry.Status = StatusUnknownTechnique
-			manifest.SkippedUnknownTechnique++
-			manifest.Entries = append(manifest.Entries, entry)
-			continue
-		}
-		entry.TechniqueIDs = known
-
-		if err := Supported(rule); err != nil {
-			entry.Status = StatusUnsupported
-			manifest.SkippedUnsupported++
-			manifest.Entries = append(manifest.Entries, entry)
-			continue
-		}
-		content := string(rule.RawYAML)
-		if looksSecretLike(content) {
-			entry.Status = StatusSecretLike
-			manifest.SkippedUnsupported++
-			manifest.Entries = append(manifest.Entries, entry)
-			continue
-		}
-
-		for _, id := range known {
-			dr := curator.KBPackDetectionRule{
-				TechniqueID: id,
-				Source:      "sigma",
-				Name:        truncate(rule.Title, 512),
-				Description: truncate(rule.ID, 4096),
-				Content:     content,
+	for _, p := range pend {
+		if len(cur) > 0 && (len(cur)+len(p.drs) > curator.MaxDetectionRulesPerPack || curBytes+p.bytes > maxPackContentBytes) {
+			if err := flush(); err != nil {
+				return nil, IngestManifest{}, err
 			}
-			size := len(dr.Content) + len(dr.Name) + len(dr.Description) + 256
-			if len(cur) >= curator.MaxDetectionRulesPerPack || (curBytes+size > maxPackContentBytes && len(cur) > 0) {
-				if err := flush(); err != nil {
-					return nil, IngestManifest{}, err
-				}
-			}
-			cur = append(cur, dr)
-			curBytes += size
-			manifest.DetectionRules++
 		}
-		entry.Status = StatusIngested
-		manifest.Entries = append(manifest.Entries, entry)
+		cur = append(cur, p.drs...)
+		curBytes += p.bytes
+		curEntryIdx = append(curEntryIdx, p.entryIdx)
+		manifest.DetectionRules += len(p.drs)
 	}
 	if err := flush(); err != nil {
 		return nil, IngestManifest{}, err
@@ -229,9 +276,11 @@ func ToKBPack(rules []Rule, meta PackMeta, knownTechniques map[string]bool) ([][
 }
 
 // IngestSigmaDir parses every `.yml`/`.yaml` file under dir, converts the valid
-// rules to KB packs, ingests each pack through the supplied Ingester (resilient
-// to a per-pack failure), writes the bounded manifest next to the packs, and
-// returns the aggregated result.
+// rules to KB packs, ingests each pack through the supplied Ingester, reconciles
+// the manifest with the real ingest outcome (a pack the store rejects has its
+// rules re-marked ingest_failed and excluded from the detection-rule count),
+// writes the bounded manifest next to the packs, and returns the aggregated
+// result.
 func IngestSigmaDir(ctx context.Context, ing Ingester, dir string, meta PackMeta, knownTechniques map[string]bool) (IngestResult, error) {
 	if ing == nil {
 		return IngestResult{}, errors.New("detection: nil ingester")
@@ -289,18 +338,37 @@ func IngestSigmaDir(ctx context.Context, ing Ingester, dir string, meta PackMeta
 			manifest.Entries[i].Path = p
 		}
 	}
-	manifest.Entries = append(manifest.Entries, invalid...)
+	for _, e := range invalid {
+		manifest.SkippedInvalid++
+		manifest.Entries = append(manifest.Entries, e)
+	}
 
 	result := IngestResult{}
-	for _, pack := range packs {
+	failedPacks := map[string]bool{}
+	for i, pack := range packs {
 		res, ierr := ing.IngestPack(ctx, "sigma:"+meta.PackID, pack)
 		if ierr != nil {
-			result.Skipped++
+			if i < len(manifest.PackIDs) {
+				failedPacks[manifest.PackIDs[i]] = true
+			}
 			continue
 		}
 		result.Created += res.DetectionRules.Created
 		result.Updated += res.DetectionRules.Updated
 		result.Skipped += res.DetectionRules.Skipped
+	}
+
+	// Reconcile the manifest so it never claims rules landed that did not.
+	if len(failedPacks) > 0 {
+		for i := range manifest.Entries {
+			e := &manifest.Entries[i]
+			if e.PackID != "" && failedPacks[e.PackID] {
+				e.Status = StatusIngestFailed
+				manifest.DetectionRules -= len(e.TechniqueIDs)
+				manifest.IngestFailed++
+			}
+		}
+		manifest.Packs = len(packs) - len(failedPacks)
 	}
 
 	manifestPath := filepath.Join(abs, ManifestFileName)
@@ -343,6 +411,33 @@ func looksSecretLike(s string) bool {
 		}
 	}
 	return false
+}
+
+// contentIngestable reports whether content passes the U2 envelope's text rules
+// (valid UTF-8, no control characters other than \n\r\t and no 0x7f). A rule
+// that fails this is skipped individually rather than failing its whole pack.
+func contentIngestable(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if r == 0 || r == 0x7f || (r < 0x20 && r != '\n' && r != '\r' && r != '\t') {
+			return false
+		}
+	}
+	return true
+}
+
+// uniqueRuleName embeds the rule id so two SigmaHQ rules that share a title do
+// not collide on the curator's (technique_id, source, name) key.
+func uniqueRuleName(title, id string) string {
+	title = strings.TrimSpace(title)
+	id = strings.TrimSpace(id)
+	name := truncate(title, 470)
+	if id == "" {
+		return name
+	}
+	return name + " [" + truncate(id, 38) + "]"
 }
 
 func sanitizePackID(s string) string {

@@ -120,12 +120,22 @@ func extractSigmaArchive(archivePath, wantSHA, outDir string) (int, error) {
 	}
 	defer gz.Close()
 
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
+	// Extract into a temp dir first; promote into outDir only after the whole
+	// archive digest verifies, so a mismatch never leaves unpinned files behind
+	// for a later --ingest to pick up.
+	parent := filepath.Dir(outDir)
+	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return 0, err
 	}
+	tmp, err := os.MkdirTemp(parent, ".sigmafetch-")
+	if err != nil {
+		return 0, err
+	}
+	defer os.RemoveAll(tmp)
 
 	tr := tar.NewReader(gz)
-	count := 0
+	seen := map[string]bool{}
+	var names []string
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -134,7 +144,7 @@ func extractSigmaArchive(archivePath, wantSHA, outDir string) (int, error) {
 		if err != nil {
 			return 0, fmt.Errorf("tar: %w", err)
 		}
-		if count >= maxFiles {
+		if len(names) >= maxFiles {
 			return 0, fmt.Errorf("archive exceeds %d files", maxFiles)
 		}
 		if hdr.Typeflag == tar.TypeSymlink || hdr.Typeflag == tar.TypeLink {
@@ -151,7 +161,7 @@ func extractSigmaArchive(archivePath, wantSHA, outDir string) (int, error) {
 			return 0, fmt.Errorf("rule %q exceeds %d bytes", name, detection.MaxSigmaBytes)
 		}
 		// Flatten to a traversal-safe file name derived from the allowlisted path.
-		dest, err := safeDest(outDir, name)
+		dest, err := safeDest(tmp, name)
 		if err != nil {
 			return 0, err
 		}
@@ -165,11 +175,15 @@ func extractSigmaArchive(archivePath, wantSHA, outDir string) (int, error) {
 		if err := os.WriteFile(dest, data, 0o600); err != nil {
 			return 0, err
 		}
-		count++
+		base := filepath.Base(dest)
+		if !seen[base] {
+			seen[base] = true
+			names = append(names, base)
+		}
 	}
 
 	// Drain any trailing bytes through the tee so the digest covers the whole
-	// file, then verify.
+	// file, then verify before promoting anything.
 	if _, err := io.Copy(io.Discard, tee); err != nil {
 		return 0, err
 	}
@@ -177,7 +191,17 @@ func extractSigmaArchive(archivePath, wantSHA, outDir string) (int, error) {
 	if got != wantSHA {
 		return 0, fmt.Errorf("archive sha256 mismatch: got %s want %s", got, wantSHA)
 	}
-	return count, nil
+
+	// Digest verified: promote the extracted files into outDir.
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return 0, err
+	}
+	for _, base := range names {
+		if err := os.Rename(filepath.Join(tmp, base), filepath.Join(outDir, base)); err != nil {
+			return 0, fmt.Errorf("promote %s: %w", base, err)
+		}
+	}
+	return len(names), nil
 }
 
 // safeDest maps an allowlisted archive path to a flat, traversal-safe file in

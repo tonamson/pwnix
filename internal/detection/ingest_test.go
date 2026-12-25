@@ -2,6 +2,8 @@ package detection
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -179,4 +181,98 @@ func openDetectionStore(t *testing.T) *store.Store {
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
 	return st
+}
+
+// fakeIngester fails on a chosen 1-based pack index and otherwise reports the
+// pack's detection-rule count as created.
+type fakeIngester struct {
+	calls  int
+	failOn int
+}
+
+func (f *fakeIngester) IngestPack(_ context.Context, _ string, data []byte) (curator.PackIngestResult, error) {
+	f.calls++
+	if f.calls == f.failOn {
+		return curator.PackIngestResult{}, errors.New("simulated pack failure")
+	}
+	var pack curator.KBPack
+	if err := json.Unmarshal(data, &pack); err != nil {
+		return curator.PackIngestResult{}, err
+	}
+	return curator.PackIngestResult{DetectionRules: curator.PackEntryCounts{Created: len(pack.DetectionRules)}}, nil
+}
+
+func TestToKBPackUniqueNamesForDuplicateTitles(t *testing.T) {
+	mk := func(id string) Rule {
+		raw := "title: Same Title\nid: " + id + "\nlevel: low\nlogsource:\n  product: windows\ndetection:\n  selection:\n    a: b\n  condition: selection\ntags:\n  - attack.t1046\n"
+		r, err := ParseSigma([]byte(raw))
+		require.NoError(t, err)
+		return r
+	}
+	rules := []Rule{mk("dup-a"), mk("dup-b")}
+	packs, manifest, err := ToKBPack(rules, PackMeta{PackID: "dup", Version: "1"}, knownTechniqueSet())
+	require.NoError(t, err)
+	require.Equal(t, 2, manifest.DetectionRules)
+	require.Len(t, packs, 1)
+
+	// Same title + technique, but distinct names, so the curator accepts both.
+	st := openDetectionStore(t)
+	o := &curator.OfflinePackStore{Store: st, Dir: t.TempDir()}
+	res, err := o.IngestPack(context.Background(), "sigma:dup", packs[0])
+	require.NoError(t, err)
+	require.Equal(t, 2, res.DetectionRules.Created)
+}
+
+func TestToKBPackSkipsBadContent(t *testing.T) {
+	// A hand-built rule whose raw content carries a control character the KB
+	// envelope rejects is skipped individually (not ingested, not faked), rather
+	// than failing a whole pack.
+	bad := Rule{
+		ID:        "bad-1",
+		Title:     "Bad content rule",
+		Tags:      []string{"attack.t1046"},
+		Detection: map[string]any{"condition": "selection"},
+		RawYAML:   []byte("title: ok\x01\ncondition: selection\n"),
+	}
+	good := Rule{
+		ID:        "good-1",
+		Title:     "Good rule",
+		Tags:      []string{"attack.t1046"},
+		Detection: map[string]any{"condition": "selection"},
+		RawYAML:   []byte("title: ok\ncondition: selection\n"),
+	}
+	packs, manifest, err := ToKBPack([]Rule{bad, good}, PackMeta{PackID: "bc", Version: "1"}, knownTechniqueSet())
+	require.NoError(t, err)
+	require.Equal(t, 1, manifest.SkippedBadContent)
+	require.Equal(t, 1, manifest.DetectionRules)
+	require.Len(t, packs, 1)
+}
+
+func TestIngestSigmaDirReconcilesFailedPack(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	for i := 0; i < 3; i++ {
+		raw := fmt.Sprintf("title: Rule %d\nid: rid-%d\nlevel: low\nlogsource:\n  product: windows\ndetection:\n  selection:\n    a: b\n  condition: selection\ntags:\n  - attack.t1046\n", i, i)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, fmt.Sprintf("r%d.yml", i)), []byte(raw), 0o600))
+	}
+	meta := PackMeta{PackID: "recon", Version: "1"}
+
+	// First pack fails: the manifest must not claim those rules landed.
+	result, err := IngestSigmaDir(ctx, &fakeIngester{failOn: 1}, dir, meta, knownTechniqueSet())
+	require.NoError(t, err)
+	require.Equal(t, 3, result.Manifest.Rules)
+	require.Equal(t, 0, result.Manifest.DetectionRules) // reconciled down from 3
+	require.Equal(t, 3, result.Manifest.IngestFailed)
+	require.Equal(t, 0, result.Manifest.Packs)
+	require.Equal(t, 0, result.Created)
+	for _, e := range result.Manifest.Entries {
+		require.Equal(t, StatusIngestFailed, e.Status)
+	}
+
+	// Control: no failure -> all three ingested.
+	ok, err := IngestSigmaDir(ctx, &fakeIngester{failOn: 0}, dir, meta, knownTechniqueSet())
+	require.NoError(t, err)
+	require.Equal(t, 3, ok.Manifest.DetectionRules)
+	require.Equal(t, 0, ok.Manifest.IngestFailed)
+	require.Equal(t, 3, ok.Created)
 }
