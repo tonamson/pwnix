@@ -336,7 +336,12 @@ func TestAssistantTurnTimeoutLeavesNoReply(t *testing.T) {
 	gw := &assistantBlockingGateway{}
 	h.eng.Agents = agents.NewSet(gw)
 
-	ctx, cancel := context.WithTimeout(h.ctx, 100*time.Millisecond)
+	// The deadline must be long enough that execution reaches the (blocking)
+	// gateway call before it expires, even under the ~10x slowdown of the race
+	// detector; the gateway then blocks on ctx.Done() so the turn still times
+	// out and leaves no reply. 100ms was too tight under -race (the pre-call DB
+	// setup alone exceeded it, so gw.calls stayed 0).
+	ctx, cancel := context.WithTimeout(h.ctx, 2*time.Second)
 	defer cancel()
 	err := h.eng.ExecuteAssistantTurn(ctx, "th-timeout", "msg-timeout")
 	require.ErrorIs(t, err, context.DeadlineExceeded)
