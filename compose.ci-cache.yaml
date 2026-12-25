@@ -1,8 +1,13 @@
-# CI-only compose override. Redirects the Go build + module caches and npm's
-# download cache to host directories so GitHub Actions can persist them between
-# runs (actions/cache). Activated by .github/workflows/ci.yml via COMPOSE_FILE;
-# it has NO effect on a local `scripts/ci-docker.sh` run (that uses compose.yaml
-# alone).
+# CI-only compose override. Two jobs:
+#   1. Redirect the Go build + module caches and npm's download cache to host
+#      directories so GitHub Actions can persist them between runs
+#      (actions/cache).
+#   2. Mount the whole repo into the web container at /src. The web test suite
+#      includes cross-reference contract tests (e.g. cve-auto-verify-e2e) that
+#      read repo-root files via ../../internal and ../../docs; the base web
+#      service only mounts ./web, so those paths are absent without this.
+# Activated by .github/workflows/ci.yml via COMPOSE_FILE; it has NO effect on a
+# local `scripts/ci-docker.sh` run (that uses compose.yaml alone).
 #
 # The cache root (PWNIX_CI_CACHE) is deliberately OUTSIDE the repo so the mount
 # does not appear under /src — otherwise `gofmt -l .` and `go ...` in the gate
@@ -27,6 +32,10 @@ services:
 
   web:
     volumes:
+      # Full repo at /src so web contract tests can read ../../internal and
+      # ../../docs. ./web:/src/web (base) still overlays the web subtree, and
+      # the web-node-modules volume still provides /src/web/node_modules.
+      - .:/src
       - ${PWNIX_CI_CACHE:-/tmp/pwnix-ci-cache}/npm:/ci-npm-cache
     environment:
       npm_config_cache: /ci-npm-cache
