@@ -70,18 +70,18 @@ var enterpriseTactics = []MatrixTactic{
 }
 
 var mobileTactics = []MatrixTactic{
-	{"TA0043", "Reconnaissance", PlatformMobile},
-	{"TA0042", "Resource Development", PlatformMobile},
-	{"TA0001", "Initial Access", PlatformMobile},
-	{"TA0002", "Execution", PlatformMobile},
-	{"TA0003", "Persistence", PlatformMobile},
-	{"TA0004", "Privilege Escalation", PlatformMobile},
-	{"TA0005", "Defense Evasion", PlatformMobile},
-	{"TA0006", "Credential Access", PlatformMobile},
-	{"TA0007", "Discovery", PlatformMobile},
-	{"TA0008", "Lateral Movement", PlatformMobile},
-	{"TA0009", "Collection", PlatformMobile},
-	{"TA0011", "Command and Control", PlatformMobile},
+	{"TA0027", "Initial Access", PlatformMobile},
+	{"TA0041", "Execution", PlatformMobile},
+	{"TA0028", "Persistence", PlatformMobile},
+	{"TA0029", "Privilege Escalation", PlatformMobile},
+	{"TA0030", "Defense Evasion", PlatformMobile},
+	{"TA0031", "Credential Access", PlatformMobile},
+	{"TA0032", "Discovery", PlatformMobile},
+	{"TA0033", "Lateral Movement", PlatformMobile},
+	{"TA0035", "Collection", PlatformMobile},
+	{"TA0037", "Command and Control", PlatformMobile},
+	{"TA0036", "Exfiltration", PlatformMobile},
+	{"TA0034", "Impact", PlatformMobile},
 }
 
 func Tactics(p Platform) []MatrixTactic {

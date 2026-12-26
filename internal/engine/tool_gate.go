@@ -158,6 +158,7 @@ var readOnlyLocalToolAudit = map[string]string{
 	"source_patch_variant":       "local engagement-scoped indexed source read",
 	"rea_query_evidence":         "local REA evidence metadata read",
 	"app_capability_status":      "local V4 platform capability status read",
+	"mobile_frida_catalog":       "local curated mobile Frida script metadata read",
 	"research_experiment_status": "local research experiment status read",
 	"research_verification_read": "local engagement-scoped verification state read",
 	"research_report_read":       "local engagement-scoped report metadata read",

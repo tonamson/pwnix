@@ -166,7 +166,7 @@ func TestM9ResolverScopeMismatchIdentityInactive(t *testing.T) {
 			Value: env.host, Ports: strconv.Itoa(env.port + 1), CreatedAt: env.now,
 		}))
 		env.seedTarget(ep.ExpectedFingerprint)
-		resolver := &assignedtarget.Resolver{Store: env.st}
+		resolver := &assignedtarget.Resolver{Store: env.st, Now: func() time.Time { return env.now }}
 		_, err := resolver.Resolve(env.ctx, env.engID, "tgt-1")
 		require.ErrorIs(t, err, assignedtarget.ErrTargetOutOfScope)
 	})
