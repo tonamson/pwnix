@@ -51,6 +51,13 @@ var operatorOnlyMatrix = []OperatorOnlySurface{
 	{Action: "approve_crypto_proof", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator approves a crypto proof transfer", Method: "POST", Path: "/api/v1/crypto-proofs/{proofID}/approve"},
 
 	{Action: "run_coverage_validation", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator enqueues an attack coverage validation job", Method: "POST", Path: "/api/v1/attack-coverage/validate"},
+	{Action: "create_platform_target", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator creates an assigned-sandbox platform target", Method: "POST", Path: "/api/v1/engagements/{id}/platform-targets"},
+	{Action: "set_platform_target_status", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator disables or revokes an assigned-sandbox platform target", Method: "POST", Path: "/api/v1/engagements/{id}/platform-targets/{targetID}/status"},
+	{Action: "authorize_mobile_device", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator authorizes an assigned mobile device", Method: "POST", Path: "/api/v1/engagements/{id}/mobile/devices"},
+	{Action: "revoke_mobile_device", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator revokes an assigned mobile device", Method: "POST", Path: "/api/v1/engagements/{id}/mobile/devices/{deviceID}/revoke"},
+	{Action: "authorize_mobile_app", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator authorizes a provided mobile app artifact", Method: "POST", Path: "/api/v1/engagements/{id}/mobile/apps"},
+	{Action: "revoke_mobile_app", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator revokes a mobile app authorization", Method: "POST", Path: "/api/v1/engagements/{id}/mobile/apps/{appID}/revoke"},
+	{Action: "bootstrap_k8s_kubeconfig", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator bootstraps and seals the assigned-cluster kubeconfig", Method: "POST", Path: "/api/v1/engagements/{id}/k8s/bootstrap"},
 
 	// --- engagement / scope / brief / plan confirmations -------------------
 	{Action: "create_engagement", Category: OperatorOnlyCategoryEngagementControl, Summary: "Operator creates an engagement", Method: "POST", Path: "/api/v1/engagements", Aliases: []string{"confirm_engagement"}},

@@ -499,6 +499,17 @@ POST /api/v1/research/findings/{id}/verify
 GET /api/v1/research/findings/{id}/cve-candidate
 POST /api/v1/research/findings/{id}/cve-candidate
 GET /api/v1/tools
+GET /api/v1/engagements/{id}/platform-targets
+POST /api/v1/engagements/{id}/platform-targets
+POST /api/v1/engagements/{id}/platform-targets/{targetID}/status
+GET /api/v1/engagements/{id}/mobile/devices
+POST /api/v1/engagements/{id}/mobile/devices
+POST /api/v1/engagements/{id}/mobile/devices/{deviceID}/revoke
+GET /api/v1/engagements/{id}/mobile/apps
+POST /api/v1/engagements/{id}/mobile/apps
+POST /api/v1/engagements/{id}/mobile/apps/{appID}/revoke
+POST /api/v1/engagements/{id}/k8s/bootstrap
+GET /api/v1/platform/capabilities
 GET /api/v1/attack-coverage/techniques
 GET /api/v1/attack-coverage/platform
 GET /api/v1/attack-coverage/platform/navigator

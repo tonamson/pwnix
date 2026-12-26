@@ -43,6 +43,7 @@ import (
 	"pwnix/internal/notify"
 	"pwnix/internal/ops"
 	"pwnix/internal/platformapp"
+	"pwnix/internal/platformtools"
 	"pwnix/internal/playbooks"
 	"pwnix/internal/poc"
 	"pwnix/internal/policy"
@@ -222,6 +223,9 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	}
 	if err := engine.EnsureInternalToolsRegistered(); err != nil {
 		return api.Deps{}, fmt.Errorf("rtd: register internal tools: %w", err)
+	}
+	if err := platformtools.RegisterAll(); err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: register M10 platform tools: %w", err)
 	}
 	syncResult, err := playbookSvc.SyncCatalog(context.Background())
 	if err != nil {

@@ -116,6 +116,20 @@ func (s *Service) SetStatus(ctx context.Context, id, status string) (*domain.Ass
 	return s.Store.GetAssignedPlatformTarget(ctx, id)
 }
 
+// UpdateCredentialRef updates the vault credential reference bound to a target.
+func (s *Service) UpdateCredentialRef(ctx context.Context, id, credentialRef string) (*domain.AssignedPlatformTarget, error) {
+	if s == nil || s.Store == nil {
+		return nil, errors.New("platformtarget: store is not configured")
+	}
+	if strings.TrimSpace(credentialRef) == "" {
+		return nil, fmt.Errorf("%w: credential_ref is required", ErrInvalidTarget)
+	}
+	if err := s.Store.UpdateAssignedPlatformTargetCredentialRef(ctx, id, credentialRef); err != nil {
+		return nil, err
+	}
+	return s.Store.GetAssignedPlatformTarget(ctx, id)
+}
+
 // RequireActive resolves the single active assigned target for the platform.
 func (s *Service) RequireActive(ctx context.Context, engagementID, platform string) (*domain.AssignedPlatformTarget, error) {
 	if s == nil || s.Store == nil {

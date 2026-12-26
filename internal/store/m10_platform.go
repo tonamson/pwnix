@@ -152,3 +152,18 @@ func nonNilStrings(in []string) []string {
 	}
 	return in
 }
+
+// UpdateAssignedPlatformTargetCredentialRef replaces the vault credential ref
+// for an assigned platform target (for example after k8s kubeconfig bootstrap).
+func (s *Store) UpdateAssignedPlatformTargetCredentialRef(ctx context.Context, id, credentialRef string) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE assigned_platform_registry SET credential_ref=?, updated_at=? WHERE id=?`,
+		strings.TrimSpace(credentialRef), formatTime(s.nowUTC()), id)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

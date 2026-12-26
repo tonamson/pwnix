@@ -22,10 +22,12 @@ import (
 	"pwnix/internal/impactproof"
 	"pwnix/internal/kb"
 	"pwnix/internal/metrics"
+	"pwnix/internal/mobile"
 	"pwnix/internal/notify"
 	"pwnix/internal/oast"
 	"pwnix/internal/ops"
 	"pwnix/internal/platformapp"
+	"pwnix/internal/platformtarget"
 	"pwnix/internal/playbooks"
 	"pwnix/internal/poc"
 	"pwnix/internal/policy"
@@ -153,14 +155,18 @@ type Deps struct {
 
 	// V4 platform/evidence operator APIs. Nil optional services fail closed
 	// or are derived from Store/Artifacts/Sealer where safe.
-	PlatformArtifacts   *platformapp.ArtifactService
-	PlatformTargets     *platformapp.TargetService
-	Profiles            *platformapp.ProfileRegistry
-	EvidenceStore       *evidence.Store
-	REAAdapter          reaadapter.Adapter
-	CapabilityProber    CapabilityProber
-	ToolProfileVerifier ToolProfileVerifier
-	MITMSessionManager  MITMSessionManager
+	PlatformArtifacts *platformapp.ArtifactService
+	PlatformTargets   *platformapp.TargetService
+	// M10 assigned-sandbox platform expansion services/paths.
+	AssignedPlatformTargets *platformtarget.Service
+	MobileAuth              *mobile.AuthorizationService
+	K8sKubeconfigPath       string
+	Profiles                *platformapp.ProfileRegistry
+	EvidenceStore           *evidence.Store
+	REAAdapter              reaadapter.Adapter
+	CapabilityProber        CapabilityProber
+	ToolProfileVerifier     ToolProfileVerifier
+	MITMSessionManager      MITMSessionManager
 
 	// V5 crypto proof API raw-evidence/settings/proof dependencies (nil fails
 	// closed with 503).
@@ -670,6 +676,21 @@ func New(deps Deps) *Server {
 		pr.Get("/api/v1/tools", s.listTools)
 		pr.Get("/api/v1/attack-coverage/techniques", s.listAttackCoverageTechniques)
 		pr.Get("/api/v1/attack-coverage/reports", s.listCoverageReports)
+		pr.Route("/api/v1/engagements/{id}/platform-targets", func(pr chi.Router) {
+			pr.Get("/", s.listPlatformTargets)
+			pr.Post("/", s.createPlatformTarget)
+			pr.Post("/{targetID}/status", s.setPlatformTargetStatus)
+		})
+		pr.Route("/api/v1/engagements/{id}/mobile", func(pr chi.Router) {
+			pr.Get("/devices", s.listMobileDevices)
+			pr.Post("/devices", s.createMobileDevice)
+			pr.Post("/devices/{deviceID}/revoke", s.revokeMobileDevice)
+			pr.Get("/apps", s.listMobileApps)
+			pr.Post("/apps", s.createMobileApp)
+			pr.Post("/apps/{appID}/revoke", s.revokeMobileApp)
+		})
+		pr.Post("/api/v1/engagements/{id}/k8s/bootstrap", s.bootstrapK8sKubeconfig)
+		pr.Get("/api/v1/platform/capabilities", s.platformCapabilities)
 		pr.Get("/api/v1/attack-coverage/platform", s.getPlatformCoverageReport)
 		pr.Get("/api/v1/attack-coverage/platform/navigator", s.getPlatformCoverageNavigator)
 		pr.Get("/api/v1/attack-coverage/reports/{id}", s.getCoverageReport)
