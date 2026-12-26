@@ -28,13 +28,20 @@ import {
   listRunFindings,
   listRunsByEngagement,
 } from '@/lib/api';
-import {formatDateTimeLocal, formatNumber, humanizeEnum, severityTone, statusTone} from '@/lib/format';
+import {formatDateTimeLocal, humanizeEnum, severityTone, statusTone} from '@/lib/format';
 import {isSafeUrl} from '@/lib/safeMarkdown.mjs';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
+import {useUiMode} from '@/components/use-ui-mode';
+import {
+  confidenceBucket,
+  cweUrl,
+  cveUrl,
+  attackUrl,
+  trustLabelKey,
+} from '@/lib/findingsUi.mjs';
 import type {Engagement, Evidence, Finding, Run} from '@/lib/types';
 
-const SEVERITIES = ['info', 'low', 'medium', 'high', 'critical'];
 const FINDING_STATUSES = ['candidate', 'unverified', 'verified', 'rejected'];
 const VERIFICATION_POLICIES = ['standard', 'research_repro'];
 
@@ -89,6 +96,7 @@ export default function FindingsClient() {
   const t = useTranslations('Findings');
   const locale = useLocale();
   const {token, ready} = useToken();
+  const [mode] = useUiMode();
 
   const [engagements, setEngagements] = useState<Engagement[]>([]);
   const [engagementsLoaded, setEngagementsLoaded] = useState(false);
@@ -438,6 +446,40 @@ export default function FindingsClient() {
     if (value === 'research_repro') return t('policyResearchRepro');
     return humanizeEnum(value);
   };
+  const confidenceText = (value: number) => {
+    const bucket = confidenceBucket(value);
+    if (bucket === 'high') return t('confidenceHigh');
+    if (bucket === 'medium') return t('confidenceMedium');
+    if (bucket === 'low') return t('confidenceLow');
+    return null;
+  };
+  const confidenceToneMap: Record<string, 'success' | 'warning' | 'neutral'> = {
+    high: 'success',
+    medium: 'warning',
+    low: 'neutral',
+  };
+  const trustText = (value: string) => {
+    const key = trustLabelKey(value);
+    return key ? t(key) : humanizeEnum(value);
+  };
+
+  // A technical reference (CWE / CVE / ATT&CK) rendered as a safe outbound link
+  // when the id is recognised, otherwise plain text.
+  const RefLink = ({id, href}: {id: string; href: string | null}) =>
+    href ? (
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="text-primary underline underline-offset-2 hover:opacity-80"
+      >
+        {id}
+      </a>
+    ) : (
+      <span>{id}</span>
+    );
+
+  const SEVERITY_CHIPS = ['critical', 'high', 'medium', 'low', 'info'];
 
   const header = (
     <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -545,80 +587,98 @@ export default function FindingsClient() {
                 <option value="">{t('allRuns')}</option>
                 {runs.map((run) => (
                   <option key={run.id} value={run.id}>
-                    {run.id} · {run.goal || humanizeEnum(run.status)}
+                    {run.goal || humanizeEnum(run.status)}
                   </option>
                 ))}
               </Select>
             </div>
           </div>
 
-          <div>
-            <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted">
-              {t('filters')}
-            </div>
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div>
-                <label htmlFor="findings-severity" className="mb-1 block text-xs text-muted">
-                  {t('severity')}
-                </label>
-                <Select
-                  id="findings-severity"
-                  data-testid="findings-severity-filter"
-                  value={severity}
-                  onChange={(event) => setFilter('severity', event.target.value)}
-                >
-                  <option value="">{t('all')}</option>
-                  {SEVERITIES.map((value) => (
-                    <option key={value} value={value}>
-                      {severityText(value)}
-                    </option>
-                  ))}
-                </Select>
+          <div className="space-y-3">
+            <div>
+              <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted">
+                {t('severity')}
               </div>
-              <div>
-                <label htmlFor="findings-status" className="mb-1 block text-xs text-muted">
-                  {t('status')}
-                </label>
-                <Select
-                  id="findings-status"
-                  data-testid="findings-status-filter"
-                  value={findingStatus}
-                  onChange={(event) => setFilter('status', event.target.value)}
-                >
-                  <option value="">{t('all')}</option>
-                  {FINDING_STATUSES.map((value) => (
-                    <option key={value} value={value}>
-                      {statusText(value)}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <div>
-                <label htmlFor="findings-policy" className="mb-1 block text-xs text-muted">
-                  {t('verificationPolicy')}
-                </label>
-                <Select
-                  id="findings-policy"
-                  data-testid="findings-policy-filter"
-                  value={verificationPolicy}
-                  onChange={(event) => setFilter('verification_policy', event.target.value)}
-                >
-                  <option value="">{t('all')}</option>
-                  {VERIFICATION_POLICIES.map((value) => (
-                    <option key={value} value={value}>
-                      {policyText(value)}
-                    </option>
-                  ))}
-                </Select>
+              <div
+                data-testid="findings-severity-chips"
+                role="group"
+                aria-label={t('severity')}
+                className="flex flex-wrap gap-2"
+              >
+                {['', ...SEVERITY_CHIPS].map((value) => {
+                  const activeChip = severity === value;
+                  return (
+                    <button
+                      key={value || 'all'}
+                      type="button"
+                      aria-pressed={activeChip}
+                      onClick={() => setFilter('severity', value)}
+                      className={`inline-flex h-8 items-center rounded-full border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                        activeChip
+                          ? 'border-primary bg-primary/10 text-primary'
+                          : 'border-border bg-surface-2 text-muted hover:text-text'
+                      }`}
+                    >
+                      {value === '' ? t('all') : severityText(value)}
+                    </button>
+                  );
+                })}
               </div>
             </div>
-            {severity || findingStatus || verificationPolicy ? (
-              <div className="mt-2">
-                <Button variant="secondary" size="sm" onClick={resetFilters}>
-                  {t('resetFilters')}
-                </Button>
+
+            <details
+              open={mode === 'advanced'}
+              className="rounded-card border border-border bg-surface-2/40"
+            >
+              <summary className="cursor-pointer select-none px-3 py-2 text-xs font-medium uppercase tracking-wide text-muted">
+                {t('advancedFilters')}
+              </summary>
+              <div className="grid gap-3 px-3 pb-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="findings-status" className="mb-1 block text-xs text-muted">
+                    {t('status')}
+                  </label>
+                  <Select
+                    id="findings-status"
+                    data-testid="findings-status-filter"
+                    value={findingStatus}
+                    onChange={(event) => setFilter('status', event.target.value)}
+                  >
+                    <option value="">{t('all')}</option>
+                    {FINDING_STATUSES.map((value) => (
+                      <option key={value} value={value}>
+                        {statusText(value)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                <div>
+                  <label htmlFor="findings-policy" className="mb-1 block text-xs text-muted">
+                    {t('verificationPolicy')}
+                  </label>
+                  <Select
+                    id="findings-policy"
+                    data-testid="findings-policy-filter"
+                    value={verificationPolicy}
+                    onChange={(event) => setFilter('verification_policy', event.target.value)}
+                  >
+                    <option value="">{t('all')}</option>
+                    {VERIFICATION_POLICIES.map((value) => (
+                      <option key={value} value={value}>
+                        {policyText(value)}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+                {severity || findingStatus || verificationPolicy ? (
+                  <div className="sm:col-span-2">
+                    <Button variant="secondary" size="sm" onClick={resetFilters}>
+                      {t('resetFilters')}
+                    </Button>
+                  </div>
+                ) : null}
               </div>
-            ) : null}
+            </details>
           </div>
         </CardContent>
       </Card>
@@ -650,6 +710,7 @@ export default function FindingsClient() {
             ) : filteredFindings.length === 0 ? (
               <EmptyState
                 title={findings.length === 0 ? t('empty') : t('emptyFiltered')}
+                description={findings.length === 0 ? t('emptyHint') : undefined}
                 className="py-6"
               />
             ) : (
@@ -707,12 +768,16 @@ export default function FindingsClient() {
                         <dt className="inline">{t('vulnClass')}: </dt>
                         <dd className="inline text-text">{finding.vuln_class || '—'}</dd>
                       </div>
-                      <div>
-                        <dt className="inline">{t('confidence')}: </dt>
-                        <dd className="inline tabular-nums text-text">
-                          {formatNumber(finding.confidence, locale)}
-                        </dd>
-                      </div>
+                      {confidenceText(finding.confidence) ? (
+                        <div className="flex items-center gap-1">
+                          <dt className="inline">{t('confidenceLabel')}: </dt>
+                          <dd className="inline">
+                            <Badge tone={confidenceToneMap[confidenceBucket(finding.confidence) ?? 'low']}>
+                              {confidenceText(finding.confidence)}
+                            </Badge>
+                          </dd>
+                        </div>
+                      ) : null}
                       <div>
                         <dt className="inline">{t('run')}: </dt>
                         <dd className="inline break-all font-mono text-text">{finding.run_id || '—'}</dd>
@@ -745,32 +810,54 @@ export default function FindingsClient() {
                         className="space-y-3 border-t border-border pt-3 text-sm"
                       >
                         <h3 className="text-sm font-semibold text-text">{t('findingDetailTitle')}</h3>
-                        <dl className="grid gap-2 text-xs sm:grid-cols-2">
-                          <div className="min-w-0">
-                            <dt className="text-muted">{t('cwes')}</dt>
-                            <dd className="break-words font-mono text-text">
-                              {cwes.length > 0 ? cwes.join(', ') : '—'}
-                            </dd>
+                        {finding.impact ? (
+                          <div className="min-w-0 text-xs">
+                            <div className="text-muted">{t('impact')}</div>
+                            <p className="whitespace-pre-wrap break-words text-text">{finding.impact}</p>
                           </div>
-                          <div className="min-w-0">
-                            <dt className="text-muted">{t('cves')}</dt>
-                            <dd className="break-words font-mono text-text">
-                              {cves.length > 0 ? cves.join(', ') : '—'}
-                            </dd>
+                        ) : null}
+                        {cwes.length > 0 || cves.length > 0 || techniques.length > 0 ? (
+                          <div className="space-y-1">
+                            <div className="text-xs font-semibold uppercase tracking-wide text-muted">
+                              {t('technicalRefs')}
+                            </div>
+                            <div className="flex flex-col gap-1 text-xs text-text">
+                              {cwes.length > 0 ? (
+                                <div className="break-words">
+                                  <span className="text-muted">{t('cwes')}: </span>
+                                  {cwes.map((id, index) => (
+                                    <span key={id}>
+                                      {index > 0 ? ', ' : ''}
+                                      <RefLink id={id} href={cweUrl(id)} />
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : null}
+                              {cves.length > 0 ? (
+                                <div className="break-words">
+                                  <span className="text-muted">{t('cves')}: </span>
+                                  {cves.map((id, index) => (
+                                    <span key={id}>
+                                      {index > 0 ? ', ' : ''}
+                                      <RefLink id={id} href={cveUrl(id)} />
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : null}
+                              {techniques.length > 0 ? (
+                                <div className="break-words">
+                                  <span className="text-muted">{t('attackTechniques')}: </span>
+                                  {techniques.map((id, index) => (
+                                    <span key={id}>
+                                      {index > 0 ? ', ' : ''}
+                                      <RefLink id={id} href={attackUrl(id)} />
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : null}
+                            </div>
                           </div>
-                          <div className="min-w-0">
-                            <dt className="text-muted">{t('attackTechniques')}</dt>
-                            <dd className="break-words font-mono text-text">
-                              {techniques.length > 0 ? techniques.join(', ') : '—'}
-                            </dd>
-                          </div>
-                          <div className="min-w-0 sm:col-span-2">
-                            <dt className="text-muted">{t('impact')}</dt>
-                            <dd className="whitespace-pre-wrap break-words text-text">
-                              {finding.impact || '—'}
-                            </dd>
-                          </div>
-                        </dl>
+                        ) : null}
 
                         <div className="space-y-2">
                           <div className="text-xs font-semibold uppercase tracking-wide text-muted">
@@ -802,7 +889,7 @@ export default function FindingsClient() {
                                     <TableCell>{humanizeEnum(item.kind)}</TableCell>
                                     <TableCell>
                                       <Badge tone={statusTone(item.trust)}>
-                                        {humanizeEnum(item.trust)}
+                                        {trustText(item.trust)}
                                       </Badge>
                                     </TableCell>
                                     <TableCell className="break-all font-mono text-xs">
