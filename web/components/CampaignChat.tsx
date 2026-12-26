@@ -489,7 +489,8 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
                     <option value="">{t('noSelection')}</option>
                     {campaigns.map((item) => (
                       <option key={item.engagement_id} value={item.engagement_id}>
-                        {item.name} — {humanizeEnum(item.state)} ({item.engagement_id})
+                        {item.name} — {humanizeEnum(item.state)}
+                        {uiMode === 'advanced' ? ` (${item.engagement_id})` : ''}
                       </option>
                     ))}
                   </select>
@@ -538,7 +539,8 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
               >
                 {campaigns.map((item) => (
                   <option key={item.engagement_id} value={item.engagement_id}>
-                    {item.name} — {humanizeEnum(item.state)} ({item.engagement_id})
+                    {item.name} — {humanizeEnum(item.state)}
+                    {uiMode === 'advanced' ? ` (${item.engagement_id})` : ''}
                   </option>
                 ))}
                 {!campaigns.some((item) => item.engagement_id === selectedId) ? (
@@ -574,7 +576,9 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
                 <Badge tone={statusTone(detail.state)}>{humanizeEnum(detail.state)}</Badge>
                 {detail.incomplete ? <Badge tone="warning">{t('waiverIncomplete')}</Badge> : null}
               </div>
-              <p className="break-all font-mono text-[11px] text-muted">{detail.engagement_id}</p>
+              {uiMode === 'advanced' ? (
+                <p className="break-all font-mono text-[11px] text-muted">{detail.engagement_id}</p>
+              ) : null}
             </CardHeader>
             <CardContent>
               <dl className="grid gap-2 text-xs sm:grid-cols-3">
@@ -782,7 +786,9 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
                   <div key={proposal.id} className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3 text-sm">
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge tone="warning">{humanizeEnum(proposal.status)}</Badge>
-                      <span className="break-all font-mono text-[11px] text-muted">{proposal.id}</span>
+                      {uiMode === 'advanced' ? (
+                        <span className="break-all font-mono text-[11px] text-muted">{proposal.id}</span>
+                      ) : null}
                     </div>
                     {uiMode === 'advanced' ? (
                       <div>
