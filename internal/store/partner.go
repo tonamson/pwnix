@@ -37,6 +37,12 @@ func (s *Store) UpsertTorSettings(ctx context.Context, t domain.TorSettings) err
 	if err := t.Validate(); err != nil {
 		return err
 	}
+	if t.ControlPasswordEncrypted == nil {
+		t.ControlPasswordEncrypted = []byte{}
+	}
+	if t.BridgesEncrypted == nil {
+		t.BridgesEncrypted = []byte{}
+	}
 	if t.UpdatedAt.IsZero() {
 		t.UpdatedAt = time.Now().UTC()
 	}
@@ -95,6 +101,9 @@ func (s *Store) UpsertTorProfile(ctx context.Context, p domain.TorProfile) error
 	enabled := 0
 	if p.Enabled {
 		enabled = 1
+	}
+	if p.SocksPasswordEncrypted == nil {
+		p.SocksPasswordEncrypted = []byte{}
 	}
 	now := s.nowUTC()
 	if p.CreatedAt.IsZero() {
