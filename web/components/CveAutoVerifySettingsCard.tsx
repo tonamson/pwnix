@@ -883,6 +883,21 @@ export default function CveAutoVerifySettingsCard() {
           </div>
         ) : (
           <>
+            {providers.length === 0 && !providerError ? (
+              <div
+                role="note"
+                data-testid="auto-verify-no-provider"
+                className="flex flex-col gap-3 rounded-card border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-text sm:flex-row sm:items-center sm:justify-between"
+              >
+                <span>{t('autoVerify.providerEmpty')}</span>
+                <Link
+                  href="/providers"
+                  className="inline-flex shrink-0 items-center whitespace-nowrap border border-border bg-surface-2 px-3 py-2 text-xs uppercase tracking-wide text-text hover:bg-surface"
+                >
+                  {t('autoVerify.providerSetupLink')}
+                </Link>
+              </div>
+            ) : null}
             <form onSubmit={handleSave} className="space-y-4" noValidate>
               <p className="text-xs text-muted">{t('autoVerify.simpleHint')}</p>
 
@@ -956,14 +971,6 @@ export default function CveAutoVerifySettingsCard() {
                   {providerError ? (
                     <p role="alert" className="text-xs text-danger">
                       {providerError}
-                    </p>
-                  ) : null}
-                  {providers.length === 0 && !providerError ? (
-                    <p className="text-xs text-muted">
-                      {t('autoVerify.providerEmpty')}{' '}
-                      <Link href="/providers" className="underline underline-offset-2">
-                        {t('autoVerify.providerSetupLink')}
-                      </Link>
                     </p>
                   ) : null}
                   {fieldError(
