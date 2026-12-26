@@ -402,23 +402,27 @@ function normalizeSearch(value: string) {
 function DirectoryLink({
   item,
   active,
+  simple,
   onClose,
   withDescription,
 }: {
   item: NavItem;
   active: string;
+  // Use the plain-language label (Simple view). Advanced view keeps the
+  // original label untouched.
+  simple: boolean;
   onClose: () => void;
   withDescription: boolean;
 }) {
   const t = useTranslations('Nav');
-  const label = item.simpleLabelKey ? t(item.simpleLabelKey) : t(item.labelKey);
+  const label = simple && item.simpleLabelKey ? t(item.simpleLabelKey) : t(item.labelKey);
   const description = withDescription && item.descKey ? t(item.descKey) : null;
   return (
     <Link
       href={item.href}
       onClick={onClose}
       aria-current={active === item.href ? 'page' : undefined}
-      className="flex min-h-11 items-start gap-3 rounded-md px-3 py-2 hover:bg-surface-2 focus-visible:-outline-offset-2 aria-[current=page]:bg-primary/10 aria-[current=page]:text-primary"
+      className="flex min-h-11 items-start gap-3 rounded-md border border-border/60 bg-surface-2/40 px-3 py-2 transition-colors hover:border-border hover:bg-surface-2 focus-visible:-outline-offset-2 aria-[current=page]:border-primary/40 aria-[current=page]:bg-primary/10 aria-[current=page]:text-primary"
     >
       <NavIcon name={item.icon} />
       <span className="min-w-0">
@@ -447,7 +451,9 @@ function Directory({
 
   const matches = (item: NavItem, groupKey: string) =>
     normalizeSearch(
-      `${t(item.labelKey)} ${item.simpleLabelKey ? t(item.simpleLabelKey) : ''} ${t(groupKey)} ${item.href}`,
+      `${t(item.labelKey)} ${item.simpleLabelKey ? t(item.simpleLabelKey) : ''} ${
+        item.descKey ? t(item.descKey) : ''
+      } ${t(groupKey)} ${item.href}`,
     ).includes(filter);
 
   // Search always spans every page, in either mode, so nothing is unreachable.
@@ -460,6 +466,10 @@ function Directory({
   // rest tucked into a collapsed "Advanced" group.
   const {groups: coreGroups, advanced} = partitionNav(NAV_GROUPS, mode);
   const simpleView = mode === 'simple' && !searching;
+  const simpleLabels = mode === 'simple';
+  // If the page you're on lives under Advanced, open that group so the active
+  // item is visible rather than hidden inside a collapsed section.
+  const activeInAdvanced = advanced.some((item) => item.href === active);
 
   return (
     <Modal
@@ -500,6 +510,7 @@ function Directory({
                     key={item.href}
                     item={item}
                     active={active}
+                    simple={simpleLabels}
                     onClose={onClose}
                     withDescription={simpleView}
                   />
@@ -509,7 +520,7 @@ function Directory({
           );
         })}
         {simpleView && advanced.length > 0 && (
-          <details className="rounded-md border border-border bg-surface-2/40">
+          <details open={activeInAdvanced} className="rounded-md border border-border bg-surface-2/40">
             <summary className="cursor-pointer select-none px-3 py-2 font-mono text-xs uppercase tracking-wider text-muted">
               {t('groupAdvanced')}
             </summary>
@@ -519,6 +530,7 @@ function Directory({
                   key={item.href}
                   item={item}
                   active={active}
+                  simple={simpleLabels}
                   onClose={onClose}
                   withDescription={false}
                 />
@@ -567,18 +579,26 @@ export default function Sidebar({
             </svg>
             {t('allPages')}
           </button>
-          {railItems.map((item) => (
-            <Link
-              key={item.href}
-              href={item.href}
-              title={item.simpleLabelKey ? t(item.simpleLabelKey) : t(item.labelKey)}
-              aria-current={active === item.href ? 'page' : undefined}
-              className={item.labelKey === 'settings' ? 'rail-item mt-auto' : 'rail-item'}
-            >
-              <NavIcon name={item.icon} />
-              {t(SHORT_LABELS[item.labelKey] ?? item.simpleLabelKey ?? item.labelKey)}
-            </Link>
-          ))}
+          {railItems.map((item) => {
+            // Simple view prefers the plain-language label; Advanced view keeps
+            // the existing short label so nothing changes there.
+            const labelKey =
+              mode === 'simple'
+                ? item.simpleLabelKey ?? SHORT_LABELS[item.labelKey] ?? item.labelKey
+                : SHORT_LABELS[item.labelKey] ?? item.labelKey;
+            return (
+              <Link
+                key={item.href}
+                href={item.href}
+                title={item.simpleLabelKey ? t(item.simpleLabelKey) : t(item.labelKey)}
+                aria-current={active === item.href ? 'page' : undefined}
+                className={item.labelKey === 'settings' ? 'rail-item mt-auto' : 'rail-item'}
+              >
+                <NavIcon name={item.icon} />
+                {t(labelKey)}
+              </Link>
+            );
+          })}
           {mode === 'simple' && (
             <button
               type="button"
@@ -586,6 +606,7 @@ export default function Sidebar({
               aria-expanded={open}
               title={t('groupAdvanced')}
               className="rail-item mt-auto"
+              data-selected={inDirectory || undefined}
               onClick={onOpen}
             >
               <NavIcon name="settings" />

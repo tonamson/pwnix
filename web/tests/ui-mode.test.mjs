@@ -76,6 +76,21 @@ test('Topbar shows the Simple/Advanced toggle', () => {
   assert.ok(src.includes('ModeToggle'), 'Topbar renders ModeToggle');
 });
 
+test('Simple-mode rail prefers the plain label over the short label', () => {
+  // Regression guard: SHORT_LABELS must not override simpleLabelKey in Simple
+  // mode, otherwise the Vietnamese rail showed a duplicated/wrong label.
+  const src = read('../components/Sidebar.tsx');
+  assert.ok(
+    /mode === 'simple'[\s\S]{0,40}item\.simpleLabelKey \?\? SHORT_LABELS/.test(src),
+    'simple-mode rail label prefers simpleLabelKey',
+  );
+});
+
+test('Vietnamese nav labels do not collide (Projects vs Campaigns)', () => {
+  assert.notEqual(vi.Nav.engagements, vi.Nav.campaigns, 'engagements != campaigns in VI');
+  assert.notEqual(vi.Nav.engagementsShort, vi.Nav.campaigns, 'short engagements != campaigns in VI');
+});
+
 test('new microcopy exists in both languages, reads naturally, and has no stiff dashes', () => {
   const navKeys = [
     'groupAdvanced',
