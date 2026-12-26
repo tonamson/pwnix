@@ -1,5 +1,7 @@
 # Pwnix — Master Delivery Roadmap (remaining work, start → finish)
 
+> **Cập nhật 2026-12-25 (`main` @ `18c138b`):** phần phòng thủ/không-tấn-công của roadmap đã xây xong trên `main`. Phần còn lại là tooling tấn công + anonymized egress. Xem bản đối chiếu trạng thái và danh sách còn lại: [`2026-12-25-handoff-remaining-attack-egress.md`](2026-12-25-handoff-remaining-attack-egress.md).
+
 Ngày: 2026-12-17
 Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi milestone/phase có implementation plan chi tiết riêng (writing-plans) trước khi thực thi bằng subagent-driven-development (implementer subagent + task reviewer + fix loop; commit từng task, không push).
 
