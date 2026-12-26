@@ -554,7 +554,18 @@ export default function FindingsClient() {
     return (
       <div className="space-y-6" data-testid="findings-page">
         {header}
-        <EmptyState title={t('noEngagements')} description={t('noEngagementsHint')} />
+        <EmptyState
+          title={t('noEngagements')}
+          description={t('noEngagementsHint')}
+          action={
+            <Link
+              href="/engagements"
+              className="inline-flex h-8 items-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('goToEngagements')}
+            </Link>
+          }
+        />
       </div>
     );
   }
@@ -578,7 +589,7 @@ export default function FindingsClient() {
               >
                 {engagements.map((engagement) => (
                   <option key={engagement.id} value={engagement.id}>
-                    {engagement.name} ({engagement.status})
+                    {engagement.name} ({humanizeEnum(engagement.status)})
                   </option>
                 ))}
               </Select>
@@ -716,7 +727,19 @@ export default function FindingsClient() {
           </CardHeader>
           <CardContent className="space-y-3">
             {(!selectedRunId && runsLoaded && runs.length === 0) ? (
-              <EmptyState title={t('noRuns')} className="py-6" />
+              <EmptyState
+                title={t('noRuns')}
+                description={t('noRunsHint')}
+                className="py-6"
+                action={
+                  <Link
+                    href="/campaigns"
+                    className="inline-flex h-8 items-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    {t('goToCampaigns')}
+                  </Link>
+                }
+              />
             ) : filteredFindings.length === 0 ? (
               <EmptyState
                 title={findings.length === 0 ? t('empty') : t('emptyFiltered')}
@@ -788,10 +811,12 @@ export default function FindingsClient() {
                           </dd>
                         </div>
                       ) : null}
-                      <div>
-                        <dt className="inline">{t('run')}: </dt>
-                        <dd className="inline break-all font-mono text-text">{finding.run_id || '—'}</dd>
-                      </div>
+                      {mode === 'advanced' ? (
+                        <div>
+                          <dt className="inline">{t('run')}: </dt>
+                          <dd className="inline break-all font-mono text-text">{finding.run_id || '—'}</dd>
+                        </div>
+                      ) : null}
                       <div>
                         <dt className="inline">{t('createdAt')}: </dt>
                         <dd className="inline text-text">
@@ -888,7 +913,9 @@ export default function FindingsClient() {
                                   <TableHead>{t('evidenceTitle')}</TableHead>
                                   <TableHead>{t('evidenceKind')}</TableHead>
                                   <TableHead>{t('evidenceTrust')}</TableHead>
-                                  <TableHead>{t('evidenceArtifact')}</TableHead>
+                                  {mode === 'advanced' ? (
+                                    <TableHead>{t('evidenceArtifact')}</TableHead>
+                                  ) : null}
                                   <TableHead>{t('evidenceCitation')}</TableHead>
                                 </TableRow>
                               </TableHeader>
@@ -902,9 +929,11 @@ export default function FindingsClient() {
                                         {trustText(item.trust)}
                                       </Badge>
                                     </TableCell>
-                                    <TableCell className="break-all font-mono text-xs">
-                                      {item.artifact_id || '—'}
-                                    </TableCell>
+                                    {mode === 'advanced' ? (
+                                      <TableCell className="break-all font-mono text-xs">
+                                        {item.artifact_id || '—'}
+                                      </TableCell>
+                                    ) : null}
                                     <TableCell className="break-all text-xs">
                                       {item.citation ? (
                                         isSafeUrl(item.citation) ? (
