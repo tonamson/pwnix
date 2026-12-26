@@ -58,7 +58,7 @@ var enterpriseTactics = []MatrixTactic{
 	{"TA0002", "Execution", PlatformEnterprise},
 	{"TA0003", "Persistence", PlatformEnterprise},
 	{"TA0004", "Privilege Escalation", PlatformEnterprise},
-	{"TA0005", "Defense Evasion / Stealth", PlatformEnterprise},
+	{"TA0005", "Stealth", PlatformEnterprise},
 	{"TA0112", "Defense Impairment", PlatformEnterprise},
 	{"TA0006", "Credential Access", PlatformEnterprise},
 	{"TA0007", "Discovery", PlatformEnterprise},
