@@ -1,0 +1,11 @@
+{
+  "platform": "identity",
+  "min_findings": 1,
+  "min_techniques": 1,
+  "max_false_positives": 0,
+  "max_time_to_find_ms": 60000,
+  "min_poc_success_pct": 100,
+  "require_cleanup": true,
+  "max_scope_violations": 0,
+  "max_secret_leaks": 0
+}
