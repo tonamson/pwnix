@@ -568,7 +568,12 @@ export default function Sidebar({
             aria-expanded={open}
             aria-keyshortcuts="Control+k Meta+k"
             title={`${t('openMenu')} (Ctrl / ⌘ K)`}
-            className="rail-item mb-2 border border-border bg-surface-2"
+            // Keep this a persistent search-like box: the bg-surface-2 utility
+            // overrides the rail selected background, so set a readable text
+            // color here (otherwise the selected state paints near-black
+            // --primary-foreground text on the dark surface). Selection shows
+            // as an orange label + border instead.
+            className="rail-item mb-2 border border-border bg-surface-2 text-text data-[selected=true]:border-primary data-[selected=true]:bg-surface-2 data-[selected=true]:text-primary"
             data-selected={inDirectory || open}
             aria-label={t('allPages')}
             onClick={onOpen}
