@@ -241,6 +241,11 @@ func DefaultStepUpClasses() []string {
 		"defense_impairment",
 		"impact",
 		"initial_access",
+		// M10 platform step-up defaults (mobile_static stays requires_approval).
+		"identity_cloud",
+		"kubernetes_access",
+		"endpoint_access",
+		"mobile_dynamic",
 	}
 }
 

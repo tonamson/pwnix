@@ -74,6 +74,11 @@ var (
 		"defense_impairment": true,
 		"impact":             true,
 		"initial_access":     true,
+		// M10 platform expansion classes (additive).
+		"mobile":     true,
+		"identity":   true,
+		"kubernetes": true,
+		"endpoint":   true,
 	}
 	validRisks = map[string]bool{
 		"low":      true,
@@ -169,7 +174,8 @@ func isNewPack(pack string) bool {
 		policy.PackV4Platform, policy.PackGameIAP, policy.PackCrypto,
 		policy.PackCollection, policy.PackExfiltration, policy.PackDefenseImpairment,
 		policy.PackAttackValidation, policy.PackImpact, policy.PackInitialAccess,
-		policy.PackAPTCampaign:
+		policy.PackAPTCampaign, policy.PackIdentity, policy.PackKubernetes,
+		policy.PackEndpoint, policy.PackCoverage:
 		return true
 	}
 	return false

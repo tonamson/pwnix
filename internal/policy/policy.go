@@ -121,6 +121,12 @@ var validApprovalClasses = approvalClassSet{
 	ApprovalClassDefenseImpairment: true,
 	ApprovalClassImpact:            true,
 	ApprovalClassInitialAccess:     true,
+	// M10 platform expansion approval classes (additive).
+	ApprovalClassMobileStatic:     true,
+	ApprovalClassMobileDynamic:    true,
+	ApprovalClassIdentityCloud:    true,
+	ApprovalClassKubernetesAccess: true,
+	ApprovalClassEndpointAccess:   true,
 }
 
 // dangerousApprovalClasses always require explicit per-invocation approval
@@ -154,6 +160,12 @@ var dangerousApprovalClasses = approvalClassSet{
 	ApprovalClassDefenseImpairment: true,
 	ApprovalClassImpact:            true,
 	ApprovalClassInitialAccess:     true,
+	// M10 platform expansion approval classes (additive; mobile_static is
+	// medium + requires_approval, not dangerous).
+	ApprovalClassMobileDynamic:    true,
+	ApprovalClassIdentityCloud:    true,
+	ApprovalClassKubernetesAccess: true,
+	ApprovalClassEndpointAccess:   true,
 }
 
 // ValidApprovalClass reports whether name is one of the allowlisted manifest
