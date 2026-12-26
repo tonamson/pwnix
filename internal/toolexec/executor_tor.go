@@ -2,6 +2,9 @@ package toolexec
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
 
 	"pwnix/internal/sandbox"
 	"pwnix/internal/tor"
@@ -22,6 +25,14 @@ func (e *Executor) isPartnerEngagement(ctx context.Context, engagementID string)
 	}
 	var one int
 	return e.Store.DB().QueryRowContext(ctx, `SELECT 1 FROM partner_engagements WHERE engagement_id=?`, engagementID).Scan(&one) == nil
+}
+
+// torAnonymityBinding binds the resolved SOCKS credential hash and loopback
+// DNS setting into the approval hash (never the plaintext password).
+func torAnonymityBinding(creds tor.Credentials, dns []string) string {
+	input := "tor|" + tor.CredentialHash(creds) + "|dns=" + strings.Join(dns, ",")
+	sum := sha256.Sum256([]byte(input))
+	return hex.EncodeToString(sum[:])
 }
 
 func (e *Executor) ResolveAnonymityProfile(ctx context.Context, engagementID string) (tor.Credentials, error) {

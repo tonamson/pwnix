@@ -17,6 +17,7 @@ import (
 	"pwnix/internal/envx"
 	"pwnix/internal/logging"
 	"pwnix/internal/rtguard"
+	"pwnix/internal/tor"
 )
 
 const (
@@ -54,7 +55,16 @@ func loadConfig(getenv func(string) string) (rtguard.Config, string, string, err
 	if adminAddr == "" {
 		adminAddr = defaultAdminAddr
 	}
-	return rtguard.Config{AdminToken: adminToken}, proxyAddr, adminAddr, nil
+	socksAddr := strings.TrimSpace(getenv("PWNIX_TOR_SOCKS_ADDR"))
+	if socksAddr == "" {
+		socksAddr = "172.28.0.2:9050"
+	}
+	dnsAddr := strings.TrimSpace(getenv("PWNIX_TOR_DNS_ADDR"))
+	if dnsAddr == "" {
+		dnsAddr = "172.28.0.2:5353"
+	}
+	dialer := &tor.Dialer{SocksAddr: socksAddr, DNSAddr: dnsAddr, Timeout: 30 * time.Second}
+	return rtguard.Config{AdminToken: adminToken, Tor: rtguard.NewTorDialer(dialer)}, proxyAddr, adminAddr, nil
 }
 
 func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) error {

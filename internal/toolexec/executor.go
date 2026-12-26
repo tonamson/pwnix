@@ -565,14 +565,17 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		return ExecuteResult{}, fmt.Errorf("%w: invalid sandbox limits for %s: %v", ErrDenied, manifest.Name, err)
 	}
 	var torDNS []string
+	var torAnonHash string
 	if e.isPartnerEngagement(ctx, req.Engagement.ID) {
 		if strings.EqualFold(strings.TrimSpace(manifest.NetworkMode), "gateway") {
 			return ExecuteResult{}, fmt.Errorf("%w: tor_unsupported_network_mode", ErrDenied)
 		}
-		if _, terr := e.ResolveAnonymityProfile(ctx, req.Engagement.ID); terr != nil {
+		creds, terr := e.ResolveAnonymityProfile(ctx, req.Engagement.ID)
+		if terr != nil {
 			return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, terr)
 		}
 		torDNS = []string{"127.0.0.1"}
+		torAnonHash = torAnonymityBinding(creds, torDNS)
 	}
 	prepRes, err := PrepareToolInput(ctx, PrepareRequest{
 		EngagementID: req.Engagement.ID,
@@ -592,6 +595,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	preparedHash, err := preparedBindingHash(prepared)
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: encode prepared binding for %s: %w", manifest.Name, err)
+	}
+	if torAnonHash != "" {
+		preparedHash = torAnonHash
 	}
 	applyPreparedTargets(argsObj, prepRes.Targets)
 	mobileEnv, err := e.preflightMobileManifest(ctx, req, manifest, argsObj)
