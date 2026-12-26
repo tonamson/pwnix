@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"pwnix/internal/dind"
+
 	"github.com/stretchr/testify/require"
 
 	"pwnix/internal/tor"
@@ -131,4 +133,33 @@ func containsSubstr(list []string, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestTorGateTimeoutAndBootstrapTimeout(t *testing.T) {
+	// Direct waitForTorLog timeout on a container whose logs never contain marker.
+	fe := newFakeEngine(t)
+	fe.setLogsBody(fakeLogFrame(1, "no marker here\n"))
+	client := fe.client(t)
+	m := NewManager(client, t.TempDir())
+	id, err := client.ContainerCreate(context.Background(), "tor-timeout-probe", dind.ContainerSpec{Image: "pwnix-tor:local"})
+	require.NoError(t, err)
+	err = m.waitForTorLog(context.Background(), client, id, "pwnix-tor: awaiting bridge config", 120*time.Millisecond)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "tor_gate_timeout")
+
+	// EnsureTor: gate marker present, starting tor present, but bootstrap never completes.
+	fe2 := newFakeEngine(t)
+	fe2.markImage("pwnix-tor:local")
+	fe2.setLogsBody(fakeLogFrame(1, "pwnix-tor: awaiting bridge config\npwnix-tor: starting tor\n"))
+	m2 := NewManager(fe2.client(t), t.TempDir())
+	_, err = m2.Engine.NetworkCreate(context.Background(), "rt-egress", false, "", nil)
+	require.NoError(t, err)
+	_, err = m2.EnsureTor(context.Background(), TorSpec{
+		Enabled: true, ControlEnabled: false, Ports: TorPorts{SOCKS: 9050, DNS: 5353, Control: 9051},
+		BootstrapTimeout: 120 * time.Millisecond,
+	})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "tor_bootstrap_unavailable")
+	view := fe2.containerView("cid-1")
+	require.True(t, view.Removed, "failed bootstrap must clean up container")
 }
