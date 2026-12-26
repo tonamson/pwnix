@@ -1,9 +1,9 @@
-# Pwnix Roadmap Reconciliation & Hand-off Status
+# Pwnix Roadmap Reconciliation & Remaining Work
 
 > **Purpose:** record what is actually built on `main` versus what genuinely
-> remains, so the remaining work is clearly visible for the separate
-> implementer. This is a factual status inventory, not an implementation spec:
-> for the design of any remaining item, see its own plan file in this directory.
+> remains, so the remaining (not-yet-implemented) work is clearly visible. This
+> is a factual status inventory, not an implementation spec: for the design of
+> any remaining item, see its own plan file in this directory.
 >
 > **As of:** `main` @ `18c138b`, 2026-12-25.
 >
@@ -37,7 +37,7 @@ non-attack code to build.
 | Reports / PoC / export | `internal/report`, `internal/evidence` (incl. `PurposeUIReveal` evidence access) |
 | Production hardening & ops | `internal/ops` (readiness, drill, preflight, rekey, sbom, slo, capacity, integrity…), `cmd/pwnixops` (config-check, preflight, backup-drill, dr-drill, rekey, slo-check, …) |
 | Recon readiness (M8) | `internal/recon`, race/CI scripts |
-| Web UI | `web/app` (41+ pages), `web/lib/*.mjs`, `web/tests/*.test.mjs` |
+| Web UI | `web/app` (41+ pages), `web/lib/*.mjs`, `web/tests/*.test.mjs` — **note:** an end-user UI simplification/clean-up pass (per `2026-12-19-pwnix-ui-ux-overhaul.md`) is **in progress in a separate thread** and not yet complete; the pages and backend contracts exist, the visual/UX simplification is ongoing |
 
 ### Delivered this session (defensive, merged to `main`)
 
@@ -47,13 +47,13 @@ non-attack code to build.
 - CI restructure: race suite off the PR gate, sharded, nightly + main-push only.
 - Sigma condition-parser fuzz test + `docs/guides/detection-coverage.md`.
 
-## 3. Remaining work — offensive execution & anonymized egress (hand-off)
+## 3. Remaining work — offensive execution & anonymized egress (not yet implemented)
 
 These are the packages that do **not** exist on `main`. They are the
 operational attack-tooling and operator-anonymity tracks and are **out of scope
-for this Claude session** (not built here, and no implementation prompt for them
-is produced here). They are listed for visibility only; design detail lives in
-each plan file.
+for this Claude session** (not built here, and no implementation instructions for
+them are produced here). They are listed for visibility only; design detail lives
+in each plan file.
 
 | Plan | Missing packages (verified) | Nature |
 |------|------------------------------|--------|
@@ -70,6 +70,6 @@ This Claude session implemented the separable **defensive** parts only. It does
 not build operational attack tooling (exfiltration, C2, defense impairment,
 destructive impact, autonomous APT), does not build the Tor anti-attribution
 egress whose stated goal is that the operator's real IP never enters
-logs/events/artifacts/approvals/reports/prompts/DB, and does not author a
-hand-off prompt to have another model build those. The remaining tracks in
-§3 are for the separate implementer.
+logs/events/artifacts/approvals/reports/prompts/DB, and does not author
+implementation instructions for building those. The remaining tracks in §3 are
+simply not yet implemented.
