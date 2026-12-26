@@ -248,6 +248,8 @@ type Config struct {
 	// LocalNotifications persists local notifications when external delivery
 	// is suppressed.
 	LocalNotifications notify.LocalNotifier
+	// PartnerOperations executes the M11 partner_operation_start internal tool.
+	PartnerOperations PartnerOperationStarter
 	// Verify is the canonical findings/evidence verification service.
 	Verify *verify.Service
 	// LogDir is the directory containing rotating rtd/rtw JSONL system logs
@@ -436,6 +438,7 @@ type Engine struct {
 	SessionEgress      egresspolicy.SessionPolicy
 	NotifyPolicy       notify.DeliveryPolicy
 	LocalNotifications notify.LocalNotifier
+	PartnerOperations  PartnerOperationStarter
 	// Verify is the canonical findings/evidence verification service.
 	Verify *verify.Service
 	// LogDir is the directory containing rotating rtd/rtw JSONL system logs.

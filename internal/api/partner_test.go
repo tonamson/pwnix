@@ -248,3 +248,56 @@ func TestPartnerAPI(t *testing.T) {
 	resp, _ = doJSON(t, http.MethodGet, tsNo.URL+"/api/v1/engagements/"+env.engID+"/partner", env.token, nil)
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
 }
+
+func TestPartnerOperationAndNotificationAPI(t *testing.T) {
+	env := newPartnerAPITestEnv(t)
+	ops := &partner.OperationService{Store: env.st, Now: func() time.Time { return env.now }}
+	notifs := partner.NewPartnerNotificationService(env.st, func() time.Time { return env.now })
+	srv := New(Deps{
+		Store: env.st, Sealer: env.sealer, Auth: NewAuth(env.token), Now: func() time.Time { return env.now },
+		Partner: PartnerServices{Partner: env.partner, Operations: ops, Notifications: notifs},
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	_, err := env.partner.Configure(context.Background(), partner.ConfigureRequest{
+		EngagementID: env.engID, PartnerName: "Acme Partner", TargetKind: domain.TargetKindWeb,
+		AuthorizationRecordArtifactID: env.artifact, EgressMode: domain.PartnerEgressTorOnly,
+	})
+	require.NoError(t, err)
+
+	require.NoError(t, env.st.UpsertPartnerOperation(context.Background(), domain.PartnerOperation{
+		ID: "op-1", EngagementID: env.engID, RunID: "run-1", NodeID: "node-1",
+		Kind: "recon", Plane: "tor", Status: "pending", CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	require.NoError(t, env.st.CreatePartnerNotification(context.Background(), domain.PartnerNotification{
+		ID: "notif-1", EngagementID: env.engID, Kind: "incident", Severity: "high",
+		Status: "pending", Summary: "finding=f1 event=new_finding", CreatedAt: env.now,
+	}))
+
+	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/partner/operations/op-1", env.token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Contains(t, string(data), "\"plane\":\"tor\"")
+	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/engagements/"+env.engID+"/partner/operations", env.token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Contains(t, string(data), "op-1")
+	resp, _ = doJSON(t, http.MethodGet, ts.URL+"/api/v1/partner/operations/missing", env.token, nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+
+	// Ack requires strict JSON and acks the row.
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/v1/partner/notifications/notif-1/ack", env.token, map[string]any{"unknown": true})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/partner/notifications/notif-1/ack", env.token, map[string]any{"acknowledged_by": "operator"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	row, err := env.st.GetPartnerNotification(context.Background(), "notif-1")
+	require.NoError(t, err)
+	require.Equal(t, "acknowledged", row.Status)
+	require.Equal(t, "operator", row.AcknowledgedBy)
+
+	// Missing notification returns 404; nil carrier returns 503.
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/v1/partner/notifications/missing/ack", env.token, map[string]any{"by": "operator"})
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	noCarrier := httptest.NewServer(New(Deps{Store: env.st, Sealer: env.sealer, Auth: NewAuth(env.token), Now: func() time.Time { return env.now }}).Handler())
+	defer noCarrier.Close()
+	resp, _ = doJSON(t, http.MethodGet, noCarrier.URL+"/api/v1/partner/operations/op-1", env.token, nil)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+}

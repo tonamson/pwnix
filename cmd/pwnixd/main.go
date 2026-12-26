@@ -262,6 +262,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	if err := m11Partner.ApplyOASTPolicy(context.Background()); err != nil {
 		return api.Deps{}, fmt.Errorf("rtd: apply OAST policy: %w", err)
 	}
+	partnerNotify := partner.NewPartnerNotificationService(st, time.Now)
 	redactor, err := vault.BuildRedactor(context.Background(), st, sealer)
 	if err != nil {
 		return api.Deps{}, fmt.Errorf("rtd: build redactor: %w", err)
@@ -343,28 +344,30 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	}
 	reaAnalyzer := reaadapter.NewCLI(nil)
 	runEngine = engine.New(engine.Config{
-		Store:             st,
-		Queue:             queue.NewSQLite(st.DB()),
-		WorkerID:          "rtd",
-		Artifacts:         artStore,
-		Vault:             vaultSvc,
-		Redactor:          redactor,
-		Verify:            verifySvc,
-		Approvals:         approvalSvc,
-		Notifier:          notifySvc,
-		Chains:            chainSvc,
-		ChainService:      chainSvc,
-		Caps:              capTracker,
-		Playbooks:         playbookSvc,
-		CVEResearch:       cveAutoSvc,
-		CVEVerify:         cveAutoSvc,
-		REAAnalyzer:       reaAnalyzer,
-		EvidenceStore:     evidenceStore,
-		LabSourceMaxBytes: cfg.LabSourceMaxBytes,
-		CryptoProof:       cryptoImpactSvc,
-		CryptoExecutor:    cryptoImpactSvc.Executor,
-		CryptoScanner:     cryptoScanner,
-		CryptoKeyProvider: cryptoEvidenceKeyProvider(cryptoEvidenceSvc),
+		Store:              st,
+		Queue:              queue.NewSQLite(st.DB()),
+		WorkerID:           "rtd",
+		Artifacts:          artStore,
+		Vault:              vaultSvc,
+		Redactor:           redactor,
+		Verify:             verifySvc,
+		Approvals:          approvalSvc,
+		Notifier:           notifySvc,
+		Chains:             chainSvc,
+		ChainService:       chainSvc,
+		Caps:               capTracker,
+		Playbooks:          playbookSvc,
+		CVEResearch:        cveAutoSvc,
+		CVEVerify:          cveAutoSvc,
+		REAAnalyzer:        reaAnalyzer,
+		EvidenceStore:      evidenceStore,
+		LabSourceMaxBytes:  cfg.LabSourceMaxBytes,
+		CryptoProof:        cryptoImpactSvc,
+		CryptoExecutor:     cryptoImpactSvc.Executor,
+		CryptoScanner:      cryptoScanner,
+		CryptoKeyProvider:  cryptoEvidenceKeyProvider(cryptoEvidenceSvc),
+		NotifyPolicy:       partnerNotify,
+		LocalNotifications: partnerNotify,
 	})
 	verifySvc.OnFindingEvent = func(ctx context.Context, finding domain.Finding, eventKind string) {
 		if runEngine == nil {
