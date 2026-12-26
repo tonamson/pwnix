@@ -156,6 +156,11 @@ type TechniqueCoverage struct {
 	Steps         int      `json:"steps"`
 	Outcome       string   `json:"outcome"`
 	EvidenceIDs   []string `json:"evidence_ids"`
+	// Optional coverage-report overrides used by platform-aware coverage
+	// layers (M10). Existing report builders leave these empty.
+	CoverageScore   *int   `json:"coverage_score,omitempty"`
+	CoverageColor   string `json:"coverage_color,omitempty"`
+	CoverageComment string `json:"coverage_comment,omitempty"`
 }
 
 type CleanupRecord struct {

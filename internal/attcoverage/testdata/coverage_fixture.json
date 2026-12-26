@@ -1,0 +1,25 @@
+{
+  "version": "v20",
+  "fetched_at": "2026-12-18T00:00:00Z",
+  "matrices": {
+    "enterprise": {
+      "tactics": [
+        {"id": "TA0043", "name": "Reconnaissance", "techniques": ["T1595"]},
+        {"id": "TA0042", "name": "Resource Development", "techniques": ["T1583"]},
+        {"id": "TA0001", "name": "Initial Access", "techniques": ["T1078", "T1078.004", "T1566.002"]},
+        {"id": "TA0002", "name": "Execution", "techniques": ["T1059"]},
+        {"id": "TA0003", "name": "Persistence", "techniques": ["T1098.001"]},
+        {"id": "TA0004", "name": "Privilege Escalation", "techniques": ["T1068"]},
+        {"id": "TA0005", "name": "Stealth", "techniques": ["T1612"]},
+        {"id": "TA0112", "name": "Defense Impairment", "techniques": ["T1556.006"]},
+        {"id": "TA0006", "name": "Credential Access", "techniques": ["T1110"]},
+        {"id": "TA0007", "name": "Discovery", "techniques": ["T1082", "T1057"]},
+        {"id": "TA0008", "name": "Lateral Movement", "techniques": ["T1021"]},
+        {"id": "TA0009", "name": "Collection", "techniques": ["T1005"]},
+        {"id": "TA0011", "name": "Command and Control", "techniques": ["T1071"]},
+        {"id": "TA0010", "name": "Exfiltration", "techniques": ["T1041"]},
+        {"id": "TA0040", "name": "Impact", "techniques": ["T1486"]}
+      ]
+    }
+  }
+}

@@ -54,6 +54,9 @@ func BuildAttackNavigatorLayer(doc *Document) ([]byte, error) {
 		stepIDs    []string
 		evidence   []string
 		hasOutcome bool
+		score      *int
+		color      string
+		comment    string
 	}
 	acc := map[string]*techAccum{}
 	add := func(id, name, tactic, outcome, stepID string, evidence []string) error {
@@ -107,6 +110,20 @@ func BuildAttackNavigatorLayer(doc *Document) ([]byte, error) {
 		if err := add(tc.TechniqueID, tc.TechniqueName, tactic, tc.Outcome, "", tc.EvidenceIDs); err != nil {
 			return nil, err
 		}
+		if tc.CoverageScore != nil || tc.CoverageColor != "" || tc.CoverageComment != "" {
+			if a := acc[strings.ToUpper(strings.TrimSpace(tc.TechniqueID))]; a != nil {
+				if tc.CoverageScore != nil {
+					scoreCopy := *tc.CoverageScore
+					a.score = &scoreCopy
+				}
+				if tc.CoverageColor != "" {
+					a.color = tc.CoverageColor
+				}
+				if tc.CoverageComment != "" {
+					a.comment = tc.CoverageComment
+				}
+			}
+		}
 	}
 	ids := make([]string, 0, len(acc))
 	for id := range acc {
@@ -120,9 +137,15 @@ func BuildAttackNavigatorLayer(doc *Document) ([]byte, error) {
 		if a.steps > 0 && a.success {
 			score = 100
 		}
+		if a.score != nil {
+			score = *a.score
+		}
 		color := "#f57c00"
 		if score == 100 {
 			color = "#d32f2f"
+		}
+		if a.color != "" {
+			color = a.color
 		}
 		tactics := stringSliceUniqueSorted(a.tactics)
 		commentParts := []string{id}
@@ -142,7 +165,10 @@ func BuildAttackNavigatorLayer(doc *Document) ([]byte, error) {
 				commentParts = append(commentParts, "outcome=recorded")
 			}
 		}
-		comment := sanitizeInline(neutralizeUntrustedText(strings.Join(commentParts, "; ")), 200)
+		if a.comment != "" {
+			commentParts = append(commentParts, a.comment)
+		}
+		comment := sanitizeInline(neutralizeUntrustedText(strings.Join(commentParts, "; ")), 400)
 		stepIDs := stringSliceUniqueSorted(a.stepIDs)
 		evIDs := stringSliceUniqueSorted(a.evidence)
 		metadata := []navigatorMetadata{{Name: "technique", Value: id}}
