@@ -564,6 +564,16 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("%w: invalid sandbox limits for %s: %v", ErrDenied, manifest.Name, err)
 	}
+	var torDNS []string
+	if e.isPartnerEngagement(ctx, req.Engagement.ID) {
+		if strings.EqualFold(strings.TrimSpace(manifest.NetworkMode), "gateway") {
+			return ExecuteResult{}, fmt.Errorf("%w: tor_unsupported_network_mode", ErrDenied)
+		}
+		if _, terr := e.ResolveAnonymityProfile(ctx, req.Engagement.ID); terr != nil {
+			return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, terr)
+		}
+		torDNS = []string{"127.0.0.1"}
+	}
 	prepRes, err := PrepareToolInput(ctx, PrepareRequest{
 		EngagementID: req.Engagement.ID,
 		RunID:        req.RunID,
@@ -1417,6 +1427,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		PidsLimit:            limits.PidsLimit,
 		Offline:              offline,
 		Gateway:              gatewayMode,
+		DNS:                  torDNS,
 	}
 	started := e.now()
 	result, runErr := e.Sandbox.RunTool(ctx, spec)

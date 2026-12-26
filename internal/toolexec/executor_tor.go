@@ -16,6 +16,14 @@ type TorEndpointProvider interface {
 // ResolveAnonymityProfile resolves sealed SOCKS credentials and ensures the Tor
 // endpoint. Missing profile/service fails closed with tor_profile_required;
 // nil TorProvider fails closed with tor_unavailable (never direct fallback).
+func (e *Executor) isPartnerEngagement(ctx context.Context, engagementID string) bool {
+	if e == nil || e.Store == nil {
+		return false
+	}
+	var one int
+	return e.Store.DB().QueryRowContext(ctx, `SELECT 1 FROM partner_engagements WHERE engagement_id=?`, engagementID).Scan(&one) == nil
+}
+
 func (e *Executor) ResolveAnonymityProfile(ctx context.Context, engagementID string) (tor.Credentials, error) {
 	if e == nil || e.Profiles == nil {
 		return tor.Credentials{}, tor.ErrTorProfileRequired
