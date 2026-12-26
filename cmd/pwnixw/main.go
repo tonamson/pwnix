@@ -84,6 +84,7 @@ import (
 	"pwnix/internal/store"
 	"pwnix/internal/toolcatalog"
 	"pwnix/internal/toolexec"
+	"pwnix/internal/tor"
 	"pwnix/internal/trajectory"
 	"pwnix/internal/vault"
 	"pwnix/internal/verify"
@@ -397,6 +398,12 @@ func run() error {
 	if err != nil {
 		logger.Error("generate guard admin token", "error", err)
 		return err
+	}
+	torSettings := &tor.SettingsService{Store: st, Sealer: sealer}
+	if controlPassword, terr := torSettings.ControlPassword(ctx); terr == nil {
+		manager.TorControlPassword = controlPassword
+	} else if !errors.Is(terr, tor.ErrTorControlUnavailable) {
+		logger.Warn("tor control password unavailable", "error", terr)
 	}
 	guard, err := manager.EnsureGuard(ctx, adminToken)
 	if err != nil {
