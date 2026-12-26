@@ -162,9 +162,8 @@ export default function ResearchClient() {
     <div className="space-y-6">
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 space-y-1">
-          <p className="font-mono text-xs uppercase tracking-widest text-primary">PWNIX / U5 RESEARCH</p>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-text sm:text-3xl">{t('title')}</h1>
-          <p className="max-w-3xl text-sm leading-relaxed text-muted">{t('subtitle')}</p>
+          <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
+          <p className="max-w-3xl text-sm text-muted">{t('subtitle')}</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone="warning">{t('candidateOnly')}</Badge>
