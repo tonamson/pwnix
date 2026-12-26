@@ -2,9 +2,12 @@ package toolexec
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -105,4 +108,150 @@ func PrepareToolInput(ctx context.Context, req PrepareRequest) (PrepareResult, e
 		return lookup.PrepareToolInput(ctx, req)
 	}
 	return PrepareResult{}, nil
+}
+
+// preparedBinding is the non-secret, deterministic binding of prepared input
+// included in the approval hash and ProposedAction preview. Secret values are
+// never part of it: Env contributes key names only.
+type preparedBinding struct {
+	Fields             map[string]string `json:"fields,omitempty"`
+	Targets            []PreparedTarget  `json:"targets,omitempty"`
+	CollectFiles       []string          `json:"collect_files,omitempty"`
+	CredentialOutFiles []string          `json:"credential_out_files,omitempty"`
+	EnvKeys            []string          `json:"env_keys,omitempty"`
+}
+
+func buildPreparedBinding(r PrepareResult) *preparedBinding {
+	b := &preparedBinding{}
+	empty := true
+	if len(r.PreparedFields) > 0 {
+		b.Fields = make(map[string]string, len(r.PreparedFields))
+		for k, v := range r.PreparedFields {
+			b.Fields[k] = v
+		}
+		empty = false
+	}
+	if len(r.Targets) > 0 {
+		b.Targets = append([]PreparedTarget(nil), r.Targets...)
+		empty = false
+	}
+	if len(r.CollectFiles) > 0 {
+		b.CollectFiles = append([]string(nil), r.CollectFiles...)
+		empty = false
+	}
+	if len(r.CredentialOutFiles) > 0 {
+		b.CredentialOutFiles = append([]string(nil), r.CredentialOutFiles...)
+		empty = false
+	}
+	if len(r.Env) > 0 {
+		for k := range r.Env {
+			b.EnvKeys = append(b.EnvKeys, k)
+		}
+		sort.Strings(b.EnvKeys)
+		empty = false
+	}
+	if empty {
+		return nil
+	}
+	return b
+}
+
+func preparedBindingHash(b *preparedBinding) (string, error) {
+	if b == nil {
+		return "", nil
+	}
+	encoded, err := json.Marshal(b)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(encoded)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+// applyPreparedTargets feeds prepared endpoint targets into args before scope
+// and gateway target resolution. Existing explicit targets are preserved.
+func applyPreparedTargets(argsObj map[string]any, targets []PreparedTarget) {
+	if len(targets) == 0 || argsObj == nil {
+		return
+	}
+	hosts := make([]string, 0, len(targets))
+	seen := map[string]bool{}
+	for _, t := range targets {
+		host := strings.TrimSpace(t.Host)
+		if host == "" || seen[host] {
+			continue
+		}
+		seen[host] = true
+		hosts = append(hosts, host)
+	}
+	if len(hosts) == 0 {
+		return
+	}
+	if _, exists := argsObj["target"]; !exists {
+		argsObj["target"] = hosts[0]
+	}
+	if _, exists := argsObj["targets"]; !exists {
+		argsObj["targets"] = hosts
+	}
+}
+
+// mergePreparedIntoRun merges prepared files/collect lists into the prepared
+// run, failing closed on any conflict with existing staged inputs.
+func mergePreparedIntoRun(prep *runPreparation, res PrepareResult) error {
+	if prep == nil {
+		return nil
+	}
+	seenCollect := map[string]bool{}
+	for _, f := range prep.collectFiles {
+		seenCollect[f] = true
+	}
+	for _, f := range prep.optionalCollectFiles {
+		seenCollect[f] = true
+	}
+	for _, f := range res.CollectFiles {
+		f = strings.TrimSpace(f)
+		if f == "" {
+			return errors.New("toolexec: prepared collect file path is empty")
+		}
+		if seenCollect[f] {
+			return fmt.Errorf("toolexec: prepared collect file %q conflicts with existing collect path", f)
+		}
+		seenCollect[f] = true
+		prep.collectFiles = append(prep.collectFiles, f)
+	}
+	if len(res.ReadOnlyFiles) > 0 {
+		if prep.readOnlyFiles == nil {
+			prep.readOnlyFiles = map[string][]byte{}
+		}
+		for path, data := range res.ReadOnlyFiles {
+			if _, exists := prep.readOnlyFiles[path]; exists {
+				return fmt.Errorf("toolexec: prepared read-only input %q conflicts with staged input", path)
+			}
+			prep.readOnlyFiles[path] = append([]byte(nil), data...)
+		}
+	}
+	if len(res.CredentialFiles) > 0 {
+		if prep.credentialFiles == nil {
+			prep.credentialFiles = map[string][]byte{}
+		}
+		for path, data := range res.CredentialFiles {
+			if _, exists := prep.credentialFiles[path]; exists {
+				return fmt.Errorf("toolexec: prepared credential file %q conflicts with staged credential input", path)
+			}
+			prep.credentialFiles[path] = append([]byte(nil), data...)
+		}
+	}
+	return nil
+}
+
+// mergePreparedEnv merges prepared Env into runtime env, failing closed on any
+// duplicate key.
+func mergePreparedEnv(target map[string]string, prepared map[string]string) error {
+	for key, value := range prepared {
+		if _, exists := target[key]; exists {
+			return fmt.Errorf("toolexec: prepared env %q conflicts with runtime env", key)
+		}
+		target[key] = value
+	}
+	return nil
 }

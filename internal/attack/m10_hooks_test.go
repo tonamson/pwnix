@@ -30,6 +30,16 @@ func TestM10RecorderMapping(t *testing.T) {
 	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "hooks.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = st.Close() })
+	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{
+		ID: "eng-1", Name: "M10", Client: "Assigned", ContractRef: "C-M10", AuthorizedBy: "operator",
+		Status: domain.EngagementActive, ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour),
+		Profile: domain.EngagementProfileAPTInternal, Environment: domain.EnvironmentLab,
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	require.NoError(t, st.CreateRun(ctx, domain.Run{
+		ID: "run-1", EngagementID: "eng-1", Goal: "m10 hooks", Origin: domain.OriginAPI,
+		Status: domain.RunRunning, CreatedAt: now,
+	}))
 	rec := attack.NewRecorder(st, func() time.Time { return now })
 	hook := attack.M10Hooks(*rec)
 	require.NoError(t, hook(ctx, toolexec.AttackStepInput{

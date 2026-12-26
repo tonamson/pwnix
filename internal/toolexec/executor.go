@@ -306,6 +306,10 @@ type Executor struct {
 	// ArgvGateRegistry optionally overrides the closed gated_bash rule registry
 	// (tests/embedding seam). Nil uses argvgate.DefaultRegistry.
 	ArgvGateRegistry *argvgate.Registry
+	// InputPrepDeps supplies dependencies to registered M10 InputPreparers.
+	InputPrepDeps InputPrepDeps
+	// AttackStepHook records mapped ATT&CK steps once after a successful run.
+	AttackStepHook AttackStepHook
 
 	mu              sync.Mutex
 	known           map[string]rtguard.EngagementGuard
@@ -551,6 +555,26 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("%w: invalid sandbox limits for %s: %v", ErrDenied, manifest.Name, err)
 	}
+	prepRes, err := PrepareToolInput(ctx, PrepareRequest{
+		EngagementID: req.Engagement.ID,
+		RunID:        req.RunID,
+		NodeID:       req.NodeID,
+		ToolName:     manifest.Name,
+		Args:         rawArgs,
+		Manifest:     manifest,
+		Engagement:   req.Engagement,
+		ScopeRules:   req.ScopeRules,
+		Deps:         e.InputPrepDeps,
+	})
+	if err != nil {
+		return ExecuteResult{}, fmt.Errorf("%w: prepare %s: %v", ErrDenied, manifest.Name, err)
+	}
+	prepared := buildPreparedBinding(prepRes)
+	preparedHash, err := preparedBindingHash(prepared)
+	if err != nil {
+		return ExecuteResult{}, fmt.Errorf("toolexec: encode prepared binding for %s: %w", manifest.Name, err)
+	}
+	applyPreparedTargets(argsObj, prepRes.Targets)
 	mobileEnv, err := e.preflightMobileManifest(ctx, req, manifest, argsObj)
 	if err != nil {
 		return ExecuteResult{}, err
@@ -614,6 +638,14 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	targetHost := strings.TrimSpace(req.TargetHost)
 	if targetHost == "" {
 		targetHost = deriveTargetHost(argsObj)
+	}
+	if targetHost == "" {
+		for _, t := range prepRes.Targets {
+			if h := strings.TrimSpace(t.Host); h != "" {
+				targetHost = h
+				break
+			}
+		}
 	}
 	if gateRes != nil && gatewayMode && gateRes.GatewayTarget != "" {
 		if targetHost != "" && !strings.EqualFold(normalizeGatewayHost(targetHost), normalizeGatewayHost(gateRes.GatewayTarget)) {
@@ -949,9 +981,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	}
 	var invocationHash string
 	if usePolicyV2 {
-		invocationHash, err = e.computeInvocationHashV2(ctx, req.Engagement.ID, manifest, canonicalArgs, argsObj, effective, scopeHashJSON, imageID, l3HashJSON, gateRes)
+		invocationHash, err = e.computeInvocationHashV2(ctx, req.Engagement.ID, manifest, canonicalArgs, argsObj, effective, scopeHashJSON, imageID, l3HashJSON, preparedHash, gateRes)
 	} else {
-		invocationHash, err = computeInvocationHash(req.Engagement.ID, manifest, canonicalArgs, argsObj, effective, scopeHashJSON, imageID, l3HashJSON, gateRes)
+		invocationHash, err = computeInvocationHashPrepared(req.Engagement.ID, manifest, canonicalArgs, argsObj, effective, scopeHashJSON, imageID, l3HashJSON, preparedHash, gateRes)
 	}
 	if err != nil {
 		return ExecuteResult{}, fmt.Errorf("toolexec: compute approval hash for %s: %w", manifest.Name, err)
@@ -962,9 +994,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if requireApproval {
 		if approvalID == "" {
 			if usePolicyV2 {
-				return e.requestApprovalV2(ctx, req, manifest, effective, now, canonicalArgs, string(argvJSON), storedArgv, scopeCheckJSON, invocationHash, imageID, gatewayPlanRes, limits, argsObj, targetHost, gateRes)
+				return e.requestApprovalV2(ctx, req, manifest, effective, now, canonicalArgs, string(argvJSON), storedArgv, scopeCheckJSON, invocationHash, imageID, gatewayPlanRes, limits, argsObj, targetHost, gateRes, prepared)
 			}
-			return e.requestApproval(ctx, req, manifest, effective, now, canonicalArgs, string(argvJSON), storedArgv, scopeCheckJSON, invocationHash, imageID, gatewayPlanRes, limits, gateRes)
+			return e.requestApproval(ctx, req, manifest, effective, now, canonicalArgs, string(argvJSON), storedArgv, scopeCheckJSON, invocationHash, imageID, gatewayPlanRes, limits, gateRes, prepared)
 		}
 		if usePolicyV2 {
 			inv, err = e.resolveApprovedInvocationV2(ctx, req, manifest, effective, approvalID, now, canonicalArgs, string(argvJSON), scopeCheckJSON, invocationHash)
@@ -1045,6 +1077,13 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			err = errors.Join(err, updErr)
 		}
 		return ExecuteResult{Invocation: failedInv}, err
+	}
+	if mergeErr := mergePreparedIntoRun(prep, prepRes); mergeErr != nil {
+		failedInv, updErr := e.markFailed(ctx, inv)
+		if updErr != nil {
+			mergeErr = errors.Join(mergeErr, updErr)
+		}
+		return ExecuteResult{Invocation: failedInv}, mergeErr
 	}
 	if gateRes != nil {
 		if prep.readOnlyFiles == nil {
@@ -1296,6 +1335,14 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 			runtimeEnv[key] = value
 		}
 	}
+	if len(prepRes.Env) > 0 {
+		if runtimeEnv == nil {
+			runtimeEnv = make(map[string]string, len(prepRes.Env))
+		}
+		if envErr := mergePreparedEnv(runtimeEnv, prepRes.Env); envErr != nil {
+			return failPrepared(envErr)
+		}
+	}
 	var redactorSecrets []string
 	if prep.credential != nil {
 		redactorSecrets = append(redactorSecrets, credentialSecretValues(*prep.credential)...)
@@ -1506,6 +1553,43 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, postErr
 	}
 	output = redactString(redactor, output)
+	if e.AttackStepHook != nil && result.ExitCode == 0 {
+		action, _ := argsObj["action"].(string)
+		if strings.TrimSpace(action) == "" {
+			action, _ = argsObj["module"].(string)
+		}
+		scriptID, _ := argsObj["script_id"].(string)
+		scenario, _ := argsObj["scenario"].(string)
+		hookTarget := strings.TrimSpace(targetHost)
+		if hookTarget == "" {
+			hookTarget = deriveTargetHost(argsObj)
+		}
+		artifactIDs := make([]string, 0, len(created))
+		for _, art := range created {
+			artifactIDs = append(artifactIDs, art.ID)
+		}
+		hookErr := e.AttackStepHook(ctx, AttackStepInput{
+			EngagementID:        req.Engagement.ID,
+			RunID:               req.RunID,
+			NodeID:              req.NodeID,
+			InvocationID:        inv.ID,
+			Tool:                manifest.Name,
+			Action:              action,
+			ScriptID:            scriptID,
+			Scenario:            scenario,
+			Target:              hookTarget,
+			Outcome:             "success",
+			EvidenceArtifactIDs: artifactIDs,
+		})
+		if hookErr != nil {
+			inv.Status = domain.InvocationFailed
+			inv.UpdatedAt = e.now()
+			if updErr := e.Store.UpdateToolInvocation(ctx, inv); updErr != nil {
+				hookErr = errors.Join(hookErr, updErr)
+			}
+			return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, redactError(fmt.Errorf("toolexec: attack step hook: %w", hookErr), redactor)
+		}
+	}
 	inv.UpdatedAt = e.now()
 	if err := e.Store.UpdateToolInvocation(ctx, inv); err != nil {
 		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, redactError(fmt.Errorf("toolexec: update invocation: %w", err), redactor)
@@ -1532,6 +1616,7 @@ func (e *Executor) requestApproval(
 	plan *gatewayPlan,
 	limits effectiveSandboxLimits,
 	gatePlan *argvgate.GateResult,
+	prepared *preparedBinding,
 ) (ExecuteResult, error) {
 	approvalID := uuid.NewString()
 	invocationID := uuid.NewString()
@@ -1553,6 +1638,7 @@ func (e *Executor) requestApproval(
 		RequiresApproval: effective.RequiresApproval,
 		CredentialScope:  e.proposalCredentialScope(ctx, req.Engagement.ID, canonicalArgs),
 		SandboxLimits:    &limits,
+		Prepared:         prepared,
 	}
 	if gatePlan != nil {
 		proposed.ArgvGatePlanSHA256 = gatePlan.SHA256
@@ -1875,6 +1961,7 @@ func (e *Executor) computeInvocationHashV2(
 	effective toolcatalog.ResolvedActionPolicy,
 	sortedScopeRulesJSON, imageID string,
 	l3PolicyJSON json.RawMessage,
+	preparedHash string,
 	gatePlans ...*argvgate.GateResult,
 ) (string, error) {
 	var gatePlan *argvgate.GateResult
@@ -1914,6 +2001,9 @@ func (e *Executor) computeInvocationHashV2(
 	if gatePlan != nil {
 		extra["argv_gate_plan_sha256"] = gatePlan.SHA256
 		extra["argv_gate_plan"] = json.RawMessage(append([]byte(nil), gatePlan.CanonicalJSON...))
+	}
+	if preparedHash != "" {
+		extra["prepared_sha256"] = preparedHash
 	}
 	payload := approval.InvocationPayload{
 		EngagementID:         engagementID,
@@ -1967,6 +2057,7 @@ func (e *Executor) requestApprovalV2(
 	argsObj map[string]any,
 	targetHost string,
 	gatePlan *argvgate.GateResult,
+	prepared *preparedBinding,
 ) (ExecuteResult, error) {
 	svc, err := e.effectiveApprovals()
 	if err != nil {
@@ -1993,6 +2084,7 @@ func (e *Executor) requestApprovalV2(
 		RequiresApproval: effective.RequiresApproval,
 		CredentialScope:  e.proposalCredentialScope(ctx, req.Engagement.ID, canonicalArgs),
 		SandboxLimits:    &limits,
+		Prepared:         prepared,
 	}
 	if gatePlan != nil {
 		proposed.ArgvGatePlanSHA256 = gatePlan.SHA256
@@ -3161,6 +3253,7 @@ type proposedAction struct {
 	SecretSet              bool                    `json:"secret_set,omitempty"`
 	CloudRatePolicy        *domain.CloudRatePolicy `json:"cloud_rate_policy,omitempty"`
 	ProxyHosts             []string                `json:"proxy_hosts,omitempty"`
+	Prepared               *preparedBinding        `json:"prepared,omitempty"`
 }
 
 func marshalJSONNoEscape(v any) ([]byte, error) {
@@ -3224,6 +3317,10 @@ func canonicalScopeRulesJSON(rules []domain.ScopeRule) (string, error) {
 }
 
 func computeInvocationHash(engagementID string, manifest toolcatalog.Manifest, canonicalArgs string, argsObj map[string]any, effective toolcatalog.EffectivePolicy, sortedScopeRulesJSON, imageID string, l3PolicyJSON json.RawMessage, gatePlans ...*argvgate.GateResult) (string, error) {
+	return computeInvocationHashPrepared(engagementID, manifest, canonicalArgs, argsObj, effective, sortedScopeRulesJSON, imageID, l3PolicyJSON, "", gatePlans...)
+}
+
+func computeInvocationHashPrepared(engagementID string, manifest toolcatalog.Manifest, canonicalArgs string, argsObj map[string]any, effective toolcatalog.EffectivePolicy, sortedScopeRulesJSON, imageID string, l3PolicyJSON json.RawMessage, preparedHash string, gatePlans ...*argvgate.GateResult) (string, error) {
 	var gatePlan *argvgate.GateResult
 	if len(gatePlans) > 0 {
 		gatePlan = gatePlans[0]
@@ -3235,6 +3332,9 @@ func computeInvocationHash(engagementID string, manifest toolcatalog.Manifest, c
 	if gatePlan != nil {
 		extra["argv_gate_plan_sha256"] = gatePlan.SHA256
 		extra["argv_gate_plan"] = string(gatePlan.CanonicalJSON)
+	}
+	if preparedHash != "" {
+		extra["prepared_sha256"] = preparedHash
 	}
 	credentialScope := ""
 	if ref, ok := argsObj["credential_ref"].(string); ok {

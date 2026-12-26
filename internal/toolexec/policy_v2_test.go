@@ -299,7 +299,7 @@ func TestPolicyV2ApprovalHashBindings(t *testing.T) {
 		Status: domain.CredentialStatusActive, CreatedAt: credNow, UpdatedAt: credNow,
 	}))
 	hash := func(m toolcatalog.Manifest, args map[string]any, eff toolcatalog.ResolvedActionPolicy, rawArgs, imageID string, l3 json.RawMessage) string {
-		hsh, herr := h.ex.computeInvocationHashV2(h.ctx, testEngagementID, m, rawArgs, args, eff, `[]`, imageID, l3)
+		hsh, herr := h.ex.computeInvocationHashV2(h.ctx, testEngagementID, m, rawArgs, args, eff, `[]`, imageID, l3, "")
 		require.NoError(t, herr)
 		require.Len(t, hsh, 64)
 		return hsh
