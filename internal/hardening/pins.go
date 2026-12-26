@@ -185,6 +185,7 @@ func buildDefaultPinManifest() PinManifest {
 			"docker/desktop-tools.Dockerfile",
 			"docker/exfil-tools.Dockerfile",
 			"docker/gotool-race.Dockerfile",
+			"docker/identity-tools.Dockerfile",
 			"docker/gotool.Dockerfile",
 			"docker/intel-tools.Dockerfile",
 			"docker/lab-apt-member.Dockerfile",
@@ -291,6 +292,10 @@ func buildDefaultPinManifest() PinManifest {
 		dfConst("exfilToolsDockerfile", "internal/sandbox/exfiltools.go", "docker/exfil-tools.Dockerfile", []string{alpine}),
 		baseConst("exfilToolsBaseImageRef", "internal/sandbox/exfiltools.go", alpine),
 
+		dfConst("identityToolsDockerfile", "internal/sandbox/identitytools.go", "docker/identity-tools.Dockerfile", []string{alpine, golang}),
+		baseConst("identityToolsBaseImageRef", "internal/sandbox/identitytools.go", alpine),
+		baseConst("identityToolsBuildImageRef", "internal/sandbox/identitytools.go", golang),
+
 		dfConst("reconWebDockerfile", "internal/sandbox/reconweb.go", "docker/recon-web.Dockerfile", []string{alpine}),
 		dfConst("reconWebGPLDockerfile", "internal/sandbox/reconweb.go", "docker/recon-web-gpl.Dockerfile", []string{alpine}),
 		dfConst("reconPCAPDockerfile", "internal/sandbox/reconweb.go", "docker/recon-pcap.Dockerfile", []string{alpine}),
@@ -340,6 +345,7 @@ func buildDefaultPinManifest() PinManifest {
 		m.Canonical = append(m.Canonical, entry)
 		m.Skips = append(m.Skips, SkipEntry{Name: imageRef, Reason: skipReason, CapabilityTest: capTest})
 	}
+	addCanonical("pwnix-tools-identity:local", "docker/identity-tools.Dockerfile", "identityToolsDockerfile", "TestIdentityToolsImageEmbeddedSyncAndPins", "embedded identityToolsDockerfile; docker/identity-tools.Dockerfile; cmd/rt-identity; M10 Task 8 image build not executed in this environment (truthful skipped status)", "M10 Task 8 image build+smoke not executed; registration and embedded Dockerfile sync verified")
 	addCanonical("rtguard:local", "", "guardDockerfile", "TestEnsureImagesBuildsMissingImages", "embedded guardDockerfile in internal/sandbox/manager.go", task1BuildSkipReason)
 	addCanonical("pwnix-sandbox-web:local", "", "sandboxDockerfile", "TestEnsureImagesBuildsMissingImages", "embedded sandboxDockerfile in internal/sandbox/manager.go", task1BuildSkipReason)
 	addCanonical("pwnix-intel-tools:local", "docker/intel-tools.Dockerfile", "intelToolsDockerfile", "TestIntelToolsDockerfileMatchesRepoFile", "embedded intelToolsDockerfile; docker/intel-tools.Dockerfile; docs/guides/cve-research.md", task1BuildSkipReason)

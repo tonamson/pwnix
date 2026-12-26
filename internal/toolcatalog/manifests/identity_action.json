@@ -3,7 +3,7 @@
   "description": "Run a fixed allowlisted identity provider action against the operator-assigned identity target using the fixed-argv rt-identity wrapper; no free-form URL/host/tenant input.",
   "pack": "identity",
   "class": "identity",
-  "image": "pwnix-tools-exfil:local",
+  "image": "pwnix-tools-identity:local",
   "binary": "/usr/local/bin/rt-identity",
   "argv_prefix": ["/usr/local/bin/rt-identity"],
   "input_schema": {
