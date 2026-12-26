@@ -696,7 +696,7 @@ export default function ImpactCampaignClient() {
                   <option value="">{t('selectEngagement')}</option>
                   {engagements.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {item.name} ({item.id})
+                      {item.name} ({humanizeEnum(item.status)})
                     </option>
                   ))}
                 </Select>

@@ -4573,7 +4573,6 @@
     "credentialsEmptyHint": "Add a cloud credential from Settings → Cloud or the Vault page.",
     "credentialsLoadError": "Could not load cloud credentials",
     "credentialRef": "Credential ref",
-    "label": "Label",
     "type": "Type",
     "secretMasked": "Secret",
     "createdAt": "Created",
@@ -4593,7 +4592,8 @@
     "noRunSelected": "Select a run to view cleanup attestation.",
     "credentialStatusActive": "Active",
     "credentialStatusRevoked": "Revoked",
-    "goToEngagements": "Open projects"
+    "goToEngagements": "Open projects",
+    "credentialPrincipal": "Principal"
   },
   "Cleanup": {
     "title": "Cleanup attestation",

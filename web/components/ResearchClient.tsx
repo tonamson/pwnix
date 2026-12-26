@@ -26,6 +26,7 @@ import FuzzPanel from '@/components/FuzzPanel';
 import OASTPanel from '@/components/OASTPanel';
 import MetricsPanel from '@/components/MetricsPanel';
 import {listEngagements, listRunsByEngagement} from '@/lib/api';
+import {humanizeEnum} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {Engagement, Run} from '@/lib/types';
@@ -208,7 +209,7 @@ export default function ResearchClient() {
               <option value="">{t('allRuns')}</option>
               {runs.map((run) => (
                 <option key={run.id} value={run.id}>
-                  {run.id} ({run.status})
+                  {run.id} ({humanizeEnum(run.status)})
                 </option>
               ))}
             </Select>

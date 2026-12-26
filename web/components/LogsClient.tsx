@@ -1061,7 +1061,7 @@ export default function LogsClient() {
                                     </span>
                                   ) : null}
                                   {view.level ? (
-                                    <Badge tone={levelTone(view.level)}>{view.level}</Badge>
+                                    <Badge tone={levelTone(view.level)}>{humanizeEnum(view.level)}</Badge>
                                   ) : null}
                                   {view.message ? (
                                     <span className="break-words font-medium text-text">
