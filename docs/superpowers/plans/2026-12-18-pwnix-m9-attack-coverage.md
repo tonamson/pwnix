@@ -1,6 +1,6 @@
 # Pwnix M9 — ATT&CK Coverage Expansion Implementation Plan
 
-> **Status (2026-12-26, `main`):** Task 10 (Sigma ingest) and the **defensive subset of Task 11** (Sigma matcher, telemetry parser, coverage report + Navigator) are DONE and merged. **Remaining for the separate implementer:** Tasks 2–9 (collection/exfil/defense-impairment/impact/initial-access/APT playbooks) and the Task 11 live runner/collector/`detectiontools` — all offensive execution. See `2026-12-25-handoff-remaining-attack-egress.md`.
+> **Status (2026-12-26, `main`):** Task 10 (Sigma ingest) and the **defensive subset of Task 11** (Sigma matcher, telemetry parser, coverage report + Navigator) are DONE and merged. **Remaining (not yet implemented):** Tasks 2–9 (collection/exfil/defense-impairment/impact/initial-access/APT playbooks) and the Task 11 live runner/collector/`detectiontools` — all offensive execution. See `2026-12-25-handoff-remaining-attack-egress.md`.
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -665,7 +665,7 @@ func IngestSigmaDir(ctx context.Context, ing Ingester, dir string, meta PackMeta
 
 > **PARTIAL — defensive subset DONE, merged to `main` (PRs #11, #12).** On `main`: `internal/detection/matcher.go` (bounded Sigma matcher, fuzz-hardened), `telemetry.go` (bounded JSONL parser + secret redaction — the pure parse/normalize/redact part, **not** the live `Collector`), `coverage.go` (`BuildCoverageReport`/`ComputeMetrics`/`BuildCoverageNavigator`), plus `docs/guides/detection-coverage.md`.
 >
-> **REMAINING for hand-off (out of this session's scope):** the live `Collector` (WinRM/OAST/service-log pulls), the atomic `Runner` (executes techniques against the assigned target), the `coverage_validate` internal tool + `internal/detectiontools` and its engine registration. These depend on the offensive telemetry producers.
+> **REMAINING (not yet implemented, out of this session's scope):** the live `Collector` (WinRM/OAST/service-log pulls), the atomic `Runner` (executes techniques against the assigned target), the `coverage_validate` internal tool + `internal/detectiontools` and its engine registration. These depend on the offensive telemetry producers.
 
 **Files:**
 - Create: `internal/detection/telemetry.go`, `internal/detection/telemetry_test.go`, `internal/detection/matcher.go`, `internal/detection/matcher_test.go`, `internal/detection/coverage.go`, `internal/detection/coverage_test.go`, `internal/detection/runner.go`, `internal/detection/runner_test.go`, `internal/detectiontools/specs.go`, `internal/detectiontools/executor.go`, `internal/detectiontools/specs_test.go`, `internal/detectiontools/executor_test.go`, fixtures `internal/detection/testdata/telemetry/*.jsonl`, `internal/detection/testdata/coverage/*.json`
