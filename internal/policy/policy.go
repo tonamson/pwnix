@@ -123,7 +123,6 @@ var validApprovalClasses = approvalClassSet{
 	ApprovalClassInitialAccess:     true,
 	// M10 platform expansion approval classes (additive).
 	ApprovalClassMobileStatic:     true,
-	ApprovalClassMobileDynamic:    true,
 	ApprovalClassIdentityCloud:    true,
 	ApprovalClassKubernetesAccess: true,
 	ApprovalClassEndpointAccess:   true,
@@ -160,9 +159,9 @@ var dangerousApprovalClasses = approvalClassSet{
 	ApprovalClassDefenseImpairment: true,
 	ApprovalClassImpact:            true,
 	ApprovalClassInitialAccess:     true,
-	// M10 platform expansion approval classes (additive; mobile_static is
-	// medium + requires_approval, not dangerous).
-	ApprovalClassMobileDynamic:    true,
+	// M10 platform expansion approval classes (additive; mobile_dynamic is
+	// already present above as a V4 dangerous class; mobile_static is medium
+	// + requires_approval, not dangerous).
 	ApprovalClassIdentityCloud:    true,
 	ApprovalClassKubernetesAccess: true,
 	ApprovalClassEndpointAccess:   true,
