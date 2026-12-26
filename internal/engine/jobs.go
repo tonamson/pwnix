@@ -15,8 +15,10 @@ import (
 	"github.com/google/uuid"
 
 	"pwnix/internal/agents"
+	"pwnix/internal/approval"
 	"pwnix/internal/attackkb"
 	"pwnix/internal/domain"
+	"pwnix/internal/impact"
 	"pwnix/internal/queue"
 	"pwnix/internal/report"
 	"pwnix/internal/store"
@@ -1165,6 +1167,112 @@ func (t *supervisorTools) ProposeCleanup(ctx context.Context, engagementID, runI
 		"reason":        truncateRunes(sanitizeCleanupText(reason), 256),
 		"thread_id":     t.threadID,
 	})
+}
+
+type impactConfirmationArgs struct {
+	EngagementID string `json:"engagement_id"`
+	TargetID     string `json:"target_id"`
+	EndpointRef  string `json:"endpoint_ref,omitempty"`
+	Action       string `json:"action"`
+	Destructive  bool   `json:"destructive"`
+	TargetPath   string `json:"target_path,omitempty"`
+	PlanHash     string `json:"plan_hash,omitempty"`
+}
+
+// RequestImpactConfirmation creates one pending impact_confirmation approval
+// request for a destructive assigned-target impact action. It never calls
+// Decide or Consume and never executes anything; the operator decides through
+// the existing approvals API.
+func (t *supervisorTools) RequestImpactConfirmation(ctx context.Context, engagementID string, args json.RawMessage) (string, error) {
+	if _, err := t.authorizeEngagement(ctx, agents.ToolRequestImpactConfirmation, engagementID); err != nil {
+		return "", err
+	}
+	dec := json.NewDecoder(strings.NewReader(string(args)))
+	dec.DisallowUnknownFields()
+	var in impactConfirmationArgs
+	if err := dec.Decode(&in); err != nil {
+		return "", fmt.Errorf("engine: request_impact_confirmation: %w", err)
+	}
+	in.Action = strings.TrimSpace(in.Action)
+	action, ok := impact.LookupAction(in.Action)
+	if !ok {
+		return "", errors.New("engine: request_impact_confirmation: action must be an allowlisted impact action")
+	}
+	if !in.Destructive {
+		return "", errors.New("engine: request_impact_confirmation: destructive must be true")
+	}
+	targetPath := strings.TrimSpace(in.TargetPath)
+	planHash := strings.TrimSpace(in.PlanHash)
+	if targetPath != "" {
+		platform := impact.PlatformForPath(targetPath)
+		validated, err := impact.ValidateTargetPath(platform, targetPath)
+		if err != nil {
+			return "", err
+		}
+		targetPath = validated
+		computed, err := impact.PlanHash(action, platform, targetPath)
+		if err != nil {
+			return "", err
+		}
+		if planHash != "" && planHash != computed {
+			return "", errors.New("engine: request_impact_confirmation: plan_hash does not match action/path")
+		}
+		planHash = computed
+	}
+	if planHash == "" {
+		return "", errors.New("engine: request_impact_confirmation: target_path or plan_hash is required")
+	}
+	if t.engine.Approvals == nil {
+		return "", errors.New("engine: approval service is not configured")
+	}
+	payload := impact.ApprovalPayload(engagementID, in.TargetID, in.EndpointRef, action.Name, true, targetPath, planHash)
+	payloadJSON, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
+	hash, err := impact.ApprovalHash(domain.ApprovalKindImpactConfirmation, payload)
+	if err != nil {
+		return "", err
+	}
+	blast, err := json.Marshal(map[string]any{
+		"action": action.Name, "destructive": true, "target_id": in.TargetID,
+		"endpoint_ref": in.EndpointRef, "target_path": targetPath, "plan_hash": planHash,
+	})
+	if err != nil {
+		return "", err
+	}
+	cleanup, err := json.Marshal(map[string]any{
+		"strategy": "backup_restore_verify", "target_path": targetPath, "plan_hash": planHash,
+	})
+	if err != nil {
+		return "", err
+	}
+	created, err := t.engine.Approvals.Request(ctx, approval.RequestInput{
+		EngagementID:       engagementID,
+		ApprovalKind:       domain.ApprovalKindImpactConfirmation,
+		Description:        "impact_confirmation: destructive impact action request (pending operator decision)",
+		Risk:               "critical",
+		ProposedActionJSON: string(payloadJSON),
+		BlastRadiusJSON:    string(blast),
+		CleanupPlanJSON:    string(cleanup),
+		InvocationHash:     hash,
+	})
+	if err != nil {
+		return "", err
+	}
+	_ = t.engine.appendEvent(ctx, nil, "", "supervisor_impact_confirmation_requested", domain.EventActorSupervisor, t.threadID, map[string]any{
+		"thread_id": t.threadID, "approval_id": created.ID, "action": action.Name,
+		"destructive": true, "target_id": in.TargetID, "plan_hash": planHash,
+	})
+	out, err := json.Marshal(map[string]any{
+		"approval_id": created.ID, "approval_hash": hash,
+		"approval_kind": string(domain.ApprovalKindImpactConfirmation),
+		"status":        string(domain.ApprovalPending), "proposed": true, "execution": false,
+	})
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
 }
 
 // SearchKnowledgeAttacks delegates a supervisor knowledge_attack_search call

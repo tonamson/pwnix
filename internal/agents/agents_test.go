@@ -1068,6 +1068,7 @@ type fakeSupervisorTools struct {
 	convergenceCalls     []string
 	cryptoRequestCalls   []CryptoProofRequestArgs
 	cryptoStatusCalls    [][2]string
+	impactConfirmCalls   []string
 
 	startRunID         string
 	statusRes          string
@@ -1290,12 +1291,17 @@ func (f *fakeSupervisorTools) CryptoProofStatus(ctx context.Context, engagementI
 	return `{"proof_id":"` + proofID + `","status":"requested"}`, nil
 }
 
+func (f *fakeSupervisorTools) RequestImpactConfirmation(ctx context.Context, engagementID string, args json.RawMessage) (string, error) {
+	f.impactConfirmCalls = append(f.impactConfirmCalls, engagementID+":"+string(args))
+	return `{"approval_id":"apr-impact-1","approval_kind":"impact_confirmation","status":"pending","proposed":true,"execution":false}`, nil
+}
+
 func (f *fakeSupervisorTools) totalCalls() int {
 	return len(f.startCalls) + len(f.statusCalls) + len(f.graphCalls) + len(f.caseCalls) + len(f.reportCalls) + len(f.controlCalls) +
 		len(f.runPlaybookCalls) + len(f.topologyCalls) + len(f.findingsCalls) + len(f.cleanupCalls) +
 		len(f.knowledgeSearchCalls) + len(f.knowledgeGetCalls) +
 		len(f.briefCalls) + len(f.scopeCalls) + len(f.campaignPlanCalls) + len(f.planUpdateCalls) +
-		len(f.reviewCalls) + len(f.convergenceCalls) + len(f.cryptoRequestCalls) + len(f.cryptoStatusCalls)
+		len(f.reviewCalls) + len(f.convergenceCalls) + len(f.cryptoRequestCalls) + len(f.cryptoStatusCalls) + len(f.impactConfirmCalls)
 }
 
 func activeEngagement(now time.Time) domain.Engagement {
@@ -1379,7 +1385,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 	assert.Equal(t, "run-1", first.RunID)
 	assert.Equal(t, "profile-model", first.Req.Model)
 	assert.Equal(t, supervisorMaxTokens, first.Req.MaxTokens)
-	require.Len(t, first.Req.Tools, 20)
+	require.Len(t, first.Req.Tools, 21)
 	var toolNames []string
 	for _, spec := range first.Req.Tools {
 		toolNames = append(toolNames, spec.Name)
@@ -1393,7 +1399,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 		ToolKnowledgeAttackSearch, ToolKnowledgeAttackGet,
 		ToolUpdateCampaignBrief, ToolProposeScopeUpdate, ToolProposeCampaignPlan,
 		ToolProposePlanUpdate, ToolReviewCampaignProgress, ToolCampaignConvergenceAudit,
-		ToolRequestCryptoProof, ToolCryptoProofStatus,
+		ToolRequestCryptoProof, ToolCryptoProofStatus, ToolRequestImpactConfirmation,
 	}, toolNames)
 
 	system := first.Req.System
@@ -1438,7 +1444,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(rawTextMessage(first.Req.Messages), "UNTRUSTED_SUPERVISOR_CASE"))
 
 	second := gw.calls[1]
-	require.Len(t, second.Req.Tools, 20)
+	require.Len(t, second.Req.Tools, 21)
 	require.GreaterOrEqual(t, len(second.Req.Messages), 6)
 	assistant := second.Req.Messages[4]
 	require.Equal(t, providers.RoleAssistant, assistant.Role)
@@ -1460,7 +1466,7 @@ func TestSupervisorToolCallAndResponse(t *testing.T) {
 
 func TestSupervisorToolSpecs(t *testing.T) {
 	specs := SupervisorToolSpecs()
-	require.Len(t, specs, 20)
+	require.Len(t, specs, 21)
 	specs[0].Name = "mutated"
 	specs[0].InputSchema[0] = 'X'
 	again := SupervisorToolSpecs()

@@ -17,7 +17,7 @@ import (
 
 func TestSupervisorCampaignToolSpecsOnlyOrchestration(t *testing.T) {
 	specs := SupervisorToolSpecs()
-	require.Len(t, specs, 20)
+	require.Len(t, specs, 21)
 
 	byName := make(map[string]providers.ToolSpec, len(specs))
 	for _, spec := range specs {
@@ -103,6 +103,12 @@ func TestSupervisorCampaignToolSpecsOnlyOrchestration(t *testing.T) {
 	for name := range byName {
 		lower := strings.ToLower(name)
 		for _, bad := range forbiddenSubstrings {
+			// request_impact_confirmation is the M9 two-key proposal tool: it
+			// only creates a pending impact_confirmation approval request and
+			// never decides/consumes/executes (asserted in its own test).
+			if lower == ToolRequestImpactConfirmation && bad == "confirm" {
+				continue
+			}
 			assert.NotContains(t, lower, bad, "supervisor tool %q must not expose %q capability", name, bad)
 		}
 		for _, bad := range forbiddenExact {

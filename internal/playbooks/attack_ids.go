@@ -79,6 +79,16 @@ var verifiedTechniques = map[string]Technique{
 	"T1537":     {ID: "T1537", Tactic: "exfiltration", Name: "Transfer Data to Cloud Account"},
 	"T1580":     {ID: "T1580", Tactic: "discovery", Name: "Cloud Infrastructure Discovery"},
 	"T1619":     {ID: "T1619", Tactic: "discovery", Name: "Cloud Storage Object Discovery"},
+	// M9 impact simulation and collection techniques.
+	"T1005":     {ID: "T1005", Tactic: "collection", Name: "Data from Local System"},
+	"T1485":     {ID: "T1485", Tactic: "impact", Name: "Data Destruction"},
+	"T1486":     {ID: "T1486", Tactic: "impact", Name: "Data Encrypted for Impact"},
+	"T1489":     {ID: "T1489", Tactic: "impact", Name: "Service Stop"},
+	"T1490":     {ID: "T1490", Tactic: "impact", Name: "Inhibit System Recovery"},
+	"T1491":     {ID: "T1491", Tactic: "impact", Name: "Defacement"},
+	"T1491.001": {ID: "T1491.001", Tactic: "impact", Name: "Internal Defacement"},
+	"T1565":     {ID: "T1565", Tactic: "impact", Name: "Data Manipulation"},
+	"T1565.001": {ID: "T1565.001", Tactic: "impact", Name: "Stored Data Manipulation"},
 	// U3 Phase 3 Atomic/Caldera discovery mapping additions.
 	"T1016": {ID: "T1016", Tactic: "discovery", Name: "System Network Configuration Discovery"},
 	"T1083": {ID: "T1083", Tactic: "discovery", Name: "File and Directory Discovery"},

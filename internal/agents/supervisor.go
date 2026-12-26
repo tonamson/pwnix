@@ -48,6 +48,10 @@ const (
 	// operator-authenticated API actions and are never exposed to the LLM.
 	ToolRequestCryptoProof = "request_crypto_proof"
 	ToolCryptoProofStatus  = "crypto_proof_status"
+	// M9 impact two-key: request_impact_confirmation only creates a pending
+	// impact_confirmation approval request via the shared approval service;
+	// it never decides, consumes or executes.
+	ToolRequestImpactConfirmation = "request_impact_confirmation"
 )
 
 var supervisorToolSpecs = []providers.ToolSpec{
@@ -100,6 +104,11 @@ var supervisorToolSpecs = []providers.ToolSpec{
 		Name:        ToolProposeCleanup,
 		Description: "Propose cleanup for a run. This only records the proposal/audit event; cleanup execution is confirmed by the operator through the existing cleanup/run control API.",
 		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["engagement_id","run_id","reason"],"properties":{"engagement_id":{"type":"string","minLength":1},"run_id":{"type":"string","minLength":1},"reason":{"type":"string","minLength":1,"maxLength":256}}}`),
+	},
+	{
+		Name:        ToolRequestImpactConfirmation,
+		Description: "Propose an impact_confirmation approval request for a destructive assigned-target impact action. This only asks the shared approval service to create a pending operator approval bound to the action/destructive/target/plan hash; it never approves, consumes or executes anything.",
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["engagement_id","target_id","action","destructive"],"properties":{"engagement_id":{"type":"string","minLength":1,"maxLength":128},"target_id":{"type":"string","minLength":1,"maxLength":128},"endpoint_ref":{"type":"string","minLength":1,"maxLength":128},"action":{"type":"string","minLength":1,"maxLength":64},"destructive":{"type":"boolean"},"target_path":{"type":"string","minLength":1,"maxLength":512},"plan_hash":{"type":"string","minLength":1,"maxLength":128}}}`),
 	},
 	{
 		Name:        ToolKnowledgeAttackSearch,
@@ -209,6 +218,9 @@ type SupervisorTools interface {
 	// mainnet. CryptoProofStatus returns a safe redacted summary only.
 	RequestCryptoProof(ctx context.Context, args CryptoProofRequestArgs) (string, error)
 	CryptoProofStatus(ctx context.Context, engagementID, proofID string) (string, error)
+	// RequestImpactConfirmation only calls approval.Service.Request with kind
+	// impact_confirmation and blast/cleanup JSON. It never decides/consumes.
+	RequestImpactConfirmation(ctx context.Context, engagementID string, args json.RawMessage) (string, error)
 }
 
 // CryptoProofRequestArgs is the validated input of the Supervisor
@@ -224,6 +236,27 @@ type CryptoProofRequestArgs struct {
 	KeyFindingID  string `json:"key_finding_id,omitempty"`
 	DestinationID string `json:"destination_id,omitempty"`
 	DryRun        bool   `json:"dry_run,omitempty"`
+}
+
+func isImpactActionName(name string) bool {
+	switch name {
+	case "canary_create", "canary_modify", "config_toggle_restore", "detection_time",
+		"canary_encrypt_restore", "canary_delete_restore", "service_stop_restart", "deface_marker":
+		return true
+	}
+	return false
+}
+
+// impactConfirmationToolArgs is the validated input of the Supervisor
+// request_impact_confirmation proposal tool.
+type impactConfirmationToolArgs struct {
+	EngagementID string `json:"engagement_id"`
+	TargetID     string `json:"target_id"`
+	EndpointRef  string `json:"endpoint_ref,omitempty"`
+	Action       string `json:"action"`
+	Destructive  bool   `json:"destructive"`
+	TargetPath   string `json:"target_path,omitempty"`
+	PlanHash     string `json:"plan_hash,omitempty"`
 }
 
 // SupervisorRequest is the input to one Supervisor chat turn.
@@ -942,6 +975,61 @@ func invokeSupervisorTool(ctx context.Context, tools SupervisorTools, req Superv
 			RunID    string `json:"run_id"`
 			Proposed bool   `json:"proposed"`
 		}{RunID: args.RunID, Proposed: true}), false
+
+	case ToolRequestImpactConfirmation:
+		var args impactConfirmationToolArgs
+		if err := parseStrictJSON(call.Arguments, &args); err != nil {
+			return toolErrorResult("invalid arguments for request_impact_confirmation: " + err.Error()), true
+		}
+		engagementID, err := validateSupervisorCampaignID("engagement_id", args.EngagementID)
+		if err != nil {
+			return toolErrorResult("invalid arguments for request_impact_confirmation: " + err.Error()), true
+		}
+		if req.Engagement.ID != "" && engagementID != req.Engagement.ID {
+			return toolErrorResult("request_impact_confirmation: engagement_id does not match the current engagement"), true
+		}
+		targetID, err := validateSupervisorCampaignID("target_id", args.TargetID)
+		if err != nil {
+			return toolErrorResult("invalid arguments for request_impact_confirmation: " + err.Error()), true
+		}
+		args.TargetID = targetID
+		args.EngagementID = engagementID
+		args.EndpointRef = strings.TrimSpace(args.EndpointRef)
+		if args.EndpointRef != "" {
+			if _, err := validateSupervisorCampaignID("endpoint_ref", args.EndpointRef); err != nil {
+				return toolErrorResult("invalid arguments for request_impact_confirmation: " + err.Error()), true
+			}
+		}
+		args.Action = strings.TrimSpace(args.Action)
+		if !isImpactActionName(args.Action) {
+			return toolErrorResult("request_impact_confirmation: action must be an allowlisted impact action"), true
+		}
+		if !args.Destructive {
+			return toolErrorResult("request_impact_confirmation: destructive must be true for impact_confirmation"), true
+		}
+		args.TargetPath = strings.TrimSpace(args.TargetPath)
+		if len(args.TargetPath) > 512 || containsControlCharacter(args.TargetPath) {
+			return toolErrorResult("request_impact_confirmation: target_path is invalid"), true
+		}
+		args.PlanHash = strings.TrimSpace(args.PlanHash)
+		if len(args.PlanHash) > 128 || containsControlCharacter(args.PlanHash) {
+			return toolErrorResult("request_impact_confirmation: plan_hash is invalid"), true
+		}
+		canonical, err := json.Marshal(args)
+		if err != nil {
+			return toolErrorResult("request_impact_confirmation: encode args: " + err.Error()), true
+		}
+		if tools == nil {
+			return toolErrorResult("request_impact_confirmation is unavailable"), true
+		}
+		output, err := tools.RequestImpactConfirmation(ctx, engagementID, canonical)
+		if err != nil {
+			return toolErrorResult("request_impact_confirmation failed: " + err.Error()), true
+		}
+		if strings.TrimSpace(output) == "" {
+			return toolErrorResult("request_impact_confirmation returned an empty summary"), true
+		}
+		return output, false
 
 	case ToolKnowledgeAttackSearch:
 		canonical, err := validateKnowledgeAttackSearchArgs(call.Arguments)

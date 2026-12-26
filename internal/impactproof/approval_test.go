@@ -1229,6 +1229,12 @@ func TestLLMToolSurfaceHasNoApprove(t *testing.T) {
 		for _, name := range names {
 			lower := strings.ToLower(name)
 			for _, bad := range forbidden {
+				// M9's request_impact_confirmation is a two-key proposal tool that
+				// only creates a pending impact_confirmation approval request (never
+				// decides/consumes/executes); see agents' dedicated test.
+				if lower == "request_impact_confirmation" && bad == "impact_confirmation" {
+					continue
+				}
 				require.NotContains(t, lower, bad, "%s must not expose %s", label, name)
 			}
 			if strings.HasPrefix(lower, "list_") || strings.HasPrefix(lower, "get_") {
