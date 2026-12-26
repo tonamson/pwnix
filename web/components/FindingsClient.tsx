@@ -116,6 +116,15 @@ export default function FindingsClient() {
   const [severity, setSeverity] = useState('');
   const [findingStatus, setFindingStatus] = useState('');
   const [verificationPolicy, setVerificationPolicy] = useState('');
+  const [moreFiltersOpen, setMoreFiltersOpen] = useState(false);
+  // Reveal the extra filters when Advanced mode is on or a status/verification
+  // filter is already set (e.g. arriving from a link) so an active filter and
+  // its reset are never hidden. Only ever opens — a manual close still sticks.
+  useEffect(() => {
+    if (mode === 'advanced' || findingStatus || verificationPolicy) {
+      setMoreFiltersOpen(true);
+    }
+  }, [mode, findingStatus, verificationPolicy]);
 
   const [evidenceCounts, setEvidenceCounts] = useState<Record<string, number | null>>({});
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
@@ -627,7 +636,8 @@ export default function FindingsClient() {
             </div>
 
             <details
-              open={mode === 'advanced'}
+              open={moreFiltersOpen}
+              onToggle={(event) => setMoreFiltersOpen(event.currentTarget.open)}
               className="rounded-card border border-border bg-surface-2/40"
             >
               <summary className="cursor-pointer select-none px-3 py-2 text-xs font-medium uppercase tracking-wide text-muted">

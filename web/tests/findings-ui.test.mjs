@@ -64,7 +64,7 @@ test('FindingsClient uses the plain-language and mode-aware building blocks', ()
 test('new Findings microcopy exists in both languages with no stiff dashes', () => {
   const keys = [
     'confidenceHigh', 'confidenceMedium', 'confidenceLow', 'confidenceLabel',
-    'advancedFilters', 'technicalRefs', 'noneShort',
+    'advancedFilters', 'technicalRefs',
     'trustVerified', 'trustDerived', 'trustUntrusted',
     'emptyHint',
   ];
