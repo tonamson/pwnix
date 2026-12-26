@@ -70,6 +70,17 @@ var (
 var plannedToolRoles = map[string][]string{
 	"netexec_action":   {"recon", "analyst", "exploit"},
 	"winrm_powershell": {"recon", "analyst", "exploit", "verifier"},
+	// M9 internal tools bridged for standalone catalog validation; the engine
+	// registers the same roles from the shared internal-tool registry.
+	"session_collect":       {"exploit", "verifier"},
+	"stage_data":            {"exploit", "verifier"},
+	"exfil_stage":           {"exploit", "verifier"},
+	"exfil_c2_send":         {"exploit"},
+	"defense_impairment":    {"exploit"},
+	"impact_simulate":       {"exploit", "verifier"},
+	"phishing_simulate":     {"exploit"},
+	"remote_access_check":   {"exploit"},
+	"supply_chain_simulate": {"exploit"},
 }
 
 var (

@@ -1,0 +1,220 @@
+{
+  "name": "apt-phishing-chain",
+  "version": "1",
+  "profile": "apt",
+  "description": "M9 assigned-target phishing chain: inert marker phishing through assigned SMTP/landing services, valid-account use check on the assigned endpoint, and marker collection.",
+  "environment": "any",
+  "license": "Apache-2.0",
+  "license_note": "Pwnix embedded M9 playbook. Tool licenses apply: Nmap NPSL (internal-only), NetExec BSD-2-Clause, Impacket Apache-2.0 (modified; internal-only), Evil-WinRM LGPL-3.0-only (pywinrm MIT), M9 internal tools.",
+  "params": [
+    {
+      "name": "target_ip",
+      "type": "ip",
+      "required": true
+    },
+    {
+      "name": "domain",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+    },
+    {
+      "name": "credential_ref",
+      "type": "credential_ref",
+      "required": true
+    },
+    {
+      "name": "target_id",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "endpoint_ref",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "session_id",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "service_ref",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "staged_artifact_id",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "recipient_ref",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "smtp_service_ref",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "landing_service_ref",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    }
+  ],
+  "stop_conditions": [
+    "Stop immediately on missing assigned service, recipient/demo binding failure or out-of-scope endpoint."
+  ],
+  "cleanup": [
+    "Remove collected marker artifacts and any downloaded markers; verify cleanup attestations."
+  ],
+  "techniques": [
+    {
+      "id": "T1566.001",
+      "tactic": "initial-access",
+      "name": "Spearphishing Attachment",
+      "node_role": "exploit",
+      "title": "Send inert marker through assigned SMTP/landing services",
+      "instructions": "Use phishing_simulate with campaign attachment_marker, the assigned smtp_service_ref/landing_service_ref and operator-assigned recipient_ref; payloads are inert markers only.",
+      "tool_allowlist": [
+        "phishing_simulate"
+      ],
+      "requires_capabilities": [],
+      "requires_credentials": [],
+      "preconditions": [
+        "Assigned smtp/landing services exist",
+        "recipient_ref exists in the target descriptor"
+      ],
+      "inputs": {
+        "target_id": "{{target_id}}",
+        "smtp_service_ref": "{{smtp_service_ref}}",
+        "landing_service_ref": "{{landing_service_ref}}",
+        "campaign": "attachment_marker",
+        "recipient_ref": "{{recipient_ref}}"
+      },
+      "expected_evidence": [
+        "Message count and marker name",
+        "Capture attempt counts (no passwords)"
+      ],
+      "risk": "high",
+      "approval_hint": "step_up",
+      "step_up_classes": [],
+      "cleanup": [
+        {
+          "kind": "file",
+          "description": "Remove any staged output files after evidence capture"
+        }
+      ],
+      "detection": [
+        "Inert marker message to assigned SMTP service"
+      ],
+      "verification": "Confirm only assigned recipient contacted and no executable content sent.",
+      "depends_on": []
+    },
+    {
+      "id": "T1078",
+      "tactic": "defense-evasion",
+      "name": "Valid Accounts",
+      "node_role": "exploit",
+      "title": "Validate credentials against assigned endpoint",
+      "instructions": "Use netexec_action protocol smb action auth_check against {{target_ip}} with {{domain}} and {{credential_ref}}; record success/failure only.",
+      "tool_allowlist": [
+        "netexec_action"
+      ],
+      "requires_capabilities": [
+        "l3_gateway"
+      ],
+      "requires_credentials": [
+        "credential_ref"
+      ],
+      "preconditions": [
+        "Assigned SMB endpoint exists",
+        "Vault credential_ref is resolvable"
+      ],
+      "inputs": {
+        "protocol": "smb",
+        "targets": [
+          "{{target_ip}}"
+        ],
+        "action": "auth_check",
+        "domain": "{{domain}}",
+        "credential_ref": "{{credential_ref}}"
+      },
+      "expected_evidence": [
+        "Authentication success/failure summary"
+      ],
+      "risk": "high",
+      "approval_hint": "step_up",
+      "step_up_classes": [],
+      "cleanup": [
+        {
+          "kind": "file",
+          "description": "Remove any staged output files after evidence capture"
+        }
+      ],
+      "detection": [
+        "SMB authentication attempt from assigned runner"
+      ],
+      "verification": "Confirm no password appears in events and only allowed attempts were made.",
+      "depends_on": [
+        0
+      ]
+    },
+    {
+      "id": "T1005",
+      "tactic": "collection",
+      "name": "Data from Local System",
+      "node_role": "exploit",
+      "title": "Collect post-access marker from assigned session",
+      "instructions": "Use session_collect against the assigned session allowlisted marker path only; artifact remains untrusted and redacted.",
+      "tool_allowlist": [
+        "session_collect"
+      ],
+      "requires_capabilities": [],
+      "requires_credentials": [
+        "credential_ref"
+      ],
+      "preconditions": [
+        "Session is running on assigned endpoint",
+        "Remote path is allowlisted"
+      ],
+      "inputs": {
+        "target_id": "{{target_id}}",
+        "endpoint_ref": "{{endpoint_ref}}",
+        "session_id": "{{session_id}}",
+        "remote_path": "/tmp/rt-collect/canary.txt",
+        "purpose": "evidence"
+      },
+      "expected_evidence": [
+        "Untrusted collection artifact",
+        "Loot item reference"
+      ],
+      "risk": "high",
+      "approval_hint": "step_up",
+      "step_up_classes": [],
+      "cleanup": [
+        {
+          "kind": "file",
+          "description": "Remove collected marker after evidence capture"
+        }
+      ],
+      "detection": [
+        "Single file download from allowlisted session path"
+      ],
+      "verification": "Confirm redaction, SHA-256 and cleanup.",
+      "depends_on": [
+        1
+      ]
+    }
+  ]
+}

@@ -31,21 +31,21 @@ func TestPlaybookServiceSyncAndRunTracking(t *testing.T) {
 
 	res, err := svc.SyncCatalog(ctx)
 	require.NoError(t, err)
-	require.Equal(t, SyncResult{Created: 5}, res)
+	require.Equal(t, SyncResult{Created: 8}, res)
 
 	res, err = svc.SyncCatalog(ctx)
 	require.NoError(t, err)
-	require.Equal(t, SyncResult{Unchanged: 5}, res)
+	require.Equal(t, SyncResult{Unchanged: 8}, res)
 
 	all, err := svc.List(ctx, "apt", nil)
 	require.NoError(t, err)
-	require.Len(t, all, 4)
+	require.Len(t, all, 7)
 	_, err = svc.List(ctx, "bogus", nil)
 	require.ErrorContains(t, err, "invalid playbook profile")
 	enabled := true
 	allEnabled, err := svc.List(ctx, "", &enabled)
 	require.NoError(t, err)
-	require.Len(t, allEnabled, 5)
+	require.Len(t, allEnabled, 8)
 
 	pb, err := svc.GetEnabled(ctx, "ad-enumeration", "")
 	require.NoError(t, err)
@@ -75,7 +75,7 @@ func TestPlaybookServiceSyncAndRunTracking(t *testing.T) {
 	// a verified trust value.
 	res, err = svc.SyncCatalog(ctx)
 	require.NoError(t, err)
-	require.Equal(t, SyncResult{Unchanged: 5}, res)
+	require.Equal(t, SyncResult{Unchanged: 8}, res)
 	disabledRow, err := svc.Get(ctx, pb.ID)
 	require.NoError(t, err)
 	require.False(t, disabledRow.Enabled)
@@ -87,7 +87,7 @@ func TestPlaybookServiceSyncAndRunTracking(t *testing.T) {
 	require.NoError(t, err)
 	res, err = svc.SyncCatalog(ctx)
 	require.NoError(t, err)
-	require.Equal(t, SyncResult{Unchanged: 5}, res)
+	require.Equal(t, SyncResult{Unchanged: 8}, res)
 	verified, err = svc.Get(ctx, pb.ID)
 	require.NoError(t, err)
 	require.Equal(t, domain.PlaybookTrustVerified, verified.Trust)
@@ -100,7 +100,7 @@ func TestPlaybookServiceSyncAndRunTracking(t *testing.T) {
 	require.NoError(t, err)
 	res, err = svc.SyncCatalog(ctx)
 	require.NoError(t, err)
-	require.Equal(t, SyncResult{Updated: 1, Unchanged: 4}, res)
+	require.Equal(t, SyncResult{Updated: 1, Unchanged: 7}, res)
 	verified, err = svc.Get(ctx, pb.ID)
 	require.NoError(t, err)
 	require.Equal(t, domain.PlaybookTrustDerived, verified.Trust)

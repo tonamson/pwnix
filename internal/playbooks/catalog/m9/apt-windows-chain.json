@@ -1,0 +1,172 @@
+{
+  "name": "apt-windows-chain",
+  "version": "1",
+  "profile": "apt",
+  "description": "M9 assigned-target Windows chain: fixed WinRM PowerShell marker command on the assigned Windows endpoint and marker collection from the assigned session.",
+  "environment": "any",
+  "license": "Apache-2.0",
+  "license_note": "Pwnix embedded M9 playbook. Tool licenses apply: Nmap NPSL (internal-only), NetExec BSD-2-Clause, Impacket Apache-2.0 (modified; internal-only), Evil-WinRM LGPL-3.0-only (pywinrm MIT), M9 internal tools.",
+  "params": [
+    {
+      "name": "target_ip",
+      "type": "ip",
+      "required": true
+    },
+    {
+      "name": "domain",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+    },
+    {
+      "name": "credential_ref",
+      "type": "credential_ref",
+      "required": true
+    },
+    {
+      "name": "target_id",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "endpoint_ref",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "session_id",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "service_ref",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "staged_artifact_id",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "recipient_ref",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "smtp_service_ref",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "landing_service_ref",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    }
+  ],
+  "stop_conditions": [
+    "Stop immediately on missing Windows endpoint, fingerprint mismatch or approval failure."
+  ],
+  "cleanup": [
+    "Remove collected marker artifacts; verify cleanup attestations."
+  ],
+  "techniques": [
+    {
+      "id": "T1021.006",
+      "tactic": "lateral-movement",
+      "name": "Windows Remote Management",
+      "node_role": "exploit",
+      "title": "Run fixed marker command over assigned WinRM",
+      "instructions": "Use winrm_powershell against {{target_ip}} with {{credential_ref}} to execute the fixed whoami command only.",
+      "tool_allowlist": [
+        "winrm_powershell"
+      ],
+      "requires_capabilities": [
+        "l3_gateway"
+      ],
+      "requires_credentials": [
+        "credential_ref"
+      ],
+      "preconditions": [
+        "Assigned target has a WinRM endpoint",
+        "Vault credential_ref is resolvable"
+      ],
+      "inputs": {
+        "target": "{{target_ip}}",
+        "credential_ref": "{{credential_ref}}",
+        "script": "whoami"
+      },
+      "expected_evidence": [
+        "Redacted WinRM command output"
+      ],
+      "risk": "high",
+      "approval_hint": "step_up",
+      "step_up_classes": [],
+      "cleanup": [
+        {
+          "kind": "file",
+          "description": "Remove any staged output files after evidence capture"
+        }
+      ],
+      "detection": [
+        "WinRM request from assigned runner"
+      ],
+      "verification": "Confirm only fixed command executed and output redacted.",
+      "depends_on": []
+    },
+    {
+      "id": "T1005",
+      "tactic": "collection",
+      "name": "Data from Local System",
+      "node_role": "exploit",
+      "title": "Collect marker file from assigned session",
+      "instructions": "Use session_collect against the assigned session allowlisted marker path only; artifact remains untrusted and redacted.",
+      "tool_allowlist": [
+        "session_collect"
+      ],
+      "requires_capabilities": [],
+      "requires_credentials": [
+        "credential_ref"
+      ],
+      "preconditions": [
+        "Session is running on assigned endpoint",
+        "Remote path is allowlisted"
+      ],
+      "inputs": {
+        "target_id": "{{target_id}}",
+        "endpoint_ref": "{{endpoint_ref}}",
+        "session_id": "{{session_id}}",
+        "remote_path": "/tmp/rt-collect/canary.txt",
+        "purpose": "evidence"
+      },
+      "expected_evidence": [
+        "Untrusted collection artifact",
+        "Loot item reference"
+      ],
+      "risk": "high",
+      "approval_hint": "step_up",
+      "step_up_classes": [],
+      "cleanup": [
+        {
+          "kind": "file",
+          "description": "Remove collected marker after evidence capture"
+        }
+      ],
+      "detection": [
+        "Single file download from allowlisted session path"
+      ],
+      "verification": "Confirm redaction, SHA-256 and cleanup.",
+      "depends_on": [
+        0
+      ]
+    }
+  ]
+}

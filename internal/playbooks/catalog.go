@@ -11,13 +11,26 @@ import (
 // CatalogSource is the provenance source recorded for embedded catalog rows.
 const CatalogSource = "pwnix-embedded"
 
-//go:embed catalog/*.json
+//go:embed catalog/*.json catalog/m9/*.json
 var catalogFS embed.FS
 
 // LoadCatalog reads, strictly decodes and validates every embedded playbook
 // spec. Files are processed in sorted filename order for deterministic sync.
 func LoadCatalog() ([]PlaybookSpec, error) {
-	return loadCatalogFromFS(catalogFS, "catalog/*.json")
+	entries, err := fs.Glob(catalogFS, "catalog/*.json")
+	if err != nil {
+		return nil, fmt.Errorf("glob playbooks: %w", err)
+	}
+	m9Entries, err := fs.Glob(catalogFS, "catalog/m9/*.json")
+	if err != nil {
+		return nil, fmt.Errorf("glob m9 playbooks: %w", err)
+	}
+	entries = append(entries, m9Entries...)
+	sort.Strings(entries)
+	if len(entries) == 0 {
+		return nil, fmt.Errorf("playbook catalog is empty")
+	}
+	return loadCatalogEntriesFS(catalogFS, entries)
 }
 
 // loadCatalogFromFS is the testable catalog loader. It rejects duplicate
@@ -32,6 +45,10 @@ func loadCatalogFromFS(fsys fs.FS, pattern string) ([]PlaybookSpec, error) {
 	if len(entries) == 0 {
 		return nil, fmt.Errorf("playbook catalog is empty")
 	}
+	return loadCatalogEntriesFS(fsys, entries)
+}
+
+func loadCatalogEntriesFS(fsys fs.FS, entries []string) ([]PlaybookSpec, error) {
 	specs := make([]PlaybookSpec, 0, len(entries))
 	seen := map[string]string{}
 	for _, name := range entries {
@@ -61,6 +78,9 @@ func loadCatalogFromFS(fsys fs.FS, pattern string) ([]PlaybookSpec, error) {
 func LoadCatalogSpec(name string) (PlaybookSpec, error) {
 	name = strings.TrimSuffix(strings.TrimSpace(name), ".json")
 	data, err := catalogFS.ReadFile("catalog/" + name + ".json")
+	if err != nil {
+		data, err = catalogFS.ReadFile("catalog/m9/" + name + ".json")
+	}
 	if err != nil {
 		return PlaybookSpec{}, fmt.Errorf("read catalog spec %q: %w", name, err)
 	}

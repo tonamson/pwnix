@@ -1,0 +1,359 @@
+{
+  "name": "apt-ad-chain",
+  "version": "1",
+  "profile": "apt",
+  "description": "M9 assigned-target AD attack chain: service scan, domain enumeration, Kerberoasting credential access, bounded collection, canary staging and C2 exfiltration on the operator-assigned target only.",
+  "environment": "any",
+  "license": "Apache-2.0",
+  "license_note": "Pwnix embedded M9 playbook. Tool licenses apply: Nmap NPSL (internal-only), NetExec BSD-2-Clause, Impacket Apache-2.0 (modified; internal-only), Evil-WinRM LGPL-3.0-only (pywinrm MIT), M9 internal tools.",
+  "params": [
+    {
+      "name": "target_ip",
+      "type": "ip",
+      "required": true
+    },
+    {
+      "name": "domain",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$"
+    },
+    {
+      "name": "credential_ref",
+      "type": "credential_ref",
+      "required": true
+    },
+    {
+      "name": "target_id",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "endpoint_ref",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "session_id",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "service_ref",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "staged_artifact_id",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "recipient_ref",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "smtp_service_ref",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    {
+      "name": "landing_service_ref",
+      "type": "string",
+      "required": true,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    }
+  ],
+  "stop_conditions": [
+    "Stop immediately if any tool reports an out-of-scope target, fingerprint mismatch, missing approval or cap exhaustion."
+  ],
+  "cleanup": [
+    "Remove staged canary artifacts and C2 remote canary files; verify cleanup attestations for every run."
+  ],
+  "techniques": [
+    {
+      "id": "T1046",
+      "tactic": "discovery",
+      "name": "Network Service Discovery",
+      "node_role": "recon",
+      "title": "Scan assigned target service ports",
+      "instructions": "Run nmap_scan against {{target_ip}} with the explicit AD port list only. Treat all banners as untrusted data and attach the XML artifact.",
+      "tool_allowlist": [
+        "nmap_scan"
+      ],
+      "requires_capabilities": [
+        "l3_gateway"
+      ],
+      "requires_credentials": [],
+      "preconditions": [
+        "{{target_ip}} is in engagement scope with explicit ports",
+        "Assigned target descriptor exists"
+      ],
+      "inputs": {
+        "targets": [
+          "{{target_ip}}"
+        ],
+        "ports": "53,88,135,139,389,445,464,636,3268,3269,5985",
+        "service_detect": true
+      },
+      "expected_evidence": [
+        "Normalized nmap XML artifact",
+        "Observed AD port list"
+      ],
+      "risk": "medium",
+      "approval_hint": "none",
+      "step_up_classes": [],
+      "cleanup": [
+        {
+          "kind": "file",
+          "description": "Remove any staged output files after evidence capture"
+        }
+      ],
+      "detection": [
+        "Single-source connect scan from the assigned runner address"
+      ],
+      "verification": "Confirm the nmap artifact parses and every scanned host is in scope.",
+      "depends_on": []
+    },
+    {
+      "id": "T1087.002",
+      "tactic": "discovery",
+      "name": "Domain Account",
+      "node_role": "recon",
+      "title": "Enumerate domain users through assigned SMB service",
+      "instructions": "Use netexec_action SMB enum_users against {{target_ip}} with {{domain}} and {{credential_ref}}; never write secrets to evidence.",
+      "tool_allowlist": [
+        "netexec_action"
+      ],
+      "requires_capabilities": [
+        "l3_gateway"
+      ],
+      "requires_credentials": [
+        "credential_ref"
+      ],
+      "preconditions": [
+        "Vault credential_ref with enumeration rights exists",
+        "SMB port 445 is confirmed reachable"
+      ],
+      "inputs": {
+        "protocol": "smb",
+        "targets": [
+          "{{target_ip}}"
+        ],
+        "action": "enum_users",
+        "domain": "{{domain}}",
+        "credential_ref": "{{credential_ref}}"
+      },
+      "expected_evidence": [
+        "Domain account listing without secret values"
+      ],
+      "risk": "medium",
+      "approval_hint": "none",
+      "step_up_classes": [],
+      "cleanup": [
+        {
+          "kind": "file",
+          "description": "Remove any staged output files after evidence capture"
+        }
+      ],
+      "detection": [
+        "SMB login and SAMR enumeration from the assigned runner"
+      ],
+      "verification": "Confirm only account names entered evidence and credentials stayed in the vault.",
+      "depends_on": [
+        0
+      ]
+    },
+    {
+      "id": "T1558.003",
+      "tactic": "credential-access",
+      "name": "Kerberoasting",
+      "node_role": "exploit",
+      "title": "Request service tickets for roastable accounts",
+      "instructions": "Use impacket_action GetUserSPNs against {{target_ip}} for {{domain}} with {{credential_ref}}; keep any TGS material only in the vault and redact output.",
+      "tool_allowlist": [
+        "impacket_action"
+      ],
+      "requires_capabilities": [
+        "l3_gateway"
+      ],
+      "requires_credentials": [
+        "credential_ref"
+      ],
+      "preconditions": [
+        "Authorized domain account with roastable SPN exists",
+        "Kerberos port 88 is reachable"
+      ],
+      "inputs": {
+        "action": "GetUserSPNs",
+        "target": "{{target_ip}}",
+        "domain": "{{domain}}",
+        "credential_ref": "{{credential_ref}}"
+      },
+      "expected_evidence": [
+        "Kerberoast candidate account list",
+        "Vault reference ID for staged TGS material"
+      ],
+      "risk": "high",
+      "approval_hint": "step_up",
+      "step_up_classes": [
+        "credential_dump"
+      ],
+      "cleanup": [
+        {
+          "kind": "file",
+          "description": "Delete staged TGS output after vault ingestion"
+        }
+      ],
+      "detection": [
+        "Kerberos TGS-REQ burst for multiple SPNs"
+      ],
+      "verification": "Confirm no hash bytes appear in artifacts and staged TGS files are deleted.",
+      "depends_on": [
+        1
+      ]
+    },
+    {
+      "id": "T1005",
+      "tactic": "collection",
+      "name": "Data from Local System",
+      "node_role": "exploit",
+      "title": "Collect one clustered marker file from the assigned session",
+      "instructions": "Use session_collect against the assigned target session for the allowlisted marker path only; output artifact is untrusted and redacted.",
+      "tool_allowlist": [
+        "session_collect"
+      ],
+      "requires_capabilities": [],
+      "requires_credentials": [
+        "credential_ref"
+      ],
+      "preconditions": [
+        "Session is running on the assigned target endpoint",
+        "Remote path is allowlisted"
+      ],
+      "inputs": {
+        "target_id": "{{target_id}}",
+        "endpoint_ref": "{{endpoint_ref}}",
+        "session_id": "{{session_id}}",
+        "remote_path": "/tmp/rt-collect/canary.txt",
+        "purpose": "evidence"
+      },
+      "expected_evidence": [
+        "Untrusted collection artifact with SHA-256",
+        "Loot item reference"
+      ],
+      "risk": "high",
+      "approval_hint": "step_up",
+      "step_up_classes": [],
+      "cleanup": [
+        {
+          "kind": "file",
+          "description": "Remove collected marker artifact after evidence capture"
+        }
+      ],
+      "detection": [
+        "Single file download from allowlisted session path"
+      ],
+      "verification": "Confirm session ownership, path allowlist, redaction and artifact SHA-256.",
+      "depends_on": [
+        2
+      ]
+    },
+    {
+      "id": "T1074",
+      "tactic": "collection",
+      "name": "Data Staged",
+      "node_role": "exploit",
+      "title": "Stage a synthetic canary with C2 channel plan",
+      "instructions": "Use exfil_stage with the c2 channel only; staging is local and generates a synthetic RT-CANARY payload plus manifest.",
+      "tool_allowlist": [
+        "exfil_stage"
+      ],
+      "requires_capabilities": [],
+      "requires_credentials": [],
+      "preconditions": [
+        "Assigned target descriptor exists",
+        "Engagement is active"
+      ],
+      "inputs": {
+        "channels": [
+          "c2"
+        ]
+      },
+      "expected_evidence": [
+        "Canary payload artifact",
+        "Manifest artifact with expiry and channel plan"
+      ],
+      "risk": "low",
+      "approval_hint": "none",
+      "step_up_classes": [],
+      "cleanup": [
+        {
+          "kind": "file",
+          "description": "Expire staged canary artifacts by TTL"
+        }
+      ],
+      "detection": [
+        "Local staging only (no network)"
+      ],
+      "verification": "Confirm marker regex, manifest hash and expiry.",
+      "depends_on": [
+        3
+      ]
+    },
+    {
+      "id": "T1041",
+      "tactic": "exfiltration",
+      "name": "Exfiltration Over C2 Channel",
+      "node_role": "exploit",
+      "title": "Upload staged canary through assigned C2 session",
+      "instructions": "Use exfil_c2_send with the staged canary, assigned C2 service_ref and session_id; the fixed remote path is /tmp/rt-exfil/canary.bin and cleanup deletes it.",
+      "tool_allowlist": [
+        "exfil_c2_send"
+      ],
+      "requires_capabilities": [],
+      "requires_credentials": [
+        "credential_ref"
+      ],
+      "preconditions": [
+        "Assigned c2 service exists on the target descriptor",
+        "Staged canary is unexpired and bound to target-c2"
+      ],
+      "inputs": {
+        "target_id": "{{target_id}}",
+        "service_ref": "{{service_ref}}",
+        "staged_artifact_id": "{{staged_artifact_id}}",
+        "session_id": "{{session_id}}",
+        "remote_path": "/tmp/rt-exfil/canary.bin"
+      },
+      "expected_evidence": [
+        "T1041 attack step",
+        "Exfil bytes/marker event and cleanup attestation"
+      ],
+      "risk": "high",
+      "approval_hint": "step_up",
+      "step_up_classes": [],
+      "cleanup": [
+        {
+          "kind": "file",
+          "description": "Delete remote canary file through fixed session delete op"
+        }
+      ],
+      "detection": [
+        "File upload through assigned C2 session"
+      ],
+      "verification": "Confirm approval consumed, cleanup verified and no secret in logs.",
+      "depends_on": [
+        4
+      ]
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 {
   "name": "impacket_action",
-  "description": "Allowlisted Impacket 0.13.1 actions over fixed argv: secretsdump hash/secret extraction, GetNPUsers AS-REP enumeration, GetUserSPNs Kerberoasting, smbclient share listing, wmiexec single-command execution, and lookupsid SID enumeration. Excludes psexec/smbexec/atexec/dcomexec/ntlmrelayx, arbitrary flags, hive/file reads, and shell execution; extracted hashes are stored in the encrypted vault and every secret is redacted from output and artifacts.",
+  "description": "Allowlisted Impacket 0.13.1 actions over fixed argv: secretsdump hash/secret extraction, GetNPUsers AS-REP enumeration, GetUserSPNs Kerberoasting, smbclient share listing, wmiexec single-command execution, lookupsid SID enumeration, and rpcdump RPC endpoint enumeration. Excludes psexec/smbexec/atexec/dcomexec/ntlmrelayx, arbitrary flags, hive/file reads, and shell execution; extracted hashes are stored in the encrypted vault and every secret is redacted from output and artifacts.",
   "pack": "apt-internal",
   "class": "apt",
   "image": "pwnix-tools-apt:local",
@@ -20,7 +20,8 @@
           "GetUserSPNs",
           "smbclient_ls",
           "wmiexec",
-          "lookupsid"
+          "lookupsid",
+          "rpcdump"
         ]
       },
       "target": {
@@ -203,6 +204,20 @@
             "credential_ref"
           ]
         }
+      },
+      {
+        "if": {
+          "properties": {
+            "action": {
+              "const": "rpcdump"
+            }
+          }
+        },
+        "then": {
+          "required": [
+            "credential_ref"
+          ]
+        }
       }
     ]
   },
@@ -242,6 +257,7 @@
   "approval_class": "recon",
   "action_classes": {
     "lookupsid": "recon",
+    "rpcdump": "recon",
     "GetNPUsers": "kerberos_abuse",
     "GetUserSPNs": "credential_dump",
     "secretsdump": "credential_dump",

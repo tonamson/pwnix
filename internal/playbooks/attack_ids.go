@@ -79,6 +79,12 @@ var verifiedTechniques = map[string]Technique{
 	"T1537":     {ID: "T1537", Tactic: "exfiltration", Name: "Transfer Data to Cloud Account"},
 	"T1580":     {ID: "T1580", Tactic: "discovery", Name: "Cloud Infrastructure Discovery"},
 	"T1619":     {ID: "T1619", Tactic: "discovery", Name: "Cloud Storage Object Discovery"},
+	// M9 initial-access and staging techniques.
+	"T1566":     {ID: "T1566", Tactic: "initial-access", Name: "Phishing"},
+	"T1566.001": {ID: "T1566.001", Tactic: "initial-access", Name: "Spearphishing Attachment"},
+	"T1566.002": {ID: "T1566.002", Tactic: "initial-access", Name: "Spearphishing Link"},
+	"T1074":     {ID: "T1074", Tactic: "collection", Name: "Data Staged"},
+	"T1074.001": {ID: "T1074.001", Tactic: "collection", Name: "Local Data Staging"},
 	// M9 exfiltration techniques.
 	"T1029": {ID: "T1029", Tactic: "exfiltration", Name: "Scheduled Transfer"},
 	"T1030": {ID: "T1030", Tactic: "exfiltration", Name: "Data Transfer Size Limits"},

@@ -336,7 +336,7 @@ func TestDecodeSpecStrict(t *testing.T) {
 func TestCatalogAllValid(t *testing.T) {
 	specs, err := LoadCatalog()
 	require.NoError(t, err)
-	require.Len(t, specs, 5)
+	require.Len(t, specs, 8)
 	names := make([]string, 0, len(specs))
 	for _, spec := range specs {
 		names = append(names, spec.Name)
@@ -344,6 +344,7 @@ func TestCatalogAllValid(t *testing.T) {
 	sort.Strings(names)
 	require.Equal(t, []string{
 		"ad-credential-access", "ad-enumeration", "ad-lateral-movement-lab", "ad-persistence-cleanup-lab",
+		"apt-ad-chain", "apt-phishing-chain", "apt-windows-chain",
 		"cloud-audit-emulation",
 	}, names)
 
@@ -382,7 +383,7 @@ func catalogParams(spec PlaybookSpec) map[string]string {
 		switch p.Name {
 		case "domain":
 			params[p.Name] = "lab.rt"
-		case "dc_ip", "target":
+		case "dc_ip", "target", "target_ip":
 			params[p.Name] = "10.10.0.5"
 		case "credential_ref":
 			params[p.Name] = "cred-1"
@@ -653,7 +654,12 @@ func TestCatalogTechniqueInputsBuildValidArgv(t *testing.T) {
 				usedInputKeys := map[string]bool{}
 				for _, tool := range tech.ToolAllowlist {
 					manifest, ok := toolcatalog.Get(tool)
-					require.True(t, ok, "unknown tool %q", tool)
+					if !ok {
+						if _, _, roleErr := toolRolesFor(tool); roleErr == nil {
+							continue // internal control-plane tool (e.g. M9)
+						}
+						require.True(t, ok, "unknown tool %q", tool)
+					}
 					schema := map[string]any{}
 					require.NoError(t, json.Unmarshal(manifest.InputSchema, &schema))
 					props, _ := schema["properties"].(map[string]any)
@@ -738,6 +744,10 @@ func TestCatalogLicenseNotesMatchManifests(t *testing.T) {
 		"pacu_action":        {"Pacu BSD-3-Clause"},
 		"stratus_run":        {"Stratus Red Team Apache-2.0"},
 		"cloud_enum_scan":    {"cloud_enum MIT"},
+		"session_collect":    {"M9 internal tools"},
+		"exfil_stage":        {"M9 internal tools"},
+		"exfil_c2_send":      {"M9 internal tools"},
+		"phishing_simulate":  {"M9 internal tools"},
 	}
 	stale := map[string][]string{
 		"nmap_scan":          {"GPL-2.0"},

@@ -224,6 +224,7 @@ func TestAPTManifestsValidAndMetadata(t *testing.T) {
 		"smbclient_ls": "recon",
 		"wmiexec":      "remote_exec",
 		"lookupsid":    "recon",
+		"rpcdump":      "recon",
 	} {
 		ep, err := ActionPolicyForManifest(impacket, map[string]any{
 			"action": action, "target": "10.0.0.5", "credential_ref": "cred-1",
@@ -547,7 +548,7 @@ func TestImpacketActionManifestAndBuildArgs(t *testing.T) {
 	require.Equal(t, []string{"command"}, m.CommandFields)
 	require.Equal(t, []string{"tcp", "udp"}, m.GatewayProtocols)
 	require.Equal(t, map[string]string{
-		"lookupsid": "recon", "GetNPUsers": "kerberos_abuse", "GetUserSPNs": "credential_dump",
+		"lookupsid": "recon", "rpcdump": "recon", "GetNPUsers": "kerberos_abuse", "GetUserSPNs": "credential_dump",
 		"secretsdump": "credential_dump", "smbclient_ls": "recon", "wmiexec": "remote_exec",
 	}, m.ActionClasses)
 	secretTarget := "{{PWNIX_CRED_DOMAIN}}/{{PWNIX_CRED_USER}}:{{PWNIX_CRED_PASSWORD}}"

@@ -43,6 +43,7 @@ const (
 	// lookupsid.py is installed by the pinned Impacket wheel in the apt image;
 	// the image does not add a /usr/local/bin/impacket-lookupsid symlink.
 	impacketLookupSID     = "/opt/venv/bin/lookupsid.py"
+	impacketRPCDump       = "/opt/venv/bin/rpcdump.py"
 	impacketSMBList       = "/opt/rt/bin/pwnix-impacket-smbclient-ls.py"
 	impacketSPNsPath      = "/work/out/spns.txt"
 	impacketUsersFile     = "/work/data/users-small"
@@ -75,6 +76,7 @@ var (
 		"smbclient_ls": true,
 		"wmiexec":      true,
 		"lookupsid":    true,
+		"rpcdump":      true,
 	}
 	aptNetExecActions = map[string]map[string]bool{
 		"smb": {
@@ -113,6 +115,7 @@ var impacketActionPorts = map[string][]int{
 	"smbclient_ls": {445},
 	"wmiexec":      {135, 445},
 	"lookupsid":    {135, 445},
+	"rpcdump":      {135, 445},
 }
 
 func ImpacketRequiredPorts(action string) []int {
@@ -781,6 +784,15 @@ func buildImpacketActionArgs(m Manifest, obj map[string]any, _ ArgBuildContext) 
 		argv := []string{impacketWMIExec, "-dc-ip", target}
 		argv = append(argv, authArgs...)
 		argv = append(argv, spec, command)
+		return argv, nil
+	case "rpcdump":
+		if !hasCred {
+			return nil, fmt.Errorf("credential_ref is required for rpcdump")
+		}
+		authArgs, spec := impacketCredentialTarget(target, authKind)
+		argv := []string{impacketRPCDump, "-dc-ip", target}
+		argv = append(argv, authArgs...)
+		argv = append(argv, spec)
 		return argv, nil
 	case "lookupsid":
 		if !hasCred {

@@ -87,6 +87,7 @@ func init() {
 	mustRegisterAPTParser("impacket-secrets", parseImpacketSecretsOutput)
 	mustRegisterAPTParser("impacket-smbclient-ls", parseImpacketSMBListOutput)
 	mustRegisterAPTParser("impacket-lookupsid", parseImpacketLookupsidOutput)
+	mustRegisterAPTParser("impacket-rpcdump", parseImpacketRPCDumpOutput)
 	mustRegisterAPTParser("impacket-spns", parseImpacketSPNsText)
 	mustRegisterAPTParser("bloodhound-summary", parseBloodHoundSummaryOutput)
 	mustRegisterAPTParser("certipy-json", parseCertipyJSONOutput)
@@ -121,6 +122,8 @@ func outputParserForToolWithArgs(toolName string, argsObj map[string]any) string
 			return "impacket-wmiexec"
 		case "lookupsid":
 			return "impacket-lookupsid"
+		case "rpcdump":
+			return "impacket-rpcdump"
 		}
 	}
 	return outputParserForTool(toolName)
@@ -1553,6 +1556,10 @@ func parseImpacketWmiexecOutput(input []byte, maxBytes int) (string, bool) {
 
 func parseImpacketLookupsidOutput(input []byte, maxBytes int) (string, bool) {
 	return parseImpacketText("impacket-lookupsid", input, maxBytes)
+}
+
+func parseImpacketRPCDumpOutput(input []byte, maxBytes int) (string, bool) {
+	return parseImpacketText("impacket-rpcdump", input, maxBytes)
 }
 
 // parseImpacketSecretsOutput is the single manifest parser for secretsdump,
