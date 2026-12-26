@@ -2736,7 +2736,8 @@
     "edgeKind": "Loại",
     "edgeEvidence": "Bằng chứng",
     "none": "—",
-    "noSegment": "Chưa thuộc vùng nào"
+    "noSegment": "Chưa thuộc vùng nào",
+    "goToEngagements": "Mở dự án"
   },
   "Vault": {
     "title": "Kho bí mật & dữ liệu thu được",
@@ -2817,7 +2818,8 @@
     "openApprovals": "Mở trang phê duyệt",
     "dismiss": "Đóng",
     "capReachedTitle": "Đã chạm giới hạn",
-    "capReached": "Đã chạm giới hạn {metric} (tối đa {limit}, hiện tại {value})."
+    "capReached": "Đã chạm giới hạn {metric} (tối đa {limit}, hiện tại {value}).",
+    "goToEngagements": "Mở dự án"
   },
   "Findings": {
     "confidenceLabel": "Độ tin cậy",
@@ -2925,7 +2927,8 @@
     "validationStepUpClasses": "Danh sách loại hành động cần duyệt phải là mảng JSON gồm các chuỗi không trùng nhau.",
     "invalidResponse": "Máy chủ trả về dữ liệu chính sách không đúng định dạng.",
     "requestError": "Yêu cầu không thành công",
-    "approvalsHelp": "Các phê duyệt (đang chờ, đã duyệt, bị từ chối, hết hạn) của chiến dịch đã chọn."
+    "approvalsHelp": "Các phê duyệt (đang chờ, đã duyệt, bị từ chối, hết hạn) của chiến dịch đã chọn.",
+    "goToEngagements": "Mở dự án"
   },
   "Playbooks": {
     "title": "Kịch bản",
@@ -4588,7 +4591,8 @@
     "runsLoadError": "Không tải được run",
     "noRunSelected": "Chọn một run để xem biên bản dọn dẹp.",
     "credentialStatusActive": "Đang hoạt động",
-    "credentialStatusRevoked": "Đã thu hồi"
+    "credentialStatusRevoked": "Đã thu hồi",
+    "goToEngagements": "Mở dự án"
   },
   "Cleanup": {
     "title": "Biên bản dọn dẹp",
@@ -5250,7 +5254,8 @@
     "statusNew": "Mới",
     "statusDuplicate": "Trùng lặp",
     "statusBudgetExceeded": "Vượt ngân sách",
-    "statusUnavailable": "Không khả dụng"
+    "statusUnavailable": "Không khả dụng",
+    "goToEngagements": "Mở dự án"
   },
   "Impact": {
     "title": "Chiến dịch tác động tự động",
@@ -5422,7 +5427,8 @@
     "pendingActionApprovalClass": "Lớp phê duyệt bắt buộc",
     "pendingActionApprovalRetry": "Thử lại với phê duyệt hành động",
     "pendingActionApprovalHint": "Thông tin phê duyệt chỉ lưu trên trang này và không bao giờ được đưa vào URL. Phê duyệt hết hạn, bị sửa hoặc phát lại đều bị từ chối.",
-    "pendingActionApprovalMissing": "Hãy nhập cả ID phê duyệt và hash phê duyệt."
+    "pendingActionApprovalMissing": "Hãy nhập cả ID phê duyệt và hash phê duyệt.",
+    "goToEngagements": "Mở dự án"
   },
   "SystemMetrics": {
     "title": "Sức khỏe hệ thống",
