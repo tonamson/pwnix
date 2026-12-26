@@ -145,3 +145,93 @@ type TorProfile struct {
 	CreatedAt              time.Time
 	UpdatedAt              time.Time
 }
+
+type BlueTeamTelemetryMode string
+
+const (
+	BlueTeamTelemetryAvailable    BlueTeamTelemetryMode = "available"
+	BlueTeamTelemetryNotAvailable BlueTeamTelemetryMode = "not_available"
+	BlueTeamTelemetryOnRequest    BlueTeamTelemetryMode = "on_request"
+)
+
+func (m BlueTeamTelemetryMode) Valid() bool {
+	switch m {
+	case BlueTeamTelemetryAvailable, BlueTeamTelemetryNotAvailable, BlueTeamTelemetryOnRequest:
+		return true
+	}
+	return false
+}
+
+type PartnerTargetKind string
+
+const (
+	PartnerTargetURL        PartnerTargetKind = "url"
+	PartnerTargetHost       PartnerTargetKind = "host"
+	PartnerTargetIP         PartnerTargetKind = "ip"
+	PartnerTargetCIDR       PartnerTargetKind = "cidr"
+	PartnerTargetK8sCluster PartnerTargetKind = "k8s_cluster"
+	PartnerTargetSaaSTenant PartnerTargetKind = "saas_tenant"
+)
+
+func (k PartnerTargetKind) Valid() bool {
+	switch k {
+	case PartnerTargetURL, PartnerTargetHost, PartnerTargetIP, PartnerTargetCIDR, PartnerTargetK8sCluster, PartnerTargetSaaSTenant:
+		return true
+	}
+	return false
+}
+
+type PartnerEngagement struct {
+	EngagementID                  string
+	PartnerName                   string
+	TargetKind                    TargetKind
+	AuthorizationRecordArtifactID string
+	PartnerContact                string
+	BlueTeamTelemetry             BlueTeamTelemetryMode
+	EgressMode                    PartnerEgressMode
+	JumpHostEndpoint              string
+	JumpHostCredentialRef         string
+	SourceMaxTotalBytes           int64
+	SourceChunkBytes              int64
+	SourceMaxFiles                int
+	RetentionDays                 int
+	FlagFingerprintSalt           []byte
+	CreatedAt                     time.Time
+	UpdatedAt                     time.Time
+}
+
+type PartnerTarget struct {
+	ID                  string
+	EngagementID        string
+	Label               string
+	Kind                string
+	Endpoint            string
+	Port                int
+	Protocol            string
+	FingerprintKind     string
+	ExpectedFingerprint string
+	ScopeRuleID         string
+	CredentialRef       string
+	PlatformTargetID    string
+	CreatedAt           time.Time
+}
+
+// TorSettingsUpdate is the plaintext write-only anonymity settings input.
+// Encrypted/sealed fields are never accepted from callers.
+type TorSettingsUpdate struct {
+	Enabled                 bool
+	SocksPort               int
+	DNSPort                 int
+	ControlPort             int
+	ControlEnabled          bool
+	BridgeTransport         string
+	Bridges                 string
+	BootstrapTimeoutSeconds int
+	MaxRetryAttempts        int
+	RetryBaseMS             int
+	RetryMaxMS              int
+	RotationStrategy        string
+	RequestTimeoutSeconds   int
+	OASTMode                string
+	UpdatedBy               string
+}
