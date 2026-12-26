@@ -224,3 +224,7 @@ images / lab-web.
   it is offline/read-only and never captures live traffic.
 - **Race / CI failures:** re-run `scripts/race-tests.sh` focused; fix races with
   tests (never downgrade); CI failures propagate from `scripts/ci-docker.sh`.
+
+## Related guides
+
+- [Attack coverage and M9 assigned-target validation](attack-coverage.md)

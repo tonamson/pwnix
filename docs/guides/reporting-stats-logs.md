@@ -701,3 +701,7 @@ M5 adds **no new database migration**: report/model persistence uses existing
 `usage_records`, KB tables and scope/policy tables. The latest migration is
 `00006_m4_kb.sql`; if a later migration or the V2 series is introduced before
 it executes, renumber goose prefixes consistently so ordering stays monotonic.
+
+## Related guides
+
+- [Attack coverage and M9 assigned-target validation](attack-coverage.md)
