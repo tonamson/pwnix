@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"pwnix/internal/agents"
+	"pwnix/internal/anon"
 	"pwnix/internal/domain"
 	"pwnix/internal/inteltools"
 	"pwnix/internal/vault"
@@ -236,6 +237,38 @@ func redactFullToolText(raw string, redactor *vault.Redactor) string {
 	return out
 }
 
+func (e *Engine) exemptBaseRedactor(redactor *vault.Redactor) func(string) string {
+	if e != nil && e.BaseRedactor != nil {
+		return e.BaseRedactor
+	}
+	if e != nil && e.FlagExemption != nil {
+		return func(v string) string {
+			out := inteltools.RedactAndCap(v, len(v)*4+1024)
+			if redactor != nil {
+				out = redactor.RedactString(out)
+			}
+			return out
+		}
+	}
+	return nil
+}
+
+func (e *Engine) boundToolOutputExempt(raw string, maxBytes int, redactor *vault.Redactor) (capped string, truncated bool, redactedFull string) {
+	if maxBytes <= 0 {
+		maxBytes = DefaultToolResultMaxBytes
+	}
+	if raw == "" {
+		return "", false, ""
+	}
+	base := e.exemptBaseRedactor(redactor)
+	redactedFull = anon.RedactAndCapExempt(raw, 0, e.FlagExemption, base)
+	if len(redactedFull) <= maxBytes {
+		return redactedFull, false, redactedFull
+	}
+	capped = anon.RedactAndCapExempt(redactedFull, maxBytes, nil, nil)
+	return capped, true, redactedFull
+}
+
 func boundToolOutput(raw string, maxBytes int, redactor *vault.Redactor) (capped string, truncated bool, redactedFull string) {
 	if maxBytes <= 0 {
 		maxBytes = DefaultToolResultMaxBytes
@@ -298,21 +331,28 @@ func (e *Engine) finalizeToolResultProtocol(ctx context.Context, runID, toolName
 		full string
 	}
 	var artifactsToStore []artifactContent
-	if capped, truncated, full := boundToolOutput(outcome.Output, DefaultToolResultMaxBytes, redactor); truncated {
+	useExempt := e.FlagExemption != nil || e.BaseRedactor != nil
+	bound := func(raw string) (string, bool, string) {
+		if useExempt {
+			return e.boundToolOutputExempt(raw, DefaultToolResultMaxBytes, redactor)
+		}
+		return boundToolOutput(raw, DefaultToolResultMaxBytes, redactor)
+	}
+	if capped, truncated, full := bound(outcome.Output); truncated {
 		outcome.Output = capped
 		outcome.Truncated = true
 		artifactsToStore = append(artifactsToStore, artifactContent{full: full})
 	} else {
 		outcome.Output = capped
 	}
-	if capped, truncated, full := boundToolOutput(outcome.Error, DefaultToolResultMaxBytes, redactor); truncated {
+	if capped, truncated, full := bound(outcome.Error); truncated {
 		outcome.Error = capped
 		outcome.Truncated = true
 		artifactsToStore = append(artifactsToStore, artifactContent{full: full})
 	} else {
 		outcome.Error = capped
 	}
-	if capped, truncated, full := boundToolOutput(outcome.Hint, DefaultToolResultMaxBytes, redactor); truncated {
+	if capped, truncated, full := bound(outcome.Hint); truncated {
 		outcome.Hint = capped
 		outcome.Truncated = true
 		artifactsToStore = append(artifactsToStore, artifactContent{full: full})

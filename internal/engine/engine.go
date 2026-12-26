@@ -20,6 +20,7 @@ import (
 	"github.com/google/uuid"
 
 	"pwnix/internal/agents"
+	"pwnix/internal/anon"
 	"pwnix/internal/approval"
 	"pwnix/internal/artifacts"
 	"pwnix/internal/attack"
@@ -250,6 +251,10 @@ type Config struct {
 	LocalNotifications notify.LocalNotifier
 	// PartnerOperations executes the M11 partner_operation_start internal tool.
 	PartnerOperations PartnerOperationStarter
+	// M11 flag exemption + base redactor + local IP redactor.
+	FlagExemption *anon.ExemptionRegistry
+	BaseRedactor  anon.BaseRedactor
+	IPRedactor    *anon.IPRedactor
 	// Verify is the canonical findings/evidence verification service.
 	Verify *verify.Service
 	// LogDir is the directory containing rotating rtd/rtw JSONL system logs
@@ -439,6 +444,9 @@ type Engine struct {
 	NotifyPolicy       notify.DeliveryPolicy
 	LocalNotifications notify.LocalNotifier
 	PartnerOperations  PartnerOperationStarter
+	FlagExemption      *anon.ExemptionRegistry
+	BaseRedactor       anon.BaseRedactor
+	IPRedactor         *anon.IPRedactor
 	// Verify is the canonical findings/evidence verification service.
 	Verify *verify.Service
 	// LogDir is the directory containing rotating rtd/rtw JSONL system logs.

@@ -249,8 +249,10 @@ type Executor struct {
 	CredInjector CredentialResolver
 	// Vault and Redactor expose the shared U1 vault service and exact-secret
 	// redactor for U2 credential/redaction wiring.
-	Vault    *vault.Service
-	Redactor *vault.Redactor
+	Vault        *vault.Service
+	Redactor     *vault.Redactor
+	Exempt       *anon.ExemptionRegistry
+	BaseRedactor anon.BaseRedactor
 	// Approvals is the shared U1 approval service. Nil defaults to a service
 	// backed by Store so legacy callers keep the durable shared workflow.
 	Approvals *approval.Service
@@ -1398,9 +1400,19 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	redactorSecrets = append(redactorSecrets, preSecrets...)
 	redactorSecrets = append(redactorSecrets, proxySecretValues(network.ProxyURL, secret)...)
 	redactor := chainRedactors(newRunRedactor(redactorSecrets...), prep.credentialRedactor)
-	inv.ArgsJSON = redactString(redactor, inv.ArgsJSON)
-	inv.NormalizedArgvJSON = redactString(redactor, inv.NormalizedArgvJSON)
-	inv.ScopeCheckJSON = redactString(redactor, inv.ScopeCheckJSON)
+	if e.Exempt != nil {
+		base := e.BaseRedactor
+		if base == nil {
+			base = func(v string) string { return redactString(redactor, v) }
+		}
+		inv.ArgsJSON = e.Exempt.RedactExcept(inv.ArgsJSON, base)
+		inv.NormalizedArgvJSON = e.Exempt.RedactExcept(inv.NormalizedArgvJSON, base)
+		inv.ScopeCheckJSON = e.Exempt.RedactExcept(inv.ScopeCheckJSON, base)
+	} else {
+		inv.ArgsJSON = redactString(redactor, inv.ArgsJSON)
+		inv.NormalizedArgvJSON = redactString(redactor, inv.NormalizedArgvJSON)
+		inv.ScopeCheckJSON = redactString(redactor, inv.ScopeCheckJSON)
+	}
 
 	inv.Status = domain.InvocationRunning
 	inv.UpdatedAt = e.now()
