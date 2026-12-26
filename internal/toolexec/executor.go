@@ -40,6 +40,7 @@ import (
 	"pwnix/internal/scope"
 	"pwnix/internal/store"
 	"pwnix/internal/toolcatalog"
+	"pwnix/internal/tor"
 	"pwnix/internal/vault"
 )
 
@@ -314,6 +315,10 @@ type Executor struct {
 	// CredentialSink seals bounded /work/secret-out tool output. Nil fails
 	// closed whenever a tool produces credential output files.
 	CredentialSink CredentialSink
+	// Profiles resolves per-engagement sealed Tor SOCKS credentials (M11).
+	Profiles *tor.ProfileService
+	// TorProvider ensures the pwnix-tor endpoint before anonymous execution (M11).
+	TorProvider TorEndpointProvider
 
 	mu              sync.Mutex
 	known           map[string]rtguard.EngagementGuard
