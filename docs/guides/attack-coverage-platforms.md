@@ -3,9 +3,12 @@
 ## Goal and safety model
 Coverage is computed only against operator-assigned targets (assigned_sandbox), with explicit approvals, scope allowlists, redaction, rate caps and cleanup/attestation. **No lab target mode** exists.
 
+M10 has no lab target mode and no deployed lab infrastructure; every execution targets an explicitly assigned target.
+
 ## Permanent non-goals
 - Irreversible real-system destruction is excluded even in destructive mode.
 - ICS/OT/IoT is a permanent non-goal; no ICS/IoT tool, profile, descriptor, manifest or ATT&CK mapping exists.
+- ICS/OT (ATT&CK for ICS) and IoT are permanently out of scope: no tooling, lab, profile, manifest or ATT&CK mapping is planned or implemented.
 - No real third-party exfiltration is allowed.
 
 ## Status vocabulary

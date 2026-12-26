@@ -2,7 +2,8 @@
 
 ## Safety model and non-goals
 - Only operator-assigned mobile devices and operator-provided app artifacts are in scope (assigned_sandbox device/app authorization rows).
-- **No lab target mode**; no emulator lab, mock device, vulnerable-app catalogue or MobSF compose service exists.
+- M10 has no lab target mode and no deployed lab infrastructure; every execution targets an explicitly assigned target.
+- **No lab target mode**; no emulator-based lab, mock device, vulnerable-app catalogue or MobSF compose service exists.
 - iOS dynamic instrumentation is excluded; static IPA analysis only.
 - No real phishing, real exploitation, malware delivery, SIM swap, lockscreen bypass or drive-by compromise actions exist.
 - Frida scripts are embedded and license-audited in-repo; no agent-supplied script path or third-party script is loaded.

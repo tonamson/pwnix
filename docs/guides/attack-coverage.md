@@ -118,4 +118,6 @@ SigmaHQ rules license as verified at execution; Atomic Red Team MIT; gowitness G
 - No real infrastructure/phishing/supply-chain publication is allowed.
 - Real malware/zero-day/weaponized payloads, drive-by compromise, hardware additions, trusted relationship and third-party spearphishing service are excluded or documented skips.
 - M365/Entra collection, Clipboard/Input Capture, Windows-VM screenshots and SIEM container profile are deferred with the skip reasons above.
-- Future candidates: M365/Entra, Kubernetes, Linux/macOS packs.
+- Platform expansion (Mobile, Identity, Kubernetes, Endpoint) is documented in [attack-coverage-platforms.md](attack-coverage-platforms.md).
+- M10 has no lab target mode and no deployed lab infrastructure; every execution targets an explicitly assigned target.
+- ICS/OT (ATT&CK for ICS) and IoT are permanently out of scope: no tooling, lab, profile, manifest or ATT&CK mapping is planned or implemented.
