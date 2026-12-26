@@ -507,6 +507,9 @@ GET /api/v1/engagements/{id}/partner/targets
 POST /api/v1/engagements/{id}/partner/targets
 DELETE /api/v1/engagements/{id}/partner/targets/{targetID}
 POST /api/v1/engagements/{id}/partner/anonymity/rotate
+GET /api/v1/engagements/{id}/partner/operations
+GET /api/v1/partner/operations/{id}
+POST /api/v1/partner/notifications/{id}/ack
 GET /api/v1/settings/anonymity
 PUT /api/v1/settings/anonymity
 POST /api/v1/settings/anonymity/test

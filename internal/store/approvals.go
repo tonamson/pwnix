@@ -30,10 +30,17 @@ const approvalCols = `id, run_id, node_id, tool_invocation_id, description, risk
 // reserved session_action_id marker and mapped back to impact_confirmation on
 // every read. Real session_action rows never use this reserved marker.
 const legacyImpactConfirmationMarker = "__pwnix_v5_impact_confirmation__"
+const legacyPartnerOperationMarker = "__pwnix_m11_partner_operation__"
+const legacyAnonymityConfigMarker = "__pwnix_m11_anonymity_config__"
 
 func approvalStorageKind(a domain.Approval) (kind, sessionActionID string) {
-	if a.ApprovalKind == domain.ApprovalKindImpactConfirmation {
+	switch a.ApprovalKind {
+	case domain.ApprovalKindImpactConfirmation:
 		return string(domain.ApprovalKindSessionAction), legacyImpactConfirmationMarker
+	case domain.ApprovalKindPartnerOperation:
+		return string(domain.ApprovalKindSessionAction), legacyPartnerOperationMarker
+	case domain.ApprovalKindAnonymityConfig:
+		return string(domain.ApprovalKindSessionAction), legacyAnonymityConfigMarker
 	}
 	return string(a.ApprovalKind), a.SessionActionID
 }
@@ -56,7 +63,8 @@ func (s *Store) insertApproval(ctx context.Context, a domain.Approval) error {
 	if a.ApprovalKind == domain.ApprovalKindImpactConfirmation && strings.TrimSpace(a.SessionActionID) != "" {
 		return fmt.Errorf("%w: impact_confirmation approval must not set session_action_id", ErrApprovalInvalid)
 	}
-	if a.ApprovalKind == domain.ApprovalKindSessionAction && a.SessionActionID == legacyImpactConfirmationMarker {
+	if a.ApprovalKind == domain.ApprovalKindSessionAction &&
+		(a.SessionActionID == legacyImpactConfirmationMarker || a.SessionActionID == legacyPartnerOperationMarker || a.SessionActionID == legacyAnonymityConfigMarker) {
 		return fmt.Errorf("%w: reserved session_action_id marker", ErrApprovalInvalid)
 	}
 	storedKind, storedSessionActionID := approvalStorageKind(a)
@@ -131,10 +139,17 @@ func scanApproval(sc interface{ Scan(...any) error }) (domain.Approval, error) {
 		return a, err
 	}
 	a.Status = domain.ApprovalStatus(status)
-	if approvalKind == string(domain.ApprovalKindSessionAction) && a.SessionActionID == legacyImpactConfirmationMarker {
+	switch {
+	case approvalKind == string(domain.ApprovalKindSessionAction) && a.SessionActionID == legacyImpactConfirmationMarker:
 		a.ApprovalKind = domain.ApprovalKindImpactConfirmation
 		a.SessionActionID = ""
-	} else {
+	case approvalKind == string(domain.ApprovalKindSessionAction) && a.SessionActionID == legacyPartnerOperationMarker:
+		a.ApprovalKind = domain.ApprovalKindPartnerOperation
+		a.SessionActionID = ""
+	case approvalKind == string(domain.ApprovalKindSessionAction) && a.SessionActionID == legacyAnonymityConfigMarker:
+		a.ApprovalKind = domain.ApprovalKindAnonymityConfig
+		a.SessionActionID = ""
+	default:
 		a.ApprovalKind = domain.ApprovalKind(approvalKind)
 	}
 	a.RequestedAt = parseTime(requestedAt)

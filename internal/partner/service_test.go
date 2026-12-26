@@ -26,16 +26,17 @@ import (
 )
 
 type partnerEnv struct {
-	t          *testing.T
-	ctx        context.Context
-	st         *store.Store
-	sealer     *secrets.Sealer
-	now        time.Time
-	engID      string
-	artifactID string
-	svc        *Service
-	torSvc     *tor.ProfileService
-	oastSvc    *oast.Service
+	t            *testing.T
+	ctx          context.Context
+	st           *store.Store
+	sealer       *secrets.Sealer
+	now          time.Time
+	engID        string
+	artifactID   string
+	svc          *Service
+	torSvc       *tor.ProfileService
+	oastSvc      *oast.Service
+	lastTargetID string
 }
 
 func newPartnerEnv(t *testing.T) *partnerEnv {

@@ -440,7 +440,10 @@ func New(deps Deps) *Server {
 			pr.Post("/targets", s.addPartnerTarget)
 			pr.Delete("/targets/{targetID}", s.deletePartnerTarget)
 			pr.Post("/anonymity/rotate", s.rotatePartnerAnonymity)
+			pr.Get("/operations", s.listPartnerOperations)
 		})
+		pr.Get("/api/v1/partner/operations/{id}", s.getPartnerOperation)
+		pr.Post("/api/v1/partner/notifications/{id}/ack", s.ackPartnerNotification)
 		pr.Route("/api/v1/settings/notifications", func(pr chi.Router) {
 			pr.Get("/", s.listNotificationChannels)
 			pr.Post("/", s.createNotificationChannel)

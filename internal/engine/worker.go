@@ -610,6 +610,17 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 	if !ok {
 		return outcome, fmt.Errorf("engine: unknown internal tool %q", call.Name)
 	}
+	if e.PartnerEgress != nil {
+		if perr := e.PartnerEgress.AllowInternalTool(ctx, run.EngagementID, call.Name, "local"); perr != nil {
+			outcome.Status = agents.ToolStatusDenied
+			outcome.Error = redactOutcomeText(e.effectiveRedactor(), perr.Error())
+			outcome.ErrorCode = "egress_denied"
+			_ = e.appendEvent(ctx, &run.ID, node.ID, "tool_call_denied", domain.EventActorSystem, call.Name, map[string]any{
+				"node_id": node.ID, "tool_name": call.Name, "reason": outcome.Error,
+			})
+			return outcome, nil
+		}
+	}
 	if spec.OperatorOnly {
 		outcome.Status = agents.ToolStatusDenied
 		outcome.Error = "operator-only action is not agent-callable"

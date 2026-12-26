@@ -118,6 +118,9 @@ type WorkloadSpec struct {
 	// Capabilities are the requested Linux capabilities. Only NET_RAW and
 	// NET_ADMIN are recognized.
 	Capabilities []string
+	// DNS optionally sets container resolver addresses (for example loopback
+	// 127.0.0.1 when routing through Tor DNS).
+	DNS []string
 }
 
 // WorkloadRef identifies a workload created by a RuntimeProvider. It is a

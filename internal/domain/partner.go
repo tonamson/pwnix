@@ -235,3 +235,36 @@ type TorSettingsUpdate struct {
 	OASTMode                string `json:"oast_mode"`
 	UpdatedBy               string `json:"updated_by,omitempty"`
 }
+
+type PartnerOperation struct {
+	ID                      string    `json:"id"`
+	EngagementID            string    `json:"engagement_id"`
+	RunID                   string    `json:"run_id"`
+	NodeID                  string    `json:"node_id"`
+	Kind                    string    `json:"kind"`
+	Plane                   string    `json:"plane"`
+	Status                  string    `json:"status"`
+	FailureReason           string    `json:"failure_reason"`
+	JumpSessionID           string    `json:"jump_session_id"`
+	AnonymityProfileHash    string    `json:"anonymity_profile_hash"`
+	AnonymityProofID        string    `json:"anonymity_proof_id"`
+	ImpactDossierArtifactID string    `json:"impact_dossier_artifact_id"`
+	StartedAt               time.Time `json:"started_at"`
+	EndedAt                 time.Time `json:"ended_at"`
+	CreatedAt               time.Time `json:"created_at"`
+	UpdatedAt               time.Time `json:"updated_at"`
+}
+
+type PartnerNotification struct {
+	ID             string    `json:"id"`
+	EngagementID   string    `json:"engagement_id"`
+	OperationID    string    `json:"operation_id"`
+	Kind           string    `json:"kind"`
+	Severity       string    `json:"severity"`
+	Status         string    `json:"status"`
+	Summary        string    `json:"summary"`
+	ArtifactID     string    `json:"artifact_id"`
+	CreatedAt      time.Time `json:"created_at"`
+	AcknowledgedAt time.Time `json:"acknowledged_at"`
+	AcknowledgedBy string    `json:"acknowledged_by"`
+}

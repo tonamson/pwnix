@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	"pwnix/internal/domain"
@@ -272,4 +273,185 @@ func (s *Store) DeletePartnerTarget(ctx context.Context, engagementID, id string
 		return false, err
 	}
 	return n > 0, nil
+}
+
+const partnerOperationCols = `id, engagement_id, run_id, node_id, kind, plane, status, failure_reason,
+	jump_session_id, anonymity_proof_id, impact_dossier_artifact_id, started_at, ended_at, created_at, updated_at`
+
+func scanPartnerOperation(sc interface{ Scan(...any) error }) (domain.PartnerOperation, error) {
+	var o domain.PartnerOperation
+	var startedAt, endedAt, createdAt, updatedAt string
+	err := sc.Scan(&o.ID, &o.EngagementID, &o.RunID, &o.NodeID, &o.Kind, &o.Plane, &o.Status,
+		&o.FailureReason, &o.JumpSessionID, &o.AnonymityProofID, &o.ImpactDossierArtifactID,
+		&startedAt, &endedAt, &createdAt, &updatedAt)
+	if err != nil {
+		return o, err
+	}
+	if startedAt != "" {
+		o.StartedAt = parseTime(startedAt)
+	}
+	if endedAt != "" {
+		o.EndedAt = parseTime(endedAt)
+	}
+	o.CreatedAt = parseTime(createdAt)
+	o.UpdatedAt = parseTime(updatedAt)
+	return o, nil
+}
+
+func (s *Store) UpsertPartnerOperation(ctx context.Context, o domain.PartnerOperation) error {
+	if o.ID == "" || o.EngagementID == "" || o.Kind == "" {
+		return errors.New("store: partner operation requires id, engagement_id and kind")
+	}
+	if o.Plane == "" {
+		o.Plane = "tor"
+	}
+	if o.Status == "" {
+		o.Status = "pending"
+	}
+	o.FailureReason = s.SanitizeText(o.FailureReason)
+	o.JumpSessionID = s.SanitizeText(o.JumpSessionID)
+	now := s.nowUTC()
+	if o.CreatedAt.IsZero() {
+		o.CreatedAt = now
+	}
+	if o.UpdatedAt.IsZero() {
+		o.UpdatedAt = now
+	}
+	startedAt, endedAt := "", ""
+	if !o.StartedAt.IsZero() {
+		startedAt = formatTime(o.StartedAt)
+	}
+	if !o.EndedAt.IsZero() {
+		endedAt = formatTime(o.EndedAt)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO partner_operations (`+partnerOperationCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET run_id=excluded.run_id, node_id=excluded.node_id, kind=excluded.kind,
+		plane=excluded.plane, status=excluded.status, failure_reason=excluded.failure_reason,
+		jump_session_id=excluded.jump_session_id, anonymity_proof_id=excluded.anonymity_proof_id,
+		impact_dossier_artifact_id=excluded.impact_dossier_artifact_id,
+		started_at=excluded.started_at, ended_at=excluded.ended_at, updated_at=excluded.updated_at`,
+		o.ID, o.EngagementID, o.RunID, o.NodeID, o.Kind, o.Plane, o.Status, o.FailureReason,
+		o.JumpSessionID, o.AnonymityProofID, o.ImpactDossierArtifactID, startedAt, endedAt,
+		formatTime(o.CreatedAt), formatTime(o.UpdatedAt))
+	return mapConstraintErr(err)
+}
+
+func (s *Store) GetPartnerOperation(ctx context.Context, id string) (*domain.PartnerOperation, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+partnerOperationCols+` FROM partner_operations WHERE id=?`, id)
+	o, err := scanPartnerOperation(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &o, nil
+}
+
+func (s *Store) ListPartnerOperationsByEngagement(ctx context.Context, engagementID string) ([]domain.PartnerOperation, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+partnerOperationCols+` FROM partner_operations WHERE engagement_id=? ORDER BY created_at DESC, id DESC`, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.PartnerOperation{}
+	for rows.Next() {
+		o, err := scanPartnerOperation(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+const partnerNotificationCols = `id, engagement_id, operation_id, kind, severity, status, summary, artifact_id, created_at, acknowledged_at, acknowledged_by`
+
+func scanPartnerNotification(sc interface{ Scan(...any) error }) (domain.PartnerNotification, error) {
+	var n domain.PartnerNotification
+	var createdAt, acknowledgedAt string
+	err := sc.Scan(&n.ID, &n.EngagementID, &n.OperationID, &n.Kind, &n.Severity, &n.Status,
+		&n.Summary, &n.ArtifactID, &createdAt, &acknowledgedAt, &n.AcknowledgedBy)
+	if err != nil {
+		return n, err
+	}
+	n.CreatedAt = parseTime(createdAt)
+	if acknowledgedAt != "" {
+		n.AcknowledgedAt = parseTime(acknowledgedAt)
+	}
+	return n, nil
+}
+
+func (s *Store) CreatePartnerNotification(ctx context.Context, n domain.PartnerNotification) error {
+	if n.ID == "" || n.EngagementID == "" || n.Kind == "" || n.Severity == "" {
+		return errors.New("store: partner notification requires id, engagement_id, kind and severity")
+	}
+	if n.Status == "" {
+		n.Status = "pending"
+	}
+	n.Summary = s.SanitizeText(n.Summary)
+	if n.CreatedAt.IsZero() {
+		n.CreatedAt = s.nowUTC()
+	}
+	ackAt := ""
+	if !n.AcknowledgedAt.IsZero() {
+		ackAt = formatTime(n.AcknowledgedAt)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO partner_notifications (`+partnerNotificationCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+		n.ID, n.EngagementID, n.OperationID, n.Kind, n.Severity, n.Status, n.Summary, n.ArtifactID,
+		formatTime(n.CreatedAt), ackAt, n.AcknowledgedBy)
+	return mapConstraintErr(err)
+}
+
+func (s *Store) ListPartnerNotifications(ctx context.Context, engagementID string) ([]domain.PartnerNotification, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+partnerNotificationCols+` FROM partner_notifications WHERE engagement_id=? ORDER BY created_at DESC, id DESC`, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.PartnerNotification{}
+	for rows.Next() {
+		n, err := scanPartnerNotification(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetPartnerNotification(ctx context.Context, id string) (*domain.PartnerNotification, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+partnerNotificationCols+` FROM partner_notifications WHERE id=?`, id)
+	n, err := scanPartnerNotification(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &n, nil
+}
+
+func (s *Store) AcknowledgePartnerNotification(ctx context.Context, id, by string, at time.Time) error {
+	if strings.TrimSpace(by) == "" {
+		return errors.New("store: acknowledged_by is required")
+	}
+	if at.IsZero() {
+		at = s.nowUTC()
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE partner_notifications SET status='acknowledged', acknowledged_at=?, acknowledged_by=? WHERE id=? AND status <> 'acknowledged'`,
+		formatTime(at), s.SanitizeText(strings.TrimSpace(by)), id)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		if _, gerr := s.GetPartnerNotification(ctx, id); gerr != nil {
+			return gerr
+		}
+	}
+	return nil
 }

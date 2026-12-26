@@ -88,6 +88,56 @@ type Service struct {
 	// run/finding/chain links in rendered messages when the event does not
 	// carry its own BaseURL. Invalid values are ignored by message rendering.
 	PublicBaseURL string
+	// Policy gates external delivery for anonymized/partner engagements. Nil
+	// preserves legacy non-partner allow behavior.
+	Policy DeliveryPolicy
+}
+
+func (s *Service) externalDeliveryAllowed(ctx context.Context, engagementID string) (bool, error) {
+	if strings.TrimSpace(engagementID) == "" {
+		return false, errors.New("notify: engagement_id is required")
+	}
+	if s == nil || s.Policy == nil {
+		return true, nil
+	}
+	allowed, err := s.Policy.ExternalDeliveryAllowed(ctx, strings.TrimSpace(engagementID))
+	if err != nil {
+		return false, fmt.Errorf("%w: %v", ErrDeliverySuppressed, err)
+	}
+	if !allowed {
+		return false, ErrDeliverySuppressed
+	}
+	return true, nil
+}
+
+// SendTelegramForEngagement consults the delivery policy before validating
+// the token or issuing any HTTP request.
+func (s *Service) SendTelegramForEngagement(ctx context.Context, engagementID, token string, chatID int64, text string) (int64, time.Duration, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := checkNotifyContext(ctx); err != nil {
+		return 0, 0, err
+	}
+	if _, err := s.externalDeliveryAllowed(ctx, engagementID); err != nil {
+		return 0, 0, err
+	}
+	return s.SendTelegram(ctx, token, chatID, text)
+}
+
+// SendTestForEngagement consults the delivery policy before channel lookup,
+// token decryption or any HTTP request.
+func (s *Service) SendTestForEngagement(ctx context.Context, engagementID, channelID string) ([]ChatTestResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := checkNotifyContext(ctx); err != nil {
+		return nil, err
+	}
+	if _, err := s.externalDeliveryAllowed(ctx, engagementID); err != nil {
+		return nil, err
+	}
+	return s.SendTest(ctx, channelID)
 }
 
 // ChannelInput is the create-channel configuration. ID is optional (a UUID is

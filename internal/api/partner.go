@@ -15,7 +15,9 @@ import (
 
 // PartnerServices is the stable dependency carrier for M11 partner handlers.
 type PartnerServices struct {
-	Partner *partner.Service
+	Partner       *partner.Service
+	Operations    *partner.OperationService
+	Notifications *partner.PartnerNotificationService
 }
 
 func (s *Server) partnerService() *partner.Service {
@@ -331,4 +333,57 @@ func (s *Server) rotatePartnerAnonymity(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"engagement_id": engagementID, "circuit_generation": profile.CircuitGeneration,
 	})
+}
+
+func (s *Server) getPartnerOperation(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Operations == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner operation service is not configured")
+		return
+	}
+	op, err := s.partner.Operations.Get(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, op)
+}
+
+func (s *Server) listPartnerOperations(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Operations == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner operation service is not configured")
+		return
+	}
+	ops, err := s.partner.Operations.ListByEngagement(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"operations": ops})
+}
+
+func (s *Server) ackPartnerNotification(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Notifications == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner notification service is not configured")
+		return
+	}
+	var req struct {
+		AcknowledgedBy string `json:"acknowledged_by"`
+		By             string `json:"by"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	by := req.AcknowledgedBy
+	if by == "" {
+		by = req.By
+	}
+	if by == "" {
+		by = "operator"
+	}
+	if err := s.partner.Notifications.Acknowledge(r.Context(), chi.URLParam(r, "id"), by); err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "acknowledged"})
 }

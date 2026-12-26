@@ -558,6 +558,11 @@ func run() error {
 		logger.Error("apply OAST policy", "error", err)
 		return err
 	}
+	partnerEgress := &partner.PartnerEgressPolicy{
+		Store: st, Profiles: m11Profiles, Guards: adminClient, Network: manager,
+		Endpoint: manager.TorEndpoint, ProxySecret: proxySecrets.get,
+	}
+	partnerNotify := partner.NewPartnerNotificationService(st, time.Now)
 	curatorPipeline := buildCuratorPipeline(st, sealer, artStore, intelSvc, intelClient, agentSet, kbSvc)
 	router := &engine.StoreRouter{Store: st, Sealer: sealer}
 	labRuntime, err := buildLabServiceRuntime(st, dindClient, manager, cfg)
@@ -742,6 +747,10 @@ func run() error {
 		NodeHandlers: map[domain.NodeType]engine.NodeHandler{
 			domain.NodeReportRender: &engine.ReportRenderHandler{Reports: reportSvc, Store: st, Now: time.Now},
 		},
+		PartnerEgress:      partnerEgress,
+		SessionEgress:      partnerEgress,
+		NotifyPolicy:       partnerNotify,
+		LocalNotifications: partnerNotify,
 	}, v2Wiring)
 	if eng != nil {
 		eng.IntegrityDataDir = cfg.DataDir

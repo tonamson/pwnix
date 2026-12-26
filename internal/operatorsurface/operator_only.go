@@ -208,6 +208,7 @@ var operatorOnlyMatrix = []OperatorOnlySurface{
 	{Action: "add_partner_target", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator adds a partner target", Method: "POST", Path: "/api/v1/engagements/{id}/partner/targets"},
 	{Action: "delete_partner_target", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator removes a partner target", Method: "DELETE", Path: "/api/v1/engagements/{id}/partner/targets/{targetID}"},
 	{Action: "rotate_partner_anonymity", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator rotates the partner Tor circuit/profile", Method: "POST", Path: "/api/v1/engagements/{id}/partner/anonymity/rotate"},
+	{Action: "ack_partner_notification", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator acknowledges a local partner notification", Method: "POST", Path: "/api/v1/partner/notifications/{id}/ack"},
 	{Action: "list_notification_channels", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator lists notification channels", Method: "GET", Path: "/api/v1/settings/notifications"},
 	{Action: "create_notification_channel", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator creates a notification channel", Method: "POST", Path: "/api/v1/settings/notifications"},
 	{Action: "update_notification_channel", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator updates a notification channel", Method: "PUT", Path: "/api/v1/settings/notifications/{id}"},

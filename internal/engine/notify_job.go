@@ -415,6 +415,21 @@ func (e *Engine) ExecuteNotifyFinding(ctx context.Context, payload NotifyFinding
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if e.NotifyPolicy != nil {
+		allowed, perr := e.NotifyPolicy.ExternalDeliveryAllowed(ctx, payload.EngagementID)
+		if perr != nil || !allowed {
+			if e.LocalNotifications != nil {
+				_ = e.LocalNotifications.CreateLocal(ctx, notify.LocalNotification{
+					EngagementID: payload.EngagementID, Kind: "incident", Severity: payload.Severity,
+					Summary: "finding=" + payload.FindingID + " event=" + payload.EventKind,
+				})
+			}
+			_ = e.appendNotificationEvent(ctx, payload, "notification_suppressed", map[string]any{
+				"reason": "external delivery suppressed by anonymity policy",
+			})
+			return nil
+		}
+	}
 	if e.Notifier == nil {
 		return nil
 	}

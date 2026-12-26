@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"pwnix/internal/domain"
+	"pwnix/internal/egresspolicy"
 	"pwnix/internal/policy"
 	"pwnix/internal/runtime"
 	"pwnix/internal/services"
@@ -583,6 +584,17 @@ func (e *Engine) sessionStart(ctx context.Context, op SessionOpPayload) error {
 	if err != nil {
 		return e.failSessionOp(ctx, s, op, err, nil)
 	}
+	var egressGrant egresspolicy.SessionGrant
+	if e.SessionEgress != nil {
+		grant, gerr := e.SessionEgress.ApproveSessionEgress(ctx, egresspolicy.SessionRequest{
+			EngagementID: s.EngagementID, RunID: s.RunID, SessionID: s.ID,
+			Kind: string(s.Kind), SegmentID: s.SegmentID, L3: strings.TrimSpace(s.SegmentID) != "",
+		})
+		if gerr != nil {
+			return e.failSessionOp(ctx, s, op, gerr, resolved.redactor)
+		}
+		egressGrant = grant
+	}
 	if !op.CapsReserved {
 		if err := e.reserveSessionCap(ctx, *s, domain.CapMetricSessions); err != nil {
 			if errors.Is(err, policy.ErrCapExceeded) {
@@ -606,6 +618,22 @@ func (e *Engine) sessionStart(ctx context.Context, op SessionOpPayload) error {
 	if len(networks) == 0 && strings.TrimSpace(s.SegmentID) != "" {
 		networks = []runtime.NetworkAttachment{{SegmentID: s.SegmentID}}
 	}
+	envs := meta.envs
+	dns := []string(nil)
+	if egressGrant.RequireAnonymity {
+		networks = []runtime.NetworkAttachment{{SegmentID: egressGrant.NetworkName}}
+		cloned := make(map[string]string, len(meta.envs)+3)
+		for k, v := range meta.envs {
+			cloned[k] = v
+		}
+		delete(cloned, "NO_PROXY")
+		delete(cloned, "no_proxy")
+		for _, key := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"} {
+			cloned[key] = egressGrant.ProxyURL
+		}
+		envs = cloned
+		dns = []string{"127.0.0.1"}
+	}
 	spec := runtime.WorkloadSpec{
 		EngagementID:        s.EngagementID,
 		RunID:               s.RunID,
@@ -615,7 +643,8 @@ func (e *Engine) sessionStart(ctx context.Context, op SessionOpPayload) error {
 		ImageRef:            s.ImageRef,
 		Cmd:                 meta.cmd,
 		Networks:            networks,
-		Envs:                meta.envs,
+		Envs:                envs,
+		DNS:                 dns,
 		SecretBindings:      resolved.bindings,
 		Limits:              runtime.ResourceLimits{TTL: ttl, Timeout: ttl},
 		Cleanup:             runtime.CleanupSpec{TTL: ttl, Remove: true, ActionsJSON: "{}"},

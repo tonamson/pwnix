@@ -163,6 +163,7 @@ func (r *DindRuntime) Create(ctx context.Context, spec WorkloadSpec) (WorkloadRe
 		SecurityOpt:     []string{dindNoNewPrivileges},
 		NetworkMode:     networkMode,
 		NetworkStaticIP: staticIP,
+		DNS:             append([]string(nil), spec.DNS...),
 	}
 
 	containerID, err := r.Engine.ContainerCreate(ctx, spec.ContainerName, dindSpec)

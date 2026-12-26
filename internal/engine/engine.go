@@ -31,6 +31,7 @@ import (
 	"pwnix/internal/datatools"
 	"pwnix/internal/detection"
 	"pwnix/internal/domain"
+	"pwnix/internal/egresspolicy"
 	"pwnix/internal/evidence"
 	"pwnix/internal/exfittools"
 	"pwnix/internal/gateway"
@@ -237,6 +238,16 @@ type Config struct {
 	// persisting session output, errors and events. Nil falls back to the
 	// vault redactor or a fresh pattern redactor.
 	Redactor *vault.Redactor
+	// PartnerEgress is the neutral M11 internal-tool egress policy hook.
+	PartnerEgress egresspolicy.InternalToolPolicy
+	// SessionEgress is the neutral M11 session egress policy hook.
+	SessionEgress egresspolicy.SessionPolicy
+	// NotifyPolicy gates external notification delivery for anonymous
+	// partner engagements. Nil preserves legacy behavior.
+	NotifyPolicy notify.DeliveryPolicy
+	// LocalNotifications persists local notifications when external delivery
+	// is suppressed.
+	LocalNotifications notify.LocalNotifier
 	// Verify is the canonical findings/evidence verification service.
 	Verify *verify.Service
 	// LogDir is the directory containing rotating rtd/rtw JSONL system logs
@@ -420,6 +431,11 @@ type Engine struct {
 	Vault *vault.Service
 	// Redactor is the shared session/run redactor.
 	Redactor *vault.Redactor
+	// M11 neutral egress/notification hooks.
+	PartnerEgress      egresspolicy.InternalToolPolicy
+	SessionEgress      egresspolicy.SessionPolicy
+	NotifyPolicy       notify.DeliveryPolicy
+	LocalNotifications notify.LocalNotifier
 	// Verify is the canonical findings/evidence verification service.
 	Verify *verify.Service
 	// LogDir is the directory containing rotating rtd/rtw JSONL system logs.
@@ -620,6 +636,10 @@ func New(cfg Config) *Engine {
 		Approvals:           cfg.Approvals,
 		Vault:               cfg.Vault,
 		Redactor:            cfg.Redactor,
+		PartnerEgress:       cfg.PartnerEgress,
+		SessionEgress:       cfg.SessionEgress,
+		NotifyPolicy:        cfg.NotifyPolicy,
+		LocalNotifications:  cfg.LocalNotifications,
 		Verify:              cfg.Verify,
 		LogDir:              cfg.LogDir,
 		SessionTTL:          cfg.SessionTTL,
