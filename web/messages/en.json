@@ -148,6 +148,19 @@
     "kindImpactPlannerIteration": "Impact planner iteration"
   },
   "Nav": {
+    "groupAdvanced": "Advanced",
+    "simpleDashboard": "Overview",
+    "descDashboard": "What needs you, and what's running right now.",
+    "simpleEngagements": "Projects",
+    "descEngagements": "Open and keep an eye on each test project.",
+    "simpleCampaigns": "Campaigns",
+    "descCampaigns": "Kick off a run just by chatting it through.",
+    "simpleFindings": "Findings",
+    "descFindings": "The holes we found, with the proof to back them up.",
+    "simpleApprovals": "Approvals",
+    "descApprovals": "Anything waiting on your yes or no.",
+    "simpleReports": "Reports",
+    "descReports": "Look back at how each run turned out.",
     "engagementsShort": "Projects",
     "overviewShort": "Overview",
     "noPages": "No matching pages.",
@@ -186,6 +199,9 @@
     "system": "System"
   },
   "Shell": {
+    "modeSimple": "Simple",
+    "modeAdvanced": "Advanced",
+    "modeSwitchTo": "Switch to the {mode} view",
     "appName": "Pwnix",
     "skipToContent": "Skip to main content",
     "breadcrumb": "Breadcrumb",
