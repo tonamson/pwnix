@@ -16,6 +16,7 @@ import (
 	"pwnix/internal/cveauto"
 	"pwnix/internal/distill"
 	"pwnix/internal/domain"
+	"pwnix/internal/egresspolicy"
 	"pwnix/internal/engine"
 	"pwnix/internal/evidence"
 	"pwnix/internal/impactplanner"
@@ -121,9 +122,10 @@ type Deps struct {
 	POC     *poc.Service
 	// M11 partner/anonymity services. Shared OAST is injected when supplied;
 	// Partner is the stable carrier for M11 partner handlers.
-	OAST    *oast.Service
-	Partner PartnerServices
-	Now     func() time.Time
+	OAST          *oast.Service
+	Partner       PartnerServices
+	SessionEgress egresspolicy.SessionPolicy
+	Now           func() time.Time
 	// LogDir is the directory containing rotating rtd/rtw JSONL system logs
 	// exposed by the system logs endpoints. Empty disables file reads.
 	LogDir string
@@ -441,7 +443,13 @@ func New(deps Deps) *Server {
 			pr.Delete("/targets/{targetID}", s.deletePartnerTarget)
 			pr.Post("/anonymity/rotate", s.rotatePartnerAnonymity)
 			pr.Get("/operations", s.listPartnerOperations)
+			pr.Get("/collections", s.listPartnerCollections)
 		})
+		pr.Get("/api/v1/partner/operations/{id}/collections", s.listOperationCollections)
+		pr.Get("/api/v1/partner/operations/{id}/flags", s.listOperationFlags)
+		pr.Post("/api/v1/partner/operations/{id}/flag-manifest", s.buildOperationFlagManifest)
+		pr.Post("/api/v1/partner/collections/{id}/custody", s.updatePartnerCollectionCustody)
+		pr.Post("/api/v1/partner/retention/purge", s.purgePartnerRetention)
 		pr.Get("/api/v1/partner/operations/{id}", s.getPartnerOperation)
 		pr.Post("/api/v1/partner/notifications/{id}/ack", s.ackPartnerNotification)
 		pr.Route("/api/v1/settings/notifications", func(pr chi.Router) {

@@ -345,6 +345,24 @@ func (p *proxySecretStore) get(engagementID string) string {
 	return secret
 }
 
+type partnerOperationStarter struct{ svc *partner.OperationService }
+
+func (p partnerOperationStarter) StartPartnerOperation(ctx context.Context, req engine.PartnerOperationRequest) (engine.PartnerOperationResult, error) {
+	if p.svc == nil {
+		return engine.PartnerOperationResult{}, errors.New("rtw: partner operation service is not configured")
+	}
+	op, err := p.svc.Start(ctx, partner.StartRequest{
+		EngagementID: req.EngagementID, RunID: req.RunID, NodeID: req.NodeID,
+		Kind: req.Kind, TargetID: req.TargetID, ApprovalID: req.ApprovalID, ApprovalHash: req.ApprovalHash,
+	})
+	if err != nil {
+		return engine.PartnerOperationResult{}, err
+	}
+	return engine.PartnerOperationResult{
+		OperationID: op.ID, Plane: op.Plane, Status: op.Status, AnonymityProfileHash: op.AnonymityProfileHash,
+	}, nil
+}
+
 func main() {
 	if err := run(); err != nil {
 		os.Exit(1)
@@ -563,6 +581,23 @@ func run() error {
 		Endpoint: manager.TorEndpoint, ProxySecret: proxySecrets.get,
 	}
 	partnerNotify := partner.NewPartnerNotificationService(st, time.Now)
+	flagRegistry := anon.NewExemptionRegistry()
+	flagSvc := &partner.FlagService{
+		Store: st, Artifacts: artStore, Exempt: flagRegistry, Now: time.Now,
+		Evidence: &partner.EvidenceVault{Sealer: sealer, Dir: filepath.Join(cfg.DataDir, "partner-evidence"), Now: time.Now},
+	}
+	if err := flagSvc.LoadExemptions(ctx); err != nil {
+		logger.Warn("load partner flag exemptions", "error", err)
+	}
+	baseRedactor, _ := partner.BuildBaseRedactor(ctx, partner.BaseRedactorDeps{
+		Store: st, Sealer: sealer, VaultRedactor: redactor, IP: anon.LocalIPRedactor(),
+	})
+	tools.Exempt = flagRegistry
+	tools.BaseRedactor = baseRedactor
+	partnerOps := &partner.OperationService{
+		Store: st, Partner: m11Partner, Approvals: &approval.Service{Store: st, Now: time.Now},
+		Resolver: m11Dialer, Guards: adminClient, TorSettings: m11Settings, Now: time.Now,
+	}
 	curatorPipeline := buildCuratorPipeline(st, sealer, artStore, intelSvc, intelClient, agentSet, kbSvc)
 	router := &engine.StoreRouter{Store: st, Sealer: sealer}
 	labRuntime, err := buildLabServiceRuntime(st, dindClient, manager, cfg)
@@ -751,6 +786,9 @@ func run() error {
 		SessionEgress:      partnerEgress,
 		NotifyPolicy:       partnerNotify,
 		LocalNotifications: partnerNotify,
+		PartnerOperations:  partnerOperationStarter{svc: partnerOps},
+		FlagExemption:      flagRegistry,
+		BaseRedactor:       baseRedactor,
 	}, v2Wiring)
 	if eng != nil {
 		eng.IntegrityDataDir = cfg.DataDir

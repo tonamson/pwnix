@@ -16,10 +16,13 @@ import (
 	"github.com/google/uuid"
 
 	"pwnix/internal/domain"
+	"pwnix/internal/egresspolicy"
 	"pwnix/internal/engine"
+	"pwnix/internal/partner"
 	"pwnix/internal/policy"
 	"pwnix/internal/services"
 	"pwnix/internal/store"
+	"pwnix/internal/tor"
 	"pwnix/internal/vault"
 )
 
@@ -331,6 +334,24 @@ func (s *Server) createSession(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if !s.consumeStepUpApproval(w, r, approvalID, approvalHash, hash, "operator", "session:"+session.ID) {
+			return
+		}
+	}
+	if s.deps.SessionEgress != nil {
+		_, egressErr := s.deps.SessionEgress.ApproveSessionEgress(r.Context(), egresspolicy.SessionRequest{
+			EngagementID: engagementID, RunID: runID, SessionID: session.ID,
+			Kind: string(session.Kind), SegmentID: segmentID, L3: segmentID != "",
+		})
+		if egressErr != nil {
+			if errors.Is(egressErr, tor.ErrTorProfileRequired) {
+				writeError(w, http.StatusConflict, "tor_profile_required", egressErr.Error())
+				return
+			}
+			if errors.Is(egressErr, partner.ErrTorUnsupportedNetworkMode) {
+				writeError(w, http.StatusConflict, "tor_unsupported_network_mode", egressErr.Error())
+				return
+			}
+			writeError(w, http.StatusForbidden, "egress_denied", egressErr.Error())
 			return
 		}
 	}

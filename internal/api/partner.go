@@ -18,6 +18,9 @@ type PartnerServices struct {
 	Partner       *partner.Service
 	Operations    *partner.OperationService
 	Notifications *partner.PartnerNotificationService
+	Collection    *partner.CollectionService
+	Flags         *partner.FlagService
+	Retention     *partner.RetentionService
 }
 
 func (s *Server) partnerService() *partner.Service {
@@ -386,4 +389,93 @@ func (s *Server) ackPartnerNotification(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "acknowledged"})
+}
+
+func (s *Server) listPartnerCollections(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Collection == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner collection service is not configured")
+		return
+	}
+	rows, err := s.partner.Collection.ListByEngagement(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"collections": rows})
+}
+
+func (s *Server) listOperationCollections(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Collection == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner collection service is not configured")
+		return
+	}
+	rows, err := s.partner.Collection.ListByOperation(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"collections": rows})
+}
+
+func (s *Server) listOperationFlags(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Flags == nil || s.partner.Flags.Store == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner flag service is not configured")
+		return
+	}
+	rows, err := s.partner.Flags.Store.ListPartnerFlagsByOperation(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"flags": rows})
+}
+
+func (s *Server) buildOperationFlagManifest(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Flags == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner flag service is not configured")
+		return
+	}
+	manifest, artifactID, err := s.partner.Flags.BuildManifest(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"manifest": manifest, "artifact_id": artifactID})
+}
+
+func (s *Server) updatePartnerCollectionCustody(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Collection == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner collection service is not configured")
+		return
+	}
+	var req struct {
+		State string `json:"state"`
+		Actor string `json:"actor"`
+		Note  string `json:"note"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	row, err := s.partner.Collection.UpdateCustody(r.Context(), chi.URLParam(r, "id"), domain.CustodyState(req.State), domain.CustodyEntry{
+		State: domain.CustodyState(req.State), Actor: req.Actor, Note: req.Note, At: s.deps.Now().UTC(),
+	})
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, row)
+}
+
+func (s *Server) purgePartnerRetention(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Retention == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner retention service is not configured")
+		return
+	}
+	res, err := s.partner.Retention.PurgeExpired(r.Context())
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }

@@ -760,3 +760,26 @@ func (s *Store) ListSourceFindingsByOperation(ctx context.Context, operationID s
 	}
 	return out, rows.Err()
 }
+
+func (s *Store) ListPartnerFlagsForPurge(ctx context.Context) ([]domain.FlagRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+partnerFlagCols+` FROM partner_flags WHERE purged_at='' ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.FlagRecord{}
+	for rows.Next() {
+		fl, err := scanPartnerFlag(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, fl)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) PurgePartnerFlag(ctx context.Context, id string, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE partner_flags SET raw_value='', storage_ref='', purged_at=? WHERE id=? AND purged_at=''`,
+		formatTime(at.UTC()), id)
+	return mapConstraintErr(err)
+}
