@@ -42,7 +42,9 @@ import (
 	"pwnix/internal/m9wiring"
 	"pwnix/internal/metrics"
 	"pwnix/internal/notify"
+	"pwnix/internal/oast"
 	"pwnix/internal/ops"
+	"pwnix/internal/partner"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/platformtools"
 	"pwnix/internal/playbooks"
@@ -238,6 +240,28 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	}
 	logger.Info("playbook catalog synced", "created", syncResult.Created,
 		"updated", syncResult.Updated, "unchanged", syncResult.Unchanged)
+	oastService := oast.NewService(st, sealer)
+	oastService.AnonymousRequired = true
+	m11Dialer := &tor.Dialer{SocksAddr: "172.28.0.2:9050", DNSAddr: "172.28.0.2:5353", Timeout: 30 * time.Second}
+	m11Profiles := &tor.ProfileService{Store: st, Sealer: sealer, Now: time.Now}
+	m11Settings := &tor.SettingsService{Store: st, Sealer: sealer, Now: time.Now}
+	m11Partner := &partner.Service{
+		Store: st, Sealer: sealer, Tor: m11Profiles, TorSettings: m11Settings, OAST: oastService, Now: time.Now,
+		OASTPolicy: oast.AnonymousPolicy{
+			Mode:        oast.OASTOnionOnly,
+			TorResolver: m11Dialer.LookupIP,
+			TorTransport: tor.NewTorRoundTripper(m11Dialer, func(c context.Context) (tor.Credentials, error) {
+				id, ok := tor.EngagementIDFromContext(c)
+				if !ok {
+					return tor.Credentials{}, tor.ErrTorProfileRequired
+				}
+				return m11Profiles.Resolve(c, id)
+			}, 30*time.Second),
+		},
+	}
+	if err := m11Partner.ApplyOASTPolicy(context.Background()); err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: apply OAST policy: %w", err)
+	}
 	redactor, err := vault.BuildRedactor(context.Background(), st, sealer)
 	if err != nil {
 		return api.Deps{}, fmt.Errorf("rtd: build redactor: %w", err)
@@ -502,6 +526,8 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Chains:              chainSvc,
 		Reports:             reportSvc,
 		POC:                 pocSvc,
+		OAST:                oastService,
+		Partner:             api.PartnerServices{Partner: m11Partner},
 		Caps:                capTracker,
 		LogDir:              logDir,
 		PlatformArtifacts:   &platformapp.ArtifactService{Store: st, Artifacts: artStore},

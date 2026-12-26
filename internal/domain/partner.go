@@ -219,19 +219,19 @@ type PartnerTarget struct {
 // TorSettingsUpdate is the plaintext write-only anonymity settings input.
 // Encrypted/sealed fields are never accepted from callers.
 type TorSettingsUpdate struct {
-	Enabled                 bool
-	SocksPort               int
-	DNSPort                 int
-	ControlPort             int
-	ControlEnabled          bool
-	BridgeTransport         string
-	Bridges                 string
-	BootstrapTimeoutSeconds int
-	MaxRetryAttempts        int
-	RetryBaseMS             int
-	RetryMaxMS              int
-	RotationStrategy        string
-	RequestTimeoutSeconds   int
-	OASTMode                string
-	UpdatedBy               string
+	Enabled                 bool   `json:"enabled"`
+	SocksPort               int    `json:"socks_port"`
+	DNSPort                 int    `json:"dns_port"`
+	ControlPort             int    `json:"control_port"`
+	ControlEnabled          bool   `json:"control_enabled"`
+	BridgeTransport         string `json:"bridge_transport"`
+	Bridges                 string `json:"bridges,omitempty"`
+	BootstrapTimeoutSeconds int    `json:"bootstrap_timeout_seconds"`
+	MaxRetryAttempts        int    `json:"max_retry_attempts"`
+	RetryBaseMS             int    `json:"retry_base_ms"`
+	RetryMaxMS              int    `json:"retry_max_ms"`
+	RotationStrategy        string `json:"rotation_strategy"`
+	RequestTimeoutSeconds   int    `json:"request_timeout_seconds"`
+	OASTMode                string `json:"oast_mode"`
+	UpdatedBy               string `json:"updated_by,omitempty"`
 }

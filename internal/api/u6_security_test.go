@@ -501,6 +501,15 @@ POST /api/v1/research/findings/{id}/cve-candidate
 GET /api/v1/tools
 GET /api/v1/engagements/{id}/platform-targets
 POST /api/v1/engagements/{id}/platform-targets
+GET /api/v1/engagements/{id}/partner
+PUT /api/v1/engagements/{id}/partner
+GET /api/v1/engagements/{id}/partner/targets
+POST /api/v1/engagements/{id}/partner/targets
+DELETE /api/v1/engagements/{id}/partner/targets/{targetID}
+POST /api/v1/engagements/{id}/partner/anonymity/rotate
+GET /api/v1/settings/anonymity
+PUT /api/v1/settings/anonymity
+POST /api/v1/settings/anonymity/test
 POST /api/v1/engagements/{id}/platform-targets/{targetID}/status
 GET /api/v1/engagements/{id}/mobile/devices
 POST /api/v1/engagements/{id}/mobile/devices

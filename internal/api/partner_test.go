@@ -1,0 +1,250 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"pwnix/internal/approval"
+	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
+	"pwnix/internal/oast"
+	"pwnix/internal/partner"
+	"pwnix/internal/policy"
+	"pwnix/internal/secrets"
+	"pwnix/internal/store"
+	"pwnix/internal/tor"
+	"pwnix/internal/vault"
+	"pwnix/internal/verify"
+)
+
+type partnerAPIFakeHealth struct{ status partner.TorHealthStatus }
+
+func (f partnerAPIFakeHealth) TestTor(context.Context) (partner.TorHealthStatus, error) {
+	return f.status, nil
+}
+
+type partnerAPIRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f partnerAPIRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+type partnerAPITestEnv struct {
+	ts       *httptest.Server
+	st       *store.Store
+	sealer   *secrets.Sealer
+	token    string
+	now      time.Time
+	engID    string
+	artifact string
+	partner  *partner.Service
+	torSvc   *tor.ProfileService
+	oastSvc  *oast.Service
+	settings *tor.SettingsService
+}
+
+func newPartnerAPITestEnv(t *testing.T) *partnerAPITestEnv {
+	t.Helper()
+	ctx := context.Background()
+	dir := t.TempDir()
+	st, err := store.Open(ctx, filepath.Join(dir, "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	sealer, err := secrets.New(bytes.Repeat([]byte{0x24}, 32))
+	require.NoError(t, err)
+	token, err := LoadOrCreateToken(filepath.Join(dir, "auth.token"))
+	require.NoError(t, err)
+	now := time.Date(2026, 12, 27, 2, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+	art := &artifacts.Store{Records: st, Dir: filepath.Join(dir, "artifacts"), Now: clock}
+	redactor := vault.NewRedactor()
+	vaultSvc := &vault.Service{Store: st, Sealer: sealer, Redactor: redactor, Now: clock}
+	engID := "eng-api-partner"
+	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{
+		ID: engID, Name: "API Partner", Client: "Partner", Status: domain.EngagementActive,
+		ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(24 * time.Hour),
+		Profile: domain.EngagementProfileAPTInternal, Environment: domain.EnvironmentProduction,
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	authArt, err := art.Put(ctx, "", "authorization", domain.ArtifactTrusted, "text/markdown", []byte("# authorization\n"))
+	require.NoError(t, err)
+	torSvc := &tor.ProfileService{Store: st, Sealer: sealer, Now: clock}
+	settingsSvc := &tor.SettingsService{Store: st, Sealer: sealer, Now: clock}
+	oastSvc := oast.NewService(st, sealer)
+	oastSvc.Now = clock
+	oastSvc.AnonymousRequired = true
+	sealedToken, err := sealer.Seal([]byte("test-token-123456"))
+	require.NoError(t, err)
+	onionURL := "https://" + strings.Repeat("a", 56) + ".onion"
+	raw, err := json.Marshal(oast.Config{Enabled: true, ServerURL: onionURL, TokenEncrypted: base64.StdEncoding.EncodeToString(sealedToken)})
+	require.NoError(t, err)
+	require.NoError(t, st.PutSetting(ctx, oast.ConfigKey, string(raw), now))
+	require.NoError(t, st.UpsertTorSettings(ctx, domain.TorSettings{
+		Enabled: true, SocksPort: 9050, DNSPort: 5353, ControlPort: 9051, ControlEnabled: false,
+		BootstrapTimeoutSeconds: 120, MaxRetryAttempts: 5, RetryBaseMS: 2000, RetryMaxMS: 60000,
+		RotationStrategy: "socks_credentials", RequestTimeoutSeconds: 60, OASTMode: "onion_only", UpdatedAt: now,
+	}))
+	partnerSvc := &partner.Service{
+		Store: st, Vault: vaultSvc, Sealer: sealer, Tor: torSvc, TorSettings: settingsSvc,
+		OAST: oastSvc, Now: clock,
+		OASTPolicy: oast.AnonymousPolicy{
+			Mode:         oast.OASTOnionOnly,
+			TorResolver:  func(context.Context, string) ([]net.IP, error) { return []net.IP{net.ParseIP("93.184.216.34")}, nil },
+			TorTransport: partnerAPIRoundTrip(func(*http.Request) (*http.Response, error) { return nil, errors.New("not called") }),
+		},
+	}
+	srv := New(Deps{
+		Store: st, Sealer: sealer, Auth: NewAuth(token), Artifacts: art, Now: clock,
+		Vault: vaultSvc, Verify: &verify.Service{Store: st, Now: clock},
+		Approvals: &approval.Service{Store: st, Now: clock},
+		Caps:      &policy.CapTracker{Store: st, Now: clock},
+		OAST:      oastSvc,
+		Partner:   PartnerServices{Partner: partnerSvc},
+	})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return &partnerAPITestEnv{ts: ts, st: st, sealer: sealer, token: token, now: now, engID: engID, artifact: authArt.ID, partner: partnerSvc, torSvc: torSvc, oastSvc: oastSvc, settings: settingsSvc}
+}
+
+func TestPartnerAPI(t *testing.T) {
+	env := newPartnerAPITestEnv(t)
+	base := env.ts.URL + "/api/v1/engagements/" + env.engID + "/partner"
+
+	// Auth required.
+	resp, _ := doJSON(t, http.MethodGet, base, "", nil)
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+
+	// Strict JSON rejects unknown fields.
+	var data []byte
+	resp, data = doJSON(t, http.MethodPut, base, env.token, map[string]any{
+		"partner_name": "Acme", "target_kind": "web", "authorization_record_artifact_id": env.artifact,
+		"unexpected": true,
+	})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	require.Equal(t, "bad_request", errorCode(t, data))
+
+	// Configure via API enables the Tor profile.
+	resp, data = doJSON(t, http.MethodPut, base, env.token, map[string]any{
+		"partner_name": "Acme Partner", "target_kind": "web",
+		"authorization_record_artifact_id": env.artifact, "partner_contact": "soc@example.test",
+		"egress_mode": "tor_only",
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	profile, err := env.st.GetTorProfile(context.Background(), env.engID)
+	require.NoError(t, err)
+	require.True(t, profile.Enabled)
+	require.NotEmpty(t, profile.SocksPasswordEncrypted)
+
+	// Bundle masks Tor sealed credentials.
+	resp, data = doJSON(t, http.MethodGet, base, env.token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.NotContains(t, string(data), "password_encrypted")
+	require.Contains(t, string(data), "Acme Partner")
+	obj := decodeObject(t, data)
+	require.Contains(t, obj, "targets")
+	require.Contains(t, obj, "source_summary")
+
+	// Add scope rule then target roundtrip.
+	require.NoError(t, env.st.AddScopeRule(context.Background(), domain.ScopeRule{
+		ID: "api-rule", EngagementID: env.engID, Type: domain.ScopeDomain, Value: "example.test", Ports: "443", CreatedAt: env.now,
+	}))
+	resp, data = doJSON(t, http.MethodPost, base+"/targets", env.token, map[string]any{
+		"label": "web", "kind": "host", "endpoint": "app.example.test", "port": 443,
+		"fingerprint_kind": "protocol_banner_sha256", "expected_fingerprint": strings.Repeat("b", 64),
+	})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+	targetObj := decodeObject(t, data)
+	require.Equal(t, "protocol_banner_sha256", targetObj["fingerprint_kind"])
+	require.Equal(t, strings.Repeat("b", 64), targetObj["expected_fingerprint"])
+	targetID, _ := targetObj["id"].(string)
+	require.NotEmpty(t, targetID)
+
+	resp, data = doJSON(t, http.MethodGet, base+"/targets", env.token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Contains(t, string(data), targetID)
+
+	// Missing engagement / target 404.
+	resp, _ = doJSON(t, http.MethodGet, env.ts.URL+"/api/v1/engagements/missing/partner", env.token, nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	resp, _ = doJSON(t, http.MethodDelete, base+"/targets/missing", env.token, nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	resp, _ = doJSON(t, http.MethodDelete, base+"/targets/"+targetID, env.token, nil)
+	require.Equal(t, http.StatusNoContent, resp.StatusCode)
+
+	// Rotate increments circuit generation and never returns secrets.
+	before, err := env.st.GetTorProfile(context.Background(), env.engID)
+	require.NoError(t, err)
+	resp, data = doJSON(t, http.MethodPost, base+"/anonymity/rotate", env.token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.NotContains(t, string(data), "password")
+	rotated := decodeObject(t, data)
+	require.EqualValues(t, before.CircuitGeneration+1, rotated["circuit_generation"])
+
+	// Shared OAST instance: fail-closed before policy, configured after.
+	_, err = env.oastSvc.RegisterSession(context.Background(), env.engID)
+	require.ErrorIs(t, err, oast.ErrOASTPolicyNotConfigured)
+	require.NoError(t, env.partner.ApplyOASTPolicy(context.Background()))
+	_, err = env.oastSvc.RegisterSession(context.Background(), env.engID)
+	require.NotErrorIs(t, err, oast.ErrOASTPolicyNotConfigured)
+	require.NotErrorIs(t, err, oast.ErrOASTDisabled)
+
+	// Anonymity settings GET masked; PUT seals bridges/control password.
+	resp, data = doJSON(t, http.MethodGet, env.ts.URL+"/api/v1/settings/anonymity", env.token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.NotContains(t, string(data), "encrypted")
+
+	update := map[string]any{
+		"enabled": true, "socks_port": 9050, "dns_port": 5353, "control_port": 9051,
+		"control_enabled": true, "bridges": "obfs4 192.0.2.55:443 cert=abc",
+		"bootstrap_timeout_seconds": 120, "max_retry_attempts": 5, "retry_base_ms": 2000, "retry_max_ms": 60000,
+		"rotation_strategy": "socks_credentials", "request_timeout_seconds": 60,
+		"oast_mode": "onion_only", "updated_by": "operator",
+	}
+	resp, data = doJSON(t, http.MethodPut, env.ts.URL+"/api/v1/settings/anonymity", env.token, update)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.NotContains(t, string(data), "obfs4 192.0.2.55")
+	obj = decodeObject(t, data)
+	require.Equal(t, true, obj["has_bridges"])
+	require.Equal(t, true, obj["has_control_password"])
+	row, err := env.st.GetTorSettings(context.Background())
+	require.NoError(t, err)
+	require.NotEmpty(t, row.BridgesEncrypted)
+	require.NotContains(t, string(row.BridgesEncrypted), "obfs4 192.0.2.55")
+	require.NotEmpty(t, row.ControlPasswordEncrypted)
+
+	// Cleartext server URL is rejected before persist.
+	raw, err := json.Marshal(oast.Config{Enabled: true, ServerURL: "http://" + strings.Repeat("a", 56) + ".onion"})
+	require.NoError(t, err)
+	require.NoError(t, env.st.PutSetting(context.Background(), oast.ConfigKey, string(raw), env.now))
+	update["oast_mode"] = "onion_only"
+	resp, data = doJSON(t, http.MethodPut, env.ts.URL+"/api/v1/settings/anonymity", env.token, update)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	require.Contains(t, string(data), "cleartext")
+
+	// TestTor nil tester fails closed 503; fake tester succeeds.
+	resp, _ = doJSON(t, http.MethodPost, env.ts.URL+"/api/v1/settings/anonymity/test", env.token, nil)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	env.partner.TorHealth = partnerAPIFakeHealth{status: partner.TorHealthStatus{Ready: true, BootstrapPercent: 100}}
+	resp, data = doJSON(t, http.MethodPost, env.ts.URL+"/api/v1/settings/anonymity/test", env.token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Contains(t, string(data), "\"ready\":true")
+
+	// Nil partner carrier fails closed 503.
+	noPartner := New(Deps{Store: env.st, Sealer: env.sealer, Auth: NewAuth(env.token), Now: func() time.Time { return env.now }})
+	tsNo := httptest.NewServer(noPartner.Handler())
+	defer tsNo.Close()
+	resp, _ = doJSON(t, http.MethodGet, tsNo.URL+"/api/v1/settings/anonymity", env.token, nil)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+	resp, _ = doJSON(t, http.MethodGet, tsNo.URL+"/api/v1/engagements/"+env.engID+"/partner", env.token, nil)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+}

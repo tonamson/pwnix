@@ -1,0 +1,334 @@
+package api
+
+import (
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"pwnix/internal/domain"
+	"pwnix/internal/partner"
+	"pwnix/internal/store"
+	"pwnix/internal/tor"
+)
+
+// PartnerServices is the stable dependency carrier for M11 partner handlers.
+type PartnerServices struct {
+	Partner *partner.Service
+}
+
+func (s *Server) partnerService() *partner.Service {
+	if s == nil {
+		return nil
+	}
+	return s.partner.Partner
+}
+
+func writePartnerErr(w http.ResponseWriter, err error) {
+	switch {
+	case err == nil:
+		return
+	case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrConflict):
+		status := http.StatusNotFound
+		code := "not_found"
+		if errors.Is(err, store.ErrConflict) {
+			status, code = http.StatusConflict, "conflict"
+		}
+		writeError(w, status, code, err.Error())
+	case errors.Is(err, partner.ErrTorHealthTesterRequired),
+		errors.Is(err, partner.ErrOASTRequired),
+		errors.Is(err, partner.ErrSealerRequired),
+		errors.Is(err, partner.ErrTorSettingsRequired):
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", err.Error())
+	case errors.Is(err, tor.ErrTorProfileRequired):
+		writeError(w, http.StatusConflict, "tor_profile_required", err.Error())
+	default:
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+	}
+}
+
+type partnerEngagementResponse struct {
+	EngagementID                  string `json:"engagement_id"`
+	PartnerName                   string `json:"partner_name"`
+	TargetKind                    string `json:"target_kind"`
+	AuthorizationRecordArtifactID string `json:"authorization_record_artifact_id"`
+	PartnerContact                string `json:"partner_contact"`
+	BlueTeamTelemetry             string `json:"blue_team_telemetry"`
+	EgressMode                    string `json:"egress_mode"`
+	JumpHostEndpoint              string `json:"jump_host_endpoint"`
+	JumpHostCredentialRef         string `json:"jump_host_credential_ref"`
+	SourceMaxTotalBytes           int64  `json:"source_max_total_bytes"`
+	SourceChunkBytes              int64  `json:"source_chunk_bytes"`
+	SourceMaxFiles                int    `json:"source_max_files"`
+	RetentionDays                 int    `json:"retention_days"`
+	CreatedAt                     string `json:"created_at"`
+	UpdatedAt                     string `json:"updated_at"`
+}
+
+func partnerEngagementResponseFrom(p domain.PartnerEngagement) partnerEngagementResponse {
+	return partnerEngagementResponse{
+		EngagementID: p.EngagementID, PartnerName: p.PartnerName, TargetKind: string(p.TargetKind),
+		AuthorizationRecordArtifactID: p.AuthorizationRecordArtifactID, PartnerContact: p.PartnerContact,
+		BlueTeamTelemetry: string(p.BlueTeamTelemetry), EgressMode: string(p.EgressMode),
+		JumpHostEndpoint: p.JumpHostEndpoint, JumpHostCredentialRef: p.JumpHostCredentialRef,
+		SourceMaxTotalBytes: p.SourceMaxTotalBytes, SourceChunkBytes: p.SourceChunkBytes,
+		SourceMaxFiles: p.SourceMaxFiles, RetentionDays: p.RetentionDays,
+		CreatedAt: p.CreatedAt.UTC().Format(time.RFC3339), UpdatedAt: p.UpdatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+type partnerTargetResponse struct {
+	ID                  string `json:"id"`
+	EngagementID        string `json:"engagement_id"`
+	Label               string `json:"label"`
+	Kind                string `json:"kind"`
+	Endpoint            string `json:"endpoint"`
+	Port                int    `json:"port"`
+	Protocol            string `json:"protocol"`
+	FingerprintKind     string `json:"fingerprint_kind"`
+	ExpectedFingerprint string `json:"expected_fingerprint"`
+	ScopeRuleID         string `json:"scope_rule_id"`
+	CredentialRef       string `json:"credential_ref"`
+	PlatformTargetID    string `json:"platform_target_id"`
+	CreatedAt           string `json:"created_at"`
+}
+
+func partnerTargetResponseFrom(t domain.PartnerTarget) partnerTargetResponse {
+	return partnerTargetResponse{
+		ID: t.ID, EngagementID: t.EngagementID, Label: t.Label, Kind: t.Kind, Endpoint: t.Endpoint,
+		Port: t.Port, Protocol: t.Protocol, FingerprintKind: t.FingerprintKind,
+		ExpectedFingerprint: t.ExpectedFingerprint, ScopeRuleID: t.ScopeRuleID,
+		CredentialRef: t.CredentialRef, PlatformTargetID: t.PlatformTargetID,
+		CreatedAt: t.CreatedAt.UTC().Format(time.RFC3339),
+	}
+}
+
+type partnerTorResponse struct {
+	EngagementID         string `json:"engagement_id"`
+	Enabled              bool   `json:"enabled"`
+	SocksUsername        string `json:"socks_username"`
+	CircuitGeneration    int    `json:"circuit_generation"`
+	ExitFingerprintHash  string `json:"exit_fingerprint_hash"`
+	LastBootstrapPercent int    `json:"last_bootstrap_percent"`
+	CreatedAt            string `json:"created_at"`
+	UpdatedAt            string `json:"updated_at"`
+}
+
+type partnerBundleResponse struct {
+	Partner       partnerEngagementResponse `json:"partner"`
+	Targets       []partnerTargetResponse   `json:"targets"`
+	Tor           partnerTorResponse        `json:"tor"`
+	SourceSummary partner.SourceSummary     `json:"source_summary"`
+}
+
+func (s *Server) getPartnerEngagement(w http.ResponseWriter, r *http.Request) {
+	svc := s.partnerService()
+	if svc == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner service is not configured")
+		return
+	}
+	bundle, err := svc.Get(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	targets := make([]partnerTargetResponse, 0, len(bundle.Targets))
+	for _, t := range bundle.Targets {
+		targets = append(targets, partnerTargetResponseFrom(t))
+	}
+	writeJSON(w, http.StatusOK, partnerBundleResponse{
+		Partner: partnerEngagementResponseFrom(bundle.Partner),
+		Targets: targets,
+		Tor: partnerTorResponse{
+			EngagementID: bundle.Tor.EngagementID, Enabled: bundle.Tor.Enabled,
+			SocksUsername: bundle.Tor.SocksUsername, CircuitGeneration: bundle.Tor.CircuitGeneration,
+			ExitFingerprintHash: bundle.Tor.ExitFingerprintHash, LastBootstrapPercent: bundle.Tor.LastBootstrapPercent,
+			CreatedAt: bundle.Tor.CreatedAt.UTC().Format(time.RFC3339), UpdatedAt: bundle.Tor.UpdatedAt.UTC().Format(time.RFC3339),
+		},
+		SourceSummary: bundle.SourceSummary,
+	})
+}
+
+func (s *Server) configurePartnerEngagement(w http.ResponseWriter, r *http.Request) {
+	svc := s.partnerService()
+	if svc == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner service is not configured")
+		return
+	}
+	var req partner.ConfigureRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	req.EngagementID = chi.URLParam(r, "id")
+	row, err := svc.Configure(r.Context(), req)
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, partnerEngagementResponseFrom(row))
+}
+
+func (s *Server) listPartnerTargets(w http.ResponseWriter, r *http.Request) {
+	svc := s.partnerService()
+	if svc == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner service is not configured")
+		return
+	}
+	targets, err := svc.ListTargets(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	out := make([]partnerTargetResponse, 0, len(targets))
+	for _, t := range targets {
+		out = append(out, partnerTargetResponseFrom(t))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"targets": out})
+}
+
+func (s *Server) addPartnerTarget(w http.ResponseWriter, r *http.Request) {
+	svc := s.partnerService()
+	if svc == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner service is not configured")
+		return
+	}
+	var req partner.TargetRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	req.EngagementID = chi.URLParam(r, "id")
+	row, err := svc.AddTarget(r.Context(), req)
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, partnerTargetResponseFrom(row))
+}
+
+func (s *Server) deletePartnerTarget(w http.ResponseWriter, r *http.Request) {
+	svc := s.partnerService()
+	if svc == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner service is not configured")
+		return
+	}
+	if err := svc.DeleteTarget(r.Context(), chi.URLParam(r, "id"), chi.URLParam(r, "targetID")); err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type anonymitySettingsResponse struct {
+	Enabled                 bool   `json:"enabled"`
+	SocksPort               int    `json:"socks_port"`
+	DNSPort                 int    `json:"dns_port"`
+	ControlPort             int    `json:"control_port"`
+	ControlEnabled          bool   `json:"control_enabled"`
+	HasControlPassword      bool   `json:"has_control_password"`
+	BridgeTransport         string `json:"bridge_transport"`
+	HasBridges              bool   `json:"has_bridges"`
+	BootstrapTimeoutSeconds int    `json:"bootstrap_timeout_seconds"`
+	MaxRetryAttempts        int    `json:"max_retry_attempts"`
+	RetryBaseMS             int    `json:"retry_base_ms"`
+	RetryMaxMS              int    `json:"retry_max_ms"`
+	RotationStrategy        string `json:"rotation_strategy"`
+	RequestTimeoutSeconds   int    `json:"request_timeout_seconds"`
+	OASTMode                string `json:"oast_mode"`
+	UpdatedAt               string `json:"updated_at"`
+	UpdatedBy               string `json:"updated_by"`
+}
+
+func anonymitySettingsResponseFrom(t domain.TorSettings) anonymitySettingsResponse {
+	return anonymitySettingsResponse{
+		Enabled: t.Enabled, SocksPort: t.SocksPort, DNSPort: t.DNSPort, ControlPort: t.ControlPort,
+		ControlEnabled: t.ControlEnabled, HasControlPassword: len(t.ControlPasswordEncrypted) > 0,
+		BridgeTransport: t.BridgeTransport, HasBridges: len(t.BridgesEncrypted) > 0,
+		BootstrapTimeoutSeconds: t.BootstrapTimeoutSeconds, MaxRetryAttempts: t.MaxRetryAttempts,
+		RetryBaseMS: t.RetryBaseMS, RetryMaxMS: t.RetryMaxMS, RotationStrategy: t.RotationStrategy,
+		RequestTimeoutSeconds: t.RequestTimeoutSeconds, OASTMode: t.OASTMode,
+		UpdatedAt: t.UpdatedAt.UTC().Format(time.RFC3339), UpdatedBy: t.UpdatedBy,
+	}
+}
+
+func (s *Server) getAnonymitySettings(w http.ResponseWriter, r *http.Request) {
+	if s.partnerService() == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner service is not configured")
+		return
+	}
+	if s.deps.Store == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "store is not configured")
+		return
+	}
+	settings, err := s.deps.Store.GetTorSettings(r.Context())
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, anonymitySettingsResponseFrom(settings))
+}
+
+func (s *Server) updateAnonymitySettings(w http.ResponseWriter, r *http.Request) {
+	svc := s.partnerService()
+	if svc == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner service is not configured")
+		return
+	}
+	var req domain.TorSettingsUpdate
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if _, err := svc.UpdateAnonymitySettings(r.Context(), req); err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	if s.deps.Store != nil {
+		if row, gerr := s.deps.Store.GetTorSettings(r.Context()); gerr == nil {
+			writeJSON(w, http.StatusOK, anonymitySettingsResponseFrom(row))
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, anonymitySettingsResponseFrom(domain.TorSettings{}))
+}
+
+func (s *Server) testAnonymityTor(w http.ResponseWriter, r *http.Request) {
+	svc := s.partnerService()
+	if svc == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner service is not configured")
+		return
+	}
+	status, err := svc.TestTor(r.Context())
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, status)
+}
+
+func (s *Server) rotatePartnerAnonymity(w http.ResponseWriter, r *http.Request) {
+	svc := s.partnerService()
+	if svc == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner service is not configured")
+		return
+	}
+	if svc.Tor == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "tor profile service is not configured")
+		return
+	}
+	engagementID := chi.URLParam(r, "id")
+	if _, err := svc.Get(r.Context(), engagementID); err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	profile, err := svc.Tor.Rotate(r.Context(), engagementID, nil)
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"engagement_id": engagementID, "circuit_generation": profile.CircuitGeneration,
+	})
+}

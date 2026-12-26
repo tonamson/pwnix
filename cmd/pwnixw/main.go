@@ -62,6 +62,7 @@ import (
 	"pwnix/internal/oast"
 	"pwnix/internal/ops"
 	"pwnix/internal/osinttools"
+	"pwnix/internal/partner"
 	"pwnix/internal/phase3tools"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/platformtools"
@@ -535,6 +536,28 @@ func run() error {
 	}
 	payloadLookup := buildPayloadLookupService(manager)
 	oastService := oast.NewService(st, sealer)
+	oastService.AnonymousRequired = true
+	m11Dialer := &tor.Dialer{SocksAddr: "172.28.0.2:9050", DNSAddr: "172.28.0.2:5353", Timeout: 30 * time.Second}
+	m11Profiles := &tor.ProfileService{Store: st, Sealer: sealer, Now: time.Now}
+	m11Settings := &tor.SettingsService{Store: st, Sealer: sealer, Now: time.Now}
+	m11Partner := &partner.Service{
+		Store: st, Sealer: sealer, Tor: m11Profiles, TorSettings: m11Settings, OAST: oastService, Now: time.Now,
+		OASTPolicy: oast.AnonymousPolicy{
+			Mode:        oast.OASTOnionOnly,
+			TorResolver: m11Dialer.LookupIP,
+			TorTransport: tor.NewTorRoundTripper(m11Dialer, func(c context.Context) (tor.Credentials, error) {
+				id, ok := tor.EngagementIDFromContext(c)
+				if !ok {
+					return tor.Credentials{}, tor.ErrTorProfileRequired
+				}
+				return m11Profiles.Resolve(c, id)
+			}, 30*time.Second),
+		},
+	}
+	if err := m11Partner.ApplyOASTPolicy(ctx); err != nil {
+		logger.Error("apply OAST policy", "error", err)
+		return err
+	}
 	curatorPipeline := buildCuratorPipeline(st, sealer, artStore, intelSvc, intelClient, agentSet, kbSvc)
 	router := &engine.StoreRouter{Store: st, Sealer: sealer}
 	labRuntime, err := buildLabServiceRuntime(st, dindClient, manager, cfg)

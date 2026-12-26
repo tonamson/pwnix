@@ -119,6 +119,10 @@ type Deps struct {
 	// U4 universal report/PoC services. Nil fails routes closed with 503.
 	Reports *report.Service
 	POC     *poc.Service
+	// M11 partner/anonymity services. Shared OAST is injected when supplied;
+	// Partner is the stable carrier for M11 partner handlers.
+	OAST    *oast.Service
+	Partner PartnerServices
 	Now     func() time.Time
 	// LogDir is the directory containing rotating rtd/rtw JSONL system logs
 	// exposed by the system logs endpoints. Empty disables file reads.
@@ -196,6 +200,7 @@ type Server struct {
 	deps         Deps
 	router       chi.Router
 	oast         *oast.Service
+	partner      PartnerServices
 	v4Mu         sync.Mutex
 	impactMu     sync.Mutex
 	impactClaims map[string]bool
@@ -226,7 +231,11 @@ func New(deps Deps) *Server {
 	if deps.Profiles == nil {
 		deps.Profiles = &platformapp.ProfileRegistry{}
 	}
-	s := &Server{deps: deps, oast: oast.NewService(deps.Store, deps.Sealer)}
+	sharedOAST := deps.OAST
+	if sharedOAST == nil {
+		sharedOAST = oast.NewService(deps.Store, deps.Sealer)
+	}
+	s := &Server{deps: deps, oast: sharedOAST, partner: deps.Partner}
 	r := chi.NewRouter()
 	r.Get("/api/v1/health", s.handleHealth)
 	r.Get("/api/v1/readyz", s.handleReadyz)
@@ -418,6 +427,19 @@ func New(deps Deps) *Server {
 		pr.Route("/api/v1/settings/oast", func(pr chi.Router) {
 			pr.Get("/", s.getOASTSettings)
 			pr.Put("/", s.updateOASTSettings)
+		})
+		pr.Route("/api/v1/settings/anonymity", func(pr chi.Router) {
+			pr.Get("/", s.getAnonymitySettings)
+			pr.Put("/", s.updateAnonymitySettings)
+			pr.Post("/test", s.testAnonymityTor)
+		})
+		pr.Route("/api/v1/engagements/{id}/partner", func(pr chi.Router) {
+			pr.Get("/", s.getPartnerEngagement)
+			pr.Put("/", s.configurePartnerEngagement)
+			pr.Get("/targets", s.listPartnerTargets)
+			pr.Post("/targets", s.addPartnerTarget)
+			pr.Delete("/targets/{targetID}", s.deletePartnerTarget)
+			pr.Post("/anonymity/rotate", s.rotatePartnerAnonymity)
 		})
 		pr.Route("/api/v1/settings/notifications", func(pr chi.Router) {
 			pr.Get("/", s.listNotificationChannels)

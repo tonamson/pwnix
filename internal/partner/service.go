@@ -34,11 +34,11 @@ type GuardProfilePusher interface {
 }
 
 type SourceSummary struct {
-	Files          int
-	Bytes          int64
-	Languages      []string
-	ManifestSHA256 string
-	Findings       int
+	Files          int      `json:"files"`
+	Bytes          int64    `json:"bytes"`
+	Languages      []string `json:"languages"`
+	ManifestSHA256 string   `json:"manifest_sha256"`
+	Findings       int      `json:"findings"`
 }
 
 var (
@@ -90,32 +90,32 @@ type Service struct {
 }
 
 type ConfigureRequest struct {
-	EngagementID                  string
-	PartnerName                   string
-	TargetKind                    domain.TargetKind
-	AuthorizationRecordArtifactID string
-	PartnerContact                string
-	BlueTeamTelemetry             domain.BlueTeamTelemetryMode
-	EgressMode                    domain.PartnerEgressMode
-	JumpHostEndpoint              string
-	JumpHostCredentialRef         string
-	SourceMaxTotalBytes           int64
-	SourceChunkBytes              int64
-	SourceMaxFiles                int
-	RetentionDays                 int
+	EngagementID                  string                       `json:"engagement_id,omitempty"`
+	PartnerName                   string                       `json:"partner_name"`
+	TargetKind                    domain.TargetKind            `json:"target_kind"`
+	AuthorizationRecordArtifactID string                       `json:"authorization_record_artifact_id"`
+	PartnerContact                string                       `json:"partner_contact,omitempty"`
+	BlueTeamTelemetry             domain.BlueTeamTelemetryMode `json:"blue_team_telemetry,omitempty"`
+	EgressMode                    domain.PartnerEgressMode     `json:"egress_mode,omitempty"`
+	JumpHostEndpoint              string                       `json:"jump_host_endpoint,omitempty"`
+	JumpHostCredentialRef         string                       `json:"jump_host_credential_ref,omitempty"`
+	SourceMaxTotalBytes           int64                        `json:"source_max_total_bytes,omitempty"`
+	SourceChunkBytes              int64                        `json:"source_chunk_bytes,omitempty"`
+	SourceMaxFiles                int                          `json:"source_max_files,omitempty"`
+	RetentionDays                 int                          `json:"retention_days,omitempty"`
 }
 
 type TargetRequest struct {
-	EngagementID        string
-	Label               string
-	Kind                string
-	Endpoint            string
-	PlatformTargetID    string
-	FingerprintKind     string
-	ExpectedFingerprint string
-	Port                int
-	Protocol            string
-	CredentialRef       string
+	EngagementID        string `json:"engagement_id,omitempty"`
+	Label               string `json:"label"`
+	Kind                string `json:"kind"`
+	Endpoint            string `json:"endpoint"`
+	PlatformTargetID    string `json:"platform_target_id,omitempty"`
+	FingerprintKind     string `json:"fingerprint_kind,omitempty"`
+	ExpectedFingerprint string `json:"expected_fingerprint,omitempty"`
+	Port                int    `json:"port,omitempty"`
+	Protocol            string `json:"protocol,omitempty"`
+	CredentialRef       string `json:"credential_ref,omitempty"`
 }
 
 type Bundle struct {
