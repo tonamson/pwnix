@@ -906,6 +906,27 @@ func (m *Manager) removeContainerForce(ctx context.Context, engine *dind.Client,
 // with its admin port bound on the dind-net interface only, then waits until
 // its admin health endpoint is ready. GuardContainerID is stored on the
 // Manager only after the container started and became healthy.
+func (m *Manager) torSocksAddr() string {
+	if strings.TrimSpace(m.TorSocksAddr) != "" {
+		return strings.TrimSpace(m.TorSocksAddr)
+	}
+	return defaultGuardTorSocksAddr
+}
+
+func (m *Manager) torDNSAddr() string {
+	if strings.TrimSpace(m.TorDNSAddr) != "" {
+		return strings.TrimSpace(m.TorDNSAddr)
+	}
+	return defaultGuardTorDNSAddr
+}
+
+func (m *Manager) torControlAddr() string {
+	if strings.TrimSpace(m.TorControlAddr) != "" {
+		return strings.TrimSpace(m.TorControlAddr)
+	}
+	return defaultGuardTorControlAddr
+}
+
 func (m *Manager) EnsureGuard(ctx context.Context, adminToken string) (GuardEndpoint, error) {
 	if strings.TrimSpace(adminToken) == "" {
 		return GuardEndpoint{}, errors.New("sandbox: guard admin token is required")
@@ -931,11 +952,20 @@ func (m *Manager) EnsureGuard(ctx context.Context, adminToken string) (GuardEndp
 	staticIP := m.guardStaticIP()
 	spec := dind.ContainerSpec{
 		Image: m.guardImage(),
-		Env: []string{
-			"PWNIX_GUARD_ADMIN_TOKEN=" + adminToken,
-			"PWNIX_GUARD_PROXY_ADDR=:" + strconv.Itoa(proxyListenPort),
-			"PWNIX_GUARD_ADMIN_ADDR=" + net.JoinHostPort(staticIP, strconv.Itoa(guardAdminPortInBox)),
-		},
+		Env: func() []string {
+			env := []string{
+				"PWNIX_GUARD_ADMIN_TOKEN=" + adminToken,
+				"PWNIX_GUARD_PROXY_ADDR=:" + strconv.Itoa(proxyListenPort),
+				"PWNIX_GUARD_ADMIN_ADDR=" + net.JoinHostPort(staticIP, strconv.Itoa(guardAdminPortInBox)),
+				"PWNIX_TOR_SOCKS_ADDR=" + m.torSocksAddr(),
+				"PWNIX_TOR_DNS_ADDR=" + m.torDNSAddr(),
+				"PWNIX_TOR_CONTROL_ADDR=" + m.torControlAddr(),
+			}
+			if strings.TrimSpace(m.TorControlPassword) != "" {
+				env = append(env, "PWNIX_TOR_CONTROL_PASSWORD="+m.TorControlPassword)
+			}
+			return env
+		}(),
 		User: "65532:65532",
 		ExposedPorts: map[string]struct{}{
 			strconv.Itoa(proxyListenPort) + "/tcp":     {},

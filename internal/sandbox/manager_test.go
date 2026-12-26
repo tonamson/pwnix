@@ -1477,6 +1477,9 @@ func TestEnsureGuardFlowAndHardening(t *testing.T) {
 		"PWNIX_GUARD_ADMIN_TOKEN": "guard-admin-token",
 		"PWNIX_GUARD_PROXY_ADDR":  ":8080",
 		"PWNIX_GUARD_ADMIN_ADDR":  "172.29.0.2:18080",
+		"PWNIX_TOR_SOCKS_ADDR":    "172.28.0.2:9050",
+		"PWNIX_TOR_DNS_ADDR":      "172.28.0.2:5353",
+		"PWNIX_TOR_CONTROL_ADDR":  "172.28.0.2:9051",
 	}, envMap(t, body["Env"]))
 	require.Equal(t, "65532:65532", body["User"])
 	exposed, ok := body["ExposedPorts"].(map[string]any)

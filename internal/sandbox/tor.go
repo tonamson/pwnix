@@ -131,20 +131,43 @@ func (m *Manager) EnsureTor(ctx context.Context, spec TorSpec) (TorEndpoint, err
 	if err != nil {
 		return TorEndpoint{}, fmt.Errorf("tor_unavailable: create container: %w", err)
 	}
-	if err := engine.ContainerStart(ctx, id); err != nil {
-		return TorEndpoint{}, fmt.Errorf("tor_unavailable: start container: %w", err)
+	failTor := func(e error) (TorEndpoint, error) {
+		_ = engine.ContainerRemoveWithVolumes(context.Background(), id, true, true)
+		return TorEndpoint{}, e
 	}
-	// Upload network config files after start (gate protocol).
+	if err := engine.ContainerStart(ctx, id); err != nil {
+		return failTor(fmt.Errorf("tor_unavailable: start container: %w", err))
+	}
+	if err := m.waitForTorLog(ctx, engine, id, "pwnix-tor: awaiting bridge config", 60*time.Second); err != nil {
+		return failTor(err)
+	}
+	// Upload network config files after gate marker.
 	if err := engine.ContainerPutArchive(ctx, id, "/run/tor", mustTarFile("no-bridges", []byte("1"), 0o644, 0, 0)); err != nil {
-		return TorEndpoint{}, fmt.Errorf("tor_unavailable: upload gate file: %w", err)
+		return failTor(fmt.Errorf("tor_unavailable: upload gate file: %w", err))
 	}
 	if len(spec.Bridges) > 0 {
 		if err := engine.ContainerPutArchive(ctx, id, "/run/tor", mustTarFile("bridges.conf", spec.Bridges, 0o400, 0, 0)); err != nil {
-			return TorEndpoint{}, fmt.Errorf("tor_unavailable: upload bridges: %w", err)
+			return failTor(fmt.Errorf("tor_unavailable: upload bridges: %w", err))
 		}
 	}
 	if err := engine.NetworkConnect(ctx, "rt-egress", id, nil); err != nil {
-		return TorEndpoint{}, fmt.Errorf("tor_unavailable: connect egress: %w", err)
+		return failTor(fmt.Errorf("tor_unavailable: connect egress: %w", err))
+	}
+	guardRef := m.GuardContainerID
+	if strings.TrimSpace(guardRef) == "" {
+		guardRef = defaultGuardName
+	}
+	if err := engine.NetworkConnect(ctx, torNetworkName, guardRef, []string{guardNetworkAlias}); err != nil {
+		return failTor(fmt.Errorf("tor_unavailable: connect rtguard: %w", err))
+	}
+	if err := engine.ContainerPutArchive(ctx, id, "/run/tor", mustTarFile("network-ready", []byte("1"), 0o644, 0, 0)); err != nil {
+		return failTor(fmt.Errorf("tor_unavailable: upload network-ready: %w", err))
+	}
+	if err := m.waitForTorLog(ctx, engine, id, "pwnix-tor: starting tor", 60*time.Second); err != nil {
+		return failTor(err)
+	}
+	if err := m.waitForTorLog(ctx, engine, id, "Bootstrapped 100% (done)", spec.BootstrapTimeout); err != nil {
+		return failTor(fmt.Errorf("tor_bootstrap_unavailable: %w", err))
 	}
 	ep := TorEndpoint{
 		SOCKSAddr:   fmt.Sprintf("172.28.0.2:%d", spec.Ports.SOCKS),
@@ -195,3 +218,30 @@ var _ = defaultGuardTorSocksAddr
 var _ = defaultGuardTorDNSAddr
 var _ = defaultGuardTorControlAddr
 var _ = renderTorKillswitch
+
+// waitForTorLog polls container logs every 250ms until marker appears (redacted),
+// failing closed with tor_gate_timeout/tor_bootstrap_unavailable on timeout.
+func (m *Manager) waitForTorLog(ctx context.Context, engine *dind.Client, id, marker string, timeout time.Duration) error {
+	if timeout <= 0 {
+		timeout = 60 * time.Second
+	}
+	deadline := time.Now().Add(timeout)
+	for {
+		stdout, stderr, _, err := engine.ContainerLogsLimited(ctx, id, 1<<20)
+		if err != nil {
+			return fmt.Errorf("tor_unavailable: read logs: %w", err)
+		}
+		combined := string(tor.RedactLog(append(append([]byte(nil), stdout...), stderr...)))
+		if strings.Contains(combined, marker) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("tor_gate_timeout: marker %q not observed within %s", marker, timeout)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
