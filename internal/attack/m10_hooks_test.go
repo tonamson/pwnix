@@ -16,13 +16,13 @@ import (
 
 func TestM10RecorderMapping(t *testing.T) {
 	require.Error(t, attack.RegisterM10StepMapping(attack.M10StepMapping{}))
-	m := attack.M10StepMapping{Tool: "kubectl_action", Action: "apply_scenario", Scenario: "privileged_escape", TechniqueIDs: []string{"T1611"}}
+	m := attack.M10StepMapping{Tool: "kubectl_test_tool", Action: "apply_scenario", Scenario: "privileged_escape", TechniqueIDs: []string{"T1611"}}
 	require.NoError(t, attack.RegisterM10StepMapping(m))
 	require.Error(t, attack.RegisterM10StepMapping(m), "duplicate mapping fails closed")
-	defaultM := attack.M10StepMapping{Tool: "kubectl_action", Action: "apply_scenario", TechniqueIDs: []string{"T1610"}}
+	defaultM := attack.M10StepMapping{Tool: "kubectl_test_tool", Action: "apply_scenario", TechniqueIDs: []string{"T1610"}}
 	require.NoError(t, attack.RegisterM10StepMapping(defaultM))
-	require.Equal(t, []string{"T1611"}, attack.M10StepTechniques("kubectl_action", "apply_scenario", "", "privileged_escape"))
-	require.Equal(t, []string{"T1610"}, attack.M10StepTechniques("kubectl_action", "apply_scenario", "", "other"))
+	require.Equal(t, []string{"T1611"}, attack.M10StepTechniques("kubectl_test_tool", "apply_scenario", "", "privileged_escape"))
+	require.Equal(t, []string{"T1610"}, attack.M10StepTechniques("kubectl_test_tool", "apply_scenario", "", "other"))
 	require.Empty(t, attack.M10StepTechniques("unknown", "x", "", ""))
 
 	ctx := context.Background()
@@ -43,7 +43,7 @@ func TestM10RecorderMapping(t *testing.T) {
 	rec := attack.NewRecorder(st, func() time.Time { return now })
 	hook := attack.M10Hooks(*rec)
 	require.NoError(t, hook(ctx, toolexec.AttackStepInput{
-		EngagementID: "eng-1", RunID: "run-1", Tool: "kubectl_action", Action: "apply_scenario",
+		EngagementID: "eng-1", RunID: "run-1", Tool: "kubectl_test_tool", Action: "apply_scenario",
 		Scenario: "privileged_escape", Outcome: "success",
 	}))
 	steps, err := st.ListAttackStepsByRun(ctx, "run-1")

@@ -104,7 +104,7 @@ var (
 )
 
 func platformTechKey(t PlatformTechnique) string {
-	return string(t.Platform) + "|" + t.TacticID + "|" + strings.ToUpper(strings.TrimSpace(t.ID))
+	return string(t.Platform) + "|" + t.TacticID + "|" + strings.ToUpper(strings.TrimSpace(t.ID)) + "|" + strings.TrimSpace(t.Workstream)
 }
 
 func ValidatePlatformTechnique(t PlatformTechnique) error {

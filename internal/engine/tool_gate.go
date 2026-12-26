@@ -160,6 +160,8 @@ var readOnlyLocalToolAudit = map[string]string{
 	"app_capability_status":      "local V4 platform capability status read",
 	"mobile_frida_catalog":       "local curated mobile Frida script metadata read",
 	"identity_target_validate":   "local assigned identity target validation read",
+	"k8s_kubeconfig_fingerprint": "local assigned cluster kubeconfig fingerprint read",
+	"k8s_scenario_list":          "local assigned cluster scenario metadata read",
 	"research_experiment_status": "local research experiment status read",
 	"research_verification_read": "local engagement-scoped verification state read",
 	"research_report_read":       "local engagement-scoped report metadata read",

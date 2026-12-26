@@ -121,6 +121,11 @@ var verifiedTechniques = map[string]Technique{
 	"T1098.001": {ID: "T1098.001", Tactic: "persistence", Name: "Additional Cloud Credentials"},
 	"T1098.003": {ID: "T1098.003", Tactic: "persistence", Name: "Additional Cloud Roles"},
 	"T1087.004": {ID: "T1087.004", Tactic: "discovery", Name: "Cloud Account"},
+	"T1613":     {ID: "T1613", Tactic: "discovery", Name: "Container and Resource Discovery"},
+	"T1552.007": {ID: "T1552.007", Tactic: "credential-access", Name: "Container API"},
+	"T1609":     {ID: "T1609", Tactic: "execution", Name: "Container Administration Command"},
+	"T1068":     {ID: "T1068", Tactic: "privilege-escalation", Name: "Exploitation for Privilege Escalation"},
+	"T1612":     {ID: "T1612", Tactic: "defense-evasion", Name: "Build Image on Host"},
 	// U3 Phase 3 Atomic/Caldera discovery mapping additions.
 	"T1016": {ID: "T1016", Tactic: "discovery", Name: "System Network Configuration Discovery"},
 	"T1083": {ID: "T1083", Tactic: "discovery", Name: "File and Directory Discovery"},

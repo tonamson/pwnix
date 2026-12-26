@@ -1,0 +1,14 @@
+#!/bin/sh
+# Fixed-argv Kubernetes wrapper (M10 Task 10).
+# Accepts only the builder-approved flag set; never arbitrary kubectl flags.
+set -eu
+for arg in "$@"; do
+  case "$arg" in
+    --server|--token|--raw|--as|--as-group|--proxy-url|--insecure-skip-tls-verify|--certificate-authority|--client-certificate|--client-key|--username|--password|--port-forward|port-forward|go-template)
+      echo '{"error":"forbidden_argument"}' >&2; exit 2 ;;
+  esac
+done
+if ! command -v kubectl >/dev/null 2>&1; then
+  echo '{"error":"kubectl_unavailable"}' >&2; exit 3
+fi
+exec kubectl "$@"

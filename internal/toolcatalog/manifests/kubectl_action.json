@@ -1,0 +1,51 @@
+{
+  "name": "kubectl_action",
+  "description": "Run a fixed allowlisted Kubernetes action against the operator-assigned cluster using the fixed-argv kubectl wrapper over the HTTPS proxy (no gateway/raw 6443, no port-forward, no arbitrary flags).",
+  "pack": "kubernetes",
+  "class": "kubernetes",
+  "image": "pwnix-tools-k8s:local",
+  "binary": "/opt/rt-k8s/kubectl-wrapper",
+  "argv_prefix": ["/opt/rt-k8s/kubectl-wrapper"],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["action", "target_mode", "credential_ref"],
+    "properties": {
+      "action": {"type": "string", "enum": ["get_pods", "get_resources", "get_secrets", "describe", "auth_can_i", "exec_pod", "logs", "apply_scenario", "delete_resource"]},
+      "target_mode": {"type": "string", "enum": ["assigned_sandbox"]},
+      "credential_ref": {"type": "string", "minLength": 1, "maxLength": 128},
+      "namespace": {"type": "string", "maxLength": 63},
+      "resource": {"type": "string", "maxLength": 128},
+      "name": {"type": "string", "maxLength": 253},
+      "command": {"type": "string", "enum": ["id", "cat /var/run/secrets/kubernetes.io/serviceaccount/token", "ls", "env"]},
+      "scenario": {"type": "string", "maxLength": 128}
+    }
+  },
+  "output_parser": "kubectl-json",
+  "risk": "high",
+  "requires_approval": true,
+  "approval_class": "kubernetes_access",
+  "action_classes": {
+    "get_pods": "kubernetes_access",
+    "get_resources": "kubernetes_access",
+    "get_secrets": "kubernetes_access",
+    "describe": "kubernetes_access",
+    "auth_can_i": "kubernetes_access",
+    "exec_pod": "kubernetes_access",
+    "logs": "kubernetes_access",
+    "apply_scenario": "kubernetes_access",
+    "delete_resource": "kubernetes_access"
+  },
+  "allowed_roles": ["recon", "analyst", "exploit", "verifier"],
+  "timeout_max_s": 120,
+  "max_output_bytes": 1048576,
+  "sandbox_limits": {"memory_bytes": 536870912, "nano_cpus": 0.5, "pids_limit": 256},
+  "uses_credentials": true,
+  "lab_profile": "",
+  "lab_only": false,
+  "network_mode": "proxy",
+  "attack_technique_ids": ["T1613", "T1526", "T1552.007", "T1609", "T1610", "T1611"],
+  "license": "Apache-2.0",
+  "license_note": "kubectl Apache-2.0; in-repo wrapper scripts MIT",
+  "version": "1"
+}
