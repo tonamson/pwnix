@@ -977,3 +977,33 @@ func (s *Store) UpdateAnonymityProofConfirmation(ctx context.Context, proofID, a
 	}
 	return nil
 }
+
+func (s *Store) ListAnonymityProofsByOperation(ctx context.Context, operationID string) ([]domain.AnonymityProof, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, engagement_id, run_id, operation_id, circuit_generation,
+		exit_fingerprint_hash, socks_credential_hash, leak_checks_json, status, partner_confirmed,
+		partner_confirmation_artifact_id, partner_confirmed_by, partner_confirmed_at, evidence_artifact_id,
+		created_at FROM anonymity_proofs WHERE operation_id=? ORDER BY created_at DESC, id DESC`, operationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.AnonymityProof{}
+	for rows.Next() {
+		var p domain.AnonymityProof
+		var confirmed int
+		var createdAt, confirmedAt string
+		if err := rows.Scan(&p.ID, &p.EngagementID, &p.RunID, &p.OperationID, &p.CircuitGeneration,
+			&p.ExitFingerprintHash, &p.SocksCredentialHash, &p.LeakChecksJSON, &p.Status, &confirmed,
+			&p.PartnerConfirmationArtifactID, &p.PartnerConfirmedBy, &confirmedAt,
+			&p.EvidenceArtifactID, &createdAt); err != nil {
+			return nil, err
+		}
+		p.PartnerConfirmed = confirmed != 0
+		p.CreatedAt = parseTime(createdAt)
+		if confirmedAt != "" {
+			p.PartnerConfirmedAt = parseTime(confirmedAt)
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

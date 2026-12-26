@@ -521,6 +521,11 @@ GET /api/v1/engagements/{id}/partner/source
 GET /api/v1/engagements/{id}/partner/source/findings
 POST /api/v1/engagements/{id}/partner/source/{transferID}/resume
 POST /api/v1/engagements/{id}/partner/source/{transferID}/handoff
+GET /api/v1/partner/operations/{id}/anonymity
+POST /api/v1/partner/operations/{id}/anonymity/partner-confirmation
+GET /api/v1/partner/operations/{id}/scorecard
+POST /api/v1/partner/operations/{id}/scorecard
+GET /api/v1/partner/operations/{id}/impact
 GET /api/v1/settings/anonymity
 PUT /api/v1/settings/anonymity
 POST /api/v1/settings/anonymity/test

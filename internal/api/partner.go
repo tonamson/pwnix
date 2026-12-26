@@ -23,6 +23,9 @@ type PartnerServices struct {
 	Flags         *partner.FlagService
 	Retention     *partner.RetentionService
 	Source        *partner.SourceService
+	ImpactProof   *partner.ImpactProofService
+	Proof         *partner.ProofService
+	Scorecard     *partner.ScorecardService
 }
 
 func (s *Server) partnerService() *partner.Service {
@@ -576,4 +579,103 @@ func (s *Server) handoffPartnerSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) getOperationAnonymity(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Proof == nil || s.partner.Proof.Store == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner proof service is not configured")
+		return
+	}
+	proofs, err := s.partner.Proof.Store.ListAnonymityProofsByOperation(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"proofs": proofs})
+}
+
+func (s *Server) partnerConfirmAnonymity(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Proof == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner proof service is not configured")
+		return
+	}
+	var req struct {
+		ArtifactID  string `json:"artifact_id"`
+		ConfirmedBy string `json:"confirmed_by"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	proofs, err := s.partner.Proof.Store.ListAnonymityProofsByOperation(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	if len(proofs) == 0 {
+		writeError(w, http.StatusNotFound, "not_found", "anonymity proof not found")
+		return
+	}
+	if err := s.partner.Proof.AttachPartnerConfirmation(r.Context(), proofs[0].ID, req.ArtifactID, req.ConfirmedBy); err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "confirmed", "proof_id": proofs[0].ID})
+}
+
+func (s *Server) getOperationScorecard(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Scorecard == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner scorecard service is not configured")
+		return
+	}
+	sc, err := s.partner.Scorecard.BuildForOperation(r.Context(), chi.URLParam(r, "id"), nil)
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sc)
+}
+
+func (s *Server) buildOperationScorecard(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Scorecard == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner scorecard service is not configured")
+		return
+	}
+	var req struct {
+		Inputs []partner.DetectionInput `json:"inputs"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	sc, err := s.partner.Scorecard.BuildForOperation(r.Context(), chi.URLParam(r, "id"), req.Inputs)
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, sc)
+}
+
+func (s *Server) getOperationImpact(w http.ResponseWriter, r *http.Request) {
+	if s.partner.ImpactProof == nil || s.partner.ImpactProof.Store == nil || s.deps.Artifacts == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner impact service is not configured")
+		return
+	}
+	op, err := s.partner.ImpactProof.Store.GetPartnerOperation(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	if op.ImpactDossierArtifactID == "" {
+		writeError(w, http.StatusNotFound, "not_found", "impact dossier not found")
+		return
+	}
+	data, _, err := s.deps.Artifacts.Read(r.Context(), op.ImpactDossierArtifactID, 1<<20)
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
