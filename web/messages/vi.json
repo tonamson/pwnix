@@ -4190,8 +4190,8 @@
     "formatBinary": "Nhị phân"
   },
   "campaign": {
-    "title": "Trợ lý chiến dịch",
-    "subtitle": "Điều hành chiến dịch theo hội thoại từ bản tóm tắt đến hội tụ dựa trên độ bao phủ.",
+    "title": "Chiến dịch",
+    "subtitle": "Chạy một chiến dịch có hướng dẫn, từ bản tóm tắt đầu tiên đến báo cáo hoàn chỉnh.",
     "newCampaign": "Chiến dịch mới",
     "newCampaignTitle": "Bắt đầu chiến dịch mới",
     "newCampaignHint": "Đặt tên chiến dịch và trò chuyện với Supervisor về mục tiêu, phạm vi và ràng buộc. Chưa có gì chạy cho tới khi bạn xác nhận bản tóm tắt và kế hoạch.",
@@ -4360,7 +4360,7 @@
     "skillsHideContent": "Ẩn nội dung",
     "skillsPromptVersion": "Phiên bản lược đồ prompt",
     "evidenceTitle": "Bằng chứng mục tiêu được ủy quyền",
-    "evidenceHint": "Giá trị bằng chứng mục tiêu (SecretClassTargetEvidence) chỉ được hiện trong chế độ xem bằng chứng đã xác thực sau thao tác rõ ràng. Bí mật vận hành (SecretClassOperator) không bao giờ được hiển thị. Seed lab (SecretClassLabSeed) vẫn bị che trừ khi được nâng cấp thành bằng chứng mục tiêu.",
+    "evidenceHint": "Bằng chứng thu được chỉ hiện trong chế độ xem đã xác thực, sau một thao tác rõ ràng. Bí mật vận hành không bao giờ được hiển thị. Seed lab vẫn bị che trừ khi được nâng thành bằng chứng.",
     "evidenceReveal": "Hiện bằng chứng mục tiêu",
     "evidenceMaskedNote": "Bằng chứng mục tiêu được che trong danh sách và không bao giờ lưu vào localStorage.",
     "chatTitle": "Trò chuyện với Supervisor",
