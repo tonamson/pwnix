@@ -103,6 +103,7 @@ func TestEvaluateV2StepUpClassesAndRiskFallbacks(t *testing.T) {
 		"c2_listener", "credential_dump", "persistence", "destructive",
 		"cloud_write", "l2_poisoning", "pivot_tunnel",
 		"exfiltration", "defense_impairment", "impact", "initial_access",
+		"identity_cloud", "kubernetes_access", "endpoint_access", "mobile_dynamic",
 	}, domain.DefaultStepUpClasses())
 	for _, class := range domain.DefaultStepUpClasses() {
 		d := policy.EvaluateV2(policy.ActionContext{
