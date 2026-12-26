@@ -37,7 +37,7 @@ non-attack code to build.
 | Reports / PoC / export | `internal/report`, `internal/evidence` (incl. `PurposeUIReveal` evidence access) |
 | Production hardening & ops | `internal/ops` (readiness, drill, preflight, rekey, sbom, slo, capacity, integrity…), `cmd/pwnixops` (config-check, preflight, backup-drill, dr-drill, rekey, slo-check, …) |
 | Recon readiness (M8) | `internal/recon`, race/CI scripts |
-| Web UI | `web/app` (41+ pages), `web/lib/*.mjs`, `web/tests/*.test.mjs` |
+| Web UI | `web/app` (41+ pages), `web/lib/*.mjs`, `web/tests/*.test.mjs` — **note:** an end-user UI simplification/clean-up pass (per `2026-12-19-pwnix-ui-ux-overhaul.md`) is **in progress in a separate thread** and not yet complete; the pages and backend contracts exist, the visual/UX simplification is ongoing |
 
 ### Delivered this session (defensive, merged to `main`)
 

@@ -1,5 +1,7 @@
 # Pwnix M9 — ATT&CK Coverage Expansion Implementation Plan
 
+> **Status (2026-12-26, `main`):** Task 10 (Sigma ingest) and the **defensive subset of Task 11** (Sigma matcher, telemetry parser, coverage report + Navigator) are DONE and merged. **Remaining for the separate implementer:** Tasks 2–9 (collection/exfil/defense-impairment/impact/initial-access/APT playbooks) and the Task 11 live runner/collector/`detectiontools` — all offensive execution. See `2026-12-25-handoff-remaining-attack-egress.md`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Extend the delivered harness with the remaining ATT&CK coverage that M6/M7/U1–U8/M8 do not exercise, running every target-facing action directly against the operator-assigned target (partner-provided sandbox, honeypot or server): controlled collection through authorized sessions (file collection, bounded staging/archive, screenshot evidence when pinnable), exfiltration simulation to harness-controlled or assigned-target destinations only with synthetic canaries and bounded size/time, defense impairment on the assigned target with step-up approval and cleanup attestation, impact simulation (non-destructive by default, two-key owner-confirmed destructive mode with verified preconditions and guaranteed restore), an Initial Access pack against operator-provided target services (phishing through assigned mail/landing endpoints with inert markers, remote-service credential testing, vault-backed valid accounts, assigned package-registry supply-chain simulation), APT campaign playbooks deepening existing planned tools, and purple-team detection validation (Sigma rules in the existing KB, telemetry collection, bounded matching, coverage report and U4 ATT&CK Navigator layer).
@@ -622,6 +624,8 @@ func ValidateDemoUser(t domain.AssignedTarget, demoUserRef string) (domain.Assig
 
 ### Task 10: Sigma rule ingestion into the existing U2 KB (offline pack, provenance/license/trust/FTS)
 
+> **DONE — merged to `main` (PR #7).** Defensive. `internal/detection/sigma.go` + `ingest.go` + `cmd/pwnixsigmafetch` + `scripts/fetch-sigma-rules.sh` + config fields are on `main`.
+
 **Files:**
 - Create: `internal/detection/sigma.go`, `internal/detection/sigma_test.go`, `internal/detection/ingest.go`, `internal/detection/ingest_test.go`, `internal/detection/testdata/sigma/*.yml`, `cmd/pwnixsigmafetch/main.go`, `cmd/pwnixsigmafetch/main_test.go`, `scripts/fetch-sigma-rules.sh`
 - Modify: `internal/config/config.go` (+ test) for `PWNIX_SIGMA_PACKS_DIR`/`PWNIX_SIGMA_ARCHIVE_URL`/`PWNIX_SIGMA_ARCHIVE_SHA256`
@@ -650,14 +654,18 @@ func IngestSigmaDir(ctx context.Context, ing Ingester, dir string, meta PackMeta
 - `scripts/fetch-sigma-rules.sh`: `docker compose run --rm gotool go run ./cmd/pwnixsigmafetch --ingest`; prints skip when `PWNIX_SIGMA_PACK_LIVE=1` is unset; pinned commit + archive SHA-256 constants are filled at execution after verification (never guessed; a placeholder is a failing test until resolved).
 - Tests: fixture YAML parse/malformed/oversize/control chars; technique tag mapping; unsupported rule reasons; pack envelope round-trips through the U2 strict decoder; multi-tag rule emits one entry per technique; unknown technique skipped; >200 rules chunk into numbered packs; manifest carries path/SHA-256; end-to-end fixture with a real store + `OfflinePackStore` + `IngestSigmaDir` then U2 `SearchDetectionRules` returns the rule; `cmd/pwnixsigmafetch --ingest` fixture; compile-time assertion `var _ func(context.Context, Ingester, string, PackMeta, map[string]bool) (IngestResult, error) = IngestSigmaDir` plus `IngestResult` field checks (`Manifest`, `Created`, `Updated`, `Skipped`, `ManifestPath`) and no `Result` declaration in Task 10 files (so Task 11's coverage `Result` compiles separately in the same package); untrusted cannot overwrite verified; no secret; no network; pinned fetch verification with a fixture archive.
 
-- [ ] **Step 1: Write failing tests** (`sigma_test.go`, `ingest_test.go`, `cmd/pwnixsigmafetch/main_test.go`). Exact command: `docker compose run --rm gotool go test ./internal/detection ./cmd/pwnixsigmafetch -run 'TestSigmaParse|TestSigmaAttackMapping|TestSigmaUnsupported|TestSigmaIngest|TestSigmaFetch' -count=1`.
-- [ ] **Step 2: Implement** parser/converter/ingest/fetch command/script using U2 pack interfaces; resolve the pinned commit/archive checksum at execution and record them exactly.
-- [ ] **Step 3: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/detection ./cmd/pwnixsigmafetch -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`; `docker compose run --rm gotool bash -n scripts/fetch-sigma-rules.sh`.
-- [ ] **Step 4: Commit** `git add internal/detection/sigma.go internal/detection/sigma_test.go internal/detection/ingest.go internal/detection/ingest_test.go internal/detection/testdata/sigma cmd/pwnixsigmafetch scripts/fetch-sigma-rules.sh internal/config/config.go internal/config/config_test.go && git commit -m "feat(m9): ingest pinned sigma rules into the existing knowledge base"`.
+- [x] **Step 1: Write failing tests** (`sigma_test.go`, `ingest_test.go`, `cmd/pwnixsigmafetch/main_test.go`). Exact command: `docker compose run --rm gotool go test ./internal/detection ./cmd/pwnixsigmafetch -run 'TestSigmaParse|TestSigmaAttackMapping|TestSigmaUnsupported|TestSigmaIngest|TestSigmaFetch' -count=1`.
+- [x] **Step 2: Implement** parser/converter/ingest/fetch command/script using U2 pack interfaces; resolve the pinned commit/archive checksum at execution and record them exactly.
+- [x] **Step 3: Docker verification:** `docker compose run --rm gotool sh -c 'go test ./internal/detection ./cmd/pwnixsigmafetch -count=1 && go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'`; `docker compose run --rm gotool bash -n scripts/fetch-sigma-rules.sh`.
+- [x] **Step 4: Commit** `git add internal/detection/sigma.go internal/detection/sigma_test.go internal/detection/ingest.go internal/detection/ingest_test.go internal/detection/testdata/sigma cmd/pwnixsigmafetch scripts/fetch-sigma-rules.sh internal/config/config.go internal/config/config_test.go && git commit -m "feat(m9): ingest pinned sigma rules into the existing knowledge base"`.
 
 ---
 
 ### Task 11: Detection validation runner — file-based telemetry, bounded Sigma matcher, coverage report and U4 Navigator reuse
+
+> **PARTIAL — defensive subset DONE, merged to `main` (PRs #11, #12).** On `main`: `internal/detection/matcher.go` (bounded Sigma matcher, fuzz-hardened), `telemetry.go` (bounded JSONL parser + secret redaction — the pure parse/normalize/redact part, **not** the live `Collector`), `coverage.go` (`BuildCoverageReport`/`ComputeMetrics`/`BuildCoverageNavigator`), plus `docs/guides/detection-coverage.md`.
+>
+> **REMAINING for hand-off (out of this session's scope):** the live `Collector` (WinRM/OAST/service-log pulls), the atomic `Runner` (executes techniques against the assigned target), the `coverage_validate` internal tool + `internal/detectiontools` and its engine registration. These depend on the offensive telemetry producers.
 
 **Files:**
 - Create: `internal/detection/telemetry.go`, `internal/detection/telemetry_test.go`, `internal/detection/matcher.go`, `internal/detection/matcher_test.go`, `internal/detection/coverage.go`, `internal/detection/coverage_test.go`, `internal/detection/runner.go`, `internal/detection/runner_test.go`, `internal/detectiontools/specs.go`, `internal/detectiontools/executor.go`, `internal/detectiontools/specs_test.go`, `internal/detectiontools/executor_test.go`, fixtures `internal/detection/testdata/telemetry/*.jsonl`, `internal/detection/testdata/coverage/*.json`
