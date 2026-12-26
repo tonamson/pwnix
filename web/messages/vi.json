@@ -2328,7 +2328,7 @@
     "searchLabel": "Mã CVE hoặc từ khoá",
     "advancedFiltersSummary": "Bộ lọc nâng cao",
     "advancedFiltersHint": "Lọc chính xác theo mức độ, ngưỡng CVSS/EPSS, ngày và cách sắp xếp. Thường không cần chỉnh.",
-    "emptySimpleDescription": "Thư viện tự động điền khi trình CVE curator thu thập CVE mới. Mở curator và bấm Update now để bắt đầu một lượt thu thập.",
+    "emptySimpleDescription": "Thư viện tự động điền khi trình CVE curator thu thập CVE mới. Mở curator và bấm Cập nhật ngay để bắt đầu một lượt thu thập.",
     "emptySetupAction": "Mở CVE curator",
     "emptyFilteredTitle": "Không có CVE khớp bộ lọc",
     "emptyFilteredDescription": "Xoá bộ lọc hoặc tìm mã CVE, từ khoá khác.",
