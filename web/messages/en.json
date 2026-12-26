@@ -2984,7 +2984,9 @@
     "runStatusRunning": "Running",
     "runStatusCompleted": "Completed",
     "runStatusFailed": "Failed",
-    "runStatusStopped": "Stopped"
+    "runStatusStopped": "Stopped",
+    "noEngagementsHint": "A playbook runs inside a project. Create a project first, then come back here to start it.",
+    "noEngagementsAction": "Open projects"
   },
   "AttackTimeline": {
     "title": "ATT&CK / Playbooks",

@@ -2984,7 +2984,9 @@
     "runStatusRunning": "Đang chạy",
     "runStatusCompleted": "Hoàn tất",
     "runStatusFailed": "Thất bại",
-    "runStatusStopped": "Đã dừng"
+    "runStatusStopped": "Đã dừng",
+    "noEngagementsHint": "Playbook chạy bên trong một dự án. Hãy tạo một dự án trước, rồi quay lại đây để bắt đầu.",
+    "noEngagementsAction": "Mở dự án"
   },
   "AttackTimeline": {
     "title": "ATT&CK / Kịch bản",

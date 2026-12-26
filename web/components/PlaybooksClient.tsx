@@ -3,6 +3,7 @@
 import {useEffect, useId, useMemo, useState, type FormEvent} from 'react';
 import {useTranslations} from 'next-intl';
 import {Link} from '@/i18n/navigation';
+import {useUiMode} from '@/components/use-ui-mode';
 import {
   Badge,
   Button,
@@ -171,6 +172,7 @@ function ParameterField({
 
 export default function PlaybooksClient() {
   const t = useTranslations('Playbooks');
+  const [mode] = useUiMode();
   const {token, ready} = useToken();
   const {toast} = useToast();
   const prefix = useId();
@@ -518,6 +520,7 @@ export default function PlaybooksClient() {
                     {detail.license_note ? (
                       <p className="text-xs text-muted">{detail.license_note}</p>
                     ) : null}
+                    {mode === 'advanced' ? (
                     <details className="rounded-card border border-border bg-surface-2/40 px-3 py-2">
                       <summary className="cursor-pointer text-sm font-medium text-text">
                         {t('advanced')}
@@ -562,6 +565,7 @@ export default function PlaybooksClient() {
                         ) : null}
                       </div>
                     </details>
+                    ) : null}
                   </CardContent>
                 </Card>
 
@@ -590,7 +594,15 @@ export default function PlaybooksClient() {
                             ))}
                           </Select>
                         ) : (
-                          <p className="text-sm text-muted">{t('noEngagements')}</p>
+                          <div className="space-y-2 rounded-card border border-border bg-surface-2/40 px-3 py-3">
+                            <p className="text-sm text-muted">{t('noEngagementsHint')}</p>
+                            <Link
+                              href="/engagements"
+                              className="inline-flex h-8 items-center justify-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              {t('noEngagementsAction')}
+                            </Link>
+                          </div>
                         )}
                       </div>
 
