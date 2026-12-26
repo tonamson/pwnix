@@ -783,3 +783,84 @@ func (s *Store) PurgePartnerFlag(ctx context.Context, id string, at time.Time) e
 		formatTime(at.UTC()), id)
 	return mapConstraintErr(err)
 }
+
+func (s *Store) CreatePartnerSourceTransfer(ctx context.Context, t domain.SourceTransfer) error {
+	if t.ID == "" || t.EngagementID == "" || t.OperationID == "" || t.SessionID == "" {
+		return errors.New("store: source transfer requires id, engagement_id, operation_id and session_id")
+	}
+	if t.Status == "" {
+		t.Status = "pending"
+	}
+	t.RootPath = s.SanitizeText(t.RootPath)
+	if t.ChunkPlanJSON == "" {
+		t.ChunkPlanJSON = "[]"
+	}
+	if t.HandoffMetadataJSON == "" {
+		t.HandoffMetadataJSON = "{}"
+	}
+	now := s.nowUTC()
+	if t.UpdatedAt.IsZero() {
+		t.UpdatedAt = now
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO partner_source_transfers (`+sourceTransferCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.ID, t.EngagementID, t.OperationID, t.SessionID, t.RootPath, t.ManifestSHA256,
+		t.TotalBytes, t.TransferredBytes, t.NextOffset, t.ChunkChainHash, s.SanitizeText(t.ChunkPlanJSON),
+		t.Status, t.Attempts, t.ArchiveEvidenceRef, t.ManifestEvidenceRef, t.ArchiveArtifactID,
+		t.SourceAssetID, s.SanitizeText(t.License), s.SanitizeText(t.AuthorizationNote), t.HandoffStatus,
+		t.HandoffIndexedFiles, t.HandoffSkippedFiles, t.HandoffScannerFindings, s.SanitizeText(t.HandoffError),
+		s.SanitizeText(t.HandoffMetadataJSON), formatTime(t.UpdatedAt))
+	return mapConstraintErr(err)
+}
+
+func scanSourceTransfer(sc interface{ Scan(...any) error }) (domain.SourceTransfer, error) {
+	var t domain.SourceTransfer
+	var updatedAt string
+	err := sc.Scan(&t.ID, &t.EngagementID, &t.OperationID, &t.SessionID, &t.RootPath, &t.ManifestSHA256,
+		&t.TotalBytes, &t.TransferredBytes, &t.NextOffset, &t.ChunkChainHash, &t.ChunkPlanJSON, &t.Status,
+		&t.Attempts, &t.ArchiveEvidenceRef, &t.ManifestEvidenceRef, &t.ArchiveArtifactID, &t.SourceAssetID,
+		&t.License, &t.AuthorizationNote, &t.HandoffStatus, &t.HandoffIndexedFiles, &t.HandoffSkippedFiles,
+		&t.HandoffScannerFindings, &t.HandoffError, &t.HandoffMetadataJSON, &updatedAt)
+	if err != nil {
+		return t, err
+	}
+	t.UpdatedAt = parseTime(updatedAt)
+	return t, nil
+}
+
+func (s *Store) GetPartnerSourceTransfer(ctx context.Context, id string) (*domain.SourceTransfer, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+sourceTransferCols+` FROM partner_source_transfers WHERE id=?`, id)
+	t, err := scanSourceTransfer(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (s *Store) UpdatePartnerSourceTransfer(ctx context.Context, t domain.SourceTransfer) error {
+	if t.ID == "" {
+		return errors.New("store: source transfer id is required")
+	}
+	if t.UpdatedAt.IsZero() {
+		t.UpdatedAt = s.nowUTC()
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE partner_source_transfers SET manifest_sha256=?, total_bytes=?,
+		transferred_bytes=?, next_offset=?, chunk_chain_hash=?, chunk_plan_json=?, status=?, attempts=?,
+		archive_evidence_ref=?, manifest_evidence_ref=?, archive_artifact_id=?, source_asset_id=?,
+		license=?, authorization_note=?, handoff_status=?, handoff_indexed_files=?, handoff_skipped_files=?,
+		handoff_scanner_findings=?, handoff_error=?, handoff_metadata_json=?, updated_at=? WHERE id=?`,
+		t.ManifestSHA256, t.TotalBytes, t.TransferredBytes, t.NextOffset, t.ChunkChainHash,
+		s.SanitizeText(t.ChunkPlanJSON), t.Status, t.Attempts, t.ArchiveEvidenceRef, t.ManifestEvidenceRef,
+		t.ArchiveArtifactID, t.SourceAssetID, s.SanitizeText(t.License), s.SanitizeText(t.AuthorizationNote),
+		t.HandoffStatus, t.HandoffIndexedFiles, t.HandoffSkippedFiles, t.HandoffScannerFindings,
+		s.SanitizeText(t.HandoffError), s.SanitizeText(t.HandoffMetadataJSON), formatTime(t.UpdatedAt), t.ID)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
