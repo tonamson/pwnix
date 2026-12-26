@@ -16,7 +16,7 @@ import (
 // arguments, raw evidence or secrets), and never lists operator-only actions.
 const (
 	RoleToolGuidanceSchemaVersion = "role_tool_guidance_v1"
-	MaxRoleToolGuidanceBytes      = 10240
+	MaxRoleToolGuidanceBytes      = 16384
 	MaxPlannerToolGuidanceBytes   = 6144
 )
 

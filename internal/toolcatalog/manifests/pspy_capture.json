@@ -1,0 +1,63 @@
+{
+  "pack": "endpoint",
+  "class": "endpoint",
+  "risk": "high",
+  "requires_approval": true,
+  "approval_class": "endpoint_access",
+  "allowed_roles": [
+    "analyst",
+    "exploit",
+    "verifier"
+  ],
+  "timeout_max_s": 120,
+  "max_output_bytes": 1048576,
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "uses_credentials": true,
+  "lab_profile": "",
+  "lab_only": false,
+  "network_mode": "gateway",
+  "gateway_protocols": [
+    "tcp"
+  ],
+  "license": "Mixed",
+  "license_note": "in-repo wrapper MIT; OpenSSH BSD; linpeas MIT; pspy GPL-3.0; lsof BSD-style; findutils GPL-3.0; libcap BSD-3-Clause",
+  "version": "1",
+  "image": "pwnix-tools-endpoint:local",
+  "binary": "/opt/rt-endpoint/run_endpoint.sh",
+  "argv_prefix": [
+    "/opt/rt-endpoint/run_endpoint.sh"
+  ],
+  "output_parser": "endpoint-text",
+  "name": "pspy_capture",
+  "description": "Run bounded pspy process capture on the assigned endpoint with fixed upload/cleanup and attestation.",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "credential_ref"
+    ],
+    "properties": {
+      "credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "duration_s": {
+        "type": "integer",
+        "minimum": 5,
+        "maximum": 30,
+        "default": 10
+      }
+    }
+  },
+  "action_classes": {
+    "_default": "endpoint_access"
+  },
+  "attack_technique_ids": [
+    "T1057"
+  ]
+}

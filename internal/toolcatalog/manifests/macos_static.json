@@ -1,0 +1,76 @@
+{
+  "pack": "endpoint",
+  "class": "endpoint",
+  "risk": "medium",
+  "requires_approval": true,
+  "approval_class": "mobile_static",
+  "allowed_roles": [
+    "analyst",
+    "verifier"
+  ],
+  "timeout_max_s": 120,
+  "max_output_bytes": 4194304,
+  "sandbox_limits": {
+    "memory_bytes": 1073741824,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "uses_credentials": false,
+  "lab_profile": "",
+  "lab_only": false,
+  "network_mode": "offline",
+  "gateway_protocols": [],
+  "license": "Apache-2.0",
+  "license_note": "LLVM llvm-objdump Apache-2.0 with LLVM Exception; libplist LGPL-2.1-or-later; OpenSSL Apache-2.0; binutils GPL-3.0; in-repo wrapper MIT",
+  "version": "1",
+  "image": "pwnix-android-tools:local",
+  "binary": "/opt/rt-mobile/bin/macos_static",
+  "argv_prefix": [
+    "/opt/rt-mobile/bin/macos_static"
+  ],
+  "output_parser": "endpoint-text",
+  "name": "macos_static",
+  "description": "Statically inspect an operator-provided macOS artifact (Mach-O/plist/pkg) with fixed offline wrapper actions; never executes on the operator host.",
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "input_artifact_id",
+      "action"
+    ],
+    "properties": {
+      "input_artifact_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "macho_info",
+          "plist",
+          "codesign_metadata",
+          "strings"
+        ]
+      },
+      "max_bytes": {
+        "type": "integer",
+        "minimum": 1024,
+        "maximum": 4194304
+      }
+    }
+  },
+  "action_classes": {
+    "macho_info": "mobile_static",
+    "plist": "mobile_static",
+    "codesign_metadata": "mobile_static",
+    "strings": "mobile_static"
+  },
+  "attack_technique_ids": [
+    "T1553.001",
+    "T1553.002",
+    "T1543.001",
+    "T1547.015",
+    "T1059.002"
+  ]
+}

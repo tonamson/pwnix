@@ -115,7 +115,7 @@ func manifestAllowsCredentiallessArgs(manifest Manifest, args map[string]any) bo
 
 func argvUsesStagedCredentialFile(argv []string) bool {
 	for _, arg := range argv {
-		if arg == "/work/.rt/cred.json" || arg == "/work/.rt/cert.pfx" || arg == "/run/rt-cred/cred" || arg == "/work/creds/kubeconfig" {
+		if arg == "/work/.rt/cred.json" || arg == "/work/.rt/cert.pfx" || arg == "/run/rt-cred/cred" || arg == "/work/creds/kubeconfig" || arg == "/work/creds/id_ed25519" {
 			return true
 		}
 	}
