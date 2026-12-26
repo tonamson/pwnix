@@ -5741,6 +5741,23 @@
     "validateHint": "Chạy coverage_validate từ run hoặc API để tạo báo cáo.",
     "openReport": "Mở báo cáo",
     "downloadNavigator": "Tải lớp Navigator",
-    "unknown": "Không rõ"
+    "unknown": "Không rõ",
+    "platformCoverage": "Độ phủ nền tảng",
+    "matrix": "Ma trận",
+    "enterprise": "Enterprise",
+    "mobile": "Mobile",
+    "total": "Tổng",
+    "executable": "Thực thi được",
+    "mapped": "Đã map",
+    "skipped": "Bỏ qua",
+    "excluded": "Loại trừ",
+    "unmapped": "Chưa map",
+    "execPct": "% thực thi",
+    "mappedPct": "% đã map",
+    "skippedPct": "% bỏ qua",
+    "sourceFilter": "Lọc nguồn",
+    "allSources": "Tất cả nguồn",
+    "emptyPlatform": "Chưa có dữ liệu độ phủ nền tảng.",
+    "snapshotMissing": "Chưa có snapshot ATT&CK."
   }
 }

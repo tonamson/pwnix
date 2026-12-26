@@ -522,6 +522,8 @@ export type ApiPaths = {
   attackCoverageReport: (id: string) => string;
   attackCoverageNavigator: (id: string) => string;
   attackCoverageValidate: () => string;
+  attackCoveragePlatform: (params?: {matrix?: string}) => string;
+  attackCoveragePlatformNavigator: (params?: {matrix?: string}) => string;
   collectionArtifacts: (params?: {run_id?: string}) => string;
   exfilStaged: (params?: {run_id?: string}) => string;
 };

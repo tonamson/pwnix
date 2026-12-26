@@ -5741,6 +5741,23 @@
     "validateHint": "Run coverage_validate from a run or the API to generate a report.",
     "openReport": "Open report",
     "downloadNavigator": "Download Navigator layer",
-    "unknown": "Unknown"
+    "unknown": "Unknown",
+    "platformCoverage": "Platform coverage",
+    "matrix": "Matrix",
+    "enterprise": "Enterprise",
+    "mobile": "Mobile",
+    "total": "Total",
+    "executable": "Executable",
+    "mapped": "Mapped",
+    "skipped": "Skipped",
+    "excluded": "Excluded",
+    "unmapped": "Unmapped",
+    "execPct": "Exec %",
+    "mappedPct": "Mapped %",
+    "skippedPct": "Skipped %",
+    "sourceFilter": "Source filter",
+    "allSources": "All sources",
+    "emptyPlatform": "No platform coverage data.",
+    "snapshotMissing": "ATT&CK snapshot is not available yet."
   }
 }

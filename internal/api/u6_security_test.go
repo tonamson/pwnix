@@ -500,6 +500,8 @@ GET /api/v1/research/findings/{id}/cve-candidate
 POST /api/v1/research/findings/{id}/cve-candidate
 GET /api/v1/tools
 GET /api/v1/attack-coverage/techniques
+GET /api/v1/attack-coverage/platform
+GET /api/v1/attack-coverage/platform/navigator
 GET /api/v1/attack-coverage/reports
 GET /api/v1/attack-coverage/reports/{id}
 GET /api/v1/attack-coverage/reports/{id}/navigator

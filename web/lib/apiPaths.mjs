@@ -603,6 +603,10 @@ export const apiPaths = {
   attackCoverageNavigator: (id) =>
     `/api/v1/attack-coverage/reports/${encodeId(id)}/navigator`,
   attackCoverageValidate: () => '/api/v1/attack-coverage/validate',
+  attackCoveragePlatform: (params = {}) =>
+    `/api/v1/attack-coverage/platform${queryString({matrix: params.matrix})}`,
+  attackCoveragePlatformNavigator: (params = {}) =>
+    `/api/v1/attack-coverage/platform/navigator${queryString({matrix: params.matrix})}`,
   collectionArtifacts: (params = {}) =>
     `/api/v1/collection/artifacts${queryString({run_id: params.run_id})}`,
   exfilStaged: (params = {}) =>

@@ -35,29 +35,35 @@ func CoverageStatusOf(s TechniqueStatus) CoverageStatus {
 }
 
 type CoverageRef struct {
-	TechniqueID string
-	SourceKind  string
-	SourceName  string
-	Executable  bool
-	Verified    bool
+	TechniqueID string `json:"technique_id"`
+	SourceKind  string `json:"source_kind"`
+	SourceName  string `json:"source_name"`
+	Executable  bool   `json:"executable"`
+	Verified    bool   `json:"verified"`
 }
 
 type TechniqueCoverage struct {
-	TechniqueID string
-	Name        string
-	TacticID    string
-	TacticName  string
-	Platform    Platform
-	Status      CoverageStatus
-	Refs        []CoverageRef
+	TechniqueID string         `json:"technique_id"`
+	Name        string         `json:"name"`
+	TacticID    string         `json:"tactic_id"`
+	TacticName  string         `json:"tactic_name"`
+	Platform    Platform       `json:"platform"`
+	Status      CoverageStatus `json:"status"`
+	Refs        []CoverageRef  `json:"refs"`
 }
 
 type TacticCoverage struct {
-	TacticID                                        string
-	TacticName                                      string
-	TotalTechniques                                 int
-	Executable, Mapped, Skipped, Excluded, Unmapped int
-	ExecutablePct, MappedPct, SkippedPct            float64
+	TacticID        string  `json:"tactic_id"`
+	TacticName      string  `json:"tactic_name"`
+	TotalTechniques int     `json:"total_techniques"`
+	Executable      int     `json:"executable"`
+	Mapped          int     `json:"mapped"`
+	Skipped         int     `json:"skipped"`
+	Excluded        int     `json:"excluded"`
+	Unmapped        int     `json:"unmapped"`
+	ExecutablePct   float64 `json:"executable_pct"`
+	MappedPct       float64 `json:"mapped_pct"`
+	SkippedPct      float64 `json:"skipped_pct"`
 }
 
 type TacticSnapshot struct {
@@ -87,13 +93,13 @@ type CoverageInput struct {
 }
 
 type CoverageReport struct {
-	Matrix        Platform
-	AttackVersion string
-	GeneratedAt   time.Time
-	Tactics       []TacticCoverage
-	Techniques    []TechniqueCoverage
-	Sources       []string
-	Skips         []PlatformSkip
+	Matrix        Platform            `json:"matrix"`
+	AttackVersion string              `json:"attack_version"`
+	GeneratedAt   time.Time           `json:"generated_at"`
+	Tactics       []TacticCoverage    `json:"tactics"`
+	Techniques    []TechniqueCoverage `json:"techniques"`
+	Sources       []string            `json:"sources"`
+	Skips         []PlatformSkip      `json:"skips"`
 }
 
 var (

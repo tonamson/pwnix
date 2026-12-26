@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"os"
 	"strings"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
@@ -13,6 +16,7 @@ import (
 	"pwnix/internal/detection"
 	"pwnix/internal/engine"
 	"pwnix/internal/store"
+	"pwnix/internal/toolcatalog"
 )
 
 // CoverageValidateEnqueuer enqueues coverage_validate jobs on the shared
@@ -212,4 +216,89 @@ func (s *Server) listExfilStagedMetadata(w http.ResponseWriter, r *http.Request)
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": out})
+}
+
+func (s *Server) platformCoverageSnapshot() (attcoverage.AttackSnapshot, error) {
+	for _, p := range []string{
+		"internal/attcoverage/testdata/attack_v20.json",
+		"../../internal/attcoverage/testdata/attack_v20.json",
+		"../../../internal/attcoverage/testdata/attack_v20.json",
+	} {
+		if _, err := os.Stat(p); err == nil {
+			return attcoverage.LoadAttackSnapshot(p)
+		}
+	}
+	return attcoverage.AttackSnapshot{}, fmt.Errorf("%w: attack_v20.json not generated", attcoverage.ErrAttackSnapshotMissing)
+}
+
+func (s *Server) platformCoverageReport(matrix string) (attcoverage.CoverageReport, error) {
+	var plat attcoverage.Platform
+	switch strings.TrimSpace(matrix) {
+	case attcoverage.EnterpriseMatrix:
+		plat = attcoverage.PlatformEnterprise
+	case attcoverage.MobileMatrix:
+		plat = attcoverage.PlatformMobile
+	default:
+		return attcoverage.CoverageReport{}, errBadCoverageMatrix
+	}
+	snap, err := s.platformCoverageSnapshot()
+	if err != nil {
+		return attcoverage.CoverageReport{}, err
+	}
+	manifests, _ := toolcatalog.Load()
+	refs := []attcoverage.CoverageRef{}
+	for _, m := range manifests {
+		for _, id := range m.AttackTechniqueIDs {
+			refs = append(refs, attcoverage.CoverageRef{
+				TechniqueID: id, SourceKind: "manifest", SourceName: m.Name,
+				Executable: m.RequiresApproval, Verified: true,
+			})
+		}
+	}
+	return attcoverage.BuildCoverage(attcoverage.CoverageInput{
+		Matrix: plat, AttackVersion: snap.Version, GeneratedAt: time.Unix(0, 0).UTC(),
+		Techniques: attcoverage.PlatformTechniques(), Refs: refs,
+		Skips: attcoverage.AllDocumentedSkips(), Snapshot: snap,
+	})
+}
+
+var errBadCoverageMatrix = errors.New("matrix must be enterprise|mobile")
+
+func writePlatformCoverageError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, errBadCoverageMatrix):
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+	case errors.Is(err, attcoverage.ErrAttackSnapshotMissing):
+		writeError(w, http.StatusServiceUnavailable, "attack_snapshot_missing", err.Error())
+	case errors.Is(err, attcoverage.ErrUnknownTechnique):
+		writeError(w, http.StatusUnprocessableEntity, "unknown_technique", err.Error())
+	default:
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+	}
+}
+
+func (s *Server) getPlatformCoverageReport(w http.ResponseWriter, r *http.Request) {
+	rep, err := s.platformCoverageReport(r.URL.Query().Get("matrix"))
+	if err != nil {
+		writePlatformCoverageError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) getPlatformCoverageNavigator(w http.ResponseWriter, r *http.Request) {
+	rep, err := s.platformCoverageReport(r.URL.Query().Get("matrix"))
+	if err != nil {
+		writePlatformCoverageError(w, err)
+		return
+	}
+	layer, err := rep.NavigatorLayer()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", `attachment; filename="attack-navigator-layer.json"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(layer)
 }

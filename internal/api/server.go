@@ -670,6 +670,8 @@ func New(deps Deps) *Server {
 		pr.Get("/api/v1/tools", s.listTools)
 		pr.Get("/api/v1/attack-coverage/techniques", s.listAttackCoverageTechniques)
 		pr.Get("/api/v1/attack-coverage/reports", s.listCoverageReports)
+		pr.Get("/api/v1/attack-coverage/platform", s.getPlatformCoverageReport)
+		pr.Get("/api/v1/attack-coverage/platform/navigator", s.getPlatformCoverageNavigator)
 		pr.Get("/api/v1/attack-coverage/reports/{id}", s.getCoverageReport)
 		pr.Get("/api/v1/attack-coverage/reports/{id}/navigator", s.getCoverageNavigator)
 		pr.Post("/api/v1/attack-coverage/validate", s.postCoverageValidate)

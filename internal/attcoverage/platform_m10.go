@@ -43,12 +43,12 @@ type PlatformTechnique struct {
 }
 
 type PlatformSkip struct {
-	Name        string
-	Kind        string
-	Reason      string
-	PlanOrigin  string
-	Platform    Platform
-	TechniqueID string
+	Name        string   `json:"name"`
+	Kind        string   `json:"kind"`
+	Reason      string   `json:"reason"`
+	PlanOrigin  string   `json:"plan_origin"`
+	Platform    Platform `json:"platform"`
+	TechniqueID string   `json:"technique_id"`
 }
 
 var enterpriseTactics = []MatrixTactic{
