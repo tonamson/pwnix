@@ -656,26 +656,37 @@ export default function ApprovalsClient({
               </p>
             ) : null}
 
-            <section className="space-y-2">
-              <div className="text-xs font-medium uppercase tracking-wide text-muted">
-                {t('proposedAction')}
-              </div>
-              {proposalView?.valid && proposalView.tool ? (
-                <p className="break-words text-sm text-text">
-                  {t('toolLabel')}:{' '}
-                  <code className="break-all font-mono text-text">{proposalView.tool}</code>
-                </p>
-              ) : null}
-              {isGateway ? (
-                <p
-                  role="note"
-                  data-testid="approval-gateway-warning"
-                  className="rounded-card border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
-                >
-                  {t('gatewayWarning')}
-                </p>
-              ) : null}
-            </section>
+            {proposalView &&
+            (!proposalView.valid || proposalView.tool || isGateway) ? (
+              <section className="space-y-2">
+                <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                  {t('proposedAction')}
+                </div>
+                {proposalView.valid ? (
+                  <>
+                    {proposalView.tool ? (
+                      <p className="break-words text-sm text-text">
+                        {t('toolLabel')}:{' '}
+                        <code className="break-all font-mono text-text">{proposalView.tool}</code>
+                      </p>
+                    ) : null}
+                    {isGateway ? (
+                      <p
+                        role="note"
+                        data-testid="approval-gateway-warning"
+                        className="rounded-card border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
+                      >
+                        {t('gatewayWarning')}
+                      </p>
+                    ) : null}
+                  </>
+                ) : (
+                  <p className="text-xs text-muted">
+                    {proposalView.rawText ? t('proposedActionMalformed') : t('proposedActionEmpty')}
+                  </p>
+                )}
+              </section>
+            ) : null}
 
             {selected.status === 'pending' ? (
               <div className="space-y-3 rounded-card border border-border bg-surface-2/40 p-3">
@@ -739,179 +750,174 @@ export default function ApprovalsClient({
               </summary>
               <div className="space-y-4 px-3 pb-3">
                 <dl className="grid gap-x-4 gap-y-2 text-xs">
-              <div className="min-w-0">
-                <dt className="font-medium uppercase tracking-wide text-muted">{t('approvalId')}</dt>
-                <dd
-                  data-testid="approval-detail-id"
-                  className="mt-0.5 break-all font-mono text-text"
-                >
-                  {selected.approval_id || selected.id || '—'}
-                </dd>
-              </div>
-              <div className="min-w-0">
-                <dt className="font-medium uppercase tracking-wide text-muted">{t('approvalKind')}</dt>
-                <dd
-                  data-testid="approval-detail-kind"
-                  className="mt-0.5 break-words text-text"
-                >
-                  {approvalKindText(selected.approval_kind || 'tool_invocation')}
-                </dd>
-              </div>
-              <div className="min-w-0">
-                <dt className="font-medium uppercase tracking-wide text-muted">
-                  {t('requiredClasses')}
-                </dt>
-                <dd
-                  data-testid="approval-detail-required-classes"
-                  className="mt-0.5 break-words text-text"
-                >
-                  {(selected.required_classes ?? []).length > 0
-                    ? (selected.required_classes ?? []).join(', ')
-                    : '—'}
-                </dd>
-              </div>
-              <div className="min-w-0">
-                <dt className="font-medium uppercase tracking-wide text-muted">{t('run')}</dt>
-                <dd className="mt-0.5 break-all font-mono text-text">
-                  {selected.run_id ? (
-                    <Link
-                      href={{pathname: '/runs', query: {id: selected.run_id}}}
-                      className="text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  <div className="min-w-0">
+                    <dt className="font-medium uppercase tracking-wide text-muted">{t('approvalId')}</dt>
+                    <dd
+                      data-testid="approval-detail-id"
+                      className="mt-0.5 break-all font-mono text-text"
                     >
-                      {selected.run_id}
-                    </Link>
-                  ) : (
-                    '—'
-                  )}
-                </dd>
-              </div>
-              <div className="min-w-0">
-                <dt className="font-medium uppercase tracking-wide text-muted">{t('node')}</dt>
-                <dd className="mt-0.5 break-all font-mono text-text">
-                  {selected.node_id || '—'}
-                </dd>
-              </div>
-              {selected.session_id ? (
-                <div className="min-w-0">
-                  <dt className="font-medium uppercase tracking-wide text-muted">
-                    {t('sessionId')}
-                  </dt>
-                  <dd
-                    data-testid="approval-detail-session"
-                    className="mt-0.5 break-all font-mono text-text"
-                  >
-                    {selected.session_id}
-                  </dd>
-                </div>
-              ) : null}
-              {selected.session_action_id ? (
-                <div className="min-w-0">
-                  <dt className="font-medium uppercase tracking-wide text-muted">
-                    {t('sessionActionId')}
-                  </dt>
-                  <dd
-                    data-testid="approval-detail-session-action"
-                    className="mt-0.5 break-all font-mono text-text"
-                  >
-                    {selected.session_action_id}
-                  </dd>
-                </div>
-              ) : null}
-              {selected.tool_invocation_id ? (
-                <div className="min-w-0">
-                  <dt className="font-medium uppercase tracking-wide text-muted">
-                    {t('toolInvocation')}
-                  </dt>
-                  <dd className="mt-0.5 break-all font-mono text-text">
-                    {selected.tool_invocation_id}
-                  </dd>
-                </div>
-              ) : null}
-              <div className="min-w-0">
-                <dt className="font-medium uppercase tracking-wide text-muted">
-                  {t('requestedAt')}
-                </dt>
-                <dd className="mt-0.5 break-words text-text">
-                  {formatDateTimeLocal(selected.requested_at, locale)}
-                </dd>
-              </div>
-              <div className="min-w-0">
-                <dt className="font-medium uppercase tracking-wide text-muted">
-                  {t('expiresAt')}
-                </dt>
-                <dd className="mt-0.5 break-words text-text">
-                  {formatDateTimeLocal(selected.expires_at, locale)}
-                </dd>
-              </div>
-              {hasDecided ? (
-                <div className="min-w-0">
-                  <dt className="font-medium uppercase tracking-wide text-muted">
-                    {t('decidedAt')}
-                  </dt>
-                  <dd className="mt-0.5 break-words text-text">
-                    {formatDateTimeLocal(selected.decided_at, locale)}
-                  </dd>
-                </div>
-              ) : null}
-              <div className="min-w-0">
-                <dt className="font-medium uppercase tracking-wide text-muted">
-                  {t('consumedAt')}
-                </dt>
-                <dd
-                  data-testid="approval-detail-consumed-at"
-                  className="mt-0.5 break-words text-text"
-                >
-                  {hasTimestamp(selected.consumed_at)
-                    ? formatDateTimeLocal(selected.consumed_at, locale)
-                    : t('notConsumed')}
-                </dd>
-              </div>
-              <div className="min-w-0">
-                <dt className="font-medium uppercase tracking-wide text-muted">
-                  {t('consumedRef')}
-                </dt>
-                <dd
-                  data-testid="approval-detail-consumed-ref"
-                  className="mt-0.5 break-all font-mono text-text"
-                >
-                  {selected.consumed_ref || '—'}
-                </dd>
-              </div>
-            </dl>
+                      {selected.approval_id || selected.id || '—'}
+                    </dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="font-medium uppercase tracking-wide text-muted">{t('approvalKind')}</dt>
+                    <dd
+                      data-testid="approval-detail-kind"
+                      className="mt-0.5 break-words text-text"
+                    >
+                      {approvalKindText(selected.approval_kind || 'tool_invocation')}
+                    </dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="font-medium uppercase tracking-wide text-muted">
+                      {t('requiredClasses')}
+                    </dt>
+                    <dd
+                      data-testid="approval-detail-required-classes"
+                      className="mt-0.5 break-words text-text"
+                    >
+                      {(selected.required_classes ?? []).length > 0
+                        ? (selected.required_classes ?? []).join(', ')
+                        : '—'}
+                    </dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="font-medium uppercase tracking-wide text-muted">{t('run')}</dt>
+                    <dd className="mt-0.5 break-all font-mono text-text">
+                      {selected.run_id ? (
+                        <Link
+                          href={{pathname: '/runs', query: {id: selected.run_id}}}
+                          className="text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          {selected.run_id}
+                        </Link>
+                      ) : (
+                        '—'
+                      )}
+                    </dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="font-medium uppercase tracking-wide text-muted">{t('node')}</dt>
+                    <dd className="mt-0.5 break-all font-mono text-text">
+                      {selected.node_id || '—'}
+                    </dd>
+                  </div>
+                  {selected.session_id ? (
+                    <div className="min-w-0">
+                      <dt className="font-medium uppercase tracking-wide text-muted">
+                        {t('sessionId')}
+                      </dt>
+                      <dd
+                        data-testid="approval-detail-session"
+                        className="mt-0.5 break-all font-mono text-text"
+                      >
+                        {selected.session_id}
+                      </dd>
+                    </div>
+                  ) : null}
+                  {selected.session_action_id ? (
+                    <div className="min-w-0">
+                      <dt className="font-medium uppercase tracking-wide text-muted">
+                        {t('sessionActionId')}
+                      </dt>
+                      <dd
+                        data-testid="approval-detail-session-action"
+                        className="mt-0.5 break-all font-mono text-text"
+                      >
+                        {selected.session_action_id}
+                      </dd>
+                    </div>
+                  ) : null}
+                  {selected.tool_invocation_id ? (
+                    <div className="min-w-0">
+                      <dt className="font-medium uppercase tracking-wide text-muted">
+                        {t('toolInvocation')}
+                      </dt>
+                      <dd className="mt-0.5 break-all font-mono text-text">
+                        {selected.tool_invocation_id}
+                      </dd>
+                    </div>
+                  ) : null}
+                  <div className="min-w-0">
+                    <dt className="font-medium uppercase tracking-wide text-muted">
+                      {t('requestedAt')}
+                    </dt>
+                    <dd className="mt-0.5 break-words text-text">
+                      {formatDateTimeLocal(selected.requested_at, locale)}
+                    </dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="font-medium uppercase tracking-wide text-muted">
+                      {t('expiresAt')}
+                    </dt>
+                    <dd className="mt-0.5 break-words text-text">
+                      {formatDateTimeLocal(selected.expires_at, locale)}
+                    </dd>
+                  </div>
+                  {hasDecided ? (
+                    <div className="min-w-0">
+                      <dt className="font-medium uppercase tracking-wide text-muted">
+                        {t('decidedAt')}
+                      </dt>
+                      <dd className="mt-0.5 break-words text-text">
+                        {formatDateTimeLocal(selected.decided_at, locale)}
+                      </dd>
+                    </div>
+                  ) : null}
+                  <div className="min-w-0">
+                    <dt className="font-medium uppercase tracking-wide text-muted">
+                      {t('consumedAt')}
+                    </dt>
+                    <dd
+                      data-testid="approval-detail-consumed-at"
+                      className="mt-0.5 break-words text-text"
+                    >
+                      {hasTimestamp(selected.consumed_at)
+                        ? formatDateTimeLocal(selected.consumed_at, locale)
+                        : t('notConsumed')}
+                    </dd>
+                  </div>
+                  <div className="min-w-0">
+                    <dt className="font-medium uppercase tracking-wide text-muted">
+                      {t('consumedRef')}
+                    </dt>
+                    <dd
+                      data-testid="approval-detail-consumed-ref"
+                      className="mt-0.5 break-all font-mono text-text"
+                    >
+                      {selected.consumed_ref || '—'}
+                    </dd>
+                  </div>
+                </dl>
 
-            {selected.approval_hash || selected.invocation_hash ? (
-              <div className="space-y-1">
-                <div className="text-xs font-medium uppercase tracking-wide text-muted">
-                  {selected.approval_hash ? t('approvalHash') : t('invocationHash')}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <code
-                    data-testid="approval-detail-hash"
-                    title={selected.approval_hash || selected.invocation_hash}
-                    className="break-all rounded-card border border-border bg-surface-2 px-2 py-1 font-mono text-xs text-text"
-                  >
-                    {truncate(selected.approval_hash || selected.invocation_hash, 24)}
-                  </code>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      void copyHash(selected.approval_hash || selected.invocation_hash);
-                    }}
-                  >
-                    {t('copy')}
-                  </Button>
-                </div>
-              </div>
-            ) : null}
+                {selected.approval_hash || selected.invocation_hash ? (
+                  <div className="space-y-1">
+                    <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                      {selected.approval_hash ? t('approvalHash') : t('invocationHash')}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <code
+                        data-testid="approval-detail-hash"
+                        title={selected.approval_hash || selected.invocation_hash}
+                        className="break-all rounded-card border border-border bg-surface-2 px-2 py-1 font-mono text-xs text-text"
+                      >
+                        {truncate(selected.approval_hash || selected.invocation_hash, 24)}
+                      </code>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          void copyHash(selected.approval_hash || selected.invocation_hash);
+                        }}
+                      >
+                        {t('copy')}
+                      </Button>
+                    </div>
+                  </div>
+                ) : null}
 
                 <div>
-                  <div className="text-xs font-medium uppercase tracking-wide text-muted">
-                    {t('proposedAction')}
-                  </div>
-                  <div className="mt-1">
-                    <ApprovalProposalSummary approval={selected} />
-                  </div>
+                  <ApprovalProposalSummary approval={selected} />
                 </div>
               </div>
             </details>
