@@ -3740,7 +3740,7 @@
   },
   "Crypto": {
     "title": "Crypto impact proof",
-    "subtitle": "Authorized key, flag and wallet sweep proof workflow with masked evidence, explicit audited reveal and two-key mainnet gates.",
+    "subtitle": "Prove authorized access to keys, flags, and wallets. Evidence is masked by default, reveals are audited, and mainnet actions need two-key approval.",
     "loading": "Loading crypto proofs...",
     "loadErrorTitle": "Could not load crypto proofs",
     "selectEngagement": "Engagement",
@@ -4848,7 +4848,7 @@
   },
   "Research": {
     "title": "Zero-day research",
-    "subtitle": "Authorized source indexing, static/taint analysis, patch variants, bounded fuzzing, guarded experiments, self-hosted OAST and verification on lab fixtures.",
+    "subtitle": "Find and verify vulnerabilities on authorized targets using source indexing, static and taint analysis, controlled fuzzing, and lab-only experiments.",
     "approvalsLink": "Approvals",
     "openApprovals": "Open approvals",
     "authRequiredTitle": "Authentication required",
@@ -5260,7 +5260,7 @@
   },
   "Impact": {
     "title": "Autonomous impact campaigns",
-    "subtitle": "Operator-confirmed goals, bounded plan/execute/re-plan loops, verified vs candidate impact separation, cleanup attestation and the A7 scorecard. Raw evidence stays behind the scoped evidence viewer.",
+    "subtitle": "Run campaigns against operator-confirmed goals that plan, act, and re-plan within set limits. Confirmed impact stays separate from unverified findings, and raw evidence stays in the scoped viewer.",
     "loading": "Loading impact workspace...",
     "authRequiredTitle": "Authentication required",
     "authRequiredDescription": "Reconnect to the local operator API before starting or reviewing impact campaigns.",

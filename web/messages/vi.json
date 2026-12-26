@@ -3740,7 +3740,7 @@
   },
   "Crypto": {
     "title": "Chứng minh tác động crypto",
-    "subtitle": "Quy trình chứng minh khóa, cờ và quét ví được uỷ quyền với bằng chứng được che, hiển thị thô có kiểm toán và cổng hai khóa cho mainnet.",
+    "subtitle": "Chứng minh quyền truy cập được uỷ quyền vào khóa, cờ và ví. Bằng chứng được che theo mặc định, việc hiển thị được kiểm toán, và thao tác mainnet cần phê duyệt hai khóa.",
     "loading": "Đang tải chứng minh crypto...",
     "loadErrorTitle": "Không tải được chứng minh crypto",
     "selectEngagement": "Phạm vi",
@@ -4848,7 +4848,7 @@
   },
   "Research": {
     "title": "Nghiên cứu zero-day",
-    "subtitle": "Lập chỉ mục mã nguồn được uỷ quyền, phân tích tĩnh/taint, biến thể bản vá, fuzz có giới hạn, thí nghiệm có kiểm soát, OAST tự vận hành và xác minh trên fixture lab.",
+    "subtitle": "Tìm và xác minh lỗ hổng trên mục tiêu được uỷ quyền bằng lập chỉ mục mã nguồn, phân tích tĩnh và taint, fuzz có kiểm soát, và thí nghiệm chỉ trong lab.",
     "approvalsLink": "Phê duyệt",
     "openApprovals": "Mở trang phê duyệt",
     "authRequiredTitle": "Cần xác thực",
@@ -5260,7 +5260,7 @@
   },
   "Impact": {
     "title": "Chiến dịch tác động tự động",
-    "subtitle": "Mục tiêu do người vận hành xác nhận, vòng lặp lập kế hoạch/thực thi/điều chỉnh có giới hạn, tách biệt tác động đã xác minh và đề xuất, chứng nhận dọn dẹp và bảng điểm A7. Bằng chứng thô vẫn nằm sau trình xem bằng chứng theo phạm vi.",
+    "subtitle": "Chạy các chiến dịch theo mục tiêu do người vận hành xác nhận: lập kế hoạch, thực thi và điều chỉnh trong giới hạn đã đặt. Tác động đã xác minh được tách khỏi phát hiện chưa xác minh, và bằng chứng thô nằm trong trình xem theo phạm vi.",
     "loading": "Đang tải khu vực tác động...",
     "authRequiredTitle": "Cần xác thực",
     "authRequiredDescription": "Kết nối lại API vận hành cục bộ trước khi bắt đầu hoặc xem chiến dịch tác động.",
