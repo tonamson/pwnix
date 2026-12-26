@@ -413,6 +413,7 @@ export default function RunsClient() {
       {engagements.length === 0 ? (
         <EmptyState
           title={t('emptyEngagements')}
+          description={t('emptyEngagementsHint')}
           action={
             <Link
               href="/engagements"

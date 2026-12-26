@@ -61,6 +61,7 @@ import {
 } from '@/lib/run';
 import {subscribeSSE} from '@/lib/sse';
 import {useToken} from '@/lib/token';
+import {useUiMode} from '@/components/use-ui-mode';
 import type {
   Approval,
   CaseItem,
@@ -130,6 +131,7 @@ export default function RunView({runId}: RunViewProps) {
   const tEvents = useTranslations('Events');
   const tChains = useTranslations('Chains');
   const locale = useLocale();
+  const [mode] = useUiMode();
   const {token, ready} = useToken();
   const {toast} = useToast();
 
@@ -751,22 +753,26 @@ export default function RunView({runId}: RunViewProps) {
                     <dd className="break-all font-mono text-text">{selectedNode.id}</dd>
                   </div>
                 </dl>
-                <div>
-                  <div className="text-xs font-medium uppercase tracking-wide text-muted">
-                    {t('nodeInput')}
-                  </div>
-                  <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface p-2.5 font-mono text-xs text-text">
-                    {prettyJSON(selectedNode.input_json) || '—'}
-                  </pre>
-                </div>
-                <div>
-                  <div className="text-xs font-medium uppercase tracking-wide text-muted">
-                    {t('nodeOutput')}
-                  </div>
-                  <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface p-2.5 font-mono text-xs text-text">
-                    {prettyJSON(selectedNode.output_json) || '—'}
-                  </pre>
-                </div>
+                {mode === 'advanced' ? (
+                  <>
+                    <div>
+                      <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                        {t('nodeInput')}
+                      </div>
+                      <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface p-2.5 font-mono text-xs text-text">
+                        {prettyJSON(selectedNode.input_json) || '—'}
+                      </pre>
+                    </div>
+                    <div>
+                      <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                        {t('nodeOutput')}
+                      </div>
+                      <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface p-2.5 font-mono text-xs text-text">
+                        {prettyJSON(selectedNode.output_json) || '—'}
+                      </pre>
+                    </div>
+                  </>
+                ) : null}
               </aside>
             ) : null}
           </div>
@@ -1081,7 +1087,7 @@ export default function RunView({runId}: RunViewProps) {
                     </span>
                   </DetailItem>
                 </dl>
-                {prettyJSON(run.model_routing) ? (
+                {mode === 'advanced' && prettyJSON(run.model_routing) ? (
                   <div className="mt-3">
                     <div className="text-xs font-medium uppercase tracking-wide text-muted">
                       {t('modelRouting')}

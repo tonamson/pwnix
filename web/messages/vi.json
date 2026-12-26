@@ -1180,7 +1180,7 @@
     "budgetTokens": "Hạn mức token",
     "engagementId": "Mã chiến dịch",
     "engagementLabel": "Chiến dịch",
-    "emptyEngagements": "Chưa có chiến dịch. Hãy tạo một chiến dịch trong mục Chiến dịch trước.",
+    "emptyEngagements": "Chưa có task nào",
     "selectEngagement": "Chọn một chiến dịch",
     "listTitle": "Danh sách lượt chạy",
     "runsLoading": "Đang tải lượt chạy...",
@@ -1265,7 +1265,7 @@
     "reportEmpty": "Chưa có báo cáo.",
     "snapshotsTitle": "Ảnh chụp đồ thị",
     "snapshotsEmpty": "Chưa có ảnh chụp đồ thị.",
-    "subtitle": "Chọn chiến dịch để xem các lượt chạy: đồ thị, dòng thời gian, hồ sơ, phê duyệt và báo cáo.",
+    "subtitle": "Chọn một dự án để xem các task: dòng thời gian, hồ sơ, phê duyệt và báo cáo.",
     "refresh": "Làm mới",
     "statusFilter": "Trạng thái",
     "allStatuses": "Tất cả trạng thái",
@@ -1275,7 +1275,7 @@
     "originApi": "API",
     "originSupervisor": "Supervisor",
     "errorPreviewLabel": "Lỗi",
-    "goToEngagements": "Mở danh sách chiến dịch",
+    "goToEngagements": "Mở dự án",
     "listAriaLabel": "Các lượt chạy của chiến dịch đã chọn",
     "runsFilteredEmpty": "Không có lượt chạy nào khớp bộ lọc trạng thái.",
     "actionError": "Không thực hiện được thao tác",
@@ -1320,7 +1320,8 @@
     "roleCurator": "Thu thập CVE",
     "nodeInspectorAnnouncement": "Đã mở bảng chi tiết nút: {title}",
     "openSessionsC2": "Phiên / C2",
-    "openCloudResources": "Tài nguyên cloud và dọn dẹp"
+    "openCloudResources": "Tài nguyên cloud và dọn dẹp",
+    "emptyEngagementsHint": "Task chạy bên trong một dự án. Hãy tạo một dự án trước, rồi bắt đầu task từ một playbook hoặc một campaign."
   },
   "Dashboard": {
     "title": "Bảng điều khiển",
