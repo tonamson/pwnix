@@ -26,6 +26,7 @@ type PartnerServices struct {
 	ImpactProof   *partner.ImpactProofService
 	Proof         *partner.ProofService
 	Scorecard     *partner.ScorecardService
+	Reports       *partner.DevReportService
 }
 
 func (s *Server) partnerService() *partner.Service {
@@ -678,4 +679,40 @@ func (s *Server) getOperationImpact(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+func (s *Server) generatePartnerDevReport(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Reports == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner dev report service is not configured")
+		return
+	}
+	var req struct {
+		RunID    string `json:"run_id"`
+		Language string `json:"language"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	rep, err := s.partner.Reports.Generate(r.Context(), partner.DevReportRequest{
+		EngagementID: chi.URLParam(r, "id"), RunID: req.RunID, Language: req.Language,
+	})
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (s *Server) listPartnerReports(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Reports == nil || s.partner.Reports.Store == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner dev report service is not configured")
+		return
+	}
+	rows, err := s.partner.Reports.Store.ListArtifactsByProvenancePrefix(r.Context(), "partner_dev_report:"+chi.URLParam(r, "id"))
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reports": rows})
 }

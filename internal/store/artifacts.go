@@ -111,3 +111,20 @@ func (s *Store) DeleteArtifactIfUnreferenced(ctx context.Context, artifactID str
 	}
 	return deleted, nil
 }
+
+func (s *Store) ListArtifactsByProvenancePrefix(ctx context.Context, prefix string) ([]domain.Artifact, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+artifactCols+` FROM artifacts WHERE provenance LIKE ? ORDER BY created_at DESC, id DESC`, strings.TrimSpace(prefix)+"%")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.Artifact{}
+	for rows.Next() {
+		a, err := scanArtifact(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}

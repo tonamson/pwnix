@@ -449,6 +449,8 @@ func New(deps Deps) *Server {
 			pr.Get("/source/findings", s.listPartnerSourceFindings)
 			pr.Post("/source/{transferID}/resume", s.resumePartnerSource)
 			pr.Post("/source/{transferID}/handoff", s.handoffPartnerSource)
+			pr.Post("/reports/dev", s.generatePartnerDevReport)
+			pr.Get("/reports", s.listPartnerReports)
 		})
 		pr.Get("/api/v1/partner/operations/{id}/anonymity", s.getOperationAnonymity)
 		pr.Post("/api/v1/partner/operations/{id}/anonymity/partner-confirmation", s.partnerConfirmAnonymity)

@@ -100,3 +100,25 @@ func TestPartnerAnonymityCheckTool(t *testing.T) {
 	_, err = spec.Execute(context.Background(), engine.InternalToolRequest{EngagementID: "eng-1", CanonicalArgs: `{"operation_id":"op-1"}`})
 	require.Error(t, err)
 }
+
+func TestPartnerDevReportTool(t *testing.T) {
+	spec := devReportSpec(&Services{})
+	require.Equal(t, DevReportToolName, spec.Name)
+	require.Equal(t, []string{"reporter"}, spec.Roles)
+	require.False(t, spec.RequiresApproval)
+	meta, err := spec.PolicyMeta(spec.Schema)
+	require.NoError(t, err)
+	require.Equal(t, "partner-ops", meta.Pack)
+	require.Equal(t, "internal", string(meta.Class))
+	require.Equal(t, "low", meta.Risk)
+	require.Equal(t, "partner_operation", meta.ApprovalClass)
+	validated, err := spec.Validate([]byte(`{"engagement_id":"eng-1","run_id":"run-1","language":"vi"}`))
+	require.NoError(t, err)
+	require.JSONEq(t, `{"engagement_id":"eng-1","run_id":"run-1","language":"vi"}`, string(validated))
+	_, err = spec.Validate([]byte(`{"engagement_id":"eng-1","run_id":"run-1","language":"fr"}`))
+	require.Error(t, err)
+	_, err = spec.Validate([]byte(`{"engagement_id":"eng-1","run_id":"run-1","language":"en","extra":1}`))
+	require.Error(t, err)
+	_, err = spec.Execute(context.Background(), engine.InternalToolRequest{EngagementID: "eng-1", CanonicalArgs: `{"engagement_id":"eng-1","run_id":"run-1","language":"en"}`})
+	require.Error(t, err)
+}
