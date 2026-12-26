@@ -35,6 +35,7 @@ import {
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import {useUiMode} from '@/components/use-ui-mode';
 import EngagementFormModal from '@/components/EngagementFormModal';
 import EngagementDetail from '@/components/EngagementDetail';
 
@@ -59,6 +60,7 @@ function scopeTypeFor(target: string): string {
 
 export default function EngagementsClient() {
   const t = useTranslations('Engagements');
+  const [mode] = useUiMode();
   const locale = useLocale();
   const {toast} = useToast();
   const {token, ready} = useToken();
@@ -246,8 +248,12 @@ export default function EngagementsClient() {
   const header = (
     <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
-        <p className="text-sm text-muted">{t('subtitle')}</p>
+        <h1 className="text-2xl font-semibold tracking-tight text-text">
+          {mode === 'advanced' ? t('title') : t('simpleTitle')}
+        </h1>
+        <p className="text-sm text-muted">
+          {mode === 'advanced' ? t('subtitle') : t('simpleSubtitle')}
+        </p>
       </div>
       <div className="shrink-0">
         <Button
@@ -257,7 +263,7 @@ export default function EngagementsClient() {
           }}
           disabled={!token}
         >
-          {t('newEngagement')}
+          {mode === 'advanced' ? t('newEngagement') : t('simpleNewEngagement')}
         </Button>
       </div>
     </header>
@@ -315,7 +321,7 @@ export default function EngagementsClient() {
                 setCreateOpen(true);
               }}
             >
-              {t('newEngagement')}
+              {mode === 'advanced' ? t('newEngagement') : t('simpleNewEngagement')}
             </Button>
           }
         />
@@ -323,7 +329,9 @@ export default function EngagementsClient() {
         <Card>
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-base font-semibold text-text">{t('listTitle')}</h2>
+              <h2 className="text-base font-semibold text-text">
+                {mode === 'advanced' ? t('listTitle') : t('simpleTitle')}
+              </h2>
               <Button
                 variant="secondary"
                 size="sm"
@@ -360,9 +368,11 @@ export default function EngagementsClient() {
                         >
                           {engagement.name}
                         </Link>
-                        <div className="mt-0.5 break-all font-mono text-xs text-muted">
-                          {engagement.id}
-                        </div>
+                        {mode === 'advanced' ? (
+                          <div className="mt-0.5 break-all font-mono text-xs text-muted">
+                            {engagement.id}
+                          </div>
+                        ) : null}
                       </TableCell>
                       <TableCell className="max-w-[12rem] break-words">{engagement.client || '—'}</TableCell>
                       <TableCell>
