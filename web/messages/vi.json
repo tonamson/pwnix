@@ -1429,7 +1429,7 @@
     "reportsCount": "{count} báo cáo",
     "pagePrev": "Trước",
     "pageNext": "Sau",
-    "pageRange": "{from}–{to} / {total}",
+    "pageRange": "{from}-{to} / {total}",
     "selectReport": "Xem báo cáo",
     "reportLanguage": "Ngôn ngữ báo cáo",
     "reportLanguageHint": "Chọn riêng cho báo cáo, không ảnh hưởng ngôn ngữ giao diện. Lựa chọn được nhớ trên máy này.",

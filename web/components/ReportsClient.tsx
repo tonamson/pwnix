@@ -24,6 +24,7 @@ import ChainGraph from '@/components/ChainGraph';
 import ChainList from '@/components/ChainList';
 import ReportProfilePanel from '@/components/ReportProfilePanel';
 import POCPackagePanel from '@/components/POCPackagePanel';
+import {useUiMode} from '@/components/use-ui-mode';
 import {
   ApiError,
   downloadEngagementReportExport,
@@ -201,6 +202,7 @@ function ListSkeleton({label, rows = 3}: {label: string; rows?: number}) {
 
 export default function ReportsClient() {
   const t = useTranslations('Reports');
+  const [mode] = useUiMode();
   const tRuns = useTranslations('Runs');
   const tEngagements = useTranslations('Engagements');
   const tChains = useTranslations('Chains');
@@ -1041,7 +1043,7 @@ export default function ReportsClient() {
             }))}
             onChanged={refreshReportsList}
           />
-          <POCPackagePanel />
+          {mode === 'advanced' ? <POCPackagePanel /> : null}
           <Card>
             <CardContent className="space-y-4 p-4">
               <div className="grid gap-4 sm:grid-cols-2">
@@ -1430,9 +1432,11 @@ export default function ReportsClient() {
                           {reportLang === 'vi' ? t('langVi') : t('langEn')}
                         </Badge>
                       </div>
-                      <p className="break-all text-xs text-muted">
-                        {t('runId')}: <span className="font-mono">{selectedRunId}</span>
-                      </p>
+                      {mode === 'advanced' ? (
+                        <p className="break-all text-xs text-muted">
+                          {t('runId')}: <span className="font-mono">{selectedRunId}</span>
+                        </p>
+                      ) : null}
                       {selectedRun?.goal ? (
                         <p className="whitespace-pre-wrap break-words text-sm text-text">
                           {selectedRun.goal}
@@ -1556,14 +1560,16 @@ export default function ReportsClient() {
                       ) : null}
 
                       <dl className="grid gap-x-6 gap-y-2 text-xs sm:grid-cols-2">
-                        <div className="min-w-0">
-                          <dt className="font-medium uppercase tracking-wide text-muted">
-                            {t('reportId')}
-                          </dt>
-                          <dd className="mt-0.5 break-all font-mono text-text">
-                            {report.id || '—'}
-                          </dd>
-                        </div>
+                        {mode === 'advanced' ? (
+                          <div className="min-w-0">
+                            <dt className="font-medium uppercase tracking-wide text-muted">
+                              {t('reportId')}
+                            </dt>
+                            <dd className="mt-0.5 break-all font-mono text-text">
+                              {report.id || '—'}
+                            </dd>
+                          </div>
+                        ) : null}
                         <div className="min-w-0">
                           <dt className="font-medium uppercase tracking-wide text-muted">
                             {t('createdAt')}
@@ -1572,7 +1578,8 @@ export default function ReportsClient() {
                             {formatDateTimeLocal(report.created_at, locale)}
                           </dd>
                         </div>
-                        {report.provenance_agent || report.provenance_node ? (
+                        {mode === 'advanced' &&
+                        (report.provenance_agent || report.provenance_node) ? (
                           <div className="min-w-0 sm:col-span-2">
                             <dt className="font-medium uppercase tracking-wide text-muted">
                               {t('provenance')}
@@ -1747,7 +1754,7 @@ export default function ReportsClient() {
                                               </dd>
                                             </div>
                                           ) : null}
-                                          {finding.id ? (
+                                          {mode === 'advanced' && finding.id ? (
                                             <div className="min-w-0 sm:col-span-2">
                                               <dt className="inline text-muted">
                                                 {t('findingId')}:{' '}
@@ -1818,7 +1825,7 @@ export default function ReportsClient() {
                 </Card>
               ) : null}
 
-              {report && !reportLoading && reportContent ? (
+              {mode === 'advanced' && report && !reportLoading && reportContent ? (
                 <Card>
                   <CardHeader>
                     <div className="flex flex-wrap items-center gap-2">
@@ -1850,6 +1857,7 @@ export default function ReportsClient() {
                 </Card>
               ) : null}
 
+              {mode === 'advanced' ? (
               <Card>
                 <CardHeader>
                   <CardTitle>{t('snapshotsTitle')}</CardTitle>
@@ -1949,6 +1957,7 @@ export default function ReportsClient() {
                   )}
                 </CardContent>
               </Card>
+              ) : null}
             </div>
           )}
         </>

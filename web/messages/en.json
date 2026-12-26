@@ -1429,7 +1429,7 @@
     "reportsCount": "{count} reports",
     "pagePrev": "Previous",
     "pageNext": "Next",
-    "pageRange": "{from}–{to} of {total}",
+    "pageRange": "{from}-{to} of {total}",
     "selectReport": "View report",
     "reportLanguage": "Report language",
     "reportLanguageHint": "Separate from the interface language. Remembered on this device.",
