@@ -31,6 +31,7 @@ import {
   Skeleton,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import {useUiMode} from '@/components/use-ui-mode';
 
 const RUNNING_STATUSES = new Set(['queued', 'running', 'pausing', 'stopping']);
 const FAILED_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -83,6 +84,7 @@ function DashboardSkeleton({label}: {label: string}) {
 
 export default function DashboardClient() {
   const t = useTranslations('Dashboard');
+  const [mode] = useUiMode();
   const tRuns = useTranslations('Runs');
   const locale = useLocale();
   const {token, ready} = useToken();
@@ -282,7 +284,9 @@ export default function DashboardClient() {
 
   const header = (
     <header className="space-y-1">
-      <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
+      <h1 className="text-2xl font-semibold tracking-tight text-text">
+        {mode === 'advanced' ? t('title') : t('simpleTitle')}
+      </h1>
       <p className="text-sm text-muted">{t('subtitle')}</p>
     </header>
   );
