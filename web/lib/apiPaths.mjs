@@ -607,6 +607,14 @@ export const apiPaths = {
     `/api/v1/attack-coverage/platform${queryString({matrix: params.matrix})}`,
   attackCoveragePlatformNavigator: (params = {}) =>
     `/api/v1/attack-coverage/platform/navigator${queryString({matrix: params.matrix})}`,
+  partnerEngagement: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/partner`,
+  partnerTargets: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/partner/targets`,
+  partnerTarget: (engagementID, targetID) =>
+    `/api/v1/engagements/${encodeId(engagementID)}/partner/targets/${encodeId(targetID)}`,
+  partnerAnonymityRotate: (engagementID) =>
+    `/api/v1/engagements/${encodeId(engagementID)}/partner/anonymity/rotate`,
+  anonymitySettings: () => '/api/v1/settings/anonymity',
+  anonymityTorTest: () => '/api/v1/settings/anonymity/test',
   platformTargets: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/platform-targets`,
   platformTargetStatus: (engagementID, targetID) =>
     `/api/v1/engagements/${encodeId(engagementID)}/platform-targets/${encodeId(targetID)}/status`,

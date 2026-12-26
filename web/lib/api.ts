@@ -291,6 +291,14 @@ import type {
   SourceSearchHit,
   SourceSink,
   SourceSymbol,
+  PartnerBundle,
+  PartnerConfigureInput,
+  PartnerEngagement,
+  PartnerTarget,
+  PartnerTargetInput,
+  AnonymitySettings,
+  AnonymitySettingsInput,
+  TorHealthStatus,
 } from '@/lib/types';
 
 export {getToken, setToken};
@@ -3231,4 +3239,70 @@ export function listAttackCoverageReports(runId: string, options: ApiRequestOpti
 
 export function validateAttackCoverage(input: Record<string, unknown>): Promise<{job_id?: string}> {
   return apiFetch<{job_id?: string}>(apiPaths.attackCoverageValidate(), jsonInit('POST', input));
+}
+
+// M11 partner engagement, targets and Tor anonymity settings.
+export async function getPartnerBundle(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<PartnerBundle> {
+  return apiFetch<PartnerBundle>(apiPaths.partnerEngagement(engagementId), {signal: options.signal});
+}
+
+export async function configurePartnerEngagement(
+  engagementId: string,
+  input: PartnerConfigureInput,
+): Promise<PartnerEngagement> {
+  return apiFetch<PartnerEngagement>(
+    apiPaths.partnerEngagement(engagementId),
+    jsonInit('PUT', input),
+  );
+}
+
+export async function listPartnerTargets(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<{targets: PartnerTarget[]}> {
+  return apiFetch<{targets: PartnerTarget[]}>(apiPaths.partnerTargets(engagementId), {
+    signal: options.signal,
+  });
+}
+
+export async function addPartnerTarget(
+  engagementId: string,
+  input: PartnerTargetInput,
+): Promise<PartnerTarget> {
+  return apiFetch<PartnerTarget>(apiPaths.partnerTargets(engagementId), jsonInit('POST', input));
+}
+
+export async function deletePartnerTarget(
+  engagementId: string,
+  targetId: string,
+): Promise<void> {
+  await apiFetch<null>(apiPaths.partnerTarget(engagementId, targetId), {method: 'DELETE'});
+}
+
+export async function rotatePartnerAnonymity(
+  engagementId: string,
+): Promise<{engagement_id: string; circuit_generation: number}> {
+  return apiFetch<{engagement_id: string; circuit_generation: number}>(
+    apiPaths.partnerAnonymityRotate(engagementId),
+    jsonInit('POST', {}),
+  );
+}
+
+export async function getAnonymitySettings(
+  options: ApiRequestOptions = {},
+): Promise<AnonymitySettings> {
+  return apiFetch<AnonymitySettings>(apiPaths.anonymitySettings(), {signal: options.signal});
+}
+
+export async function updateAnonymitySettings(
+  input: AnonymitySettingsInput,
+): Promise<AnonymitySettings> {
+  return apiFetch<AnonymitySettings>(apiPaths.anonymitySettings(), jsonInit('PUT', input));
+}
+
+export async function testAnonymityTor(): Promise<TorHealthStatus> {
+  return apiFetch<TorHealthStatus>(apiPaths.anonymityTorTest(), jsonInit('POST', {}));
 }

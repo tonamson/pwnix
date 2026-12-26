@@ -5079,3 +5079,131 @@ export type RetentionRunResponse = {
   status: string;
   dry_run: boolean;
 };
+
+// M11 partner engagement, targets and Tor anonymity settings.
+export type PartnerEngagement = {
+  engagement_id: string;
+  partner_name: string;
+  target_kind: string;
+  authorization_record_artifact_id: string;
+  partner_contact: string;
+  blue_team_telemetry: string;
+  egress_mode: string;
+  jump_host_endpoint: string;
+  jump_host_credential_ref: string;
+  source_max_total_bytes: number;
+  source_chunk_bytes: number;
+  source_max_files: number;
+  retention_days: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type PartnerTarget = {
+  id: string;
+  engagement_id: string;
+  label: string;
+  kind: string;
+  endpoint: string;
+  port: number;
+  protocol: string;
+  fingerprint_kind: string;
+  expected_fingerprint: string;
+  scope_rule_id: string;
+  credential_ref: string;
+  platform_target_id: string;
+  created_at: string;
+};
+
+export type PartnerBundle = {
+  partner: PartnerEngagement;
+  targets: PartnerTarget[];
+  tor: {
+    engagement_id: string;
+    enabled: boolean;
+    socks_username: string;
+    circuit_generation: number;
+    exit_fingerprint_hash: string;
+    last_bootstrap_percent: number;
+    created_at: string;
+    updated_at: string;
+  };
+  source_summary: {
+    files: number;
+    bytes: number;
+    languages: string[];
+    manifest_sha256: string;
+    findings: number;
+  };
+};
+
+export type PartnerConfigureInput = {
+  partner_name: string;
+  target_kind: string;
+  authorization_record_artifact_id: string;
+  partner_contact?: string;
+  blue_team_telemetry?: string;
+  egress_mode?: string;
+  jump_host_endpoint?: string;
+  jump_host_credential_ref?: string;
+  source_max_total_bytes?: number;
+  source_chunk_bytes?: number;
+  source_max_files?: number;
+  retention_days?: number;
+};
+
+export type PartnerTargetInput = {
+  label: string;
+  kind: string;
+  endpoint: string;
+  port?: number;
+  protocol?: string;
+  fingerprint_kind?: string;
+  expected_fingerprint?: string;
+  credential_ref?: string;
+  platform_target_id?: string;
+};
+
+export type AnonymitySettings = {
+  enabled: boolean;
+  socks_port: number;
+  dns_port: number;
+  control_port: number;
+  control_enabled: boolean;
+  has_control_password: boolean;
+  bridge_transport: string;
+  has_bridges: boolean;
+  bootstrap_timeout_seconds: number;
+  max_retry_attempts: number;
+  retry_base_ms: number;
+  retry_max_ms: number;
+  rotation_strategy: string;
+  request_timeout_seconds: number;
+  oast_mode: string;
+  updated_at: string;
+  updated_by: string;
+};
+
+export type AnonymitySettingsInput = {
+  enabled: boolean;
+  socks_port: number;
+  dns_port: number;
+  control_port: number;
+  control_enabled: boolean;
+  bridge_transport: string;
+  bridges?: string;
+  bootstrap_timeout_seconds: number;
+  max_retry_attempts: number;
+  retry_base_ms: number;
+  retry_max_ms: number;
+  rotation_strategy: string;
+  request_timeout_seconds: number;
+  oast_mode: string;
+  updated_by?: string;
+};
+
+export type TorHealthStatus = {
+  ready: boolean;
+  bootstrap_percent: number;
+  checked_at: string;
+};

@@ -1,0 +1,324 @@
+'use client';
+
+import {useEffect, useState} from 'react';
+import {useTranslations} from 'next-intl';
+import {Badge, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, Select} from '@/components/ui';
+import {apiFetch} from '@/lib/api';
+import {
+  addPartnerTarget,
+  configurePartnerEngagement,
+  deletePartnerTarget,
+  getAnonymitySettings,
+  getPartnerBundle,
+  rotatePartnerAnonymity,
+  testAnonymityTor,
+  updateAnonymitySettings,
+} from '@/lib/api';
+import {apiPaths} from '@/lib/apiPaths.mjs';
+import type {
+  AnonymitySettings,
+  Engagement,
+  PartnerBundle,
+  TorHealthStatus,
+} from '@/lib/types';
+
+export default function PartnerClient() {
+  const t = useTranslations('Partner');
+  const [engagements, setEngagements] = useState<Engagement[]>([]);
+  const [engagementId, setEngagementId] = useState('');
+  const [bundle, setBundle] = useState<PartnerBundle | null>(null);
+  const [settings, setSettings] = useState<AnonymitySettings | null>(null);
+  const [torHealth, setTorHealth] = useState<TorHealthStatus | null>(null);
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+
+  const [partnerName, setPartnerName] = useState('');
+  const [targetKind, setTargetKind] = useState('web');
+  const [artifactID, setArtifactID] = useState('');
+  const [contact, setContact] = useState('');
+  const [egressMode, setEgressMode] = useState('tor_only');
+  const [telemetry, setTelemetry] = useState('not_available');
+
+  const [label, setLabel] = useState('');
+  const [kind, setKind] = useState('host');
+  const [endpoint, setEndpoint] = useState('');
+  const [port, setPort] = useState('443');
+  const [fingerprintKind, setFingerprintKind] = useState('');
+  const [expectedFingerprint, setExpectedFingerprint] = useState('');
+  const [bridges, setBridges] = useState('');
+  const [controlEnabled, setControlEnabled] = useState(false);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const q = params.get('engagement_id') ?? '';
+    setEngagementId(q);
+    apiFetch<Engagement[]>(apiPaths.engagements())
+      .then((res) => setEngagements(Array.isArray(res) ? res : []))
+      .catch(() => setEngagements([]));
+    getAnonymitySettings()
+      .then((res) => {
+        setSettings(res);
+        setControlEnabled(res.control_enabled);
+      })
+      .catch(() => setSettings(null));
+  }, []);
+
+  useEffect(() => {
+    if (!engagementId.trim()) {
+      setBundle(null);
+      return;
+    }
+    getPartnerBundle(engagementId.trim())
+      .then((res) => {
+        setBundle(res);
+        setPartnerName(res.partner.partner_name);
+        setTargetKind(res.partner.target_kind);
+        setArtifactID(res.partner.authorization_record_artifact_id);
+        setContact(res.partner.partner_contact);
+        setEgressMode(res.partner.egress_mode);
+        setTelemetry(res.partner.blue_team_telemetry);
+      })
+      .catch(() => setBundle(null));
+  }, [engagementId]);
+
+  const savePartner = async () => {
+    setError('');
+    setNotice('');
+    try {
+      await configurePartnerEngagement(engagementId.trim(), {
+        partner_name: partnerName.trim(),
+        target_kind: targetKind,
+        authorization_record_artifact_id: artifactID.trim(),
+        partner_contact: contact.trim(),
+        egress_mode: egressMode,
+        blue_team_telemetry: telemetry,
+      });
+      const refreshed = await getPartnerBundle(engagementId.trim());
+      setBundle(refreshed);
+      setNotice(t('saved'));
+    } catch {
+      setError(t('error'));
+    }
+  };
+
+  const createTarget = async () => {
+    setError('');
+    setNotice('');
+    try {
+      await addPartnerTarget(engagementId.trim(), {
+        label: label.trim(),
+        kind,
+        endpoint: endpoint.trim(),
+        port: Number.parseInt(port, 10) || 0,
+        fingerprint_kind: fingerprintKind.trim(),
+        expected_fingerprint: expectedFingerprint.trim(),
+      });
+      setBundle(await getPartnerBundle(engagementId.trim()));
+      setLabel('');
+      setEndpoint('');
+      setExpectedFingerprint('');
+    } catch {
+      setError(t('error'));
+    }
+  };
+
+  const removeTarget = async (targetId: string) => {
+    setError('');
+    try {
+      await deletePartnerTarget(engagementId.trim(), targetId);
+      setBundle(await getPartnerBundle(engagementId.trim()));
+    } catch {
+      setError(t('error'));
+    }
+  };
+
+  const checkTor = async () => {
+    setError('');
+    try {
+      setTorHealth(await testAnonymityTor());
+    } catch {
+      setTorHealth(null);
+      setError(t('torUnavailable'));
+    }
+  };
+
+  const rotateCircuit = async () => {
+    setError('');
+    try {
+      await rotatePartnerAnonymity(engagementId.trim());
+      setBundle(await getPartnerBundle(engagementId.trim()));
+    } catch {
+      setError(t('error'));
+    }
+  };
+
+  const saveSettings = async () => {
+    if (!settings) return;
+    setError('');
+    setNotice('');
+    try {
+      const updated = await updateAnonymitySettings({
+        enabled: settings.enabled,
+        socks_port: settings.socks_port,
+        dns_port: settings.dns_port,
+        control_port: settings.control_port,
+        control_enabled: controlEnabled,
+        bridge_transport: settings.bridge_transport,
+        bridges: bridges.trim() || undefined,
+        bootstrap_timeout_seconds: settings.bootstrap_timeout_seconds,
+        max_retry_attempts: settings.max_retry_attempts,
+        retry_base_ms: settings.retry_base_ms,
+        retry_max_ms: settings.retry_max_ms,
+        rotation_strategy: settings.rotation_strategy,
+        request_timeout_seconds: settings.request_timeout_seconds,
+        oast_mode: settings.oast_mode,
+        updated_by: settings.updated_by,
+      });
+      setSettings(updated);
+      setBridges('');
+      setNotice(t('saved'));
+    } catch {
+      setError(t('error'));
+    }
+  };
+
+  return (
+    <main className="space-y-6 p-4" data-testid="partner-page">
+      <header className="space-y-1">
+        <h1 className="text-2xl font-semibold">{t('title')}</h1>
+        <p className="text-sm opacity-80">{t('subtitle')}</p>
+      </header>
+      {error ? <p className="text-sm text-danger">{error}</p> : null}
+      {notice ? <p className="text-sm text-success">{notice}</p> : null}
+
+      <Card>
+        <CardHeader><CardTitle>{t('engagement')}</CardTitle></CardHeader>
+        <CardContent className="space-y-3">
+          <Select
+            aria-label={t('selectEngagement')}
+            value={engagementId}
+            onChange={(e) => setEngagementId(e.target.value)}
+          >
+            <option value="">{t('selectEngagement')}</option>
+            {engagements.map((eng) => (
+              <option key={eng.id} value={eng.id}>{eng.name || eng.id}</option>
+            ))}
+          </Select>
+          {bundle ? (
+            <div className="flex items-center gap-2 text-sm">
+              <Badge tone={bundle.tor.enabled ? 'success' : 'warning'}>
+                {bundle.tor.enabled ? t('torReady') : t('torUnavailable')}
+              </Badge>
+              <span>{t('circuit')}: {bundle.tor.circuit_generation}</span>
+              <button type="button" className="rounded border px-3 py-1" onClick={checkTor}>
+                {t('checkTor')}
+              </button>
+              {torHealth ? (
+                <Badge tone={torHealth.ready ? 'success' : 'warning'}>
+                  {torHealth.ready ? t('torReady') : t('torUnavailable')}
+                </Badge>
+              ) : null}
+              <button type="button" className="rounded border px-3 py-1" onClick={rotateCircuit}>
+                {t('rotate')}
+              </button>
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>{t('configure')}</CardTitle></CardHeader>
+        <CardContent className="grid gap-3 md:grid-cols-2">
+          <Input aria-label={t('partnerName')} placeholder={t('partnerName')} value={partnerName} onChange={(e) => setPartnerName(e.target.value)} />
+          <Select aria-label={t('targetKind')} value={targetKind} onChange={(e) => setTargetKind(e.target.value)}>
+            {['honeypot', 'web', 'ad', 'saas', 'k8s'].map((x) => <option key={x} value={x}>{x}</option>)}
+          </Select>
+          <Input aria-label={t('authorizationArtifact')} placeholder={t('authorizationArtifact')} value={artifactID} onChange={(e) => setArtifactID(e.target.value)} />
+          <Input aria-label={t('partnerContact')} placeholder={t('partnerContact')} value={contact} onChange={(e) => setContact(e.target.value)} />
+          <Select aria-label={t('egressMode')} value={egressMode} onChange={(e) => setEgressMode(e.target.value)}>
+            {['tor_only', 'tor_or_jump'].map((x) => <option key={x} value={x}>{x}</option>)}
+          </Select>
+          <Select aria-label={t('blueTeamTelemetry')} value={telemetry} onChange={(e) => setTelemetry(e.target.value)}>
+            {['not_available', 'available', 'on_request'].map((x) => <option key={x} value={x}>{x}</option>)}
+          </Select>
+          <button type="button" className="rounded border px-3 py-1 text-sm md:col-span-2" onClick={savePartner} disabled={!engagementId.trim()}>
+            {t('save')}
+          </button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>{t('targets')}</CardTitle></CardHeader>
+        <CardContent className="space-y-3">
+          {!bundle || bundle.targets.length === 0 ? (
+            <EmptyState title={t('empty')} description={t('addTarget')} />
+          ) : (
+            <table className="w-full text-sm">
+              <thead>
+                <tr>
+                  <th align="left">{t('label')}</th>
+                  <th align="left">{t('kind')}</th>
+                  <th align="left">{t('endpoint')}</th>
+                  <th align="left">{t('port')}</th>
+                  <th align="left">{t('fingerprintKind')}</th>
+                  <th align="left">{t('expectedFingerprint')}</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {bundle.targets.map((target) => (
+                  <tr key={target.id}>
+                    <td>{target.label}</td>
+                    <td>{target.kind}</td>
+                    <td>{target.endpoint}</td>
+                    <td>{target.port}</td>
+                    <td>{target.fingerprint_kind}</td>
+                    <td className="break-all">{target.expected_fingerprint}</td>
+                    <td>
+                      <button type="button" className="rounded border px-2 py-1" onClick={() => removeTarget(target.id)}>
+                        {t('delete')}
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <div className="grid gap-2 md:grid-cols-3">
+            <Input aria-label={t('label')} placeholder={t('label')} value={label} onChange={(e) => setLabel(e.target.value)} />
+            <Select aria-label={t('kind')} value={kind} onChange={(e) => setKind(e.target.value)}>
+              {['host', 'ip', 'cidr', 'url', 'k8s_cluster', 'saas_tenant'].map((x) => <option key={x} value={x}>{x}</option>)}
+            </Select>
+            <Input aria-label={t('endpoint')} placeholder={t('endpoint')} value={endpoint} onChange={(e) => setEndpoint(e.target.value)} />
+            <Input aria-label={t('port')} placeholder={t('port')} value={port} onChange={(e) => setPort(e.target.value)} />
+            <Input aria-label={t('fingerprintKind')} placeholder={t('fingerprintKind')} value={fingerprintKind} onChange={(e) => setFingerprintKind(e.target.value)} />
+            <Input aria-label={t('expectedFingerprint')} placeholder={t('expectedFingerprint')} value={expectedFingerprint} onChange={(e) => setExpectedFingerprint(e.target.value)} />
+          </div>
+          <button type="button" className="rounded border px-3 py-1 text-sm" onClick={createTarget} disabled={!engagementId.trim()}>
+            {t('addTarget')}
+          </button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>{t('settingsTitle')}</CardTitle></CardHeader>
+        <CardContent className="space-y-3">
+          {settings ? (
+            <>
+              <label className="flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={controlEnabled} onChange={(e) => setControlEnabled(e.target.checked)} />
+                {t('controlEnabled')}
+              </label>
+              <Input aria-label={t('bridgesPlaceholder')} placeholder={t('bridgesPlaceholder')} value={bridges} onChange={(e) => setBridges(e.target.value)} />
+              <button type="button" className="rounded border px-3 py-1 text-sm" onClick={saveSettings}>
+                {t('saveSettings')}
+              </button>
+            </>
+          ) : (
+            <p className="text-sm opacity-80">{t('loading')}</p>
+          )}
+        </CardContent>
+      </Card>
+    </main>
+  );
+}
