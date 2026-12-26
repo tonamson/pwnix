@@ -155,7 +155,9 @@ test('campaign lab, coverage, trigger and skills panels keep masking and read-on
 
 test('campaign navigation and engagement detail are additive', () => {
   const sidebar = read('../components/Sidebar.tsx');
-  assert.ok(sidebar.includes("{href: '/campaigns', labelKey: 'campaigns', icon: 'campaigns'}"));
+  // Campaigns stays a nav item (now a core item with extra metadata).
+  assert.ok(sidebar.includes("href: '/campaigns'"));
+  assert.ok(sidebar.includes("labelKey: 'campaigns'"));
   assert.ok(sidebar.includes("case 'campaigns':"));
   const detail = read('../components/EngagementDetail.tsx');
   assert.ok(detail.includes('tabCampaign'));

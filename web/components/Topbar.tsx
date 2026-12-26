@@ -5,6 +5,7 @@ import {Link, usePathname} from '@/i18n/navigation';
 import {routing} from '@/i18n/routing';
 import {buildLocaleCookie, buildLocalePath} from '@/lib/locale.mjs';
 import ThemeToggle from './ThemeToggle';
+import ModeToggle from './ModeToggle';
 import {matchNavItem} from './Sidebar';
 
 function LocaleSwitch() {
@@ -118,6 +119,7 @@ export default function Topbar({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <ModeToggle />
           <LocaleSwitch />
           <ThemeToggle />
         </div>

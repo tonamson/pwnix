@@ -296,7 +296,8 @@ test('TestStaticExportRoutes', () => {
   assert.ok(sidebar.includes("{href: '/crypto', labelKey: 'crypto', icon: 'crypto', matchPrefix: '/crypto'}"));
   assert.ok(sidebar.includes("case 'crypto':"));
   for (const existing of [
-    "{href: '/engagements', labelKey: 'engagements', icon: 'engagements'}",
+    "href: '/engagements'",
+    "labelKey: 'engagements'",
     "href: '/settings/lab'",
   ]) {
     assert.ok(sidebar.includes(existing), 'existing nav stays present');

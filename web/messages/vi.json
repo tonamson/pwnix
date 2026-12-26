@@ -148,6 +148,19 @@
     "kindImpactPlannerIteration": "Vòng lặp bộ lập kế hoạch tác động"
   },
   "Nav": {
+    "groupAdvanced": "Nâng cao",
+    "simpleDashboard": "Tổng quan",
+    "descDashboard": "Việc đang cần bạn và những gì đang chạy.",
+    "simpleEngagements": "Dự án",
+    "descEngagements": "Mở và theo dõi từng dự án kiểm thử của bạn.",
+    "simpleCampaigns": "Chiến dịch",
+    "descCampaigns": "Nhắn vài câu là hệ thống bắt đầu chạy.",
+    "simpleFindings": "Lỗ hổng tìm được",
+    "descFindings": "Những lỗ đã tìm ra, kèm bằng chứng rõ ràng.",
+    "simpleApprovals": "Chờ bạn duyệt",
+    "descApprovals": "Những việc đang đợi bạn gật đầu.",
+    "simpleReports": "Báo cáo",
+    "descReports": "Xem lại kết quả của từng lần chạy.",
     "engagementsShort": "Chiến dịch",
     "overviewShort": "Tổng quan",
     "noPages": "Không có trang phù hợp.",
@@ -186,6 +199,9 @@
     "system": "Hệ thống"
   },
   "Shell": {
+    "modeSimple": "Đơn giản",
+    "modeAdvanced": "Chuyên sâu",
+    "modeSwitchTo": "Chuyển sang giao diện {mode}",
     "appName": "Pwnix",
     "skipToContent": "Chuyển đến nội dung chính",
     "breadcrumb": "Đường dẫn",

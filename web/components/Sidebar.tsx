@@ -4,6 +4,8 @@ import {useId, useRef, useState} from 'react';
 import {useTranslations} from 'next-intl';
 import {Link, usePathname} from '@/i18n/navigation';
 import {Input, Modal} from '@/components/ui';
+import {partitionNav} from '@/lib/ui-mode.mjs';
+import {useUiMode} from './use-ui-mode';
 
 export type NavIconName =
   | 'dashboard'
@@ -36,6 +38,12 @@ export interface NavItem {
   icon: NavIconName;
   exact?: boolean;
   matchPrefix?: string;
+  // Core items stay visible in the Simple view; everything else moves to
+  // "Advanced". Core items carry a plain-language label and a short
+  // description so the Simple view explains itself.
+  tier?: 'core' | 'advanced';
+  simpleLabelKey?: string;
+  descKey?: string;
 }
 
 export interface NavGroup {
@@ -46,13 +54,37 @@ export interface NavGroup {
 export const NAV_GROUPS: NavGroup[] = [
   {
     key: 'groupOverview',
-    items: [{href: '/', labelKey: 'dashboard', icon: 'dashboard', exact: true}],
+    items: [
+      {
+        href: '/',
+        labelKey: 'dashboard',
+        icon: 'dashboard',
+        exact: true,
+        tier: 'core',
+        simpleLabelKey: 'simpleDashboard',
+        descKey: 'descDashboard',
+      },
+    ],
   },
   {
     key: 'groupOperations',
     items: [
-      {href: '/engagements', labelKey: 'engagements', icon: 'engagements'},
-      {href: '/campaigns', labelKey: 'campaigns', icon: 'campaigns'},
+      {
+        href: '/engagements',
+        labelKey: 'engagements',
+        icon: 'engagements',
+        tier: 'core',
+        simpleLabelKey: 'simpleEngagements',
+        descKey: 'descEngagements',
+      },
+      {
+        href: '/campaigns',
+        labelKey: 'campaigns',
+        icon: 'campaigns',
+        tier: 'core',
+        simpleLabelKey: 'simpleCampaigns',
+        descKey: 'descCampaigns',
+      },
       {href: '/impact', labelKey: 'impact', icon: 'impact'},
       {href: '/runs', labelKey: 'runs', icon: 'runs'},
       {href: '/sessions', labelKey: 'sessionsC2', icon: 'sessions'},
@@ -60,9 +92,23 @@ export const NAV_GROUPS: NavGroup[] = [
       {href: '/playbooks', labelKey: 'playbooks', icon: 'playbooks'},
       {href: '/topology', labelKey: 'topology', icon: 'topology'},
       {href: '/vault', labelKey: 'vault', icon: 'vault'},
-      {href: '/findings', labelKey: 'findings', icon: 'findings'},
+      {
+        href: '/findings',
+        labelKey: 'findings',
+        icon: 'findings',
+        tier: 'core',
+        simpleLabelKey: 'simpleFindings',
+        descKey: 'descFindings',
+      },
       {href: '/research', labelKey: 'research', icon: 'research'},
-      {href: '/approvals', labelKey: 'approvals', icon: 'approvals'},
+      {
+        href: '/approvals',
+        labelKey: 'approvals',
+        icon: 'approvals',
+        tier: 'core',
+        simpleLabelKey: 'simpleApprovals',
+        descKey: 'descApprovals',
+      },
       {href: '/policy', labelKey: 'policy', icon: 'policy'},
       {href: '/curator', labelKey: 'curator', icon: 'curator'},
       {href: '/crypto', labelKey: 'crypto', icon: 'crypto', matchPrefix: '/crypto'},
@@ -71,7 +117,14 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     key: 'groupResources',
     items: [
-      {href: '/reports', labelKey: 'reports', icon: 'reports'},
+      {
+        href: '/reports',
+        labelKey: 'reports',
+        icon: 'reports',
+        tier: 'core',
+        simpleLabelKey: 'simpleReports',
+        descKey: 'descReports',
+      },
       {href: '/stats', labelKey: 'stats', icon: 'stats'},
       {href: '/cve-library', labelKey: 'cveLibrary', icon: 'cveLibrary'},
       {href: '/logs', labelKey: 'logs', icon: 'logs'},
@@ -335,6 +388,8 @@ function NavIcon({name}: {name: NavIconName}) {
 const SHORTCUTS = ['dashboard', 'engagements', 'runs', 'findings', 'approvals', 'reports', 'settings'];
 const RAIL_ITEMS = NAV_GROUPS.flatMap((group) => group.items)
   .filter((item) => SHORTCUTS.includes(item.labelKey));
+// The Simple view rail is exactly the core items, in nav order.
+const CORE_ITEMS = NAV_GROUPS.flatMap((group) => group.items).filter((item) => item.tier === 'core');
 const SHORT_LABELS: Record<string, string> = {
   dashboard: 'overviewShort',
   engagements: 'engagementsShort',
@@ -344,18 +399,67 @@ function normalizeSearch(value: string) {
   return value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd').trim();
 }
 
-function Directory({active, onClose}: {active: string; onClose: () => void}) {
+function DirectoryLink({
+  item,
+  active,
+  onClose,
+  withDescription,
+}: {
+  item: NavItem;
+  active: string;
+  onClose: () => void;
+  withDescription: boolean;
+}) {
+  const t = useTranslations('Nav');
+  const label = item.simpleLabelKey ? t(item.simpleLabelKey) : t(item.labelKey);
+  const description = withDescription && item.descKey ? t(item.descKey) : null;
+  return (
+    <Link
+      href={item.href}
+      onClick={onClose}
+      aria-current={active === item.href ? 'page' : undefined}
+      className="flex min-h-11 items-start gap-3 rounded-md px-3 py-2 hover:bg-surface-2 focus-visible:-outline-offset-2 aria-[current=page]:bg-primary/10 aria-[current=page]:text-primary"
+    >
+      <NavIcon name={item.icon} />
+      <span className="min-w-0">
+        <span className="block">{label}</span>
+        {description && <span className="block text-xs text-muted">{description}</span>}
+      </span>
+    </Link>
+  );
+}
+
+function Directory({
+  active,
+  mode,
+  onClose,
+}: {
+  active: string;
+  mode: 'simple' | 'advanced';
+  onClose: () => void;
+}) {
   const t = useTranslations('Nav');
   const id = useId();
   const search = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState('');
   const filter = normalizeSearch(query);
-  const groups = NAV_GROUPS.map((group) => ({
+  const searching = filter.length > 0;
+
+  const matches = (item: NavItem, groupKey: string) =>
+    normalizeSearch(
+      `${t(item.labelKey)} ${item.simpleLabelKey ? t(item.simpleLabelKey) : ''} ${t(groupKey)} ${item.href}`,
+    ).includes(filter);
+
+  // Search always spans every page, in either mode, so nothing is unreachable.
+  const searchGroups = NAV_GROUPS.map((group) => ({
     ...group,
-    items: group.items.filter((item) =>
-      normalizeSearch(`${t(item.labelKey)} ${t(group.key)} ${item.href}`).includes(filter),
-    ),
+    items: group.items.filter((item) => matches(item, group.key)),
   })).filter((group) => group.items.length);
+
+  // Simple view (no query): core pages up front with their descriptions, the
+  // rest tucked into a collapsed "Advanced" group.
+  const {groups: coreGroups, advanced} = partitionNav(NAV_GROUPS, mode);
+  const simpleView = mode === 'simple' && !searching;
 
   return (
     <Modal
@@ -380,8 +484,10 @@ function Directory({active, onClose}: {active: string; onClose: () => void}) {
         }}
       />
       <nav id={id} aria-label={t('navigation')} className="mt-4 max-h-[55dvh] space-y-4 overflow-y-auto">
-        {!groups.length && <p role="status" className="py-4 text-muted">{t('noPages')}</p>}
-        {groups.map((group) => {
+        {searching && !searchGroups.length && (
+          <p role="status" className="py-4 text-muted">{t('noPages')}</p>
+        )}
+        {(searching ? searchGroups : coreGroups).map((group) => {
           const headingId = `${id}-${group.key}`;
           return (
             <div key={group.key} role="group" aria-labelledby={headingId}>
@@ -390,21 +496,36 @@ function Directory({active, onClose}: {active: string; onClose: () => void}) {
               </span>
               <div className="grid gap-1 sm:grid-cols-2">
                 {group.items.map((item) => (
-                  <Link
+                  <DirectoryLink
                     key={item.href}
-                    href={item.href}
-                    onClick={onClose}
-                    aria-current={active === item.href ? 'page' : undefined}
-                    className="flex min-h-11 items-center gap-3 rounded-md px-3 hover:bg-surface-2 focus-visible:-outline-offset-2 aria-[current=page]:bg-primary/10 aria-[current=page]:text-primary"
-                  >
-                    <NavIcon name={item.icon} />
-                    {t(item.labelKey)}
-                  </Link>
+                    item={item}
+                    active={active}
+                    onClose={onClose}
+                    withDescription={simpleView}
+                  />
                 ))}
               </div>
             </div>
           );
         })}
+        {simpleView && advanced.length > 0 && (
+          <details className="rounded-md border border-border bg-surface-2/40">
+            <summary className="cursor-pointer select-none px-3 py-2 font-mono text-xs uppercase tracking-wider text-muted">
+              {t('groupAdvanced')}
+            </summary>
+            <div className="grid gap-1 px-1 pb-2 sm:grid-cols-2">
+              {advanced.map((item) => (
+                <DirectoryLink
+                  key={item.href}
+                  item={item}
+                  active={active}
+                  onClose={onClose}
+                  withDescription={false}
+                />
+              ))}
+            </div>
+          </details>
+        )}
       </nav>
     </Modal>
   );
@@ -420,8 +541,10 @@ export default function Sidebar({
   onClose: () => void;
 }) {
   const t = useTranslations('Nav');
+  const [mode] = useUiMode();
   const active = activeNavHref(usePathname() ?? '/');
-  const inDirectory = !RAIL_ITEMS.some((item) => item.href === active);
+  const railItems = mode === 'simple' ? CORE_ITEMS : RAIL_ITEMS;
+  const inDirectory = !railItems.some((item) => item.href === active);
 
   return (
     <>
@@ -444,21 +567,34 @@ export default function Sidebar({
             </svg>
             {t('allPages')}
           </button>
-          {RAIL_ITEMS.map((item) => (
+          {railItems.map((item) => (
             <Link
               key={item.href}
               href={item.href}
-              title={t(item.labelKey)}
+              title={item.simpleLabelKey ? t(item.simpleLabelKey) : t(item.labelKey)}
               aria-current={active === item.href ? 'page' : undefined}
               className={item.labelKey === 'settings' ? 'rail-item mt-auto' : 'rail-item'}
             >
               <NavIcon name={item.icon} />
-              {t(SHORT_LABELS[item.labelKey] ?? item.labelKey)}
+              {t(SHORT_LABELS[item.labelKey] ?? item.simpleLabelKey ?? item.labelKey)}
             </Link>
           ))}
+          {mode === 'simple' && (
+            <button
+              type="button"
+              aria-haspopup="dialog"
+              aria-expanded={open}
+              title={t('groupAdvanced')}
+              className="rail-item mt-auto"
+              onClick={onOpen}
+            >
+              <NavIcon name="settings" />
+              {t('groupAdvanced')}
+            </button>
+          )}
         </nav>
       </aside>
-      {open && <Directory active={active} onClose={onClose} />}
+      {open && <Directory active={active} mode={mode} onClose={onClose} />}
     </>
   );
 }
