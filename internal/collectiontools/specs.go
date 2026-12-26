@@ -20,6 +20,9 @@ import (
 // ToolName is the canonical M9 collection internal tool name.
 const ToolName = "session_collect"
 
+// Roles are the allowed agent roles for session_collect.
+var Roles = []string{"exploit", "verifier"}
+
 // SchemaJSON is the strict input schema for session_collect.
 const SchemaJSON = `{"type":"object","additionalProperties":false,"properties":{"target_id":{"type":"string","minLength":1,"maxLength":128},"endpoint_ref":{"type":"string","minLength":1,"maxLength":128},"session_id":{"type":"string","minLength":1,"maxLength":128},"remote_path":{"type":"string","minLength":1,"maxLength":1024},"purpose":{"type":"string","enum":["evidence","triage","config"]},"max_bytes":{"type":"integer","minimum":1,"maximum":8388608},"approval_id":{"type":"string","minLength":1,"maxLength":128},"approval_hash":{"type":"string","minLength":1,"maxLength":256}},"required":["target_id","endpoint_ref","session_id","remote_path","purpose"]}`
 

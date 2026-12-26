@@ -25,13 +25,16 @@ import (
 	"pwnix/internal/attack"
 	"pwnix/internal/attackkb"
 	"pwnix/internal/campaign"
+	"pwnix/internal/collection"
 	"pwnix/internal/cryptoproof"
 	"pwnix/internal/curator"
 	"pwnix/internal/datatools"
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
 	"pwnix/internal/gateway"
+	"pwnix/internal/impact"
 	"pwnix/internal/impactproof"
+	"pwnix/internal/initialaccess"
 	"pwnix/internal/inteltools"
 	"pwnix/internal/kbtools"
 	"pwnix/internal/labservice"
@@ -50,6 +53,7 @@ import (
 	"pwnix/internal/runtime"
 	"pwnix/internal/secrets"
 	"pwnix/internal/services"
+	"pwnix/internal/stealthtools"
 	"pwnix/internal/store"
 	"pwnix/internal/toolexec"
 	"pwnix/internal/vault"
@@ -350,20 +354,25 @@ type Config struct {
 
 // Engine is the durable run engine.
 type Engine struct {
-	Store            *store.Store
-	Queue            queue.Queue
-	Agents           *agents.Set
-	Tools            ToolRunner
-	Router           Router
-	Now              func() time.Time
-	WorkerID         string
-	Artifacts        *artifacts.Store
-	InternalTools    inteltools.Executor
-	KBTools          kbtools.Executor
-	AttackKB         attackkb.Executor
-	PayloadLookup    *datatools.Service
-	OAST             *oast.Service
-	OSINT            *osinttools.Service
+	Store         *store.Store
+	Queue         queue.Queue
+	Agents        *agents.Set
+	Tools         ToolRunner
+	Router        Router
+	Now           func() time.Time
+	WorkerID      string
+	Artifacts     *artifacts.Store
+	InternalTools inteltools.Executor
+	KBTools       kbtools.Executor
+	AttackKB      attackkb.Executor
+	PayloadLookup *datatools.Service
+	OAST          *oast.Service
+	OSINT         *osinttools.Service
+	// M9 assigned-target services (wired by cmd/rtw after construction).
+	Collection       *collection.Service
+	Stealth          *stealthtools.Service
+	Impact           *impact.Service
+	InitialAccess    *initialaccess.Service
 	ResearchTools    researchtools.Executor
 	ResearchVerifier *research.ResearchVerifier
 	Research         *research.Services

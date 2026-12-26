@@ -201,6 +201,15 @@ var validCredentialRefPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{
 // never accept approval_id/approval_hash as model-supplied arguments.
 var approvalArgsExemptTools = map[string]bool{
 	"crypto_sweep_execute": true,
+	// M9 assigned-target tools expose optional approval_id/approval_hash
+	// arguments per the M9 plan contract (single-use hash-bound step-up
+	// approvals are still validated/consumed server-side before side effects).
+	"session_collect":       true,
+	"defense_impairment":    true,
+	"impact_simulate":       true,
+	"phishing_simulate":     true,
+	"remote_access_check":   true,
+	"supply_chain_simulate": true,
 }
 
 // ValidateInternalToolGateMetadata enforces the fail-closed gate metadata

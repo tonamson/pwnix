@@ -146,8 +146,13 @@ func TestInternalToolGateAuditRegistryMetadata(t *testing.T) {
 		}
 		// Model schemas must not accept approval ids/hashes as model args,
 		// except the preserved accepted V5 crypto_sweep_execute contract.
+		m9ApprovalArgs := map[string]bool{
+			"session_collect": true, "defense_impairment": true, "impact_simulate": true,
+			"phishing_simulate": true, "remote_access_check": true, "supply_chain_simulate": true,
+		}
 		if schemaDeclaresApprovalArgs(spec.Schema) {
-			require.Equal(t, "crypto_sweep_execute", spec.Name, "schema for %s must not accept approval_id/approval_hash", spec.Name)
+			require.True(t, spec.Name == "crypto_sweep_execute" || m9ApprovalArgs[spec.Name],
+				"schema for %s must not accept approval_id/approval_hash", spec.Name)
 		}
 		require.False(t, spec.OperatorOnly, "registered tool %s must not be operator-only", spec.Name)
 	}

@@ -61,6 +61,18 @@ func documentedSkips() []CapabilitySkip {
 			PlanOrigin: "M9 Task 3",
 		},
 		{
+			Name:       "rdp_client",
+			Kind:       "capability",
+			Reason:     "RDP client action in remote_access_check has no verified pinned client wrapper in the post-M8 inventory; the tool fails closed with ErrRDPClientUnavailable",
+			PlanOrigin: "M9 Task 8",
+		},
+		{
+			Name:       "vpn_appliance",
+			Kind:       "capability",
+			Reason:     "No assigned-target VPN service kind/client exists in the M9 target descriptor or pinned inventory; remote access check exposes ssh/smb/winrm only plus documented rdp skip",
+			PlanOrigin: "M9 Task 8",
+		},
+		{
 			Name:       "apt_cloud_chain",
 			Kind:       "capability",
 			Reason:     "T1078.004 cloud account valid-accounts chain is deferred: U3 cloud account/credential_ref + CloudEnabled are outside the assigned-target descriptor",
