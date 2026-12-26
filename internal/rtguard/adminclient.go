@@ -162,3 +162,35 @@ func (c *AdminClient) AuditSince(ctx context.Context, since int64) ([]AuditEntry
 	}
 	return out.Entries, out.NextSeq, nil
 }
+
+// PushAnonymity applies a targeted per-engagement Tor anonymity profile without
+// replacing the shared policy snapshot. Password is never included in errors.
+func (c *AdminClient) PushAnonymity(ctx context.Context, engagementID string, profile AnonymityProfile, require bool) error {
+	if err := profile.Validate(); err != nil {
+		return err
+	}
+	payload := map[string]any{
+		"engagement_id":     engagementID,
+		"profile":           profile,
+		"require_anonymity": require,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return errors.New("rtguard: encode anonymity request failed")
+	}
+	req, err := c.newRequest(ctx, http.MethodPost, "/admin/anonymity", bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.do(req)
+	if err != nil {
+		return errors.New("rtguard: anonymity push failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxAdminErrorBytes))
+		return fmt.Errorf("rtguard: anonymity push failed with status %d", resp.StatusCode)
+	}
+	return nil
+}

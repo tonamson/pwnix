@@ -92,6 +92,8 @@ type Config struct {
 	Now        func() time.Time
 	Dialer     func(ctx context.Context, network, addr string) (net.Conn, error)
 	AuditLimit int
+	// Tor is the mandatory Tor-only egress dialer/resolver. Nil fails closed.
+	Tor TorDialer
 }
 
 // PolicySnapshot is the full policy state pushed to the guard. It replaces the
@@ -110,6 +112,8 @@ type PolicySnapshot struct {
 	// egress profiles. Requests authenticate with username
 	// "cloud_osint_<engagementID>".
 	CloudOSINT map[string]EngagementGuard `json:"cloud_osint,omitempty"`
+	// AnonymityRequired lists engagements that must use Tor-only egress.
+	AnonymityRequired []string `json:"anonymity_required,omitempty"`
 }
 
 // EngagementGuard holds the egress policy for one engagement.
@@ -121,6 +125,9 @@ type EngagementGuard struct {
 	// Rules is a deprecated alias for ScopeRules, accepted so snapshots that
 	// use the older field name continue to validate and load.
 	Rules []ScopeRule `json:"rules,omitempty"`
+	// M11 Tor-only anonymity profile and requirement marker.
+	Anonymity        *AnonymityProfile `json:"anonymity,omitempty"`
+	RequireAnonymity bool              `json:"require_anonymity,omitempty"`
 }
 
 func effectiveScopeRules(guard EngagementGuard) []ScopeRule {
@@ -368,10 +375,17 @@ type Server struct {
 	resolver   Resolver
 	now        func() time.Time
 	dialer     func(ctx context.Context, network, addr string) (net.Conn, error)
+	tor        TorDialer
 	audit      *auditLog
 
-	mu   sync.RWMutex
-	snap *runtimeSnapshot
+	mu        sync.RWMutex
+	snap      *runtimeSnapshot
+	anonymity map[string]anonymityEntry
+}
+
+type anonymityEntry struct {
+	profile AnonymityProfile
+	require bool
 }
 
 // New builds a Server with defaults applied for nil Config dependencies.
@@ -390,6 +404,8 @@ func New(cfg Config) *Server {
 		cfg.AuditLimit = defaultAuditLimit
 	}
 	return &Server{
+		tor:        cfg.Tor,
+		anonymity:  map[string]anonymityEntry{},
 		adminToken: cfg.AdminToken,
 		resolver:   cfg.Resolver,
 		now:        cfg.Now,
@@ -615,6 +631,49 @@ func (s *Server) adminAuthorized(r *http.Request) bool {
 	return secureEqual(strings.TrimSpace(token), s.adminToken)
 }
 
+// SetAnonymity applies a targeted, idempotent per-engagement anonymity profile
+// without replacing the policy snapshot or affecting other engagements.
+func (s *Server) SetAnonymity(engagementID string, profile AnonymityProfile, require bool) error {
+	engagementID = strings.TrimSpace(engagementID)
+	if engagementID == "" {
+		return errors.New("engagement_id is required")
+	}
+	if err := profile.Validate(); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.anonymity == nil {
+		s.anonymity = map[string]anonymityEntry{}
+	}
+	s.anonymity[engagementID] = anonymityEntry{profile: profile, require: require}
+	return nil
+}
+
+func (s *Server) handleAdminAnonymity(w http.ResponseWriter, r *http.Request) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 64*1024+1))
+	if err != nil || len(body) > 64*1024 {
+		writeJSONError(w, http.StatusBadRequest, "invalid anonymity request")
+		return
+	}
+	var req struct {
+		EngagementID     string           `json:"engagement_id"`
+		Profile          AnonymityProfile `json:"profile"`
+		RequireAnonymity bool             `json:"require_anonymity"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid anonymity request")
+		return
+	}
+	if err := s.SetAnonymity(req.EngagementID, req.Profile, req.RequireAnonymity); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "engagement_id": req.EngagementID})
+}
+
 func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 	if !s.adminAuthorized(r) {
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
@@ -627,6 +686,12 @@ func (s *Server) handleAdmin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	case "/admin/anonymity":
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		s.handleAdminAnonymity(w, r)
 	case "/admin/policy":
 		if r.Method != http.MethodPost {
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
