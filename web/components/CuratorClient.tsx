@@ -26,6 +26,7 @@ import {
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import {useUiMode} from '@/components/use-ui-mode';
 import {
   getCuratorRun,
   getCuratorStatus,
@@ -184,6 +185,7 @@ export default function CuratorClient() {
   const locale = useLocale();
   const {token, ready} = useToken();
   const {toast} = useToast();
+  const [mode] = useUiMode();
 
   const [status, setStatus] = useState<CuratorStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(false);
@@ -565,6 +567,7 @@ export default function CuratorClient() {
             </CardContent>
           </Card>
 
+          {mode === 'advanced' ? (
           <Card>
             <CardHeader>
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -663,6 +666,7 @@ export default function CuratorClient() {
               </div>
             </CardContent>
           </Card>
+          ) : null}
 
           <div className="grid gap-6 lg:grid-cols-3">
             <Card className="lg:col-span-2">
@@ -724,6 +728,7 @@ export default function CuratorClient() {
               </CardContent>
             </Card>
 
+            {mode === 'advanced' ? (
             <Card>
               <CardHeader>
                 <CardTitle>{t('tokensTitle')}</CardTitle>
@@ -741,6 +746,7 @@ export default function CuratorClient() {
                 />
               </CardContent>
             </Card>
+            ) : null}
           </div>
 
           <Card>
@@ -802,8 +808,11 @@ export default function CuratorClient() {
                       {status.last_run.error}
                     </p>
                   ) : null}
-                  <RunCountersGrid run={status.last_run} locale={locale} />
-                  {Array.isArray(status.last_run.counters?.warning_details) &&
+                  {mode === 'advanced' ? (
+                    <RunCountersGrid run={status.last_run} locale={locale} />
+                  ) : null}
+                  {mode === 'advanced' &&
+                  Array.isArray(status.last_run.counters?.warning_details) &&
                   status.last_run.counters.warning_details.length > 0 ? (
                     <div className="space-y-1">
                       <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
@@ -908,6 +917,7 @@ export default function CuratorClient() {
             </CardContent>
           </Card>
 
+          {mode === 'advanced' ? (
           <Card>
             <CardHeader>
               <div className="flex flex-wrap items-start justify-between gap-3">
@@ -1059,6 +1069,7 @@ export default function CuratorClient() {
               )}
             </CardContent>
           </Card>
+          ) : null}
         </>
       ) : null}
 
