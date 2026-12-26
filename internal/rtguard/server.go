@@ -236,6 +236,11 @@ func validateSnapshotGuardKey(principal string, guard EngagementGuard) error {
 	if strings.TrimSpace(guard.ProxySecret) == "" {
 		return fmt.Errorf("engagement %q: proxy secret is required", principal)
 	}
+	if guard.Anonymity != nil {
+		if err := guard.Anonymity.Validate(); err != nil {
+			return fmt.Errorf("engagement %q: %w", principal, err)
+		}
+	}
 	if strings.TrimSpace(guard.ProxySecret) != guard.ProxySecret {
 		return fmt.Errorf("engagement %q: proxy secret must not contain surrounding whitespace", principal)
 	}
@@ -1549,6 +1554,13 @@ func copyResponseHeaders(destination, source http.Header) {
 
 func (s *Server) forwardHTTP(w http.ResponseWriter, r *http.Request, ip net.IP, target scope.Target, engagementID, rule string, waitMS int64, anonymous bool, anon AnonymityProfile) {
 	outReq := r.Clone(r.Context())
+	cleanURL := *r.URL
+	cleanURL.User = nil
+	cleanURL.Scheme = target.Scheme
+	outReq.URL = &cleanURL
+	outReq.RequestURI = ""
+	outReq.TransferEncoding = nil
+	outReq.Header = sanitizeRequestHeaders(r.Header)
 	if anonymous {
 		for _, h := range anonymityHeaders() {
 			outReq.Header.Del(h)
@@ -1557,13 +1569,6 @@ func (s *Server) forwardHTTP(w http.ResponseWriter, r *http.Request, ip net.IP, 
 		outReq.Header.Set("User-Agent", ua)
 		outReq.Header.Set("Accept-Language", lang)
 	}
-	cleanURL := *r.URL
-	cleanURL.User = nil
-	cleanURL.Scheme = target.Scheme
-	outReq.URL = &cleanURL
-	outReq.RequestURI = ""
-	outReq.TransferEncoding = nil
-	outReq.Header = sanitizeRequestHeaders(r.Header)
 	if r.Host != "" {
 		outReq.Host = r.Host
 	} else {
@@ -1571,12 +1576,18 @@ func (s *Server) forwardHTTP(w http.ResponseWriter, r *http.Request, ip net.IP, 
 	}
 
 	dialAddress := net.JoinHostPort(ip.String(), strconv.Itoa(target.Port))
+	dial := s.dialer
+	if anonymous {
+		dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return s.tor.DialViaTor(ctx, anon.SocksUsername, anon.SocksPassword, network, addr)
+		}
+	}
 	transport := &http.Transport{
 		Proxy:              nil,
 		DisableCompression: true,
 		ForceAttemptHTTP2:  false,
 		DialContext: func(ctx context.Context, _ string, _ string) (net.Conn, error) {
-			return s.dialer(ctx, "tcp", dialAddress)
+			return dial(ctx, "tcp", dialAddress)
 		},
 	}
 	if target.Scheme == "https" {
