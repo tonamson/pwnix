@@ -822,10 +822,10 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (Result, error)
   - `git status --short` review: only intended files; `.commandcode/`/`.superpowers/` never staged; no push.
 - Roadmap M9 status updated from NOT STARTED to COMPLETE only when the above are green or explicitly skipped with documented reasons.
 
-- [ ] **Step 1: Run final verification commands** (above) and capture actual output.
-- [ ] **Step 2: Write the acceptance report** with exact evidence and skips.
-- [ ] **Step 3: Update roadmap M9 status/evidence** only if all gates pass or truthful skips are recorded.
-- [ ] **Step 4: Commit** `git add docs/superpowers/reports/<execution-date>-pwnix-m9-attack-coverage-acceptance.md docs/superpowers/plans/2026-12-17-pwnix-master-delivery-roadmap.md && git commit -m "docs(m9): record attack coverage acceptance evidence and status"`.
+- [x] **Step 1: Run final verification commands** (above) and capture actual output.
+- [x] **Step 2: Write the acceptance report** with exact evidence and skips.
+- [x] **Step 3: Update roadmap M9 status/evidence** only if all gates pass or truthful skips are recorded.
+- [x] **Step 4: Commit** `git add docs/superpowers/reports/<execution-date>-pwnix-m9-attack-coverage-acceptance.md docs/superpowers/plans/2026-12-17-pwnix-master-delivery-roadmap.md && git commit -m "docs(m9): record attack coverage acceptance evidence and status"`.
 
 ---
 
@@ -866,3 +866,5 @@ func (r *Runner) Run(ctx context.Context, req RunRequest) (Result, error)
 - **No duplicates:** no new approval table/route/hash, KB table, Atomic catalog, Navigator builder, benchmark framework, or migration. Impact confirmation reuses the approvals table with an additive kind; Sigma reuses `kb_detection_rules`; coverage reuses `BenchmarkMetrics` conventions; Initial Access reuses U1 vault and assigned target services; APT playbooks use the U2 playbook system and existing manifests.
 - **Gaps/limits:** real Windows actions depend on the assigned target's WinRM endpoint (gated), SIEM profile is deferred, M365 collection is deferred, SMB exfil needs the target SMB service, RDP/VPN in Initial Access are documented skips when clients/appliances are not verified, and phishing/supply-chain runs require the assigned mail/landing/registry services. Every limit has an explicit reason and a capability test.
 - **No unresolved decisions:** channel set, action allowlists, caps, approval classes, task order, shared-file ownership and skip policy are fixed above; conditional paths are exact verification gates, not open choices.
+
+**M9 Status: COMPLETE 15/15 (2026-12-26, main `a021c59`) — see `docs/superpowers/reports/2026-12-26-pwnix-m9-attack-coverage-acceptance.md`.**
