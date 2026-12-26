@@ -1592,7 +1592,8 @@
     "tabSkills": "Skills",
     "tabCrypto": "Crypto",
     "tabNotifications": "Notifications",
-    "tabRetention": "Retention"
+    "tabRetention": "Retention",
+    "tabAnonymity": "Anonymity"
   },
   "CloudLab": {
     "title": "Cloud settings and credentials",
@@ -5820,5 +5821,27 @@
     "empty": "No targets yet.",
     "loading": "Loading…",
     "circuit": "Circuit generation"
+  },
+  "Anonymity": {
+    "title": "Anonymity & Tor egress",
+    "subtitle": "Tor-only egress profile, bridges and OAST policy for partner operations.",
+    "torStatus": "Tor status",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "oastMode": "OAST mode",
+    "hasControlPassword": "Control password",
+    "hasBridges": "Bridges",
+    "yes": "Yes",
+    "no": "No",
+    "controlEnabled": "Control enabled",
+    "bridges": "Bridges",
+    "bridgesPlaceholder": "Bridges (write-only; never displayed)",
+    "save": "Save settings",
+    "testTor": "Test Tor",
+    "torReady": "Tor ready",
+    "torUnavailable": "Tor unavailable",
+    "saved": "Saved",
+    "error": "Request failed",
+    "loading": "Loading…"
   }
 }

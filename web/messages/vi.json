@@ -1592,7 +1592,8 @@
     "tabSkills": "Kỹ năng",
     "tabCrypto": "Tiền mã hóa",
     "tabNotifications": "Thông báo",
-    "tabRetention": "Lưu giữ dữ liệu"
+    "tabRetention": "Lưu giữ dữ liệu",
+    "tabAnonymity": "Ẩn danh"
   },
   "CloudLab": {
     "title": "Cài đặt cloud và thông tin đăng nhập",
@@ -5820,5 +5821,27 @@
     "empty": "Chưa có mục tiêu.",
     "loading": "Đang tải…",
     "circuit": "Thế hệ mạch"
+  },
+  "Anonymity": {
+    "title": "Ẩn danh & egress Tor",
+    "subtitle": "Hồ sơ egress chỉ qua Tor, cầu nối và chính sách OAST cho hoạt động đối tác.",
+    "torStatus": "Trạng thái Tor",
+    "enabled": "Đang bật",
+    "disabled": "Đang tắt",
+    "oastMode": "Chế độ OAST",
+    "hasControlPassword": "Mật khẩu điều khiển",
+    "hasBridges": "Cầu nối",
+    "yes": "Có",
+    "no": "Không",
+    "controlEnabled": "Bật điều khiển",
+    "bridges": "Cầu nối",
+    "bridgesPlaceholder": "Cầu nối (chỉ ghi; không hiển thị lại)",
+    "save": "Lưu cài đặt",
+    "testTor": "Kiểm tra Tor",
+    "torReady": "Tor sẵn sàng",
+    "torUnavailable": "Tor không khả dụng",
+    "saved": "Đã lưu",
+    "error": "Yêu cầu thất bại",
+    "loading": "Đang tải…"
   }
 }
