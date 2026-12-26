@@ -259,3 +259,7 @@ func RegisterInternalTools(svc *Services) error {
 	registered = true
 	return nil
 }
+
+// RegisterAll is the final-wiring registration entry point for all M11
+// partner internal tools.
+func RegisterAll(svc *Services) error { return RegisterInternalTools(svc) }
