@@ -111,6 +111,9 @@ type Deps struct {
 	// research routes closed with 503.
 	Research     *research.Services
 	ResearchJobs ResearchJobEnqueuer
+	// M9 coverage validation enqueuer. Nil falls back to Engine and fails
+	// closed with 503 when neither implements it.
+	CoverageJobs CoverageValidateEnqueuer
 	// U4 universal report/PoC services. Nil fails routes closed with 503.
 	Reports *report.Service
 	POC     *poc.Service
@@ -665,6 +668,13 @@ func New(deps Deps) *Server {
 			pr.Post("/{id}/cve-candidate", s.postResearchCVECandidate)
 		})
 		pr.Get("/api/v1/tools", s.listTools)
+		pr.Get("/api/v1/attack-coverage/techniques", s.listAttackCoverageTechniques)
+		pr.Get("/api/v1/attack-coverage/reports", s.listCoverageReports)
+		pr.Get("/api/v1/attack-coverage/reports/{id}", s.getCoverageReport)
+		pr.Get("/api/v1/attack-coverage/reports/{id}/navigator", s.getCoverageNavigator)
+		pr.Post("/api/v1/attack-coverage/validate", s.postCoverageValidate)
+		pr.Get("/api/v1/collection/artifacts", s.listCollectionArtifactsMetadata)
+		pr.Get("/api/v1/exfil/staged", s.listExfilStagedMetadata)
 		pr.Get("/api/v1/logs/events", s.listLogEvents)
 		pr.Get("/api/v1/logs/audit/export", s.exportAuditLog)
 		pr.Get("/api/v1/logs/system", s.listSystemLogs)

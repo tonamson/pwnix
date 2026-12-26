@@ -46,6 +46,7 @@ const (
 	JobKindNotifyFinding       = "notify_finding"
 	JobKindRetention           = "retention"
 	JobKindIntegrity           = "integrity_check"
+	JobKindCoverageValidate    = "coverage_validate"
 
 	// V2 U5 zero-day research job kinds.
 	JobKindResearchSourceIngest     = "research_source_ingest"
@@ -458,6 +459,13 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 			return fmt.Errorf("engine: decode lab_service_reconcile job payload: %w", err)
 		}
 		return e.handleLabServiceReconcile(ctx, p)
+	case JobKindCoverageValidate:
+		p, err := decodeCoverageValidateJobPayload(job.Payload)
+		if err != nil {
+			return fmt.Errorf("engine: decode coverage_validate job payload: %w", err)
+		}
+		_, err = e.ExecuteCoverageValidate(ctx, p)
+		return err
 	case JobKindSessionOp:
 		var p SessionOpPayload
 		if err := json.Unmarshal(job.Payload, &p); err != nil {

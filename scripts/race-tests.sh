@@ -49,7 +49,7 @@ set -eu
 # and remain covered by `--full` (./...) or by passing them as explicit package
 # args — run that as a long/nightly gate, e.g.
 # `scripts/race-tests.sh --timeout 120m ./internal/engine`.
-DEFAULT_PACKAGES='./internal/queue ./internal/approval ./internal/cryptoproof/... ./internal/verify ./internal/recon ./internal/scope ./internal/rtnet ./internal/intel ./internal/sandbox'
+DEFAULT_PACKAGES='./internal/queue ./internal/approval ./internal/cryptoproof/... ./internal/verify ./internal/recon ./internal/scope ./internal/rtnet ./internal/intel ./internal/sandbox ./internal/attcoverage ./internal/assignedtarget ./internal/collection ./internal/collectiontools ./internal/exfil ./internal/exfittools ./internal/stealthtools ./internal/impact ./internal/impacttools ./internal/initialaccess ./internal/initialaccesstools ./internal/detection ./internal/detectiontools'
 
 usage() {
   cat <<'EOF'
