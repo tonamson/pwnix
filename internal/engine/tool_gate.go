@@ -211,6 +211,7 @@ var approvalArgsExemptTools = map[string]bool{
 	"remote_access_check":   true,
 	"supply_chain_simulate": true,
 	"exfil_c2_send":         true,
+	"coverage_validate":     true,
 }
 
 // ValidateInternalToolGateMetadata enforces the fail-closed gate metadata

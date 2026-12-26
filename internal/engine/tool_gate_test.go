@@ -149,7 +149,7 @@ func TestInternalToolGateAuditRegistryMetadata(t *testing.T) {
 		m9ApprovalArgs := map[string]bool{
 			"session_collect": true, "defense_impairment": true, "impact_simulate": true,
 			"phishing_simulate": true, "remote_access_check": true, "supply_chain_simulate": true,
-			"exfil_c2_send": true,
+			"exfil_c2_send": true, "coverage_validate": true,
 		}
 		if schemaDeclaresApprovalArgs(spec.Schema) {
 			require.True(t, spec.Name == "crypto_sweep_execute" || m9ApprovalArgs[spec.Name],

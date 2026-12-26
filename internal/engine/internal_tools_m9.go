@@ -8,6 +8,7 @@ import (
 
 	"pwnix/internal/collection"
 	"pwnix/internal/collectiontools"
+	"pwnix/internal/detectiontools"
 	"pwnix/internal/domain"
 	"pwnix/internal/exfittools"
 	"pwnix/internal/impacttools"
@@ -162,6 +163,34 @@ func registerM9InternalTools() {
 			}
 			exec := &exfittools.C2Executor{Service: eng.ExfilC2}
 			res, err := exec.Execute(ctx, exfittools.C2ToolRequest{
+				EngagementID: req.EngagementID, RunID: req.RunID, NodeID: req.NodeID,
+				Args: json.RawMessage(req.CanonicalArgs),
+			})
+			if err != nil {
+				return InternalToolResult{}, err
+			}
+			return InternalToolResult{Output: res.Output}, nil
+		},
+	))
+
+	register(m9GatedSpec(
+		detectiontools.ToolName,
+		"Run bounded composition: assigned-target atomics, telemetry collection, Sigma matching and coverage report + Navigator artifacts.",
+		detectiontools.Roles,
+		detectiontools.SchemaJSON,
+		detectiontools.PolicyMeta,
+		detectiontools.ValidateArgs,
+		detectiontools.Sanitize,
+		func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error) {
+			eng, err := m9Engine(ctx)
+			if err != nil {
+				return InternalToolResult{}, err
+			}
+			if eng.Coverage == nil {
+				return InternalToolResult{}, errors.New("engine: coverage validation runner is not configured")
+			}
+			exec := &detectiontools.Executor{Runner: eng.Coverage}
+			res, err := exec.Execute(ctx, detectiontools.Request{
 				EngagementID: req.EngagementID, RunID: req.RunID, NodeID: req.NodeID,
 				Args: json.RawMessage(req.CanonicalArgs),
 			})

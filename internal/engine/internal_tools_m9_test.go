@@ -24,6 +24,7 @@ func TestM9InternalToolsRegistered(t *testing.T) {
 		"stage_data":            {policy.PackCollection, []string{"exploit", "verifier"}, policy.ClassCollection},
 		"exfil_stage":           {policy.PackExfiltration, []string{"exploit", "verifier"}, policy.ClassInternal},
 		"exfil_c2_send":         {policy.PackExfiltration, []string{"exploit"}, policy.ClassExfiltration},
+		"coverage_validate":     {policy.PackAttackValidation, []string{"exploit", "vuln_researcher", "verifier"}, policy.ClassActive},
 		"defense_impairment":    {policy.PackDefenseImpairment, []string{"exploit"}, policy.ClassDefenseImpairment},
 		"impact_simulate":       {policy.PackImpact, []string{"exploit", "verifier"}, policy.ClassImpact},
 		"phishing_simulate":     {policy.PackInitialAccess, []string{"exploit"}, policy.ClassInitialAccess},

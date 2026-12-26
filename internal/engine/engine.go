@@ -29,6 +29,7 @@ import (
 	"pwnix/internal/cryptoproof"
 	"pwnix/internal/curator"
 	"pwnix/internal/datatools"
+	"pwnix/internal/detection"
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
 	"pwnix/internal/exfittools"
@@ -375,6 +376,7 @@ type Engine struct {
 	Impact           *impact.Service
 	InitialAccess    *initialaccess.Service
 	ExfilC2          *exfittools.C2Service
+	Coverage         *detection.Runner
 	ResearchTools    researchtools.Executor
 	ResearchVerifier *research.ResearchVerifier
 	Research         *research.Services
