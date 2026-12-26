@@ -1,0 +1,49 @@
+{
+  "name": "identity_action",
+  "description": "Run a fixed allowlisted identity provider action against the operator-assigned identity target using the fixed-argv rt-identity wrapper; no free-form URL/host/tenant input.",
+  "pack": "identity",
+  "class": "identity",
+  "image": "pwnix-tools-exfil:local",
+  "binary": "/usr/local/bin/rt-identity",
+  "argv_prefix": ["/usr/local/bin/rt-identity"],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": ["action", "target_mode", "credential_ref"],
+    "properties": {
+      "action": {"type": "string", "enum": ["token_devicecode", "token_client_credentials", "graph_users", "graph_apps", "consent_grant", "prt_issue", "oauth_app_register", "okta_authn", "google_directory_users"]},
+      "target_mode": {"type": "string", "enum": ["assigned_sandbox"]},
+      "credential_ref": {"type": "string", "minLength": 1, "maxLength": 128},
+      "tenant_id": {"type": "string", "maxLength": 255},
+      "username": {"type": "string", "maxLength": 255},
+      "max_items": {"type": "integer", "minimum": 1, "maximum": 100}
+    }
+  },
+  "output_parser": "identity-json",
+  "risk": "high",
+  "requires_approval": true,
+  "approval_class": "identity_cloud",
+  "action_classes": {
+    "token_devicecode": "identity_cloud",
+    "token_client_credentials": "identity_cloud",
+    "graph_users": "identity_cloud",
+    "graph_apps": "identity_cloud",
+    "consent_grant": "identity_cloud",
+    "prt_issue": "identity_cloud",
+    "oauth_app_register": "identity_cloud",
+    "okta_authn": "identity_cloud",
+    "google_directory_users": "identity_cloud"
+  },
+  "allowed_roles": ["recon", "analyst", "exploit", "verifier"],
+  "timeout_max_s": 120,
+  "max_output_bytes": 1048576,
+  "sandbox_limits": {"memory_bytes": 536870912, "nano_cpus": 0.5, "pids_limit": 256},
+  "uses_credentials": true,
+  "lab_profile": "",
+  "lab_only": false,
+  "network_mode": "proxy",
+  "attack_technique_ids": ["T1078.004", "T1528", "T1550.001", "T1098.001", "T1098.003", "T1087.004", "T1526"],
+  "license": "MIT",
+  "license_note": "in-repo rt-identity wrapper and stdlib HTTP client; optional RoadTools/AzureHound tool manifests carry their own license values only when pinned",
+  "version": "1"
+}
