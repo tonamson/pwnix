@@ -5260,7 +5260,7 @@
   },
   "Impact": {
     "title": "Autonomous impact campaigns",
-    "subtitle": "Run goal-driven campaigns that plan, act, and re-plan within set limits. Confirmed impact stays separate from unverified findings, and raw evidence stays in the scoped viewer.",
+    "subtitle": "Run campaigns against operator-confirmed goals that plan, act, and re-plan within set limits. Confirmed impact stays separate from unverified findings, and raw evidence stays in the scoped viewer.",
     "loading": "Loading impact workspace...",
     "authRequiredTitle": "Authentication required",
     "authRequiredDescription": "Reconnect to the local operator API before starting or reviewing impact campaigns.",

@@ -5260,7 +5260,7 @@
   },
   "Impact": {
     "title": "Chiến dịch tác động tự động",
-    "subtitle": "Chạy các chiến dịch theo mục tiêu: lập kế hoạch, thực thi và điều chỉnh trong giới hạn đã đặt. Tác động đã xác minh được tách khỏi phát hiện chưa xác minh, và bằng chứng thô nằm trong trình xem theo phạm vi.",
+    "subtitle": "Chạy các chiến dịch theo mục tiêu do người vận hành xác nhận: lập kế hoạch, thực thi và điều chỉnh trong giới hạn đã đặt. Tác động đã xác minh được tách khỏi phát hiện chưa xác minh, và bằng chứng thô nằm trong trình xem theo phạm vi.",
     "loading": "Đang tải khu vực tác động...",
     "authRequiredTitle": "Cần xác thực",
     "authRequiredDescription": "Kết nối lại API vận hành cục bộ trước khi bắt đầu hoặc xem chiến dịch tác động.",
