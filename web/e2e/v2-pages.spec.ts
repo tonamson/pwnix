@@ -1036,10 +1036,12 @@ test.describe('V2 U1 pages browser check', () => {
     await expect(highCard.getByTestId('finding-detail')).toContainText('https://example.test/writeup');
     await expect(page).toHaveURL(/finding_id=find-1/);
 
-    // Severity/status/verification_policy filters sync to query params.
-    await page.getByTestId('findings-severity-filter').selectOption('high');
+    // Severity quick-chips sync to query params; deeper filters live under the
+    // "More filters" disclosure.
+    await page.getByTestId('findings-severity-chips').getByRole('button', {name: 'High'}).click();
     await expect(page.getByTestId('finding-card')).toHaveCount(1);
     await expect(page).toHaveURL(/severity=high/);
+    await page.getByText('More filters').click();
     await page.getByTestId('findings-status-filter').selectOption('verified');
     await expect(page.getByTestId('finding-card')).toHaveCount(1);
     await page.getByTestId('findings-status-filter').selectOption('rejected');
