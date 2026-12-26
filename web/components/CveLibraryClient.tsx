@@ -19,6 +19,7 @@ import {
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import {useUiMode} from '@/components/use-ui-mode';
 import {
   deleteKBEntry,
   getKBEntry,
@@ -287,6 +288,7 @@ function KbEntryDetail({
 }) {
   const t = useTranslations('CveLibrary');
   const locale = useLocale();
+  const [mode] = useUiMode();
   const {toast} = useToast();
   const statusHelpId = useId();
 
@@ -1048,6 +1050,7 @@ function KbEntryDetail({
         </Card>
       </div>
 
+      {mode === 'advanced' ? (
       <details>
         <summary>{t('advancedRawSummary')}</summary>
         <div className="space-y-4 p-3 pt-0 text-xs text-muted">
@@ -1107,6 +1110,7 @@ function KbEntryDetail({
           </pre>
         </div>
       </details>
+      ) : null}
 
       <ConfirmDialog
         open={deleteOpen}
@@ -1127,6 +1131,7 @@ function KbEntryDetail({
 export default function CveLibraryClient() {
   const t = useTranslations('CveLibrary');
   const locale = useLocale();
+  const [mode] = useUiMode();
   const {token, ready} = useToken();
   const {toast} = useToast();
 
@@ -1476,6 +1481,7 @@ export default function CveLibraryClient() {
               </Button>
             </div>
 
+            {mode === 'advanced' ? (
             <details>
               <summary>{t('advancedFiltersSummary')}</summary>
               <div className="space-y-4 p-3 pt-0">
@@ -1650,6 +1656,7 @@ export default function CveLibraryClient() {
                 </Button>
               </div>
             </details>
+            ) : null}
           </form>
         </CardContent>
       </Card>
@@ -1764,7 +1771,7 @@ export default function CveLibraryClient() {
                     description={t('emptySimpleDescription')}
                     action={
                       <Link
-                        href="/settings/cve-research"
+                        href="/curator"
                         className="inline-flex items-center border border-border bg-surface-2 px-3 py-2 text-xs uppercase tracking-wide text-text hover:bg-surface"
                       >
                         {t('emptySetupAction')}
