@@ -5727,5 +5727,20 @@
     "errors": "Lỗi",
     "emptyTitle": "Không có cài đặt lưu giữ",
     "emptyDescription": "API không trả về chính sách lưu giữ nào."
+  },
+  "AttackCoverage": {
+    "title": "Độ phủ tấn công",
+    "subtitle": "Độ phủ kỹ thuật ATT&CK và kiểm chứng phát hiện Sigma cho mục tiêu được giao.",
+    "techniques": "Kỹ thuật",
+    "reports": "Báo cáo độ phủ",
+    "status": "Trạng thái",
+    "tactic": "Chiến thuật",
+    "runId": "Run ID",
+    "load": "Tải báo cáo",
+    "emptyReports": "Chưa có báo cáo độ phủ cho run này.",
+    "validateHint": "Chạy coverage_validate từ run hoặc API để tạo báo cáo.",
+    "openReport": "Mở báo cáo",
+    "downloadNavigator": "Tải lớp Navigator",
+    "unknown": "Không rõ"
   }
 }

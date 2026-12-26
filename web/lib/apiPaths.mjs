@@ -596,4 +596,15 @@ export const apiPaths = {
   researchFindingVerify: (id) => `/api/v1/research/findings/${encodeId(id)}/verify`,
   researchFindingCveCandidate: (id) =>
     `/api/v1/research/findings/${encodeId(id)}/cve-candidate`,
+  attackCoverageTechniques: () => '/api/v1/attack-coverage/techniques',
+  attackCoverageReports: (params = {}) =>
+    `/api/v1/attack-coverage/reports${queryString({run_id: params.run_id})}`,
+  attackCoverageReport: (id) => `/api/v1/attack-coverage/reports/${encodeId(id)}`,
+  attackCoverageNavigator: (id) =>
+    `/api/v1/attack-coverage/reports/${encodeId(id)}/navigator`,
+  attackCoverageValidate: () => '/api/v1/attack-coverage/validate',
+  collectionArtifacts: (params = {}) =>
+    `/api/v1/collection/artifacts${queryString({run_id: params.run_id})}`,
+  exfilStaged: (params = {}) =>
+    `/api/v1/exfil/staged${queryString({run_id: params.run_id})}`,
 };

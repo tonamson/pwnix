@@ -517,6 +517,13 @@ export type ApiPaths = {
   researchOastInteractions: (id: string) => string;
   researchFindingVerify: (id: string) => string;
   researchFindingCveCandidate: (id: string) => string;
+  attackCoverageTechniques: () => string;
+  attackCoverageReports: (params?: {run_id?: string}) => string;
+  attackCoverageReport: (id: string) => string;
+  attackCoverageNavigator: (id: string) => string;
+  attackCoverageValidate: () => string;
+  collectionArtifacts: (params?: {run_id?: string}) => string;
+  exfilStaged: (params?: {run_id?: string}) => string;
 };
 
 export const apiPaths: ApiPaths;

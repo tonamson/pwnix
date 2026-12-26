@@ -5727,5 +5727,20 @@
     "errors": "Errors",
     "emptyTitle": "No retention settings available",
     "emptyDescription": "The API returned no retention policy."
+  },
+  "AttackCoverage": {
+    "title": "Attack coverage",
+    "subtitle": "ATT&CK technique coverage and Sigma detection validation for the assigned target.",
+    "techniques": "Techniques",
+    "reports": "Coverage reports",
+    "status": "Status",
+    "tactic": "Tactic",
+    "runId": "Run ID",
+    "load": "Load reports",
+    "emptyReports": "No coverage reports found for this run.",
+    "validateHint": "Run coverage_validate from a run or the API to generate a report.",
+    "openReport": "Open report",
+    "downloadNavigator": "Download Navigator layer",
+    "unknown": "Unknown"
   }
 }

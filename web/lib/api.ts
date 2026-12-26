@@ -3220,3 +3220,15 @@ export function runRetention(input: {dry_run: boolean}): Promise<RetentionRunRes
     jsonInit('POST', {dry_run: input.dry_run}),
   );
 }
+
+export function listAttackCoverageTechniques(options: ApiRequestOptions = {}): Promise<{data?: unknown[]}> {
+  return apiFetch<{data?: unknown[]}>(apiPaths.attackCoverageTechniques(), {signal: options.signal});
+}
+
+export function listAttackCoverageReports(runId: string, options: ApiRequestOptions = {}): Promise<{data?: unknown[]}> {
+  return apiFetch<{data?: unknown[]}>(apiPaths.attackCoverageReports({run_id: runId}), {signal: options.signal});
+}
+
+export function validateAttackCoverage(input: Record<string, unknown>): Promise<{job_id?: string}> {
+  return apiFetch<{job_id?: string}>(apiPaths.attackCoverageValidate(), jsonInit('POST', input));
+}
