@@ -1163,6 +1163,17 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 	if doc.Warnings == nil {
 		doc.Warnings = []string{}
 	}
+	if opts.Profile == domain.ReportProfilePartnerRedteam && opts.Exempt == nil {
+		return nil, nil, ErrFlagExemptorRequired
+	}
+	if opts.PartnerSource != nil {
+		sec, perr := opts.PartnerSource.PartnerSection(ctx, engagementID, runID)
+		if perr != nil {
+			return nil, nil, perr
+		}
+		doc.Partner = &sec
+	}
+	doc.exempt = opts.Exempt
 	hash, err := doc.ComputeInputHash()
 	if err != nil {
 		return nil, nil, err
@@ -1177,28 +1188,18 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 	if err != nil {
 		return nil, nil, fmt.Errorf("report: encode document: %w", err)
 	}
+	if opts.Profile == domain.ReportProfilePartnerRedteam {
+		if opts.Exempt.RedactExcept(string(raw)) != string(raw) {
+			return nil, nil, ErrRedactionLeak
+		}
+		return doc, ledger, nil
+	}
 	if red.RedactString(string(raw)) != string(raw) {
 		return nil, nil, ErrRedactionLeak
 	}
-	if opts.Profile == domain.ReportProfilePartnerRedteam && opts.Exempt == nil {
-		return nil, nil, ErrFlagExemptorRequired
-	}
-	if opts.PartnerSource != nil {
-		sec, perr := opts.PartnerSource.PartnerSection(ctx, engagementID, runID)
-		if perr != nil {
-			return nil, nil, perr
-		}
-		doc.Partner = &sec
-	}
-	doc.exempt = opts.Exempt
 	finalSan, err := poc.Sanitize(raw, red, poc.SanitizeOptions{RedactPII: !opts.IncludePII})
 	if err != nil || string(finalSan.Data) != string(raw) {
-		if opts.Exempt == nil {
-			return nil, nil, ErrRedactionLeak
-		}
-		raw = []byte(opts.Exempt.RedactExcept(string(raw)))
-		doc.Partner = nil
-		return doc, ledger, nil
+		return nil, nil, ErrRedactionLeak
 	}
 	return doc, ledger, nil
 }
