@@ -1180,7 +1180,7 @@
     "budgetTokens": "Token budget",
     "engagementId": "Engagement ID",
     "engagementLabel": "Engagement",
-    "emptyEngagements": "No engagements yet. Create one under Engagements first.",
+    "emptyEngagements": "No tasks yet",
     "selectEngagement": "Select an engagement",
     "listTitle": "Runs",
     "runsLoading": "Loading runs...",
@@ -1265,7 +1265,7 @@
     "reportEmpty": "No report yet.",
     "snapshotsTitle": "Graph snapshots",
     "snapshotsEmpty": "No graph snapshots yet.",
-    "subtitle": "Pick an engagement to see its runs: graph, timeline, case notes, approvals and report.",
+    "subtitle": "Pick a project to see its tasks: timeline, case notes, approvals and report.",
     "refresh": "Refresh",
     "statusFilter": "Status",
     "allStatuses": "All statuses",
@@ -1275,7 +1275,7 @@
     "originApi": "API",
     "originSupervisor": "Supervisor",
     "errorPreviewLabel": "Error",
-    "goToEngagements": "Open engagements",
+    "goToEngagements": "Open projects",
     "listAriaLabel": "Runs for the selected engagement",
     "runsFilteredEmpty": "No runs match the selected status filter.",
     "actionError": "Action failed",
@@ -1320,7 +1320,8 @@
     "roleCurator": "CVE curator",
     "nodeInspectorAnnouncement": "Node inspector opened: {title}",
     "openSessionsC2": "Sessions / C2",
-    "openCloudResources": "Cloud resources and cleanup"
+    "openCloudResources": "Cloud resources and cleanup",
+    "emptyEngagementsHint": "Tasks run inside a project. Create a project first, then start tasks from a playbook or a campaign."
   },
   "Dashboard": {
     "title": "Dashboard",
