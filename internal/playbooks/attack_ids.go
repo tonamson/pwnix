@@ -79,6 +79,9 @@ var verifiedTechniques = map[string]Technique{
 	"T1537":     {ID: "T1537", Tactic: "exfiltration", Name: "Transfer Data to Cloud Account"},
 	"T1580":     {ID: "T1580", Tactic: "discovery", Name: "Cloud Infrastructure Discovery"},
 	"T1619":     {ID: "T1619", Tactic: "discovery", Name: "Cloud Storage Object Discovery"},
+	// M10 platform techniques.
+	"T1610": {ID: "T1610", Tactic: "execution", Name: "Deploy Container"},
+	"T1611": {ID: "T1611", Tactic: "privilege-escalation", Name: "Escape to Host"},
 	// M9 initial-access and staging techniques.
 	"T1566":     {ID: "T1566", Tactic: "initial-access", Name: "Phishing"},
 	"T1566.001": {ID: "T1566.001", Tactic: "initial-access", Name: "Spearphishing Attachment"},
