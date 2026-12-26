@@ -294,6 +294,17 @@ var artifactReferenceRegistry = []ArtifactReferenceColumn{
 	{Table: "finding_chains", Column: "verification_artifact_id"},
 	{Table: "finding_chains", Column: "verification_record_json", JSON: true},
 	{Table: "finding_chain_steps", Column: "evidence_ref_json", JSON: true},
+	// M11 partner/anonymized egress.
+	{Table: "partner_engagements", Column: "authorization_record_artifact_id"},
+	{Table: "partner_operations", Column: "impact_dossier_artifact_id"},
+	{Table: "anonymity_proofs", Column: "partner_confirmation_artifact_id"},
+	{Table: "anonymity_proofs", Column: "evidence_artifact_id"},
+	{Table: "partner_collections", Column: "artifact_id"},
+	{Table: "partner_collections", Column: "sample_artifact_id"},
+	{Table: "partner_notifications", Column: "artifact_id"},
+	{Table: "blue_team_detections", Column: "evidence_artifact_id"},
+	{Table: "partner_dev_reports", Column: "artifact_id"},
+	{Table: "partner_source_transfers", Column: "archive_artifact_id"},
 }
 
 // ArtifactReferenceRegistry returns a copy of the explicit artifact-reference
@@ -311,6 +322,13 @@ func ArtifactReferenceRegistry() []ArtifactReferenceColumn {
 // new JSON columns cannot silently bypass retention safety.
 var retentionKnownNonArtifactJSON = map[string]string{
 	"agent_messages.content_json":                         "audit/telemetry or domain payload without artifact references (artifact refs use dedicated columns)",
+	"anonymity_proofs.leak_checks_json":                   "M11 partner metadata JSON without artifact ownership references (artifact refs use explicit columns)",
+	"partner_collections.provenance_json":                 "M11 partner metadata JSON without artifact ownership references (artifact refs use explicit columns)",
+	"partner_collections.custody_json":                    "M11 partner metadata JSON without artifact ownership references (artifact refs use explicit columns)",
+	"partner_flags.provenance_json":                       "M11 partner metadata JSON without artifact ownership references (artifact refs use explicit columns)",
+	"partner_source_transfers.chunk_plan_json":            "M11 partner metadata JSON without artifact ownership references (artifact refs use explicit columns)",
+	"partner_source_transfers.handoff_metadata_json":      "M11 partner metadata JSON without artifact ownership references (artifact refs use explicit columns)",
+	"partner_source_findings.attack_ids_json":             "M11 partner metadata JSON without artifact ownership references (artifact refs use explicit columns)",
 	"assigned_platform_registry.allowed_hosts_json":       "M10 assigned-target allowlist metadata; no artifact references",
 	"assigned_platform_registry.namespace_allowlist_json": "M10 assigned-target allowlist metadata; no artifact references",
 	"assigned_platform_registry.label_allowlist_json":     "M10 assigned-target allowlist metadata; no artifact references",

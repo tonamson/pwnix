@@ -126,6 +126,10 @@ var validApprovalClasses = approvalClassSet{
 	ApprovalClassIdentityCloud:    true,
 	ApprovalClassKubernetesAccess: true,
 	ApprovalClassEndpointAccess:   true,
+	// M11 partner/anonymized egress approval classes (additive).
+	ApprovalClassPartnerOperation: true,
+	ApprovalClassPartnerAction:    true,
+	ApprovalClassAnonymity:        true,
 }
 
 // dangerousApprovalClasses always require explicit per-invocation approval
@@ -165,6 +169,9 @@ var dangerousApprovalClasses = approvalClassSet{
 	ApprovalClassIdentityCloud:    true,
 	ApprovalClassKubernetesAccess: true,
 	ApprovalClassEndpointAccess:   true,
+	// M11 dangerous classes (partner_operation stays non-dangerous).
+	ApprovalClassPartnerAction: true,
+	ApprovalClassAnonymity:     true,
 }
 
 // ValidApprovalClass reports whether name is one of the allowlisted manifest

@@ -32,6 +32,9 @@ var sealedColumns = []SealedColumn{
 	{Table: "loot_items", Column: "secret_encrypted", IDColumn: "id"},
 	{Table: "oast_sessions", Column: "token_encrypted", IDColumn: "id"},
 	{Table: "notification_channels", Column: "bot_token_encrypted", IDColumn: "id"},
+	{Table: "tor_settings", Column: "control_password_encrypted", IDColumn: "id"},
+	{Table: "tor_settings", Column: "bridges_encrypted", IDColumn: "id"},
+	{Table: "tor_profiles", Column: "socks_password_encrypted", IDColumn: "engagement_id"},
 }
 
 // SealedColumns returns a copy of the registered sealed columns.

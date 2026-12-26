@@ -1,0 +1,147 @@
+package domain
+
+import (
+	"fmt"
+	"strings"
+	"time"
+)
+
+type TargetKind string
+
+const (
+	TargetKindHoneypot TargetKind = "honeypot"
+	TargetKindWeb      TargetKind = "web"
+	TargetKindAD       TargetKind = "ad"
+	TargetKindSaaS     TargetKind = "saas"
+	TargetKindK8s      TargetKind = "k8s"
+)
+
+func (k TargetKind) Valid() bool {
+	switch k {
+	case TargetKindHoneypot, TargetKindWeb, TargetKindAD, TargetKindSaaS, TargetKindK8s:
+		return true
+	}
+	return false
+}
+
+type Plane string
+
+const (
+	PlaneTor  Plane = "tor"
+	PlaneJump Plane = "jump"
+)
+
+func (p Plane) Valid() bool { return p == PlaneTor || p == PlaneJump }
+
+type FlagFormat string
+type FlagEncoding string
+
+const (
+	FlagEncodingUTF8   FlagEncoding = "utf8"
+	FlagEncodingBase64 FlagEncoding = "base64"
+	FlagEncodingHex    FlagEncoding = "hex"
+)
+
+func (e FlagEncoding) Valid() bool {
+	return e == FlagEncodingUTF8 || e == FlagEncodingBase64 || e == FlagEncodingHex
+}
+
+type PartnerEgressMode string
+
+const (
+	PartnerEgressTorOnly   PartnerEgressMode = "tor_only"
+	PartnerEgressTorOrJump PartnerEgressMode = "tor_or_jump"
+)
+
+func (m PartnerEgressMode) Valid() bool {
+	return m == PartnerEgressTorOnly || m == PartnerEgressTorOrJump
+}
+
+type TorSettings struct {
+	Enabled                  bool
+	SocksPort                int
+	DNSPort                  int
+	ControlPort              int
+	ControlEnabled           bool
+	ControlPasswordEncrypted []byte
+	BridgeTransport          string
+	BridgesEncrypted         []byte
+	BootstrapTimeoutSeconds  int
+	MaxRetryAttempts         int
+	RetryBaseMS              int
+	RetryMaxMS               int
+	RotationStrategy         string
+	RequestTimeoutSeconds    int
+	OASTMode                 string
+	UpdatedAt                time.Time
+	UpdatedBy                string
+}
+
+func (t TorSettings) Validate() error {
+	if t.SocksPort < 1024 || t.SocksPort > 65535 || t.DNSPort < 1024 || t.DNSPort > 65535 || t.ControlPort < 1024 || t.ControlPort > 65535 {
+		return fmt.Errorf("domain: invalid tor ports")
+	}
+	if t.BridgeTransport != "" && t.BridgeTransport != "obfs4" {
+		return fmt.Errorf("domain: invalid bridge transport")
+	}
+	if t.BootstrapTimeoutSeconds < 30 || t.BootstrapTimeoutSeconds > 600 {
+		return fmt.Errorf("domain: invalid bootstrap timeout")
+	}
+	if t.MaxRetryAttempts < 1 || t.MaxRetryAttempts > 8 {
+		return fmt.Errorf("domain: invalid max retry attempts")
+	}
+	if t.RetryBaseMS < 250 || t.RetryBaseMS > 60000 || t.RetryMaxMS < 1000 || t.RetryMaxMS > 300000 {
+		return fmt.Errorf("domain: invalid retry bounds")
+	}
+	if t.RotationStrategy != "socks_credentials" && t.RotationStrategy != "control_newnym" {
+		return fmt.Errorf("domain: invalid rotation strategy")
+	}
+	if t.RequestTimeoutSeconds < 5 || t.RequestTimeoutSeconds > 300 {
+		return fmt.Errorf("domain: invalid request timeout")
+	}
+	if t.OASTMode != "disabled" && t.OASTMode != "onion_only" {
+		return fmt.Errorf("domain: invalid oast mode")
+	}
+	if t.ControlEnabled && len(t.ControlPasswordEncrypted) == 0 {
+		return fmt.Errorf("domain: control enabled requires sealed control password")
+	}
+	return nil
+}
+
+// SourceChunk is the canonical resumable ZIP chunk descriptor (single owner).
+type SourceChunk struct {
+	Index               int    `json:"index"`
+	Path                string `json:"path"`
+	FileOffset          int64  `json:"file_offset"`
+	Offset              int64  `json:"offset"`
+	Length              int64  `json:"length"`
+	FileSHA256          string `json:"file_sha256"`
+	ExpectedChunkSHA256 string `json:"expected_chunk_sha256"`
+}
+
+func (c SourceChunk) Validate() error {
+	if c.Index < 0 || c.FileOffset < 0 || c.Offset < 0 || c.Length <= 0 {
+		return fmt.Errorf("domain: invalid source chunk offsets")
+	}
+	if strings.TrimSpace(c.Path) == "" || strings.ContainsAny(c.Path, "\x00\r\n") {
+		return fmt.Errorf("domain: invalid source chunk path")
+	}
+	if len(c.FileSHA256) != 64 || len(c.ExpectedChunkSHA256) != 64 {
+		return fmt.Errorf("domain: source chunk requires sha256 hashes")
+	}
+	return nil
+}
+
+// TorProfile is the per-engagement sealed SOCKS credential profile.
+type TorProfile struct {
+	EngagementID           string
+	Enabled                bool
+	SocksUsername          string
+	SocksPasswordEncrypted []byte
+	CircuitGeneration      int
+	ExitFingerprintHash    string
+	LastBootstrapPercent   int
+	LastProofAt            string
+	CreatedAt              time.Time
+	UpdatedAt              time.Time
+}

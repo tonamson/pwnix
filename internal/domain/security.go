@@ -37,6 +37,9 @@ const (
 	// ApprovalKindImpactConfirmation was absent on main@622b614; V5 owns the
 	// shared impact_confirmation kind and M9 reuses this exact constant.
 	ApprovalKindImpactConfirmation ApprovalKind = "impact_confirmation"
+	// M11 partner/anonymized egress approval kinds (V5 owns asset movement).
+	ApprovalKindPartnerOperation ApprovalKind = "partner_operation"
+	ApprovalKindAnonymityConfig  ApprovalKind = "anonymity_config"
 )
 
 func (k ApprovalKind) Valid() bool {
@@ -44,7 +47,7 @@ func (k ApprovalKind) Valid() bool {
 	case ApprovalKindToolInvocation, ApprovalKindSessionAction, ApprovalKindBatch,
 		ApprovalKindPhase, ApprovalKindCloudAction, ApprovalKindServiceAction,
 		ApprovalKindPocReplay, ApprovalKindResearchAction, ApprovalKindReportExport,
-		ApprovalKindImpactConfirmation:
+		ApprovalKindImpactConfirmation, ApprovalKindPartnerOperation, ApprovalKindAnonymityConfig:
 		return true
 	}
 	return false
