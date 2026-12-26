@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: rt-kubelet-exposure
+  namespace: rt-assigned
+  labels:
+    rt.engagement: "engagement-id-placeholder"
+data:
+  purpose: assigned-cluster-kubelet-observation
