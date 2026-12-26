@@ -57,7 +57,14 @@ type Service struct {
 	Now      func() time.Time
 	Resolver HostResolver
 
-	configMu sync.Mutex
+	// AnonymousRequired is set by M11 wiring: registration/poll fail closed
+	// until ConfigureAnonymous has installed the Tor-only policy.
+	AnonymousRequired bool
+
+	configMu        sync.Mutex
+	anonymousMu     sync.RWMutex
+	anonymousPolicy AnonymousPolicy
+	anonymousSet    bool
 
 	mu       sync.Mutex
 	sessions map[string]*session
@@ -726,6 +733,10 @@ func (s *Service) RegisterSession(ctx context.Context, engagementID string) (Reg
 	if s == nil || s.Store == nil {
 		return Registration{}, fmt.Errorf("%w: service is not configured", ErrUnavailable)
 	}
+	anonPolicy, anonSet, anonErr := s.checkAnonymousGate()
+	if anonErr != nil {
+		return Registration{}, anonErr
+	}
 	engagementID = strings.TrimSpace(engagementID)
 	if engagementID == "" {
 		return Registration{}, fmt.Errorf("%w: engagement_id is required", ErrUnavailable)
@@ -737,12 +748,19 @@ func (s *Service) RegisterSession(ctx context.Context, engagementID string) (Reg
 	if !cfg.Enabled {
 		return Registration{}, ErrDisabled
 	}
+	if anonSet {
+		if verr := ValidateOASTEndpoint(anonPolicy.Mode, cfg.ServerURL); verr != nil {
+			return Registration{}, verr
+		}
+	}
 	serverURL, parsed, err := ValidateServerURL(cfg.ServerURL, cfg.AllowPrivate)
 	if err != nil {
 		return Registration{}, fmt.Errorf("%w: invalid server_url", ErrUnavailable)
 	}
-	if err := CheckResearchAllowlistHost(ctx, s.Store, parsed.Hostname()); err != nil {
-		return Registration{}, err
+	if !anonSet {
+		if err := CheckResearchAllowlistHost(ctx, s.Store, parsed.Hostname()); err != nil {
+			return Registration{}, err
+		}
 	}
 	token, err := s.openToken(cfg)
 	if err != nil {
@@ -828,6 +846,10 @@ func (s *Service) Poll(ctx context.Context, correlationID string) ([]Interaction
 	if s == nil || s.Store == nil {
 		return nil, fmt.Errorf("%w: service is not configured", ErrUnavailable)
 	}
+	anonPolicy, anonSet, anonErr := s.checkAnonymousGate()
+	if anonErr != nil {
+		return nil, anonErr
+	}
 	if !validCorrelationHandle(correlationID) {
 		return nil, fmt.Errorf("%w: invalid correlation_id", ErrUnavailable)
 	}
@@ -838,12 +860,19 @@ func (s *Service) Poll(ctx context.Context, correlationID string) ([]Interaction
 	if !cfg.Enabled {
 		return nil, ErrDisabled
 	}
+	if anonSet {
+		if verr := ValidateOASTEndpoint(anonPolicy.Mode, cfg.ServerURL); verr != nil {
+			return nil, verr
+		}
+	}
 	serverURL, parsed, err := ValidateServerURL(cfg.ServerURL, cfg.AllowPrivate)
 	if err != nil {
 		return nil, fmt.Errorf("%w: invalid server_url", ErrUnavailable)
 	}
-	if err := CheckResearchAllowlistHost(ctx, s.Store, parsed.Hostname()); err != nil {
-		return nil, err
+	if !anonSet {
+		if err := CheckResearchAllowlistHost(ctx, s.Store, parsed.Hostname()); err != nil {
+			return nil, err
+		}
 	}
 	token, err := s.openToken(cfg)
 	if err != nil {
@@ -1003,12 +1032,18 @@ func (s *Service) doRequest(ctx context.Context, cfg Config, serverURL, method, 
 			port = "80"
 		}
 	}
-	ips, err := s.resolveServerIPs(ctx, host, cfg.AllowPrivate)
-	if err != nil {
-		return nil, err
-	}
-	if len(ips) == 0 {
-		return nil, fmt.Errorf("%w: server host resolved to no usable addresses", ErrUnavailable)
+	anonPolicy, anonSet := s.anonymous()
+	anonymousOnion := anonSet && anonPolicy.Mode == OASTOnionOnly
+	var ips []netip.Addr
+	if !anonymousOnion {
+		var rerr error
+		ips, rerr = s.resolveServerIPs(ctx, host, cfg.AllowPrivate)
+		if rerr != nil {
+			return nil, rerr
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("%w: server host resolved to no usable addresses", ErrUnavailable)
+		}
 	}
 	endpointURL := *base
 	endpointURL.Path = endpoint
@@ -1034,33 +1069,39 @@ func (s *Service) doRequest(ctx context.Context, cfg Config, serverURL, method, 
 	if token != "" {
 		req.Header.Set("Authorization", token)
 	}
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	targets := make([]string, 0, len(ips))
-	for _, ip := range ips {
-		targets = append(targets, net.JoinHostPort(ip.String(), port))
-	}
-	transport := &http.Transport{
-		Proxy: nil,
-		DialContext: func(dctx context.Context, network, _ string) (net.Conn, error) {
-			var lastErr error
-			for _, target := range targets {
-				conn, derr := dialer.DialContext(dctx, network, target)
-				if derr == nil {
-					return conn, nil
+	var roundTripper http.RoundTripper
+	if anonymousOnion {
+		roundTripper = anonPolicy.TorTransport
+	} else {
+		dialer := &net.Dialer{Timeout: 10 * time.Second}
+		targets := make([]string, 0, len(ips))
+		for _, ip := range ips {
+			targets = append(targets, net.JoinHostPort(ip.String(), port))
+		}
+		transport := &http.Transport{
+			Proxy: nil,
+			DialContext: func(dctx context.Context, network, _ string) (net.Conn, error) {
+				var lastErr error
+				for _, target := range targets {
+					conn, derr := dialer.DialContext(dctx, network, target)
+					if derr == nil {
+						return conn, nil
+					}
+					lastErr = derr
 				}
-				lastErr = derr
-			}
-			if lastErr == nil {
-				lastErr = errors.New("no dial target")
-			}
-			return nil, lastErr
-		},
-		TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
-		DisableKeepAlives: true,
+				if lastErr == nil {
+					lastErr = errors.New("no dial target")
+				}
+				return nil, lastErr
+			},
+			TLSClientConfig:   &tls.Config{MinVersion: tls.VersionTLS12},
+			DisableKeepAlives: true,
+		}
+		defer transport.CloseIdleConnections()
+		roundTripper = transport
 	}
-	defer transport.CloseIdleConnections()
 	client := &http.Client{
-		Transport: transport,
+		Transport: roundTripper,
 		Timeout:   RequestTimeout,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return errors.New("redirects are not allowed")
