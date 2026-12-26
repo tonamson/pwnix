@@ -79,3 +79,24 @@ func TestPartnerSourceManifestExecute(t *testing.T) {
 	require.Contains(t, res.ArtifactIDs, "ev-manifest")
 	require.Contains(t, res.ArtifactIDs, "art-1")
 }
+
+func TestPartnerAnonymityCheckTool(t *testing.T) {
+	spec := anonymityCheckSpec(&Services{})
+	require.Equal(t, AnonymityCheckToolName, spec.Name)
+	require.Equal(t, []string{"verifier", "analyst"}, spec.Roles)
+	require.True(t, spec.RequiresApproval)
+	require.Equal(t, domain.ApprovalKindAnonymityConfig, spec.ApprovalKind)
+	meta, err := spec.PolicyMeta(spec.Schema)
+	require.NoError(t, err)
+	require.Equal(t, "partner-ops", meta.Pack)
+	require.Equal(t, "internal", string(meta.Class))
+	require.Equal(t, "medium", meta.Risk)
+	require.Equal(t, "anonymity", meta.ApprovalClass)
+	_, err = spec.Validate([]byte(`{"operation_id":"op-1"}`))
+	require.NoError(t, err)
+	_, err = spec.Validate([]byte(`{"operation_id":""}`))
+	require.Error(t, err)
+	// Nil proof service fails closed.
+	_, err = spec.Execute(context.Background(), engine.InternalToolRequest{EngagementID: "eng-1", CanonicalArgs: `{"operation_id":"op-1"}`})
+	require.Error(t, err)
+}

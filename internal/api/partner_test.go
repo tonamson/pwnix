@@ -333,3 +333,93 @@ func TestPartnerSourceReadAPI(t *testing.T) {
 	resp, _ = doJSON(t, http.MethodGet, noSrc.URL+"/api/v1/engagements/"+env.engID+"/partner/source?operation_id=op-src", env.token, nil)
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
 }
+
+func TestPartnerTask10API(t *testing.T) {
+	env := newPartnerAPITestEnv(t)
+	_, err := env.partner.Configure(context.Background(), partner.ConfigureRequest{
+		EngagementID: env.engID, PartnerName: "Acme Partner", TargetKind: domain.TargetKindWeb,
+		AuthorizationRecordArtifactID: env.artifact, EgressMode: domain.PartnerEgressTorOnly,
+	})
+	require.NoError(t, err)
+	ctx := context.Background()
+	require.NoError(t, env.st.UpsertAnonymityProof(ctx, domain.AnonymityProof{
+		ID: "proof-1", EngagementID: env.engID, RunID: "run-1", OperationID: "op-1",
+		CircuitGeneration: 1, Status: "passed", LeakChecksJSON: "[]", CreatedAt: env.now,
+	}))
+	arts := &artifacts.Store{Records: env.st, Dir: t.TempDir(), Now: func() time.Time { return env.now }}
+	dossierRaw, _ := json.Marshal(partner.ImpactDossier{
+		OperationID: "op-1", Actions: []partner.DossierAction{{Action: "impact_simulate"}}, Restored: true,
+	})
+	dossierArt, err := arts.Put(ctx, "run-1", "dossier", domain.ArtifactGenerated, "application/json", dossierRaw)
+	require.NoError(t, err)
+	require.NoError(t, env.st.UpsertPartnerOperation(ctx, domain.PartnerOperation{
+		ID: "op-1", EngagementID: env.engID, RunID: "run-1", NodeID: "node-1",
+		Kind: "impact", Plane: "tor", Status: "running", ImpactDossierArtifactID: dossierArt.ID, CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	confirmArt, err := arts.Put(ctx, "run-1", "confirmation", domain.ArtifactTrusted, "application/pdf", []byte("signed"))
+	require.NoError(t, err)
+
+	srv := New(Deps{
+		Store: env.st, Sealer: env.sealer, Auth: NewAuth(env.token), Artifacts: arts, Now: func() time.Time { return env.now },
+		Partner: PartnerServices{
+			Partner:     env.partner,
+			Proof:       &partner.ProofService{Store: env.st, Artifacts: arts},
+			ImpactProof: &partner.ImpactProofService{Store: env.st},
+			Scorecard:   &partner.ScorecardService{Store: env.st, Artifacts: arts},
+		},
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	base := ts.URL + "/api/v1/partner/operations/op-1"
+
+	resp, data := doJSON(t, http.MethodGet, base+"/anonymity", env.token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Contains(t, string(data), "proof-1")
+
+	resp, data = doJSON(t, http.MethodPost, base+"/anonymity/partner-confirmation", env.token, map[string]any{
+		"artifact_id": confirmArt.ID, "confirmed_by": "partner-soc",
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	stored, err := env.st.GetAnonymityProof(ctx, "proof-1")
+	require.NoError(t, err)
+	require.True(t, stored.PartnerConfirmed)
+	require.Equal(t, "partner-soc", stored.PartnerConfirmedBy)
+	// Unknown field rejected with strict JSON.
+	resp, _ = doJSON(t, http.MethodPost, base+"/anonymity/partner-confirmation", env.token, map[string]any{"artifact_id": confirmArt.ID, "confirmed_by": "x", "extra": 1})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+	// GET scorecard with empty inputs returns insufficient_data, high impact map from dossier.
+	resp, data = doJSON(t, http.MethodGet, base+"/scorecard", env.token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	sc := decodeObject(t, data)
+	require.Equal(t, "insufficient_data", sc["status"])
+	// POST scorecard computes high-impact detection from persisted dossier.
+	resp, data = doJSON(t, http.MethodPost, base+"/scorecard", env.token, map[string]any{
+		"inputs": []map[string]any{
+			{"action_ref": "impact_simulate", "outcome": "detected", "time_to_detect_seconds": 15, "evidence_artifact_id": "ev-1"},
+		},
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	sc = decodeObject(t, data)
+	require.EqualValues(t, 1, sc["detected"])
+	require.EqualValues(t, 1, sc["high_impact_detected"])
+	// Caller cannot supply high_impact field.
+	resp, _ = doJSON(t, http.MethodPost, base+"/scorecard", env.token, map[string]any{
+		"inputs": []map[string]any{{"action_ref": "a", "outcome": "unknown", "high_impact": true}},
+	})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+
+	resp, data = doJSON(t, http.MethodGet, base+"/impact", env.token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Contains(t, string(data), "impact_simulate")
+	// Missing dossier -> 404; nil services -> 503.
+	require.NoError(t, env.st.UpsertPartnerOperation(ctx, domain.PartnerOperation{
+		ID: "op-empty", EngagementID: env.engID, Kind: "impact", Plane: "tor", Status: "running", CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	resp, _ = doJSON(t, http.MethodGet, ts.URL+"/api/v1/partner/operations/op-empty/impact", env.token, nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode)
+	noSvc := httptest.NewServer(New(Deps{Store: env.st, Sealer: env.sealer, Auth: NewAuth(env.token), Now: func() time.Time { return env.now }}).Handler())
+	defer noSvc.Close()
+	resp, _ = doJSON(t, http.MethodGet, noSvc.URL+"/api/v1/partner/operations/op-1/scorecard", env.token, nil)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+}
