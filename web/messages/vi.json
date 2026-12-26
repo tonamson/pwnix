@@ -5759,5 +5759,29 @@
     "allSources": "Tất cả nguồn",
     "emptyPlatform": "Chưa có dữ liệu độ phủ nền tảng.",
     "snapshotMissing": "Chưa có snapshot ATT&CK."
+  },
+  "M10Platforms": {
+    "title": "Nền tảng mục tiêu được giao",
+    "subtitle": "Giao thiết bị/ứng dụng mobile, tenant identity, cluster Kubernetes và endpoint Linux. Chỉ hỗ trợ assigned_sandbox; không hiển thị secret.",
+    "engagement": "Mã engagement",
+    "load": "Tải",
+    "mobile": "Thiết bị và ứng dụng mobile",
+    "identity": "Mục tiêu identity",
+    "kubernetes": "Mục tiêu Kubernetes",
+    "endpoint": "Mục tiêu endpoint host",
+    "revoke": "Thu hồi",
+    "bootstrap": "Bootstrap kubeconfig (chỉ path do operator cấu hình)",
+    "noSecrets": "Không hiển thị secret; credential_ref chỉ là mã credential trong vault.",
+    "platform": "Nền tảng",
+    "provider": "Provider",
+    "tenant": "Tenant ID",
+    "endpointUrl": "URL endpoint",
+    "credential": "Credential ref",
+    "assignedBy": "Người giao",
+    "authNote": "Ghi chú ủy quyền",
+    "create": "Tạo mục tiêu được giao",
+    "kubeconfigMissing": "Server chưa cấu hình bootstrap kubeconfig.",
+    "empty": "Chưa có mục tiêu nào.",
+    "mode": "Chế độ mục tiêu: assigned_sandbox"
   }
 }

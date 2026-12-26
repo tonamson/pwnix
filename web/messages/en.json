@@ -5759,5 +5759,29 @@
     "allSources": "All sources",
     "emptyPlatform": "No platform coverage data.",
     "snapshotMissing": "ATT&CK snapshot is not available yet."
+  },
+  "M10Platforms": {
+    "title": "Assigned target platforms",
+    "subtitle": "Assign mobile devices/apps, identity tenants, Kubernetes clusters and Linux endpoints. Only assigned_sandbox mode is supported; no secret is displayed.",
+    "engagement": "Engagement ID",
+    "load": "Load",
+    "mobile": "Mobile devices and apps",
+    "identity": "Identity target",
+    "kubernetes": "Kubernetes target",
+    "endpoint": "Endpoint host target",
+    "revoke": "Revoke",
+    "bootstrap": "Bootstrap kubeconfig (operator-provisioned path only)",
+    "noSecrets": "No secret is displayed; credential_ref selects a vault credential ID only.",
+    "platform": "Platform",
+    "provider": "Provider",
+    "tenant": "Tenant ID",
+    "endpointUrl": "Endpoint URL",
+    "credential": "Credential ref",
+    "assignedBy": "Assigned by",
+    "authNote": "Authorization note",
+    "create": "Create assigned target",
+    "kubeconfigMissing": "Kubeconfig bootstrap is not configured on the server.",
+    "empty": "Nothing assigned yet.",
+    "mode": "Target mode: assigned_sandbox"
   }
 }

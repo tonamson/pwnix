@@ -524,6 +524,14 @@ export type ApiPaths = {
   attackCoverageValidate: () => string;
   attackCoveragePlatform: (params?: {matrix?: string}) => string;
   attackCoveragePlatformNavigator: (params?: {matrix?: string}) => string;
+  platformTargets: (engagementID: string) => string;
+  platformTargetStatus: (engagementID: string, targetID: string) => string;
+  mobileDevices: (engagementID: string) => string;
+  mobileDeviceRevoke: (engagementID: string, deviceID: string) => string;
+  mobileApps: (engagementID: string) => string;
+  mobileAppRevoke: (engagementID: string, appID: string) => string;
+  k8sBootstrap: (engagementID: string) => string;
+  platformCapabilities: () => string;
   collectionArtifacts: (params?: {run_id?: string}) => string;
   exfilStaged: (params?: {run_id?: string}) => string;
 };

@@ -63,6 +63,7 @@ import (
 	"pwnix/internal/osinttools"
 	"pwnix/internal/phase3tools"
 	"pwnix/internal/platformapp"
+	"pwnix/internal/platformtools"
 	"pwnix/internal/playbooks"
 	"pwnix/internal/poc"
 	"pwnix/internal/policy"
@@ -372,6 +373,10 @@ func run() error {
 		return err
 	}
 	defer st.Close()
+	if err := platformtools.RegisterAll(); err != nil {
+		logger.Error("register M10 platform tools", "error", err)
+		return err
+	}
 	sealer, err := secrets.LoadOrCreate(cfg.MasterKeyPath)
 	if err != nil {
 		logger.Error("load master key", "error", err)
@@ -454,6 +459,7 @@ func run() error {
 		return err
 	}
 	configureCredentialExecutor(tools, vaultSvc, redactor)
+	tools.AttackStepHook = attack.M10Hooks(*attack.NewRecorder(st, time.Now))
 	cloudBroker := buildCloudBroker(st, sealer, cfg.AllowInsecureLabEndpoints, vaultSvc)
 	if _, merr := cloudBroker.MigrateLegacyCloudCredentials(ctx); merr != nil {
 		logger.Error("legacy cloud credential migration failed", "error", merr)

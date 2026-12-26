@@ -607,6 +607,17 @@ export const apiPaths = {
     `/api/v1/attack-coverage/platform${queryString({matrix: params.matrix})}`,
   attackCoveragePlatformNavigator: (params = {}) =>
     `/api/v1/attack-coverage/platform/navigator${queryString({matrix: params.matrix})}`,
+  platformTargets: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/platform-targets`,
+  platformTargetStatus: (engagementID, targetID) =>
+    `/api/v1/engagements/${encodeId(engagementID)}/platform-targets/${encodeId(targetID)}/status`,
+  mobileDevices: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/mobile/devices`,
+  mobileDeviceRevoke: (engagementID, deviceID) =>
+    `/api/v1/engagements/${encodeId(engagementID)}/mobile/devices/${encodeId(deviceID)}/revoke`,
+  mobileApps: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/mobile/apps`,
+  mobileAppRevoke: (engagementID, appID) =>
+    `/api/v1/engagements/${encodeId(engagementID)}/mobile/apps/${encodeId(appID)}/revoke`,
+  k8sBootstrap: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/k8s/bootstrap`,
+  platformCapabilities: () => '/api/v1/platform/capabilities',
   collectionArtifacts: (params = {}) =>
     `/api/v1/collection/artifacts${queryString({run_id: params.run_id})}`,
   exfilStaged: (params = {}) =>
