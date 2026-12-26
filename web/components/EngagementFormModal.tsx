@@ -3,6 +3,7 @@
 import {useEffect, useId, useRef, useState} from 'react';
 import {useTranslations} from 'next-intl';
 import {Button, Input, Modal, Textarea} from '@/components/ui';
+import {useUiMode} from '@/components/use-ui-mode';
 import type {Engagement, EngagementInput} from '@/lib/types';
 
 type TestType = 'blackbox' | 'whitebox';
@@ -99,6 +100,7 @@ export default function EngagementFormModal({
   onSubmit,
 }: EngagementFormModalProps) {
   const t = useTranslations('Engagements');
+  const [uiMode] = useUiMode();
   const baseId = useId();
   const formId = `${baseId}-form`;
   const targetInputRef = useRef<HTMLInputElement>(null);
@@ -261,6 +263,7 @@ export default function EngagementFormModal({
           />
         </div>
 
+        {uiMode === 'advanced' ? (
         <details className="rounded-card border border-border bg-surface px-3 py-2">
           <summary className="cursor-pointer text-xs font-medium text-muted">
             {t('advancedLegend')}
@@ -351,6 +354,7 @@ export default function EngagementFormModal({
             </div>
           </div>
         </details>
+        ) : null}
       </form>
     </Modal>
   );
