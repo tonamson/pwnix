@@ -582,6 +582,60 @@ func (s *SourceService) Resume(ctx context.Context, transferID string) (domain.S
 	if _, err := s.validateSession(ctx, tr.EngagementID, "", "", tr.SessionID); err != nil {
 		return domain.SourceTransfer{}, err
 	}
+	mismatch := func() (domain.SourceTransfer, error) {
+		tr.NextOffset = 0
+		tr.TransferredBytes = 0
+		tr.ChunkChainHash = SourceGenesisHash(tr.ManifestSHA256)
+		tr.Attempts++
+		tr.UpdatedAt = s.now()
+		_ = s.Store.UpdatePartnerSourceTransfer(ctx, *tr)
+		return *tr, ErrSourceChunkMismatch
+	}
+	for tr.NextOffset < tr.TotalBytes {
+		var plan []domain.SourceChunk
+		if err := json.Unmarshal([]byte(tr.ChunkPlanJSON), &plan); err != nil {
+			return domain.SourceTransfer{}, err
+		}
+		var current *domain.SourceChunk
+		for i := range plan {
+			if plan[i].Offset == tr.NextOffset {
+				current = &plan[i]
+				break
+			}
+		}
+		if current == nil {
+			return mismatch()
+		}
+		read, rerr := s.Session.ReadChunk(ctx, tr.SessionID, current.Path, current.FileOffset, current.Length)
+		if rerr != nil {
+			return *tr, rerr
+		}
+		sum := sha256.Sum256(read.Data)
+		actual := hex.EncodeToString(sum[:])
+		if int64(len(read.Data)) != current.Length {
+			return mismatch()
+		}
+		if current.ExpectedChunkSHA256 != "" && current.ExpectedChunkSHA256 != actual {
+			return mismatch()
+		}
+		if read.ChunkSHA256 != "" && read.ChunkSHA256 != actual {
+			return mismatch()
+		}
+		current.ExpectedChunkSHA256 = actual
+		planJSON, _ := json.Marshal(plan)
+		tr.ChunkPlanJSON = string(planJSON)
+		tr.ChunkChainHash = SourceChainNext(tr.ChunkChainHash, actual, tr.NextOffset)
+		tr.NextOffset += current.Length
+		tr.TransferredBytes += current.Length
+		tr.Status = "transferring"
+		if tr.NextOffset >= tr.TotalBytes {
+			tr.Status = "verified"
+		}
+		tr.UpdatedAt = s.now()
+		if err := s.Store.UpdatePartnerSourceTransfer(ctx, *tr); err != nil {
+			return domain.SourceTransfer{}, err
+		}
+	}
 	return *tr, nil
 }
 

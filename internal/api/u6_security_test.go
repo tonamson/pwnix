@@ -516,6 +516,11 @@ GET /api/v1/partner/operations/{id}/flags
 POST /api/v1/partner/operations/{id}/flag-manifest
 POST /api/v1/partner/collections/{id}/custody
 POST /api/v1/partner/retention/purge
+POST /api/v1/engagements/{id}/partner/source/capture
+GET /api/v1/engagements/{id}/partner/source
+GET /api/v1/engagements/{id}/partner/source/findings
+POST /api/v1/engagements/{id}/partner/source/{transferID}/resume
+POST /api/v1/engagements/{id}/partner/source/{transferID}/handoff
 GET /api/v1/settings/anonymity
 PUT /api/v1/settings/anonymity
 POST /api/v1/settings/anonymity/test

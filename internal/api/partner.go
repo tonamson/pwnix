@@ -3,6 +3,7 @@ package api
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -21,6 +22,7 @@ type PartnerServices struct {
 	Collection    *partner.CollectionService
 	Flags         *partner.FlagService
 	Retention     *partner.RetentionService
+	Source        *partner.SourceService
 }
 
 func (s *Server) partnerService() *partner.Service {
@@ -473,6 +475,102 @@ func (s *Server) purgePartnerRetention(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.partner.Retention.PurgeExpired(r.Context())
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) capturePartnerSource(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Source == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner source service is not configured")
+		return
+	}
+	var req struct {
+		OperationID  string `json:"operation_id"`
+		RunID        string `json:"run_id"`
+		NodeID       string `json:"node_id"`
+		SessionID    string `json:"session_id"`
+		RootPath     string `json:"root_path"`
+		Format       string `json:"format"`
+		ApprovalID   string `json:"approval_id"`
+		ApprovalHash string `json:"approval_hash"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	tr, err := s.partner.Source.Capture(r.Context(), partner.SourceCaptureRequest{
+		EngagementID: chi.URLParam(r, "id"), OperationID: req.OperationID, RunID: req.RunID,
+		NodeID: req.NodeID, SessionID: req.SessionID, RootPath: req.RootPath, Format: req.Format,
+		ApprovalID: req.ApprovalID, ApprovalHash: req.ApprovalHash,
+	})
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, tr)
+}
+
+func (s *Server) listPartnerSource(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Source == nil || s.partner.Source.Store == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner source service is not configured")
+		return
+	}
+	operationID := strings.TrimSpace(r.URL.Query().Get("operation_id"))
+	rows, err := s.partner.Source.Store.ListSourceTransfersByOperation(r.Context(), operationID)
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"transfers": rows})
+}
+
+func (s *Server) listPartnerSourceFindings(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Source == nil || s.partner.Source.Store == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner source service is not configured")
+		return
+	}
+	operationID := strings.TrimSpace(r.URL.Query().Get("operation_id"))
+	rows, err := s.partner.Source.Store.ListSourceFindingsByOperation(r.Context(), operationID)
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"findings": rows})
+}
+
+func (s *Server) resumePartnerSource(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Source == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner source service is not configured")
+		return
+	}
+	tr, err := s.partner.Source.Resume(r.Context(), chi.URLParam(r, "transferID"))
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, tr)
+}
+
+func (s *Server) handoffPartnerSource(w http.ResponseWriter, r *http.Request) {
+	if s.partner.Source == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "partner source service is not configured")
+		return
+	}
+	var req struct {
+		License           string `json:"license"`
+		AuthorizationNote string `json:"authorization_note"`
+		SourceAssetName   string `json:"source_asset_name"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	res, err := s.partner.Source.Handoff(r.Context(), chi.URLParam(r, "transferID"), partner.HandoffRequest{
+		License: req.License, AuthorizationNote: req.AuthorizationNote, SourceAssetName: req.SourceAssetName,
+	})
 	if err != nil {
 		writePartnerErr(w, err)
 		return
