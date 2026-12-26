@@ -867,7 +867,7 @@ func TestNotifyChainU8MigrationUpDownRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	latest := embeddedLatestMigrationVersion(t)
 	require.Equal(t, latest, assistantMigrationVersion(t, st.DB()))
-	require.Equal(t, latest, int64(u8MigrationNumber(t)))
+	require.GreaterOrEqual(t, latest, int64(u8MigrationNumber(t)))
 
 	u8Tables := []string{"notification_channels", "notification_deliveries", "finding_chains", "finding_chain_steps"}
 	for _, table := range u8Tables {

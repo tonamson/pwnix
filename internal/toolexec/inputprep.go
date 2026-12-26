@@ -27,7 +27,7 @@ type PreparedTarget struct {
 }
 
 type PlatformTargetResolver interface {
-	RequireActive(ctx context.Context, engagementID, platform string) (*domain.PlatformTarget, error)
+	RequireActive(ctx context.Context, engagementID, platform string) (*domain.AssignedPlatformTarget, error)
 }
 
 type MobileAuthorizationGate interface {

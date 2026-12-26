@@ -217,9 +217,10 @@ type ExecuteRequest struct {
 // ExecuteResult reports the persisted invocation, sanitized output snippet,
 // and artifacts created during the call.
 type ExecuteResult struct {
-	Invocation domain.ToolInvocation
-	Output     string
-	Artifacts  []domain.Artifact
+	Invocation     domain.ToolInvocation
+	Output         string
+	Artifacts      []domain.Artifact
+	CredentialRefs []string
 }
 
 // Executor performs the complete tool execution pipeline.
@@ -310,6 +311,9 @@ type Executor struct {
 	InputPrepDeps InputPrepDeps
 	// AttackStepHook records mapped ATT&CK steps once after a successful run.
 	AttackStepHook AttackStepHook
+	// CredentialSink seals bounded /work/secret-out tool output. Nil fails
+	// closed whenever a tool produces credential output files.
+	CredentialSink CredentialSink
 
 	mu              sync.Mutex
 	known           map[string]rtguard.EngagementGuard
@@ -1085,6 +1089,14 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 		return ExecuteResult{Invocation: failedInv}, mergeErr
 	}
+	credentialOutFiles, credOutErr := mergeCredentialOutFiles(nil, prepRes.CredentialOutFiles)
+	if credOutErr != nil {
+		failedInv, updErr := e.markFailed(ctx, inv)
+		if updErr != nil {
+			credOutErr = errors.Join(credOutErr, updErr)
+		}
+		return ExecuteResult{Invocation: failedInv}, credOutErr
+	}
 	if gateRes != nil {
 		if prep.readOnlyFiles == nil {
 			prep.readOnlyFiles = map[string][]byte{}
@@ -1394,6 +1406,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		OptionalCollectFiles: prep.optionalCollectFiles,
 		ReadOnlyFiles:        prep.readOnlyFiles,
 		CredentialFiles:      credentialFiles,
+		CredentialOutFiles:   credentialOutFiles,
 		MemoryBytes:          limits.MemoryBytes,
 		NanoCPUs:             limits.NanoCPUs,
 		PidsLimit:            limits.PidsLimit,
@@ -1402,6 +1415,35 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	}
 	started := e.now()
 	result, runErr := e.Sandbox.RunTool(ctx, spec)
+	var credentialRefs []string
+	if len(result.CredentialOutFiles) > 0 {
+		for _, f := range result.CredentialOutFiles {
+			allowed := false
+			for _, declared := range credentialOutFiles {
+				if declared == f.Path {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				zeroBytes(f.Data)
+				runErr = errors.Join(runErr, fmt.Errorf("toolexec: undeclared credential out path %q", f.Path))
+			}
+		}
+		if runErr == nil || len(result.CredentialOutFiles) > 0 {
+			sealed, sealErr := sealCredentialOut(ctx, e.CredentialSink, req, inv, manifest.Name, result.CredentialOutFiles)
+			credentialRefs = append(credentialRefs, sealed...)
+			if sealErr != nil {
+				runErr = errors.Join(runErr, sealErr)
+			}
+		}
+		// Drop secret bytes from the result so no later redaction/artifact/
+		// parser path can observe them.
+		for i := range result.CredentialOutFiles {
+			zeroBytes(result.CredentialOutFiles[i].Data)
+		}
+		result.CredentialOutFiles = nil
+	}
 	if manifest.Name == "apk_static" && runErr == nil {
 		if collectErr := validateMobileStaticCollectedFiles(argsObj, result.CollectedFiles); collectErr != nil {
 			result.CollectedFiles = nil
@@ -1594,7 +1636,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if err := e.Store.UpdateToolInvocation(ctx, inv); err != nil {
 		return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, redactError(fmt.Errorf("toolexec: update invocation: %w", err), redactor)
 	}
-	return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created)}, nil
+	return ExecuteResult{Invocation: inv, Output: output, Artifacts: nonNilArtifacts(created), CredentialRefs: credentialRefs}, nil
 }
 
 func nonNilArtifacts(in []domain.Artifact) []domain.Artifact {

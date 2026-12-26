@@ -520,6 +520,11 @@ type ToolRunSpec struct {
 	// content uploaded with mode 0400 and uid/gid 65532. Content is never
 	// logged; the container is removed after the run.
 	CredentialFiles map[string][]byte
+	// CredentialOutFiles lists absolute /work/secret-out/... paths read after
+	// exit (max 4 files, 64 KiB each, 128 KiB total) into a separate transport
+	// that is never merged into CollectedFiles. The container and its volume
+	// are always force-removed immediately after collection.
+	CredentialOutFiles []string
 	// MemoryBytes, NanoCPUs and PidsLimit bound the tool container resources.
 	// Zero values use hardened defaults (512 MiB, 0.5 CPUs, 256 pids).
 	MemoryBytes int64
@@ -536,13 +541,21 @@ type ToolRunSpec struct {
 
 // ToolRunResult reports the outcome of an ephemeral tool container.
 type ToolRunResult struct {
-	ContainerID    string
-	ExitCode       int
-	Stdout         []byte
-	Stderr         []byte
-	Truncated      bool
-	Duration       time.Duration
-	CollectedFiles []CollectedFile
+	ContainerID        string
+	ExitCode           int
+	Stdout             []byte
+	Stderr             []byte
+	Truncated          bool
+	Duration           time.Duration
+	CollectedFiles     []CollectedFile
+	CredentialOutFiles []SecretOutFile
+}
+
+// SecretOutFile is one bounded credential/secret output file read from
+// /work/secret-out/... and kept separate from CollectedFiles.
+type SecretOutFile struct {
+	Path string
+	Data []byte
 }
 
 // Manager creates and manages rtguard, per-engagement networks, and tool
@@ -1319,6 +1332,51 @@ func isContainerPathNotFound(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
 }
 
+// Credential-out transport limits (M10).
+const (
+	MaxCredentialOutFiles      = 4
+	MaxCredentialOutFileBytes  = 64 * 1024
+	MaxCredentialOutTotalBytes = 128 * 1024
+)
+
+func validateCredentialOutPath(p string) error {
+	if p == "" || strings.TrimSpace(p) != p || !strings.HasPrefix(p, "/work/secret-out/") {
+		return fmt.Errorf("sandbox: credential out path %q must be under /work/secret-out/", p)
+	}
+	if strings.Contains(p, "..") || strings.Contains(p, "\\") || strings.ContainsAny(p, "\x00\r\n") || path.Clean(p) != p {
+		return fmt.Errorf("sandbox: invalid credential out path %q", p)
+	}
+	base := strings.TrimPrefix(p, "/work/secret-out/")
+	if base == "" || strings.Contains(base, "/") {
+		return fmt.Errorf("sandbox: credential out path %q must name a file directly under /work/secret-out", p)
+	}
+	return nil
+}
+
+func collectCredentialOutFiles(ctx context.Context, engine *dind.Client, containerID string, paths []string) ([]SecretOutFile, error) {
+	out := make([]SecretOutFile, 0, len(paths))
+	var total int64
+	for _, p := range paths {
+		archiveBytes, copyErr := engine.CopyFromContainer(ctx, containerID, p)
+		if copyErr != nil {
+			return nil, fmt.Errorf("collect credential out file %q: %w", p, copyErr)
+		}
+		data, extractErr := extractCollectedTar(archiveBytes, p)
+		if extractErr != nil {
+			return nil, extractErr
+		}
+		if len(data) > MaxCredentialOutFileBytes {
+			return nil, fmt.Errorf("sandbox: credential out file %q exceeds %d bytes", p, MaxCredentialOutFileBytes)
+		}
+		total += int64(len(data))
+		if total > MaxCredentialOutTotalBytes {
+			return nil, fmt.Errorf("sandbox: credential out files exceed total %d bytes", MaxCredentialOutTotalBytes)
+		}
+		out = append(out, SecretOutFile{Path: p, Data: data})
+	}
+	return out, nil
+}
+
 func generateContainerName() (string, error) {
 	var b [8]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -1426,6 +1484,21 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 		collectSpecs = append(collectSpecs, collectSpec{path: p, optional: true})
 	}
 	sort.Slice(collectSpecs, func(i, j int) bool { return collectSpecs[i].path < collectSpecs[j].path })
+	credentialOutPaths := append([]string(nil), spec.CredentialOutFiles...)
+	if len(credentialOutPaths) > MaxCredentialOutFiles {
+		return ToolRunResult{}, fmt.Errorf("sandbox: too many credential out files: %d exceeds limit %d", len(credentialOutPaths), MaxCredentialOutFiles)
+	}
+	seenCredentialOut := make(map[string]bool, len(credentialOutPaths))
+	for _, p := range credentialOutPaths {
+		if err := validateCredentialOutPath(p); err != nil {
+			return ToolRunResult{}, err
+		}
+		if seenCredentialOut[p] {
+			return ToolRunResult{}, fmt.Errorf("sandbox: duplicate credential out path %q", p)
+		}
+		seenCredentialOut[p] = true
+	}
+	sort.Strings(credentialOutPaths)
 
 	var gatewayDNS, gatewayIP string
 	if spec.Gateway {
@@ -1610,6 +1683,13 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 				collected = append(collected, CollectedFile{Path: cs.path, Data: data})
 			}
 			res.CollectedFiles = collected
+		}
+		if len(credentialOutPaths) > 0 {
+			secretOut, err := collectCredentialOutFiles(ctx, engine, id, credentialOutPaths)
+			if err != nil {
+				return fail(err)
+			}
+			res.CredentialOutFiles = secretOut
 		}
 		if cleanupErr := cleanup(); cleanupErr != nil {
 			return res, cleanupErr

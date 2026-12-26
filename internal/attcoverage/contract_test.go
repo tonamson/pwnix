@@ -125,14 +125,14 @@ func TestPostM8Contracts(t *testing.T) {
 		}
 		names = append(names, entry.Name())
 	}
-	require.Len(t, names, 30, "unexpected migration count: %v", names)
+	require.Len(t, names, 31, "unexpected migration count: %v", names)
 	for i, name := range names {
 		prefix := fmt.Sprintf("%05d_", i+1)
 		require.True(t, strings.HasPrefix(name, prefix), "migration %d is %q, want prefix %q", i+1, name, prefix)
 		require.NotContains(t, strings.ToLower(name), "m9")
 		require.NotContains(t, strings.ToLower(name), "attack_coverage")
 	}
-	require.Equal(t, "00030_v2_notifications_chains.sql", names[len(names)-1])
+	require.Equal(t, "00031_assigned_platform_registry.sql", names[len(names)-1])
 
 	// Migration tables reused by M9 exist in a fresh database.
 	ctx := context.Background()
