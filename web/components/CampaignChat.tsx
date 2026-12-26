@@ -49,6 +49,7 @@ import {
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
 import CampaignSkillsPanel from '@/components/CampaignSkillsPanel';
+import {useUiMode} from '@/components/use-ui-mode';
 import CoveragePanel from '@/components/CoveragePanel';
 import EvidenceViewer from '@/components/EvidenceViewer';
 import LabReplayPanel from '@/components/LabReplayPanel';
@@ -98,6 +99,7 @@ function readQueryEngagementId(): string | null {
 export default function CampaignChat({mode = 'list', initialEngagementId = null}: CampaignChatProps) {
   const t = useTranslations('campaign');
   const locale = useLocale();
+  const [uiMode] = useUiMode();
   const {toast} = useToast();
   const {token, ready} = useToken();
 
@@ -627,18 +629,22 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
                   </div>
                 </div>
                 <div className="grid gap-2 text-xs sm:grid-cols-2">
-                  <div>
-                    <div className="text-muted">{t('briefTargets')}</div>
-                    <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
-                      {briefField(latestBrief, 'targets') || '[]'}
-                    </pre>
-                  </div>
-                  <div>
-                    <div className="text-muted">{t('briefScope')}</div>
-                    <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
-                      {briefField(latestBrief, 'scope') || pretty(latestBrief.scope)}
-                    </pre>
-                  </div>
+                  {uiMode === 'advanced' ? (
+                    <div>
+                      <div className="text-muted">{t('briefTargets')}</div>
+                      <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
+                        {briefField(latestBrief, 'targets') || '[]'}
+                      </pre>
+                    </div>
+                  ) : null}
+                  {uiMode === 'advanced' ? (
+                    <div>
+                      <div className="text-muted">{t('briefScope')}</div>
+                      <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
+                        {briefField(latestBrief, 'scope') || pretty(latestBrief.scope)}
+                      </pre>
+                    </div>
+                  ) : null}
                   <div>
                     <div className="text-muted">{t('briefImpactGoals')}</div>
                     <div className="mt-1 flex flex-wrap gap-1">
@@ -649,16 +655,20 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
                       ))}
                     </div>
                   </div>
-                  <div>
-                    <div className="text-muted">{t('briefLabSpec')}</div>
-                    <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
-                      {briefField(latestBrief, 'lab_spec') || '{}'}
-                    </pre>
+                  {uiMode === 'advanced' ? (
+                    <div>
+                      <div className="text-muted">{t('briefLabSpec')}</div>
+                      <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
+                        {briefField(latestBrief, 'lab_spec') || '{}'}
+                      </pre>
+                    </div>
+                  ) : null}
+                </div>
+                {uiMode === 'advanced' ? (
+                  <div className="break-all font-mono text-[11px] text-muted">
+                    {t('targetSnapshotHash')}: {latestBrief.target_snapshot_hash}
                   </div>
-                </div>
-                <div className="break-all font-mono text-[11px] text-muted">
-                  {t('targetSnapshotHash')}: {latestBrief.target_snapshot_hash}
-                </div>
+                ) : null}
                 {latestBrief.status === 'proposed' ? (
                   <div className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3">
                     <label className="block space-y-1 text-xs text-muted">
@@ -682,6 +692,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
                     </Button>
                   </div>
                 ) : null}
+                {uiMode === 'advanced' ? (
                 <details>
                   <summary className="cursor-pointer text-xs text-muted hover:text-text">
                     {t('briefDetails')}
@@ -690,6 +701,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
                     {pretty(latestBrief.brief)}
                   </pre>
                 </details>
+                ) : null}
               </CardContent>
             </Card>
           ) : null}
@@ -711,6 +723,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
                   <div className="text-xs text-muted">{t('planGoal')}</div>
                   <div className="whitespace-pre-wrap break-words text-text">{planGoalText(latestPlan) || '—'}</div>
                 </div>
+                {uiMode === 'advanced' ? (
                 <div className="grid gap-2 text-xs sm:grid-cols-2">
                   <div>
                     <div className="text-muted">{t('planDetails')}</div>
@@ -725,10 +738,13 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
                     </pre>
                   </div>
                 </div>
-                <div className="break-all font-mono text-[11px] text-muted">
-                  {t('planContentHash')}: {latestPlan.content_hash}
-                  {latestPlan.run_id ? ` · ${t('runId')}: ${latestPlan.run_id}` : ''}
-                </div>
+                ) : null}
+                {uiMode === 'advanced' ? (
+                  <div className="break-all font-mono text-[11px] text-muted">
+                    {t('planContentHash')}: {latestPlan.content_hash}
+                    {latestPlan.run_id ? ` · ${t('runId')}: ${latestPlan.run_id}` : ''}
+                  </div>
+                ) : null}
                 {latestPlan.status === 'proposed' ? (
                   <div className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3">
                     <label className="block space-y-1 text-xs text-muted">
@@ -768,12 +784,14 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
                       <Badge tone="warning">{humanizeEnum(proposal.status)}</Badge>
                       <span className="break-all font-mono text-[11px] text-muted">{proposal.id}</span>
                     </div>
-                    <div>
-                      <div className="text-xs text-muted">{t('scopeDelta')}</div>
-                      <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
-                        {pretty(proposal.delta)}
-                      </pre>
-                    </div>
+                    {uiMode === 'advanced' ? (
+                      <div>
+                        <div className="text-xs text-muted">{t('scopeDelta')}</div>
+                        <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
+                          {pretty(proposal.delta)}
+                        </pre>
+                      </div>
+                    ) : null}
                     <div>
                       <div className="text-xs text-muted">{t('scopeAttestation')}</div>
                       <div className="whitespace-pre-wrap break-words text-text">{proposal.attestation_text}</div>
@@ -822,7 +840,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
                 ) : null}
                 {waiverRecorded ? <Badge tone="warning">{t('waiverIncomplete')}</Badge> : null}
               </div>
-              {convergence?.hash ? (
+              {uiMode === 'advanced' && convergence?.hash ? (
                 <div className="break-all font-mono text-[11px] text-muted">
                   {t('convergenceAudit')}: {convergence.hash}
                 </div>
@@ -862,8 +880,8 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
           </Card>
 
           <CoveragePanel engagementId={selectedId} onEvidenceSelect={setFocusEvidenceId} />
-          <LabReplayPanel engagementId={selectedId} />
-          <TriggerPanel engagementId={selectedId} />
+          {uiMode === 'advanced' ? <LabReplayPanel engagementId={selectedId} /> : null}
+          {uiMode === 'advanced' ? <TriggerPanel engagementId={selectedId} /> : null}
 
           <Card>
             <CardHeader>
@@ -881,21 +899,24 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
               <p className="text-xs text-muted">{t('evidenceHint')}</p>
             </CardHeader>
             <CardContent className="space-y-3">
-              <div data-testid="evidenceReveal" className="rounded-card border border-border bg-surface-2/30 p-3 text-xs">
-                <div className="font-medium text-text">{t('evidenceReveal')}</div>
-                <p className="mt-1 text-muted">{t('evidenceMaskedNote')}</p>
-                <div className="mt-2 flex flex-wrap gap-1">
-                  {EVIDENCE_CLASSES.map((secretClass) => (
-                    <Badge key={secretClass} tone="neutral">
-                      {secretClass}
-                    </Badge>
-                  ))}
+              {uiMode === 'advanced' ? (
+                <div data-testid="evidenceReveal" className="rounded-card border border-border bg-surface-2/30 p-3 text-xs">
+                  <div className="font-medium text-text">{t('evidenceReveal')}</div>
+                  <p className="mt-1 text-muted">{t('evidenceMaskedNote')}</p>
+                  <div className="mt-2 flex flex-wrap gap-1">
+                    {EVIDENCE_CLASSES.map((secretClass) => (
+                      <Badge key={secretClass} tone="neutral">
+                        {secretClass}
+                      </Badge>
+                    ))}
+                  </div>
                 </div>
-              </div>
+              ) : null}
               <EvidenceViewer engagementId={selectedId} focusEvidenceId={focusEvidenceId} />
             </CardContent>
           </Card>
 
+          {uiMode === 'advanced' ? (
           <Card>
             <CardHeader>
               <CardTitle as="h3">{t('detailsTitle')}</CardTitle>
@@ -928,8 +949,9 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
               </details>
             </CardContent>
           </Card>
+          ) : null}
 
-          <CampaignSkillsPanel />
+          {uiMode === 'advanced' ? <CampaignSkillsPanel /> : null}
         </>
       ) : null}
     </div>

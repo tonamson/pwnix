@@ -4190,8 +4190,8 @@
     "formatBinary": "Binary"
   },
   "campaign": {
-    "title": "Campaign Concierge",
-    "subtitle": "Run a chat-first campaign from brief to coverage-driven convergence.",
+    "title": "Campaigns",
+    "subtitle": "Run a guided campaign from the first brief through to a finished report.",
     "newCampaign": "New Campaign",
     "newCampaignTitle": "Start a new campaign",
     "newCampaignHint": "Name the campaign and chat with the Supervisor about targets, goals and constraints. Nothing runs until you confirm the brief and plan.",
@@ -4360,7 +4360,7 @@
     "skillsHideContent": "Hide content",
     "skillsPromptVersion": "Prompt schema version",
     "evidenceTitle": "Authorized target evidence",
-    "evidenceHint": "Target proof values (SecretClassTargetEvidence) are revealed only in authenticated evidence views after an explicit action. Operator secrets (SecretClassOperator) are never rendered. Lab seeds (SecretClassLabSeed) stay masked unless promoted as target proof.",
+    "evidenceHint": "Captured proof is revealed only in the authenticated evidence view, after an explicit action. Operator secrets are never shown. Lab seeds stay masked unless promoted to proof.",
     "evidenceReveal": "Reveal target evidence",
     "evidenceMaskedNote": "Target evidence stays masked in lists and is never stored in localStorage.",
     "chatTitle": "Supervisor chat",
