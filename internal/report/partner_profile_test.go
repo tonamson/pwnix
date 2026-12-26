@@ -59,3 +59,54 @@ func TestPartnerReportProfileBuildPopulatesSection(t *testing.T) {
 	})
 	require.ErrorIs(t, err, ErrFlagExemptorRequired)
 }
+
+func TestTechnicalReportExemptionRealService(t *testing.T) {
+	f := seedProfileFixture(t)
+	section := PartnerSection{
+		Anonymity:  AnonymitySummary{Status: "passed", ExitFingerprintHash: "fp"},
+		Operations: []PartnerOperationSummary{{ID: "op-1", Kind: "impact", Plane: "tor", Status: "completed"}},
+		Flags: []PartnerFlagSummary{{
+			Label: "wallet", Format: "bitcoin_wallet", SHA256: strings.Repeat("a", 64),
+			RawValue: "flag{TECH-RAW}", RawEncoding: "utf8",
+		}},
+		Source: PartnerSourceSummary{Files: 1, Bytes: 9, ManifestSHA256: "manifest"},
+	}
+	exempt := fakeExemptor{raw: map[string]string{"f": "flag{TECH-RAW}"}}
+	svc, _ := newReportService(t, f, nil)
+	svc.Exempt = exempt
+	svc.PartnerSource = fakePartnerSource{section: section}
+	res, err := svc.RenderProfileReport(f.ctx, RenderRequest{
+		EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfilePartnerRedteam, Language: "en", Persist: true,
+	})
+	require.NoError(t, err)
+	require.Contains(t, res.Rendered.Markdown, "flag{TECH-RAW}")
+	require.Contains(t, res.Rendered.Markdown, "flowchart LR")
+	require.Equal(t, "passed", res.Document.Partner.Anonymity.Status)
+	// Real persisted artifact keeps raw flag value.
+	data, _, err := f.arts.Read(f.ctx, res.ReportRun.ArtifactID, 8<<20)
+	require.NoError(t, err)
+	require.Contains(t, string(data), "flag{TECH-RAW}")
+
+	// ExportProfileZIP with Exempt preserves raw flag and validates.
+	zipBytes, manifest, err := ExportProfileZIP(f.ctx, f.deps, ProfileExportOptions{
+		EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfilePartnerRedteam,
+		Language: "en", Exempt: exempt,
+	})
+	require.NoError(t, err)
+	require.NotEmpty(t, zipBytes)
+	require.NotEmpty(t, manifest.Files)
+	// Fail closed for partner_redteam when Exempt is nil.
+	_, _, err = ExportProfileZIP(f.ctx, f.deps, ProfileExportOptions{
+		EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfilePartnerRedteam, Language: "en",
+	})
+	require.ErrorIs(t, err, ErrFlagExemptorRequired)
+
+	// Failing HTTP transport is never called by rendering (no fetch).
+	svc2, _ := newReportService(t, f, nil)
+	svc2.Exempt = exempt
+	svc2.PartnerSource = fakePartnerSource{section: section}
+	_, err = svc2.RenderProfileReport(f.ctx, RenderRequest{
+		EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfilePartnerRedteam, Language: "vi",
+	})
+	require.NoError(t, err)
+}

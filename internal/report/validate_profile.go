@@ -303,11 +303,17 @@ func ValidateDocument(doc *Document, ledger *Ledger, redactor *vault.Redactor) [
 		add("report: document cannot be serialized")
 	} else {
 		text := string(raw)
-		if redactor.RedactString(text) != text {
-			add("report: redaction leak detected")
-		}
-		if hasSecretPattern(text) || poc.DetectResidualCredentialLeak(raw, redactor, poc.SanitizeOptions{RedactPII: false}) {
-			add("report: secret pattern detected")
+		if doc.exempt != nil {
+			if doc.exempt.RedactExcept(text) != text {
+				add("report: redaction leak detected")
+			}
+		} else {
+			if redactor.RedactString(text) != text {
+				add("report: redaction leak detected")
+			}
+			if hasSecretPattern(text) || poc.DetectResidualCredentialLeak(raw, redactor, poc.SanitizeOptions{RedactPII: false}) {
+				add("report: secret pattern detected")
+			}
 		}
 		if !doc.allowPII && hasPIIPattern(text) {
 			add("report: PII pattern detected")
@@ -535,7 +541,7 @@ func RenderWithRepair(ctx context.Context, doc *Document, lang string, narrate N
 		return RenderedReport{}, NarrativeStatus{}, fmt.Errorf("%w: render failed", ErrReportValidationFailed)
 	}
 	if errs := ValidateProfileRendered(base, doc, doc.ground, doc.redactor); len(errs) > 0 {
-		return RenderedReport{}, NarrativeStatus{}, fmt.Errorf("%w: deterministic profile validation failed", ErrReportValidationFailed)
+		return RenderedReport{}, NarrativeStatus{}, fmt.Errorf("%w: deterministic profile validation failed: %v", ErrReportValidationFailed, errs)
 	}
 	if narrate == nil {
 		return base, NarrativeStatus{Requested: false}, nil
@@ -724,12 +730,19 @@ func ValidateProfileRendered(rr RenderedReport, doc *Document, ledger *Ledger, r
 		add("report: rendered markdown contains raw HTML or unsafe URI")
 	}
 	blocksJSON, _ := json.Marshal(rr.Blocks)
-	if redactor.RedactString(rr.Markdown) != rr.Markdown ||
-		redactor.RedactString(string(blocksJSON)) != string(blocksJSON) {
-		add("report: rendered output redaction leak detected")
-	}
-	if hasSecretPattern(rr.Markdown) || hasSecretPattern(string(blocksJSON)) {
-		add("report: rendered output contains a secret pattern")
+	if doc.exempt != nil {
+		if doc.exempt.RedactExcept(rr.Markdown) != rr.Markdown ||
+			doc.exempt.RedactExcept(string(blocksJSON)) != string(blocksJSON) {
+			add("report: rendered output redaction leak detected")
+		}
+	} else {
+		if redactor.RedactString(rr.Markdown) != rr.Markdown ||
+			redactor.RedactString(string(blocksJSON)) != string(blocksJSON) {
+			add("report: rendered output redaction leak detected")
+		}
+		if hasSecretPattern(rr.Markdown) || hasSecretPattern(string(blocksJSON)) {
+			add("report: rendered output contains a secret pattern")
+		}
 	}
 	if !doc.allowPII && (hasPIIPattern(rr.Markdown) || hasPIIPattern(string(blocksJSON))) {
 		add("report: rendered output contains PII")

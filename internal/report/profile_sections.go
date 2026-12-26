@@ -881,31 +881,34 @@ func (a ActionRecord) EventSeqStr() string {
 
 func sectionBlocksPartnerRedteam(doc *Document, lang string) []ProfileSection {
 	h := ProfileHeadings(domain.ReportProfilePartnerRedteam, lang)
-	sections := make([]ProfileSection, 0, len(h))
-	add := func(i int, blocks ...Block) {
-		if i < len(h) {
-			sections = append(sections, ProfileSection{Heading: h[i], Blocks: blocks})
-		}
-	}
 	p := doc.Partner
 	if p == nil {
 		p = &PartnerSection{}
 	}
-	add(0, paraBlock(pickLang(lang, "Partner red-team engagement summary with anonymized egress and custody evidence.", "Tóm tắt engagement red-team đối tác với egress ẩn danh và bằng chứng giám sát.")))
-	add(1, paraBlock(fmt.Sprintf("status=%s leaks=%d exit_fingerprint_hash=%s", p.Anonymity.Status, p.Anonymity.Leaks, p.Anonymity.ExitFingerprintHash)))
 	opRows := [][]string{{"ID", "Kind", "Plane", "Status"}}
 	for _, op := range p.Operations {
 		opRows = append(opRows, []string{op.ID, op.Kind, op.Plane, op.Status})
 	}
-	add(2, tableBlock(opRows))
+	opBlocks := []Block{tableBlock(opRows)}
+	if len(p.Operations) > 0 {
+		opBlocks = append(opBlocks, paraBlock("flowchart LR\n  entry --> action --> impact --> evidence"))
+	}
 	flagRows := [][]string{{"Label", "Path", "Format", "Address", "Chain", "Fingerprint", "SHA256", "Raw value", "Encoding"}}
 	for _, fl := range p.Flags {
 		flagRows = append(flagRows, []string{fl.Label, fl.Path, fl.Format, fl.Address, fl.Chain, fl.Fingerprint, fl.SHA256, fl.RawValue, fl.RawEncoding})
 	}
-	add(3, tableBlock(flagRows))
-	add(4, paraBlock(fmt.Sprintf("files=%d bytes=%d findings=%d manifest_sha256=%s languages=%s", p.Source.Files, p.Source.Bytes, p.Source.Findings, p.Source.ManifestSHA256, strings.Join(p.Source.Languages, ","))))
-	add(5, paraBlock(fmt.Sprintf("detected=%d missed=%d unknown=%d detection_rate=%.2f mttd_seconds=%d", p.Scorecard.Detected, p.Scorecard.Missed, p.Scorecard.Unknown, p.Scorecard.DetectionRate, p.Scorecard.MTTDSeconds)))
-	add(6, paraBlock(fmt.Sprintf("actions=%d restored=%t attestation_hash=%s", p.Impact.Actions, p.Impact.Restored, p.Impact.AttestationHash)))
-	add(7, listBlock(doc.Warnings))
-	return sections
+	appendixBlocks := []Block{paraBlock(pickLang(lang, "No appendix items.", "Không có mục phụ lục."))}
+	if len(doc.Warnings) > 0 {
+		appendixBlocks = []Block{listBlock(doc.Warnings)}
+	}
+	return []ProfileSection{
+		sectionFromBlocks("executive_summary", h[0], []Block{paraBlock(pickLang(lang, "Partner red-team engagement summary with anonymized egress and custody evidence.", "Tóm tắt engagement red-team đối tác với egress ẩn danh và bằng chứng giám sát."))}, nil),
+		sectionFromBlocks("partner_anonymity", h[1], []Block{paraBlock(fmt.Sprintf("status=%s leaks=%d exit_fingerprint_hash=%s", p.Anonymity.Status, p.Anonymity.Leaks, p.Anonymity.ExitFingerprintHash))}, nil),
+		sectionFromBlocks("partner_operations", h[2], opBlocks, nil),
+		sectionFromBlocks("partner_flags", h[3], []Block{tableBlock(flagRows)}, nil),
+		sectionFromBlocks("partner_source", h[4], []Block{paraBlock(fmt.Sprintf("files=%d bytes=%d findings=%d manifest_sha256=%s languages=%s", p.Source.Files, p.Source.Bytes, p.Source.Findings, p.Source.ManifestSHA256, strings.Join(p.Source.Languages, ",")))}, nil),
+		sectionFromBlocks("blue_team_scorecard", h[5], []Block{paraBlock(fmt.Sprintf("detected=%d missed=%d unknown=%d detection_rate=%.2f mttd_seconds=%d", p.Scorecard.Detected, p.Scorecard.Missed, p.Scorecard.Unknown, p.Scorecard.DetectionRate, p.Scorecard.MTTDSeconds))}, nil),
+		sectionFromBlocks("partner_impact", h[6], []Block{paraBlock(fmt.Sprintf("actions=%d restored=%t attestation_hash=%s", p.Impact.Actions, p.Impact.Restored, p.Impact.AttestationHash))}, nil),
+		sectionFromBlocks("partner_appendix", h[7], appendixBlocks, nil),
+	}
 }

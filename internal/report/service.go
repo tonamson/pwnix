@@ -51,6 +51,8 @@ type Service struct {
 	Sanitizer func(string) string
 	// Exempt protects captured raw flag values for partner_redteam.
 	Exempt FlagExemptor
+	// PartnerSource populates Document.Partner for partner_redteam reports.
+	PartnerSource PartnerSectionSource
 }
 
 var ErrFlagExemptorRequired = errors.New("report: flag exemptor is required")
@@ -63,17 +65,18 @@ func (s *Service) sanitize(v string) string {
 }
 
 type ServiceDeps struct {
-	Store      *store.Store
-	Artifacts  *artifacts.Store
-	Verify     *verify.Service
-	Redactor   *vault.Redactor
-	Evidence   *evidence.Service
-	Approvals  *approval.Service
-	Now        func() time.Time
-	Narrator   NarrativeFunc
-	MaxTimeout time.Duration
-	Sanitizer  func(string) string
-	Exempt     FlagExemptor
+	Store         *store.Store
+	Artifacts     *artifacts.Store
+	Verify        *verify.Service
+	Redactor      *vault.Redactor
+	Evidence      *evidence.Service
+	Approvals     *approval.Service
+	Now           func() time.Time
+	Narrator      NarrativeFunc
+	MaxTimeout    time.Duration
+	Sanitizer     func(string) string
+	Exempt        FlagExemptor
+	PartnerSource PartnerSectionSource
 }
 
 func NewService(deps ServiceDeps) (*Service, error) {
@@ -103,8 +106,9 @@ func NewService(deps ServiceDeps) (*Service, error) {
 	return &Service{
 		Store: deps.Store, Artifacts: deps.Artifacts, Verify: deps.Verify, Redactor: deps.Redactor,
 		Evidence: deps.Evidence, Approvals: deps.Approvals, Now: now, Narrator: deps.Narrator, MaxTimeout: maxTimeout,
-		Sanitizer: deps.Sanitizer,
-		Exempt:    deps.Exempt,
+		Sanitizer:     deps.Sanitizer,
+		Exempt:        deps.Exempt,
+		PartnerSource: deps.PartnerSource,
 	}, nil
 }
 
@@ -254,7 +258,7 @@ func (s *Service) RenderProfileReport(ctx context.Context, req RenderRequest) (R
 	if req.RequireNarrative && s.Narrator == nil {
 		return RenderResult{}, ErrNarratorUnavailable
 	}
-	doc, ledger, err := BuildDocument(ctx, s.deps(), BuildDocumentOptions{EngagementID: req.EngagementID, RunID: req.RunID, Profile: profile, IncludePII: req.IncludePII, Exempt: s.Exempt})
+	doc, ledger, err := BuildDocument(ctx, s.deps(), BuildDocumentOptions{EngagementID: req.EngagementID, RunID: req.RunID, Profile: profile, IncludePII: req.IncludePII, Exempt: s.Exempt, PartnerSource: s.PartnerSource})
 	if err != nil {
 		return RenderResult{}, err
 	}
@@ -270,7 +274,7 @@ func (s *Service) RenderProfileReport(ctx context.Context, req RenderRequest) (R
 		return RenderResult{}, err
 	}
 	if errs := ValidateProfileRendered(rr, doc, ledger, s.Redactor); len(errs) > 0 {
-		return RenderResult{}, fmt.Errorf("%w: profile validation failed", ErrReportValidationFailed)
+		return RenderResult{}, fmt.Errorf("%w: profile validation failed: %v", ErrReportValidationFailed, errs)
 	}
 	narrativeStatus := "deterministic_only"
 	switch {
