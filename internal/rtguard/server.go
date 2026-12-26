@@ -315,11 +315,12 @@ type compiledEngagement struct {
 }
 
 type runtimeSnapshot struct {
-	version     int64
-	engagements map[string]*compiledEngagement
-	research    map[string]*compiledEngagement
-	cloud       map[string]*compiledEngagement
-	cloudOSINT  map[string]*compiledEngagement
+	version           int64
+	engagements       map[string]*compiledEngagement
+	research          map[string]*compiledEngagement
+	cloud             map[string]*compiledEngagement
+	cloudOSINT        map[string]*compiledEngagement
+	anonymityRequired map[string]bool
 }
 
 type auditLog struct {
@@ -560,11 +561,15 @@ func (s *Server) replaceSnapshot(snapshot PolicySnapshot) (int64, error) {
 	}
 
 	next := &runtimeSnapshot{
-		version:     version,
-		engagements: make(map[string]*compiledEngagement, len(preparedEngagements)),
-		research:    make(map[string]*compiledEngagement, len(preparedResearch)),
-		cloud:       make(map[string]*compiledEngagement, len(preparedCloud)),
-		cloudOSINT:  make(map[string]*compiledEngagement, len(preparedCloudOSINT)),
+		version:           version,
+		engagements:       make(map[string]*compiledEngagement, len(preparedEngagements)),
+		research:          make(map[string]*compiledEngagement, len(preparedResearch)),
+		cloud:             make(map[string]*compiledEngagement, len(preparedCloud)),
+		cloudOSINT:        make(map[string]*compiledEngagement, len(preparedCloudOSINT)),
+		anonymityRequired: map[string]bool{},
+	}
+	for _, id := range snapshot.AnonymityRequired {
+		next.anonymityRequired[strings.TrimSpace(id)] = true
 	}
 	// Build a compiled guard, preserving limiter state per isolated principal
 	// across snapshots. Each principal map reuses only its own limiter buckets.
@@ -1047,6 +1052,54 @@ func retryAfterSeconds(limitErr *ratelimit.LimitError) int {
 	return quotaRetryAfterSeconds
 }
 
+func (s *Server) effectiveAnonymity(engagementID string, guard EngagementGuard, snap *runtimeSnapshot) (AnonymityProfile, bool) {
+	require := guard.RequireAnonymity || (guard.Anonymity != nil && guard.Anonymity.Required)
+	if snap != nil && snap.anonymityRequired[engagementID] {
+		require = true
+	}
+	var profile *AnonymityProfile
+	if guard.Anonymity != nil {
+		p := *guard.Anonymity
+		profile = &p
+	}
+	s.mu.RLock()
+	entry, ok := s.anonymity[engagementID]
+	s.mu.RUnlock()
+	if ok {
+		p := entry.profile
+		profile = &p
+		if entry.require {
+			require = true
+		}
+	}
+	if !require && profile == nil {
+		return AnonymityProfile{}, false
+	}
+	if profile == nil {
+		return AnonymityProfile{Required: true}, true
+	}
+	return *profile, true
+}
+
+func ipClassForTor(ip net.IP) string {
+	v4 := ip.To4()
+	if v4 == nil {
+		return "forbidden"
+	}
+	if v4.Equal(net.IPv4(169, 254, 169, 254)) || v4[0] == 127 || v4.Equal(net.IPv4zero) || v4[0] >= 224 {
+		return "forbidden"
+	}
+	if v4[0] == 10 || (v4[0] == 172 && v4[1] >= 16 && v4[1] <= 31) || (v4[0] == 192 && v4[1] == 168) || (v4[0] == 169 && v4[1] == 254) {
+		return "private"
+	}
+	return "public"
+}
+
+func (s *Server) denyTor(w http.ResponseWriter, r *http.Request, creds proxyCredentials, host string, port int, reason string, status int) {
+	s.appendAudit(AuditEntry{EngagementID: creds.user, Host: host, Method: r.Method, Action: actionDeny, Reason: reason, Port: port, Status: status})
+	writeProxyError(w, status, reason, false)
+}
+
 func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	creds := extractProxyCredentials(r)
 	target, isConnect, targetErr := parseRequestTarget(r)
@@ -1156,6 +1209,21 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		writeProxyError(w, status, "invalid proxy credentials", true)
 		return
 	}
+	anonProfile, anonymous := s.effectiveAnonymity(creds.user, engagement.guard, snapshot)
+	if anonymous {
+		if !anonProfile.Enabled {
+			s.denyTor(w, r, creds, hostForAudit, portForAudit, "tor_profile_required", http.StatusForbidden)
+			return
+		}
+		if s.tor == nil {
+			s.denyTor(w, r, creds, hostForAudit, portForAudit, "tor_unavailable", http.StatusForbidden)
+			return
+		}
+		if target.IP != "" && strings.Contains(target.IP, ":") {
+			s.denyTor(w, r, creds, hostForAudit, portForAudit, "ipv6_denied", http.StatusForbidden)
+			return
+		}
+	}
 
 	var match scope.MatchResult
 	if isConnect {
@@ -1208,6 +1276,16 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			})
 			writeProxyError(w, status, "invalid target IP", false)
 			return
+		}
+		if anonymous {
+			switch ipClassForTor(ip) {
+			case "forbidden":
+				s.denyTor(w, r, creds, hostForAudit, portForAudit, "tor_target_forbidden", http.StatusForbidden)
+				return
+			case "private":
+				s.denyTor(w, r, creds, hostForAudit, portForAudit, "tor_private_target_denied", http.StatusForbidden)
+				return
+			}
 		}
 		selection := selectValidatedIP(engagement.ipMatcher, []net.IP{ip}, target.Port)
 		if selection.ip == nil {
@@ -1266,9 +1344,18 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 		}
 		waitMS = elapsedMS(s.now().Sub(dnsStart))
 
-		ips, err := s.resolver.LookupIP(r.Context(), target.Host)
+		lookupIP := s.resolver.LookupIP
+		if anonymous {
+			lookupIP = s.tor.ResolveViaTor
+		}
+		ips, err := lookupIP(r.Context(), target.Host)
 		if err != nil || len(ips) == 0 {
 			status := http.StatusForbidden
+			if anonymous {
+				status = http.StatusBadGateway
+				s.denyTor(w, r, creds, hostForAudit, portForAudit, "tor_unavailable", status)
+				return
+			}
 			reason := "resolution returned no addresses"
 			if err != nil {
 				reason = "resolution failed: " + err.Error()
@@ -1288,6 +1375,30 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if anonymous {
+			hasPublic, hasPrivate, hasForbidden := false, false, false
+			for _, ip := range ips {
+				switch ipClassForTor(ip) {
+				case "public":
+					hasPublic = true
+				case "private":
+					hasPrivate = true
+				default:
+					hasForbidden = true
+				}
+			}
+			switch {
+			case hasForbidden:
+				s.denyTor(w, r, creds, hostForAudit, portForAudit, "tor_target_forbidden", http.StatusForbidden)
+				return
+			case hasPublic && hasPrivate:
+				s.denyTor(w, r, creds, hostForAudit, portForAudit, "tor_mixed_target_denied", http.StatusForbidden)
+				return
+			case hasPrivate:
+				s.denyTor(w, r, creds, hostForAudit, portForAudit, "tor_private_target_denied", http.StatusForbidden)
+				return
+			}
+		}
 		var selection ipSelection
 		if viaResolvedIP {
 			selection = selectExplicitIP(engagement.ipMatcher, ips, target.Port)
@@ -1357,10 +1468,10 @@ func (s *Server) handleProxy(w http.ResponseWriter, r *http.Request) {
 	defer release()
 
 	if isConnect {
-		s.forwardConnect(w, r, chosen, target, creds.user, matchedRule, waitMS)
+		s.forwardConnect(w, r, chosen, target, creds.user, matchedRule, waitMS, anonymous, anonProfile)
 		return
 	}
-	s.forwardHTTP(w, r, chosen, target, creds.user, matchedRule, waitMS)
+	s.forwardHTTP(w, r, chosen, target, creds.user, matchedRule, waitMS, anonymous, anonProfile)
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
@@ -1436,8 +1547,16 @@ func copyResponseHeaders(destination, source http.Header) {
 	}
 }
 
-func (s *Server) forwardHTTP(w http.ResponseWriter, r *http.Request, ip net.IP, target scope.Target, engagementID, rule string, waitMS int64) {
+func (s *Server) forwardHTTP(w http.ResponseWriter, r *http.Request, ip net.IP, target scope.Target, engagementID, rule string, waitMS int64, anonymous bool, anon AnonymityProfile) {
 	outReq := r.Clone(r.Context())
+	if anonymous {
+		for _, h := range anonymityHeaders() {
+			outReq.Header.Del(h)
+		}
+		ua, lang := torUAFor(engagementID)
+		outReq.Header.Set("User-Agent", ua)
+		outReq.Header.Set("Accept-Language", lang)
+	}
 	cleanURL := *r.URL
 	cleanURL.User = nil
 	cleanURL.Scheme = target.Scheme
@@ -1512,9 +1631,15 @@ func closeWrite(conn net.Conn) {
 	_ = conn.Close()
 }
 
-func (s *Server) forwardConnect(w http.ResponseWriter, r *http.Request, ip net.IP, target scope.Target, engagementID, rule string, waitMS int64) {
+func (s *Server) forwardConnect(w http.ResponseWriter, r *http.Request, ip net.IP, target scope.Target, engagementID, rule string, waitMS int64, anonymous bool, anon AnonymityProfile) {
 	dialAddress := net.JoinHostPort(ip.String(), strconv.Itoa(target.Port))
-	upstream, err := s.dialer(r.Context(), "tcp", dialAddress)
+	dial := s.dialer
+	if anonymous {
+		dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return s.tor.DialViaTor(ctx, anon.SocksUsername, anon.SocksPassword, network, addr)
+		}
+	}
+	upstream, err := dial(r.Context(), "tcp", dialAddress)
 	if err != nil {
 		status := http.StatusBadGateway
 		s.appendAudit(AuditEntry{

@@ -113,3 +113,5 @@ func (p *AnonymityProfile) Validate() error {
 func anonymityHeaders() []string {
 	return []string{"X-Forwarded-For", "Forwarded", "X-Real-IP", "Via", "From"}
 }
+
+func torUAFor(engagementID string) (string, string) { return tor.UserAgentFor(engagementID) }
