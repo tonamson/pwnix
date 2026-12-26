@@ -572,7 +572,7 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 		creds, terr := e.ResolveAnonymityProfile(ctx, req.Engagement.ID)
 		if terr != nil {
-			return ExecuteResult{}, fmt.Errorf("%w: %v", ErrDenied, terr)
+			return ExecuteResult{}, fmt.Errorf("%w: tor_profile_required: %v", ErrDenied, terr)
 		}
 		torDNS = []string{"127.0.0.1"}
 		torAnonHash = torAnonymityBinding(creds, torDNS)
