@@ -372,3 +372,22 @@ type SourceTransfer struct {
 	HandoffMetadataJSON    string    `json:"handoff_metadata_json"`
 	UpdatedAt              time.Time `json:"updated_at"`
 }
+
+type AnonymityProof struct {
+	ID                            string    `json:"id"`
+	EngagementID                  string    `json:"engagement_id"`
+	RunID                         string    `json:"run_id"`
+	OperationID                   string    `json:"operation_id"`
+	CircuitGeneration             int       `json:"circuit_generation"`
+	ExitFingerprintHash           string    `json:"exit_fingerprint_hash"`
+	SocksCredentialHash           string    `json:"socks_credential_hash"`
+	LeakChecksJSON                string    `json:"leak_checks_json"`
+	Status                        string    `json:"status"`
+	PartnerConfirmed              bool      `json:"partner_confirmed"`
+	PartnerConfirmationArtifactID string    `json:"partner_confirmation_artifact_id"`
+	PartnerConfirmedBy            string    `json:"partner_confirmed_by"`
+	PartnerConfirmedAt            time.Time `json:"partner_confirmed_at"`
+	EvidenceArtifactID            string    `json:"evidence_artifact_id"`
+	CreatedAt                     time.Time `json:"created_at"`
+	UpdatedAt                     time.Time `json:"updated_at"`
+}

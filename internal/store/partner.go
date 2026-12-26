@@ -902,3 +902,78 @@ func (s *Store) CreatePartnerSourceFindingForOperation(ctx context.Context, enga
 		s.SanitizeText(f.Description), f.Severity, s.SanitizeText(f.Title), "", "[]", "", formatTime(now))
 	return mapConstraintErr(err)
 }
+
+func (s *Store) UpsertAnonymityProof(ctx context.Context, p domain.AnonymityProof) error {
+	if p.ID == "" || p.EngagementID == "" || p.Status == "" {
+		return errors.New("store: anonymity proof requires id, engagement_id and status")
+	}
+	if p.LeakChecksJSON == "" {
+		p.LeakChecksJSON = "[]"
+	}
+	confirmed := 0
+	if p.PartnerConfirmed {
+		confirmed = 1
+	}
+	createdAt := p.CreatedAt
+	if createdAt.IsZero() {
+		createdAt = s.nowUTC()
+	}
+	confirmedAt := ""
+	if !p.PartnerConfirmedAt.IsZero() {
+		confirmedAt = formatTime(p.PartnerConfirmedAt)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO anonymity_proofs (id, engagement_id, run_id, operation_id,
+		circuit_generation, exit_fingerprint_hash, socks_credential_hash, leak_checks_json, status,
+		partner_confirmed, partner_confirmation_artifact_id, partner_confirmed_by, partner_confirmed_at,
+		evidence_artifact_id, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET circuit_generation=excluded.circuit_generation,
+		exit_fingerprint_hash=excluded.exit_fingerprint_hash, socks_credential_hash=excluded.socks_credential_hash,
+		leak_checks_json=excluded.leak_checks_json, status=excluded.status,
+		partner_confirmed=excluded.partner_confirmed,
+		partner_confirmation_artifact_id=excluded.partner_confirmation_artifact_id,
+		partner_confirmed_by=excluded.partner_confirmed_by, partner_confirmed_at=excluded.partner_confirmed_at,
+		evidence_artifact_id=excluded.evidence_artifact_id`,
+		p.ID, p.EngagementID, p.RunID, p.OperationID, p.CircuitGeneration, p.ExitFingerprintHash,
+		p.SocksCredentialHash, s.SanitizeText(p.LeakChecksJSON), p.Status, confirmed,
+		p.PartnerConfirmationArtifactID, s.SanitizeText(p.PartnerConfirmedBy), confirmedAt,
+		p.EvidenceArtifactID, formatTime(createdAt))
+	return mapConstraintErr(err)
+}
+
+func (s *Store) GetAnonymityProof(ctx context.Context, id string) (*domain.AnonymityProof, error) {
+	var p domain.AnonymityProof
+	var confirmed int
+	var createdAt, confirmedAt string
+	err := s.db.QueryRowContext(ctx, `SELECT id, engagement_id, run_id, operation_id, circuit_generation,
+		exit_fingerprint_hash, socks_credential_hash, leak_checks_json, status, partner_confirmed,
+		partner_confirmation_artifact_id, partner_confirmed_by, partner_confirmed_at, evidence_artifact_id,
+		created_at FROM anonymity_proofs WHERE id=?`, id).Scan(
+		&p.ID, &p.EngagementID, &p.RunID, &p.OperationID, &p.CircuitGeneration, &p.ExitFingerprintHash,
+		&p.SocksCredentialHash, &p.LeakChecksJSON, &p.Status, &confirmed, &p.PartnerConfirmationArtifactID,
+		&p.PartnerConfirmedBy, &confirmedAt, &p.EvidenceArtifactID, &createdAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.PartnerConfirmed = confirmed != 0
+	p.CreatedAt = parseTime(createdAt)
+	if confirmedAt != "" {
+		p.PartnerConfirmedAt = parseTime(confirmedAt)
+	}
+	return &p, nil
+}
+
+func (s *Store) UpdateAnonymityProofConfirmation(ctx context.Context, proofID, artifactID, by string, at time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE anonymity_proofs SET partner_confirmed=1,
+		partner_confirmation_artifact_id=?, partner_confirmed_by=?, partner_confirmed_at=? WHERE id=?`,
+		artifactID, s.SanitizeText(by), formatTime(at.UTC()), proofID)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
