@@ -3,6 +3,7 @@ package coveragetools_test
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -11,8 +12,19 @@ import (
 	"pwnix/internal/engine"
 )
 
+var (
+	coverageRegisterOnce sync.Once
+	coverageRegisterErr  error
+)
+
+func ensureCoverageToolRegistered(t *testing.T) {
+	t.Helper()
+	coverageRegisterOnce.Do(func() { coverageRegisterErr = coveragetools.Register() })
+	require.NoError(t, coverageRegisterErr)
+}
+
 func TestCoverageToolMetadata(t *testing.T) {
-	require.NoError(t, coveragetools.Register())
+	ensureCoverageToolRegistered(t)
 	require.Error(t, coveragetools.Register())
 	spec, ok := engine.LookupInternalTool(coveragetools.ToolName)
 	require.True(t, ok)
@@ -35,7 +47,7 @@ func TestCoverageToolMetadata(t *testing.T) {
 }
 
 func TestCoverageToolExecute(t *testing.T) {
-	require.NoError(t, coveragetools.Register())
+	ensureCoverageToolRegistered(t)
 	spec, _ := engine.LookupInternalTool(coveragetools.ToolName)
 	_, err := spec.Execute(context.Background(), engine.InternalToolRequest{CanonicalArgs: `{"matrix":"enterprise","format":"json"}`})
 	if err != nil {
