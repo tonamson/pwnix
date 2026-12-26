@@ -1456,10 +1456,6 @@ export default function CveResearchClient() {
             </CardContent>
           </Card>
 
-          <CveAutoVerifySettingsCard />
-
-          {mode === 'advanced' ? <DistillerSettingsCard /> : null}
-
           {mode === 'advanced' ? (
           <details>
             <summary>{t('cveResearchAdvancedSummary')}</summary>
@@ -1818,6 +1814,13 @@ export default function CveResearchClient() {
           ) : null}
         </>
       )}
+
+      {/* The optimization and knowledge-summary cards fetch their own data, so
+          they stay available even while the collection settings above are
+          loading or errored. Distiller is Advanced-only. */}
+      <CveAutoVerifySettingsCard />
+
+      {mode === 'advanced' ? <DistillerSettingsCard /> : null}
 
       <ProviderModal
         open={providerModalOpen}
