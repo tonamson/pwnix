@@ -6,8 +6,14 @@ import (
 )
 
 func init() {
-	if err := RegisterArgBuilder("kubectl_action", buildKubectlActionArgs); err != nil {
-		panic(fmt.Sprintf("toolcatalog: register kubectl_action arg builder: %v", err))
+	for name, fn := range map[string]ArgBuilder{
+		"kubectl_action":  buildKubectlActionArgs,
+		"trivy_k8s_scan":  buildTrivyK8sScanArgs,
+		"kube_bench_scan": buildKubeBenchScanArgs,
+	} {
+		if err := RegisterArgBuilder(name, fn); err != nil {
+			panic(fmt.Sprintf("toolcatalog: register %s arg builder: %v", name, err))
+		}
 	}
 }
 
@@ -99,4 +105,24 @@ func buildKubectlActionArgs(m Manifest, args map[string]any, _ ArgBuildContext) 
 		return nil, fmt.Errorf("kubectl_action: unsupported action %q", action)
 	}
 	return argv, nil
+}
+
+func buildTrivyK8sScanArgs(m Manifest, args map[string]any, _ ArgBuildContext) ([]string, error) {
+	if m.Name != "trivy_k8s_scan" {
+		return nil, fmt.Errorf("trivy_k8s_scan builder called for manifest %q", m.Name)
+	}
+	if mode, _ := args["target_mode"].(string); strings.TrimSpace(mode) != "assigned_sandbox" {
+		return nil, fmt.Errorf("trivy_k8s_scan: target_mode must be assigned_sandbox")
+	}
+	return []string{m.Binary, "k8s", "--kubeconfig", "/work/creds/kubeconfig", "--report", "summary", "cluster"}, nil
+}
+
+func buildKubeBenchScanArgs(m Manifest, args map[string]any, _ ArgBuildContext) ([]string, error) {
+	if m.Name != "kube_bench_scan" {
+		return nil, fmt.Errorf("kube_bench_scan builder called for manifest %q", m.Name)
+	}
+	if mode, _ := args["target_mode"].(string); strings.TrimSpace(mode) != "assigned_sandbox" {
+		return nil, fmt.Errorf("kube_bench_scan: target_mode must be assigned_sandbox")
+	}
+	return []string{m.Binary, "--kubeconfig", "/work/creds/kubeconfig", "apply", "--scenario", "kube-bench-job", "--job-manifest", "/opt/rt-k8s/kube-bench-job.yaml"}, nil
 }

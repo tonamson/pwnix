@@ -1,0 +1,62 @@
+{
+  "name": "trivy_k8s_scan",
+  "description": "Scan the assigned Kubernetes cluster with pinned Trivy k8s summary over the HTTPS proxy (fixed argv).",
+  "pack": "kubernetes",
+  "class": "kubernetes",
+  "image": "pwnix-intel-tools:local",
+  "binary": "/usr/local/bin/trivy",
+  "argv_prefix": [
+    "/usr/local/bin/trivy"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "target_mode",
+      "credential_ref"
+    ],
+    "properties": {
+      "target_mode": {
+        "type": "string",
+        "enum": [
+          "assigned_sandbox"
+        ]
+      },
+      "credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      }
+    }
+  },
+  "output_parser": "trivy-json",
+  "risk": "high",
+  "requires_approval": true,
+  "approval_class": "kubernetes_access",
+  "action_classes": {
+    "_default": "kubernetes_access"
+  },
+  "allowed_roles": [
+    "recon",
+    "analyst",
+    "verifier"
+  ],
+  "timeout_max_s": 300,
+  "max_output_bytes": 2097152,
+  "sandbox_limits": {
+    "memory_bytes": 1073741824,
+    "nano_cpus": 1,
+    "pids_limit": 512
+  },
+  "uses_credentials": true,
+  "lab_profile": "",
+  "lab_only": false,
+  "network_mode": "proxy",
+  "attack_technique_ids": [
+    "T1613",
+    "T1526"
+  ],
+  "license": "Apache-2.0",
+  "license_note": "Trivy Apache-2.0; in-repo wrapper scripts MIT",
+  "version": "1"
+}

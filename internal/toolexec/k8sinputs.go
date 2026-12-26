@@ -12,8 +12,10 @@ import (
 )
 
 func init() {
-	if err := RegisterInputPreparer("kubectl_action", k8sInputPreparer{}); err != nil {
-		panic(err)
+	for _, tool := range []string{"kubectl_action", "trivy_k8s_scan", "kube_bench_scan"} {
+		if err := RegisterInputPreparer(tool, k8sInputPreparer{}); err != nil {
+			panic(err)
+		}
 	}
 }
 
@@ -23,7 +25,7 @@ type k8sInputPreparer struct{}
 // target + kubeconfig fingerprint, stages the validated kubeconfig into
 // CredentialFiles (0400) and zeroes the resolved plaintext.
 func (k8sInputPreparer) PrepareToolInput(ctx context.Context, req PrepareRequest) (PrepareResult, error) {
-	if strings.TrimSpace(req.ToolName) != "kubectl_action" {
+	if req.ToolName != "kubectl_action" && req.ToolName != "trivy_k8s_scan" && req.ToolName != "kube_bench_scan" {
 		return PrepareResult{}, fmt.Errorf("k8sinputs: unexpected tool %q", req.ToolName)
 	}
 	obj, err := req.Manifest.ValidateArgs(req.Args)
@@ -60,18 +62,20 @@ func (k8sInputPreparer) PrepareToolInput(ctx context.Context, req PrepareRequest
 	if strings.TrimSpace(in.CredentialRef) != target.CredentialRef {
 		return PrepareResult{}, errors.New("kubectl_action: credential_ref is not the assigned target credential")
 	}
-	if strings.TrimSpace(in.Namespace) == "" {
-		return PrepareResult{}, errors.New("kubectl_action: namespace is required")
-	}
-	allowedNS := false
-	for _, ns := range target.NamespaceAllowlist {
-		if ns == strings.TrimSpace(in.Namespace) {
-			allowedNS = true
-			break
+	if req.ToolName == "kubectl_action" {
+		if strings.TrimSpace(in.Namespace) == "" {
+			return PrepareResult{}, errors.New("kubectl_action: namespace is required")
 		}
-	}
-	if !allowedNS {
-		return PrepareResult{}, fmt.Errorf("kubectl_action: namespace %q is not in the target allowlist", in.Namespace)
+		allowedNS := false
+		for _, ns := range target.NamespaceAllowlist {
+			if ns == strings.TrimSpace(in.Namespace) {
+				allowedNS = true
+				break
+			}
+		}
+		if !allowedNS {
+			return PrepareResult{}, fmt.Errorf("kubectl_action: namespace %q is not in the target allowlist", in.Namespace)
+		}
 	}
 	if in.Action == "apply_scenario" {
 		if _, ok := k8starget.Lookup(strings.TrimSpace(in.Scenario)); !ok {

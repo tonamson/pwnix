@@ -1,0 +1,60 @@
+{
+  "name": "kube_bench_scan",
+  "description": "Run the pinned kube-bench Job against the assigned cluster with fixed cleanup and attestation.",
+  "pack": "kubernetes",
+  "class": "kubernetes",
+  "image": "pwnix-tools-k8s:local",
+  "binary": "/opt/rt-k8s/kubectl-wrapper",
+  "argv_prefix": [
+    "/opt/rt-k8s/kubectl-wrapper"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "target_mode",
+      "credential_ref"
+    ],
+    "properties": {
+      "target_mode": {
+        "type": "string",
+        "enum": [
+          "assigned_sandbox"
+        ]
+      },
+      "credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      }
+    }
+  },
+  "output_parser": "kubectl-json",
+  "risk": "high",
+  "requires_approval": true,
+  "approval_class": "kubernetes_access",
+  "action_classes": {
+    "_default": "kubernetes_access"
+  },
+  "allowed_roles": [
+    "analyst",
+    "verifier"
+  ],
+  "timeout_max_s": 300,
+  "max_output_bytes": 1048576,
+  "sandbox_limits": {
+    "memory_bytes": 536870912,
+    "nano_cpus": 0.5,
+    "pids_limit": 256
+  },
+  "uses_credentials": true,
+  "lab_profile": "",
+  "lab_only": false,
+  "network_mode": "proxy",
+  "attack_technique_ids": [
+    "T1613"
+  ],
+  "license": "Apache-2.0",
+  "license_note": "kube-bench Apache-2.0; in-repo Job manifest MIT",
+  "version": "1"
+}
