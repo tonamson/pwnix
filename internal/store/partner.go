@@ -864,3 +864,41 @@ func (s *Store) UpdatePartnerSourceTransfer(ctx context.Context, t domain.Source
 	}
 	return nil
 }
+
+func (s *Store) CreatePartnerSourceFinding(ctx context.Context, f domain.SourceFinding) error {
+	if f.ID == "" {
+		return errors.New("store: source finding id is required")
+	}
+	engagementID := ""
+	if f.SourceAssetID != "" {
+		engagementID = f.SourceAssetID
+	}
+	// partner_source_findings requires an engagement id; callers pass one via
+	// ProvenanceJSON or use CreatePartnerSourceFindingForEngagement.
+	if engagementID == "" {
+		return errors.New("store: source finding engagement_id is required")
+	}
+	operationID := ""
+	scanner := f.Kind
+	ruleID := f.Description
+	now := s.nowUTC()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO partner_source_findings
+		(id, engagement_id, operation_id, file_path, line, scanner, rule_id, severity, title, evidence_sha256, attack_ids_json, report_section, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		f.ID, engagementID, operationID, s.SanitizeText(f.Path), f.Line, s.SanitizeText(scanner),
+		s.SanitizeText(ruleID), f.Severity, s.SanitizeText(f.Title), "", "[]", "", formatTime(now))
+	return mapConstraintErr(err)
+}
+
+func (s *Store) CreatePartnerSourceFindingForOperation(ctx context.Context, engagementID, operationID string, f domain.SourceFinding) error {
+	if f.ID == "" || engagementID == "" || operationID == "" {
+		return errors.New("store: source finding requires id, engagement_id and operation_id")
+	}
+	now := s.nowUTC()
+	_, err := s.db.ExecContext(ctx, `INSERT INTO partner_source_findings
+		(id, engagement_id, operation_id, file_path, line, scanner, rule_id, severity, title, evidence_sha256, attack_ids_json, report_section, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		f.ID, engagementID, operationID, s.SanitizeText(f.Path), f.Line, s.SanitizeText(f.Kind),
+		s.SanitizeText(f.Description), f.Severity, s.SanitizeText(f.Title), "", "[]", "", formatTime(now))
+	return mapConstraintErr(err)
+}

@@ -301,3 +301,35 @@ func TestPartnerOperationAndNotificationAPI(t *testing.T) {
 	resp, _ = doJSON(t, http.MethodGet, noCarrier.URL+"/api/v1/partner/operations/op-1", env.token, nil)
 	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
 }
+
+func TestPartnerSourceReadAPI(t *testing.T) {
+	env := newPartnerAPITestEnv(t)
+	require.NoError(t, env.st.CreatePartnerSourceTransfer(context.Background(), domain.SourceTransfer{
+		ID: "tr-1", EngagementID: env.engID, OperationID: "op-src", SessionID: "sess-1",
+		RootPath: "/src", ManifestSHA256: "sha", TotalBytes: 10, Status: "pending",
+		ManifestEvidenceRef: "ev-1", UpdatedAt: env.now,
+	}))
+	require.NoError(t, env.st.CreatePartnerSourceFindingForOperation(context.Background(), env.engID, "op-src", domain.SourceFinding{
+		ID: "sf-1", Path: "a.txt", Line: 1, Kind: "heuristic", Severity: "high", Title: "finding", Description: "rule",
+	}))
+	srv := New(Deps{
+		Store: env.st, Sealer: env.sealer, Auth: NewAuth(env.token), Now: func() time.Time { return env.now },
+		Partner: PartnerServices{Partner: env.partner, Source: &partner.SourceService{Store: env.st}},
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	base := ts.URL + "/api/v1/engagements/" + env.engID + "/partner/source"
+	resp, data := doJSON(t, http.MethodGet, base+"?operation_id=op-src", env.token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Contains(t, string(data), "tr-1")
+	resp, data = doJSON(t, http.MethodGet, base+"/findings?operation_id=op-src", env.token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Contains(t, string(data), "sf-1")
+	// Strict JSON capture body 400; nil source service fails closed 503.
+	resp, _ = doJSON(t, http.MethodPost, base+"/capture", env.token, map[string]any{"unknown": true})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+	noSrc := httptest.NewServer(New(Deps{Store: env.st, Sealer: env.sealer, Auth: NewAuth(env.token), Now: func() time.Time { return env.now }}).Handler())
+	defer noSrc.Close()
+	resp, _ = doJSON(t, http.MethodGet, noSrc.URL+"/api/v1/engagements/"+env.engID+"/partner/source?operation_id=op-src", env.token, nil)
+	require.Equal(t, http.StatusServiceUnavailable, resp.StatusCode)
+}
