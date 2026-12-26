@@ -4573,7 +4573,6 @@
     "credentialsEmptyHint": "Thêm credential cloud từ Cài đặt → Cloud hoặc trang Vault.",
     "credentialsLoadError": "Không tải được credential cloud",
     "credentialRef": "Mã tham chiếu credential",
-    "label": "Nhãn",
     "type": "Loại",
     "secretMasked": "Bí mật",
     "createdAt": "Tạo lúc",
@@ -4593,7 +4592,8 @@
     "noRunSelected": "Chọn một run để xem biên bản dọn dẹp.",
     "credentialStatusActive": "Đang hoạt động",
     "credentialStatusRevoked": "Đã thu hồi",
-    "goToEngagements": "Mở dự án"
+    "goToEngagements": "Mở dự án",
+    "credentialPrincipal": "Chủ thể"
   },
   "Cleanup": {
     "title": "Biên bản dọn dẹp",

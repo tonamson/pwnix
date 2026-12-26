@@ -445,14 +445,11 @@ export default function CloudClient() {
             >
               {engagements.map((engagement) => (
                 <option key={engagement.id} value={engagement.id}>
-                  {engagement.name}
+                  {engagement.name} ({humanizeEnum(engagement.status)})
                 </option>
               ))}
             </Select>
           </div>
-          {selectedEngagement ? (
-            <p className="text-xs text-muted">{selectedEngagement.name}</p>
-          ) : null}
         </CardContent>
       </Card>
 
@@ -683,7 +680,7 @@ export default function CloudClient() {
                     <TableHeader>
                       <TableRow>
                         <TableHead>{t('credentialRef')}</TableHead>
-                        <TableHead>{t('label')}</TableHead>
+                        <TableHead>{t('credentialPrincipal')}</TableHead>
                         <TableHead>{t('type')}</TableHead>
                         <TableHead>{t('secretMasked')}</TableHead>
                         <TableHead>{t('status')}</TableHead>
