@@ -49,7 +49,11 @@ type Service struct {
 	// Sanitizer is an optional neutral text redaction hook applied at report
 	// write/event boundaries. It is nil-safe and has no partner dependency.
 	Sanitizer func(string) string
+	// Exempt protects captured raw flag values for partner_redteam.
+	Exempt FlagExemptor
 }
+
+var ErrFlagExemptorRequired = errors.New("report: flag exemptor is required")
 
 func (s *Service) sanitize(v string) string {
 	if s == nil || s.Sanitizer == nil {
@@ -69,6 +73,7 @@ type ServiceDeps struct {
 	Narrator   NarrativeFunc
 	MaxTimeout time.Duration
 	Sanitizer  func(string) string
+	Exempt     FlagExemptor
 }
 
 func NewService(deps ServiceDeps) (*Service, error) {
@@ -99,6 +104,7 @@ func NewService(deps ServiceDeps) (*Service, error) {
 		Store: deps.Store, Artifacts: deps.Artifacts, Verify: deps.Verify, Redactor: deps.Redactor,
 		Evidence: deps.Evidence, Approvals: deps.Approvals, Now: now, Narrator: deps.Narrator, MaxTimeout: maxTimeout,
 		Sanitizer: deps.Sanitizer,
+		Exempt:    deps.Exempt,
 	}, nil
 }
 
@@ -248,7 +254,7 @@ func (s *Service) RenderProfileReport(ctx context.Context, req RenderRequest) (R
 	if req.RequireNarrative && s.Narrator == nil {
 		return RenderResult{}, ErrNarratorUnavailable
 	}
-	doc, ledger, err := BuildDocument(ctx, s.deps(), BuildDocumentOptions{EngagementID: req.EngagementID, RunID: req.RunID, Profile: profile, IncludePII: req.IncludePII})
+	doc, ledger, err := BuildDocument(ctx, s.deps(), BuildDocumentOptions{EngagementID: req.EngagementID, RunID: req.RunID, Profile: profile, IncludePII: req.IncludePII, Exempt: s.Exempt})
 	if err != nil {
 		return RenderResult{}, err
 	}

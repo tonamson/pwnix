@@ -74,6 +74,10 @@ var profileHeadingsTable = map[domain.ReportProfile]profileHeadingRow{
 		EN: []string{"Root Cause", "Exploitation Reasoning", "PoC Walkthrough", "Fix & Remediation", "Verification & Reproducibility", "References"},
 		VI: []string{"Nguyên nhân gốc", "Suy luận khai thác", "Hướng dẫn PoC", "Khắc phục", "Xác minh & Khả năng tái hiện", "Tài liệu tham khảo"},
 	},
+	domain.ReportProfilePartnerRedteam: {
+		EN: []string{"Executive Summary", "Partner Anonymity", "Operations", "Captured Flags", "Source Inventory", "Blue Team Scorecard", "Impact & Custody", "Appendix"},
+		VI: []string{"Tóm tắt điều hành", "Ẩn danh đối tác", "Hoạt động", "Cờ đã thu thập", "Kiểm kê mã nguồn", "Bảng điểm đội xanh", "Tác động & Giám sát", "Phụ lục"},
+	},
 }
 
 // ProfileHeadings returns the hardcoded profile section headings in EN or VI.
@@ -873,4 +877,35 @@ func (a ActionRecord) EventSeqStr() string {
 		return fmt.Sprintf("event:%d", a.EventSeq)
 	}
 	return ""
+}
+
+func sectionBlocksPartnerRedteam(doc *Document, lang string) []ProfileSection {
+	h := ProfileHeadings(domain.ReportProfilePartnerRedteam, lang)
+	sections := make([]ProfileSection, 0, len(h))
+	add := func(i int, blocks ...Block) {
+		if i < len(h) {
+			sections = append(sections, ProfileSection{Heading: h[i], Blocks: blocks})
+		}
+	}
+	p := doc.Partner
+	if p == nil {
+		p = &PartnerSection{}
+	}
+	add(0, paraBlock(pickLang(lang, "Partner red-team engagement summary with anonymized egress and custody evidence.", "Tóm tắt engagement red-team đối tác với egress ẩn danh và bằng chứng giám sát.")))
+	add(1, paraBlock(fmt.Sprintf("status=%s leaks=%d exit_fingerprint_hash=%s", p.Anonymity.Status, p.Anonymity.Leaks, p.Anonymity.ExitFingerprintHash)))
+	opRows := [][]string{{"ID", "Kind", "Plane", "Status"}}
+	for _, op := range p.Operations {
+		opRows = append(opRows, []string{op.ID, op.Kind, op.Plane, op.Status})
+	}
+	add(2, tableBlock(opRows))
+	flagRows := [][]string{{"Label", "Path", "Format", "Address", "Chain", "Fingerprint", "SHA256", "Raw value", "Encoding"}}
+	for _, fl := range p.Flags {
+		flagRows = append(flagRows, []string{fl.Label, fl.Path, fl.Format, fl.Address, fl.Chain, fl.Fingerprint, fl.SHA256, fl.RawValue, fl.RawEncoding})
+	}
+	add(3, tableBlock(flagRows))
+	add(4, paraBlock(fmt.Sprintf("files=%d bytes=%d findings=%d manifest_sha256=%s languages=%s", p.Source.Files, p.Source.Bytes, p.Source.Findings, p.Source.ManifestSHA256, strings.Join(p.Source.Languages, ","))))
+	add(5, paraBlock(fmt.Sprintf("detected=%d missed=%d unknown=%d detection_rate=%.2f mttd_seconds=%d", p.Scorecard.Detected, p.Scorecard.Missed, p.Scorecard.Unknown, p.Scorecard.DetectionRate, p.Scorecard.MTTDSeconds)))
+	add(6, paraBlock(fmt.Sprintf("actions=%d restored=%t attestation_hash=%s", p.Impact.Actions, p.Impact.Restored, p.Impact.AttestationHash)))
+	add(7, listBlock(doc.Warnings))
+	return sections
 }

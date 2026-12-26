@@ -13,11 +13,12 @@ const (
 	ReportProfileClientRedteam    ReportProfile = "client_redteam"
 	ReportProfileAPTAttack        ReportProfile = "apt_attack"
 	ReportProfileTechnicalWriteup ReportProfile = "technical_writeup"
+	ReportProfilePartnerRedteam   ReportProfile = "partner_redteam"
 )
 
 func (p ReportProfile) Valid() bool {
 	switch p {
-	case ReportProfileBugBounty, ReportProfileClientRedteam, ReportProfileAPTAttack, ReportProfileTechnicalWriteup:
+	case ReportProfileBugBounty, ReportProfileClientRedteam, ReportProfileAPTAttack, ReportProfileTechnicalWriteup, ReportProfilePartnerRedteam:
 		return true
 	}
 	return false

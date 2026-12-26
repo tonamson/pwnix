@@ -32,6 +32,7 @@ type Deps struct {
 	Redactor  *vault.Redactor
 	Evidence  *evidence.Service
 	Now       func() time.Time
+	Exempt    FlagExemptor
 }
 
 const maxReportEvents = 5000

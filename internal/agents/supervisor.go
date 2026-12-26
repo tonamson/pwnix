@@ -78,7 +78,7 @@ var supervisorToolSpecs = []providers.ToolSpec{
 	{
 		Name:        ToolRequestReport,
 		Description: "Ask the harness to render a grounded report for a run using a report profile and language, returning a summary card/link.",
-		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["run_id"],"properties":{"run_id":{"type":"string","minLength":1},"profile":{"type":"string","enum":["bug_bounty","client_redteam","apt_attack","technical_writeup"]},"language":{"type":"string","enum":["en","vi"]}}}`),
+		InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false,"required":["run_id"],"properties":{"run_id":{"type":"string","minLength":1},"profile":{"type":"string","enum":["bug_bounty","client_redteam","apt_attack","technical_writeup","partner_redteam"]},"language":{"type":"string","enum":["en","vi"]}}}`),
 	},
 	{
 		Name:        ToolProposeRunControl,
@@ -795,8 +795,10 @@ func invokeSupervisorTool(ctx context.Context, tools SupervisorTools, req Superv
 		if args.Profile == "" {
 			args.Profile = "bug_bounty"
 		}
-		if args.Profile != "bug_bounty" && args.Profile != "client_redteam" && args.Profile != "apt_attack" && args.Profile != "technical_writeup" {
-			return toolErrorResult("request_report: profile must be bug_bounty|client_redteam|apt_attack|technical_writeup"), true
+		switch args.Profile {
+		case "bug_bounty", "client_redteam", "apt_attack", "technical_writeup", "partner_redteam":
+		default:
+			return toolErrorResult("request_report: profile must be bug_bounty|client_redteam|apt_attack|technical_writeup|partner_redteam"), true
 		}
 		if args.Language == "" {
 			args.Language = "en"

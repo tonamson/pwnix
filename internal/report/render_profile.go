@@ -40,6 +40,8 @@ func renderProfileWithNarrative(doc *Document, lang, narrative string) (Rendered
 		sections = sectionBlocksAPT(doc, lang)
 	case domain.ReportProfileTechnicalWriteup:
 		sections = sectionBlocksTechnical(doc, lang)
+	case domain.ReportProfilePartnerRedteam:
+		sections = sectionBlocksPartnerRedteam(doc, lang)
 	default:
 		return RenderedReport{}, fmt.Errorf("report: unknown profile %q", doc.Profile)
 	}
