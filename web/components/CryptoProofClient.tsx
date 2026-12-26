@@ -695,7 +695,7 @@ export default function CryptoProofClient() {
   }
 
   function formatDate(value?: string): string {
-    return value ? formatDateTimeLocal(value, locale) : 'N/A';
+    return value ? formatDateTimeLocal(value, locale) : t('na');
   }
 
   function selectEngagement(id: string) {
@@ -1228,8 +1228,8 @@ export default function CryptoProofClient() {
                       <TableRow key={destination.id}>
                         <TableCell>{chainText(destination.chain)}</TableCell>
                         <TableCell className="break-all font-mono">{destination.address}</TableCell>
-                        <TableCell>{destination.label || 'N/A'}</TableCell>
-                        <TableCell>{destination.registered_by || 'N/A'}</TableCell>
+                        <TableCell>{destination.label || t('na')}</TableCell>
+                        <TableCell>{destination.registered_by || t('na')}</TableCell>
                         <TableCell>
                           <Button
                             type="button"
@@ -1421,41 +1421,41 @@ export default function CryptoProofClient() {
                     </div>
                     <div>
                       <dt className="text-muted">{t('walletAddress')}</dt>
-                      <dd className="break-all font-mono text-text">{proof.wallet_address || 'N/A'}</dd>
+                      <dd className="break-all font-mono text-text">{proof.wallet_address || t('na')}</dd>
                     </div>
                     <div>
                       <dt className="text-muted">{t('destinationAddress')}</dt>
                       <dd className="break-all font-mono text-text">
-                        {proof.destination_address || 'N/A'}
+                        {proof.destination_address || t('na')}
                       </dd>
                     </div>
                     <div className="sm:col-span-2">
                       <dt className="text-muted">{t('intentHash')}</dt>
-                      <dd className="break-all font-mono text-text">{activeIntentHash || 'N/A'}</dd>
+                      <dd className="break-all font-mono text-text">{activeIntentHash || t('na')}</dd>
                     </div>
                     <div className="sm:col-span-2">
                       <dt className="text-muted">{t('planHash')}</dt>
-                      <dd className="break-all font-mono text-text">{activePlanHash || 'N/A'}</dd>
+                      <dd className="break-all font-mono text-text">{activePlanHash || t('na')}</dd>
                     </div>
                     <div>
                       <dt className="text-muted">{t('createdBy')}</dt>
-                      <dd className="text-text">{proof.created_by || 'N/A'}</dd>
+                      <dd className="text-text">{proof.created_by || t('na')}</dd>
                     </div>
                     <div>
                       <dt className="text-muted">{t('approvedBy')}</dt>
-                      <dd className="text-text">{proof.approved_by || 'N/A'}</dd>
+                      <dd className="text-text">{proof.approved_by || t('na')}</dd>
                     </div>
                     <div>
                       <dt className="text-muted">{t('verifierStatus')}</dt>
                       <dd className="text-text">
                         {proof.verifier_status
                           ? verifierModeText(proof.verifier_status)
-                          : 'N/A'}
+                          : t('na')}
                       </dd>
                     </div>
                     <div>
                       <dt className="text-muted">{t('skipReason')}</dt>
-                      <dd className="break-all text-text">{proof.skip_reason || 'N/A'}</dd>
+                      <dd className="break-all text-text">{proof.skip_reason || t('na')}</dd>
                     </div>
                     <div>
                       <dt className="text-muted">{t('created')}</dt>
@@ -1550,25 +1550,25 @@ export default function CryptoProofClient() {
                         <div>
                           <dt className="text-muted">{t('transferId')}</dt>
                           <dd className="break-all font-mono text-text">
-                            {signSummary.transferId || 'N/A'}
+                            {signSummary.transferId || t('na')}
                           </dd>
                         </div>
                         <div>
                           <dt className="text-muted">{t('txHash')}</dt>
                           <dd className="break-all font-mono text-text">
-                            {signSummary.txHash || 'N/A'}
+                            {signSummary.txHash || t('na')}
                           </dd>
                         </div>
                         <div className="sm:col-span-2">
                           <dt className="text-muted">{t('signPreviewRawSignedArtifact')}</dt>
                           <dd className="break-all font-mono text-text">
-                            {signSummary.rawSignedArtifactId || 'N/A'}
+                            {signSummary.rawSignedArtifactId || t('na')}
                           </dd>
                         </div>
                         <div className="sm:col-span-2">
                           <dt className="text-muted">{t('signPreviewSignedTxSha')}</dt>
                           <dd className="break-all font-mono text-text">
-                            {signSummary.signedTxSha256 || 'N/A'}
+                            {signSummary.signedTxSha256 || t('na')}
                           </dd>
                         </div>
                         <div className="sm:col-span-4 text-[11px] text-muted">
@@ -1619,13 +1619,13 @@ export default function CryptoProofClient() {
                                 <div>
                                   <dt className="text-muted">{t('findingChain')}</dt>
                                   <dd className="text-text">
-                                    {finding.chain ? chainText(finding.chain) : 'N/A'}
+                                    {finding.chain ? chainText(finding.chain) : t('na')}
                                   </dd>
                                 </div>
                                 <div>
                                   <dt className="text-muted">{t('findingAddress')}</dt>
                                   <dd className="break-all font-mono text-text">
-                                    {finding.address || 'N/A'}
+                                    {finding.address || t('na')}
                                   </dd>
                                 </div>
                                 <div>
@@ -1639,13 +1639,13 @@ export default function CryptoProofClient() {
                                 <div>
                                   <dt className="text-muted">{t('findingEvidence')}</dt>
                                   <dd className="break-all font-mono text-text">
-                                    {finding.evidence_id || 'N/A'}
+                                    {finding.evidence_id || t('na')}
                                   </dd>
                                 </div>
                                 <div>
                                   <dt className="text-muted">{t('findingSource')}</dt>
                                   <dd className="break-all text-text">
-                                    {finding.source_kind ? sourceKindText(finding.source_kind) : 'N/A'}
+                                    {finding.source_kind ? sourceKindText(finding.source_kind) : t('na')}
                                     {finding.source_ref ? ` · ${finding.source_ref}` : ''}
                                   </dd>
                                 </div>
@@ -1713,22 +1713,22 @@ export default function CryptoProofClient() {
                             (asset, index) => (
                               <TableRow key={`${asset.asset_kind}:${asset.asset_id || index}`}>
                                 <TableCell>{assetKindText(asset.asset_kind)}</TableCell>
-                                <TableCell>{asset.symbol || 'N/A'}</TableCell>
+                                <TableCell>{asset.symbol || t('na')}</TableCell>
                                 <TableCell className="break-all font-mono">
-                                  {asset.asset_id || 'N/A'}
+                                  {asset.asset_id || t('na')}
                                 </TableCell>
                                 <TableCell className="font-mono">{asset.decimals}</TableCell>
                                 <TableCell className="break-all font-mono">
                                   {asset.amount_atomic}
                                 </TableCell>
                                 <TableCell className="break-all font-mono">
-                                  {asset.balance_before_atomic || 'N/A'}
+                                  {asset.balance_before_atomic || t('na')}
                                 </TableCell>
                                 <TableCell>
                                   {asset.transferable === false ? t('noLabel') : t('yesLabel')}
                                 </TableCell>
                                 <TableCell className="break-all">
-                                  {asset.skip_reason || 'N/A'}
+                                  {asset.skip_reason || t('na')}
                                 </TableCell>
                               </TableRow>
                             ),
@@ -1745,26 +1745,26 @@ export default function CryptoProofClient() {
                         <div>
                           <dt className="text-muted">{t('feeMaxFeeAtomic')}</dt>
                           <dd className="break-all font-mono text-text">
-                            {displayFees.max_fee_atomic || 'N/A'}
+                            {displayFees.max_fee_atomic || t('na')}
                           </dd>
                         </div>
                         <div>
                           <dt className="text-muted">{t('feeMaxPriorityFeeAtomic')}</dt>
                           <dd className="break-all font-mono text-text">
-                            {displayFees.max_priority_fee_atomic || 'N/A'}
+                            {displayFees.max_priority_fee_atomic || t('na')}
                           </dd>
                         </div>
                         <div>
                           <dt className="text-muted">{t('feeMaxTotalFeeAtomic')}</dt>
                           <dd className="break-all font-mono text-text">
-                            {displayFees.max_total_fee_atomic || 'N/A'}
+                            {displayFees.max_total_fee_atomic || t('na')}
                           </dd>
                         </div>
                         <div>
                           <dt className="text-muted">{t('feeMaxFeePercent')}</dt>
                           <dd className="font-mono text-text">
                             {displayFees.max_fee_percent === undefined
-                              ? 'N/A'
+                              ? t('na')
                               : String(displayFees.max_fee_percent)}
                           </dd>
                         </div>
@@ -1772,7 +1772,7 @@ export default function CryptoProofClient() {
                           <dt className="text-muted">{t('feeMaxSatPerVbyte')}</dt>
                           <dd className="font-mono text-text">
                             {displayFees.max_sat_per_vbyte === undefined
-                              ? 'N/A'
+                              ? t('na')
                               : String(displayFees.max_sat_per_vbyte)}
                           </dd>
                         </div>
@@ -1793,11 +1793,11 @@ export default function CryptoProofClient() {
                                 {skip.capability
                                   ? `${t('skipCapability')}: ${capabilityNameText(skip.capability)}`
                                   : `${t('skipAsset')}: ${
-                                      skip.asset_kind ? assetKindText(skip.asset_kind) : 'N/A'
+                                      skip.asset_kind ? assetKindText(skip.asset_kind) : t('na')
                                     }${skip.symbol ? ` (${skip.symbol})` : ''}`}
                               </div>
                               <div className="break-words text-muted">
-                                {t('skipReasonLabel')}: {skip.reason || 'N/A'}
+                                {t('skipReasonLabel')}: {skip.reason || t('na')}
                               </div>
                             </li>
                           ))}
@@ -1881,7 +1881,7 @@ export default function CryptoProofClient() {
                                 <span className="break-all font-mono text-muted">{item.id}</span>
                               </div>
                               <div className="mt-1 break-all font-mono text-muted">
-                                {t('approvalHash')}: {item.hash || 'N/A'}
+                                {t('approvalHash')}: {item.hash || t('na')}
                               </div>
                               <div className="mt-2 flex flex-wrap gap-2">
                                 <Button
@@ -2043,7 +2043,7 @@ export default function CryptoProofClient() {
                           {t('verifierStatus')}:{' '}
                           {verifyResult.verifier_status
                             ? verifierModeText(verifyResult.verifier_status)
-                            : 'N/A'}
+                            : t('na')}
                         </div>
                       </div>
                     ) : null}
@@ -2122,26 +2122,26 @@ export default function CryptoProofClient() {
                             <div>
                               <dt className="text-muted">{t('transferAsset')}</dt>
                               <dd className="text-text">
-                                {transfer.asset_kind ? assetKindText(transfer.asset_kind) : 'N/A'}
+                                {transfer.asset_kind ? assetKindText(transfer.asset_kind) : t('na')}
                                 {transfer.asset_id ? ` · ${transfer.asset_id}` : ''}
                               </dd>
                             </div>
                             <div>
                               <dt className="text-muted">{t('transferAmount')}</dt>
                               <dd className="break-all font-mono text-text">
-                                {transfer.amount_atomic || 'N/A'}
+                                {transfer.amount_atomic || t('na')}
                               </dd>
                             </div>
                             <div>
                               <dt className="text-muted">{t('transferFee')}</dt>
                               <dd className="break-all font-mono text-text">
-                                {transfer.fee_amount_atomic || 'N/A'}
+                                {transfer.fee_amount_atomic || t('na')}
                               </dd>
                             </div>
                             <div>
                               <dt className="text-muted">{t('transferTxHash')}</dt>
                               <dd className="break-all font-mono text-text">
-                                {transfer.tx_hash || 'N/A'}
+                                {transfer.tx_hash || t('na')}
                               </dd>
                             </div>
                             <div>
@@ -2153,7 +2153,7 @@ export default function CryptoProofClient() {
                             <div>
                               <dt className="text-muted">{t('transferSkipReason')}</dt>
                               <dd className="break-all text-text">
-                                {transfer.skip_reason || 'N/A'}
+                                {transfer.skip_reason || t('na')}
                               </dd>
                             </div>
                           </dl>
@@ -2173,19 +2173,19 @@ export default function CryptoProofClient() {
                                       <div>
                                         <dt className="text-muted">{t('txHash')}</dt>
                                         <dd className="break-all font-mono text-text">
-                                          {tx.tx_hash || 'N/A'}
+                                          {tx.tx_hash || t('na')}
                                         </dd>
                                       </div>
                                       <div>
                                         <dt className="text-muted">{t('blockNumber')}</dt>
                                         <dd className="font-mono text-text">
-                                          {tx.block_number ?? 'N/A'}
+                                          {tx.block_number ?? t('na')}
                                         </dd>
                                       </div>
                                       <div>
                                         <dt className="text-muted">{t('blockHash')}</dt>
                                         <dd className="break-all font-mono text-text">
-                                          {tx.block_hash || 'N/A'}
+                                          {tx.block_hash || t('na')}
                                         </dd>
                                       </div>
                                       <div>
@@ -2199,12 +2199,12 @@ export default function CryptoProofClient() {
                                         <dd className="text-text">
                                           {tx.verification_mode
                                             ? verifierModeText(tx.verification_mode)
-                                            : 'N/A'}
+                                            : t('na')}
                                         </dd>
                                       </div>
                                       <div>
                                         <dt className="text-muted">{t('verifierActor')}</dt>
-                                        <dd className="text-text">{tx.verifier_actor || 'N/A'}</dd>
+                                        <dd className="text-text">{tx.verifier_actor || t('na')}</dd>
                                       </div>
                                       <div>
                                         <dt className="text-muted">{t('verifiedAt')}</dt>
@@ -2213,7 +2213,7 @@ export default function CryptoProofClient() {
                                       <div>
                                         <dt className="text-muted">{t('rawResponseSha256')}</dt>
                                         <dd className="break-all font-mono text-text">
-                                          {tx.raw_response_sha256 || 'N/A'}
+                                          {tx.raw_response_sha256 || t('na')}
                                         </dd>
                                       </div>
                                     </dl>
@@ -2281,7 +2281,7 @@ export default function CryptoProofClient() {
                                 </Badge>
                               </TableCell>
                               <TableCell className="break-all text-muted">
-                                {row.reason || 'N/A'}
+                                {row.reason || t('na')}
                               </TableCell>
                               <TableCell>{formatDate(row.checked_at)}</TableCell>
                             </TableRow>
@@ -2306,7 +2306,7 @@ export default function CryptoProofClient() {
                                   {capabilityNameText(String(row.capability || ''))}
                                 </span>{' '}
                                 <span className="break-words text-muted">
-                                  {String(row.reason || 'N/A')}
+                                  {String(row.reason || t('na'))}
                                 </span>
                               </li>
                             ))}
@@ -2390,13 +2390,13 @@ export default function CryptoProofClient() {
                               <div>
                                 <dt className="inline">{t('triggerNotifiedAt')}: </dt>
                                 <dd className="inline text-text">
-                                  {trigger.notified_at ? formatDate(trigger.notified_at) : 'N/A'}
+                                  {trigger.notified_at ? formatDate(trigger.notified_at) : t('na')}
                                 </dd>
                               </div>
                               <div className="sm:col-span-2">
                                 <dt className="inline">{t('triggerDedupeKey')}: </dt>
                                 <dd className="inline break-all font-mono text-text">
-                                  {trigger.dedupe_key || 'N/A'}
+                                  {trigger.dedupe_key || t('na')}
                                 </dd>
                               </div>
                             </dl>

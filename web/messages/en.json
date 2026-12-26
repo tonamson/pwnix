@@ -4197,7 +4197,8 @@
     "formatReceipt": "Receipt",
     "formatRawTx": "Raw transaction",
     "formatOther": "Other",
-    "formatBinary": "Binary"
+    "formatBinary": "Binary",
+    "na": "N/A"
   },
   "campaign": {
     "title": "Campaigns",

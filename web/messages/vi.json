@@ -4197,7 +4197,8 @@
     "formatReceipt": "Biên lai",
     "formatRawTx": "Giao dịch thô",
     "formatOther": "Khác",
-    "formatBinary": "Nhị phân"
+    "formatBinary": "Nhị phân",
+    "na": "Không có"
   },
   "campaign": {
     "title": "Chiến dịch",
