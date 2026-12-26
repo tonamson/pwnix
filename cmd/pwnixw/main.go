@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"pwnix/internal/agents"
+	"pwnix/internal/anon"
 	"pwnix/internal/approval"
 	"pwnix/internal/argvgate"
 	"pwnix/internal/artifacts"
@@ -354,9 +355,11 @@ func run() error {
 	if err != nil {
 		panic(err)
 	}
-	logger, logWriter, logErr := logging.NewFileLogger(cfg.LogLevel, cfg.LogDir, "rtw.jsonl", cfg.LogMaxBytes, cfg.LogMaxFiles)
+	ipRedactor := anon.LocalIPRedactor()
+	redactors := []anon.ByteRedactor{ipRedactor.RedactBytes, tor.RedactLog}
+	logger, logWriter, logErr := anon.NewRedactingFileLogger(cfg.LogLevel, cfg.LogDir, "rtw.jsonl", cfg.LogMaxBytes, cfg.LogMaxFiles, redactors...)
 	if logErr != nil {
-		logger = logging.New(cfg.LogLevel, os.Stdout)
+		logger = logging.New(cfg.LogLevel, anon.NewRedactingWriter(os.Stdout, redactors...))
 		logger.Warn("system log file unavailable; continuing with stdout", "error", logErr)
 	} else {
 		defer logWriter.Close()
@@ -374,6 +377,7 @@ func run() error {
 		return err
 	}
 	defer st.Close()
+	st.TextSanitizer = ipRedactor.Redact
 	if err := platformtools.RegisterAll(); err != nil {
 		logger.Error("register M10 platform tools", "error", err)
 		return err
@@ -458,7 +462,7 @@ func run() error {
 	gwClient := gateway.New(providers.NewRegistry(), st)
 	gwClient.Capturer = captureSvc
 	agentSet := agents.NewSet(gwClient)
-	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")}
+	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts"), Sanitizer: st.SanitizeText}
 	proxySecrets := &proxySecretStore{}
 	tools := buildToolExecutor(st, artStore, manager, adminClient, netAdminClient, proxySecrets.get, netAdminToken)
 	if err := configureArgvGateExecutor(tools, cfg); err != nil {
@@ -632,7 +636,7 @@ func run() error {
 		Store: st, Artifacts: artStore, Verify: v2Wiring.Verify, Redactor: redactor,
 		Approvals: v2Wiring.Approvals, Now: time.Now,
 		Narrator:   (&engine.ReporterNarrator{Agents: agentSet, Router: router, Store: st, Now: time.Now}).Narrate,
-		MaxTimeout: cfg.ReportTimeout,
+		MaxTimeout: cfg.ReportTimeout, Sanitizer: st.SanitizeText,
 	})
 	if err != nil {
 		logger.Error("build report service", "error", err)
@@ -1342,7 +1346,7 @@ func buildV2Wiring(st *store.Store, dindClient *dind.Client, vaultSvc *vault.Ser
 		vaultSvc.Redactor = redactor
 	}
 	now := time.Now
-	approvals := &approval.Service{Store: st, Now: now}
+	approvals := &approval.Service{Store: st, Now: now, Sanitizer: st.SanitizeText}
 	verifySvc := &verify.Service{Store: st, Now: now, MinLabReplays: cfg.MinLabReplays}
 	capTracker := &policy.CapTracker{Store: st, Now: now}
 	telegramAPIBase := strings.TrimSpace(cfg.TelegramAPIBase)

@@ -43,6 +43,8 @@ func (s *Store) UpsertTorSettings(ctx context.Context, t domain.TorSettings) err
 	if t.BridgesEncrypted == nil {
 		t.BridgesEncrypted = []byte{}
 	}
+	t.UpdatedBy = s.SanitizeText(t.UpdatedBy)
+	t.BridgeTransport = s.SanitizeText(t.BridgeTransport)
 	if t.UpdatedAt.IsZero() {
 		t.UpdatedAt = time.Now().UTC()
 	}
@@ -98,6 +100,8 @@ func (s *Store) UpsertTorProfile(ctx context.Context, p domain.TorProfile) error
 	if p.EngagementID == "" || p.SocksUsername == "" {
 		return errors.New("store: tor profile requires engagement_id and socks_username")
 	}
+	p.SocksUsername = s.SanitizeText(p.SocksUsername)
+	p.ExitFingerprintHash = s.SanitizeText(p.ExitFingerprintHash)
 	enabled := 0
 	if p.Enabled {
 		enabled = 1

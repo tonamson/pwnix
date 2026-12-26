@@ -60,6 +60,12 @@ func (s *Store) insertApproval(ctx context.Context, a domain.Approval) error {
 		return fmt.Errorf("%w: reserved session_action_id marker", ErrApprovalInvalid)
 	}
 	storedKind, storedSessionActionID := approvalStorageKind(a)
+	a.Description = s.SanitizeText(a.Description)
+	a.Reason = s.SanitizeText(a.Reason)
+	a.ProposedActionJSON = s.SanitizeText(a.ProposedActionJSON)
+	a.PlanNodeIDsJSON = s.SanitizeText(a.PlanNodeIDsJSON)
+	a.BlastRadiusJSON = s.SanitizeText(a.BlastRadiusJSON)
+	a.CleanupPlanJSON = s.SanitizeText(a.CleanupPlanJSON)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO approvals (`+approvalCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		a.ID, a.RunID, a.NodeID, a.ToolInvocationID, a.Description, a.Risk, a.ProposedActionJSON,
 		a.InvocationHash, string(a.Status), a.Reason,
@@ -266,6 +272,7 @@ func (s *Store) DecideApproval(ctx context.Context, id string, status domain.App
 	if status != domain.ApprovalApproved && status != domain.ApprovalDenied {
 		return fmt.Errorf("%w: invalid decision status %q", ErrConflict, status)
 	}
+	reason = s.SanitizeText(reason)
 	res, err := s.db.ExecContext(ctx, `UPDATE approvals SET status=?, reason=?, decided_at=? WHERE id=? AND status=?`,
 		string(status), reason, formatTime(decidedAt), id, string(domain.ApprovalPending))
 	if err != nil {

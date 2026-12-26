@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"pwnix/internal/anon"
 	"pwnix/internal/approval"
 	"pwnix/internal/approvalhash"
 	"pwnix/internal/argvgate"
@@ -319,6 +320,9 @@ type Executor struct {
 	Profiles *tor.ProfileService
 	// TorProvider ensures the pwnix-tor endpoint before anonymous execution (M11).
 	TorProvider TorEndpointProvider
+	// BrowserImageVerified reports whether the pinned browser runtime image is
+	// available and verified. Unverified browser tools are denied (M11).
+	BrowserImageVerified bool
 
 	mu              sync.Mutex
 	known           map[string]rtguard.EngagementGuard
@@ -566,6 +570,14 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	}
 	var torDNS []string
 	var torAnonHash string
+	var browserFlags []string
+	if isBrowserManifest(manifest) && !browserLabExempt(req, manifest) {
+		profile := anon.BrowserProfileFor(e.BrowserImageVerified)
+		if !profile.Allowed {
+			return ExecuteResult{}, fmt.Errorf("%w: browser_image_unverified: %s", ErrDenied, profile.SkipReason)
+		}
+		browserFlags = profile.Flags
+	}
 	if e.isPartnerEngagement(ctx, req.Engagement.ID) {
 		if strings.EqualFold(strings.TrimSpace(manifest.NetworkMode), "gateway") {
 			return ExecuteResult{}, fmt.Errorf("%w: tor_unsupported_network_mode", ErrDenied)
@@ -1411,6 +1423,12 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		"clamped":              limits.Clamped,
 	}, redactor)
 
+	if len(browserFlags) > 0 {
+		if runtimeEnv == nil {
+			runtimeEnv = map[string]string{}
+		}
+		runtimeEnv["PWNIX_BROWSER_FLAGS"] = strings.Join(browserFlags, " ")
+	}
 	spec := sandbox.ToolRunSpec{
 		EngagementID:         req.Engagement.ID,
 		RunID:                inv.RunID,

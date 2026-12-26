@@ -745,5 +745,5 @@ func (s *Store) AppendEventTx(ctx context.Context, conn *sql.Conn, ev domain.Eve
 	if err != nil {
 		return domain.Event{}, err
 	}
-	return insertEventTx(ctx, conn, ev, prevHash)
+	return s.insertEventTx(ctx, conn, ev, prevHash)
 }

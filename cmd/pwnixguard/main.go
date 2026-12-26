@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"pwnix/internal/anon"
 	"pwnix/internal/envx"
 	"pwnix/internal/logging"
 	"pwnix/internal/rtguard"
@@ -32,8 +34,17 @@ const (
 	shutdownTimeout   = 5 * time.Second
 )
 
+func redactedGuardWriter(getenv func(string) string) io.Writer {
+	redactors := []anon.ByteRedactor{
+		anon.LocalIPRedactor().RedactBytes,
+		tor.RedactLog,
+		anon.ExactValueByteRedactor(strings.TrimSpace(getenv("PWNIX_TOR_CONTROL_PASSWORD"))),
+	}
+	return anon.NewRedactingWriter(os.Stdout, redactors...)
+}
+
 func main() {
-	logger := logging.New(envx.Getenv("PWNIX_LOG_LEVEL"), os.Stdout)
+	logger := logging.New(envx.Getenv("PWNIX_LOG_LEVEL"), redactedGuardWriter(envx.Getenv))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, logger, envx.Getenv); err != nil {
@@ -73,7 +84,7 @@ func run(ctx context.Context, logger *slog.Logger, getenv func(string) string) e
 		return err
 	}
 	if logger == nil {
-		logger = logging.New("info", os.Stdout)
+		logger = logging.New("info", redactedGuardWriter(getenv))
 	}
 
 	server := rtguard.New(cfg)

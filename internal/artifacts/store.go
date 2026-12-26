@@ -50,6 +50,15 @@ type Store struct {
 	Dir     string
 	// Now is the clock used for CreatedAt; nil defaults to time.Now.
 	Now func() time.Time
+	// Sanitizer is an optional neutral text redaction hook applied on Put.
+	Sanitizer func(string) string
+}
+
+func (s *Store) sanitizeData(data []byte) []byte {
+	if s == nil || s.Sanitizer == nil {
+		return data
+	}
+	return []byte(s.Sanitizer(string(data)))
 }
 
 func (s *Store) now() time.Time {
@@ -71,6 +80,7 @@ func (s *Store) Put(ctx context.Context, runID, provenance, trust, mediaType str
 	if !domain.ArtifactTrust(trust).Valid() {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidTrust, trust)
 	}
+	data = s.sanitizeData(data)
 	dir, err := filepath.Abs(s.Dir)
 	if err != nil {
 		return nil, fmt.Errorf("artifacts: resolve directory: %w", err)
@@ -242,6 +252,7 @@ func (s *Store) PutOrReuse(ctx context.Context, runID, provenance, trust, mediaT
 	if s == nil || s.Records == nil {
 		return nil, errors.New("artifacts: records store is not configured")
 	}
+	data = s.sanitizeData(data)
 	sum := sha256.Sum256(data)
 	sha := hex.EncodeToString(sum[:])
 	if existing, err := s.Records.FindArtifactByContent(ctx, sha, provenance, trust, mediaType); err == nil && existing != nil {

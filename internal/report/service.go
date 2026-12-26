@@ -46,6 +46,16 @@ type Service struct {
 	Now        func() time.Time
 	Narrator   NarrativeFunc
 	MaxTimeout time.Duration
+	// Sanitizer is an optional neutral text redaction hook applied at report
+	// write/event boundaries. It is nil-safe and has no partner dependency.
+	Sanitizer func(string) string
+}
+
+func (s *Service) sanitize(v string) string {
+	if s == nil || s.Sanitizer == nil {
+		return v
+	}
+	return s.Sanitizer(v)
 }
 
 type ServiceDeps struct {
@@ -58,6 +68,7 @@ type ServiceDeps struct {
 	Now        func() time.Time
 	Narrator   NarrativeFunc
 	MaxTimeout time.Duration
+	Sanitizer  func(string) string
 }
 
 func NewService(deps ServiceDeps) (*Service, error) {
@@ -87,6 +98,7 @@ func NewService(deps ServiceDeps) (*Service, error) {
 	return &Service{
 		Store: deps.Store, Artifacts: deps.Artifacts, Verify: deps.Verify, Redactor: deps.Redactor,
 		Evidence: deps.Evidence, Approvals: deps.Approvals, Now: now, Narrator: deps.Narrator, MaxTimeout: maxTimeout,
+		Sanitizer: deps.Sanitizer,
 	}, nil
 }
 
@@ -274,6 +286,7 @@ func (s *Service) RenderProfileReport(ctx context.Context, req RenderRequest) (R
 	if err != nil {
 		return RenderResult{}, err
 	}
+	docBytes = []byte(s.sanitize(string(docBytes)))
 	if s.Redactor.RedactString(string(docBytes)) != string(docBytes) || hasSecretPattern(string(docBytes)) ||
 		(!req.IncludePII && hasPIIPattern(string(docBytes))) {
 		return RenderResult{}, ErrRedactionLeak
@@ -324,6 +337,8 @@ func (s *Service) appendEvent(ctx context.Context, runID, kind string, payload m
 	if err != nil {
 		return
 	}
+	kind = s.sanitize(kind)
+	payloadText := s.sanitize(string(b))
 	var rid *string
 	if strings.TrimSpace(runID) != "" {
 		id := runID
@@ -331,7 +346,7 @@ func (s *Service) appendEvent(ctx context.Context, runID, kind string, payload m
 	}
 	_, _ = s.Store.AppendEvent(ctx, domain.Event{
 		RunID: rid, Ts: s.nowUTC(), Kind: kind, ActorType: domain.EventActorSystem,
-		PayloadJSON: string(b),
+		PayloadJSON: payloadText,
 	})
 }
 
@@ -644,6 +659,9 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 		manifest = singleFileManifest(doc, lang, "report.json", ExportKindModel, data)
 	default:
 		return ExportResult{}, ErrInvalidExportFormat
+	}
+	if s.Sanitizer != nil && format != "zip" {
+		data = []byte(s.sanitize(string(data)))
 	}
 	if format == "zip" {
 		if err := ValidateExportZip(data, manifest, s.Redactor, redactPII); err != nil {

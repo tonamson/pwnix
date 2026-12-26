@@ -180,7 +180,7 @@ func (a *Assembler) ComputeRewards(ctx context.Context, runID string, weights Re
 		if n, _ := res.RowsAffected(); n == 0 {
 			return fmt.Errorf("trajectory: compute rewards update trajectory %s: %w", trajectoryID, store.ErrNotFound)
 		}
-		return appendTrajectoryRewardedEventTx(ctx, conn, runID, trajectoryID, len(rewards), total, now)
+		return appendTrajectoryRewardedEventTx(ctx, conn, a.Store.SanitizeText, runID, trajectoryID, len(rewards), total, now)
 	})
 	if err != nil {
 		return nil, err
@@ -223,7 +223,10 @@ func trajectoryEventHash(prevHash, kind, actorType, actorID, nodeID, payloadJSON
 // appendTrajectoryRewardedEventTx dedupes and appends the trajectory_rewarded
 // event on the same immediate transaction connection as the reward rows. The
 // hash-chain update matches store.AppendEvent so VerifyEventChain stays valid.
-func appendTrajectoryRewardedEventTx(ctx context.Context, conn *sql.Conn, runID, trajectoryID string, count int, total float64, now time.Time) error {
+func appendTrajectoryRewardedEventTx(ctx context.Context, conn *sql.Conn, sanitize func(string) string, runID, trajectoryID string, count int, total float64, now time.Time) error {
+	if sanitize == nil {
+		sanitize = func(v string) string { return v }
+	}
 	payload := struct {
 		TrajectoryID string  `json:"trajectory_id"`
 		RewardCount  int     `json:"reward_count"`
@@ -233,7 +236,7 @@ func appendTrajectoryRewardedEventTx(ctx context.Context, conn *sql.Conn, runID,
 	if err != nil {
 		return fmt.Errorf("trajectory: encode rewarded event: %w", err)
 	}
-	payloadJSON := string(raw)
+	payloadJSON := sanitize(string(raw))
 	var lastPayload string
 	err = conn.QueryRowContext(ctx, `SELECT payload_json FROM events WHERE run_id = ? AND kind = ? ORDER BY seq DESC LIMIT 1`,
 		runID, eventKindTrajectoryRewarded).Scan(&lastPayload)
@@ -250,9 +253,9 @@ func appendTrajectoryRewardedEventTx(ctx context.Context, conn *sql.Conn, runID,
 	}
 	ts := now.UTC()
 	tsStr := formatTrajectoryTime(ts)
-	kind := eventKindTrajectoryRewarded
-	actorType := domain.EventActorSystem
-	actorID := "trajectory_rewards"
+	kind := sanitize(eventKindTrajectoryRewarded)
+	actorType := sanitize(string(domain.EventActorSystem))
+	actorID := sanitize("trajectory_rewards")
 	nodeID := ""
 	hash := trajectoryEventHash(prevHash, kind, actorType, actorID, nodeID, payloadJSON, tsStr)
 	if _, err := conn.ExecContext(ctx, `INSERT INTO events (run_id, ts, kind, actor_type, actor_id, node_id, payload_json, prev_hash, hash) VALUES (?,?,?,?,?,?,?,?,?)`,

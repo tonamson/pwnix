@@ -35,6 +35,9 @@ type Store struct {
 	// import cycle with vault (which imports store).
 	redactorMu sync.RWMutex
 	redactor   StringRedactor
+	// TextSanitizer is an optional neutral text redaction hook (e.g. local IP
+	// redaction) applied before persistence. Nil is a no-op.
+	TextSanitizer func(string) string
 }
 
 func (s *Store) nowUTC() time.Time {

@@ -132,10 +132,15 @@ func readLastEventHash(ctx context.Context, conn *sql.Conn) (string, error) {
 
 // insertEventTx inserts one event into an active transaction continuing the
 // hash chain from prevHash. It returns the event populated with seq/hash/ts.
-func insertEventTx(ctx context.Context, conn *sql.Conn, ev domain.Event, prevHash string) (domain.Event, error) {
+func (s *Store) insertEventTx(ctx context.Context, conn *sql.Conn, ev domain.Event, prevHash string) (domain.Event, error) {
 	if ev.PayloadJSON == "" {
 		ev.PayloadJSON = "{}"
 	}
+	ev.Kind = s.SanitizeText(ev.Kind)
+	ev.ActorType = s.SanitizeText(ev.ActorType)
+	ev.ActorID = s.SanitizeText(ev.ActorID)
+	ev.NodeID = s.SanitizeText(ev.NodeID)
+	ev.PayloadJSON = s.SanitizeText(ev.PayloadJSON)
 	ts := ev.Ts
 	if ts.IsZero() {
 		ts = time.Now()
@@ -190,7 +195,7 @@ func (s *Store) AppendEvent(ctx context.Context, ev domain.Event) (domain.Event,
 	if err != nil {
 		return domain.Event{}, err
 	}
-	appended, err := insertEventTx(ctx, conn, ev, prevHash)
+	appended, err := s.insertEventTx(ctx, conn, ev, prevHash)
 	if err != nil {
 		return domain.Event{}, err
 	}

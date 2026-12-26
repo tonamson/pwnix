@@ -63,6 +63,11 @@ func (s *Store) CreateReportRun(ctx context.Context, rr domain.ReportRun) error 
 	if err != nil {
 		return err
 	}
+	rr.ID = s.SanitizeText(rr.ID)
+	rr.EngagementID = s.SanitizeText(rr.EngagementID)
+	rr.RunID = s.SanitizeText(rr.RunID)
+	rr.InputHash = s.SanitizeText(rr.InputHash)
+	rr.ArtifactID = s.SanitizeText(rr.ArtifactID)
 	_, err = s.db.ExecContext(ctx, `INSERT INTO report_runs (`+reportRunCols+`) VALUES (?,?,?,?,?,?,?,?,?,?)`,
 		rr.ID, rr.EngagementID, rr.RunID, string(rr.Profile), string(rr.Language), rr.InputHash,
 		string(rr.Status), rr.ArtifactID, formatTime(rr.CreatedAt), formatTime(rr.UpdatedAt))
@@ -211,6 +216,10 @@ func (s *Store) CreateReportExport(ctx context.Context, ex domain.ReportExport) 
 	} else {
 		ex.CreatedAt = ex.CreatedAt.UTC()
 	}
+	ex.ID = s.SanitizeText(ex.ID)
+	ex.ReportRunID = s.SanitizeText(ex.ReportRunID)
+	ex.ArtifactID = s.SanitizeText(ex.ArtifactID)
+	ex.SHA256 = s.SanitizeText(ex.SHA256)
 	_, err := s.db.ExecContext(ctx, `INSERT INTO report_exports (`+reportExportCols+`) VALUES (?,?,?,?,?,?,?)`,
 		ex.ID, ex.ReportRunID, string(ex.Format), ex.ArtifactID, ex.SHA256, ex.SizeBytes, formatTime(ex.CreatedAt))
 	return mapConstraintErr(err)

@@ -99,3 +99,32 @@ func (w *RedactingWriter) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+// LocalIPRedactor enumerates the host's current interface addresses in memory
+// (never persisted) and returns a redactor for them.
+func LocalIPRedactor() *IPRedactor {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return NewIPRedactor(nil)
+	}
+	var addrs []net.Addr
+	for _, iface := range ifaces {
+		list, aerr := iface.Addrs()
+		if aerr != nil {
+			continue
+		}
+		addrs = append(addrs, list...)
+	}
+	return NewIPRedactor(addrs)
+}
+
+// ExactValueByteRedactor returns a byte redactor that replaces exact
+// occurrences of value with [REDACTED-SECRET]. Empty value is a no-op.
+func ExactValueByteRedactor(value string) ByteRedactor {
+	if value == "" {
+		return func(p []byte) []byte { return p }
+	}
+	return func(p []byte) []byte {
+		return []byte(strings.ReplaceAll(string(p), value, "[REDACTED-SECRET]"))
+	}
+}

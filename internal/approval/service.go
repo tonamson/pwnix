@@ -61,6 +61,16 @@ type RequestInput struct {
 type Service struct {
 	Store *store.Store
 	Now   func() time.Time
+	// Sanitizer is an optional neutral text redaction hook applied to request
+	// and decision text before persistence/return.
+	Sanitizer func(string) string
+}
+
+func (s *Service) sanitize(v string) string {
+	if s == nil || s.Sanitizer == nil {
+		return v
+	}
+	return s.Sanitizer(v)
 }
 
 func (s *Service) now() time.Time {
@@ -121,6 +131,11 @@ func (s *Service) Request(ctx context.Context, input RequestInput) (*domain.Appr
 		id = uuid.NewString()
 	}
 	proposed := input.ProposedActionJSON
+	input.Description = s.sanitize(input.Description)
+	input.PlanNodeIDsJSON = s.sanitize(input.PlanNodeIDsJSON)
+	input.BlastRadiusJSON = s.sanitize(input.BlastRadiusJSON)
+	input.CleanupPlanJSON = s.sanitize(input.CleanupPlanJSON)
+	proposed = s.sanitize(proposed)
 	if proposed == "" {
 		proposed = "{}"
 	}
@@ -166,6 +181,7 @@ func (s *Service) Request(ctx context.Context, input RequestInput) (*domain.Appr
 // Expired approvals return ErrApprovalExpired, non-pending approvals return
 // store.ErrConflict, and missing approvals return store.ErrNotFound.
 func (s *Service) Decide(ctx context.Context, id string, target domain.ApprovalStatus, reason string) (*domain.Approval, error) {
+	reason = s.sanitize(reason)
 	st, err := s.requireStore()
 	if err != nil {
 		return nil, err

@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"pwnix/internal/anon"
 	"pwnix/internal/api"
 	"pwnix/internal/approval"
 	"pwnix/internal/artifacts"
@@ -55,6 +56,7 @@ import (
 	"pwnix/internal/secrets"
 	"pwnix/internal/services"
 	"pwnix/internal/store"
+	"pwnix/internal/tor"
 	"pwnix/internal/vault"
 	"pwnix/internal/verify"
 )
@@ -67,9 +69,11 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	logger, logWriter, logErr := logging.NewFileLogger(cfg.LogLevel, cfg.LogDir, "rtd.jsonl", cfg.LogMaxBytes, cfg.LogMaxFiles)
+	ipRedactor := anon.LocalIPRedactor()
+	redactors := []anon.ByteRedactor{ipRedactor.RedactBytes, tor.RedactLog}
+	logger, logWriter, logErr := anon.NewRedactingFileLogger(cfg.LogLevel, cfg.LogDir, "rtd.jsonl", cfg.LogMaxBytes, cfg.LogMaxFiles, redactors...)
 	if logErr != nil {
-		logger = logging.New(cfg.LogLevel, os.Stdout)
+		logger = logging.New(cfg.LogLevel, anon.NewRedactingWriter(os.Stdout, redactors...))
 		logger.Warn("system log file unavailable; continuing with stdout", "error", logErr)
 	} else {
 		defer logWriter.Close()
@@ -93,6 +97,7 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		return err
 	}
 	defer st.Close()
+	st.TextSanitizer = anon.LocalIPRedactor().Redact
 	sealer, err := secrets.LoadOrCreate(cfg.MasterKeyPath)
 	if err != nil {
 		return err
@@ -213,9 +218,9 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	if logger == nil {
 		logger = slog.Default()
 	}
-	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts")}
+	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts"), Sanitizer: st.SanitizeText}
 	verifySvc := &verify.Service{Store: st, Now: time.Now, MinLabReplays: cfg.MinLabReplays}
-	approvalSvc := &approval.Service{Store: st, Now: time.Now}
+	approvalSvc := &approval.Service{Store: st, Now: time.Now, Sanitizer: st.SanitizeText}
 	capTracker := &policy.CapTracker{Store: st, Now: time.Now}
 	playbookSvc := playbooks.NewService(st, time.Now)
 	if err := engine.RegisterInternalToolRoles(); err != nil {
@@ -269,6 +274,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	reportSvc, err := report.NewService(report.ServiceDeps{
 		Store: st, Artifacts: artStore, Verify: verifySvc, Redactor: redactor,
 		Approvals: approvalSvc, Now: time.Now, Narrator: nil, MaxTimeout: cfg.ReportTimeout,
+		Sanitizer: st.SanitizeText,
 	})
 	if err != nil {
 		return api.Deps{}, fmt.Errorf("rtd: report service: %w", err)

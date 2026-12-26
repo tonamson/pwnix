@@ -84,7 +84,7 @@ func (s *Store) appendEventsAndAdvanceCursor(ctx context.Context, engagementID s
 		return fmt.Errorf("rtnet audit cursor: %w", err)
 	}
 	for _, ev := range events {
-		appended, err := insertEventTx(ctx, conn, ev, prevHash)
+		appended, err := s.insertEventTx(ctx, conn, ev, prevHash)
 		if err != nil {
 			return fmt.Errorf("rtnet audit cursor: %w", err)
 		}
