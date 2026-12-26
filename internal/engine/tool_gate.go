@@ -210,6 +210,7 @@ var approvalArgsExemptTools = map[string]bool{
 	"phishing_simulate":     true,
 	"remote_access_check":   true,
 	"supply_chain_simulate": true,
+	"exfil_c2_send":         true,
 }
 
 // ValidateInternalToolGateMetadata enforces the fail-closed gate metadata

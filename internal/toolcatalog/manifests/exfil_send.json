@@ -1,0 +1,123 @@
+{
+  "name": "exfil_send",
+  "description": "Send a staged synthetic canary artifact over HTTP/DNS/SMB to a closed allowlisted destination using the fixed-argv rt-exfil wrapper (approval-gated; no free-form URL/host).",
+  "pack": "exfiltration",
+  "class": "exfiltration",
+  "image": "pwnix-tools-exfil:local",
+  "binary": "/usr/local/bin/rt-exfil",
+  "argv_prefix": [
+    "/usr/local/bin/rt-exfil"
+  ],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "target_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "staged_artifact_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "action": {
+        "type": "string",
+        "enum": [
+          "http",
+          "dns",
+          "smb"
+        ]
+      },
+      "destination_id": {
+        "type": "string",
+        "enum": [
+          "oast-http",
+          "oast-dns",
+          "target-smb"
+        ]
+      },
+      "oast_session_id": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "credential_ref": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 128
+      },
+      "max_bytes": {
+        "type": "integer",
+        "minimum": 1024,
+        "maximum": 1048576,
+        "default": 65536
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 5,
+        "maximum": 120,
+        "default": 30
+      },
+      "repeat": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 3,
+        "default": 1
+      },
+      "interval_s": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 60,
+        "default": 0
+      }
+    },
+    "required": [
+      "staged_artifact_id",
+      "action",
+      "destination_id"
+    ]
+  },
+  "risk": "high",
+  "network_mode": "proxy",
+  "output_parser": "exfil-json",
+  "allowed_roles": [
+    "exploit",
+    "verifier"
+  ],
+  "timeout_max_s": 120,
+  "max_output_bytes": 65536,
+  "requires_approval": true,
+  "version": "1",
+  "checksum": "sha256:67b9fc0ce3a96aec7a12baae3a1acae2d264fb12d2b34f52b76c987f6d71c7eb",
+  "license": "MIT,MPL-2.0,GPL-3.0",
+  "license_note": "Pinned internal-only exfil sender image: curl 8.14.1-r4 (MIT-like), bind-tools 9.20.30-r0 (MPL-2.0), samba-client 4.21.9-r1 (GPL-3.0), coreutils 9.7-r1 (GPL-3.0); not redistributed",
+  "uses_credentials": true,
+  "credentials_optional": true,
+  "approval_class": "exfiltration",
+  "action_classes": {
+    "http": "exfiltration",
+    "dns": "exfiltration",
+    "smb": "exfiltration"
+  },
+  "action_policy": {
+    "dns": {
+      "network_mode": "gateway"
+    },
+    "smb": {
+      "network_mode": "gateway"
+    }
+  },
+  "attack_technique_ids": [
+    "T1048",
+    "T1567",
+    "T1030",
+    "T1029"
+  ],
+  "sandbox_limits": {
+    "memory_bytes": 268435456,
+    "nano_cpus": 0.25,
+    "pids_limit": 128
+  }
+}

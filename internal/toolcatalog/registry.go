@@ -18,6 +18,9 @@ type ArgBuildContext struct {
 	Region                 string
 	Endpoint               string
 	CredentialRef          string
+	// DestinationPath is the validated fixed path/name from the staged
+	// channel plan (M9 exfil_send). Never agent-supplied.
+	DestinationPath string
 }
 
 // ArgBuilder builds the fixed argv for one tool manifest from an already
@@ -112,7 +115,7 @@ func manifestAllowsCredentiallessArgs(manifest Manifest, args map[string]any) bo
 
 func argvUsesStagedCredentialFile(argv []string) bool {
 	for _, arg := range argv {
-		if arg == "/work/.rt/cred.json" || arg == "/work/.rt/cert.pfx" {
+		if arg == "/work/.rt/cred.json" || arg == "/work/.rt/cert.pfx" || arg == "/run/rt-cred/cred" {
 			return true
 		}
 	}

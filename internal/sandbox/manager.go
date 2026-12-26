@@ -1187,6 +1187,11 @@ var credentialArchiveBasenames = map[string]bool{
 // allowlisted basename; the legacy /work/creds/ opaque-name layout remains
 // accepted for the M6 fake resolver path.
 func validateCredentialArchivePath(p string) error {
+	// M9 exfil_send injects the SMB credential auth file at the fixed
+	// wrapper path /run/rt-cred/cred (0400, ephemeral container only).
+	if p == "/run/rt-cred/cred" {
+		return nil
+	}
 	if err := validateArchivePath(p); err != nil {
 		return err
 	}

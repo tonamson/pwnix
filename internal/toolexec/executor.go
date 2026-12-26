@@ -516,6 +516,15 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	var argv []string
 	if gateRes != nil {
 		argv = gateRes.RunnerArgv()
+	} else if manifest.Name == "exfil_send" {
+		buildCtx, berr := e.resolveExfilArgContext(ctx, req.Engagement.ID, argsObj)
+		if berr != nil {
+			return ExecuteResult{}, fmt.Errorf("%w: exfil_send destination: %v", ErrDenied, berr)
+		}
+		argv, err = manifest.BuildArgs(rawArgs, buildCtx)
+		if err != nil {
+			return ExecuteResult{}, fmt.Errorf("toolexec: invalid args for %s: %w", manifest.Name, err)
+		}
 	} else {
 		argv, err = manifest.BuildArgs(rawArgs)
 		if err != nil {
@@ -2279,6 +2288,12 @@ func (e *Executor) prepareRun(
 			return nil, err
 		}
 		prep.readOnlyFiles = readOnly
+	case manifest.Name == "exfil_send":
+		readOnly, err := e.prepareExfilInputs(ctx, argsObj)
+		if err != nil {
+			return nil, err
+		}
+		prep.readOnlyFiles = readOnly
 	case manifest.Name == "frida_action":
 		readOnly, err := e.prepareFridaScriptInput(argsObj)
 		if err != nil {
@@ -2400,7 +2415,12 @@ func (e *Executor) prepareRun(
 			if err != nil {
 				return nil, err
 			}
-			files, err := stageCredentialFiles(material)
+			var files map[string][]byte
+			if manifest.Name == "exfil_send" {
+				files, err = stageExfilSMBCredentialFile(material)
+			} else {
+				files, err = stageCredentialFiles(material)
+			}
 			if err != nil {
 				return nil, err
 			}

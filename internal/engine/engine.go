@@ -31,6 +31,7 @@ import (
 	"pwnix/internal/datatools"
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
+	"pwnix/internal/exfittools"
 	"pwnix/internal/gateway"
 	"pwnix/internal/impact"
 	"pwnix/internal/impactproof"
@@ -373,6 +374,7 @@ type Engine struct {
 	Stealth          *stealthtools.Service
 	Impact           *impact.Service
 	InitialAccess    *initialaccess.Service
+	ExfilC2          *exfittools.C2Service
 	ResearchTools    researchtools.Executor
 	ResearchVerifier *research.ResearchVerifier
 	Research         *research.Services

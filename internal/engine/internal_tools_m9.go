@@ -145,6 +145,34 @@ func registerM9InternalTools() {
 	))
 
 	register(m9GatedSpec(
+		exfittools.C2ToolName,
+		"Upload a staged synthetic canary through an assigned C2 session with approval, T1041/bytes evidence, cleanup deletion and attestation.",
+		exfittools.C2Roles,
+		exfittools.C2SchemaJSON,
+		exfittools.C2PolicyMeta,
+		exfittools.ValidateC2Args,
+		exfittools.SanitizeC2Args,
+		func(ctx context.Context, req InternalToolRequest) (InternalToolResult, error) {
+			eng, err := m9Engine(ctx)
+			if err != nil {
+				return InternalToolResult{}, err
+			}
+			if eng.ExfilC2 == nil {
+				return InternalToolResult{}, errors.New("engine: exfil C2 service is not configured")
+			}
+			exec := &exfittools.C2Executor{Service: eng.ExfilC2}
+			res, err := exec.Execute(ctx, exfittools.C2ToolRequest{
+				EngagementID: req.EngagementID, RunID: req.RunID, NodeID: req.NodeID,
+				Args: json.RawMessage(req.CanonicalArgs),
+			})
+			if err != nil {
+				return InternalToolResult{}, err
+			}
+			return InternalToolResult{Output: res.Output}, nil
+		},
+	))
+
+	register(m9GatedSpec(
 		stealthtools.ToolName,
 		"Run one allowlisted pinned defense-impairment atomic against the assigned Windows endpoint with step-up approval, cleanup registration and restore attestation.",
 		stealthtools.Roles,

@@ -287,6 +287,9 @@ func buildDefaultPinManifest() PinManifest {
 		dfConst("web2ToolsDockerfile", "internal/sandbox/web2tools.go", "docker/web2-tools.Dockerfile", []string{alpine}),
 		baseConst("web2ToolsBaseImageRef", "internal/sandbox/web2tools.go", alpine),
 
+		dfConst("exfilToolsDockerfile", "internal/sandbox/exfiltools.go", "docker/exfil-tools.Dockerfile", []string{alpine}),
+		baseConst("exfilToolsBaseImageRef", "internal/sandbox/exfiltools.go", alpine),
+
 		dfConst("reconWebDockerfile", "internal/sandbox/reconweb.go", "docker/recon-web.Dockerfile", []string{alpine}),
 		dfConst("reconWebGPLDockerfile", "internal/sandbox/reconweb.go", "docker/recon-web-gpl.Dockerfile", []string{alpine}),
 		dfConst("reconPCAPDockerfile", "internal/sandbox/reconweb.go", "docker/recon-pcap.Dockerfile", []string{alpine}),
@@ -341,6 +344,12 @@ func buildDefaultPinManifest() PinManifest {
 	addCanonical("pwnix-intel-tools:local", "docker/intel-tools.Dockerfile", "intelToolsDockerfile", "TestIntelToolsDockerfileMatchesRepoFile", "embedded intelToolsDockerfile; docker/intel-tools.Dockerfile; docs/guides/cve-research.md", task1BuildSkipReason)
 	addCanonical("pwnix-tools-apt:local", "docker/apt-tools.Dockerfile", "aptToolsDockerfile", "TestAPTToolImageEmbeddedSyncAndSpec", "embedded aptToolsDockerfile; docker/apt-tools.Dockerfile; docs/guides/tool-packs.md", task1BuildSkipReason)
 	addCanonical("pwnix-tools-web2:local", "docker/web2-tools.Dockerfile", "web2ToolsDockerfile", "TestWeb2ToolImageDockerfileSyncAndPins", "embedded web2ToolsDockerfile; docker/web2-tools.Dockerfile; docs/guides/tool-packs.md", task1BuildSkipReason)
+	m.Canonical = append(m.Canonical, CanonicalImage{
+		ImageRef: "pwnix-tools-exfil:local", Dockerfile: "docker/exfil-tools.Dockerfile",
+		EmbeddedConst: "exfilToolsDockerfile", CapabilityTest: "TestExfilToolsImageEmbeddedSyncAndPins",
+		VerifiedAt: "2026-12-26", BuildStatus: "verified",
+		BuildSource: "M9 Task 5 host Docker build+smoke verified 2026-12-26 (curl 8.14.1-r4, dig 9.20.30-r0, smbclient 4.21.9-r1, coreutils 9.7-r1, uid 65532, /usr/local/bin/rt-exfil); embedded exfilToolsDockerfile; docker/exfil-tools.Dockerfile",
+	})
 	addReconVerified := func(imageRef, dockerfile, embedded, source string) {
 		m.Canonical = append(m.Canonical, CanonicalImage{
 			ImageRef: imageRef, Dockerfile: dockerfile, EmbeddedConst: embedded,
