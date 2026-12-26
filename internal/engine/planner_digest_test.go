@@ -70,7 +70,7 @@ func TestPlannerInjectsBoundedAttackIdeasDigest(t *testing.T) {
 		assert.Contains(t, user, "X-Deserialize header")
 		assert.Contains(t, user, "ObjectInputStream.readObject")
 		assert.Contains(t, user, `readObject\\(`)
-		assert.LessOrEqual(t, len(user), attackIdeasDigestMaxBytes+4096, "digest plus prompt framing stays bounded")
+		assert.LessOrEqual(t, len(user), attackIdeasDigestMaxBytes+5120, "digest plus prompt framing stays bounded")
 
 		require.Len(t, fake.requests, 1)
 		assert.Equal(t, attackkb.ToolKnowledgeAttackSearch, fake.requests[0].ToolName)

@@ -50,6 +50,8 @@ var operatorOnlyMatrix = []OperatorOnlySurface{
 	{Action: "request_crypto_proof_approvals", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator requests tool and impact approvals for a crypto proof", Method: "POST", Path: "/api/v1/crypto-proofs/{proofID}/approvals", Aliases: []string{"request_proof_approvals"}},
 	{Action: "approve_crypto_proof", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator approves a crypto proof transfer", Method: "POST", Path: "/api/v1/crypto-proofs/{proofID}/approve"},
 
+	{Action: "run_coverage_validation", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator enqueues an attack coverage validation job", Method: "POST", Path: "/api/v1/attack-coverage/validate"},
+
 	// --- engagement / scope / brief / plan confirmations -------------------
 	{Action: "create_engagement", Category: OperatorOnlyCategoryEngagementControl, Summary: "Operator creates an engagement", Method: "POST", Path: "/api/v1/engagements", Aliases: []string{"confirm_engagement"}},
 	{Action: "update_engagement", Category: OperatorOnlyCategoryEngagementControl, Summary: "Operator updates engagement metadata", Method: "PUT", Path: "/api/v1/engagements/{id}"},

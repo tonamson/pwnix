@@ -183,6 +183,7 @@ func buildDefaultPinManifest() PinManifest {
 			"docker/crypto-solana.Dockerfile",
 			"docker/data-pack.Dockerfile",
 			"docker/desktop-tools.Dockerfile",
+			"docker/exfil-tools.Dockerfile",
 			"docker/gotool-race.Dockerfile",
 			"docker/gotool.Dockerfile",
 			"docker/intel-tools.Dockerfile",

@@ -342,7 +342,7 @@ func TestBuildAPIDepsWiresAndSyncsPlaybooks(t *testing.T) {
 	require.NotNil(t, deps.Playbooks)
 	books, err := deps.Playbooks.List(ctx, "", nil)
 	require.NoError(t, err)
-	require.Len(t, books, 5)
+	require.Len(t, books, 8)
 }
 
 func TestBuildAPIDepsFailsWhenPlaybookCatalogCannotSync(t *testing.T) {

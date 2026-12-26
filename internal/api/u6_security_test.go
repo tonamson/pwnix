@@ -499,6 +499,13 @@ POST /api/v1/research/findings/{id}/verify
 GET /api/v1/research/findings/{id}/cve-candidate
 POST /api/v1/research/findings/{id}/cve-candidate
 GET /api/v1/tools
+GET /api/v1/attack-coverage/techniques
+GET /api/v1/attack-coverage/reports
+GET /api/v1/attack-coverage/reports/{id}
+GET /api/v1/attack-coverage/reports/{id}/navigator
+POST /api/v1/attack-coverage/validate
+GET /api/v1/collection/artifacts
+GET /api/v1/exfil/staged
 GET /api/v1/logs/events
 GET /api/v1/logs/audit/export
 GET /api/v1/logs/system

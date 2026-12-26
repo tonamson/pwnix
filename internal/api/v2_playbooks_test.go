@@ -80,7 +80,7 @@ func TestV2PlaybooksAPIAuthValidationAndCatalog(t *testing.T) {
 	}
 
 	rows := listPlaybookRows(t, env)
-	require.Len(t, rows, 5)
+	require.Len(t, rows, 8)
 	for _, row := range rows {
 		for _, key := range []string{"id", "name", "version", "profile", "description", "enabled", "license", "license_note", "trust", "technique_count"} {
 			require.Contains(t, row, key)
@@ -94,7 +94,7 @@ func TestV2PlaybooksAPIAuthValidationAndCatalog(t *testing.T) {
 		Data []map[string]any `json:"data"`
 	}
 	require.NoError(t, json.Unmarshal(data, &filtered))
-	require.Len(t, filtered.Data, 4)
+	require.Len(t, filtered.Data, 7)
 	for _, row := range filtered.Data {
 		require.Equal(t, "apt", row["profile"])
 		require.Equal(t, true, row["enabled"])
