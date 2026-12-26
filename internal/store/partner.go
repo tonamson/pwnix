@@ -455,3 +455,308 @@ func (s *Store) AcknowledgePartnerNotification(ctx context.Context, id, by strin
 	}
 	return nil
 }
+
+const partnerCollectionCols = `id, engagement_id, run_id, operation_id, category, artifact_id, sha256, size_bytes,
+	sample_artifact_id, provenance_json, custody_json, custody_status, retention_until, created_at, updated_at`
+
+func scanPartnerCollection(sc interface{ Scan(...any) error }) (domain.PartnerCollection, error) {
+	var c domain.PartnerCollection
+	var status, retentionUntil, createdAt, updatedAt string
+	err := sc.Scan(&c.ID, &c.EngagementID, &c.RunID, &c.OperationID, &c.Category, &c.ArtifactID,
+		&c.SHA256, &c.SizeBytes, &c.SampleArtifactID, &c.ProvenanceJSON, &c.CustodyJSON, &status,
+		&retentionUntil, &createdAt, &updatedAt)
+	if err != nil {
+		return c, err
+	}
+	c.CustodyStatus = domain.CustodyState(status)
+	if retentionUntil != "" {
+		c.RetentionUntil = parseTime(retentionUntil)
+	}
+	c.CreatedAt = parseTime(createdAt)
+	c.UpdatedAt = parseTime(updatedAt)
+	return c, nil
+}
+
+func (s *Store) CreatePartnerCollection(ctx context.Context, c domain.PartnerCollection) error {
+	if c.ID == "" || c.EngagementID == "" || c.Category == "" {
+		return errors.New("store: partner collection requires id, engagement_id and category")
+	}
+	if c.CustodyStatus == "" {
+		c.CustodyStatus = domain.PartnerCustodyCollected
+	}
+	if c.ProvenanceJSON == "" {
+		c.ProvenanceJSON = "{}"
+	}
+	if c.CustodyJSON == "" {
+		c.CustodyJSON = "[]"
+	}
+	c.ProvenanceJSON = s.SanitizeText(c.ProvenanceJSON)
+	c.CustodyJSON = s.SanitizeText(c.CustodyJSON)
+	now := s.nowUTC()
+	if c.CreatedAt.IsZero() {
+		c.CreatedAt = now
+	}
+	if c.UpdatedAt.IsZero() {
+		c.UpdatedAt = c.CreatedAt
+	}
+	ret := ""
+	if !c.RetentionUntil.IsZero() {
+		ret = formatTime(c.RetentionUntil)
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO partner_collections (`+partnerCollectionCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		c.ID, c.EngagementID, c.RunID, c.OperationID, c.Category, c.ArtifactID, c.SHA256, c.SizeBytes,
+		c.SampleArtifactID, c.ProvenanceJSON, c.CustodyJSON, string(c.CustodyStatus), ret,
+		formatTime(c.CreatedAt), formatTime(c.UpdatedAt))
+	return mapConstraintErr(err)
+}
+
+func (s *Store) GetPartnerCollection(ctx context.Context, id string) (*domain.PartnerCollection, error) {
+	row := s.db.QueryRowContext(ctx, `SELECT `+partnerCollectionCols+` FROM partner_collections WHERE id=?`, id)
+	c, err := scanPartnerCollection(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &c, nil
+}
+
+func (s *Store) UpdatePartnerCollectionCustody(ctx context.Context, id string, state domain.CustodyState, custodyJSON string, updatedAt time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE partner_collections SET custody_status=?, custody_json=?, updated_at=? WHERE id=?`,
+		string(state), s.SanitizeText(custodyJSON), formatTime(updatedAt), id)
+	return mapConstraintErr(err)
+}
+
+func (s *Store) ListPartnerCollectionsByOperation(ctx context.Context, operationID string) ([]domain.PartnerCollection, error) {
+	return s.listPartnerCollections(ctx, `SELECT `+partnerCollectionCols+` FROM partner_collections WHERE operation_id=? ORDER BY created_at ASC, id ASC`, operationID)
+}
+
+func (s *Store) ListPartnerCollectionsByEngagement(ctx context.Context, engagementID string) ([]domain.PartnerCollection, error) {
+	return s.listPartnerCollections(ctx, `SELECT `+partnerCollectionCols+` FROM partner_collections WHERE engagement_id=? ORDER BY created_at ASC, id ASC`, engagementID)
+}
+
+func (s *Store) listPartnerCollections(ctx context.Context, query string, arg any) ([]domain.PartnerCollection, error) {
+	rows, err := s.db.QueryContext(ctx, query, arg)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.PartnerCollection{}
+	for rows.Next() {
+		c, err := scanPartnerCollection(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+const partnerFlagCols = `id, engagement_id, operation_id, collection_id, label, path, filename, format,
+	size_bytes, sha256, wallet_address, chain, key_type, fingerprint, raw_value, raw_encoding, captured,
+	storage_ref, provenance_json, captured_at, purged_at, created_at`
+
+func scanPartnerFlag(sc interface{ Scan(...any) error }) (domain.FlagRecord, error) {
+	var fl domain.FlagRecord
+	var captured int
+	var capturedAt, purgedAt, createdAt string
+	err := sc.Scan(&fl.ID, &fl.EngagementID, &fl.OperationID, &fl.CollectionID, &fl.Label, &fl.Path,
+		&fl.Filename, &fl.Format, &fl.SizeBytes, &fl.SHA256, &fl.WalletAddress, &fl.Chain, &fl.KeyType,
+		&fl.Fingerprint, &fl.RawValue, &fl.RawEncoding, &captured, &fl.StorageRef, &fl.ProvenanceJSON,
+		&capturedAt, &purgedAt, &createdAt)
+	if err != nil {
+		return fl, err
+	}
+	fl.Captured = captured != 0
+	if capturedAt != "" {
+		fl.CapturedAt = parseTime(capturedAt)
+	}
+	if purgedAt != "" {
+		fl.PurgedAt = parseTime(purgedAt)
+	}
+	fl.CreatedAt = parseTime(createdAt)
+	return fl, nil
+}
+
+func (s *Store) CreatePartnerFlag(ctx context.Context, fl domain.FlagRecord) error {
+	if fl.ID == "" || fl.EngagementID == "" || fl.SHA256 == "" || fl.Format == "" {
+		return errors.New("store: partner flag requires id, engagement_id, sha256 and format")
+	}
+	if fl.RawEncoding == "" {
+		fl.RawEncoding = "utf8"
+	}
+	if fl.ProvenanceJSON == "" {
+		fl.ProvenanceJSON = "{}"
+	}
+	fl.Label = s.SanitizeText(fl.Label)
+	fl.Path = s.SanitizeText(fl.Path)
+	fl.Filename = s.SanitizeText(fl.Filename)
+	fl.WalletAddress = s.SanitizeText(fl.WalletAddress)
+	fl.ProvenanceJSON = s.SanitizeText(fl.ProvenanceJSON)
+	fl.StorageRef = s.SanitizeText(fl.StorageRef)
+	captured := 0
+	if fl.Captured {
+		captured = 1
+	}
+	capturedAt, purgedAt := "", ""
+	if !fl.CapturedAt.IsZero() {
+		capturedAt = formatTime(fl.CapturedAt)
+	}
+	if !fl.PurgedAt.IsZero() {
+		purgedAt = formatTime(fl.PurgedAt)
+	}
+	if fl.CreatedAt.IsZero() {
+		fl.CreatedAt = s.nowUTC()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO partner_flags (`+partnerFlagCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		fl.ID, fl.EngagementID, fl.OperationID, fl.CollectionID, fl.Label, fl.Path, fl.Filename, fl.Format,
+		fl.SizeBytes, fl.SHA256, fl.WalletAddress, fl.Chain, fl.KeyType, fl.Fingerprint, fl.RawValue,
+		fl.RawEncoding, captured, fl.StorageRef, fl.ProvenanceJSON, capturedAt, purgedAt, formatTime(fl.CreatedAt))
+	return mapConstraintErr(err)
+}
+
+func (s *Store) ListPartnerFlagsByOperation(ctx context.Context, operationID string) ([]domain.FlagRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+partnerFlagCols+` FROM partner_flags WHERE operation_id=? AND purged_at='' ORDER BY created_at ASC, id ASC`, operationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.FlagRecord{}
+	for rows.Next() {
+		fl, err := scanPartnerFlag(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, fl)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListPartnerFlagExemptions(ctx context.Context) ([]domain.FlagRawExemption, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, raw_value FROM partner_flags WHERE purged_at='' AND raw_value <> '' ORDER BY created_at ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.FlagRawExemption{}
+	for rows.Next() {
+		var e domain.FlagRawExemption
+		if err := rows.Scan(&e.FlagID, &e.RawValue); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListTorProfiles(ctx context.Context) ([]domain.TorProfile, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT engagement_id, enabled, socks_username, socks_password_encrypted,
+		circuit_generation, exit_fingerprint_hash, last_bootstrap_percent, last_proof_at, created_at, updated_at FROM tor_profiles`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.TorProfile{}
+	for rows.Next() {
+		var p domain.TorProfile
+		var enabled int
+		var createdAt, updatedAt string
+		if err := rows.Scan(&p.EngagementID, &enabled, &p.SocksUsername, &p.SocksPasswordEncrypted,
+			&p.CircuitGeneration, &p.ExitFingerprintHash, &p.LastBootstrapPercent, &p.LastProofAt,
+			&createdAt, &updatedAt); err != nil {
+			return nil, err
+		}
+		p.Enabled = enabled != 0
+		p.CreatedAt = parseTime(createdAt)
+		p.UpdatedAt = parseTime(updatedAt)
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) FindPartnerOperationForCapture(ctx context.Context, engagementID, runID, nodeID string) (*domain.PartnerOperation, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+partnerOperationCols+` FROM partner_operations
+		WHERE engagement_id=? AND status NOT IN ('completed','failed','stopped','awaiting_approval')`, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var matches []domain.PartnerOperation
+	for rows.Next() {
+		o, err := scanPartnerOperation(rows)
+		if err != nil {
+			return nil, err
+		}
+		if runID != "" && o.RunID != "" && o.RunID != runID {
+			continue
+		}
+		if nodeID != "" && o.NodeID != "" && o.NodeID != nodeID {
+			continue
+		}
+		matches = append(matches, o)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(matches) != 1 {
+		return nil, ErrNotFound
+	}
+	return &matches[0], nil
+}
+
+const sourceTransferCols = `id, engagement_id, operation_id, session_id, root_path, manifest_sha256,
+	total_bytes, transferred_bytes, next_offset, chunk_chain_hash, chunk_plan_json, status, attempts,
+	archive_evidence_ref, manifest_evidence_ref, archive_artifact_id, source_asset_id, license,
+	authorization_note, handoff_status, handoff_indexed_files, handoff_skipped_files,
+	handoff_scanner_findings, handoff_error, handoff_metadata_json, updated_at`
+
+func (s *Store) ListSourceTransfersByOperation(ctx context.Context, operationID string) ([]domain.SourceTransfer, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+sourceTransferCols+` FROM partner_source_transfers WHERE operation_id=? ORDER BY updated_at DESC, id DESC`, operationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.SourceTransfer{}
+	for rows.Next() {
+		var t domain.SourceTransfer
+		var updatedAt string
+		if err := rows.Scan(&t.ID, &t.EngagementID, &t.OperationID, &t.SessionID, &t.RootPath,
+			&t.ManifestSHA256, &t.TotalBytes, &t.TransferredBytes, &t.NextOffset, &t.ChunkChainHash,
+			&t.ChunkPlanJSON, &t.Status, &t.Attempts, &t.ArchiveEvidenceRef, &t.ManifestEvidenceRef,
+			&t.ArchiveArtifactID, &t.SourceAssetID, &t.License, &t.AuthorizationNote, &t.HandoffStatus,
+			&t.HandoffIndexedFiles, &t.HandoffSkippedFiles, &t.HandoffScannerFindings, &t.HandoffError,
+			&t.HandoffMetadataJSON, &updatedAt); err != nil {
+			return nil, err
+		}
+		t.UpdatedAt = parseTime(updatedAt)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListSourceFindingsByOperation(ctx context.Context, operationID string) ([]domain.SourceFinding, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, engagement_id, operation_id, file_path, line, scanner, rule_id, severity, title, evidence_sha256, attack_ids_json, report_section, created_at FROM partner_source_findings WHERE operation_id=? ORDER BY created_at ASC, id ASC`, operationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.SourceFinding{}
+	for rows.Next() {
+		var f domain.SourceFinding
+		var id, engagementID, operationID, filePath, scanner, ruleID, severity, title, evidenceSHA, attackIDs, reportSection, createdAt string
+		var line int
+		if err := rows.Scan(&id, &engagementID, &operationID, &filePath, &line, &scanner,
+			&ruleID, &severity, &title, &evidenceSHA, &attackIDs, &reportSection, &createdAt); err != nil {
+			return nil, err
+		}
+		f = domain.SourceFinding{
+			ID: id, SourceAssetID: engagementID, Path: filePath, Line: line, Kind: scanner,
+			Severity: severity, Title: title, Description: ruleID, Status: domain.SourceFindingStatusNew,
+			ProvenanceJSON: `{"operation_id":"` + operationID + `","evidence_sha256":"` + evidenceSHA + `","attack_ids_json":` + attackIDs + `,"report_section":"` + reportSection + `"}`,
+			CreatedAt:      parseTime(createdAt),
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}

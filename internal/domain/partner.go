@@ -268,3 +268,107 @@ type PartnerNotification struct {
 	AcknowledgedAt time.Time `json:"acknowledged_at"`
 	AcknowledgedBy string    `json:"acknowledged_by"`
 }
+
+type CustodyState string
+
+const (
+	PartnerCustodyCollected   CustodyState = "collected"
+	PartnerCustodyOperator    CustodyState = "operator_custody"
+	PartnerCustodyTransferred CustodyState = "transferred"
+	PartnerCustodyReturned    CustodyState = "returned"
+	PartnerCustodyDestroyed   CustodyState = "destroyed"
+	PartnerCustodyRetained    CustodyState = "retained"
+)
+
+func (c CustodyState) Valid() bool {
+	switch c {
+	case PartnerCustodyCollected, PartnerCustodyOperator, PartnerCustodyTransferred,
+		PartnerCustodyReturned, PartnerCustodyDestroyed, PartnerCustodyRetained:
+		return true
+	}
+	return false
+}
+
+type CustodyEntry struct {
+	State CustodyState `json:"state"`
+	Actor string       `json:"actor,omitempty"`
+	Note  string       `json:"note,omitempty"`
+	At    time.Time    `json:"at"`
+}
+
+type PartnerCollection struct {
+	ID               string       `json:"id"`
+	EngagementID     string       `json:"engagement_id"`
+	RunID            string       `json:"run_id"`
+	OperationID      string       `json:"operation_id"`
+	Category         string       `json:"category"`
+	ArtifactID       string       `json:"artifact_id"`
+	SHA256           string       `json:"sha256"`
+	SizeBytes        int64        `json:"size_bytes"`
+	SampleArtifactID string       `json:"sample_artifact_id"`
+	ProvenanceJSON   string       `json:"provenance_json"`
+	CustodyJSON      string       `json:"custody_json"`
+	CustodyStatus    CustodyState `json:"custody_status"`
+	RetentionUntil   time.Time    `json:"retention_until"`
+	CreatedAt        time.Time    `json:"created_at"`
+	UpdatedAt        time.Time    `json:"updated_at"`
+}
+
+type FlagRecord struct {
+	ID             string    `json:"id"`
+	EngagementID   string    `json:"engagement_id"`
+	OperationID    string    `json:"operation_id"`
+	CollectionID   string    `json:"collection_id"`
+	Label          string    `json:"label"`
+	Path           string    `json:"path"`
+	Filename       string    `json:"filename"`
+	Format         string    `json:"format"`
+	SizeBytes      int64     `json:"size_bytes"`
+	SHA256         string    `json:"sha256"`
+	WalletAddress  string    `json:"wallet_address"`
+	Chain          string    `json:"chain"`
+	KeyType        string    `json:"key_type"`
+	Fingerprint    string    `json:"fingerprint"`
+	RawValue       string    `json:"raw_value"`
+	RawEncoding    string    `json:"raw_encoding"`
+	Captured       bool      `json:"captured"`
+	StorageRef     string    `json:"storage_ref"`
+	ProvenanceJSON string    `json:"provenance_json"`
+	CapturedAt     time.Time `json:"captured_at"`
+	PurgedAt       time.Time `json:"purged_at"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+type FlagRawExemption struct {
+	FlagID   string
+	RawValue string
+}
+
+type SourceTransfer struct {
+	ID                     string    `json:"id"`
+	EngagementID           string    `json:"engagement_id"`
+	OperationID            string    `json:"operation_id"`
+	SessionID              string    `json:"session_id"`
+	RootPath               string    `json:"root_path"`
+	ManifestSHA256         string    `json:"manifest_sha256"`
+	TotalBytes             int64     `json:"total_bytes"`
+	TransferredBytes       int64     `json:"transferred_bytes"`
+	NextOffset             int64     `json:"next_offset"`
+	ChunkChainHash         string    `json:"chunk_chain_hash"`
+	ChunkPlanJSON          string    `json:"chunk_plan_json"`
+	Status                 string    `json:"status"`
+	Attempts               int       `json:"attempts"`
+	ArchiveEvidenceRef     string    `json:"archive_evidence_ref"`
+	ManifestEvidenceRef    string    `json:"manifest_evidence_ref"`
+	ArchiveArtifactID      string    `json:"archive_artifact_id"`
+	SourceAssetID          string    `json:"source_asset_id"`
+	License                string    `json:"license"`
+	AuthorizationNote      string    `json:"authorization_note"`
+	HandoffStatus          string    `json:"handoff_status"`
+	HandoffIndexedFiles    int       `json:"handoff_indexed_files"`
+	HandoffSkippedFiles    int       `json:"handoff_skipped_files"`
+	HandoffScannerFindings int       `json:"handoff_scanner_findings"`
+	HandoffError           string    `json:"handoff_error"`
+	HandoffMetadataJSON    string    `json:"handoff_metadata_json"`
+	UpdatedAt              time.Time `json:"updated_at"`
+}

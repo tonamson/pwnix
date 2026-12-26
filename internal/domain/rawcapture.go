@@ -2,12 +2,11 @@ package domain
 
 import "context"
 
-// RawCaptureSink is the neutral M11 hook placed before M9 redaction/artifact
-// storage. RawFlagRef.ArtifactID is the M11 raw-capture evidence artifact ID,
-// distinct from M9's redacted CollectResult.ArtifactID.
 type RawFlagRef struct {
+	FlagID     string
 	ArtifactID string
 	SHA256     string
+	Size       int64
 	SizeBytes  int64
 }
 
@@ -15,9 +14,13 @@ type RawCaptureRequest struct {
 	EngagementID string
 	RunID        string
 	NodeID       string
+	SessionID    string
 	OperationID  string
 	CollectionID string
+	RemotePath   string
 	Path         string
+	MaxBytes     int64
+	Purpose      string
 	Data         []byte
 }
 

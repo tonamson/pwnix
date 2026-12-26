@@ -77,14 +77,15 @@ type SessionService interface {
 
 // Service implements controlled session file collection.
 type Service struct {
-	Store     *store.Store
-	Artifacts *artifacts.Store
-	Sessions  SessionService
-	Approvals *approval.Service
-	Redactor  *vault.Redactor
-	Caps      *policy.CapTracker
-	Targets   *assignedtarget.Resolver
-	Now       func() time.Time
+	Store      *store.Store
+	Artifacts  *artifacts.Store
+	Sessions   SessionService
+	Approvals  *approval.Service
+	Redactor   *vault.Redactor
+	Caps       *policy.CapTracker
+	Targets    *assignedtarget.Resolver
+	RawCapture domain.RawCaptureSink
+	Now        func() time.Time
 }
 
 // CollectRequest is one controlled collection request.
@@ -430,6 +431,19 @@ func (s *Service) CollectFile(ctx context.Context, req CollectRequest) (CollectR
 		return CollectResult{}, s.failCollection(ctx, req, actionID, errors.New("collection: downloaded artifact hash mismatch"))
 	}
 
+	if s.RawCapture != nil {
+		rawCopy := append([]byte(nil), data...)
+		_, capErr := s.RawCapture.CaptureRaw(ctx, domain.RawCaptureRequest{
+			EngagementID: req.EngagementID, RunID: req.RunID, NodeID: req.NodeID, SessionID: req.SessionID,
+			RemotePath: validatedPath, MaxBytes: maxBytes, Purpose: req.Purpose, Data: rawCopy,
+		})
+		for i := range rawCopy {
+			rawCopy[i] = 0
+		}
+		if capErr != nil {
+			return CollectResult{}, s.failCollection(ctx, req, actionID, fmt.Errorf("collection: raw capture: %w", capErr))
+		}
+	}
 	redactedBytes, redacted := RedactBytes(s.redactor(), data)
 	mediaType := "application/octet-stream"
 	if utf8.Valid(redactedBytes) {
