@@ -26,6 +26,7 @@ import {
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import {useUiMode} from '@/components/use-ui-mode';
 import {
   ApiError,
   approveApproval,
@@ -148,6 +149,7 @@ function SessionsSkeleton({label}: {label: string}) {
 export default function SessionsClient() {
   const t = useTranslations('Sessions');
   const locale = useLocale();
+  const [mode] = useUiMode();
   const {token, ready} = useToken();
   const {toast} = useToast();
 
@@ -1321,7 +1323,7 @@ export default function SessionsClient() {
                           {action.error ? (
                             <p className="mt-1 break-words text-xs text-danger">{action.error}</p>
                           ) : null}
-                          {action.input_json && action.input_json !== '{}' ? (
+                          {mode === 'advanced' && action.input_json && action.input_json !== '{}' ? (
                             <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface p-2 font-mono text-[11px] text-text">
                               {action.input_json}
                             </pre>
@@ -1333,6 +1335,7 @@ export default function SessionsClient() {
                 </CardContent>
               </Card>
 
+              {mode === 'advanced' ? (
               <Card>
                 <CardHeader>
                   <CardTitle>{t('logsTitle')}</CardTitle>
@@ -1357,6 +1360,7 @@ export default function SessionsClient() {
                   )}
                 </CardContent>
               </Card>
+              ) : null}
             </>
           )}
         </>
