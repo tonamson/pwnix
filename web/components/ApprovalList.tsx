@@ -403,37 +403,17 @@ export default function ApprovalList({
                   </span>
                 </span>
                 <span className="block space-y-1 text-xs text-muted">
-                  <span className="block break-all font-mono">
-                    {t('approvalId')}: {approval.approval_id || approval.id || '—'}
-                  </span>
-                  <span className="block">
-                    {t('approvalKind')}: {approvalKindText(approval.approval_kind)}
-                  </span>
-                  {(approval.required_classes ?? []).length > 0 ? (
-                    <span className="block break-words">
-                      {t('requiredClasses')}: {(approval.required_classes ?? []).join(', ')}
-                    </span>
-                  ) : null}
-                  {approvalHashRows(approval).map((row) => (
-                    <span key={row.kind} className="block break-all font-mono">
-                      {row.kind === 'approval' ? t('approvalHash') : t('invocationHash')}:{' '}
-                      {truncate(row.value, 24)}
-                    </span>
-                  ))}
-                  <span className="block">
-                    {t('requestedAt')}: {formatDateTimeLocal(approval.requested_at, locale)}
-                  </span>
-                  {approval.expires_at && !approval.expires_at.startsWith('0001-01-01') ? (
+                  {approval.status === 'pending' &&
+                  approval.expires_at &&
+                  !approval.expires_at.startsWith('0001-01-01') ? (
                     <span className="block">
                       {t('expiresAt')}: {formatDateTimeLocal(approval.expires_at, locale)}
                     </span>
-                  ) : null}
-                  {hasConsumed(approval.consumed_at) ? (
+                  ) : (
                     <span className="block">
-                      {t('consumedAt')}: {formatDateTimeLocal(approval.consumed_at, locale)}
-                      {approval.consumed_ref ? ` · ${t('consumedRef')}: ${approval.consumed_ref}` : ''}
+                      {t('requestedAt')}: {formatDateTimeLocal(approval.requested_at, locale)}
                     </span>
-                  ) : null}
+                  )}
                 </span>
               </button>
             </li>
