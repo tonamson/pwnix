@@ -537,6 +537,9 @@ type ToolRunSpec struct {
 	// network whose gateway/DNS is the rtnet container at .2. ProxyURL and
 	// Offline must be empty/false when Gateway is true.
 	Gateway bool
+	// DNS optionally sets container resolver addresses (for example loopback
+	// 127.0.0.1 when routing through the Tor DNS proxy).
+	DNS []string
 }
 
 // ToolRunResult reports the outcome of an ephemeral tool container.
@@ -580,8 +583,17 @@ type Manager struct {
 	RtNetContainerID string
 	// RTNetContainerID is an alias populated alongside RtNetContainerID.
 	RTNetContainerID string
-	HealthCheck      func(ctx context.Context, adminURL, adminToken string) error
-	Now              func() time.Time
+	// M11 Tor egress lifecycle state (never logged).
+	TorControlPassword string
+	TorSocksAddr       string
+	TorDNSAddr         string
+	TorControlAddr     string
+	torMu              sync.Mutex
+	torEndpoint        TorEndpoint
+	torEndpointValid   bool
+	torConfigHash      string
+	HealthCheck        func(ctx context.Context, adminURL, adminToken string) error
+	Now                func() time.Time
 
 	healthPollInterval time.Duration
 	guardReadyTimeout  time.Duration
@@ -1573,6 +1585,9 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 		SecurityOpt: []string{"no-new-privileges"},
 		NetworkMode: spec.NetworkName,
 		AutoRemove:  false,
+	}
+	if len(spec.DNS) > 0 {
+		containerSpec.DNS = append([]string(nil), spec.DNS...)
 	}
 	if spec.Gateway {
 		containerSpec.DNS = []string{gatewayDNS}

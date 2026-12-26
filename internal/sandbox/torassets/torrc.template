@@ -1,0 +1,5 @@
+SocksPort 0.0.0.0:__SOCKS_PORT__ IsolateSOCKSAuth
+DNSPort 0.0.0.0:__DNS_PORT__
+ControlPort __CONTROL_LINE__
+DataDirectory /run/tor/data
+__BRIDGE_LINES__

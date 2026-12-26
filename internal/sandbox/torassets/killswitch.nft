@@ -1,0 +1,14 @@
+table inet rtkill {
+  chain output { type filter hook output priority 0; policy drop;
+    oif "lo" accept
+    ct state established,related accept
+    meta skuid __TOR_UID__ accept
+    meta nfproto ipv6 drop
+  }
+  chain input { type filter hook input priority 0; policy drop;
+    iif "lo" accept
+    ct state established,related accept
+    ip saddr __TOR_NET_CIDR__ tcp dport { __SOCKS_PORT__, __CONTROL_PORT__ } accept
+    ip saddr __TOR_NET_CIDR__ udp dport __DNS_PORT__ accept
+  }
+}

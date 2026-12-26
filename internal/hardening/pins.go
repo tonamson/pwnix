@@ -188,6 +188,7 @@ func buildDefaultPinManifest() PinManifest {
 			"docker/identity-tools.Dockerfile",
 			"docker/k8s-tools.Dockerfile",
 			"docker/endpoint-tools.Dockerfile",
+			"docker/tor.Dockerfile",
 			"docker/gotool.Dockerfile",
 			"docker/intel-tools.Dockerfile",
 			"docker/lab-apt-member.Dockerfile",
@@ -353,6 +354,7 @@ func buildDefaultPinManifest() PinManifest {
 		m.Canonical = append(m.Canonical, entry)
 		m.Skips = append(m.Skips, SkipEntry{Name: imageRef, Reason: skipReason, CapabilityTest: capTest})
 	}
+	addCanonical("pwnix-tor:local", "docker/tor.Dockerfile", "", "TestTorKillswitchAndAssets", "embedded torassets/Dockerfile; tor/nftables/su-exec versions resolved at image build from pinned Alpine base; M11 Task 3 image build/smoke not executed in this environment", "M11 Task 3 image build+smoke not executed; registration and kill-switch assets verified")
 	addCanonical("pwnix-tools-endpoint:local", "docker/endpoint-tools.Dockerfile", "endpointToolsDockerfile", "TestEndpointToolsImageEmbeddedSyncAndPins", "embedded endpointToolsDockerfile; docker/endpoint-tools.Dockerfile; linpeas/pspy/ssh pins pending; M10 Task 11 image build not executed in this environment", "M10 Task 11 image build+smoke not executed; registration and embedded Dockerfile sync verified")
 	addCanonical("pwnix-tools-k8s:local", "docker/k8s-tools.Dockerfile", "k8sToolsDockerfile", "TestK8sToolsImageEmbeddedSyncAndPins", "embedded k8sToolsDockerfile; docker/k8s-tools.Dockerfile; kubectl/trivy pins pending; M10 Task 10 image build not executed in this environment", "M10 Task 10 image build+smoke not executed; registration and embedded Dockerfile sync verified")
 	addCanonical("pwnix-tools-identity:local", "docker/identity-tools.Dockerfile", "identityToolsDockerfile", "TestIdentityToolsImageEmbeddedSyncAndPins", "embedded identityToolsDockerfile; docker/identity-tools.Dockerfile; cmd/rt-identity; M10 Task 8 image build not executed in this environment (truthful skipped status)", "M10 Task 8 image build+smoke not executed; registration and embedded Dockerfile sync verified")
