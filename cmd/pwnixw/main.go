@@ -56,6 +56,7 @@ import (
 	"pwnix/internal/labrunner"
 	"pwnix/internal/labservice"
 	"pwnix/internal/logging"
+	"pwnix/internal/m9wiring"
 	"pwnix/internal/notify"
 	"pwnix/internal/oast"
 	"pwnix/internal/ops"
@@ -730,6 +731,10 @@ func run() error {
 	eng.CoverageService = coverageSvc
 	eng.LabService = labSvc
 	eng.LabSourceMaxBytes = cfg.LabSourceMaxBytes
+	m9wiring.Wire(eng, m9wiring.Deps{
+		Store: st, Artifacts: artStore, Redactor: redactor, Vault: vaultSvc,
+		Approvals: v2Wiring.Approvals, Caps: v2Wiring.Caps, Attack: attackRecorder, Now: time.Now,
+	})
 	if cfg.TelegramConfigured() {
 		eng.CampaignNotifier = &campaign.NotifyService{
 			Store: st, Redactor: redactor, Now: time.Now,

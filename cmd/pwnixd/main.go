@@ -38,6 +38,7 @@ import (
 	"pwnix/internal/kb"
 	"pwnix/internal/knowledge"
 	"pwnix/internal/logging"
+	"pwnix/internal/m9wiring"
 	"pwnix/internal/metrics"
 	"pwnix/internal/notify"
 	"pwnix/internal/ops"
@@ -359,6 +360,10 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	runEngine.CampaignService = campaignSvc
 	runEngine.CoverageService = coverageSvc
 	runEngine.LabService = labSvc
+	m9wiring.Wire(runEngine, m9wiring.Deps{
+		Store: st, Artifacts: artStore, Redactor: redactor, Vault: vaultSvc,
+		Approvals: approvalSvc, Caps: capTracker, Attack: runEngine.Attack, Now: time.Now,
+	})
 	var campaignNotify *campaign.NotifyService
 	if cfg.TelegramConfigured() {
 		campaignNotify = &campaign.NotifyService{
