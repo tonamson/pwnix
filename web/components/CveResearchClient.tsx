@@ -23,6 +23,7 @@ import {
 import ApiUnavailable from '@/components/ApiUnavailable';
 import CveAutoVerifySettingsCard from '@/components/CveAutoVerifySettingsCard';
 import DistillerSettingsCard from '@/components/DistillerSettingsCard';
+import {useUiMode} from '@/components/use-ui-mode';
 import {
   createIntelProvider,
   deleteIntelProvider,
@@ -558,6 +559,7 @@ export default function CveResearchClient() {
   const locale = useLocale();
   const {token, ready} = useToken();
   const {toast} = useToast();
+  const [mode] = useUiMode();
 
   const [form, setForm] = useState<SettingsForm>(EMPTY_SETTINGS_FORM);
   const [providers, setProviders] = useState<IntelProvider[]>([]);
@@ -1013,9 +1015,6 @@ export default function CveResearchClient() {
     <div className={`space-y-6 ${harness.harness}`}>
       {header}
 
-      <DistillerSettingsCard />
-      <CveAutoVerifySettingsCard />
-
       {loadError ? (
         <ErrorState
           title={t('loadErrorTitle')}
@@ -1282,6 +1281,7 @@ export default function CveResearchClient() {
 
                   <p className={harness.notice}>{t('curatorStorageNote')}</p>
 
+                  {mode === 'advanced' ? (
                   <details>
                     <summary>{t('curatorAdvancedSummary')}</summary>
                     <div className="space-y-5 p-3 pt-0">
@@ -1450,11 +1450,17 @@ export default function CveResearchClient() {
                       </div>
                     </div>
                   </details>
+                  ) : null}
                 </form>
               )}
             </CardContent>
           </Card>
 
+          <CveAutoVerifySettingsCard />
+
+          {mode === 'advanced' ? <DistillerSettingsCard /> : null}
+
+          {mode === 'advanced' ? (
           <details>
             <summary>{t('cveResearchAdvancedSummary')}</summary>
             <p className="px-3 pt-2 text-xs text-muted">{t('cveResearchAdvancedHint')}</p>
@@ -1809,6 +1815,7 @@ export default function CveResearchClient() {
           </Card>
             </div>
           </details>
+          ) : null}
         </>
       )}
 
