@@ -24,6 +24,7 @@ import {
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import {Link} from '@/i18n/navigation';
 import {ApiError, createAsset, createSegment, getTopology, listEngagements} from '@/lib/api';
 import {humanizeEnum} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
@@ -538,7 +539,18 @@ export default function TopologyClient() {
     return (
       <div className="space-y-6" data-testid="topology-page">
         {header}
-        <EmptyState title={t('noEngagements')} description={t('noEngagementsHint')} />
+        <EmptyState
+          title={t('noEngagements')}
+          description={t('noEngagementsHint')}
+          action={
+            <Link
+              href="/engagements"
+              className="inline-flex h-8 items-center justify-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('goToEngagements')}
+            </Link>
+          }
+        />
       </div>
     );
   }

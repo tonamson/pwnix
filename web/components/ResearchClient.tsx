@@ -226,7 +226,17 @@ export default function ResearchClient() {
           retryLabel={t('retry')}
         />
       ) : engagementsLoaded && engagements.length === 0 ? (
-        <EmptyState title={t('noEngagement')} />
+        <EmptyState
+          title={t('noEngagement')}
+          action={
+            <Link
+              href="/engagements"
+              className="inline-flex h-8 items-center justify-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('goToEngagements')}
+            </Link>
+          }
+        />
       ) : !engagementsLoaded ? (
         <LoadingBlock label={t('loading')} />
       ) : !selectedEngagementId ? (

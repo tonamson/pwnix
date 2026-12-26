@@ -2736,7 +2736,8 @@
     "edgeKind": "Kind",
     "edgeEvidence": "Evidence",
     "none": "—",
-    "noSegment": "Not in a segment"
+    "noSegment": "Not in a segment",
+    "goToEngagements": "Open projects"
   },
   "Vault": {
     "title": "Vault & collected data",
@@ -2817,7 +2818,8 @@
     "openApprovals": "Open approvals",
     "dismiss": "Dismiss",
     "capReachedTitle": "Limit reached",
-    "capReached": "Limit reached for {metric} (max {limit}, current {value})."
+    "capReached": "Limit reached for {metric} (max {limit}, current {value}).",
+    "goToEngagements": "Open projects"
   },
   "Findings": {
     "confidenceLabel": "Confidence",
@@ -2925,7 +2927,8 @@
     "validationStepUpClasses": "The always-approve list must be a JSON array of unique strings.",
     "invalidResponse": "The server returned policy data in an unexpected format.",
     "requestError": "Request failed",
-    "approvalsHelp": "Approvals (pending, approved, denied, expired) for the selected engagement."
+    "approvalsHelp": "Approvals (pending, approved, denied, expired) for the selected engagement.",
+    "goToEngagements": "Open projects"
   },
   "Playbooks": {
     "title": "Playbooks",
@@ -4588,7 +4591,8 @@
     "runsLoadError": "Could not load runs",
     "noRunSelected": "Select a run to view cleanup attestation.",
     "credentialStatusActive": "Active",
-    "credentialStatusRevoked": "Revoked"
+    "credentialStatusRevoked": "Revoked",
+    "goToEngagements": "Open projects"
   },
   "Cleanup": {
     "title": "Cleanup attestation",
@@ -5250,7 +5254,8 @@
     "statusNew": "New",
     "statusDuplicate": "Duplicate",
     "statusBudgetExceeded": "Budget exceeded",
-    "statusUnavailable": "Unavailable"
+    "statusUnavailable": "Unavailable",
+    "goToEngagements": "Open projects"
   },
   "Impact": {
     "title": "Autonomous impact campaigns",
@@ -5422,7 +5427,8 @@
     "pendingActionApprovalClass": "Required approval class",
     "pendingActionApprovalRetry": "Retry with action approval",
     "pendingActionApprovalHint": "Approval credentials stay on this page only and are never placed in the URL. Expired, tampered or replayed approvals are rejected.",
-    "pendingActionApprovalMissing": "Enter both approval ID and approval hash."
+    "pendingActionApprovalMissing": "Enter both approval ID and approval hash.",
+    "goToEngagements": "Open projects"
   },
   "SystemMetrics": {
     "title": "System health",
