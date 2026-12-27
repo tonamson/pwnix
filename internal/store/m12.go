@@ -587,3 +587,96 @@ func (s *Store) UpdateAPTPersistenceStatus(ctx context.Context, id, status strin
 	}
 	return nil
 }
+
+func scanAPTExfilJob(sc interface{ Scan(...any) error }) (domain.APTExfilJob, error) {
+	var j domain.APTExfilJob
+	var created, updated string
+	err := sc.Scan(&j.ID, &j.EngagementID, &j.RunID, &j.TargetID, &j.ImplantID, &j.DestinationID,
+		&j.Status, &j.TotalBytes, &j.ChunkCount, &j.ManifestSHA256, &j.EncryptionKeyRef, &created, &updated)
+	if err != nil {
+		return j, err
+	}
+	j.CreatedAt = parseTime(created)
+	j.UpdatedAt = parseTime(updated)
+	return j, nil
+}
+
+func (s *Store) GetAPTExfilJob(ctx context.Context, id string) (*domain.APTExfilJob, error) {
+	j, err := scanAPTExfilJob(s.db.QueryRowContext(ctx, `SELECT id, engagement_id, run_id, target_id, implant_id,
+		destination_id, status, total_bytes, chunk_count, manifest_sha256, encryption_key_ref, created_at, updated_at
+		FROM apt_exfil_jobs WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &j, nil
+}
+
+func (s *Store) ListAPTExfilJobsByEngagement(ctx context.Context, engagementID string) ([]domain.APTExfilJob, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, engagement_id, run_id, target_id, implant_id, destination_id,
+		status, total_bytes, chunk_count, manifest_sha256, encryption_key_ref, created_at, updated_at
+		FROM apt_exfil_jobs WHERE engagement_id=? ORDER BY created_at ASC, id ASC`, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.APTExfilJob{}
+	for rows.Next() {
+		j, err := scanAPTExfilJob(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, j)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateAPTExfilJobProgress(ctx context.Context, id, status string, totalBytes, chunkCount int64, manifestSHA256 string, updatedAt time.Time) error {
+	if err := m12ValidateStatus("apt exfil job", status, "planned", "running", "paused", "completed", "failed", "aborted"); err != nil {
+		return err
+	}
+	if totalBytes < 0 || chunkCount < 0 {
+		return errors.New("store: apt exfil job totals must be non-negative")
+	}
+	if updatedAt.IsZero() {
+		updatedAt = s.nowUTC()
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE apt_exfil_jobs SET status=?, total_bytes=?, chunk_count=?,
+		manifest_sha256=?, updated_at=? WHERE id=?`,
+		status, totalBytes, chunkCount, m12Text(s, manifestSHA256), formatTime(updatedAt), id)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) UpdateAPTExfilChunkStatus(ctx context.Context, id, status, artifactID, ciphertextSHA256 string) error {
+	if err := m12ValidateStatus("apt exfil chunk", status, "pending", "sent", "acked", "failed"); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE apt_exfil_chunks SET status=?, artifact_id=COALESCE(NULLIF(?,''),artifact_id),
+		ciphertext_sha256=COALESCE(NULLIF(?,''),ciphertext_sha256), updated_at=? WHERE id=?`,
+		status, m12Text(s, artifactID), m12Text(s, ciphertextSHA256), formatTime(s.nowUTC()), id)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) ClearAPTExfilChunkArtifacts(ctx context.Context, jobID string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE apt_exfil_chunks SET artifact_id='', status='failed', updated_at=? WHERE job_id=?`,
+		formatTime(s.nowUTC()), jobID)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	_ = res
+	return nil
+}

@@ -100,7 +100,10 @@ type CollectRequest struct {
 	Purpose      string
 	MaxBytes     int64
 	ApprovalID   string
-	ApprovalHash string
+	ApprovalHash string // M12RealPolicy optionally enables operator-selected real paths for M12
+	// (requires ProfileAuthorized=true). Nil preserves the M9 canary prefix
+	// allowlist and approval payload exactly.
+	M12RealPolicy *RealCollectionPolicy
 }
 
 // CollectResult is the bounded outcome of a completed collection.
@@ -304,11 +307,21 @@ func (s *Service) CollectFile(ctx context.Context, req CollectRequest) (CollectR
 	if err != nil {
 		return CollectResult{}, err
 	}
-	validatedPath, err := ValidateRemotePath(platform, req.RemotePath)
-	if err != nil {
-		return CollectResult{}, err
+	var validatedPath string
+	var inspectArgv []string
+	if req.M12RealPolicy != nil {
+		validatedPath, err = ValidateRealRemotePath(platform, req.RemotePath, *req.M12RealPolicy)
+		if err != nil {
+			return CollectResult{}, err
+		}
+		inspectArgv, err = FixedRealInspectCommand(platform, validatedPath, *req.M12RealPolicy)
+	} else {
+		validatedPath, err = ValidateRemotePath(platform, req.RemotePath)
+		if err != nil {
+			return CollectResult{}, err
+		}
+		inspectArgv, err = FixedInspectCommand(platform, validatedPath)
 	}
-	inspectArgv, err := FixedInspectCommand(platform, validatedPath)
 	if err != nil {
 		return CollectResult{}, err
 	}
@@ -323,7 +336,7 @@ func (s *Service) CollectFile(ctx context.Context, req CollectRequest) (CollectR
 		return CollectResult{}, err
 	}
 
-	payload := collectionApprovalPayload(req, validatedPath, platform, maxBytes)
+	payload := collectionApprovalPayloadWithReal(req, validatedPath, platform, maxBytes, req.M12RealPolicy)
 	approvalHash, err := policy.CanonicalApprovalHash(string(domain.ApprovalKindSessionAction), payload)
 	if err != nil {
 		return CollectResult{}, fmt.Errorf("collection: compute approval hash: %w", err)

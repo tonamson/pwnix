@@ -1,7 +1,7 @@
 # Pwnix M12 — L4/L5 Autonomous APT Implementation Plan
 
 - Date: 2026-12-25
-- Status: **IN PROGRESS** — Tasks 1–4 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal); Tasks 5–15 remaining (started 2026-12-27)
+- Status: **IN PROGRESS** — Tasks 1–5 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests); Tasks 6–15 remaining (started 2026-12-27)
 - Spec: `docs/superpowers/specs/2026-12-25-pwnix-l4-l5-autonomous-apt-addendum.md`
 - Direction report: `docs/superpowers/reports/2026-12-25-pwnix-l4-l5-autonomous-apt-operator-directive.md`
 - Prerequisite: **M11 Tor-only egress completed** (or at minimum M11 fail-closed Tor-only egress guard + U6 re-certification) and current baseline tasks reconciled on `main`. Re-verify post-M11 HEAD contracts at Task 1; do not assume symbols from this planning snapshot.
@@ -115,6 +115,8 @@
 **Verify:** `go test ./internal/exfil ./internal/collection ./internal/vault -count=1`.
 
 **Commit:** `feat(m12): add real data collection, encrypted staging and chunk manifests`
+
+**Task 5 result (2026-12-27):** DONE — `internal/exfil/{keys,encrypt,chunk,real,manifest,job}.go` + tests: operator-selected temp-dir collection with caps/extensions/symlink rejection, compressed AES-256-GCM per-job blobs, vault sealed per-job key envelope (`internal/vault/exfilkeys.go`), encrypted chunking + resumable chunk validation, chunk manifest with exact `{path, offset, length, sha256, encrypted_sha256, key_id}` fields, resumable job staging (`Stage`/`ResumeStage`), operator-only decrypt path, metadata-only audit events, tamper/hash rejects, expiration/retention purge; collection M12 real-path policy/approval payload (`internal/collection/m12_real.go`) preserving M9 canary path; store exfil job/chunk progress methods; IAP context refreshed.
 
 ---
 

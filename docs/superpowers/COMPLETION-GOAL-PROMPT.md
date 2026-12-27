@@ -8,6 +8,9 @@ Keep the deferred items deferred unless told otherwise. Never fake pass counts.
 
 ## CURRENT STATUS (M12 update 2026-12-27 UTC)
 
+- **M12 Task 5 DONE:** real data collection + encrypted staging/chunk manifests (`internal/exfil`), vault sealed job keys (`internal/vault/exfilkeys.go`), collection M12 real-path policy (`internal/collection/m12_real.go`), store exfil job/chunk progress; focused `go test ./internal/exfil ./internal/collection ./internal/vault -count=1` RC=0. Tasks 6–15 remain.
+
+
 - **M12 Task 4 DONE:** cross-platform persistence modules/self-heal (`internal/persistence`) + attack cleanup adapter (`internal/attack/m12_persistence.go`) + durable store persistence records; focused `go test ./internal/persistence ./internal/implant ./internal/attack -count=1` RC=0. Tasks 5–15 remain.
 
 
