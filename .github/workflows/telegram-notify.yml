@@ -4,9 +4,12 @@ name: Telegram notify on merge to main
 # (main). A merged pull request shows up here as a push to main, so this
 # covers "a PR merged successfully into main" as well as direct pushes.
 #
+# When the commit comes from a merged PR, the message spells out the PR
+# number and title, who opened and merged it, and a short summary of what
+# it changes (from the PR body). Direct pushes fall back to commit info.
+#
 # workflow_dispatch lets you run it by hand from the Actions tab
-# ("Run workflow") to test your TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID
-# secrets without waiting for a real merge.
+# ("Run workflow") to test the secrets / formatting without a real merge.
 on:
   push:
     branches: [main]
@@ -14,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: telegram-notify-${{ github.sha }}
@@ -29,6 +33,8 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          # Used to look up the PR attached to the merge commit.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
@@ -41,9 +47,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Report precisely which secret is missing so configuration mistakes
-          # (typo in the name, saved as a Variable or Environment secret, wrong
-          # repo) are easy to diagnose. Never print the secret values.
+          # --- secret guard: report exactly which secret is missing ---
           missing=""
           [ -z "${TELEGRAM_BOT_TOKEN:-}" ] && missing="${missing} TELEGRAM_BOT_TOKEN"
           [ -z "${TELEGRAM_CHAT_ID:-}" ] && missing="${missing} TELEGRAM_CHAT_ID"
@@ -54,14 +58,37 @@ jobs:
             exit 0
           fi
 
-          # Fall back to a commit link built from the SHA when head_commit is
-          # absent (e.g. a manual workflow_dispatch run).
           SHORT_SHA="${SHA:0:7}"
           if [ -n "${COMMIT_URL:-}" ]; then
-            LINK="${COMMIT_URL}"
+            COMMIT_LINK="${COMMIT_URL}"
           else
-            LINK="${SERVER_URL}/${REPO}/commit/${SHA}"
+            COMMIT_LINK="${SERVER_URL}/${REPO}/commit/${SHA}"
           fi
+
+          # --- find the PR associated with this commit (if any) ---
+          PR_NUMBER=""
+          PR_TITLE=""
+          PR_BODY=""
+          PR_AUTHOR=""
+          PR_MERGED_BY=""
+          PR_URL=""
+          if pr_list="$(gh api "repos/${REPO}/commits/${SHA}/pulls" 2>/dev/null)"; then
+            PR_NUMBER="$(printf '%s' "$pr_list" | jq -r '.[0].number // empty')"
+          fi
+          if [ -n "${PR_NUMBER}" ]; then
+            # Fetch the full PR for merged_by + complete body; fall back to the
+            # list entry if that call fails.
+            if ! pr_detail="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" 2>/dev/null)"; then
+              pr_detail="$(printf '%s' "$pr_list" | jq -c '.[0]')"
+            fi
+            PR_TITLE="$(printf '%s' "$pr_detail" | jq -r '.title // empty')"
+            PR_BODY="$(printf '%s' "$pr_detail" | jq -r '.body // empty')"
+            PR_AUTHOR="$(printf '%s' "$pr_detail" | jq -r '.user.login // empty')"
+            PR_MERGED_BY="$(printf '%s' "$pr_detail" | jq -r '.merged_by.login // empty')"
+            PR_URL="$(printf '%s' "$pr_detail" | jq -r '.html_url // empty')"
+          fi
+
+          # Commit subject (first line) as a fallback summary.
           if [ -n "${COMMIT_MSG:-}" ]; then
             SUBJECT="$(printf '%s' "$COMMIT_MSG" | head -n 1)"
           elif [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
@@ -70,17 +97,49 @@ jobs:
             SUBJECT="(no commit message)"
           fi
 
-          # Build the message as plain text (no Markdown/HTML parse mode) so
-          # commit subjects with special characters never break the send.
-          TEXT="$(printf '%s\n' \
-            "✅ Merged to ${REF_NAME} on ${REPO}" \
-            "" \
-            "Commit: ${SHORT_SHA} — ${SUBJECT}" \
-            "Author: ${ACTOR}" \
-            "${LINK}")"
+          # Short "what it does" summary from the PR body: strip HTML comments,
+          # attribution/footer lines and markdown heading markers, keep the
+          # first few non-empty lines, and cap the length.
+          summarize() {
+            printf '%s\n' "$1" \
+              | sed -E 's/<!--.*-->//g' \
+              | grep -vE '^_Requested by' \
+              | grep -vE '^🤖 Generated' \
+              | grep -vE '^https://claude\.ai/code' \
+              | sed -E 's/^#+[[:space:]]*//' \
+              | grep -vE '^[[:space:]]*$' \
+              | head -n 6 \
+              | cut -c1-600
+          }
 
-          # Post via the Telegram Bot API. Capture the body and HTTP status so a
-          # bad token or chat id produces a clear, actionable error in the log.
+          # --- build the message (plain text, no parse mode) ---
+          if [ -n "${PR_NUMBER}" ]; then
+            SUMMARY="$(summarize "${PR_BODY}")"
+            [ -z "${SUMMARY}" ] && SUMMARY="${PR_TITLE}"
+            TEXT="$(printf '%s\n' \
+              "✅ Merged to ${REF_NAME} on ${REPO}" \
+              "" \
+              "PR #${PR_NUMBER}: ${PR_TITLE}" \
+              "Opened by: ${PR_AUTHOR:-unknown}" \
+              "Merged by: ${PR_MERGED_BY:-${ACTOR}}" \
+              "" \
+              "What it does:" \
+              "${SUMMARY}" \
+              "" \
+              "PR: ${PR_URL}" \
+              "Commit: ${SHORT_SHA}" \
+              "${COMMIT_LINK}")"
+          else
+            # Direct push with no associated PR (or a manual run).
+            TEXT="$(printf '%s\n' \
+              "✅ Pushed to ${REF_NAME} on ${REPO}" \
+              "" \
+              "Commit: ${SHORT_SHA} — ${SUBJECT}" \
+              "Author: ${ACTOR}" \
+              "${COMMIT_LINK}")"
+          fi
+
+          # --- send via the Telegram Bot API ---
           http_code="$(curl --silent --show-error --output /tmp/tg_resp.json \
             --write-out '%{http_code}' \
             "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
