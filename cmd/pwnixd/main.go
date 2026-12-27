@@ -45,6 +45,7 @@ import (
 	"pwnix/internal/oast"
 	"pwnix/internal/ops"
 	"pwnix/internal/partner"
+	"pwnix/internal/partnertools"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/platformtools"
 	"pwnix/internal/playbooks"
@@ -263,6 +264,21 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		return api.Deps{}, fmt.Errorf("rtd: apply OAST policy: %w", err)
 	}
 	partnerNotify := partner.NewPartnerNotificationService(st, time.Now)
+	flagRegistry := anon.NewExemptionRegistry()
+	flagSvc := &partner.FlagService{
+		Store: st, Artifacts: artStore, Exempt: flagRegistry, Now: time.Now,
+		Evidence: &partner.EvidenceVault{Sealer: sealer, Dir: filepath.Join(cfg.DataDir, "partner-evidence"), Now: time.Now},
+	}
+	if err := flagSvc.LoadExemptions(context.Background()); err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: load partner flag exemptions: %w", err)
+	}
+	partnerRedactor, err := vault.BuildRedactor(context.Background(), st, sealer)
+	if err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: build redactor: %w", err)
+	}
+	baseRedactor, _ := partner.BuildBaseRedactor(context.Background(), partner.BaseRedactorDeps{
+		Store: st, Sealer: sealer, VaultRedactor: partnerRedactor, IP: anon.LocalIPRedactor(),
+	})
 	redactor, err := vault.BuildRedactor(context.Background(), st, sealer)
 	if err != nil {
 		return api.Deps{}, fmt.Errorf("rtd: build redactor: %w", err)
@@ -299,7 +315,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	reportSvc, err := report.NewService(report.ServiceDeps{
 		Store: st, Artifacts: artStore, Verify: verifySvc, Redactor: redactor,
 		Approvals: approvalSvc, Now: time.Now, Narrator: nil, MaxTimeout: cfg.ReportTimeout,
-		Sanitizer: st.SanitizeText,
+		Sanitizer: st.SanitizeText, Exempt: &partner.FlagExemption{Registry: flagRegistry, BaseRedactor: baseRedactor},
 	})
 	if err != nil {
 		return api.Deps{}, fmt.Errorf("rtd: report service: %w", err)
@@ -336,6 +352,11 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		return api.Deps{}, fmt.Errorf("rtd: load crypto evidence registry: %w", err)
 	}
 	reportSvc.Evidence = cryptoEvidenceSvc
+	reportSvc.PartnerSource = partner.NewSectionSource(st, artStore, flagSvc, time.Now)
+	devReportSvc := &partner.DevReportService{Store: st, Artifacts: artStore, Exempt: flagRegistry, BaseRedactor: baseRedactor, Now: time.Now}
+	if err := partnertools.RegisterAll(&partnertools.Services{Reports: devReportSvc}); err != nil {
+		return api.Deps{}, fmt.Errorf("rtd: register partner internal tools: %w", err)
+	}
 	cryptoAdapters := buildCryptoAdapters(cfg, st, vaultSvc, time.Now)
 	cryptoImpactSvc := buildCryptoImpactService(st, cryptoEvidenceSvc, approvalSvc, cryptoAdapters, time.Now)
 	cryptoScanner := &cryptoproof.Scanner{

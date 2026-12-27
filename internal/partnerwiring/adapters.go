@@ -151,3 +151,18 @@ func (p *TorManagerProvider) Rotate(ctx context.Context, engagementID string) (d
 }
 
 var _ partner.TorProvider = (*TorManagerProvider)(nil)
+
+// TorEndpointEnsurer adapts TorManagerProvider to toolexec.TorEndpointProvider
+// (EnsureTor(ctx, engagementID) builds the explicit spec then ensures it).
+type TorEndpointEnsurer struct{ Provider *TorManagerProvider }
+
+func (e TorEndpointEnsurer) EnsureTor(ctx context.Context, engagementID string) (sandbox.TorEndpoint, error) {
+	if e.Provider == nil {
+		return sandbox.TorEndpoint{}, tor.ErrTorUnavailable
+	}
+	spec, err := e.Provider.BuildSpec(ctx, engagementID)
+	if err != nil {
+		return sandbox.TorEndpoint{}, err
+	}
+	return e.Provider.EnsureTor(ctx, engagementID, spec)
+}

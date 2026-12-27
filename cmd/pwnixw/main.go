@@ -63,6 +63,8 @@ import (
 	"pwnix/internal/ops"
 	"pwnix/internal/osinttools"
 	"pwnix/internal/partner"
+	"pwnix/internal/partnertools"
+	"pwnix/internal/partnerwiring"
 	"pwnix/internal/phase3tools"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/platformtools"
@@ -345,6 +347,20 @@ func (p *proxySecretStore) get(engagementID string) string {
 	return secret
 }
 
+type engineSessionOpAdapter struct{ eng *engine.Engine }
+
+func (a engineSessionOpAdapter) EnqueueSessionOp(ctx context.Context, op partner.SessionOpPayload) (string, error) {
+	if a.eng == nil {
+		return "", errors.New("rtw: engine is not configured for session ops")
+	}
+	return a.eng.EnqueueSessionOp(ctx, engine.SessionOpPayload{
+		Op: op.Op, SessionID: op.SessionID, ActionID: op.ActionID,
+		ApprovalID: op.ApprovalID, ApprovalHash: op.ApprovalHash,
+		ServiceProfile: op.ServiceProfile, Action: op.Action, InputJSON: op.InputJSON,
+		CredentialRef: op.CredentialRef,
+	})
+}
+
 type partnerOperationStarter struct{ svc *partner.OperationService }
 
 func (p partnerOperationStarter) StartPartnerOperation(ctx context.Context, req engine.PartnerOperationRequest) (engine.PartnerOperationResult, error) {
@@ -594,9 +610,25 @@ func run() error {
 	})
 	tools.Exempt = flagRegistry
 	tools.BaseRedactor = baseRedactor
+	torProvider := &partnerwiring.TorManagerProvider{
+		Store: st, Manager: manager, Settings: m11Settings, Profiles: m11Profiles, Sealer: sealer, Now: time.Now,
+	}
+	tools.Profiles = m11Profiles
+	tools.TorProvider = partnerwiring.TorEndpointEnsurer{Provider: torProvider}
 	partnerOps := &partner.OperationService{
 		Store: st, Partner: m11Partner, Approvals: &approval.Service{Store: st, Now: time.Now},
-		Resolver: m11Dialer, Guards: adminClient, TorSettings: m11Settings, Now: time.Now,
+		Tor: torProvider, Resolver: m11Dialer, Guards: adminClient, TorSettings: m11Settings, Now: time.Now,
+	}
+	devReportSvc := &partner.DevReportService{
+		Store: st, Artifacts: artStore, Exempt: flagRegistry, BaseRedactor: baseRedactor, Now: time.Now,
+	}
+	if err := partnertools.RegisterAll(&partnertools.Services{
+		Source:  &partner.SourceService{Store: st, Session: partnerwiring.NewSourceSessionAdapter(st, st, engineSessionOpAdapter{eng: nil}, artStore, time.Now), Sessions: partnerwiring.NewStoreSessionService(st), Evidence: flagSvc.Evidence, Artifacts: artStore, Now: time.Now},
+		Proof:   &partner.ProofService{Store: st, Partner: m11Partner, Artifacts: artStore, Now: time.Now},
+		Reports: devReportSvc,
+	}); err != nil {
+		logger.Error("register partner internal tools", "error", err)
+		return err
 	}
 	curatorPipeline := buildCuratorPipeline(st, sealer, artStore, intelSvc, intelClient, agentSet, kbSvc)
 	router := &engine.StoreRouter{Store: st, Sealer: sealer}
@@ -706,6 +738,8 @@ func run() error {
 		return err
 	}
 	reportSvc.Evidence = cryptoEvidenceSvc
+	reportSvc.Exempt = &partner.FlagExemption{Registry: flagRegistry, BaseRedactor: baseRedactor}
+	reportSvc.PartnerSource = partner.NewSectionSource(st, artStore, flagSvc, time.Now)
 	pocSvc, err := poc.NewService(poc.ServiceDeps{
 		Store: st, Artifacts: artStore, Verify: v2Wiring.Verify, Redactor: redactor,
 		Approvals: v2Wiring.Approvals,
