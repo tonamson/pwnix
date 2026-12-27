@@ -1,0 +1,144 @@
+# Pwnix UI/UX Overhaul — baseline audit (Task 1)
+
+> Execution baseline: `main` @ `b404ae0` + Task 1 working tree (2026-12-27).
+> Spec: `docs/superpowers/specs/2026-12-19-pwnix-ui-ux-clean-clear-overhaul-design.md`.
+> Plan: `docs/superpowers/plans/2026-12-19-pwnix-ui-ux-overhaul.md`.
+> Status: **baseline draft** (updated after every later task; final audit is Task 13).
+
+## 1. Reconciliation with execution HEAD (Task 1 gate)
+
+- 40 route pages exist under `web/app/[locale]/**/page.tsx`, including
+  late-milestone pages `autonomous-apt`, `crypto`, `impact`, `implants`,
+  `settings/crypto`, `settings/skills`. The plan's `settings/agent-skills`
+  requirement is reconciled to the actual route **`/settings/skills`**
+  (`settings/agent-skills` does not exist at HEAD).
+- Sidebar currently has 4 nav groups (`groupOverview`, `groupOperations`,
+  `groupResources`, `groupSettings`) and 25 hrefs, including duplicate
+  Lab/Cloud entries under Settings; Task 2 replaces this with the 7-group IA.
+- Settings layout currently has 12 ungrouped tabs (including General,
+  Rate limits, Anonymity, CVE research, Tools, Platforms, Cloud, Lab, Skills,
+  Crypto, Notifications, Retention); Task 2 groups them into
+  Connection / Capabilities / Security.
+- Shared status helper (`web/lib/status.mjs`), advanced-disclosure helper
+  (`web/lib/uxAdvanced.mjs`), evidence policy (`web/lib/evidence.mjs`) and
+  error presentation (`web/lib/errors.mjs`) do **not** exist yet; Tasks 2–4
+  create them.
+- Backend artifact access model (`internal/evidence/classify.go`,
+  `POST /api/v1/artifacts/{id}/access`, `purpose` content query) does not
+  exist yet; Task 4 adds it.
+- Local provider for full live LLM acceptance was unavailable in this
+  environment; live UI contract checks below are endpoint-level against the
+  real stack + existing DB, not an LLM run.
+
+## 2. Inventory totals (generated)
+
+Command:
+
+```bash
+docker compose run --rm web node scripts/ui-inventory.mjs \
+  --out .superpowers/sdd/2026-12-19-pwnix-ui-ux-overhaul
+```
+
+Result:
+
+- routes: **40**
+- interactive controls scanned: **1548**
+- unknown controls: **0**
+- nav hrefs: **25**; settings tabs: **12**
+- top-level message namespaces: **52**; unaudited: **0**; missing in `vi`: **0**
+- verdicts:
+  - `BACKED=1398`
+  - `BACKED-READONLY=110`
+  - `MISSING-STATE=40` (disabled controls lacking title/aria-describedby reason)
+  - `MISLEADING=0`, `FAKE=0`, `DEAD-END=0`, `DUPLICATE=0`,
+    `EVIDENCE-MASKED=0`, `PLANNED-NOT-LANDED=0`, `UNVERIFIED=0`
+- Unit gate: `docker compose run --rm web node --test tests/ui-inventory.test.mjs`
+  → 3 pass / 0 fail (route coverage, negative assertions, determinism).
+- Generated ledger: `.superpowers/sdd/2026-12-19-pwnix-ui-ux-overhaul/inventory.{json,md}`
+  (untracked; reproducible from the script).
+
+## 3. Per-page baseline table (summary)
+
+Full per-route control/API/namespace rows are in the generated
+`inventory.md`/`inventory.json`. High-level route groups audited:
+
+| Area | Routes | Baseline notes |
+|---|---|---|
+| Overview | `/` | 14 controls, dashboard namespace; Task 5 verifies action-queue rewrite |
+| Campaigns / Runs | `/campaigns`, `/campaigns/new`, `/runs`, `/playbooks`, `/sessions`, `/cloud`, `/autonomous-apt`, `/implants` | list/detail/query-param flows; Task 2 nav IA + Task 6/9 UX |
+| Engagements / Scope | `/engagements`, `/policy`, `/topology`, `/vault`, `/impact` | Task 5 auth-first list/detail and evidence separation |
+| Evidence & Approvals | `/approvals`, `/findings`, `/reports`, `/crypto` | Task 4 evidence access model + Task 6 proof/report flows |
+| Knowledge | `/cve-library`, `/curator`, `/research`, `/attack-coverage`, `/partner` | CVE simple UX pilot already landed; Task 8/9 preserve |
+| Settings | `/settings`, `/settings/{general,rate-limits,tools,cloud,lab,cve-research,anonymity,platforms,retention,notifications,skills,crypto}` | 12 ungrouped tabs; Task 2/7 grouping + Advanced disclosures |
+| Operations | `/stats`, `/logs`, `/providers`, `/system` | Task 8 decision-focused stats/logs/providers |
+
+## 4. Baseline screenshots (EN/VI × dark/light × 1440/390)
+
+Command (Pin playwright browser image, static export server pattern):
+
+```bash
+docker compose --profile e2e run --rm --no-deps \
+  -v "$PWD/.superpowers/sdd/2026-12-19-pwnix-ui-ux-overhaul:/evidence" \
+  -v "$PWD/web/tests/browser/ui-baseline.spec.mjs:/src/web/tests/browser/ui-baseline.spec.mjs:ro" \
+  -v "$PWD/web/scripts/ui-inventory.mjs:/src/web/scripts/ui-inventory.mjs:ro" \
+  -e PWNIX_UI_SCREENSHOT_DIR=/evidence/screens-before \
+  web-e2e npx playwright test tests/browser/ui-baseline.spec.mjs --reporter=list
+```
+
+- Result: **1 passed (3.5m)**; **320 screenshots**, **0 skipped** (40 routes ×
+  2 locales × 2 themes × 2 viewports). Evidence untracked at
+  `.superpowers/sdd/2026-12-19-pwnix-ui-ux-overhaul/screens-before/` with
+  `baseline-manifest.json` (route/locale/theme/viewport/bytes per shot).
+- The `web` node image lacks a Playwright browser binary; the pinned
+  `web-e2e` image was used as the browser runner. Recorded for Task 12.
+
+## 5. Live contract checks (real stack, existing data)
+
+Started `dind` + `rtd` with the acceptance override
+(`-f compose.yaml -f docker/owasp-acceptance.compose.yaml up -d --wait dind rtd`)
+and queried the authenticated API using the 0600 token (token not printed):
+
+| Endpoint | Status | Shape keys |
+|---|---|---|
+| `/api/v1/health` | 200 | `status` |
+| `/api/v1/readyz` | 200 | `status` |
+| `/api/v1/version` | 200 | `version,commit,date` |
+| `/api/v1/settings/rate-limits` | 200 | defaults object |
+| `/api/v1/settings/retention` | 200 | retention settings object |
+| `/api/v1/settings/anonymity` | 200 | anonymity settings object |
+| `/api/v1/settings/notifications` | 200 | `data` |
+| `/api/v1/settings/cve-research` | 200 | settings object |
+| `/api/v1/settings/cloud` | 200 | settings object |
+| `/api/v1/settings/lab` | 200 | descriptors/runner availability |
+| `/api/v1/settings/capabilities` | 200 | `data` |
+| `/api/v1/settings/tool-profiles` | 200 | `data` |
+| `/api/v1/settings/crypto` | 200 | crypto caps/defaults |
+| `/api/v1/settings/rea` | 200 | capabilities/pins |
+| `/api/v1/tools` | 200 | `data` |
+| `/api/v1/reports` | 200 | `data,total,limit,offset` |
+| `/api/v1/attack-coverage/techniques` | 200 | `data` |
+| `/api/v1/attack-coverage/reports?run_id=missing` | 200 | `data` |
+
+Stack containers were stopped/removed after the check; lab containers were not
+started.
+
+## 6. Baseline candidate issues for Tasks 2–10
+
+- 40 disabled controls have no explicit reason (`MISSING-STATE`) — audit in
+  page batches; replace with truthful state or documented reason.
+- Navigation has 4 groups and duplicate Lab/Cloud entries; settings tabs are
+  ungrouped (Task 2).
+- No shared status/error/advanced/evidence helpers (Tasks 2–4).
+- ATEC evidence access endpoint/classification absent (Task 4).
+- Full visual system still uses legacy tokens/primitives (Task 3, Phase B gate
+  after Phase A).
+- Mock/dead-end controls and raw JSON/technical params default visibility will
+  be re-audited in Tasks 5–10 and recorded here.
+
+## 7. Commands / test evidence
+
+- Inventory test: `docker compose run --rm web node --test tests/ui-inventory.test.mjs`
+  → 3 pass.
+- Web unit + build: run in Task 1 verification log (see final gate command).
+- Baseline browser: `web-e2e` spec above → 1 passed, 320 shots, 0 skipped.
+- Live contract: 18 endpoints -> all HTTP 200 with bounded JSON shapes.
