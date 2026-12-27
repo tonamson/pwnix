@@ -274,5 +274,5 @@ Frontend:
   no-overflow; screenshots untracked under
   `.superpowers/sdd/2026-12-19-pwnix-ui-ux-overhaul/screens-task5/`.
 - Existing `e2e/campaign-concierge.spec.ts` re-run: **2 passed (2.1s)**;
-  full web unit suite 429 tests (426 pass / 0 fail / 3 skipped) and static
+  full web unit suite 429 tests (429 pass / 0 fail / 0 skipped) and static
   build RC=0.
