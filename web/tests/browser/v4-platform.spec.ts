@@ -24,6 +24,8 @@ const MESSAGES_DIR = existsSync(resolve(process.cwd(), 'messages', 'en.json'))
 const EN = JSON.parse(readFileSync(join(MESSAGES_DIR, 'en.json'), 'utf8')) as {
   Platforms: Record<string, string>;
   PlatformEvidence: Record<string, string>;
+  PlatformREA: Record<string, string>;
+  PlatformLabs: Record<string, string>;
 };
 
 const MIME: Record<string, string> = {

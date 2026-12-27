@@ -105,6 +105,48 @@ function WorkerMessageRow({
   );
 }
 
+const FIELD_LABEL_KEYS: Record<string, string> = {
+  goal: 'workersFieldGoal',
+  instructions: 'workersFieldInstructions',
+  success_criteria: 'workersFieldSuccessCriteria',
+  tool_intent: 'workersFieldToolIntent',
+  expected_output: 'workersFieldExpectedOutput',
+  status: 'workersFieldStatus',
+  summary: 'workersFieldSummary',
+  rationale: 'workersFieldRationale',
+  observations: 'workersFieldObservations',
+  findings: 'workersFieldFindings',
+  proposed_next: 'workersFieldProposedNext',
+  chains: 'workersFieldChains',
+  coverage: 'workersFieldCoverage',
+  report: 'workersFieldReport',
+  cleanup: 'workersFieldCleanup',
+  evidence: 'workersFieldEvidence',
+  hypotheses: 'workersFieldHypotheses',
+  plan: 'workersFieldPlan',
+};
+
+const ROLE_LABEL_KEYS: Record<string, string> = {
+  supervisor: 'roleSupervisor',
+  planner: 'rolePlanner',
+  recon: 'roleRecon',
+  analyst: 'roleAnalyst',
+  exploit: 'roleExploit',
+  verifier: 'roleVerifier',
+  reporter: 'roleReporter',
+  curator: 'roleCurator',
+};
+
+function fieldLabel(key: string, t: (key: string) => string): string {
+  const mapped = FIELD_LABEL_KEYS[key];
+  return mapped ? t(mapped) : key;
+}
+
+function roleText(role: string, t: (key: string) => string): string {
+  const mapped = ROLE_LABEL_KEYS[role];
+  return mapped ? t(mapped) : humanizeEnum(role);
+}
+
 function displayValue(value: unknown): string {
   if (value === null || value === undefined) return '';
   if (typeof value === 'string') return value;
@@ -121,11 +163,13 @@ function StructuredBlock({
   value,
   emptyLabel,
   testId,
+  t,
 }: {
   title: string;
   value: unknown;
   emptyLabel: string;
   testId: string;
+  t: (key: string) => string;
 }) {
   const isEmpty =
     value === null ||
@@ -144,7 +188,12 @@ function StructuredBlock({
         <dl className="mt-2 space-y-2">
           {Object.entries(value as Record<string, unknown>).map(([key, item]) => (
             <div key={key} className="min-w-0 space-y-0.5">
-              <dt className="break-all font-mono text-[11px] font-medium text-muted">{key}</dt>
+              <dt
+                className="break-all font-mono text-[11px] font-medium text-muted"
+                title={key}
+              >
+                {fieldLabel(key, t)}
+              </dt>
               <dd className="break-words text-xs text-text">
                 {Array.isArray(item) && item.every((entry) => typeof entry === 'string') ? (
                   <ul className="list-disc space-y-0.5 pl-4">
@@ -210,9 +259,11 @@ function WorkerCard({
     >
       <div className="flex flex-wrap items-center gap-2">
         <Badge tone={statusTone(worker.status)}>{statusText}</Badge>
-        <Badge tone="neutral">{worker.agent_role ? humanizeEnum(worker.agent_role) : worker.node_type}</Badge>
+        <Badge tone="neutral">
+          {worker.agent_role ? roleText(worker.agent_role, t) : worker.node_type}
+        </Badge>
         <strong className="min-w-0 break-words text-sm font-semibold text-text">
-          {worker.title || humanizeEnum(worker.agent_role || worker.node_type)}
+          {worker.title || roleText(worker.agent_role || worker.node_type, t)}
         </strong>
         <span className="ml-auto text-[11px] text-muted">
           {t('workersAttempts')}: {worker.attempts} · {t('workersUpdated')}: {dateText(worker.updated_at)}
@@ -232,12 +283,14 @@ function WorkerCard({
           value={worker.input}
           emptyLabel={t('workersNoInput')}
           testId={`run-worker-input-${worker.node_id}`}
+          t={t}
         />
         <StructuredBlock
           title={t('workersOutput')}
           value={worker.output}
           emptyLabel={t('workersNoOutput')}
           testId={`run-worker-output-${worker.node_id}`}
+          t={t}
         />
       </div>
       <div className="space-y-2">

@@ -60,7 +60,7 @@ test.describe('Live worker visibility', () => {
     const inputBlocks = await page.locator('[data-testid^="run-worker-input-"]').allInnerTexts();
     const outputBlocks = await page.locator('[data-testid^="run-worker-output-"]').allInnerTexts();
     expect(inputBlocks.join('\n').length).toBeGreaterThan(20);
-    expect(inputBlocks.some((t) => t.includes('instructions') || t.includes('goal'))).toBe(true);
+    expect(inputBlocks.some((t) => /instructions|goal/i.test(t))).toBe(true);
     expect(outputBlocks.length).toBeGreaterThan(0);
 
     const firstSnapshot = await panel.innerText();
