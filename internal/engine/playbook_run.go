@@ -11,7 +11,6 @@ import (
 
 	"pwnix/internal/agents"
 	"pwnix/internal/domain"
-	"pwnix/internal/guardbypass"
 	"pwnix/internal/playbooks"
 	"pwnix/internal/policy"
 )
@@ -208,9 +207,6 @@ func (e *Engine) StartPlaybookRun(ctx context.Context, engagementID, playbookNam
 }
 
 func (e *Engine) checkPlaybookEnvironment(eng *domain.Engagement, playbookEnv string) error {
-	if guardbypass.Enabled() {
-		return nil
-	}
 	if eng == nil {
 		return errors.New("engine: engagement is nil")
 	}
