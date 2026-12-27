@@ -527,7 +527,9 @@ func cloneCategory(c Category) Category {
 	out := c
 	out.Labs = append([]LabEntry(nil), c.Labs...)
 	out.ExistingTools = append([]ToolRef(nil), c.ExistingTools...)
-	out.PlannedTools = append([]ToolRef(nil), c.PlannedTools...)
+	if c.PlannedTools != nil {
+		out.PlannedTools = append([]ToolRef{}, c.PlannedTools...)
+	}
 	out.WorkflowSteps = append([]string(nil), c.WorkflowSteps...)
 	out.ExpectedEvidence = append([]string(nil), c.ExpectedEvidence...)
 	out.AttckTechniques = append([]string(nil), c.AttckTechniques...)

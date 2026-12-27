@@ -91,7 +91,7 @@ func TestCategoryQueries(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("category A03 exit=%d stderr=%s", code, errOut)
 	}
-	for _, needle := range []string{"A03:2021 - Injection", "sqlmap (planned)", "payload_lookup (existing)", "Workflow steps", "Expected evidence", "Training capture: mode=full"} {
+	for _, needle := range []string{"A03:2021 - Injection", "sqlmap (existing)", "payload_lookup (existing)", "Workflow steps", "Expected evidence", "Training capture: mode=full"} {
 		if !strings.Contains(out, needle) {
 			t.Errorf("category output missing %q", needle)
 		}

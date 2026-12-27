@@ -211,10 +211,14 @@ func TestValidateMapRejectsBadMaps(t *testing.T) {
 		{"nil planned tools", func(m *Map) { m.Top10[0].PlannedTools = nil }},
 		{"wrong existing status", func(m *Map) { m.Top10[0].ExistingTools[0].Status = StatusPlanned }},
 		{"bad tool status", func(m *Map) { m.Top10[0].ExistingTools[0].Status = "maybe" }},
-		{"planned tool without plan source", func(m *Map) { m.Top10[0].PlannedTools[0].Source = "internal/x.go" }},
+		{"planned tool without plan source", func(m *Map) {
+			m.Top10[0].PlannedTools = []ToolRef{{Name: "future_tool", Status: StatusPlanned, Source: "internal/x.go", Note: "future tool"}}
+		}},
 		{"existing tool without internal source", func(m *Map) { m.Top10[0].ExistingTools[0].Source = "docs/superpowers/plans/x.md" }},
 		{"missing tool note", func(m *Map) { m.Top10[0].ExistingTools[0].Note = "" }},
-		{"duplicate tool name", func(m *Map) { m.Top10[0].PlannedTools[0].Name = m.Top10[0].ExistingTools[0].Name }},
+		{"duplicate tool name", func(m *Map) {
+			m.Top10[0].PlannedTools = []ToolRef{{Name: m.Top10[0].ExistingTools[0].Name, Status: StatusPlanned, Source: "docs/superpowers/plans/2026-12-18-pwnix-m8-recon-readiness.md", Note: "duplicate tool"}}
+		}},
 		{"no workflow steps", func(m *Map) { m.Top10[0].WorkflowSteps = nil }},
 		{"empty workflow step", func(m *Map) { m.Top10[0].WorkflowSteps[0] = " " }},
 		{"no expected evidence", func(m *Map) { m.Top10[0].ExpectedEvidence = nil }},
@@ -325,7 +329,7 @@ func TestToolSourcesExistInRepo(t *testing.T) {
 		t.Fatalf("tool sources missing relative to repo root %s:\n%s", root, strings.Join(missing, "\n"))
 	}
 	mutated := Get()
-	mutated.Top10[0].PlannedTools[0].Source = "docs/superpowers/plans/2099-01-01-nonexistent-plan.md"
+	mutated.Top10[0].PlannedTools = []ToolRef{{Name: "future_tool", Status: StatusPlanned, Source: "docs/superpowers/plans/2099-01-01-nonexistent-plan.md", Note: "future tool"}}
 	if missing := missingToolSources(root, mutated.Top10); len(missing) == 0 {
 		t.Error("source existence check accepted a well-formed nonexistent plan path")
 	}
