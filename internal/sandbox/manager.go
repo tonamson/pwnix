@@ -86,8 +86,10 @@ ENTRYPOINT ["/usr/local/bin/pwnixguard"]
 const sandboxDockerfile = `FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 RUN apk add --no-cache ca-certificates=20261020-r0 curl=8.14.1-r4 openssl=3.5.10-r0 python3=3.12.16-r0 bash=5.2.37-r0 && adduser -D -u 65532 rt && mkdir -p /work /work/out && chown 65532:65532 /work /work/out
 COPY pwnix-fetch /usr/local/bin/pwnix-fetch
+COPY pwnix-fetch /usr/local/bin/rt-fetch
 COPY pwnix-argv-runner /usr/local/bin/pwnix-argv-runner
 RUN chmod 0755 /usr/local/bin/pwnix-fetch /usr/local/bin/pwnix-argv-runner
+RUN chmod 0755 /usr/local/bin/rt-fetch
 WORKDIR /work
 USER 65532:65532
 `
@@ -1649,17 +1651,22 @@ func (m *Manager) RunTool(ctx context.Context, spec ToolRunSpec) (ToolRunResult,
 	}
 
 	for _, upload := range uploads {
-		archiveData, err := BuildSingleFileTar(path.Base(upload.path), upload.data, upload.mode, upload.uid, upload.gid)
+		dir := workMountTarget
+		name := path.Base(upload.path)
+		if strings.HasPrefix(upload.path, workMountTarget+"/") {
+			// Upload relative to the existing /work volume root so Docker's
+			// tar extraction creates missing intermediate directories such as
+			// /work/input and /work/creds before the file is written. The
+			// previous per-parent-dir PUT returned 404 when the parent did not
+			// already exist in the image.
+			name = strings.TrimPrefix(upload.path, workMountTarget+"/")
+		} else {
+			dir = path.Dir(upload.path)
+		}
+		archiveData, err := BuildSingleFileTar(name, upload.data, upload.mode, upload.uid, upload.gid)
 		if err != nil {
 			return fail(fmt.Errorf("build archive for %q: %w", upload.path, err))
 		}
-		dir := path.Dir(upload.path)
-		// Docker's PUT /containers/{id}/archive extracts into dir and is relied
-		// on to create missing parents (/work/data, /work/creds, nested
-		// /work/input/...). Fake-dind tests cannot prove that engine behavior:
-		// guarded Task 8/11 real-dind tests must verify staging creates these
-		// directories. Any upload failure here fails closed via fail(), which
-		// removes the container and its anonymous /work volume.
 		if err := engine.ContainerPutArchive(ctx, id, dir, archiveData); err != nil {
 			return fail(fmt.Errorf("upload file %q: %w", upload.path, err))
 		}

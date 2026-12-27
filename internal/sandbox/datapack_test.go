@@ -281,15 +281,17 @@ func TestDataPackReadOnlyFileStagingCarries0444UIDGID65532(t *testing.T) {
 	view := fe.containerView(res.ContainerID)
 	var staged *packedTarHeader
 	for _, call := range view.ArchiveCalls {
-		if call.Path != "/work/data" {
+		if call.Path != "/work" {
 			continue
 		}
 		entries := readPackedTarEntries(t, call.Tar)
 		require.Len(t, entries, 1)
-		staged = &entries[0]
+		if entries[0].Name == "data/users-small" {
+			staged = &entries[0]
+		}
 	}
 	require.NotNil(t, staged, "staged read-only data archive missing")
-	require.Equal(t, "users-small", staged.Name)
+	require.Equal(t, "data/users-small", staged.Name)
 	require.Equal(t, int64(ReadOnlyFileMode), staged.Mode)
 	require.Equal(t, SandboxFileUID, staged.Uid)
 	require.Equal(t, SandboxFileGID, staged.Gid)

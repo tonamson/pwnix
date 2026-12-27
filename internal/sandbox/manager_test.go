@@ -1115,8 +1115,10 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 		"mkdir -p /work /work/out",
 		"chown 65532:65532 /work /work/out",
 		"COPY pwnix-fetch /usr/local/bin/pwnix-fetch",
+		"COPY pwnix-fetch /usr/local/bin/rt-fetch",
 		"COPY pwnix-argv-runner /usr/local/bin/pwnix-argv-runner",
 		"chmod 0755 /usr/local/bin/pwnix-fetch /usr/local/bin/pwnix-argv-runner",
+		"chmod 0755 /usr/local/bin/rt-fetch",
 		"WORKDIR /work",
 		"USER 65532:65532",
 	} {

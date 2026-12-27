@@ -180,6 +180,34 @@ func TestChainMapToolMatchesMapAndCatalog(t *testing.T) {
 	}
 }
 
+func TestWaitRunTerminalFailsFastOnPausedWithoutApprovals(t *testing.T) {
+	t.Setenv("PWNIX_OWASP_APPROVE_LAB_ACTIONS", "1")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer rtaccept-test-token-sentinel" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/runs/run-paused":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "run-paused", "engagement_id": "eng-1", "status": "paused"})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/approvals":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	r := &Runner{Client: newTestClient(t, srv.URL), PollInterval: time.Millisecond, PollTimeout: 2 * time.Second}
+	status, err := r.waitRunTerminal(context.Background(), "run-paused")
+	if err == nil || status != "paused" {
+		t.Fatalf("want paused error, got status=%s err=%v", status, err)
+	}
+	if !strings.Contains(err.Error(), "paused without pending lab approvals") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
+
 func TestWaitRunTerminalApprovesPendingLabActions(t *testing.T) {
 	t.Setenv("PWNIX_OWASP_APPROVE_LAB_ACTIONS", "1")
 	approved := 0

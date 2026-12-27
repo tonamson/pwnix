@@ -431,6 +431,7 @@ func (r *Runner) waitRunTerminal(ctx context.Context, runID string) (string, err
 		return "", fmt.Errorf("rtaccept: run_id is required")
 	}
 	deadline := time.Now().Add(r.pollTimeout())
+	pausedWithoutApproval := 0
 	for {
 		var run struct {
 			Status       string `json:"status"`
@@ -440,6 +441,9 @@ func (r *Runner) waitRunTerminal(ctx context.Context, runID string) (string, err
 			return "", fmt.Errorf("rtaccept: get run failed: %s", r.Client.sanitizeError(err.Error()))
 		}
 		status := strings.ToLower(strings.TrimSpace(run.Status))
+		if status != "paused" {
+			pausedWithoutApproval = 0
+		}
 		switch status {
 		case "completed", "failed", "stopped":
 			return status, nil
@@ -450,11 +454,16 @@ func (r *Runner) waitRunTerminal(ctx context.Context, runID string) (string, err
 					return status, aerr
 				}
 				if approved > 0 {
+					pausedWithoutApproval = 0
 					if err := sleepCtx(ctx, r.pollInterval()); err != nil {
 						return "", err
 					}
 					continue
 				}
+			}
+			pausedWithoutApproval++
+			if pausedWithoutApproval >= 3 {
+				return status, fmt.Errorf("rtaccept: run %s paused without pending lab approvals (budget or non-approval pause)", runID)
 			}
 		}
 		if time.Now().After(deadline) {

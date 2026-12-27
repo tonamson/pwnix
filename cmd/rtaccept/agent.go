@@ -176,7 +176,7 @@ func (r *Runner) RunEngagement(ctx context.Context, app, category string) (Engag
 	// target the in-scope lab IPs instead of failing topology verification.
 	var segResp map[string]any
 	if err := r.Client.Do(ctx, http.MethodPost, "/api/v1/engagements/"+url.PathEscape(engID)+"/segments", map[string]any{
-		"name": "OWASP lab local validation", "zone": "lab", "cidr": labSegmentCIDR(hosts), "profile": "l3",
+		"name": "owasp-lab-local-validation", "zone": "lab", "cidr": labSegmentCIDR(hosts), "profile": "l3",
 	}, &segResp); err != nil {
 		return ev, fmt.Errorf("rtaccept: add lab topology segment failed: %s", r.Client.sanitizeError(err.Error()))
 	}
@@ -199,7 +199,7 @@ func (r *Runner) RunEngagement(ctx context.Context, app, category string) (Engag
 		"approval_mode": "risk_based", "passive_sources_enabled": []string{},
 		"allowed_packs_tools": []string{"web-mvp", "recon-ext", "web-phase2", "research"},
 		"max_rate_per_min":    60, "auto_web_research": true, "cve_watch_enabled": false,
-		"default_budget_tokens": 250000, "l3_gateway_enabled": true,
+		"default_budget_tokens": 2000000, "l3_gateway_enabled": true,
 		"cloud_enabled": false, "phase3_enabled": false, "lab_profiles": []string{},
 	}
 	if err := r.Client.Do(ctx, http.MethodPut, "/api/v1/engagements/"+url.PathEscape(engID)+"/policy", policyBody, nil); err != nil {
@@ -222,6 +222,7 @@ func (r *Runner) RunEngagement(ctx context.Context, app, category string) (Engag
 	if len(appURLs) > 0 {
 		goal += " using only the in-scope lab URLs " + strings.Join(appURLs, ", ")
 	}
+	goal += " (engagement_id=" + engID + ")"
 	if ev.Category != "" {
 		goal += " category " + ev.Category
 	}
