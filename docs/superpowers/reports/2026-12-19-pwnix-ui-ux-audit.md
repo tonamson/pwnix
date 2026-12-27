@@ -356,3 +356,52 @@ Frontend:
 - **CVE harness fold**: deleted `components/cveHarness.module.css`; added `lib/cveHarness.ts` class map and migrated the four CVE components to global harness classes; updated legacy CVE a11y/simple tests to the folded module and new token palette.
 - **Tests**: new `contrast.test.mjs` (AA/3:1 token pairs dark+light, no gradients/soft shadows/old radius) and `ui-primitives.test.mjs` (error mapping, primitive contracts, source guard no old rounded/shadow/harness overrides). Full web unit suite **474 tests, 471 pass, 0 fail, 3 skipped**; named primitive/contrast run **93 pass**. Static build **RC=0**. Browser `tests/browser/ui-primitives.spec.mjs` via `web-e2e`: **3 passed (5.7s)** — dark/light computed tokens, square borders, mono uppercase headings, no shadows; modal focus trap + Escape return + form error linkage; table caption, reduced-motion CRT off, all 40 routes inherit dark harness and contain no old rounded/shadow classes, plus representative smoke screenshots EN/VI 1440/390. Regression browser set (`ui-settings`, `ui-knowledge`, `ui-regressions`, `ui-a11y`, notifications): **21 passed, 1 skipped (axe truthful skip)**.
 - Screenshots untracked under `.superpowers/sdd/2026-12-19-pwnix-ui-ux-overhaul/screens-task3/`; generated build outputs restored/removed.
+
+## 18. Task 12 progress (final EN/VI acceptance matrix, flows, curated screenshots)
+
+- **Final browser suite** (`web/tests/browser/ui-overhaul.spec.mjs`): added EN/VI dark/light 1440×900 + 390×844 screenshot matrix for 6 representative route groups (dashboard, approvals, vault, reports, settings-general, cve-library) with no console errors and no horizontal overflow; flow checks: dashboard action queue → canonical `/approvals?engagement_id=…` surface, running run Stop → confirmation dialog with cancel issuing no stop POST, settings save persists server value and Reset rolls back unsaved edits, Vault credentials stay write-only (`input[type=password]`, masked `****`) with target proof explicit and operator secret absent from DOM/localStorage.
+- **Evidence matrix** (`tests/browser/evidence-access.spec.mjs`): re-run alongside the final suite; 1 passed (3.3s) — list masks target flag/operator/lab seed; target reveal/copy/download audited; operator and lab seed never revealed; sentinel absent from DOM/localStorage; EN/VI 1440/390 screenshots captured.
+- **Fixed missing copy found by the matrix**: added `Evidence.evidenceTarget` EN/VI (authorized proof badge used by `EvidenceValue`; previously missing-key console errors). Full web unit suite after fix: **474 tests, 474 pass, 0 fail, 0 skipped**; static build **RC=0**.
+- **Final suite result**: `ui-overhaul.spec.mjs` + `evidence-access.spec.mjs` via `web-e2e` → **6 passed (16.3s)**. Screenshot matrix is mock-fixture UI evidence (not live-provider evidence) and is labelled as such; live OWASP acceptance remains separately truthfully blocked.
+- **Curated before/after assets**: `docs/superpowers/reports/assets/2026-12-19-ui-overhaul/` holds **18 before/after pairs (36 PNGs, 2,465,255 bytes)** selected from Task 1 baseline (`screens-before`) and Task 12 after (`screens-after`): 12 dark 1440 pairs across EN/VI for all six route groups, 4 light 1440 pairs, and 2 dark 390 pairs. Full file manifest/SHA-256: `manifest.json`.
+
+| File | Bytes | SHA-256 |
+|---|---:|---|
+| `root-en-1440-dark-before.png` | 59690 | `95c5db58779679ce8b0699a448f314831843cdbdbea3eaad774d9bca86e4f8c3` |
+| `root-en-1440-dark-after.png` | 61407 | `b3aa4743a7f679d3f9ba672b6e6d4af8ed63ec194c6cb372ef6172c8535080da` |
+| `root-vi-1440-dark-before.png` | 64738 | `dbdeda54705d29738eb4a801556e52f3b528019fad90447f17a97c01be197a75` |
+| `root-vi-1440-dark-after.png` | 69731 | `5deee81884d69459505a7b03f877267343cfb06dbb0185e4f6677d29336626cd` |
+| `approvals-en-1440-dark-before.png` | 54008 | `7f42fd749244be3461c3570ed6fde0fbf80d6a4bebda2eb6871be463775f8d65` |
+| `approvals-en-1440-dark-after.png` | 49142 | `52210302800790f45f55c40041fd4876a700090be6a9e7606ff38c2cf3d804bd` |
+| `approvals-vi-1440-dark-before.png` | 58393 | `b443a863cfba3b00cc4f6174a767e8bc8afe0d6aea91f4b68bdf6f58a5bd8db0` |
+| `approvals-vi-1440-dark-after.png` | 53488 | `e0871c239d0dcb3bb2d2f04152b0fb64ce518dcac9d4cd2999e4333bd7fd553a` |
+| `vault-en-1440-dark-before.png` | 50033 | `e727a98771489d7226222ee1b9f67a6a14a03f4aed4bf9c4c4e8e89fc4166af9` |
+| `vault-en-1440-dark-after.png` | 73218 | `4bdd0e37b36ba8628ceddb2e3ff5ecdce632c679656cf8a8e1095b958850fdb6` |
+| `vault-vi-1440-dark-before.png` | 55714 | `6756f56c17d6e684ba8c0e0586091e37ae55efe57c753a718c5e4e3f3fc50319` |
+| `vault-vi-1440-dark-after.png` | 88516 | `a55f91b015858c5b257d935c7b65877b941ca989cd165d971a5c6d86acba7682` |
+| `reports-en-1440-dark-before.png` | 47507 | `90d6a5665b52dcb6aad41564aafa283bc8a05f378cc448e8d641f30364155199` |
+| `reports-en-1440-dark-after.png` | 92332 | `2f87e7666cbb77d42e666e1252175ba2eafd3787c702fefaed1b05e4ad7ecbdf` |
+| `reports-vi-1440-dark-before.png` | 49784 | `76caa54d6e54362ff80ec2190ed33b22a5c543e7a958248b310504159f8ed7fc` |
+| `reports-vi-1440-dark-after.png` | 102526 | `7ea02a56d1301a50fa7b43c15bd699cb7bab3e0a7f4a113d5475ad0e9d46cef1` |
+| `settings-general-en-1440-dark-before.png` | 77885 | `c9fa58d29db814234c5dce353c8ce9ed6381e41d62d0fceb829feaaea9eb3e7c` |
+| `settings-general-en-1440-dark-after.png` | 93634 | `ae8b3d2c7bcef1694d000efe17402487b06ef5decc3528940dddb144831b604c` |
+| `settings-general-vi-1440-dark-before.png` | 90520 | `353264f414253c0a499ef2ef096581b2d12d2e296f6143a1b6765979ebdf03ef` |
+| `settings-general-vi-1440-dark-after.png` | 110462 | `2c568b7e27a3c49a44112c0f305cc11c192f15fb6ab1b87015fc88c380f1d6a2` |
+| `cve-library-en-1440-dark-before.png` | 86718 | `37123f14eff9e0bf9048d407b4a224bee3eb67a7af28e907358c2b2d98772296` |
+| `cve-library-en-1440-dark-after.png` | 88760 | `eb6a5d61f78e835fb2ca366ddc214a44a547c22c65a6226e783a241632649bc9` |
+| `cve-library-vi-1440-dark-before.png` | 92314 | `5d522381416519473f8e786d5193f130871b7d46ff740268fa1827b97ff2592a` |
+| `cve-library-vi-1440-dark-after.png` | 93880 | `6bf4efd6fd3053be649d8b1f686a2ae80c073451ede431b951439975c286ad29` |
+| `root-en-1440-light-before.png` | 59495 | `9dd60b311d3f86339effe7424b915071c87d6c47681c247c5e5c0a0b61dbc678` |
+| `root-en-1440-light-after.png` | 54389 | `09a643c8a572ff08d7e0fce6415e6f9ccd8afef2fe8857c169efb4e92494a3a4` |
+| `vault-en-1440-light-before.png` | 50515 | `0d421b4a0db33d7316de5eb108496ca85622bbb73663f68a4759dbdf93ec2f99` |
+| `vault-en-1440-light-after.png` | 65326 | `69c4289da15b43944b60daca3b0f5105269a09df9897391e0f5e2dd650804da2` |
+| `settings-general-en-1440-light-before.png` | 78609 | `e825050ab684d4e5ce559e76d8d0197033fd58dc595a1968a33357bd562423b4` |
+| `settings-general-en-1440-light-after.png` | 80971 | `0bb65bc40c24d2b56fe8825e73336d247f50a14c3998b149de356876c1ea75e0` |
+| `cve-library-en-1440-light-before.png` | 86847 | `530469b5a9b7739bad403b3b892ac7d42ffe633df6125d13f2451c199174b721` |
+| `cve-library-en-1440-light-after.png` | 77444 | `bd96b97cc0fa80d580bdf48ffa8b6e93107b9f8261db7ee22cced41254800f96` |
+| `root-en-390-dark-before.png` | 36338 | `42caf491209f2ea742152b60de9f27b7fc5baed81ca6ef0f1bc986707b48948b` |
+| `root-en-390-dark-after.png` | 40155 | `b758f4738445a85a0aed9c4b00b20032616ccf12e3b269f2a5a88dda2e56457b` |
+| `vault-en-390-dark-before.png` | 29713 | `649507821343e120ae2e5f7e437dc79848ad9ad99d3ee4d466ff9b8dadfea813` |
+| `vault-en-390-dark-after.png` | 41053 | `d1a27b714b20157a477c17d204bdace855e45c876a9a9700648b762c287820b5` |
+
+Truthful skips: no live stack/provider run is claimed for these browser screenshots; axe remains truthfully skipped (not installed offline, Task 11); OWASP Phase 2 full live acceptance remains not green pending operator-provided live provider/sentinel/category proof.

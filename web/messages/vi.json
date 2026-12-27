@@ -6197,6 +6197,7 @@
     "operatorSecret": "bí mật người vận hành",
     "targetEvidence": "bằng chứng mục tiêu",
     "labSeed": "lab seed",
-    "unknownClass": "không xác định"
+    "unknownClass": "không xác định",
+    "evidenceTarget": "Bằng chứng được ủy quyền"
   }
 }

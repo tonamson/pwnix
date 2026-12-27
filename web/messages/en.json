@@ -6197,6 +6197,7 @@
     "operatorSecret": "operator",
     "targetEvidence": "target evidence",
     "labSeed": "lab seed",
-    "unknownClass": "unknown"
+    "unknownClass": "unknown",
+    "evidenceTarget": "Authorized proof"
   }
 }

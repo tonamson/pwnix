@@ -1,0 +1,222 @@
+{
+  "generated_at": "2026-12-27",
+  "pairs": 18,
+  "files": [
+    {
+      "file": "root-en-1440-dark-before.png",
+      "bytes": 59690,
+      "sha256": "95c5db58779679ce8b0699a448f314831843cdbdbea3eaad774d9bca86e4f8c3",
+      "source": "en-dark-1440-root.png"
+    },
+    {
+      "file": "root-en-1440-dark-after.png",
+      "bytes": 61407,
+      "sha256": "b3aa4743a7f679d3f9ba672b6e6d4af8ed63ec194c6cb372ef6172c8535080da",
+      "source": "en-dark-1440-root.png"
+    },
+    {
+      "file": "root-vi-1440-dark-before.png",
+      "bytes": 64738,
+      "sha256": "dbdeda54705d29738eb4a801556e52f3b528019fad90447f17a97c01be197a75",
+      "source": "vi-dark-1440-root.png"
+    },
+    {
+      "file": "root-vi-1440-dark-after.png",
+      "bytes": 69731,
+      "sha256": "5deee81884d69459505a7b03f877267343cfb06dbb0185e4f6677d29336626cd",
+      "source": "vi-dark-1440-root.png"
+    },
+    {
+      "file": "approvals-en-1440-dark-before.png",
+      "bytes": 54008,
+      "sha256": "7f42fd749244be3461c3570ed6fde0fbf80d6a4bebda2eb6871be463775f8d65",
+      "source": "en-dark-1440-approvals.png"
+    },
+    {
+      "file": "approvals-en-1440-dark-after.png",
+      "bytes": 49142,
+      "sha256": "52210302800790f45f55c40041fd4876a700090be6a9e7606ff38c2cf3d804bd",
+      "source": "en-dark-1440-approvals.png"
+    },
+    {
+      "file": "approvals-vi-1440-dark-before.png",
+      "bytes": 58393,
+      "sha256": "b443a863cfba3b00cc4f6174a767e8bc8afe0d6aea91f4b68bdf6f58a5bd8db0",
+      "source": "vi-dark-1440-approvals.png"
+    },
+    {
+      "file": "approvals-vi-1440-dark-after.png",
+      "bytes": 53488,
+      "sha256": "e0871c239d0dcb3bb2d2f04152b0fb64ce518dcac9d4cd2999e4333bd7fd553a",
+      "source": "vi-dark-1440-approvals.png"
+    },
+    {
+      "file": "vault-en-1440-dark-before.png",
+      "bytes": 50033,
+      "sha256": "e727a98771489d7226222ee1b9f67a6a14a03f4aed4bf9c4c4e8e89fc4166af9",
+      "source": "en-dark-1440-vault.png"
+    },
+    {
+      "file": "vault-en-1440-dark-after.png",
+      "bytes": 73218,
+      "sha256": "4bdd0e37b36ba8628ceddb2e3ff5ecdce632c679656cf8a8e1095b958850fdb6",
+      "source": "en-dark-1440-vault.png"
+    },
+    {
+      "file": "vault-vi-1440-dark-before.png",
+      "bytes": 55714,
+      "sha256": "6756f56c17d6e684ba8c0e0586091e37ae55efe57c753a718c5e4e3f3fc50319",
+      "source": "vi-dark-1440-vault.png"
+    },
+    {
+      "file": "vault-vi-1440-dark-after.png",
+      "bytes": 88516,
+      "sha256": "a55f91b015858c5b257d935c7b65877b941ca989cd165d971a5c6d86acba7682",
+      "source": "vi-dark-1440-vault.png"
+    },
+    {
+      "file": "reports-en-1440-dark-before.png",
+      "bytes": 47507,
+      "sha256": "90d6a5665b52dcb6aad41564aafa283bc8a05f378cc448e8d641f30364155199",
+      "source": "en-dark-1440-reports.png"
+    },
+    {
+      "file": "reports-en-1440-dark-after.png",
+      "bytes": 92332,
+      "sha256": "2f87e7666cbb77d42e666e1252175ba2eafd3787c702fefaed1b05e4ad7ecbdf",
+      "source": "en-dark-1440-reports.png"
+    },
+    {
+      "file": "reports-vi-1440-dark-before.png",
+      "bytes": 49784,
+      "sha256": "76caa54d6e54362ff80ec2190ed33b22a5c543e7a958248b310504159f8ed7fc",
+      "source": "vi-dark-1440-reports.png"
+    },
+    {
+      "file": "reports-vi-1440-dark-after.png",
+      "bytes": 102526,
+      "sha256": "7ea02a56d1301a50fa7b43c15bd699cb7bab3e0a7f4a113d5475ad0e9d46cef1",
+      "source": "vi-dark-1440-reports.png"
+    },
+    {
+      "file": "settings-general-en-1440-dark-before.png",
+      "bytes": 77885,
+      "sha256": "c9fa58d29db814234c5dce353c8ce9ed6381e41d62d0fceb829feaaea9eb3e7c",
+      "source": "en-dark-1440-settings-general.png"
+    },
+    {
+      "file": "settings-general-en-1440-dark-after.png",
+      "bytes": 93634,
+      "sha256": "ae8b3d2c7bcef1694d000efe17402487b06ef5decc3528940dddb144831b604c",
+      "source": "en-dark-1440-settings-general.png"
+    },
+    {
+      "file": "settings-general-vi-1440-dark-before.png",
+      "bytes": 90520,
+      "sha256": "353264f414253c0a499ef2ef096581b2d12d2e296f6143a1b6765979ebdf03ef",
+      "source": "vi-dark-1440-settings-general.png"
+    },
+    {
+      "file": "settings-general-vi-1440-dark-after.png",
+      "bytes": 110462,
+      "sha256": "2c568b7e27a3c49a44112c0f305cc11c192f15fb6ab1b87015fc88c380f1d6a2",
+      "source": "vi-dark-1440-settings-general.png"
+    },
+    {
+      "file": "cve-library-en-1440-dark-before.png",
+      "bytes": 86718,
+      "sha256": "37123f14eff9e0bf9048d407b4a224bee3eb67a7af28e907358c2b2d98772296",
+      "source": "en-dark-1440-cve-library.png"
+    },
+    {
+      "file": "cve-library-en-1440-dark-after.png",
+      "bytes": 88760,
+      "sha256": "eb6a5d61f78e835fb2ca366ddc214a44a547c22c65a6226e783a241632649bc9",
+      "source": "en-dark-1440-cve-library.png"
+    },
+    {
+      "file": "cve-library-vi-1440-dark-before.png",
+      "bytes": 92314,
+      "sha256": "5d522381416519473f8e786d5193f130871b7d46ff740268fa1827b97ff2592a",
+      "source": "vi-dark-1440-cve-library.png"
+    },
+    {
+      "file": "cve-library-vi-1440-dark-after.png",
+      "bytes": 93880,
+      "sha256": "6bf4efd6fd3053be649d8b1f686a2ae80c073451ede431b951439975c286ad29",
+      "source": "vi-dark-1440-cve-library.png"
+    },
+    {
+      "file": "root-en-1440-light-before.png",
+      "bytes": 59495,
+      "sha256": "9dd60b311d3f86339effe7424b915071c87d6c47681c247c5e5c0a0b61dbc678",
+      "source": "en-light-1440-root.png"
+    },
+    {
+      "file": "root-en-1440-light-after.png",
+      "bytes": 54389,
+      "sha256": "09a643c8a572ff08d7e0fce6415e6f9ccd8afef2fe8857c169efb4e92494a3a4",
+      "source": "en-light-1440-root.png"
+    },
+    {
+      "file": "vault-en-1440-light-before.png",
+      "bytes": 50515,
+      "sha256": "0d421b4a0db33d7316de5eb108496ca85622bbb73663f68a4759dbdf93ec2f99",
+      "source": "en-light-1440-vault.png"
+    },
+    {
+      "file": "vault-en-1440-light-after.png",
+      "bytes": 65326,
+      "sha256": "69c4289da15b43944b60daca3b0f5105269a09df9897391e0f5e2dd650804da2",
+      "source": "en-light-1440-vault.png"
+    },
+    {
+      "file": "settings-general-en-1440-light-before.png",
+      "bytes": 78609,
+      "sha256": "e825050ab684d4e5ce559e76d8d0197033fd58dc595a1968a33357bd562423b4",
+      "source": "en-light-1440-settings-general.png"
+    },
+    {
+      "file": "settings-general-en-1440-light-after.png",
+      "bytes": 80971,
+      "sha256": "0bb65bc40c24d2b56fe8825e73336d247f50a14c3998b149de356876c1ea75e0",
+      "source": "en-light-1440-settings-general.png"
+    },
+    {
+      "file": "cve-library-en-1440-light-before.png",
+      "bytes": 86847,
+      "sha256": "530469b5a9b7739bad403b3b892ac7d42ffe633df6125d13f2451c199174b721",
+      "source": "en-light-1440-cve-library.png"
+    },
+    {
+      "file": "cve-library-en-1440-light-after.png",
+      "bytes": 77444,
+      "sha256": "bd96b97cc0fa80d580bdf48ffa8b6e93107b9f8261db7ee22cced41254800f96",
+      "source": "en-light-1440-cve-library.png"
+    },
+    {
+      "file": "root-en-390-dark-before.png",
+      "bytes": 36338,
+      "sha256": "42caf491209f2ea742152b60de9f27b7fc5baed81ca6ef0f1bc986707b48948b",
+      "source": "en-dark-390-root.png"
+    },
+    {
+      "file": "root-en-390-dark-after.png",
+      "bytes": 40155,
+      "sha256": "b758f4738445a85a0aed9c4b00b20032616ccf12e3b269f2a5a88dda2e56457b",
+      "source": "en-dark-390-root.png"
+    },
+    {
+      "file": "vault-en-390-dark-before.png",
+      "bytes": 29713,
+      "sha256": "649507821343e120ae2e5f7e437dc79848ad9ad99d3ee4d466ff9b8dadfea813",
+      "source": "en-dark-390-vault.png"
+    },
+    {
+      "file": "vault-en-390-dark-after.png",
+      "bytes": 41053,
+      "sha256": "d1a27b714b20157a477c17d204bdace855e45c876a9a9700648b762c287820b5",
+      "source": "en-dark-390-vault.png"
+    }
+  ]
+}
