@@ -8,6 +8,9 @@ Keep the deferred items deferred unless told otherwise. Never fake pass counts.
 
 ## CURRENT STATUS (M12 update 2026-12-27 UTC)
 
+- **M12 Task 6 DONE:** stealth real-exfil transports (HTTP/DNS/SMB/C2) + destination profile + pacing/padding/order/retry/resume (`internal/exfil`); focused `go test ./internal/exfil ./internal/exfittools -count=1` RC=0. Tasks 7–15 remain.
+
+
 - **M12 Task 5 DONE:** real data collection + encrypted staging/chunk manifests (`internal/exfil`), vault sealed job keys (`internal/vault/exfilkeys.go`), collection M12 real-path policy (`internal/collection/m12_real.go`), store exfil job/chunk progress; focused `go test ./internal/exfil ./internal/collection ./internal/vault -count=1` RC=0. Tasks 6–15 remain.
 
 

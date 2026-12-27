@@ -1,7 +1,7 @@
 # Pwnix M12 — L4/L5 Autonomous APT Implementation Plan
 
 - Date: 2026-12-25
-- Status: **IN PROGRESS** — Tasks 1–5 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests); Tasks 6–15 remaining (started 2026-12-27)
+- Status: **IN PROGRESS** — Tasks 1–6 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing); Tasks 7–15 remaining (started 2026-12-27)
 - Spec: `docs/superpowers/specs/2026-12-25-pwnix-l4-l5-autonomous-apt-addendum.md`
 - Direction report: `docs/superpowers/reports/2026-12-25-pwnix-l4-l5-autonomous-apt-operator-directive.md`
 - Prerequisite: **M11 Tor-only egress completed** (or at minimum M11 fail-closed Tor-only egress guard + U6 re-certification) and current baseline tasks reconciled on `main`. Re-verify post-M11 HEAD contracts at Task 1; do not assume symbols from this planning snapshot.
@@ -136,6 +136,8 @@
 **Verify:** `go test ./internal/exfil ./internal/exfittools ./internal/toolexec -count=1`; `go build ./...`.
 
 **Commit:** `feat(m12): add stealth real-data exfiltration transports and pacing profiles`
+
+**Task 6 result (2026-12-27):** DONE — `internal/exfil/{stealth,transport_http,transport_dns,transport_smb,transport_c2}.go` + tests: operator DestinationProfile ID-only resolution with https .onion/assigned-SMB/c2 validation, StealthProfile bounded pacing/jitter/padding/order(ordered|randomized)/concurrency/cover-traffic/reuse/backoff/caps, Tor-only EgressGuard fail-closed on every transport, HTTP header/TLS profile request spec, DNS base32 label encoding/decoding, SMB assigned-host credential_ref, C2 session packet, Strict TransferFrame + RealTransferMetrics parser; retry/backoff partial-completion resume and capture decrypt/reassemble tests; no direct network/exec source scan.
 
 ---
 
