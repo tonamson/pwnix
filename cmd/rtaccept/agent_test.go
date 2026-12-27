@@ -15,6 +15,8 @@ type fakeAcceptance struct {
 	requests    []string
 	invocations map[string]int
 	scopeRules  []map[string]any
+	segments    []map[string]any
+	assets      []map[string]any
 	policyBody  map[string]any
 }
 
@@ -62,6 +64,22 @@ func newFakeAcceptance(t *testing.T) (*Runner, *fakeAcceptance, *httptest.Server
 			rules := append([]map[string]any(nil), fa.scopeRules...)
 			fa.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": rules})
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/segments"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			fa.mu.Lock()
+			fa.segments = append(fa.segments, body)
+			fa.mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"seg-1"}`))
+		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/assets"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			fa.mu.Lock()
+			fa.assets = append(fa.assets, body)
+			fa.mu.Unlock()
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"id":"asset-1"}`))
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs"):
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -111,7 +129,7 @@ func TestRunEngagementCreatesLabScopeAndRun(t *testing.T) {
 	fa.mu.Lock()
 	defer fa.mu.Unlock()
 	joined := strings.Join(fa.requests, "\n")
-	for _, want := range []string{"POST /api/v1/engagements", "/activate", "/scope-rules", "/policy", "/runs"} {
+	for _, want := range []string{"POST /api/v1/engagements", "/activate", "/scope-rules", "/segments", "/assets", "/policy", "/runs"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing request %q in %s", want, joined)
 		}
@@ -120,6 +138,12 @@ func TestRunEngagementCreatesLabScopeAndRun(t *testing.T) {
 		if rule["type"] != "ip" || rule["value"] != "172.31.240.10" {
 			t.Errorf("scope rule not limited to lab host: %+v", rule)
 		}
+	}
+	if len(fa.segments) != 1 || fa.segments[0]["zone"] != "lab" || fa.segments[0]["cidr"] != "172.31.240.0/24" {
+		t.Errorf("lab topology segment unexpected: %+v", fa.segments)
+	}
+	if len(fa.assets) != 1 || fa.assets[0]["ip"] != "172.31.240.10" || fa.assets[0]["segment_id"] != "seg-1" {
+		t.Errorf("lab topology assets unexpected: %+v", fa.assets)
 	}
 	if budget, _ := fa.policyBody["default_budget_tokens"].(float64); budget < 100000 {
 		t.Errorf("lab acceptance budget too low for real provider planner/worker loops: %v", fa.policyBody["default_budget_tokens"])

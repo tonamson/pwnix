@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -57,6 +58,43 @@ func labScopeTargets(app string) ([]string, []string, error) {
 	return hosts, ports, nil
 }
 
+func labScopeAppURLs(app string) []string {
+	apps := owasplab.Apps()
+	if strings.TrimSpace(app) != "" {
+		if a, ok := owasplab.FindApp(app); ok {
+			apps = []owasplab.App{a}
+		} else {
+			return nil
+		}
+	}
+	out := make([]string, 0, len(apps))
+	seen := map[string]bool{}
+	for _, a := range apps {
+		u := strings.TrimSpace(a.InternalURL)
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	return out
+}
+
+func labSegmentCIDR(hosts []string) string {
+	for _, host := range hosts {
+		ip := net.ParseIP(host).To4()
+		if ip != nil {
+			return fmt.Sprintf("%d.%d.%d.0/24", ip[0], ip[1], ip[2])
+		}
+	}
+	if len(hosts) > 0 {
+		if net.ParseIP(hosts[0]).To16() != nil {
+			return hosts[0] + "/128"
+		}
+	}
+	return "172.31.240.0/24"
+}
+
 func decodeID(data []byte) string {
 	var obj map[string]any
 	if err := json.Unmarshal(data, &obj); err != nil {
@@ -92,12 +130,17 @@ func (r *Runner) RunEngagement(ctx context.Context, app, category string) (Engag
 		return ev, err
 	}
 	now := r.now()
+	appURLs := labScopeAppURLs(app)
+	scopeNote := "local OWASP validation lab only; synthetic data; tear down after test"
+	if len(appURLs) > 0 {
+		scopeNote += "; in-scope lab URLs: " + strings.Join(appURLs, ", ") + " (never use 127.0.0.1)"
+	}
 	createBody := map[string]any{
 		"name": "OWASP Phase 2 acceptance lab", "client": "owasp-lab-validate",
 		"contract_ref": "local-validation-lab", "authorized_by": "operator",
 		"valid_from": now.Add(-time.Hour).Format(time.RFC3339),
 		"valid_to":   now.Add(24 * time.Hour).Format(time.RFC3339),
-		"notes":      "local OWASP validation lab only; synthetic data; tear down after test",
+		"notes":      scopeNote,
 		"profile":    "web", "environment": "lab", "trace_capture_mode": "full",
 	}
 	var created map[string]any
@@ -129,6 +172,29 @@ func (r *Runner) RunEngagement(ctx context.Context, app, category string) (Engag
 			return ev, fmt.Errorf("rtaccept: add lab scope rule failed: %s", r.Client.sanitizeError(err.Error()))
 		}
 	}
+	// Register the lab hosts as verified topology assets so worker tool calls
+	// target the in-scope lab IPs instead of failing topology verification.
+	var segResp map[string]any
+	if err := r.Client.Do(ctx, http.MethodPost, "/api/v1/engagements/"+url.PathEscape(engID)+"/segments", map[string]any{
+		"name": "OWASP lab local validation", "zone": "lab", "cidr": labSegmentCIDR(hosts), "profile": "l3",
+	}, &segResp); err != nil {
+		return ev, fmt.Errorf("rtaccept: add lab topology segment failed: %s", r.Client.sanitizeError(err.Error()))
+	}
+	rawSeg, _ := json.Marshal(segResp)
+	segID := decodeID(rawSeg)
+	if segID == "" {
+		return ev, fmt.Errorf("rtaccept: lab segment response missing id")
+	}
+	for _, host := range hosts {
+		assetName := "owasp-lab-" + strings.ReplaceAll(host, ".", "-")
+		if err := r.Client.Do(ctx, http.MethodPost, "/api/v1/engagements/"+url.PathEscape(engID)+"/assets", map[string]any{
+			"kind": "host", "name": assetName, "ip": host, "segment_id": segID,
+			"status": "observed", "source": "rtaccept-lab",
+			"attributes_json": map[string]any{"lab": "owasp-top10", "app": strings.TrimSpace(app)},
+		}, nil); err != nil {
+			return ev, fmt.Errorf("rtaccept: add lab topology asset failed: %s", r.Client.sanitizeError(err.Error()))
+		}
+	}
 	policyBody := map[string]any{
 		"approval_mode": "risk_based", "passive_sources_enabled": []string{},
 		"allowed_packs_tools": []string{"web-mvp", "recon-ext", "web-phase2", "research"},
@@ -153,6 +219,9 @@ func (r *Runner) RunEngagement(ctx context.Context, app, category string) (Engag
 		ev.ProviderConfigured = true
 	}
 	goal := "Validate OWASP Top 10 Phase 2 workflow against the local lab"
+	if len(appURLs) > 0 {
+		goal += " using only the in-scope lab URLs " + strings.Join(appURLs, ", ")
+	}
 	if ev.Category != "" {
 		goal += " category " + ev.Category
 	}
