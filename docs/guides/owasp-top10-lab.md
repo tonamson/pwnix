@@ -606,3 +606,21 @@ Status delta for Phase 2 baseline: M8 manifests (`httpx`, `katana`, `ffuf`,
 `nuclei`, `sqlmap`) are present in `internal/toolcatalog/manifests/` and are
 recorded as `existing` in both map copies; planned entries remain only where a
 tool is absent from the actual catalog.
+
+
+## Phase 2 preflight and isolation verification (Task 2)
+
+Run the local lab preflight/verify script (starts only the three lab targets
+through `scripts/owasp-lab.sh up`, checks pinned digests/health/localhost-only
+bindings/network isolation, records optional dind reachability as a truthful
+skip when dind is unavailable, then cleans up with `scripts/owasp-lab.sh down`):
+
+```bash
+./scripts/owasp-lab-verify.sh --json
+```
+
+Limitations: the lab is localhost-only validation infrastructure, never an
+M9/M10/M11 target mode. If pinned images cannot be pulled or dind is not
+attached to `lab-net`, the verify script records the exact failure/skip; no
+unpinned image substitution or fabricated pass is permitted. `PWNIX_OWASP_KEEP_LAB=1`
+is opt-in for debugging only and must not be used for acceptance cleanup.
