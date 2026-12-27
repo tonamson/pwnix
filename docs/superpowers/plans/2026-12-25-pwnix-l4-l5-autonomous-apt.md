@@ -1,7 +1,7 @@
 # Pwnix M12 — L4/L5 Autonomous APT Implementation Plan
 
 - Date: 2026-12-25
-- Status: **IN PROGRESS** — Task 1 DONE (domain/policy/migration/store/attcoverage foundation); Tasks 2–15 remaining (started 2026-12-27)
+- Status: **IN PROGRESS** — Tasks 1–2 DONE (domain/policy/schema foundation + implant agent core/protocol/builder); Tasks 3–15 remaining (started 2026-12-27)
 - Spec: `docs/superpowers/specs/2026-12-25-pwnix-l4-l5-autonomous-apt-addendum.md`
 - Direction report: `docs/superpowers/reports/2026-12-25-pwnix-l4-l5-autonomous-apt-operator-directive.md`
 - Prerequisite: **M11 Tor-only egress completed** (or at minimum M11 fail-closed Tor-only egress guard + U6 re-certification) and current baseline tasks reconciled on `main`. Re-verify post-M11 HEAD contracts at Task 1; do not assume symbols from this planning snapshot.
@@ -57,6 +57,8 @@
 **Verify:** `go test ./internal/implant ./internal/sandbox -count=1`; build pinned image in Docker; `gofmt`/vet.
 
 **Commit:** `feat(m12): add persistent implant agent core and secure protocol`
+
+**Task 2 result (2026-12-27):** DONE — `internal/implant/{crypto,config,enroll,protocol,reconnect,agent}.go` + tests (X25519/AES-256-GCM envelope protocol, replay window, strict bounded JSON, enrollment token single-use, chunk SHA-256 transfer, exponential backoff+jitter fallback, sealed config, in-process fake transport end-to-end); pinned `docker/implant-builder.Dockerfile` + `docker/implant/agent.go` + `internal/sandbox/implantbuilder.go` (multi-platform deterministic build, SHA256SUMS, lazy registry, embedded context tar); `internal/hardening/pins.go` canonical image pin + embedded Dockerfile sync.
 
 ---
 
