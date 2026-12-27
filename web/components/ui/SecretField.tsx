@@ -12,10 +12,11 @@ export type SecretFieldProps = {
   onClear?: () => void;
   lastUpdated?: string;
   testId?: string;
+  hideLabel?: boolean;
 };
 
 // Write-only secret presentation: never accepts a plaintext value prop.
-export default function SecretField({state, masked, onReplace, onClear, lastUpdated, testId}: SecretFieldProps) {
+export default function SecretField({state, masked, onReplace, onClear, lastUpdated, testId, hideLabel = false}: SecretFieldProps) {
   const t = useTranslations('Common');
   const label = state === 'unset' ? t('secretUnset') : state === 'set' ? t('secretSet') : state === 'replace' ? t('secretReplace') : t('secretClear');
   return (
@@ -23,7 +24,7 @@ export default function SecretField({state, masked, onReplace, onClear, lastUpda
       <code className="rounded-card border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-xs" data-testid="credential-secret-masked">
         {masked}
       </code>
-      <span className="text-muted">{label}</span>
+      {hideLabel ? null : <span className="text-muted">{label}</span>}
       {lastUpdated ? <span className="text-muted">{lastUpdated}</span> : null}
       {onReplace ? (
         <Button type="button" variant="secondary" size="sm" onClick={onReplace}>

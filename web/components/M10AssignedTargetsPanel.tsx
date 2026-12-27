@@ -50,6 +50,7 @@ export default function M10AssignedTargetsPanel() {
       await apiFetch(apiPaths.platformTargets(id), {
         method: 'POST',
         body: JSON.stringify({
+          target_mode: 'assigned_sandbox',
           platform, provider_kind: provider, tenant_id: tenant, endpoint,
           allowed_hosts: [endpoint.replace(/^https?:\/\//, '').split(/[:/]/)[0]].filter(Boolean),
           cluster_fingerprint: platform === 'kubernetes' ? 'sha256:' : '',
@@ -117,6 +118,11 @@ export default function M10AssignedTargetsPanel() {
       <CardContent className="space-y-4">
         <p className="text-sm opacity-80">{t('subtitle')}</p>
         <p className="text-xs font-medium">{t('mode')}</p>
+        <div className="max-w-xs" data-testid="platform-target-mode">
+          <Select aria-label={t('targetModeLabel')} value="assigned_sandbox" disabled>
+            <option value="assigned_sandbox">assigned_sandbox</option>
+          </Select>
+        </div>
         <p className="text-xs">{t('noSecrets')}</p>
         <div className="flex flex-wrap gap-2">
           <Input aria-label={t('engagement')} placeholder={t('engagement')} value={engagementId} onChange={(e) => setEngagementId(e.target.value)} />

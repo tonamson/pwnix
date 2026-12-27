@@ -28,15 +28,18 @@ import ApiUnavailable from '@/components/ApiUnavailable';
 import {
   createRateLimitRule,
   deleteRateLimitRule,
+  getEffectiveL3Rate,
   getRateLimitSettings,
   listRateLimitRules,
   updateRateLimitRule,
   updateRateLimitSettings,
 } from '@/lib/api';
+import {serverDisplayValue, serverInputValue} from '@/lib/settingsDisplay.mjs';
 import {formatDateTimeLocal} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {
+  EffectiveL3Rate,
   RateLimitRule,
   RateLimitRuleInput,
   RateLimitSettings,
@@ -77,6 +80,40 @@ const L3_FIELD_CONFIG: Array<{field: L3SettingsField; labelKey: string; max: num
   {field: 'default_l3_dns_burst', labelKey: 'l3DNSBurst', max: 10000},
 ];
 
+const SERVER_DISPLAY_ROWS: Array<{
+  field: keyof SettingsForm;
+  labelKey: string;
+  unitKey: string;
+  zeroKey?: string;
+}> = [
+  {field: 'default_requests_per_minute', labelKey: 'defaultRequestsPerMinute', unitKey: 'unitRequestsPerMinute'},
+  {field: 'default_burst', labelKey: 'defaultBurst', unitKey: 'unitRequests'},
+  {field: 'default_max_concurrent', labelKey: 'defaultMaxConcurrent', unitKey: 'unitRequests'},
+  {field: 'default_dns_queries_per_minute', labelKey: 'defaultDNSQueriesPerMinute', unitKey: 'unitQueriesPerMinute', zeroKey: 'zeroUnlimited'},
+  {field: 'default_max_requests_per_run_per_domain', labelKey: 'defaultMaxRequestsPerRunPerDomain', unitKey: 'unitRequests', zeroKey: 'zeroUnlimited'},
+  {field: 'default_l3_packets_per_second', labelKey: 'l3PacketsPerSecond', unitKey: 'unitPerSecond'},
+  {field: 'default_l3_packet_burst', labelKey: 'l3PacketBurst', unitKey: 'unitPackets'},
+  {field: 'default_l3_connections_per_minute', labelKey: 'l3ConnectionsPerMinute', unitKey: 'unitConnectionsPerMinute'},
+  {field: 'default_l3_connection_burst', labelKey: 'l3ConnectionBurst', unitKey: 'unitConnections'},
+  {field: 'default_l3_max_concurrent', labelKey: 'l3MaxConcurrent', unitKey: 'unitConnections'},
+  {field: 'default_l3_dns_queries_per_minute', labelKey: 'l3DNSQueriesPerMinute', unitKey: 'unitQueriesPerMinute'},
+  {field: 'default_l3_dns_burst', labelKey: 'l3DNSBurst', unitKey: 'unitQueries'},
+];
+
+const EFFECTIVE_L3_ROWS: Array<{
+  key: keyof EffectiveL3Rate['effective'];
+  labelKey: string;
+  unitKey: string;
+}> = [
+  {key: 'packets_per_second', labelKey: 'l3PacketsPerSecond', unitKey: 'unitPerSecond'},
+  {key: 'packet_burst', labelKey: 'l3PacketBurst', unitKey: 'unitPackets'},
+  {key: 'connections_per_minute', labelKey: 'l3ConnectionsPerMinute', unitKey: 'unitConnectionsPerMinute'},
+  {key: 'connection_burst', labelKey: 'l3ConnectionBurst', unitKey: 'unitConnections'},
+  {key: 'max_concurrent', labelKey: 'l3MaxConcurrent', unitKey: 'unitConnections'},
+  {key: 'dns_queries_per_minute', labelKey: 'l3DNSQueriesPerMinute', unitKey: 'unitQueriesPerMinute'},
+  {key: 'dns_burst', labelKey: 'l3DNSBurst', unitKey: 'unitQueries'},
+];
+
 type RuleForm = {
   pattern: string;
   requests_per_minute: string;
@@ -89,18 +126,18 @@ type RuleForm = {
 };
 
 const EMPTY_SETTINGS_FORM: SettingsForm = {
-  default_requests_per_minute: '5',
-  default_burst: '2',
-  default_max_concurrent: '1',
-  default_dns_queries_per_minute: '5',
-  default_max_requests_per_run_per_domain: '0',
-  default_l3_packets_per_second: '100',
-  default_l3_packet_burst: '200',
-  default_l3_connections_per_minute: '60',
-  default_l3_connection_burst: '10',
-  default_l3_max_concurrent: '2',
-  default_l3_dns_queries_per_minute: '60',
-  default_l3_dns_burst: '10',
+  default_requests_per_minute: '',
+  default_burst: '',
+  default_max_concurrent: '',
+  default_dns_queries_per_minute: '',
+  default_max_requests_per_run_per_domain: '',
+  default_l3_packets_per_second: '',
+  default_l3_packet_burst: '',
+  default_l3_connections_per_minute: '',
+  default_l3_connection_burst: '',
+  default_l3_max_concurrent: '',
+  default_l3_dns_queries_per_minute: '',
+  default_l3_dns_burst: '',
 };
 
 const EMPTY_RULE_FORM: RuleForm = {
@@ -116,24 +153,24 @@ const EMPTY_RULE_FORM: RuleForm = {
 
 function settingsToForm(settings: RateLimitSettings): SettingsForm {
   return {
-    default_requests_per_minute: String(settings.default_requests_per_minute ?? 0),
-    default_burst: String(settings.default_burst ?? 0),
-    default_max_concurrent: String(settings.default_max_concurrent ?? 0),
-    default_dns_queries_per_minute: String(settings.default_dns_queries_per_minute ?? 0),
-    default_max_requests_per_run_per_domain: String(
-      settings.default_max_requests_per_run_per_domain ?? 0,
+    default_requests_per_minute: serverInputValue(settings.default_requests_per_minute),
+    default_burst: serverInputValue(settings.default_burst),
+    default_max_concurrent: serverInputValue(settings.default_max_concurrent),
+    default_dns_queries_per_minute: serverInputValue(settings.default_dns_queries_per_minute),
+    default_max_requests_per_run_per_domain: serverInputValue(
+      settings.default_max_requests_per_run_per_domain,
     ),
-    default_l3_packets_per_second: String(settings.default_l3_packets_per_second ?? 100),
-    default_l3_packet_burst: String(settings.default_l3_packet_burst ?? 200),
-    default_l3_connections_per_minute: String(
-      settings.default_l3_connections_per_minute ?? 60,
+    default_l3_packets_per_second: serverInputValue(settings.default_l3_packets_per_second),
+    default_l3_packet_burst: serverInputValue(settings.default_l3_packet_burst),
+    default_l3_connections_per_minute: serverInputValue(
+      settings.default_l3_connections_per_minute,
     ),
-    default_l3_connection_burst: String(settings.default_l3_connection_burst ?? 10),
-    default_l3_max_concurrent: String(settings.default_l3_max_concurrent ?? 2),
-    default_l3_dns_queries_per_minute: String(
-      settings.default_l3_dns_queries_per_minute ?? 60,
+    default_l3_connection_burst: serverInputValue(settings.default_l3_connection_burst),
+    default_l3_max_concurrent: serverInputValue(settings.default_l3_max_concurrent),
+    default_l3_dns_queries_per_minute: serverInputValue(
+      settings.default_l3_dns_queries_per_minute,
     ),
-    default_l3_dns_burst: String(settings.default_l3_dns_burst ?? 10),
+    default_l3_dns_burst: serverInputValue(settings.default_l3_dns_burst),
   };
 }
 
@@ -186,9 +223,15 @@ export default function RateLimitsClient() {
   const {toast} = useToast();
 
   const [settingsForm, setSettingsForm] = useState<SettingsForm>(EMPTY_SETTINGS_FORM);
+  const [savedForm, setSavedForm] = useState<SettingsForm>(EMPTY_SETTINGS_FORM);
+  const [serverSettings, setServerSettings] = useState<RateLimitSettings | null>(null);
   const [settingsMeta, setSettingsMeta] = useState<{updated_at: string; updated_by: string} | null>(
     null,
   );
+  const [effectiveEngagementId, setEffectiveEngagementId] = useState('');
+  const [effectiveL3, setEffectiveL3] = useState<EffectiveL3Rate | null>(null);
+  const [effectiveLoading, setEffectiveLoading] = useState(false);
+  const [effectiveError, setEffectiveError] = useState('');
   const [settingsError, setSettingsError] = useState('');
   const [savingSettings, setSavingSettings] = useState(false);
   const [rules, setRules] = useState<RateLimitRule[]>([]);
@@ -226,7 +269,10 @@ export default function RateLimitsClient() {
           listRateLimitRules({signal}),
         ]);
         if (signal.aborted) return;
-        setSettingsForm(settingsToForm(settings));
+        const form = settingsToForm(settings);
+        setSettingsForm(form);
+        setSavedForm(form);
+        setServerSettings(settings);
         setSettingsMeta({updated_at: settings.updated_at, updated_by: settings.updated_by});
         setRules(ruleList);
         setLoaded(true);
@@ -326,7 +372,10 @@ export default function RateLimitsClient() {
     setSavingSettings(true);
     try {
       const saved = await updateRateLimitSettings(payload);
-      setSettingsForm(settingsToForm(saved));
+      const form = settingsToForm(saved);
+      setSettingsForm(form);
+      setSavedForm(form);
+      setServerSettings(saved);
       setSettingsMeta({updated_at: saved.updated_at, updated_by: saved.updated_by});
       toast({title: t('saved'), tone: 'success'});
     } catch (err) {
@@ -336,6 +385,31 @@ export default function RateLimitsClient() {
     } finally {
       setSavingSettings(false);
     }
+  }
+
+  async function previewEffectiveL3() {
+    const engagementId = effectiveEngagementId.trim();
+    if (!engagementId) {
+      setEffectiveError(t('effectivePreviewNeeded'));
+      return;
+    }
+    setEffectiveLoading(true);
+    setEffectiveError('');
+    try {
+      setEffectiveL3(await getEffectiveL3Rate(engagementId));
+    } catch (err) {
+      setEffectiveL3(null);
+      setEffectiveError(errorMessage(err));
+    } finally {
+      setEffectiveLoading(false);
+    }
+  }
+
+  const dirty = JSON.stringify(settingsForm) !== JSON.stringify(savedForm);
+
+  function resetSettings() {
+    setSettingsForm(savedForm);
+    setSettingsError('');
   }
 
   function openAddRule() {
@@ -505,7 +579,29 @@ export default function RateLimitsClient() {
                 </p>
               ) : null}
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-4">
+              <dl
+                data-testid="rate-server-values"
+                className="grid gap-2 rounded-card border border-border bg-surface-2/40 p-3 text-xs sm:grid-cols-2 xl:grid-cols-3"
+              >
+                <div className="sm:col-span-2 xl:col-span-3 text-muted">
+                  {t('serverValuesTitle')}
+                </div>
+                {SERVER_DISPLAY_ROWS.map(({field, labelKey, unitKey, zeroKey}) => (
+                  <div key={field} className="min-w-0">
+                    <dt className="text-muted">{t(labelKey)}</dt>
+                    <dd
+                      data-testid={`rate-server-${field}`}
+                      className="break-all font-mono text-text"
+                    >
+                      {serverDisplayValue(serverSettings?.[field], t(unitKey), {
+                        unsetKey: t('notSet'),
+                        zeroMeaningKey: zeroKey ? t(zeroKey) : '',
+                      })}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
               <form className="space-y-4" onSubmit={saveSettings}>
                 <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
                   <div className="space-y-1">
@@ -627,10 +723,24 @@ export default function RateLimitsClient() {
                     {settingsError}
                   </p>
                 ) : null}
-                <div>
+                <div className="flex flex-wrap items-center gap-2">
                   <Button type="submit" size="sm" loading={savingSettings}>
                     {t('saveDefaults')}
                   </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={resetSettings}
+                    disabled={!dirty || savingSettings}
+                  >
+                    {t('resetChanges')}
+                  </Button>
+                  {dirty ? (
+                    <span role="status" data-testid="rate-dirty" className="text-xs text-muted">
+                      {t('unsavedChanges')}
+                    </span>
+                  ) : null}
                 </div>
               </form>
             </CardContent>
@@ -671,6 +781,7 @@ export default function RateLimitsClient() {
                         max={max}
                         step={1}
                         required
+                        placeholder={t('notSet')}
                         value={settingsForm[field]}
                         aria-describedby="rate-l3-limits-hint"
                         onChange={(event) =>
@@ -691,12 +802,79 @@ export default function RateLimitsClient() {
                     {settingsError}
                   </p>
                 ) : null}
-                <div>
+                <div className="flex flex-wrap items-center gap-2">
                   <Button type="submit" size="sm" loading={savingSettings}>
                     {t('saveL3Defaults')}
                   </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={resetSettings}
+                    disabled={!dirty || savingSettings}
+                  >
+                    {t('resetChanges')}
+                  </Button>
                 </div>
               </form>
+              <div
+                data-testid="effective-l3-preview"
+                className="mt-4 space-y-3 rounded-card border border-border bg-surface-2/40 p-3"
+              >
+                <h3 className="text-sm font-semibold text-text">{t('effectivePreviewTitle')}</h3>
+                <p className="text-xs text-muted">{t('effectivePreviewHint')}</p>
+                <div className="flex flex-wrap items-end gap-2">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <label
+                      htmlFor="rate-effective-engagement"
+                      className="block text-xs font-medium text-muted"
+                    >
+                      {t('effectivePreviewEngagementLabel')}
+                    </label>
+                    <Input
+                      id="rate-effective-engagement"
+                      value={effectiveEngagementId}
+                      onChange={(event) => setEffectiveEngagementId(event.target.value)}
+                      placeholder={t('effectivePreviewPlaceholder')}
+                    />
+                  </div>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    loading={effectiveLoading}
+                    onClick={() => void previewEffectiveL3()}
+                  >
+                    {effectiveLoading ? t('effectivePreviewLoading') : t('effectivePreviewButton')}
+                  </Button>
+                </div>
+                {effectiveError ? (
+                  <p role="alert" className="text-xs text-danger">
+                    {effectiveError}
+                  </p>
+                ) : null}
+                {effectiveL3 ? (
+                  <dl
+                    data-testid="effective-l3-values"
+                    className="grid gap-2 text-xs sm:grid-cols-2 xl:grid-cols-3"
+                  >
+                    {EFFECTIVE_L3_ROWS.map(({key, labelKey, unitKey}) => (
+                      <div key={key} className="min-w-0">
+                        <dt className="text-muted">{t(labelKey)}</dt>
+                        <dd className="break-all font-mono text-text">
+                          {serverDisplayValue(effectiveL3.effective[key], t(unitKey), {
+                            unsetKey: t('notSet'),
+                            zeroMeaningKey: t('zeroUnlimited'),
+                          })}
+                        </dd>
+                        <dd className="text-[11px] text-muted">
+                          {t('effectivePreviewSource')}: {effectiveL3.source[key]}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : null}
+              </div>
             </CardContent>
             </details>
           </Card>

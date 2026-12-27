@@ -13,6 +13,7 @@ import {
   EmptyState,
   ErrorState,
   Input,
+  Modal,
   Skeleton,
   Table,
   TableBody,
@@ -167,6 +168,8 @@ export default function RetentionClient() {
   const [action, setAction] = useState<BusyAction>('');
   const [actionError, setActionError] = useState('');
   const [queued, setQueued] = useState<QueuedRun | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [confirmText, setConfirmText] = useState('');
 
   const loadSeq = useRef(0);
 
@@ -265,7 +268,7 @@ export default function RetentionClient() {
     }
   }
 
-  async function handleRun(dryRun: boolean) {
+  async function executeRun(dryRun: boolean) {
     if (formDisabled) return;
     setAction(dryRun ? 'preview' : 'run');
     setActionError('');
@@ -287,6 +290,22 @@ export default function RetentionClient() {
     } finally {
       setAction('');
     }
+  }
+
+  function handleRun(dryRun: boolean) {
+    if (formDisabled) return;
+    if (!dryRun) {
+      setConfirmText('');
+      setConfirmOpen(true);
+      return;
+    }
+    void executeRun(true);
+  }
+
+  function confirmCleanup() {
+    if (confirmText.trim() !== 'PURGE') return;
+    setConfirmOpen(false);
+    void executeRun(false);
   }
 
   let body: ReactNode;
@@ -669,6 +688,66 @@ export default function RetentionClient() {
         </Button>
       </header>
       {body}
+      <Modal
+        open={confirmOpen}
+        onClose={() => {
+          if (action === 'run') return;
+          setConfirmOpen(false);
+          setConfirmText('');
+        }}
+        title={t('confirmTitle')}
+        description={t('confirmDescription')}
+        closeLabel={t('confirmCancel')}
+        footer={
+          <>
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setConfirmOpen(false);
+                setConfirmText('');
+              }}
+              disabled={action === 'run'}
+            >
+              {t('confirmCancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="danger"
+              data-testid="retention-confirm-button"
+              loading={action === 'run'}
+              disabled={confirmText.trim() !== 'PURGE'}
+              onClick={confirmCleanup}
+            >
+              {t('confirmPurge')}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <p className="text-xs text-muted">{t('confirmPrompt')}</p>
+          {settings ? (
+            <p className="text-xs text-muted" data-testid="retention-confirm-summary">
+              {t('confirmSummary', {
+                artifacts: String(settings.artifacts_orphan_days),
+                backups: String(settings.backup_keep_count),
+                logs: String(settings.logs_max_age_days),
+              })}
+            </p>
+          ) : null}
+          <label htmlFor="retention-confirm-input" className="block text-xs font-medium text-muted">
+            {t('confirmInputLabel', {word: 'PURGE'})}
+          </label>
+          <Input
+            id="retention-confirm-input"
+            data-testid="retention-confirm-input"
+            value={confirmText}
+            onChange={(event) => setConfirmText(event.target.value)}
+            placeholder="PURGE"
+            autoComplete="off"
+          />
+        </div>
+      </Modal>
     </div>
   );
 }

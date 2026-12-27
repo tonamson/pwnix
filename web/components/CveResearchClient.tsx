@@ -21,6 +21,7 @@ import {
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import SecretField from '@/components/ui/SecretField';
 import CveAutoVerifySettingsCard from '@/components/CveAutoVerifySettingsCard';
 import DistillerSettingsCard from '@/components/DistillerSettingsCard';
 import {useUiMode} from '@/components/use-ui-mode';
@@ -491,7 +492,10 @@ function ProviderModal({
 
         <div className="space-y-1">
           <label htmlFor={`${baseId}-api-key`} className="block text-xs font-medium text-muted">
-            {t('providerApiKey')}
+            {t('providerApiKey')}{' '}
+            <span className="ml-1 rounded-card border border-border px-1.5 py-0.5 text-[10px]">
+              {t('providerApiKeyOptional')}
+            </span>
           </label>
           <Input
             id={`${baseId}-api-key`}
@@ -513,9 +517,11 @@ function ProviderModal({
             <p className="text-xs text-muted">{t('providerApiKeyHintCensys')}</p>
           ) : null}
           {initialKeySet ? (
-            <p className="text-xs text-muted">
-              {t('providerKeySet')} ({initial?.api_key_masked || '****'})
-            </p>
+            <SecretField
+              state="set"
+              masked={initial?.api_key_masked || '****'}
+              testId="cve-provider-key-secret"
+            />
           ) : null}
         </div>
 
@@ -823,6 +829,44 @@ export default function CveResearchClient() {
     }
   }
 
+  async function enableRecommendedCveResearch() {
+    setCuratorSettingsError('');
+    setCuratorSaving(true);
+    try {
+      const routing = parseCuratorRoutingText(curatorForm.modelRoutingText);
+      const recheck = parseInRange(curatorForm.pending_recheck_days, 1, 365) ?? 30;
+      const saved = await updateCuratorSettings({
+        enabled: true,
+        interval_minutes: 360,
+        initial_backfill_days: 30,
+        pending_recheck_days: recheck,
+        max_items_per_run: 100,
+        token_budget_per_run: 200000,
+        model_routing: routing.ok ? routing.routing : {},
+        enabled_sources: [],
+      });
+      setCuratorForm((current) => ({
+        ...current,
+        enabled: true,
+        interval_minutes: '360',
+        initial_backfill_days: '30',
+        pending_recheck_days: String(recheck),
+        max_items_per_run: '100',
+        token_budget_per_run: '200000',
+        enabled_sources: [],
+      }));
+      applyCuratorSettings(saved);
+      setCuratorStatusTick((value) => value + 1);
+      toast({title: t('curatorRecommendedEnabled'), tone: 'success'});
+    } catch (err) {
+      const message = errorMessage(err);
+      setCuratorSettingsError(message);
+      toast({title: t('curatorSaveError'), description: message, tone: 'danger'});
+    } finally {
+      setCuratorSaving(false);
+    }
+  }
+
   async function scanNow() {
     if (scanPending) return;
     setScanPending(true);
@@ -1109,6 +1153,22 @@ export default function CveResearchClient() {
                         {t('curatorIntervalHint')}
                       </p>
                     </div>
+                  </div>
+
+                  <div
+                    data-testid="curator-recommended-preset"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-border bg-surface-2/40 p-3"
+                  >
+                    <p className="text-xs text-muted">{t('curatorRecommendedHint')}</p>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      loading={curatorSaving}
+                      onClick={() => void enableRecommendedCveResearch()}
+                    >
+                      {t('curatorEnableRecommended')}
+                    </Button>
                   </div>
 
                   {curatorSettingsError ? (

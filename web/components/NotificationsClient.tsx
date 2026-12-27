@@ -26,6 +26,7 @@ import {
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import SecretField from '@/components/ui/SecretField';
 import {
   createNotificationChannel,
   deleteNotificationChannel,
@@ -469,6 +470,15 @@ export default function NotificationsClient() {
       <div className="rounded-card border border-border bg-surface p-3 text-xs">
         <div className="font-semibold text-text">{t('securityTitle')}</div>
         <p className="mt-1 text-muted">{t('securityNotice')}</p>
+        <div
+          data-testid="notification-redaction-preview"
+          className="mt-2 rounded-card border border-border bg-surface-2/50 px-2 py-1.5 text-muted"
+        >
+          {t('redactionPreviewLabel')}:{' '}
+          <code className="break-all font-mono text-text" data-testid="notification-redaction-example">
+            {sanitizeErrorText('bot123456:ABCDEFGHIJKLMNOPQRSTUV token')}
+          </code>
+        </div>
       </div>
 
       {error && channels.length === 0 ? (
@@ -538,15 +548,16 @@ export default function NotificationsClient() {
                             })}
                           </Badge>
                         </div>
-                        <p className="break-all text-xs text-muted">
-                          {t('tokenLabel')}:{' '}
-                          <span
-                            data-testid="notification-token-masked"
-                            className="font-mono text-text"
-                          >
-                            {maskedTokenText(channel)}
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
+                          <span>{t('tokenLabel')}:</span>
+                          <span data-testid="notification-token-masked">
+                            <SecretField
+                              state={channel.token_set ? 'set' : 'unset'}
+                              masked={maskedTokenText(channel)}
+                              hideLabel
+                            />
                           </span>
-                        </p>
+                        </div>
                         <p className="text-xs text-muted">
                           {t('updatedAt')}: {formatDateTimeLocal(channel.updated_at, locale)}
                         </p>
@@ -801,6 +812,13 @@ export default function NotificationsClient() {
             <p id={`${baseId}-token-hint`} className="text-xs text-muted">
               {tokenHint}
             </p>
+            {editing ? (
+              <SecretField
+                state="set"
+                masked="****"
+                testId="notification-form-token-state"
+              />
+            ) : null}
             {fieldError('bot_token')}
           </div>
 

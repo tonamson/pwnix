@@ -26,6 +26,7 @@ import {
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import SecretFieldDisplay from '@/components/ui/SecretField';
 import {
   createCloudAccount,
   createCloudCredential,
@@ -1397,8 +1398,13 @@ export default function CloudLabClient() {
                                   : t('statusRevoked')}
                               </Badge>
                             </TableCell>
-                            <TableCell className="font-mono text-xs">
-                              {credential.secret_masked || '****'}
+                            <TableCell>
+                              <SecretFieldDisplay
+                                state={credential.status === 'active' ? 'set' : 'clear'}
+                                masked={credential.secret_masked || '****'}
+                                testId={`cloud-credential-secret-${credential.id}`}
+                                hideLabel
+                              />
                             </TableCell>
                             <TableCell className="text-xs text-muted">
                               {formatDateTimeLocal(credential.created_at, locale)}

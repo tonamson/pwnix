@@ -130,6 +130,16 @@ export default function GeneralClient() {
         </Card>
       </div>
 
+      <Card data-testid="settings-token-guidance">
+        <CardHeader>
+          <CardTitle as="h3">{t('tokenGuidanceTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-1">
+          <p className="text-xs text-muted">{t('tokenGuidanceBody')}</p>
+          <p className="text-xs text-muted">{t('tokenGuidanceHealthNote')}</p>
+        </CardContent>
+      </Card>
+
       <section aria-labelledby="settings-general-quick-links" className="space-y-3">
         <h3 id="settings-general-quick-links" className="text-base font-semibold text-text">
           {t('quickLinksTitle')}

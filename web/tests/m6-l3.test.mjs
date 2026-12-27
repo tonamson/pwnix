@@ -100,8 +100,10 @@ test('RateLimitsClient exposes the L3 Gateway Rate Caps form with seven fields a
     assert.ok(rateLimits.includes(field), `RateLimitsClient references ${field}`);
   }
   for (const token of ["'100'", "'200'", "'60'", "'10'", "'2'"]) {
-    assert.ok(rateLimits.includes(token), `default value ${token} present`);
+    assert.ok(!rateLimits.includes(token), `no client fallback default ${token}`);
   }
+  assert.ok(rateLimits.includes('serverInputValue'), 'form values come from the server response');
+  assert.ok(rateLimits.includes('serverDisplayValue'), 'display values render exact server values');
   assert.ok(
     rateLimits.includes('as="h3"') && rateLimits.includes('<CardTitle as="h3">{t(\'l3Title\')}</CardTitle>'),
     'L3 card nests under the page h2',

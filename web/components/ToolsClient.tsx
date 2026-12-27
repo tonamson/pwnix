@@ -428,7 +428,9 @@ export default function ToolsClient() {
       ) : tools.length === 0 ? (
         <EmptyState title={t('emptyTitle')} description={t('emptyDescription')} />
       ) : (
-        <>
+        <section data-testid="tool-manifest" aria-label={t('manifestTitle')} className="space-y-3">
+          <h3 className="text-sm font-semibold text-text">{t('manifestTitle')}</h3>
+          <p className="text-xs text-muted">{t('manifestReadOnlyHint')}</p>
           <p className="text-xs text-muted">{t('countLabel', {count: formatNumber(tools.length, locale)})}</p>
           <ul className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             {tools.map((tool) => {
@@ -637,10 +639,13 @@ export default function ToolsClient() {
               );
             })}
           </ul>
-        </>
+        </section>
       )}
 
-      <OastSettingsCard retryTick={retryTick} />
+      <section data-testid="callback-oast-section" aria-label={t('oastSectionTitle')} className="space-y-2">
+        <h3 className="text-sm font-semibold text-text">{t('oastSectionTitle')}</h3>
+        <OastSettingsCard retryTick={retryTick} />
+      </section>
     </div>
   );
 }

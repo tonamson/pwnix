@@ -166,7 +166,7 @@ export default function SettingsLayout({children}: {children: ReactNode}) {
         </select>
       </div>
 
-      <nav aria-label={t('tabsLabel')} className="hidden border-b border-border lg:block">
+      <nav data-testid="settings-nav" aria-label={t('tabsLabel')} className="hidden border-b border-border lg:block">
         <div className="flex flex-wrap items-start gap-6">
           {SETTINGS_SECTIONS.map((section) => (
             <section key={section.key} aria-labelledby={`settings-section-${section.key}`} className="min-w-0">
@@ -185,6 +185,7 @@ export default function SettingsLayout({children}: {children: ReactNode}) {
                     <li key={tab.key}>
                       <Link
                         href={tab.href}
+                        data-settings-tab={tab.key}
                         aria-current={active ? 'page' : undefined}
                         className={cn(
                           'inline-flex items-center border-b-2 px-3 py-2 text-sm font-medium transition-colors',
