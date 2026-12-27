@@ -357,6 +357,18 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	if err := partnertools.RegisterAll(&partnertools.Services{Reports: devReportSvc}); err != nil {
 		return api.Deps{}, fmt.Errorf("rtd: register partner internal tools: %w", err)
 	}
+	partnerOps := &partner.OperationService{
+		Store: st, Partner: m11Partner, Approvals: approvalSvc,
+		Resolver: m11Dialer, TorSettings: m11Settings, Now: time.Now,
+	}
+	partnerCollection := &partner.CollectionService{
+		Store: st, Flags: flagSvc, Evidence: flagSvc.Evidence, Artifacts: artStore, Now: time.Now,
+	}
+	partnerProof := &partner.ProofService{Store: st, Partner: m11Partner, Artifacts: artStore, Now: time.Now}
+	partnerScorecard := &partner.ScorecardService{Store: st, Artifacts: artStore, Now: time.Now}
+	partnerRetention := &partner.RetentionService{Store: st, Evidence: flagSvc.Evidence, Artifacts: artStore, Vault: vaultSvc, Now: time.Now}
+	partnerImpact := &partner.ImpactProofService{Store: st, Artifacts: artStore, Now: time.Now}
+	partnerSource := &partner.SourceService{Store: st, Evidence: flagSvc.Evidence, Artifacts: artStore, Now: time.Now}
 	cryptoAdapters := buildCryptoAdapters(cfg, st, vaultSvc, time.Now)
 	cryptoImpactSvc := buildCryptoImpactService(st, cryptoEvidenceSvc, approvalSvc, cryptoAdapters, time.Now)
 	cryptoScanner := &cryptoproof.Scanner{
@@ -539,19 +551,24 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		Metrics:            metricsSvc,
 		// rtd enqueues lab_service_stop jobs on the same SQLite queue that rtw
 		// claims from; it never touches dind or lab runners.
-		LabCommander:        runEngine,
-		Services:            servicesManager,
-		Vault:               vaultSvc,
-		Verify:              verifySvc,
-		Approvals:           approvalSvc,
-		Research:            researchServices,
-		ResearchJobs:        runEngine,
-		Notify:              notifySvc,
-		Chains:              chainSvc,
-		Reports:             reportSvc,
-		POC:                 pocSvc,
-		OAST:                oastService,
-		Partner:             api.PartnerServices{Partner: m11Partner},
+		LabCommander: runEngine,
+		Services:     servicesManager,
+		Vault:        vaultSvc,
+		Verify:       verifySvc,
+		Approvals:    approvalSvc,
+		Research:     researchServices,
+		ResearchJobs: runEngine,
+		Notify:       notifySvc,
+		Chains:       chainSvc,
+		Reports:      reportSvc,
+		POC:          pocSvc,
+		OAST:         oastService,
+		Partner: api.PartnerServices{
+			Partner: m11Partner, Operations: partnerOps, Notifications: partnerNotify,
+			Collection: partnerCollection, Flags: flagSvc, Retention: partnerRetention,
+			Source: partnerSource, ImpactProof: partnerImpact, Proof: partnerProof,
+			Scorecard: partnerScorecard, Reports: devReportSvc,
+		},
 		Caps:                capTracker,
 		LogDir:              logDir,
 		PlatformArtifacts:   &platformapp.ArtifactService{Store: st, Artifacts: artStore},
