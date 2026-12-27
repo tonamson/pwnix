@@ -241,3 +241,9 @@ Vai trò: Bản đồ điều phối toàn bộ công việc còn lại. Mỗi m
 ## Cập nhật tiến độ
 
 Mỗi khi xong 1 task/milestone: cập nhật ledger tương ứng trong `.superpowers/sdd/<plan-basename>/progress.md` và mục tương ứng ở đây (nếu cần). Không xoá lịch sử; mọi commit trên `main`, push `origin main` sau full Docker verification; không stage `.commandcode/taste/taste.md` hoặc `.superpowers/`.
+
+
+### 20. M12 — L4/L5 Autonomous APT addendum (bổ sung 2026-12-25, ngoài 299-task baseline)
+- **Plan:** `docs/superpowers/plans/2026-12-25-pwnix-l4-l5-autonomous-apt.md` (Tasks 1–15 = **15 tasks DONE on `main`**, merged/pushed 2026-12-27; Task 15 acceptance report `docs/superpowers/reports/2026-12-25-pwnix-m12-l4-l5-acceptance.md`; guides `docs/guides/autonomous-apt-l4-l5.md` + `docs/runbooks/autonomous-apt-l4-l5.md`).
+- **Status:** COMPLETE 15/15 — M12 tracks separately from the 299 baseline (like A/H); do not double-count. M12 extends M9/M10/M11/V3/U5/V5 through explicit operator-confirmed `autonomous_apt` profiles only; M9/M11 non-goals remain in force for all non-M12 modes. Live assigned-target smoke / real Tor target / real dind builder live checks are env-gated truthful skips unless operator configures target+relay; unit/E2E fake-target tests and Docker image/Go/web gates are recorded in the acceptance report.
+- **Commits (main):** T1 `487bfce`+IAP `63586d8`; T2 `1d26d25`+`3828041`; T3 `645f248`; T4 `478f6d2`; T5 `4490805`; T6 `777c4cd`; T7 `42ce290`; T8 `9985972`+`af6baa8`; T9 `327b2e7`+`b82d45f`+`c19495c`+`3978b40`; T10 `8a35116`+`e1d0193`; T11 `660b94d`; T12 `060ac7a`; T13 `7d47c52`+`e5b424d`; T14 `5761710`; T15 docs/acceptance commit on `main`.

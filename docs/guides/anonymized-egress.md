@@ -8,3 +8,6 @@ Partner engagements run with mandatory Tor-only egress:
 - Anonymity profiles are pushed with targeted `POST /admin/anonymity` (no snapshot clobber); all checks require `tor_profile_required`/`tor_unavailable` fail-closed behavior when Tor is disabled.
 
 Settings UI: **Settings → Anonymity** (`/settings/anonymity`) shows Tor status, toggles control password generation/clear, accepts write-only bridges, and runs the Tor health check without contacting targets. Raw bridge/control/SOCKS secrets are never returned by the API.
+
+## M12 L4/L5 mode supersession note
+M12 autonomous APT mode (`docs/guides/autonomous-apt-l4-l5.md`) reuses this mandatory Tor-only egress boundary for every Internet-facing M12 path (C2 relay/session transport, exfil destinations and Tor-only telemetry endpoints) and adds no direct fallback. Non-M12 M11 non-goals remain unchanged; M12 only operates inside an explicit operator-confirmed `AutonomousAPTProfile` on an assigned target.

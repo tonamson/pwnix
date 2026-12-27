@@ -121,3 +121,6 @@ SigmaHQ rules license as verified at execution; Atomic Red Team MIT; gowitness G
 - Platform expansion (Mobile, Identity, Kubernetes, Endpoint) is documented in [attack-coverage-platforms.md](attack-coverage-platforms.md).
 - M10 has no lab target mode and no deployed lab infrastructure; every execution targets an explicitly assigned target.
 - ICS/OT (ATT&CK for ICS) and IoT are permanently out of scope: no tooling, lab, profile, manifest or ATT&CK mapping is planned or implemented.
+
+## M12 L4/L5 mode supersession note
+M12 adds explicit, operator-confirmed autonomous APT profiles (`docs/guides/autonomous-apt-l4-l5.md`). The non-goals above remain in force for M9 and every non-M12 mode; only capabilities explicitly authorized inside a validated `AutonomousAPTProfile` on an assigned target (and still subject to scope, approval, caps, Tor-only egress, redaction, cleanup and restore) receive the additive M12 behavior. M12 introduces no lab target mode.

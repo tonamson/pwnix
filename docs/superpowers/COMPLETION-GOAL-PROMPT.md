@@ -8,6 +8,8 @@ Keep the deferred items deferred unless told otherwise. Never fake pass counts.
 
 ## CURRENT STATUS (M12 update 2026-12-27 UTC)
 
+- **M12 15/15 COMPLETE (2026-12-27):** Tasks 1–15 executed/merged on `main`; guide `docs/guides/autonomous-apt-l4-l5.md`, runbook `docs/runbooks/autonomous-apt-l4-l5.md`, acceptance `docs/superpowers/reports/2026-12-25-pwnix-m12-l4-l5-acceptance.md`. Remaining broader roadmap items outside M12: OWASP Phase 2 (12), UI/UX overhaul (13), V5 internal/cryptoimpact (14), M10 truthful skips, and full ci/race evidence.
+
 - **M12 Task 14 DONE:** implant/autocampaign/engine M12 E2E tests, env-gated live-smoke hooks with truthful SKIP, `scripts/m12-live-smoke.sh` explicit SKIP/syntax check, race default package set extended with M12 packages; focused tests RC=0, bash -n OK. Task 15 docs/acceptance remains.
 
 - **M12 Task 13 DONE:** authenticated M12 APIs (`internal/api/m12.go`), telemetry bridge (`internal/telemetrybridge`), report M12 section/Navigator (`internal/report/m12.go`), notify M12 events, operator-only/U6 route matrices, web `implants` + `autonomous-apt` pages/clients with EN/VI messages + node test; Go focused tests RC=0; Docker web `npm test` 402 pass and `npm run build` RC=0. Tasks 14–15 remain.

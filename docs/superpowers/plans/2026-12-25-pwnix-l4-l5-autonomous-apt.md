@@ -1,7 +1,7 @@
 # Pwnix M12 — L4/L5 Autonomous APT Implementation Plan
 
 - Date: 2026-12-25
-- Status: **IN PROGRESS** — Tasks 1–14 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing + defense-evasion action pack + autonomous campaign engine + L4/L5 roles/skills/tool registration + L5 vulnerability research orchestrator + L5 exploit/PoC synthesis and verification + payload/stager builder + APIs/UI/report/telemetry + E2E/live-smoke/security regression); Task 15 acceptance/docs remaining (started 2026-12-27)
+- Status: **COMPLETE 15/15** — Tasks 1–15 DONE/merged on `main` (2026-12-27). Acceptance report: `docs/superpowers/reports/2026-12-25-pwnix-m12-l4-l5-acceptance.md`; operator guide/runbook: `docs/guides/autonomous-apt-l4-l5.md`, `docs/runbooks/autonomous-apt-l4-l5.md`. Live target/Tor/dind smoke env-gated truthful skips recorded in the acceptance report; all unit/E2E/focused/Docker gates recorded there.
 - Spec: `docs/superpowers/specs/2026-12-25-pwnix-l4-l5-autonomous-apt-addendum.md`
 - Direction report: `docs/superpowers/reports/2026-12-25-pwnix-l4-l5-autonomous-apt-operator-directive.md`
 - Prerequisite: **M11 Tor-only egress completed** (or at minimum M11 fail-closed Tor-only egress guard + U6 re-certification) and current baseline tasks reconciled on `main`. Re-verify post-M11 HEAD contracts at Task 1; do not assume symbols from this planning snapshot.
@@ -302,6 +302,8 @@
 - Full operator guide/runbook for L4/L5 (profiles, authorization, kill switch, keys/decrypt custody, cleanup, troubleshooting, limitations), acceptance evidence with exact commands/results/skips, final main gate, cleanup worktrees/volumes, push `origin/main`.
 
 **Commit:** `docs(m12): complete L4/L5 acceptance, docs and roadmap updates`
+
+**Task 15 result (2026-12-27):** DONE — operator guide `docs/guides/autonomous-apt-l4-l5.md`, runbook `docs/runbooks/autonomous-apt-l4-l5.md`, acceptance report `docs/superpowers/reports/2026-12-25-pwnix-m12-l4-l5-acceptance.md`; M9/M11 guide cross-links/supersession notes for M12 mode only; master roadmap §20 M12 status/counts and COMPLETION-GOAL status updated; plan status COMPLETE 15/15; final clean-worktree Go and ci/race/web gate evidence recorded in acceptance report (truthful skips for live target/Tor/dind).
 
 ---
 
