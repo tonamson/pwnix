@@ -40,7 +40,7 @@ Authenticated M12 APIs are under `/api/v1/engagements/{id}/m12/*` and `/api/v1/m
 
 All non-GET M12 routes are classified in the operator-only matrix and U6 security route matrix; auth is required; bodies are strict JSON bounded; session key hashes and raw exfil links are never returned.
 
-Web pages: `/[locale]/implants` (implants, sessions, persistence, exfil jobs, stealth actions) and `/[locale]/autonomous-apt` (campaign timeline, pause/resume/stop/kill switch, vuln runs). EN/VI message keys are at parity.
+Web pages: the M12 `/[locale]/implants` and `/[locale]/autonomous-apt` pages were removed from the web navigation on 2026-12-27 because the production daemons do not wire the M12 campaign/vulnresearch/exploitgen/telemetry/exfil runtimes end-to-end; the authenticated API contract above remains available. Re-add web pages only when the runtime and data path are wired.
 
 Reports: `internal/report/m12.go` adds a bounded `M12` section containing campaign steps, exfil manifest metadata/chunk hashes with raw data link gated, persistence inventory, stealth actions, vulnerability runs/candidates, ATT&CK technique list and a Navigator layer helper.
 

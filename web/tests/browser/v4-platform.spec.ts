@@ -453,40 +453,15 @@ test.describe('V4 platform settings, evidence and artifact UI', () => {
       ),
     ).toBeVisible();
 
-    await page.getByRole('button', {name: 'Probe provider'}).click();
-    await expect
-      .poll(() =>
-        requests.some(
-          (req) =>
-            req.method === 'POST' &&
-            req.path === '/api/v1/settings/rea/rea-1/probe',
-        ),
-      )
-      .toBe(true);
+    // Production does not wire provider/capability probes or profile verification;
+    // the page is a truthful read-only view with no dead action controls.
+    await expect(page.getByText(EN.Platforms.readOnlyNote)).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Probe provider'})).toHaveCount(0);
+    await expect(page.getByRole('button', {name: 'Probe capability'})).toHaveCount(0);
+    await expect(page.getByRole('button', {name: 'Verify profile'})).toHaveCount(0);
 
     const adbRow = page.getByTestId('tool-profile-row-adb_action');
     await expect(adbRow.getByText('Declared', {exact: true})).toBeVisible();
-    await adbRow.getByRole('button', {name: 'Verify profile'}).click();
-    await expect
-      .poll(() =>
-        requests.some(
-          (req) =>
-            req.method === 'POST' &&
-            req.path === '/api/v1/settings/tool-profiles/adb_action/verify',
-        ),
-      )
-      .toBe(true);
-
-    await mitmRow.getByRole('button', {name: 'Probe capability'}).click();
-    await expect
-      .poll(() =>
-        requests.some(
-          (req) =>
-            req.method === 'POST' &&
-            req.path === '/api/v1/settings/capabilities/mitm_proxy/probe',
-        ),
-      )
-      .toBe(true);
 
     expect(errors).toEqual([]);
   });
@@ -726,44 +701,12 @@ test.describe('V4 platform settings, evidence and artifact UI', () => {
       )
       .toBe(true);
 
-    await page.locator('#rea-artifact-id').fill('app-1');
-    await expect(page.locator('#rea-command')).toBeDisabled();
-    await expect(page.locator('#rea-command option')).toHaveCount(1);
-    await page.locator('#rea-target-kind').selectOption('mobile_android');
-    await expect(page.locator('#rea-command')).toBeEnabled();
-    await expect(page.locator('#rea-command option')).toHaveCount(2);
-    await expect(page.locator('#rea-command')).toContainText('inspect-android-package');
-    await page.locator('#rea-command').selectOption('inspect-android-package');
-    await page.locator('#rea-target-kind').selectOption('desktop_electron');
-    await expect(page.locator('#rea-command')).toHaveValue('');
-    await expect(page.locator('#rea-command option')).toHaveCount(2);
-    await expect(page.locator('#rea-command')).toContainText('analyze-javascript-application');
-    await page.locator('#rea-target-kind').selectOption('mobile_android');
-    await page.locator('#rea-command').selectOption('inspect-android-package');
-    await page.locator('#rea-provider-id').fill('rea-1');
-    await page.getByRole('button', {name: 'Queue analysis'}).click();
-    await expect(page.getByTestId('rea-queued-result')).toContainText('rea-2');
-    const queuedRequest = requests.find(
-      (req) =>
-        req.method === 'POST' &&
-        req.path === '/api/v1/campaigns/eng-1/rea-analyses',
-    );
-    expect(queuedRequest?.body).toEqual(
-      expect.objectContaining({
-        artifact_id: 'app-1',
-        target_kind: 'mobile_android',
-        provider_id: 'rea-1',
-        command: 'inspect-android-package',
-      }),
-    );
-    await expect
-      .poll(() =>
-        requests.some(
-          (req) =>
-            req.method === 'GET' && req.path === '/api/v1/rea-analyses/rea-2',
-        ),
-      )
-      .toBe(true);
+    // No REA provider can be registered through this server, so the page is a
+    // truthful read-only history with no dead enqueue form.
+    await expect(page.getByText(EN.PlatformREA.enqueueUnavailable)).toBeVisible();
+    await expect(page.getByRole('button', {name: 'Queue analysis'})).toHaveCount(0);
+    await expect(page.locator('#rea-artifact-id')).toHaveCount(0);
+    await expect(page.getByText(EN.PlatformLabs.mitmUnavailable)).toBeVisible();
 
     // Masked evidence by default: raw sentinel is absent from DOM and storage.
     const evidenceRow = page.getByTestId('evidence-row-ev-1');

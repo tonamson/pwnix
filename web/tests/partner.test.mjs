@@ -31,7 +31,8 @@ test('partner api paths, page and client contract', () => {
     'rotatePartnerAnonymity',
     'getAnonymitySettings',
     'updateAnonymitySettings',
-    'testAnonymityTor',
+    'listEngagements',
+    'useToken',
     'listPartnerOperations',
     'getPartnerOperationAnonymity',
     'getPartnerOperationScorecard',
@@ -44,6 +45,8 @@ test('partner api paths, page and client contract', () => {
   ]) {
     assert.ok(client.includes(marker), `PartnerClient includes ${marker}`);
   }
+  assert.ok(!client.includes('testAnonymityTor'), 'no dead Tor connectivity probe control');
+  assert.ok(!client.includes('apiFetch<Engagement[]>'), 'engagements use the real list wrapper');
   assert.ok(!client.includes('dangerouslySetInnerHTML'));
   assert.ok(!client.includes('localStorage'));
   assert.ok(!client.includes('console.'));

@@ -299,8 +299,6 @@
     "research": "Research",
     "impact": "Impact campaigns",
     "system": "System",
-    "implants": "Implants",
-    "autonomousAPT": "Autonomous APT",
     "overview": "Overview",
     "operations": "Operations",
     "evidence": "Evidence",
@@ -3459,7 +3457,7 @@
   },
   "Platforms": {
     "title": "Platforms and reverse engineering",
-    "subtitle": "REA providers, capability probes and lazy tool profiles. Every status comes from the API.",
+    "subtitle": "REA providers, capability statuses and lazy tool profiles. Every status comes from the API.",
     "refresh": "Refresh",
     "loading": "Loading platform settings...",
     "loadErrorTitle": "Platform settings could not be loaded",
@@ -3672,7 +3670,8 @@
     "statusSigned": "Signed",
     "statusConfirmed": "Confirmed",
     "statusPartial": "Partial",
-    "statusReverted": "Reverted"
+    "statusReverted": "Reverted",
+    "readOnlyNote": "Read-only view: provider probing, capability probing and tool-profile verification are not wired on this server; only stored status rows and license acknowledgements are shown."
   },
   "PlatformLabs": {
     "title": "Platform labs",
@@ -3742,7 +3741,8 @@
     "mitmCreatedAt": "Created",
     "mitmCaptureArtifact": "Capture artifact",
     "mitmProfileDefault": "lab-mitm",
-    "mitmSessionsTitle": "Session list"
+    "mitmSessionsTitle": "Session list",
+    "mitmUnavailable": "Read-only view: the server has no lab MITM runtime configured, so session start and stop controls are unavailable."
   },
   "PlatformIAP": {
     "title": "IAP ledger and proof",
@@ -3842,7 +3842,7 @@
   },
   "PlatformREA": {
     "title": "REA artifact analyses",
-    "hint": "Queue bounded static REA analyses for an uploaded artifact and inspect provider results, evidence IDs and limitations.",
+    "hint": "Inspect read-only history of bounded static REA analyses, including provider results, evidence IDs and limitations.",
     "loading": "Loading REA analyses...",
     "loadErrorTitle": "REA analyses could not be loaded",
     "refresh": "Refresh",
@@ -3899,7 +3899,8 @@
     "detailCompletedAt": "Completed",
     "noLimitations": "No limitations reported.",
     "noEvidence": "No evidence IDs reported.",
-    "loadingDetail": "Loading..."
+    "loadingDetail": "Loading...",
+    "enqueueUnavailable": "Read-only view: no REA provider is registered or seeded by this server, so new static analyses cannot be queued here."
   },
   "Crypto": {
     "title": "Crypto impact proof",
@@ -5597,7 +5598,8 @@
     "pendingActionApprovalRetry": "Retry with action approval",
     "pendingActionApprovalHint": "Approval credentials stay on this page only and are never placed in the URL. Expired, tampered or replayed approvals are rejected.",
     "pendingActionApprovalMissing": "Enter both approval ID and approval hash.",
-    "goToEngagements": "Open projects"
+    "goToEngagements": "Open projects",
+    "executorLimitation": "Server wiring note: autonomous planner actions are fail-closed in this build. Starting a campaign records bounded failed iterations and cleanup instead of executing sandbox actions."
   },
   "SystemMetrics": {
     "title": "System health",
@@ -5983,7 +5985,13 @@
     "kubeconfigMissing": "Kubeconfig bootstrap is not configured on the server.",
     "empty": "Nothing assigned yet.",
     "mode": "Target mode: assigned_sandbox",
-    "targetModeLabel": "Target mode"
+    "targetModeLabel": "Target mode",
+    "selectEngagement": "Select an engagement",
+    "noEngagements": "No engagements are available.",
+    "clusterFingerprint": "Cluster fingerprint",
+    "namespaceAllowlist": "Namespace allowlist (comma separated)",
+    "hostKeyFingerprint": "Host key fingerprint",
+    "loadError": "Assigned target data could not be loaded"
   },
   "Partner": {
     "title": "Partner engagement",
@@ -6045,7 +6053,8 @@
     "runId": "Run ID",
     "size": "Size",
     "createdAt": "Created",
-    "anonymityLimits": "Tor changes the network origin seen by the target. It does not make activity invisible, hide tool fingerprints, or prevent target-side logs."
+    "anonymityLimits": "Tor changes the network origin seen by the target. It does not make activity invisible, hide tool fingerprints, or prevent target-side logs.",
+    "noEngagements": "No engagements are available."
   },
   "Anonymity": {
     "title": "Anonymity and Tor routing",
@@ -6101,67 +6110,6 @@
     "rotateSuccess": "Circuit rotated: generation {generation}",
     "rotateError": "Could not rotate the partner circuit",
     "rotateNeeded": "Enter an engagement ID to rotate its partner circuit."
-  },
-  "Implants": {
-    "title": "Implants & C2 sessions",
-    "subtitle": "Assigned-target implants, sessions, persistence, exfiltration jobs and stealth actions.",
-    "engagement": "Engagement ID",
-    "engagementPlaceholder": "Enter engagement ID",
-    "refresh": "Refresh",
-    "loadError": "Unable to load implant data.",
-    "implantsTitle": "Implants",
-    "sessionsTitle": "Sessions",
-    "persistenceTitle": "Persistence",
-    "exfilTitle": "Exfil jobs",
-    "stealthTitle": "Stealth actions",
-    "emptyImplants": "No implants recorded yet.",
-    "emptySessions": "No sessions recorded yet.",
-    "emptyPersistence": "No persistence records yet.",
-    "emptyExfil": "No exfil jobs recorded yet.",
-    "emptyStealth": "No stealth actions recorded yet.",
-    "id": "ID",
-    "target": "Target",
-    "platform": "Platform",
-    "status": "Status",
-    "implant": "Implant",
-    "sequence": "Sequence",
-    "technique": "Technique",
-    "destination": "Destination",
-    "bytes": "Bytes",
-    "chunks": "Chunks",
-    "class": "Class",
-    "action": "Action"
-  },
-  "AutonomousAPT": {
-    "title": "Autonomous APT (L4/L5)",
-    "subtitle": "Operator-confirmed campaign state, kill switch, vulnerability research and exploit candidates.",
-    "engagement": "Engagement ID",
-    "engagementPlaceholder": "Enter engagement ID",
-    "refresh": "Refresh",
-    "loadError": "Unable to load campaign data.",
-    "actionError": "Campaign control failed.",
-    "queued": "Campaign control queued.",
-    "campaignsTitle": "Campaigns",
-    "timelineTitle": "Timeline",
-    "vulnTitle": "Vulnerability research",
-    "id": "ID",
-    "goal": "Goal",
-    "status": "Status",
-    "actions": "Actions",
-    "view": "View",
-    "pause": "Pause",
-    "resume": "Resume",
-    "stop": "Stop",
-    "killSwitch": "Kill switch",
-    "step": "Step",
-    "kind": "Kind",
-    "outputHash": "Output hash",
-    "target": "Target",
-    "findingsArtifact": "Findings artifact",
-    "emptyCampaigns": "No autonomous campaigns yet.",
-    "emptySteps": "No steps recorded yet.",
-    "emptyVuln": "No vulnerability research runs yet.",
-    "reportLink": "Open engagement report"
   },
   "Evidence": {
     "title": "Evidence",

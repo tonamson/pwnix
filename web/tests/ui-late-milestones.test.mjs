@@ -78,8 +78,6 @@ test('every landed late-milestone route has a page entry and its component evide
     ['system', 'SystemMetricsClient', ['data-testid="system-metrics"', 'sectionSecurity', 'sectionStorage']],
     ['crypto', 'CryptoProofClient', ['data-testid="crypto-proof"', 'EvidencePanel', 'dryRun', 'approvalRequest']],
     ['impact', 'ImpactCampaignClient', ['data-testid="impact-page"', 'approval_id', 'approval_hash', 'impact-step-up']],
-    ['autonomous-apt', 'AutonomousAPTClient', ['m12Campaigns', 'killSwitch']],
-    ['implants', 'ImplantClient', ['m12Implants', 'm12ImplantSessions', 'm12Persistence']],
     ['playbooks', 'PlaybooksClient', ['PlaybooksClient']],
     ['policy', 'PolicyClient', ['Approvals']],
   ];

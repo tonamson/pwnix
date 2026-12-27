@@ -25,10 +25,7 @@ import {
   getCapabilities,
   getREASettings,
   listToolProfiles,
-  probeCapability,
-  probeREAProvider,
   updateREASettings,
-  verifyToolProfile,
 } from '@/lib/api';
 import {formatBytes, formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
@@ -142,20 +139,6 @@ export default function PlatformSettingsClient() {
     return key ? t(key) : humanizeEnum(value);
   }
 
-  async function probeProvider(provider: REAProviderProfile) {
-    const key = `provider:${provider.id}`;
-    setBusyKey(key);
-    try {
-      await probeREAProvider(provider.id);
-      toast({title: t('providerProbed'), tone: 'success'});
-      await load();
-    } catch (err) {
-      toast({title: t('providerProbeError'), description: errorMessage(err), tone: 'danger'});
-    } finally {
-      setBusyKey('');
-    }
-  }
-
   async function toggleProvider(provider: REAProviderProfile) {
     const key = `provider-toggle:${provider.id}`;
     setBusyKey(key);
@@ -197,34 +180,6 @@ export default function PlatformSettingsClient() {
     }
   }
 
-  async function probeOneCapability(row: CapabilityRow) {
-    const key = `capability:${row.name}`;
-    setBusyKey(key);
-    try {
-      await probeCapability(row.name);
-      toast({title: t('capabilityProbed'), tone: 'success'});
-      await load();
-    } catch (err) {
-      toast({title: t('capabilityProbeError'), description: errorMessage(err), tone: 'danger'});
-    } finally {
-      setBusyKey('');
-    }
-  }
-
-  async function verifyProfile(profile: ToolProfile) {
-    const key = `profile:${profile.name}`;
-    setBusyKey(key);
-    try {
-      await verifyToolProfile(profile.name);
-      toast({title: t('toolProfileVerified'), tone: 'success'});
-      await load();
-    } catch (err) {
-      toast({title: t('toolProfileVerifyError'), description: errorMessage(err), tone: 'danger'});
-    } finally {
-      setBusyKey('');
-    }
-  }
-
   if (!ready) {
     return <SettingsSkeleton label={t('loading')} />;
   }
@@ -249,6 +204,10 @@ export default function PlatformSettingsClient() {
           {t('refresh')}
         </Button>
       </header>
+
+      <p className="rounded-none border border-border bg-surface-2/40 p-3 text-xs text-muted">
+        {t('readOnlyNote')}
+      </p>
 
       {!loaded && loading ? (
         <SettingsSkeleton label={t('loading')} />
@@ -319,7 +278,6 @@ export default function PlatformSettingsClient() {
                       </TableHeader>
                       <TableBody>
                         {rea.providers.map((provider) => {
-                          const providerBusy = busyKey === `provider:${provider.id}`;
                           const toggleBusy = busyKey === `provider-toggle:${provider.id}`;
                           const ackBusy = busyKey === `provider-ack:${provider.id}`;
                           return (
@@ -351,15 +309,6 @@ export default function PlatformSettingsClient() {
                               </TableCell>
                               <TableCell>
                                 <div className="flex flex-wrap gap-1.5">
-                                  <Button
-                                    variant="secondary"
-                                    size="sm"
-                                    loading={providerBusy}
-                                    disabled={busyKey !== ''}
-                                    onClick={() => void probeProvider(provider)}
-                                  >
-                                    {providerBusy ? t('probingProvider') : t('probeProvider')}
-                                  </Button>
                                   <Button
                                     variant="secondary"
                                     size="sm"
@@ -509,14 +458,10 @@ export default function PlatformSettingsClient() {
                       <TableHead>{t('capabilityStatus')}</TableHead>
                       <TableHead>{t('capabilityReason')}</TableHead>
                       <TableHead>{t('capabilityVerifiedAt')}</TableHead>
-                      <TableHead>
-                        <span className="sr-only">{t('columnActions')}</span>
-                      </TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {capabilities.map((row) => {
-                      const busy = busyKey === `capability:${row.name}`;
                       const labelKey = capabilityStatusKey(row.status) || statusLabelKey(row.status);
                       const label = labelKey ? t(labelKey) : humanizeEnum(row.status);
                       return (
@@ -532,17 +477,6 @@ export default function PlatformSettingsClient() {
                             {row.verified_at
                               ? formatDateTimeLocal(row.verified_at, locale)
                               : '—'}
-                          </TableCell>
-                          <TableCell>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              loading={busy}
-                              disabled={busyKey !== ''}
-                              onClick={() => void probeOneCapability(row)}
-                            >
-                              {busy ? t('probingCapability') : t('probeCapability')}
-                            </Button>
                           </TableCell>
                         </TableRow>
                       );
@@ -572,14 +506,10 @@ export default function PlatformSettingsClient() {
                       <TableHead>{t('toolProfileImageDigest')}</TableHead>
                       <TableHead>{t('toolProfileStatus')}</TableHead>
                       <TableHead>{t('toolProfileVerifiedAt')}</TableHead>
-                      <TableHead>
-                        <span className="sr-only">{t('columnActions')}</span>
-                      </TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {toolProfiles.map((profile) => {
-                      const busy = busyKey === `profile:${profile.name}`;
                       const labelKey = statusLabelKey(profile.status);
                       const label = labelKey ? t(labelKey) : humanizeEnum(profile.status);
                       return (
@@ -600,17 +530,6 @@ export default function PlatformSettingsClient() {
                             {profile.verified_at
                               ? formatDateTimeLocal(profile.verified_at, locale)
                               : '—'}
-                          </TableCell>
-                          <TableCell>
-                            <Button
-                              variant="secondary"
-                              size="sm"
-                              loading={busy}
-                              disabled={busyKey !== '' || !profile.image_ref}
-                              onClick={() => void verifyProfile(profile)}
-                            >
-                              {busy ? t('verifyingToolProfile') : t('verifyToolProfile')}
-                            </Button>
                           </TableCell>
                         </TableRow>
                       );

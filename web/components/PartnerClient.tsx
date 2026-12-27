@@ -2,7 +2,19 @@
 
 import {useEffect, useState} from 'react';
 import {useTranslations} from 'next-intl';
-import {Badge, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, Select} from '@/components/ui';
+import {
+  Badge,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  EmptyState,
+  ErrorState,
+  Input,
+  Select,
+  Skeleton,
+} from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import EvidencePanel from '@/components/EvidencePanel';
 import SecretField from '@/components/ui/SecretField';
 import {apiFetch} from '@/lib/api';
@@ -14,12 +26,14 @@ import {
   getPartnerBundle,
   getPartnerOperationAnonymity,
   getPartnerOperationScorecard,
+  listEngagements,
   listPartnerOperations,
   rotatePartnerAnonymity,
-  testAnonymityTor,
   updateAnonymitySettings,
 } from '@/lib/api';
 import {apiPaths} from '@/lib/apiPaths.mjs';
+import {errorMessage} from '@/lib/run';
+import {useToken} from '@/lib/token';
 import type {
   AnonymitySettings,
   Engagement,
@@ -27,16 +41,21 @@ import type {
   PartnerBundle,
   PartnerOperation,
   PartnerOperationScorecard,
-  TorHealthStatus,
 } from '@/lib/types';
 
 export default function PartnerClient() {
   const t = useTranslations('Partner');
+  const {token, ready} = useToken();
   const [engagements, setEngagements] = useState<Engagement[]>([]);
+  const [engagementsLoading, setEngagementsLoading] = useState(true);
+  const [engagementsError, setEngagementsError] = useState('');
   const [engagementId, setEngagementId] = useState('');
   const [bundle, setBundle] = useState<PartnerBundle | null>(null);
+  const [bundleError, setBundleError] = useState('');
   const [settings, setSettings] = useState<AnonymitySettings | null>(null);
-  const [torHealth, setTorHealth] = useState<TorHealthStatus | null>(null);
+  const [settingsLoading, setSettingsLoading] = useState(true);
+  const [settingsError, setSettingsError] = useState('');
+  const [reloadTick, setReloadTick] = useState(0);
   const [operations, setOperations] = useState<PartnerOperation[]>([]);
   const [proofs, setProofs] = useState<PartnerAnonymityProofSummary[]>([]);
   const [scorecard, setScorecard] = useState<PartnerOperationScorecard | null>(null);
@@ -65,25 +84,83 @@ export default function PartnerClient() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const q = params.get('engagement_id') ?? '';
-    setEngagementId(q);
-    apiFetch<Engagement[]>(apiPaths.engagements())
-      .then((res) => setEngagements(Array.isArray(res) ? res : []))
-      .catch(() => setEngagements([]));
-    getAnonymitySettings()
-      .then((res) => {
-        setSettings(res);
-        setControlEnabled(res.control_enabled);
-      })
-      .catch(() => setSettings(null));
+    if (q) setEngagementId(q);
   }, []);
 
   useEffect(() => {
-    if (!engagementId.trim()) {
-      setBundle(null);
+    if (!ready) return;
+    if (!token) {
+      setEngagements([]);
+      setEngagementsLoading(false);
+      setEngagementsError('');
+      setSettings(null);
+      setSettingsLoading(false);
+      setSettingsError('');
       return;
     }
-    getPartnerBundle(engagementId.trim())
+    const controller = new AbortController();
+    const {signal} = controller;
+    setEngagementsLoading(true);
+    setEngagementsError('');
+    listEngagements({signal})
+      .then((list) => {
+        if (signal.aborted) return;
+        const items = Array.isArray(list) ? list : [];
+        setEngagements(items);
+        setEngagementId((current) => {
+          if (current && items.some((item) => item.id === current)) return current;
+          const fromQuery = new URLSearchParams(window.location.search).get('engagement_id') ?? '';
+          if (fromQuery && items.some((item) => item.id === fromQuery)) return fromQuery;
+          return items[0]?.id ?? '';
+        });
+      })
+      .catch((err) => {
+        if (signal.aborted) return;
+        setEngagements([]);
+        setEngagementsError(errorMessage(err));
+      })
+      .finally(() => {
+        if (!signal.aborted) setEngagementsLoading(false);
+      });
+
+    setSettingsLoading(true);
+    setSettingsError('');
+    getAnonymitySettings({signal})
       .then((res) => {
+        if (signal.aborted) return;
+        setSettings(res);
+        setControlEnabled(res.control_enabled);
+      })
+      .catch((err) => {
+        if (signal.aborted) return;
+        setSettings(null);
+        setSettingsError(errorMessage(err));
+      })
+      .finally(() => {
+        if (!signal.aborted) setSettingsLoading(false);
+      });
+    return () => controller.abort();
+  }, [ready, token, reloadTick]);
+
+  useEffect(() => {
+    if (!ready || !token || !engagementId.trim()) {
+      setBundle(null);
+      setBundleError('');
+      setCollections([]);
+      setReports([]);
+      setOperations([]);
+      setProofs([]);
+      setScorecard(null);
+      setFlags([]);
+      return;
+    }
+    const controller = new AbortController();
+    const {signal} = controller;
+    const id = engagementId.trim();
+    setBundleError('');
+    getPartnerBundle(id, {signal})
+      .then((res) => {
+        if (signal.aborted) return;
         setBundle(res);
         setPartnerName(res.partner.partner_name);
         setTargetKind(res.partner.target_kind);
@@ -92,15 +169,28 @@ export default function PartnerClient() {
         setEgressMode(res.partner.egress_mode);
         setTelemetry(res.partner.blue_team_telemetry);
       })
-      .catch(() => setBundle(null));
-    apiFetch<{collections?: typeof collections}>(apiPaths.partnerCollections(engagementId.trim()))
-      .then((res) => setCollections(Array.isArray(res.collections) ? res.collections : []))
-      .catch(() => setCollections([]));
-    apiFetch<{reports?: typeof reports}>(apiPaths.partnerReports(engagementId.trim()))
-      .then((res) => setReports(Array.isArray(res.reports) ? res.reports : []))
-      .catch(() => setReports([]));
-    listPartnerOperations(engagementId.trim())
+      .catch((err) => {
+        if (signal.aborted) return;
+        setBundle(null);
+        setBundleError(errorMessage(err));
+      });
+    apiFetch<{collections?: typeof collections}>(apiPaths.partnerCollections(id))
       .then((res) => {
+        if (!signal.aborted) setCollections(Array.isArray(res.collections) ? res.collections : []);
+      })
+      .catch(() => {
+        if (!signal.aborted) setCollections([]);
+      });
+    apiFetch<{reports?: typeof reports}>(apiPaths.partnerReports(id))
+      .then((res) => {
+        if (!signal.aborted) setReports(Array.isArray(res.reports) ? res.reports : []);
+      })
+      .catch(() => {
+        if (!signal.aborted) setReports([]);
+      });
+    listPartnerOperations(id, {signal})
+      .then((res) => {
+        if (signal.aborted) return;
         const ops = res.operations ?? [];
         setOperations(ops);
         if (ops.length > 0) {
@@ -120,12 +210,14 @@ export default function PartnerClient() {
         }
       })
       .catch(() => {
+        if (signal.aborted) return;
         setOperations([]);
         setProofs([]);
         setScorecard(null);
         setFlags([]);
       });
-  }, [engagementId]);
+    return () => controller.abort();
+  }, [ready, token, engagementId]);
 
   const savePartner = async () => {
     setError('');
@@ -178,16 +270,6 @@ export default function PartnerClient() {
     }
   };
 
-  const checkTor = async () => {
-    setError('');
-    try {
-      setTorHealth(await testAnonymityTor());
-    } catch {
-      setTorHealth(null);
-      setError(t('torUnavailable'));
-    }
-  };
-
   const rotateCircuit = async () => {
     setError('');
     try {
@@ -228,46 +310,76 @@ export default function PartnerClient() {
     }
   };
 
+  const header = (
+    <header className="space-y-1">
+      <h1 className="text-2xl font-semibold">{t('title')}</h1>
+      <p className="text-sm opacity-80">{t('subtitle')}</p>
+    </header>
+  );
+
+  if (!ready) {
+    return (
+      <div className="space-y-6" data-testid="partner-page" aria-busy="true">
+        {header}
+        <p role="status" className="sr-only">{t('loading')}</p>
+        <Skeleton className="h-24" />
+        <Skeleton className="h-48" />
+      </div>
+    );
+  }
+
+  if (!token) {
+    return (
+      <div className="space-y-6" data-testid="partner-page">
+        {header}
+        <ApiUnavailable />
+      </div>
+    );
+  }
+
   return (
-    <main className="space-y-6 p-4" data-testid="partner-page">
-      <header className="space-y-1">
-        <h1 className="text-2xl font-semibold">{t('title')}</h1>
-        <p className="text-sm opacity-80">{t('subtitle')}</p>
-      </header>
-      {error ? <p className="text-sm text-danger">{error}</p> : null}
-      {notice ? <p className="text-sm text-success">{notice}</p> : null}
+    <div className="space-y-6" data-testid="partner-page">
+      {header}
+      {error ? <p role="alert" className="text-sm text-danger">{error}</p> : null}
+      {notice ? <p role="status" className="text-sm text-success">{notice}</p> : null}
 
       <Card>
         <CardHeader><CardTitle>{t('engagement')}</CardTitle></CardHeader>
         <CardContent className="space-y-3">
-          <Select
-            aria-label={t('selectEngagement')}
-            value={engagementId}
-            onChange={(e) => setEngagementId(e.target.value)}
-          >
-            <option value="">{t('selectEngagement')}</option>
-            {engagements.map((eng) => (
-              <option key={eng.id} value={eng.id}>{eng.name || eng.id}</option>
-            ))}
-          </Select>
+          {engagementsError ? (
+            <ErrorState
+              title={t('error')}
+              message={engagementsError}
+              onRetry={() => setReloadTick((value) => value + 1)}
+            />
+          ) : engagementsLoading ? (
+            <Skeleton className="h-10" />
+          ) : engagements.length === 0 ? (
+            <EmptyState title={t('noEngagements')} />
+          ) : (
+            <Select
+              aria-label={t('selectEngagement')}
+              value={engagementId}
+              onChange={(e) => setEngagementId(e.target.value)}
+            >
+              <option value="">{t('selectEngagement')}</option>
+              {engagements.map((eng) => (
+                <option key={eng.id} value={eng.id}>{eng.name || eng.id}</option>
+              ))}
+            </Select>
+          )}
           {bundle ? (
-            <div className="flex items-center gap-2 text-sm">
+            <div className="flex flex-wrap items-center gap-2 text-sm">
               <Badge tone={bundle.tor.enabled ? 'success' : 'warning'}>
                 {bundle.tor.enabled ? t('torReady') : t('torUnavailable')}
               </Badge>
               <span>{t('circuit')}: {bundle.tor.circuit_generation}</span>
-              <button type="button" className="rounded-none border px-3 py-1" onClick={checkTor}>
-                {t('checkTor')}
-              </button>
-              {torHealth ? (
-                <Badge tone={torHealth.ready ? 'success' : 'warning'}>
-                  {torHealth.ready ? t('torReady') : t('torUnavailable')}
-                </Badge>
-              ) : null}
               <button type="button" className="rounded-none border px-3 py-1" onClick={rotateCircuit}>
                 {t('rotate')}
               </button>
             </div>
+          ) : bundleError ? (
+            <p className="text-xs text-muted">{bundleError}</p>
           ) : null}
         </CardContent>
       </Card>
@@ -504,7 +616,15 @@ export default function PartnerClient() {
       <Card>
         <CardHeader><CardTitle>{t('settingsTitle')}</CardTitle></CardHeader>
         <CardContent className="space-y-3">
-          {settings ? (
+          {settingsError ? (
+            <ErrorState
+              title={t('error')}
+              message={settingsError}
+              onRetry={() => setReloadTick((value) => value + 1)}
+            />
+          ) : settingsLoading ? (
+            <Skeleton className="h-24" />
+          ) : settings ? (
             <>
               <p className="rounded-none border border-border bg-surface-2/40 p-2 text-xs opacity-80" data-testid="partner-anonymity-limits">
                 {t('anonymityLimits')}
@@ -530,11 +650,9 @@ export default function PartnerClient() {
                 {t('saveSettings')}
               </button>
             </>
-          ) : (
-            <p className="text-sm opacity-80">{t('loading')}</p>
-          )}
+          ) : null}
         </CardContent>
       </Card>
-    </main>
+    </div>
   );
 }

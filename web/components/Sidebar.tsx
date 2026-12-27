@@ -97,8 +97,6 @@ export const NAV_GROUPS: NavGroup[] = [
       },
       {href: '/campaigns/new', labelKey: 'newCampaign', icon: 'campaigns'},
       {href: '/playbooks', labelKey: 'playbooks', icon: 'playbooks'},
-      {href: '/autonomous-apt', labelKey: 'autonomousAPT', icon: 'campaigns'},
-      {href: '/implants', labelKey: 'implants', icon: 'sessions'},
     ],
   },
   {

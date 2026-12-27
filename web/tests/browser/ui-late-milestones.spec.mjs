@@ -150,7 +150,7 @@ test.describe('UI late milestone pages', () => {
     const OPERATOR_SECRET = 'PARTNER_OPERATOR_SECRET_SENTINEL';
     const {requests} = await seed(page, async ({method, path, json, text}) => {
       if (method === 'GET' && path === '/api/v1/engagements') {
-        await json([{id: 'eng-1', name: 'Partner Lab', client: 'lab', contract_ref: 'lab', authorized_by: 'operator', valid_from: NOW, valid_to: NOW, status: 'active', notes: '', profile: 'web', environment: 'lab', created_at: NOW, updated_at: NOW}]);
+        await json({data: [{id: 'eng-1', name: 'Partner Lab', client: 'lab', contract_ref: 'lab', authorized_by: 'operator', valid_from: NOW, valid_to: NOW, status: 'active', notes: '', profile: 'web', environment: 'lab', created_at: NOW, updated_at: NOW}]});
         return true;
       }
       if (method === 'GET' && path === '/api/v1/settings/anonymity') {
@@ -220,7 +220,7 @@ test.describe('UI late milestone pages', () => {
   });
 
   test('all late-milestone static routes have page entries and render in EN/VI shells', async ({page}) => {
-    const routes = ['attack-coverage', 'partner', 'sessions', 'cloud', 'research', 'system', 'crypto', 'impact', 'autonomous-apt', 'implants', 'playbooks', 'policy'];
+    const routes = ['attack-coverage', 'partner', 'sessions', 'cloud', 'research', 'system', 'crypto', 'impact', 'playbooks', 'policy'];
     for (const route of routes) {
       for (const locale of ['en', 'vi']) {
         const response = await page.request.get(`${baseURL}/${locale}/${route}`);

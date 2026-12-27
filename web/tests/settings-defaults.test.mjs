@@ -82,8 +82,10 @@ test('secret fields are write-only with SecretField across providers, cloud, Tel
   assert.ok(!/invisible|undetectable|anonymous guaranteed/i.test(en.Anonymity.honestLimits));
   assert.match(en.Anonymity.honestLimits, /does not/i);
   const m10 = read('../components/M10AssignedTargetsPanel.tsx');
-  assert.ok(m10.includes("target_mode: 'assigned_sandbox'"));
+  assert.ok(m10.includes('assigned_sandbox'));
   assert.ok(m10.includes("value=\"assigned_sandbox\""));
+  // The API rejects unknown fields; assigned_sandbox is derived server-side.
+  assert.ok(!m10.includes('target_mode:'));
   assert.ok(!/target_mode:\s*'(?:lab|production|partner)'/.test(m10));
 });
 

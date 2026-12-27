@@ -43,3 +43,17 @@ FULL_GO_FINAL2_RC=0
 - 768px viewport not separately captured (covered by 720/390/1440 breakpoints) — residual P3.
 - Axe automated scan skipped offline (scripted checks pass); install pinned `@axe-core/playwright` when available.
 - Separate handoff tracks status (2026-12-27): M10 truthful-skip evidence is complete (`docs/superpowers/reports/2026-12-26-pwnix-m10-platform-acceptance.md`); M9/M11/M12 acceptance reports are published; V5 crypto impact proof is complete/reconciled (`docs/superpowers/reports/2026-12-27-pwnix-v5-cryptoimpact-reconciliation.md`). Still open: full `ci-docker`/race evidence on the final tree, OWASP Phase 2 full live acceptance (not green; needs real provider output fix/sentinel/category proof), and this Task 13 criterion 10 independent reviewer APPROVED.
+
+## Post-acceptance phantom menu/page audit (2026-12-27)
+
+Operator-reported phantom menu entries were re-audited end-to-end against
+production wiring. Removed `/autonomous-apt` and `/implants` (unwired M12
+runtimes, no creation flow, failing controls) from navigation/routes/messages;
+made Partner, Settings → Platforms/Anonymity, Attack Coverage and the
+Engagement Platforms REA/MITM panels truthful or read-only where their backend
+probe/runtime was never wired; fixed the Partner engagements response-shape bug
+and M10 assigned-target request payload/controls. The web route sitemap is now
+**38 routes** (26 nav hrefs, 12 settings tabs); the new regression guard is in
+`web/tests/ui-regressions.test.mjs`. Full details are in audit §20. Final web
+gate after the changes: `npm test` 475 tests (472 pass, 0 fail, 3 skipped) and
+`npm run build` RC=0 (83 static pages, 38 locale routes × 2 locales).

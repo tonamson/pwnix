@@ -36,8 +36,8 @@ function resolveStaticFile(pathname) {
 }
 const NOW = '2026-12-27T00:00:00Z';
 const ROUTES = [
-  '/', '/approvals', '/attack-coverage', '/autonomous-apt', '/campaigns', '/campaigns/new', '/cloud',
-  '/crypto', '/curator', '/cve-library', '/engagements', '/findings', '/impact', '/implants', '/logs',
+  '/', '/approvals', '/attack-coverage', '/campaigns', '/campaigns/new', '/cloud',
+  '/crypto', '/curator', '/cve-library', '/engagements', '/findings', '/impact', '/logs',
   '/partner', '/playbooks', '/policy', '/providers', '/reports', '/research', '/runs', '/sessions',
   '/settings', '/settings/anonymity', '/settings/cloud', '/settings/crypto', '/settings/cve-research',
   '/settings/general', '/settings/lab', '/settings/notifications', '/settings/platforms',

@@ -18,7 +18,7 @@ test('settings anonymity UI and messages contract', () => {
     "useTranslations('Anonymity')",
     'getAnonymitySettings',
     'updateAnonymitySettings',
-    'testAnonymityTor',
+    'useToken',
     'data-testid="anonymity-settings"',
     'control_enabled',
     'bridges',
@@ -26,6 +26,7 @@ test('settings anonymity UI and messages contract', () => {
   ]) {
     assert.ok(client.includes(marker), `AnonymityClient includes ${marker}`);
   }
+  assert.ok(!client.includes('testAnonymityTor'), 'no dead Tor connectivity probe control');
   assert.ok(!client.includes('dangerouslySetInnerHTML'));
   assert.ok(!client.includes('localStorage'));
   assert.ok(!client.includes('console.'));

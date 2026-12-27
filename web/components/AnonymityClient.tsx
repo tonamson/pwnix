@@ -9,43 +9,65 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  ErrorState,
   Input,
   Select,
+  Skeleton,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import SecretField from '@/components/ui/SecretField';
 import {
   getAnonymitySettings,
   rotatePartnerAnonymity,
-  testAnonymityTor,
   updateAnonymitySettings,
 } from '@/lib/api';
-import type {AnonymitySettings, TorHealthStatus} from '@/lib/types';
+import {errorMessage} from '@/lib/run';
+import {useToken} from '@/lib/token';
+import type {AnonymitySettings} from '@/lib/types';
 
 export default function AnonymityClient() {
   const t = useTranslations('Anonymity');
+  const {token, ready} = useToken();
   const [settings, setSettings] = useState<AnonymitySettings | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [retryTick, setRetryTick] = useState(0);
   const [bridges, setBridges] = useState('');
-  const [health, setHealth] = useState<TorHealthStatus | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
   const [rotateEngagementId, setRotateEngagementId] = useState('');
   const [rotating, setRotating] = useState(false);
   const [rotateNotice, setRotateNotice] = useState('');
   const [rotateError, setRotateError] = useState('');
 
-  const load = () => {
-    getAnonymitySettings()
+  useEffect(() => {
+    if (!ready) return;
+    if (!token) {
+      setSettings(null);
+      setLoading(false);
+      setLoadError('');
+      return;
+    }
+    const controller = new AbortController();
+    const {signal} = controller;
+    setLoading(true);
+    setLoadError('');
+    getAnonymitySettings({signal})
       .then((res) => {
+        if (signal.aborted) return;
         setSettings(res);
       })
-      .catch(() => setError(t('error')));
-  };
-
-  useEffect(() => {
-    load();
-  }, []);
+      .catch((err) => {
+        if (signal.aborted) return;
+        setSettings(null);
+        setLoadError(errorMessage(err));
+      })
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [ready, token, retryTick]);
 
   const update = <K extends keyof AnonymitySettings>(field: K, value: AnonymitySettings[K]) => {
     setSettings((current) => (current ? {...current, [field]: value} : current));
@@ -85,19 +107,6 @@ export default function AnonymityClient() {
     }
   };
 
-  const testTor = async () => {
-    setError('');
-    setTesting(true);
-    try {
-      setHealth(await testAnonymityTor());
-    } catch {
-      setHealth(null);
-      setError(t('torUnavailable'));
-    } finally {
-      setTesting(false);
-    }
-  };
-
   const rotateCircuit = async () => {
     const engagementId = rotateEngagementId.trim();
     if (!engagementId) {
@@ -123,34 +132,54 @@ export default function AnonymityClient() {
         <h2 className="text-lg font-semibold text-text">{t('title')}</h2>
         <p className="text-sm text-muted">{t('subtitle')}</p>
       </header>
-      {error ? (
-        <p role="alert" className="text-sm text-danger">
-          {error}
-        </p>
-      ) : null}
-      {notice ? (
-        <p role="status" className="text-sm text-success">
-          {notice}
-        </p>
-      ) : null}
+      {!ready ? (
+        <div className="space-y-2" aria-busy="true">
+          <p role="status" className="sr-only">{t('loading')}</p>
+          <Skeleton className="h-28" />
+        </div>
+      ) : !token ? (
+        <ApiUnavailable />
+      ) : (
+        <>
+          {error ? (
+            <p role="alert" className="text-sm text-danger">
+              {error}
+            </p>
+          ) : null}
+          {notice ? (
+            <p role="status" className="text-sm text-success">
+              {notice}
+            </p>
+          ) : null}
 
-      <div
-        role="note"
-        data-testid="anonymity-honest-limits"
-        className="rounded-none border border-warning/40 bg-warning/5 p-3 text-xs"
-      >
-        <div className="font-semibold text-text">{t('honestLimitsTitle')}</div>
-        <p className="mt-1 text-muted">{t('honestLimits')}</p>
-      </div>
+          <div
+            role="note"
+            data-testid="anonymity-honest-limits"
+            className="rounded-none border border-warning/40 bg-warning/5 p-3 text-xs"
+          >
+            <div className="font-semibold text-text">{t('honestLimitsTitle')}</div>
+            <p className="mt-1 text-muted">{t('honestLimits')}</p>
+          </div>
 
-      <Card>
-        <CardHeader>
-          <CardTitle as="h3">{t('torStatus')}</CardTitle>
-          <p className="text-xs text-muted">{t('torStatusHint')}</p>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {settings ? (
-            <>
+          <Card>
+            <CardHeader>
+              <CardTitle as="h3">{t('torStatus')}</CardTitle>
+              <p className="text-xs text-muted">{t('torStatusHint')}</p>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              {loadError ? (
+                <ErrorState
+                  title={t('error')}
+                  message={loadError}
+                  onRetry={() => setRetryTick((value) => value + 1)}
+                />
+              ) : loading ? (
+                <div className="space-y-2" aria-busy="true">
+                  <p role="status" className="sr-only">{t('loading')}</p>
+                  <Skeleton className="h-28" />
+                </div>
+              ) : settings ? (
+                <>
               <div className="flex flex-wrap items-center gap-2 text-sm">
                 <Badge tone={settings.enabled ? 'success' : 'warning'}>
                   {settings.enabled ? t('enabled') : t('disabled')}
@@ -296,69 +325,55 @@ export default function AnonymityClient() {
                   <Button type="submit" size="sm" loading={saving}>
                     {t('save')}
                   </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    loading={testing}
-                    onClick={() => void testTor()}
-                  >
-                    {t('testTor')}
-                  </Button>
-                  {health ? (
-                    <Badge tone={health.ready ? 'success' : 'warning'}>
-                      {health.ready ? t('torReady') : t('torUnavailable')} ({health.bootstrap_percent}%)
-                    </Badge>
-                  ) : null}
                 </div>
               </form>
-            </>
-          ) : (
-            <p className="text-sm text-muted">{t('loading')}</p>
-          )}
-        </CardContent>
-      </Card>
+                </>
+              ) : null}
+            </CardContent>
+          </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle as="h3">{t('rotateTitle')}</CardTitle>
-          <p className="text-xs text-muted">{t('rotateHint')}</p>
-        </CardHeader>
-        <CardContent className="space-y-3">
-          <div className="flex flex-wrap items-end gap-2">
-            <div className="min-w-0 flex-1 space-y-1">
-              <label htmlFor="anonymity-rotate-engagement" className="block text-xs font-medium text-muted">
-                {t('engagementIdLabel')}
-              </label>
-              <Input
-                id="anonymity-rotate-engagement"
-                value={rotateEngagementId}
-                onChange={(event) => setRotateEngagementId(event.target.value)}
-                placeholder={t('engagementIdPlaceholder')}
-              />
-            </div>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              loading={rotating}
-              onClick={() => void rotateCircuit()}
-            >
-              {rotating ? t('rotating') : t('rotateButton')}
-            </Button>
-          </div>
-          {rotateNotice ? (
-            <p role="status" className="text-xs text-success">
-              {rotateNotice}
-            </p>
-          ) : null}
-          {rotateError ? (
-            <p role="alert" className="text-xs text-danger">
-              {rotateError}
-            </p>
-          ) : null}
-        </CardContent>
-      </Card>
+          <Card>
+            <CardHeader>
+              <CardTitle as="h3">{t('rotateTitle')}</CardTitle>
+              <p className="text-xs text-muted">{t('rotateHint')}</p>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <div className="flex flex-wrap items-end gap-2">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <label htmlFor="anonymity-rotate-engagement" className="block text-xs font-medium text-muted">
+                    {t('engagementIdLabel')}
+                  </label>
+                  <Input
+                    id="anonymity-rotate-engagement"
+                    value={rotateEngagementId}
+                    onChange={(event) => setRotateEngagementId(event.target.value)}
+                    placeholder={t('engagementIdPlaceholder')}
+                  />
+                </div>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  loading={rotating}
+                  onClick={() => void rotateCircuit()}
+                >
+                  {rotating ? t('rotating') : t('rotateButton')}
+                </Button>
+              </div>
+              {rotateNotice ? (
+                <p role="status" className="text-xs text-success">
+                  {rotateNotice}
+                </p>
+              ) : null}
+              {rotateError ? (
+                <p role="alert" className="text-xs text-danger">
+                  {rotateError}
+                </p>
+              ) : null}
+            </CardContent>
+          </Card>
+        </>
+      )}
     </div>
   );
 }

@@ -80,19 +80,20 @@ test('TestV4SettingsTabAndApi', () => {
   assert.ok(en.Settings.tabPlatforms && vi.Settings.tabPlatforms, 'Platforms tab translated');
   assert.notEqual(en.Settings.tabPlatforms, vi.Settings.tabPlatforms);
 
-  // Settings client calls the Task 14 APIs and renders API status/reason only.
+  // Settings client is read-only for APIs the production server does not wire.
   const client = read('../components/PlatformSettingsClient.tsx');
   for (const fn of [
     'getREASettings',
     'updateREASettings',
-    'probeREAProvider',
     'getCapabilities',
-    'probeCapability',
     'listToolProfiles',
-    'verifyToolProfile',
   ]) {
     assert.ok(client.includes(fn), `PlatformSettingsClient uses ${fn}`);
   }
+  for (const dead of ['probeREAProvider', 'probeCapability', 'verifyToolProfile', 'probeProvider', 'probeOneCapability', 'verifyProfile']) {
+    assert.ok(!client.includes(dead), `PlatformSettingsClient has no dead control ${dead}`);
+  }
+  assert.ok(client.includes("t('readOnlyNote')"), 'truthful read-only note is shown');
   assert.ok(client.includes("useTranslations('Platforms')"));
   assert.ok(client.includes('capabilityStatusKey('), 'capability status keys come from helper map');
   assert.ok(client.includes('row.reason'), 'capability reasons are rendered from API rows');
@@ -503,6 +504,7 @@ test('TestV4StatusLabelsAndTones', async () => {
     'IAPLedgerPanel.tsx',
     'EvidenceViewer.tsx',
   ]) {
+    // Each panel renders server statuses through the shared statusTone helper.
     const source = read(`../components/${file}`);
     assert.ok(source.includes("from '@/lib/format'"), `${file} imports generalized format statusTone`);
     assert.ok(source.includes('statusTone('), `${file} renders status badges through statusTone`);
@@ -614,35 +616,18 @@ test('TestV4REAAnalysisPanel', () => {
   const panel = read('../components/REAAnalysisPanel.tsx');
   for (const marker of [
     "useTranslations('PlatformREA')",
-    'createREAAnalysis(',
     'listREAAnalysesForEngagement(',
     'getREAAnalysis(',
-    'allowedCommandsForTargetKind(targetKind)',
-    'allowedCommands.map(',
-    'allowedCommandsForTargetKind(nextKind).includes(command)',
-    "setCommand('')",
-    'disabled={allowedCommands.length === 0}',
-    'reaAnalysisValidation(',
-    'reaAnalysisCreatePayload(',
-    'id="rea-artifact-id"',
-    'id="rea-target-kind"',
-    'id="rea-provider-id"',
-    'id="rea-command"',
-    'id="rea-approval-id"',
-    'id="rea-scope-ref"',
-    'id="rea-finding-id"',
-    'id="rea-run-id"',
-    'id="rea-node-id"',
-    'id="rea-max-bytes"',
-    'id="rea-timeout-seconds"',
+    'enqueueUnavailable',
     'data-testid="rea-analysis-detail"',
-    'data-testid="rea-queued-result"',
-    'role="alert"',
     'aria-busy="true"',
     'EmptyState',
     'ErrorState',
   ]) {
     assert.ok(panel.includes(marker), `REAAnalysisPanel includes ${marker}`);
+  }
+  for (const dead of ['createREAAnalysis(', 'handleEnqueue', 'reaAnalysisCreatePayload(', 'id="rea-artifact-id"', 'data-testid="rea-queued-result"']) {
+    assert.ok(!panel.includes(dead), `REAAnalysisPanel has no dead enqueue control ${dead}`);
   }
   assert.ok(!panel.includes('dangerouslySetInnerHTML'));
   assert.ok(!panel.includes('localStorage'));
@@ -666,5 +651,5 @@ test('TestV4REAAnalysisPanel', () => {
   const browserSpec = read('../tests/browser/v4-platform.spec.ts');
   assert.ok(browserSpec.includes('/api/v1/campaigns/eng-1/rea-analyses'));
   assert.ok(browserSpec.includes('/api/v1/rea-analyses/rea-1'));
-  assert.ok(browserSpec.includes('Queue analysis'));
+  assert.ok(!browserSpec.includes("getByRole('button', {name: 'Queue analysis'}).click()"), 'no dead REA enqueue browser flow');
 });

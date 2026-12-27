@@ -18,14 +18,14 @@ export const VERDICTS = [
 ];
 
 // Actual route set reconciled against the execution HEAD (2026-12-27).
-// Late-milestone pages (autonomous-apt, crypto, impact, implants, settings/crypto,
-// settings/skills) are included; plan task aliases are mapped in the audit report:
-// settings/agent-skills -> settings/skills.
+// Late-milestone pages (crypto, impact, settings/crypto, settings/skills) are
+// included; plan task aliases are mapped in the audit report:
+// settings/agent-skills -> settings/skills. The unwired M12 routes
+// (autonomous-apt, implants) were removed from the menu/route set.
 export const REQUIRED_ROUTES = [
   '/',
   '/approvals',
   '/attack-coverage',
-  '/autonomous-apt',
   '/campaigns',
   '/campaigns/new',
   '/cloud',
@@ -35,7 +35,6 @@ export const REQUIRED_ROUTES = [
   '/engagements',
   '/findings',
   '/impact',
-  '/implants',
   '/logs',
   '/partner',
   '/playbooks',

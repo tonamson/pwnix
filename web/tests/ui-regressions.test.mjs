@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync, readdirSync, statSync} from 'node:fs';
+import {existsSync, readFileSync, readdirSync, statSync} from 'node:fs';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -127,4 +127,48 @@ test('regression: EN and VI message catalogs stay in key parity after dead-key c
   });
   assert.deepEqual(flatten(en).sort(), flatten(vi).sort());
   assert.ok(!('overviewTitle' in en.Stats) && !('roleBreakdownTitle' in en.Stats));
+});
+
+test('regression: phantom menu entries and unwired controls stay removed', () => {
+  const sidebar = read('../components/Sidebar.tsx');
+  for (const href of ['/autonomous-apt', '/implants']) {
+    assert.ok(!sidebar.includes(`href: '${href}'`), `phantom nav href ${href} removed`);
+    const page = join(WEB_ROOT, 'app', '[locale]', href.slice(1), 'page.tsx');
+    assert.equal(existsSync(page), false, `phantom page ${href} removed`);
+  }
+  assert.ok(!existsSync(join(WEB_ROOT, 'components', 'AutonomousAPTClient.tsx')));
+  assert.ok(!existsSync(join(WEB_ROOT, 'components', 'ImplantClient.tsx')));
+  assert.ok(!en.Nav.autonomousAPT && !vi.Nav.autonomousAPT && !en.Nav.implants && !vi.Nav.implants);
+  assert.ok(!en.AutonomousAPT && !vi.AutonomousAPT && !en.Implants && !vi.Implants);
+
+  const platforms = read('../components/PlatformSettingsClient.tsx');
+  for (const dead of ['probeREAProvider(', 'probeCapability(', 'verifyToolProfile(', 'probeProvider(', 'verifyProfile(', 'probeOneCapability(']) {
+    assert.ok(!platforms.includes(dead), `PlatformSettingsClient has no unwired probe control ${dead}`);
+  }
+  assert.ok(platforms.includes("t('readOnlyNote')"));
+
+  const m10 = read('../components/M10AssignedTargetsPanel.tsx');
+  assert.ok(!m10.includes('k8sBootstrap'), 'M10 has no unwired kubeconfig bootstrap control');
+  assert.ok(!m10.includes('target_mode:'), 'M10 omits unknown target_mode request field');
+  assert.ok(m10.includes('useToken'), 'M10 waits for operator token bootstrap');
+
+  const anonymity = read('../components/AnonymityClient.tsx');
+  const partner = read('../components/PartnerClient.tsx');
+  assert.ok(!anonymity.includes('testAnonymityTor'));
+  assert.ok(!partner.includes('testAnonymityTor'));
+  assert.ok(partner.includes('listEngagements'), 'Partner loads engagements from the real list wrapper');
+  assert.ok(anonymity.includes('useToken') && partner.includes('useToken'));
+  assert.ok(!partner.includes('apiFetch<Engagement[]>'));
+
+  const mitm = read('../components/MITMPanel.tsx');
+  assert.ok(!mitm.includes('createMITMSession') && !mitm.includes('stopMITMSession'));
+  assert.ok(mitm.includes("t('mitmUnavailable')"));
+
+  const rea = read('../components/REAAnalysisPanel.tsx');
+  assert.ok(!rea.includes('createREAAnalysis'), 'REA panel has no dead enqueue control');
+  assert.ok(rea.includes("t('enqueueUnavailable')"));
+
+  const coverage = read('../components/AttackCoverageClient.tsx');
+  assert.ok(coverage.includes('useToken'));
+  assert.ok(/\{platform \? \([\s\S]{0,400}platform-navigator-export/.test(coverage), 'platform export is gated on loaded data');
 });

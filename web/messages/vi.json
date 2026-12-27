@@ -299,8 +299,6 @@
     "research": "Nghiên cứu zero-day",
     "impact": "Chiến dịch tác động",
     "system": "Hệ thống",
-    "implants": "Implant",
-    "autonomousAPT": "APT tự động",
     "overview": "Tổng quan",
     "operations": "Vận hành",
     "evidence": "Bằng chứng",
@@ -3459,7 +3457,7 @@
   },
   "Platforms": {
     "title": "Nền tảng và phân tích ngược",
-    "subtitle": "Nhà cung cấp REA, dò năng lực và hồ sơ công cụ tải lười. Mọi trạng thái đều lấy từ API.",
+    "subtitle": "Provider REA, trạng thái năng lực và hồ sơ công cụ lazy. Mọi trạng thái đều lấy từ API.",
     "refresh": "Làm mới",
     "loading": "Đang tải cài đặt nền tảng...",
     "loadErrorTitle": "Không tải được cài đặt nền tảng",
@@ -3672,7 +3670,8 @@
     "statusSigned": "Đã ký",
     "statusConfirmed": "Đã xác nhận",
     "statusPartial": "Một phần",
-    "statusReverted": "Đã hoàn nguyên"
+    "statusReverted": "Đã hoàn nguyên",
+    "readOnlyNote": "Chế độ chỉ đọc: thăm dò provider, thăm dò năng lực và xác minh hồ sơ công cụ chưa được nối trên máy chủ này; chỉ hiển thị trạng thái đã lưu và xác nhận giấy phép."
   },
   "PlatformLabs": {
     "title": "Lab nền tảng",
@@ -3742,7 +3741,8 @@
     "mitmCreatedAt": "Tạo lúc",
     "mitmCaptureArtifact": "Tệp thu bắt",
     "mitmProfileDefault": "lab-mitm",
-    "mitmSessionsTitle": "Danh sách phiên"
+    "mitmSessionsTitle": "Danh sách phiên",
+    "mitmUnavailable": "Chế độ chỉ đọc: máy chủ chưa cấu hình runtime MITM cho lab, nên không có điều khiển bắt đầu hay dừng phiên."
   },
   "PlatformIAP": {
     "title": "Sổ cái IAP và bằng chứng",
@@ -3842,7 +3842,7 @@
   },
   "PlatformREA": {
     "title": "Phân tích tệp ứng dụng REA",
-    "hint": "Xếp hàng phân tích REA tĩnh có giới hạn cho tệp ứng dụng đã tải lên và xem kết quả nhà cung cấp, ID bằng chứng và giới hạn.",
+    "hint": "Xem lịch sử chỉ đọc của các phân tích REA tĩnh có giới hạn, gồm kết quả provider, mã bằng chứng và giới hạn.",
     "loading": "Đang tải phân tích REA...",
     "loadErrorTitle": "Không tải được phân tích REA",
     "refresh": "Làm mới",
@@ -3899,7 +3899,8 @@
     "detailCompletedAt": "Hoàn tất",
     "noLimitations": "Không có giới hạn nào được báo cáo.",
     "noEvidence": "Không có ID bằng chứng nào được báo cáo.",
-    "loadingDetail": "Đang tải..."
+    "loadingDetail": "Đang tải...",
+    "enqueueUnavailable": "Chế độ chỉ đọc: máy chủ này chưa đăng ký hay nạp sẵn provider REA, nên không thể xếp hàng phân tích tĩnh mới tại đây."
   },
   "Crypto": {
     "title": "Chứng minh tác động crypto",
@@ -5597,7 +5598,8 @@
     "pendingActionApprovalRetry": "Thử lại với phê duyệt hành động",
     "pendingActionApprovalHint": "Thông tin phê duyệt chỉ lưu trên trang này và không bao giờ được đưa vào URL. Phê duyệt hết hạn, bị sửa hoặc phát lại đều bị từ chối.",
     "pendingActionApprovalMissing": "Hãy nhập cả ID phê duyệt và hash phê duyệt.",
-    "goToEngagements": "Mở dự án"
+    "goToEngagements": "Mở dự án",
+    "executorLimitation": "Ghi chú kết nối máy chủ: hành động của bộ lập kế hoạch tự động bị đóng an toàn trong bản dựng này. Bắt đầu chiến dịch sẽ ghi lại các vòng lặp thất bại có giới hạn và dọn dẹp thay vì thực thi hành động sandbox."
   },
   "SystemMetrics": {
     "title": "Sức khỏe hệ thống",
@@ -5983,7 +5985,13 @@
     "kubeconfigMissing": "Server chưa cấu hình bootstrap kubeconfig.",
     "empty": "Chưa có mục tiêu nào.",
     "mode": "Chế độ mục tiêu: assigned_sandbox",
-    "targetModeLabel": "Chế độ mục tiêu"
+    "targetModeLabel": "Chế độ mục tiêu",
+    "selectEngagement": "Chọn một dự án",
+    "noEngagements": "Chưa có dự án nào khả dụng.",
+    "clusterFingerprint": "Vân tay cluster",
+    "namespaceAllowlist": "Danh sách namespace cho phép (phân tách bằng dấu phẩy)",
+    "hostKeyFingerprint": "Vân tay khóa host",
+    "loadError": "Không tải được dữ liệu mục tiêu được giao"
   },
   "Partner": {
     "title": "Hợp tác đối tác",
@@ -6045,7 +6053,8 @@
     "runId": "Mã lượt chạy",
     "size": "Kích thước",
     "createdAt": "Thời điểm tạo",
-    "anonymityLimits": "Tor thay đổi nguồn gốc mạng mà mục tiêu nhìn thấy. Nó không làm hoạt động trở nên vô hình, không che dấu vân tay công cụ và không ngăn log phía mục tiêu."
+    "anonymityLimits": "Tor thay đổi nguồn gốc mạng mà mục tiêu nhìn thấy. Nó không làm hoạt động trở nên vô hình, không che dấu vân tay công cụ và không ngăn log phía mục tiêu.",
+    "noEngagements": "Chưa có dự án nào khả dụng."
   },
   "Anonymity": {
     "title": "Ẩn danh và định tuyến Tor",
@@ -6101,67 +6110,6 @@
     "rotateSuccess": "Đã xoay vòng circuit: thế hệ {generation}",
     "rotateError": "Không thể xoay vòng circuit đối tác",
     "rotateNeeded": "Nhập mã chiến dịch để xoay vòng circuit đối tác."
-  },
-  "Implants": {
-    "title": "Implant & phiên C2",
-    "subtitle": "Implant mục tiêu được giao, phiên, bền vững, tác vụ rò rỉ và hành động tàng hình.",
-    "engagement": "Mã engagement",
-    "engagementPlaceholder": "Nhập mã engagement",
-    "refresh": "Làm mới",
-    "loadError": "Không tải được dữ liệu implant.",
-    "implantsTitle": "Implant",
-    "sessionsTitle": "Phiên",
-    "persistenceTitle": "Bền vững",
-    "exfilTitle": "Tác vụ rò rỉ",
-    "stealthTitle": "Hành động tàng hình",
-    "emptyImplants": "Chưa có implant nào.",
-    "emptySessions": "Chưa có phiên nào.",
-    "emptyPersistence": "Chưa có bản ghi bền vững.",
-    "emptyExfil": "Chưa có tác vụ rò rỉ.",
-    "emptyStealth": "Chưa có hành động tàng hình.",
-    "id": "Mã",
-    "target": "Mục tiêu",
-    "platform": "Nền tảng",
-    "status": "Trạng thái",
-    "implant": "Implant",
-    "sequence": "Chuỗi",
-    "technique": "Kỹ thuật",
-    "destination": "Đích",
-    "bytes": "Byte",
-    "chunks": "Khối",
-    "class": "Lớp",
-    "action": "Hành động"
-  },
-  "AutonomousAPT": {
-    "title": "APT tự động (L4/L5)",
-    "subtitle": "Trạng thái chiến dịch đã được người vận hành xác nhận, nút dừng khẩn, nghiên cứu lỗ hổng và ứng viên khai thác.",
-    "engagement": "Mã engagement",
-    "engagementPlaceholder": "Nhập mã engagement",
-    "refresh": "Làm mới",
-    "loadError": "Không tải được dữ liệu chiến dịch.",
-    "actionError": "Điều khiển chiến dịch thất bại.",
-    "queued": "Đã xếp hàng điều khiển chiến dịch.",
-    "campaignsTitle": "Chiến dịch",
-    "timelineTitle": "Dòng thời gian",
-    "vulnTitle": "Nghiên cứu lỗ hổng",
-    "id": "Mã",
-    "goal": "Mục tiêu",
-    "status": "Trạng thái",
-    "actions": "Hành động",
-    "view": "Xem",
-    "pause": "Tạm dừng",
-    "resume": "Tiếp tục",
-    "stop": "Dừng",
-    "killSwitch": "Nút dừng khẩn",
-    "step": "Bước",
-    "kind": "Loại",
-    "outputHash": "Băm đầu ra",
-    "target": "Mục tiêu",
-    "findingsArtifact": "Artifact phát hiện",
-    "emptyCampaigns": "Chưa có chiến dịch tự động.",
-    "emptySteps": "Chưa có bước nào.",
-    "emptyVuln": "Chưa có lượt nghiên cứu lỗ hổng.",
-    "reportLink": "Mở báo cáo engagement"
   },
   "Evidence": {
     "title": "Bằng chứng",

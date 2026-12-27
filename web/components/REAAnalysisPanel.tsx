@@ -1,6 +1,6 @@
 'use client';
 
-import {useCallback, useEffect, useState, type FormEvent} from 'react';
+import {useCallback, useEffect, useState} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import {
   Badge,
@@ -11,8 +11,6 @@ import {
   CardTitle,
   EmptyState,
   ErrorState,
-  Input,
-  Select,
   Skeleton,
   Table,
   TableBody,
@@ -20,29 +18,17 @@ import {
   TableHead,
   TableHeader,
   TableRow,
-  useToast,
 } from '@/components/ui';
-import {
-  createREAAnalysis,
-  getREAAnalysis,
-  listREAAnalysesForEngagement,
-} from '@/lib/api';
+import {getREAAnalysis, listREAAnalysesForEngagement} from '@/lib/api';
 import {formatDateTimeLocal, humanizeEnum} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import {
-  ARTIFACT_TARGET_KINDS,
   TARGET_KIND_LABEL_KEYS,
-  allowedCommandsForTargetKind,
   capabilityStatusTone,
-  reaAnalysisCreatePayload,
-  reaAnalysisValidation,
   statusLabelKey,
 } from '@/lib/v4Platform.mjs';
-import type {
-  REAAnalysis,
-  REAAnalysisCreateResponse,
-} from '@/lib/types';
+import type {REAAnalysis} from '@/lib/types';
 
 type REAAnalysisPanelProps = {
   engagementId: string;
@@ -52,7 +38,6 @@ export default function REAAnalysisPanel({engagementId}: REAAnalysisPanelProps) 
   const t = useTranslations('PlatformREA');
   const tPlatforms = useTranslations('Platforms');
   const locale = useLocale();
-  const {toast} = useToast();
   const {token, ready} = useToken();
 
   const [analyses, setAnalyses] = useState<REAAnalysis[]>([]);
@@ -61,28 +46,10 @@ export default function REAAnalysisPanel({engagementId}: REAAnalysisPanelProps) 
   const [error, setError] = useState('');
   const [tick, setTick] = useState(0);
 
-  const [artifactId, setArtifactId] = useState('');
-  const [targetKind, setTargetKind] = useState('');
-  const [providerId, setProviderId] = useState('');
-  const [command, setCommand] = useState('');
-  const [approvalId, setApprovalId] = useState('');
-  const [scopeRef, setScopeRef] = useState('');
-  const [findingId, setFindingId] = useState('');
-  const [runId, setRunId] = useState('');
-  const [nodeId, setNodeId] = useState('');
-  const [maxBytes, setMaxBytes] = useState('');
-  const [timeoutSeconds, setTimeoutSeconds] = useState('');
-  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
-  const [enqueuing, setEnqueuing] = useState(false);
-  const [enqueueError, setEnqueueError] = useState('');
-  const [queuedResult, setQueuedResult] = useState<REAAnalysisCreateResponse | null>(null);
-
   const [detailId, setDetailId] = useState('');
   const [detail, setDetail] = useState<REAAnalysis | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
-
-  const allowedCommands = allowedCommandsForTargetKind(targetKind);
 
   function statusText(value: string): string {
     const key = statusLabelKey(value);
@@ -146,53 +113,6 @@ export default function REAAnalysisPanel({engagementId}: REAAnalysisPanelProps) 
     }
   }
 
-  async function handleEnqueue(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const draft = {
-      artifact_id: artifactId,
-      target_kind: targetKind,
-      provider_id: providerId,
-      command,
-      approval_id: approvalId,
-      scope_ref: scopeRef,
-      finding_id: findingId,
-      run_id: runId,
-      node_id: nodeId,
-      max_bytes: maxBytes,
-      timeout_seconds: timeoutSeconds,
-    };
-    const errors = reaAnalysisValidation(draft);
-    setFormErrors(errors);
-    if (Object.keys(errors).length > 0) return;
-    setEnqueuing(true);
-    setEnqueueError('');
-    try {
-      const payload = reaAnalysisCreatePayload(draft);
-      const created = await createREAAnalysis(engagementId, payload);
-      setQueuedResult(created);
-      setArtifactId('');
-      setProviderId('');
-      setCommand('');
-      setApprovalId('');
-      setScopeRef('');
-      setFindingId('');
-      setRunId('');
-      setNodeId('');
-      setMaxBytes('');
-      setTimeoutSeconds('');
-      toast({title: t('enqueued'), tone: 'success'});
-      await load();
-      if (created?.analysis_id) {
-        void loadDetail(created.analysis_id);
-      }
-    } catch (err) {
-      setEnqueueError(errorMessage(err));
-      toast({title: t('enqueueError'), description: errorMessage(err), tone: 'danger'});
-    } finally {
-      setEnqueuing(false);
-    }
-  }
-
   if (!ready) {
     return (
       <div className="space-y-3" aria-busy="true">
@@ -213,213 +133,9 @@ export default function REAAnalysisPanel({engagementId}: REAAnalysisPanelProps) 
         <p className="text-sm text-muted">{t('hint')}</p>
       </header>
 
-      <Card>
-        <CardHeader>
-          <CardTitle as="h3">{t('createTitle')}</CardTitle>
-        </CardHeader>
-        <CardContent>
-          <form onSubmit={handleEnqueue} noValidate className="space-y-3">
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              <div className="space-y-1">
-                <label htmlFor="rea-artifact-id" className="text-xs font-medium text-muted">
-                  {t('artifactId')}
-                </label>
-                <Input
-                  id="rea-artifact-id"
-                  value={artifactId}
-                  onChange={(event) => {
-                    setArtifactId(event.target.value);
-                    if (formErrors.artifact_id) {
-                      setFormErrors((current) => ({...current, artifact_id: ''}));
-                    }
-                  }}
-                  aria-invalid={formErrors.artifact_id ? true : undefined}
-                />
-                {formErrors.artifact_id ? (
-                  <p role="alert" className="text-xs text-danger">
-                    {t(formErrors.artifact_id)}
-                  </p>
-                ) : null}
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="rea-target-kind" className="text-xs font-medium text-muted">
-                  {t('targetKind')}
-                </label>
-                <Select
-                  id="rea-target-kind"
-                  value={targetKind}
-                  onChange={(event) => {
-                    const nextKind = event.target.value;
-                    setTargetKind(nextKind);
-                    if (
-                      command &&
-                      !allowedCommandsForTargetKind(nextKind).includes(command)
-                    ) {
-                      setCommand('');
-                    }
-                    if (formErrors.target_kind) {
-                      setFormErrors((current) => ({...current, target_kind: ''}));
-                    }
-                  }}
-                  aria-invalid={formErrors.target_kind ? true : undefined}
-                >
-                  <option value="">{t('targetKindDefault')}</option>
-                  {ARTIFACT_TARGET_KINDS.map((kind) => (
-                    <option key={kind} value={kind}>
-                      {targetKindText(kind)}
-                    </option>
-                  ))}
-                </Select>
-                {formErrors.target_kind ? (
-                  <p role="alert" className="text-xs text-danger">
-                    {t(formErrors.target_kind)}
-                  </p>
-                ) : null}
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="rea-provider-id" className="text-xs font-medium text-muted">
-                  {t('providerId')}
-                </label>
-                <Input
-                  id="rea-provider-id"
-                  value={providerId}
-                  onChange={(event) => setProviderId(event.target.value)}
-                />
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="rea-command" className="text-xs font-medium text-muted">
-                  {t('command')}
-                </label>
-                <Select
-                  id="rea-command"
-                  value={command}
-                  onChange={(event) => {
-                    setCommand(event.target.value);
-                    if (formErrors.command) {
-                      setFormErrors((current) => ({...current, command: ''}));
-                    }
-                  }}
-                  disabled={allowedCommands.length === 0}
-                  aria-invalid={formErrors.command ? true : undefined}
-                >
-                  <option value="">{t('commandDefault')}</option>
-                  {allowedCommands.map((value) => (
-                    <option key={value} value={value}>
-                      {value}
-                    </option>
-                  ))}
-                </Select>
-                <p className="text-xs text-muted">{t('commandHint')}</p>
-                {formErrors.command ? (
-                  <p role="alert" className="text-xs text-danger">
-                    {t(formErrors.command)}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-
-            <details className="rounded-none border border-border bg-surface-2/40 p-3">
-              <summary className="cursor-pointer text-sm font-medium text-text">
-                {t('advancedSummary')}
-              </summary>
-              <p className="mt-1 text-xs text-muted">{t('advancedHint')}</p>
-              <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <div className="space-y-1">
-                  <label htmlFor="rea-approval-id" className="text-xs font-medium text-muted">
-                    {t('approvalId')}
-                  </label>
-                  <Input id="rea-approval-id" value={approvalId} onChange={(event) => setApprovalId(event.target.value)} />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="rea-scope-ref" className="text-xs font-medium text-muted">
-                    {t('scopeRef')}
-                  </label>
-                  <Input id="rea-scope-ref" value={scopeRef} onChange={(event) => setScopeRef(event.target.value)} />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="rea-finding-id" className="text-xs font-medium text-muted">
-                    {t('findingId')}
-                  </label>
-                  <Input id="rea-finding-id" value={findingId} onChange={(event) => setFindingId(event.target.value)} />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="rea-run-id" className="text-xs font-medium text-muted">
-                    {t('runId')}
-                  </label>
-                  <Input id="rea-run-id" value={runId} onChange={(event) => setRunId(event.target.value)} />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="rea-node-id" className="text-xs font-medium text-muted">
-                    {t('nodeId')}
-                  </label>
-                  <Input id="rea-node-id" value={nodeId} onChange={(event) => setNodeId(event.target.value)} />
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="rea-max-bytes" className="text-xs font-medium text-muted">
-                    {t('maxBytes')}
-                  </label>
-                  <Input
-                    id="rea-max-bytes"
-                    type="number"
-                    min={1}
-                    value={maxBytes}
-                    onChange={(event) => setMaxBytes(event.target.value)}
-                    aria-invalid={formErrors.max_bytes ? true : undefined}
-                  />
-                  {formErrors.max_bytes ? (
-                    <p role="alert" className="text-xs text-danger">
-                      {t(formErrors.max_bytes)}
-                    </p>
-                  ) : null}
-                </div>
-                <div className="space-y-1">
-                  <label htmlFor="rea-timeout-seconds" className="text-xs font-medium text-muted">
-                    {t('timeoutSeconds')}
-                  </label>
-                  <Input
-                    id="rea-timeout-seconds"
-                    type="number"
-                    min={1}
-                    value={timeoutSeconds}
-                    onChange={(event) => setTimeoutSeconds(event.target.value)}
-                    aria-invalid={formErrors.timeout_seconds ? true : undefined}
-                  />
-                  {formErrors.timeout_seconds ? (
-                    <p role="alert" className="text-xs text-danger">
-                      {t(formErrors.timeout_seconds)}
-                    </p>
-                  ) : null}
-                </div>
-              </div>
-            </details>
-
-            {enqueueError ? (
-              <p role="alert" className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
-                {enqueueError}
-              </p>
-            ) : null}
-            {queuedResult ? (
-              <div
-                data-testid="rea-queued-result"
-                className="rounded-none border border-border bg-surface-2/40 p-3 text-xs"
-              >
-                <span className="font-mono">{queuedResult.analysis_id}</span>
-                {queuedResult.job_id ? (
-                  <span className="ml-3 text-muted">
-                    {t('queuedJob')}: <span className="font-mono text-text">{queuedResult.job_id}</span>
-                  </span>
-                ) : null}
-                {queuedResult.status ? (
-                  <span className="ml-3 text-muted">{statusText(queuedResult.status)}</span>
-                ) : null}
-              </div>
-            ) : null}
-            <Button type="submit" loading={enqueuing}>
-              {enqueuing ? t('enqueueing') : t('enqueue')}
-            </Button>
-          </form>
-        </CardContent>
-      </Card>
+      <p className="rounded-none border border-border bg-surface-2/40 p-3 text-xs text-muted">
+        {t('enqueueUnavailable')}
+      </p>
 
       <Card>
         <CardHeader>

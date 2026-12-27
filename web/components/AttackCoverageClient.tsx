@@ -21,6 +21,7 @@ import {
   TableRow,
   type BadgeTone,
 } from '@/components/ui';
+import ApiUnavailable from '@/components/ApiUnavailable';
 import {
   apiFetch,
   downloadAttackCoveragePlatformNavigator,
@@ -30,6 +31,7 @@ import {apiPaths} from '@/lib/apiPaths.mjs';
 import {triggerBlobDownload} from '@/lib/download.mjs';
 import {formatDateTimeLocal, formatNumber} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
+import {useToken} from '@/lib/token';
 
 type Technique = {
   id: string;
@@ -102,6 +104,7 @@ function statusTone(status: string): BadgeTone {
 export default function AttackCoverageClient() {
   const t = useTranslations('AttackCoverage');
   const locale = useLocale();
+  const {token, ready} = useToken();
   const [techniques, setTechniques] = useState<Technique[]>([]);
   const [reports, setReports] = useState<Report[]>([]);
   const [runId, setRunId] = useState('');
@@ -121,24 +124,60 @@ export default function AttackCoverageClient() {
     const params = new URLSearchParams(window.location.search);
     const q = params.get('run') ?? '';
     setRunId(q);
-    apiFetch<{data?: unknown[]}>(apiPaths.attackCoverageTechniques())
-      .then((res) => {
-        const rows = Array.isArray(res?.data) ? res.data : [];
-        setTechniques(rows.map(normalizeTechnique));
-      })
-      .catch(() => setError(t('unknown')))
-      .finally(() => setLoading(false));
-  }, [t]);
+  }, []);
 
   useEffect(() => {
+    if (!ready) return;
+    if (!token) {
+      setTechniques([]);
+      setLoading(false);
+      setError('');
+      setPlatform(null);
+      setPlatformNotice('');
+      return;
+    }
+    const controller = new AbortController();
+    const {signal} = controller;
+    setLoading(true);
+    apiFetch<{data?: unknown[]}>(apiPaths.attackCoverageTechniques(), {signal})
+      .then((res) => {
+        if (signal.aborted) return;
+        const rows = Array.isArray(res?.data) ? res.data : [];
+        setTechniques(rows.map(normalizeTechnique));
+        setError('');
+      })
+      .catch((err) => {
+        if (signal.aborted) return;
+        setError(errorMessage(err));
+      })
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [ready, token]);
+
+  useEffect(() => {
+    if (!ready) return;
+    if (!token) {
+      setPlatform(null);
+      setPlatformNotice('');
+      return;
+    }
+    const controller = new AbortController();
+    const {signal} = controller;
     setPlatformNotice('');
-    apiFetch<PlatformReport>(apiPaths.attackCoveragePlatform({matrix}))
-      .then((res) => setPlatform(res))
+    apiFetch<PlatformReport>(apiPaths.attackCoveragePlatform({matrix}), {signal})
+      .then((res) => {
+        if (signal.aborted) return;
+        setPlatform(res);
+      })
       .catch(() => {
+        if (signal.aborted) return;
         setPlatform(null);
         setPlatformNotice(t('snapshotMissing'));
       });
-  }, [matrix, t]);
+    return () => controller.abort();
+  }, [ready, token, matrix, t]);
 
   const statusText = (status: string) => {
     switch (status) {
@@ -227,12 +266,35 @@ export default function AttackCoverageClient() {
     return match ? `${match.kind}: ${match.reason}` : '';
   };
 
+  const header = (
+    <header className="space-y-1">
+      <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
+      <p className="text-sm text-muted">{t('subtitle')}</p>
+    </header>
+  );
+
+  if (!ready) {
+    return (
+      <div className="space-y-6" aria-busy="true">
+        {header}
+        <Skeleton className="h-28 w-full" />
+        <Skeleton className="h-48 w-full" />
+      </div>
+    );
+  }
+
+  if (!token) {
+    return (
+      <div className="space-y-6">
+        {header}
+        <ApiUnavailable />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
-      <header className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
-        <p className="text-sm text-muted">{t('subtitle')}</p>
-      </header>
+      {header}
       {error ? (
         <p role="alert" className="text-sm text-danger">
           {error}
@@ -352,16 +414,18 @@ export default function AttackCoverageClient() {
                 ))}
               </Select>
             </div>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              data-testid="platform-navigator-export"
-              loading={exporting === 'platform'}
-              onClick={() => void exportPlatformNavigator()}
-            >
-              {exporting === 'platform' ? t('exporting') : t('downloadNavigator')}
-            </Button>
+            {platform ? (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-testid="platform-navigator-export"
+                loading={exporting === 'platform'}
+                onClick={() => void exportPlatformNavigator()}
+              >
+                {exporting === 'platform' ? t('exporting') : t('downloadNavigator')}
+              </Button>
+            ) : null}
           </div>
           <p className="text-xs text-muted">{t('clientFilterNote')}</p>
           {platformNotice ? <p className="text-xs text-muted">{platformNotice}</p> : null}

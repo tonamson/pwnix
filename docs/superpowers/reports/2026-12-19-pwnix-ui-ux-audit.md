@@ -414,3 +414,52 @@ Truthful skips: no live stack/provider run is claimed for these browser screensh
 - Full Go gate: `go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"` → **FAIL** only at `internal/sandbox.TestIAPDockerfileSyncPinsAndLabels` (`expected 244 files, has 241`), because pre-existing uncommitted `internal/guardbypass/` work also modified `internal/sandbox/iaptools_test.go` without refreshing `internal/sandbox/iapbuild/context.tar.gz`; all other packages passed. Not modified/staged by UI tasks.
 - Docs published: `docs/superpowers/reports/2026-12-19-pwnix-ui-ux-overhaul-acceptance.md` (criteria table, commands, truthful skips/residuals), `docs/guides/ui-operations.md` (navigation, evidence, reports, tokens/theme/locale, error recovery, limitations), `docs/guides/reporting-stats-logs.md` (web console notes), roadmap §14 status, untracked `.superpowers/.../progress.md`.
 - Independent final review: **BLOCKED** — background reviewer invocation failed with `Authentication Fails, Your api key: ****90be is invalid`; no APPROVED verdict claimed. All other Task 13 artifacts and gates are recorded truthfully; remaining handoff tracks (V5 `internal/cryptoimpact`, M10 truthful skips, full `ci-docker`/race, OWASP Phase 2 live acceptance) remain open.
+
+## 20. Follow-up phantom menu/page remediation (2026-12-27)
+
+Operator feedback reported phantom ("page ảo") entries in the web menu. A full
+nav/route/API-contract re-audit found that the earlier control-count inventory
+did not prove production wiring. The following phantom pages/flows were fixed:
+
+- **Removed phantom routes and nav entries**: `/autonomous-apt` and
+  `/implants` (and their clients/EN-VI namespaces `AutonomousAPT`/`Implants`)
+  were removed. The production daemons never wire the M12
+  campaign/vulnresearch/exploitgen/telemetry/exfil runtimes; the pages could
+  only render empty lists, enqueued jobs that fail closed, had no creation
+  flow, and linked reports with an unauthenticated raw anchor. The M12 API path
+  builders and Go API/tests remain untouched. Inventory required routes are now
+  38 (was 40), nav hrefs 26 (was 28), settings tabs 12.
+- **Partner** (`/partner`): fixed the broken engagement dropdown (the page read
+  the `{data: []}` engagements envelope as a bare array), added operator-token
+  readiness, loading/error/empty states for engagements/bundle/settings, and
+  removed the dead "Check Tor" control backed by an unwired health tester.
+- **Settings → Anonymity**: added operator-token readiness and loading/error
+  states; removed the dead Tor connectivity probe control (the server does not
+  wire a Tor health tester); settings save and explicit circuit rotation remain.
+- **Settings → Platforms**: removed capability-provider/capability/tool-profile
+  probe/verify controls that always fail closed in production; the page is now a
+  truthful read-only status view with license acknowledgement (plus working
+  enable/disable when stored rows exist). Fixed the M10 assigned-target panel:
+  token readiness, real engagement selector, request payload matches the strict
+  Go DTO (no unknown `target_mode` field), valid k8s/endpoint fingerprint and
+  namespace fields, real error messages, and removed the never-configured
+  kubeconfig bootstrap control.
+- **Engagement Platforms tab**: REA artifact analysis panel is now read-only
+  truthful history (no server path registers/seeds a REA provider, so the
+  enqueue form was removed); MITM sessions panel is read-only truthful history
+  with an unavailable note (no production MITM runtime is wired, so start/stop
+  controls were removed). IAP ledger/reset remains because its API contract is
+  wired for provisioned fixtures.
+- **Attack Coverage** (`/attack-coverage`): added operator-token readiness and
+  hid the platform Navigator export when the ATT&CK snapshot is missing (`503
+  attack_snapshot_missing`) instead of leaving a dead export button.
+- **EN/VI**: added translated keys for the new truthful read-only/static states
+  with catalog parity; removed the M12 nav/namespace keys. Source-guard coverage
+  in `web/tests/ui-regressions.test.mjs` now blocks reintroduction of removed
+  phantom routes and unwired controls.
+
+Verification: `docker compose run --rm web sh -lc 'npm test && npm run build'`
+→ tests 475 (472 pass, 0 fail, 3 skipped) and static export build RC=0
+(83 pages generated, 38 locale route pages × 2 locales). Updated web tests
+assert the 38-route sitemap, removed phantom entries and read-only truthful
+states.

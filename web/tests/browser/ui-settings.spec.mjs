@@ -321,7 +321,7 @@ test.describe('UI settings', () => {
     expect(savedResponses.every((r) => !r.text.includes('RAW_TELEGRAM_SECRET_SENTINEL'))).toBe(true);
   });
 
-  test('anonymity secrets are write-only, limits are honest, test and rotate use real API', async ({page}) => {
+  test('anonymity secrets are write-only, limits are honest, rotate uses real API', async ({page}) => {
     const BRIDGE_SENTINEL = 'obfs4 192.0.2.1:443 BRIDGE_SECRET_SENTINEL cert=abc';
     let anon = ANON;
     const {requests, responses} = await seed(page, async ({method, path, json, body}) => {
@@ -331,13 +331,14 @@ test.describe('UI settings', () => {
         await json(anon);
         return true;
       }
-      if (method === 'POST' && path === '/api/v1/settings/anonymity/test') { await json({ready: false, bootstrap_percent: 40, checked_at: NOW}); return true; }
       if (method === 'POST' && path === '/api/v1/engagements/eng-1/partner/anonymity/rotate') { await json({engagement_id: 'eng-1', circuit_generation: 2}); return true; }
       return false;
     });
     await page.goto(`${baseURL}/en/settings/anonymity`, {waitUntil: 'networkidle'});
     await expect(page.getByTestId('anonymity-honest-limits')).toContainText('does not');
     await expect(page.getByTestId('anonymity-control-secret')).toBeVisible();
+    // The server does not wire a Tor health tester; no dead test button is shown.
+    await expect(page.getByRole('button', {name: /test tor/i})).toHaveCount(0);
     await page.locator('#anonymity-bridges').fill(BRIDGE_SENTINEL);
     await page.getByRole('button', {name: new RegExp(EN.Anonymity.save, 'i')}).click();
     await expect.poll(() => requests.filter((r) => r.method === 'PUT' && r.path === '/api/v1/settings/anonymity').length).toBe(1);
@@ -346,8 +347,6 @@ test.describe('UI settings', () => {
     await expect(page.locator('#anonymity-bridges')).toHaveValue('');
     expect(await page.locator('body').innerText()).not.toContain('BRIDGE_SECRET_SENTINEL');
     expect(responses.every((r) => !r.text.includes('BRIDGE_SECRET_SENTINEL'))).toBe(true);
-    await page.getByRole('button', {name: new RegExp(EN.Anonymity.testTor, 'i')}).click();
-    await expect(page.getByText(/40%/)).toBeVisible();
     await page.locator('#anonymity-rotate-engagement').fill('eng-1');
     await page.getByRole('button', {name: new RegExp(EN.Anonymity.rotateButton, 'i')}).click();
     await expect.poll(() => requests.filter((r) => r.path === '/api/v1/engagements/eng-1/partner/anonymity/rotate').length).toBe(1);

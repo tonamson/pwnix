@@ -672,6 +672,13 @@ export default function ImpactCampaignClient() {
         <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
         <p className="max-w-4xl text-sm text-muted">{t('subtitle')}</p>
         <p className="text-xs text-muted">{t('noRawEvidenceNote')}</p>
+        <p
+          role="note"
+          data-testid="impact-executor-limitation"
+          className="max-w-4xl rounded-none border border-warning/40 bg-warning/5 p-2 text-xs text-muted"
+        >
+          {t('executorLimitation')}
+        </p>
       </header>
 
       <Card>
