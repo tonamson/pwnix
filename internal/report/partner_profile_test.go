@@ -133,3 +133,23 @@ func TestTechnicalReportExemptionRealService(t *testing.T) {
 	})
 	require.NoError(t, err)
 }
+
+func TestReportFreshnessMatchesWhenPartnerSourceConfigured(t *testing.T) {
+	f := seedProfileFixture(t)
+	svc, _ := newReportService(t, f, nil)
+	svc.PartnerSource = fakePartnerSource{section: PartnerSection{
+		Anonymity: AnonymitySummary{Status: "passed"},
+		Source:    PartnerSourceSummary{Languages: []string{"go"}},
+	}}
+	res, err := svc.RenderProfileReport(f.ctx, RenderRequest{
+		EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileBugBounty, Language: "en", Persist: true,
+	})
+	require.NoError(t, err)
+	fresh, err := svc.CheckFresh(f.ctx, res.ReportRun.ID)
+	require.NoError(t, err)
+	require.True(t, fresh, "freshness check must use the same PartnerSource as rendering")
+	// GET path must also report fresh.
+	_, fresh, err = svc.GetProfileReport(f.ctx, res.ReportRun.ID)
+	require.NoError(t, err)
+	require.True(t, fresh)
+}

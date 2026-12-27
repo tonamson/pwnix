@@ -375,6 +375,7 @@ func (s *Service) CheckFresh(ctx context.Context, reportRunID string) (bool, err
 	}
 	doc, _, err := BuildDocument(ctx, s.deps(), BuildDocumentOptions{
 		EngagementID: row.EngagementID, RunID: row.RunID, Profile: row.Profile,
+		Exempt: s.Exempt, PartnerSource: s.PartnerSource,
 	})
 	if err != nil {
 		return false, err
