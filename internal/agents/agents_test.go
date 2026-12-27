@@ -505,6 +505,7 @@ func TestWorkerToolLoop(t *testing.T) {
 	assert.Contains(t, first.Req.System, "tool_result")
 	assert.Contains(t, first.Req.System, "Always consider combining findings")
 	assert.Contains(t, first.Req.System, "member_finding_titles")
+	assert.Contains(t, first.Req.System, "Every chains[].steps[].finding_title MUST be listed in that chain's member_finding_titles")
 	assert.Contains(t, first.Req.System, "proposed_severity")
 	assert.NotContains(t, first.Req.System, "CASE_SECRET_123")
 	assert.NotContains(t, first.Req.System, "UNTRUSTED_SECRET_456")

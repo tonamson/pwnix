@@ -75,8 +75,8 @@ func TestPackRunToolReadOnlyAndCredentialFilesUpload(t *testing.T) {
 		byName[entries[0].Name] = got{dir: call.Path, entry: entries[0]}
 	}
 	require.Equal(t, got{dir: "/work", entry: packedTarHeader{Name: "poc", Mode: 0o755, Uid: 0, Gid: 0, Typeflag: byte(tar.TypeReg), Data: []byte("poc-data")}}, byName["poc"])
-	require.Equal(t, got{dir: "/work/data", entry: packedTarHeader{Name: "users-small", Mode: 0o444, Uid: 65532, Gid: 65532, Typeflag: byte(tar.TypeReg), Data: []byte("users-data")}}, byName["users-small"])
-	require.Equal(t, got{dir: "/work/creds", entry: packedTarHeader{Name: "abcdef0123456789", Mode: 0o400, Uid: 65532, Gid: 65532, Typeflag: byte(tar.TypeReg), Data: []byte("cred-data")}}, byName["abcdef0123456789"])
+	require.Equal(t, got{dir: "/work", entry: packedTarHeader{Name: "data/users-small", Mode: 0o444, Uid: 65532, Gid: 65532, Typeflag: byte(tar.TypeReg), Data: []byte("users-data")}}, byName["data/users-small"])
+	require.Equal(t, got{dir: "/work", entry: packedTarHeader{Name: "creds/abcdef0123456789", Mode: 0o400, Uid: 65532, Gid: 65532, Typeflag: byte(tar.TypeReg), Data: []byte("cred-data")}}, byName["creds/abcdef0123456789"])
 
 	fe.requireBefore(t, "container-create", "container-archive")
 	fe.requireBefore(t, "container-archive", "container-start")
@@ -108,14 +108,14 @@ func TestCredentialFilesTarModeUIDGIDContract(t *testing.T) {
 	require.Len(t, view.ArchiveCalls, 4)
 	fe.requireRemovedWithVolumes(t, result.ContainerID)
 	for _, call := range view.ArchiveCalls {
-		require.Equal(t, "/work/.rt", call.Path)
+		require.Equal(t, "/work", call.Path)
 		entries := readPackedTarEntries(t, call.Tar)
 		require.Len(t, entries, 1)
 		require.Equal(t, int64(0o400), entries[0].Mode)
 		require.Equal(t, 65532, entries[0].Uid)
 		require.Equal(t, 65532, entries[0].Gid)
 		require.Equal(t, byte(tar.TypeReg), entries[0].Typeflag)
-		require.NotEqual(t, "", entries[0].Name)
+		require.True(t, strings.HasPrefix(entries[0].Name, ".rt/"))
 	}
 	body := decodeBodyMap(t, fe.requestsFor("container-create")[0].Body)
 	hc := hostConfigOf(t, body)

@@ -281,6 +281,8 @@ const workerOutputSchema = `Final answer:
 // Chain proposals are optional; omit "chains" or use [] when no evidence-backed
 // chain exists. Limits: max 10 member finding references per chain, ordered
 // unique contiguous step orders starting at 1, every text field <= 2000 runes.
+// Every steps[].finding_title must appear in that chain's member_finding_titles
+// (and every steps[].finding_id in member_finding_ids).
 
 func workerSystemPrompt(role, goal, instructions, successCriteria string) string {
 	return workerSystemPromptWithToolGuidance(role, goal, instructions, successCriteria, "")

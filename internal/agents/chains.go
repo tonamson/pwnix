@@ -44,6 +44,7 @@ type ChainProposal struct {
 const workerChainGuidance = `Gadget and exploit chains (always consider):
 - Always consider combining findings (even low/info) into gadget/exploit chains to reach maximum demonstrated impact instead of stopping at isolated low-impact findings.
 - Propose chains in the optional "chains" array of the final AgentReport JSON with member finding titles/ids, prerequisites, ordered steps, proposed_severity and impact (plus summary and remediation).
+- Every chains[].steps[].finding_title MUST be listed in that chain's member_finding_titles (and every steps[].finding_id in member_finding_ids); a step cannot reference a finding that is not listed as a member of that chain.
 - Only claim chains supported by evidence from tool results or grounded observations; never invent capabilities, findings or missing evidence. Verify prerequisites before claiming a chain step is reachable.
 - proposed_severity is advisory only and must reflect the demonstrated impact; never inflate severity by theoretical summation. Chain proposals are candidate-only and are verified later through evidence-backed end-to-end replay.
 - Do not invent a chain_propose tool; chain proposals are part of the AgentReport JSON only.`
