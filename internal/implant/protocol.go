@@ -177,6 +177,17 @@ type ResumePayload struct {
 	Nonce     string `json:"nonce"`
 }
 
+func DecodeResume(raw []byte) (ResumePayload, error) {
+	var p ResumePayload
+	if err := decodeStrict(raw, maxPayloadSize, &p); err != nil {
+		return p, err
+	}
+	if !validImplantID(p.ImplantID) || p.SessionID == "" || len(p.SessionID) > 128 {
+		return p, errors.New("implant: invalid resume payload")
+	}
+	return p, nil
+}
+
 type AckPayload struct {
 	SessionID  string `json:"session_id"`
 	Seq        uint64 `json:"seq"`

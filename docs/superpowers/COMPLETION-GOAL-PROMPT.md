@@ -8,6 +8,9 @@ Keep the deferred items deferred unless told otherwise. Never fake pass counts.
 
 ## CURRENT STATUS (M12 update 2026-12-27 UTC)
 
+- **M12 Task 3 DONE:** Tor-only C2 relay/listener/session registry/dispatcher/fallback (`internal/c2relay`); focused `go test ./internal/implant ./internal/c2relay -count=1` and `go vet` RC=0. Tasks 4–15 remain.
+
+
 - **M12 Task 2 DONE:** persistent implant agent core + secure protocol (`internal/implant`), pinned multi-platform builder Dockerfile/agent/sandbox registry (`internal/sandbox/implantbuilder.go`), hardening pin manifest entry; focused `go test ./internal/implant ./internal/sandbox -run ...` and `go test ./internal/hardening` RC=0. Tasks 3–15 remain.
 
 

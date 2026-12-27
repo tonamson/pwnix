@@ -1,7 +1,7 @@
 # Pwnix M12 — L4/L5 Autonomous APT Implementation Plan
 
 - Date: 2026-12-25
-- Status: **IN PROGRESS** — Tasks 1–2 DONE (domain/policy/schema foundation + implant agent core/protocol/builder); Tasks 3–15 remaining (started 2026-12-27)
+- Status: **IN PROGRESS** — Tasks 1–3 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry); Tasks 4–15 remaining (started 2026-12-27)
 - Spec: `docs/superpowers/specs/2026-12-25-pwnix-l4-l5-autonomous-apt-addendum.md`
 - Direction report: `docs/superpowers/reports/2026-12-25-pwnix-l4-l5-autonomous-apt-operator-directive.md`
 - Prerequisite: **M11 Tor-only egress completed** (or at minimum M11 fail-closed Tor-only egress guard + U6 re-certification) and current baseline tasks reconciled on `main`. Re-verify post-M11 HEAD contracts at Task 1; do not assume symbols from this planning snapshot.
@@ -77,6 +77,8 @@
 **Verify:** targeted tests + existing M11 Tor sentinel tests + full gate at task level.
 
 **Commit:** `feat(m12): add Tor-only C2 relay and implant session registry`
+
+**Task 3 result (2026-12-27):** DONE — `internal/c2relay/{relay,listener,sessions,dispatch,fallback}.go` + tests: Tor-only EgressGate fail-closed `tor_unavailable`, onion-service/assigned-relay config validation, enrollment/session registry with duplicate/session/queue/chunk bounds, authenticated replay-protected heartbeat/resume/result/chunk/command dispatch, liveness/disconnect/reconnect/close key zeroing, HTTPS/DNS-over-Tor + assigned-SMB fallback router with direct-dial/resolver sentinel and source scan; `implant.DecodeResume` exported.
 
 ---
 
