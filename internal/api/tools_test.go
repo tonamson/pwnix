@@ -433,6 +433,7 @@ func TestToolMatrixAPIToolsMetadata(t *testing.T) {
 	require.ElementsMatch(t, []any{
 		"recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst",
 		"reporter", "curator", "code_analyst", "vuln_researcher", "exploit_dev", "poc_verifier",
+		"apt_operator", "exploit_researcher",
 	}, listAvailable["allowed_roles"])
 	schema, ok := listAvailable["input_schema"].(map[string]any)
 	require.True(t, ok)
