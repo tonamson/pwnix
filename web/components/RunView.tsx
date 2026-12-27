@@ -7,6 +7,7 @@ import AttackTimeline from '@/components/AttackTimeline';
 import ChainGraph from '@/components/ChainGraph';
 import ChainList from '@/components/ChainList';
 import GraphView from '@/components/GraphView';
+import RunWorkersPanel from '@/components/RunWorkersPanel';
 import SafeMarkdown from '@/components/SafeMarkdown';
 import {Link} from '@/i18n/navigation';
 import {
@@ -708,6 +709,8 @@ export default function RunView({runId}: RunViewProps) {
           </dl>
         </CardContent>
       </Card>
+
+      <RunWorkersPanel runId={runId} active={!isTerminal} />
 
       <Card id="run-tab-graph" tabIndex={-1} data-run-panel="graph">
         <CardHeader>

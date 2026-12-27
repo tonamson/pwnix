@@ -118,10 +118,10 @@ func (s *Server) postPOCPackage(w http.ResponseWriter, r *http.Request) {
 		writeStoreErr(w, err, "finding not found")
 		return
 	}
-	if finding.Status != domain.FindingStatusVerified {
-		writeError(w, http.StatusConflict, "finding_not_verified", "finding is not verified")
-		return
-	}
+	// BuildStorePackage/BuildPackage enforce the finding gate: verified,
+	// candidate and unverified findings may be packaged (candidate/unverified
+	// packages feed approved replay verification), while rejected findings
+	// fail closed with finding_not_verified.
 	pkg, row, view, err := s.deps.POC.BuildStorePackage(r.Context(), poc.BuildInput{
 		EngagementID: finding.EngagementID, RunID: finding.RunID,
 		FindingID: finding.ID, POCID: pocRow.ID, RedactPII: redactPII,

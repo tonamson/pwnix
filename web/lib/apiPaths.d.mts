@@ -288,6 +288,7 @@ export type ApiPaths = {
   run: (id: string) => string;
   runAction: (id: string, action: RunControlAction) => string;
   runNodes: (id: string) => string;
+  runWorkers: (id: string) => string;
   runEdges: (id: string) => string;
   runGraph: (id: string) => string;
   runGraphSnapshots: (id: string) => string;

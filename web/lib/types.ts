@@ -246,6 +246,66 @@ export type NodeEdge = {
   kind: string;
 };
 
+export type WorkerActivity = {
+  kind: 'assistant' | 'tool_call' | 'tool_result' | string;
+  text?: string;
+  tool_name?: string;
+  arguments?: string;
+  status?: string;
+};
+
+export type WorkerToolCall = {
+  tool_name: string;
+  arguments?: string;
+  truncated?: boolean;
+};
+
+export type WorkerToolResult = {
+  tool_name: string;
+  status: string;
+};
+
+export type WorkerMessage = {
+  id: string;
+  role: string;
+  created_at: string;
+  text?: string;
+  tool_calls?: WorkerToolCall[];
+  tool_results?: WorkerToolResult[];
+  truncated?: boolean;
+};
+
+export type RunWorker = {
+  node_id: string;
+  node_type: string;
+  agent_role: string;
+  title: string;
+  status: NodeStatus;
+  attempts: number;
+  thread_id?: string;
+  message_count: number;
+  input?: unknown;
+  output?: unknown;
+  last_activity: WorkerActivity;
+  messages: WorkerMessage[];
+  updated_at: string;
+};
+
+export type RunWorkersSummary = {
+  total: number;
+  running: number;
+  waiting_approval: number;
+  active: number;
+  pending: number;
+  done: number;
+  failed: number;
+};
+
+export type RunWorkersResponse = {
+  summary: RunWorkersSummary;
+  workers: RunWorker[];
+};
+
 export type RunGraph = {
   nodes: Node[];
   edges: NodeEdge[];

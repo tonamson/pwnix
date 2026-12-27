@@ -44,11 +44,13 @@ import {
 import ApiUnavailable from '@/components/ApiUnavailable';
 import AppArtifactPanel from '@/components/AppArtifactPanel';
 import EngagementFormModal from '@/components/EngagementFormModal';
+import EngagementWorkersCard from '@/components/EngagementWorkersCard';
 import EvidenceViewer from '@/components/EvidenceViewer';
 import IAPLedgerPanel from '@/components/IAPLedgerPanel';
 import MITMPanel from '@/components/MITMPanel';
 import PlatformLabPanel from '@/components/PlatformLabPanel';
 import REAAnalysisPanel from '@/components/REAAnalysisPanel';
+import RunWorkersPanel from '@/components/RunWorkersPanel';
 import ScopePolicyPanel from '@/components/ScopePolicyPanel';
 import SupervisorChat from '@/components/SupervisorChat';
 
@@ -221,6 +223,11 @@ function EngagementRunsPanel({engagementId}: {engagementId: string}) {
     return <ApiUnavailable />;
   }
 
+  const liveRun = runs.find((run) => {
+    const status = run.status as string;
+    return status === 'running' || status === 'queued' || status === 'pausing' || status === 'paused' || status === 'stopping';
+  }) ?? runs[0];
+
   return (
     <div className="space-y-6">
       <Card>
@@ -360,6 +367,13 @@ function EngagementRunsPanel({engagementId}: {engagementId: string}) {
           )}
         </CardContent>
       </Card>
+
+      {liveRun ? (
+        <RunWorkersPanel
+          runId={liveRun.id}
+          active={liveRun.status === 'running' || liveRun.status === 'queued' || liveRun.status === 'pausing'}
+        />
+      ) : null}
     </div>
   );
 }
@@ -598,6 +612,9 @@ export default function EngagementDetail({
         </TabsList>
 
         <TabsContent value="overview">
+          <div className="mb-6">
+            <EngagementWorkersCard engagementId={engagement.id} />
+          </div>
           <div className="grid gap-6 lg:grid-cols-3">
             <Card className="lg:col-span-2">
               <CardHeader>

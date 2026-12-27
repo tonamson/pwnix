@@ -182,6 +182,7 @@ import type {
   MobileDeviceInput,
   Node,
   NodeEdge,
+  RunWorkersResponse,
   OastSettings,
   OastSettingsInput,
   OperationalMetrics,
@@ -708,6 +709,13 @@ export function stopRun(runId: string): Promise<Run> {
 
 export function listRunNodes(runId: string, options: ApiRequestOptions = {}): Promise<Node[]> {
   return apiList<Node>(apiPaths.runNodes(runId), options);
+}
+
+export function listRunWorkers(
+  runId: string,
+  options: ApiRequestOptions = {},
+): Promise<RunWorkersResponse> {
+  return apiFetch<RunWorkersResponse>(apiPaths.runWorkers(runId), {signal: options.signal});
 }
 
 export function listRunEdges(

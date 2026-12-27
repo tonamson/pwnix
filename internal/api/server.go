@@ -392,6 +392,7 @@ func New(deps Deps) *Server {
 			pr.Post("/{id}/resume", s.resumeRun)
 			pr.Post("/{id}/stop", s.stopRun)
 			pr.Get("/{id}/nodes", s.listRunNodes)
+			pr.Get("/{id}/workers", s.listRunWorkers)
 			pr.Get("/{id}/edges", s.listRunEdges)
 			pr.Get("/{id}/graph", s.getRunGraph)
 			pr.Get("/{id}/graph-snapshots", s.listGraphSnapshots)

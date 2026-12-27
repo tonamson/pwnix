@@ -142,8 +142,9 @@ func (e *u4APIEnv) seed() {
 	require.NoError(e.t, e.st.CreatePOC(e.ctx, domain.POC{ID: e.pocID, FindingID: finding.ID, Title: "PoC API", Language: domain.POCLanguagePython, ScriptArtifactID: scriptArt.ID, Entrypoint: "poc.py", ExpectedCheckJSON: `{"kind":"marker","value":"PWNED"}`, Status: domain.POCStatusDraft, LicenseNote: "MIT", CreatedAt: now, UpdatedAt: now}))
 	_, err = e.verifySvc.RecordPOCRun(e.ctx, domain.POCRun{POCID: e.pocID, FindingID: finding.ID, RunID: e.runID, Mode: domain.POCRunModeLabReplica, Result: domain.POCRunResultPass, StartedAt: now, EndedAt: now})
 	require.NoError(e.t, err)
-	// Unverified finding + PoC for rejection paths.
-	unv := domain.Finding{ID: "f-unverified-api", EngagementID: e.engID, RunID: e.runID, NodeID: "n1", Title: "Unverified", Severity: domain.SeverityLow, Status: domain.FindingStatusUnverified, Summary: "s", Impact: "i", Remediation: "r", MetadataJSON: `{}`, CreatedAt: now, UpdatedAt: now}
+	// Rejected finding + PoC for rejection paths. Candidate/unverified
+	// findings remain packageable for approved replay verification.
+	unv := domain.Finding{ID: "f-unverified-api", EngagementID: e.engID, RunID: e.runID, NodeID: "n1", Title: "Rejected", Severity: domain.SeverityLow, Status: domain.FindingStatusRejected, Summary: "s", Impact: "i", Remediation: "r", MetadataJSON: `{}`, CreatedAt: now, UpdatedAt: now}
 	require.NoError(e.t, e.st.CreateFinding(e.ctx, unv))
 	e.unvPOCID = "poc-unverified-api"
 	require.NoError(e.t, e.st.CreatePOC(e.ctx, domain.POC{ID: e.unvPOCID, FindingID: unv.ID, Title: "Unverified PoC", Language: domain.POCLanguagePython, ScriptArtifactID: scriptArt.ID, Entrypoint: "poc.py", ExpectedCheckJSON: `{"kind":"marker","value":"PWNED"}`, Status: domain.POCStatusDraft, CreatedAt: now, UpdatedAt: now}))
@@ -298,7 +299,8 @@ func TestProfileReportAPIValidationPreviewExportApproval(t *testing.T) {
 
 func TestPOCPackageAndReplayAPIGating(t *testing.T) {
 	env := newU4APIEnv(t, nil)
-	// Unverified finding package -> 409.
+	// Rejected finding package -> 409; candidate/unverified packages are
+	// allowed so approved replay can verify them.
 	resp, data := env.do(http.MethodPost, "/api/v1/pocs/"+env.unvPOCID+"/package", map[string]any{"redact_pii": true})
 	require.Equal(t, http.StatusConflict, resp.StatusCode, string(data))
 	require.Equal(t, "finding_not_verified", errorCode(t, data))

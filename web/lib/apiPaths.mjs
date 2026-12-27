@@ -86,6 +86,7 @@ export const apiPaths = {
   run: (id) => `/api/v1/runs/${encodeId(id)}`,
   runAction: (id, action) => `/api/v1/runs/${encodeId(id)}/${encodeId(action)}`,
   runNodes: (id) => `/api/v1/runs/${encodeId(id)}/nodes`,
+  runWorkers: (id) => `/api/v1/runs/${encodeId(id)}/workers`,
   runEdges: (id) => `/api/v1/runs/${encodeId(id)}/edges`,
   runGraph: (id) => `/api/v1/runs/${encodeId(id)}/graph`,
   runGraphSnapshots: (id) => `/api/v1/runs/${encodeId(id)}/graph-snapshots`,

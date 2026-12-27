@@ -133,8 +133,12 @@ export default function EngagementFormModal({
     const target = form.target.trim();
     const validFrom = form.valid_from.trim();
     const validTo = form.valid_to.trim();
+    const isWhitebox = form.testType === 'whitebox';
+    const isEdit = mode === 'edit';
 
-    if (target === '') nextErrors.target = t('targetRequired');
+    // In edit mode the blackbox target lives in scope rules (edited in the
+    // Scope tab); only create (or whitebox source) requires a target here.
+    if ((!isEdit || isWhitebox) && target === '') nextErrors.target = t('targetRequired');
     if (validFrom !== '' && !isValidRFC3339(validFrom)) {
       nextErrors.valid_from = t('validFromInvalid');
     }
@@ -149,8 +153,7 @@ export default function EngagementFormModal({
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
-    const name = form.name.trim() || deriveName(target);
-    const isWhitebox = form.testType === 'whitebox';
+    const name = form.name.trim() || (isEdit ? initial?.name || '' : deriveName(target));
     onSubmit(
       {
         name,
@@ -235,21 +238,23 @@ export default function EngagementFormModal({
           </div>
         </fieldset>
 
-        <div className="space-y-1">
-          <label htmlFor={`${baseId}-target`} className="text-sm font-medium text-fg">
-            {isWhitebox ? t('targetWhiteboxLabel') : t('targetBlackboxLabel')}
-          </label>
-          <Input
-            ref={targetInputRef}
-            id={`${baseId}-target`}
-            value={form.target}
-            onChange={(event) => update('target', event.target.value)}
-            placeholder={isWhitebox ? t('targetWhiteboxPlaceholder') : t('targetBlackboxPlaceholder')}
-            aria-invalid={errors.target ? true : undefined}
-            aria-describedby={errors.target ? `${baseId}-target-error` : undefined}
-          />
-          {fieldError('target')}
-        </div>
+        {mode === 'create' || isWhitebox ? (
+          <div className="space-y-1">
+            <label htmlFor={`${baseId}-target`} className="text-sm font-medium text-fg">
+              {isWhitebox ? t('targetWhiteboxLabel') : t('targetBlackboxLabel')}
+            </label>
+            <Input
+              ref={targetInputRef}
+              id={`${baseId}-target`}
+              value={form.target}
+              onChange={(event) => update('target', event.target.value)}
+              placeholder={isWhitebox ? t('targetWhiteboxPlaceholder') : t('targetBlackboxPlaceholder')}
+              aria-invalid={errors.target ? true : undefined}
+              aria-describedby={errors.target ? `${baseId}-target-error` : undefined}
+            />
+            {fieldError('target')}
+          </div>
+        ) : null}
 
         <div className="space-y-1">
           <label htmlFor={`${baseId}-name`} className="text-xs font-medium text-muted">

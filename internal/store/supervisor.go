@@ -191,6 +191,23 @@ func scanAgentMessage(sc interface{ Scan(...any) error }) (domain.AgentMessage, 
 	return m, nil
 }
 
+func (s *Store) ListAgentThreadsByRun(ctx context.Context, runID string) ([]domain.AgentThread, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+agentThreadCols+` FROM agent_threads WHERE run_id=? ORDER BY created_at ASC, id ASC`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.AgentThread{}
+	for rows.Next() {
+		t, err := scanAgentThread(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ListAgentMessages(ctx context.Context, threadID string) ([]domain.AgentMessage, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+agentMessageCols+` FROM agent_messages WHERE thread_id=? ORDER BY created_at ASC, id ASC`, threadID)
 	if err != nil {

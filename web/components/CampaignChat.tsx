@@ -14,6 +14,7 @@ import {
   listCampaignBriefs,
   listCampaignPlans,
   listCampaigns,
+  postSupervisorMessage,
   waiveCampaignReport,
 } from '@/lib/api';
 import {formatDateTimeUTC, humanizeEnum, statusTone} from '@/lib/format';
@@ -42,7 +43,6 @@ import {
   CardTitle,
   EmptyState,
   ErrorState,
-  Input,
   Skeleton,
   Textarea,
   useToast,
@@ -116,9 +116,9 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
   const [detailError, setDetailError] = useState('');
   const [tick, setTick] = useState(0);
 
-  // New campaign draft form (no contract/scope/policy wizard fields).
-  const [name, setName] = useState('');
-  const [notes, setNotes] = useState('');
+  // Chat-first campaign creation: one prompt creates the draft campaign and
+  // its Supervisor thread, posts the first message, then keeps chatting.
+  const [chatPrompt, setChatPrompt] = useState('');
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState('');
 
@@ -137,7 +137,6 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
   const refresh = useCallback(() => setTick((value) => value + 1), []);
 
   useEffect(() => {
-    if (mode === 'new') return;
     const sync = () => {
       const queryId = readQueryEngagementId();
       if (queryId) setSelectedId(queryId);
@@ -146,7 +145,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
     if (!initialEngagementId) sync();
     window.addEventListener('popstate', sync);
     return () => window.removeEventListener('popstate', sync);
-  }, [initialEngagementId, mode]);
+  }, [initialEngagementId]);
 
   const selectCampaign = useCallback((nextId: string | null) => {
     setSelectedId(nextId);
@@ -232,21 +231,59 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
     return () => task.abort();
   }, [ready, token, selectedId, loadDetail, tick]);
 
+  function deriveCampaignName(text: string): string {
+    const firstLine = text
+      .split(/\r?\n/)
+      .map((line) => line.replace(/^[#>*\-\s]+/, '').trim())
+      .find((line) => line.length > 0);
+    if (!firstLine) return '';
+    const collapsed = firstLine.replace(/\s+/g, ' ').trim();
+    return collapsed.length > 80 ? `${collapsed.slice(0, 77).trim()}...` : collapsed;
+  }
+
   async function handleCreateDraft(event: FormEvent) {
     event.preventDefault();
     if (!token) return;
+    const text = chatPrompt.trim();
+    if (!text) {
+      setCreateError(t('chatPromptRequired'));
+      return;
+    }
     setCreating(true);
     setCreateError('');
     try {
-      const created = await createCampaign({name: name.trim(), notes: notes.trim()});
+      const created = await createCampaign({
+        name: deriveCampaignName(text),
+        notes: text,
+      });
+      try {
+        await postSupervisorMessage(created.thread_id, text);
+      } catch (postErr) {
+        toast({
+          title: t('chatStartError'),
+          description: errorMessage(postErr),
+          tone: 'warning',
+        });
+      }
       setDetail(null);
-      setSelectedId(created.engagement_id);
+      selectCampaign(created.engagement_id);
+      setChatPrompt('');
       toast({title: t('created'), tone: 'success'});
       setTick((value) => value + 1);
     } catch (err) {
       setCreateError(errorMessage(err));
     } finally {
       setCreating(false);
+    }
+  }
+
+  async function copyCampaignId() {
+    if (!selectedId || typeof navigator === 'undefined' || !navigator.clipboard) return;
+    try {
+      await navigator.clipboard.writeText(selectedId);
+      toast({title: t('campaignIdCopied'), tone: 'success'});
+    } catch {
+      // Clipboard may be unavailable; the ID remains visible and selectable.
     }
   }
 
@@ -353,29 +390,25 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
   const waiverRecorded = Boolean(detail?.waiver_recorded ?? detail?.waiver?.recorded);
 
   const newCampaignForm = (
-    <Card>
+    <Card data-testid="campaign-chat-onboarding">
       <CardHeader>
         <CardTitle as="h2">{t('newCampaignTitle')}</CardTitle>
         <p className="text-xs text-muted">{t('newCampaignHint')}</p>
+        <p className="text-xs text-muted">{t('chatFirstHint')}</p>
       </CardHeader>
       <CardContent>
         <form className="space-y-3" onSubmit={handleCreateDraft}>
-          <label className="block space-y-1 text-xs text-muted">
-            <span>{t('nameLabel')}</span>
-            <Input
-              value={name}
-              placeholder={t('namePlaceholder')}
-              onChange={(event) => setName(event.target.value)}
-              disabled={creating}
-            />
-          </label>
-          <label className="block space-y-1 text-xs text-muted">
-            <span>{t('notesLabel')}</span>
+          <label className="block space-y-1 text-xs text-muted" htmlFor="campaign-chat-prompt">
+            <span>{t('chatPromptLabel')}</span>
             <Textarea
-              rows={3}
-              value={notes}
-              placeholder={t('notesPlaceholder')}
-              onChange={(event) => setNotes(event.target.value)}
+              id="campaign-chat-prompt"
+              rows={4}
+              value={chatPrompt}
+              placeholder={t('chatPromptPlaceholder')}
+              onChange={(event) => {
+                setChatPrompt(event.target.value);
+                if (createError) setCreateError('');
+              }}
               disabled={creating}
             />
           </label>
@@ -386,7 +419,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
           ) : null}
           <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" loading={creating} disabled={!token || creating}>
-              {creating ? t('creating') : t('create')}
+              {creating ? t('creating') : t('createAndChat')}
             </Button>
             <Link
               href="/campaigns"
@@ -405,6 +438,24 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
       <div className="space-y-1">
         <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
         <p className="text-sm text-muted">{t('subtitle')}</p>
+        {selectedId ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+            <span>{t('campaignId')}:</span>
+            <code
+              className="break-all font-mono text-xs text-text"
+              data-testid="campaign-id"
+            >
+              {selectedId}
+            </code>
+            <button
+              type="button"
+              className="rounded-none border border-border bg-surface-2 px-2 py-0.5 text-[11px] font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => void copyCampaignId()}
+            >
+              {t('copyCampaignId')}
+            </button>
+          </div>
+        ) : null}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         {mode === 'new' ? (
@@ -559,7 +610,33 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
       {!token ? (
         <ApiUnavailable />
       ) : detailError && !detail ? (
-        <ErrorState title={t('loadError')} message={detailError} onRetry={refresh} />
+        /not[_ ]found/i.test(detailError) || detailError.toLowerCase().includes('campaign not found') ? (
+          <Card data-testid="campaign-not-found">
+            <CardHeader>
+              <CardTitle as="h2">{t('campaignNotFoundTitle')}</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <p className="text-sm text-muted">{t('campaignNotFoundMessage')}</p>
+              <p className="break-all font-mono text-xs text-muted">{selectedId}</p>
+              <div className="flex flex-wrap items-center gap-3">
+                <Link
+                  href="/campaigns"
+                  className="inline-flex items-center rounded-none bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {t('backToList')}
+                </Link>
+                <Link
+                  href="/campaigns/new"
+                  className="text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {t('newCampaign')}
+                </Link>
+              </div>
+            </CardContent>
+          </Card>
+        ) : (
+          <ErrorState title={t('loadError')} message={detailError} onRetry={refresh} />
+        )
       ) : detailLoading && !detail ? (
         <div aria-busy="true" className="space-y-2">
           <p role="status" className="sr-only">
@@ -570,6 +647,16 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
         </div>
       ) : detail ? (
         <>
+          <Card data-testid="campaign-supervisor-chat">
+            <CardHeader>
+              <CardTitle as="h3">{t('chatTitle')}</CardTitle>
+              <p className="text-xs text-muted">{t('chatHint')}</p>
+            </CardHeader>
+            <CardContent>
+              <SupervisorChat engagementId={selectedId} />
+            </CardContent>
+          </Card>
+
           <div
             role="tablist"
             aria-label={t('tabsLabel')}
@@ -947,16 +1034,6 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
           <div id="campaign-tab-triggers" tabIndex={-1} data-campaign-panel="triggers">
             <TriggerPanel engagementId={selectedId} />
           </div>
-
-          <Card>
-            <CardHeader>
-              <CardTitle as="h3">{t('chatTitle')}</CardTitle>
-              <p className="text-xs text-muted">{t('chatHint')}</p>
-            </CardHeader>
-            <CardContent>
-              <SupervisorChat engagementId={selectedId} />
-            </CardContent>
-          </Card>
 
           <Card>
             <CardHeader>
