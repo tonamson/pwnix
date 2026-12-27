@@ -298,10 +298,11 @@ test('TestStaticExportRoutes', () => {
   for (const existing of [
     "href: '/engagements'",
     "labelKey: 'engagements'",
-    "href: '/settings/lab'",
+    "href: '/settings/general'",
   ]) {
     assert.ok(sidebar.includes(existing), 'existing nav stays present');
   }
+  assert.ok(layout.includes("href: '/settings/lab'"), 'settings layout keeps Lab tab');
 
   // Browser spec is gated truthfully on static export/smoke availability and
   // mocks API routes; no real chain/RPC calls are made.

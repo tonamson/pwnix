@@ -172,5 +172,7 @@ started.
   keyboard Escape focus return, EN/VI settings grouped desktop/mobile select,
   no horizontal overflow at 390/1440; screenshots untracked under
   `.superpowers/sdd/2026-12-19-pwnix-ui-ux-overhaul/screens-task2/`.
-- Web unit/build gate after Task 2: see `/tmp/ui_task2_web.log` (final command
-  output recorded in task summary; `npm run build` static export succeeds).
+- Web unit/build gate after Task 2: `docker compose run --rm web sh -lc 'npm test && npm run build'`
+  → **RC=0** (418 tests: 415 pass, 0 fail, 3 skipped; static export build
+  succeeds). Existing m7-lab/i18n-crypto source assertions updated for the
+  single Settings entry / no duplicate Sidebar Lab+Cloud links.

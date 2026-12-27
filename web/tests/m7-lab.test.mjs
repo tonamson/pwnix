@@ -180,9 +180,13 @@ test('Lab UI page is a static settings route and Settings keeps Cloud and Lab ta
   assert.ok(en.Settings.tabLab && vi.Settings.tabLab, 'Lab tab translated in EN and VI');
   assert.ok(en.Settings.tabCloud && vi.Settings.tabCloud, 'Cloud tab translated in EN and VI');
   const sidebar = read('../components/Sidebar.tsx');
-  assert.ok(sidebar.includes("href: '/settings/lab'"), 'Sidebar links Lab');
-  assert.ok(sidebar.includes("href: '/settings/cloud'"), 'Sidebar links Cloud');
-  assert.ok(sidebar.includes('activeNavHref('), 'most specific settings nav link stays active');
+  // Task 2 IA: Settings is a single nav entry and Lab/Cloud live as grouped
+  // settings tabs (no duplicate Sidebar entries).
+  assert.ok(sidebar.includes("href: '/settings/general'"), 'Sidebar links the single Settings entry');
+  assert.ok(sidebar.includes("matchPrefix: '/settings'"), 'Settings entry matches all settings routes');
+  assert.ok(layout.includes("href: '/settings/lab'"), 'Lab tab remains in grouped settings layout');
+  assert.ok(layout.includes("href: '/settings/cloud'"), 'Cloud tab remains in grouped settings layout');
+  assert.ok(sidebar.includes('activeNavHref('), 'most specific nav link stays active');
   assert.ok(en.Nav.lab && vi.Nav.lab && en.Nav.cloud && vi.Nav.cloud, 'Nav Lab/Cloud keys exist');
 });
 
