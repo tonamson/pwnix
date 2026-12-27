@@ -91,7 +91,8 @@ func AgentRoleAllowedForNode(role string, hasLabContext, hasREAProvider bool) er
 	case agents.RoleSupervisor, agents.RolePlanner, agents.RoleRecon, agents.RoleAnalyst,
 		agents.RoleExploit, agents.RoleVerifier, agents.RoleReporter, agents.RoleCurator,
 		agents.RoleDistiller, agents.RoleAssistant,
-		agents.RoleCodeAnalyst, agents.RoleVulnResearcher, agents.RoleExploitDev, agents.RolePOCVerifier:
+		agents.RoleCodeAnalyst, agents.RoleVulnResearcher, agents.RoleExploitDev, agents.RolePOCVerifier,
+		agents.RoleAPTOperator, agents.RoleExploitResearcher, agents.RoleAutonomousSupervisor:
 		return nil
 	default:
 		return &RolePolicyError{
@@ -385,7 +386,7 @@ func (e *Engine) enforceResearchRoleToolPolicy(ctx context.Context, run *domain.
 				Reason: "poc_runner for research roles requires lab replica engagement context"}
 		}
 		eng, err := e.Store.GetEngagement(ctx, run.EngagementID)
-		if err != nil || eng == nil || eng.Environment.Effective() != domain.EnvironmentLab {
+		if err != nil || eng == nil || !eng.Environment.LabAllowed() {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}

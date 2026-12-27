@@ -8,7 +8,8 @@ import "time"
 func ValidWorkerRole(role string) bool {
 	switch role {
 	case "recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst",
-		"code_analyst", "vuln_researcher", "exploit_dev", "poc_verifier":
+		"code_analyst", "vuln_researcher", "exploit_dev", "poc_verifier",
+		"apt_operator", "exploit_researcher":
 		return true
 	}
 	return false

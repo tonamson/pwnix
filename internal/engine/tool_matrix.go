@@ -346,6 +346,8 @@ var matrixWorkerRoles = map[string]bool{
 	researchtools.RoleVulnResearcher: true,
 	researchtools.RoleExploitDev:     true,
 	researchtools.RolePOCVerifier:    true,
+	agents.RoleAPTOperator:           true,
+	agents.RoleExploitResearcher:     true,
 }
 
 func rolesContainAnyWorkerRole(roles []string) bool {

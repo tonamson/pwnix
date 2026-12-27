@@ -171,6 +171,7 @@ func TestToolMatrixBuildIncludesAllSourcesAndDeterministic(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst",
 		"reporter", "curator", "code_analyst", "vuln_researcher", "exploit_dev", "poc_verifier",
+		"apt_operator", "exploit_researcher",
 	}, listAvailable.Roles)
 
 	reaAnalyze, ok := findMatrixEntry(entries, ToolSourceV4, "rea_analyze_artifact")

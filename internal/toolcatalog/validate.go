@@ -79,6 +79,13 @@ var (
 		"identity":   true,
 		"kubernetes": true,
 		"endpoint":   true,
+		// M12 autonomous APT classes (additive).
+		"persistence":         true,
+		"stealth_evasion":     true,
+		"real_exfiltration":   true,
+		"implant_c2":          true,
+		"autonomous_campaign": true,
+		"exploit_research":    true,
 	}
 	validRisks = map[string]bool{
 		"low":      true,
@@ -100,20 +107,23 @@ var (
 		"l2_isolated":  true,
 	}
 	validRoles = map[string]bool{
-		"supervisor":      true,
-		"planner":         true,
-		"recon":           true,
-		"analyst":         true,
-		"exploit":         true,
-		"verifier":        true,
-		"lab_replay":      true,
-		"rea_analyst":     true,
-		"reporter":        true,
-		"curator":         true,
-		"code_analyst":    true,
-		"vuln_researcher": true,
-		"exploit_dev":     true,
-		"poc_verifier":    true,
+		"supervisor":            true,
+		"planner":               true,
+		"recon":                 true,
+		"analyst":               true,
+		"exploit":               true,
+		"verifier":              true,
+		"lab_replay":            true,
+		"rea_analyst":           true,
+		"reporter":              true,
+		"curator":               true,
+		"code_analyst":          true,
+		"vuln_researcher":       true,
+		"exploit_dev":           true,
+		"poc_verifier":          true,
+		"apt_operator":          true,
+		"exploit_researcher":    true,
+		"autonomous_supervisor": true,
 	}
 	// Specialist roles are capability-gated and fail closed at runtime; a
 	// manifest that allows a specialist role must allow only that specialist
@@ -175,7 +185,7 @@ func isNewPack(pack string) bool {
 		policy.PackCollection, policy.PackExfiltration, policy.PackDefenseImpairment,
 		policy.PackAttackValidation, policy.PackImpact, policy.PackInitialAccess,
 		policy.PackAPTCampaign, policy.PackIdentity, policy.PackKubernetes,
-		policy.PackEndpoint, policy.PackCoverage:
+		policy.PackEndpoint, policy.PackCoverage, policy.PackAutonomousAPT:
 		return true
 	}
 	return false
@@ -457,6 +467,11 @@ func validateManifestPolicy(m Manifest, info inputSchemaInfo) error {
 	}
 	if err := validateGatedBashManifest(m, info); err != nil {
 		return err
+	}
+	if m.Pack == policy.PackAutonomousAPT {
+		if err := policy.ValidateM12ToolManifest(m.Pack, policy.ToolClass(m.Class), m.ApprovalClass, m.Risk, m.RequiresApproval); err != nil {
+			return err
+		}
 	}
 	if !policy.ValidPack(m.Pack) {
 		return fmt.Errorf("pack must be a known policy pack; got %q", m.Pack)

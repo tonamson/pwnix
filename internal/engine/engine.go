@@ -57,6 +57,7 @@ import (
 	"pwnix/internal/runtime"
 	"pwnix/internal/secrets"
 	"pwnix/internal/services"
+	"pwnix/internal/stealth"
 	"pwnix/internal/stealthtools"
 	"pwnix/internal/store"
 	"pwnix/internal/toolexec"
@@ -373,6 +374,12 @@ type Config struct {
 	// AutoCampaign runs M12 autonomous APT campaign jobs. Nil fails
 	// apt_autocampaign jobs closed.
 	AutoCampaign AutoCampaignRunner
+	// M12Stealth runs the fixed-allowlist stealth_action internal tool
+	// (Task 7). Nil fails stealth_action closed.
+	M12Stealth *stealth.Service
+	// M12Profiles resolves the operator-confirmed autonomous APT profile for
+	// stealth_action. Nil fails stealth_action closed.
+	M12Profiles stealthtools.M12ProfileResolver
 }
 
 // Engine is the durable run engine.
@@ -534,6 +541,10 @@ type Engine struct {
 	Retention *retention.Service
 	// AutoCampaign runs M12 autonomous APT campaign jobs.
 	AutoCampaign AutoCampaignRunner
+	// M12Stealth runs the fixed-allowlist stealth_action internal tool.
+	M12Stealth *stealth.Service
+	// M12Profiles resolves the autonomous APT profile for stealth_action.
+	M12Profiles stealthtools.M12ProfileResolver
 
 	// IntegrityDataDir and IntegritySealer back the scheduled integrity_check
 	// job. When either is unset the job runs the DB-only checks and reports the
@@ -695,6 +706,8 @@ func New(cfg Config) *Engine {
 		POCs:                cfg.POCs,
 		Retention:           cfg.Retention,
 		AutoCampaign:        cfg.AutoCampaign,
+		M12Stealth:          cfg.M12Stealth,
+		M12Profiles:         cfg.M12Profiles,
 	}
 	if e.Metrics == nil {
 		e.Metrics = impactproof.NopMetrics{}

@@ -12,6 +12,7 @@ import (
 var expectedRoleSkillNames = []string{
 	"supervisor", "planner", "recon", "analyst", "exploit",
 	"verifier", "lab_replay", "rea_analyst", "reporter", "curator",
+	"apt_operator", "exploit_researcher", "autonomous_supervisor",
 }
 
 var expectedSharedSkillNames = []string{
@@ -105,6 +106,11 @@ func TestPromptsUseEmbeddedSkillsAndVersionContainsAggregateHash(t *testing.T) {
 	require.Contains(t, workerSystemPrompt("rea_analyst", "goal", "instr", "criteria"), "REA_ANALYST ROLE SKILL")
 	require.Contains(t, reporterSystemPrompt(), "REPORTER ROLE SKILL")
 	require.Contains(t, curatorSystemPrompt(), "CURATOR ROLE SKILL")
+	require.Contains(t, workerSystemPrompt("apt_operator", "goal", "instr", "criteria"), "APT_OPERATOR ROLE SKILL")
+	require.Contains(t, workerSystemPrompt("exploit_researcher", "goal", "instr", "criteria"), "EXPLOIT_RESEARCHER ROLE SKILL")
+	skill, err := RoleSkill(RoleAutonomousSupervisor)
+	require.NoError(t, err)
+	require.Contains(t, skill.Content, "AUTONOMOUS_SUPERVISOR ROLE SKILL")
 }
 
 func TestSkillRoleMismatchFailsClosed(t *testing.T) {

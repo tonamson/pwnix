@@ -43,6 +43,8 @@ func listAvailableToolsRoleList() []string {
 		researchtools.RoleVulnResearcher,
 		researchtools.RoleExploitDev,
 		researchtools.RolePOCVerifier,
+		agents.RoleAPTOperator,
+		agents.RoleExploitResearcher,
 	}
 }
 

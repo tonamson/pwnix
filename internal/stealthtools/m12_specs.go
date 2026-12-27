@@ -23,7 +23,7 @@ const StealthActionToolName = "stealth_action"
 const StealthActionSchemaJSON = `{"type":"object","additionalProperties":false,"required":["target_id","session_id","platform","action"],"properties":{"target_id":{"type":"string","minLength":1,"maxLength":128},"session_id":{"type":"string","minLength":1,"maxLength":128},"platform":{"type":"string","enum":["windows","linux","darwin"]},"action":{"type":"string","enum":["amsi_patch","etw_patch","process_inject","log_tamper","log_clear","hook_evasion","in_memory_exec","obfuscate_loader"]},"restore":{"type":"boolean"}}}`
 
 // StealthActionRoles are the allowed M12 roles for stealth_action.
-var StealthActionRoles = []string{"analyst", "verifier"}
+var StealthActionRoles = []string{"analyst", "verifier", "apt_operator", "exploit_researcher"}
 
 type StealthActionArgs struct {
 	TargetID  string `json:"target_id"`

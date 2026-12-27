@@ -1,7 +1,7 @@
 # Pwnix M12 — L4/L5 Autonomous APT Implementation Plan
 
 - Date: 2026-12-25
-- Status: **IN PROGRESS** — Tasks 1–8 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing + defense-evasion action pack + autonomous campaign engine); Tasks 9–15 remaining (started 2026-12-27)
+- Status: **IN PROGRESS** — Tasks 1–9 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing + defense-evasion action pack + autonomous campaign engine + L4/L5 roles/skills/tool registration); Tasks 10–15 remaining (started 2026-12-27)
 - Spec: `docs/superpowers/specs/2026-12-25-pwnix-l4-l5-autonomous-apt-addendum.md`
 - Direction report: `docs/superpowers/reports/2026-12-25-pwnix-l4-l5-autonomous-apt-operator-directive.md`
 - Prerequisite: **M11 Tor-only egress completed** (or at minimum M11 fail-closed Tor-only egress guard + U6 re-certification) and current baseline tasks reconciled on `main`. Re-verify post-M11 HEAD contracts at Task 1; do not assume symbols from this planning snapshot.
@@ -193,6 +193,8 @@
 **Verify:** `go test ./internal/agents ./internal/engine ./internal/toolcatalog ./internal/toolexec -count=1`.
 
 **Commit:** `feat(m12): register L4/L5 tools, agent roles and planner inventory`
+
+**Task 9 result (2026-12-27):** DONE — L4/L5 roles & skills: `internal/agents/skills/{apt_operator,exploit_researcher,autonomous_supervisor}.md` embedded/validated, `agents.RoleAPTOperator`/`RoleExploitResearcher` added to worker roles + `domain.ValidWorkerRole` + planner schema/skill enum, `RoleAutonomousSupervisor` skill role, role allowlists updated across tool matrix/available-tools/specialist role gate; M12 tool registration: `stealth_action` registered as gated `autonomous_apt`/`stealth_evasion` internal tool with strict schema/policy metadata/sanitize/approval kind and fail-closed M12 service/profile-resolver executor, roles include `apt_operator`/`exploit_researcher`; `policy.ValidPack` + toolcatalog M12 pack/class/role validation (`policy.ValidateM12ToolManifest`) and tests; focused `go test ./internal/agents ./internal/engine ./internal/toolcatalog ./internal/toolexec -count=1` RC=0.
 
 ---
 

@@ -18,6 +18,7 @@ func listAvailableToolsRolesExpected() []string {
 		agents.RoleRecon, agents.RoleAnalyst, agents.RoleExploit, agents.RoleVerifier,
 		agents.RoleLabReplay, agents.RoleREAAnalyst, agents.RoleReporter, agents.RoleCurator,
 		"code_analyst", "vuln_researcher", "exploit_dev", "poc_verifier",
+		agents.RoleAPTOperator, agents.RoleExploitResearcher,
 	}
 }
 

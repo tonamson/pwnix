@@ -48,7 +48,7 @@ func (p *m12Profiles) ResolveProfile(ctx context.Context, engagementID string) (
 
 func TestM12StealthActionSpecsArgsPolicy(t *testing.T) {
 	require.Equal(t, "stealth_action", stealthtools.StealthActionToolName)
-	require.Equal(t, []string{"analyst", "verifier"}, stealthtools.StealthActionRoles)
+	require.Equal(t, []string{"analyst", "verifier", "apt_operator", "exploit_researcher"}, stealthtools.StealthActionRoles)
 	for _, action := range []string{"amsi_patch", "etw_patch", "process_inject", "log_tamper", "log_clear", "hook_evasion", "in_memory_exec", "obfuscate_loader"} {
 		require.Contains(t, stealthtools.StealthActionSchemaJSON, `"`+action+`"`)
 	}

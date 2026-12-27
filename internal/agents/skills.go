@@ -30,16 +30,19 @@ type Skill struct {
 var embeddedSkillsFS embed.FS
 
 var roleSkillAllowlist = map[string]struct{}{
-	RoleSupervisor: {},
-	RolePlanner:    {},
-	RoleRecon:      {},
-	RoleAnalyst:    {},
-	RoleExploit:    {},
-	RoleVerifier:   {},
-	RoleLabReplay:  {},
-	RoleREAAnalyst: {},
-	RoleReporter:   {},
-	RoleCurator:    {},
+	RoleSupervisor:           {},
+	RolePlanner:              {},
+	RoleRecon:                {},
+	RoleAnalyst:              {},
+	RoleExploit:              {},
+	RoleVerifier:             {},
+	RoleLabReplay:            {},
+	RoleREAAnalyst:           {},
+	RoleReporter:             {},
+	RoleCurator:              {},
+	RoleAPTOperator:          {},
+	RoleExploitResearcher:    {},
+	RoleAutonomousSupervisor: {},
 }
 
 var roleSkillNames = []string{
@@ -53,6 +56,9 @@ var roleSkillNames = []string{
 	RoleREAAnalyst,
 	RoleReporter,
 	RoleCurator,
+	RoleAPTOperator,
+	RoleExploitResearcher,
+	RoleAutonomousSupervisor,
 }
 
 // sharedDoctrineOrder fixes the composition order of shared doctrines before

@@ -124,7 +124,8 @@ func ValidPack(pack string) bool {
 		PackMobile, PackDesktop, PackV4Platform, PackGameIAP, PackCrypto,
 		PackCollection, PackExfiltration, PackDefenseImpairment,
 		PackAttackValidation, PackImpact, PackInitialAccess, PackAPTCampaign,
-		PackIdentity, PackKubernetes, PackEndpoint, PackCoverage, PackPartnerOps:
+		PackIdentity, PackKubernetes, PackEndpoint, PackCoverage, PackPartnerOps,
+		PackAutonomousAPT:
 		return true
 	}
 	return false

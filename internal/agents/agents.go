@@ -66,6 +66,12 @@ const (
 	// verification. It is intentionally not a worker role and never receives
 	// tools.
 	RoleCVEVerifier = "cve_verifier"
+	// M12 L4/L5 roles. apt_operator and exploit_researcher are worker roles;
+	// autonomous_supervisor is a supervisor-mode role with an embedded skill,
+	// not a worker role.
+	RoleAPTOperator          = "apt_operator"
+	RoleExploitResearcher    = "exploit_researcher"
+	RoleAutonomousSupervisor = "autonomous_supervisor"
 )
 
 // CVEResearchPromptVersion / CVEResearchSchemaVersion identify the fixed
@@ -184,7 +190,7 @@ func ValidWorkerRole(role string) bool {
 }
 
 func workerRolesList() string {
-	return "recon|analyst|exploit|verifier|lab_replay|rea_analyst|code_analyst|vuln_researcher|exploit_dev|poc_verifier"
+	return "recon|analyst|exploit|verifier|lab_replay|rea_analyst|code_analyst|vuln_researcher|exploit_dev|poc_verifier|apt_operator|exploit_researcher"
 }
 
 // WorkerRoles returns all valid worker roles in canonical order. Supervisor,
@@ -193,6 +199,7 @@ func WorkerRoles() []string {
 	return []string{
 		RoleRecon, RoleAnalyst, RoleExploit, RoleVerifier, RoleLabReplay, RoleREAAnalyst,
 		RoleCodeAnalyst, RoleVulnResearcher, RoleExploitDev, RolePOCVerifier,
+		RoleAPTOperator, RoleExploitResearcher,
 	}
 }
 

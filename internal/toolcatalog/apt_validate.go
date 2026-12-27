@@ -56,10 +56,12 @@ var (
 		policy.ApprovalClassCryptoTransfer: true,
 	}
 	aptAllowedRoles = map[string]bool{
-		"recon":    true,
-		"analyst":  true,
-		"exploit":  true,
-		"verifier": true,
+		"recon":              true,
+		"analyst":            true,
+		"exploit":            true,
+		"verifier":           true,
+		"apt_operator":       true,
+		"exploit_researcher": true,
 	}
 
 	secretExtractorsMu         sync.RWMutex

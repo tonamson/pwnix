@@ -25,7 +25,7 @@ func TestValidWorkerRoleIncludesSpecialistRoles(t *testing.T) {
 		}}}
 		require.NoError(t, ValidatePlan(plan), role)
 	}
-	require.Equal(t, "recon|analyst|exploit|verifier|lab_replay|rea_analyst|code_analyst|vuln_researcher|exploit_dev|poc_verifier", workerRolesList())
+	require.Equal(t, "recon|analyst|exploit|verifier|lab_replay|rea_analyst|code_analyst|vuln_researcher|exploit_dev|poc_verifier|apt_operator|exploit_researcher", workerRolesList())
 
 	plan := PlanResult{AddNodes: []PlanNode{{
 		Title: "bad", AgentRole: "unknown", Instructions: "x", ExpectedOutput: "y", SuccessCriteria: "z",
@@ -63,12 +63,12 @@ func TestSpecialistWorkerPromptsComposeEmbeddedRoleSkill(t *testing.T) {
 }
 
 func TestPlannerSchemaAndSkillExposeSpecialistRoleEnum(t *testing.T) {
-	const wantEnum = `"agent_role": "recon|analyst|exploit|verifier|lab_replay|rea_analyst|code_analyst|vuln_researcher|exploit_dev|poc_verifier"`
+	const wantEnum = `"agent_role": "recon|analyst|exploit|verifier|lab_replay|rea_analyst|code_analyst|vuln_researcher|exploit_dev|poc_verifier|apt_operator|exploit_researcher"`
 	require.Contains(t, plannerOutputSchema, wantEnum)
 
 	prompt := plannerSystemPrompt()
 	require.Contains(t, prompt, wantEnum)
-	for _, role := range []string{"recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst", "code_analyst", "vuln_researcher", "exploit_dev", "poc_verifier"} {
+	for _, role := range []string{"recon", "analyst", "exploit", "verifier", "lab_replay", "rea_analyst", "code_analyst", "vuln_researcher", "exploit_dev", "poc_verifier", "apt_operator", "exploit_researcher"} {
 		require.Contains(t, prompt, role)
 	}
 

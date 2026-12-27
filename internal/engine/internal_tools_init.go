@@ -28,6 +28,7 @@ func EnsureInternalToolsRegistered() error {
 		registerSupervisorInternalTools()
 		registerOsintInternalTool()
 		registerM9InternalTools()
+		registerM12InternalTools()
 		registerPartnerInternalTools()
 	})
 	return ensureInternalToolsErr
