@@ -211,6 +211,7 @@ func TestPlannerValidPlan(t *testing.T) {
 	}
 	assert.Contains(t, system, `Never put an "edges" key inside an add_nodes item`)
 	assert.Contains(t, system, `edges belong only in the top-level "edges" array`)
+	assert.Contains(t, system, `Never emit placeholder, note, removed-tool or made-up tool names`)
 	assert.Contains(t, system, "httpx")
 	assert.Contains(t, system, "http_fetch")
 	assert.Contains(t, system, "chain-building")

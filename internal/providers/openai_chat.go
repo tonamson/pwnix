@@ -66,12 +66,14 @@ type chatToolFuncDef struct {
 
 // parseChatModelVariant strips an optional OpenCode-style reasoning variant
 // suffix (#off, #high, #max) from the model reference and maps it to the
-// provider's chat_template_kwargs/reasoning_effort request fields. Unknown or
-// absent suffixes leave the model string untouched.
+// provider's chat_template_kwargs/reasoning_effort request fields. Text calls
+// default to thinking enabled with reasoning_effort=high; #off explicitly
+// disables thinking. Unknown suffixes leave the model string untouched and use
+// the high default.
 func parseChatModelVariant(model string) (string, map[string]any, string) {
 	idx := strings.LastIndex(model, "#")
 	if idx <= 0 {
-		return model, nil, ""
+		return model, map[string]any{"thinking": true}, "high"
 	}
 	switch strings.ToLower(strings.TrimSpace(model[idx+1:])) {
 	case "off":
@@ -81,7 +83,7 @@ func parseChatModelVariant(model string) (string, map[string]any, string) {
 	case "max":
 		return strings.TrimSpace(model[:idx]), map[string]any{"thinking": true}, "max"
 	default:
-		return model, nil, ""
+		return model, map[string]any{"thinking": true}, "high"
 	}
 }
 

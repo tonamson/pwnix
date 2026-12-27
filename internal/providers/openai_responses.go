@@ -18,13 +18,18 @@ func NewOpenAIResponsesAdapter() Adapter { return &openaiResponsesAdapter{} }
 func (a *openaiResponsesAdapter) Protocol() domain.Protocol { return domain.ProtocolOpenAIResponses }
 
 type responsesRequest struct {
-	Model           string          `json:"model"`
-	Instructions    string          `json:"instructions,omitempty"`
-	Input           []any           `json:"input"`
-	Tools           []responsesTool `json:"tools,omitempty"`
-	MaxOutputTokens int             `json:"max_output_tokens,omitempty"`
-	Stream          bool            `json:"stream"`
-	Temperature     *float64        `json:"temperature,omitempty"`
+	Model           string              `json:"model"`
+	Instructions    string              `json:"instructions,omitempty"`
+	Input           []any               `json:"input"`
+	Tools           []responsesTool     `json:"tools,omitempty"`
+	MaxOutputTokens int                 `json:"max_output_tokens,omitempty"`
+	Stream          bool                `json:"stream"`
+	Temperature     *float64            `json:"temperature,omitempty"`
+	Reasoning       *responsesReasoning `json:"reasoning,omitempty"`
+}
+
+type responsesReasoning struct {
+	Effort string `json:"effort,omitempty"`
 }
 
 type responsesTool struct {
@@ -35,7 +40,13 @@ type responsesTool struct {
 }
 
 func buildResponsesRequest(req Request) responsesRequest {
-	out := responsesRequest{Model: req.Model, Instructions: req.System, Stream: true, Temperature: req.Temperature}
+	model, _, effort := parseChatModelVariant(req.Model)
+	out := responsesRequest{Model: model, Instructions: req.System, Stream: true, Temperature: req.Temperature}
+	// Text generation defaults to high reasoning effort for OpenAI responses;
+	// #off disables the reasoning block, #high/#max map to their effort level.
+	if effort != "" {
+		out.Reasoning = &responsesReasoning{Effort: effort}
+	}
 	if req.MaxTokens > 0 {
 		out.MaxOutputTokens = req.MaxTokens
 	}

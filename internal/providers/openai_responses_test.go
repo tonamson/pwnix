@@ -13,6 +13,17 @@ import (
 	"pwnix/internal/domain"
 )
 
+func TestBuildResponsesRequestDefaultReasoningHighAndOff(t *testing.T) {
+	req := buildResponsesRequest(Request{Model: "gpt-5-codex", Messages: []Message{{Role: RoleUser, Content: []ContentPart{{Type: "text", Text: "hi"}}}}})
+	require.NotNil(t, req.Reasoning)
+	require.Equal(t, "high", req.Reasoning.Effort)
+	require.Equal(t, "gpt-5-codex", req.Model)
+
+	reqOff := buildResponsesRequest(Request{Model: "gpt-5-codex#off", Messages: []Message{{Role: RoleUser, Content: []ContentPart{{Type: "text", Text: "hi"}}}}})
+	require.Equal(t, "gpt-5-codex", reqOff.Model)
+	require.Nil(t, reqOff.Reasoning)
+}
+
 func TestOpenAIResponsesAdapterStreamsTextToolAndUsage(t *testing.T) {
 	fixture := strings.Join([]string{
 		`event: response.output_text.delta`,

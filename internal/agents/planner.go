@@ -92,6 +92,7 @@ const plannerOutputSchema = `Output schema:
 Strict JSON rules:
 - The top-level object may contain only: rationale, add_nodes, cancel_node_ids, edges.
 - Every add_nodes item may contain only: title, agent_role, instructions, tool_intent, expected_output, success_criteria, depends_on_node_ids. Never put an "edges" key inside an add_nodes item; edges belong only in the top-level "edges" array.
+- Every tool_intent entry MUST be an exact tool name from the available tools list for that node's agent_role. If no listed tool is needed, use an empty array []. Never emit placeholder, note, removed-tool or made-up tool names.
 - Do not use markdown fences, prose, comments, duplicate keys, unknown fields or trailing data.`
 
 func plannerSystemPrompt() string {

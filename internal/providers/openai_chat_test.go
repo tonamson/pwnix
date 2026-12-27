@@ -20,11 +20,11 @@ func TestParseChatModelVariant(t *testing.T) {
 		wantKwargs map[string]any
 		wantEffort string
 	}{
-		{model: "DeepSeek-V4.1-Flash-1214", wantModel: "DeepSeek-V4.1-Flash-1214"},
+		{model: "DeepSeek-V4.1-Flash-1214", wantModel: "DeepSeek-V4.1-Flash-1214", wantKwargs: map[string]any{"thinking": true}, wantEffort: "high"},
 		{model: "DeepSeek-V4.1-Flash-1214#off", wantModel: "DeepSeek-V4.1-Flash-1214", wantKwargs: map[string]any{"thinking": false}},
 		{model: "DeepSeek-V4.1-Flash-1214#high", wantModel: "DeepSeek-V4.1-Flash-1214", wantKwargs: map[string]any{"thinking": true}, wantEffort: "high"},
 		{model: "DeepSeek-V4.1-Flash-1214#max", wantModel: "DeepSeek-V4.1-Flash-1214", wantKwargs: map[string]any{"thinking": true}, wantEffort: "max"},
-		{model: "model#unknown", wantModel: "model#unknown"},
+		{model: "model#unknown", wantModel: "model#unknown", wantKwargs: map[string]any{"thinking": true}, wantEffort: "high"},
 	}
 	for _, tc := range cases {
 		model, kwargs, effort := parseChatModelVariant(tc.model)
