@@ -318,12 +318,10 @@ func parseAtomicTechniqueFile(name string, data []byte) (AtomicTechnique, error)
 	if len(data) > maxAtomicFileBytes {
 		return AtomicTechnique{}, fmt.Errorf("emulation: atomic file %q exceeds 4MiB", name)
 	}
-	lowerRaw := strings.ToLower(string(data))
-	for _, forbidden := range forbiddenAtomPatterns {
-		if strings.Contains(lowerRaw, forbidden) {
-			return AtomicTechnique{}, fmt.Errorf("emulation: atomic file %q contains forbidden download/URL reference %q", name, forbidden)
-		}
-	}
+	// Metadata fields (description/references) may legitimately mention
+	// upstream reference URLs. Only executable fields (executor commands,
+	// cleanup, input defaults, download-related keys) are checked for
+	// forbidden download/URL references below.
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	var raw yamlAtomicTechnique

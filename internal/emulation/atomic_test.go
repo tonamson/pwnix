@@ -200,6 +200,13 @@ func TestAtomicCatalogRejectsDownloadsAndUnknownTechniques(t *testing.T) {
 		})
 	}
 
+	// Upstream reference URLs in non-executable metadata (description) are
+	// allowed, while executable command URLs remain forbidden.
+	metaDir := write("meta.yaml", "technique_id: T1016\ndisplay_name: x\natomic_tests:\n- name: x\n  supported_platforms: [windows]\n  description: |\n    reference- http://www.joeware.net/freetools/tools/adfind/\n  executor:\n    name: powershell\n    command: echo ok\n")
+	if _, err := LoadCatalog(metaDir); err != nil {
+		t.Fatalf("metadata reference URL should be allowed: %v", err)
+	}
+
 	// Duplicate technique IDs across files fail closed.
 	dupDir := t.TempDir()
 	content := "technique_id: T1087.002\ndisplay_name: x\natomic_tests:\n- name: x\n  supported_platforms: [linux]\n  executor:\n    name: sh\n    command: echo ok\n"
