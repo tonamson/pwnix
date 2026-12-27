@@ -276,6 +276,14 @@ paths with a real provider configured; full A01–A10 live matrix remains
 **not green** for the same provider-output/sentinel/category reasons recorded
 above.
 
+Full Go gate after these fixes: `docker compose run --rm gotool sh -c
+'go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` →
+`FULL_GO_FINAL2_RC=0` (`/tmp/full_go_gate_final2.log`), with the committed
+IAP context refreshed to 242 entries. Live target worker interaction was not
+achieved in this run because the planner model returned invalid schema JSON
+(`unknown field "edges"`); full A01–A10 live acceptance therefore remains not
+green.
+
 Real fixes made during this re-test (all with Go tests or script contract
 tests, Docker-only verification):
 

@@ -66,8 +66,11 @@ ok pwnix/internal/cryptoimpact 0.011s
   (`dind_unavailable`, `hardhat_image_unavailable`) in
   `docs/superpowers/reports/2026-12-22-pwnix-v5-acceptance.md`; this reconciliation did not run
   live chain containers or claim a `-race` pass.
-- Full Go gate remains blocked by the pre-existing uncommitted `guardbypass` IAP context mismatch
-  (documented in UI Task 13 acceptance), unrelated to V5; all V5 packages above pass.
+- Full Go gate **PASS**: after refreshing the committed IAP build context
+  (`internal/sandbox/iapbuild/context.tar.gz`, 242 entries) and preserving the pre-existing
+  uncommitted `guardbypass` work in `stash@{0}`, `docker compose run --rm gotool sh -c
+  'go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` returned
+  `FULL_GO_FINAL2_RC=0` (`/tmp/full_go_gate_final2.log`); all V5 packages above pass.
 
 ## M10 truthful-skip evidence recheck (2026-12-27)
 
@@ -94,5 +97,5 @@ This confirms the M10 truthful skips remain env-gated and fail-open only to expl
   SKIP pwnix/internal/k8stools TestM10AssignedSmoke: truthful skip: PWNIX_ASSIGNED_K8S_LIVE not set; no operator-assigned cluster configured
   RESULT: PASS (packages=3, tests=19, exit=0)
   ```
-- Full `scripts/race-tests.sh --full` and full `scripts/ci-docker.sh` were not completed in this session; no full race or full-CI pass is claimed.
-- Full `scripts/ci-docker.sh go` / full Go gate remains blocked by the pre-existing uncommitted `guardbypass` IAP context mismatch (`TestIAPDockerfileSyncPinsAndLabels`: expected 244 embedded files, has 241), reported in the UI Task 13 acceptance report; operator must resolve/refresh that dirty worktree before running full CI/race.
+- Full Go gate PASS: `docker compose run --rm gotool sh -c 'go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → `FULL_GO_FINAL2_RC=0`; committed IAP build context refreshed (242 entries). Pre-existing dirty `guardbypass` worktree changes remain preserved in `stash@{0}`, not committed.
+- Full `scripts/race-tests.sh --full` and full `scripts/ci-docker.sh` were still not completed in this session; no full race or full-CI pass is claimed.
