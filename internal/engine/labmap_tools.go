@@ -118,7 +118,7 @@ func labmapQueryPolicyMeta(json.RawMessage) (policy.ToolMeta, error) {
 func labmapQuerySpec() InternalToolSpec {
 	return InternalToolSpec{
 		Name:              ToolLabmapQuery,
-		Description:       "Read-only query over the embedded OWASP Top 10 validation-lab map (list summary, category A01-A10, app, chain). No network, files, secrets or target data.",
+		Description:       "Read-only query over the embedded OWASP Top 10 validation-lab map. Required args: {\"query\":\"list\"}, {\"query\":\"category\",\"value\":\"A01\"}, {\"query\":\"app\",\"value\":\"juice-shop\"}, or {\"query\":\"chain\",\"value\":\"end_to_end_web_validation\"}. Always include the exact key \"query\" (not mode); no network, files, secrets or target data.",
 		Roles:             labmapQueryRoles(),
 		AllowedRoles:      labmapQueryRoles(),
 		Schema:            json.RawMessage(labmapQuerySchema),

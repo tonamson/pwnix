@@ -156,6 +156,15 @@ func TestWorkerPromptIncludesGadgetChainGuidanceAndProposalParse(t *testing.T) {
 	})
 }
 
+func TestWorkerUserMessageIncludesTrustedIdentifiers(t *testing.T) {
+	msg := buildWorkerUserMessage(WorkerRequest{
+		Role: RoleRecon, EngagementID: "eng-1", RunID: "run-1", NodeID: "node-1", Goal: "g",
+	}, "nonce")
+	for _, want := range []string{"Engagement ID: eng-1", "Run ID: run-1", "Node ID: node-1", "use these exact values"} {
+		assert.Contains(t, msg, want)
+	}
+}
+
 func TestWorkerReportRepairTurn(t *testing.T) {
 	invalid := `{"status":"done","summary":"ok","observations":[],"hypotheses":[],"findings":[],"artifacts":[],"proposed_next":[],"chains":[{"title":"c","member_finding_titles":["f"],"steps":[{"order":1,"action":"a","evidence":"e"}],"prerequisites":[],"proposed_severity":"high","impact":"i","summary":"s"}]}`
 	valid := chainTestReportRaw(chainTestValidProposalJSON)

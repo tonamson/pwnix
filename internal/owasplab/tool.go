@@ -95,7 +95,7 @@ func QueryMap(q Query) (any, error) {
 func ToolSpec() map[string]any {
 	return map[string]any{
 		"name":        "labmap_query",
-		"description": "Read-only query over the embedded OWASP Top 10 lab map (list summary, category A01-A10, app, chain). No network, files, secrets or target data.",
+		"description": "Read-only query over the embedded OWASP Top 10 lab map. Required args: {\"query\":\"list\"}, {\"query\":\"category\",\"value\":\"A01\"}, {\"query\":\"app\",\"value\":\"juice-shop\"}, or {\"query\":\"chain\",\"value\":\"end_to_end_web_validation\"}. Always include the exact key \"query\" (not mode); no network, files, secrets or target data.",
 		"read_only":   true,
 		"network":     false,
 		"schema": map[string]any{

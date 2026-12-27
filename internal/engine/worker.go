@@ -2698,6 +2698,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 			AgentRole: node.AgentRole,
 			Model:     route.Model,
 		},
+		EngagementID:       run.EngagementID,
 		RunID:              run.ID,
 		NodeID:             node.ID,
 		Role:               node.AgentRole,

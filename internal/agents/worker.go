@@ -120,6 +120,7 @@ func replaceAssistantToolCallArguments(msg *providers.Message, callID, args stri
 // WorkerRequest is the input to one worker agent run.
 type WorkerRequest struct {
 	Call             CallContext
+	EngagementID     string
 	RunID            string
 	NodeID           string
 	Role             string
@@ -345,6 +346,19 @@ func buildWorkerUserMessage(req WorkerRequest, nonce string) string {
 	}
 	var b strings.Builder
 	b.WriteString("Execute the task described in the system prompt. Use the provided tools when needed and return the final AgentReport JSON when finished.\n\nTask context:\n")
+	if strings.TrimSpace(req.EngagementID) != "" || strings.TrimSpace(req.RunID) != "" || strings.TrimSpace(req.NodeID) != "" {
+		b.WriteString("Trusted identifiers (use these exact values for engagement_id/run_id/node_id tool arguments; do not invent or substitute labels):\n")
+		if strings.TrimSpace(req.EngagementID) != "" {
+			fmt.Fprintf(&b, "Engagement ID: %s\n", strings.TrimSpace(req.EngagementID))
+		}
+		if strings.TrimSpace(req.RunID) != "" {
+			fmt.Fprintf(&b, "Run ID: %s\n", strings.TrimSpace(req.RunID))
+		}
+		if strings.TrimSpace(req.NodeID) != "" {
+			fmt.Fprintf(&b, "Node ID: %s\n", strings.TrimSpace(req.NodeID))
+		}
+		b.WriteString("\n")
+	}
 	fmt.Fprintf(&b, "Role: %s\nGoal: %s\nInstructions: %s\nSuccess criteria: %s\n",
 		req.Role, orNone(redact(req.Goal)), orNone(redact(req.Instructions)), orNone(redact(req.SuccessCriteria)))
 	if strings.TrimSpace(req.CaseDigest) != "" {
