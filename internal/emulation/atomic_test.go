@@ -207,6 +207,16 @@ func TestAtomicCatalogRejectsDownloadsAndUnknownTechniques(t *testing.T) {
 		t.Fatalf("metadata reference URL should be allowed: %v", err)
 	}
 
+	// Mixed files keep safe tests and skip download-bearing test entries.
+	mixedDir := write("mixed.yaml", "technique_id: T1087.002\ndisplay_name: x\natomic_tests:\n- name: safe test\n  supported_platforms: [linux]\n  executor:\n    name: sh\n    command: echo ok\n- name: unsafe download\n  supported_platforms: [linux]\n  executor:\n    name: sh\n    command: echo ok\n")
+	mixed, err := LoadCatalog(mixedDir)
+	if err != nil {
+		t.Fatalf("mixed catalog should load safe tests: %v", err)
+	}
+	if len(mixed.Techniques()[0].AtomicTests) != 1 {
+		t.Fatalf("mixed catalog tests = %d, want 1", len(mixed.Techniques()[0].AtomicTests))
+	}
+
 	// Duplicate technique IDs across files fail closed.
 	dupDir := t.TempDir()
 	content := "technique_id: T1087.002\ndisplay_name: x\natomic_tests:\n- name: x\n  supported_platforms: [linux]\n  executor:\n    name: sh\n    command: echo ok\n"
