@@ -580,14 +580,18 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		}
 		browserFlags = profile.Flags
 	}
-	if e.isPartnerEngagement(ctx, req.Engagement.ID) {
-		if strings.EqualFold(strings.TrimSpace(manifest.NetworkMode), "gateway") {
+	needsAnonymity := e.toolRequiresAnonymity(ctx, req.Engagement, manifest)
+	var anonCreds tor.Credentials
+	var anonEndpoint sandbox.TorEndpoint
+	if needsAnonymity {
+		if e.isPartnerEngagement(ctx, req.Engagement.ID) && strings.EqualFold(strings.TrimSpace(manifest.NetworkMode), "gateway") {
 			return ExecuteResult{}, fmt.Errorf("%w: tor_unsupported_network_mode", ErrDenied)
 		}
-		creds, terr := e.ResolveAnonymityProfile(ctx, req.Engagement.ID)
+		creds, ep, terr := e.resolveAnonymityEndpoint(ctx, req.Engagement.ID)
 		if terr != nil {
 			return ExecuteResult{}, fmt.Errorf("%w: tor_profile_required: %v", ErrDenied, terr)
 		}
+		anonCreds, anonEndpoint = creds, ep
 		torDNS = []string{"127.0.0.1"}
 		torAnonHash = torAnonymityBinding(creds, torDNS)
 	}
@@ -1326,6 +1330,16 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 		network = sandbox.NetworkInfo{Name: gatewayPlanRes.Info.Name}
 	default:
 		return failPrepared(fmt.Errorf("toolexec: unsupported network mode %q for tool %s", manifest.NetworkMode, manifest.Name))
+	}
+
+	// Pin the Tor-only anonymity profile in rtguard before any target request
+	// when this run is internet-facing (partner engagements, and production
+	// proxy/research tools). Failing here fails closed: no container is started
+	// without the anonymity profile installed.
+	if needsAnonymity {
+		if err := e.pushGuardAnonymity(ctx, req.Engagement.ID, anonCreds, anonEndpoint); err != nil {
+			return failPrepared(fmt.Errorf("toolexec: push anonymity profile: %w", err))
+		}
 	}
 
 	runtimeArgv, err := substituteRuntimeArgv(argv, prep.credential, network.ProxyURL)

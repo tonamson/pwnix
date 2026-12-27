@@ -111,7 +111,13 @@ func (p *AnonymityProfile) Validate() error {
 
 // anonymityHeaders returns identity-bearing headers that must be stripped.
 func anonymityHeaders() []string {
-	return []string{"X-Forwarded-For", "Forwarded", "X-Real-IP", "Via", "From"}
+	return []string{
+		"X-Forwarded-For", "X-Forwarded", "Forwarded-For", "Forwarded",
+		"X-Real-IP", "X-Client-IP", "Client-IP", "X-Originating-IP",
+		"X-Remote-IP", "X-Remote-Addr", "X-Cluster-Client-IP",
+		"True-Client-IP", "CF-Connecting-IP", "Fastly-Client-IP",
+		"X-ProxyUser-Ip", "Via", "From",
+	}
 }
 
 func torUAFor(engagementID string) (string, string) { return tor.UserAgentFor(engagementID) }

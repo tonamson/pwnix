@@ -183,6 +183,7 @@ func TestPolicyV2StepUpClassesNeverAutoAllowedInProduction(t *testing.T) {
 			h := newHarness(t)
 			h.engagement.Environment = domain.EnvironmentProduction
 			h.engagement.Profile = domain.EngagementProfileAPTInternal
+			configureTestTor(t, h)
 			h.policy.CampaignRulesJSON = `[{"id":"allow-all","action_class":"` + tc.class + `","decision":"auto_allow"}]`
 			require.NoError(t, h.records.UpsertEngagementPolicy(h.ctx, h.policy))
 			manifest := registerPolicyV2Tool(t, policyV2TestManifest(t, "policy_v2_noallow", map[string]string{

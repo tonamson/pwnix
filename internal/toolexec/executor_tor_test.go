@@ -7,6 +7,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"pwnix/internal/domain"
 	"pwnix/internal/sandbox"
 	"pwnix/internal/secrets"
 	"pwnix/internal/tor"
@@ -16,7 +17,7 @@ type fakeTorProvider struct{ called bool }
 
 func (f *fakeTorProvider) EnsureTor(context.Context, string) (sandbox.TorEndpoint, error) {
 	f.called = true
-	return sandbox.TorEndpoint{SOCKSAddr: "172.28.0.2:9050"}, nil
+	return sandbox.TorEndpoint{SOCKSAddr: "172.28.0.2:9050", DNSAddr: "172.28.0.2:5353"}, nil
 }
 
 func TestToolexecTorEndpointProvider(t *testing.T) {
@@ -121,6 +122,62 @@ func TestPartnerTorExecutionDNSAndApprovalHash(t *testing.T) {
 	specs := h.sb.getRunSpecs()
 	require.NotEmpty(t, specs)
 	require.Equal(t, []string{"127.0.0.1"}, specs[len(specs)-1].DNS)
-	require.Equal(t, []string{"127.0.0.1"}, specs[len(specs)-1].DNS)
 	require.False(t, specs[len(specs)-1].Offline)
+	guardProfile, required := h.guard.getAnonymity(testEngagementID)
+	require.True(t, required, "partner run must pin require_anonymity in rtguard")
+	require.True(t, guardProfile.Required)
+	require.True(t, guardProfile.Enabled)
+	require.Equal(t, "172.28.0.2:9050", guardProfile.SocksAddr)
+	require.Equal(t, "172.28.0.2:5353", guardProfile.DNSAddr)
+	require.NotEmpty(t, guardProfile.SocksUsername)
+	require.NotEmpty(t, guardProfile.SocksPassword)
+}
+
+func TestProductionInternetToolRequiresAnonymity(t *testing.T) {
+	// Production proxy/research tools fail closed without a Tor profile so an
+	// internet-facing run can never use the operator/control-plane IP.
+	h := newHarness(t)
+	h.engagement.Environment = domain.EnvironmentProduction
+	_, err := h.ex.Execute(h.ctx, h.httpRequest(""))
+	require.Error(t, err)
+	require.ErrorIs(t, err, ErrDenied)
+	require.Contains(t, err.Error(), "tor_profile_required")
+	invs, ierr := h.records.ListToolInvocationsByRun(h.ctx, testRunID)
+	require.NoError(t, ierr)
+	require.Empty(t, invs, "no approval/container before Tor anonymity is available")
+	require.Empty(t, h.sb.getRunSpecs())
+
+	// With a profile + Tor endpoint, the run is pinned to Tor-only in rtguard
+	// and DNS is loopback so resolution must go through Tor.
+	configureTestTor(t, h)
+	fp, _ := h.ex.TorProvider.(*fakeTorProvider)
+
+	_, err = h.ex.Execute(h.ctx, h.httpRequest(""))
+	var are *ApprovalRequiredError
+	require.ErrorAs(t, err, &are)
+	require.True(t, fp.called)
+	h.approve(are.ApprovalID)
+	h.sb.setRunResult(httpFetchResult("ok", false, 0))
+	_, err = h.ex.Execute(h.ctx, h.httpRequest(are.ApprovalID))
+	require.NoError(t, err)
+	specs := h.sb.getRunSpecs()
+	require.NotEmpty(t, specs)
+	require.Equal(t, []string{"127.0.0.1"}, specs[len(specs)-1].DNS)
+	profile, required := h.guard.getAnonymity(testEngagementID)
+	require.True(t, required)
+	require.True(t, profile.Enabled)
+	require.Equal(t, "172.28.0.2:9050", profile.SocksAddr)
+	require.Equal(t, "172.28.0.2:5353", profile.DNSAddr)
+
+	// Lab engagements remain isolated/local and do not require Tor.
+	lab := newHarness(t)
+	lab.engagement.Environment = domain.EnvironmentLab
+	_, err = lab.ex.Execute(lab.ctx, lab.httpRequest(""))
+	var labAre *ApprovalRequiredError
+	require.ErrorAs(t, err, &labAre)
+	lab.approve(labAre.ApprovalID)
+	lab.sb.setRunResult(httpFetchResult("ok", false, 0))
+	_, err = lab.ex.Execute(lab.ctx, lab.httpRequest(labAre.ApprovalID))
+	require.NoError(t, err)
+	require.NotEmpty(t, lab.sb.getRunSpecs())
 }

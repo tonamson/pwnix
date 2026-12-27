@@ -1,6 +1,7 @@
 package toolexec
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,7 +19,9 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/rtguard"
 	"pwnix/internal/sandbox"
+	"pwnix/internal/secrets"
 	"pwnix/internal/store"
+	"pwnix/internal/tor"
 )
 
 var (
@@ -295,9 +298,11 @@ func (f *fakeSandbox) getRunSpecs() []sandbox.ToolRunSpec {
 }
 
 type fakeGuard struct {
-	mu        sync.Mutex
-	snapshots []rtguard.PolicySnapshot
-	err       error
+	mu                sync.Mutex
+	snapshots         []rtguard.PolicySnapshot
+	anonymity         map[string]rtguard.AnonymityProfile
+	anonymityRequired map[string]bool
+	err               error
 }
 
 func (f *fakeGuard) PushPolicy(_ context.Context, snapshot rtguard.PolicySnapshot) (int64, error) {
@@ -327,6 +332,33 @@ func (f *fakeGuard) PushPolicy(_ context.Context, snapshot rtguard.PolicySnapsho
 	}
 	f.snapshots = append(f.snapshots, copied)
 	return snapshot.Version, nil
+}
+
+func (f *fakeGuard) PushAnonymity(_ context.Context, engagementID string, profile rtguard.AnonymityProfile, require bool) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.err != nil {
+		return f.err
+	}
+	if err := profile.Validate(); err != nil {
+		return err
+	}
+	if f.anonymity == nil {
+		f.anonymity = map[string]rtguard.AnonymityProfile{}
+	}
+	if f.anonymityRequired == nil {
+		f.anonymityRequired = map[string]bool{}
+	}
+	f.anonymity[engagementID] = profile
+	f.anonymityRequired[engagementID] = require
+	return nil
+}
+
+func (f *fakeGuard) getAnonymity(engagementID string) (rtguard.AnonymityProfile, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.anonymity[engagementID]
+	return p, ok && f.anonymityRequired[engagementID]
 }
 
 func (f *fakeGuard) setError(err error) {
@@ -481,6 +513,21 @@ func (h *harness) approve(approvalID string) {
 	h.t.Helper()
 	err := h.records.DecideApproval(h.ctx, approvalID, domain.ApprovalApproved, "approved in test", h.clock.Now())
 	require.NoError(h.t, err)
+}
+
+// configureTestTor wires a sealed per-engagement Tor profile and fake Tor
+// endpoint provider so production internet-facing tools can pass the
+// fail-closed anonymity gate in tests.
+func configureTestTor(t *testing.T, h *harness) *tor.ProfileService {
+	t.Helper()
+	sealer, err := secrets.New(bytes.Repeat([]byte{0x42}, 32))
+	require.NoError(t, err)
+	profiles := &tor.ProfileService{Store: h.records, Sealer: sealer, Now: h.clock.Now}
+	_, err = profiles.Ensure(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	h.ex.Profiles = profiles
+	h.ex.TorProvider = &fakeTorProvider{}
+	return profiles
 }
 
 func (h *harness) requireApproval(req ExecuteRequest) *ApprovalRequiredError {

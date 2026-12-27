@@ -46,5 +46,13 @@ func TestTorDialerAdapterFailsClosed(t *testing.T) {
 	require.ErrorIs(t, err, tor.ErrTorUnavailable)
 
 	var _ TorDialer = (*TorDialerAdapter)(nil)
-	require.Equal(t, []string{"X-Forwarded-For", "Forwarded", "X-Real-IP", "Via", "From"}, anonymityHeaders())
+	for _, h := range []string{
+		"X-Forwarded-For", "X-Forwarded", "Forwarded-For", "Forwarded",
+		"X-Real-IP", "X-Client-IP", "Client-IP", "X-Originating-IP",
+		"X-Remote-IP", "X-Remote-Addr", "X-Cluster-Client-IP",
+		"True-Client-IP", "CF-Connecting-IP", "Fastly-Client-IP",
+		"X-ProxyUser-Ip", "Via", "From",
+	} {
+		require.Contains(t, anonymityHeaders(), h)
+	}
 }

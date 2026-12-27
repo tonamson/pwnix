@@ -7,6 +7,7 @@ package engine
 // are exercised end to end without Docker or any real Internet egress.
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -31,8 +32,10 @@ import (
 	"pwnix/internal/rtguard"
 	"pwnix/internal/rtnet"
 	"pwnix/internal/sandbox"
+	"pwnix/internal/secrets"
 	"pwnix/internal/store"
 	"pwnix/internal/toolexec"
+	"pwnix/internal/tor"
 )
 
 func m8Fixture(t *testing.T, name string) []byte {
@@ -108,8 +111,10 @@ func (s *m8AdminState) pushCount() int {
 }
 
 type m8FakeGuard struct {
-	mu    sync.Mutex
-	snaps []rtguard.PolicySnapshot
+	mu        sync.Mutex
+	snaps     []rtguard.PolicySnapshot
+	anonymity map[string]rtguard.AnonymityProfile
+	anonReq   map[string]bool
 }
 
 func (f *m8FakeGuard) PushPolicy(_ context.Context, snap rtguard.PolicySnapshot) (int64, error) {
@@ -119,10 +124,43 @@ func (f *m8FakeGuard) PushPolicy(_ context.Context, snap rtguard.PolicySnapshot)
 	return snap.Version, nil
 }
 
+func (f *m8FakeGuard) PushAnonymity(_ context.Context, engagementID string, profile rtguard.AnonymityProfile, require bool) error {
+	if err := profile.Validate(); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.anonymity == nil {
+		f.anonymity = map[string]rtguard.AnonymityProfile{}
+	}
+	if f.anonReq == nil {
+		f.anonReq = map[string]bool{}
+	}
+	f.anonymity[engagementID] = profile
+	f.anonReq[engagementID] = require
+	return nil
+}
+
+func (f *m8FakeGuard) anonymityFor(engagementID string) (rtguard.AnonymityProfile, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := f.anonymity[engagementID]
+	return p, f.anonReq[engagementID]
+}
+
 func (f *m8FakeGuard) count() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return len(f.snaps)
+}
+
+type m8TorProvider struct{}
+
+func (m8TorProvider) EnsureTor(context.Context, string) (sandbox.TorEndpoint, error) {
+	return sandbox.TorEndpoint{
+		SOCKSAddr: "172.28.0.2:9050",
+		DNSAddr:   "172.28.0.2:5353",
+	}, nil
 }
 
 type m8L3Provisioner struct {
@@ -212,6 +250,7 @@ type m8Env struct {
 	sb      *m8ReconSandbox
 	prov    *m8L3Provisioner
 	admin   *m8AdminState
+	guard   *m8FakeGuard
 	ring    *rtnet.AuditRing
 	art     *artifacts.Store
 	cleanup func()
@@ -270,11 +309,18 @@ func m8NewEnv(t *testing.T, h *harness, outputs map[string][]byte) *m8Env {
 		Now: func() time.Time { return *h.now }, Events: h.st,
 	}
 	guard := &m8FakeGuard{}
+	sealer, err := secrets.New(bytes.Repeat([]byte{0x42}, 32))
+	require.NoError(t, err)
+	profiles := &tor.ProfileService{Store: h.st, Sealer: sealer, Now: func() time.Time { return *h.now }}
+	_, err = profiles.Ensure(h.ctx, testEngagementID)
+	require.NoError(t, err)
 	ex := &toolexec.Executor{
 		Store:           h.st,
 		Artifacts:       art,
 		Sandbox:         sb,
 		Guard:           guard,
+		Profiles:        profiles,
+		TorProvider:     m8TorProvider{},
 		NetGuard:        client,
 		NetAudit:        client,
 		AuditStore:      h.st,
@@ -285,7 +331,7 @@ func m8NewEnv(t *testing.T, h *harness, outputs map[string][]byte) *m8Env {
 		RTNetAdminToken: "m8-rtnet-admin-token",
 		DataStager:      m8MapDataStager{"dir-small": []byte("admin\nsecret\n")},
 	}
-	return &m8Env{h: h, ex: ex, sb: sb, prov: prov, admin: admin, ring: ring, art: art}
+	return &m8Env{h: h, ex: ex, sb: sb, prov: prov, admin: admin, guard: guard, ring: ring, art: art}
 }
 
 func m8ReconOutputs(t *testing.T) map[string][]byte {
@@ -454,6 +500,11 @@ func TestM8ReconEngineE2EAllReconToolsThroughWorker(t *testing.T) {
 		require.Len(t, env.sb.snapshotSpecs(), 1)
 		require.Equal(t, "pwnix-eng-1", env.sb.snapshotSpecs()[0].NetworkName)
 		require.Equal(t, "http://research-eng-1:8080", env.sb.snapshotSpecs()[0].ProxyURL)
+		require.Equal(t, []string{"127.0.0.1"}, env.sb.snapshotSpecs()[0].DNS)
+		anon, required := env.guard.anonymityFor(testEngagementID)
+		require.True(t, required, "production research tool must pin require_anonymity")
+		require.True(t, anon.Enabled)
+		require.Equal(t, "172.28.0.2:9050", anon.SocksAddr)
 	})
 
 	t.Run("dnsx gateway multi-domain with audit drain", func(t *testing.T) {

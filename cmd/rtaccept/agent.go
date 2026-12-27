@@ -199,7 +199,7 @@ func (r *Runner) RunEngagement(ctx context.Context, app, category string) (Engag
 		"approval_mode": "risk_based", "passive_sources_enabled": []string{},
 		"allowed_packs_tools": []string{"web-mvp", "recon-ext", "web-phase2", "research"},
 		"max_rate_per_min":    60, "auto_web_research": true, "cve_watch_enabled": false,
-		"default_budget_tokens": 5000000, "l3_gateway_enabled": true,
+		"default_budget_tokens": 20000000, "l3_gateway_enabled": true,
 		"cloud_enabled": false, "phase3_enabled": false, "lab_profiles": []string{},
 	}
 	if err := r.Client.Do(ctx, http.MethodPut, "/api/v1/engagements/"+url.PathEscape(engID)+"/policy", policyBody, nil); err != nil {

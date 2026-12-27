@@ -59,8 +59,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if *timeout <= 0 || *timeout > 30*time.Minute {
-		fmt.Fprintln(stderr, "rtaccept: -timeout must be >0 and <=30m")
+	if *timeout <= 0 || *timeout > 90*time.Minute {
+		fmt.Fprintln(stderr, "rtaccept: -timeout must be >0 and <=90m")
 		return 2
 	}
 	phaseValue := strings.ToLower(strings.TrimSpace(*phase))
