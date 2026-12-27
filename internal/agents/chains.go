@@ -107,12 +107,25 @@ func validateChainTextField(field, value string, required bool) error {
 // member finding IDs are opaque references validated against persisted run
 // findings by the engine chain service.
 func ValidateChainProposals(proposals []ChainProposal, findings []AgentFinding) error {
+	return ValidateChainProposalsWithKnownFindingTitles(proposals, findings, nil)
+}
+
+// ValidateChainProposalsWithKnownFindingTitles validates chain proposals
+// against findings reported by this worker plus titles of findings already
+// persisted for the run (earlier nodes), which the engine's chain service
+// resolves and verifies when persisting the proposal.
+func ValidateChainProposalsWithKnownFindingTitles(proposals []ChainProposal, findings []AgentFinding, knownFindingTitles []string) error {
 	if len(proposals) == 0 {
 		return nil
 	}
-	knownTitles := make(map[string]struct{}, len(findings))
+	knownTitles := make(map[string]struct{}, len(findings)+len(knownFindingTitles))
 	for _, finding := range findings {
 		if key := normalizeChainLookupKey(finding.Title); key != "" {
+			knownTitles[key] = struct{}{}
+		}
+	}
+	for _, title := range knownFindingTitles {
+		if key := normalizeChainLookupKey(title); key != "" {
 			knownTitles[key] = struct{}{}
 		}
 	}

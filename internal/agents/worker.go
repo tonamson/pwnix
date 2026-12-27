@@ -133,11 +133,15 @@ type WorkerRequest struct {
 	// ToolGuidance is trusted harness-generated role tool-choice guidance from
 	// the H1 ToolMatrix (safe metadata only). When empty, the fixed static
 	// role rules are used.
-	ToolGuidance    string
-	Nonce           string
-	InitialMessages []providers.Message
-	MaxIterations   int
-	ExecuteTool     func(ctx context.Context, call providers.ToolCall) (ToolCallOutcome, error)
+	ToolGuidance string
+	// KnownFindingTitles lists titles already persisted for this run by
+	// earlier nodes; chain proposals may reference them as members (resolved
+	// and verified by the engine chain service).
+	KnownFindingTitles []string
+	Nonce              string
+	InitialMessages    []providers.Message
+	MaxIterations      int
+	ExecuteTool        func(ctx context.Context, call providers.ToolCall) (ToolCallOutcome, error)
 	// SanitizeToolCallArguments, when non-nil, maps a model tool call to the
 	// safe canonical arguments echoed back in assistant history before the
 	// tool executes. Any error or empty result falls back to "{}" (never the
@@ -217,12 +221,18 @@ func (e *ToolApprovalPendingError) Error() string {
 
 // ValidateAgentReport validates the structured report returned by a worker.
 func ValidateAgentReport(report AgentReport) error {
+	return ValidateAgentReportWithKnownFindingTitles(report, nil)
+}
+
+// ValidateAgentReportWithKnownFindingTitles also accepts chain member titles
+// resolved from findings already persisted for the run by earlier nodes.
+func ValidateAgentReportWithKnownFindingTitles(report AgentReport, knownFindingTitles []string) error {
 	switch report.Status {
 	case ReportStatusDone, ReportStatusFailed, ReportStatusBlocked:
 	default:
 		return fmt.Errorf("invalid report status %q; allowed statuses: done|failed|blocked", report.Status)
 	}
-	if err := ValidateChainProposals(report.Chains, report.Findings); err != nil {
+	if err := ValidateChainProposalsWithKnownFindingTitles(report.Chains, report.Findings, knownFindingTitles); err != nil {
 		return err
 	}
 	return nil
@@ -541,7 +551,7 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 			result.Messages = messages
 			return result, fmt.Errorf("worker: parse report JSON (%s): %w", responseDiagnostics(res.StopReason, res.Text), err)
 		}
-		if err := ValidateAgentReport(report); err != nil {
+		if err := ValidateAgentReportWithKnownFindingTitles(report, req.KnownFindingTitles); err != nil {
 			result.Messages = messages
 			return result, fmt.Errorf("worker: invalid report: %w", err)
 		}

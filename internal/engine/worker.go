@@ -2662,6 +2662,16 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 	if len(messages) > 0 {
 		initial = messages
 	}
+	knownFindingTitles := []string{}
+	if runFindings, ferr := e.Store.ListFindingsByRun(ctx, run.ID); ferr != nil {
+		return fmt.Errorf("engine: load run findings for worker: %w", ferr)
+	} else {
+		for _, f := range runFindings {
+			if title := strings.TrimSpace(f.Title); title != "" {
+				knownFindingTitles = append(knownFindingTitles, title)
+			}
+		}
+	}
 	req := agents.WorkerRequest{
 		Call: agents.CallContext{
 			Profile:   route.Profile,
@@ -2671,19 +2681,20 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 			AgentRole: node.AgentRole,
 			Model:     route.Model,
 		},
-		RunID:           run.ID,
-		NodeID:          node.ID,
-		Role:            node.AgentRole,
-		Goal:            run.Goal,
-		Instructions:    instructions,
-		SuccessCriteria: strings.TrimSpace(input.SuccessCriteria),
-		CaseDigest:      string(caseJSON),
-		UntrustedDigest: "",
-		ToolSpecs:       toolSpecsForNode(node.AgentRole, input, pol),
-		ToolGuidance:    e.roleToolGuidanceFor(ctx, run.EngagementID, node.AgentRole),
-		Nonce:           nonce,
-		InitialMessages: initial,
-		MaxIterations:   8,
+		RunID:              run.ID,
+		NodeID:             node.ID,
+		Role:               node.AgentRole,
+		Goal:               run.Goal,
+		Instructions:       instructions,
+		SuccessCriteria:    strings.TrimSpace(input.SuccessCriteria),
+		CaseDigest:         string(caseJSON),
+		UntrustedDigest:    "",
+		ToolSpecs:          toolSpecsForNode(node.AgentRole, input, pol),
+		ToolGuidance:       e.roleToolGuidanceFor(ctx, run.EngagementID, node.AgentRole),
+		KnownFindingTitles: knownFindingTitles,
+		Nonce:              nonce,
+		InitialMessages:    initial,
+		MaxIterations:      8,
 		ExecuteTool: func(callCtx context.Context, call providers.ToolCall) (agents.ToolCallOutcome, error) {
 			return e.executeToolCall(callCtx, run, node, call, nonce, "")
 		},

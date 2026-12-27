@@ -156,6 +156,20 @@ func TestWorkerPromptIncludesGadgetChainGuidanceAndProposalParse(t *testing.T) {
 	})
 }
 
+func TestValidateChainProposalsWithKnownFindingTitles(t *testing.T) {
+	findings := chainTestFindings()
+	proposal := chainTestProposal()
+	proposal.MemberFindingTitles = []string{"Earlier finding"}
+	proposal.MemberFindingIDs = nil
+	proposal.Steps = []ChainStep{{Order: 1, FindingTitle: "Earlier finding", Action: "a", Evidence: "e"}}
+
+	err := ValidateChainProposals([]ChainProposal{proposal}, findings)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "unknown member finding title")
+
+	require.NoError(t, ValidateChainProposalsWithKnownFindingTitles([]ChainProposal{proposal}, findings, []string{"Earlier finding"}))
+}
+
 func TestChainProposalStrictValidation(t *testing.T) {
 	parseAndValidate := func(raw string) error {
 		var report AgentReport
