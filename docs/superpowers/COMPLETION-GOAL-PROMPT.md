@@ -8,6 +8,9 @@ Keep the deferred items deferred unless told otherwise. Never fake pass counts.
 
 ## CURRENT STATUS (M12 update 2026-12-27 UTC)
 
+- **M12 Task 7 DONE:** defense-evasion/stealth action pack (`internal/stealth`) + M12 stealth_action tool metadata/executor (`internal/stealthtools` additive to M9 defense_impairment); focused `go test ./internal/stealth ./internal/stealthtools ./internal/emulation -count=1` RC=0. Tasks 8–15 remain.
+
+
 - **M12 Task 6 DONE:** stealth real-exfil transports (HTTP/DNS/SMB/C2) + destination profile + pacing/padding/order/retry/resume (`internal/exfil`); focused `go test ./internal/exfil ./internal/exfittools -count=1` RC=0. Tasks 7–15 remain.
 
 

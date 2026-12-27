@@ -1,7 +1,7 @@
 # Pwnix M12 — L4/L5 Autonomous APT Implementation Plan
 
 - Date: 2026-12-25
-- Status: **IN PROGRESS** — Tasks 1–6 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing); Tasks 7–15 remaining (started 2026-12-27)
+- Status: **IN PROGRESS** — Tasks 1–7 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing + defense-evasion action pack); Tasks 8–15 remaining (started 2026-12-27)
 - Spec: `docs/superpowers/specs/2026-12-25-pwnix-l4-l5-autonomous-apt-addendum.md`
 - Direction report: `docs/superpowers/reports/2026-12-25-pwnix-l4-l5-autonomous-apt-operator-directive.md`
 - Prerequisite: **M11 Tor-only egress completed** (or at minimum M11 fail-closed Tor-only egress guard + U6 re-certification) and current baseline tasks reconciled on `main`. Re-verify post-M11 HEAD contracts at Task 1; do not assume symbols from this planning snapshot.
@@ -154,6 +154,8 @@
 **Verify:** `go test ./internal/stealth ./internal/stealthtools ./internal/emulation -count=1`.
 
 **Commit:** `feat(m12): add defense evasion and in-memory execution action pack`
+
+**Task 7 result (2026-12-27):** DONE — `internal/stealth/{actions,restore,service}.go` + tests: fixed 8-action catalog (`amsi_patch`,`etw_patch`,`process_inject`,`log_tamper`,`log_clear`,`hook_evasion`,`in_memory_exec`,`obfuscate_loader`) mapped to verified ATT&CK techniques, platform restrictions, fixed restore plans, campaign profile action allowlist/auto-approval/step-up approval, optional/required restore with fail-closed errors, redacted attestation artifact/events and durable `apt_stealth_actions` row; `internal/stealthtools/{m12_specs,m12_executor}.go` + tests additive to M9 defense_impairment: strict `stealth_action` args/schema/policy meta/approval builder, strict bounded metrics parser, profile-resolver executor with no engine import cycle; no-host-exec source scan.
 
 ---
 
