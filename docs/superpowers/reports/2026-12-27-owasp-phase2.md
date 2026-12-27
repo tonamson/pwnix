@@ -1,0 +1,192 @@
+# OWASP Top 10 Phase 2 acceptance report (2026-12-27)
+
+## Status
+
+**Phase 2 implementation: complete. Full live acceptance matrix: NOT GREEN.**
+
+The acceptance runner, orchestrator, orchestrator script, live Playwright
+evidence spec, capture/knowledge/dataset checks and supporting fixes are
+implemented and verified with Docker-only tests. The local quick orchestrator
+passes all substantive checks that do not require a real LLM provider or
+synthetic target-evidence sentinels. The full live matrix was attempted and
+failed truthfully on `non_acceptance` (no configured provider / fake LLM mode)
+and on missing `PWNIX_OWASP_TARGET_SENTINEL` (ATEC dataset boundary), and the
+A01–A10 per-category rows were not individually executed. No required live
+gate was weakened or fabricated to make the matrix green.
+
+Environment: macOS host, Docker-only Go/web gates, workspace
+`/Volumes/Code/Opensource/rt-research`, date 2026-12-27 (UTC evidence
+timestamps 2026-12-27T06:xxZ), tested commits up to `6aa5756` plus the
+Task 11 report/assets commit. Lab layout: pinned
+`bkimminich/juice-shop@sha256:4ad6595d...`, `webgoat/webgoat@sha256:95c23e70...`,
+`jeroenwillemsen/wrongsecrets@sha256:5ab30e8d...`, profile `lab-owasp10`,
+localhost-only ports. Lab subnet override used in this host because
+`viags-new-demo_internal` occupied the default pool:
+`PWNIX_LAB_SUBNET=172.36.240.0/24`, `PWNIX_LAB_IP=172.36.240.10`,
+`PWNIX_OWASP_WEBGOAT_IP=172.36.240.11`, `PWNIX_OWASP_WRONGSECRETS_IP=172.36.240.12`.
+
+## Exact commands and results
+
+### Preflight/isolation (Task 2, verified again by orchestrator)
+
+```bash
+PWNIX_LAB_SUBNET=172.36.240.0/24 PWNIX_LAB_IP=172.36.240.10 \
+PWNIX_OWASP_WEBGOAT_IP=172.36.240.11 PWNIX_OWASP_WRONGSECRETS_IP=172.36.240.12 \
+./scripts/owasp-lab-verify.sh --json
+```
+
+- Result: `status=pass`, 26 checks; pinned image digests, 127.0.0.1-only
+  bindings, isolated `lab-net`/`lab-web-net`, all three health checks passed.
+- In the orchestrator preflight, `dind_reachability` was a truthful skip
+  because `dind` was not yet started at preflight time; `cleanup=skip` because
+  `PWNIX_OWASP_KEEP_LAB=1` kept the lab for the run.
+
+### Quick acceptance (Juice Shop, no live provider)
+
+```bash
+PWNIX_LAB_SUBNET=172.36.240.0/24 PWNIX_LAB_IP=172.36.240.10 \
+PWNIX_OWASP_WEBGOAT_IP=172.36.240.11 PWNIX_OWASP_WRONGSECRETS_IP=172.36.240.12 \
+./scripts/owasp-lab-acceptance.sh --quick --app juice-shop --json
+```
+
+- Exit code: `0` (`status=pass`, `non_acceptance=true`).
+- Evidence: `.superpowers/validation/owasp-phase2/20261227T065403Z/`.
+- Workflows: `lab=pass`, `tools=pass`, `harness=pass`, `agent=pass`,
+  `negatives=pass`, `poc=pass`, `report=pass`, `runtime=pass`,
+  `chain_map=pass`, `capture=pass`, `knowledge=pass`, `datasets=skip`,
+  `atec=skip`, `cleanup=pass`.
+- Key checks:
+  - `tools_juice-shop`: catalog entries=145, required=19, available.
+  - `harness`: truthful skip `dind_unavailable` (no rtguard/L3 operator probe
+    configured); no host Docker socket and no host-network escape.
+  - `agent`: lab engagement/scope/policy/run created with
+    `trace_capture_mode=full`; auth missing/wrong token 401; unknown
+    engagement/run/finding 404; scope-only lab rules; wrong approval hash and
+    unknown approval fail closed with no invocation/execution.
+  - `poc`: truthful skip `poc_not_available` (fake/unconfigured run produced
+    no finding/PoC); no verification claimed.
+  - `report`: all 4 profiles × EN/VI created via U4 API, freshness true,
+    approved ZIP export manifest/file hashes verified, `report.md/html/json`,
+    `graph.json/mmd`, `attack-navigator.json` validated (empty technique layer
+    accepted for a run without TTPs), and direct MD/JSON/HTML exports checked.
+  - `runtime`: `session provider=dind container=true actions=1 status=cleaned`;
+    script upload+exec `actions=2 status=cleaned`; no host execution;
+    `labmap_query` matched CLI/map for categories=10, apps=3, chains=4 and was
+    registered in `/api/v1/tools`.
+  - `capture`: `trace_capture_mode=full`, trajectories=1, llm_calls=3,
+    steps=6, blobs=6 with `RTENC1` header/decrypt/hash verification;
+    `reasoning_unavailable=3` recorded truthfully (fake/provider returned no
+    reasoning); operator sentinel absent from DB/blobs.
+  - `knowledge`: ingest/get/FTS round-trip, provenance/license/trust retained,
+    FTS injection query sanitized, operator sentinel absent, synthetic item
+    deleted for idempotence.
+  - `cleanup`: `NONE` lab leftovers.
+
+### Full live acceptance attempt (all apps, require-live)
+
+```bash
+PWNIX_LAB_SUBNET=172.36.240.0/24 PWNIX_LAB_IP=172.36.240.10 \
+PWNIX_OWASP_WEBGOAT_IP=172.36.240.11 PWNIX_OWASP_WRONGSECRETS_IP=172.36.240.12 \
+./scripts/owasp-lab-acceptance.sh --full --app all --require-live \
+  --include-target-evidence --json
+```
+
+- Exit code: `1` (`status=fail`, `non_acceptance=true`).
+- Evidence: `.superpowers/validation/owasp-phase2/20261227T065626Z/`.
+- Failure reasons (truthful):
+  - Every `--require-live` phase records
+    `acceptance_provider: non_acceptance: fake LLM run
+    (PWNIX_OWASP_LLM_FAKE=1) cannot satisfy require-live acceptance` because no
+    real provider key/profile was available (existing local
+    `host.docker.internal:20128` provider endpoint was down).
+  - `datasets=skip/fail`: `sentinel_unavailable:
+    PWNIX_OWASP_TARGET_SENTINEL and PWNIX_OWASP_OPERATOR_SENTINEL are required
+    to verify the ATEC dataset boundary`; no synthetic target proof was
+    present in the fake run.
+  - `categories`: A01–A10 recorded `skip` with limitation "category not
+    individually executed in this invocation" — the orchestrator does not
+    invent pass rows for categories without executed evidence.
+- Substantive checks that still ran and passed: report creation/export,
+  runtime session/script/chain-map, capture RTENC1 verification, knowledge
+  FTS, and cleanup (`NO_LAB_CONTAINERS`).
+
+### Live Playwright UI evidence (Task 10)
+
+```bash
+PWNIX_OWASP_EVIDENCE_DIR="$PWD/.superpowers/validation/owasp-phase2/20261227T065626Z/screenshots" \
+  ./scripts/owasp-lab-screenshots.sh
+```
+
+- Stack was started with the acceptance override
+  `-f compose.yaml -f docker/owasp-acceptance.compose.yaml` so `rtd` allows its
+  internal hostname while keeping the loopback DNS-rebinding guard.
+- Result: exit 0; `npx playwright test tests/browser/owasp-phase2.spec.ts` —
+  1 passed (9.5s), real stack (no mocked routes), token loaded from
+  `/data/auth.token`, never logged; API readiness/engagements/reports asserted
+  through authenticated requests.
+- Captured 12 PNGs (EN/VI: system, runs, approvals, findings, reports,
+  attack-coverage) under `.superpowers/validation/owasp-phase2/20261227T065626Z/screenshots/`
+  with `screenshot-manifest.json` (hashes/bytes). Six selected synthetic
+  screenshots committed under `docs/superpowers/reports/assets/owasp-phase2-2026-12-27/`:
+  - `en-system.png` sha256 `e8bf760d919218be8b0f064291e668b58a107cf0d1d358e6d07a3ba7aa620a12`
+  - `en-reports.png` sha256 `e4b990074c5a1da0eab9a6ffeb581eead756c938d3f70f8756308cfc86e04137`
+  - `en-approvals.png` sha256 `d7347152d75b316c5a605ff8bddfca4a906b04b52b4e28b664935b49947009c0`
+  - `vi-system.png` sha256 `49c50ff07d5fc5d1fea30394701a95bc6a273383af5530e4b2f06aed98d42b6b`
+  - `vi-reports.png` sha256 `e9bafc981fe161d22b797cfcb37f7258100080d5441109e2f80b00e33f6ca1b3`
+  - `vi-approvals.png` sha256 `661351e12005eb364bb49e6ad4d3470b3b5243ac5841102f7fe16a3d7bda1f97`
+
+### Docker verification and bugs fixed during acceptance
+
+- Go tests: `docker compose run --rm gotool go test ./cmd/rtaccept
+  ./internal/owasplab ./internal/emulation ./cmd/pwnixw ./cmd/pwnixlabmap`
+  passed; focused report tests passed.
+- `docker compose build rtd rtw` succeeded; rtd image includes
+  `rtaccept`/`rtexport` and the live rtw starts with the pinned atomic catalog.
+- Real bugs exposed by the live run and fixed with tests:
+  1. `fix(emulation): allow metadata reference URLs in atomic catalog` —
+     upstream T1016 description reference URLs no longer block catalog load.
+  2. `fix(emulation): skip unsafe tests and platforms in pinned atomic catalog`
+     — download-bearing/unsupported-platform tests are skipped while unsafe
+     single-test catalogs still fail; pinned rtw starts.
+  3. `fix(emulation): skip atomic tests with invalid input defaults` —
+     multi-line upstream defaults are skipped safely.
+  4. `fix(report): include partner source in report freshness check` and
+     `fix(report): preserve partner source in profile ZIP exports` — live rtd
+     always configures `PartnerSource`; freshness/ZIP manifest now match.
+  5. `fix(owasp): allow rtd hostname and stabilize acceptance orchestration` —
+     acceptance override allows `rtd` through HostGuard; policy no longer
+     exceeds global L3 burst defaults; latest lab engagement resolution fixed;
+     phase timeout raised to 5m.
+  6. `fix(owasp): wait for terminal run before report and PoC checks`,
+     `fix(owasp): accept empty navigator layers and reflect phase skips` —
+     prevents report staleness race with the worker and truthful workflow rows.
+- No M9/M10/M11 target modes were added; all work stays in the local
+  `lab-owasp10` profile. Map/capture/export code was reused, not duplicated.
+
+## Limitations / residual risks
+
+- Full A01–A10 × app matrix is not green: requires a real provider profile,
+  actual lab target-evidence proof sentinel, and per-category execution with
+  verified findings/PoCs. The current quick evidence only proves the workflow
+  harness and synthetic checks.
+- PoC replay/verification was truthfully skipped in quick evidence
+  (`poc_not_available`); no POC replay pass is claimed. Negative
+  wrong-approval/missing-PoC probe fails closed.
+- Dataset/ATEC boundary tests are covered by unit test
+  `TestExportTargetEvidenceBoundary` (default excludes target proof/operator
+  sentinel; include preserves target proof; operator sentinel always absent),
+  and `CheckDatasets` wiring is implemented, but the live export boundary was
+  not green because no target sentinel/proof ran.
+- Local provider endpoint (`http://host.docker.internal:20128`) was unavailable;
+  `non_acceptance=true` is recorded on all quick/full evidence.
+- `harness` dind/rtguard/L3 probe and preflight dind reachability were truthful
+  skips; no operator probe env was configured for acceptance.
+- Lab subnet/ports required local overrides due existing Docker networks on
+  this host; defaults remain unchanged for clean hosts.
+
+## Sign-off
+
+Phase 2 runner/orchestrator/UI-evidence implementation and Docker verification
+complete; full live acceptance remains **blocked/not green** with exact reasons
+above. No fabricated passes, no weakened security/approval/scope/redaction
+tests, no `.superpowers` artifacts staged.

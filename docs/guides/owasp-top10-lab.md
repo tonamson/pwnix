@@ -647,3 +647,17 @@ and script-started services. It never runs a global `docker compose down -v` or
 `set -x`. A fake/unconfigured LLM run is recorded as `non_acceptance` and fails
 `--require-live`; missing live prerequisites are recorded as truthful skips or
 blocks, never fabricated passes.
+
+
+## Phase 2 acceptance evidence (2026-12-27)
+
+- Report: `docs/superpowers/reports/2026-12-27-owasp-phase2.md` — quick
+  orchestrator evidence passed substantive checks with truthful skips
+  (no live provider, no target-evidence sentinel, no PoC); full live matrix
+  was attempted and is **not green** (`non_acceptance` / missing sentinels /
+  per-category rows not executed).
+- Live UI evidence: `scripts/owasp-lab-screenshots.sh` +
+  `web/tests/browser/owasp-phase2.spec.ts`; selected EN/VI screenshots under
+  `docs/superpowers/reports/assets/owasp-phase2-2026-12-27/`.
+- Start the stack for acceptance with the hostname override:
+  `docker compose -f compose.yaml -f docker/owasp-acceptance.compose.yaml up -d --wait dind rtd rtw`.
