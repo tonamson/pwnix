@@ -71,7 +71,21 @@ const supervisorChainGuidance = `Gadget/Exploit Chains oversight:
 - Chain proposals come from worker AgentReport chains and engine verification; do not invent chains or a chain_propose tool.`
 
 func normalizeChainLookupKey(s string) string {
-	return strings.ToLower(strings.TrimSpace(s))
+	s = strings.ToLower(strings.TrimSpace(s))
+	for {
+		s = strings.TrimSpace(s)
+		idx := strings.LastIndex(s, " (")
+		if idx <= 0 || !strings.HasSuffix(s, ")") {
+			break
+		}
+		s = strings.TrimSpace(s[:idx])
+	}
+	for _, marker := range []string{" (independently ", " (confirmed", " (verified"} {
+		if idx := strings.LastIndex(s, marker); idx > 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
+	}
+	return strings.Join(strings.Fields(s), " ")
 }
 
 func validChainSeverity(s string) bool {

@@ -56,6 +56,14 @@ func completeNodeTx(ctx context.Context, tx *sql.Tx, nodeID, outputJSON string, 
 // CompleteAgentNode atomically marks an agent node done with its output report
 // and inserts the derived case items in a single SQLite transaction.
 func (s *Store) CompleteAgentNode(ctx context.Context, nodeID, outputJSON string, caseItems []domain.CaseItem, updatedAt time.Time) error {
+	return s.CompleteAgentNodeWithCanonical(ctx, nodeID, outputJSON, caseItems, nil, nil, nil, updatedAt)
+}
+
+// CompleteAgentNodeWithCanonical atomically completes a worker node, inserts
+// its case items and persists any canonical findings, evidence and POCs
+// promoted from the agent report. All rows validate before commit; a failure
+// leaves the node incomplete and no partial canonical rows behind.
+func (s *Store) CompleteAgentNodeWithCanonical(ctx context.Context, nodeID, outputJSON string, caseItems []domain.CaseItem, findings []domain.Finding, evidenceRows []domain.Evidence, pocs []domain.POC, updatedAt time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -72,6 +80,43 @@ func (s *Store) CompleteAgentNode(ctx context.Context, nodeID, outputJSON string
 	for _, c := range caseItems {
 		if err := insertCaseItemTx(ctx, tx, c); err != nil {
 			return fmt.Errorf("insert case item %q: %w", c.ID, err)
+		}
+	}
+	for _, f := range findings {
+		f = normalizeFinding(f)
+		if err := f.Validate(); err != nil {
+			return fmt.Errorf("insert finding %q: %w", f.ID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO findings (`+findingsCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			f.ID, f.EngagementID, f.RunID, f.NodeID, f.Title, string(f.Severity), f.VulnClass,
+			string(f.Status), f.CWEIDsJSON, f.CVEIDsJSON, f.AttackTechniqueIDsJSON, f.AffectedAssetIDsJSON,
+			f.Summary, f.Impact, f.Remediation, f.Confidence, f.ProvenanceAgent, f.ProvenanceNode,
+			string(f.VerificationPolicy), f.VerificationRecordJSON, f.MetadataJSON,
+			formatTime(f.CreatedAt), formatTime(f.UpdatedAt)); err != nil {
+			return fmt.Errorf("insert finding %q: %w", f.ID, mapConstraintErr(err))
+		}
+	}
+	for _, e := range evidenceRows {
+		e = normalizeEvidence(e)
+		if err := e.Validate(); err != nil {
+			return fmt.Errorf("insert evidence %q: %w", e.ID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO evidence (`+evidenceCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+			e.ID, e.EngagementID, e.RunID, e.FindingID, string(e.Kind), e.Title, e.ArtifactID,
+			e.SHA256, e.ProvenanceJSON, string(e.Trust), e.Citation, formatTime(e.CreatedAt)); err != nil {
+			return fmt.Errorf("insert evidence %q: %w", e.ID, mapConstraintErr(err))
+		}
+	}
+	for _, p := range pocs {
+		p = normalizePOCForCreate(p)
+		if err := p.Validate(); err != nil {
+			return fmt.Errorf("insert poc %q: %w", p.ID, err)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO pocs (`+pocCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			p.ID, p.FindingID, p.Title, string(p.Language), p.ScriptArtifactID, p.ReadmeArtifactID,
+			p.Entrypoint, p.ArgsJSON, p.ExpectedCheckJSON, string(p.Status), p.VerificationHash,
+			p.LastRunJSON, p.LicenseNote, formatTime(p.CreatedAt), formatTime(p.UpdatedAt)); err != nil {
+			return fmt.Errorf("insert poc %q: %w", p.ID, mapConstraintErr(err))
 		}
 	}
 	if err := tx.Commit(); err != nil {

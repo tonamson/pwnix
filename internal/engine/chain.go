@@ -99,7 +99,7 @@ func (e *Engine) sanitizeChainText(raw string, maxRunes int) string {
 }
 
 func normalizeEngineChainTitle(s string) string {
-	return strings.ToLower(strings.TrimSpace(s))
+	return canonicalFindingTitleKey(s)
 }
 
 func normalizeEngineChainIDs(ids []string) []string {

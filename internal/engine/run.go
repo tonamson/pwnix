@@ -321,8 +321,12 @@ func (e *Engine) markBudgetExceededLocked(ctx context.Context, run *domain.Run, 
 	}
 	payload := map[string]any{
 		"run_id":        run.ID,
-		"budget_tokens": run.BudgetTokens,
+		"budget_tokens": effectiveRunBudget(run),
 		"used_tokens":   used,
+	}
+	if run.BudgetTokens <= 0 {
+		payload["safety_cap"] = true
+		payload["configured_budget_tokens"] = run.BudgetTokens
 	}
 	if err := e.saveCheckpointLocked(ctx, run, "budget_exceeded", payload); err != nil {
 		return err

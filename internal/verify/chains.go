@@ -392,7 +392,21 @@ func equalChainIDSet(a, b []string) bool {
 }
 
 func normalizeChainKey(s string) string {
-	return strings.ToLower(strings.TrimSpace(s))
+	s = strings.ToLower(strings.TrimSpace(s))
+	for {
+		s = strings.TrimSpace(s)
+		idx := strings.LastIndex(s, " (")
+		if idx <= 0 || !strings.HasSuffix(s, ")") {
+			break
+		}
+		s = strings.TrimSpace(s[:idx])
+	}
+	for _, marker := range []string{" (independently ", " (confirmed", " (verified"} {
+		if idx := strings.LastIndex(s, marker); idx > 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
+	}
+	return strings.Join(strings.Fields(s), " ")
 }
 
 func (s *ChainService) sanitizeList(items []string, maxRunes int) []string {

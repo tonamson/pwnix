@@ -111,6 +111,18 @@ const (
 
 	defaultWorkerMaxIterations     = 8
 	defaultSupervisorMaxIterations = 4
+
+	// Prompt-injection / quota-drain ceilings. Target-controlled tool output
+	// can try to make the model loop forever or request huge tool batches.
+	// Per-invocation MaxIterations alone is insufficient because an approval
+	// pause/resume starts a fresh invocation; RunWorker derives prior usage
+	// from the persisted conversation so these ceilings hold across resumes.
+	maxWorkerTotalIterations      = 24
+	maxWorkerToolCalls            = 96
+	maxWorkerToolCallsPerResponse = 16
+	maxWorkerToolOutputBytes      = 1 << 20
+	maxRepeatedIdenticalToolCalls = 3
+	maxWorkerToolArgumentKeyBytes = 4096
 )
 
 // Gateway is the provider call surface used by the agents. The runtime passes

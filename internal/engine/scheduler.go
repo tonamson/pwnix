@@ -21,6 +21,12 @@ import (
 
 const replanTimeLayout = "2006-01-02T15:04:05.000000000Z"
 
+// maxRunNodesTotal caps how many nodes (plan/report included) a single run may
+// materialize. Combined with planner plan-size ceilings this prevents a
+// target-influenced plan or repeated replan from inflating the DAG and burning
+// tokens/actions indefinitely.
+const maxRunNodesTotal = 64
+
 // ExecuteRun drives a run from its durable state until it completes, fails,
 // pauses (pause request, budget, approval) or stops. Pausing/stopping is
 // treated as a successful job return so the queue lease is released.
@@ -315,12 +321,12 @@ func (e *Engine) executeRun(parentCtx context.Context, runID, owner string) erro
 			if xerr := e.Store.ExpireApprovals(runCtx, e.now()); xerr != nil {
 				return fmt.Errorf("engine: expire approvals: %w", xerr)
 			}
-			if run.BudgetTokens > 0 {
+			if budget := effectiveRunBudget(run); budget > 0 {
 				used, uerr := e.Store.SumUsageTokensByRun(runCtx, runID)
 				if uerr != nil {
 					return fmt.Errorf("engine: sum usage: %w", uerr)
 				}
-				if used >= int64(run.BudgetTokens) {
+				if used >= int64(budget) {
 					noOp = true
 					return nil
 				}
@@ -1115,6 +1121,9 @@ func (e *Engine) applyPlan(ctx context.Context, run *domain.Run, planNode *domai
 	if err != nil {
 		return nil, nil, fmt.Errorf("engine: list nodes: %w", err)
 	}
+	if len(existing)+len(plan.AddNodes) > maxRunNodesTotal {
+		return nil, nil, fmt.Errorf("engine: plan would exceed maximum run nodes (%d > %d)", len(existing)+len(plan.AddNodes), maxRunNodesTotal)
+	}
 	existingByID := make(map[string]domain.Node, len(existing))
 	for _, n := range existing {
 		existingByID[n.ID] = n
@@ -1335,6 +1344,9 @@ func (e *Engine) ReplanPending(ctx context.Context, runID string, plan agents.Pl
 	existing, err := e.Store.ListNodesByRun(ctx, runID)
 	if err != nil {
 		return fmt.Errorf("engine: list nodes for replan: %w", err)
+	}
+	if len(existing)+len(plan.AddNodes) > maxRunNodesTotal {
+		return fmt.Errorf("engine: replan would exceed maximum run nodes (%d > %d)", len(existing)+len(plan.AddNodes), maxRunNodesTotal)
 	}
 	existingEdges, err := e.Store.ListNodeEdgesByRun(ctx, runID)
 	if err != nil {

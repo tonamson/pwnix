@@ -2753,10 +2753,14 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 	if err != nil {
 		return e.failNode(ctx, run, node.ID, fmt.Errorf("build case items: %w", err))
 	}
+	canonical, err := e.prepareReportCanonical(ctx, run, node, report, items)
+	if err != nil {
+		return e.failNode(ctx, run, node.ID, fmt.Errorf("promote report findings: %w", err))
+	}
 	node.Status = domain.NodeDone
 	node.OutputJSON = string(outputJSON)
 	node.UpdatedAt = now
-	if err := e.Store.CompleteAgentNode(ctx, node.ID, string(outputJSON), items, now); err != nil {
+	if err := e.Store.CompleteAgentNodeWithCanonical(ctx, node.ID, string(outputJSON), items, canonical.Findings, canonical.Evidence, canonical.POCs, now); err != nil {
 		return fmt.Errorf("engine: complete worker node transactionally: %w", err)
 	}
 	nodeDonePayload := map[string]any{
