@@ -92,6 +92,28 @@ func TestToolCallTargetAndSegmentMultiTargetRequiresVerifiedSameSegment(t *testi
 	require.Equal(t, "seg-a", segment)
 }
 
+func TestToolCallTargetAndSegmentNormalizesURLTargets(t *testing.T) {
+	h := newHarness(t)
+	seedToolCallTopology(t, h)
+
+	target, segment, err := h.eng.toolCallTargetAndSegment(h.ctx, testEngagementID,
+		`{"targets":["http://10.10.0.5:3000/"]}`)
+	require.NoError(t, err)
+	require.Equal(t, "10.10.0.5", target)
+	require.Equal(t, "seg-a", segment)
+
+	target, segment, err = h.eng.toolCallTargetAndSegment(h.ctx, testEngagementID,
+		`{"target":"https://a1.corp.example:8443/path"}`)
+	require.NoError(t, err)
+	require.Equal(t, "a1.corp.example", target)
+	require.Equal(t, "seg-a", segment)
+
+	_, _, err = h.eng.toolCallTargetAndSegment(h.ctx, testEngagementID,
+		`{"targets":["http://10.99.0.5:3000/"]}`)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "not verified")
+}
+
 func TestToolCallTargetAndSegmentDomainIsLogicalFallback(t *testing.T) {
 	h := newHarness(t)
 	seedToolCallTopology(t, h)

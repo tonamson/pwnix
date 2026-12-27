@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -210,14 +211,18 @@ func (e *Engine) toolCallTargetAndSegment(ctx context.Context, engagementID, raw
 	if args, ok := decodeJSONUseNumber(rawArgs); ok {
 		if obj, ok := args.(map[string]any); ok {
 			for _, key := range []string{"target", "dc", "hostname"} {
-				if s, ok := obj[key].(string); ok && strings.TrimSpace(s) != "" {
-					hosts = appendUniqueTarget(hosts, strings.TrimSpace(s))
+				if s, ok := obj[key].(string); ok {
+					if host := normalizeToolTargetHost(s); host != "" {
+						hosts = appendUniqueTarget(hosts, host)
+					}
 				}
 			}
 			if arr, ok := obj["targets"].([]any); ok {
 				for _, item := range arr {
-					if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-						hosts = appendUniqueTarget(hosts, strings.TrimSpace(s))
+					if s, ok := item.(string); ok {
+						if host := normalizeToolTargetHost(s); host != "" {
+							hosts = appendUniqueTarget(hosts, host)
+						}
 					}
 				}
 			}
@@ -289,6 +294,24 @@ func (e *Engine) toolCallTargetAndSegment(ctx context.Context, engagementID, raw
 		}
 	}
 	return hosts[0], common, nil
+}
+
+// normalizeToolTargetHost accepts either a bare host/IP or an http(s) URL and
+// returns the host used for topology lookup and policy binding. Non-URL values
+// are returned trimmed unchanged so hostname/domain semantics stay intact.
+func normalizeToolTargetHost(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return s
+	}
+	if host := strings.TrimSpace(u.Hostname()); host != "" {
+		return host
+	}
+	return s
 }
 
 func appendUniqueTarget(targets []string, target string) []string {
