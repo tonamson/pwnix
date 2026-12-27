@@ -457,7 +457,7 @@ func normalizeAtomicTest(fileName string, idx int, rt yamlAtomicTest, addPlatfor
 				return AtomicTest{}, fmt.Errorf("emulation: atomic file %q test %d input %q default is invalid: %w", fileName, idx, key, err)
 			}
 			if len(s) > maxAtomicArgValueLen || strings.ContainsAny(s, "\r\n\x00") {
-				return AtomicTest{}, fmt.Errorf("emulation: atomic file %q test %d input %q default is too large or contains control characters", fileName, idx, key)
+				return AtomicTest{}, fmt.Errorf("%w: emulation: atomic file %q test %d input %q default is too large or contains control characters", errUnsafeAtomicTest, fileName, idx, key)
 			}
 			if err := rejectDownloadReference(fileName, idx, "input "+key, s); err != nil {
 				return AtomicTest{}, fmt.Errorf("%w: %v", errUnsafeAtomicTest, err)
