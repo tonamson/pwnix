@@ -1,7 +1,7 @@
 # Pwnix M12 — L4/L5 Autonomous APT Implementation Plan
 
 - Date: 2026-12-25
-- Status: **NOT STARTED** (operator directive 2026-12-25; post-M11 addendum, outside 299-task baseline)
+- Status: **IN PROGRESS** — Task 1 DONE (domain/policy/migration/store/attcoverage foundation); Tasks 2–15 remaining (started 2026-12-27)
 - Spec: `docs/superpowers/specs/2026-12-25-pwnix-l4-l5-autonomous-apt-addendum.md`
 - Direction report: `docs/superpowers/reports/2026-12-25-pwnix-l4-l5-autonomous-apt-operator-directive.md`
 - Prerequisite: **M11 Tor-only egress completed** (or at minimum M11 fail-closed Tor-only egress guard + U6 re-certification) and current baseline tasks reconciled on `main`. Re-verify post-M11 HEAD contracts at Task 1; do not assume symbols from this planning snapshot.
@@ -37,6 +37,8 @@
 **Verify:** `docker compose run --rm gotool go test ./internal/domain ./internal/policy ./internal/store ./internal/attcoverage -count=1`; plan Step 2 records exact post-M11 symbols/signatures in ledger (never staged).
 
 **Commit:** `feat(m12): add L4/L5 autonomous APT domain, policy and schema foundation`
+
+**Task 1 result (2026-12-27):** DONE — `internal/domain/aptl4l5.go`, `internal/policy/policy_m12.go`, `internal/store/migrations/00033_m12_apt_l4l5.sql`, `internal/store/m12.go`, `internal/attcoverage/m12_names.go` + tests; `internal/store/retention.go` artifact/non-artifact JSON registry and `internal/attcoverage/contract_test.go` migration count updated; IAP context refreshed.
 
 ---
 

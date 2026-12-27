@@ -6,6 +6,10 @@ at a time, with gates and reviews, and keeps the roadmap honest.
 
 Keep the deferred items deferred unless told otherwise. Never fake pass counts.
 
+## CURRENT STATUS (M12 update 2026-12-27 UTC)
+
+- **M12 L4/L5 Autonomous APT Task 1 DONE:** domain profile/budget validation (`internal/domain/aptl4l5.go`), policy pack/classes/approval mapping + auto-approval rules (`internal/policy/policy_m12.go`), migration `00033_m12_apt_l4l5.sql` (12 tables, Up/Down/CHECK/FK), store CRUD (`internal/store/m12.go`), attcoverage M12 names. Verified targeted `go test ./internal/domain ./internal/policy ./internal/store ./internal/attcoverage -count=1` RC=0. Tasks 2–15 remain.
+
 ## CURRENT STATUS (updated 2026-12-25 UTC)
 
 - **Baseline: 231 / 299 done — 68 remaining.** Combined scope with addenda A1–A8 + H1–H10: **317 total / 249 done / 68 remaining**.

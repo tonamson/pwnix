@@ -305,6 +305,15 @@ var artifactReferenceRegistry = []ArtifactReferenceColumn{
 	{Table: "blue_team_detections", Column: "evidence_artifact_id"},
 	{Table: "partner_dev_reports", Column: "artifact_id"},
 	{Table: "partner_source_transfers", Column: "archive_artifact_id"},
+
+	// M12 L4/L5 autonomous APT foundation artifact columns.
+	{Table: "apt_implants", Column: "config_artifact_id"},
+	{Table: "apt_persistence_records", Column: "artifact_id"},
+	{Table: "apt_exfil_chunks", Column: "artifact_id"},
+	{Table: "apt_stealth_actions", Column: "artifact_id"},
+	{Table: "apt_vuln_runs", Column: "findings_artifact_id"},
+	{Table: "apt_exploit_candidates", Column: "artifact_id"},
+	{Table: "apt_exploit_attempts", Column: "artifact_id"},
 }
 
 // ArtifactReferenceRegistry returns a copy of the explicit artifact-reference
@@ -329,6 +338,9 @@ var retentionKnownNonArtifactJSON = map[string]string{
 	"partner_source_transfers.chunk_plan_json":            "M11 partner metadata JSON without artifact ownership references (artifact refs use explicit columns)",
 	"partner_source_transfers.handoff_metadata_json":      "M11 partner metadata JSON without artifact ownership references (artifact refs use explicit columns)",
 	"partner_source_findings.attack_ids_json":             "M11 partner metadata JSON without artifact ownership references (artifact refs use explicit columns)",
+	"apt_campaigns.profile_json":                          "M12 autonomous profile snapshot metadata; artifact references use explicit columns",
+	"apt_campaigns.budget_json":                           "M12 campaign budget metadata; artifact references use explicit columns",
+	"apt_telemetry_sources.config_json":                   "M12 telemetry source configuration metadata; artifact references use explicit columns",
 	"assigned_platform_registry.allowed_hosts_json":       "M10 assigned-target allowlist metadata; no artifact references",
 	"assigned_platform_registry.namespace_allowlist_json": "M10 assigned-target allowlist metadata; no artifact references",
 	"assigned_platform_registry.label_allowlist_json":     "M10 assigned-target allowlist metadata; no artifact references",
