@@ -402,3 +402,30 @@ func TestDocsGuideCoversMap(t *testing.T) {
 		}
 	}
 }
+
+func TestRuntimeLabIPOverrides(t *testing.T) {
+	t.Setenv("PWNIX_LAB_IP", "172.36.240.10")
+	t.Setenv("PWNIX_OWASP_WEBGOAT_IP", "172.36.240.11")
+	t.Setenv("PWNIX_OWASP_WRONGSECRETS_IP", "172.36.240.12")
+	apps := Apps()
+	want := map[string]string{
+		"juice-shop":   "http://172.36.240.10:3000",
+		"webgoat":      "http://172.36.240.11:8080/WebGoat/",
+		"wrongsecrets": "http://172.36.240.12:8080/",
+	}
+	for _, a := range apps {
+		if want[a.Name] != a.InternalURL {
+			t.Errorf("%s internal_url=%q want %q", a.Name, a.InternalURL, want[a.Name])
+		}
+	}
+	if got, ok := FindApp("lab-webgoat"); !ok || got.InternalURL != want["webgoat"] {
+		t.Fatalf("FindApp override failed: %+v ok=%v", got, ok)
+	}
+	q, err := QueryMap(Query{Mode: "app", Value: "juice-shop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := q.(App).InternalURL; got != want["juice-shop"] {
+		t.Fatalf("QueryMap override=%q", got)
+	}
+}

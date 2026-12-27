@@ -14,6 +14,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"net/url"
+	"os"
 	"regexp"
 	"strings"
 )
@@ -177,17 +180,48 @@ func FindApp(name string) (App, bool) {
 	normalized := strings.ToLower(strings.TrimSpace(name))
 	for _, a := range loaded.Apps {
 		if normalized == strings.ToLower(a.Name) || normalized == strings.ToLower(a.Service) {
-			return cloneApp(a), true
+			return applyRuntimeOverrides(cloneApp(a)), true
 		}
 	}
 	return App{}, false
+}
+
+// applyRuntimeOverrides applies the same lab-net IP overrides honored by
+// compose.yaml/scripts/owasp-lab.sh (PWNIX_LAB_IP, PWNIX_OWASP_WEBGOAT_IP,
+// PWNIX_OWASP_WRONGSECRETS_IP) to an app copy. Default behavior is unchanged
+// when the environment variables are unset.
+func applyRuntimeOverrides(a App) App {
+	var envKey string
+	switch strings.ToLower(strings.TrimSpace(a.Name)) {
+	case "juice-shop":
+		envKey = "PWNIX_LAB_IP"
+	case "webgoat":
+		envKey = "PWNIX_OWASP_WEBGOAT_IP"
+	case "wrongsecrets":
+		envKey = "PWNIX_OWASP_WRONGSECRETS_IP"
+	}
+	ip := strings.TrimSpace(os.Getenv(envKey))
+	if envKey == "" || ip == "" || net.ParseIP(ip) == nil {
+		return a
+	}
+	u, err := url.Parse(a.InternalURL)
+	if err != nil || u.Hostname() == "" {
+		return a
+	}
+	port := u.Port()
+	if port == "" {
+		port = "80"
+	}
+	u.Host = net.JoinHostPort(ip, port)
+	a.InternalURL = u.String()
+	return a
 }
 
 // Apps returns a deep copy of all lab apps.
 func Apps() []App {
 	out := make([]App, len(loaded.Apps))
 	for i, a := range loaded.Apps {
-		out[i] = cloneApp(a)
+		out[i] = applyRuntimeOverrides(cloneApp(a))
 	}
 	return out
 }

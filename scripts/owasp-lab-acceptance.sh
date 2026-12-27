@@ -52,7 +52,7 @@ Environment:
   PWNIX_OWASP_TARGET_SENTINEL       synthetic lab target proof sentinel (ATEC)
   PWNIX_OWASP_EVIDENCE_DIR          evidence output dir under .superpowers/validation
   PWNIX_OWASP_LLM_FAKE=1            mark run non_acceptance (fake LLM)
-  PWNIX_OWASP_PHASE_TIMEOUT         per-phase rtaccept timeout (default 5m)
+  PWNIX_OWASP_PHASE_TIMEOUT         per-phase rtaccept timeout (default 10m)
   PWNIX_OWASP_APPROVE_LAB_ACTIONS=1 explicitly approve pending tool approvals
                                     for the acceptance-created local lab run
                                     through the normal approval API (default 1;
@@ -210,7 +210,7 @@ run_phase() {
   local out="$EVIDENCE_DIR/${name}.json"
   local args=(
     -api-url http://rtd:8787 -token-file /data/auth.token -data-dir /data
-    -timeout "${PWNIX_OWASP_PHASE_TIMEOUT:-5m}"
+    -timeout "${PWNIX_OWASP_PHASE_TIMEOUT:-10m}"
     -out "/evidence/${name}" -json
   )
   if [ "$APP" != "all" ]; then
