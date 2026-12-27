@@ -354,3 +354,34 @@ func (r *Runner) CheckSessionRuntime(ctx context.Context, eng EngagementEvidence
 func (r *Runner) CheckScriptExecution(ctx context.Context, eng EngagementEvidence) Check {
 	return r.runSessionScriptFlow(ctx, eng, true)
 }
+
+// waitRunTerminal waits for a run to reach a terminal state before report/PoC
+// freshness checks so the report input hash cannot change mid-render.
+func (r *Runner) waitRunTerminal(ctx context.Context, runID string) (string, error) {
+	if r == nil || r.Client == nil {
+		return "", fmt.Errorf("rtaccept: api client is not configured")
+	}
+	runID = strings.TrimSpace(runID)
+	if runID == "" {
+		return "", fmt.Errorf("rtaccept: run_id is required")
+	}
+	deadline := time.Now().Add(r.pollTimeout())
+	for {
+		var run struct {
+			Status string `json:"status"`
+		}
+		if err := r.Client.Do(ctx, http.MethodGet, "/api/v1/runs/"+url.PathEscape(runID), nil, &run); err != nil {
+			return "", fmt.Errorf("rtaccept: get run failed: %s", r.Client.sanitizeError(err.Error()))
+		}
+		switch strings.ToLower(strings.TrimSpace(run.Status)) {
+		case "completed", "failed", "stopped":
+			return run.Status, nil
+		}
+		if time.Now().After(deadline) {
+			return run.Status, fmt.Errorf("rtaccept: run %s still active (status=%s) after wait", runID, run.Status)
+		}
+		if err := sleepCtx(ctx, r.pollInterval()); err != nil {
+			return "", err
+		}
+	}
+}

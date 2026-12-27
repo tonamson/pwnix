@@ -497,6 +497,13 @@ func (r *Runner) CheckReport(ctx context.Context, eng EngagementEvidence) Check 
 			return c
 		}
 	}
+	if strings.TrimSpace(eng.RunID) != "" {
+		if _, err := r.waitRunTerminal(ctx, eng.RunID); err != nil {
+			c.Status = CheckFail
+			c.Detail = err.Error()
+			return c
+		}
+	}
 	includeEvidence := r.IncludeTargetEvidence
 	profilesChecked := 0
 	hashes := []string{}

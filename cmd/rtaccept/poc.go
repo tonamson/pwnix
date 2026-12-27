@@ -38,6 +38,13 @@ func (r *Runner) CheckPoC(ctx context.Context, eng EngagementEvidence) Check {
 			return c
 		}
 	}
+	if strings.TrimSpace(eng.RunID) != "" {
+		if _, err := r.waitRunTerminal(ctx, eng.RunID); err != nil {
+			c.Status = CheckFail
+			c.Detail = err.Error()
+			return c
+		}
+	}
 	findingIDs := []string{}
 	if strings.TrimSpace(eng.FindingID) != "" {
 		findingIDs = append(findingIDs, strings.TrimSpace(eng.FindingID))

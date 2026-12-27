@@ -149,6 +149,8 @@ func newFakeReportAPI(t *testing.T) *httptest.Server {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/runs/run-1":
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "run-1", "status": "completed"})
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/reports":
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
