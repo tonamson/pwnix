@@ -186,6 +186,7 @@ func buildDefaultPinManifest() PinManifest {
 			"docker/exfil-tools.Dockerfile",
 			"docker/gotool-race.Dockerfile",
 			"docker/implant-builder.Dockerfile",
+			"docker/payload-builder.Dockerfile",
 			"docker/identity-tools.Dockerfile",
 			"docker/k8s-tools.Dockerfile",
 			"docker/endpoint-tools.Dockerfile",
@@ -289,6 +290,9 @@ func buildDefaultPinManifest() PinManifest {
 		dfConst("implantBuilderDockerfile", "internal/sandbox/implantbuilder.go", "docker/implant-builder.Dockerfile", []string{alpine, golang}),
 		baseConst("ImplantBuilderBaseImageRef", "internal/sandbox/implantbuilder.go", alpine),
 		baseConst("ImplantBuilderBuildImageRef", "internal/sandbox/implantbuilder.go", golang),
+		dfConst("payloadBuilderDockerfile", "internal/sandbox/payloadbuilder.go", "docker/payload-builder.Dockerfile", []string{alpine, golang}),
+		baseConst("PayloadBuilderBaseImageRef", "internal/sandbox/payloadbuilder.go", alpine),
+		baseConst("PayloadBuilderBuildImageRef", "internal/sandbox/payloadbuilder.go", golang),
 		dfConst("iapLabDockerfile", "internal/sandbox/iaptools.go", "docker/lab-iap/Dockerfile", []string{bookworm, golang}),
 		baseConst("IAPLabBaseImageRef", "internal/sandbox/iaptools.go", bookworm),
 		baseConst("IAPLabBuildImageRef", "internal/sandbox/iaptools.go", golang),
@@ -360,6 +364,7 @@ func buildDefaultPinManifest() PinManifest {
 	}
 	addCanonical("pwnix-tor:local", "docker/tor.Dockerfile", "", "TestTorKillswitchAndAssets", "embedded torassets/Dockerfile; tor/nftables/su-exec versions resolved at image build from pinned Alpine base; M11 Task 3 image build/smoke not executed in this environment", "M11 Task 3 image build+smoke not executed; registration and kill-switch assets verified")
 	addCanonical("pwnix-implant-builder:local", "docker/implant-builder.Dockerfile", "implantBuilderDockerfile", "TestImplantBuilderImageSpecAndSync", "embedded implantBuilderDockerfile; docker/implant-builder.Dockerfile; M12 Task 2 multi-platform builder image build not executed in this environment", "M12 Task 2 builder image build+smoke not executed; registration and embedded Dockerfile sync verified")
+	addCanonical("pwnix-payload-builder:local", "docker/payload-builder.Dockerfile", "payloadBuilderDockerfile", "TestPayloadBuilderImageSpecAndSync", "embedded payloadBuilderDockerfile; docker/payload-builder.Dockerfile; M12 Task 12 multi-platform payload builder image build not executed in this environment", "M12 Task 12 payload builder image build+smoke not executed; registration and embedded Dockerfile sync verified")
 	addCanonical("pwnix-tools-endpoint:local", "docker/endpoint-tools.Dockerfile", "endpointToolsDockerfile", "TestEndpointToolsImageEmbeddedSyncAndPins", "embedded endpointToolsDockerfile; docker/endpoint-tools.Dockerfile; linpeas/pspy/ssh pins pending; M10 Task 11 image build not executed in this environment", "M10 Task 11 image build+smoke not executed; registration and embedded Dockerfile sync verified")
 	addCanonical("pwnix-tools-k8s:local", "docker/k8s-tools.Dockerfile", "k8sToolsDockerfile", "TestK8sToolsImageEmbeddedSyncAndPins", "embedded k8sToolsDockerfile; docker/k8s-tools.Dockerfile; kubectl/trivy pins pending; M10 Task 10 image build not executed in this environment", "M10 Task 10 image build+smoke not executed; registration and embedded Dockerfile sync verified")
 	addCanonical("pwnix-tools-identity:local", "docker/identity-tools.Dockerfile", "identityToolsDockerfile", "TestIdentityToolsImageEmbeddedSyncAndPins", "embedded identityToolsDockerfile; docker/identity-tools.Dockerfile; cmd/rt-identity; M10 Task 8 image build not executed in this environment (truthful skipped status)", "M10 Task 8 image build+smoke not executed; registration and embedded Dockerfile sync verified")
