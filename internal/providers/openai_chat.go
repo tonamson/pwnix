@@ -20,13 +20,15 @@ func NewOpenAIChatAdapter() Adapter { return &openaiChatAdapter{} }
 func (a *openaiChatAdapter) Protocol() domain.Protocol { return domain.ProtocolOpenAIChat }
 
 type chatRequest struct {
-	Model         string             `json:"model"`
-	Messages      []chatMessage      `json:"messages"`
-	Tools         []chatTool         `json:"tools,omitempty"`
-	MaxTokens     int                `json:"max_tokens,omitempty"`
-	Temperature   *float64           `json:"temperature,omitempty"`
-	Stream        bool               `json:"stream"`
-	StreamOptions *chatStreamOptions `json:"stream_options,omitempty"`
+	Model              string             `json:"model"`
+	Messages           []chatMessage      `json:"messages"`
+	Tools              []chatTool         `json:"tools,omitempty"`
+	MaxTokens          int                `json:"max_tokens,omitempty"`
+	Temperature        *float64           `json:"temperature,omitempty"`
+	Stream             bool               `json:"stream"`
+	StreamOptions      *chatStreamOptions `json:"stream_options,omitempty"`
+	ChatTemplateKwargs map[string]any     `json:"chat_template_kwargs,omitempty"`
+	ReasoningEffort    string             `json:"reasoning_effort,omitempty"`
 }
 
 type chatStreamOptions struct {
@@ -62,8 +64,37 @@ type chatToolFuncDef struct {
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
 }
 
+// parseChatModelVariant strips an optional OpenCode-style reasoning variant
+// suffix (#off, #high, #max) from the model reference and maps it to the
+// provider's chat_template_kwargs/reasoning_effort request fields. Unknown or
+// absent suffixes leave the model string untouched.
+func parseChatModelVariant(model string) (string, map[string]any, string) {
+	idx := strings.LastIndex(model, "#")
+	if idx <= 0 {
+		return model, nil, ""
+	}
+	switch strings.ToLower(strings.TrimSpace(model[idx+1:])) {
+	case "off":
+		return strings.TrimSpace(model[:idx]), map[string]any{"thinking": false}, ""
+	case "high":
+		return strings.TrimSpace(model[:idx]), map[string]any{"thinking": true}, "high"
+	case "max":
+		return strings.TrimSpace(model[:idx]), map[string]any{"thinking": true}, "max"
+	default:
+		return model, nil, ""
+	}
+}
+
 func buildChatRequest(req Request) chatRequest {
-	out := chatRequest{Model: req.Model, Stream: true, StreamOptions: &chatStreamOptions{IncludeUsage: true}, Temperature: req.Temperature}
+	model, chatTemplateKwargs, reasoningEffort := parseChatModelVariant(req.Model)
+	out := chatRequest{
+		Model:              model,
+		Stream:             true,
+		StreamOptions:      &chatStreamOptions{IncludeUsage: true},
+		Temperature:        req.Temperature,
+		ChatTemplateKwargs: chatTemplateKwargs,
+		ReasoningEffort:    reasoningEffort,
+	}
 	if req.MaxTokens > 0 {
 		out.MaxTokens = req.MaxTokens
 	}

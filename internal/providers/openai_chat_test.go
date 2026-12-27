@@ -13,6 +13,37 @@ import (
 	"pwnix/internal/domain"
 )
 
+func TestParseChatModelVariant(t *testing.T) {
+	cases := []struct {
+		model      string
+		wantModel  string
+		wantKwargs map[string]any
+		wantEffort string
+	}{
+		{model: "DeepSeek-V4.1-Flash-1214", wantModel: "DeepSeek-V4.1-Flash-1214"},
+		{model: "DeepSeek-V4.1-Flash-1214#off", wantModel: "DeepSeek-V4.1-Flash-1214", wantKwargs: map[string]any{"thinking": false}},
+		{model: "DeepSeek-V4.1-Flash-1214#high", wantModel: "DeepSeek-V4.1-Flash-1214", wantKwargs: map[string]any{"thinking": true}, wantEffort: "high"},
+		{model: "DeepSeek-V4.1-Flash-1214#max", wantModel: "DeepSeek-V4.1-Flash-1214", wantKwargs: map[string]any{"thinking": true}, wantEffort: "max"},
+		{model: "model#unknown", wantModel: "model#unknown"},
+	}
+	for _, tc := range cases {
+		model, kwargs, effort := parseChatModelVariant(tc.model)
+		require.Equal(t, tc.wantModel, model)
+		require.Equal(t, tc.wantKwargs, kwargs)
+		require.Equal(t, tc.wantEffort, effort)
+	}
+}
+
+func TestBuildChatRequestReasoningVariant(t *testing.T) {
+	req := buildChatRequest(Request{
+		Model:    "DeepSeek-V4.1-Flash-1214#off",
+		Messages: []Message{{Role: RoleUser, Content: []ContentPart{{Type: "text", Text: "hi"}}}},
+	})
+	require.Equal(t, "DeepSeek-V4.1-Flash-1214", req.Model)
+	require.Equal(t, map[string]any{"thinking": false}, req.ChatTemplateKwargs)
+	require.Empty(t, req.ReasoningEffort)
+}
+
 func TestOpenAIChatAdapterStreamsTextToolAndUsage(t *testing.T) {
 	fixture := strings.Join([]string{
 		`data: {"choices":[{"delta":{"content":"hel"}}]}`,
