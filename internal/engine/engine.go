@@ -377,6 +377,9 @@ type Config struct {
 	// VulnResearch runs M12 L5 vulnerability research jobs. Nil fails
 	// apt_vulnresearch jobs closed.
 	VulnResearch VulnResearchRunner
+	// ExploitGen runs M12 L5 exploit/PoC synthesis and verification jobs. Nil
+	// fails apt_exploitgen jobs closed.
+	ExploitGen ExploitGenRunner
 	// M12Stealth runs the fixed-allowlist stealth_action internal tool
 	// (Task 7). Nil fails stealth_action closed.
 	M12Stealth *stealth.Service
@@ -550,6 +553,8 @@ type Engine struct {
 	M12Profiles stealthtools.M12ProfileResolver
 	// VulnResearch runs M12 L5 vulnerability research jobs.
 	VulnResearch VulnResearchRunner
+	// ExploitGen runs M12 L5 exploit/PoC synthesis and verification jobs.
+	ExploitGen ExploitGenRunner
 
 	// IntegrityDataDir and IntegritySealer back the scheduled integrity_check
 	// job. When either is unset the job runs the DB-only checks and reports the
@@ -714,6 +719,7 @@ func New(cfg Config) *Engine {
 		M12Stealth:          cfg.M12Stealth,
 		M12Profiles:         cfg.M12Profiles,
 		VulnResearch:        cfg.VulnResearch,
+		ExploitGen:          cfg.ExploitGen,
 	}
 	if e.Metrics == nil {
 		e.Metrics = impactproof.NopMetrics{}

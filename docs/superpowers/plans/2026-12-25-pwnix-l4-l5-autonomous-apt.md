@@ -1,7 +1,7 @@
 # Pwnix M12 — L4/L5 Autonomous APT Implementation Plan
 
 - Date: 2026-12-25
-- Status: **IN PROGRESS** — Tasks 1–10 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing + defense-evasion action pack + autonomous campaign engine + L4/L5 roles/skills/tool registration + L5 vulnerability research orchestrator); Tasks 11–15 remaining (started 2026-12-27)
+- Status: **IN PROGRESS** — Tasks 1–11 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing + defense-evasion action pack + autonomous campaign engine + L4/L5 roles/skills/tool registration + L5 vulnerability research orchestrator + L5 exploit/PoC synthesis and verification); Tasks 12–15 remaining (started 2026-12-27)
 - Spec: `docs/superpowers/specs/2026-12-25-pwnix-l4-l5-autonomous-apt-addendum.md`
 - Direction report: `docs/superpowers/reports/2026-12-25-pwnix-l4-l5-autonomous-apt-operator-directive.md`
 - Prerequisite: **M11 Tor-only egress completed** (or at minimum M11 fail-closed Tor-only egress guard + U6 re-certification) and current baseline tasks reconciled on `main`. Re-verify post-M11 HEAD contracts at Task 1; do not assume symbols from this planning snapshot.
@@ -229,6 +229,8 @@
 **Verify:** `go test ./internal/exploitgen ./internal/vulnresearch ./internal/research -count=1`.
 
 **Commit:** `feat(m12): add L5 exploit and PoC generation with verification`
+
+**Task 11 result (2026-12-27):** DONE — `internal/exploitgen/{mitigations,reliability,templates,generate,verify}.go` + tests + seeded `testdata/vuln.c`: deterministic mitigation detection/strategy adaptation (ASLR/NX/PIE/CET/CFG/canary, stack→ROP under NX, hardened review gate), fixed no-shell templates/commands for format-string/heap/stack/ROP/UAF/other crash primitives bounded by platform/arch/payload size, generated payload/spec artifacts and `apt_exploit_candidates` row, bounded max-attempt sandbox verification with attempt rows/artifacts, reliability measurement (verified/partial/failed), metadata-only events, redaction, operator review-queue journal/artifacts/events for failed/partial/hardened cases, fail-closed bounds/no-host-exec source scan; `internal/engine/exploitgen_job.go` + tests: strict bounded `apt_exploitgen` queue payload and `Config.ExploitGen` wiring; focused `go test ./internal/exploitgen ./internal/vulnresearch ./internal/research -count=1` RC=0.
 
 ---
 

@@ -466,6 +466,13 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 		}
 		_, err = e.ExecuteCoverageValidate(ctx, p)
 		return err
+	case JobKindExploitGen:
+		p, err := decodeExploitGenJobPayload(job.Payload)
+		if err != nil {
+			return err
+		}
+		_, err = e.ExecuteExploitGenJob(ctx, p)
+		return err
 	case JobKindVulnResearch:
 		p, err := decodeVulnResearchJobPayload(job.Payload)
 		if err != nil {

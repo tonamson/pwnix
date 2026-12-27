@@ -8,6 +8,8 @@ Keep the deferred items deferred unless told otherwise. Never fake pass counts.
 
 ## CURRENT STATUS (M12 update 2026-12-27 UTC)
 
+- **M12 Task 11 DONE:** L5 exploit/PoC synthesis and verification (`internal/exploitgen`) with mitigation detection/strategy templates, bounded sandbox reliability attempts, artifacts/hashes/attempt rows, review-queue journal fallback, no-host-exec scan + `apt_exploitgen` engine job wiring; focused `go test ./internal/exploitgen ./internal/vulnresearch ./internal/research -count=1` RC=0. Tasks 12–15 remain.
+
 - **M12 Task 10 DONE:** L5 autonomous vulnerability research orchestrator (`internal/vulnresearch`) with durable state/resume, sink analysis, harness synthesis (5 U5 engines), fake-sandbox fuzz/minimize loop, crash dedup/classification, hypotheses, candidate handoff, budgets/timeout/cancel, redaction/events + `apt_vulnresearch` engine job wiring; focused `go test ./internal/vulnresearch ./internal/research -count=1` RC=0. Tasks 11–15 remain.
 
 - **M12 Task 9 DONE:** L4/L5 agent roles/skills (`apt_operator`, `exploit_researcher`, `autonomous_supervisor`), planner/worker/tool-matrix role wiring, M12 `stealth_action` gated internal tool registration with fail-closed M12 service/profile resolver, policy/toolcatalog M12 pack validation; focused `go test ./internal/agents ./internal/engine ./internal/toolcatalog ./internal/toolexec -count=1` RC=0. Tasks 10–15 remain.
