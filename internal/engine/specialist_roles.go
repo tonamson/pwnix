@@ -386,7 +386,7 @@ func (e *Engine) enforceResearchRoleToolPolicy(ctx context.Context, run *domain.
 				Reason: "poc_runner for research roles requires lab replica engagement context"}
 		}
 		eng, err := e.Store.GetEngagement(ctx, run.EngagementID)
-		if err != nil || eng == nil || !eng.Environment.LabAllowed() {
+		if err != nil || eng == nil || eng.Environment.Effective() != domain.EnvironmentLab {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
