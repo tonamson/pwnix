@@ -72,7 +72,11 @@
         "high": "High",
         "critical": "Critical"
       }
-    }
+    },
+    "secretUnset": "Not set",
+    "secretSet": "Write-only secret set",
+    "secretReplace": "Replace",
+    "secretClear": "Clear"
   },
   "Events": {
     "kindRunCreated": "Run created",
@@ -575,7 +579,8 @@
     "tabPlatforms": "Platforms",
     "tabCampaign": "Campaign",
     "campaignTabHint": "Open the chat-first Campaign Concierge for this engagement: brief, plan, coverage, labs and report gate.",
-    "openCampaignConcierge": "Open Campaign Concierge"
+    "openCampaignConcierge": "Open Campaign Concierge",
+    "tabEvidence": "Evidence"
   },
   "RateLimits": {
     "title": "Rate Limits",
@@ -2811,7 +2816,12 @@
     "edgeEvidence": "Evidence",
     "none": "—",
     "noSegment": "Not in a segment",
-    "goToEngagements": "Open projects"
+    "goToEngagements": "Open projects",
+    "graphTitle": "Topology graph",
+    "graphHint": "Keyboard: Tab to a node, arrow keys move between nodes, Enter opens the inspector.",
+    "fit": "Fit",
+    "inspectorTitle": "Inspector",
+    "graphEmpty": "No assets to graph yet."
   },
   "Vault": {
     "title": "Vault & collected data",
@@ -4453,7 +4463,11 @@
     "chatHint": "Brainstorm, request changes and review proposals with the Supervisor. Only operator confirmations activate briefs, plans and scope.",
     "detailsTitle": "Campaign details",
     "quickLinks": "Quick navigation",
-    "noSelection": "Select a campaign or start a new one."
+    "noSelection": "Select a campaign or start a new one.",
+    "tabConcierge": "Concierge",
+    "tabsLabel": "Campaign sections",
+    "proposalHash": "Proposal hash",
+    "confirmConsequences": "Confirming records your operator decision with the canonical hashes below and unlocks the next campaign step."
   },
   "Sessions": {
     "title": "Sessions / C2",

@@ -1,6 +1,6 @@
 'use client';
 
-import {useCallback, useEffect, useMemo, useState, type FormEvent} from 'react';
+import {useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent} from 'react';
 import {useTranslations} from 'next-intl';
 import {
   Badge,
@@ -190,6 +190,8 @@ export default function TopologyClient() {
   const [savingAsset, setSavingAsset] = useState(false);
   const [actionNotice, setActionNotice] = useState('');
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
+  const graphRef = useRef<HTMLDivElement>(null);
+  const graphNodeRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const [assetPage, setAssetPage] = useState(1);
 
   useEffect(() => {
@@ -293,6 +295,21 @@ export default function TopologyClient() {
   const selectedAsset = selectedAssetId
     ? assets.find((asset) => asset.id === selectedAssetId) ?? null
     : null;
+
+  function handleGraphNodeKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      const asset = assets[index];
+      if (asset) setSelectedAssetId(asset.id);
+      return;
+    }
+    const delta = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
+    if (!delta || assets.length === 0) return;
+    event.preventDefault();
+    const next = (index + delta + assets.length) % assets.length;
+    const target = assets[next];
+    if (target) graphNodeRefs.current[target.id]?.focus();
+  }
 
   function selectEngagement(nextId: string) {
     if (nextId === selectedEngagementId) return;
@@ -615,6 +632,59 @@ export default function TopologyClient() {
 
       {topology || (topologyLoaded && !topologyError) ? (
         <>
+          <Card data-testid="topology-graph">
+            <CardHeader>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <CardTitle>{t('graphTitle')}</CardTitle>
+                  <p className="text-xs text-muted">{t('graphHint')}</p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="secondary"
+                  data-testid="topology-fit-button"
+                  onClick={() => {
+                    setSelectedAssetId(null);
+                    graphRef.current?.focus();
+                  }}
+                >
+                  {t('fit')}
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent>
+              {assets.length === 0 ? (
+                <EmptyState title={t('graphEmpty')} className="py-6" />
+              ) : (
+                <div
+                  ref={graphRef}
+                  tabIndex={-1}
+                  className="flex flex-wrap gap-2 rounded-card border border-border bg-surface-2/40 p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {assets.map((asset, index) => (
+                    <button
+                      key={asset.id}
+                      ref={(el) => {
+                        graphNodeRefs.current[asset.id] = el;
+                      }}
+                      type="button"
+                      tabIndex={0}
+                      data-testid={`topology-node-${asset.id}`}
+                      aria-pressed={selectedAssetId === asset.id}
+                      onKeyDown={(event) => handleGraphNodeKeyDown(event, index)}
+                      onClick={() => setSelectedAssetId(asset.id)}
+                      className="rounded-card border border-border bg-surface px-2.5 py-1.5 text-left text-xs text-text hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary aria-pressed:text-primary"
+                    >
+                      <span className="block font-medium">{asset.name}</span>
+                      <span className="block font-mono text-[10px] text-muted">{asset.kind}{asset.ip ? ` · ${asset.ip}` : ''}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
           <Card data-testid="topology-segments">
             <CardHeader>
               <CardTitle>{t('segmentsTitle')}</CardTitle>
@@ -829,8 +899,8 @@ export default function TopologyClient() {
               )}
 
               {selectedAsset ? (
-                <div className="rounded-card border border-border bg-surface-2/40 p-3 text-sm">
-                  <h3 className="font-semibold text-text">{selectedAsset.name}</h3>
+                <div className="rounded-card border border-border bg-surface-2/40 p-3 text-sm" data-testid="topology-inspector">
+                  <h3 className="font-semibold text-text">{t('inspectorTitle')}: {selectedAsset.name}</h3>
                   <dl className="mt-2 grid gap-2 text-xs sm:grid-cols-2">
                     <div>
                       <dt className="text-muted">{t('hostname')}</dt>

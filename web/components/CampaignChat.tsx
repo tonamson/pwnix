@@ -132,6 +132,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
   const [waiverBusy, setWaiverBusy] = useState(false);
   const [waiverError, setWaiverError] = useState('');
   const [focusEvidenceId, setFocusEvidenceId] = useState<string>('');
+  const [campaignTab, setCampaignTab] = useState('concierge');
 
   const refresh = useCallback(() => setTick((value) => value + 1), []);
 
@@ -569,7 +570,48 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
         </div>
       ) : detail ? (
         <>
-          <Card>
+          <div
+            role="tablist"
+            aria-label={t('tabsLabel')}
+            data-testid="campaign-tabs"
+            className="flex flex-wrap gap-1 border-b border-border"
+          >
+            {[
+              ['concierge', t('tabConcierge')],
+              ['coverage', t('coverageTitle')],
+              ['labs', t('labTitle')],
+              ['triggers', t('triggersTitle')],
+              ['plans', t('planTitle')],
+            ].map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                id={`campaign-tab-button-${key}`}
+                aria-selected={campaignTab === key}
+                aria-controls={`campaign-tab-${key}`}
+                data-testid={`campaign-tab-${key}`}
+                onClick={() => {
+                  setCampaignTab(key);
+                  window.setTimeout(() => {
+                    const panel = document.getElementById(`campaign-tab-${key}`);
+                    if (panel) {
+                      panel.scrollIntoView?.({block: 'start'});
+                      panel.focus?.();
+                    }
+                  }, 0);
+                }}
+                className={
+                  campaignTab === key
+                    ? 'border-b-2 border-primary px-3 py-2 text-sm font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+                    : 'border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+                }
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <Card id="campaign-tab-concierge" tabIndex={-1} data-campaign-panel="concierge">
             <CardHeader>
               <div className="flex flex-wrap items-center gap-2">
                 <CardTitle as="h2">{detail.name || detail.engagement_id}</CardTitle>
@@ -674,7 +716,12 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
                   </div>
                 ) : null}
                 {latestBrief.status === 'proposed' ? (
-                  <div className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3">
+                  <div className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3" data-testid="campaign-brief-confirm">
+                    <dl className="grid gap-1 text-[11px] text-muted sm:grid-cols-2">
+                      <div className="break-all"><dt className="inline">{t('proposalHash')}: </dt><dd className="inline font-mono">{latestBrief.content_hash || '—'}</dd></div>
+                      <div className="break-all"><dt className="inline">{t('targetSnapshotHash')}: </dt><dd className="inline font-mono">{latestBrief.target_snapshot_hash || '—'}</dd></div>
+                    </dl>
+                    <p className="text-[11px] text-muted">{t('confirmConsequences')}</p>
                     <label className="block space-y-1 text-xs text-muted">
                       <span>{t('confirmationText')}</span>
                       <Textarea
@@ -750,7 +797,12 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
                   </div>
                 ) : null}
                 {latestPlan.status === 'proposed' ? (
-                  <div className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3">
+                  <div className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3" data-testid="campaign-plan-confirm">
+                    <dl className="grid gap-1 text-[11px] text-muted sm:grid-cols-2">
+                      <div className="break-all"><dt className="inline">{t('proposalHash')}: </dt><dd className="inline font-mono">{latestPlan.content_hash || '—'}</dd></div>
+                      <div className="break-all"><dt className="inline">{t('targetSnapshotHash')}: </dt><dd className="inline font-mono">{latestBrief?.target_snapshot_hash || '—'}</dd></div>
+                    </dl>
+                    <p className="text-[11px] text-muted">{t('confirmConsequences')}</p>
                     <label className="block space-y-1 text-xs text-muted">
                       <span>{t('planConfirmLabel')}</span>
                       <Textarea
@@ -783,21 +835,22 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
               </CardHeader>
               <CardContent className="space-y-3">
                 {pendingScopeProposals.map((proposal) => (
-                  <div key={proposal.id} className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3 text-sm">
+                  <div key={proposal.id} className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3 text-sm" data-testid="campaign-scope-confirm">
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge tone="warning">{humanizeEnum(proposal.status)}</Badge>
-                      {uiMode === 'advanced' ? (
-                        <span className="break-all font-mono text-[11px] text-muted">{proposal.id}</span>
-                      ) : null}
+                      <span className="break-all font-mono text-[11px] text-muted">{t('proposalHash')}: {proposal.id}</span>
                     </div>
-                    {uiMode === 'advanced' ? (
-                      <div>
-                        <div className="text-xs text-muted">{t('scopeDelta')}</div>
-                        <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
-                          {pretty(proposal.delta)}
-                        </pre>
-                      </div>
-                    ) : null}
+                    <dl className="grid gap-1 text-[11px] text-muted sm:grid-cols-2">
+                      <div className="break-all"><dt className="inline">{t('proposalHash')}: </dt><dd className="inline font-mono">{proposal.id}</dd></div>
+                      <div className="break-all"><dt className="inline">{t('targetSnapshotHash')}: </dt><dd className="inline font-mono">{latestBrief?.target_snapshot_hash || '—'}</dd></div>
+                    </dl>
+                    <p className="text-[11px] text-muted">{t('confirmConsequences')}</p>
+                    <div>
+                      <div className="text-xs text-muted">{t('scopeDelta')}</div>
+                      <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
+                        {pretty(proposal.delta)}
+                      </pre>
+                    </div>
                     <div>
                       <div className="text-xs text-muted">{t('scopeAttestation')}</div>
                       <div className="whitespace-pre-wrap break-words text-text">{proposal.attestation_text}</div>
@@ -885,9 +938,15 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
             </CardContent>
           </Card>
 
-          <CoveragePanel engagementId={selectedId} onEvidenceSelect={setFocusEvidenceId} />
-          {uiMode === 'advanced' ? <LabReplayPanel engagementId={selectedId} /> : null}
-          {uiMode === 'advanced' ? <TriggerPanel engagementId={selectedId} /> : null}
+          <div id="campaign-tab-coverage" tabIndex={-1} data-campaign-panel="coverage">
+            <CoveragePanel engagementId={selectedId} onEvidenceSelect={setFocusEvidenceId} />
+          </div>
+          <div id="campaign-tab-labs" tabIndex={-1} data-campaign-panel="labs">
+            <LabReplayPanel engagementId={selectedId} />
+          </div>
+          <div id="campaign-tab-triggers" tabIndex={-1} data-campaign-panel="triggers">
+            <TriggerPanel engagementId={selectedId} />
+          </div>
 
           <Card>
             <CardHeader>
@@ -905,25 +964,22 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
               <p className="text-xs text-muted">{t('evidenceHint')}</p>
             </CardHeader>
             <CardContent className="space-y-3">
-              {uiMode === 'advanced' ? (
-                <div data-testid="evidenceReveal" className="rounded-card border border-border bg-surface-2/30 p-3 text-xs">
-                  <div className="font-medium text-text">{t('evidenceReveal')}</div>
-                  <p className="mt-1 text-muted">{t('evidenceMaskedNote')}</p>
-                  <div className="mt-2 flex flex-wrap gap-1">
-                    {EVIDENCE_CLASSES.map((secretClass) => (
-                      <Badge key={secretClass} tone="neutral">
-                        {secretClass}
-                      </Badge>
-                    ))}
-                  </div>
+              <div data-testid="evidenceReveal" className="rounded-card border border-border bg-surface-2/30 p-3 text-xs">
+                <div className="font-medium text-text">{t('evidenceReveal')}</div>
+                <p className="mt-1 text-muted">{t('evidenceMaskedNote')}</p>
+                <div className="mt-2 flex flex-wrap gap-1">
+                  {EVIDENCE_CLASSES.map((secretClass) => (
+                    <Badge key={secretClass} tone="neutral">
+                      {secretClass}
+                    </Badge>
+                  ))}
                 </div>
-              ) : null}
+              </div>
               <EvidenceViewer engagementId={selectedId} focusEvidenceId={focusEvidenceId} />
             </CardContent>
           </Card>
 
-          {uiMode === 'advanced' ? (
-          <Card>
+          <Card id="campaign-tab-plans" tabIndex={-1} data-campaign-panel="plans">
             <CardHeader>
               <CardTitle as="h3">{t('detailsTitle')}</CardTitle>
             </CardHeader>
@@ -955,9 +1011,8 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
               </details>
             </CardContent>
           </Card>
-          ) : null}
 
-          {uiMode === 'advanced' ? <CampaignSkillsPanel /> : null}
+          <CampaignSkillsPanel />
         </>
       ) : null}
     </div>

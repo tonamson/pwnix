@@ -397,6 +397,12 @@ export default function EngagementsClient() {
                           >
                             {t('open')}
                           </Link>
+                          <Link
+                            href={{pathname: '/campaigns', query: {engagement_id: engagement.id}}}
+                            className="inline-flex h-8 items-center justify-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text transition-colors hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            {t('openCampaignConcierge')}
+                          </Link>
                           <Button
                             variant="ghost"
                             size="sm"

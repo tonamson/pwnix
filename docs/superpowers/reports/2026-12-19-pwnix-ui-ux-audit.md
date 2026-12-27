@@ -232,3 +232,47 @@ Frontend:
   `purpose=download`, operator/lab-seed sentinels absent from DOM/storage,
   provenance/hash visible; screenshots untracked under
   `.superpowers/sdd/2026-12-19-pwnix-ui-ux-overhaul/screens-task4/`.
+
+## 10. Task 5 progress (Phase A batch 1 — Dashboard, Engagements, Campaigns, Topology, Vault)
+
+- **Dashboard** (`DashboardClient.tsx`): removed stray degraded health banner
+  from before the queue; section order is ActionQueue
+  (`dashboard-queue-heading`) → active campaigns/running runs
+  (`dashboard-running-heading`, `data-section="active-campaigns"`) → degraded
+  health banner; no metric-card wall or duplicate quick actions. Pending
+  approvals and failed/blocked runs link to exact filtered destinations.
+- **Campaigns** (`CampaignChat.tsx`): five section tabs
+  (`concierge|coverage|labs|triggers|plans`) with `role=tablist`, active
+  `aria-selected`, and section focus/scroll; confirm cards expose canonical
+  `proposalHash`, `targetSnapshotHash`, visible `scopeDelta` and consequences
+  copy (`data-testid campaign-brief-confirm / campaign-plan-confirm /
+  campaign-scope-confirm`); new campaign page remains chat-first with no
+  `contract_ref`/`authorized_by`; labs/triggers/skills/evidence remain reachable
+  in default view. Existing campaign-concierge E2E passes unchanged after
+  making skills/evidence metadata visible.
+- **Engagements** (`EngagementsClient.tsx`, `EngagementDetail.tsx`):
+  list keeps authorization window/status and now links directly to the
+  campaign concierge; detail tabs include required
+  `overview|scope-policy|supervisor|runs|evidence` (plus existing
+  platforms/campaign tabs); legacy authorization fields remain under the
+  closed Advanced `<details>` with help text.
+- **Topology** (`TopologyClient.tsx`): added keyboard-accessible graph
+  (`topology-graph`) with focusable nodes (`tabIndex=0`), arrow-key node
+  movement, Enter/Space opens the inspector, and a `Fit` button; no drag-only
+  interaction.
+- **Vault** (`VaultClient.tsx`, new `components/ui/SecretField.tsx`):
+  credentials use write-only `SecretField` (no value prop, keeps server-masked
+  `secret_masked` + `****` fallback); loot uses `EvidenceValue` target-evidence
+  reveal/download; unlinked loot shows explicit "not linked" state.
+- EN/VI copy added for campaign tabs/hashes/consequences, engagement evidence
+  tab, topology graph/inspector/Fit, SecretField states, Vault not-linked.
+- Tests: `web/tests/ui-batch1.test.mjs` (5 source contract checks);
+  `web/tests/browser/ui-batch1.spec.mjs` via `web-e2e`: **1 passed (5.8s)**
+  covering dashboard queue ordering, 5 campaign tabs + confirm hashes +
+  one-button confirm, new campaign no legacy fields, Vault masked credential
+  + revealed target flag, topology ArrowRight/Enter inspector + Fit, 390
+  no-overflow; screenshots untracked under
+  `.superpowers/sdd/2026-12-19-pwnix-ui-ux-overhaul/screens-task5/`.
+- Existing `e2e/campaign-concierge.spec.ts` re-run: **2 passed (2.1s)**;
+  full web unit suite 429 tests (426 pass / 0 fail / 3 skipped) and static
+  build RC=0.

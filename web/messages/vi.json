@@ -72,7 +72,11 @@
         "high": "Cao",
         "critical": "Nghiêm trọng"
       }
-    }
+    },
+    "secretUnset": "Chưa đặt",
+    "secretSet": "Bí mật chỉ ghi đã đặt",
+    "secretReplace": "Thay thế",
+    "secretClear": "Xóa"
   },
   "Events": {
     "kindRunCreated": "Đã tạo lượt chạy",
@@ -575,7 +579,8 @@
     "tabPlatforms": "Nền tảng",
     "tabCampaign": "Chiến dịch",
     "campaignTabHint": "Mở Trợ lý chiến dịch theo hội thoại cho phạm vi này: bản tóm tắt, kế hoạch, độ bao phủ, lab và cổng báo cáo.",
-    "openCampaignConcierge": "Mở Trợ lý chiến dịch"
+    "openCampaignConcierge": "Mở Trợ lý chiến dịch",
+    "tabEvidence": "Bằng chứng"
   },
   "RateLimits": {
     "title": "Giới hạn tốc độ",
@@ -2811,7 +2816,12 @@
     "edgeEvidence": "Bằng chứng",
     "none": "—",
     "noSegment": "Chưa thuộc vùng nào",
-    "goToEngagements": "Mở dự án"
+    "goToEngagements": "Mở dự án",
+    "graphTitle": "Đồ thị topology",
+    "graphHint": "Bàn phím: Tab tới một nút, phím mũi tên di chuyển giữa các nút, Enter mở bảng chi tiết.",
+    "fit": "Vừa khung",
+    "inspectorTitle": "Bảng chi tiết",
+    "graphEmpty": "Chưa có tài sản để vẽ đồ thị."
   },
   "Vault": {
     "title": "Kho bí mật & dữ liệu thu được",
@@ -4453,7 +4463,11 @@
     "chatHint": "Trao đổi ý tưởng, yêu cầu chỉnh sửa và xem đề xuất với Supervisor. Chỉ xác nhận của người vận hành mới kích hoạt bản tóm tắt, kế hoạch và phạm vi.",
     "detailsTitle": "Chi tiết chiến dịch",
     "quickLinks": "Điều hướng nhanh",
-    "noSelection": "Chọn một chiến dịch hoặc bắt đầu chiến dịch mới."
+    "noSelection": "Chọn một chiến dịch hoặc bắt đầu chiến dịch mới.",
+    "tabConcierge": "Trợ lý chiến dịch",
+    "tabsLabel": "Các phần chiến dịch",
+    "proposalHash": "Mã băm đề xuất",
+    "confirmConsequences": "Khi xác nhận, quyết định của người vận hành được ghi cùng các mã băm chuẩn bên dưới và mở bước chiến dịch tiếp theo."
   },
   "Sessions": {
     "title": "Phiên / C2",

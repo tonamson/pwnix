@@ -592,6 +592,7 @@ export default function EngagementDetail({
           <TabsTrigger value="scope">{t('tabScopePolicy')}</TabsTrigger>
           <TabsTrigger value="supervisor">{t('tabSupervisor')}</TabsTrigger>
           <TabsTrigger value="runs">{t('tabRuns')}</TabsTrigger>
+          <TabsTrigger value="evidence">{t('tabEvidence')}</TabsTrigger>
           <TabsTrigger value="platforms">{t('tabPlatforms')}</TabsTrigger>
           <TabsTrigger value="campaign">{t('tabCampaign')}</TabsTrigger>
         </TabsList>
@@ -699,6 +700,13 @@ export default function EngagementDetail({
 
         <TabsContent value="runs">
           <EngagementRunsPanel engagementId={engagement.id} />
+        </TabsContent>
+
+        <TabsContent value="evidence">
+          <div className="space-y-3">
+            <h2 className="text-base font-semibold text-text">{t('tabEvidence')}</h2>
+            <EvidenceViewer engagementId={engagement.id} />
+          </div>
         </TabsContent>
 
         <TabsContent value="platforms">

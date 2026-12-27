@@ -344,15 +344,6 @@ export default function DashboardClient() {
     <div className="space-y-6">
       {header}
 
-      {healthWarning ? (
-        <p
-          role="status"
-          className="rounded-card border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text"
-        >
-          {healthWarning}
-        </p>
-      ) : null}
-
       {runsError ? (
         <ErrorState
           title={t('runsLoadError')}
@@ -410,7 +401,7 @@ export default function DashboardClient() {
         </Card>
       </section>
 
-      <section className="min-w-0" aria-labelledby="dashboard-running-heading">
+      <section className="min-w-0" aria-labelledby="dashboard-running-heading" data-section="active-campaigns">
         <Card>
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -453,6 +444,15 @@ export default function DashboardClient() {
           </CardContent>
         </Card>
       </section>
+
+      {healthWarning ? (
+        <p
+          role="status"
+          className="rounded-card border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text"
+        >
+          {healthWarning}
+        </p>
+      ) : null}
     </div>
   );
 }

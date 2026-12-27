@@ -27,6 +27,7 @@ import {
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
 import EvidenceValue from '@/components/EvidenceValue';
+import SecretField from '@/components/ui/SecretField';
 import {
   ApiError,
   createCredential,
@@ -829,12 +830,12 @@ export default function VaultClient() {
                         <TableCell>{credential.domain || '—'}</TableCell>
                         <TableCell>{credential.target || '—'}</TableCell>
                         <TableCell>
-                          <code
-                            data-testid="credential-secret-masked"
-                            className="rounded-card border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-xs"
-                          >
-                            {credential.has_secret ? credential.secret_masked || '****' : '—'}
-                          </code>
+                          <SecretField
+                            state={credential.has_secret ? 'set' : 'unset'}
+                            masked={credential.has_secret ? credential.secret_masked || '****' : '—'}
+                            lastUpdated={credential.updated_at || undefined}
+                            testId="vault-credential-secret"
+                          />
                         </TableCell>
                         <TableCell>
                           <Badge tone={statusTone(credential.status)}>
