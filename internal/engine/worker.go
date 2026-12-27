@@ -2709,6 +2709,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		ToolSpecs:          toolSpecsForNode(node.AgentRole, input, pol),
 		ToolGuidance:       e.roleToolGuidanceFor(ctx, run.EngagementID, node.AgentRole),
 		KnownFindingTitles: knownFindingTitles,
+		AllowReportRepair:  true,
 		Nonce:              nonce,
 		InitialMessages:    initial,
 		MaxIterations:      8,

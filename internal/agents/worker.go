@@ -138,10 +138,13 @@ type WorkerRequest struct {
 	// earlier nodes; chain proposals may reference them as members (resolved
 	// and verified by the engine chain service).
 	KnownFindingTitles []string
-	Nonce              string
-	InitialMessages    []providers.Message
-	MaxIterations      int
-	ExecuteTool        func(ctx context.Context, call providers.ToolCall) (ToolCallOutcome, error)
+	// AllowReportRepair permits one corrective turn when the final AgentReport
+	// JSON is malformed or fails schema/chain validation.
+	AllowReportRepair bool
+	Nonce             string
+	InitialMessages   []providers.Message
+	MaxIterations     int
+	ExecuteTool       func(ctx context.Context, call providers.ToolCall) (ToolCallOutcome, error)
 	// SanitizeToolCallArguments, when non-nil, maps a model tool call to the
 	// safe canonical arguments echoed back in assistant history before the
 	// tool executes. Any error or empty result falls back to "{}" (never the
@@ -430,6 +433,23 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 		}
 		return nil
 	}
+	repairAttempts := 0
+	repairReport := func(rawText string, cause error) (bool, error) {
+		if !req.AllowReportRepair || repairAttempts >= 1 {
+			return false, nil
+		}
+		repairAttempts++
+		if strings.TrimSpace(rawText) != "" {
+			if err := appendMessage(assistantTextMessage(rawText)); err != nil {
+				return false, err
+			}
+		}
+		correction := fmt.Sprintf("Your previous AgentReport response was invalid: %v. Return ONLY one corrected strict AgentReport JSON object matching the schema in the system prompt; no markdown fences, prose, extra fields or trailing data. Chain self-check: every steps[].finding_title must be listed in that chain's member_finding_titles, and every member title must match this report's findings or an earlier run finding.", cause)
+		if err := appendMessage(userMessage(correction)); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
 
 	for iteration := 1; iteration <= maxIterations; iteration++ {
 		if err := ctx.Err(); err != nil {
@@ -549,10 +569,26 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 		}
 		var report AgentReport
 		if err := parseStrictJSON(res.Text, &report); err != nil {
+			repaired, rerr := repairReport(res.Text, err)
+			if rerr != nil {
+				result.Messages = messages
+				return result, rerr
+			}
+			if repaired {
+				continue
+			}
 			result.Messages = messages
 			return result, fmt.Errorf("worker: parse report JSON (%s): %w", responseDiagnostics(res.StopReason, res.Text), err)
 		}
 		if err := ValidateAgentReportWithKnownFindingTitles(report, req.KnownFindingTitles); err != nil {
+			repaired, rerr := repairReport(res.Text, err)
+			if rerr != nil {
+				result.Messages = messages
+				return result, rerr
+			}
+			if repaired {
+				continue
+			}
 			result.Messages = messages
 			return result, fmt.Errorf("worker: invalid report: %w", err)
 		}

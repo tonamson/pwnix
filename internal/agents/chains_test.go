@@ -156,6 +156,27 @@ func TestWorkerPromptIncludesGadgetChainGuidanceAndProposalParse(t *testing.T) {
 	})
 }
 
+func TestWorkerReportRepairTurn(t *testing.T) {
+	invalid := `{"status":"done","summary":"ok","observations":[],"hypotheses":[],"findings":[],"artifacts":[],"proposed_next":[],"chains":[{"title":"c","member_finding_titles":["f"],"steps":[{"order":1,"action":"a","evidence":"e"}],"prerequisites":[],"proposed_severity":"high","impact":"i","summary":"s"}]}`
+	valid := chainTestReportRaw(chainTestValidProposalJSON)
+	gw := &fakeGateway{results: []gateway.CallResult{{Text: invalid}, {Text: valid}}}
+	set := NewSet(gw)
+	req := WorkerRequest{
+		Call:              testCallContext(),
+		Role:              RoleAnalyst,
+		Goal:              "g",
+		Instructions:      "i",
+		SuccessCriteria:   "s",
+		Nonce:             "n",
+		MaxIterations:     3,
+		AllowReportRepair: true,
+	}
+	result, err := set.RunWorker(context.Background(), req)
+	require.NoError(t, err)
+	require.Len(t, gw.calls, 2)
+	require.Len(t, result.Report.Findings, 2)
+}
+
 func TestValidateChainProposalsWithKnownFindingTitles(t *testing.T) {
 	findings := chainTestFindings()
 	proposal := chainTestProposal()
