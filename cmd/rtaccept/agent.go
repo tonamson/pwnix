@@ -131,9 +131,6 @@ func (r *Runner) RunEngagement(ctx context.Context, app, category string) (Engag
 		"allowed_packs_tools": []string{"web-mvp", "recon-ext", "web-phase2", "research"},
 		"max_rate_per_min":    60, "auto_web_research": true, "cve_watch_enabled": false,
 		"default_budget_tokens": 10000, "l3_gateway_enabled": true,
-		"l3_max_packets_per_second": 100, "l3_max_packet_burst": 200,
-		"l3_max_connections_per_minute": 60, "l3_max_connection_burst": 20,
-		"l3_max_concurrent": 4, "l3_dns_queries_per_minute": 30, "l3_dns_burst": 10,
 		"cloud_enabled": false, "phase3_enabled": false, "lab_profiles": []string{},
 	}
 	if err := r.Client.Do(ctx, http.MethodPut, "/api/v1/engagements/"+url.PathEscape(engID)+"/policy", policyBody, nil); err != nil {
@@ -230,7 +227,8 @@ func (r *Runner) resolveEngagement(ctx context.Context, eng EngagementEvidence) 
 			}{ID: e.ID, Name: e.Name, Environment: e.Environment})
 		}
 	}
-	for _, e := range items {
+	for i := len(items) - 1; i >= 0; i-- {
+		e := items[i]
 		if e.Environment == "lab" && strings.Contains(strings.ToLower(e.Name), "owasp phase 2") {
 			eng.EngagementID = e.ID
 			if eng.RunID == "" {

@@ -32,6 +32,10 @@ if [ ! -s "$HOST_DATA_DIR/auth.token" ]; then
   echo "owasp-lab-screenshots: operator token file is missing" >&2
   exit 1
 fi
+if ! docker compose exec -T rtd sh -c 'test -n "$PWNIX_ALLOWED_HOSTS"' >/dev/null 2>&1; then
+  echo "owasp-lab-screenshots: rtd must allow the internal hostname rtd; restart stack with -f compose.yaml -f docker/owasp-acceptance.compose.yaml" >&2
+  exit 1
+fi
 
 docker compose --profile e2e run --rm --no-deps \
   -v "$ROOT/web/tests/browser/owasp-phase2.spec.ts:/src/web/tests/browser/owasp-phase2.spec.ts:ro" \

@@ -90,6 +90,10 @@ need_docker() {
   docker info >/dev/null 2>&1 || { echo "owasp-lab-acceptance: docker daemon unavailable" >&2; exit 1; }
 }
 
+compose_accept() {
+  docker compose -f compose.yaml -f docker/owasp-acceptance.compose.yaml "$@"
+}
+
 file_mode() {
   local path="$1"
   if stat -c '%a' "$path" >/dev/null 2>&1; then
@@ -105,8 +109,8 @@ cleanup() {
     ./scripts/owasp-lab.sh down >/dev/null 2>&1 || true
   fi
   if [ "${#STARTED_STACK_SERVICES[@]}" -gt 0 ]; then
-    docker compose stop "${STARTED_STACK_SERVICES[@]}" >/dev/null 2>&1 || true
-    docker compose rm -f "${STARTED_STACK_SERVICES[@]}" >/dev/null 2>&1 || true
+    compose_accept stop "${STARTED_STACK_SERVICES[@]}" >/dev/null 2>&1 || true
+    compose_accept rm -f "${STARTED_STACK_SERVICES[@]}" >/dev/null 2>&1 || true
   fi
   if [ -n "$PROVIDER_COPY" ] && [ -f "$PROVIDER_COPY" ]; then
     rm -f "$PROVIDER_COPY" || true
@@ -165,17 +169,17 @@ fi
 
 # 2. Start only core stack services not already running.
 for svc in "${STACK_SERVICES[@]}"; do
-  if [ -z "$(docker compose ps -q "$svc" 2>/dev/null | head -n1 || true)" ]; then
+  if [ -z "$(compose_accept ps -q "$svc" 2>/dev/null | head -n1 || true)" ]; then
     STARTED_STACK_SERVICES+=("$svc")
   fi
 done
-docker compose up -d --wait "${STACK_SERVICES[@]}" >"$EVIDENCE_DIR/stack-up.log" 2>&1 || {
+compose_accept up -d --wait "${STACK_SERVICES[@]}" >"$EVIDENCE_DIR/stack-up.log" 2>&1 || {
   echo "owasp-lab-acceptance: compose up failed" >&2
   PHASE_FAIL=1
 }
 
 # 3. Operator token must exist inside the volume (never printed).
-if ! docker compose run --rm --no-deps --entrypoint sh rtd -c 'test -s /data/auth.token' >/dev/null 2>&1; then
+if ! compose_accept run --rm --no-deps --entrypoint sh rtd -c 'test -s /data/auth.token' >/dev/null 2>&1; then
   echo "owasp-lab-acceptance: /data/auth.token missing or empty" >&2
   PHASE_FAIL=1
 fi
@@ -215,7 +219,7 @@ run_phase() {
   fi
   args+=("$@")
   set +e
-  docker compose run --rm --no-deps \
+  compose_accept run --rm --no-deps \
     -v "$EVIDENCE_DIR:/evidence" \
     "${PHASE_ENV[@]}" \
     --entrypoint rtaccept rtd "${args[@]}" >"$out" 2>"$EVIDENCE_DIR/${name}.stderr"
@@ -258,8 +262,8 @@ fi
 # 6. Tear down lab and script-started stack services before cleanup evidence.
 ./scripts/owasp-lab.sh down >"$EVIDENCE_DIR/lab-down.log" 2>&1 || true
 if [ "${#STARTED_STACK_SERVICES[@]}" -gt 0 ]; then
-  docker compose stop "${STARTED_STACK_SERVICES[@]}" >"$EVIDENCE_DIR/stack-stop.log" 2>&1 || true
-  docker compose rm -f "${STARTED_STACK_SERVICES[@]}" >"$EVIDENCE_DIR/stack-rm.log" 2>&1 || true
+  compose_accept stop "${STARTED_STACK_SERVICES[@]}" >"$EVIDENCE_DIR/stack-stop.log" 2>&1 || true
+  compose_accept rm -f "${STARTED_STACK_SERVICES[@]}" >"$EVIDENCE_DIR/stack-rm.log" 2>&1 || true
 fi
 LAB_LEFTOVERS="$(docker ps -a --format '{{.Names}}' | grep -E "(^|[-_])(lab|lab-webgoat|lab-wrongsecrets)$" || true)"
 printf '%s\n' "${LAB_LEFTOVERS:-NONE}" >"$EVIDENCE_DIR/cleanup.txt"
