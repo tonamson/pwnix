@@ -53,7 +53,7 @@ export interface NavGroup {
 
 export const NAV_GROUPS: NavGroup[] = [
   {
-    key: 'groupOverview',
+    key: 'overview',
     items: [
       {
         href: '/',
@@ -64,11 +64,6 @@ export const NAV_GROUPS: NavGroup[] = [
         simpleLabelKey: 'simpleDashboard',
         descKey: 'descDashboard',
       },
-    ],
-  },
-  {
-    key: 'groupOperations',
-    items: [
       {
         href: '/engagements',
         labelKey: 'engagements',
@@ -78,6 +73,21 @@ export const NAV_GROUPS: NavGroup[] = [
         descKey: 'descEngagements',
       },
       {
+        href: '/approvals',
+        labelKey: 'approvals',
+        icon: 'approvals',
+        tier: 'core',
+        simpleLabelKey: 'simpleApprovals',
+        descKey: 'descApprovals',
+      },
+      {href: '/stats', labelKey: 'stats', icon: 'stats'},
+      {href: '/system', labelKey: 'system', icon: 'system'},
+    ],
+  },
+  {
+    key: 'campaigns',
+    items: [
+      {
         href: '/campaigns',
         labelKey: 'campaigns',
         icon: 'campaigns',
@@ -85,13 +95,25 @@ export const NAV_GROUPS: NavGroup[] = [
         simpleLabelKey: 'simpleCampaigns',
         descKey: 'descCampaigns',
       },
-      {href: '/impact', labelKey: 'impact', icon: 'impact'},
+      {href: '/campaigns/new', labelKey: 'newCampaign', icon: 'campaigns'},
+      {href: '/playbooks', labelKey: 'playbooks', icon: 'playbooks'},
+      {href: '/autonomous-apt', labelKey: 'autonomousAPT', icon: 'campaigns'},
+      {href: '/implants', labelKey: 'implants', icon: 'sessions'},
+    ],
+  },
+  {
+    key: 'operations',
+    items: [
       {href: '/runs', labelKey: 'runs', icon: 'runs'},
       {href: '/sessions', labelKey: 'sessionsC2', icon: 'sessions'},
       {href: '/cloud', labelKey: 'cloud', icon: 'cloud'},
-      {href: '/playbooks', labelKey: 'playbooks', icon: 'playbooks'},
-      {href: '/topology', labelKey: 'topology', icon: 'topology'},
-      {href: '/vault', labelKey: 'vault', icon: 'vault'},
+      {href: '/crypto', labelKey: 'crypto', icon: 'crypto', matchPrefix: '/crypto'},
+      {href: '/impact', labelKey: 'impact', icon: 'impact'},
+    ],
+  },
+  {
+    key: 'evidence',
+    items: [
       {
         href: '/findings',
         labelKey: 'findings',
@@ -100,23 +122,6 @@ export const NAV_GROUPS: NavGroup[] = [
         simpleLabelKey: 'simpleFindings',
         descKey: 'descFindings',
       },
-      {href: '/research', labelKey: 'research', icon: 'research'},
-      {
-        href: '/approvals',
-        labelKey: 'approvals',
-        icon: 'approvals',
-        tier: 'core',
-        simpleLabelKey: 'simpleApprovals',
-        descKey: 'descApprovals',
-      },
-      {href: '/policy', labelKey: 'policy', icon: 'policy'},
-      {href: '/curator', labelKey: 'curator', icon: 'curator'},
-      {href: '/crypto', labelKey: 'crypto', icon: 'crypto', matchPrefix: '/crypto'},
-    ],
-  },
-  {
-    key: 'groupResources',
-    items: [
       {
         href: '/reports',
         labelKey: 'reports',
@@ -125,31 +130,36 @@ export const NAV_GROUPS: NavGroup[] = [
         simpleLabelKey: 'simpleReports',
         descKey: 'descReports',
       },
-      {href: '/stats', labelKey: 'stats', icon: 'stats'},
-      {href: '/cve-library', labelKey: 'cveLibrary', icon: 'cveLibrary'},
+      {href: '/partner', labelKey: 'partner', icon: 'engagements'},
+      {href: '/attack-coverage', labelKey: 'attackCoverage', icon: 'findings'},
       {href: '/logs', labelKey: 'logs', icon: 'logs'},
-      {href: '/system', labelKey: 'system', icon: 'system'},
     ],
   },
   {
-    key: 'groupSettings',
+    key: 'target',
     items: [
+      {href: '/topology', labelKey: 'topology', icon: 'topology'},
+      {href: '/vault', labelKey: 'vault', icon: 'vault'},
+      {href: '/policy', labelKey: 'policy', icon: 'policy'},
       {href: '/providers', labelKey: 'providers', icon: 'providers'},
+    ],
+  },
+  {
+    key: 'knowledge',
+    items: [
+      {href: '/cve-library', labelKey: 'cveLibrary', icon: 'cveLibrary'},
+      {href: '/curator', labelKey: 'curator', icon: 'curator'},
+      {href: '/research', labelKey: 'research', icon: 'research'},
+    ],
+  },
+  {
+    key: 'settings',
+    items: [
       {
         href: '/settings/general',
         labelKey: 'settings',
         icon: 'settings',
         matchPrefix: '/settings',
-      },
-      {
-        href: '/settings/lab',
-        labelKey: 'lab',
-        icon: 'settings',
-      },
-      {
-        href: '/settings/cloud',
-        labelKey: 'cloud',
-        icon: 'settings',
       },
     ],
   },
@@ -499,12 +509,22 @@ function Directory({
         )}
         {(searching ? searchGroups : coreGroups).map((group) => {
           const headingId = `${id}-${group.key}`;
+          const groupHasActive = group.items.some((item) => item.href === active);
+          const expanded = searching || groupHasActive || simpleView;
           return (
-            <div key={group.key} role="group" aria-labelledby={headingId}>
-              <span id={headingId} className="mb-1 block font-mono text-xs uppercase tracking-wider text-muted">
+            <details
+              key={group.key}
+              open={expanded}
+              className="rounded-md border border-border/60 bg-surface-2/30"
+              data-nav-group={group.key}
+            >
+              <summary
+                id={headingId}
+                className="cursor-pointer select-none px-3 py-2 font-mono text-xs uppercase tracking-wider text-muted"
+              >
                 {t(group.key)}
-              </span>
-              <div className="grid gap-1 sm:grid-cols-2">
+              </summary>
+              <div role="group" aria-labelledby={headingId} className="grid gap-1 p-1 sm:grid-cols-2">
                 {group.items.map((item) => (
                   <DirectoryLink
                     key={item.href}
@@ -516,7 +536,7 @@ function Directory({
                   />
                 ))}
               </div>
-            </div>
+            </details>
           );
         })}
         {simpleView && advanced.length > 0 && (

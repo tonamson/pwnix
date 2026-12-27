@@ -12,7 +12,67 @@
     "notFoundMessage": "Trang bạn tìm không tồn tại hoặc đã bị gỡ.",
     "backHome": "Về trang tổng quan",
     "errorBoundaryTitle": "Có lỗi xảy ra",
-    "errorBoundaryMessage": "Phần này gặp lỗi bất ngờ. Hãy thử lại."
+    "errorBoundaryMessage": "Phần này gặp lỗi bất ngờ. Hãy thử lại.",
+    "status": {
+      "unknown": "Không xác định",
+      "campaign": {
+        "draft": "Bản nháp",
+        "planned": "Đã lên kế hoạch",
+        "iterating": "Đang lặp",
+        "converged": "Đã hội tụ",
+        "reporting": "Đang lập báo cáo",
+        "completed": "Hoàn tất",
+        "paused": "Tạm dừng",
+        "blocked": "Bị chặn",
+        "stopped": "Đã dừng"
+      },
+      "engagement": {
+        "draft": "Bản nháp",
+        "active": "Đang hoạt động",
+        "archived": "Đã lưu trữ"
+      },
+      "run": {
+        "queued": "Trong hàng đợi",
+        "running": "Đang chạy",
+        "pausing": "Đang tạm dừng",
+        "paused": "Đã tạm dừng",
+        "stopping": "Đang dừng",
+        "stopped": "Đã dừng",
+        "completed": "Hoàn tất",
+        "failed": "Thất bại"
+      },
+      "approval": {
+        "pending": "Chờ duyệt",
+        "approved": "Đã duyệt",
+        "denied": "Bị từ chối",
+        "expired": "Hết hạn"
+      },
+      "coverage": {
+        "untested": "Chưa kiểm tra",
+        "in_progress": "Đang kiểm tra",
+        "verified": "Đã xác minh",
+        "not_vulnerable": "Không có lỗ hổng",
+        "blocked": "Bị chặn",
+        "skipped": "Bỏ qua"
+      },
+      "evidence": {
+        "verified": "Đã xác minh",
+        "unverified": "Chưa xác minh",
+        "derived": "Suy dẫn",
+        "untrusted": "Không tin cậy",
+        "captured": "Đã thu thập",
+        "masked": "Đã che",
+        "redacted": "Đã biên tập",
+        "missing": "Thiếu"
+      },
+      "severity": {
+        "info": "Thông tin",
+        "low": "Thấp",
+        "medium": "Trung bình",
+        "high": "Cao",
+        "critical": "Nghiêm trọng"
+      }
+    }
   },
   "Events": {
     "kindRunCreated": "Đã tạo lượt chạy",
@@ -198,7 +258,15 @@
     "impact": "Chiến dịch tác động",
     "system": "Hệ thống",
     "implants": "Implant",
-    "autonomousAPT": "APT tự động"
+    "autonomousAPT": "APT tự động",
+    "overview": "Tổng quan",
+    "operations": "Vận hành",
+    "evidence": "Bằng chứng",
+    "target": "Mục tiêu",
+    "knowledge": "Tri thức",
+    "newCampaign": "Chiến dịch mới",
+    "partner": "Đối tác",
+    "attackCoverage": "Độ phủ tấn công"
   },
   "Shell": {
     "modeSimple": "Đơn giản",
@@ -1595,7 +1663,10 @@
     "tabCrypto": "Tiền mã hóa",
     "tabNotifications": "Thông báo",
     "tabRetention": "Lưu giữ dữ liệu",
-    "tabAnonymity": "Ẩn danh"
+    "tabAnonymity": "Ẩn danh",
+    "sectionConnection": "Kết nối",
+    "sectionCapabilities": "Năng lực",
+    "sectionSecurity": "Bảo mật"
   },
   "CloudLab": {
     "title": "Cài đặt cloud và thông tin đăng nhập",

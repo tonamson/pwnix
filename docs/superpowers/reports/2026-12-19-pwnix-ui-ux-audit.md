@@ -142,3 +142,35 @@ started.
 - Web unit + build: run in Task 1 verification log (see final gate command).
 - Baseline browser: `web-e2e` spec above → 1 passed, 320 shots, 0 skipped.
 - Live contract: 18 endpoints -> all HTTP 200 with bounded JSON shapes.
+
+## 8. Task 2 progress (navigation IA, settings grouping, shared helpers)
+
+- `web/components/Sidebar.tsx`: `NAV_GROUPS` is now exactly 7 groups
+  (`overview`, `campaigns`, `operations`, `evidence`, `target`, `knowledge`,
+  `settings`), max 5 items each, 28 hrefs (no duplicates), Settings only
+  `/settings/general` with `matchPrefix: '/settings'`; directory modal renders
+  collapsible groups (`data-nav-group`) with active-group expansion, active
+  `aria-current`, search across all pages, mobile drawer via existing Modal.
+- `web/app/[locale]/settings/layout.tsx`: grouped settings sub-nav
+  (Connection: general/rate-limits/notifications; Capabilities: tools/cloud/lab/
+  cve-research/platforms/skills/crypto; Security: anonymity/retention) with
+  desktop grouped links and mobile `<select>` navigation; `settings/skills` is
+  the reconciled `agent-skills` route.
+- `web/lib/status.mjs` / `.d.mts`: canonical `statusLabel(domain, value, t)`,
+  `statusValues`, `sortByStatus`, `contrastRatio`; all DTO enum values for
+  campaign/engagement/run/approval/coverage/evidence/severity defined; unknown
+  values return Unknown/neutral/order 999 with `auditWarning` and never render
+  the raw enum. `Common.status` labels added to EN and VI.
+- `web/lib/uxAdvanced.mjs` / `.d.mts`: closed-default progressive disclosure
+  contract (`ADVANCED_DISCLOSURE`, `advancedInitialOpen`,
+  `advancedDisclosureAudit`, `advancedVisibility`, `PAGE_BATCHES`).
+- Navigation/settings labels added to `Nav`/`Settings` in EN/VI.
+- Unit tests: `tests/nav-status.test.mjs` (5 tests), `tests/ux-simplification.test.mjs`
+  (4 tests), plus inventory/ui-mode suites → 22 pass.
+- Browser `tests/browser/ui-shell.spec.mjs` via pinned `web-e2e`: **3 passed
+  (4.9s)** covering 7-group directory + active expansion + aria-current,
+  keyboard Escape focus return, EN/VI settings grouped desktop/mobile select,
+  no horizontal overflow at 390/1440; screenshots untracked under
+  `.superpowers/sdd/2026-12-19-pwnix-ui-ux-overhaul/screens-task2/`.
+- Web unit/build gate after Task 2: see `/tmp/ui_task2_web.log` (final command
+  output recorded in task summary; `npm run build` static export succeeds).

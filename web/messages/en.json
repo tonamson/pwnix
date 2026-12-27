@@ -12,7 +12,67 @@
     "notFoundMessage": "The page you're looking for doesn't exist or was removed.",
     "backHome": "Back to dashboard",
     "errorBoundaryTitle": "Something went wrong",
-    "errorBoundaryMessage": "This section hit an unexpected error. Please try again."
+    "errorBoundaryMessage": "This section hit an unexpected error. Please try again.",
+    "status": {
+      "unknown": "Unknown",
+      "campaign": {
+        "draft": "Draft",
+        "planned": "Planned",
+        "iterating": "Iterating",
+        "converged": "Converged",
+        "reporting": "Reporting",
+        "completed": "Completed",
+        "paused": "Paused",
+        "blocked": "Blocked",
+        "stopped": "Stopped"
+      },
+      "engagement": {
+        "draft": "Draft",
+        "active": "Active",
+        "archived": "Archived"
+      },
+      "run": {
+        "queued": "Queued",
+        "running": "Running",
+        "pausing": "Pausing",
+        "paused": "Paused",
+        "stopping": "Stopping",
+        "stopped": "Stopped",
+        "completed": "Completed",
+        "failed": "Failed"
+      },
+      "approval": {
+        "pending": "Pending",
+        "approved": "Approved",
+        "denied": "Denied",
+        "expired": "Expired"
+      },
+      "coverage": {
+        "untested": "Untested",
+        "in_progress": "In progress",
+        "verified": "Verified",
+        "not_vulnerable": "Not vulnerable",
+        "blocked": "Blocked",
+        "skipped": "Skipped"
+      },
+      "evidence": {
+        "verified": "Verified",
+        "unverified": "Unverified",
+        "derived": "Derived",
+        "untrusted": "Untrusted",
+        "captured": "Captured",
+        "masked": "Masked",
+        "redacted": "Redacted",
+        "missing": "Missing"
+      },
+      "severity": {
+        "info": "Info",
+        "low": "Low",
+        "medium": "Medium",
+        "high": "High",
+        "critical": "Critical"
+      }
+    }
   },
   "Events": {
     "kindRunCreated": "Run created",
@@ -198,7 +258,15 @@
     "impact": "Impact campaigns",
     "system": "System",
     "implants": "Implants",
-    "autonomousAPT": "Autonomous APT"
+    "autonomousAPT": "Autonomous APT",
+    "overview": "Overview",
+    "operations": "Operations",
+    "evidence": "Evidence",
+    "target": "Target",
+    "knowledge": "Knowledge",
+    "newCampaign": "New campaign",
+    "partner": "Partner",
+    "attackCoverage": "Attack coverage"
   },
   "Shell": {
     "modeSimple": "Simple",
@@ -1595,7 +1663,10 @@
     "tabCrypto": "Crypto",
     "tabNotifications": "Notifications",
     "tabRetention": "Retention",
-    "tabAnonymity": "Anonymity"
+    "tabAnonymity": "Anonymity",
+    "sectionConnection": "Connection",
+    "sectionCapabilities": "Capabilities",
+    "sectionSecurity": "Security"
   },
   "CloudLab": {
     "title": "Cloud settings and credentials",
