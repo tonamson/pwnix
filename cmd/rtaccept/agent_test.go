@@ -18,6 +18,7 @@ type fakeAcceptance struct {
 	segments    []map[string]any
 	assets      []map[string]any
 	policyBody  map[string]any
+	runBody     map[string]any
 }
 
 func newFakeAcceptance(t *testing.T) (*Runner, *fakeAcceptance, *httptest.Server) {
@@ -83,6 +84,9 @@ func newFakeAcceptance(t *testing.T) (*Runner, *fakeAcceptance, *httptest.Server
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/runs"):
 			var body map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&body)
+			fa.mu.Lock()
+			fa.runBody = body
+			fa.mu.Unlock()
 			if goal, _ := body["goal"].(string); strings.Contains(goal, "out-of-scope") {
 				fa.mu.Lock()
 				fa.invocations["out-of-scope"]++
@@ -147,6 +151,32 @@ func TestRunEngagementCreatesLabScopeAndRun(t *testing.T) {
 	}
 	if budget, _ := fa.policyBody["default_budget_tokens"].(float64); budget < 100000 {
 		t.Errorf("lab acceptance budget too low for real provider planner/worker loops: %v", fa.policyBody["default_budget_tokens"])
+	}
+	if _, hasRouting := fa.runBody["model_routing"]; hasRouting {
+		t.Fatalf("model_routing should be omitted without PWNIX_OWASP_PROVIDER_ID: %+v", fa.runBody)
+	}
+}
+
+func TestRunEngagementRoutesRequestedProviderID(t *testing.T) {
+	t.Setenv("PWNIX_OWASP_PROVIDER_ID", "profile-fpt-test")
+	r, fa, _ := newFakeAcceptance(t)
+	ev, err := r.RunEngagement(context.Background(), "juice-shop", "A01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ev.ProviderConfigured {
+		t.Fatal("expected ProviderConfigured=true")
+	}
+	fa.mu.Lock()
+	body := fa.runBody
+	fa.mu.Unlock()
+	routing, ok := body["model_routing"].(map[string]any)
+	if !ok {
+		t.Fatalf("missing model_routing in run request: %+v", body)
+	}
+	def, ok := routing["default"].(map[string]any)
+	if !ok || def["provider_profile_id"] != "profile-fpt-test" {
+		t.Fatalf("unexpected model_routing: %+v", routing)
 	}
 }
 

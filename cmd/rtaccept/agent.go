@@ -207,7 +207,8 @@ func (r *Runner) RunEngagement(ctx context.Context, app, category string) (Engag
 	}
 	// Optional provider configuration only when operator supplied a 0600 file;
 	// secrets are read from the file and never logged.
-	if strings.TrimSpace(os.Getenv("PWNIX_OWASP_PROVIDER_ID")) == "" {
+	providerID := strings.TrimSpace(os.Getenv("PWNIX_OWASP_PROVIDER_ID"))
+	if providerID == "" {
 		providerFile := strings.TrimSpace(os.Getenv("PWNIX_OWASP_PROVIDER_FILE"))
 		if providerFile != "" {
 			if err := r.configureProviderFromFile(ctx, providerFile); err != nil {
@@ -226,8 +227,17 @@ func (r *Runner) RunEngagement(ctx context.Context, app, category string) (Engag
 	if ev.Category != "" {
 		goal += " category " + ev.Category
 	}
+	runBody := map[string]any{"goal": goal}
+	if providerID != "" {
+		// Route every agent role to the explicitly requested provider profile;
+		// otherwise the engine falls back to the first active profile in DB
+		// order, which may be an unrelated/stale provider.
+		runBody["model_routing"] = map[string]any{
+			"default": map[string]any{"provider_profile_id": providerID},
+		}
+	}
 	var runResp map[string]any
-	if err := r.Client.Do(ctx, http.MethodPost, "/api/v1/engagements/"+url.PathEscape(engID)+"/runs", map[string]any{"goal": goal}, &runResp); err != nil {
+	if err := r.Client.Do(ctx, http.MethodPost, "/api/v1/engagements/"+url.PathEscape(engID)+"/runs", runBody, &runResp); err != nil {
 		return ev, fmt.Errorf("rtaccept: start lab run failed: %s", r.Client.sanitizeError(err.Error()))
 	}
 	rawRun, _ := json.Marshal(runResp)
