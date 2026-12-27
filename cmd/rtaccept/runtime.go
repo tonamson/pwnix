@@ -126,6 +126,9 @@ func (r *Runner) pollTimeout() time.Duration {
 	if r != nil && r.PollTimeout > 0 {
 		return r.PollTimeout
 	}
+	if r != nil && r.Timeout > 0 {
+		return r.Timeout
+	}
 	return 30 * time.Second
 }
 

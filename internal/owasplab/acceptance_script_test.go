@@ -21,6 +21,7 @@ func TestAcceptanceScriptNoGlobalDown(t *testing.T) {
 	for _, want := range []string{
 		"--quick", "--full", "--app", "--category", "--require-live",
 		"--include-target-evidence", "--screenshots", "--json",
+		"-timeout", "PWNIX_OWASP_PHASE_TIMEOUT",
 		"trap cleanup EXIT", "owasp-lab.sh down", "COMPOSE_PROJECT_NAME", "owasp-lab-verify.sh",
 	} {
 		if !strings.Contains(s, want) {
