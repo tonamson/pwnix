@@ -286,10 +286,10 @@ test('Reports UI uses report list, language toggle, findings actions and exports
   assert.ok(!/<h4[\s>]/.test(reports));
 });
 
-test('Stats UI groups usage, paginates totals and renders overview/roles', () => {
+test('Stats UI groups usage, paginates totals and renders one consolidated breakdown', () => {
   assert.ok(stats.includes("useTranslations('Stats')"));
   assert.ok(stats.includes('getStatsUsageBreakdown('));
-  assert.ok(stats.includes('getStatsOverview('));
+  assert.ok(!stats.includes('getStatsOverview('), 'duplicate overview fetch removed');
   assert.ok(stats.includes('group_by: groupBy'));
   assert.ok(stats.includes("value: 'agent_role'"));
   assert.ok(stats.includes("value: 'provider'"));
@@ -302,15 +302,14 @@ test('Stats UI groups usage, paginates totals and renders overview/roles', () =>
   assert.ok(stats.includes('reasoning_tokens'));
   assert.ok(stats.includes('estimated_requests'));
   assert.ok(stats.includes('avg_latency_ms'));
-  assert.ok(stats.includes('overview.kb.ready'));
-  assert.ok(stats.includes('overview.kb.pending'));
-  assert.ok(stats.includes('overview.kb.needs_review'));
-  assert.ok(stats.includes('overview.kb.stale'));
-  assert.ok(stats.includes('overview.kb.has_poc'));
-  assert.ok(stats.includes('overview.kb.has_writeup'));
-  assert.ok(stats.includes('overview.runs.total'));
-  assert.ok(stats.includes('overview.usage.by_role'));
-  assert.ok(stats.includes("t('roleBreakdownTitle')"));
+  assert.ok(!stats.includes('overview.kb.ready'), 'duplicate KB overview cards removed');
+  assert.ok(!stats.includes('overview.runs.total'), 'duplicate run overview cards removed');
+  assert.ok(!stats.includes('overview.usage.by_role'), 'duplicate role table removed');
+  assert.ok(!stats.includes("t('roleBreakdownTitle')"), 'duplicate role breakdown card removed');
+  assert.ok(stats.includes('data-testid="stats-totals-row"'), 'breakdown totals row present');
+  assert.ok(stats.includes('data-testid="stats-estimated-badge"'), 'estimated values flagged');
+  assert.ok(stats.includes('data-testid="stats-chart-unit"'), 'chart unit labeled');
+  assert.ok(stats.includes("t('chartUnit')") && stats.includes("t('totalsRowLabel')"));
   assert.ok(stats.includes("t('paginationPrev')"));
   assert.ok(stats.includes("t('paginationNext')"));
   assert.ok(stats.includes('limit: PAGE_LIMIT + 1'));

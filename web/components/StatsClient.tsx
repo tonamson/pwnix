@@ -24,13 +24,13 @@ import {
   TableRow,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
-import {getStatsOverview, getStatsUsageBreakdown} from '@/lib/api';
+import {getStatsUsageBreakdown} from '@/lib/api';
 import type {UsageStatsQuery} from '@/lib/api';
 import {formatDateTimeLocal, formatNumber, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage, truncateText} from '@/lib/run';
 import {paginateRows} from '@/lib/stats.mjs';
 import {useToken} from '@/lib/token';
-import type {StatsOverview, UsageBucket, UsageMetrics} from '@/lib/types';
+import type {UsageBucket, UsageMetrics} from '@/lib/types';
 
 type UsageGroupBy = 'model' | 'provider' | 'agent_role' | 'run' | 'day';
 
@@ -264,11 +264,6 @@ export default function StatsClient() {
   const [error, setError] = useState('');
   const [retryTick, setRetryTick] = useState(0);
 
-  const [overview, setOverview] = useState<StatsOverview | null>(null);
-  const [overviewLoading, setOverviewLoading] = useState(false);
-  const [overviewLoaded, setOverviewLoaded] = useState(false);
-  const [overviewError, setOverviewError] = useState('');
-  const [overviewTick, setOverviewTick] = useState(0);
 
   useEffect(() => {
     if (!ready) return;
@@ -312,37 +307,6 @@ export default function StatsClient() {
     void load();
     return () => controller.abort();
   }, [ready, token, applied, groupBy, offset, retryTick]);
-
-  useEffect(() => {
-    if (!ready) return;
-    if (!token) {
-      setOverview(null);
-      setOverviewLoading(false);
-      setOverviewLoaded(false);
-      setOverviewError('');
-      return;
-    }
-    const controller = new AbortController();
-    const {signal} = controller;
-    async function loadOverview() {
-      setOverviewLoading(true);
-      setOverviewError('');
-      try {
-        const data = await getStatsOverview({signal});
-        if (signal.aborted) return;
-        setOverview(data);
-        setOverviewLoaded(true);
-      } catch (err) {
-        if (signal.aborted) return;
-        setOverviewError(errorMessage(err));
-        setOverviewLoaded(true);
-      } finally {
-        if (!signal.aborted) setOverviewLoading(false);
-      }
-    }
-    void loadOverview();
-    return () => controller.abort();
-  }, [ready, token, retryTick, overviewTick]);
 
   const roleText = (role: string) => {
     const key = ROLE_KEYS[role];
@@ -434,11 +398,8 @@ export default function StatsClient() {
         <Button
           variant="secondary"
           size="sm"
-          loading={loading || overviewLoading}
-          onClick={() => {
-            setRetryTick((value) => value + 1);
-            setOverviewTick((value) => value + 1);
-          }}
+          loading={loading}
+          onClick={() => setRetryTick((value) => value + 1)}
         >
           {t('refresh')}
         </Button>
@@ -652,6 +613,12 @@ export default function StatsClient() {
         <StatsSkeleton label={t('loading')} />
       ) : (
         <>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-muted" data-testid="stats-estimated-flag">
+            <Badge tone="warning" data-testid="stats-estimated-badge">
+              {t('estimatedFlag')}
+            </Badge>
+            <span>{t('estimatedHint')}</span>
+          </div>
           <section
             aria-label={t('summaryLabel')}
             className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5"
@@ -712,6 +679,9 @@ export default function StatsClient() {
             <CardHeader>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <CardTitle>{t('chartTitle')}</CardTitle>
+                <Badge tone="neutral" data-testid="stats-chart-unit">
+                  {t('chartUnit')}
+                </Badge>
                 <Badge tone="neutral">
                   {t('groupByLabel')}:{' '}
                   {GROUP_BY_OPTIONS.find((option) => option.value === groupBy)
@@ -809,6 +779,38 @@ export default function StatsClient() {
                         </TableRow>
                       );
                     })}
+                    <TableRow data-testid="stats-totals-row">
+                      <TableCell className="font-semibold text-text">
+                        {t('totalsRowLabel')}
+                      </TableCell>
+                      <TableCell className="text-right font-semibold tabular-nums">
+                        {formatNumber(effectiveTotals.requests, locale)}
+                      </TableCell>
+                      <TableCell className="text-right font-semibold tabular-nums">
+                        {formatNumber(effectiveTotals.estimated_requests, locale)}
+                      </TableCell>
+                      <TableCell className="text-right font-semibold tabular-nums">
+                        {formatNumber(effectiveTotals.input_tokens, locale)}
+                      </TableCell>
+                      <TableCell className="text-right font-semibold tabular-nums">
+                        {formatNumber(effectiveTotals.output_tokens, locale)}
+                      </TableCell>
+                      <TableCell className="text-right font-semibold tabular-nums">
+                        {formatNumber(effectiveTotals.cache_read_tokens, locale)}
+                      </TableCell>
+                      <TableCell className="text-right font-semibold tabular-nums">
+                        {formatNumber(effectiveTotals.cache_write_tokens, locale)}
+                      </TableCell>
+                      <TableCell className="text-right font-semibold tabular-nums">
+                        {formatNumber(effectiveTotals.reasoning_tokens, locale)}
+                      </TableCell>
+                      <TableCell className="text-right font-semibold tabular-nums">
+                        {formatNumber(effectiveTotals.total_tokens, locale)}
+                      </TableCell>
+                      <TableCell className="text-right font-semibold tabular-nums">
+                        {formatNumber(effectiveTotals.avg_latency_ms, locale)}
+                      </TableCell>
+                    </TableRow>
                   </TableBody>
                 </Table>
               )}
@@ -847,174 +849,6 @@ export default function StatsClient() {
         </>
       )}
 
-      <Card>
-        <CardHeader>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="space-y-1">
-              <CardTitle>{t('overviewTitle')}</CardTitle>
-              <p className="text-xs text-muted">{t('overviewHint')}</p>
-            </div>
-            {overview ? (
-              <Badge tone="neutral">
-                {t('overviewGeneratedAt')}:{' '}
-                {formatDateTimeLocal(overview.generated_at, locale)}
-              </Badge>
-            ) : null}
-          </div>
-        </CardHeader>
-        <CardContent className="space-y-4">
-          {overviewError ? (
-            <ErrorState
-              title={t('overviewLoadError')}
-              message={overviewError}
-              onRetry={() => setOverviewTick((value) => value + 1)}
-              retryLabel={t('retry')}
-            />
-          ) : !overviewLoaded || (overviewLoading && !overview) ? (
-            <StatsSkeleton label={t('overviewLoading')} />
-          ) : !overview ? (
-            <EmptyState title={t('overviewLoadError')} className="py-6" />
-          ) : (
-            <>
-              <section aria-label={t('overviewRunsTotal')} className="space-y-2">
-                <h3 className="text-sm font-semibold text-text">
-                  {t('overviewRunsByStatus')}
-                </h3>
-                <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                  <StatCard
-                    label={t('overviewRunsTotal')}
-                    value={formatNumber(overview.runs.total, locale)}
-                    tone="info"
-                  />
-                </div>
-                {Object.keys(overview.runs.by_status ?? {}).length > 0 ? (
-                  <div className="flex flex-wrap items-center gap-2">
-                    {Object.entries(overview.runs.by_status).map(([status, count]) => (
-                      <Badge key={status} tone={statusTone(status)}>
-                        {humanizeEnum(status)}: {formatNumber(count, locale)}
-                      </Badge>
-                    ))}
-                  </div>
-                ) : null}
-              </section>
-
-              <section aria-label={t('overviewKBTotal')} className="space-y-2">
-                <h3 className="text-sm font-semibold text-text">{t('overviewKBTotal')}</h3>
-                <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                  <StatCard
-                    label={t('overviewKBTotal')}
-                    value={formatNumber(overview.kb.total, locale)}
-                  />
-                  <StatCard
-                    label={t('overviewKBReady')}
-                    value={formatNumber(overview.kb.ready, locale)}
-                    tone="success"
-                  />
-                  <StatCard
-                    label={t('overviewKBPending')}
-                    value={formatNumber(overview.kb.pending, locale)}
-                    tone="warning"
-                  />
-                  <StatCard
-                    label={t('overviewKBNeedsReview')}
-                    value={formatNumber(overview.kb.needs_review, locale)}
-                    tone="warning"
-                  />
-                  <StatCard
-                    label={t('overviewKBStale')}
-                    value={formatNumber(overview.kb.stale, locale)}
-                    tone="danger"
-                  />
-                  <StatCard
-                    label={t('overviewKBKEV')}
-                    value={formatNumber(overview.kb.kev, locale)}
-                    tone="danger"
-                  />
-                  <StatCard
-                    label={t('overviewKBHasPoc')}
-                    value={formatNumber(overview.kb.has_poc, locale)}
-                    tone="info"
-                  />
-                  <StatCard
-                    label={t('overviewKBHasWriteup')}
-                    value={formatNumber(overview.kb.has_writeup, locale)}
-                    tone="info"
-                  />
-                  <StatCard
-                    label={t('overviewKBProducts')}
-                    value={formatNumber(overview.kb.products, locale)}
-                  />
-                  <StatCard
-                    label={t('overviewKBSources')}
-                    value={formatNumber(overview.kb.sources, locale)}
-                  />
-                  <StatCard
-                    label={t('overviewKBWriteups')}
-                    value={formatNumber(overview.kb.writeups, locale)}
-                  />
-                  <StatCard
-                    label={t('overviewKBPocs')}
-                    value={formatNumber(overview.kb.pocs, locale)}
-                  />
-                </div>
-              </section>
-            </>
-          )}
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>{t('roleBreakdownTitle')}</CardTitle>
-          <p className="text-xs text-muted">{t('roleBreakdownHint')}</p>
-        </CardHeader>
-        <CardContent>
-          {overviewError ? (
-            <ErrorState
-              title={t('overviewLoadError')}
-              message={overviewError}
-              onRetry={() => setOverviewTick((value) => value + 1)}
-              retryLabel={t('retry')}
-            />
-          ) : !overviewLoaded || (overviewLoading && !overview) ? (
-            <StatsSkeleton label={t('overviewLoading')} />
-          ) : !overview || !Array.isArray(overview.usage?.by_role) || overview.usage.by_role.length === 0 ? (
-            <EmptyState title={t('roleBreakdownEmpty')} className="py-6" />
-          ) : (
-            <Table>
-              <TableCaption>{t('roleBreakdownHint')}</TableCaption>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{t('colAgentRole')}</TableHead>
-                  <TableHead className="text-right">{t('colRequests')}</TableHead>
-                  <TableHead className="text-right">{t('colInputTokens')}</TableHead>
-                  <TableHead className="text-right">{t('colOutputTokens')}</TableHead>
-                  <TableHead className="text-right">{t('colTotalTokens')}</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {overview.usage.by_role.map((bucket) => (
-                  <TableRow key={bucket.agent_role || 'unknown'}>
-                    <TableCell>{roleText(bucket.agent_role || '')}</TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatNumber(bucket.requests, locale)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatNumber(bucket.input_tokens, locale)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatNumber(bucket.output_tokens, locale)}
-                    </TableCell>
-                    <TableCell className="text-right tabular-nums">
-                      {formatNumber(bucket.total_tokens, locale)}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        </CardContent>
-      </Card>
     </div>
   );
 }

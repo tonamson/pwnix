@@ -124,7 +124,7 @@ test('Playwright providers probe spec covers EN/VI probe report and warnings', (
   assert.ok(spec.includes('/en/providers'));
   assert.ok(spec.includes('/vi/providers'));
   assert.ok(spec.includes('provider-probe-result'));
-  assert.ok(spec.includes('Provider returned no tool call.'));
-  assert.ok(spec.includes('Nhà cung cấp không trả về lời gọi tool.'));
+  assert.ok(spec.includes('The model did not call a tool.'));
+  assert.ok(spec.includes('Model không gọi công cụ.'));
   assert.ok(spec.includes('PWNIX_WEB_BROWSER_SMOKE'));
 });

@@ -706,11 +706,11 @@ export default function LogsClient() {
                   <div className="space-y-1">
                     <div aria-live="polite" className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-semibold text-text">{t('verifyTitle')}</span>
-                      <Badge tone={verifyTone}>{verifyLabel}</Badge>
+                      <Badge tone={verifyTone} data-testid="logs-verify-status">{verifyLabel}</Badge>
                     </div>
                     <p className="text-xs text-muted">{verifyHint}</p>
                     {verify && verifyOk === false && verify.error ? (
-                      <p className="text-xs text-danger">
+                      <p role="alert" data-testid="logs-verify-failed" className="text-xs text-danger">
                         {t('verifyErrorLabel')}: {verify.error}
                       </p>
                     ) : null}

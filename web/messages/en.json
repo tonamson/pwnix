@@ -390,7 +390,11 @@
     "probeWarningStrictJsonFailed": "Strict JSON response failed validation.",
     "probeWarningReasoningUsesAllOutputBudget": "Reasoning used up all allowed output tokens.",
     "probeYes": "Yes",
-    "probeNo": "No"
+    "probeNo": "No",
+    "listTitle": "Provider profiles",
+    "roleRoutingNote": "Role and model routing is edited in campaign policy where the API supports it. Provider profiles here store endpoints, masked keys and model names only.",
+    "actions": "Actions",
+    "status": "Status"
   },
   "Engagements": {
     "title": "Engagements",
@@ -2304,7 +2308,11 @@
     "roleBreakdownTotal": "All roles",
     "avgLatencyMs": "{value} ms",
     "tableGroupLabel": "Group",
-    "roleAssistant": "Assistant"
+    "roleAssistant": "Assistant",
+    "chartUnit": "Total tokens",
+    "estimatedFlag": "Estimated",
+    "estimatedHint": "Estimated values are marked and may differ from provider billing.",
+    "totalsRowLabel": "Totals"
   },
   "CveLibrary": {
     "title": "CVE Library",
@@ -2790,7 +2798,8 @@
     "runAttemptNumber": "Attempt {n}",
     "runAttemptValid": "Valid",
     "runAttemptInvalid": "Invalid",
-    "runCursor": "Progress markers"
+    "runCursor": "Progress markers",
+    "readOnlySummary": "Read-only summary"
   },
   "Topology": {
     "title": "Topology & assets",

@@ -414,7 +414,7 @@ function KbEntryDetail({
   const statusBadgeTone = statusTone(entry.status);
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6" data-testid="cve-detail">
       <Card>
         <CardHeader>
           <p className={harness.marker}>{t('detailMarker')}</p>

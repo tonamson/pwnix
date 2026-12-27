@@ -390,7 +390,11 @@
     "probeWarningStrictJsonFailed": "JSON trả về không đúng chuẩn yêu cầu.",
     "probeWarningReasoningUsesAllOutputBudget": "Phần suy luận đã dùng hết số token đầu ra cho phép.",
     "probeYes": "Có",
-    "probeNo": "Không"
+    "probeNo": "Không",
+    "listTitle": "Hồ sơ nhà cung cấp",
+    "roleRoutingNote": "Định tuyến vai trò và model được chỉnh trong chính sách chiến dịch khi API hỗ trợ. Hồ sơ nhà cung cấp ở đây chỉ lưu endpoint, khóa đã che và tên model.",
+    "actions": "Hành động",
+    "status": "Trạng thái"
   },
   "Engagements": {
     "title": "Chiến dịch",
@@ -2304,7 +2308,11 @@
     "roleBreakdownTotal": "Tất cả vai trò",
     "avgLatencyMs": "{value} ms",
     "tableGroupLabel": "Nhóm",
-    "roleAssistant": "Trợ lý"
+    "roleAssistant": "Trợ lý",
+    "chartUnit": "Tổng token",
+    "estimatedFlag": "Ước tính",
+    "estimatedHint": "Giá trị ước tính được đánh dấu và có thể khác hóa đơn nhà cung cấp.",
+    "totalsRowLabel": "Tổng cộng"
   },
   "CveLibrary": {
     "title": "Thư viện CVE",
@@ -2790,7 +2798,8 @@
     "runAttemptNumber": "Lần {n}",
     "runAttemptValid": "Hợp lệ",
     "runAttemptInvalid": "Không hợp lệ",
-    "runCursor": "Vị trí đã xử lý"
+    "runCursor": "Vị trí đã xử lý",
+    "readOnlySummary": "Tóm tắt chỉ đọc"
   },
   "Topology": {
     "title": "Sơ đồ mạng & tài sản",

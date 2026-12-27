@@ -34,10 +34,17 @@ import {
   Modal,
   Select,
   Skeleton,
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
   Textarea,
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import SecretField from '@/components/ui/SecretField';
 
 const PROTOCOLS: ProviderProtocol[] = [
   'anthropic_messages',
@@ -905,93 +912,164 @@ export default function ProvidersClient() {
           }
         />
       ) : (
-        <section aria-label={t('listLabel')} className="grid gap-4 lg:grid-cols-2">
-          {providers.map((provider) => {
-            const testing = testingId === provider.id;
-            const probing = probingId === provider.id;
-            const result = testResults[provider.id];
-            const probeResult = probeResults[provider.id];
-            const extraHeaders = Array.isArray(provider.extra_header_names)
-              ? provider.extra_header_names
-              : [];
-            const models = Array.isArray(provider.models) ? provider.models : [];
-            return (
-              <Card key={provider.id} className="flex flex-col">
-                <CardHeader>
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <CardTitle className="break-words">{provider.name}</CardTitle>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Badge tone="info">{protocolText(provider.protocol)}</Badge>
-                      <Badge tone={statusTone(provider.status)}>
-                        {statusText(provider.status)}
-                      </Badge>
-                    </div>
-                  </div>
-                  <div className="break-all font-mono text-xs text-muted">{provider.id}</div>
-                </CardHeader>
-                <CardContent className="flex flex-1 flex-col gap-4">
-                  <dl className="grid grid-cols-1 gap-x-4 gap-y-2 sm:grid-cols-2">
-                    <div className="min-w-0 sm:col-span-2">
-                      <dt className="text-xs font-medium text-muted">{t('baseURL')}</dt>
-                      <dd className="break-all font-mono text-xs text-text">{provider.base_url}</dd>
-                    </div>
-                    <div className="min-w-0">
-                      <dt className="text-xs font-medium text-muted">{t('defaultModel')}</dt>
-                      <dd className="break-words text-sm text-text">
-                        {provider.default_model || '—'}
-                      </dd>
-                    </div>
-                    <div className="min-w-0">
-                      <dt className="text-xs font-medium text-muted">{t('apiKey')}</dt>
-                      <dd className="break-words font-mono text-xs text-text">
-                        {provider.api_key_set ? provider.api_key_masked : t('keyNotSet')}
-                      </dd>
-                    </div>
-                    <div className="min-w-0">
-                      <dt className="text-xs font-medium text-muted">{t('authStyle')}</dt>
-                      <dd className="break-words text-sm text-text">
+        <Card data-testid="providers-table">
+          <CardHeader>
+            <CardTitle as="h3">{t('listTitle')}</CardTitle>
+            <p className="text-xs text-muted">{t('roleRoutingNote')}</p>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('name')}</TableHead>
+                  <TableHead>{t('protocol')}</TableHead>
+                  <TableHead>{t('baseURL')}</TableHead>
+                  <TableHead>{t('defaultModel')}</TableHead>
+                  <TableHead>{t('apiKey')}</TableHead>
+                  <TableHead>{t('authStyle')}</TableHead>
+                  <TableHead>{t('status')}</TableHead>
+                  <TableHead>{t('updatedAt')}</TableHead>
+                  <TableHead>
+                    <span className="sr-only">{t('actions')}</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {providers.map((provider) => {
+                  const testing = testingId === provider.id;
+                  const probing = probingId === provider.id;
+                  const extraHeaders = Array.isArray(provider.extra_header_names)
+                    ? provider.extra_header_names
+                    : [];
+                  const models = Array.isArray(provider.models) ? provider.models : [];
+                  return (
+                    <TableRow key={provider.id} data-testid={`provider-row-${provider.id}`}>
+                      <TableCell>
+                        <div className="break-words font-medium text-text">{provider.name}</div>
+                        <div className="break-all font-mono text-xs text-muted">{provider.id}</div>
+                      </TableCell>
+                      <TableCell>
+                        <Badge tone="info">{protocolText(provider.protocol)}</Badge>
+                      </TableCell>
+                      <TableCell className="max-w-[16rem] break-all font-mono text-xs text-text">
+                        {provider.base_url}
+                        {extraHeaders.length > 0 ? (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {extraHeaders.map((name) => (
+                              <Badge key={name} tone="neutral" className="font-mono">
+                                {name}
+                              </Badge>
+                            ))}
+                          </div>
+                        ) : null}
+                      </TableCell>
+                      <TableCell className="text-xs text-text">
+                        <div className="break-words">{provider.default_model || '—'}</div>
+                        {models.length > 0 ? (
+                          <div className="mt-1 flex flex-wrap gap-1">
+                            {models.map((model) => (
+                              <Badge key={model} tone="neutral" className="font-mono">
+                                {model}
+                              </Badge>
+                            ))}
+                          </div>
+                        ) : null}
+                      </TableCell>
+                      <TableCell className="text-xs">
+                        {provider.api_key_set ? (
+                          <SecretField
+                            state="set"
+                            masked={provider.api_key_masked || '****'}
+                            testId={`provider-key-${provider.id}`}
+                            hideLabel
+                          />
+                        ) : (
+                          <span className="text-muted">{t('keyNotSet')}</span>
+                        )}
+                      </TableCell>
+                      <TableCell className="text-xs text-text">
                         {provider.auth_style ? authStyleText(provider.auth_style) : '—'}
                         {provider.auth_style === 'custom' && provider.auth_header_name
                           ? ` (${provider.auth_header_name})`
                           : ''}
-                      </dd>
-                    </div>
-                    <div className="min-w-0">
-                      <dt className="text-xs font-medium text-muted">{t('updatedAt')}</dt>
-                      <dd className="text-sm text-text">
+                      </TableCell>
+                      <TableCell>
+                        <Badge tone={statusTone(provider.status)}>
+                          {statusText(provider.status)}
+                        </Badge>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-xs text-text">
                         {formatDateTimeLocal(provider.updated_at, locale)}
-                      </dd>
-                    </div>
-                    <div className="min-w-0 sm:col-span-2">
-                      <dt className="text-xs font-medium text-muted">{t('models')}</dt>
-                      <dd className="mt-1 flex flex-wrap gap-1.5">
-                        {models.length === 0 ? (
-                          <span className="text-sm text-muted">{t('none')}</span>
-                        ) : (
-                          models.map((model) => (
-                            <Badge key={model} tone="neutral" className="font-mono">
-                              {model}
-                            </Badge>
-                          ))
-                        )}
-                      </dd>
-                    </div>
-                    <div className="min-w-0 sm:col-span-2">
-                      <dt className="text-xs font-medium text-muted">{t('extraHeaders')}</dt>
-                      <dd className="mt-1 flex flex-wrap gap-1.5">
-                        {extraHeaders.length === 0 ? (
-                          <span className="text-sm text-muted">{t('none')}</span>
-                        ) : (
-                          extraHeaders.map((name) => (
-                            <Badge key={name} tone="neutral" className="font-mono">
-                              {name}
-                            </Badge>
-                          ))
-                        )}
-                      </dd>
-                    </div>
-                  </dl>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-wrap items-center justify-end gap-1.5">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              void handleProbe(provider);
+                            }}
+                            loading={probing}
+                            disabled={
+                              testing ||
+                              (probingId !== null && !probing) ||
+                              (testingId !== null && !testing)
+                            }
+                          >
+                            {probing ? t('probing') : t('probe')}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              void handleTest(provider);
+                            }}
+                            loading={testing}
+                            disabled={
+                              (testingId !== null && !testing) ||
+                              probingId !== null
+                            }
+                          >
+                            {testing ? t('testing') : t('test')}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              setEditError('');
+                              setEditTarget(provider);
+                            }}
+                            disabled={testing || probing}
+                          >
+                            {t('edit')}
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-danger hover:bg-danger/10"
+                            onClick={() => setDeleteTarget(provider)}
+                            disabled={testing || probing}
+                          >
+                            {t('delete')}
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
 
+            {providers.map((provider) => {
+              const result = testResults[provider.id];
+              const probeResult = probeResults[provider.id];
+              if (!result && !probeResult) return null;
+              return (
+                <div
+                  key={`results-${provider.id}`}
+                  data-testid={`provider-results-${provider.id}`}
+                  className="space-y-2"
+                >
                   {result ? (
                     <div
                       role={result.ok ? 'status' : 'alert'}
@@ -1002,7 +1080,7 @@ export default function ProvidersClient() {
                       }
                     >
                       <div className="font-semibold">
-                        {result.ok ? t('testOk') : t('testError')}
+                        {provider.name}: {result.ok ? t('testOk') : t('testError')}
                       </div>
                       <div className="mt-0.5 break-words">
                         {result.ok
@@ -1013,7 +1091,6 @@ export default function ProvidersClient() {
                       </div>
                     </div>
                   ) : null}
-
                   {probeResult ? (
                     <div
                       role={probeResult.ok ? 'status' : 'alert'}
@@ -1026,7 +1103,9 @@ export default function ProvidersClient() {
                     >
                       {probeResult.ok && probeResult.report ? (
                         <>
-                          <div className="font-semibold">{t('probeReportTitle')}</div>
+                          <div className="font-semibold">
+                            {provider.name}: {t('probeReportTitle')}
+                          </div>
                           <dl className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 sm:grid-cols-3">
                             <div>
                               <dt className="font-medium text-muted">{t('probeStreamingOk')}</dt>
@@ -1091,63 +1170,11 @@ export default function ProvidersClient() {
                       )}
                     </div>
                   ) : null}
-
-                  <div className="mt-auto flex flex-wrap items-center justify-end gap-1.5 border-t border-border pt-3">
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => {
-                        void handleProbe(provider);
-                      }}
-                      loading={probing}
-                      disabled={
-                        testing ||
-                        (probingId !== null && !probing) ||
-                        (testingId !== null && !testing)
-                      }
-                    >
-                      {probing ? t('probing') : t('probe')}
-                    </Button>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => {
-                        void handleTest(provider);
-                      }}
-                      loading={testing}
-                      disabled={
-                        (testingId !== null && !testing) ||
-                        probingId !== null
-                      }
-                    >
-                      {testing ? t('testing') : t('test')}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        setEditError('');
-                        setEditTarget(provider);
-                      }}
-                      disabled={testing || probing}
-                    >
-                      {t('edit')}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      className="text-danger hover:bg-danger/10"
-                      onClick={() => setDeleteTarget(provider)}
-                      disabled={testing || probing}
-                    >
-                      {t('delete')}
-                    </Button>
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          })}
-        </section>
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
       )}
 
       <ProviderFormModal

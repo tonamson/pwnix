@@ -567,16 +567,19 @@ export default function CuratorClient() {
             </CardContent>
           </Card>
 
-          {mode === 'advanced' ? (
-          <Card>
+          <Card data-testid="curator-settings-readonly">
             <CardHeader>
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="space-y-1">
-                  <CardTitle>{t('settingsTitle')}</CardTitle>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <CardTitle>{t('settingsTitle')}</CardTitle>
+                    <Badge tone="neutral">{t('readOnlySummary')}</Badge>
+                  </div>
                   <p className="text-xs text-muted">{t('settingsHint')}</p>
                 </div>
                 <Link
                   href="/settings/cve-research"
+                  data-testid="curator-settings-link"
                   className="inline-flex h-8 items-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text transition-colors hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {t('editSettings')}
@@ -666,7 +669,6 @@ export default function CuratorClient() {
               </div>
             </CardContent>
           </Card>
-          ) : null}
 
           <div className="grid gap-6 lg:grid-cols-3">
             <Card className="lg:col-span-2">
