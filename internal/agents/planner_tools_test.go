@@ -73,6 +73,9 @@ func TestPlannerAvailableToolsSectionRendered(t *testing.T) {
 	if !strings.Contains(msg, "intent-only") && !strings.Contains(msg, "hints only") {
 		t.Fatal("prompt must state tool names are intent-only")
 	}
+	if !strings.Contains(msg, "MUST appear on the line for that node's agent_role") {
+		t.Fatal("prompt must require tool_intent names to match the node agent_role")
+	}
 	for _, name := range []string{"subfinder", "osint_lookup", RoleRecon, RoleAnalyst} {
 		if !strings.Contains(msg, name) {
 			t.Fatalf("prompt missing %q", name)

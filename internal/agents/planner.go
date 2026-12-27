@@ -172,7 +172,7 @@ func (s *Set) Plan(ctx context.Context, req PlannerRequest) (PlanResult, error) 
 // explicit "no tools available" line so the planner never emits a stale name.
 func plannerAvailableToolsSection(tools []PlannerToolAvailability) string {
 	var b strings.Builder
-	b.WriteString("Available tools (trusted). tool_intent names are hints only and MUST be chosen from this list; a worker re-resolves and re-authorizes every call:\n")
+	b.WriteString("Available tools (trusted). tool_intent names are hints only and MUST be chosen from this list; a worker re-resolves and re-authorizes every call. For each add_nodes entry, every tool_intent name MUST appear on the line for that node's agent_role below; a tool listed only for another role must not be put in that node (choose a role allowed for the tool or omit it):\n")
 	if len(tools) == 0 {
 		b.WriteString("- (no tools available; use empty tool_intent)\n")
 		return b.String()
