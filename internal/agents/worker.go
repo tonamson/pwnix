@@ -257,6 +257,96 @@ func (e *ToolApprovalPendingError) Error() string {
 	return fmt.Sprintf("worker: tool %q requires approval (approval_id=%s)", sanitizeToken(e.ToolCall.Name, "unknown"), sanitizeToken(e.ApprovalID, "unknown"))
 }
 
+// NormalizeAgentReport coerces common model formatting drift in optional
+// finding PoC expected_check blocks into the strict deterministic contract
+// before validation. It never invents a check: only fields the model supplied
+// are moved/normalized (for example a JSON path placed in the "value" field or
+// a http_status check with an explanatory "value").
+func NormalizeAgentReport(report *AgentReport) {
+	if report == nil {
+		return
+	}
+	for i := range report.Findings {
+		poc := report.Findings[i].POC
+		normalizeFindingPOC(poc)
+		if poc != nil {
+			// A malformed optional PoC must not fail the entire worker report;
+			// drop only that PoC so the finding and its evidence still land.
+			if err := validateAgentFindingPOC(poc); err != nil {
+				report.Findings[i].POC = nil
+			}
+		}
+	}
+}
+
+func normalizeFindingPOC(p *AgentFindingPOC) {
+	if p == nil || p.ExpectedCheck == nil {
+		return
+	}
+	ec := p.ExpectedCheck
+	ec.Kind = strings.ToLower(strings.TrimSpace(ec.Kind))
+	switch ec.Kind {
+	case "json_path":
+		path := strings.TrimSpace(ec.JSONPath)
+		if path == "" {
+			candidate := strings.TrimSpace(ec.Value)
+			if strings.HasPrefix(candidate, "$") || strings.Contains(candidate, ".") {
+				path = candidate
+				ec.Value = ""
+			}
+		}
+		path = strings.TrimPrefix(path, "$")
+		path = strings.TrimLeft(path, ".")
+		if path != "" {
+			path = "$." + path
+		}
+		if validAgentJSONPath(path) {
+			ec.JSONPath = path
+			// json_path checks are validated against the response body; a
+			// combined status_code is not part of that contract.
+			ec.StatusCode = 0
+			return
+		}
+		// Fall back to the HTTP status the model also supplied, if valid.
+		if ec.StatusCode >= 100 && ec.StatusCode <= 599 {
+			ec.Kind = "http_status"
+			ec.JSONPath = ""
+			ec.Value = ""
+			return
+		}
+		ec.JSONPath = path
+	case "http_status":
+		if ec.StatusCode >= 100 && ec.StatusCode <= 599 {
+			ec.JSONPath = ""
+			ec.Value = ""
+		}
+	case "marker", "status":
+		ec.JSONPath = ""
+		ec.StatusCode = 0
+	}
+}
+
+func validAgentJSONPath(p string) bool {
+	if !strings.HasPrefix(p, "$.") {
+		return false
+	}
+	parts := strings.Split(p[2:], ".")
+	if len(parts) == 0 || len(parts) > 8 {
+		return false
+	}
+	for _, seg := range parts {
+		if seg == "" {
+			return false
+		}
+		for _, r := range seg {
+			if !((r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '_') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // ValidateAgentReport validates the structured report returned by a worker.
 func ValidateAgentReport(report AgentReport) error {
 	return ValidateAgentReportWithKnownFindingTitles(report, nil)
@@ -322,8 +412,8 @@ func validateAgentFindingPOC(p *AgentFindingPOC) error {
 			return fmt.Errorf("expected_check http_status requires status_code 100..599")
 		}
 	case "json_path":
-		if !strings.HasPrefix(strings.TrimSpace(ec.JSONPath), "$.") {
-			return fmt.Errorf("expected_check json_path must start with $.")
+		if ec.StatusCode != 0 || !validAgentJSONPath(strings.TrimSpace(ec.JSONPath)) {
+			return fmt.Errorf("expected_check json_path must start with $. and use 1..8 alphanumeric segments")
 		}
 	default:
 		return fmt.Errorf("expected_check kind must be marker|status|http_status|json_path")
@@ -1019,6 +1109,7 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 			result.Messages = messages
 			return result, fmt.Errorf("worker: parse report JSON (%s): %w", responseDiagnostics(res.StopReason, res.Text), err)
 		}
+		NormalizeAgentReport(&report)
 		if err := ValidateAgentReportWithKnownFindingTitles(report, req.KnownFindingTitles); err != nil {
 			repaired, rerr := repairReport(res.Text, err)
 			if rerr != nil {
