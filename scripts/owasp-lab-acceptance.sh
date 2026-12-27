@@ -5,9 +5,8 @@
 # that are not already running, drives rtaccept phases (health/tools/harness,
 # agent+negatives, poc, report, runtime, capture/knowledge/datasets), records
 # bounded JSON evidence, and always tears down the lab and any stack services
-# this script started. It never runs a global volume-removing compose down, never
-# enables shell tracing (`set -x`) and never prints operator tokens or provider
-# secrets.
+# this script started. It never runs a global volume-removing compose down, never enables shell
+# tracing and never prints operator tokens or provider secrets.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
