@@ -68,3 +68,21 @@ ok pwnix/internal/cryptoimpact 0.011s
   live chain containers or claim a `-race` pass.
 - Full Go gate remains blocked by the pre-existing uncommitted `guardbypass` IAP context mismatch
   (documented in UI Task 13 acceptance), unrelated to V5; all V5 packages above pass.
+
+## M10 truthful-skip evidence recheck (2026-12-27)
+
+Command: `scripts/m10-assigned-smoke.sh --platform all` → **RC=0**
+
+```text
+SKIP: PWNIX_ASSIGNED_MOBILE_LIVE not configured; no operator-assigned target supplied for platform mobile
+SKIP: PWNIX_ASSIGNED_SAAS_LIVE not configured; no operator-assigned target supplied for platform identity
+SKIP: PWNIX_ASSIGNED_K8S_LIVE not configured; no operator-assigned target supplied for platform kubernetes
+SKIP: PWNIX_ASSIGNED_ENDPOINT_LIVE not configured; no operator-assigned target supplied for platform endpoint
+```
+
+This confirms the M10 truthful skips remain env-gated and fail-open only to explicit SKIP lines when no operator-assigned target is supplied; no live target run is claimed.
+
+## Full ci-docker / race status (truthful)
+
+- `docker compose --profile race config` → RC=0; existing local images `pwnix-ci-gotool-race:latest` / `rt-research-wt-m8-t10-gotool-race:latest` are present, but full `scripts/race-tests.sh --full` and full `scripts/ci-docker.sh` were not completed in this session; no race or full-CI pass is claimed.
+- Full `scripts/ci-docker.sh go` / full Go gate remains blocked by the pre-existing uncommitted `guardbypass` IAP context mismatch (`TestIAPDockerfileSyncPinsAndLabels`: expected 244 embedded files, has 241), reported in the UI Task 13 acceptance report; operator must resolve/refresh that dirty worktree before running full CI/race.
