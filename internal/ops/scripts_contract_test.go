@@ -993,3 +993,12 @@ func TestRollbackScriptFakeDockerVerifyRestoreAndHash(t *testing.T) {
 	require.Contains(t, stdout, "rt-backup-20261224T110000Z.rtbak")
 	require.Contains(t, stdout, "backup sha256:")
 }
+
+func TestPwnixdDockerfileBuildsAcceptanceRunner(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "docker", "pwnixd.Dockerfile"))
+	require.NoError(t, err)
+	s := string(raw)
+	for _, needle := range []string{"./cmd/rtaccept", "/out/rtaccept", "/usr/local/bin/rtaccept"} {
+		require.Contains(t, s, needle, "pwnixd.Dockerfile must build/copy rtaccept")
+	}
+}

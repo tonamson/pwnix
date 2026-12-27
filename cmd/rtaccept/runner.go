@@ -1,0 +1,188 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"pwnix/internal/buildinfo"
+	"pwnix/internal/owasplab"
+)
+
+const (
+	CheckPass    = "pass"
+	CheckFail    = "fail"
+	CheckSkip    = "skip"
+	CheckBlocked = "blocked"
+)
+
+type Check struct {
+	Name      string   `json:"name"`
+	Status    string   `json:"status"`
+	Detail    string   `json:"detail"`
+	Artifacts []string `json:"artifacts,omitempty"`
+	Hashes    []string `json:"hashes,omitempty"`
+}
+
+// Summary is the bounded JSON summary emitted by rtaccept (no secrets or raw
+// target evidence).
+type Summary struct {
+	Environment   string  `json:"environment"`
+	Section       string  `json:"section,omitempty"`
+	Phase         string  `json:"phase"`
+	App           string  `json:"app,omitempty"`
+	Category      string  `json:"category,omitempty"`
+	Version       string  `json:"version"`
+	Commit        string  `json:"commit"`
+	NonAcceptance bool    `json:"non_acceptance,omitempty"`
+	Checks        []Check `json:"checks"`
+	Status        string  `json:"status"`
+	GeneratedAt   string  `json:"generated_at"`
+	OutDir        string  `json:"out_dir,omitempty"`
+}
+
+type Runner struct {
+	Client                *Client
+	DataDir               string
+	OutDir                string
+	App                   string
+	Category              string
+	Phase                 string
+	RequireLive           bool
+	IncludeTargetEvidence bool
+	ScreenshotDir         string
+	Now                   func() time.Time
+	Timeout               time.Duration
+}
+
+func (r *Runner) now() time.Time {
+	if r != nil && r.Now != nil {
+		return r.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (r *Runner) timeout() time.Duration {
+	if r != nil && r.Timeout > 0 {
+		return r.Timeout
+	}
+	return 60 * time.Second
+}
+
+func (r *Runner) ctx(ctx context.Context) (context.Context, context.CancelFunc) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithTimeout(ctx, r.timeout())
+}
+
+func (r *Runner) environment() string {
+	if r == nil {
+		return "unknown"
+	}
+	if r.RequireLive {
+		return "live_acceptance"
+	}
+	return "unit_or_stack_check"
+}
+
+func (r *Runner) summary(checks []Check) Summary {
+	info := buildinfo.Current()
+	status := CheckPass
+	for _, c := range checks {
+		if c.Status == CheckFail || c.Status == CheckBlocked {
+			status = CheckFail
+			break
+		}
+		if c.Status == CheckSkip && status == CheckPass && r.RequireLive {
+			status = CheckFail
+		}
+	}
+	s := Summary{
+		Environment: r.environment(), Phase: r.Phase, App: r.App, Category: r.Category,
+		Version: info.Version, Commit: info.Commit, Checks: checks, Status: status,
+		GeneratedAt: r.now().Format(time.RFC3339), OutDir: r.OutDir,
+	}
+	return s
+}
+
+func (r *Runner) Run(ctx context.Context, phase string) (Summary, error) {
+	if phase == "" {
+		phase = r.Phase
+	}
+	if phase == "" {
+		phase = "health"
+	}
+	r.Phase = phase
+	cctx, cancel := r.ctx(ctx)
+	defer cancel()
+	var checks []Check
+	switch phase {
+	case "health":
+		checks = []Check{r.CheckHealth(cctx)}
+	case "tools":
+		checks = []Check{r.CheckToolCatalog(cctx, r.App)}
+	case "harness":
+		checks = []Check{r.CheckHarness(cctx)}
+	case "lab":
+		checks = []Check{r.CheckLabLifecycle(cctx)}
+	case "all":
+		checks = []Check{
+			r.CheckHealth(cctx), r.CheckToolCatalog(cctx, r.App), r.CheckHarness(cctx), r.CheckLabLifecycle(cctx),
+		}
+	default:
+		checks = []Check{{
+			Name: "phase_" + phase, Status: CheckBlocked,
+			Detail: "phase requires the full acceptance workflow implementation or live stack (phase=" + phase + ")",
+		}}
+	}
+	return r.summary(checks), nil
+}
+
+func (r *Runner) writeSummary(summary Summary, asJSON bool, out io.Writer) error {
+	if out == nil {
+		out = os.Stdout
+	}
+	if r.OutDir != "" {
+		dir := filepath.Clean(r.OutDir)
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		// Write a bounded summary artifact with no secrets.
+		raw, err := json.MarshalIndent(summary, "", "  ")
+		if err != nil {
+			return err
+		}
+		raw = append(raw, '\n')
+		if err := os.WriteFile(filepath.Join(dir, "rtaccept-summary.json"), raw, 0o600); err != nil {
+			return err
+		}
+	}
+	if asJSON {
+		raw, err := json.Marshal(summary)
+		if err != nil {
+			return err
+		}
+		_, err = out.Write(append(raw, '\n'))
+		return err
+	}
+	_, _ = out.Write([]byte("rtaccept: status=" + summary.Status + " phase=" + summary.Phase + "\n"))
+	for _, c := range summary.Checks {
+		_, _ = out.Write([]byte("  " + c.Name + ": " + c.Status + " - " + c.Detail + "\n"))
+	}
+	return nil
+}
+
+var expectedMatrix = owasplab.AcceptanceMatrixPlan()
+
+func validPhase(phase string) bool {
+	switch strings.TrimSpace(phase) {
+	case "health", "harness", "tools", "lab", "agent", "report", "runtime", "capture", "all":
+		return true
+	}
+	return false
+}
