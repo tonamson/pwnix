@@ -221,3 +221,88 @@ tests, no `.superpowers` artifacts staged.
   acceptance (`--full --app all --require-live --include-target-evidence`) is
   not green: no real provider (`non_acceptance=true`), missing target-evidence
   sentinel, and category rows skipped rather than fabricated.
+
+## Local host lab re-test after fixes (2026-12-27, real provider configured)
+
+After the earlier full-live attempt, the local OWASP lab was found installed on
+the Docker host (`bkimminich/juice-shop:latest`, pinned lab profile images).
+The acceptance path was re-run against the real local lab with the existing DB
+provider profile (`localhost` -> `http://host.docker.internal:20128/v1`, key
+never printed), using the host-required lab subnet override
+`PWNIX_LAB_SUBNET=172.36.240.0/24`, `PWNIX_LAB_IP=172.36.240.10`,
+`PWNIX_OWASP_WEBGOAT_IP=172.36.240.11`,
+`PWNIX_OWASP_WRONGSECRETS_IP=172.36.240.12`.
+
+Command:
+
+```bash
+PWNIX_LAB_SUBNET=172.36.240.0/24 PWNIX_LAB_IP=172.36.240.10 \
+PWNIX_OWASP_WEBGOAT_IP=172.36.240.11 PWNIX_OWASP_WRONGSECRETS_IP=172.36.240.12 \
+PWNIX_OWASP_PROVIDER_ID=<existing-local-provider-profile> \
+./scripts/owasp-lab-acceptance.sh --quick --app juice-shop --json
+```
+
+Result: **RC=0**, `status=pass`, `non_acceptance=false`, mode=`quick`,
+app=`juice-shop`; evidence directory
+`.superpowers/validation/owasp-phase2/20261227T104124Z/`.
+
+Workflow rows:
+
+- `lab=pass` (pinned digests, 127.0.0.1-only ports, isolated lab networks,
+  all three lab health checks healthy)
+- `tools=pass` (catalog entries=145, required=19 available)
+- `harness=pass` with truthful skip `dind_unavailable` (no operator dind probe
+  configured)
+- `agent=pass` / `negatives=pass` (lab engagement + scope + policy + run
+  created; auth/unknown/scope/approval negatives fail closed)
+- `poc=pass` with truthful skip `poc_not_available` (no finding/PoC)
+- `report=pass` (4 profiles x EN/VI, ZIP manifest hashes, MD/JSON/HTML,
+  Navigator validated; ZIP hashes in `report.json`)
+- `runtime=pass` (dind session + script execution cleaned, no host execution;
+  `labmap_query` matches CLI/map)
+- `capture=pass` (`trace_capture_mode=full`, RTENC1 blobs verified, operator
+  sentinel absent), `knowledge=pass` (FTS ingest/search/injection sanitized)
+- `datasets=skip` (`sentinel_unavailable`: target/operator sentinels absent),
+  `atec=skip`, A01–A10 category rows recorded `skip` (not individually
+  executed)
+- `cleanup=pass` (`NONE` lab containers left)
+
+Real agent-run outcome in this invocation: the planner model returned a
+non-schema JSON response (`planner: parse response JSON ... unknown field
+"edges"`), so the run terminal status was `failed` before worker tool
+execution; no target interaction, finding, or PoC is claimed. The acceptance
+result above validates the orchestrator/lab/report/capture/knowledge/runtime
+paths with a real provider configured; full A01–A10 live matrix remains
+**not green** for the same provider-output/sentinel/category reasons recorded
+above.
+
+Real fixes made during this re-test (all with Go tests or script contract
+tests, Docker-only verification):
+
+1. `fix(rtaccept): activate lab engagement before starting run` (`e0ddebc`) —
+   created lab engagements were left `draft`; activate through the normal API
+   before adding scope/policy/run (`409 engagement_not_authorized` removed).
+2. `chore(iap): refresh build context for evidence classify` (`e29f903`) and
+   `chore(iap): refresh build context for planner prompt` (`8279e73`) — full
+   Go gate IAP sync remained byte-for-byte consistent.
+3. `fix(owasp): bound raw-provider phase waits by phase timeout` (`aa6aa21`) —
+   poll deadline now follows the phase timeout; acceptance passes `-timeout
+   10m` (configurable) so real provider calls are not cut at 30s.
+4. `fix(agents): require planner tool intent to match node role` (`a825a2c`) —
+   planner prompt explicitly requires each node's `tool_intent` to be allowed
+   for its `agent_role`.
+5. `fix(owasp): raise lab budget and approve lab run actions explicitly`
+   (`b136187`) — real planner used ~15.7k tokens vs 10k default budget; lab
+   policy budget raised to 250000 and opt-in
+   `PWNIX_OWASP_APPROVE_LAB_ACTIONS=1` approves only pending
+   `tool_invocation` approvals for the acceptance-created run through the
+   normal approval API (recorded/audited; set 0 for manual review).
+6. `fix(owasp): honor lab IP overrides in scope and map` (`864fd0f`) —
+   `PWNIX_LAB_IP` / `PWNIX_OWASP_WEBGOAT_IP` / `PWNIX_OWASP_WRONGSECRETS_IP`
+   now apply to lab scope/map internal URLs and are passed to rtd/rtw.
+7. `fix(owasp): allow local internal tools and disable Wine build in
+   acceptance` (`2bcee71`) — lab local control tools (`labmap_query`,
+   `list_available_tools`, network_mode `local`) no longer hit
+   `tor_profile_required`; the acceptance override points `PWNIX_LAB_WINE_IMAGE`
+   at an unregistered local ref so rtw starts healthy without an uncontrolled
+   Wine image build.
