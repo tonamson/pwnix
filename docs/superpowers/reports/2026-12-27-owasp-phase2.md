@@ -2,17 +2,21 @@
 
 ## Status
 
-**Phase 2 implementation: complete. Full live acceptance matrix: NOT GREEN.**
+**Phase 2 implementation: complete. Quick real-provider local-lab acceptance: GREEN (2026-12-27 17:27 UTC). Full A01–A10 × app live matrix: still not individually executed / not run with real target/operator sentinels.**
 
 The acceptance runner, orchestrator, orchestrator script, live Playwright
 evidence spec, capture/knowledge/dataset checks and supporting fixes are
-implemented and verified with Docker-only tests. The local quick orchestrator
-passes all substantive checks that do not require a real LLM provider or
-synthetic target-evidence sentinels. The full live matrix was attempted and
-failed truthfully on `non_acceptance` (no configured provider / fake LLM mode)
-and on missing `PWNIX_OWASP_TARGET_SENTINEL` (ATEC dataset boundary), and the
-A01–A10 per-category rows were not individually executed. No required live
-gate was weakened or fabricated to make the matrix green.
+implemented and verified with Docker-only tests. Earlier in this session the
+local quick orchestrator passed all substantive checks that do not require a
+real LLM provider or synthetic target-evidence sentinels; the full live matrix
+was attempted and failed truthfully on `non_acceptance` (no configured provider
+/ fake LLM mode) and on missing `PWNIX_OWASP_TARGET_SENTINEL` (ATEC dataset
+boundary), and the A01–A10 per-category rows were not individually executed. No
+required live gate was weakened or fabricated to make the matrix green.
+
+**Final quick real-provider acceptance (fresh project, FPT provider profile,
+20261227T170801Z): PASS.** See the final section below for the exact command,
+evidence path, run result, live UI/worker audit and remaining truthful skips.
 
 Environment: macOS host, Docker-only Go/web gates, workspace
 `/Volumes/Code/Opensource/rt-research`, date 2026-12-27 (UTC evidence
@@ -314,3 +318,115 @@ tests, Docker-only verification):
    `tor_profile_required`; the acceptance override points `PWNIX_LAB_WINE_IMAGE`
    at an unregistered local ref so rtw starts healthy without an uncontrolled
    Wine image build.
+
+---
+
+## Final real-provider quick acceptance, UI audit and worker visibility (2026-12-27 17:27 UTC)
+
+After cleaning the accumulated local test data and rebuilding the final images,
+a fresh OWASP quick acceptance was run with the real configured FPT provider
+profile `ac86c3a5-3424-438a-9b1a-ab35899c5a83` (key never printed):
+
+```bash
+PWNIX_LAB_SUBNET=172.36.240.0/24 PWNIX_LAB_IP=172.36.240.10 \
+PWNIX_OWASP_WEBGOAT_IP=172.36.240.11 PWNIX_OWASP_WRONGSECRETS_IP=172.36.240.12 \
+PWNIX_OWASP_PROVIDER_ID=ac86c3a5-3424-438a-9b1a-ab35899c5a83 \
+PWNIX_OWASP_PHASE_TIMEOUT=60m \
+./scripts/owasp-lab-acceptance.sh --quick --app juice-shop --json
+```
+
+Result: **RC=0**, `status=pass`, `non_acceptance=false`, mode=`quick`,
+app=`juice-shop`; evidence directory
+`.superpowers/validation/owasp-phase2/20261227T170801Z/`.
+Fresh project `09eb7e85-c141-4f29-b847-68cef534aea7`; run
+`2548d5ff-8eb7-41c0-909d-3dfa7aed99ee` ended `completed` with all 7 nodes `done`
+(planner, recon, analyst, exploit, 2 verifiers, reporter), 5 canonical findings,
+9 canonical draft PoCs, 92 evidence rows and 41 LLM calls.
+
+Workflow rows:
+
+- `lab=pass` (pinned digests, isolated lab network, localhost-only ports, health
+  checks).
+- `tools=pass` (145 catalog entries, 19 required available).
+- `harness=pass` (truthful skip `dind_unavailable`: no operator dind probe env
+  configured; no host socket/network escape).
+- `agent=pass` / `negatives=pass` (lab engagement/scope/policy/run created via
+  normal API; auth, unknown-id, scope and wrong-approval negatives fail closed).
+- `poc=pass` with truthful skip detail `poc_not_executed: poc packages=5 but no
+  sandbox replay recorded` — all 5 agent-authored draft PoCs successfully built
+  packages; quick mode does not execute a sandbox replay.
+- `report=pass` — 4 profiles × EN/VI created via U4 API, fresh input hashes,
+  approved ZIP/MD/JSON/HTML exports, manifest hashes and Navigator validated.
+- `runtime=pass` — dind session/script runtime cleaned, no host execution;
+  `labmap_query` matches CLI map.
+- `capture=pass` — `trace_capture_mode=full`, trajectories=1, llm_calls=41,
+  steps=605, blobs=122 with RTENC1 verified; `reasoning_unavailable=1`;
+  operator sentinel absent from DB and blobs.
+- `knowledge=pass` — ingest/get/FTS, sanitized injection, operator sentinel
+  absent.
+- `datasets=skip` / `atec=skip` — truthful sentinel requirement
+  (`PWNIX_OWASP_TARGET_SENTINEL` / `PWNIX_OWASP_OPERATOR_SENTINEL`); A01–A10
+  category rows remain truthful skips in this quick invocation.
+- `cleanup=pass` — no lab containers left.
+
+### Fixes committed for this pass
+
+- `fix(toolexec): enforce fail-closed Tor anonymity for production tools`
+  (`ee63178`) — production internet-facing tool runs require sealed Tor
+  credentials + endpoint and pin rtguard `require_anonymity` before container
+  execution; anonymity header stripping expanded.
+- `feat(ui): live worker visibility, chat-first campaigns, clearer translations`
+  (`a46efc7`, plus follow-ups `d7acb0a`, `552e384`) — added
+  `GET /api/v1/runs/{id}/workers` and live UI panels on engagement overview,
+  engagement Runs tab and run page (`RunWorkersPanel` / `EngagementWorkersCard`)
+  showing worker counts, sanitized node input/output, assistant narration,
+  tool calls and tool results with 1-second polling while active; new-campaign
+  page is chat-first (first message creates draft campaign, shows campaign ID,
+  posts to Supervisor thread, keeps chat open above tabs), deleted/unknown
+  campaign IDs show a clear not-found state, fixed blackbox engagement edit
+  validation, allowed candidate/unverified PoC packaging in the API (rejected
+  still fails closed), and rewrote confusing VI/EN trust/confidence/evidence/
+  authorization terminology.
+- `fix(agents): normalize malformed optional PoC expected checks before report
+  validation` (`2eb69fe`) — common model drift in `expected_check` (JSON path in
+  `value`, http_status with explanatory value, missing `$.` prefix) is coerced
+  to the strict contract; unrecoverable optional PoC blocks are dropped instead
+  of failing the whole worker report. IAP build context refreshed deterministically
+  (243 entries) and `TestIAP*` passed.
+- `test(api): cover workers route in U6 authz matrix` (`ef9dc75`).
+- Translation wording fixes include `Suy luận (chưa xác minh)` (not bare
+  `Suy ra`), `Mức độ xác minh` / `Mức độ chắc chắn`, and
+  `Bằng chứng từ mục tiêu được cấp phép` (not `Bằng chứng được ủy quyền`),
+  plus human-readable worker field labels/roles.
+
+### Live Playwright UI audit and worker visibility checks
+
+Real stack (no mocked API routes) against the rebuilt final images:
+
+- `web/tests/browser/live-ui-audit.spec.ts` (run via `pwnix-web-e2e` with
+  `/data/auth.token` and `rt_token` localStorage): **6/6 passed** — route sweep
+  over 38 routes × EN/VI with no page/runtime/console/API failures and no raw
+  translation keys; engagement create/edit/scope/policy/run-validation/
+  activate/delete; settings forms validation/save; **156 visible form inputs
+  interacted with no runtime errors**; provider form validation/create/delete
+  without touching existing profiles; chat-first campaign creation with visible
+  campaign ID and continued Supervisor conversation plus clear deleted-campaign
+  not-found state.
+- `web/tests/browser/workers-live.spec.ts`: **passed repeatedly** against live
+  active acceptance runs (e.g. 26.2s and 6.0s), verifying live worker count
+  summary, input/output detail blocks, assistant/tool-call messages visible,
+  real-time panel refresh while running, no token leakage and no raw keys.
+- `npm test`: **474 pass, 0 fail, 3 skipped**; `npm run build` RC=0 (83 static
+  pages); `npx tsc --noEmit` RC=0 after fixing test typing.
+- Final full Go gate (Docker gotool): `go test ./... -count=1 -timeout 900s &&
+  go vet ./... && test -z "$(gofmt -l .)" && go build ./...` →
+  **FINAL_GO_RC=0** (150 ok packages; `/tmp/full_go_final5.log`).
+- Rebuilt final `pwnix-rtd` / `pwnix-rtw` images used by the passing
+  acceptance and live UI runs; IAP context tar refreshed (243 entries) and
+  `TestIAP*` passed.
+
+Remaining truthful limitation: the full live A01–A10 matrix and real
+target/operator sentinel ATEC proof still require the dedicated live run with
+sentinels; quick acceptance skips `datasets`/`atec` rather than fabricating a
+pass. The local data directory retains only the fresh final acceptance project
+(provider profile, `master.key`, `auth.token`, settings preserved).
