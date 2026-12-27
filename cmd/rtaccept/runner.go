@@ -130,10 +130,26 @@ func (r *Runner) Run(ctx context.Context, phase string) (Summary, error) {
 		checks = []Check{r.CheckHarness(cctx)}
 	case "lab":
 		checks = []Check{r.CheckLabLifecycle(cctx)}
+	case "agent":
+		ev, err := r.RunEngagement(cctx, r.App, r.Category)
+		if err != nil {
+			checks = []Check{{Name: "engagement", Status: CheckFail, Detail: err.Error()}}
+		} else {
+			checks = append(checks, Check{Name: "engagement", Status: CheckPass, Detail: "lab engagement/scope/policy/run created"})
+			checks = append(checks, r.CheckNegatives(cctx, ev)...)
+		}
 	case "all":
-		checks = []Check{
+		base := []Check{
 			r.CheckHealth(cctx), r.CheckToolCatalog(cctx, r.App), r.CheckHarness(cctx), r.CheckLabLifecycle(cctx),
 		}
+		ev, err := r.RunEngagement(cctx, r.App, r.Category)
+		if err != nil {
+			base = append(base, Check{Name: "engagement", Status: CheckFail, Detail: err.Error()})
+		} else {
+			base = append(base, Check{Name: "engagement", Status: CheckPass, Detail: "lab engagement/scope/policy/run created"})
+			base = append(base, r.CheckNegatives(cctx, ev)...)
+		}
+		checks = base
 	default:
 		checks = []Check{{
 			Name: "phase_" + phase, Status: CheckBlocked,
