@@ -25,7 +25,10 @@ present.
 
 Every package that is **genuinely missing** on `main` belongs to the
 **offensive-execution or anonymized-egress** tracks. There is no remaining
-non-attack code to build.
+non-attack code to build. **V5 crypto impact proof was verified complete on
+2026-12-27** (canonical packages `internal/impactproof`/`internal/cryptoproof`/
+`internal/cryptotools`; additive `internal/cryptoimpact` facade/tests added);
+the stale `internal/cryptoimpact` missing-package row above is superseded.
 
 ## 2. Built on `main` (verified present)
 
@@ -60,7 +63,7 @@ in each plan file.
 | `2026-12-18-pwnix-m9-attack-coverage` (Tasks 2–9, 11-runner) | `internal/exfil`, `internal/exfiltools`, `internal/stealthtools`, `internal/impact`, `internal/impacttools`, `internal/detectiontools` | Exfiltration, defense-impairment, impact actions, C2, live detection runner |
 | `2026-12-18-pwnix-m10-platform-expansion` | `internal/platformtarget`, `internal/mobile`, `internal/identitytarget`, `internal/identitytools`, `internal/k8starget`, `internal/k8stools`, `internal/endpointtarget`, `internal/endpointtools`, `internal/platformeval`, `internal/platformtools`, `internal/coveragetools` | Mobile/SaaS/K8s/endpoint attack tooling against assigned targets (`internal/mobiletools` partial) |
 | `2026-12-18-pwnix-m11-anonymized-egress` | Tor egress / anonymizing proxy chain packages | Operator anti-attribution (real IP excluded from all records) |
-| `2026-12-19-pwnix-v5-impact-crypto-sweep` | `internal/cryptoimpact` | Impact crypto sweep (`internal/cryptotools` partial) |
+| `2026-12-19-pwnix-v5-impact-crypto-sweep` | **COMPLETE 14/14 — reconciled 2026-12-27**: canonical `internal/impactproof`, `internal/cryptoproof` (+ subpackages), `internal/cryptotools`, `internal/evidence`, migration `00026_v5_crypto_impact.sql`; additive compatibility entrypoint `internal/cryptoimpact` added with tests (see `docs/superpowers/reports/2026-12-27-pwnix-v5-cryptoimpact-reconciliation.md`) | Impact crypto sweep (verified; no missing package) |
 | `2026-12-25-pwnix-l4-l5-autonomous-apt` | autonomous APT operator packages | Autonomous multi-step attack operation |
 | `2026-12-19-pwnix-owasp-lab-phase2` | `cmd/rtaccept` acceptance runner | Drives the full attack matrix against the OWASP lab |
 

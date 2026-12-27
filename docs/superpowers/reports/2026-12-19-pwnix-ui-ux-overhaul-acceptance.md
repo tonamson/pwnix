@@ -44,4 +44,4 @@ expected 244 embedded files, got 241 (pre-existing uncommitted guardbypass/iapto
 - `MISSING-STATE=40` inventory heuristic on shared `Button` primitive (1 per route) — accepted as false-positive/residual P3; no disabled-primary-without-reason findings remain in audited flows.
 - 768px viewport not separately captured (covered by 720/390/1440 breakpoints) — residual P3.
 - Axe automated scan skipped offline (scripted checks pass); install pinned `@axe-core/playwright` when available.
-- Separate handoff tracks still open: V5 `internal/cryptoimpact`, M10 truthful-skip evidence, full `ci-docker`/race evidence, OWASP Phase 2 live acceptance (not green; needs operator-provided real provider/sentinel/category proof).
+- Separate handoff tracks still open: M10 truthful-skip evidence, full `ci-docker`/race evidence, OWASP Phase 2 live acceptance (not green; needs operator-provided real provider/sentinel/category proof). V5 crypto impact proof was verified complete/reconciled on 2026-12-27 (canonical `impactproof`/`cryptoproof`/`cryptotools`; additive `internal/cryptoimpact`; see `docs/superpowers/reports/2026-12-27-pwnix-v5-cryptoimpact-reconciliation.md`).
