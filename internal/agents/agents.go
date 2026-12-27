@@ -117,12 +117,15 @@ const (
 	// Per-invocation MaxIterations alone is insufficient because an approval
 	// pause/resume starts a fresh invocation; RunWorker derives prior usage
 	// from the persisted conversation so these ceilings hold across resumes.
-	maxWorkerTotalIterations      = 24
-	maxWorkerToolCalls            = 96
-	maxWorkerToolCallsPerResponse = 16
-	maxWorkerToolOutputBytes      = 1 << 20
-	maxRepeatedIdenticalToolCalls = 3
-	maxWorkerToolArgumentKeyBytes = 4096
+	maxWorkerTotalIterations       = 24
+	maxWorkerToolCalls             = 96
+	maxWorkerToolCallsPerResponse  = 16
+	maxWorkerToolOutputBytes       = 1 << 20
+	maxRepeatedIdenticalToolCalls  = 3
+	maxRepeatedTargetCalls         = 16
+	maxRepeatedTargetCallsWithLure = 6
+	maxRepeatedUnchangedOutputs    = 4
+	maxWorkerToolArgumentKeyBytes  = 4096
 )
 
 // Gateway is the provider call surface used by the agents. The runtime passes

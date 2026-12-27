@@ -2743,6 +2743,15 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		return e.failNode(ctx, run, node.ID, err)
 	}
 
+	if res.TrapDetected {
+		signals := append([]string(nil), res.TrapSignals...)
+		_ = e.appendEvent(ctx, &run.ID, node.ID, "prompt_injection_trap_detected", domain.EventActorSystem, "", map[string]any{
+			"node_id": node.ID,
+			"role":    node.AgentRole,
+			"reason":  truncateRunes(res.TrapReason, 120),
+			"signals": signals,
+		})
+	}
 	report := res.Report
 	outputJSON, err := json.Marshal(report)
 	if err != nil {
@@ -2775,6 +2784,9 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 	}
 	if observedTech := sanitizeObservedTech(agentObservedTechSpecs(report.ObservedTech)); len(observedTech) > 0 {
 		nodeDonePayload["observed_tech"] = observedTech
+	}
+	if res.TrapDetected {
+		nodeDonePayload["trap_detected"] = true
 	}
 	if err := e.appendEvent(ctx, &run.ID, node.ID, "node_done", domain.EventActorSystem, "", nodeDonePayload); err != nil {
 		return err
