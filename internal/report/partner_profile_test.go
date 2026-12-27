@@ -60,6 +60,25 @@ func TestPartnerReportProfileBuildPopulatesSection(t *testing.T) {
 	require.ErrorIs(t, err, ErrFlagExemptorRequired)
 }
 
+func TestNonPartnerProfileIgnoresPartnerExemption(t *testing.T) {
+	f := seedProfileFixture(t)
+	section := PartnerSection{
+		Anonymity: AnonymitySummary{Status: "passed", ExitFingerprintHash: "fingerprint"},
+		Source:    PartnerSourceSummary{Files: 1, Bytes: 5, ManifestSHA256: "manifest"},
+	}
+	exempt := fakeExemptor{raw: map[string]string{"f": "flag{DOC-RAW}"}}
+	doc, ledger, err := BuildDocument(f.ctx, f.deps, BuildDocumentOptions{
+		EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileBugBounty,
+		PartnerSource: fakePartnerSource{section: section}, Exempt: exempt,
+	})
+	require.NoError(t, err)
+	require.Nil(t, doc.Partner)
+	require.Nil(t, doc.exempt)
+	require.Empty(t, ValidateDocument(doc, ledger, f.red))
+	_, err = RenderProfile(doc, "en")
+	require.NoError(t, err)
+}
+
 func TestTechnicalReportExemptionRealService(t *testing.T) {
 	f := seedProfileFixture(t)
 	section := PartnerSection{

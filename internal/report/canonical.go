@@ -1169,7 +1169,7 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 	if opts.Profile == domain.ReportProfilePartnerRedteam && opts.Exempt == nil {
 		return nil, nil, ErrFlagExemptorRequired
 	}
-	if opts.PartnerSource != nil {
+	if opts.PartnerSource != nil && opts.Profile == domain.ReportProfilePartnerRedteam {
 		sec, perr := opts.PartnerSource.PartnerSection(ctx, engagementID, runID)
 		if perr != nil {
 			return nil, nil, perr
@@ -1186,7 +1186,9 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 		}
 		doc.M12 = &sec
 	}
-	doc.exempt = opts.Exempt
+	if opts.Profile == domain.ReportProfilePartnerRedteam {
+		doc.exempt = opts.Exempt
+	}
 	hash, err := doc.ComputeInputHash()
 	if err != nil {
 		return nil, nil, err
