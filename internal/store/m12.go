@@ -878,3 +878,163 @@ func (s *Store) UpdateAPTExploitCandidateStatus(ctx context.Context, id, status,
 	}
 	return nil
 }
+
+func (s *Store) ListAPTCampaignsByEngagement(ctx context.Context, engagementID string) ([]domain.APTCampaign, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, engagement_id, goal, profile_json, status, budget_json,
+		started_at, stopped_at, created_at, updated_at FROM apt_campaigns WHERE engagement_id=?
+		ORDER BY created_at ASC, id ASC`, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.APTCampaign{}
+	for rows.Next() {
+		var c domain.APTCampaign
+		var started, stopped, created, updated string
+		if err := rows.Scan(&c.ID, &c.EngagementID, &c.Goal, &c.ProfileJSON, &c.Status, &c.BudgetJSON,
+			&started, &stopped, &created, &updated); err != nil {
+			return nil, err
+		}
+		c.StartedAt = parseTime(started)
+		c.StoppedAt = parseTime(stopped)
+		c.CreatedAt = parseTime(created)
+		c.UpdatedAt = parseTime(updated)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListAPTImplantsByEngagement(ctx context.Context, engagementID string) ([]domain.APTImplant, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, engagement_id, target_id, platform, architecture,
+		builder_image_ref, binary_sha256, config_artifact_id, status, enrolled_at, last_seen_at, created_at, updated_at
+		FROM apt_implants WHERE engagement_id=? ORDER BY created_at ASC, id ASC`, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.APTImplant{}
+	for rows.Next() {
+		var in domain.APTImplant
+		var enrolled, lastSeen, created, updated string
+		if err := rows.Scan(&in.ID, &in.EngagementID, &in.TargetID, &in.Platform, &in.Architecture,
+			&in.BuilderImage, &in.BinarySHA256, &in.ConfigArtifact, &in.Status,
+			&enrolled, &lastSeen, &created, &updated); err != nil {
+			return nil, err
+		}
+		in.EnrolledAt = parseTime(enrolled)
+		in.LastSeenAt = parseTime(lastSeen)
+		in.CreatedAt = parseTime(created)
+		in.UpdatedAt = parseTime(updated)
+		out = append(out, in)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListAPTImplantSessionsByEngagement(ctx context.Context, engagementID string) ([]domain.APTImplantSession, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, implant_id, engagement_id, session_key_hash, status,
+		sequence_high, last_seen_at, created_at, updated_at FROM apt_implant_sessions
+		WHERE engagement_id=? ORDER BY created_at ASC, id ASC`, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.APTImplantSession{}
+	for rows.Next() {
+		var ss domain.APTImplantSession
+		var lastSeen, created, updated string
+		if err := rows.Scan(&ss.ID, &ss.ImplantID, &ss.EngagementID, &ss.SessionKeyHash, &ss.Status,
+			&ss.SequenceHigh, &lastSeen, &created, &updated); err != nil {
+			return nil, err
+		}
+		ss.LastSeenAt = parseTime(lastSeen)
+		ss.CreatedAt = parseTime(created)
+		ss.UpdatedAt = parseTime(updated)
+		out = append(out, ss)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListAPTStealthActionsByEngagement(ctx context.Context, engagementID string) ([]domain.APTStealthAction, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, engagement_id, implant_id, class, action, status,
+		approval_id, artifact_id, created_at, updated_at FROM apt_stealth_actions
+		WHERE engagement_id=? ORDER BY created_at ASC, id ASC`, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.APTStealthAction{}
+	for rows.Next() {
+		var a domain.APTStealthAction
+		var created, updated string
+		if err := rows.Scan(&a.ID, &a.EngagementID, &a.ImplantID, &a.Class, &a.Action, &a.Status,
+			&a.ApprovalID, &a.ArtifactID, &created, &updated); err != nil {
+			return nil, err
+		}
+		a.CreatedAt = parseTime(created)
+		a.UpdatedAt = parseTime(updated)
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetAPTTelemetrySource(ctx context.Context, id string) (*domain.APTTelemetrySource, error) {
+	var t domain.APTTelemetrySource
+	var enabled int
+	var created, updated string
+	err := s.db.QueryRowContext(ctx, `SELECT id, engagement_id, kind, endpoint, enabled, config_json,
+		created_at, updated_at FROM apt_telemetry_sources WHERE id=?`, id).
+		Scan(&t.ID, &t.EngagementID, &t.Kind, &t.Endpoint, &enabled, &t.ConfigJSON, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	t.Enabled = enabled == 1
+	t.CreatedAt = parseTime(created)
+	t.UpdatedAt = parseTime(updated)
+	return &t, nil
+}
+
+func (s *Store) ListAPTTelemetrySourcesByEngagement(ctx context.Context, engagementID string) ([]domain.APTTelemetrySource, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, engagement_id, kind, endpoint, enabled, config_json,
+		created_at, updated_at FROM apt_telemetry_sources WHERE engagement_id=?
+		ORDER BY created_at ASC, id ASC`, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.APTTelemetrySource{}
+	for rows.Next() {
+		var t domain.APTTelemetrySource
+		var enabled int
+		var created, updated string
+		if err := rows.Scan(&t.ID, &t.EngagementID, &t.Kind, &t.Endpoint, &enabled, &t.ConfigJSON, &created, &updated); err != nil {
+			return nil, err
+		}
+		t.Enabled = enabled == 1
+		t.CreatedAt = parseTime(created)
+		t.UpdatedAt = parseTime(updated)
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateAPTTelemetrySourceEnabled(ctx context.Context, id string, enabled bool, updatedAt time.Time) error {
+	if updatedAt.IsZero() {
+		updatedAt = s.nowUTC()
+	}
+	e := 0
+	if enabled {
+		e = 1
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE apt_telemetry_sources SET enabled=?, updated_at=? WHERE id=?`,
+		e, formatTime(updatedAt), id)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

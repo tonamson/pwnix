@@ -49,6 +49,8 @@ type BuildDocumentOptions struct {
 	IncludePII bool
 	// PartnerSource populates Document.Partner when set.
 	PartnerSource PartnerSectionSource
+	// M12Source populates Document.M12 when set (additive L4/L5 section).
+	M12Source M12SectionSource
 	// Exempt protects captured raw flags for partner_redteam.
 	Exempt FlagExemptor
 }
@@ -76,6 +78,7 @@ type Document struct {
 	Provenance              ProvenanceInfo       `json:"provenance"`
 	Warnings                []string             `json:"warnings"`
 	Partner                 *PartnerSection      `json:"partner,omitempty"`
+	M12                     *M12Section          `json:"m12,omitempty"`
 
 	ground   *Ledger
 	redactor *vault.Redactor
@@ -1175,6 +1178,13 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 		if opts.Exempt != nil {
 			redactPartnerSection(doc.Partner, opts.Exempt.RedactExcept)
 		}
+	}
+	if opts.M12Source != nil {
+		sec, merr := opts.M12Source.M12Section(ctx, engagementID, runID)
+		if merr != nil {
+			return nil, nil, merr
+		}
+		doc.M12 = &sec
 	}
 	doc.exempt = opts.Exempt
 	hash, err := doc.ComputeInputHash()

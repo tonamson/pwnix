@@ -633,4 +633,22 @@ export const apiPaths = {
     `/api/v1/collection/artifacts${queryString({run_id: params.run_id})}`,
   exfilStaged: (params = {}) =>
     `/api/v1/exfil/staged${queryString({run_id: params.run_id})}`,
+  // M12 L4/L5 autonomous APT endpoints.
+  m12Campaigns: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/m12/campaigns`,
+  m12Campaign: (campaignID) => `/api/v1/m12/campaigns/${encodeId(campaignID)}`,
+  m12CampaignAction: (campaignID, action) => `/api/v1/m12/campaigns/${encodeId(campaignID)}/${encodeId(action)}`,
+  m12CampaignKill: (campaignID) => `/api/v1/m12/campaigns/${encodeId(campaignID)}/kill`,
+  m12Implants: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/m12/implants`,
+  m12ImplantSessions: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/m12/implant-sessions`,
+  m12Persistence: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/m12/persistence`,
+  m12ExfilJobs: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/m12/exfil-jobs`,
+  m12ExfilChunks: (jobID) => `/api/v1/m12/exfil-jobs/${encodeId(jobID)}/chunks`,
+  m12ExfilDecrypt: (jobID) => `/api/v1/m12/exfil-jobs/${encodeId(jobID)}/decrypt`,
+  m12StealthActions: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/m12/stealth-actions`,
+  m12VulnRuns: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/m12/vuln-runs`,
+  m12ExploitCandidates: (runID) => `/api/v1/m12/vuln-runs/${encodeId(runID)}/candidates`,
+  m12VulnResearch: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/m12/vulnresearch`,
+  m12ExploitGenerate: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/m12/exploit-candidates`,
+  m12TelemetrySources: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/m12/telemetry-sources`,
+  m12TelemetryCollect: (engagementID, sourceID) => `/api/v1/engagements/${encodeId(engagementID)}/m12/telemetry-sources/${encodeId(sourceID)}/collect`,
 };

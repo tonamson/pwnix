@@ -8,6 +8,8 @@ Keep the deferred items deferred unless told otherwise. Never fake pass counts.
 
 ## CURRENT STATUS (M12 update 2026-12-27 UTC)
 
+- **M12 Task 13 DONE:** authenticated M12 APIs (`internal/api/m12.go`), telemetry bridge (`internal/telemetrybridge`), report M12 section/Navigator (`internal/report/m12.go`), notify M12 events, operator-only/U6 route matrices, web `implants` + `autonomous-apt` pages/clients with EN/VI messages + node test; Go focused tests RC=0; Docker web `npm test` 402 pass and `npm run build` RC=0. Tasks 14–15 remain.
+
 - **M12 Task 12 DONE:** custom payload/stager builder (`internal/payload`) deterministic profiles/encoders/obfuscation, sealed config + stager fake-C2 handshake, artifact/event metadata, pinned `docker/payload-builder.Dockerfile` + sandbox image registry/context/hardening pins; Docker build RC=0; focused `go test ./internal/payload ./internal/implant ./internal/sandbox ./internal/hardening -count=1` RC=0. Tasks 13–15 remain.
 
 - **M12 Task 11 DONE:** L5 exploit/PoC synthesis and verification (`internal/exploitgen`) with mitigation detection/strategy templates, bounded sandbox reliability attempts, artifacts/hashes/attempt rows, review-queue journal fallback, no-host-exec scan + `apt_exploitgen` engine job wiring; focused `go test ./internal/exploitgen ./internal/vulnresearch ./internal/research -count=1` RC=0. Tasks 12–15 remain.

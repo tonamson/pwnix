@@ -280,6 +280,19 @@ var operatorOnlyMatrix = []OperatorOnlySurface{
 	{Action: "stop_oast_session", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stops an OAST session", Method: "POST", Path: "/api/v1/research/oast/sessions/{id}/stop"},
 	{Action: "verify_research_finding", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator requests research verification replay", Method: "POST", Path: "/api/v1/research/findings/{id}/verify"},
 	{Action: "request_research_cve_candidate", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator requests a CVE candidate report", Method: "POST", Path: "/api/v1/research/findings/{id}/cve-candidate"},
+
+	// --- M12 L4/L5 autonomous APT operator actions -------------------------
+	{Action: "m12_start_campaign", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator starts an operator-confirmed M12 autonomous APT campaign", Method: "POST", Path: "/api/v1/engagements/{id}/m12/campaigns"},
+	{Action: "m12_pause_campaign", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator pauses an M12 autonomous APT campaign", Method: "POST", Path: "/api/v1/m12/campaigns/{id}/pause"},
+	{Action: "m12_resume_campaign", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator resumes an M12 autonomous APT campaign", Method: "POST", Path: "/api/v1/m12/campaigns/{id}/resume"},
+	{Action: "m12_stop_campaign", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stops an M12 autonomous APT campaign", Method: "POST", Path: "/api/v1/m12/campaigns/{id}/stop"},
+	{Action: "m12_kill_campaign", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator activates the M12 kill switch for a campaign", Method: "POST", Path: "/api/v1/m12/campaigns/{id}/kill"},
+	{Action: "m12_start_vulnresearch", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator starts M12 L5 vulnerability research", Method: "POST", Path: "/api/v1/engagements/{id}/m12/vulnresearch"},
+	{Action: "m12_start_exploit_generation", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator starts M12 L5 exploit/PoC synthesis and verification", Method: "POST", Path: "/api/v1/engagements/{id}/m12/exploit-candidates"},
+	{Action: "m12_create_telemetry_source", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator registers an M12 telemetry source", Method: "POST", Path: "/api/v1/engagements/{id}/m12/telemetry-sources"},
+	{Action: "m12_set_telemetry_enabled", Category: OperatorOnlyCategoryOperatorSettings, Summary: "Operator enables or disables an M12 telemetry source", Method: "PUT", Path: "/api/v1/engagements/{id}/m12/telemetry-sources/{sourceID}/enabled"},
+	{Action: "m12_collect_telemetry", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator collects and normalizes M12 telemetry", Method: "POST", Path: "/api/v1/engagements/{id}/m12/telemetry-sources/{sourceID}/collect"},
+	{Action: "m12_decrypt_exfil_job", Category: OperatorOnlyCategoryRawEvidenceRead, Summary: "Operator decrypts a completed M12 exfil job (operator-only raw data access)", Method: "POST", Path: "/api/v1/m12/exfil-jobs/{id}/decrypt"},
 }
 
 // OperatorOnlyMatrix returns a deep copy of the declarative operator-only

@@ -1,7 +1,7 @@
 # Pwnix M12 — L4/L5 Autonomous APT Implementation Plan
 
 - Date: 2026-12-25
-- Status: **IN PROGRESS** — Tasks 1–12 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing + defense-evasion action pack + autonomous campaign engine + L4/L5 roles/skills/tool registration + L5 vulnerability research orchestrator + L5 exploit/PoC synthesis and verification + payload/stager builder); Tasks 13–15 remaining (started 2026-12-27)
+- Status: **IN PROGRESS** — Tasks 1–13 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing + defense-evasion action pack + autonomous campaign engine + L4/L5 roles/skills/tool registration + L5 vulnerability research orchestrator + L5 exploit/PoC synthesis and verification + payload/stager builder + APIs/UI/report/telemetry); Tasks 14–15 remaining (started 2026-12-27)
 - Spec: `docs/superpowers/specs/2026-12-25-pwnix-l4-l5-autonomous-apt-addendum.md`
 - Direction report: `docs/superpowers/reports/2026-12-25-pwnix-l4-l5-autonomous-apt-operator-directive.md`
 - Prerequisite: **M11 Tor-only egress completed** (or at minimum M11 fail-closed Tor-only egress guard + U6 re-certification) and current baseline tasks reconciled on `main`. Re-verify post-M11 HEAD contracts at Task 1; do not assume symbols from this planning snapshot.
@@ -268,6 +268,8 @@
 **Verify:** Go targeted tests; Docker web test + build; restore web configs/cleanup generated files.
 
 **Commit:** `feat(m12): add L4/L5 APIs, UI, reports and telemetry bridge`
+
+**Task 13 result (2026-12-27):** DONE — API `internal/api/m12.go` + route wiring/tests: authenticated strict/bounded M12 campaign start/list/status/pause/resume/stop/kill, implants/sessions (session key hash omitted), persistence, exfil jobs/chunks/operator-confirmed decrypt, stealth actions, vuln research/exploit candidate enqueue/status, telemetry source create/toggle/collect; operator-only matrix + U6 security route matrix updated; telemetry bridge `internal/telemetrybridge/telemetry.go` + tests (file/local and Tor-only `.onion` endpoint with egress guard fail-closed, M9 detection JSONL normalize + redaction, bounds/no direct network); report additive `internal/report/m12.go` + BuildDocument option/section (campaign/exfil manifest metadata gated raw/exfil chunk hashes/persistence/stealth/exploit research/ATT&CK techniques + Navigator layer); notify M12 event kinds/titles; web pages/clients `implants` + `autonomous-apt` with EN/VI messages, API path helpers/types and node test; Docker web `npm test` 402 pass/0 fail and `npm run build` RC=0 (web configs restored); Go focused `go test ./internal/api ./internal/report ./internal/telemetrybridge ./internal/notify -count=1` RC=0.
 
 ---
 

@@ -543,6 +543,23 @@ export type ApiPaths = {
   platformCapabilities: () => string;
   collectionArtifacts: (params?: {run_id?: string}) => string;
   exfilStaged: (params?: {run_id?: string}) => string;
+  m12Campaigns: (engagementID: string) => string;
+  m12Campaign: (campaignID: string) => string;
+  m12CampaignAction: (campaignID: string, action: string) => string;
+  m12CampaignKill: (campaignID: string) => string;
+  m12Implants: (engagementID: string) => string;
+  m12ImplantSessions: (engagementID: string) => string;
+  m12Persistence: (engagementID: string) => string;
+  m12ExfilJobs: (engagementID: string) => string;
+  m12ExfilChunks: (jobID: string) => string;
+  m12ExfilDecrypt: (jobID: string) => string;
+  m12StealthActions: (engagementID: string) => string;
+  m12VulnRuns: (engagementID: string) => string;
+  m12ExploitCandidates: (runID: string) => string;
+  m12VulnResearch: (engagementID: string) => string;
+  m12ExploitGenerate: (engagementID: string) => string;
+  m12TelemetrySources: (engagementID: string) => string;
+  m12TelemetryCollect: (engagementID: string, sourceID: string) => string;
 };
 
 export const apiPaths: ApiPaths;

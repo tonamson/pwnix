@@ -223,6 +223,18 @@ func eventKindTitle(kind string) string {
 		return "Chain Created"
 	case domain.NotificationEventChainUpgraded:
 		return "Chain Upgraded"
+	case EventM12CampaignStarted:
+		return "Autonomous Campaign Started"
+	case EventM12CampaignCompleted:
+		return "Autonomous Campaign Completed"
+	case EventM12CampaignStopped:
+		return "Autonomous Campaign Stopped"
+	case EventM12CampaignFailed:
+		return "Autonomous Campaign Failed"
+	case EventM12CrashVerified:
+		return "Vulnerability Crash Verified"
+	case EventM12ReviewRequired:
+		return "Operator Review Required"
 	default:
 		return ""
 	}

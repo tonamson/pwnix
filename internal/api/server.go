@@ -19,6 +19,7 @@ import (
 	"pwnix/internal/egresspolicy"
 	"pwnix/internal/engine"
 	"pwnix/internal/evidence"
+	"pwnix/internal/exfil"
 	"pwnix/internal/impactplanner"
 	"pwnix/internal/impactproof"
 	"pwnix/internal/kb"
@@ -39,6 +40,7 @@ import (
 	"pwnix/internal/secrets"
 	"pwnix/internal/services"
 	"pwnix/internal/store"
+	"pwnix/internal/telemetrybridge"
 	"pwnix/internal/vault"
 	"pwnix/internal/verify"
 )
@@ -174,6 +176,13 @@ type Deps struct {
 	ToolProfileVerifier     ToolProfileVerifier
 	MITMSessionManager      MITMSessionManager
 
+	// M12 L4/L5 autonomous APT API dependencies. Nil optional services fail
+	// closed with 503 on enqueue/collect/decrypt routes.
+	M12CampaignJobs     M12AutoCampaignEnqueuer
+	M12VulnResearchJobs M12VulnResearchEnqueuer
+	M12ExploitGenJobs   M12ExploitGenEnqueuer
+	TelemetryBridge     *telemetrybridge.Bridge
+	M12Exfil            *exfil.JobService
 	// V5 crypto proof API raw-evidence/settings/proof dependencies (nil fails
 	// closed with 503).
 	Evidence       *evidence.Service
@@ -327,6 +336,33 @@ func New(deps Deps) *Server {
 			// Autonomous Impact Maximization A8 operator API.
 			pr.Get("/{id}/impact-goals", s.getImpactGoals)
 			pr.Post("/{id}/impact-campaigns", s.startImpactCampaign)
+			// M12 L4/L5 autonomous APT operator APIs.
+			pr.Route("/{id}/m12", func(pr chi.Router) {
+				pr.Get("/campaigns", s.m12ListCampaigns)
+				pr.Post("/campaigns", s.m12StartCampaign)
+				pr.Get("/implants", s.m12ListImplants)
+				pr.Get("/implant-sessions", s.m12ListImplantSessions)
+				pr.Get("/persistence", s.m12ListPersistence)
+				pr.Get("/exfil-jobs", s.m12ListExfilJobs)
+				pr.Get("/stealth-actions", s.m12ListStealthActions)
+				pr.Get("/vuln-runs", s.m12ListVulnRuns)
+				pr.Post("/vulnresearch", s.m12StartVulnResearch)
+				pr.Post("/exploit-candidates", s.m12StartExploitGen)
+				pr.Get("/telemetry-sources", s.m12ListTelemetrySources)
+				pr.Post("/telemetry-sources", s.m12CreateTelemetrySource)
+				pr.Put("/telemetry-sources/{sourceID}/enabled", s.m12SetTelemetryEnabled)
+				pr.Post("/telemetry-sources/{sourceID}/collect", s.m12CollectTelemetry)
+			})
+		})
+		pr.Route("/api/v1/m12", func(pr chi.Router) {
+			pr.Get("/campaigns/{id}", s.m12GetCampaign)
+			pr.Post("/campaigns/{id}/pause", s.m12CampaignControl("pause"))
+			pr.Post("/campaigns/{id}/resume", s.m12CampaignControl("resume"))
+			pr.Post("/campaigns/{id}/stop", s.m12CampaignControl("stop"))
+			pr.Post("/campaigns/{id}/kill", s.m12CampaignControl("stop"))
+			pr.Get("/vuln-runs/{id}/candidates", s.m12ListExploitCandidates)
+			pr.Get("/exfil-jobs/{id}/chunks", s.m12GetExfilJobChunks)
+			pr.Post("/exfil-jobs/{id}/decrypt", s.m12DecryptExfilJob)
 		})
 		pr.Route("/api/v1/supervisor/threads", func(pr chi.Router) {
 			pr.Post("/", s.createSupervisorThreadFromBody)
