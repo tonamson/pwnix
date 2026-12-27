@@ -8,6 +8,8 @@ Keep the deferred items deferred unless told otherwise. Never fake pass counts.
 
 ## CURRENT STATUS (M12 update 2026-12-27 UTC)
 
+- **M12 Task 14 DONE:** implant/autocampaign/engine M12 E2E tests, env-gated live-smoke hooks with truthful SKIP, `scripts/m12-live-smoke.sh` explicit SKIP/syntax check, race default package set extended with M12 packages; focused tests RC=0, bash -n OK. Task 15 docs/acceptance remains.
+
 - **M12 Task 13 DONE:** authenticated M12 APIs (`internal/api/m12.go`), telemetry bridge (`internal/telemetrybridge`), report M12 section/Navigator (`internal/report/m12.go`), notify M12 events, operator-only/U6 route matrices, web `implants` + `autonomous-apt` pages/clients with EN/VI messages + node test; Go focused tests RC=0; Docker web `npm test` 402 pass and `npm run build` RC=0. Tasks 14–15 remain.
 
 - **M12 Task 12 DONE:** custom payload/stager builder (`internal/payload`) deterministic profiles/encoders/obfuscation, sealed config + stager fake-C2 handshake, artifact/event metadata, pinned `docker/payload-builder.Dockerfile` + sandbox image registry/context/hardening pins; Docker build RC=0; focused `go test ./internal/payload ./internal/implant ./internal/sandbox ./internal/hardening -count=1` RC=0. Tasks 13–15 remain.

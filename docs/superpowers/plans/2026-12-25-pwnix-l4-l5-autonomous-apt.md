@@ -1,7 +1,7 @@
 # Pwnix M12 — L4/L5 Autonomous APT Implementation Plan
 
 - Date: 2026-12-25
-- Status: **IN PROGRESS** — Tasks 1–13 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing + defense-evasion action pack + autonomous campaign engine + L4/L5 roles/skills/tool registration + L5 vulnerability research orchestrator + L5 exploit/PoC synthesis and verification + payload/stager builder + APIs/UI/report/telemetry); Tasks 14–15 remaining (started 2026-12-27)
+- Status: **IN PROGRESS** — Tasks 1–14 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing + defense-evasion action pack + autonomous campaign engine + L4/L5 roles/skills/tool registration + L5 vulnerability research orchestrator + L5 exploit/PoC synthesis and verification + payload/stager builder + APIs/UI/report/telemetry + E2E/live-smoke/security regression); Task 15 acceptance/docs remaining (started 2026-12-27)
 - Spec: `docs/superpowers/specs/2026-12-25-pwnix-l4-l5-autonomous-apt-addendum.md`
 - Direction report: `docs/superpowers/reports/2026-12-25-pwnix-l4-l5-autonomous-apt-operator-directive.md`
 - Prerequisite: **M11 Tor-only egress completed** (or at minimum M11 fail-closed Tor-only egress guard + U6 re-certification) and current baseline tasks reconciled on `main`. Re-verify post-M11 HEAD contracts at Task 1; do not assume symbols from this planning snapshot.
@@ -287,6 +287,8 @@
 **Verify:** targeted + full gate; run smoke if assigned target configured otherwise record skip.
 
 **Commit:** `test(m12): add L4/L5 e2e, live smoke, soak and security regression`
+
+**Task 14 result (2026-12-27):** DONE — `internal/implant/e2e_m12_test.go` full in-process implant lifecycle (enroll/heartbeat/command/chunk/resume/uninstall/restart, secret/plaintext log checks), `internal/autocampaign/e2e_m12_test.go` multi-step profile auto-approval + destructive two-key + verification + report + audit chain, `internal/engine/m12_e2e_test.go` M12 store/report-section/telemetry/kill-switch integration; env-gated `TestM12LiveSmoke*` hooks explicit truthful SKIP when `PWNIX_M12_LIVE!=1`; `scripts/m12-live-smoke.sh` syntax + explicit SKIP when live env absent (requires target/session/profile and Docker when enabled); `scripts/race-tests.sh` default focused package set extended with M12 packages; focused tests RC=0; bash -n + live smoke SKIP output recorded.
 
 ---
 
