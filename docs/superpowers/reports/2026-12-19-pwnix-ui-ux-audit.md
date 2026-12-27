@@ -405,3 +405,12 @@ Frontend:
 | `vault-en-390-dark-after.png` | 41053 | `d1a27b714b20157a477c17d204bdace855e45c876a9a9700648b762c287820b5` |
 
 Truthful skips: no live stack/provider run is claimed for these browser screenshots; axe remains truthfully skipped (not installed offline, Task 11); OWASP Phase 2 full live acceptance remains not green pending operator-provided live provider/sentinel/category proof.
+
+
+## 19. Task 13 final gate summary (audit/acceptance/runbook)
+
+- Inventory gate after all UI tasks: `ui-inventory.mjs` → routes **40**, controls **1997**, unknownControls **0**, navHrefs **28**, settingsTabs **12**, namespaces **53**; verdicts BACKED 1847, BACKED-READONLY 110, all failure verdicts **0** (`MISING-STATE=40` is the shared Button primitive heuristic, 1 per route).
+- Final web gate: `npm test` → **474 tests, 474 pass, 0 fail, 0 skipped**; `npm run build` → **RC=0**; final browser `ui-overhaul.spec.mjs` + `evidence-access.spec.mjs` → **6 passed (16.3s)**; curated 18 before/after pairs in `docs/superpowers/reports/assets/2026-12-19-ui-overhaul/` with SHA-256 manifest.
+- Full Go gate: `go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"` → **FAIL** only at `internal/sandbox.TestIAPDockerfileSyncPinsAndLabels` (`expected 244 files, has 241`), because pre-existing uncommitted `internal/guardbypass/` work also modified `internal/sandbox/iaptools_test.go` without refreshing `internal/sandbox/iapbuild/context.tar.gz`; all other packages passed. Not modified/staged by UI tasks.
+- Docs published: `docs/superpowers/reports/2026-12-19-pwnix-ui-ux-overhaul-acceptance.md` (criteria table, commands, truthful skips/residuals), `docs/guides/ui-operations.md` (navigation, evidence, reports, tokens/theme/locale, error recovery, limitations), `docs/guides/reporting-stats-logs.md` (web console notes), roadmap §14 status, untracked `.superpowers/.../progress.md`.
+- Independent final review: **BLOCKED** — background reviewer invocation failed with `Authentication Fails, Your api key: ****90be is invalid`; no APPROVED verdict claimed. All other Task 13 artifacts and gates are recorded truthfully; remaining handoff tracks (V5 `internal/cryptoimpact`, M10 truthful skips, full `ci-docker`/race, OWASP Phase 2 live acceptance) remain open.

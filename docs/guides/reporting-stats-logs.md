@@ -705,3 +705,10 @@ it executes, renumber goose prefixes consistently so ordering stays monotonic.
 ## Related guides
 
 - [Attack coverage and M9 assigned-target validation](attack-coverage.md)
+
+## Web console notes (Tactical Telemetry overhaul)
+
+- **Stats** now shows one filter bar, one unit-labelled token chart (`Total tokens`), a totals band and one breakdown table with a totals row; estimated values are explicitly flagged. Check the breakdown table for per-group requests/tokens/latency and use the group-by selector to switch dimensions.
+- **Logs** keeps Audit events and System logs tabs. Audit chain verification failures render a red failure state with the error (never an all-clear), unknown verification is preserved as unknown in JSON export, and *Export JSONL* downloads the current applied filter scope. Payload details expand in-place per row.
+- **Reports** show Final/Interim status derived from run status and expose evidence in the report surface; target proof is readable on authorized detail/report surfaces while operator secrets never render. Use the report language selector independently from the UI locale.
+- Raw JSON/technical parameters remain available under closed Advanced disclosures; the default view is the end-user summary. See [UI operations](ui-operations.md) for evidence reveal/copy/download, redacted sharing copies, error recovery and runbook steps.
