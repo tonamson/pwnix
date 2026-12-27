@@ -60,6 +60,25 @@ func TestPartnerReportProfileBuildPopulatesSection(t *testing.T) {
 	require.ErrorIs(t, err, ErrFlagExemptorRequired)
 }
 
+type panicExemptor struct{}
+
+func (panicExemptor) RedactExcept(string) string {
+	panic("partner exemption must not be used for non-partner report profiles")
+}
+
+func TestNonPartnerProfileExportIgnoresPartnerExemption(t *testing.T) {
+	f := seedProfileFixture(t)
+	for _, profile := range []domain.ReportProfile{
+		domain.ReportProfileBugBounty, domain.ReportProfileClientRedteam, domain.ReportProfileTechnicalWriteup, domain.ReportProfileAPTAttack,
+	} {
+		_, _, err := ExportProfileZIP(f.ctx, f.deps, ProfileExportOptions{
+			EngagementID: f.engID, RunID: f.runID, Profile: profile, Language: "en",
+			IncludeEvidence: true, RedactPII: true, Exempt: panicExemptor{},
+		})
+		require.NoError(t, err, profile)
+	}
+}
+
 func TestNonPartnerProfileIgnoresPartnerExemption(t *testing.T) {
 	f := seedProfileFixture(t)
 	section := PartnerSection{

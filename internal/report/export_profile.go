@@ -165,6 +165,17 @@ func validateExportEntry(name string, data []byte, redactor *vault.Redactor, red
 
 func effectiveRedactPII(includePII bool) bool { return !includePII }
 
+// exportExemptForProfile scopes partner flag exemptions to the partner_redteam
+// report profile only. Other profiles must use the normal vault/PII redactor
+// floor; applying the partner base-exemption pipeline to them can alter or
+// reject otherwise valid rendered output.
+func exportExemptForProfile(profile domain.ReportProfile, exempt FlagExemptor) FlagExemptor {
+	if profile == domain.ReportProfilePartnerRedteam {
+		return exempt
+	}
+	return nil
+}
+
 func checkExportProfileFileCaps(pocFiles, totalFiles int) error {
 	if pocFiles < 0 || totalFiles < 0 || pocFiles > MaxExportPackageFiles || totalFiles > MaxExportProfileZIPFiles {
 		return errExportTooLarge
@@ -226,7 +237,8 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 		deps.Now = opts.Now
 	}
 	redactPII := effectiveRedactPII(opts.IncludePII)
-	buildOpts := BuildDocumentOptions{EngagementID: opts.EngagementID, RunID: opts.RunID, Profile: profile, IncludePII: opts.IncludePII, Exempt: opts.Exempt, PartnerSource: opts.PartnerSource}
+	exempt := exportExemptForProfile(profile, opts.Exempt)
+	buildOpts := BuildDocumentOptions{EngagementID: opts.EngagementID, RunID: opts.RunID, Profile: profile, IncludePII: opts.IncludePII, Exempt: exempt, PartnerSource: opts.PartnerSource}
 	doc, ledger, err := BuildDocument(ctx, deps, buildOpts)
 	if err != nil {
 		return nil, ExportManifest{}, err
@@ -246,7 +258,7 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 	if err != nil {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
-	mdData, err := scrubExportOutputExempt([]byte(mdRaw), deps.Redactor, redactPII, opts.Exempt)
+	mdData, err := scrubExportOutputExempt([]byte(mdRaw), deps.Redactor, redactPII, exempt)
 	if err != nil {
 		return nil, ExportManifest{}, errExportValidationFailed
 	}
@@ -255,7 +267,7 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 	if err != nil {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
-	htmlData, err := scrubExportOutputExempt(htmlRaw, deps.Redactor, redactPII, opts.Exempt)
+	htmlData, err := scrubExportOutputExempt(htmlRaw, deps.Redactor, redactPII, exempt)
 	if err != nil {
 		return nil, ExportManifest{}, errExportValidationFailed
 	}
@@ -267,7 +279,7 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 	if err != nil {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
-	jsonData, err := scrubExportOutputExempt(jsonRaw, deps.Redactor, redactPII, opts.Exempt)
+	jsonData, err := scrubExportOutputExempt(jsonRaw, deps.Redactor, redactPII, exempt)
 	if err != nil || !json.Valid(jsonData) {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
@@ -276,11 +288,11 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 	if err != nil {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
-	graphJSONData, err := scrubExportOutputExempt(graphJSONRaw, deps.Redactor, redactPII, opts.Exempt)
+	graphJSONData, err := scrubExportOutputExempt(graphJSONRaw, deps.Redactor, redactPII, exempt)
 	if err != nil || !json.Valid(graphJSONData) {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
-	graphMMDData, err := scrubExportOutputExempt([]byte(RenderGraphMMD(doc.Graph)), deps.Redactor, redactPII, opts.Exempt)
+	graphMMDData, err := scrubExportOutputExempt([]byte(RenderGraphMMD(doc.Graph)), deps.Redactor, redactPII, exempt)
 	if err != nil {
 		return nil, ExportManifest{}, errExportValidationFailed
 	}
@@ -289,7 +301,7 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 	if err != nil {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
-	navData, err := scrubExportOutputExempt(navRaw, deps.Redactor, redactPII, opts.Exempt)
+	navData, err := scrubExportOutputExempt(navRaw, deps.Redactor, redactPII, exempt)
 	if err != nil || !json.Valid(navData) {
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
@@ -452,7 +464,7 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 				skip(id, ExportSkipDuplicate)
 				continue
 			}
-			clean, err := scrubExportOutputExempt(data, deps.Redactor, redactPII, opts.Exempt)
+			clean, err := scrubExportOutputExempt(data, deps.Redactor, redactPII, exempt)
 			if err != nil {
 				return nil, ExportManifest{}, ErrRedactionLeak
 			}
@@ -494,7 +506,7 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 		return nil, ExportManifest{}, errExportRenderFailed
 	}
 	manifestJSON = append(manifestJSON, '\n')
-	cleanManifest, err := scrubExportOutputExempt(manifestJSON, deps.Redactor, redactPII, opts.Exempt)
+	cleanManifest, err := scrubExportOutputExempt(manifestJSON, deps.Redactor, redactPII, exempt)
 	if err != nil {
 		return nil, ExportManifest{}, ErrRedactionLeak
 	}
@@ -516,7 +528,7 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 			}
 			continue
 		}
-		if err := validateExportEntryExempt(name, entry.data, deps.Redactor, redactPII, opts.Exempt); err != nil {
+		if err := validateExportEntryExempt(name, entry.data, deps.Redactor, redactPII, exempt); err != nil {
 			return nil, ExportManifest{}, err
 		}
 	}
