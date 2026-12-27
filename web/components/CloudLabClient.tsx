@@ -45,6 +45,7 @@ import {
   splitList,
 } from '@/lib/cloudAllowlist.mjs';
 import type {CloudAllowlistPresent} from '@/lib/cloudAllowlist.mjs';
+import {serverInputValue} from '@/lib/settingsDisplay.mjs';
 import {formatDateTimeLocal} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
@@ -189,10 +190,10 @@ function settingsToForm(settings: CloudSettings): SettingsForm {
     gcpHosts: hosts.gcp,
     lab_cloud_enabled: Boolean(settings.lab_cloud_enabled),
     allow_insecure_lab_endpoints: Boolean(settings.allow_insecure_lab_endpoints),
-    credential_ttl_seconds: String(settings.credential_ttl_seconds ?? 300),
-    requests_per_minute: String(settings.rate_limit?.requests_per_minute ?? 60),
-    burst: String(settings.rate_limit?.burst ?? 10),
-    max_concurrent: String(settings.rate_limit?.max_concurrent ?? 2),
+    credential_ttl_seconds: serverInputValue(settings.credential_ttl_seconds),
+    requests_per_minute: serverInputValue(settings.rate_limit?.requests_per_minute),
+    burst: serverInputValue(settings.rate_limit?.burst),
+    max_concurrent: serverInputValue(settings.rate_limit?.max_concurrent),
   };
 }
 

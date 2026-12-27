@@ -108,8 +108,8 @@ test.describe('UI knowledge pages', () => {
     await expect(totalsRow).toContainText(EN.Stats.totalsRowLabel);
     await expect(totalsRow).toContainText('175');
     const text = await page.locator('body').innerText();
-    expect(text).not.toContain(EN.Stats.overviewTitle);
-    expect(text).not.toContain(EN.Stats.roleBreakdownTitle);
+    expect(text).not.toContain('Data overview');
+    expect(text).not.toContain('Usage by AI role');
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
     if (SCREEN_DIR) await page.screenshot({path: join(SCREEN_DIR, 'en-1440-stats.png'), fullPage: false});
     await page.goto(`${baseURL}/vi/stats`, {waitUntil: 'networkidle'});

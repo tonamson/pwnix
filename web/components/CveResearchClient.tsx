@@ -40,6 +40,7 @@ import {
 import {ApiError} from '@/lib/apiErrors.mjs';
 import {scanAvailability, scanErrorKey} from '@/lib/cveUiSimple.mjs';
 import {parseCuratorRoutingText} from '@/lib/curator.mjs';
+import {serverInputValue} from '@/lib/settingsDisplay.mjs';
 import {formatDateTimeLocal, formatNumber} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
@@ -193,11 +194,11 @@ function curatorSettingsToForm(settings: CuratorSettings): CuratorForm {
   }
   return {
     enabled: Boolean(settings.enabled),
-    interval_minutes: String(settings.interval_minutes ?? 360),
-    initial_backfill_days: String(settings.initial_backfill_days ?? 30),
-    pending_recheck_days: String(settings.pending_recheck_days ?? 30),
-    max_items_per_run: String(settings.max_items_per_run ?? 100),
-    token_budget_per_run: String(settings.token_budget_per_run ?? 200000),
+    interval_minutes: serverInputValue(settings.interval_minutes),
+    initial_backfill_days: serverInputValue(settings.initial_backfill_days),
+    pending_recheck_days: serverInputValue(settings.pending_recheck_days),
+    max_items_per_run: serverInputValue(settings.max_items_per_run),
+    token_budget_per_run: serverInputValue(settings.token_budget_per_run),
     modelRoutingText: routingText,
     enabled_sources: sources,
   };
@@ -226,10 +227,10 @@ function settingsToForm(settings: IntelSettings): SettingsForm {
     : [];
   return {
     enabled_sources: sources,
-    cache_ttl_sec: String(settings.cache_ttl_sec ?? 0),
-    fresh_since_days: String(settings.fresh_since_days ?? 0),
-    watch_interval_hours: String(settings.watch_interval_hours ?? 0),
-    default_quota_per_minute: String(settings.default_quota_per_minute ?? 0),
+    cache_ttl_sec: serverInputValue(settings.cache_ttl_sec),
+    fresh_since_days: serverInputValue(settings.fresh_since_days),
+    watch_interval_hours: serverInputValue(settings.watch_interval_hours),
+    default_quota_per_minute: serverInputValue(settings.default_quota_per_minute),
     auto_web_research: Boolean(settings.auto_web_research),
     allowlistText: Array.isArray(settings.research_allowlist)
       ? settings.research_allowlist.join('\n')

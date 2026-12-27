@@ -317,3 +317,25 @@ Frontend:
 - **Late-milestone routes**: verified all landed routes have localized page entries and component contracts (`attack-coverage`, `partner`, `sessions`, `cloud`, `research`, `system`, `crypto`, `impact`, `autonomous-apt`, `implants`, `playbooks`, `policy`) with static EN/VI pages served in the browser check; V4/V5 crypto/impact proof pages retain approval-bound execution and readable target evidence contracts.
 - **Tests**: new `web/tests/ui-late-milestones.test.mjs` (4 tests) and `web/tests/browser/ui-late-milestones.spec.mjs` (3 browser tests). Full web unit suite **452 tests, 449 pass, 0 fail, 3 skipped**; static build **RC=0**. Browser `ui-late-milestones.spec.mjs` via `web-e2e`: **3 passed (2.9s)** — coverage mapped legend + skip reason + Navigator/report export API requests EN/VI, Partner target flag/proof reveal + custody only when returned + operator/Tor secrets absent, all late routes HTTP 200 EN/VI. Screenshots untracked under `.superpowers/sdd/2026-12-19-pwnix-ui-ux-overhaul/screens-task9/`.
 - Generated build outputs restored/removed.
+
+## 15. Task 10 progress (fake-control removal, dead-end cleanup, regression suite)
+
+### Removal / wiring list
+
+| ID | Page | Control | Current behavior (before) | Requirement source | Decision | Replacement path | Test | Reviewer |
+|---|---|---|---|---|---|---|---|---|
+| R-01 | `/runs` RunView | Approve / deny buttons in Approvals tab | Duplicate approval decision surface alongside `/approvals` | Task 6 / spec §8 | relocate | `ApprovalList readOnly` summary + `/approvals?engagement_id=…` link | `ui-batch2`, `regression: duplicate decisions/status surfaces link to one canonical surface` | operator |
+| R-02 | `/settings/rate-limits` | Default/L3 number inputs | Client fallback values `100/200/60/10/2` when server omitted fields | Task 7 / Task 10 | wire | `serverDisplayValue` / `serverInputValue`, exact server value or “Not set”, zero meaning, effective L3 preview | `settings-defaults`, `ui-settings`, `regression: settings never invent numeric defaults` | operator |
+| R-03 | `/settings/cloud`, `/settings/cve-research` | Cloud TTL/rate and curator/intel settings forms | Numeric `??` fallbacks for omitted server settings | Task 7 / Task 10 | wire | `serverInputValue` in `settingsToForm` / `curatorSettingsToForm` | `ui-regressions`, `settings-enduser` | operator |
+| R-04 | `/stats` | Duplicate overview StatCard wall + role breakdown table | Same totals/roles repeated in separate cards/tables | Task 8 / Task 10 | remove | Single filter bar, totals band, unit-labelled chart, breakdown table with totals row + estimated flag; dead `Stats.overview*` / `roleBreakdown*` message keys removed | `ui-knowledge`, `ui-regressions` | operator |
+| R-05 | `/settings/retention` | “Run cleanup now” | Immediate real purge POST with no typed confirmation | Task 7 / Task 10 | wire | Confirmation modal with policy summary, preview guidance, typed `PURGE` gate | `ui-settings`, `ui-regressions` | operator |
+| R-06 | `/settings/tools` | Callback (OAST) section | OAST form sat adjacent to tool cards without a separate section boundary | Task 7 | relocate | Independent `callback-oast-section` outside read-only `tool-manifest`, no execute control | `ui-settings` | operator |
+| R-07 | `/partner` | Evidence/captures/custody/anonymity | Raw tables; no evidence panel or bounded Tor copy; secret inputs plain text | Task 9 | wire | `EvidencePanel`, collections/custody only when API returns, target flags raw proof, reports table, `SecretField` write-only Tor fields, honest limits | `ui-late-milestones`, `partner.test` | operator |
+| R-08 | `/attack-coverage` | Navigator export links | Raw auth-less `<a>` links to export endpoints | Task 9 | wire | Authenticated `downloadAttackCoveragePlatformNavigator` / `downloadAttackCoverageReportNavigator` helpers via API client | `ui-late-milestones`, `attack-coverage.test` | operator |
+
+### Sweep and regression evidence
+
+- Sweep over `web/components` and `web/app`: **0** hits for `TODO|FIXME|coming soon|placeholder data|mock data|href="#"`; **0** `dangerouslySetInnerHTML`; only dynamic route segment is `[locale]` (static export preserved); no blanket mask helpers (`alwaysMask|redactAll|maskAllSecrets`).
+- Dead/key cleanup: removed obsolete `Stats.overview*` and `Stats.roleBreakdown*` keys from both EN/VI; message catalogs remain in full key parity.
+- Tests: new `web/tests/ui-regressions.test.mjs` (7 `regression:` tests) and `web/tests/browser/ui-regressions.spec.mjs` (3 browser tests). Full web unit suite **459 tests, 456 pass, 0 fail, 3 skipped**; static build **RC=0**. Browser `ui-regressions.spec.mjs` via `web-e2e`: **3 passed (3.4s)** — settings no fake defaults/dead links/placeholder copy at 1440/390, RunView read-only approvals link + disabled stop reason, VI 390 retention typed confirmation + no overflow. Screenshots untracked under `.superpowers/sdd/2026-12-19-pwnix-ui-ux-overhaul/screens-task10/`.
+- Generated build outputs restored/removed.
