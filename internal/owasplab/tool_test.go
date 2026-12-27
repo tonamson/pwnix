@@ -22,6 +22,8 @@ func TestLabmapToolRejectsUnknownCategory(t *testing.T) {
 	}
 	if _, err := QueryMap(Query{Mode: "chain", Value: "no-such-chain"}); err == nil {
 		t.Fatal("expected unknown chain error")
+	} else if !strings.Contains(err.Error(), "valid: ") {
+		t.Fatalf("unknown chain error must list valid IDs: %v", err)
 	}
 	// Missing values must fail with an explicit non-empty-value error that
 	// lists the valid chains so agents can self-correct.

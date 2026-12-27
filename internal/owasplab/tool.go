@@ -87,20 +87,25 @@ func QueryMap(q Query) (any, error) {
 		return a, nil
 	case "chain":
 		if value == "" {
-			ids := make([]string, 0, len(Get().Chains))
-			for _, ch := range Get().Chains {
-				ids = append(ids, ch.ID)
-			}
-			return nil, fmt.Errorf("owasplab: chain requires a non-empty value (valid: %s)", strings.Join(ids, ", "))
+			return nil, fmt.Errorf("owasplab: chain requires a non-empty value (valid: %s)", strings.Join(chainIDs(), ", "))
 		}
 		ch, ok := FindChain(value)
 		if !ok {
-			return nil, fmt.Errorf("owasplab: unknown chain %q", q.Value)
+			return nil, fmt.Errorf("owasplab: unknown chain %q (valid: %s)", q.Value, strings.Join(chainIDs(), ", "))
 		}
 		return ch, nil
 	default:
 		return nil, fmt.Errorf("owasplab: unknown query mode %q", q.Mode)
 	}
+}
+
+func chainIDs() []string {
+	chains := Get().Chains
+	ids := make([]string, 0, len(chains))
+	for _, ch := range chains {
+		ids = append(ids, ch.ID)
+	}
+	return ids
 }
 
 // ToolSpec returns the read-only structural description of the agent-facing
