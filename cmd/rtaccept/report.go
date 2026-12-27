@@ -498,7 +498,7 @@ func (r *Runner) CheckReport(ctx context.Context, eng EngagementEvidence) Check 
 		}
 	}
 	if strings.TrimSpace(eng.RunID) != "" {
-		if _, err := r.waitRunTerminal(ctx, eng.RunID); err != nil {
+		if err := r.waitRunCompleted(ctx, eng.RunID); err != nil {
 			c.Status = CheckFail
 			c.Detail = err.Error()
 			return c

@@ -417,6 +417,20 @@ func (r *Runner) approvePendingLabApprovals(ctx context.Context, runID, engageme
 	return approved, nil
 }
 
+// waitRunCompleted waits for the acceptance run to finish and requires a
+// successful completed status so a failed planner/worker run cannot be hidden
+// behind deterministic report/PoC checks.
+func (r *Runner) waitRunCompleted(ctx context.Context, runID string) error {
+	status, err := r.waitRunTerminal(ctx, runID)
+	if err != nil {
+		return err
+	}
+	if status != "completed" {
+		return fmt.Errorf("rtaccept: run %s terminal status=%s", runID, status)
+	}
+	return nil
+}
+
 // waitRunTerminal waits for a run to reach a terminal state before report/PoC
 // freshness checks so the report input hash cannot change mid-render. When
 // PWNIX_OWASP_APPROVE_LAB_ACTIONS=1, pending tool-invocation approvals for

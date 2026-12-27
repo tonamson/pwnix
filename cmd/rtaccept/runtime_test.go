@@ -208,6 +208,23 @@ func TestWaitRunTerminalFailsFastOnPausedWithoutApprovals(t *testing.T) {
 	}
 }
 
+func TestWaitRunCompletedRejectsFailedTerminalStatus(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer rtaccept-test-token-sentinel" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": "run-failed", "status": "failed"})
+	}))
+	defer srv.Close()
+	r := &Runner{Client: newTestClient(t, srv.URL), PollInterval: time.Millisecond, PollTimeout: time.Second}
+	err := r.waitRunCompleted(context.Background(), "run-failed")
+	if err == nil || !strings.Contains(err.Error(), "terminal status=failed") {
+		t.Fatalf("want failed terminal error, got %v", err)
+	}
+}
+
 func TestWaitRunTerminalApprovesPendingLabActions(t *testing.T) {
 	t.Setenv("PWNIX_OWASP_APPROVE_LAB_ACTIONS", "1")
 	approved := 0
