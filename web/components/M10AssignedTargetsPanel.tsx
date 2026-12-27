@@ -101,9 +101,9 @@ export default function M10AssignedTargetsPanel() {
               <span>{row.endpoint}</span>
               <Badge>{row.status}</Badge>
               {row.credential_ref ? <span className="text-xs opacity-70">credential_ref: {row.credential_ref}</span> : null}
-              <button type="button" className="rounded border px-2 py-0.5 text-xs" onClick={() => revokeTarget(row.id)}>{t('revoke')}</button>
+              <button type="button" className="rounded-none border px-2 py-0.5 text-xs" onClick={() => revokeTarget(row.id)}>{t('revoke')}</button>
               {name === 'kubernetes' ? (
-                <button type="button" className="rounded border px-2 py-0.5 text-xs" onClick={() => bootstrapK8s(row.id)}>{t('bootstrap')}</button>
+                <button type="button" className="rounded-none border px-2 py-0.5 text-xs" onClick={() => bootstrapK8s(row.id)}>{t('bootstrap')}</button>
               ) : null}
             </li>
           ))}
@@ -126,7 +126,7 @@ export default function M10AssignedTargetsPanel() {
         <p className="text-xs">{t('noSecrets')}</p>
         <div className="flex flex-wrap gap-2">
           <Input aria-label={t('engagement')} placeholder={t('engagement')} value={engagementId} onChange={(e) => setEngagementId(e.target.value)} />
-          <button type="button" className="rounded border px-3 py-1 text-sm" onClick={load}>{t('load')}</button>
+          <button type="button" className="rounded-none border px-3 py-1 text-sm" onClick={load}>{t('load')}</button>
         </div>
         {notice ? <p className="text-xs text-danger">{notice}</p> : null}
         <div className="grid gap-2 md:grid-cols-3">
@@ -146,7 +146,7 @@ export default function M10AssignedTargetsPanel() {
           <Input aria-label={t('assignedBy')} placeholder={t('assignedBy')} value={assignedBy} onChange={(e) => setAssignedBy(e.target.value)} />
           <Input aria-label={t('authNote')} placeholder={t('authNote')} value={authNote} onChange={(e) => setAuthNote(e.target.value)} />
         </div>
-        <button type="button" className="rounded border px-3 py-1 text-sm" onClick={createTarget}>{t('create')}</button>
+        <button type="button" className="rounded-none border px-3 py-1 text-sm" onClick={createTarget}>{t('create')}</button>
         {targetSection('identity', t('identity'))}
         {targetSection('kubernetes', t('kubernetes'))}
         {targetSection('endpoint', t('endpoint'))}
@@ -157,13 +157,13 @@ export default function M10AssignedTargetsPanel() {
             {devices.map((d) => (
               <li key={d.id} className="flex flex-wrap items-center gap-2">
                 <span>{d.platform} {d.endpoint}</span><Badge>{d.status}</Badge>
-                <button type="button" className="rounded border px-2 py-0.5 text-xs" onClick={() => revokeDevice(d.id)}>{t('revoke')}</button>
+                <button type="button" className="rounded-none border px-2 py-0.5 text-xs" onClick={() => revokeDevice(d.id)}>{t('revoke')}</button>
               </li>
             ))}
             {apps.map((a) => (
               <li key={a.id} className="flex flex-wrap items-center gap-2">
                 <span>{a.platform} {a.package_id ?? a.bundle_id ?? ''}</span><Badge>{a.status}</Badge>
-                <button type="button" className="rounded border px-2 py-0.5 text-xs" onClick={() => revokeApp(a.id)}>{t('revoke')}</button>
+                <button type="button" className="rounded-none border px-2 py-0.5 text-xs" onClick={() => revokeApp(a.id)}>{t('revoke')}</button>
               </li>
             ))}
           </ul>

@@ -39,7 +39,7 @@ function renderInline(nodes: MarkdownInline[]): ReactNode {
         return (
           <code
             key={index}
-            className="rounded bg-surface-2 px-1 py-0.5 font-mono text-[0.85em] text-text"
+            className="rounded-none bg-surface-2 px-1 py-0.5 font-mono text-[0.85em] text-text"
           >
             {node.value}
           </code>
@@ -90,7 +90,7 @@ function renderBlock(block: MarkdownBlock, index: number, headingLevel?: number)
       return (
         <div
           key={index}
-          className="my-3 overflow-hidden rounded-card border border-border bg-surface-2"
+          className="my-3 overflow-hidden rounded-none border border-border bg-surface-2"
         >
           {block.language ? (
             <div className="border-b border-border px-3 py-1 font-mono text-[11px] uppercase tracking-wide text-muted">

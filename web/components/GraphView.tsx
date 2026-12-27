@@ -180,7 +180,7 @@ function RunNode({data}: NodeProps) {
     <div
       title={d.fullTitle}
       className={cn(
-        'relative flex flex-col justify-between overflow-hidden rounded-card border bg-surface py-2 pl-4 pr-3 text-left',
+        'relative flex flex-col justify-between overflow-hidden rounded-none border bg-surface py-2 pl-4 pr-3 text-left',
         d.selected ? 'border-primary ring-1 ring-primary' : 'border-border',
       )}
       style={{width: CARD_WIDTH, height: CARD_HEIGHT}}
@@ -195,7 +195,7 @@ function RunNode({data}: NodeProps) {
       <span className={cn('inline-flex items-center gap-1.5 text-[11px] font-medium', TONE_TEXT[d.tone])}>
         <span
           aria-hidden="true"
-          className={cn('h-1.5 w-1.5 rounded-full', d.running && 'motion-safe:animate-pulse')}
+          className={cn('h-1.5 w-1.5 rounded-none', d.running && 'motion-safe:animate-pulse')}
           style={{background: TONE_VAR[d.tone]}}
         />
         {d.statusLabel}
@@ -352,7 +352,7 @@ export default function GraphView({
           <span key={status} className="inline-flex items-center gap-1.5">
             <span
               aria-hidden="true"
-              className="h-2 w-2 rounded-full"
+              className="h-2 w-2 rounded-none"
               style={{background: TONE_VAR[toneOf(status)]}}
             />
             <span className="text-text">{statusText(status)}</span>
@@ -365,7 +365,7 @@ export default function GraphView({
         <div
           role="group"
           aria-label={ariaLabel ?? t('graphAriaLabel')}
-          className="h-[70vh] w-full overflow-hidden rounded-card border border-border bg-surface-2/40"
+          className="h-[70vh] w-full overflow-hidden rounded-none border border-border bg-surface-2/40"
         >
           <ReactFlow
             nodes={flowNodes}
@@ -416,7 +416,7 @@ export default function GraphView({
         {onSelectNode ? <p>{t('graphHint')}</p> : null}
       </div>
 
-      <details className="rounded-card border border-border bg-surface p-3">
+      <details className="rounded-none border border-border bg-surface p-3">
         <summary className="cursor-pointer text-xs font-medium text-text">{t('graphTextList')}</summary>
         <div className="mt-3 space-y-3">
           <div>

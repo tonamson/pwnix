@@ -42,7 +42,7 @@ function MetricCard({
   tone?: 'success' | 'danger' | 'warning' | 'neutral';
 }) {
   return (
-    <div className="rounded-card border border-border bg-surface-2 p-3">
+    <div className="rounded-none border border-border bg-surface-2 p-3">
       <p className="text-[11px] uppercase tracking-wide text-muted">{label}</p>
       <p className="mt-1 break-words font-mono text-base font-semibold text-text">
         {tone ? <Badge tone={tone}>{String(value)}</Badge> : String(value)}
@@ -159,12 +159,12 @@ export default function MetricsPanel() {
                 ) : null}
               </div>
               {latest.skip_reason ? (
-                <p className="rounded-md border border-danger/40 bg-danger/10 p-2 text-xs text-danger">
+                <p className="rounded-none border border-danger/40 bg-danger/10 p-2 text-xs text-danger">
                   {t('metricsSkipReason')}: {latest.skip_reason}
                 </p>
               ) : null}
               {latest.operator_deviation ? (
-                <p className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-warning">
+                <p className="rounded-none border border-warning/40 bg-warning/10 p-2 text-xs text-warning">
                   {t('metricsOperatorDeviation')}: {latest.operator_deviation}
                 </p>
               ) : null}

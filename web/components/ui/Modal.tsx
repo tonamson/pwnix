@@ -119,7 +119,7 @@ export function Modal({
         aria-describedby={description ? descriptionId : undefined}
         tabIndex={-1}
         className={cn(
-          'relative max-h-[85vh] w-full overflow-y-auto rounded-card border border-border bg-surface p-5 text-text shadow-xl focus-visible:outline-none',
+          'relative max-h-[85vh] w-full overflow-y-auto border border-border bg-surface p-5 text-text focus-visible:outline-none',
           SIZE_CLASS[size],
           className,
         )}
@@ -143,7 +143,7 @@ export function Modal({
                 type="button"
                 aria-label={resolvedCloseLabel}
                 onClick={onClose}
-                className="rounded-card px-2 py-1 text-lg leading-none text-muted transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="rounded-none px-2 py-1 text-lg leading-none text-muted transition-colors hover:bg-surface-2 hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <span aria-hidden="true">×</span>
               </button>

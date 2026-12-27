@@ -467,12 +467,12 @@ export default function NotificationsClient() {
     <div className="space-y-6" data-testid="notifications-settings">
       <Header />
 
-      <div className="rounded-card border border-border bg-surface p-3 text-xs">
+      <div className="rounded-none border border-border bg-surface p-3 text-xs">
         <div className="font-semibold text-text">{t('securityTitle')}</div>
         <p className="mt-1 text-muted">{t('securityNotice')}</p>
         <div
           data-testid="notification-redaction-preview"
-          className="mt-2 rounded-card border border-border bg-surface-2/50 px-2 py-1.5 text-muted"
+          className="mt-2 rounded-none border border-border bg-surface-2/50 px-2 py-1.5 text-muted"
         >
           {t('redactionPreviewLabel')}:{' '}
           <code className="break-all font-mono text-text" data-testid="notification-redaction-example">
@@ -528,7 +528,7 @@ export default function NotificationsClient() {
                     key={channel.id}
                     data-testid="notification-channel-card"
                     data-channel-id={channel.id}
-                    className="space-y-3 rounded-card border border-border bg-surface p-4 shadow-sm"
+                    className="space-y-3 rounded-none border border-border bg-surface p-4 shadow-none"
                   >
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0 space-y-1.5">
@@ -595,7 +595,7 @@ export default function NotificationsClient() {
                     {results.length > 0 || testError ? (
                       <div
                         data-testid="notification-test-results"
-                        className="space-y-2 rounded-card border border-border bg-surface-2/50 p-3 text-xs"
+                        className="space-y-2 rounded-none border border-border bg-surface-2/50 p-3 text-xs"
                       >
                         <div className="font-medium text-text">{t('testResultsTitle')}</div>
                         {testError ? (
@@ -774,7 +774,7 @@ export default function NotificationsClient() {
           {formError ? (
             <div
               role="alert"
-              className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+              className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
             >
               {formError}
             </div>
@@ -886,7 +886,7 @@ export default function NotificationsClient() {
             </div>
           </div>
 
-          <fieldset className="space-y-2 rounded-card border border-border p-3">
+          <fieldset className="space-y-2 rounded-none border border-border p-3">
             <legend className="px-1 text-xs font-medium text-muted">{t('notifyOn')}</legend>
             <p className="text-xs text-muted">{t('notifyOnHint')}</p>
             <div className="grid gap-2 sm:grid-cols-2">
@@ -899,7 +899,7 @@ export default function NotificationsClient() {
                   <input
                     id={`${baseId}-notify-${eventKind}`}
                     type="checkbox"
-                    className="h-4 w-4 rounded border border-border accent-[var(--primary)]"
+                    className="h-4 w-4 rounded-none border border-border accent-[var(--primary)]"
                     checked={form.notify_on.includes(eventKind)}
                     onChange={(event) => toggleNotifyEvent(eventKind, event.target.checked)}
                   />
@@ -917,7 +917,7 @@ export default function NotificationsClient() {
             <input
               id={`${baseId}-enabled`}
               type="checkbox"
-              className="h-4 w-4 rounded border border-border accent-[var(--primary)]"
+              className="h-4 w-4 rounded-none border border-border accent-[var(--primary)]"
               checked={form.enabled}
               onChange={(event) => updateField('enabled', event.target.checked)}
             />

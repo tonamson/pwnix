@@ -192,7 +192,7 @@ function OastSettingsCard({retryTick}: {retryTick: number}) {
               <input
                 id="oast-enabled"
                 type="checkbox"
-                className="mt-0.5 h-4 w-4 rounded border border-border accent-[var(--primary)]"
+                className="mt-0.5 h-4 w-4 rounded-none border border-border accent-[var(--primary)]"
                 checked={form.enabled}
                 onChange={(event) => {
                   setForm({...form, enabled: event.target.checked});
@@ -238,7 +238,7 @@ function OastSettingsCard({retryTick}: {retryTick: number}) {
                 <input
                   id="oast-allow-private"
                   type="checkbox"
-                  className="mt-0.5 h-4 w-4 rounded border border-border accent-[var(--primary)]"
+                  className="mt-0.5 h-4 w-4 rounded-none border border-border accent-[var(--primary)]"
                   checked={form.allow_private}
                   onChange={(event) => {
                     setForm({...form, allow_private: event.target.checked});
@@ -253,7 +253,7 @@ function OastSettingsCard({retryTick}: {retryTick: number}) {
               <p
                 id="oast-allow-private-warning"
                 role="note"
-                className="rounded-card border border-warning/40 bg-warning/10 p-2.5 text-xs text-warning"
+                className="rounded-none border border-warning/40 bg-warning/10 p-2.5 text-xs text-warning"
               >
                 {t('oastAllowPrivateWarning')}
               </p>
@@ -522,7 +522,7 @@ export default function ToolsClient() {
                         </div>
                       </div>
 
-                      <div className="space-y-1.5 rounded-card border border-border bg-surface-2/40 p-3 text-xs">
+                      <div className="space-y-1.5 rounded-none border border-border bg-surface-2/40 p-3 text-xs">
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <span className="text-muted">{t('licenseLabel')}</span>
                           <span className="break-all font-mono text-text">
@@ -599,7 +599,7 @@ export default function ToolsClient() {
                         </div>
                       ) : null}
 
-                      <div className="flex items-center justify-between gap-2 rounded-card border border-border bg-surface-2/40 px-3 py-2 text-xs">
+                      <div className="flex items-center justify-between gap-2 rounded-none border border-border bg-surface-2/40 px-3 py-2 text-xs">
                         <span className="text-muted">{t('usesCredentialsLabel')}</span>
                         <Badge tone={tool.uses_credentials ? 'warning' : 'neutral'}>
                           {tool.uses_credentials
@@ -624,7 +624,7 @@ export default function ToolsClient() {
                       </div>
 
                       {schema ? (
-                        <details className="mt-auto rounded-card border border-border bg-surface-2/60">
+                        <details className="mt-auto rounded-none border border-border bg-surface-2/60">
                           <summary className="cursor-pointer px-3 py-2 text-xs font-medium text-muted hover:text-text">
                             {t('schemaLabel')}
                           </summary>

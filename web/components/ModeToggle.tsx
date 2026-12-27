@@ -46,7 +46,7 @@ export default function ModeToggle() {
       onClick={() => setMode(simple ? 'advanced' : 'simple')}
       aria-label={label}
       title={label}
-      className="inline-flex h-9 items-center gap-2 rounded-card border border-border bg-surface px-2.5 text-sm text-text transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="inline-flex h-9 items-center gap-2 rounded-none border border-border bg-surface px-2.5 text-sm text-text transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <ModeIcon simple={simple} />
       <span className="hidden sm:inline">{currentLabel}</span>

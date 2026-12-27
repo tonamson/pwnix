@@ -21,7 +21,7 @@ export default function SecretField({state, masked, onReplace, onClear, lastUpda
   const label = state === 'unset' ? t('secretUnset') : state === 'set' ? t('secretSet') : state === 'replace' ? t('secretReplace') : t('secretClear');
   return (
     <div className="flex flex-wrap items-center gap-2 text-xs" data-secret-state={state} data-testid={testId}>
-      <code className="rounded-card border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-xs" data-testid="credential-secret-masked">
+      <code className="rounded-none border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-xs" data-testid="credential-secret-masked">
         {masked}
       </code>
       {hideLabel ? null : <span className="text-muted">{label}</span>}

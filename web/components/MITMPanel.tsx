@@ -243,7 +243,7 @@ export default function MITMPanel({engagementId}: MITMPanelProps) {
             </>
           )}
 
-          <form onSubmit={handleStart} noValidate className="space-y-3 rounded-card border border-border bg-surface-2/40 p-3">
+          <form onSubmit={handleStart} noValidate className="space-y-3 rounded-none border border-border bg-surface-2/40 p-3">
             <div className="text-sm font-semibold text-text">{t('mitmStart')}</div>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <div className="space-y-1">

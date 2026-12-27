@@ -344,7 +344,7 @@ export default function ExperimentPanel({
                   </Select>
                 </div>
               </div>
-              <fieldset className="space-y-2 rounded-md border border-border p-3">
+              <fieldset className="space-y-2 rounded-none border border-border p-3">
                 <legend className="px-1 text-xs font-semibold text-text">{t('baselineTitle')}</legend>
                 <div className="grid gap-2 sm:grid-cols-[7rem_1fr]">
                   <Select
@@ -366,7 +366,7 @@ export default function ExperimentPanel({
                   />
                 </div>
               </fieldset>
-              <fieldset className="space-y-2 rounded-md border border-border p-3">
+              <fieldset className="space-y-2 rounded-none border border-border p-3">
                 <legend className="px-1 text-xs font-semibold text-text">{t('testTitle')}</legend>
                 <div className="grid gap-2 sm:grid-cols-[7rem_1fr]">
                   <Select
@@ -388,7 +388,7 @@ export default function ExperimentPanel({
                   />
                 </div>
               </fieldset>
-              <fieldset className="space-y-2 rounded-md border border-border p-3">
+              <fieldset className="space-y-2 rounded-none border border-border p-3">
                 <legend className="px-1 text-xs font-semibold text-text">{t('compareTitle')}</legend>
                 <div className="flex flex-wrap items-end gap-4 text-xs text-text">
                   <label className="flex items-center gap-2">
@@ -524,7 +524,7 @@ export default function ExperimentPanel({
               </div>
             </form>
             {replicaId ? (
-              <div className="rounded-md border border-border bg-surface-2 p-3 text-xs">
+              <div className="rounded-none border border-border bg-surface-2 p-3 text-xs">
                 <p className="font-mono text-text">{replicaId}</p>
                 <div className="mt-1 flex items-center gap-2">
                   <StatusBadge status={replicaStatus} />

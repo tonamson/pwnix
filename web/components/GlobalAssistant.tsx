@@ -642,7 +642,7 @@ export default function GlobalAssistant() {
         title={t('launcherLabel')}
         hidden={open}
         onClick={() => setOpen(true)}
-        className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-40 inline-flex [&[hidden]]:hidden size-14 items-center justify-center rounded-full border border-border bg-surface text-primary shadow-lg transition hover:-translate-y-0.5 hover:border-primary/60 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="fixed bottom-[max(1rem,env(safe-area-inset-bottom))] right-4 z-40 inline-flex [&[hidden]]:hidden size-14 items-center justify-center rounded-none border border-border bg-surface text-primary shadow-none transition hover:-translate-y-0.5 hover:border-primary/60 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <AssistantLogo className="size-7" />
       </button>
@@ -668,7 +668,7 @@ export default function GlobalAssistant() {
             <h2 id="global-assistant-title" className="mr-auto truncate font-display text-lg font-bold">
               {t('panelTitle')}
             </h2>
-            {liveState === 'reconnecting' && <span className="size-2 rounded-full bg-warning" title={t('liveReconnecting')} />}
+            {liveState === 'reconnecting' && <span className="size-2 rounded-none bg-warning" title={t('liveReconnecting')} />}
             <Button variant="ghost" size="sm" aria-label={t('history')} title={t('history')}
               aria-expanded={historyOpen} onClick={() => setHistoryOpen(!historyOpen)}>
               <svg className="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
@@ -701,7 +701,7 @@ export default function GlobalAssistant() {
                   <button key={thread.id} type="button" disabled={locked}
                     aria-current={activeThread?.id === thread.id ? 'true' : undefined}
                     onClick={() => handleThreadChange(thread.id)}
-                    className="block w-full rounded-md p-3 text-left hover:bg-surface-2 aria-[current=true]:bg-primary/10">
+                    className="block w-full rounded-none p-3 text-left hover:bg-surface-2 aria-[current=true]:bg-primary/10">
                     <span className="block truncate text-sm font-medium">{threadTitle(thread)}</span>
                     <time className="font-mono text-xs text-muted">{formatDateTimeLocal(thread.updated_at, locale)}</time>
                   </button>
@@ -714,7 +714,7 @@ export default function GlobalAssistant() {
                 {error ? (
                   <div
                     role="alert"
-                    className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+                    className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
                   >
                     <p className="m-0 font-medium">{t('errorTitle')}</p>
                     <p className="m-0 mt-1 break-words">{error}</p>
@@ -733,7 +733,7 @@ export default function GlobalAssistant() {
                     <Skeleton className="h-16" />
                   </div>
                 ) : !token ? (
-                  <div role="status" className="space-y-2 rounded-card border border-border p-3 text-sm">
+                  <div role="status" className="space-y-2 rounded-none border border-border p-3 text-sm">
                     <p className="m-0 font-medium text-text">{t('noToken')}</p>
                     <p className="m-0 text-muted">{t('apiUnavailable')}</p>
                     <Button type="button" size="sm" onClick={() => void bootstrapToken()}>
@@ -765,7 +765,7 @@ export default function GlobalAssistant() {
 
                 {ready && token && !loadingThreads && !loadingMessages && !sending && !error && messages.length === 0 ? (
                   <div className="flex h-full flex-col items-center justify-center gap-3 px-6 text-center">
-                    <span className="grid size-14 place-items-center rounded-full bg-primary/10 text-primary">
+                    <span className="grid size-14 place-items-center rounded-none bg-primary/10 text-primary">
                       <AssistantLogo className="size-7" />
                     </span>
                     <p className="m-0 font-display text-base font-semibold text-text">{t('emptyTitle')}</p>
@@ -805,7 +805,7 @@ export default function GlobalAssistant() {
                           className={`flex min-w-0 flex-col gap-1 ${isOperator ? 'items-end' : 'items-start'} ${isPending ? 'opacity-70' : ''}`}
                         >
                           <div
-                            className={`min-w-0 max-w-[88%] wrap-anywhere rounded-2xl px-4 py-2.5 ${
+                            className={`min-w-0 max-w-[88%] wrap-anywhere rounded-none px-4 py-2.5 ${
                               isOperator
                                 ? 'rounded-br-md bg-primary/10 text-text'
                                 : 'rounded-bl-md border border-border bg-surface-2'
@@ -814,7 +814,7 @@ export default function GlobalAssistant() {
                             {content.images?.length ? (
                               <div className="mb-2 flex flex-wrap gap-2">
                                 {content.images.map((src, i) => (
-                                  <img key={i} src={src} alt={t('photo')} className="max-h-72 max-w-full rounded-md object-contain" />
+                                  <img key={i} src={src} alt={t('photo')} className="max-h-72 max-w-full rounded-none object-contain" />
                                 ))}
                               </div>
                             ) : null}
@@ -835,7 +835,7 @@ export default function GlobalAssistant() {
                                   <Link
                                     key={`${message.id}-${citation.href}`}
                                     href={citation.href}
-                                    className="inline-flex max-w-full items-center break-all rounded-full border border-border bg-surface px-2 py-0.5 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                    className="inline-flex max-w-full items-center break-all rounded-none border border-border bg-surface px-2 py-0.5 text-xs font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                   >
                                     {citation.label}
                                   </Link>
@@ -861,10 +861,10 @@ export default function GlobalAssistant() {
                 ) : null}
 
                 {sending ? (
-                  <p role="status" className="m-0 inline-flex items-center gap-1 rounded-2xl rounded-bl-md border border-border bg-surface-2 px-4 py-3">
+                  <p role="status" className="m-0 inline-flex items-center gap-1 rounded-none rounded-bl-md border border-border bg-surface-2 px-4 py-3">
                     <span className="sr-only">{t('sending')}</span>
                     {[0, 150, 300].map((delay) => (
-                      <span key={delay} aria-hidden="true" className="size-1.5 animate-bounce rounded-full bg-muted" style={{animationDelay: `${delay}ms`}} />
+                      <span key={delay} aria-hidden="true" className="size-1.5 animate-bounce rounded-none bg-muted" style={{animationDelay: `${delay}ms`}} />
                     ))}
                   </p>
                 ) : null}
@@ -894,9 +894,9 @@ export default function GlobalAssistant() {
                   <div className="mb-2 flex flex-wrap gap-3">
                     {images.map((src, i) => (
                       <div className="relative" key={i}>
-                        <img src={src} alt={t('photo')} className="size-16 rounded-md object-cover" />
+                        <img src={src} alt={t('photo')} className="size-16 rounded-none object-cover" />
                         <button type="button" aria-label={t('removeImage')} disabled={encoding}
-                          className="absolute -top-1 -right-1 size-6 rounded-full border border-border bg-surface"
+                          className="absolute -top-1 -right-1 size-6 rounded-none border border-border bg-surface"
                           onClick={() => setImages(images.filter((_, index) => index !== i))}>×</button>
                       </div>
                     ))}
@@ -939,7 +939,7 @@ export default function GlobalAssistant() {
                   </Button>
                 </div>
                 {sendError ? (
-                  <div role="alert" className="rounded-card border border-danger/40 bg-danger/10 px-2 py-1.5 text-xs text-danger">
+                  <div role="alert" className="rounded-none border border-danger/40 bg-danger/10 px-2 py-1.5 text-xs text-danger">
                     <span className="font-medium">{t('sendError')}: </span>
                     <span className="break-words">{sendError}</span>
                     <button

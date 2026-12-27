@@ -462,7 +462,7 @@ export default function FuzzPanel({
               </Button>
             </form>
             {harness ? (
-              <div className="space-y-1 rounded-md border border-border bg-surface-2 p-3 text-xs">
+              <div className="space-y-1 rounded-none border border-border bg-surface-2 p-3 text-xs">
                 <p>
                   {t('fuzzHarnessArtifact')}:{' '}
                   <span className="break-all font-mono">{harness.artifact_id}</span>
@@ -531,7 +531,7 @@ export default function FuzzPanel({
                   </Select>
                 </div>
               </div>
-              <fieldset className="space-y-2 rounded-md border border-border p-3">
+              <fieldset className="space-y-2 rounded-none border border-border p-3">
                 <legend className="px-1 text-xs font-semibold text-text">{t('fuzzBudgetTitle')}</legend>
                 <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
                   <label className="space-y-1 text-xs text-muted">
@@ -624,7 +624,7 @@ export default function FuzzPanel({
               {campaigns.map((campaign) => (
                 <div
                   key={campaign.id}
-                  className={`rounded-md border p-3 text-xs ${
+                  className={`rounded-none border p-3 text-xs ${
                     selectedCampaignId === campaign.id
                       ? 'border-primary bg-primary/5'
                       : 'border-border bg-surface-2'
@@ -699,7 +699,7 @@ export default function FuzzPanel({
             ) : (
               <div className="space-y-2">
                 {crashes.map((crash) => (
-                  <div key={crash.id} className="rounded-md border border-border bg-surface-2 p-3 text-xs">
+                  <div key={crash.id} className="rounded-none border border-border bg-surface-2 p-3 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0 space-y-1">
                         <p className="break-all font-mono text-text">{crash.id}</p>
@@ -750,7 +750,7 @@ export default function FuzzPanel({
                     ) : null}
                     {convertCrashId === crash.id ? (
                       <form
-                        className="mt-3 space-y-2 rounded-md border border-border p-3"
+                        className="mt-3 space-y-2 rounded-none border border-border p-3"
                         onSubmit={(event) => {
                           event.preventDefault();
                           void convert(crash);

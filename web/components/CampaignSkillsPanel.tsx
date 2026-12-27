@@ -93,7 +93,7 @@ export default function CampaignSkillsPanel() {
               const key = skill.name || skill.role;
               const expanded = Boolean(open[key]);
               return (
-                <li key={key} className="rounded-card border border-border bg-surface-2/30 p-3 text-xs">
+                <li key={key} className="rounded-none border border-border bg-surface-2/30 p-3 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="min-w-0 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-2">
@@ -116,7 +116,7 @@ export default function CampaignSkillsPanel() {
                     </Button>
                   </div>
                   {expanded ? (
-                    <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px] text-text">
+                    <pre className="mt-2 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2 font-mono text-[11px] text-text">
                       {skill.content}
                     </pre>
                   ) : null}

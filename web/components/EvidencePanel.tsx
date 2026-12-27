@@ -155,7 +155,7 @@ export function EvidenceRevealControl({
             tabIndex={0}
             aria-label={t('rawTargetEvidence')}
             data-testid={`${testIdPrefix}-raw-${row.id}`}
-            className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-md border border-danger/40 bg-bg p-3 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-none border border-danger/40 bg-bg p-3 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {raw.text}
           </pre>
@@ -423,7 +423,7 @@ export default function EvidencePanel({
                       }}
                       tabIndex={-1}
                       data-testid={`evidence-row-${row.id}`}
-                      className="rounded-card border border-border bg-surface-2/30 p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="rounded-none border border-border bg-surface-2/30 p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <dl className="grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-4">
                         <div>
@@ -555,7 +555,7 @@ export function ArtifactEvidencePanel({
 }: ArtifactEvidencePanelProps) {
   const t = useTranslations('Evidence');
   return (
-    <section className="space-y-2 rounded-card border border-border bg-surface p-3" data-testid={`artifact-evidence-panel-${artifactId}`}>
+    <section className="space-y-2 rounded-none border border-border bg-surface p-3" data-testid={`artifact-evidence-panel-${artifactId}`}>
       <h3 className="font-mono text-xs uppercase tracking-wider text-muted">{t('title')}</h3>
       <EvidenceValue
         artifactId={artifactId}

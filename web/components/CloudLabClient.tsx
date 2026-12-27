@@ -729,7 +729,7 @@ export default function CloudLabClient() {
             <CardContent className="space-y-4">
               <div
                 role="note"
-                className="rounded-card border border-warning/40 bg-warning/10 p-3 text-xs text-warning"
+                className="rounded-none border border-warning/40 bg-warning/10 p-3 text-xs text-warning"
               >
                 <p className="font-semibold">{t('securityWarningTitle')}</p>
                 <p>{t('securityWarning')}</p>
@@ -800,7 +800,7 @@ export default function CloudLabClient() {
                   </div>
                 </fieldset>
 
-                <details className="rounded-card border border-border bg-surface-2/40">
+                <details className="rounded-none border border-border bg-surface-2/40">
                   <summary className="cursor-pointer px-3 py-2 text-sm font-medium text-text">
                     {t('advancedSummary')}
                   </summary>
@@ -811,7 +811,7 @@ export default function CloudLabClient() {
                     <input
                       id="cloud-lab-enabled"
                       type="checkbox"
-                      className="h-4 w-4 rounded border-border"
+                      className="h-4 w-4 rounded-none border-border"
                       checked={settingsForm.lab_cloud_enabled}
                       onChange={(event) =>
                         setSettingsForm({
@@ -831,7 +831,7 @@ export default function CloudLabClient() {
                     <input
                       id="cloud-insecure-enabled"
                       type="checkbox"
-                      className="h-4 w-4 rounded border-border"
+                      className="h-4 w-4 rounded-none border-border"
                       checked={settingsForm.allow_insecure_lab_endpoints}
                       disabled={!settingsForm.lab_cloud_enabled}
                       onChange={(event) =>
@@ -1116,7 +1116,7 @@ export default function CloudLabClient() {
                         <input
                           id="cloud-account-enabled"
                           type="checkbox"
-                          className="h-4 w-4 rounded border-border"
+                          className="h-4 w-4 rounded-none border-border"
                           checked={accountForm.enabled}
                           onChange={(event) =>
                             setAccountForm({...accountForm, enabled: event.target.checked})
@@ -1217,7 +1217,7 @@ export default function CloudLabClient() {
                     <form className="space-y-4" onSubmit={submitCredential}>
                       <div
                         role="note"
-                        className="rounded-card border border-border bg-surface-2/40 p-3 text-xs text-muted"
+                        className="rounded-none border border-border bg-surface-2/40 p-3 text-xs text-muted"
                       >
                         {t('credentialWriteOnly')}
                       </div>

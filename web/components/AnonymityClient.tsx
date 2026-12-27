@@ -137,7 +137,7 @@ export default function AnonymityClient() {
       <div
         role="note"
         data-testid="anonymity-honest-limits"
-        className="rounded-card border border-warning/40 bg-warning/5 p-3 text-xs"
+        className="rounded-none border border-warning/40 bg-warning/5 p-3 text-xs"
       >
         <div className="font-semibold text-text">{t('honestLimitsTitle')}</div>
         <p className="mt-1 text-muted">{t('honestLimits')}</p>
@@ -176,7 +176,7 @@ export default function AnonymityClient() {
 
               <form className="space-y-4" onSubmit={save} data-testid="anonymity-form">
                 <div className="grid gap-4 sm:grid-cols-2">
-                  <label className="flex items-center gap-2 rounded-card border border-border bg-surface-2/40 px-3 py-2 text-sm text-text">
+                  <label className="flex items-center gap-2 rounded-none border border-border bg-surface-2/40 px-3 py-2 text-sm text-text">
                     <input
                       type="checkbox"
                       checked={settings.enabled}
@@ -212,7 +212,7 @@ export default function AnonymityClient() {
                     />
                     <p className="text-xs text-muted">{t('bridgesWriteOnlyHint')}</p>
                   </div>
-                  <label className="flex items-center gap-2 rounded-card border border-border bg-surface-2/40 px-3 py-2 text-sm text-text">
+                  <label className="flex items-center gap-2 rounded-none border border-border bg-surface-2/40 px-3 py-2 text-sm text-text">
                     <input
                       type="checkbox"
                       checked={settings.control_enabled}
@@ -249,7 +249,7 @@ export default function AnonymityClient() {
                   </div>
                 </div>
 
-                <details className="rounded-card border border-border bg-surface-2/40">
+                <details className="rounded-none border border-border bg-surface-2/40">
                   <summary className="cursor-pointer px-3 py-2 text-sm font-medium text-text">
                     {t('advancedLabel')}
                   </summary>

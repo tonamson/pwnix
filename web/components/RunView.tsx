@@ -679,7 +679,7 @@ export default function RunView({runId}: RunViewProps) {
           {run.error ? (
             <p
               role="alert"
-              className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+              className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
             >
               <span className="font-medium">{t('runErrorLabel')}: </span>
               <span className="break-words">{run.error}</span>
@@ -737,7 +737,7 @@ export default function RunView({runId}: RunViewProps) {
             {selectedNode ? (
               <aside
                 aria-label={t('nodeInspector')}
-                className="min-w-0 space-y-3 rounded-card border border-border bg-surface-2/60 p-4"
+                className="min-w-0 space-y-3 rounded-none border border-border bg-surface-2/60 p-4"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
@@ -801,7 +801,7 @@ export default function RunView({runId}: RunViewProps) {
                       <div className="text-xs font-medium uppercase tracking-wide text-muted">
                         {t('nodeInput')}
                       </div>
-                      <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface p-2.5 font-mono text-xs text-text">
+                      <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface p-2.5 font-mono text-xs text-text">
                         {prettyJSON(selectedNode.input_json) || '—'}
                       </pre>
                     </div>
@@ -809,7 +809,7 @@ export default function RunView({runId}: RunViewProps) {
                       <div className="text-xs font-medium uppercase tracking-wide text-muted">
                         {t('nodeOutput')}
                       </div>
-                      <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface p-2.5 font-mono text-xs text-text">
+                      <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface p-2.5 font-mono text-xs text-text">
                         {prettyJSON(selectedNode.output_json) || '—'}
                       </pre>
                     </div>
@@ -865,7 +865,7 @@ export default function RunView({runId}: RunViewProps) {
               {nodes.map((node) => (
                 <article
                   key={node.id}
-                  className="space-y-2 rounded-card border border-border bg-surface p-3 shadow-sm"
+                  className="space-y-2 rounded-none border border-border bg-surface p-3 shadow-none"
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge tone={statusTone(node.status)}>{nodeStatusText(node.status)}</Badge>
@@ -898,7 +898,7 @@ export default function RunView({runId}: RunViewProps) {
                         <div className="text-xs font-medium uppercase tracking-wide text-muted">
                           {t('nodeInput')}
                         </div>
-                        <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+                        <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
                           {prettyJSON(node.input_json) || '—'}
                         </pre>
                       </div>
@@ -906,7 +906,7 @@ export default function RunView({runId}: RunViewProps) {
                         <div className="text-xs font-medium uppercase tracking-wide text-muted">
                           {t('nodeOutput')}
                         </div>
-                        <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+                        <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
                           {prettyJSON(node.output_json) || '—'}
                         </pre>
                       </div>
@@ -966,7 +966,7 @@ export default function RunView({runId}: RunViewProps) {
                     return (
                       <li
                         key={event.seq}
-                        className="space-y-1.5 rounded-card border border-border bg-surface p-3"
+                        className="space-y-1.5 rounded-none border border-border bg-surface p-3"
                       >
                         <div className="flex flex-wrap items-center gap-2 text-xs">
                           <span className="font-mono text-muted">#{event.seq}</span>
@@ -989,7 +989,7 @@ export default function RunView({runId}: RunViewProps) {
                               <summary className="cursor-pointer text-xs font-medium text-text">
                                 {t('timelinePayload')}
                               </summary>
-                              <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+                              <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
                                 {truncateText(payload, 4000)}
                               </pre>
                             </details>
@@ -1025,7 +1025,7 @@ export default function RunView({runId}: RunViewProps) {
                   {group.items.map((item) => (
                     <article
                       key={item.id}
-                      className="space-y-2 rounded-card border border-border bg-surface p-3 shadow-sm"
+                      className="space-y-2 rounded-none border border-border bg-surface p-3 shadow-none"
                     >
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge tone={trustTone(item.trust)}>{trustText(item.trust)}</Badge>
@@ -1069,7 +1069,7 @@ export default function RunView({runId}: RunViewProps) {
           <Link
             href={{pathname: '/approvals', query: run.engagement_id ? {engagement_id: run.engagement_id} : undefined}}
             data-testid="run-approvals-link"
-            className="inline-flex items-center rounded-card border border-border bg-surface-2 px-3 py-1.5 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex items-center rounded-none border border-border bg-surface-2 px-3 py-1.5 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {t('openApprovals')}
           </Link>
@@ -1109,7 +1109,7 @@ export default function RunView({runId}: RunViewProps) {
                   <div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">
                     {t('reportPreview')}
                   </div>
-                  <div className="max-h-[32rem] overflow-auto rounded-card border border-border bg-surface-2/40 p-4">
+                  <div className="max-h-[32rem] overflow-auto rounded-none border border-border bg-surface-2/40 p-4">
                     <SafeMarkdown markdown={reportContent.markdown} headingBase={3} />
                   </div>
                 </div>
@@ -1118,7 +1118,7 @@ export default function RunView({runId}: RunViewProps) {
                   <div className="mb-1 text-xs font-medium uppercase tracking-wide text-muted">
                     {t('reportPreview')}
                   </div>
-                  <div className="rounded-card border border-border bg-surface-2/40 p-4">
+                  <div className="rounded-none border border-border bg-surface-2/40 p-4">
                     <p className="whitespace-pre-wrap break-words text-sm text-text">
                       {reportContent.summary}
                     </p>
@@ -1127,7 +1127,7 @@ export default function RunView({runId}: RunViewProps) {
               ) : (
                 <p className="text-sm text-muted">—</p>
               )}
-              <div className="rounded-card border border-border bg-surface p-4">
+              <div className="rounded-none border border-border bg-surface p-4">
                 <h3 className="text-sm font-semibold text-text">{t('tokenBudgetPanelTitle')}</h3>
                 <dl className="mt-3 grid gap-x-6 gap-y-3 sm:grid-cols-2">
                   <DetailItem label={t('budgetTokens')}>
@@ -1144,7 +1144,7 @@ export default function RunView({runId}: RunViewProps) {
                     <div className="text-xs font-medium uppercase tracking-wide text-muted">
                       {t('modelRouting')}
                     </div>
-                    <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+                    <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
                       {prettyJSON(run.model_routing)}
                     </pre>
                   </div>
@@ -1207,7 +1207,7 @@ export default function RunView({runId}: RunViewProps) {
                 return (
                   <article
                     key={snapshot.id}
-                    className="space-y-2 rounded-card border border-border bg-surface p-3 shadow-sm"
+                    className="space-y-2 rounded-none border border-border bg-surface p-3 shadow-none"
                   >
                     <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0 space-y-1">
@@ -1256,7 +1256,7 @@ export default function RunView({runId}: RunViewProps) {
                       <summary className="cursor-pointer text-xs font-medium text-text">
                         {t('snapshotsJson')}
                       </summary>
-                      <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+                      <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
                         {truncateText(snapshotJSON || '—', 8000)}
                       </pre>
                     </details>

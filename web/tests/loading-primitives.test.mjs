@@ -7,24 +7,24 @@ const spinner = readFileSync(new URL('../components/ui/Spinner.tsx', import.meta
 const barrel = readFileSync(new URL('../components/ui/index.ts', import.meta.url), 'utf8');
 const css = readFileSync(new URL('../app/globals.css', import.meta.url), 'utf8');
 
-test('Skeleton renders the brand shimmer class and is aria-hidden', () => {
-  assert.ok(skeleton.includes('pwnix-skeleton'), 'uses the shared brand shimmer class');
+test('Skeleton renders the harness loading class and is aria-hidden', () => {
+  assert.ok(skeleton.includes('pwnix-skeleton'), 'uses the shared harness loading class');
   assert.ok(skeleton.includes('aria-hidden="true"'), 'decorative block is hidden from a11y tree');
   for (const v of ['block', 'line', 'avatar', 'card']) {
     assert.ok(skeleton.includes(`${v}:`), `exposes the ${v} variant`);
   }
 });
 
-test('shimmer and dots are token-driven and reduced-motion safe', () => {
+test('loading pulse and dots are token-driven and reduced-motion safe', () => {
   assert.ok(css.includes('.pwnix-skeleton'), 'skeleton class defined');
-  assert.ok(css.includes('@keyframes pwnix-shimmer'), 'shimmer keyframes defined');
+  assert.ok(css.includes('@keyframes pwnix-pulse'), 'loading pulse keyframes defined');
   assert.ok(css.includes('var(--surface-2)'), 'skeleton base uses a brand surface token');
-  assert.ok(css.includes('var(--primary)'), 'shimmer/dots tint with the flame brand token');
+  assert.ok(css.includes('var(--primary)'), 'loading pulse/dots tint with the hazard accent token');
   assert.ok(!/#[0-9a-fA-F]{3,6}/.test(css.split('.pwnix-skeleton')[1].split('rt-screen')[0]),
     'no hardcoded hex between the skeleton and status-screen blocks');
   // Motion only runs when the user has not asked to reduce it.
   const noPref = css.match(/@media \(prefers-reduced-motion: no-preference\)/g) || [];
-  assert.ok(noPref.length >= 2, 'shimmer and dot animation each gated behind no-preference');
+  assert.ok(noPref.length >= 2, 'loading pulse and dot animation each gated behind no-preference');
 });
 
 test('Spinner and LoadingDots are brand-coloured status regions and exported', () => {

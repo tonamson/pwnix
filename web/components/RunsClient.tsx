@@ -417,7 +417,7 @@ export default function RunsClient() {
           action={
             <Link
               href="/engagements"
-              className="inline-flex h-8 items-center justify-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex h-8 items-center justify-center rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {t('goToEngagements')}
             </Link>
@@ -516,7 +516,7 @@ export default function RunsClient() {
                               onClick={() => selectRun(run.id)}
                               aria-pressed={selected}
                               className={
-                                'w-full space-y-2 rounded-card border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface ' +
+                                'w-full space-y-2 rounded-none border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface ' +
                                 (selected
                                   ? 'border-primary bg-primary/10'
                                   : 'border-border bg-surface hover:bg-surface-2')

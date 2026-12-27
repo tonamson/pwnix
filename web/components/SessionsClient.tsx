@@ -775,7 +775,7 @@ export default function SessionsClient() {
 
       <div
         role="note"
-        className="rounded-card border border-warning/40 bg-warning/10 p-3 text-xs text-warning"
+        className="rounded-none border border-warning/40 bg-warning/10 p-3 text-xs text-warning"
       >
         <p className="font-semibold">{t('securityWarningTitle')}</p>
         <p>{t('securityWarning')}</p>
@@ -832,7 +832,7 @@ export default function SessionsClient() {
       ) : null}
 
       {capNotice ? (
-        <div role="alert" className="rounded-card border border-danger/40 bg-danger/10 p-3 text-xs text-danger">
+        <div role="alert" className="rounded-none border border-danger/40 bg-danger/10 p-3 text-xs text-danger">
           <p className="font-semibold">{t('capReachedTitle')}</p>
           <p>
             {t('capReachedDescription', {
@@ -906,7 +906,7 @@ export default function SessionsClient() {
                           return (
                             <article
                               key={profile.name}
-                              className={`space-y-2 rounded-card border p-3 ${
+                              className={`space-y-2 rounded-none border p-3 ${
                                 active ? 'border-primary bg-primary/5' : 'border-border bg-surface-2/40'
                               }`}
                             >
@@ -1293,7 +1293,7 @@ export default function SessionsClient() {
                       {actions.map((action) => (
                         <li
                           key={action.id}
-                          className="rounded-card border border-border bg-surface-2/40 px-3 py-2.5"
+                          className="rounded-none border border-border bg-surface-2/40 px-3 py-2.5"
                         >
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="break-words text-sm font-medium text-text">
@@ -1324,7 +1324,7 @@ export default function SessionsClient() {
                             <p className="mt-1 break-words text-xs text-danger">{action.error}</p>
                           ) : null}
                           {mode === 'advanced' && action.input_json && action.input_json !== '{}' ? (
-                            <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface p-2 font-mono text-[11px] text-text">
+                            <pre className="mt-1 max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface p-2 font-mono text-[11px] text-text">
                               {action.input_json}
                             </pre>
                           ) : null}
@@ -1354,7 +1354,7 @@ export default function SessionsClient() {
                   ) : logsText.trim() === '' ? (
                     <p className="text-xs text-muted">{t('logsEmpty')}</p>
                   ) : (
-                    <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface p-2.5 font-mono text-xs text-text">
+                    <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface p-2.5 font-mono text-xs text-text">
                       {logsText}
                     </pre>
                   )}

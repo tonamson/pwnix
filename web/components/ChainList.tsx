@@ -399,7 +399,7 @@ export default function ChainList({
             data-testid="chain-card"
             data-chain-id={chain.id}
             data-chain-status={chain.status}
-            className="space-y-3 rounded-card border border-border bg-surface p-4 shadow-sm"
+            className="space-y-3 rounded-none border border-border bg-surface p-4 shadow-none"
           >
             <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
               <div className="min-w-0 space-y-1.5">
@@ -522,7 +522,7 @@ export default function ChainList({
                       key={step.id || `${step.seq}-${step.finding_id}`}
                       data-testid="chain-step"
                       data-step-seq={step.seq}
-                      className="space-y-1.5 rounded-card border border-border bg-surface-2/40 p-3 text-xs"
+                      className="space-y-1.5 rounded-none border border-border bg-surface-2/40 p-3 text-xs"
                     >
                       <div className="flex flex-wrap items-center gap-2">
                         <Badge tone="neutral">{t('step', {seq: String(step.seq)})}</Badge>
@@ -588,7 +588,7 @@ export default function ChainList({
             record.demonstratedImpact ||
             record.demonstratedSeverity ||
             record.replayPasses.length > 0 ? (
-              <div className="space-y-2 rounded-card border border-border bg-surface-2/40 p-3 text-xs">
+              <div className="space-y-2 rounded-none border border-border bg-surface-2/40 p-3 text-xs">
                 <div className="font-medium text-text">{t('verificationRecord')}</div>
                 <dl className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
                   {chain.verification_artifact_id ? (
@@ -682,7 +682,7 @@ export default function ChainList({
               <div
                 role="alert"
                 data-testid="chain-step-up-required"
-                className="space-y-3 rounded-card border border-warning/40 bg-warning/10 p-4 text-sm text-text"
+                className="space-y-3 rounded-none border border-warning/40 bg-warning/10 p-4 text-sm text-text"
               >
                 <div>
                   <div className="font-semibold text-warning">{t('stepUpTitle')}</div>
@@ -788,15 +788,15 @@ export default function ChainList({
           {verifyError ? (
             <div
               role="alert"
-              className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+              className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
             >
               {verifyError}
             </div>
           ) : null}
-          <fieldset className="space-y-2 rounded-card border border-border p-3">
+          <fieldset className="space-y-2 rounded-none border border-border p-3">
             <legend className="px-1 text-xs font-medium text-muted">{t('replayPasses')}</legend>
             {verifyRows.map((row, index) => (
-              <div key={index} className="space-y-2 rounded-card border border-border p-2">
+              <div key={index} className="space-y-2 rounded-none border border-border p-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-medium text-text">
                     {t('replayPass', {index: String(index + 1)})}
@@ -858,7 +858,7 @@ export default function ChainList({
                     <label className="flex items-center gap-2 text-xs text-text">
                       <input
                         type="checkbox"
-                        className="h-4 w-4 rounded border border-border accent-[var(--primary)]"
+                        className="h-4 w-4 rounded-none border border-border accent-[var(--primary)]"
                         checked={row.passed}
                         onChange={(event) =>
                           updateReplayRow(index, 'passed', event.target.checked)

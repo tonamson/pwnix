@@ -43,7 +43,7 @@ import type {
   AutoVerifyStatusCounts,
   ProviderProfile,
 } from '@/lib/types';
-import harness from './cveHarness.module.css';
+import harness from '@/lib/cveHarness';
 
 type AutoVerifyDraft = {
   enabled: boolean;
@@ -887,7 +887,7 @@ export default function CveAutoVerifySettingsCard() {
               <div
                 role="note"
                 data-testid="auto-verify-no-provider"
-                className="flex flex-col gap-3 rounded-card border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-text sm:flex-row sm:items-center sm:justify-between"
+                className="flex flex-col gap-3 rounded-none border border-warning/40 bg-warning/10 px-4 py-3 text-sm text-text sm:flex-row sm:items-center sm:justify-between"
               >
                 <span>{t('autoVerify.providerEmpty')}</span>
                 <Link

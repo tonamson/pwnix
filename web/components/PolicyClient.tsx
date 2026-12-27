@@ -416,7 +416,7 @@ export default function PolicyClient() {
           action={
             <Link
               href="/engagements"
-              className="inline-flex h-8 items-center justify-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex h-8 items-center justify-center rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {t('goToEngagements')}
             </Link>
@@ -485,7 +485,7 @@ export default function PolicyClient() {
                     <p
                       role="alert"
                       data-testid="policy-error"
-                      className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+                      className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
                     >
                       {formError}
                     </p>

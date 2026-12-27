@@ -387,7 +387,7 @@ function ProviderFormModal({
         {serverError ? (
           <div
             role="alert"
-            className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+            className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
           >
             {serverError}
           </div>
@@ -533,7 +533,7 @@ function ProviderFormModal({
           </div>
         </div>
 
-        <fieldset className="space-y-2 rounded-card border border-border p-3">
+        <fieldset className="space-y-2 rounded-none border border-border p-3">
           <legend className="px-1 text-xs font-medium text-muted">{t('extraHeaders')}</legend>
           <p className="text-xs text-muted">{t('extraHeadersHint')}</p>
           {mode === 'edit' && existingHeaders ? (
@@ -545,7 +545,7 @@ function ProviderFormModal({
             <label className="flex items-center gap-2 text-xs text-text">
               <input
                 type="checkbox"
-                className="h-4 w-4 rounded border border-border accent-[var(--primary)]"
+                className="h-4 w-4 rounded-none border border-border accent-[var(--primary)]"
                 checked={form.clearHeaders}
                 onChange={(event) =>
                   setForm((current) => ({...current, clearHeaders: event.target.checked}))
@@ -1075,8 +1075,8 @@ export default function ProvidersClient() {
                       role={result.ok ? 'status' : 'alert'}
                       className={
                         result.ok
-                          ? 'rounded-card border border-success/40 bg-success/10 px-3 py-2 text-xs text-success'
-                          : 'rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger'
+                          ? 'rounded-none border border-success/40 bg-success/10 px-3 py-2 text-xs text-success'
+                          : 'rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger'
                       }
                     >
                       <div className="font-semibold">
@@ -1097,8 +1097,8 @@ export default function ProvidersClient() {
                       data-testid="provider-probe-result"
                       className={
                         probeResult.ok
-                          ? 'rounded-card border border-primary/40 bg-primary/10 px-3 py-2 text-xs text-text'
-                          : 'rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger'
+                          ? 'rounded-none border border-primary/40 bg-primary/10 px-3 py-2 text-xs text-text'
+                          : 'rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger'
                       }
                     >
                       {probeResult.ok && probeResult.report ? (

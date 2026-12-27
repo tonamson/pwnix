@@ -688,7 +688,7 @@ export default function EngagementDetail({
         </TabsContent>
 
         <TabsContent value="scope">
-          <p className="mb-4 rounded-card border border-border bg-surface-2/40 p-3 text-xs text-muted">
+          <p className="mb-4 rounded-none border border-border bg-surface-2/40 p-3 text-xs text-muted">
             {t('scopePolicyL3Notice')}
           </p>
           <ScopePolicyPanel engagementId={engagement.id} />
@@ -729,7 +729,7 @@ export default function EngagementDetail({
               <p className="text-muted">{t('campaignTabHint')}</p>
               <Link
                 href={{pathname: '/campaigns', query: {engagement_id: engagement.id}}}
-                className="inline-flex items-center rounded-card bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex items-center rounded-none bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {t('openCampaignConcierge')}
               </Link>

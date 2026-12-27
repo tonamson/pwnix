@@ -28,7 +28,7 @@ export default function AppShell({children}: {children: ReactNode}) {
         onClick={() => {
           window.setTimeout(() => document.getElementById('main-content')?.focus(), 0);
         }}
-        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[70] focus:rounded-card focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:shadow-lg"
+        className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[70] focus:rounded-none focus:bg-primary focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-primary-foreground focus:shadow-none"
       >
         {t('skipToContent')}
       </a>

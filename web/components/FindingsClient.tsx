@@ -561,7 +561,7 @@ export default function FindingsClient() {
           action={
             <Link
               href="/engagements"
-              className="inline-flex h-8 items-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex h-8 items-center rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {t('goToEngagements')}
             </Link>
@@ -634,7 +634,7 @@ export default function FindingsClient() {
                       type="button"
                       aria-pressed={activeChip}
                       onClick={() => setFilter('severity', value)}
-                      className={`inline-flex h-8 items-center rounded-full border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                      className={`inline-flex h-8 items-center rounded-none border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                         activeChip
                           ? 'border-primary bg-primary/10 text-primary'
                           : 'border-border bg-surface-2 text-muted hover:text-text'
@@ -650,7 +650,7 @@ export default function FindingsClient() {
             <details
               open={moreFiltersOpen}
               onToggle={(event) => setMoreFiltersOpen(event.currentTarget.open)}
-              className="rounded-card border border-border bg-surface-2/40"
+              className="rounded-none border border-border bg-surface-2/40"
             >
               <summary className="cursor-pointer select-none px-3 py-2 text-xs font-medium uppercase tracking-wide text-muted">
                 {t('advancedFilters')}
@@ -735,7 +735,7 @@ export default function FindingsClient() {
                 action={
                   <Link
                     href="/campaigns"
-                    className="inline-flex h-8 items-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="inline-flex h-8 items-center rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     {t('goToCampaigns')}
                   </Link>
@@ -760,7 +760,7 @@ export default function FindingsClient() {
                     key={finding.id}
                     data-testid="finding-card"
                     data-finding-id={finding.id}
-                    className="space-y-3 rounded-card border border-border bg-surface p-4 shadow-sm"
+                    className="space-y-3 rounded-none border border-border bg-surface p-4 shadow-none"
                   >
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0 space-y-1">
@@ -788,7 +788,7 @@ export default function FindingsClient() {
                         </Button>
                         <Link
                           href={{pathname: '/runs', query: {id: finding.run_id}}}
-                          className="inline-flex h-8 items-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="inline-flex h-8 items-center rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           {t('runLink')}
                         </Link>

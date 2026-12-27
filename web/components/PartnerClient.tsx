@@ -256,7 +256,7 @@ export default function PartnerClient() {
                 {bundle.tor.enabled ? t('torReady') : t('torUnavailable')}
               </Badge>
               <span>{t('circuit')}: {bundle.tor.circuit_generation}</span>
-              <button type="button" className="rounded border px-3 py-1" onClick={checkTor}>
+              <button type="button" className="rounded-none border px-3 py-1" onClick={checkTor}>
                 {t('checkTor')}
               </button>
               {torHealth ? (
@@ -264,7 +264,7 @@ export default function PartnerClient() {
                   {torHealth.ready ? t('torReady') : t('torUnavailable')}
                 </Badge>
               ) : null}
-              <button type="button" className="rounded border px-3 py-1" onClick={rotateCircuit}>
+              <button type="button" className="rounded-none border px-3 py-1" onClick={rotateCircuit}>
                 {t('rotate')}
               </button>
             </div>
@@ -287,7 +287,7 @@ export default function PartnerClient() {
           <Select aria-label={t('blueTeamTelemetry')} value={telemetry} onChange={(e) => setTelemetry(e.target.value)}>
             {['not_available', 'available', 'on_request'].map((x) => <option key={x} value={x}>{x}</option>)}
           </Select>
-          <button type="button" className="rounded border px-3 py-1 text-sm md:col-span-2" onClick={savePartner} disabled={!engagementId.trim()}>
+          <button type="button" className="rounded-none border px-3 py-1 text-sm md:col-span-2" onClick={savePartner} disabled={!engagementId.trim()}>
             {t('save')}
           </button>
         </CardContent>
@@ -321,7 +321,7 @@ export default function PartnerClient() {
                     <td>{target.fingerprint_kind}</td>
                     <td className="break-all">{target.expected_fingerprint}</td>
                     <td>
-                      <button type="button" className="rounded border px-2 py-1" onClick={() => removeTarget(target.id)}>
+                      <button type="button" className="rounded-none border px-2 py-1" onClick={() => removeTarget(target.id)}>
                         {t('delete')}
                       </button>
                     </td>
@@ -340,7 +340,7 @@ export default function PartnerClient() {
             <Input aria-label={t('fingerprintKind')} placeholder={t('fingerprintKind')} value={fingerprintKind} onChange={(e) => setFingerprintKind(e.target.value)} />
             <Input aria-label={t('expectedFingerprint')} placeholder={t('expectedFingerprint')} value={expectedFingerprint} onChange={(e) => setExpectedFingerprint(e.target.value)} />
           </div>
-          <button type="button" className="rounded border px-3 py-1 text-sm" onClick={createTarget} disabled={!engagementId.trim()}>
+          <button type="button" className="rounded-none border px-3 py-1 text-sm" onClick={createTarget} disabled={!engagementId.trim()}>
             {t('addTarget')}
           </button>
         </CardContent>
@@ -448,7 +448,7 @@ export default function PartnerClient() {
           ) : (
             <ul className="space-y-2 text-sm">
               {flags.map((flag) => (
-                <li key={flag.id} className="space-y-1 rounded-card border border-border bg-surface-2/40 p-3">
+                <li key={flag.id} className="space-y-1 rounded-none border border-border bg-surface-2/40 p-3">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-medium">{flag.label || flag.id}</span>
                     {flag.chain ? <Badge tone="info">{flag.chain}</Badge> : null}
@@ -459,7 +459,7 @@ export default function PartnerClient() {
                   {flag.raw_value ? (
                     <div className="space-y-1">
                       <div className="text-xs opacity-80">{t('targetFlagRaw')}</div>
-                      <code data-testid={`partner-flag-raw-${flag.id}`} className="block break-all rounded-card border border-border bg-surface p-2 font-mono text-xs">
+                      <code data-testid={`partner-flag-raw-${flag.id}`} className="block break-all rounded-none border border-border bg-surface p-2 font-mono text-xs">
                         {flag.raw_value}
                       </code>
                     </div>
@@ -506,7 +506,7 @@ export default function PartnerClient() {
         <CardContent className="space-y-3">
           {settings ? (
             <>
-              <p className="rounded-card border border-border bg-surface-2/40 p-2 text-xs opacity-80" data-testid="partner-anonymity-limits">
+              <p className="rounded-none border border-border bg-surface-2/40 p-2 text-xs opacity-80" data-testid="partner-anonymity-limits">
                 {t('anonymityLimits')}
               </p>
               <div className="flex flex-wrap gap-2">
@@ -526,7 +526,7 @@ export default function PartnerClient() {
                 {t('controlEnabled')}
               </label>
               <Input type="password" autoComplete="off" aria-label={t('bridgesPlaceholder')} placeholder={t('bridgesPlaceholder')} value={bridges} onChange={(e) => setBridges(e.target.value)} />
-              <button type="button" className="rounded border px-3 py-1 text-sm" onClick={saveSettings}>
+              <button type="button" className="rounded-none border px-3 py-1 text-sm" onClick={saveSettings}>
                 {t('saveSettings')}
               </button>
             </>

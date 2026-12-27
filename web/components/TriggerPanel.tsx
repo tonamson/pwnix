@@ -100,7 +100,7 @@ export default function TriggerPanel({engagementId}: TriggerPanelProps) {
               const payload = payloadRecord(trig.payload) ?? {};
               const milestone = typeof payload.milestone === 'string' ? payload.milestone : trig.kind;
               return (
-                <li key={trig.id} className="rounded-card border border-border bg-surface-2/30 p-3 text-xs">
+                <li key={trig.id} className="rounded-none border border-border bg-surface-2/30 p-3 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge tone={trig.phase === 'live' ? 'warning' : 'info'}>
                       {trig.phase === 'live' ? t('triggerLive') : t('triggerLab')}
@@ -133,7 +133,7 @@ export default function TriggerPanel({engagementId}: TriggerPanelProps) {
                     <summary className="cursor-pointer text-[11px] text-muted hover:text-text">
                       {t('triggerPayload')}
                     </summary>
-                    <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
+                    <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2 font-mono text-[11px]">
                       {JSON.stringify(payload, null, 2)}
                     </pre>
                   </details>

@@ -1055,7 +1055,7 @@ export default function DistillerDossier({cveID}: {cveID: string}) {
           <p className={distill.notice}>{t('distiller.advancedRawHint')}</p>
           {canPromote ? (
             <div
-              className="space-y-3 rounded-card border border-border p-3"
+              className="space-y-3 rounded-none border border-border p-3"
               data-testid="distiller-promote"
             >
               <div className="space-y-1">

@@ -39,7 +39,7 @@ function LocaleSwitch() {
       lang={otherLocale}
       aria-label={label}
       title={t('languageSwitchTitle', {language: otherLabel})}
-      className="inline-flex h-9 items-center gap-2 rounded-card border border-border bg-surface px-2.5 text-sm font-medium text-text transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="inline-flex h-9 items-center gap-2 rounded-none border border-border bg-surface px-2.5 text-sm font-medium text-text transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       <svg
         className="h-4 w-4 shrink-0"
@@ -85,7 +85,7 @@ export default function Topbar({
             aria-label={tNav('openMenu')}
             aria-haspopup="dialog"
             aria-expanded={menuOpen}
-            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-card border border-border bg-surface text-text transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:hidden"
+            className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-none border border-border bg-surface text-text transition-colors hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:hidden"
           >
             <svg
               className="h-5 w-5"

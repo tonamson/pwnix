@@ -180,7 +180,7 @@ export default function AssistantActionCard({
   return (
     <article
       aria-busy={busy || isExecuting || undefined}
-      className="rounded-card border border-border bg-surface p-3 text-sm"
+      className="rounded-none border border-border bg-surface p-3 text-sm"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -226,7 +226,7 @@ export default function AssistantActionCard({
       </div>
 
       {review ? (
-        <div className="mt-2 rounded-card border border-border bg-surface-2/40 p-2">
+        <div className="mt-2 rounded-none border border-border bg-surface-2/40 p-2">
           <dl className="grid gap-1.5 text-xs">
             {summary.fields.map((field, index) => {
               const label = assistantFieldLabel(field.key);

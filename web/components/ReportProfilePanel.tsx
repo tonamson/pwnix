@@ -154,7 +154,7 @@ function SafeBlocks({blocks}: {blocks: ReportProfileBlock[]}) {
             return (
               <pre
                 key={index}
-                className="overflow-x-auto rounded-card border border-border bg-surface-2 p-2 font-mono text-xs"
+                className="overflow-x-auto rounded-none border border-border bg-surface-2 p-2 font-mono text-xs"
               >
                 <code>{block.text ?? ''}</code>
               </pre>
@@ -516,7 +516,7 @@ export default function ReportProfilePanel({
           className="flex flex-wrap gap-2 border-b border-border pb-2 text-xs text-muted"
         >
           {['summary', 'findings', 'evidence', 'graph', 'export'].map((section) => (
-            <span key={section} className="rounded-card border border-border bg-surface-2/50 px-2 py-0.5">
+            <span key={section} className="rounded-none border border-border bg-surface-2/50 px-2 py-0.5">
               {t(`profile.section${section.charAt(0).toUpperCase()}${section.slice(1)}`)}
             </span>
           ))}
@@ -700,7 +700,7 @@ export default function ReportProfilePanel({
               </div>
             ) : null}
             {summary.markdown ? (
-              <div className="rounded-card border border-border bg-surface-2/40 p-4">
+              <div className="rounded-none border border-border bg-surface-2/40 p-4">
                 <SafeMarkdown markdown={preview.markdown} headingBase={3} />
               </div>
             ) : null}
@@ -708,7 +708,7 @@ export default function ReportProfilePanel({
               <summary className="cursor-pointer text-xs font-medium text-muted">
                 {t('profile.blocksLabel')}
               </summary>
-              <div className="mt-2 rounded-card border border-border bg-surface p-3">
+              <div className="mt-2 rounded-none border border-border bg-surface p-3">
                 <SafeBlocks blocks={summary.blocks as ReportProfileBlock[]} />
               </div>
             </details>
@@ -741,7 +741,7 @@ export default function ReportProfilePanel({
             {pendingApproval && pendingApproval.reportRunID === activeRunID ? (
               <div
                 data-testid="profile-export-approval"
-                className="space-y-2 rounded-card border border-warning/40 bg-warning/10 p-3 text-xs"
+                className="space-y-2 rounded-none border border-warning/40 bg-warning/10 p-3 text-xs"
               >
                 <p className="font-medium text-text">
                   {t('profile.approvalPending', {format: pendingApproval.format})}
@@ -792,7 +792,7 @@ export default function ReportProfilePanel({
               {reportRuns.map((item) => (
                 <li
                   key={item.id}
-                  className={`rounded-card border p-2.5 text-xs ${
+                  className={`rounded-none border p-2.5 text-xs ${
                     item.id === activeRunID
                       ? 'border-primary/50 bg-primary/5'
                       : 'border-border bg-surface'

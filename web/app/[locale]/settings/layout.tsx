@@ -148,7 +148,7 @@ export default function SettingsLayout({children}: {children: ReactNode}) {
             const next = TAB_BY_KEY.get(event.target.value);
             if (next) router.push(next.href);
           }}
-          className="h-10 w-full rounded-card border border-border bg-surface px-3 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="h-10 w-full rounded-none border border-border bg-surface px-3 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           {SETTINGS_SECTIONS.map((section) => (
             <optgroup key={section.key} label={t(section.labelKey)}>

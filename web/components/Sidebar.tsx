@@ -432,7 +432,7 @@ function DirectoryLink({
       href={item.href}
       onClick={onClose}
       aria-current={active === item.href ? 'page' : undefined}
-      className="flex min-h-11 items-start gap-3 rounded-md border border-border/60 bg-surface-2/40 px-3 py-2 transition-colors hover:border-border hover:bg-surface-2 focus-visible:-outline-offset-2 aria-[current=page]:border-primary/40 aria-[current=page]:bg-primary/10 aria-[current=page]:text-primary"
+      className="flex min-h-11 items-start gap-3 rounded-none border border-border/60 bg-surface-2/40 px-3 py-2 transition-colors hover:border-border hover:bg-surface-2 focus-visible:-outline-offset-2 aria-[current=page]:border-primary/40 aria-[current=page]:bg-primary/10 aria-[current=page]:text-primary"
     >
       <NavIcon name={item.icon} />
       <span className="min-w-0">
@@ -515,7 +515,7 @@ function Directory({
             <details
               key={group.key}
               open={expanded}
-              className="rounded-md border border-border/60 bg-surface-2/30"
+              className="rounded-none border border-border/60 bg-surface-2/30"
               data-nav-group={group.key}
             >
               <summary
@@ -540,7 +540,7 @@ function Directory({
           );
         })}
         {simpleView && advanced.length > 0 && (
-          <details open={activeInAdvanced} className="rounded-md border border-border bg-surface-2/40">
+          <details open={activeInAdvanced} className="rounded-none border border-border bg-surface-2/40">
             <summary className="cursor-pointer select-none px-3 py-2 font-mono text-xs uppercase tracking-wider text-muted">
               {t('groupAdvanced')}
             </summary>

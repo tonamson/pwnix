@@ -40,7 +40,7 @@ import {errorMessage} from '@/lib/run';
 import {statusHelpKey, statusLabelKey, severityLabelKey} from '@/lib/cveUiSimple.mjs';
 import {isSafeUrl} from '@/lib/safeMarkdown.mjs';
 import {useToken} from '@/lib/token';
-import harness from './cveHarness.module.css';
+import harness from '@/lib/cveHarness';
 import DistillerDossier from './DistillerDossier';
 import type {
   KBEntry,
@@ -202,7 +202,7 @@ function HitCard({
   const context = [...vendors, ...products].filter(Boolean).slice(0, 4);
   const statusBadgeTone = statusTone(hit.status);
   return (
-    <article className="space-y-3 rounded-card border border-border bg-surface p-4">
+    <article className="space-y-3 rounded-none border border-border bg-surface p-4">
       <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0 space-y-1">
           <button
@@ -571,7 +571,7 @@ function KbEntryDetail({
                 {products.map((product, index) => (
                   <li
                     key={product.id || `${product.vendor}-${product.product}-${index}`}
-                    className="space-y-2 rounded-card border border-border bg-surface-2/40 p-3"
+                    className="space-y-2 rounded-none border border-border bg-surface-2/40 p-3"
                   >
                     <p className="break-words text-sm font-semibold text-text">
                       {[product.vendor, product.product].filter(Boolean).join(' / ') || 'N/A'}
@@ -591,7 +591,7 @@ function KbEntryDetail({
                           {product.cpes.map((cpe, cpeIndex) => (
                             <li
                               key={`${cpe}-${cpeIndex}`}
-                              className="break-all rounded bg-surface px-2 py-1 font-mono text-[11px] text-text"
+                              className="break-all rounded-none bg-surface px-2 py-1 font-mono text-[11px] text-text"
                             >
                               {cpe}
                             </li>
@@ -664,7 +664,7 @@ function KbEntryDetail({
                 return (
                   <li
                     key={poc.id}
-                    className="space-y-3 rounded-card border border-border bg-surface-2/40 p-3"
+                    className="space-y-3 rounded-none border border-border bg-surface-2/40 p-3"
                   >
                     <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0 space-y-1">
@@ -764,7 +764,7 @@ function KbEntryDetail({
                             {t('pocReturned')}: {formatNumber(view.returned_bytes, locale)}
                           </span>
                         </div>
-                        <pre className="max-h-96 overflow-auto rounded-card border border-border bg-surface p-3 font-mono text-xs leading-5 text-text">
+                        <pre className="max-h-96 overflow-auto rounded-none border border-border bg-surface p-3 font-mono text-xs leading-5 text-text">
                           <code>{view.code_text}</code>
                         </pre>
                       </div>
@@ -789,7 +789,7 @@ function KbEntryDetail({
               {writeups.map((writeup) => (
                 <li
                   key={writeup.id}
-                  className="space-y-2 rounded-card border border-border bg-surface-2/40 p-3"
+                  className="space-y-2 rounded-none border border-border bg-surface-2/40 p-3"
                 >
                   <h3 className="break-words text-sm font-semibold text-text">
                     {writeup.title || writeup.id}
@@ -1014,7 +1014,7 @@ function KbEntryDetail({
                   {sources.map((source) => (
                     <li
                       key={source.id}
-                      className="space-y-1 rounded-card border border-border bg-surface-2/40 p-2 text-xs"
+                      className="space-y-1 rounded-none border border-border bg-surface-2/40 p-2 text-xs"
                     >
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Badge tone="neutral">{source.kind || t('sourceKind')}</Badge>
@@ -1105,7 +1105,7 @@ function KbEntryDetail({
           {entry.freshness_note ? (
             <p className="break-words">{entry.freshness_note}</p>
           ) : null}
-          <pre className="max-h-80 overflow-auto rounded-card border border-border bg-surface p-3 font-mono text-[11px] leading-5 text-text">
+          <pre className="max-h-80 overflow-auto rounded-none border border-border bg-surface p-3 font-mono text-[11px] leading-5 text-text">
             <code>{JSON.stringify(entry, null, 2)}</code>
           </pre>
         </div>
@@ -1421,12 +1421,12 @@ export default function CveLibraryClient() {
               <div className="grid gap-2 sm:grid-cols-3">
                 <label
                   htmlFor="kb-kev"
-                  className="flex items-center gap-2 rounded-card border border-border px-3 py-2 text-sm text-text"
+                  className="flex items-center gap-2 rounded-none border border-border px-3 py-2 text-sm text-text"
                 >
                   <input
                     id="kb-kev"
                     type="checkbox"
-                    className="h-4 w-4 rounded border-border"
+                    className="h-4 w-4 rounded-none border-border"
                     checked={draft.kev}
                     onChange={(event) =>
                       setDraft((current) => ({...current, kev: event.target.checked}))
@@ -1436,12 +1436,12 @@ export default function CveLibraryClient() {
                 </label>
                 <label
                   htmlFor="kb-has-poc"
-                  className="flex items-center gap-2 rounded-card border border-border px-3 py-2 text-sm text-text"
+                  className="flex items-center gap-2 rounded-none border border-border px-3 py-2 text-sm text-text"
                 >
                   <input
                     id="kb-has-poc"
                     type="checkbox"
-                    className="h-4 w-4 rounded border-border"
+                    className="h-4 w-4 rounded-none border-border"
                     checked={draft.has_poc}
                     onChange={(event) =>
                       setDraft((current) => ({...current, has_poc: event.target.checked}))
@@ -1451,12 +1451,12 @@ export default function CveLibraryClient() {
                 </label>
                 <label
                   htmlFor="kb-has-writeup"
-                  className="flex items-center gap-2 rounded-card border border-border px-3 py-2 text-sm text-text"
+                  className="flex items-center gap-2 rounded-none border border-border px-3 py-2 text-sm text-text"
                 >
                   <input
                     id="kb-has-writeup"
                     type="checkbox"
-                    className="h-4 w-4 rounded border-border"
+                    className="h-4 w-4 rounded-none border-border"
                     checked={draft.has_writeup}
                     onChange={(event) =>
                       setDraft((current) => ({...current, has_writeup: event.target.checked}))
@@ -1706,7 +1706,7 @@ export default function CveLibraryClient() {
 
       <div
         role="note"
-        className="flex flex-wrap items-center gap-2 rounded-card border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-text"
+        className="flex flex-wrap items-center gap-2 rounded-none border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-text"
       >
         <Badge tone="warning">{t('freshUntrusted')}</Badge>
         <span>{t('untrustedBanner')}</span>

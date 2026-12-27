@@ -349,10 +349,10 @@ export default function RetentionClient() {
           />
         ) : null}
 
-        <p className="rounded-card border border-border bg-surface-2 px-3 py-2 text-xs text-muted">
+        <p className="rounded-none border border-border bg-surface-2 px-3 py-2 text-xs text-muted">
           {t('readOnlyNote')}
         </p>
-        <p className="rounded-card border border-border bg-surface-2 px-3 py-2 text-xs text-muted">
+        <p className="rounded-none border border-border bg-surface-2 px-3 py-2 text-xs text-muted">
           {t('zeroDisablesNote')}
         </p>
         <p className="text-xs text-muted">{t('defaultsNote')}</p>
@@ -460,7 +460,7 @@ export default function RetentionClient() {
                     }
                     disabled={formDisabled}
                     aria-describedby={`${baseId}-schedule_enabled-hint`}
-                    className="h-4 w-4 rounded border-border"
+                    className="h-4 w-4 rounded-none border-border"
                   />
                   {t('fieldScheduleEnabled')}
                 </label>
@@ -487,7 +487,7 @@ export default function RetentionClient() {
           </CardHeader>
           <CardContent className="space-y-3">
             <div className="grid gap-4 sm:grid-cols-2">
-              <div className="space-y-2 rounded-card border border-border bg-surface-2/40 p-3">
+              <div className="space-y-2 rounded-none border border-border bg-surface-2/40 p-3">
                 <Button
                   variant="secondary"
                   onClick={() => void handleRun(true)}
@@ -498,7 +498,7 @@ export default function RetentionClient() {
                 </Button>
                 <p className="text-xs text-muted">{t('previewHint')}</p>
               </div>
-              <div className="space-y-2 rounded-card border border-danger/40 bg-danger/5 p-3">
+              <div className="space-y-2 rounded-none border border-danger/40 bg-danger/5 p-3">
                 <Button
                   variant="danger"
                   onClick={() => void handleRun(false)}

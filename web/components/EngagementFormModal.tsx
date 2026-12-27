@@ -186,7 +186,7 @@ export default function EngagementFormModal({
         type="button"
         aria-pressed={active}
         onClick={() => update('testType', type)}
-        className={`flex-1 rounded-card border px-3 py-2 text-left transition ${
+        className={`flex-1 rounded-none border px-3 py-2 text-left transition ${
           active
             ? 'border-primary bg-primary/10 text-fg'
             : 'border-border bg-surface text-muted hover:border-primary/50'
@@ -221,7 +221,7 @@ export default function EngagementFormModal({
         {serverError ? (
           <div
             role="alert"
-            className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+            className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
           >
             {serverError}
           </div>
@@ -264,7 +264,7 @@ export default function EngagementFormModal({
         </div>
 
         {uiMode === 'advanced' ? (
-        <details className="rounded-card border border-border bg-surface px-3 py-2">
+        <details className="rounded-none border border-border bg-surface px-3 py-2">
           <summary className="cursor-pointer text-xs font-medium text-muted">
             {t('advancedLegend')}
           </summary>

@@ -74,7 +74,7 @@ export default function ImplantClient() {
         <CardHeader><CardTitle>{t('engagement')}</CardTitle></CardHeader>
         <CardContent className="flex flex-wrap gap-2">
           <Input aria-label={t('engagement')} placeholder={t('engagementPlaceholder')} value={engagementId} onChange={(e) => setEngagementId(e.target.value)} />
-          <button type="button" className="rounded border px-3 py-1 text-sm" onClick={() => load(engagementId)}>{t('refresh')}</button>
+          <button type="button" className="rounded-none border px-3 py-1 text-sm" onClick={() => load(engagementId)}>{t('refresh')}</button>
         </CardContent>
       </Card>
       {loading ? <Skeleton className="h-32 w-full" /> : (

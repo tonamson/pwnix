@@ -274,7 +274,7 @@ export default function OASTPanel({
                   onChange={(event) => setTtl(event.target.value)}
                 />
               </div>
-              <p className="rounded-md border border-warning/40 bg-warning/10 p-2 text-xs text-warning">
+              <p className="rounded-none border border-warning/40 bg-warning/10 p-2 text-xs text-warning">
                 {t('oastStepUpNote')}
               </p>
               {notice ? (
@@ -307,7 +307,7 @@ export default function OASTPanel({
                 {sessions.map((session) => (
                   <div
                     key={session.id}
-                    className={`rounded-md border p-3 text-xs ${
+                    className={`rounded-none border p-3 text-xs ${
                       selectedId === session.id
                         ? 'border-primary bg-primary/5'
                         : 'border-border bg-surface-2'

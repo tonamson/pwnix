@@ -116,7 +116,7 @@ export function StepUpNotice({
           </div>
         </dl>
         {onRetry ? (
-          <div className="space-y-2 rounded-md border border-warning/30 bg-surface/40 p-3">
+          <div className="space-y-2 rounded-none border border-warning/30 bg-surface/40 p-3">
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="space-y-1">
                 <label htmlFor={`${idPrefix}-approval-id`} className="font-medium text-text">
@@ -191,7 +191,7 @@ export function CapNotice({error}: {error: unknown}) {
   const cap = capFromError(error);
   if (!cap) return null;
   return (
-    <div role="alert" className="rounded-card border border-danger/40 bg-danger/10 p-3 text-xs text-danger">
+    <div role="alert" className="rounded-none border border-danger/40 bg-danger/10 p-3 text-xs text-danger">
       <p className="font-semibold">{t('capTitle')}</p>
       <p className="mt-1 text-muted">{t('capDescription')}</p>
       {cap.metric ? (
@@ -208,7 +208,7 @@ export function CapNotice({error}: {error: unknown}) {
 export function ToolUnavailableNotice({message}: {message?: string}) {
   const t = useTranslations('Research');
   return (
-    <div role="status" className="rounded-card border border-warning/40 bg-warning/10 p-3 text-xs text-warning">
+    <div role="status" className="rounded-none border border-warning/40 bg-warning/10 p-3 text-xs text-warning">
       <p className="font-semibold">{t('toolUnavailableTitle')}</p>
       <p className="mt-1 text-muted">{message || t('toolUnavailableDescription')}</p>
     </div>
@@ -219,7 +219,7 @@ export function JobNotice({jobId, label}: {jobId: string; label: string}) {
   const t = useTranslations('Research');
   if (!jobId) return null;
   return (
-    <div role="status" className="rounded-card border border-border bg-surface-2 p-3 text-xs text-text">
+    <div role="status" className="rounded-none border border-border bg-surface-2 p-3 text-xs text-text">
       <p className="font-semibold">{label}</p>
       <p className="mt-1 font-mono">
         {t('jobId')}: {jobId}
@@ -267,7 +267,7 @@ export function ResearchPre({
   title?: string;
 }) {
   return (
-    <div className="overflow-hidden rounded-card border border-border bg-surface-2">
+    <div className="overflow-hidden rounded-none border border-border bg-surface-2">
       {title ? (
         <div className="border-b border-border px-3 py-1 font-mono text-[11px] uppercase tracking-wide text-muted">
           {title}

@@ -288,7 +288,7 @@ export default function EvidenceViewer({rows: providedRows, engagementId, focusE
                   return (
                     <div
                       key={row.id}
-                      className="rounded-card border border-border bg-surface-2/30 p-3"
+                      className="rounded-none border border-border bg-surface-2/30 p-3"
                       id={`evidence-row-${row.id}`}
                       tabIndex={-1}
                       data-testid={`evidence-row-${row.id}`}
@@ -404,7 +404,7 @@ export default function EvidenceViewer({rows: providedRows, engagementId, focusE
                             tabIndex={0}
                             aria-label={t('rawTitle')}
                             data-testid={`evidence-raw-${row.id}`}
-                            className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-bg p-3 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-none border border-border bg-bg p-3 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                           >
                             {revealed[row.id]}
                           </pre>

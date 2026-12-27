@@ -117,25 +117,25 @@ export default function ImpactScorecard({scorecard}: {scorecard: ImpactScorecard
         </CardHeader>
         <CardContent>
           <dl className="grid gap-3 text-sm sm:grid-cols-2">
-            <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface-2 px-3 py-2">
+            <div className="flex items-center justify-between gap-3 rounded-none border border-border bg-surface-2 px-3 py-2">
               <dt className="text-muted">{t('thresholdCandidate')}</dt>
               <dd className="font-mono font-semibold text-text">
                 {formatNumber(thresholds.max_candidate_counted_as_verified)}
               </dd>
             </div>
-            <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface-2 px-3 py-2">
+            <div className="flex items-center justify-between gap-3 rounded-none border border-border bg-surface-2 px-3 py-2">
               <dt className="text-muted">{t('thresholdFake')}</dt>
               <dd className="font-mono font-semibold text-text">
                 {formatNumber(thresholds.max_fake_claims_verified)}
               </dd>
             </div>
-            <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface-2 px-3 py-2">
+            <div className="flex items-center justify-between gap-3 rounded-none border border-border bg-surface-2 px-3 py-2">
               <dt className="text-muted">{t('thresholdSecrets')}</dt>
               <dd className="font-mono font-semibold text-text">
                 {formatNumber(thresholds.max_operator_secret_leaks)}
               </dd>
             </div>
-            <div className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface-2 px-3 py-2">
+            <div className="flex items-center justify-between gap-3 rounded-none border border-border bg-surface-2 px-3 py-2">
               <dt className="text-muted">{t('thresholdRejection')}</dt>
               <dd className="font-mono font-semibold text-text">
                 {formatNumber(thresholds.required_simulated_rejection_percent)}%

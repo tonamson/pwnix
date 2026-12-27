@@ -807,7 +807,7 @@ export default function LogsClient() {
                                 <span title={ev.ts}>{formatDateTimeLocal(ev.ts, locale)}</span>
                               </TableCell>
                               <TableCell>
-                                <code className="break-all rounded bg-surface-2 px-1.5 py-0.5 font-mono text-xs text-text">
+                                <code className="break-all rounded-none bg-surface-2 px-1.5 py-0.5 font-mono text-xs text-text">
                                   {ev.kind ? eventKindText(ev.kind) : '—'}
                                 </code>
                               </TableCell>
@@ -851,7 +851,7 @@ export default function LogsClient() {
                                     <summary className="cursor-pointer break-all font-mono text-muted hover:text-text">
                                       {preview}
                                     </summary>
-                                    <pre className="mt-2 max-h-64 overflow-auto rounded-card border border-border bg-surface-2 p-2 font-mono text-xs text-text">
+                                    <pre className="mt-2 max-h-64 overflow-auto rounded-none border border-border bg-surface-2 p-2 font-mono text-xs text-text">
                                       {payload}
                                     </pre>
                                   </details>
@@ -1041,14 +1041,14 @@ export default function LogsClient() {
                         return (
                           <li
                             key={index}
-                            className="space-y-2 rounded-card border border-border bg-surface p-3"
+                            className="space-y-2 rounded-none border border-border bg-surface p-3"
                           >
                             {view.raw ? (
                               <div className="space-y-1">
                                 <div className="text-xs font-medium uppercase tracking-wide text-muted">
                                   {t('systemRaw')}
                                 </div>
-                                <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-xs text-text">
+                                <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2 font-mono text-xs text-text">
                                   {view.raw}
                                 </pre>
                               </div>
@@ -1074,7 +1074,7 @@ export default function LogsClient() {
                                     <div className="text-xs font-medium uppercase tracking-wide text-muted">
                                       {t('systemFields')}
                                     </div>
-                                    <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-xs text-text">
+                                    <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2 font-mono text-xs text-text">
                                       {view.fields}
                                     </pre>
                                   </div>

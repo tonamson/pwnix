@@ -507,7 +507,7 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
             </Table>
           )}
 
-          <form onSubmit={addRule} noValidate className="space-y-3 rounded-card border border-border bg-surface-2/40 p-4">
+          <form onSubmit={addRule} noValidate className="space-y-3 rounded-none border border-border bg-surface-2/40 p-4">
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div className="space-y-1">
                 <label htmlFor={`${baseId}-rule-type`} className="text-xs font-medium text-muted">
@@ -689,7 +689,7 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
               <label className="flex items-center gap-2 text-sm text-text">
                 <input
                   type="checkbox"
-                  className="h-4 w-4 rounded border border-border accent-[var(--primary)]"
+                  className="h-4 w-4 rounded-none border border-border accent-[var(--primary)]"
                   checked={policyForm.auto_web_research}
                   onChange={(event) =>
                     setPolicyForm({...policyForm, auto_web_research: event.target.checked})
@@ -700,7 +700,7 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
               <label className="flex items-center gap-2 text-sm text-text">
                 <input
                   type="checkbox"
-                  className="h-4 w-4 rounded border border-border accent-[var(--primary)]"
+                  className="h-4 w-4 rounded-none border border-border accent-[var(--primary)]"
                   checked={policyForm.cve_watch_enabled}
                   onChange={(event) =>
                     setPolicyForm({...policyForm, cve_watch_enabled: event.target.checked})
@@ -710,7 +710,7 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
               </label>
             </div>
 
-            <fieldset className="space-y-3 rounded-card border border-border bg-surface-2/40 p-4 sm:col-span-2">
+            <fieldset className="space-y-3 rounded-none border border-border bg-surface-2/40 p-4 sm:col-span-2">
               <legend className="px-1 text-xs font-medium uppercase tracking-wide text-muted">
                 {t('l3GatewayTitle')}
               </legend>
@@ -718,7 +718,7 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
                 <input
                   id={`${baseId}-l3-enabled`}
                   type="checkbox"
-                  className="h-4 w-4 rounded border border-border accent-[var(--primary)]"
+                  className="h-4 w-4 rounded-none border border-border accent-[var(--primary)]"
                   checked={policyForm.l3_gateway_enabled}
                   onChange={(event) =>
                     setPolicyForm({...policyForm, l3_gateway_enabled: event.target.checked})
@@ -733,7 +733,7 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
               <p className="text-xs text-muted">{t('l3OverridesHint')}</p>
               <p
                 role="note"
-                className="rounded-card border border-warning/40 bg-warning/10 p-2.5 text-xs text-warning"
+                className="rounded-none border border-warning/40 bg-warning/10 p-2.5 text-xs text-warning"
               >
                 {t('l3InvalidateApprovalsWarning')}
               </p>
@@ -772,7 +772,7 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
             </fieldset>
 
             {effectiveL3 && effectiveCaps ? (
-              <div className="space-y-2 rounded-card border border-border bg-surface-2/40 p-4 sm:col-span-2">
+              <div className="space-y-2 rounded-none border border-border bg-surface-2/40 p-4 sm:col-span-2">
                 <p className="text-xs font-medium uppercase tracking-wide text-muted">
                   {t('l3EffectivePreview')}
                 </p>

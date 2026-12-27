@@ -216,7 +216,7 @@ export default function EvidenceValue({
 
       {secretClass === 'lab_seed' ? (
         <div className="space-y-1" data-testid={`evidence-lab-seed-${artifactId}`}>
-          <code className="block rounded-card border border-border bg-surface-2 px-2 py-1 font-mono" data-testid={`evidence-masked-${artifactId}`}>
+          <code className="block rounded-none border border-border bg-surface-2 px-2 py-1 font-mono" data-testid={`evidence-masked-${artifactId}`}>
             {maskEvidence('')}
           </code>
           <p className="text-warning">{t('labSeedMasked')}</p>
@@ -224,7 +224,7 @@ export default function EvidenceValue({
         </div>
       ) : masked ? (
         <div className="space-y-2">
-          <code className="block rounded-card border border-border bg-surface-2 px-2 py-1 font-mono" data-testid={`evidence-masked-${artifactId}`}>
+          <code className="block rounded-none border border-border bg-surface-2 px-2 py-1 font-mono" data-testid={`evidence-masked-${artifactId}`}>
             {maskEvidence(valueText ?? '')}
           </code>
           <Button
@@ -246,7 +246,7 @@ export default function EvidenceValue({
             tabIndex={0}
             aria-label={t('valueLabel')}
             data-testid={`evidence-plaintext-${artifactId}`}
-            className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-card border border-danger/40 bg-bg p-3 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-none border border-danger/40 bg-bg p-3 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             {valueText}
           </pre>

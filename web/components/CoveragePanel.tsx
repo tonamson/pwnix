@@ -152,7 +152,7 @@ export default function CoveragePanel({engagementId, onEvidenceSelect}: Coverage
           <label className="space-y-1 text-xs text-muted">
             <span>{t('filterKind')}</span>
             <select
-              className="w-full rounded-card border border-border bg-surface px-2 py-1.5 text-sm text-text"
+              className="w-full rounded-none border border-border bg-surface px-2 py-1.5 text-sm text-text"
               value={kind}
               onChange={(event) => setKind(event.target.value)}
             >
@@ -167,7 +167,7 @@ export default function CoveragePanel({engagementId, onEvidenceSelect}: Coverage
           <label className="space-y-1 text-xs text-muted">
             <span>{t('filterStatus')}</span>
             <select
-              className="w-full rounded-card border border-border bg-surface px-2 py-1.5 text-sm text-text"
+              className="w-full rounded-none border border-border bg-surface px-2 py-1.5 text-sm text-text"
               value={status}
               onChange={(event) => setStatus(event.target.value)}
             >
@@ -204,23 +204,23 @@ export default function CoveragePanel({engagementId, onEvidenceSelect}: Coverage
         </form>
 
         <div className="grid gap-2 sm:grid-cols-4">
-          <div className="rounded-card border border-border bg-surface-2/40 p-2 text-xs">
+          <div className="rounded-none border border-border bg-surface-2/40 p-2 text-xs">
             <div className="text-muted">{t('coverageGaps')}</div>
             <div className="text-lg font-semibold text-text">{openGaps.length}</div>
           </div>
-          <div className="rounded-card border border-border bg-surface-2/40 p-2 text-xs">
+          <div className="rounded-none border border-border bg-surface-2/40 p-2 text-xs">
             <div className="text-muted">{t('coverageChains')}</div>
             <div className="text-lg font-semibold text-text">
               {counts.chains}
             </div>
           </div>
-          <div className="rounded-card border border-border bg-surface-2/40 p-2 text-xs">
+          <div className="rounded-none border border-border bg-surface-2/40 p-2 text-xs">
             <div className="text-muted">{t('coverageGoals')}</div>
             <div className="text-lg font-semibold text-text">
               {counts.goals}
             </div>
           </div>
-          <div className="rounded-card border border-border bg-surface-2/40 p-2 text-xs">
+          <div className="rounded-none border border-border bg-surface-2/40 p-2 text-xs">
             <div className="text-muted">{t('coverageLeads')}</div>
             <div className="text-lg font-semibold text-text">
               {counts.leads}
@@ -228,7 +228,7 @@ export default function CoveragePanel({engagementId, onEvidenceSelect}: Coverage
           </div>
         </div>
 
-        <details className="rounded-card border border-border bg-surface-2/30 p-3 text-xs">
+        <details className="rounded-none border border-border bg-surface-2/30 p-3 text-xs">
           <summary className="cursor-pointer font-medium text-muted hover:text-text">
             {t('impactLadder')}
           </summary>
@@ -294,7 +294,7 @@ export default function CoveragePanel({engagementId, onEvidenceSelect}: Coverage
                           <a
                             key={ref}
                             href="#evidence-viewer"
-                            className="block break-all rounded text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            className="block break-all rounded-none text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             onClick={() => onEvidenceSelect?.(ref)}
                           >
                             {ref}
@@ -313,7 +313,7 @@ export default function CoveragePanel({engagementId, onEvidenceSelect}: Coverage
                         {row.metadata && typeof row.metadata === 'object' && Object.keys(row.metadata as Record<string, unknown>).length > 0 ? (
                           <details>
                             <summary className="cursor-pointer text-[11px] text-muted">metadata</summary>
-                            <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px]">
+                            <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2 font-mono text-[11px]">
                               {pretty(row.metadata)}
                             </pre>
                           </details>

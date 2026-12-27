@@ -91,7 +91,7 @@ export default function AutonomousAPTClient() {
         <CardHeader><CardTitle>{t('engagement')}</CardTitle></CardHeader>
         <CardContent className="flex flex-wrap gap-2">
           <Input aria-label={t('engagement')} placeholder={t('engagementPlaceholder')} value={engagementId} onChange={(e) => setEngagementId(e.target.value)} />
-          <button type="button" className="rounded border px-3 py-1 text-sm" onClick={() => load(engagementId)}>{t('refresh')}</button>
+          <button type="button" className="rounded-none border px-3 py-1 text-sm" onClick={() => load(engagementId)}>{t('refresh')}</button>
         </CardContent>
       </Card>
       {loading ? <Skeleton className="h-32 w-full" /> : (
@@ -106,7 +106,7 @@ export default function AutonomousAPTClient() {
                     {campaigns.map((c) => (
                       <tr key={c.id}>
                         <td>{c.id}</td><td>{c.goal}</td><td><Badge tone={tone(c.status)}>{c.status}</Badge></td>
-                        <td><button type="button" className="rounded border px-2 py-0.5 text-xs" onClick={() => loadCampaign(c.id)}>{t('view')}</button></td>
+                        <td><button type="button" className="rounded-none border px-2 py-0.5 text-xs" onClick={() => loadCampaign(c.id)}>{t('view')}</button></td>
                       </tr>
                     ))}
                   </tbody>
@@ -119,10 +119,10 @@ export default function AutonomousAPTClient() {
               <CardHeader><CardTitle>{t('timelineTitle')} {selected.campaign.id}</CardTitle></CardHeader>
               <CardContent className="space-y-3">
                 <div className="flex flex-wrap gap-2">
-                  <button type="button" className="rounded border px-3 py-1 text-sm" onClick={() => control('pause')}>{t('pause')}</button>
-                  <button type="button" className="rounded border px-3 py-1 text-sm" onClick={() => control('resume')}>{t('resume')}</button>
-                  <button type="button" className="rounded border px-3 py-1 text-sm" onClick={() => control('stop')}>{t('stop')}</button>
-                  <button type="button" className="rounded border px-3 py-1 text-sm text-danger" onClick={() => control('kill')}>{t('killSwitch')}</button>
+                  <button type="button" className="rounded-none border px-3 py-1 text-sm" onClick={() => control('pause')}>{t('pause')}</button>
+                  <button type="button" className="rounded-none border px-3 py-1 text-sm" onClick={() => control('resume')}>{t('resume')}</button>
+                  <button type="button" className="rounded-none border px-3 py-1 text-sm" onClick={() => control('stop')}>{t('stop')}</button>
+                  <button type="button" className="rounded-none border px-3 py-1 text-sm text-danger" onClick={() => control('kill')}>{t('killSwitch')}</button>
                 </div>
                 {selected.steps?.length ? (
                   <table className="w-full text-sm">

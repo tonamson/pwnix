@@ -108,7 +108,7 @@ export default function ChainGraph({
       data-chain-id={chain.id}
       data-chain-status={chain.status}
       aria-label={ariaLabel ?? t('graphAriaLabel')}
-      className={cn('space-y-3 rounded-card border p-4', frameClass)}
+      className={cn('space-y-3 rounded-none border p-4', frameClass)}
     >
       <header className="space-y-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -198,7 +198,7 @@ export default function ChainGraph({
       <div
         role="group"
         aria-label={t('graphAriaLabel')}
-        className="max-h-[70vh] overflow-auto rounded-card border border-border bg-surface-2/40"
+        className="max-h-[70vh] overflow-auto rounded-none border border-border bg-surface-2/40"
       >
         <div className="relative" style={{width, height}}>
           <svg
@@ -277,7 +277,7 @@ export default function ChainGraph({
                 >
                   <article
                     className={cn(
-                      'flex h-full w-full flex-col gap-1.5 overflow-hidden rounded-card border bg-surface p-3 text-left shadow-sm',
+                      'flex h-full w-full flex-col gap-1.5 overflow-hidden rounded-none border bg-surface p-3 text-left shadow-none',
                       finding.status === 'verified' ? 'border-success/40' : 'border-border',
                     )}
                   >

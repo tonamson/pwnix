@@ -40,10 +40,10 @@ const RUNNING_LIMIT = 5;
 const RISK_ORDER: Record<string, number> = {critical: 0, high: 1, medium: 2, moderate: 2, low: 3};
 
 const PRIMARY_LINK_CLASS =
-  'inline-flex h-10 items-center justify-center gap-2 rounded-card border border-transparent bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg';
+  'inline-flex h-10 items-center justify-center gap-2 rounded-none border border-transparent bg-primary px-4 text-sm font-medium text-primary-foreground transition-colors hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg';
 
 const SECONDARY_LINK_CLASS =
-  'inline-flex h-8 items-center justify-center gap-2 rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text transition-colors hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg';
+  'inline-flex h-8 items-center justify-center gap-2 rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text transition-colors hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg';
 
 type LinkHref = string | {pathname: string; query?: Record<string, string>};
 
@@ -448,7 +448,7 @@ export default function DashboardClient() {
       {healthWarning ? (
         <p
           role="status"
-          className="rounded-card border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text"
+          className="rounded-none border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text"
         >
           {healthWarning}
         </p>

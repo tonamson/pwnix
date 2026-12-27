@@ -435,7 +435,7 @@ export default function AppArtifactPanel({engagementId}: AppArtifactPanelProps) 
             </div>
 
             {uploadError ? (
-              <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
+              <p role="alert" className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
                 {uploadError}
               </p>
             ) : null}
@@ -446,7 +446,7 @@ export default function AppArtifactPanel({engagementId}: AppArtifactPanelProps) 
           </form>
 
           {artifact ? (
-            <div className="rounded-card border border-border bg-surface-2/40 p-3">
+            <div className="rounded-none border border-border bg-surface-2/40 p-3">
               <div className="mb-2 text-sm font-semibold text-text">{t('artifactResultTitle')}</div>
               <dl className="grid gap-2 text-xs sm:grid-cols-2 lg:grid-cols-3">
                 <div>
@@ -546,7 +546,7 @@ export default function AppArtifactPanel({engagementId}: AppArtifactPanelProps) 
             </Table>
           )}
 
-          <form onSubmit={handleCreateTarget} noValidate className="space-y-3 rounded-card border border-border bg-surface-2/40 p-3">
+          <form onSubmit={handleCreateTarget} noValidate className="space-y-3 rounded-none border border-border bg-surface-2/40 p-3">
             <div className="text-sm font-semibold text-text">{t('targetCreate')}</div>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div className="space-y-1">

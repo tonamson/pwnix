@@ -318,7 +318,7 @@ export default function REAAnalysisPanel({engagementId}: REAAnalysisPanelProps) 
               </div>
             </div>
 
-            <details className="rounded-card border border-border bg-surface-2/40 p-3">
+            <details className="rounded-none border border-border bg-surface-2/40 p-3">
               <summary className="cursor-pointer text-sm font-medium text-text">
                 {t('advancedSummary')}
               </summary>
@@ -394,14 +394,14 @@ export default function REAAnalysisPanel({engagementId}: REAAnalysisPanelProps) 
             </details>
 
             {enqueueError ? (
-              <p role="alert" className="rounded-md border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
+              <p role="alert" className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger">
                 {enqueueError}
               </p>
             ) : null}
             {queuedResult ? (
               <div
                 data-testid="rea-queued-result"
-                className="rounded-card border border-border bg-surface-2/40 p-3 text-xs"
+                className="rounded-none border border-border bg-surface-2/40 p-3 text-xs"
               >
                 <span className="font-mono">{queuedResult.analysis_id}</span>
                 {queuedResult.job_id ? (

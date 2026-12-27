@@ -109,7 +109,7 @@ export function ToastProvider({children}: {children: ReactNode}) {
           key={item.id}
           role={item.tone === 'danger' ? 'alert' : 'status'}
           className={cn(
-            'pointer-events-auto relative flex items-start gap-3 overflow-hidden rounded-card border p-3 pl-4 shadow-lg',
+            'pointer-events-auto relative flex items-start gap-3 overflow-hidden rounded-none border p-3 pl-4 shadow-none',
             TONE_CLASS[item.tone],
           )}
         >
@@ -127,7 +127,7 @@ export function ToastProvider({children}: {children: ReactNode}) {
             type="button"
             aria-label={t('dismissNotification')}
             onClick={() => dismiss(item.id)}
-            className="rounded px-1 text-sm leading-none text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="rounded-none px-1 text-sm leading-none text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <span aria-hidden="true">×</span>
           </button>

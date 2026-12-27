@@ -1339,7 +1339,7 @@ export default function CryptoProofClient() {
                           type="button"
                           onClick={() => setSelectedProofId(row.id)}
                           aria-pressed={selected}
-                          className={`w-full rounded-card border p-3 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                          className={`w-full rounded-none border p-3 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                             selected
                               ? 'border-primary bg-primary/10'
                               : 'border-border bg-surface-2/30 hover:border-muted'
@@ -1508,7 +1508,7 @@ export default function CryptoProofClient() {
                     </p>
                   ) : null}
 
-                  <div className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3">
+                  <div className="space-y-2 rounded-none border border-border bg-surface-2/30 p-3">
                     <h3 className="text-sm font-semibold text-text">{t('signPreviewTitle')}</h3>
                     <p className="text-xs text-muted">{t('signPreviewHint')}</p>
                     <div className="flex flex-wrap items-center gap-2">
@@ -1599,7 +1599,7 @@ export default function CryptoProofClient() {
                           return (
                             <div
                               key={finding.id}
-                              className="rounded-card border border-border bg-surface-2/30 p-3 text-xs"
+                              className="rounded-none border border-border bg-surface-2/30 p-3 text-xs"
                               data-testid={`finding-row-${finding.id}`}
                             >
                               <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -1787,7 +1787,7 @@ export default function CryptoProofClient() {
                           {displaySkips.map((skip, index) => (
                             <li
                               key={`${skip.asset_kind || skip.capability || index}`}
-                              className="rounded-card border border-border bg-surface-2/30 p-2"
+                              className="rounded-none border border-border bg-surface-2/30 p-2"
                             >
                               <div className="font-medium text-text">
                                 {skip.capability
@@ -1873,7 +1873,7 @@ export default function CryptoProofClient() {
                           return (
                             <li
                               key={item.id}
-                              className="rounded-card border border-border bg-surface-2/30 p-3 text-xs"
+                              className="rounded-none border border-border bg-surface-2/30 p-3 text-xs"
                             >
                               <div className="flex flex-wrap items-center gap-2">
                                 <span className="font-medium text-text">{item.label}</span>
@@ -1994,7 +1994,7 @@ export default function CryptoProofClient() {
                       <p className="text-xs text-muted">{t('executeIdempotentHint')}</p>
                     )}
                     {executeResult ? (
-                      <div className="space-y-1 break-all rounded-card border border-border bg-surface-2/30 p-3 text-xs">
+                      <div className="space-y-1 break-all rounded-none border border-border bg-surface-2/30 p-3 text-xs">
                         <div>
                           {t('jobId')}:{' '}
                           <span className="font-mono text-text">{executeResult.job_id}</span>
@@ -2034,7 +2034,7 @@ export default function CryptoProofClient() {
                       <p className="text-xs text-muted">{t('verifyRequiresBroadcast')}</p>
                     ) : null}
                     {verifyResult ? (
-                      <div className="space-y-1 break-all rounded-card border border-border bg-surface-2/30 p-3 text-xs">
+                      <div className="space-y-1 break-all rounded-none border border-border bg-surface-2/30 p-3 text-xs">
                         <div>
                           {t('jobId')}:{' '}
                           <span className="font-mono text-text">{verifyResult.job_id}</span>
@@ -2104,7 +2104,7 @@ export default function CryptoProofClient() {
                       {transfers.map((transfer) => (
                         <div
                           key={transfer.id}
-                          className="rounded-card border border-border bg-surface-2/30 p-3 text-xs"
+                          className="rounded-none border border-border bg-surface-2/30 p-3 text-xs"
                         >
                           <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                             <div>
@@ -2166,7 +2166,7 @@ export default function CryptoProofClient() {
                                 {transfer.tx_evidence.map((tx) => (
                                   <div
                                     key={tx.id}
-                                    className="rounded-card border border-border bg-bg p-2"
+                                    className="rounded-none border border-border bg-bg p-2"
                                     data-testid={`tx-evidence-${tx.id}`}
                                   >
                                     <dl className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -2222,7 +2222,7 @@ export default function CryptoProofClient() {
                                         <summary className="cursor-pointer text-[11px] text-muted">
                                           {t('receipt')}
                                         </summary>
-                                        <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded border border-border bg-surface-2 p-2 font-mono text-[11px] text-text">
+                                        <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-all rounded-none border border-border bg-surface-2 p-2 font-mono text-[11px] text-text">
                                           {JSON.stringify(tx.receipt_json, null, 2)}
                                         </pre>
                                       </details>
@@ -2297,7 +2297,7 @@ export default function CryptoProofClient() {
                             {skippedCapabilityRows.map((row, index) => (
                               <li
                                 key={`skip:${String(row.capability)}:${index}`}
-                                className="rounded-card border border-border bg-surface-2/30 p-2"
+                                className="rounded-none border border-border bg-surface-2/30 p-2"
                               >
                                 <Badge tone={capabilityStatusTone(row.status)}>
                                   {capabilityText(String(row.status || ''))}
@@ -2363,7 +2363,7 @@ export default function CryptoProofClient() {
                         return (
                           <li
                             key={trigger.id}
-                            className="rounded-card border border-border bg-surface-2/30 p-3 text-xs"
+                            className="rounded-none border border-border bg-surface-2/30 p-3 text-xs"
                             data-testid={`crypto-trigger-${trigger.id}`}
                           >
                             <div className="flex flex-wrap items-center gap-2">

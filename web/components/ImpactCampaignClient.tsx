@@ -717,7 +717,7 @@ export default function ImpactCampaignClient() {
               {runsLoading ? (
                 <Skeleton className="h-10" />
               ) : runs.length === 0 ? (
-                <p className="rounded-md border border-border bg-surface-2 px-3 py-2 text-xs text-muted">
+                <p className="rounded-none border border-border bg-surface-2 px-3 py-2 text-xs text-muted">
                   {t('noRuns')} — {t('noRunsHint')}
                 </p>
               ) : (
@@ -751,7 +751,7 @@ export default function ImpactCampaignClient() {
           action={
             <Link
               href="/engagements"
-              className="inline-flex h-8 items-center justify-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex h-8 items-center justify-center rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {t('goToEngagements')}
             </Link>
@@ -787,7 +787,7 @@ export default function ImpactCampaignClient() {
                       const checked = selectedGoals.includes(goal);
                       const inputId = `impact-goal-${index}`;
                       return (
-                        <div key={goal} className="rounded-md border border-border bg-surface-2 p-3">
+                        <div key={goal} className="rounded-none border border-border bg-surface-2 p-3">
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <label htmlFor={inputId} className="flex items-start gap-2 text-sm text-text">
                               <input
@@ -920,7 +920,7 @@ export default function ImpactCampaignClient() {
                   </div>
 
                   {startError ? (
-                    <div role="alert" className="rounded-card border border-danger/40 bg-danger/10 p-3 text-xs text-danger">
+                    <div role="alert" className="rounded-none border border-danger/40 bg-danger/10 p-3 text-xs text-danger">
                       {startError}
                     </div>
                   ) : null}
@@ -1136,8 +1136,8 @@ export default function ImpactCampaignClient() {
                     data-testid={`impact-alert-${alertKind}`}
                     className={
                       alertKind === 'budget'
-                        ? 'rounded-card border border-danger/40 bg-danger/10 p-3 text-xs'
-                        : 'rounded-card border border-warning/40 bg-warning/10 p-3 text-xs'
+                        ? 'rounded-none border border-danger/40 bg-danger/10 p-3 text-xs'
+                        : 'rounded-none border border-warning/40 bg-warning/10 p-3 text-xs'
                     }
                   >
                     <p className="font-semibold text-text">
@@ -1177,7 +1177,7 @@ export default function ImpactCampaignClient() {
                 {alertKind === 'approval' && pendingApprovalId && pendingApprovalHash ? (
                   <div
                     data-testid="impact-pending-approval"
-                    className="space-y-3 rounded-card border border-warning/40 bg-warning/10 p-3 text-xs"
+                    className="space-y-3 rounded-none border border-warning/40 bg-warning/10 p-3 text-xs"
                   >
                     <div>
                       <p className="font-semibold text-text">
@@ -1288,44 +1288,44 @@ export default function ImpactCampaignClient() {
                   <div
                     role="alert"
                     data-testid="impact-stop-error"
-                    className="rounded-card border border-danger/40 bg-danger/10 p-3 text-xs text-danger"
+                    className="rounded-none border border-danger/40 bg-danger/10 p-3 text-xs text-danger"
                   >
                     {stopError}
                   </div>
                 ) : null}
 
                 <dl className="grid gap-3 text-xs sm:grid-cols-2 lg:grid-cols-4">
-                  <div className="rounded-md border border-border bg-surface-2 p-3">
+                  <div className="rounded-none border border-border bg-surface-2 p-3">
                     <dt className="text-muted">{t('iterationsUsed')}</dt>
                     <dd className="mt-1 font-mono text-sm text-text">
                       {formatNumber(iterationsUsed)} / {formatNumber(iterationsLimit)}
                     </dd>
                   </div>
-                  <div className="rounded-md border border-border bg-surface-2 p-3">
+                  <div className="rounded-none border border-border bg-surface-2 p-3">
                     <dt className="text-muted">{t('actionsUsed')}</dt>
                     <dd className="mt-1 font-mono text-sm text-text">
                       {formatNumber(actionsUsed)} / {formatNumber(actionsLimit)}
                     </dd>
                   </div>
-                  <div className="rounded-md border border-border bg-surface-2 p-3">
+                  <div className="rounded-none border border-border bg-surface-2 p-3">
                     <dt className="text-muted">{t('tokensUsed')}</dt>
                     <dd className="mt-1 font-mono text-sm text-text">
                       {formatNumber(tokensUsed)} / {formatNumber(tokensLimit)}
                     </dd>
                   </div>
-                  <div className="rounded-md border border-border bg-surface-2 p-3">
+                  <div className="rounded-none border border-border bg-surface-2 p-3">
                     <dt className="text-muted">{t('wallClockRemaining')}</dt>
                     <dd className="mt-1 font-mono text-sm text-text">
                       {formatImpactDurationMs(wallRemaining)}
                     </dd>
                   </div>
-                  <div className="rounded-md border border-border bg-surface-2 p-3">
+                  <div className="rounded-none border border-border bg-surface-2 p-3">
                     <dt className="text-muted">{t('noProgress')}</dt>
                     <dd className="mt-1 font-mono text-sm text-text">
                       {formatNumber(noProgress)} / {formatNumber(maxNoProgress)}
                     </dd>
                   </div>
-                  <div className="rounded-md border border-border bg-surface-2 p-3">
+                  <div className="rounded-none border border-border bg-surface-2 p-3">
                     <dt className="text-muted">{t('cleanupAttestation')}</dt>
                     <dd className="mt-1 flex flex-wrap items-center gap-2">
                       <Badge tone={campaign.cleanup_attestation_complete ? 'success' : 'danger'}>
@@ -1340,7 +1340,7 @@ export default function ImpactCampaignClient() {
                       ) : null}
                     </dd>
                   </div>
-                  <div className="rounded-md border border-border bg-surface-2 p-3">
+                  <div className="rounded-none border border-border bg-surface-2 p-3">
                     <dt className="text-muted">{t('budgetTitleShort')}</dt>
                     <dd className="mt-2 space-y-2">
                       <div
@@ -1351,7 +1351,7 @@ export default function ImpactCampaignClient() {
                         aria-valuemin={0}
                         aria-valuemax={100}
                         aria-valuenow={impactBudgetPercent(iterationsUsed, iterationsLimit)}
-                        className="h-2 overflow-hidden rounded bg-bg"
+                        className="h-2 overflow-hidden rounded-none bg-bg"
                       >
                         <div
                           className="h-full bg-primary"
@@ -1364,7 +1364,7 @@ export default function ImpactCampaignClient() {
                         aria-valuemin={0}
                         aria-valuemax={100}
                         aria-valuenow={impactBudgetPercent(actionsUsed, actionsLimit)}
-                        className="h-2 overflow-hidden rounded bg-bg"
+                        className="h-2 overflow-hidden rounded-none bg-bg"
                       >
                         <div
                           className="h-full bg-primary"

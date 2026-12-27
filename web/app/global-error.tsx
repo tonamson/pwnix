@@ -18,12 +18,12 @@ export default function GlobalError({
           </div>
           <div
             role="alert"
-            className="rt-panel w-full max-w-lg rounded-card border border-danger/40 bg-danger/10 px-5 py-4 text-left text-xs"
+            className="rt-panel w-full max-w-lg rounded-none border border-danger/40 bg-danger/10 px-5 py-4 text-left text-xs"
           >
             <div className="text-sm font-semibold text-danger">
               Critical failure
             </div>
-            <pre className="mt-3 overflow-x-auto rounded border border-border bg-bg/60 p-3 text-[11px] text-muted">
+            <pre className="mt-3 overflow-x-auto rounded-none border border-border bg-bg/60 p-3 text-[11px] text-muted">
               <span className="text-danger">stderr&gt;</span>{' '}
               {error.message || 'unknown fault'}
               {error.digest ? `\ndigest> ${error.digest}` : ''}
@@ -33,7 +33,7 @@ export default function GlobalError({
           <button
             type="button"
             onClick={reset}
-            className="h-10 rounded-card border border-transparent bg-danger px-4 text-sm text-danger-foreground hover:brightness-110"
+            className="h-10 rounded-none border border-transparent bg-danger px-4 text-sm text-danger-foreground hover:brightness-110"
           >
             Retry
           </button>

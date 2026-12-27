@@ -333,7 +333,7 @@ export default function FindingsPanel({
               {findings.map((finding) => (
                 <div
                   key={finding.id}
-                  className={`rounded-md border p-3 text-xs ${
+                  className={`rounded-none border p-3 text-xs ${
                     selectedFindingId === finding.id
                       ? 'border-primary bg-primary/5'
                       : 'border-border bg-surface-2'
@@ -388,7 +388,7 @@ export default function FindingsPanel({
                   </div>
                   {selectedFindingId === finding.id ? (
                     <div className="mt-3 space-y-3">
-                      <div className="rounded-md border border-border bg-surface p-3">
+                      <div className="rounded-none border border-border bg-surface p-3">
                         <p className="text-xs font-semibold text-text">{t('verifyTitle')}</p>
                         <p className="mt-1 text-xs text-muted">{t('verifyCandidateNote')}</p>
                         <div className="mt-2 flex flex-wrap items-end gap-3">
@@ -470,7 +470,7 @@ export default function FindingsPanel({
                         )}
                       </div>
 
-                      <div className="space-y-2 rounded-md border border-border bg-surface p-3">
+                      <div className="space-y-2 rounded-none border border-border bg-surface p-3">
                         <p className="text-xs font-semibold text-text">{t('cveCandidateTitle')}</p>
                         <p className="text-xs text-muted">{t('cveCandidateNoSubmission')}</p>
                         {selectedMetadata.root_cause ? (
@@ -509,7 +509,7 @@ export default function FindingsPanel({
             ) : (
               <div className="space-y-2">
                 {hypotheses.map((item) => (
-                  <div key={item.id} className="rounded-md border border-border bg-surface-2 p-3 text-xs">
+                  <div key={item.id} className="rounded-none border border-border bg-surface-2 p-3 text-xs">
                     <p className="font-semibold text-text">{item.title}</p>
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-muted">
                       <Badge tone="warning">{t('candidateOnly')}</Badge>
@@ -545,7 +545,7 @@ export default function FindingsPanel({
             ) : (
               <div className="space-y-2">
                 {sourceFindings.map((finding) => (
-                  <div key={finding.id} className="rounded-md border border-border bg-surface-2 p-3 text-xs">
+                  <div key={finding.id} className="rounded-none border border-border bg-surface-2 p-3 text-xs">
                     <p className="font-semibold text-text">{finding.title}</p>
                     <p className="mt-1 break-all font-mono text-muted">
                       {finding.path}:{finding.line}

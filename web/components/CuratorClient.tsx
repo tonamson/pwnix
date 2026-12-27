@@ -168,7 +168,7 @@ function RunCountersGrid({
       {COUNTER_FIELDS.map(({field, key}) => {
         const value = run.counters?.[field];
         return (
-          <div key={field} className="rounded-card border border-border bg-surface-2/40 px-3 py-2">
+          <div key={field} className="rounded-none border border-border bg-surface-2/40 px-3 py-2">
             <dt className="font-medium text-muted">{t(key)}</dt>
             <dd className="tabular-nums text-text">
               {formatNumber(typeof value === 'number' ? value : 0, locale)}
@@ -517,7 +517,7 @@ export default function CuratorClient() {
               {actionError ? (
                 <div
                   role="alert"
-                  className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+                  className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
                 >
                   {actionError}
                 </div>
@@ -580,7 +580,7 @@ export default function CuratorClient() {
                 <Link
                   href="/settings/cve-research"
                   data-testid="curator-settings-link"
-                  className="inline-flex h-8 items-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text transition-colors hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="inline-flex h-8 items-center rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text transition-colors hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {t('editSettings')}
                 </Link>
@@ -660,7 +660,7 @@ export default function CuratorClient() {
                   {t('modelRouting')}
                 </h3>
                 {routingText ? (
-                  <pre className="max-h-48 overflow-auto rounded-card border border-border bg-surface-2 p-3 font-mono text-xs text-text">
+                  <pre className="max-h-48 overflow-auto rounded-none border border-border bg-surface-2 p-3 font-mono text-xs text-text">
                     {routingText}
                   </pre>
                 ) : (
@@ -804,7 +804,7 @@ export default function CuratorClient() {
                   {status.last_run.error ? (
                     <p
                       role="alert"
-                      className="break-words rounded-card border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-text"
+                      className="break-words rounded-none border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-text"
                     >
                       <span className="font-medium">{t('runError')}: </span>
                       {status.last_run.error}
@@ -1146,7 +1146,7 @@ export default function CuratorClient() {
             {runDetail.error ? (
               <p
                 role="alert"
-                className="break-words rounded-card border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-text"
+                className="break-words rounded-none border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-text"
               >
                 <span className="font-medium">{t('runError')}: </span>
                 {runDetail.error}
@@ -1199,7 +1199,7 @@ export default function CuratorClient() {
                   {runDetail.usage.item_attempts.map((attempt, index) => (
                     <li
                       key={`${attempt.cve_id}-${attempt.attempt}-${index}`}
-                      className="flex flex-wrap items-center gap-2 rounded-card border border-border bg-surface-2/40 px-2 py-1"
+                      className="flex flex-wrap items-center gap-2 rounded-none border border-border bg-surface-2/40 px-2 py-1"
                     >
                       <span className="break-all font-mono text-text">
                         {attempt.cve_id || t('runAttemptCve')}
@@ -1223,7 +1223,7 @@ export default function CuratorClient() {
                 <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
                   {t('runCursor')}
                 </h3>
-                <pre className="max-h-48 overflow-auto rounded-card border border-border bg-surface-2 p-3 font-mono text-xs text-text">
+                <pre className="max-h-48 overflow-auto rounded-none border border-border bg-surface-2 p-3 font-mono text-xs text-text">
                   {prettyJSON(runDetail.cursor)}
                 </pre>
               </div>

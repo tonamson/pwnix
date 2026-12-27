@@ -1,24 +1,27 @@
 @import "tailwindcss";
 
-/* Pwnix — use Flame for actions, keep risk colors independent. */
+/* Pwnix — Tactical Telemetry / Industrial CRT harness.
+   Dark canonical substrate plus a separate Swiss Industrial Print light theme.
+   Single hazard-red accent, terminal green only as a semantic readout, zero
+   rounded corners, zero soft shadows, zero gradients. */
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0e0e10;
-  --surface: #18181b;
-  --surface-2: #232326;
-  --border: #353538;
-  --text: #faf6ef;
-  --muted: #b1afad;
-  --primary: #ff542e;
-  --primary-foreground: #0e0e10;
-  --success: #62d3a5;
-  --warning: #f8bf58;
-  --danger: #ff8092;
-  --danger-foreground: #24090f;
-  --ring: #ff967e;
-  --overlay: rgb(5 5 6 / 76%);
-  --radius: 0.625rem;
+  --bg: #0A0A0A;
+  --surface: #121212;
+  --surface-2: #1A1A1A;
+  --border: #2A2A2A;
+  --text: #EAEAEA;
+  --muted: #9A9A9A;
+  --primary: #FF4040;
+  --primary-foreground: #0A0A0A;
+  --success: #4AF626;
+  --warning: #F5A623;
+  --danger: #FF6B6B;
+  --danger-foreground: #0A0A0A;
+  --ring: #FF4040;
+  --overlay: rgb(0 0 0 / 78%);
+  --radius: 0px;
   --rail-width: 5.5rem;
   --chat-width: min(100%, clamp(36rem, 42vw, 54rem));
   --brand-logo: url('/brand/pwnix-dark.svg');
@@ -26,20 +29,20 @@
 
 [data-theme="light"] {
   color-scheme: light;
-  --bg: #f1eee8;
-  --surface: #ffffff;
-  --surface-2: #f6f4f0;
-  --border: #d9d6d1;
-  --text: #1b1919;
-  --muted: #5c5956;
-  --primary: #c33311;
-  --primary-foreground: #ffffff;
+  --bg: #F4F4F0;
+  --surface: #FFFFFF;
+  --surface-2: #ECECE6;
+  --border: #111111;
+  --text: #111111;
+  --muted: #55554F;
+  --primary: #C41010;
+  --primary-foreground: #FFFFFF;
   --success: #056443;
   --warning: #874407;
-  --danger: #ac1635;
-  --danger-foreground: #ffffff;
-  --ring: #b22a0b;
-  --overlay: rgb(27 25 25 / 48%);
+  --danger: #A81010;
+  --danger-foreground: #FFFFFF;
+  --ring: #C41010;
+  --overlay: rgb(17 17 17 / 55%);
   --brand-logo: url('/brand/pwnix-light.svg');
 }
 
@@ -58,7 +61,7 @@
   --color-danger-foreground: var(--danger-foreground);
   --color-ring: var(--ring);
   --radius-card: var(--radius);
-  --font-display: "Space Grotesk Variable", "Be Vietnam Pro", sans-serif;
+  --font-display: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --font-sans: "Be Vietnam Pro", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
@@ -77,6 +80,21 @@
     -webkit-font-smoothing: antialiased;
   }
 
+  /* Static CRT line overlay, disabled for light print and reduced-motion/contrast users. */
+  body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: 60;
+    pointer-events: none;
+    opacity: 0.035;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='4' height='4'%3E%3Cpath d='M0 0h4v1H0z' fill='%23EAEAEA'/%3E%3C/svg%3E");
+  }
+
+  [data-theme="light"] body::after {
+    display: none;
+  }
+
   ::selection {
     background: var(--primary);
     color: var(--primary-foreground);
@@ -89,6 +107,15 @@
   :focus-visible {
     outline: 2px solid var(--ring);
     outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce), (prefers-contrast: more) {
+    body::after { display: none; }
+    *, *::before, *::after {
+      animation: none !important;
+      transition: none !important;
+      scroll-behavior: auto !important;
+    }
   }
 }
 
@@ -119,12 +146,15 @@
     justify-content: center;
     gap: 0.45rem;
     min-height: 4rem;
-    border-radius: var(--radius);
+    border-radius: 0;
     color: var(--muted);
-    font-size: 0.6875rem;
+    font-family: var(--font-mono);
+    font-size: 0.625rem;
     font-weight: 500;
+    letter-spacing: 0.06em;
     line-height: 1.2;
     text-align: center;
+    text-transform: uppercase;
     transition: color 150ms, background-color 150ms;
   }
 
@@ -139,8 +169,9 @@
   }
 
   .rail-item:is([aria-current="page"], [data-selected="true"]) {
-    color: var(--primary-foreground);
-    background: var(--primary);
+    color: var(--primary);
+    border-left: 3px solid var(--primary);
+    background: var(--surface-2);
     font-weight: 600;
   }
 
@@ -148,8 +179,7 @@
     display: inline-block;
     width: 1.05rem;
     height: 0.8rem;
-    transform: skewX(-21deg);
-    background: repeating-linear-gradient(90deg, var(--primary) 0 3px, transparent 3px 6px);
+    background: var(--primary);
   }
 
   .connection-panel {
@@ -160,19 +190,12 @@
     overflow: hidden;
     position: relative;
     padding: clamp(1.5rem, 4vw, 5rem);
-    border-radius: var(--radius);
     border: 1px solid var(--border);
     background: var(--surface);
   }
 
   .connection-panel::before {
-    content: "";
-    position: absolute;
-    inset: 0;
-    z-index: -1;
-    background: radial-gradient(var(--muted) 0.85px, transparent 1px) 0 0 / 16px 16px;
-    mask-image: linear-gradient(90deg, transparent 20%, #000);
-    opacity: 0.32;
+    content: none;
   }
 
   .connection-panel::after {
@@ -194,15 +217,115 @@
       width: 8rem;
     }
   }
+
+  /* Folded global Tactical Telemetry harness (was per-screen cveHarness module). */
+  .pwnix-harness {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pwnix-harness header {
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 1rem;
+  }
+
+  .pwnix-harness details {
+    border: 1px solid var(--border);
+    background: var(--surface);
+  }
+
+  .pwnix-harness summary {
+    cursor: pointer;
+    padding: 0.65rem 0.75rem;
+    color: var(--text);
+    font-size: 0.7rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  .pwnix-harness summary:hover {
+    color: var(--primary);
+  }
+
+  .pwnix-marker,
+  .pwnix-micro-label,
+  .pwnix-data {
+    font-family: var(--font-mono);
+  }
+
+  .pwnix-marker {
+    color: var(--muted);
+    font-size: 0.66rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+
+  .pwnix-marker::before {
+    content: "[ ";
+    color: var(--primary);
+  }
+
+  .pwnix-marker::after {
+    content: " ]";
+    color: var(--primary);
+  }
+
+  .pwnix-micro-label {
+    color: var(--muted);
+    font-size: 0.65rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+  }
+
+  .pwnix-data {
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0.04em;
+  }
+
+  .pwnix-verified {
+    color: var(--success);
+  }
+
+  .pwnix-readout-grid {
+    display: grid;
+    gap: 1px;
+    border: 1px solid var(--border);
+    background: var(--border);
+  }
+
+  .pwnix-readout-cell {
+    background: var(--surface);
+    padding: 0.6rem 0.7rem;
+  }
+
+  .pwnix-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+  }
+
+  .pwnix-notice {
+    border: 1px solid var(--border);
+    background: var(--surface);
+    padding: 0.6rem 0.75rem;
+    color: var(--muted);
+    font-size: 0.75rem;
+  }
+
+  .pwnix-harness :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
+  }
 }
 
-/* Page-level typography takes precedence over the individual heading utilities. */
+/* Page-level typography: heavy uppercase telemetry macro headings. */
 #main-content h1 {
   font-family: var(--font-display);
-  font-size: clamp(1.65rem, 1.25rem + 0.8vw, 2.25rem);
-  line-height: 1.2;
+  font-size: clamp(1.5rem, 1.15rem + 0.8vw, 2.15rem);
+  line-height: 1.15;
   font-weight: 700;
-  letter-spacing: -0.04em;
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
   text-wrap: balance;
 }
 
@@ -211,11 +334,6 @@
   text-wrap: pretty;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .rail-item { transition: none; }
-}
-
-/* --- Skeleton placeholder: flame-tinted shimmer sweep --- */
 .pwnix-skeleton {
   position: relative;
   overflow: hidden;
@@ -227,27 +345,20 @@
     content: '';
     position: absolute;
     inset: 0;
-    transform: translateX(-100%);
-    background: linear-gradient(
-      90deg,
-      transparent,
-      color-mix(in srgb, var(--primary) 9%, var(--surface)) 45%,
-      color-mix(in srgb, var(--primary) 14%, var(--surface)) 55%,
-      transparent
-    );
-    animation: pwnix-shimmer 1.6s ease-in-out infinite;
+    background: color-mix(in srgb, var(--primary) 10%, transparent);
+    animation: pwnix-pulse 1.4s ease-in-out infinite;
   }
 }
 
-@keyframes pwnix-shimmer {
-  100% { transform: translateX(100%); }
+@keyframes pwnix-pulse {
+  0%, 100% { opacity: 0.15; }
+  50% { opacity: 0.4; }
 }
 
-/* --- Inline loading dots --- */
 .pwnix-dot {
   width: 0.375rem;
   height: 0.375rem;
-  border-radius: 9999px;
+  border-radius: 0;
   background: var(--primary);
 }
 
@@ -264,26 +375,10 @@
   40% { opacity: 1; transform: translateY(-0.25rem); }
 }
 
-/* --- Status screens (loading / error / not-found): red-team recon vibe --- */
-@keyframes rt-sweep {
-  to { transform: rotate(360deg); }
-}
-@keyframes rt-ping {
-  0% { transform: scale(0.4); opacity: 0.8; }
-  100% { transform: scale(2.4); opacity: 0; }
-}
+/* Status screens (loading / error / not-found): terminal telemetry framing. */
 @keyframes rt-blink {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.15; }
-}
-@keyframes rt-grid {
-  to { background-position: 0 40px, 40px 0; }
-}
-@keyframes rt-glitch {
-  0%, 92%, 100% { transform: translate(0, 0); clip-path: none; }
-  93% { transform: translate(-3px, 1px); clip-path: inset(10% 0 60% 0); }
-  95% { transform: translate(3px, -1px); clip-path: inset(70% 0 10% 0); }
-  97% { transform: translate(-2px, 0); clip-path: inset(30% 0 40% 0); }
 }
 @keyframes rt-scanline {
   to { transform: translateY(100%); }
@@ -301,44 +396,36 @@
   padding: 2rem;
   text-align: center;
 }
-/* animated recon grid backdrop */
+
 .rt-screen::before {
   content: '';
   position: absolute;
-  inset: -40px;
+  inset: 0;
   z-index: 0;
-  background-image:
-    linear-gradient(var(--border) 1px, transparent 1px),
-    linear-gradient(90deg, var(--border) 1px, transparent 1px);
-  background-size: 40px 40px;
-  opacity: 0.25;
-  mask-image: radial-gradient(ellipse 70% 70% at 50% 45%, #000 0%, transparent 85%);
-  animation: rt-grid 2.4s linear infinite;
+  border: 1px solid var(--border);
+  opacity: 0.6;
 }
 .rt-screen > * { position: relative; z-index: 1; }
 
-/* radar */
 .rt-radar {
   position: relative;
   width: 160px;
   height: 160px;
-  border-radius: 9999px;
-  border: 1px solid color-mix(in srgb, var(--primary) 45%, transparent);
-  box-shadow: 0 0 40px -8px color-mix(in srgb, var(--primary) 60%, transparent);
+  border-radius: 0;
+  border: 1px solid var(--primary);
 }
 .rt-radar::after {
   content: '';
   position: absolute;
   inset: 24%;
-  border-radius: 9999px;
-  border: 1px solid color-mix(in srgb, var(--primary) 30%, transparent);
+  border-radius: 0;
+  border: 1px solid var(--border);
 }
 .rt-radar-sweep {
   position: absolute;
   inset: 0;
-  border-radius: 9999px;
-  background: conic-gradient(from 0deg, transparent 0deg, color-mix(in srgb, var(--primary) 55%, transparent) 50deg, transparent 60deg);
-  animation: rt-sweep 1.6s linear infinite;
+  border-top: 2px solid var(--primary);
+  animation: rt-spin 1.6s linear infinite;
 }
 .rt-radar-core {
   position: absolute;
@@ -347,9 +434,8 @@
   width: 10px;
   height: 10px;
   margin: -5px 0 0 -5px;
-  border-radius: 9999px;
+  border-radius: 0;
   background: var(--primary);
-  box-shadow: 0 0 12px 2px var(--primary);
 }
 .rt-radar-ping {
   position: absolute;
@@ -358,14 +444,12 @@
   width: 10px;
   height: 10px;
   margin: -5px 0 0 -5px;
-  border-radius: 9999px;
+  border-radius: 0;
   border: 1px solid var(--primary);
-  animation: rt-ping 1.6s ease-out infinite;
 }
 
 .rt-caret { animation: rt-blink 1s step-end infinite; }
 
-/* big glitch code (404 / FATAL) */
 .rt-code {
   position: relative;
   font-family: var(--font-mono);
@@ -374,7 +458,6 @@
   line-height: 1;
   letter-spacing: -0.03em;
   color: var(--text);
-  animation: rt-glitch 4s infinite;
 }
 .rt-code::before,
 .rt-code::after {
@@ -382,14 +465,14 @@
   position: absolute;
   inset: 0;
 }
-.rt-code::before { color: var(--danger); transform: translate(2px, 0); mix-blend-mode: screen; animation: rt-glitch 2.6s infinite reverse; }
-.rt-code::after { color: var(--primary); transform: translate(-2px, 0); mix-blend-mode: screen; animation: rt-glitch 3.4s infinite; }
+.rt-code::before { color: var(--danger); transform: translate(2px, 0); }
+.rt-code::after { color: var(--primary); transform: translate(-2px, 0); }
 
-/* scanline overlay on panels */
 .rt-panel {
   position: relative;
   overflow: hidden;
   font-family: var(--font-mono);
+  border-left: 2px solid var(--primary);
 }
 .rt-panel::after {
   content: '';
@@ -397,14 +480,18 @@
   left: 0;
   top: 0;
   width: 100%;
-  height: 40%;
-  background: linear-gradient(transparent, color-mix(in srgb, var(--primary) 8%, transparent), transparent);
+  height: 2px;
+  background: var(--primary);
+  opacity: 0.35;
   animation: rt-scanline 3s linear infinite;
   pointer-events: none;
 }
 
+@keyframes rt-spin {
+  to { transform: rotate(360deg); }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .rt-screen::before,
   .rt-radar-sweep,
   .rt-radar-ping,
   .rt-caret,
@@ -412,9 +499,10 @@
   .rt-code::before,
   .rt-code::after,
   .rt-panel::after { animation: none; }
+  .rail-item { transition: none; }
 }
 
-/* A modeless side panel keeps the workspace usable. Expanded chat owns the viewport. */
+/* Modeless side assistant panel. */
 .chat-panel {
   position: fixed;
   inset: 0 0 0 auto;
@@ -430,7 +518,6 @@
   border-left: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  box-shadow: -1rem 0 3rem rgb(0 0 0 / 16%);
   overflow: hidden;
 }
 
@@ -485,7 +572,7 @@ body:has(.chat-panel:modal) {
   padding: 0.625rem;
   border: 1px solid var(--border);
   background: var(--bg);
-  border-radius: 1rem;
+  border-radius: 0;
 }
 
 .chat-composer:focus-within {

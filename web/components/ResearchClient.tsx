@@ -170,7 +170,7 @@ export default function ResearchClient() {
           <Badge tone="warning">{t('candidateOnly')}</Badge>
           <Link
             href="/approvals"
-            className="inline-flex h-9 items-center rounded-md border border-border bg-surface px-3 text-xs font-semibold text-text hover:bg-surface-2"
+            className="inline-flex h-9 items-center rounded-none border border-border bg-surface px-3 text-xs font-semibold text-text hover:bg-surface-2"
           >
             {t('approvalsLink')}
           </Link>
@@ -231,7 +231,7 @@ export default function ResearchClient() {
           action={
             <Link
               href="/engagements"
-              className="inline-flex h-8 items-center justify-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex h-8 items-center justify-center rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {t('goToEngagements')}
             </Link>

@@ -679,7 +679,7 @@ export default function VaultClient() {
           action={
             <Link
               href="/engagements"
-              className="inline-flex h-8 items-center justify-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex h-8 items-center justify-center rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {t('goToEngagements')}
             </Link>
@@ -712,7 +712,7 @@ export default function VaultClient() {
               ))}
             </Select>
           </div>
-          <div className="rounded-card border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
+          <div className="rounded-none border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
             <div className="font-semibold">{t('securityTitle')}</div>
             <p className="mt-0.5">{t('securityNotice')}</p>
           </div>
@@ -723,7 +723,7 @@ export default function VaultClient() {
         <div
           role="alert"
           data-testid="step-up-required"
-          className="space-y-3 rounded-card border border-warning/40 bg-warning/10 p-4 text-sm text-text"
+          className="space-y-3 rounded-none border border-warning/40 bg-warning/10 p-4 text-sm text-text"
         >
           <div>
             <div className="font-semibold text-warning">{t('stepUpTitle')}</div>
@@ -776,7 +776,7 @@ export default function VaultClient() {
         <div
           role="alert"
           data-testid="cap-reached"
-          className="rounded-card border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning"
+          className="rounded-none border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning"
         >
           <div className="font-medium">{t('capReachedTitle')}</div>
           <div>
@@ -864,7 +864,7 @@ export default function VaultClient() {
               <form
                 onSubmit={submitCredential}
                 data-testid="credential-form"
-                className="space-y-3 rounded-card border border-border bg-surface-2/40 p-3"
+                className="space-y-3 rounded-none border border-border bg-surface-2/40 p-3"
               >
                 <h2 className="text-sm font-semibold text-text">{t('createCredential')}</h2>
                 {credentialError ? (
@@ -1033,7 +1033,7 @@ export default function VaultClient() {
                 <form
                   onSubmit={submitLootUpdate}
                   data-testid="loot-edit-form"
-                  className="space-y-3 rounded-card border border-primary/40 bg-surface-2/40 p-3"
+                  className="space-y-3 rounded-none border border-primary/40 bg-surface-2/40 p-3"
                 >
                   <h2 className="text-sm font-semibold text-text">{t('editLootTitle')}</h2>
                   {editError ? (
@@ -1133,7 +1133,7 @@ export default function VaultClient() {
               <form
                 onSubmit={submitLoot}
                 data-testid="loot-form"
-                className="space-y-3 rounded-card border border-border bg-surface-2/40 p-3"
+                className="space-y-3 rounded-none border border-border bg-surface-2/40 p-3"
               >
                 <h2 className="text-sm font-semibold text-text">{t('createLoot')}</h2>
                 {lootError ? (

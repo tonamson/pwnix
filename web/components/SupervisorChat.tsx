@@ -159,7 +159,7 @@ function SupervisorCard({card, engagementId}: {card: unknown; engagementId: stri
   const showDetails = extra !== '' && (text === '' || hasUnhandledFields);
 
   return (
-    <div className="mt-2 rounded-card border border-border bg-surface p-3">
+    <div className="mt-2 rounded-none border border-border bg-surface p-3">
       <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted">
         <Badge tone={cardType === 'approval' ? 'warning' : 'info'}>{label}</Badge>
       </div>
@@ -207,7 +207,7 @@ function SupervisorCard({card, engagementId}: {card: unknown; engagementId: stri
           <summary className="cursor-pointer text-xs font-medium text-muted hover:text-text">
             {t('cardDetails')}
           </summary>
-          <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-xs text-text">
+          <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2 font-mono text-xs text-text">
             {extra}
           </pre>
         </details>
@@ -476,7 +476,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
               role="log"
               aria-label={t('messageListLabel')}
               aria-live="polite"
-              className="flex max-h-[28rem] flex-col gap-2 overflow-y-auto rounded-card border border-border bg-surface-2/40 p-3"
+              className="flex max-h-[28rem] flex-col gap-2 overflow-y-auto rounded-none border border-border bg-surface-2/40 p-3"
             >
               {messages.length === 0 ? (
                 <p className="m-0 text-sm text-muted">{t('noMessages')}</p>
@@ -498,7 +498,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
                       key={message.id}
                       aria-busy={isPending || undefined}
                       className={[
-                        'rounded-card border p-3',
+                        'rounded-none border p-3',
                         isOperator
                           ? 'border-primary/30 bg-primary/10'
                           : 'border-border bg-surface',
@@ -548,7 +548,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
             {sendError ? (
               <div
                 role="alert"
-                className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+                className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
               >
                 <span className="font-medium">{t('sendError')}: </span>
                 <span className="break-words">{sendError}</span>
@@ -591,7 +591,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
                   {runs.map((run) => (
                     <li
                       key={run.id}
-                      className="flex flex-wrap items-center gap-2 rounded-card border border-border bg-surface-2/40 px-3 py-2 text-sm"
+                      className="flex flex-wrap items-center gap-2 rounded-none border border-border bg-surface-2/40 px-3 py-2 text-sm"
                     >
                       <Badge tone={statusTone(run.status)}>{statusText(run.status)}</Badge>
                       <span className="min-w-0 flex-1 break-words text-text">{run.goal || '—'}</span>

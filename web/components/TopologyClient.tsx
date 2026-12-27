@@ -562,7 +562,7 @@ export default function TopologyClient() {
           action={
             <Link
               href="/engagements"
-              className="inline-flex h-8 items-center justify-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex h-8 items-center justify-center rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               {t('goToEngagements')}
             </Link>
@@ -610,7 +610,7 @@ export default function TopologyClient() {
         <div
           role="alert"
           data-testid="topology-cap-reached"
-          className="rounded-card border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning"
+          className="rounded-none border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-warning"
         >
           <div className="font-medium">{t('capReachedTitle')}</div>
           <div>{actionNotice}</div>
@@ -660,7 +660,7 @@ export default function TopologyClient() {
                 <div
                   ref={graphRef}
                   tabIndex={-1}
-                  className="flex flex-wrap gap-2 rounded-card border border-border bg-surface-2/40 p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  className="flex flex-wrap gap-2 rounded-none border border-border bg-surface-2/40 p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {assets.map((asset, index) => (
                     <button
@@ -674,7 +674,7 @@ export default function TopologyClient() {
                       aria-pressed={selectedAssetId === asset.id}
                       onKeyDown={(event) => handleGraphNodeKeyDown(event, index)}
                       onClick={() => setSelectedAssetId(asset.id)}
-                      className="rounded-card border border-border bg-surface px-2.5 py-1.5 text-left text-xs text-text hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary aria-pressed:text-primary"
+                      className="rounded-none border border-border bg-surface px-2.5 py-1.5 text-left text-xs text-text hover:border-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-pressed:border-primary aria-pressed:text-primary"
                     >
                       <span className="block font-medium">{asset.name}</span>
                       <span className="block font-mono text-[10px] text-muted">{asset.kind}{asset.ip ? ` · ${asset.ip}` : ''}</span>
@@ -722,7 +722,7 @@ export default function TopologyClient() {
               <form
                 onSubmit={submitSegment}
                 data-testid="segment-form"
-                className="space-y-3 rounded-card border border-border bg-surface-2/40 p-3"
+                className="space-y-3 rounded-none border border-border bg-surface-2/40 p-3"
               >
                 <h2 className="text-sm font-semibold text-text">{t('createSegment')}</h2>
                 {segmentError ? (
@@ -899,7 +899,7 @@ export default function TopologyClient() {
               )}
 
               {selectedAsset ? (
-                <div className="rounded-card border border-border bg-surface-2/40 p-3 text-sm" data-testid="topology-inspector">
+                <div className="rounded-none border border-border bg-surface-2/40 p-3 text-sm" data-testid="topology-inspector">
                   <h3 className="font-semibold text-text">{t('inspectorTitle')}: {selectedAsset.name}</h3>
                   <dl className="mt-2 grid gap-2 text-xs sm:grid-cols-2">
                     <div>
@@ -927,7 +927,7 @@ export default function TopologyClient() {
               <form
                 onSubmit={submitAsset}
                 data-testid="asset-form"
-                className="space-y-3 rounded-card border border-border bg-surface-2/40 p-3"
+                className="space-y-3 rounded-none border border-border bg-surface-2/40 p-3"
               >
                 <h2 className="text-sm font-semibold text-text">{t('createAsset')}</h2>
                 {assetError ? (

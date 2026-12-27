@@ -283,7 +283,7 @@ export default function AttackTimeline({runId}: {runId: string}) {
                 {data.playbookRuns.map((run) => (
                   <li
                     key={run.id}
-                    className="rounded-card border border-border bg-surface-2/40 px-3 py-2.5"
+                    className="rounded-none border border-border bg-surface-2/40 px-3 py-2.5"
                   >
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="break-all text-sm font-semibold text-text">
@@ -342,7 +342,7 @@ export default function AttackTimeline({runId}: {runId: string}) {
                     </div>
                     <ol className="relative space-y-2 border-l border-border pl-4">
                       {group.steps.map((step) => (
-                        <li key={step.id} className="rounded-card border border-border bg-surface px-3 py-2.5">
+                        <li key={step.id} className="rounded-none border border-border bg-surface px-3 py-2.5">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono text-xs text-primary">{step.technique_id}</span>
                             <span className="break-words text-sm font-medium text-text">
@@ -392,7 +392,7 @@ export default function AttackTimeline({runId}: {runId: string}) {
               </h3>
               <ul className="space-y-2">
                 {data.persistence.map((item) => (
-                  <li key={item.id} className="rounded-card border border-border bg-surface-2/40 px-3 py-2.5">
+                  <li key={item.id} className="rounded-none border border-border bg-surface-2/40 px-3 py-2.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs text-primary">{item.technique_id}</span>
                       {item.technique_name ? (
@@ -450,7 +450,7 @@ export default function AttackTimeline({runId}: {runId: string}) {
                 {t('cleanup')}
               </h3>
               {cleanupReport ? (
-                <div className="flex flex-wrap items-center gap-2 rounded-card border border-border bg-surface-2/40 px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2 rounded-none border border-border bg-surface-2/40 px-3 py-2 text-xs">
                   <Badge tone={cleanupReport.all_done ? 'success' : 'warning'}>
                     {cleanupReport.all_done ? t('cleanupAllDone') : t('cleanupIncomplete')}
                   </Badge>
@@ -467,7 +467,7 @@ export default function AttackTimeline({runId}: {runId: string}) {
               ) : null}
               <ul className="space-y-2">
                 {data.cleanup.map((action) => (
-                  <li key={action.id} className="rounded-card border border-border bg-surface-2/40 px-3 py-2.5">
+                  <li key={action.id} className="rounded-none border border-border bg-surface-2/40 px-3 py-2.5">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium text-text">
                         {cleanupKindLabel(t, action.kind)}
@@ -482,7 +482,7 @@ export default function AttackTimeline({runId}: {runId: string}) {
                         <p className="text-xs font-medium uppercase tracking-wide text-muted">
                           {t('attestation')}
                         </p>
-                        <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface p-2 font-mono text-xs text-text">
+                        <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface p-2 font-mono text-xs text-text">
                           {prettyJSON(action.attestation) || '—'}
                         </pre>
                       </div>
@@ -490,7 +490,7 @@ export default function AttackTimeline({runId}: {runId: string}) {
                     {Object.keys(action.command ?? {}).length > 0 ? (
                       <details className="mt-1">
                         <summary className="cursor-pointer text-xs text-muted">{t('command')}</summary>
-                        <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface p-2 font-mono text-xs text-text">
+                        <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface p-2 font-mono text-xs text-text">
                           {prettyJSON(action.command) || '—'}
                         </pre>
                       </details>

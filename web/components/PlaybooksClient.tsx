@@ -420,7 +420,7 @@ export default function PlaybooksClient() {
                     type="button"
                     onClick={() => setSelectedId(item.id)}
                     aria-pressed={active}
-                    className={`w-full rounded-card border px-4 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                    className={`w-full rounded-none border px-4 py-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                       active
                         ? 'border-primary/60 bg-primary/10'
                         : 'border-border bg-surface hover:bg-surface-2'
@@ -521,7 +521,7 @@ export default function PlaybooksClient() {
                       <p className="text-xs text-muted">{detail.license_note}</p>
                     ) : null}
                     {mode === 'advanced' ? (
-                    <details className="rounded-card border border-border bg-surface-2/40 px-3 py-2">
+                    <details className="rounded-none border border-border bg-surface-2/40 px-3 py-2">
                       <summary className="cursor-pointer text-sm font-medium text-text">
                         {t('advanced')}
                       </summary>
@@ -594,11 +594,11 @@ export default function PlaybooksClient() {
                             ))}
                           </Select>
                         ) : (
-                          <div className="space-y-2 rounded-card border border-border bg-surface-2/40 px-3 py-3">
+                          <div className="space-y-2 rounded-none border border-border bg-surface-2/40 px-3 py-3">
                             <p className="text-sm text-muted">{t('noEngagementsHint')}</p>
                             <Link
                               href="/engagements"
-                              className="inline-flex h-8 items-center justify-center rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              className="inline-flex h-8 items-center justify-center rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
                               {t('noEngagementsAction')}
                             </Link>
@@ -642,7 +642,7 @@ export default function PlaybooksClient() {
                         </p>
                       ) : null}
                       {started ? (
-                        <div className="flex flex-wrap items-center gap-3 rounded-card border border-success/40 bg-success/10 px-3 py-2 text-sm text-text">
+                        <div className="flex flex-wrap items-center gap-3 rounded-none border border-success/40 bg-success/10 px-3 py-2 text-sm text-text">
                           <Badge tone={statusTone(started.status)}>
                             {runStatusLabel(t, started.status)}
                           </Badge>

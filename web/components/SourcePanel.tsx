@@ -537,7 +537,7 @@ export default function SourcePanel({
                   ref={fileInputRef}
                   type="file"
                   accept=".zip,.tar.gz,.tgz,application/zip,application/gzip"
-                  className="block w-full text-xs text-text file:mr-3 file:rounded-md file:border file:border-border file:bg-surface-2 file:px-3 file:py-1.5 file:text-xs file:text-text"
+                  className="block w-full text-xs text-text file:mr-3 file:rounded-none file:border file:border-border file:bg-surface-2 file:px-3 file:py-1.5 file:text-xs file:text-text"
                   onChange={(event) => setArchiveFile(event.target.files?.[0] ?? null)}
                 />
                 <p className="text-xs text-muted">{t('uploadFileHint')}</p>
@@ -682,7 +682,7 @@ export default function SourcePanel({
                 return (
                   <div
                     key={asset.id}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface-2 p-3"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-none border border-border bg-surface-2 p-3"
                   >
                     <div className="min-w-0 space-y-1">
                       <p className="break-all font-mono text-xs text-text">{asset.uri}</p>
@@ -754,7 +754,7 @@ export default function SourcePanel({
                   {busy === 'index' ? t('indexing') : t('indexButton')}
                 </Button>
               </div>
-              <div className="space-y-2 rounded-md border border-border p-3">
+              <div className="space-y-2 rounded-none border border-border p-3">
                 <p className="text-xs font-semibold text-text">{t('buildTitle')}</p>
                 <div className="flex flex-wrap items-end gap-2">
                   <div className="min-w-44 space-y-1">
@@ -789,7 +789,7 @@ export default function SourcePanel({
                 {toolUnavailable ? <p className="text-xs text-warning">{buildUnavailable ? t('buildUnavailable') : toolUnavailable}</p> : null}
               </div>
 
-              <form className="space-y-2 rounded-md border border-border p-3" onSubmit={runStaticScan}>
+              <form className="space-y-2 rounded-none border border-border p-3" onSubmit={runStaticScan}>
                 <p className="text-xs font-semibold text-text">{t('staticScanTitle')}</p>
                 <div className="grid gap-2 sm:grid-cols-2">
                   <div className="space-y-1">
@@ -836,7 +836,7 @@ export default function SourcePanel({
                 ) : (
                   <div className="space-y-2">
                     {findings.map((finding) => (
-                      <div key={finding.id} className="rounded-md border border-border p-2 text-xs">
+                      <div key={finding.id} className="rounded-none border border-border p-2 text-xs">
                         <p className="font-semibold text-text">{finding.title}</p>
                         <p className="break-all font-mono text-muted">
                           {finding.path}:{finding.line}
@@ -892,7 +892,7 @@ export default function SourcePanel({
                     <button
                       key={`${hit.source_file_id}-${idx}`}
                       type="button"
-                      className="block w-full rounded-md border border-border p-2 text-left text-xs hover:bg-surface-2"
+                      className="block w-full rounded-none border border-border p-2 text-left text-xs hover:bg-surface-2"
                       onClick={() => {
                         const file = files.find((f) => f.id === hit.source_file_id);
                         if (file) void loadFile(selected.id, file.id);
@@ -916,7 +916,7 @@ export default function SourcePanel({
                         <button
                           key={file.id}
                           type="button"
-                          className={`block w-full rounded-md border px-2 py-1.5 text-left font-mono text-xs ${
+                          className={`block w-full rounded-none border px-2 py-1.5 text-left font-mono text-xs ${
                             selectedFileId === file.id
                               ? 'border-primary bg-primary/10 text-primary'
                               : 'border-border text-text hover:bg-surface-2'

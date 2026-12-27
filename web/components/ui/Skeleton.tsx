@@ -6,10 +6,10 @@ export type SkeletonVariant = 'block' | 'line' | 'avatar' | 'card';
 // Shape presets. `block` keeps the original behaviour so existing callers
 // (which pass explicit height/width via className) are unchanged.
 const VARIANT_CLASS: Record<SkeletonVariant, string> = {
-  block: 'rounded-card',
-  line: 'h-4 w-full rounded-full',
-  avatar: 'aspect-square rounded-full',
-  card: 'h-full w-full rounded-card',
+  block: 'rounded-none',
+  line: 'h-4 w-full rounded-none',
+  avatar: 'aspect-square rounded-none',
+  card: 'h-full w-full rounded-none',
 };
 
 export interface SkeletonProps extends HTMLAttributes<HTMLDivElement> {

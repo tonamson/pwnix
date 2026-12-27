@@ -559,7 +559,7 @@ export default function ApprovalsClient({
               {visibleError ? (
                 <div
                   role="alert"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
                 >
                   <span className="min-w-0 break-words">{visibleError}</span>
                   <Button
@@ -605,7 +605,7 @@ export default function ApprovalsClient({
           <aside
             ref={detailRef}
             aria-label={t('detailTitle')}
-            className="min-w-0 space-y-4 rounded-card border border-border bg-surface p-4 shadow-sm lg:sticky lg:top-20"
+            className="min-w-0 space-y-4 rounded-none border border-border bg-surface p-4 shadow-none lg:sticky lg:top-20"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0 space-y-1">
@@ -674,7 +674,7 @@ export default function ApprovalsClient({
                       <p
                         role="note"
                         data-testid="approval-gateway-warning"
-                        className="rounded-card border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
+                        className="rounded-none border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
                       >
                         {t('gatewayWarning')}
                       </p>
@@ -689,7 +689,7 @@ export default function ApprovalsClient({
             ) : null}
 
             {selected.status === 'pending' ? (
-              <div className="space-y-3 rounded-card border border-border bg-surface-2/40 p-3">
+              <div className="space-y-3 rounded-none border border-border bg-surface-2/40 p-3">
                 <div className="text-xs font-medium uppercase tracking-wide text-muted">
                   {t('decisionTitle')}
                 </div>
@@ -731,7 +731,7 @@ export default function ApprovalsClient({
                 </div>
               </div>
             ) : (
-              <div className="rounded-card border border-border bg-surface-2/40 p-3">
+              <div className="rounded-none border border-border bg-surface-2/40 p-3">
                 <div className="text-xs font-medium uppercase tracking-wide text-muted">
                   {t('reason')}
                 </div>
@@ -743,7 +743,7 @@ export default function ApprovalsClient({
 
             <details
               open={mode === 'advanced'}
-              className="rounded-card border border-border bg-surface-2/40"
+              className="rounded-none border border-border bg-surface-2/40"
             >
               <summary className="cursor-pointer select-none px-3 py-2 text-xs font-medium uppercase tracking-wide text-muted">
                 {t('technicalDetails')}
@@ -899,7 +899,7 @@ export default function ApprovalsClient({
                       <code
                         data-testid="approval-detail-hash"
                         title={selected.approval_hash || selected.invocation_hash}
-                        className="break-all rounded-card border border-border bg-surface-2 px-2 py-1 font-mono text-xs text-text"
+                        className="break-all rounded-none border border-border bg-surface-2 px-2 py-1 font-mono text-xs text-text"
                       >
                         {truncate(selected.approval_hash || selected.invocation_hash, 24)}
                       </code>

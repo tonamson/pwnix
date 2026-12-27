@@ -10,6 +10,7 @@ import {
   CardContent,
   CardHeader,
   CardTitle,
+  InlineHelp,
   Skeleton,
 } from '@/components/ui';
 import {API_BASE, getHealth} from '@/lib/api';
@@ -122,7 +123,7 @@ export default function GeneralClient() {
             <CardTitle as="h3">{t('apiBaseTitle')}</CardTitle>
           </CardHeader>
           <CardContent className="space-y-2">
-            <code className="block break-all rounded-card border border-border bg-surface-2 px-3 py-2 font-mono text-xs text-text">
+            <code className="block break-all rounded-none border border-border bg-surface-2 px-3 py-2 font-mono text-xs text-text">
               {API_BASE || t('apiBaseSameOrigin')}
             </code>
             <p className="text-xs text-muted">{t('apiBaseHint')}</p>
@@ -136,7 +137,7 @@ export default function GeneralClient() {
         </CardHeader>
         <CardContent className="space-y-1">
           <p className="text-xs text-muted">{t('tokenGuidanceBody')}</p>
-          <p className="text-xs text-muted">{t('tokenGuidanceHealthNote')}</p>
+          <InlineHelp>{t('tokenGuidanceHealthNote')}</InlineHelp>
         </CardContent>
       </Card>
 
@@ -180,7 +181,7 @@ export default function GeneralClient() {
             <Link
               key={link.href}
               href={link.href}
-              className="rounded-card border border-border bg-surface p-4 shadow-sm transition-colors hover:border-primary/50 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
+              className="rounded-none border border-border bg-surface p-4 shadow-none transition-colors hover:border-primary/50 hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg"
             >
               <div className="text-sm font-semibold text-text">{link.title}</div>
               <p className="mt-1 text-xs text-muted">{link.description}</p>

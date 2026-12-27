@@ -44,7 +44,7 @@ import {serverInputValue} from '@/lib/settingsDisplay.mjs';
 import {formatDateTimeLocal, formatNumber} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
-import harness from './cveHarness.module.css';
+import harness from '@/lib/cveHarness';
 import type {
   CuratorSettings,
   CuratorSettingsInput,
@@ -426,7 +426,7 @@ function ProviderModal({
         {serverError ? (
           <div
             role="alert"
-            className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+            className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
           >
             {serverError}
           </div>
@@ -494,7 +494,7 @@ function ProviderModal({
         <div className="space-y-1">
           <label htmlFor={`${baseId}-api-key`} className="block text-xs font-medium text-muted">
             {t('providerApiKey')}{' '}
-            <span className="ml-1 rounded-card border border-border px-1.5 py-0.5 text-[10px]">
+            <span className="ml-1 rounded-none border border-border px-1.5 py-0.5 text-[10px]">
               {t('providerApiKeyOptional')}
             </span>
           </label>
@@ -536,7 +536,7 @@ function ProviderModal({
           <input
             id={`${baseId}-enabled`}
             type="checkbox"
-            className="h-4 w-4 rounded border-border"
+            className="h-4 w-4 rounded-none border-border"
             checked={form.enabled}
             onChange={(event) =>
               setForm((current) => ({...current, enabled: event.target.checked}))
@@ -1107,11 +1107,11 @@ export default function CveResearchClient() {
                       <label className={harness.microLabel} htmlFor="curator-enabled">
                         {t('curatorAutoLabel')}
                       </label>
-                      <label className="flex items-center gap-2 rounded-card border border-border bg-surface-2 px-3 py-2 text-sm text-text">
+                      <label className="flex items-center gap-2 rounded-none border border-border bg-surface-2 px-3 py-2 text-sm text-text">
                         <input
                           id="curator-enabled"
                           type="checkbox"
-                          className="h-4 w-4 rounded border-border"
+                          className="h-4 w-4 rounded-none border-border"
                           checked={curatorForm.enabled}
                           onChange={(event) =>
                             setCuratorForm((current) => ({
@@ -1158,7 +1158,7 @@ export default function CveResearchClient() {
 
                   <div
                     data-testid="curator-recommended-preset"
-                    className="flex flex-wrap items-center justify-between gap-3 rounded-card border border-border bg-surface-2/40 p-3"
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-none border border-border bg-surface-2/40 p-3"
                   >
                     <p className="text-xs text-muted">{t('curatorRecommendedHint')}</p>
                     <Button
@@ -1468,12 +1468,12 @@ export default function CveResearchClient() {
                               <label
                                 key={option.value}
                                 htmlFor={inputId}
-                                className="flex items-center gap-2 rounded-card border border-border px-3 py-2 text-sm text-text"
+                                className="flex items-center gap-2 rounded-none border border-border px-3 py-2 text-sm text-text"
                               >
                                 <input
                                   id={inputId}
                                   type="checkbox"
-                                  className="h-4 w-4 rounded border-border"
+                                  className="h-4 w-4 rounded-none border-border"
                                   checked={checked}
                                   onChange={() => toggleCuratorSource(option.value)}
                                 />
@@ -1547,12 +1547,12 @@ export default function CveResearchClient() {
                         <label
                           key={option.value}
                           htmlFor={inputId}
-                          className="flex items-center gap-2 rounded-card border border-border px-3 py-2 text-sm text-text"
+                          className="flex items-center gap-2 rounded-none border border-border px-3 py-2 text-sm text-text"
                         >
                           <input
                             id={inputId}
                             type="checkbox"
-                            className="h-4 w-4 rounded border-border"
+                            className="h-4 w-4 rounded-none border-border"
                             checked={checked}
                             onChange={() => toggleSource(option.value)}
                           />
@@ -1669,7 +1669,7 @@ export default function CveResearchClient() {
                     <input
                       id="cve-auto-web-research"
                       type="checkbox"
-                      className="h-4 w-4 rounded border-border"
+                      className="h-4 w-4 rounded-none border-border"
                       checked={form.auto_web_research}
                       onChange={(event) =>
                         setForm((current) => ({
@@ -1758,7 +1758,7 @@ export default function CveResearchClient() {
                     return (
                       <div
                         key={provider.id}
-                        className="min-w-0 space-y-3 rounded-card border border-border bg-surface-2/40 p-4"
+                        className="min-w-0 space-y-3 rounded-none border border-border bg-surface-2/40 p-4"
                       >
                         <div className="flex flex-wrap items-start justify-between gap-2">
                           <div className="min-w-0 space-y-1">
@@ -1809,7 +1809,7 @@ export default function CveResearchClient() {
                             <input
                               id={toggleId}
                               type="checkbox"
-                              className="h-4 w-4 rounded border-border"
+                              className="h-4 w-4 rounded-none border-border"
                               checked={provider.enabled}
                               disabled={togglingId === provider.id}
                               onChange={() => void toggleProviderEnabled(provider)}

@@ -612,7 +612,7 @@ export default function LabClient() {
             <CardContent className="space-y-4">
               <div
                 role="note"
-                className="rounded-card border border-warning/40 bg-warning/10 p-3 text-xs text-warning"
+                className="rounded-none border border-warning/40 bg-warning/10 p-3 text-xs text-warning"
               >
                 <p className="font-semibold">{t('securityWarningTitle')}</p>
                 <p>{t('securityWarning')}</p>
@@ -620,7 +620,7 @@ export default function LabClient() {
               {labGloballyDisabled ? (
                 <div
                   role="note"
-                  className="rounded-card border border-border bg-surface-2/40 p-3 text-xs text-muted"
+                  className="rounded-none border border-border bg-surface-2/40 p-3 text-xs text-muted"
                 >
                   <p className="font-semibold text-text">{t('disabledByDefaultTitle')}</p>
                   <p>{t('disabledByDefault')}</p>
@@ -640,13 +640,13 @@ export default function LabClient() {
                       return (
                         <div
                           key={profile}
-                          className="space-y-1 rounded-card border border-border p-3"
+                          className="space-y-1 rounded-none border border-border p-3"
                         >
                           <div className="flex items-center gap-2">
                             <input
                               id={inputId}
                               type="checkbox"
-                              className="h-4 w-4 rounded border-border"
+                              className="h-4 w-4 rounded-none border-border"
                               checked={checked}
                               onChange={(event) => toggleProfile(profile, event.target.checked)}
                             />
@@ -676,13 +676,13 @@ export default function LabClient() {
                       return (
                         <li
                           key={descriptor.name}
-                          className="space-y-2 rounded-card border border-border p-3"
+                          className="space-y-2 rounded-none border border-border p-3"
                         >
                           <div className="flex flex-wrap items-center gap-2">
                             <input
                               id={inputId}
                               type="checkbox"
-                              className="h-4 w-4 rounded border-border"
+                              className="h-4 w-4 rounded-none border-border"
                               checked={checked}
                               onChange={(event) => toggleService(descriptor.name, event.target.checked)}
                             />
@@ -711,7 +711,7 @@ export default function LabClient() {
                           {!descriptor.availability ? (
                             <p
                               role="note"
-                              className="rounded-card border border-danger/30 bg-danger/10 p-2 text-xs text-danger"
+                              className="rounded-none border border-danger/30 bg-danger/10 p-2 text-xs text-danger"
                             >
                               {t('unavailableReason')}: {descriptor.availability_reason}
                             </p>
@@ -756,7 +756,7 @@ export default function LabClient() {
                   {settings.runner_availability.map((runner) => (
                     <div
                       key={runner.name}
-                      className="space-y-1 rounded-card border border-border p-3"
+                      className="space-y-1 rounded-none border border-border p-3"
                     >
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-medium text-text">
@@ -816,7 +816,7 @@ export default function LabClient() {
                     {settings.skipped_tools.map((tool) => (
                       <li
                         key={tool.name}
-                        className="space-y-1 rounded-card border border-border p-3"
+                        className="space-y-1 rounded-none border border-border p-3"
                       >
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono text-sm text-text">{tool.name}</span>
@@ -898,7 +898,7 @@ export default function LabClient() {
                             <input
                               id="lab-policy-cloud-enabled"
                               type="checkbox"
-                              className="h-4 w-4 rounded border-border"
+                              className="h-4 w-4 rounded-none border-border"
                               checked={policyForm.cloud_enabled}
                               onChange={(event) =>
                                 setPolicyForm({...policyForm, cloud_enabled: event.target.checked})
@@ -910,7 +910,7 @@ export default function LabClient() {
                             <input
                               id="lab-policy-phase3-enabled"
                               type="checkbox"
-                              className="h-4 w-4 rounded border-border"
+                              className="h-4 w-4 rounded-none border-border"
                               checked={policyForm.phase3_enabled}
                               onChange={(event) =>
                                 setPolicyForm({...policyForm, phase3_enabled: event.target.checked})
@@ -932,7 +932,7 @@ export default function LabClient() {
                                 <input
                                   id={`lab-policy-profile-${profile}`}
                                   type="checkbox"
-                                  className="h-4 w-4 rounded border-border"
+                                  className="h-4 w-4 rounded-none border-border"
                                   checked={policyForm.lab_profiles.includes(profile)}
                                   onChange={(event) =>
                                     setPolicyForm({
@@ -1175,7 +1175,7 @@ export default function LabClient() {
                       return (
                         <li
                           key={action.name}
-                          className="space-y-1 rounded-card border border-border p-2.5"
+                          className="space-y-1 rounded-none border border-border p-2.5"
                         >
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono text-xs text-text">{action.name}</span>

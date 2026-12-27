@@ -164,7 +164,7 @@ export default function CleanupPanel({runId}: {runId: string}) {
               ['running', summary.running],
               ['skipped', summary.skipped],
             ].map(([key, value]) => (
-              <div key={String(key)} className="rounded-card border border-border bg-surface-2/40 p-2">
+              <div key={String(key)} className="rounded-none border border-border bg-surface-2/40 p-2">
                 <dt className="text-[11px] uppercase tracking-wide text-muted">
                   {t(key as 'total')}
                 </dt>
@@ -185,7 +185,7 @@ export default function CleanupPanel({runId}: {runId: string}) {
                 return (
                   <li
                     key={action.id}
-                    className="rounded-card border border-border bg-surface-2/40 px-3 py-2.5"
+                    className="rounded-none border border-border bg-surface-2/40 px-3 py-2.5"
                   >
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium text-text">
@@ -201,7 +201,7 @@ export default function CleanupPanel({runId}: {runId: string}) {
                         <p className="text-xs font-medium uppercase tracking-wide text-muted">
                           {t('attestation')}
                         </p>
-                        <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface p-2 font-mono text-xs text-text">
+                        <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface p-2 font-mono text-xs text-text">
                           {prettyJSON(attestation) || '—'}
                         </pre>
                       </div>
@@ -209,7 +209,7 @@ export default function CleanupPanel({runId}: {runId: string}) {
                     {Object.keys(command).length > 0 ? (
                       <details className="mt-1">
                         <summary className="cursor-pointer text-xs text-muted">{t('command')}</summary>
-                        <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface p-2 font-mono text-xs text-text">
+                        <pre className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface p-2 font-mono text-xs text-text">
                           {prettyJSON(command) || '—'}
                         </pre>
                       </details>

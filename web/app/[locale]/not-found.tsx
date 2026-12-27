@@ -11,7 +11,7 @@ export default function NotFound() {
       <div className="rt-code" data-text="404" aria-hidden="true">
         404
       </div>
-      <div className="rt-panel rounded-card border border-border bg-surface/70 px-5 py-3 text-left text-xs text-muted">
+      <div className="rt-panel rounded-none border border-border bg-surface/70 px-5 py-3 text-left text-xs text-muted">
         <span className="text-danger">$</span> locate --target{' '}
         <span className="text-text">&lt;unknown&gt;</span>
         <br />

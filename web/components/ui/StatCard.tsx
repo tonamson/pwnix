@@ -23,7 +23,7 @@ export function StatCard({label, value, hint, tone = 'neutral', icon, className}
   return (
     <div
       className={cn(
-        'flex min-w-0 flex-col gap-2 rounded-card border border-border bg-surface p-3 sm:p-5',
+        'flex min-w-0 flex-col gap-2 rounded-none border border-border bg-surface p-3 sm:p-5',
         className,
       )}
     >

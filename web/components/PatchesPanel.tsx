@@ -377,7 +377,7 @@ export default function PatchesPanel({engagementId}: {engagementId: string}) {
               {patches.map((patch) => (
                 <div
                   key={patch.id}
-                  className={`rounded-md border p-3 text-xs ${
+                  className={`rounded-none border p-3 text-xs ${
                     selectedPatch?.id === patch.id
                       ? 'border-primary bg-primary/5'
                       : 'border-border bg-surface-2'

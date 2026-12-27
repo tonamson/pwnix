@@ -275,7 +275,7 @@ export default function PlatformSettingsClient() {
                 <p className="text-xs text-muted">{t('reaHint')}</p>
               </CardHeader>
               <CardContent className="space-y-5">
-                <div className="rounded-card border border-border bg-surface-2/40 p-3">
+                <div className="rounded-none border border-border bg-surface-2/40 p-3">
                   <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">
                     {t('pinsTitle')}
                   </div>
@@ -458,7 +458,7 @@ export default function PlatformSettingsClient() {
                 </section>
 
                 <div className="grid gap-4 lg:grid-cols-2">
-                  <div className="rounded-card border border-border bg-surface-2/40 p-3">
+                  <div className="rounded-none border border-border bg-surface-2/40 p-3">
                     <div className="mb-2 text-sm font-semibold text-text">{t('labLimitsTitle')}</div>
                     <p className="mb-3 text-xs text-muted">{t('labLimitsHint')}</p>
                     <dl className="grid gap-2 text-xs sm:grid-cols-2">
@@ -484,7 +484,7 @@ export default function PlatformSettingsClient() {
                       </div>
                     </dl>
                   </div>
-                  <div className="rounded-card border border-border bg-surface-2/40 p-3">
+                  <div className="rounded-none border border-border bg-surface-2/40 p-3">
                     <div className="mb-2 text-sm font-semibold text-text">{t('evidencePolicyTitle')}</div>
                     <p className="text-xs leading-relaxed text-muted">{t('evidencePolicyHint')}</p>
                   </div>

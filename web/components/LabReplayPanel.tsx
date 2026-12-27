@@ -190,7 +190,7 @@ export default function LabReplayPanel({engagementId}: LabReplayPanelProps) {
         <p className="text-xs text-muted">{t('labHint')}</p>
       </CardHeader>
       <CardContent className="space-y-4">
-        <div className="space-y-3 rounded-card border border-border bg-surface-2/30 p-3">
+        <div className="space-y-3 rounded-none border border-border bg-surface-2/30 p-3">
           <label className="block space-y-1 text-xs text-muted">
             <span>{t('sourceArtifactId')}</span>
             <Input
@@ -225,7 +225,7 @@ export default function LabReplayPanel({engagementId}: LabReplayPanelProps) {
                 type="file"
                 accept=".zip,.tar,.tar.gz,.tgz"
                 aria-label={t('sourceUpload')}
-                className="block w-full text-xs text-text file:mr-2 file:rounded-card file:border file:border-border file:bg-surface file:px-2 file:py-1 file:text-xs file:text-text"
+                className="block w-full text-xs text-text file:mr-2 file:rounded-none file:border file:border-border file:bg-surface file:px-2 file:py-1 file:text-xs file:text-text"
                 onChange={(event) => void handleSourceUpload(event)}
                 disabled={!token || sourceUploading || busy !== ''}
               />
@@ -258,7 +258,7 @@ export default function LabReplayPanel({engagementId}: LabReplayPanelProps) {
         </label>
 
         {promoteNotice ? (
-          <p role="status" className="rounded-card border border-border bg-surface-2/40 p-2 text-xs text-muted">
+          <p role="status" className="rounded-none border border-border bg-surface-2/40 p-2 text-xs text-muted">
             {promoteNotice}
           </p>
         ) : null}
@@ -284,7 +284,7 @@ export default function LabReplayPanel({engagementId}: LabReplayPanelProps) {
               const seeds = maskSeedRows(lab.spec);
               const canReplay = ['ready', 'running', 'verified'].includes(lab.status);
               return (
-                <li key={lab.id} className="rounded-card border border-border bg-surface-2/30 p-3">
+                <li key={lab.id} className="rounded-none border border-border bg-surface-2/30 p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="space-y-0.5">
                       <div className="flex flex-wrap items-center gap-2">

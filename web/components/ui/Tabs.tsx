@@ -101,7 +101,7 @@ export function TabsList({className, children, onKeyDown, ...rest}: HTMLAttribut
       role="tablist"
       aria-orientation="horizontal"
       className={cn(
-        'inline-flex max-w-full flex-wrap items-center gap-1 rounded-card border border-border bg-surface-2 p-1',
+        'inline-flex max-w-full flex-wrap items-center gap-1 rounded-none border border-border bg-surface-2 p-1',
         className,
       )}
       onKeyDown={handleKeyDown}
@@ -142,10 +142,10 @@ export function TabsTrigger({value, disabled, className, children, onClick, ...r
         if (!event.defaultPrevented) context.setValue(value);
       }}
       className={cn(
-        'inline-flex items-center justify-center rounded-card px-3 py-1.5 text-sm font-medium transition-colors',
+        'inline-flex items-center justify-center rounded-none px-3 py-1.5 font-mono text-sm font-medium uppercase tracking-wider transition-colors',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
         'disabled:pointer-events-none disabled:opacity-50',
-        selected ? 'bg-surface text-text shadow-sm' : 'text-muted hover:text-text',
+        selected ? 'bg-surface text-primary border-b-2 border-primary' : 'text-muted hover:text-text',
         className,
       )}
       {...rest}

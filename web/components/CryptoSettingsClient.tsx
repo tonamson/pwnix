@@ -614,7 +614,7 @@ export default function CryptoSettingsClient() {
                 <span className="block text-[11px] text-muted">{t('defaultNetworkHint')}</span>
               </label>
 
-              <div className="space-y-2 rounded-card border border-border bg-surface-2/30 p-3">
+              <div className="space-y-2 rounded-none border border-border bg-surface-2/30 p-3">
                 <label className="flex items-start gap-2 text-sm text-text" htmlFor="crypto-mainnet-enabled">
                   <input
                     id="crypto-mainnet-enabled"
@@ -928,7 +928,7 @@ export default function CryptoSettingsClient() {
                   <EmptyState title={t('rpcEmpty')} />
                 )}
 
-                <div className="space-y-3 rounded-card border border-border bg-surface-2/30 p-3">
+                <div className="space-y-3 rounded-none border border-border bg-surface-2/30 p-3">
                   <h5 className="text-xs font-semibold text-text">{t('rpcRowsTitle')}</h5>
                   {config?.rpc_endpoints && config.rpc_endpoints.length > 0 ? (
                     <p className="text-[11px] text-warning">{t('rpcReplaceWarning')}</p>

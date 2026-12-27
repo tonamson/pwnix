@@ -253,7 +253,7 @@ export default function AttackCoverageClient() {
               ['excluded', 'legendExcluded'],
               ['unmapped', 'legendUnmapped'],
             ].map(([status, key]) => (
-              <li key={status} className="space-y-1 rounded-card border border-border bg-surface-2/40 p-2">
+              <li key={status} className="space-y-1 rounded-none border border-border bg-surface-2/40 p-2">
                 <Badge tone={statusTone(status)}>{statusText(status)}</Badge>
                 <p className="text-muted">{t(key)}</p>
               </li>
@@ -467,7 +467,7 @@ export default function AttackCoverageClient() {
                       skip.kind === sourceFilter,
                   )
                   .map((skip) => (
-                    <li key={`${skip.name}-${skip.kind}-${skip.technique_id ?? ''}`} className="rounded-card border border-border bg-surface-2/30 p-2">
+                    <li key={`${skip.name}-${skip.kind}-${skip.technique_id ?? ''}`} className="rounded-none border border-border bg-surface-2/30 p-2">
                       <span className="font-medium text-text">{skip.name}</span>
                       <span className="text-muted"> ({skip.kind}) </span>
                       <span className="text-muted">{skip.reason}</span>

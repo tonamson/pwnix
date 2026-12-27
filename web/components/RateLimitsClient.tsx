@@ -582,7 +582,7 @@ export default function RateLimitsClient() {
             <CardContent className="space-y-4">
               <dl
                 data-testid="rate-server-values"
-                className="grid gap-2 rounded-card border border-border bg-surface-2/40 p-3 text-xs sm:grid-cols-2 xl:grid-cols-3"
+                className="grid gap-2 rounded-none border border-border bg-surface-2/40 p-3 text-xs sm:grid-cols-2 xl:grid-cols-3"
               >
                 <div className="sm:col-span-2 xl:col-span-3 text-muted">
                   {t('serverValuesTitle')}
@@ -760,7 +760,7 @@ export default function RateLimitsClient() {
               <form className="space-y-4" onSubmit={saveSettings}>
                 <p
                   role="note"
-                  className="rounded-card border border-border bg-surface-2/40 p-3 text-xs text-muted"
+                  className="rounded-none border border-border bg-surface-2/40 p-3 text-xs text-muted"
                 >
                   {t('l3Warning')}
                 </p>
@@ -819,7 +819,7 @@ export default function RateLimitsClient() {
               </form>
               <div
                 data-testid="effective-l3-preview"
-                className="mt-4 space-y-3 rounded-card border border-border bg-surface-2/40 p-3"
+                className="mt-4 space-y-3 rounded-none border border-border bg-surface-2/40 p-3"
               >
                 <h3 className="text-sm font-semibold text-text">{t('effectivePreviewTitle')}</h3>
                 <p className="text-xs text-muted">{t('effectivePreviewHint')}</p>
@@ -1084,7 +1084,7 @@ export default function RateLimitsClient() {
             <input
               id="rule-enabled"
               type="checkbox"
-              className="h-4 w-4 rounded border-border"
+              className="h-4 w-4 rounded-none border-border"
               checked={ruleForm.enabled}
               onChange={(event) => setRuleForm({...ruleForm, enabled: event.target.checked})}
             />

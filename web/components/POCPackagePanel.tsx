@@ -267,7 +267,7 @@ export default function POCPackagePanel({
               data-testid="poc-id-input"
               value={pocId}
               onChange={(event) => setPocId(event.target.value)}
-              className="h-9 w-full rounded-card border border-border bg-surface px-3 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="h-9 w-full rounded-none border border-border bg-surface px-3 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               placeholder={t('poc.pocIdPlaceholder')}
             />
           </div>
@@ -280,7 +280,7 @@ export default function POCPackagePanel({
               data-testid="poc-finding-id-input"
               value={findingId}
               onChange={(event) => setFindingId(event.target.value)}
-              className="h-9 w-full rounded-card border border-border bg-surface px-3 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="h-9 w-full rounded-none border border-border bg-surface px-3 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               placeholder={t('poc.findingIdPlaceholder')}
             />
           </div>
@@ -379,7 +379,7 @@ export default function POCPackagePanel({
                 {preview.files.map((file) => (
                   <li
                     key={file.path}
-                    className="rounded-card border border-border bg-surface p-2.5 text-xs"
+                    className="rounded-none border border-border bg-surface p-2.5 text-xs"
                   >
                     <div className="flex flex-wrap items-center gap-2">
                       <strong className="break-all font-mono text-text">{file.path}</strong>
@@ -390,7 +390,7 @@ export default function POCPackagePanel({
                         <Badge tone="info">{t('poc.truncated')}</Badge>
                       ) : null}
                     </div>
-                    <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2 font-mono text-[11px] text-text">
+                    <pre className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2 font-mono text-[11px] text-text">
                       {file.excerpt}
                     </pre>
                   </li>
@@ -428,7 +428,7 @@ export default function POCPackagePanel({
                 data-testid="poc-interpreter-input"
                 value={interpreter}
                 onChange={(event) => setInterpreter(event.target.value)}
-                className="h-9 w-full rounded-card border border-border bg-surface px-3 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="h-9 w-full rounded-none border border-border bg-surface px-3 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
             </div>
             <div className="space-y-1">
@@ -440,7 +440,7 @@ export default function POCPackagePanel({
                 data-testid="poc-args-input"
                 value={argsText}
                 onChange={(event) => setArgsText(event.target.value)}
-                className="h-9 w-full rounded-card border border-border bg-surface px-3 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="h-9 w-full rounded-none border border-border bg-surface px-3 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 placeholder={t('poc.argsPlaceholder')}
               />
             </div>
@@ -453,7 +453,7 @@ export default function POCPackagePanel({
                 data-testid="poc-timeout-input"
                 value={timeoutText}
                 onChange={(event) => setTimeoutText(event.target.value)}
-                className="h-9 w-full rounded-card border border-border bg-surface px-3 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="h-9 w-full rounded-none border border-border bg-surface px-3 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               />
             </div>
             <div className="space-y-1 sm:col-span-2">
@@ -465,7 +465,7 @@ export default function POCPackagePanel({
                 data-testid="poc-target-input"
                 value={targetRef}
                 onChange={(event) => setTargetRef(event.target.value)}
-                className="h-9 w-full rounded-card border border-border bg-surface px-3 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="h-9 w-full rounded-none border border-border bg-surface px-3 text-sm text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 placeholder={t('poc.targetRefPlaceholder')}
               />
             </div>
@@ -494,7 +494,7 @@ export default function POCPackagePanel({
           {approval ? (
             <div
               data-testid="poc-replay-approval"
-              className="space-y-2 rounded-card border border-warning/40 bg-warning/10 p-3 text-xs"
+              className="space-y-2 rounded-none border border-warning/40 bg-warning/10 p-3 text-xs"
             >
               <p className="font-medium text-text">{t('poc.replayApprovalPending')}</p>
               <p className="break-all font-mono">{approval.approvalID}</p>
@@ -510,7 +510,7 @@ export default function POCPackagePanel({
           {replayResult ? (
             <div
               data-testid="poc-replay-result"
-              className="rounded-card border border-info/40 bg-info/10 p-3 text-xs"
+              className="rounded-none border border-info/40 bg-info/10 p-3 text-xs"
             >
               <p className="font-medium text-text">{t('poc.replayQueued')}</p>
               <p className="break-all font-mono">
@@ -539,7 +539,7 @@ export default function POCPackagePanel({
               {runs.map((run) => (
                 <li
                   key={run.id}
-                  className="rounded-card border border-border bg-surface p-2.5 text-xs"
+                  className="rounded-none border border-border bg-surface p-2.5 text-xs"
                 >
                   <div className="flex flex-wrap items-center gap-2">
                     <Badge

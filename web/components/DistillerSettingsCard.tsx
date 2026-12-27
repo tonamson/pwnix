@@ -52,7 +52,7 @@ import type {
   DistillStatus,
   ProviderProfile,
 } from '@/lib/types';
-import harness from './cveHarness.module.css';
+import harness from '@/lib/cveHarness';
 
 type FieldErrors = Partial<Record<keyof DistillSettingsDraft, string>>;
 

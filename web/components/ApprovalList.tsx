@@ -89,7 +89,7 @@ export function ApprovalProposalSummary({approval}: {approval: Approval}) {
     return (
       <div className="space-y-1.5">
         <p className="text-xs text-warning">{t('proposedActionMalformed')}</p>
-        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+        <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
           {view.rawText}
         </pre>
       </div>
@@ -161,7 +161,7 @@ export function ApprovalProposalSummary({approval}: {approval: Approval}) {
           <div className="text-muted">{t('argvLabel')}</div>
           <pre
             data-testid="approval-argv"
-            className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-text"
+            className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2.5 font-mono text-text"
           >
             {view.argv.join('\n')}
           </pre>
@@ -218,7 +218,7 @@ export function ApprovalProposalSummary({approval}: {approval: Approval}) {
 
       {view.l3Available ? (
         <section
-          className="space-y-2 rounded-card border border-border bg-surface-2/40 p-3"
+          className="space-y-2 rounded-none border border-border bg-surface-2/40 p-3"
           data-testid="approval-l3-summary"
         >
           <div className="font-medium uppercase tracking-wide text-muted">{t('l3SummaryTitle')}</div>
@@ -298,7 +298,7 @@ export function ApprovalProposalSummary({approval}: {approval: Approval}) {
         </section>
       ) : null}
 
-      <details className="rounded-card border border-border bg-surface-2/60">
+      <details className="rounded-none border border-border bg-surface-2/60">
         <summary className="cursor-pointer px-3 py-2 text-muted">
           {t('rawProposedAction')}
         </summary>
@@ -388,7 +388,7 @@ export default function ApprovalList({
                 aria-pressed={selected}
                 onClick={() => onSelect?.(approval)}
                 className={
-                  'w-full space-y-2.5 rounded-card border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface ' +
+                  'w-full space-y-2.5 rounded-none border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface ' +
                   (selected
                     ? 'border-primary bg-primary/10'
                     : 'border-border bg-surface hover:bg-surface-2/60')
@@ -431,7 +431,7 @@ export default function ApprovalList({
       {error && (
         <p
           role="alert"
-          className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+          className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
         >
           {error}
         </p>
@@ -439,7 +439,7 @@ export default function ApprovalList({
       {notice && (
         <p
           role="status"
-          className="rounded-card border border-success/40 bg-success/10 px-3 py-2 text-sm text-success"
+          className="rounded-none border border-success/40 bg-success/10 px-3 py-2 text-sm text-success"
         >
           {notice}
         </p>
@@ -450,7 +450,7 @@ export default function ApprovalList({
           return (
             <article
               key={approval.id}
-              className="space-y-3 rounded-card border border-border bg-surface p-4 shadow-sm"
+              className="space-y-3 rounded-none border border-border bg-surface p-4 shadow-none"
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <strong className="min-w-0 break-words text-sm font-semibold text-text">

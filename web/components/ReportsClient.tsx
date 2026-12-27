@@ -75,7 +75,7 @@ import type {
 } from '@/lib/types';
 
 const SECONDARY_LINK_CLASS =
-  'inline-flex h-8 items-center justify-center gap-2 rounded-card border border-border bg-surface-2 px-3 text-xs font-medium text-text transition-colors hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg';
+  'inline-flex h-8 items-center justify-center gap-2 rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text transition-colors hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-bg';
 
 const REPORT_PAGE_SIZE = 10;
 const REPORT_LANG_STORAGE_KEY = 'rt_report_lang';
@@ -1186,7 +1186,7 @@ export default function ReportsClient() {
                     return (
                       <li
                         key={`${entry.run_id}|${entry.report_case_item_id}`}
-                        className={`rounded-card border p-3 ${
+                        className={`rounded-none border p-3 ${
                           selected
                             ? 'border-primary/50 bg-primary/5'
                             : 'border-border bg-surface'
@@ -1328,7 +1328,7 @@ export default function ReportsClient() {
                       </Badge>
                     </div>
                     {rollupContent.warnings.length > 0 ? (
-                      <div className="rounded-card border border-warning/40 bg-warning/10 p-3">
+                      <div className="rounded-none border border-warning/40 bg-warning/10 p-3">
                         <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
                           {t('rebuildWarningsTitle')}
                         </h3>
@@ -1340,7 +1340,7 @@ export default function ReportsClient() {
                       </div>
                     ) : null}
                     {rollupContent.markdown ? (
-                      <div className="rounded-card border border-border bg-surface-2/40 p-4">
+                      <div className="rounded-none border border-border bg-surface-2/40 p-4">
                         <SafeMarkdown markdown={rollupContent.markdown} headingBase={3} />
                       </div>
                     ) : null}
@@ -1361,7 +1361,7 @@ export default function ReportsClient() {
                           ].map((finding, index) => (
                             <li
                               key={`${finding.id || 'finding'}-${index}`}
-                              className="rounded-card border border-border bg-surface p-2.5 text-xs"
+                              className="rounded-none border border-border bg-surface p-2.5 text-xs"
                             >
                               <div className="flex flex-wrap items-center gap-2">
                                 <strong className="break-words text-text">
@@ -1555,7 +1555,7 @@ export default function ReportsClient() {
                       </div>
 
                       {reportContent.warnings.length > 0 ? (
-                        <div className="rounded-card border border-warning/40 bg-warning/10 p-3">
+                        <div className="rounded-none border border-warning/40 bg-warning/10 p-3">
                           <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
                             {t('rebuildWarningsTitle')}
                           </h3>
@@ -1627,7 +1627,7 @@ export default function ReportsClient() {
                           <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
                             {t('markdownLabel')}
                           </h3>
-                          <div className="rounded-card border border-border bg-surface-2/40 p-4">
+                          <div className="rounded-none border border-border bg-surface-2/40 p-4">
                             <SafeMarkdown markdown={reportContent.markdown} headingBase={3} />
                           </div>
                         </div>
@@ -1712,7 +1712,7 @@ export default function ReportsClient() {
                                 return (
                                   <li
                                     key={findingKey}
-                                    className="space-y-2 rounded-card border border-border bg-surface p-3"
+                                    className="space-y-2 rounded-none border border-border bg-surface p-3"
                                   >
                                     <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
                                       <div className="min-w-0 space-y-1">
@@ -1860,7 +1860,7 @@ export default function ReportsClient() {
                         <summary className="cursor-pointer text-xs font-medium text-text">
                           {t('graphMermaidLabel')}
                         </summary>
-                        <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+                        <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
                           {reportContent.graphMmd}
                         </pre>
                       </details>
@@ -1906,7 +1906,7 @@ export default function ReportsClient() {
                         return (
                           <article
                             key={snapshot.id}
-                            className="space-y-2 rounded-card border border-border bg-surface p-3 shadow-sm"
+                            className="space-y-2 rounded-none border border-border bg-surface p-3 shadow-none"
                           >
                             <div className="flex flex-wrap items-start justify-between gap-2">
                               <div className="min-w-0 space-y-1">
@@ -1970,7 +1970,7 @@ export default function ReportsClient() {
                               <summary className="cursor-pointer text-xs font-medium text-text">
                                 {t('snapshotsJson')}
                               </summary>
-                              <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-card border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+                              <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
                                 {truncateText(snapshotJSON || '—', 8000)}
                               </pre>
                             </details>

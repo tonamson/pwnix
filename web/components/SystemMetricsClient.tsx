@@ -564,7 +564,7 @@ export default function SystemMetricsClient() {
           <CardContent className="space-y-4">
             <p
               role="note"
-              className="rounded-card border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
+              className="rounded-none border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
             >
               {t('usageCostNote')}
             </p>
@@ -1093,7 +1093,7 @@ export default function SystemMetricsClient() {
             {snap.events.chain_error ? (
               <p
                 role="alert"
-                className="rounded-card border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger"
+                className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger"
               >
                 {t('chainErrorLabel')}: {snap.events.chain_error}
               </p>
@@ -1205,7 +1205,7 @@ export default function SystemMetricsClient() {
                 onChange={(event) => setAutoRefresh(event.target.checked)}
                 disabled={!ready || !token}
                 aria-describedby="system-auto-refresh-hint"
-                className="h-4 w-4 rounded border-border"
+                className="h-4 w-4 rounded-none border-border"
               />
               {t('autoRefresh')}
             </label>
@@ -1225,7 +1225,7 @@ export default function SystemMetricsClient() {
         </div>
       </header>
 
-      <p className="rounded-card border border-border bg-surface-2 px-3 py-2 text-xs text-muted">
+      <p className="rounded-none border border-border bg-surface-2 px-3 py-2 text-xs text-muted">
         {t('readOnlyNotice')}
       </p>
 
