@@ -2663,12 +2663,29 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		initial = messages
 	}
 	knownFindingTitles := []string{}
+	seenKnownTitle := map[string]bool{}
+	addKnownTitle := func(raw string) {
+		title := strings.TrimSpace(raw)
+		key := strings.ToLower(title)
+		if title == "" || seenKnownTitle[key] {
+			return
+		}
+		seenKnownTitle[key] = true
+		knownFindingTitles = append(knownFindingTitles, title)
+	}
 	if runFindings, ferr := e.Store.ListFindingsByRun(ctx, run.ID); ferr != nil {
 		return fmt.Errorf("engine: load run findings for worker: %w", ferr)
 	} else {
 		for _, f := range runFindings {
-			if title := strings.TrimSpace(f.Title); title != "" {
-				knownFindingTitles = append(knownFindingTitles, title)
+			addKnownTitle(f.Title)
+		}
+	}
+	if caseItems, cerr := e.Store.ListCaseItemsByRun(ctx, run.ID); cerr != nil {
+		return fmt.Errorf("engine: load run case findings for worker: %w", cerr)
+	} else {
+		for _, item := range caseItems {
+			if item.Kind == domain.CaseFinding {
+				addKnownTitle(item.Title)
 			}
 		}
 	}
