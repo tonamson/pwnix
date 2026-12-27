@@ -613,6 +613,9 @@ export const apiPaths = {
     `/api/v1/engagements/${encodeId(engagementID)}/partner/targets/${encodeId(targetID)}`,
   partnerAnonymityRotate: (engagementID) =>
     `/api/v1/engagements/${encodeId(engagementID)}/partner/anonymity/rotate`,
+  partnerOperations: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/partner/operations`,
+  partnerOperationAnonymity: (operationID) => `/api/v1/partner/operations/${encodeId(operationID)}/anonymity`,
+  partnerOperationScorecard: (operationID) => `/api/v1/partner/operations/${encodeId(operationID)}/scorecard`,
   anonymitySettings: () => '/api/v1/settings/anonymity',
   anonymityTorTest: () => '/api/v1/settings/anonymity/test',
   platformTargets: (engagementID) => `/api/v1/engagements/${encodeId(engagementID)}/platform-targets`,

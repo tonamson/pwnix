@@ -73,3 +73,39 @@ type ImpactSummary struct {
 type PartnerSectionSource interface {
 	PartnerSection(ctx context.Context, engagementID, runID string) (PartnerSection, error)
 }
+
+// redactPartnerSection applies the flag-exemptor to every partner section
+// string before the document is hashed and rendered. Registered raw flag
+// values are restored by RedactExcept; non-flag secrets are removed.
+func redactPartnerSection(sec *PartnerSection, fn func(string) string) {
+	if sec == nil || fn == nil {
+		return
+	}
+	fix := func(v *string) { *v = fn(*v) }
+	fix(&sec.Anonymity.Status)
+	fix(&sec.Anonymity.ExitFingerprintHash)
+	for i := range sec.Operations {
+		op := &sec.Operations[i]
+		fix(&op.ID)
+		fix(&op.Kind)
+		fix(&op.Plane)
+		fix(&op.Status)
+	}
+	for i := range sec.Flags {
+		f := &sec.Flags[i]
+		fix(&f.Label)
+		fix(&f.Path)
+		fix(&f.Format)
+		fix(&f.Address)
+		fix(&f.Chain)
+		fix(&f.Fingerprint)
+		fix(&f.SHA256)
+		fix(&f.RawValue)
+		fix(&f.RawEncoding)
+	}
+	for i := range sec.Source.Languages {
+		sec.Source.Languages[i] = fn(sec.Source.Languages[i])
+	}
+	fix(&sec.Source.ManifestSHA256)
+	fix(&sec.Impact.AttestationHash)
+}

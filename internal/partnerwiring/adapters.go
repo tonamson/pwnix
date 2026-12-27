@@ -166,3 +166,29 @@ func (e TorEndpointEnsurer) EnsureTor(ctx context.Context, engagementID string) 
 	}
 	return e.Provider.EnsureTor(ctx, engagementID, spec)
 }
+
+// TorControlProofClient queries Tor circuit status over the control port using
+// the persisted sealed control password.
+type TorControlProofClient struct {
+	Endpoint func() (sandbox.TorEndpoint, bool)
+	Password func(ctx context.Context) (string, error)
+	Timeout  time.Duration
+}
+
+func (c TorControlProofClient) CircuitStatus(ctx context.Context) ([]tor.Circuit, error) {
+	if c.Endpoint == nil || c.Password == nil {
+		return nil, tor.ErrTorUnavailable
+	}
+	ep, ok := c.Endpoint()
+	if !ok || strings.TrimSpace(ep.ControlAddr) == "" {
+		return nil, tor.ErrTorUnavailable
+	}
+	pw, err := c.Password(ctx)
+	if err != nil || strings.TrimSpace(pw) == "" {
+		return nil, tor.ErrTorControlPasswordRequired
+	}
+	cc := &tor.ControlClient{Addr: ep.ControlAddr, Password: pw, Timeout: c.Timeout}
+	return cc.CircuitStatus(ctx)
+}
+
+var _ partner.ProofClient = TorControlProofClient{}

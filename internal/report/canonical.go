@@ -1172,6 +1172,9 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 			return nil, nil, perr
 		}
 		doc.Partner = &sec
+		if opts.Exempt != nil {
+			redactPartnerSection(doc.Partner, opts.Exempt.RedactExcept)
+		}
 	}
 	doc.exempt = opts.Exempt
 	hash, err := doc.ComputeInputHash()

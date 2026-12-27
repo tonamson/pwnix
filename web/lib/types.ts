@@ -5207,3 +5207,35 @@ export type TorHealthStatus = {
   bootstrap_percent: number;
   checked_at: string;
 };
+
+export type PartnerOperation = {
+  id: string;
+  engagement_id: string;
+  run_id: string;
+  node_id: string;
+  kind: string;
+  plane: string;
+  status: string;
+  failure_reason: string;
+  jump_session_id: string;
+  anonymity_profile_hash: string;
+};
+
+export type PartnerAnonymityProofSummary = {
+  id: string;
+  operation_id: string;
+  status: string;
+  exit_fingerprint_hash: string;
+};
+
+export type PartnerOperationScorecard = {
+  total: number;
+  detected: number;
+  missed: number;
+  unknown: number;
+  detection_rate: number;
+  mttd_seconds: number;
+  high_impact_detected: number;
+  high_impact_missed: number;
+  status: string;
+};

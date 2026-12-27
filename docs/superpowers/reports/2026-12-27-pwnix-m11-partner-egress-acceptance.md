@@ -22,9 +22,9 @@ Scope: M11 Tasks 1–14 implemented in this workspace at the latest main commit.
 
 ## Truthful Skips / Residuals
 - M11 Task 8 V5 asset-transfer API delegation (`impactproof.Service` approval/execute bridge) and full V5 signer/transfer wiring remain partial; V5 cryptoimpact track itself (14 tasks) is unimplemented.
-- M11 Task 11 minor: end-to-end `ExportReport` raw flag exemption test and `TestDevReportNoRealIP` dedicated test remain.
+- M11 Task 11 minor: `TestDevReportNoRealIP` dedicated test remains; `ExportReport` raw flag exemption is now covered end-to-end (md/zip/json) through the real U4 service.
 - M11 Task 10: `blue_team_detections` persisted rows not implemented (scorecard computed server-side from dossier artifact).
-- M11 Task 13: `pwnixw` registers partner tools with Source/Proof provider dependencies fail-closed where concrete adapters require full runtime wiring; `partnerwiring.BuildServices` is tested but cmd constructs deps directly; Partner dashboard lacks operation/proof/scoreboard sections.
+- M11 Task 13: `pwnixw` wires concrete `SourceSessionAdapter` (after engine creation), `TorControlProofClient` (control-port circuit status) and `anon.Runner` leak checks; Partner dashboard now shows operations, anonymity proof and scorecard panels. `partnerwiring.BuildServices` is tested but cmd still constructs services directly.
 - Live assigned-target/lab smokes, `attack_v20.json` snapshot (network), kube-bench Job YAML, image pin promotion/browser runtime E2E, `scripts/ci-docker.sh`, `scripts/race-tests.sh` full run: truthful skips/unrun in this environment.
 - Workspace has unrelated uncommitted `guardbypass`/policy changes from another process; not staged/committed.
 - M12 (15), OWASP Phase 2 (12), UI/UX (13), V5 cryptoimpact (14) tracks remain unimplemented.

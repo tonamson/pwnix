@@ -582,6 +582,7 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 	// Build fresh document and enforce stale check before consuming approval.
 	doc, ledger, err := BuildDocument(ctx, s.deps(), BuildDocumentOptions{
 		EngagementID: row.EngagementID, RunID: row.RunID, Profile: row.Profile, IncludePII: req.IncludePII,
+		Exempt: s.Exempt, PartnerSource: s.PartnerSource,
 	})
 	if err != nil {
 		return ExportResult{}, err
@@ -594,6 +595,7 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 		if req.IncludePII {
 			canonicalDoc, _, cerr := BuildDocument(ctx, s.deps(), BuildDocumentOptions{
 				EngagementID: row.EngagementID, RunID: row.RunID, Profile: row.Profile,
+				Exempt: s.Exempt, PartnerSource: s.PartnerSource,
 			})
 			if cerr != nil {
 				return ExportResult{}, cerr
@@ -615,7 +617,7 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 		data, manifest, err = ExportProfileZIP(ctx, s.deps(), ProfileExportOptions{
 			EngagementID: row.EngagementID, RunID: row.RunID, Profile: row.Profile,
 			Language: lang, IncludeEvidence: req.IncludeEvidence, RedactPII: redactPII,
-			IncludePII: req.IncludePII, Now: s.Now,
+			IncludePII: req.IncludePII, Now: s.Now, Exempt: s.Exempt,
 		})
 		if err != nil {
 			return ExportResult{}, err
@@ -632,7 +634,7 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 		if merr != nil {
 			return ExportResult{}, merr
 		}
-		data, err = scrubExportOutput([]byte(md), s.Redactor, redactPII)
+		data, err = scrubExportOutputExempt([]byte(md), s.Redactor, redactPII, s.Exempt)
 		if err != nil {
 			return ExportResult{}, err
 		}
@@ -649,7 +651,7 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 		if herr != nil {
 			return ExportResult{}, herr
 		}
-		data, err = scrubExportOutput(html, s.Redactor, redactPII)
+		data, err = scrubExportOutputExempt(html, s.Redactor, redactPII, s.Exempt)
 		if err != nil {
 			return ExportResult{}, err
 		}
@@ -662,7 +664,7 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 		if jerr != nil {
 			return ExportResult{}, jerr
 		}
-		data, err = scrubExportOutput(raw, s.Redactor, redactPII)
+		data, err = scrubExportOutputExempt(raw, s.Redactor, redactPII, s.Exempt)
 		if err != nil || !json.Valid(data) {
 			return ExportResult{}, ErrReportValidationFailed
 		}
@@ -674,7 +676,7 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 		data = []byte(s.sanitize(string(data)))
 	}
 	if format == "zip" {
-		if err := ValidateExportZip(data, manifest, s.Redactor, redactPII); err != nil {
+		if err := validateExportZipWithExempt(data, manifest, s.Redactor, redactPII, s.Exempt); err != nil {
 			return ExportResult{}, err
 		}
 	} else {
@@ -682,7 +684,7 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 		if format == "md" {
 			entryName = "report.md"
 		}
-		if err := validateExportEntry(entryName, data, s.Redactor, redactPII); err != nil {
+		if err := validateExportEntryExempt(entryName, data, s.Redactor, redactPII, s.Exempt); err != nil {
 			return ExportResult{}, ErrRedactionLeak
 		}
 	}

@@ -5820,7 +5820,11 @@
     "error": "Yêu cầu thất bại",
     "empty": "Chưa có mục tiêu.",
     "loading": "Đang tải…",
-    "circuit": "Thế hệ mạch"
+    "circuit": "Thế hệ mạch",
+    "operations": "Hoạt động",
+    "status": "Trạng thái",
+    "anonymityProof": "Bằng chứng ẩn danh",
+    "scorecard": "Bảng điểm"
   },
   "Anonymity": {
     "title": "Ẩn danh & egress Tor",

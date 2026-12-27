@@ -622,10 +622,22 @@ func run() error {
 	devReportSvc := &partner.DevReportService{
 		Store: st, Artifacts: artStore, Exempt: flagRegistry, BaseRedactor: baseRedactor, Now: time.Now,
 	}
+	sourceSvc := &partner.SourceService{
+		Store: st, Sessions: partnerwiring.NewStoreSessionService(st), Evidence: flagSvc.Evidence,
+		Artifacts: artStore, Now: time.Now,
+	}
+	proofSvc := &partner.ProofService{
+		Store: st, Partner: m11Partner, Artifacts: artStore,
+		Leaks: &anon.Runner{Redactor: anon.LocalIPRedactor()},
+		Tor: partnerwiring.TorControlProofClient{
+			Endpoint: manager.TorEndpoint,
+			Password: m11Settings.ControlPassword,
+			Timeout:  5 * time.Second,
+		},
+		Now: time.Now,
+	}
 	if err := partnertools.RegisterAll(&partnertools.Services{
-		Source:  &partner.SourceService{Store: st, Session: partnerwiring.NewSourceSessionAdapter(st, st, engineSessionOpAdapter{eng: nil}, artStore, time.Now), Sessions: partnerwiring.NewStoreSessionService(st), Evidence: flagSvc.Evidence, Artifacts: artStore, Now: time.Now},
-		Proof:   &partner.ProofService{Store: st, Partner: m11Partner, Artifacts: artStore, Now: time.Now},
-		Reports: devReportSvc,
+		Source: sourceSvc, Proof: proofSvc, Reports: devReportSvc,
 	}); err != nil {
 		logger.Error("register partner internal tools", "error", err)
 		return err
@@ -824,6 +836,7 @@ func run() error {
 		FlagExemption:      flagRegistry,
 		BaseRedactor:       baseRedactor,
 	}, v2Wiring)
+	sourceSvc.Session = partnerwiring.NewSourceSessionAdapter(st, st, engineSessionOpAdapter{eng: eng}, artStore, time.Now)
 	if eng != nil {
 		eng.IntegrityDataDir = cfg.DataDir
 		eng.IntegritySealer = sealer

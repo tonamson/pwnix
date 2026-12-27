@@ -5820,7 +5820,11 @@
     "error": "Request failed",
     "empty": "No targets yet.",
     "loading": "Loading…",
-    "circuit": "Circuit generation"
+    "circuit": "Circuit generation",
+    "operations": "Operations",
+    "status": "Status",
+    "anonymityProof": "Anonymity proof",
+    "scorecard": "Scorecard"
   },
   "Anonymity": {
     "title": "Anonymity & Tor egress",

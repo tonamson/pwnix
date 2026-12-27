@@ -71,8 +71,9 @@ func TestTechnicalReportExemptionRealService(t *testing.T) {
 		}},
 		Source: PartnerSourceSummary{Files: 1, Bytes: 9, ManifestSHA256: "manifest"},
 	}
+	section.Flags[0].Label = "wallet bridge-secret"
 	exempt := fakeExemptor{raw: map[string]string{"f": "flag{TECH-RAW}"}}
-	svc, _ := newReportService(t, f, nil)
+	svc, appr := newReportService(t, f, nil)
 	svc.Exempt = exempt
 	svc.PartnerSource = fakePartnerSource{section: section}
 	res, err := svc.RenderProfileReport(f.ctx, RenderRequest{
@@ -86,6 +87,28 @@ func TestTechnicalReportExemptionRealService(t *testing.T) {
 	data, _, err := f.arts.Read(f.ctx, res.ReportRun.ArtifactID, 8<<20)
 	require.NoError(t, err)
 	require.Contains(t, string(data), "flag{TECH-RAW}")
+	require.NotContains(t, string(data), "bridge-secret")
+
+	// End-to-end ExportReport through the real U4 service with approvals:
+	// raw PII/flag values survive while non-flag bridge sentinel is redacted.
+	for _, format := range []string{"md", "zip", "json"} {
+		exAppr, err := svc.RequestExportApproval(f.ctx, ExportApprovalRequest{
+			ReportRunID: res.ReportRun.ID, Format: format, Language: "en", IncludeEvidence: true,
+		})
+		require.NoError(t, err)
+		_, err = appr.Decide(f.ctx, exAppr.ID, domain.ApprovalApproved, "ok")
+		require.NoError(t, err)
+		exported, err := svc.ExportReport(f.ctx, ExportRequest{
+			ReportRunID: res.ReportRun.ID, Format: format, Language: "en", IncludeEvidence: true,
+			ApprovalID: exAppr.ID, ApprovalHash: exAppr.InvocationHash,
+		})
+		require.NoError(t, err, format)
+		require.NotEmpty(t, exported.Data)
+		require.NotContains(t, string(exported.Data), "bridge-secret", format)
+		if format == "md" {
+			require.Contains(t, string(exported.Data), "flag{TECH-RAW}")
+		}
+	}
 
 	// ExportProfileZIP with Exempt preserves raw flag and validates.
 	zipBytes, manifest, err := ExportProfileZIP(f.ctx, f.deps, ProfileExportOptions{

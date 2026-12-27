@@ -299,6 +299,9 @@ import type {
   AnonymitySettings,
   AnonymitySettingsInput,
   TorHealthStatus,
+  PartnerOperation,
+  PartnerAnonymityProofSummary,
+  PartnerOperationScorecard,
 } from '@/lib/types';
 
 export {getToken, setToken};
@@ -3305,4 +3308,33 @@ export async function updateAnonymitySettings(
 
 export async function testAnonymityTor(): Promise<TorHealthStatus> {
   return apiFetch<TorHealthStatus>(apiPaths.anonymityTorTest(), jsonInit('POST', {}));
+}
+
+export async function listPartnerOperations(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<{operations: PartnerOperation[]}> {
+  return apiFetch<{operations: PartnerOperation[]}>(apiPaths.partnerOperations(engagementId), {
+    signal: options.signal,
+  });
+}
+
+export async function getPartnerOperationAnonymity(
+  operationId: string,
+  options: ApiRequestOptions = {},
+): Promise<{proofs: PartnerAnonymityProofSummary[]}> {
+  return apiFetch<{proofs: PartnerAnonymityProofSummary[]}>(
+    apiPaths.partnerOperationAnonymity(operationId),
+    {signal: options.signal},
+  );
+}
+
+export async function getPartnerOperationScorecard(
+  operationId: string,
+  options: ApiRequestOptions = {},
+): Promise<PartnerOperationScorecard> {
+  return apiFetch<PartnerOperationScorecard>(
+    apiPaths.partnerOperationScorecard(operationId),
+    {signal: options.signal},
+  );
 }

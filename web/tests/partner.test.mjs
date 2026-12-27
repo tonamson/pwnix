@@ -14,6 +14,9 @@ test('partner api paths, page and client contract', () => {
   assert.equal(apiPaths.partnerAnonymityRotate('e1'), '/api/v1/engagements/e1/partner/anonymity/rotate');
   assert.equal(apiPaths.anonymitySettings(), '/api/v1/settings/anonymity');
   assert.equal(apiPaths.anonymityTorTest(), '/api/v1/settings/anonymity/test');
+  assert.equal(apiPaths.partnerOperations('e1'), '/api/v1/engagements/e1/partner/operations');
+  assert.equal(apiPaths.partnerOperationAnonymity('op1'), '/api/v1/partner/operations/op1/anonymity');
+  assert.equal(apiPaths.partnerOperationScorecard('op1'), '/api/v1/partner/operations/op1/scorecard');
 
   const page = read('../app/[locale]/partner/page.tsx');
   assert.ok(page.includes('PartnerClient'));
@@ -29,6 +32,11 @@ test('partner api paths, page and client contract', () => {
     'getAnonymitySettings',
     'updateAnonymitySettings',
     'testAnonymityTor',
+    'listPartnerOperations',
+    'getPartnerOperationAnonymity',
+    'getPartnerOperationScorecard',
+    'operations',
+    'scorecard',
     'fingerprint_kind',
     'expected_fingerprint',
     'engagement_id',

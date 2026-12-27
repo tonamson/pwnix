@@ -87,6 +87,10 @@ func exportManifestsCanonicalEqual(a, b ExportManifest) bool {
 //     while all other entries fail closed on residual secret/PII patterns or
 //     invalid standalone HTML.
 func ValidateExportZip(zipBytes []byte, manifest ExportManifest, redactor *vault.Redactor, redactPII bool) error {
+	return validateExportZipWithExempt(zipBytes, manifest, redactor, redactPII, nil)
+}
+
+func validateExportZipWithExempt(zipBytes []byte, manifest ExportManifest, redactor *vault.Redactor, redactPII bool, exempt FlagExemptor) error {
 	if redactor == nil {
 		return ErrRedactorRequired
 	}
@@ -114,7 +118,7 @@ func ValidateExportZip(zipBytes []byte, manifest ExportManifest, redactor *vault
 		if readErr != nil || closeErr != nil || int64(len(data)) > MaxExportZIPBytes {
 			return errExportManifestIntegrity
 		}
-		if err := validateExportEntry("manifest.json", data, redactor, redactPII); err != nil {
+		if err := validateExportEntryExempt("manifest.json", data, redactor, redactPII, exempt); err != nil {
 			return errExportManifestIntegrity
 		}
 		embedded, decodeErr := decodeEmbeddedExportManifest(data)
@@ -196,7 +200,7 @@ func ValidateExportZip(zipBytes []byte, manifest ExportManifest, redactor *vault
 			}
 			continue
 		}
-		if err := validateExportEntry(name, data, redactor, redactPII); err != nil {
+		if err := validateExportEntryExempt(name, data, redactor, redactPII, exempt); err != nil {
 			return err
 		}
 	}

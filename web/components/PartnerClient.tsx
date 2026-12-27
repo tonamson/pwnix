@@ -10,6 +10,9 @@ import {
   deletePartnerTarget,
   getAnonymitySettings,
   getPartnerBundle,
+  getPartnerOperationAnonymity,
+  getPartnerOperationScorecard,
+  listPartnerOperations,
   rotatePartnerAnonymity,
   testAnonymityTor,
   updateAnonymitySettings,
@@ -18,7 +21,10 @@ import {apiPaths} from '@/lib/apiPaths.mjs';
 import type {
   AnonymitySettings,
   Engagement,
+  PartnerAnonymityProofSummary,
   PartnerBundle,
+  PartnerOperation,
+  PartnerOperationScorecard,
   TorHealthStatus,
 } from '@/lib/types';
 
@@ -29,6 +35,9 @@ export default function PartnerClient() {
   const [bundle, setBundle] = useState<PartnerBundle | null>(null);
   const [settings, setSettings] = useState<AnonymitySettings | null>(null);
   const [torHealth, setTorHealth] = useState<TorHealthStatus | null>(null);
+  const [operations, setOperations] = useState<PartnerOperation[]>([]);
+  const [proofs, setProofs] = useState<PartnerAnonymityProofSummary[]>([]);
+  const [scorecard, setScorecard] = useState<PartnerOperationScorecard | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -79,6 +88,23 @@ export default function PartnerClient() {
         setTelemetry(res.partner.blue_team_telemetry);
       })
       .catch(() => setBundle(null));
+    listPartnerOperations(engagementId.trim())
+      .then((res) => {
+        const ops = res.operations ?? [];
+        setOperations(ops);
+        if (ops.length > 0) {
+          getPartnerOperationAnonymity(ops[0].id)
+            .then((p) => setProofs(p.proofs ?? []))
+            .catch(() => setProofs([]));
+          getPartnerOperationScorecard(ops[0].id)
+            .then((sc) => setScorecard(sc))
+            .catch(() => setScorecard(null));
+        } else {
+          setProofs([]);
+          setScorecard(null);
+        }
+      })
+      .catch(() => setOperations([]));
   }, [engagementId]);
 
   const savePartner = async () => {
@@ -297,6 +323,48 @@ export default function PartnerClient() {
           <button type="button" className="rounded border px-3 py-1 text-sm" onClick={createTarget} disabled={!engagementId.trim()}>
             {t('addTarget')}
           </button>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle>{t('operations')}</CardTitle></CardHeader>
+        <CardContent className="space-y-3">
+          {operations.length === 0 ? (
+            <p className="text-sm opacity-80">{t('empty')}</p>
+          ) : (
+            <table className="w-full text-sm">
+              <thead>
+                <tr>
+                  <th align="left">{t('label')}</th>
+                  <th align="left">{t('kind')}</th>
+                  <th align="left">{t('status')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {operations.map((op) => (
+                  <tr key={op.id}>
+                    <td>{op.id}</td>
+                    <td>{op.kind}</td>
+                    <td><Badge tone={op.status === 'running' ? 'success' : 'neutral'}>{op.status}</Badge></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          {proofs.length > 0 ? (
+            <div className="flex flex-wrap gap-2 text-sm">
+              {proofs.map((proof) => (
+                <Badge key={proof.id} tone={proof.status === 'passed' ? 'success' : 'warning'}>
+                  {t('anonymityProof')}: {proof.status}
+                </Badge>
+              ))}
+            </div>
+          ) : null}
+          {scorecard ? (
+            <p className="text-sm">
+              {t('scorecard')}: {scorecard.status} — detected {scorecard.detected}, missed {scorecard.missed}, MTTD {scorecard.mttd_seconds}s
+            </p>
+          ) : null}
         </CardContent>
       </Card>
 
