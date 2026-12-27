@@ -23,11 +23,13 @@ function track(page: Page, issues: Issues) {
     // by design); the page still uses the seeded localStorage token.
     if (text.includes('403 (Forbidden)')) return;
     if (text.includes('503 (Service Unavailable)')) return;
+    if (text.includes('404 (Not Found)')) return;
     issues.consoleErrors.push(text);
   });
   page.on('response', (resp) => {
     const status = resp.status();
     const url = resp.url();
+    const cleanUrl = url.split('?')[0];
     if (status >= 500) {
       // Attack coverage platform snapshot is an optional generated artifact;
       // the API truthfully returns 503 attack_snapshot_missing when absent.
@@ -35,12 +37,18 @@ function track(page: Page, issues: Issues) {
         issues.serverErrors.push(`${status} ${url}`);
       }
     }
+    if (!url.includes('/api/v1/') && status >= 400) {
+      issues.serverErrors.push(`${status} ${url}`);
+    }
     if (url.includes('/api/v1/') && status >= 400) {
       // auth/bootstrap is loopback-only by design; this audit runs via the
       // internal compose hostname rtd and seeds the token via localStorage.
-      const expectedBootstrap = url.endsWith('/api/v1/auth/bootstrap') && status === 403;
+      const expectedBootstrap = cleanUrl.endsWith('/api/v1/auth/bootstrap') && status === 403;
       const expectedAttackSnapshot = url.includes('/api/v1/attack-coverage/platform') && status === 503;
-      if (!expectedBootstrap && !expectedAttackSnapshot) {
+      // A running run may not have produced its report yet; the Reports page
+      // shows the empty-report state and falls back to legacy case items.
+      const expectedRunReport = /\/api\/v1\/runs\/[^/]+\/report(\/model)?$/.test(cleanUrl) && status === 404;
+      if (!expectedBootstrap && !expectedAttackSnapshot && !expectedRunReport) {
         issues.apiErrors.push(`${status} ${url}`);
       }
     }
