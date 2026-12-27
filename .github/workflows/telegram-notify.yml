@@ -3,9 +3,14 @@ name: Telegram notify on merge to main
 # Sends a Telegram message whenever a commit lands on the default branch
 # (main). A merged pull request shows up here as a push to main, so this
 # covers "a PR merged successfully into main" as well as direct pushes.
+#
+# workflow_dispatch lets you run it by hand from the Actions tab
+# ("Run workflow") to test your TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID
+# secrets without waiting for a real merge.
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -28,21 +33,42 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           SHA: ${{ github.sha }}
           ACTOR: ${{ github.actor }}
+          EVENT_NAME: ${{ github.event_name }}
+          # head_commit is only present on push events; empty on manual runs.
           COMMIT_MSG: ${{ github.event.head_commit.message }}
           COMMIT_URL: ${{ github.event.head_commit.url }}
-          COMPARE_URL: ${{ github.event.compare }}
+          SERVER_URL: ${{ github.server_url }}
         run: |
           set -euo pipefail
 
-          if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "${TELEGRAM_CHAT_ID:-}" ]; then
-            echo "::warning::TELEGRAM_BOT_TOKEN and/or TELEGRAM_CHAT_ID secret is not set. Skipping notification."
-            echo "Add both secrets under Settings > Secrets and variables > Actions to enable Telegram notifications."
+          # Report precisely which secret is missing so configuration mistakes
+          # (typo in the name, saved as a Variable or Environment secret, wrong
+          # repo) are easy to diagnose. Never print the secret values.
+          missing=""
+          [ -z "${TELEGRAM_BOT_TOKEN:-}" ] && missing="${missing} TELEGRAM_BOT_TOKEN"
+          [ -z "${TELEGRAM_CHAT_ID:-}" ] && missing="${missing} TELEGRAM_CHAT_ID"
+          if [ -n "${missing}" ]; then
+            echo "::warning::Missing repository secret(s):${missing}. Skipping notification."
+            echo "Add them under Settings > Secrets and variables > Actions > Secrets"
+            echo "(repository secrets, exact names TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID)."
             exit 0
           fi
 
-          # First line of the commit message only, for a tidy notification.
-          SUBJECT="$(printf '%s' "$COMMIT_MSG" | head -n 1)"
+          # Fall back to a commit link built from the SHA when head_commit is
+          # absent (e.g. a manual workflow_dispatch run).
           SHORT_SHA="${SHA:0:7}"
+          if [ -n "${COMMIT_URL:-}" ]; then
+            LINK="${COMMIT_URL}"
+          else
+            LINK="${SERVER_URL}/${REPO}/commit/${SHA}"
+          fi
+          if [ -n "${COMMIT_MSG:-}" ]; then
+            SUBJECT="$(printf '%s' "$COMMIT_MSG" | head -n 1)"
+          elif [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
+            SUBJECT="(manual test run)"
+          else
+            SUBJECT="(no commit message)"
+          fi
 
           # Build the message as plain text (no Markdown/HTML parse mode) so
           # commit subjects with special characters never break the send.
@@ -51,14 +77,24 @@ jobs:
             "" \
             "Commit: ${SHORT_SHA} — ${SUBJECT}" \
             "Author: ${ACTOR}" \
-            "${COMMIT_URL}")"
+            "${LINK}")"
 
-          # Post via the Telegram Bot API. --fail makes curl exit non-zero on
-          # an HTTP error so a bad token or chat id fails the job visibly.
-          curl --fail --silent --show-error \
+          # Post via the Telegram Bot API. Capture the body and HTTP status so a
+          # bad token or chat id produces a clear, actionable error in the log.
+          http_code="$(curl --silent --show-error --output /tmp/tg_resp.json \
+            --write-out '%{http_code}' \
             "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
             --data-urlencode "disable_web_page_preview=true" \
-            --data-urlencode "text=${TEXT}"
+            --data-urlencode "text=${TEXT}")"
+
+          if [ "${http_code}" != "200" ]; then
+            echo "::error::Telegram API returned HTTP ${http_code}."
+            # The Telegram error description never contains the token.
+            echo "Response: $(cat /tmp/tg_resp.json)"
+            echo "Common causes: wrong bot token (401), wrong chat id or the bot"
+            echo "has never been messaged / added to the target chat (400/403)."
+            exit 1
+          fi
 
           echo "Telegram notification sent."
