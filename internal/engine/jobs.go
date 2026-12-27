@@ -466,6 +466,13 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 		}
 		_, err = e.ExecuteCoverageValidate(ctx, p)
 		return err
+	case JobKindAutoCampaign:
+		p, err := decodeAutoCampaignJobPayload(job.Payload)
+		if err != nil {
+			return err
+		}
+		_, err = e.ExecuteAutoCampaignJob(ctx, p)
+		return err
 	case JobKindSessionOp:
 		var p SessionOpPayload
 		if err := json.Unmarshal(job.Payload, &p); err != nil {

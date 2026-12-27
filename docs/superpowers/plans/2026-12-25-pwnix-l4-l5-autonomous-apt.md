@@ -1,7 +1,7 @@
 # Pwnix M12 — L4/L5 Autonomous APT Implementation Plan
 
 - Date: 2026-12-25
-- Status: **IN PROGRESS** — Tasks 1–7 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing + defense-evasion action pack); Tasks 8–15 remaining (started 2026-12-27)
+- Status: **IN PROGRESS** — Tasks 1–8 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing + defense-evasion action pack + autonomous campaign engine); Tasks 9–15 remaining (started 2026-12-27)
 - Spec: `docs/superpowers/specs/2026-12-25-pwnix-l4-l5-autonomous-apt-addendum.md`
 - Direction report: `docs/superpowers/reports/2026-12-25-pwnix-l4-l5-autonomous-apt-operator-directive.md`
 - Prerequisite: **M11 Tor-only egress completed** (or at minimum M11 fail-closed Tor-only egress guard + U6 re-certification) and current baseline tasks reconciled on `main`. Re-verify post-M11 HEAD contracts at Task 1; do not assume symbols from this planning snapshot.
@@ -174,6 +174,8 @@
 **Verify:** `go test ./internal/autocampaign ./internal/campaign ./internal/engine -count=1`.
 
 **Commit:** `feat(m12): add autonomous APT campaign engine with profile auto-approval and kill switch`
+
+**Task 8 result (2026-12-27):** DONE — `internal/autocampaign/{profile,budget,planner,state,resume,killswitch,engine}.go` + tests: operator-confirmed profile validation, persistent `apt_campaigns`/`apt_campaign_steps` state machine (goal→plan→act→verify→update/replan), H1–H10 candidate source/planner boundary, policy `AutonomousAPTAutoApproval` per-class/target checks and destructive two-key approver, budgets across actions/time/tokens/bytes/hosts with fail-closed stop, durable per-campaign optimistic concurrency claims + crash/cancel resume without re-running completed steps or double-charging budget, kill switch/pause/resume, no-progress stall detection, report triggers, redacted metadata events, audit chain; `internal/engine/autocampaign_job.go` + tests: strict bounded `apt_autocampaign` queue payload (start/run/resume/pause/stop), queue enqueue/dispatch wiring via `Config.AutoCampaign`, real-engine start integration; additive `internal/chaingraph.VerifiedProgressHash` and `internal/campaign` profile allow hooks; focused `go test ./internal/autocampaign ./internal/campaign ./internal/chaingraph ./internal/engine -count=1` RC=0.
 
 ---
 

@@ -8,6 +8,8 @@ Keep the deferred items deferred unless told otherwise. Never fake pass counts.
 
 ## CURRENT STATUS (M12 update 2026-12-27 UTC)
 
+- **M12 Task 8 DONE:** autonomous APT campaign engine (`internal/autocampaign`: confirmed profile, persistent plan/act/verify/replan loop, auto-approval/two-key, budgets, crash resume, kill switch/pause, no-progress stall, audit) + engine queue job wiring (`internal/engine/autocampaign_job.go`), additive `chaingraph.VerifiedProgressHash` and `campaign` profile hooks; focused `go test ./internal/autocampaign ./internal/campaign ./internal/chaingraph ./internal/engine -count=1` RC=0. Tasks 9–15 remain.
+
 - **M12 Task 7 DONE:** defense-evasion/stealth action pack (`internal/stealth`) + M12 stealth_action tool metadata/executor (`internal/stealthtools` additive to M9 defense_impairment); focused `go test ./internal/stealth ./internal/stealthtools ./internal/emulation -count=1` RC=0. Tasks 8–15 remain.
 
 

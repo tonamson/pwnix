@@ -370,6 +370,9 @@ type Config struct {
 	// Retention runs safe U6 retention plan/apply jobs. Nil fails retention
 	// jobs closed with a clear configuration error.
 	Retention *retention.Service
+	// AutoCampaign runs M12 autonomous APT campaign jobs. Nil fails
+	// apt_autocampaign jobs closed.
+	AutoCampaign AutoCampaignRunner
 }
 
 // Engine is the durable run engine.
@@ -529,6 +532,8 @@ type Engine struct {
 	POCs *poc.Service
 	// Retention runs safe U6 retention plan/apply jobs.
 	Retention *retention.Service
+	// AutoCampaign runs M12 autonomous APT campaign jobs.
+	AutoCampaign AutoCampaignRunner
 
 	// IntegrityDataDir and IntegritySealer back the scheduled integrity_check
 	// job. When either is unset the job runs the DB-only checks and reports the
@@ -689,6 +694,7 @@ func New(cfg Config) *Engine {
 		Reports:             cfg.Reports,
 		POCs:                cfg.POCs,
 		Retention:           cfg.Retention,
+		AutoCampaign:        cfg.AutoCampaign,
 	}
 	if e.Metrics == nil {
 		e.Metrics = impactproof.NopMetrics{}

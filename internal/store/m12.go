@@ -680,3 +680,79 @@ func (s *Store) ClearAPTExfilChunkArtifacts(ctx context.Context, jobID string) e
 	_ = res
 	return nil
 }
+
+func (s *Store) UpdateAPTCampaignBudget(ctx context.Context, id, budgetJSON string, updatedAt time.Time) error {
+	if strings.TrimSpace(budgetJSON) == "" {
+		budgetJSON = "{}"
+	}
+	if updatedAt.IsZero() {
+		updatedAt = s.nowUTC()
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE apt_campaigns SET budget_json=?, updated_at=? WHERE id=?`,
+		m12Text(s, budgetJSON), formatTime(updatedAt), id)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) UpdateAPTCampaignStepStatus(ctx context.Context, id, status, outputHash, approvalID string) error {
+	if err := m12ValidateStatus("apt campaign step", status, "pending", "running", "waiting_approval", "completed", "failed", "skipped", "stopped"); err != nil {
+		return err
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE apt_campaign_steps SET status=?,
+		output_hash=CASE WHEN ?<>'' THEN ? ELSE output_hash END,
+		approval_id=CASE WHEN ?<>'' THEN ? ELSE approval_id END,
+		updated_at=? WHERE id=?`,
+		status, m12Text(s, outputHash), m12Text(s, outputHash), m12Text(s, approvalID), m12Text(s, approvalID), formatTime(s.nowUTC()), id)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ClaimAPTCampaign atomically claims a planned/paused campaign for execution.
+// It returns false when another worker already claimed or changed the row.
+func (s *Store) ClaimAPTCampaign(ctx context.Context, id string, expectedUpdatedAt, at time.Time) (bool, error) {
+	if strings.TrimSpace(id) == "" || expectedUpdatedAt.IsZero() {
+		return false, errors.New("store: apt campaign claim requires id and expected updated_at")
+	}
+	if at.IsZero() {
+		at = s.nowUTC()
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE apt_campaigns SET status='running',
+		started_at=CASE WHEN started_at='' THEN ? ELSE started_at END, updated_at=?
+		WHERE id=? AND status IN ('planned','paused') AND updated_at=?`,
+		formatTime(at), formatTime(at), id, formatTime(expectedUpdatedAt))
+	if err != nil {
+		return false, mapConstraintErr(err)
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// ResumeAPTCampaign atomically claims a paused, crash-interrupted running or
+// planned campaign for resume/execution with optimistic updated_at CAS.
+func (s *Store) ResumeAPTCampaign(ctx context.Context, id string, expectedUpdatedAt, at time.Time) (bool, error) {
+	if strings.TrimSpace(id) == "" || expectedUpdatedAt.IsZero() {
+		return false, errors.New("store: apt campaign resume claim requires id and expected updated_at")
+	}
+	if at.IsZero() {
+		at = s.nowUTC()
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE apt_campaigns SET status='running',
+		started_at=CASE WHEN started_at='' THEN ? ELSE started_at END, updated_at=?
+		WHERE id=? AND status IN ('planned','paused','running') AND updated_at=?`,
+		formatTime(at), formatTime(at), id, formatTime(expectedUpdatedAt))
+	if err != nil {
+		return false, mapConstraintErr(err)
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
