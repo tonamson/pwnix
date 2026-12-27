@@ -1,0 +1,64 @@
+name: Telegram notify on merge to main
+
+# Sends a Telegram message whenever a commit lands on the default branch
+# (main). A merged pull request shows up here as a push to main, so this
+# covers "a PR merged successfully into main" as well as direct pushes.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: telegram-notify-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    name: Notify Telegram
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Send Telegram notification
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+          ACTOR: ${{ github.actor }}
+          COMMIT_MSG: ${{ github.event.head_commit.message }}
+          COMMIT_URL: ${{ github.event.head_commit.url }}
+          COMPARE_URL: ${{ github.event.compare }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] || [ -z "${TELEGRAM_CHAT_ID:-}" ]; then
+            echo "::warning::TELEGRAM_BOT_TOKEN and/or TELEGRAM_CHAT_ID secret is not set. Skipping notification."
+            echo "Add both secrets under Settings > Secrets and variables > Actions to enable Telegram notifications."
+            exit 0
+          fi
+
+          # First line of the commit message only, for a tidy notification.
+          SUBJECT="$(printf '%s' "$COMMIT_MSG" | head -n 1)"
+          SHORT_SHA="${SHA:0:7}"
+
+          # Build the message as plain text (no Markdown/HTML parse mode) so
+          # commit subjects with special characters never break the send.
+          TEXT="$(printf '%s\n' \
+            "✅ Merged to ${REF_NAME} on ${REPO}" \
+            "" \
+            "Commit: ${SHORT_SHA} — ${SUBJECT}" \
+            "Author: ${ACTOR}" \
+            "${COMMIT_URL}")"
+
+          # Post via the Telegram Bot API. --fail makes curl exit non-zero on
+          # an HTTP error so a bad token or chat id fails the job visibly.
+          curl --fail --silent --show-error \
+            "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "disable_web_page_preview=true" \
+            --data-urlencode "text=${TEXT}"
+
+          echo "Telegram notification sent."
