@@ -147,3 +147,45 @@ func TestBlueTeamScorecard(t *testing.T) {
 	require.Error(t, err)
 	_ = store.ErrNotFound
 }
+
+func TestBlueTeamDetectionsPersistedServerDerived(t *testing.T) {
+	env := newPartnerEnv(t)
+	_, err := env.svc.Configure(env.ctx, validConfigure(env))
+	require.NoError(t, err)
+	arts := &artifacts.Store{Records: env.st, Dir: filepath.Join(t.TempDir(), "artifacts"), Now: func() time.Time { return env.now }}
+	op := domain.PartnerOperation{ID: "op-det", EngagementID: env.engID, RunID: "run-1", NodeID: "node-1", Kind: "impact", Plane: "tor", Status: "running", CreatedAt: env.now, UpdatedAt: env.now}
+	require.NoError(t, env.st.UpsertPartnerOperation(env.ctx, op))
+	raw, _ := json.Marshal(ImpactDossier{OperationID: op.ID, Actions: []DossierAction{{Action: "a1"}}})
+	art, err := arts.Put(env.ctx, "run-1", "dossier", domain.ArtifactGenerated, "application/json", raw)
+	require.NoError(t, err)
+	op.ImpactDossierArtifactID = art.ID
+	require.NoError(t, env.st.UpsertPartnerOperation(env.ctx, op))
+	svc := &ScorecardService{Store: env.st, Artifacts: arts, Now: func() time.Time { return env.now }}
+	sc, err := svc.BuildForOperation(env.ctx, op.ID, []DetectionInput{
+		{ActionRef: "a1", Outcome: "detected", TimeToDetectSeconds: 12, EvidenceArtifactID: "ev-1", TelemetrySource: "partner_api"},
+		{ActionRef: "a2", Outcome: "missed", EvidenceArtifactID: "ev-2"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, 1, sc.HighImpactDetected)
+	rows, err := env.st.ListBlueTeamDetectionsByOperation(env.ctx, op.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	byRef := map[string]domain.BlueTeamDetection{}
+	for _, r := range rows {
+		byRef[r.ActionRef] = r
+	}
+	require.True(t, byRef["a1"].HighImpact)
+	require.False(t, byRef["a2"].HighImpact, "high_impact only from persisted dossier refs")
+	require.Equal(t, "partner_api", byRef["a1"].TelemetrySource)
+	require.Equal(t, "operator_manual", byRef["a2"].TelemetrySource)
+	require.Equal(t, "ev-1", byRef["a1"].EvidenceArtifactID)
+	require.Equal(t, env.engID, byRef["a1"].EngagementID)
+	require.Equal(t, "run-1", byRef["a1"].RunID)
+	// Unknown outcome fails before persisting rows.
+	_, err = svc.BuildForOperation(env.ctx, op.ID, []DetectionInput{{ActionRef: "a3", Outcome: "unknown"}})
+	require.NoError(t, err)
+	rows, err = env.st.ListBlueTeamDetectionsByOperation(env.ctx, op.ID)
+	require.NoError(t, err)
+	require.Len(t, rows, 3)
+	require.False(t, byRef["a3"].HighImpact)
+}

@@ -391,3 +391,19 @@ type AnonymityProof struct {
 	CreatedAt                     time.Time `json:"created_at"`
 	UpdatedAt                     time.Time `json:"updated_at"`
 }
+
+type BlueTeamDetection struct {
+	ID                  string    `json:"id"`
+	EngagementID        string    `json:"engagement_id"`
+	RunID               string    `json:"run_id"`
+	OperationID         string    `json:"operation_id"`
+	ActionRef           string    `json:"action_ref"`
+	Outcome             string    `json:"outcome"`
+	TimeToDetectSeconds int       `json:"time_to_detect_seconds"`
+	HighImpact          bool      `json:"high_impact"`
+	AlertRef            string    `json:"alert_ref"`
+	ContainmentNote     string    `json:"containment_note"`
+	TelemetrySource     string    `json:"telemetry_source"`
+	EvidenceArtifactID  string    `json:"evidence_artifact_id"`
+	CreatedAt           time.Time `json:"created_at"`
+}

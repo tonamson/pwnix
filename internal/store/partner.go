@@ -1007,3 +1007,53 @@ func (s *Store) ListAnonymityProofsByOperation(ctx context.Context, operationID 
 	}
 	return out, rows.Err()
 }
+
+func (s *Store) CreateBlueTeamDetection(ctx context.Context, d domain.BlueTeamDetection) error {
+	if d.ID == "" || d.EngagementID == "" || d.ActionRef == "" || d.Outcome == "" {
+		return errors.New("store: blue team detection requires id, engagement_id, action_ref and outcome")
+	}
+	if d.TelemetrySource == "" {
+		d.TelemetrySource = "operator_manual"
+	}
+	high := 0
+	if d.HighImpact {
+		high = 1
+	}
+	if d.CreatedAt.IsZero() {
+		d.CreatedAt = s.nowUTC()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO blue_team_detections
+		(id, engagement_id, run_id, operation_id, action_ref, outcome, time_to_detect_seconds,
+		 high_impact, alert_ref, containment_note, telemetry_source, evidence_artifact_id, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		d.ID, d.EngagementID, s.SanitizeText(d.RunID), s.SanitizeText(d.OperationID),
+		s.SanitizeText(d.ActionRef), d.Outcome, d.TimeToDetectSeconds, high,
+		s.SanitizeText(d.AlertRef), s.SanitizeText(d.ContainmentNote), s.SanitizeText(d.TelemetrySource),
+		s.SanitizeText(d.EvidenceArtifactID), formatTime(d.CreatedAt.UTC()))
+	return mapConstraintErr(err)
+}
+
+func (s *Store) ListBlueTeamDetectionsByOperation(ctx context.Context, operationID string) ([]domain.BlueTeamDetection, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, engagement_id, run_id, operation_id, action_ref, outcome,
+		time_to_detect_seconds, high_impact, alert_ref, containment_note, telemetry_source, evidence_artifact_id, created_at
+		FROM blue_team_detections WHERE operation_id=? ORDER BY created_at ASC, id ASC`, operationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.BlueTeamDetection{}
+	for rows.Next() {
+		var d domain.BlueTeamDetection
+		var high int
+		var createdAt string
+		if err := rows.Scan(&d.ID, &d.EngagementID, &d.RunID, &d.OperationID, &d.ActionRef, &d.Outcome,
+			&d.TimeToDetectSeconds, &high, &d.AlertRef, &d.ContainmentNote, &d.TelemetrySource,
+			&d.EvidenceArtifactID, &createdAt); err != nil {
+			return nil, err
+		}
+		d.HighImpact = high != 0
+		d.CreatedAt = parseTime(createdAt)
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}

@@ -9,7 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"pwnix/internal/artifacts"
+	"pwnix/internal/domain"
 	"pwnix/internal/store"
 )
 
@@ -133,5 +136,34 @@ func (s *ScorecardService) BuildForOperation(ctx context.Context, operationID st
 			highImpactRefs[a.Action] = true
 		}
 	}
-	return BuildScorecard(inputs, highImpactRefs)
+	sc, err := BuildScorecard(inputs, highImpactRefs)
+	if err != nil {
+		return Scorecard{}, err
+	}
+	now := time.Now().UTC()
+	if s.Now != nil {
+		now = s.Now().UTC()
+	}
+	for _, in := range inputs {
+		outcome := strings.ToLower(strings.TrimSpace(in.Outcome))
+		telemetry := strings.TrimSpace(in.TelemetrySource)
+		if telemetry == "" {
+			telemetry = "operator_manual"
+		}
+		runID := ""
+		if op.RunID != "" {
+			runID = op.RunID
+		}
+		row := domain.BlueTeamDetection{
+			ID: uuid.NewString(), EngagementID: op.EngagementID, RunID: runID, OperationID: op.ID,
+			ActionRef: strings.TrimSpace(in.ActionRef), Outcome: outcome,
+			TimeToDetectSeconds: in.TimeToDetectSeconds, HighImpact: highImpactRefs[in.ActionRef],
+			AlertRef: in.AlertRef, ContainmentNote: in.ContainmentNote, TelemetrySource: telemetry,
+			EvidenceArtifactID: in.EvidenceArtifactID, CreatedAt: now,
+		}
+		if err := s.Store.CreateBlueTeamDetection(ctx, row); err != nil {
+			return Scorecard{}, err
+		}
+	}
+	return sc, nil
 }
