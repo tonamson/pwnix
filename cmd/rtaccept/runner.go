@@ -94,6 +94,14 @@ func (r *Runner) environment() string {
 	return "unit_or_stack_check"
 }
 
+func fakeLLMEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PWNIX_OWASP_LLM_FAKE"))) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
 func (r *Runner) summary(checks []Check) Summary {
 	info := buildinfo.Current()
 	status := CheckPass
@@ -108,8 +116,8 @@ func (r *Runner) summary(checks []Check) Summary {
 	}
 	s := Summary{
 		Environment: r.environment(), Phase: r.Phase, App: r.App, Category: r.Category,
-		Version: info.Version, Commit: info.Commit, Checks: checks, Status: status,
-		GeneratedAt: r.now().Format(time.RFC3339), OutDir: r.OutDir,
+		Version: info.Version, Commit: info.Commit, NonAcceptance: fakeLLMEnabled(),
+		Checks: checks, Status: status, GeneratedAt: r.now().Format(time.RFC3339), OutDir: r.OutDir,
 	}
 	return s
 }
@@ -172,6 +180,9 @@ func (r *Runner) Run(ctx context.Context, phase string) (Summary, error) {
 			Name: "phase_" + phase, Status: CheckBlocked,
 			Detail: "phase requires the full acceptance workflow implementation or live stack (phase=" + phase + ")",
 		}}
+	}
+	if r.RequireLive && fakeLLMEnabled() {
+		checks = append(checks, Check{Name: "acceptance_provider", Status: CheckFail, Detail: "non_acceptance: fake LLM run (PWNIX_OWASP_LLM_FAKE=1) cannot satisfy require-live acceptance"})
 	}
 	return r.summary(checks), nil
 }

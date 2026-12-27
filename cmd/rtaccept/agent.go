@@ -236,7 +236,18 @@ func (r *Runner) resolveEngagement(ctx context.Context, eng EngagementEvidence) 
 			if eng.RunID == "" {
 				eng.RunID = e.RunID
 			}
+			if eng.RunID == "" {
+				var runs struct {
+					Data []struct {
+						ID string `json:"id"`
+					} `json:"data"`
+				}
+				if rerr := r.Client.Do(ctx, http.MethodGet, "/api/v1/runs?engagement_id="+url.QueryEscape(e.ID), nil, &runs); rerr == nil && len(runs.Data) > 0 {
+					eng.RunID = runs.Data[len(runs.Data)-1].ID
+				}
+			}
 			r.engagementID = e.ID
+			r.runID = eng.RunID
 			return eng, nil
 		}
 	}

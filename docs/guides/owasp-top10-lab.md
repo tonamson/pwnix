@@ -624,3 +624,26 @@ M9/M10/M11 target mode. If pinned images cannot be pulled or dind is not
 attached to `lab-net`, the verify script records the exact failure/skip; no
 unpinned image substitution or fabricated pass is permitted. `PWNIX_OWASP_KEEP_LAB=1`
 is opt-in for debugging only and must not be used for acceptance cleanup.
+
+
+## Phase 2 acceptance orchestrator (Task 8)
+
+`scripts/owasp-lab-acceptance.sh` orchestrates the local Phase 2 acceptance run
+against the pinned `lab-owasp10` targets and the single-operator stack:
+
+```bash
+./scripts/owasp-lab-acceptance.sh --help
+./scripts/owasp-lab-acceptance.sh --quick --app all --require-live --json
+./scripts/owasp-lab-acceptance.sh --full --app all --category A03 --require-live --include-target-evidence --json
+```
+
+The script runs `owasp-lab-verify.sh` preflight/isolation checks (keeping the
+lab running), starts only core stack services not already running, passes
+operator/target sentinels and an optional 0600 provider file via environment
+(never argv), executes rtaccept phases (`health`, `tools`, `harness`, `agent`,
+`poc`, `report`, `runtime`, `capture`), writes bounded JSON evidence under
+`.superpowers/validation/owasp-phase2/<UTC>/`, and always tears down the lab
+and script-started services. It never runs a global `docker compose down -v` or
+`set -x`. A fake/unconfigured LLM run is recorded as `non_acceptance` and fails
+`--require-live`; missing live prerequisites are recorded as truthful skips or
+blocks, never fabricated passes.
