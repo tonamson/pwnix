@@ -46,9 +46,10 @@ type ProfileExportOptions struct {
 	RedactPII bool
 	// IncludePII explicitly disables default PII scrubbing. Secrets/header
 	// patterns are always scrubbed.
-	IncludePII bool
-	Exempt     FlagExemptor
-	Now        func() time.Time
+	IncludePII    bool
+	Exempt        FlagExemptor
+	PartnerSource PartnerSectionSource
+	Now           func() time.Time
 }
 
 type ExportApprovalPayload struct {
@@ -225,7 +226,7 @@ func ExportProfileZIP(ctx context.Context, deps Deps, opts ProfileExportOptions)
 		deps.Now = opts.Now
 	}
 	redactPII := effectiveRedactPII(opts.IncludePII)
-	buildOpts := BuildDocumentOptions{EngagementID: opts.EngagementID, RunID: opts.RunID, Profile: profile, IncludePII: opts.IncludePII, Exempt: opts.Exempt}
+	buildOpts := BuildDocumentOptions{EngagementID: opts.EngagementID, RunID: opts.RunID, Profile: profile, IncludePII: opts.IncludePII, Exempt: opts.Exempt, PartnerSource: opts.PartnerSource}
 	doc, ledger, err := BuildDocument(ctx, deps, buildOpts)
 	if err != nil {
 		return nil, ExportManifest{}, err

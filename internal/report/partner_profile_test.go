@@ -136,7 +136,7 @@ func TestTechnicalReportExemptionRealService(t *testing.T) {
 
 func TestReportFreshnessMatchesWhenPartnerSourceConfigured(t *testing.T) {
 	f := seedProfileFixture(t)
-	svc, _ := newReportService(t, f, nil)
+	svc, appr := newReportService(t, f, nil)
 	svc.PartnerSource = fakePartnerSource{section: PartnerSection{
 		Anonymity: AnonymitySummary{Status: "passed"},
 		Source:    PartnerSourceSummary{Languages: []string{"go"}},
@@ -152,4 +152,17 @@ func TestReportFreshnessMatchesWhenPartnerSourceConfigured(t *testing.T) {
 	_, fresh, err = svc.GetProfileReport(f.ctx, res.ReportRun.ID)
 	require.NoError(t, err)
 	require.True(t, fresh)
+	// ZIP export manifest input_hash matches the persisted report run.
+	exAppr, err := svc.RequestExportApproval(f.ctx, ExportApprovalRequest{
+		ReportRunID: res.ReportRun.ID, Format: "zip", Language: "en", IncludeEvidence: true,
+	})
+	require.NoError(t, err)
+	_, err = appr.Decide(f.ctx, exAppr.ID, domain.ApprovalApproved, "ok")
+	require.NoError(t, err)
+	exported, err := svc.ExportReport(f.ctx, ExportRequest{
+		ReportRunID: res.ReportRun.ID, Format: "zip", Language: "en", IncludeEvidence: true,
+		ApprovalID: exAppr.ID, ApprovalHash: exAppr.InvocationHash,
+	})
+	require.NoError(t, err)
+	require.Equal(t, res.ReportRun.InputHash, exported.Manifest.InputHash)
 }

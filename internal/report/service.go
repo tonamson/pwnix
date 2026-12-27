@@ -618,7 +618,7 @@ func (s *Service) ExportReport(ctx context.Context, req ExportRequest) (ExportRe
 		data, manifest, err = ExportProfileZIP(ctx, s.deps(), ProfileExportOptions{
 			EngagementID: row.EngagementID, RunID: row.RunID, Profile: row.Profile,
 			Language: lang, IncludeEvidence: req.IncludeEvidence, RedactPII: redactPII,
-			IncludePII: req.IncludePII, Now: s.Now, Exempt: s.Exempt,
+			IncludePII: req.IncludePII, Now: s.Now, Exempt: s.Exempt, PartnerSource: s.PartnerSource,
 		})
 		if err != nil {
 			return ExportResult{}, err
