@@ -241,7 +241,7 @@ export default function AttackCoverageClient() {
 
       <Card>
         <CardHeader>
-          <CardTitle as="h3">{t('legendTitle')}</CardTitle>
+          <CardTitle>{t('legendTitle')}</CardTitle>
           <p className="text-xs text-muted">{t('legendMappedNote')}</p>
         </CardHeader>
         <CardContent>
@@ -264,7 +264,7 @@ export default function AttackCoverageClient() {
 
       <Card>
         <CardHeader>
-          <CardTitle as="h3">{t('techniques')}</CardTitle>
+          <CardTitle>{t('techniques')}</CardTitle>
           <p className="text-xs text-muted">{t('clientFilterNote')}</p>
         </CardHeader>
         <CardContent className="space-y-3">
@@ -315,7 +315,7 @@ export default function AttackCoverageClient() {
 
       <Card>
         <CardHeader>
-          <CardTitle as="h3">{t('platformCoverage')}</CardTitle>
+          <CardTitle>{t('platformCoverage')}</CardTitle>
           <p className="text-xs text-muted">{t('legendMappedNote')}</p>
         </CardHeader>
         <CardContent className="space-y-4">
@@ -481,7 +481,7 @@ export default function AttackCoverageClient() {
 
       <Card>
         <CardHeader>
-          <CardTitle as="h3">{t('reports')}</CardTitle>
+          <CardTitle>{t('reports')}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
           <div className="flex flex-wrap items-end gap-2">
