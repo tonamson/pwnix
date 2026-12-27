@@ -190,3 +190,34 @@ Phase 2 runner/orchestrator/UI-evidence implementation and Docker verification
 complete; full live acceptance remains **blocked/not green** with exact reasons
 above. No fabricated passes, no weakened security/approval/scope/redaction
 tests, no `.superpowers` artifacts staged.
+
+## Final verification (Task 12, clean detached worktree at `b404ae0`)
+
+- `git worktree add --detach <tmp>/owasp-final-gate b404ae0` (clean HEAD
+  without unrelated workspace changes), then inside the worktree:
+  - `docker compose run --rm gotool sh -c 'go test ./... -count=1 -timeout 900s && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`
+    → **RC=0** (full Go test/vet/gofmt/build gate; log
+    `/tmp/owasp_final_go_gate2.log`). First attempt failed only because Docker
+    VM disk was full (`no space left on device`); `docker builder prune -af`
+    freed 25.5 GiB and the gate passed cleanly.
+  - `COMPOSE_PROJECT_NAME=owasp-final-gate ./scripts/race-tests.sh ./internal/owasplab ./cmd/rtaccept ./cmd/pwnixlabmap`
+    → **RESULT: PASS (packages=3, tests=96, exit=0)**; per-package:
+    owasplab 69 pass, rtaccept 21 pass, pwnixlabmap 6 pass.
+  - `docker compose run --rm web npm test` → **RC=0** (402 pass, 0 fail,
+    3 skipped).
+  - `docker compose run --rm web npm run build` → **RC=0**.
+- `git diff --check` on all touched tracked files → clean.
+- No `.superpowers` artifacts staged; only selected synthetic screenshots and
+  the report are tracked. No provider key/token/master key appears in the
+  report/assets (the literal `/data/auth.token` path appears only as
+  documentation).
+- Cleanup: lab containers removed (`NONE`); pwnix `dind/rtd/rtw/web-e2e`
+  containers stopped/removed; no `owasp-final-gate` containers/networks remain;
+  temporary detached worktree removed. Existing shared networks
+  `pwnix_control`, `pwnix_dind-net`, `pwnix_lab-net`, `pwnix_lab-web-net`,
+  `pwnix_lab-v4-iap`, `pwnix_lab-v4-xenforo` remain as pre-existing stack
+  infrastructure and were not deleted.
+- Roadmap status: left unchanged (not marked complete) because full live
+  acceptance (`--full --app all --require-live --include-target-evidence`) is
+  not green: no real provider (`non_acceptance=true`), missing target-evidence
+  sentinel, and category rows skipped rather than fabricated.
