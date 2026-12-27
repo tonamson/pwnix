@@ -324,11 +324,31 @@ wf("poc", "pass" if phase_ok("poc") else "fail", "PoC package/replay verificatio
 wf("report", "pass" if phase_ok("report") else "fail", "U4 profiles/EN-VI/ZIP/JSON/HTML/Navigator", ["report"])
 wf("runtime", "pass" if phase_ok("runtime") else "fail", "session/script runtime + cleanup", ["runtime"])
 wf("chain_map", "pass" if phase_ok("runtime") else "fail", "labmap_query matches CLI/map", ["runtime"])
-wf("capture", "pass" if phase_ok("capture") else "fail", "U7 full capture + encrypted RTENC1 blobs", ["capture"])
-wf("knowledge", "pass" if phase_ok("capture") else "fail", "knowledge FTS ingest/search/injection", ["capture"])
-wf("datasets", "pass" if phase_ok("capture") else "fail", "rtexport datasets/manifests", ["capture"])
-wf("atec", "pass" if phase_ok("capture") and include_target else ("fail" if require_live == "1" else "skip"),
-   "target evidence boundary (requires --include-target-evidence and sentinels)", ["capture"])
+def check_status(phase, name):
+    for c in phases.get(phase, {}).get("checks") or []:
+        if c.get("name") == name:
+            return c.get("status")
+    return None
+
+def sub_wf(wid, phase, check, detail):
+    st = check_status(phase, check)
+    if st is None:
+        wf(wid, "fail", detail + " (check result missing)", [phase])
+    elif st == "pass":
+        wf(wid, "pass", detail, [phase])
+    elif st == "skip":
+        wf(wid, "fail" if require_live == "1" else "skip", detail + " (skipped: see phase detail)", [phase])
+    else:
+        wf(wid, "fail", detail, [phase])
+
+sub_wf("capture", "capture", "capture", "U7 full capture + encrypted RTENC1 blobs")
+sub_wf("knowledge", "capture", "knowledge", "knowledge FTS ingest/search/injection")
+sub_wf("datasets", "capture", "datasets", "rtexport datasets/manifests")
+if include_target == "1":
+    atec_status = "pass" if phase_ok("capture") and check_status("capture", "datasets") == "pass" else "fail"
+else:
+    atec_status = "fail" if require_live == "1" else "skip"
+wf("atec", atec_status, "target evidence boundary (requires --include-target-evidence and sentinels)", ["capture"])
 wf("cleanup", cleanup_status, "lab containers removed: " + open(os.path.join(evidence_dir, "cleanup.txt"), encoding="utf-8").read().strip(), ["cleanup"])
 
 # Category rows: use the selected category, otherwise all A01..A10 recorded as

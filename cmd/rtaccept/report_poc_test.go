@@ -84,8 +84,8 @@ func TestNavigatorRejectsInvalidTechnique(t *testing.T) {
 	if err := validateNavigator([]byte(`{"techniques":[{"techniqueID":"T1190"},{"techniqueID":"T1562.001"}]}`)); err != nil {
 		t.Fatalf("valid navigator rejected: %v", err)
 	}
-	if err := validateNavigator([]byte(`{"techniques":[]}`)); err == nil {
-		t.Fatal("empty navigator accepted")
+	if err := validateNavigator([]byte(`{"techniques":[]}`)); err != nil {
+		t.Fatalf("valid empty navigator rejected: %v", err)
 	}
 	if err := validateNavigator(nil); err == nil {
 		t.Fatal("nil navigator accepted")

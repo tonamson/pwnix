@@ -50,7 +50,7 @@ func validateNavigator(layer []byte) error {
 	if doc.Techniques == nil {
 		return errors.New("navigator layer missing techniques array")
 	}
-	if len(doc.Techniques) == 0 || len(doc.Techniques) > 5000 {
+	if len(doc.Techniques) > 5000 {
 		return errors.New("navigator layer techniques count out of bounds")
 	}
 	for _, t := range doc.Techniques {
