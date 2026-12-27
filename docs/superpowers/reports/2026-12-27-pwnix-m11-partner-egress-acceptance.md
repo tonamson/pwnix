@@ -21,7 +21,7 @@ Scope: M11 Tasks 1–14 implemented in this workspace at the latest main commit.
 - Prior clean-worktree gates: `/tmp/m11_t11_clean_gate.log`, `/tmp/m11_t12_clean_gate.log` → RC=0.
 
 ## Truthful Skips / Residuals
-- M11 Task 8 V5 asset-transfer API delegation (`impactproof.Service` approval/execute bridge) and full V5 signer/transfer wiring remain partial; V5 cryptoimpact track itself (14 tasks) is unimplemented.
+- M11 Task 8 V5 asset-transfer API delegation is implemented: `partnerwiring.PartnerFlagSource` maps partner flags to V5 target-evidence captures and `POST /api/v1/partner/operations/{id}/asset-approval` / `GET .../asset-transfers` delegate to `impactproof.CreateFromPartnerFlag`, plan/preview, `RequestApprovals`, `Preview` (dry-run) and V5 `crypto_asset_transfers` listing; V5 cryptoimpact track itself (14 tasks) still has residual work.
 - M11 Task 11 minor: `TestDevReportNoRealIP` dedicated test remains; `ExportReport` raw flag exemption is now covered end-to-end (md/zip/json) through the real U4 service.
 - M11 Task 10: `blue_team_detections` persisted rows not implemented (scorecard computed server-side from dossier artifact).
 - M11 Task 13: `pwnixw` wires concrete `SourceSessionAdapter` (after engine creation), `TorControlProofClient` (control-port circuit status) and `anon.Runner` leak checks; Partner dashboard now shows operations, anonymity proof and scorecard panels. `partnerwiring.BuildServices` is tested but cmd still constructs services directly.

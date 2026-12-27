@@ -616,6 +616,35 @@ func (s *Store) CreatePartnerFlag(ctx context.Context, fl domain.FlagRecord) err
 	return mapConstraintErr(err)
 }
 
+func (s *Store) GetPartnerFlag(ctx context.Context, id string) (*domain.FlagRecord, error) {
+	fl, err := scanPartnerFlag(s.db.QueryRowContext(ctx, `SELECT `+partnerFlagCols+` FROM partner_flags WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &fl, nil
+}
+
+func (s *Store) UpdatePartnerFlagProvenance(ctx context.Context, id, provenanceJSON string) error {
+	if strings.TrimSpace(id) == "" {
+		return errors.New("store: partner flag id is required")
+	}
+	if strings.TrimSpace(provenanceJSON) == "" {
+		provenanceJSON = "{}"
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE partner_flags SET provenance_json=? WHERE id=?`,
+		s.SanitizeText(provenanceJSON), id)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (s *Store) ListPartnerFlagsByOperation(ctx context.Context, operationID string) ([]domain.FlagRecord, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT `+partnerFlagCols+` FROM partner_flags WHERE operation_id=? AND purged_at='' ORDER BY created_at ASC, id ASC`, operationID)
 	if err != nil {

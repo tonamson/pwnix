@@ -8,7 +8,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"pwnix/internal/cryptoproof"
 	"pwnix/internal/domain"
+	"pwnix/internal/impactproof"
 	"pwnix/internal/partner"
 	"pwnix/internal/store"
 	"pwnix/internal/tor"
@@ -27,6 +29,9 @@ type PartnerServices struct {
 	Proof         *partner.ProofService
 	Scorecard     *partner.ScorecardService
 	Reports       *partner.DevReportService
+	// ImpactProofV5 is the canonical V5 crypto transfer/evidence service used
+	// by partner asset-approval/asset-transfers endpoints (M11 Task 8 reuse).
+	ImpactProofV5 *impactproof.Service
 }
 
 func (s *Server) partnerService() *partner.Service {
@@ -715,4 +720,318 @@ func (s *Server) listPartnerReports(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"reports": rows})
+}
+
+func normalizePartnerAssetChain(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "evm", "ethereum", "eth":
+		return string(impactproof.ChainEVM)
+	case "bitcoin", "btc":
+		return string(impactproof.ChainBitcoin)
+	case "solana", "sol":
+		return string(impactproof.ChainSolana)
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+func (s *Server) partnerAssetApproval(w http.ResponseWriter, r *http.Request) {
+	svc := s.partner.ImpactProofV5
+	if svc == nil || svc.Store == nil || svc.Executor == nil || svc.PartnerFlags == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "V5 impact proof service is not configured")
+		return
+	}
+	var req struct {
+		FlagID         string `json:"flag_id"`
+		Chain          string `json:"chain"`
+		CustodyAddress string `json:"custody_address"`
+		Network        string `json:"network,omitempty"`
+		Amount         string `json:"amount,omitempty"`
+		Sweep          bool   `json:"sweep,omitempty"`
+		ConfirmSweep   bool   `json:"confirm_sweep,omitempty"`
+		FeeRate        string `json:"fee_rate,omitempty"`
+		DryRun         bool   `json:"dry_run,omitempty"`
+	}
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	req.FlagID = strings.TrimSpace(req.FlagID)
+	if req.FlagID == "" {
+		writeError(w, http.StatusBadRequest, "bad_request", "flag_id is required")
+		return
+	}
+	if strings.TrimSpace(req.Amount) != "" && req.Sweep {
+		writeError(w, http.StatusBadRequest, "bad_request", "amount and sweep are mutually exclusive")
+		return
+	}
+	if req.Sweep && !req.ConfirmSweep {
+		writeError(w, http.StatusBadRequest, "bad_request", "sweep requires confirm_sweep")
+		return
+	}
+	op, err := svc.Store.GetPartnerOperation(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	refs, err := svc.PartnerFlags.ListPartnerFlags(r.Context(), op.EngagementID, op.ID)
+	if err != nil {
+		s.writeCryptoErr(w, err)
+		return
+	}
+	var ref impactproof.PartnerFlagRef
+	found := false
+	for _, candidate := range refs {
+		if candidate.FlagID == req.FlagID {
+			ref = candidate
+			found = true
+			break
+		}
+	}
+	if !found {
+		writeError(w, http.StatusNotFound, "not_found", "partner flag is not assigned to this operation")
+		return
+	}
+	if req.Chain != "" && normalizePartnerAssetChain(req.Chain) != string(impactproof.ChainEVM) &&
+		normalizePartnerAssetChain(req.Chain) != string(impactproof.ChainBitcoin) &&
+		normalizePartnerAssetChain(req.Chain) != string(impactproof.ChainSolana) {
+		writeError(w, http.StatusBadRequest, "bad_request", "unsupported chain")
+		return
+	}
+	eng, err := svc.Store.GetEngagement(r.Context(), op.EngagementID)
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	if !eng.Authorized(s.v4Now()) {
+		writeError(w, http.StatusConflict, "engagement_not_authorized", "engagement is not active or authorization is invalid")
+		return
+	}
+	cfg, caps, _, err := s.effectiveCryptoConfig(r.Context(), op.EngagementID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "crypto config is unavailable")
+		return
+	}
+	network := cfg.DefaultNetwork
+	if strings.TrimSpace(req.Network) != "" {
+		network = domain.Network(strings.TrimSpace(req.Network))
+		if !network.Valid() {
+			writeError(w, http.StatusBadRequest, "bad_request", "invalid network")
+			return
+		}
+	}
+	if network == domain.NetworkMainnet && !cfg.MainnetEnabled {
+		writeError(w, http.StatusConflict, "crypto_mainnet_disabled", "mainnet is disabled")
+		return
+	}
+	local := *svc
+	local.Actor = requestActor(r)
+	proof, err := local.CreateFromPartnerFlag(r.Context(), ref, impactproof.Network(network))
+	if err != nil {
+		s.writeCryptoErr(w, err)
+		return
+	}
+	if req.Chain != "" && normalizePartnerAssetChain(req.Chain) != string(proof.Chain) {
+		writeError(w, http.StatusConflict, "crypto_from_mismatch", "requested chain does not match partner flag")
+		return
+	}
+	if req.CustodyAddress != "" && !strings.EqualFold(strings.TrimSpace(req.CustodyAddress), proof.DestinationAddress) {
+		writeError(w, http.StatusConflict, "crypto_destination_mismatch", "custody_address does not match registered destination")
+		return
+	}
+	finding, err := local.Store.GetCryptoWalletFinding(r.Context(), proof.KeyFindingID)
+	if err != nil {
+		s.writeCryptoErr(w, err)
+		return
+	}
+	if !finding.Validated || strings.TrimSpace(finding.Address) == "" {
+		writeError(w, http.StatusConflict, "crypto_finding_required", "validated key finding is required")
+		return
+	}
+	dest, err := local.Store.GetCryptoDestination(r.Context(), proof.DestinationID)
+	if err != nil {
+		s.writeCryptoErr(w, err)
+		return
+	}
+	adapter := local.Executor.Adapters[impactproof.Chain(proof.Chain)]
+	if adapter == nil {
+		writeError(w, http.StatusConflict, "crypto_capability_unavailable", "chain capability is unavailable: rpc_not_configured")
+		return
+	}
+	allowlist, err := parseTokenAllowlistJSON(cfg.TokenAllowlistJSON)
+	if err != nil {
+		writeError(w, http.StatusConflict, "crypto_caps_exceeded", "crypto token allowlist is malformed")
+		return
+	}
+	feePolicy, err := s.cryptoFeePolicy(caps, proof.Chain, proof.Network)
+	if err != nil {
+		writeError(w, http.StatusConflict, "crypto_caps_exceeded", "crypto fee cap is not configured")
+		return
+	}
+	snapshot, err := adapter.Inspect(cryptoproof.WithEngagementID(r.Context(), proof.EngagementID), impactproof.InspectRequest{
+		EngagementID: proof.EngagementID, Address: finding.Address,
+		Chain: impactproof.Chain(proof.Chain), Network: impactproof.Network(proof.Network),
+		TokenAllowlist: allowlist,
+	})
+	if err != nil {
+		s.writeCryptoErr(w, err)
+		return
+	}
+	if err := snapshot.Validate(); err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "invalid wallet snapshot")
+		return
+	}
+	plan, err := local.Executor.Plan(r.Context(), impactproof.PlanRequest{
+		EngagementID: proof.EngagementID, ProofRunID: proof.ID,
+		Chain: impactproof.Chain(proof.Chain), Network: impactproof.Network(proof.Network),
+		From: finding.Address, To: dest.Address, Snapshot: snapshot,
+		FeePolicy: feePolicy, TokenAllowlist: allowlist, DryRun: true,
+	})
+	if err != nil {
+		s.writeCryptoErr(w, err)
+		return
+	}
+	fresh, err := local.Store.GetCryptoProofRun(r.Context(), proof.ID)
+	if err != nil {
+		s.writeCryptoErr(w, err)
+		return
+	}
+	fresh.DestinationID = dest.ID
+	fresh.DestinationAddress = dest.Address
+	fresh.WalletAddress = finding.Address
+	fresh.IntentHash = plan.IntentHash
+	fresh.PlanHash = plan.PlanHash
+	fresh.Status = domain.ProofPreviewed
+	fresh.ResultJSON = mergeCryptoResultJSON(fresh.ResultJSON, map[string]any{
+		"plan_id": plan.ID, "intent_hash": plan.IntentHash, "plan_hash": plan.PlanHash, "dry_run": true,
+	})
+	fresh.UpdatedAt = s.v4Now()
+	updated, err := local.Store.UpdateCryptoProofRunIfStatus(r.Context(), *fresh,
+		domain.ProofRequested, domain.ProofDiscovering, domain.ProofPlanned, domain.ProofPreviewed)
+	if err != nil {
+		s.writeCryptoErr(w, err)
+		return
+	}
+	if !updated {
+		writeError(w, http.StatusConflict, "crypto_proof_not_editable", "proof status cannot be previewed")
+		return
+	}
+	reloaded, err := local.Store.GetCryptoProofRun(r.Context(), proof.ID)
+	if err != nil {
+		s.writeCryptoErr(w, err)
+		return
+	}
+	proof = *reloaded
+	response := map[string]any{
+		"operation_id": op.ID,
+		"proof_run_id": proof.ID,
+		"plan_id":      plan.ID,
+		"chain":        string(proof.Chain),
+		"network":      string(proof.Network),
+		"intent_hash":  proof.IntentHash,
+		"plan_hash":    proof.PlanHash,
+	}
+	if req.DryRun {
+		if local.KeyProvider == nil {
+			writeError(w, http.StatusServiceUnavailable, "service_unavailable", "crypto signing key provider is not configured")
+			return
+		}
+		state, perr := local.Preview(r.Context(), proof.ID)
+		if perr != nil {
+			s.writeCryptoErr(w, perr)
+			return
+		}
+		response["dry_run"] = true
+		response["transfer"] = map[string]any{
+			"transfer_id": state.TransferID, "status": state.Status,
+			"tx_hash": s.cryptoRedactText(state.TxHash), "skip_reason": s.cryptoRedactText(state.SkipReason),
+		}
+		reloaded, rerr := local.Store.GetCryptoProofRun(r.Context(), proof.ID)
+		if rerr != nil {
+			s.writeCryptoErr(w, rerr)
+			return
+		}
+		proof = *reloaded
+	}
+	mode := domain.Network(proof.Network)
+	result, err := local.RequestApprovals(r.Context(), proof.ID, impactproof.ApprovalBinding{
+		IntentHash: proof.IntentHash, PlanHash: proof.PlanHash,
+		Mainnet: mode == domain.NetworkMainnet,
+	})
+	if err != nil {
+		s.writeCryptoErr(w, err)
+		return
+	}
+	approvalIDs := map[string]string{"tool_invocation": result.ToolApprovalID}
+	approvalHashes := map[string]string{"tool_invocation": result.ToolHash}
+	if result.Mainnet {
+		approvalIDs["impact_confirmation"] = result.ImpactApprovalID
+		approvalHashes["impact_confirmation"] = result.ImpactHash
+	}
+	s.appendCryptoAuditEvent(r, "partner_asset_approval_requested", map[string]any{
+		"operation_id": op.ID, "proof_run_id": proof.ID, "flag_id": ref.FlagID,
+		"engagement_id": proof.EngagementID, "intent_hash": result.IntentHash,
+		"plan_hash": result.PlanHash, "mainnet": result.Mainnet,
+	})
+	response["approval_ids"] = approvalIDs
+	response["approval_hashes"] = approvalHashes
+	response["approval_id"] = result.ToolApprovalID
+	response["approval_hash"] = result.ToolHash
+	if result.Mainnet {
+		response["impact_approval_id"] = result.ImpactApprovalID
+		response["impact_approval_hash"] = result.ImpactHash
+	}
+	response["mainnet"] = result.Mainnet
+	writeJSON(w, http.StatusCreated, response)
+}
+
+func (s *Server) listPartnerAssetMovements(w http.ResponseWriter, r *http.Request) {
+	svc := s.partner.ImpactProofV5
+	if svc == nil || svc.Store == nil {
+		writeError(w, http.StatusServiceUnavailable, "service_unavailable", "V5 impact proof service is not configured")
+		return
+	}
+	op, err := svc.Store.GetPartnerOperation(r.Context(), chi.URLParam(r, "id"))
+	if err != nil {
+		writePartnerErr(w, err)
+		return
+	}
+	runs, err := svc.Store.ListCryptoProofRuns(r.Context(), op.EngagementID)
+	if err != nil {
+		s.writeCryptoErr(w, err)
+		return
+	}
+	prefix := "partner:" + op.ID + "/"
+	proofs := make([]map[string]any, 0)
+	transfers := make([]map[string]any, 0)
+	for _, run := range runs {
+		if run.SourceKind != domain.SourcePartnerFlag || !strings.HasPrefix(run.SourceRef, prefix) {
+			continue
+		}
+		proofs = append(proofs, map[string]any{
+			"proof_run_id": run.ID, "status": string(run.Status),
+			"chain": string(run.Chain), "network": string(run.Network),
+			"intent_hash": run.IntentHash, "plan_hash": run.PlanHash,
+			"source_ref": s.cryptoRedactText(run.SourceRef), "created_at": run.CreatedAt,
+		})
+		rows, terr := svc.Store.ListCryptoTransfersByProofRun(r.Context(), run.ID)
+		if terr != nil {
+			s.writeCryptoErr(w, terr)
+			return
+		}
+		for _, tr := range rows {
+			transfers = append(transfers, map[string]any{
+				"transfer_id": tr.ID, "proof_run_id": tr.ProofRunID,
+				"chain": string(tr.Chain), "network": string(tr.Network),
+				"status": string(tr.Status), "tx_hash": s.cryptoRedactText(tr.TxHash),
+				"asset_kind": string(tr.AssetKind), "asset_id": s.cryptoRedactText(tr.AssetID),
+				"amount_atomic": tr.AmountAtomic, "fee_amount_atomic": tr.FeeAmountAtomic,
+				"skip_reason": s.cryptoRedactText(tr.SkipReason), "evidence_id": tr.EvidenceID,
+				"created_at": tr.CreatedAt,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"operation_id": op.ID, "proofs": proofs, "transfers": transfers,
+	})
 }

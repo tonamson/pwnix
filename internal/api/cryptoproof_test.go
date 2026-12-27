@@ -26,6 +26,7 @@ import (
 	"pwnix/internal/engine"
 	"pwnix/internal/evidence"
 	"pwnix/internal/impactproof"
+	"pwnix/internal/partnerwiring"
 	"pwnix/internal/policy"
 	"pwnix/internal/queue"
 	"pwnix/internal/secrets"
@@ -307,6 +308,7 @@ func newCryptoAPIServer(t *testing.T) *cryptoAPIEnv {
 			return impactproof.KeyMaterial{Format: "evm_private_key", Bytes: []byte("test-key-bytes")}, nil
 		},
 	}
+	impactSvc.PartnerFlags = &partnerwiring.PartnerFlagSource{Store: st, EvidenceV5: ev, Now: nowFn}
 	q := queue.NewSQLite(st.DB(), queue.WithClock(nowFn))
 	runEngine := engine.New(engine.Config{
 		Store: st, Queue: q, Now: nowFn, WorkerID: "crypto-api-test",
@@ -333,6 +335,7 @@ func newCryptoAPIServer(t *testing.T) *cryptoAPIEnv {
 		Evidence:     ev,
 		ImpactProof:  impactSvc,
 		CryptoEngine: runEngine,
+		Partner:      PartnerServices{ImpactProofV5: impactSvc},
 		CryptoSettings: &CryptoSettings{
 			DefaultNetwork: domain.NetworkLabLocal,
 			MainnetEnabled: false,

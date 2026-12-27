@@ -460,6 +460,8 @@ func New(deps Deps) *Server {
 		pr.Get("/api/v1/partner/operations/{id}/collections", s.listOperationCollections)
 		pr.Get("/api/v1/partner/operations/{id}/flags", s.listOperationFlags)
 		pr.Post("/api/v1/partner/operations/{id}/flag-manifest", s.buildOperationFlagManifest)
+		pr.Post("/api/v1/partner/operations/{id}/asset-approval", s.partnerAssetApproval)
+		pr.Get("/api/v1/partner/operations/{id}/asset-transfers", s.listPartnerAssetMovements)
 		pr.Post("/api/v1/partner/collections/{id}/custody", s.updatePartnerCollectionCustody)
 		pr.Post("/api/v1/partner/retention/purge", s.purgePartnerRetention)
 		pr.Get("/api/v1/partner/operations/{id}", s.getPartnerOperation)

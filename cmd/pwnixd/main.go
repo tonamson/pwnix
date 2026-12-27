@@ -46,6 +46,7 @@ import (
 	"pwnix/internal/ops"
 	"pwnix/internal/partner"
 	"pwnix/internal/partnertools"
+	"pwnix/internal/partnerwiring"
 	"pwnix/internal/platformapp"
 	"pwnix/internal/platformtools"
 	"pwnix/internal/playbooks"
@@ -371,6 +372,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 	partnerSource := &partner.SourceService{Store: st, Evidence: flagSvc.Evidence, Artifacts: artStore, Now: time.Now}
 	cryptoAdapters := buildCryptoAdapters(cfg, st, vaultSvc, time.Now)
 	cryptoImpactSvc := buildCryptoImpactService(st, cryptoEvidenceSvc, approvalSvc, cryptoAdapters, time.Now)
+	cryptoImpactSvc.PartnerFlags = &partnerwiring.PartnerFlagSource{Store: st, EvidenceV5: cryptoEvidenceSvc, Now: time.Now}
 	cryptoScanner := &cryptoproof.Scanner{
 		Evidence: cryptoEvidenceSvc, Store: st, Redactor: redactor, Now: time.Now,
 		ArtifactSource: cryptoproof.NewV4ArtifactSource(st, artStore, &platformapp.ArtifactService{Store: st, Artifacts: artStore}),
@@ -567,7 +569,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 			Partner: m11Partner, Operations: partnerOps, Notifications: partnerNotify,
 			Collection: partnerCollection, Flags: flagSvc, Retention: partnerRetention,
 			Source: partnerSource, ImpactProof: partnerImpact, Proof: partnerProof,
-			Scorecard: partnerScorecard, Reports: devReportSvc,
+			Scorecard: partnerScorecard, Reports: devReportSvc, ImpactProofV5: cryptoImpactSvc,
 		},
 		Caps:                capTracker,
 		LogDir:              logDir,

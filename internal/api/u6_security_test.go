@@ -514,6 +514,8 @@ GET /api/v1/engagements/{id}/partner/collections
 GET /api/v1/partner/operations/{id}/collections
 GET /api/v1/partner/operations/{id}/flags
 POST /api/v1/partner/operations/{id}/flag-manifest
+POST /api/v1/partner/operations/{id}/asset-approval
+GET /api/v1/partner/operations/{id}/asset-transfers
 POST /api/v1/partner/collections/{id}/custody
 POST /api/v1/partner/retention/purge
 POST /api/v1/engagements/{id}/partner/source/capture
