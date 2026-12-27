@@ -998,7 +998,7 @@ func TestPwnixdDockerfileBuildsAcceptanceRunner(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join(repoRoot(t), "docker", "pwnixd.Dockerfile"))
 	require.NoError(t, err)
 	s := string(raw)
-	for _, needle := range []string{"./cmd/rtaccept", "/out/rtaccept", "/usr/local/bin/rtaccept"} {
+	for _, needle := range []string{"./cmd/rtaccept", "/out/rtaccept", "/usr/local/bin/rtaccept", "./cmd/pwnixexport", "/out/rtexport", "/usr/local/bin/rtexport"} {
 		require.Contains(t, s, needle, "pwnixd.Dockerfile must build/copy rtaccept")
 	}
 }

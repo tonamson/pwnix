@@ -145,6 +145,9 @@ func (r *Runner) Run(ctx context.Context, phase string) (Summary, error) {
 	case "runtime":
 		ev := EngagementEvidence{EngagementID: r.outEngagementID(), RunID: r.outRunID(), App: r.App, Category: r.Category}
 		checks = []Check{r.CheckSessionRuntime(cctx, ev), r.CheckScriptExecution(cctx, ev), r.CheckChainMapTool(cctx, ev)}
+	case "capture":
+		ev := EngagementEvidence{EngagementID: r.outEngagementID(), RunID: r.outRunID(), App: r.App, Category: r.Category}
+		checks = []Check{r.CheckCapture(cctx, ev), r.CheckKnowledge(cctx, ev), r.CheckDatasets(cctx, ev)}
 	case "report":
 		checks = []Check{r.CheckReport(cctx, EngagementEvidence{EngagementID: r.outEngagementID(), RunID: r.outRunID()})}
 	case "poc":
@@ -161,6 +164,7 @@ func (r *Runner) Run(ctx context.Context, phase string) (Summary, error) {
 			base = append(base, r.CheckNegatives(cctx, ev)...)
 			base = append(base, r.CheckPoC(cctx, ev))
 			base = append(base, r.CheckReport(cctx, ev))
+			base = append(base, r.CheckCapture(cctx, ev), r.CheckKnowledge(cctx, ev), r.CheckDatasets(cctx, ev))
 		}
 		checks = base
 	default:

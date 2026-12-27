@@ -18,7 +18,8 @@ RUN LDFLAGS="-buildid= -X pwnix/internal/buildinfo.Version=${PWNIX_VERSION} -X p
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="$LDFLAGS" -o /out/pwnixd ./cmd/pwnixd && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/rtbackup ./cmd/pwnixbackup && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnixops ./cmd/pwnixops && \
-    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/rtaccept ./cmd/rtaccept
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/rtaccept ./cmd/rtaccept && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/rtexport ./cmd/pwnixexport
 
 FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 RUN apk add --no-cache ca-certificates=20261020-r0 && adduser -D -u 65532 rt && mkdir -p /data && chown 65532:65532 /data
@@ -26,6 +27,7 @@ COPY --from=go-build /out/pwnixd /usr/local/bin/pwnixd
 COPY --from=go-build /out/rtbackup /usr/local/bin/rtbackup
 COPY --from=go-build /out/pwnixops /usr/local/bin/pwnixops
 COPY --from=go-build /out/rtaccept /usr/local/bin/rtaccept
+COPY --from=go-build /out/rtexport /usr/local/bin/rtexport
 USER 65532:65532
 EXPOSE 8787
 ENTRYPOINT ["/usr/local/bin/pwnixd"]
