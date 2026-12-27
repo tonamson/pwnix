@@ -4,7 +4,7 @@
 - **Spec:** `docs/superpowers/specs/2026-12-19-pwnix-ui-ux-clean-clear-overhaul-design.md`
 - **Audit ledger:** `docs/superpowers/reports/2026-12-19-pwnix-ui-ux-audit.md`
 - **Baseline HEAD:** `eec4c51` (Tasks 1–12); Task 13 docs commit follows.
-- **Overall verdict:** **CONDITIONAL / PENDING INDEPENDENT REVIEW** — all UI/UX implementation, copy, a11y (axe truthfully skipped), screenshot, browser, and full Docker Go gate evidence is complete; independent final review could not be completed because the reviewer subagent failed with an invalid API key (operator action needed; see criterion 10).
+- **Overall verdict:** **ACCEPTED / PASS** — all UI/UX implementation, copy, a11y (axe truthfully skipped), screenshot, browser, and full Docker Go gate evidence is complete; independent final review returned **APPROVED** after the review-fix commit `481649e` (session `ses_d4896ac53ffeFjPAmwNaLwUFF6`).
 
 | # | Spec §16 criterion | Verdict | Evidence |
 |---|---|---|---|
@@ -17,20 +17,23 @@
 | 7 | Responsive at 390/768/1440; no horizontal page scroll; tables/graphs usable | **PASS with note** | Browser checks: all 38 routes 1440, 390 matrix + 720 reflow proxy, no horizontal overflow in `ui-a11y`/`ui-overhaul`/`ui-settings`; tables scroll wrappers; topology keyboard graph. 768 direct viewport was not separately captured (same CSS breakpoints as 720/390/1440); noted as residual P3. |
 | 8 | Existing APIs/tests unchanged; additive artifact classification/access endpoint Go tests; full Docker gates green | **PASS** | Current web gate PASS: `npm test` **477 tests, 477 pass, 0 fail, 0 skipped** (with built `web/out` present; pre-build skips 3 export checks), `npm run build` **RC=0** (83 static pages, 38 locale routes × 2 locales). Browser requested suite **26 passed, 1 skipped (axe truthful skip)**; `ui-batch1/2 + ui-regressions` **5 passed**. Full Go gate PASS (RC=0) after refreshing the committed IAP build context (`context.tar.gz`): `docker compose run --rm gotool sh -c 'go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → `FULL_GO_FINAL2_RC=0`. |
 | 9 | Before/after Playwright screenshots EN/VI + audit/acceptance reports; truthful skips | **PASS** | Task 12 curated **18 before/after pairs (36 PNGs, 2,465,255 bytes)** under `docs/superpowers/reports/assets/2026-12-19-ui-overhaul/` with SHA-256 manifest and audit §18; baseline 320 screenshots from Task 1; audit + acceptance reports exist; every skip has explicit reason. Screenshots are mock-fixture UI evidence, not live-provider evidence. |
-| 10 | Independent reviewer APPROVED; no `.superpowers` staged; commits per task | **PENDING REVIEW (other checks PASS)** | Per-task commits `22de3a1`, `7f3d3db`/`63e5ff9`, `60e4205`/`73881b4`, `65e99e0`/`8a48731`, `6c461d5`/`2937b5d`, `f1b0f44`, `b6029d9`, `5e781ab`, `5b3c1ac`, `b24169d`, `520decf`, `eec4c51`; no `.superpowers/` or `.commandcode/` staged; unrelated pre-existing guardbypass/CLAUDE/guides changes are preserved in `stash@{0}`, not committed. Independent reviewer sign-off is **NOT OBTAINED**: the background reviewer subagent (configured agents use `deepseek/deepseek-flash#max`) failed before reading files with `Authentication Fails, Your api key: ****90be is invalid` (request IDs `2c5e587d-6c86-44fa-85c8-c3ea82f5c059`, `4a22c7c4-f36b-4294-ad7f-438e05c8ac96`). The invalid key is the DeepSeek integration credential in OpenCode's credential store; update via `opencode auth login deepseek` or point agent models at the valid Magpie provider (`magpie/opencode-go/...` / `magpie/fpt-deepseek/...`), then rerun the independent review. No APPROVED verdict is claimed. |
+| 10 | Independent reviewer APPROVED; no `.superpowers` staged; commits per task | **PASS (reviewer APPROVED)** | Per-task commits `22de3a1`, `7f3d3db`/`63e5ff9`, `60e4205`/`73881b4`, `65e99e0`/`8a48731`, `6c461d5`/`2937b5d`, `f1b0f44`, `b6029d9`, `5e781ab`, `5b3c1ac`, `b24169d`, `520decf`, `eec4c51`, plus post-acceptance phantom-menu cleanup `bbd4b6e`; no `.superpowers/` or `.commandcode/` staged; unrelated pre-existing guardbypass/CLAUDE/guides changes are preserved in `stash@{0}`, not committed. Independent reviewer session `ses_d4896ac53ffeFjPAmwNaLwUFF6` first returned **FINDINGS** (evidence class hardcode, Simple-mode proof visibility, raw enum/date localization, stale docs); all blocking findings were fixed in commit `481649e` and the reviewer re-audit returned **VERDICT: APPROVED** (verified `EvidenceValue` metadata classification, Simple-mode proof visibility, EN/VI localization guards, corrected docs, 38 routes/1927 controls/26 nav/12 tabs/51 namespaces, and independently reran inventory + `npm test` 477/477). |
 
 ## Commands and outputs (Task 13)
 
 ```text
 docker compose run --rm web node scripts/ui-inventory.mjs --out .superpowers/sdd/2026-12-19-pwnix-ui-ux-overhaul
-ui-inventory: routes=40 controls=1997 unknownControls=0 navHrefs=28 settingsTabs=12 namespaces=53
-ui-inventory verdicts: BACKED=1847 BACKED-READONLY=110 MISLEADING=0 FAKE=0 DEAD-END=0 DUPLICATE=0 MISSING-STATE=40 EVIDENCE-MASKED=0 PLANNED-NOT-LANDED=0 UNVERIFIED=0
+ui-inventory: routes=38 controls=1927 unknownControls=0 navHrefs=26 settingsTabs=12 namespaces=51
+ui-inventory verdicts: BACKED=1780 BACKED-READONLY=109 MISLEADING=0 FAKE=0 DEAD-END=0 DUPLICATE=0 MISSING-STATE=38 EVIDENCE-MASKED=0 PLANNED-NOT-LANDED=0 UNVERIFIED=0
 
 docker compose run --rm web sh -lc 'npm test && npm run build'
-474 tests, 474 pass, 0 fail, 0 skipped; Compiled successfully; BUILD_RC=0
+477 tests, 477 pass, 0 fail, 0 skipped (with built web/out present); Compiled successfully, 83 static pages; BUILD_RC=0
 
-docker compose --profile e2e run --rm --no-deps -v "$PWD/.superpowers/sdd/2026-12-19-pwnix-ui-ux-overhaul:/evidence" -e PWNIX_UI_SCREENSHOT_DIR=/evidence/screens-after web-e2e npx playwright test tests/browser/ui-overhaul.spec.mjs tests/browser/evidence-access.spec.mjs --reporter=list
-6 passed (16.3s)
+docker compose --profile e2e run ... playwright test evidence-access ui-overhaul ui-settings ui-late-milestones v4-platform ui-primitives ui-a11y
+26 passed, 1 skipped (axe truthful skip)
+
+docker compose --profile e2e run ... playwright test ui-batch1 ui-batch2 ui-regressions
+5 passed
 
 docker compose run --rm gotool sh -c 'go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'
 FULL_GO_FINAL2_RC=0
@@ -39,10 +42,10 @@ FULL_GO_FINAL2_RC=0
 ## Remaining P2/P3 / handoff items (outside UI Task 13)
 
 - Pre-existing dirty `guardbypass`/CLAUDE/compose/guides worktree changes are preserved in `stash@{0}`; not committed or discarded. Full Go gate passes on the committed tree after IAP context refresh.
-- `MISSING-STATE=40` inventory heuristic on shared `Button` primitive (1 per route) — accepted as false-positive/residual P3; no disabled-primary-without-reason findings remain in audited flows.
+- `MISSING-STATE=38` inventory heuristic on shared `Button` primitive (1 per route) — accepted as false-positive/residual P3; no disabled-primary-without-reason findings remain in audited flows.
 - 768px viewport not separately captured (covered by 720/390/1440 breakpoints) — residual P3.
 - Axe automated scan skipped offline (scripted checks pass); install pinned `@axe-core/playwright` when available.
-- Separate handoff tracks status (2026-12-27): M10 truthful-skip evidence is complete (`docs/superpowers/reports/2026-12-26-pwnix-m10-platform-acceptance.md`); M9/M11/M12 acceptance reports are published; V5 crypto impact proof is complete/reconciled (`docs/superpowers/reports/2026-12-27-pwnix-v5-cryptoimpact-reconciliation.md`). Still open: full `ci-docker`/race evidence on the final tree, OWASP Phase 2 full live acceptance (not green; needs real provider output fix/sentinel/category proof), and this Task 13 criterion 10 independent reviewer APPROVED.
+- Separate handoff tracks status (2026-12-27): M10 truthful-skip evidence is complete (`docs/superpowers/reports/2026-12-26-pwnix-m10-platform-acceptance.md`); M9/M11/M12 acceptance reports are published; V5 crypto impact proof is complete/reconciled (`docs/superpowers/reports/2026-12-27-pwnix-v5-cryptoimpact-reconciliation.md`); UI Task 13 criterion 10 independent reviewer APPROVED (commit `481649e`). Still open outside this UI acceptance: full `ci-docker`/race evidence on the final tree and OWASP Phase 2 full live acceptance (not green; needs real provider output fix/sentinel/category proof).
 
 ## Post-acceptance phantom menu/page audit (2026-12-27)
 
