@@ -314,7 +314,9 @@ def wf(wid, status, detail, phase_names):
 def phase_ok(name):
     return phases.get(name, {}).get("status") == "pass" and phases.get(name, {}).get("rc") == 0
 
-wf("lab", "pass" if int(rc("preflight") or 1) == 0 and phases["preflight"]["status"] == "pass" else "fail",
+preflight_rc = rc("preflight")
+lab_ok = preflight_rc == 0 and phases["preflight"]["status"] == "pass"
+wf("lab", "pass" if lab_ok else "fail",
    "preflight/isolation verify (owasp-lab-verify.sh)", ["preflight"])
 wf("tools", "pass" if phase_ok("tools") else "fail", "authenticated /api/v1/tools catalog", ["tools"])
 wf("harness", "pass" if phase_ok("harness") else "fail", "harness/readonly/dind probe", ["harness"])
