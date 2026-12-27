@@ -520,6 +520,8 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 	canonicalArtifacts := map[string]bool{}
 	canonicalCVEIDs := map[string]bool{}
 	canonicalFindingIDs := map[string]bool{}
+	canonicalCaseItemIDs := map[string]bool{}
+	canonicalTitleKeys := map[string]bool{}
 	docFindings := []DocumentFinding{}
 	allCVEIDs := map[string]bool{}
 	for _, f := range findings {
@@ -568,6 +570,12 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 			}
 		}
 		meta := parseJSONMap(f.MetadataJSON)
+		if cid := strings.TrimSpace(mapString(meta, "case_item_id")); cid != "" {
+			canonicalCaseItemIDs[cid] = true
+		}
+		if key := normalizeReportFindingTitle(f.Title); key != "" {
+			canonicalTitleKeys[key] = true
+		}
 		detection := san.inline(mapString(meta, "detection", "detection_guidance"), MaxSummaryRunes)
 		rootCause := san.multiline(mapString(meta, "root_cause"), MaxImpactRunes)
 		reasoning := san.multiline(mapString(meta, "reasoning"), MaxImpactRunes)
@@ -737,6 +745,12 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 				continue
 			}
 			if canonicalByID[lf.ID].ID != "" {
+				continue
+			}
+			if canonicalCaseItemIDs[lf.ID] {
+				continue
+			}
+			if key := normalizeReportFindingTitle(lf.Title); key != "" && canonicalTitleKeys[key] {
 				continue
 			}
 			dup := false
@@ -1217,6 +1231,28 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 		return nil, nil, ErrRedactionLeak
 	}
 	return doc, ledger, nil
+}
+
+// normalizeReportFindingTitle mirrors the engine finding promotion key:
+// lowercase, strip trailing parenthetical qualifiers such as "(CONFIRMED)" or
+// "(independently reproduced ...)", collapse whitespace and trim punctuation.
+func normalizeReportFindingTitle(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	for {
+		s = strings.TrimSpace(s)
+		idx := strings.LastIndex(s, " (")
+		if idx <= 0 || !strings.HasSuffix(s, ")") {
+			break
+		}
+		s = strings.TrimSpace(s[:idx])
+	}
+	for _, marker := range []string{" (independently ", " (confirmed", " (verified"} {
+		if idx := strings.LastIndex(s, marker); idx > 0 {
+			s = strings.TrimSpace(s[:idx])
+		}
+	}
+	s = strings.Join(strings.Fields(s), " ")
+	return strings.Trim(s, " .:-–—")
 }
 
 func parseEvidenceTokens(raw string) []string {

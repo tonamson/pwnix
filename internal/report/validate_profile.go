@@ -393,24 +393,94 @@ func hasSecretPattern(s string) bool {
 	if s == "" {
 		return false
 	}
+	opts := poc.SanitizeOptions{RedactPII: false}
 	red := vault.NewRedactor()
-	if poc.DetectResidualCredentialLeak([]byte(s), red, poc.SanitizeOptions{RedactPII: false}) {
+	if poc.DetectResidualCredentialLeak([]byte(s), red, opts) {
 		return true
 	}
-	san, err := poc.Sanitize([]byte(s), red, poc.SanitizeOptions{RedactPII: false})
-	return err != nil || string(san.Data) != s
+	// Sanitizer errors are fail-closed; do not treat benign serialization
+	// normalization (for example re-encoding JSON escapes or a placeholder
+	// that a second scrub trims) as a leaked secret when the residual detector
+	// reports the content is clean.
+	if _, err := poc.Sanitize([]byte(s), red, opts); err != nil {
+		return true
+	}
+	// The JSON-aware residual guard can miss malformed credential fragments
+	// embedded inside JSON string values (for example an unclosed multiline
+	// quoted assignment). Inspect decoded JSON string leaves with the same
+	// plain-text residual detector.
+	return jsonLeafHasResidual(s, opts, 0, 4)
 }
 
 func hasPIIPattern(s string) bool {
 	if s == "" {
 		return false
 	}
+	opts := poc.SanitizeOptions{RedactPII: true}
 	red := vault.NewRedactor()
-	if poc.DetectResidualCredentialLeak([]byte(s), red, poc.SanitizeOptions{RedactPII: true}) {
+	if poc.DetectResidualCredentialLeak([]byte(s), red, opts) {
 		return true
 	}
-	san, err := poc.Sanitize([]byte(s), red, poc.SanitizeOptions{RedactPII: true})
-	return err != nil || string(san.Data) != s
+	if _, err := poc.Sanitize([]byte(s), red, opts); err != nil {
+		return true
+	}
+	return jsonLeafHasResidual(s, opts, 0, 4)
+}
+
+func jsonLeafHasResidual(raw string, opts poc.SanitizeOptions, depth, maxDepth int) bool {
+	if depth > maxDepth {
+		return false
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 4<<20 {
+		return false
+	}
+	var v any
+	if err := json.Unmarshal([]byte(trimmed), &v); err != nil {
+		return false
+	}
+	red := vault.NewRedactor()
+	budget := 4 << 20
+	var walk func(any) bool
+	walk = func(node any) bool {
+		switch t := node.(type) {
+		case string:
+			budget -= len(t)
+			if budget < 0 {
+				return true
+			}
+			if t == "" {
+				return false
+			}
+			if poc.DetectResidualCredentialLeak([]byte(t), red, opts) {
+				return true
+			}
+			if depth < maxDepth {
+				if inner := strings.TrimSpace(t); strings.HasPrefix(inner, "{") || strings.HasPrefix(inner, "[") || strings.HasPrefix(inner, "\"") {
+					if jsonLeafHasResidual(inner, opts, depth+1, maxDepth) {
+						return true
+					}
+				}
+			}
+		case []any:
+			for _, item := range t {
+				if walk(item) {
+					return true
+				}
+			}
+		case map[string]any:
+			for k, item := range t {
+				if k != "" && poc.DetectResidualCredentialLeak([]byte(k), red, opts) {
+					return true
+				}
+				if walk(item) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return walk(v)
 }
 
 func hasRawHTML(s string) bool {

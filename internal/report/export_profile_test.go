@@ -647,6 +647,20 @@ func TestQuotedJSONHeaderValidatorsReject(t *testing.T) {
 	require.Contains(t, piiJoined.String(), "PII pattern detected")
 }
 
+func TestRedactedPlaceholderTextIsNotFlagged(t *testing.T) {
+	s := "12252daa-34da-455f-9018-e8b4c3829d52 — Users table exfiltrated unauthenticated: [REDACTED_SECRET] — unverified (appendix only)"
+	require.False(t, hasSecretPattern(s))
+	require.False(t, hasPIIPattern(s))
+}
+
+func TestNormalizeReportFindingTitle(t *testing.T) {
+	base := normalizeReportFindingTitle("Public /ftp/ directory listing served despite robots.txt disallow")
+	require.NotEmpty(t, base)
+	require.Equal(t, base, normalizeReportFindingTitle("Public /ftp/ directory listing served despite robots.txt disallow (CONFIRMED)"))
+	require.Equal(t, base, normalizeReportFindingTitle("Public /ftp/ directory listing served despite robots.txt disallow (independently reproduced, unchanged)"))
+	require.Equal(t, base, normalizeReportFindingTitle("Public /ftp/ directory listing served despite robots.txt disallow (independently reprodu..."))
+}
+
 func TestDecodedJSONEscapedSecretValidators(t *testing.T) {
 	f := seedProfileFixture(t)
 	opts := poc.SanitizeOptions{RedactPII: true}
