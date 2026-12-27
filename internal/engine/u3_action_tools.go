@@ -1755,10 +1755,10 @@ func u3ProfileAvailability(ctx context.Context, e *Engine, eng *domain.Engagemen
 		return false, "phase3 is not enabled for this engagement"
 	}
 	env := eng.Environment.Effective()
-	if p.LabOnly && env != domain.EnvironmentLab {
+	if p.LabOnly && !env.LabAllowed() {
 		return false, "lab-only service denied outside lab"
 	}
-	if p.RequiresLabDefault && env != domain.EnvironmentLab {
+	if p.RequiresLabDefault && !env.LabAllowed() {
 		ok, _ := policy.ExplicitPermitRule(*eng, pol, p.Name, p.StepUpClass, "high", "", "", e.now())
 		if !ok {
 			return false, "requires an explicit production campaign rule"
@@ -1790,7 +1790,7 @@ func u3ProfileAvailability(ctx context.Context, e *Engine, eng *domain.Engagemen
 		}
 	}
 	if len(p.RequiresCapabilities) > 0 {
-		if env != domain.EnvironmentLab {
+		if !env.LabAllowed() {
 			return false, "requested capabilities require environment=lab"
 		}
 		var allowed []string

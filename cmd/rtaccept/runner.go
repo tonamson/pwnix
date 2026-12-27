@@ -57,6 +57,8 @@ type Runner struct {
 	ScreenshotDir         string
 	Now                   func() time.Time
 	Timeout               time.Duration
+	PollInterval          time.Duration
+	PollTimeout           time.Duration
 	engagementID          string
 	runID                 string
 }
@@ -140,6 +142,9 @@ func (r *Runner) Run(ctx context.Context, phase string) (Summary, error) {
 			checks = append(checks, Check{Name: "engagement", Status: CheckPass, Detail: "lab engagement/scope/policy/run created"})
 			checks = append(checks, r.CheckNegatives(cctx, ev)...)
 		}
+	case "runtime":
+		ev := EngagementEvidence{EngagementID: r.outEngagementID(), RunID: r.outRunID(), App: r.App, Category: r.Category}
+		checks = []Check{r.CheckSessionRuntime(cctx, ev), r.CheckScriptExecution(cctx, ev), r.CheckChainMapTool(cctx, ev)}
 	case "report":
 		checks = []Check{r.CheckReport(cctx, EngagementEvidence{EngagementID: r.outEngagementID(), RunID: r.outRunID()})}
 	case "poc":

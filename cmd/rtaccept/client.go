@@ -21,9 +21,11 @@ const (
 )
 
 type APIError struct {
-	Status  int    `json:"status"`
-	Code    string `json:"code,omitempty"`
-	Message string `json:"message,omitempty"`
+	Status       int    `json:"status"`
+	Code         string `json:"code,omitempty"`
+	Message      string `json:"message,omitempty"`
+	ApprovalID   string `json:"approval_id,omitempty"`
+	ApprovalHash string `json:"approval_hash,omitempty"`
 }
 
 func (e *APIError) Error() string {
@@ -156,15 +158,37 @@ func (c *Client) DoHeaders(ctx context.Context, method, path string, body any, o
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := &APIError{Status: resp.StatusCode}
 		var envelope struct {
-			Error struct {
-				Code    string `json:"code"`
-				Message string `json:"message"`
-			} `json:"error"`
+			Error        json.RawMessage `json:"error"`
+			Reason       string          `json:"reason"`
+			ApprovalID   string          `json:"approval_id"`
+			ApprovalHash string          `json:"approval_hash"`
 		}
-		if json.Unmarshal(data, &envelope) == nil && envelope.Error.Message != "" {
-			apiErr.Code = envelope.Error.Code
-			apiErr.Message = c.sanitizeError(envelope.Error.Message)
-		} else {
+		if json.Unmarshal(data, &envelope) == nil {
+			apiErr.ApprovalID = strings.TrimSpace(envelope.ApprovalID)
+			apiErr.ApprovalHash = strings.TrimSpace(envelope.ApprovalHash)
+			rawErr := bytes.TrimSpace(envelope.Error)
+			if len(rawErr) > 0 && rawErr[0] == '{' {
+				var nested struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				}
+				if json.Unmarshal(rawErr, &nested) == nil && nested.Message != "" {
+					apiErr.Code = nested.Code
+					apiErr.Message = c.sanitizeError(nested.Message)
+				}
+			} else if len(rawErr) > 0 && rawErr[0] == '"' {
+				var code string
+				if json.Unmarshal(rawErr, &code) == nil {
+					apiErr.Code = strings.TrimSpace(code)
+					if envelope.Reason != "" {
+						apiErr.Message = c.sanitizeError(envelope.Reason)
+					} else {
+						apiErr.Message = c.sanitizeError(code)
+					}
+				}
+			}
+		}
+		if apiErr.Code == "" && apiErr.Message == "" {
 			apiErr.Message = c.sanitizeError(string(data))
 		}
 		return apiErr
