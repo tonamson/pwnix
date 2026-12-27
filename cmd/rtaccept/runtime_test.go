@@ -179,3 +179,55 @@ func TestChainMapToolMatchesMapAndCatalog(t *testing.T) {
 		t.Fatalf("missing tool should fail: %+v", c)
 	}
 }
+
+func TestWaitRunTerminalApprovesPendingLabActions(t *testing.T) {
+	t.Setenv("PWNIX_OWASP_APPROVE_LAB_ACTIONS", "1")
+	approved := 0
+	reason := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") != "Bearer rtaccept-test-token-sentinel" {
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"code":"unauthorized","message":"unauthorized"}}`))
+			return
+		}
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/runs/run-paused":
+			status := "paused"
+			if approved > 0 {
+				status = "completed"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "run-paused", "engagement_id": "eng-1", "status": status})
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/approvals":
+			if r.URL.Query().Get("status") != "pending" || r.URL.Query().Get("engagement_id") != "eng-1" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]any{{
+				"id": "appr-1", "run_id": "run-paused", "engagement_id": "eng-1",
+				"approval_kind": "tool_invocation", "status": "pending",
+			}}})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/approvals/appr-1/approve":
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			reason, _ = body["reason"].(string)
+			approved++
+			_ = json.NewEncoder(w).Encode(map[string]any{"id": "appr-1", "status": "approved"})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"error":{"code":"not_found","message":"not found"}}`))
+		}
+	}))
+	defer srv.Close()
+	r := &Runner{Client: newTestClient(t, srv.URL), PollInterval: time.Millisecond, PollTimeout: 2 * time.Second}
+	status, err := r.waitRunTerminal(context.Background(), "run-paused")
+	if err != nil {
+		t.Fatalf("waitRunTerminal: %v", err)
+	}
+	if status != "completed" || approved != 1 {
+		t.Fatalf("status=%s approved=%d", status, approved)
+	}
+	if !strings.Contains(reason, "rtaccept") {
+		t.Fatalf("approval reason not explicit/auditable: %q", reason)
+	}
+}

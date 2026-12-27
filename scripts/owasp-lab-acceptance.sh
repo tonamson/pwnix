@@ -53,6 +53,10 @@ Environment:
   PWNIX_OWASP_EVIDENCE_DIR          evidence output dir under .superpowers/validation
   PWNIX_OWASP_LLM_FAKE=1            mark run non_acceptance (fake LLM)
   PWNIX_OWASP_PHASE_TIMEOUT         per-phase rtaccept timeout (default 5m)
+  PWNIX_OWASP_APPROVE_LAB_ACTIONS=1 explicitly approve pending tool approvals
+                                    for the acceptance-created local lab run
+                                    through the normal approval API (default 1;
+                                    set 0 to leave approvals for manual review)
   PWNIX_OWASP_KEEP_LAB=1            keep lab containers (debug only; not acceptance)
 USAGE
 }
@@ -185,9 +189,11 @@ if ! compose_accept run --rm --no-deps --entrypoint sh rtd -c 'test -s /data/aut
   PHASE_FAIL=1
 fi
 
+APPROVE_LAB_ACTIONS="${PWNIX_OWASP_APPROVE_LAB_ACTIONS:-1}"
 PHASE_ENV=(
   -e "PWNIX_OWASP_OPERATOR_SENTINEL=$OPERATOR_SENTINEL"
   -e "PWNIX_OWASP_LLM_FAKE=$LLM_FAKE"
+  -e "PWNIX_OWASP_APPROVE_LAB_ACTIONS=$APPROVE_LAB_ACTIONS"
 )
 if [ -n "$TARGET_SENTINEL" ]; then
   PHASE_ENV+=(-e "PWNIX_OWASP_TARGET_SENTINEL=$TARGET_SENTINEL")

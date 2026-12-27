@@ -15,6 +15,7 @@ type fakeAcceptance struct {
 	requests    []string
 	invocations map[string]int
 	scopeRules  []map[string]any
+	policyBody  map[string]any
 }
 
 func newFakeAcceptance(t *testing.T) (*Runner, *fakeAcceptance, *httptest.Server) {
@@ -42,6 +43,11 @@ func newFakeAcceptance(t *testing.T) (*Runner, *fakeAcceptance, *httptest.Server
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/engagements/eng-1/activate":
 			_, _ = w.Write([]byte(`{"id":"eng-1","status":"active"}`))
 		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/policy"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			fa.mu.Lock()
+			fa.policyBody = body
+			fa.mu.Unlock()
 			_, _ = w.Write([]byte(`{"engagement_id":"eng-1"}`))
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/scope-rules"):
 			var body map[string]any
@@ -114,6 +120,9 @@ func TestRunEngagementCreatesLabScopeAndRun(t *testing.T) {
 		if rule["type"] != "ip" || rule["value"] != "172.31.240.10" {
 			t.Errorf("scope rule not limited to lab host: %+v", rule)
 		}
+	}
+	if budget, _ := fa.policyBody["default_budget_tokens"].(float64); budget < 100000 {
+		t.Errorf("lab acceptance budget too low for real provider planner/worker loops: %v", fa.policyBody["default_budget_tokens"])
 	}
 }
 

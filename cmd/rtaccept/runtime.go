@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"pwnix/internal/domain"
 )
 
 type sessionRecord struct {
@@ -358,8 +360,68 @@ func (r *Runner) CheckScriptExecution(ctx context.Context, eng EngagementEvidenc
 	return r.runSessionScriptFlow(ctx, eng, true)
 }
 
+func approveLabActionsEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PWNIX_OWASP_APPROVE_LAB_ACTIONS"))) {
+	case "1", "true", "yes":
+		return true
+	}
+	return false
+}
+
+type pendingLabApproval struct {
+	ID           string `json:"id"`
+	RunID        string `json:"run_id"`
+	EngagementID string `json:"engagement_id"`
+	ApprovalKind string `json:"approval_kind"`
+	Status       string `json:"status"`
+}
+
+// approvePendingLabApprovals explicitly decides pending tool-invocation
+// approvals for the acceptance-created lab run through the normal approval
+// API (never direct DB writes, never outside the run's engagement). This is
+// opt-in via PWNIX_OWASP_APPROVE_LAB_ACTIONS=1 and every decision is recorded
+// in the hash-chained approval audit timeline.
+func (r *Runner) approvePendingLabApprovals(ctx context.Context, runID, engagementID string) (int, error) {
+	if r == nil || r.Client == nil {
+		return 0, fmt.Errorf("rtaccept: api client is not configured")
+	}
+	runID = strings.TrimSpace(runID)
+	engagementID = strings.TrimSpace(engagementID)
+	if runID == "" || engagementID == "" {
+		return 0, nil
+	}
+	var resp struct {
+		Data []pendingLabApproval `json:"data"`
+	}
+	path := "/api/v1/approvals?status=pending&engagement_id=" + url.QueryEscape(engagementID)
+	if err := r.Client.Do(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return 0, fmt.Errorf("rtaccept: list pending approvals failed: %s", r.Client.sanitizeError(err.Error()))
+	}
+	approved := 0
+	for _, a := range resp.Data {
+		if strings.TrimSpace(a.RunID) != runID ||
+			strings.TrimSpace(a.EngagementID) != engagementID ||
+			strings.TrimSpace(a.ApprovalKind) != string(domain.ApprovalKindToolInvocation) ||
+			strings.TrimSpace(a.Status) != string(domain.ApprovalPending) {
+			continue
+		}
+		if approved >= 50 {
+			return approved, fmt.Errorf("rtaccept: too many pending lab approvals for run %s", runID)
+		}
+		if err := r.Client.Do(ctx, http.MethodPost, "/api/v1/approvals/"+url.PathEscape(a.ID)+"/approve",
+			map[string]any{"reason": "rtaccept local OWASP lab acceptance approval"}, nil); err != nil {
+			return approved, fmt.Errorf("rtaccept: approve lab tool action failed: %s", r.Client.sanitizeError(err.Error()))
+		}
+		approved++
+	}
+	return approved, nil
+}
+
 // waitRunTerminal waits for a run to reach a terminal state before report/PoC
-// freshness checks so the report input hash cannot change mid-render.
+// freshness checks so the report input hash cannot change mid-render. When
+// PWNIX_OWASP_APPROVE_LAB_ACTIONS=1, pending tool-invocation approvals for
+// this lab run are explicitly approved through the approval API and the run is
+// allowed to resume; every decision remains audited by the server.
 func (r *Runner) waitRunTerminal(ctx context.Context, runID string) (string, error) {
 	if r == nil || r.Client == nil {
 		return "", fmt.Errorf("rtaccept: api client is not configured")
@@ -371,17 +433,32 @@ func (r *Runner) waitRunTerminal(ctx context.Context, runID string) (string, err
 	deadline := time.Now().Add(r.pollTimeout())
 	for {
 		var run struct {
-			Status string `json:"status"`
+			Status       string `json:"status"`
+			EngagementID string `json:"engagement_id"`
 		}
 		if err := r.Client.Do(ctx, http.MethodGet, "/api/v1/runs/"+url.PathEscape(runID), nil, &run); err != nil {
 			return "", fmt.Errorf("rtaccept: get run failed: %s", r.Client.sanitizeError(err.Error()))
 		}
-		switch strings.ToLower(strings.TrimSpace(run.Status)) {
+		status := strings.ToLower(strings.TrimSpace(run.Status))
+		switch status {
 		case "completed", "failed", "stopped":
-			return run.Status, nil
+			return status, nil
+		case "paused":
+			if approveLabActionsEnabled() {
+				approved, aerr := r.approvePendingLabApprovals(ctx, runID, run.EngagementID)
+				if aerr != nil {
+					return status, aerr
+				}
+				if approved > 0 {
+					if err := sleepCtx(ctx, r.pollInterval()); err != nil {
+						return "", err
+					}
+					continue
+				}
+			}
 		}
 		if time.Now().After(deadline) {
-			return run.Status, fmt.Errorf("rtaccept: run %s still active (status=%s) after wait", runID, run.Status)
+			return status, fmt.Errorf("rtaccept: run %s still active (status=%s) after wait", runID, status)
 		}
 		if err := sleepCtx(ctx, r.pollInterval()); err != nil {
 			return "", err
