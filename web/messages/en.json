@@ -1399,7 +1399,19 @@
     "nodeInspectorAnnouncement": "Node inspector opened: {title}",
     "openSessionsC2": "Sessions / C2",
     "openCloudResources": "Cloud resources and cleanup",
-    "emptyEngagementsHint": "Tasks run inside a project. Create a project first, then start tasks from a playbook or a campaign."
+    "emptyEngagementsHint": "Tasks run inside a project. Create a project first, then start tasks from a playbook or a campaign.",
+    "pauseUnavailable": "Pause is available only while the run is running.",
+    "resumeUnavailable": "Resume is available only while the run is paused.",
+    "stopUnavailable": "Stop is available only while the run is active.",
+    "openApprovals": "Open filtered approvals",
+    "runTabsLabel": "Run sections",
+    "tabOverview": "Overview",
+    "tabGraph": "Graph",
+    "tabActivity": "Activity",
+    "tabFindings": "Findings",
+    "tabApprovals": "Approvals",
+    "tabReport": "Report",
+    "approvalsSummaryHint": "Approvals are decided on the Approvals page only; this tab is a read-only summary."
   },
   "Dashboard": {
     "title": "Dashboard",
@@ -1602,7 +1614,14 @@
       "noRuns": "No profile report runs yet.",
       "headingsLabel": "Headings",
       "blocksLabel": "Structured blocks",
-      "engagementRequired": "Select an engagement first."
+      "engagementRequired": "Select an engagement first.",
+      "sectionsLabel": "Report sections",
+      "sectionSummary": "Summary",
+      "sectionFindings": "Findings",
+      "sectionEvidence": "Evidence",
+      "sectionGraph": "Graph",
+      "sectionExport": "Export",
+      "sharingCopyNote": "Exports include authorized target proof; a redacted sharing copy is explicit and never the default."
     },
     "poc": {
       "title": "PoC package and replay",
@@ -1651,7 +1670,11 @@
       "replayRequestId": "Replay request",
       "pendingNote": "The replay runs only in the approved clean-state sandbox job in rtw.",
       "evidenceLabel": "Evidence"
-    }
+    },
+    "reportFinalBadge": "Final report",
+    "reportInterimBadge": "Interim report",
+    "reportFinalHint": "The run is finished; this report is final.",
+    "reportInterimHint": "The run is still in progress or has not finished; this report is interim."
   },
   "Settings": {
     "title": "Settings",

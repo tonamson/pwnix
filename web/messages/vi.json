@@ -1399,7 +1399,19 @@
     "nodeInspectorAnnouncement": "Đã mở bảng chi tiết nút: {title}",
     "openSessionsC2": "Phiên / C2",
     "openCloudResources": "Tài nguyên cloud và dọn dẹp",
-    "emptyEngagementsHint": "Task chạy bên trong một dự án. Hãy tạo một dự án trước, rồi bắt đầu task từ một playbook hoặc một campaign."
+    "emptyEngagementsHint": "Task chạy bên trong một dự án. Hãy tạo một dự án trước, rồi bắt đầu task từ một playbook hoặc một campaign.",
+    "pauseUnavailable": "Chỉ có thể tạm dừng khi lượt chạy đang chạy.",
+    "resumeUnavailable": "Chỉ có thể tiếp tục khi lượt chạy đang tạm dừng.",
+    "stopUnavailable": "Chỉ có thể dừng khi lượt chạy đang hoạt động.",
+    "openApprovals": "Mở danh sách phê duyệt đã lọc",
+    "runTabsLabel": "Các phần lượt chạy",
+    "tabOverview": "Tổng quan",
+    "tabGraph": "Đồ thị",
+    "tabActivity": "Hoạt động",
+    "tabFindings": "Phát hiện",
+    "tabApprovals": "Phê duyệt",
+    "tabReport": "Báo cáo",
+    "approvalsSummaryHint": "Phê duyệt chỉ được quyết định ở trang Phê duyệt; thẻ này là tóm tắt chỉ đọc."
   },
   "Dashboard": {
     "title": "Bảng điều khiển",
@@ -1602,7 +1614,14 @@
       "noRuns": "Chưa có báo cáo theo hồ sơ.",
       "headingsLabel": "Tiêu đề mục",
       "blocksLabel": "Khối cấu trúc",
-      "engagementRequired": "Hãy chọn engagement trước."
+      "engagementRequired": "Hãy chọn engagement trước.",
+      "sectionsLabel": "Các phần báo cáo",
+      "sectionSummary": "Tóm tắt",
+      "sectionFindings": "Phát hiện",
+      "sectionEvidence": "Bằng chứng",
+      "sectionGraph": "Đồ thị",
+      "sectionExport": "Xuất",
+      "sharingCopyNote": "Bản xuất bao gồm bằng chứng mục tiêu được phép; bản chia sẻ đã biên tập là tùy chọn rõ ràng và không phải mặc định."
     },
     "poc": {
       "title": "Gói PoC và chạy lại",
@@ -1651,7 +1670,11 @@
       "replayRequestId": "Yêu cầu chạy lại",
       "pendingNote": "Chỉ job sandbox sạch đã phê duyệt trong rtw mới chạy lại.",
       "evidenceLabel": "Bằng chứng"
-    }
+    },
+    "reportFinalBadge": "Báo cáo cuối",
+    "reportInterimBadge": "Báo cáo tạm thời",
+    "reportFinalHint": "Lượt chạy đã kết thúc; báo cáo này là bản cuối.",
+    "reportInterimHint": "Lượt chạy vẫn đang chạy hoặc chưa kết thúc; báo cáo này là bản tạm thời."
   },
   "Settings": {
     "title": "Cài đặt",

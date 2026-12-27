@@ -510,6 +510,17 @@ export default function ReportProfilePanel({
         <p className="text-xs text-muted">{t('profile.subtitle')}</p>
       </CardHeader>
       <CardContent className="space-y-4">
+        <div
+          data-testid="report-sections"
+          aria-label={t('profile.sectionsLabel')}
+          className="flex flex-wrap gap-2 border-b border-border pb-2 text-xs text-muted"
+        >
+          {['summary', 'findings', 'evidence', 'graph', 'export'].map((section) => (
+            <span key={section} className="rounded-card border border-border bg-surface-2/50 px-2 py-0.5">
+              {t(`profile.section${section.charAt(0).toUpperCase()}${section.slice(1)}`)}
+            </span>
+          ))}
+        </div>
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-1">
             <label
@@ -709,6 +720,9 @@ export default function ReportProfilePanel({
             <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
               {t('profile.exportsTitle')}
             </h3>
+            <p className="text-[11px] text-muted" data-testid="report-sharing-note">
+              {t('profile.sharingCopyNote')}
+            </p>
             <div className="flex flex-wrap items-center gap-2">
               {formatButtons.map(({format, label}) => (
                 <Button
@@ -716,7 +730,8 @@ export default function ReportProfilePanel({
                   size="sm"
                   variant="secondary"
                   loading={exportBusy === `request:${format}`}
-                  disabled={exportBusy !== ''}
+                  disabled={exportBusy !== '' || Boolean(pendingApproval)}
+                  title={pendingApproval ? t('profile.approvalPending', {format: pendingApproval.format}) : undefined}
                   onClick={() => void handleRequestExport(format)}
                 >
                   {label}

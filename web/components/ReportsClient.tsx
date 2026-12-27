@@ -1428,6 +1428,19 @@ export default function ReportsClient() {
                             {runStatusText(selectedRun.status)}
                           </Badge>
                         ) : null}
+                        <Badge
+                          tone={selectedRun && ['completed', 'stopped', 'failed'].includes(selectedRun.status) ? 'success' : 'warning'}
+                          data-testid="report-status-badge"
+                          title={
+                            selectedRun && ['completed', 'stopped', 'failed'].includes(selectedRun.status)
+                              ? t('reportFinalHint')
+                              : t('reportInterimHint')
+                          }
+                        >
+                          {selectedRun && ['completed', 'stopped', 'failed'].includes(selectedRun.status)
+                            ? t('reportFinalBadge')
+                            : t('reportInterimBadge')}
+                        </Badge>
                         <Badge tone="neutral">
                           {t('reportLanguage')}:{' '}
                           {reportLang === 'vi' ? t('langVi') : t('langEn')}

@@ -26,6 +26,8 @@ export type ApprovalListProps = {
   selectable?: boolean;
   selectedId?: string | null;
   onSelect?: (approval: Approval) => void;
+  /** Read-only summary (no decision inputs/buttons); decisions live on /approvals. */
+  readOnly?: boolean;
 };
 
 const RISK_KEYS: Record<string, string> = {
@@ -316,6 +318,7 @@ export default function ApprovalList({
   selectable,
   selectedId = null,
   onSelect,
+  readOnly = false,
 }: ApprovalListProps) {
   const t = useTranslations('Approvals');
   const locale = useLocale();
@@ -561,7 +564,9 @@ export default function ApprovalList({
                 ) : null}
               </div>
 
-              {isPending ? (
+              {isPending && readOnly ? (
+                <p className="text-xs text-muted">{t('readOnlyDecisionHint')}</p>
+              ) : isPending ? (
                 <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
                   <Input
                     value={reasons[approval.id] ?? ''}

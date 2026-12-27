@@ -151,6 +151,7 @@ export default function RunView({runId}: RunViewProps) {
   const [liveError, setLiveError] = useState('');
   const [liveState, setLiveState] = useState<LiveState>('connecting');
   const [controlAction, setControlAction] = useState<'pause' | 'resume' | 'stop' | null>(null);
+  const [runTab, setRunTab] = useState('overview');
   const [confirmStopOpen, setConfirmStopOpen] = useState(false);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [eventKindFilter, setEventKindFilter] = useState('all');
@@ -570,7 +571,45 @@ export default function RunView({runId}: RunViewProps) {
         />
       ) : null}
 
-      <Card>
+      <div role="tablist" aria-label={t('runTabsLabel')} data-testid="run-tabs" className="flex flex-wrap gap-1 border-b border-border">
+        {[
+          ['overview', t('tabOverview')],
+          ['graph', t('tabGraph')],
+          ['activity', t('tabActivity')],
+          ['findings', t('tabFindings')],
+          ['approvals', t('tabApprovals')],
+          ['report', t('tabReport')],
+        ].map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            id={`run-tab-button-${key}`}
+            aria-selected={runTab === key}
+            aria-controls={`run-tab-${key}`}
+            data-testid={`run-tab-${key}`}
+            onClick={() => {
+              setRunTab(key);
+              window.setTimeout(() => {
+                const panel = document.getElementById(`run-tab-${key}`);
+                if (panel) {
+                  panel.scrollIntoView?.({block: 'start'});
+                  panel.focus?.();
+                }
+              }, 0);
+            }}
+            className={
+              runTab === key
+                ? 'border-b-2 border-primary px-3 py-2 text-sm font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+                : 'border-b-2 border-transparent px-3 py-2 text-sm font-medium text-muted hover:text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+            }
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <Card id="run-tab-overview" tabIndex={-1} data-run-panel="overview">
         <CardHeader>
           <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
             <div className="min-w-0 space-y-2">
@@ -604,6 +643,7 @@ export default function RunView({runId}: RunViewProps) {
                 size="sm"
                 loading={controlAction === 'pause'}
                 disabled={!canPause || controlsBusy}
+                title={!canPause ? t('pauseUnavailable') : undefined}
                 onClick={() => {
                   void controlRun('pause');
                 }}
@@ -615,6 +655,7 @@ export default function RunView({runId}: RunViewProps) {
                 size="sm"
                 loading={controlAction === 'resume'}
                 disabled={!canResume || controlsBusy}
+                title={!canResume ? t('resumeUnavailable') : undefined}
                 onClick={() => {
                   void controlRun('resume');
                 }}
@@ -626,6 +667,7 @@ export default function RunView({runId}: RunViewProps) {
                 size="sm"
                 loading={controlAction === 'stop'}
                 disabled={!canStop || controlsBusy}
+                title={!canStop ? t('stopUnavailable') : undefined}
                 onClick={() => setConfirmStopOpen(true)}
               >
                 {t('stop')}
@@ -667,7 +709,7 @@ export default function RunView({runId}: RunViewProps) {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card id="run-tab-graph" tabIndex={-1} data-run-panel="graph">
         <CardHeader>
           <CardTitle>{t('graphTitle')}</CardTitle>
         </CardHeader>
@@ -877,7 +919,7 @@ export default function RunView({runId}: RunViewProps) {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card id="run-tab-activity" tabIndex={-1} data-run-panel="activity">
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -963,7 +1005,7 @@ export default function RunView({runId}: RunViewProps) {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card id="run-tab-findings" tabIndex={-1} data-run-panel="findings">
         <CardHeader>
           <CardTitle>{t('caseTitle')}</CardTitle>
         </CardHeader>
@@ -1011,20 +1053,30 @@ export default function RunView({runId}: RunViewProps) {
         </CardContent>
       </Card>
 
-      <Card>
+      <Card id="run-tab-approvals" tabIndex={-1} data-run-panel="approvals">
         <CardHeader>
           <CardTitle>{t('approvalsTitle')}</CardTitle>
+          <p className="text-xs text-muted">{t('approvalsSummaryHint')}</p>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-3">
           <ApprovalList
             approvals={runApprovals}
+            readOnly
+            showRunLink
             onDecided={() => loadAll(false)}
             emptyLabel={t('approvalsEmpty')}
           />
+          <Link
+            href={{pathname: '/approvals', query: run.engagement_id ? {engagement_id: run.engagement_id} : undefined}}
+            data-testid="run-approvals-link"
+            className="inline-flex items-center rounded-card border border-border bg-surface-2 px-3 py-1.5 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t('openApprovals')}
+          </Link>
         </CardContent>
       </Card>
 
-      <Card>
+      <Card id="run-tab-report" tabIndex={-1} data-run-panel="report">
         <CardHeader>
           <CardTitle>{t('reportTitle')}</CardTitle>
         </CardHeader>
