@@ -1,7 +1,7 @@
 # Pwnix M12 — L4/L5 Autonomous APT Implementation Plan
 
 - Date: 2026-12-25
-- Status: **IN PROGRESS** — Tasks 1–3 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry); Tasks 4–15 remaining (started 2026-12-27)
+- Status: **IN PROGRESS** — Tasks 1–4 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal); Tasks 5–15 remaining (started 2026-12-27)
 - Spec: `docs/superpowers/specs/2026-12-25-pwnix-l4-l5-autonomous-apt-addendum.md`
 - Direction report: `docs/superpowers/reports/2026-12-25-pwnix-l4-l5-autonomous-apt-operator-directive.md`
 - Prerequisite: **M11 Tor-only egress completed** (or at minimum M11 fail-closed Tor-only egress guard + U6 re-certification) and current baseline tasks reconciled on `main`. Re-verify post-M11 HEAD contracts at Task 1; do not assume symbols from this planning snapshot.
@@ -96,6 +96,8 @@
 **Verify:** `go test ./internal/persistence ./internal/implant ./internal/attack -count=1`.
 
 **Commit:** `feat(m12): add cross-platform persistent backdoor modules with self-heal`
+
+**Task 4 result (2026-12-27):** DONE — `internal/persistence/{persistence,registry,linux,windows,darwin,selfheal}.go` + tests: fixed-allowlist plans for 12 methods (systemd user/system, cron user/system, init script, Windows scheduled task/service/WMI/registry Run/service, launchd agent/daemon), sealed config path only, strict spec decode/no secret fields, fake Target Executor with no host exec/source scan, durable `apt_persistence_records` + metadata-only events, idempotent install/verify/remove, attack `RecordM12Persistence` cleanup-action integration, self-heal reinstall after reboot/tamper and TTL cleanup; `internal/store/m12.go` persistence record CRUD; IAP context refreshed.
 
 ---
 

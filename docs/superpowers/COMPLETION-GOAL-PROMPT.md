@@ -8,6 +8,9 @@ Keep the deferred items deferred unless told otherwise. Never fake pass counts.
 
 ## CURRENT STATUS (M12 update 2026-12-27 UTC)
 
+- **M12 Task 4 DONE:** cross-platform persistence modules/self-heal (`internal/persistence`) + attack cleanup adapter (`internal/attack/m12_persistence.go`) + durable store persistence records; focused `go test ./internal/persistence ./internal/implant ./internal/attack -count=1` RC=0. Tasks 5–15 remain.
+
+
 - **M12 Task 3 DONE:** Tor-only C2 relay/listener/session registry/dispatcher/fallback (`internal/c2relay`); focused `go test ./internal/implant ./internal/c2relay -count=1` and `go vet` RC=0. Tasks 4–15 remain.
 
 

@@ -514,3 +514,76 @@ func (s *Store) CreateAPTTelemetrySource(ctx context.Context, in domain.APTTelem
 		m12Text(s, in.ConfigJSON), formatTime(in.CreatedAt), formatTime(in.UpdatedAt))
 	return mapConstraintErr(err)
 }
+
+func scanAPTPersistenceRecord(sc interface{ Scan(...any) error }) (domain.APTPersistenceRecord, error) {
+	var r domain.APTPersistenceRecord
+	var installedAt, removedAt, createdAt, updatedAt string
+	err := sc.Scan(&r.ID, &r.EngagementID, &r.ImplantID, &r.TargetID, &r.Technique,
+		&r.ArtifactID, &r.Status, &installedAt, &removedAt, &createdAt, &updatedAt)
+	if err != nil {
+		return r, err
+	}
+	r.InstalledAt = parseTime(installedAt)
+	r.RemovedAt = parseTime(removedAt)
+	r.CreatedAt = parseTime(createdAt)
+	r.UpdatedAt = parseTime(updatedAt)
+	return r, nil
+}
+
+func (s *Store) GetAPTPersistenceRecord(ctx context.Context, id string) (*domain.APTPersistenceRecord, error) {
+	r, err := scanAPTPersistenceRecord(s.db.QueryRowContext(ctx, `SELECT id, engagement_id, implant_id, target_id,
+		technique, artifact_id, status, installed_at, removed_at, created_at, updated_at
+		FROM apt_persistence_records WHERE id=?`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &r, nil
+}
+
+func (s *Store) ListAPTPersistenceRecordsByEngagement(ctx context.Context, engagementID string) ([]domain.APTPersistenceRecord, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, engagement_id, implant_id, target_id, technique, artifact_id,
+		status, installed_at, removed_at, created_at, updated_at FROM apt_persistence_records
+		WHERE engagement_id=? ORDER BY created_at ASC, id ASC`, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.APTPersistenceRecord{}
+	for rows.Next() {
+		r, err := scanAPTPersistenceRecord(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateAPTPersistenceStatus(ctx context.Context, id, status string, installedAt, removedAt time.Time) error {
+	if err := m12ValidateStatus("apt persistence", status, "installed", "verified", "removed", "failed"); err != nil {
+		return err
+	}
+	now := s.nowUTC()
+	var installed, removed any
+	if !installedAt.IsZero() {
+		installed = formatTime(installedAt)
+	}
+	if !removedAt.IsZero() {
+		removed = formatTime(removedAt)
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE apt_persistence_records SET status=?,
+		installed_at=CASE WHEN ? IS NOT NULL THEN ? ELSE installed_at END,
+		removed_at=CASE WHEN ? IS NOT NULL THEN ? ELSE removed_at END,
+		updated_at=? WHERE id=?`,
+		status, installed, installed, removed, removed, formatTime(now), id)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
