@@ -44,11 +44,16 @@ M12 is an explicit, operator-confirmed autonomous APT mode that extends the exis
 - Task 9 at `3978b40`: same gate → RC=0 (`/tmp/m12_t9_clean_gate.log`).
 - Task 10 at `e1d0193`: same gate → RC=0 (`/tmp/m12_t10_clean_gate.log`).
 - Task 12 at `060ac7a`: same gate → RC=0 (`/tmp/m12_t12_clean_gate.log`).
-- Final main gate at final docs/acceptance HEAD: recorded in the final gate log (`/tmp/m12_final_clean_gate.log`) and summarized below once executed.
+- Final main gate at `e3af596` (`git worktree add --detach <tmp> HEAD`; `docker compose run --rm gotool sh -c 'go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)" && go build ./...'`) → **RC=0** (`/tmp/m12_final_clean_gate.log`; tail: `ok pwnix/internal/v4contract ... ok pwnix/internal/vault ... ok pwnix/internal/verify ... ok pwnix/internal/vulnresearch ... ok pwnix/internal/winrm`).
 
 ### Final CI/race/web gate evidence
-- `scripts/ci-docker.sh all` on clean worktree: see `/tmp/m12_ci_all.log` / `/tmp/m12_ci_all.rc` (recorded here after completion; includes `go build`, `gofmt -l`, `go vet`, `go test ./... -timeout 25m`, security inventory, race default suite, web `npm ci`/`npm test`/`npm run build`, `rtw`/`rtd` image builds). If any environmental step fails/skips, the exact result is noted truthfully below.
-- `scripts/race-tests.sh` (focused default set with M12 packages added): result recorded from `/tmp/m12_ci_all.log` / dedicated run.
+- `scripts/ci-docker.sh all` on clean detach worktree at `5761710` (`/tmp/m12_ci_all.log`, `/tmp/m12_ci_all.rc`):
+  - images: `gotool`, `gotool-race`, `rtw`, `rtd` built OK.
+  - `go` gate: `go build ./...`, `gofmt -l`, `go vet ./...`, `go test ./... -count=1 -timeout 25m` completed with all package results `ok` / `[no test files]` (no FAIL); security inventory PASS (`inventory_failed=false`; optional `vuln_scan` skipped: not_requested).
+  - race gate: `scripts/race-tests.sh` default focused set including M12 packages (`./internal/autocampaign ./internal/stealth ./internal/payload ./internal/vulnresearch ./internal/exploitgen ./internal/telemetrybridge ./internal/implant ./internal/persistence ./internal/c2relay`) → `[race] RESULT: PASS (packages=54, tests=1649, exit=0)`; only truthful SKIPs recorded (M10/M8/lab/dind/cryptolab live flags unset, `PWNIX_M12_LIVE` unset).
+  - web gate: `npm test` 405 tests / 402 pass / 3 skip / 0 fail; `npm run build` RC=0 (87 static pages).
+  - **Truthful nuance:** the script itself exited `128` only at the final post-web `git -c safe.directory=/src checkout -- web/tsconfig.json web/next-env.d.ts` tree-restore step because this run used a detach worktree whose `.git` is a gitfile pointing outside the Docker bind mount. All substantive gates above passed; `CI_NO_TREE_RESTORE=1` is the script's supported flag for ephemeral runners. In the main repo the Next.js-rewritten config files were restored/clean and `git status` confirms no generated config drift.
+- `scripts/m12-live-smoke.sh`: syntax OK and explicit `SKIP: PWNIX_M12_LIVE is not 1...` (exit 0) because no operator-provisioned live assigned target/session/profile/Tor relay exists in this environment.
 
 ## Truthful skips and limitations
 - Live assigned-target M12 smoke (`PWNIX_M12_LIVE=1`) is not executed because no operator-provisioned assigned target/session/confirmed profile artifact/Tor relay is present in this environment; env-gated Go hooks and `scripts/m12-live-smoke.sh` print explicit SKIP. No live target install, real Tor C2 relay, real network exfil, or real dind payload-builder live smoke is claimed.
