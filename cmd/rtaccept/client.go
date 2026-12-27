@@ -91,6 +91,13 @@ func (c *Client) sanitizeError(raw string) string {
 // Do performs one bounded JSON request. Errors never include the bearer token
 // or raw secret-bearing request bodies.
 func (c *Client) Do(ctx context.Context, method, path string, body any, out any) error {
+	return c.DoHeaders(ctx, method, path, body, out, nil)
+}
+
+// DoHeaders is Do with additional request headers (for example approval
+// headers on report exports). Authorization is always set from the client
+// token and cannot be overridden by callers.
+func (c *Client) DoHeaders(ctx context.Context, method, path string, body any, out any, headers map[string]string) error {
 	if c == nil || c.HTTP == nil {
 		return errors.New("rtaccept: client is not configured")
 	}
@@ -121,6 +128,12 @@ func (c *Client) Do(ctx context.Context, method, path string, body any, out any)
 	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
+	for k, v := range headers {
+		if k == "" || strings.EqualFold(k, "Authorization") {
+			continue
+		}
+		req.Header.Set(k, v)
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

@@ -57,6 +57,8 @@ type Runner struct {
 	ScreenshotDir         string
 	Now                   func() time.Time
 	Timeout               time.Duration
+	engagementID          string
+	runID                 string
 }
 
 func (r *Runner) now() time.Time {
@@ -138,6 +140,10 @@ func (r *Runner) Run(ctx context.Context, phase string) (Summary, error) {
 			checks = append(checks, Check{Name: "engagement", Status: CheckPass, Detail: "lab engagement/scope/policy/run created"})
 			checks = append(checks, r.CheckNegatives(cctx, ev)...)
 		}
+	case "report":
+		checks = []Check{r.CheckReport(cctx, EngagementEvidence{EngagementID: r.outEngagementID(), RunID: r.outRunID()})}
+	case "poc":
+		checks = []Check{r.CheckPoC(cctx, EngagementEvidence{EngagementID: r.outEngagementID(), RunID: r.outRunID()})}
 	case "all":
 		base := []Check{
 			r.CheckHealth(cctx), r.CheckToolCatalog(cctx, r.App), r.CheckHarness(cctx), r.CheckLabLifecycle(cctx),
@@ -148,6 +154,8 @@ func (r *Runner) Run(ctx context.Context, phase string) (Summary, error) {
 		} else {
 			base = append(base, Check{Name: "engagement", Status: CheckPass, Detail: "lab engagement/scope/policy/run created"})
 			base = append(base, r.CheckNegatives(cctx, ev)...)
+			base = append(base, r.CheckPoC(cctx, ev))
+			base = append(base, r.CheckReport(cctx, ev))
 		}
 		checks = base
 	default:
@@ -197,8 +205,22 @@ var expectedMatrix = owasplab.AcceptanceMatrixPlan()
 
 func validPhase(phase string) bool {
 	switch strings.TrimSpace(phase) {
-	case "health", "harness", "tools", "lab", "agent", "report", "runtime", "capture", "all":
+	case "health", "harness", "tools", "lab", "agent", "report", "poc", "runtime", "capture", "all":
 		return true
 	}
 	return false
+}
+
+func (r *Runner) outEngagementID() string {
+	if r == nil {
+		return ""
+	}
+	return r.engagementID
+}
+
+func (r *Runner) outRunID() string {
+	if r == nil {
+		return ""
+	}
+	return r.runID
 }

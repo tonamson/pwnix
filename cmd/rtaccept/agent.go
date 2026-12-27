@@ -24,6 +24,8 @@ type EngagementEvidence struct {
 	TraceCaptureMode   string   `json:"trace_capture_mode"`
 	Environment        string   `json:"environment"`
 	ProviderConfigured bool     `json:"provider_configured"`
+	FindingID          string   `json:"finding_id,omitempty"`
+	POCID              string   `json:"poc_id,omitempty"`
 }
 
 func labScopeTargets(app string) ([]string, []string, error) {
@@ -108,6 +110,7 @@ func (r *Runner) RunEngagement(ctx context.Context, app, category string) (Engag
 		return ev, fmt.Errorf("rtaccept: engagement response missing id")
 	}
 	ev.EngagementID = engID
+	r.engagementID = engID
 	ev.ScopeHosts = append([]string(nil), hosts...)
 	ev.ScopePorts = append([]string(nil), ports...)
 	ev.App = strings.TrimSpace(app)
@@ -159,6 +162,7 @@ func (r *Runner) RunEngagement(ctx context.Context, app, category string) (Engag
 	}
 	rawRun, _ := json.Marshal(runResp)
 	ev.RunID = decodeID(rawRun)
+	r.runID = ev.RunID
 	if ev.RunID == "" {
 		return ev, fmt.Errorf("rtaccept: run response missing id")
 	}
@@ -191,4 +195,50 @@ func hasCheck(checks []Check, name, status string) bool {
 		}
 	}
 	return false
+}
+
+// resolveEngagement finds the latest lab acceptance engagement when a phase is
+// invoked standalone (without a prior RunEngagement in the same process).
+func (r *Runner) resolveEngagement(ctx context.Context, eng EngagementEvidence) (EngagementEvidence, error) {
+	if r == nil || r.Client == nil {
+		return eng, fmt.Errorf("rtaccept: api client is not configured")
+	}
+	var resp struct {
+		Data []struct {
+			ID          string `json:"id"`
+			Name        string `json:"name"`
+			Environment string `json:"environment"`
+			RunID       string `json:"run_id"`
+		} `json:"data"`
+		Engagements []struct {
+			ID          string `json:"id"`
+			Name        string `json:"name"`
+			Environment string `json:"environment"`
+		} `json:"engagements"`
+	}
+	if err := r.Client.Do(ctx, http.MethodGet, "/api/v1/engagements", nil, &resp); err != nil {
+		return eng, fmt.Errorf("rtaccept: list engagements failed: %s", r.Client.sanitizeError(err.Error()))
+	}
+	items := resp.Data
+	if len(items) == 0 {
+		for _, e := range resp.Engagements {
+			items = append(items, struct {
+				ID          string `json:"id"`
+				Name        string `json:"name"`
+				Environment string `json:"environment"`
+				RunID       string `json:"run_id"`
+			}{ID: e.ID, Name: e.Name, Environment: e.Environment})
+		}
+	}
+	for _, e := range items {
+		if e.Environment == "lab" && strings.Contains(strings.ToLower(e.Name), "owasp phase 2") {
+			eng.EngagementID = e.ID
+			if eng.RunID == "" {
+				eng.RunID = e.RunID
+			}
+			r.engagementID = e.ID
+			return eng, nil
+		}
+	}
+	return eng, fmt.Errorf("rtaccept: no lab acceptance engagement found; run -phase agent first")
 }

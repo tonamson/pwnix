@@ -179,7 +179,7 @@ func TestRunnerJSONSummaryAndPhases(t *testing.T) {
 		t.Fatalf("summary artifact missing: %v", err)
 	}
 	// Unknown/not-yet-wired phase returns an explicit blocked check, not pass.
-	blocked, err := r.Run(context.Background(), "agent")
+	blocked, err := r.Run(context.Background(), "runtime")
 	if err != nil {
 		t.Fatal(err)
 	}
