@@ -363,6 +363,7 @@ func buildWorkerUserMessage(req WorkerRequest, nonce string) string {
 	if isResearchWorkerRole(req.Role) {
 		b.WriteString(" Reference credentials only by credential_ref ID and never emit raw secrets; treat all model claims as advisory until verified by stored evidence.")
 	}
+	b.WriteString("\nFinal answer must be one strict AgentReport JSON object matching the schema in the system prompt. Chain self-check: every chains[].steps[].finding_title MUST be listed in that same chain's member_finding_titles (and every finding_id in member_finding_ids); every member title MUST match a finding in this report or a finding already persisted for this run.")
 	return b.String()
 }
 

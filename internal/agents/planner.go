@@ -130,6 +130,7 @@ func buildPlannerUserMessage(req PlannerRequest, nonce string) string {
 		b.WriteString("\n")
 	}
 	b.WriteString("\nProduce the plan as a single JSON object matching the output schema in the system prompt.")
+	b.WriteString("\nFinal self-check before answering: every add_nodes[].tool_intent entry MUST be an exact tool name listed on the available-tools line for that node's agent_role (or [] if none is needed). If a tool is only listed for another role (for example httpx is listed only for recon/analyst), choose an allowed role for that node or omit the tool. Never emit placeholder or made-up tool names, and never put an \"edges\" key inside an add_nodes item.")
 	return b.String()
 }
 
