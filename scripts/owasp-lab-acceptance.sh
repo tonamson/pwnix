@@ -57,6 +57,9 @@ Environment:
                                     for the acceptance-created local lab run
                                     through the normal approval API (default 1;
                                     set 0 to leave approvals for manual review)
+  PWNIX_OWASP_LAB_WINE_IMAGE        Wine runner image ref for the acceptance
+                                    stack (default unregistered local ref so
+                                    startup does not attempt a Wine image build)
   PWNIX_OWASP_KEEP_LAB=1            keep lab containers (debug only; not acceptance)
 USAGE
 }

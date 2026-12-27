@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -160,4 +161,22 @@ func TestSessionEgressPolicyBeforeWorkload(t *testing.T) {
 	policy.Network = nil
 	_, err = policy.ApproveSessionEgress(env.ctx, egressReq(env.engID, false, false))
 	require.ErrorIs(t, err, ErrNetworkEnsurerRequired)
+}
+
+func TestLabInternalToolEgressAllowsLocalOnly(t *testing.T) {
+	env := newPartnerEnv(t)
+	labID := "eng-lab-local-tools"
+	require.NoError(t, env.st.CreateEngagement(env.ctx, domain.Engagement{
+		ID: labID, Name: "Lab local tools", Status: domain.EngagementActive,
+		ValidFrom: env.now.Add(-time.Hour), ValidTo: env.now.Add(time.Hour),
+		Profile: domain.EngagementProfileWeb, Environment: domain.EnvironmentLab,
+		CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	policy := &PartnerEgressPolicy{Store: env.st, Profiles: &tor.ProfileService{Store: env.st, Sealer: env.sealer}}
+	// Local control-plane internal tools in a lab engagement need no Tor profile.
+	require.NoError(t, policy.AllowInternalTool(env.ctx, labID, "labmap_query", "local"))
+	require.NoError(t, policy.AllowInternalTool(env.ctx, labID, "list_available_tools", "local"))
+	// Internet/research-mode internal tools still fail closed without a Tor profile.
+	err := policy.AllowInternalTool(env.ctx, labID, "cve_search", "research")
+	require.ErrorIs(t, err, tor.ErrTorProfileRequired)
 }

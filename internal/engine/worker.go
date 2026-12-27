@@ -611,7 +611,11 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		return outcome, fmt.Errorf("engine: unknown internal tool %q", call.Name)
 	}
 	if e.PartnerEgress != nil {
-		if perr := e.PartnerEgress.AllowInternalTool(ctx, run.EngagementID, call.Name, "local"); perr != nil {
+		networkMode := strings.TrimSpace(spec.NetworkMode)
+		if networkMode == "" {
+			networkMode = "local"
+		}
+		if perr := e.PartnerEgress.AllowInternalTool(ctx, run.EngagementID, call.Name, networkMode); perr != nil {
 			outcome.Status = agents.ToolStatusDenied
 			outcome.Error = redactOutcomeText(e.effectiveRedactor(), perr.Error())
 			outcome.ErrorCode = "egress_denied"

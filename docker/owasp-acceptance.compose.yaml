@@ -15,3 +15,7 @@ services:
       PWNIX_LAB_IP: "${PWNIX_LAB_IP:-172.31.240.10}"
       PWNIX_OWASP_WEBGOAT_IP: "${PWNIX_OWASP_WEBGOAT_IP:-172.31.240.11}"
       PWNIX_OWASP_WRONGSECRETS_IP: "${PWNIX_OWASP_WRONGSECRETS_IP:-172.31.240.12}"
+      # The OWASP acceptance lab does not use the Windows/Wine runner. Point
+      # its image at an unregistered local ref so startup records it as an
+      # honest unavailable capability instead of attempting an Internet build.
+      PWNIX_LAB_WINE_IMAGE: "${PWNIX_OWASP_LAB_WINE_IMAGE:-pwnix-lab-wine-acceptance-disabled:local}"

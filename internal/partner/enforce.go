@@ -98,11 +98,12 @@ func (p *PartnerEgressPolicy) AllowInternalTool(ctx context.Context, engagementI
 		return nil
 	}
 	// Explicit local/private lab sessions may bypass Tor only for non-gateway,
-	// explicitly local lab modes.
+	// explicitly local lab modes. Internal control-plane tools run with
+	// NetworkMode "local" and perform no Internet/target dialing.
 	if eng, gerr := st.GetEngagement(ctx, engagementID); gerr == nil && eng != nil &&
 		strings.EqualFold(string(eng.Environment), "lab") {
 		switch strings.ToLower(strings.TrimSpace(networkMode)) {
-		case "offline", "none", "lab_isolated":
+		case "local", "offline", "none", "lab_isolated":
 			return nil
 		}
 	}
