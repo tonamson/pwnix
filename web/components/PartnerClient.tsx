@@ -3,6 +3,8 @@
 import {useEffect, useState} from 'react';
 import {useTranslations} from 'next-intl';
 import {Badge, Card, CardContent, CardHeader, CardTitle, EmptyState, Input, Select} from '@/components/ui';
+import EvidencePanel from '@/components/EvidencePanel';
+import SecretField from '@/components/ui/SecretField';
 import {apiFetch} from '@/lib/api';
 import {
   addPartnerTarget,
@@ -38,6 +40,9 @@ export default function PartnerClient() {
   const [operations, setOperations] = useState<PartnerOperation[]>([]);
   const [proofs, setProofs] = useState<PartnerAnonymityProofSummary[]>([]);
   const [scorecard, setScorecard] = useState<PartnerOperationScorecard | null>(null);
+  const [collections, setCollections] = useState<Array<{id: string; run_id?: string; operation_id?: string; category?: string; artifact_id?: string; sha256?: string; size_bytes?: number; custody_status?: string; retention_until?: string; created_at?: string}>>([]);
+  const [reports, setReports] = useState<Array<{id: string; run_id?: string; size?: number; provenance?: string; created_at?: string}>>([]);
+  const [flags, setFlags] = useState<Array<{id: string; label?: string; path?: string; filename?: string; format?: string; sha256?: string; chain?: string; key_type?: string; fingerprint?: string; raw_value?: string; captured?: boolean}>>([]);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -88,6 +93,12 @@ export default function PartnerClient() {
         setTelemetry(res.partner.blue_team_telemetry);
       })
       .catch(() => setBundle(null));
+    apiFetch<{collections?: typeof collections}>(apiPaths.partnerCollections(engagementId.trim()))
+      .then((res) => setCollections(Array.isArray(res.collections) ? res.collections : []))
+      .catch(() => setCollections([]));
+    apiFetch<{reports?: typeof reports}>(apiPaths.partnerReports(engagementId.trim()))
+      .then((res) => setReports(Array.isArray(res.reports) ? res.reports : []))
+      .catch(() => setReports([]));
     listPartnerOperations(engagementId.trim())
       .then((res) => {
         const ops = res.operations ?? [];
@@ -99,12 +110,21 @@ export default function PartnerClient() {
           getPartnerOperationScorecard(ops[0].id)
             .then((sc) => setScorecard(sc))
             .catch(() => setScorecard(null));
+          apiFetch<{flags?: typeof flags}>(apiPaths.partnerOperationFlags(ops[0].id))
+            .then((res) => setFlags(Array.isArray(res.flags) ? res.flags : []))
+            .catch(() => setFlags([]));
         } else {
           setProofs([]);
           setScorecard(null);
+          setFlags([]);
         }
       })
-      .catch(() => setOperations([]));
+      .catch(() => {
+        setOperations([]);
+        setProofs([]);
+        setScorecard(null);
+        setFlags([]);
+      });
   }, [engagementId]);
 
   const savePartner = async () => {
@@ -368,16 +388,144 @@ export default function PartnerClient() {
         </CardContent>
       </Card>
 
+      <Card data-testid="partner-evidence">
+        <CardHeader>
+          <CardTitle>{t('evidenceTitle')}</CardTitle>
+          <p className="text-xs opacity-80">{t('evidenceNote')}</p>
+        </CardHeader>
+        <CardContent>
+          {engagementId.trim() ? (
+            <EvidencePanel engagementId={engagementId.trim()} />
+          ) : (
+            <p className="text-sm opacity-80">{t('selectEngagement')}</p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card data-testid="partner-collections">
+        <CardHeader>
+          <CardTitle>{t('collectionsTitle')}</CardTitle>
+          <p className="text-xs opacity-80">{t('collectionsHint')}</p>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {collections.length === 0 ? (
+            <p className="text-sm opacity-80">{t('noCollections')}</p>
+          ) : (
+            <table className="w-full text-sm">
+              <thead>
+                <tr>
+                  <th align="left">{t('label')}</th>
+                  <th align="left">{t('kind')}</th>
+                  <th align="left">{t('artifact')}</th>
+                  <th align="left">{t('custody')}</th>
+                  <th align="left">{t('retention')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {collections.map((row) => (
+                  <tr key={row.id}>
+                    <td className="break-all font-mono text-xs">{row.id}</td>
+                    <td>{row.category || '-'}</td>
+                    <td className="break-all font-mono text-xs">{row.artifact_id || '-'}</td>
+                    <td>{row.custody_status || t('custodyNotReturned')}</td>
+                    <td>{row.retention_until || '-'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card data-testid="partner-flags">
+        <CardHeader>
+          <CardTitle>{t('flagsTitle')}</CardTitle>
+          <p className="text-xs opacity-80">{t('flagsHint')}</p>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {flags.length === 0 ? (
+            <p className="text-sm opacity-80">{t('noFlags')}</p>
+          ) : (
+            <ul className="space-y-2 text-sm">
+              {flags.map((flag) => (
+                <li key={flag.id} className="space-y-1 rounded-card border border-border bg-surface-2/40 p-3">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-medium">{flag.label || flag.id}</span>
+                    {flag.chain ? <Badge tone="info">{flag.chain}</Badge> : null}
+                    {flag.key_type ? <Badge tone="neutral">{flag.key_type}</Badge> : null}
+                    {flag.captured ? <Badge tone="success">{t('captured')}</Badge> : null}
+                  </div>
+                  {flag.fingerprint ? <p className="break-all font-mono text-xs opacity-80">{flag.fingerprint}</p> : null}
+                  {flag.raw_value ? (
+                    <div className="space-y-1">
+                      <div className="text-xs opacity-80">{t('targetFlagRaw')}</div>
+                      <code data-testid={`partner-flag-raw-${flag.id}`} className="block break-all rounded-card border border-border bg-surface p-2 font-mono text-xs">
+                        {flag.raw_value}
+                      </code>
+                    </div>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card data-testid="partner-reports">
+        <CardHeader><CardTitle>{t('reportsTitle')}</CardTitle></CardHeader>
+        <CardContent className="space-y-3">
+          {reports.length === 0 ? (
+            <p className="text-sm opacity-80">{t('noReports')}</p>
+          ) : (
+            <table className="w-full text-sm">
+              <thead>
+                <tr>
+                  <th align="left">{t('report')}</th>
+                  <th align="left">{t('runId')}</th>
+                  <th align="left">{t('size')}</th>
+                  <th align="left">{t('createdAt')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {reports.map((report) => (
+                  <tr key={report.id}>
+                    <td className="break-all font-mono text-xs">{report.id}</td>
+                    <td className="break-all font-mono text-xs">{report.run_id || '-'}</td>
+                    <td>{report.size ?? '-'}</td>
+                    <td>{report.created_at || '-'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </CardContent>
+      </Card>
+
       <Card>
         <CardHeader><CardTitle>{t('settingsTitle')}</CardTitle></CardHeader>
         <CardContent className="space-y-3">
           {settings ? (
             <>
+              <p className="rounded-card border border-border bg-surface-2/40 p-2 text-xs opacity-80" data-testid="partner-anonymity-limits">
+                {t('anonymityLimits')}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <SecretField
+                  state={settings.has_control_password ? 'set' : 'unset'}
+                  masked={settings.has_control_password ? '****' : '-'}
+                  testId="partner-control-secret"
+                />
+                <SecretField
+                  state={settings.has_bridges ? 'set' : 'unset'}
+                  masked={settings.has_bridges ? '****' : '-'}
+                  testId="partner-bridges-secret"
+                />
+              </div>
               <label className="flex items-center gap-2 text-sm">
                 <input type="checkbox" checked={controlEnabled} onChange={(e) => setControlEnabled(e.target.checked)} />
                 {t('controlEnabled')}
               </label>
-              <Input aria-label={t('bridgesPlaceholder')} placeholder={t('bridgesPlaceholder')} value={bridges} onChange={(e) => setBridges(e.target.value)} />
+              <Input type="password" autoComplete="off" aria-label={t('bridgesPlaceholder')} placeholder={t('bridgesPlaceholder')} value={bridges} onChange={(e) => setBridges(e.target.value)} />
               <button type="button" className="rounded border px-3 py-1 text-sm" onClick={saveSettings}>
                 {t('saveSettings')}
               </button>

@@ -3261,6 +3261,34 @@ export function runRetention(input: {dry_run: boolean}): Promise<RetentionRunRes
   );
 }
 
+export async function downloadAttackCoveragePlatformNavigator(
+  matrix: string,
+  options: ApiRequestOptions = {},
+): Promise<DownloadFile> {
+  const {blob, headers} = await fetchDownload(
+    apiPaths.attackCoveragePlatformNavigator({matrix}),
+    options,
+  );
+  return {
+    blob,
+    filename: downloadFilenameFromHeaders(headers, 'attack-navigator-layer.json'),
+  };
+}
+
+export async function downloadAttackCoverageReportNavigator(
+  reportId: string,
+  options: ApiRequestOptions = {},
+): Promise<DownloadFile> {
+  const {blob, headers} = await fetchDownload(
+    apiPaths.attackCoverageNavigator(reportId),
+    options,
+  );
+  return {
+    blob,
+    filename: downloadFilenameFromHeaders(headers, 'attack-navigator-layer.json'),
+  };
+}
+
 export function listAttackCoverageTechniques(options: ApiRequestOptions = {}): Promise<{data?: unknown[]}> {
   return apiFetch<{data?: unknown[]}>(apiPaths.attackCoverageTechniques(), {signal: options.signal});
 }

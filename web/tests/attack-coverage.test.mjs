@@ -22,7 +22,10 @@ test('attack coverage api paths and page contract', () => {
   const client = read('../components/AttackCoverageClient.tsx');
   assert.ok(client.includes('<h1'));
   assert.ok(client.includes('attackCoverageTechniques') && client.includes('attackCoverageReports'));
-  assert.ok(client.includes('attackCoverageNavigator'));
+  assert.ok(client.includes('downloadAttackCoverageReportNavigator'));
+  assert.ok(client.includes('data-testid="coverage-status-legend"'));
+  assert.ok(client.includes('data-testid="coverage-skip-reasons"'));
+  assert.ok(client.includes('legendMappedNote'));
   assert.ok(!client.includes('dangerouslySetInnerHTML'));
   assert.ok(!/<h4[\s>]/.test(client));
 });

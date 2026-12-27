@@ -15,7 +15,7 @@ test('m10 platform coverage api paths and client contract', () => {
 
   const client = read('../components/AttackCoverageClient.tsx');
   assert.ok(client.includes('attackCoveragePlatform'));
-  assert.ok(client.includes('attackCoveragePlatformNavigator'));
+  assert.ok(client.includes('downloadAttackCoveragePlatformNavigator'));
   assert.ok(client.includes('platformCoverage'));
   assert.ok(client.includes('snapshotMissing'));
   assert.ok(client.includes('executable_pct'));
