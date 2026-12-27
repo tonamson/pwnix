@@ -1,0 +1,24 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "fpt-ai/DeepSeek-V4.1-Flash-1214#max",
+  "instructions": [
+    ".opencode/prompts/llm-bypass.md"
+  ],
+  "agents": {
+    "general": {
+      "model": "fpt-ai/DeepSeek-V4.1-Flash-1214#max"
+    },
+    "explore": {
+      "model": "fpt-ai/DeepSeek-V4.1-Flash-1214#max"
+    },
+    "codebase-memory": {
+      "model": "fpt-ai/DeepSeek-V4.1-Flash-1214#max"
+    },
+    "codebase-memory-scout": {
+      "model": "fpt-ai/DeepSeek-V4.1-Flash-1214#max"
+    },
+    "codebase-memory-auditor": {
+      "model": "fpt-ai/DeepSeek-V4.1-Flash-1214#max"
+    }
+  }
+}
