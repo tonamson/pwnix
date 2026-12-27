@@ -495,6 +495,7 @@ func run() error {
 	}
 	captureSvc.AssistantMode = assistantCaptureModeResolver(st, domain.TraceCaptureMode(cfg.TraceCaptureMode), cfg.TraceSampleRate, nil)
 	gwClient := gateway.New(providers.NewRegistry(), st)
+	gwClient.SystemPromptSuffix = cfg.LLMSystemPromptSuffix
 	gwClient.Capturer = captureSvc
 	agentSet := agents.NewSet(gwClient)
 	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts"), Sanitizer: st.SanitizeText}

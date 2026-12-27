@@ -121,6 +121,28 @@ Named volumes: `dind-data` (dind Docker state), `go-mod` (Go module cache),
 `web-node-modules`, `npm-cache`, `pwnix-lab-vm-images` (host-side QEMU helper
 volume). The host bind data directory is separate from these volumes.
 
+### Global LLM system-prompt suffix
+
+`rtw` appends an optional global system-prompt suffix to every LLM provider
+call made through the gateway (all agents, all provider profiles, and all three
+protocols: `openai_chat`, `anthropic_messages`, `openai_responses`). It is a
+repo/provider-layer setting, independent of any IDE or agent client config.
+Configuration comes from:
+
+- `PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE` — path inside `rtw` to a UTF-8 text
+  file. Compose mounts `./config/llm-system-prompt-suffix.md` read-only at
+  `/etc/pwnix/llm-system-prompt-suffix.md` by default (override the host file
+  with `PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_HOST_FILE`). Set this variable to an
+  empty string to disable the file.
+- `PWNIX_LLM_SYSTEM_PROMPT_SUFFIX` — optional inline text appended after the
+  file content (separated by a blank line).
+
+The suffix is appended after the agent's own system prompt before dispatch,
+is bounded to 1 MiB, and fails config load closed on missing, unreadable,
+directory, oversized, or NUL-byte input. Redacted config dumps show only
+`[SET:<bytes> bytes]`. Provider capability probes (`rtd` `/api/v1/providers`
+probe) do not receive the suffix.
+
 ## 3. Deploy, lifecycle and status
 
 ```bash

@@ -88,7 +88,11 @@ const plannerOutputSchema = `Output schema:
   ],
   "cancel_node_ids": ["existing-node-id"],
   "edges": [{"from": "title-or-node-id", "to": "title-or-node-id", "kind": "depends_on|handoff|evidence"}]
-}`
+}
+Strict JSON rules:
+- The top-level object may contain only: rationale, add_nodes, cancel_node_ids, edges.
+- Every add_nodes item may contain only: title, agent_role, instructions, tool_intent, expected_output, success_criteria, depends_on_node_ids. Never put an "edges" key inside an add_nodes item; edges belong only in the top-level "edges" array.
+- Do not use markdown fences, prose, comments, duplicate keys, unknown fields or trailing data.`
 
 func plannerSystemPrompt() string {
 	guidance := plannerChainGuidance + "\n\n" + StaticToolGuidance(RolePlanner)

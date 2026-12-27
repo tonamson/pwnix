@@ -209,6 +209,8 @@ func TestPlannerValidPlan(t *testing.T) {
 	for _, key := range []string{"rationale", "add_nodes", "tool_intent", "expected_output", "success_criteria", "depends_on_node_ids", "cancel_node_ids", "edges"} {
 		assert.Contains(t, system, key)
 	}
+	assert.Contains(t, system, `Never put an "edges" key inside an add_nodes item`)
+	assert.Contains(t, system, `edges belong only in the top-level "edges" array`)
 	assert.Contains(t, system, "httpx")
 	assert.Contains(t, system, "http_fetch")
 	assert.Contains(t, system, "chain-building")
