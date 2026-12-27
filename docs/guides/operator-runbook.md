@@ -143,6 +143,16 @@ directory, oversized, or NUL-byte input. Redacted config dumps show only
 `[SET:<bytes> bytes]`. Provider capability probes (`rtd` `/api/v1/providers`
 probe) do not receive the suffix.
 
+### Provider reasoning defaults
+
+Text calls default to thinking enabled at `high`: `openai_chat` sends
+`chat_template_kwargs: {"thinking": true}` with `reasoning_effort: "high"`, and
+`openai_responses` sends `reasoning: {"effort": "high"}`. Append a variant
+suffix to the provider profile `default_model` to override per model:
+`#off` disables thinking, `#high` selects high, `#max` selects max. The suffix
+is stripped before the model id is sent upstream. Anthropic/Claude adapter
+wiring should use the same `high` default.
+
 ## 3. Deploy, lifecycle and status
 
 ```bash
