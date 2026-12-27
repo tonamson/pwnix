@@ -111,6 +111,9 @@ func (r *Runner) RunEngagement(ctx context.Context, app, category string) (Engag
 	}
 	ev.EngagementID = engID
 	r.engagementID = engID
+	if err := r.Client.Do(ctx, http.MethodPost, "/api/v1/engagements/"+url.PathEscape(engID)+"/activate", nil, nil); err != nil {
+		return ev, fmt.Errorf("rtaccept: activate lab engagement failed: %s", r.Client.sanitizeError(err.Error()))
+	}
 	ev.ScopeHosts = append([]string(nil), hosts...)
 	ev.ScopePorts = append([]string(nil), ports...)
 	ev.App = strings.TrimSpace(app)

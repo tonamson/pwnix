@@ -39,6 +39,8 @@ func newFakeAcceptance(t *testing.T) (*Runner, *fakeAcceptance, *httptest.Server
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/engagements":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = w.Write([]byte(`{"id":"eng-1"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/engagements/eng-1/activate":
+			_, _ = w.Write([]byte(`{"id":"eng-1","status":"active"}`))
 		case r.Method == http.MethodPut && strings.HasSuffix(r.URL.Path, "/policy"):
 			_, _ = w.Write([]byte(`{"engagement_id":"eng-1"}`))
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/scope-rules"):
@@ -103,7 +105,7 @@ func TestRunEngagementCreatesLabScopeAndRun(t *testing.T) {
 	fa.mu.Lock()
 	defer fa.mu.Unlock()
 	joined := strings.Join(fa.requests, "\n")
-	for _, want := range []string{"POST /api/v1/engagements", "/scope-rules", "/policy", "/runs"} {
+	for _, want := range []string{"POST /api/v1/engagements", "/activate", "/scope-rules", "/policy", "/runs"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing request %q in %s", want, joined)
 		}
