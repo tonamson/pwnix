@@ -3,6 +3,7 @@ package owasplab
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -21,6 +22,17 @@ func TestLabmapToolRejectsUnknownCategory(t *testing.T) {
 	}
 	if _, err := QueryMap(Query{Mode: "chain", Value: "no-such-chain"}); err == nil {
 		t.Fatal("expected unknown chain error")
+	}
+	// Missing values must fail with an explicit non-empty-value error that
+	// lists the valid chains so agents can self-correct.
+	for _, mode := range []string{"category", "app", "chain"} {
+		_, err := QueryMap(Query{Mode: mode})
+		if err == nil || !strings.Contains(err.Error(), "requires a non-empty value") {
+			t.Fatalf("mode %s: expected non-empty value error, got %v", mode, err)
+		}
+		if mode == "chain" && !strings.Contains(err.Error(), "non-empty value (valid: ") {
+			t.Fatalf("chain error must list valid IDs: %v", err)
+		}
 	}
 }
 

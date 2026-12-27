@@ -68,18 +68,31 @@ func QueryMap(q Query) (any, error) {
 		}
 		return summary, nil
 	case "category":
+		if value == "" {
+			return nil, fmt.Errorf("owasplab: category requires a non-empty value (valid: A01..A10)")
+		}
 		c, ok := FindCategory(value)
 		if !ok {
 			return nil, fmt.Errorf("owasplab: unknown category %q (valid: A01..A10)", q.Value)
 		}
 		return c, nil
 	case "app":
+		if value == "" {
+			return nil, fmt.Errorf("owasplab: app requires a non-empty value (valid: juice-shop, webgoat, wrongsecrets or their lab-* service names)")
+		}
 		a, ok := FindApp(value)
 		if !ok {
 			return nil, fmt.Errorf("owasplab: unknown app %q (valid: juice-shop, webgoat, wrongsecrets or their lab-* service names)", q.Value)
 		}
 		return a, nil
 	case "chain":
+		if value == "" {
+			ids := make([]string, 0, len(Get().Chains))
+			for _, ch := range Get().Chains {
+				ids = append(ids, ch.ID)
+			}
+			return nil, fmt.Errorf("owasplab: chain requires a non-empty value (valid: %s)", strings.Join(ids, ", "))
+		}
 		ch, ok := FindChain(value)
 		if !ok {
 			return nil, fmt.Errorf("owasplab: unknown chain %q", q.Value)
