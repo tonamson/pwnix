@@ -914,9 +914,7 @@ export default function FindingsClient() {
                                   <TableHead>{t('evidenceTitle')}</TableHead>
                                   <TableHead>{t('evidenceKind')}</TableHead>
                                   <TableHead>{t('evidenceTrust')}</TableHead>
-                                  {mode === 'advanced' ? (
-                                    <TableHead>{t('evidenceArtifact')}</TableHead>
-                                  ) : null}
+                                  <TableHead>{t('evidenceArtifact')}</TableHead>
                                   <TableHead>{t('evidenceCitation')}</TableHead>
                                 </TableRow>
                               </TableHeader>
@@ -930,23 +928,20 @@ export default function FindingsClient() {
                                         {trustText(item.trust)}
                                       </Badge>
                                     </TableCell>
-                                    {mode === 'advanced' ? (
-                                      <TableCell className="break-all font-mono text-xs">
-                                        {item.artifact_id ? (
-                                          <EvidenceValue
-                                            artifactId={item.artifact_id}
-                                            secretClass="target_evidence"
-                                            provenance={item.citation || `finding:evidence:${item.kind || 'evidence'}`}
-                                            sha256={item.sha256}
-                                            capturedAt={item.created_at}
-                                            engagementId={item.engagement_id}
-                                            surface="detail"
-                                          />
-                                        ) : (
-                                          '—'
-                                        )}
-                                      </TableCell>
-                                    ) : null}
+                                    <TableCell className="break-all font-mono text-xs">
+                                      {item.artifact_id ? (
+                                        <EvidenceValue
+                                          artifactId={item.artifact_id}
+                                          provenance={item.citation || `finding:evidence:${item.kind || 'evidence'}`}
+                                          sha256={item.sha256}
+                                          capturedAt={item.created_at}
+                                          engagementId={item.engagement_id}
+                                          surface="detail"
+                                        />
+                                      ) : (
+                                        '—'
+                                      )}
+                                    </TableCell>
                                     <TableCell className="break-all text-xs">
                                       {item.citation ? (
                                         isSafeUrl(item.citation) ? (

@@ -99,10 +99,10 @@ test('TestV4I18nParity', () => {
   // Representative keys carry independent EN/VI translations.
   const independent = {
     Platforms: ['title', 'subtitle', 'reaTitle', 'capabilitiesTitle', 'toolProfilesTitle', 'statusAvailable', 'statusUnavailable', 'statusLicenseGated', 'statusUnverified', 'statusSkipped', 'statusUploaded', 'statusValidated', 'statusQuarantined', 'statusPlanned', 'statusBuilding', 'statusStarting', 'statusStopping', 'statusArchived', 'statusInvalid', 'uploadErrorTooLarge', 'uploadErrorUnsupported', 'artifactUpload', 'targetsTitle', 'devicesTitle', 'appAuthTitle', 'evidencePolicyTitle'],
-    PlatformLabs: ['title', 'hint', 'labsTitle', 'createLab', 'startLab', 'stopLab', 'replayLab', 'proofsTitle', 'mitmTitle', 'mitmStart', 'mitmStop'],
+    PlatformLabs: ['title', 'hint', 'labsTitle', 'createLab', 'startLab', 'stopLab', 'replayLab', 'proofsTitle', 'mitmTitle', 'mitmSessionsTitle', 'mitmUnavailable'],
     PlatformIAP: ['title', 'hint', 'fixturesTitle', 'ledgerTitle', 'resetTitle', 'resetButton'],
     PlatformEvidence: ['title', 'hint', 'columnPreview', 'maskedNotice', 'reveal', 'hide', 'copy', 'download', 'auditNotice', 'rawUnavailable', 'revealAnnouncement', 'hideAnnouncement'],
-    PlatformREA: ['title', 'hint', 'createTitle', 'artifactId', 'artifactIdRequired', 'targetKindDefault', 'commandHint', 'commandInvalid', 'advancedSummary', 'enqueue', 'listTitle', 'listEmpty', 'detailTitle', 'detailLoadError', 'noLimitations', 'noEvidence'],
+    PlatformREA: ['title', 'hint', 'listTitle', 'listEmpty', 'detailTitle', 'detailLoadError', 'noLimitations', 'noEvidence', 'enqueueUnavailable', 'viewDetail'],
   };
   for (const [namespace, keys] of Object.entries(independent)) {
     for (const key of keys) {

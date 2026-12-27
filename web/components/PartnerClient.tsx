@@ -1,7 +1,7 @@
 'use client';
 
 import {useEffect, useState} from 'react';
-import {useTranslations} from 'next-intl';
+import {useLocale, useTranslations} from 'next-intl';
 import {
   Badge,
   Card,
@@ -32,8 +32,10 @@ import {
   updateAnonymitySettings,
 } from '@/lib/api';
 import {apiPaths} from '@/lib/apiPaths.mjs';
+import {formatDateTimeLocal, formatNumber, humanizeEnum} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
+import {statusLabelKey} from '@/lib/v4Platform.mjs';
 import type {
   AnonymitySettings,
   Engagement,
@@ -43,8 +45,15 @@ import type {
   PartnerOperationScorecard,
 } from '@/lib/types';
 
+const PARTNER_TARGET_KINDS = ['honeypot', 'web', 'ad', 'saas', 'k8s'];
+const PARTNER_TARGET_ROW_KINDS = ['host', 'ip', 'cidr', 'url', 'k8s_cluster', 'saas_tenant'];
+const EGRESS_MODES = ['tor_only', 'tor_or_jump'];
+const TELEMETRY_MODES = ['not_available', 'available', 'on_request'];
+
 export default function PartnerClient() {
   const t = useTranslations('Partner');
+  const tPlatforms = useTranslations('Platforms');
+  const locale = useLocale();
   const {token, ready} = useToken();
   const [engagements, setEngagements] = useState<Engagement[]>([]);
   const [engagementsLoading, setEngagementsLoading] = useState(true);
@@ -80,6 +89,98 @@ export default function PartnerClient() {
   const [expectedFingerprint, setExpectedFingerprint] = useState('');
   const [bridges, setBridges] = useState('');
   const [controlEnabled, setControlEnabled] = useState(false);
+
+  function targetKindText(value: string): string {
+    switch (value) {
+      case 'honeypot':
+        return t('targetKindHoneypot');
+      case 'web':
+        return t('targetKindWeb');
+      case 'ad':
+        return t('targetKindAd');
+      case 'saas':
+        return t('targetKindSaas');
+      case 'k8s':
+        return t('targetKindK8s');
+      case 'host':
+        return t('targetKindHost');
+      case 'ip':
+        return t('targetKindIp');
+      case 'cidr':
+        return t('targetKindCidr');
+      case 'url':
+        return t('targetKindUrl');
+      case 'k8s_cluster':
+        return t('targetKindK8sCluster');
+      case 'saas_tenant':
+        return t('targetKindSaasTenant');
+      default:
+        return humanizeEnum(value);
+    }
+  }
+
+  function egressModeText(value: string): string {
+    if (value === 'tor_only') return t('egressTorOnly');
+    if (value === 'tor_or_jump') return t('egressTorOrJump');
+    return humanizeEnum(value);
+  }
+
+  function telemetryText(value: string): string {
+    if (value === 'not_available') return t('telemetryNotAvailable');
+    if (value === 'available') return t('telemetryAvailable');
+    if (value === 'on_request') return t('telemetryOnRequest');
+    return humanizeEnum(value);
+  }
+
+  function operationKindText(value: string): string {
+    switch (value) {
+      case 'recon':
+        return t('operationKindRecon');
+      case 'collection':
+        return t('operationKindCollection');
+      case 'source_capture':
+        return t('operationKindSourceCapture');
+      case 'impact':
+        return t('operationKindImpact');
+      case 'validation':
+        return t('operationKindValidation');
+      case 'dev_report':
+        return t('operationKindDevReport');
+      default:
+        return humanizeEnum(value);
+    }
+  }
+
+  function operationStatusText(value: string): string {
+    const key = statusLabelKey(value);
+    return key ? tPlatforms(key) : humanizeEnum(value);
+  }
+
+  function proofStatusText(value: string): string {
+    if (value === 'passed') return t('proofStatusPassed');
+    if (value === 'failed') return t('proofStatusFailed');
+    if (value === 'inconclusive') return t('proofStatusInconclusive');
+    return humanizeEnum(value);
+  }
+
+  function custodyText(value: string): string {
+    switch (value) {
+      case 'collected':
+        return t('custodyCollected');
+      case 'operator_custody':
+        return t('custodyOperator');
+      case 'transferred':
+        return t('custodyTransferred');
+      case 'returned':
+        return t('custodyReturned');
+      case 'destroyed':
+        return t('custodyDestroyed');
+      case 'retained':
+        return t('custodyRetained');
+      default:
+        return humanizeEnum(value);
+    }
+  }
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -373,7 +474,7 @@ export default function PartnerClient() {
               <Badge tone={bundle.tor.enabled ? 'success' : 'warning'}>
                 {bundle.tor.enabled ? t('torReady') : t('torUnavailable')}
               </Badge>
-              <span>{t('circuit')}: {bundle.tor.circuit_generation}</span>
+              <span>{t('circuit')}: {formatNumber(bundle.tor.circuit_generation, locale)}</span>
               <button type="button" className="rounded-none border px-3 py-1" onClick={rotateCircuit}>
                 {t('rotate')}
               </button>
@@ -389,15 +490,15 @@ export default function PartnerClient() {
         <CardContent className="grid gap-3 md:grid-cols-2">
           <Input aria-label={t('partnerName')} placeholder={t('partnerName')} value={partnerName} onChange={(e) => setPartnerName(e.target.value)} />
           <Select aria-label={t('targetKind')} value={targetKind} onChange={(e) => setTargetKind(e.target.value)}>
-            {['honeypot', 'web', 'ad', 'saas', 'k8s'].map((x) => <option key={x} value={x}>{x}</option>)}
+            {PARTNER_TARGET_KINDS.map((x) => <option key={x} value={x}>{targetKindText(x)}</option>)}
           </Select>
           <Input aria-label={t('authorizationArtifact')} placeholder={t('authorizationArtifact')} value={artifactID} onChange={(e) => setArtifactID(e.target.value)} />
           <Input aria-label={t('partnerContact')} placeholder={t('partnerContact')} value={contact} onChange={(e) => setContact(e.target.value)} />
           <Select aria-label={t('egressMode')} value={egressMode} onChange={(e) => setEgressMode(e.target.value)}>
-            {['tor_only', 'tor_or_jump'].map((x) => <option key={x} value={x}>{x}</option>)}
+            {EGRESS_MODES.map((x) => <option key={x} value={x}>{egressModeText(x)}</option>)}
           </Select>
           <Select aria-label={t('blueTeamTelemetry')} value={telemetry} onChange={(e) => setTelemetry(e.target.value)}>
-            {['not_available', 'available', 'on_request'].map((x) => <option key={x} value={x}>{x}</option>)}
+            {TELEMETRY_MODES.map((x) => <option key={x} value={x}>{telemetryText(x)}</option>)}
           </Select>
           <button type="button" className="rounded-none border px-3 py-1 text-sm md:col-span-2" onClick={savePartner} disabled={!engagementId.trim()}>
             {t('save')}
@@ -427,10 +528,10 @@ export default function PartnerClient() {
                 {bundle.targets.map((target) => (
                   <tr key={target.id}>
                     <td>{target.label}</td>
-                    <td>{target.kind}</td>
+                    <td>{targetKindText(target.kind)}</td>
                     <td>{target.endpoint}</td>
-                    <td>{target.port}</td>
-                    <td>{target.fingerprint_kind}</td>
+                    <td>{formatNumber(target.port, locale)}</td>
+                    <td>{target.fingerprint_kind ? humanizeEnum(target.fingerprint_kind) : '—'}</td>
                     <td className="break-all">{target.expected_fingerprint}</td>
                     <td>
                       <button type="button" className="rounded-none border px-2 py-1" onClick={() => removeTarget(target.id)}>
@@ -445,7 +546,7 @@ export default function PartnerClient() {
           <div className="grid gap-2 md:grid-cols-3">
             <Input aria-label={t('label')} placeholder={t('label')} value={label} onChange={(e) => setLabel(e.target.value)} />
             <Select aria-label={t('kind')} value={kind} onChange={(e) => setKind(e.target.value)}>
-              {['host', 'ip', 'cidr', 'url', 'k8s_cluster', 'saas_tenant'].map((x) => <option key={x} value={x}>{x}</option>)}
+              {PARTNER_TARGET_ROW_KINDS.map((x) => <option key={x} value={x}>{targetKindText(x)}</option>)}
             </Select>
             <Input aria-label={t('endpoint')} placeholder={t('endpoint')} value={endpoint} onChange={(e) => setEndpoint(e.target.value)} />
             <Input aria-label={t('port')} placeholder={t('port')} value={port} onChange={(e) => setPort(e.target.value)} />
@@ -476,8 +577,8 @@ export default function PartnerClient() {
                 {operations.map((op) => (
                   <tr key={op.id}>
                     <td>{op.id}</td>
-                    <td>{op.kind}</td>
-                    <td><Badge tone={op.status === 'running' ? 'success' : 'neutral'}>{op.status}</Badge></td>
+                    <td>{operationKindText(op.kind)}</td>
+                    <td><Badge tone={op.status === 'running' ? 'success' : 'neutral'}>{operationStatusText(op.status)}</Badge></td>
                   </tr>
                 ))}
               </tbody>
@@ -487,14 +588,20 @@ export default function PartnerClient() {
             <div className="flex flex-wrap gap-2 text-sm">
               {proofs.map((proof) => (
                 <Badge key={proof.id} tone={proof.status === 'passed' ? 'success' : 'warning'}>
-                  {t('anonymityProof')}: {proof.status}
+                  {t('anonymityProof')}: {proofStatusText(proof.status)}
                 </Badge>
               ))}
             </div>
           ) : null}
           {scorecard ? (
             <p className="text-sm">
-              {t('scorecard')}: {scorecard.status} — detected {scorecard.detected}, missed {scorecard.missed}, MTTD {scorecard.mttd_seconds}s
+              {t('scorecard')}:{' '}
+              {t('scorecardSummary', {
+                status: operationStatusText(scorecard.status),
+                detected: formatNumber(scorecard.detected, locale),
+                missed: formatNumber(scorecard.missed, locale),
+                mttd: formatNumber(scorecard.mttd_seconds, locale),
+              })}
             </p>
           ) : null}
         </CardContent>
@@ -539,8 +646,12 @@ export default function PartnerClient() {
                     <td className="break-all font-mono text-xs">{row.id}</td>
                     <td>{row.category || '-'}</td>
                     <td className="break-all font-mono text-xs">{row.artifact_id || '-'}</td>
-                    <td>{row.custody_status || t('custodyNotReturned')}</td>
-                    <td>{row.retention_until || '-'}</td>
+                    <td>{row.custody_status ? custodyText(row.custody_status) : t('custodyNotReturned')}</td>
+                    <td>
+                      {row.retention_until
+                        ? formatDateTimeLocal(row.retention_until, locale)
+                        : '-'}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -603,8 +714,16 @@ export default function PartnerClient() {
                   <tr key={report.id}>
                     <td className="break-all font-mono text-xs">{report.id}</td>
                     <td className="break-all font-mono text-xs">{report.run_id || '-'}</td>
-                    <td>{report.size ?? '-'}</td>
-                    <td>{report.created_at || '-'}</td>
+                    <td>
+                      {typeof report.size === 'number'
+                        ? formatNumber(report.size, locale)
+                        : '-'}
+                    </td>
+                    <td>
+                      {report.created_at
+                        ? formatDateTimeLocal(report.created_at, locale)
+                        : '-'}
+                    </td>
                   </tr>
                 ))}
               </tbody>

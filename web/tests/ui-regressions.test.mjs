@@ -127,6 +127,76 @@ test('regression: EN and VI message catalogs stay in key parity after dead-key c
   });
   assert.deepEqual(flatten(en).sort(), flatten(vi).sort());
   assert.ok(!('overviewTitle' in en.Stats) && !('roleBreakdownTitle' in en.Stats));
+  assert.ok(!('testTor' in en.Anonymity) && !('testTor' in vi.Anonymity));
+  assert.ok(!('checkTor' in en.Partner) && !('checkTor' in vi.Partner));
+  for (const key of [
+    'probeProvider', 'probingProvider', 'providerProbed', 'providerProbeError',
+    'probeCapability', 'probingCapability', 'capabilityProbed', 'capabilityProbeError',
+    'verifyToolProfile', 'verifyingToolProfile', 'toolProfileVerified', 'toolProfileVerifyError',
+  ]) {
+    assert.ok(!(key in en.Platforms) && !(key in vi.Platforms), `Platforms.${key} pruned`);
+  }
+  for (const key of ['createTitle', 'artifactId', 'enqueue', 'enqueueing', 'enqueued', 'enqueueError', 'queuedJob']) {
+    assert.ok(!(key in en.PlatformREA) && !(key in vi.PlatformREA), `PlatformREA.${key} pruned`);
+  }
+  for (const key of ['mitmStart', 'mitmStarting', 'mitmStarted', 'mitmStartError', 'mitmStop', 'mitmStopping', 'mitmStopped', 'mitmStopError']) {
+    assert.ok(!(key in en.PlatformLabs) && !(key in vi.PlatformLabs), `PlatformLabs.${key} pruned`);
+  }
+});
+
+test('regression: evidence class comes from artifact metadata and proof stays visible in Simple', () => {
+  const evidence = read('../components/EvidenceValue.tsx');
+  assert.ok(evidence.includes('getArtifact(artifactId)'));
+  assert.ok(evidence.includes('meta.secret_class'));
+  assert.ok(evidence.includes('metaResolved'), 'reveal and auto-reveal wait for class resolution');
+  assert.ok(evidence.includes('if (!metaResolved)'));
+  assert.ok(!evidence.includes('secretClass="target_evidence"'));
+  for (const file of ['VaultClient.tsx', 'FindingsClient.tsx', 'ReportsClient.tsx']) {
+    const src = read(`../components/${file}`);
+    assert.ok(!src.includes('secretClass="target_evidence"'), `${file} does not hardcode target_evidence`);
+  }
+  const findings = read('../components/FindingsClient.tsx');
+  const artifactHeader = findings.indexOf("{t('evidenceArtifact')}");
+  assert.ok(artifactHeader > 0);
+  assert.ok(!findings.slice(Math.max(0, artifactHeader - 240), artifactHeader).includes("mode === 'advanced'"), 'findings artifact evidence column is not advanced-gated');
+  assert.ok(findings.includes('<EvidenceValue'));
+  const reports = read('../components/ReportsClient.tsx');
+  const snapshotsTitle = reports.indexOf("{t('snapshotsTitle')}");
+  assert.ok(snapshotsTitle > 0);
+  assert.ok(!reports.slice(Math.max(0, snapshotsTitle - 400), snapshotsTitle).includes("mode === 'advanced'"), 'snapshot/proof card is not advanced-gated');
+  assert.ok(reports.includes('<EvidenceValue'));
+});
+
+test('regression: default views route enums, dates and numbers through shared helpers', () => {
+  const anonymity = read('../components/AnonymityClient.tsx');
+  assert.ok(anonymity.includes('oastModeText(settings.oast_mode)'));
+  assert.ok(!/[^=]\{settings\.oast_mode\}/.test(anonymity), 'raw oast_mode is never interpolated as text');
+  assert.ok(anonymity.includes('formatNumber('));
+
+  const partner = read('../components/PartnerClient.tsx');
+  for (const helper of [
+    'targetKindText(', 'egressModeText(', 'telemetryText(', 'operationKindText(',
+    'operationStatusText(', 'proofStatusText(', 'custodyText(', 'formatDateTimeLocal(',
+    'formatNumber(', 'humanizeEnum(', 'statusLabelKey(',
+  ]) {
+    assert.ok(partner.includes(helper), `PartnerClient uses ${helper}`);
+  }
+  for (const raw of [
+    '{target.kind}', '{target.fingerprint_kind}', '{op.kind}', '{op.status}',
+    '{proof.status}', '{scorecard.status}', '{row.custody_status}', '{row.retention_until}',
+    '{report.created_at}', '{report.size',
+  ]) {
+    assert.ok(!partner.includes(raw), `PartnerClient does not interpolate raw ${raw}`);
+  }
+  assert.ok(!/\{[a-zA-Z_$][\w$]*\.status\}/.test(partner), 'PartnerClient has no raw status interpolation');
+
+  const m10 = read('../components/M10AssignedTargetsPanel.tsx');
+  for (const raw of ['{row.status}', '{device.status}', '{app.status}']) {
+    assert.ok(!m10.includes(raw), `M10AssignedTargetsPanel does not interpolate raw ${raw}`);
+  }
+  for (const marker of ['statusText(row.status)', 'statusText(device.status)', 'statusText(app.status)', 'statusLabelKey(', 'statusTone(', 'humanizeEnum(']) {
+    assert.ok(m10.includes(marker), `M10AssignedTargetsPanel uses ${marker}`);
+  }
 });
 
 test('regression: phantom menu entries and unwired controls stay removed', () => {

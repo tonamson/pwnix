@@ -1,7 +1,7 @@
 'use client';
 
 import {useEffect, useState, type FormEvent} from 'react';
-import {useTranslations} from 'next-intl';
+import {useLocale, useTranslations} from 'next-intl';
 import {
   Badge,
   Button,
@@ -21,12 +21,15 @@ import {
   rotatePartnerAnonymity,
   updateAnonymitySettings,
 } from '@/lib/api';
+import {formatNumber} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import type {AnonymitySettings} from '@/lib/types';
 
 export default function AnonymityClient() {
   const t = useTranslations('Anonymity');
+  const tCommon = useTranslations('Common');
+  const locale = useLocale();
   const {token, ready} = useToken();
   const [settings, setSettings] = useState<AnonymitySettings | null>(null);
   const [loading, setLoading] = useState(true);
@@ -71,6 +74,12 @@ export default function AnonymityClient() {
 
   const update = <K extends keyof AnonymitySettings>(field: K, value: AnonymitySettings[K]) => {
     setSettings((current) => (current ? {...current, [field]: value} : current));
+  };
+
+  const oastModeText = (value: string): string => {
+    if (value === 'disabled') return t('oastModeDisabled');
+    if (value === 'onion_only') return t('oastModeOnionOnly');
+    return tCommon('status.unknown');
   };
 
   const save = async (event?: FormEvent<HTMLFormElement>) => {
@@ -118,7 +127,9 @@ export default function AnonymityClient() {
     setRotateNotice('');
     try {
       const result = await rotatePartnerAnonymity(engagementId);
-      setRotateNotice(t('rotateSuccess', {generation: String(result.circuit_generation)}));
+      setRotateNotice(
+        t('rotateSuccess', {generation: formatNumber(result.circuit_generation, locale)}),
+      );
     } catch {
       setRotateError(t('rotateError'));
     } finally {
@@ -185,7 +196,7 @@ export default function AnonymityClient() {
                   {settings.enabled ? t('enabled') : t('disabled')}
                 </Badge>
                 <span className="text-xs text-muted">
-                  {t('oastMode')}: {settings.oast_mode}
+                  {t('oastMode')}: {oastModeText(settings.oast_mode)}
                 </span>
                 <SecretField
                   state={settings.has_control_password ? 'set' : 'unset'}

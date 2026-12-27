@@ -205,7 +205,7 @@ test.describe('UI late milestone pages', () => {
     await page.goto(`${baseURL}/en/partner?engagement_id=eng-1`, {waitUntil: 'networkidle'});
     await expect(page.getByTestId('partner-anonymity-limits')).toContainText('does not make activity invisible');
     await expect(page.getByTestId('partner-control-secret')).toBeVisible();
-    await expect(page.getByTestId('partner-collections')).toContainText('operator_custody');
+    await expect(page.getByTestId('partner-collections')).toContainText(EN.Partner.custodyOperator);
     await expect(page.getByTestId('partner-collections')).toContainText(EN.Partner.custodyNotReturned);
     await expect(page.getByTestId('partner-reports')).toContainText('rep-1');
     await expect(page.getByTestId('partner-flag-raw-f-1')).toContainText(TARGET_FLAG);

@@ -1,14 +1,17 @@
 'use client';
 
 import {useCallback, useEffect, useRef, useState} from 'react';
-import {useTranslations} from 'next-intl';
-import {Badge, Button} from '@/components/ui';
+import {useLocale, useTranslations} from 'next-intl';
+import {Badge, Button, Skeleton} from '@/components/ui';
 import {getArtifact, getArtifactContent, postArtifactAccess} from '@/lib/api';
+import {formatDateTimeLocal, formatNumber} from '@/lib/format';
 import {
   accessEventPayload,
   accessSurfaceForEvidence,
   displayPolicy,
   hashPrefix,
+  isLabSeed,
+  isTargetEvidence,
   maskEvidence,
   type EvidenceSurface,
   type SecretClass,
@@ -17,7 +20,8 @@ import type {Artifact} from '@/lib/types';
 
 export type EvidenceValueProps = {
   artifactId: string;
-  secretClass: SecretClass | string;
+  /** Legacy hint kept for callers; the artifact API's secret_class is authoritative. */
+  secretClass?: SecretClass | string;
   value?: string;
   encoding?: string;
   provenance?: string;
@@ -39,7 +43,6 @@ const SURFACE_DATA_TESTID = {
 
 export default function EvidenceValue({
   artifactId,
-  secretClass,
   value,
   encoding,
   provenance,
@@ -53,42 +56,68 @@ export default function EvidenceValue({
   announce,
 }: EvidenceValueProps) {
   const t = useTranslations('Evidence');
-  const policy = displayPolicy(secretClass, surface);
+  const tCommon = useTranslations('Common');
+  const locale = useLocale();
   const [valueText, setValueText] = useState<string | null>(value ?? null);
-  const [concealed, setConcealed] = useState(policy.maskedByDefault);
+  const [concealed, setConcealed] = useState(true);
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
-  const [meta, setMeta] = useState<Partial<Artifact>>({});
+  const [meta, setMeta] = useState<Partial<Artifact> | null>(null);
+  const [metaResolved, setMetaResolved] = useState(false);
   const valueRef = useRef<HTMLPreElement>(null);
   const didAutoReveal = useRef(false);
 
-  const effectiveProvenance = meta.provenance || provenance || '';
-  const effectiveSHA = meta.sha256 || sha256 || '';
-  const effectiveSize = typeof meta.size === 'number' ? meta.size : size;
-  const effectiveCaptured = meta.created_at || capturedAt || '';
-  const effectiveEngagement = meta.engagement_id ?? engagementId ?? '';
+  // The artifact record is the only trusted source for secret_class. Never
+  // reveal or auto-reveal until that classification has resolved; a failed or
+  // incomplete lookup falls through to displayPolicy('') = operator-restricted.
+  const resolvedClass = metaResolved
+    ? String(meta && meta.secret_class ? meta.secret_class : '').trim().toLowerCase()
+    : '';
+  const policy = displayPolicy(resolvedClass, surface);
+
+  const effectiveProvenance = meta?.provenance || provenance || '';
+  const effectiveSHA = meta?.sha256 || sha256 || '';
+  const effectiveSize = typeof meta?.size === 'number' ? meta.size : size;
+  const effectiveCaptured = meta?.created_at || capturedAt || '';
+  const effectiveEngagement = meta?.engagement_id ?? engagementId ?? '';
   const effectiveEncoding = encoding || 'utf8';
 
-  const loadMetadata = useCallback(async () => {
-    if (!artifactId || policy.renderable === false) return;
-    if (effectiveSHA && effectiveProvenance && effectiveSize !== undefined) return;
-    try {
-      const artifact = await getArtifact(artifactId);
-      setMeta(artifact);
-    } catch {
-      // Metadata failure never blocks the scoped evidence value itself.
-    }
-  }, [artifactId, effectiveProvenance, effectiveSHA, effectiveSize, policy.renderable]);
-
   useEffect(() => {
-    if (policy.renderable === false) return;
-    void loadMetadata();
-  }, [loadMetadata, policy.renderable]);
+    let active = true;
+    didAutoReveal.current = false;
+    setMeta(null);
+    setMetaResolved(false);
+    setConcealed(true);
+    setCopied(false);
+    setError('');
+    if (!artifactId) {
+      setMetaResolved(true);
+      return;
+    }
+    getArtifact(artifactId)
+      .then((artifact) => {
+        if (!active) return;
+        setMeta(artifact && typeof artifact === 'object' ? artifact : {});
+      })
+      .catch(() => {
+        // Classification failure fails closed to restricted rendering.
+        if (active) setMeta({});
+      })
+      .finally(() => {
+        if (active) setMetaResolved(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [artifactId]);
 
   const fetchValue = useCallback(
     async (purpose: 'reveal' | 'download'): Promise<string | null> => {
-      if (!artifactId || !policy.reveal && purpose === 'reveal') return null;
+      if (!artifactId || !metaResolved) return null;
+      if (!policy.renderable) return null;
+      if (purpose === 'reveal' && !policy.reveal) return null;
+      if (purpose === 'download' && !policy.download) return null;
       setBusy(true);
       setError('');
       try {
@@ -109,25 +138,26 @@ export default function EvidenceValue({
         setBusy(false);
       }
     },
-    [announce, artifactId, onReveal, policy.reveal, t],
+    [announce, artifactId, metaResolved, onReveal, policy.download, policy.renderable, policy.reveal, t],
   );
 
-  // Detail/report default is exposed: load once on mount when no value was
-  // supplied. List remains masked until an explicit Reveal click.
+  // Detail/report default is exposed: load once after the artifact class has
+  // resolved and only for renderable target evidence. Lists stay masked until
+  // an explicit Reveal click; operator and lab-seed classes never auto-fetch.
   useEffect(() => {
-    if (didAutoReveal.current) return;
+    if (didAutoReveal.current || !metaResolved) return;
     if (value !== undefined || policy.maskedByDefault || !policy.renderable) return;
     didAutoReveal.current = true;
     void fetchValue('reveal');
-  }, [fetchValue, policy.maskedByDefault, policy.renderable, value]);
+  }, [fetchValue, metaResolved, policy.maskedByDefault, policy.renderable, value]);
 
   async function reveal() {
-    if (!policy.reveal || busy) return;
+    if (!metaResolved || !policy.reveal || busy) return;
     await fetchValue('reveal');
   }
 
   async function copy() {
-    if (!policy.copy || busy) return;
+    if (!metaResolved || !policy.copy || busy) return;
     if (valueText === null) return;
     setBusy(true);
     setError('');
@@ -145,7 +175,7 @@ export default function EvidenceValue({
   }
 
   async function download() {
-    if (!policy.download || busy) return;
+    if (!metaResolved || !policy.download || busy) return;
     setBusy(true);
     setError('');
     try {
@@ -173,9 +203,28 @@ export default function EvidenceValue({
     announce?.(t('hiddenAnnouncement'));
   }
 
+  if (!metaResolved) {
+    return (
+      <div
+        className="space-y-1 text-xs"
+        data-testid={`evidence-resolving-${artifactId}`}
+        aria-busy="true"
+      >
+        <p role="status" className="sr-only">
+          {tCommon('loading')}
+        </p>
+        <Skeleton className="h-6 w-40" />
+      </div>
+    );
+  }
+
   if (!policy.renderable) {
     return (
-      <div className="space-y-1 text-xs" data-testid={`evidence-restricted-${artifactId}`}>
+      <div
+        className="space-y-1 text-xs"
+        data-testid={`evidence-restricted-${artifactId}`}
+        data-secret-class={resolvedClass || 'unknown'}
+      >
         <Badge tone="danger">{t(policy.badgeKey)}</Badge>
         <p className="text-muted">{t('restrictedOperator')}</p>
       </div>
@@ -183,7 +232,7 @@ export default function EvidenceValue({
   }
 
   const masked = policy.maskedByDefault ? (concealed || valueText === null) : concealed || valueText === null;
-  const badgeTone = secretClass === 'lab_seed' ? 'warning' : 'info';
+  const badgeTone = isLabSeed(resolvedClass) ? 'warning' : 'info';
 
   return (
     <div className="space-y-2 text-xs" data-testid={`evidence-value-${artifactId}`} data-surface={SURFACE_DATA_TESTID[surface]}>
@@ -197,7 +246,7 @@ export default function EvidenceValue({
           </code>
         ) : null}
         {typeof effectiveSize === 'number' ? (
-          <span className="text-[11px] text-muted">{t('size')}: {effectiveSize}</span>
+          <span className="text-[11px] text-muted">{t('size')}: {formatNumber(effectiveSize, locale)}</span>
         ) : null}
         <span className="text-[11px] text-muted">{t('encoding')}: {effectiveEncoding}</span>
       </div>
@@ -208,13 +257,15 @@ export default function EvidenceValue({
         </p>
       ) : null}
       {effectiveCaptured ? (
-        <p className="text-[11px] text-muted">{t('capturedAt')}: {effectiveCaptured}</p>
+        <p className="text-[11px] text-muted">
+          {t('capturedAt')}: {formatDateTimeLocal(effectiveCaptured, locale)}
+        </p>
       ) : null}
-      {!effectiveEngagement && secretClass === 'target_evidence' ? (
+      {!effectiveEngagement && isTargetEvidence(resolvedClass) ? (
         <p className="text-[11px] text-warning" data-testid={`evidence-unclassified-${artifactId}`}>{t('unclassified')}</p>
       ) : null}
 
-      {secretClass === 'lab_seed' ? (
+      {isLabSeed(resolvedClass) ? (
         <div className="space-y-1" data-testid={`evidence-lab-seed-${artifactId}`}>
           <code className="block rounded-none border border-border bg-surface-2 px-2 py-1 font-mono" data-testid={`evidence-masked-${artifactId}`}>
             {maskEvidence('')}

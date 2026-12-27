@@ -41,7 +41,7 @@ test('anonymity i18n keys parity and independent translations', () => {
   assert.deepEqual(Object.keys(vi.Anonymity).sort(), Object.keys(en.Anonymity).sort());
   assert.ok(en.Settings.tabAnonymity && vi.Settings.tabAnonymity);
   assert.notEqual(en.Settings.tabAnonymity, vi.Settings.tabAnonymity);
-  for (const key of ['title', 'subtitle', 'save', 'testTor']) {
+  for (const key of ['title', 'subtitle', 'save', 'oastModeOnionOnly']) {
     assert.notEqual(vi.Anonymity[key], en.Anonymity[key]);
   }
 });

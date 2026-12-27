@@ -1871,7 +1871,6 @@ export default function ReportsClient() {
                 </Card>
               ) : null}
 
-              {mode === 'advanced' ? (
               <Card>
                 <CardHeader>
                   <CardTitle>{t('snapshotsTitle')}</CardTitle>
@@ -1926,54 +1925,63 @@ export default function ReportsClient() {
                                     </Badge>
                                   ) : null}
                                 </div>
-                                <p className="break-all font-mono text-[11px] text-muted">
-                                  {t('snapshotId')}: {snapshot.id}
-                                  {snapshot.artifact_id
-                                    ? ` · ${t('artifactLabel')}: ${snapshot.artifact_id}`
-                                    : ''}{' '}
-                                  · {formatDateTimeLocal(snapshot.created_at, locale)}
-                                </p>
+                                {mode === 'advanced' ? (
+                                  <p className="break-all font-mono text-[11px] text-muted">
+                                    {t('snapshotId')}: {snapshot.id}
+                                    {snapshot.artifact_id
+                                      ? ` · ${t('artifactLabel')}: ${snapshot.artifact_id}`
+                                      : ''}{' '}
+                                    · {formatDateTimeLocal(snapshot.created_at, locale)}
+                                  </p>
+                                ) : (
+                                  <p className="text-[11px] text-muted">
+                                    {formatDateTimeLocal(snapshot.created_at, locale)}
+                                  </p>
+                                )}
                               </div>
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                onClick={() =>
-                                  downloadJSON(
-                                    `run-${selectedRunId}-snapshot-${snapshot.seq}.json`,
-                                    {
-                                      id: snapshot.id,
-                                      run_id: snapshot.run_id,
-                                      seq: snapshot.seq,
-                                      label: snapshot.label,
-                                      artifact_id: snapshot.artifact_id,
-                                      created_at: snapshot.created_at,
-                                      nodes: parseMaybeJSON(snapshot.nodes),
-                                      edges: parseMaybeJSON(snapshot.edges),
-                                    },
-                                  )
-                                }
-                              >
-                                {t('snapshotsDownload')}
-                              </Button>
+                              {mode === 'advanced' ? (
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  onClick={() =>
+                                    downloadJSON(
+                                      `run-${selectedRunId}-snapshot-${snapshot.seq}.json`,
+                                      {
+                                        id: snapshot.id,
+                                        run_id: snapshot.run_id,
+                                        seq: snapshot.seq,
+                                        label: snapshot.label,
+                                        artifact_id: snapshot.artifact_id,
+                                        created_at: snapshot.created_at,
+                                        nodes: parseMaybeJSON(snapshot.nodes),
+                                        edges: parseMaybeJSON(snapshot.edges),
+                                      },
+                                    )
+                                  }
+                                >
+                                  {t('snapshotsDownload')}
+                                </Button>
+                              ) : null}
                             </div>
                             {snapshot.artifact_id ? (
                               <EvidenceValue
                                 artifactId={snapshot.artifact_id}
-                                secretClass="target_evidence"
                                 provenance="report:evidence:graph_snapshot"
                                 capturedAt={snapshot.created_at}
                                 engagementId={selectedEngagementId}
                                 surface="report"
                               />
                             ) : null}
-                            <details>
-                              <summary className="cursor-pointer text-xs font-medium text-text">
-                                {t('snapshotsJson')}
-                              </summary>
-                              <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
-                                {truncateText(snapshotJSON || '—', 8000)}
-                              </pre>
-                            </details>
+                            {mode === 'advanced' ? (
+                              <details>
+                                <summary className="cursor-pointer text-xs font-medium text-text">
+                                  {t('snapshotsJson')}
+                                </summary>
+                                <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
+                                  {truncateText(snapshotJSON || '—', 8000)}
+                                </pre>
+                              </details>
+                            ) : null}
                           </article>
                         );
                       })}
@@ -1981,7 +1989,6 @@ export default function ReportsClient() {
                   )}
                 </CardContent>
               </Card>
-              ) : null}
             </div>
           )}
         </>

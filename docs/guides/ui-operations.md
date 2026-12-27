@@ -14,10 +14,10 @@ This runbook covers day-to-day operation of the Pwnix web console after the Tact
 
 ## Evidence handling
 
-- **Target evidence** is readable on authorized detail/report surfaces and explicitly revealable from list views: click *Reveal raw evidence* to fetch with `purpose=ui_reveal`, then *Copy* (audited server-side before clipboard write) or *Download*. Conceal returns the value to masked state; raw bytes are not stored in browser storage or logs.
+- **Target evidence** is readable on authorized detail/report surfaces and explicitly revealable from list views: click *Reveal* to fetch `GET /api/v1/artifacts/{id}/content?purpose=reveal`, then *Copy* (`POST /api/v1/artifacts/{id}/access` with `action=copy`, audited server-side before the clipboard write) or *Download* (`GET /api/v1/artifacts/{id}/content?purpose=download`). Reveal and download are audited by the content GET before bytes are served; the access POST is copy-only and returns no bytes. Conceal returns the value to masked state; raw bytes are not stored in browser storage or logs. V5 crypto raw evidence uses its separate `/api/v1/evidence/{id}/raw?purpose=ui_reveal` endpoint.
 - **Operator secrets** (provider keys, cloud credentials, Telegram bot token, Tor control/bridges, platform credentials, API tokens) are write-only: enter them once in a form field, server returns only masked state, and the UI never renders the plaintext again. Operator-class evidence rows are restricted and fail closed.
 - **Lab seeds** are masked and cannot be revealed/copied/downloaded; promoted lab seeds remain marked.
-- **Classifications** are shown with explicit badges; classification failure is fail-closed to operator-restricted rendering. `POST /api/v1/artifacts/{id}/access` audits every reveal/copy/download purpose.
+- **Classifications** come from the artifact API `secret_class` and are shown with explicit badges; classification failure is fail-closed to operator-restricted rendering. `GET /api/v1/artifacts/{id}/content` audits `purpose=reveal` or `purpose=download` and serves bytes only for authorized target evidence; `POST /api/v1/artifacts/{id}/access` is copy-only (`action=copy`) and returns 204 with no artifact bytes.
 - **Exceptions/skips** are honest: empty lists say no items were returned; cached/snapshot missing states name the reason; capability skips show the server reason and never claim executable coverage.
 
 ## Reports and exports

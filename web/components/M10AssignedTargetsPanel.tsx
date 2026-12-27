@@ -18,7 +18,9 @@ import {
 import ApiUnavailable from '@/components/ApiUnavailable';
 import {apiFetch, listEngagements} from '@/lib/api';
 import {apiPaths} from '@/lib/apiPaths.mjs';
+import {humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
+import {statusLabelKey} from '@/lib/v4Platform.mjs';
 import {useToken} from '@/lib/token';
 import type {Engagement} from '@/lib/types';
 
@@ -49,7 +51,13 @@ function hostFromEndpoint(raw: string): string {
 
 export default function M10AssignedTargetsPanel() {
   const t = useTranslations('M10Platforms');
+  const tPlatforms = useTranslations('Platforms');
   const {token, ready} = useToken();
+
+  function statusText(value: string): string {
+    const key = statusLabelKey(value);
+    return key ? tPlatforms(key) : humanizeEnum(value);
+  }
 
   const [engagements, setEngagements] = useState<Engagement[]>([]);
   const [engagementsLoading, setEngagementsLoading] = useState(true);
@@ -252,7 +260,7 @@ export default function M10AssignedTargetsPanel() {
             {rows.map((row) => (
               <li key={row.id} className="flex flex-wrap items-center gap-2">
                 <span>{row.endpoint}</span>
-                <Badge>{row.status}</Badge>
+                <Badge tone={statusTone(row.status)}>{statusText(row.status)}</Badge>
                 {row.credential_ref ? (
                   <span className="text-xs opacity-70">credential_ref: {row.credential_ref}</span>
                 ) : null}
@@ -503,7 +511,7 @@ export default function M10AssignedTargetsPanel() {
             {devices.map((device) => (
               <li key={device.id} className="flex flex-wrap items-center gap-2">
                 <span>{device.platform} {device.endpoint}</span>
-                <Badge>{device.status}</Badge>
+                <Badge tone={statusTone(device.status)}>{statusText(device.status)}</Badge>
                 <Button
                   type="button"
                   variant="secondary"
@@ -517,7 +525,7 @@ export default function M10AssignedTargetsPanel() {
             {apps.map((app) => (
               <li key={app.id} className="flex flex-wrap items-center gap-2">
                 <span>{app.platform} {app.package_id ?? app.bundle_id ?? ''}</span>
-                <Badge>{app.status}</Badge>
+                <Badge tone={statusTone(app.status)}>{statusText(app.status)}</Badge>
                 <Button
                   type="button"
                   variant="secondary"

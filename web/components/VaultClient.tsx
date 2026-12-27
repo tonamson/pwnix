@@ -1005,7 +1005,6 @@ export default function VaultClient() {
                           {item.artifact_id ? (
                             <EvidenceValue
                               artifactId={item.artifact_id}
-                              secretClass="target_evidence"
                               provenance={`loot:${item.kind || 'item'}`}
                               capturedAt={item.created_at}
                               engagementId={item.engagement_id}

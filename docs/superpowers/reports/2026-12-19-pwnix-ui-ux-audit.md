@@ -409,9 +409,9 @@ Truthful skips: no live stack/provider run is claimed for these browser screensh
 
 ## 19. Task 13 final gate summary (audit/acceptance/runbook)
 
-- Inventory gate after all UI tasks: `ui-inventory.mjs` → routes **40**, controls **1997**, unknownControls **0**, navHrefs **28**, settingsTabs **12**, namespaces **53**; verdicts BACKED 1847, BACKED-READONLY 110, all failure verdicts **0** (`MISING-STATE=40` is the shared Button primitive heuristic, 1 per route).
-- Final web gate: `npm test` → **474 tests, 474 pass, 0 fail, 0 skipped**; `npm run build` → **RC=0**; final browser `ui-overhaul.spec.mjs` + `evidence-access.spec.mjs` → **6 passed (16.3s)**; curated 18 before/after pairs in `docs/superpowers/reports/assets/2026-12-19-ui-overhaul/` with SHA-256 manifest.
-- Full Go gate: `go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"` → **FAIL** only at `internal/sandbox.TestIAPDockerfileSyncPinsAndLabels` (`expected 244 files, has 241`), because pre-existing uncommitted `internal/guardbypass/` work also modified `internal/sandbox/iaptools_test.go` without refreshing `internal/sandbox/iapbuild/context.tar.gz`; all other packages passed. Not modified/staged by UI tasks.
+- Inventory gate (current verified after follow-up remediation): `ui-inventory.mjs` → routes **38**, controls **1927**, unknownControls **0**, navHrefs **26**, settingsTabs **12**, namespaces **51**; verdicts BACKED 1780, BACKED-READONLY 109, all failure verdicts **0** (`MISSING-STATE=38` is the shared Button primitive heuristic, 1 per route).
+- Final web gate (current verified): `docker compose run --rm web sh -lc 'npm test && npm run build'` → `npm test` **477 tests, 477 pass, 0 fail, 0 skipped** after `npm run build` produced `web/out` (a pre-build run skips the 3 build-export checks), `npm run build` → **RC=0** (83 static pages, 38 locale routes × 2 locales). Browser requested suite (`evidence-access`, `ui-overhaul`, `ui-settings`, `ui-late-milestones`, `v4-platform`, `ui-primitives`, `ui-a11y`) → **26 passed, 1 skipped (axe truthful skip)**; `ui-batch1` + `ui-batch2` + `ui-regressions` → **5 passed**. Curated 18 before/after pairs remain in `docs/superpowers/reports/assets/2026-12-19-ui-overhaul/` with SHA-256 manifest. Truthful skips remain: axe not installed offline, 768px not separately captured (covered by 720/390/1440), and live OWASP Phase 2 acceptance/stack re-verification not run.
+- Full Go gate: `docker compose run --rm gotool sh -c 'go test ./... -count=1 && go vet ./... && test -z "$(gofmt -l .)"'` → **RC=0** (`FULL_GO_FINAL2_RC=0`, recorded in the acceptance report after refreshing the committed IAP build context); the earlier IAP context-file-count failure is resolved.
 - Docs published: `docs/superpowers/reports/2026-12-19-pwnix-ui-ux-overhaul-acceptance.md` (criteria table, commands, truthful skips/residuals), `docs/guides/ui-operations.md` (navigation, evidence, reports, tokens/theme/locale, error recovery, limitations), `docs/guides/reporting-stats-logs.md` (web console notes), roadmap §14 status, untracked `.superpowers/.../progress.md`.
 - Independent final review: **BLOCKED** — background reviewer invocation failed with `Authentication Fails, Your api key: ****90be is invalid`; no APPROVED verdict claimed. All other Task 13 artifacts and gates are recorded truthfully; remaining handoff tracks (V5 `internal/cryptoimpact`, M10 truthful skips, full `ci-docker`/race, OWASP Phase 2 live acceptance) remain open.
 
@@ -428,7 +428,7 @@ did not prove production wiring. The following phantom pages/flows were fixed:
   only render empty lists, enqueued jobs that fail closed, had no creation
   flow, and linked reports with an unauthenticated raw anchor. The M12 API path
   builders and Go API/tests remain untouched. Inventory required routes are now
-  38 (was 40), nav hrefs 26 (was 28), settings tabs 12.
+  38 (was 40), nav hrefs 26 (was 28), settings tabs 12, namespaces 51 (was 53).
 - **Partner** (`/partner`): fixed the broken engagement dropdown (the page read
   the `{data: []}` engagements envelope as a bare array), added operator-token
   readiness, loading/error/empty states for engagements/bundle/settings, and
@@ -458,8 +458,8 @@ did not prove production wiring. The following phantom pages/flows were fixed:
   in `web/tests/ui-regressions.test.mjs` now blocks reintroduction of removed
   phantom routes and unwired controls.
 
-Verification: `docker compose run --rm web sh -lc 'npm test && npm run build'`
-→ tests 475 (472 pass, 0 fail, 3 skipped) and static export build RC=0
-(83 pages generated, 38 locale route pages × 2 locales). Updated web tests
-assert the 38-route sitemap, removed phantom entries and read-only truthful
-states.
+Verification (current): `docker compose run --rm web sh -lc 'npm test && npm run build'`
+→ tests 477 (477 pass, 0 fail, 0 skipped with built `web/out` present) and
+static export build RC=0 (83 pages generated, 38 locale route pages × 2 locales).
+Updated web tests assert the 38-route sitemap, removed phantom entries,
+artifact-metadata evidence classification and read-only truthful states.
