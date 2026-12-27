@@ -756,3 +756,125 @@ func (s *Store) ResumeAPTCampaign(ctx context.Context, id string, expectedUpdate
 	n, _ := res.RowsAffected()
 	return n == 1, nil
 }
+
+func (s *Store) GetAPTVulnRun(ctx context.Context, id string) (*domain.APTVulnRun, error) {
+	var r domain.APTVulnRun
+	var created, updated string
+	err := s.db.QueryRowContext(ctx, `SELECT id, engagement_id, campaign_id, target_id, status,
+		findings_artifact_id, created_at, updated_at FROM apt_vuln_runs WHERE id=?`, id).
+		Scan(&r.ID, &r.EngagementID, &r.CampaignID, &r.TargetID, &r.Status, &r.ArtifactID, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	r.CreatedAt = parseTime(created)
+	r.UpdatedAt = parseTime(updated)
+	return &r, nil
+}
+
+func (s *Store) ListAPTVulnRunsByEngagement(ctx context.Context, engagementID string) ([]domain.APTVulnRun, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, engagement_id, campaign_id, target_id, status,
+		findings_artifact_id, created_at, updated_at FROM apt_vuln_runs WHERE engagement_id=?
+		ORDER BY created_at ASC, id ASC`, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.APTVulnRun{}
+	for rows.Next() {
+		var r domain.APTVulnRun
+		var created, updated string
+		if err := rows.Scan(&r.ID, &r.EngagementID, &r.CampaignID, &r.TargetID, &r.Status,
+			&r.ArtifactID, &created, &updated); err != nil {
+			return nil, err
+		}
+		r.CreatedAt = parseTime(created)
+		r.UpdatedAt = parseTime(updated)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateAPTVulnRunStatus(ctx context.Context, id, status, artifactID string, updatedAt time.Time) error {
+	if err := m12ValidateStatus("apt vuln run", status, "planned", "running", "completed", "failed", "stopped"); err != nil {
+		return err
+	}
+	if updatedAt.IsZero() {
+		updatedAt = s.nowUTC()
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE apt_vuln_runs SET status=?,
+		findings_artifact_id=CASE WHEN ?<>'' THEN ? ELSE findings_artifact_id END,
+		updated_at=? WHERE id=?`,
+		status, m12Text(s, artifactID), m12Text(s, artifactID), formatTime(updatedAt), id)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) GetAPTExploitCandidate(ctx context.Context, id string) (*domain.APTExploitCandidate, error) {
+	var c domain.APTExploitCandidate
+	var created, updated string
+	err := s.db.QueryRowContext(ctx, `SELECT id, engagement_id, vuln_run_id, finding_id, status, confidence,
+		artifact_id, created_at, updated_at FROM apt_exploit_candidates WHERE id=?`, id).
+		Scan(&c.ID, &c.EngagementID, &c.VulnRunID, &c.FindingID, &c.Status, &c.Confidence, &c.ArtifactID, &created, &updated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	c.CreatedAt = parseTime(created)
+	c.UpdatedAt = parseTime(updated)
+	return &c, nil
+}
+
+func (s *Store) ListAPTExploitCandidatesByRun(ctx context.Context, vulnRunID string) ([]domain.APTExploitCandidate, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, engagement_id, vuln_run_id, finding_id, status, confidence,
+		artifact_id, created_at, updated_at FROM apt_exploit_candidates WHERE vuln_run_id=?
+		ORDER BY created_at ASC, id ASC`, vulnRunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.APTExploitCandidate{}
+	for rows.Next() {
+		var c domain.APTExploitCandidate
+		var created, updated string
+		if err := rows.Scan(&c.ID, &c.EngagementID, &c.VulnRunID, &c.FindingID, &c.Status,
+			&c.Confidence, &c.ArtifactID, &created, &updated); err != nil {
+			return nil, err
+		}
+		c.CreatedAt = parseTime(created)
+		c.UpdatedAt = parseTime(updated)
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) UpdateAPTExploitCandidateStatus(ctx context.Context, id, status, artifactID string, confidence float64, updatedAt time.Time) error {
+	if err := m12ValidateStatus("apt exploit candidate", status, "candidate", "verified", "rejected", "exploited"); err != nil {
+		return err
+	}
+	if confidence < 0 || confidence > 1 {
+		return errors.New("store: apt exploit candidate confidence must be in [0,1]")
+	}
+	if updatedAt.IsZero() {
+		updatedAt = s.nowUTC()
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE apt_exploit_candidates SET status=?, confidence=?,
+		artifact_id=CASE WHEN ?<>'' THEN ? ELSE artifact_id END, updated_at=? WHERE id=?`,
+		status, confidence, m12Text(s, artifactID), m12Text(s, artifactID), formatTime(updatedAt), id)
+	if err != nil {
+		return mapConstraintErr(err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}

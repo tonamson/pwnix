@@ -1,7 +1,7 @@
 # Pwnix M12 — L4/L5 Autonomous APT Implementation Plan
 
 - Date: 2026-12-25
-- Status: **IN PROGRESS** — Tasks 1–9 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing + defense-evasion action pack + autonomous campaign engine + L4/L5 roles/skills/tool registration); Tasks 10–15 remaining (started 2026-12-27)
+- Status: **IN PROGRESS** — Tasks 1–10 DONE (domain/policy/schema foundation + implant agent core/protocol/builder + Tor-only C2 relay/session registry + cross-platform persistence/self-heal + real collection/encrypted staging/chunk manifests + stealth exfil transports/pacing + defense-evasion action pack + autonomous campaign engine + L4/L5 roles/skills/tool registration + L5 vulnerability research orchestrator); Tasks 11–15 remaining (started 2026-12-27)
 - Spec: `docs/superpowers/specs/2026-12-25-pwnix-l4-l5-autonomous-apt-addendum.md`
 - Direction report: `docs/superpowers/reports/2026-12-25-pwnix-l4-l5-autonomous-apt-operator-directive.md`
 - Prerequisite: **M11 Tor-only egress completed** (or at minimum M11 fail-closed Tor-only egress guard + U6 re-certification) and current baseline tasks reconciled on `main`. Re-verify post-M11 HEAD contracts at Task 1; do not assume symbols from this planning snapshot.
@@ -212,6 +212,8 @@
 **Verify:** `go test ./internal/vulnresearch ./internal/research -count=1`.
 
 **Commit:** `feat(m12): add L5 autonomous vulnerability research orchestrator`
+
+**Task 10 result (2026-12-27):** DONE — `internal/vulnresearch/{state,plan,harness,loop,service}.go` + tests + `testdata/vuln.c`: durable `apt_vuln_runs` state artifact resume, bounded/redacted source snapshot validation, deterministic sink analysis, engine/language-paired harness synthesis for go_fuzz/libfuzzer/aflpp/jazzer/atheris with forbidden-capability validation, isolated Sandbox boundary for bounded fuzz + minimize, crash dedup by normalized stack/fault hash, non-reproducing/invalid crash rejection (no fake crashes), deterministic root-cause/CWE/exploitability classification, variant/differential/patch-diff hypotheses, hardened candidate handoff rows/artifacts, budget/timeout/cancel/resume tests, metadata-only event chain and no-host-exec/network source scan; `internal/engine/vulnresearch_job.go` + tests: strict bounded `apt_vulnresearch` queue payload (start/run/resume/stop/status), `Config.VulnResearch` wiring and real-service start integration; store `apt_vuln_runs`/candidate CRUD additively; focused `go test ./internal/vulnresearch ./internal/research -count=1` RC=0.
 
 ---
 

@@ -374,6 +374,9 @@ type Config struct {
 	// AutoCampaign runs M12 autonomous APT campaign jobs. Nil fails
 	// apt_autocampaign jobs closed.
 	AutoCampaign AutoCampaignRunner
+	// VulnResearch runs M12 L5 vulnerability research jobs. Nil fails
+	// apt_vulnresearch jobs closed.
+	VulnResearch VulnResearchRunner
 	// M12Stealth runs the fixed-allowlist stealth_action internal tool
 	// (Task 7). Nil fails stealth_action closed.
 	M12Stealth *stealth.Service
@@ -545,6 +548,8 @@ type Engine struct {
 	M12Stealth *stealth.Service
 	// M12Profiles resolves the autonomous APT profile for stealth_action.
 	M12Profiles stealthtools.M12ProfileResolver
+	// VulnResearch runs M12 L5 vulnerability research jobs.
+	VulnResearch VulnResearchRunner
 
 	// IntegrityDataDir and IntegritySealer back the scheduled integrity_check
 	// job. When either is unset the job runs the DB-only checks and reports the
@@ -708,6 +713,7 @@ func New(cfg Config) *Engine {
 		AutoCampaign:        cfg.AutoCampaign,
 		M12Stealth:          cfg.M12Stealth,
 		M12Profiles:         cfg.M12Profiles,
+		VulnResearch:        cfg.VulnResearch,
 	}
 	if e.Metrics == nil {
 		e.Metrics = impactproof.NopMetrics{}

@@ -8,6 +8,8 @@ Keep the deferred items deferred unless told otherwise. Never fake pass counts.
 
 ## CURRENT STATUS (M12 update 2026-12-27 UTC)
 
+- **M12 Task 10 DONE:** L5 autonomous vulnerability research orchestrator (`internal/vulnresearch`) with durable state/resume, sink analysis, harness synthesis (5 U5 engines), fake-sandbox fuzz/minimize loop, crash dedup/classification, hypotheses, candidate handoff, budgets/timeout/cancel, redaction/events + `apt_vulnresearch` engine job wiring; focused `go test ./internal/vulnresearch ./internal/research -count=1` RC=0. Tasks 11–15 remain.
+
 - **M12 Task 9 DONE:** L4/L5 agent roles/skills (`apt_operator`, `exploit_researcher`, `autonomous_supervisor`), planner/worker/tool-matrix role wiring, M12 `stealth_action` gated internal tool registration with fail-closed M12 service/profile resolver, policy/toolcatalog M12 pack validation; focused `go test ./internal/agents ./internal/engine ./internal/toolcatalog ./internal/toolexec -count=1` RC=0. Tasks 10–15 remain.
 
 - **M12 Task 8 DONE:** autonomous APT campaign engine (`internal/autocampaign`: confirmed profile, persistent plan/act/verify/replan loop, auto-approval/two-key, budgets, crash resume, kill switch/pause, no-progress stall, audit) + engine queue job wiring (`internal/engine/autocampaign_job.go`), additive `chaingraph.VerifiedProgressHash` and `campaign` profile hooks; focused `go test ./internal/autocampaign ./internal/campaign ./internal/chaingraph ./internal/engine -count=1` RC=0. Tasks 9–15 remain.
