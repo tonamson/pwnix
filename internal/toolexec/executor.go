@@ -1769,6 +1769,7 @@ func (e *Executor) requestApproval(
 	}
 	approval := domain.Approval{
 		ID:                 approvalID,
+		EngagementID:       req.Engagement.ID,
 		RunID:              req.RunID,
 		NodeID:             req.NodeID,
 		ToolInvocationID:   invocationID,

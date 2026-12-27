@@ -535,6 +535,7 @@ func TestExecuteApprovalThenHTTPFetchSuccess(t *testing.T) {
 	approval := are.Approval
 
 	require.NotEmpty(t, approval.ID)
+	require.Equal(t, testEngagementID, approval.EngagementID)
 	require.Equal(t, testRunID, approval.RunID)
 	require.Equal(t, testNodeID, approval.NodeID)
 	require.NotEmpty(t, approval.ToolInvocationID)

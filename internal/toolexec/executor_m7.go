@@ -1038,6 +1038,7 @@ func (e *Executor) requestCloudApproval(
 	}
 	approval := domain.Approval{
 		ID:                 approvalID,
+		EngagementID:       req.Engagement.ID,
 		RunID:              req.RunID,
 		NodeID:             req.NodeID,
 		ToolInvocationID:   invocationID,
@@ -1609,6 +1610,7 @@ func (e *Executor) requestPhase3Approval(
 	}
 	approval := domain.Approval{
 		ID:                 approvalID,
+		EngagementID:       req.Engagement.ID,
 		RunID:              req.RunID,
 		NodeID:             req.NodeID,
 		ToolInvocationID:   invocationID,
