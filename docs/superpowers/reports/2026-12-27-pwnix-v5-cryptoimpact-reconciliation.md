@@ -84,5 +84,15 @@ This confirms the M10 truthful skips remain env-gated and fail-open only to expl
 
 ## Full ci-docker / race status (truthful)
 
-- `docker compose --profile race config` → RC=0; existing local images `pwnix-ci-gotool-race:latest` / `rt-research-wt-m8-t10-gotool-race:latest` are present, but full `scripts/race-tests.sh --full` and full `scripts/ci-docker.sh` were not completed in this session; no race or full-CI pass is claimed.
+- `docker compose --profile race config` → RC=0; local race images exist. Focused race evidence collected:
+  ```text
+  scripts/race-tests.sh --timeout 10m ./internal/cryptoimpact ./internal/platformtarget ./internal/k8stools
+  RACE_FOCUSED_RC=0
+  PKG pwnix/internal/cryptoimpact: result=pass pass=4 fail=0 skip=0 1.04s
+  PKG pwnix/internal/platformtarget: result=pass pass=12 fail=0 skip=0 5.80s
+  PKG pwnix/internal/k8stools: result=pass pass=2 fail=0 skip=1 1.37s
+  SKIP pwnix/internal/k8stools TestM10AssignedSmoke: truthful skip: PWNIX_ASSIGNED_K8S_LIVE not set; no operator-assigned cluster configured
+  RESULT: PASS (packages=3, tests=19, exit=0)
+  ```
+- Full `scripts/race-tests.sh --full` and full `scripts/ci-docker.sh` were not completed in this session; no full race or full-CI pass is claimed.
 - Full `scripts/ci-docker.sh go` / full Go gate remains blocked by the pre-existing uncommitted `guardbypass` IAP context mismatch (`TestIAPDockerfileSyncPinsAndLabels`: expected 244 embedded files, has 241), reported in the UI Task 13 acceptance report; operator must resolve/refresh that dirty worktree before running full CI/race.
