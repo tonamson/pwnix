@@ -111,6 +111,7 @@ var operatorOnlyMatrix = []OperatorOnlySurface{
 	// --- raw evidence reads -------------------------------------------------
 	{Action: "read_raw_evidence", Category: OperatorOnlyCategoryRawEvidenceRead, Summary: "Operator reads raw target evidence bytes", Method: "GET", Path: "/api/v1/evidence/{id}/raw", Aliases: []string{"get_evidence_raw", "read_evidence_raw"}},
 	{Action: "read_raw_artifact", Category: OperatorOnlyCategoryRawEvidenceRead, Summary: "Operator reads raw artifact content", Method: "GET", Path: "/api/v1/artifacts/{id}/content", Aliases: []string{"get_artifact_content"}},
+	{Action: "audit_artifact_copy_access", Category: OperatorOnlyCategoryRawEvidenceRead, Summary: "Operator records a copy access audit for authorized target evidence", Method: "POST", Path: "/api/v1/artifacts/{id}/access", Aliases: []string{"record_artifact_copy_access"}},
 
 	// --- provider/auth/secret settings --------------------------------------
 	{Action: "bootstrap_auth", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator bootstraps the operator auth token", Method: "POST", Path: "/api/v1/auth/bootstrap", Aliases: []string{"create_operator_token"}},

@@ -579,6 +579,7 @@ GET /api/v1/logs/system
 GET /api/v1/logs/system/export
 GET /api/v1/artifacts/{id}
 GET /api/v1/artifacts/{id}/content
+POST /api/v1/artifacts/{id}/access
 `
 
 var u6SecurityPublicRoutes = map[string]bool{
@@ -705,7 +706,7 @@ func TestU6SecurityAuthzMatrixAllRoutes(t *testing.T) {
 		"GET /api/v1/settings/rate-limits", "GET /api/v1/settings/rate-limits/effective-l3",
 		"GET /api/v1/settings/cloud", "POST /api/v1/engagements/{id}/lab/services/{serviceID}/stop",
 		"GET /api/v1/stats/overview", "GET /api/v1/logs/system", "GET /api/v1/logs/system/export",
-		"GET /api/v1/approvals", "GET /api/v1/artifacts/{id}", "GET /api/v1/artifacts/{id}/content", "GET /api/v1/curator/status",
+		"GET /api/v1/approvals", "GET /api/v1/artifacts/{id}", "GET /api/v1/artifacts/{id}/content", "POST /api/v1/artifacts/{id}/access", "GET /api/v1/curator/status",
 	} {
 		require.Contains(t, declared, key, "required route missing from security matrix: %s", key)
 	}

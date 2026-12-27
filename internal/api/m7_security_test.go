@@ -825,8 +825,8 @@ func TestSecurityM7LicenseMetadataManifestsDescriptorsAndWebENVIParity(t *testin
 		}
 	}
 	sidebar := readRepoFile(t, "web", "components", "Sidebar.tsx")
-	require.Contains(t, sidebar, "/settings/cloud")
-	require.Contains(t, sidebar, "/settings/lab")
+	require.Contains(t, sidebar, "/settings/general")
+	require.Contains(t, sidebar, "matchPrefix: '/settings'")
 	layouts := readRepoFile(t, "web", "app", "[locale]", "settings", "layout.tsx")
 	require.Contains(t, layouts, "/settings/cloud")
 	require.Contains(t, layouts, "/settings/lab")

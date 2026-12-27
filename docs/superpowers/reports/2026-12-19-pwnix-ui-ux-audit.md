@@ -200,7 +200,8 @@ Backend:
   `TestArtifactContentOperatorDenied` (operator/lab 403 + target/runless serve),
   `TestArtifactAccessAuditUnavailable` (503 no bytes) and existing artifact
   tests updated only for additive response keys. `go test ./internal/evidence
-  ./internal/api -count=1` → PASS (see `/tmp/ui_task4_go.log`).
+  ./internal/api -count=1` → PASS after registering the new route in the U6 security
+  matrix and operator-only raw-evidence surface matrix (see `/tmp/ui_task4_go2.log`).
 
 Frontend:
 - `web/lib/evidence.mjs` / `.d.mts`: `displayPolicy` matrix (target list
