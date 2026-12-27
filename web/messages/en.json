@@ -2893,7 +2893,8 @@
     "dismiss": "Dismiss",
     "capReachedTitle": "Limit reached",
     "capReached": "Limit reached for {metric} (max {limit}, current {value}).",
-    "goToEngagements": "Open projects"
+    "goToEngagements": "Open projects",
+    "evidenceNotLinked": "Evidence artifact not linked"
   },
   "Findings": {
     "confidenceLabel": "Confidence",
@@ -5981,5 +5982,41 @@
     "emptySteps": "No steps recorded yet.",
     "emptyVuln": "No vulnerability research runs yet.",
     "reportLink": "Open engagement report"
+  },
+  "Evidence": {
+    "title": "Evidence",
+    "badgeTarget": "Authorized proof",
+    "badgeOperator": "Restricted",
+    "badgeLabSeed": "Lab seed",
+    "reveal": "Reveal",
+    "revealing": "Revealing...",
+    "conceal": "Conceal",
+    "copy": "Copy",
+    "copied": "Copied",
+    "download": "Download",
+    "downloading": "Downloading...",
+    "restrictedOperator": "Restricted — operator secret",
+    "labSeedMasked": "Lab seed — not target proof",
+    "labSeedExplanation": "Lab seed material stays masked until it is captured as authorized target proof.",
+    "unclassified": "Unclassified evidence — no engagement link",
+    "noCustody": "No custody record",
+    "provenance": "Provenance",
+    "hash": "SHA-256",
+    "size": "Size",
+    "encoding": "Encoding",
+    "capturedAt": "Captured",
+    "valueLabel": "Evidence value",
+    "hiddenAnnouncement": "Evidence hidden",
+    "revealedAnnouncement": "Evidence revealed",
+    "loadError": "Could not load evidence",
+    "copyError": "Could not copy evidence",
+    "downloadError": "Could not download evidence",
+    "copyAuditNote": "Copy is audited on the server before the clipboard write.",
+    "artifactMissing": "Evidence artifact not linked",
+    "custody": "Custody",
+    "operatorSecret": "operator",
+    "targetEvidence": "target evidence",
+    "labSeed": "lab seed",
+    "unknownClass": "unknown"
   }
 }

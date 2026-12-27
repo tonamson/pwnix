@@ -488,6 +488,9 @@ export const apiPaths = {
   tools: () => '/api/v1/tools',
   artifact: (id) => `/api/v1/artifacts/${encodeId(id)}`,
   artifactContent: (id) => `/api/v1/artifacts/${encodeId(id)}/content`,
+  artifactContentPurpose: (id, purpose = 'download') =>
+    `/api/v1/artifacts/${encodeId(id)}/content${queryString({purpose})}`,
+  artifactAccess: (id) => `/api/v1/artifacts/${encodeId(id)}/access`,
   statsUsage: (params = {}) =>
     `/api/v1/stats/usage${queryString({
       model: params.model,

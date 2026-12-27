@@ -788,6 +788,7 @@ func New(deps Deps) *Server {
 		pr.Route("/api/v1/artifacts", func(pr chi.Router) {
 			pr.Get("/{id}", s.getArtifact)
 			pr.Get("/{id}/content", s.getArtifactContent)
+			pr.Post("/{id}/access", s.postArtifactAccess)
 		})
 	})
 	s.router = r

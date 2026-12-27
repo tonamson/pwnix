@@ -1494,10 +1494,11 @@ export function getArtifact(id: string, options: ApiRequestOptions = {}): Promis
 }
 
 // getArtifactContent fetches the artifact as text with the operator token. The
-// backend serves artifacts as text/plain with an attachment disposition.
+// backend serves artifacts as text/plain with an attachment disposition and
+// audits purpose=reveal|download before serving bytes.
 export async function getArtifactContent(
   id: string,
-  options: ApiRequestOptions = {},
+  options: ApiRequestOptions & {purpose?: 'reveal' | 'download'} = {},
 ): Promise<string> {
   const token = getToken();
   const headers = new Headers();
@@ -1505,15 +1506,43 @@ export async function getArtifactContent(
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
-  const response = await fetch(`${API_BASE}${apiPaths.artifactContent(id)}`, {
+  const path = options.purpose
+    ? apiPaths.artifactContentPurpose(id, options.purpose)
+    : apiPaths.artifactContent(id);
+  const response = await fetch(`${API_BASE}${path}`, {
     method: 'GET',
     headers,
+    cache: 'no-store',
     signal: options.signal,
   });
   if (!response.ok) {
     await throwResponseError(response);
   }
   return response.text();
+}
+
+// postArtifactAccess records an explicit copy audit before the UI writes the
+// clipboard. The server returns 204 with no artifact value.
+export async function postArtifactAccess(
+  id: string,
+  payload: {action: string; surface: string},
+  options: ApiRequestOptions = {},
+): Promise<void> {
+  const token = getToken();
+  const headers = new Headers({'Content-Type': 'application/json'});
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+  const response = await fetch(`${API_BASE}${apiPaths.artifactAccess(id)}`, {
+    method: 'POST',
+    headers,
+    cache: 'no-store',
+    body: JSON.stringify(payload),
+    signal: options.signal,
+  });
+  if (!response.ok) {
+    await throwResponseError(response);
+  }
 }
 
 export function getUsageStats(

@@ -22,6 +22,7 @@ import {
   TableRow,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import EvidenceValue from '@/components/EvidenceValue';
 import {
   listEngagements,
   listFindingEvidence,
@@ -931,7 +932,19 @@ export default function FindingsClient() {
                                     </TableCell>
                                     {mode === 'advanced' ? (
                                       <TableCell className="break-all font-mono text-xs">
-                                        {item.artifact_id || '—'}
+                                        {item.artifact_id ? (
+                                          <EvidenceValue
+                                            artifactId={item.artifact_id}
+                                            secretClass="target_evidence"
+                                            provenance={item.citation || `finding:evidence:${item.kind || 'evidence'}`}
+                                            sha256={item.sha256}
+                                            capturedAt={item.created_at}
+                                            engagementId={item.engagement_id}
+                                            surface="detail"
+                                          />
+                                        ) : (
+                                          '—'
+                                        )}
                                       </TableCell>
                                     ) : null}
                                     <TableCell className="break-all text-xs">

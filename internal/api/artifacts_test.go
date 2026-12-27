@@ -35,7 +35,7 @@ func TestArtifactMetadataAndPlainTextContent(t *testing.T) {
 	meta := decodeObject(t, data)
 	require.ElementsMatch(t, []string{
 		"id", "run_id", "path", "media_type", "size", "sha256",
-		"provenance", "trust", "created_at",
+		"provenance", "trust", "created_at", "secret_class", "engagement_id",
 	}, mapKeys(meta))
 	require.Equal(t, rec.ID, meta["id"])
 	require.Equal(t, "run-42", meta["run_id"])

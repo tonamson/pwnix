@@ -20,6 +20,7 @@ import {
   type BadgeTone,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import EvidenceValue from '@/components/EvidenceValue';
 import ChainGraph from '@/components/ChainGraph';
 import ChainList from '@/components/ChainList';
 import ReportProfilePanel from '@/components/ReportProfilePanel';
@@ -1942,6 +1943,16 @@ export default function ReportsClient() {
                                 {t('snapshotsDownload')}
                               </Button>
                             </div>
+                            {snapshot.artifact_id ? (
+                              <EvidenceValue
+                                artifactId={snapshot.artifact_id}
+                                secretClass="target_evidence"
+                                provenance="report:evidence:graph_snapshot"
+                                capturedAt={snapshot.created_at}
+                                engagementId={selectedEngagementId}
+                                surface="report"
+                              />
+                            ) : null}
                             <details>
                               <summary className="cursor-pointer text-xs font-medium text-text">
                                 {t('snapshotsJson')}

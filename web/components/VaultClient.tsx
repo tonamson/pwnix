@@ -26,6 +26,7 @@ import {
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import EvidenceValue from '@/components/EvidenceValue';
 import {
   ApiError,
   createCredential,
@@ -146,11 +147,6 @@ function parseJsonObject(raw: string): Record<string, unknown> | null {
   } catch {
     return null;
   }
-}
-
-function maskedSecret(item: {has_secret: boolean; secret_masked: string}): string {
-  if (!item.has_secret) return '—';
-  return item.secret_masked || '****';
 }
 
 function editFormFromItem(item: LootItem): LootEditForm {
@@ -837,7 +833,7 @@ export default function VaultClient() {
                             data-testid="credential-secret-masked"
                             className="rounded-card border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-xs"
                           >
-                            {maskedSecret(credential)}
+                            {credential.has_secret ? credential.secret_masked || '****' : '—'}
                           </code>
                         </TableCell>
                         <TableCell>
@@ -1005,12 +1001,20 @@ export default function VaultClient() {
                           {item.artifact_id || '—'}
                         </TableCell>
                         <TableCell>
-                          <code
-                            data-testid="loot-secret-masked"
-                            className="rounded-card border border-border bg-surface-2 px-1.5 py-0.5 font-mono text-xs"
-                          >
-                            {maskedSecret(item)}
-                          </code>
+                          {item.artifact_id ? (
+                            <EvidenceValue
+                              artifactId={item.artifact_id}
+                              secretClass="target_evidence"
+                              provenance={`loot:${item.kind || 'item'}`}
+                              capturedAt={item.created_at}
+                              engagementId={item.engagement_id}
+                              surface="list"
+                            />
+                          ) : (
+                            <span data-testid="loot-secret-masked" className="text-[11px] text-muted">
+                              {t('evidenceNotLinked')}
+                            </span>
+                          )}
                         </TableCell>
                         <TableCell>{item.secret_kind || '—'}</TableCell>
                         <TableCell>

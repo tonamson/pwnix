@@ -176,3 +176,58 @@ started.
   → **RC=0** (418 tests: 415 pass, 0 fail, 3 skipped; static export build
   succeeds). Existing m7-lab/i18n-crypto source assertions updated for the
   single Settings entry / no duplicate Sidebar Lab+Cloud links.
+
+## 9. Task 4 progress (Authorized Target Evidence Capture access model)
+
+Backend:
+- `internal/evidence/classify.go` (+ `classify_test.go`): `SecretClass`
+  aliases/constants, `ClassifyArtifact`, `ClassifyProvenance` (explicit
+  `secret_class=` tag precedence → operator provenance (`provider:`,
+  `settings:`, `notify:`, `tor:`, `vault:operator`) → lab seed provenance
+  (`lab_seed:`, `lab-seed:`, `labseed:`) → target provenance (`poc:`,
+  `collection:`, `partner:flag:`, `partner:asset:`, `research:evidence:`,
+  `finding:evidence:`, `report:evidence:`) → remaining/run-less artifacts are
+  target evidence), `ValidAccessAction`, `ValidAccessSurface`.
+- `internal/api/artifacts.go`: artifact responses gain additive
+  `secret_class` and derived `engagement_id`; `POST /api/v1/artifacts/{id}/access`
+  (`action=copy` only, strict JSON, 2 KiB cap, operator auth) appends
+  `artifact_accessed` event (ids/hash/class/surface, never value) and returns
+  204; `GET /api/v1/artifacts/{id}/content?purpose=reveal|download` audits the
+  matching action before bytes, returns 503 on audit failure and 403 for
+  explicit operator/lab-seed classes; target/run-less artifacts still serve.
+- Go tests: `TestArtifactSecretClass`, `TestValidAccessActionAndSurface`,
+  `TestArtifactAccessAudit` (401/400/404/copy/reveal/download/no-value/hash-chain),
+  `TestArtifactContentOperatorDenied` (operator/lab 403 + target/runless serve),
+  `TestArtifactAccessAuditUnavailable` (503 no bytes) and existing artifact
+  tests updated only for additive response keys. `go test ./internal/evidence
+  ./internal/api -count=1` → PASS (see `/tmp/ui_task4_go.log`).
+
+Frontend:
+- `web/lib/evidence.mjs` / `.d.mts`: `displayPolicy` matrix (target list
+  masked+reveal; detail/report exposed+copy+download; operator never
+  renderable; lab seed masked/no reveal/copy/download; unknown fails closed),
+  `maskEvidence` (12 bullets + length, no value prefix), `accessEventPayload`,
+  `contentPath`, `accessPath`, surface/hash helpers.
+- `web/components/EvidenceValue.tsx`: list masked → Reveal (server-audited
+  `purpose=reveal`) → inline value + Copy (POST audit before clipboard) +
+  Download (`purpose=download`) + Conceal; detail/report exposed by default;
+  operator restricted text; lab-seed masked explanation; metadata/provenance/
+  hash/size/encoding/no-custody/unclassified states; no storage/URL/console/raw
+  HTML.
+- `EvidencePanel.tsx` keeps existing crypto evidence panel and adds exported
+  `ArtifactEvidencePanel`; `api.ts`, `types.ts`, `apiPaths.mjs/.d.mts` add
+  artifact content purpose/access/class fields; EN/VI `Evidence` messages and
+  Vault `evidenceNotLinked` added.
+- Minimum page wiring: Vault loot uses `EvidenceValue` (unlinked loot shows
+  explicit not-linked state; credentials remain write-only `secret_masked`);
+  Findings evidence table renders target evidence; Reports snapshot proof uses
+  report surface. No blanket masking helper remains outside `evidence.mjs`.
+- JS tests: `tests/evidence.test.mjs` (3), `evidence-no-blanket-mask.test.mjs`
+  (3) → 6 pass; full web suite 424 tests: 421 pass / 0 fail / 3 skipped; build
+  succeeds (`/tmp/ui_task4_web.log`).
+- Browser `tests/browser/evidence-access.spec.mjs` via `web-e2e`: **1 passed
+  (3.7s)** for EN/VI 1440/390: list masked, reveal exact target value, copy
+  exact value after `POST /access` audit, download requests
+  `purpose=download`, operator/lab-seed sentinels absent from DOM/storage,
+  provenance/hash visible; screenshots untracked under
+  `.superpowers/sdd/2026-12-19-pwnix-ui-ux-overhaul/screens-task4/`.

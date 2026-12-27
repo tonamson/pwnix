@@ -2893,7 +2893,8 @@
     "dismiss": "Đóng",
     "capReachedTitle": "Đã chạm giới hạn",
     "capReached": "Đã chạm giới hạn {metric} (tối đa {limit}, hiện tại {value}).",
-    "goToEngagements": "Mở dự án"
+    "goToEngagements": "Mở dự án",
+    "evidenceNotLinked": "Bằng chứng chưa liên kết tới artifact"
   },
   "Findings": {
     "confidenceLabel": "Độ tin cậy",
@@ -5981,5 +5982,41 @@
     "emptySteps": "Chưa có bước nào.",
     "emptyVuln": "Chưa có lượt nghiên cứu lỗ hổng.",
     "reportLink": "Mở báo cáo engagement"
+  },
+  "Evidence": {
+    "title": "Bằng chứng",
+    "badgeTarget": "Bằng chứng được phép",
+    "badgeOperator": "Hạn chế",
+    "badgeLabSeed": "Lab seed",
+    "reveal": "Hiển thị",
+    "revealing": "Đang hiển thị...",
+    "conceal": "Ẩn",
+    "copy": "Sao chép",
+    "copied": "Đã sao chép",
+    "download": "Tải xuống",
+    "downloading": "Đang tải...",
+    "restrictedOperator": "Hạn chế — bí mật của người vận hành",
+    "labSeedMasked": "Lab seed — không phải bằng chứng mục tiêu",
+    "labSeedExplanation": "Dữ liệu lab seed luôn được che cho tới khi được thu thập thành bằng chứng mục tiêu được phép.",
+    "unclassified": "Bằng chứng chưa phân loại — chưa liên kết engagement",
+    "noCustody": "Không có bản ghi giám sát",
+    "provenance": "Nguồn gốc",
+    "hash": "SHA-256",
+    "size": "Kích thước",
+    "encoding": "Mã hóa",
+    "capturedAt": "Thời điểm thu thập",
+    "valueLabel": "Giá trị bằng chứng",
+    "hiddenAnnouncement": "Đã ẩn bằng chứng",
+    "revealedAnnouncement": "Đã hiển thị bằng chứng",
+    "loadError": "Không thể tải bằng chứng",
+    "copyError": "Không thể sao chép bằng chứng",
+    "downloadError": "Không thể tải bằng chứng",
+    "copyAuditNote": "Thao tác sao chép được ghi nhật ký trên máy chủ trước khi ghi clipboard.",
+    "artifactMissing": "Bằng chứng chưa liên kết tới artifact",
+    "custody": "Giám sát",
+    "operatorSecret": "bí mật người vận hành",
+    "targetEvidence": "bằng chứng mục tiêu",
+    "labSeed": "lab seed",
+    "unknownClass": "không xác định"
   }
 }

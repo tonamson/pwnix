@@ -15,6 +15,7 @@ import {
   Skeleton,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import EvidenceValue from '@/components/EvidenceValue';
 import {getEvidenceRawForPurpose, listCryptoEvidenceForEngagement} from '@/lib/api';
 import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
@@ -523,6 +524,50 @@ export default function EvidencePanel({
           )}
         </CardContent>
       </Card>
+    </section>
+  );
+}
+
+export type ArtifactEvidencePanelProps = {
+  artifactId: string;
+  secretClass: string;
+  provenance?: string;
+  sha256?: string;
+  size?: number;
+  capturedAt?: string;
+  custody?: string;
+  engagementId?: string;
+  surface?: 'detail' | 'report';
+};
+
+// ArtifactEvidencePanel renders the scoped artifact evidence block (metadata +
+// value) for artifact-backed proof on findings/reports/vault detail surfaces.
+export function ArtifactEvidencePanel({
+  artifactId,
+  secretClass,
+  provenance,
+  sha256,
+  size,
+  capturedAt,
+  custody,
+  engagementId,
+  surface = 'detail',
+}: ArtifactEvidencePanelProps) {
+  const t = useTranslations('Evidence');
+  return (
+    <section className="space-y-2 rounded-card border border-border bg-surface p-3" data-testid={`artifact-evidence-panel-${artifactId}`}>
+      <h3 className="font-mono text-xs uppercase tracking-wider text-muted">{t('title')}</h3>
+      <EvidenceValue
+        artifactId={artifactId}
+        secretClass={secretClass}
+        provenance={provenance}
+        sha256={sha256}
+        size={size}
+        capturedAt={capturedAt}
+        custody={custody}
+        engagementId={engagementId}
+        surface={surface}
+      />
     </section>
   );
 }

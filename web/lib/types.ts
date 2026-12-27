@@ -1061,6 +1061,8 @@ export type Artifact = {
   provenance: string;
   trust: string;
   created_at: string;
+  secret_class?: 'operator' | 'target_evidence' | 'lab_seed' | string;
+  engagement_id?: string;
 };
 
 export type UsageStats = {

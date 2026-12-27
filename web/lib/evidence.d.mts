@@ -1,0 +1,23 @@
+export type SecretClass = 'operator' | 'target_evidence' | 'lab_seed';
+export type EvidenceSurface = 'list' | 'detail' | 'report';
+export type AccessSurface = 'evidence' | 'report' | 'run';
+export type EvidencePolicy = {
+  renderable: boolean;
+  maskedByDefault: boolean;
+  reveal: boolean;
+  copy: boolean;
+  download: boolean;
+  badgeKey: string;
+};
+export declare const SECRET_CLASSES: SecretClass[];
+export declare const EVIDENCE_SURFACES: EvidenceSurface[];
+export declare function displayPolicy(secretClass: SecretClass | string, surface: EvidenceSurface | string): EvidencePolicy;
+export declare function isTargetEvidence(secretClass: string): boolean;
+export declare function isOperatorSecret(secretClass: string): boolean;
+export declare function isLabSeed(secretClass: string): boolean;
+export declare function maskEvidence(value: string): string;
+export declare function accessEventPayload(artifactId: string, action?: 'copy', surface?: AccessSurface): {action: string; surface: string};
+export declare function contentPath(artifactId: string, purpose?: 'reveal' | 'download'): string;
+export declare function accessPath(artifactId: string): string;
+export declare function accessSurfaceForEvidence(surface: EvidenceSurface | string): AccessSurface;
+export declare function hashPrefix(sha256: string, length?: number): string;
