@@ -4,9 +4,12 @@ name: Telegram notify on merge to main
 # (main). A merged pull request shows up here as a push to main, so this
 # covers "a PR merged successfully into main" as well as direct pushes.
 #
-# When the commit comes from a merged PR, the message spells out the PR
-# number and title, who opened and merged it, and a short summary of what
-# it changes (from the PR body). Direct pushes fall back to commit info.
+# When the commit comes from a merged PR, the message is a short Telegram
+# card (Vietnamese labels): PR number + title, who merged it, a single
+# one-line summary of what it solves, plus links to the PR and commit.
+# Direct pushes fall back to commit info. The message is sent as Telegram
+# HTML (parse_mode=HTML) with every value HTML-escaped and all raw
+# markdown (**, #, `, etc.) stripped, so nothing shows up as raw markup.
 #
 # workflow_dispatch lets you run it by hand from the Actions tab
 # ("Run workflow") to test the secrets / formatting without a real merge.
@@ -92,58 +95,81 @@ jobs:
           if [ -n "${COMMIT_MSG:-}" ]; then
             SUBJECT="$(printf '%s' "$COMMIT_MSG" | head -n 1)"
           elif [ "${EVENT_NAME}" = "workflow_dispatch" ]; then
-            SUBJECT="(manual test run)"
+            SUBJECT="(chạy thử thủ công)"
           else
-            SUBJECT="(no commit message)"
+            SUBJECT="(không có commit message)"
           fi
 
-          # Short "what it does" summary from the PR body: strip HTML comments,
-          # attribution/footer lines and markdown heading markers, keep the
-          # first few non-empty lines, and cap the length.
+          # Escape the three characters that matter for Telegram HTML so no
+          # interpolated value can break parse_mode=HTML or inject markup.
+          html_escape() {
+            printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+          }
+
+          # One short "giải quyết gì" line from the PR body: drop HTML
+          # comments, attribution/footer lines, markdown heading and list
+          # markers, turn [text](url) into text, strip every inline markdown
+          # marker (* _ ` ~), skip bare section headings, then keep only the
+          # first real line and cap its length. The result is plain prose with
+          # no markdown characters left to leak into Telegram.
           summarize() {
             printf '%s\n' "$1" \
               | sed -E 's/<!--.*-->//g' \
-              | grep -vE '^_Requested by' \
-              | grep -vE '^🤖 Generated' \
-              | grep -vE '^https://claude\.ai/code' \
-              | sed -E 's/^#+[[:space:]]*//' \
-              | grep -vE '^[[:space:]]*$' \
-              | head -n 6 \
-              | cut -c1-600
+              | grep -viE '^[[:space:]]*(_Requested by|🤖 Generated|_Generated|https://claude\.ai/code)' \
+              | sed -E 's/\[([^]]+)\]\([^)]+\)/\1/g' \
+              | sed -E 's/^[[:space:]]*#+[[:space:]]*//' \
+              | sed -E 's/^[[:space:]]*[-*+][[:space:]]+//' \
+              | sed -E 's/[*_`~]+//g' \
+              | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' \
+              | grep -vE '^$' \
+              | grep -viE '^(summary|test|tests|changes|what it does|tóm tắt)$' \
+              | head -n 1 \
+              | sed -E 's/[[:space:]]*:[[:space:]]*$//' \
+              | cut -c1-240
           }
 
-          # --- build the message (plain text, no parse mode) ---
+          # --- build the message (Telegram HTML, every value escaped) ---
+          REPO_E="$(html_escape "${REPO}")"
+          REF_E="$(html_escape "${REF_NAME}")"
+          COMMIT_LINK_E="$(html_escape "${COMMIT_LINK}")"
           if [ -n "${PR_NUMBER}" ]; then
             SUMMARY="$(summarize "${PR_BODY}")"
-            [ -z "${SUMMARY}" ] && SUMMARY="${PR_TITLE}"
-            TEXT="$(printf '%s\n' \
-              "✅ Merged to ${REF_NAME} on ${REPO}" \
-              "" \
-              "PR #${PR_NUMBER}: ${PR_TITLE}" \
-              "Opened by: ${PR_AUTHOR:-unknown}" \
-              "Merged by: ${PR_MERGED_BY:-${ACTOR}}" \
-              "" \
-              "What it does:" \
-              "${SUMMARY}" \
-              "" \
-              "PR: ${PR_URL}" \
-              "Commit: ${SHORT_SHA}" \
-              "${COMMIT_LINK}")"
+            TITLE_E="$(html_escape "${PR_TITLE}")"
+            MERGER_E="$(html_escape "${PR_MERGED_BY:-${ACTOR}}")"
+            PR_URL_E="$(html_escape "${PR_URL}")"
+            lines=(
+              "✅ <b>Đã merge vào ${REF_E} · ${REPO_E}</b>"
+              ""
+              "📌 <b>PR #${PR_NUMBER}</b>: ${TITLE_E}"
+              "👤 Người merge: ${MERGER_E}"
+            )
+            if [ -n "${SUMMARY}" ] && [ "${SUMMARY}" != "${PR_TITLE}" ]; then
+              lines+=("📝 $(html_escape "${SUMMARY}")")
+            fi
+            lines+=(
+              ""
+              "🔗 <a href=\"${PR_URL_E}\">Mở PR #${PR_NUMBER}</a> · <a href=\"${COMMIT_LINK_E}\">commit ${SHORT_SHA}</a>"
+            )
+            TEXT="$(printf '%s\n' "${lines[@]}")"
           else
             # Direct push with no associated PR (or a manual run).
+            SUBJECT_E="$(html_escape "${SUBJECT}")"
+            ACTOR_E="$(html_escape "${ACTOR}")"
             TEXT="$(printf '%s\n' \
-              "✅ Pushed to ${REF_NAME} on ${REPO}" \
+              "📦 <b>Push vào ${REF_E} · ${REPO_E}</b>" \
               "" \
-              "Commit: ${SHORT_SHA} — ${SUBJECT}" \
-              "Author: ${ACTOR}" \
-              "${COMMIT_LINK}")"
+              "📝 commit ${SHORT_SHA}: ${SUBJECT_E}" \
+              "👤 Tác giả: ${ACTOR_E}" \
+              "" \
+              "🔗 <a href=\"${COMMIT_LINK_E}\">Xem commit</a>")"
           fi
 
-          # --- send via the Telegram Bot API ---
+          # --- send via the Telegram Bot API (HTML parse mode) ---
           http_code="$(curl --silent --show-error --output /tmp/tg_resp.json \
             --write-out '%{http_code}' \
             "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
             --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "parse_mode=HTML" \
             --data-urlencode "disable_web_page_preview=true" \
             --data-urlencode "text=${TEXT}")"
 
