@@ -3032,6 +3032,7 @@
     "emptyHint": "Findings show up here after a campaign runs and finds something.",
     "title": "Findings",
     "subtitle": "Review discovered vulnerabilities, how they were verified and their evidence.",
+    "findingsTotal": "{count} findings",
     "loading": "Loading findings...",
     "loadError": "Could not load findings",
     "retry": "Retry",

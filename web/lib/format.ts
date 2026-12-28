@@ -206,3 +206,31 @@ export function severityTone(severity: string | null | undefined): Tone {
       return 'neutral';
   }
 }
+
+// Severity tone tuned for an at-a-glance hot->cool scale on findings lists and
+// summaries: critical/high read as danger (red), medium as warning (amber), and
+// low/info as neutral (grey) so the lower severities don't borrow the
+// attention-grabbing "info"/primary colour. Prefer this over severityTone for
+// severity badges and bars.
+export function severityDisplayTone(severity: string | null | undefined): Tone {
+  const key = (severity ?? '').trim().toLowerCase();
+  switch (key) {
+    case 'critical':
+    case 'high':
+    case 'severe':
+      return 'danger';
+    case 'medium':
+    case 'moderate':
+      return 'warning';
+    default:
+      return 'neutral';
+  }
+}
+
+// Rank for sorting findings worst-first (critical = 0). Unknown severities sort
+// last so they never jump ahead of a known high-severity finding.
+export function severityRank(severity: string | null | undefined): number {
+  const order = ['critical', 'high', 'medium', 'low', 'info'];
+  const idx = order.indexOf((severity ?? '').trim().toLowerCase());
+  return idx === -1 ? order.length : idx;
+}
