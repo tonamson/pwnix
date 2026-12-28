@@ -71,6 +71,7 @@ var sharedDoctrineOrder = []string{
 	"shared/lab-opsec",
 	"shared/reverse-engineering",
 	"shared/evidence-capture",
+	"shared/anti-forensics",
 }
 
 // embeddedSkillTable is the read-only compiled skill table. It is loaded once
@@ -160,6 +161,7 @@ var sharedSkillHeadings = map[string]string{
 	"shared/lab-opsec":           "# LAB-FIRST OPSEC DOCTRINE",
 	"shared/reverse-engineering": "# REVERSE ENGINEERING DOCTRINE",
 	"shared/evidence-capture":    "# EVIDENCE CAPTURE DOCTRINE",
+	"shared/anti-forensics":      "# ANTI-FORENSICS DOCTRINE",
 }
 
 func skillHeading(key string) string {

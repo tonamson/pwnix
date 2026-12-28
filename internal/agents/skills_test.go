@@ -21,6 +21,7 @@ var expectedSharedSkillNames = []string{
 	"shared/lab-opsec",
 	"shared/reverse-engineering",
 	"shared/evidence-capture",
+	"shared/anti-forensics",
 }
 
 func TestEmbeddedSkillsPresentHashedAndBoundaryFirst(t *testing.T) {
@@ -59,6 +60,7 @@ func TestEmbeddedSkillsPresentHashedAndBoundaryFirst(t *testing.T) {
 			"LAB-FIRST OPSEC DOCTRINE",
 			"REVERSE ENGINEERING DOCTRINE",
 			"EVIDENCE CAPTURE DOCTRINE",
+			"ANTI-FORENSICS DOCTRINE",
 		} {
 			idx := strings.Index(sys, doctrine)
 			require.GreaterOrEqual(t, idx, 0, "missing %s", doctrine)
@@ -87,6 +89,10 @@ func TestEmbeddedSkillsPresentHashedAndBoundaryFirst(t *testing.T) {
 		"never prohibit", "redaction exemption",
 	} {
 		require.Contains(t, ec, want)
+	}
+	af := strings.ToLower(skills["shared/anti-forensics"].Content)
+	for _, want := range []string{"host_antiforensics", "tools/antiforensics", "cleanup", "evidence", "af.py"} {
+		require.Contains(t, af, want)
 	}
 	require.NotContains(t, strings.ToLower(skills["supervisor"].Content), "allowed to call sandbox tools")
 }

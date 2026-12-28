@@ -27,6 +27,13 @@ var fixedCommands = map[string]CommandMetadata{
 	"linpeas":      {Action: "linpeas", Command: "bash -s", TechniqueIDs: []string{"T1082", "T1057", "T1083", "T1049"}},
 	"lsof":         {Action: "lsof", Command: "lsof -nP -i", TechniqueIDs: []string{"T1049"}},
 	"pspy":         {Action: "pspy", Command: "timeout <duration> /tmp/pspy64 -pf -i 1000", TechniqueIDs: []string{"T1057"}, RequiresPSPy: true},
+	// host_antiforensics actions: af.py is piped over SSH stdin (python3 -).
+	"af_inventory": {Action: "af_inventory", Command: "python3 - inventory -m <marker> --hours 24", TechniqueIDs: []string{"T1070", "T1083"}},
+	"af_scrub":     {Action: "af_scrub", Command: "python3 - scrub -m <marker> [--host <host>]", TechniqueIDs: []string{"T1070", "T1070.004"}},
+	"af_journal":   {Action: "af_journal", Command: "python3 - journal -m <marker>", TechniqueIDs: []string{"T1070"}},
+	"af_timestomp": {Action: "af_timestomp", Command: "python3 - timestomp <path> --ref <ref>", TechniqueIDs: []string{"T1070.006"}},
+	"af_fixdir":    {Action: "af_fixdir", Command: "python3 - fixdir <path>", TechniqueIDs: []string{"T1070.006"}},
+	"af_harden":    {Action: "af_harden", Command: "python3 - harden", TechniqueIDs: []string{"T1562", "T1562.002"}},
 }
 
 func CommandCatalog() []CommandMetadata {

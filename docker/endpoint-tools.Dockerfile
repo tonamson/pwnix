@@ -13,7 +13,9 @@ RUN apk add --no-cache ca-certificates=20261020-r0 \
     && chmod 0755 /work /work/input /work/out \
     && chmod 0700 /work/creds /work/.rt
 COPY endpoint-tools/run_endpoint.sh /opt/rt-endpoint/run_endpoint.sh
-RUN chmod 0755 /opt/rt-endpoint/run_endpoint.sh
+COPY endpoint-tools/af.py /opt/rt-endpoint/af.py
+RUN chmod 0755 /opt/rt-endpoint/run_endpoint.sh \
+    && chmod 0644 /opt/rt-endpoint/af.py
 LABEL org.opencontainers.image.title="pwnix-tools-endpoint" \
       org.opencontainers.image.description="Fixed-argv assigned Linux endpoint wrapper" \
       org.opencontainers.image.version="1" \

@@ -11,7 +11,7 @@ import (
 )
 
 func init() {
-	for _, tool := range []string{"linux_enum", "pspy_capture", "lsof_enum"} {
+	for _, tool := range []string{"linux_enum", "pspy_capture", "lsof_enum", "host_antiforensics"} {
 		if err := RegisterInputPreparer(tool, endpointInputPreparer{}); err != nil {
 			panic(err)
 		}
@@ -24,7 +24,7 @@ type endpointInputPreparer struct{}
 // stages the pinned known_hosts and SSH private key, and returns non-secret
 // host/port/user env. No arbitrary host/command input exists.
 func (endpointInputPreparer) PrepareToolInput(ctx context.Context, req PrepareRequest) (PrepareResult, error) {
-	if req.ToolName != "linux_enum" && req.ToolName != "pspy_capture" && req.ToolName != "lsof_enum" {
+	if req.ToolName != "linux_enum" && req.ToolName != "pspy_capture" && req.ToolName != "lsof_enum" && req.ToolName != "host_antiforensics" {
 		return PrepareResult{}, fmt.Errorf("endpointinputs: unexpected tool %q", req.ToolName)
 	}
 	obj, err := req.Manifest.ValidateArgs(req.Args)
