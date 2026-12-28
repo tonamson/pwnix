@@ -107,22 +107,23 @@ jobs:
           }
 
           # One short "giải quyết gì" line from the PR body: drop HTML
-          # comments, attribution/footer lines, markdown heading and list
-          # markers, turn [text](url) into text, strip every inline markdown
-          # marker (* _ ` ~), skip bare section headings, then keep only the
-          # first real line and cap its length. The result is plain prose with
-          # no markdown characters left to leak into Telegram.
+          # comments, attribution/footer lines and whole markdown heading
+          # lines, turn [text](url) into text, strip list markers and every
+          # inline markdown marker (* _ ` ~), skip bare section headings, then
+          # keep only the first real prose line and cap its length. The result
+          # is plain prose with no markdown characters left to leak into
+          # Telegram, and it skips headings so the summary is real content.
           summarize() {
             printf '%s\n' "$1" \
               | sed -E 's/<!--.*-->//g' \
               | grep -viE '^[[:space:]]*(_Requested by|🤖 Generated|_Generated|https://claude\.ai/code)' \
+              | grep -vE '^[[:space:]]*#' \
               | sed -E 's/\[([^]]+)\]\([^)]+\)/\1/g' \
-              | sed -E 's/^[[:space:]]*#+[[:space:]]*//' \
               | sed -E 's/^[[:space:]]*[-*+][[:space:]]+//' \
               | sed -E 's/[*_`~]+//g' \
               | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' \
               | grep -vE '^$' \
-              | grep -viE '^(summary|test|tests|changes|what it does|tóm tắt)$' \
+              | grep -viE '^(summary|test|tests|changes|what it does|tóm tắt|vì sao|sửa gì|ví dụ)$' \
               | head -n 1 \
               | sed -E 's/[[:space:]]*:[[:space:]]*$//' \
               | cut -c1-240
