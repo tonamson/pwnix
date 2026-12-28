@@ -80,6 +80,7 @@ export default function NodeLogsClient() {
   const [node, setNode] = useState<Node | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [truncated, setTruncated] = useState(false);
 
   useEffect(() => {
     setRunId(queryParam('run_id'));
@@ -103,6 +104,9 @@ export default function NodeLogsClient() {
           listRunNodes(runId, {signal}).catch(() => [] as Node[]),
         ]);
         if (signal.aborted) return;
+        // The logs endpoint has no node filter, so we fetch a run window and
+        // filter client-side. A full window means older steps may be cut off.
+        setTruncated(logs.data.length >= 1000);
         setEvents(logs.data.filter((event) => event.node_id === nodeId));
         setNode(nodeList.find((item) => item.id === nodeId) ?? null);
       } catch (err) {
@@ -168,7 +172,13 @@ export default function NodeLogsClient() {
           ) : orderedEvents.length === 0 ? (
             <EmptyState title={t('empty')} description={t('emptyHint')} />
           ) : (
-            <ol className="space-y-2">
+            <>
+              {truncated ? (
+                <p className="mb-2 border border-warning/30 bg-warning/10 p-2 text-xs text-warning">
+                  {t('truncatedNotice')}
+                </p>
+              ) : null}
+              <ol className="space-y-2">
               {orderedEvents.map((event) => {
                 const lane = laneOf(event.kind);
                 const payload = prettyJSON(event.payload_json);
@@ -209,7 +219,8 @@ export default function NodeLogsClient() {
                   </li>
                 );
               })}
-            </ol>
+              </ol>
+            </>
           )}
         </CardContent>
       </Card>

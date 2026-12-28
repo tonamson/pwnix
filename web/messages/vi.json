@@ -127,6 +127,7 @@
     "missingParamsHint": "Mở màn hình này từ một node trong đồ thị tấn công.",
     "empty": "Chưa có hoạt động nào cho vector này",
     "emptyHint": "Các bước sẽ hiện ở đây khi agent chạy vector này.",
+    "truncatedNotice": "Đang hiện các bước mới nhất; các bước cũ hơn có thể bị cắt bớt với lượt chạy dài.",
     "payloadToggle": "Chi tiết"
   },
   "Events": {

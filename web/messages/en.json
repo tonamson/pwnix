@@ -127,6 +127,7 @@
     "missingParamsHint": "Open this view from a node in the attack graph.",
     "empty": "No activity recorded for this vector",
     "emptyHint": "Steps appear here once the agent runs this vector.",
+    "truncatedNotice": "Showing the most recent steps; earlier steps may be cut off on long runs.",
     "payloadToggle": "Details"
   },
   "Events": {
