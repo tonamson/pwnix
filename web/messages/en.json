@@ -640,7 +640,14 @@
     "sevHigh": "High",
     "sevMedium": "Medium",
     "sevLow": "Low",
-    "sevInfo": "Info"
+    "sevInfo": "Info",
+    "reportSummaryTitle": "Report summary",
+    "reportGeneratedAt": "Generated {time}",
+    "reportDownload": "Download report (.zip)",
+    "reportDownloadError": "Report download failed",
+    "reportWarningsTitle": "Notes",
+    "reportPersistenceNote": "No persistence was performed during this engagement.",
+    "reportFullTitle": "Full report"
   },
   "RateLimits": {
     "title": "Rate Limits",

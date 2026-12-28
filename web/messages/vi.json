@@ -640,7 +640,14 @@
     "sevHigh": "Cao",
     "sevMedium": "Trung bình",
     "sevLow": "Thấp",
-    "sevInfo": "Thông tin"
+    "sevInfo": "Thông tin",
+    "reportSummaryTitle": "Báo cáo tóm tắt",
+    "reportGeneratedAt": "Tạo lúc {time}",
+    "reportDownload": "Tải báo cáo (.zip)",
+    "reportDownloadError": "Tải báo cáo thất bại",
+    "reportWarningsTitle": "Lưu ý",
+    "reportPersistenceNote": "Không thực hiện cài cắm duy trì (persistence) trong dự án này.",
+    "reportFullTitle": "Nội dung đầy đủ"
   },
   "RateLimits": {
     "title": "Giới hạn tốc độ",
