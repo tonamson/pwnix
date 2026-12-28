@@ -6223,6 +6223,8 @@
     "reveal": "Reveal",
     "revealing": "Revealing...",
     "conceal": "Conceal",
+    "expandRaw": "Expand",
+    "collapseRaw": "Collapse",
     "copy": "Copy",
     "copied": "Copied",
     "download": "Download",
