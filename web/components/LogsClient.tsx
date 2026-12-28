@@ -28,6 +28,7 @@ import {
   type BadgeTone,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import NodeLogsClient from '@/components/NodeLogsClient';
 import {exportAuditLogs, exportSystemLogs, getLogEvents, getSystemLogs} from '@/lib/api';
 import type {LogEventsQuery} from '@/lib/api';
 import {triggerBlobDownload} from '@/lib/download.mjs';
@@ -180,6 +181,16 @@ export default function LogsClient() {
 
   const [activeTab, setActiveTab] = useState<'audit' | 'system'>('audit');
 
+  // Focused per-vector activity log: /logs?run_id=&node_id= deep-link, opened in
+  // a new tab from the attack graph. Detected after mount to avoid a hydration
+  // mismatch (window is absent during static export).
+  const [focusVectorLog, setFocusVectorLog] = useState(false);
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    setFocusVectorLog(Boolean(params.get('run_id') && params.get('node_id')));
+  }, []);
+
   const [draft, setDraft] = useState<DraftFilters>(emptyDraft);
   const [applied, setApplied] = useState<LogEventsQuery>({limit: Number(DEFAULT_LIMIT)});
   const [afterSeqHistory, setAfterSeqHistory] = useState<number[]>([]);
@@ -234,6 +245,7 @@ export default function LogsClient() {
       setSystemError('');
       return;
     }
+    if (focusVectorLog) return;
     const controller = new AbortController();
     const {signal} = controller;
     async function load() {
@@ -262,7 +274,7 @@ export default function LogsClient() {
     }
     void load();
     return () => controller.abort();
-  }, [ready, token, applied, retryTick]);
+  }, [ready, token, applied, retryTick, focusVectorLog]);
 
   useEffect(() => {
     if (!ready || !token || activeTab !== 'system') return;
@@ -533,6 +545,10 @@ export default function LogsClient() {
       : verifyOk === false
         ? t('verifyFailedHint')
         : t('verifyUnknownHint');
+
+  if (focusVectorLog) {
+    return <NodeLogsClient />;
+  }
 
   return (
     <div className="space-y-6">
