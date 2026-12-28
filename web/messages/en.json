@@ -647,7 +647,15 @@
     "reportDownloadError": "Report download failed",
     "reportWarningsTitle": "Notes",
     "reportPersistenceNote": "No persistence was performed during this engagement.",
-    "reportFullTitle": "Full report"
+    "reportFullTitle": "Full report",
+    "analysisTitle": "Analysis",
+    "analysisSeverityTitle": "Severity distribution",
+    "analysisRunsTitle": "Run progress",
+    "analysisRunsHeadline": "{done}/{total} runs completed",
+    "runStatusCompleted": "Completed",
+    "runStatusRunning": "In progress",
+    "runStatusFailed": "Failed",
+    "runStatusStopped": "Stopped"
   },
   "RateLimits": {
     "title": "Rate Limits",

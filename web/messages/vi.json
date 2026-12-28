@@ -647,7 +647,15 @@
     "reportDownloadError": "Tải báo cáo thất bại",
     "reportWarningsTitle": "Lưu ý",
     "reportPersistenceNote": "Không thực hiện cài cắm duy trì (persistence) trong dự án này.",
-    "reportFullTitle": "Nội dung đầy đủ"
+    "reportFullTitle": "Nội dung đầy đủ",
+    "analysisTitle": "Phân tích",
+    "analysisSeverityTitle": "Phân bố mức độ",
+    "analysisRunsTitle": "Tiến trình lượt chạy",
+    "analysisRunsHeadline": "{done}/{total} lượt chạy hoàn tất",
+    "runStatusCompleted": "Hoàn tất",
+    "runStatusRunning": "Đang chạy",
+    "runStatusFailed": "Thất bại",
+    "runStatusStopped": "Đã dừng"
   },
   "RateLimits": {
     "title": "Giới hạn tốc độ",

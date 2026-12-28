@@ -3,12 +3,17 @@
 import {useEffect, useMemo, useState} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import {Link} from '@/i18n/navigation';
-import {ApiError, downloadEngagementReportExport, getEngagementReport} from '@/lib/api';
+import {
+  ApiError,
+  downloadEngagementReportExport,
+  getEngagementReport,
+  listRunsByEngagement,
+} from '@/lib/api';
 import {formatDateTimeLocal, type Tone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import {useUiMode} from '@/components/use-ui-mode';
-import type {EngagementReportResponse, ReportFinding} from '@/lib/types';
+import type {EngagementReportResponse, ReportFinding, Run} from '@/lib/types';
 import {
   Badge,
   Button,
@@ -72,6 +77,45 @@ function sortBySeverity(findings: ReportFinding[]): ReportFinding[] {
 function asWarnings(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
   return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0);
+}
+
+const TONE_VAR: Record<Tone, string> = {
+  danger: 'var(--danger)',
+  warning: 'var(--warning)',
+  success: 'var(--success)',
+  info: 'var(--primary)',
+  neutral: 'var(--muted)',
+};
+
+function BarRow({
+  label,
+  count,
+  max,
+  tone,
+}: {
+  label: string;
+  count: number;
+  max: number;
+  tone: Tone;
+}) {
+  const pct = max > 0 ? Math.max(count > 0 ? 6 : 0, Math.round((count / max) * 100)) : 0;
+  return (
+    <div className="flex items-center gap-3">
+      <div className="w-24 shrink-0 truncate text-xs text-muted">{label}</div>
+      <div className="h-2 flex-1 bg-surface-2">
+        <div className="h-2" style={{width: `${pct}%`, backgroundColor: TONE_VAR[tone]}} />
+      </div>
+      <div className="w-8 shrink-0 text-right text-xs tabular-nums text-text">{count}</div>
+    </div>
+  );
+}
+
+function runStatusGroup(status: string): 'completed' | 'failed' | 'running' | 'stopped' {
+  const key = (status ?? '').trim().toLowerCase();
+  if (key === 'completed') return 'completed';
+  if (key === 'failed') return 'failed';
+  if (key === 'stopped') return 'stopped';
+  return 'running';
 }
 
 function triggerBlobDownload(filename: string, blob: Blob): void {
@@ -146,6 +190,7 @@ export default function EngagementInsights({engagementId}: {engagementId: string
   const [error, setError] = useState('');
   const [noReport, setNoReport] = useState(false);
   const [retryTick, setRetryTick] = useState(0);
+  const [runs, setRuns] = useState<Run[]>([]);
 
   useEffect(() => {
     if (!ready || !token) return;
@@ -173,6 +218,21 @@ export default function EngagementInsights({engagementId}: {engagementId: string
     return () => controller.abort();
   }, [ready, token, engagementId, retryTick]);
 
+  useEffect(() => {
+    if (!ready || !token) return;
+    const controller = new AbortController();
+    listRunsByEngagement(engagementId, {signal: controller.signal})
+      .then((list) => {
+        if (controller.signal.aborted) return;
+        setRuns(Array.isArray(list) ? list : []);
+      })
+      .catch(() => {
+        // Run progress is a secondary signal; stay silent if it can't load.
+        if (!controller.signal.aborted) setRuns([]);
+      });
+    return () => controller.abort();
+  }, [ready, token, engagementId, retryTick]);
+
   const verified = useMemo(() => asFindings(report?.model?.verified_findings), [report]);
   const unverified = useMemo(() => asFindings(report?.model?.unverified_findings), [report]);
 
@@ -184,6 +244,18 @@ export default function EngagementInsights({engagementId}: {engagementId: string
 
   const severityLabel = (sev: string) => t(SEVERITY_TILE_KEYS[normalizeSeverity(sev)]);
   const affectedLabel = t('findingsAffectedLabel');
+
+  const severityMax = useMemo(
+    () => Math.max(1, ...SEVERITY_ORDER.map((sev) => severityCounts[sev] ?? 0)),
+    [severityCounts],
+  );
+  const runGroups = useMemo(() => {
+    const counts = {completed: 0, running: 0, failed: 0, stopped: 0};
+    for (const run of runs) counts[runStatusGroup(run.status)] += 1;
+    return counts;
+  }, [runs]);
+  const runMax = Math.max(1, runGroups.completed, runGroups.running, runGroups.failed, runGroups.stopped);
+  const showAnalysis = !loading && !error && (verified.length > 0 || runs.length > 0);
 
   const reportLang: 'en' | 'vi' = locale.startsWith('vi') ? 'vi' : 'en';
   const narrative =
@@ -314,6 +386,53 @@ export default function EngagementInsights({engagementId}: {engagementId: string
         )}
       </CardContent>
     </Card>
+
+    {showAnalysis ? (
+      <Card>
+        <CardHeader>
+          <CardTitle>{t('analysisTitle')}</CardTitle>
+        </CardHeader>
+        <CardContent className="grid gap-6 sm:grid-cols-2">
+          {verified.length > 0 ? (
+            <div className="space-y-2">
+              <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                {t('analysisSeverityTitle')}
+              </div>
+              <div className="space-y-1.5">
+                {SEVERITY_ORDER.filter((sev) => severityCounts[sev] > 0).map((sev) => (
+                  <BarRow
+                    key={sev}
+                    label={severityLabel(sev)}
+                    count={severityCounts[sev]}
+                    max={severityMax}
+                    tone={severityDisplayTone(sev)}
+                  />
+                ))}
+              </div>
+            </div>
+          ) : null}
+
+          {runs.length > 0 ? (
+            <div className="space-y-2">
+              <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                {t('analysisRunsTitle')}
+              </div>
+              <p className="text-sm text-text">
+                {t('analysisRunsHeadline', {done: runGroups.completed, total: runs.length})}
+              </p>
+              <div className="space-y-1.5">
+                <BarRow label={t('runStatusCompleted')} count={runGroups.completed} max={runMax} tone="success" />
+                <BarRow label={t('runStatusRunning')} count={runGroups.running} max={runMax} tone="warning" />
+                <BarRow label={t('runStatusFailed')} count={runGroups.failed} max={runMax} tone="danger" />
+                {runGroups.stopped > 0 ? (
+                  <BarRow label={t('runStatusStopped')} count={runGroups.stopped} max={runMax} tone="neutral" />
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
+    ) : null}
 
     {showReportCard ? (
       <Card>
