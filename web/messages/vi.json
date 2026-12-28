@@ -3082,6 +3082,8 @@
     "title": "Phát hiện",
     "subtitle": "Xem các lỗ hổng đã phát hiện, mức xác minh và bằng chứng đi kèm.",
     "findingsTotal": "{count} phát hiện",
+    "findingsShowingOf": "Đang hiện {shown}/{total}",
+    "findingsShowMore": "Hiển thị thêm {count}",
     "loading": "Đang tải phát hiện...",
     "loadError": "Không thể tải phát hiện",
     "retry": "Thử lại",
