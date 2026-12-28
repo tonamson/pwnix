@@ -635,7 +635,7 @@
     "findingsAffectedLabel": "Affected",
     "findingsConfirmedLabel": "Verified",
     "findingsUnverifiedLabel": "Unverified",
-    "findingsUnverifiedHint": "{count} more unverified findings — switch to Advanced to view.",
+    "findingsUnverifiedHint": "{count} more unverified findings. Switch to Advanced to view them.",
     "sevCritical": "Critical",
     "sevHigh": "High",
     "sevMedium": "Medium",

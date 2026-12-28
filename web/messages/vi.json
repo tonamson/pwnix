@@ -635,7 +635,7 @@
     "findingsAffectedLabel": "Ảnh hưởng",
     "findingsConfirmedLabel": "Đã xác minh",
     "findingsUnverifiedLabel": "Chưa xác minh",
-    "findingsUnverifiedHint": "Còn {count} phát hiện chưa xác minh — bật chế độ Nâng cao để xem.",
+    "findingsUnverifiedHint": "Còn {count} phát hiện chưa xác minh. Bật chế độ Nâng cao để xem.",
     "sevCritical": "Nghiêm trọng",
     "sevHigh": "Cao",
     "sevMedium": "Trung bình",
