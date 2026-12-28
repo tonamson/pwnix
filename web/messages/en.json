@@ -1336,6 +1336,8 @@
     "errorTitle": "Could not load supervisor chat",
     "liveConnected": "Live",
     "liveReconnecting": "Reconnecting...",
+    "responding": "Supervisor is responding…",
+    "responseTimeout": "Supervisor is taking longer than expected. The reply will appear here when it is ready.",
     "messageListLabel": "Messages",
     "pending": "Sending",
     "sendError": "Could not send message",

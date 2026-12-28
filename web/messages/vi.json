@@ -1336,6 +1336,8 @@
     "errorTitle": "Không thể tải trò chuyện Supervisor",
     "liveConnected": "Trực tiếp",
     "liveReconnecting": "Đang kết nối lại...",
+    "responding": "Supervisor đang trả lời…",
+    "responseTimeout": "Supervisor đang xử lý lâu hơn dự kiến. Câu trả lời sẽ hiện ở đây ngay khi sẵn sàng.",
     "messageListLabel": "Tin nhắn",
     "pending": "Đang gửi",
     "sendError": "Không thể gửi tin nhắn",
