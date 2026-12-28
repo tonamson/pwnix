@@ -24,6 +24,7 @@ import {
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import NetworkDiagram from '@/components/NetworkDiagram';
 import {Link} from '@/i18n/navigation';
 import {ApiError, createAsset, createSegment, getTopology, listEngagements} from '@/lib/api';
 import {humanizeEnum} from '@/lib/format';
@@ -653,13 +654,27 @@ export default function TopologyClient() {
                 </Button>
               </div>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-4">
               {assets.length === 0 ? (
                 <EmptyState title={t('graphEmpty')} className="py-6" />
               ) : (
+                <NetworkDiagram
+                  segments={segments}
+                  assets={assets}
+                  servicesByAsset={servicesByAsset}
+                  edges={edges}
+                  selectedAssetId={selectedAssetId}
+                  onSelectAsset={(assetId) =>
+                    setSelectedAssetId((current) => (current === assetId ? null : assetId))
+                  }
+                  ariaLabel={t('diagramAriaLabel')}
+                />
+              )}
+              {assets.length > 0 ? (
                 <div
                   ref={graphRef}
                   tabIndex={-1}
+                  aria-label={t('graphAccessibleListLabel')}
                   className="flex flex-wrap gap-2 rounded-none border border-border bg-surface-2/40 p-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   {assets.map((asset, index) => (
@@ -681,7 +696,7 @@ export default function TopologyClient() {
                     </button>
                   ))}
                 </div>
-              )}
+              ) : null}
             </CardContent>
           </Card>
 
