@@ -180,3 +180,47 @@ func TestLabInternalToolEgressAllowsLocalOnly(t *testing.T) {
 	err := policy.AllowInternalTool(env.ctx, labID, "cve_search", "research")
 	require.ErrorIs(t, err, tor.ErrTorProfileRequired)
 }
+
+// TestLabSessionEgressBypassesTorButInternetDefaultsOnFailClosed pins the
+// operator policy for session egress: Tor is the default for every engagement
+// (Environment normalizes to "production"), an explicit local lab engagement
+// bypasses Tor and dials direct, and when Tor is the required plane but is not
+// ready the session fails closed instead of silently leaking the real IP.
+func TestLabSessionEgressBypassesTorButInternetDefaultsOnFailClosed(t *testing.T) {
+	env := newPartnerEnv(t)
+	guards := &fakeGuardPusher{}
+	network := &fakeNetworkEnsurer{info: sandbox.NetworkInfo{Name: "rt-eng-anon", ProxyURL: "http://rtguard:8080"}}
+	// Tor endpoint deliberately unavailable: proves the lab path needs no Tor at
+	// all, and that a non-lab (production-default) engagement fails closed rather
+	// than falling back to a direct connection.
+	policy := &PartnerEgressPolicy{
+		Store: env.st, Profiles: &tor.ProfileService{Store: env.st, Sealer: env.sealer},
+		Guards: guards, Network: network,
+		Endpoint:    func() (sandbox.TorEndpoint, bool) { return sandbox.TorEndpoint{}, false },
+		ProxySecret: func(string) string { return "secret" },
+	}
+
+	// Default (production) engagement: Tor is mandatory. With no Tor profile/
+	// endpoint the request fails closed — no direct grant, no anon network pushed.
+	_, err := policy.ApproveSessionEgress(env.ctx, egressReq(env.engID, false, false))
+	require.ErrorIs(t, err, tor.ErrTorProfileRequired)
+	require.Zero(t, network.calls)
+	require.Zero(t, guards.calls)
+
+	// Explicit local lab engagement: internal/private, outside the Internet Tor
+	// rule. A local session (no L3 segment) gets a direct grant with no anonymity.
+	labID := "eng-lab-session"
+	require.NoError(t, env.st.CreateEngagement(env.ctx, domain.Engagement{
+		ID: labID, Name: "Lab session", Status: domain.EngagementActive,
+		ValidFrom: env.now.Add(-time.Hour), ValidTo: env.now.Add(time.Hour),
+		Profile: domain.EngagementProfileWeb, Environment: domain.EnvironmentLab,
+		CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	grant, err := policy.ApproveSessionEgress(env.ctx, egressReq(labID, false, false))
+	require.NoError(t, err)
+	require.False(t, grant.RequireAnonymity)
+	require.Empty(t, grant.NetworkName)
+	require.Empty(t, grant.ProxyURL)
+	require.Zero(t, network.calls)
+	require.Zero(t, guards.calls)
+}
