@@ -29,7 +29,13 @@ import {
   listRunFindings,
   listRunsByEngagement,
 } from '@/lib/api';
-import {formatDateTimeLocal, humanizeEnum, severityTone, statusTone} from '@/lib/format';
+import {
+  formatDateTimeLocal,
+  humanizeEnum,
+  severityDisplayTone,
+  severityRank,
+  statusTone,
+} from '@/lib/format';
 import {isSafeUrl} from '@/lib/safeMarkdown.mjs';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
@@ -368,13 +374,36 @@ export default function FindingsClient() {
 
   const filteredFindings = useMemo(
     () =>
-      findings.filter((finding) => {
-        if (severity && finding.severity !== severity) return false;
-        if (findingStatus && finding.status !== findingStatus) return false;
-        if (verificationPolicy && finding.verification_policy !== verificationPolicy) return false;
-        return true;
-      }),
+      findings
+        .filter((finding) => {
+          if (severity && finding.severity !== severity) return false;
+          if (findingStatus && finding.status !== findingStatus) return false;
+          if (verificationPolicy && finding.verification_policy !== verificationPolicy) return false;
+          return true;
+        })
+        // Worst-first so the most serious findings are always at the top of the
+        // list, regardless of the order the runs returned them in.
+        .sort((a, b) => severityRank(a.severity) - severityRank(b.severity)),
     [findings, severity, findingStatus, verificationPolicy],
+  );
+
+  // Severity breakdown across the filtered findings, for the at-a-glance summary
+  // row. Only severities actually present are shown.
+  const severitySummary = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const finding of filteredFindings) {
+      const key = (finding.severity ?? '').trim().toLowerCase();
+      if (!key) continue;
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    return ['critical', 'high', 'medium', 'low', 'info']
+      .filter((key) => counts[key] > 0)
+      .map((key) => ({severity: key, count: counts[key]}));
+  }, [filteredFindings]);
+
+  const selectedEngagementName = useMemo(
+    () => engagements.find((item) => item.id === selectedEngagementId)?.name ?? '',
+    [engagements, selectedEngagementId],
   );
 
   const selectedFinding = selectedFindingId
@@ -724,7 +753,34 @@ export default function FindingsClient() {
       ) : (
         <Card data-testid="findings-list">
           <CardHeader>
-            <CardTitle>{t('title')}</CardTitle>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
+              <div className="space-y-1">
+                <CardTitle>{t('title')}</CardTitle>
+                {selectedEngagementName ? (
+                  <p className="text-sm text-muted" data-testid="findings-scope">
+                    {t('engagement')}:{' '}
+                    <span className="font-medium text-text">{selectedEngagementName}</span>
+                  </p>
+                ) : null}
+              </div>
+              {filteredFindings.length > 0 ? (
+                <Badge tone="neutral">
+                  {t('findingsTotal', {count: String(filteredFindings.length)})}
+                </Badge>
+              ) : null}
+            </div>
+            {severitySummary.length > 0 ? (
+              <div
+                className="mt-3 flex flex-wrap gap-2"
+                data-testid="findings-severity-summary"
+              >
+                {severitySummary.map(({severity: sev, count}) => (
+                  <Badge key={sev} tone={severityDisplayTone(sev)}>
+                    {severityText(sev)}: {count}
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
           </CardHeader>
           <CardContent className="space-y-3">
             {(!selectedRunId && runsLoaded && runs.length === 0) ? (
@@ -768,13 +824,15 @@ export default function FindingsClient() {
                           {finding.title}
                         </h2>
                         <div className="flex flex-wrap items-center gap-2">
-                          <Badge tone={severityTone(finding.severity)}>
+                          <Badge tone={severityDisplayTone(finding.severity)}>
                             {severityText(finding.severity)}
                           </Badge>
                           <Badge tone={statusTone(finding.status)}>
                             {statusText(finding.status)}
                           </Badge>
-                          <Badge tone="info">{policyText(finding.verification_policy)}</Badge>
+                          {mode === 'advanced' ? (
+                            <Badge tone="info">{policyText(finding.verification_policy)}</Badge>
+                          ) : null}
                         </div>
                       </div>
                       <div className="flex flex-wrap gap-2">
@@ -798,10 +856,12 @@ export default function FindingsClient() {
                       <p className="break-words text-sm text-muted">{finding.summary}</p>
                     ) : null}
                     <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
-                      <div>
-                        <dt className="inline">{t('vulnClass')}: </dt>
-                        <dd className="inline text-text">{finding.vuln_class || '—'}</dd>
-                      </div>
+                      {mode === 'advanced' ? (
+                        <div>
+                          <dt className="inline">{t('vulnClass')}: </dt>
+                          <dd className="inline text-text">{finding.vuln_class || '—'}</dd>
+                        </div>
+                      ) : null}
                       {confidenceText(finding.confidence) ? (
                         <div className="flex items-center gap-1">
                           <dt className="inline">{t('confidenceLabel')}: </dt>

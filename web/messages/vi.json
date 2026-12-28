@@ -3081,6 +3081,7 @@
     "emptyHint": "Lỗ hổng sẽ hiện ở đây sau khi một chiến dịch chạy và tìm thấy gì đó.",
     "title": "Phát hiện",
     "subtitle": "Xem các lỗ hổng đã phát hiện, mức xác minh và bằng chứng đi kèm.",
+    "findingsTotal": "{count} phát hiện",
     "loading": "Đang tải phát hiện...",
     "loadError": "Không thể tải phát hiện",
     "retry": "Thử lại",
