@@ -63,6 +63,14 @@ type Service struct {
 	Store         *store.Store
 	Now           func() time.Time
 	MinLabReplays int
+	// AllowTargetVerification, when true, lets a passing in_scope_target PoC
+	// replay verify a finding (a PoC with a clear writeup, built and run against
+	// the authorized in-scope target). Default false keeps the lab-only policy:
+	// a target hit is recorded as evidence but never auto-verifies. The scope
+	// check, the built-PoC requirement, the PoC hash binding and the rule that
+	// fail/error never verifies all still apply. research_repro findings are
+	// unaffected and still require matching lab_replica passes.
+	AllowTargetVerification bool
 	// OnFindingEvent is an optional best-effort notification hook invoked with
 	// domain.NotificationEventNewFinding after CreateFinding commits and with
 	// domain.NotificationEventFindingVerified after RecordPOCRun transitions a
@@ -287,8 +295,9 @@ type findingOverridePayload struct {
 // lab_replica passes for the same canonical replay identity, updates the PoC
 // and finding when the policy threshold is met, and appends hash-chained
 // events (poc_replayed, plus finding_verified on the transition to verified).
-// in_scope_target passes and fail/error runs never verify; rejected findings
-// are never auto-verified.
+// fail/error runs never verify and rejected findings are never auto-verified.
+// in_scope_target passes verify only when AllowTargetVerification is set;
+// otherwise they are recorded as evidence without verifying.
 func (s *Service) RecordPOCRun(ctx context.Context, run domain.POCRun) (domain.POCRun, error) {
 	if err := s.check(ctx); err != nil {
 		return domain.POCRun{}, err
@@ -355,10 +364,19 @@ func (s *Service) RecordPOCRun(ctx context.Context, run domain.POCRun) (domain.P
 		// MarkVerifiedFromResearch gate (grounding/minimized/cleanup plus
 		// matching lab_replica passes). Recording a second raw pass here must
 		// not bypass that gate; standard findings keep U1 policy behavior.
-		shouldVerify := created.Result == domain.POCRunResultPass &&
+		policyAllowsAuto := domain.EffectiveVerificationPolicy(finding.VerificationPolicy) != domain.VerificationPolicyResearchRepro
+		labVerify := created.Result == domain.POCRunResultPass &&
 			created.Mode == domain.POCRunModeLabReplica &&
-			domain.EffectiveVerificationPolicy(finding.VerificationPolicy) != domain.VerificationPolicyResearchRepro &&
+			policyAllowsAuto &&
 			passing >= required
+		// A passing in_scope_target replay verifies only when explicitly enabled.
+		// The run reaching here with Result==pass already cleared the scope and
+		// executor guardrails; fail/error never qualifies.
+		targetVerify := s != nil && s.AllowTargetVerification &&
+			created.Result == domain.POCRunResultPass &&
+			created.Mode == domain.POCRunModeInScopeTarget &&
+			policyAllowsAuto
+		shouldVerify := labVerify || targetVerify
 
 		if shouldVerify {
 			updatedPOC := *poc

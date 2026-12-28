@@ -614,6 +614,15 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 		passes := 0
 		required := deps.Verify.RequiredLabReplays(f)
 		pocGated := false
+		// A finding whose recorded verification is a passing in_scope_target
+		// replay is main-eligible without lab replays (the verify gate only
+		// records this when AllowTargetVerification is enabled).
+		targetVerified := false
+		if vrec := parseJSONMap(f.VerificationRecordJSON); len(vrec) > 0 {
+			if mapString(vrec, "status") == "verified" && mapString(vrec, "mode") == string(domain.POCRunModeInScopeTarget) {
+				targetVerified = true
+			}
+		}
 		if len(pocs) > 0 {
 			p := pocs[len(pocs)-1]
 			art := getArtifact(p.ScriptArtifactID)
@@ -646,9 +655,13 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 				VerificationPolicy: domain.EffectiveVerificationPolicy(f.VerificationPolicy),
 				RequiredReplays:    required, PassingLabReplays: passes,
 			}
+			verifyMode := domain.POCRunModeLabReplica
+			if targetVerified {
+				verifyMode = domain.POCRunModeInScopeTarget
+			}
 			for i := len(runs) - 1; i >= 0; i-- {
 				r := runs[i]
-				if r.VerificationHash == computed && r.Mode == domain.POCRunModeLabReplica && r.Result == domain.POCRunResultPass {
+				if r.VerificationHash == computed && r.Mode == verifyMode && r.Result == domain.POCRunResultPass {
 					vr.POCRunID = r.ID
 					vr.Mode = string(r.Mode)
 					vr.Result = string(r.Result)
@@ -675,7 +688,7 @@ func BuildDocument(ctx context.Context, deps Deps, opts BuildDocumentOptions) (*
 			}
 			verification = vr
 		}
-		mainEligible := f.Status == domain.FindingStatusVerified && pocGated && passes >= required
+		mainEligible := f.Status == domain.FindingStatusVerified && pocGated && (passes >= required || targetVerified)
 		appendixReason := ""
 		if !mainEligible {
 			switch f.Status {

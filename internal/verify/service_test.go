@@ -676,3 +676,58 @@ func TestVerificationConcurrentRunsAndIdempotency(t *testing.T) {
 	require.NoError(t, st.VerifyEventChain(ctx))
 	require.Len(t, eventsForFindingByKind(t, st, f.ID, "finding_verified"), 1)
 }
+
+func TestVerificationTargetVerificationFlag(t *testing.T) {
+	ctx := context.Background()
+	st := newVerifyStore(t)
+	engID := seedVerifyEngagement(t, st, "target")
+	clock := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	check := `{"kind":"marker","value":"PWNED"}`
+
+	// Flag OFF (default): a passing in_scope_target replay stays unverified.
+	off := &verify.Service{Store: st, MinLabReplays: 1, Now: func() time.Time { return clock }}
+	f1 := makeFinding(t, off, engID, "Target off Sup3rSecret!", domain.VerificationPolicyStandard)
+	p1 := makePOC(t, off, f1.ID, "script-off", check)
+	runPass(t, off, p1, domain.POCRunModeInScopeTarget, domain.POCRunResultPass, "run-off-target")
+	got1, err := st.GetFinding(ctx, f1.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingStatusCandidate, got1.Status)
+	p1got, err := st.GetPOC(ctx, p1.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.POCStatusDraft, p1got.Status)
+
+	// Flag ON: a passing in_scope_target replay verifies and records the mode.
+	on := &verify.Service{Store: st, MinLabReplays: 1, AllowTargetVerification: true, Now: func() time.Time { return clock }}
+	f2 := makeFinding(t, on, engID, "Target on Sup3rSecret!", domain.VerificationPolicyStandard)
+	p2 := makePOC(t, on, f2.ID, "script-on", check)
+	run2 := runPass(t, on, p2, domain.POCRunModeInScopeTarget, domain.POCRunResultPass, "run-on-target")
+	got2, err := st.GetFinding(ctx, f2.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingStatusVerified, got2.Status)
+	require.Contains(t, got2.VerificationRecordJSON, `"status":"verified"`)
+	require.Contains(t, got2.VerificationRecordJSON, `"mode":"in_scope_target"`)
+	require.Contains(t, got2.VerificationRecordJSON, run2.VerificationHash)
+	require.NotContains(t, got2.VerificationRecordJSON, "Sup3rSecret!")
+	p2got, err := st.GetPOC(ctx, p2.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.POCStatusVerified, p2got.Status)
+	require.Len(t, eventsForFindingByKind(t, st, f2.ID, "finding_verified"), 1)
+
+	// Flag ON but a fail result never verifies.
+	f3 := makeFinding(t, on, engID, "Target fail Sup3rSecret!", domain.VerificationPolicyStandard)
+	p3 := makePOC(t, on, f3.ID, "script-fail", check)
+	runPass(t, on, p3, domain.POCRunModeInScopeTarget, domain.POCRunResultFail, "run-on-fail")
+	got3, err := st.GetFinding(ctx, f3.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingStatusCandidate, got3.Status)
+
+	// Flag ON but research_repro is unaffected: a single target pass never verifies.
+	f4 := makeFinding(t, on, engID, "Target research Sup3rSecret!", domain.VerificationPolicyResearchRepro)
+	p4 := makePOC(t, on, f4.ID, "script-res-t", check)
+	runPass(t, on, p4, domain.POCRunModeInScopeTarget, domain.POCRunResultPass, "run-on-res")
+	got4, err := st.GetFinding(ctx, f4.ID)
+	require.NoError(t, err)
+	require.NotEqual(t, domain.FindingStatusVerified, got4.Status)
+
+	require.NoError(t, st.VerifyEventChain(ctx))
+}

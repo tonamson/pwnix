@@ -159,6 +159,11 @@ type Config struct {
 	// passes required by the verification gate. Override with
 	// PWNIX_MIN_LAB_REPLAYS (default 1; must be >= 1).
 	MinLabReplays int
+	// AllowTargetVerification lets a passing in_scope_target PoC replay verify a
+	// finding, rather than only lab_replica passes. Override with
+	// PWNIX_ALLOW_TARGET_VERIFICATION (default false). The scope check, built-PoC
+	// requirement and fail/error rules still apply.
+	AllowTargetVerification bool
 	// ReportTimeout bounds U4 profile report render/build operations. Override
 	// with PWNIX_REPORT_TIMEOUT (default 30s; must be positive).
 	ReportTimeout time.Duration
@@ -597,6 +602,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	allowTargetVerification, err := envBool("PWNIX_ALLOW_TARGET_VERIFICATION", false)
+	if err != nil {
+		return Config{}, err
+	}
 	reportTimeout, err := envPositiveDuration("PWNIX_REPORT_TIMEOUT", 30*time.Second)
 	if err != nil {
 		return Config{}, err
@@ -898,6 +907,7 @@ func Load() (Config, error) {
 		ServiceHealthInterval:       serviceHealthInterval,
 		ReconcileInterval:           reconcileInterval,
 		MinLabReplays:               int(minLabReplays),
+		AllowTargetVerification:     allowTargetVerification,
 		ReportTimeout:               reportTimeout,
 		POCReplayTimeout:            pocReplayTimeout,
 		QEMUImageDir:                qemuImageDir,

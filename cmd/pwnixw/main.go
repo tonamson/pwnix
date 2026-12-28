@@ -1465,7 +1465,7 @@ func buildV2Wiring(st *store.Store, dindClient *dind.Client, vaultSvc *vault.Ser
 	}
 	now := time.Now
 	approvals := &approval.Service{Store: st, Now: now, Sanitizer: st.SanitizeText}
-	verifySvc := &verify.Service{Store: st, Now: now, MinLabReplays: cfg.MinLabReplays}
+	verifySvc := &verify.Service{Store: st, Now: now, MinLabReplays: cfg.MinLabReplays, AllowTargetVerification: cfg.AllowTargetVerification}
 	capTracker := &policy.CapTracker{Store: st, Now: now}
 	telegramAPIBase := strings.TrimSpace(cfg.TelegramAPIBase)
 	if telegramAPIBase == "" {
