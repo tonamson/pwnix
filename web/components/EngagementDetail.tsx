@@ -45,6 +45,7 @@ import ApiUnavailable from '@/components/ApiUnavailable';
 import AppArtifactPanel from '@/components/AppArtifactPanel';
 import EngagementFormModal from '@/components/EngagementFormModal';
 import EngagementWorkersCard from '@/components/EngagementWorkersCard';
+import EngagementInsights from '@/components/EngagementInsights';
 import EvidenceViewer from '@/components/EvidenceViewer';
 import IAPLedgerPanel from '@/components/IAPLedgerPanel';
 import MITMPanel from '@/components/MITMPanel';
@@ -612,8 +613,9 @@ export default function EngagementDetail({
         </TabsList>
 
         <TabsContent value="overview">
-          <div className="mb-6">
+          <div className="mb-6 space-y-6">
             <EngagementWorkersCard engagementId={engagement.id} />
+            <EngagementInsights engagementId={engagement.id} />
           </div>
           <div className="grid gap-6 lg:grid-cols-3">
             <Card className="lg:col-span-2">

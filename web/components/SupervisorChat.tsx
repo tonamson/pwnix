@@ -31,6 +31,7 @@ import {
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
 import MessageFeedback from '@/components/MessageFeedback';
+import SafeMarkdown from '@/components/SafeMarkdown';
 
 type SupervisorChatProps = {
   engagementId: string;
@@ -58,19 +59,49 @@ function prettyJSON(value: unknown): string {
   }
 }
 
+// coerceJSON parses a string that is wrapped JSON (an object/array) and returns
+// the decoded value; otherwise it returns the original string. Supervisor
+// replies are sometimes stored double-encoded (a JSON string whose value is
+// itself a JSON object), so parseContent unwraps a few levels before rendering.
+function coerceJSON(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return value;
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    return value;
+  }
+}
+
 function parseContent(value: unknown): ParsedContent {
-  let current: unknown = value;
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-      try {
-        current = JSON.parse(trimmed);
-      } catch {
-        return {text: value, cards: []};
-      }
-    } else {
-      return {text: value, cards: []};
+  let current = coerceJSON(value);
+  // Unwrap double/triple-encoded payloads: a string that decodes to an object
+  // with a text field, or an object whose text field is itself encoded JSON.
+  for (let depth = 0; depth < 4; depth += 1) {
+    if (typeof current === 'string') {
+      const next = coerceJSON(current);
+      if (next === current) break;
+      current = next;
+      continue;
     }
+    const record = asRecord(current);
+    if (record && typeof record.text === 'string') {
+      const inner = record.text.trim();
+      if (inner.startsWith('{') || inner.startsWith('[')) {
+        const next = coerceJSON(record.text);
+        const nextRecord = asRecord(next);
+        if (nextRecord && typeof nextRecord.text === 'string') {
+          current = next;
+          continue;
+        }
+      }
+    }
+    break;
+  }
+
+  if (typeof current === 'string') {
+    return {text: current, cards: []};
   }
   if (Array.isArray(current)) {
     return {text: '', cards: current};
@@ -231,6 +262,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
   const [liveState, setLiveState] = useState<LiveState>('idle');
   const [sendError, setSendError] = useState('');
   const [sending, setSending] = useState(false);
+  const [awaitingReply, setAwaitingReply] = useState(false);
   const [input, setInput] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -360,6 +392,58 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     }
   }, [messages.length, thread?.id]);
 
+  // Clear the "responding" indicator once a supervisor/system reply lands
+  // (whether it arrived over SSE or the poll fallback).
+  useEffect(() => {
+    if (!awaitingReply) return;
+    const last = messages[messages.length - 1];
+    if (
+      last &&
+      (last.role === 'supervisor' || last.role === 'system') &&
+      !last.id.startsWith('pending-')
+    ) {
+      setAwaitingReply(false);
+    }
+  }, [messages, awaitingReply]);
+
+  // While waiting for the reply, poll the conversation as a fallback for the
+  // SSE stream (missed event, reconnect gap) so the answer never requires a
+  // manual page reload. Capped so a silent turn does not poll forever.
+  useEffect(() => {
+    if (!awaitingReply || !ready || !token || !thread?.id) return;
+    const threadId = thread.id;
+    let cancelled = false;
+    const startedAt = Date.now();
+    const maxWaitMs = 90000;
+    const refresh = async () => {
+      try {
+        const [messageList, runList] = await Promise.all([
+          listSupervisorMessages(threadId),
+          listRunsByEngagement(engagementId),
+        ]);
+        if (cancelled) return;
+        setMessages(messageList);
+        setRuns(runList);
+      } catch {
+        // SSE stays the primary channel; ignore transient poll errors.
+      }
+    };
+    const timer = setInterval(() => {
+      if (Date.now() - startedAt > maxWaitMs) {
+        if (!cancelled) {
+          setAwaitingReply(false);
+          setLiveError(t('responseTimeout'));
+        }
+        return;
+      }
+      void refresh();
+    }, 3000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [awaitingReply, ready, token, thread?.id, engagementId, t]);
+
   async function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!thread || sending) return;
@@ -392,6 +476,9 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
         }
         return withoutTemp;
       });
+      // The supervisor reply is generated asynchronously; show a "responding"
+      // indicator until it arrives over SSE (or the poll fallback below).
+      setAwaitingReply(true);
     } catch (err) {
       setMessages((current) => current.filter((message) => message.id !== tempId));
       setInput(text);
@@ -515,9 +602,11 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
                         </span>
                       </div>
                       {content.text !== '' ? (
-                        <div className="mt-1.5 whitespace-pre-wrap break-words text-sm text-text">
-                          {content.text}
-                        </div>
+                        <SafeMarkdown
+                          markdown={content.text}
+                          headingBase={4}
+                          className="mt-1.5 text-sm"
+                        />
                       ) : null}
                       {content.cards.map((card, index) => (
                         <SupervisorCard
@@ -544,6 +633,25 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
                 })
               )}
             </div>
+
+            {awaitingReply ? (
+              <p
+                role="status"
+                className="m-0 inline-flex items-center gap-2 rounded-none border border-border bg-surface px-3 py-2 text-sm text-muted"
+              >
+                <span className="sr-only">{t('responding')}</span>
+                <span aria-hidden="true" className="inline-flex items-center gap-1">
+                  {[0, 150, 300].map((delay) => (
+                    <span
+                      key={delay}
+                      className="size-1.5 animate-bounce rounded-none bg-muted"
+                      style={{animationDelay: `${delay}ms`}}
+                    />
+                  ))}
+                </span>
+                <span aria-hidden="true">{t('responding')}</span>
+              </p>
+            ) : null}
 
             {sendError ? (
               <div
