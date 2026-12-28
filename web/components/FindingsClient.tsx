@@ -14,12 +14,6 @@ import {
   ErrorState,
   Select,
   Skeleton,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
 import EvidenceValue from '@/components/EvidenceValue';
@@ -989,69 +983,67 @@ export default function FindingsClient() {
                           ) : evidence.length === 0 ? (
                             <p className="text-xs text-muted">{t('noEvidence')}</p>
                           ) : (
-                            <Table>
-                              <TableHeader>
-                                <TableRow>
-                                  <TableHead>{t('evidenceTitle')}</TableHead>
-                                  <TableHead>{t('evidenceKind')}</TableHead>
-                                  <TableHead>{t('evidenceTrust')}</TableHead>
-                                  <TableHead>{t('evidenceArtifact')}</TableHead>
-                                  <TableHead>{t('evidenceCitation')}</TableHead>
-                                </TableRow>
-                              </TableHeader>
-                              <TableBody>
-                                {evidence.map((item) => (
-                                  <TableRow key={item.id}>
-                                    <TableCell className="break-words">{item.title || '—'}</TableCell>
-                                    <TableCell>{humanizeEnum(item.kind)}</TableCell>
-                                    <TableCell>
-                                      <Badge tone={statusTone(item.trust)}>
-                                        {trustText(item.trust)}
-                                      </Badge>
-                                    </TableCell>
-                                    <TableCell className="break-all font-mono text-xs">
-                                      {item.artifact_id ? (
-                                        <EvidenceValue
-                                          artifactId={item.artifact_id}
-                                          provenance={item.citation || `finding:evidence:${item.kind || 'evidence'}`}
-                                          sha256={item.sha256}
-                                          capturedAt={item.created_at}
-                                          engagementId={item.engagement_id}
-                                          surface="detail"
-                                        />
-                                      ) : (
-                                        '—'
-                                      )}
-                                    </TableCell>
-                                    <TableCell className="break-all text-xs">
+                            <ul className="space-y-2" data-testid="finding-evidence-list">
+                              {evidence.map((item) => (
+                                <li
+                                  key={item.id}
+                                  className="space-y-2 rounded-none border border-border bg-surface-2/40 p-3"
+                                >
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="min-w-0 break-words text-sm font-medium text-text">
+                                      {item.title || humanizeEnum(item.kind) || '—'}
+                                    </span>
+                                    <Badge tone={statusTone(item.trust)}>{trustText(item.trust)}</Badge>
+                                    <Badge tone="neutral">{humanizeEnum(item.kind)}</Badge>
+                                  </div>
+
+                                  {item.citation || item.run_id ? (
+                                    <div className="text-xs">
+                                      <span className="text-muted">{t('evidenceCitation')}: </span>
                                       {item.citation ? (
                                         isSafeUrl(item.citation) ? (
                                           <a
                                             href={item.citation}
                                             target="_blank"
                                             rel="noopener noreferrer"
-                                            className="text-primary underline underline-offset-2 hover:opacity-80"
+                                            className="break-all text-primary underline underline-offset-2 hover:opacity-80"
                                           >
                                             {item.citation}
                                           </a>
                                         ) : (
-                                          item.citation
+                                          <span className="block max-h-16 overflow-auto break-words text-muted">
+                                            {item.citation}
+                                          </span>
                                         )
-                                      ) : item.run_id ? (
+                                      ) : (
                                         <Link
                                           href={{pathname: '/runs', query: {id: item.run_id}}}
                                           className="text-primary hover:underline"
                                         >
                                           {t('runLink')}
                                         </Link>
-                                      ) : (
-                                        '—'
                                       )}
-                                    </TableCell>
-                                  </TableRow>
-                                ))}
-                              </TableBody>
-                            </Table>
+                                    </div>
+                                  ) : null}
+
+                                  {item.artifact_id ? (
+                                    <div className="space-y-1">
+                                      <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                                        {t('evidenceArtifact')}
+                                      </div>
+                                      <EvidenceValue
+                                        artifactId={item.artifact_id}
+                                        provenance={item.citation || `finding:evidence:${item.kind || 'evidence'}`}
+                                        sha256={item.sha256}
+                                        capturedAt={item.created_at}
+                                        engagementId={item.engagement_id}
+                                        surface="detail"
+                                      />
+                                    </div>
+                                  ) : null}
+                                </li>
+                              ))}
+                            </ul>
                           )}
                         </div>
                       </div>
