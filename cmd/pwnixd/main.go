@@ -223,7 +223,7 @@ func buildAPIDeps(cfg config.Config, st *store.Store, sealer *secrets.Sealer, to
 		logger = slog.Default()
 	}
 	artStore := &artifacts.Store{Records: st, Dir: filepath.Join(cfg.DataDir, "artifacts"), Sanitizer: st.SanitizeText}
-	verifySvc := &verify.Service{Store: st, Now: time.Now, MinLabReplays: cfg.MinLabReplays}
+	verifySvc := &verify.Service{Store: st, Now: time.Now, MinLabReplays: cfg.MinLabReplays, AllowTargetVerification: cfg.AllowTargetVerification}
 	approvalSvc := &approval.Service{Store: st, Now: time.Now, Sanitizer: st.SanitizeText}
 	capTracker := &policy.CapTracker{Store: st, Now: time.Now}
 	playbookSvc := playbooks.NewService(st, time.Now)

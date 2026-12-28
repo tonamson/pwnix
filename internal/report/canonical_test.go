@@ -291,3 +291,30 @@ func TestBuildDocumentRedactsVaultExactSecretAndInputHash(t *testing.T) {
 	_, _, err = BuildDocument(f.ctx, Deps{Store: f.st, Redactor: f.red}, BuildDocumentOptions{EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileBugBounty})
 	require.ErrorIs(t, err, ErrVerifyRequired)
 }
+
+func TestBuildDocumentTargetVerificationMainEligible(t *testing.T) {
+	check := `{"kind":"marker","value":"PWNED"}`
+	f := newCanonicalFixture(t, 1)
+	f.ver.AllowTargetVerification = true
+	f.seedFinding(t, "f-tv", "Target verified Sup3rSecret!", domain.FindingStatusCandidate, domain.VerificationPolicyStandard)
+	p := f.seedPOC(t, "poc-tv", "f-tv", "script-tv", check)
+	run := f.replayPass(t, p, domain.POCRunModeInScopeTarget)
+	require.NotEmpty(t, run.ID)
+
+	doc, _, err := BuildDocument(f.ctx, f.deps, BuildDocumentOptions{EngagementID: f.engID, RunID: f.runID, Profile: domain.ReportProfileBugBounty})
+	require.NoError(t, err)
+	var fd DocumentFinding
+	found := false
+	for _, d := range doc.Findings {
+		if d.ID == "f-tv" {
+			fd = d
+			found = true
+		}
+	}
+	require.True(t, found)
+	require.Empty(t, fd.AppendixReason, "target-verified finding must be in the main body, not the appendix")
+	require.Equal(t, string(domain.FindingStatusVerified), fd.VerificationStatus)
+	require.NotNil(t, fd.Verification)
+	require.Equal(t, string(domain.POCRunModeInScopeTarget), fd.Verification.Mode)
+	require.Equal(t, run.ID, fd.Verification.POCRunID)
+}
