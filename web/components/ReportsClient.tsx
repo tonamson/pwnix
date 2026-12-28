@@ -46,7 +46,7 @@ import {
 } from '@/lib/api';
 import {safeChainsForScope} from '@/lib/chainsUi.mjs';
 import {triggerBlobDownload} from '@/lib/download.mjs';
-import {formatDateTimeLocal, humanizeEnum, severityTone, statusTone} from '@/lib/format';
+import {formatDateTimeLocal, humanizeEnum, severityDisplayTone, statusTone} from '@/lib/format';
 import {normalizeReportLang, reportFindingSections, reportSummaryFields, selectReportMarkdown} from '@/lib/report.mjs';
 import {
   asRecord,
@@ -1368,7 +1368,7 @@ export default function ReportsClient() {
                                   {finding.title || finding.id || '—'}
                                 </strong>
                                 {finding.severity ? (
-                                  <Badge tone={severityTone(finding.severity)}>
+                                  <Badge tone={severityDisplayTone(finding.severity)}>
                                     {finding.severity}
                                   </Badge>
                                 ) : null}
@@ -1519,16 +1519,54 @@ export default function ReportsClient() {
                     />
                   ) : (
                     <>
-                      <div className="flex flex-wrap items-center gap-2">
+                      {/* Lead with what a reader actually wants: the report
+                          title, the plain-language summary, then the full
+                          readable report. Technical badges and metadata follow,
+                          and the dense/internal parts are Advanced-only. */}
+                      {report.title ? (
+                        <h3 className="break-words text-base font-semibold text-text">
+                          {report.title}
+                        </h3>
+                      ) : null}
+
+                      {reportContent.summary ? (
+                        <div className="space-y-1">
+                          <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
+                            {t('summaryLabel')}
+                          </h3>
+                          <p className="whitespace-pre-wrap break-words text-sm text-text">
+                            {reportContent.summary}
+                          </p>
+                        </div>
+                      ) : null}
+
+                      {reportContent.markdown ? (
+                        <div className="space-y-1">
+                          <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
+                            {t('markdownLabel')}
+                          </h3>
+                          <div className="rounded-none border border-border bg-surface-2/40 p-4">
+                            <SafeMarkdown markdown={reportContent.markdown} headingBase={3} />
+                          </div>
+                        </div>
+                      ) : !reportContent.summary ? (
+                        <p className="text-sm text-muted">{t('contentEmpty')}</p>
+                      ) : null}
+
+                      <div className="flex flex-wrap items-center gap-2 border-t border-border pt-4">
                         <Badge tone={statusTone(report.status)}>
                           {t('status')}: {statusText(report.status)}
                         </Badge>
-                        <Badge tone={trustTone(report.trust)}>
-                          {t('trust')}: {trustText(report.trust)}
-                        </Badge>
-                        <Badge tone="neutral">
-                          {t('kind')}: {kindText(report.kind)}
-                        </Badge>
+                        {mode === 'advanced' ? (
+                          <Badge tone={trustTone(report.trust)}>
+                            {t('trust')}: {trustText(report.trust)}
+                          </Badge>
+                        ) : null}
+                        {mode === 'advanced' ? (
+                          <Badge tone="neutral">
+                            {t('kind')}: {kindText(report.kind)}
+                          </Badge>
+                        ) : null}
                         <Badge tone="success">
                           {t('verifiedFindings')}: {reportContent.verified}
                         </Badge>
@@ -1554,7 +1592,7 @@ export default function ReportsClient() {
                         </span>
                       </div>
 
-                      {reportContent.warnings.length > 0 ? (
+                      {mode === 'advanced' && reportContent.warnings.length > 0 ? (
                         <div className="rounded-none border border-warning/40 bg-warning/10 p-3">
                           <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
                             {t('rebuildWarningsTitle')}
@@ -1567,14 +1605,8 @@ export default function ReportsClient() {
                         </div>
                       ) : null}
 
-                      {report.title ? (
-                        <h3 className="break-words text-base font-semibold text-text">
-                          {report.title}
-                        </h3>
-                      ) : null}
-
-                      <dl className="grid gap-x-6 gap-y-2 text-xs sm:grid-cols-2">
-                        {mode === 'advanced' ? (
+                      {mode === 'advanced' ? (
+                        <dl className="grid gap-x-6 gap-y-2 text-xs sm:grid-cols-2">
                           <div className="min-w-0">
                             <dt className="font-medium uppercase tracking-wide text-muted">
                               {t('reportId')}
@@ -1583,56 +1615,31 @@ export default function ReportsClient() {
                               {report.id || '—'}
                             </dd>
                           </div>
-                        ) : null}
-                        <div className="min-w-0">
-                          <dt className="font-medium uppercase tracking-wide text-muted">
-                            {t('createdAt')}
-                          </dt>
-                          <dd className="mt-0.5 break-words text-text">
-                            {formatDateTimeLocal(report.created_at, locale)}
-                          </dd>
-                        </div>
-                        {mode === 'advanced' &&
-                        (report.provenance_agent || report.provenance_node) ? (
-                          <div className="min-w-0 sm:col-span-2">
+                          <div className="min-w-0">
                             <dt className="font-medium uppercase tracking-wide text-muted">
-                              {t('provenance')}
+                              {t('createdAt')}
                             </dt>
                             <dd className="mt-0.5 break-words text-text">
-                              {[
-                                report.provenance_agent,
-                                report.provenance_node,
-                                report.provenance_source,
-                              ]
-                                .filter((value) => !!value)
-                                .join(' · ') || '—'}
+                              {formatDateTimeLocal(report.created_at, locale)}
                             </dd>
                           </div>
-                        ) : null}
-                      </dl>
-
-                      {reportContent.summary ? (
-                        <div className="space-y-1">
-                          <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
-                            {t('summaryLabel')}
-                          </h3>
-                          <p className="whitespace-pre-wrap break-words text-sm text-text">
-                            {reportContent.summary}
-                          </p>
-                        </div>
-                      ) : null}
-
-                      {reportContent.markdown ? (
-                        <div className="space-y-1">
-                          <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
-                            {t('markdownLabel')}
-                          </h3>
-                          <div className="rounded-none border border-border bg-surface-2/40 p-4">
-                            <SafeMarkdown markdown={reportContent.markdown} headingBase={3} />
-                          </div>
-                        </div>
-                      ) : !reportContent.summary ? (
-                        <p className="text-sm text-muted">{t('contentEmpty')}</p>
+                          {report.provenance_agent || report.provenance_node ? (
+                            <div className="min-w-0 sm:col-span-2">
+                              <dt className="font-medium uppercase tracking-wide text-muted">
+                                {t('provenance')}
+                              </dt>
+                              <dd className="mt-0.5 break-words text-text">
+                                {[
+                                  report.provenance_agent,
+                                  report.provenance_node,
+                                  report.provenance_source,
+                                ]
+                                  .filter((value) => !!value)
+                                  .join(' · ') || '—'}
+                              </dd>
+                            </div>
+                          ) : null}
+                        </dl>
                       ) : null}
                     </>
                   )}
@@ -1721,7 +1728,7 @@ export default function ReportsClient() {
                                             {finding.title || finding.id || '—'}
                                           </strong>
                                           {finding.severity ? (
-                                            <Badge tone={severityTone(finding.severity)}>
+                                            <Badge tone={severityDisplayTone(finding.severity)}>
                                               {finding.severity}
                                             </Badge>
                                           ) : null}
