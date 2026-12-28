@@ -161,8 +161,8 @@ type Config struct {
 	MinLabReplays int
 	// AllowTargetVerification lets a passing in_scope_target PoC replay verify a
 	// finding, rather than only lab_replica passes. Override with
-	// PWNIX_ALLOW_TARGET_VERIFICATION (default false). The scope check, built-PoC
-	// requirement and fail/error rules still apply.
+	// PWNIX_ALLOW_TARGET_VERIFICATION (default true; set to "false" to disable).
+	// The scope check, built-PoC requirement and fail/error rules still apply.
 	AllowTargetVerification bool
 	// ReportTimeout bounds U4 profile report render/build operations. Override
 	// with PWNIX_REPORT_TIMEOUT (default 30s; must be positive).
@@ -602,7 +602,7 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	allowTargetVerification, err := envBool("PWNIX_ALLOW_TARGET_VERIFICATION", false)
+	allowTargetVerification, err := envBool("PWNIX_ALLOW_TARGET_VERIFICATION", true)
 	if err != nil {
 		return Config{}, err
 	}

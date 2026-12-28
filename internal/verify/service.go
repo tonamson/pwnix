@@ -65,8 +65,10 @@ type Service struct {
 	MinLabReplays int
 	// AllowTargetVerification, when true, lets a passing in_scope_target PoC
 	// replay verify a finding (a PoC with a clear writeup, built and run against
-	// the authorized in-scope target). Default false keeps the lab-only policy:
-	// a target hit is recorded as evidence but never auto-verifies. The scope
+	// the authorized in-scope target). The zero value is false (lab-only), but
+	// production wiring enables it by default via PWNIX_ALLOW_TARGET_VERIFICATION
+	// (set that env to "false" to restore the lab-only policy, in which a target
+	// hit is recorded as evidence but never auto-verifies). The scope
 	// check, the built-PoC requirement, the PoC hash binding and the rule that
 	// fail/error never verifies all still apply. research_repro findings are
 	// unaffected and still require matching lab_replica passes.
