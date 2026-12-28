@@ -46,7 +46,7 @@ func TestLoadLLMSystemPromptSuffixRejectsInvalidFile(t *testing.T) {
 	require.ErrorContains(t, err, "NUL")
 
 	largePath := filepath.Join(dir, "large.md")
-	require.NoError(t, os.WriteFile(largePath, []byte(strings.Repeat("x", maxLLMSystemPromptSuffixBytes+1)), 0o600))
+	require.NoError(t, os.WriteFile(largePath, []byte(strings.Repeat("x", MaxLLMSystemPromptSuffixBytes+1)), 0o600))
 	t.Setenv("PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE", largePath)
 	_, err = Load()
 	require.ErrorContains(t, err, "exceeds")
@@ -61,4 +61,23 @@ func TestLoadLLMSystemPromptSuffixEmptyByDefault(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, cfg.LLMSystemPromptSuffix)
 	require.NotContains(t, cfg.String(), "global suffix")
+}
+
+func TestNormalizeLLMSystemPromptSuffix(t *testing.T) {
+	clean, err := NormalizeLLMSystemPromptSuffix("  hello\nworld  ")
+	require.NoError(t, err)
+	require.Equal(t, "hello\nworld", clean)
+
+	clean, err = NormalizeLLMSystemPromptSuffix("   ")
+	require.NoError(t, err)
+	require.Empty(t, clean)
+
+	_, err = NormalizeLLMSystemPromptSuffix("bad\x00value")
+	require.ErrorContains(t, err, "NUL")
+
+	_, err = NormalizeLLMSystemPromptSuffix(string([]byte{0xff, 0xfe}))
+	require.ErrorContains(t, err, "UTF-8")
+
+	_, err = NormalizeLLMSystemPromptSuffix(strings.Repeat("x", MaxLLMSystemPromptSuffixBytes+1))
+	require.ErrorContains(t, err, "exceeds")
 }

@@ -5142,6 +5142,14 @@ export type RetentionRunResponse = {
   dry_run: boolean;
 };
 
+// Global LLM system-prompt suffix setting (Settings > General).
+export type LLMPromptSettings = {
+  suffix: string;
+  default_suffix: string;
+  is_custom: boolean;
+  max_bytes: number;
+};
+
 // M11 partner engagement, targets and Tor anonymity settings.
 export type PartnerEngagement = {
   engagement_id: string;

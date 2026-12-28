@@ -180,6 +180,7 @@ export const apiPaths = {
   metricsOperational: () => '/api/v1/metrics/operational',
   retentionSettings: () => '/api/v1/settings/retention',
   retentionRun: () => '/api/v1/retention/run',
+  llmPromptSettings: () => '/api/v1/settings/llm-prompt',
   effectiveL3Rate: (engagementId) =>
     `/api/v1/settings/rate-limits/effective-l3${queryString({engagement_id: engagementId})}`,
   rateLimitRules: () => '/api/v1/settings/rate-limits/rules',

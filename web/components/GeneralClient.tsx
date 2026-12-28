@@ -13,6 +13,7 @@ import {
   InlineHelp,
   Skeleton,
 } from '@/components/ui';
+import GlobalSystemPromptCard from '@/components/GlobalSystemPromptCard';
 import {API_BASE, getHealth} from '@/lib/api';
 import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
@@ -73,6 +74,8 @@ export default function GeneralClient() {
         <h2 className="text-lg font-semibold text-text">{t('title')}</h2>
         <p className="text-sm text-muted">{t('subtitle')}</p>
       </header>
+
+      <GlobalSystemPromptCard />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <Card>

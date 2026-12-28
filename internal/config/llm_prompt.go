@@ -4,11 +4,34 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	"pwnix/internal/envx"
 )
 
-const maxLLMSystemPromptSuffixBytes = 1 << 20
+// MaxLLMSystemPromptSuffixBytes bounds the global system-prompt suffix accepted
+// from config and from the operator settings API.
+const MaxLLMSystemPromptSuffixBytes = 1 << 20
+
+// LLMSystemPromptSuffixSettingKey is the settings-table key holding the
+// operator-edited global system-prompt suffix. When absent, the config
+// file/inline suffix is used as the default.
+const LLMSystemPromptSuffixSettingKey = "llm_system_prompt_suffix"
+
+// NormalizeLLMSystemPromptSuffix validates and trims an operator-supplied
+// global suffix. Empty text is allowed (it disables the suffix).
+func NormalizeLLMSystemPromptSuffix(raw string) (string, error) {
+	if len(raw) > MaxLLMSystemPromptSuffixBytes {
+		return "", fmt.Errorf("global system prompt exceeds %d bytes", MaxLLMSystemPromptSuffixBytes)
+	}
+	if !utf8.ValidString(raw) {
+		return "", fmt.Errorf("global system prompt is not valid UTF-8")
+	}
+	if strings.ContainsRune(raw, '\x00') {
+		return "", fmt.Errorf("global system prompt contains NUL byte")
+	}
+	return strings.TrimSpace(raw), nil
+}
 
 // loadLLMSystemPromptSuffix reads the optional global LLM system-prompt suffix
 // from PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE and/or
@@ -26,8 +49,8 @@ func loadLLMSystemPromptSuffix() (string, error) {
 		if info.IsDir() {
 			return "", fmt.Errorf("PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE must be a regular file")
 		}
-		if info.Size() > maxLLMSystemPromptSuffixBytes {
-			return "", fmt.Errorf("PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE exceeds %d bytes", maxLLMSystemPromptSuffixBytes)
+		if info.Size() > MaxLLMSystemPromptSuffixBytes {
+			return "", fmt.Errorf("PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE exceeds %d bytes", MaxLLMSystemPromptSuffixBytes)
 		}
 		raw, err := os.ReadFile(filePath)
 		if err != nil {
@@ -43,8 +66,8 @@ func loadLLMSystemPromptSuffix() (string, error) {
 	}
 	inline := strings.TrimSpace(envx.Getenv("PWNIX_LLM_SYSTEM_PROMPT_SUFFIX"))
 	if inline != "" {
-		if len(inline) > maxLLMSystemPromptSuffixBytes {
-			return "", fmt.Errorf("PWNIX_LLM_SYSTEM_PROMPT_SUFFIX exceeds %d bytes", maxLLMSystemPromptSuffixBytes)
+		if len(inline) > MaxLLMSystemPromptSuffixBytes {
+			return "", fmt.Errorf("PWNIX_LLM_SYSTEM_PROMPT_SUFFIX exceeds %d bytes", MaxLLMSystemPromptSuffixBytes)
 		}
 		if strings.ContainsRune(inline, '\x00') {
 			return "", fmt.Errorf("PWNIX_LLM_SYSTEM_PROMPT_SUFFIX contains NUL byte")

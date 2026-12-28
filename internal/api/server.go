@@ -131,6 +131,10 @@ type Deps struct {
 	// LogDir is the directory containing rotating rtd/rtw JSONL system logs
 	// exposed by the system logs endpoints. Empty disables file reads.
 	LogDir string
+	// LLMSystemPromptDefault is the startup/config default global LLM system
+	// prompt suffix shown in Settings General when no operator override is
+	// stored in the settings table.
+	LLMSystemPromptDefault string
 	// KBPacks is the offline KB pack ingester. Ingest routes fail closed with
 	// 503 when it is not wired.
 	KBPacks *curator.OfflinePackStore
@@ -438,6 +442,11 @@ func New(deps Deps) *Server {
 		pr.Route("/api/v1/settings/retention", func(pr chi.Router) {
 			pr.Get("/", s.getRetentionSettings)
 			pr.Put("/", s.updateRetentionSettings)
+		})
+		pr.Route("/api/v1/settings/llm-prompt", func(pr chi.Router) {
+			pr.Get("/", s.getLLMPromptSettings)
+			pr.Put("/", s.updateLLMPromptSettings)
+			pr.Delete("/", s.resetLLMPromptSettings)
 		})
 		pr.Post("/api/v1/retention/run", s.postRetentionRun)
 		pr.Route("/api/v1/settings/cloud", func(pr chi.Router) {

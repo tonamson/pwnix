@@ -82,6 +82,41 @@ func TestCallIgnoresBlankSystemPromptSuffix(t *testing.T) {
 	require.Equal(t, "BASE", adapter.reqs[0].System)
 }
 
+func TestCallUsesSystemPromptSuffixFuncPerCall(t *testing.T) {
+	st := newTestStore(t)
+	protocol := domain.ProtocolOpenAIChat
+	adapter := &fakeAdapter{protocol: protocol, steps: []adapterStep{
+		{events: []providers.StreamEvent{
+			{Type: providers.EventTextDelta, Text: "ok"},
+			{Type: providers.EventDone, StopReason: "stop"},
+		}},
+		{events: []providers.StreamEvent{
+			{Type: providers.EventTextDelta, Text: "ok"},
+			{Type: providers.EventDone, StopReason: "stop"},
+		}},
+	}}
+	client := testClient(protocol, adapter, st)
+	suffix := "FIRST SUFFIX"
+	client.SystemPromptSuffix = "STATIC FALLBACK"
+	client.SystemPromptSuffixFunc = func(context.Context) string { return suffix }
+	req := CallRequest{
+		Profile: testProfile(protocol),
+		Req: providers.Request{
+			Model:    "m",
+			System:   "BASE",
+			Messages: []providers.Message{{Role: providers.RoleUser, Content: []providers.ContentPart{{Type: "text", Text: "hi"}}}},
+		},
+		Jitter: identityJitter,
+	}
+	_, err := client.Call(context.Background(), req)
+	require.NoError(t, err)
+	suffix = "SECOND SUFFIX"
+	_, err = client.Call(context.Background(), req)
+	require.NoError(t, err)
+	require.Equal(t, "BASE\n\nFIRST SUFFIX", adapter.reqs[0].System)
+	require.Equal(t, "BASE\n\nSECOND SUFFIX", adapter.reqs[1].System)
+}
+
 func TestCallSystemPromptSuffixReachesEveryProviderProtocol(t *testing.T) {
 	const (
 		base   = "BASE SYSTEM"

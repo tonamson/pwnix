@@ -143,6 +143,14 @@ directory, oversized, or NUL-byte input. Redacted config dumps show only
 `[SET:<bytes> bytes]`. Provider capability probes (`rtd` `/api/v1/providers`
 probe) do not receive the suffix.
 
+The current default and the operator override are editable in the web UI at
+**Settings → General → Global AI system prompt** (`GET`/`PUT`/`DELETE`
+`/api/v1/settings/llm-prompt`). Saving a custom suffix stores it in the shared
+SQLite settings table and `rtw` uses it on the next provider call without a
+restart. **Reset to default** removes the override and returns to the config
+file/inline default. Both `rtd` and `rtw` mount the same config file so the
+UI reports the actual default loaded by the worker.
+
 ### Provider reasoning defaults
 
 Text calls default to thinking enabled at `high`: `openai_chat` sends

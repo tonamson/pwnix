@@ -70,6 +70,15 @@ async function seed(page, handler) {
       const handled = await handler({method, path: url.pathname, url, body, record, json, route});
       if (handled === true) return;
     }
+    if (url.pathname === '/api/v1/settings/llm-prompt') {
+      const suffix = method === 'PUT' && typeof body?.suffix === 'string' ? body.suffix : '';
+      return json({
+        suffix,
+        default_suffix: '',
+        is_custom: method === 'PUT',
+        max_bytes: 1048576,
+      });
+    }
     return json({data: [], total: 0, limit: 20, offset: 0, items: []});
   });
   return {requests, responses};
@@ -393,5 +402,69 @@ test.describe('UI settings', () => {
     await expect(page.getByText('****')).toBeVisible();
     expect(await page.locator('body').innerText()).not.toContain(KEY_SENTINEL);
     expect(responses.every((r) => !r.text.includes(KEY_SENTINEL))).toBe(true);
+  });
+
+  test('global AI system prompt loads default, saves custom override and resets', async ({page}) => {
+    const DEFAULT_PROMPT = '# Default AI system prompt\nBe direct and complete.';
+    const CUSTOM_PROMPT = '# Custom AI system prompt\nAnswer in Vietnamese.';
+    let custom = false;
+    const {requests} = await seed(page, async ({method, path, json, body}) => {
+      if (path !== '/api/v1/settings/llm-prompt') return false;
+      if (method === 'GET') {
+        await json({
+          suffix: custom ? CUSTOM_PROMPT : DEFAULT_PROMPT,
+          default_suffix: DEFAULT_PROMPT,
+          is_custom: custom,
+          max_bytes: 1048576,
+        });
+        return true;
+      }
+      if (method === 'PUT') {
+        custom = true;
+        await json({
+          suffix: body.suffix,
+          default_suffix: DEFAULT_PROMPT,
+          is_custom: true,
+          max_bytes: 1048576,
+        });
+        return true;
+      }
+      if (method === 'DELETE') {
+        custom = false;
+        await json({
+          suffix: DEFAULT_PROMPT,
+          default_suffix: DEFAULT_PROMPT,
+          is_custom: false,
+          max_bytes: 1048576,
+        });
+        return true;
+      }
+      return false;
+    });
+    await page.setViewportSize({width: 1440, height: 900});
+    await page.goto(`${baseURL}/en/settings/general`, {waitUntil: 'networkidle'});
+    const card = page.getByTestId('settings-global-system-prompt');
+    await expect(card).toBeVisible();
+    await expect(card).toContainText(EN.SettingsGeneral.globalPromptTitle);
+    await expect(card).toContainText(EN.SettingsGeneral.globalPromptDefaultBadge);
+    await expect(card.getByTestId('global-prompt-textarea')).toHaveValue(DEFAULT_PROMPT);
+    await expect(card.getByTestId('global-prompt-save')).toBeDisabled();
+
+    await card.getByTestId('global-prompt-textarea').fill(CUSTOM_PROMPT);
+    await expect(card.getByTestId('global-prompt-save')).toBeEnabled();
+    await card.getByTestId('global-prompt-save').click();
+    await expect.poll(() => requests.filter((r) => r.method === 'PUT' && r.path === '/api/v1/settings/llm-prompt').length).toBe(1);
+    const put = requests.find((r) => r.method === 'PUT' && r.path === '/api/v1/settings/llm-prompt');
+    expect(put.body).toEqual({suffix: CUSTOM_PROMPT});
+    await expect(card).toContainText(EN.SettingsGeneral.globalPromptCustomBadge);
+    await expect(card.getByTestId('global-prompt-textarea')).toHaveValue(CUSTOM_PROMPT);
+
+    await card.getByTestId('global-prompt-reset').click();
+    await expect.poll(() => requests.filter((r) => r.method === 'DELETE' && r.path === '/api/v1/settings/llm-prompt').length).toBe(1);
+    await expect(card.getByTestId('global-prompt-textarea')).toHaveValue(DEFAULT_PROMPT);
+    await expect(card).toContainText(EN.SettingsGeneral.globalPromptDefaultBadge);
+
+    await page.goto(`${baseURL}/vi/settings/general`, {waitUntil: 'networkidle'});
+    await expect(page.getByTestId('settings-global-system-prompt')).toContainText(VI.SettingsGeneral.globalPromptTitle);
   });
 });

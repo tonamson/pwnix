@@ -334,6 +334,7 @@ export type ApiPaths = {
   metricsOperational: () => string;
   retentionSettings: () => string;
   retentionRun: () => string;
+  llmPromptSettings: () => string;
   effectiveL3Rate: (engagementId: string) => string;
   rateLimitRules: () => string;
   rateLimitRule: (id: string) => string;

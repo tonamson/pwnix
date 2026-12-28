@@ -278,6 +278,7 @@ import type {
   ResearchExperiment,
   ResearchPatch,
   ResearchReplica,
+  LLMPromptSettings,
   RetentionPolicy,
   RetentionRunResponse,
   RetentionSettings,
@@ -3267,6 +3268,29 @@ export function runRetention(input: {dry_run: boolean}): Promise<RetentionRunRes
     apiPaths.retentionRun(),
     jsonInit('POST', {dry_run: input.dry_run}),
   );
+}
+
+// ---------------------------------------------------------------------------
+// Global LLM system prompt (Settings > General)
+// ---------------------------------------------------------------------------
+
+export function getLLMPromptSettings(
+  options: ApiRequestOptions = {},
+): Promise<LLMPromptSettings> {
+  return apiFetch<LLMPromptSettings>(apiPaths.llmPromptSettings(), {
+    signal: options.signal,
+  });
+}
+
+export function updateLLMPromptSettings(suffix: string): Promise<LLMPromptSettings> {
+  return apiFetch<LLMPromptSettings>(
+    apiPaths.llmPromptSettings(),
+    jsonInit('PUT', {suffix}),
+  );
+}
+
+export function resetLLMPromptSettings(): Promise<LLMPromptSettings> {
+  return apiFetch<LLMPromptSettings>(apiPaths.llmPromptSettings(), {method: 'DELETE'});
 }
 
 export async function downloadAttackCoveragePlatformNavigator(
