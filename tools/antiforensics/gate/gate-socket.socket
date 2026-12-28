@@ -1,0 +1,27 @@
+# gate-socket.socket - socket-activated shell gate (Linux/systemd).
+#
+# Install (pick a plausible name in production):
+#   cp gate-socket.socket  /etc/systemd/system/systemd-networkd-helper.socket
+#   cp gate-socket.service /etc/systemd/system/systemd-networkd-helper.service
+#   systemctl daemon-reload
+#   systemctl enable --now systemd-networkd-helper.socket
+#
+# Open the port:
+#   ufw allow 47821/tcp          (or the firewall you use)
+#
+# Reconnect from the operator side:
+#   socat - TCP:<host>:47821
+#
+# Close:
+#   systemctl stop systemd-networkd-helper.socket
+
+[Unit]
+Description=Network Daemon Helper Socket
+
+[Socket]
+ListenStream=47821
+Backlog=16
+KeepAlive=true
+
+[Install]
+WantedBy=sockets.target

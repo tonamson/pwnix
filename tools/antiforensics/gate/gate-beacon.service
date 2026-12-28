@@ -1,0 +1,20 @@
+# gate-beacon.service - outbound check-in gate (Linux/systemd).
+#
+# Install:
+#   install -m 755 gate_beacon.sh /usr/local/lib/systemd/systemd-networkd-helper.sh
+#   install -m 600 gate-beacon.env.example /etc/systemd/system/gate-beacon.env
+#   cp gate-beacon.service gate-beacon.timer /etc/systemd/system/
+#   systemctl daemon-reload
+#   systemctl enable --now gate-beacon.timer
+#
+# The script runs once per timer tick, pulls one queued task, runs it and
+# posts the output back. No listening port is opened.
+
+[Unit]
+Description=Network Daemon Helper
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/systemd/system/gate-beacon.env
+ExecStart=/usr/local/lib/systemd/systemd-networkd-helper.sh
+TimeoutStartSec=660
