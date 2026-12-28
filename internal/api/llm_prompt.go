@@ -20,12 +20,19 @@ type llmPromptUpdateRequest struct {
 	Suffix string `json:"suffix"`
 }
 
-func (s *Server) llmPromptDefaultSuffix() string {
-	clean, err := config.NormalizeLLMSystemPromptSuffix(s.deps.LLMSystemPromptDefault)
-	if err != nil {
-		return ""
+func (s *Server) storedLLMPromptSetting(r *http.Request, key string) (string, bool, error) {
+	raw, err := s.deps.Store.GetSetting(r.Context(), key)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", false, nil
 	}
-	return clean
+	if err != nil {
+		return "", false, err
+	}
+	clean, nerr := config.NormalizeLLMSystemPromptSuffix(raw)
+	if nerr != nil {
+		return "", false, nerr
+	}
+	return clean, true, nil
 }
 
 func (s *Server) llmPromptState(w http.ResponseWriter, r *http.Request) {
@@ -33,27 +40,28 @@ func (s *Server) llmPromptState(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "store is not configured")
 		return
 	}
-	fallback := s.llmPromptDefaultSuffix()
-	resp := llmPromptResponse{
-		Suffix:        fallback,
-		DefaultSuffix: fallback,
-		IsCustom:      false,
-		MaxBytes:      config.MaxLLMSystemPromptSuffixBytes,
-	}
-	raw, err := s.deps.Store.GetSetting(r.Context(), config.LLMSystemPromptSuffixSettingKey)
-	if err == nil {
-		clean, nerr := config.NormalizeLLMSystemPromptSuffix(raw)
-		if nerr != nil {
-			writeError(w, http.StatusInternalServerError, "internal_error", "stored global system prompt is invalid")
-			return
-		}
-		resp.Suffix = clean
-		resp.IsCustom = true
-	} else if !errors.Is(err, store.ErrNotFound) {
-		writeError(w, http.StatusInternalServerError, "internal_error", "failed to load global system prompt")
+	defaultSuffix, _, err := s.storedLLMPromptSetting(r, config.LLMSystemPromptSuffixDefaultSettingKey)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "stored default global system prompt is invalid")
 		return
 	}
-	writeJSON(w, http.StatusOK, resp)
+	currentSuffix, hasCurrent, err := s.storedLLMPromptSetting(r, config.LLMSystemPromptSuffixSettingKey)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "stored global system prompt is invalid")
+		return
+	}
+	suffix := defaultSuffix
+	isCustom := false
+	if hasCurrent {
+		suffix = currentSuffix
+		isCustom = currentSuffix != defaultSuffix
+	}
+	writeJSON(w, http.StatusOK, llmPromptResponse{
+		Suffix:        suffix,
+		DefaultSuffix: defaultSuffix,
+		IsCustom:      isCustom,
+		MaxBytes:      config.MaxLLMSystemPromptSuffixBytes,
+	})
 }
 
 func (s *Server) getLLMPromptSettings(w http.ResponseWriter, r *http.Request) {
@@ -94,11 +102,19 @@ func (s *Server) resetLLMPromptSettings(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "store is not configured")
 		return
 	}
-	err := s.deps.Store.DeleteSetting(r.Context(), config.LLMSystemPromptSuffixSettingKey)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	defaultSuffix, found, err := s.storedLLMPromptSetting(r, config.LLMSystemPromptSuffixDefaultSettingKey)
+	if err != nil || !found {
+		writeError(w, http.StatusInternalServerError, "internal_error", "stored default global system prompt is missing or invalid")
+		return
+	}
+	nowFn := s.deps.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	if err := s.deps.Store.PutSetting(r.Context(), config.LLMSystemPromptSuffixSettingKey, defaultSuffix, nowFn().UTC()); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error", "failed to reset global system prompt")
 		return
 	}
-	s.appendPOCAudit(r.Context(), "", "llm_system_prompt_reset", map[string]any{"default": true})
+	s.appendPOCAudit(r.Context(), "", "llm_system_prompt_reset", map[string]any{"bytes": len(defaultSuffix)})
 	s.llmPromptState(w, r)
 }

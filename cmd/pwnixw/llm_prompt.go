@@ -8,24 +8,29 @@ import (
 )
 
 // llmSystemPromptSuffixResolver returns the effective global LLM system-prompt
-// suffix for each provider call. An operator override saved from the settings
-// UI takes effect immediately; when no override exists (or the stored value is
-// unreadable) the startup/config default is used.
-func llmSystemPromptSuffixResolver(st *store.Store, fallback string) func(context.Context) string {
+// suffix for each provider call from the database. The current value wins;
+// when it is absent or invalid the seeded default row is used.
+func llmSystemPromptSuffixResolver(st *store.Store) func(context.Context) string {
 	return func(ctx context.Context) string {
 		if st == nil {
-			return fallback
+			return ""
 		}
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		raw, err := st.GetSetting(ctx, config.LLMSystemPromptSuffixSettingKey)
-		if err == nil {
+		for _, key := range []string{
+			config.LLMSystemPromptSuffixSettingKey,
+			config.LLMSystemPromptSuffixDefaultSettingKey,
+		} {
+			raw, err := st.GetSetting(ctx, key)
+			if err != nil {
+				continue
+			}
 			clean, nerr := config.NormalizeLLMSystemPromptSuffix(raw)
 			if nerr == nil {
 				return clean
 			}
 		}
-		return fallback
+		return ""
 	}
 }

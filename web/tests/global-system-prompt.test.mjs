@@ -42,4 +42,8 @@ test('global prompt copy exists in EN and VI with matching placeholders', () => 
     assert.deepEqual(placeholders(vi.SettingsGeneral[key]), placeholders(en.SettingsGeneral[key]));
     assert.notEqual(vi.SettingsGeneral[key], en.SettingsGeneral[key], `${key} is translated`);
   }
+  assert.match(en.SettingsGeneral.globalPromptDefaultHint, /database/i);
+  assert.match(vi.SettingsGeneral.globalPromptDefaultHint, /cơ sở dữ liệu/i);
+  assert.ok(!JSON.stringify(en.SettingsGeneral).includes('llm-system-prompt-suffix.md'));
+  assert.ok(!JSON.stringify(vi.SettingsGeneral).includes('llm-system-prompt-suffix.md'));
 });

@@ -146,17 +146,12 @@ services:
       PWNIX_QEMU_RUNNER_IMAGE: "${PWNIX_QEMU_RUNNER_IMAGE:-${RT_QEMU_RUNNER_IMAGE:-pwnix-qemu-runner:local}}"
       PWNIX_QEMU_DATA_VOLUME: "${PWNIX_QEMU_DATA_VOLUME:-${RT_QEMU_DATA_VOLUME:-pwnix-lab-vm-images}}"
       PWNIX_KB_PACKS_DIR: "${PWNIX_KB_PACKS_DIR:-${RT_KB_PACKS_DIR:-}}"
-      # Same global LLM system-prompt default as rtw so the settings API/UI
-      # reports the actual default loaded by the worker.
-      PWNIX_LLM_SYSTEM_PROMPT_SUFFIX: "${PWNIX_LLM_SYSTEM_PROMPT_SUFFIX-}"
-      PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE: "${PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE-/etc/pwnix/llm-system-prompt-suffix.md}"
     ports:
       - "127.0.0.1:8787:8787"
     volumes:
       # Host bind mount so the SQLite DB + master.key + artifacts are directly
       # accessible for backup/machine migration. Gitignored; keep private.
       - ${PWNIX_HOST_DATA_DIR:-${RT_HOST_DATA_DIR:-./data}}:/data
-      - ${PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_HOST_FILE:-./config/llm-system-prompt-suffix.md}:/etc/pwnix/llm-system-prompt-suffix.md:ro
     networks: [control]
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8787/api/v1/readyz"]
@@ -205,13 +200,8 @@ services:
       # reaching the isolated lab-iap fixture over the internal lab-v4-iap
       # network; override with the loopback-published endpoint if needed.
       PWNIX_IAP_ENDPOINT: "${PWNIX_IAP_ENDPOINT:-http://lab-iap:8080}"
-      # Global LLM system-prompt suffix appended to every provider call.
-      # Explicit empty PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE disables the file.
-      PWNIX_LLM_SYSTEM_PROMPT_SUFFIX: "${PWNIX_LLM_SYSTEM_PROMPT_SUFFIX-}"
-      PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE: "${PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE-/etc/pwnix/llm-system-prompt-suffix.md}"
     volumes:
       - ${PWNIX_HOST_DATA_DIR:-${RT_HOST_DATA_DIR:-./data}}:/data
-      - ${PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_HOST_FILE:-./config/llm-system-prompt-suffix.md}:/etc/pwnix/llm-system-prompt-suffix.md:ro
     networks: [control, dind-net, lab-v4-iap]
     # Must exceed PWNIX_SHUTDOWN_TIMEOUT (45s) so the worker finishes its
     # graceful lease drain before Docker escalates SIGTERM to SIGKILL.

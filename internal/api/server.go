@@ -131,10 +131,6 @@ type Deps struct {
 	// LogDir is the directory containing rotating rtd/rtw JSONL system logs
 	// exposed by the system logs endpoints. Empty disables file reads.
 	LogDir string
-	// LLMSystemPromptDefault is the startup/config default global LLM system
-	// prompt suffix shown in Settings General when no operator override is
-	// stored in the settings table.
-	LLMSystemPromptDefault string
 	// KBPacks is the offline KB pack ingester. Ingest routes fail closed with
 	// 503 when it is not wired.
 	KBPacks *curator.OfflinePackStore
