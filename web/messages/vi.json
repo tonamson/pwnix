@@ -116,6 +116,19 @@
     "paginationPrev": "Trước",
     "paginationNext": "Sau"
   },
+  "NodeLogs": {
+    "title": "Nhật ký hoạt động vector",
+    "subtitle": "Các bước agent đã thực hiện trên vector này, mới nhất ở dưới cùng.",
+    "back": "Quay lại chiến dịch",
+    "vectorFallback": "Vector",
+    "stepsSummary": "{count} bước",
+    "loadError": "Không tải được nhật ký hoạt động",
+    "missingParams": "Chưa chọn vector",
+    "missingParamsHint": "Mở màn hình này từ một node trong đồ thị tấn công.",
+    "empty": "Chưa có hoạt động nào cho vector này",
+    "emptyHint": "Các bước sẽ hiện ở đây khi agent chạy vector này.",
+    "payloadToggle": "Chi tiết"
+  },
   "Events": {
     "kindRunCreated": "Đã tạo lượt chạy",
     "kindRunStatus": "Trạng thái lượt chạy",
@@ -631,6 +644,7 @@
     "attackGraphNodeUntitled": "Node chưa đặt tên",
     "attackGraphNodeNoFindings": "Node này chưa có phát hiện.",
     "attackGraphViewFinding": "Xem phát hiện",
+    "attackGraphViewLogs": "Xem nhật ký",
     "attackGraphSelectHint": "Bấm vào một node để xem phát hiện của nó.",
     "findingsSummaryTitle": "Đã phát hiện được gì",
     "findingsViewAll": "Xem tất cả lỗi",

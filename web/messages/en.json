@@ -116,6 +116,19 @@
     "paginationPrev": "Previous",
     "paginationNext": "Next"
   },
+  "NodeLogs": {
+    "title": "Vector activity log",
+    "subtitle": "The steps the agent took on this vector, newest at the bottom.",
+    "back": "Back to campaign",
+    "vectorFallback": "Vector",
+    "stepsSummary": "{count} steps",
+    "loadError": "Could not load the activity log",
+    "missingParams": "No vector selected",
+    "missingParamsHint": "Open this view from a node in the attack graph.",
+    "empty": "No activity recorded for this vector",
+    "emptyHint": "Steps appear here once the agent runs this vector.",
+    "payloadToggle": "Details"
+  },
   "Events": {
     "kindRunCreated": "Run created",
     "kindRunStatus": "Run status",
@@ -631,6 +644,7 @@
     "attackGraphNodeUntitled": "Untitled node",
     "attackGraphNodeNoFindings": "No findings on this node.",
     "attackGraphViewFinding": "View finding",
+    "attackGraphViewLogs": "View logs",
     "attackGraphSelectHint": "Click a node to see its findings.",
     "findingsSummaryTitle": "What we found",
     "findingsViewAll": "View all findings",

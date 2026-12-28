@@ -128,6 +128,10 @@ export default function EngagementAttackGraph({runs}: {runs: Run[]}) {
     () => (selectedNodeId ? findings.filter((finding) => finding.node_id === selectedNodeId) : []),
     [selectedNodeId, findings],
   );
+  const engagementId = useMemo(
+    () => runs.find((run) => run.id === selectedRunId)?.engagement_id ?? '',
+    [runs, selectedRunId],
+  );
 
   if (runs.length === 0) return null;
 
@@ -187,8 +191,25 @@ export default function EngagementAttackGraph({runs}: {runs: Run[]}) {
                 data-testid="attack-graph-node-detail"
                 className="space-y-2 rounded-none border border-border bg-surface-2/40 p-3"
               >
-                <div className="text-sm font-semibold text-text">
-                  {selectedNode.title || t('attackGraphNodeUntitled')}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="text-sm font-semibold text-text">
+                    {selectedNode.title || t('attackGraphNodeUntitled')}
+                  </div>
+                  <Link
+                    href={{
+                      pathname: '/logs',
+                      query: {
+                        run_id: selectedRunId,
+                        node_id: selectedNode.id,
+                        engagement_id: engagementId,
+                      },
+                    }}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-xs text-primary underline underline-offset-2 hover:opacity-80"
+                  >
+                    {t('attackGraphViewLogs')}
+                  </Link>
                 </div>
                 {nodeFindings.length === 0 ? (
                   <p className="text-xs text-muted">{t('attackGraphNodeNoFindings')}</p>
