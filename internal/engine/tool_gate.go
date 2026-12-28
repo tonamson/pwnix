@@ -180,6 +180,7 @@ var readOnlyLocalToolAudit = map[string]string{
 	"research_oast_interactions": "local engagement-scoped redacted OAST interaction metadata read",
 	"research_candidate_report":  "local engagement-scoped candidate report metadata read",
 	"labmap_query":               "local embedded OWASP lab map query; no network/files/secrets/side effects",
+	"suggest_attack_paths":       "local engagement-scoped topology analysis producing advisory MITRE ATT&CK next-step suggestions; no raw banners/evidence/credentials/network/side effects",
 }
 
 // ReadonlyLocalToolRationale returns the audited rationale for a readonly

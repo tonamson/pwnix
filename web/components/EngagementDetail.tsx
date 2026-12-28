@@ -46,6 +46,7 @@ import AppArtifactPanel from '@/components/AppArtifactPanel';
 import EngagementFormModal from '@/components/EngagementFormModal';
 import EngagementWorkersCard from '@/components/EngagementWorkersCard';
 import EngagementInsights from '@/components/EngagementInsights';
+import EngagementNetworkPanel from '@/components/EngagementNetworkPanel';
 import EvidenceViewer from '@/components/EvidenceViewer';
 import IAPLedgerPanel from '@/components/IAPLedgerPanel';
 import MITMPanel from '@/components/MITMPanel';
@@ -607,6 +608,7 @@ export default function EngagementDetail({
           <TabsTrigger value="scope">{t('tabScopePolicy')}</TabsTrigger>
           <TabsTrigger value="supervisor">{t('tabSupervisor')}</TabsTrigger>
           <TabsTrigger value="runs">{t('tabRuns')}</TabsTrigger>
+          <TabsTrigger value="network">{t('tabNetwork')}</TabsTrigger>
           <TabsTrigger value="evidence">{t('tabEvidence')}</TabsTrigger>
           <TabsTrigger value="platforms">{t('tabPlatforms')}</TabsTrigger>
           <TabsTrigger value="campaign">{t('tabCampaign')}</TabsTrigger>
@@ -719,6 +721,14 @@ export default function EngagementDetail({
 
         <TabsContent value="runs">
           <EngagementRunsPanel engagementId={engagement.id} />
+        </TabsContent>
+
+        <TabsContent value="network">
+          <div className="space-y-3">
+            <h2 className="text-base font-semibold text-text">{t('tabNetwork')}</h2>
+            <p className="text-sm text-muted">{t('networkTabHint')}</p>
+            <EngagementNetworkPanel engagementId={engagement.id} />
+          </div>
         </TabsContent>
 
         <TabsContent value="evidence">
