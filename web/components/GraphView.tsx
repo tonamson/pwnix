@@ -27,6 +27,9 @@ type GraphViewProps = {
   ariaLabel?: string;
   selectedNodeId?: string | null;
   onSelectNode?: (nodeId: string) => void;
+  // Optional map of node id -> highest finding severity on that node. When
+  // present, a coloured corner marker flags vectors that found something.
+  severityByNode?: Map<string, string>;
 };
 
 type Point = {x: number; y: number};
@@ -66,6 +69,16 @@ const TONE_TEXT: Record<StatusTone, string> = {
   warning: 'text-warning',
   danger: 'text-danger',
   muted: 'text-muted',
+};
+
+// Highest finding severity on a node, mapped to a corner-marker tone so
+// dangerous vectors stand out. Low/info stay muted to avoid false alarm.
+const SEVERITY_TONE: Record<string, StatusTone> = {
+  critical: 'danger',
+  high: 'danger',
+  medium: 'warning',
+  low: 'muted',
+  info: 'muted',
 };
 
 const EDGE_DASH: Record<string, string | undefined> = {
@@ -170,6 +183,7 @@ type RunNodeData = {
   attempts: number;
   selected: boolean;
   fullTitle: string;
+  severityTone?: StatusTone;
 };
 
 // Custom React Flow node: the run/plan/tool/approval/report card. Handles on the
@@ -187,6 +201,13 @@ function RunNode({data}: NodeProps) {
     >
       <Handle type="target" position={Position.Left} isConnectable={false} style={{opacity: 0}} />
       <span aria-hidden="true" className="absolute inset-y-0 left-0 w-1" style={{background: TONE_VAR[d.tone]}} />
+      {d.severityTone ? (
+        <span
+          aria-hidden="true"
+          className="absolute right-1.5 top-1.5 h-2.5 w-2.5 rounded-none"
+          style={{background: TONE_VAR[d.severityTone]}}
+        />
+      ) : null}
       <span className="flex w-full items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-wider text-muted">
         <span className="truncate">{d.meta}</span>
         {d.attempts > 1 ? <span className="shrink-0 tabular-nums">×{d.attempts}</span> : null}
@@ -217,6 +238,7 @@ export default function GraphView({
   ariaLabel,
   selectedNodeId = null,
   onSelectNode,
+  severityByNode,
 }: GraphViewProps) {
   const t = useTranslations('Runs');
 
@@ -280,6 +302,7 @@ export default function GraphView({
           ? `${typeText(node.type)} · ${roleText(node.agent_role)}`
           : typeText(node.type);
         const tone = toneOf(node.status);
+        const severity = severityByNode?.get(node.id);
         const data: RunNodeData = {
           meta,
           title,
@@ -289,6 +312,7 @@ export default function GraphView({
           attempts: node.attempts,
           selected: selectedNodeId === node.id,
           fullTitle: `${title}\n${meta} · ${statusText(node.status)}`,
+          severityTone: severity ? SEVERITY_TONE[severity] : undefined,
         };
         return {
           id,
@@ -304,7 +328,7 @@ export default function GraphView({
         } satisfies FlowNode;
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [order, positions, nodeById, selectedNodeId],
+    [order, positions, nodeById, selectedNodeId, severityByNode],
   );
 
   const flowEdges: FlowEdge[] = useMemo(
