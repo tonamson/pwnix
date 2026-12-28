@@ -95,13 +95,14 @@ export default function EngagementAttackGraph({runs}: {runs: Run[]}) {
   // node id -> worst finding severity on that node.
   const severityByNode = useMemo(() => {
     const map = new Map<string, string>();
+    const rank = (value: string) => {
+      const index = SEVERITY_ORDER.indexOf(value);
+      return index === -1 ? SEVERITY_ORDER.length : index;
+    };
     for (const finding of findings) {
       if (!finding.node_id) continue;
       const current = map.get(finding.node_id);
-      if (
-        !current ||
-        SEVERITY_ORDER.indexOf(finding.severity) < SEVERITY_ORDER.indexOf(current)
-      ) {
+      if (!current || rank(finding.severity) < rank(current)) {
         map.set(finding.node_id, finding.severity);
       }
     }
