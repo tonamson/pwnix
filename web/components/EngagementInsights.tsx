@@ -28,6 +28,7 @@ import {
 } from '@/components/ui';
 import {StatCard} from '@/components/ui/StatCard';
 import SafeMarkdown from '@/components/SafeMarkdown';
+import EngagementAttackGraph from '@/components/EngagementAttackGraph';
 
 const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info'];
 const SEVERITY_TILE_KEYS: Record<string, string> = {
@@ -292,6 +293,7 @@ export default function EngagementInsights({engagementId}: {engagementId: string
 
   return (
     <div className="space-y-6">
+    <EngagementAttackGraph runs={runs} />
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <CardTitle>{t('findingsSummaryTitle')}</CardTitle>

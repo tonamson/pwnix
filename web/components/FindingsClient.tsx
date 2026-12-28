@@ -14,12 +14,6 @@ import {
   ErrorState,
   Select,
   Skeleton,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
 import EvidenceValue from '@/components/EvidenceValue';
@@ -50,6 +44,9 @@ import {
 import type {Engagement, Evidence, Finding, Run} from '@/lib/types';
 
 const FINDING_STATUSES = ['candidate', 'unverified', 'verified', 'rejected'];
+// Default number of findings rendered before a "show more" control; keeps a
+// list of hundreds from forcing the user to scroll everything at once.
+const FINDINGS_PAGE_SIZE = 25;
 const VERIFICATION_POLICIES = ['standard', 'research_repro'];
 
 function queryParam(name: string): string {
@@ -141,6 +138,7 @@ export default function FindingsClient() {
 
   const [retryTick, setRetryTick] = useState(0);
   const [reloadTick, setReloadTick] = useState(0);
+  const [visibleCount, setVisibleCount] = useState(FINDINGS_PAGE_SIZE);
 
   useEffect(() => {
     const syncFromLocation = () => {
@@ -405,6 +403,18 @@ export default function FindingsClient() {
     () => engagements.find((item) => item.id === selectedEngagementId)?.name ?? '',
     [engagements, selectedEngagementId],
   );
+
+  // Reset the page size whenever the result set changes (new filter, engagement,
+  // run, or reload) so "show more" always starts from the default again.
+  useEffect(() => {
+    setVisibleCount(FINDINGS_PAGE_SIZE);
+  }, [filteredFindings]);
+
+  const visibleFindings = useMemo(
+    () => filteredFindings.slice(0, visibleCount),
+    [filteredFindings, visibleCount],
+  );
+  const remainingCount = filteredFindings.length - visibleFindings.length;
 
   const selectedFinding = selectedFindingId
     ? findings.find((finding) => finding.id === selectedFindingId) ?? null
@@ -804,7 +814,7 @@ export default function FindingsClient() {
                 className="py-6"
               />
             ) : (
-              filteredFindings.map((finding) => {
+              visibleFindings.map((finding) => {
                 const affected = parseStringArray(finding.affected_asset_ids_json);
                 const cwes = parseStringArray(finding.cwe_ids_json);
                 const cves = parseStringArray(finding.cve_ids_json);
@@ -816,88 +826,41 @@ export default function FindingsClient() {
                     key={finding.id}
                     data-testid="finding-card"
                     data-finding-id={finding.id}
-                    className="space-y-3 rounded-none border border-border bg-surface p-4 shadow-none"
+                    className="space-y-3 rounded-none border border-border bg-surface p-3 shadow-none"
                   >
-                    <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                      <div className="min-w-0 space-y-1">
-                        <h2 className="break-words text-base font-semibold text-text">
-                          {finding.title}
-                        </h2>
-                        <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex items-start justify-between gap-3">
+                      <button
+                        type="button"
+                        data-testid="finding-evidence-button"
+                        aria-expanded={selected}
+                        onClick={() => toggleFinding(finding.id)}
+                        className="flex min-w-0 flex-1 items-start gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        <span className="mt-0.5 shrink-0">
                           <Badge tone={severityDisplayTone(finding.severity)}>
                             {severityText(finding.severity)}
                           </Badge>
-                          <Badge tone={statusTone(finding.status)}>
-                            {statusText(finding.status)}
-                          </Badge>
-                          {mode === 'advanced' ? (
-                            <Badge tone="info">{policyText(finding.verification_policy)}</Badge>
-                          ) : null}
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        <Button
-                          variant="secondary"
-                          size="sm"
-                          data-testid="finding-evidence-button"
-                          onClick={() => toggleFinding(finding.id)}
-                        >
-                          {selected ? t('close') : t('viewEvidence')}
-                        </Button>
-                        <Link
-                          href={{pathname: '/runs', query: {id: finding.run_id}}}
-                          className="inline-flex h-8 items-center rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          {t('runLink')}
-                        </Link>
-                      </div>
-                    </div>
-                    {finding.summary ? (
-                      <p className="break-words text-sm text-muted">{finding.summary}</p>
-                    ) : null}
-                    <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
-                      {mode === 'advanced' ? (
-                        <div>
-                          <dt className="inline">{t('vulnClass')}: </dt>
-                          <dd className="inline text-text">{finding.vuln_class || '—'}</dd>
-                        </div>
-                      ) : null}
-                      {confidenceText(finding.confidence) ? (
-                        <div className="flex items-center gap-1">
-                          <dt className="inline">{t('confidenceLabel')}: </dt>
-                          <dd className="inline">
-                            <Badge tone={confidenceToneMap[confidenceBucket(finding.confidence) ?? 'low']}>
-                              {confidenceText(finding.confidence)}
-                            </Badge>
-                          </dd>
-                        </div>
-                      ) : null}
-                      {mode === 'advanced' ? (
-                        <div>
-                          <dt className="inline">{t('run')}: </dt>
-                          <dd className="inline break-all font-mono text-text">{finding.run_id || '—'}</dd>
-                        </div>
-                      ) : null}
-                      <div>
-                        <dt className="inline">{t('createdAt')}: </dt>
-                        <dd className="inline text-text">
-                          {formatDateTimeLocal(finding.created_at, locale)}
-                        </dd>
-                      </div>
-                    </dl>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-                      <span data-testid="finding-evidence-count">
-                        {count === undefined
-                          ? t('loadingEvidence')
-                          : count === null
-                            ? t('evidenceUnavailable')
-                            : t('evidenceCount', {count: String(count)})}
-                      </span>
-                      {affected.length > 0 ? (
-                        <span className="break-words">
-                          {t('affectedAssets')}: {affected.join(', ')}
                         </span>
-                      ) : null}
+                        <span className="min-w-0 flex-1">
+                          <span className="block break-words text-sm font-semibold text-text">
+                            {finding.title}
+                          </span>
+                          {affected.length > 0 ? (
+                            <span className="mt-0.5 block truncate text-xs text-muted">
+                              {t('affectedAssets')}: {affected[0]}
+                              {affected.length > 1 ? ` +${affected.length - 1}` : ''}
+                            </span>
+                          ) : null}
+                        </span>
+                      </button>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <Badge tone={statusTone(finding.status)}>
+                          {statusText(finding.status)}
+                        </Badge>
+                        <span aria-hidden="true" className="text-xs text-muted">
+                          {selected ? '▾' : '▸'}
+                        </span>
+                      </div>
                     </div>
 
                     {selected ? (
@@ -905,7 +868,59 @@ export default function FindingsClient() {
                         data-testid="finding-detail"
                         className="space-y-3 border-t border-border pt-3 text-sm"
                       >
-                        <h3 className="text-sm font-semibold text-text">{t('findingDetailTitle')}</h3>
+                        {finding.summary ? (
+                          <p className="break-words text-sm text-muted">{finding.summary}</p>
+                        ) : null}
+                        <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+                          {mode === 'advanced' ? (
+                            <div>
+                              <dt className="inline">{t('vulnClass')}: </dt>
+                              <dd className="inline text-text">{finding.vuln_class || '—'}</dd>
+                            </div>
+                          ) : null}
+                          {confidenceText(finding.confidence) ? (
+                            <div className="flex items-center gap-1">
+                              <dt className="inline">{t('confidenceLabel')}: </dt>
+                              <dd className="inline">
+                                <Badge tone={confidenceToneMap[confidenceBucket(finding.confidence) ?? 'low']}>
+                                  {confidenceText(finding.confidence)}
+                                </Badge>
+                              </dd>
+                            </div>
+                          ) : null}
+                          {mode === 'advanced' ? (
+                            <div>
+                              <dt className="inline">{t('run')}: </dt>
+                              <dd className="inline break-all font-mono text-text">{finding.run_id || '—'}</dd>
+                            </div>
+                          ) : null}
+                          <div>
+                            <dt className="inline">{t('createdAt')}: </dt>
+                            <dd className="inline text-text">
+                              {formatDateTimeLocal(finding.created_at, locale)}
+                            </dd>
+                          </div>
+                        </dl>
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+                          <span data-testid="finding-evidence-count">
+                            {count === undefined
+                              ? t('loadingEvidence')
+                              : count === null
+                                ? t('evidenceUnavailable')
+                                : t('evidenceCount', {count: String(count)})}
+                          </span>
+                          {affected.length > 0 ? (
+                            <span className="break-words">
+                              {t('affectedAssets')}: {affected.join(', ')}
+                            </span>
+                          ) : null}
+                          <Link
+                            href={{pathname: '/runs', query: {id: finding.run_id}}}
+                            className="text-primary underline underline-offset-2 hover:opacity-80"
+                          >
+                            {t('runLink')}
+                          </Link>
+                        </div>
                         {finding.impact ? (
                           <div className="min-w-0 text-xs">
                             <div className="text-muted">{t('impact')}</div>
@@ -968,69 +983,67 @@ export default function FindingsClient() {
                           ) : evidence.length === 0 ? (
                             <p className="text-xs text-muted">{t('noEvidence')}</p>
                           ) : (
-                            <Table>
-                              <TableHeader>
-                                <TableRow>
-                                  <TableHead>{t('evidenceTitle')}</TableHead>
-                                  <TableHead>{t('evidenceKind')}</TableHead>
-                                  <TableHead>{t('evidenceTrust')}</TableHead>
-                                  <TableHead>{t('evidenceArtifact')}</TableHead>
-                                  <TableHead>{t('evidenceCitation')}</TableHead>
-                                </TableRow>
-                              </TableHeader>
-                              <TableBody>
-                                {evidence.map((item) => (
-                                  <TableRow key={item.id}>
-                                    <TableCell className="break-words">{item.title || '—'}</TableCell>
-                                    <TableCell>{humanizeEnum(item.kind)}</TableCell>
-                                    <TableCell>
-                                      <Badge tone={statusTone(item.trust)}>
-                                        {trustText(item.trust)}
-                                      </Badge>
-                                    </TableCell>
-                                    <TableCell className="break-all font-mono text-xs">
-                                      {item.artifact_id ? (
-                                        <EvidenceValue
-                                          artifactId={item.artifact_id}
-                                          provenance={item.citation || `finding:evidence:${item.kind || 'evidence'}`}
-                                          sha256={item.sha256}
-                                          capturedAt={item.created_at}
-                                          engagementId={item.engagement_id}
-                                          surface="detail"
-                                        />
-                                      ) : (
-                                        '—'
-                                      )}
-                                    </TableCell>
-                                    <TableCell className="break-all text-xs">
+                            <ul className="space-y-2" data-testid="finding-evidence-list">
+                              {evidence.map((item) => (
+                                <li
+                                  key={item.id}
+                                  className="space-y-2 rounded-none border border-border bg-surface-2/40 p-3"
+                                >
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="min-w-0 break-words text-sm font-medium text-text">
+                                      {item.title || humanizeEnum(item.kind) || '—'}
+                                    </span>
+                                    <Badge tone={statusTone(item.trust)}>{trustText(item.trust)}</Badge>
+                                    <Badge tone="neutral">{humanizeEnum(item.kind)}</Badge>
+                                  </div>
+
+                                  {item.citation || item.run_id ? (
+                                    <div className="text-xs">
+                                      <span className="text-muted">{t('evidenceCitation')}: </span>
                                       {item.citation ? (
                                         isSafeUrl(item.citation) ? (
                                           <a
                                             href={item.citation}
                                             target="_blank"
                                             rel="noopener noreferrer"
-                                            className="text-primary underline underline-offset-2 hover:opacity-80"
+                                            className="break-all text-primary underline underline-offset-2 hover:opacity-80"
                                           >
                                             {item.citation}
                                           </a>
                                         ) : (
-                                          item.citation
+                                          <span className="block max-h-16 overflow-auto break-words text-muted">
+                                            {item.citation}
+                                          </span>
                                         )
-                                      ) : item.run_id ? (
+                                      ) : (
                                         <Link
                                           href={{pathname: '/runs', query: {id: item.run_id}}}
                                           className="text-primary hover:underline"
                                         >
                                           {t('runLink')}
                                         </Link>
-                                      ) : (
-                                        '—'
                                       )}
-                                    </TableCell>
-                                  </TableRow>
-                                ))}
-                              </TableBody>
-                            </Table>
+                                    </div>
+                                  ) : null}
+
+                                  {item.artifact_id ? (
+                                    <div className="space-y-1">
+                                      <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                                        {t('evidenceArtifact')}
+                                      </div>
+                                      <EvidenceValue
+                                        artifactId={item.artifact_id}
+                                        provenance={item.citation || `finding:evidence:${item.kind || 'evidence'}`}
+                                        sha256={item.sha256}
+                                        capturedAt={item.created_at}
+                                        engagementId={item.engagement_id}
+                                        surface="detail"
+                                      />
+                                    </div>
+                                  ) : null}
+                                </li>
+                              ))}
+                            </ul>
                           )}
                         </div>
                       </div>
@@ -1039,6 +1052,26 @@ export default function FindingsClient() {
                 );
               })
             )}
+            {remainingCount > 0 ? (
+              <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                <span className="text-xs text-muted">
+                  {t('findingsShowingOf', {
+                    shown: String(visibleFindings.length),
+                    total: String(filteredFindings.length),
+                  })}
+                </span>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="findings-show-more"
+                  onClick={() => setVisibleCount((value) => value + FINDINGS_PAGE_SIZE)}
+                >
+                  {t('findingsShowMore', {
+                    count: String(Math.min(FINDINGS_PAGE_SIZE, remainingCount)),
+                  })}
+                </Button>
+              </div>
+            ) : null}
           </CardContent>
         </Card>
       )}

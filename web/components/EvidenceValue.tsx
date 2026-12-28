@@ -65,6 +65,7 @@ export default function EvidenceValue({
   const [error, setError] = useState('');
   const [meta, setMeta] = useState<Partial<Artifact> | null>(null);
   const [metaResolved, setMetaResolved] = useState(false);
+  const [rawExpanded, setRawExpanded] = useState(false);
   const valueRef = useRef<HTMLPreElement>(null);
   const didAutoReveal = useRef(false);
 
@@ -91,6 +92,7 @@ export default function EvidenceValue({
     setConcealed(true);
     setCopied(false);
     setError('');
+    setRawExpanded(false);
     if (!artifactId) {
       setMetaResolved(true);
       return;
@@ -153,6 +155,8 @@ export default function EvidenceValue({
 
   async function reveal() {
     if (!metaResolved || !policy.reveal || busy) return;
+    // An explicit reveal means the operator asked to see the full value.
+    setRawExpanded(true);
     await fetchValue('reveal');
   }
 
@@ -200,6 +204,7 @@ export default function EvidenceValue({
     setValueText(null);
     setConcealed(true);
     setCopied(false);
+    setRawExpanded(false);
     announce?.(t('hiddenAnnouncement'));
   }
 
@@ -297,11 +302,23 @@ export default function EvidenceValue({
             tabIndex={0}
             aria-label={t('valueLabel')}
             data-testid={`evidence-plaintext-${artifactId}`}
-            className="max-h-72 overflow-auto whitespace-pre-wrap break-all rounded-none border border-danger/40 bg-bg p-3 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={`${rawExpanded ? 'max-h-[36rem]' : 'max-h-28'} overflow-auto whitespace-pre-wrap break-all rounded-none border border-danger/40 bg-bg p-3 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
           >
             {valueText}
           </pre>
           <div className="flex flex-wrap items-center gap-2">
+            {(valueText?.length ?? 0) > 200 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => setRawExpanded((open) => !open)}
+                data-testid={`evidence-expand-${artifactId}`}
+                aria-expanded={rawExpanded}
+              >
+                {rawExpanded ? t('collapseRaw') : t('expandRaw')}
+              </Button>
+            ) : null}
             {policy.copy ? (
               <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void copy()} data-testid={`evidence-copy-${artifactId}`}>
                 {copied ? t('copied') : t('copy')}
