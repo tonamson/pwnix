@@ -439,6 +439,11 @@ func New(deps Deps) *Server {
 			pr.Get("/", s.getRetentionSettings)
 			pr.Put("/", s.updateRetentionSettings)
 		})
+		pr.Route("/api/v1/settings/llm-prompt", func(pr chi.Router) {
+			pr.Get("/", s.getLLMPromptSettings)
+			pr.Put("/", s.updateLLMPromptSettings)
+			pr.Delete("/", s.resetLLMPromptSettings)
+		})
 		pr.Post("/api/v1/retention/run", s.postRetentionRun)
 		pr.Route("/api/v1/settings/cloud", func(pr chi.Router) {
 			pr.Get("/", s.getCloudSettings)

@@ -351,11 +351,6 @@ type Config struct {
 	// allowed by the engagement policy and each invocation still requires
 	// approval).
 	ArgvGateEnabledRules []string
-	// LLMSystemPromptSuffix is appended to the system prompt of every gateway
-	// LLM provider call (global, independent of provider profile/agent). It is
-	// configured from PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE (file content first)
-	// and/or PWNIX_LLM_SYSTEM_PROMPT_SUFFIX (inline text after the file).
-	LLMSystemPromptSuffix string
 }
 
 // Notification configuration defaults (V2 U8 Task 9). Channel defaults live in
@@ -393,9 +388,6 @@ func (c Config) String() string {
 	}
 	if r.TelegramChatID != "" {
 		r.TelegramChatID = "[REDACTED]"
-	}
-	if r.LLMSystemPromptSuffix != "" {
-		r.LLMSystemPromptSuffix = fmt.Sprintf("[SET:%d bytes]", len(c.LLMSystemPromptSuffix))
 	}
 	// Keep the default notifier base out of the config string so config
 	// dumps/errors never introduce a default outbound URL; explicit overrides
@@ -860,10 +852,6 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("PWNIX_ARGVGATE_ENABLED_RULES: %w", err)
 	}
-	llmSystemPromptSuffix, err := loadLLMSystemPromptSuffix()
-	if err != nil {
-		return Config{}, err
-	}
 	cfg := Config{
 		DataDir:                     abs,
 		DBPath:                      filepath.Join(abs, "rt.db"),
@@ -961,7 +949,6 @@ func Load() (Config, error) {
 		OASTPollInterval:            oastPollInterval,
 		OASTTTL:                     oastTTL,
 		ArgvGateEnabledRules:        argvGateEnabledRules,
-		LLMSystemPromptSuffix:       llmSystemPromptSuffix,
 	}
 	if err := cfg.ValidateProduction(); err != nil {
 		return Config{}, err

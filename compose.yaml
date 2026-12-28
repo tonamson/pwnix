@@ -200,13 +200,8 @@ services:
       # reaching the isolated lab-iap fixture over the internal lab-v4-iap
       # network; override with the loopback-published endpoint if needed.
       PWNIX_IAP_ENDPOINT: "${PWNIX_IAP_ENDPOINT:-http://lab-iap:8080}"
-      # Global LLM system-prompt suffix appended to every provider call.
-      # Explicit empty PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE disables the file.
-      PWNIX_LLM_SYSTEM_PROMPT_SUFFIX: "${PWNIX_LLM_SYSTEM_PROMPT_SUFFIX-}"
-      PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE: "${PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE-/etc/pwnix/llm-system-prompt-suffix.md}"
     volumes:
       - ${PWNIX_HOST_DATA_DIR:-${RT_HOST_DATA_DIR:-./data}}:/data
-      - ${PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_HOST_FILE:-./config/llm-system-prompt-suffix.md}:/etc/pwnix/llm-system-prompt-suffix.md:ro
     networks: [control, dind-net, lab-v4-iap]
     # Must exceed PWNIX_SHUTDOWN_TIMEOUT (45s) so the worker finishes its
     # graceful lease drain before Docker escalates SIGTERM to SIGKILL.

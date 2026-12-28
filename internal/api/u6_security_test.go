@@ -299,6 +299,9 @@ PUT /api/v1/settings/rate-limits/rules/{id}
 DELETE /api/v1/settings/rate-limits/rules/{id}
 GET /api/v1/settings/retention
 PUT /api/v1/settings/retention
+GET /api/v1/settings/llm-prompt
+PUT /api/v1/settings/llm-prompt
+DELETE /api/v1/settings/llm-prompt
 POST /api/v1/retention/run
 GET /api/v1/settings/cloud
 PUT /api/v1/settings/cloud
@@ -692,6 +695,7 @@ func TestU6SecurityAuthzMatrixAllRoutes(t *testing.T) {
 	for _, key := range []string{
 		"GET /api/v1/metrics/operational",
 		"GET /api/v1/settings/retention", "PUT /api/v1/settings/retention", "POST /api/v1/retention/run",
+		"GET /api/v1/settings/llm-prompt", "PUT /api/v1/settings/llm-prompt", "DELETE /api/v1/settings/llm-prompt",
 		"GET /api/v1/engagements/{id}/credentials", "POST /api/v1/engagements/{id}/credentials", "POST /api/v1/credentials/{id}/revoke",
 		"GET /api/v1/loot", "POST /api/v1/loot", "PUT /api/v1/loot/{id}",
 		"GET /api/v1/engagements/{id}/topology", "GET /api/v1/engagements/{id}/policy",

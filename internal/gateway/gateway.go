@@ -98,10 +98,13 @@ type Client struct {
 	Capturer Capturer
 	// SystemPromptSuffix is appended to every provider request's system prompt
 	// before dispatch (global operator override across agents/providers).
-	SystemPromptSuffix string
-	Now                func() time.Time
-	Sleep              func(context.Context, time.Duration) error
-	Jitter             func(time.Duration) time.Duration
+	// When SystemPromptSuffixFunc is set it is evaluated per call so settings
+	// edited through the UI take effect without restarting rtw.
+	SystemPromptSuffix     string
+	SystemPromptSuffixFunc func(context.Context) string
+	Now                    func() time.Time
+	Sleep                  func(context.Context, time.Duration) error
+	Jitter                 func(time.Duration) time.Duration
 }
 
 func New(reg *providers.Registry, st *store.Store) *Client {
@@ -126,7 +129,15 @@ func (c *Client) Call(ctx context.Context, req CallRequest) (CallResult, error) 
 	if c == nil {
 		return result, errors.New("gateway client is nil")
 	}
-	req.Req.System = appendSystemPromptSuffix(req.Req.System, c.SystemPromptSuffix)
+	suffix := c.SystemPromptSuffix
+	if c.SystemPromptSuffixFunc != nil {
+		ctxForSuffix := ctx
+		if ctxForSuffix == nil {
+			ctxForSuffix = context.Background()
+		}
+		suffix = c.SystemPromptSuffixFunc(ctxForSuffix)
+	}
+	req.Req.System = appendSystemPromptSuffix(req.Req.System, suffix)
 
 	nowFn := time.Now
 	if c.Now != nil {

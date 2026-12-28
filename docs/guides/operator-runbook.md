@@ -121,27 +121,25 @@ Named volumes: `dind-data` (dind Docker state), `go-mod` (Go module cache),
 `web-node-modules`, `npm-cache`, `pwnix-lab-vm-images` (host-side QEMU helper
 volume). The host bind data directory is separate from these volumes.
 
-### Global LLM system-prompt suffix
+### Global LLM system prompt (database-backed)
 
-`rtw` appends an optional global system-prompt suffix to every LLM provider
-call made through the gateway (all agents, all provider profiles, and all three
-protocols: `openai_chat`, `anthropic_messages`, `openai_responses`). It is a
-repo/provider-layer setting, independent of any IDE or agent client config.
-Configuration comes from:
+`rtw` appends the global system prompt stored in the shared SQLite database to
+every LLM provider call made through the gateway (all agents, all provider
+profiles, and all three protocols: `openai_chat`, `anthropic_messages`,
+`openai_responses`). There is no config-file or environment override.
 
-- `PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_FILE` — path inside `rtw` to a UTF-8 text
-  file. Compose mounts `./config/llm-system-prompt-suffix.md` read-only at
-  `/etc/pwnix/llm-system-prompt-suffix.md` by default (override the host file
-  with `PWNIX_LLM_SYSTEM_PROMPT_SUFFIX_HOST_FILE`). Set this variable to an
-  empty string to disable the file.
-- `PWNIX_LLM_SYSTEM_PROMPT_SUFFIX` — optional inline text appended after the
-  file content (separated by a blank line).
-
-The suffix is appended after the agent's own system prompt before dispatch,
-is bounded to 1 MiB, and fails config load closed on missing, unreadable,
-directory, oversized, or NUL-byte input. Redacted config dumps show only
-`[SET:<bytes> bytes]`. Provider capability probes (`rtd` `/api/v1/providers`
-probe) do not receive the suffix.
+- Migration `00034_global_llm_system_prompt.sql` seeds the default prompt into
+  the `settings` table at `llm_system_prompt_suffix_default` and initializes
+  the current value at `llm_system_prompt_suffix` (preserving an existing
+  override on upgrades).
+- Edit the current value in the web UI at **Settings → General → Global AI
+  system prompt** (`GET`/`PUT`/`DELETE` `/api/v1/settings/llm-prompt`). Saving
+  writes the row in SQLite and `rtw` uses it on the next provider call without
+  a restart. **Reset to default** copies the database default row back into
+  the current row.
+- The suffix is appended after the agent's own system prompt before dispatch
+  and is bounded to 1 MiB. Provider capability probes (`rtd`
+  `/api/v1/providers` probe) do not receive the suffix.
 
 ### Provider reasoning defaults
 
