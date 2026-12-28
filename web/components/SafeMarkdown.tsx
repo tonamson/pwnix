@@ -97,7 +97,7 @@ function renderBlock(block: MarkdownBlock, index: number, headingLevel?: number)
               {block.language}
             </div>
           ) : null}
-          <pre className="overflow-x-auto p-3 text-xs leading-5">
+          <pre className="max-h-80 overflow-auto p-3 text-xs leading-5">
             <code className="font-mono text-text">{block.code}</code>
           </pre>
         </div>
