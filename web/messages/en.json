@@ -3033,6 +3033,8 @@
     "title": "Findings",
     "subtitle": "Review discovered vulnerabilities, how they were verified and their evidence.",
     "findingsTotal": "{count} findings",
+    "findingsShowingOf": "Showing {shown} of {total}",
+    "findingsShowMore": "Show {count} more",
     "loading": "Loading findings...",
     "loadError": "Could not load findings",
     "retry": "Retry",
