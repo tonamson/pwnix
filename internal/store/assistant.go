@@ -406,6 +406,40 @@ func (s *Store) CountAssistantMessages(ctx context.Context, threadID string) (in
 	return count, nil
 }
 
+// DeleteAssistantMessage permanently removes one message from a thread and drops
+// any chat feedback row keyed on it. The delete is operator-initiated and hard
+// (no soft-delete column) so the content is not retained for history or training
+// export; derived chat trajectory rewards are refreshed by the caller via
+// SyncChatRewards. Returns ErrNotFound when the message does not exist in the
+// thread. Pending action rows that reference the message by id are left intact:
+// a deleted chat line must not silently cancel a confirmation-gated proposal.
+func (s *Store) DeleteAssistantMessage(ctx context.Context, threadID, messageID string) error {
+	threadID = strings.TrimSpace(threadID)
+	messageID = strings.TrimSpace(messageID)
+	if threadID == "" || messageID == "" {
+		return fmt.Errorf("assistant message delete requires thread_id and message_id")
+	}
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		res, err := conn.ExecContext(ctx,
+			`DELETE FROM assistant_messages WHERE id=? AND thread_id=?`, messageID, threadID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		if _, err := conn.ExecContext(ctx,
+			`DELETE FROM chat_feedback WHERE message_id=? AND source=?`, messageID, ChatSourceAssistant); err != nil {
+			return err
+		}
+		return nil
+	})
+}
+
 // --- Actions ---
 
 func scanAssistantAction(sc scanner) (domain.AssistantAction, error) {

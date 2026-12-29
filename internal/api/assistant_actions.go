@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -185,10 +186,46 @@ func (s *Server) confirmAssistantAction(w http.ResponseWriter, r *http.Request) 
 		s.writeAssistantActionFinishErr(w, execCtx, claimed.ID, err)
 		return
 	}
+	// Continue the conversation automatically: the operator confirmed the card,
+	// so the assistant runs a follow-up turn (report the outcome, propose next
+	// steps) instead of stalling until the operator types again. Best-effort and
+	// idempotent (keyed on the action id); a failure never fails the confirm.
+	s.enqueueAssistantContinuation(execCtx, *finished, result)
 	writeJSON(w, http.StatusOK, assistantActionConfirmResponse{
 		Action: assistantActionResponseFrom(*finished),
 		Result: assistantActionResultFromJSON(finished.ResultJSON),
 	})
+}
+
+// enqueueAssistantContinuation kicks off the automatic follow-up assistant turn
+// after a confirmed action. The note is model-facing (not shown to the
+// operator) and carries only the action type and the safe id-shaped result
+// values, never payload content.
+func (s *Server) enqueueAssistantContinuation(ctx context.Context, action domain.AssistantAction, result map[string]any) {
+	if s.deps.Engine == nil {
+		return
+	}
+	var note strings.Builder
+	note.WriteString("The operator just confirmed and executed the action card \"")
+	note.WriteString(action.ActionType)
+	note.WriteString("\".")
+	if ids := assistantActionResultIDs(result); len(ids) > 0 {
+		keys := make([]string, 0, len(ids))
+		for key := range ids {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		note.WriteString(" Result:")
+		for _, key := range keys {
+			note.WriteString(" ")
+			note.WriteString(key)
+			note.WriteString("=")
+			note.WriteString(ids[key])
+			note.WriteString(";")
+		}
+	}
+	note.WriteString(" Continue the task now without waiting for another operator message: use your read tools to check the resulting state, tell the operator in their language what happened, and propose the next step or action card if one is needed.")
+	_, _ = s.deps.Engine.EnqueueAssistantContinuation(ctx, action.ThreadID, action.ID, note.String())
 }
 
 func (s *Server) rejectAssistantAction(w http.ResponseWriter, r *http.Request) {

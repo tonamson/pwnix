@@ -17,6 +17,7 @@ import (
 
 	"pwnix/internal/agents"
 	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 const (
@@ -147,6 +148,83 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 	if !assistantHistoryHasMessage(history, message.ID) {
 		history = append(history, *message)
 	}
+	return e.completeAssistantReply(ctx, *thread, history, assistantReplyParams{
+		requestMessageID: message.ID,
+		contextJSON:      contextJSON,
+		contextKeys:      contextKeys,
+		notBefore:        message.CreatedAt,
+	})
+}
+
+// ExecuteAssistantContinuation runs one assistant turn that was not triggered by
+// a new operator message: after an operator confirms an action card, the turn
+// continues the conversation automatically. actionID keys the idempotent
+// dedupe, and continuationNote is appended as the final trusted user turn so the
+// model keeps working (reads status, reports the outcome, proposes next steps)
+// without waiting for the operator to type again. It only reads and may create
+// new pending proposals; it never confirms or executes an action.
+func (e *Engine) ExecuteAssistantContinuation(ctx context.Context, threadID, actionID, continuationNote string) error {
+	if e == nil || e.Store == nil {
+		return errors.New("engine: store is not configured")
+	}
+	threadID = strings.TrimSpace(threadID)
+	actionID = strings.TrimSpace(actionID)
+	continuationNote = strings.TrimSpace(continuationNote)
+	if threadID == "" || actionID == "" {
+		return errors.New("engine: assistant continuation requires thread_id and action_id")
+	}
+	if continuationNote == "" {
+		return errors.New("engine: assistant continuation requires a note")
+	}
+	requestKey := assistantContinuationRequestKey(actionID)
+	unlock := lockAssistantTurn(fmt.Sprintf("%p|%s|%s", e.Store, threadID, requestKey))
+	defer unlock()
+	thread, err := e.Store.GetAssistantThread(ctx, threadID)
+	if err != nil {
+		return err
+	}
+	contextJSON, err := domain.NormalizeAssistantContext(json.RawMessage(thread.ContextJSON))
+	if err != nil {
+		return fmt.Errorf("engine: assistant continuation context: %w", err)
+	}
+	history, _, err := e.Store.ListAssistantMessages(ctx, thread.ID, assistantTurnHistoryLimit, nil)
+	if err != nil {
+		return err
+	}
+	return e.completeAssistantReply(ctx, *thread, history, assistantReplyParams{
+		requestMessageID: requestKey,
+		continuationNote: continuationNote,
+		contextJSON:      string(contextJSON),
+		contextKeys:      assistantContextKeyNames(string(contextJSON)),
+		notBefore:        e.now(),
+	})
+}
+
+// assistantContinuationRequestKey is the dedupe/request id for a continuation
+// turn. It is namespaced so it never collides with a real message id.
+func assistantContinuationRequestKey(actionID string) string {
+	return "action:" + actionID
+}
+
+type assistantReplyParams struct {
+	requestMessageID string
+	continuationNote string
+	contextJSON      string
+	contextKeys      []string
+	notBefore        time.Time
+}
+
+// completeAssistantReply runs the model for one assistant turn and persists the
+// reply with an idempotent dedupe keyed on requestMessageID. It is shared by a
+// normal operator-triggered turn and an action-confirmation continuation turn.
+func (e *Engine) completeAssistantReply(ctx context.Context, thread domain.AssistantThread, history []domain.AssistantMessage, p assistantReplyParams) error {
+	answered, err := e.Store.AssistantReplyExists(ctx, thread.ID, p.requestMessageID)
+	if err != nil {
+		return err
+	}
+	if answered {
+		return nil
+	}
 	if e.Agents == nil {
 		return errors.New("engine: agents are not configured")
 	}
@@ -160,6 +238,8 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 	if err != nil {
 		return err
 	}
+	streamWriter := newStreamProgressWriter(e.Store, e.now, store.ChatSourceAssistant, thread.ID, p.requestMessageID)
+	streamWriter.start(ctx)
 	req := agents.AssistantRequest{
 		Call: agents.CallContext{
 			Profile:      route.Profile,
@@ -168,19 +248,21 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 			ThreadSource: domain.TrajectorySourceAssistant,
 			ThreadID:     thread.ID,
 		},
-		Thread:       *thread,
+		Stream:       streamWriter.sink(),
+		Thread:       thread,
 		Messages:     history,
-		ContextJSON:  contextJSON,
+		ContextJSON:  p.contextJSON,
 		ToolGuidance: e.assistantToolGuidance(turnCtx),
 		Tools: &assistantTools{
 			engine:           e,
 			threadID:         thread.ID,
-			requestMessageID: message.ID,
-			contextJSON:      contextJSON,
+			requestMessageID: p.requestMessageID,
+			contextJSON:      p.contextJSON,
 			redactor:         e.redactor().Clone(),
 		},
-		Nonce:         e.newNonce(),
-		MaxIterations: assistantTurnIterations,
+		Nonce:            e.newNonce(),
+		MaxIterations:    assistantTurnIterations,
+		ContinuationNote: p.continuationNote,
 	}
 	agentSet := *e.Agents
 	if e.Now != nil {
@@ -188,6 +270,7 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 	}
 	reply, err := agentSet.AssistantRespond(turnCtx, req)
 	if err != nil {
+		streamWriter.finish(store.StreamStatusError, "", "")
 		return fmt.Errorf("engine: assistant turn: %w", err)
 	}
 
@@ -204,8 +287,8 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 		usageID = strconv.FormatInt(reply.UsageRecordIDs[n-1], 10)
 	}
 	replyAt := e.now()
-	if !replyAt.After(message.CreatedAt) {
-		replyAt = message.CreatedAt.Add(time.Nanosecond)
+	if !p.notBefore.IsZero() && !replyAt.After(p.notBefore) {
+		replyAt = p.notBefore.Add(time.Nanosecond)
 	}
 	for _, m := range history {
 		if !m.CreatedAt.IsZero() && !replyAt.After(m.CreatedAt) {
@@ -223,10 +306,10 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 	}
 	payload := map[string]any{
 		"thread_id":        thread.ID,
-		"message_id":       message.ID,
+		"message_id":       p.requestMessageID,
 		"reply_message_id": replyMessageID,
 		"role":             domain.AssistantRoleAssistant,
-		"context_keys":     contextKeys,
+		"context_keys":     p.contextKeys,
 		"text_length":      len([]rune(reply.Text)),
 		"tool_calls_count": len(reply.ToolCalls),
 		"citation_count":   len(reply.Citations),
@@ -235,16 +318,33 @@ func (e *Engine) ExecuteAssistantTurn(ctx context.Context, threadID, messageID s
 	if err != nil {
 		return fmt.Errorf("engine: encode assistant_reply event: %w", err)
 	}
-	if _, err := e.Store.CompleteAssistantTurn(ctx, replyMessage, message.ID, domain.Event{
+	if _, err := e.Store.CompleteAssistantTurn(ctx, replyMessage, p.requestMessageID, domain.Event{
 		Ts:          e.now(),
 		Kind:        "assistant_reply",
 		ActorType:   domain.EventActorAssistant,
 		ActorID:     thread.ID,
 		PayloadJSON: string(payloadJSON),
 	}); err != nil {
+		streamWriter.finish(store.StreamStatusError, "", "")
 		return fmt.Errorf("engine: persist assistant reply: %w", err)
 	}
+	streamWriter.finish(store.StreamStatusDone, reply.Text, reply.Reasoning)
 	return nil
+}
+
+// assistantContextKeyNames returns the sorted whitelisted context keys present
+// in a normalized context JSON object.
+func assistantContextKeyNames(contextJSON string) []string {
+	values := map[string]string{}
+	if err := json.Unmarshal([]byte(contextJSON), &values); err != nil {
+		return []string{}
+	}
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // assistantTurnContext prefers the operator message context and falls back to

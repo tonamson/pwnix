@@ -21,6 +21,24 @@ const (
 	captureTimeout     = 2 * time.Second
 )
 
+// DeltaKind classifies a live streaming delta forwarded to a DeltaSink.
+type DeltaKind int
+
+const (
+	// DeltaStreamStart is emitted once at the start of each provider stream
+	// attempt (before any text/reasoning), so sinks can reset per-attempt state.
+	DeltaStreamStart DeltaKind = iota
+	// DeltaText is an incremental response-text delta.
+	DeltaText
+	// DeltaReasoning is an incremental reasoning/thinking delta.
+	DeltaReasoning
+)
+
+// DeltaSink receives live streaming deltas during a provider call. It is called
+// sequentially from the stream-consume goroutine; implementations must be fast
+// and non-blocking. Optional: nil disables live streaming for a call.
+type DeltaSink func(kind DeltaKind, text string)
+
 // CallRequest describes one provider call. Optional fields override the
 // corresponding Client defaults; MaxAttempts <= 0 defaults to 3.
 type CallRequest struct {
@@ -41,6 +59,9 @@ type CallRequest struct {
 	Now          func() time.Time
 	Sleep        func(context.Context, time.Duration) error
 	Jitter       func(time.Duration) time.Duration
+	// DeltaSink, when non-nil, receives live text/reasoning deltas during the
+	// call for progressive streaming to a client. It never affects the result.
+	DeltaSink DeltaSink
 }
 
 // CallCapture is one provider attempt observed by the gateway for trajectory
@@ -83,12 +104,14 @@ type Capturer interface {
 // CallResult is the outcome of a provider call. On errors after partial
 // stream output, Text, ToolCalls, Usage and UsageRecordID may still be set.
 type CallResult struct {
-	Text          string
-	ToolCalls     []providers.ToolCall
-	Usage         providers.Usage
-	UsageRecordID int64
-	StopReason    string
-	Attempts      int
+	Text               string
+	ToolCalls          []providers.ToolCall
+	Usage              providers.Usage
+	UsageRecordID      int64
+	StopReason         string
+	Attempts           int
+	ReasoningText      string
+	ReasoningAvailable bool
 }
 
 // Client executes provider calls with retries and usage recording.
@@ -222,9 +245,11 @@ func (c *Client) Call(ctx context.Context, req CallRequest) (CallResult, error) 
 			return result, nilErr
 		}
 
-		att := consumeStream(ctx, ch)
+		att := consumeStream(ctx, ch, req.DeltaSink)
 		if att.ctxErr != nil {
 			result.Text = att.text
+			result.ReasoningText = att.reasoning
+			result.ReasoningAvailable = att.reasoningAvailable
 			result.ToolCalls = att.toolCalls
 			result.StopReason = att.stopReason
 			if att.text == "" && len(att.toolCalls) == 0 {
@@ -300,6 +325,8 @@ func (c *Client) Call(ctx context.Context, req CallRequest) (CallResult, error) 
 
 			usage := finalizeUsage(att.usage, req.Req, req.Profile.Protocol, att.text)
 			result.Text = att.text
+			result.ReasoningText = att.reasoning
+			result.ReasoningAvailable = att.reasoningAvailable
 			result.ToolCalls = att.toolCalls
 			result.Usage = usage
 			result.StopReason = att.stopReason
@@ -334,6 +361,8 @@ func (c *Client) Call(ctx context.Context, req CallRequest) (CallResult, error) 
 
 		usage := finalizeUsage(att.usage, req.Req, req.Profile.Protocol, att.text)
 		result.Text = att.text
+		result.ReasoningText = att.reasoning
+		result.ReasoningAvailable = att.reasoningAvailable
 		result.ToolCalls = att.toolCalls
 		result.Usage = usage
 		result.StopReason = att.stopReason
@@ -379,10 +408,13 @@ type attemptResult struct {
 	ctxErr             error
 }
 
-func consumeStream(ctx context.Context, ch <-chan providers.StreamEvent) attemptResult {
+func consumeStream(ctx context.Context, ch <-chan providers.StreamEvent, sink DeltaSink) attemptResult {
 	var res attemptResult
 	var text strings.Builder
 	var reasoning strings.Builder
+	if sink != nil {
+		sink(DeltaStreamStart, "")
+	}
 	for {
 		select {
 		case <-ctx.Done():
@@ -413,9 +445,15 @@ func consumeStream(ctx context.Context, ch <-chan providers.StreamEvent) attempt
 			switch ev.Type {
 			case providers.EventTextDelta:
 				text.WriteString(ev.Text)
+				if sink != nil && ev.Text != "" {
+					sink(DeltaText, ev.Text)
+				}
 			case providers.EventReasoningDelta:
 				reasoning.WriteString(ev.Text)
 				res.reasoningAvailable = true
+				if sink != nil && ev.Text != "" {
+					sink(DeltaReasoning, ev.Text)
+				}
 			case providers.EventToolCall:
 				if ev.ToolCall != nil {
 					tc := *ev.ToolCall

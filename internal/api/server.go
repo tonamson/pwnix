@@ -60,6 +60,7 @@ type RunController interface {
 	StopRun(ctx context.Context, runID string) error
 	EnqueueSupervisorTurn(ctx context.Context, threadID, messageID string) (string, error)
 	EnqueueAssistantTurn(ctx context.Context, threadID, messageID string) (string, error)
+	EnqueueAssistantContinuation(ctx context.Context, threadID, actionID, note string) (string, error)
 	EnqueueReport(ctx context.Context, runID string) (string, error)
 	EnqueueSessionOp(ctx context.Context, op engine.SessionOpPayload) (string, error)
 	// StartPlaybookRun creates an engine run from a compiled ATT&CK playbook.
@@ -371,6 +372,7 @@ func New(deps Deps) *Server {
 			pr.Put("/{id}/messages/{messageId}/feedback", s.setSupervisorMessageFeedback)
 			pr.Delete("/{id}/messages/{messageId}/feedback", s.clearSupervisorMessageFeedback)
 			pr.Get("/{id}/events", s.supervisorThreadEvents)
+			pr.Get("/{id}/stream", s.supervisorThreadStream)
 		})
 		pr.Route("/api/v1/assistant", func(pr chi.Router) {
 			pr.Get("/threads", s.listAssistantThreads)
@@ -378,9 +380,11 @@ func New(deps Deps) *Server {
 			pr.Get("/threads/{id}", s.getAssistantThread)
 			pr.Get("/threads/{id}/messages", s.listAssistantMessages)
 			pr.Post("/threads/{id}/messages", s.postAssistantMessage)
+			pr.Delete("/threads/{id}/messages/{messageId}", s.deleteAssistantMessage)
 			pr.Put("/threads/{id}/messages/{messageId}/feedback", s.setAssistantMessageFeedback)
 			pr.Delete("/threads/{id}/messages/{messageId}/feedback", s.clearAssistantMessageFeedback)
 			pr.Get("/threads/{id}/events", s.assistantThreadEvents)
+			pr.Get("/threads/{id}/stream", s.assistantThreadStream)
 			pr.Get("/threads/{id}/actions", s.listAssistantActions)
 			pr.Post("/actions/{id}/confirm", s.confirmAssistantAction)
 			pr.Post("/actions/{id}/reject", s.rejectAssistantAction)

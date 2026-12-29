@@ -158,6 +158,9 @@ type CallContext struct {
 	ThreadSource domain.TrajectorySource
 	ThreadID     string
 	EngagementID string
+	// DeltaSink, when non-nil, receives live text/reasoning deltas during the
+	// call for progressive streaming. It never affects the call result.
+	DeltaSink gateway.DeltaSink
 }
 
 // Set holds shared agent dependencies. Store is reserved for callers/runtime
@@ -438,6 +441,7 @@ func (s *Set) callModel(ctx context.Context, cc CallContext, system string, mess
 		ThreadID:      cc.ThreadID,
 		EngagementID:  cc.EngagementID,
 		MaxAttempts:   cc.MaxAttempts,
+		DeltaSink:     cc.DeltaSink,
 	}
 	return s.Gateway.Call(ctx, req)
 }

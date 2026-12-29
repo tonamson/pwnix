@@ -632,3 +632,49 @@ func TestAssistantBoundedReadsFiltersAndCounts(t *testing.T) {
 	require.Equal(t, int64(2), counts.KBTotal)
 	require.Equal(t, int64(1), counts.KBReady)
 }
+
+func TestDeleteAssistantMessage(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	base := mustAssistantTime()
+	newAssistantTestThread(t, st, "th-del", base)
+
+	appendMsg := func(id, role string, at time.Time) {
+		require.NoError(t, st.AppendAssistantMessage(ctx, domain.AssistantMessage{
+			ID: id, ThreadID: "th-del", Role: role, ContentJSON: `{"text":"` + id + `"}`,
+			ContextJSON: `{}`, CreatedAt: at,
+		}))
+	}
+	appendMsg("op-1", domain.AssistantRoleOperator, base.Add(time.Minute))
+	appendMsg("as-1", domain.AssistantRoleAssistant, base.Add(2*time.Minute))
+	// Feedback on the assistant reply must be removed with the message.
+	_, err := st.SetChatFeedback(ctx, ChatFeedback{
+		MessageID: "as-1", Source: ChatSourceAssistant, ThreadID: "th-del", Rating: 1, UpdatedAt: base.Add(3 * time.Minute),
+	})
+	require.NoError(t, err)
+
+	// Blank ids are rejected before touching the database.
+	require.Error(t, st.DeleteAssistantMessage(ctx, "", "op-1"))
+	require.Error(t, st.DeleteAssistantMessage(ctx, "th-del", " "))
+
+	// A message in another (or missing) thread is not found.
+	require.ErrorIs(t, st.DeleteAssistantMessage(ctx, "other", "op-1"), ErrNotFound)
+	require.ErrorIs(t, st.DeleteAssistantMessage(ctx, "th-del", "nope"), ErrNotFound)
+
+	// Delete the assistant reply: the row and its feedback are both gone.
+	require.NoError(t, st.DeleteAssistantMessage(ctx, "th-del", "as-1"))
+	_, err = st.GetAssistantMessage(ctx, "as-1")
+	require.ErrorIs(t, err, ErrNotFound)
+	fb, err := st.GetChatFeedback(ctx, "as-1")
+	require.ErrorIs(t, err, ErrNotFound)
+	require.Nil(t, fb)
+
+	// The operator message survives; delete it too.
+	require.NoError(t, st.DeleteAssistantMessage(ctx, "th-del", "op-1"))
+	count, err := st.CountAssistantMessages(ctx, "th-del")
+	require.NoError(t, err)
+	require.Equal(t, 0, count)
+
+	// Deleting an already-deleted message is not found (idempotent for callers).
+	require.ErrorIs(t, st.DeleteAssistantMessage(ctx, "th-del", "op-1"), ErrNotFound)
+}

@@ -511,6 +511,7 @@ export type AssistantParsedContent = {
   text: string;
   citations: AssistantCitation[];
   truncated: boolean;
+  reasoning?: string;
 };
 
 export type AssistantActionTarget = {

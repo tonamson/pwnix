@@ -16,6 +16,8 @@ import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {subscribeSSE} from '@/lib/sse';
 import {closeSSESubscription} from '@/lib/campaign.mjs';
+import {parseStreamProgress} from '@/lib/assistantStream.mjs';
+import type {StreamProgress} from '@/lib/assistantStream.mjs';
 import {useToken} from '@/lib/token';
 import type {Run, SupervisorMessage, SupervisorThread} from '@/lib/types';
 import {
@@ -40,6 +42,7 @@ type SupervisorChatProps = {
 type ParsedContent = {
   text: string;
   cards: unknown[];
+  reasoning?: string;
 };
 
 type LiveState = 'idle' | 'live' | 'reconnecting';
@@ -116,10 +119,11 @@ function parseContent(value: unknown): ParsedContent {
   else if (typeof record.message === 'string') text = record.message;
   else if (typeof record.content === 'string') text = record.content;
   const cards = Array.isArray(record.cards) ? record.cards : [];
+  const reasoning = typeof record.reasoning === 'string' ? record.reasoning : '';
   if (text === '' && cards.length === 0) {
     text = prettyJSON(record);
   }
-  return {text, cards};
+  return {text, cards, reasoning};
 }
 
 function SupervisorCard({card, engagementId}: {card: unknown; engagementId: string}) {
@@ -263,6 +267,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
   const [sendError, setSendError] = useState('');
   const [sending, setSending] = useState(false);
   const [awaitingReply, setAwaitingReply] = useState(false);
+  const [streaming, setStreaming] = useState<StreamProgress | null>(null);
   const [input, setInput] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -321,6 +326,17 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
         if (cancelled) return;
         setMessages(messageList);
         setRuns(runList);
+        // Restore the responding indicator if a reply was still in flight when
+        // the page reloaded (newest message is a recent operator message).
+        const last = messageList[messageList.length - 1];
+        if (
+          last &&
+          last.role === 'operator' &&
+          !last.id.startsWith('pending-') &&
+          Date.now() - Date.parse(last.created_at) < 120000
+        ) {
+          setAwaitingReply(true);
+        }
       } catch (err) {
         if (!cancelled) setError(errorMessage(err));
       } finally {
@@ -384,6 +400,27 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
       closeSSESubscription(subscription);
     };
   }, [thread?.id, engagementId, token, ready]);
+
+  // Progressive token stream for the current turn's answer + thinking.
+  useEffect(() => {
+    if (!ready || !token || !thread?.id) return;
+    const threadId = thread.id;
+    let cancelled = false;
+    setStreaming(null);
+    const subscription = subscribeSSE(apiPaths.supervisorThreadStream(threadId), {
+      onEvent: (data) => {
+        if (cancelled) return;
+        const progress = parseStreamProgress(data);
+        if (!progress) return;
+        if (progress.status === 'streaming') setAwaitingReply(true);
+        setStreaming(progress);
+      },
+    });
+    return () => {
+      cancelled = true;
+      closeSSESubscription(subscription);
+    };
+  }, [thread?.id, token, ready]);
 
   useEffect(() => {
     const element = listRef.current;
@@ -461,6 +498,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
       created_at: new Date().toISOString(),
     };
     setSending(true);
+    setStreaming(null);
     setSendError('');
     setInput('');
     setMessages((current) => [...current, optimistic]);
@@ -601,6 +639,16 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
                           {formatDateTimeLocal(message.created_at, locale)}
                         </span>
                       </div>
+                      {message.role === 'supervisor' && content.reasoning ? (
+                        <details className="mt-1.5 rounded-none border border-border bg-surface-2/60">
+                          <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium text-muted">
+                            {t('thinking')}
+                          </summary>
+                          <div className="max-h-48 overflow-y-auto whitespace-pre-wrap px-2 pb-2 text-xs text-muted">
+                            {content.reasoning}
+                          </div>
+                        </details>
+                      ) : null}
                       {content.text !== '' ? (
                         <SafeMarkdown
                           markdown={content.text}
@@ -635,22 +683,54 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
             </div>
 
             {awaitingReply ? (
-              <p
-                role="status"
-                className="m-0 inline-flex items-center gap-2 rounded-none border border-border bg-surface px-3 py-2 text-sm text-muted"
-              >
-                <span className="sr-only">{t('responding')}</span>
-                <span aria-hidden="true" className="inline-flex items-center gap-1">
-                  {[0, 150, 300].map((delay) => (
-                    <span
-                      key={delay}
-                      className="size-1.5 animate-bounce rounded-none bg-muted"
-                      style={{animationDelay: `${delay}ms`}}
-                    />
-                  ))}
-                </span>
-                <span aria-hidden="true">{t('responding')}</span>
-              </p>
+              streaming && (streaming.answer !== '' || streaming.thinking !== '') ? (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="rounded-none border border-border bg-surface p-3 text-sm"
+                >
+                  <span className="sr-only">{t('responding')}</span>
+                  {streaming.thinking !== '' ? (
+                    <details open className="mb-2 rounded-none border border-border bg-surface-2/60">
+                      <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium text-muted">
+                        {t('thinking')}
+                      </summary>
+                      <div className="max-h-48 overflow-y-auto whitespace-pre-wrap px-2 pb-2 text-xs text-muted">
+                        {streaming.thinking}
+                      </div>
+                    </details>
+                  ) : null}
+                  {streaming.answer !== '' ? (
+                    <SafeMarkdown markdown={streaming.answer} headingBase={4} className="text-sm" />
+                  ) : (
+                    <span aria-hidden="true" className="inline-flex items-center gap-1">
+                      {[0, 150, 300].map((delay) => (
+                        <span
+                          key={delay}
+                          className="size-1.5 animate-bounce rounded-none bg-muted"
+                          style={{animationDelay: `${delay}ms`}}
+                        />
+                      ))}
+                    </span>
+                  )}
+                </div>
+              ) : (
+                <p
+                  role="status"
+                  className="m-0 inline-flex items-center gap-2 rounded-none border border-border bg-surface px-3 py-2 text-sm text-muted"
+                >
+                  <span className="sr-only">{t('responding')}</span>
+                  <span aria-hidden="true" className="inline-flex items-center gap-1">
+                    {[0, 150, 300].map((delay) => (
+                      <span
+                        key={delay}
+                        className="size-1.5 animate-bounce rounded-none bg-muted"
+                        style={{animationDelay: `${delay}ms`}}
+                      />
+                    ))}
+                  </span>
+                </p>
+              )
             ) : null}
 
             {sendError ? (

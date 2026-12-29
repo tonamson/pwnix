@@ -236,19 +236,19 @@ export function parseAssistantContent(value) {
         current = value;
       }
     } else {
-      return {text: value, citations: [], truncated: false, invalid: false};
+      return {text: value, citations: [], truncated: false, invalid: false, reasoning: ''};
     }
   }
   if (typeof current === 'string') {
-    return {text: current, citations: [], truncated: false, invalid: false};
+    return {text: current, citations: [], truncated: false, invalid: false, reasoning: ''};
   }
   const record = asRecord(current);
   if (!record) {
-    return {text: '', citations: [], truncated: false, invalid: true};
+    return {text: '', citations: [], truncated: false, invalid: true, reasoning: ''};
   }
   const text = typeof record.text === 'string' ? record.text : '';
   if (typeof record.text !== 'string') {
-    return {text: '', citations: [], truncated: false, invalid: true};
+    return {text: '', citations: [], truncated: false, invalid: true, reasoning: ''};
   }
   const citations = [];
   if (Array.isArray(record.citations)) {
@@ -270,6 +270,7 @@ export function parseAssistantContent(value) {
     } : {}),
     truncated: record.truncated === true,
     invalid: typeof record.text !== 'string',
+    reasoning: typeof record.reasoning === 'string' ? record.reasoning : '',
   };
 }
 

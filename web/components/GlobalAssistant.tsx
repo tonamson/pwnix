@@ -8,6 +8,7 @@ import {
   apiFetch,
   apiPaths,
   createAssistantThread,
+  deleteAssistantMessage,
   getAssistantThread,
   listAssistantActions,
   postAssistantMessage,
@@ -30,6 +31,8 @@ import {addChatImages, MAX_CHAT_IMAGES} from '@/lib/chatImages';
 import {formatDateTimeLocal} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {subscribeSSE} from '@/lib/sse';
+import {parseStreamProgress} from '@/lib/assistantStream.mjs';
+import type {StreamProgress} from '@/lib/assistantStream.mjs';
 import {bootstrapToken, useToken} from '@/lib/token';
 import type {
   AssistantMessage,
@@ -45,7 +48,12 @@ import {Badge, Button, Skeleton, Textarea} from '@/components/ui';
 type LiveState = 'idle' | 'live' | 'reconnecting';
 
 const THREAD_STORAGE_KEY = 'rt.assistant.threadId';
+const OPEN_STORAGE_KEY = 'rt.assistant.open';
 const MAX_MESSAGE_LENGTH = 8000;
+// A reply is still considered in flight for this long after the operator's
+// message, so a page reload while the model is answering restores the "…"
+// responding indicator instead of looking like the turn was lost.
+const ASSISTANT_PENDING_REPLY_WINDOW_MS = 120000;
 
 function readStoredThreadId(): string {
   if (typeof window === 'undefined') return '';
@@ -64,6 +72,35 @@ function writeStoredThreadId(threadId: string | null): void {
   } catch {
     // localStorage may be unavailable (private mode); selection still works.
   }
+}
+
+function readStoredOpen(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(OPEN_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredOpen(open: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (open) window.localStorage.setItem(OPEN_STORAGE_KEY, '1');
+    else window.localStorage.removeItem(OPEN_STORAGE_KEY);
+  } catch {
+    // localStorage may be unavailable; the panel still opens for this session.
+  }
+}
+
+// assistantReplyPending reports whether the newest message is a recent operator
+// message with no reply yet, i.e. the model is (still) answering.
+function assistantReplyPending(messages: AssistantMessage[], nowMs: number): boolean {
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== 'operator' || last.id.startsWith('optimistic-')) return false;
+  const createdMs = Date.parse(last.created_at);
+  if (Number.isNaN(createdMs)) return false;
+  return nowMs - createdMs < ASSISTANT_PENDING_REPLY_WINDOW_MS;
 }
 
 function threadTitle(thread: AssistantThread): string {
@@ -137,10 +174,16 @@ export default function GlobalAssistant() {
   const [error, setError] = useState('');
   const [sendError, setSendError] = useState('');
   const [sending, setSending] = useState(false);
+  const [streaming, setStreaming] = useState<StreamProgress | null>(null);
   const [input, setInput] = useState('');
   const [liveState, setLiveState] = useState<LiveState>('idle');
   const [liveError, setLiveError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
+  // Per-message hard delete: deleteTarget holds the id awaiting inline confirm,
+  // deletingId the id whose request is in flight.
+  const [deleteTarget, setDeleteTarget] = useState('');
+  const [deletingId, setDeletingId] = useState('');
+  const [deleteError, setDeleteError] = useState('');
   const launcherRef = useRef<HTMLButtonElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -151,6 +194,17 @@ export default function GlobalAssistant() {
 
   const orderedActions = useMemo(() => orderAssistantActions(actions), [actions]);
   const pendingCount = useMemo(() => assistantPendingCount(actions), [actions]);
+
+  // Reopen the panel after a reload if it was open before, so a page refresh
+  // does not look like the conversation vanished. Runs once on mount (client
+  // only) to avoid an SSR hydration mismatch on the initial closed render.
+  useEffect(() => {
+    if (readStoredOpen()) setOpen(true);
+  }, []);
+  useEffect(() => {
+    writeStoredOpen(open);
+  }, [open]);
+
   async function attach(files: File[]) {
     if (!files.length || encoding || sending || !ready || !token || loadingThreads) return;
     setEncoding(true);
@@ -210,6 +264,11 @@ export default function GlobalAssistant() {
     });
     setMessageCursor(page.next_before ?? null);
     if (messageList.at(-1)?.role === 'assistant') setSending(false);
+    else if (assistantReplyPending(messageList, Date.now())) {
+      // A reload mid-answer: restore the "…" indicator; SSE/the sending timeout
+      // resolves it once the reply lands or the window elapses.
+      setSending(true);
+    }
     setActions(actionList);
     setLiveError('');
   }
@@ -427,6 +486,30 @@ export default function GlobalAssistant() {
     };
   }, [activeThread?.id, open, ready, token]);
 
+  // Progressive token stream: subscribe to the per-thread stream endpoint and
+  // surface the accumulating answer/thinking. The event-log subscription above
+  // still delivers the final persisted message; this only drives the live
+  // in-progress bubble.
+  useEffect(() => {
+    if (!open || !ready || !token || !activeThread?.id) return;
+    const threadId = activeThread.id;
+    let cancelled = false;
+    setStreaming(null);
+    const subscription = subscribeSSE(apiPaths.assistantThreadStream(threadId), {
+      onEvent: (data) => {
+        if (cancelled) return;
+        const progress = parseStreamProgress(data);
+        if (!progress) return;
+        if (progress.status === 'streaming') setSending(true);
+        setStreaming(progress);
+      },
+    });
+    return () => {
+      cancelled = true;
+      subscription.close();
+    };
+  }, [activeThread?.id, open, ready, token]);
+
   useEffect(() => {
     if (!sending) return;
     const timer = window.setTimeout(() => {
@@ -479,9 +562,27 @@ export default function GlobalAssistant() {
     element.style.height = `${Math.min(element.scrollHeight, 144)}px`;
   }, [input, open]);
 
+  async function handleDeleteMessage(messageId: string) {
+    const threadId = activeThread?.id;
+    if (!threadId || deletingId) return;
+    setDeletingId(messageId);
+    setDeleteError('');
+    try {
+      await deleteAssistantMessage(threadId, messageId);
+      setMessages((current) => current.filter((message) => message.id !== messageId));
+      setDeleteTarget('');
+    } catch (err) {
+      setDeleteError(errorMessage(err));
+    } finally {
+      setDeletingId('');
+    }
+  }
+
   function handleNewChat() {
     setHistoryOpen(false);
     setImages([]);
+    setDeleteTarget('');
+    setDeleteError('');
     conversationRequestRef.current += 1;
     activeThreadIdRef.current = '';
     writeStoredThreadId(null);
@@ -504,6 +605,8 @@ export default function GlobalAssistant() {
     setInput('');
     setLiveError('');
     setLiveState('idle');
+    setDeleteTarget('');
+    setDeleteError('');
     if (!threadId) {
       handleNewChat();
       return;
@@ -570,6 +673,7 @@ export default function GlobalAssistant() {
     }
     const detected = detectAssistantContext({pathname: window.location.pathname || pathname, search: window.location.search, locale});
     setSending(true);
+    setStreaming(null);
     setSendError('');
     setInput('');
     setImages([]);
@@ -818,6 +922,16 @@ export default function GlobalAssistant() {
                                 ))}
                               </div>
                             ) : null}
+                            {!isOperator && content.reasoning ? (
+                              <details className="mb-2 rounded-none border border-border bg-surface/60">
+                                <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium text-muted">
+                                  {t('thinking')}
+                                </summary>
+                                <div className="max-h-48 overflow-y-auto whitespace-pre-wrap px-2 pb-2 text-xs text-muted">
+                                  {content.reasoning}
+                                </div>
+                              </details>
+                            ) : null}
                             {content.text !== '' ? (
                               <SafeMarkdown markdown={content.text} headingBase={3} className="text-sm" />
                             ) : (
@@ -843,9 +957,57 @@ export default function GlobalAssistant() {
                               </nav>
                             ) : null}
                           </div>
-                          <time dateTime={message.created_at} className="px-1 text-[11px] text-muted">
-                            {isPending ? t('sending') : formatDateTimeLocal(message.created_at, locale)}
-                          </time>
+                          <div className={`flex items-center gap-2 px-1 ${isOperator ? 'flex-row-reverse' : ''}`}>
+                            <time dateTime={message.created_at} className="text-[11px] text-muted">
+                              {isPending ? t('sending') : formatDateTimeLocal(message.created_at, locale)}
+                            </time>
+                            {!isPending ? (
+                              deleteTarget === message.id ? (
+                                <span className="inline-flex items-center gap-2 text-[11px]">
+                                  <span className="text-muted">{t('deleteMessageConfirmShort')}</span>
+                                  <button
+                                    type="button"
+                                    disabled={deletingId === message.id}
+                                    onClick={() => void handleDeleteMessage(message.id)}
+                                    className="font-medium text-danger underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  >
+                                    {deletingId === message.id ? t('deleting') : t('deleteMessage')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingId === message.id}
+                                    onClick={() => {
+                                      setDeleteTarget('');
+                                      setDeleteError('');
+                                    }}
+                                    className="font-medium text-muted underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  >
+                                    {t('cancel')}
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  aria-label={t('deleteMessage')}
+                                  title={t('deleteMessage')}
+                                  onClick={() => {
+                                    setDeleteTarget(message.id);
+                                    setDeleteError('');
+                                  }}
+                                  className="text-muted transition hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                >
+                                  <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                                    <path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3" />
+                                  </svg>
+                                </button>
+                              )
+                            ) : null}
+                          </div>
+                          {deleteTarget === message.id && deleteError ? (
+                            <p role="alert" className="px-1 text-[11px] text-danger">
+                              {deleteError}
+                            </p>
+                          ) : null}
                           {message.role === 'assistant' && !isPending ? (
                             <MessageFeedback
                               kind="assistant"
@@ -861,12 +1023,47 @@ export default function GlobalAssistant() {
                 ) : null}
 
                 {sending ? (
-                  <p role="status" className="m-0 inline-flex items-center gap-1 rounded-none rounded-bl-md border border-border bg-surface-2 px-4 py-3">
-                    <span className="sr-only">{t('sending')}</span>
-                    {[0, 150, 300].map((delay) => (
-                      <span key={delay} aria-hidden="true" className="size-1.5 animate-bounce rounded-none bg-muted" style={{animationDelay: `${delay}ms`}} />
-                    ))}
-                  </p>
+                  streaming && (streaming.answer !== '' || streaming.thinking !== '') ? (
+                    <article
+                      aria-label={t('roleAssistant')}
+                      aria-busy="true"
+                      className="flex min-w-0 flex-col gap-1 items-start"
+                    >
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className="min-w-0 max-w-[88%] wrap-anywhere rounded-none rounded-bl-md border border-border bg-surface-2 px-4 py-2.5"
+                      >
+                        {streaming.thinking !== '' ? (
+                          <details open className="mb-2 rounded-none border border-border bg-surface/60">
+                            <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium text-muted">
+                              {t('thinking')}
+                            </summary>
+                            <div className="max-h-48 overflow-y-auto whitespace-pre-wrap px-2 pb-2 text-xs text-muted">
+                              {streaming.thinking}
+                            </div>
+                          </details>
+                        ) : null}
+                        {streaming.answer !== '' ? (
+                          <SafeMarkdown markdown={streaming.answer} headingBase={3} className="text-sm" />
+                        ) : (
+                          <span className="inline-flex items-center gap-1">
+                            <span className="sr-only">{t('sending')}</span>
+                            {[0, 150, 300].map((delay) => (
+                              <span key={delay} aria-hidden="true" className="size-1.5 animate-bounce rounded-none bg-muted" style={{animationDelay: `${delay}ms`}} />
+                            ))}
+                          </span>
+                        )}
+                      </div>
+                    </article>
+                  ) : (
+                    <p role="status" className="m-0 inline-flex items-center gap-1 rounded-none rounded-bl-md border border-border bg-surface-2 px-4 py-3">
+                      <span className="sr-only">{t('sending')}</span>
+                      {[0, 150, 300].map((delay) => (
+                        <span key={delay} aria-hidden="true" className="size-1.5 animate-bounce rounded-none bg-muted" style={{animationDelay: `${delay}ms`}} />
+                      ))}
+                    </p>
+                  )
                 ) : null}
 
                 {orderedActions.length > 0 ? (
@@ -882,6 +1079,7 @@ export default function GlobalAssistant() {
                         key={action.id}
                         action={action}
                         threadId={activeThread?.id ?? action.thread_id}
+                        onConfirmed={() => setSending(true)}
                         onChanged={() => void refreshAfterAction()}
                       />
                     ))}

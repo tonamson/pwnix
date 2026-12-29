@@ -528,3 +528,60 @@ func TestAssistantTurnValidationAndMissingProviderFailCleanly(t *testing.T) {
 	messages := assistantTurnMessages(t, h, "th-a")
 	require.Len(t, messages, 2, "only the seeded operator and assistant messages persist")
 }
+
+func TestExecuteAssistantContinuationRunsFollowUpTurn(t *testing.T) {
+	h := newHarness(t)
+	seedAssistantTurnThread(t, h, "th-cont", `{"locale":"en"}`)
+	seedAssistantTurnMessage(t, h, "th-cont", "op-1", domain.AssistantRoleOperator, `{"text":"start a run"}`, "")
+
+	h.gw.script = func(req gateway.CallRequest, idx int) (gateway.CallResult, error) {
+		return gateway.CallResult{Text: `{"text":"Run started, watching it now."}`, UsageRecordID: 31, StopReason: "stop"}, nil
+	}
+
+	note := `The operator just confirmed and executed the action card "run_start". Result: run_id=run-9; Continue the task now.`
+	require.NoError(t, h.eng.ExecuteAssistantContinuation(h.ctx, "th-cont", "act-1", note))
+
+	messages := assistantTurnMessages(t, h, "th-cont")
+	require.Len(t, messages, 2)
+	require.Equal(t, domain.AssistantRoleAssistant, messages[1].Role)
+	var content map[string]any
+	require.NoError(t, json.Unmarshal([]byte(messages[1].ContentJSON), &content))
+	require.Equal(t, "Run started, watching it now.", content["text"])
+
+	// The continuation note reached the model as the final user turn.
+	snap := h.gw.snapshot()
+	require.NotEmpty(t, snap)
+	require.Contains(t, callText(snap[len(snap)-1]), "run_id=run-9")
+
+	// The reply event is keyed on the action id so redelivery dedupes.
+	event := assistantTurnReplyEvent(t, h)
+	require.Equal(t, "action:act-1", event["message_id"])
+
+	// Idempotent: a duplicate continuation for the same action adds no reply.
+	require.NoError(t, h.eng.ExecuteAssistantContinuation(h.ctx, "th-cont", "act-1", note))
+	require.Len(t, assistantTurnMessages(t, h, "th-cont"), 2)
+}
+
+func TestExecuteAssistantContinuationValidationAndDispatch(t *testing.T) {
+	h := newHarness(t)
+	require.Error(t, h.eng.ExecuteAssistantContinuation(h.ctx, "", "act", "note"))
+	require.Error(t, h.eng.ExecuteAssistantContinuation(h.ctx, "th", "", "note"))
+	require.Error(t, h.eng.ExecuteAssistantContinuation(h.ctx, "th", "act", ""))
+
+	_, err := h.eng.EnqueueAssistantContinuation(h.ctx, "", "act", "note")
+	require.Error(t, err)
+	_, err = h.eng.EnqueueAssistantContinuation(h.ctx, "th", "", "note")
+	require.Error(t, err)
+	_, err = h.eng.EnqueueAssistantContinuation(h.ctx, "th", "act", "")
+	require.Error(t, err)
+
+	for name, payload := range map[string]string{
+		"missing thread": `{"action_id":"a","note":"n"}`,
+		"missing action": `{"thread_id":"t","note":"n"}`,
+		"invalid json":   `{`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.Error(t, h.eng.HandleJob(h.ctx, queue.Job{Kind: JobKindAssistantContinue, Payload: []byte(payload)}))
+		})
+	}
+}

@@ -52,6 +52,8 @@ export const apiPaths = {
     `/api/v1/supervisor/threads/${encodeId(threadId)}/messages/${encodeId(messageId)}/feedback`,
   supervisorThreadEvents: (id) =>
     `/api/v1/supervisor/threads/${encodeId(id)}/events`,
+  supervisorThreadStream: (id) =>
+    `/api/v1/supervisor/threads/${encodeId(id)}/stream`,
 
   // Global site assistant threads, messages, actions and thread-scoped SSE.
   assistantThreads: (params = {}) =>
@@ -65,10 +67,14 @@ export const apiPaths = {
       limit: params.limit,
       before: params.before,
     })}`,
+  assistantThreadMessage: (threadId, messageId) =>
+    `/api/v1/assistant/threads/${encodeId(threadId)}/messages/${encodeId(messageId)}`,
   assistantMessageFeedback: (threadId, messageId) =>
     `/api/v1/assistant/threads/${encodeId(threadId)}/messages/${encodeId(messageId)}/feedback`,
   assistantThreadEvents: (id) =>
     `/api/v1/assistant/threads/${encodeId(id)}/events`,
+  assistantThreadStream: (id) =>
+    `/api/v1/assistant/threads/${encodeId(id)}/stream`,
   assistantThreadActions: (id, params = {}) =>
     `/api/v1/assistant/threads/${encodeId(id)}/actions${queryString({
       status: params.status,

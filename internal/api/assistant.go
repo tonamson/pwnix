@@ -307,6 +307,46 @@ func (s *Server) postAssistantMessage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// deleteAssistantMessage permanently removes one message from a thread at the
+// operator's request. The thread and the message-belongs-to-thread checks run
+// first so a cross-thread id cannot delete another conversation's message. The
+// delete is hard (not retained for history/training); chat rewards are resynced
+// so a deleted message's feedback no longer contributes to the trajectory.
+func (s *Server) deleteAssistantMessage(w http.ResponseWriter, r *http.Request) {
+	threadID := chi.URLParam(r, "id")
+	messageID := chi.URLParam(r, "messageId")
+	if _, err := s.deps.Store.GetAssistantThread(r.Context(), threadID); err != nil {
+		writeStoreErr(w, err, "assistant thread not found")
+		return
+	}
+	msg, err := s.deps.Store.GetAssistantMessage(r.Context(), messageID)
+	if err != nil {
+		writeStoreErr(w, err, "message not found")
+		return
+	}
+	if msg.ThreadID != threadID {
+		writeError(w, http.StatusNotFound, "not_found", "message not found")
+		return
+	}
+	if err := s.deps.Store.DeleteAssistantMessage(r.Context(), threadID, messageID); err != nil {
+		writeStoreErr(w, err, "message not found")
+		return
+	}
+	s.recordAssistantMessageDeleteEvent(r.Context(), threadID, messageID, msg.Role)
+	s.syncChatRewards(r.Context(), threadID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// recordAssistantMessageDeleteEvent appends an audit event carrying IDs and role
+// only; message content never reaches the audit log. Best-effort.
+func (s *Server) recordAssistantMessageDeleteEvent(ctx context.Context, threadID, messageID, role string) {
+	s.recordOperatorAuditEventContext(ctx, "assistant_message_deleted", map[string]any{
+		"thread_id":  threadID,
+		"message_id": messageID,
+		"role":       role,
+	}, s.deps.Now().UTC())
+}
+
 // setAssistantThreadTitle derives the first title from operator text. The
 // update is best-effort: the message is already durable and the turn still
 // enqueues when the title cannot be updated.

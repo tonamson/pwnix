@@ -1105,3 +1105,28 @@ func TestAssistantActionPlaybookRequiresPlaybookService(t *testing.T) {
 	require.Equal(t, "playbook service is not configured", message)
 	require.Len(t, fake.playbookCallsSnapshot(), 0)
 }
+
+func TestAssistantActionConfirmEnqueuesContinuation(t *testing.T) {
+	fake := &fakeRunController{}
+	ts, st, token := newM3Env(t, fake)
+	threadID, action := newAssistantAction(t, st, domain.AssistantActionEngagementCreate,
+		domain.AssistantEngagementCreatePayload{Name: "Acme Q1"}, "engagement:new:acme-q1")
+
+	resp, data := confirmActionAPI(t, ts, token, action.ID, threadID, action.PayloadHash)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+
+	// A confirmed action kicks off the automatic follow-up assistant turn.
+	calls := fake.continuationCallsSnapshot()
+	require.Len(t, calls, 1)
+	require.Equal(t, threadID, calls[0].ThreadID)
+	require.Equal(t, action.ID, calls[0].ActionID)
+	require.Contains(t, calls[0].Note, domain.AssistantActionEngagementCreate)
+	require.NotEmpty(t, calls[0].Note)
+
+	// Rejecting an action must not continue the conversation.
+	_, rejAction := newAssistantAction(t, st, domain.AssistantActionEngagementCreate,
+		domain.AssistantEngagementCreatePayload{Name: "Beta"}, "engagement:new:beta")
+	rresp, rdata := rejectActionAPI(t, ts, token, rejAction.ID, rejAction.ThreadID, "not now")
+	require.Equal(t, http.StatusOK, rresp.StatusCode, string(rdata))
+	require.Len(t, fake.continuationCallsSnapshot(), 1)
+}
