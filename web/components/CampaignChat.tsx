@@ -69,6 +69,11 @@ const EVIDENCE_CLASSES = [
 type CampaignChatProps = {
   mode?: 'list' | 'new';
   initialEngagementId?: string | null;
+  // When embedded inside the engagement detail page the component drives a
+  // single, fixed engagement: it hides the page header, the engagement picker
+  // and the create/new links, and never reads or writes the URL. The workflow
+  // is then simply part of the project rather than a separate "campaign" page.
+  embedded?: boolean;
 };
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -96,7 +101,11 @@ function readQueryEngagementId(): string | null {
   }
 }
 
-export default function CampaignChat({mode = 'list', initialEngagementId = null}: CampaignChatProps) {
+export default function CampaignChat({
+  mode = 'list',
+  initialEngagementId = null,
+  embedded = false,
+}: CampaignChatProps) {
   const t = useTranslations('campaign');
   const locale = useLocale();
   const [uiMode] = useUiMode();
@@ -137,6 +146,9 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
   const refresh = useCallback(() => setTick((value) => value + 1), []);
 
   useEffect(() => {
+    // Embedded in the engagement page: the engagement id is fixed by the prop,
+    // so never read it from (or react to) the URL.
+    if (embedded) return;
     const sync = () => {
       const queryId = readQueryEngagementId();
       if (queryId) setSelectedId(queryId);
@@ -145,7 +157,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
     if (!initialEngagementId) sync();
     window.addEventListener('popstate', sync);
     return () => window.removeEventListener('popstate', sync);
-  }, [initialEngagementId]);
+  }, [embedded, initialEngagementId]);
 
   const selectCampaign = useCallback((nextId: string | null) => {
     setSelectedId(nextId);
@@ -157,7 +169,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
     setWaiverReason('');
     setWaiverError('');
     setFocusEvidenceId('');
-    if (typeof window !== 'undefined') {
+    if (!embedded && typeof window !== 'undefined') {
       const params = new URLSearchParams(window.location.search);
       if (nextId) params.set('engagement_id', nextId);
       else params.delete('engagement_id');
@@ -165,7 +177,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
       const next = `${window.location.pathname}${query ? `?${query}` : ''}`;
       window.history.replaceState(null, '', next);
     }
-  }, []);
+  }, [embedded]);
 
   const loadList = useCallback(
     async (signal?: AbortSignal) => {
@@ -436,8 +448,12 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
   const header = (
     <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div className="space-y-1">
-        <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
-        <p className="text-sm text-muted">{t('subtitle')}</p>
+        {embedded ? null : (
+          <>
+            <h1 className="text-2xl font-semibold tracking-tight text-text">{t('title')}</h1>
+            <p className="text-sm text-muted">{t('subtitle')}</p>
+          </>
+        )}
         {selectedId ? (
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
             <span>{t('campaignId')}:</span>
@@ -457,23 +473,25 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
           </div>
         ) : null}
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        {mode === 'new' ? (
-          <Link
-            href="/campaigns"
-            className="text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {t('backToList')}
-          </Link>
-        ) : (
-          <Link
-            href="/campaigns/new"
-            className="inline-flex items-center rounded-none bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          >
-            {t('newCampaign')}
-          </Link>
-        )}
-      </div>
+      {embedded ? null : (
+        <div className="flex flex-wrap items-center gap-2">
+          {mode === 'new' ? (
+            <Link
+              href="/campaigns"
+              className="text-sm font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('backToList')}
+            </Link>
+          ) : (
+            <Link
+              href="/campaigns/new"
+              className="inline-flex items-center rounded-none bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {t('newCampaign')}
+            </Link>
+          )}
+        </div>
+      )}
     </header>
   );
 
@@ -579,7 +597,7 @@ export default function CampaignChat({mode = 'list', initialEngagementId = null}
     <div className="space-y-6">
       {header}
 
-      {mode === 'list' ? (
+      {mode === 'list' && !embedded ? (
         <Card>
           <CardContent className="flex flex-wrap items-center gap-3 py-3">
             <label className="flex min-w-0 flex-1 flex-col gap-1 text-xs text-muted sm:flex-row sm:items-center sm:gap-2">

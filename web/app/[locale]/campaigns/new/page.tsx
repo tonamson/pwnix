@@ -1,8 +1,15 @@
-import {setRequestLocale} from 'next-intl/server';
-import CampaignChat from '@/components/CampaignChat';
+'use client';
 
-export default async function Page({params}: {params: Promise<{locale: string}>}) {
-  const {locale} = await params;
-  setRequestLocale(locale);
-  return <CampaignChat mode="new" />;
+import {useEffect} from 'react';
+import {useRouter} from '@/i18n/navigation';
+
+// Creating a campaign is now the same as creating a project: a new engagement
+// gets an implicit workflow on demand. This legacy entry point redirects to the
+// engagements page where projects are created.
+export default function Page() {
+  const router = useRouter();
+  useEffect(() => {
+    router.replace('/engagements');
+  }, [router]);
+  return null;
 }

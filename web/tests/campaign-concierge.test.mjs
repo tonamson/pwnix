@@ -97,13 +97,17 @@ test('campaign api client exports strict confirmation helpers', () => {
   assert.ok(api.includes('apiPaths.campaignReportWaiver(id)'));
 });
 
-test('campaign pages are static routes without dynamic id segments', () => {
-  assert.ok(exists('../app/[locale]/campaigns/page.tsx'), 'campaigns page exists');
-  assert.ok(exists('../app/[locale]/campaigns/new/page.tsx'), 'new campaign page exists');
+test('legacy campaign routes redirect into engagements without a dynamic id segment', () => {
+  // Campaigns are merged into engagements: the old /campaigns and
+  // /campaigns/new routes now redirect so bookmarks keep working, and the
+  // workflow itself is embedded in the engagement detail page.
+  assert.ok(exists('../app/[locale]/campaigns/page.tsx'), 'campaigns route still exists (redirect)');
+  assert.ok(exists('../app/[locale]/campaigns/new/page.tsx'), 'new campaign route still exists (redirect)');
   const page = read('../app/[locale]/campaigns/page.tsx');
   const newPage = read('../app/[locale]/campaigns/new/page.tsx');
-  assert.ok(page.includes('CampaignChat'));
-  assert.ok(newPage.includes('CampaignChat'));
+  assert.ok(page.includes('router.replace(') && page.includes("'/engagements'"), 'campaigns list redirects to engagements');
+  assert.ok(newPage.includes('router.replace(') && newPage.includes("'/engagements'"), 'new campaign redirects to engagements');
+  assert.ok(!page.includes('CampaignChat'), 'campaigns list no longer renders the concierge directly');
   assert.ok(!exists('../app/[locale]/campaigns/[id]/page.tsx'), 'no dynamic [id] campaign route');
 });
 
@@ -152,15 +156,16 @@ test('campaign lab, coverage, trigger and skills panels keep masking and read-on
   assert.ok(!skills.includes('fetch('), 'skills panel uses typed API helper only');
 });
 
-test('campaign navigation and engagement detail are additive', () => {
+test('campaign workflow is merged into the engagement detail, not a separate nav entry', () => {
   const sidebar = read('../components/Sidebar.tsx');
-  // Campaigns stays a nav item (now a core item with extra metadata).
-  assert.ok(sidebar.includes("href: '/campaigns'"));
-  assert.ok(sidebar.includes("labelKey: 'campaigns'"));
-  assert.ok(sidebar.includes("case 'campaigns':"));
+  // No standalone campaigns nav item anymore: one concept, "project".
+  assert.ok(!sidebar.includes("href: '/campaigns'"), 'campaigns is no longer a nav destination');
   const detail = read('../components/EngagementDetail.tsx');
-  assert.ok(detail.includes('tabCampaign'));
-  assert.ok(detail.includes("/campaigns"));
+  // The concierge is embedded in the engagement's own tab, driven by its id.
+  assert.ok(detail.includes('tabCampaign'), 'engagement keeps a workflow tab');
+  assert.ok(detail.includes('CampaignChat'), 'engagement embeds the concierge');
+  assert.ok(detail.includes('embedded'), 'concierge is rendered in embedded mode');
+  assert.ok(detail.includes('initialEngagementId={engagement.id}'), 'concierge is pinned to this engagement');
 });
 
 test('campaign EN/VI keys include campaign namespace with parity', () => {

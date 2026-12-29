@@ -4,8 +4,10 @@ This glossary is the shared vocabulary for the Pwnix web console in English and 
 
 | Concept | English | Vietnamese | Notes |
 |---|---|---|---|
-| Campaign | Campaign | Chiến dịch | The authorized engagement container shown under Projects/Campaigns navigation. |
-| Engagement | Engagement | Dự án | Authorization and scope record for an engagement; Vietnamese navigation uses Dự án. |
+| Engagement | Engagement | Dự án | The single top-level concept (a project). It absorbed the former "campaign": the two shared one id and are now one thing in the UI. |
+| Workflow | Workflow | Quy trình | The automated, operator-guided workflow inside a project (formerly "Campaign Concierge"): Supervisor chat, brief, plan, coverage, labs and the report gate. Shown as a tab on the engagement. |
+| Impact run | Impact run | Đợt tác động | A bounded autonomous impact run against confirmed goals (formerly "impact campaign"). |
+| Fuzz session | Fuzz session | Đợt fuzz | A sandboxed fuzzing session (formerly "fuzz campaign"). |
 | Run | Run | Lượt chạy | One execution of an approved plan. |
 | Approval | Approval | Phê duyệt | Operator decision record; only `/approvals` is the decision surface. |
 | Finding | Finding | Phát hiện | Verified or candidate result; candidates are never promoted to proof without evidence. |
