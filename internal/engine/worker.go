@@ -1337,6 +1337,9 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 			return outcome, herr
 		}
 	}
+	if execErr == nil && outcome.Status == agents.ToolStatusDone && isReconTopologyTool(call.Name) {
+		e.ingestReconTopology(ctx, run, node, call.Name, res.Output)
+	}
 	return outcome, nil
 }
 
@@ -1502,6 +1505,9 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 		if herr := e.recordToolAttackHook(ctx, run, node, manifest, args, resolved, res.Invocation, outcome.ArtifactIDs, status, nodePolicy); herr != nil {
 			return outcome, herr
 		}
+	}
+	if execErr == nil && outcome.Status == agents.ToolStatusDone && isReconTopologyTool(call.Name) {
+		e.ingestReconTopology(ctx, run, node, call.Name, res.Output)
 	}
 	return outcome, nil
 }
