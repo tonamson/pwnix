@@ -79,8 +79,6 @@ export const NAV_GROUPS: NavGroup[] = [
         coreOrder: 2,
       },
       {href: '/approvals', labelKey: 'approvals', icon: 'approvals'},
-      {href: '/stats', labelKey: 'stats', icon: 'stats'},
-      {href: '/system', labelKey: 'system', icon: 'system'},
     ],
   },
   {
@@ -96,7 +94,6 @@ export const NAV_GROUPS: NavGroup[] = [
         coreOrder: 4,
       },
       {href: '/campaigns/new', labelKey: 'newCampaign', icon: 'campaigns'},
-      {href: '/playbooks', labelKey: 'playbooks', icon: 'playbooks'},
     ],
   },
   {
@@ -104,8 +101,6 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       {href: '/runs', labelKey: 'runs', icon: 'runs'},
       {href: '/sessions', labelKey: 'sessionsC2', icon: 'sessions'},
-      {href: '/cloud', labelKey: 'cloud', icon: 'cloud'},
-      {href: '/crypto', labelKey: 'crypto', icon: 'crypto', matchPrefix: '/crypto'},
       {href: '/impact', labelKey: 'impact', icon: 'impact'},
     ],
   },
@@ -130,9 +125,6 @@ export const NAV_GROUPS: NavGroup[] = [
         descKey: 'descReports',
         coreOrder: 7,
       },
-      {href: '/partner', labelKey: 'partner', icon: 'engagements'},
-      {href: '/attack-coverage', labelKey: 'attackCoverage', icon: 'findings'},
-      {href: '/logs', labelKey: 'logs', icon: 'logs'},
     ],
   },
   {
@@ -156,16 +148,6 @@ export const NAV_GROUPS: NavGroup[] = [
         descKey: 'descProviders',
         coreOrder: 3,
       },
-      {href: '/vault', labelKey: 'vault', icon: 'vault'},
-      {href: '/policy', labelKey: 'policy', icon: 'policy'},
-    ],
-  },
-  {
-    key: 'knowledge',
-    items: [
-      {href: '/cve-library', labelKey: 'cveLibrary', icon: 'cveLibrary'},
-      {href: '/curator', labelKey: 'curator', icon: 'curator'},
-      {href: '/research', labelKey: 'research', icon: 'research'},
     ],
   },
   {

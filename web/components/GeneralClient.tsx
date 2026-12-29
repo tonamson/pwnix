@@ -151,21 +151,6 @@ export default function GeneralClient() {
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
           {[
             {
-              href: '/settings/rate-limits',
-              title: t('linkRateLimits'),
-              description: t('linkRateLimitsDesc'),
-            },
-            {
-              href: '/settings/tools',
-              title: t('linkTools'),
-              description: t('linkToolsDesc'),
-            },
-            {
-              href: '/logs',
-              title: t('linkLogs'),
-              description: t('linkLogsDesc'),
-            },
-            {
               href: '/providers',
               title: t('linkProviders'),
               description: t('linkProvidersDesc'),
@@ -174,11 +159,6 @@ export default function GeneralClient() {
               href: '/engagements',
               title: t('linkEngagements'),
               description: t('linkEngagementsDesc'),
-            },
-            {
-              href: '/stats',
-              title: t('linkStats'),
-              description: t('linkStatsDesc'),
             },
           ].map((link) => (
             <Link

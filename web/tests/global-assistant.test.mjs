@@ -45,7 +45,6 @@ const globalAssistant = read('../components/GlobalAssistant.tsx');
 const actionCard = read('../components/AssistantActionCard.tsx');
 const appShell = read('../components/AppShell.tsx');
 const engagementDetail = read('../components/EngagementDetail.tsx');
-const statsClient = read('../components/StatsClient.tsx');
 const runLib = read('../lib/run.ts');
 const api = read('../lib/api.ts');
 const apiPathsDts = read('../lib/apiPaths.d.mts');
@@ -1033,8 +1032,8 @@ test('Assistant namespace has exact required keys with independent EN/VI copy', 
     assert.ok(en.Events[key] && vi.Events[key], `Events.${key}`);
     assert.notEqual(en.Events[key], vi.Events[key], `Events.${key} translated`);
   }
-  assert.ok(en.Stats.roleAssistant && vi.Stats.roleAssistant);
-  assert.notEqual(en.Stats.roleAssistant, vi.Stats.roleAssistant);
+  assert.ok(en.Assistant.roleAssistant && vi.Assistant.roleAssistant);
+  assert.notEqual(en.Assistant.roleAssistant, vi.Assistant.roleAssistant);
 });
 
 test('action fixtures resolve every title, field, consequence and status in EN/VI', () => {
@@ -1150,8 +1149,6 @@ test('GlobalAssistant and AssistantActionCard source follow the safety contract'
   assert.ok(appShell.includes("from './GlobalAssistant'"));
   assert.ok(engagementDetail.includes('SupervisorChat'));
   assert.ok(engagementDetail.includes('<SupervisorChat'));
-  assert.ok(statsClient.includes("'assistant'"));
-  assert.ok(statsClient.includes("assistant: 'roleAssistant'"));
   for (const event of [
     'assistant_message',
     'assistant_reply',
@@ -1165,7 +1162,6 @@ test('GlobalAssistant and AssistantActionCard source follow the safety contract'
   }
   assert.ok(runLib.includes("assistant: 'actorAssistant'"));
   assert.ok(nextConfig.includes("output: 'export'"));
-  assert.ok(existsSync(new URL('../app/[locale]/settings/tools/page.tsx', import.meta.url)));
   assert.ok(!existsSync(new URL('../app/[locale]/tools/page.tsx', import.meta.url)));
 });
 

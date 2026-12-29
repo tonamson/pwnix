@@ -90,11 +90,7 @@ test('TestEvidenceRawRevealRequiresClickAndNoStore', () => {
   assert.ok(panel.includes('data-testid={`${testIdPrefix}-raw-region-${row.id}`}'));
   assert.ok(panel.includes('data-testid={`${testIdPrefix}-raw-binary-${row.id}`}'));
 
-  // Duplicate reveal controls use distinct testids between findings and panel,
-  // and the notice is rendered once inside the control only.
-  const client = read('../components/CryptoProofClient.tsx');
-  assert.ok(client.includes('testIdPrefix="finding-evidence"'));
-  assert.ok(client.includes('<EvidencePanel\n                  engagementId={engagementId}'));
+  // The notice is rendered once inside the control only.
   assert.ok(panel.includes('testIdPrefix="evidence"'));
   assert.ok(!panel.includes('noticeKey ? (\n                        <p'), 'EvidencePanel does not repeat the notice');
 

@@ -36,7 +36,7 @@ test('i18n catalog: key parity, placeholder parity, no empty strings and VI copy
     assert.ok(String(viValue).trim() !== '', `${key} vi non-empty`);
     assert.deepEqual(placeholders(viValue), placeholders(enValue), `${key} placeholder parity`);
   }
-  for (const key of ['Nav.campaigns', 'Nav.approvals', 'Nav.runs', 'Nav.findings', 'Nav.evidence', 'Settings.title', 'Runs.tabOverview', 'Retention.confirmTitle']) {
+  for (const key of ['Nav.campaigns', 'Nav.approvals', 'Nav.runs', 'Nav.findings', 'Nav.evidence', 'Settings.title', 'Runs.tabOverview', 'Findings.title']) {
     assert.ok(viMap.has(key), `${key} exists`);
     assert.match(String(viMap.get(key)), /[à-ỹ]/i, `${key} Vietnamese diacritics`);
     viAccented += 1;

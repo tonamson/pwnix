@@ -43,8 +43,6 @@ test('page heading hierarchy is h1, then h2, then h3/h4 without skipped levels',
     'ProvidersClient.tsx',
     'ApprovalsClient.tsx',
     'ReportsClient.tsx',
-    'StatsClient.tsx',
-    'LogsClient.tsx',
   ];
   for (const file of pageComponents) {
     assert.ok(read(file).includes('<h1'), `${file} renders a page h1`);
@@ -56,7 +54,7 @@ test('page heading hierarchy is h1, then h2, then h3/h4 without skipped levels',
   assert.ok(settingsLayout.includes('<h1'), 'settings layout renders the page h1');
 
   // Settings subpages render their own h2 section heading, so cards nest as h3.
-  for (const file of ['GeneralClient.tsx', 'RateLimitsClient.tsx', 'ToolsClient.tsx']) {
+  for (const file of ['GeneralClient.tsx']) {
     const source = read(file);
     assert.ok(source.includes('<h2'), `${file} keeps its section h2`);
     const titles = source.match(/<CardTitle\b[^>]*>/g) ?? [];
@@ -130,13 +128,6 @@ test('run view and logs translate enum values and announce live changes', () => 
   const reports = read('ReportsClient.tsx');
   assert.ok(reports.includes('pickReportFromCaseItems(caseList)'));
   assert.ok(!reports.includes('getRunReportOrNull'), 'Reports derives report from case items without a 404');
-
-  const logs = read('LogsClient.tsx');
-  assert.ok(logs.includes("useTranslations('Events')"));
-  assert.ok(logs.includes('eventKindText(ev.kind)'));
-  assert.ok(logs.includes('actorTypeText(ev.actor_type)'));
-  assert.ok(logs.includes('useMemo('));
-  assert.ok(logs.includes('aria-live="polite"'));
 
   const general = read('GeneralClient.tsx');
   assert.ok(general.includes('aria-live="polite"'));

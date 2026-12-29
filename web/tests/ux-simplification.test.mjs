@@ -45,7 +45,7 @@ test('advancedDisclosureAudit distinguishes closed default from leaked raw JSON'
 
 test('every page batch file exists and carries an Advanced disclosure hook', () => {
   const batches = Object.entries(PAGE_BATCHES);
-  assert.ok(batches.length >= 5);
+  assert.ok(batches.length >= 4);
   for (const [name, files] of batches) {
     assert.ok(files.length > 0, `${name} has files`);
     let hooked = 0;
@@ -60,7 +60,7 @@ test('every page batch file exists and carries an Advanced disclosure hook', () 
 });
 
 test('closed-default disclosure convention keeps raw technical parameters behind Advanced', () => {
-  const sample = readFileSync(resolve(webRoot, 'components/CloudLabClient.tsx'), 'utf8');
+  const sample = readFileSync(resolve(webRoot, 'components/FindingsClient.tsx'), 'utf8');
   assert.equal(isAdvancedTestHookPresent(sample), true);
   const audit = advancedDisclosureAudit(sample);
   assert.equal(audit.hasDisclosure, true);
