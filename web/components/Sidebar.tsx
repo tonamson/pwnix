@@ -44,6 +44,10 @@ export interface NavItem {
   tier?: 'core' | 'advanced';
   simpleLabelKey?: string;
   descKey?: string;
+  // Position in the Simple-view rail. Core items are shown in this order so the
+  // rail follows the user's workflow (target → provider → attack → results)
+  // regardless of which nav group each page lives in.
+  coreOrder?: number;
 }
 
 export interface NavGroup {
@@ -63,6 +67,7 @@ export const NAV_GROUPS: NavGroup[] = [
         tier: 'core',
         simpleLabelKey: 'simpleDashboard',
         descKey: 'descDashboard',
+        coreOrder: 1,
       },
       {
         href: '/engagements',
@@ -71,17 +76,9 @@ export const NAV_GROUPS: NavGroup[] = [
         tier: 'core',
         simpleLabelKey: 'simpleEngagements',
         descKey: 'descEngagements',
+        coreOrder: 2,
       },
-      {
-        href: '/approvals',
-        labelKey: 'approvals',
-        icon: 'approvals',
-        tier: 'core',
-        simpleLabelKey: 'simpleApprovals',
-        descKey: 'descApprovals',
-      },
-      {href: '/stats', labelKey: 'stats', icon: 'stats'},
-      {href: '/system', labelKey: 'system', icon: 'system'},
+      {href: '/approvals', labelKey: 'approvals', icon: 'approvals'},
     ],
   },
   {
@@ -94,9 +91,9 @@ export const NAV_GROUPS: NavGroup[] = [
         tier: 'core',
         simpleLabelKey: 'simpleCampaigns',
         descKey: 'descCampaigns',
+        coreOrder: 4,
       },
       {href: '/campaigns/new', labelKey: 'newCampaign', icon: 'campaigns'},
-      {href: '/playbooks', labelKey: 'playbooks', icon: 'playbooks'},
     ],
   },
   {
@@ -104,8 +101,6 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       {href: '/runs', labelKey: 'runs', icon: 'runs'},
       {href: '/sessions', labelKey: 'sessionsC2', icon: 'sessions'},
-      {href: '/cloud', labelKey: 'cloud', icon: 'cloud'},
-      {href: '/crypto', labelKey: 'crypto', icon: 'crypto', matchPrefix: '/crypto'},
       {href: '/impact', labelKey: 'impact', icon: 'impact'},
     ],
   },
@@ -119,6 +114,7 @@ export const NAV_GROUPS: NavGroup[] = [
         tier: 'core',
         simpleLabelKey: 'simpleFindings',
         descKey: 'descFindings',
+        coreOrder: 5,
       },
       {
         href: '/reports',
@@ -127,27 +123,31 @@ export const NAV_GROUPS: NavGroup[] = [
         tier: 'core',
         simpleLabelKey: 'simpleReports',
         descKey: 'descReports',
+        coreOrder: 7,
       },
-      {href: '/partner', labelKey: 'partner', icon: 'engagements'},
-      {href: '/attack-coverage', labelKey: 'attackCoverage', icon: 'findings'},
-      {href: '/logs', labelKey: 'logs', icon: 'logs'},
     ],
   },
   {
     key: 'target',
     items: [
-      {href: '/topology', labelKey: 'topology', icon: 'topology'},
-      {href: '/vault', labelKey: 'vault', icon: 'vault'},
-      {href: '/policy', labelKey: 'policy', icon: 'policy'},
-      {href: '/providers', labelKey: 'providers', icon: 'providers'},
-    ],
-  },
-  {
-    key: 'knowledge',
-    items: [
-      {href: '/cve-library', labelKey: 'cveLibrary', icon: 'cveLibrary'},
-      {href: '/curator', labelKey: 'curator', icon: 'curator'},
-      {href: '/research', labelKey: 'research', icon: 'research'},
+      {
+        href: '/topology',
+        labelKey: 'topology',
+        icon: 'topology',
+        tier: 'core',
+        simpleLabelKey: 'simpleTopology',
+        descKey: 'descTopology',
+        coreOrder: 6,
+      },
+      {
+        href: '/providers',
+        labelKey: 'providers',
+        icon: 'providers',
+        tier: 'core',
+        simpleLabelKey: 'simpleProviders',
+        descKey: 'descProviders',
+        coreOrder: 3,
+      },
     ],
   },
   {
@@ -397,7 +397,9 @@ const SHORTCUTS = ['dashboard', 'engagements', 'runs', 'findings', 'approvals', 
 const RAIL_ITEMS = NAV_GROUPS.flatMap((group) => group.items)
   .filter((item) => SHORTCUTS.includes(item.labelKey));
 // The Simple view rail is exactly the core items, in nav order.
-const CORE_ITEMS = NAV_GROUPS.flatMap((group) => group.items).filter((item) => item.tier === 'core');
+const CORE_ITEMS = NAV_GROUPS.flatMap((group) => group.items)
+  .filter((item) => item.tier === 'core')
+  .sort((a, b) => (a.coreOrder ?? 99) - (b.coreOrder ?? 99));
 const SHORT_LABELS: Record<string, string> = {
   dashboard: 'overviewShort',
   engagements: 'engagementsShort',

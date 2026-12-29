@@ -13,7 +13,7 @@ const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const en = JSON.parse(read('../messages/en.json'));
 const vi = JSON.parse(read('../messages/vi.json'));
 
-const CORE_ROUTES = ['/', '/engagements', '/campaigns', '/findings', '/approvals', '/reports'];
+const CORE_ROUTES = ['/', '/engagements', '/providers', '/campaigns', '/findings', '/topology', '/reports'];
 
 test('defaults to the simple view so end-users get the clean UI first', () => {
   assert.equal(DEFAULT_UI_MODE, 'simple');
@@ -54,7 +54,7 @@ test('partitionNav shows only core items and collects the rest in simple mode', 
   assert.deepEqual(result.advanced.map((i) => i.href), ['/x', '/y', '/z']);
 });
 
-test('Sidebar marks exactly the six daily pages as core, each with a plain label and description', () => {
+test('Sidebar marks exactly the seven daily pages as core, each with a plain label and description', () => {
   const src = read('../components/Sidebar.tsx');
   assert.ok(src.includes("from '@/lib/ui-mode.mjs'"), 'Sidebar imports the ui-mode helper');
   assert.ok(src.includes('partitionNav'), 'Sidebar uses partitionNav');
@@ -65,10 +65,10 @@ test('Sidebar marks exactly the six daily pages as core, each with a plain label
     const block = src.slice(at, at + 240);
     assert.ok(block.includes("tier: 'core'"), `core route ${route} is tagged tier:'core'`);
   }
-  // Six core items, each carrying a simpleLabelKey and a descKey.
-  assert.equal((src.match(/tier: 'core'/g) || []).length, 6, 'exactly six core items');
-  assert.equal((src.match(/simpleLabelKey:/g) || []).length, 6, 'each core item has a plain label');
-  assert.equal((src.match(/descKey:/g) || []).length, 6, 'each core item has a description');
+  // Seven core items, each carrying a simpleLabelKey and a descKey.
+  assert.equal((src.match(/tier: 'core'/g) || []).length, 7, 'exactly seven core items');
+  assert.equal((src.match(/simpleLabelKey:/g) || []).length, 7, 'each core item has a plain label');
+  assert.equal((src.match(/descKey:/g) || []).length, 7, 'each core item has a description');
 });
 
 test('Topbar shows the Simple/Advanced toggle', () => {
@@ -98,7 +98,8 @@ test('new microcopy exists in both languages, reads naturally, and has no stiff 
     'simpleEngagements', 'descEngagements',
     'simpleCampaigns', 'descCampaigns',
     'simpleFindings', 'descFindings',
-    'simpleApprovals', 'descApprovals',
+    'simpleProviders', 'descProviders',
+    'simpleTopology', 'descTopology',
     'simpleReports', 'descReports',
   ];
   const shellKeys = ['modeSimple', 'modeAdvanced', 'modeSwitchTo'];

@@ -201,12 +201,8 @@ export default function EngagementAttackGraph({runs}: {runs: Run[]}) {
                   </div>
                   <Link
                     href={{
-                      pathname: '/logs',
-                      query: {
-                        run_id: selectedRunId,
-                        node_id: selectedNode.id,
-                        engagement_id: engagementId,
-                      },
+                      pathname: '/runs',
+                      query: {id: selectedRunId},
                     }}
                     target="_blank"
                     rel="noopener noreferrer"

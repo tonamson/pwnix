@@ -24,6 +24,7 @@ import EvidenceValue from '@/components/EvidenceValue';
 import ChainGraph from '@/components/ChainGraph';
 import ChainList from '@/components/ChainList';
 import ReportProfilePanel from '@/components/ReportProfilePanel';
+import ReportResultsSummary from '@/components/ReportResultsSummary';
 import POCPackagePanel from '@/components/POCPackagePanel';
 import {useUiMode} from '@/components/use-ui-mode';
 import {
@@ -1300,33 +1301,29 @@ export default function ReportsClient() {
                   <EmptyState title={t('rollupNotLoaded')} className="py-6" />
                 ) : (
                   <>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Badge tone="neutral">
-                        {t('rollupGeneratedAt')}:{' '}
-                        {formatDateTimeLocal(rollup.generated_at, locale)}
-                      </Badge>
-                      <Badge tone="success">
-                        {t('verifiedFindings')}: {rollupContent.sections.verified.length}
-                      </Badge>
-                      <Badge tone="warning">
-                        {t('unverifiedFindings')}: {rollupContent.sections.unverified.length}
-                      </Badge>
-                      <Badge tone="danger">
-                        {t('rejectedFindings')}: {rollupContent.sections.rejected.length}
-                      </Badge>
-                      <Badge
-                        tone={
-                          rollupContent.persistence === 'not_performed'
-                            ? 'warning'
-                            : rollupContent.persistence === 'present'
-                              ? 'info'
-                              : 'neutral'
-                        }
-                      >
-                        {t('persistenceLabel')}:{' '}
-                        {persistenceText(rollupContent.persistence)}
-                      </Badge>
-                    </div>
+                    <ReportResultsSummary
+                      sections={rollupContent.sections}
+                      labels={{
+                        found: t('verifiedFindings'),
+                        unverified: t('unverifiedFindings'),
+                        clean: t('rejectedFindings'),
+                        impact: t('persistenceLabel'),
+                        generatedAt: `${t('rollupGeneratedAt')}: ${formatDateTimeLocal(
+                          rollup.generated_at,
+                          locale,
+                        )}`,
+                        severityHeading: t('findingSeverity'),
+                      }}
+                      impactValue={persistenceText(rollupContent.persistence)}
+                      impactTone={
+                        rollupContent.persistence === 'present'
+                          ? 'present'
+                          : rollupContent.persistence === 'not_performed'
+                            ? 'not_performed'
+                            : 'unknown'
+                      }
+                      severityLabel={(sev) => humanizeEnum(sev)}
+                    />
                     {rollupContent.warnings.length > 0 ? (
                       <div className="rounded-none border border-warning/40 bg-warning/10 p-3">
                         <h3 className="text-xs font-medium uppercase tracking-wide text-muted">

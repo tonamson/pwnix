@@ -28,93 +28,10 @@ const TABS: SettingsTab[] = [
       pathname === '/settings/general' ||
       pathname.startsWith('/settings/general/'),
   },
-  {
-    key: 'rate-limits',
-    href: '/settings/rate-limits',
-    labelKey: 'tabRateLimits',
-    matches: (pathname) =>
-      pathname === '/settings/rate-limits' || pathname.startsWith('/settings/rate-limits/'),
-  },
-  {
-    key: 'anonymity',
-    href: '/settings/anonymity',
-    labelKey: 'tabAnonymity',
-    matches: (pathname) =>
-      pathname === '/settings/anonymity' || pathname.startsWith('/settings/anonymity/'),
-  },
-  {
-    key: 'cve-research',
-    href: '/settings/cve-research',
-    labelKey: 'tabCveResearch',
-    matches: (pathname) =>
-      pathname === '/settings/cve-research' || pathname.startsWith('/settings/cve-research/'),
-  },
-  {
-    key: 'tools',
-    href: '/settings/tools',
-    labelKey: 'tabTools',
-    matches: (pathname) => pathname === '/settings/tools' || pathname.startsWith('/settings/tools/'),
-  },
-  {
-    key: 'platforms',
-    href: '/settings/platforms',
-    labelKey: 'tabPlatforms',
-    matches: (pathname) =>
-      pathname === '/settings/platforms' || pathname.startsWith('/settings/platforms/'),
-  },
-  {
-    key: 'cloud',
-    href: '/settings/cloud',
-    labelKey: 'tabCloud',
-    matches: (pathname) => pathname === '/settings/cloud' || pathname.startsWith('/settings/cloud/'),
-  },
-  {
-    key: 'lab',
-    href: '/settings/lab',
-    labelKey: 'tabLab',
-    matches: (pathname) => pathname === '/settings/lab' || pathname.startsWith('/settings/lab/'),
-  },
-  {
-    key: 'skills',
-    href: '/settings/skills',
-    labelKey: 'tabSkills',
-    matches: (pathname) =>
-      pathname === '/settings/skills' || pathname.startsWith('/settings/skills/'),
-  },
-  {
-    key: 'crypto',
-    href: '/settings/crypto',
-    labelKey: 'tabCrypto',
-    matches: (pathname) =>
-      pathname === '/settings/crypto' || pathname.startsWith('/settings/crypto/'),
-  },
-  {
-    key: 'notifications',
-    href: '/settings/notifications',
-    labelKey: 'tabNotifications',
-    matches: (pathname) =>
-      pathname === '/settings/notifications' ||
-      pathname.startsWith('/settings/notifications/'),
-  },
-  {
-    key: 'retention',
-    href: '/settings/retention',
-    labelKey: 'tabRetention',
-    matches: (pathname) =>
-      pathname === '/settings/retention' || pathname.startsWith('/settings/retention/'),
-  },
 ];
 
-// Grouped settings sections (Task 2). `skills` is the actual reconciled route
-// for the plan's `agent-skills` alias; `crypto` is grouped with capabilities.
 const SETTINGS_SECTIONS: SettingsSection[] = [
-  {key: 'connection', labelKey: 'sectionConnection', tabs: ['general', 'rate-limits', 'notifications']},
-  {
-    key: 'capabilities',
-    labelKey: 'sectionCapabilities',
-    tabs: ['tools', 'cloud', 'lab', 'cve-research', 'platforms', 'skills', 'crypto'],
-  },
-  {key: 'security', labelKey: 'sectionSecurity', tabs: ['anonymity', 'retention']},
+  {key: 'connection', labelKey: 'sectionConnection', tabs: ['general']},
 ];
 
 const TAB_BY_KEY = new Map(TABS.map((tab) => [tab.key, tab]));

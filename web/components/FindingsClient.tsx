@@ -49,6 +49,18 @@ const FINDING_STATUSES = ['candidate', 'unverified', 'verified', 'rejected'];
 const FINDINGS_PAGE_SIZE = 25;
 const VERIFICATION_POLICIES = ['standard', 'research_repro'];
 
+// Severity palette for the at-a-glance distribution bar and count tiles. Built
+// from the shared design tokens so it tracks light/dark, stepping
+// red -> orange -> amber -> tan -> grey via color-mix. Kept local to the
+// Findings visual summary rather than in format.ts.
+const SEVERITY_COLOR: Record<string, string> = {
+  critical: 'var(--danger)',
+  high: 'color-mix(in srgb, var(--danger) 55%, var(--warning))',
+  medium: 'var(--warning)',
+  low: 'color-mix(in srgb, var(--warning) 35%, var(--muted))',
+  info: 'var(--muted)',
+};
+
 function queryParam(name: string): string {
   if (typeof window === 'undefined') return '';
   try {
@@ -385,19 +397,28 @@ export default function FindingsClient() {
     [findings, severity, findingStatus, verificationPolicy],
   );
 
-  // Severity breakdown across the filtered findings, for the at-a-glance summary
-  // row. Only severities actually present are shown.
-  const severitySummary = useMemo(() => {
+  // Severity distribution for the at-a-glance visual summary. Counts come from
+  // the findings filtered by everything EXCEPT severity, so the breakdown stays
+  // stable (and keeps every band visible) while the user filters by severity.
+  const severityBase = useMemo(
+    () =>
+      findings.filter((finding) => {
+        if (findingStatus && finding.status !== findingStatus) return false;
+        if (verificationPolicy && finding.verification_policy !== verificationPolicy) return false;
+        return true;
+      }),
+    [findings, findingStatus, verificationPolicy],
+  );
+  const severityCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const finding of filteredFindings) {
+    for (const finding of severityBase) {
       const key = (finding.severity ?? '').trim().toLowerCase();
       if (!key) continue;
       counts[key] = (counts[key] ?? 0) + 1;
     }
-    return ['critical', 'high', 'medium', 'low', 'info']
-      .filter((key) => counts[key] > 0)
-      .map((key) => ({severity: key, count: counts[key]}));
-  }, [filteredFindings]);
+    return counts;
+  }, [severityBase]);
+  const severityTotal = severityBase.length;
 
   const selectedEngagementName = useMemo(
     () => engagements.find((item) => item.id === selectedEngagementId)?.name ?? '',
@@ -659,27 +680,69 @@ export default function FindingsClient() {
               <div className="mb-2 text-xs font-medium uppercase tracking-wide text-muted">
                 {t('severity')}
               </div>
+              {severityTotal > 0 ? (
+                <div
+                  className="mb-2 flex h-2 w-full overflow-hidden rounded-none border border-border"
+                  role="img"
+                  aria-label={t('severity')}
+                >
+                  {SEVERITY_CHIPS.map((sev) => {
+                    const c = severityCounts[sev] ?? 0;
+                    if (!c) return null;
+                    return (
+                      <span
+                        key={sev}
+                        style={{
+                          width: `${(c / severityTotal) * 100}%`,
+                          backgroundColor: SEVERITY_COLOR[sev],
+                        }}
+                        title={`${severityText(sev)}: ${c}`}
+                      />
+                    );
+                  })}
+                </div>
+              ) : null}
               <div
                 data-testid="findings-severity-chips"
                 role="group"
                 aria-label={t('severity')}
-                className="flex flex-wrap gap-2"
+                className="grid grid-cols-3 gap-2 sm:grid-cols-6"
               >
                 {['', ...SEVERITY_CHIPS].map((value) => {
                   const activeChip = severity === value;
+                  const isAll = value === '';
+                  const count = isAll ? severityTotal : severityCounts[value] ?? 0;
                   return (
                     <button
                       key={value || 'all'}
                       type="button"
                       aria-pressed={activeChip}
                       onClick={() => setFilter('severity', value)}
-                      className={`inline-flex h-8 items-center rounded-none border px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                      className={`flex flex-col items-start gap-1 rounded-none border px-2.5 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                         activeChip
-                          ? 'border-primary bg-primary/10 text-primary'
-                          : 'border-border bg-surface-2 text-muted hover:text-text'
-                      }`}
+                          ? 'border-primary bg-primary/10'
+                          : 'border-border bg-surface-2 hover:border-muted'
+                      } ${!isAll && count === 0 ? 'opacity-45' : ''}`}
                     >
-                      {value === '' ? t('all') : severityText(value)}
+                      <span className="flex w-full items-center gap-1.5">
+                        {!isAll ? (
+                          <span
+                            aria-hidden="true"
+                            className="h-2.5 w-2.5 shrink-0"
+                            style={{backgroundColor: SEVERITY_COLOR[value]}}
+                          />
+                        ) : null}
+                        <span
+                          className={`text-lg font-semibold leading-none tabular-nums ${
+                            activeChip ? 'text-primary' : 'text-text'
+                          }`}
+                        >
+                          {count}
+                        </span>
+                      </span>
+                      <span className="text-[11px] font-medium uppercase tracking-wide text-muted">
+                        {isAll ? t('all') : severityText(value)}
+                      </span>
                     </button>
                   );
                 })}
@@ -779,18 +842,6 @@ export default function FindingsClient() {
                 </Badge>
               ) : null}
             </div>
-            {severitySummary.length > 0 ? (
-              <div
-                className="mt-3 flex flex-wrap gap-2"
-                data-testid="findings-severity-summary"
-              >
-                {severitySummary.map(({severity: sev, count}) => (
-                  <Badge key={sev} tone={severityDisplayTone(sev)}>
-                    {severityText(sev)}: {count}
-                  </Badge>
-                ))}
-              </div>
-            ) : null}
           </CardHeader>
           <CardContent className="space-y-3">
             {(!selectedRunId && runsLoaded && runs.length === 0) ? (

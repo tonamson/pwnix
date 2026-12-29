@@ -348,7 +348,6 @@ func TestV4NoOperatorSecretLeak(t *testing.T) {
 	root := v4RepoRoot(t)
 	uiFiles := []string{
 		"web/components/EvidenceViewer.tsx",
-		"web/components/PlatformSettingsClient.tsx",
 		"web/components/PlatformLabPanel.tsx",
 		"web/components/AppArtifactPanel.tsx",
 		"web/components/IAPLedgerPanel.tsx",

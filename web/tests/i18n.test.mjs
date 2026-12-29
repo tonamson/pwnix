@@ -72,7 +72,7 @@ test('CveLibrary distiller copy has EN/VI parity and independent translations', 
 test('V2 V1 namespaces are present in both locales with independent copy', () => {
   const en = JSON.parse(readFileSync(new URL('../messages/en.json', import.meta.url), 'utf8'));
   const vi = JSON.parse(readFileSync(new URL('../messages/vi.json', import.meta.url), 'utf8'));
-  for (const namespace of ['Topology', 'Vault', 'Findings', 'Policy']) {
+  for (const namespace of ['Topology', 'Findings']) {
     assert.ok(en[namespace] && typeof en[namespace] === 'object', `en.${namespace} exists`);
     assert.ok(vi[namespace] && typeof vi[namespace] === 'object', `vi.${namespace} exists`);
     assert.deepEqual(
@@ -137,10 +137,10 @@ test('auto-verify settings and verification provenance copy have EN/VI parity', 
   }
 });
 
-test('U8 notifications and chains namespaces have EN/VI parity and independent copy', () => {
+test('U8 chains namespace has EN/VI parity and independent copy', () => {
   const en = JSON.parse(readFileSync(new URL('../messages/en.json', import.meta.url), 'utf8'));
   const vi = JSON.parse(readFileSync(new URL('../messages/vi.json', import.meta.url), 'utf8'));
-  for (const namespace of ['Notifications', 'Chains']) {
+  for (const namespace of ['Chains']) {
     assert.ok(en[namespace] && typeof en[namespace] === 'object', `en.${namespace} exists`);
     assert.ok(vi[namespace] && typeof vi[namespace] === 'object', `vi.${namespace} exists`);
     assert.deepEqual(
@@ -150,11 +150,6 @@ test('U8 notifications and chains namespaces have EN/VI parity and independent c
     );
   }
   for (const [namespace, key] of [
-    ['Settings', 'tabNotifications'],
-    ['Notifications', 'title'],
-    ['Notifications', 'deliveriesTitle'],
-    ['Notifications', 'statusSent'],
-    ['Notifications', 'eventChainUpgraded'],
     ['Chains', 'title'],
     ['Chains', 'statusVerified'],
     ['Chains', 'stepUpTitle'],

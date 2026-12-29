@@ -150,7 +150,6 @@ test('campaign lab, coverage, trigger and skills panels keep masking and read-on
   assert.ok(skills.includes('listAgentSkills'));
   assert.ok(skills.includes('skillsReadOnly'));
   assert.ok(!skills.includes('fetch('), 'skills panel uses typed API helper only');
-  assert.ok(exists('../components/CampaignSkillsViewer.tsx'));
 });
 
 test('campaign navigation and engagement detail are additive', () => {
@@ -301,17 +300,7 @@ test('campaign timestamps are UTC deterministic and do not hydrate with browser 
   assert.equal(utc, vietnam, 'UTC formatting is identical regardless of server/browser TZ');
 });
 
-test('campaign skills viewer is mounted in Settings and coverage guide claims are backed by UI', () => {
-  assert.ok(exists('../app/[locale]/settings/skills/page.tsx'), 'settings skills route exists');
-  const page = read('../app/[locale]/settings/skills/page.tsx');
-  assert.ok(page.includes('CampaignSkillsViewer'), 'settings skills route mounts the read-only viewer');
-  const layout = read('../app/[locale]/settings/layout.tsx');
-  assert.ok(layout.includes("href: '/settings/skills'"), 'settings layout exposes the skills tab');
-  assert.ok(layout.includes("labelKey: 'tabSkills'"), 'settings skills tab is localized');
-  const en = readJSON('../messages/en.json');
-  const vi = readJSON('../messages/vi.json');
-  assert.ok(en.Settings.tabSkills && vi.Settings.tabSkills);
-  assert.notEqual(en.Settings.tabSkills, vi.Settings.tabSkills, 'Settings tabSkills localized');
+test('coverage guide claims are backed by UI', () => {
   const coverage = read('../components/CoveragePanel.tsx');
   assert.ok(coverage.includes('href="#evidence-viewer"'), 'coverage evidence refs are clickable links');
   assert.ok(read('../components/EvidenceViewer.tsx').includes('id="evidence-viewer"'));

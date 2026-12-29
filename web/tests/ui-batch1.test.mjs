@@ -53,16 +53,10 @@ test('engagement detail has required tabs and legacy authorization fields stay u
   assert.ok(list.includes('validFromLabel') && list.includes('validToLabel'));
 });
 
-test('vault separates credentials (SecretField) from loot (EvidenceValue) and never reveals credentials', () => {
-  const vault = read('../components/VaultClient.tsx');
-  assert.ok(vault.includes('SecretField'));
-  assert.ok(vault.includes('EvidenceValue'));
-  assert.ok(vault.includes('data-testid="vault-credentials"'));
-  assert.ok(vault.includes('data-testid="vault-loot"'));
+test('SecretField has no plaintext value prop and masks input', () => {
   const secret = read('../components/ui/SecretField.tsx');
   assert.ok(!/value\??\s*:/.test(secret), 'SecretField has no plaintext value prop');
   assert.ok(secret.includes('masked'));
-  assert.ok(vault.includes("t('evidenceNotLinked')"));
 });
 
 test('topology graph has keyboard nodes, arrow/Enter handling, inspector and Fit button', () => {

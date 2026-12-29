@@ -35,16 +35,9 @@ test('no blanket masking helpers exist outside evidence.mjs', () => {
   assert.deepEqual(offenders, [], `blanket masking helpers found: ${offenders.join(', ')}`);
 });
 
-test('maskEvidence is implemented only in evidence.mjs and Vault no longer defines a blanket helper', () => {
+test('maskEvidence is implemented only in evidence.mjs', () => {
   const evidence = readFileSync(join(webRoot, 'lib', 'evidence.mjs'), 'utf8');
   assert.ok(evidence.includes('export function maskEvidence'));
-  const vault = readFileSync(join(webRoot, 'components', 'VaultClient.tsx'), 'utf8');
-  assert.ok(!vault.includes('function maskedSecret'));
-  assert.ok(vault.includes('EvidenceValue'));
-  assert.ok(vault.includes("t('evidenceNotLinked')"));
-  // Vault credentials still display only the server-masked form.
-  assert.ok(vault.includes('secret_masked'));
-  assert.ok(vault.includes("'****'"));
 });
 
 test('EvidenceValue never uses storage, URL, raw HTML or console for values', () => {

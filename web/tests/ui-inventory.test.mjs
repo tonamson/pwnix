@@ -21,11 +21,11 @@ test('inventory covers every route and control verdict', async () => {
 test('inventory rejects missing routes, unknown controls and unaudited namespaces', async () => {
   const inv = await buildInventory({webRoot});
   const broken = structuredClone(inv);
-  broken.pages = broken.pages.filter((p) => p.route !== '/vault');
+  broken.pages = broken.pages.filter((p) => p.route !== '/findings');
   broken.totals.unauditedNamespaces = ['UnusedNamespace'];
   broken.totals.unknownControls = 1;
   broken.totals.verdicts.UNVERIFIED = 1;
-  assert.throws(() => assertInventoryComplete(broken), /missing required route \/vault/);
+  assert.throws(() => assertInventoryComplete(broken), /missing required route \/findings/);
   assert.throws(() => assertInventoryComplete(broken), /unknownControls=1/);
   assert.throws(() => assertInventoryComplete(broken), /UNVERIFIED=1/);
   assert.throws(() => assertInventoryComplete(broken), /UnusedNamespace/);

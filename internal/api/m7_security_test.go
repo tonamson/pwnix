@@ -811,23 +811,13 @@ func TestSecurityM7LicenseMetadataManifestsDescriptorsAndWebENVIParity(t *testin
 	} {
 		require.Contains(t, apiTS, fn, "api.ts missing %s", fn)
 	}
-	// Navigation/settings pages exist and clients avoid raw HTML/unsafe sinks.
-	for _, rel := range [][]string{
-		{"web", "app", "[locale]", "settings", "cloud", "page.tsx"},
-		{"web", "app", "[locale]", "settings", "lab", "page.tsx"},
-	} {
-		require.NotEmpty(t, readRepoFile(t, rel...))
-	}
-	for _, clientFile := range []string{"CloudLabClient.tsx", "LabClient.tsx"} {
-		client := readRepoFile(t, "web", "components", clientFile)
-		for _, forbidden := range []string{"dangerouslySetInnerHTML", "innerHTML", "outerHTML", "localStorage", "console.log", "eval("} {
-			require.NotContains(t, client, forbidden, "%s must not use %s", clientFile, forbidden)
-		}
-	}
+	// The cloud/lab operator pages were removed in the UI simplification. The
+	// general settings page and its nav entry remain. (The cloud/lab backend API
+	// paths and types asserted above are still present.)
+	require.NotEmpty(t, readRepoFile(t, "web", "app", "[locale]", "settings", "general", "page.tsx"))
 	sidebar := readRepoFile(t, "web", "components", "Sidebar.tsx")
 	require.Contains(t, sidebar, "/settings/general")
 	require.Contains(t, sidebar, "matchPrefix: '/settings'")
 	layouts := readRepoFile(t, "web", "app", "[locale]", "settings", "layout.tsx")
-	require.Contains(t, layouts, "/settings/cloud")
-	require.Contains(t, layouts, "/settings/lab")
+	require.Contains(t, layouts, "/settings/general")
 }

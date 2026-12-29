@@ -41,10 +41,10 @@ function parseSettingsSections() {
   return {src, sections};
 }
 
-test('navigation IA has exactly seven groups, max five items, no duplicate hrefs', () => {
+test('navigation IA has exactly six groups, max five items, no duplicate hrefs', () => {
   const groups = parseNavGroups();
-  assert.deepEqual(groups.map((g) => g.key), ['overview', 'campaigns', 'operations', 'evidence', 'target', 'knowledge', 'settings']);
-  assert.equal(groups.length, 7);
+  assert.deepEqual(groups.map((g) => g.key), ['overview', 'campaigns', 'operations', 'evidence', 'target', 'settings']);
+  assert.equal(groups.length, 6);
   const hrefs = [];
   for (const group of groups) {
     assert.ok(group.hrefs.length > 0 && group.hrefs.length <= 5, `${group.key} has 1..5 items`);
@@ -80,12 +80,10 @@ test('every required non-settings route is reachable from navigation or settings
   }
 });
 
-test('settings tabs are grouped into Connection, Capabilities and Security with parity', () => {
+test('settings tabs are grouped into a single section with parity', () => {
   const {src, sections} = parseSettingsSections();
-  assert.deepEqual(sections.map((s) => s.key), ['connection', 'capabilities', 'security']);
-  assert.deepEqual(sections[0].tabs, ['general', 'rate-limits', 'notifications']);
-  assert.deepEqual(sections[1].tabs, ['tools', 'cloud', 'lab', 'cve-research', 'platforms', 'skills', 'crypto']);
-  assert.deepEqual(sections[2].tabs, ['anonymity', 'retention']);
+  assert.deepEqual(sections.map((s) => s.key), ['connection']);
+  assert.deepEqual(sections[0].tabs, ['general']);
   const all = sections.flatMap((s) => s.tabs);
   assert.equal(new Set(all).size, all.length, 'no duplicate tab');
   const tabKeys = [...src.matchAll(/key:\s*'([^']+)',\s*href:\s*'\/settings\//g)].map((m) => m[1]);
