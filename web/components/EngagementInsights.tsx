@@ -246,17 +246,13 @@ export default function EngagementInsights({engagementId}: {engagementId: string
   const severityLabel = (sev: string) => t(SEVERITY_TILE_KEYS[normalizeSeverity(sev)]);
   const affectedLabel = t('findingsAffectedLabel');
 
-  const severityMax = useMemo(
-    () => Math.max(1, ...SEVERITY_ORDER.map((sev) => severityCounts[sev] ?? 0)),
-    [severityCounts],
-  );
   const runGroups = useMemo(() => {
     const counts = {completed: 0, running: 0, failed: 0, stopped: 0};
     for (const run of runs) counts[runStatusGroup(run.status)] += 1;
     return counts;
   }, [runs]);
   const runMax = Math.max(1, runGroups.completed, runGroups.running, runGroups.failed, runGroups.stopped);
-  const showAnalysis = !loading && !error && (verified.length > 0 || runs.length > 0);
+  const showAnalysis = !loading && !error && runs.length > 0;
 
   const reportLang: 'en' | 'vi' = locale.startsWith('vi') ? 'vi' : 'en';
   const narrative =
@@ -394,44 +390,20 @@ export default function EngagementInsights({engagementId}: {engagementId: string
         <CardHeader>
           <CardTitle>{t('analysisTitle')}</CardTitle>
         </CardHeader>
-        <CardContent className="grid gap-6 sm:grid-cols-2">
-          {verified.length > 0 ? (
-            <div className="space-y-2">
-              <div className="text-xs font-medium uppercase tracking-wide text-muted">
-                {t('analysisSeverityTitle')}
-              </div>
-              <div className="space-y-1.5">
-                {SEVERITY_ORDER.filter((sev) => severityCounts[sev] > 0).map((sev) => (
-                  <BarRow
-                    key={sev}
-                    label={severityLabel(sev)}
-                    count={severityCounts[sev]}
-                    max={severityMax}
-                    tone={severityDisplayTone(sev)}
-                  />
-                ))}
-              </div>
+        <CardContent>
+          <div className="space-y-2">
+            <p className="text-sm text-text">
+              {t('analysisRunsHeadline', {done: runGroups.completed, total: runs.length})}
+            </p>
+            <div className="space-y-1.5">
+              <BarRow label={t('runStatusCompleted')} count={runGroups.completed} max={runMax} tone="success" />
+              <BarRow label={t('runStatusRunning')} count={runGroups.running} max={runMax} tone="warning" />
+              <BarRow label={t('runStatusFailed')} count={runGroups.failed} max={runMax} tone="danger" />
+              {runGroups.stopped > 0 ? (
+                <BarRow label={t('runStatusStopped')} count={runGroups.stopped} max={runMax} tone="neutral" />
+              ) : null}
             </div>
-          ) : null}
-
-          {runs.length > 0 ? (
-            <div className="space-y-2">
-              <div className="text-xs font-medium uppercase tracking-wide text-muted">
-                {t('analysisRunsTitle')}
-              </div>
-              <p className="text-sm text-text">
-                {t('analysisRunsHeadline', {done: runGroups.completed, total: runs.length})}
-              </p>
-              <div className="space-y-1.5">
-                <BarRow label={t('runStatusCompleted')} count={runGroups.completed} max={runMax} tone="success" />
-                <BarRow label={t('runStatusRunning')} count={runGroups.running} max={runMax} tone="warning" />
-                <BarRow label={t('runStatusFailed')} count={runGroups.failed} max={runMax} tone="danger" />
-                {runGroups.stopped > 0 ? (
-                  <BarRow label={t('runStatusStopped')} count={runGroups.stopped} max={runMax} tone="neutral" />
-                ) : null}
-              </div>
-            </div>
-          ) : null}
+          </div>
         </CardContent>
       </Card>
     ) : null}
