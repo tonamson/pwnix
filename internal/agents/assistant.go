@@ -89,6 +89,10 @@ type AssistantRequest struct {
 	Tools         AssistantTools
 	Nonce         string
 	MaxIterations int
+	// ContinuationNote, when non-empty, is appended as a trusted final user turn
+	// after the conversation history. It lets a turn run without a new operator
+	// message, e.g. to continue after an operator confirms an action card.
+	ContinuationNote string
 }
 
 // AssistantToolSpecs returns the exact global-assistant tool catalog: 36
@@ -664,6 +668,9 @@ func buildAssistantMessages(req AssistantRequest) []providers.Message {
 		}
 	}
 	slices.Reverse(messages[1:])
+	if note := strings.TrimSpace(req.ContinuationNote); note != "" {
+		messages = append(messages, userMessage(note))
+	}
 	return messages
 }
 

@@ -1006,6 +1006,7 @@ export default function GlobalAssistant() {
                         key={action.id}
                         action={action}
                         threadId={activeThread?.id ?? action.thread_id}
+                        onConfirmed={() => setSending(true)}
                         onChanged={() => void refreshAfterAction()}
                       />
                     ))}

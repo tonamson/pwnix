@@ -26,6 +26,9 @@ type AssistantActionCardProps = {
   action: AssistantAction;
   threadId: string;
   onChanged?: () => void;
+  // Called after a successful confirm, when the backend starts the automatic
+  // follow-up assistant turn, so the chat can show the responding indicator.
+  onConfirmed?: () => void;
 };
 
 function formatFieldValue(value: unknown): string {
@@ -63,6 +66,7 @@ export default function AssistantActionCard({
   action,
   threadId,
   onChanged,
+  onConfirmed,
 }: AssistantActionCardProps) {
   const t = useTranslations('Assistant');
   const locale = useLocale();
@@ -132,6 +136,7 @@ export default function AssistantActionCard({
       else if (response.result) {
         setCurrent((value) => ({...value, status: 'succeeded', result_json: response.result}));
       } else setCurrent((value) => ({...value, status: 'succeeded'}));
+      onConfirmed?.();
       onChanged?.();
     } catch (err) {
       const code = err instanceof ApiError ? err.code : '';

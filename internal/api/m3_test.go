@@ -37,6 +37,12 @@ type startRunCall struct {
 	ModelRouting string
 }
 
+type assistantContinuationCall struct {
+	ThreadID string
+	ActionID string
+	Note     string
+}
+
 type enqueueSupervisorCall struct {
 	ThreadID  string
 	MessageID string
@@ -58,16 +64,17 @@ type startPlaybookRunCall struct {
 type fakeRunController struct {
 	mu sync.Mutex
 
-	startCalls     []startRunCall
-	playbookCalls  []startPlaybookRunCall
-	pauseCalls     []string
-	resumeCalls    []string
-	stopCalls      []string
-	enqueueCalls   []enqueueSupervisorCall
-	assistantCalls []enqueueSupervisorCall
-	reportCalls    []string
-	pocReplayCalls []poc.POCReplayPayload
-	sessionCalls   []sessionOpCall
+	startCalls        []startRunCall
+	playbookCalls     []startPlaybookRunCall
+	pauseCalls        []string
+	resumeCalls       []string
+	stopCalls         []string
+	enqueueCalls      []enqueueSupervisorCall
+	assistantCalls    []enqueueSupervisorCall
+	continuationCalls []assistantContinuationCall
+	reportCalls       []string
+	pocReplayCalls    []poc.POCReplayPayload
+	sessionCalls      []sessionOpCall
 
 	startResult    *domain.Run
 	startErr       error
@@ -181,6 +188,25 @@ func (f *fakeRunController) EnqueueAssistantTurn(_ context.Context, threadID, me
 		return "job-assistant-fake", nil
 	}
 	return f.jobID, nil
+}
+
+func (f *fakeRunController) EnqueueAssistantContinuation(_ context.Context, threadID, actionID, note string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.continuationCalls = append(f.continuationCalls, assistantContinuationCall{ThreadID: threadID, ActionID: actionID, Note: note})
+	if f.assistantErr != nil {
+		return "", f.assistantErr
+	}
+	if f.jobID == "" {
+		return "job-continue-fake", nil
+	}
+	return f.jobID, nil
+}
+
+func (f *fakeRunController) continuationCallsSnapshot() []assistantContinuationCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]assistantContinuationCall(nil), f.continuationCalls...)
 }
 
 func (f *fakeRunController) EnqueueReport(_ context.Context, runID string) (string, error) {

@@ -30,6 +30,7 @@ const (
 	JobKindResume              = "resume"
 	JobKindSupervisorTurn      = "supervisor_turn"
 	JobKindAssistantTurn       = "assistant_turn"
+	JobKindAssistantContinue   = "assistant_continue"
 	JobKindReport              = "report"
 	JobKindCVEWatch            = "cve_watch"
 	JobKindCVECurate           = "cve_curate"
@@ -136,6 +137,14 @@ type AssistantTurnPayload struct {
 	MessageID string `json:"message_id"`
 }
 
+// AssistantContinuationPayload is the payload of an "assistant_continue" job:
+// the automatic follow-up turn enqueued after an operator confirms an action.
+type AssistantContinuationPayload struct {
+	ThreadID string `json:"thread_id"`
+	ActionID string `json:"action_id"`
+	Note     string `json:"note"`
+}
+
 // ReportJobPayload is the payload of a "report" job.
 type ReportJobPayload struct {
 	RunID string `json:"run_id"`
@@ -229,6 +238,36 @@ func (e *Engine) EnqueueAssistantTurn(ctx context.Context, threadID, messageID s
 	id, err := e.Queue.Enqueue(ctx, JobKindAssistantTurn, payload, e.now())
 	if err != nil {
 		return "", fmt.Errorf("engine: enqueue assistant_turn job: %w", err)
+	}
+	return id, nil
+}
+
+// EnqueueAssistantContinuation enqueues the automatic follow-up turn that runs
+// after an operator confirms an action card, so the assistant keeps working
+// without a new operator message.
+func (e *Engine) EnqueueAssistantContinuation(ctx context.Context, threadID, actionID, note string) (string, error) {
+	if e == nil || e.Queue == nil {
+		return "", errors.New("engine: queue is not configured")
+	}
+	threadID = strings.TrimSpace(threadID)
+	actionID = strings.TrimSpace(actionID)
+	note = strings.TrimSpace(note)
+	if threadID == "" || actionID == "" || note == "" {
+		return "", errors.New("engine: assistant_continue requires thread_id, action_id and note")
+	}
+	if err := validateAssistantTurnID("thread_id", threadID); err != nil {
+		return "", err
+	}
+	if err := validateAssistantTurnID("action_id", actionID); err != nil {
+		return "", err
+	}
+	payload, err := json.Marshal(AssistantContinuationPayload{ThreadID: threadID, ActionID: actionID, Note: note})
+	if err != nil {
+		return "", fmt.Errorf("engine: encode assistant_continue job payload: %w", err)
+	}
+	id, err := e.Queue.Enqueue(ctx, JobKindAssistantContinue, payload, e.now())
+	if err != nil {
+		return "", fmt.Errorf("engine: enqueue assistant_continue job: %w", err)
 	}
 	return id, nil
 }
@@ -393,6 +432,12 @@ func (e *Engine) dispatchJob(ctx context.Context, job queue.Job) error {
 			return err
 		}
 		return e.ExecuteAssistantTurn(ctx, p.ThreadID, p.MessageID)
+	case JobKindAssistantContinue:
+		var p AssistantContinuationPayload
+		if err := json.Unmarshal(job.Payload, &p); err != nil {
+			return fmt.Errorf("engine: decode assistant_continue job payload: %w", err)
+		}
+		return e.ExecuteAssistantContinuation(ctx, p.ThreadID, p.ActionID, p.Note)
 	case JobKindReport:
 		var p ReportJobPayload
 		if err := json.Unmarshal(job.Payload, &p); err != nil {

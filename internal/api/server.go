@@ -60,6 +60,7 @@ type RunController interface {
 	StopRun(ctx context.Context, runID string) error
 	EnqueueSupervisorTurn(ctx context.Context, threadID, messageID string) (string, error)
 	EnqueueAssistantTurn(ctx context.Context, threadID, messageID string) (string, error)
+	EnqueueAssistantContinuation(ctx context.Context, threadID, actionID, note string) (string, error)
 	EnqueueReport(ctx context.Context, runID string) (string, error)
 	EnqueueSessionOp(ctx context.Context, op engine.SessionOpPayload) (string, error)
 	// StartPlaybookRun creates an engine run from a compiled ATT&CK playbook.
