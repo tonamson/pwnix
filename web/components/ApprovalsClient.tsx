@@ -593,6 +593,14 @@ export default function ApprovalsClient({
                         setConfirmAction(null);
                       }
                     }}
+                    onDecided={async () => {
+                      // A one-click approve from the list clears any open detail
+                      // for that item and refreshes the queue.
+                      setSelectedId(null);
+                      updateQueryParam('id', null);
+                      if (onDecided) await onDecided();
+                      void load(false);
+                    }}
                     showRunLink
                   />
                 )}
