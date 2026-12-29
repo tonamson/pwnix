@@ -764,7 +764,8 @@ func internalToolIsControlPlaneRead(name string) bool {
 	case ToolListAvailableTools, ToolReportStatus, ToolPOCPackageStatus,
 		ToolServiceProfilesList, ToolSessionGet, ToolSessionActionsList,
 		ToolCloudResourcesList, ToolCleanupAttestationGet,
-		ToolChainList, ToolChainGet, ToolLabmapQuery, ToolSuggestAttackPaths:
+		ToolChainList, ToolChainGet, ToolLabmapQuery, ToolSuggestAttackPaths,
+		ToolListAssets, ToolGetAsset:
 		return true
 	}
 	return false

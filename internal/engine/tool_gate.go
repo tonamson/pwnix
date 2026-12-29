@@ -176,6 +176,8 @@ var readOnlyLocalToolAudit = map[string]string{
 	"cleanup_attestation_get":    "local engagement-scoped U3 cleanup/persistence/ATT&CK metadata read; no target/network/side effects",
 	"chain_list":                 "local engagement-scoped U8 finding chain metadata list read; no raw evidence/credentials/network/side effects",
 	"chain_get":                  "local engagement-scoped U8 finding chain detail metadata read; no raw evidence/credentials/network/side effects",
+	"list_assets":                "local engagement-scoped topology asset inventory list read with in-scope flags; no raw evidence/credentials/network/side effects",
+	"get_asset":                  "local engagement-scoped topology asset detail (services/edges) read with in-scope flag; no raw evidence/credentials/network/side effects",
 	"research_patch_search":      "local engagement-scoped imported KB patch metadata search",
 	"research_oast_interactions": "local engagement-scoped redacted OAST interaction metadata read",
 	"research_candidate_report":  "local engagement-scoped candidate report metadata read",
