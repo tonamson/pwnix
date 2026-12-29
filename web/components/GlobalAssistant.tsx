@@ -46,7 +46,12 @@ import {Badge, Button, Skeleton, Textarea} from '@/components/ui';
 type LiveState = 'idle' | 'live' | 'reconnecting';
 
 const THREAD_STORAGE_KEY = 'rt.assistant.threadId';
+const OPEN_STORAGE_KEY = 'rt.assistant.open';
 const MAX_MESSAGE_LENGTH = 8000;
+// A reply is still considered in flight for this long after the operator's
+// message, so a page reload while the model is answering restores the "…"
+// responding indicator instead of looking like the turn was lost.
+const ASSISTANT_PENDING_REPLY_WINDOW_MS = 120000;
 
 function readStoredThreadId(): string {
   if (typeof window === 'undefined') return '';
@@ -65,6 +70,35 @@ function writeStoredThreadId(threadId: string | null): void {
   } catch {
     // localStorage may be unavailable (private mode); selection still works.
   }
+}
+
+function readStoredOpen(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(OPEN_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredOpen(open: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (open) window.localStorage.setItem(OPEN_STORAGE_KEY, '1');
+    else window.localStorage.removeItem(OPEN_STORAGE_KEY);
+  } catch {
+    // localStorage may be unavailable; the panel still opens for this session.
+  }
+}
+
+// assistantReplyPending reports whether the newest message is a recent operator
+// message with no reply yet, i.e. the model is (still) answering.
+function assistantReplyPending(messages: AssistantMessage[], nowMs: number): boolean {
+  const last = messages[messages.length - 1];
+  if (!last || last.role !== 'operator' || last.id.startsWith('optimistic-')) return false;
+  const createdMs = Date.parse(last.created_at);
+  if (Number.isNaN(createdMs)) return false;
+  return nowMs - createdMs < ASSISTANT_PENDING_REPLY_WINDOW_MS;
 }
 
 function threadTitle(thread: AssistantThread): string {
@@ -157,6 +191,17 @@ export default function GlobalAssistant() {
 
   const orderedActions = useMemo(() => orderAssistantActions(actions), [actions]);
   const pendingCount = useMemo(() => assistantPendingCount(actions), [actions]);
+
+  // Reopen the panel after a reload if it was open before, so a page refresh
+  // does not look like the conversation vanished. Runs once on mount (client
+  // only) to avoid an SSR hydration mismatch on the initial closed render.
+  useEffect(() => {
+    if (readStoredOpen()) setOpen(true);
+  }, []);
+  useEffect(() => {
+    writeStoredOpen(open);
+  }, [open]);
+
   async function attach(files: File[]) {
     if (!files.length || encoding || sending || !ready || !token || loadingThreads) return;
     setEncoding(true);
@@ -216,6 +261,11 @@ export default function GlobalAssistant() {
     });
     setMessageCursor(page.next_before ?? null);
     if (messageList.at(-1)?.role === 'assistant') setSending(false);
+    else if (assistantReplyPending(messageList, Date.now())) {
+      // A reload mid-answer: restore the "…" indicator; SSE/the sending timeout
+      // resolves it once the reply lands or the window elapses.
+      setSending(true);
+    }
     setActions(actionList);
     setLiveError('');
   }

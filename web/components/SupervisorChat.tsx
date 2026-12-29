@@ -321,6 +321,17 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
         if (cancelled) return;
         setMessages(messageList);
         setRuns(runList);
+        // Restore the responding indicator if a reply was still in flight when
+        // the page reloaded (newest message is a recent operator message).
+        const last = messageList[messageList.length - 1];
+        if (
+          last &&
+          last.role === 'operator' &&
+          !last.id.startsWith('pending-') &&
+          Date.now() - Date.parse(last.created_at) < 120000
+        ) {
+          setAwaitingReply(true);
+        }
       } catch (err) {
         if (!cancelled) setError(errorMessage(err));
       } finally {
@@ -649,7 +660,6 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
                     />
                   ))}
                 </span>
-                <span aria-hidden="true">{t('responding')}</span>
               </p>
             ) : null}
 
