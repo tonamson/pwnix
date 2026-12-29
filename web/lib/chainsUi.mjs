@@ -207,6 +207,43 @@ export function parsePrerequisites(chain) {
   return uniqueStrings(parsed.filter((item) => typeof item === 'string'));
 }
 
+// Severity ranking for "how high did a chain escalate". Mirrors the finding
+// palette order (critical is strongest). Unknown severities rank below info.
+const CHAIN_SEVERITY_RANK = {info: 1, low: 2, medium: 3, high: 4, critical: 5};
+
+// Summarise, across the already scope-filtered chains, how far findings were
+// escalated: how many chains exist, how many are verified, the deepest chain
+// (step count), how many distinct findings took part, and the highest severity
+// any chain reached. Pure + defensive so it is safe on untrusted API data.
+export function chainEscalationStats(chains) {
+  const list = Array.isArray(chains) ? chains : [];
+  const findingIds = new Set();
+  let verifiedChains = 0;
+  let maxSteps = 0;
+  let topSeverity = '';
+  let topRank = 0;
+  for (const chain of list) {
+    if (!chain || typeof chain !== 'object') continue;
+    if (String(chain.status ?? '').trim().toLowerCase() === 'verified') verifiedChains += 1;
+    const steps = normalizeSteps(chain);
+    if (steps.length > maxSteps) maxSteps = steps.length;
+    for (const step of steps) findingIds.add(step.finding_id);
+    const sev = String(chain.chain_severity ?? '').trim().toLowerCase();
+    const rank = CHAIN_SEVERITY_RANK[sev] ?? 0;
+    if (rank > topRank) {
+      topRank = rank;
+      topSeverity = sev;
+    }
+  }
+  return {
+    totalChains: list.length,
+    verifiedChains,
+    maxSteps,
+    findingsInChains: findingIds.size,
+    topSeverity,
+  };
+}
+
 export function collectChainEvidence(chain, steps) {
   const record = parseVerificationRecord(chain);
   const artifactIds = [];

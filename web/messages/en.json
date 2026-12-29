@@ -4009,6 +4009,13 @@
   "Chains": {
     "title": "Exploit chains",
     "subtitle": "Evidence-backed gadget and exploit chains composed from findings in this run.",
+    "escalationTitle": "Attack chain escalation",
+    "escalationSubtitle": "How far findings were chained and escalated in this run.",
+    "escChains": "Attack chains",
+    "escVerified": "Verified",
+    "escMaxSteps": "Longest chain (steps)",
+    "escFindingsChained": "Findings chained",
+    "escTopSeverity": "Highest severity reached:",
     "loading": "Loading chains...",
     "empty": "No chains recorded for this run yet.",
     "statusCandidate": "Candidate",

@@ -21,6 +21,7 @@ import {
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
 import EvidenceValue from '@/components/EvidenceValue';
+import ChainEscalationSummary from '@/components/ChainEscalationSummary';
 import ChainGraph from '@/components/ChainGraph';
 import ChainList from '@/components/ChainList';
 import ReportProfilePanel from '@/components/ReportProfilePanel';
@@ -45,7 +46,7 @@ import {
   rebuildRunReport,
   updateCaseItemStatus,
 } from '@/lib/api';
-import {safeChainsForScope} from '@/lib/chainsUi.mjs';
+import {chainEscalationStats, safeChainsForScope, severityLabelKey} from '@/lib/chainsUi.mjs';
 import {triggerBlobDownload} from '@/lib/download.mjs';
 import {formatDateTimeLocal, humanizeEnum, severityDisplayTone, statusTone} from '@/lib/format';
 import {normalizeReportLang, reportFindingSections, reportSummaryFields, selectReportMarkdown} from '@/lib/report.mjs';
@@ -755,6 +756,7 @@ export default function ReportsClient() {
       }),
     [chains, runFindings, selectedEngagementId, selectedRunId],
   );
+  const chainStats = useMemo(() => chainEscalationStats(safeChains), [safeChains]);
   const selectedChain = useMemo(
     () => safeChains.find((chain) => chain.id === selectedChainId) ?? null,
     [safeChains, selectedChainId],
@@ -1414,6 +1416,30 @@ export default function ReportsClient() {
             <EmptyState title={t('selectPrompt')} />
           ) : (
             <div className="space-y-6">
+              {safeChains.length > 0 ? (
+                <Card data-testid="report-chains-escalation">
+                  <CardHeader>
+                    <CardTitle>{tChains('escalationTitle')}</CardTitle>
+                    <p className="text-xs text-muted">{tChains('escalationSubtitle')}</p>
+                  </CardHeader>
+                  <CardContent>
+                    <ChainEscalationSummary
+                      stats={chainStats}
+                      labels={{
+                        chains: tChains('escChains'),
+                        verified: tChains('escVerified'),
+                        maxSteps: tChains('escMaxSteps'),
+                        findingsChained: tChains('escFindingsChained'),
+                        topSeverity: tChains('escTopSeverity'),
+                      }}
+                      severityLabel={(sev) => {
+                        const key = severityLabelKey(sev);
+                        return key ? tChains(key) : sev;
+                      }}
+                    />
+                  </CardContent>
+                </Card>
+              ) : null}
               <Card>
                 <CardHeader>
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
