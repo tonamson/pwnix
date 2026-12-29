@@ -8,6 +8,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"pwnix/internal/campaign"
 	"pwnix/internal/domain"
 )
 
@@ -26,6 +27,10 @@ const (
 	reconAssetStatus = "discovered"
 	// reconResolvesEdgeKind links a domain asset to an IP it resolved to.
 	reconResolvesEdgeKind = "resolves_to"
+	// reconMaxLeadsPerIngest bounds how many in-scope recon-lead coverage
+	// candidates a single tool result may seed, so a large subdomain set cannot
+	// flood the coverage ledger in one hot-path call.
+	reconMaxLeadsPerIngest = 200
 )
 
 // isReconTopologyTool reports whether a successfully executed tool's normalized
@@ -119,7 +124,32 @@ func (e *Engine) ingestReconTopology(ctx context.Context, run *domain.Run, node 
 	}
 	idx := newReconAssetIndex(existing)
 
-	var created, updated, edges int
+	// Scope guard: in-scope discovered hosts also seed untested recon-lead
+	// coverage candidates so a worker can pick them up as follow-up attack
+	// surface. Out-of-scope discoveries stay in the topology for visibility but
+	// never become actionable leads. A nil matcher (empty/invalid scope) fails
+	// closed, so nothing is seeded.
+	matcher := newAssetScopeMatcher(ctx, e, engagementID)
+	cov := e.effectiveCoverageService()
+	leadBudget := reconMaxLeadsPerIngest
+
+	var created, updated, edges, leads int
+	seedLead := func(host string) {
+		if cov == nil || leadBudget <= 0 {
+			return
+		}
+		host = normalizeReconAssetName(host)
+		if host == "" {
+			return
+		}
+		if res := matcher.CheckHostAnyPort(host); !res.Allowed {
+			return
+		}
+		leadBudget--
+		if e.seedReconLead(ctx, cov, engagementID, run, node, host) {
+			leads++
+		}
+	}
 	switch toolName {
 	case "subfinder":
 		var parsed reconSubfinderOutput
@@ -134,6 +164,7 @@ func (e *Engine) ingestReconTopology(ctx context.Context, run *domain.Run, node 
 			case u:
 				updated++
 			}
+			seedLead(h.Host)
 		}
 	case "dnsx":
 		var parsed reconDNSXOutput
@@ -163,13 +194,14 @@ func (e *Engine) ingestReconTopology(ctx context.Context, run *domain.Run, node 
 				if domID != "" && ipID != "" && e.ensureReconResolveEdge(ctx, engagementID, edgeSeen, domID, ipID) {
 					edges++
 				}
+				seedLead(rec.Domain)
 			}
 		}
 	default:
 		return
 	}
 
-	if created == 0 && updated == 0 && edges == 0 {
+	if created == 0 && updated == 0 && edges == 0 && leads == 0 {
 		return
 	}
 	nodeID := ""
@@ -182,7 +214,38 @@ func (e *Engine) ingestReconTopology(ctx context.Context, run *domain.Run, node 
 		"assets_created": created,
 		"assets_updated": updated,
 		"edges_created":  edges,
+		"leads_seeded":   leads,
 	})
+}
+
+// seedReconLead upserts one untested recon-lead coverage candidate for an
+// in-scope host so a worker can pick it up as follow-up attack surface.
+// AddCandidate enforces the trust boundary (untested only, dedupe by host,
+// bounded/redacted metadata); callers must have already checked scope.
+func (e *Engine) seedReconLead(ctx context.Context, cov *campaign.CoverageService, engagementID string, run *domain.Run, node *domain.Node, host string) bool {
+	runID := ""
+	if run != nil {
+		runID = run.ID
+	}
+	nodeID := ""
+	if node != nil {
+		nodeID = node.ID
+	}
+	_, err := cov.AddCandidate(ctx, campaign.CoverageCandidate{
+		EngagementID: engagementID,
+		RunID:        runID,
+		NodeID:       nodeID,
+		Kind:         domain.CoverageReconLead,
+		DedupeKey:    host,
+		Title:        host,
+		Source:       "recon",
+		Metadata: map[string]any{
+			"origin":     "recon_topology",
+			"asset_kind": string(domain.AssetDomain),
+			"host":       host,
+		},
+	})
+	return err == nil
 }
 
 // upsertDomainAsset creates or refreshes a domain asset for host. When ip is

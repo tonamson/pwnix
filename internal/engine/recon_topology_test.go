@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	"pwnix/internal/agents"
 	"pwnix/internal/domain"
 	"pwnix/internal/store"
 )
@@ -167,4 +168,46 @@ func TestIsReconTopologyTool(t *testing.T) {
 	require.True(t, isReconTopologyTool("dnsx"))
 	require.False(t, isReconTopologyTool("httpx"))
 	require.False(t, isReconTopologyTool("nuclei_scan"))
+}
+
+func TestIngestReconTopologySeedsInScopeReconLeads(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(10000) // scope rule: domain example.com (matches it and subdomains)
+	run, node := newInternalRunNode(h, agents.RoleRecon)
+
+	h.eng.ingestReconTopology(h.ctx, run, node, "subfinder",
+		`{"parser":"subfinder","hosts":[{"host":"api.example.com","source":"crtsh"},{"host":"out.evil.test","source":"crtsh"}]}`)
+
+	items, err := h.st.ListCampaignCoverageItems(h.ctx, testEngagementID)
+	require.NoError(t, err)
+
+	leadHosts := map[string]domain.CoverageStatus{}
+	for _, it := range items {
+		if it.Kind == domain.CoverageReconLead {
+			leadHosts[it.DedupeKey] = it.Status
+		}
+	}
+	require.Contains(t, leadHosts, "api.example.com", "in-scope subdomain seeds a recon lead")
+	require.Equal(t, domain.CoverageUntested, leadHosts["api.example.com"])
+	require.NotContains(t, leadHosts, "out.evil.test", "out-of-scope host must not seed a lead")
+}
+
+func TestIngestReconTopologyReconLeadsDedupeOnRerun(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(10000)
+	run, node := newInternalRunNode(h, agents.RoleRecon)
+
+	out := `{"parser":"subfinder","hosts":[{"host":"api.example.com","source":"crtsh"}]}`
+	h.eng.ingestReconTopology(h.ctx, run, node, "subfinder", out)
+	h.eng.ingestReconTopology(h.ctx, run, node, "subfinder", out)
+
+	items, err := h.st.ListCampaignCoverageItems(h.ctx, testEngagementID)
+	require.NoError(t, err)
+	count := 0
+	for _, it := range items {
+		if it.Kind == domain.CoverageReconLead && it.DedupeKey == "api.example.com" {
+			count++
+		}
+	}
+	require.Equal(t, 1, count, "repeat recon must not duplicate the lead")
 }
