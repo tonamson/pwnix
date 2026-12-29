@@ -1,21 +1,18 @@
-import {redirect} from '@/i18n/navigation';
+'use client';
 
-// The former standalone "campaign" list has been merged into engagements: a
-// campaign is just a project's automated workflow (same id, 1:1). Old links are
-// redirected to the engagement — to the specific one when an id is supplied.
-export default async function Page({
-  params,
-  searchParams,
-}: {
-  params: Promise<{locale: string}>;
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
-}) {
-  const {locale} = await params;
-  const sp = await searchParams;
-  const raw = sp.engagement_id;
-  const engagementId = (Array.isArray(raw) ? raw[0] : raw)?.trim();
-  if (engagementId) {
-    redirect({href: {pathname: '/engagements', query: {id: engagementId}}, locale});
-  }
-  redirect({href: '/engagements', locale});
+import {useEffect} from 'react';
+import {useRouter} from '@/i18n/navigation';
+
+// The standalone "campaign" list is merged into engagements: a campaign is just
+// a project's workflow (same id, 1:1). This legacy route redirects to the
+// engagement — to the specific one when an engagement_id is supplied. The app
+// is a static export, so the query is read on the client rather than at build.
+export default function Page() {
+  const router = useRouter();
+  useEffect(() => {
+    const raw = new URLSearchParams(window.location.search).get('engagement_id');
+    const id = raw?.trim();
+    router.replace(id ? {pathname: '/engagements', query: {id}} : '/engagements');
+  }, [router]);
+  return null;
 }

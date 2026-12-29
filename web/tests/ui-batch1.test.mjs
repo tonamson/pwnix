@@ -35,7 +35,7 @@ test('campaign page exposes five section tabs and confirm cards with canonical h
   // Creating a campaign is now the same as creating a project: the old
   // /campaigns/new entry point redirects to engagements.
   const newPage = read('../app/[locale]/campaigns/new/page.tsx');
-  assert.ok(newPage.includes('redirect(') && newPage.includes("'/engagements'"));
+  assert.ok(newPage.includes('router.replace(') && newPage.includes("'/engagements'"));
   assert.ok(!src.includes('EngagementFormModal'));
 });
 
