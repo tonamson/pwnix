@@ -270,6 +270,8 @@ func (e *Engine) completeAssistantReply(ctx context.Context, thread domain.Assis
 	}
 	reply, err := agentSet.AssistantRespond(turnCtx, req)
 	if err != nil {
+		// Assistant failures intentionally leave no reply so a pending proposal
+		// stays resumable (see TestAssistantTurnModelFailureKeepsProposalPending).
 		streamWriter.finish(store.StreamStatusError, "", "")
 		return fmt.Errorf("engine: assistant turn: %w", err)
 	}
