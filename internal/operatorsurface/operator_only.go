@@ -150,6 +150,7 @@ var operatorOnlyMatrix = []OperatorOnlySurface{
 	{Action: "clear_supervisor_message_feedback", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator clears supervisor message feedback", Method: "DELETE", Path: "/api/v1/supervisor/threads/{id}/messages/{messageId}/feedback"},
 	{Action: "create_assistant_thread", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator opens a global assistant thread", Method: "POST", Path: "/api/v1/assistant/threads"},
 	{Action: "post_assistant_message", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator posts a message to an assistant thread", Method: "POST", Path: "/api/v1/assistant/threads/{id}/messages"},
+	{Action: "delete_assistant_message", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator permanently deletes an assistant message", Method: "DELETE", Path: "/api/v1/assistant/threads/{id}/messages/{messageId}"},
 	{Action: "set_assistant_message_feedback", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator rates an assistant message", Method: "PUT", Path: "/api/v1/assistant/threads/{id}/messages/{messageId}/feedback"},
 	{Action: "clear_assistant_message_feedback", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator clears assistant message feedback", Method: "DELETE", Path: "/api/v1/assistant/threads/{id}/messages/{messageId}/feedback"},
 	{Action: "update_case_item_status", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator updates a run case item status", Method: "PATCH", Path: "/api/v1/runs/{id}/case-items/{itemID}"},

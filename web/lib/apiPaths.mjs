@@ -65,6 +65,8 @@ export const apiPaths = {
       limit: params.limit,
       before: params.before,
     })}`,
+  assistantThreadMessage: (threadId, messageId) =>
+    `/api/v1/assistant/threads/${encodeId(threadId)}/messages/${encodeId(messageId)}`,
   assistantMessageFeedback: (threadId, messageId) =>
     `/api/v1/assistant/threads/${encodeId(threadId)}/messages/${encodeId(messageId)}/feedback`,
   assistantThreadEvents: (id) =>

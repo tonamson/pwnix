@@ -8,6 +8,7 @@ import {
   apiFetch,
   apiPaths,
   createAssistantThread,
+  deleteAssistantMessage,
   getAssistantThread,
   listAssistantActions,
   postAssistantMessage,
@@ -141,6 +142,11 @@ export default function GlobalAssistant() {
   const [liveState, setLiveState] = useState<LiveState>('idle');
   const [liveError, setLiveError] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
+  // Per-message hard delete: deleteTarget holds the id awaiting inline confirm,
+  // deletingId the id whose request is in flight.
+  const [deleteTarget, setDeleteTarget] = useState('');
+  const [deletingId, setDeletingId] = useState('');
+  const [deleteError, setDeleteError] = useState('');
   const launcherRef = useRef<HTMLButtonElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -479,9 +485,27 @@ export default function GlobalAssistant() {
     element.style.height = `${Math.min(element.scrollHeight, 144)}px`;
   }, [input, open]);
 
+  async function handleDeleteMessage(messageId: string) {
+    const threadId = activeThread?.id;
+    if (!threadId || deletingId) return;
+    setDeletingId(messageId);
+    setDeleteError('');
+    try {
+      await deleteAssistantMessage(threadId, messageId);
+      setMessages((current) => current.filter((message) => message.id !== messageId));
+      setDeleteTarget('');
+    } catch (err) {
+      setDeleteError(errorMessage(err));
+    } finally {
+      setDeletingId('');
+    }
+  }
+
   function handleNewChat() {
     setHistoryOpen(false);
     setImages([]);
+    setDeleteTarget('');
+    setDeleteError('');
     conversationRequestRef.current += 1;
     activeThreadIdRef.current = '';
     writeStoredThreadId(null);
@@ -504,6 +528,8 @@ export default function GlobalAssistant() {
     setInput('');
     setLiveError('');
     setLiveState('idle');
+    setDeleteTarget('');
+    setDeleteError('');
     if (!threadId) {
       handleNewChat();
       return;
@@ -843,9 +869,57 @@ export default function GlobalAssistant() {
                               </nav>
                             ) : null}
                           </div>
-                          <time dateTime={message.created_at} className="px-1 text-[11px] text-muted">
-                            {isPending ? t('sending') : formatDateTimeLocal(message.created_at, locale)}
-                          </time>
+                          <div className={`flex items-center gap-2 px-1 ${isOperator ? 'flex-row-reverse' : ''}`}>
+                            <time dateTime={message.created_at} className="text-[11px] text-muted">
+                              {isPending ? t('sending') : formatDateTimeLocal(message.created_at, locale)}
+                            </time>
+                            {!isPending ? (
+                              deleteTarget === message.id ? (
+                                <span className="inline-flex items-center gap-2 text-[11px]">
+                                  <span className="text-muted">{t('deleteMessageConfirmShort')}</span>
+                                  <button
+                                    type="button"
+                                    disabled={deletingId === message.id}
+                                    onClick={() => void handleDeleteMessage(message.id)}
+                                    className="font-medium text-danger underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  >
+                                    {deletingId === message.id ? t('deleting') : t('deleteMessage')}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={deletingId === message.id}
+                                    onClick={() => {
+                                      setDeleteTarget('');
+                                      setDeleteError('');
+                                    }}
+                                    className="font-medium text-muted underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  >
+                                    {t('cancel')}
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  aria-label={t('deleteMessage')}
+                                  title={t('deleteMessage')}
+                                  onClick={() => {
+                                    setDeleteTarget(message.id);
+                                    setDeleteError('');
+                                  }}
+                                  className="text-muted transition hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                >
+                                  <svg className="size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                                    <path d="M4 7h16M10 11v6m4-6v6M6 7l1 13h10l1-13M9 7V4h6v3" />
+                                  </svg>
+                                </button>
+                              )
+                            ) : null}
+                          </div>
+                          {deleteTarget === message.id && deleteError ? (
+                            <p role="alert" className="px-1 text-[11px] text-danger">
+                              {deleteError}
+                            </p>
+                          ) : null}
                           {message.role === 'assistant' && !isPending ? (
                             <MessageFeedback
                               kind="assistant"

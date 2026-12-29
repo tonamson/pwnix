@@ -98,6 +98,7 @@ func TestAssistantRoutesRequireAuth(t *testing.T) {
 		{http.MethodGet, "/api/v1/assistant/threads/" + threadID},
 		{http.MethodGet, "/api/v1/assistant/threads/" + threadID + "/messages"},
 		{http.MethodPost, "/api/v1/assistant/threads/" + threadID + "/messages"},
+		{http.MethodDelete, "/api/v1/assistant/threads/" + threadID + "/messages/" + uuid.NewString()},
 		{http.MethodGet, "/api/v1/assistant/threads/" + threadID + "/events"},
 		{http.MethodGet, "/api/v1/assistant/threads/" + threadID + "/actions"},
 	}
@@ -571,4 +572,46 @@ func TestAssistantImageMessage(t *testing.T) {
 	require.Equal(t, []string{png}, body.Images)
 	require.Equal(t, "Photo", body.Text)
 	require.NotContains(t, fmt.Sprint(latestEvent(t, st, "assistant_message")), "iVBOR")
+}
+
+func TestDeleteAssistantMessageAPI(t *testing.T) {
+	fake := &fakeRunController{}
+	ts, st, token := newM3Env(t, fake)
+	thread := createAssistantThreadAPI(t, ts, token, "", nil)
+	threadID := thread["id"].(string)
+
+	const secretText = "operator secret to delete"
+	resp, data := postAssistantMessageAPI(t, ts, token, threadID, secretText, nil)
+	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+	msg := decodeObject(t, data)["message"].(map[string]any)
+	messageID := msg["id"].(string)
+
+	msgPath := "/api/v1/assistant/threads/" + threadID + "/messages/" + messageID
+
+	// A message id used under the wrong thread is not found and must not delete.
+	other := createAssistantThreadAPI(t, ts, token, "", nil)
+	otherID := other["id"].(string)
+	resp, data = doJSON(t, http.MethodDelete, ts.URL+"/api/v1/assistant/threads/"+otherID+"/messages/"+messageID, token, nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode, string(data))
+
+	// A missing message id is not found.
+	resp, data = doJSON(t, http.MethodDelete, ts.URL+"/api/v1/assistant/threads/"+threadID+"/messages/"+uuid.NewString(), token, nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode, string(data))
+
+	// Delete succeeds with 204 and the message is gone.
+	resp, data = doJSON(t, http.MethodDelete, ts.URL+msgPath, token, nil)
+	require.Equal(t, http.StatusNoContent, resp.StatusCode, string(data))
+	count, err := st.CountAssistantMessages(context.Background(), threadID)
+	require.NoError(t, err)
+	require.Zero(t, count)
+
+	// The audit event records ids only, never the message text.
+	ev := latestEvent(t, st, "assistant_message_deleted")
+	require.Equal(t, domain.EventActorOperator, ev.ActorType)
+	require.Contains(t, ev.PayloadJSON, messageID)
+	require.NotContains(t, ev.PayloadJSON, secretText)
+
+	// Deleting again is not found.
+	resp, data = doJSON(t, http.MethodDelete, ts.URL+msgPath, token, nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode, string(data))
 }

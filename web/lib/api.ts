@@ -642,6 +642,18 @@ export function postAssistantMessage(
   );
 }
 
+// deleteAssistantMessage permanently removes one message from a thread. The
+// delete is hard server-side (content is not retained for history/training).
+export async function deleteAssistantMessage(
+  threadId: string,
+  messageId: string,
+): Promise<void> {
+  await apiFetch<null>(
+    apiPaths.assistantThreadMessage(threadId, messageId),
+    {method: 'DELETE'},
+  );
+}
+
 export function listAssistantActions(
   threadId: string,
   params: {status?: string; limit?: number | string} = {},

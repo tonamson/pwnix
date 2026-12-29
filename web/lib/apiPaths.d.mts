@@ -278,6 +278,7 @@ export type ApiPaths = {
   assistantThreads: (params?: AssistantThreadsQuery) => string;
   assistantThread: (id: string) => string;
   assistantThreadMessages: (id: string, params?: AssistantMessagesQuery) => string;
+  assistantThreadMessage: (threadId: string, messageId: string) => string;
   assistantMessageFeedback: (threadId: string, messageId: string) => string;
   assistantThreadEvents: (id: string) => string;
   assistantThreadActions: (id: string, params?: AssistantActionsQuery) => string;

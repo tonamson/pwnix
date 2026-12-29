@@ -247,6 +247,7 @@ POST /api/v1/assistant/threads
 GET /api/v1/assistant/threads/{id}
 GET /api/v1/assistant/threads/{id}/messages
 POST /api/v1/assistant/threads/{id}/messages
+DELETE /api/v1/assistant/threads/{id}/messages/{messageId}
 PUT /api/v1/assistant/threads/{id}/messages/{messageId}/feedback
 DELETE /api/v1/assistant/threads/{id}/messages/{messageId}/feedback
 GET /api/v1/assistant/threads/{id}/events

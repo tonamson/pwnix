@@ -378,6 +378,7 @@ func New(deps Deps) *Server {
 			pr.Get("/threads/{id}", s.getAssistantThread)
 			pr.Get("/threads/{id}/messages", s.listAssistantMessages)
 			pr.Post("/threads/{id}/messages", s.postAssistantMessage)
+			pr.Delete("/threads/{id}/messages/{messageId}", s.deleteAssistantMessage)
 			pr.Put("/threads/{id}/messages/{messageId}/feedback", s.setAssistantMessageFeedback)
 			pr.Delete("/threads/{id}/messages/{messageId}/feedback", s.clearAssistantMessageFeedback)
 			pr.Get("/threads/{id}/events", s.assistantThreadEvents)
