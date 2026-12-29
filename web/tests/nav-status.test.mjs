@@ -41,10 +41,12 @@ function parseSettingsSections() {
   return {src, sections};
 }
 
-test('navigation IA has exactly six groups, max five items, no duplicate hrefs', () => {
+test('navigation IA has exactly five groups, max five items, no duplicate hrefs', () => {
   const groups = parseNavGroups();
-  assert.deepEqual(groups.map((g) => g.key), ['overview', 'campaigns', 'operations', 'evidence', 'target', 'settings']);
-  assert.equal(groups.length, 6);
+  // The former standalone "campaigns" group was merged into engagements: a
+  // campaign is now a project's workflow, reached from the engagement detail.
+  assert.deepEqual(groups.map((g) => g.key), ['overview', 'operations', 'evidence', 'target', 'settings']);
+  assert.equal(groups.length, 5);
   const hrefs = [];
   for (const group of groups) {
     assert.ok(group.hrefs.length > 0 && group.hrefs.length <= 5, `${group.key} has 1..5 items`);

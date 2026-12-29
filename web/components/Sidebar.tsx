@@ -82,21 +82,6 @@ export const NAV_GROUPS: NavGroup[] = [
     ],
   },
   {
-    key: 'campaigns',
-    items: [
-      {
-        href: '/campaigns',
-        labelKey: 'campaigns',
-        icon: 'campaigns',
-        tier: 'core',
-        simpleLabelKey: 'simpleCampaigns',
-        descKey: 'descCampaigns',
-        coreOrder: 4,
-      },
-      {href: '/campaigns/new', labelKey: 'newCampaign', icon: 'campaigns'},
-    ],
-  },
-  {
     key: 'operations',
     items: [
       {href: '/runs', labelKey: 'runs', icon: 'runs'},

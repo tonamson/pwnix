@@ -22,11 +22,14 @@ export const VERDICTS = [
 // included; plan task aliases are mapped in the audit report:
 // settings/agent-skills -> settings/skills. The unwired M12 routes
 // (autonomous-apt, implants) were removed from the menu/route set.
+// Routes that exist only to redirect legacy URLs into the merged experience.
+// They carry no UI of their own, so the inventory skips them: they are neither
+// required in navigation nor audited for controls or message namespaces.
+export const REDIRECT_ROUTES = new Set(['/campaigns', '/campaigns/new']);
+
 export const REQUIRED_ROUTES = [
   '/',
   '/approvals',
-  '/campaigns',
-  '/campaigns/new',
   '/engagements',
   '/findings',
   '/impact',
@@ -282,6 +285,8 @@ export async function buildInventory({webRoot} = {}) {
   const usedNamespaces = new Set();
   for (const file of pageFiles.sort()) {
     const route = routeForPage(root, file);
+    // Redirect-only shims have no UI to inventory.
+    if (REDIRECT_ROUTES.has(route)) continue;
     const sources = collectSources(root, file);
     const locNamespaces = new Set();
     const apiCalls = new Set();

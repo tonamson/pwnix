@@ -43,6 +43,7 @@ import {
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
 import AppArtifactPanel from '@/components/AppArtifactPanel';
+import CampaignChat from '@/components/CampaignChat';
 import EngagementFormModal from '@/components/EngagementFormModal';
 import EngagementWorkersCard from '@/components/EngagementWorkersCard';
 import EngagementInsights from '@/components/EngagementInsights';
@@ -754,20 +755,10 @@ export default function EngagementDetail({
         </TabsContent>
 
         <TabsContent value="campaign">
-          <Card>
-            <CardHeader>
-              <CardTitle as="h3">{t('tabCampaign')}</CardTitle>
-            </CardHeader>
-            <CardContent className="space-y-3 text-sm">
-              <p className="text-muted">{t('campaignTabHint')}</p>
-              <Link
-                href={{pathname: '/campaigns', query: {engagement_id: engagement.id}}}
-                className="inline-flex items-center rounded-none bg-primary px-3 py-1.5 text-sm font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                {t('openCampaignConcierge')}
-              </Link>
-            </CardContent>
-          </Card>
+          {/* The automated workflow (formerly the separate "campaign" page) now
+              lives inside the engagement it belongs to. The backend creates an
+              implicit draft on demand, so this never 404s for a valid project. */}
+          <CampaignChat mode="list" initialEngagementId={engagement.id} embedded />
         </TabsContent>
       </Tabs>
 

@@ -129,12 +129,42 @@ func (s *Server) loadCampaignTarget(w http.ResponseWriter, r *http.Request) (str
 		s.writeCampaignErr(w, err)
 		return "", nil, nil, false
 	}
-	state, err := s.deps.Store.GetCampaignState(r.Context(), engagementID)
+	state, err := s.ensureCampaignState(r.Context(), engagementID)
 	if err != nil {
 		s.writeCampaignErr(w, err)
 		return "", nil, nil, false
 	}
 	return engagementID, eng, state, true
+}
+
+// ensureCampaignState returns the campaign state for an existing engagement,
+// creating an empty draft on demand when none exists yet. Engagements and
+// campaigns are a single concept to the operator (they share one id, 1:1), so
+// any valid engagement is treated as having an implicit draft campaign rather
+// than returning a misleading "campaign not found". The caller must have
+// already confirmed the engagement exists. A concurrent create loses the insert
+// race with ErrConflict; that is benign and we simply re-read the winner's row.
+func (s *Server) ensureCampaignState(ctx context.Context, engagementID string) (*domain.CampaignState, error) {
+	state, err := s.deps.Store.GetCampaignState(ctx, engagementID)
+	if err == nil {
+		return state, nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		return nil, err
+	}
+	draft := domain.CampaignState{
+		EngagementID:    engagementID,
+		State:           domain.CampaignDraft,
+		ConvergenceJSON: "{}",
+		WaiverJSON:      "{}",
+		UpdatedAt:       s.deps.Now().UTC(),
+	}
+	if createErr := s.deps.Store.CreateCampaignState(ctx, draft); createErr != nil {
+		if !errors.Is(createErr, store.ErrConflict) {
+			return nil, createErr
+		}
+	}
+	return s.deps.Store.GetCampaignState(ctx, engagementID)
 }
 
 // --- DTO builders (always redacted) ---

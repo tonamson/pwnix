@@ -32,9 +32,10 @@ test('campaign page exposes five section tabs and confirm cards with canonical h
     assert.ok(src.includes(marker), `confirm card exposes ${marker}`);
   }
   assert.ok(src.includes("t('confirmConsequences')"));
-  // New campaign flow stays chat-first without legacy contract wizard fields.
+  // Creating a campaign is now the same as creating a project: the old
+  // /campaigns/new entry point redirects to engagements.
   const newPage = read('../app/[locale]/campaigns/new/page.tsx');
-  assert.ok(newPage.includes('CampaignChat'));
+  assert.ok(newPage.includes('redirect(') && newPage.includes("'/engagements'"));
   assert.ok(!src.includes('EngagementFormModal'));
 });
 
@@ -49,7 +50,9 @@ test('engagement detail has required tabs and legacy authorization fields stay u
   assert.ok(form.includes("t('advancedLegend')"));
   assert.ok(form.includes("t('contractRef')") && form.includes("t('authorizedBy')"));
   const list = read('../components/EngagementsClient.tsx');
-  assert.ok(list.includes("pathname: '/campaigns'"));
+  // The engagements list opens the project directly; the workflow lives inside
+  // it, so there is no separate campaign link in the row anymore.
+  assert.ok(!list.includes("pathname: '/campaigns'"), 'no standalone campaign link in the row');
   assert.ok(list.includes('validFromLabel') && list.includes('validToLabel'));
 });
 
