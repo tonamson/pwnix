@@ -134,6 +134,10 @@ export default function EngagementAttackGraph({runs}: {runs: Run[]}) {
   );
 
   if (runs.length === 0) return null;
+  // When the selected run has no graph yet (and we're not mid-load/error),
+  // render nothing rather than a tall empty card. The attack graph only earns
+  // its space on the overview once there are vectors to show.
+  if (!loading && !error && nodes.length === 0) return null;
 
   return (
     <Card>

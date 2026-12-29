@@ -37,7 +37,10 @@ export default function EngagementWorkersCard({engagementId}: EngagementWorkersC
       try {
         const runs = await listRunsByEngagement(engagementId, {signal});
         if (signal?.aborted || seq !== seqRef.current) return;
-        const active = runs.find(isActiveRun) ?? runs[0] ?? null;
+        // Only surface the live worker panel while a run is actually active.
+        // A finished engagement showed an empty "no worker activity" card that
+        // added a wall of dead space to the overview; collapse it instead.
+        const active = runs.find(isActiveRun) ?? null;
         setRun(active);
       } catch {
         // Keep the last known run/worker panel; transient refresh errors must

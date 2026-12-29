@@ -615,64 +615,49 @@ export default function EngagementDetail({
         </TabsList>
 
         <TabsContent value="overview">
-          <div className="mb-6 space-y-6">
-            <EngagementWorkersCard engagementId={engagement.id} />
-            <EngagementInsights engagementId={engagement.id} />
-          </div>
-          <div className="grid gap-6 lg:grid-cols-3">
-            <Card className="lg:col-span-2">
-              <CardHeader>
-                <CardTitle>{t('overviewTitle')}</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2">
-                  <DetailItem label={t('client')}>{engagement.client || '—'}</DetailItem>
-                  <DetailItem label={t('contractRef')}>{engagement.contract_ref || '—'}</DetailItem>
-                  <DetailItem label={t('authorizedBy')}>{engagement.authorized_by || '—'}</DetailItem>
-                  <DetailItem label={t('status')}>
-                    <Badge tone={statusTone(engagement.status)}>{statusText(engagement.status)}</Badge>
-                  </DetailItem>
-                  <DetailItem label={t('validFromLabel')}>
-                    {boundaryText(engagement.valid_from)}
-                  </DetailItem>
-                  <DetailItem label={t('validToLabel')}>
-                    {boundaryText(engagement.valid_to)}
-                  </DetailItem>
-                  <DetailItem label={t('notes')}>{engagement.notes || '—'}</DetailItem>
-                  <DetailItem label={t('createdAt')}>
-                    {formatDateTimeLocal(engagement.created_at, locale)}
-                  </DetailItem>
-                  <DetailItem label={t('updatedAt')}>
-                    {formatDateTimeLocal(engagement.updated_at, locale)}
-                  </DetailItem>
-                  <DetailItem label={t('engagementId')}>
-                    <span className="break-all font-mono text-xs">{engagement.id}</span>
-                  </DetailItem>
-                </dl>
-              </CardContent>
-            </Card>
+          {/* Compact at-a-glance strip so the key facts read without scrolling. */}
+          <dl className="grid grid-cols-2 gap-px border border-border bg-border sm:grid-cols-4">
+            <div className="min-w-0 bg-surface p-3">
+              <dt className="text-[0.6875rem] font-medium uppercase tracking-wide text-muted">
+                {t('client')}
+              </dt>
+              <dd className="mt-1 break-words text-sm font-medium text-text">
+                {engagement.client || '—'}
+              </dd>
+            </div>
+            <div className="min-w-0 bg-surface p-3">
+              <dt className="text-[0.6875rem] font-medium uppercase tracking-wide text-muted">
+                {t('authorizationWindow')}
+              </dt>
+              <dd className="mt-1 break-words text-sm text-text">
+                {boundaryText(engagement.valid_from)} → {boundaryText(engagement.valid_to)}
+              </dd>
+            </div>
+            <div className="min-w-0 bg-surface p-3">
+              <dt className="text-[0.6875rem] font-medium uppercase tracking-wide text-muted">
+                {t('status')}
+              </dt>
+              <dd className="mt-1">
+                <Badge tone={statusTone(engagement.status)}>{statusText(engagement.status)}</Badge>
+              </dd>
+            </div>
+            <div className="min-w-0 bg-surface p-3">
+              <dt className="text-[0.6875rem] font-medium uppercase tracking-wide text-muted">
+                {t('updatedAt')}
+              </dt>
+              <dd className="mt-1 break-words text-sm text-text">
+                {formatDateTimeLocal(engagement.updated_at, locale)}
+              </dd>
+            </div>
+          </dl>
 
-            <div className="space-y-6">
-              <Card>
-                <CardHeader>
-                  <CardTitle>{t('overviewStatusTitle')}</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-3 text-sm">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-muted">{t('status')}</span>
-                    <Badge tone={statusTone(engagement.status)}>{statusText(engagement.status)}</Badge>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="text-xs font-medium uppercase tracking-wide text-muted">
-                      {t('authorizationWindow')}
-                    </div>
-                    <div className="break-words text-text">
-                      {boundaryText(engagement.valid_from)} → {boundaryText(engagement.valid_to)}
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
+          <div className="mt-6 grid items-start gap-6 lg:grid-cols-3">
+            <div className="space-y-6 lg:col-span-2">
+              <EngagementWorkersCard engagementId={engagement.id} />
+              <EngagementInsights engagementId={engagement.id} />
+            </div>
 
+            <aside className="space-y-6">
               <Card>
                 <CardHeader>
                   <CardTitle>{t('quickLinksTitle')}</CardTitle>
@@ -704,7 +689,26 @@ export default function EngagementDetail({
                   </Button>
                 </CardContent>
               </Card>
-            </div>
+
+              <Card>
+                <CardHeader>
+                  <CardTitle>{t('overviewTitle')}</CardTitle>
+                </CardHeader>
+                <CardContent>
+                  <dl className="space-y-4">
+                    <DetailItem label={t('contractRef')}>{engagement.contract_ref || '—'}</DetailItem>
+                    <DetailItem label={t('authorizedBy')}>{engagement.authorized_by || '—'}</DetailItem>
+                    <DetailItem label={t('notes')}>{engagement.notes || '—'}</DetailItem>
+                    <DetailItem label={t('createdAt')}>
+                      {formatDateTimeLocal(engagement.created_at, locale)}
+                    </DetailItem>
+                    <DetailItem label={t('engagementId')}>
+                      <span className="break-all font-mono text-xs">{engagement.id}</span>
+                    </DetailItem>
+                  </dl>
+                </CardContent>
+              </Card>
+            </aside>
           </div>
         </TabsContent>
 
