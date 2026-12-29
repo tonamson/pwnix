@@ -265,8 +265,8 @@
   },
   "Nav": {
     "groupAdvanced": "Nâng cao",
-    "simpleDashboard": "Tổng quan",
-    "descDashboard": "Việc đang cần bạn và những gì đang chạy.",
+    "simpleDashboard": "Pentest mới",
+    "descDashboard": "Nhập target, supervisor tự chạy toàn bộ pentest.",
     "simpleEngagements": "Dự án",
     "descEngagements": "Mở và theo dõi từng dự án kiểm thử của bạn.",
     "simpleCampaigns": "Chiến dịch",

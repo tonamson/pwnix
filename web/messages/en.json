@@ -265,8 +265,8 @@
   },
   "Nav": {
     "groupAdvanced": "Advanced",
-    "simpleDashboard": "Overview",
-    "descDashboard": "What needs you, and what's running right now.",
+    "simpleDashboard": "New pentest",
+    "descDashboard": "Name a target and the supervisor runs the whole pentest.",
     "simpleEngagements": "Projects",
     "descEngagements": "Open and keep an eye on each test project.",
     "simpleCampaigns": "Campaigns",
