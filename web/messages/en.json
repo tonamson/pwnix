@@ -1266,6 +1266,7 @@
     "liveConnected": "Live",
     "liveReconnecting": "Reconnecting...",
     "responding": "Supervisor is responding…",
+    "thinking": "Thinking",
     "responseTimeout": "Supervisor is taking longer than expected. The reply will appear here when it is ready.",
     "messageListLabel": "Messages",
     "pending": "Sending",
@@ -2767,6 +2768,7 @@
     },
     "roleOperator": "Operator",
     "roleAssistant": "Assistant",
+    "thinking": "Thinking",
     "messageListLabel": "Assistant conversation",
     "loadOlder": "Load older messages",
     "loadingOlder": "Loading older messages"

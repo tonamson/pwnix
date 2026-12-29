@@ -31,6 +31,8 @@ import {addChatImages, MAX_CHAT_IMAGES} from '@/lib/chatImages';
 import {formatDateTimeLocal} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {subscribeSSE} from '@/lib/sse';
+import {parseStreamProgress} from '@/lib/assistantStream.mjs';
+import type {StreamProgress} from '@/lib/assistantStream.mjs';
 import {bootstrapToken, useToken} from '@/lib/token';
 import type {
   AssistantMessage,
@@ -172,6 +174,7 @@ export default function GlobalAssistant() {
   const [error, setError] = useState('');
   const [sendError, setSendError] = useState('');
   const [sending, setSending] = useState(false);
+  const [streaming, setStreaming] = useState<StreamProgress | null>(null);
   const [input, setInput] = useState('');
   const [liveState, setLiveState] = useState<LiveState>('idle');
   const [liveError, setLiveError] = useState('');
@@ -483,6 +486,30 @@ export default function GlobalAssistant() {
     };
   }, [activeThread?.id, open, ready, token]);
 
+  // Progressive token stream: subscribe to the per-thread stream endpoint and
+  // surface the accumulating answer/thinking. The event-log subscription above
+  // still delivers the final persisted message; this only drives the live
+  // in-progress bubble.
+  useEffect(() => {
+    if (!open || !ready || !token || !activeThread?.id) return;
+    const threadId = activeThread.id;
+    let cancelled = false;
+    setStreaming(null);
+    const subscription = subscribeSSE(apiPaths.assistantThreadStream(threadId), {
+      onEvent: (data) => {
+        if (cancelled) return;
+        const progress = parseStreamProgress(data);
+        if (!progress) return;
+        if (progress.status === 'streaming') setSending(true);
+        setStreaming(progress);
+      },
+    });
+    return () => {
+      cancelled = true;
+      subscription.close();
+    };
+  }, [activeThread?.id, open, ready, token]);
+
   useEffect(() => {
     if (!sending) return;
     const timer = window.setTimeout(() => {
@@ -646,6 +673,7 @@ export default function GlobalAssistant() {
     }
     const detected = detectAssistantContext({pathname: window.location.pathname || pathname, search: window.location.search, locale});
     setSending(true);
+    setStreaming(null);
     setSendError('');
     setInput('');
     setImages([]);
@@ -894,6 +922,16 @@ export default function GlobalAssistant() {
                                 ))}
                               </div>
                             ) : null}
+                            {!isOperator && content.reasoning ? (
+                              <details className="mb-2 rounded-none border border-border bg-surface/60">
+                                <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium text-muted">
+                                  {t('thinking')}
+                                </summary>
+                                <div className="max-h-48 overflow-y-auto whitespace-pre-wrap px-2 pb-2 text-xs text-muted">
+                                  {content.reasoning}
+                                </div>
+                              </details>
+                            ) : null}
                             {content.text !== '' ? (
                               <SafeMarkdown markdown={content.text} headingBase={3} className="text-sm" />
                             ) : (
@@ -985,12 +1023,47 @@ export default function GlobalAssistant() {
                 ) : null}
 
                 {sending ? (
-                  <p role="status" className="m-0 inline-flex items-center gap-1 rounded-none rounded-bl-md border border-border bg-surface-2 px-4 py-3">
-                    <span className="sr-only">{t('sending')}</span>
-                    {[0, 150, 300].map((delay) => (
-                      <span key={delay} aria-hidden="true" className="size-1.5 animate-bounce rounded-none bg-muted" style={{animationDelay: `${delay}ms`}} />
-                    ))}
-                  </p>
+                  streaming && (streaming.answer !== '' || streaming.thinking !== '') ? (
+                    <article
+                      aria-label={t('roleAssistant')}
+                      aria-busy="true"
+                      className="flex min-w-0 flex-col gap-1 items-start"
+                    >
+                      <div
+                        role="status"
+                        aria-live="polite"
+                        className="min-w-0 max-w-[88%] wrap-anywhere rounded-none rounded-bl-md border border-border bg-surface-2 px-4 py-2.5"
+                      >
+                        {streaming.thinking !== '' ? (
+                          <details open className="mb-2 rounded-none border border-border bg-surface/60">
+                            <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium text-muted">
+                              {t('thinking')}
+                            </summary>
+                            <div className="max-h-48 overflow-y-auto whitespace-pre-wrap px-2 pb-2 text-xs text-muted">
+                              {streaming.thinking}
+                            </div>
+                          </details>
+                        ) : null}
+                        {streaming.answer !== '' ? (
+                          <SafeMarkdown markdown={streaming.answer} headingBase={3} className="text-sm" />
+                        ) : (
+                          <span className="inline-flex items-center gap-1">
+                            <span className="sr-only">{t('sending')}</span>
+                            {[0, 150, 300].map((delay) => (
+                              <span key={delay} aria-hidden="true" className="size-1.5 animate-bounce rounded-none bg-muted" style={{animationDelay: `${delay}ms`}} />
+                            ))}
+                          </span>
+                        )}
+                      </div>
+                    </article>
+                  ) : (
+                    <p role="status" className="m-0 inline-flex items-center gap-1 rounded-none rounded-bl-md border border-border bg-surface-2 px-4 py-3">
+                      <span className="sr-only">{t('sending')}</span>
+                      {[0, 150, 300].map((delay) => (
+                        <span key={delay} aria-hidden="true" className="size-1.5 animate-bounce rounded-none bg-muted" style={{animationDelay: `${delay}ms`}} />
+                      ))}
+                    </p>
+                  )
                 ) : null}
 
                 {orderedActions.length > 0 ? (

@@ -393,12 +393,14 @@ test('parseAssistantContent handles plain, structured, invalid and truncated con
     citations: [],
     truncated: false,
     invalid: false,
+    reasoning: '',
   });
   assert.deepEqual(parseAssistantContent('{"text":"hi"}'), {
     text: 'hi',
     citations: [],
     truncated: false,
     invalid: false,
+    reasoning: '',
   });
   const structured = parseAssistantContent(
     JSON.stringify({

@@ -1266,6 +1266,7 @@
     "liveConnected": "Trực tiếp",
     "liveReconnecting": "Đang kết nối lại...",
     "responding": "Supervisor đang trả lời…",
+    "thinking": "Suy nghĩ",
     "responseTimeout": "Supervisor đang xử lý lâu hơn dự kiến. Câu trả lời sẽ hiện ở đây ngay khi sẵn sàng.",
     "messageListLabel": "Tin nhắn",
     "pending": "Đang gửi",
@@ -2767,6 +2768,7 @@
     },
     "roleOperator": "Người vận hành",
     "roleAssistant": "Trợ lý",
+    "thinking": "Suy nghĩ",
     "messageListLabel": "Cuộc trò chuyện với trợ lý",
     "loadOlder": "Tải tin nhắn cũ hơn",
     "loadingOlder": "Đang tải tin nhắn cũ"
