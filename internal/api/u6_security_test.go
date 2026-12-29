@@ -246,6 +246,7 @@ GET /api/v1/supervisor/threads/{id}/stream
 GET /api/v1/assistant/threads
 POST /api/v1/assistant/threads
 GET /api/v1/assistant/threads/{id}
+DELETE /api/v1/assistant/threads/{id}
 GET /api/v1/assistant/threads/{id}/messages
 POST /api/v1/assistant/threads/{id}/messages
 DELETE /api/v1/assistant/threads/{id}/messages/{messageId}

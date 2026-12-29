@@ -440,6 +440,51 @@ func (s *Store) DeleteAssistantMessage(ctx context.Context, threadID, messageID 
 	})
 }
 
+// DeleteAssistantThread hard-deletes an entire assistant conversation: the
+// thread row (its messages cascade via the FK), every chat_feedback row for
+// those messages, the thread's pending/finished action proposals, and any
+// transient stream-progress row. It returns ErrNotFound when the thread does
+// not exist. Like per-message delete, this is irreversible and used to purge a
+// conversation the operator does not want kept for training.
+func (s *Store) DeleteAssistantThread(ctx context.Context, threadID string) error {
+	threadID = strings.TrimSpace(threadID)
+	if threadID == "" {
+		return fmt.Errorf("assistant thread delete requires thread_id")
+	}
+	return s.WithImmediateTx(ctx, func(conn *sql.Conn) error {
+		// Remove feedback for this thread's messages before the messages are
+		// cascaded away (chat_feedback has no FK to assistant_messages).
+		if _, err := conn.ExecContext(ctx,
+			`DELETE FROM chat_feedback WHERE source=? AND message_id IN (
+				SELECT id FROM assistant_messages WHERE thread_id=?)`,
+			ChatSourceAssistant, threadID); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx,
+			`DELETE FROM assistant_actions WHERE thread_id=?`, threadID); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx,
+			`DELETE FROM assistant_stream_progress WHERE source=? AND thread_id=?`,
+			ChatSourceAssistant, threadID); err != nil {
+			return err
+		}
+		res, err := conn.ExecContext(ctx,
+			`DELETE FROM assistant_threads WHERE id=?`, threadID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
+}
+
 // --- Actions ---
 
 func scanAssistantAction(sc scanner) (domain.AssistantAction, error) {

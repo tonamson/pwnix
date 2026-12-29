@@ -347,6 +347,26 @@ func (s *Server) recordAssistantMessageDeleteEvent(ctx context.Context, threadID
 	}, s.deps.Now().UTC())
 }
 
+// deleteAssistantThread hard-deletes an entire conversation (thread + messages +
+// feedback + actions + stream progress). Irreversible; used to purge a chat the
+// operator does not want kept.
+func (s *Server) deleteAssistantThread(w http.ResponseWriter, r *http.Request) {
+	threadID := chi.URLParam(r, "id")
+	if _, err := s.deps.Store.GetAssistantThread(r.Context(), threadID); err != nil {
+		writeStoreErr(w, err, "assistant thread not found")
+		return
+	}
+	if err := s.deps.Store.DeleteAssistantThread(r.Context(), threadID); err != nil {
+		writeStoreErr(w, err, "assistant thread not found")
+		return
+	}
+	s.recordOperatorAuditEventContext(r.Context(), "assistant_thread_deleted", map[string]any{
+		"thread_id": threadID,
+	}, s.deps.Now().UTC())
+	s.syncChatRewards(r.Context(), threadID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // setAssistantThreadTitle derives the first title from operator text. The
 // update is best-effort: the message is already durable and the turn still
 // enqueues when the title cannot be updated.

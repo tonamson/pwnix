@@ -9,6 +9,7 @@ import {
   apiPaths,
   createAssistantThread,
   deleteAssistantMessage,
+  deleteAssistantThread,
   getAssistantThread,
   listAssistantActions,
   postAssistantMessage,
@@ -26,6 +27,7 @@ import {
   assistantTextLength,
   isActiveAssistantThread,
   isCurrentAssistantRequest,
+  ASSISTANT_PENDING_STATUSES,
 } from '@/lib/assistantUi.mjs';
 import {addChatImages, MAX_CHAT_IMAGES} from '@/lib/chatImages';
 import {formatDateTimeLocal} from '@/lib/format';
@@ -184,9 +186,16 @@ export default function GlobalAssistant() {
   const [deleteTarget, setDeleteTarget] = useState('');
   const [deletingId, setDeletingId] = useState('');
   const [deleteError, setDeleteError] = useState('');
+  // Full-conversation hard delete: confirm flag + in-flight flag.
+  const [convDeleteConfirm, setConvDeleteConfirm] = useState(false);
+  const [deletingConversation, setDeletingConversation] = useState(false);
   const launcherRef = useRef<HTMLButtonElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
+  // Standard chat scroll: only stick to the bottom when the operator is already
+  // there (following the newest reply). If they scrolled up to read history,
+  // keep their position instead of yanking them down on every update.
+  const atBottomRef = useRef(true);
   const threadsLoadedRef = useRef(false);
   const conversationRequestRef = useRef(0);
   const activeThreadIdRef = useRef(activeThread?.id ?? '');
@@ -194,6 +203,16 @@ export default function GlobalAssistant() {
 
   const orderedActions = useMemo(() => orderAssistantActions(actions), [actions]);
   const pendingCount = useMemo(() => assistantPendingCount(actions), [actions]);
+  // Keep active (pending/executing) cards prominent and tuck completed ones into
+  // a collapsed group so a long history of succeeded actions does not clutter.
+  const activeActions = useMemo(
+    () => orderedActions.filter((action) => ASSISTANT_PENDING_STATUSES.includes(action.status)),
+    [orderedActions],
+  );
+  const completedActions = useMemo(
+    () => orderedActions.filter((action) => !ASSISTANT_PENDING_STATUSES.includes(action.status)),
+    [orderedActions],
+  );
 
   // Reopen the panel after a reload if it was open before, so a page refresh
   // does not look like the conversation vanished. Runs once on mount (client
@@ -550,10 +569,21 @@ export default function GlobalAssistant() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [open, historyOpen]);
 
+  // Jump to the bottom when the panel opens or the conversation switches.
   useEffect(() => {
+    if (!open) return;
     const element = listRef.current;
     if (element) element.scrollTop = element.scrollHeight;
-  }, [messages.length, orderedActions.length, open]);
+    atBottomRef.current = true;
+  }, [open, activeThread?.id]);
+
+  // New content (a message, an action card, or a streaming token) only pulls the
+  // view down when the operator is already at the bottom.
+  useEffect(() => {
+    if (!atBottomRef.current) return;
+    const element = listRef.current;
+    if (element) element.scrollTop = element.scrollHeight;
+  }, [messages.length, orderedActions.length, streaming?.answer, streaming?.thinking, sending]);
 
   useEffect(() => {
     const element = textareaRef.current;
@@ -578,7 +608,25 @@ export default function GlobalAssistant() {
     }
   }
 
+  async function handleDeleteConversation() {
+    const threadId = activeThread?.id;
+    if (!threadId || deletingConversation) return;
+    setDeletingConversation(true);
+    setDeleteError('');
+    try {
+      await deleteAssistantThread(threadId);
+      setThreads((current) => current.filter((thread) => thread.id !== threadId));
+      setConvDeleteConfirm(false);
+      handleNewChat();
+    } catch (err) {
+      setDeleteError(errorMessage(err));
+    } finally {
+      setDeletingConversation(false);
+    }
+  }
+
   function handleNewChat() {
+    setConvDeleteConfirm(false);
     setHistoryOpen(false);
     setImages([]);
     setDeleteTarget('');
@@ -780,6 +828,29 @@ export default function GlobalAssistant() {
               </svg>
               <span className="hidden sm:inline">{t('history')}</span>
             </Button>
+            {activeThread && (
+              convDeleteConfirm ? (
+                <>
+                  <Button variant="ghost" size="sm" disabled={deletingConversation}
+                    onClick={() => void handleDeleteConversation()}
+                    title={t('deleteConversationConfirm')} className="text-danger">
+                    {t('deleteConversationConfirmShort')}
+                  </Button>
+                  <Button variant="ghost" size="sm" disabled={deletingConversation}
+                    onClick={() => setConvDeleteConfirm(false)} title={t('cancel')} aria-label={t('cancel')}>
+                    {t('cancel')}
+                  </Button>
+                </>
+              ) : (
+                <Button variant="ghost" size="sm" disabled={locked}
+                  onClick={() => setConvDeleteConfirm(true)}
+                  title={t('deleteConversation')} aria-label={t('deleteConversation')}>
+                  <svg className="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                    <path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m-9 0 1 13a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1l1-13M10 11v6M14 11v6" />
+                  </svg>
+                </Button>
+              )
+            )}
             <Button variant="ghost" size="sm" disabled={locked} onClick={handleNewChat} title={t('newChat')} aria-label={t('newChat')}>
               <svg className="size-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M12 4v16M4 12h16" /></svg>
             </Button>
@@ -814,7 +885,15 @@ export default function GlobalAssistant() {
               </nav>
             )}
             <div className="chat-body">
-              <div ref={listRef} className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6">
+              <div
+                ref={listRef}
+                onScroll={(event) => {
+                  const el = event.currentTarget;
+                  atBottomRef.current =
+                    el.scrollHeight - el.scrollTop - el.clientHeight <= 80;
+                }}
+                className="min-h-0 flex-1 space-y-4 overflow-y-auto px-4 py-5 sm:px-6"
+              >
                 {error ? (
                   <div
                     role="alert"
@@ -1035,7 +1114,7 @@ export default function GlobalAssistant() {
                         className="min-w-0 max-w-[88%] wrap-anywhere rounded-none rounded-bl-md border border-border bg-surface-2 px-4 py-2.5"
                       >
                         {streaming.thinking !== '' ? (
-                          <details open className="mb-2 rounded-none border border-border bg-surface/60">
+                          <details className="mb-2 rounded-none border border-border bg-surface/60">
                             <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium text-muted">
                               {t('thinking')}
                             </summary>
@@ -1074,7 +1153,7 @@ export default function GlobalAssistant() {
                         <Badge tone="warning">{t('actionPendingCount', {count: pendingCount})}</Badge>
                       ) : null}
                     </div>
-                    {orderedActions.map((action) => (
+                    {activeActions.map((action) => (
                       <AssistantActionCard
                         key={action.id}
                         action={action}
@@ -1083,6 +1162,24 @@ export default function GlobalAssistant() {
                         onChanged={() => void refreshAfterAction()}
                       />
                     ))}
+                    {completedActions.length > 0 ? (
+                      <details className="rounded-none border border-border bg-surface-2/40">
+                        <summary className="cursor-pointer select-none px-3 py-2 text-xs font-medium text-muted">
+                          {t('actionCompletedGroup', {count: completedActions.length})}
+                        </summary>
+                        <div className="space-y-2 px-2 pb-2">
+                          {completedActions.map((action) => (
+                            <AssistantActionCard
+                              key={action.id}
+                              action={action}
+                              threadId={activeThread?.id ?? action.thread_id}
+                              onConfirmed={() => setSending(true)}
+                              onChanged={() => void refreshAfterAction()}
+                            />
+                          ))}
+                        </div>
+                      </details>
+                    ) : null}
                   </section>
                 ) : null}
               </div>

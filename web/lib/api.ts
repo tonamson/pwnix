@@ -654,6 +654,12 @@ export async function deleteAssistantMessage(
   );
 }
 
+// deleteAssistantThread permanently removes an entire conversation (all its
+// messages, feedback and action proposals). Irreversible.
+export async function deleteAssistantThread(threadId: string): Promise<void> {
+  await apiFetch<null>(apiPaths.assistantThread(threadId), {method: 'DELETE'});
+}
+
 export function listAssistantActions(
   threadId: string,
   params: {status?: string; limit?: number | string} = {},
