@@ -4009,6 +4009,13 @@
   "Chains": {
     "title": "Chuỗi khai thác",
     "subtitle": "Các chuỗi gadget và khai thác dựa trên bằng chứng, được kết hợp từ các phát hiện trong lượt chạy này.",
+    "escalationTitle": "Leo thang chuỗi tấn công",
+    "escalationSubtitle": "Các finding đã được nối chuỗi và leo thang tới đâu trong lượt chạy này.",
+    "escChains": "Chuỗi tấn công",
+    "escVerified": "Đã xác minh",
+    "escMaxSteps": "Chuỗi dài nhất (bước)",
+    "escFindingsChained": "Finding đã nối chuỗi",
+    "escTopSeverity": "Mức cao nhất đạt được:",
     "loading": "Đang tải chuỗi khai thác...",
     "empty": "Chưa có chuỗi khai thác nào cho lượt chạy này.",
     "statusCandidate": "Đề xuất",

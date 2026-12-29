@@ -40,6 +40,14 @@ export function safeChainsForScope<T>(
   findings: unknown,
   scope?: ChainScope,
 ): T[];
+export type ChainEscalationStats = {
+  totalChains: number;
+  verifiedChains: number;
+  maxSteps: number;
+  findingsInChains: number;
+  topSeverity: string;
+};
+export function chainEscalationStats(chains: unknown): ChainEscalationStats;
 export function parseEvidenceRefs(step: {evidence_ref_json?: string} | null | undefined): {
   refs: string[];
   artifactIds: string[];
