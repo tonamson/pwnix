@@ -2571,6 +2571,10 @@
     "deleteMessageConfirm": "Xóa vĩnh viễn tin nhắn này? Tin sẽ không được giữ lại cho lịch sử hay training.",
     "deleteMessageConfirmShort": "Xóa vĩnh viễn?",
     "deleteMessageError": "Không xóa được tin nhắn",
+    "deleteConversation": "Xóa cuộc trò chuyện",
+    "deleteConversationConfirm": "Xóa vĩnh viễn toàn bộ cuộc trò chuyện? Mọi tin nhắn sẽ bị xóa và không được giữ lại cho lịch sử hay training.",
+    "deleteConversationConfirmShort": "Xóa cuộc trò chuyện?",
+    "deleteConversationError": "Không xóa được cuộc trò chuyện",
     "deleting": "Đang xóa",
     "cancel": "Hủy",
     "threads": "Các cuộc trò chuyện",
@@ -2611,6 +2615,7 @@
     "actionRejectPlaceholder": "Vì sao bạn từ chối thao tác này?",
     "actionResultOpen": "Mở kết quả",
     "actionNoResult": "Không có liên kết kết quả nào được trả về.",
+    "actionCompletedGroup": "Thao tác đã hoàn tất ({count})",
     "cancel": "Hủy",
     "status": {
       "pending": "Đang chờ",

@@ -271,6 +271,9 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
   const [input, setInput] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
+  // Standard chat scroll: only stick to the bottom when the operator is already
+  // there; keep their position when they have scrolled up to read history.
+  const atBottomRef = useRef(true);
 
   const statusLabels: Record<string, string> = {
     queued: tRuns('statusQueued'),
@@ -422,12 +425,24 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     };
   }, [thread?.id, token, ready]);
 
+  // Jump to the bottom when the conversation switches.
   useEffect(() => {
     const element = listRef.current;
     if (element) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [messages.length, thread?.id]);
+    atBottomRef.current = true;
+  }, [thread?.id]);
+
+  // New content (a message or a streaming token) only pulls the view down when
+  // the operator is already at the bottom.
+  useEffect(() => {
+    if (!atBottomRef.current) return;
+    const element = listRef.current;
+    if (element) {
+      element.scrollTop = element.scrollHeight;
+    }
+  }, [messages.length, streaming?.answer, streaming?.thinking, awaitingReply]);
 
   // Clear the "responding" indicator once a supervisor/system reply lands
   // (whether it arrived over SSE or the poll fallback).
@@ -598,6 +613,11 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
 
             <div
               ref={listRef}
+              onScroll={(event) => {
+                const el = event.currentTarget;
+                atBottomRef.current =
+                  el.scrollHeight - el.scrollTop - el.clientHeight <= 80;
+              }}
               role="log"
               aria-label={t('messageListLabel')}
               aria-live="polite"
@@ -691,7 +711,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
                 >
                   <span className="sr-only">{t('responding')}</span>
                   {streaming.thinking !== '' ? (
-                    <details open className="mb-2 rounded-none border border-border bg-surface-2/60">
+                    <details className="mb-2 rounded-none border border-border bg-surface-2/60">
                       <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium text-muted">
                         {t('thinking')}
                       </summary>

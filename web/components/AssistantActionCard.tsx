@@ -200,14 +200,18 @@ export default function AssistantActionCard({
       {summary.target.label || summary.target.kind ? (
         <div className="mt-2 break-words text-xs text-muted">
           {summary.target.label ? <span className="text-text">{summary.target.label}</span> : null}
-          {summary.target.label && (summary.target.kind || summary.target.id) ? ' · ' : null}
+          {summary.target.label && (summary.target.kind || (summary.target.id && controlsVisible)) ? ' · ' : null}
           {summary.target.kind ? humanizeEnum(summary.target.kind) : null}
-          {summary.target.kind && summary.target.id ? ' ' : null}
-          {summary.target.id ? <span className="break-all font-mono">{summary.target.id}</span> : null}
+          {/* The raw id is noise once the action is done; keep it only while the
+              operator is deciding whether to confirm. */}
+          {summary.target.kind && summary.target.id && controlsVisible ? ' ' : null}
+          {summary.target.id && controlsVisible ? (
+            <span className="break-all font-mono">{summary.target.id}</span>
+          ) : null}
         </div>
       ) : null}
 
-      {summary.consequences.length > 0 ? (
+      {summary.consequences.length > 0 && controlsVisible ? (
         <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-muted">
           {summary.consequences.map((consequence) => {
             const key = assistantConsequenceKey(consequence);
@@ -218,19 +222,23 @@ export default function AssistantActionCard({
 
       {expiryText ? <p className="mt-2 text-xs text-muted">{expiryText}</p> : null}
 
-      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          aria-expanded={review}
-          onClick={() => setReview(!review)}
-        >
-          {t('reviewAction')}
-        </Button>
-      </div>
+      {/* The review toggle (and its field detail) is only useful before
+          confirming; a terminal card stays compact. */}
+      {controlsVisible ? (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            aria-expanded={review}
+            onClick={() => setReview(!review)}
+          >
+            {t('reviewAction')}
+          </Button>
+        </div>
+      ) : null}
 
-      {review ? (
+      {review && controlsVisible ? (
         <div className="mt-2 rounded-none border border-border bg-surface-2/40 p-2">
           <dl className="grid gap-1.5 text-xs">
             {summary.fields.map((field, index) => {
@@ -257,10 +265,9 @@ export default function AssistantActionCard({
               <Link
                 key={link.href}
                 href={link.href}
-                className="break-all font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 {t('actionResultOpen')}
-                {link.label ? `: ${link.label}` : ''}
               </Link>
             ))
           )}

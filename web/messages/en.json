@@ -2571,6 +2571,10 @@
     "deleteMessageConfirm": "Delete this message permanently? It will not be kept for history or training.",
     "deleteMessageConfirmShort": "Delete permanently?",
     "deleteMessageError": "Could not delete the message",
+    "deleteConversation": "Delete conversation",
+    "deleteConversationConfirm": "Delete the whole conversation permanently? Every message is removed and not kept for history or training.",
+    "deleteConversationConfirmShort": "Delete conversation?",
+    "deleteConversationError": "Could not delete the conversation",
     "deleting": "Deleting",
     "cancel": "Cancel",
     "threads": "Conversations",
@@ -2611,6 +2615,7 @@
     "actionRejectPlaceholder": "Why are you rejecting this action?",
     "actionResultOpen": "Open result",
     "actionNoResult": "No result link was returned.",
+    "actionCompletedGroup": "Completed actions ({count})",
     "cancel": "Cancel",
     "status": {
       "pending": "Pending",
