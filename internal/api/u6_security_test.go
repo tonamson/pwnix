@@ -242,6 +242,7 @@ POST /api/v1/supervisor/threads/{id}/messages
 PUT /api/v1/supervisor/threads/{id}/messages/{messageId}/feedback
 DELETE /api/v1/supervisor/threads/{id}/messages/{messageId}/feedback
 GET /api/v1/supervisor/threads/{id}/events
+GET /api/v1/supervisor/threads/{id}/stream
 GET /api/v1/assistant/threads
 POST /api/v1/assistant/threads
 GET /api/v1/assistant/threads/{id}
@@ -251,6 +252,7 @@ DELETE /api/v1/assistant/threads/{id}/messages/{messageId}
 PUT /api/v1/assistant/threads/{id}/messages/{messageId}/feedback
 DELETE /api/v1/assistant/threads/{id}/messages/{messageId}/feedback
 GET /api/v1/assistant/threads/{id}/events
+GET /api/v1/assistant/threads/{id}/stream
 GET /api/v1/assistant/threads/{id}/actions
 POST /api/v1/assistant/actions/{id}/confirm
 POST /api/v1/assistant/actions/{id}/reject

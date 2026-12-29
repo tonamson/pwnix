@@ -29,6 +29,7 @@ const (
 	assistantMaxTurnOutputBytes = 64 * 1024
 
 	assistantMaxReplyRunes        = 16000
+	assistantMaxReasoningRunes    = 16000
 	assistantMaxCitations         = 8
 	assistantMaxCitationLabel     = 80
 	assistantMaxCitationHrefBytes = 512
@@ -73,6 +74,9 @@ type AssistantReply struct {
 	ToolCalls      []providers.ToolCall
 	UsageRecordIDs []int64
 	Messages       []providers.Message
+	// Reasoning is the concatenated reasoning/thinking text across the turn's
+	// provider calls, when the model/provider exposed it. Empty otherwise.
+	Reasoning string
 }
 
 // AssistantRequest is one global assistant turn. Messages already includes the
@@ -93,6 +97,9 @@ type AssistantRequest struct {
 	// after the conversation history. It lets a turn run without a new operator
 	// message, e.g. to continue after an operator confirms an action card.
 	ContinuationNote string
+	// Stream, when non-nil, receives progressive "answer"/"thinking" deltas as
+	// the turn is produced. It never affects the returned reply.
+	Stream StreamSink
 }
 
 // AssistantToolSpecs returns the exact global-assistant tool catalog: 36
@@ -447,6 +454,13 @@ func (s *Set) AssistantRespond(ctx context.Context, req AssistantRequest) (Assis
 	system := assistantSystemPromptWithToolGuidance(req.ToolGuidance)
 	messages := buildAssistantMessages(req)
 
+	// The assistant answer is a JSON object ({"text":...}); extract the text
+	// field incrementally so the answer streams as clean prose. Reasoning is
+	// forwarded as-is.
+	streamer := newReplyStreamer(req.Stream, true)
+	cc.DeltaSink = streamer.deltaSink()
+
+	var reasoning strings.Builder
 	toolCallsUsed := 0
 	turnOutputBytes := 0
 	turnOutputBudgetExhausted := false
@@ -455,7 +469,15 @@ func (s *Set) AssistantRespond(ctx context.Context, req AssistantRequest) (Assis
 			reply.Messages = messages
 			return reply, err
 		}
+		streamer.resetTurn()
 		res, err := s.callModel(ctx, cc, system, messages, specs, assistantMaxTokens)
+		if res.ReasoningText != "" {
+			if reasoning.Len() > 0 {
+				reasoning.WriteString("\n\n")
+			}
+			reasoning.WriteString(res.ReasoningText)
+			reply.Reasoning = reasoning.String()
+		}
 		if res.UsageRecordID != 0 {
 			reply.UsageRecordIDs = append(reply.UsageRecordIDs, res.UsageRecordID)
 		}
@@ -475,7 +497,9 @@ func (s *Set) AssistantRespond(ctx context.Context, req AssistantRequest) (Assis
 				reply.Messages = messages
 				return reply, fmt.Errorf("assistant: invalid reply at iteration %d (%s): %w", iteration, responseDiagnostics(res.StopReason, res.Text), err)
 			}
-			contentJSON, err := encodeAssistantContent(text, citations, truncated)
+			reasoningOut, _ := capRunes(sanitizeExtractionText(reply.Reasoning), assistantMaxReasoningRunes)
+			reply.Reasoning = reasoningOut
+			contentJSON, err := encodeAssistantContent(text, citations, truncated, reasoningOut)
 			if err != nil {
 				reply.Messages = messages
 				return reply, err
@@ -722,13 +746,14 @@ type assistantContent struct {
 	Text      string              `json:"text"`
 	Citations []AssistantCitation `json:"citations"`
 	Truncated bool                `json:"truncated,omitempty"`
+	Reasoning string              `json:"reasoning,omitempty"`
 }
 
-func encodeAssistantContent(text string, citations []AssistantCitation, truncated bool) (string, error) {
+func encodeAssistantContent(text string, citations []AssistantCitation, truncated bool, reasoning string) (string, error) {
 	if citations == nil {
 		citations = []AssistantCitation{}
 	}
-	return marshalJSON(assistantContent{Text: text, Citations: citations, Truncated: truncated})
+	return marshalJSON(assistantContent{Text: text, Citations: citations, Truncated: truncated, Reasoning: reasoning})
 }
 
 func parseAssistantReply(raw string) (string, []AssistantCitation, bool, error) {

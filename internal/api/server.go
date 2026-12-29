@@ -372,6 +372,7 @@ func New(deps Deps) *Server {
 			pr.Put("/{id}/messages/{messageId}/feedback", s.setSupervisorMessageFeedback)
 			pr.Delete("/{id}/messages/{messageId}/feedback", s.clearSupervisorMessageFeedback)
 			pr.Get("/{id}/events", s.supervisorThreadEvents)
+			pr.Get("/{id}/stream", s.supervisorThreadStream)
 		})
 		pr.Route("/api/v1/assistant", func(pr chi.Router) {
 			pr.Get("/threads", s.listAssistantThreads)
@@ -383,6 +384,7 @@ func New(deps Deps) *Server {
 			pr.Put("/threads/{id}/messages/{messageId}/feedback", s.setAssistantMessageFeedback)
 			pr.Delete("/threads/{id}/messages/{messageId}/feedback", s.clearAssistantMessageFeedback)
 			pr.Get("/threads/{id}/events", s.assistantThreadEvents)
+			pr.Get("/threads/{id}/stream", s.assistantThreadStream)
 			pr.Get("/threads/{id}/actions", s.listAssistantActions)
 			pr.Post("/actions/{id}/confirm", s.confirmAssistantAction)
 			pr.Post("/actions/{id}/reject", s.rejectAssistantAction)

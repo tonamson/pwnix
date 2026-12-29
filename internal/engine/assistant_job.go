@@ -17,6 +17,7 @@ import (
 
 	"pwnix/internal/agents"
 	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 const (
@@ -237,6 +238,8 @@ func (e *Engine) completeAssistantReply(ctx context.Context, thread domain.Assis
 	if err != nil {
 		return err
 	}
+	streamWriter := newStreamProgressWriter(e.Store, e.now, store.ChatSourceAssistant, thread.ID, p.requestMessageID)
+	streamWriter.start(ctx)
 	req := agents.AssistantRequest{
 		Call: agents.CallContext{
 			Profile:      route.Profile,
@@ -245,6 +248,7 @@ func (e *Engine) completeAssistantReply(ctx context.Context, thread domain.Assis
 			ThreadSource: domain.TrajectorySourceAssistant,
 			ThreadID:     thread.ID,
 		},
+		Stream:       streamWriter.sink(),
 		Thread:       thread,
 		Messages:     history,
 		ContextJSON:  p.contextJSON,
@@ -266,6 +270,7 @@ func (e *Engine) completeAssistantReply(ctx context.Context, thread domain.Assis
 	}
 	reply, err := agentSet.AssistantRespond(turnCtx, req)
 	if err != nil {
+		streamWriter.finish(store.StreamStatusError, "", "")
 		return fmt.Errorf("engine: assistant turn: %w", err)
 	}
 
@@ -320,8 +325,10 @@ func (e *Engine) completeAssistantReply(ctx context.Context, thread domain.Assis
 		ActorID:     thread.ID,
 		PayloadJSON: string(payloadJSON),
 	}); err != nil {
+		streamWriter.finish(store.StreamStatusError, "", "")
 		return fmt.Errorf("engine: persist assistant reply: %w", err)
 	}
+	streamWriter.finish(store.StreamStatusDone, reply.Text, reply.Reasoning)
 	return nil
 }
 

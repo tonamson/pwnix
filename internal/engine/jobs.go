@@ -789,6 +789,8 @@ func (e *Engine) ExecuteSupervisorTurn(ctx context.Context, threadID, messageID 
 		call.Creds = route.Creds
 		call.Model = route.Model
 	}
+	streamWriter := newStreamProgressWriter(e.Store, e.now, store.ChatSourceSupervisor, thread.ID, strings.TrimSpace(messageID))
+	streamWriter.start(ctx)
 	req := agents.SupervisorRequest{
 		Call:            call,
 		Thread:          *thread,
@@ -802,6 +804,7 @@ func (e *Engine) ExecuteSupervisorTurn(ctx context.Context, threadID, messageID 
 		UntrustedDigest: digest,
 		Tools:           &supervisorTools{engine: e, threadID: thread.ID, engagementID: thread.EngagementID},
 		Nonce:           e.newNonce(),
+		Stream:          streamWriter.sink(),
 	}
 	agentSet := *e.Agents
 	if e.Now != nil {
@@ -809,6 +812,7 @@ func (e *Engine) ExecuteSupervisorTurn(ctx context.Context, threadID, messageID 
 	}
 	reply, err := agentSet.SupervisorRespond(ctx, req)
 	if err != nil {
+		streamWriter.finish(store.StreamStatusError, "", "")
 		return err
 	}
 	content := strings.TrimSpace(reply.ContentJSON)
@@ -834,8 +838,10 @@ func (e *Engine) ExecuteSupervisorTurn(ctx context.Context, threadID, messageID 
 		CreatedAt:   replyAt,
 	}
 	if err := e.Store.AppendSupervisorMessage(ctx, msg); err != nil {
+		streamWriter.finish(store.StreamStatusError, "", "")
 		return fmt.Errorf("engine: append supervisor reply: %w", err)
 	}
+	streamWriter.finish(store.StreamStatusDone, reply.Text, reply.Reasoning)
 	payload := map[string]any{
 		"thread_id":        thread.ID,
 		"message_id":       messageID,

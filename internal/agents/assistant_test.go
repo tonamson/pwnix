@@ -926,13 +926,17 @@ func TestAssistantCancellation(t *testing.T) {
 }
 
 func TestAssistantContentJSON(t *testing.T) {
-	content, err := encodeAssistantContent("hello", nil, false)
+	content, err := encodeAssistantContent("hello", nil, false, "")
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"text":"hello","citations":[]}`, content)
 
-	content, err = encodeAssistantContent("hello", []AssistantCitation{{Label: "Run", Href: "/runs?id=1"}}, true)
+	content, err = encodeAssistantContent("hello", []AssistantCitation{{Label: "Run", Href: "/runs?id=1"}}, true, "")
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"text":"hello","citations":[{"label":"Run","href":"/runs?id=1"}],"truncated":true}`, content)
+
+	content, err = encodeAssistantContent("hello", nil, false, "thinking out loud")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"text":"hello","citations":[],"reasoning":"thinking out loud"}`, content)
 }
 
 func TestAssistantTruncationInReplyContent(t *testing.T) {

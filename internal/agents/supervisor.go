@@ -285,6 +285,9 @@ type SupervisorRequest struct {
 	Tools           SupervisorTools
 	Nonce           string
 	MaxIterations   int
+	// Stream, when non-nil, receives progressive "answer"/"thinking" deltas as
+	// the turn is produced. It never affects the returned reply.
+	Stream StreamSink
 }
 
 // SupervisorReply is the outcome of one Supervisor turn. Messages is the full
@@ -296,6 +299,9 @@ type SupervisorReply struct {
 	ToolCalls      []providers.ToolCall
 	UsageRecordIDs []int64
 	Messages       []providers.Message
+	// Reasoning is the concatenated reasoning/thinking text across the turn's
+	// provider calls, when the provider exposed it. Empty otherwise.
+	Reasoning string
 }
 
 func supervisorSystemPrompt() string {
@@ -1350,6 +1356,16 @@ func textContentJSON(text string) string {
 	}{Text: text})
 }
 
+func supervisorContentJSON(text, reasoning string) string {
+	if reasoning == "" {
+		return textContentJSON(text)
+	}
+	return encodeJSONString(struct {
+		Text      string `json:"text"`
+		Reasoning string `json:"reasoning,omitempty"`
+	}{Text: text, Reasoning: reasoning})
+}
+
 // SupervisorRespond runs one Supervisor chat turn against the engagement
 // context and internal orchestration tools. If the engagement is inactive or
 // its authorization window is invalid, it returns a deterministic refusal
@@ -1385,14 +1401,28 @@ func (s *Set) SupervisorRespond(ctx context.Context, req SupervisorRequest) (Sup
 	messages := buildSupervisorMessages(req, nonce)
 	tools := SupervisorToolSpecs()
 
+	// The supervisor answer is plain text, so answer deltas are forwarded as-is
+	// (extractText=false). Reasoning is forwarded as thinking.
+	streamer := newReplyStreamer(req.Stream, false)
+	cc.DeltaSink = streamer.deltaSink()
+	var reasoning strings.Builder
+
 	for iteration := 1; iteration <= maxIterations; iteration++ {
 		if err := ctx.Err(); err != nil {
 			reply.Messages = messages
 			return reply, err
 		}
+		streamer.resetTurn()
 		res, err := s.callModel(ctx, cc, system, messages, tools, supervisorMaxTokens)
 		if res.UsageRecordID != 0 {
 			reply.UsageRecordIDs = append(reply.UsageRecordIDs, res.UsageRecordID)
+		}
+		if res.ReasoningText != "" {
+			if reasoning.Len() > 0 {
+				reasoning.WriteString("\n\n")
+			}
+			reasoning.WriteString(res.ReasoningText)
+			reply.Reasoning = reasoning.String()
 		}
 		if err != nil {
 			reply.Messages = messages
@@ -1404,9 +1434,11 @@ func (s *Set) SupervisorRespond(ctx context.Context, req SupervisorRequest) (Sup
 				reply.Messages = messages
 				return reply, fmt.Errorf("supervisor: empty response at iteration %d (%s)", iteration, responseDiagnostics(res.StopReason, res.Text))
 			}
+			reasoningOut, _ := capRunes(sanitizeExtractionText(reply.Reasoning), assistantMaxReasoningRunes)
+			reply.Reasoning = reasoningOut
 			messages = append(messages, assistantTextMessage(res.Text))
 			reply.Text = text
-			reply.ContentJSON = textContentJSON(text)
+			reply.ContentJSON = supervisorContentJSON(text, reasoningOut)
 			reply.Messages = messages
 			return reply, nil
 		}
