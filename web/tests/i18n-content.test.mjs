@@ -77,7 +77,7 @@ function keyFor(domain, value) {
 test('glossary terms exist in the guide and match EN/VI navigation vocabulary', () => {
   const glossary = read('../../docs/guides/ui-glossary.md');
   const terms = [
-    ['Campaign', 'Campaign', 'Chiến dịch'],
+    ['Workflow', 'Workflow', 'Quy trình'],
     ['Engagement', 'Engagement', 'Dự án'],
     ['Run', 'Run', 'Lượt chạy'],
     ['Approval', 'Approval', 'Phê duyệt'],
@@ -89,7 +89,9 @@ test('glossary terms exist in the guide and match EN/VI navigation vocabulary', 
     assert.ok(glossary.includes(concept), `glossary includes ${concept}`);
     assert.ok(glossary.includes(enTerm) && glossary.includes(viTerm), `glossary pairs ${enTerm}/${viTerm}`);
   }
-  assert.ok(en.Nav.campaigns === 'Campaigns' && vi.Nav.campaigns === 'Chiến dịch');
+  // Campaign is merged into engagements: the workflow is reached from the
+  // engagement's own tab, which carries the canonical Workflow / Quy trình term.
+  assert.ok(en.Engagements.tabCampaign === 'Workflow' && vi.Engagements.tabCampaign === 'Quy trình');
   assert.ok(en.Nav.approvals === 'Approvals' && vi.Nav.approvals === 'Phê duyệt');
   assert.ok(en.Nav.runs === 'Runs' && vi.Nav.runs === 'Lượt chạy');
   assert.ok(en.Nav.findings === 'Findings' && vi.Nav.findings === 'Phát hiện');
