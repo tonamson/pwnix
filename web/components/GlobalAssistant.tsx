@@ -1001,16 +1001,6 @@ export default function GlobalAssistant() {
                                 ))}
                               </div>
                             ) : null}
-                            {!isOperator && content.reasoning ? (
-                              <details className="mb-2 rounded-none border border-border bg-surface/60">
-                                <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium text-muted">
-                                  {t('thinking')}
-                                </summary>
-                                <div className="max-h-48 overflow-y-auto whitespace-pre-wrap px-2 pb-2 text-xs text-muted">
-                                  {content.reasoning}
-                                </div>
-                              </details>
-                            ) : null}
                             {content.text !== '' ? (
                               <SafeMarkdown markdown={content.text} headingBase={3} className="text-sm" />
                             ) : (
@@ -1104,7 +1094,6 @@ export default function GlobalAssistant() {
                 {sending ? (
                   streaming &&
                   (streaming.answer !== '' ||
-                    streaming.thinking !== '' ||
                     streaming.toolActivity.length > 0) ? (
                     <article
                       aria-label={t('roleAssistant')}
@@ -1137,16 +1126,6 @@ export default function GlobalAssistant() {
                               </span>
                             ))}
                           </div>
-                        ) : null}
-                        {streaming.thinking !== '' ? (
-                          <details className="mb-2 rounded-none border border-border bg-surface/60">
-                            <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium text-muted">
-                              {t('thinking')}
-                            </summary>
-                            <div className="max-h-48 overflow-y-auto whitespace-pre-wrap px-2 pb-2 text-xs text-muted">
-                              {streaming.thinking}
-                            </div>
-                          </details>
                         ) : null}
                         {streaming.answer !== '' ? (
                           <SafeMarkdown markdown={streaming.answer} headingBase={3} className="text-sm" />
