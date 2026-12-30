@@ -2,7 +2,6 @@
 
 import {useCallback, useEffect, useRef, useState} from 'react';
 import RunWorkersPanel from '@/components/RunWorkersPanel';
-import {useUiMode} from '@/components/use-ui-mode';
 import {listRunsByEngagement} from '@/lib/api';
 import {useToken} from '@/lib/token';
 import type {Run} from '@/lib/types';
@@ -27,7 +26,6 @@ function isActiveRun(run: Run): boolean {
 // RunWorkersPanel handles its own live polling while the run is active.
 export default function EngagementWorkersCard({engagementId}: EngagementWorkersCardProps) {
   const {token, ready} = useToken();
-  const [uiMode] = useUiMode();
   const [run, setRun] = useState<Run | null>(null);
   const seqRef = useRef(0);
 
@@ -70,18 +68,14 @@ export default function EngagementWorkersCard({engagementId}: EngagementWorkersC
   }, [ready, token, load]);
 
   if (!run) return null;
-  // Simple mode: a compact, one-line-per-worker summary (role + what it's doing
-  // now), with raw request/response bodies kept to the full run view behind
-  // "View details". Advanced mode shows the full live panel inline.
-  const compact = uiMode !== 'advanced';
+  // The worker panel always shows a compact, one-line-per-worker status (role +
+  // what it's doing now). Raw request/response bodies and transcripts are never
+  // rendered in the UI. "View details" opens the full run view.
   return (
     <RunWorkersPanel
       runId={run.id}
       active={isActiveRun(run)}
-      compact={compact}
-      detailsHref={
-        compact ? {pathname: '/runs', query: {engagement_id: engagementId, id: run.id}} : undefined
-      }
+      detailsHref={{pathname: '/runs', query: {engagement_id: engagementId, id: run.id}}}
     />
   );
 }
