@@ -7,11 +7,13 @@ import {Link} from '@/i18n/navigation';
 import {
   apiPaths,
   createEngagementThread,
+  listApprovals,
   listRunsByEngagement,
   listSupervisorMessages,
   listSupervisorThreads,
   postSupervisorMessage,
 } from '@/lib/api';
+import ApprovalList from '@/components/ApprovalList';
 import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {subscribeSSE} from '@/lib/sse';
@@ -19,7 +21,7 @@ import {closeSSESubscription} from '@/lib/campaign.mjs';
 import {parseStreamProgress} from '@/lib/assistantStream.mjs';
 import type {StreamProgress} from '@/lib/assistantStream.mjs';
 import {useToken} from '@/lib/token';
-import type {Run, SupervisorMessage, SupervisorThread} from '@/lib/types';
+import type {Approval, Run, SupervisorMessage, SupervisorThread} from '@/lib/types';
 import {
   Badge,
   Button,
@@ -260,6 +262,9 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
   const [thread, setThread] = useState<SupervisorThread | null>(null);
   const [messages, setMessages] = useState<SupervisorMessage[]>([]);
   const [runs, setRuns] = useState<Run[]>([]);
+  // Pending approvals for this engagement, surfaced as Approve/Reject cards in
+  // the chat so a paused run can be decided here without leaving for /approvals.
+  const [pendingApprovals, setPendingApprovals] = useState<Approval[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [liveError, setLiveError] = useState('');
@@ -322,13 +327,15 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
           return;
         }
         setThread(current);
-        const [messageList, runList] = await Promise.all([
+        const [messageList, runList, approvalList] = await Promise.all([
           listSupervisorMessages(current.id),
           listRunsByEngagement(engagementId),
+          listApprovals('pending', {engagementId}).catch(() => [] as Approval[]),
         ]);
         if (cancelled) return;
         setMessages(messageList);
         setRuns(runList);
+        setPendingApprovals(approvalList);
         // Restore the responding indicator if a reply was still in flight when
         // the page reloaded (newest message is a recent operator message).
         const last = messageList[messageList.length - 1];
@@ -376,13 +383,15 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
           timer = null;
           void (async () => {
             try {
-              const [messageList, runList] = await Promise.all([
+              const [messageList, runList, approvalList] = await Promise.all([
                 listSupervisorMessages(threadId),
                 listRunsByEngagement(engagementId),
+                listApprovals('pending', {engagementId}).catch(() => [] as Approval[]),
               ]);
               if (cancelled) return;
               setMessages(messageList);
               setRuns(runList);
+              setPendingApprovals(approvalList);
               setLiveError('');
             } catch (err) {
               if (!cancelled) setLiveError(errorMessage(err));
@@ -469,13 +478,15 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     const maxWaitMs = 90000;
     const refresh = async () => {
       try {
-        const [messageList, runList] = await Promise.all([
+        const [messageList, runList, approvalList] = await Promise.all([
           listSupervisorMessages(threadId),
           listRunsByEngagement(engagementId),
+          listApprovals('pending', {engagementId}).catch(() => [] as Approval[]),
         ]);
         if (cancelled) return;
         setMessages(messageList);
         setRuns(runList);
+        setPendingApprovals(approvalList);
       } catch {
         // SSE stays the primary channel; ignore transient poll errors.
       }
@@ -609,6 +620,37 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
               <p role="status" className="text-xs text-warning">
                 {t('liveErrorPrefix')}: {liveError}
               </p>
+            ) : null}
+
+            {pendingApprovals.length > 0 ? (
+              <section
+                aria-label={t('pendingApprovalsLabel')}
+                className="space-y-2 rounded-none border border-warning/40 bg-warning/10 p-3"
+              >
+                <h3 className="text-sm font-semibold text-text">
+                  {t('pendingApprovalsTitle', {count: pendingApprovals.length})}
+                </h3>
+                <ApprovalList
+                  approvals={pendingApprovals}
+                  showRunLink
+                  onDecided={async () => {
+                    // After an approve/reject, the run resumes on its own; refresh
+                    // the pending list and runs so the card clears and status updates.
+                    try {
+                      const [approvalList, runList] = await Promise.all([
+                        listApprovals('pending', {engagementId}).catch(
+                          () => [] as Approval[],
+                        ),
+                        listRunsByEngagement(engagementId).catch(() => runs),
+                      ]);
+                      setPendingApprovals(approvalList);
+                      setRuns(runList);
+                    } catch {
+                      // Best-effort refresh; SSE will reconcile.
+                    }
+                  }}
+                />
+              </section>
             ) : null}
 
             <div

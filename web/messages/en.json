@@ -1268,6 +1268,8 @@
     "responding": "Supervisor is responding…",
     "thinking": "Thinking",
     "responseTimeout": "Supervisor is taking longer than expected. The reply will appear here when it is ready.",
+    "pendingApprovalsLabel": "Pending approvals",
+    "pendingApprovalsTitle": "Waiting for your approval ({count})",
     "messageListLabel": "Messages",
     "pending": "Sending",
     "sendError": "Could not send message",
