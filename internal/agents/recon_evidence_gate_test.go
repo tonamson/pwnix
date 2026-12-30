@@ -26,7 +26,7 @@ func evidenceGateToolSpecs() []providers.ToolSpec {
 // re-prompted, and once http_fetch succeeds the next report is accepted.
 func TestReconEvidenceGateRepromptsThenAcceptsAfterFetch(t *testing.T) {
 	gw := &fakeGateway{results: []gateway.CallResult{
-		{Text: reconReport},                                                                                // iter 1: tries to conclude with no fetch
+		{Text: reconReport}, // iter 1: tries to conclude with no fetch
 		{Text: "fetching", ToolCalls: []providers.ToolCall{{ID: "c1", Name: "http_fetch", Arguments: `{"url":"https://app.acme.test/"}`}}}, // iter 2: fetches after nudge
 		{Text: reconReport}, // iter 3: concludes with evidence
 	}}
