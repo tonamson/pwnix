@@ -66,6 +66,8 @@ func builtinArgBuilder(m Manifest, obj map[string]any) ([]string, error) {
 		return nil, fmt.Errorf("tool %q requires argvgate Gate validation; generic BuildArgs cannot build its argv", m.Name)
 	case toolHTTPFetch:
 		return m.buildHTTPFetchArgs(obj)
+	case toolHTTPRequest:
+		return m.buildHTTPRequestArgs(obj)
 	case toolPocRunner:
 		return m.buildPocRunnerArgs(obj)
 	case toolOSVScanner:
@@ -119,6 +121,81 @@ func (m Manifest) buildHTTPFetchArgs(obj map[string]any) ([]string, error) {
 	argv := make([]string, 0, len(m.ArgvPrefix)+6)
 	argv = append(argv, m.ArgvPrefix...)
 	argv = append(argv, "-X", method, "-url", rawURL, "-max-bytes", strconv.Itoa(maxBytes))
+	return argv, nil
+}
+
+var httpRequestMethods = map[string]bool{
+	"GET": true, "HEAD": true, "POST": true, "PUT": true,
+	"DELETE": true, "PATCH": true, "OPTIONS": true,
+}
+
+// buildHTTPRequestArgs maps the http_request schema (method, url, headers[],
+// body, max_bytes) to the pwnix-request binary flags. Values are validated here
+// as well as by the strict manifest schema (defense in depth at the trust
+// boundary); each becomes a separate argv element, never shell text.
+func (m Manifest) buildHTTPRequestArgs(obj map[string]any) ([]string, error) {
+	method := "GET"
+	if raw, ok := obj["method"]; ok {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("method must be a string")
+		}
+		s = strings.ToUpper(strings.TrimSpace(s))
+		if !httpRequestMethods[s] {
+			return nil, fmt.Errorf("method %q not allowed", s)
+		}
+		method = s
+	}
+	rawURL, ok := obj["url"].(string)
+	if !ok || strings.TrimSpace(rawURL) == "" {
+		return nil, fmt.Errorf("url is required")
+	}
+	if err := validateHTTPURL(rawURL); err != nil {
+		return nil, err
+	}
+	maxBytes := httpFetchDefaultMaxBytes
+	if raw, ok := obj["max_bytes"]; ok {
+		n, err := JSONIntValue(raw)
+		if err != nil {
+			return nil, fmt.Errorf("max_bytes %w", err)
+		}
+		if n < 1 || n > httpFetchMaxBytesLimit {
+			return nil, fmt.Errorf("max_bytes must be between 1 and %d; got %d", httpFetchMaxBytesLimit, n)
+		}
+		maxBytes = n
+	}
+	argv := make([]string, 0, len(m.ArgvPrefix)+12)
+	argv = append(argv, m.ArgvPrefix...)
+	argv = append(argv, "-X", method, "-url", rawURL)
+	if raw, ok := obj["headers"]; ok {
+		arr, ok := raw.([]any)
+		if !ok {
+			return nil, fmt.Errorf("headers must be an array")
+		}
+		for _, h := range arr {
+			hs, ok := h.(string)
+			if !ok {
+				return nil, fmt.Errorf("each header must be a string")
+			}
+			if strings.ContainsAny(hs, "\r\n") {
+				return nil, fmt.Errorf("header must not contain CR or LF")
+			}
+			if i := strings.IndexByte(hs, ':'); i <= 0 {
+				return nil, fmt.Errorf("header %q must be 'Name: Value'", hs)
+			}
+			argv = append(argv, "-H", hs)
+		}
+	}
+	if raw, ok := obj["body"]; ok {
+		bs, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("body must be a string")
+		}
+		if bs != "" {
+			argv = append(argv, "-data", bs)
+		}
+	}
+	argv = append(argv, "-max-bytes", strconv.Itoa(maxBytes))
 	return argv, nil
 }
 

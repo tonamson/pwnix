@@ -1,0 +1,55 @@
+{
+  "name": "http_request",
+  "description": "Send a stateful in-scope HTTP(S) request with the sandboxed pwnix-request wrapper: full method set, request headers (Authorization, Cookie, Content-Type, ...) and a request body. Returns JSON with status, response headers (including Set-Cookie), body and a truncation flag, so a multi-step flow (login, OAuth, GraphQL mutation, JWT-bearing calls) can thread cookies and tokens across calls. Scope is enforced by the sandbox egress proxy; redirects are not auto-followed.",
+  "pack": "web-mvp",
+  "class": "active",
+  "image": "pwnix-sandbox-web:local",
+  "binary": "/usr/local/bin/pwnix-request",
+  "argv_prefix": ["/usr/local/bin/pwnix-request"],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "method": {
+        "type": "string",
+        "enum": ["GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"],
+        "default": "GET"
+      },
+      "url": {
+        "type": "string",
+        "format": "uri",
+        "pattern": "(?i)^https?://",
+        "minLength": 1
+      },
+      "headers": {
+        "type": "array",
+        "maxItems": 32,
+        "items": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 8192,
+          "pattern": "^[^\\r\\n]+:[^\\r\\n]*$"
+        }
+      },
+      "body": {
+        "type": "string",
+        "maxLength": 1048576
+      },
+      "max_bytes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 2097152,
+        "default": 1048576
+      }
+    },
+    "required": ["url"]
+  },
+  "risk": "high",
+  "network_mode": "proxy",
+  "output_parser": "fetch-json",
+  "allowed_roles": ["recon", "analyst", "exploit", "verifier"],
+  "timeout_max_s": 30,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1"
+}
