@@ -96,19 +96,17 @@ var ErrCVEWatchBusy = errors.New("engine: cve watch is busy")
 // Limit for untrusted/audit text embedded in events and prompts.
 const maxEventTextRunes = 500
 
-// defaultRunSafetyBudgetTokens bounds any run whose policy left
-// BudgetTokens unset/zero. A malicious target can prompt-inject a loop; an
-// unlimited run budget would let that loop drain the provider quota without
-// bound. Operators can still raise the run budget explicitly for authorized
-// lab/heavy runs.
-const defaultRunSafetyBudgetTokens = 1_000_000
-
-// effectiveRunBudget returns the positive token budget enforced for a run.
+// effectiveRunBudget returns the token budget enforced for a run, or 0 for no
+// token ceiling. Operators do not want runs killed mid-work for token spend, so
+// a run whose policy leaves BudgetTokens unset/zero runs unmetered on tokens;
+// the per-worker iteration caps and the loop/honeypot watchdog are the bounds
+// that stop a prompt-injected or honeypot-led loop instead. An operator can
+// still set an explicit positive BudgetTokens to re-impose a hard token cap.
 func effectiveRunBudget(run *domain.Run) int {
 	if run != nil && run.BudgetTokens > 0 {
 		return run.BudgetTokens
 	}
-	return defaultRunSafetyBudgetTokens
+	return 0 // 0 = unlimited; see guardBoundary's budget > 0 guard
 }
 
 // ToolRunner executes one tool call through the policy/scope/approval/sandbox
