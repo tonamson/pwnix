@@ -22,6 +22,7 @@ import (
 	"pwnix/internal/policy"
 	"pwnix/internal/providers"
 	"pwnix/internal/researchtools"
+	"pwnix/internal/scope"
 	"pwnix/internal/store"
 	"pwnix/internal/toolcatalog"
 	"pwnix/internal/toolexec"
@@ -208,21 +209,26 @@ func (e *Engine) loadToolContext(ctx context.Context, run *domain.Run, node *dom
 func (e *Engine) toolCallTargetAndSegment(ctx context.Context, engagementID, rawArgs string) (string, string, error) {
 	var hosts []string
 	logicalDomain := ""
+	// rawByHost keeps the original (scheme/port-bearing) target strings for each
+	// normalized host, so the scope fallback can match URL scope rules exactly.
+	rawByHost := map[string][]string{}
+	record := func(s string) {
+		if host := normalizeToolTargetHost(s); host != "" {
+			hosts = appendUniqueTarget(hosts, host)
+			rawByHost[host] = append(rawByHost[host], strings.TrimSpace(s))
+		}
+	}
 	if args, ok := decodeJSONUseNumber(rawArgs); ok {
 		if obj, ok := args.(map[string]any); ok {
 			for _, key := range []string{"target", "dc", "hostname"} {
 				if s, ok := obj[key].(string); ok {
-					if host := normalizeToolTargetHost(s); host != "" {
-						hosts = appendUniqueTarget(hosts, host)
-					}
+					record(s)
 				}
 			}
 			if arr, ok := obj["targets"].([]any); ok {
 				for _, item := range arr {
 					if s, ok := item.(string); ok {
-						if host := normalizeToolTargetHost(s); host != "" {
-							hosts = appendUniqueTarget(hosts, host)
-						}
+						record(s)
 					}
 				}
 			}
@@ -276,14 +282,84 @@ func (e *Engine) toolCallTargetAndSegment(ctx context.Context, engagementID, raw
 	if err != nil {
 		return "", "", fmt.Errorf("engine: load engagement assets for tool target verification: %w", err)
 	}
+	// A verified host asset may legitimately carry no segment: the manual
+	// Network-map add path accepts segment-less assets, and simple web
+	// engagements never define segments. An empty segment is only unsafe when
+	// the engagement defines segments, because then a segment-scoped campaign
+	// rule could be bypassed with an empty segment. So fall back to allowing an
+	// unsegmented-but-verified target only when no segments exist at all.
+	segmentsExist := false
+	segments, serr := e.Store.ListSegmentsByEngagement(ctx, engagementID)
+	if serr != nil {
+		return "", "", fmt.Errorf("engine: load engagement segments for tool target verification: %w", serr)
+	}
+	segmentsExist = len(segments) > 0
+	// scopeMatcher is compiled lazily only when a target is missing from the
+	// topology, to fall back to the engagement's authorized scope.
+	var scopeMatcher *scope.Matcher
+	scopeChecked := false
+	inAuthorizedScope := func(host string) (bool, error) {
+		if !scopeChecked {
+			scopeChecked = true
+			rules, lerr := e.Store.ListScopeRules(ctx, engagementID)
+			if lerr != nil {
+				return false, fmt.Errorf("engine: load scope rules for tool target verification: %w", lerr)
+			}
+			if len(rules) > 0 {
+				m, cerr := scope.Compile(rules)
+				if cerr != nil {
+					return false, fmt.Errorf("engine: compile scope for tool target verification: %w", cerr)
+				}
+				scopeMatcher = m
+			}
+		}
+		if scopeMatcher == nil {
+			return false, nil
+		}
+		// Match the original target strings so URL scope rules (which carry a
+		// port/path and are intentionally ignored by host-level checks) are
+		// honored exactly, same as the main scope gate.
+		for _, raw := range rawByHost[host] {
+			if scopeTargetAllowed(scopeMatcher, raw) {
+				return true, nil
+			}
+		}
+		return scopeMatcher.CheckHostAnyPort(host).Allowed, nil
+	}
 	common := ""
 	for _, candidate := range hosts {
 		segment, matched, err := resolveTargetSegment(assets, candidate)
 		if err != nil {
 			return "", "", err
 		}
-		if !matched || segment == "" {
-			return "", "", fmt.Errorf("engine: tool target %q is not verified in engagement topology", candidate)
+		if !matched {
+			// Not in the topology yet. Recon populates the topology, but recon's
+			// own first tool call targets the scope host and would deadlock here.
+			// Fall back to the engagement's authorized scope: a host the operator
+			// put in scope is verified. Only when no segments are defined, so a
+			// segment-scoped campaign rule cannot be bypassed with an empty
+			// segment; segmented engagements stay fail-closed and must map the
+			// target to a segment in the Network map.
+			if segmentsExist {
+				return "", "", fmt.Errorf("engine: tool target %q is not verified in engagement topology", candidate)
+			}
+			allowed, serr := inAuthorizedScope(candidate)
+			if serr != nil {
+				return "", "", serr
+			}
+			if !allowed {
+				return "", "", fmt.Errorf("engine: tool target %q is not verified in engagement topology", candidate)
+			}
+			continue
+		}
+		if segment == "" {
+			if segmentsExist {
+				// Segments are defined but this target is not assigned to one:
+				// stay fail-closed so segment-scoped rules cannot be bypassed.
+				return "", "", fmt.Errorf("engine: tool target %q is not verified in engagement topology", candidate)
+			}
+			// Unsegmented engagement: the verified target binds to no segment.
+			continue
 		}
 		if common == "" {
 			common = segment
