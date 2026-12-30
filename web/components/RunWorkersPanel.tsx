@@ -12,6 +12,7 @@ import {
   ErrorState,
   Skeleton,
 } from '@/components/ui';
+import {Link} from '@/i18n/navigation';
 import {listRunWorkers} from '@/lib/api';
 import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
@@ -22,6 +23,11 @@ type RunWorkersPanelProps = {
   runId: string;
   active?: boolean;
   pollMs?: number;
+  // Compact mode renders a one-line summary per worker (no raw bodies) for the
+  // simplified engagement overview.
+  compact?: boolean;
+  // Where the "View details" link in compact mode points (the full run view).
+  detailsHref?: {pathname: string; query?: Record<string, string>};
 };
 
 function activityText(activity: WorkerActivity, t: (key: string) => string): string {
@@ -56,6 +62,47 @@ function roleLabel(role: string, t: (key: string) => string): string {
     default:
       return humanizeEnum(role);
   }
+}
+
+const WORKER_STATUS_KEYS: Record<string, string> = {
+  pending: 'nodeStatusPending',
+  ready: 'nodeStatusReady',
+  running: 'nodeStatusRunning',
+  waiting_approval: 'nodeStatusWaitingApproval',
+  paused: 'nodeStatusPaused',
+  done: 'nodeStatusDone',
+  failed: 'nodeStatusFailed',
+  skipped: 'nodeStatusSkipped',
+  cancelled: 'nodeStatusCancelled',
+};
+
+function workerStatusText(status: string, t: (key: string) => string): string {
+  return WORKER_STATUS_KEYS[status] ? t(WORKER_STATUS_KEYS[status]) : humanizeEnum(status);
+}
+
+// Compact, one-line-per-worker view for the simple-mode engagement overview:
+// role + title + what the worker is doing right now, trimmed. No input/output
+// bodies, no raw tool-call JSON, no thinking transcript — those live in the
+// full (advanced / run-detail) panel the "View details" link points to.
+function CompactWorkerRow({worker, t}: {worker: RunWorker; t: (key: string) => string}) {
+  const activity = activityText(worker.last_activity, t);
+  const short = activity.length > 140 ? `${activity.slice(0, 140)}…` : activity;
+  const label = worker.title || roleText(worker.agent_role || worker.node_type, t);
+  return (
+    <div
+      className="flex items-center gap-2 rounded-none border border-border bg-surface p-2.5"
+      data-testid={`run-worker-${worker.node_id}`}
+    >
+      <Badge tone={statusTone(worker.status)}>{workerStatusText(worker.status, t)}</Badge>
+      <Badge tone="neutral">
+        {worker.agent_role ? roleText(worker.agent_role, t) : worker.node_type}
+      </Badge>
+      <span className="min-w-0 flex-1 truncate text-xs text-text" title={activity}>
+        <span className="font-medium">{label}</span>
+        <span className="text-muted"> — {short}</span>
+      </span>
+    </div>
+  );
 }
 
 function WorkerMessageRow({
@@ -235,20 +282,7 @@ function WorkerCard({
   const activeStatus = worker.status === 'running' || worker.status === 'waiting_approval';
   const [expanded, setExpanded] = useState<boolean | null>(null);
   const isOpen = expanded ?? activeStatus;
-  const statusKey: Record<string, string> = {
-    pending: 'nodeStatusPending',
-    ready: 'nodeStatusReady',
-    running: 'nodeStatusRunning',
-    waiting_approval: 'nodeStatusWaitingApproval',
-    paused: 'nodeStatusPaused',
-    done: 'nodeStatusDone',
-    failed: 'nodeStatusFailed',
-    skipped: 'nodeStatusSkipped',
-    cancelled: 'nodeStatusCancelled',
-  };
-  const statusText = statusKey[worker.status]
-    ? t(statusKey[worker.status])
-    : humanizeEnum(worker.status);
+  const statusText = workerStatusText(worker.status, t);
   const activity = activityText(worker.last_activity, t);
   const messages = worker.messages ?? [];
 
@@ -334,7 +368,13 @@ function WorkerCard({
   );
 }
 
-export default function RunWorkersPanel({runId, active = false, pollMs = 1000}: RunWorkersPanelProps) {
+export default function RunWorkersPanel({
+  runId,
+  active = false,
+  pollMs = 1000,
+  compact = false,
+  detailsHref,
+}: RunWorkersPanelProps) {
   const t = useTranslations('Runs');
   const locale = useLocale();
   const {token, ready} = useToken();
@@ -464,9 +504,21 @@ export default function RunWorkersPanel({runId, active = false, pollMs = 1000}: 
         {data && workers.length === 0 ? (
           <EmptyState title={t('workersEmpty')} className="py-6" />
         ) : null}
-        {workers.map((worker) => (
-          <WorkerCard key={worker.node_id} worker={worker} t={t} dateText={dateText} />
-        ))}
+        {compact
+          ? workers.map((worker) => (
+              <CompactWorkerRow key={worker.node_id} worker={worker} t={t} />
+            ))
+          : workers.map((worker) => (
+              <WorkerCard key={worker.node_id} worker={worker} t={t} dateText={dateText} />
+            ))}
+        {compact && detailsHref && workers.length > 0 ? (
+          <Link
+            href={detailsHref}
+            className="inline-flex h-8 items-center justify-center rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {t('workersViewDetails')}
+          </Link>
+        ) : null}
       </CardContent>
     </Card>
   );
