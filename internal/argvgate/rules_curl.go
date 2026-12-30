@@ -112,6 +112,17 @@ func validateCurlHeader(raw string) error {
 	return nil
 }
 
+// allowedCurlMethod restricts -X/--request to real HTTP methods a pentest
+// chain needs (POST login/SQLi, PUT/PATCH, DELETE, OPTIONS), excluding TRACE
+// and CONNECT. Case-insensitive, matching curl.
+func allowedCurlMethod(m string) bool {
+	switch strings.ToUpper(m) {
+	case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS":
+		return true
+	}
+	return false
+}
+
 func validateCurl(argv []string, env []EnvAssignment) (ValidatedCommand, error) {
 	if len(argv) == 0 || argv[0] != "curl" {
 		return ValidatedCommand{}, errors.New("argvgate: curl: command must be exactly curl")
@@ -131,6 +142,7 @@ func validateCurl(argv []string, env []EnvAssignment) (ValidatedCommand, error) 
 		urlFlag    string
 		urlPos     string
 		headerSeen int
+		dataSeen   int
 		head       bool
 	)
 	for i := 1; i < len(argv); i++ {
@@ -180,6 +192,30 @@ func validateCurl(argv []string, env []EnvAssignment) (ValidatedCommand, error) 
 				flagName = "--connect-timeout"
 				value = strings.TrimPrefix(tok, "--connect-timeout=")
 				hasValue = true
+			case tok == "-X" || tok == "--request":
+				flagName = "-X"
+				if i+1 >= len(argv) {
+					return ValidatedCommand{}, errors.New("argvgate: curl: request method option requires a value")
+				}
+				i++
+				value = argv[i]
+				hasValue = true
+			case strings.HasPrefix(tok, "--request="):
+				flagName = "-X"
+				value = strings.TrimPrefix(tok, "--request=")
+				hasValue = true
+			case tok == "-d" || tok == "--data" || tok == "--data-raw" || tok == "--data-binary":
+				flagName = "-d"
+				if i+1 >= len(argv) {
+					return ValidatedCommand{}, errors.New("argvgate: curl: data option requires a value")
+				}
+				i++
+				value = argv[i]
+				hasValue = true
+			case strings.HasPrefix(tok, "--data=") || strings.HasPrefix(tok, "--data-raw=") || strings.HasPrefix(tok, "--data-binary="):
+				flagName = "-d"
+				value = tok[strings.IndexByte(tok, '=')+1:]
+				hasValue = true
 			case tok == "--url":
 				if i+1 >= len(argv) {
 					return ValidatedCommand{}, errors.New("argvgate: curl: url option requires a value")
@@ -211,6 +247,20 @@ func validateCurl(argv []string, env []EnvAssignment) (ValidatedCommand, error) 
 				if err := parseCurlTimeout(value); err != nil {
 					return ValidatedCommand{}, err
 				}
+			case "-X":
+				if !allowedCurlMethod(value) {
+					return ValidatedCommand{}, errors.New("argvgate: curl: disallowed request method")
+				}
+			case "-d":
+				// @ would make curl read a local file into the body (upload/
+				// exfil vector); agents must pre-encode payloads instead.
+				if strings.HasPrefix(value, "@") {
+					return ValidatedCommand{}, errors.New("argvgate: curl: data file references are not allowed")
+				}
+				dataSeen++
+				if dataSeen > 8 {
+					return ValidatedCommand{}, errors.New("argvgate: curl: too many data arguments")
+				}
 			case "--url":
 				if value == "" || strings.HasPrefix(value, "@") {
 					return ValidatedCommand{}, errors.New("argvgate: curl: invalid url option")
@@ -232,7 +282,7 @@ func validateCurl(argv []string, env []EnvAssignment) (ValidatedCommand, error) 
 		}
 		urlPos = tok
 	}
-	_ = head // HEAD is the only supported method variant; GET is the default.
+	_ = head // method (GET default, -I HEAD, -X/-d others) is validated above.
 	urlValue := urlFlag
 	if urlValue != "" && urlPos != "" {
 		return ValidatedCommand{}, errors.New("argvgate: curl: ambiguous multiple URLs")
