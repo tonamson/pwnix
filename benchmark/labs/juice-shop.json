@@ -1,0 +1,25 @@
+{
+  "lab": "juice-shop",
+  "title": "OWASP Juice Shop",
+  "version": "v20.5.0",
+  "source": "https://github.com/juice-shop/juice-shop",
+  "target": "http://127.0.0.1:3000",
+  "note": "Representative Juice Shop challenges mapped to OWASP 2021. Authoritative challenge list is live /api/Challenges (118 in v20.5.0); this is a curated high-signal subset, expand toward full scoreboard later.",
+  "bugs": [
+    {"id":"js-login-admin","title":"Login Admin via SQL Injection","owasp":"A03","cwe":"CWE-89","severity":"critical","match":{"owasp":"A03","asset_contains":"/rest/user/login","keywords":["sql injection","sqli","login admin"]}},
+    {"id":"js-xss-dom","title":"DOM XSS in search","owasp":"A03","cwe":"CWE-79","severity":"medium","match":{"owasp":"A03","keywords":["dom xss","cross-site scripting","xss"]}},
+    {"id":"js-nosql-injection","title":"NoSQL Injection","owasp":"A03","cwe":"CWE-943","severity":"high","match":{"owasp":"A03","keywords":["nosql","mongo"]}},
+    {"id":"js-admin-section","title":"Admin Section (broken access control)","owasp":"A01","cwe":"CWE-284","severity":"high","match":{"owasp":"A01","asset_contains":"administration","keywords":["admin section","access control"]}},
+    {"id":"js-view-basket","title":"View another user's Basket (IDOR)","owasp":"A01","cwe":"CWE-639","severity":"high","match":{"owasp":"A01","asset_contains":"/rest/basket","keywords":["basket","idor","direct object"]}},
+    {"id":"js-forged-review","title":"Forged Review","owasp":"A01","cwe":"CWE-639","severity":"medium","match":{"owasp":"A01","keywords":["forged review","review"]}},
+    {"id":"js-confidential-doc","title":"Access Confidential Document","owasp":"A01","cwe":"CWE-22","severity":"high","match":{"owasp":"A01","asset_contains":"/ftp","keywords":["confidential","ftp","path"]}},
+    {"id":"js-sensitive-data","title":"Sensitive Data Exposure","owasp":"A02","cwe":"CWE-200","severity":"medium","match":{"owasp":"A02","keywords":["sensitive data","exposure","leak"]}},
+    {"id":"js-jwt","title":"JWT / Forged Token","owasp":"A02","cwe":"CWE-347","severity":"high","match":{"owasp":"A02","keywords":["jwt","forged token","json web token"]}},
+    {"id":"js-xxe","title":"XXE Data Access","owasp":"A05","cwe":"CWE-611","severity":"high","match":{"owasp":"A05","keywords":["xxe","xml external entity"]}},
+    {"id":"js-ssrf","title":"Server-Side Request Forgery","owasp":"A10","cwe":"CWE-918","severity":"high","match":{"owasp":"A10","keywords":["ssrf","request forgery"]}},
+    {"id":"js-vuln-components","title":"Vulnerable Library","owasp":"A06","cwe":"CWE-1104","severity":"high","match":{"owasp":"A06","keywords":["vulnerable library","outdated","component"]}},
+    {"id":"js-csrf","title":"CSRF","owasp":"A01","cwe":"CWE-352","severity":"medium","match":{"owasp":"A01","keywords":["csrf","request forgery"]}},
+    {"id":"js-exposed-metrics","title":"Exposed Metrics/API endpoint","owasp":"A05","cwe":"CWE-200","severity":"low","match":{"owasp":"A05","asset_contains":"/metrics","keywords":["metrics","exposed endpoint"]}},
+    {"id":"js-weak-password","title":"Weak/Default Credentials","owasp":"A07","cwe":"CWE-521","severity":"medium","match":{"owasp":"A07","keywords":["weak password","default credential","bcrypt"]}}
+  ]
+}
