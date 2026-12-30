@@ -112,6 +112,13 @@ const (
 	defaultWorkerMaxIterations     = 8
 	defaultSupervisorMaxIterations = 4
 
+	// maxWorkerEvidenceReprompts bounds how many times a role that must gather
+	// evidence (e.g. recon http_fetch) is re-prompted to call its required tool
+	// when it tries to return a final report without having done so. After this
+	// many nudges the loop stops forcing and accepts the report, so a target
+	// that is genuinely unreachable cannot pin the worker in a re-prompt loop.
+	maxWorkerEvidenceReprompts = 2
+
 	// Prompt-injection / quota-drain ceilings. Target-controlled tool output
 	// can try to make the model loop forever or request huge tool batches.
 	// Per-invocation MaxIterations alone is insufficient because an approval

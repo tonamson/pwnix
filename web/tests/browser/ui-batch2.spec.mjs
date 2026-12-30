@@ -120,7 +120,8 @@ test.describe('UI batch 2', () => {
     await expect(page.getByText(/sha256:deadbeef/).first()).toBeVisible();
     await expect(page.getByText(/Scope rules/).first()).toBeVisible();
     await expect(page.getByTestId('approval-detail-expiry')).toBeVisible();
-    await page.getByTestId('approval-approve').click();
+    // Approve is now one-click; the deny control still opens a confirm dialog.
+    await page.getByTestId('approval-deny').click();
     await expect(page.getByRole('dialog')).toBeVisible();
 
     await page.goto(`${baseURL}/en/findings?engagement_id=eng-1`, {waitUntil: 'networkidle'});
