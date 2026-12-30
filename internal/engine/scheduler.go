@@ -1008,7 +1008,7 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 		EngagementSummary: engSummary,
 		SupervisorContext: supCtx,
 		CaseDigest:        "",
-		Frontier:          "",
+		Frontier:          e.honeypotEndpointHints(ctx, run.ID),
 		AttackIdeasDigest: attackDigest,
 		ToolMatrixSummary: e.plannerToolMatrixSummaryFor(ctx, run.EngagementID),
 		AvailableTools:    availableTools,
