@@ -46,6 +46,17 @@ func TestNormalizeHTTPPOCToCurlConfig(t *testing.T) {
 			in:   `curl http://172.31.240.10:3000/metrics`,
 			want: []string{`url = "http://172.31.240.10:3000/metrics"`},
 		},
+		{
+			name:   "raw GET request line",
+			in:     `GET {{PWNIX_POC_TARGET}}/ftp/acquisitions.md`,
+			want:   []string{`url = "{{PWNIX_POC_TARGET}}/ftp/acquisitions.md"`},
+			absent: []string{"GET {{", "request ="},
+		},
+		{
+			name: "raw POST request line with version",
+			in:   `POST {{PWNIX_POC_TARGET}}/rest/user/login HTTP/1.1`,
+			want: []string{`url = "{{PWNIX_POC_TARGET}}/rest/user/login"`, `request = "POST"`},
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

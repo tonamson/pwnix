@@ -32,39 +32,55 @@ func normalizeHTTPPOCToCurlConfig(script string) string {
 			return script
 		}
 	}
-	// Only transform a shell curl command.
 	s = strings.ReplaceAll(s, "\\\n", " ")
 	toks := shellSplit(s)
-	if len(toks) == 0 || !strings.EqualFold(toks[0], "curl") {
+	if len(toks) == 0 {
 		return script
 	}
 	var url, method, data string
 	var headers []string
-	for i := 1; i < len(toks); i++ {
-		tk := toks[i]
-		switch {
-		case tk == "-X" || tk == "--request":
-			if i+1 < len(toks) {
-				method = toks[i+1]
-				i++
-			}
-		case tk == "-H" || tk == "--header":
-			if i+1 < len(toks) {
-				headers = append(headers, toks[i+1])
-				i++
-			}
-		case tk == "-d" || tk == "--data" || tk == "--data-raw" || tk == "--data-binary":
-			if i+1 < len(toks) {
-				data = toks[i+1]
-				i++
-			}
-		case strings.HasPrefix(tk, "-"):
-			// Skip other flags (combined short flags like -sS carry no value).
-		default:
-			if url == "" && (strings.Contains(tk, "://") || strings.Contains(tk, "{{PWNIX_POC_TARGET}}")) {
-				url = tk
+	switch {
+	case strings.EqualFold(toks[0], "curl"):
+		// Shell curl command: `curl -sS -X POST -H '...' -d '...' '<url>'`.
+		for i := 1; i < len(toks); i++ {
+			tk := toks[i]
+			switch {
+			case tk == "-X" || tk == "--request":
+				if i+1 < len(toks) {
+					method = toks[i+1]
+					i++
+				}
+			case tk == "-H" || tk == "--header":
+				if i+1 < len(toks) {
+					headers = append(headers, toks[i+1])
+					i++
+				}
+			case tk == "-d" || tk == "--data" || tk == "--data-raw" || tk == "--data-binary":
+				if i+1 < len(toks) {
+					data = toks[i+1]
+					i++
+				}
+			case strings.HasPrefix(tk, "-"):
+				// Skip other flags (combined short flags like -sS carry no value).
+			default:
+				if url == "" && isPOCURL(tk) {
+					url = tk
+				}
 			}
 		}
+	case isHTTPMethod(toks[0]):
+		// Raw request line: `GET <url> [HTTP/1.1]`.
+		if m := strings.ToUpper(toks[0]); m != "GET" {
+			method = m
+		}
+		for _, tk := range toks[1:] {
+			if isPOCURL(tk) {
+				url = tk
+				break
+			}
+		}
+	default:
+		return script
 	}
 	if url == "" {
 		return script
@@ -81,6 +97,18 @@ func normalizeHTTPPOCToCurlConfig(script string) string {
 		fmt.Fprintf(&b, "data = %q\n", data)
 	}
 	return b.String()
+}
+
+func isPOCURL(tk string) bool {
+	return strings.Contains(tk, "://") || strings.Contains(tk, "{{PWNIX_POC_TARGET}}")
+}
+
+func isHTTPMethod(tk string) bool {
+	switch strings.ToUpper(tk) {
+	case "GET", "HEAD", "POST", "PUT", "DELETE", "PATCH", "OPTIONS", "TRACE":
+		return true
+	}
+	return false
 }
 
 // shellSplit tokenizes a command line, honoring single and double quotes and
