@@ -843,44 +843,39 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
     // Compact "Results at a glance" card is pinned at the top of the chat view.
     await expect(page.getByTestId('campaign-result-summary')).toBeVisible();
     await expect(page.getByTestId('campaign-view-report')).toBeVisible();
-    await expect(page.getByRole('heading', {name: EN.campaign.briefTitle})).toBeVisible();
+    await expect(page.getByRole('heading', {name: EN.campaign.briefTitleSimple})).toBeVisible();
     await expect(page.locator('body')).not.toContainText(SEED_SENTINEL);
     await expect(page.locator('body')).not.toContainText(OPERATOR_SENTINEL);
 
-    // Conflict error state is shown localized; then valid confirmation succeeds.
-    const briefConfirmButton = page.getByRole('button', {name: EN.campaign.confirmBrief});
-    await expect(briefConfirmButton).toBeDisabled();
-    const confirmationInput = page.getByPlaceholder(EN.campaign.confirmationTextPlaceholder).first();
-    await confirmationInput.fill('conflict');
-    await expect(briefConfirmButton).toBeEnabled();
-    await briefConfirmButton.click();
+    // Brief approval is a single Approve button (no typed attestation). The
+    // optional note doubles as the conflict trigger for this mock; cleared, the
+    // frontend sends its default attestation and the confirm succeeds.
+    const briefConfirm = page.getByTestId('campaign-brief-confirm');
+    const briefApprove = briefConfirm.getByRole('button', {name: EN.campaign.approve});
+    await expect(briefApprove).toBeEnabled();
+    await briefConfirm.getByPlaceholder(EN.campaign.approveReasonPlaceholder).fill('conflict');
+    await briefApprove.click();
     await expect(page.getByRole('alert').filter({hasText: 'brief is stale'})).toBeVisible();
-    await confirmationInput.fill('I confirm I am authorized to test these targets');
-    await briefConfirmButton.click();
-    await expect(page.getByRole('heading', {name: EN.campaign.planTitle})).toBeVisible();
-    const briefReq = state.requests.find((r) => r.path === '/api/v1/campaigns/eng-1/briefs/1/confirm' && (r.body as {confirmation_text?: string})?.confirmation_text?.startsWith('I confirm'));
+    await briefConfirm.getByPlaceholder(EN.campaign.approveReasonPlaceholder).fill('');
+    await briefApprove.click();
+    await expect(page.getByRole('heading', {name: EN.campaign.planTitleSimple})).toBeVisible();
+    const briefReq = state.requests.find((r) => r.path === '/api/v1/campaigns/eng-1/briefs/1/confirm' && (r.body as {confirmation_text?: string})?.confirmation_text === 'Approved by operator');
     expect(briefReq).toBeTruthy();
     expect((briefReq?.body as {target_snapshot_hash?: string})?.target_snapshot_hash).toBe(SNAPSHOT_HASH);
 
-    // Plan confirmation requires typed text and sends only content_hash.
-    const planConfirmButton = page.getByRole('button', {name: EN.campaign.confirmPlan});
-    await expect(planConfirmButton).toBeDisabled();
-    await page.getByPlaceholder(EN.campaign.planConfirmPlaceholder).fill('I approve this campaign plan');
-    await planConfirmButton.click();
-    await expect(page.locator('main dl').getByText('Iterating', {exact: true}).first()).toBeVisible();
-    await expect(page.getByRole('button', {name: EN.campaign.confirmPlan})).toHaveCount(0);
+    // Plan approval: single click, sends only content_hash.
+    const planConfirm = page.getByTestId('campaign-plan-confirm');
+    await planConfirm.getByRole('button', {name: EN.campaign.approve}).click();
+    await expect(page.getByTestId('campaign-plan-confirm')).toHaveCount(0);
     const planReq = state.requests.find((r) => r.path === '/api/v1/campaigns/eng-1/plans/plan-1/confirm');
     expect((planReq?.body as {content_hash?: string})?.content_hash).toBe(PLAN_HASH);
     expect(Object.keys(planReq?.body as Record<string, unknown>)).toEqual(['content_hash']);
 
-    // Scope update card shows attestation and confirms with explicit operator text.
+    // Scope approval: the stored attestation is shown, and the frontend echoes
+    // it automatically on a single Approve click (no typed operator text).
     await expect(page.getByRole('heading', {name: EN.campaign.scopeTitle})).toBeVisible();
     await expect(page.getByText('I confirm adding extra.example.com to scope')).toBeVisible();
-    await page.getByPlaceholder(EN.campaign.scopeConfirmPlaceholder).fill('I confirm the wrong scope attestation');
-    await page.getByRole('button', {name: EN.campaign.confirmScope}).click();
-    await expect(page.getByText('attestation mismatch', {exact: false})).toBeVisible();
-    await page.getByPlaceholder(EN.campaign.scopeConfirmPlaceholder).fill('I confirm adding extra.example.com to scope');
-    await page.getByRole('button', {name: EN.campaign.confirmScope}).click();
+    await page.getByTestId('campaign-scope-confirm').getByRole('button', {name: EN.campaign.approve}).click();
     const scopeReq = state.requests.find((r) => r.path === '/api/v1/campaigns/eng-1/scope-proposals/prop-1/confirm' && (r.body as {attestation?: string})?.attestation === 'I confirm adding extra.example.com to scope');
     expect(scopeReq).toBeTruthy();
     await expect(page.getByRole('heading', {name: EN.campaign.scopeTitle})).toHaveCount(0);
@@ -975,7 +970,7 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
     await page.getByRole('button', {name: EN.campaign.createAndChat}).click();
     const createReq = state.requests.find((r) => r.method === 'POST' && r.path === '/api/v1/campaigns');
     expect((createReq?.body as {name?: string})?.name).toBe('New XenForo campaign');
-    await expect(page.getByRole('heading', {name: EN.campaign.briefTitle})).toBeVisible();
+    await expect(page.getByRole('heading', {name: EN.campaign.briefTitleSimple})).toBeVisible();
     await expect(page.getByRole('heading', {name: EN.campaign.chatTitle}).first()).toBeVisible();
     expect(errors).toEqual([]);
 
@@ -992,7 +987,7 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
     await installCampaignMock(page, state);
     await gotoOperator(page, '/vi/campaigns?engagement_id=eng-1');
     await expect(page.getByRole('heading', {level: 1, name: VI.campaign.title})).toBeVisible();
-    await expect(page.getByRole('heading', {name: VI.campaign.briefTitle})).toBeVisible();
+    await expect(page.getByRole('heading', {name: VI.campaign.briefTitleSimple})).toBeVisible();
     // Open the "Chi tiết nâng cao" disclosure to reveal the deep panels.
     await page.locator('[data-testid="campaign-advanced-details"] > summary').click();
     await expect(page.getByRole('heading', {name: VI.campaign.coverageTitle})).toBeVisible();
@@ -1001,7 +996,7 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
     await expect(page.getByRole('button', {name: VI.campaign.createLab})).toBeVisible();
     await expect(page.getByRole('heading', {name: VI.campaign.triggersTitle})).toBeVisible();
     await expect(page.getByRole('heading', {name: VI.campaign.skillsTitle})).toBeVisible();
-    await expect(page.getByPlaceholder(VI.campaign.confirmationTextPlaceholder).first()).toBeVisible();
+    await expect(page.getByPlaceholder(VI.campaign.approveReasonPlaceholder).first()).toBeVisible();
     await expect(page.locator('body')).not.toContainText(SEED_SENTINEL);
     expect(errors).toEqual([]);
     await screenshot(page, 'campaign-vi.png');

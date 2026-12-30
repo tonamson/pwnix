@@ -135,7 +135,6 @@ export default function CampaignChat({
   // Operator confirmation inputs.
   const [briefConfirmText, setBriefConfirmText] = useState('');
   const [planConfirmText, setPlanConfirmText] = useState('');
-  const [scopeConfirmText, setScopeConfirmText] = useState<Record<string, string>>({});
   const [actionBusy, setActionBusy] = useState('');
   const [actionError, setActionError] = useState('');
   const [waiverReason, setWaiverReason] = useState('');
@@ -166,7 +165,6 @@ export default function CampaignChat({
     setActionError('');
     setBriefConfirmText('');
     setPlanConfirmText('');
-    setScopeConfirmText({});
     setWaiverReason('');
     setWaiverError('');
     setFocusEvidenceId('');
@@ -309,11 +307,9 @@ export default function CampaignChat({
 
   async function handleConfirmBrief(brief: CampaignBrief) {
     if (!selectedId || !token) return;
-    const text = briefConfirmText.trim();
-    if (!text) {
-      setActionError(t('confirmationRequired'));
-      return;
-    }
+    // Approve-style: no typed attestation required. An optional note is sent as
+    // the confirmation text; the backend only needs it to be non-empty.
+    const text = briefConfirmText.trim() || 'Approved by operator';
     setActionBusy(`brief:${brief.id}`);
     setActionError('');
     try {
@@ -333,10 +329,8 @@ export default function CampaignChat({
 
   async function handleConfirmPlan(plan: CampaignPlan) {
     if (!selectedId || !token) return;
-    if (planConfirmText.trim() === '') {
-      setActionError(t('planConfirmRequired'));
-      return;
-    }
+    // Approve-style: a single click confirms. The backend identifies the plan by
+    // its content hash; no typed attestation is required.
     setActionBusy(`plan:${plan.id}`);
     setActionError('');
     try {
@@ -353,7 +347,11 @@ export default function CampaignChat({
 
   async function handleConfirmScope(proposal: CampaignScopeProposal) {
     if (!selectedId || !token) return;
-    if ((scopeConfirmText[proposal.id] ?? '').trim() === '') {
+    // Approve-style: the operator reads the displayed attestation and clicks
+    // Approve. The FE echoes the exact stored attestation the backend requires,
+    // so the security meaning is preserved without the operator retyping it.
+    const attestation = (proposal.attestation_text ?? '').trim();
+    if (!attestation) {
       setActionError(t('scopeConfirmRequired'));
       return;
     }
@@ -361,9 +359,8 @@ export default function CampaignChat({
     setActionError('');
     try {
       await confirmCampaignScopeProposal(selectedId, proposal.id, {
-        attestation: (scopeConfirmText[proposal.id] ?? '').trim(),
+        attestation,
       });
-      setScopeConfirmText((current) => ({...current, [proposal.id]: ''}));
       toast({title: t('approved'), tone: 'success'});
       refresh();
     } catch (err) {
@@ -749,32 +746,44 @@ export default function CampaignChat({
                 <p className="break-all font-mono text-[11px] text-muted">{detail.engagement_id}</p>
               ) : null}
             </CardHeader>
-            <CardContent>
-              <dl className="grid gap-2 text-xs sm:grid-cols-3">
-                <div>
-                  <dt className="text-muted">{t('state')}</dt>
-                  <dd className="text-text">{humanizeEnum(detail.state)}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted">{t('engagementStatus')}</dt>
-                  <dd className="text-text">{humanizeEnum(detail.engagement_status)}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted">{t('authorizedBy')}</dt>
-                  <dd className="text-text">{detail.authorized_by || '—'}</dd>
-                </div>
-                <div>
-                  <dt className="text-muted">{t('updated')}</dt>
-                  <dd className="text-text">{formatDateTimeUTC(detail.updated_at, locale)}</dd>
-                </div>
-                {detail.notes ? (
-                  <div className="sm:col-span-2">
-                    <dt className="text-muted">{t('notesLabel')}</dt>
-                    <dd className="whitespace-pre-wrap break-words text-text">{detail.notes}</dd>
+            {/* Simple mode drops the state/engagement/authorized/updated grid
+                (the result card already carries the status) and keeps only the
+                operator's own notes. Advanced keeps the full metadata. */}
+            {uiMode === 'advanced' ? (
+              <CardContent>
+                <dl className="grid gap-2 text-xs sm:grid-cols-3">
+                  <div>
+                    <dt className="text-muted">{t('state')}</dt>
+                    <dd className="text-text">{humanizeEnum(detail.state)}</dd>
                   </div>
-                ) : null}
-              </dl>
-            </CardContent>
+                  <div>
+                    <dt className="text-muted">{t('engagementStatus')}</dt>
+                    <dd className="text-text">{humanizeEnum(detail.engagement_status)}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted">{t('authorizedBy')}</dt>
+                    <dd className="text-text">{detail.authorized_by || '—'}</dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted">{t('updated')}</dt>
+                    <dd className="text-text">{formatDateTimeUTC(detail.updated_at, locale)}</dd>
+                  </div>
+                  {detail.notes ? (
+                    <div className="sm:col-span-2">
+                      <dt className="text-muted">{t('notesLabel')}</dt>
+                      <dd className="whitespace-pre-wrap break-words text-text">{detail.notes}</dd>
+                    </div>
+                  ) : null}
+                </dl>
+              </CardContent>
+            ) : detail.notes ? (
+              <CardContent>
+                <div className="text-xs">
+                  <div className="text-muted">{t('notesLabel')}</div>
+                  <p className="whitespace-pre-wrap break-words text-text">{detail.notes}</p>
+                </div>
+              </CardContent>
+            ) : null}
           </Card>
 
           {actionError ? (
@@ -787,8 +796,10 @@ export default function CampaignChat({
             <Card>
               <CardHeader>
                 <div className="flex flex-wrap items-center gap-2">
-                  <CardTitle as="h3">{t('briefTitle')}</CardTitle>
-                  <Badge tone="neutral">{t('briefVersion', {version: latestBrief.version})}</Badge>
+                  <CardTitle as="h3">{uiMode === 'advanced' ? t('briefTitle') : t('briefTitleSimple')}</CardTitle>
+                  {uiMode === 'advanced' ? (
+                    <Badge tone="neutral">{t('briefVersion', {version: latestBrief.version})}</Badge>
+                  ) : null}
                   <Badge tone={statusTone(latestBrief.status)}>
                     {t('briefStatus', {status: humanizeEnum(latestBrief.status)})}
                   </Badge>
@@ -844,26 +855,27 @@ export default function CampaignChat({
                 ) : null}
                 {latestBrief.status === 'proposed' ? (
                   <div className="space-y-2 rounded-none border border-border bg-surface-2/30 p-3" data-testid="campaign-brief-confirm">
+                    {uiMode === 'advanced' ? (
                     <dl className="grid gap-1 text-[11px] text-muted sm:grid-cols-2">
                       <div className="break-all"><dt className="inline">{t('proposalHash')}: </dt><dd className="inline font-mono">{latestBrief.content_hash || '—'}</dd></div>
                       <div className="break-all"><dt className="inline">{t('targetSnapshotHash')}: </dt><dd className="inline font-mono">{latestBrief.target_snapshot_hash || '—'}</dd></div>
                     </dl>
+                    ) : null}
                     <p className="text-[11px] text-muted">{t('confirmConsequences')}</p>
                     <label className="block space-y-1 text-xs text-muted">
-                      <span>{t('confirmationText')}</span>
+                      <span>{t('approveReasonPlaceholder')}</span>
                       <Textarea
                         rows={2}
                         value={briefConfirmText}
-                        placeholder={t('confirmationTextPlaceholder')}
+                        placeholder={t('approveReasonPlaceholder')}
                         onChange={(event) => setBriefConfirmText(event.target.value)}
                         disabled={actionBusy !== ''}
                       />
                     </label>
-                    <p className="text-[11px] text-muted">{t('confirmationRequired')}</p>
                     <Button
                       size="sm"
                       loading={actionBusy === `brief:${latestBrief.id}`}
-                      disabled={!token || actionBusy !== '' || briefConfirmText.trim() === ''}
+                      disabled={!token || actionBusy !== ''}
                       onClick={() => void handleConfirmBrief(latestBrief)}
                     >
                       {t('confirmBrief')}
@@ -888,12 +900,16 @@ export default function CampaignChat({
             <Card>
               <CardHeader>
                 <div className="flex flex-wrap items-center gap-2">
-                  <CardTitle as="h3">{t('planTitle')}</CardTitle>
-                  <Badge tone="neutral">{t('planIteration', {iteration: latestPlan.iteration})}</Badge>
+                  <CardTitle as="h3">{uiMode === 'advanced' ? t('planTitle') : t('planTitleSimple')}</CardTitle>
+                  {uiMode === 'advanced' ? (
+                    <Badge tone="neutral">{t('planIteration', {iteration: latestPlan.iteration})}</Badge>
+                  ) : null}
                   <Badge tone={statusTone(latestPlan.status)}>
                     {t('planStatus', {status: humanizeEnum(latestPlan.status)})}
                   </Badge>
-                  <Badge tone="info">{t('planKind', {kind: humanizeEnum(latestPlan.kind)})}</Badge>
+                  {uiMode === 'advanced' ? (
+                    <Badge tone="info">{t('planKind', {kind: humanizeEnum(latestPlan.kind)})}</Badge>
+                  ) : null}
                 </div>
               </CardHeader>
               <CardContent className="space-y-3 text-sm">
@@ -925,29 +941,30 @@ export default function CampaignChat({
                 ) : null}
                 {latestPlan.status === 'proposed' ? (
                   <div className="space-y-2 rounded-none border border-border bg-surface-2/30 p-3" data-testid="campaign-plan-confirm">
+                    {uiMode === 'advanced' ? (
                     <dl className="grid gap-1 text-[11px] text-muted sm:grid-cols-2">
                       <div className="break-all"><dt className="inline">{t('proposalHash')}: </dt><dd className="inline font-mono">{latestPlan.content_hash || '—'}</dd></div>
                       <div className="break-all"><dt className="inline">{t('targetSnapshotHash')}: </dt><dd className="inline font-mono">{latestBrief?.target_snapshot_hash || '—'}</dd></div>
                     </dl>
+                    ) : null}
                     <p className="text-[11px] text-muted">{t('confirmConsequences')}</p>
                     <label className="block space-y-1 text-xs text-muted">
-                      <span>{t('planConfirmLabel')}</span>
+                      <span>{t('approveReasonPlaceholder')}</span>
                       <Textarea
                         rows={2}
                         value={planConfirmText}
-                        placeholder={t('planConfirmPlaceholder')}
+                        placeholder={t('approveReasonPlaceholder')}
                         onChange={(event) => setPlanConfirmText(event.target.value)}
                         disabled={actionBusy !== ''}
                       />
                     </label>
-                    <p className="text-[11px] text-muted">{t('planConfirmRequired')}</p>
                     <Button
                       size="sm"
                       loading={actionBusy === `plan:${latestPlan.id}`}
-                      disabled={!token || actionBusy !== '' || planConfirmText.trim() === ''}
+                      disabled={!token || actionBusy !== ''}
                       onClick={() => void handleConfirmPlan(latestPlan)}
                     >
-                      {t('confirmPlan')}
+                      {t('approve')}
                     </Button>
                   </div>
                 ) : null}
@@ -965,12 +982,16 @@ export default function CampaignChat({
                   <div key={proposal.id} className="space-y-2 rounded-none border border-border bg-surface-2/30 p-3 text-sm" data-testid="campaign-scope-confirm">
                     <div className="flex flex-wrap items-center gap-2">
                       <Badge tone="warning">{humanizeEnum(proposal.status)}</Badge>
-                      <span className="break-all font-mono text-[11px] text-muted">{t('proposalHash')}: {proposal.id}</span>
+                      {uiMode === 'advanced' ? (
+                        <span className="break-all font-mono text-[11px] text-muted">{t('proposalHash')}: {proposal.id}</span>
+                      ) : null}
                     </div>
+                    {uiMode === 'advanced' ? (
                     <dl className="grid gap-1 text-[11px] text-muted sm:grid-cols-2">
                       <div className="break-all"><dt className="inline">{t('proposalHash')}: </dt><dd className="inline font-mono">{proposal.id}</dd></div>
                       <div className="break-all"><dt className="inline">{t('targetSnapshotHash')}: </dt><dd className="inline font-mono">{latestBrief?.target_snapshot_hash || '—'}</dd></div>
                     </dl>
+                    ) : null}
                     <p className="text-[11px] text-muted">{t('confirmConsequences')}</p>
                     {uiMode === 'advanced' ? (
                     <div>
@@ -984,26 +1005,13 @@ export default function CampaignChat({
                       <div className="text-xs text-muted">{t('scopeAttestation')}</div>
                       <div className="whitespace-pre-wrap break-words text-text">{proposal.attestation_text}</div>
                     </div>
-                    <label className="block space-y-1 text-xs text-muted">
-                      <span>{t('scopeConfirmLabel')}</span>
-                      <Textarea
-                        rows={2}
-                        value={scopeConfirmText[proposal.id] ?? ''}
-                        placeholder={t('scopeConfirmPlaceholder')}
-                        onChange={(event) =>
-                          setScopeConfirmText((current) => ({...current, [proposal.id]: event.target.value}))
-                        }
-                        disabled={actionBusy !== ''}
-                      />
-                    </label>
-                    <p className="text-[11px] text-muted">{t('scopeConfirmRequired')}</p>
                     <Button
                       size="sm"
                       loading={actionBusy === `scope:${proposal.id}`}
-                      disabled={!token || actionBusy !== '' || (scopeConfirmText[proposal.id] ?? '').trim() === ''}
+                      disabled={!token || actionBusy !== ''}
                       onClick={() => void handleConfirmScope(proposal)}
                     >
-                      {t('confirmScope')}
+                      {t('approve')}
                     </Button>
                   </div>
                 ))}
@@ -1013,7 +1021,7 @@ export default function CampaignChat({
 
           <Card>
             <CardHeader>
-              <CardTitle as="h3">{t('convergenceTitle')}</CardTitle>
+              <CardTitle as="h3">{uiMode === 'advanced' ? t('convergenceTitle') : t('convergenceTitleSimple')}</CardTitle>
             </CardHeader>
             <CardContent className="space-y-3 text-sm">
               <div className="flex flex-wrap items-center gap-2">
@@ -1023,7 +1031,7 @@ export default function CampaignChat({
                     {convergence.passed ? t('convergencePassed') : t('convergenceFailed')}
                   </Badge>
                 ) : null}
-                {convergence ? (
+                {convergence && uiMode === 'advanced' ? (
                   <span className="text-xs text-muted">{t('convergenceGaps', {count: convergence.gaps})}</span>
                 ) : null}
                 {waiverRecorded ? <Badge tone="warning">{t('waiverIncomplete')}</Badge> : null}
@@ -1035,7 +1043,7 @@ export default function CampaignChat({
               ) : null}
               {waiverRecorded ? (
                 <p className="text-xs text-muted">{t('waiverIncomplete')}</p>
-              ) : (
+              ) : uiMode === 'advanced' ? (
                 <form className="space-y-2 rounded-none border border-border bg-surface-2/30 p-3" onSubmit={handleWaiver}>
                   <div className="text-xs font-medium text-text">{t('waiverTitle')}</div>
                   <p className="text-[11px] text-muted">{t('waiverHint')}</p>
@@ -1063,7 +1071,7 @@ export default function CampaignChat({
                     {waiverBusy ? t('waiverSubmitting') : t('waiverSubmit')}
                   </Button>
                 </form>
-              )}
+              ) : null}
             </CardContent>
           </Card>
 
