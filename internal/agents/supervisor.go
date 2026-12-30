@@ -1449,6 +1449,7 @@ func (s *Set) SupervisorRespond(ctx context.Context, req SupervisorRequest) (Sup
 		reply.ToolCalls = append(reply.ToolCalls, res.ToolCalls...)
 		messages = append(messages, assistantToolCallsMessage(res.Text, res.ToolCalls))
 		for _, call := range res.ToolCalls {
+			emitToolCall(req.Stream, call.Name)
 			output, isError := invokeSupervisorTool(ctx, req.Tools, req, nonce, call)
 			messages = append(messages, toolResultMessage(call, output, isError))
 		}

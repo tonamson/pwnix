@@ -18,7 +18,21 @@ const (
 	StreamKindThinking = "thinking"
 	// StreamKindAnswer carries user-facing answer deltas.
 	StreamKindAnswer = "answer"
+	// StreamKindToolCall carries the name of a tool the model is invoking this
+	// turn, emitted as the call is dispatched so the UI can show live activity
+	// instead of the turn running silently. text is the tool name (never a
+	// delta).
+	StreamKindToolCall = "tool_call"
 )
+
+// emitToolCall reports a dispatched tool call to the stream sink, if any. Safe
+// to call with a nil sink or empty name.
+func emitToolCall(sink StreamSink, name string) {
+	if sink == nil || name == "" {
+		return
+	}
+	sink(StreamKindToolCall, name)
+}
 
 // replyStreamer adapts raw provider deltas into user-facing "answer"/"thinking"
 // deltas for one assistant turn. The assistant answer is a JSON object

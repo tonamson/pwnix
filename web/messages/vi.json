@@ -1269,6 +1269,7 @@
     "liveReconnecting": "Đang kết nối lại...",
     "responding": "Supervisor đang trả lời…",
     "thinking": "Suy nghĩ",
+    "toolActivityLabel": "Đang thực hiện:",
     "responseTimeout": "Supervisor đang xử lý lâu hơn dự kiến. Câu trả lời sẽ hiện ở đây ngay khi sẵn sàng.",
     "pendingApprovalsLabel": "Lệnh chờ phê duyệt",
     "pendingApprovalsTitle": "Đang chờ bạn phê duyệt ({count})",
@@ -2781,6 +2782,7 @@
     "roleOperator": "Người vận hành",
     "roleAssistant": "Trợ lý",
     "thinking": "Suy nghĩ",
+    "toolActivityLabel": "Đang thực hiện:",
     "messageListLabel": "Cuộc trò chuyện với trợ lý",
     "loadOlder": "Tải tin nhắn cũ hơn",
     "loadingOlder": "Đang tải tin nhắn cũ"

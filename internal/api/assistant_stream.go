@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -16,11 +17,27 @@ import (
 // answer and thinking so far, the turn status, and a monotonic version so the
 // client can ignore stale/duplicate frames.
 type streamProgressPayload struct {
-	Status           string `json:"status"`
-	Answer           string `json:"answer"`
-	Thinking         string `json:"thinking"`
-	RequestMessageID string `json:"request_message_id"`
-	Version          int64  `json:"version"`
+	Status           string   `json:"status"`
+	Answer           string   `json:"answer"`
+	Thinking         string   `json:"thinking"`
+	ToolActivity     []string `json:"tool_activity"`
+	RequestMessageID string   `json:"request_message_id"`
+	Version          int64    `json:"version"`
+}
+
+// decodeToolActivity parses the stored JSON array of tool-call names, returning
+// a non-nil empty slice on empty/invalid input so the field is always an array.
+func decodeToolActivity(raw string) []string {
+	out := []string{}
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return out
+	}
+	_ = json.Unmarshal([]byte(raw), &out)
+	if out == nil {
+		return []string{}
+	}
+	return out
 }
 
 // streamProgress writes a text/event-stream response that polls the
@@ -61,6 +78,7 @@ func (s *Server) streamProgress(w http.ResponseWriter, r *http.Request, source, 
 			Status:           progress.Status,
 			Answer:           progress.Answer,
 			Thinking:         progress.Thinking,
+			ToolActivity:     decodeToolActivity(progress.ToolActivity),
 			RequestMessageID: progress.RequestMessageID,
 			Version:          progress.Version,
 		}
