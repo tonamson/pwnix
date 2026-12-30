@@ -297,43 +297,49 @@ export default function EvidenceValue({
         </div>
       ) : (
         <div className="space-y-2" role="region" aria-label={t('valueLabel')}>
-          <pre
-            ref={valueRef}
-            tabIndex={0}
-            aria-label={t('valueLabel')}
-            data-testid={`evidence-plaintext-${artifactId}`}
-            className={`${rawExpanded ? 'max-h-[36rem]' : 'max-h-28'} overflow-auto whitespace-pre-wrap break-all rounded-none border border-danger/40 bg-bg p-3 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring`}
-          >
-            {valueText}
-          </pre>
           <div className="flex flex-wrap items-center gap-2">
-            {(valueText?.length ?? 0) > 200 ? (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                onClick={() => setRawExpanded((open) => !open)}
-                data-testid={`evidence-expand-${artifactId}`}
-                aria-expanded={rawExpanded}
-              >
-                {rawExpanded ? t('collapseRaw') : t('expandRaw')}
-              </Button>
-            ) : null}
-            {policy.copy ? (
-              <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void copy()} data-testid={`evidence-copy-${artifactId}`}>
-                {copied ? t('copied') : t('copy')}
-              </Button>
-            ) : null}
-            {policy.download ? (
-              <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void download()} data-testid={`evidence-download-${artifactId}`}>
-                {t('download')}
-              </Button>
-            ) : null}
-            <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={conceal} data-testid={`evidence-conceal-${artifactId}`}>
-              {t('conceal')}
+            <span className="text-[11px] font-medium text-text">{t('rawResponseLabel')}</span>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setRawExpanded((open) => !open)}
+              data-testid={`evidence-expand-${artifactId}`}
+              aria-expanded={rawExpanded}
+            >
+              {rawExpanded ? t('collapseRaw') : t('expandRaw')}
             </Button>
           </div>
-          {policy.copy ? <p className="text-[11px] text-muted">{t('copyAuditNote')}</p> : null}
+          <p className="text-[11px] text-muted">{t('rawResponseHint')}</p>
+          {rawExpanded ? (
+            <>
+              <pre
+                ref={valueRef}
+                tabIndex={0}
+                aria-label={t('valueLabel')}
+                data-testid={`evidence-plaintext-${artifactId}`}
+                className="max-h-[36rem] overflow-auto whitespace-pre-wrap break-all rounded-none border border-danger/40 bg-bg p-3 font-mono text-xs text-text focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {valueText}
+              </pre>
+              <div className="flex flex-wrap items-center gap-2">
+                {policy.copy ? (
+                  <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void copy()} data-testid={`evidence-copy-${artifactId}`}>
+                    {copied ? t('copied') : t('copy')}
+                  </Button>
+                ) : null}
+                {policy.download ? (
+                  <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => void download()} data-testid={`evidence-download-${artifactId}`}>
+                    {t('download')}
+                  </Button>
+                ) : null}
+                <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={conceal} data-testid={`evidence-conceal-${artifactId}`}>
+                  {t('conceal')}
+                </Button>
+              </div>
+              {policy.copy ? <p className="text-[11px] text-muted">{t('copyAuditNote')}</p> : null}
+            </>
+          ) : null}
         </div>
       )}
 

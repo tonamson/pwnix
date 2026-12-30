@@ -731,6 +731,11 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
                 <span className="flex flex-col">
                   <span>{t('autoApproveHttpFetch')}</span>
                   <span className="text-xs text-muted">{t('autoApproveHttpFetchHelp')}</span>
+                  {policyForm.auto_approve_http_fetch ? (
+                    <span className="mt-1 text-xs text-warning" data-testid="owner-authorized-warning">
+                      {t('autoApproveHttpFetchWarning')}
+                    </span>
+                  ) : null}
                 </span>
               </label>
               <label className="flex items-center gap-2 text-sm text-text">
