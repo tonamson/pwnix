@@ -15,7 +15,6 @@ import {
 import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
-import {useUiMode} from '@/components/use-ui-mode';
 import type {Engagement, EngagementInput, Run} from '@/lib/types';
 import {
   Badge,
@@ -392,7 +391,6 @@ export default function EngagementDetail({
   const locale = useLocale();
   const {toast} = useToast();
   const {token, ready} = useToken();
-  const [uiMode] = useUiMode();
 
   const [engagement, setEngagement] = useState<Engagement | null>(null);
   const [loading, setLoading] = useState(true);
@@ -656,12 +654,9 @@ export default function EngagementDetail({
 
           <div className="mt-6 grid items-start gap-6 lg:grid-cols-3">
             <div className="space-y-6 lg:col-span-2">
-              {/* Live workers stream raw request/response captures — useful for
-                  operators drilling in, but noise on the simple overview. Keep
-                  it to Advanced mode. */}
-              {uiMode === 'advanced' ? (
-                <EngagementWorkersCard engagementId={engagement.id} />
-              ) : null}
+              {/* The card itself renders a compact one-line-per-worker summary
+                  in simple mode and the full live panel in Advanced. */}
+              <EngagementWorkersCard engagementId={engagement.id} />
               <EngagementInsights engagementId={engagement.id} />
             </div>
 
