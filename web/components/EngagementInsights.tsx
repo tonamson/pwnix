@@ -179,6 +179,32 @@ function FindingCard({
   );
 }
 
+// Compact, clickable finding row for the simplified (simple-mode) overview.
+// Each row links straight to the finding's own detail on the findings page, so
+// the overview stays a scannable list instead of a wall of expanded cards.
+function FindingRow({
+  engagementId,
+  finding,
+  severityLabel,
+}: {
+  engagementId: string;
+  finding: ReportFinding;
+  severityLabel: (sev: string) => string;
+}) {
+  return (
+    <Link
+      href={{pathname: '/findings', query: {engagement_id: engagementId, finding_id: finding.id}}}
+      className="flex items-center gap-3 rounded-none border border-border bg-surface p-3 hover:bg-surface-2/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <Badge tone={severityDisplayTone(finding.severity)}>{severityLabel(finding.severity)}</Badge>
+      <span className="min-w-0 flex-1 break-words text-sm font-medium text-text">{finding.title}</span>
+      <span aria-hidden="true" className="shrink-0 text-muted">
+        →
+      </span>
+    </Link>
+  );
+}
+
 export default function EngagementInsights({engagementId}: {engagementId: string}) {
   const t = useTranslations('Engagements');
   const locale = useLocale();
@@ -263,7 +289,10 @@ export default function EngagementInsights({engagementId}: {engagementId: string
   const persistenceNote = report?.model?.persistence_not_performed === true;
   const hasReportContent =
     summaryMarkdown.length > 0 || warnings.length > 0 || persistenceNote;
-  const showReportCard = !loading && !error && !noReport && !!report && hasReportContent;
+  const hasReport = !loading && !error && !noReport && !!report;
+  // Advanced mode renders the narrative inline; simple mode never dumps the
+  // report body (incl. appendix) on the overview — it links out / downloads.
+  const showReportCard = hasReport && hasReportContent;
 
   async function handleDownload() {
     if (downloading) return;
@@ -287,9 +316,31 @@ export default function EngagementInsights({engagementId}: {engagementId: string
     </Link>
   );
 
+  const viewReportLink = (
+    <Link
+      href={{pathname: '/reports', query: {engagement_id: engagementId}}}
+      className="inline-flex h-8 items-center justify-center rounded-none border border-border bg-surface-2 px-3 text-xs font-medium text-text hover:bg-surface-2/80"
+    >
+      {t('reportViewFull')}
+    </Link>
+  );
+
+  const downloadButton = (
+    <Button
+      variant="secondary"
+      size="sm"
+      loading={downloading}
+      onClick={() => {
+        void handleDownload();
+      }}
+    >
+      {t('reportDownload')}
+    </Button>
+  );
+
   return (
     <div className="space-y-6">
-    <EngagementAttackGraph runs={runs} />
+    {mode === 'advanced' ? <EngagementAttackGraph runs={runs} /> : null}
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <CardTitle>{t('findingsSummaryTitle')}</CardTitle>
@@ -326,6 +377,34 @@ export default function EngagementInsights({engagementId}: {engagementId: string
           />
         ) : verified.length === 0 && unverified.length === 0 ? (
           <EmptyState title={t('findingsEmptyZero')} description={t('findingsEmptyZeroHint')} />
+        ) : mode !== 'advanced' ? (
+          /* Simple mode: a scannable, clickable list. The operator sees a one-
+             line verdict, then each finding links to its own detail — no stat
+             grid, no expanded cards. */
+          <>
+            {verified.length > 0 ? (
+              <p className="text-sm font-semibold text-text">
+                {t('findingsFoundHeadline', {count: verified.length})}
+              </p>
+            ) : null}
+            {verified.length > 0 ? (
+              <div className="grid gap-2">
+                {sortBySeverity(verified).map((finding) => (
+                  <FindingRow
+                    key={finding.id}
+                    engagementId={engagementId}
+                    finding={finding}
+                    severityLabel={severityLabel}
+                  />
+                ))}
+              </div>
+            ) : null}
+            {unverified.length > 0 ? (
+              <p className="text-xs text-muted">
+                {t('findingsUnverifiedHint', {count: unverified.length})}
+              </p>
+            ) : null}
+          </>
         ) : (
           <>
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
@@ -357,7 +436,7 @@ export default function EngagementInsights({engagementId}: {engagementId: string
               </div>
             ) : null}
 
-            {mode === 'advanced' && unverified.length > 0 ? (
+            {unverified.length > 0 ? (
               <div className="space-y-2">
                 <div className="text-xs font-medium uppercase tracking-wide text-muted">
                   {t('findingsUnverifiedLabel')}
@@ -374,18 +453,12 @@ export default function EngagementInsights({engagementId}: {engagementId: string
                 </div>
               </div>
             ) : null}
-
-            {mode !== 'advanced' && unverified.length > 0 ? (
-              <p className="text-xs text-muted">
-                {t('findingsUnverifiedHint', {count: unverified.length})}
-              </p>
-            ) : null}
           </>
         )}
       </CardContent>
     </Card>
 
-    {showAnalysis ? (
+    {showAnalysis && mode === 'advanced' ? (
       <Card>
         <CardHeader>
           <CardTitle>{t('analysisTitle')}</CardTitle>
@@ -408,7 +481,7 @@ export default function EngagementInsights({engagementId}: {engagementId: string
       </Card>
     ) : null}
 
-    {showReportCard ? (
+    {mode !== 'advanced' && hasReport ? (
       <Card>
         <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
           <div className="space-y-0.5">
@@ -419,16 +492,48 @@ export default function EngagementInsights({engagementId}: {engagementId: string
               </p>
             ) : null}
           </div>
-          <Button
-            variant="secondary"
-            size="sm"
-            loading={downloading}
-            onClick={() => {
-              void handleDownload();
-            }}
-          >
-            {t('reportDownload')}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            {viewReportLink}
+            {downloadButton}
+          </div>
+        </CardHeader>
+        {warnings.length > 0 || persistenceNote ? (
+          <CardContent className="space-y-3">
+            {warnings.length > 0 ? (
+              <div className="space-y-1.5 rounded-none border border-warning/40 bg-warning/5 p-3">
+                <div className="text-xs font-medium uppercase tracking-wide text-warning">
+                  {t('reportWarningsTitle')}
+                </div>
+                <ul className="list-disc space-y-1 pl-5 text-xs text-text">
+                  {warnings.map((warning, index) => (
+                    <li key={index}>{warning}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {persistenceNote ? (
+              <p className="text-xs text-muted">{t('reportPersistenceNote')}</p>
+            ) : null}
+          </CardContent>
+        ) : null}
+      </Card>
+    ) : null}
+
+    {mode === 'advanced' && showReportCard ? (
+      <Card>
+        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
+          <div className="space-y-0.5">
+            <CardTitle>{t('reportSummaryTitle')}</CardTitle>
+            {report?.generated_at ? (
+              <p className="text-xs text-muted">
+                {t('reportGeneratedAt', {time: formatDateTimeLocal(report.generated_at, locale)})}
+              </p>
+            ) : null}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {viewReportLink}
+            {downloadButton}
+          </div>
         </CardHeader>
         <CardContent className="space-y-4">
           {summaryMarkdown ? (
