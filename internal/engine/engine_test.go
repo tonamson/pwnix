@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -252,6 +253,56 @@ func TestGuardedGatewayShouldFailover(t *testing.T) {
 
 	noRun := &guardedGateway{engine: &Engine{}}
 	require.False(t, noRun.shouldFailover(ctx, gateway.CallRequest{}, gateway.CallResult{}, errors.New("provider down")))
+}
+
+func TestStallWatchdogPausesNoProgressRun(t *testing.T) {
+	h := newHarness(t)
+	h.seedEngagement()
+	run, err := h.eng.StartRun(h.ctx, testEngagementID, "honeypot loop", "", "")
+	require.NoError(t, err)
+	nodes, err := h.st.ListNodesByRun(h.ctx, run.ID)
+	require.NoError(t, err)
+	nodeID := nodes[0].ID
+
+	mkInv := func(prefix string, runID, node string, i int) {
+		require.NoError(t, h.st.CreateToolInvocation(h.ctx, domain.ToolInvocation{
+			ID: fmt.Sprintf("%s-%d", prefix, i), RunID: runID, NodeID: node,
+			ToolName: "http_fetch", Status: domain.InvocationDone,
+			ArgsJSON: "{}", NormalizedArgvJSON: "[]", ScopeCheckJSON: "{}", RateLimitSnapshotJSON: "{}",
+			CreatedAt: h.now.Add(time.Duration(i) * time.Second), UpdatedAt: *h.now,
+		}))
+	}
+
+	// Below the threshold with no findings: the run is not yet stalled.
+	for i := 0; i < stallNoProgressToolCalls-1; i++ {
+		mkInv("inv", run.ID, nodeID, i)
+	}
+	require.NoError(t, h.eng.checkStallBoundary(h.ctx, run, false))
+
+	// One more crosses the threshold: pause the run (keeping its findings).
+	mkInv("inv", run.ID, nodeID, stallNoProgressToolCalls-1)
+	require.ErrorIs(t, h.eng.checkStallBoundary(h.ctx, run, false), errPaused)
+	h.requireRunStatus(run.ID, domain.RunPaused)
+
+	// A finding created after a long burst of calls resets the no-progress
+	// window: a productive run is never flagged as stalled.
+	run2, err := h.eng.StartRun(h.ctx, testEngagementID, "productive", "", "")
+	require.NoError(t, err)
+	n2, err := h.st.ListNodesByRun(h.ctx, run2.ID)
+	require.NoError(t, err)
+	for i := 0; i < stallNoProgressToolCalls+5; i++ {
+		mkInv("inv2", run2.ID, n2[0].ID, i)
+	}
+	require.NoError(t, h.st.CreateFinding(h.ctx, domain.Finding{
+		ID: "f-progress", EngagementID: testEngagementID, RunID: run2.ID,
+		Title: "real bug", Severity: domain.SeverityHigh, VulnClass: "sqli",
+		Status: domain.FindingStatusVerified, CWEIDsJSON: "[]", CVEIDsJSON: "[]",
+		AttackTechniqueIDsJSON: "[]", AffectedAssetIDsJSON: "[]", Summary: "s",
+		Confidence: 0.9, VerificationPolicy: domain.VerificationPolicyStandard,
+		VerificationRecordJSON: "{}", MetadataJSON: "{}",
+		CreatedAt: h.now.Add(time.Duration(stallNoProgressToolCalls+10) * time.Second), UpdatedAt: *h.now,
+	}))
+	require.NoError(t, h.eng.checkStallBoundary(h.ctx, run2, false))
 }
 
 // --- StartRun / lifecycle control tests ---

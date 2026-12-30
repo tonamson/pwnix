@@ -109,6 +109,15 @@ func effectiveRunBudget(run *domain.Run) int {
 	return 0 // 0 = unlimited; see guardBoundary's budget > 0 guard
 }
 
+// stallNoProgressToolCalls pauses a run that has executed this many tool calls
+// since its most recent finding (or since the run started, if none) without
+// producing a new one — the honeypot / no-progress signal that is the loop
+// watchdog bounding a run now that there is no default token ceiling. The run
+// is paused (not failed), so the operator keeps the findings found so far and
+// can resume or redirect. ponytail: a const for v1; lift to config
+// (PWNIX_STALL_NO_PROGRESS_CALLS) if operators need to tune it per deployment.
+const stallNoProgressToolCalls = 50
+
 // ToolRunner executes one tool call through the policy/scope/approval/sandbox
 // pipeline. *toolexec.Executor implements it; tests provide fakes.
 type ToolRunner interface {
@@ -1250,7 +1259,54 @@ func (e *Engine) guardBoundary(ctx context.Context, runID string, nodeID ...stri
 	if len(nodeID) > 0 {
 		nid = nodeID[0]
 	}
+	if err := e.checkStallBoundary(ctx, run, parallel); err != nil {
+		return err
+	}
 	return e.checkRunCapsBoundary(ctx, run, nid)
+}
+
+// checkStallBoundary is the loop watchdog: it pauses a run that keeps probing
+// without finding anything new (a honeypot or a dead lead), bounding a run now
+// that there is no default token ceiling. parallel reports whether the caller
+// is a parallel node goroutine, which defers the pause to the scheduler after
+// siblings drain. Pausing (not failing) keeps the findings found so far.
+func (e *Engine) checkStallBoundary(ctx context.Context, run *domain.Run, parallel bool) error {
+	if e == nil || run == nil || e.Store == nil || stallNoProgressToolCalls <= 0 {
+		return nil
+	}
+	findings, err := e.Store.ListFindingsByRun(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	var since time.Time
+	for _, f := range findings {
+		if f.CreatedAt.After(since) {
+			since = f.CreatedAt
+		}
+	}
+	// ponytail: loads all invocations each boundary check; runs are iteration-
+	// bounded so the list stays small. Swap for a COUNT(...) query if it matters.
+	invs, err := e.Store.ListToolInvocationsByRun(ctx, run.ID)
+	if err != nil {
+		return err
+	}
+	noProgress := 0
+	for _, inv := range invs {
+		if (inv.Status == domain.InvocationDone || inv.Status == domain.InvocationFailed) &&
+			inv.CreatedAt.After(since) {
+			noProgress++
+		}
+	}
+	if noProgress < stallNoProgressToolCalls {
+		return nil
+	}
+	if parallel {
+		return &parallelPauseSignal{reason: "no_progress_watchdog"}
+	}
+	if err := e.markPaused(ctx, run, "no_progress_watchdog"); err != nil {
+		return err
+	}
+	return fmt.Errorf("%w: no_progress_watchdog", errPaused)
 }
 
 // effectiveApprovals returns the shared approval service used by the engine.
