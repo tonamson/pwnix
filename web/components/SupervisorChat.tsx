@@ -162,6 +162,9 @@ function SupervisorCard({card, engagementId}: {card: unknown; engagementId: stri
   if (record && typeof record.text === 'string') text = record.text;
   else if (record && typeof record.summary === 'string') text = record.summary;
 
+  // Any unrecognized card fields stay behind a closed-by-default "Details"
+  // disclosure — never rendered inline — so the chat shows a clean summary,
+  // not raw JSON, while the structured payload remains reachable on demand.
   let extra = '';
   let hasUnhandledFields = false;
   if (record) {
@@ -701,16 +704,6 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
                           {formatDateTimeLocal(message.created_at, locale)}
                         </span>
                       </div>
-                      {message.role === 'supervisor' && content.reasoning ? (
-                        <details className="mt-1.5 rounded-none border border-border bg-surface-2/60">
-                          <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium text-muted">
-                            {t('thinking')}
-                          </summary>
-                          <div className="max-h-48 overflow-y-auto whitespace-pre-wrap px-2 pb-2 text-xs text-muted">
-                            {content.reasoning}
-                          </div>
-                        </details>
-                      ) : null}
                       {content.text !== '' ? (
                         <SafeMarkdown
                           markdown={content.text}
@@ -747,7 +740,6 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
             {awaitingReply ? (
               streaming &&
               (streaming.answer !== '' ||
-                streaming.thinking !== '' ||
                 streaming.toolActivity.length > 0) ? (
                 <div
                   role="status"
@@ -776,16 +768,6 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
                         </span>
                       ))}
                     </div>
-                  ) : null}
-                  {streaming.thinking !== '' ? (
-                    <details className="mb-2 rounded-none border border-border bg-surface-2/60">
-                      <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium text-muted">
-                        {t('thinking')}
-                      </summary>
-                      <div className="max-h-48 overflow-y-auto whitespace-pre-wrap px-2 pb-2 text-xs text-muted">
-                        {streaming.thinking}
-                      </div>
-                    </details>
                   ) : null}
                   {streaming.answer !== '' ? (
                     <SafeMarkdown markdown={streaming.answer} headingBase={4} className="text-sm" />
