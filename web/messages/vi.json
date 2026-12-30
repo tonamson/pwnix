@@ -2412,6 +2412,8 @@
     "remediation": "Khắc phục",
     "writeupTitle": "Mô tả (Write-up)",
     "pocTitle": "PoC — Bằng chứng khai thác",
+    "evidenceShowMore": "Xem thêm bằng chứng ({count})",
+    "evidenceShowLess": "Thu gọn",
     "findingDetailTitle": "Chi tiết phát hiện",
     "statusCandidate": "Cần kiểm chứng",
     "statusUnverified": "Chưa xác minh",

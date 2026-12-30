@@ -147,6 +147,9 @@ export default function FindingsClient() {
   const [evidence, setEvidence] = useState<Evidence[]>([]);
   const [evidenceLoading, setEvidenceLoading] = useState(false);
   const [evidenceError, setEvidenceError] = useState('');
+  // PoC shows one representative request/response by default; the rest of the
+  // raw artifacts collapse behind a toggle so the finding reads as a short report.
+  const [showAllEvidence, setShowAllEvidence] = useState(false);
 
   const [retryTick, setRetryTick] = useState(0);
   const [reloadTick, setReloadTick] = useState(0);
@@ -366,6 +369,7 @@ export default function FindingsClient() {
     const {signal} = controller;
     setEvidenceLoading(true);
     setEvidenceError('');
+    setShowAllEvidence(false);
     void listFindingEvidence(selectedFindingId, {signal})
       .then((items) => {
         if (signal.aborted) return;
@@ -948,8 +952,8 @@ export default function FindingsClient() {
                           );
                         })()}
                         {finding.summary || finding.impact || finding.remediation ? (
-                          <div className="space-y-2" data-testid="finding-writeup">
-                            <div className="text-xs font-semibold uppercase tracking-wide text-muted">
+                          <div className="space-y-2 border-l-2 border-primary pl-3" data-testid="finding-writeup">
+                            <div className="text-xs font-semibold uppercase tracking-wide text-primary">
                               {t('writeupTitle')}
                             </div>
                             {finding.summary ? (
@@ -1066,8 +1070,8 @@ export default function FindingsClient() {
                           </div>
                         ) : null}
 
-                        <div className="space-y-2">
-                          <div className="text-xs font-semibold uppercase tracking-wide text-muted">
+                        <div className="space-y-2 border-l-2 border-success pl-3">
+                          <div className="text-xs font-semibold uppercase tracking-wide text-success">
                             {t('pocTitle')}
                           </div>
                           <p className="text-xs text-muted">{t('evidencePocHint')}</p>
@@ -1080,67 +1084,65 @@ export default function FindingsClient() {
                           ) : evidence.length === 0 ? (
                             <p className="text-xs text-muted">{t('noEvidence')}</p>
                           ) : (
-                            <ul className="space-y-2" data-testid="finding-evidence-list">
-                              {evidence.map((item) => (
-                                <li
-                                  key={item.id}
-                                  className="space-y-2 rounded-none border border-border bg-surface-2/40 p-3"
-                                >
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <span className="min-w-0 break-words text-sm font-medium text-text">
-                                      {item.title || humanizeEnum(item.kind) || '—'}
-                                    </span>
-                                    <Badge tone={statusTone(item.trust)}>{trustText(item.trust)}</Badge>
-                                    <Badge tone="neutral">{humanizeEnum(item.kind)}</Badge>
-                                  </div>
+                            <>
+                              <ul className="space-y-2" data-testid="finding-evidence-list">
+                                {(showAllEvidence ? evidence : evidence.slice(0, 1)).map((item) => (
+                                  <li
+                                    key={item.id}
+                                    className="space-y-2 rounded-none border border-border bg-surface-2/40 p-3"
+                                  >
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="min-w-0 break-words text-sm font-medium text-text">
+                                        {item.title || humanizeEnum(item.kind) || '—'}
+                                      </span>
+                                      <Badge tone={statusTone(item.trust)}>{trustText(item.trust)}</Badge>
+                                      <Badge tone="neutral">{humanizeEnum(item.kind)}</Badge>
+                                    </div>
 
-                                  {item.citation || item.run_id ? (
-                                    <div className="text-xs">
-                                      <span className="text-muted">{t('evidenceCitation')}: </span>
-                                      {item.citation ? (
-                                        isSafeUrl(item.citation) ? (
-                                          <a
-                                            href={item.citation}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="break-all text-primary underline underline-offset-2 hover:opacity-80"
-                                          >
-                                            {item.citation}
-                                          </a>
-                                        ) : (
-                                          <span className="block max-h-16 overflow-auto break-words text-muted">
-                                            {item.citation}
-                                          </span>
-                                        )
-                                      ) : (
-                                        <Link
-                                          href={{pathname: '/runs', query: {id: item.run_id}}}
-                                          className="text-primary hover:underline"
+                                    {item.citation && isSafeUrl(item.citation) ? (
+                                      <div className="text-xs">
+                                        <span className="text-muted">{t('evidenceCitation')}: </span>
+                                        <a
+                                          href={item.citation}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="break-all text-primary underline underline-offset-2 hover:opacity-80"
                                         >
-                                          {t('runLink')}
-                                        </Link>
-                                      )}
-                                    </div>
-                                  ) : null}
-
-                                  {item.artifact_id ? (
-                                    <div className="space-y-1">
-                                      <div className="text-xs font-medium uppercase tracking-wide text-muted">
-                                        {t('evidenceArtifact')}
+                                          {item.citation}
+                                        </a>
                                       </div>
-                                      <EvidenceValue
-                                        artifactId={item.artifact_id}
-                                        provenance={item.citation || `finding:evidence:${item.kind || 'evidence'}`}
-                                        sha256={item.sha256}
-                                        capturedAt={item.created_at}
-                                        engagementId={item.engagement_id}
-                                        surface="detail"
-                                      />
-                                    </div>
-                                  ) : null}
-                                </li>
-                              ))}
-                            </ul>
+                                    ) : null}
+
+                                    {item.artifact_id ? (
+                                      <div className="space-y-1">
+                                        <div className="text-xs font-medium uppercase tracking-wide text-muted">
+                                          {t('evidenceArtifact')}
+                                        </div>
+                                        <EvidenceValue
+                                          artifactId={item.artifact_id}
+                                          provenance={item.citation || `finding:evidence:${item.kind || 'evidence'}`}
+                                          sha256={item.sha256}
+                                          capturedAt={item.created_at}
+                                          engagementId={item.engagement_id}
+                                          surface="detail"
+                                        />
+                                      </div>
+                                    ) : null}
+                                  </li>
+                                ))}
+                              </ul>
+                              {evidence.length > 1 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setShowAllEvidence((v) => !v)}
+                                  className="text-xs text-primary underline underline-offset-2 hover:opacity-80"
+                                >
+                                  {showAllEvidence
+                                    ? t('evidenceShowLess')
+                                    : t('evidenceShowMore', {count: String(evidence.length - 1)})}
+                                </button>
+                              ) : null}
+                            </>
                           )}
                         </div>
                       </div>

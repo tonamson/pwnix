@@ -2412,6 +2412,8 @@
     "remediation": "Remediation",
     "writeupTitle": "Write-up",
     "pocTitle": "Proof of Concept (PoC)",
+    "evidenceShowMore": "Show more evidence ({count})",
+    "evidenceShowLess": "Show less",
     "findingDetailTitle": "Finding details",
     "statusCandidate": "Needs verification",
     "statusUnverified": "Unverified",
