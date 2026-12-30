@@ -152,6 +152,7 @@ func (s *Set) Plan(ctx context.Context, req PlannerRequest) (PlanResult, error) 
 	if cc.AgentRole == "" {
 		cc.AgentRole = RolePlanner
 	}
+	cc.ExpectJSON = true // flaky non-JSON reply retries on the next provider
 	system := plannerSystemPrompt()
 	messages := []providers.Message{userMessage(buildPlannerUserMessage(req, nonce))}
 	res, err := s.callModel(ctx, cc, system, messages, nil, plannerMaxTokens)

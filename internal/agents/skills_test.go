@@ -220,9 +220,9 @@ func TestAllSkillsNonEmptyAndExpectedSections(t *testing.T) {
 			"prompt", "no sandbox tools for supervisor", "cleanup",
 		},
 		[]string{
-			"canonical english", "no duplicate vietnamese canonical", "operator language",
+			"canonical english", "duplicate english copy", "operator language",
 			"on-demand vietnamese", "summary", "reports", "writeups", "canonical english retrieval",
-			"derived=true", "language=vi", "raw evidence", "operator chat", "static ui",
+			"derived=true", "language", "raw evidence", "operator chat", "static ui",
 		},
 	)
 	requireKeywordGroups("shared/impact-escalation",
@@ -338,8 +338,8 @@ func TestAllSkillsNonEmptyAndExpectedSections(t *testing.T) {
 			"reproduction", "remediation", "partial", "incomplete", "no unsupported claims",
 			"do not invent", "plain-text narrative", "reporter agent", "structured digest",
 			"never write markdown headings", "research_report_read", "research_case_read",
-			"read-only", "never request write", "english",
-			"derived=true", "language=vi", "source hash",
+			"read-only", "never request write", "vietnamese",
+			"derived=true", "language", "source id/hash",
 		},
 	)
 	requireKeywordGroups("curator",

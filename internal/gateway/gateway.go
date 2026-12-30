@@ -62,6 +62,11 @@ type CallRequest struct {
 	// DeltaSink, when non-nil, receives live text/reasoning deltas during the
 	// call for progressive streaming to a client. It never affects the result.
 	DeltaSink DeltaSink
+	// ExpectJSON marks a call whose caller will parse the response as a strict
+	// JSON object. The provider-failover wrapper uses it to treat a successful
+	// call whose body is not valid JSON (a common flaky-model failure) as a
+	// reason to retry on the next provider. It never affects the call itself.
+	ExpectJSON bool
 }
 
 // CallCapture is one provider attempt observed by the gateway for trajectory

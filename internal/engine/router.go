@@ -126,6 +126,44 @@ func (r *StoreRouter) Route(ctx context.Context, run domain.Run, role string) (R
 	return res, nil
 }
 
+// FallbackRoutes returns the active provider profiles usable as failover
+// targets for role, in store order, excluding excludeProfileID (the one that
+// just failed). Each fallback uses that profile's default model, since model
+// routing is keyed per profile and a generic fallback to a different provider
+// cannot assume the primary's model exists there. Profiles with no default
+// model or undecryptable credentials are skipped. An empty slice (one provider
+// configured, or none left) means no failover is possible.
+func (r *StoreRouter) FallbackRoutes(ctx context.Context, run domain.Run, role, excludeProfileID string) ([]RouteResult, error) {
+	if r == nil || r.Store == nil {
+		return nil, errors.New("engine: router store is not configured")
+	}
+	profiles, err := r.Store.ListProviderProfiles(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("engine: list provider profiles: %w", err)
+	}
+	exclude := strings.TrimSpace(excludeProfileID)
+	var out []RouteResult
+	for i := range profiles {
+		p := profiles[i]
+		if p.ID == exclude {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(p.Status), "active") {
+			continue
+		}
+		model := strings.TrimSpace(p.DefaultModel)
+		if model == "" {
+			continue
+		}
+		creds, err := r.decryptCredentials(p)
+		if err != nil {
+			continue // a broken profile must not block the others
+		}
+		out = append(out, RouteResult{Profile: p, Creds: creds, Model: model})
+	}
+	return out, nil
+}
+
 func (r *StoreRouter) decryptCredentials(profile domain.ProviderProfile) (providers.Credentials, error) {
 	var creds providers.Credentials
 	if len(profile.APIKeyEncrypted) > 0 {

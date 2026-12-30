@@ -1071,6 +1071,13 @@ type guardedGateway struct {
 	base   agents.Gateway
 }
 
+// fallbackRouter is the optional capability a Router implements to list
+// alternate active provider profiles for failover. StoreRouter implements it;
+// a Router that does not (e.g. a test stub) simply gets no failover.
+type fallbackRouter interface {
+	FallbackRoutes(ctx context.Context, run domain.Run, role, excludeProfileID string) ([]RouteResult, error)
+}
+
 func (g *guardedGateway) Call(ctx context.Context, req gateway.CallRequest) (gateway.CallResult, error) {
 	if g == nil || g.base == nil {
 		return gateway.CallResult{}, errors.New("engine: agent gateway is not configured")
@@ -1081,6 +1088,11 @@ func (g *guardedGateway) Call(ctx context.Context, req gateway.CallRequest) (gat
 		}
 	}
 	res, err := g.base.Call(ctx, req)
+	if g.shouldFailover(ctx, req, res, err) {
+		if fres, ok := g.tryFailover(ctx, req); ok {
+			res, err = fres, nil
+		}
+	}
 	if err != nil {
 		return res, err
 	}
@@ -1090,6 +1102,62 @@ func (g *guardedGateway) Call(ctx context.Context, req gateway.CallRequest) (gat
 		}
 	}
 	return res, nil
+}
+
+// shouldFailover reports whether a primary provider call warrants retrying on a
+// different provider: a provider/network error the gateway already exhausted
+// its same-provider retries on, or a successful call whose body is not valid
+// JSON when the caller declared ExpectJSON (a common flaky-model failure).
+// Context cancellation and run-control errors never trigger failover.
+func (g *guardedGateway) shouldFailover(ctx context.Context, req gateway.CallRequest, res gateway.CallResult, err error) bool {
+	if g.engine == nil || g.runID == "" {
+		return false
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	return req.ExpectJSON && !agents.LooksLikeJSON(res.Text)
+}
+
+// tryFailover retries req on each alternate active provider profile in turn,
+// returning the first result that succeeds (and is valid JSON when expected).
+// ponytail: live deltas already streamed from the failed primary are not
+// retracted; a failover re-streams from the fallback. Acceptable on this rare
+// path; dedupe only if a client complains.
+func (g *guardedGateway) tryFailover(ctx context.Context, req gateway.CallRequest) (gateway.CallResult, bool) {
+	fr, ok := g.engine.Router.(fallbackRouter)
+	if !ok {
+		return gateway.CallResult{}, false
+	}
+	run, err := g.engine.Store.GetRun(ctx, g.runID)
+	if err != nil || run == nil {
+		return gateway.CallResult{}, false
+	}
+	routes, err := fr.FallbackRoutes(ctx, *run, req.AgentRole, req.Profile.ID)
+	if err != nil || len(routes) == 0 {
+		return gateway.CallResult{}, false
+	}
+	for _, rt := range routes {
+		if ctx.Err() != nil {
+			return gateway.CallResult{}, false
+		}
+		next := req
+		next.Profile = rt.Profile
+		next.Creds = rt.Creds
+		next.Req.Model = rt.Model
+		res, err := g.base.Call(ctx, next)
+		if err != nil {
+			continue
+		}
+		if next.ExpectJSON && !agents.LooksLikeJSON(res.Text) {
+			continue
+		}
+		return res, true
+	}
+	return gateway.CallResult{}, false
 }
 
 // agentSet returns a shallow copy of the configured agents.Set whose gateway

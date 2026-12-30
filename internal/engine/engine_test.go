@@ -207,6 +207,51 @@ func TestStoreRouterRoutingAndFallback(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), "sealer")
 	})
+
+	// Store now holds: p1/p2 active+model, p-off disabled, p-nomodel active no
+	// model, p-bad active undecryptable. FallbackRoutes must return only the
+	// other usable active profiles (one per failover target).
+	t.Run("fallback routes exclude self, inactive, model-less and broken profiles", func(t *testing.T) {
+		routes, err := router.FallbackRoutes(ctx, domain.Run{ID: "run-f1", ModelRoutingJSON: "{}"}, "planner", "p1")
+		require.NoError(t, err)
+		require.Len(t, routes, 1)
+		require.Equal(t, "p2", routes[0].Profile.ID)
+		require.Equal(t, "default-m2", routes[0].Model)
+		require.Equal(t, "sk-secret-key", routes[0].Creds.APIKey)
+
+		routes, err = router.FallbackRoutes(ctx, domain.Run{ID: "run-f2", ModelRoutingJSON: "{}"}, "planner", "p2")
+		require.NoError(t, err)
+		require.Len(t, routes, 1)
+		require.Equal(t, "p1", routes[0].Profile.ID)
+
+		// One provider configured means no failover target.
+		single, err := store.Open(ctx, t.TempDir()+"/single.db")
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = single.Close() })
+		require.NoError(t, single.CreateProviderProfile(ctx, mkProfile("only", "active", "m", now)))
+		singleRouter := &StoreRouter{Store: single, Sealer: sealer}
+		routes, err = singleRouter.FallbackRoutes(ctx, domain.Run{ID: "run-f3", ModelRoutingJSON: "{}"}, "planner", "only")
+		require.NoError(t, err)
+		require.Empty(t, routes)
+	})
+}
+
+func TestGuardedGatewayShouldFailover(t *testing.T) {
+	ctx := context.Background()
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	g := &guardedGateway{engine: &Engine{}, runID: "r1"}
+	badJSON := gateway.CallResult{Text: "sorry, the server is busy"}
+	goodJSON := gateway.CallResult{Text: "```json\n{\"nodes\":[]}\n```"}
+
+	require.True(t, g.shouldFailover(ctx, gateway.CallRequest{}, gateway.CallResult{}, errors.New("provider down")))
+	require.True(t, g.shouldFailover(ctx, gateway.CallRequest{ExpectJSON: true}, badJSON, nil))
+	require.False(t, g.shouldFailover(ctx, gateway.CallRequest{ExpectJSON: true}, goodJSON, nil))
+	require.False(t, g.shouldFailover(ctx, gateway.CallRequest{}, badJSON, nil))
+	require.False(t, g.shouldFailover(cancelled, gateway.CallRequest{}, gateway.CallResult{}, errors.New("provider down")))
+
+	noRun := &guardedGateway{engine: &Engine{}}
+	require.False(t, noRun.shouldFailover(ctx, gateway.CallRequest{}, gateway.CallResult{}, errors.New("provider down")))
 }
 
 // --- StartRun / lifecycle control tests ---

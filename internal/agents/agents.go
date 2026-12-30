@@ -168,6 +168,12 @@ type CallContext struct {
 	// DeltaSink, when non-nil, receives live text/reasoning deltas during the
 	// call for progressive streaming. It never affects the call result.
 	DeltaSink gateway.DeltaSink
+	// ExpectJSON marks a call whose response this agent parses as strict JSON.
+	// The runtime's provider-failover wrapper uses it to retry on the next
+	// provider when a flaky model returns a non-JSON body. It never affects the
+	// call itself. ponytail: set on strict-JSON roles (planner); other JSON
+	// agents can opt in the same way if a provider flakes on them too.
+	ExpectJSON bool
 }
 
 // Set holds shared agent dependencies. Store is reserved for callers/runtime
@@ -449,6 +455,7 @@ func (s *Set) callModel(ctx context.Context, cc CallContext, system string, mess
 		EngagementID:  cc.EngagementID,
 		MaxAttempts:   cc.MaxAttempts,
 		DeltaSink:     cc.DeltaSink,
+		ExpectJSON:    cc.ExpectJSON,
 	}
 	return s.Gateway.Call(ctx, req)
 }
@@ -498,6 +505,20 @@ func parseStrictJSON(raw string, v any) error {
 		return fmt.Errorf("unexpected trailing data: %w", err)
 	}
 	return nil
+}
+
+// LooksLikeJSON reports whether raw, after the same code-fence stripping
+// parseStrictJSON applies, is a single valid JSON value. The provider-failover
+// wrapper uses it to detect a flaky model that returned prose/truncated output
+// where strict JSON was expected, so it can retry on the next provider. It is
+// intentionally lenient (no schema or unknown-field check) to avoid failing
+// over on a response the agent would in fact accept.
+func LooksLikeJSON(raw string) bool {
+	cleaned := stripCodeFence(raw)
+	if cleaned == "" {
+		return false
+	}
+	return json.Valid([]byte(cleaned))
 }
 
 func stripCodeFence(s string) string {
