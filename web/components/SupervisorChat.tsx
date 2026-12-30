@@ -18,7 +18,7 @@ import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {subscribeSSE} from '@/lib/sse';
 import {closeSSESubscription} from '@/lib/campaign.mjs';
-import {parseStreamProgress} from '@/lib/assistantStream.mjs';
+import {parseStreamProgress, formatToolName} from '@/lib/assistantStream.mjs';
 import type {StreamProgress} from '@/lib/assistantStream.mjs';
 import {useToken} from '@/lib/token';
 import type {Approval, Run, SupervisorMessage, SupervisorThread} from '@/lib/types';
@@ -451,7 +451,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     if (element) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [messages.length, streaming?.answer, streaming?.thinking, awaitingReply]);
+  }, [messages.length, streaming?.answer, streaming?.thinking, streaming?.toolActivity.length, awaitingReply]);
 
   // Clear the "responding" indicator once a supervisor/system reply lands
   // (whether it arrived over SSE or the poll fallback).
@@ -745,13 +745,38 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
             </div>
 
             {awaitingReply ? (
-              streaming && (streaming.answer !== '' || streaming.thinking !== '') ? (
+              streaming &&
+              (streaming.answer !== '' ||
+                streaming.thinking !== '' ||
+                streaming.toolActivity.length > 0) ? (
                 <div
                   role="status"
                   aria-live="polite"
                   className="rounded-none border border-border bg-surface p-3 text-sm"
                 >
                   <span className="sr-only">{t('responding')}</span>
+                  {streaming.toolActivity.length > 0 ? (
+                    <div className="mb-2 flex flex-wrap items-center gap-1">
+                      <span className="text-xs font-medium text-muted">
+                        {t('toolActivityLabel')}
+                      </span>
+                      {streaming.toolActivity.map((name, idx) => (
+                        <span
+                          key={`${name}-${idx}`}
+                          className="inline-flex items-center gap-1 rounded-none border border-border bg-surface-2/60 px-1.5 py-0.5 text-xs text-muted"
+                        >
+                          {idx === streaming.toolActivity.length - 1 &&
+                          streaming.status === 'streaming' ? (
+                            <span
+                              aria-hidden="true"
+                              className="size-1.5 animate-pulse rounded-none bg-primary"
+                            />
+                          ) : null}
+                          {formatToolName(name)}
+                        </span>
+                      ))}
+                    </div>
+                  ) : null}
                   {streaming.thinking !== '' ? (
                     <details className="mb-2 rounded-none border border-border bg-surface-2/60">
                       <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium text-muted">

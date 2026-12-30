@@ -30,16 +30,30 @@ export function parseStreamProgress(data) {
     typeof record.version === 'number' && Number.isFinite(record.version)
       ? record.version
       : 0;
+  const toolActivity = Array.isArray(record.tool_activity)
+    ? record.tool_activity.filter((name) => typeof name === 'string' && name !== '')
+    : [];
   return {
     status,
     answer: typeof record.answer === 'string' ? record.answer : '',
     thinking: typeof record.thinking === 'string' ? record.thinking : '',
+    toolActivity,
     requestMessageId:
       typeof record.request_message_id === 'string'
         ? record.request_message_id
         : '',
     version,
   };
+}
+
+// formatToolName turns a snake_case tool identifier into a short human-readable
+// label for the live activity strip (e.g. "propose_create_engagement" ->
+// "Propose create engagement"). Unknown/empty input returns a neutral fallback.
+export function formatToolName(name) {
+  if (typeof name !== 'string' || name.trim() === '') return 'tool';
+  const words = name.trim().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (words === '') return 'tool';
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 export {STREAM_STATUSES};

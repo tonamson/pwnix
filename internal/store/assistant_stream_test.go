@@ -64,6 +64,36 @@ func TestAssistantStreamProgressRoundTrip(t *testing.T) {
 	assert.Equal(t, int64(1), sup.Version)
 }
 
+func TestAssistantStreamProgressToolActivity(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+
+	// Empty tool activity stores/returns as "[]".
+	require.NoError(t, st.UpsertAssistantStreamProgress(ctx, AssistantStreamProgress{
+		Source:   ChatSourceAssistant,
+		ThreadID: "thread-ta",
+		Status:   StreamStatusActive,
+		Answer:   "x",
+	}))
+	got, found, err := st.GetAssistantStreamProgress(ctx, ChatSourceAssistant, "thread-ta")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, "[]", got.ToolActivity)
+
+	// A JSON array of tool names round-trips and overwrites.
+	require.NoError(t, st.UpsertAssistantStreamProgress(ctx, AssistantStreamProgress{
+		Source:       ChatSourceAssistant,
+		ThreadID:     "thread-ta",
+		Status:       StreamStatusActive,
+		Answer:       "x",
+		ToolActivity: `["propose_create_engagement","propose_add_scope_rule"]`,
+	}))
+	got, found, err = st.GetAssistantStreamProgress(ctx, ChatSourceAssistant, "thread-ta")
+	require.NoError(t, err)
+	require.True(t, found)
+	assert.Equal(t, `["propose_create_engagement","propose_add_scope_rule"]`, got.ToolActivity)
+}
+
 func TestAssistantStreamProgressValidation(t *testing.T) {
 	st := newTestStore(t)
 	ctx := context.Background()

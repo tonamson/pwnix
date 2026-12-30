@@ -1269,6 +1269,7 @@
     "liveReconnecting": "Reconnecting...",
     "responding": "Supervisor is responding…",
     "thinking": "Thinking",
+    "toolActivityLabel": "Working:",
     "responseTimeout": "Supervisor is taking longer than expected. The reply will appear here when it is ready.",
     "pendingApprovalsLabel": "Pending approvals",
     "pendingApprovalsTitle": "Waiting for your approval ({count})",
@@ -2781,6 +2782,7 @@
     "roleOperator": "Operator",
     "roleAssistant": "Assistant",
     "thinking": "Thinking",
+    "toolActivityLabel": "Working:",
     "messageListLabel": "Assistant conversation",
     "loadOlder": "Load older messages",
     "loadingOlder": "Loading older messages"

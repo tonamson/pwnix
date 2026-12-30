@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"sync"
 	"time"
@@ -9,6 +10,10 @@ import (
 	"pwnix/internal/agents"
 	"pwnix/internal/store"
 )
+
+// maxStreamToolActivity bounds how many tool-call names are retained for the
+// live activity strip so a long turn cannot grow the transient row unboundedly.
+const maxStreamToolActivity = 50
 
 const (
 	// streamFlushInterval bounds how often the accumulating answer/thinking is
@@ -29,10 +34,11 @@ type streamProgressWriter struct {
 	threadID         string
 	requestMessageID string
 
-	mu       sync.Mutex
-	answer   strings.Builder
-	thinking strings.Builder
-	dirty    bool
+	mu           sync.Mutex
+	answer       strings.Builder
+	thinking     strings.Builder
+	toolActivity []string
+	dirty        bool
 
 	stop chan struct{}
 	done chan struct{}
@@ -71,6 +77,10 @@ func (w *streamProgressWriter) sink() agents.StreamSink {
 			w.answer.WriteString(text)
 		case agents.StreamKindThinking:
 			w.thinking.WriteString(text)
+		case agents.StreamKindToolCall:
+			if len(w.toolActivity) < maxStreamToolActivity {
+				w.toolActivity = append(w.toolActivity, text)
+			}
 		default:
 			w.mu.Unlock()
 			return
@@ -117,6 +127,7 @@ func (w *streamProgressWriter) flushIfDirty() {
 		Status:           store.StreamStatusActive,
 		Answer:           w.answer.String(),
 		Thinking:         w.thinking.String(),
+		ToolActivity:     w.toolActivityJSON(),
 		RequestMessageID: w.requestMessageID,
 	}
 	w.dirty = false
@@ -132,6 +143,7 @@ func (w *streamProgressWriter) upsert(status string) {
 		Status:           status,
 		Answer:           w.answer.String(),
 		Thinking:         w.thinking.String(),
+		ToolActivity:     w.toolActivityJSON(),
 		RequestMessageID: w.requestMessageID,
 	}
 	w.dirty = false
@@ -166,11 +178,25 @@ func (w *streamProgressWriter) finish(status, finalAnswer, finalThinking string)
 		Status:           status,
 		Answer:           w.answer.String(),
 		Thinking:         w.thinking.String(),
+		ToolActivity:     w.toolActivityJSON(),
 		RequestMessageID: w.requestMessageID,
 	}
 	w.dirty = false
 	w.mu.Unlock()
 	w.write(snap)
+}
+
+// toolActivityJSON marshals the accumulated tool-call names to a JSON array.
+// The caller must hold w.mu. Returns "[]" when empty or on any marshal error.
+func (w *streamProgressWriter) toolActivityJSON() string {
+	if len(w.toolActivity) == 0 {
+		return "[]"
+	}
+	b, err := json.Marshal(w.toolActivity)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
 }
 
 func (w *streamProgressWriter) write(snap store.AssistantStreamProgress) {

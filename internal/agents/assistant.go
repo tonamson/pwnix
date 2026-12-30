@@ -520,6 +520,7 @@ func (s *Set) AssistantRespond(ctx context.Context, req AssistantRequest) (Assis
 				continue
 			}
 			toolCallsUsed++
+			emitToolCall(req.Stream, call.Name)
 			if turnOutputBudgetExhausted {
 				messages = append(messages, toolResultMessage(call, toolErrorResult("tool_output_budget_exhausted"), true))
 				continue

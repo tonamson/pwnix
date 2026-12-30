@@ -33,7 +33,7 @@ import {addChatImages, MAX_CHAT_IMAGES} from '@/lib/chatImages';
 import {formatDateTimeLocal} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {subscribeSSE} from '@/lib/sse';
-import {parseStreamProgress} from '@/lib/assistantStream.mjs';
+import {parseStreamProgress, formatToolName} from '@/lib/assistantStream.mjs';
 import type {StreamProgress} from '@/lib/assistantStream.mjs';
 import {bootstrapToken, useToken} from '@/lib/token';
 import type {
@@ -583,7 +583,7 @@ export default function GlobalAssistant() {
     if (!atBottomRef.current) return;
     const element = listRef.current;
     if (element) element.scrollTop = element.scrollHeight;
-  }, [messages.length, orderedActions.length, streaming?.answer, streaming?.thinking, sending]);
+  }, [messages.length, orderedActions.length, streaming?.answer, streaming?.thinking, streaming?.toolActivity.length, sending]);
 
   useEffect(() => {
     const element = textareaRef.current;
@@ -1102,7 +1102,10 @@ export default function GlobalAssistant() {
                 ) : null}
 
                 {sending ? (
-                  streaming && (streaming.answer !== '' || streaming.thinking !== '') ? (
+                  streaming &&
+                  (streaming.answer !== '' ||
+                    streaming.thinking !== '' ||
+                    streaming.toolActivity.length > 0) ? (
                     <article
                       aria-label={t('roleAssistant')}
                       aria-busy="true"
@@ -1113,6 +1116,28 @@ export default function GlobalAssistant() {
                         aria-live="polite"
                         className="min-w-0 max-w-[88%] wrap-anywhere rounded-none rounded-bl-md border border-border bg-surface-2 px-4 py-2.5"
                       >
+                        {streaming.toolActivity.length > 0 ? (
+                          <div className="mb-2 flex flex-wrap items-center gap-1">
+                            <span className="text-xs font-medium text-muted">
+                              {t('toolActivityLabel')}
+                            </span>
+                            {streaming.toolActivity.map((name, idx) => (
+                              <span
+                                key={`${name}-${idx}`}
+                                className="inline-flex items-center gap-1 rounded-none border border-border bg-surface/60 px-1.5 py-0.5 text-xs text-muted"
+                              >
+                                {idx === streaming.toolActivity.length - 1 &&
+                                streaming.status === 'streaming' ? (
+                                  <span
+                                    aria-hidden="true"
+                                    className="size-1.5 animate-pulse rounded-none bg-primary"
+                                  />
+                                ) : null}
+                                {formatToolName(name)}
+                              </span>
+                            ))}
+                          </div>
+                        ) : null}
                         {streaming.thinking !== '' ? (
                           <details className="mb-2 rounded-none border border-border bg-surface/60">
                             <summary className="cursor-pointer select-none px-2 py-1 text-xs font-medium text-muted">

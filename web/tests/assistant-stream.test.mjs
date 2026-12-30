@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseStreamProgress} from '../lib/assistantStream.mjs';
+import {parseStreamProgress, formatToolName} from '../lib/assistantStream.mjs';
 import {parseAssistantContent} from '../lib/assistantUi.mjs';
 import {apiPaths} from '../lib/apiPaths.mjs';
 
@@ -18,6 +18,7 @@ test('parseStreamProgress accepts a valid streaming frame', () => {
     status: 'streaming',
     answer: 'Hel',
     thinking: 'thinking',
+    toolActivity: [],
     requestMessageId: 'm1',
     version: 3,
   });
@@ -37,9 +38,37 @@ test('parseStreamProgress defaults missing optional fields', () => {
     status: 'done',
     answer: '',
     thinking: '',
+    toolActivity: [],
     requestMessageId: '',
     version: 0,
   });
+});
+
+test('parseStreamProgress parses and sanitizes tool_activity', () => {
+  const p = parseStreamProgress(
+    JSON.stringify({
+      status: 'streaming',
+      tool_activity: ['propose_create_engagement', '', 42, 'propose_add_scope_rule'],
+    }),
+  );
+  assert.deepEqual(p.toolActivity, [
+    'propose_create_engagement',
+    'propose_add_scope_rule',
+  ]);
+});
+
+test('parseStreamProgress defaults non-array tool_activity to []', () => {
+  const p = parseStreamProgress(
+    JSON.stringify({status: 'streaming', tool_activity: 'nope'}),
+  );
+  assert.deepEqual(p.toolActivity, []);
+});
+
+test('formatToolName humanizes snake_case tool identifiers', () => {
+  assert.equal(formatToolName('propose_create_engagement'), 'Propose create engagement');
+  assert.equal(formatToolName('UpdateCampaignBrief'), 'UpdateCampaignBrief');
+  assert.equal(formatToolName(''), 'tool');
+  assert.equal(formatToolName('  '), 'tool');
 });
 
 test('parseAssistantContent surfaces reasoning', () => {
