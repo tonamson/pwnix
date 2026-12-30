@@ -812,7 +812,12 @@ func (e *Engine) ExecuteSupervisorTurn(ctx context.Context, threadID, messageID 
 	}
 	reply, err := agentSet.SupervisorRespond(ctx, req)
 	if err != nil {
-		streamWriter.finish(store.StreamStatusError, "", "")
+		lastAt := time.Time{}
+		if n := len(messages); n > 0 {
+			lastAt = messages[n-1].CreatedAt
+		}
+		e.appendSupervisorFailureMessage(ctx, thread.ID, lastAt, err)
+		streamWriter.finish(store.StreamStatusError, agentTurnFailureText(err), "")
 		return err
 	}
 	content := strings.TrimSpace(reply.ContentJSON)
