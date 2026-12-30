@@ -160,8 +160,8 @@ pins (and the scanner checks each token exists in its Dockerfile):
 
 | Dockerfile | Package pins |
 |---|---|
-| `docker/gotool.Dockerfile` | `git=2.56.1-r0`, `ca-certificates=20261020-r0`, `python3=3.14.11-r0`, `bash=5.3.9-r2`, `gcc=15.2.0-r9`, `musl-dev=1.2.6-r7` |
-| `docker/gotool-race.Dockerfile` | `gcc=15.2.0-r9`, `musl-dev=1.2.6-r7`, `git=2.56.1-r0`, `ca-certificates=20261020-r0`, `python3=3.14.11-r0` |
+| `docker/gotool.Dockerfile` | `git=2.56.1-r0`, `ca-certificates=20261020-r0`, `python3=3.14.11-r0`, `bash=5.3.9-r2`, `gcc=15.2.0-r9`, `musl-dev=1.2.6-r9` |
+| `docker/gotool-race.Dockerfile` | `gcc=15.2.0-r9`, `musl-dev=1.2.6-r9`, `git=2.56.1-r0`, `ca-certificates=20261020-r0`, `python3=3.14.11-r0` |
 | `docker/pwnixd.Dockerfile` | `ca-certificates=20261020-r0` |
 | `docker/pwnixguard.Dockerfile` | `ca-certificates=20261020-r0` |
 | `docker/pwnixw.Dockerfile` | `ca-certificates=20261020-r0` |
