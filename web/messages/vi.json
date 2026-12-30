@@ -716,6 +716,8 @@
     "defaultQuotaPerMinuteHint": "Từ 1 đến 600 yêu cầu mỗi phút cho mỗi nguồn dữ liệu.",
     "autoWebResearch": "Tự động nghiên cứu web",
     "autoWebResearchHint": "Cho phép tìm kiếm web (đã lọc an toàn) mà không cần duyệt từng lần, nếu chính sách dự án cho phép.",
+    "autoApproveLowRisk": "Tự động duyệt lệnh rủi ro thấp",
+    "autoApproveLowRiskHelp": "Cho phép supervisor tự duyệt các lệnh rủi ro thấp, không nguy hiểm. Lệnh rủi ro từ trung bình trở lên và mọi lệnh nguy hiểm vẫn cần bạn duyệt. Mặc định TẮT.",
     "allowlist": "Trang web được phép tra cứu",
     "allowlistHint": "Mỗi dòng một tên miền (có thể dùng *. cho tên miền con). Để trống để dùng danh sách mặc định.",
     "allowlistPlaceholder": "nvd.nist.gov\ncisa.gov\n*.example.com",

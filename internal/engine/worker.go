@@ -691,6 +691,22 @@ func (e *Engine) appendInternalToolResult(ctx context.Context, runID, nodeID, to
 	return e.appendEvent(ctx, &runID, nodeID, "tool_result", domain.EventActorTool, toolName, payload)
 }
 
+// autoApproveEligible reports whether an invocation that would otherwise pause
+// for owner approval may instead be auto-approved by the engine: the engagement
+// has opted into AutoApproveLowRisk AND the tool is low-risk with no dangerous
+// approval class (policy.AutoApproveEligible fails closed). A missing policy row
+// or any load error disables auto-approve (fail safe toward owner approval).
+func (e *Engine) autoApproveEligible(ctx context.Context, run *domain.Run, meta policy.ToolMeta) bool {
+	if run == nil || !policy.AutoApproveEligible(meta) {
+		return false
+	}
+	pol, err := e.Store.GetEngagementPolicy(ctx, run.EngagementID)
+	if err != nil || pol == nil {
+		return false
+	}
+	return pol.AutoApproveLowRisk
+}
+
 func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall, nonce, approvalID string, approved bool) (agents.ToolCallOutcome, error) {
 	_ = nonce
 	var outcome agents.ToolCallOutcome
@@ -893,6 +909,86 @@ func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, n
 		plan, perr := buildInternalToolApprovalPlan(toolCtx, spec, gateReq, canonicalArgs, meta)
 		if perr != nil {
 			return fail(perr.Error())
+		}
+		// Auto-approve: when the engagement has opted into AutoApproveLowRisk and
+		// this invocation is low-risk with no dangerous approval class, the engine
+		// approves it without pausing for the owner. A full approval record is
+		// still created and decided (approved) with an auto-approve audit reason,
+		// then consumed through the normal approved-execution path, so the audit
+		// trail is identical to an owner approval. policy.AutoApproveEligible fails
+		// closed, so dangerous classes and medium+ risk never reach here.
+		if e.autoApproveEligible(ctx, run, meta) {
+			autoInvID := uuid.NewString()
+			autoApprovalID := uuid.NewString()
+			autoInv := domain.ToolInvocation{
+				ID:                    autoInvID,
+				RunID:                 run.ID,
+				NodeID:                node.ID,
+				ToolName:              call.Name,
+				ArgsJSON:              string(canonicalArgs),
+				NormalizedArgvJSON:    "[]",
+				Status:                domain.InvocationNeedsApproval,
+				Risk:                  meta.Risk,
+				ScopeCheckJSON:        gateRes.ScopeCheckJSON,
+				ApprovalID:            autoApprovalID,
+				RateLimitSnapshotJSON: gateRes.RateLimitSnapshotJSON,
+				CreatedAt:             now,
+				UpdatedAt:             now,
+			}
+			if autoInv.ScopeCheckJSON == "" {
+				autoInv.ScopeCheckJSON = `{"allowed":true,"reason":"internal tool handled in control plane; sandbox scope rules not applied"}`
+			}
+			if autoInv.RateLimitSnapshotJSON == "" {
+				autoInv.RateLimitSnapshotJSON = "{}"
+			}
+			if err := e.Store.CreateToolInvocation(ctx, autoInv); err != nil {
+				return outcome, fmt.Errorf("engine: create auto-approved tool invocation: %w", err)
+			}
+			svc := e.effectiveApprovals()
+			if svc == nil {
+				autoInv.Status = domain.InvocationFailed
+				autoInv.UpdatedAt = e.now()
+				_ = e.Store.UpdateToolInvocation(ctx, autoInv)
+				return outcome, errors.New("engine: approval service is not configured")
+			}
+			if _, rerr := svc.Request(ctx, approval.RequestInput{
+				ID:                 autoApprovalID,
+				EngagementID:       run.EngagementID,
+				ApprovalKind:       plan.Kind,
+				RunID:              run.ID,
+				NodeID:             node.ID,
+				ToolInvocationID:   autoInvID,
+				Description:        fmt.Sprintf("%s tool %s: %s", meta.Risk, spec.Name, spec.Description),
+				Risk:               meta.Risk,
+				ProposedActionJSON: string(plan.ProposedActionJSON),
+				InvocationHash:     plan.Hash,
+				RequestedAt:        now,
+				ExpiresAt:          now.Add(approval.DefaultExpiry(plan.Kind)),
+			}); rerr != nil {
+				autoInv.Status = domain.InvocationFailed
+				autoInv.UpdatedAt = e.now()
+				_ = e.Store.UpdateToolInvocation(ctx, autoInv)
+				return outcome, fmt.Errorf("engine: create auto-approve approval: %w", rerr)
+			}
+			autoReason := fmt.Sprintf("auto-approved by engagement policy: low-risk %s tool %s", meta.Risk, spec.Name)
+			if _, derr := svc.Decide(ctx, autoApprovalID, domain.ApprovalApproved, autoReason); derr != nil {
+				autoInv.Status = domain.InvocationFailed
+				autoInv.UpdatedAt = e.now()
+				_ = e.Store.UpdateToolInvocation(ctx, autoInv)
+				return outcome, fmt.Errorf("engine: auto-approve decide: %w", derr)
+			}
+			claimed, grant, denial, aerr := e.claimInternalApprovedInvocation(toolCtx, run, node, spec, meta, call.Name, string(canonicalArgs), autoApprovalID, plan, now)
+			if aerr != nil {
+				return outcome, aerr
+			}
+			if denial != "" {
+				return deny(denial)
+			}
+			execCtx := toolCtx
+			if grant != nil {
+				execCtx = WithApprovalGrant(execCtx, *grant)
+			}
+			return e.runInternalToolExecution(execCtx, run, node, spec, call.Name, string(canonicalArgs), claimed, autoApprovalID, grant, gateRes.CredentialRefs, &outcome, finish)
 		}
 		if existing, lerr := e.Store.ListApprovalsByRun(ctx, run.ID); lerr != nil {
 			return outcome, fmt.Errorf("engine: list approvals for reuse: %w", lerr)

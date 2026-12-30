@@ -163,12 +163,18 @@ func (m ApprovalMode) Valid() bool {
 }
 
 type EngagementPolicy struct {
-	EngagementID              string
-	ApprovalMode              ApprovalMode
-	PassiveSourcesEnabled     []string
-	AllowedPacksTools         []string
-	MaxRatePerMin             int
-	AutoWebResearch           bool
+	EngagementID          string
+	ApprovalMode          ApprovalMode
+	PassiveSourcesEnabled []string
+	AllowedPacksTools     []string
+	MaxRatePerMin         int
+	AutoWebResearch       bool
+	// AutoApproveLowRisk, when true, lets the engine auto-approve tool
+	// invocations that would otherwise require owner approval but are low-risk
+	// and carry no dangerous approval class. Default false. Medium/high/critical
+	// risk and every dangerous approval class always require explicit owner
+	// approval regardless of this flag (see policy.AutoApproveEligible).
+	AutoApproveLowRisk        bool
 	CVEWatchEnabled           bool
 	DefaultBudgetTokens       int
 	L3GatewayEnabled          bool
