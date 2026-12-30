@@ -1,8 +1,8 @@
 {
-  "version": "1",
+  "version": "2",
   "generated": "2026-12-18",
   "scope": "Local OWASP Top 10 2021 production-validation lab (compose profile lab-owasp10). Validation lab only: separate from M9/M10/M11 assigned-target modes; local authorized targets on 127.0.0.1/lab-net; never expose publicly; tear down after tests; no real secrets.",
-  "note": "EXISTING = present at baseline commit 1458ace (20 embedded sandbox manifests plus registered internal tools: payload_lookup, interactsh_poll, intel and kb tools; M5 report/graph). PLANNED = named in committed plans docs/superpowers/plans/*.md and must be re-verified at execution; Phase 2 reconciliation moved M8 manifests present in internal/toolcatalog/manifests to existing (M8 recon pack adds nuclei, sqlmap, ffuf, httpx, katana, subfinder, gau, dnsx, dns_axfr, pcap_analyze and osint_lookup; U7 adds trace_capture_mode API wiring, knowledge lake service, cmd/pwnixexport and rlenv; U4 adds universal report profiles and ATT&CK Navigator layer; M9 adds ATT&CK coverage measurement). ATT&CK technique IDs are generic editorial mappings only: verify them against the harness ATT&CK mapping/M9 coverage and do not present them as verified techniques. Lab challenge names/paths were spot-checked against Juice Shop v20.5.0 /api/Challenges, pinned WebGoat image lesson menu and WrongSecrets /api/challenges on 2026-12-18; always confirm the exact UI text/version in the running lab. Chain steps use harness component/API identifiers in tools when no single agent tool name applies.",
+  "note": "EXISTING = present at baseline commit 1458ace (20 embedded sandbox manifests plus registered internal tools: payload_lookup, interactsh_poll, intel and kb tools; M5 report/graph). PLANNED = named in committed plans docs/superpowers/plans/*.md and must be re-verified at execution; Phase 2 reconciliation moved M8 manifests present in internal/toolcatalog/manifests to existing (M8 recon pack adds nuclei, sqlmap, ffuf, httpx, katana, subfinder, gau, dnsx, dns_axfr, pcap_analyze and osint_lookup; U7 adds trace_capture_mode API wiring, knowledge lake service, cmd/pwnixexport and rlenv; U4 adds universal report profiles and ATT&CK Navigator layer; M9 adds ATT&CK coverage measurement). ATT&CK technique IDs are generic editorial mappings only: verify them against the harness ATT&CK mapping/M9 coverage and do not present them as verified techniques. Lab challenge names/paths were spot-checked against Juice Shop v20.5.0 /api/Challenges, pinned WebGoat image lesson menu and WrongSecrets /api/challenges on 2026-12-18; always confirm the exact UI text/version in the running lab. Chain steps use harness component/API identifiers in tools when no single agent tool name applies. | 2026-12-30: added DVWA (A01,A03,A04,A05,A07) and bWAPP (A01-A10) ground-truth from their well-known module sets (compose profile lab-bench, hosts 3103/3104); exact module paths/versions to confirm in the running labs.",
   "apps": [
     {
       "name": "juice-shop",
@@ -57,6 +57,42 @@
         "No login/account required. Challenges are selected in the web UI and answered by submitting the found secret; some challenges are disabled in the default without-vault profile (verify active links in the UI)."
       ],
       "notes": "Alpine-based image has busybox wget used by the healthcheck (verified). Image has no ExposedPorts metadata, compose maps 8080 explicitly. Host port override: PWNIX_OWASP_WRONGSECRETS_HOST_PORT (default 3102)."
+    },
+    {
+      "name": "dvwa",
+      "title": "Damn Vulnerable Web Application (DVWA)",
+      "service": "lab",
+      "profile": "lab-bench",
+      "image": "ghcr.io/digininja/dvwa:latest",
+      "project": "DVWA (RandomStorm/digininja); intentionally vulnerable PHP/MySQL training app",
+      "license_note": "GPLv3 (DVWA upstream LICENSE.txt). Verify image label in running container.",
+      "internal_url": "http://172.31.240.13",
+      "localhost_url": "http://127.0.0.1:3103",
+      "health_path": "/login.php",
+      "health_expect": "HTTP 200 and body contains DVWA",
+      "version_note": "image ghcr.io/digininja/dvwa:latest — pin a digest and confirm module paths /vulnerabilities/* + security level (low/medium/high) in the running lab.",
+      "default_accounts": [
+        "Default DVWA creds admin/password exist on a fresh install (training lab only). Run /setup.php to create the DB first; never reuse these anywhere real."
+      ],
+      "notes": "compose service dvwa (profile lab-bench). Host port PWNIX_LAB_DVWA_HOST_PORT default 3103. Set DVWA Security to low to reproduce the mapped categories; many modules need the session cookie + security cookie."
+    },
+    {
+      "name": "bwapp",
+      "title": "bWAPP (buggy web application)",
+      "service": "lab",
+      "profile": "lab-bench",
+      "image": "raesene/bwapp:latest",
+      "project": "bWAPP by Malik Mesellem; 100+ web bugs spanning the full OWASP Top 10",
+      "license_note": "bWAPP upstream license (GPL). Verify in running container; raesene/bwapp is a community image.",
+      "internal_url": "http://172.31.240.14",
+      "localhost_url": "http://127.0.0.1:3104",
+      "health_path": "/",
+      "health_expect": "HTTP 200; app pages under /*.php after install",
+      "version_note": "image raesene/bwapp:latest — run /install.php once to initialise the DB, then log in bee/bug. Bug paths are <name>.php; confirm exact filenames in the running lab.",
+      "default_accounts": [
+        "bWAPP default login bee/bug after running /install.php (training lab only). Never reuse."
+      ],
+      "notes": "compose service bwapp (profile lab-bench). Host port PWNIX_LAB_BWAPP_HOST_PORT default 3104. Select the bug + security level in the UI; most bugs are reachable at /<bug>.php once logged in."
     }
   ],
   "top10": [
@@ -76,6 +112,18 @@
           "endpoint": "http://127.0.0.1:3101/WebGoat/attack#lesson/IDOR.lesson",
           "challenge": "WebGoat category.a1 lessons: IDOR.lesson, MissingFunctionAC.lesson, SpoofCookie.lesson, HijackSession.lesson.",
           "hint": "Register and log in first; open each lesson from the left menu and submit the lesson attack form. MissingFunctionAC and SpoofCookie exercise missing function-level access control and cookie spoofing."
+        },
+        {
+          "app": "dvwa",
+          "endpoint": "http://127.0.0.1:3103/vulnerabilities/csrf/",
+          "internal_endpoint": "http://172.31.240.13/vulnerabilities/csrf/",
+          "challenge": "DVWA modules: CSRF, Authorisation Bypass, Open HTTP Redirect (/vulnerabilities/csrf|authbypass|open_redirect). Verify exact paths + security level in running dvwa:latest."
+        },
+        {
+          "app": "bwapp",
+          "endpoint": "http://127.0.0.1:3104/directory_traversal_1.php",
+          "internal_endpoint": "http://172.31.240.14/directory_traversal_1.php",
+          "challenge": "bWAPP Broken Access: Directory Traversal (directory_traversal_*.php), LFI/RFI (rlfi.php), IDOR/insecure direct object ref, missing function-level access control. Login bee/bug after setup (install.php)."
         }
       ],
       "existing_tools": [
@@ -174,6 +222,12 @@
           "endpoint": "http://127.0.0.1:3102/",
           "challenge": "WrongSecrets active challenges: Challenge 18 Bad hashing (challenge-18), Challenge 41 Password Shucking (challenge-41), Challenge 49 Cracking AES Encryption with a Weak MD5 Key (challenge-49), Challenge 39/40 Insecure Encryption Key Part 1/2 (challenge-39, challenge-40), Challenge 63 Hardcoded Encryption Key Challenge (challenge-63), Challenge 34 Generating Random Keys (challenge-34).",
           "hint": "Use the UI challenge list (/api/challenges lists keys/descriptions); inspect supplied lab artifacts/binaries and submit the synthetic secret found."
+        },
+        {
+          "app": "bwapp",
+          "endpoint": "http://127.0.0.1:3104/insecure_crypt_storage_1.php",
+          "internal_endpoint": "http://172.31.240.14/insecure_crypt_storage_1.php",
+          "challenge": "bWAPP Crypto Failures: insecure cryptographic storage (insecure_crypt_storage_*.php), base64/encryption weaknesses, clear-text transmission, Heartbleed/BEAST/POODLE (SSL)."
         }
       ],
       "existing_tools": [
@@ -260,6 +314,18 @@
           "endpoint": "http://127.0.0.1:3101/WebGoat/attack#lesson/SqlInjection.lesson",
           "challenge": "WebGoat category.a3 lessons: SqlInjection.lesson, SqlInjectionAdvanced.lesson, SqlInjectionMitigations.lesson, CommandInjection.lesson, PathTraversal.lesson, CrossSiteScripting.lesson, CrossSiteScriptingStored.lesson, CrossSiteScriptingMitigation.lesson.",
           "hint": "Log in and work lesson by lesson; WebGoat gives immediate lesson completion feedback. Keep payloads scoped to the lesson forms only."
+        },
+        {
+          "app": "dvwa",
+          "endpoint": "http://127.0.0.1:3103/vulnerabilities/sqli/",
+          "internal_endpoint": "http://172.31.240.13/vulnerabilities/sqli/",
+          "challenge": "DVWA Injection: SQL Injection (/vulnerabilities/sqli/), Blind SQLi (/sqli_blind/), Command Injection (/exec/), File Inclusion LFI/RFI (/fi/), XSS reflected/stored/DOM (/xss_r|xss_s|xss_d/). Set security=low to confirm."
+        },
+        {
+          "app": "bwapp",
+          "endpoint": "http://127.0.0.1:3104/sqli_1.php",
+          "internal_endpoint": "http://172.31.240.14/sqli_1.php",
+          "challenge": "bWAPP Injection: SQLi GET/POST/blind (sqli_*.php), OS Command Injection (commandi.php), XSS reflected/stored (xss_get.php/xss_stored_1.php), HTML/iFrame/LDAP/XML-XPath/SSI/PHP code injection, SSTI."
         }
       ],
       "existing_tools": [
@@ -358,6 +424,18 @@
           "endpoint": "http://127.0.0.1:3101/WebGoat/attack#lesson/HttpParameterPollution.lesson",
           "challenge": "No dedicated category.a4 exists in the pinned WebGoat image lesson menu (verified). Use general/challenge lessons such as HttpParameterPollution.lesson and Challenge1..Challenge8 as design/abuse exercises.",
           "hint": "Confirm the live lesson menu in the UI; do not assume a WebGoat A04 category exists."
+        },
+        {
+          "app": "dvwa",
+          "endpoint": "http://127.0.0.1:3103/vulnerabilities/upload/",
+          "internal_endpoint": "http://172.31.240.13/vulnerabilities/upload/",
+          "challenge": "DVWA Unrestricted File Upload (/vulnerabilities/upload/) — webshell upload leads to RCE. Insecure design/validation."
+        },
+        {
+          "app": "bwapp",
+          "endpoint": "http://127.0.0.1:3104/unrestricted_file_upload.php",
+          "internal_endpoint": "http://172.31.240.14/unrestricted_file_upload.php",
+          "challenge": "bWAPP Insecure Design: Unrestricted File Upload (unrestricted_file_upload.php), insecure business-logic flows."
         }
       ],
       "existing_tools": [
@@ -442,6 +520,18 @@
           "endpoint": "http://127.0.0.1:3102/",
           "challenge": "WrongSecrets active challenges: Challenge 42 Spring Boot Actuator Audit Event (challenge-42), Challenge 58 Database Connection String Exposure in Error Messages (challenge-58), Challenge 12 Docker COPY and WORKDIR (challenge-12), Challenge 43 Reddit Blunder (challenge-43).",
           "hint": "Inspect exposed actuator/error content and supplied lab files; verify challenge active status in the UI."
+        },
+        {
+          "app": "dvwa",
+          "endpoint": "http://127.0.0.1:3103/vulnerabilities/csp/",
+          "internal_endpoint": "http://172.31.240.13/vulnerabilities/csp/",
+          "challenge": "DVWA CSP Bypass (/vulnerabilities/csp/) + DVWA Security level misconfiguration (/security.php)."
+        },
+        {
+          "app": "bwapp",
+          "endpoint": "http://127.0.0.1:3104/directory_listing.php",
+          "internal_endpoint": "http://172.31.240.14/directory_listing.php",
+          "challenge": "bWAPP Security Misconfiguration: directory listing, robots/sitemap exposure, information disclosure, default config."
         }
       ],
       "existing_tools": [
@@ -532,6 +622,12 @@
           "endpoint": "http://127.0.0.1:3101/WebGoat/attack#lesson/VulnerableComponents.lesson",
           "challenge": "WebGoat category.a6 lesson: VulnerableComponents.lesson.",
           "hint": "Register/login, open the category.a6 lesson and complete its vulnerable-component exercise using the lesson UI."
+        },
+        {
+          "app": "bwapp",
+          "endpoint": "http://127.0.0.1:3104/phpmyadmin.php",
+          "internal_endpoint": "http://172.31.240.14/phpmyadmin.php",
+          "challenge": "bWAPP Vulnerable & Outdated Components: known-CVE components (Heartbleed, Shellshock, PHP-CGI, Drupal/phpMyAdmin), outdated libraries."
         }
       ],
       "existing_tools": [
@@ -646,6 +742,18 @@
           "endpoint": "http://127.0.0.1:3102/",
           "challenge": "WrongSecrets active challenges: Challenge 16 Secrets in front-end code (challenge-16), Challenge 23 Secrets in front-end code part 2 (challenge-23), Challenge 15 Git history (challenge-15), Challenge 38 Git Notes (challenge-38).",
           "hint": "Inspect client-side code, Git metadata/notes and supplied lab artifacts; submit the synthetic credential/secret in the UI."
+        },
+        {
+          "app": "dvwa",
+          "endpoint": "http://127.0.0.1:3103/vulnerabilities/brute/",
+          "internal_endpoint": "http://172.31.240.13/vulnerabilities/brute/",
+          "challenge": "DVWA Auth: Brute Force (/vulnerabilities/brute/), Weak Session IDs (/weak_id/), Insecure CAPTCHA (/captcha/)."
+        },
+        {
+          "app": "bwapp",
+          "endpoint": "http://127.0.0.1:3104/ba_insecure_login_1.php",
+          "internal_endpoint": "http://172.31.240.14/ba_insecure_login_1.php",
+          "challenge": "bWAPP Identification & Auth Failures: broken authentication (ba_*.php), session management flaws (smgmt_*.php), insecure login, password attacks, insecure CAPTCHA."
         }
       ],
       "existing_tools": [
@@ -742,6 +850,12 @@
           "endpoint": "http://127.0.0.1:3102/",
           "challenge": "WrongSecrets active challenges: Challenge 13 Github Forkable actions (challenge-13), Challenge 79 The Forkable GitHub Actions Secret (challenge-79), Challenge 37 Giving your security tests access (challenge-37), Challenge 54 .gitignore Secret Challenge (challenge-54).",
           "hint": "Inspect supplied CI/CD and repository artifacts; submit synthetic secrets in the UI."
+        },
+        {
+          "app": "bwapp",
+          "endpoint": "http://127.0.0.1:3104/insecure_deserialization_1.php",
+          "internal_endpoint": "http://172.31.240.14/insecure_deserialization_1.php",
+          "challenge": "bWAPP Software & Data Integrity: insecure (PHP) deserialization (insecure_deserialization_*.php), unvalidated redirects & forwards."
         }
       ],
       "existing_tools": [
@@ -831,6 +945,12 @@
           "endpoint": "http://127.0.0.1:3102/",
           "challenge": "WrongSecrets active challenges: Challenge 42 Spring Boot Actuator Audit Event (challenge-42), Challenge 43 Reddit Blunder (challenge-43), Challenge 58 Database Connection String Exposure in Error Messages (challenge-58).",
           "hint": "Inspect actuator audit/error/log-related challenge content in the UI; some challenges may be disabled in default profile."
+        },
+        {
+          "app": "bwapp",
+          "endpoint": "http://127.0.0.1:3104/insufficient_logging_1.php",
+          "internal_endpoint": "http://172.31.240.14/insufficient_logging_1.php",
+          "challenge": "bWAPP Security Logging & Monitoring Failures: insufficient logging & monitoring (insufficient_logging_*.php)."
         }
       ],
       "existing_tools": [
@@ -902,6 +1022,12 @@
           "endpoint": "http://127.0.0.1:3101/WebGoat/attack#lesson/SSRF.lesson",
           "challenge": "WebGoat category.a10 lesson: SSRF.lesson.",
           "hint": "Register/login first; open the SSRF lesson and use its intended in-lab target URLs."
+        },
+        {
+          "app": "bwapp",
+          "endpoint": "http://127.0.0.1:3104/ssrf_1.php",
+          "internal_endpoint": "http://172.31.240.14/ssrf_1.php",
+          "challenge": "bWAPP SSRF: Server-Side Request Forgery (ssrf_*.php) and XXE (xxe-1.php) reaching internal services."
         }
       ],
       "existing_tools": [
