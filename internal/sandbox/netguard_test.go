@@ -27,6 +27,9 @@ func newNetGuardTestManager(t *testing.T, fe *fakeEngine) *Manager {
 	writeAsset(t, dir, "pwnixguard", []byte("guard-binary-content"))
 	writeAsset(t, dir, "pwnix-fetch", []byte("fetch-binary-content"))
 	writeAsset(t, dir, "pwnix-argv-runner", []byte("argv-runner-binary-content"))
+	writeAsset(t, dir, "pwnix-request", []byte("req"))
+	writeAsset(t, dir, "pwnix-jwt", []byte("jwt"))
+	writeAsset(t, dir, "pwnix-race", []byte("race"))
 	m := NewManager(fe.client(t), dir)
 	m.GuardBindHostIP = "172.18.0.9"
 	return m

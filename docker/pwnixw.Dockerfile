@@ -32,6 +32,9 @@ RUN LDFLAGS="-buildid= -X pwnix/internal/buildinfo.Version=${PWNIX_VERSION} -X p
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnixguard ./cmd/pwnixguard && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnix-fetch ./cmd/pwnix-fetch && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnix-argv-runner ./cmd/pwnix-argv-runner && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnix-request ./cmd/pwnix-request && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnix-jwt ./cmd/pwnix-jwt && \
+    CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnix-race ./cmd/pwnix-race && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnixnet ./cmd/pwnixnet && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/rtbackup ./cmd/pwnixbackup
 
@@ -42,6 +45,9 @@ COPY --from=go-build /out/rtbackup /usr/local/bin/rtbackup
 COPY --from=go-build /out/pwnixguard /opt/pwnix-assets/pwnixguard
 COPY --from=go-build /out/pwnix-fetch /opt/pwnix-assets/pwnix-fetch
 COPY --from=go-build /out/pwnix-argv-runner /opt/pwnix-assets/pwnix-argv-runner
+COPY --from=go-build /out/pwnix-request /opt/pwnix-assets/pwnix-request
+COPY --from=go-build /out/pwnix-jwt /opt/pwnix-assets/pwnix-jwt
+COPY --from=go-build /out/pwnix-race /opt/pwnix-assets/pwnix-race
 COPY --from=go-build /out/pwnixnet /opt/pwnix-assets/pwnixnet
 COPY --from=atomic-builder /out/atomic-red-team /opt/pwnix-atomic
 COPY --from=atomic-builder /out/licenses/atomic-LICENSE.txt /usr/share/licenses/pwnix-atomic/atomic-LICENSE.txt

@@ -1041,6 +1041,9 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	writeAsset(t, dir, "pwnixguard", guardBin)
 	writeAsset(t, dir, "pwnix-fetch", fetchBin)
 	writeAsset(t, dir, "pwnix-argv-runner", runnerBin)
+	writeAsset(t, dir, "pwnix-request", []byte("request-binary-content"))
+	writeAsset(t, dir, "pwnix-jwt", []byte("jwt-binary-content"))
+	writeAsset(t, dir, "pwnix-race", []byte("race-binary-content"))
 
 	m := NewManager(fe.client(t), dir)
 	require.NoError(t, m.EnsureImages(context.Background()))
@@ -1106,7 +1109,7 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	require.Equal(t, int64(0o755), guardEntries["pwnixguard"].Mode)
 
 	sandboxEntries := tarEntriesMap(t, builds[1].Tar)
-	require.ElementsMatch(t, []string{"Dockerfile", "pwnix-fetch", "pwnix-argv-runner"}, tarEntryNames(sandboxEntries))
+	require.ElementsMatch(t, []string{"Dockerfile", "pwnix-fetch", "pwnix-argv-runner", "pwnix-request", "pwnix-jwt", "pwnix-race"}, tarEntryNames(sandboxEntries))
 	sandboxDockerfile := string(sandboxEntries["Dockerfile"].Data)
 	for _, want := range []string{
 		"FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f",
@@ -1117,7 +1120,8 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 		"COPY pwnix-fetch /usr/local/bin/pwnix-fetch",
 		"COPY pwnix-fetch /usr/local/bin/rt-fetch",
 		"COPY pwnix-argv-runner /usr/local/bin/pwnix-argv-runner",
-		"chmod 0755 /usr/local/bin/pwnix-fetch /usr/local/bin/pwnix-argv-runner",
+		"chmod 0755 /usr/local/bin/pwnix-fetch /usr/local/bin/pwnix-argv-runner /usr/local/bin/pwnix-request /usr/local/bin/pwnix-jwt /usr/local/bin/pwnix-race",
+		"COPY pwnix-request /usr/local/bin/pwnix-request",
 		"chmod 0755 /usr/local/bin/rt-fetch",
 		"WORKDIR /work",
 		"USER 65532:65532",
@@ -1128,6 +1132,10 @@ func TestEnsureImagesBuildsMissingImages(t *testing.T) {
 	require.Equal(t, int64(0o755), sandboxEntries["pwnix-fetch"].Mode)
 	require.Equal(t, runnerBin, sandboxEntries["pwnix-argv-runner"].Data)
 	require.Equal(t, int64(0o755), sandboxEntries["pwnix-argv-runner"].Mode)
+	for _, name := range []string{"pwnix-request", "pwnix-jwt", "pwnix-race"} {
+		require.Equal(t, int64(0o755), sandboxEntries[name].Mode, name)
+		require.NotEmpty(t, sandboxEntries[name].Data, name)
+	}
 
 	fe.requireBefore(t, "image-inspect", "image-pull")
 	fe.requireBefore(t, "image-pull", "image-build")
@@ -1357,6 +1365,9 @@ func TestEnsureImagesErrors(t *testing.T) {
 		writeAsset(t, dir, "pwnixguard", []byte("guard"))
 		writeAsset(t, dir, "pwnix-fetch", []byte("fetch"))
 		writeAsset(t, dir, "pwnix-argv-runner", []byte("runner"))
+		writeAsset(t, dir, "pwnix-request", []byte("req"))
+		writeAsset(t, dir, "pwnix-jwt", []byte("jwt"))
+		writeAsset(t, dir, "pwnix-race", []byte("race"))
 		fe.fail("image-pull", http.StatusInternalServerError)
 		m := NewManager(fe.client(t), dir)
 		err := m.EnsureImages(context.Background())
@@ -1371,6 +1382,9 @@ func TestEnsureImagesErrors(t *testing.T) {
 		writeAsset(t, dir, "pwnixguard", []byte("guard"))
 		writeAsset(t, dir, "pwnix-fetch", []byte("fetch"))
 		writeAsset(t, dir, "pwnix-argv-runner", []byte("runner"))
+		writeAsset(t, dir, "pwnix-request", []byte("req"))
+		writeAsset(t, dir, "pwnix-jwt", []byte("jwt"))
+		writeAsset(t, dir, "pwnix-race", []byte("race"))
 		fe.setPullStreamError("registry denied pull")
 		m := NewManager(fe.client(t), dir)
 		err := m.EnsureImages(context.Background())
@@ -1384,6 +1398,9 @@ func TestEnsureImagesErrors(t *testing.T) {
 		writeAsset(t, dir, "pwnixguard", []byte("guard"))
 		writeAsset(t, dir, "pwnix-fetch", []byte("fetch"))
 		writeAsset(t, dir, "pwnix-argv-runner", []byte("runner"))
+		writeAsset(t, dir, "pwnix-request", []byte("req"))
+		writeAsset(t, dir, "pwnix-jwt", []byte("jwt"))
+		writeAsset(t, dir, "pwnix-race", []byte("race"))
 		fe.fail("image-build", http.StatusInternalServerError)
 		m := NewManager(fe.client(t), dir)
 		err := m.EnsureImages(context.Background())
@@ -1398,6 +1415,9 @@ func TestEnsureImagesErrors(t *testing.T) {
 		writeAsset(t, dir, "pwnixguard", []byte("guard"))
 		writeAsset(t, dir, "pwnix-fetch", []byte("fetch"))
 		writeAsset(t, dir, "pwnix-argv-runner", []byte("runner"))
+		writeAsset(t, dir, "pwnix-request", []byte("req"))
+		writeAsset(t, dir, "pwnix-jwt", []byte("jwt"))
+		writeAsset(t, dir, "pwnix-race", []byte("race"))
 		fe.setBuildStreamError("solver exploded")
 		m := NewManager(fe.client(t), dir)
 		err := m.EnsureImages(context.Background())

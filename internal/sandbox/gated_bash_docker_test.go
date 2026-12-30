@@ -37,7 +37,7 @@ func TestGatedBashSandboxImageDockerIntegration(t *testing.T) {
 	if assetsDir == "" {
 		t.Skip("SKIP TestGatedBashSandboxImageDockerIntegration: PWNIX_ASSETS_DIR is required with pwnixguard, pwnix-fetch, pwnix-argv-runner binaries")
 	}
-	for _, asset := range []string{"pwnixguard", "pwnix-fetch", "pwnix-argv-runner"} {
+	for _, asset := range []string{"pwnixguard", "pwnix-fetch", "pwnix-argv-runner", "pwnix-request", "pwnix-jwt", "pwnix-race"} {
 		if _, err := os.Stat(filepath.Join(assetsDir, asset)); err != nil {
 			t.Skipf("SKIP TestGatedBashSandboxImageDockerIntegration: asset %s missing in PWNIX_ASSETS_DIR=%s: %v", asset, assetsDir, err)
 		}

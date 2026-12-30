@@ -88,7 +88,10 @@ RUN apk add --no-cache ca-certificates=20261020-r0 curl=8.14.1-r4 openssl=3.5.10
 COPY pwnix-fetch /usr/local/bin/pwnix-fetch
 COPY pwnix-fetch /usr/local/bin/rt-fetch
 COPY pwnix-argv-runner /usr/local/bin/pwnix-argv-runner
-RUN chmod 0755 /usr/local/bin/pwnix-fetch /usr/local/bin/pwnix-argv-runner
+COPY pwnix-request /usr/local/bin/pwnix-request
+COPY pwnix-jwt /usr/local/bin/pwnix-jwt
+COPY pwnix-race /usr/local/bin/pwnix-race
+RUN chmod 0755 /usr/local/bin/pwnix-fetch /usr/local/bin/pwnix-argv-runner /usr/local/bin/pwnix-request /usr/local/bin/pwnix-jwt /usr/local/bin/pwnix-race
 RUN chmod 0755 /usr/local/bin/rt-fetch
 WORKDIR /work
 USER 65532:65532
@@ -817,6 +820,7 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 	}
 
 	var guardBinary, fetchBinary, argvRunnerBinary []byte
+	webToolBinaries := map[string][]byte{}
 	if !guardPresent {
 		assetPath := filepath.Join(m.AssetsDir, "pwnixguard")
 		data, err := os.ReadFile(assetPath)
@@ -838,6 +842,15 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 			return fmt.Errorf("load sandbox asset %q: %w", runnerPath, err)
 		}
 		argvRunnerBinary = runnerData
+		// Web-coverage tools baked into the sandbox image alongside pwnix-fetch.
+		for _, name := range []string{"pwnix-request", "pwnix-jwt", "pwnix-race"} {
+			toolPath := filepath.Join(m.AssetsDir, name)
+			toolData, err := os.ReadFile(toolPath)
+			if err != nil {
+				return fmt.Errorf("load sandbox asset %q: %w", toolPath, err)
+			}
+			webToolBinaries[name] = toolData
+		}
 	}
 
 	basePresent, err := engine.ImageInspect(ctx, baseImageRef)
@@ -863,11 +876,15 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 		}
 	}
 	if !sandboxPresent {
-		contextTar, err := buildContextTar([]tarFile{
+		files := []tarFile{
 			{name: "Dockerfile", data: []byte(sandboxDockerfile), mode: 0o644},
 			{name: "pwnix-fetch", data: fetchBinary, mode: 0o755},
 			{name: "pwnix-argv-runner", data: argvRunnerBinary, mode: 0o755},
-		})
+		}
+		for _, name := range []string{"pwnix-request", "pwnix-jwt", "pwnix-race"} {
+			files = append(files, tarFile{name: name, data: webToolBinaries[name], mode: 0o755})
+		}
+		contextTar, err := buildContextTar(files)
 		if err != nil {
 			return fmt.Errorf("build sandbox image context: %w", err)
 		}
