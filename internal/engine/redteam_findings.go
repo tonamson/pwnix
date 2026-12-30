@@ -461,6 +461,12 @@ func (e *Engine) prepareReportCanonical(ctx context.Context, run *domain.Run, no
 					if red != nil {
 						script = red.RedactString(script)
 					}
+					// http PoCs replay via `curl --config poc.http`, which needs
+					// curl-config syntax; agents often author a shell `curl ...`
+					// command, so normalize it or the replay fails to read it.
+					if lang == domain.POCLanguageHTTP {
+						script = normalizeHTTPPOCToCurlConfig(script)
+					}
 					if strings.TrimSpace(script) != "" && len(script) <= 64*1024 && !strings.ContainsRune(script, 0) {
 						prov := "poc_script:" + run.ID + ":" + node.ID + ":" + caseItem.ID
 						art, aerr := e.Artifacts.PutOrReuse(ctx, run.ID, prov, domain.ArtifactUntrusted, mediaType, []byte(script))

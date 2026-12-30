@@ -712,6 +712,83 @@ func (e *Engine) autoApproveEligible(ctx context.Context, run *domain.Run, meta 
 	return (lowRisk && pol.AutoApproveLowRisk) || (httpFetch && pol.AutoApproveHTTPFetch)
 }
 
+// sandboxApprovalToolMeta reconstructs the policy metadata of a sandbox tool
+// invocation from its pending approval so the trusted-lab auto-approve check can
+// evaluate it. Risk, class and approval class come from the proposed action,
+// falling back to the approval's own risk.
+func sandboxApprovalToolMeta(toolName string, appr *domain.Approval) (policy.ToolMeta, bool) {
+	if appr == nil {
+		return policy.ToolMeta{}, false
+	}
+	var pa struct {
+		Risk          string `json:"risk"`
+		Class         string `json:"class"`
+		ApprovalClass string `json:"approval_class"`
+	}
+	_ = json.Unmarshal([]byte(appr.ProposedActionJSON), &pa)
+	risk := strings.TrimSpace(pa.Risk)
+	if risk == "" {
+		risk = appr.Risk
+	}
+	return policy.ToolMeta{
+		Name:          toolName,
+		Risk:          risk,
+		Class:         policy.ToolClass(strings.TrimSpace(pa.Class)),
+		ApprovalClass: strings.TrimSpace(pa.ApprovalClass),
+	}, true
+}
+
+// autoApproveSandboxHTTPFetch decides a freshly created sandbox-tool approval as
+// approved when the tool is http_fetch and the engagement opted into the
+// trusted-lab AutoApproveHTTPFetch flag, then points req at that approval so the
+// caller can re-execute without pausing for the owner. It is deliberately
+// limited to http_fetch (not the general low-risk flag), so no other sandbox
+// tool is auto-approved. The approval record is still created and decided
+// (approved) with an auto-approve audit reason, exactly like an owner approval.
+// Returns true only when it actually decided the approval.
+func (e *Engine) autoApproveSandboxHTTPFetch(ctx context.Context, run *domain.Run, req *toolexec.ExecuteRequest, call providers.ToolCall, appr *domain.Approval) bool {
+	if run == nil || appr == nil || req == nil {
+		return false
+	}
+	meta, ok := sandboxApprovalToolMeta(call.Name, appr)
+	if !ok || !policy.AutoApproveHTTPFetchEligible(meta) {
+		return false
+	}
+	pol, err := e.Store.GetEngagementPolicy(ctx, run.EngagementID)
+	if err != nil || pol == nil || !pol.AutoApproveHTTPFetch {
+		return false
+	}
+	svc := e.effectiveApprovals()
+	if svc == nil {
+		return false
+	}
+	reason := fmt.Sprintf("auto-approved by engagement policy: trusted-lab http_fetch (%s)", meta.Risk)
+	if _, derr := svc.Decide(ctx, appr.ID, domain.ApprovalApproved, reason); derr != nil {
+		return false
+	}
+	req.ApprovalID = appr.ID
+	return true
+}
+
+// workerMaxIterationsForRole bounds an agent node's assistant turns. Recon and
+// planning converge in a few turns, but exploit and verifier do iterative
+// multi-payload work across several vulnerability classes and need more turns to
+// finish and emit a report — a flat cap of 8 truncated them mid-exploitation and
+// failed the run before verification. Kept under agents.maxWorkerTotalIterations
+// (24) so the cross-resume budget still governs.
+func workerMaxIterationsForRole(role string) int {
+	switch role {
+	case agents.RoleExploit, agents.RoleVerifier:
+		return 20
+	case agents.RoleRecon:
+		// http_fetch-only recon enumerates many endpoints and authors a PoC per
+		// finding, which does not converge within 8 assistant turns.
+		return 16
+	default:
+		return 8
+	}
+}
+
 func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall, nonce, approvalID string, approved bool) (agents.ToolCallOutcome, error) {
 	_ = nonce
 	var outcome agents.ToolCallOutcome
@@ -1441,6 +1518,28 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 	res, execErr := e.Tools.Execute(ctx, req)
 	if execErr != nil && ctx.Err() != nil {
 		return outcome, ctx.Err()
+	}
+	// Trusted-lab auto-approve for http_fetch: when a sandbox tool pauses for
+	// owner approval and the engagement opted in, decide the approval approved
+	// and re-execute so the run does not stall on a per-request approval. The
+	// approval record is still created and decided for audit. For any other
+	// tool, or when not opted in, this is a no-op and the normal owner-approval
+	// pause below takes over.
+	if execErr != nil {
+		var apprErr *toolexec.ApprovalRequiredError
+		if errors.As(execErr, &apprErr) {
+			hint := apprErr.Approval
+			ensured, eerr := e.ensurePendingToolApproval(ctx, run, node, call, apprErr.ApprovalID, &hint)
+			if eerr != nil {
+				return outcome, eerr
+			}
+			if e.autoApproveSandboxHTTPFetch(ctx, run, &req, call, ensured.Approval) {
+				res, execErr = e.Tools.Execute(ctx, req)
+				if execErr != nil && ctx.Err() != nil {
+					return outcome, ctx.Err()
+				}
+			}
+		}
 	}
 	if execErr != nil {
 		var apprErr *toolexec.ApprovalRequiredError
@@ -2915,7 +3014,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		AllowReportRepair:  true,
 		Nonce:              nonce,
 		InitialMessages:    initial,
-		MaxIterations:      8,
+		MaxIterations:      workerMaxIterationsForRole(node.AgentRole),
 		ExecuteTool: func(callCtx context.Context, call providers.ToolCall) (agents.ToolCallOutcome, error) {
 			return e.executeToolCall(callCtx, run, node, call, nonce, "")
 		},
@@ -2974,6 +3073,9 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 	if err := e.Store.CompleteAgentNodeWithCanonical(ctx, node.ID, string(outputJSON), items, canonical.Findings, canonical.Evidence, canonical.POCs, now); err != nil {
 		return fmt.Errorf("engine: complete worker node transactionally: %w", err)
 	}
+	// Trusted-lab: deterministically replay each new http PoC against the live
+	// target so a passing replay promotes the candidate finding to verified.
+	e.enqueueTrustedLabPOCReplays(ctx, run, node, canonical.POCs)
 	nodeDonePayload := map[string]any{
 		"node_id":      node.ID,
 		"role":         node.AgentRole,
