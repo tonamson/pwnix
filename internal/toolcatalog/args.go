@@ -70,6 +70,8 @@ func builtinArgBuilder(m Manifest, obj map[string]any) ([]string, error) {
 		return m.buildHTTPRequestArgs(obj)
 	case toolGraphQLProbe:
 		return m.buildGraphQLProbeArgs(obj)
+	case toolJWTTamper:
+		return m.buildJWTTamperArgs(obj)
 	case toolPocRunner:
 		return m.buildPocRunnerArgs(obj)
 	case toolOSVScanner:
@@ -251,6 +253,48 @@ func (m Manifest) buildGraphQLProbeArgs(obj map[string]any) ([]string, error) {
 		}
 	}
 	argv = append(argv, "-data", graphqlIntrospectionBody, "-max-bytes", strconv.Itoa(maxBytes))
+	return argv, nil
+}
+
+// buildJWTTamperArgs maps the jwt_tamper schema to pwnix-jwt flags. The strict
+// manifest schema validates the op/alg enums and value types; each value is a
+// separate argv element.
+func (m Manifest) buildJWTTamperArgs(obj map[string]any) ([]string, error) {
+	argv := make([]string, 0, len(m.ArgvPrefix)+16)
+	argv = append(argv, m.ArgvPrefix...)
+	strFlag := func(key, flag string) error {
+		if raw, ok := obj[key]; ok {
+			s, ok := raw.(string)
+			if !ok {
+				return fmt.Errorf("%s must be a string", key)
+			}
+			if s != "" {
+				argv = append(argv, flag, s)
+			}
+		}
+		return nil
+	}
+	for _, kf := range [][2]string{{"token", "-token"}, {"op", "-op"}, {"alg", "-alg"}, {"secret", "-secret"}, {"kid", "-kid"}} {
+		if err := strFlag(kf[0], kf[1]); err != nil {
+			return nil, err
+		}
+	}
+	if raw, ok := obj["set"]; ok {
+		arr, ok := raw.([]any)
+		if !ok {
+			return nil, fmt.Errorf("set must be an array")
+		}
+		for _, it := range arr {
+			s, ok := it.(string)
+			if !ok {
+				return nil, fmt.Errorf("each set entry must be a string")
+			}
+			if i := strings.IndexByte(s, '='); i <= 0 {
+				return nil, fmt.Errorf("set entry %q must be name=value", s)
+			}
+			argv = append(argv, "-set", s)
+		}
+	}
 	return argv, nil
 }
 

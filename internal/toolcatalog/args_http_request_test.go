@@ -66,6 +66,26 @@ func TestGraphQLProbeBuildArgs(t *testing.T) {
 	}
 }
 
+func TestJWTTamperBuildArgs(t *testing.T) {
+	m, ok := Get("jwt_tamper")
+	require.True(t, ok, "missing jwt_tamper manifest")
+	raw, _ := json.Marshal(map[string]any{
+		"op": "forge", "alg": "HS256", "secret": "k3y",
+		"set": []any{"role=admin"}, "kid": "x",
+	})
+	argv, err := m.BuildArgs(raw)
+	require.NoError(t, err)
+	require.Equal(t, "/usr/local/bin/pwnix-jwt", argv[0])
+	for _, want := range []string{"-op", "forge", "-alg", "HS256", "-secret", "k3y", "-set", "role=admin", "-kid", "x"} {
+		require.Contains(t, argv, want)
+	}
+	// bad enum rejected by schema
+	bad, _ := json.Marshal(map[string]any{"op": "destroy"})
+	if _, err := m.BuildArgs(bad); err == nil {
+		t.Fatal("invalid op must fail")
+	}
+}
+
 func TestHTTPRequestRejects(t *testing.T) {
 	cases := []map[string]any{
 		{"url": "https://x.test"},                                               // ok base handled below; placeholder

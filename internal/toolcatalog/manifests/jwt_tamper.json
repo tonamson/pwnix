@@ -1,0 +1,56 @@
+{
+  "name": "jwt_tamper",
+  "description": "Offline JWT inspection and forging with the sandboxed pwnix-jwt wrapper (no network). Decodes a token's header and payload, and forges a tampered variant for the classic JWT attacks: alg:none (empty signature), HS256 key confusion or weak-secret signing (sign with a leaked/public key or guessed secret), kid header manipulation and arbitrary claim rewrites (for example role=admin). Returns the decoded header/payload and the forged token as JSON; replay the token with http_request.",
+  "pack": "web-mvp",
+  "class": "active",
+  "image": "pwnix-sandbox-web:local",
+  "binary": "/usr/local/bin/pwnix-jwt",
+  "argv_prefix": ["/usr/local/bin/pwnix-jwt"],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "token": {
+        "type": "string",
+        "maxLength": 16384
+      },
+      "op": {
+        "type": "string",
+        "enum": ["decode", "forge"],
+        "default": "decode"
+      },
+      "alg": {
+        "type": "string",
+        "enum": ["none", "HS256"],
+        "default": "none"
+      },
+      "secret": {
+        "type": "string",
+        "maxLength": 8192
+      },
+      "kid": {
+        "type": "string",
+        "maxLength": 1024
+      },
+      "set": {
+        "type": "array",
+        "maxItems": 32,
+        "items": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 4096,
+          "pattern": "^[^=\\r\\n]+=.*$"
+        }
+      }
+    },
+    "required": []
+  },
+  "risk": "medium",
+  "network_mode": "offline",
+  "output_parser": "fetch-json",
+  "allowed_roles": ["exploit", "analyst"],
+  "timeout_max_s": 30,
+  "max_output_bytes": 65536,
+  "requires_approval": true,
+  "version": "1"
+}
