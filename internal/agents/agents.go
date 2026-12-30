@@ -124,7 +124,7 @@ const (
 	// Per-invocation MaxIterations alone is insufficient because an approval
 	// pause/resume starts a fresh invocation; RunWorker derives prior usage
 	// from the persisted conversation so these ceilings hold across resumes.
-	maxWorkerTotalIterations       = 24
+	maxWorkerTotalIterations       = 40
 	maxWorkerToolCalls             = 96
 	maxWorkerToolCallsPerResponse  = 16
 	maxWorkerToolOutputBytes       = 1 << 20

@@ -791,17 +791,18 @@ func (e *Engine) autoApproveSandboxTool(ctx context.Context, run *domain.Run, re
 // multi-payload work across several vulnerability classes and need more turns to
 // finish and emit a report — a flat cap of 8 truncated them mid-exploitation and
 // failed the run before verification. Kept under agents.maxWorkerTotalIterations
-// (24) so the cross-resume budget still governs.
+// (40) so the cross-resume budget still governs.
 func workerMaxIterationsForRole(role string) int {
 	switch role {
 	case agents.RoleExploit, agents.RoleVerifier:
-		return 20
+		return 30
 	case agents.RoleRecon:
-		// http_fetch-only recon enumerates many endpoints and authors a PoC per
-		// finding, which does not converge within 8 assistant turns.
-		return 16
+		// Full-toolset recon runs nmap/httpx/katana/ffuf/nikto plus many
+		// http_fetch calls and authors a PoC per finding; the old cap of 16
+		// truncated it mid-enumeration once the active scanners were unlocked.
+		return 28
 	default:
-		return 8
+		return 10
 	}
 }
 
