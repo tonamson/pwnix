@@ -986,13 +986,13 @@ func TestReporterLanguageAndDigestWrapping(t *testing.T) {
 	assert.Contains(t, user, WrapUntrusted("vi-nonce", "structured_digest", "DIGEST_SECRET_VALUE"))
 	assert.Equal(t, 1, strings.Count(rawTextMessage(gw.calls[0].Req.Messages), "DIGEST_SECRET_VALUE"))
 
-	// Unknown languages default to English and the digest is omitted when empty.
+	// Unknown languages default to Vietnamese and the digest is omitted when empty.
 	gw2 := &fakeGateway{results: []gateway.CallResult{{Text: "ok"}}}
 	s2 := NewSet(gw2)
 	_, err = s2.Report(context.Background(), ReporterRequest{Call: testCallContext(), RunID: "run-en", Language: "fr", Nonce: "n"})
 	require.NoError(t, err)
 	user2 := messageTexts(gw2.calls[0].Req.Messages)
-	assert.Contains(t, user2, "English (en)")
+	assert.Contains(t, user2, "Vietnamese (vi)")
 	assert.NotContains(t, user2, "structured_digest")
 }
 

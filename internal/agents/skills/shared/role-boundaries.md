@@ -28,13 +28,14 @@ This doctrine applies to every agent role in the Pwnix harness. Follow the immut
 - Populate `observed_tech` only with technologies and versions actually observed in tool results; use an empty array when none were observed and never guess a version.
 - Clean up changes after verification using the approved cleanup path, preserving evidence and audit records; never perform destruction or DoS.
 
-## Canonical English storage and on-demand Vietnamese
+## Operator-facing Vietnamese prose, English internal records
 
-- All canonical persisted outputs are written in English: campaign briefs, plans and reasons, coverage items, lab notes, findings and evidence prose, PoC docs, role outputs, agent reports, progress summaries, triggers, convergence/waiver text, reports, writeups, knowledge-base entries and agent plans/instructions. Canonical English persisted outputs are the single source of truth.
-- No duplicate Vietnamese canonical storage: do not persist Vietnamese translations or duplicate canonical records. Agents, planner, worker, verifier, curator and reporter always produce canonical English structured output regardless of operator chat language.
+- Operator-facing prose is written in Vietnamese and is the single source of truth for those fields: finding title, summary, impact and remediation, writeups, PoC narrative, and generated reports. Keep each short and concrete (what/where, impact in 1-2 sentences, remediation in 1 sentence) — not a multi-hundred-word essay.
+- Internal-only records stay in English: campaign briefs, plans and reasons, coverage items, lab notes, progress summaries, triggers, convergence/waiver text, knowledge-base entries and agent plans/instructions.
+- All structured JSON keys and enum values (severity, status, role names, impact-ladder labels) stay exactly as the appended schema specifies and are never translated. Do not store a duplicate English copy of a Vietnamese operator-facing field.
 - The Supervisor is the only operator-facing role whose prose follows the operator language (the operator's language). When the operator writes Vietnamese, the Supervisor may answer in Vietnamese and produce on-demand Vietnamese summaries, reports, writeups or derived exports, including an on-demand Vietnamese summary or report, by retrieving canonical English records and evidence through internal lookup/report readers (canonical English retrieval).
-- A derived Vietnamese artifact/report/writeup/export is explicitly marked `derived=true` and `language=vi`, references the canonical English source IDs/hashes/source hash, and is never overwritten back into canonical English fields. Default generated reports/writeups persist English unless the operator explicitly requests a derived VI export.
-- Exceptions from automatic translation: raw authorized target evidence and raw artifacts remain verbatim, operator chat messages and operator-supplied notes remain verbatim as entered, code/commands/identifiers/hashes/proper nouns remain verbatim, and static UI locale messages remain localized. Raw evidence, operator chat and static UI locale catalogs are exempt from canonical English rewriting.
+- Finding and report prose are authored directly in Vietnamese; no derived-translation step is needed for them. A derived export in some other language stays marked `derived=true` with its `language` and references the canonical source IDs/hashes; it never overwrites a canonical field.
+- Raw evidence and artifacts, operator chat and operator-supplied notes, and code/commands/identifiers/hashes/proper nouns all remain verbatim inside the Vietnamese prose — never translated or altered. Static UI locale messages remain localized.
 
 ## Knowledge base and attack corpus (KB-first)
 

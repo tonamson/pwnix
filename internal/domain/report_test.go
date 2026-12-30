@@ -15,7 +15,7 @@ func TestReportEnumsAndDefaults(t *testing.T) {
 	require.True(t, domain.ReportProfileTechnicalWriteup.Valid())
 	require.False(t, domain.ReportProfile("pdf").Valid())
 	require.Equal(t, domain.ReportProfileBugBounty, domain.DefaultReportProfile)
-	require.Equal(t, domain.ReportLanguageEN, domain.DefaultReportLanguage)
+	require.Equal(t, domain.ReportLanguageVI, domain.DefaultReportLanguage)
 	require.True(t, domain.ReportLanguageEN.Valid())
 	require.True(t, domain.ReportLanguageVI.Valid())
 	require.False(t, domain.ReportLanguage("fr").Valid())

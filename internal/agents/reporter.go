@@ -48,10 +48,10 @@ func reporterSystemPrompt() string {
 
 func reporterLanguage(language string) string {
 	switch strings.ToLower(strings.TrimSpace(language)) {
-	case "vi":
-		return "Vietnamese (vi)"
-	default:
+	case "en":
 		return "English (en)"
+	default:
+		return "Vietnamese (vi)"
 	}
 }
 

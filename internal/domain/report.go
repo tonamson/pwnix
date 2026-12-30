@@ -42,8 +42,9 @@ func (l ReportLanguage) Valid() bool {
 	return false
 }
 
-// DefaultReportLanguage is the default report language.
-const DefaultReportLanguage = ReportLanguageEN
+// DefaultReportLanguage is the default report language. Vietnamese, because the
+// operator-facing prose (findings, writeups, reports) is authored in Vietnamese.
+const DefaultReportLanguage = ReportLanguageVI
 
 type ReportRunStatus string
 
