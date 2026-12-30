@@ -1,0 +1,46 @@
+{
+  "name": "graphql_probe",
+  "description": "Probe a GraphQL endpoint by POSTing the standard introspection query through the sandboxed pwnix-request wrapper. Returns the raw introspection JSON (query/mutation roots, every type, field and argument) so an analyst can map the GraphQL attack surface — hidden mutations, injectable arguments, authorization gaps. Optional headers carry auth (Authorization/Cookie). Scope is enforced by the sandbox egress proxy.",
+  "pack": "web-mvp",
+  "class": "active",
+  "image": "pwnix-sandbox-web:local",
+  "binary": "/usr/local/bin/pwnix-request",
+  "argv_prefix": ["/usr/local/bin/pwnix-request"],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "url": {
+        "type": "string",
+        "format": "uri",
+        "pattern": "(?i)^https?://",
+        "minLength": 1
+      },
+      "headers": {
+        "type": "array",
+        "maxItems": 32,
+        "items": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 8192,
+          "pattern": "^[^\\r\\n]+:[^\\r\\n]*$"
+        }
+      },
+      "max_bytes": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 2097152,
+        "default": 1048576
+      }
+    },
+    "required": ["url"]
+  },
+  "risk": "medium",
+  "network_mode": "proxy",
+  "output_parser": "fetch-json",
+  "allowed_roles": ["recon", "analyst", "exploit"],
+  "timeout_max_s": 30,
+  "max_output_bytes": 262144,
+  "requires_approval": true,
+  "version": "1"
+}

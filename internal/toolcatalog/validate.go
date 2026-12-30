@@ -17,14 +17,15 @@ import (
 )
 
 const (
-	toolHTTPFetch   = "http_fetch"
-	toolHTTPRequest = "http_request"
-	toolPocRunner   = "poc_runner"
-	toolOSVScanner  = "osv_scanner"
-	toolTrivyScan   = "trivy_scan"
-	toolVulnxQuery  = "vulnx_query"
-	toolVulnxScan   = "vulnx_scan"
-	gatedBashTool   = "gated_bash"
+	toolHTTPFetch    = "http_fetch"
+	toolHTTPRequest  = "http_request"
+	toolGraphQLProbe = "graphql_probe"
+	toolPocRunner    = "poc_runner"
+	toolOSVScanner   = "osv_scanner"
+	toolTrivyScan    = "trivy_scan"
+	toolVulnxQuery   = "vulnx_query"
+	toolVulnxScan    = "vulnx_scan"
+	gatedBashTool    = "gated_bash"
 	// GatedBashToolName is the exported canonical name for the disabled-by-default
 	// argv-gated tool (for API/assistant default-deny annotations).
 	GatedBashToolName = gatedBashTool

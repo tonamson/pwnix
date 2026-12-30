@@ -68,6 +68,8 @@ func builtinArgBuilder(m Manifest, obj map[string]any) ([]string, error) {
 		return m.buildHTTPFetchArgs(obj)
 	case toolHTTPRequest:
 		return m.buildHTTPRequestArgs(obj)
+	case toolGraphQLProbe:
+		return m.buildGraphQLProbeArgs(obj)
 	case toolPocRunner:
 		return m.buildPocRunnerArgs(obj)
 	case toolOSVScanner:
@@ -196,6 +198,59 @@ func (m Manifest) buildHTTPRequestArgs(obj map[string]any) ([]string, error) {
 		}
 	}
 	argv = append(argv, "-max-bytes", strconv.Itoa(maxBytes))
+	return argv, nil
+}
+
+// graphqlIntrospectionBody is the standard GraphQL introspection query, compact
+// but enough to surface the query/mutation roots, every type and its fields and
+// argument types — the attack surface an analyst needs to plan GraphQL abuse.
+const graphqlIntrospectionBody = `{"query":"query IntrospectionQuery { __schema { queryType { name } mutationType { name } subscriptionType { name } types { kind name description fields(includeDeprecated: true) { name args { name type { kind name ofType { kind name } } } type { kind name ofType { kind name } } } inputFields { name } enumValues { name } } } }"}`
+
+// buildGraphQLProbeArgs reuses the pwnix-request binary (via argv_prefix) to POST
+// the canned introspection query to a GraphQL endpoint; optional caller headers
+// carry auth. No dedicated binary is needed.
+func (m Manifest) buildGraphQLProbeArgs(obj map[string]any) ([]string, error) {
+	rawURL, ok := obj["url"].(string)
+	if !ok || strings.TrimSpace(rawURL) == "" {
+		return nil, fmt.Errorf("url is required")
+	}
+	if err := validateHTTPURL(rawURL); err != nil {
+		return nil, err
+	}
+	maxBytes := httpFetchDefaultMaxBytes
+	if raw, ok := obj["max_bytes"]; ok {
+		n, err := JSONIntValue(raw)
+		if err != nil {
+			return nil, fmt.Errorf("max_bytes %w", err)
+		}
+		if n < 1 || n > httpFetchMaxBytesLimit {
+			return nil, fmt.Errorf("max_bytes must be between 1 and %d; got %d", httpFetchMaxBytesLimit, n)
+		}
+		maxBytes = n
+	}
+	argv := make([]string, 0, len(m.ArgvPrefix)+12)
+	argv = append(argv, m.ArgvPrefix...)
+	argv = append(argv, "-X", "POST", "-url", rawURL, "-H", "Content-Type: application/json")
+	if raw, ok := obj["headers"]; ok {
+		arr, ok := raw.([]any)
+		if !ok {
+			return nil, fmt.Errorf("headers must be an array")
+		}
+		for _, h := range arr {
+			hs, ok := h.(string)
+			if !ok {
+				return nil, fmt.Errorf("each header must be a string")
+			}
+			if strings.ContainsAny(hs, "\r\n") {
+				return nil, fmt.Errorf("header must not contain CR or LF")
+			}
+			if i := strings.IndexByte(hs, ':'); i <= 0 {
+				return nil, fmt.Errorf("header %q must be 'Name: Value'", hs)
+			}
+			argv = append(argv, "-H", hs)
+		}
+	}
+	argv = append(argv, "-data", graphqlIntrospectionBody, "-max-bytes", strconv.Itoa(maxBytes))
 	return argv, nil
 }
 

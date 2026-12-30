@@ -2,6 +2,7 @@ package toolcatalog
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -37,13 +38,41 @@ func TestHTTPRequestBuildArgs(t *testing.T) {
 	}, argv)
 }
 
+func TestGraphQLProbeBuildArgs(t *testing.T) {
+	m, ok := Get("graphql_probe")
+	require.True(t, ok, "missing graphql_probe manifest")
+	raw, _ := json.Marshal(map[string]any{
+		"url":     "https://lab.test/graphql",
+		"headers": []any{"Authorization: Bearer tok"},
+	})
+	argv, err := m.BuildArgs(raw)
+	require.NoError(t, err)
+	require.Equal(t, "/usr/local/bin/pwnix-request", argv[0])
+	require.Contains(t, argv, "POST")
+	require.Contains(t, argv, "https://lab.test/graphql")
+	require.Contains(t, argv, "Authorization: Bearer tok")
+	require.Contains(t, argv, "Content-Type: application/json")
+	// the introspection body must be present as a single -data argument
+	foundIntrospect := false
+	for _, a := range argv {
+		if strings.Contains(a, "IntrospectionQuery") && strings.Contains(a, "__schema") {
+			foundIntrospect = true
+		}
+	}
+	require.True(t, foundIntrospect, "introspection query not in argv")
+
+	if _, err := m.BuildArgs([]byte(`{}`)); err == nil {
+		t.Fatal("url required")
+	}
+}
+
 func TestHTTPRequestRejects(t *testing.T) {
 	cases := []map[string]any{
-		{"url": "https://x.test"},                                      // ok base handled below; placeholder
-		{"method": "CONNECT", "url": "https://x.test"},                 // enum reject
-		{"method": "GET", "url": "ftp://x.test"},                       // scheme reject
+		{"url": "https://x.test"},                                               // ok base handled below; placeholder
+		{"method": "CONNECT", "url": "https://x.test"},                          // enum reject
+		{"method": "GET", "url": "ftp://x.test"},                                // scheme reject
 		{"method": "GET", "url": "https://x.test", "headers": []any{"nocolon"}}, // pattern reject
-		{"method": "GET"},                                              // url required
+		{"method": "GET"}, // url required
 	}
 	// first case is valid: must pass
 	if _, err := buildHTTPReq(t, cases[0]); err != nil {
