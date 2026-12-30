@@ -31,6 +31,17 @@ type AssistantActionCardProps = {
   onConfirmed?: () => void;
 };
 
+// resultLinkLabelKey picks a context-specific label for a result link so a
+// project link reads "Open project" rather than the generic "Open result" —
+// making it obvious the link leads into the created project (and its supervisor
+// chat). Falls back to the generic key for other targets.
+function resultLinkLabelKey(href: string): string {
+  if (href.startsWith('/engagements')) return 'actionResultOpenProject';
+  if (href.startsWith('/runs')) return 'actionResultOpenRun';
+  if (href.startsWith('/playbooks')) return 'actionResultOpenPlaybook';
+  return 'actionResultOpen';
+}
+
 function formatFieldValue(value: unknown): string {
   if (value === null || value === undefined) return '—';
   if (typeof value === 'string') return value;
@@ -267,7 +278,7 @@ export default function AssistantActionCard({
                 href={link.href}
                 className="font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                {t('actionResultOpen')}
+                {t(resultLinkLabelKey(link.href))}
               </Link>
             ))
           )}
