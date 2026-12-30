@@ -1124,12 +1124,8 @@ test.describe('V2 U1 pages browser check', () => {
     await expect(page.getByTestId('approval-detail-hash')).toContainText('hash-approval-1-abcdefg');
     await expect(page.getByTestId('approval-detail-consumed-at')).toHaveText('Not consumed');
 
-    // Approve A.
+    // Approve A (one-click, no confirm dialog).
     await page.getByTestId('approval-approve').click();
-    const dialogApprove = page.getByRole('dialog');
-    await expect(dialogApprove).toBeVisible();
-    await dialogApprove.getByRole('button', {name: 'Approve'}).click();
-    await expect(dialogApprove).toHaveCount(0);
     await expect(page.getByText('Run session action on lab host')).toHaveCount(0);
     expect(state.decisions).toContainEqual({id: 'appr-1', action: 'approve'});
     expect(state.approvals.find((item) => item.id === 'appr-1')?.status).toBe('approved');
@@ -1244,8 +1240,9 @@ test.describe('V2 U1 pages browser check', () => {
     await page.getByRole('button', {name: /Run session action on lab host/}).click();
     await expect(page.getByTestId('approval-detail-id')).toHaveText('appr-1');
 
-    // Open confirm dialog, then switch engagements while eng-2 fetch is pending.
-    await page.getByTestId('approval-approve').click();
+    // Open the deny confirm dialog (Approve is now one-click), then switch
+    // engagements while the eng-2 fetch is pending.
+    await page.getByTestId('approval-deny').click();
     await expect(page.getByRole('dialog')).toBeVisible();
     await page.getByTestId('policy-engagement-select').evaluate((element) => {
       const select = element as HTMLSelectElement;

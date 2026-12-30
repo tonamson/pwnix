@@ -722,7 +722,7 @@ export default function ApprovalsClient({
                     data-testid="approval-approve"
                     disabled={pendingAction !== null}
                     loading={pendingAction?.action === 'approve'}
-                    onClick={() => setConfirmAction('approve')}
+                    onClick={() => void decide('approve')}
                   >
                     {t('approve')}
                   </Button>
