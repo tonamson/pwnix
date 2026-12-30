@@ -661,3 +661,10 @@ blocks, never fabricated passes.
   `docs/superpowers/reports/assets/owasp-phase2-2026-12-27/`.
 - Start the stack for acceptance with the hostname override:
   `docker compose -f compose.yaml -f docker/owasp-acceptance.compose.yaml up -d --wait dind rtd rtw`.
+
+## Bench labs (profile `lab-bench`)
+
+Two extra opt-in benchmark targets extend the internal scorer (`scripts/pwnix-lab-score.py`) beyond the pinned lab-owasp10 set. They run under compose profile `lab-bench`, track upstream `:latest` (not digest-pinned), and are mapped in `labmap.json` by their well-known module sets — confirm exact module paths and versions in the running lab.
+
+- **dvwa** (service `dvwa`, `ghcr.io/digininja/dvwa:latest`, host `127.0.0.1:3103`): Damn Vulnerable Web Application. Ground-truth categories: A01 (CSRF, auth bypass, open redirect), A03 (SQLi, command injection, file inclusion, XSS), A04 (unrestricted file upload), A05 (CSP bypass, security-level misconfig), A07 (brute force, weak session IDs, insecure CAPTCHA). Run `/setup.php` first; set DVWA Security to low to reproduce.
+- **bwapp** (service `bwapp`, `raesene/bwapp:latest`, host `127.0.0.1:3104`): buggy web application, 100+ bugs spanning the full OWASP Top 10 (A01–A10). Run `/install.php` once, then log in `bee/bug`; bug pages are `/<name>.php`.

@@ -29,7 +29,11 @@ const (
 	StatusPlanned  = "planned"
 
 	ProfileName = "lab-owasp10"
-	MapVersion  = "1"
+	// BenchProfileName is the opt-in benchmark lab profile (DVWA, bWAPP). Its
+	// apps track upstream :latest rather than a pinned digest, so they are
+	// validated less strictly than the reproducible lab-owasp10 apps.
+	BenchProfileName = "lab-bench"
+	MapVersion       = "1"
 )
 
 // CapturePlan describes what the validation run must capture for private
@@ -373,10 +377,12 @@ func validateApp(a App) error {
 			return fmt.Errorf("missing field %s", name)
 		}
 	}
-	if a.Profile != ProfileName {
-		return fmt.Errorf("app %q profile must be %q", a.Name, ProfileName)
+	if a.Profile != ProfileName && a.Profile != BenchProfileName {
+		return fmt.Errorf("app %q profile must be %q or %q", a.Name, ProfileName, BenchProfileName)
 	}
-	if !imageDigestPat.MatchString(a.Image) {
+	// Reproducible lab-owasp10 apps must be digest-pinned; opt-in lab-bench
+	// apps (DVWA/bWAPP) track :latest and are exempt from the digest pin.
+	if a.Profile == ProfileName && !imageDigestPat.MatchString(a.Image) {
 		return fmt.Errorf("app %q image must be pinned by @sha256 digest", a.Name)
 	}
 	if !strings.HasPrefix(a.InternalURL, "http://") || !strings.HasPrefix(a.LocalhostURL, "http://127.0.0.1:") {

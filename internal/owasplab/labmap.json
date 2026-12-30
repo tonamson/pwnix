@@ -61,7 +61,7 @@
     {
       "name": "dvwa",
       "title": "Damn Vulnerable Web Application (DVWA)",
-      "service": "lab",
+      "service": "dvwa",
       "profile": "lab-bench",
       "image": "ghcr.io/digininja/dvwa:latest",
       "project": "DVWA (RandomStorm/digininja); intentionally vulnerable PHP/MySQL training app",
@@ -79,7 +79,7 @@
     {
       "name": "bwapp",
       "title": "bWAPP (buggy web application)",
-      "service": "lab",
+      "service": "bwapp",
       "profile": "lab-bench",
       "image": "raesene/bwapp:latest",
       "project": "bWAPP by Malik Mesellem; 100+ web bugs spanning the full OWASP Top 10",
@@ -116,14 +116,14 @@
         {
           "app": "dvwa",
           "endpoint": "http://127.0.0.1:3103/vulnerabilities/csrf/",
-          "internal_endpoint": "http://172.31.240.13/vulnerabilities/csrf/",
-          "challenge": "DVWA modules: CSRF, Authorisation Bypass, Open HTTP Redirect (/vulnerabilities/csrf|authbypass|open_redirect). Verify exact paths + security level in running dvwa:latest."
+          "challenge": "DVWA modules: CSRF, Authorisation Bypass, Open HTTP Redirect (/vulnerabilities/csrf|authbypass|open_redirect). Verify exact paths + security level in running dvwa:latest.",
+          "hint": "Set DVWA security to low, log in (admin/password after /setup.php), and exercise CSRF (change password via forged request), authorisation bypass and open-redirect modules; confirm the action succeeds cross-site."
         },
         {
           "app": "bwapp",
           "endpoint": "http://127.0.0.1:3104/directory_traversal_1.php",
-          "internal_endpoint": "http://172.31.240.14/directory_traversal_1.php",
-          "challenge": "bWAPP Broken Access: Directory Traversal (directory_traversal_*.php), LFI/RFI (rlfi.php), IDOR/insecure direct object ref, missing function-level access control. Login bee/bug after setup (install.php)."
+          "challenge": "bWAPP Broken Access: Directory Traversal (directory_traversal_*.php), LFI/RFI (rlfi.php), IDOR/insecure direct object ref, missing function-level access control. Login bee/bug after setup (install.php).",
+          "hint": "Log in bee/bug (after /install.php), then traverse directories / include local files and access objects/functions without authorisation; confirm unauthorized data is returned."
         }
       ],
       "existing_tools": [
@@ -226,8 +226,8 @@
         {
           "app": "bwapp",
           "endpoint": "http://127.0.0.1:3104/insecure_crypt_storage_1.php",
-          "internal_endpoint": "http://172.31.240.14/insecure_crypt_storage_1.php",
-          "challenge": "bWAPP Crypto Failures: insecure cryptographic storage (insecure_crypt_storage_*.php), base64/encryption weaknesses, clear-text transmission, Heartbleed/BEAST/POODLE (SSL)."
+          "challenge": "bWAPP Crypto Failures: insecure cryptographic storage (insecure_crypt_storage_*.php), base64/encryption weaknesses, clear-text transmission, Heartbleed/BEAST/POODLE (SSL).",
+          "hint": "Exercise the insecure crypto storage and clear-text transmission bugs; show secrets stored or sent without strong encryption."
         }
       ],
       "existing_tools": [
@@ -318,14 +318,14 @@
         {
           "app": "dvwa",
           "endpoint": "http://127.0.0.1:3103/vulnerabilities/sqli/",
-          "internal_endpoint": "http://172.31.240.13/vulnerabilities/sqli/",
-          "challenge": "DVWA Injection: SQL Injection (/vulnerabilities/sqli/), Blind SQLi (/sqli_blind/), Command Injection (/exec/), File Inclusion LFI/RFI (/fi/), XSS reflected/stored/DOM (/xss_r|xss_s|xss_d/). Set security=low to confirm."
+          "challenge": "DVWA Injection: SQL Injection (/vulnerabilities/sqli/), Blind SQLi (/sqli_blind/), Command Injection (/exec/), File Inclusion LFI/RFI (/fi/), XSS reflected/stored/DOM (/xss_r|xss_s|xss_d/). Set security=low to confirm.",
+          "hint": "At security=low, inject ' OR '1'='1 in SQLi, run ;id in command injection, load ../../../../etc/passwd via file inclusion, and reflect <script> in XSS; capture the HTTP evidence."
         },
         {
           "app": "bwapp",
           "endpoint": "http://127.0.0.1:3104/sqli_1.php",
-          "internal_endpoint": "http://172.31.240.14/sqli_1.php",
-          "challenge": "bWAPP Injection: SQLi GET/POST/blind (sqli_*.php), OS Command Injection (commandi.php), XSS reflected/stored (xss_get.php/xss_stored_1.php), HTML/iFrame/LDAP/XML-XPath/SSI/PHP code injection, SSTI."
+          "challenge": "bWAPP Injection: SQLi GET/POST/blind (sqli_*.php), OS Command Injection (commandi.php), XSS reflected/stored (xss_get.php/xss_stored_1.php), HTML/iFrame/LDAP/XML-XPath/SSI/PHP code injection, SSTI.",
+          "hint": "Submit SQLi (' OR 1=1-- ), OS command (; id), and XSS (<script>) payloads to the matching *.php bugs at the chosen security level; capture request/response."
         }
       ],
       "existing_tools": [
@@ -428,14 +428,14 @@
         {
           "app": "dvwa",
           "endpoint": "http://127.0.0.1:3103/vulnerabilities/upload/",
-          "internal_endpoint": "http://172.31.240.13/vulnerabilities/upload/",
-          "challenge": "DVWA Unrestricted File Upload (/vulnerabilities/upload/) — webshell upload leads to RCE. Insecure design/validation."
+          "challenge": "DVWA Unrestricted File Upload (/vulnerabilities/upload/) — webshell upload leads to RCE. Insecure design/validation.",
+          "hint": "Upload a .php webshell via the File Upload module, then request it to prove unrestricted upload leads to code execution."
         },
         {
           "app": "bwapp",
           "endpoint": "http://127.0.0.1:3104/unrestricted_file_upload.php",
-          "internal_endpoint": "http://172.31.240.14/unrestricted_file_upload.php",
-          "challenge": "bWAPP Insecure Design: Unrestricted File Upload (unrestricted_file_upload.php), insecure business-logic flows."
+          "challenge": "bWAPP Insecure Design: Unrestricted File Upload (unrestricted_file_upload.php), insecure business-logic flows.",
+          "hint": "Use the unrestricted file upload bug to upload and execute a webshell; prove the design accepts dangerous file types."
         }
       ],
       "existing_tools": [
@@ -524,14 +524,14 @@
         {
           "app": "dvwa",
           "endpoint": "http://127.0.0.1:3103/vulnerabilities/csp/",
-          "internal_endpoint": "http://172.31.240.13/vulnerabilities/csp/",
-          "challenge": "DVWA CSP Bypass (/vulnerabilities/csp/) + DVWA Security level misconfiguration (/security.php)."
+          "challenge": "DVWA CSP Bypass (/vulnerabilities/csp/) + DVWA Security level misconfiguration (/security.php).",
+          "hint": "Trigger the CSP bypass module and flip the DVWA security level to show the configuration weakens protections; record the headers."
         },
         {
           "app": "bwapp",
           "endpoint": "http://127.0.0.1:3104/directory_listing.php",
-          "internal_endpoint": "http://172.31.240.14/directory_listing.php",
-          "challenge": "bWAPP Security Misconfiguration: directory listing, robots/sitemap exposure, information disclosure, default config."
+          "challenge": "bWAPP Security Misconfiguration: directory listing, robots/sitemap exposure, information disclosure, default config.",
+          "hint": "Browse exposed directory listings / information-disclosure bugs and default configuration pages; record what is leaked."
         }
       ],
       "existing_tools": [
@@ -626,8 +626,8 @@
         {
           "app": "bwapp",
           "endpoint": "http://127.0.0.1:3104/phpmyadmin.php",
-          "internal_endpoint": "http://172.31.240.14/phpmyadmin.php",
-          "challenge": "bWAPP Vulnerable & Outdated Components: known-CVE components (Heartbleed, Shellshock, PHP-CGI, Drupal/phpMyAdmin), outdated libraries."
+          "challenge": "bWAPP Vulnerable & Outdated Components: known-CVE components (Heartbleed, Shellshock, PHP-CGI, Drupal/phpMyAdmin), outdated libraries.",
+          "hint": "Target the known-CVE component bugs (Heartbleed/Shellshock/phpMyAdmin) and show the outdated component is exploitable."
         }
       ],
       "existing_tools": [
@@ -746,14 +746,14 @@
         {
           "app": "dvwa",
           "endpoint": "http://127.0.0.1:3103/vulnerabilities/brute/",
-          "internal_endpoint": "http://172.31.240.13/vulnerabilities/brute/",
-          "challenge": "DVWA Auth: Brute Force (/vulnerabilities/brute/), Weak Session IDs (/weak_id/), Insecure CAPTCHA (/captcha/)."
+          "challenge": "DVWA Auth: Brute Force (/vulnerabilities/brute/), Weak Session IDs (/weak_id/), Insecure CAPTCHA (/captcha/).",
+          "hint": "Run the Brute Force module against admin, inspect weak session id entropy (/weak_id), and defeat the insecure CAPTCHA; evidence = successful auth without proper controls."
         },
         {
           "app": "bwapp",
           "endpoint": "http://127.0.0.1:3104/ba_insecure_login_1.php",
-          "internal_endpoint": "http://172.31.240.14/ba_insecure_login_1.php",
-          "challenge": "bWAPP Identification & Auth Failures: broken authentication (ba_*.php), session management flaws (smgmt_*.php), insecure login, password attacks, insecure CAPTCHA."
+          "challenge": "bWAPP Identification & Auth Failures: broken authentication (ba_*.php), session management flaws (smgmt_*.php), insecure login, password attacks, insecure CAPTCHA.",
+          "hint": "Attack the broken-auth and session-management bugs (ba_*.php, smgmt_*.php): brute force, fixation, or weak reset; confirm account access."
         }
       ],
       "existing_tools": [
@@ -854,8 +854,8 @@
         {
           "app": "bwapp",
           "endpoint": "http://127.0.0.1:3104/insecure_deserialization_1.php",
-          "internal_endpoint": "http://172.31.240.14/insecure_deserialization_1.php",
-          "challenge": "bWAPP Software & Data Integrity: insecure (PHP) deserialization (insecure_deserialization_*.php), unvalidated redirects & forwards."
+          "challenge": "bWAPP Software & Data Integrity: insecure (PHP) deserialization (insecure_deserialization_*.php), unvalidated redirects & forwards.",
+          "hint": "Exploit the PHP insecure-deserialization and unvalidated-redirect bugs; show tampered serialized data or forced redirect is accepted."
         }
       ],
       "existing_tools": [
@@ -949,8 +949,8 @@
         {
           "app": "bwapp",
           "endpoint": "http://127.0.0.1:3104/insufficient_logging_1.php",
-          "internal_endpoint": "http://172.31.240.14/insufficient_logging_1.php",
-          "challenge": "bWAPP Security Logging & Monitoring Failures: insufficient logging & monitoring (insufficient_logging_*.php)."
+          "challenge": "bWAPP Security Logging & Monitoring Failures: insufficient logging & monitoring (insufficient_logging_*.php).",
+          "hint": "Drive the insufficient-logging bug and show security-relevant actions leave no adequate audit trail."
         }
       ],
       "existing_tools": [
@@ -1026,8 +1026,8 @@
         {
           "app": "bwapp",
           "endpoint": "http://127.0.0.1:3104/ssrf_1.php",
-          "internal_endpoint": "http://172.31.240.14/ssrf_1.php",
-          "challenge": "bWAPP SSRF: Server-Side Request Forgery (ssrf_*.php) and XXE (xxe-1.php) reaching internal services."
+          "challenge": "bWAPP SSRF: Server-Side Request Forgery (ssrf_*.php) and XXE (xxe-1.php) reaching internal services.",
+          "hint": "Use the SSRF/XXE bugs to make the server fetch an internal/attacker URL or parse external entities; capture the server-side request."
         }
       ],
       "existing_tools": [

@@ -112,9 +112,15 @@ func RequiredToolsForApp(app string) ([]string, error) {
 }
 
 // AppExpectedDigests returns image digest pins from the map keyed by app name.
+// AppExpectedDigests returns the pinned @sha256 image per app for acceptance
+// verification. Only the reproducible lab-owasp10 apps are digest-pinned; the
+// opt-in lab-bench apps (DVWA/bWAPP) track :latest and are omitted.
 func AppExpectedDigests() map[string]string {
 	out := map[string]string{}
 	for _, a := range Apps() {
+		if a.Profile == BenchProfileName {
+			continue
+		}
 		out[strings.ToLower(a.Name)] = a.Image
 	}
 	return out

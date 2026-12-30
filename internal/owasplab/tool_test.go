@@ -84,7 +84,7 @@ func TestLabmapToolMatchesCLIJSON(t *testing.T) {
 	if !ok {
 		t.Fatalf("list type = %T", got)
 	}
-	if summary.Profile != ProfileName || len(summary.Top10) != 10 || len(summary.Apps) != 3 || len(summary.Chains) != len(Chains()) {
+	if summary.Profile != ProfileName || len(summary.Top10) != 10 || len(summary.Apps) != 5 || len(summary.Chains) != len(Chains()) {
 		t.Fatalf("unexpected list summary: %+v", summary)
 	}
 	raw, _ := json.Marshal(summary)

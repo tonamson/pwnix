@@ -75,14 +75,16 @@ func TestEmbeddedMapValidAndComplete(t *testing.T) {
 		t.Errorf("unique categories = %d, want 10", len(seen))
 	}
 	apps := Apps()
-	if len(apps) != 3 {
-		t.Fatalf("len(Apps()) = %d, want 3", len(apps))
+	if len(apps) != 5 {
+		t.Fatalf("len(Apps()) = %d, want 5", len(apps))
 	}
 	for _, a := range apps {
-		if a.Profile != ProfileName {
+		// lab-owasp10 apps are strictly digest-pinned; lab-bench apps
+		// (DVWA/bWAPP) track :latest and are exempt from the pin.
+		if a.Profile != ProfileName && a.Profile != BenchProfileName {
 			t.Errorf("app %s profile = %q", a.Name, a.Profile)
 		}
-		if !strings.Contains(a.Image, "@sha256:") {
+		if a.Profile == ProfileName && !strings.Contains(a.Image, "@sha256:") {
 			t.Errorf("app %s image not digest-pinned: %q", a.Name, a.Image)
 		}
 		if !strings.HasPrefix(a.LocalhostURL, "http://127.0.0.1:") {
@@ -414,8 +416,10 @@ func TestRuntimeLabIPOverrides(t *testing.T) {
 		"wrongsecrets": "http://172.36.240.12:8080/",
 	}
 	for _, a := range apps {
-		if want[a.Name] != a.InternalURL {
-			t.Errorf("%s internal_url=%q want %q", a.Name, a.InternalURL, want[a.Name])
+		// Only the lab-owasp10 apps take PWNIX_LAB_* IP overrides; bench apps
+		// (DVWA/bWAPP) keep their fixed IPs and are not asserted here.
+		if w, ok := want[a.Name]; ok && w != a.InternalURL {
+			t.Errorf("%s internal_url=%q want %q", a.Name, a.InternalURL, w)
 		}
 	}
 	if got, ok := FindApp("lab-webgoat"); !ok || got.InternalURL != want["webgoat"] {
