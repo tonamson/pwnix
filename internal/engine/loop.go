@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"pwnix/internal/queue"
@@ -49,6 +50,12 @@ type WorkerLoop struct {
 	// configuration and before the first claim/reclaim pass. It is used by rtw
 	// to signal that the worker readiness heartbeat may begin.
 	OnStart func()
+	// MaxConcurrentJobs bounds how many claimed jobs run at once, so different
+	// projects/targets (each a run-driver job) execute in parallel instead of
+	// queueing behind one another. Zero or 1 means serial (one job at a time);
+	// rtw sets it from config PWNIX_MAX_CONCURRENT_RUNS. The queue's Claim is
+	// atomic, so concurrent claims under the same owner take distinct jobs.
+	MaxConcurrentJobs int
 }
 
 // NewWorkerLoop constructs a worker loop with default intervals.
@@ -75,6 +82,13 @@ func (w *WorkerLoop) leaseTTL() time.Duration {
 		return w.LeaseTTL
 	}
 	return defaultWorkerLeaseTTL
+}
+
+func (w *WorkerLoop) maxConcurrentJobs() int {
+	if w != nil && w.MaxConcurrentJobs > 1 {
+		return w.MaxConcurrentJobs
+	}
+	return 1
 }
 
 func (w *WorkerLoop) shutdownTimeout() time.Duration {
@@ -120,6 +134,15 @@ func (w *WorkerLoop) Run(ctx context.Context) error {
 		w.OnStart()
 	}
 
+	// A buffered semaphore caps in-flight jobs; a slot is held from before the
+	// claim until the job's goroutine returns. maxJobs == 1 is serial (one job
+	// at a time), identical to the single-worker behavior. wg.Wait drains any
+	// in-flight jobs (each honoring the shutdown drain in processJob) before Run
+	// returns on cancellation.
+	sem := make(chan struct{}, w.maxConcurrentJobs())
+	var wg sync.WaitGroup
+	defer wg.Wait()
+
 	var nextReclaim time.Time
 	for {
 		if ctx.Err() != nil {
@@ -139,8 +162,16 @@ func (w *WorkerLoop) Run(ctx context.Context) error {
 			nextReclaim = time.Now().Add(reclaimEvery)
 		}
 
+		// Hold a slot before claiming so at most maxJobs run concurrently.
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			return nil
+		}
+
 		job, err := e.Queue.Claim(ctx, owner, leaseTTL)
 		if err != nil {
+			<-sem
 			if ctx.Err() != nil {
 				return nil
 			}
@@ -153,14 +184,20 @@ func (w *WorkerLoop) Run(ctx context.Context) error {
 		}
 		claimBackoff = poll
 		if job == nil {
+			<-sem
 			if !sleepContext(ctx, poll) {
 				return nil
 			}
 			continue
 		}
-		if w.processJob(ctx, *job, owner, logger) {
-			return nil
-		}
+		wg.Add(1)
+		go func(j queue.Job) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			// processJob returns stop on shutdown; the loop exits via ctx.Err()
+			// and defer wg.Wait, so the return value is not needed here.
+			w.processJob(ctx, j, owner, logger)
+		}(*job)
 	}
 }
 

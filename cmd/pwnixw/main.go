@@ -1540,6 +1540,7 @@ func buildV2Wiring(st *store.Store, dindClient *dind.Client, vaultSvc *vault.Ser
 func newWorkerLoop(eng *engine.Engine, logger *slog.Logger, cfg config.Config) *engine.WorkerLoop {
 	loop := engine.NewWorkerLoop(eng, logger)
 	loop.ShutdownTimeout = cfg.ShutdownTimeout
+	loop.MaxConcurrentJobs = cfg.MaxConcurrentRuns
 	return loop
 }
 

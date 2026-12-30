@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"pwnix/internal/gateway"
 	"pwnix/internal/providers"
 	"pwnix/internal/queue"
+	"pwnix/internal/toolexec"
 )
 
 func discardLogger() *slog.Logger {
@@ -216,6 +218,61 @@ func TestWorkerLoopShutdownDrainsInFlightJobRunState(t *testing.T) {
 	require.Equal(t, domain.RunRunning, stored.Status)
 	require.False(t, stored.StopRequested)
 	require.Equal(t, 0, eventCount(h.events(run.ID), "run_failed"))
+}
+
+func TestWorkerLoopRunsJobsConcurrently(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+	h.eng.ControlPollInterval = 5 * time.Millisecond
+
+	plan := planJSON(t, []agents.PlanNode{
+		{Title: "Recon step", AgentRole: "recon", Instructions: "recon", SuccessCriteria: "done"},
+	})
+	h.gw.script = func(req gateway.CallRequest, _ int) (gateway.CallResult, error) {
+		switch req.AgentRole {
+		case agents.RolePlanner:
+			return gateway.CallResult{Text: plan}, nil
+		case agents.RoleRecon:
+			return gateway.CallResult{ToolCalls: []providers.ToolCall{{
+				ID: "call-1", Name: "http_fetch", Arguments: `{"url":"http://example.com"}`,
+			}}}, nil
+		default:
+			return gateway.CallResult{}, nil
+		}
+	}
+
+	// Blocking tool that signals once two calls are in flight at the same time:
+	// proof the worker runs two run-driver jobs concurrently. With a serial
+	// loop (MaxConcurrentJobs<=1) the second run never starts and bothInFlight
+	// never closes, so the test would time out.
+	var inflight atomic.Int32
+	bothInFlight := make(chan struct{})
+	var once sync.Once
+	h.tools.fn = func(ctx context.Context, _ toolexec.ExecuteRequest, _ int) (toolexec.ExecuteResult, error) {
+		if inflight.Add(1) >= 2 {
+			once.Do(func() { close(bothInFlight) })
+		}
+		<-ctx.Done()
+		return toolexec.ExecuteResult{}, ctx.Err()
+	}
+
+	_, err := h.eng.StartRun(h.ctx, testEngagementID, "run A", "", "")
+	require.NoError(t, err)
+	_, err = h.eng.StartRun(h.ctx, testEngagementID, "run B", "", "")
+	require.NoError(t, err)
+
+	loop := NewWorkerLoop(h.eng, discardLogger())
+	loop.PollInterval = 5 * time.Millisecond
+	loop.ReclaimInterval = time.Hour
+	loop.ShutdownTimeout = 100 * time.Millisecond
+	loop.MaxConcurrentJobs = 2
+	ctx, cancel := context.WithCancel(h.ctx)
+	errCh := make(chan error, 1)
+	go func() { errCh <- loop.Run(ctx) }()
+
+	waitForSignal(t, bothInFlight, "two run jobs to be in flight at once")
+	cancel()
+	require.NoError(t, waitForError(t, errCh, "worker loop to stop after cancellation"))
 }
 
 type leaseLostCompleteQueue struct {

@@ -142,6 +142,11 @@ type Config struct {
 	// (V2 U1 parallel scheduler). Override with PWNIX_MAX_CONCURRENT_NODES
 	// (default 4; must be > 0).
 	MaxConcurrentNodes int
+	// MaxConcurrentRuns bounds how many queued jobs (run drivers) rtw runs at
+	// once, so different projects/targets do not queue behind each other.
+	// Override with PWNIX_MAX_CONCURRENT_RUNS (default 2 to stay light on weak
+	// hosts; must be > 0).
+	MaxConcurrentRuns int
 	// SessionTTL is the default V2 session/VM lifetime. Override with
 	// PWNIX_SESSION_TTL as a positive Go duration (default 60m).
 	SessionTTL time.Duration
@@ -571,6 +576,10 @@ func Load() (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
+	maxConcurrentRuns, err := envIntRange("PWNIX_MAX_CONCURRENT_RUNS", 2, 1, math.MaxInt32)
+	if err != nil {
+		return Config{}, err
+	}
 	sessionTTL, err := envPositiveDuration("PWNIX_SESSION_TTL", 60*time.Minute)
 	if err != nil {
 		return Config{}, err
@@ -890,6 +899,7 @@ func Load() (Config, error) {
 		TraceMaxBlobBytes:           traceMaxBlobBytes,
 		TraceSampleRate:             traceSampleRate,
 		MaxConcurrentNodes:          int(maxConcurrentNodes),
+		MaxConcurrentRuns:           int(maxConcurrentRuns),
 		SessionTTL:                  sessionTTL,
 		ServiceTTL:                  serviceTTL,
 		ServiceHealthInterval:       serviceHealthInterval,
