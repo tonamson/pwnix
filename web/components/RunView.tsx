@@ -58,7 +58,6 @@ import {
   snapshotNodeCount,
   textValue,
   translatedLabels,
-  truncateText,
 } from '@/lib/run';
 import {subscribeSSE} from '@/lib/sse';
 import {useToken} from '@/lib/token';
@@ -798,26 +797,8 @@ export default function RunView({runId}: RunViewProps) {
                     <dd className="break-all font-mono text-text">{selectedNode.id}</dd>
                   </div>
                 </dl>
-                {mode === 'advanced' ? (
-                  <>
-                    <div>
-                      <div className="text-xs font-medium uppercase tracking-wide text-muted">
-                        {t('nodeInput')}
-                      </div>
-                      <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface p-2.5 font-mono text-xs text-text">
-                        {prettyJSON(selectedNode.input_json) || '—'}
-                      </pre>
-                    </div>
-                    <div>
-                      <div className="text-xs font-medium uppercase tracking-wide text-muted">
-                        {t('nodeOutput')}
-                      </div>
-                      <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface p-2.5 font-mono text-xs text-text">
-                        {prettyJSON(selectedNode.output_json) || '—'}
-                      </pre>
-                    </div>
-                  </>
-                ) : null}
+                {/* Raw node input/output JSON is process detail — kept server-side
+                    for training, never rendered in the UI. */}
               </aside>
             ) : null}
           </div>
@@ -892,29 +873,8 @@ export default function RunView({runId}: RunViewProps) {
                   >
                     {t('nodeInspector')}
                   </Button>
-                  <details>
-                    <summary className="cursor-pointer text-xs font-medium text-text">
-                      {t('nodeDetails')}
-                    </summary>
-                    <div className="mt-2 space-y-2">
-                      <div>
-                        <div className="text-xs font-medium uppercase tracking-wide text-muted">
-                          {t('nodeInput')}
-                        </div>
-                        <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
-                          {prettyJSON(node.input_json) || '—'}
-                        </pre>
-                      </div>
-                      <div>
-                        <div className="text-xs font-medium uppercase tracking-wide text-muted">
-                          {t('nodeOutput')}
-                        </div>
-                        <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
-                          {prettyJSON(node.output_json) || '—'}
-                        </pre>
-                      </div>
-                    </div>
-                  </details>
+                  {/* Raw node input/output JSON is process detail — kept
+                      server-side for training, never rendered in the UI. */}
                 </article>
               ))}
             </div>
@@ -964,43 +924,27 @@ export default function RunView({runId}: RunViewProps) {
                 <EmptyState title={t('timelineEmpty')} className="py-6" />
               ) : (
                 <ul className="space-y-2">
-                  {[...filteredEvents].reverse().map((event) => {
-                    const payload = prettyJSON(event.payload_json);
-                    return (
-                      <li
-                        key={event.seq}
-                        className="space-y-1.5 rounded-none border border-border bg-surface p-3"
-                      >
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-mono text-muted">#{event.seq}</span>
-                          <Badge tone="neutral">{eventKindText(event.kind)}</Badge>
-                          <span className="text-muted">
-                            {event.actor_type ? actorText(event.actor_type) : '—'}
-                            {event.actor_id ? `:${event.actor_id}` : ''}
-                          </span>
-                          {event.node_id ? (
-                            <span className="break-all font-mono text-muted">{event.node_id}</span>
-                          ) : null}
-                          <span className="text-muted">{dateText(event.ts)}</span>
-                        </div>
-                        {payload ? (
-                          <>
-                            <p className="break-words font-mono text-xs text-muted">
-                              {truncateText(payload.replace(/\s+/g, ' '), 160)}
-                            </p>
-                            <details>
-                              <summary className="cursor-pointer text-xs font-medium text-text">
-                                {t('timelinePayload')}
-                              </summary>
-                              <pre className="mt-1 max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
-                                {truncateText(payload, 4000)}
-                              </pre>
-                            </details>
-                          </>
+                  {[...filteredEvents].reverse().map((event) => (
+                    <li
+                      key={event.seq}
+                      className="rounded-none border border-border bg-surface p-3"
+                    >
+                      {/* A high-level "what happened" line only. Raw event
+                          payloads stay server-side for training, not in the UI. */}
+                      <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-mono text-muted">#{event.seq}</span>
+                        <Badge tone="neutral">{eventKindText(event.kind)}</Badge>
+                        <span className="text-muted">
+                          {event.actor_type ? actorText(event.actor_type) : '—'}
+                          {event.actor_id ? `:${event.actor_id}` : ''}
+                        </span>
+                        {event.node_id ? (
+                          <span className="break-all font-mono text-muted">{event.node_id}</span>
                         ) : null}
-                      </li>
-                    );
-                  })}
+                        <span className="text-muted">{dateText(event.ts)}</span>
+                      </div>
+                    </li>
+                  ))}
                 </ul>
               )}
             </>
@@ -1201,10 +1145,6 @@ export default function RunView({runId}: RunViewProps) {
           ) : (
             <div className="space-y-3">
               {sortedSnapshots.map((snapshot) => {
-                const snapshotJSON = prettyJSON({
-                  nodes: parseMaybeJSON(snapshot.nodes),
-                  edges: parseMaybeJSON(snapshot.edges),
-                });
                 const nodeCount = snapshotNodeCount(snapshot);
                 const edgeCount = snapshotEdgeCount(snapshot);
                 return (
@@ -1255,14 +1195,8 @@ export default function RunView({runId}: RunViewProps) {
                         {t('snapshotsDownload')}
                       </Button>
                     </div>
-                    <details>
-                      <summary className="cursor-pointer text-xs font-medium text-text">
-                        {t('snapshotsJson')}
-                      </summary>
-                      <pre className="mt-1 max-h-80 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2.5 font-mono text-xs text-text">
-                        {truncateText(snapshotJSON || '—', 8000)}
-                      </pre>
-                    </details>
+                    {/* The raw snapshot JSON is available via Download; it is not
+                        rendered inline (process detail, not a user-facing result). */}
                   </article>
                 );
               })}

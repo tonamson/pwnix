@@ -68,5 +68,14 @@ export default function EngagementWorkersCard({engagementId}: EngagementWorkersC
   }, [ready, token, load]);
 
   if (!run) return null;
-  return <RunWorkersPanel runId={run.id} active={isActiveRun(run)} />;
+  // The worker panel always shows a compact, one-line-per-worker status (role +
+  // what it's doing now). Raw request/response bodies and transcripts are never
+  // rendered in the UI. "View details" opens the full run view.
+  return (
+    <RunWorkersPanel
+      runId={run.id}
+      active={isActiveRun(run)}
+      detailsHref={{pathname: '/runs', query: {engagement_id: engagementId, id: run.id}}}
+    />
+  );
 }

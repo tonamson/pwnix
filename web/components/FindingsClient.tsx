@@ -919,14 +919,42 @@ export default function FindingsClient() {
                         data-testid="finding-detail"
                         className="space-y-3 border-t border-border pt-3 text-sm"
                       >
+                        {/* Lead with the verification verdict — the first thing an
+                            operator wants to know: is this confirmed or an assumption? */}
+                        {(() => {
+                          const isVerified = finding.status === 'verified';
+                          const isRejected = finding.status === 'rejected';
+                          const bannerTone = isVerified ? 'success' : isRejected ? 'danger' : 'warning';
+                          const bannerHint = isVerified
+                            ? t('verifiedHint')
+                            : isRejected
+                              ? t('rejectedHint')
+                              : t('unverifiedHint');
+                          const toneClass = isVerified
+                            ? 'border-success/40 bg-success/5'
+                            : isRejected
+                              ? 'border-danger/40 bg-danger/5'
+                              : 'border-warning/40 bg-warning/5';
+                          return (
+                            <div
+                              data-testid="finding-verification"
+                              className={`flex flex-wrap items-center gap-2 rounded-none border p-3 ${toneClass}`}
+                            >
+                              <Badge tone={bannerTone}>
+                                {isVerified ? `${t('statusVerified')} ✓` : statusText(finding.status)}
+                              </Badge>
+                              <span className="min-w-0 flex-1 text-xs text-text">{bannerHint}</span>
+                            </div>
+                          );
+                        })()}
                         {finding.summary ? (
                           <p className="break-words text-sm text-muted">{finding.summary}</p>
                         ) : null}
                         <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
-                          {mode === 'advanced' ? (
+                          {finding.vuln_class ? (
                             <div>
                               <dt className="inline">{t('vulnClass')}: </dt>
-                              <dd className="inline text-text">{finding.vuln_class || '—'}</dd>
+                              <dd className="inline text-text">{finding.vuln_class}</dd>
                             </div>
                           ) : null}
                           {confidenceText(finding.confidence) ? (
@@ -1025,6 +1053,7 @@ export default function FindingsClient() {
                           <div className="text-xs font-semibold uppercase tracking-wide text-muted">
                             {t('evidenceTitle')}
                           </div>
+                          <p className="text-xs text-muted">{t('evidencePocHint')}</p>
                           {evidenceLoading ? (
                             <p className="text-xs text-muted">{t('loadingEvidence')}</p>
                           ) : evidenceError ? (
