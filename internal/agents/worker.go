@@ -714,6 +714,36 @@ func workerRequiredEvidenceTools(role string) []string {
 	}
 }
 
+// reportIsGrounded reports whether a worker's final report text carries any
+// substantive content: at least one finding, observation or stored evidence
+// artifact. The evidence gate only re-prompts recon when its report is entirely
+// empty (the "gave up with nothing" case a weak model falls into when it never
+// reaches the target); a report that already surfaced findings or observations is
+// let through, since the harness also supports grounding from the knowledge base
+// or a prior resume without a live http_fetch in this invocation. A parse failure
+// returns false (fail toward re-prompt).
+func reportIsGrounded(raw string) bool {
+	var r struct {
+		Observations []string          `json:"observations"`
+		Findings     []json.RawMessage `json:"findings"`
+		Artifacts    []string          `json:"artifacts"`
+	}
+	if json.Unmarshal([]byte(raw), &r) != nil {
+		return false
+	}
+	for _, o := range r.Observations {
+		if strings.TrimSpace(o) != "" {
+			return true
+		}
+	}
+	for _, a := range r.Artifacts {
+		if strings.TrimSpace(a) != "" {
+			return true
+		}
+	}
+	return len(r.Findings) > 0
+}
+
 func workerTrapSignalsList(signals map[string]int) []string {
 	if len(signals) == 0 {
 		return nil
@@ -1165,7 +1195,7 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 		// http_fetch instead of concluding from assumptions. Bounded so an
 		// unreachable target cannot pin the loop; after the budget we fall
 		// through and accept whatever the model produced.
-		if !evidenceGathered && !trapDetected && evidenceReprompts < maxWorkerEvidenceReprompts {
+		if !evidenceGathered && !trapDetected && evidenceReprompts < maxWorkerEvidenceReprompts && !reportIsGrounded(res.Text) {
 			evidenceReprompts++
 			if err := appendMessage(assistantTextMessage(res.Text)); err != nil {
 				return result, err

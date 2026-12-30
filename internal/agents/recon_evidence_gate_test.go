@@ -17,6 +17,12 @@ import (
 // accepted with zero evidence, leaving the pipeline nothing to analyze.
 const reconReport = `{"status":"done","summary":"s","observations":[],"hypotheses":["maybe vulnerable"],"findings":[],"artifacts":[],"proposed_next":[]}`
 
+// groundedReconReport carries substantive content (an observation and a finding)
+// but no live tool call. The harness also supports grounding from the knowledge
+// base or a prior resume, so the gate must accept this without a re-prompt; only
+// an entirely empty report (reconReport) is re-prompted.
+const groundedReconReport = `{"status":"done","summary":"s","observations":["Observed nginx 1.24"],"hypotheses":[],"findings":[{"title":"Exposed admin","severity":"high","evidence":"GET /admin 200","impact":"x","remediation":"y","confidence":"high"}],"artifacts":[],"proposed_next":[]}`
+
 func evidenceGateToolSpecs() []providers.ToolSpec {
 	return []providers.ToolSpec{{Name: "http_fetch", Description: "fetch", InputSchema: json.RawMessage(`{"type":"object"}`)}}
 }
@@ -67,6 +73,21 @@ func TestReconEvidenceGateAcceptsWhenFetchAlreadyHappened(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, ReportStatusDone, res.Report.Status)
 	require.Equal(t, 2, res.Iterations)
+}
+
+// TestReconEvidenceGateAcceptsGroundedReportWithoutFetch: a recon report that
+// surfaces findings or observations is accepted even with no live http_fetch,
+// since the gate only re-prompts an entirely empty report.
+func TestReconEvidenceGateAcceptsGroundedReportWithoutFetch(t *testing.T) {
+	gw := &fakeGateway{results: []gateway.CallResult{{Text: groundedReconReport}}}
+	s := NewSet(gw)
+	res, err := s.RunWorker(context.Background(), WorkerRequest{
+		Call: testCallContext(), Role: RoleRecon, Goal: "g", Instructions: "i",
+		SuccessCriteria: "c", Nonce: "n", MaxIterations: 8, ToolSpecs: evidenceGateToolSpecs(),
+	})
+	require.NoError(t, err)
+	require.Equal(t, ReportStatusDone, res.Report.Status)
+	require.Equal(t, 1, res.Iterations, "grounded report must be accepted without a re-prompt")
 }
 
 // TestNonReconRoleHasNoEvidenceGate: a non-recon role may conclude from prior
