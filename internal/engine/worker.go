@@ -2132,7 +2132,15 @@ func (e *Engine) computeEngineToolApprovalHash(ctx context.Context, run *domain.
 	rawProposed := ""
 	risk := "medium"
 	if apr != nil {
+		// The approval service masks sensitive text (e.g. IPs) in the stored
+		// ProposedActionJSON. Hash over the sanitized form so the value computed
+		// at request time (over the raw proposal) matches the value recomputed on
+		// resume (over the stored, sanitized proposal). The sanitizer is
+		// idempotent, so applying it to an already-sanitized proposal is a no-op.
 		rawProposed = strings.TrimSpace(apr.ProposedActionJSON)
+		if e.Store != nil {
+			rawProposed = strings.TrimSpace(e.Store.SanitizeText(rawProposed))
+		}
 		if apr.Risk != "" {
 			risk = apr.Risk
 		}
@@ -2495,7 +2503,18 @@ func (e *Engine) validateAndConsumeExternalApproval(ctx context.Context, run *do
 	if !apr.ExpiresAt.IsZero() && !now.Before(apr.ExpiresAt) {
 		return nil, fmt.Sprintf("approval %q expired", approvalID), nil
 	}
-	if !proposedActionMatchesCall(apr.ProposedActionJSON, call) {
+	// The stored ProposedActionJSON is sanitized at rest (e.g. target IPs are
+	// masked to [REDACTED-IP] by the approval service), while the replayed call
+	// carries the real arguments. Compare like-for-like by applying the same
+	// text sanitizer to the call before matching, so an in-scope IP target does
+	// not spuriously fail the value check. The per-call integrity guarantee is
+	// still enforced by the invocation-hash binding below and, for tool-runner
+	// approvals, re-verified against the real arguments inside toolexec.
+	matchCall := call
+	if e.Store != nil {
+		matchCall.Arguments = e.Store.SanitizeText(call.Arguments)
+	}
+	if !proposedActionMatchesCall(apr.ProposedActionJSON, matchCall) {
 		return nil, fmt.Sprintf("approval %q does not match invocation", approvalID), nil
 	}
 	expected := strings.TrimSpace(expectedHash)

@@ -311,6 +311,85 @@ func TestApprovalSingleUseReplayAndWrongHashRejected(t *testing.T) {
 	require.True(t, rowApr.ConsumedAt.IsZero())
 }
 
+// TestApprovedReplayWithSanitizedIPTargetExecutes guards the regression where
+// an in-scope IP target (e.g. http://127.0.0.1:3000/) could never run: the
+// approval service masks IPs in the stored ProposedActionJSON, so on resume the
+// engine's value match compared the redacted proposal against the real call,
+// denied with "does not match invocation", and the tool never executed.
+func TestApprovedReplayWithSanitizedIPTargetExecutes(t *testing.T) {
+	h := newHarness(t)
+	h.seedAll(0)
+	// Approval service masks IPs at rest, exactly like the production wiring
+	// (store.TextSanitizer = anon.LocalIPRedactor().Redact).
+	h.st.TextSanitizer = func(v string) string {
+		return strings.ReplaceAll(v, "127.0.0.1", "[REDACTED-IP]")
+	}
+	h.eng.Approvals = &approval.Service{Store: h.st, Now: func() time.Time { return *h.now }, Sanitizer: h.st.SanitizeText}
+	run, node := newInternalRunNode(h, agents.RoleRecon)
+	call := providers.ToolCall{ID: "call-ip", Name: "http_fetch", Arguments: `{"url":"http://127.0.0.1:3000/"}`}
+	proposed := `{"tool":"http_fetch","args":{"url":"http://127.0.0.1:3000/"}}`
+	toolCalls := 0
+	h.tools.fn = func(ctx context.Context, req toolexec.ExecuteRequest, _ int) (toolexec.ExecuteResult, error) {
+		if req.ApprovalID == "" {
+			return toolexec.ExecuteResult{}, &toolexec.ApprovalRequiredError{
+				ApprovalID: "appr-ip",
+				Approval: domain.Approval{
+					RunID: req.RunID, NodeID: req.NodeID, ToolInvocationID: "inv-ip",
+					Risk: "medium", ProposedActionJSON: proposed,
+				},
+			}
+		}
+		toolCalls++
+		return toolexec.ExecuteResult{
+			Invocation: domain.ToolInvocation{
+				ID: "inv-ip", RunID: req.RunID, NodeID: req.NodeID,
+				ToolName: req.ToolName, Status: domain.InvocationDone,
+			},
+			Output: "ok",
+		}, nil
+	}
+
+	outcome, err := h.eng.executeToolCall(h.ctx, run, node, call, "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusNeedsApproval, outcome.Status)
+	apr, err := h.st.GetApproval(h.ctx, "appr-ip")
+	require.NoError(t, err)
+	// The stored proposal is redacted, but the call replays the real IP.
+	require.Contains(t, apr.ProposedActionJSON, "[REDACTED-IP]")
+	require.NotContains(t, apr.ProposedActionJSON, "127.0.0.1")
+
+	require.NoError(t, h.st.DecideApproval(h.ctx, apr.ID, domain.ApprovalApproved, "ok", *h.now))
+	outcome, err = h.eng.executeApprovedToolCall(h.ctx, run, node, call, apr.ID)
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDone, outcome.Status, outcome.Error)
+	require.Equal(t, 1, toolCalls)
+	stored, err := h.st.GetApproval(h.ctx, apr.ID)
+	require.NoError(t, err)
+	require.False(t, stored.ConsumedAt.IsZero())
+
+	// A genuinely different target must still be rejected at the engine gate
+	// (non-IP text is unaffected by the sanitizer, so the value match catches it).
+	call2 := providers.ToolCall{ID: "call-ip2", Name: "http_fetch", Arguments: `{"url":"http://127.0.0.1:3000/"}`}
+	h.tools.fn = func(ctx context.Context, req toolexec.ExecuteRequest, _ int) (toolexec.ExecuteResult, error) {
+		return toolexec.ExecuteResult{}, &toolexec.ApprovalRequiredError{
+			ApprovalID: "appr-ip2",
+			Approval: domain.Approval{
+				RunID: req.RunID, NodeID: req.NodeID, ToolInvocationID: "inv-ip2",
+				Risk: "medium", ProposedActionJSON: `{"tool":"http_fetch","args":{"url":"http://127.0.0.1:3000/"}}`,
+			},
+		}
+	}
+	outcome, err = h.eng.executeToolCall(h.ctx, run, node, call2, "nonce", "")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusNeedsApproval, outcome.Status)
+	require.NoError(t, h.st.DecideApproval(h.ctx, "appr-ip2", domain.ApprovalApproved, "ok", *h.now))
+	evil := providers.ToolCall{ID: "call-ip2", Name: "http_fetch", Arguments: `{"url":"http://evil.example/x"}`}
+	outcome, err = h.eng.executeApprovedToolCall(h.ctx, run, node, evil, "appr-ip2")
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDenied, outcome.Status)
+	require.Contains(t, outcome.Error, "does not match")
+}
+
 func TestApprovalPendingReuseAndNoAutoApprove(t *testing.T) {
 	h := newHarness(t)
 	h.seedAll(0)
