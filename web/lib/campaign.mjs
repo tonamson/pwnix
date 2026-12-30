@@ -154,3 +154,47 @@ export function closeSSESubscription(subscription) {
   subscription.close();
   return true;
 }
+
+// Campaign lifecycle states (see internal/domain/campaign.go CampaignStatus).
+const CAMPAIGN_RUNNING_STATES = new Set(['planned', 'iterating', 'reporting']);
+const CAMPAIGN_TERMINAL_STATES = new Set(['converged', 'completed', 'stopped']);
+// Highest-to-lowest severity, matching severity.mjs SEVERITY_ORDER.
+const VERDICT_SEVERITY_RANK = ['critical', 'high', 'medium', 'low', 'info'];
+
+// campaignVerdict distills "hacked or not" for the compact result card. It is a
+// pure function of the campaign state plus the report finding sections
+// (verified/unverified/rejected). Pass sections = null when no report model has
+// been built yet; the verdict then reflects the lifecycle state alone.
+//
+// kinds: hacked | inconclusive | clean | running | pending | paused | blocked | unknown
+export function campaignVerdict({state, sections} = {}) {
+  const status = typeof state === 'string' ? state : '';
+  const hasReport = sections != null && typeof sections === 'object';
+  const verified = hasReport && Array.isArray(sections.verified) ? sections.verified : [];
+  const unverified = hasReport && Array.isArray(sections.unverified) ? sections.unverified : [];
+  const verifiedCount = verified.length;
+
+  let topSeverity = '';
+  for (const sev of VERDICT_SEVERITY_RANK) {
+    if (verified.some((f) => (f?.severity ?? '').trim().toLowerCase() === sev)) {
+      topSeverity = sev;
+      break;
+    }
+  }
+
+  if (verifiedCount > 0) return {kind: 'hacked', verifiedCount, topSeverity};
+  if (status === '' || status === 'draft') return {kind: 'pending', verifiedCount: 0, topSeverity: ''};
+  if (status === 'paused' || status === 'blocked') return {kind: status, verifiedCount: 0, topSeverity: ''};
+  if (CAMPAIGN_RUNNING_STATES.has(status)) return {kind: 'running', verifiedCount: 0, topSeverity: ''};
+  if (CAMPAIGN_TERMINAL_STATES.has(status)) {
+    // Terminal but the rollup report has not been fetched/built yet: still
+    // "finalizing" rather than a confirmed clean result.
+    if (!hasReport) return {kind: 'running', verifiedCount: 0, topSeverity: ''};
+    return {
+      kind: unverified.length > 0 ? 'inconclusive' : 'clean',
+      verifiedCount: 0,
+      topSeverity: '',
+    };
+  }
+  return {kind: 'unknown', verifiedCount: 0, topSeverity: ''};
+}

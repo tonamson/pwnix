@@ -48,6 +48,7 @@ import {
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import CampaignResultSummary from '@/components/CampaignResultSummary';
 import CampaignSkillsPanel from '@/components/CampaignSkillsPanel';
 import {useUiMode} from '@/components/use-ui-mode';
 import CoveragePanel from '@/components/CoveragePanel';
@@ -424,6 +425,23 @@ export default function CampaignChat({
               disabled={creating}
             />
           </label>
+          <div className="flex flex-wrap items-center gap-1.5" data-testid="campaign-chat-examples">
+            <span className="text-xs text-muted">{t('chatExamplesLabel')}</span>
+            {[t('chatExampleScan'), t('chatExampleFocus'), t('chatExampleApi')].map((example) => (
+              <button
+                key={example}
+                type="button"
+                disabled={creating}
+                onClick={() => {
+                  setChatPrompt(example);
+                  if (createError) setCreateError('');
+                }}
+                className="rounded-none border border-border bg-surface-2 px-2 py-1 text-xs text-text transition-colors hover:border-primary/50 hover:bg-surface-2/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+              >
+                {example}
+              </button>
+            ))}
+          </div>
           {createError ? (
             <p role="alert" className="text-xs text-danger">
               {createError}
@@ -675,6 +693,9 @@ export default function CampaignChat({
             </CardContent>
           </Card>
 
+          <CampaignResultSummary engagementId={selectedId} state={detail.state} tick={tick} />
+
+          {uiMode === 'advanced' ? (
           <div
             role="tablist"
             aria-label={t('tabsLabel')}
@@ -716,6 +737,7 @@ export default function CampaignChat({
               </button>
             ))}
           </div>
+          ) : null}
           <Card id="campaign-tab-concierge" tabIndex={-1} data-campaign-panel="concierge">
             <CardHeader>
               <div className="flex flex-wrap items-center gap-2">
@@ -950,12 +972,14 @@ export default function CampaignChat({
                       <div className="break-all"><dt className="inline">{t('targetSnapshotHash')}: </dt><dd className="inline font-mono">{latestBrief?.target_snapshot_hash || '—'}</dd></div>
                     </dl>
                     <p className="text-[11px] text-muted">{t('confirmConsequences')}</p>
+                    {uiMode === 'advanced' ? (
                     <div>
                       <div className="text-xs text-muted">{t('scopeDelta')}</div>
                       <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface-2 p-2 font-mono text-[11px]">
                         {pretty(proposal.delta)}
                       </pre>
                     </div>
+                    ) : null}
                     <div>
                       <div className="text-xs text-muted">{t('scopeAttestation')}</div>
                       <div className="whitespace-pre-wrap break-words text-text">{proposal.attestation_text}</div>
@@ -1043,6 +1067,9 @@ export default function CampaignChat({
             </CardContent>
           </Card>
 
+          {(() => {
+            const advancedPanels = (
+              <>
           <div id="campaign-tab-coverage" tabIndex={-1} data-campaign-panel="coverage">
             <CoveragePanel engagementId={selectedId} onEvidenceSelect={setFocusEvidenceId} />
           </div>
@@ -1108,6 +1135,22 @@ export default function CampaignChat({
           </Card>
 
           <CampaignSkillsPanel />
+              </>
+            );
+            return uiMode === 'advanced' ? (
+              advancedPanels
+            ) : (
+              <details
+                className="rounded-none border border-border bg-surface"
+                data-testid="campaign-advanced-details"
+              >
+                <summary className="cursor-pointer px-3 py-2.5 text-sm font-medium text-muted hover:text-text">
+                  {t('advancedDetails')}
+                </summary>
+                <div className="space-y-6 p-3 pt-0">{advancedPanels}</div>
+              </details>
+            );
+          })()}
         </>
       ) : null}
     </div>

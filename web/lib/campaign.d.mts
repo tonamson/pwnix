@@ -50,3 +50,18 @@ export function createAbortableTask<T = unknown>(
   promise: Promise<T | undefined>;
 };
 export function closeSSESubscription(subscription: {close?: () => void} | null | undefined): boolean;
+
+export type CampaignVerdictKind =
+  | 'hacked'
+  | 'inconclusive'
+  | 'clean'
+  | 'running'
+  | 'pending'
+  | 'paused'
+  | 'blocked'
+  | 'unknown';
+
+export function campaignVerdict(input?: {
+  state?: string;
+  sections?: {verified?: unknown[]; unverified?: unknown[]; rejected?: unknown[]} | null;
+}): {kind: CampaignVerdictKind; verifiedCount: number; topSeverity: string};
