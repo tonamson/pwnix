@@ -171,6 +171,11 @@ type Finding struct {
 	Confidence         string        `json:"confidence"`
 	ProvenanceAgent    string        `json:"provenance_agent"`
 	ProvenanceNode     string        `json:"provenance_node"`
+	// DuplicateCount is how many other candidate findings of the same vuln
+	// class + affected asset were collapsed into this one during triage. 0
+	// (omitted) means it is unique. The best of a duplicate group is kept
+	// (verified over unverified, higher severity, higher confidence).
+	DuplicateCount int `json:"duplicate_count,omitempty"`
 }
 
 // EvidenceRef grounds an evidence item in a stored case item, artifact, tool

@@ -880,3 +880,32 @@ func TestBuildRunReportEventCapWarningAndCaseEventSeq(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, ValidateModel(m, *l))
 }
+
+func TestRankDedupFindings(t *testing.T) {
+	// a and b are the same vuln class + asset; b is verified+higher, so it is
+	// kept with DuplicateCount=1. c is a different key and unique. Ranking puts
+	// critical c before high b.
+	list := []Finding{
+		{ID: "a", Severity: "medium", Confidence: "low", VerificationStatus: "unverified"},
+		{ID: "b", Severity: "high", Confidence: "high", VerificationStatus: "verified"},
+		{ID: "c", Severity: "critical", Confidence: "medium", VerificationStatus: "unverified"},
+	}
+	keys := map[string]string{
+		"a": "sqli\x00https://x/login",
+		"b": "sqli\x00https://x/login",
+		"c": "xss\x00https://x/search",
+	}
+	got := rankDedupFindings(list, keys)
+	require.Len(t, got, 2)
+	require.Equal(t, "c", got[0].ID)
+	require.Equal(t, 0, got[0].DuplicateCount)
+	require.Equal(t, "b", got[1].ID)
+	require.Equal(t, 1, got[1].DuplicateCount)
+
+	// Empty keys never merge, even with identical severity.
+	got2 := rankDedupFindings(
+		[]Finding{{ID: "x", Severity: "low"}, {ID: "y", Severity: "low"}},
+		map[string]string{"x": "", "y": ""},
+	)
+	require.Len(t, got2, 2)
+}

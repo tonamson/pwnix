@@ -1106,8 +1106,118 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
+// reportSeverityRank orders severities high→low for triage ranking; unknown
+// severities sort last.
+func reportSeverityRank(sev string) int {
+	switch strings.ToLower(strings.TrimSpace(sev)) {
+	case "critical":
+		return 5
+	case "high":
+		return 4
+	case "medium":
+		return 3
+	case "low":
+		return 2
+	case "info", "informational":
+		return 1
+	}
+	return 0
+}
+
+// reportConfidenceRank maps a confidence label or 0..1 number to a comparable
+// rank for ranking within a severity tier.
+func reportConfidenceRank(conf string) float64 {
+	c := strings.ToLower(strings.TrimSpace(conf))
+	switch c {
+	case "high", "confirmed", "certain":
+		return 1.0
+	case "medium", "moderate":
+		return 0.6
+	case "low", "tentative":
+		return 0.3
+	case "":
+		return 0.0
+	}
+	if v, err := strconv.ParseFloat(c, 64); err == nil {
+		return v
+	}
+	return 0.0
+}
+
+// dedupKeyForFinding builds the triage key (vuln class + affected asset). An
+// empty key (neither known) disables dedup for that finding so unrelated
+// unknowns are never merged.
+func dedupKeyForFinding(content map[string]any, asset string) string {
+	class := strings.ToLower(strings.TrimSpace(mapString(content, "vuln_class", "class", "category")))
+	a := strings.ToLower(strings.TrimSpace(asset))
+	if class == "" && a == "" {
+		return ""
+	}
+	return class + "\x00" + a
+}
+
+// rankDedupFindings collapses duplicate findings (same non-empty key) keeping
+// the strongest of each group with a DuplicateCount, then orders the survivors
+// by severity, then confidence, preserving input order as the final tiebreak.
+func rankDedupFindings(list []Finding, keyByID map[string]string) []Finding {
+	better := func(a, b Finding) bool {
+		// verified beats unverified beats rejected.
+		va, vb := verificationRank(a.VerificationStatus), verificationRank(b.VerificationStatus)
+		if va != vb {
+			return va > vb
+		}
+		if ra, rb := reportSeverityRank(a.Severity), reportSeverityRank(b.Severity); ra != rb {
+			return ra > rb
+		}
+		return reportConfidenceRank(a.Confidence) > reportConfidenceRank(b.Confidence)
+	}
+	kept := make([]Finding, 0, len(list))
+	keptIdx := map[string]int{} // key → index into kept
+	dupCount := map[string]int{}
+	for _, f := range list {
+		key := keyByID[f.ID]
+		if key == "" {
+			kept = append(kept, f)
+			continue
+		}
+		if idx, ok := keptIdx[key]; ok {
+			dupCount[key]++
+			if better(f, kept[idx]) {
+				f.DuplicateCount = dupCount[key]
+				kept[idx] = f
+			} else {
+				kept[idx].DuplicateCount = dupCount[key]
+			}
+			continue
+		}
+		keptIdx[key] = len(kept)
+		kept = append(kept, f)
+	}
+	sort.SliceStable(kept, func(i, j int) bool {
+		if ri, rj := reportSeverityRank(kept[i].Severity), reportSeverityRank(kept[j].Severity); ri != rj {
+			return ri > rj
+		}
+		return reportConfidenceRank(kept[i].Confidence) > reportConfidenceRank(kept[j].Confidence)
+	})
+	return kept
+}
+
+// verificationRank orders verification states for duplicate selection.
+func verificationRank(s string) int {
+	switch s {
+	case "verified":
+		return 3
+	case "unverified":
+		return 2
+	case "rejected":
+		return 1
+	}
+	return 0
+}
+
 func (b *builder) buildFindings() (verified, unverified, rejected []Finding) {
 	verified, unverified, rejected = []Finding{}, []Finding{}, []Finding{}
+	keyByID := map[string]string{}
 	for _, item := range b.items {
 		if item.Kind != domain.CaseFinding {
 			continue
@@ -1211,6 +1321,7 @@ func (b *builder) buildFindings() (verified, unverified, rejected []Finding) {
 			f.POC = &p
 		}
 		b.pocsByItem[item.ID] = pocs
+		keyByID[f.ID] = dedupKeyForFinding(content, f.AffectedAsset)
 
 		if item.Status == domain.CaseStatusRejected {
 			f.VerificationStatus = "rejected"
@@ -1235,6 +1346,11 @@ func (b *builder) buildFindings() (verified, unverified, rejected []Finding) {
 			}
 		}
 	}
+	// Triage: collapse same-class/same-asset duplicates and rank by severity
+	// then confidence within each bucket (buckets already order verified first).
+	verified = rankDedupFindings(verified, keyByID)
+	unverified = rankDedupFindings(unverified, keyByID)
+	rejected = rankDedupFindings(rejected, keyByID)
 	return verified, unverified, rejected
 }
 
