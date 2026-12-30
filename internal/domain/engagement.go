@@ -174,7 +174,14 @@ type EngagementPolicy struct {
 	// and carry no dangerous approval class. Default false. Medium/high/critical
 	// risk and every dangerous approval class always require explicit owner
 	// approval regardless of this flag (see policy.AutoApproveEligible).
-	AutoApproveLowRisk        bool
+	AutoApproveLowRisk bool
+	// AutoApproveHTTPFetch, when true, lets the engine auto-approve http_fetch
+	// (a read-only in-scope HTTP fetch) even though it is medium risk, so lab
+	// runs that fetch many endpoints do not stall on per-request approval.
+	// Default false. Only http_fetch is covered; every other tool and all
+	// dangerous approval classes still require explicit owner approval, and each
+	// auto-approval is still recorded for audit (see policy.AutoApproveHTTPFetchEligible).
+	AutoApproveHTTPFetch      bool
 	CVEWatchEnabled           bool
 	DefaultBudgetTokens       int
 	L3GatewayEnabled          bool

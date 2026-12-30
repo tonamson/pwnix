@@ -96,3 +96,49 @@ func TestAutoApproveEligible(t *testing.T) {
 		})
 	}
 }
+
+func TestAutoApproveHTTPFetchEligible(t *testing.T) {
+	cases := []struct {
+		name string
+		tool policy.ToolMeta
+		want bool
+	}{
+		{
+			name: "medium-risk http_fetch is eligible (unlike low-risk gate)",
+			tool: policy.ToolMeta{Name: "http_fetch", Risk: "medium", Class: policy.ClassActive},
+			want: true,
+		},
+		{
+			name: "name is trimmed",
+			tool: policy.ToolMeta{Name: "  http_fetch ", Risk: "medium", Class: policy.ClassActive},
+			want: true,
+		},
+		{
+			name: "any other tool is never eligible under this flag",
+			tool: policy.ToolMeta{Name: "poc_runner", Risk: "low", Class: policy.ClassActive},
+			want: false,
+		},
+		{
+			name: "http_fetch with dangerous approval class is rejected",
+			tool: policy.ToolMeta{Name: "http_fetch", Risk: "medium", Class: policy.ClassActive, ApprovalClass: "destructive"},
+			want: false,
+		},
+		{
+			name: "http_fetch in apt class is rejected",
+			tool: policy.ToolMeta{Name: "http_fetch", Risk: "medium", Class: policy.ClassAPT},
+			want: false,
+		},
+		{
+			name: "http_fetch with crypto transfer approval class is rejected",
+			tool: policy.ToolMeta{Name: "http_fetch", Risk: "medium", ApprovalClass: policy.ApprovalClassCryptoTransfer},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := policy.AutoApproveHTTPFetchEligible(tc.tool); got != tc.want {
+				t.Fatalf("AutoApproveHTTPFetchEligible(%+v) = %v, want %v", tc.tool, got, tc.want)
+			}
+		})
+	}
+}

@@ -720,6 +720,8 @@
     "autoWebResearchHint": "Allow filtered web searches without approving each one, when the engagement policy allows it.",
     "autoApproveLowRisk": "Auto-approve low-risk actions",
     "autoApproveLowRiskHelp": "Let the supervisor approve low-risk, non-dangerous commands automatically. Medium and higher risk and all dangerous actions still require your approval. Off by default.",
+    "autoApproveHttpFetch": "Trusted lab: auto-approve http_fetch",
+    "autoApproveHttpFetchHelp": "Auto-approve the read-only http_fetch tool so lab runs that fetch many endpoints do not stall on per-request approval. Only http_fetch is auto-approved; every other tool and all dangerous, write or destructive actions still require your approval, and each auto-approval is still recorded. Off by default; enable only for a lab target you trust.",
     "allowlist": "Allowed research sites",
     "allowlistHint": "One domain per line (*. allowed for subdomains). Leave empty to use the default list.",
     "allowlistPlaceholder": "nvd.nist.gov\ncisa.gov\n*.example.com",

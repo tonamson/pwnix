@@ -65,6 +65,7 @@ export type Policy = {
   max_rate_per_min: number;
   auto_web_research: boolean;
   auto_approve_low_risk: boolean;
+  auto_approve_http_fetch: boolean;
   cve_watch_enabled: boolean;
   default_budget_tokens: number;
   l3_gateway_enabled: boolean;
@@ -92,6 +93,7 @@ export type PolicyInput = {
   max_rate_per_min: number;
   auto_web_research: boolean;
   auto_approve_low_risk: boolean;
+  auto_approve_http_fetch: boolean;
   cve_watch_enabled: boolean;
   default_budget_tokens: number;
   l3_gateway_enabled: boolean;

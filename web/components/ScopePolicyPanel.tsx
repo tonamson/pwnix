@@ -65,6 +65,7 @@ type PolicyForm = {
   max_rate_per_min: string;
   auto_web_research: boolean;
   auto_approve_low_risk: boolean;
+  auto_approve_http_fetch: boolean;
   cve_watch_enabled: boolean;
   default_budget_tokens: string;
   l3_gateway_enabled: boolean;
@@ -141,6 +142,7 @@ function policyToForm(policy: Policy): PolicyForm {
     max_rate_per_min: String(policy.max_rate_per_min ?? 0),
     auto_web_research: Boolean(policy.auto_web_research),
     auto_approve_low_risk: Boolean(policy.auto_approve_low_risk),
+    auto_approve_http_fetch: Boolean(policy.auto_approve_http_fetch),
     cve_watch_enabled: Boolean(policy.cve_watch_enabled),
     default_budget_tokens: String(policy.default_budget_tokens ?? 0),
     l3_gateway_enabled: Boolean(policy.l3_gateway_enabled),
@@ -215,6 +217,7 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
     max_rate_per_min: '0',
     auto_web_research: false,
     auto_approve_low_risk: false,
+    auto_approve_http_fetch: false,
     cve_watch_enabled: false,
     default_budget_tokens: '0',
     l3_gateway_enabled: false,
@@ -370,6 +373,7 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
         max_rate_per_min: maxRate,
         auto_web_research: policyForm.auto_web_research,
         auto_approve_low_risk: policyForm.auto_approve_low_risk,
+        auto_approve_http_fetch: policyForm.auto_approve_http_fetch,
         cve_watch_enabled: policyForm.cve_watch_enabled,
         default_budget_tokens: budget,
         l3_gateway_enabled: policyForm.l3_gateway_enabled,
@@ -713,6 +717,20 @@ export default function ScopePolicyPanel({engagementId}: ScopePolicyPanelProps) 
                 <span className="flex flex-col">
                   <span>{t('autoApproveLowRisk')}</span>
                   <span className="text-xs text-muted">{t('autoApproveLowRiskHelp')}</span>
+                </span>
+              </label>
+              <label className="flex items-center gap-2 text-sm text-text">
+                <input
+                  type="checkbox"
+                  className="h-4 w-4 rounded-none border border-border accent-[var(--primary)]"
+                  checked={policyForm.auto_approve_http_fetch}
+                  onChange={(event) =>
+                    setPolicyForm({...policyForm, auto_approve_http_fetch: event.target.checked})
+                  }
+                />
+                <span className="flex flex-col">
+                  <span>{t('autoApproveHttpFetch')}</span>
+                  <span className="text-xs text-muted">{t('autoApproveHttpFetchHelp')}</span>
                 </span>
               </label>
               <label className="flex items-center gap-2 text-sm text-text">
