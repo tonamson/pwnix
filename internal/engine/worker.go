@@ -795,7 +795,7 @@ func (e *Engine) autoApproveSandboxTool(ctx context.Context, run *domain.Run, re
 func workerMaxIterationsForRole(role string) int {
 	switch role {
 	case agents.RoleExploit, agents.RoleVerifier:
-		return 30
+		return 22
 	case agents.RoleRecon:
 		// Full-toolset recon runs nmap/httpx/katana/ffuf/nikto plus many
 		// http_fetch calls and authors a PoC per finding; the old cap of 16
