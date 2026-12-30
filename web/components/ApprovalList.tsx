@@ -378,51 +378,84 @@ export default function ApprovalList({
 
   if (isSelectable) {
     return (
-      <ul className="space-y-3" aria-label={t('listAriaLabel')}>
-        {approvals.map((approval) => {
-          const selected = selectedId === approval.id;
-          return (
-            <li key={approval.id}>
-              <button
-                type="button"
-                aria-pressed={selected}
-                onClick={() => onSelect?.(approval)}
-                className={
-                  'w-full space-y-2.5 rounded-none border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface ' +
-                  (selected
-                    ? 'border-primary bg-primary/10'
-                    : 'border-border bg-surface hover:bg-surface-2/60')
-                }
-              >
-                <span className="flex flex-wrap items-start justify-between gap-2">
-                  <span className="min-w-0 break-words text-sm font-semibold text-text">
-                    {approval.description || '—'}
-                  </span>
-                  <span className="flex flex-wrap items-center gap-1.5">
-                    <Badge tone={severityTone(approval.risk)}>
-                      {t('risk')}: {riskText(approval.risk)}
-                    </Badge>
-                    <Badge tone={statusTone(approval.status)}>{statusText(approval.status)}</Badge>
-                  </span>
-                </span>
-                <span className="block space-y-1 text-xs text-muted">
-                  {approval.status === 'pending' &&
-                  approval.expires_at &&
-                  !approval.expires_at.startsWith('0001-01-01') ? (
-                    <span className="block">
-                      {t('expiresAt')}: {formatDateTimeLocal(approval.expires_at, locale)}
+      <div className="space-y-3">
+        {error && (
+          <p
+            role="alert"
+            className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+          >
+            {error}
+          </p>
+        )}
+        {notice && (
+          <p
+            role="status"
+            className="rounded-none border border-success/40 bg-success/10 px-3 py-2 text-sm text-success"
+          >
+            {notice}
+          </p>
+        )}
+        <ul className="space-y-3" aria-label={t('listAriaLabel')}>
+          {approvals.map((approval) => {
+            const selected = selectedId === approval.id;
+            const isPending = approval.status === 'pending';
+            return (
+              <li key={approval.id} className="flex items-stretch gap-2">
+                <button
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => onSelect?.(approval)}
+                  className={
+                    'min-w-0 flex-1 space-y-2.5 rounded-none border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface ' +
+                    (selected
+                      ? 'border-primary bg-primary/10'
+                      : 'border-border bg-surface hover:bg-surface-2/60')
+                  }
+                >
+                  <span className="flex flex-wrap items-start justify-between gap-2">
+                    <span className="min-w-0 break-words text-sm font-semibold text-text">
+                      {approval.description || '—'}
                     </span>
-                  ) : (
-                    <span className="block">
-                      {t('requestedAt')}: {formatDateTimeLocal(approval.requested_at, locale)}
+                    <span className="flex flex-wrap items-center gap-1.5">
+                      <Badge tone={severityTone(approval.risk)}>
+                        {t('risk')}: {riskText(approval.risk)}
+                      </Badge>
+                      <Badge tone={statusTone(approval.status)}>{statusText(approval.status)}</Badge>
                     </span>
-                  )}
-                </span>
-              </button>
-            </li>
-          );
-        })}
-      </ul>
+                  </span>
+                  <span className="block space-y-1 text-xs text-muted">
+                    {approval.status === 'pending' &&
+                    approval.expires_at &&
+                    !approval.expires_at.startsWith('0001-01-01') ? (
+                      <span className="block">
+                        {t('expiresAt')}: {formatDateTimeLocal(approval.expires_at, locale)}
+                      </span>
+                    ) : (
+                      <span className="block">
+                        {t('requestedAt')}: {formatDateTimeLocal(approval.requested_at, locale)}
+                      </span>
+                    )}
+                  </span>
+                </button>
+                {isPending && !readOnly ? (
+                  <Button
+                    size="sm"
+                    data-testid="approval-quick-approve"
+                    className="shrink-0 self-center"
+                    loading={deciding?.id === approval.id && deciding.action === 'approve'}
+                    disabled={deciding !== null}
+                    onClick={() => {
+                      void decide(approval.id, 'approve');
+                    }}
+                  >
+                    {t('approve')}
+                  </Button>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
     );
   }
 
