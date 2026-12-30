@@ -115,7 +115,7 @@ func TestPostM8Contracts(t *testing.T) {
 	require.NoError(t, err)
 	require.Contains(t, string(inventorySrc), "func toolInventoryForPlanner()")
 
-	// Migration baseline: 00001..00037 contiguous, no M9 migration file.
+	// Migration baseline: 00001..00038 contiguous, no M9 migration file.
 	entries, err := os.ReadDir(filepath.Join(root, "internal", "store", "migrations"))
 	require.NoError(t, err)
 	var names []string
@@ -125,14 +125,14 @@ func TestPostM8Contracts(t *testing.T) {
 		}
 		names = append(names, entry.Name())
 	}
-	require.Len(t, names, 37, "unexpected migration count: %v", names)
+	require.Len(t, names, 38, "unexpected migration count: %v", names)
 	for i, name := range names {
 		prefix := fmt.Sprintf("%05d_", i+1)
 		require.True(t, strings.HasPrefix(name, prefix), "migration %d is %q, want prefix %q", i+1, name, prefix)
 		require.NotContains(t, strings.ToLower(name), "m9")
 		require.NotContains(t, strings.ToLower(name), "attack_coverage")
 	}
-	require.Equal(t, "00037_stream_tool_activity.sql", names[len(names)-1])
+	require.Equal(t, "00038_engagement_auto_approve_http_fetch.sql", names[len(names)-1])
 
 	// Migration tables reused by M9 exist in a fresh database.
 	ctx := context.Background()
