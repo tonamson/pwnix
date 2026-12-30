@@ -72,6 +72,8 @@ func builtinArgBuilder(m Manifest, obj map[string]any) ([]string, error) {
 		return m.buildGraphQLProbeArgs(obj)
 	case toolJWTTamper:
 		return m.buildJWTTamperArgs(obj)
+	case toolRaceSend:
+		return m.buildRaceSendArgs(obj)
 	case toolPocRunner:
 		return m.buildPocRunnerArgs(obj)
 	case toolOSVScanner:
@@ -294,6 +296,88 @@ func (m Manifest) buildJWTTamperArgs(obj map[string]any) ([]string, error) {
 			}
 			argv = append(argv, "-set", s)
 		}
+	}
+	return argv, nil
+}
+
+var raceSendMethods = map[string]bool{
+	"GET": true, "POST": true, "PUT": true, "DELETE": true, "PATCH": true,
+}
+
+// buildRaceSendArgs maps the race_send schema to pwnix-race flags. The strict
+// schema validates the method enum and count bounds; this re-checks at the
+// boundary (defense in depth).
+func (m Manifest) buildRaceSendArgs(obj map[string]any) ([]string, error) {
+	rawURL, ok := obj["url"].(string)
+	if !ok || strings.TrimSpace(rawURL) == "" {
+		return nil, fmt.Errorf("url is required")
+	}
+	if err := validateHTTPURL(rawURL); err != nil {
+		return nil, err
+	}
+	argv := make([]string, 0, len(m.ArgvPrefix)+16)
+	argv = append(argv, m.ArgvPrefix...)
+	method := "POST"
+	if raw, ok := obj["method"]; ok {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("method must be a string")
+		}
+		method = strings.ToUpper(s)
+	}
+	if !raceSendMethods[method] {
+		return nil, fmt.Errorf("unsupported method %q", method)
+	}
+	argv = append(argv, "-X", method, "-url", rawURL)
+	if raw, ok := obj["headers"]; ok {
+		arr, ok := raw.([]any)
+		if !ok {
+			return nil, fmt.Errorf("headers must be an array")
+		}
+		for _, h := range arr {
+			hs, ok := h.(string)
+			if !ok {
+				return nil, fmt.Errorf("each header must be a string")
+			}
+			if strings.ContainsAny(hs, "\r\n") {
+				return nil, fmt.Errorf("header must not contain CR or LF")
+			}
+			if i := strings.IndexByte(hs, ':'); i <= 0 {
+				return nil, fmt.Errorf("header %q must be 'Name: Value'", hs)
+			}
+			argv = append(argv, "-H", hs)
+		}
+	}
+	if raw, ok := obj["body"]; ok {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, fmt.Errorf("body must be a string")
+		}
+		if s != "" {
+			argv = append(argv, "-data", s)
+		}
+	}
+	count := 20
+	if raw, ok := obj["count"]; ok {
+		n, err := JSONIntValue(raw)
+		if err != nil {
+			return nil, fmt.Errorf("count %w", err)
+		}
+		if n < 1 || n > 50 {
+			return nil, fmt.Errorf("count must be between 1 and 50; got %d", n)
+		}
+		count = n
+	}
+	argv = append(argv, "-n", strconv.Itoa(count))
+	if raw, ok := obj["timeout_s"]; ok {
+		n, err := JSONIntValue(raw)
+		if err != nil {
+			return nil, fmt.Errorf("timeout_s %w", err)
+		}
+		if n < 1 || n > 30 {
+			return nil, fmt.Errorf("timeout_s must be between 1 and 30; got %d", n)
+		}
+		argv = append(argv, "-timeout-s", strconv.Itoa(n))
 	}
 	return argv, nil
 }

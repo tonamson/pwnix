@@ -21,6 +21,7 @@ const (
 	toolHTTPRequest  = "http_request"
 	toolGraphQLProbe = "graphql_probe"
 	toolJWTTamper    = "jwt_tamper"
+	toolRaceSend     = "race_send"
 	toolPocRunner    = "poc_runner"
 	toolOSVScanner   = "osv_scanner"
 	toolTrivyScan    = "trivy_scan"

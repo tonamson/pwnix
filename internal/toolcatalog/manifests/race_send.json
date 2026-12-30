@@ -1,0 +1,60 @@
+{
+  "name": "race_send",
+  "description": "Fire a small bounded burst of concurrent identical HTTP requests, released from one barrier so they arrive near simultaneously, to test race conditions (double-spend, coupon/voucher reuse, one-time-code or limit bypass, TOCTOU). The count is hard-capped at 50: this is a race probe, not a load or DoS tool. Returns a status histogram and one sample body — a race win usually shows as an unexpected status mix (e.g. two 200s where only one should succeed). Scope is enforced by the sandbox egress proxy.",
+  "pack": "web-mvp",
+  "class": "active",
+  "image": "pwnix-sandbox-web:local",
+  "binary": "/usr/local/bin/pwnix-race",
+  "argv_prefix": ["/usr/local/bin/pwnix-race"],
+  "input_schema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "url": {
+        "type": "string",
+        "format": "uri",
+        "pattern": "(?i)^https?://",
+        "minLength": 1
+      },
+      "method": {
+        "type": "string",
+        "enum": ["GET", "POST", "PUT", "DELETE", "PATCH"],
+        "default": "POST"
+      },
+      "headers": {
+        "type": "array",
+        "maxItems": 32,
+        "items": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 8192,
+          "pattern": "^[^\\r\\n]+:[^\\r\\n]*$"
+        }
+      },
+      "body": {
+        "type": "string",
+        "maxLength": 1048576
+      },
+      "count": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 50,
+        "default": 20
+      },
+      "timeout_s": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 30
+      }
+    },
+    "required": ["url"]
+  },
+  "risk": "high",
+  "network_mode": "proxy",
+  "output_parser": "fetch-json",
+  "allowed_roles": ["exploit"],
+  "timeout_max_s": 60,
+  "max_output_bytes": 65536,
+  "requires_approval": true,
+  "version": "1"
+}

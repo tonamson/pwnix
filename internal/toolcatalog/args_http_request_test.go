@@ -86,6 +86,26 @@ func TestJWTTamperBuildArgs(t *testing.T) {
 	}
 }
 
+func TestRaceSendBuildArgs(t *testing.T) {
+	m, ok := Get("race_send")
+	require.True(t, ok, "missing race_send manifest")
+	raw, _ := json.Marshal(map[string]any{
+		"url": "https://lab.test/redeem", "method": "POST",
+		"headers": []any{"Cookie: s=1"}, "body": "code=X", "count": 30,
+	})
+	argv, err := m.BuildArgs(raw)
+	require.NoError(t, err)
+	require.Equal(t, "/usr/local/bin/pwnix-race", argv[0])
+	for _, want := range []string{"-X", "POST", "-url", "https://lab.test/redeem", "-H", "Cookie: s=1", "-data", "code=X", "-n", "30"} {
+		require.Contains(t, argv, want)
+	}
+	// count over cap rejected by schema
+	over, _ := json.Marshal(map[string]any{"url": "https://x.test", "count": 999})
+	if _, err := m.BuildArgs(over); err == nil {
+		t.Fatal("count over 50 must fail")
+	}
+}
+
 func TestHTTPRequestRejects(t *testing.T) {
 	cases := []map[string]any{
 		{"url": "https://x.test"},                                               // ok base handled below; placeholder
