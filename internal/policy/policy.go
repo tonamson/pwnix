@@ -186,6 +186,29 @@ func IsDangerousApprovalClass(class string) bool {
 	return dangerousApprovalClasses[class]
 }
 
+// AutoApproveEligible reports whether a tool that would otherwise require owner
+// approval may be auto-approved under an engagement's AutoApproveLowRisk policy.
+// It fails closed: only low-risk tools with no dangerous approval class qualify.
+// Dangerous approval classes, crypto transfer, and APT tooling always require
+// explicit owner approval regardless of the flag. This is the single source of
+// truth for the auto-approve safety gate; callers must also confirm the
+// engagement has AutoApproveLowRisk enabled before acting on the result.
+func AutoApproveEligible(tool ToolMeta) bool {
+	if strings.ToLower(strings.TrimSpace(tool.Risk)) != "low" {
+		return false
+	}
+	if tool.Class == ClassAPT || tool.Class == ClassCryptoTransfer {
+		return false
+	}
+	if strings.TrimSpace(tool.ApprovalClass) == ApprovalClassCryptoTransfer {
+		return false
+	}
+	if IsDangerousApprovalClass(strings.TrimSpace(tool.ApprovalClass)) {
+		return false
+	}
+	return true
+}
+
 var validRisks = map[string]bool{
 	"low":      true,
 	"medium":   true,

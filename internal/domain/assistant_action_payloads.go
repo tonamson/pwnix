@@ -69,6 +69,7 @@ type AssistantPolicyUpdatePayload struct {
 	AllowedPacksTools         *[]string     `json:"allowed_packs_tools,omitempty"`
 	MaxRatePerMin             *int          `json:"max_rate_per_min,omitempty"`
 	AutoWebResearch           *bool         `json:"auto_web_research,omitempty"`
+	AutoApproveLowRisk        *bool         `json:"auto_approve_low_risk,omitempty"`
 	CVEWatchEnabled           *bool         `json:"cve_watch_enabled,omitempty"`
 	DefaultBudgetTokens       *int          `json:"default_budget_tokens,omitempty"`
 	L3GatewayEnabled          *bool         `json:"l3_gateway_enabled,omitempty"`

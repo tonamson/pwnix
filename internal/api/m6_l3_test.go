@@ -20,7 +20,7 @@ var l3RateLimitResponseKeys = []string{
 
 var l3PolicyResponseKeys = []string{
 	"engagement_id", "approval_mode", "passive_sources_enabled", "allowed_packs_tools",
-	"max_rate_per_min", "auto_web_research", "cve_watch_enabled", "default_budget_tokens",
+	"max_rate_per_min", "auto_web_research", "auto_approve_low_risk", "cve_watch_enabled", "default_budget_tokens",
 	"updated_at",
 	"l3_gateway_enabled", "l3_max_packets_per_second", "l3_max_packet_burst",
 	"l3_max_connections_per_minute", "l3_max_connection_burst", "l3_max_concurrent",

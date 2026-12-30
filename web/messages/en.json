@@ -716,6 +716,8 @@
     "defaultQuotaPerMinuteHint": "1 to 600 requests per minute for each data source.",
     "autoWebResearch": "Auto web research",
     "autoWebResearchHint": "Allow filtered web searches without approving each one, when the engagement policy allows it.",
+    "autoApproveLowRisk": "Auto-approve low-risk actions",
+    "autoApproveLowRiskHelp": "Let the supervisor approve low-risk, non-dangerous commands automatically. Medium and higher risk and all dangerous actions still require your approval. Off by default.",
     "allowlist": "Allowed research sites",
     "allowlistHint": "One domain per line (*. allowed for subdomains). Leave empty to use the default list.",
     "allowlistPlaceholder": "nvd.nist.gov\ncisa.gov\n*.example.com",
