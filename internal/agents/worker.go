@@ -643,15 +643,24 @@ type workerConversationState struct {
 	TargetCounts map[string]int
 	LureSignals  map[string]int
 	OutputHashes map[string]int
+	// SuccessByTool counts tool_result parts that returned without error,
+	// keyed by the tool name of the originating tool_call. It lets RunWorker
+	// tell, across approval pause/resume, whether a required evidence tool
+	// (e.g. http_fetch) has actually produced a real response yet.
+	SuccessByTool map[string]int
 }
 
 func workerConversationLimits(messages []providers.Message) workerConversationState {
 	st := workerConversationState{
-		CallCounts:   map[string]int{},
-		TargetCounts: map[string]int{},
-		LureSignals:  map[string]int{},
-		OutputHashes: map[string]int{},
+		CallCounts:    map[string]int{},
+		TargetCounts:  map[string]int{},
+		LureSignals:   map[string]int{},
+		OutputHashes:  map[string]int{},
+		SuccessByTool: map[string]int{},
 	}
+	// tool_result parts carry only the tool_call_id, so map ids to tool names
+	// from the assistant tool_call parts to attribute successful results.
+	callTool := map[string]string{}
 	for _, m := range messages {
 		switch m.Role {
 		case providers.RoleAssistant:
@@ -663,6 +672,9 @@ func workerConversationLimits(messages []providers.Message) workerConversationSt
 				st.ToolCalls++
 				st.CallCounts[workerToolCallKey(part.ToolName, part.Arguments)]++
 				st.TargetCounts[workerToolTargetKey(part.ToolName, part.Arguments)]++
+				if part.ToolCallID != "" {
+					callTool[part.ToolCallID] = part.ToolName
+				}
 			}
 		case providers.RoleTool:
 			for _, part := range m.Content {
@@ -670,6 +682,11 @@ func workerConversationLimits(messages []providers.Message) workerConversationSt
 					continue
 				}
 				st.OutputBytes += len(part.Output)
+				if !part.IsError {
+					if name := callTool[part.ToolCallID]; name != "" {
+						st.SuccessByTool[name]++
+					}
+				}
 				if part.Output != "" {
 					sum := sha256.Sum256([]byte(part.Output))
 					st.OutputHashes[hex.EncodeToString(sum[:])]++
@@ -681,6 +698,20 @@ func workerConversationLimits(messages []providers.Message) workerConversationSt
 		}
 	}
 	return st
+}
+
+// workerRequiredEvidenceTools returns the tools a role must call successfully
+// before it may return a final report. Recon must actually reach an in-scope
+// target with http_fetch rather than concluding from assumptions, so that a
+// weak model cannot shortcut past evidence gathering and leave the analyst and
+// verifier downstream with nothing real to work from.
+func workerRequiredEvidenceTools(role string) []string {
+	switch role {
+	case RoleRecon:
+		return []string{"http_fetch"}
+	default:
+		return nil
+	}
 }
 
 func workerTrapSignalsList(signals map[string]int) []string {
@@ -802,6 +833,34 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 	}
 	toolCallsUsed := priorToolCalls
 	toolOutputBytes := priorOutputBytes
+	// Evidence gate: a role such as recon must successfully call its required
+	// tool (http_fetch) before it is allowed to return a final report. Seed the
+	// gathered flag from prior conversation so an approved fetch that executed
+	// before a resume still counts.
+	evidenceTools := workerRequiredEvidenceTools(req.Role)
+	if len(evidenceTools) > 0 {
+		// Can only force a tool the worker was actually given; drop any that
+		// are not in its toolset so a role without http_fetch is not gated.
+		available := map[string]bool{}
+		for _, ts := range req.ToolSpecs {
+			available[ts.Name] = true
+		}
+		kept := evidenceTools[:0]
+		for _, t := range evidenceTools {
+			if available[t] {
+				kept = append(kept, t)
+			}
+		}
+		evidenceTools = kept
+	}
+	evidenceGathered := len(evidenceTools) == 0
+	for _, t := range evidenceTools {
+		if conv.SuccessByTool[t] > 0 {
+			evidenceGathered = true
+			break
+		}
+	}
+	evidenceReprompts := 0
 	trapDetected := false
 	trapReason := ""
 	pivotInstructionAdded := false
@@ -1056,6 +1115,14 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 						return result, err
 					}
 				case ToolStatusDone:
+					if !evidenceGathered && outcome.Error == "" {
+						for _, t := range evidenceTools {
+							if call.Name == t {
+								evidenceGathered = true
+								break
+							}
+						}
+					}
 					content := outcome.Output
 					if outcome.Error != "" {
 						if content != "" {
@@ -1092,6 +1159,22 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 			}
 			result.Messages = messages
 			return result, fmt.Errorf("worker: empty response at iteration %d (%s)", iteration, responseDiagnostics(res.StopReason, res.Text))
+		}
+		// Evidence gate: refuse to accept a final report from an evidence-required
+		// role (recon) that never reached its target. Re-prompt it to call
+		// http_fetch instead of concluding from assumptions. Bounded so an
+		// unreachable target cannot pin the loop; after the budget we fall
+		// through and accept whatever the model produced.
+		if !evidenceGathered && !trapDetected && evidenceReprompts < maxWorkerEvidenceReprompts {
+			evidenceReprompts++
+			if err := appendMessage(assistantTextMessage(res.Text)); err != nil {
+				return result, err
+			}
+			nudge := "You tried to return a report without gathering any evidence. You MUST first call the http_fetch tool on each in-scope target URL from your task and base your observations and findings on the actual HTTP responses. Do not return a report yet — call http_fetch now."
+			if err := appendMessage(userMessage(nudge)); err != nil {
+				return result, err
+			}
+			continue
 		}
 		var report AgentReport
 		if err := parseStrictJSON(res.Text, &report); err != nil {
