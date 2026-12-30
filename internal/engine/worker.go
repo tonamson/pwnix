@@ -697,14 +697,19 @@ func (e *Engine) appendInternalToolResult(ctx context.Context, runID, nodeID, to
 // approval class (policy.AutoApproveEligible fails closed). A missing policy row
 // or any load error disables auto-approve (fail safe toward owner approval).
 func (e *Engine) autoApproveEligible(ctx context.Context, run *domain.Run, meta policy.ToolMeta) bool {
-	if run == nil || !policy.AutoApproveEligible(meta) {
+	if run == nil {
+		return false
+	}
+	lowRisk := policy.AutoApproveEligible(meta)
+	httpFetch := policy.AutoApproveHTTPFetchEligible(meta)
+	if !lowRisk && !httpFetch {
 		return false
 	}
 	pol, err := e.Store.GetEngagementPolicy(ctx, run.EngagementID)
 	if err != nil || pol == nil {
 		return false
 	}
-	return pol.AutoApproveLowRisk
+	return (lowRisk && pol.AutoApproveLowRisk) || (httpFetch && pol.AutoApproveHTTPFetch)
 }
 
 func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall, nonce, approvalID string, approved bool) (agents.ToolCallOutcome, error) {

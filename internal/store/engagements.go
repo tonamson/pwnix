@@ -212,8 +212,8 @@ func (s *Store) UpsertEngagementPolicy(ctx context.Context, p domain.EngagementP
 	if err != nil {
 		return err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT INTO engagement_policies (engagement_id, approval_mode, passive_sources_enabled, allowed_packs_tools, max_rate_per_min, auto_web_research, auto_approve_low_risk, cve_watch_enabled, default_budget_tokens, updated_at, l3_gateway_enabled, l3_max_packets_per_second, l3_max_packet_burst, l3_max_connections_per_minute, l3_max_connection_burst, l3_max_concurrent, l3_dns_queries_per_minute, l3_dns_burst, cloud_enabled, phase3_enabled, lab_profiles_json, campaign_rules_json, caps_json, step_up_classes_json, allowed_capabilities_json)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err = s.db.ExecContext(ctx, `INSERT INTO engagement_policies (engagement_id, approval_mode, passive_sources_enabled, allowed_packs_tools, max_rate_per_min, auto_web_research, auto_approve_low_risk, auto_approve_http_fetch, cve_watch_enabled, default_budget_tokens, updated_at, l3_gateway_enabled, l3_max_packets_per_second, l3_max_packet_burst, l3_max_connections_per_minute, l3_max_connection_burst, l3_max_concurrent, l3_dns_queries_per_minute, l3_dns_burst, cloud_enabled, phase3_enabled, lab_profiles_json, campaign_rules_json, caps_json, step_up_classes_json, allowed_capabilities_json)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(engagement_id) DO UPDATE SET
 		  approval_mode=excluded.approval_mode,
 		  passive_sources_enabled=excluded.passive_sources_enabled,
@@ -221,6 +221,7 @@ func (s *Store) UpsertEngagementPolicy(ctx context.Context, p domain.EngagementP
 		  max_rate_per_min=excluded.max_rate_per_min,
 		  auto_web_research=excluded.auto_web_research,
 		  auto_approve_low_risk=excluded.auto_approve_low_risk,
+		  auto_approve_http_fetch=excluded.auto_approve_http_fetch,
 		  cve_watch_enabled=excluded.cve_watch_enabled,
 		  default_budget_tokens=excluded.default_budget_tokens,
 		  updated_at=excluded.updated_at,
@@ -240,7 +241,7 @@ func (s *Store) UpsertEngagementPolicy(ctx context.Context, p domain.EngagementP
 		  step_up_classes_json=excluded.step_up_classes_json,
 		  allowed_capabilities_json=excluded.allowed_capabilities_json`,
 		p.EngagementID, string(p.ApprovalMode), passive, allowed, p.MaxRatePerMin,
-		boolInt(p.AutoWebResearch), boolInt(p.AutoApproveLowRisk), boolInt(p.CVEWatchEnabled), p.DefaultBudgetTokens, formatTime(p.UpdatedAt),
+		boolInt(p.AutoWebResearch), boolInt(p.AutoApproveLowRisk), boolInt(p.AutoApproveHTTPFetch), boolInt(p.CVEWatchEnabled), p.DefaultBudgetTokens, formatTime(p.UpdatedAt),
 		boolInt(p.L3GatewayEnabled), p.L3MaxPacketsPerSecond, p.L3MaxPacketBurst,
 		p.L3MaxConnectionsPerMinute, p.L3MaxConnectionBurst, p.L3MaxConcurrent,
 		p.L3DNSQueriesPerMinute, p.L3DNSBurst,
@@ -262,9 +263,9 @@ func (s *Store) UpsertEngagementPolicy(ctx context.Context, p domain.EngagementP
 func (s *Store) GetEngagementPolicy(ctx context.Context, engagementID string) (*domain.EngagementPolicy, error) {
 	var p domain.EngagementPolicy
 	var mode, passiveJSON, allowedJSON, updatedAt, labProfilesJSON string
-	var auto, autoApprove, cve, gateway, cloudEnabled, phase3Enabled int
-	err := s.db.QueryRowContext(ctx, `SELECT engagement_id, approval_mode, passive_sources_enabled, allowed_packs_tools, max_rate_per_min, auto_web_research, auto_approve_low_risk, cve_watch_enabled, default_budget_tokens, updated_at, l3_gateway_enabled, l3_max_packets_per_second, l3_max_packet_burst, l3_max_connections_per_minute, l3_max_connection_burst, l3_max_concurrent, l3_dns_queries_per_minute, l3_dns_burst, cloud_enabled, phase3_enabled, lab_profiles_json, campaign_rules_json, caps_json, step_up_classes_json, allowed_capabilities_json FROM engagement_policies WHERE engagement_id=?`, engagementID).
-		Scan(&p.EngagementID, &mode, &passiveJSON, &allowedJSON, &p.MaxRatePerMin, &auto, &autoApprove, &cve, &p.DefaultBudgetTokens, &updatedAt,
+	var auto, autoApprove, autoApproveHTTP, cve, gateway, cloudEnabled, phase3Enabled int
+	err := s.db.QueryRowContext(ctx, `SELECT engagement_id, approval_mode, passive_sources_enabled, allowed_packs_tools, max_rate_per_min, auto_web_research, auto_approve_low_risk, auto_approve_http_fetch, cve_watch_enabled, default_budget_tokens, updated_at, l3_gateway_enabled, l3_max_packets_per_second, l3_max_packet_burst, l3_max_connections_per_minute, l3_max_connection_burst, l3_max_concurrent, l3_dns_queries_per_minute, l3_dns_burst, cloud_enabled, phase3_enabled, lab_profiles_json, campaign_rules_json, caps_json, step_up_classes_json, allowed_capabilities_json FROM engagement_policies WHERE engagement_id=?`, engagementID).
+		Scan(&p.EngagementID, &mode, &passiveJSON, &allowedJSON, &p.MaxRatePerMin, &auto, &autoApprove, &autoApproveHTTP, &cve, &p.DefaultBudgetTokens, &updatedAt,
 			&gateway, &p.L3MaxPacketsPerSecond, &p.L3MaxPacketBurst, &p.L3MaxConnectionsPerMinute,
 			&p.L3MaxConnectionBurst, &p.L3MaxConcurrent, &p.L3DNSQueriesPerMinute, &p.L3DNSBurst,
 			&cloudEnabled, &phase3Enabled, &labProfilesJSON,
@@ -280,6 +281,7 @@ func (s *Store) GetEngagementPolicy(ctx context.Context, engagementID string) (*
 	_ = json.Unmarshal([]byte(allowedJSON), &p.AllowedPacksTools)
 	p.AutoWebResearch = auto != 0
 	p.AutoApproveLowRisk = autoApprove != 0
+	p.AutoApproveHTTPFetch = autoApproveHTTP != 0
 	p.CVEWatchEnabled = cve != 0
 	p.L3GatewayEnabled = gateway != 0
 	p.CloudEnabled = cloudEnabled != 0

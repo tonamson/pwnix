@@ -209,6 +209,28 @@ func AutoApproveEligible(tool ToolMeta) bool {
 	return true
 }
 
+// AutoApproveHTTPFetchEligible reports whether an invocation may be auto-approved
+// under an engagement's AutoApproveHTTPFetch "trusted lab" flag. Unlike
+// AutoApproveEligible it does not require low risk (http_fetch is medium), but it
+// is restricted to the single read-only http_fetch tool and still fails closed on
+// any dangerous approval class, APT or crypto-transfer tooling. Callers must also
+// confirm the engagement has AutoApproveHTTPFetch enabled before acting on it.
+func AutoApproveHTTPFetchEligible(tool ToolMeta) bool {
+	if strings.TrimSpace(tool.Name) != "http_fetch" {
+		return false
+	}
+	if tool.Class == ClassAPT || tool.Class == ClassCryptoTransfer {
+		return false
+	}
+	if strings.TrimSpace(tool.ApprovalClass) == ApprovalClassCryptoTransfer {
+		return false
+	}
+	if IsDangerousApprovalClass(strings.TrimSpace(tool.ApprovalClass)) {
+		return false
+	}
+	return true
+}
+
 var validRisks = map[string]bool{
 	"low":      true,
 	"medium":   true,

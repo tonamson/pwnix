@@ -791,6 +791,7 @@ func (s *Server) applyAssistantPolicyUpdate(ctx context.Context, engagementID st
 		MaxRatePerMin:             existing.MaxRatePerMin,
 		AutoWebResearch:           existing.AutoWebResearch,
 		AutoApproveLowRisk:        existing.AutoApproveLowRisk,
+		AutoApproveHTTPFetch:      existing.AutoApproveHTTPFetch,
 		CVEWatchEnabled:           existing.CVEWatchEnabled,
 		DefaultBudgetTokens:       existing.DefaultBudgetTokens,
 		L3GatewayEnabled:          existing.L3GatewayEnabled,
@@ -825,6 +826,9 @@ func (s *Server) applyAssistantPolicyUpdate(ctx context.Context, engagementID st
 	}
 	if payload.AutoApproveLowRisk != nil {
 		req.AutoApproveLowRisk = *payload.AutoApproveLowRisk
+	}
+	if payload.AutoApproveHTTPFetch != nil {
+		req.AutoApproveHTTPFetch = *payload.AutoApproveHTTPFetch
 	}
 	if payload.CVEWatchEnabled != nil {
 		req.CVEWatchEnabled = *payload.CVEWatchEnabled

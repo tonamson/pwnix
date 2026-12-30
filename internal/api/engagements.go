@@ -562,6 +562,7 @@ type policyRequest struct {
 	MaxRatePerMin             int                 `json:"max_rate_per_min"`
 	AutoWebResearch           bool                `json:"auto_web_research"`
 	AutoApproveLowRisk        bool                `json:"auto_approve_low_risk"`
+	AutoApproveHTTPFetch      bool                `json:"auto_approve_http_fetch"`
 	CVEWatchEnabled           bool                `json:"cve_watch_enabled"`
 	DefaultBudgetTokens       int                 `json:"default_budget_tokens"`
 	L3GatewayEnabled          bool                `json:"l3_gateway_enabled"`
@@ -591,6 +592,7 @@ type policyResponse struct {
 	MaxRatePerMin             int                 `json:"max_rate_per_min"`
 	AutoWebResearch           bool                `json:"auto_web_research"`
 	AutoApproveLowRisk        bool                `json:"auto_approve_low_risk"`
+	AutoApproveHTTPFetch      bool                `json:"auto_approve_http_fetch"`
 	CVEWatchEnabled           bool                `json:"cve_watch_enabled"`
 	DefaultBudgetTokens       int                 `json:"default_budget_tokens"`
 	L3GatewayEnabled          bool                `json:"l3_gateway_enabled"`
@@ -703,6 +705,7 @@ func policyResponseFrom(p domain.EngagementPolicy) policyResponse {
 		MaxRatePerMin:             p.MaxRatePerMin,
 		AutoWebResearch:           p.AutoWebResearch,
 		AutoApproveLowRisk:        p.AutoApproveLowRisk,
+		AutoApproveHTTPFetch:      p.AutoApproveHTTPFetch,
 		CVEWatchEnabled:           p.CVEWatchEnabled,
 		DefaultBudgetTokens:       p.DefaultBudgetTokens,
 		L3GatewayEnabled:          p.L3GatewayEnabled,
@@ -860,6 +863,7 @@ func (s *Server) applyPolicyUpdateFromCurrent(ctx context.Context, id string, re
 		MaxRatePerMin:             req.MaxRatePerMin,
 		AutoWebResearch:           req.AutoWebResearch,
 		AutoApproveLowRisk:        req.AutoApproveLowRisk,
+		AutoApproveHTTPFetch:      req.AutoApproveHTTPFetch,
 		CVEWatchEnabled:           req.CVEWatchEnabled,
 		DefaultBudgetTokens:       req.DefaultBudgetTokens,
 		L3GatewayEnabled:          req.L3GatewayEnabled,

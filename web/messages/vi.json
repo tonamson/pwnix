@@ -720,6 +720,8 @@
     "autoWebResearchHint": "Cho phép tìm kiếm web (đã lọc an toàn) mà không cần duyệt từng lần, nếu chính sách dự án cho phép.",
     "autoApproveLowRisk": "Tự động duyệt lệnh rủi ro thấp",
     "autoApproveLowRiskHelp": "Cho phép supervisor tự duyệt các lệnh rủi ro thấp, không nguy hiểm. Lệnh rủi ro từ trung bình trở lên và mọi lệnh nguy hiểm vẫn cần bạn duyệt. Mặc định TẮT.",
+    "autoApproveHttpFetch": "Lab tin cậy: tự duyệt http_fetch",
+    "autoApproveHttpFetchHelp": "Tự duyệt công cụ http_fetch (chỉ đọc) để các run lab gọi nhiều endpoint không bị kẹt chờ duyệt từng request. Chỉ http_fetch được tự duyệt; mọi công cụ khác và mọi hành động nguy hiểm, ghi hay phá vẫn cần bạn duyệt, và mỗi lần tự duyệt vẫn được ghi lại. Mặc định TẮT; chỉ bật cho lab bạn tin tưởng.",
     "allowlist": "Trang web được phép tra cứu",
     "allowlistHint": "Mỗi dòng một tên miền (có thể dùng *. cho tên miền con). Để trống để dùng danh sách mặc định.",
     "allowlistPlaceholder": "nvd.nist.gov\ncisa.gov\n*.example.com",
