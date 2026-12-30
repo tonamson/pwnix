@@ -1268,6 +1268,8 @@
     "responding": "Supervisor đang trả lời…",
     "thinking": "Suy nghĩ",
     "responseTimeout": "Supervisor đang xử lý lâu hơn dự kiến. Câu trả lời sẽ hiện ở đây ngay khi sẵn sàng.",
+    "pendingApprovalsLabel": "Lệnh chờ phê duyệt",
+    "pendingApprovalsTitle": "Đang chờ bạn phê duyệt ({count})",
     "messageListLabel": "Tin nhắn",
     "pending": "Đang gửi",
     "sendError": "Không thể gửi tin nhắn",
