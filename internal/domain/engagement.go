@@ -175,12 +175,15 @@ type EngagementPolicy struct {
 	// risk and every dangerous approval class always require explicit owner
 	// approval regardless of this flag (see policy.AutoApproveEligible).
 	AutoApproveLowRisk bool
-	// AutoApproveHTTPFetch, when true, lets the engine auto-approve http_fetch
-	// (a read-only in-scope HTTP fetch) even though it is medium risk, so lab
-	// runs that fetch many endpoints do not stall on per-request approval.
-	// Default false. Only http_fetch is covered; every other tool and all
-	// dangerous approval classes still require explicit owner approval, and each
-	// auto-approval is still recorded for audit (see policy.AutoApproveHTTPFetchEligible).
+	// AutoApproveHTTPFetch is the trusted-lab auto-approve switch. When true, the
+	// engine auto-approves read-only http_fetch (medium risk) AND the curated
+	// active recon/exploit toolset (httpx, katana, gau, ffuf, nuclei, sqlmap,
+	// nikto_scan, nmap_scan) so autonomous lab runs can enumerate and exploit the
+	// in-scope target without stalling every call on owner approval. Default
+	// false. Scope is still enforced independently by the sandbox proxy (in-scope
+	// targets only), crypto-transfer and dangerous approval classes still require
+	// explicit owner approval, and every auto-approval is recorded for audit
+	// (see policy.AutoApproveHTTPFetchEligible and policy.AutoApproveLabToolEligible).
 	AutoApproveHTTPFetch      bool
 	CVEWatchEnabled           bool
 	DefaultBudgetTokens       int

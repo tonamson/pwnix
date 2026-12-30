@@ -142,3 +142,59 @@ func TestAutoApproveHTTPFetchEligible(t *testing.T) {
 		})
 	}
 }
+
+func TestAutoApproveLabToolEligible(t *testing.T) {
+	cases := []struct {
+		name string
+		tool policy.ToolMeta
+		want bool
+	}{
+		{
+			name: "high-risk active scanner is eligible under trusted-lab",
+			tool: policy.ToolMeta{Name: "nuclei", Risk: "high", Class: policy.ClassActive, ApprovalClass: "web_scan"},
+			want: true,
+		},
+		{
+			name: "sqlmap exploit scanner is eligible",
+			tool: policy.ToolMeta{Name: "sqlmap", Risk: "high", Class: policy.ClassActive, ApprovalClass: "exploit"},
+			want: true,
+		},
+		{
+			name: "apt-class nmap_scan is eligible by name",
+			tool: policy.ToolMeta{Name: "nmap_scan", Risk: "high", Class: policy.ClassAPT, ApprovalClass: "recon"},
+			want: true,
+		},
+		{
+			name: "name is trimmed",
+			tool: policy.ToolMeta{Name: "  ffuf ", Risk: "high", Class: policy.ClassActive, ApprovalClass: "web_scan"},
+			want: true,
+		},
+		{
+			name: "tool outside the curated set is not eligible",
+			tool: policy.ToolMeta{Name: "pacu", Risk: "high", Class: policy.ClassActive},
+			want: false,
+		},
+		{
+			name: "http_fetch is handled by its own helper, not this one",
+			tool: policy.ToolMeta{Name: "http_fetch", Risk: "medium", Class: policy.ClassActive},
+			want: false,
+		},
+		{
+			name: "curated tool with dangerous approval class is rejected",
+			tool: policy.ToolMeta{Name: "nuclei", Risk: "high", Class: policy.ClassActive, ApprovalClass: policy.ApprovalClassExfiltration},
+			want: false,
+		},
+		{
+			name: "curated tool with crypto transfer approval class is rejected",
+			tool: policy.ToolMeta{Name: "sqlmap", Risk: "high", ApprovalClass: policy.ApprovalClassCryptoTransfer},
+			want: false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := policy.AutoApproveLabToolEligible(tc.tool); got != tc.want {
+				t.Fatalf("AutoApproveLabToolEligible(%+v) = %v, want %v", tc.tool, got, tc.want)
+			}
+		})
+	}
+}

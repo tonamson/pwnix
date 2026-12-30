@@ -702,14 +702,18 @@ func (e *Engine) autoApproveEligible(ctx context.Context, run *domain.Run, meta 
 	}
 	lowRisk := policy.AutoApproveEligible(meta)
 	httpFetch := policy.AutoApproveHTTPFetchEligible(meta)
-	if !lowRisk && !httpFetch {
+	labTool := policy.AutoApproveLabToolEligible(meta)
+	if !lowRisk && !httpFetch && !labTool {
 		return false
 	}
 	pol, err := e.Store.GetEngagementPolicy(ctx, run.EngagementID)
 	if err != nil || pol == nil {
 		return false
 	}
-	return (lowRisk && pol.AutoApproveLowRisk) || (httpFetch && pol.AutoApproveHTTPFetch)
+	// The trusted-lab flag (AutoApproveHTTPFetch) covers both read-only
+	// http_fetch and the curated active recon/exploit toolset, so autonomous
+	// lab runs can scan and exploit the in-scope target without pausing.
+	return (lowRisk && pol.AutoApproveLowRisk) || ((httpFetch || labTool) && pol.AutoApproveHTTPFetch)
 }
 
 // sandboxApprovalToolMeta reconstructs the policy metadata of a sandbox tool
@@ -738,31 +742,43 @@ func sandboxApprovalToolMeta(toolName string, appr *domain.Approval) (policy.Too
 	}, true
 }
 
-// autoApproveSandboxHTTPFetch decides a freshly created sandbox-tool approval as
-// approved when the tool is http_fetch and the engagement opted into the
-// trusted-lab AutoApproveHTTPFetch flag, then points req at that approval so the
-// caller can re-execute without pausing for the owner. It is deliberately
-// limited to http_fetch (not the general low-risk flag), so no other sandbox
-// tool is auto-approved. The approval record is still created and decided
-// (approved) with an auto-approve audit reason, exactly like an owner approval.
-// Returns true only when it actually decided the approval.
-func (e *Engine) autoApproveSandboxHTTPFetch(ctx context.Context, run *domain.Run, req *toolexec.ExecuteRequest, call providers.ToolCall, appr *domain.Approval) bool {
+// autoApproveSandboxTool decides a freshly created sandbox-tool approval as
+// approved when the engagement opted into the trusted-lab AutoApproveHTTPFetch
+// flag and the tool is either read-only http_fetch or a member of the curated
+// active recon/exploit toolset (policy.AutoApproveLabToolEligible: httpx, katana,
+// gau, ffuf, nuclei, sqlmap, nikto_scan, nmap_scan), then points req at that
+// approval so the caller can re-execute without pausing for the owner. Scope
+// stays enforced by the sandbox proxy (in-scope targets only); this only lifts
+// the per-call approval pause so autonomous lab runs can actually scan/exploit.
+// The approval record is still created and decided (approved) with an
+// auto-approve audit reason, exactly like an owner approval. Returns true only
+// when it actually decided the approval.
+func (e *Engine) autoApproveSandboxTool(ctx context.Context, run *domain.Run, req *toolexec.ExecuteRequest, call providers.ToolCall, appr *domain.Approval) bool {
 	if run == nil || appr == nil || req == nil {
 		return false
 	}
 	meta, ok := sandboxApprovalToolMeta(call.Name, appr)
-	if !ok || !policy.AutoApproveHTTPFetchEligible(meta) {
+	if !ok {
+		return false
+	}
+	httpFetch := policy.AutoApproveHTTPFetchEligible(meta)
+	labTool := policy.AutoApproveLabToolEligible(meta)
+	if !httpFetch && !labTool {
 		return false
 	}
 	pol, err := e.Store.GetEngagementPolicy(ctx, run.EngagementID)
 	if err != nil || pol == nil || !pol.AutoApproveHTTPFetch {
 		return false
 	}
+	kind := "http_fetch"
+	if labTool && !httpFetch {
+		kind = "active tool " + strings.TrimSpace(call.Name)
+	}
 	svc := e.effectiveApprovals()
 	if svc == nil {
 		return false
 	}
-	reason := fmt.Sprintf("auto-approved by engagement policy: trusted-lab http_fetch (%s)", meta.Risk)
+	reason := fmt.Sprintf("auto-approved by engagement policy: trusted-lab %s (%s)", kind, meta.Risk)
 	if _, derr := svc.Decide(ctx, appr.ID, domain.ApprovalApproved, reason); derr != nil {
 		return false
 	}
@@ -1533,7 +1549,7 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 			if eerr != nil {
 				return outcome, eerr
 			}
-			if e.autoApproveSandboxHTTPFetch(ctx, run, &req, call, ensured.Approval) {
+			if e.autoApproveSandboxTool(ctx, run, &req, call, ensured.Approval) {
 				res, execErr = e.Tools.Execute(ctx, req)
 				if execErr != nil && ctx.Err() != nil {
 					return outcome, ctx.Err()

@@ -231,6 +231,48 @@ func AutoApproveHTTPFetchEligible(tool ToolMeta) bool {
 	return true
 }
 
+// labAutoApproveTools is the curated set of active recon/exploit sandbox tools a
+// trusted-lab engagement (AutoApproveHTTPFetch) auto-approves alongside
+// http_fetch, so autonomous lab runs can actually enumerate and exploit the
+// in-scope target instead of stalling every scanner call on owner approval.
+// Scope stays enforced independently by the sandbox proxy (in-scope targets
+// only); this lifts the per-call approval pause, nothing else. Membership is by
+// exact tool name, not by risk/class, so widening it is a deliberate edit here.
+// ponytail: curated allowlist, not a risk tier — add a name when the lab needs it.
+var labAutoApproveTools = map[string]bool{
+	"httpx":      true,
+	"katana":     true,
+	"gau":        true,
+	"ffuf":       true,
+	"nuclei":     true,
+	"sqlmap":     true,
+	"nikto_scan": true,
+	"nmap_scan":  true,
+}
+
+// AutoApproveLabToolEligible reports whether a sandbox tool invocation may be
+// auto-approved under an engagement's AutoApproveHTTPFetch "trusted lab" flag as
+// part of the curated active recon/exploit toolset (see labAutoApproveTools).
+// Like AutoApproveHTTPFetchEligible it fails closed on crypto-transfer tooling
+// and any dangerous approval class; it allows the apt-class nmap_scan by name
+// because the lab owner opted the whole engagement into trusted-lab auto-approve.
+// Callers must still confirm the engagement enabled the trusted-lab flag.
+func AutoApproveLabToolEligible(tool ToolMeta) bool {
+	if !labAutoApproveTools[strings.TrimSpace(tool.Name)] {
+		return false
+	}
+	if tool.Class == ClassCryptoTransfer {
+		return false
+	}
+	if strings.TrimSpace(tool.ApprovalClass) == ApprovalClassCryptoTransfer {
+		return false
+	}
+	if IsDangerousApprovalClass(strings.TrimSpace(tool.ApprovalClass)) {
+		return false
+	}
+	return true
+}
+
 var validRisks = map[string]bool{
 	"low":      true,
 	"medium":   true,
