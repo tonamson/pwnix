@@ -794,6 +794,34 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
       if (method === 'GET' && url.pathname === '/api/v1/runs') {
         return json(200, {data: []});
       }
+      // Engagement rollup report powers the compact "Results at a glance" card.
+      if (method === 'GET' && /^\/api\/v1\/engagements\/[^/]+\/report$/.test(url.pathname)) {
+        const id = decodeURIComponent(url.pathname.split('/')[4] ?? 'eng-1');
+        return json(200, {
+          engagement_id: id,
+          generated_at: NOW,
+          model: {
+            verified_findings: [
+              {title: 'Stored XSS to admin takeover', severity: 'critical', affected_asset: 'app.example'},
+            ],
+            unverified_findings: [],
+            rejected_findings: [],
+            persistence_not_performed: false,
+          },
+          markdown_en: '',
+          markdown_vi: '',
+        });
+      }
+      // Chat-first campaign creation posts the first Supervisor message.
+      if (method === 'POST' && /^\/api\/v1\/supervisor\/threads\/[^/]+\/messages$/.test(url.pathname)) {
+        return json(201, {
+          id: 'msg-1',
+          thread_id: decodeURIComponent(url.pathname.split('/')[4] ?? 'thread-2'),
+          role: 'operator',
+          text: (body as {text?: string})?.text ?? '',
+          created_at: NOW,
+        });
+      }
       return json(404, {error: {code: 'not_found', message: `unmocked ${method} ${url.pathname}`}});
     });
   }
@@ -812,6 +840,9 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
     expect(['Asia/Ho_Chi_Minh', 'Asia/Saigon']).toContain(browserTimeZone);
 
     await expect(page.getByRole('heading', {level: 1, name: EN.campaign.title})).toBeVisible();
+    // Compact "Results at a glance" card is pinned at the top of the chat view.
+    await expect(page.getByTestId('campaign-result-summary')).toBeVisible();
+    await expect(page.getByTestId('campaign-view-report')).toBeVisible();
     await expect(page.getByRole('heading', {name: EN.campaign.briefTitle})).toBeVisible();
     await expect(page.locator('body')).not.toContainText(SEED_SENTINEL);
     await expect(page.locator('body')).not.toContainText(OPERATOR_SENTINEL);
@@ -853,6 +884,10 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
     const scopeReq = state.requests.find((r) => r.path === '/api/v1/campaigns/eng-1/scope-proposals/prop-1/confirm' && (r.body as {attestation?: string})?.attestation === 'I confirm adding extra.example.com to scope');
     expect(scopeReq).toBeTruthy();
     await expect(page.getByRole('heading', {name: EN.campaign.scopeTitle})).toHaveCount(0);
+
+    // Simple mode tucks the deep panels behind a closed "Advanced details"
+    // disclosure; open it before asserting coverage/labs/triggers/skills/evidence.
+    await page.locator('[data-testid="campaign-advanced-details"] > summary').click();
 
     // Coverage panel shows gaps, chain candidates and filters.
     await expect(page.getByRole('heading', {name: EN.campaign.coverageTitle})).toBeVisible();
@@ -932,9 +967,12 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
     await gotoOperator(page, '/en/campaigns/new');
     await expect(page.getByRole('heading', {name: EN.campaign.newCampaignTitle})).toBeVisible();
     await expect(page.locator('main')).not.toContainText(/contract_ref|authorized_by/i);
-    await page.getByPlaceholder(EN.campaign.namePlaceholder).fill('New XenForo campaign');
-    await page.getByPlaceholder(EN.campaign.notesPlaceholder).fill('Owner notes for the new campaign');
-    await page.getByRole('button', {name: EN.campaign.create}).click();
+    // The new-campaign screen is now chat-first: one prompt creates the draft
+    // (its first line becomes the campaign name) and opens the Supervisor chat.
+    await page
+      .getByPlaceholder(EN.campaign.chatPromptPlaceholder)
+      .fill('New XenForo campaign\nOwner notes for the new campaign');
+    await page.getByRole('button', {name: EN.campaign.createAndChat}).click();
     const createReq = state.requests.find((r) => r.method === 'POST' && r.path === '/api/v1/campaigns');
     expect((createReq?.body as {name?: string})?.name).toBe('New XenForo campaign');
     await expect(page.getByRole('heading', {name: EN.campaign.briefTitle})).toBeVisible();
@@ -955,6 +993,8 @@ test.describe('Campaign Concierge EN/VI browser verification', () => {
     await gotoOperator(page, '/vi/campaigns?engagement_id=eng-1');
     await expect(page.getByRole('heading', {level: 1, name: VI.campaign.title})).toBeVisible();
     await expect(page.getByRole('heading', {name: VI.campaign.briefTitle})).toBeVisible();
+    // Open the "Chi tiết nâng cao" disclosure to reveal the deep panels.
+    await page.locator('[data-testid="campaign-advanced-details"] > summary').click();
     await expect(page.getByRole('heading', {name: VI.campaign.coverageTitle})).toBeVisible();
     await expect(page.getByRole('heading', {name: VI.campaign.labTitle})).toBeVisible();
     await expect(page.getByPlaceholder(VI.campaign.labPromoteOpsecPlaceholder)).toBeVisible();
