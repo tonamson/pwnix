@@ -153,7 +153,7 @@ export default function FindingsClient() {
 
   const [retryTick, setRetryTick] = useState(0);
   const [reloadTick, setReloadTick] = useState(0);
-  const [visibleCount, setVisibleCount] = useState(FINDINGS_PAGE_SIZE);
+  const [page, setPage] = useState(0);
 
   useEffect(() => {
     const syncFromLocation = () => {
@@ -429,17 +429,22 @@ export default function FindingsClient() {
     [engagements, selectedEngagementId],
   );
 
-  // Reset the page size whenever the result set changes (new filter, engagement,
-  // run, or reload) so "show more" always starts from the default again.
+  // Jump back to the first page whenever the result set changes (new filter,
+  // engagement, run, or reload) so the user never lands on an empty page.
   useEffect(() => {
-    setVisibleCount(FINDINGS_PAGE_SIZE);
+    setPage(0);
   }, [filteredFindings]);
 
+  const pageCount = Math.max(1, Math.ceil(filteredFindings.length / FINDINGS_PAGE_SIZE));
+  const currentPage = Math.min(page, pageCount - 1);
   const visibleFindings = useMemo(
-    () => filteredFindings.slice(0, visibleCount),
-    [filteredFindings, visibleCount],
+    () =>
+      filteredFindings.slice(
+        currentPage * FINDINGS_PAGE_SIZE,
+        currentPage * FINDINGS_PAGE_SIZE + FINDINGS_PAGE_SIZE,
+      ),
+    [filteredFindings, currentPage],
   );
-  const remainingCount = filteredFindings.length - visibleFindings.length;
 
   const selectedFinding = selectedFindingId
     ? findings.find((finding) => finding.id === selectedFindingId) ?? null
@@ -1151,23 +1156,32 @@ export default function FindingsClient() {
                 );
               })
             )}
-            {remainingCount > 0 ? (
+            {pageCount > 1 ? (
               <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  data-testid="findings-prev-page"
+                  disabled={currentPage <= 0}
+                  onClick={() => setPage((value) => Math.max(0, value - 1))}
+                >
+                  {t('findingsPrevPage')}
+                </Button>
                 <span className="text-xs text-muted">
-                  {t('findingsShowingOf', {
-                    shown: String(visibleFindings.length),
+                  {t('findingsPageOf', {
+                    page: String(currentPage + 1),
+                    pages: String(pageCount),
                     total: String(filteredFindings.length),
                   })}
                 </span>
                 <Button
                   variant="secondary"
                   size="sm"
-                  data-testid="findings-show-more"
-                  onClick={() => setVisibleCount((value) => value + FINDINGS_PAGE_SIZE)}
+                  data-testid="findings-next-page"
+                  disabled={currentPage >= pageCount - 1}
+                  onClick={() => setPage((value) => Math.min(pageCount - 1, value + 1))}
                 >
-                  {t('findingsShowMore', {
-                    count: String(Math.min(FINDINGS_PAGE_SIZE, remainingCount)),
-                  })}
+                  {t('findingsNextPage')}
                 </Button>
               </div>
             ) : null}
