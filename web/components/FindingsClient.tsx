@@ -947,8 +947,31 @@ export default function FindingsClient() {
                             </div>
                           );
                         })()}
-                        {finding.summary ? (
-                          <p className="break-words text-sm text-muted">{finding.summary}</p>
+                        {finding.summary || finding.impact || finding.remediation ? (
+                          <div className="space-y-2" data-testid="finding-writeup">
+                            <div className="text-xs font-semibold uppercase tracking-wide text-muted">
+                              {t('writeupTitle')}
+                            </div>
+                            {finding.summary ? (
+                              <p className="whitespace-pre-wrap break-words text-sm text-text">
+                                {finding.summary}
+                              </p>
+                            ) : null}
+                            {finding.impact ? (
+                              <div className="min-w-0 text-xs">
+                                <div className="text-muted">{t('impact')}</div>
+                                <p className="whitespace-pre-wrap break-words text-text">{finding.impact}</p>
+                              </div>
+                            ) : null}
+                            {finding.remediation ? (
+                              <div className="min-w-0 text-xs">
+                                <div className="text-muted">{t('remediation')}</div>
+                                <p className="whitespace-pre-wrap break-words text-text">
+                                  {finding.remediation}
+                                </p>
+                              </div>
+                            ) : null}
+                          </div>
                         ) : null}
                         <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
                           {finding.vuln_class ? (
@@ -1000,12 +1023,6 @@ export default function FindingsClient() {
                             {t('runLink')}
                           </Link>
                         </div>
-                        {finding.impact ? (
-                          <div className="min-w-0 text-xs">
-                            <div className="text-muted">{t('impact')}</div>
-                            <p className="whitespace-pre-wrap break-words text-text">{finding.impact}</p>
-                          </div>
-                        ) : null}
                         {cwes.length > 0 || cves.length > 0 || techniques.length > 0 ? (
                           <div className="space-y-1">
                             <div className="text-xs font-semibold uppercase tracking-wide text-muted">
@@ -1051,7 +1068,7 @@ export default function FindingsClient() {
 
                         <div className="space-y-2">
                           <div className="text-xs font-semibold uppercase tracking-wide text-muted">
-                            {t('evidenceTitle')}
+                            {t('pocTitle')}
                           </div>
                           <p className="text-xs text-muted">{t('evidencePocHint')}</p>
                           {evidenceLoading ? (
