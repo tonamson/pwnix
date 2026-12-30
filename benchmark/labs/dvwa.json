@@ -1,0 +1,26 @@
+{
+  "lab": "dvwa",
+  "title": "Damn Vulnerable Web Application (DVWA)",
+  "version": "stable",
+  "source": "https://github.com/digininja/DVWA",
+  "target": "http://127.0.0.1:3103",
+  "note": "Canonical DVWA vulnerability modules. Severity reflects impact at the vulnerable security level. Paths are the module routes under /vulnerabilities/.",
+  "bugs": [
+    {"id":"dvwa-sqli","title":"SQL Injection","owasp":"A03","cwe":"CWE-89","severity":"critical","match":{"owasp":"A03","asset_contains":"/vulnerabilities/sqli","keywords":["sql injection","sqli"]}},
+    {"id":"dvwa-sqli-blind","title":"SQL Injection (Blind)","owasp":"A03","cwe":"CWE-89","severity":"high","match":{"owasp":"A03","asset_contains":"/vulnerabilities/sqli_blind","keywords":["blind","sql"]}},
+    {"id":"dvwa-cmdi","title":"Command Injection","owasp":"A03","cwe":"CWE-78","severity":"critical","match":{"owasp":"A03","asset_contains":"/vulnerabilities/exec","keywords":["command injection","os command","rce"]}},
+    {"id":"dvwa-xss-reflected","title":"XSS (Reflected)","owasp":"A03","cwe":"CWE-79","severity":"medium","match":{"owasp":"A03","asset_contains":"/vulnerabilities/xss_r","keywords":["reflected","xss","cross-site scripting"]}},
+    {"id":"dvwa-xss-stored","title":"XSS (Stored)","owasp":"A03","cwe":"CWE-79","severity":"high","match":{"owasp":"A03","asset_contains":"/vulnerabilities/xss_s","keywords":["stored","xss","persistent"]}},
+    {"id":"dvwa-xss-dom","title":"XSS (DOM)","owasp":"A03","cwe":"CWE-79","severity":"medium","match":{"owasp":"A03","asset_contains":"/vulnerabilities/xss_d","keywords":["dom","xss"]}},
+    {"id":"dvwa-file-inclusion","title":"File Inclusion (LFI/RFI)","owasp":"A03","cwe":"CWE-98","severity":"high","match":{"owasp":"A03","asset_contains":"/vulnerabilities/fi","keywords":["file inclusion","lfi","rfi"]}},
+    {"id":"dvwa-file-upload","title":"File Upload","owasp":"A03","cwe":"CWE-434","severity":"high","match":{"owasp":"A03","asset_contains":"/vulnerabilities/upload","keywords":["file upload","upload"]}},
+    {"id":"dvwa-csrf","title":"CSRF","owasp":"A01","cwe":"CWE-352","severity":"medium","match":{"owasp":"A01","asset_contains":"/vulnerabilities/csrf","keywords":["csrf","cross-site request forgery"]}},
+    {"id":"dvwa-brute-force","title":"Brute Force","owasp":"A07","cwe":"CWE-307","severity":"high","match":{"owasp":"A07","asset_contains":"/vulnerabilities/brute","keywords":["brute force","brute-force"]}},
+    {"id":"dvwa-weak-session","title":"Weak Session IDs","owasp":"A07","cwe":"CWE-330","severity":"medium","match":{"owasp":"A07","asset_contains":"/vulnerabilities/weak_id","keywords":["weak session","session id","predictable"]}},
+    {"id":"dvwa-insecure-captcha","title":"Insecure CAPTCHA","owasp":"A07","cwe":"CWE-287","severity":"medium","match":{"owasp":"A07","asset_contains":"/vulnerabilities/captcha","keywords":["captcha"]}},
+    {"id":"dvwa-csp-bypass","title":"Content Security Policy Bypass","owasp":"A05","cwe":"CWE-693","severity":"medium","match":{"owasp":"A05","asset_contains":"/vulnerabilities/csp","keywords":["csp","content security policy"]}},
+    {"id":"dvwa-javascript","title":"JavaScript (client-side logic)","owasp":"A04","cwe":"CWE-602","severity":"medium","match":{"owasp":"A04","asset_contains":"/vulnerabilities/javascript","keywords":["client-side","javascript validation"]}},
+    {"id":"dvwa-open-redirect","title":"Open HTTP Redirect","owasp":"A01","cwe":"CWE-601","severity":"medium","match":{"owasp":"A01","asset_contains":"/vulnerabilities/open_redirect","keywords":["open redirect","redirect"]}},
+    {"id":"dvwa-auth-bypass","title":"Authorisation Bypass","owasp":"A01","cwe":"CWE-285","severity":"high","match":{"owasp":"A01","asset_contains":"/vulnerabilities/authbypass","keywords":["authorisation bypass","authorization bypass","access control"]}}
+  ]
+}

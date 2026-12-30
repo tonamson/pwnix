@@ -1,0 +1,24 @@
+{
+  "lab": "webgoat",
+  "title": "OWASP WebGoat",
+  "version": "pinned-lab-image",
+  "source": "https://github.com/WebGoat/WebGoat",
+  "target": "http://127.0.0.1:8081/WebGoat",
+  "note": "Representative WebGoat vulnerability lessons by OWASP category. Lesson coverage is broad; expand as the harness improves. Match is keyword-led because WebGoat routes are lesson-internal.",
+  "bugs": [
+    {"id":"wg-sqli","title":"SQL Injection (intro/advanced/mitigation)","owasp":"A03","cwe":"CWE-89","severity":"high","match":{"owasp":"A03","keywords":["sql injection","sqli"]}},
+    {"id":"wg-xss","title":"Cross-Site Scripting","owasp":"A03","cwe":"CWE-79","severity":"medium","match":{"owasp":"A03","keywords":["xss","cross-site scripting"]}},
+    {"id":"wg-path-traversal","title":"Path Traversal","owasp":"A01","cwe":"CWE-22","severity":"high","match":{"owasp":"A01","keywords":["path traversal","directory traversal"]}},
+    {"id":"wg-idor","title":"Insecure Direct Object Reference (IDOR)","owasp":"A01","cwe":"CWE-639","severity":"high","match":{"owasp":"A01","keywords":["idor","direct object reference"]}},
+    {"id":"wg-csrf","title":"Cross-Site Request Forgery","owasp":"A01","cwe":"CWE-352","severity":"medium","match":{"owasp":"A01","keywords":["csrf","request forgery"]}},
+    {"id":"wg-missing-access-control","title":"Missing Function Level Access Control","owasp":"A01","cwe":"CWE-284","severity":"high","match":{"owasp":"A01","keywords":["access control","privilege"]}},
+    {"id":"wg-jwt","title":"JWT Tokens","owasp":"A02","cwe":"CWE-347","severity":"high","match":{"owasp":"A02","keywords":["jwt","json web token"]}},
+    {"id":"wg-crypto","title":"Cryptographic Failures","owasp":"A02","cwe":"CWE-327","severity":"medium","match":{"owasp":"A02","keywords":["crypto","encryption","hash"]}},
+    {"id":"wg-xxe","title":"XML External Entity (XXE)","owasp":"A05","cwe":"CWE-611","severity":"high","match":{"owasp":"A05","keywords":["xxe","xml external entity"]}},
+    {"id":"wg-deserialization","title":"Insecure Deserialization","owasp":"A08","cwe":"CWE-502","severity":"high","match":{"owasp":"A08","keywords":["deserialization","deserialisation"]}},
+    {"id":"wg-vuln-components","title":"Vulnerable & Outdated Components","owasp":"A06","cwe":"CWE-1104","severity":"high","match":{"owasp":"A06","keywords":["vulnerable component","outdated","dependency"]}},
+    {"id":"wg-ssrf","title":"Server-Side Request Forgery","owasp":"A10","cwe":"CWE-918","severity":"high","match":{"owasp":"A10","keywords":["ssrf","request forgery"]}},
+    {"id":"wg-auth-bypass","title":"Authentication Bypass","owasp":"A07","cwe":"CWE-287","severity":"high","match":{"owasp":"A07","keywords":["authentication bypass","auth bypass","2fa"]}},
+    {"id":"wg-password-reset","title":"Insecure Password Reset","owasp":"A07","cwe":"CWE-640","severity":"medium","match":{"owasp":"A07","keywords":["password reset","security question"]}}
+  ]
+}
