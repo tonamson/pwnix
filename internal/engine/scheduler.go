@@ -481,6 +481,17 @@ func (e *Engine) executeRun(parentCtx context.Context, runID, owner string) erro
 				}
 			}
 			if allNonReportTerminal && !reportExists {
+				// Before converging to a report, escalate depth: if candidate/
+				// unverified findings remain and the replan budget is not spent,
+				// inject a planner node so exploit/verify nodes get dispatched
+				// instead of completing the run at recon depth.
+				replanned, rerr := e.maybeAutoReplanForDepth(runCtx, run, nodes)
+				if rerr != nil {
+					return finish(rerr)
+				}
+				if replanned {
+					continue
+				}
 				if err := e.createReportNode(runCtx, run); err != nil {
 					return finish(err)
 				}
@@ -1007,7 +1018,7 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 		Goal:              run.Goal,
 		EngagementSummary: engSummary,
 		SupervisorContext: supCtx,
-		CaseDigest:        "",
+		CaseDigest:        e.findingsCaseDigest(ctx, run.ID),
 		Frontier:          e.honeypotEndpointHints(ctx, run.ID),
 		AttackIdeasDigest: attackDigest,
 		ToolMatrixSummary: e.plannerToolMatrixSummaryFor(ctx, run.EngagementID),
