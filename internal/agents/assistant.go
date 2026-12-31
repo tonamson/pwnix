@@ -21,9 +21,17 @@ import (
 )
 
 const (
-	assistantMaxIterations = 6
-	maxAssistantToolCalls  = 12
-	assistantMaxTokens     = 8192
+	// assistantMaxIterations bounds tool-call rounds per assistant turn and also
+	// clamps any larger value requested by the engine (see below). 6 was too low:
+	// the assistant reads several read-only tools (site overview, list engagements,
+	// get engagement/policy/approvals/runs) before it can propose an action, so
+	// multi-step asks (e.g. "start a run") exhausted the budget and failed with
+	// "exceeded max iterations" before proposing anything. 20 leaves headroom.
+	assistantMaxIterations = 20
+	// maxAssistantToolCalls bounds total tool calls per turn; raised with the
+	// iteration cap so reads + several propose cards fit before the budget runs out.
+	maxAssistantToolCalls = 30
+	assistantMaxTokens    = 8192
 
 	assistantMaxToolOutputBytes = 32 * 1024
 	assistantMaxTurnOutputBytes = 64 * 1024
