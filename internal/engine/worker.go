@@ -790,18 +790,33 @@ func (e *Engine) autoApproveSandboxTool(ctx context.Context, run *domain.Run, re
 // planning converge in a few turns, but exploit and verifier do iterative
 // multi-payload work across several vulnerability classes and need more turns to
 // finish and emit a report — a flat cap of 8 truncated them mid-exploitation and
-// failed the run before verification. Kept under agents.maxWorkerTotalIterations
-// (40) so the cross-resume budget still governs.
-func workerMaxIterationsForRole(role string) int {
+// failed the run before verification. A node that hits the cap fails hard (no
+// auto-resume), so the cap is the real ceiling for one node's work.
+//
+// trustedLab raises the cap for trusted-lab engagements (auto_approve_http_fetch
+// on): auth-gated labs (DVWA/WebGoat) must log in + solve a lesson + author a
+// PoC + verify in one node, which overruns the production caps (22/28) and fails
+// before any finding. Production caps are unchanged. Both stay under
+// agents.maxWorkerTotalIterations (40) so the cross-resume budget still governs.
+func workerMaxIterationsForRole(role string, trustedLab bool) int {
 	switch role {
 	case agents.RoleExploit, agents.RoleVerifier:
+		if trustedLab {
+			return 34
+		}
 		return 22
 	case agents.RoleRecon:
 		// Full-toolset recon runs nmap/httpx/katana/ffuf/nikto plus many
 		// http_fetch calls and authors a PoC per finding; the old cap of 16
 		// truncated it mid-enumeration once the active scanners were unlocked.
+		if trustedLab {
+			return 34
+		}
 		return 28
 	default:
+		if trustedLab {
+			return 14
+		}
 		return 10
 	}
 }
@@ -3031,7 +3046,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		AllowReportRepair:  true,
 		Nonce:              nonce,
 		InitialMessages:    initial,
-		MaxIterations:      workerMaxIterationsForRole(node.AgentRole),
+		MaxIterations:      workerMaxIterationsForRole(node.AgentRole, pol.AutoApproveHTTPFetch),
 		ExecuteTool: func(callCtx context.Context, call providers.ToolCall) (agents.ToolCallOutcome, error) {
 			return e.executeToolCall(callCtx, run, node, call, nonce, "")
 		},
