@@ -225,6 +225,7 @@ POST /api/v1/engagements/{id}/runs
 POST /api/v1/engagements/{id}/cve-watch/run
 GET /api/v1/engagements/{id}/report
 GET /api/v1/engagements/{id}/report/export
+GET /api/v1/engagements/{id}/report/findings
 GET /api/v1/engagements/{id}/crypto-proofs
 POST /api/v1/engagements/{id}/crypto-proofs
 GET /api/v1/engagements/{id}/evidence
@@ -235,6 +236,8 @@ POST /api/v1/engagements/{id}/crypto-destinations
 DELETE /api/v1/engagements/{id}/crypto-destinations
 DELETE /api/v1/engagements/{id}/crypto-destinations/{destID}
 GET /api/v1/engagements/{id}/impact-goals
+GET /api/v1/engagements/{id}/map
+GET /api/v1/engagements/{id}/assistant-thread
 POST /api/v1/engagements/{id}/impact-campaigns
 POST /api/v1/supervisor/threads
 GET /api/v1/supervisor/threads/{id}/messages

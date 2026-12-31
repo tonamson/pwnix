@@ -435,10 +435,10 @@ func TestAssistantMaxIterations(t *testing.T) {
 	stub := &assistantToolStub{}
 	reply, err := newAssistantTestSet(gw).AssistantRespond(context.Background(), assistantTestRequest(stub))
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "exceeded max iterations (6)")
-	assert.Len(t, gw.calls, 6)
-	assert.Len(t, stub.calls, 6)
-	assert.Equal(t, []int64{1, 2, 3, 4, 5, 6}, reply.UsageRecordIDs)
+	assert.Contains(t, err.Error(), "exceeded max iterations (20)")
+	assert.Len(t, gw.calls, 20)
+	assert.Len(t, stub.calls, 20)
+	assert.Equal(t, []int64{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}, reply.UsageRecordIDs)
 }
 
 func TestAssistantClampsMaxIterations(t *testing.T) {
@@ -453,28 +453,28 @@ func TestAssistantClampsMaxIterations(t *testing.T) {
 	req.MaxIterations = 100
 	_, err := newAssistantTestSet(gw).AssistantRespond(context.Background(), req)
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "exceeded max iterations (6)")
-	assert.Len(t, gw.calls, 6)
+	assert.Contains(t, err.Error(), "exceeded max iterations (20)")
+	assert.Len(t, gw.calls, 20)
 }
 
 func TestAssistantMaxToolCalls(t *testing.T) {
 	var calls []providers.ToolCall
-	for i := 1; i <= 12; i++ {
+	for i := 1; i <= 30; i++ {
 		calls = append(calls, providers.ToolCall{
 			ID: fmt.Sprintf("c%d", i), Name: "get_site_overview", Arguments: "{}",
 		})
 	}
 	gw := &fakeGateway{results: []gateway.CallResult{
 		assistantToolCallResult(1, calls...),
-		assistantToolCallResult(2, providers.ToolCall{ID: "c13", Name: "get_site_overview", Arguments: "{}"}),
+		assistantToolCallResult(2, providers.ToolCall{ID: "c31", Name: "get_site_overview", Arguments: "{}"}),
 		assistantFinalResult(`{"text":"Finished with the tool budget.","citations":[]}`, 3),
 	}}
 	stub := &assistantToolStub{}
 	reply, err := newAssistantTestSet(gw).AssistantRespond(context.Background(), assistantTestRequest(stub))
 	require.NoError(t, err)
-	assert.Len(t, stub.calls, 12, "only 12 tool calls may be dispatched")
-	assert.Len(t, reply.ToolCalls, 13)
-	output, ok := assistantToolOutput(reply.Messages, "c13")
+	assert.Len(t, stub.calls, 30, "only 30 tool calls may be dispatched")
+	assert.Len(t, reply.ToolCalls, 31)
+	output, ok := assistantToolOutput(reply.Messages, "c31")
 	require.True(t, ok)
 	assert.JSONEq(t, `{"error":"tool_calls_budget_exhausted"}`, output)
 	assert.Equal(t, "Finished with the tool budget.", reply.Text)

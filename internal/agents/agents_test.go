@@ -747,7 +747,7 @@ func TestReasoningModelTokenBudgets(t *testing.T) {
 	require.Equal(t, 16384, plannerMaxTokens)
 	require.Equal(t, 32768, workerMaxTokens)
 	require.Equal(t, 32768, reporterMaxTokens)
-	require.Equal(t, 8192, supervisorMaxTokens)
+	require.Equal(t, 16384, supervisorMaxTokens)
 
 	planJSON := `{"rationale":"x","add_nodes":[{"title":"A","agent_role":"analyst","instructions":"do","tool_intent":[],"expected_output":"","success_criteria":"","depends_on_node_ids":[]}],"cancel_node_ids":[],"edges":[]}`
 	reportJSON := `{"status":"done","summary":"ok"}`
@@ -784,7 +784,7 @@ func TestReasoningModelTokenBudgets(t *testing.T) {
 	assert.Equal(t, 16384, gw.calls[0].Req.MaxTokens, "planner budget")
 	assert.Equal(t, 32768, gw.calls[1].Req.MaxTokens, "worker budget")
 	assert.Equal(t, 32768, gw.calls[2].Req.MaxTokens, "reporter budget")
-	assert.Equal(t, 8192, gw.calls[3].Req.MaxTokens, "supervisor budget")
+	assert.Equal(t, 16384, gw.calls[3].Req.MaxTokens, "supervisor budget")
 }
 
 func TestAgentEmptyResponseDiagnostics(t *testing.T) {
