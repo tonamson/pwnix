@@ -188,6 +188,22 @@ func phaseForKind(kind chaingraph.NodeKind) string {
 	}
 }
 
+// findingSeverity pulls the severity enum from a finding node's sanitized
+// MetadataJSON (the builder writes "severity" there). Non-finding nodes and any
+// node whose metadata lacks a usable severity yield "" — the UI mutes those.
+func findingSeverity(kind chaingraph.NodeKind, metadataJSON string) string {
+	if kind != chaingraph.NodeKindFinding {
+		return ""
+	}
+	var m struct {
+		Severity string `json:"severity"`
+	}
+	if err := json.Unmarshal([]byte(metadataJSON), &m); err != nil {
+		return ""
+	}
+	return m.Severity
+}
+
 // getEngagementMap returns the engagement-scoped impact graph (raw topology +
 // phase bucket) for the map UI. Read-only; fail-closed if a required dep is nil.
 func (s *Server) getEngagementMap(w http.ResponseWriter, r *http.Request) {
@@ -223,6 +239,7 @@ func (s *Server) getEngagementMap(w http.ResponseWriter, r *http.Request) {
 		resp.Nodes = append(resp.Nodes, mapNode{
 			ID: n.ID, Kind: string(n.Kind), Phase: phaseForKind(n.Kind),
 			Label: n.Label, Verified: n.Verified,
+			Severity: findingSeverity(n.Kind, n.MetadataJSON),
 		})
 	}
 	for _, e := range view.Edges {

@@ -203,4 +203,54 @@ func TestPhaseForKind(t *testing.T) {
 	}
 }
 
+func TestGetEngagementMapSeverity(t *testing.T) {
+	env := newMapTestEnv(t, true)
+	engID := "eng-sev"
+	env.seedEngagement(engID)
+
+	require.NoError(t, env.st.CreateAsset(env.ctx, domain.Asset{
+		ID: "asset-s", EngagementID: engID, Kind: domain.AssetHost, Name: "host-s",
+		Status: domain.AssetStatusObserved, CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	require.NoError(t, env.st.CreateFinding(env.ctx, domain.Finding{
+		ID: "finding-s", EngagementID: engID, Title: "High finding", Severity: domain.SeverityHigh,
+		VulnClass: "rce", Status: domain.FindingStatusVerified,
+		CWEIDsJSON: "[]", CVEIDsJSON: "[]", AttackTechniqueIDsJSON: "[]",
+		AffectedAssetIDsJSON: `["asset-s"]`, Summary: "s", Impact: "i", Remediation: "r",
+		VerificationPolicy: domain.VerificationPolicyStandard,
+		VerificationRecordJSON: "{}", MetadataJSON: "{}",
+		CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+
+	resp, out := env.getMap(engID)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	findingNode, ok := findMapNode(out.Data.Nodes, "finding")
+	require.True(t, ok, "finding node present")
+	require.Equal(t, "high", findingNode.Severity, "finding node carries its severity")
+
+	// Non-finding (recon) nodes carry no severity.
+	assetNode, ok := findMapNode(out.Data.Nodes, "host")
+	require.True(t, ok, "asset/host node present")
+	require.Empty(t, assetNode.Severity, "non-finding node severity stays empty")
+}
+
+func TestFindingSeverity(t *testing.T) {
+	cases := []struct {
+		name string
+		kind chaingraph.NodeKind
+		meta string
+		want string
+	}{
+		{"finding high", chaingraph.NodeKindFinding, `{"severity":"high"}`, "high"},
+		{"finding missing severity", chaingraph.NodeKindFinding, `{}`, ""},
+		{"finding empty severity", chaingraph.NodeKindFinding, `{"severity":""}`, ""},
+		{"finding bad json", chaingraph.NodeKindFinding, `{bad`, ""},
+		{"non-finding ignored", chaingraph.NodeKindHost, `{"severity":"high"}`, ""},
+	}
+	for _, tc := range cases {
+		require.Equal(t, tc.want, findingSeverity(tc.kind, tc.meta), tc.name)
+	}
+}
+
 func bytesRepeat(b byte, n int) []byte { return bytes.Repeat([]byte{b}, n) }
