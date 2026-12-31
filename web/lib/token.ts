@@ -42,6 +42,18 @@ export function bootstrapToken(): Promise<string> {
   if (bootstrapPromise) return bootstrapPromise;
 
   const existing = getToken();
+  // Dev convenience (LOCAL ONLY): a separate-port dev UI (next dev on :3100) is
+  // cross-origin to the API, so same-origin token bootstrap can never succeed.
+  // Seed the operator token from NEXT_PUBLIC_DEV_TOKEN (set in web/.env, which is
+  // git-ignored). This value is compiled into the local client bundle — never
+  // set it for a deployed build.
+  if (!existing) {
+    const devToken = (process.env.NEXT_PUBLIC_DEV_TOKEN ?? '').trim();
+    if (devToken) {
+      setToken(devToken);
+      return Promise.resolve(devToken);
+    }
+  }
   bootstrapPromise = fetch(
     `${process.env.NEXT_PUBLIC_API_BASE ?? ''}/api/v1/auth/bootstrap`,
     {
