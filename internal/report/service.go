@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -378,6 +380,11 @@ func (s *Service) FindingsReportHTML(ctx context.Context, engagementID, runID, l
 	for _, f := range rollup.UnverifiedFindings {
 		doc.Findings = append(doc.Findings, rollupFindingToDocFinding(f))
 	}
+	// Surface the real captured request/response per finding instead of bare
+	// artifact labels, and fill the endpoint from the capture URL.
+	for i := range doc.Findings {
+		s.enrichFindingEvidence(ctx, &doc.Findings[i])
+	}
 	html, err := RenderFindingsHTML(doc, lang)
 	if err != nil {
 		return nil, err
@@ -388,6 +395,114 @@ func (s *Service) FindingsReportHTML(ctx context.Context, engagementID, runID, l
 		return nil, ErrRedactionLeak
 	}
 	return html, nil
+}
+
+const (
+	maxEvidenceArtifactBytes       = 8192 // read enough that wrapped JSON parses whole
+	maxEvidenceArtifactsPerFinding = 6
+	maxEvidenceBodyRunes           = 700 // then trim the body for display
+)
+
+// endpointPathRe matches a URL path that starts with a slash then a letter, so
+// "/rest/user/login" matches but "/403" in "401/403" does not.
+var endpointPathRe = regexp.MustCompile(`/[A-Za-z][\w./~%-]*`)
+
+// enrichFindingEvidence replaces artifact-label excerpts with the real captured
+// content (HTTP status + body) read from the artifact store, drops provenance
+// metadata rows that carry no proof, caps how many captures are shown, and fills
+// the finding endpoint from the first capture URL. The case_item narrative and
+// invocation/event rows pass through unchanged.
+func (s *Service) enrichFindingEvidence(ctx context.Context, f *DocumentFinding) {
+	if s.Artifacts == nil || len(f.Evidence) == 0 {
+		return
+	}
+	// The title usually names the vulnerable endpoint; prefer it over incidental
+	// recon-fetch URLs found in provenance.
+	if len(f.AffectedAssets) == 0 {
+		if ep := endpointPathRe.FindString(f.Title); ep != "" {
+			f.AffectedAssets = []string{ep}
+		}
+	}
+	out := make([]EvidenceRef, 0, len(f.Evidence))
+	shown := 0
+	for _, ev := range f.Evidence {
+		if ev.Kind != "artifact" || ev.ArtifactID == "" {
+			out = append(out, ev)
+			continue
+		}
+		data, art, err := s.Artifacts.Read(ctx, ev.ArtifactID, maxEvidenceArtifactBytes)
+		if err != nil || art == nil {
+			continue // unreadable: drop the bare label rather than show empty
+		}
+		if len(f.AffectedAssets) == 0 {
+			if ep := endpointFromProvenance(art.Provenance); ep != "" {
+				f.AffectedAssets = []string{ep}
+			}
+		}
+		if strings.Contains(art.MediaType, "provenance") {
+			continue // metadata (hashes/ids), not proof
+		}
+		if shown >= maxEvidenceArtifactsPerFinding {
+			continue
+		}
+		ev.Excerpt = formatCapturedContent(data)
+		out = append(out, ev)
+		shown++
+	}
+	f.Evidence = out
+}
+
+var (
+	reCapStatus = regexp.MustCompile(`"status":\s*(\d{3})`)
+	reCapCT     = regexp.MustCompile(`"content_type":\s*"([^"]*)"`)
+	capBodyUnescape = strings.NewReplacer(`\"`, `"`, `\\`, `\`, `\/`, `/`, `\n`, "\n", `\t`, "\t", `\r`, "")
+)
+
+// formatCapturedContent renders a stored tool capture as readable proof. Wrapped
+// HTTP results ({status,content_type,headers,body,...}) become
+// "HTTP <status> <ct>\n<body>", scanned by string so an oversized/truncated
+// capture still yields status + body and never dumps the headers blob; anything
+// else is shown as-is. Body is trimmed for display.
+func formatCapturedContent(data []byte) string {
+	s := strings.TrimSpace(string(data))
+	if m := reCapStatus.FindStringSubmatch(s); m != nil && strings.HasPrefix(s, `{"status":`) {
+		head := "HTTP " + m[1]
+		if ct := reCapCT.FindStringSubmatch(s); ct != nil && ct[1] != "" {
+			head += " " + ct[1]
+		}
+		if i := strings.Index(s, `"body":"`); i >= 0 {
+			body := s[i+len(`"body":"`):]
+			if j := strings.LastIndex(body, `","truncated"`); j >= 0 {
+				body = body[:j] // drop the trailing wrapper fields
+			}
+			body = strings.TrimSpace(capBodyUnescape.Replace(body))
+			if body != "" {
+				return head + "\n" + truncateRunes(body, maxEvidenceBodyRunes)
+			}
+		}
+		return head
+	}
+	return truncateRunes(s, maxEvidenceBodyRunes)
+}
+
+// endpointFromProvenance pulls the request path (with query) out of a capture
+// provenance string such as "http_fetch:http://host:3000/api/Feedbacks".
+func endpointFromProvenance(prov string) string {
+	i := strings.Index(prov, "http://")
+	if i < 0 {
+		i = strings.Index(prov, "https://")
+	}
+	if i < 0 {
+		return ""
+	}
+	u, err := url.Parse(strings.TrimSpace(prov[i:]))
+	if err != nil || u.Path == "" {
+		return ""
+	}
+	if u.RawQuery != "" {
+		return u.Path + "?" + u.RawQuery
+	}
+	return u.Path
 }
 
 // rollupFindingToDocFinding adapts a rollup Finding to the DocumentFinding the

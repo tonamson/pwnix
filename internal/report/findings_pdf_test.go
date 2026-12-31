@@ -108,3 +108,47 @@ func TestRenderFindingsHTML_Empty(t *testing.T) {
 		t.Error("empty-state message missing")
 	}
 }
+
+func TestFormatCapturedContent(t *testing.T) {
+	wrapped := []byte(`{"status":200,"content_type":"application/json; charset=utf-8","headers":{"X":["y"]},"body":"{\"ok\":true}","truncated":false}`)
+	got := formatCapturedContent(wrapped)
+	if !strings.Contains(got, "HTTP 200") || !strings.Contains(got, `{"ok":true}`) || strings.Contains(got, "headers") {
+		t.Fatalf("wrapped: got %q", got)
+	}
+	// Oversized/truncated wrapped capture: still yields status + partial body, no headers dump.
+	trunc := []byte(`{"status":200,"content_type":"application/json","headers":{"A":["b"]},"body":"{\"data\":[{\"id\":1`)
+	if got := formatCapturedContent(trunc); !strings.Contains(got, "HTTP 200") || strings.Contains(got, "headers") || !strings.Contains(got, `"data"`) {
+		t.Fatalf("truncated: got %q", got)
+	}
+	raw := []byte(`{"status":"success","data":[1,2]}`) // no numeric status field
+	if got := formatCapturedContent(raw); got != `{"status":"success","data":[1,2]}` {
+		t.Fatalf("raw passthrough: got %q", got)
+	}
+}
+
+func TestEndpointFromProvenance(t *testing.T) {
+	cases := map[string]string{
+		"http_fetch:http://172.31.240.10:3000/api/Feedbacks":        "/api/Feedbacks",
+		"tool:http_request":                                         "",
+		"http_fetch:http://h:3000/rest/products/search?q=apple":     "/rest/products/search?q=apple",
+		"https://example.com/x":                                     "/x",
+	}
+	for in, want := range cases {
+		if got := endpointFromProvenance(in); got != want {
+			t.Errorf("endpointFromProvenance(%q)=%q want %q", in, got, want)
+		}
+	}
+}
+
+func TestEndpointPathRe(t *testing.T) {
+	cases := map[string]string{
+		"SQL injection trên /rest/user/login cho phép": "/rest/user/login",
+		"lộ stack trace trên 401/403":                  "", // no leading-letter path
+		"/rest/user/whoami trả 200":                    "/rest/user/whoami",
+	}
+	for in, want := range cases {
+		if got := endpointPathRe.FindString(in); got != want {
+			t.Errorf("endpointPathRe(%q)=%q want %q", in, got, want)
+		}
+	}
+}
