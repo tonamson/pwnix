@@ -32,6 +32,10 @@ services:
     build:
       dockerfile: docker/dev/Dockerfile.gowatch
     user: "0:0"
+    # The web dev server proxies /api to http://rtd:8787, so requests arrive with
+    # Host "rtd" — allow it past the DNS-rebinding host guard (dev only).
+    environment:
+      PWNIX_ALLOWED_HOSTS: "rtd"
     command: ["air", "-c", "docker/dev/air.rtd.toml"]
     volumes:
       - .:/src
