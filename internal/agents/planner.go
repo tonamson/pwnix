@@ -225,21 +225,7 @@ func dedupeStrings(in []string) []string {
 // agent_role. Empty tool_intent entries are allowed; duplicates are idempotent.
 // A nil/empty inventory rejects any non-empty tool_intent (fail closed).
 func ValidatePlanTools(plan PlanResult, tools []PlannerToolAvailability) error {
-	allow := make(map[string]map[string]bool, len(tools))
-	for _, t := range tools {
-		name := strings.TrimSpace(t.Name)
-		if name == "" {
-			continue
-		}
-		roles := allow[name]
-		if roles == nil {
-			roles = make(map[string]bool, len(t.Roles))
-			allow[name] = roles
-		}
-		for _, r := range t.Roles {
-			roles[strings.TrimSpace(r)] = true
-		}
-	}
+	allow := buildToolRoleAllow(tools)
 	for i, n := range plan.AddNodes {
 		role := strings.TrimSpace(n.AgentRole)
 		for j, intent := range n.ToolIntent {
@@ -257,6 +243,60 @@ func ValidatePlanTools(plan PlanResult, tools []PlannerToolAvailability) error {
 		}
 	}
 	return nil
+}
+
+// buildToolRoleAllow indexes tool name -> set of roles permitted to use it.
+func buildToolRoleAllow(tools []PlannerToolAvailability) map[string]map[string]bool {
+	allow := make(map[string]map[string]bool, len(tools))
+	for _, t := range tools {
+		name := strings.TrimSpace(t.Name)
+		if name == "" {
+			continue
+		}
+		roles := allow[name]
+		if roles == nil {
+			roles = make(map[string]bool, len(t.Roles))
+			allow[name] = roles
+		}
+		for _, r := range t.Roles {
+			roles[strings.TrimSpace(r)] = true
+		}
+	}
+	return allow
+}
+
+// SanitizePlanTools drops tool_intent entries that reference an unavailable
+// tool or a tool not permitted for the node's role, keeping the node and its
+// remaining valid intents, and returns a list of dropped "title/tool (role N)"
+// descriptors for logging. The worker re-authorizes every tool call at
+// execution time (role↔tool is enforced there), so a single mis-assigned
+// intent from the planner LLM is dropped here instead of failing the whole
+// plan and killing the run. A nil/empty inventory drops every non-empty
+// intent (fail closed). Empty intents are removed as no-ops.
+func SanitizePlanTools(plan *PlanResult, tools []PlannerToolAvailability) []string {
+	if plan == nil {
+		return nil
+	}
+	allow := buildToolRoleAllow(tools)
+	var dropped []string
+	for ni := range plan.AddNodes {
+		n := &plan.AddNodes[ni]
+		role := strings.TrimSpace(n.AgentRole)
+		kept := n.ToolIntent[:0]
+		for _, intent := range n.ToolIntent {
+			name := strings.TrimSpace(intent)
+			if name == "" {
+				continue
+			}
+			if roles, ok := allow[name]; ok && roles[role] {
+				kept = append(kept, intent)
+				continue
+			}
+			dropped = append(dropped, fmt.Sprintf("%s/%s (role %q)", n.Title, name, role))
+		}
+		n.ToolIntent = kept
+	}
+	return dropped
 }
 
 // Plan size ceilings prevent target-driven prompt injection from inflating

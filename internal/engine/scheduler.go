@@ -1035,12 +1035,17 @@ func (e *Engine) executePlannerNode(ctx context.Context, run *domain.Run, node *
 		return e.failNode(ctx, run, node.ID, err)
 	}
 
-	// Reject a plan that references an unavailable tool or a tool not permitted
-	// for the node's role before any DAG mutation. The worker re-authorizes each
-	// call, but catching a hallucinated or wrong-role tool_intent here fails the
-	// planner node cleanly instead of creating nodes that can never run.
-	if err := agents.ValidatePlanTools(plan, availableTools); err != nil {
-		return e.failNode(ctx, run, node.ID, err)
+	// Drop any tool_intent that references an unavailable tool or a tool not
+	// permitted for the node's role before any DAG mutation. The worker
+	// re-authorizes each call (role↔tool is enforced at execution), so a single
+	// mis-assigned intent from the planner LLM is dropped here instead of
+	// failing the whole plan and killing the run. Record what was dropped.
+	if dropped := agents.SanitizePlanTools(&plan, availableTools); len(dropped) > 0 {
+		if err := e.appendEvent(ctx, &run.ID, node.ID, "plan_tools_sanitized", domain.EventActorSystem, "", map[string]any{
+			"dropped": dropped,
+		}); err != nil {
+			return e.failNode(ctx, run, node.ID, err)
+		}
 	}
 
 	planJSON, err := json.Marshal(plan)
