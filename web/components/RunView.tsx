@@ -612,7 +612,7 @@ export default function RunView({runId}: RunViewProps) {
       <Card id="run-tab-overview" tabIndex={-1} data-run-panel="overview">
         <CardHeader>
           <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
-            <div className="min-w-0 space-y-2">
+            <div className="min-w-0 flex-1 space-y-2">
               <div className="flex flex-wrap items-center gap-2">
                 <CardTitle className="text-lg">{t('runHeading')}</CardTitle>
                 <Badge tone={statusTone(run.status)}>{statusText(run.status)}</Badge>
