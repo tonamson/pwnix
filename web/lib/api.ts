@@ -251,6 +251,7 @@ import type {
   ReportsListResponse,
   Run,
   RunCreateInput,
+  PentestMap,
   RunGraph,
   RunReportModelResponse,
   ScopeRule,
@@ -795,6 +796,23 @@ export async function getRunGraph(
   return {
     nodes: Array.isArray(graph?.nodes) ? graph.nodes : [],
     edges: Array.isArray(graph?.edges) ? graph.edges : [],
+  };
+}
+
+// getEngagementMap fetches the engagement-wide impact map (all runs merged).
+// Mirrors getRunGraph: unwrap data, safe empty-array fallback, never throws.
+export async function getEngagementMap(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<PentestMap> {
+  const body = await apiFetch<{data?: PentestMap}>(
+    apiPaths.engagementMap(engagementId),
+    {signal: options.signal},
+  );
+  const map = body?.data;
+  return {
+    nodes: Array.isArray(map?.nodes) ? map.nodes : [],
+    edges: Array.isArray(map?.edges) ? map.edges : [],
   };
 }
 

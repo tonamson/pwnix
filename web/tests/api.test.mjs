@@ -92,6 +92,7 @@ test('apiPaths has complete route layout for every endpoint group', () => {
   assert.equal(apiPaths.engagementPolicy('e'), '/api/v1/engagements/e/policy');
   assert.equal(apiPaths.supervisorThreads(), '/api/v1/supervisor/threads');
   assert.equal(apiPaths.runGraph('r'), '/api/v1/runs/r/graph');
+  assert.equal(apiPaths.engagementMap('e'), '/api/v1/engagements/e/map');
   assert.equal(apiPaths.runGraphSnapshots('r'), '/api/v1/runs/r/graph-snapshots');
   assert.equal(apiPaths.runCaseItems('r'), '/api/v1/runs/r/case-items');
   assert.equal(apiPaths.runReport('r'), '/api/v1/runs/r/report');

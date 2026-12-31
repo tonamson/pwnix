@@ -296,6 +296,7 @@ export type ApiPaths = {
   runWorkers: (id: string) => string;
   runEdges: (id: string) => string;
   runGraph: (id: string) => string;
+  engagementMap: (id: string) => string;
   runGraphSnapshots: (id: string) => string;
   runCaseItems: (id: string) => string;
   runCaseItem: (runId: string, itemId: string) => string;

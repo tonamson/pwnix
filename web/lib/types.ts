@@ -315,6 +315,28 @@ export type RunGraph = {
   edges: NodeEdge[];
 };
 
+// PentestMap is the engagement-wide impact map (GET /engagements/{id}/map),
+// distinct from RunGraph (one run). severity is "" for non-finding/unresolved.
+export type MapNode = {
+  id: string;
+  kind: string;
+  phase: string;
+  label: string;
+  verified: boolean;
+  severity: string;
+};
+
+export type MapEdge = {
+  from: string;
+  to: string;
+  kind: string;
+};
+
+export type PentestMap = {
+  nodes: MapNode[];
+  edges: MapEdge[];
+};
+
 export type GraphSnapshot = {
   id: string;
   run_id: string;
