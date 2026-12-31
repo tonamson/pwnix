@@ -1,3 +1,5 @@
+name: pwnix
+
 services:
   gotool:
     build:
