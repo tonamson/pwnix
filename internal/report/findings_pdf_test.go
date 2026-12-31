@@ -126,20 +126,6 @@ func TestFormatCapturedContent(t *testing.T) {
 	}
 }
 
-func TestEndpointFromProvenance(t *testing.T) {
-	cases := map[string]string{
-		"http_fetch:http://172.31.240.10:3000/api/Feedbacks":        "/api/Feedbacks",
-		"tool:http_request":                                         "",
-		"http_fetch:http://h:3000/rest/products/search?q=apple":     "/rest/products/search?q=apple",
-		"https://example.com/x":                                     "/x",
-	}
-	for in, want := range cases {
-		if got := endpointFromProvenance(in); got != want {
-			t.Errorf("endpointFromProvenance(%q)=%q want %q", in, got, want)
-		}
-	}
-}
-
 func TestEndpointPathRe(t *testing.T) {
 	cases := map[string]string{
 		"SQL injection trên /rest/user/login cho phép": "/rest/user/login",

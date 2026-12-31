@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -349,11 +348,12 @@ func (s *Service) PreviewProfileReport(ctx context.Context, req RenderRequest) (
 // scripts are referenced, never embedded — they stay in the harness. This is the
 // operator-facing report surfaced by the UI "Xuất PDF".
 //
-// It renders from the engagement rollup (BuildEngagementRollup), whose findings
-// are already redacted and fail-closed validated, rather than the canonical
-// BuildDocument: the rollup carries exactly the summary/impact/evidence the
-// report needs, and raw exploited data stays in the harness, not the shareable
-// report. runID is accepted for signature symmetry; the rollup is per-engagement.
+// It lists ONLY findings the findings table marks status=verified — i.e. a PoC
+// script ran and passed (poc-run-backed verification). Candidate/unverified
+// findings are intentionally excluded from this shared report. Each finding
+// carries its PoC reference and the passing PoC-replay result as proof. The
+// findings table is the authoritative verification source; the engagement
+// rollup classifies by case-item status, which lags PoC-replay promotion.
 func (s *Service) FindingsReportHTML(ctx context.Context, engagementID, runID, lang string) ([]byte, error) {
 	if s == nil || s.Store == nil || s.Verify == nil || s.Redactor == nil || s.Artifacts == nil {
 		return nil, errors.New("report: service is not configured")
@@ -370,28 +370,19 @@ func (s *Service) FindingsReportHTML(ctx context.Context, engagementID, runID, l
 	if lang != "en" && lang != "vi" {
 		return nil, ErrInvalidLanguage
 	}
-	rollup, err := BuildEngagementRollup(ctx, s.deps(), engagementID)
+	findings, err := s.Store.ListFindingsForAssistant(ctx, engagementID, runID, "", string(domain.FindingStatusVerified), 200)
 	if err != nil {
 		return nil, err
 	}
-	doc := &Document{EngagementID: rollup.EngagementID, GeneratedAt: rollup.GeneratedAt}
-	for _, f := range rollup.VerifiedFindings {
-		doc.Findings = append(doc.Findings, rollupFindingToDocFinding(f))
-	}
-	for _, f := range rollup.UnverifiedFindings {
-		doc.Findings = append(doc.Findings, rollupFindingToDocFinding(f))
-	}
-	// Surface the real captured request/response per finding instead of bare
-	// artifact labels, and fill the endpoint from the capture URL.
-	for i := range doc.Findings {
-		s.enrichFindingEvidence(ctx, &doc.Findings[i])
+	doc := &Document{EngagementID: engagementID, GeneratedAt: s.nowUTC()}
+	for _, f := range findings {
+		doc.Findings = append(doc.Findings, s.verifiedFindingToDoc(ctx, f))
 	}
 	html, err := RenderFindingsHTML(doc, lang)
 	if err != nil {
 		return nil, err
 	}
-	// Belt-and-suspenders: the rollup is already redacted, so operator-vault
-	// secrets must not appear here either.
+	// Operator-vault secrets must never appear in the shared report.
 	if s.Redactor.RedactString(string(html)) != string(html) {
 		return nil, ErrRedactionLeak
 	}
@@ -399,58 +390,70 @@ func (s *Service) FindingsReportHTML(ctx context.Context, engagementID, runID, l
 }
 
 const (
-	maxEvidenceArtifactBytes       = 65536 // read enough that typical captures parse whole and pretty-print
-	maxEvidenceArtifactsPerFinding = 6
-	maxEvidenceBodyRunes           = 1000 // then trim the body for display (indented runs taller)
+	maxEvidenceArtifactBytes = 65536 // read enough that typical captures parse whole and pretty-print
+	maxEvidenceBodyRunes     = 1000  // then trim the body for display (indented runs taller)
 )
 
 // endpointPathRe matches a URL path that starts with a slash then a letter, so
 // "/rest/user/login" matches but "/403" in "401/403" does not.
 var endpointPathRe = regexp.MustCompile(`/[A-Za-z][\w./~%-]*`)
 
-// enrichFindingEvidence replaces artifact-label excerpts with the real captured
-// content (HTTP status + body) read from the artifact store, drops provenance
-// metadata rows that carry no proof, caps how many captures are shown, and fills
-// the finding endpoint from the first capture URL. The case_item narrative and
-// invocation/event rows pass through unchanged.
-func (s *Service) enrichFindingEvidence(ctx context.Context, f *DocumentFinding) {
-	if s.Artifacts == nil || len(f.Evidence) == 0 {
-		return
+// verifiedFindingToDoc builds a report finding from an authoritative (verified)
+// findings-table row: its summary/impact, the endpoint parsed from the title,
+// its PoC reference, and the passing PoC-replay result as proof.
+func (s *Service) verifiedFindingToDoc(ctx context.Context, f domain.Finding) DocumentFinding {
+	d := DocumentFinding{
+		ID:                 f.ID,
+		Title:              f.Title,
+		Severity:           string(f.Severity),
+		Summary:            f.Summary,
+		Impact:             f.Impact,
+		VerificationStatus: string(f.Status),
 	}
-	// The title usually names the vulnerable endpoint; prefer it over incidental
-	// recon-fetch URLs found in provenance.
-	if len(f.AffectedAssets) == 0 {
-		if ep := endpointPathRe.FindString(f.Title); ep != "" {
-			f.AffectedAssets = []string{ep}
-		}
+	if ep := endpointPathRe.FindString(f.Title); ep != "" {
+		d.AffectedAssets = []string{ep}
 	}
-	out := make([]EvidenceRef, 0, len(f.Evidence))
-	shown := 0
-	for _, ev := range f.Evidence {
-		if ev.Kind != "artifact" || ev.ArtifactID == "" {
-			out = append(out, ev)
-			continue
-		}
-		data, art, err := s.Artifacts.Read(ctx, ev.ArtifactID, maxEvidenceArtifactBytes)
-		if err != nil || art == nil {
-			continue // unreadable: drop the bare label rather than show empty
-		}
-		if len(f.AffectedAssets) == 0 {
-			if ep := endpointFromProvenance(art.Provenance); ep != "" {
-				f.AffectedAssets = []string{ep}
+	if pocs, err := s.Store.ListPOCsByFinding(ctx, f.ID); err == nil && len(pocs) > 0 {
+		p := pocs[0]
+		d.POC = &POCRef{ID: p.ID, Title: p.Title, Language: string(p.Language), Entrypoint: p.Entrypoint}
+	}
+	// Proof: the passing PoC replay and its captured result artifact. The run's
+	// EvidenceID names an evidence record whose ArtifactID holds the real output.
+	if runs, err := s.Store.ListPOCRunByFinding(ctx, f.ID); err == nil {
+		for _, r := range runs {
+			if r.Result != domain.POCRunResultPass {
+				continue
 			}
+			ev := EvidenceRef{Kind: "poc_run", ID: r.ID, Excerpt: "PoC replay: PASS"}
+			if artID := s.evidenceArtifactID(ctx, f.ID, r.EvidenceID); artID != "" && s.Artifacts != nil {
+				if data, art, rerr := s.Artifacts.Read(ctx, artID, maxEvidenceArtifactBytes); rerr == nil && art != nil {
+					ev.ArtifactID = artID
+					ev.Excerpt = "PoC replay PASS\n" + formatCapturedContent(data)
+				}
+			}
+			d.Evidence = append(d.Evidence, ev)
+			break
 		}
-		if strings.Contains(art.MediaType, "provenance") {
-			continue // metadata (hashes/ids), not proof
-		}
-		if shown >= maxEvidenceArtifactsPerFinding {
-			continue
-		}
-		ev.Excerpt = formatCapturedContent(data)
-		out = append(out, ev)
-		shown++
 	}
-	f.Evidence = out
+	return d
+}
+
+// evidenceArtifactID resolves a poc_run EvidenceID to the artifact that holds
+// the replay output, via the finding's evidence records.
+func (s *Service) evidenceArtifactID(ctx context.Context, findingID, evidenceID string) string {
+	if evidenceID == "" {
+		return ""
+	}
+	evs, err := s.Store.ListEvidenceByFinding(ctx, findingID)
+	if err != nil {
+		return ""
+	}
+	for _, e := range evs {
+		if e.ID == evidenceID {
+			return e.ArtifactID
+		}
+	}
+	return ""
 }
 
 var (
@@ -494,48 +497,6 @@ func prettyJSON(s string) string {
 		return buf.String()
 	}
 	return s
-}
-
-// endpointFromProvenance pulls the request path (with query) out of a capture
-// provenance string such as "http_fetch:http://host:3000/api/Feedbacks".
-func endpointFromProvenance(prov string) string {
-	i := strings.Index(prov, "http://")
-	if i < 0 {
-		i = strings.Index(prov, "https://")
-	}
-	if i < 0 {
-		return ""
-	}
-	u, err := url.Parse(strings.TrimSpace(prov[i:]))
-	if err != nil || u.Path == "" {
-		return ""
-	}
-	if u.RawQuery != "" {
-		return u.Path + "?" + u.RawQuery
-	}
-	return u.Path
-}
-
-// rollupFindingToDocFinding adapts a rollup Finding to the DocumentFinding the
-// findings-catalogue renderer consumes. EvidenceRef and POCRef are shared types,
-// so they pass through directly.
-func rollupFindingToDocFinding(f Finding) DocumentFinding {
-	assets := []string{}
-	if a := strings.TrimSpace(f.AffectedAsset); a != "" {
-		assets = []string{a}
-	}
-	return DocumentFinding{
-		ID:                 f.ID,
-		Title:              f.Title,
-		Severity:           f.Severity,
-		AffectedAssets:     assets,
-		Summary:            f.Summary,
-		Impact:             f.Impact,
-		ReproductionSteps:  f.ReproductionSteps,
-		Evidence:           f.Evidence,
-		POC:                f.POC,
-		VerificationStatus: f.VerificationStatus,
-	}
 }
 
 func (s *Service) appendEvent(ctx context.Context, runID, kind string, payload map[string]any) {
