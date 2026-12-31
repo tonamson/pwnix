@@ -104,6 +104,7 @@ var operatorOnlyMatrix = []OperatorOnlySurface{
 	// --- U4 PoC execution / report export -----------------------------------
 	{Action: "build_poc_package", Category: OperatorOnlyCategoryPOCExecution, Summary: "Operator builds a redacted PoC package", Method: "POST", Path: "/api/v1/pocs/{id}/package", Aliases: []string{"create_poc_package"}},
 	{Action: "submit_poc_replay", Category: OperatorOnlyCategoryPOCExecution, Summary: "Operator submits an approved PoC replay", Method: "POST", Path: "/api/v1/pocs/{id}/replays", Aliases: []string{"execute_poc_replay", "run_poc_replay"}},
+	{Action: "retest_finding", Category: OperatorOnlyCategoryPOCExecution, Summary: "Operator re-runs a finding's http PoC against the target to check whether it is fixed", Method: "POST", Path: "/api/v1/findings/{id}/retest"},
 	{Action: "export_report", Category: OperatorOnlyCategoryReportExport, Summary: "Operator exports an approved profile report", Method: "GET", Path: "/api/v1/reports/{id}/export", Aliases: []string{"export_profile_report"}},
 	{Action: "export_run_report", Category: OperatorOnlyCategoryReportExport, Summary: "Operator exports a run report", Method: "GET", Path: "/api/v1/runs/{id}/report/export"},
 	{Action: "export_engagement_report", Category: OperatorOnlyCategoryReportExport, Summary: "Operator exports an engagement report", Method: "GET", Path: "/api/v1/engagements/{id}/report/export"},
@@ -135,6 +136,7 @@ var operatorOnlyMatrix = []OperatorOnlySurface{
 	{Action: "create_platform_lab", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator creates a platform lab", Method: "POST", Path: "/api/v1/campaigns/{id}/labs"},
 	{Action: "create_campaign_lab_source", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator imports a campaign lab source", Method: "POST", Path: "/api/v1/campaigns/{id}/labs/source"},
 	{Action: "promote_campaign_lab_live", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator promotes a campaign lab live", Method: "POST", Path: "/api/v1/campaigns/{id}/labs/{lab_id}/promote", Aliases: []string{"promote_lab_live"}},
+	{Action: "rescan_campaign", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator starts a new scan run for a campaign (manual rescan)", Method: "POST", Path: "/api/v1/campaigns/{id}/rescan"},
 	{Action: "start_platform_lab", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator starts a platform lab", Method: "POST", Path: "/api/v1/campaigns/{id}/labs/{lab_id}/start"},
 	{Action: "stop_platform_lab", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator stops a platform lab", Method: "POST", Path: "/api/v1/campaigns/{id}/labs/{lab_id}/stop"},
 	{Action: "replay_platform_lab", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator replays a platform lab", Method: "POST", Path: "/api/v1/campaigns/{id}/labs/{lab_id}/replay"},

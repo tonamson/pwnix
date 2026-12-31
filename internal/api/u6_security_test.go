@@ -294,6 +294,7 @@ GET /api/v1/pocs
 POST /api/v1/pocs/{id}/package
 GET /api/v1/pocs/{id}/package
 POST /api/v1/pocs/{id}/replays
+POST /api/v1/findings/{id}/retest
 GET /api/v1/settings/rate-limits
 PUT /api/v1/settings/rate-limits
 GET /api/v1/settings/rate-limits/effective-l3
@@ -390,6 +391,7 @@ GET /api/v1/campaigns/{id}/labs
 POST /api/v1/campaigns/{id}/labs
 POST /api/v1/campaigns/{id}/labs/source
 POST /api/v1/campaigns/{id}/labs/{lab_id}/promote
+POST /api/v1/campaigns/{id}/rescan
 POST /api/v1/campaigns/{id}/labs/{lab_id}/start
 POST /api/v1/campaigns/{id}/labs/{lab_id}/stop
 POST /api/v1/campaigns/{id}/labs/{lab_id}/replay
