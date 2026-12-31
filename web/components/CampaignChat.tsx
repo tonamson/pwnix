@@ -33,9 +33,11 @@ import type {
   CampaignPlan,
   CampaignScopeProposal,
   CampaignSummary,
+  Engagement,
   Run,
 } from '@/lib/types';
-import {listRunsByEngagement} from '@/lib/api';
+import {getEngagement, listRunsByEngagement, stopRun} from '@/lib/api';
+import {activeRun, canRunActions, isLab} from '@/lib/safetyGate.mjs';
 import {
   Badge,
   Button,
@@ -178,6 +180,42 @@ export default function CampaignChat({
       cancelled = true;
     };
   }, [ready, token, selectedId, tick]);
+
+  // Engagement carries the authoritative status + environment for the safety
+  // gate (only an active engagement may act; lab vs production drives Tor etc.).
+  const [engagement, setEngagement] = useState<Engagement | null>(null);
+  useEffect(() => {
+    if (!ready || !token || !selectedId) {
+      setEngagement(null);
+      return;
+    }
+    let cancelled = false;
+    getEngagement(selectedId)
+      .then((e) => {
+        if (!cancelled) setEngagement(e);
+      })
+      .catch(() => {
+        if (!cancelled) setEngagement(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, token, selectedId, tick]);
+
+  const running = activeRun(runs);
+  const canAct = canRunActions(engagement);
+  const lab = isLab(engagement);
+
+  const handleStop = useCallback(async () => {
+    if (!running) return;
+    if (!window.confirm('Dừng lượt chạy đang chạy? Worker sẽ dừng.')) return;
+    try {
+      await stopRun(running.id);
+      refresh();
+    } catch (err) {
+      setDetailError(errorMessage(err));
+    }
+  }, [running, refresh]);
 
   useEffect(() => {
     // Embedded in the engagement page: the engagement id is fixed by the prop,
@@ -714,6 +752,21 @@ export default function CampaignChat({
         </div>
       ) : detail ? (
         <>
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-sm">
+            <Badge tone={lab ? 'info' : 'warning'}>{lab ? 'LAB' : 'PRODUCTION'}</Badge>
+            <Badge tone={canAct ? 'success' : 'neutral'}>{engagement?.status ?? '—'}</Badge>
+            {running ? (
+              <>
+                <span className="text-muted">đang chạy {running.id.slice(0, 8)}</span>
+                <Button variant="danger" onClick={handleStop} disabled={!canAct}>
+                  ■ Dừng
+                </Button>
+              </>
+            ) : (
+              <span className="text-muted">không có lượt chạy</span>
+            )}
+          </div>
+
           <div className="grid items-start gap-4 lg:grid-cols-2">
           <Card data-testid="campaign-supervisor-chat">
             <CardHeader>
