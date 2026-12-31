@@ -2,10 +2,16 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
+
+	"pwnix/internal/chaingraph"
 	"pwnix/internal/domain"
+	"pwnix/internal/store"
 )
 
 type nodeResponse struct {
@@ -138,6 +144,91 @@ func (s *Server) getRunGraph(w http.ResponseWriter, r *http.Request) {
 		Nodes: nodeOut,
 		Edges: edgeOut,
 	}})
+}
+
+// mapNode is one impact-graph node for the engagement map UI. JSON tags are
+// lowercase so a TS client maps 1:1. Severity is populated in a later task and
+// stays empty here.
+type mapNode struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Phase    string `json:"phase"`
+	Label    string `json:"label"`
+	Verified bool   `json:"verified"`
+	Severity string `json:"severity"`
+}
+
+type mapEdge struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	Kind string `json:"kind"`
+}
+
+type mapResponse struct {
+	Nodes []mapNode `json:"nodes"`
+	Edges []mapEdge `json:"edges"`
+}
+
+// phaseForKind buckets each of the 14 impact-graph node kinds into a UI phase.
+func phaseForKind(kind chaingraph.NodeKind) string {
+	switch kind {
+	case chaingraph.NodeKindAsset, chaingraph.NodeKindHost, chaingraph.NodeKindService,
+		chaingraph.NodeKindRoute, chaingraph.NodeKindSegment:
+		return "recon"
+	case chaingraph.NodeKindIdentity, chaingraph.NodeKindCredential, chaingraph.NodeKindSession:
+		return "agent"
+	case chaingraph.NodeKindFinding:
+		return "finding"
+	case chaingraph.NodeKindChain:
+		return "chain"
+	case chaingraph.NodeKindImpactGoal:
+		return "impact"
+	default:
+		return "other"
+	}
+}
+
+// getEngagementMap returns the engagement-scoped impact graph (raw topology +
+// phase bucket) for the map UI. Read-only; fail-closed if a required dep is nil.
+func (s *Server) getEngagementMap(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Store == nil || s.deps.Evidence == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "impact graph is not configured")
+		return
+	}
+	engagementID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if engagementID == "" || len(engagementID) > 128 {
+		writeError(w, http.StatusNotFound, "not_found", "engagement not found")
+		return
+	}
+	if _, err := s.deps.Store.GetEngagement(r.Context(), engagementID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, http.StatusNotFound, "not_found", "engagement not found")
+			return
+		}
+		writeStoreErr(w, err, "engagement not found")
+		return
+	}
+	view, err := chaingraph.BuildImpactGraph(r.Context(), chaingraph.GraphDeps{
+		Store: s.deps.Store, Evidence: s.deps.Evidence, Now: s.deps.Now,
+	}, engagementID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to build impact graph")
+		return
+	}
+	resp := mapResponse{
+		Nodes: make([]mapNode, 0, len(view.Nodes)),
+		Edges: make([]mapEdge, 0, len(view.Edges)),
+	}
+	for _, n := range view.Nodes {
+		resp.Nodes = append(resp.Nodes, mapNode{
+			ID: n.ID, Kind: string(n.Kind), Phase: phaseForKind(n.Kind),
+			Label: n.Label, Verified: n.Verified,
+		})
+	}
+	for _, e := range view.Edges {
+		resp.Edges = append(resp.Edges, mapEdge{From: e.FromNodeID, To: e.ToNodeID, Kind: string(e.Kind)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": resp})
 }
 
 func (s *Server) listGraphSnapshots(w http.ResponseWriter, r *http.Request) {

@@ -340,6 +340,7 @@ func New(deps Deps) *Server {
 			pr.Delete("/{id}/crypto-destinations/{destID}", s.deleteCryptoDestination)
 			// Autonomous Impact Maximization A8 operator API.
 			pr.Get("/{id}/impact-goals", s.getImpactGoals)
+			pr.Get("/{id}/map", s.getEngagementMap)
 			pr.Post("/{id}/impact-campaigns", s.startImpactCampaign)
 			// M12 L4/L5 autonomous APT operator APIs.
 			pr.Route("/{id}/m12", func(pr chi.Router) {
