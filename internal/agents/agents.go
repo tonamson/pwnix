@@ -110,7 +110,12 @@ const (
 	supervisorMaxTokens = 8192
 
 	defaultWorkerMaxIterations     = 8
-	defaultSupervisorMaxIterations = 4
+	// The supervisor orchestrates (read context -> create/configure run ->
+	// confirm) and never calls target-facing tools itself, so its per-turn
+	// budget is independent of the worker ceilings below. 4 was too low for a
+	// weaker model to finish a launch in one turn, leaving the chat stuck on
+	// "exceeded max iterations" with no run created.
+	defaultSupervisorMaxIterations = 12
 
 	// maxWorkerEvidenceReprompts bounds how many times a role that must gather
 	// evidence (e.g. recon http_fetch) is re-prompted to call its required tool
