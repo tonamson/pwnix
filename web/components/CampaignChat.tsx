@@ -52,6 +52,9 @@ import CampaignResultSummary from '@/components/CampaignResultSummary';
 import CampaignSkillsPanel from '@/components/CampaignSkillsPanel';
 import {useUiMode} from '@/components/use-ui-mode';
 import CoveragePanel from '@/components/CoveragePanel';
+import LiveProgressPanel from '@/components/LiveProgressPanel';
+import {useLiveRefetch} from '@/lib/useLiveRefetch';
+import {apiPaths} from '@/lib/apiPaths.mjs';
 import EvidenceViewer from '@/components/EvidenceViewer';
 import LabReplayPanel from '@/components/LabReplayPanel';
 import SupervisorChat from '@/components/SupervisorChat';
@@ -144,6 +147,13 @@ export default function CampaignChat({
   const [campaignTab, setCampaignTab] = useState('concierge');
 
   const refresh = useCallback(() => setTick((value) => value + 1), []);
+
+  // Live signal: campaign SSE stream → debounced refetch + liveness. Payloads
+  // are ignored; the stream only nudges the existing tick-driven refetch.
+  const live = useLiveRefetch(
+    selectedId ? apiPaths.campaignEvents(selectedId) : null,
+    refresh,
+  );
 
   useEffect(() => {
     // Embedded in the engagement page: the engagement id is fixed by the prop,
@@ -691,6 +701,13 @@ export default function CampaignChat({
           </Card>
 
           <CampaignResultSummary engagementId={selectedId} state={detail.state} tick={tick} />
+
+          <LiveProgressPanel
+            engagementId={selectedId}
+            runId={latestPlan?.run_id}
+            live={live}
+            tick={tick}
+          />
 
           {uiMode === 'advanced' ? (
           <div
