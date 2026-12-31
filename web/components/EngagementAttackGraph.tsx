@@ -230,6 +230,8 @@ export default function EngagementAttackGraph({runs}: {runs: Run[]}) {
                               finding_id: finding.id,
                             },
                           }}
+                          target="_blank"
+                          rel="noopener"
                           className="text-primary underline underline-offset-2 hover:opacity-80"
                         >
                           {t('attackGraphViewFinding')}

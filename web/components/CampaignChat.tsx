@@ -33,7 +33,9 @@ import type {
   CampaignPlan,
   CampaignScopeProposal,
   CampaignSummary,
+  Run,
 } from '@/lib/types';
+import {listRunsByEngagement} from '@/lib/api';
 import {
   Badge,
   Button,
@@ -53,6 +55,7 @@ import CampaignSkillsPanel from '@/components/CampaignSkillsPanel';
 import {useUiMode} from '@/components/use-ui-mode';
 import CoveragePanel from '@/components/CoveragePanel';
 import LiveProgressPanel from '@/components/LiveProgressPanel';
+import EngagementAttackGraph from '@/components/EngagementAttackGraph';
 import {useLiveRefetch} from '@/lib/useLiveRefetch';
 import {apiPaths} from '@/lib/apiPaths.mjs';
 import EvidenceViewer from '@/components/EvidenceViewer';
@@ -154,6 +157,27 @@ export default function CampaignChat({
     selectedId ? apiPaths.campaignEvents(selectedId) : null,
     refresh,
   );
+
+  // Runs feed the attack graph (surface → CVE → finding). Refetched on the live
+  // tick so the graph stays current without a page reload.
+  const [runs, setRuns] = useState<Run[]>([]);
+  useEffect(() => {
+    if (!ready || !token || !selectedId) {
+      setRuns([]);
+      return;
+    }
+    let cancelled = false;
+    listRunsByEngagement(selectedId)
+      .then((res) => {
+        if (!cancelled) setRuns(res ?? []);
+      })
+      .catch(() => {
+        if (!cancelled) setRuns([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [ready, token, selectedId, tick]);
 
   useEffect(() => {
     // Embedded in the engagement page: the engagement id is fixed by the prop,
@@ -690,6 +714,7 @@ export default function CampaignChat({
         </div>
       ) : detail ? (
         <>
+          <div className="grid items-start gap-4 lg:grid-cols-2">
           <Card data-testid="campaign-supervisor-chat">
             <CardHeader>
               <CardTitle as="h3">{t('chatTitle')}</CardTitle>
@@ -700,14 +725,18 @@ export default function CampaignChat({
             </CardContent>
           </Card>
 
-          <CampaignResultSummary engagementId={selectedId} state={detail.state} tick={tick} />
+            <div className="space-y-4">
+              <EngagementAttackGraph runs={runs} />
+              <LiveProgressPanel
+                engagementId={selectedId}
+                runId={latestPlan?.run_id}
+                live={live}
+                tick={tick}
+              />
+            </div>
+          </div>
 
-          <LiveProgressPanel
-            engagementId={selectedId}
-            runId={latestPlan?.run_id}
-            live={live}
-            tick={tick}
-          />
+          <CampaignResultSummary engagementId={selectedId} state={detail.state} tick={tick} />
 
           {uiMode === 'advanced' ? (
           <div
