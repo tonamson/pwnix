@@ -277,7 +277,20 @@ func resolveUploadFilePath(uploadDir, rawPath string) (string, error) {
 	}
 	p = filepath.Clean(p)
 	abs, err := filepath.Abs(p)
-	if err != nil || !pathInsideDir(uploadDir, abs) {
+	if err != nil {
+		return "", newReasonError(ErrArchiveRejected, "archive_path_outside_upload_dir")
+	}
+	// Resolve symlinks in the parent directory before the containment pre-check.
+	// uploadDir is already symlink-free (ensureUploadDir EvalSymlinks it), so a
+	// symlinked ancestor of the upload dir (e.g. macOS /var -> /private/var) would
+	// otherwise false-reject a path that genuinely lives inside it. The archive
+	// file itself is NOT resolved here (a symlinked archive is still caught by the
+	// Lstat check below) and the authoritative post-Lstat EvalSymlinks containment
+	// check still runs.
+	if realParent, perr := filepath.EvalSymlinks(filepath.Dir(abs)); perr == nil {
+		abs = filepath.Join(realParent, filepath.Base(abs))
+	}
+	if !pathInsideDir(uploadDir, abs) {
 		return "", newReasonError(ErrArchiveRejected, "archive_path_outside_upload_dir")
 	}
 	info, err := os.Lstat(abs)
