@@ -113,6 +113,9 @@ const (
 	digestWrongSecrets     = "sha256:5ab30e8d472d7d12ba06bee7a94ea641248b9070373abca2c552391d8e1aaa94"
 	digestOWASPBenchmark   = "sha256:a05b4659d3b489222cc1552c58497171819cc541a22568895c9134cfbf725908"
 	digestWebDVWA          = "sha256:dae203fe11646a86937bf04db0079adef295f426da68a92b40e3b181f337daa7"
+	digestComposeDVWA      = "sha256:563ed76f172b2199824bf02a091c22187f9b3771ad022a887979e0bf34ed9d1d"
+	digestMariaDB11        = "sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8"
+	digestBwapp            = "sha256:2f41183ea9f9e8fb36678d7a2a0c8a9db9a59f4569cee02fe6664b419b2600ee"
 
 	task1BuildSkipReason = "build_not_verified_in_task1: Dockerfile base digest and embedded sync are verified by CheckImagePins; no lazy dind build was run in U6 Task 1, so live availability remains unverified until the guarded live build recorded in the Task 10 digest-pinning guide"
 )
@@ -166,6 +169,9 @@ func defaultImagePins() []ImagePin {
 		mk("jeroenwillemsen/wrongsecrets", "", digestWrongSecrets),
 		mk("owasp/benchmark", "", digestOWASPBenchmark),
 		mk("vulnerables/web-dvwa", "", digestWebDVWA),
+		mk("ghcr.io/digininja/dvwa", "latest", digestComposeDVWA),
+		mk("mariadb", "11", digestMariaDB11),
+		mk("raesene/bwapp", "latest", digestBwapp),
 	}
 }
 

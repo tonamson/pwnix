@@ -336,7 +336,7 @@ services:
     # via DB_SERVER; the self-contained vulnerables/web-dvwa bundles amd64 MySQL
     # that will not start under Rosetta on Apple Silicon. Pair it with dvwa-db
     # (mariadb, native arm64). After first boot, create tables once via setup.php.
-    image: ghcr.io/digininja/dvwa:latest
+    image: ghcr.io/digininja/dvwa:latest@sha256:563ed76f172b2199824bf02a091c22187f9b3771ad022a887979e0bf34ed9d1d
     profiles: ["lab-bench"]
     environment:
       DB_SERVER: "dvwa-db"
@@ -358,7 +358,7 @@ services:
       start_period: 20s
 
   dvwa-db:
-    image: mariadb:11
+    image: mariadb:11@sha256:2b25eed044d8a905fc485627cd479a424b44561ae5f5a39b63cc3e89edbb20d8
     profiles: ["lab-bench"]
     environment:
       MARIADB_DATABASE: "dvwa"
@@ -376,7 +376,7 @@ services:
       start_period: 20s
 
   bwapp:
-    image: raesene/bwapp:latest
+    image: raesene/bwapp:latest@sha256:2f41183ea9f9e8fb36678d7a2a0c8a9db9a59f4569cee02fe6664b419b2600ee
     profiles: ["lab-bench"]
     networks:
       lab-net:
