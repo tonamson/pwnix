@@ -71,8 +71,7 @@ services:
     networks: [control, dind-net]
 
   web:
-    # ponytail: tag-pinned to node 26 latest; digest dropped on bump (was node:24 sha256:deb5d6…). Re-pin a node:26-alpine digest for reproducibility when known.
-    image: node:26-alpine
+    image: node:26-alpine@sha256:01355dab29982267565decbea1a3aa4a033dc5ab3452ad4df1fe412562b4bbbf
     profiles: ["dev"]
     working_dir: /src/web
     volumes:
