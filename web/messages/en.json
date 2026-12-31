@@ -275,6 +275,8 @@
     "descFindings": "The holes we found, with the proof to back them up.",
     "simpleApprovals": "Approvals",
     "descApprovals": "Anything waiting on your yes or no.",
+    "simpleSettings": "Settings",
+    "descSettings": "Tune how the tool behaves and connects.",
     "simpleReports": "Reports",
     "descReports": "Look back at how each run turned out.",
     "simpleProviders": "AI providers",

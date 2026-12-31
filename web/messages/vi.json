@@ -275,6 +275,8 @@
     "descFindings": "Những lỗ đã tìm ra, kèm bằng chứng rõ ràng.",
     "simpleApprovals": "Chờ bạn duyệt",
     "descApprovals": "Những việc đang đợi bạn gật đầu.",
+    "simpleSettings": "Cài đặt",
+    "descSettings": "Chỉnh cách công cụ hoạt động và kết nối.",
     "simpleReports": "Báo cáo",
     "descReports": "Xem lại kết quả của từng lần chạy.",
     "simpleProviders": "Nhà cung cấp AI",
