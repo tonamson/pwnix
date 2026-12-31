@@ -259,6 +259,7 @@ export default function ReportsClient() {
   const [rollupLoading, setRollupLoading] = useState(false);
   const [rollupError, setRollupError] = useState('');
   const rollupAbortRef = useRef<AbortController | null>(null);
+  const rollupPrintRef = useRef<HTMLDivElement | null>(null);
 
   const desiredRunIdRef = useRef<string | null>(null);
   const selectedRunIdRef = useRef<string | null>(null);
@@ -931,6 +932,32 @@ export default function ReportsClient() {
     }
   }
 
+  // One-click PDF: open the already-rendered rollup in a new window with a
+  // small self-contained print stylesheet and invoke the browser's native
+  // print dialog, which offers "Save as PDF". No server-side headless Chrome.
+  function handleExportPDF() {
+    const node = rollupPrintRef.current;
+    if (!node) return;
+    const win = window.open('', '_blank', 'width=900,height=720');
+    if (!win) {
+      toast({title: t('rollupExportPdfPopupBlocked'), tone: 'danger'});
+      return;
+    }
+    const title = `${t('rollupExportPdfTitle')}`;
+    const css =
+      'body{font-family:system-ui,-apple-system,sans-serif;color:#111;max-width:52rem;margin:1.5rem auto;padding:0 1rem;line-height:1.55}' +
+      'h1,h2,h3,h4,h5{margin:1.2em 0 .4em;line-height:1.25}h1{font-size:1.6rem}h2{font-size:1.3rem}h3{font-size:1.1rem}' +
+      'table{border-collapse:collapse;width:100%;margin:.6em 0}th,td{border:1px solid #999;padding:.3em .5em;text-align:left;font-size:.9rem;vertical-align:top}' +
+      'code{background:#f4f4f4;border-radius:3px;padding:.1em .3em;font-size:.85rem}pre{background:#f4f4f4;border-radius:3px;padding:.6em;overflow:auto}' +
+      'ul,ol{padding-left:1.4rem}a{color:#06c;text-decoration:none}@media print{body{margin:0}}';
+    win.document.write(
+      `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${title}</title><style>${css}</style></head><body>${node.innerHTML}</body></html>`,
+    );
+    win.document.close();
+    win.focus();
+    win.setTimeout(() => win.print(), 300);
+  }
+
   function handleDownloadReport() {
     if (!report || !selectedRunId || !reportContent) return;
     const body =
@@ -1286,6 +1313,14 @@ export default function ReportsClient() {
                         ? t('rollupExporting')
                         : t('rollupExportZip')}
                     </Button>
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={!rollupContent?.markdown}
+                      onClick={handleExportPDF}
+                    >
+                      {t('rollupExportPdf')}
+                    </Button>
                   </div>
                 </div>
               </CardHeader>
@@ -1339,7 +1374,10 @@ export default function ReportsClient() {
                       </div>
                     ) : null}
                     {rollupContent.markdown ? (
-                      <div className="rounded-none border border-border bg-surface-2/40 p-4">
+                      <div
+                        ref={rollupPrintRef}
+                        className="rounded-none border border-border bg-surface-2/40 p-4"
+                      >
                         <SafeMarkdown markdown={rollupContent.markdown} headingBase={3} />
                       </div>
                     ) : null}
