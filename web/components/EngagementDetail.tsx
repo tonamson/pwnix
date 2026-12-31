@@ -50,6 +50,7 @@ import EngagementInsights from '@/components/EngagementInsights';
 import EngagementNetworkPanel from '@/components/EngagementNetworkPanel';
 import EvidenceViewer from '@/components/EvidenceViewer';
 import IAPLedgerPanel from '@/components/IAPLedgerPanel';
+import PentestMapView from '@/components/PentestMapView';
 import MITMPanel from '@/components/MITMPanel';
 import PlatformLabPanel from '@/components/PlatformLabPanel';
 import REAAnalysisPanel from '@/components/REAAnalysisPanel';
@@ -610,6 +611,7 @@ export default function EngagementDetail({
           <TabsTrigger value="supervisor">{t('tabSupervisor')}</TabsTrigger>
           <TabsTrigger value="runs">{t('tabRuns')}</TabsTrigger>
           <TabsTrigger value="network">{t('tabNetwork')}</TabsTrigger>
+          <TabsTrigger value="graph">{t('tabGraph')}</TabsTrigger>
           <TabsTrigger value="evidence">{t('tabEvidence')}</TabsTrigger>
           <TabsTrigger value="platforms">{t('tabPlatforms')}</TabsTrigger>
           <TabsTrigger value="campaign">{t('tabCampaign')}</TabsTrigger>
@@ -736,6 +738,10 @@ export default function EngagementDetail({
             <p className="text-sm text-muted">{t('networkTabHint')}</p>
             <EngagementNetworkPanel engagementId={engagement.id} />
           </div>
+        </TabsContent>
+
+        <TabsContent value="graph">
+          <PentestMapView engagementId={engagement.id} />
         </TabsContent>
 
         <TabsContent value="evidence">

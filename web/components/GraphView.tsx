@@ -30,6 +30,9 @@ type GraphViewProps = {
   // Optional map of node id -> highest finding severity on that node. When
   // present, a coloured corner marker flags vectors that found something.
   severityByNode?: Map<string, string>;
+  // Optional set of node ids to emphasise (e.g. the path to an impact goal).
+  // Highlighted-but-unselected nodes get a subtle ring so the path stands out.
+  highlightedNodeIds?: Set<string>;
 };
 
 type Point = {x: number; y: number};
@@ -182,6 +185,7 @@ type RunNodeData = {
   running: boolean;
   attempts: number;
   selected: boolean;
+  highlighted: boolean;
   fullTitle: string;
   severityTone?: StatusTone;
 };
@@ -195,7 +199,11 @@ function RunNode({data}: NodeProps) {
       title={d.fullTitle}
       className={cn(
         'relative flex flex-col justify-between overflow-hidden rounded-none border bg-surface py-2 pl-4 pr-3 text-left',
-        d.selected ? 'border-primary ring-1 ring-primary' : 'border-border',
+        d.selected
+          ? 'border-primary ring-1 ring-primary'
+          : d.highlighted
+            ? 'border-primary/60 ring-1 ring-primary/40'
+            : 'border-border',
       )}
       style={{width: CARD_WIDTH, height: CARD_HEIGHT}}
     >
@@ -239,6 +247,7 @@ export default function GraphView({
   selectedNodeId = null,
   onSelectNode,
   severityByNode,
+  highlightedNodeIds,
 }: GraphViewProps) {
   const t = useTranslations('Runs');
 
@@ -311,6 +320,7 @@ export default function GraphView({
           running: node.status === 'running',
           attempts: node.attempts,
           selected: selectedNodeId === node.id,
+          highlighted: highlightedNodeIds?.has(node.id) ?? false,
           fullTitle: `${title}\n${meta} · ${statusText(node.status)}`,
           severityTone: severity ? SEVERITY_TONE[severity] : undefined,
         };
@@ -328,7 +338,7 @@ export default function GraphView({
         } satisfies FlowNode;
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [order, positions, nodeById, selectedNodeId, severityByNode],
+    [order, positions, nodeById, selectedNodeId, severityByNode, highlightedNodeIds],
   );
 
   const flowEdges: FlowEdge[] = useMemo(
