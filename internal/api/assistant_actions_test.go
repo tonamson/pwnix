@@ -441,7 +441,7 @@ type blockingRunController struct {
 	once    sync.Once
 }
 
-func (b *blockingRunController) StartRun(ctx context.Context, engagementID, goal, origin, modelRouting string) (*domain.Run, error) {
+func (b *blockingRunController) StartRun(ctx context.Context, engagementID, goal, origin, modelRouting string, budgetTokens ...int) (*domain.Run, error) {
 	b.once.Do(func() { close(b.started) })
 	<-b.release
 	return b.fakeRunController.StartRun(ctx, engagementID, goal, origin, modelRouting)

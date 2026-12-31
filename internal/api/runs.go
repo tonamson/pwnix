@@ -63,6 +63,9 @@ func runResponseFrom(r domain.Run) runResponse {
 type createRunRequest struct {
 	Goal         string          `json:"goal"`
 	ModelRouting json.RawMessage `json:"model_routing"`
+	// BudgetTokens optionally overrides the policy's default per-run token
+	// budget; 0 (or omitted) keeps the default.
+	BudgetTokens int `json:"budget_tokens"`
 }
 
 // normalizeModelRouting accepts either a JSON object or a JSON string
@@ -118,10 +121,14 @@ func (s *Server) createRun(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
+	if req.BudgetTokens < 0 {
+		writeError(w, http.StatusBadRequest, "bad_request", "budget_tokens must not be negative")
+		return
+	}
 	if !s.requireEngine(w) {
 		return
 	}
-	run, err := s.deps.Engine.StartRun(r.Context(), engagementID, goal, domain.OriginAPI, routing)
+	run, err := s.deps.Engine.StartRun(r.Context(), engagementID, goal, domain.OriginAPI, routing, req.BudgetTokens)
 	if err != nil {
 		writeStoreErr(w, err, "engagement not found")
 		return

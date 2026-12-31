@@ -54,7 +54,7 @@ type Tester interface {
 // Read-only graph/case/event/message routes read from the store directly so
 // they work even when no engine is wired.
 type RunController interface {
-	StartRun(ctx context.Context, engagementID, goal, origin, modelRouting string) (*domain.Run, error)
+	StartRun(ctx context.Context, engagementID, goal, origin, modelRouting string, budgetTokens ...int) (*domain.Run, error)
 	PauseRun(ctx context.Context, runID string) error
 	ResumeRun(ctx context.Context, runID string) error
 	StopRun(ctx context.Context, runID string) error

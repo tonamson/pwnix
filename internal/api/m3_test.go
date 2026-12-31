@@ -35,6 +35,7 @@ type startRunCall struct {
 	Goal         string
 	Origin       string
 	ModelRouting string
+	Budget       int
 }
 
 type assistantContinuationCall struct {
@@ -98,11 +99,15 @@ func (f *fakeRunController) RetestFinding(_ context.Context, _ string) (engine.R
 	return f.retestResult, f.retestErr
 }
 
-func (f *fakeRunController) StartRun(_ context.Context, engagementID, goal, origin, modelRouting string) (*domain.Run, error) {
+func (f *fakeRunController) StartRun(_ context.Context, engagementID, goal, origin, modelRouting string, budgetTokens ...int) (*domain.Run, error) {
+	budget := 0
+	if len(budgetTokens) > 0 {
+		budget = budgetTokens[0]
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.startCalls = append(f.startCalls, startRunCall{
-		EngagementID: engagementID, Goal: goal, Origin: origin, ModelRouting: modelRouting,
+		EngagementID: engagementID, Goal: goal, Origin: origin, ModelRouting: modelRouting, Budget: budget,
 	})
 	if f.startErr != nil {
 		return nil, f.startErr
@@ -112,7 +117,7 @@ func (f *fakeRunController) StartRun(_ context.Context, engagementID, goal, orig
 	}
 	return &domain.Run{
 		ID: "fake-run", EngagementID: engagementID, Goal: goal, Origin: origin,
-		Status: domain.RunQueued, ModelRoutingJSON: modelRouting, CreatedAt: time.Now().UTC(),
+		Status: domain.RunQueued, ModelRoutingJSON: modelRouting, BudgetTokens: budget, CreatedAt: time.Now().UTC(),
 	}, nil
 }
 

@@ -45,7 +45,9 @@ func validateModelRoutingObject(raw string) error {
 // StartRun validates the engagement authorization, creates a queued run with
 // an initial ready plan node, appends the run_created event and enqueues the
 // run job. On enqueue failure the run is marked failed with an event.
-func (e *Engine) StartRun(ctx context.Context, engagementID, goal, origin, modelRouting string) (*domain.Run, error) {
+// budgetTokens is an optional per-run token-budget override: the first value,
+// when > 0, replaces the policy default; omitted or 0 keeps the policy default.
+func (e *Engine) StartRun(ctx context.Context, engagementID, goal, origin, modelRouting string, budgetTokens ...int) (*domain.Run, error) {
 	if e == nil || e.Store == nil {
 		return nil, errors.New("engine: store is not configured")
 	}
@@ -82,13 +84,17 @@ func (e *Engine) StartRun(ctx context.Context, engagementID, goal, origin, model
 		return nil, err
 	}
 
+	budget := policy.DefaultBudgetTokens
+	if len(budgetTokens) > 0 && budgetTokens[0] > 0 {
+		budget = budgetTokens[0]
+	}
 	run := &domain.Run{
 		ID:               uuid.NewString(),
 		EngagementID:     engagementID,
 		Goal:             goal,
 		Origin:           origin,
 		Status:           domain.RunQueued,
-		BudgetTokens:     policy.DefaultBudgetTokens,
+		BudgetTokens:     budget,
 		ModelRoutingJSON: modelRouting,
 		CreatedAt:        now,
 	}
