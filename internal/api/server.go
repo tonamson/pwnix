@@ -68,6 +68,8 @@ type RunController interface {
 	// stay enforced by the worker.
 	StartPlaybookRun(ctx context.Context, engagementID, playbookName, version, paramsJSON, origin string) (*domain.Run, *domain.PlaybookRun, error)
 	EnqueuePOCReplay(ctx context.Context, p poc.POCReplayPayload) (string, error)
+	// RetestFinding re-runs a finding's http PoC against the in-scope target.
+	RetestFinding(ctx context.Context, findingID string) (engine.RetestResult, error)
 }
 
 // LabCommander enqueues Phase 3 lab service stop jobs on rtd's SQLite queue.
@@ -702,6 +704,7 @@ func New(deps Deps) *Server {
 			pr.Post("/{id}/evidence", s.createFindingEvidence)
 			pr.Get("/{id}/chains", s.listFindingChains)
 			pr.Post("/{id}/chains", s.createFindingChain)
+			pr.Post("/{id}/retest", s.retestFinding)
 		})
 		pr.Route("/api/v1/chains", func(pr chi.Router) {
 			pr.Post("/{id}/verify", s.verifyChain)

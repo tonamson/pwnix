@@ -90,6 +90,12 @@ type fakeRunController struct {
 	reportJobID    string
 	pocReplayErr   error
 	pocReplayJobID string
+	retestResult   engine.RetestResult
+	retestErr      error
+}
+
+func (f *fakeRunController) RetestFinding(_ context.Context, _ string) (engine.RetestResult, error) {
+	return f.retestResult, f.retestErr
 }
 
 func (f *fakeRunController) StartRun(_ context.Context, engagementID, goal, origin, modelRouting string) (*domain.Run, error) {

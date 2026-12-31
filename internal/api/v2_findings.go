@@ -12,9 +12,43 @@ import (
 	"github.com/google/uuid"
 
 	"pwnix/internal/domain"
+	"pwnix/internal/engine"
 	"pwnix/internal/evidence"
 	"pwnix/internal/store"
 )
+
+// retestFinding re-runs a finding's http PoC against the in-scope target to
+// check whether the issue is still exploitable. For a lab engagement with the
+// auto-approve policy the replay is enqueued immediately; a real target leaves
+// the approval pending for the operator (pending=true, no replay yet).
+func (s *Server) retestFinding(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Engine == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "run engine is not configured")
+		return
+	}
+	id := strings.TrimSpace(chi.URLParam(r, "id"))
+	res, err := s.deps.Engine.RetestFinding(r.Context(), id)
+	if err != nil {
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			writeError(w, http.StatusNotFound, "not_found", "finding not found")
+		case errors.Is(err, engine.ErrRetestNoPOC):
+			writeError(w, http.StatusUnprocessableEntity, "retest_no_poc", err.Error())
+		case errors.Is(err, engine.ErrRetestPOCNotHTTP):
+			writeError(w, http.StatusUnprocessableEntity, "retest_poc_not_http", err.Error())
+		case errors.Is(err, engine.ErrRetestNoTarget):
+			writeError(w, http.StatusUnprocessableEntity, "retest_no_target", err.Error())
+		default:
+			writeStoreErr(w, err, "finding not found")
+		}
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"approval_id":       res.ApprovalID,
+		"replay_request_id": res.ReplayRequestID,
+		"pending":           res.Pending,
+	})
+}
 
 func (s *Server) requireVerify(w http.ResponseWriter) bool {
 	if s.deps.Verify == nil || s.deps.Verify.Store == nil {
