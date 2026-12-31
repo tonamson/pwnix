@@ -107,15 +107,19 @@ const (
 	plannerMaxTokens    = 16384
 	workerMaxTokens     = 32768
 	reporterMaxTokens   = 32768
-	supervisorMaxTokens = 8192
+	supervisorMaxTokens = 16384
 
-	defaultWorkerMaxIterations     = 8
+	defaultWorkerMaxIterations = 8
 	// The supervisor orchestrates (read context -> create/configure run ->
 	// confirm) and never calls target-facing tools itself, so its per-turn
-	// budget is independent of the worker ceilings below. 4 was too low for a
-	// weaker model to finish a launch in one turn, leaving the chat stuck on
-	// "exceeded max iterations" with no run created.
-	defaultSupervisorMaxIterations = 12
+	// budget is independent of the worker exploitation ceilings. A low cap (4,
+	// then 12) left weaker models stuck on "exceeded max iterations" mid-launch,
+	// forcing the operator to type "continue". Give it the full orchestration
+	// budget so a launch completes in one turn without that friction. Runaway is
+	// still bounded: the shared loop stops after maxRepeatedIdenticalToolCalls
+	// identical calls or maxRepeatedUnchangedOutputs stalled outputs, and
+	// maxWorkerTotalIterations caps the total across any resumes.
+	defaultSupervisorMaxIterations = 40
 
 	// maxWorkerEvidenceReprompts bounds how many times a role that must gather
 	// evidence (e.g. recon http_fetch) is re-prompted to call its required tool
