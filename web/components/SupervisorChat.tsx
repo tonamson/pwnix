@@ -7,12 +7,15 @@ import {Link} from '@/i18n/navigation';
 import {
   apiPaths,
   createEngagementThread,
+  getEngagementAssistantThread,
   listApprovals,
+  listAssistantMessages,
   listRunsByEngagement,
   listSupervisorMessages,
   listSupervisorThreads,
   postSupervisorMessage,
 } from '@/lib/api';
+import {parseAssistantContent} from '@/lib/assistantUi.mjs';
 import ApprovalList from '@/components/ApprovalList';
 import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
@@ -278,6 +281,13 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
   const [streaming, setStreaming] = useState<StreamProgress | null>(null);
   const [input, setInput] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
+  // The global "Pwnix AI" assistant conversation that created this engagement,
+  // surfaced read-only so Supervisor Chat is not empty when the engagement was
+  // spun up from the assistant (whose messages live in a separate thread).
+  const [originThread, setOriginThread] = useState<{
+    title: string;
+    messages: {id: string; role: string; text: string}[];
+  } | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   // Standard chat scroll: only stick to the bottom when the operator is already
   // there; keep their position when they have scrolled up to read history.
@@ -294,6 +304,43 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     failed: tRuns('statusFailed'),
   };
   const statusText = (status: string) => statusLabels[status] ?? humanizeEnum(status);
+
+  // Load the assistant conversation that created this engagement (if any) once,
+  // read-only. 404 means the engagement was not created from an assistant
+  // thread; any error leaves the panel absent rather than blocking the chat.
+  useEffect(() => {
+    if (!ready || !token) {
+      setOriginThread(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const bound = await getEngagementAssistantThread(engagementId);
+        if (cancelled || !bound) {
+          if (!cancelled) setOriginThread(null);
+          return;
+        }
+        const msgs = await listAssistantMessages(bound.thread_id, {limit: 100});
+        if (cancelled) return;
+        const transcript = msgs
+          .slice()
+          .sort((a, b) => a.created_at.localeCompare(b.created_at))
+          .map((m) => ({
+            id: m.id,
+            role: m.role,
+            text: parseAssistantContent(m.content_json).text,
+          }))
+          .filter((m) => m.text.trim() !== '');
+        setOriginThread({title: bound.title, messages: transcript});
+      } catch {
+        if (!cancelled) setOriginThread(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [engagementId, ready, token, reloadKey]);
 
   useEffect(() => {
     if (!ready) return;
@@ -608,6 +655,27 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
+        {originThread && originThread.messages.length > 0 ? (
+          <details className="rounded-none border border-border bg-surface p-3">
+            <summary className="cursor-pointer text-sm font-semibold text-text">
+              {t('originConversationTitle')}
+            </summary>
+            <p className="mt-1 text-xs text-muted">{t('originConversationHint')}</p>
+            <div className="mt-2 space-y-2">
+              {originThread.messages.map((m) => (
+                <div key={m.id} className="rounded-none border border-border/60 bg-bg p-2">
+                  <Badge tone={m.role === 'operator' ? 'info' : 'neutral'}>
+                    {m.role === 'operator'
+                      ? t('originRoleOperator')
+                      : t('originRoleAssistant')}
+                  </Badge>
+                  <SafeMarkdown markdown={m.text} headingBase={4} className="mt-1 text-sm" />
+                </div>
+              ))}
+            </div>
+          </details>
+        ) : null}
+
         {error ? (
           <ErrorState
             title={t('errorTitle')}

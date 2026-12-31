@@ -454,6 +454,11 @@ func (s *Server) executeAssistantAction(ctx context.Context, action domain.Assis
 		if err != nil {
 			return assistantActionExecutionError(err)
 		}
+		// Bind this assistant thread to the engagement it just created so the
+		// engagement's Supervisor Chat can surface the originating conversation.
+		// Best-effort: the engagement already committed, so a bind failure only
+		// leaves Supervisor Chat without the link, it never fails the create.
+		_ = s.deps.Store.SetAssistantThreadEngagement(ctx, action.ThreadID, engagement.ID)
 		return map[string]any{
 			"engagement_id": engagement.ID,
 			"ui_path":       assistantSafeUIPath("/engagements?id=", engagement.ID),

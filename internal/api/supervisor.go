@@ -142,6 +142,27 @@ func (s *Server) listSupervisorThreads(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"data": out})
 }
 
+// getEngagementAssistantThread returns the global "Pwnix AI" assistant thread
+// bound to this engagement, i.e. the conversation that created it, or 404 when
+// the engagement was not created from an assistant thread. It lets Supervisor
+// Chat surface that originating conversation instead of appearing empty.
+func (s *Server) getEngagementAssistantThread(w http.ResponseWriter, r *http.Request) {
+	engagementID := chi.URLParam(r, "id")
+	if _, err := s.deps.Store.GetEngagement(r.Context(), engagementID); err != nil {
+		writeStoreErr(w, err, "engagement not found")
+		return
+	}
+	thread, err := s.deps.Store.GetAssistantThreadByEngagement(r.Context(), engagementID)
+	if err != nil {
+		writeStoreErr(w, err, "assistant thread not found")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"thread_id": thread.ID,
+		"title":     thread.Title,
+	})
+}
+
 func (s *Server) listSupervisorMessages(w http.ResponseWriter, r *http.Request) {
 	threadID := chi.URLParam(r, "id")
 	if _, err := s.deps.Store.GetSupervisorThread(r.Context(), threadID); err != nil {

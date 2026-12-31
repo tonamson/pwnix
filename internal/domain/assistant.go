@@ -170,8 +170,13 @@ type AssistantThread struct {
 	ID          string
 	Title       string
 	ContextJSON string
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// EngagementID is the engagement this thread created via a confirmed
+	// engagement.create action, empty if the thread never created one. It binds
+	// the global assistant conversation to an engagement so Supervisor Chat can
+	// surface it.
+	EngagementID string
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 type AssistantOperatorContent struct {

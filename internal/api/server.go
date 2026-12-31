@@ -320,6 +320,7 @@ func New(deps Deps) *Server {
 			})
 			pr.Post("/{id}/threads", s.createSupervisorThread)
 			pr.Get("/{id}/threads", s.listSupervisorThreads)
+			pr.Get("/{id}/assistant-thread", s.getEngagementAssistantThread)
 			pr.Post("/{id}/runs", s.createRun)
 			pr.Post("/{id}/cve-watch/run", s.runCVEWatch)
 			pr.Get("/{id}/report", s.getEngagementReport)

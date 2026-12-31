@@ -1247,6 +1247,10 @@
   },
   "Supervisor": {
     "title": "Supervisor chat",
+    "originConversationTitle": "Pwnix AI conversation that created this engagement",
+    "originConversationHint": "Read-only. This engagement was created from the global Pwnix AI assistant; continue the conversation there.",
+    "originRoleOperator": "Operator",
+    "originRoleAssistant": "Pwnix AI",
     "loading": "Loading...",
     "retry": "Retry",
     "threadCreateError": "Could not start a Supervisor chat",

@@ -1247,6 +1247,10 @@
   },
   "Supervisor": {
     "title": "Trò chuyện Supervisor",
+    "originConversationTitle": "Hội thoại Pwnix AI đã tạo engagement này",
+    "originConversationHint": "Chỉ đọc. Engagement này được tạo từ trợ lý Pwnix AI toàn cục; tiếp tục trò chuyện ở đó.",
+    "originRoleOperator": "Người vận hành",
+    "originRoleAssistant": "Pwnix AI",
     "loading": "Đang tải...",
     "retry": "Thử lại",
     "threadCreateError": "Không tạo được cuộc trò chuyện với Supervisor",

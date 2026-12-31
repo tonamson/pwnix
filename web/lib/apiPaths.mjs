@@ -38,6 +38,7 @@ export const apiPaths = {
     `/api/v1/engagements/${encodeId(id)}/scope-rules/${encodeId(ruleId)}`,
   engagementPolicy: (id) => `/api/v1/engagements/${encodeId(id)}/policy`,
   engagementThreads: (id) => `/api/v1/engagements/${encodeId(id)}/threads`,
+  engagementAssistantThread: (id) => `/api/v1/engagements/${encodeId(id)}/assistant-thread`,
   engagementRuns: (id) => `/api/v1/engagements/${encodeId(id)}/runs`,
   engagementReport: (id) => `/api/v1/engagements/${encodeId(id)}/report`,
   engagementReportExport: (id, params = {}) =>

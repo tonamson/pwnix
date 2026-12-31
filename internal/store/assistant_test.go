@@ -30,6 +30,29 @@ func newAssistantTestAction(id, threadID, requestMessageID, actionType, targetKe
 	}
 }
 
+func TestAssistantThreadEngagementBind(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	newAssistantTestThread(t, st, "th-eng", mustAssistantTime())
+
+	// Unbound: no thread resolves for the engagement, and the thread's id is empty.
+	_, err := st.GetAssistantThreadByEngagement(ctx, "eng-1")
+	require.ErrorIs(t, err, ErrNotFound)
+	got, err := st.GetAssistantThread(ctx, "th-eng")
+	require.NoError(t, err)
+	require.Empty(t, got.EngagementID)
+
+	// Bind, then resolve it in both directions.
+	require.NoError(t, st.SetAssistantThreadEngagement(ctx, "th-eng", "eng-1"))
+	bound, err := st.GetAssistantThreadByEngagement(ctx, "eng-1")
+	require.NoError(t, err)
+	require.Equal(t, "th-eng", bound.ID)
+	require.Equal(t, "eng-1", bound.EngagementID)
+	got, err = st.GetAssistantThread(ctx, "th-eng")
+	require.NoError(t, err)
+	require.Equal(t, "eng-1", got.EngagementID)
+}
+
 func TestAssistantThreadCRUDAndCursor(t *testing.T) {
 	ctx := context.Background()
 	st := newTestStore(t)

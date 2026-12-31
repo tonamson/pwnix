@@ -267,6 +267,7 @@ export type ApiPaths = {
   engagementScopeRule: (id: string, ruleId: string) => string;
   engagementPolicy: (id: string) => string;
   engagementThreads: (id: string) => string;
+  engagementAssistantThread: (id: string) => string;
   engagementRuns: (id: string) => string;
   engagementReport: (id: string) => string;
   engagementReportExport: (id: string, params?: ReportExportQuery) => string;

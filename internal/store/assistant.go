@@ -25,7 +25,7 @@ var (
 )
 
 const (
-	assistantThreadCols  = `id, title, context_json, created_at, updated_at`
+	assistantThreadCols  = `id, title, context_json, engagement_id, created_at, updated_at`
 	assistantMessageCols = `id, thread_id, role, content_json, context_json, usage_record_id, created_at`
 	assistantActionCols  = `id, thread_id, request_message_id, reply_message_id, context_json,
 		action_type, target_key, status, payload_json, payload_hash, summary_json,
@@ -94,8 +94,11 @@ func (s *Store) CreateAssistantThread(ctx context.Context, t domain.AssistantThr
 	if updatedAt.IsZero() || updatedAt.Before(createdAt) {
 		updatedAt = createdAt
 	}
+	// engagement_id is left NULL at creation and bound later by
+	// SetAssistantThreadEngagement when the thread creates an engagement, so the
+	// insert lists its columns explicitly rather than reusing the read-side cols.
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO assistant_threads (`+assistantThreadCols+`) VALUES (?,?,?,?,?)`,
+		`INSERT INTO assistant_threads (id, title, context_json, created_at, updated_at) VALUES (?,?,?,?,?)`,
 		t.ID, title, string(contextJSON), formatTime(createdAt), formatTime(updatedAt))
 	return mapConstraintErr(err)
 }
@@ -103,12 +106,38 @@ func (s *Store) CreateAssistantThread(ctx context.Context, t domain.AssistantThr
 func scanAssistantThread(sc scanner) (domain.AssistantThread, error) {
 	var t domain.AssistantThread
 	var createdAt, updatedAt string
-	if err := sc.Scan(&t.ID, &t.Title, &t.ContextJSON, &createdAt, &updatedAt); err != nil {
+	var engagementID sql.NullString
+	if err := sc.Scan(&t.ID, &t.Title, &t.ContextJSON, &engagementID, &createdAt, &updatedAt); err != nil {
 		return t, err
 	}
+	t.EngagementID = engagementID.String
 	t.CreatedAt = parseTime(createdAt)
 	t.UpdatedAt = parseTime(updatedAt)
 	return t, nil
+}
+
+// SetAssistantThreadEngagement binds a thread to the engagement it created. It
+// is a best-effort link set once, right after a confirmed engagement.create
+// action commits; a nil error with no rows affected means the thread is gone.
+func (s *Store) SetAssistantThreadEngagement(ctx context.Context, threadID, engagementID string) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE assistant_threads SET engagement_id=? WHERE id=?`, engagementID, threadID)
+	return mapConstraintErr(err)
+}
+
+// GetAssistantThreadByEngagement returns the assistant thread bound to an
+// engagement, or ErrNotFound if none created it. The newest binding wins when
+// more than one thread targets the same engagement.
+func (s *Store) GetAssistantThreadByEngagement(ctx context.Context, engagementID string) (*domain.AssistantThread, error) {
+	t, err := scanAssistantThread(s.db.QueryRowContext(ctx,
+		`SELECT `+assistantThreadCols+` FROM assistant_threads WHERE engagement_id=? ORDER BY updated_at DESC, id DESC LIMIT 1`, engagementID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &t, nil
 }
 
 func (s *Store) GetAssistantThread(ctx context.Context, id string) (*domain.AssistantThread, error) {
