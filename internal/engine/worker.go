@@ -1449,6 +1449,32 @@ func (e *Engine) runInternalToolExecution(
 	return finish(inv.ID, "")
 }
 
+// toolCallHardTimeout is the per-tool-call liveness backstop: no single tool
+// call may block a worker longer than this, regardless of the tool's own
+// timeouts (or lack of one). Generous on purpose — it catches genuine hangs
+// (dead socket, wedged sandbox), not normal long-running scans/exploits. A
+// package var so tests can shorten it.
+var toolCallHardTimeout = 10 * time.Minute
+
+// isHardToolTimeout reports that a tool call blew the hard per-call timeout
+// while the parent run context is still live — i.e. the call wedged, the run
+// did not. A cancelled/expired parent is a real shutdown, not a tool hang.
+func isHardToolTimeout(parentCtx, callCtx context.Context) bool {
+	return parentCtx.Err() == nil && callCtx.Err() == context.DeadlineExceeded
+}
+
+// hardTimeoutOutcome is the failed tool result surfaced when a call is cut off by
+// the hard timeout, so the agent sees a failed tool and re-plans instead of the
+// worker loop wedging (the node is not failed).
+func (e *Engine) hardTimeoutOutcome() agents.ToolCallOutcome {
+	var o agents.ToolCallOutcome
+	o.Status = agents.ToolStatusFailed
+	o.Error = "tool call exceeded hard timeout"
+	o.SanitizedArguments = "{}"
+	NormalizeToolOutcome(&o, e.effectiveRedactor())
+	return o
+}
+
 func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall, nonce, approvalID string) (agents.ToolCallOutcome, error) {
 	_ = nonce
 	var outcome agents.ToolCallOutcome
@@ -3053,7 +3079,13 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		MaxIterations:      workerMaxIterationsForRole(node.AgentRole, pol.AutoApproveHTTPFetch),
 		TrustedLab:         pol.AutoApproveHTTPFetch,
 		ExecuteTool: func(callCtx context.Context, call providers.ToolCall) (agents.ToolCallOutcome, error) {
-			return e.executeToolCall(callCtx, run, node, call, nonce, "")
+			tctx, cancel := context.WithTimeout(callCtx, toolCallHardTimeout)
+			defer cancel()
+			outcome, err := e.executeToolCall(tctx, run, node, call, nonce, "")
+			if err != nil && isHardToolTimeout(callCtx, tctx) {
+				return e.hardTimeoutOutcome(), nil
+			}
+			return outcome, err
 		},
 		SanitizeToolCallArguments: func(callCtx context.Context, call providers.ToolCall) (string, error) {
 			return e.safeInternalHistoryArgs(callCtx, run, call), nil
