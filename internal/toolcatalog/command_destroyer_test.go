@@ -66,3 +66,22 @@ func TestCustomDestructivePatterns(t *testing.T) {
 	SetCustomDestructivePatterns(nil)
 	require.Equal(t, "remote_exec", ClassifyCommand("flushall"))
 }
+
+// TestOwnerAuthorizedDestructive: owner standing pre-authorization permits a
+// specific destructive command for autonomous runs; everything else stays denied.
+func TestOwnerAuthorizedDestructive(t *testing.T) {
+	t.Cleanup(func() { SetOwnerAuthorizedDestructive(nil) })
+
+	// Empty list → nothing pre-authorized.
+	require.False(t, IsOwnerAuthorizedCommand("rm -rf /var/lab/scratch"))
+
+	SetOwnerAuthorizedDestructive([]string{"rm -rf /var/lab/scratch"})
+
+	require.True(t, IsOwnerAuthorizedCommand("RM -rf /var/lab/scratch"))
+	// A different destructive command is NOT covered.
+	require.False(t, IsOwnerAuthorizedCommand("rm -rf /etc"))
+	require.False(t, IsOwnerAuthorizedCommand("mkfs.ext4 /dev/sda"))
+
+	SetOwnerAuthorizedDestructive(nil)
+	require.False(t, IsOwnerAuthorizedCommand("rm -rf /var/lab/scratch"))
+}

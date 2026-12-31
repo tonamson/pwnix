@@ -19,6 +19,7 @@ import (
 	"pwnix/internal/ratelimit"
 	"pwnix/internal/scope"
 	"pwnix/internal/store"
+	"pwnix/internal/toolcatalog"
 	"pwnix/internal/vault"
 )
 
@@ -457,6 +458,57 @@ func (g *InternalToolGate) redactGateText(raw string) string {
 	return truncateRunes(strings.TrimSpace(out), 512)
 }
 
+// isLocalExecNetworkMode reports whether a tool executes on the operator's own
+// host/infra rather than sending its payload to an engagement target. Only these
+// tools are scanned for destructive commands: a destructive-looking payload sent
+// to the victim (e.g. a SQLi string) is legitimate offensive testing and must
+// not be blocked.
+func isLocalExecNetworkMode(mode string) bool {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "local", "offline", "none":
+		return true
+	}
+	return false
+}
+
+// firstBlockedDestructiveCommand walks the tool arguments and returns the first
+// string value that classifies as a destructive command and is NOT covered by
+// the owner's standing pre-authorization. The check is deterministic — it runs
+// on the literal argument bytes, not on the model's reasoning — so a
+// prompt-injected agent cannot talk its way past it.
+func firstBlockedDestructiveCommand(raw json.RawMessage) (string, bool) {
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return "", false
+	}
+	var found string
+	var walk func(any) bool
+	walk = func(n any) bool {
+		switch x := n.(type) {
+		case string:
+			if toolcatalog.ClassifyCommand(x) == "destructive" && !toolcatalog.IsOwnerAuthorizedCommand(x) {
+				found = x
+				return true
+			}
+		case map[string]any:
+			for _, c := range x {
+				if walk(c) {
+					return true
+				}
+			}
+		case []any:
+			for _, c := range x {
+				if walk(c) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	walk(v)
+	return found, found != ""
+}
+
 func gateDenyResult(base GateResult, code, reason string, retryable bool, hint string) GateResult {
 	reason = strings.TrimSpace(reason)
 	if reason == "" {
@@ -546,6 +598,18 @@ func (g *InternalToolGate) Authorize(ctx context.Context, req InternalToolGateRe
 
 	if !req.Engagement.Authorized(now) {
 		return finishDeny("engagement_not_authorized", "engagement is not active or is outside its authorized validity window", "engagement must be active and authorized")
+	}
+
+	// Prompt-injection-resistant hard block: a local-execution tool whose
+	// arguments contain a destructive bash/SQL command is cancelled outright,
+	// never routed to approval, protecting both the operator's own host and the
+	// victim's systems. The agent cannot override it; the denial is returned to
+	// the model, which re-plans. For autonomous runs the owner pre-authorizes
+	// specific commands up front via PWNIX_OWNER_AUTHORIZED_DESTRUCTIVE.
+	if isLocalExecNetworkMode(spec.NetworkMode) {
+		if cmd, blocked := firstBlockedDestructiveCommand(args); blocked {
+			return finishDeny("destructive_command_blocked", "destructive local command blocked: "+cmd, "this command class cannot run on operator-controlled hosts; it is blocked deterministically and the agent cannot approve it. If the owner intends autonomous destructive actions, pre-authorize specific commands via PWNIX_OWNER_AUTHORIZED_DESTRUCTIVE")
+		}
 	}
 
 	// Credential staging and raw-secret/approval-argument rejection apply to

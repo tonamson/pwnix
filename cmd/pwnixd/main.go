@@ -101,6 +101,13 @@ func run(cfg config.Config, logger *slog.Logger) error {
 		toolcatalog.SetCustomDestructivePatterns(pats)
 		logger.Info("loaded extra destructive command patterns", "count", len(pats))
 	}
+	// Owner standing pre-authorization: destructive commands the owner permits
+	// for autonomous runs. Everything outside this list stays hard-denied.
+	if allow := strings.TrimSpace(os.Getenv("PWNIX_OWNER_AUTHORIZED_DESTRUCTIVE")); allow != "" {
+		pats := strings.Split(allow, ",")
+		toolcatalog.SetOwnerAuthorizedDestructive(pats)
+		logger.Info("loaded owner-authorized destructive commands", "count", len(pats))
+	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return err
 	}

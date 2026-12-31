@@ -44,6 +44,49 @@ func matchesCustomDestructive(normalized string) bool {
 	return false
 }
 
+var (
+	ownerAuthorizedMu       sync.RWMutex
+	ownerAuthorizedPatterns []string
+)
+
+// SetOwnerAuthorizedDestructive sets the owner's standing pre-authorization list
+// for otherwise-blocked destructive commands, used when the owner runs fully
+// autonomously. It is deterministic and owner-set in advance — the LLM can never
+// extend it — so an injected agent cannot authorize its own destruction: only a
+// command that both classifies destructive AND matches an owner-authorized
+// pattern is permitted (see IsOwnerAuthorizedCommand). Patterns are normalized
+// like commands; nil/empty clears the list (back to hard-deny for all
+// destructive commands).
+func SetOwnerAuthorizedDestructive(patterns []string) {
+	normalized := make([]string, 0, len(patterns))
+	for _, p := range patterns {
+		if n := normalizeCommandText(p); n != "" {
+			normalized = append(normalized, n)
+		}
+	}
+	ownerAuthorizedMu.Lock()
+	ownerAuthorizedPatterns = normalized
+	ownerAuthorizedMu.Unlock()
+}
+
+// IsOwnerAuthorizedCommand reports whether the command matches the owner's
+// standing pre-authorization list. Returns false when the list is empty, so the
+// default remains hard-deny.
+func IsOwnerAuthorizedCommand(command string) bool {
+	normalized := normalizeCommandText(command)
+	if normalized == "" {
+		return false
+	}
+	ownerAuthorizedMu.RLock()
+	defer ownerAuthorizedMu.RUnlock()
+	for _, p := range ownerAuthorizedPatterns {
+		if strings.Contains(normalized, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // ClassifyCommand applies the shared U2 command classifier to a manifest
 // command/script argument. It returns "destructive", "persistence" or
 // "remote_exec" and is case-insensitive; Unicode whitespace, control
