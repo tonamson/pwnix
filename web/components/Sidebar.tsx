@@ -92,38 +92,19 @@ export const NAV_GROUPS: NavGroup[] = [
   {
     key: 'evidence',
     items: [
-      {
-        href: '/findings',
-        labelKey: 'findings',
-        icon: 'findings',
-        tier: 'core',
-        simpleLabelKey: 'simpleFindings',
-        descKey: 'descFindings',
-        coreOrder: 5,
-      },
-      {
-        href: '/reports',
-        labelKey: 'reports',
-        icon: 'reports',
-        tier: 'core',
-        simpleLabelKey: 'simpleReports',
-        descKey: 'descReports',
-        coreOrder: 7,
-      },
+      // Findings + reports are reached from the chat-first view (graph node →
+      // finding in a new tab; report via the export button), so they live under
+      // Advanced rather than the Simple rail.
+      {href: '/findings', labelKey: 'findings', icon: 'findings'},
+      {href: '/reports', labelKey: 'reports', icon: 'reports'},
     ],
   },
   {
     key: 'target',
     items: [
-      {
-        href: '/topology',
-        labelKey: 'topology',
-        icon: 'topology',
-        tier: 'core',
-        simpleLabelKey: 'simpleTopology',
-        descKey: 'descTopology',
-        coreOrder: 6,
-      },
+      // Topology is an operational drill-down; the chat-first graph covers the
+      // at-a-glance view, so topology moves under Advanced.
+      {href: '/topology', labelKey: 'topology', icon: 'topology'},
       {
         href: '/providers',
         labelKey: 'providers',
