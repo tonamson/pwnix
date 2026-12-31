@@ -799,27 +799,31 @@ func (e *Engine) autoApproveSandboxTool(ctx context.Context, run *domain.Run, re
 // before any finding. Production caps are unchanged. Both stay under
 // agents.maxWorkerTotalIterations (40) so the cross-resume budget still governs.
 func workerMaxIterationsForRole(role string, trustedLab bool) int {
+	// Trusted lab: effectively uncapped per node. Red-team depth must not die on
+	// a fixed turn count — a node digs until it finishes or a genuine loop guard
+	// (identical/unchanged-output) stops it, bounded only by the raised lab
+	// budget ceiling and the operator token budget. Clamped to the lab total
+	// ceiling at the worker anyway.
+	if trustedLab {
+		return workerLabNodeIterations
+	}
 	switch role {
 	case agents.RoleExploit, agents.RoleVerifier:
-		if trustedLab {
-			return 34
-		}
 		return 22
 	case agents.RoleRecon:
 		// Full-toolset recon runs nmap/httpx/katana/ffuf/nikto plus many
 		// http_fetch calls and authors a PoC per finding; the old cap of 16
 		// truncated it mid-enumeration once the active scanners were unlocked.
-		if trustedLab {
-			return 34
-		}
 		return 28
 	default:
-		if trustedLab {
-			return 14
-		}
 		return 10
 	}
 }
+
+// workerLabNodeIterations is the per-node turn budget for trusted-lab runs. Set
+// at the lab cross-resume ceiling so one node invocation can use the whole lab
+// budget; the real stops are the lab budget ceiling and the loop guards.
+const workerLabNodeIterations = 200
 
 func (e *Engine) executeInternalToolCall(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall, nonce, approvalID string, approved bool) (agents.ToolCallOutcome, error) {
 	_ = nonce
@@ -3047,6 +3051,7 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		Nonce:              nonce,
 		InitialMessages:    initial,
 		MaxIterations:      workerMaxIterationsForRole(node.AgentRole, pol.AutoApproveHTTPFetch),
+		TrustedLab:         pol.AutoApproveHTTPFetch,
 		ExecuteTool: func(callCtx context.Context, call providers.ToolCall) (agents.ToolCallOutcome, error) {
 			return e.executeToolCall(callCtx, run, node, call, nonce, "")
 		},

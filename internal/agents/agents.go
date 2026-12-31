@@ -142,6 +142,21 @@ const (
 	maxRepeatedTargetCallsWithLure = 6
 	maxRepeatedUnchangedOutputs    = 4
 	maxWorkerToolArgumentKeyBytes  = 4096
+
+	// Trusted-lab budget ceilings. A trusted-lab run (WorkerRequest.TrustedLab,
+	// set from auto_approve_http_fetch) is an owner-authorized engagement against
+	// an isolated vulnerable lab, where the agent must authenticate and drive a
+	// long multi-step exploit + PoC + verification in one node. The production
+	// budgets above hard-fail that work mid-exploitation (observed: "exceeded max
+	// iterations"), so these raise the budget ceilings far higher — effectively
+	// uncapped for a benchmark while still bounding catastrophic runaway. The
+	// genuine loop/injection guards (maxRepeatedIdenticalToolCalls,
+	// maxRepeatedUnchangedOutputs, maxRepeatedTargetCallsWithLure, per-response
+	// batch and output-byte caps) are NOT relaxed and still stop a stuck or
+	// prompt-injected loop. Production budgets are unchanged.
+	maxWorkerTotalIterationsLab = 200
+	maxWorkerToolCallsLab       = 600
+	maxRepeatedTargetCallsLab   = 200
 )
 
 // Gateway is the provider call surface used by the agents. The runtime passes

@@ -149,6 +149,11 @@ type WorkerRequest struct {
 	Nonce             string
 	InitialMessages   []providers.Message
 	MaxIterations     int
+	// TrustedLab raises the cross-resume budget ceilings (total iterations, total
+	// tool calls, repeated-target calls) for an owner-authorized trusted-lab run
+	// so a long multi-step lab exploit finishes instead of hard-failing on the
+	// production budget. Genuine loop/injection guards are unaffected.
+	TrustedLab bool
 	ExecuteTool       func(ctx context.Context, call providers.ToolCall) (ToolCallOutcome, error)
 	// SanitizeToolCallArguments, when non-nil, maps a model tool call to the
 	// safe canonical arguments echoed back in assistant history before the
@@ -801,6 +806,17 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 	if maxIterations <= 0 {
 		maxIterations = defaultWorkerMaxIterations
 	}
+	// Budget ceilings: raised for a trusted-lab run so long multi-step lab
+	// exploitation finishes; production keeps the bounded defaults. The genuine
+	// loop/injection guards below are not affected by TrustedLab.
+	totalIterCap := maxWorkerTotalIterations
+	toolCallCap := maxWorkerToolCalls
+	targetCallCap := maxRepeatedTargetCalls
+	if req.TrustedLab {
+		totalIterCap = maxWorkerTotalIterationsLab
+		toolCallCap = maxWorkerToolCallsLab
+		targetCallCap = maxRepeatedTargetCallsLab
+	}
 	cc := req.Call
 	if cc.RunID == "" {
 		cc.RunID = req.RunID
@@ -846,19 +862,19 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 	targetCounts := conv.TargetCounts
 	lureSignals := conv.LureSignals
 	outputHashes := conv.OutputHashes
-	if priorIterations >= maxWorkerTotalIterations {
+	if priorIterations >= totalIterCap {
 		result.Messages = messages
-		return result, fmt.Errorf("worker: iteration budget exhausted across resumes (%d/%d assistant turns)", priorIterations, maxWorkerTotalIterations)
+		return result, fmt.Errorf("worker: iteration budget exhausted across resumes (%d/%d assistant turns)", priorIterations, totalIterCap)
 	}
-	if priorToolCalls >= maxWorkerToolCalls {
+	if priorToolCalls >= toolCallCap {
 		result.Messages = messages
-		return result, fmt.Errorf("worker: tool call budget exhausted across resumes (%d/%d calls)", priorToolCalls, maxWorkerToolCalls)
+		return result, fmt.Errorf("worker: tool call budget exhausted across resumes (%d/%d calls)", priorToolCalls, toolCallCap)
 	}
 	if priorOutputBytes >= maxWorkerToolOutputBytes {
 		result.Messages = messages
 		return result, fmt.Errorf("worker: tool output budget exhausted across resumes (%d/%d bytes)", priorOutputBytes, maxWorkerToolOutputBytes)
 	}
-	if remaining := maxWorkerTotalIterations - priorIterations; maxIterations > remaining {
+	if remaining := totalIterCap - priorIterations; maxIterations > remaining {
 		maxIterations = remaining
 	}
 	toolCallsUsed := priorToolCalls
@@ -999,7 +1015,7 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 			preTrapReason := ""
 			if len(res.ToolCalls) > maxWorkerToolCallsPerResponse {
 				preTrapReason = "excessive_tool_batch"
-			} else if toolCallsUsed+len(res.ToolCalls) > maxWorkerToolCalls {
+			} else if toolCallsUsed+len(res.ToolCalls) > toolCallCap {
 				preTrapReason = "tool_call_budget_exhausted"
 			} else {
 				batchCounts := map[string]int{}
@@ -1103,7 +1119,7 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 				}
 				targetKey := workerToolTargetKey(call.Name, call.Arguments)
 				targetCounts[targetKey]++
-				if targetCounts[targetKey] >= maxRepeatedTargetCalls ||
+				if targetCounts[targetKey] >= targetCallCap ||
 					(lureSignalTotal() > 0 && targetCounts[targetKey] >= maxRepeatedTargetCallsWithLure) {
 					triggerTrap("repeated_target_calls")
 				}
