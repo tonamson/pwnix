@@ -2,8 +2,47 @@ package toolcatalog
 
 import (
 	"strings"
+	"sync"
 	"unicode"
 )
+
+var (
+	customDestructiveMu       sync.RWMutex
+	customDestructivePatterns []string
+)
+
+// SetCustomDestructivePatterns replaces the operator-supplied list of extra
+// dangerous command patterns. This is the single, flexible place to extend the
+// guard with new dangerous commands (database DROPs, custom teardown tools,
+// cluster/infra destroyers, ...) without a code change. Each pattern is matched
+// case-insensitively as a normalized substring against every classified command;
+// any match escalates the command to "destructive" (which then requires the
+// stronger approval path). Write patterns in plain form — "drop table",
+// "rm -rf", "flushall", "terraform destroy" — they are normalized like commands,
+// so whitespace, case, control and zero-width characters do not matter. Passing
+// nil or an empty slice clears the list.
+func SetCustomDestructivePatterns(patterns []string) {
+	normalized := make([]string, 0, len(patterns))
+	for _, p := range patterns {
+		if n := normalizeCommandText(p); n != "" {
+			normalized = append(normalized, n)
+		}
+	}
+	customDestructiveMu.Lock()
+	customDestructivePatterns = normalized
+	customDestructiveMu.Unlock()
+}
+
+func matchesCustomDestructive(normalized string) bool {
+	customDestructiveMu.RLock()
+	defer customDestructiveMu.RUnlock()
+	for _, p := range customDestructivePatterns {
+		if strings.Contains(normalized, p) {
+			return true
+		}
+	}
+	return false
+}
 
 // ClassifyCommand applies the shared U2 command classifier to a manifest
 // command/script argument. It returns "destructive", "persistence" or
@@ -12,17 +51,71 @@ import (
 // obfuscation cannot change the classification. Destructive matches take
 // precedence over persistence (fail-closed policy escalation).
 func ClassifyCommand(s string) string {
+	normalized := normalizeCommandText(s)
 	tokens := commandTokens(s)
 	if len(tokens) == 0 {
 		return "remote_exec"
 	}
-	if isDestructiveTokens(tokens) {
+	if isDestructiveTokens(tokens) || isOpaqueDangerousCommand(tokens, normalized) || matchesCustomDestructive(normalized) {
 		return "destructive"
 	}
-	if isPersistenceTokens(tokens, normalizeCommandText(s)) {
+	if isPersistenceTokens(tokens, normalized) {
 		return "persistence"
 	}
 	return "remote_exec"
+}
+
+// isOpaqueDangerousCommand flags commands whose real effect the token classifier
+// cannot see because the payload is fetched, decoded or evaluated at runtime, or
+// executed through an interpreter primitive. These are escalated to destructive
+// (fail-closed) so an autonomous agent cannot slip a destructive action past the
+// static classifier by encoding or indirection.
+func isOpaqueDangerousCommand(tokens []string, normalized string) bool {
+	for _, tok := range tokens {
+		if commandTokenBase(tok) == "eval" {
+			return true
+		}
+	}
+	// SQL data destruction.
+	if strings.Contains(normalized, "drop table") ||
+		strings.Contains(normalized, "drop database") ||
+		strings.Contains(normalized, "truncate table") {
+		return true
+	}
+	// Interpreter shell-exec primitives: arbitrary command execution with a
+	// runtime-constructed, statically-opaque argument.
+	for _, p := range []string{"os.system", "subprocess", "pty.spawn", "popen(", "runtime.getruntime"} {
+		if strings.Contains(normalized, p) {
+			return true
+		}
+	}
+	// A fetched or decoded payload piped into a bare shell interpreter
+	// (curl|sh, base64 -d|bash): the content is unknowable at classify time.
+	payloadSource, bareShell := false, false
+	for i, tok := range tokens {
+		switch commandTokenBase(tok) {
+		case "curl", "wget", "fetch", "base64", "xxd", "openssl", "uudecode", "certutil":
+			payloadSource = true
+		case "sh", "bash", "zsh", "dash", "ksh":
+			if !shellHasScriptArg(tokens, i) {
+				bareShell = true
+			}
+		}
+	}
+	return payloadSource && bareShell
+}
+
+// shellHasScriptArg reports whether the shell token at index i is followed by a
+// non-flag argument (a script file or command), meaning it is NOT reading piped
+// stdin. A bare shell with no such argument executes whatever is piped in.
+func shellHasScriptArg(tokens []string, i int) bool {
+	for j := i + 1; j < len(tokens); j++ {
+		if strings.HasPrefix(tokens[j], "-") {
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 func normalizeCommandText(s string) string {
@@ -77,10 +170,17 @@ func commandTokenBase(tok string) string {
 func isDestructiveTokens(tokens []string) bool {
 	for i, tok := range tokens {
 		base := commandTokenBase(tok)
+		// Disk/filesystem destroyers (mkfs, mkfs.ext4, mkfs.xfs, ...).
+		if strings.HasPrefix(base, "mkfs") {
+			return true
+		}
 		switch base {
 		case "format", "format.com", "shutdown", "reboot", "reboot-computer",
 			"restart-computer", "stop-computer", "bcdedit",
-			"clear-disk", "initialize-disk":
+			"clear-disk", "initialize-disk",
+			// Disk/filesystem/data destroyers.
+			"dd", "shred", "wipefs", "sgdisk", "sfdisk", "fdisk", "parted",
+			"truncate", "mkfs":
 			return true
 		case "rm":
 			seenR, seenF := false, false

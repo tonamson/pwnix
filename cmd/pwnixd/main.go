@@ -60,6 +60,7 @@ import (
 	"pwnix/internal/secrets"
 	"pwnix/internal/services"
 	"pwnix/internal/store"
+	"pwnix/internal/toolcatalog"
 	"pwnix/internal/tor"
 	"pwnix/internal/vault"
 	"pwnix/internal/verify"
@@ -93,6 +94,13 @@ func run(cfg config.Config, logger *slog.Logger) error {
 	defer stop()
 
 	logger.Info("rtd starting", "data_dir", cfg.DataDir, "log_dir", cfg.LogDir, "http_addr", cfg.HTTPAddr, "log_level", cfg.LogLevel)
+	// Operator-supplied extra dangerous-command patterns (comma-separated),
+	// escalated to "destructive" by the command classifier for every agent.
+	if extra := strings.TrimSpace(os.Getenv("PWNIX_EXTRA_DESTRUCTIVE_PATTERNS")); extra != "" {
+		pats := strings.Split(extra, ",")
+		toolcatalog.SetCustomDestructivePatterns(pats)
+		logger.Info("loaded extra destructive command patterns", "count", len(pats))
+	}
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return err
 	}
