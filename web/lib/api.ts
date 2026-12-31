@@ -746,6 +746,25 @@ export function stopRun(runId: string): Promise<Run> {
   return runAction(runId, 'stop');
 }
 
+export type RetestResponse = {
+  approval_id: string;
+  replay_request_id: string;
+  pending: boolean;
+};
+
+// retestFinding re-runs a finding's http PoC against the target to check if it
+// is fixed. Lab auto-approves and runs it (pending=false); a real target queues
+// an approval (pending=true). Backend: POST /api/v1/findings/{id}/retest.
+export function retestFinding(findingId: string): Promise<RetestResponse> {
+  return apiFetch<RetestResponse>(apiPaths.findingRetest(findingId), {method: 'POST'});
+}
+
+// rescanCampaign starts a new run for the campaign, reusing the most recent
+// run's goal + routing. Backend: POST /api/v1/campaigns/{id}/rescan.
+export function rescanCampaign(engagementId: string): Promise<{run_id: string}> {
+  return apiFetch<{run_id: string}>(apiPaths.campaignRescan(engagementId), {method: 'POST'});
+}
+
 export function listRunNodes(runId: string, options: ApiRequestOptions = {}): Promise<Node[]> {
   return apiList<Node>(apiPaths.runNodes(runId), options);
 }

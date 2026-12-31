@@ -165,6 +165,7 @@ export const apiPaths = {
   runFindings: (runId) => `/api/v1/runs/${encodeId(runId)}/findings`,
   findings: () => '/api/v1/findings',
   findingEvidence: (id) => `/api/v1/findings/${encodeId(id)}/evidence`,
+  findingRetest: (id) => `/api/v1/findings/${encodeId(id)}/retest`,
 
   // V2 U2 playbooks and ATT&CK timeline.
   playbooks: (params = {}) =>
@@ -450,6 +451,7 @@ export const apiPaths = {
     `/api/v1/campaigns/${encodeId(id)}/labs/${encodeId(labId)}/${encodeId(action)}`,
   campaignTriggers: (id) => `/api/v1/campaigns/${encodeId(id)}/triggers`,
   campaignEvents: (id) => `/api/v1/campaigns/${encodeId(id)}/events`,
+  campaignRescan: (id) => `/api/v1/campaigns/${encodeId(id)}/rescan`,
   agentSkills: () => '/api/v1/agents/skills',
 
   // Autonomous Impact Maximization A8 goals, campaign, iterations, scorecard, stop.
