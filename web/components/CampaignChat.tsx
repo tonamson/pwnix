@@ -785,7 +785,7 @@ export default function CampaignChat({
         </div>
       ) : detail ? (
         <>
-          <div className="flex flex-wrap items-center gap-2 rounded-md border border-border p-2 text-sm">
+          <div className="flex flex-wrap items-center gap-2 rounded-none border border-border p-2 text-sm">
             <Badge tone={lab ? 'info' : 'warning'}>{lab ? 'LAB' : 'PRODUCTION'}</Badge>
             <Badge tone={canAct ? 'success' : 'neutral'}>{engagement?.status ?? '—'}</Badge>
             {running ? (
