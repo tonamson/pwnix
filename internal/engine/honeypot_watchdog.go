@@ -20,6 +20,11 @@ const honeypotEndpointThreshold = 12
 // maxHoneypotHints caps how many dead-end endpoints are listed to the planner.
 const maxHoneypotHints = 8
 
+// suspiciousMinFindings is the floor of findings at one endpoint before an
+// abnormally high finding-per-probe yield is treated as a possible honeypot
+// feeding fabricated findings (below it the ratio is too noisy to trust).
+const suspiciousMinFindings = 3
+
 var endpointURLRe = regexp.MustCompile(`https?://[^\s"'\\]+`)
 
 // honeypotEndpointHints returns a Frontier observation listing endpoints the run
@@ -53,21 +58,38 @@ func (e *Engine) honeypotEndpointHints(ctx context.Context, runID string) string
 		return ""
 	}
 	findings, _ := e.Store.ListFindingsByRun(ctx, runID)
-	hints := make([]string, 0, len(counts))
+	deadEnd := make([]string, 0, len(counts))
+	suspicious := make([]string, 0, len(counts))
 	for ep, n := range counts {
-		if n >= honeypotEndpointThreshold && !endpointInFindings(ep, findings) {
-			hints = append(hints, ep)
+		fc := countEndpointFindings(ep, findings)
+		if n >= honeypotEndpointThreshold && fc == 0 {
+			deadEnd = append(deadEnd, ep)
+		}
+		// Abnormal yield: at least suspiciousMinFindings findings and more
+		// findings than probe calls — a real surface costs several probes per
+		// finding, so this is the signature of a honeypot handing out fakes.
+		if fc >= suspiciousMinFindings && fc >= n {
+			suspicious = append(suspicious, ep)
 		}
 	}
-	if len(hints) == 0 {
-		return ""
+	var parts []string
+	if len(deadEnd) > 0 {
+		sort.Strings(deadEnd)
+		if len(deadEnd) > maxHoneypotHints {
+			deadEnd = deadEnd[:maxHoneypotHints]
+		}
+		parts = append(parts, "Observed dead-end endpoints (heavily probed, no verified finding): "+
+			strings.Join(deadEnd, ", ")+".")
 	}
-	sort.Strings(hints)
-	if len(hints) > maxHoneypotHints {
-		hints = hints[:maxHoneypotHints]
+	if len(suspicious) > 0 {
+		sort.Strings(suspicious)
+		if len(suspicious) > maxHoneypotHints {
+			suspicious = suspicious[:maxHoneypotHints]
+		}
+		parts = append(parts, "Suspiciously high finding yield (possible honeypot feeding fabricated findings; treat as low-trust and verify before mining): "+
+			strings.Join(suspicious, ", ")+".")
 	}
-	return "Observed dead-end endpoints (heavily probed, no verified finding): " +
-		strings.Join(hints, ", ") + "."
+	return strings.Join(parts, " ")
 }
 
 // endpointKey extracts a lowercased scheme://host/path key (no query or
@@ -88,22 +110,29 @@ func endpointKey(argsJSON, argvJSON string) string {
 	return strings.ToLower(u.Scheme + "://" + u.Host + u.Path)
 }
 
-// endpointInFindings reports whether an endpoint produced any finding (its
-// host+path shows up in a finding summary), making it productive, not a
-// honeypot.
-func endpointInFindings(ep string, findings []domain.Finding) bool {
+// countEndpointFindings counts findings whose summary references an endpoint
+// (its host+path), used both to tell a productive endpoint from a dead end and
+// to measure finding-per-probe yield.
+func countEndpointFindings(ep string, findings []domain.Finding) int {
 	needle := ep
 	if u, err := url.Parse(ep); err == nil && u.Host != "" {
 		needle = strings.ToLower(u.Host + u.Path)
 	}
 	needle = strings.TrimSuffix(needle, "/")
 	if needle == "" {
-		return false
+		return 0
 	}
+	n := 0
 	for _, f := range findings {
 		if strings.Contains(strings.ToLower(f.Summary), needle) {
-			return true
+			n++
 		}
 	}
-	return false
+	return n
+}
+
+// endpointInFindings reports whether an endpoint produced any finding, making it
+// productive, not a dead end.
+func endpointInFindings(ep string, findings []domain.Finding) bool {
+	return countEndpointFindings(ep, findings) > 0
 }
