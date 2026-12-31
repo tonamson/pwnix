@@ -12,7 +12,7 @@
 # Optional environment for environments where compose networking is exhausted:
 #   PWNIX_GOTOOL_IMAGE            prebuilt gotool image for `docker run --network none`
 #   PWNIX_GOTOOL_MOD_VOLUME       module cache volume mounted read-only at /go/pkg/mod
-#   PWNIX_WEB_IMAGE               prebuilt web container image (node:24-alpine pinned)
+#   PWNIX_WEB_IMAGE               prebuilt web container image (node:26-alpine pinned)
 #   PWNIX_WEB_NODE_MODULES_VOLUME pre-populated web node_modules volume
 #   PWNIX_SKIP_COMPOSE_BUILD=1    skip only the compose image build step
 set -euo pipefail
