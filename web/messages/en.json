@@ -1139,6 +1139,7 @@
   },
   "Approvals": {
     "title": "Approvals",
+    "readOnlyDecisionHint": "Read-only summary — approvals are decided on the Approvals page.",
     "loading": "Loading...",
     "empty": "No approvals for this status.",
     "statusFilter": "Status",

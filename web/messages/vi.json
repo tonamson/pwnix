@@ -1139,6 +1139,7 @@
   },
   "Approvals": {
     "title": "Phê duyệt",
+    "readOnlyDecisionHint": "Tóm tắt chỉ đọc — phê duyệt được quyết định ở trang Phê duyệt.",
     "loading": "Đang tải...",
     "empty": "Không có yêu cầu phê duyệt cho trạng thái này.",
     "statusFilter": "Trạng thái",
