@@ -267,29 +267,44 @@ func TestEndToEndFakeLLMApprovalResumeFlow(t *testing.T) {
 	)
 	const reporterNarrative = "Recon completed with the approved fetch. The exposed admin panel remains an unverified candidate. Persistence and evasion activity was not performed."
 
-	type callUsage struct{ in, out int }
-	scriptUsage := []callUsage{{100, 20}, {120, 10}, {130, 30}, {200, 80}}
-	expectedInput := 0
-	expectedOutput := 0
-	for _, u := range scriptUsage {
-		expectedInput += u.in
-		expectedOutput += u.out
-	}
+	emptyReport := reportJSON(t, "depth pass found nothing new", nil, nil, nil)
 
+	// The engine's depth-escalation loop (maybeAutoReplanForDepth, up to
+	// maxDepthReplans) issues extra planner + worker passes after the first
+	// worker pass while candidate/unverified findings remain, so a run is no
+	// longer a fixed plan→recon→report triple. Script by agent role rather than a
+	// global call index, and tally the usage actually served so the token-sum and
+	// row-count assertions track the real sequence. Depth-replan worker passes
+	// report nothing new, so the finding set and tool calls are unchanged.
+	var expectedInput, expectedOutput, llmCalls int
+	plannerUsage, reportUsage := 0, 0
+	reconCalls := 0
 	llm := &fakeChatLLM{t: t}
 	llm.respond = func(w http.ResponseWriter, idx int) {
-		switch idx {
-		case 0:
-			writeChatSSE(w, sseTextChunks(plan, scriptUsage[0].in, scriptUsage[0].out)...)
-		case 1:
-			writeChatSSE(w, sseToolCallChunks("call-1", "http_fetch", `{"url":"http://example.com"}`, scriptUsage[1].in, scriptUsage[1].out)...)
-		case 2:
-			writeChatSSE(w, sseTextChunks(workerReport, scriptUsage[2].in, scriptUsage[2].out)...)
-		case 3:
-			writeChatSSE(w, sseTextChunks(reporterNarrative, scriptUsage[3].in, scriptUsage[3].out)...)
-		default:
-			t.Errorf("unexpected fake LLM request #%d", idx)
-			http.Error(w, "unexpected request", http.StatusInternalServerError)
+		sys := llm.snapshot()[idx].Body.Messages[0].Content
+		serve := func(in, out int, chunks ...any) {
+			expectedInput += in
+			expectedOutput += out
+			llmCalls++
+			writeChatSSE(w, chunks...)
+		}
+		switch {
+		case strings.Contains(sys, "planner agent"):
+			plannerUsage++
+			serve(100, 20, sseTextChunks(plan, 100, 20)...)
+		case strings.Contains(sys, "recon agent"):
+			reconCalls++
+			switch reconCalls {
+			case 1:
+				serve(120, 10, sseToolCallChunks("call-1", "http_fetch", `{"url":"http://example.com"}`, 120, 10)...)
+			case 2:
+				serve(130, 30, sseTextChunks(workerReport, 130, 30)...)
+			default:
+				serve(60, 15, sseTextChunks(emptyReport, 60, 15)...)
+			}
+		default: // reporter
+			reportUsage++
+			serve(200, 80, sseTextChunks(reporterNarrative, 200, 80)...)
 		}
 	}
 	llm.srv = httptest.NewServer(http.HandlerFunc(llm.serveHTTP))
@@ -446,7 +461,10 @@ func TestEndToEndFakeLLMApprovalResumeFlow(t *testing.T) {
 	// Nodes: plan, recon, report all done; recon ran a second attempt after approval.
 	nodes, err := st.ListNodesByRun(ctx, run.ID)
 	require.NoError(t, err)
-	require.Len(t, nodes, 3)
+	// One plan + one recon node per planner call (initial + each depth replan),
+	// plus the single report node.
+	expectedNodes := 2*plannerUsage + 1
+	require.Len(t, nodes, expectedNodes)
 	for _, n := range nodes {
 		require.Equal(t, domain.NodeDone, n.Status, "node %s (%s)", n.Title, n.AgentRole)
 	}
@@ -472,7 +490,7 @@ func TestEndToEndFakeLLMApprovalResumeFlow(t *testing.T) {
 
 	// Fake LLM requests: planner, recon tool call, recon final report, reporter.
 	reqs := llm.snapshot()
-	require.Len(t, reqs, 4)
+	require.Len(t, reqs, llmCalls)
 	for _, req := range reqs {
 		require.Equal(t, "/v1/chat/completions", req.Path)
 		require.Equal(t, "Bearer "+fakeAPIKey, req.Auth)
@@ -500,7 +518,9 @@ func TestEndToEndFakeLLMApprovalResumeFlow(t *testing.T) {
 		}
 	}
 	require.True(t, sawApprovedToolResult, "second worker turn must include approved tool output")
-	require.Contains(t, reqs[3].Body.Messages[0].Content, "Reporter agent")
+	// The reporter is the final call; depth-replan planner/worker calls sit
+	// between the first worker report (reqs[2]) and it.
+	require.Contains(t, reqs[len(reqs)-1].Body.Messages[0].Content, "Reporter agent")
 
 	// Hash-chained events include the full lifecycle.
 	evs, err := st.ListEvents(ctx, &run.ID, 0, 1000)
@@ -529,7 +549,7 @@ func TestEndToEndFakeLLMApprovalResumeFlow(t *testing.T) {
 		 FROM usage_records WHERE run_id=?`, run.ID).
 		Scan(&usageRows, &inputSum, &outputSum, &estimatedRows)
 	require.NoError(t, err)
-	require.Equal(t, 4, usageRows)
+	require.Equal(t, llmCalls, usageRows)
 	require.Equal(t, expectedInput, inputSum)
 	require.Equal(t, expectedOutput, outputSum)
 	require.Equal(t, 0, estimatedRows)
@@ -544,7 +564,7 @@ func TestEndToEndFakeLLMApprovalResumeFlow(t *testing.T) {
 	}
 	require.NoError(t, roleRows.Err())
 	require.NoError(t, roleRows.Close())
-	require.Equal(t, map[string]int{"planner": 1, "recon": 2, "reporter": 1}, roleCounts)
+	require.Equal(t, map[string]int{"planner": plannerUsage, "recon": reconCalls, "reporter": reportUsage}, roleCounts)
 
 	// Final graph snapshot holds all three completed nodes.
 	snap, err := st.GetLatestGraphSnapshot(ctx, run.ID)
@@ -553,7 +573,7 @@ func TestEndToEndFakeLLMApprovalResumeFlow(t *testing.T) {
 	require.Equal(t, 1, snap.Seq)
 	var snapNodes []domain.Node
 	require.NoError(t, json.Unmarshal([]byte(snap.NodesJSON), &snapNodes))
-	require.Len(t, snapNodes, 3)
+	require.Len(t, snapNodes, expectedNodes)
 	for _, n := range snapNodes {
 		require.Equal(t, domain.NodeDone, n.Status)
 	}

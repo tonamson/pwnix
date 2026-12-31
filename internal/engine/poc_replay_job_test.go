@@ -66,11 +66,12 @@ func TestSupervisorRequestReportProfileLanguageSummary(t *testing.T) {
 	require.Contains(t, summary.Link, "/reports?engagement_id="+testEngagementID)
 	require.Contains(t, summary.Link, "report_run_id="+summary.ReportRunID)
 	require.Equal(t, 1, narratorCalls)
-	// Defaults to bug_bounty/en.
+	// Defaults to bug_bounty and the default report language (Vietnamese, the
+	// operator-facing language — domain.DefaultReportLanguage).
 	def, err := tools.RequestReport(h.ctx, run.ID, "", "")
 	require.NoError(t, err)
 	require.Equal(t, "bug_bounty", def.Profile)
-	require.Equal(t, "en", def.Language)
+	require.Equal(t, string(domain.DefaultReportLanguage), def.Language)
 	// Invalid profile/language rejected.
 	_, err = tools.RequestReport(h.ctx, run.ID, "pdf", "en")
 	require.Error(t, err)

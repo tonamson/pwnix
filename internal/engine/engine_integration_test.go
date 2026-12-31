@@ -344,29 +344,46 @@ func TestIntegrationHappyPath(t *testing.T) {
 			SuccessCriteria: "finding confirmed", DependsOnNodeIDs: []string{"Recon step"},
 		},
 	})
+	// A single recon node for the engine's depth-escalation replan passes: the
+	// candidate finding keeps the run re-planning (maybeAutoReplanForDepth, up to
+	// maxDepthReplans) until the budget is spent, and each replan pass finds
+	// nothing new so the finding set and tool calls are unchanged.
+	replanPlan := planJSON(t, []agents.PlanNode{{
+		Title: "Depth step", AgentRole: "recon", Instructions: "escalate findings",
+		ExpectedOutput: "observations", SuccessCriteria: "depth explored",
+	}})
+	plannerCalls := 0
 	reconCalls := 0
 	verifierCalls := 0
 	h.gw.script = func(req gateway.CallRequest, _ int) (gateway.CallResult, error) {
 		switch req.AgentRole {
 		case agents.RolePlanner:
-			return gateway.CallResult{Text: plan}, nil
+			plannerCalls++
+			if plannerCalls == 1 {
+				return gateway.CallResult{Text: plan}, nil
+			}
+			return gateway.CallResult{Text: replanPlan}, nil
 		case agents.RoleRecon:
 			reconCalls++
-			if reconCalls == 1 {
+			switch reconCalls {
+			case 1:
 				return gateway.CallResult{
 					ToolCalls: []providers.ToolCall{{
 						ID: "call-1", Name: "http_fetch", Arguments: `{"url":"http://example.com"}`,
 					}},
 				}, nil
+			case 2:
+				return gateway.CallResult{Text: reportJSON(t, "recon done",
+					[]string{"found login page"},
+					[]string{"maybe sqli"},
+					[]agents.AgentFinding{{
+						Title: "Exposed admin panel", Severity: "medium", Evidence: "HTTP 200 /admin",
+						Impact: "admin UI exposed", Remediation: "restrict access", Confidence: "high",
+					}},
+				)}, nil
+			default:
+				return gateway.CallResult{Text: reportJSON(t, "depth pass found nothing new", nil, nil, nil)}, nil
 			}
-			return gateway.CallResult{Text: reportJSON(t, "recon done",
-				[]string{"found login page"},
-				[]string{"maybe sqli"},
-				[]agents.AgentFinding{{
-					Title: "Exposed admin panel", Severity: "medium", Evidence: "HTTP 200 /admin",
-					Impact: "admin UI exposed", Remediation: "restrict access", Confidence: "high",
-				}},
-			)}, nil
 		case agents.RoleVerifier:
 			verifierCalls++
 			return gateway.CallResult{Text: reportJSON(t, "verified",
@@ -416,7 +433,10 @@ func TestIntegrationHappyPath(t *testing.T) {
 	require.NotEmpty(t, finalRun.CheckpointID)
 
 	nodes = h.nodes(run.ID)
-	require.Len(t, nodes, 4)
+	// First plan (plan + recon + verifier) + report, plus one plan + one recon
+	// node per depth-replan pass (plannerCalls-1 of them).
+	expectedNodes := 2*plannerCalls + 2
+	require.Len(t, nodes, expectedNodes)
 	planNode := h.nodeByRole(run.ID, agents.RolePlanner)
 	reconNode := h.nodeByRole(run.ID, agents.RoleRecon)
 	verifierNode := h.nodeByRole(run.ID, agents.RoleVerifier)
@@ -479,7 +499,7 @@ func TestIntegrationHappyPath(t *testing.T) {
 	require.Equal(t, 1, latest.Seq)
 	var snapNodes []domain.Node
 	require.NoError(t, json.Unmarshal([]byte(latest.NodesJSON), &snapNodes))
-	require.Len(t, snapNodes, 4)
+	require.Len(t, snapNodes, expectedNodes)
 	for _, n := range snapNodes {
 		require.Equal(t, domain.NodeDone, n.Status)
 	}
@@ -501,11 +521,19 @@ func TestIntegrationHappyPath(t *testing.T) {
 	require.Equal(t, cps[len(cps)-1].ID, finalRun.CheckpointID)
 	require.Contains(t, cps[len(cps)-1].StateJSON, `"phase":"completed"`)
 
-	require.Equal(t, []string{"planner", "recon", "verifier", "reporter"}, h.router.roleList())
+	// Routing order: the first plan's planner→recon→verifier, then one
+	// planner→recon per depth-replan pass, then the reporter.
+	expectedRoles := []string{"planner", "recon", "verifier"}
+	for i := 1; i < plannerCalls; i++ {
+		expectedRoles = append(expectedRoles, "planner", "recon")
+	}
+	expectedRoles = append(expectedRoles, "reporter")
+	require.Equal(t, expectedRoles, h.router.roleList())
 
-	// Gateway call expectations.
+	// Gateway call expectations. One call per routed node, plus the extra recon
+	// tool-call turn in the first recon node.
 	gwCalls := h.gw.snapshot()
-	require.Len(t, gwCalls, 5) // planner, recon(tool), recon(final), verifier, reporter
+	require.Len(t, gwCalls, len(expectedRoles)+1) // planner, recon(tool), recon(final), verifier, replans…, reporter
 	plannerCall := gwCalls[0]
 	require.Equal(t, agents.RolePlanner, plannerCall.AgentRole)
 	require.Equal(t, "profile-1", plannerCall.Profile.ID)
