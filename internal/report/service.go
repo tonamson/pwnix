@@ -1,6 +1,7 @@
 package report
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -398,9 +399,9 @@ func (s *Service) FindingsReportHTML(ctx context.Context, engagementID, runID, l
 }
 
 const (
-	maxEvidenceArtifactBytes       = 8192 // read enough that wrapped JSON parses whole
+	maxEvidenceArtifactBytes       = 65536 // read enough that typical captures parse whole and pretty-print
 	maxEvidenceArtifactsPerFinding = 6
-	maxEvidenceBodyRunes           = 700 // then trim the body for display
+	maxEvidenceBodyRunes           = 1000 // then trim the body for display (indented runs taller)
 )
 
 // endpointPathRe matches a URL path that starts with a slash then a letter, so
@@ -477,12 +478,22 @@ func formatCapturedContent(data []byte) string {
 			}
 			body = strings.TrimSpace(capBodyUnescape.Replace(body))
 			if body != "" {
-				return head + "\n" + truncateRunes(body, maxEvidenceBodyRunes)
+				return head + "\n" + truncateRunes(prettyJSON(body), maxEvidenceBodyRunes)
 			}
 		}
 		return head
 	}
-	return truncateRunes(s, maxEvidenceBodyRunes)
+	return truncateRunes(prettyJSON(s), maxEvidenceBodyRunes)
+}
+
+// prettyJSON indents a JSON string with two spaces for a professional, readable
+// block; non-JSON (or truncated) input is returned unchanged.
+func prettyJSON(s string) string {
+	var buf bytes.Buffer
+	if json.Indent(&buf, []byte(s), "", "  ") == nil {
+		return buf.String()
+	}
+	return s
 }
 
 // endpointFromProvenance pulls the request path (with query) out of a capture

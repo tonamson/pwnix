@@ -112,17 +112,17 @@ func TestRenderFindingsHTML_Empty(t *testing.T) {
 func TestFormatCapturedContent(t *testing.T) {
 	wrapped := []byte(`{"status":200,"content_type":"application/json; charset=utf-8","headers":{"X":["y"]},"body":"{\"ok\":true}","truncated":false}`)
 	got := formatCapturedContent(wrapped)
-	if !strings.Contains(got, "HTTP 200") || !strings.Contains(got, `{"ok":true}`) || strings.Contains(got, "headers") {
-		t.Fatalf("wrapped: got %q", got)
+	if !strings.Contains(got, "HTTP 200") || !strings.Contains(got, `"ok": true`) || strings.Contains(got, "headers") {
+		t.Fatalf("wrapped (pretty): got %q", got)
 	}
 	// Oversized/truncated wrapped capture: still yields status + partial body, no headers dump.
 	trunc := []byte(`{"status":200,"content_type":"application/json","headers":{"A":["b"]},"body":"{\"data\":[{\"id\":1`)
 	if got := formatCapturedContent(trunc); !strings.Contains(got, "HTTP 200") || strings.Contains(got, "headers") || !strings.Contains(got, `"data"`) {
 		t.Fatalf("truncated: got %q", got)
 	}
-	raw := []byte(`{"status":"success","data":[1,2]}`) // no numeric status field
-	if got := formatCapturedContent(raw); got != `{"status":"success","data":[1,2]}` {
-		t.Fatalf("raw passthrough: got %q", got)
+	raw := []byte(`{"status":"success","data":[1,2]}`) // no numeric HTTP status: raw body
+	if got := formatCapturedContent(raw); !strings.Contains(got, "\"status\": \"success\"") || !strings.Contains(got, "\n") {
+		t.Fatalf("raw passthrough pretty: got %q", got)
 	}
 }
 
