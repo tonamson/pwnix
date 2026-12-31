@@ -7,12 +7,27 @@
 # air rebuilds + restarts the binary in-container, no production image rebuild.
 # Go module + build caches are named volumes so rebuilds are incremental/fast.
 #
-# The frontend is NOT here — run it on the host with `./dev.sh` (next dev, which
-# watches continuously). The prod web container is a test helper (profile dev)
-# and stays down. Worker atomic-red-team assets are baked only into the prod rtw
-# image, so atomic-dependent features degrade under this dev worker — fine for
-# UI/API iteration.
+# The frontend runs in Docker too (the `web` service below) with `next dev`
+# watching the ./web bind mount — edit .tsx on the host, HMR in the container.
+# Worker atomic-red-team assets are baked only into the prod rtw image, so
+# atomic-dependent features degrade under this dev worker — fine for UI/API work.
 services:
+  # Frontend dev server in Docker, watching host files. Overrides the idle test
+  # helper `web` service: installs deps into the node_modules volume on first
+  # run, then `next dev` on :3100. Polling is on because macOS bind-mount file
+  # events are unreliable for native watchers. /api is proxied to the rtd
+  # container (same docker network) so there is no CORS.
+  web:
+    command:
+      - sh
+      - -lc
+      - "[ -x node_modules/.bin/next ] || npm ci; npm run dev"
+    environment:
+      PWNIX_API_PROXY: "http://rtd:8787"
+      WATCHPACK_POLLING: "true"
+      CHOKIDAR_USEPOLLING: "true"
+    ports:
+      - "127.0.0.1:3100:3100"
   rtd:
     build:
       dockerfile: docker/dev/Dockerfile.gowatch
