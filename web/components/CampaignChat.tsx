@@ -36,7 +36,14 @@ import type {
   Engagement,
   Run,
 } from '@/lib/types';
-import {getEngagement, listRunsByEngagement, stopRun} from '@/lib/api';
+import {
+  downloadEngagementReportExport,
+  getEngagement,
+  listRunsByEngagement,
+  rescanCampaign,
+  stopRun,
+} from '@/lib/api';
+import {triggerBlobDownload} from '@/lib/download.mjs';
 import {activeRun, canRunActions, isLab} from '@/lib/safetyGate.mjs';
 import {
   Badge,
@@ -216,6 +223,32 @@ export default function CampaignChat({
       setDetailError(errorMessage(err));
     }
   }, [running, refresh]);
+
+  const handleRescan = useCallback(async () => {
+    if (!selectedId) return;
+    try {
+      await rescanCampaign(selectedId);
+      refresh();
+    } catch (err) {
+      const msg = errorMessage(err);
+      setDetailError(
+        /rescan_no_prior_run/.test(msg) ? 'Chưa có lượt chạy nào để quét lại.' : msg,
+      );
+    }
+  }, [selectedId, refresh]);
+
+  const handleExport = useCallback(async () => {
+    if (!selectedId) return;
+    try {
+      const {blob, filename} = await downloadEngagementReportExport(
+        selectedId,
+        locale === 'vi' ? 'vi' : 'en',
+      );
+      triggerBlobDownload(blob, filename);
+    } catch (err) {
+      setDetailError(errorMessage(err));
+    }
+  }, [selectedId, locale]);
 
   useEffect(() => {
     // Embedded in the engagement page: the engagement id is fixed by the prop,
@@ -765,6 +798,12 @@ export default function CampaignChat({
             ) : (
               <span className="text-muted">không có lượt chạy</span>
             )}
+            <Button variant="secondary" onClick={handleRescan} disabled={!canAct}>
+              ↻ Scan lại
+            </Button>
+            <Button variant="ghost" onClick={handleExport} disabled={!selectedId}>
+              ⬇ Xuất báo cáo
+            </Button>
           </div>
 
           <div className="grid items-start gap-4 lg:grid-cols-2">

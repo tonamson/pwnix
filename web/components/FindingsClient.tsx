@@ -22,6 +22,7 @@ import {
   listFindingEvidence,
   listRunFindings,
   listRunsByEngagement,
+  retestFinding,
 } from '@/lib/api';
 import {
   formatDateTimeLocal,
@@ -144,6 +145,27 @@ export default function FindingsClient() {
 
   const [evidenceCounts, setEvidenceCounts] = useState<Record<string, number | null>>({});
   const [selectedFindingId, setSelectedFindingId] = useState<string | null>(null);
+  // Retest status per finding id: 'running' while in-flight, else a short
+  // plain-language result/error line.
+  const [retestState, setRetestState] = useState<Record<string, string>>({});
+
+  async function handleRetest(id: string) {
+    setRetestState((s) => ({...s, [id]: 'running'}));
+    try {
+      const res = await retestFinding(id);
+      setRetestState((s) => ({...s, [id]: res.pending ? 'chờ duyệt' : 'đã chạy lại'}));
+    } catch (err) {
+      const msg = errorMessage(err);
+      const text = /retest_no_poc/.test(msg)
+        ? 'không có PoC để chạy lại'
+        : /poc_not_http/.test(msg)
+          ? 'PoC không phải HTTP'
+          : /retest_no_target/.test(msg)
+            ? 'không có target'
+            : msg;
+      setRetestState((s) => ({...s, [id]: text}));
+    }
+  }
   const [evidence, setEvidence] = useState<Evidence[]>([]);
   const [evidenceLoading, setEvidenceLoading] = useState(false);
   const [evidenceError, setEvidenceError] = useState('');
@@ -982,6 +1004,19 @@ export default function FindingsClient() {
                             ) : null}
                           </div>
                         ) : null}
+                        <div className="flex flex-wrap items-center gap-2" data-testid="finding-retest">
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={retestState[finding.id] === 'running'}
+                            onClick={() => handleRetest(finding.id)}
+                          >
+                            {retestState[finding.id] === 'running' ? 'Đang retest…' : '↻ Retest'}
+                          </Button>
+                          {retestState[finding.id] && retestState[finding.id] !== 'running' ? (
+                            <span className="text-xs text-muted">{retestState[finding.id]}</span>
+                          ) : null}
+                        </div>
                         <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
                           {finding.vuln_class ? (
                             <div>
