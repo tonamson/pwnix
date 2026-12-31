@@ -84,8 +84,17 @@ func (e *Engine) maybeAutoReplanForDepth(ctx context.Context, run *domain.Run, n
 	if err != nil {
 		return false, err
 	}
+	// Re-plan for depth (pending candidate/unverified findings) OR for breadth (a
+	// surface discovered after the current plan that no node has explored yet).
+	breadth := false
 	if len(pending) == 0 {
-		return false, nil
+		breadth, err = e.hasUnexploredSurface(ctx, run, nodes)
+		if err != nil {
+			return false, err
+		}
+		if !breadth {
+			return false, nil
+		}
 	}
 
 	injected := 0
@@ -129,9 +138,36 @@ func (e *Engine) maybeAutoReplanForDepth(ctx context.Context, run *domain.Run, n
 		return false, fmt.Errorf("engine: create depth replan node: %w", err)
 	}
 	_ = e.appendEvent(ctx, &run.ID, node.ID, "depth_replan_injected", domain.EventActorSystem, "", map[string]any{
-		"run_id":           run.ID,
-		"pending_findings": len(pending),
-		"replan_index":     injected + 1,
+		"run_id":             run.ID,
+		"pending_findings":   len(pending),
+		"unexplored_surface": breadth,
+		"replan_index":       injected + 1,
 	})
 	return true, nil
+}
+
+// hasUnexploredSurface reports whether a surface (asset) was discovered after
+// the run's current plan, so the plan never had a chance to target it. The
+// bound is the newest plan node's time: once a re-plan injects a fresh plan
+// node, earlier surfaces no longer count, and maxDepthReplans caps the loop.
+func (e *Engine) hasUnexploredSurface(ctx context.Context, run *domain.Run, nodes []domain.Node) (bool, error) {
+	assets, err := e.Store.ListAssetsByEngagement(ctx, run.EngagementID)
+	if err != nil {
+		return false, err
+	}
+	if len(assets) == 0 {
+		return false, nil
+	}
+	var lastPlan time.Time
+	for i := range nodes {
+		if nodes[i].Type == domain.NodePlan && nodes[i].CreatedAt.After(lastPlan) {
+			lastPlan = nodes[i].CreatedAt
+		}
+	}
+	for i := range assets {
+		if assets[i].CreatedAt.After(lastPlan) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
