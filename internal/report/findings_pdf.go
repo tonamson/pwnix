@@ -96,9 +96,9 @@ footer{margin-top:40px;border-top:1px solid var(--line);padding-top:12px;color:v
 
 <h2>{{.L.TOC}}</h2>
 {{if .Findings}}<table class="summary">
-<thead><tr><th>#</th><th>{{.L.Finding}}</th><th>{{.L.Severity}}</th><th>{{.L.Endpoint}}</th><th>{{.L.Status}}</th><th>{{.L.PoC}}</th></tr></thead>
+<thead><tr><th>#</th><th>{{.L.Finding}}</th><th>{{.L.Severity}}</th><th>{{.L.Endpoint}}</th></tr></thead>
 <tbody>
-{{range .Findings}}<tr><td class="tnum">{{.Index}}</td><td><a href="#{{.Anchor}}">{{.Title | safe}}</a></td><td><span class="chip {{.SevClass}}">{{.SeverityLabel}}</span></td><td class="ep">{{if .Endpoint}}{{.Endpoint | safe}}{{else}}—{{end}}</td><td>{{.StatusLabel}}</td><td>{{if .POC}}✓{{else}}—{{end}}</td></tr>
+{{range .Findings}}<tr><td class="tnum">{{.Index}}</td><td><a href="#{{.Anchor}}">{{.Title | safe}}</a></td><td><span class="chip {{.SevClass}}">{{.SeverityLabel}}</span></td><td class="ep">{{if .Endpoint}}{{.Endpoint | safe}}{{else}}—{{end}}</td></tr>
 {{end}}</tbody></table>{{else}}<p class="none">{{.L.NoFindings}}</p>{{end}}
 
 <h2>{{.L.Details}}</h2>
