@@ -23,7 +23,14 @@ import (
 const (
 	assistantTurnTimeout      = 120 * time.Second
 	assistantTurnHistoryLimit = 40
-	assistantTurnIterations   = 6
+	// assistantTurnIterations bounds tool-call rounds per assistant turn. 6 was
+	// too low: the assistant reads several read-only tools (site overview, list
+	// engagements, get engagement/policy/approvals/runs) before it can propose an
+	// action, so multi-step asks (e.g. "start a run") exhausted the budget and
+	// failed with "exceeded max iterations" before proposing anything. 20 leaves
+	// headroom for reads + several propose cards and still fits assistantTurnTimeout
+	// at ~4s/iteration. ponytail: raise with the timeout if slower models stall.
+	assistantTurnIterations = 20
 )
 
 // assistantTurnLock serializes one request's turn inside this process so two
