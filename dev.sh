@@ -22,14 +22,31 @@ cd "$(dirname "$0")"
 COMPOSE=(docker compose -f compose.yaml -f compose.dev.yaml --profile dev)
 SERVICES=(rtd rtw dind web)
 FOLLOW_LOGS=1
+DEEP_CLEAN=0
 
 for arg in "$@"; do
   case "$arg" in
     --no-logs) FOLLOW_LOGS=0 ;;
+    --clean) DEEP_CLEAN=1 ;;
     --*) echo "unknown flag: $arg" >&2; exit 2 ;;
     *) SERVICES+=("$arg") ;; # extra service names (labs, db, …)
   esac
 done
+
+# Reclaim Docker disk before building (the build fails with "no space left on
+# device" when /var/lib/docker fills). NEVER prune volumes — they hold lab/VM
+# state and the data dir's neighbours. By default: stopped containers, dangling
+# images, and ALL build cache; --clean also drops every unused image (re-pulled
+# on next use).
+echo "==> Reclaiming Docker disk (volumes are never touched)"
+docker container prune -f >/dev/null 2>&1 || true
+docker builder prune -af >/dev/null 2>&1 || true
+if [ "$DEEP_CLEAN" -eq 1 ]; then
+  docker image prune -af >/dev/null 2>&1 || true
+else
+  docker image prune -f >/dev/null 2>&1 || true
+fi
+docker system df 2>/dev/null | head -5 || true
 
 # First run clones the frontend env file so next.config picks up the API proxy.
 [ -f web/.env ] || cp web/.env.example web/.env
