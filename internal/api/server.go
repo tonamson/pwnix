@@ -597,6 +597,7 @@ func New(deps Deps) *Server {
 				pr.Post("/plans/{plan_id}/confirm", s.confirmCampaignPlan)
 				pr.Post("/scope-proposals/{proposal_id}/confirm", s.confirmCampaignScopeProposal)
 				pr.Post("/report-waiver", s.waiveCampaignReport)
+				pr.Post("/rescan", s.rescanCampaign)
 				pr.Get("/coverage", s.listCampaignCoverage)
 				pr.Get("/iterations", s.listCampaignIterations)
 				pr.Get("/triggers", s.listCampaignTriggers)

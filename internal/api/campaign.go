@@ -114,6 +114,37 @@ func (s *Server) requireCampaignServices(w http.ResponseWriter) (*campaign.Servi
 	return s.deps.Campaign, cov, true
 }
 
+// rescanCampaign starts a new run for the campaign's engagement, reusing the
+// most recent run's goal and model routing. Manual only (no schedule); it goes
+// through the same StartRun path as the first scan, so scope/authorization
+// checks stay enforced.
+func (s *Server) rescanCampaign(w http.ResponseWriter, r *http.Request) {
+	engagementID, _, _, ok := s.loadCampaignTarget(w, r)
+	if !ok {
+		return
+	}
+	if !s.requireEngine(w) {
+		return
+	}
+	runs, err := s.deps.Store.ListRunsByEngagement(r.Context(), engagementID)
+	if err != nil {
+		s.writeCampaignErr(w, err)
+		return
+	}
+	if len(runs) == 0 {
+		writeError(w, http.StatusConflict, "rescan_no_prior_run", "no prior run to rescan")
+		return
+	}
+	// ListRunsByEngagement orders by created_at ascending; the last is newest.
+	last := runs[len(runs)-1]
+	run, err := s.deps.Engine.StartRun(r.Context(), engagementID, last.Goal, domain.OriginAPI, last.ModelRoutingJSON)
+	if err != nil {
+		s.writeCampaignErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"run_id": run.ID})
+}
+
 func (s *Server) loadCampaignTarget(w http.ResponseWriter, r *http.Request) (string, *domain.Engagement, *domain.CampaignState, bool) {
 	if s.deps.Store == nil {
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "store is not configured")
