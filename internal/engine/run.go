@@ -423,6 +423,33 @@ func (e *Engine) failNode(ctx context.Context, run *domain.Run, nodeID string, c
 	return e.failRun(ctx, run, nodeID, cause)
 }
 
+// exhaustNode marks a worker node terminal because it hit a turn/budget valve
+// (agents.ErrWorkerBudgetExhausted) rather than genuinely failing. The run is
+// NOT failed and no parallelNodeFailure is raised, so the scheduler converges —
+// re-planning (maybeAutoReplanForDepth) or writing a report — instead of
+// killing the run. Returning nil works in both the serial and parallel paths.
+func (e *Engine) exhaustNode(ctx context.Context, run *domain.Run, node *domain.Node, cause error) error {
+	if node == nil || run == nil {
+		return nil
+	}
+	now := e.now()
+	node.Status = domain.NodeFailed
+	node.UpdatedAt = now
+	if err := e.Store.UpdateNode(ctx, *node); err != nil {
+		return err
+	}
+	reason := ""
+	if cause != nil {
+		reason = cause.Error()
+	}
+	_ = e.appendEvent(ctx, &run.ID, node.ID, "node_cap_exhausted", domain.EventActorSystem, "", map[string]any{
+		"node_id": node.ID,
+		"role":    node.AgentRole,
+		"reason":  reason,
+	})
+	return nil
+}
+
 // PauseRun requests a pause. Running runs observe the flag at the next step
 // boundary; queued runs pause immediately. The flag update and queued pause
 // transition happen under the same stateMu critical section so concurrent

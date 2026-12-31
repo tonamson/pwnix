@@ -3078,6 +3078,11 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		// A worker that hit a turn/budget valve is re-plannable, not fatal: mark
+		// the node terminal and let the scheduler re-plan or converge.
+		if errors.Is(err, agents.ErrWorkerBudgetExhausted) {
+			return e.exhaustNode(ctx, run, node, err)
+		}
 		return e.failNode(ctx, run, node.ID, err)
 	}
 

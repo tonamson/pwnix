@@ -22,6 +22,13 @@ const (
 	ToolStatusDenied        = "denied"
 )
 
+// ErrWorkerBudgetExhausted marks a worker node that stopped because it hit a
+// turn / tool-call / output valve (per-node cap or cross-resume budget) rather
+// than a genuine failure. The engine treats this as a re-plannable condition:
+// the node becomes terminal and the scheduler re-plans or converges instead of
+// failing the whole run.
+var ErrWorkerBudgetExhausted = errors.New("worker: budget exhausted")
+
 // ToolCallOutcome is the structured result of executing one tool call via the
 // worker's ExecuteTool callback.
 type ToolCallOutcome struct {
@@ -864,15 +871,15 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 	outputHashes := conv.OutputHashes
 	if priorIterations >= totalIterCap {
 		result.Messages = messages
-		return result, fmt.Errorf("worker: iteration budget exhausted across resumes (%d/%d assistant turns)", priorIterations, totalIterCap)
+		return result, fmt.Errorf("worker: iteration budget exhausted across resumes (%d/%d assistant turns): %w", priorIterations, totalIterCap, ErrWorkerBudgetExhausted)
 	}
 	if priorToolCalls >= toolCallCap {
 		result.Messages = messages
-		return result, fmt.Errorf("worker: tool call budget exhausted across resumes (%d/%d calls)", priorToolCalls, toolCallCap)
+		return result, fmt.Errorf("worker: tool call budget exhausted across resumes (%d/%d calls): %w", priorToolCalls, toolCallCap, ErrWorkerBudgetExhausted)
 	}
 	if priorOutputBytes >= maxWorkerToolOutputBytes {
 		result.Messages = messages
-		return result, fmt.Errorf("worker: tool output budget exhausted across resumes (%d/%d bytes)", priorOutputBytes, maxWorkerToolOutputBytes)
+		return result, fmt.Errorf("worker: tool output budget exhausted across resumes (%d/%d bytes): %w", priorOutputBytes, maxWorkerToolOutputBytes, ErrWorkerBudgetExhausted)
 	}
 	if remaining := totalIterCap - priorIterations; maxIterations > remaining {
 		maxIterations = remaining
@@ -1273,5 +1280,5 @@ func (s *Set) RunWorker(ctx context.Context, req WorkerRequest) (WorkerResult, e
 		return finalizeTrapResult(workerTrapFallbackReport(trapReason, workerTrapSignalsList(lureSignals)), result.RawText)
 	}
 	result.Messages = messages
-	return result, fmt.Errorf("worker: exceeded max iterations (%d)", maxIterations)
+	return result, fmt.Errorf("worker: exceeded max iterations (%d): %w", maxIterations, ErrWorkerBudgetExhausted)
 }
