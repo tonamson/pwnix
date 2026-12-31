@@ -303,6 +303,30 @@ func TestStallWatchdogPausesNoProgressRun(t *testing.T) {
 		CreatedAt: h.now.Add(time.Duration(stallNoProgressToolCalls+10) * time.Second), UpdatedAt: *h.now,
 	}))
 	require.NoError(t, h.eng.checkStallBoundary(h.ctx, run2, false))
+
+	// Verification progress: a candidate created early but UPDATED (promoted to
+	// verified) after a long burst must reset the window — counting only
+	// CreatedAt would pause the run mid-verification. Regression guard for the
+	// benchmark bug where 7 candidates never reached verified.
+	run3, err := h.eng.StartRun(h.ctx, testEngagementID, "verifying", "", "")
+	require.NoError(t, err)
+	n3, err := h.st.ListNodesByRun(h.ctx, run3.ID)
+	require.NoError(t, err)
+	require.NoError(t, h.st.CreateFinding(h.ctx, domain.Finding{
+		ID: "f-verify", EngagementID: testEngagementID, RunID: run3.ID,
+		Title: "candidate", Severity: domain.SeverityCritical, VulnClass: "sqli",
+		Status: domain.FindingStatusCandidate, CWEIDsJSON: "[]", CVEIDsJSON: "[]",
+		AttackTechniqueIDsJSON: "[]", AffectedAssetIDsJSON: "[]", Summary: "s",
+		Confidence: 0.9, VerificationPolicy: domain.VerificationPolicyStandard,
+		VerificationRecordJSON: "{}", MetadataJSON: "{}",
+		CreatedAt: *h.now, // created early
+	}))
+	for i := 0; i < stallNoProgressToolCalls+5; i++ {
+		mkInv("inv3", run3.ID, n3[0].ID, i)
+	}
+	// Promote: UpdatedAt moves past the burst, CreatedAt stays early.
+	require.NoError(t, h.st.UpdateFindingStatus(h.ctx, "f-verify", domain.FindingStatusVerified))
+	require.NoError(t, h.eng.checkStallBoundary(h.ctx, run3, false))
 }
 
 // --- StartRun / lifecycle control tests ---

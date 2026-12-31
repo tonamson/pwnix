@@ -118,6 +118,13 @@ func effectiveRunBudget(run *domain.Run) int {
 // (PWNIX_STALL_NO_PROGRESS_CALLS) if operators need to tune it per deployment.
 const stallNoProgressToolCalls = 50
 
+// stallNoProgressToolCallsLab is the trusted-lab threshold. Red-team labs probe
+// far more between findings — deep recon before the first candidate, and long
+// PoC verification after each (verifying a candidate is many tool calls that
+// update an existing finding rather than create a new one). The production
+// threshold pauses that legitimate deep work. Still bounded, not unbounded.
+const stallNoProgressToolCallsLab = 400
+
 // ToolRunner executes one tool call through the policy/scope/approval/sandbox
 // pipeline. *toolexec.Executor implements it; tests provide fakes.
 type ToolRunner interface {
@@ -1274,14 +1281,25 @@ func (e *Engine) checkStallBoundary(ctx context.Context, run *domain.Run, parall
 	if e == nil || run == nil || e.Store == nil || stallNoProgressToolCalls <= 0 {
 		return nil
 	}
+	threshold := stallNoProgressToolCalls
+	if pol, perr := e.loadPolicy(ctx, run.EngagementID); perr == nil && pol.AutoApproveHTTPFetch {
+		threshold = stallNoProgressToolCallsLab
+	}
 	findings, err := e.Store.ListFindingsByRun(ctx, run.ID)
 	if err != nil {
 		return err
 	}
+	// Progress = any finding activity: a new candidate (CreatedAt) OR an update
+	// to an existing one (UpdatedAt) — verifying a candidate into a verified
+	// finding bumps UpdatedAt, not CreatedAt, so counting only CreatedAt would
+	// treat the whole verification phase as "no progress" and pause mid-verify.
 	var since time.Time
 	for _, f := range findings {
 		if f.CreatedAt.After(since) {
 			since = f.CreatedAt
+		}
+		if f.UpdatedAt.After(since) {
+			since = f.UpdatedAt
 		}
 	}
 	// ponytail: loads all invocations each boundary check; runs are iteration-
@@ -1297,7 +1315,7 @@ func (e *Engine) checkStallBoundary(ctx context.Context, run *domain.Run, parall
 			noProgress++
 		}
 	}
-	if noProgress < stallNoProgressToolCalls {
+	if noProgress < threshold {
 		return nil
 	}
 	if parallel {
