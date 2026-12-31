@@ -378,6 +378,16 @@ func (s *Service) RecordPOCRun(ctx context.Context, run domain.POCRun) (domain.P
 			created.Result == domain.POCRunResultPass &&
 			created.Mode == domain.POCRunModeInScopeTarget &&
 			policyAllowsAuto
+		if targetVerify {
+			// A live in_scope_target replay may only auto-verify in a lab
+			// environment. A real/production target never auto-verifies on a
+			// live-target run — the operator verifies it manually — so the PoC
+			// runner can never promote a finding by hitting the real target.
+			eng, egErr := s.Store.GetEngagement(ctx, finding.EngagementID)
+			if egErr != nil || eng == nil || eng.Environment != domain.EnvironmentLab {
+				targetVerify = false
+			}
+		}
 		shouldVerify := labVerify || targetVerify
 
 		if shouldVerify {

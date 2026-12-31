@@ -51,6 +51,12 @@ func (e *Engine) enqueueTrustedLabPOCReplays(ctx context.Context, run *domain.Ru
 	if e == nil || run == nil || node == nil || len(pocs) == 0 || e.POCs == nil {
 		return
 	}
+	// Live-target PoC auto-replay runs exploit scripts against the in-scope
+	// target with no human in the loop. Restrict it to lab environments; a
+	// real/production target never has exploit PoCs auto-run against it.
+	if eng, egErr := e.Store.GetEngagement(ctx, run.EngagementID); egErr != nil || eng == nil || eng.Environment != domain.EnvironmentLab {
+		return
+	}
 	pol, err := e.Store.GetEngagementPolicy(ctx, run.EngagementID)
 	if err != nil || pol == nil || !pol.AutoApproveHTTPFetch {
 		return

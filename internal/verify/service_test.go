@@ -38,6 +38,18 @@ func seedVerifyEngagement(t *testing.T, st *store.Store, name string) string {
 	return id
 }
 
+func seedVerifyLabEngagement(t *testing.T, st *store.Store, name string) string {
+	t.Helper()
+	now := time.Date(2026, 12, 19, 7, 0, 0, 0, time.UTC)
+	id := uuid.NewString()
+	require.NoError(t, st.CreateEngagement(context.Background(), domain.Engagement{
+		ID: id, Name: name, Status: domain.EngagementActive, Environment: domain.EnvironmentLab,
+		ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(24 * time.Hour),
+		CreatedAt: now, UpdatedAt: now,
+	}))
+	return id
+}
+
 func makeFinding(t *testing.T, svc *verify.Service, engagementID, title string, policy domain.VerificationPolicy) domain.Finding {
 	t.Helper()
 	f, err := svc.CreateFinding(context.Background(), domain.Finding{
@@ -696,9 +708,11 @@ func TestVerificationTargetVerificationFlag(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, domain.POCStatusDraft, p1got.Status)
 
-	// Flag ON: a passing in_scope_target replay verifies and records the mode.
+	// Flag ON + lab environment: a passing in_scope_target replay verifies and
+	// records the mode. Live-target auto-verify is gated to lab environments.
+	labID := seedVerifyLabEngagement(t, st, "target-lab")
 	on := &verify.Service{Store: st, MinLabReplays: 1, AllowTargetVerification: true, Now: func() time.Time { return clock }}
-	f2 := makeFinding(t, on, engID, "Target on Sup3rSecret!", domain.VerificationPolicyStandard)
+	f2 := makeFinding(t, on, labID, "Target on Sup3rSecret!", domain.VerificationPolicyStandard)
 	p2 := makePOC(t, on, f2.ID, "script-on", check)
 	run2 := runPass(t, on, p2, domain.POCRunModeInScopeTarget, domain.POCRunResultPass, "run-on-target")
 	got2, err := st.GetFinding(ctx, f2.ID)
@@ -712,6 +726,15 @@ func TestVerificationTargetVerificationFlag(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, domain.POCStatusVerified, p2got.Status)
 	require.Len(t, eventsForFindingByKind(t, st, f2.ID, "finding_verified"), 1)
+
+	// Flag ON but a REAL (production) target never auto-verifies on a live
+	// in_scope_target replay: the operator must verify it manually.
+	fProd := makeFinding(t, on, engID, "Target prod Sup3rSecret!", domain.VerificationPolicyStandard)
+	pProd := makePOC(t, on, fProd.ID, "script-prod", check)
+	runPass(t, on, pProd, domain.POCRunModeInScopeTarget, domain.POCRunResultPass, "run-on-prod")
+	gotProd, err := st.GetFinding(ctx, fProd.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.FindingStatusCandidate, gotProd.Status)
 
 	// Flag ON but a fail result never verifies.
 	f3 := makeFinding(t, on, engID, "Target fail Sup3rSecret!", domain.VerificationPolicyStandard)

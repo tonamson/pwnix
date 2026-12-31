@@ -128,15 +128,22 @@ func TestPOCE2EPackageReplayAndApprovalSingleUse(t *testing.T) {
 	// Stored artifacts/events/evidence contain no secret or cookie value.
 	arts, err := e.st.ListArtifactsByRun(e.ctx, e.runID)
 	require.NoError(t, err)
+	labCookieRetained := false
 	for _, a := range arts {
 		if !strings.HasPrefix(a.Provenance, "poc_stdout:") && !strings.HasPrefix(a.Provenance, "poc_stderr:") && !strings.HasPrefix(a.Provenance, "poc_transcript:") {
 			continue
 		}
 		data, _, err := e.arts.Read(e.ctx, a.ID, 1<<20)
 		require.NoError(t, err)
+		// Operator vault secrets are always stripped, even in a lab.
 		require.NotContains(t, string(data), "Sup3rSecret!")
-		require.NotContains(t, string(data), "abc123")
+		if strings.Contains(string(data), "abc123") {
+			labCookieRetained = true
+		}
 	}
+	// Lab engagement: exploited data (a session cookie the PoC pulled from the
+	// target) is retained as training material in the PoC output, not scrubbed.
+	require.True(t, labCookieRetained, "lab PoC output should retain the exploited cookie")
 	evs, _ := e.st.ListEvents(e.ctx, nil, 0, 1000)
 	for _, ev := range evs {
 		require.NotContains(t, ev.PayloadJSON, "Sup3rSecret!")

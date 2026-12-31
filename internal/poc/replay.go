@@ -170,16 +170,32 @@ func (s *Service) Replay(ctx context.Context, req ReplayRequest) (domain.POCRun,
 		}
 		return domain.POCRun{}, execErr
 	}
-	sanOut, sanErr := Sanitize(sbRes.Stdout, s.Redactor, SanitizeOptions{RedactPII: true})
-	if sanErr != nil {
-		return domain.POCRun{}, sanErr
+	// Lab engagements keep the full exploited data (credentials, tokens,
+	// records the PoC pulled from the target) as training material; only the
+	// operator's own configured vault secrets are stripped, via RedactBytes.
+	// Real/production targets keep the full redaction floor: the credential,
+	// token and PII scrubbers in Sanitize. The signal is the engagement
+	// environment, the same lab/production marker used across the engine.
+	lab := false
+	if eng, egErr := s.Store.GetEngagement(ctx, plan.Finding.EngagementID); egErr == nil && eng != nil && eng.Environment == domain.EnvironmentLab {
+		lab = true
 	}
-	sanErrOut, sanErr2 := Sanitize(sbRes.Stderr, s.Redactor, SanitizeOptions{RedactPII: true})
-	if sanErr2 != nil {
-		return domain.POCRun{}, sanErr2
+	var stdoutRed, stderrRed []byte
+	if lab {
+		stdoutRed = truncateRedactedBytes(s.Redactor.RedactBytes(sbRes.Stdout), int(DefaultMaxOutputBytes))
+		stderrRed = truncateRedactedBytes(s.Redactor.RedactBytes(sbRes.Stderr), int(DefaultMaxOutputBytes))
+	} else {
+		sanOut, sanErr := Sanitize(sbRes.Stdout, s.Redactor, SanitizeOptions{RedactPII: true})
+		if sanErr != nil {
+			return domain.POCRun{}, sanErr
+		}
+		sanErrOut, sanErr2 := Sanitize(sbRes.Stderr, s.Redactor, SanitizeOptions{RedactPII: true})
+		if sanErr2 != nil {
+			return domain.POCRun{}, sanErr2
+		}
+		stdoutRed = truncateRedactedBytes(sanOut.Data, int(DefaultMaxOutputBytes))
+		stderrRed = truncateRedactedBytes(sanErrOut.Data, int(DefaultMaxOutputBytes))
 	}
-	stdoutRed := truncateRedactedBytes(sanOut.Data, int(DefaultMaxOutputBytes))
-	stderrRed := truncateRedactedBytes(sanErrOut.Data, int(DefaultMaxOutputBytes))
 	check, checkErr := SecurityCheck(ctx, SecurityCheckInput{
 		ExpectedCheck: plan.ExpectedCheck, Stdout: stdoutRed, Stderr: stderrRed,
 		ExitCode: sbRes.ExitCode, HTTPStatus: sbRes.ResponseStatus,
