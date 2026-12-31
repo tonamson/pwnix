@@ -146,7 +146,19 @@ func (s *Service) packageLedger(ctx context.Context, pkg *Package) (*ValidateLed
 		FindingID: finding.ID, POCID: pocRow.ID, ScriptArtifactID: pocRow.ScriptArtifactID,
 		ExpectedCheckJSON: pocRow.ExpectedCheckJSON,
 		FindingVerified:   findingPackageReplayAllowed(*finding), HaveFindingStatus: true,
+		LabEngagement:     s.labEngagement(ctx, finding.EngagementID),
 	}, nil
+}
+
+// labEngagement reports whether the engagement is a lab (environment "lab").
+// Lab packages may retain exploited credentials/PII as training data. Errors or
+// unknown environments default to false (strict, non-lab).
+func (s *Service) labEngagement(ctx context.Context, engagementID string) bool {
+	if s.Store == nil || engagementID == "" {
+		return false
+	}
+	eng, err := s.Store.GetEngagement(ctx, engagementID)
+	return err == nil && eng != nil && eng.Environment == domain.EnvironmentLab
 }
 
 func (s *Service) StorePackage(ctx context.Context, pkg *Package) (*domain.POCPackage, error) {

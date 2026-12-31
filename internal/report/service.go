@@ -339,6 +339,79 @@ func (s *Service) PreviewProfileReport(ctx context.Context, req RenderRequest) (
 	return s.RenderProfileReport(ctx, req)
 }
 
+// FindingsReportHTML builds the engagement's canonical document and renders the
+// clean, standalone, printable findings catalogue: a one-line-per-finding
+// summary table (severity, endpoint, status, PoC) followed by per-finding
+// summary, impact, reproduction, PoC reference and evidence. PoC exploit
+// scripts are referenced, never embedded — they stay in the harness. This is the
+// operator-facing report surfaced by the UI "Xuất PDF".
+//
+// It renders from the engagement rollup (BuildEngagementRollup), whose findings
+// are already redacted and fail-closed validated, rather than the canonical
+// BuildDocument: the rollup carries exactly the summary/impact/evidence the
+// report needs, and raw exploited data stays in the harness, not the shareable
+// report. runID is accepted for signature symmetry; the rollup is per-engagement.
+func (s *Service) FindingsReportHTML(ctx context.Context, engagementID, runID, lang string) ([]byte, error) {
+	if s == nil || s.Store == nil || s.Verify == nil || s.Redactor == nil || s.Artifacts == nil {
+		return nil, errors.New("report: service is not configured")
+	}
+	ctx, cancel := s.withTimeout(ctx)
+	defer cancel()
+	if err := reportContextError(ctx); err != nil {
+		return nil, err
+	}
+	lang = strings.TrimSpace(lang)
+	if lang == "" {
+		lang = "vi"
+	}
+	if lang != "en" && lang != "vi" {
+		return nil, ErrInvalidLanguage
+	}
+	rollup, err := BuildEngagementRollup(ctx, s.deps(), engagementID)
+	if err != nil {
+		return nil, err
+	}
+	doc := &Document{EngagementID: rollup.EngagementID, GeneratedAt: rollup.GeneratedAt}
+	for _, f := range rollup.VerifiedFindings {
+		doc.Findings = append(doc.Findings, rollupFindingToDocFinding(f))
+	}
+	for _, f := range rollup.UnverifiedFindings {
+		doc.Findings = append(doc.Findings, rollupFindingToDocFinding(f))
+	}
+	html, err := RenderFindingsHTML(doc, lang)
+	if err != nil {
+		return nil, err
+	}
+	// Belt-and-suspenders: the rollup is already redacted, so operator-vault
+	// secrets must not appear here either.
+	if s.Redactor.RedactString(string(html)) != string(html) {
+		return nil, ErrRedactionLeak
+	}
+	return html, nil
+}
+
+// rollupFindingToDocFinding adapts a rollup Finding to the DocumentFinding the
+// findings-catalogue renderer consumes. EvidenceRef and POCRef are shared types,
+// so they pass through directly.
+func rollupFindingToDocFinding(f Finding) DocumentFinding {
+	assets := []string{}
+	if a := strings.TrimSpace(f.AffectedAsset); a != "" {
+		assets = []string{a}
+	}
+	return DocumentFinding{
+		ID:                 f.ID,
+		Title:              f.Title,
+		Severity:           f.Severity,
+		AffectedAssets:     assets,
+		Summary:            f.Summary,
+		Impact:             f.Impact,
+		ReproductionSteps:  f.ReproductionSteps,
+		Evidence:           f.Evidence,
+		POC:                f.POC,
+		VerificationStatus: f.VerificationStatus,
+	}
+}
+
 func (s *Service) appendEvent(ctx context.Context, runID, kind string, payload map[string]any) {
 	if s == nil || s.Store == nil {
 		return

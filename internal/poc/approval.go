@@ -216,6 +216,7 @@ func (s *Service) loadReplayInputs(ctx context.Context, engagementID, runID, fin
 		FindingID: finding.ID, POCID: pocRow.ID, ScriptArtifactID: pocRow.ScriptArtifactID,
 		ExpectedCheckJSON: pocRow.ExpectedCheckJSON,
 		FindingVerified:   findingPackageReplayAllowed(*finding), HaveFindingStatus: true,
+		LabEngagement:     s.labEngagement(ctx, finding.EngagementID),
 	}
 	if errs := ValidatePackage(pkg, ledger, s.Redactor); len(errs) > 0 {
 		return nil, fmt.Errorf("%w: package validation failed", ErrInvalidPackage)

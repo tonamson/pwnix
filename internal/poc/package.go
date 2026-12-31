@@ -531,6 +531,13 @@ type ValidateLedger struct {
 	POCVerified              bool
 	HaveFindingStatus        bool
 	HavePOCStatus            bool
+	// LabEngagement marks the package's engagement as a lab (environment="lab").
+	// For labs the package may retain exploited credentials/PII as training data,
+	// so the generic secret/PII *pattern* check is skipped. The operator-vault
+	// secret check is ALWAYS enforced, lab or not. Real/production targets keep
+	// the full strict check. Default false → strict, so any caller that does not
+	// set it stays on the conservative path.
+	LabEngagement bool
 }
 
 var filePathPattern = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
@@ -694,8 +701,12 @@ func ValidatePackage(pkg *Package, ledger *ValidateLedger, redactor *vault.Redac
 		if redactor.RedactString(text) != text {
 			add("poc: package file contains vault secret")
 		}
-		if hasPOCSecretPattern(text) || DetectResidualCredentialLeak(pf.Data, redactor, SanitizeOptions{RedactPII: true}) ||
-			piiEmailPattern.MatchString(text) || piiPhonePattern.MatchString(text) {
+		// Lab packages may embed exploited credentials/PII as training data; only
+		// the operator-vault secret check above applies to them. Real targets keep
+		// the full secret/PII pattern check.
+		labRetain := ledger != nil && ledger.LabEngagement
+		if !labRetain && (hasPOCSecretPattern(text) || DetectResidualCredentialLeak(pf.Data, redactor, SanitizeOptions{RedactPII: true}) ||
+			piiEmailPattern.MatchString(text) || piiPhonePattern.MatchString(text)) {
 			add("poc: package file contains secret or PII pattern")
 		}
 		contentByPath[pathName] = pf

@@ -324,6 +324,7 @@ func New(deps Deps) *Server {
 			pr.Post("/{id}/runs", s.createRun)
 			pr.Post("/{id}/cve-watch/run", s.runCVEWatch)
 			pr.Get("/{id}/report", s.getEngagementReport)
+			pr.Get("/{id}/report/findings", s.getEngagementFindingsReport)
 			pr.Get("/{id}/report/export", s.exportEngagementReport)
 			// V5 crypto proof/evidence/config/destination API.
 			pr.Get("/{id}/crypto-proofs", s.listEngagementCryptoProofs)

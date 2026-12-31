@@ -271,6 +271,7 @@ export type ApiPaths = {
   engagementRuns: (id: string) => string;
   engagementReport: (id: string) => string;
   engagementReportExport: (id: string, params?: ReportExportQuery) => string;
+  engagementFindingsReport: (id: string, params?: ReportExportQuery) => string;
   engagementCVEWatchRun: (id: string) => string;
   supervisorThreads: () => string;
   supervisorThreadMessages: (id: string) => string;

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"sort"
@@ -465,6 +466,38 @@ func (s *Server) getEngagementReport(w http.ResponseWriter, r *http.Request) {
 		MarkdownEN:   enMD,
 		MarkdownVI:   viMD,
 	})
+}
+
+// getEngagementFindingsReport serves GET /api/v1/engagements/{id}/report/findings
+// as a standalone, printable HTML findings catalogue (summary table + per-finding
+// impact/evidence, PoC referenced not embedded). The UI "Xuất PDF" button opens
+// this in a new window and prints it.
+func (s *Server) getEngagementFindingsReport(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Reports == nil || s.deps.Reports.Store == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "report service unavailable")
+		return
+	}
+	engagementID := chi.URLParam(r, "id")
+	if _, err := s.deps.Store.GetEngagement(r.Context(), engagementID); err != nil {
+		writeStoreErr(w, err, "engagement not found")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), reportExportTimeout)
+	defer cancel()
+	html, err := s.deps.Reports.FindingsReportHTML(ctx, engagementID, "", r.URL.Query().Get("lang"))
+	if err != nil {
+		if errors.Is(err, report.ErrInvalidLanguage) {
+			writeError(w, http.StatusBadRequest, "bad_request", "invalid lang")
+			return
+		}
+		slog.Error("findings report render failed", "engagement_id", engagementID, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "failed to render findings report")
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(html)
 }
 
 // exportEngagementReport serves GET /api/v1/engagements/{id}/report/export

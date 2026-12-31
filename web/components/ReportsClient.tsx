@@ -31,6 +31,7 @@ import {useUiMode} from '@/components/use-ui-mode';
 import {
   ApiError,
   downloadEngagementReportExport,
+  fetchEngagementFindingsReport,
   downloadRunReportExport,
   getEngagementReport,
   getRun,
@@ -247,7 +248,7 @@ export default function ReportsClient() {
   const [reportTick, setReportTick] = useState(0);
 
   const [reportLang, setReportLang] = useState<'en' | 'vi'>('en');
-  const [exportBusy, setExportBusy] = useState<'run' | 'engagement' | null>(null);
+  const [exportBusy, setExportBusy] = useState<'run' | 'engagement' | 'pdf' | null>(null);
 
   const [pendingAction, setPendingAction] = useState<{id: string; status: CaseStatus} | null>(
     null,
@@ -259,7 +260,6 @@ export default function ReportsClient() {
   const [rollupLoading, setRollupLoading] = useState(false);
   const [rollupError, setRollupError] = useState('');
   const rollupAbortRef = useRef<AbortController | null>(null);
-  const rollupPrintRef = useRef<HTMLDivElement | null>(null);
 
   const desiredRunIdRef = useRef<string | null>(null);
   const selectedRunIdRef = useRef<string | null>(null);
@@ -932,30 +932,36 @@ export default function ReportsClient() {
     }
   }
 
-  // One-click PDF: open the already-rendered rollup in a new window with a
-  // small self-contained print stylesheet and invoke the browser's native
-  // print dialog, which offers "Save as PDF". No server-side headless Chrome.
-  function handleExportPDF() {
-    const node = rollupPrintRef.current;
-    if (!node) return;
+  // One-click PDF: fetch the clean server-rendered findings catalogue (summary
+  // table + per-finding impact/evidence, self-contained HTML + print CSS), open
+  // it in a new window and invoke the native print dialog ("Save as PDF"). No
+  // server-side headless Chrome; no raw tool-log noise.
+  async function handleExportPDF() {
+    if (!selectedEngagementId) return;
+    // Open the window synchronously (inside the click) so it is not popup-blocked;
+    // fill it after the async fetch resolves.
     const win = window.open('', '_blank', 'width=900,height=720');
     if (!win) {
       toast({title: t('rollupExportPdfPopupBlocked'), tone: 'danger'});
       return;
     }
-    const title = `${t('rollupExportPdfTitle')}`;
-    const css =
-      'body{font-family:system-ui,-apple-system,sans-serif;color:#111;max-width:52rem;margin:1.5rem auto;padding:0 1rem;line-height:1.55}' +
-      'h1,h2,h3,h4,h5{margin:1.2em 0 .4em;line-height:1.25}h1{font-size:1.6rem}h2{font-size:1.3rem}h3{font-size:1.1rem}' +
-      'table{border-collapse:collapse;width:100%;margin:.6em 0}th,td{border:1px solid #999;padding:.3em .5em;text-align:left;font-size:.9rem;vertical-align:top}' +
-      'code{background:#f4f4f4;border-radius:3px;padding:.1em .3em;font-size:.85rem}pre{background:#f4f4f4;border-radius:3px;padding:.6em;overflow:auto}' +
-      'ul,ol{padding-left:1.4rem}a{color:#06c;text-decoration:none}@media print{body{margin:0}}';
-    win.document.write(
-      `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${title}</title><style>${css}</style></head><body>${node.innerHTML}</body></html>`,
-    );
-    win.document.close();
-    win.focus();
-    win.setTimeout(() => win.print(), 300);
+    setExportBusy('pdf');
+    try {
+      const html = await fetchEngagementFindingsReport(
+        selectedEngagementId,
+        reportLang,
+      );
+      win.document.open();
+      win.document.write(html);
+      win.document.close();
+      win.focus();
+      win.setTimeout(() => win.print(), 300);
+    } catch (err) {
+      win.close();
+      toast({title: t('rollupExportError'), description: errorMessage(err), tone: 'danger'});
+    } finally {
+      setExportBusy(null);
+    }
   }
 
   function handleDownloadReport() {
@@ -1316,7 +1322,8 @@ export default function ReportsClient() {
                     <Button
                       variant="secondary"
                       size="sm"
-                      disabled={!rollupContent?.markdown}
+                      loading={exportBusy === 'pdf'}
+                      disabled={!selectedEngagementId || exportBusy !== null}
                       onClick={handleExportPDF}
                     >
                       {t('rollupExportPdf')}
@@ -1371,14 +1378,6 @@ export default function ReportsClient() {
                             <li key={`${warning}-${index}`}>{warningText(warning)}</li>
                           ))}
                         </ul>
-                      </div>
-                    ) : null}
-                    {rollupContent.markdown ? (
-                      <div
-                        ref={rollupPrintRef}
-                        className="rounded-none border border-border bg-surface-2/40 p-4"
-                      >
-                        <SafeMarkdown markdown={rollupContent.markdown} headingBase={3} />
                       </div>
                     ) : null}
                     <div className="space-y-2">

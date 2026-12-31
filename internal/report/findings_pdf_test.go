@@ -39,17 +39,16 @@ func TestRenderFindingsHTML_VI(t *testing.T) {
 		t.Fatalf("render: %v", err)
 	}
 	s := string(out)
-	// Branding + structure.
-	for _, want := range []string{"<svg", "Mục lục lỗ hổng", "Pwnix", "finding-1", "SQL Injection in login"} {
+	// Branding + structure + summary table + impact (impact is now included).
+	for _, want := range []string{"<svg", "Mục lục lỗ hổng", "Pwnix", "finding-1", "SQL Injection in login",
+		"table class=\"summary\"", "Tác động", "Full account takeover"} {
 		if !strings.Contains(s, want) {
 			t.Errorf("missing %q", want)
 		}
 	}
-	// Findings-only: remediation/impact never leak.
-	for _, forbidden := range []string{"parameterized queries", "Full account takeover"} {
-		if strings.Contains(s, forbidden) {
-			t.Errorf("remediation/impact leaked: %q", forbidden)
-		}
+	// Remediation/detection stay out — this is a findings catalogue, not a client report.
+	if strings.Contains(s, "parameterized queries") {
+		t.Error("remediation leaked")
 	}
 	// Rejected finding excluded; critical ranks before medium.
 	if strings.Contains(s, "Rejected noise") {
@@ -77,6 +76,26 @@ func TestRenderFindingsHTML_EN_and_Escaping(t *testing.T) {
 	}
 	if !strings.Contains(s, "Findings index") {
 		t.Error("missing EN TOC heading")
+	}
+
+	// Regression: real XSS findings (javascript:, data:, <script>) in summary and
+	// evidence excerpts must render as inert proof, not trip the standalone HTML
+	// safety floor. The live findings endpoint 500'd on Juice Shop XSS findings
+	// before the fields were neutralized.
+	doc.Findings[0].Summary = "Reflected XSS via javascript:alert(1) and <script>steal()</script>"
+	doc.Findings[0].Evidence = []EvidenceRef{{
+		Kind: "http", ID: "e1",
+		Excerpt: `?q=<script>alert(document.cookie)</script> data:text/html payload`,
+	}}
+	out2, err := RenderFindingsHTML(doc, "en")
+	if err != nil {
+		t.Fatalf("render with payloads: %v", err)
+	}
+	low := strings.ToLower(string(out2))
+	for _, raw := range []string{"javascript:", "<script", "data:text/html"} {
+		if strings.Contains(low, raw) {
+			t.Errorf("raw dangerous substring %q survived into output", raw)
+		}
 	}
 }
 

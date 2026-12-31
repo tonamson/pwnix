@@ -21,10 +21,9 @@ var pwnixLogoLightSVG string
 const maxFindingsHTMLBytes = 8 << 20
 
 // findingsReportHTMLTemplate is a standalone, printable, XSS-safe document that
-// lists ONLY discovered findings (severity, summary, reproduction, PoC
-// reference, evidence). It deliberately omits remediation, impact and
-// detection guidance: this is a findings catalogue, not a client remediation
-// report.
+// lists ONLY discovered findings (severity, summary, impact, reproduction, PoC
+// reference, evidence). It deliberately omits remediation and detection
+// guidance: this is a findings catalogue, not a client remediation report.
 //
 // Language: the whole document is rendered in one language (VI or EN) chosen by
 // RenderFindingsHTML. The structure leaves room for a later EN/VI toggle — a
@@ -55,10 +54,12 @@ main{max-width:920px;margin:0 auto;padding:32px 28px}
 .sev-low{background:#e8eef2;color:#243b4a;border-color:#cdd9e0}
 .sev-info{background:#eceae8;color:#443e39;border-color:#d8d3ce}
 h2{border-bottom:2px solid var(--ink);padding-bottom:6px;margin:34px 0 14px;font-size:19px}
-.toc{margin:0;padding:0;list-style:none}
-.toc li{padding:6px 0;border-bottom:1px dashed var(--line);display:flex;gap:10px;align-items:baseline}
-.toc a{color:var(--ink);text-decoration:none;flex:1}
-.toc .tnum{color:var(--muted);font-variant-numeric:tabular-nums;min-width:28px}
+table.summary{width:100%;border-collapse:collapse;font-size:13px;margin:4px 0}
+table.summary th,table.summary td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+table.summary thead th{border-bottom:2px solid var(--ink);font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.03em}
+table.summary td.tnum{color:var(--muted);font-variant-numeric:tabular-nums}
+table.summary td.ep{font-family:ui-monospace,Menlo,monospace;font-size:12px;word-break:break-all}
+table.summary a{color:var(--ink);text-decoration:none}
 .finding{margin:26px 0;padding-top:4px}
 .finding h3{font-size:17px;margin:0 0 6px;display:flex;gap:10px;align-items:baseline;flex-wrap:wrap}
 .finding h3 .fid{color:var(--muted);font-weight:500;font-size:13px}
@@ -94,21 +95,24 @@ footer{margin-top:40px;border-top:1px solid var(--line);padding-top:12px;color:v
 </header>
 
 <h2>{{.L.TOC}}</h2>
-{{if .Findings}}<ol class="toc">
-{{range .Findings}}<li><span class="tnum">{{.Index}}.</span><a href="#{{.Anchor}}">{{.Title}}</a><span class="chip {{.SevClass}}">{{.SeverityLabel}}</span></li>
-{{end}}</ol>{{else}}<p class="none">{{.L.NoFindings}}</p>{{end}}
+{{if .Findings}}<table class="summary">
+<thead><tr><th>#</th><th>{{.L.Finding}}</th><th>{{.L.Severity}}</th><th>{{.L.Endpoint}}</th><th>{{.L.Status}}</th><th>{{.L.PoC}}</th></tr></thead>
+<tbody>
+{{range .Findings}}<tr><td class="tnum">{{.Index}}</td><td><a href="#{{.Anchor}}">{{.Title | safe}}</a></td><td><span class="chip {{.SevClass}}">{{.SeverityLabel}}</span></td><td class="ep">{{if .Endpoint}}{{.Endpoint | safe}}{{else}}—{{end}}</td><td>{{.StatusLabel}}</td><td>{{if .POC}}✓{{else}}—{{end}}</td></tr>
+{{end}}</tbody></table>{{else}}<p class="none">{{.L.NoFindings}}</p>{{end}}
 
 <h2>{{.L.Details}}</h2>
 {{range .Findings}}
 <section class="finding" id="{{.Anchor}}">
-<h3><span class="fid">{{.Index}}.</span>{{.Title}}<span class="chip {{.SevClass}}">{{.SeverityLabel}}</span></h3>
-{{if .Category}}<p class="kv"><b>{{$.L.Category}}</b>{{.Category}}</p>{{end}}
-{{if .AffectedAssets}}<p class="kv"><b>{{$.L.Asset}}</b>{{range $i,$a := .AffectedAssets}}{{if $i}}, {{end}}{{$a}}{{end}}</p>{{end}}
-<p class="kv"><b>{{$.L.Status}}</b>{{.StatusLabel}}{{if .Confidence}} · {{$.L.Confidence}}: {{.Confidence}}{{end}}</p>
-{{if .Summary}}<p class="summary">{{.Summary}}</p>{{end}}
-{{if .Steps}}<p class="kv"><b>{{$.L.Steps}}</b></p><ol class="steps">{{range .Steps}}<li>{{.}}</li>{{end}}</ol>{{end}}
-{{if .POC}}<div class="poc"><b>{{$.L.PoC}}:</b> {{.POC.Title}}{{if .POC.Language}} ({{.POC.Language}}){{end}}{{if .POC.Entrypoint}} — {{.POC.Entrypoint}}{{end}}{{if .POC.Replay}}<br><span class="none">{{.POC.Replay}}</span>{{end}}</div>{{end}}
-{{if .Evidence}}<p class="kv"><b>{{$.L.Evidence}}</b></p>{{range .Evidence}}<div class="ev">[{{.Kind}}] {{.ID}}{{if .Excerpt}}<br><code>{{.Excerpt}}</code>{{end}}</div>{{end}}{{end}}
+<h3><span class="fid">{{.Index}}.</span>{{.Title | safe}}<span class="chip {{.SevClass}}">{{.SeverityLabel}}</span></h3>
+{{if .Category}}<p class="kv"><b>{{$.L.Category}}</b>{{.Category | safe}}</p>{{end}}
+{{if .AffectedAssets}}<p class="kv"><b>{{$.L.Asset}}</b>{{range $i,$a := .AffectedAssets}}{{if $i}}, {{end}}{{$a | safe}}{{end}}</p>{{end}}
+<p class="kv"><b>{{$.L.Status}}</b>{{.StatusLabel}}{{if .Confidence}} · {{$.L.Confidence}}: {{.Confidence | safe}}{{end}}</p>
+{{if .Summary}}<p class="summary">{{.Summary | safe}}</p>{{end}}
+{{if .Impact}}<p class="kv"><b>{{$.L.Impact}}</b></p><p class="summary">{{.Impact | safe}}</p>{{end}}
+{{if .Steps}}<p class="kv"><b>{{$.L.Steps}}</b></p><ol class="steps">{{range .Steps}}<li>{{. | safe}}</li>{{end}}</ol>{{end}}
+{{if .POC}}<div class="poc"><b>{{$.L.PoC}}:</b> {{.POC.Title | safe}}{{if .POC.Language}} ({{.POC.Language | safe}}){{end}}{{if .POC.Entrypoint}} — {{.POC.Entrypoint | safe}}{{end}}{{if .POC.Replay}}<br><span class="none">{{.POC.Replay}}</span>{{end}}</div>{{end}}
+{{if .Evidence}}<p class="kv"><b>{{$.L.Evidence}}</b></p>{{range .Evidence}}<div class="ev">[{{.Kind | safe}}] {{.ID | safe}}{{if .Excerpt}}<br><code>{{.Excerpt | safe}}</code>{{end}}</div>{{end}}{{end}}
 </section>
 {{end}}
 
@@ -120,6 +124,7 @@ footer{margin-top:40px;border-top:1px solid var(--line);padding-top:12px;color:v
 type findingsLabels struct {
 	Run, Engagement, Generated, Total, TOC, Details, NoFindings string
 	Category, Asset, Status, Confidence, Steps, PoC, Evidence   string
+	Impact, Finding, Endpoint, Severity                         string
 	Footer                                                      string
 }
 
@@ -148,6 +153,8 @@ type findingsFindingView struct {
 	StatusLabel    string
 	Confidence     string
 	Summary        string
+	Impact         string
+	Endpoint       string
 	Steps          []string
 	POC            *findingsPOCView
 	Evidence       []findingsEvidenceView
@@ -162,8 +169,8 @@ type findingsEvidenceView struct {
 // RenderFindingsHTML renders a standalone, printable, XSS-safe findings
 // catalogue (logo + table of contents + per-finding writeup with severity,
 // reproduction steps, PoC reference and evidence). It lists only discovered
-// findings (verified and unverified; rejected findings are excluded) and never
-// includes remediation/impact/detection. lang is "vi" (default) or "en".
+// findings (verified and unverified; rejected findings are excluded) and
+// includes impact but never remediation/detection. lang is "vi" (default) or "en".
 //
 // Findings are rendered high→low by severity, preserving the input order
 // (already deduplicated and ranked upstream) within a severity tier.
@@ -193,7 +200,11 @@ func RenderFindingsHTML(doc *Document, lang string) ([]byte, error) {
 			StatusLabel:    statusDisplay(f.VerificationStatus, lang),
 			Confidence:     strings.TrimSpace(f.Confidence),
 			Summary:        strings.TrimSpace(f.Summary),
+			Impact:         strings.TrimSpace(f.Impact),
 			Steps:          trimmedNonEmpty(f.ReproductionSteps),
+		}
+		if len(v.AffectedAssets) > 0 {
+			v.Endpoint = v.AffectedAssets[0]
 		}
 		if v.Title == "" {
 			v.Title = pickLang(lang, "Untitled finding", "Phát hiện không tiêu đề")
@@ -258,7 +269,7 @@ func RenderFindingsHTML(doc *Document, lang string) ([]byte, error) {
 		L:            l,
 	}
 
-	tmpl, err := template.New("findings_html").Parse(findingsReportHTMLTemplate)
+	tmpl, err := template.New("findings_html").Funcs(template.FuncMap{"safe": safeFindingHTML}).Parse(findingsReportHTMLTemplate)
 	if err != nil {
 		return nil, errors.New("report: findings html template parse failed")
 	}
@@ -276,6 +287,16 @@ func RenderFindingsHTML(doc *Document, lang string) ([]byte, error) {
 		return nil, err
 	}
 	return out, nil
+}
+
+// safeFindingHTML neutralizes untrusted finding prose (raw HTML tags, dangerous
+// URI schemes, event-handler assignments) into entity-escaped text, then marks
+// it pre-escaped so html/template emits it verbatim. Browsers decode the
+// entities on display, so an XSS payload (e.g. <script>, javascript:) is shown
+// accurately as proof while the stored bytes stay inert and pass the standalone
+// HTML safety floor.
+func safeFindingHTML(s string) template.HTML {
+	return template.HTML(neutralizeUntrustedText(s)) //nolint:gosec // neutralized above
 }
 
 func trimmedNonEmpty(in []string) []string {
@@ -343,6 +364,7 @@ func findingsLabelsFor(lang string) findingsLabels {
 			TOC: "Mục lục lỗ hổng", Details: "Chi tiết lỗ hổng", NoFindings: "Chưa phát hiện lỗ hổng nào.",
 			Category: "Phân loại", Asset: "Tài sản bị ảnh hưởng", Status: "Trạng thái", Confidence: "Độ tin cậy",
 			Steps: "Các bước tái hiện", PoC: "PoC", Evidence: "Bằng chứng",
+			Impact: "Tác động", Finding: "Lỗ hổng", Endpoint: "Điểm cuối", Severity: "Mức độ",
 			Footer: "Pwnix — Chỉ liệt kê lỗ hổng đã phát hiện. Không bao gồm hướng khắc phục. Chỉ dùng cho lab/đích được ủy quyền.",
 		}
 	}
@@ -351,6 +373,7 @@ func findingsLabelsFor(lang string) findingsLabels {
 		TOC: "Findings index", Details: "Finding details", NoFindings: "No findings discovered.",
 		Category: "Category", Asset: "Affected asset", Status: "Status", Confidence: "Confidence",
 		Steps: "Reproduction steps", PoC: "PoC", Evidence: "Evidence",
+		Impact: "Impact", Finding: "Finding", Endpoint: "Endpoint", Severity: "Severity",
 		Footer: "Pwnix — Discovered findings only. Remediation intentionally omitted. Authorized lab/targets only.",
 	}
 }

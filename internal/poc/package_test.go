@@ -236,6 +236,37 @@ func TestPackagePathSafetyAndCaps(t *testing.T) {
 		}
 	}
 	require.NotEmpty(t, ValidatePackage(&badSecret, nil, f3.red))
+	// Non-lab packages flag the exploited credential pattern...
+	nonLabFlagged := false
+	for _, e := range ValidatePackage(&badSecret, &ValidateLedger{}, f3.red) {
+		if strings.Contains(e.Error(), "secret or PII pattern") {
+			nonLabFlagged = true
+		}
+	}
+	require.True(t, nonLabFlagged, "non-lab package must flag secret/PII pattern")
+	// ...but a LAB engagement retains it as training data (pattern check skipped);
+	// other structural errors may still be present, so assert only its absence.
+	for _, e := range ValidatePackage(&badSecret, &ValidateLedger{LabEngagement: true}, f3.red) {
+		require.NotContains(t, e.Error(), "secret or PII pattern",
+			"lab package must retain exploited credential pattern")
+	}
+	// Operator-vault secrets are still rejected even for labs.
+	vaultLeak := *pkg
+	vaultLeak.Files = append([]PackageFile{}, pkg.Files...)
+	for i := range vaultLeak.Files {
+		if vaultLeak.Files[i].Path == "poc.py" {
+			vaultLeak.Files[i].Data = []byte("token=Sup3rSecret!")
+			vaultLeak.Files[i].SHA256 = sha256Hex(vaultLeak.Files[i].Data)
+			vaultLeak.Files[i].Size = int64(len(vaultLeak.Files[i].Data))
+		}
+	}
+	vaultFlagged := false
+	for _, e := range ValidatePackage(&vaultLeak, &ValidateLedger{LabEngagement: true}, f3.red) {
+		if strings.Contains(e.Error(), "vault secret") {
+			vaultFlagged = true
+		}
+	}
+	require.True(t, vaultFlagged, "lab package must still reject operator-vault secret")
 	// Ensure no files created on host for package files (package builder is pure).
 	_, err = os.Stat(filepath.Join(f3.arts.Dir, "poc.py"))
 	require.Error(t, err)

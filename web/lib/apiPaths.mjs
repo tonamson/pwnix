@@ -43,6 +43,8 @@ export const apiPaths = {
   engagementReport: (id) => `/api/v1/engagements/${encodeId(id)}/report`,
   engagementReportExport: (id, params = {}) =>
     `/api/v1/engagements/${encodeId(id)}/report/export${queryString({lang: params.lang})}`,
+  engagementFindingsReport: (id, params = {}) =>
+    `/api/v1/engagements/${encodeId(id)}/report/findings${queryString({lang: params.lang})}`,
   engagementCVEWatchRun: (id) => `/api/v1/engagements/${encodeId(id)}/cve-watch/run`,
 
   // Supervisor threads.

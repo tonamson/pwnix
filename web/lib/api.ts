@@ -889,6 +889,20 @@ export async function downloadEngagementReportExport(
   };
 }
 
+// Clean, standalone findings-catalogue HTML (summary table + per-finding
+// impact/evidence). Returned as text so the UI can open it in a print window.
+export async function fetchEngagementFindingsReport(
+  engagementId: string,
+  lang: 'en' | 'vi',
+  options: ApiRequestOptions = {},
+): Promise<string> {
+  const {blob} = await fetchDownload(
+    apiPaths.engagementFindingsReport(engagementId, {lang}),
+    options,
+  );
+  return blob.text();
+}
+
 // ---------------------------------------------------------------------------
 // Approvals
 // ---------------------------------------------------------------------------
