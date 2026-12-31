@@ -745,8 +745,8 @@ func sandboxApprovalToolMeta(toolName string, appr *domain.Approval) (policy.Too
 // autoApproveSandboxTool decides a freshly created sandbox-tool approval as
 // approved when the engagement opted into the trusted-lab AutoApproveHTTPFetch
 // flag and the tool is either read-only http_fetch or a member of the curated
-// active recon/exploit toolset (policy.AutoApproveLabToolEligible: httpx, katana,
-// gau, ffuf, nuclei, sqlmap, nikto_scan, nmap_scan), then points req at that
+// active recon/exploit toolset (policy.AutoApproveLabToolEligible: http_request,
+// httpx, katana, gau, ffuf, nuclei, sqlmap, nikto_scan, nmap_scan), then points req at that
 // approval so the caller can re-execute without pausing for the owner. Scope
 // stays enforced by the sandbox proxy (in-scope targets only); this only lifts
 // the per-call approval pause so autonomous lab runs can actually scan/exploit.

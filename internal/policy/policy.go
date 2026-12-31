@@ -239,15 +239,19 @@ func AutoApproveHTTPFetchEligible(tool ToolMeta) bool {
 // only); this lifts the per-call approval pause, nothing else. Membership is by
 // exact tool name, not by risk/class, so widening it is a deliberate edit here.
 // ponytail: curated allowlist, not a risk tier — add a name when the lab needs it.
+// http_request is the agent's write-capable HTTP tool (arbitrary method/body),
+// the sibling of read-only http_fetch; without it, exploitation steps (POST login
+// bypass, IDOR writes) pause for per-call approval and autonomous lab runs stall.
 var labAutoApproveTools = map[string]bool{
-	"httpx":      true,
-	"katana":     true,
-	"gau":        true,
-	"ffuf":       true,
-	"nuclei":     true,
-	"sqlmap":     true,
-	"nikto_scan": true,
-	"nmap_scan":  true,
+	"http_request": true,
+	"httpx":        true,
+	"katana":       true,
+	"gau":          true,
+	"ffuf":         true,
+	"nuclei":       true,
+	"sqlmap":       true,
+	"nikto_scan":   true,
+	"nmap_scan":    true,
 }
 
 // AutoApproveLabToolEligible reports whether a sandbox tool invocation may be

@@ -165,6 +165,16 @@ func TestAutoApproveLabToolEligible(t *testing.T) {
 			want: true,
 		},
 		{
+			name: "http_request (write-capable exploit tool) is eligible under trusted-lab",
+			tool: policy.ToolMeta{Name: "http_request", Risk: "medium", Class: policy.ClassActive, ApprovalClass: "exploit"},
+			want: true,
+		},
+		{
+			name: "http_request with dangerous approval class is rejected",
+			tool: policy.ToolMeta{Name: "http_request", Risk: "high", Class: policy.ClassActive, ApprovalClass: policy.ApprovalClassExfiltration},
+			want: false,
+		},
+		{
 			name: "name is trimmed",
 			tool: policy.ToolMeta{Name: "  ffuf ", Risk: "high", Class: policy.ClassActive, ApprovalClass: "web_scan"},
 			want: true,
