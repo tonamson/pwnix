@@ -3,7 +3,7 @@
 import {useEffect, useRef, useState} from 'react';
 
 import {subscribeSSE} from '@/lib/sse';
-import {debounceSignal, livenessLabel} from '@/lib/useLiveRefetch.mjs';
+import {debounceSignal, livenessLabel} from '@/lib/liveRefetch.mjs';
 
 export {livenessLabel};
 

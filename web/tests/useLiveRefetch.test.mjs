@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import {debounceSignal, livenessLabel} from '../lib/useLiveRefetch.mjs';
+import {debounceSignal, livenessLabel} from '../lib/liveRefetch.mjs';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
