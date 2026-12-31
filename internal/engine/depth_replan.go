@@ -80,6 +80,20 @@ func (e *Engine) findingsCaseDigest(ctx context.Context, runID string) string {
 // budget is not spent. Returns true when a plan node was created (the scheduler
 // loop then runs it instead of converging to a report).
 func (e *Engine) maybeAutoReplanForDepth(ctx context.Context, run *domain.Run, nodes []domain.Node) (bool, error) {
+	// A compiled playbook run is deterministic and auditable: the LLM planner
+	// must never run for it. Depth/breadth replan injects a planner node, so it
+	// is disabled for compiled playbook runs — otherwise it would let an LLM
+	// expand a fixed playbook. Invariant pinned by playbook_e2e_test.go and
+	// playbook_run_test.go ("planner must not run for a compiled playbook").
+	for i := range nodes {
+		if nodes[i].Type != domain.NodePlan {
+			continue
+		}
+		if _, compiled, derr := decodeCompiledPlanInput(&nodes[i]); derr == nil && compiled {
+			return false, nil
+		}
+	}
+
 	pending, err := e.pendingFindings(ctx, run.ID)
 	if err != nil {
 		return false, err
