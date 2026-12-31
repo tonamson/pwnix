@@ -1,0 +1,38 @@
+# Dev override: hot-reload the Go backend inside Docker.
+#
+#   docker compose -f compose.yaml -f compose.dev.yaml up -d --build rtd rtw dind
+#
+# rtd/rtw run on a Go toolchain image (docker/dev/Dockerfile.gowatch) with the
+# repo bind-mounted at /src and `air` watching .go files. Edit Go on the host →
+# air rebuilds + restarts the binary in-container, no production image rebuild.
+# Go module + build caches are named volumes so rebuilds are incremental/fast.
+#
+# The frontend is NOT here — run it on the host with `./dev.sh` (next dev, which
+# watches continuously). The prod web container is a test helper (profile dev)
+# and stays down. Worker atomic-red-team assets are baked only into the prod rtw
+# image, so atomic-dependent features degrade under this dev worker — fine for
+# UI/API iteration.
+services:
+  rtd:
+    build:
+      dockerfile: docker/dev/Dockerfile.gowatch
+    user: "0:0"
+    command: ["air", "-c", "docker/dev/air.rtd.toml"]
+    volumes:
+      - .:/src
+      - go-build-cache:/root/.cache/go-build
+      - go-mod-cache:/go/pkg/mod
+
+  rtw:
+    build:
+      dockerfile: docker/dev/Dockerfile.gowatch
+    user: "0:0"
+    command: ["air", "-c", "docker/dev/air.rtw.toml"]
+    volumes:
+      - .:/src
+      - go-build-cache:/root/.cache/go-build
+      - go-mod-cache:/go/pkg/mod
+
+volumes:
+  go-build-cache:
+  go-mod-cache:

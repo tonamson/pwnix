@@ -6,6 +6,13 @@
 /data/
 /backups/
 .env.validation
+# Local env files (clone from *.example). Never commit real values.
+.env
+.env.local
+web/.env
+web/.env.local
+# air live-reload scratch
+tmp/air-*
 .superpowers/validation/
 .claude/worktrees/
 /security-reports/

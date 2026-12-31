@@ -1,0 +1,11 @@
+# Dev-only image: a Go toolchain + air live-reload. It carries NO application
+# binary — the source is bind-mounted at /src and air rebuilds inside the
+# container on every change, so editing Go on the host hot-reloads rtd/rtw
+# without rebuilding the production image. Not used by prod (compose.yaml uses
+# docker/pwnixd.Dockerfile / docker/pwnixw.Dockerfile).
+FROM golang:1.26-alpine
+
+RUN apk add --no-cache git bash ca-certificates wget \
+    && go install github.com/air-verse/air@latest
+
+WORKDIR /src

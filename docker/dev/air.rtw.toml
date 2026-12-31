@@ -1,0 +1,15 @@
+root = "/src"
+tmp_dir = "/tmp/air-rtw"
+
+[build]
+cmd = "go build -o /tmp/air-rtw/pwnixw ./cmd/pwnixw"
+bin = "/tmp/air-rtw/pwnixw"
+include_ext = ["go"]
+exclude_dir = ["web", "data", "docs", "benchmark", ".git", ".superpowers", "tmp"]
+delay = 800
+stop_on_error = true
+send_interrupt = true
+kill_delay = "3s"
+
+[log]
+time = true

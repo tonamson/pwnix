@@ -1,0 +1,15 @@
+root = "/src"
+tmp_dir = "/tmp/air-rtd"
+
+[build]
+cmd = "go build -o /tmp/air-rtd/pwnixd ./cmd/pwnixd"
+bin = "/tmp/air-rtd/pwnixd"
+include_ext = ["go"]
+exclude_dir = ["web", "data", "docs", "benchmark", ".git", ".superpowers", "tmp"]
+delay = 800
+stop_on_error = true
+send_interrupt = true
+kill_delay = "3s"
+
+[log]
+time = true
