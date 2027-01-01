@@ -282,8 +282,9 @@ test('campaign abortable tasks and SSE cleanup are idempotent and never leak rej
   assert.equal(closes, 2);
   assert.equal(closeSSESubscription(null), false);
   const supervisor = read('../components/SupervisorChat.tsx');
-  assert.ok(supervisor.includes('closeSSESubscription(subscription)'), 'SSE effect cleanup closes the subscription');
-  assert.ok(supervisor.includes('if (timer) clearTimeout(timer)'), 'SSE refresh timer is cleared on cleanup');
+  assert.ok(supervisor.includes('closeSSESubscription(events)'), 'events stream is closed on cleanup');
+  assert.ok(supervisor.includes('closeSSESubscription(stream)'), 'token stream is closed on cleanup');
+  assert.ok(supervisor.includes('refetch.cancel()'), 'pending SSE refetch is cancelled on cleanup');
 });
 
 test('campaign timestamps are UTC deterministic and do not hydrate with browser timezone', () => {

@@ -20,11 +20,12 @@ export function debounceSignal(fn, ms) {
   };
 }
 
-// livenessLabel turns the last-event timestamp into a human liveness string:
-// "—" when never, "vừa xong" when fresh (<2s), else "đứng im Ns".
-export function livenessLabel(lastEventAt, now) {
+// livenessLabel turns the last-event timestamp into a localized liveness string:
+// "—" when never, fresh (<2s), else idle for N seconds. t is the campaign
+// namespace translator.
+export function livenessLabel(lastEventAt, now, t) {
   if (lastEventAt == null) return '—';
   const ageMs = now - lastEventAt;
-  if (ageMs < 2000) return 'vừa xong';
-  return `đứng im ${Math.floor(ageMs / 1000)}s`;
+  if (ageMs < 2000) return t('livenessFresh');
+  return t('livenessIdle', {seconds: Math.floor(ageMs / 1000)});
 }

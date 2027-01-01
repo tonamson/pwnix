@@ -47,12 +47,17 @@ export function bootstrapToken(): Promise<string> {
   // Seed the operator token from NEXT_PUBLIC_DEV_TOKEN (set in web/.env, which is
   // git-ignored). This value is compiled into the local client bundle — never
   // set it for a deployed build.
-  if (!existing) {
-    const devToken = (process.env.NEXT_PUBLIC_DEV_TOKEN ?? '').trim();
-    if (devToken) {
-      setToken(devToken);
-      return Promise.resolve(devToken);
-    }
+  // With a stored token the cross-origin bootstrap still returns its by-design
+  // 403, which the browser logs as a console error that JS cannot suppress. So
+  // the dev-token path skips the request whenever the API is cross-origin.
+  const devToken = (process.env.NEXT_PUBLIC_DEV_TOKEN ?? '').trim();
+  const apiBase = process.env.NEXT_PUBLIC_API_BASE ?? '';
+  if (
+    devToken &&
+    (!existing || new URL(apiBase, window.location.origin).origin !== window.location.origin)
+  ) {
+    setToken(devToken);
+    return Promise.resolve(devToken);
   }
   bootstrapPromise = fetch(
     `${process.env.NEXT_PUBLIC_API_BASE ?? ''}/api/v1/auth/bootstrap`,

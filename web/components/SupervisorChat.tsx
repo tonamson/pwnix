@@ -18,7 +18,8 @@ import {
 import {parseAssistantContent} from '@/lib/assistantUi.mjs';
 import ApprovalList from '@/components/ApprovalList';
 import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
-import {errorMessage} from '@/lib/run';
+import {errorMessage, isRunInFlight} from '@/lib/run';
+import {debounceSignal} from '@/lib/liveRefetch.mjs';
 import {subscribeSSE} from '@/lib/sse';
 import {closeSSESubscription} from '@/lib/campaign.mjs';
 import {parseStreamProgress, formatToolName} from '@/lib/assistantStream.mjs';
@@ -278,6 +279,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
   const [sendError, setSendError] = useState('');
   const [sending, setSending] = useState(false);
   const [awaitingReply, setAwaitingReply] = useState(false);
+  const [replyTimedOut, setReplyTimedOut] = useState(false);
   const [streaming, setStreaming] = useState<StreamProgress | null>(null);
   const [input, setInput] = useState('');
   const [reloadKey, setReloadKey] = useState(0);
@@ -306,7 +308,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
   const statusText = (status: string) => statusLabels[status] ?? humanizeEnum(status);
 
   // Load the assistant conversation that created this engagement (if any) once,
-  // read-only. 404 means the engagement was not created from an assistant
+  // read-only. null means the engagement was not created from an assistant
   // thread; any error leaves the panel absent rather than blocking the chat.
   useEffect(() => {
     if (!ready || !token) {
@@ -364,6 +366,8 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
       setMessages([]);
       setRuns([]);
       setLiveState('idle');
+      setAwaitingReply(false);
+      setReplyTimedOut(false);
       try {
         const existing = await listSupervisorThreads(engagementId);
         if (cancelled) return;
@@ -389,13 +393,9 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
         // Restore the responding indicator if a reply was still in flight when
         // the page reloaded (newest message is a recent operator message).
         const last = messageList[messageList.length - 1];
-        if (
-          last &&
-          last.role === 'operator' &&
-          !last.id.startsWith('pending-') &&
-          Date.now() - Date.parse(last.created_at) < 120000
-        ) {
-          setAwaitingReply(true);
+        if (last && last.role === 'operator' && !last.id.startsWith('pending-')) {
+          if (Date.now() - Date.parse(last.created_at) < 120000) setAwaitingReply(true);
+          else setReplyTimedOut(true);
         }
       } catch (err) {
         if (!cancelled) setError(errorMessage(err));
@@ -409,45 +409,46 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     };
   }, [engagementId, token, ready, reloadKey, t]);
 
-  // Subscribe to supervisor-thread SSE events once a thread exists. Incoming
-  // events (operator message, supervisor reply, etc.) trigger a debounced
-  // refresh of the conversation and the engagement run list.
+  // Realtime = signal, not state: both thread SSE streams only trigger a
+  // debounced REST refetch. The events stream carries operator/supervisor
+  // messages; the token stream covers what emits no thread event (a failed turn,
+  // or a tool call that started a run or requested an approval mid-turn).
   useEffect(() => {
     if (!ready || !token || !thread?.id) return;
     const threadId = thread.id;
     let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const subscription = subscribeSSE(apiPaths.supervisorThreadEvents(threadId), {
+    let streamPhase = '';
+    setStreaming(null);
+    const refetch = debounceSignal(() => {
+      void (async () => {
+        try {
+          const [messageList, runList, approvalList] = await Promise.all([
+            listSupervisorMessages(threadId),
+            listRunsByEngagement(engagementId),
+            listApprovals('pending', {engagementId}).catch(() => [] as Approval[]),
+          ]);
+          if (cancelled) return;
+          setMessages(messageList);
+          setRuns(runList);
+          setPendingApprovals(approvalList);
+          setLiveError('');
+        } catch (err) {
+          if (!cancelled) setLiveError(errorMessage(err));
+        }
+      })();
+    }, 300);
+    const events = subscribeSSE(apiPaths.supervisorThreadEvents(threadId), {
       onOpen: () => {
         if (cancelled) return;
         setLiveState('live');
         setLiveError('');
+        refetch.trigger();
       },
       onReconnect: () => {
         if (!cancelled) setLiveState('reconnecting');
       },
       onEvent: () => {
-        if (cancelled) return;
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => {
-          timer = null;
-          void (async () => {
-            try {
-              const [messageList, runList, approvalList] = await Promise.all([
-                listSupervisorMessages(threadId),
-                listRunsByEngagement(engagementId),
-                listApprovals('pending', {engagementId}).catch(() => [] as Approval[]),
-              ]);
-              if (cancelled) return;
-              setMessages(messageList);
-              setRuns(runList);
-              setPendingApprovals(approvalList);
-              setLiveError('');
-            } catch (err) {
-              if (!cancelled) setLiveError(errorMessage(err));
-            }
-          })();
-        }, 300);
+        if (!cancelled) refetch.trigger();
       },
       onError: (err) => {
         if (!cancelled) {
@@ -456,33 +457,62 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
         }
       },
     });
-    return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
-      closeSSESubscription(subscription);
-    };
-  }, [thread?.id, engagementId, token, ready]);
-
-  // Progressive token stream for the current turn's answer + thinking.
-  useEffect(() => {
-    if (!ready || !token || !thread?.id) return;
-    const threadId = thread.id;
-    let cancelled = false;
-    setStreaming(null);
-    const subscription = subscribeSSE(apiPaths.supervisorThreadStream(threadId), {
+    // Progressive token stream for the current turn's answer + thinking.
+    const stream = subscribeSSE(apiPaths.supervisorThreadStream(threadId), {
       onEvent: (data) => {
         if (cancelled) return;
         const progress = parseStreamProgress(data);
         if (!progress) return;
         if (progress.status === 'streaming') setAwaitingReply(true);
         setStreaming(progress);
+        const phase = `${progress.status}:${progress.toolActivity.length}`;
+        if (phase !== streamPhase) {
+          streamPhase = phase;
+          refetch.trigger();
+        }
       },
     });
     return () => {
       cancelled = true;
-      closeSSESubscription(subscription);
+      refetch.cancel();
+      closeSSESubscription(events);
+      closeSSESubscription(stream);
     };
-  }, [thread?.id, token, ready]);
+  }, [thread?.id, engagementId, token, ready]);
+
+  // Polling is a fallback only. Messages are polled only while the events stream
+  // is down. Run status and approval requests carry no thread_id, so the thread
+  // streams never announce them: runs and approvals are also polled while a run
+  // is in flight.
+  // ponytail: drop the run poll once the thread events stream includes run events.
+  const disconnected = liveState === 'reconnecting';
+  const runInFlight = runs.some(isRunInFlight);
+  useEffect(() => {
+    if (!ready || !token || !thread?.id || (!disconnected && !runInFlight)) return;
+    const threadId = thread.id;
+    let cancelled = false;
+    const timer = setInterval(() => {
+      void (async () => {
+        try {
+          const [messageList, runList, approvalList] = await Promise.all([
+            disconnected ? listSupervisorMessages(threadId) : null,
+            listRunsByEngagement(engagementId),
+            listApprovals('pending', {engagementId}).catch(() => [] as Approval[]),
+          ]);
+          if (cancelled) return;
+          if (messageList) setMessages(messageList);
+          setRuns(runList);
+          setPendingApprovals(approvalList);
+        } catch {
+          // SSE stays the primary channel; ignore transient poll errors.
+        }
+      })();
+    }, 5000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [disconnected, runInFlight, ready, token, thread?.id, engagementId]);
 
   // Jump to the bottom when the conversation switches.
   useEffect(() => {
@@ -503,10 +533,9 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     }
   }, [messages.length, streaming?.answer, streaming?.thinking, streaming?.toolActivity.length, awaitingReply]);
 
-  // Clear the "responding" indicator once a supervisor/system reply lands
-  // (whether it arrived over SSE or the poll fallback).
+  // Clear the "responding" indicator and the retry prompt once a
+  // supervisor/system reply lands.
   useEffect(() => {
-    if (!awaitingReply) return;
     const last = messages[messages.length - 1];
     if (
       last &&
@@ -514,54 +543,34 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
       !last.id.startsWith('pending-')
     ) {
       setAwaitingReply(false);
+      setReplyTimedOut(false);
     }
   }, [messages, awaitingReply]);
 
-  // While waiting for the reply, poll the conversation as a fallback for the
-  // SSE stream (missed event, reconnect gap) so the answer never requires a
-  // manual page reload. Capped so a silent turn does not poll forever.
+  // Give up waiting on a silent turn and offer a resend.
   useEffect(() => {
-    if (!awaitingReply || !ready || !token || !thread?.id) return;
-    const threadId = thread.id;
-    let cancelled = false;
-    const startedAt = Date.now();
-    const maxWaitMs = 90000;
-    const refresh = async () => {
-      try {
-        const [messageList, runList, approvalList] = await Promise.all([
-          listSupervisorMessages(threadId),
-          listRunsByEngagement(engagementId),
-          listApprovals('pending', {engagementId}).catch(() => [] as Approval[]),
-        ]);
-        if (cancelled) return;
-        setMessages(messageList);
-        setRuns(runList);
-        setPendingApprovals(approvalList);
-      } catch {
-        // SSE stays the primary channel; ignore transient poll errors.
-      }
-    };
-    const timer = setInterval(() => {
-      if (Date.now() - startedAt > maxWaitMs) {
-        if (!cancelled) {
-          setAwaitingReply(false);
-          setLiveError(t('responseTimeout'));
-        }
-        return;
-      }
-      void refresh();
-    }, 3000);
-    return () => {
-      cancelled = true;
-      clearInterval(timer);
-    };
-  }, [awaitingReply, ready, token, thread?.id, engagementId, t]);
+    if (!awaitingReply) return;
+    setReplyTimedOut(false);
+    const timer = setTimeout(() => {
+      setAwaitingReply(false);
+      setReplyTimedOut(true);
+    }, 90000);
+    return () => clearTimeout(timer);
+  }, [awaitingReply, thread?.id]);
 
-  async function sendMessage(event: FormEvent<HTMLFormElement>) {
+  function resendLast() {
+    const last = [...messages].reverse().find((message) => message.role === 'operator');
+    if (last) void submit(parseContent(last.content_json).text);
+  }
+
+  function sendMessage(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!thread || sending) return;
     const text = input.trim();
-    if (text === '') return;
+    if (text !== '') void submit(text);
+  }
+
+  async function submit(text: string) {
+    if (!thread || sending || text === '') return;
 
     const tempId = `pending-${Date.now()}`;
     const optimistic: SupervisorMessage = {
@@ -576,7 +585,8 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     setSending(true);
     setStreaming(null);
     setSendError('');
-    setInput('');
+    setReplyTimedOut(false);
+    setInput((current) => (current.trim() === text ? '' : current));
     setMessages((current) => [...current, optimistic]);
     try {
       const response = await postSupervisorMessage(thread.id, {text});
@@ -591,11 +601,11 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
         return withoutTemp;
       });
       // The supervisor reply is generated asynchronously; show a "responding"
-      // indicator until it arrives over SSE (or the poll fallback below).
+      // indicator until it arrives over SSE.
       setAwaitingReply(true);
     } catch (err) {
       setMessages((current) => current.filter((message) => message.id !== tempId));
-      setInput(text);
+      setInput((current) => current || text);
       setSendError(errorMessage(err));
     } finally {
       setSending(false);
@@ -868,6 +878,18 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
                   </span>
                 </p>
               )
+            ) : null}
+
+            {replyTimedOut ? (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-none border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-text"
+              >
+                <span>{t('responseTimeout')}</span>
+                <Button type="button" variant="secondary" size="sm" onClick={resendLast} disabled={sending}>
+                  {t('resend')}
+                </Button>
+              </div>
             ) : null}
 
             {sendError ? (

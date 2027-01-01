@@ -21,7 +21,7 @@ test('workerLines maps each worker to one coarse line', () => {
 
 test('workerLines labels a worker with no tool yet', () => {
   const [line] = workerLines([{agent_role: 'recon', title: 'scope', status: 'pending'}]);
-  assert.equal(line.label, 'đang chuẩn bị');
+  assert.equal(line.label, '');
 });
 
 test('workerLines never leaks LLM content fields', () => {

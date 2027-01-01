@@ -153,6 +153,12 @@ func (s *Server) getEngagementAssistantThread(w http.ResponseWriter, r *http.Req
 		return
 	}
 	thread, err := s.deps.Store.GetAssistantThreadByEngagement(r.Context(), engagementID)
+	// Most engagements were not created from an assistant thread: that is an
+	// empty result, not an error the browser should log.
+	if errors.Is(err, store.ErrNotFound) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if err != nil {
 		writeStoreErr(w, err, "assistant thread not found")
 		return

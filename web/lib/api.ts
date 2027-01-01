@@ -557,8 +557,8 @@ export function listSupervisorThreads(
 export type EngagementAssistantThread = {thread_id: string; title: string};
 
 // getEngagementAssistantThread returns the global "Pwnix AI" assistant thread
-// that created this engagement, or null when none did (404). It lets Supervisor
-// Chat link back to the originating conversation.
+// that created this engagement, or null when none did (204; 404 from older
+// servers). It lets Supervisor Chat link back to the originating conversation.
 export async function getEngagementAssistantThread(
   engagementId: string,
   options: ApiRequestOptions = {},

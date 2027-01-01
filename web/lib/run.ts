@@ -330,3 +330,8 @@ export function downloadJSON(filename: string, value: unknown): void {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 }
+
+// isRunInFlight is true while a run's status can still change on its own.
+export function isRunInFlight(run: {status: string}): boolean {
+  return ['queued', 'running', 'pausing', 'stopping'].includes(run.status);
+}

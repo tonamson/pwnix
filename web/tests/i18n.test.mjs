@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readFileSync, readdirSync} from 'node:fs';
 
 function flatten(obj, prefix = '') {
   return Object.entries(obj).flatMap(([k, v]) => {
@@ -171,4 +171,30 @@ test('campaign concierge namespace and nav keys have EN/VI parity', () => {
   assert.notEqual(en.Nav.campaigns, vi.Nav.campaigns);
   assert.ok(en.Engagements.tabCampaign && vi.Engagements.tabCampaign);
   assert.notEqual(en.Engagements.tabCampaign, vi.Engagements.tabCampaign);
+});
+
+const source = (dir) =>
+  readdirSync(new URL(`../${dir}/`, import.meta.url), {recursive: true})
+    .filter((file) => /\.(tsx?|mjs)$/.test(file))
+    .map((file) => [`${dir}/${file}`, readFileSync(new URL(`../${dir}/${file}`, import.meta.url), 'utf8')]);
+
+test('UI source has no hardcoded Vietnamese copy', () => {
+  const vietnamese = /['"`>][^'"`<\n]*[ạảầấậẩẫằắặẳẵẹẻẽềếệểễịỉọỏồốộổỗờớợởỡụủừứựửữỳỵỷỹơưăđ]/;
+  for (const [file, text] of ['app', 'components', 'lib'].flatMap(source)) {
+    const code = text.replace(/\/\*[\s\S]*?\*\/|(^|[^:])\/\/.*$/gm, '$1');
+    const hit = code.split('\n').find((line) => vietnamese.test(line) && !line.includes("replaceAll('đ'"));
+    assert.equal(hit, undefined, `${file}: ${hit}`);
+  }
+});
+
+test('user-facing copy calls the object a project, not an engagement', () => {
+  for (const locale of ['en', 'vi']) {
+    const raw = readFileSync(new URL(`../messages/${locale}.json`, import.meta.url), 'utf8');
+    const values = [];
+    JSON.parse(raw, (key, value) => {
+      if (typeof value === 'string') values.push(value);
+      return value;
+    });
+    assert.deepEqual(values.filter((value) => /(?<!\{)engagement(?!\w*[}_])/i.test(value)), []);
+  }
 });

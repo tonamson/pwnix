@@ -33,7 +33,8 @@ test('debounceSignal cancel prevents a pending call', async () => {
 
 test('livenessLabel formats liveness', () => {
   const now = 1_000_000;
-  assert.equal(livenessLabel(null, now), '—');
-  assert.equal(livenessLabel(now - 500, now), 'vừa xong');
-  assert.match(livenessLabel(now - 12_000, now), /12/);
+  const t = (key, values) => (values ? `${key}:${values.seconds}` : key);
+  assert.equal(livenessLabel(null, now, t), '—');
+  assert.equal(livenessLabel(now - 500, now, t), 'livenessFresh');
+  assert.equal(livenessLabel(now - 12_000, now, t), 'livenessIdle:12');
 });

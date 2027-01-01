@@ -11,7 +11,7 @@ export function workerLines(workers) {
     const tool = w.last_activity && w.last_activity.tool_name;
     return {
       role,
-      label: tool ? String(tool) : 'đang chuẩn bị',
+      label: tool ? String(tool) : '',
       status: w.status || 'unknown',
       context: w.title || '',
     };

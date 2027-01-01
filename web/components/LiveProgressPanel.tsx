@@ -1,6 +1,7 @@
 'use client';
 
 import {useEffect, useState} from 'react';
+import {useTranslations} from 'next-intl';
 
 import {listRunWorkers} from '@/lib/api';
 import {workerLines} from '@/lib/liveProgress.mjs';
@@ -22,6 +23,7 @@ type LiveProgressPanelProps = {
 // `tick` bumps (driven by the live SSE signal) — it never reads SSE payloads or
 // any LLM transcript.
 export default function LiveProgressPanel({engagementId, runId, live, tick}: LiveProgressPanelProps) {
+  const t = useTranslations('campaign');
   const [workers, setWorkers] = useState<RunWorker[]>([]);
   const [now, setNow] = useState(() => Date.now());
 
@@ -54,20 +56,20 @@ export default function LiveProgressPanel({engagementId, runId, live, tick}: Liv
   return (
     <Card>
       <CardHeader className="flex flex-row items-center justify-between gap-2">
-        <CardTitle>Tiến độ</CardTitle>
+        <CardTitle>{t('progressTitle')}</CardTitle>
         <Badge tone={live.connected ? 'success' : 'neutral'}>
-          {live.connected ? 'live' : 'ngắt'} · {livenessLabel(live.lastEventAt, now)}
+          {t(live.connected ? 'liveOn' : 'liveOff')} · {livenessLabel(live.lastEventAt, now, t)}
         </Badge>
       </CardHeader>
       <CardContent className="space-y-3">
         {lines.length === 0 ? (
-          <p className="text-sm text-muted-foreground">Chưa có worker nào chạy.</p>
+          <p className="text-sm text-muted-foreground">{t('noWorkers')}</p>
         ) : (
           <ul className="space-y-1 text-sm">
             {lines.map((l, i) => (
               <li key={i} className="flex flex-wrap items-center gap-x-2">
                 <span className="font-medium">{l.role}:</span>
-                <span>{l.label}</span>
+                <span>{l.label || t('workerPreparing')}</span>
                 <span className="text-muted-foreground">· {l.status}</span>
                 {l.context ? <span className="text-muted-foreground">@ {l.context}</span> : null}
               </li>

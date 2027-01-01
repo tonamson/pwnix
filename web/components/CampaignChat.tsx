@@ -215,14 +215,14 @@ export default function CampaignChat({
 
   const handleStop = useCallback(async () => {
     if (!running) return;
-    if (!window.confirm('Dừng lượt chạy đang chạy? Worker sẽ dừng.')) return;
+    if (!window.confirm(t('stopRunConfirm'))) return;
     try {
       await stopRun(running.id);
       refresh();
     } catch (err) {
       setDetailError(errorMessage(err));
     }
-  }, [running, refresh]);
+  }, [running, refresh, t]);
 
   const handleRescan = useCallback(async () => {
     if (!selectedId) return;
@@ -232,10 +232,10 @@ export default function CampaignChat({
     } catch (err) {
       const msg = errorMessage(err);
       setDetailError(
-        /rescan_no_prior_run/.test(msg) ? 'Chưa có lượt chạy nào để quét lại.' : msg,
+        /rescan_no_prior_run/.test(msg) ? t('rescanNoPriorRun') : msg,
       );
     }
-  }, [selectedId, refresh]);
+  }, [selectedId, refresh, t]);
 
   const handleExport = useCallback(async () => {
     if (!selectedId) return;
@@ -790,19 +790,19 @@ export default function CampaignChat({
             <Badge tone={canAct ? 'success' : 'neutral'}>{engagement?.status ?? '—'}</Badge>
             {running ? (
               <>
-                <span className="text-muted">đang chạy {running.id.slice(0, 8)}</span>
+                <span className="text-muted">{t('runningRun', {id: running.id.slice(0, 8)})}</span>
                 <Button variant="danger" onClick={handleStop} disabled={!canAct}>
-                  ■ Dừng
+                  ■ {t('stopRun')}
                 </Button>
               </>
             ) : (
-              <span className="text-muted">không có lượt chạy</span>
+              <span className="text-muted">{t('noActiveRun')}</span>
             )}
             <Button variant="secondary" onClick={handleRescan} disabled={!canAct}>
-              ↻ Scan lại
+              ↻ {t('rescan')}
             </Button>
             <Button variant="ghost" onClick={handleExport} disabled={!selectedId}>
-              ⬇ Xuất báo cáo
+              ⬇ {t('exportReport')}
             </Button>
           </div>
 

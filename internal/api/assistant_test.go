@@ -615,3 +615,14 @@ func TestDeleteAssistantMessageAPI(t *testing.T) {
 	resp, data = doJSON(t, http.MethodDelete, ts.URL+msgPath, token, nil)
 	require.Equal(t, http.StatusNotFound, resp.StatusCode, string(data))
 }
+
+func TestEngagementAssistantThreadEmptyIsNoContent(t *testing.T) {
+	ts, st, token := newM3Env(t, &fakeRunController{})
+	eng := seedActiveEngagement(t, st)
+
+	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/engagements/"+eng.ID+"/assistant-thread", token, nil)
+	require.Equal(t, http.StatusNoContent, resp.StatusCode, string(data))
+
+	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/engagements/missing/assistant-thread", token, nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode, string(data))
+}

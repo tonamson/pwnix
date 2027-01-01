@@ -3,4 +3,8 @@ export function debounceSignal(
   ms: number,
 ): {trigger: () => void; cancel: () => void};
 
-export function livenessLabel(lastEventAt: number | null, now: number): string;
+export function livenessLabel(
+  lastEventAt: number | null,
+  now: number,
+  t: (key: string, values?: Record<string, number>) => string,
+): string;
