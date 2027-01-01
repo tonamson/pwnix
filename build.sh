@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
-# dev.sh — full-stack dev loop in Docker, hot reload, no production image rebuilds.
+# build.sh — full-stack build + run loop in Docker, hot reload, no host toolchain.
+#
+# Runs the same on Windows (Git Bash or WSL) and macOS: everything builds and
+# runs inside Docker, so there is no host Node/Go toolchain and no host
+# node_modules. The web image (docker/web-dev.Dockerfile) bakes its deps at
+# build time in the alpine/musl layer, so the lightningcss musl binary is always
+# present regardless of host OS.
 #
 #   Go backend (rtd + rtw): Go toolchain image + `air` watching the bind-mounted
 #   source. Edit .go on the host → air rebuilds + restarts in-container (seconds).
@@ -10,9 +16,9 @@
 # compose.dev.yaml.
 #
 # Usage:
-#   ./dev.sh                 # rtd+rtw+dind+web, all watching, then tail logs
-#   ./dev.sh lab dvwa        # also bring up extra services (labs/db) by name
-#   ./dev.sh --no-logs       # don't tail docker logs at the end
+#   ./build.sh               # rtd+rtw+dind+web, all watching, then tail logs
+#   ./build.sh lab dvwa      # also bring up extra services (labs/db) by name
+#   ./build.sh --no-logs     # don't tail docker logs at the end
 #
 # Ctrl-C only detaches the log tail; containers keep running.
 # Stop everything: docker compose -f compose.yaml -f compose.dev.yaml --profile dev down
@@ -52,7 +58,10 @@ docker system df 2>/dev/null | head -5 || true
 [ -f web/.env ] || cp web/.env.example web/.env
 
 echo "==> Up (Go + web hot-reload): ${SERVICES[*]}"
-"${COMPOSE[@]}" up -d --build "${SERVICES[@]}"
+# --renew-anon-volumes re-seeds the web node_modules anonymous volume from the
+# freshly built image every run, so a deps change (new package-lock) always
+# takes effect and a stale musl/glibc node_modules can never linger.
+"${COMPOSE[@]}" up -d --build --renew-anon-volumes "${SERVICES[@]}"
 
 echo "==> Frontend: http://localhost:3100   API: http://localhost:8787"
 echo "    (first run is slow: go mod download + npm ci populate the caches)"

@@ -71,7 +71,9 @@ services:
     networks: [control, dind-net]
 
   web:
-    image: node:26-alpine@sha256:01355dab29982267565decbea1a3aa4a033dc5ab3452ad4df1fe412562b4bbbf
+    build:
+      context: .
+      dockerfile: docker/web-dev.Dockerfile
     profiles: ["dev"]
     working_dir: /src/web
     volumes:
@@ -81,7 +83,11 @@ services:
       # keeps `scripts/ci-docker.sh web` identical locally and in CI.
       - .:/src
       - ./web:/src/web
-      - web-node-modules:/src/web/node_modules
+      # Anonymous volume: keeps the image's musl-native node_modules, so the
+      # ./web bind never shadows it with a host node_modules. Re-seeded from the
+      # freshly built image when the container is recreated with
+      # --renew-anon-volumes (build.sh passes it).
+      - /src/web/node_modules
       - npm-cache:/root/.npm
     command: ["tail", "-f", "/dev/null"]
     networks: [control]
@@ -1079,8 +1085,6 @@ networks:
 volumes:
   go-mod:
     name: rt-research-go-mod
-  web-node-modules:
-    name: rt-research-web-node-modules
   npm-cache:
     name: rt-research-npm-cache
   dind-data:

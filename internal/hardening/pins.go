@@ -224,6 +224,7 @@ func buildDefaultPinManifest() PinManifest {
 			"docker/recon-pcap.Dockerfile",
 			"docker/recon-web-gpl.Dockerfile",
 			"docker/recon-web.Dockerfile",
+			"docker/web-dev.Dockerfile",
 			"docker/web-e2e.Dockerfile",
 			"docker/web2-tools.Dockerfile",
 		},

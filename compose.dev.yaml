@@ -18,10 +18,9 @@ services:
   # events are unreliable for native watchers. /api is proxied to the rtd
   # container (same docker network) so there is no CORS.
   web:
-    command:
-      - sh
-      - -lc
-      - "[ -x node_modules/.bin/next ] || npm ci; npm run dev"
+    # Deps are baked into the web image (docker/web-dev.Dockerfile) at build
+    # time, so there is no install-on-first-run step and no stale-volume guard.
+    command: ["npm", "run", "dev"]
     environment:
       PWNIX_API_PROXY: "http://rtd:8787"
       WATCHPACK_POLLING: "true"
