@@ -1,6 +1,8 @@
 // Presentation helpers for the Findings page. Pure and unit-tested so the
 // React component stays thin. No network, no DOM.
 
+import {SEVERITY_ORDER} from './severity.mjs';
+
 // Map a raw 0..1 confidence score to a plain-language bucket. Returns null for
 // a missing/invalid score so the UI can omit it rather than show "0".
 export function confidenceBucket(value) {
@@ -47,4 +49,20 @@ export function trustLabelKey(trust) {
     default:
       return null;
   }
+}
+
+// Operator triage order: verified with a runnable PoC, then verified, then the
+// rest; worst severity first inside each group. Rows the server marks inactive
+// (fixed/absent/rejected) sink below every active one.
+export function compareFindings(a, b) {
+  const group = (f) => {
+    if (f.active === false) return 3;
+    if (f.status !== 'verified') return 2;
+    return f.runnable_poc ? 0 : 1;
+  };
+  const severity = (f) => {
+    const index = SEVERITY_ORDER.indexOf(String(f.severity ?? '').trim().toLowerCase());
+    return index === -1 ? SEVERITY_ORDER.length : index;
+  };
+  return group(a) - group(b) || severity(a) - severity(b);
 }

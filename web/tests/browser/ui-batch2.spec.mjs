@@ -56,6 +56,7 @@ async function seed(page) {
     if (url.pathname === '/api/v1/runs/run-1/events') return json({data: []});
     if (url.pathname === '/api/v1/runs/run-1/case-items') return json({data: []});
     if (url.pathname === '/api/v1/runs/run-1/findings') return json({data: [{id: 'f-1', engagement_id: 'eng-1', run_id: 'run-1', node_id: 'n1', title: 'Target proof finding', severity: 'high', status: 'verified', verify_status: 'verified', verification_policy: 'standard', confidence: 0.9, vuln_class: 'web', summary: 'summary', impact: 'impact', remediation: 'remediation', created_at: '2026-12-27T00:00:00Z', updated_at: '2026-12-27T00:00:00Z'}]});
+    if (url.pathname === '/api/v1/engagements/eng-1/findings') return json({data: [{id: 'f-1', engagement_id: 'eng-1', run_id: 'run-1', node_id: 'n1', title: 'Target proof finding', severity: 'high', status: 'verified', verify_status: 'verified', verification_policy: 'standard', confidence: 0.9, vuln_class: 'web', summary: 'summary', impact: 'impact', remediation: 'remediation', created_at: '2026-12-27T00:00:00Z', updated_at: '2026-12-27T00:00:00Z', lifecycle: 'verified', active: true, runnable_poc: false}]});
     if (url.pathname === '/api/v1/runs/run-1/report') return json({error: {code: 'not_found', message: 'not found'}}, 404);
     if (url.pathname === '/api/v1/runs/run-1/graph-snapshots') return json({data: []});
     if (url.pathname === '/api/v1/runs/run-1/chains') return json({data: []});

@@ -2552,6 +2552,14 @@ export type Finding = {
   updated_at: string;
 };
 
+// Row of GET /engagements/{id}/findings: a finding plus server-derived triage
+// fields. `status` stays canonical.
+export type EngagementFinding = Finding & {
+  lifecycle: Lifecycle;
+  active: boolean;
+  runnable_poc: boolean; // presence only: retest may still 422 retest_no_target
+};
+
 export type Evidence = {
   id: string;
   engagement_id: string;

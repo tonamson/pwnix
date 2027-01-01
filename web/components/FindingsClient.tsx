@@ -18,9 +18,9 @@ import {
 import ApiUnavailable from '@/components/ApiUnavailable';
 import EvidenceValue from '@/components/EvidenceValue';
 import {
+  listEngagementFindings,
   listEngagements,
   listFindingEvidence,
-  listRunFindings,
   listRunsByEngagement,
   retestFinding,
 } from '@/lib/api';
@@ -28,7 +28,6 @@ import {
   formatDateTimeLocal,
   humanizeEnum,
   severityDisplayTone,
-  severityRank,
   statusTone,
 } from '@/lib/format';
 import {isSafeUrl} from '@/lib/safeMarkdown.mjs';
@@ -36,13 +35,14 @@ import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
 import {useUiMode} from '@/components/use-ui-mode';
 import {
+  compareFindings,
   confidenceBucket,
   cweUrl,
   cveUrl,
   attackUrl,
   trustLabelKey,
 } from '@/lib/findingsUi.mjs';
-import type {Engagement, Evidence, Finding, Run} from '@/lib/types';
+import type {Engagement, EngagementFinding, Evidence, Run} from '@/lib/types';
 
 const FINDING_STATUSES = ['candidate', 'unverified', 'verified', 'rejected'];
 // Default number of findings rendered before a "show more" control; keeps a
@@ -125,7 +125,7 @@ export default function FindingsClient() {
   const [runsError, setRunsError] = useState('');
   const [selectedRunId, setSelectedRunId] = useState('');
 
-  const [findings, setFindings] = useState<Finding[]>([]);
+  const [findings, setFindings] = useState<EngagementFinding[]>([]);
   const [loadingFindings, setLoadingFindings] = useState(false);
   const [findingsLoaded, setFindingsLoaded] = useState(false);
   const [findingsError, setFindingsError] = useState('');
@@ -153,15 +153,15 @@ export default function FindingsClient() {
     setRetestState((s) => ({...s, [id]: 'running'}));
     try {
       const res = await retestFinding(id);
-      setRetestState((s) => ({...s, [id]: res.pending ? 'chờ duyệt' : 'đã chạy lại'}));
+      setRetestState((s) => ({...s, [id]: res.pending ? t('retestPending') : t('retestDone')}));
     } catch (err) {
       const msg = errorMessage(err);
       const text = /retest_no_poc/.test(msg)
-        ? 'không có PoC để chạy lại'
+        ? t('retestNoPoc')
         : /poc_not_http/.test(msg)
-          ? 'PoC không phải HTTP'
+          ? t('retestNotHttp')
           : /retest_no_target/.test(msg)
-            ? 'không có target'
+            ? t('retestNoTarget')
             : msg;
       setRetestState((s) => ({...s, [id]: text}));
     }
@@ -323,15 +323,10 @@ export default function FindingsClient() {
     setEvidenceCounts({});
     void (async () => {
       try {
-        let collected: Finding[];
-        if (selectedRunId) {
-          collected = await listRunFindings(selectedRunId, {signal});
-        } else {
-          const batches = await Promise.all(
-            runs.map((run) => listRunFindings(run.id, {signal})),
-          );
-          collected = batches.flat();
-        }
+        const all = await listEngagementFindings(selectedEngagementId, {signal});
+        const collected = selectedRunId
+          ? all.filter((finding) => finding.run_id === selectedRunId)
+          : all;
         if (signal.aborted) return;
         setFindings(collected);
         setFindingsLoaded(true);
@@ -417,9 +412,7 @@ export default function FindingsClient() {
           if (verificationPolicy && finding.verification_policy !== verificationPolicy) return false;
           return true;
         })
-        // Worst-first so the most serious findings are always at the top of the
-        // list, regardless of the order the runs returned them in.
-        .sort((a, b) => severityRank(a.severity) - severityRank(b.severity)),
+        .sort(compareFindings),
     [findings, severity, findingStatus, verificationPolicy],
   );
 
@@ -435,16 +428,19 @@ export default function FindingsClient() {
       }),
     [findings, findingStatus, verificationPolicy],
   );
+  // Tallies count active findings only; fixed/absent/rejected stay listed.
+  const activeBase = useMemo(() => severityBase.filter((finding) => finding.active), [severityBase]);
   const severityCounts = useMemo(() => {
     const counts: Record<string, number> = {};
-    for (const finding of severityBase) {
+    for (const finding of activeBase) {
       const key = (finding.severity ?? '').trim().toLowerCase();
       if (!key) continue;
       counts[key] = (counts[key] ?? 0) + 1;
     }
     return counts;
-  }, [severityBase]);
-  const severityTotal = severityBase.length;
+  }, [activeBase]);
+  const severityTotal = activeBase.length;
+  const activeFilteredCount = filteredFindings.filter((finding) => finding.active).length;
 
   const selectedEngagementName = useMemo(
     () => engagements.find((item) => item.id === selectedEngagementId)?.name ?? '',
@@ -869,13 +865,13 @@ export default function FindingsClient() {
               </div>
               {filteredFindings.length > 0 ? (
                 <Badge tone="neutral">
-                  {t('findingsTotal', {count: String(filteredFindings.length)})}
+                  {t('findingsTotal', {count: String(activeFilteredCount)})}
                 </Badge>
               ) : null}
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
-            {(!selectedRunId && runsLoaded && runs.length === 0) ? (
+            {(!selectedRunId && runsLoaded && runs.length === 0 && findings.length === 0) ? (
               <EmptyState
                 title={t('noRuns')}
                 description={t('noRunsHint')}
@@ -908,7 +904,10 @@ export default function FindingsClient() {
                     key={finding.id}
                     data-testid="finding-card"
                     data-finding-id={finding.id}
-                    className="space-y-3 rounded-none border border-border bg-surface p-3 shadow-none"
+                    data-inactive={finding.active ? undefined : 'true'}
+                    className={`space-y-3 rounded-none border border-border p-3 shadow-none ${
+                      finding.active ? 'bg-surface' : 'bg-surface-2/40 opacity-60'
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <button
@@ -936,6 +935,11 @@ export default function FindingsClient() {
                         </span>
                       </button>
                       <div className="flex shrink-0 items-center gap-2">
+                        {finding.lifecycle === 'fixed' || finding.lifecycle === 'absent' ? (
+                          <Badge tone="neutral">
+                            {finding.lifecycle === 'fixed' ? t('lifecycleFixed') : t('lifecycleAbsent')}
+                          </Badge>
+                        ) : null}
                         <Badge tone={statusTone(finding.status)}>
                           {statusText(finding.status)}
                         </Badge>
@@ -1011,104 +1015,111 @@ export default function FindingsClient() {
                             disabled={retestState[finding.id] === 'running'}
                             onClick={() => handleRetest(finding.id)}
                           >
-                            {retestState[finding.id] === 'running' ? 'Đang retest…' : '↻ Retest'}
+                            {retestState[finding.id] === 'running' ? t('retestRunning') : `↻ ${t('retest')}`}
                           </Button>
                           {retestState[finding.id] && retestState[finding.id] !== 'running' ? (
                             <span className="text-xs text-muted">{retestState[finding.id]}</span>
                           ) : null}
                         </div>
-                        <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
-                          {finding.vuln_class ? (
-                            <div>
-                              <dt className="inline">{t('vulnClass')}: </dt>
-                              <dd className="inline text-text">{finding.vuln_class}</dd>
+                        <details open={mode === 'advanced'} data-testid="finding-technical">
+                          <summary className="cursor-pointer select-none text-xs font-medium uppercase tracking-wide text-muted">
+                            {t('technicalDetails')}
+                          </summary>
+                          <div className="mt-2 space-y-3">
+                            <dl className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+                              {finding.vuln_class ? (
+                                <div>
+                                  <dt className="inline">{t('vulnClass')}: </dt>
+                                  <dd className="inline text-text">{finding.vuln_class}</dd>
+                                </div>
+                              ) : null}
+                              {confidenceText(finding.confidence) ? (
+                                <div className="flex items-center gap-1">
+                                  <dt className="inline">{t('confidenceLabel')}: </dt>
+                                  <dd className="inline">
+                                    <Badge tone={confidenceToneMap[confidenceBucket(finding.confidence) ?? 'low']}>
+                                      {confidenceText(finding.confidence)}
+                                    </Badge>
+                                  </dd>
+                                </div>
+                              ) : null}
+                              {mode === 'advanced' ? (
+                                <div>
+                                  <dt className="inline">{t('run')}: </dt>
+                                  <dd className="inline break-all font-mono text-text">{finding.run_id || '—'}</dd>
+                                </div>
+                              ) : null}
+                              <div>
+                                <dt className="inline">{t('createdAt')}: </dt>
+                                <dd className="inline text-text">
+                                  {formatDateTimeLocal(finding.created_at, locale)}
+                                </dd>
+                              </div>
+                            </dl>
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+                              <span data-testid="finding-evidence-count">
+                                {count === undefined
+                                  ? t('loadingEvidence')
+                                  : count === null
+                                    ? t('evidenceUnavailable')
+                                    : t('evidenceCount', {count: String(count)})}
+                              </span>
+                              {affected.length > 0 ? (
+                                <span className="break-words">
+                                  {t('affectedAssets')}: {affected.join(', ')}
+                                </span>
+                              ) : null}
+                              <Link
+                                href={{pathname: '/runs', query: {id: finding.run_id}}}
+                                className="text-primary underline underline-offset-2 hover:opacity-80"
+                              >
+                                {t('runLink')}
+                              </Link>
                             </div>
-                          ) : null}
-                          {confidenceText(finding.confidence) ? (
-                            <div className="flex items-center gap-1">
-                              <dt className="inline">{t('confidenceLabel')}: </dt>
-                              <dd className="inline">
-                                <Badge tone={confidenceToneMap[confidenceBucket(finding.confidence) ?? 'low']}>
-                                  {confidenceText(finding.confidence)}
-                                </Badge>
-                              </dd>
-                            </div>
-                          ) : null}
-                          {mode === 'advanced' ? (
-                            <div>
-                              <dt className="inline">{t('run')}: </dt>
-                              <dd className="inline break-all font-mono text-text">{finding.run_id || '—'}</dd>
-                            </div>
-                          ) : null}
-                          <div>
-                            <dt className="inline">{t('createdAt')}: </dt>
-                            <dd className="inline text-text">
-                              {formatDateTimeLocal(finding.created_at, locale)}
-                            </dd>
+                            {cwes.length > 0 || cves.length > 0 || techniques.length > 0 ? (
+                              <div className="space-y-1">
+                                <div className="text-xs font-semibold uppercase tracking-wide text-muted">
+                                  {t('technicalRefs')}
+                                </div>
+                                <div className="flex flex-col gap-1 text-xs text-text">
+                                  {cwes.length > 0 ? (
+                                    <div className="break-words">
+                                      <span className="text-muted">{t('cwes')}: </span>
+                                      {cwes.map((id, index) => (
+                                        <span key={id}>
+                                          {index > 0 ? ', ' : ''}
+                                          <RefLink id={id} href={cweUrl(id)} />
+                                        </span>
+                                      ))}
+                                    </div>
+                                  ) : null}
+                                  {cves.length > 0 ? (
+                                    <div className="break-words">
+                                      <span className="text-muted">{t('cves')}: </span>
+                                      {cves.map((id, index) => (
+                                        <span key={id}>
+                                          {index > 0 ? ', ' : ''}
+                                          <RefLink id={id} href={cveUrl(id)} />
+                                        </span>
+                                      ))}
+                                    </div>
+                                  ) : null}
+                                  {techniques.length > 0 ? (
+                                    <div className="break-words">
+                                      <span className="text-muted">{t('attackTechniques')}: </span>
+                                      {techniques.map((id, index) => (
+                                        <span key={id}>
+                                          {index > 0 ? ', ' : ''}
+                                          <RefLink id={id} href={attackUrl(id)} />
+                                        </span>
+                                      ))}
+                                    </div>
+                                  ) : null}
+                                </div>
+                              </div>
+                            ) : null}
                           </div>
-                        </dl>
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
-                          <span data-testid="finding-evidence-count">
-                            {count === undefined
-                              ? t('loadingEvidence')
-                              : count === null
-                                ? t('evidenceUnavailable')
-                                : t('evidenceCount', {count: String(count)})}
-                          </span>
-                          {affected.length > 0 ? (
-                            <span className="break-words">
-                              {t('affectedAssets')}: {affected.join(', ')}
-                            </span>
-                          ) : null}
-                          <Link
-                            href={{pathname: '/runs', query: {id: finding.run_id}}}
-                            className="text-primary underline underline-offset-2 hover:opacity-80"
-                          >
-                            {t('runLink')}
-                          </Link>
-                        </div>
-                        {cwes.length > 0 || cves.length > 0 || techniques.length > 0 ? (
-                          <div className="space-y-1">
-                            <div className="text-xs font-semibold uppercase tracking-wide text-muted">
-                              {t('technicalRefs')}
-                            </div>
-                            <div className="flex flex-col gap-1 text-xs text-text">
-                              {cwes.length > 0 ? (
-                                <div className="break-words">
-                                  <span className="text-muted">{t('cwes')}: </span>
-                                  {cwes.map((id, index) => (
-                                    <span key={id}>
-                                      {index > 0 ? ', ' : ''}
-                                      <RefLink id={id} href={cweUrl(id)} />
-                                    </span>
-                                  ))}
-                                </div>
-                              ) : null}
-                              {cves.length > 0 ? (
-                                <div className="break-words">
-                                  <span className="text-muted">{t('cves')}: </span>
-                                  {cves.map((id, index) => (
-                                    <span key={id}>
-                                      {index > 0 ? ', ' : ''}
-                                      <RefLink id={id} href={cveUrl(id)} />
-                                    </span>
-                                  ))}
-                                </div>
-                              ) : null}
-                              {techniques.length > 0 ? (
-                                <div className="break-words">
-                                  <span className="text-muted">{t('attackTechniques')}: </span>
-                                  {techniques.map((id, index) => (
-                                    <span key={id}>
-                                      {index > 0 ? ', ' : ''}
-                                      <RefLink id={id} href={attackUrl(id)} />
-                                    </span>
-                                  ))}
-                                </div>
-                              ) : null}
-                            </div>
-                          </div>
-                        ) : null}
+                        </details>
 
                         <div className="space-y-2 border-l-2 border-success pl-3">
                           <div className="text-xs font-semibold uppercase tracking-wide text-success">
@@ -1206,7 +1217,7 @@ export default function FindingsClient() {
                   {t('findingsPageOf', {
                     page: String(currentPage + 1),
                     pages: String(pageCount),
-                    total: String(filteredFindings.length),
+                    total: String(activeFilteredCount),
                   })}
                 </span>
                 <Button

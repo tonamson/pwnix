@@ -7,6 +7,7 @@ import {
   cveUrl,
   attackUrl,
   trustLabelKey,
+  compareFindings,
 } from '../lib/findingsUi.mjs';
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
@@ -74,5 +75,38 @@ test('new Findings microcopy exists in both languages with no stiff dashes', () 
     assert.notEqual(en.Findings[key], vi.Findings[key], `Findings.${key} not translated`);
     assert.ok(!/[—–]/.test(en.Findings[key]), `en Findings.${key} has em/en dash`);
     assert.ok(!/[—–]/.test(vi.Findings[key]), `vi Findings.${key} has em/en dash`);
+  }
+});
+
+test('compareFindings triages verified+runnable, then verified, then unverified, inactive last', () => {
+  const f = (id, status, severity, extra = {}) => ({id, status, severity, active: true, runnable_poc: false, ...extra});
+  const mixed = [
+    f('unv-crit', 'unverified', 'critical'),
+    f('fixed', 'verified', 'critical', {active: false, runnable_poc: true, lifecycle: 'fixed'}),
+    f('ver-low', 'verified', 'low'),
+    f('ver-crit', 'verified', 'critical'),
+    f('run-med', 'verified', 'medium', {runnable_poc: true}),
+    f('cand-high', 'candidate', 'high', {runnable_poc: true}),
+    f('rejected', 'rejected', 'critical', {active: false, lifecycle: 'rejected'}),
+    f('ver-high', 'verified', 'high'),
+    f('ver-med', 'verified', 'medium'),
+    f('run-low', 'verified', 'low', {runnable_poc: true}),
+    f('absent', 'unverified', 'low', {active: false, lifecycle: 'absent'}),
+  ];
+  assert.deepEqual(mixed.sort(compareFindings).map((x) => x.id), [
+    'run-med', 'run-low',
+    'ver-crit', 'ver-high', 'ver-med', 'ver-low',
+    'unv-crit', 'cand-high',
+    'fixed', 'rejected', 'absent',
+  ]);
+});
+
+test('lifecycle and retest microcopy exists in both languages with no stiff dashes', () => {
+  for (const key of [
+    'lifecycleFixed', 'lifecycleAbsent', 'technicalDetails', 'retest', 'retestRunning',
+    'retestPending', 'retestDone', 'retestNoPoc', 'retestNotHttp', 'retestNoTarget',
+  ]) {
+    assert.ok(en.Findings[key] && vi.Findings[key], `Findings.${key} missing`);
+    assert.ok(!/[—–]/.test(en.Findings[key] + vi.Findings[key]), `Findings.${key} has em/en dash`);
   }
 });

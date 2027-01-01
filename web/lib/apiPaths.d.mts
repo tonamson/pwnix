@@ -326,6 +326,7 @@ export type ApiPaths = {
   approvalDecision: (id: string, action: ApprovalDecisionAction) => string;
   runFindings: (runId: string) => string;
   findings: () => string;
+  engagementFindings: (id: string) => string;
   findingEvidence: (id: string) => string;
   findingRetest: (id: string) => string;
   playbooks: (params?: PlaybooksQuery) => string;

@@ -2376,6 +2376,16 @@
     "zoneLab": "Lab"
   },
   "Findings": {
+    "lifecycleFixed": "Fixed",
+    "lifecycleAbsent": "No longer seen",
+    "technicalDetails": "Technical details",
+    "retest": "Retest",
+    "retestRunning": "Retesting...",
+    "retestPending": "Waiting for approval",
+    "retestDone": "Retest started",
+    "retestNoPoc": "No PoC to run again",
+    "retestNotHttp": "The PoC is not HTTP",
+    "retestNoTarget": "No target",
     "confidenceLabel": "Confidence level",
     "confidenceHigh": "High",
     "confidenceMedium": "Medium",

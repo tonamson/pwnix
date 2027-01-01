@@ -142,6 +142,7 @@ import type {
   DownloadFile,
   EffectiveL3Rate,
   Engagement,
+  EngagementFinding,
   EngagementInput,
   EngagementPage,
   EngagementReportResponse,
@@ -1099,6 +1100,13 @@ export function listRunFindings(
   options: ApiRequestOptions = {},
 ): Promise<Finding[]> {
   return apiList<Finding>(apiPaths.runFindings(runId), options);
+}
+
+export function listEngagementFindings(
+  engagementId: string,
+  options: ApiRequestOptions = {},
+): Promise<EngagementFinding[]> {
+  return apiList<EngagementFinding>(apiPaths.engagementFindings(engagementId), options);
 }
 
 export function listFindingEvidence(

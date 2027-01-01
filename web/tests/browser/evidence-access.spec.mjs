@@ -138,6 +138,7 @@ async function setupPage(page, {mode = 'simple', clipboard = false} = {}) {
     if (url.pathname === '/api/v1/runs') return json({data: [RUN], total: 1, limit: 20, offset: 0});
     if (url.pathname === '/api/v1/runs/run-1') return json(RUN);
     if (url.pathname === '/api/v1/runs/run-1/findings') return json({data: [FINDING]});
+    if (url.pathname === '/api/v1/engagements/eng-1/findings') return json({data: [{...FINDING, lifecycle: 'verified', active: true, runnable_poc: false}]});
     if (url.pathname === '/api/v1/runs/run-1/graph-snapshots') return json({data: SNAPSHOTS});
     if (url.pathname === '/api/v1/runs/run-1/chains') return json({data: []});
     if (url.pathname === '/api/v1/runs/run-1/report') return json({report: REPORT_CASE});

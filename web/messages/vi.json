@@ -2376,6 +2376,16 @@
     "zoneLab": "Lab"
   },
   "Findings": {
+    "lifecycleFixed": "Đã khắc phục",
+    "lifecycleAbsent": "Không còn thấy",
+    "technicalDetails": "Chi tiết kỹ thuật",
+    "retest": "Retest",
+    "retestRunning": "Đang retest...",
+    "retestPending": "Chờ duyệt",
+    "retestDone": "Đã chạy lại",
+    "retestNoPoc": "Không có PoC để chạy lại",
+    "retestNotHttp": "PoC không phải HTTP",
+    "retestNoTarget": "Không có target",
     "confidenceLabel": "Mức độ chắc chắn",
     "confidenceHigh": "Cao",
     "confidenceMedium": "Trung bình",

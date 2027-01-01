@@ -166,6 +166,7 @@ export const apiPaths = {
   // V2 findings and evidence.
   runFindings: (runId) => `/api/v1/runs/${encodeId(runId)}/findings`,
   findings: () => '/api/v1/findings',
+  engagementFindings: (id) => `/api/v1/engagements/${encodeId(id)}/findings`,
   findingEvidence: (id) => `/api/v1/findings/${encodeId(id)}/evidence`,
   findingRetest: (id) => `/api/v1/findings/${encodeId(id)}/retest`,
 
