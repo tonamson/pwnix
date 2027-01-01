@@ -151,9 +151,46 @@ func TestRetestFindingNoPOCReturnsErr(t *testing.T) {
 	require.ErrorIs(t, err, ErrRetestNoPOC)
 }
 
-func TestRetestFindingNonHTTPPOCReturnsErr(t *testing.T) {
+// claimReplay claims the next poc_replay job and decodes its payload.
+func (env *retestEnv) claimReplay(t *testing.T) (POCReplayPayload, bool) {
+	t.Helper()
+	job, err := env.h.q.Claim(env.h.ctx, "retest-test-worker", time.Minute)
+	require.NoError(t, err)
+	if job == nil {
+		return POCReplayPayload{}, false
+	}
+	require.Equal(t, JobKindPOCReplay, job.Kind)
+	p, err := decodePOCReplayJobPayload(job.Payload)
+	require.NoError(t, err)
+	return p, true
+}
+
+func TestRetestFindingScriptPOCLabReplica(t *testing.T) {
 	env := newRetestEnv(t, true)
 	env.seedPythonPOC(t, "poc-py-1")
-	_, err := env.h.eng.RetestFinding(env.h.ctx, env.find.ID)
-	require.ErrorIs(t, err, ErrRetestPOCNotHTTP)
+
+	res, err := env.h.eng.RetestFinding(env.h.ctx, env.find.ID)
+	require.NoError(t, err)
+	require.False(t, res.Pending)
+	require.NotEmpty(t, res.ReplayRequestID)
+	require.NotEmpty(t, res.ApprovalID)
+
+	p, ok := env.claimReplay(t)
+	require.True(t, ok, "a poc_replay job should be queued")
+	require.Equal(t, string(domain.POCRunModeLabReplica), p.Mode)
+	require.True(t, p.Retest, "retest flag must be set so the outcome is logged")
+	require.Empty(t, p.TargetRef, "lab_replica must not carry a target ref")
+}
+
+func TestRetestFindingScriptPOCRealTargetLeavesPending(t *testing.T) {
+	env := newRetestEnv(t, false)
+	env.seedPythonPOC(t, "poc-py-1")
+
+	res, err := env.h.eng.RetestFinding(env.h.ctx, env.find.ID)
+	require.NoError(t, err)
+	require.True(t, res.Pending)
+	require.NotEmpty(t, res.ApprovalID)
+	require.Empty(t, res.ReplayRequestID)
+
+	require.False(t, env.queuedReplay(t), "no poc_replay job should be queued for a real target")
 }
