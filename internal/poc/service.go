@@ -307,4 +307,7 @@ type POCReplayPayload struct {
 	ApprovalID      string   `json:"approval_id"`
 	ApprovalHash    string   `json:"approval_hash"`
 	ReplayRequestID string   `json:"replay_request_id"`
+	// Retest marks a retest replay (vs initial verification) so the completion
+	// handler records a durable retest outcome. See ReplayApprovalRequest.Retest.
+	Retest bool `json:"retest,omitempty"`
 }

@@ -85,6 +85,56 @@ func replayFailureCode(err error) string {
 	}
 }
 
+// isAmbiguousReplayStatus reports whether a live HTTP response status means the
+// probe was blocked or never reached the app (WAF/auth wall/rate-limit/gateway/
+// no response). Such a result must never count as a genuine "vuln gone".
+func isAmbiguousReplayStatus(status int) bool {
+	switch {
+	case status == 0: // no response / transport error
+		return true
+	case status == 401, status == 403, status == 407, status == 429: // auth wall / WAF / rate limit
+		return true
+	case status >= 500: // server error / gateway / target down
+		return true
+	default:
+		return false
+	}
+}
+
+// classifyRetestOutcome maps a finished replay to a fail-closed retest outcome.
+// Fail-closed invariant: anything ambiguous (exec/safety error, or a blocked/
+// unreachable live HTTP response) is "unreachable", NEVER "fail" — a target must
+// not be able to suppress a finding by blocking the probe. Only a genuine
+// content/behaviour mismatch on a reachable target is "fail"; a still-vulnerable
+// match is "pass". Offline lab_replica has no HTTP status, so status is ignored
+// there and runResult is authoritative.
+func classifyRetestOutcome(mode domain.POCRunMode, runResult domain.POCRunResult, responseStatus int) domain.RetestOutcome {
+	switch runResult {
+	case domain.POCRunResultPass:
+		return domain.RetestOutcomePass
+	case domain.POCRunResultFail:
+		if mode == domain.POCRunModeInScopeTarget && isAmbiguousReplayStatus(responseStatus) {
+			return domain.RetestOutcomeUnreachable
+		}
+		return domain.RetestOutcomeFail
+	default: // error / unknown -> ambiguous
+		return domain.RetestOutcomeUnreachable
+	}
+}
+
+// recordRetestOutcome appends one durable retest-outcome row, but ONLY for a
+// retest replay. A normal initial verification (Retest=false) records nothing,
+// so a first-run verification failure can never self-downgrade the finding.
+func (s *Service) recordRetestOutcome(ctx context.Context, plan ReplayPlan, req ReplayRequest, outcome domain.RetestOutcome) {
+	if s == nil || s.Store == nil || !req.Retest {
+		return
+	}
+	_ = s.Store.CreateFindingRetestOutcome(ctx, domain.FindingRetestOutcome{
+		ID: uuid.NewString(), FindingID: plan.Finding.ID, RunID: req.RunID,
+		EngagementID: plan.Finding.EngagementID, Outcome: outcome, At: s.nowUTC(),
+	})
+}
+
 func (s *Service) recordFailedReplay(ctx context.Context, plan ReplayPlan, req ReplayRequest, reason string) {
 	now := s.nowUTC()
 	_, _ = s.Verify.RecordPOCRun(ctx, domain.POCRun{
@@ -162,6 +212,8 @@ func (s *Service) Replay(ctx context.Context, req ReplayRequest) (domain.POCRun,
 	endedAt := s.nowUTC()
 	if execErr != nil {
 		s.recordFailedReplay(ctx, plan, req, "executor_error")
+		// Transport/exec error against the target is ambiguous -> unreachable.
+		s.recordRetestOutcome(ctx, plan, req, classifyRetestOutcome(req.Mode, domain.POCRunResultError, 0))
 		if errors.Is(execErr, ErrInterpreterUnavailable) {
 			return domain.POCRun{}, ErrInterpreterUnavailable
 		}
@@ -286,6 +338,7 @@ func (s *Service) Replay(ctx context.Context, req ReplayRequest) (domain.POCRun,
 		"result": string(runResult), "mode": string(req.Mode), "approval_id": plan.Approval.ID,
 		"package_id": plan.Package.ID, "expected_check_kind": plan.ExpectedCheck.Kind,
 	})
+	s.recordRetestOutcome(ctx, plan, req, classifyRetestOutcome(req.Mode, runResult, sbRes.ResponseStatus))
 	return recorded, nil
 }
 

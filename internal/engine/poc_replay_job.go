@@ -70,7 +70,7 @@ func (e *Engine) ExecutePOCReplay(ctx context.Context, p POCReplayPayload) error
 		Mode: domain.POCRunMode(p.Mode), Interpreter: p.Interpreter, Args: p.Args,
 		TargetRef: p.TargetRef, Timeout: timeout,
 		ApprovalID: p.ApprovalID, ApprovalHash: p.ApprovalHash,
-		ReplayRequestID: p.ReplayRequestID,
+		ReplayRequestID: p.ReplayRequestID, Retest: p.Retest,
 	})
 	return err
 }

@@ -51,6 +51,11 @@ type ReplayApprovalRequest struct {
 	Args         []string
 	TargetRef    string
 	Timeout      time.Duration
+	// Retest marks this replay as a retest of an already-verified finding (vs an
+	// initial lab verification). It rides end-to-end so the completion handler
+	// can record a durable retest outcome; it is NOT part of the hashed approval
+	// payload, so it never affects the approval binding/hash.
+	Retest bool
 }
 
 type ReplayRequest struct {
@@ -68,6 +73,9 @@ type ReplayRequest struct {
 	ApprovalID      string
 	ApprovalHash    string
 	ReplayRequestID string
+	// Retest — see ReplayApprovalRequest.Retest. Gates the retest-outcome write
+	// in Replay's completion handler.
+	Retest bool
 }
 
 type ReplayPlan struct {

@@ -79,6 +79,7 @@ func (e *Engine) RetestFinding(ctx context.Context, findingID string) (RetestRes
 		EngagementID: run.EngagementID, RunID: run.ID,
 		FindingID: chosen.FindingID, POCID: chosen.ID,
 		Mode: domain.POCRunModeInScopeTarget, Interpreter: "curl", TargetRef: target,
+		Retest: true,
 	}
 	appr, err := e.POCs.RequestReplayApproval(ctx, req)
 	if err != nil {
@@ -119,6 +120,7 @@ func (e *Engine) RetestFinding(ctx context.Context, findingID string) (RetestRes
 		Mode: payload.Mode, Interpreter: payload.Interpreter, Args: payload.Args,
 		TargetRef: payload.TargetRef, TimeoutSeconds: payload.TimeoutSeconds,
 		ApprovalID: appr.ID, ApprovalHash: hash, ReplayRequestID: replayReqID,
+		Retest: true,
 	}); err != nil {
 		return RetestResult{}, fmt.Errorf("retest enqueue: %w", err)
 	}
