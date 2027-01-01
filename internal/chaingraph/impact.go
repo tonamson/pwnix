@@ -2198,8 +2198,8 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		return GraphView{}, fmt.Errorf("chaingraph: list recon coverage: %w", err)
 	}
 	now := deps.Now()
-	removed := map[string]bool{}    // fixed/rejected finding nodes (dropped from live subgraph)
-	liveSeeds := make([]string, 0)  // active && verified finding nodes
+	removed := map[string]bool{}   // fixed/rejected finding nodes (dropped from live subgraph)
+	liveSeeds := make([]string, 0) // canonically-verified finding nodes that survive the cut
 	for _, f := range findings {
 		nodeID := findingNodeIDs[f.ID]
 		outcomes, err := st.ListFindingRetestOutcomesByFinding(ctx, f.ID)
@@ -2216,7 +2216,12 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if lifecycle == LifecycleFixed || lifecycle == LifecycleRejected {
 			removed[nodeID] = true
 		}
-		if active && lifecycle == LifecycleVerified {
+		// Seed reachability from any canonically-verified finding that survives
+		// the cut. A verified finding that is stale or absent still seeds (its
+		// goal stays reachable — unretested/unseen is not disproven); only
+		// fixed/rejected (in removed) break it. Unverified/candidate never seed
+		// (anti-lulling — an unproven finding must not hold a goal reachable).
+		if f.Status == domain.FindingStatusVerified && !removed[nodeID] {
 			liveSeeds = append(liveSeeds, nodeID)
 		}
 	}

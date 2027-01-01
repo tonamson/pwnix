@@ -2,6 +2,7 @@ package chaingraph
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -146,6 +147,55 @@ func TestGoalReachAbsentStaysInSubgraph(t *testing.T) {
 	require.Equal(t, LifecycleVerified, lNode.Lifecycle)
 
 	require.True(t, hasImpactEdge(view, lNode.ID, aNode.ID, EdgeKindRequires))
+
+	gr, _ := goalReachFor(t, view, string(domain.GoalServerRCE))
+	require.True(t, gr.Reachable)
+	require.Empty(t, gr.CutBy)
+}
+
+// A goal whose SOLE proof-target finding is STALE stays reachable with no
+// CutBy: stale is unretested, not disproven — it must not read "Path broken".
+func TestGoalReachSingleTargetStaleStaysReachable(t *testing.T) {
+	env := newImpactTestEnv(t)
+	env.seedEngagement("eng")
+	f := env.seedFinding("eng", "finding-s", "Finding S", domain.FindingStatusVerified, nil)
+	cap := env.captureEvidence("eng", f.ID, domain.EvidenceKindFlag, "", []byte("flag{s}"))
+	env.seedImpactProof("eng", "proof-s", domain.GoalServerRCE, f.ID, []string{cap.ID}, true)
+
+	// Age past staleWindow so the verified finding derives to stale.
+	env.now = env.now.Add(staleWindow + 24*time.Hour)
+
+	view, err := BuildImpactGraph(env.ctx, env.deps(), "eng")
+	require.NoError(t, err)
+
+	fNode, _ := findImpactNode(view, NodeKindFinding, f.ID)
+	require.Equal(t, LifecycleStale, fNode.Lifecycle)
+	require.True(t, fNode.Active)
+
+	gr, _ := goalReachFor(t, view, string(domain.GoalServerRCE))
+	require.True(t, gr.Reachable)
+	require.Empty(t, gr.CutBy)
+}
+
+// A goal whose SOLE proof-target finding is ABSENT (but canonically verified)
+// stays reachable with no CutBy: absent is unseen, not disproven.
+func TestGoalReachSingleTargetAbsentStaysReachable(t *testing.T) {
+	env := newImpactTestEnv(t)
+	env.seedEngagement("eng")
+	seg := env.seedSegment("eng", "seg-1", "S")
+	asset := env.seedAssetInSegment("eng", "asset-a", "a", seg.ID)
+	env.coverMissing("eng", seg.ID) // no sightings -> absent
+
+	f := env.seedFinding("eng", "finding-a", "Finding A", domain.FindingStatusVerified, []string{asset.ID})
+	cap := env.captureEvidence("eng", f.ID, domain.EvidenceKindFlag, "", []byte("flag{a}"))
+	env.seedImpactProof("eng", "proof-a2", domain.GoalServerRCE, f.ID, []string{cap.ID}, true)
+
+	view, err := BuildImpactGraph(env.ctx, env.deps(), "eng")
+	require.NoError(t, err)
+
+	fNode, _ := findImpactNode(view, NodeKindFinding, f.ID)
+	require.Equal(t, LifecycleAbsent, fNode.Lifecycle)
+	require.False(t, fNode.Active)
 
 	gr, _ := goalReachFor(t, view, string(domain.GoalServerRCE))
 	require.True(t, gr.Reachable)
