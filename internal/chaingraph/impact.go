@@ -96,6 +96,12 @@ type ImpactNode struct {
 	Verified     bool     `json:"verified"`
 	EvidenceRefs []string `json:"evidence_refs"`
 	MetadataJSON string   `json:"metadata_json"`
+	// Lifecycle is the derived finding lifecycle (Task 6). Set only on finding
+	// nodes; empty for every non-finding node.
+	Lifecycle Lifecycle `json:"lifecycle,omitempty"`
+	// Active reports whether the node counts as live. Derived for finding nodes
+	// (false for fixed/absent/rejected); non-finding nodes default to true.
+	Active bool `json:"active"`
 }
 
 // ImpactEdge is one derived node relation. Endpoints must be nodes of the
@@ -126,6 +132,20 @@ type GraphView struct {
 	EngagementID string       `json:"engagement_id"`
 	Nodes        []ImpactNode `json:"nodes"`
 	Edges        []ImpactEdge `json:"edges"`
+	// GoalReach is per-goal live-subgraph reachability, keyed by the goal node
+	// ID. A goal reads reachable only through live, proven paths.
+	GoalReach map[string]GoalReach `json:"goal_reach,omitempty"`
+}
+
+// GoalReach is the live-subgraph reachability verdict for one impact_goal node.
+// Reachable is true when a live verified finding seed reaches the goal over the
+// live subgraph (fixed/rejected findings removed). CutBy lists the removed
+// finding node id(s) that lay on the goal's now-severed paths; it is populated
+// only when the goal was reachable in the full graph but is not in the live
+// subgraph, and is empty when the goal is still reachable.
+type GoalReach struct {
+	Reachable bool     `json:"reachable"`
+	CutBy     []string `json:"cut_by,omitempty"`
 }
 
 // MaxImpactMetadataBytes bounds every derived node/edge MetadataJSON payload.
@@ -2156,5 +2176,111 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		}
 	}
 
-	return b.view(), nil
+	// --- Lifecycle annotation + live-subgraph goal reachability (Task 7) ---
+	// Non-finding nodes default to Active=true with an empty Lifecycle; finding
+	// nodes carry the Task-6 derivation.
+	for id, n := range b.nodes {
+		if n.Kind != NodeKindFinding {
+			n.Active = true
+			b.nodes[id] = n
+		}
+	}
+	assetSegments := make(map[string]string, len(assets))
+	for _, a := range assets {
+		assetSegments[a.ID] = a.SegmentID
+	}
+	sightings, err := st.ListAssetSightingsByEngagement(ctx, engagementID)
+	if err != nil {
+		return GraphView{}, fmt.Errorf("chaingraph: list asset sightings: %w", err)
+	}
+	coverage, err := st.ListReconCoverageByEngagement(ctx, engagementID)
+	if err != nil {
+		return GraphView{}, fmt.Errorf("chaingraph: list recon coverage: %w", err)
+	}
+	now := deps.Now()
+	removed := map[string]bool{}    // fixed/rejected finding nodes (dropped from live subgraph)
+	liveSeeds := make([]string, 0)  // active && verified finding nodes
+	for _, f := range findings {
+		nodeID := findingNodeIDs[f.ID]
+		outcomes, err := st.ListFindingRetestOutcomesByFinding(ctx, f.ID)
+		if err != nil {
+			return GraphView{}, fmt.Errorf("chaingraph: list finding retest outcomes: %w", err)
+		}
+		lifecycle, active := DeriveFindingLifecycle(f, outcomes, sightings, coverage, assetSegments, now)
+		n := b.nodes[nodeID]
+		n.Lifecycle = lifecycle
+		n.Active = active
+		b.nodes[nodeID] = n
+		// Only fixed/rejected leave the reachability subgraph; absent stays
+		// present (unseen != disproven — the finding is still real).
+		if lifecycle == LifecycleFixed || lifecycle == LifecycleRejected {
+			removed[nodeID] = true
+		}
+		if active && lifecycle == LifecycleVerified {
+			liveSeeds = append(liveSeeds, nodeID)
+		}
+	}
+
+	view := b.view()
+
+	// Forward adjacency over every edge; reachability rides existing edge kinds.
+	adj := make(map[string][]string, len(view.Edges))
+	goalInbound := map[string]bool{}
+	for _, e := range view.Edges {
+		adj[e.FromNodeID] = append(adj[e.FromNodeID], e.ToNodeID)
+		if e.Kind == EdgeKindImpacts {
+			goalInbound[e.ToNodeID] = true
+		}
+	}
+	sort.Strings(liveSeeds)
+	removedSeeds := make([]string, 0, len(removed))
+	for id := range removed {
+		removedSeeds = append(removedSeeds, id)
+	}
+	sort.Strings(removedSeeds)
+	// Live subgraph: live verified seeds, fixed/rejected nodes excluded.
+	liveReached := reachableSet(liveSeeds, adj, removed)
+	// Full graph: the cut findings count as seeds too, so a goal they once
+	// proved still reads reachable before removal — that contrast is CutBy.
+	fullSeeds := append(append([]string(nil), liveSeeds...), removedSeeds...)
+	fullReached := reachableSet(fullSeeds, adj, nil)
+	// Per removed finding, which nodes it can reach over the full graph.
+	removedReach := make(map[string]map[string]bool, len(removedSeeds))
+	for _, r := range removedSeeds {
+		removedReach[r] = reachableSet([]string{r}, adj, nil)
+	}
+
+	goalReach := make(map[string]GoalReach, len(goalNodeIDs))
+	goalNodeSet := make(map[string]bool, len(goalNodeIDs))
+	for _, goalID := range goalNodeIDs {
+		goalNodeSet[goalID] = true
+	}
+	for goalID := range goalNodeSet {
+		// A goal with no resolved impact-proof inbound has no escalation edge;
+		// its reachability follows the goal's own proven state, untouched by
+		// finding lifecycle.
+		if !goalInbound[goalID] {
+			goalReach[goalID] = GoalReach{Reachable: b.nodes[goalID].Verified}
+			continue
+		}
+		if liveReached[goalID] {
+			goalReach[goalID] = GoalReach{Reachable: true}
+			continue
+		}
+		gr := GoalReach{Reachable: false}
+		if fullReached[goalID] {
+			cut := make([]string, 0, len(removedSeeds))
+			for _, r := range removedSeeds {
+				if removedReach[r][goalID] {
+					cut = append(cut, r)
+				}
+			}
+			sort.Strings(cut)
+			gr.CutBy = cut
+		}
+		goalReach[goalID] = gr
+	}
+	view.GoalReach = goalReach
+
+	return view, nil
 }

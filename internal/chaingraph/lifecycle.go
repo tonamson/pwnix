@@ -194,6 +194,34 @@ func isStale(f domain.Finding, own []domain.FindingRetestOutcome, now time.Time)
 	return now.Sub(newest) > staleWindow
 }
 
+// reachableSet returns every node reachable from any seed over the forward
+// adjacency adj, cycle-safe. excluded nodes are skipped as both seeds and
+// destinations — passing the fixed/rejected finding nodes there yields the live
+// subgraph (those nodes and every incident edge drop out).
+func reachableSet(seeds []string, adj map[string][]string, excluded map[string]bool) map[string]bool {
+	reached := make(map[string]bool, len(adj))
+	queue := make([]string, 0, len(seeds))
+	for _, s := range seeds {
+		if excluded[s] || reached[s] {
+			continue
+		}
+		reached[s] = true
+		queue = append(queue, s)
+	}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, to := range adj[cur] {
+			if excluded[to] || reached[to] {
+				continue
+			}
+			reached[to] = true
+			queue = append(queue, to)
+		}
+	}
+	return reached
+}
+
 func canonical(status domain.FindingStatus) Lifecycle {
 	if status == domain.FindingStatusVerified {
 		return LifecycleVerified
