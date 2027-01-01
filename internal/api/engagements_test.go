@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -793,7 +794,7 @@ func TestListEngagementsRollupAndSearch(t *testing.T) {
 		return ids, sev, out.Total
 	}
 
-	ids, sev, total := list("")
+	ids, sev, total := list("?limit=50")
 	require.Equal(t, []string{"eng-crit", "eng-none"}, ids)
 	require.Equal(t, 2, total)
 	require.Equal(t, activeSeverity{C: 1}, sev["eng-crit"])
@@ -821,4 +822,27 @@ func TestListEngagementsRollupAndSearch(t *testing.T) {
 		resp, data := doJSON(t, http.MethodGet, env.ts.URL+"/api/v1/engagements"+bad, env.token, nil)
 		require.Equal(t, http.StatusBadRequest, resp.StatusCode, "%s: %s", bad, data)
 	}
+
+	// No pagination params: every engagement, no cap and no rollup, so
+	// existing unpaginated callers do not regress.
+	for i := range engagementListDefault {
+		env.seedEngagement(fmt.Sprintf("eng-more-%02d", i))
+	}
+	resp, data := doJSON(t, http.MethodGet, env.ts.URL+"/api/v1/engagements", env.token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	var all struct {
+		Data  []map[string]any `json:"data"`
+		Total int              `json:"total"`
+	}
+	require.NoError(t, json.Unmarshal(data, &all), string(data))
+	require.Len(t, all.Data, engagementListDefault+2)
+	require.Equal(t, engagementListDefault+2, all.Total)
+	require.NotContains(t, all.Data[0], "active_severity")
+
+	// q or offset alone opts in, with the default limit.
+	ids, _, total = list("?q=eng")
+	require.Len(t, ids, engagementListDefault)
+	require.Equal(t, engagementListDefault+2, total)
+	ids, _, _ = list("?offset=0")
+	require.Len(t, ids, engagementListDefault)
 }

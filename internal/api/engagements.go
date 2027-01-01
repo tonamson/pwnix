@@ -130,6 +130,9 @@ const (
 func (s *Server) listEngagements(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	query := r.URL.Query()
+	// Pagination is opt-in: without limit/offset/q, callers get every engagement
+	// and no rollup, as before.
+	paged := query.Has("limit") || query.Has("offset") || query.Has("q")
 	limit, err := parseCuratorPositiveIntParam(query.Get("limit"), "limit", 1, engagementListMax)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
@@ -163,12 +166,15 @@ func (s *Server) listEngagements(w http.ResponseWriter, r *http.Request) {
 		es = matched
 	}
 	total := len(es)
-	page := es[min(offset, total):min(offset+limit, total)]
+	page := es
+	if paged {
+		page = es[min(offset, total):min(offset+limit, total)]
+	}
 	out := make([]engagementResponse, 0, len(page))
 	for _, e := range page {
 		resp := engagementResponseFrom(e)
 		// ponytail: per-page rollup; cache if list grows hot.
-		if s.deps.Evidence != nil {
+		if paged && s.deps.Evidence != nil {
 			view, err := chaingraph.BuildImpactGraph(ctx, chaingraph.GraphDeps{
 				Store: s.deps.Store, Evidence: s.deps.Evidence, Now: s.deps.Now,
 			}, e.ID)
