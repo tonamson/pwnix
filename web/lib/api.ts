@@ -842,10 +842,6 @@ export async function mapMerge(engagementId: string, nodeA: string, nodeB: strin
   );
 }
 
-export async function mapSplit(engagementId: string, nodeId: string): Promise<void> {
-  await apiFetch(apiPaths.engagementMapSplit(engagementId), jsonInit('POST', {node_id: nodeId}));
-}
-
 export async function mapUndoOverride(engagementId: string, overrideId: string): Promise<void> {
   await apiFetch<null>(apiPaths.engagementMapOverride(engagementId, overrideId), {method: 'DELETE'});
 }

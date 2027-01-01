@@ -298,7 +298,6 @@ export type ApiPaths = {
   runGraph: (id: string) => string;
   engagementMap: (id: string) => string;
   engagementMapMerge: (id: string) => string;
-  engagementMapSplit: (id: string) => string;
   engagementMapOverride: (id: string, overrideId: string) => string;
   runGraphSnapshots: (id: string) => string;
   runCaseItems: (id: string) => string;

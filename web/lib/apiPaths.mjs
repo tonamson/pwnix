@@ -101,7 +101,6 @@ export const apiPaths = {
   runGraph: (id) => `/api/v1/runs/${encodeId(id)}/graph`,
   engagementMap: (id) => `/api/v1/engagements/${encodeId(id)}/map`,
   engagementMapMerge: (id) => `/api/v1/engagements/${encodeId(id)}/map/merge`,
-  engagementMapSplit: (id) => `/api/v1/engagements/${encodeId(id)}/map/split`,
   engagementMapOverride: (id, overrideId) =>
     `/api/v1/engagements/${encodeId(id)}/map/override/${encodeId(overrideId)}`,
   runGraphSnapshots: (id) => `/api/v1/runs/${encodeId(id)}/graph-snapshots`,

@@ -33,7 +33,6 @@ test('apiPaths encodes identifiers with encodeURIComponent', () => {
     '/api/v1/artifacts/art%2F1/content',
   );
   assert.equal(apiPaths.engagementMapMerge('e/1'), '/api/v1/engagements/e%2F1/map/merge');
-  assert.equal(apiPaths.engagementMapSplit('e/1'), '/api/v1/engagements/e%2F1/map/split');
   assert.equal(
     apiPaths.engagementMapOverride('e/1', 'o/2'),
     '/api/v1/engagements/e%2F1/map/override/o%2F2',
