@@ -19,6 +19,7 @@ import {
 import '@xyflow/react/style.css';
 import {cn} from '@/lib/cn';
 import {humanizeEnum} from '@/lib/format';
+import type {NodeOverlay} from '@/lib/pentestMap.mjs';
 import type {Node, NodeEdge} from '@/lib/types';
 
 type GraphViewProps = {
@@ -38,6 +39,7 @@ type GraphViewProps = {
   lifecycleByNode?: Map<string, string>; // node id -> lifecycle string
   retestDueNodeIds?: Set<string>; // nodes to flag with a retest-due badge
   brokenGoalIds?: Set<string>; // goal nodes whose path to impact was cut
+  overlayByNode?: Map<string, NodeOverlay>; // honeypot / scope markers
 };
 
 type Point = {x: number; y: number};
@@ -198,6 +200,9 @@ type RunNodeData = {
   lifecycleLabel?: string; // localized label for the dimmed states
   retestDueLabel?: string; // set when the node is stale / retest-due
   brokenPathLabel?: string; // set on a goal whose path to impact was cut
+  honeypotLabel?: string;
+  scope?: NodeOverlay['scope']; // exposed as data-scope for styling/tests
+  scopeLabel?: string;
 };
 
 // Custom React Flow node: the run/plan/tool/approval/report card. Handles on the
@@ -208,14 +213,19 @@ function RunNode({data}: NodeProps) {
     <div
       title={d.fullTitle}
       data-lifecycle={d.lifecycle}
+      data-scope={d.scope}
       className={cn(
         'relative flex flex-col justify-between overflow-hidden rounded-none border bg-surface py-2 pl-4 pr-3 text-left',
         d.dimmed && 'opacity-50',
+        d.scope === 'out' && 'border-dashed bg-surface-2',
+        d.scope === 'unknown' && 'border-dotted',
         d.selected
           ? 'border-primary ring-1 ring-primary'
           : d.highlighted
             ? 'border-primary/60 ring-1 ring-primary/40'
-            : 'border-border',
+            : d.scope
+              ? 'border-muted'
+              : 'border-border',
       )}
       style={{width: CARD_WIDTH, height: CARD_HEIGHT}}
     >
@@ -241,8 +251,23 @@ function RunNode({data}: NodeProps) {
         />
         {d.statusLabel}
       </span>
-      {d.lifecycleLabel || d.retestDueLabel || d.brokenPathLabel ? (
+      {d.lifecycleLabel || d.retestDueLabel || d.brokenPathLabel || d.honeypotLabel || d.scopeLabel ? (
         <span className="pointer-events-none absolute bottom-1.5 right-1.5 flex flex-wrap justify-end gap-1">
+          {d.honeypotLabel ? (
+            <span className="rounded-none border border-warning bg-warning/20 px-1 py-px text-[9px] font-semibold uppercase tracking-wide text-warning">
+              ⚠ {d.honeypotLabel}
+            </span>
+          ) : null}
+          {d.scopeLabel ? (
+            <span
+              className={cn(
+                'rounded-none border border-muted bg-surface px-1 py-px text-[9px] font-medium uppercase tracking-wide',
+                d.scope === 'out' ? 'border-dashed text-text' : 'border-dotted text-muted',
+              )}
+            >
+              {d.scopeLabel}
+            </span>
+          ) : null}
           {d.lifecycleLabel ? (
             <span className="rounded-none border border-border bg-surface-2 px-1 py-px text-[9px] font-medium uppercase tracking-wide text-muted">
               {d.lifecycleLabel}
@@ -282,6 +307,7 @@ export default function GraphView({
   lifecycleByNode,
   retestDueNodeIds,
   brokenGoalIds,
+  overlayByNode,
 }: GraphViewProps) {
   const t = useTranslations('Runs');
 
@@ -325,6 +351,16 @@ export default function GraphView({
     absent: t('graphLifecycleAbsent'),
   };
 
+  const scopeLabels = {out: t('graphScopeOut'), unknown: t('graphScopeUnknown')};
+  const scopeHints = {out: t('graphScopeOutHint'), unknown: t('graphScopeUnknownHint')};
+  const overlayLabels = (id: string) => {
+    const overlay = overlayByNode?.get(id);
+    return [
+      overlay?.honeypot ? t('graphHoneypot') : null,
+      overlay?.scope ? scopeLabels[overlay.scope] : null,
+    ].filter((label): label is string => label !== null);
+  };
+
   const typeText = (value: string) => typeLabels[value] ?? humanizeEnum(value);
   const statusText = (value: string) => statusLabels[value] ?? humanizeEnum(value);
   const edgeText = (value: string) => edgeLabels[value] ?? humanizeEnum(value);
@@ -354,6 +390,11 @@ export default function GraphView({
         const severity = severityByNode?.get(node.id);
         const lifecycle = lifecycleByNode?.get(node.id);
         const dimmed = lifecycle === 'fixed' || lifecycle === 'absent';
+        const overlay = overlayByNode?.get(node.id);
+        const overlayHints = [
+          overlay?.honeypot ? t('graphHoneypotHint') : null,
+          overlay?.scope ? scopeHints[overlay.scope] : null,
+        ].filter(Boolean);
         const data: RunNodeData = {
           meta,
           title,
@@ -363,13 +404,16 @@ export default function GraphView({
           attempts: node.attempts,
           selected: selectedNodeId === node.id,
           highlighted: highlightedNodeIds?.has(node.id) ?? false,
-          fullTitle: `${title}\n${meta} · ${statusText(node.status)}`,
+          fullTitle: [title, `${meta} · ${statusText(node.status)}`, ...overlayHints].join('\n'),
           severityTone: severity ? SEVERITY_TONE[severity] : undefined,
           lifecycle,
           dimmed,
           lifecycleLabel: dimmed ? lifecycleLabels[lifecycle] : undefined,
           retestDueLabel: retestDueNodeIds?.has(node.id) ? t('graphRetestDue') : undefined,
           brokenPathLabel: brokenGoalIds?.has(node.id) ? t('graphBrokenPath') : undefined,
+          honeypotLabel: overlay?.honeypot ? t('graphHoneypot') : undefined,
+          scope: overlay?.scope,
+          scopeLabel: overlay?.scope ? scopeLabels[overlay.scope] : undefined,
         };
         return {
           id,
@@ -395,6 +439,7 @@ export default function GraphView({
       lifecycleByNode,
       retestDueNodeIds,
       brokenGoalIds,
+      overlayByNode,
     ],
   );
 
@@ -429,6 +474,10 @@ export default function GraphView({
   const legendStatuses = [...statusCounts.keys()].sort(
     (a, b) => (STATUS_ORDER.indexOf(a) + 1 || 99) - (STATUS_ORDER.indexOf(b) + 1 || 99),
   );
+  const overlayCounts = new Map<string, number>();
+  for (const node of nodes)
+    for (const label of overlayLabels(node.id))
+      overlayCounts.set(label, (overlayCounts.get(label) ?? 0) + 1);
   const legendEdgeKinds = [...new Set(edges.map((edge) => edge.kind))];
 
   if (nodes.length === 0) {
@@ -448,6 +497,12 @@ export default function GraphView({
             />
             <span className="text-text">{statusText(status)}</span>
             <span className="font-mono tabular-nums">{statusCounts.get(status)}</span>
+          </span>
+        ))}
+        {[...overlayCounts].map(([label, count]) => (
+          <span key={label} className="inline-flex items-center gap-1.5">
+            <span className="text-text">{label}</span>
+            <span className="font-mono tabular-nums">{count}</span>
           </span>
         ))}
       </div>
@@ -522,6 +577,7 @@ export default function GraphView({
                   <li key={id}>
                     {titleOf(id)} · {typeText(node.type)}
                     {node.agent_role ? ` · ${roleText(node.agent_role)}` : ''} · {statusText(node.status)}
+                    {overlayLabels(id).map((label) => ` · ${label}`)}
                   </li>
                 );
               })}

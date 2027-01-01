@@ -344,6 +344,8 @@ export type MapNode = {
   lifecycle?: Lifecycle; // absent on non-finding nodes
   active: boolean;
   badges?: string[]; // e.g. "retest_due" when stale
+  honeypot?: boolean; // present only when true
+  scope?: 'out' | 'unknown'; // absent when in scope
 };
 
 export type MapEdge = {
