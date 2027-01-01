@@ -33,6 +33,11 @@ type GraphViewProps = {
   // Optional set of node ids to emphasise (e.g. the path to an impact goal).
   // Highlighted-but-unselected nodes get a subtle ring so the path stands out.
   highlightedNodeIds?: Set<string>;
+  // Lifecycle render flags, all server-derived (see lib/pentestMap.mjs). The
+  // component only styles from them; it never decides lifecycle/reachability.
+  lifecycleByNode?: Map<string, string>; // node id -> lifecycle string
+  retestDueNodeIds?: Set<string>; // nodes to flag with a retest-due badge
+  brokenGoalIds?: Set<string>; // goal nodes whose path to impact was cut
 };
 
 type Point = {x: number; y: number};
@@ -188,6 +193,11 @@ type RunNodeData = {
   highlighted: boolean;
   fullTitle: string;
   severityTone?: StatusTone;
+  lifecycle?: string; // raw lifecycle, exposed as data-lifecycle for styling/tests
+  dimmed: boolean; // greyed: fixed/absent findings no longer in play
+  lifecycleLabel?: string; // localized label for the dimmed states
+  retestDueLabel?: string; // set when the node is stale / retest-due
+  brokenPathLabel?: string; // set on a goal whose path to impact was cut
 };
 
 // Custom React Flow node: the run/plan/tool/approval/report card. Handles on the
@@ -197,8 +207,10 @@ function RunNode({data}: NodeProps) {
   return (
     <div
       title={d.fullTitle}
+      data-lifecycle={d.lifecycle}
       className={cn(
         'relative flex flex-col justify-between overflow-hidden rounded-none border bg-surface py-2 pl-4 pr-3 text-left',
+        d.dimmed && 'opacity-50',
         d.selected
           ? 'border-primary ring-1 ring-primary'
           : d.highlighted
@@ -229,6 +241,25 @@ function RunNode({data}: NodeProps) {
         />
         {d.statusLabel}
       </span>
+      {d.lifecycleLabel || d.retestDueLabel || d.brokenPathLabel ? (
+        <span className="pointer-events-none absolute bottom-1.5 right-1.5 flex flex-wrap justify-end gap-1">
+          {d.lifecycleLabel ? (
+            <span className="rounded-none border border-border bg-surface-2 px-1 py-px text-[9px] font-medium uppercase tracking-wide text-muted">
+              {d.lifecycleLabel}
+            </span>
+          ) : null}
+          {d.retestDueLabel ? (
+            <span className="rounded-none border border-warning/40 bg-warning/10 px-1 py-px text-[9px] font-medium uppercase tracking-wide text-warning">
+              {d.retestDueLabel}
+            </span>
+          ) : null}
+          {d.brokenPathLabel ? (
+            <span className="rounded-none border border-danger/40 bg-danger/10 px-1 py-px text-[9px] font-medium uppercase tracking-wide text-danger">
+              {d.brokenPathLabel}
+            </span>
+          ) : null}
+        </span>
+      ) : null}
       <Handle type="source" position={Position.Right} isConnectable={false} style={{opacity: 0}} />
     </div>
   );
@@ -248,6 +279,9 @@ export default function GraphView({
   onSelectNode,
   severityByNode,
   highlightedNodeIds,
+  lifecycleByNode,
+  retestDueNodeIds,
+  brokenGoalIds,
 }: GraphViewProps) {
   const t = useTranslations('Runs');
 
@@ -285,6 +319,12 @@ export default function GraphView({
     curator: t('roleCurator'),
   };
 
+  // Only fixed/absent get a greyed lifecycle label; other states are neutral.
+  const lifecycleLabels: Record<string, string> = {
+    fixed: t('graphLifecycleFixed'),
+    absent: t('graphLifecycleAbsent'),
+  };
+
   const typeText = (value: string) => typeLabels[value] ?? humanizeEnum(value);
   const statusText = (value: string) => statusLabels[value] ?? humanizeEnum(value);
   const edgeText = (value: string) => edgeLabels[value] ?? humanizeEnum(value);
@@ -312,6 +352,8 @@ export default function GraphView({
           : typeText(node.type);
         const tone = toneOf(node.status);
         const severity = severityByNode?.get(node.id);
+        const lifecycle = lifecycleByNode?.get(node.id);
+        const dimmed = lifecycle === 'fixed' || lifecycle === 'absent';
         const data: RunNodeData = {
           meta,
           title,
@@ -323,6 +365,11 @@ export default function GraphView({
           highlighted: highlightedNodeIds?.has(node.id) ?? false,
           fullTitle: `${title}\n${meta} · ${statusText(node.status)}`,
           severityTone: severity ? SEVERITY_TONE[severity] : undefined,
+          lifecycle,
+          dimmed,
+          lifecycleLabel: dimmed ? lifecycleLabels[lifecycle] : undefined,
+          retestDueLabel: retestDueNodeIds?.has(node.id) ? t('graphRetestDue') : undefined,
+          brokenPathLabel: brokenGoalIds?.has(node.id) ? t('graphBrokenPath') : undefined,
         };
         return {
           id,
@@ -338,7 +385,17 @@ export default function GraphView({
         } satisfies FlowNode;
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [order, positions, nodeById, selectedNodeId, severityByNode, highlightedNodeIds],
+    [
+      order,
+      positions,
+      nodeById,
+      selectedNodeId,
+      severityByNode,
+      highlightedNodeIds,
+      lifecycleByNode,
+      retestDueNodeIds,
+      brokenGoalIds,
+    ],
   );
 
   const flowEdges: FlowEdge[] = useMemo(

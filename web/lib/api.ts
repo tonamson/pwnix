@@ -813,6 +813,10 @@ export async function getEngagementMap(
   return {
     nodes: Array.isArray(map?.nodes) ? map.nodes : [],
     edges: Array.isArray(map?.edges) ? map.edges : [],
+    // Lifecycle overlays (Lát 2): pass through when present; the adapter derives
+    // active_severity from node flags if the server omits it.
+    goal_reach: map?.goal_reach,
+    active_severity: map?.active_severity,
   };
 }
 
