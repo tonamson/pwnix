@@ -198,6 +198,18 @@ type mapResponse struct {
 	Edges          []mapEdge               `json:"edges"`
 	GoalReach      map[string]mapGoalReach `json:"goal_reach,omitempty"`
 	ActiveSeverity activeSeverity          `json:"active_severity"`
+	// Overrides lists the engagement's active manual identity overrides so the UI
+	// can show/undo them (id -> DELETE). Omitted when none exist (additive).
+	Overrides []mapOverrideItem `json:"overrides,omitempty"`
+}
+
+// mapOverrideItem is the minimal override shape the UI needs to list and undo an
+// override. Nothing beyond these four fields is exposed.
+type mapOverrideItem struct {
+	ID    string                          `json:"id"`
+	Kind  domain.NodeIdentityOverrideKind `json:"kind"`
+	NodeA string                          `json:"node_a"`
+	NodeB string                          `json:"node_b,omitempty"`
 }
 
 // phaseForKind buckets each of the 14 impact-graph node kinds into a UI phase.
@@ -297,12 +309,19 @@ func (s *Server) getEngagementMap(w http.ResponseWriter, r *http.Request) {
 	// Presentation-only manual identity regroup on top of the auto-dedup'd graph.
 	// Applied here (not in BuildImpactGraph) so the verified-state hash, computed
 	// by callers from the un-overridden build, is provably unaffected.
-	if overrides, oerr := s.deps.Store.ListNodeIdentityOverridesByEngagement(r.Context(), engagementID); oerr == nil {
+	var overrides []domain.NodeIdentityOverride
+	if fetched, oerr := s.deps.Store.ListNodeIdentityOverridesByEngagement(r.Context(), engagementID); oerr == nil {
+		overrides = fetched
 		view = chaingraph.ApplyIdentityOverrides(view, overrides)
 	}
 	resp := mapResponse{
 		Nodes: make([]mapNode, 0, len(view.Nodes)),
 		Edges: make([]mapEdge, 0, len(view.Edges)),
+	}
+	for _, o := range overrides {
+		resp.Overrides = append(resp.Overrides, mapOverrideItem{
+			ID: o.ID, Kind: o.Kind, NodeA: o.NodeA, NodeB: o.NodeB,
+		})
 	}
 	for _, n := range view.Nodes {
 		sev := findingSeverity(n.Kind, n.MetadataJSON)

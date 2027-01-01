@@ -88,6 +88,7 @@ type mapTestResponse struct {
 		Edges          []mapEdge               `json:"edges"`
 		GoalReach      map[string]mapGoalReach `json:"goal_reach"`
 		ActiveSeverity activeSeverity          `json:"active_severity"`
+		Overrides      []mapOverrideItem       `json:"overrides"`
 	} `json:"data"`
 }
 

@@ -76,6 +76,17 @@ func TestMapOverrideEndpoints(t *testing.T) {
 
 	_, out = env.getMap(engID)
 	require.Equal(t, baseNodeCount-1, len(out.Data.Nodes), "merge collapses the two host nodes into one")
+	// The map response exposes the active override so the UI can list + undo it.
+	var listed *mapOverrideItem
+	for i := range out.Data.Overrides {
+		if out.Data.Overrides[i].ID == merge.ID {
+			listed = &out.Data.Overrides[i]
+		}
+	}
+	require.NotNil(t, listed, "created merge override present in map response overrides")
+	require.Equal(t, domain.NodeIdentityOverrideMerge, listed.Kind)
+	require.Equal(t, n1.ID, listed.NodeA)
+	require.Equal(t, n2.ID, listed.NodeB)
 
 	// --- POST split persists. ---
 	resp, body = env.post(base+"/split", mapSplitRequest{NodeID: n1.ID}, env.token)
