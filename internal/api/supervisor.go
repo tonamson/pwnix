@@ -242,11 +242,17 @@ func (s *Server) postSupervisorMessage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	if _, err := s.deps.Store.GetSupervisorThread(r.Context(), threadID); err != nil {
+	thread, err := s.deps.Store.GetSupervisorThread(r.Context(), threadID)
+	if err != nil {
 		writeStoreErr(w, err, "supervisor thread not found")
 		return
 	}
 	if !s.requireEngine(w) {
+		return
+	}
+	// A first message is where an engagement becomes a campaign; reads never create the row.
+	if _, err := s.ensureCampaignState(r.Context(), thread.EngagementID); err != nil {
+		s.writeCampaignErr(w, err)
 		return
 	}
 	content, err := json.Marshal(map[string]string{"text": text})
