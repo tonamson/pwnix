@@ -55,6 +55,9 @@ type engagementResponse struct {
 	// ActiveSeverity is filled by the list endpoint only; nil (omitted) means
 	// "not computed", which must not read as "no active findings".
 	ActiveSeverity *activeSeverity `json:"active_severity,omitempty"`
+	// Target is filled by the paged list only: source_ref, else the first
+	// non-exclude scope rule value.
+	Target string `json:"target,omitempty"`
 }
 
 func engagementResponseFrom(e domain.Engagement) engagementResponse {
@@ -173,6 +176,14 @@ func (s *Server) listEngagements(w http.ResponseWriter, r *http.Request) {
 	out := make([]engagementResponse, 0, len(page))
 	for _, e := range page {
 		resp := engagementResponseFrom(e)
+		if paged {
+			target, err := s.engagementTarget(ctx, e)
+			if err != nil {
+				// Like the rollup: one bad row must not take down the list.
+				slog.WarnContext(ctx, "engagement list target lookup failed", "engagement_id", e.ID, "error", err)
+			}
+			resp.Target = target
+		}
 		// ponytail: per-page rollup; cache if list grows hot.
 		if paged && s.deps.Evidence != nil {
 			view, err := chaingraph.BuildImpactGraph(ctx, chaingraph.GraphDeps{
@@ -189,6 +200,24 @@ func (s *Server) listEngagements(w http.ResponseWriter, r *http.Request) {
 		out = append(out, resp)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": out, "total": total})
+}
+
+// engagementTarget is the whitebox source ref or, for blackbox, the oldest
+// non-exclude scope rule value; "" when neither exists.
+func (s *Server) engagementTarget(ctx context.Context, e domain.Engagement) (string, error) {
+	if e.SourceRef != "" {
+		return e.SourceRef, nil
+	}
+	rules, err := s.deps.Store.ListScopeRules(ctx, e.ID)
+	if err != nil {
+		return "", err
+	}
+	for _, rule := range rules {
+		if rule.Type != domain.ScopeExclude {
+			return rule.Value, nil
+		}
+	}
+	return "", nil
 }
 
 // engagementMatches reports whether the lowercased q is a substring of the

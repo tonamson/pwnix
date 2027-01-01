@@ -846,3 +846,38 @@ func TestListEngagementsRollupAndSearch(t *testing.T) {
 	ids, _, _ = list("?offset=0")
 	require.Len(t, ids, engagementListDefault)
 }
+
+func TestListEngagementsTarget(t *testing.T) {
+	env := newMapTestEnv(t, true)
+	env.seedEngagement("eng-black")
+	env.seedEngagement("eng-none")
+	require.NoError(t, env.st.CreateEngagement(env.ctx, domain.Engagement{
+		ID: "eng-white", Name: "White", Client: "owner", AuthorizedBy: "owner",
+		Status: domain.EngagementActive, TestType: domain.TestWhitebox, SourceRef: "/src/app",
+		CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	// The exclude rule sorts first and must be skipped.
+	for _, rule := range []domain.ScopeRule{
+		{ID: "a-exclude", EngagementID: "eng-black", Type: domain.ScopeExclude, Value: "admin.example.com"},
+		{ID: "b-target", EngagementID: "eng-black", Type: domain.ScopeDomain, Value: "shop.example.com"},
+		{ID: "c-white", EngagementID: "eng-white", Type: domain.ScopeDomain, Value: "white.example.com"},
+	} {
+		rule.CreatedAt = env.now
+		require.NoError(t, env.st.AddScopeRule(env.ctx, rule))
+	}
+
+	resp, data := doJSON(t, http.MethodGet, env.ts.URL+"/api/v1/engagements?limit=50", env.token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	var out struct {
+		Data []struct {
+			ID     string `json:"id"`
+			Target string `json:"target"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(data, &out), string(data))
+	targets := map[string]string{}
+	for _, row := range out.Data {
+		targets[row.ID] = row.Target
+	}
+	require.Equal(t, map[string]string{"eng-black": "shop.example.com", "eng-none": "", "eng-white": "/src/app"}, targets)
+}

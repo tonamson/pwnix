@@ -176,6 +176,12 @@ export default function EngagementsClient() {
     [token, query, page],
   );
 
+  // Mutations await before reloading, and the page or search may change in the
+  // meantime, so they must reload through the latest loadList, not a captured one.
+  const loadListRef = useRef(loadList);
+  loadListRef.current = loadList;
+  const reload = () => loadListRef.current();
+
   useEffect(() => {
     if (!ready) return;
     const controller = new AbortController();
@@ -223,7 +229,7 @@ export default function EngagementsClient() {
       }
       setCreateOpen(false);
       toast({title: t('created'), tone: 'success'});
-      await loadList();
+      await reload();
       navigateId(created.id);
     } catch (err) {
       setCreateError(errorMessage(err));
@@ -240,7 +246,7 @@ export default function EngagementsClient() {
       await updateEngagement(editTarget.id, input);
       setEditTarget(null);
       toast({title: t('saved'), tone: 'success'});
-      await loadList();
+      await reload();
     } catch (err) {
       setEditError(errorMessage(err));
     } finally {
@@ -254,7 +260,7 @@ export default function EngagementsClient() {
       if (action === 'activate') await activateEngagement(id);
       else await archiveEngagement(id);
       toast({title: t(action === 'activate' ? 'activated' : 'archived'), tone: 'success'});
-      await loadList();
+      await reload();
     } catch (err) {
       toast({title: t('actionError'), description: errorMessage(err), tone: 'danger'});
     } finally {
@@ -269,7 +275,7 @@ export default function EngagementsClient() {
       await deleteEngagement(deleteTarget.id);
       setDeleteTarget(null);
       toast({title: t('deleted'), tone: 'success'});
-      await loadList();
+      await reload();
     } catch (err) {
       setDeleteTarget(null);
       toast({title: t('deleteError'), description: errorMessage(err), tone: 'danger'});
@@ -284,11 +290,11 @@ export default function EngagementsClient() {
         engagementId={selectedId}
         onBack={() => navigateId(null)}
         onChanged={() => {
-          void loadList();
+          void reload();
         }}
         onDeleted={() => {
           navigateId(null);
-          void loadList();
+          void reload();
         }}
       />
     );
@@ -352,7 +358,7 @@ export default function EngagementsClient() {
             key={engagement.id}
             id={engagement.id}
             onSignal={() => {
-              void loadList();
+              void reload();
             }}
           />
         ))}
@@ -450,7 +456,7 @@ export default function EngagementsClient() {
                         ) : null}
                       </TableCell>
                       <TableCell className="max-w-[14rem] break-all font-mono text-xs">
-                        {engagement.source_ref || <span className="text-muted">{t('noTarget')}</span>}
+                        {engagement.target || <span className="text-muted">{t('noTarget')}</span>}
                       </TableCell>
                       <TableCell className="max-w-[12rem] break-words">{engagement.client || '—'}</TableCell>
                       <TableCell>

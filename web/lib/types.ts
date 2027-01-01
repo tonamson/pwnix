@@ -26,6 +26,8 @@ export type Engagement = {
   source_ref?: string;
   // Only sent by the paginated list; absent means unknown, not zero.
   active_severity?: ActiveSeverity;
+  // Only sent by the paginated list: source_ref or first scope rule value.
+  target?: string;
   created_at: string;
   updated_at: string;
 };
