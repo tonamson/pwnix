@@ -147,8 +147,8 @@ func (s *Server) getRunGraph(w http.ResponseWriter, r *http.Request) {
 }
 
 // mapNode is one impact-graph node for the engagement map UI. JSON tags are
-// lowercase so a TS client maps 1:1. Severity is populated in a later task and
-// stays empty here.
+// lowercase so a TS client maps 1:1. Severity is populated by findingSeverity
+// for finding nodes and is empty for other node kinds.
 type mapNode struct {
 	ID       string `json:"id"`
 	Kind     string `json:"kind"`

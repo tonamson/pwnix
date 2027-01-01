@@ -34,8 +34,6 @@ func (s *Server) retestFinding(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "not_found", "finding not found")
 		case errors.Is(err, engine.ErrRetestNoPOC):
 			writeError(w, http.StatusUnprocessableEntity, "retest_no_poc", err.Error())
-		case errors.Is(err, engine.ErrRetestPOCNotHTTP):
-			writeError(w, http.StatusUnprocessableEntity, "retest_poc_not_http", err.Error())
 		case errors.Is(err, engine.ErrRetestNoTarget):
 			writeError(w, http.StatusUnprocessableEntity, "retest_no_target", err.Error())
 		default:

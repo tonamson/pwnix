@@ -23,9 +23,6 @@ import (
 var (
 	// ErrRetestNoPOC means the finding has no PoC at all to replay.
 	ErrRetestNoPOC = errors.New("engine: finding has no PoC to retest")
-	// ErrRetestPOCNotHTTP means the finding has PoC(s) but none is an http PoC;
-	// only http PoCs retest against a live target.
-	ErrRetestPOCNotHTTP = errors.New("engine: finding PoC is not an http PoC; only http PoCs retest against a live target")
 	// ErrRetestNoTarget means no in-scope live target could be resolved.
 	ErrRetestNoTarget = errors.New("engine: no in-scope target resolved for retest")
 )

@@ -46,11 +46,3 @@ func TestRetestHandlerNoPOC(t *testing.T) {
 	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, string(data))
 	require.Equal(t, "retest_no_poc", errorCode(t, data))
 }
-
-func TestRetestHandlerNonHTTP(t *testing.T) {
-	fake := &fakeRunController{retestErr: engine.ErrRetestPOCNotHTTP}
-	ts, _, token := newM3Env(t, fake)
-	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/findings/f-1/retest", token, nil)
-	require.Equal(t, http.StatusUnprocessableEntity, resp.StatusCode, string(data))
-	require.Equal(t, "retest_poc_not_http", errorCode(t, data))
-}
