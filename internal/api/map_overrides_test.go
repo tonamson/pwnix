@@ -134,6 +134,35 @@ func TestMapOverrideEndpoints(t *testing.T) {
 	require.Equal(t, baseNodeCount, len(out.Data.Nodes), "undo restores the two host nodes")
 }
 
+func TestMapMergeRejectsCrossKind(t *testing.T) {
+	env := newMapTestEnv(t, true)
+	engID := "eng-crosskind"
+	env.seedTwoHosts(engID)
+	require.NoError(t, env.st.CreateFinding(env.ctx, domain.Finding{
+		ID: "finding-ck", EngagementID: engID, Title: "ck", Severity: domain.SeverityHigh,
+		VulnClass: "rce", Status: domain.FindingStatusVerified,
+		CWEIDsJSON: "[]", CVEIDsJSON: "[]", AttackTechniqueIDsJSON: "[]",
+		AffectedAssetIDsJSON: `["asset-m1"]`, Summary: "s", Impact: "i", Remediation: "r",
+		VerificationPolicy:     domain.VerificationPolicyStandard,
+		VerificationRecordJSON: "{}", MetadataJSON: "{}",
+		CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	_, out := env.getMap(engID)
+	host, ok := findMapNode(out.Data.Nodes, "host")
+	require.True(t, ok)
+	finding, ok := findMapNode(out.Data.Nodes, "finding")
+	require.True(t, ok)
+
+	// Both orders, so it does not matter which node would survive.
+	for _, req := range []mapMergeRequest{{NodeA: host.ID, NodeB: finding.ID}, {NodeA: finding.ID, NodeB: host.ID}} {
+		resp, body := env.post("/api/v1/engagements/"+engID+"/map/merge", req, env.token)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, "body: %s", string(body))
+	}
+	_, out = env.getMap(engID)
+	require.Empty(t, out.Data.Overrides)
+	require.Zero(t, env.countMapOverrideEvents())
+}
+
 func (e *mapTestEnv) countMapOverrideEvents() int {
 	e.t.Helper()
 	events, err := e.st.ListEvents(e.ctx, nil, 0, 10000)

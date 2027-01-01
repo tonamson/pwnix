@@ -62,6 +62,12 @@ test('FindingsClient uses the plain-language and mode-aware building blocks', ()
   assert.ok(/<details/.test(src), 'advanced filters live under a disclosure');
 });
 
+test('a failed runs list does not hide findings', () => {
+  const src = read('../components/FindingsClient.tsx');
+  assert.ok(!/if \(runsError\) \{\s*setLoadingFindings\(false\)/.test(src), 'fetch is not gated on runs');
+  assert.ok(!/\) : findingsError \?/.test(src), 'list is not replaced by the runs error');
+});
+
 test('new Findings microcopy exists in both languages with no stiff dashes', () => {
   const keys = [
     'confidenceHigh', 'confidenceMedium', 'confidenceLow', 'confidenceLabel',

@@ -306,11 +306,8 @@ export default function FindingsClient() {
       setFindingsError('');
       return;
     }
-    if (runsError) {
-      setLoadingFindings(false);
-      return;
-    }
-    if (selectedRunId && !selectedRunIsValid) {
+    // A failed runs list only costs the run filter: show all runs' findings.
+    if (selectedRunId && !selectedRunIsValid && !runsError) {
       // Wait for the validation effect to drop the stale/invalid run_id.
       setLoadingFindings(true);
       setFindingsError('');
@@ -324,7 +321,7 @@ export default function FindingsClient() {
     void (async () => {
       try {
         const all = await listEngagementFindings(selectedEngagementId, {signal});
-        const collected = selectedRunId
+        const collected = selectedRunId && !runsError
           ? all.filter((finding) => finding.run_id === selectedRunId)
           : all;
         if (signal.aborted) return;
@@ -689,7 +686,7 @@ export default function FindingsClient() {
               <Select
                 id="findings-run"
                 data-testid="findings-run-select"
-                value={selectedRunId}
+                value={runsError ? '' : selectedRunId}
                 onChange={(event) => selectRun(event.target.value)}
               >
                 <option value="">{t('allRuns')}</option>
@@ -841,7 +838,8 @@ export default function FindingsClient() {
           onRetry={() => setReloadTick((value) => value + 1)}
           retryLabel={t('retry')}
         />
-      ) : findingsError ? (
+      ) : null}
+      {findingsError ? (
         <ErrorState
           title={t('loadError')}
           message={findingsError}
@@ -871,7 +869,7 @@ export default function FindingsClient() {
             </div>
           </CardHeader>
           <CardContent className="space-y-3">
-            {(!selectedRunId && runsLoaded && runs.length === 0 && findings.length === 0) ? (
+            {(!selectedRunId && runsLoaded && !runsError && runs.length === 0 && findings.length === 0) ? (
               <EmptyState
                 title={t('noRuns')}
                 description={t('noRunsHint')}

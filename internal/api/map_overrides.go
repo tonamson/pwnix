@@ -43,10 +43,9 @@ func mapOverrideResponseFrom(o domain.NodeIdentityOverride) mapOverrideResponse 
 }
 
 // mapOverrideNodeIDs loads the engagement and builds its current impact graph,
-// returning the set of node ids so merge/split targets can be validated to
-// exist. Fail-closed if a required dep is nil. Errors are httpStatusError-typed
+// returning node id -> kind so merge/split targets can be validated. Fail-closed if a required dep is nil. Errors are httpStatusError-typed
 // so callers route them straight through writeStoreErr.
-func (s *Server) mapOverrideNodeIDs(ctx context.Context, engagementID string) (map[string]bool, error) {
+func (s *Server) mapOverrideNodeIDs(ctx context.Context, engagementID string) (map[string]chaingraph.NodeKind, error) {
 	if s.deps.Store == nil || s.deps.Evidence == nil {
 		return nil, &httpStatusError{status: http.StatusServiceUnavailable, code: "unavailable", message: "impact graph is not configured"}
 	}
@@ -59,25 +58,34 @@ func (s *Server) mapOverrideNodeIDs(ctx context.Context, engagementID string) (m
 	if err != nil {
 		return nil, internalStatusErr("failed to build impact graph")
 	}
-	ids := make(map[string]bool, len(view.Nodes))
+	kinds := make(map[string]chaingraph.NodeKind, len(view.Nodes))
 	for _, n := range view.Nodes {
-		ids[n.ID] = true
+		kinds[n.ID] = n.Kind
 	}
-	return ids, nil
+	return kinds, nil
 }
 
 // createMapOverride validates node presence + the domain rule, persists the
 // override with a server-minted id, and emits the map_override audit event.
 func (s *Server) createMapOverride(ctx context.Context, engagementID string, o domain.NodeIdentityOverride) (*domain.NodeIdentityOverride, error) {
-	ids, err := s.mapOverrideNodeIDs(ctx, engagementID)
+	kinds, err := s.mapOverrideNodeIDs(ctx, engagementID)
 	if err != nil {
 		return nil, err
 	}
-	if !ids[o.NodeA] {
+	kindA, ok := kinds[o.NodeA]
+	if !ok {
 		return nil, badRequestErr("node_a is not a node in the engagement map")
 	}
-	if o.Kind == domain.NodeIdentityOverrideMerge && !ids[o.NodeB] {
-		return nil, badRequestErr("node_b is not a node in the engagement map")
+	if o.Kind == domain.NodeIdentityOverrideMerge {
+		kindB, ok := kinds[o.NodeB]
+		if !ok {
+			return nil, badRequestErr("node_b is not a node in the engagement map")
+		}
+		// The survivor supplies Kind, so a cross-kind merge could drop a finding
+		// from the severity rollup.
+		if kindA != kindB {
+			return nil, badRequestErr("node_a and node_b must be the same kind")
+		}
 	}
 	o.ID = uuid.NewString()
 	o.EngagementID = engagementID
