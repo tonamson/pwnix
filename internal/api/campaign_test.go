@@ -817,6 +817,16 @@ func TestCampaignEventsGETDoesNotCreateState(t *testing.T) {
 	frame := nextSSEFrame(t, startSSEReader(resp.Body), 3*time.Second)
 	require.Equal(t, strconv.FormatInt(ev.Seq, 10), frame.ID)
 
+	for _, sub := range []string{"", "/briefs", "/plans", "/coverage", "/iterations", "/triggers"} {
+		got, body := doJSON(t, http.MethodGet, ts.URL+"/api/v1/campaigns/eng-nostate"+sub, token, nil)
+		require.Equal(t, http.StatusOK, got.StatusCode, sub+": "+string(body))
+		if sub == "" {
+			require.Equal(t, string(domain.CampaignDraft), decodeObject(t, body)["state"])
+		} else {
+			require.Equal(t, []any{}, decodeObject(t, body)["data"], sub)
+		}
+	}
+
 	var n int
 	require.NoError(t, st.DB().QueryRow(`SELECT COUNT(*) FROM campaign_states WHERE engagement_id='eng-nostate'`).Scan(&n))
 	require.Zero(t, n)

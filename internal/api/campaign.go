@@ -193,19 +193,23 @@ func (s *Server) ensureCampaignState(ctx context.Context, engagementID string) (
 	if !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
-	draft := domain.CampaignState{
-		EngagementID:    engagementID,
-		State:           domain.CampaignDraft,
-		ConvergenceJSON: "{}",
-		WaiverJSON:      "{}",
-		UpdatedAt:       s.deps.Now().UTC(),
-	}
+	draft := s.draftCampaignState(engagementID)
 	if createErr := s.deps.Store.CreateCampaignState(ctx, draft); createErr != nil {
 		if !errors.Is(createErr, store.ErrConflict) {
 			return nil, createErr
 		}
 	}
 	return s.deps.Store.GetCampaignState(ctx, engagementID)
+}
+
+func (s *Server) draftCampaignState(engagementID string) domain.CampaignState {
+	return domain.CampaignState{
+		EngagementID:    engagementID,
+		State:           domain.CampaignDraft,
+		ConvergenceJSON: "{}",
+		WaiverJSON:      "{}",
+		UpdatedAt:       s.deps.Now().UTC(),
+	}
 }
 
 // --- DTO builders (always redacted) ---
@@ -486,8 +490,17 @@ func (s *Server) listCampaigns(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) getCampaign(w http.ResponseWriter, r *http.Request) {
-	engagementID, eng, state, ok := s.loadCampaignTarget(w, r)
+	engagementID, eng, ok := s.loadCampaignEngagement(w, r)
 	if !ok {
+		return
+	}
+	state, err := s.deps.Store.GetCampaignState(r.Context(), engagementID)
+	if errors.Is(err, store.ErrNotFound) {
+		draft := s.draftCampaignState(engagementID) // not persisted: reads stay side-effect free
+		state, err = &draft, nil
+	}
+	if err != nil {
+		s.writeCampaignErr(w, err)
 		return
 	}
 	summary := s.campaignListSummary(r.Context(), *eng, *state)
@@ -578,7 +591,7 @@ func (s *Server) getCampaign(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listCampaignBriefs(w http.ResponseWriter, r *http.Request) {
-	engagementID, _, _, ok := s.loadCampaignTarget(w, r)
+	engagementID, _, ok := s.loadCampaignEngagement(w, r)
 	if !ok {
 		return
 	}
@@ -595,7 +608,7 @@ func (s *Server) listCampaignBriefs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listCampaignPlans(w http.ResponseWriter, r *http.Request) {
-	engagementID, _, _, ok := s.loadCampaignTarget(w, r)
+	engagementID, _, ok := s.loadCampaignEngagement(w, r)
 	if !ok {
 		return
 	}
@@ -833,7 +846,7 @@ func (s *Server) waiveCampaignReport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listCampaignCoverage(w http.ResponseWriter, r *http.Request) {
-	engagementID, _, _, ok := s.loadCampaignTarget(w, r)
+	engagementID, _, ok := s.loadCampaignEngagement(w, r)
 	if !ok {
 		return
 	}
@@ -887,7 +900,7 @@ func (s *Server) listCampaignCoverage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listCampaignIterations(w http.ResponseWriter, r *http.Request) {
-	engagementID, _, _, ok := s.loadCampaignTarget(w, r)
+	engagementID, _, ok := s.loadCampaignEngagement(w, r)
 	if !ok {
 		return
 	}
@@ -936,7 +949,7 @@ func (s *Server) listCampaignIterations(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) listCampaignTriggers(w http.ResponseWriter, r *http.Request) {
-	engagementID, _, _, ok := s.loadCampaignTarget(w, r)
+	engagementID, _, ok := s.loadCampaignEngagement(w, r)
 	if !ok {
 		return
 	}
