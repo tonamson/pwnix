@@ -485,8 +485,13 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
   // streams never announce them: runs and approvals are also polled while a run
   // is in flight.
   // ponytail: drop the run poll once the thread events stream includes run events.
-  // ponytail: a worker-completed turn emits no thread event; once the worker does,
-  // the SSE refetch covers it and the awaitingReply poll can go.
+  // The worker DOES emit a supervisor_reply thread event on turn completion
+  // (engine/jobs.go -> api/events.go), so the SSE refetch should cover it. In
+  // practice the terminal frame sometimes never reaches the client on a "live"
+  // stream (hypothesis: next-dev SSE proxy buffering; likely dev-only, since the
+  // production static export is served same-origin by rtd with no proxy). The
+  // awaitingReply poll is the robust fallback; drop it once that delivery gap is
+  // confirmed fixed.
   const disconnected = liveState === 'reconnecting';
   const pollMessages = shouldPollMessages(disconnected, awaitingReply);
   const runInFlight = runs.some(isRunInFlight);

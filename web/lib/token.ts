@@ -32,9 +32,12 @@ export function setToken(token: string): void {
 let bootstrapPromise: Promise<string> | null = null;
 
 // bootstrapToken silently loads the local single-operator token from the API
-// base. It always refreshes once per mount so a stale stored token recovers
-// without user action; when the request fails, the stored token (if any) keeps
-// working. Cross-site bootstrap is rejected by the server.
+// base. With no dev token set it refreshes once per mount so a stale stored
+// token recovers without user action; when the request fails, the stored token
+// (if any) keeps working. Cross-site bootstrap is rejected by the server. When
+// NEXT_PUBLIC_DEV_TOKEN is compiled in (local dev only), any existing stored
+// token wins and no bootstrap request is made, so a rotated dev token needs
+// rt_token cleared to take effect.
 export function bootstrapToken(): Promise<string> {
   if (typeof window === 'undefined' || typeof fetch !== 'function') {
     return Promise.resolve(getToken());
