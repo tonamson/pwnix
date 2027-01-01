@@ -163,6 +163,76 @@ func TestIngestReconTopologyBestEffortGuards(t *testing.T) {
 	require.Empty(t, assets)
 }
 
+func TestIngestReconTopologyEmitsSightingsAndCoverage(t *testing.T) {
+	ctx := context.Background()
+	e, st := newReconTopoEngine(t)
+	engID := seedReconEngagement(t, st)
+	run := reconRun(engID)
+
+	e.ingestReconTopology(ctx, run, nil, "subfinder",
+		`{"parser":"subfinder","hosts":[{"host":"www.example.com","source":"crtsh"},{"host":"api.example.com","source":"otx"}]}`)
+
+	assets, err := st.ListAssetsByEngagement(ctx, engID)
+	require.NoError(t, err)
+	require.Len(t, assets, 2)
+
+	sights, err := st.ListAssetSightingsByEngagement(ctx, engID)
+	require.NoError(t, err)
+	require.Len(t, sights, 2, "one sighting per observed asset")
+	seen := map[string]bool{}
+	for _, s := range sights {
+		require.Equal(t, run.ID, s.RunID)
+		require.Equal(t, engID, s.EngagementID)
+		seen[s.AssetID] = true
+	}
+	for _, a := range assets {
+		require.True(t, seen[a.ID], "asset %s must have a sighting", a.Name)
+	}
+
+	// Scope contract: recon assets are unsegmented, so coverage Scope == the
+	// asset's SegmentID (""). One coverage row per (run, segment scanned).
+	cov, err := st.ListReconCoverageByEngagement(ctx, engID)
+	require.NoError(t, err)
+	require.Len(t, cov, 1)
+	require.Equal(t, run.ID, cov[0].RunID)
+	require.Equal(t, "", cov[0].Scope, "Scope must equal the observed assets' SegmentID")
+}
+
+func TestIngestReconTopologySightingsIdempotentSameRun(t *testing.T) {
+	ctx := context.Background()
+	e, st := newReconTopoEngine(t)
+	engID := seedReconEngagement(t, st)
+	run := reconRun(engID)
+
+	out := `{"parser":"subfinder","hosts":[{"host":"www.example.com","source":"crtsh"}]}`
+	e.ingestReconTopology(ctx, run, nil, "subfinder", out)
+	e.ingestReconTopology(ctx, run, nil, "subfinder", out) // same run, re-observe
+
+	sights, err := st.ListAssetSightingsByEngagement(ctx, engID)
+	require.NoError(t, err)
+	require.Len(t, sights, 1, "re-running same pass for same run must not double-log")
+	cov, err := st.ListReconCoverageByEngagement(ctx, engID)
+	require.NoError(t, err)
+	require.Len(t, cov, 1)
+}
+
+func TestIngestReconTopologySightingPerRun(t *testing.T) {
+	ctx := context.Background()
+	e, st := newReconTopoEngine(t)
+	engID := seedReconEngagement(t, st)
+
+	out := `{"parser":"subfinder","hosts":[{"host":"www.example.com","source":"crtsh"}]}`
+	e.ingestReconTopology(ctx, reconRun(engID), nil, "subfinder", out)
+	e.ingestReconTopology(ctx, reconRun(engID), nil, "subfinder", out) // different run re-observes same asset
+
+	sights, err := st.ListAssetSightingsByEngagement(ctx, engID)
+	require.NoError(t, err)
+	require.Len(t, sights, 2, "each run that observes the asset logs a sighting, even if the asset is unchanged")
+	cov, err := st.ListReconCoverageByEngagement(ctx, engID)
+	require.NoError(t, err)
+	require.Len(t, cov, 2, "each run that scanned the scope logs coverage")
+}
+
 func TestIsReconTopologyTool(t *testing.T) {
 	require.True(t, isReconTopologyTool("subfinder"))
 	require.True(t, isReconTopologyTool("dnsx"))

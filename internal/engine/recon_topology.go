@@ -134,6 +134,7 @@ func (e *Engine) ingestReconTopology(ctx context.Context, run *domain.Run, node 
 	leadBudget := reconMaxLeadsPerIngest
 
 	var created, updated, edges, leads int
+	observed := map[string]bool{} // asset ids recon saw this pass → sightings + coverage
 	seedLead := func(host string) {
 		if cov == nil || leadBudget <= 0 {
 			return
@@ -157,7 +158,10 @@ func (e *Engine) ingestReconTopology(ctx context.Context, run *domain.Run, node 
 			return
 		}
 		for _, h := range parsed.Hosts {
-			_, c, u := e.upsertDomainAsset(ctx, engagementID, idx, h.Host, "", reconAssetSourcePrefix+"subfinder")
+			id, c, u := e.upsertDomainAsset(ctx, engagementID, idx, h.Host, "", reconAssetSourcePrefix+"subfinder")
+			if id != "" {
+				observed[id] = true
+			}
 			switch {
 			case c:
 				created++
@@ -181,6 +185,9 @@ func (e *Engine) ingestReconTopology(ctx context.Context, run *domain.Run, node 
 					continue
 				}
 				domID, c, u := e.upsertDomainAsset(ctx, engagementID, idx, rec.Domain, ip, reconAssetSourcePrefix+"dnsx")
+				if domID != "" {
+					observed[domID] = true
+				}
 				switch {
 				case c:
 					created++
@@ -188,6 +195,9 @@ func (e *Engine) ingestReconTopology(ctx context.Context, run *domain.Run, node 
 					updated++
 				}
 				ipID, c2, _ := e.upsertIPAsset(ctx, engagementID, idx, ip, reconAssetSourcePrefix+"dnsx")
+				if ipID != "" {
+					observed[ipID] = true
+				}
 				if c2 {
 					created++
 				}
@@ -200,6 +210,8 @@ func (e *Engine) ingestReconTopology(ctx context.Context, run *domain.Run, node 
 	default:
 		return
 	}
+
+	e.emitReconObservations(ctx, engagementID, run, idx, observed)
 
 	if created == 0 && updated == 0 && edges == 0 && leads == 0 {
 		return
@@ -216,6 +228,58 @@ func (e *Engine) ingestReconTopology(ctx context.Context, run *domain.Run, node 
 		"edges_created":  edges,
 		"leads_seeded":   leads,
 	})
+}
+
+// reconObsNS namespaces the deterministic sighting/coverage ids below.
+var reconObsNS = uuid.MustParse("5f9b6d2a-1e3c-4a7b-9c0d-6e2f1a8b4c30")
+
+// reconObsID derives a stable id from a tag + keys so a repeated recon pass for
+// the same (run, asset) or (run, scope) re-derives the same primary key and the
+// append-only insert conflicts instead of double-logging.
+func reconObsID(tag, a, b string) string {
+	return uuid.NewSHA1(reconObsNS, []byte(tag+"\x00"+a+"\x00"+b)).String()
+}
+
+// emitReconObservations appends one AssetSighting per asset observed in the run
+// and one ReconCoverage per distinct segment those assets sit in (Scope ==
+// asset.SegmentID; recon-discovered assets are unsegmented, so Scope is ""). A
+// later derivation reads these to mark an asset absent only across runs that
+// truly scanned its scope. Best-effort and idempotent: writes use deterministic
+// ids so a replayed pass conflicts on the primary key, and any error (conflict
+// or otherwise) is swallowed — a log write must never fail recon.
+func (e *Engine) emitReconObservations(ctx context.Context, engagementID string, run *domain.Run, idx *reconAssetIndex, observed map[string]bool) {
+	runID := ""
+	if run != nil {
+		runID = strings.TrimSpace(run.ID)
+	}
+	if runID == "" || len(observed) == 0 {
+		return
+	}
+	segByAsset := make(map[string]string, len(idx.byKey))
+	for _, a := range idx.byKey {
+		segByAsset[a.ID] = a.SegmentID
+	}
+	now := e.now()
+	scopes := map[string]bool{}
+	for id := range observed {
+		_ = e.Store.CreateAssetSighting(ctx, domain.AssetSighting{
+			ID:           reconObsID("sighting", runID, id),
+			EngagementID: engagementID,
+			AssetID:      id,
+			RunID:        runID,
+			At:           now,
+		})
+		scopes[segByAsset[id]] = true
+	}
+	for scope := range scopes {
+		_ = e.Store.CreateReconCoverage(ctx, domain.ReconCoverage{
+			ID:           reconObsID("coverage", runID, scope),
+			EngagementID: engagementID,
+			RunID:        runID,
+			Scope:        scope,
+			At:           now,
+		})
+	}
 }
 
 // seedReconLead upserts one untested recon-lead coverage candidate for an
