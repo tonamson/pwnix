@@ -554,3 +554,44 @@ func TestV2FindingsMigrationUpgradeDownAndReup(t *testing.T) {
 	_, err = db.ExecContext(ctx, `INSERT INTO findings (id, engagement_id, title, severity, created_at, updated_at) VALUES ('f-reup', 'eng-up', 'Reup', 'info', ?, ?)`, ts, ts)
 	require.NoError(t, err)
 }
+
+func TestFindingRetestOutcomeStoreOrderAndScoping(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	engID := seedV2Engagement(t, st)
+	otherEng := seedV2Engagement(t, st)
+	require.NoError(t, st.CreateFinding(ctx, storeFinding("f-rt", engID, "run-1", domain.FindingStatusVerified)))
+	require.NoError(t, st.CreateFinding(ctx, storeFinding("f-other", otherEng, "run-2", domain.FindingStatusVerified)))
+
+	t0 := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)
+	// Insert out of At order; fail, unreachable, fail is the chronological sequence.
+	require.NoError(t, st.CreateFindingRetestOutcome(ctx, domain.FindingRetestOutcome{
+		ID: "rt-3", FindingID: "f-rt", RunID: "run-1", EngagementID: engID, Outcome: domain.RetestOutcomeFail, At: t0.Add(3 * time.Minute)}))
+	require.NoError(t, st.CreateFindingRetestOutcome(ctx, domain.FindingRetestOutcome{
+		ID: "rt-1", FindingID: "f-rt", RunID: "run-1", EngagementID: engID, Outcome: domain.RetestOutcomeFail, At: t0.Add(1 * time.Minute)}))
+	require.NoError(t, st.CreateFindingRetestOutcome(ctx, domain.FindingRetestOutcome{
+		ID: "rt-2", FindingID: "f-rt", RunID: "run-1", EngagementID: engID, Outcome: domain.RetestOutcomeUnreachable, At: t0.Add(2 * time.Minute)}))
+	// A different finding's outcome must not leak into the f-rt tail.
+	require.NoError(t, st.CreateFindingRetestOutcome(ctx, domain.FindingRetestOutcome{
+		ID: "rt-x", FindingID: "f-other", RunID: "run-2", EngagementID: otherEng, Outcome: domain.RetestOutcomePass, At: t0.Add(1 * time.Minute)}))
+
+	got, err := st.ListFindingRetestOutcomesByFinding(ctx, "f-rt")
+	require.NoError(t, err)
+	require.Len(t, got, 3)
+	require.Equal(t, []string{"rt-1", "rt-2", "rt-3"}, []string{got[0].ID, got[1].ID, got[2].ID})
+	require.Equal(t, []domain.RetestOutcome{domain.RetestOutcomeFail, domain.RetestOutcomeUnreachable, domain.RetestOutcomeFail},
+		[]domain.RetestOutcome{got[0].Outcome, got[1].Outcome, got[2].Outcome})
+	require.Equal(t, engID, got[0].EngagementID)
+	require.Equal(t, "run-1", got[0].RunID)
+	require.True(t, got[0].At.Equal(t0.Add(1*time.Minute)))
+
+	other, err := st.ListFindingRetestOutcomesByFinding(ctx, "f-other")
+	require.NoError(t, err)
+	require.Len(t, other, 1)
+	require.Equal(t, "rt-x", other[0].ID)
+
+	empty, err := st.ListFindingRetestOutcomesByFinding(ctx, "f-missing")
+	require.NoError(t, err)
+	require.NotNil(t, empty)
+	require.Empty(t, empty)
+}

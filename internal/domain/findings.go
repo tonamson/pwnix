@@ -460,6 +460,35 @@ func (r POCRun) Validate() error {
 	return nil
 }
 
+// RetestOutcome is the result of retesting a verified finding on a later run.
+// Lát 2 derivation reads an append-only log of these to decide when a verified
+// finding becomes fixed.
+type RetestOutcome string
+
+const (
+	RetestOutcomePass        RetestOutcome = "pass"
+	RetestOutcomeFail        RetestOutcome = "fail"
+	RetestOutcomeUnreachable RetestOutcome = "unreachable"
+)
+
+func (o RetestOutcome) Valid() bool {
+	switch o {
+	case RetestOutcomePass, RetestOutcomeFail, RetestOutcomeUnreachable:
+		return true
+	}
+	return false
+}
+
+// FindingRetestOutcome is one append-only retest result for a finding.
+type FindingRetestOutcome struct {
+	ID           string        `json:"id"`
+	FindingID    string        `json:"finding_id"`
+	RunID        string        `json:"run_id"`
+	EngagementID string        `json:"engagement_id"`
+	Outcome      RetestOutcome `json:"outcome"`
+	At           time.Time     `json:"at"`
+}
+
 // ValidateFindingReason validates the operator override reason.
 func ValidateFindingReason(reason string) error {
 	if strings.TrimSpace(reason) == "" {

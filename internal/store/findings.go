@@ -368,6 +368,58 @@ func validateFindingJSONColumn(field, raw, want string) error {
 	return nil
 }
 
+// --- Finding retest outcomes (Lát 2) ---
+
+const findingRetestOutcomeCols = `id, finding_id, run_id, engagement_id, outcome, at`
+
+// CreateFindingRetestOutcome appends one retest outcome to the finding's
+// append-only log. Duplicate ids map to ErrConflict; an unknown finding_id FK
+// maps through mapConstraintErr.
+func (s *Store) CreateFindingRetestOutcome(ctx context.Context, o domain.FindingRetestOutcome) error {
+	if !o.Outcome.Valid() {
+		return fmt.Errorf("unknown finding retest outcome %q", o.Outcome)
+	}
+	if o.At.IsZero() {
+		o.At = time.Now().UTC()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO finding_retest_outcomes (`+findingRetestOutcomeCols+`) VALUES (?,?,?,?,?,?)`,
+		o.ID, o.FindingID, o.RunID, o.EngagementID, string(o.Outcome), formatTime(o.At))
+	return mapConstraintErr(err)
+}
+
+func scanFindingRetestOutcome(sc scanner) (domain.FindingRetestOutcome, error) {
+	var o domain.FindingRetestOutcome
+	var outcome, at string
+	if err := sc.Scan(&o.ID, &o.FindingID, &o.RunID, &o.EngagementID, &outcome, &at); err != nil {
+		return o, err
+	}
+	o.Outcome = domain.RetestOutcome(outcome)
+	if !o.Outcome.Valid() {
+		return domain.FindingRetestOutcome{}, fmt.Errorf("stored finding retest outcome %s has invalid outcome %q", o.ID, outcome)
+	}
+	o.At = parseTime(at)
+	return o, nil
+}
+
+// ListFindingRetestOutcomesByFinding lists a finding's retest outcomes ordered
+// by at ascending (then id for determinism on equal timestamps).
+func (s *Store) ListFindingRetestOutcomesByFinding(ctx context.Context, findingID string) ([]domain.FindingRetestOutcome, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+findingRetestOutcomeCols+` FROM finding_retest_outcomes WHERE finding_id=? ORDER BY at, id`, findingID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.FindingRetestOutcome{}
+	for rows.Next() {
+		o, err := scanFindingRetestOutcome(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
 // --- Evidence ---
 
 func (s *Store) CreateEvidence(ctx context.Context, e domain.Evidence) error {
