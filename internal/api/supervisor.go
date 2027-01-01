@@ -250,10 +250,18 @@ func (s *Server) postSupervisorMessage(w http.ResponseWriter, r *http.Request) {
 	if !s.requireEngine(w) {
 		return
 	}
-	// A first message is where an engagement becomes a campaign; reads never create the row.
-	if _, err := s.ensureCampaignState(r.Context(), thread.EngagementID); err != nil {
-		s.writeCampaignErr(w, err)
+	// A draft engagement becomes a campaign on its first message. Others get no
+	// row here: it would move them off the direct run path (draft_campaign).
+	eng, err := s.deps.Store.GetEngagement(r.Context(), thread.EngagementID)
+	if err != nil {
+		writeStoreErr(w, err, "engagement not found")
 		return
+	}
+	if eng.Status == domain.EngagementDraft {
+		if _, err := s.ensureCampaignState(r.Context(), eng.ID); err != nil {
+			s.writeCampaignErr(w, err)
+			return
+		}
 	}
 	content, err := json.Marshal(map[string]string{"text": text})
 	if err != nil {

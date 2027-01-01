@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -1350,23 +1351,40 @@ func (f *fakeRunController) EnqueuePOCReplay(_ context.Context, p poc.POCReplayP
 }
 
 func TestSupervisorFirstMessageEnsuresCampaignState(t *testing.T) {
-	ts, st, token := newM3Env(t, &fakeRunController{jobID: "job-sup-1"})
-	eng := seedActiveEngagement(t, st)
-	threadID := createThreadViaAPI(t, ts, token, eng.ID, "Chat")["id"].(string)
-	count := func() (n int) {
-		require.NoError(t, st.DB().QueryRow(`SELECT COUNT(*) FROM campaign_states WHERE engagement_id=?`, eng.ID).Scan(&n))
-		return n
+	for _, status := range []domain.EngagementStatus{domain.EngagementDraft, domain.EngagementActive} {
+		t.Run(string(status), func(t *testing.T) {
+			ts, st, token := newM3Env(t, &fakeRunController{jobID: "job-sup-1"})
+			now := time.Now().UTC()
+			const id = "eng-first-message"
+			require.NoError(t, st.CreateEngagement(context.Background(), domain.Engagement{
+				ID: id, Name: "first message", Client: "owner", AuthorizedBy: "owner",
+				Status: status, ValidFrom: now.Add(-time.Hour), ValidTo: now.Add(time.Hour),
+				CreatedAt: now, UpdatedAt: now,
+			}))
+			threadID := createThreadViaAPI(t, ts, token, id, "Chat")["id"].(string)
+			count := func() (n int) {
+				require.NoError(t, st.DB().QueryRow(`SELECT COUNT(*) FROM campaign_states WHERE engagement_id=?`, id).Scan(&n))
+				return n
+			}
+
+			resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/campaigns/"+id, token, nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+			require.Zero(t, count())
+
+			resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/supervisor/threads/"+threadID+"/messages", token, map[string]any{"content": "hi"})
+			require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
+
+			// No row is what keeps an active engagement on the direct run path.
+			draft := status == domain.EngagementDraft
+			want := 0
+			if draft {
+				want = 1
+			}
+			require.Equal(t, want, count())
+
+			resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/campaigns", token, nil)
+			require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+			require.Equal(t, draft, strings.Contains(string(data), id))
+		})
 	}
-
-	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/campaigns/"+eng.ID, token, nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
-	require.Zero(t, count())
-
-	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/supervisor/threads/"+threadID+"/messages", token, map[string]any{"content": "hi"})
-	require.Equal(t, http.StatusAccepted, resp.StatusCode, string(data))
-	require.Equal(t, 1, count())
-
-	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/campaigns", token, nil)
-	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
-	require.Contains(t, string(data), eng.ID)
 }
