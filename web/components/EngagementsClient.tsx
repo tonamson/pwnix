@@ -64,9 +64,9 @@ function scopeTypeFor(target: string): string {
 
 const PAGE_SIZE = 50;
 
-// ponytail: there is no list-wide event stream, only one per engagement, and
-// browsers allow about 6 HTTP/1.1 connections per origin. So only the first few
-// active rows are watched. Add a list-level SSE endpoint to cover every row.
+// ponytail: partial live: first N rows; add a list-wide SSE signal when the
+// backend exposes one. One stream per engagement, and browsers allow about 6
+// HTTP/1.1 connections per origin.
 const LIVE_ROWS = 3;
 
 const SEVERITY_BUCKETS = [
