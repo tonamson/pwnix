@@ -294,6 +294,12 @@ func (s *Server) getEngagementMap(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "failed to build impact graph")
 		return
 	}
+	// Presentation-only manual identity regroup on top of the auto-dedup'd graph.
+	// Applied here (not in BuildImpactGraph) so the verified-state hash, computed
+	// by callers from the un-overridden build, is provably unaffected.
+	if overrides, oerr := s.deps.Store.ListNodeIdentityOverridesByEngagement(r.Context(), engagementID); oerr == nil {
+		view = chaingraph.ApplyIdentityOverrides(view, overrides)
+	}
 	resp := mapResponse{
 		Nodes: make([]mapNode, 0, len(view.Nodes)),
 		Edges: make([]mapEdge, 0, len(view.Edges)),
