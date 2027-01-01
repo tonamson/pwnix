@@ -146,18 +146,8 @@ func (s *Server) rescanCampaign(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) loadCampaignTarget(w http.ResponseWriter, r *http.Request) (string, *domain.Engagement, *domain.CampaignState, bool) {
-	if s.deps.Store == nil {
-		writeError(w, http.StatusServiceUnavailable, "unavailable", "store is not configured")
-		return "", nil, nil, false
-	}
-	engagementID := strings.TrimSpace(chi.URLParam(r, "id"))
-	if engagementID == "" || len(engagementID) > 128 {
-		writeError(w, http.StatusNotFound, "not_found", "campaign not found")
-		return "", nil, nil, false
-	}
-	eng, err := s.deps.Store.GetEngagement(r.Context(), engagementID)
-	if err != nil {
-		s.writeCampaignErr(w, err)
+	engagementID, eng, ok := s.loadCampaignEngagement(w, r)
+	if !ok {
 		return "", nil, nil, false
 	}
 	state, err := s.ensureCampaignState(r.Context(), engagementID)
@@ -166,6 +156,26 @@ func (s *Server) loadCampaignTarget(w http.ResponseWriter, r *http.Request) (str
 		return "", nil, nil, false
 	}
 	return engagementID, eng, state, true
+}
+
+// loadCampaignEngagement confirms the campaign's engagement exists without
+// creating campaign state, for reads that do not need it.
+func (s *Server) loadCampaignEngagement(w http.ResponseWriter, r *http.Request) (string, *domain.Engagement, bool) {
+	if s.deps.Store == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "store is not configured")
+		return "", nil, false
+	}
+	engagementID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if engagementID == "" || len(engagementID) > 128 {
+		writeError(w, http.StatusNotFound, "not_found", "campaign not found")
+		return "", nil, false
+	}
+	eng, err := s.deps.Store.GetEngagement(r.Context(), engagementID)
+	if err != nil {
+		s.writeCampaignErr(w, err)
+		return "", nil, false
+	}
+	return engagementID, eng, true
 }
 
 // ensureCampaignState returns the campaign state for an existing engagement,
@@ -956,7 +966,7 @@ func (s *Server) campaignEvents(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	engagementID, _, _, ok := s.loadCampaignTarget(w, r)
+	engagementID, _, ok := s.loadCampaignEngagement(w, r)
 	if !ok {
 		return
 	}

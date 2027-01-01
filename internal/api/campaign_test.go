@@ -801,3 +801,26 @@ func TestCampaignEventsSSE(t *testing.T) {
 	resp, _ = doJSON(t, http.MethodGet, ts.URL+"/api/v1/campaigns/missing/events", token, nil)
 	require.Equal(t, http.StatusNotFound, resp.StatusCode)
 }
+
+func TestCampaignEventsGETDoesNotCreateState(t *testing.T) {
+	ts, st, token, env := newCampaignAPITestServer(t)
+	require.NoError(t, st.CreateEngagement(env.ctx, domain.Engagement{
+		ID: "eng-nostate", Name: "no state", Client: "owner", AuthorizedBy: "owner",
+		Status: domain.EngagementActive, ValidFrom: env.now.Add(-time.Hour), ValidTo: env.now.Add(time.Hour),
+		CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	ev := appendRunEvent(t, st, nil, "campaign_review", `{"engagement_id":"eng-nostate"}`)
+
+	resp, cancel := openSSE(t, ts, "/api/v1/campaigns/eng-nostate/events", token, nil)
+	defer closeSSEResponse(resp, cancel)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	frame := nextSSEFrame(t, startSSEReader(resp.Body), 3*time.Second)
+	require.Equal(t, strconv.FormatInt(ev.Seq, 10), frame.ID)
+
+	var n int
+	require.NoError(t, st.DB().QueryRow(`SELECT COUNT(*) FROM campaign_states WHERE engagement_id='eng-nostate'`).Scan(&n))
+	require.Zero(t, n)
+
+	missing, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/campaigns/eng-missing/events", token, nil)
+	require.Equal(t, http.StatusNotFound, missing.StatusCode, string(data))
+}
