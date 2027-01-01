@@ -132,7 +132,56 @@ func ApplyIdentityOverrides(view GraphView, overrides []domain.NodeIdentityOverr
 
 	view.Nodes = nodes
 	view.Edges = edges
+	view.GoalReach = remapGoalReach(view.GoalReach, remap, nodes)
 	return view
+}
+
+// remapGoalReach re-points GoalReach keys (goal-node ids) and CutBy entries
+// (node ids) through the merge remap, dropping any id that no longer names a
+// surviving node. On a key collision (two goal ids merge to one survivor) the
+// union is fail-closed: Reachable only stays true if BOTH were reachable (if
+// either says cut/unreached the merged entry does too), and CutBy is the
+// deduped, sorted union — a cut is never hidden by the collapse.
+func remapGoalReach(gr map[string]GoalReach, remap map[string]string, nodes []ImpactNode) map[string]GoalReach {
+	if len(gr) == 0 {
+		return gr
+	}
+	present := make(map[string]bool, len(nodes))
+	for _, n := range nodes {
+		present[n.ID] = true
+	}
+	survivor := func(id string) (string, bool) {
+		if s, ok := remap[id]; ok {
+			id = s
+		}
+		return id, present[id]
+	}
+	out := make(map[string]GoalReach, len(gr))
+	for goalID, v := range gr {
+		sid, ok := survivor(goalID)
+		if !ok {
+			continue // goal node pruned/absent: drop, never emit a dangling id
+		}
+		cut := map[string]bool{}
+		for _, c := range v.CutBy {
+			if cs, ok := survivor(c); ok {
+				cut[cs] = true
+			}
+		}
+		merged := GoalReach{Reachable: v.Reachable}
+		if existing, dup := out[sid]; dup {
+			merged.Reachable = existing.Reachable && v.Reachable // fail-closed union
+			for _, c := range existing.CutBy {
+				cut[c] = true
+			}
+		}
+		merged.CutBy = sortedSetKeys(cut)
+		if len(merged.CutBy) == 0 {
+			merged.CutBy = nil
+		}
+		out[sid] = merged
+	}
+	return out
 }
 
 // unionNodes folds every member into the survivor id, preserving fail-closed

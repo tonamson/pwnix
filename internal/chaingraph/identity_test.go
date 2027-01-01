@@ -125,6 +125,41 @@ func TestApplyIdentityOverrides_StaleOverrideSkipped(t *testing.T) {
 	require.Equal(t, "identity:a", out.Nodes[0].ID)
 }
 
+// merge remaps GoalReach keys and CutBy ids; no dangling refs, cut never lost.
+func TestApplyIdentityOverrides_RemapsGoalReach(t *testing.T) {
+	view := GraphView{
+		EngagementID: idEng,
+		Nodes: []ImpactNode{
+			idNode("impact_goal:a", NodeKindImpactGoal),
+			idNode("impact_goal:b", NodeKindImpactGoal),
+			idNode("finding:x", NodeKindFinding),
+			idNode("finding:y", NodeKindFinding),
+		},
+		GoalReach: map[string]GoalReach{
+			// two goal ids that will collapse to one survivor; one reachable,
+			// one cut — the merged entry must stay cut (fail-closed).
+			"impact_goal:a": {Reachable: true},
+			"impact_goal:b": {Reachable: false, CutBy: []string{"finding:x", "finding:y"}},
+		},
+	}
+	out := ApplyIdentityOverrides(view, []domain.NodeIdentityOverride{
+		merge("impact_goal:a", "impact_goal:b"), // goal-node id collapse
+		merge("finding:x", "finding:y"),         // CutBy id collapse
+	})
+	present := map[string]bool{}
+	for _, n := range out.Nodes {
+		present[n.ID] = true
+	}
+	require.Len(t, out.GoalReach, 1)
+	gr, ok := out.GoalReach["impact_goal:a"]
+	require.True(t, ok, "survivor goal id keyed")
+	require.False(t, gr.Reachable, "key collision must not hide a cut")
+	for _, c := range gr.CutBy {
+		require.True(t, present[c], "CutBy id %q must name a surviving node", c)
+	}
+	require.Equal(t, []string{"finding:x"}, gr.CutBy, "two cut ids collapse+dedup to survivor")
+}
+
 // merge preserves fail-closed signals: verified finding, honeypot, conservative
 // scope and max severity survive the union.
 func TestApplyIdentityOverrides_MergePreservesSignals(t *testing.T) {
