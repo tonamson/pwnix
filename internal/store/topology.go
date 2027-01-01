@@ -402,3 +402,89 @@ func (s *Store) GetTopology(ctx context.Context, engagementID string) (domain.To
 	topo.Edges = edges
 	return topo, nil
 }
+
+// --- Recon observations (Lát 2) ---
+
+const assetSightingCols = `id, engagement_id, asset_id, run_id, at`
+
+// CreateAssetSighting appends one asset sighting to the engagement's
+// append-only recon log. Duplicate ids map to ErrConflict.
+func (s *Store) CreateAssetSighting(ctx context.Context, sight domain.AssetSighting) error {
+	if sight.At.IsZero() {
+		sight.At = time.Now().UTC()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO asset_sightings (`+assetSightingCols+`) VALUES (?,?,?,?,?)`,
+		sight.ID, sight.EngagementID, sight.AssetID, sight.RunID, formatTime(sight.At))
+	return mapConstraintErr(err)
+}
+
+func scanAssetSighting(sc scanner) (domain.AssetSighting, error) {
+	var sight domain.AssetSighting
+	var at string
+	if err := sc.Scan(&sight.ID, &sight.EngagementID, &sight.AssetID, &sight.RunID, &at); err != nil {
+		return sight, err
+	}
+	sight.At = parseTime(at)
+	return sight, nil
+}
+
+// ListAssetSightingsByEngagement lists an engagement's asset sightings ordered
+// by at ascending (then id for determinism on equal timestamps).
+func (s *Store) ListAssetSightingsByEngagement(ctx context.Context, engagementID string) ([]domain.AssetSighting, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+assetSightingCols+` FROM asset_sightings WHERE engagement_id=? ORDER BY at, id`, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.AssetSighting{}
+	for rows.Next() {
+		sight, err := scanAssetSighting(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, sight)
+	}
+	return out, rows.Err()
+}
+
+const reconCoverageCols = `id, engagement_id, run_id, scope, at`
+
+// CreateReconCoverage appends one recon-coverage marker to the engagement's
+// append-only log. Duplicate ids map to ErrConflict.
+func (s *Store) CreateReconCoverage(ctx context.Context, cov domain.ReconCoverage) error {
+	if cov.At.IsZero() {
+		cov.At = time.Now().UTC()
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO recon_coverage (`+reconCoverageCols+`) VALUES (?,?,?,?,?)`,
+		cov.ID, cov.EngagementID, cov.RunID, cov.Scope, formatTime(cov.At))
+	return mapConstraintErr(err)
+}
+
+func scanReconCoverage(sc scanner) (domain.ReconCoverage, error) {
+	var cov domain.ReconCoverage
+	var at string
+	if err := sc.Scan(&cov.ID, &cov.EngagementID, &cov.RunID, &cov.Scope, &at); err != nil {
+		return cov, err
+	}
+	cov.At = parseTime(at)
+	return cov, nil
+}
+
+// ListReconCoverageByEngagement lists an engagement's recon-coverage markers
+// ordered by at ascending (then id for determinism on equal timestamps).
+func (s *Store) ListReconCoverageByEngagement(ctx context.Context, engagementID string) ([]domain.ReconCoverage, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+reconCoverageCols+` FROM recon_coverage WHERE engagement_id=? ORDER BY at, id`, engagementID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []domain.ReconCoverage{}
+	for rows.Next() {
+		cov, err := scanReconCoverage(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, cov)
+	}
+	return out, rows.Err()
+}

@@ -448,3 +448,58 @@ func TestV2TopologyMigrationDownAndReup(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM assets`).Scan(&assetCount))
 	require.Equal(t, 0, assetCount)
 }
+
+func TestReconObservationStoreOrderAndScoping(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	engID := seedV2Engagement(t, st)
+	otherEng := seedV2Engagement(t, st)
+	t0 := time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)
+
+	// Asset sightings: insert out of At order, engagement-scoped.
+	require.NoError(t, st.CreateAssetSighting(ctx, domain.AssetSighting{
+		ID: "sg-3", EngagementID: engID, AssetID: "a-1", RunID: "run-1", At: t0.Add(3 * time.Minute)}))
+	require.NoError(t, st.CreateAssetSighting(ctx, domain.AssetSighting{
+		ID: "sg-1", EngagementID: engID, AssetID: "a-1", RunID: "run-1", At: t0.Add(1 * time.Minute)}))
+	require.NoError(t, st.CreateAssetSighting(ctx, domain.AssetSighting{
+		ID: "sg-2", EngagementID: engID, AssetID: "a-2", RunID: "run-1", At: t0.Add(2 * time.Minute)}))
+	require.NoError(t, st.CreateAssetSighting(ctx, domain.AssetSighting{
+		ID: "sg-x", EngagementID: otherEng, AssetID: "a-9", RunID: "run-2", At: t0.Add(1 * time.Minute)}))
+
+	gotS, err := st.ListAssetSightingsByEngagement(ctx, engID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"sg-1", "sg-2", "sg-3"}, []string{gotS[0].ID, gotS[1].ID, gotS[2].ID})
+	require.Equal(t, "a-1", gotS[0].AssetID)
+	require.Equal(t, "run-1", gotS[0].RunID)
+	require.True(t, gotS[0].At.Equal(t0.Add(1*time.Minute)))
+
+	otherS, err := st.ListAssetSightingsByEngagement(ctx, otherEng)
+	require.NoError(t, err)
+	require.Len(t, otherS, 1)
+	require.Equal(t, "sg-x", otherS[0].ID)
+
+	emptyS, err := st.ListAssetSightingsByEngagement(ctx, "eng-missing")
+	require.NoError(t, err)
+	require.NotNil(t, emptyS)
+	require.Empty(t, emptyS)
+
+	// Recon coverage: Scope is the segment key the run covered.
+	require.NoError(t, st.CreateReconCoverage(ctx, domain.ReconCoverage{
+		ID: "cv-2", EngagementID: engID, RunID: "run-1", Scope: "seg-b", At: t0.Add(2 * time.Minute)}))
+	require.NoError(t, st.CreateReconCoverage(ctx, domain.ReconCoverage{
+		ID: "cv-1", EngagementID: engID, RunID: "run-1", Scope: "seg-a", At: t0.Add(1 * time.Minute)}))
+	require.NoError(t, st.CreateReconCoverage(ctx, domain.ReconCoverage{
+		ID: "cv-x", EngagementID: otherEng, RunID: "run-2", Scope: "seg-a", At: t0.Add(1 * time.Minute)}))
+
+	gotC, err := st.ListReconCoverageByEngagement(ctx, engID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"cv-1", "cv-2"}, []string{gotC[0].ID, gotC[1].ID})
+	require.Equal(t, []string{"seg-a", "seg-b"}, []string{gotC[0].Scope, gotC[1].Scope})
+	require.Equal(t, "run-1", gotC[0].RunID)
+	require.True(t, gotC[0].At.Equal(t0.Add(1*time.Minute)))
+
+	emptyC, err := st.ListReconCoverageByEngagement(ctx, "eng-missing")
+	require.NoError(t, err)
+	require.NotNil(t, emptyC)
+	require.Empty(t, emptyC)
+}

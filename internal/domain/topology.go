@@ -336,6 +336,32 @@ func (e AssetEdge) Validate() error {
 	return nil
 }
 
+// --- Recon observations (Lát 2) ---
+
+// AssetSighting is one append-only record that recon observed an asset in a
+// run. The lifecycle derivation reads the engagement tail (ordered by At) to
+// count how many runs saw an asset. Nothing consumes it yet.
+type AssetSighting struct {
+	ID           string    `json:"id"`
+	EngagementID string    `json:"engagement_id"`
+	AssetID      string    `json:"asset_id"`
+	RunID        string    `json:"run_id"`
+	At           time.Time `json:"at"`
+}
+
+// ReconCoverage is one append-only record that a run actually covered a recon
+// scope. Scope is the segment key a recon pass covers (an asset's SegmentID);
+// an asset is "covered" by a run when a coverage row exists with that run's id
+// and Scope == asset.SegmentID. This lets the derivation mark an asset absent
+// only across runs that truly scanned its segment, never runs that skipped it.
+type ReconCoverage struct {
+	ID           string    `json:"id"`
+	EngagementID string    `json:"engagement_id"`
+	RunID        string    `json:"run_id"`
+	Scope        string    `json:"scope"`
+	At           time.Time `json:"at"`
+}
+
 // --- Aggregate ---
 
 // Topology is the read model returned by Store.GetTopology: every segment and
