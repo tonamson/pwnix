@@ -317,6 +317,14 @@ export type RunGraph = {
 
 // PentestMap is the engagement-wide impact map (GET /engagements/{id}/map),
 // distinct from RunGraph (one run). severity is "" for non-finding/unresolved.
+export type Lifecycle =
+  | 'unverified'
+  | 'verified'
+  | 'fixed'
+  | 'stale'
+  | 'absent'
+  | 'rejected';
+
 export type MapNode = {
   id: string;
   kind: string;
@@ -324,6 +332,9 @@ export type MapNode = {
   label: string;
   verified: boolean;
   severity: string;
+  lifecycle?: Lifecycle; // absent on non-finding nodes
+  active: boolean;
+  badges?: string[]; // e.g. "retest_due" when stale
 };
 
 export type MapEdge = {
@@ -332,9 +343,18 @@ export type MapEdge = {
   kind: string;
 };
 
+// active-only finding counts by severity bucket (critical/high/medium/low).
+export type ActiveSeverity = {c: number; h: number; m: number; l: number};
+
+// per-goal reachability: cut_by holds finding node ids that break the path.
+export type GoalReach = {reachable: boolean; cut_by: string[]};
+
 export type PentestMap = {
   nodes: MapNode[];
   edges: MapEdge[];
+  goal_reach?: Record<string, GoalReach>; // keyed by goal node id
+  active_severity?: ActiveSeverity; // optional: Lát 1 callers omit it, adapter derives
+
 };
 
 export type GraphSnapshot = {
