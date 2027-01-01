@@ -80,3 +80,39 @@ test('messages contain no operator token setup copy', () => {
   assert.notEqual(en.Shell.apiUnavailableTitle, vi.Shell.apiUnavailableTitle);
   assert.notEqual(en.Shell.apiUnavailableDescription, vi.Shell.apiUnavailableDescription);
 });
+
+test('dev token never hits network bootstrap and keeps a stored token', async () => {
+  const store = new Map([['rt_token', 'stored-operator-token']]);
+  const saved = {window: globalThis.window, fetch: globalThis.fetch, env: {...process.env}};
+  let fetches = 0;
+  globalThis.window = {
+    location: {origin: 'http://localhost:3100'},
+    localStorage: {
+      getItem: (key) => store.get(key) ?? null,
+      setItem: (key, value) => store.set(key, value),
+      removeItem: (key) => store.delete(key),
+    },
+    dispatchEvent: () => true,
+  };
+  globalThis.fetch = async () => {
+    fetches += 1;
+    return {ok: false};
+  };
+  process.env.NEXT_PUBLIC_DEV_TOKEN = 'dev-token';
+  delete process.env.NEXT_PUBLIC_API_BASE; // same-origin API
+  try {
+    const {bootstrapToken} = await import('../lib/token.ts');
+    assert.equal(await bootstrapToken(), 'stored-operator-token');
+    assert.equal(fetches, 0);
+    assert.equal(store.get('rt_token'), 'stored-operator-token');
+
+    store.clear();
+    assert.equal(await bootstrapToken(), 'dev-token');
+    assert.equal(store.get('rt_token'), 'dev-token');
+    assert.equal(fetches, 0);
+  } finally {
+    globalThis.window = saved.window;
+    globalThis.fetch = saved.fetch;
+    process.env = saved.env;
+  }
+});
