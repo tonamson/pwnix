@@ -830,7 +830,24 @@ export async function getEngagementMap(
     // active_severity from node flags if the server omits it.
     goal_reach: map?.goal_reach,
     active_severity: map?.active_severity,
+    overrides: map?.overrides,
   };
+}
+
+// Manual node identity overrides. The server regroups; callers refetch the map.
+export async function mapMerge(engagementId: string, nodeA: string, nodeB: string): Promise<void> {
+  await apiFetch(
+    apiPaths.engagementMapMerge(engagementId),
+    jsonInit('POST', {node_a: nodeA, node_b: nodeB}),
+  );
+}
+
+export async function mapSplit(engagementId: string, nodeId: string): Promise<void> {
+  await apiFetch(apiPaths.engagementMapSplit(engagementId), jsonInit('POST', {node_id: nodeId}));
+}
+
+export async function mapUndoOverride(engagementId: string, overrideId: string): Promise<void> {
+  await apiFetch<null>(apiPaths.engagementMapOverride(engagementId, overrideId), {method: 'DELETE'});
 }
 
 export function listGraphSnapshots(

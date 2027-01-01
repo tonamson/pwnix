@@ -360,12 +360,20 @@ export type ActiveSeverity = {c: number; h: number; m: number; l: number};
 // per-goal reachability: cut_by holds finding node ids that break the path.
 export type GoalReach = {reachable: boolean; cut_by: string[]};
 
+// active manual identity override; node_b is absent for split.
+export type MapOverride = {
+  id: string;
+  kind: 'merge' | 'split';
+  node_a: string;
+  node_b?: string;
+};
+
 export type PentestMap = {
   nodes: MapNode[];
   edges: MapEdge[];
   goal_reach?: Record<string, GoalReach>; // keyed by goal node id
   active_severity?: ActiveSeverity; // optional: Lát 1 callers omit it, adapter derives
-
+  overrides?: MapOverride[]; // omitted when none exist
 };
 
 export type GraphSnapshot = {

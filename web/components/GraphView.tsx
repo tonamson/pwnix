@@ -27,6 +27,8 @@ type GraphViewProps = {
   edges: NodeEdge[];
   ariaLabel?: string;
   selectedNodeId?: string | null;
+  // Extra cards drawn as selected (multi-pick); selectedNodeId still drives edges.
+  pickedNodeIds?: Set<string>;
   onSelectNode?: (nodeId: string) => void;
   // Optional map of node id -> highest finding severity on that node. When
   // present, a coloured corner marker flags vectors that found something.
@@ -301,6 +303,7 @@ export default function GraphView({
   edges,
   ariaLabel,
   selectedNodeId = null,
+  pickedNodeIds,
   onSelectNode,
   severityByNode,
   highlightedNodeIds,
@@ -402,7 +405,7 @@ export default function GraphView({
           tone,
           running: node.status === 'running',
           attempts: node.attempts,
-          selected: selectedNodeId === node.id,
+          selected: selectedNodeId === node.id || (pickedNodeIds?.has(node.id) ?? false),
           highlighted: highlightedNodeIds?.has(node.id) ?? false,
           fullTitle: [title, `${meta} · ${statusText(node.status)}`, ...overlayHints].join('\n'),
           severityTone: severity ? SEVERITY_TONE[severity] : undefined,
@@ -434,6 +437,7 @@ export default function GraphView({
       positions,
       nodeById,
       selectedNodeId,
+      pickedNodeIds,
       severityByNode,
       highlightedNodeIds,
       lifecycleByNode,
