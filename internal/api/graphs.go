@@ -230,6 +230,29 @@ func findingSeverity(kind chaingraph.NodeKind, metadataJSON string) string {
 	return m.Severity
 }
 
+// activeSeverityOf counts active finding nodes by severity (critical/high/
+// medium/low -> C/H/M/L). Non-finding and inactive (fixed/absent/rejected)
+// nodes drop out. Pure function so later rollups can reuse it.
+func activeSeverityOf(view chaingraph.GraphView) activeSeverity {
+	var out activeSeverity
+	for _, n := range view.Nodes {
+		if n.Kind != chaingraph.NodeKindFinding || !n.Active {
+			continue
+		}
+		switch findingSeverity(n.Kind, n.MetadataJSON) {
+		case "critical":
+			out.C++
+		case "high":
+			out.H++
+		case "medium":
+			out.M++
+		case "low":
+			out.L++
+		}
+	}
+	return out
+}
+
 // mapBadges returns the minimal UI badge set for a node's lifecycle. Only
 // retest_due (stale) is emitted this slice; nil keeps clean nodes clean.
 func mapBadges(lifecycle chaingraph.Lifecycle) []string {
@@ -278,21 +301,9 @@ func (s *Server) getEngagementMap(w http.ResponseWriter, r *http.Request) {
 			Label: n.Label, Verified: n.Verified, Severity: sev,
 			Lifecycle: lifecycle, Active: n.Active, Badges: mapBadges(n.Lifecycle),
 		})
-		// active_severity: active finding nodes only (fixed/absent/rejected have
-		// Active=false and drop out).
-		if n.Kind == chaingraph.NodeKindFinding && n.Active {
-			switch sev {
-			case "critical":
-				resp.ActiveSeverity.C++
-			case "high":
-				resp.ActiveSeverity.H++
-			case "medium":
-				resp.ActiveSeverity.M++
-			case "low":
-				resp.ActiveSeverity.L++
-			}
-		}
 	}
+	// active_severity: active finding nodes only (fixed/absent/rejected drop out).
+	resp.ActiveSeverity = activeSeverityOf(view)
 	for _, e := range view.Edges {
 		resp.Edges = append(resp.Edges, mapEdge{From: e.FromNodeID, To: e.ToNodeID, Kind: string(e.Kind)})
 	}

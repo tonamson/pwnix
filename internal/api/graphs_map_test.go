@@ -354,3 +354,12 @@ func TestGetEngagementMapLifecycle(t *testing.T) {
 }
 
 func bytesRepeat(b byte, n int) []byte { return bytes.Repeat([]byte{b}, n) }
+
+func TestActiveSeverityOf(t *testing.T) {
+	view := chaingraph.GraphView{Nodes: []chaingraph.ImpactNode{
+		{Kind: chaingraph.NodeKindFinding, Active: true, MetadataJSON: `{"severity":"critical"}`},
+		{Kind: chaingraph.NodeKindFinding, Active: false, MetadataJSON: `{"severity":"high"}`},
+		{Kind: chaingraph.NodeKindHost, Active: true, MetadataJSON: `{"severity":"high"}`},
+	}}
+	require.Equal(t, activeSeverity{C: 1}, activeSeverityOf(view))
+}
