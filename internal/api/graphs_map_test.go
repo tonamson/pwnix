@@ -144,7 +144,7 @@ func TestGetEngagementMapShapesNodes(t *testing.T) {
 		VulnClass: "rce", Status: domain.FindingStatusVerified,
 		CWEIDsJSON: "[]", CVEIDsJSON: "[]", AttackTechniqueIDsJSON: "[]",
 		AffectedAssetIDsJSON: `["asset-a"]`, Summary: "s", Impact: "i", Remediation: "r",
-		VerificationPolicy: domain.VerificationPolicyStandard,
+		VerificationPolicy:     domain.VerificationPolicyStandard,
 		VerificationRecordJSON: "{}", MetadataJSON: "{}",
 		CreatedAt: env.now, UpdatedAt: env.now,
 	}))
@@ -230,7 +230,7 @@ func TestGetEngagementMapSeverity(t *testing.T) {
 		VulnClass: "rce", Status: domain.FindingStatusVerified,
 		CWEIDsJSON: "[]", CVEIDsJSON: "[]", AttackTechniqueIDsJSON: "[]",
 		AffectedAssetIDsJSON: `["asset-s"]`, Summary: "s", Impact: "i", Remediation: "r",
-		VerificationPolicy: domain.VerificationPolicyStandard,
+		VerificationPolicy:     domain.VerificationPolicyStandard,
 		VerificationRecordJSON: "{}", MetadataJSON: "{}",
 		CreatedAt: env.now, UpdatedAt: env.now,
 	}))
@@ -286,7 +286,7 @@ func TestGetEngagementMapLifecycle(t *testing.T) {
 		VulnClass: "rce", Status: domain.FindingStatusVerified,
 		CWEIDsJSON: "[]", CVEIDsJSON: "[]", AttackTechniqueIDsJSON: "[]",
 		AffectedAssetIDsJSON: `["asset-l"]`, Summary: "s", Impact: "i", Remediation: "r",
-		VerificationPolicy: domain.VerificationPolicyStandard,
+		VerificationPolicy:     domain.VerificationPolicyStandard,
 		VerificationRecordJSON: "{}", MetadataJSON: "{}",
 		CreatedAt: env.now, UpdatedAt: env.now,
 	}))
@@ -317,7 +317,7 @@ func TestGetEngagementMapLifecycle(t *testing.T) {
 		VulnClass: "rce", Status: domain.FindingStatusVerified,
 		CWEIDsJSON: "[]", CVEIDsJSON: "[]", AttackTechniqueIDsJSON: "[]",
 		AffectedAssetIDsJSON: `["asset-l"]`, Summary: "s", Impact: "i", Remediation: "r",
-		VerificationPolicy: domain.VerificationPolicyStandard,
+		VerificationPolicy:     domain.VerificationPolicyStandard,
 		VerificationRecordJSON: "{}", MetadataJSON: "{}",
 		CreatedAt: env.now.Add(-10 * 24 * time.Hour), UpdatedAt: env.now.Add(-8 * 24 * time.Hour),
 	}))
