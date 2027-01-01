@@ -237,6 +237,9 @@ DELETE /api/v1/engagements/{id}/crypto-destinations
 DELETE /api/v1/engagements/{id}/crypto-destinations/{destID}
 GET /api/v1/engagements/{id}/impact-goals
 GET /api/v1/engagements/{id}/map
+POST /api/v1/engagements/{id}/map/merge
+POST /api/v1/engagements/{id}/map/split
+DELETE /api/v1/engagements/{id}/map/override/{overrideID}
 GET /api/v1/engagements/{id}/findings
 GET /api/v1/engagements/{id}/assistant-thread
 POST /api/v1/engagements/{id}/impact-campaigns
