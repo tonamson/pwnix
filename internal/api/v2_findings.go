@@ -11,6 +11,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"pwnix/internal/chaingraph"
 	"pwnix/internal/domain"
 	"pwnix/internal/engine"
 	"pwnix/internal/evidence"
@@ -119,6 +120,82 @@ func (s *Server) listRunFindings(w http.ResponseWriter, r *http.Request) {
 	out := make([]findingResponse, 0, len(findings))
 	for _, finding := range findings {
 		out = append(out, s.findingResponseOf(finding))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": out})
+}
+
+// engagementFindingRow is a finding plus the derived fields the Findings tab
+// orders and acts on. Canonical Status is left as stored.
+type engagementFindingRow struct {
+	findingResponse
+	Lifecycle   chaingraph.Lifecycle `json:"lifecycle"`
+	Active      bool                 `json:"active"`
+	RunnablePOC bool                 `json:"runnable_poc"`
+}
+
+// listEngagementFindings serves GET /api/v1/engagements/{id}/findings.
+func (s *Server) listEngagementFindings(w http.ResponseWriter, r *http.Request) {
+	if s.deps.Store == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "store is not configured")
+		return
+	}
+	ctx, st := r.Context(), s.deps.Store
+	engagementID := strings.TrimSpace(chi.URLParam(r, "id"))
+	if _, err := st.GetEngagement(ctx, engagementID); err != nil {
+		writeStoreErr(w, err, "engagement not found")
+		return
+	}
+	findings, err := st.ListFindingsByEngagement(ctx, engagementID)
+	if err != nil {
+		writeStoreErr(w, err, "engagement not found")
+		return
+	}
+	// Same lifecycle inputs as chaingraph.BuildImpactGraph (the map).
+	assets, err := st.ListAssetsByEngagement(ctx, engagementID)
+	if err != nil {
+		writeStoreErr(w, err, "engagement not found")
+		return
+	}
+	assetSegments := make(map[string]string, len(assets))
+	for _, a := range assets {
+		assetSegments[a.ID] = a.SegmentID
+	}
+	sightings, err := st.ListAssetSightingsByEngagement(ctx, engagementID)
+	if err != nil {
+		writeStoreErr(w, err, "engagement not found")
+		return
+	}
+	coverage, err := st.ListReconCoverageByEngagement(ctx, engagementID)
+	if err != nil {
+		writeStoreErr(w, err, "engagement not found")
+		return
+	}
+	now := time.Now().UTC()
+	if s.deps.Now != nil {
+		now = s.deps.Now()
+	}
+	out := make([]engagementFindingRow, 0, len(findings))
+	// ponytail: two queries per finding (as the map does); batch by engagement if lists get large.
+	for _, f := range findings {
+		outcomes, err := st.ListFindingRetestOutcomesByFinding(ctx, f.ID)
+		if err != nil {
+			writeStoreErr(w, err, "finding not found")
+			return
+		}
+		pocs, err := st.ListPOCsByFinding(ctx, f.ID)
+		if err != nil {
+			writeStoreErr(w, err, "finding not found")
+			return
+		}
+		lifecycle, active := chaingraph.DeriveFindingLifecycle(f, outcomes, sightings, coverage, assetSegments, now)
+		out = append(out, engagementFindingRow{
+			findingResponse: s.findingResponseOf(f),
+			Lifecycle:       lifecycle,
+			Active:          active,
+			// Engine.RetestFinding replays the newest PoC of any language and
+			// needs the finding's run; target and approval are checked at retest.
+			RunnablePOC: f.RunID != "" && len(pocs) > 0,
+		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": out})
 }

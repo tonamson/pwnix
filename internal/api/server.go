@@ -341,6 +341,7 @@ func New(deps Deps) *Server {
 			// Autonomous Impact Maximization A8 operator API.
 			pr.Get("/{id}/impact-goals", s.getImpactGoals)
 			pr.Get("/{id}/map", s.getEngagementMap)
+			pr.Get("/{id}/findings", s.listEngagementFindings)
 			pr.Post("/{id}/impact-campaigns", s.startImpactCampaign)
 			// M12 L4/L5 autonomous APT operator APIs.
 			pr.Route("/{id}/m12", func(pr chi.Router) {
