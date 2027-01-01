@@ -203,6 +203,13 @@ func findingPackageReplayAllowed(f domain.Finding) bool {
 	}
 }
 
+// Replayable reports whether BuildPackage would accept the finding's status and
+// the PoC's language. It does not check target, approval or artifacts.
+func Replayable(f domain.Finding, p domain.POC) bool {
+	_, _, ok := languageSpec(p.Language)
+	return ok && findingPackageReplayAllowed(f)
+}
+
 // BuildPackage builds a deterministic, redacted, reproducible PoC package for
 // a verified finding (or a candidate/unverified research_repro finding so the
 // U5 research verification gate can replay it in a lab replica). It never

@@ -15,6 +15,7 @@ import (
 	"pwnix/internal/domain"
 	"pwnix/internal/engine"
 	"pwnix/internal/evidence"
+	"pwnix/internal/poc"
 	"pwnix/internal/store"
 )
 
@@ -192,9 +193,10 @@ func (s *Server) listEngagementFindings(w http.ResponseWriter, r *http.Request) 
 			findingResponse: s.findingResponseOf(f),
 			Lifecycle:       lifecycle,
 			Active:          active,
-			// Engine.RetestFinding replays the newest PoC of any language and
-			// needs the finding's run; target and approval are checked at retest.
-			RunnablePOC: f.RunID != "" && len(pocs) > 0,
+			// Engine.RetestFinding replays only the newest PoC (the list is
+			// oldest first) and needs the finding's run; target and approval
+			// are checked at retest.
+			RunnablePOC: f.RunID != "" && len(pocs) > 0 && poc.Replayable(f, pocs[len(pocs)-1]),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": out})
