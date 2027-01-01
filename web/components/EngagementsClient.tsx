@@ -1,6 +1,6 @@
 'use client';
 
-import {useCallback, useEffect, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
 import {Link} from '@/i18n/navigation';
 import {
@@ -9,12 +9,14 @@ import {
   createEngagement,
   createScopeRule,
   deleteEngagement,
-  listEngagements,
+  listEngagementPage,
   updateEngagement,
 } from '@/lib/api';
+import {apiPaths} from '@/lib/apiPaths.mjs';
 import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage} from '@/lib/run';
 import {useToken} from '@/lib/token';
+import {useLiveRefetch} from '@/lib/useLiveRefetch';
 import type {Engagement} from '@/lib/types';
 import {
   Badge,
@@ -25,6 +27,8 @@ import {
   ConfirmDialog,
   EmptyState,
   ErrorState,
+  Input,
+  Pagination,
   Skeleton,
   Table,
   TableBody,
@@ -58,6 +62,25 @@ function scopeTypeFor(target: string): string {
   return 'domain';
 }
 
+const PAGE_SIZE = 50;
+
+// ponytail: there is no list-wide event stream, only one per engagement, and
+// browsers allow about 6 HTTP/1.1 connections per origin. So only the first few
+// active rows are watched. Add a list-level SSE endpoint to cover every row.
+const LIVE_ROWS = 3;
+
+const SEVERITY_BUCKETS = [
+  ['c', 'text-danger'],
+  ['h', 'text-danger'],
+  ['m', 'text-warning'],
+  ['l', 'text-text'],
+] as const;
+
+function LiveSignal({id, onSignal}: {id: string; onSignal: () => void}) {
+  useLiveRefetch(apiPaths.campaignEvents(id), onSignal);
+  return null;
+}
+
 export default function EngagementsClient() {
   const t = useTranslations('Engagements');
   const [mode] = useUiMode();
@@ -70,6 +93,12 @@ export default function EngagementsClient() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [retryTick, setRetryTick] = useState(0);
+  const [search, setSearch] = useState('');
+  const [query, setQuery] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  // Live refetches carry no abort signal, so only the latest request may apply.
+  const requestRef = useRef(0);
 
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -90,6 +119,16 @@ export default function EngagementsClient() {
     window.addEventListener('popstate', sync);
     return () => window.removeEventListener('popstate', sync);
   }, []);
+
+  useEffect(() => {
+    const next = search.trim();
+    if (next === query) return;
+    const timer = setTimeout(() => {
+      setQuery(next);
+      setPage(1);
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [search, query]);
 
   function navigateId(nextId: string | null) {
     if (typeof window !== 'undefined') {
@@ -112,19 +151,29 @@ export default function EngagementsClient() {
         return;
       }
       setLoading(true);
+      const request = ++requestRef.current;
       try {
-        const list = await listEngagements({signal});
-        if (signal?.aborted) return;
-        setEngagements(list);
+        const result = await listEngagementPage(
+          {q: query, limit: PAGE_SIZE, offset: (page - 1) * PAGE_SIZE},
+          {signal},
+        );
+        if (signal?.aborted || request !== requestRef.current) return;
+        // The page emptied out (last row deleted): step back to the last page.
+        if (result.data.length === 0 && result.total > 0 && page > 1) {
+          setPage(Math.ceil(result.total / PAGE_SIZE));
+          return;
+        }
+        setEngagements(result.data);
+        setTotal(result.total);
         setError('');
       } catch (err) {
-        if (signal?.aborted) return;
+        if (signal?.aborted || request !== requestRef.current) return;
         setError(errorMessage(err));
       } finally {
-        if (!signal?.aborted) setLoading(false);
+        if (!signal?.aborted && request === requestRef.current) setLoading(false);
       }
     },
-    [token],
+    [token, query, page],
   );
 
   useEffect(() => {
@@ -295,6 +344,28 @@ export default function EngagementsClient() {
     <div className="space-y-6">
       {header}
 
+      {engagements
+        .filter((engagement) => engagement.status === 'active')
+        .slice(0, LIVE_ROWS)
+        .map((engagement) => (
+          <LiveSignal
+            key={engagement.id}
+            id={engagement.id}
+            onSignal={() => {
+              void loadList();
+            }}
+          />
+        ))}
+
+      <Input
+        type="search"
+        value={search}
+        onChange={(event) => setSearch(event.target.value)}
+        placeholder={t('searchPlaceholder')}
+        aria-label={t('searchPlaceholder')}
+        className="max-w-sm"
+      />
+
       {error ? (
         <ErrorState
           title={t('loadError')}
@@ -311,6 +382,8 @@ export default function EngagementsClient() {
           <Skeleton className="h-16" />
           <Skeleton className="h-16" />
         </div>
+      ) : engagements.length === 0 && query ? (
+        <EmptyState title={t('noMatches')} />
       ) : engagements.length === 0 ? (
         <EmptyState
           title={t('empty')}
@@ -347,8 +420,10 @@ export default function EngagementsClient() {
               <TableHeader>
                 <TableRow>
                   <TableHead>{t('name')}</TableHead>
+                  <TableHead>{t('target')}</TableHead>
                   <TableHead>{t('client')}</TableHead>
                   <TableHead>{t('status')}</TableHead>
+                  <TableHead>{t('activeFindings')}</TableHead>
                   <TableHead>{t('authorizationWindow')}</TableHead>
                   <TableHead>
                     <span className="sr-only">{t('actions')}</span>
@@ -374,11 +449,31 @@ export default function EngagementsClient() {
                           </div>
                         ) : null}
                       </TableCell>
+                      <TableCell className="max-w-[14rem] break-all font-mono text-xs">
+                        {engagement.source_ref || <span className="text-muted">{t('noTarget')}</span>}
+                      </TableCell>
                       <TableCell className="max-w-[12rem] break-words">{engagement.client || '—'}</TableCell>
                       <TableCell>
                         <Badge tone={statusTone(engagement.status)}>
                           {statusText(engagement.status)}
                         </Badge>
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums">
+                        {engagement.active_severity ? (
+                          <div className="flex gap-2">
+                            {SEVERITY_BUCKETS.map(([bucket, tone]) => {
+                              const count = engagement.active_severity![bucket];
+                              return (
+                                <span key={bucket} className={count > 0 ? `font-semibold ${tone}` : 'text-muted'}>
+                                  {bucket.toUpperCase()}
+                                  {count}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <span className="text-muted">{t('severityUnknown')}</span>
+                        )}
                       </TableCell>
                       <TableCell className="min-w-[13rem] text-xs text-muted">
                         <div>
@@ -446,6 +541,16 @@ export default function EngagementsClient() {
                 })}
               </TableBody>
             </Table>
+            {total > PAGE_SIZE ? (
+              <Pagination
+                className="mt-4"
+                page={page}
+                pageSize={PAGE_SIZE}
+                total={total}
+                onPageChange={setPage}
+                disabled={loading}
+              />
+            ) : null}
           </CardContent>
         </Card>
       )}

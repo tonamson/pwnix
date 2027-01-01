@@ -29,7 +29,8 @@ export const apiPaths = {
   providerProbe: (id) => `/api/v1/providers/${encodeId(id)}/probe`,
 
   // Engagements, scope rules, policy and engagement-scoped threads/runs.
-  engagements: () => '/api/v1/engagements',
+  engagements: (params = {}) =>
+    `/api/v1/engagements${queryString({q: params.q, limit: params.limit, offset: params.offset})}`,
   engagement: (id) => `/api/v1/engagements/${encodeId(id)}`,
   engagementActivate: (id) => `/api/v1/engagements/${encodeId(id)}/activate`,
   engagementArchive: (id) => `/api/v1/engagements/${encodeId(id)}/archive`,

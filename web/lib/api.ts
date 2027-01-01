@@ -143,6 +143,7 @@ import type {
   EffectiveL3Rate,
   Engagement,
   EngagementInput,
+  EngagementPage,
   EngagementReportResponse,
   Evidence,
   EvidenceRow,
@@ -478,6 +479,17 @@ export function probeProvider(id: string): Promise<ProviderProbeResponse> {
 
 export function listEngagements(options: ApiRequestOptions = {}): Promise<Engagement[]> {
   return apiList<Engagement>(apiPaths.engagements(), options);
+}
+
+// listEngagementPage opts into server pagination, search and the
+// active_severity rollup. An empty q is dropped from the URL.
+export async function listEngagementPage(
+  params: {q?: string; limit: number; offset: number},
+  options: ApiRequestOptions = {},
+): Promise<EngagementPage> {
+  const body = await apiFetch<EngagementPage>(apiPaths.engagements(params), {signal: options.signal});
+  const data = Array.isArray(body?.data) ? body.data : [];
+  return {data, total: body?.total ?? data.length};
 }
 
 export function getEngagement(id: string, options: ApiRequestOptions = {}): Promise<Engagement> {

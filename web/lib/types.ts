@@ -24,8 +24,15 @@ export type Engagement = {
   environment?: EngagementEnvironment;
   test_type?: string;
   source_ref?: string;
+  // Only sent by the paginated list; absent means unknown, not zero.
+  active_severity?: ActiveSeverity;
   created_at: string;
   updated_at: string;
+};
+
+export type EngagementPage = {
+  data: Engagement[];
+  total: number;
 };
 
 export type EngagementInput = {
