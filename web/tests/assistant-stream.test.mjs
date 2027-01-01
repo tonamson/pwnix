@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {parseStreamProgress, formatToolName} from '../lib/assistantStream.mjs';
+import {parseStreamProgress, formatToolName, streamPhaseKey} from '../lib/assistantStream.mjs';
 import {parseAssistantContent} from '../lib/assistantUi.mjs';
 import {apiPaths} from '../lib/apiPaths.mjs';
 
@@ -93,4 +93,11 @@ test('stream api paths are thread scoped', () => {
     apiPaths.supervisorThreadStream('t1'),
     '/api/v1/supervisor/threads/t1/stream',
   );
+});
+
+test('streamPhaseKey tells two identically failed turns apart', () => {
+  const failed = (id, version) =>
+    parseStreamProgress(JSON.stringify({status: 'error', request_message_id: id, version}));
+  assert.notEqual(streamPhaseKey(failed('m1', 2)), streamPhaseKey(failed('m2', 4)));
+  assert.equal(streamPhaseKey(failed('m1', 2)), streamPhaseKey(failed('m1', 3)));
 });

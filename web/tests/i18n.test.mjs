@@ -179,7 +179,10 @@ const source = (dir) =>
     .map((file) => [`${dir}/${file}`, readFileSync(new URL(`../${dir}/${file}`, import.meta.url), 'utf8')]);
 
 test('UI source has no hardcoded Vietnamese copy', () => {
-  const vietnamese = /['"`>][^'"`<\n]*[ạảầấậẩẫằắặẳẵẹẻẽềếệểễịỉọỏồốộổỗờớợởỡụủừứựửữỳỵỷỹơưăđ]/;
+  // Any accented Vietnamese letter outside comments, wherever it sits on the line
+  // (string literal, JSX attribute or JSX text on its own line).
+  const vietnamese = /[àáâãèéêìíòóôõùúýăđĩũơư\u1ea0-\u1ef9]/i;
+  for (const sample of ["'Mã'", 'Chào', '  ĐÓNG']) assert.match(sample.normalize('NFC'), vietnamese);
   for (const [file, text] of ['app', 'components', 'lib'].flatMap(source)) {
     const code = text.replace(/\/\*[\s\S]*?\*\/|(^|[^:])\/\/.*$/gm, '$1');
     const hit = code.split('\n').find((line) => vietnamese.test(line) && !line.includes("replaceAll('đ'"));

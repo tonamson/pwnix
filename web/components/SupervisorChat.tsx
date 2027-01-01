@@ -22,7 +22,7 @@ import {errorMessage, isRunInFlight} from '@/lib/run';
 import {debounceSignal} from '@/lib/liveRefetch.mjs';
 import {subscribeSSE} from '@/lib/sse';
 import {closeSSESubscription} from '@/lib/campaign.mjs';
-import {parseStreamProgress, formatToolName} from '@/lib/assistantStream.mjs';
+import {parseStreamProgress, formatToolName, streamPhaseKey} from '@/lib/assistantStream.mjs';
 import type {StreamProgress} from '@/lib/assistantStream.mjs';
 import {useToken} from '@/lib/token';
 import type {Approval, Run, SupervisorMessage, SupervisorThread} from '@/lib/types';
@@ -465,7 +465,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
         if (!progress) return;
         if (progress.status === 'streaming') setAwaitingReply(true);
         setStreaming(progress);
-        const phase = `${progress.status}:${progress.toolActivity.length}`;
+        const phase = streamPhaseKey(progress);
         if (phase !== streamPhase) {
           streamPhase = phase;
           refetch.trigger();
@@ -547,7 +547,9 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     }
   }, [messages, awaitingReply]);
 
-  // Give up waiting on a silent turn and offer a resend.
+  // Offer a resend after 90s without progress: every stream frame restarts the
+  // clock. A queued job or a long silent tool call can still trip it, so the
+  // notice says a resend queues another request.
   useEffect(() => {
     if (!awaitingReply) return;
     setReplyTimedOut(false);
@@ -556,7 +558,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
       setReplyTimedOut(true);
     }, 90000);
     return () => clearTimeout(timer);
-  }, [awaitingReply, thread?.id]);
+  }, [awaitingReply, thread?.id, streaming?.version]);
 
   function resendLast() {
     const last = [...messages].reverse().find((message) => message.role === 'operator');

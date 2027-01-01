@@ -46,6 +46,12 @@ export function parseStreamProgress(data) {
   };
 }
 
+// streamPhaseKey changes whenever a frame is worth a REST refetch. The request
+// id keeps two turns that fail the same way from looking like one frame.
+export function streamPhaseKey(progress) {
+  return `${progress.requestMessageId}:${progress.status}:${progress.toolActivity.length}`;
+}
+
 // formatToolName turns a snake_case tool identifier into a short human-readable
 // label for the live activity strip (e.g. "propose_create_engagement" ->
 // "Propose create engagement"). Unknown/empty input returns a neutral fallback.
