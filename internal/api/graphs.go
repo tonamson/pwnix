@@ -156,6 +156,13 @@ type mapNode struct {
 	Label    string `json:"label"`
 	Verified bool   `json:"verified"`
 	Severity string `json:"severity"`
+	// Lifecycle is the derived finding lifecycle (Task 7); empty for non-finding
+	// nodes so they stay clean on the wire. Active is true for non-finding nodes
+	// and for findings not fixed/absent/rejected. Badges are minimal UI flags —
+	// currently only "retest_due" on a stale finding.
+	Lifecycle string   `json:"lifecycle,omitempty"`
+	Active    bool     `json:"active"`
+	Badges    []string `json:"badges,omitempty"`
 }
 
 type mapEdge struct {
@@ -164,9 +171,28 @@ type mapEdge struct {
 	Kind string `json:"kind"`
 }
 
+// mapGoalReach is per-goal live-subgraph reachability keyed by goal node id.
+// Reachable=false with CutBy naming the fixed/rejected finding node ids means a
+// once-proven goal lost its escalation path — the UI renders it broken.
+type mapGoalReach struct {
+	Reachable bool     `json:"reachable"`
+	CutBy     []string `json:"cut_by,omitempty"`
+}
+
+// activeSeverity counts ONLY active finding nodes (fixed/absent/rejected
+// excluded). Additive to the per-node severity; Lát 1 consumers ignore it.
+type activeSeverity struct {
+	C int `json:"c"`
+	H int `json:"h"`
+	M int `json:"m"`
+	L int `json:"l"`
+}
+
 type mapResponse struct {
-	Nodes []mapNode `json:"nodes"`
-	Edges []mapEdge `json:"edges"`
+	Nodes          []mapNode               `json:"nodes"`
+	Edges          []mapEdge               `json:"edges"`
+	GoalReach      map[string]mapGoalReach `json:"goal_reach,omitempty"`
+	ActiveSeverity activeSeverity          `json:"active_severity"`
 }
 
 // phaseForKind buckets each of the 14 impact-graph node kinds into a UI phase.
@@ -204,6 +230,15 @@ func findingSeverity(kind chaingraph.NodeKind, metadataJSON string) string {
 	return m.Severity
 }
 
+// mapBadges returns the minimal UI badge set for a node's lifecycle. Only
+// retest_due (stale) is emitted this slice; nil keeps clean nodes clean.
+func mapBadges(lifecycle chaingraph.Lifecycle) []string {
+	if lifecycle == chaingraph.LifecycleStale {
+		return []string{"retest_due"}
+	}
+	return nil
+}
+
 // getEngagementMap returns the engagement-scoped impact graph (raw topology +
 // phase bucket) for the map UI. Read-only; fail-closed if a required dep is nil.
 func (s *Server) getEngagementMap(w http.ResponseWriter, r *http.Request) {
@@ -236,14 +271,36 @@ func (s *Server) getEngagementMap(w http.ResponseWriter, r *http.Request) {
 		Edges: make([]mapEdge, 0, len(view.Edges)),
 	}
 	for _, n := range view.Nodes {
+		sev := findingSeverity(n.Kind, n.MetadataJSON)
+		lifecycle := string(n.Lifecycle)
 		resp.Nodes = append(resp.Nodes, mapNode{
 			ID: n.ID, Kind: string(n.Kind), Phase: phaseForKind(n.Kind),
-			Label: n.Label, Verified: n.Verified,
-			Severity: findingSeverity(n.Kind, n.MetadataJSON),
+			Label: n.Label, Verified: n.Verified, Severity: sev,
+			Lifecycle: lifecycle, Active: n.Active, Badges: mapBadges(n.Lifecycle),
 		})
+		// active_severity: active finding nodes only (fixed/absent/rejected have
+		// Active=false and drop out).
+		if n.Kind == chaingraph.NodeKindFinding && n.Active {
+			switch sev {
+			case "critical":
+				resp.ActiveSeverity.C++
+			case "high":
+				resp.ActiveSeverity.H++
+			case "medium":
+				resp.ActiveSeverity.M++
+			case "low":
+				resp.ActiveSeverity.L++
+			}
+		}
 	}
 	for _, e := range view.Edges {
 		resp.Edges = append(resp.Edges, mapEdge{From: e.FromNodeID, To: e.ToNodeID, Kind: string(e.Kind)})
+	}
+	if len(view.GoalReach) > 0 {
+		resp.GoalReach = make(map[string]mapGoalReach, len(view.GoalReach))
+		for goalID, gr := range view.GoalReach {
+			resp.GoalReach[goalID] = mapGoalReach{Reachable: gr.Reachable, CutBy: gr.CutBy}
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": resp})
 }

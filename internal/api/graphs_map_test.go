@@ -83,9 +83,20 @@ func (e *mapTestEnv) seedEngagement(id string) {
 
 type mapTestResponse struct {
 	Data struct {
-		Nodes []mapNode `json:"nodes"`
-		Edges []mapEdge `json:"edges"`
+		Nodes          []mapNode               `json:"nodes"`
+		Edges          []mapEdge               `json:"edges"`
+		GoalReach      map[string]mapGoalReach `json:"goal_reach"`
+		ActiveSeverity activeSeverity          `json:"active_severity"`
 	} `json:"data"`
+}
+
+func findMapNodeByLifecycle(nodes []mapNode, lifecycle string) (mapNode, bool) {
+	for _, n := range nodes {
+		if n.Lifecycle == lifecycle {
+			return n, true
+		}
+	}
+	return mapNode{}, false
 }
 
 func (e *mapTestEnv) getMap(engID string) (*http.Response, mapTestResponse) {
@@ -251,6 +262,95 @@ func TestFindingSeverity(t *testing.T) {
 	for _, tc := range cases {
 		require.Equal(t, tc.want, findingSeverity(tc.kind, tc.meta), tc.name)
 	}
+}
+
+// TestGetEngagementMapLifecycle exercises the Task 8 wire fields: lifecycle +
+// active + badges per node, per-goal reachability (broken by a fixed finding),
+// and the active_severity rollup that excludes non-active findings.
+func TestGetEngagementMapLifecycle(t *testing.T) {
+	env := newMapTestEnv(t, true)
+	engID := "eng-lifecycle"
+	env.seedEngagement(engID)
+
+	require.NoError(t, env.st.CreateAsset(env.ctx, domain.Asset{
+		ID: "asset-l", EngagementID: engID, Kind: domain.AssetHost, Name: "host-l",
+		Status: domain.AssetStatusObserved, CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+
+	// --- Fixed finding: verified + 2 fail retests -> lifecycle=fixed, active=false.
+	// It impacts a goal, so removing it cuts the goal's only path.
+	require.NoError(t, env.st.CreateFinding(env.ctx, domain.Finding{
+		ID: "finding-fixed", EngagementID: engID, Title: "Fixed RCE", Severity: domain.SeverityCritical,
+		VulnClass: "rce", Status: domain.FindingStatusVerified,
+		CWEIDsJSON: "[]", CVEIDsJSON: "[]", AttackTechniqueIDsJSON: "[]",
+		AffectedAssetIDsJSON: `["asset-l"]`, Summary: "s", Impact: "i", Remediation: "r",
+		VerificationPolicy: domain.VerificationPolicyStandard,
+		VerificationRecordJSON: "{}", MetadataJSON: "{}",
+		CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	for i, at := range []time.Time{env.now.Add(-2 * time.Hour), env.now.Add(-time.Hour)} {
+		require.NoError(t, env.st.CreateFindingRetestOutcome(env.ctx, domain.FindingRetestOutcome{
+			ID: "rt-" + string(rune('a'+i)), FindingID: "finding-fixed", RunID: "run-1",
+			EngagementID: engID, Outcome: domain.RetestOutcomeFail, At: at,
+		}))
+	}
+	require.NoError(t, env.st.CreateEvidence(env.ctx, domain.Evidence{
+		ID: "ev-l", EngagementID: engID, FindingID: "finding-fixed", Kind: domain.EvidenceKindArtifact,
+		Title: "ev", ArtifactID: "art-l", Trust: domain.EvidenceTrustDerived,
+		ProvenanceJSON: "{}", CreatedAt: env.now,
+	}))
+	require.NoError(t, env.st.CreateImpactProof(env.ctx, domain.ImpactProof{
+		ID: "proof-l", EngagementID: engID, Goal: domain.GoalServerRCE, Kind: "server_side_state",
+		TargetRef: "finding-fixed", BeforeJSON: `{"state":"before"}`, AfterJSON: `{"state":"after"}`,
+		ProofSHA256: "sha256:" + string(bytesRepeat('b', 64)), EvidenceIDs: []string{"ev-l"},
+		ExploitActor: "worker", CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	require.NoError(t, env.st.UpdateImpactProofStatus(env.ctx, "proof-l", domain.ImpactProofVerified, "verifier"))
+
+	// --- Stale finding: verified high, newest evidence older than the stale
+	// window -> lifecycle=stale, active=true, retest_due badge. asset-l has no
+	// segment, so it cannot be "absent".
+	require.NoError(t, env.st.CreateFinding(env.ctx, domain.Finding{
+		ID: "finding-stale", EngagementID: engID, Title: "Stale High", Severity: domain.SeverityHigh,
+		VulnClass: "rce", Status: domain.FindingStatusVerified,
+		CWEIDsJSON: "[]", CVEIDsJSON: "[]", AttackTechniqueIDsJSON: "[]",
+		AffectedAssetIDsJSON: `["asset-l"]`, Summary: "s", Impact: "i", Remediation: "r",
+		VerificationPolicy: domain.VerificationPolicyStandard,
+		VerificationRecordJSON: "{}", MetadataJSON: "{}",
+		CreatedAt: env.now.Add(-10 * 24 * time.Hour), UpdatedAt: env.now.Add(-8 * 24 * time.Hour),
+	}))
+
+	resp, out := env.getMap(engID)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	fixedNode, ok := findMapNodeByLifecycle(out.Data.Nodes, "fixed")
+	require.True(t, ok, "fixed finding node present")
+	require.False(t, fixedNode.Active, "fixed finding is not active")
+
+	staleNode, ok := findMapNodeByLifecycle(out.Data.Nodes, "stale")
+	require.True(t, ok, "stale finding node present")
+	require.True(t, staleNode.Active, "stale finding is active")
+	require.Contains(t, staleNode.Badges, "retest_due", "stale finding carries retest_due badge")
+
+	// Non-finding nodes: active with no lifecycle/badges.
+	hostNode, ok := findMapNode(out.Data.Nodes, "host")
+	require.True(t, ok, "host node present")
+	require.True(t, hostNode.Active)
+	require.Empty(t, hostNode.Lifecycle)
+	require.Empty(t, hostNode.Badges)
+
+	// Goal reachability: the fixed finding cut the only path.
+	goalNode, ok := findMapNode(out.Data.Nodes, "impact_goal")
+	require.True(t, ok, "impact_goal node present")
+	gr, ok := out.Data.GoalReach[goalNode.ID]
+	require.True(t, ok, "goal_reach keyed by goal node id")
+	require.False(t, gr.Reachable, "goal unreachable after fix")
+	require.Contains(t, gr.CutBy, fixedNode.ID, "cut_by names the fixed finding node")
+
+	// active_severity counts only the active (stale high) finding; the fixed
+	// critical is excluded.
+	require.Equal(t, 0, out.Data.ActiveSeverity.C, "fixed critical excluded")
+	require.Equal(t, 1, out.Data.ActiveSeverity.H, "stale high counted")
 }
 
 func bytesRepeat(b byte, n int) []byte { return bytes.Repeat([]byte{b}, n) }
