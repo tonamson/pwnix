@@ -5,12 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"pwnix/internal/chaingraph"
 	"pwnix/internal/domain"
 	"pwnix/internal/l3policy"
 	"pwnix/internal/labrunner"
@@ -50,6 +52,9 @@ type engagementResponse struct {
 	SourceRef        string                   `json:"source_ref"`
 	CreatedAt        time.Time                `json:"created_at"`
 	UpdatedAt        time.Time                `json:"updated_at"`
+	// ActiveSeverity is filled by the list endpoint only; nil (omitted) means
+	// "not computed", which must not read as "no active findings".
+	ActiveSeverity *activeSeverity `json:"active_severity,omitempty"`
 }
 
 func engagementResponseFrom(e domain.Engagement) engagementResponse {
@@ -117,17 +122,88 @@ func validateEngagementRequest(req engagementRequest) (time.Time, time.Time, err
 	return from, to, nil
 }
 
+const (
+	engagementListDefault = 50
+	engagementListMax     = 200
+)
+
 func (s *Server) listEngagements(w http.ResponseWriter, r *http.Request) {
-	es, err := s.deps.Store.ListEngagements(r.Context())
+	ctx := r.Context()
+	query := r.URL.Query()
+	limit, err := parseCuratorPositiveIntParam(query.Get("limit"), "limit", 1, engagementListMax)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	if limit == 0 {
+		limit = engagementListDefault
+	}
+	offset, err := parseCuratorPositiveIntParam(query.Get("offset"), "offset", 0, 1_000_000)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error())
+		return
+	}
+	es, err := s.deps.Store.ListEngagements(ctx)
 	if err != nil {
 		writeStoreErr(w, err, "engagement not found")
 		return
 	}
-	out := make([]engagementResponse, 0, len(es))
-	for _, e := range es {
-		out = append(out, engagementResponseFrom(e))
+	if q := strings.ToLower(strings.TrimSpace(query.Get("q"))); q != "" {
+		matched := es[:0]
+		for _, e := range es {
+			ok, err := s.engagementMatches(ctx, e, q)
+			if err != nil {
+				writeStoreErr(w, err, "engagement not found")
+				return
+			}
+			if ok {
+				matched = append(matched, e)
+			}
+		}
+		es = matched
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": out})
+	total := len(es)
+	page := es[min(offset, total):min(offset+limit, total)]
+	out := make([]engagementResponse, 0, len(page))
+	for _, e := range page {
+		resp := engagementResponseFrom(e)
+		// ponytail: per-page rollup; cache if list grows hot.
+		if s.deps.Evidence != nil {
+			view, err := chaingraph.BuildImpactGraph(ctx, chaingraph.GraphDeps{
+				Store: s.deps.Store, Evidence: s.deps.Evidence, Now: s.deps.Now,
+			}, e.ID)
+			if err != nil {
+				// One bad graph must not take down the list; the field stays absent.
+				slog.WarnContext(ctx, "engagement list severity rollup failed", "engagement_id", e.ID, "error", err)
+			} else {
+				sev := activeSeverityOf(view)
+				resp.ActiveSeverity = &sev
+			}
+		}
+		out = append(out, resp)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"data": out, "total": total})
+}
+
+// engagementMatches reports whether the lowercased q is a substring of the
+// engagement name or its target: the whitebox source ref or, for blackbox, any
+// non-exclude scope rule value.
+func (s *Server) engagementMatches(ctx context.Context, e domain.Engagement, q string) (bool, error) {
+	if strings.Contains(strings.ToLower(e.Name), q) || strings.Contains(strings.ToLower(e.SourceRef), q) {
+		return true, nil
+	}
+	// ponytail: one query per non-name-matching engagement; push into SQL if the
+	// list grows large.
+	rules, err := s.deps.Store.ListScopeRules(ctx, e.ID)
+	if err != nil {
+		return false, err
+	}
+	for _, rule := range rules {
+		if rule.Type != domain.ScopeExclude && strings.Contains(strings.ToLower(rule.Value), q) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 func (s *Server) createEngagement(w http.ResponseWriter, r *http.Request) {

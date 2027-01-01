@@ -749,3 +749,76 @@ func TestEngagementTraceCaptureRouteAuth(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, resp.StatusCode, string(data))
 	require.Equal(t, "unauthorized", errorCode(t, data))
 }
+
+func TestListEngagementsRollupAndSearch(t *testing.T) {
+	env := newMapTestEnv(t, true)
+	env.seedEngagement("eng-crit")
+	env.seedEngagement("eng-none")
+	require.NoError(t, env.st.CreateFinding(env.ctx, domain.Finding{
+		ID: "finding-c", EngagementID: "eng-crit", Title: "Crit RCE", Severity: domain.SeverityCritical,
+		VulnClass: "rce", Status: domain.FindingStatusVerified,
+		CWEIDsJSON: "[]", CVEIDsJSON: "[]", AttackTechniqueIDsJSON: "[]",
+		AffectedAssetIDsJSON: "[]", Summary: "s", Impact: "i", Remediation: "r",
+		VerificationPolicy:     domain.VerificationPolicyStandard,
+		VerificationRecordJSON: "{}", MetadataJSON: "{}",
+		CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	require.NoError(t, env.st.AddScopeRule(env.ctx, domain.ScopeRule{
+		ID: "rule-in", EngagementID: "eng-crit", Type: domain.ScopeDomain,
+		Value: "Shop.Example.com", CreatedAt: env.now,
+	}))
+	require.NoError(t, env.st.AddScopeRule(env.ctx, domain.ScopeRule{
+		ID: "rule-ex", EngagementID: "eng-none", Type: domain.ScopeExclude,
+		Value: "shop.example.com", CreatedAt: env.now,
+	}))
+
+	list := func(query string) (ids []string, sev map[string]activeSeverity, total int) {
+		t.Helper()
+		resp, data := doJSON(t, http.MethodGet, env.ts.URL+"/api/v1/engagements"+query, env.token, nil)
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+		var out struct {
+			Data []struct {
+				ID             string          `json:"id"`
+				ActiveSeverity *activeSeverity `json:"active_severity"`
+			} `json:"data"`
+			Total int `json:"total"`
+		}
+		require.NoError(t, json.Unmarshal(data, &out), string(data))
+		sev = map[string]activeSeverity{}
+		for _, row := range out.Data {
+			require.NotNil(t, row.ActiveSeverity, "row %s carries active_severity", row.ID)
+			ids = append(ids, row.ID)
+			sev[row.ID] = *row.ActiveSeverity
+		}
+		return ids, sev, out.Total
+	}
+
+	ids, sev, total := list("")
+	require.Equal(t, []string{"eng-crit", "eng-none"}, ids)
+	require.Equal(t, 2, total)
+	require.Equal(t, activeSeverity{C: 1}, sev["eng-crit"])
+	require.Equal(t, activeSeverity{}, sev["eng-none"])
+
+	// Name match, case-insensitive.
+	ids, _, total = list("?q=ENG-NONE")
+	require.Equal(t, []string{"eng-none"}, ids)
+	require.Equal(t, 1, total)
+
+	// Target match: scope rule value; exclude rules are not targets.
+	ids, _, total = list("?q=shop.example")
+	require.Equal(t, []string{"eng-crit"}, ids)
+	require.Equal(t, 1, total)
+
+	ids, _, total = list("?limit=1&offset=1")
+	require.Equal(t, []string{"eng-none"}, ids)
+	require.Equal(t, 2, total)
+
+	ids, _, total = list("?offset=9")
+	require.Empty(t, ids)
+	require.Equal(t, 2, total)
+
+	for _, bad := range []string{"?limit=0", "?limit=201", "?limit=x", "?offset=-1"} {
+		resp, data := doJSON(t, http.MethodGet, env.ts.URL+"/api/v1/engagements"+bad, env.token, nil)
+		require.Equal(t, http.StatusBadRequest, resp.StatusCode, "%s: %s", bad, data)
+	}
+}
