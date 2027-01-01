@@ -3,6 +3,8 @@ export function debounceSignal(
   ms: number,
 ): {trigger: () => void; cancel: () => void};
 
+export function shouldPollMessages(disconnected: boolean, awaitingReply: boolean): boolean;
+
 export function livenessLabel(
   lastEventAt: number | null,
   now: number,

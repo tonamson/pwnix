@@ -20,6 +20,12 @@ export function debounceSignal(fn, ms) {
   };
 }
 
+// shouldPollMessages gates the chat's fallback message poll: the stream is down,
+// or a reply is pending that the stream may never announce.
+export function shouldPollMessages(disconnected, awaitingReply) {
+  return disconnected || awaitingReply;
+}
+
 // livenessLabel turns the last-event timestamp into a localized liveness string:
 // "—" when never, fresh (<2s), else idle for N seconds. t is the campaign
 // namespace translator.

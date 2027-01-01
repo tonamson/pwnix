@@ -19,7 +19,7 @@ import {parseAssistantContent} from '@/lib/assistantUi.mjs';
 import ApprovalList from '@/components/ApprovalList';
 import {formatDateTimeLocal, humanizeEnum, statusTone} from '@/lib/format';
 import {errorMessage, isRunInFlight} from '@/lib/run';
-import {debounceSignal} from '@/lib/liveRefetch.mjs';
+import {debounceSignal, shouldPollMessages} from '@/lib/liveRefetch.mjs';
 import {subscribeSSE} from '@/lib/sse';
 import {closeSSESubscription} from '@/lib/campaign.mjs';
 import {parseStreamProgress, formatToolName, streamPhaseKey} from '@/lib/assistantStream.mjs';
@@ -480,22 +480,25 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
     };
   }, [thread?.id, engagementId, token, ready]);
 
-  // Polling is a fallback only. Messages are polled only while the events stream
-  // is down. Run status and approval requests carry no thread_id, so the thread
+  // Polling is a fallback only. Messages are polled while the events stream is
+  // down or a reply is pending. Run status and approval requests carry no thread_id, so the thread
   // streams never announce them: runs and approvals are also polled while a run
   // is in flight.
   // ponytail: drop the run poll once the thread events stream includes run events.
+  // ponytail: a worker-completed turn emits no thread event; once the worker does,
+  // the SSE refetch covers it and the awaitingReply poll can go.
   const disconnected = liveState === 'reconnecting';
+  const pollMessages = shouldPollMessages(disconnected, awaitingReply);
   const runInFlight = runs.some(isRunInFlight);
   useEffect(() => {
-    if (!ready || !token || !thread?.id || (!disconnected && !runInFlight)) return;
+    if (!ready || !token || !thread?.id || (!pollMessages && !runInFlight)) return;
     const threadId = thread.id;
     let cancelled = false;
     const timer = setInterval(() => {
       void (async () => {
         try {
           const [messageList, runList, approvalList] = await Promise.all([
-            disconnected ? listSupervisorMessages(threadId) : null,
+            pollMessages ? listSupervisorMessages(threadId) : null,
             listRunsByEngagement(engagementId),
             listApprovals('pending', {engagementId}).catch(() => [] as Approval[]),
           ]);
@@ -512,7 +515,7 @@ export default function SupervisorChat({engagementId}: SupervisorChatProps) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [disconnected, runInFlight, ready, token, thread?.id, engagementId]);
+  }, [pollMessages, runInFlight, ready, token, thread?.id, engagementId]);
 
   // Jump to the bottom when the conversation switches.
   useEffect(() => {
