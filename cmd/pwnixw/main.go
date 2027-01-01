@@ -168,6 +168,20 @@ func registerPhase3InternalTools(exec *phase3tools.Executor) error {
 // the pinned catalog, shared vault/redactor, artifact store, attack recorder,
 // approval service and cap tracker. A missing/invalid pinned catalog fails
 // closed instead of exposing a runner that can only error at execution time.
+// atomicCatalogAbsent reports whether the pinned atomic catalog directory does
+// not exist at all. It distinguishes the expected dev case (the gowatch rtw
+// image ships without the catalog) from a present-but-invalid catalog, which
+// must stay a fatal misconfiguration. Prod bakes the catalog in, so this
+// returns false there.
+func atomicCatalogAbsent(cfg config.Config) bool {
+	dir := strings.TrimSpace(cfg.AtomicCatalogDir)
+	if dir == "" {
+		dir = config.DefaultAtomicCatalogDir
+	}
+	_, err := os.Stat(dir)
+	return os.IsNotExist(err)
+}
+
 func buildAtomicRunner(
 	st *store.Store,
 	attackRec *attack.Recorder,
@@ -846,12 +860,21 @@ func run() error {
 		st, attackRecorder, &engine.AtomicSessionExecutor{Engine: eng},
 		v2Wiring.Caps, v2Wiring.Approvals, vaultSvc, redactor, artStore, cfg,
 	)
-	if err != nil {
+	switch {
+	case err == nil:
+		if regErr := eng.RegisterExperimentKind("atomic", &engine.AtomicExperimentHandler{Runner: atomicRunner}); regErr != nil {
+			logger.Error("register atomic experiment handler", "error", regErr)
+			return regErr
+		}
+	case atomicCatalogAbsent(cfg):
+		// The pinned atomic catalog is baked only into the prod rtw image; the
+		// dev (gowatch) image ships without it on purpose (see compose.dev.yaml).
+		// Degrade gracefully instead of aborting worker boot: atomic experiments
+		// are unavailable, but the worker loop (supervisor turns, campaign jobs)
+		// still runs. A catalog that is PRESENT but invalid stays fatal below.
+		logger.Warn("atomic experiment runner disabled: pinned atomic catalog absent (expected in dev rtw image)", "error", err)
+	default:
 		logger.Error("build atomic experiment runner", "error", err)
-		return err
-	}
-	if err := eng.RegisterExperimentKind("atomic", &engine.AtomicExperimentHandler{Runner: atomicRunner}); err != nil {
-		logger.Error("register atomic experiment handler", "error", err)
 		return err
 	}
 	campaignSvc := campaign.NewService(st, redactor)
