@@ -487,3 +487,43 @@ func validateTopologyJSON(field, raw, want string) error {
 	}
 	return nil
 }
+
+// NodeIdentityOverrideKind is the operator's manual identity decision on map
+// nodes.
+type NodeIdentityOverrideKind string
+
+const (
+	NodeIdentityOverrideMerge NodeIdentityOverrideKind = "merge"
+	NodeIdentityOverrideSplit NodeIdentityOverrideKind = "split"
+)
+
+// NodeIdentityOverride is one persisted merge/split decision. NodeB is the
+// second node of a merge and empty for a split.
+type NodeIdentityOverride struct {
+	ID           string                   `json:"id"`
+	EngagementID string                   `json:"engagement_id"`
+	Kind         NodeIdentityOverrideKind `json:"kind"`
+	NodeA        string                   `json:"node_a"`
+	NodeB        string                   `json:"node_b,omitempty"`
+	At           time.Time                `json:"at"`
+}
+
+// Validate checks required fields and the per-kind NodeB rule.
+func (o NodeIdentityOverride) Validate() error {
+	if o.ID == "" || o.EngagementID == "" || o.NodeA == "" {
+		return fmt.Errorf("node identity override requires id, engagement_id and node_a")
+	}
+	switch o.Kind {
+	case NodeIdentityOverrideMerge:
+		if o.NodeB == "" || o.NodeB == o.NodeA {
+			return fmt.Errorf("merge override requires a node_b different from node_a")
+		}
+	case NodeIdentityOverrideSplit:
+		if o.NodeB != "" {
+			return fmt.Errorf("split override takes no node_b")
+		}
+	default:
+		return fmt.Errorf("unknown node identity override kind %q", o.Kind)
+	}
+	return nil
+}
