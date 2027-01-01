@@ -14,6 +14,7 @@ import (
 	"pwnix/internal/campaign"
 	"pwnix/internal/domain"
 	"pwnix/internal/evidence"
+	"pwnix/internal/scope"
 	"pwnix/internal/store"
 )
 
@@ -102,6 +103,16 @@ type ImpactNode struct {
 	// Active reports whether the node counts as live. Derived for finding nodes
 	// (false for fixed/absent/rejected); non-finding nodes default to true.
 	Active bool `json:"active"`
+	// Honeypot (Task 6) flags a surface/recon asset node whose host matches a
+	// honeypot assigned-target endpoint (domain.AssignedTargetHoneypot). Purely
+	// an additive UI overlay; it never enters the canonical verified-state hash.
+	Honeypot bool `json:"honeypot,omitempty"`
+	// Scope (Task 6) is the per-asset scope overlay: "out" when the engagement
+	// scope matcher denies every host of the asset, "unknown" when there is no
+	// matcher or no host to check, and empty ("in") when allowed. Fail-closed:
+	// unknown is never treated as in-scope. Additive; out-of-scope nodes are
+	// flagged, never dropped.
+	Scope string `json:"scope,omitempty"`
 }
 
 // ImpactEdge is one derived node relation. Endpoints must be nodes of the
@@ -719,6 +730,83 @@ func safeRefPart(raw string) string {
 	return sb.String()
 }
 
+// honeypotEndpointHosts collects the lowercased endpoint hosts of every
+// assigned target whose kind is honeypot (domain.AssignedTargetHoneypot). A
+// missing, empty, or malformed policy yields no hosts — the overlay stays off
+// rather than sinking the whole read-model.
+func honeypotEndpointHosts(ctx context.Context, st *store.Store, engagementID string) (map[string]bool, error) {
+	hosts := map[string]bool{}
+	pol, err := st.GetEngagementPolicy(ctx, engagementID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return hosts, nil
+		}
+		return nil, fmt.Errorf("chaingraph: load engagement policy: %w", err)
+	}
+	if pol == nil || strings.TrimSpace(pol.AssignedTargetsJSON) == "" {
+		return hosts, nil
+	}
+	targets, derr := domain.DecodeAssignedTargetsJSON([]byte(pol.AssignedTargetsJSON))
+	if derr != nil {
+		// ponytail: a malformed operator policy blob disables the overlay; it is
+		// input, not graph state, so it must not fail the derived read-model.
+		return hosts, nil
+	}
+	for _, t := range targets {
+		if t.Kind != domain.AssignedTargetHoneypot {
+			continue
+		}
+		for _, ep := range t.Endpoints {
+			if h := strings.ToLower(strings.TrimSpace(ep.Host)); h != "" {
+				hosts[h] = true
+			}
+		}
+	}
+	return hosts, nil
+}
+
+// engagementScopeMatcher compiles the engagement scope rules into the same
+// authority behind ErrTargetOutOfScope. No rules (or a compile error) returns a
+// nil matcher, which assetScopeVerdict reads fail-closed as "unknown".
+func engagementScopeMatcher(ctx context.Context, st *store.Store, engagementID string) (*scope.Matcher, error) {
+	rules, err := st.ListScopeRules(ctx, engagementID)
+	if err != nil {
+		return nil, fmt.Errorf("chaingraph: list scope rules: %w", err)
+	}
+	if len(rules) == 0 {
+		return nil, nil
+	}
+	matcher, cerr := scope.Compile(rules)
+	if cerr != nil {
+		// ponytail: invalid operator scope rules must not sink the map; treat as
+		// no authority so assets read "unknown", never silently in-scope.
+		return nil, nil
+	}
+	return matcher, nil
+}
+
+// assetScopeVerdict returns the map overlay scope value for an asset: "" when
+// the matcher allows any of its hosts (in-scope, omitted on the wire), "out"
+// when a present matcher denies every host, and "unknown" when there is no
+// matcher or no host to check. Fail-closed: unknown is never reported as "in".
+func assetScopeVerdict(matcher *scope.Matcher, hosts ...string) string {
+	present := make([]string, 0, len(hosts))
+	for _, h := range hosts {
+		if h = strings.TrimSpace(h); h != "" {
+			present = append(present, h)
+		}
+	}
+	if matcher == nil || len(present) == 0 {
+		return "unknown"
+	}
+	for _, h := range present {
+		if matcher.CheckHostAnyPort(h).Allowed {
+			return ""
+		}
+	}
+	return "out"
+}
+
 func validateGraphDeps(deps GraphDeps) error {
 	if deps.Store == nil {
 		return fmt.Errorf("%w: store is required", ErrInvalidImpactGraph)
@@ -870,6 +958,19 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		segmentNodeIDs[seg.ID] = id
 	}
 
+	// Overlay inputs (Task 6): honeypot endpoint hosts from assigned targets and
+	// the engagement scope matcher. Both annotate asset nodes below; neither
+	// affects the canonical verified-state hash. Fail-closed: a missing matcher
+	// leaves every asset scope "unknown", never in-scope.
+	honeypotHosts, err := honeypotEndpointHosts(ctx, st, engagementID)
+	if err != nil {
+		return GraphView{}, err
+	}
+	scopeMatcher, err := engagementScopeMatcher(ctx, st, engagementID)
+	if err != nil {
+		return GraphView{}, err
+	}
+
 	assets, err := st.ListAssetsByEngagement(ctx, engagementID)
 	if err != nil {
 		return GraphView{}, fmt.Errorf("chaingraph: list assets: %w", err)
@@ -898,9 +999,13 @@ func BuildImpactGraph(ctx context.Context, deps GraphDeps, engagementID string) 
 		if err != nil {
 			return GraphView{}, err
 		}
+		honeypot := honeypotHosts[strings.ToLower(strings.TrimSpace(asset.Hostname))] ||
+			honeypotHosts[strings.ToLower(strings.TrimSpace(asset.IP))]
 		if err := b.addNode(ImpactNode{
 			ID: id, Kind: kind, RefID: assetRef, Label: b.labelText(asset.Name, assetRef),
 			MetadataJSON: meta,
+			Honeypot:     honeypot,
+			Scope:        assetScopeVerdict(scopeMatcher, asset.Hostname, asset.IP),
 		}); err != nil {
 			return GraphView{}, err
 		}

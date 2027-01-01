@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -354,6 +355,105 @@ func TestGetEngagementMapLifecycle(t *testing.T) {
 }
 
 func bytesRepeat(b byte, n int) []byte { return bytes.Repeat([]byte{b}, n) }
+
+func findMapNodeByLabel(nodes []mapNode, label string) (mapNode, bool) {
+	for _, n := range nodes {
+		if n.Label == label {
+			return n, true
+		}
+	}
+	return mapNode{}, false
+}
+
+// TestMapOverlayFlags exercises the Task 6 honeypot + scope overlay fields: an
+// assigned honeypot endpoint flags its asset node; the scope matcher yields
+// out/unknown/in per asset (fail-closed: no host -> unknown, never in); and a
+// verified finding on an out-of-scope asset keeps its severity + lifecycle.
+func TestMapOverlayFlags(t *testing.T) {
+	env := newMapTestEnv(t, true)
+	engID := "eng-overlay"
+	env.seedEngagement(engID)
+
+	// Scope: allow in.example.com and honey.example.com; out.example.com denied.
+	for i, host := range []string{"in.example.com", "honey.example.com"} {
+		require.NoError(t, env.st.AddScopeRule(env.ctx, domain.ScopeRule{
+			ID: "scope-" + string(rune('a'+i)), EngagementID: engID,
+			Type: domain.ScopeDomain, Value: host, CreatedAt: env.now,
+		}))
+	}
+
+	// Assigned honeypot target keyed by endpoint host honey.example.com.
+	honeypotTarget := domain.AssignedTarget{
+		ID: "tgt-honey", Kind: domain.AssignedTargetHoneypot, AuthorizationRef: "auth-honey",
+		Endpoints: []domain.AssignedTargetEndpoint{{
+			Ref: "ep-1", Host: "honey.example.com", Port: 80, Protocol: "http",
+			FingerprintKind: domain.FingerprintHTTPBannerSHA256, ExpectedFingerprint: strings.Repeat("0", 64),
+		}},
+	}
+	raw, err := json.Marshal([]domain.AssignedTarget{honeypotTarget})
+	require.NoError(t, err)
+	require.NoError(t, env.st.UpsertEngagementPolicy(env.ctx, domain.EngagementPolicy{
+		EngagementID: engID, ApprovalMode: domain.ApprovalModeRiskBased,
+		AssignedTargetsJSON: string(raw), UpdatedAt: env.now,
+	}))
+
+	seedAsset := func(id, name, hostname string) {
+		require.NoError(t, env.st.CreateAsset(env.ctx, domain.Asset{
+			ID: id, EngagementID: engID, Kind: domain.AssetHost, Name: name, Hostname: hostname,
+			Status: domain.AssetStatusObserved, CreatedAt: env.now, UpdatedAt: env.now,
+		}))
+	}
+	seedAsset("asset-in", "in-host", "in.example.com")
+	seedAsset("asset-out", "out-host", "out.example.com")
+	seedAsset("asset-unknown", "unknown-host", "") // no host/IP -> unknown
+	seedAsset("asset-honey", "honey-host", "honey.example.com")
+
+	// Verified finding on the out-of-scope asset: must keep severity + lifecycle.
+	require.NoError(t, env.st.CreateFinding(env.ctx, domain.Finding{
+		ID: "finding-out", EngagementID: engID, Title: "OOS High", Severity: domain.SeverityHigh,
+		VulnClass: "rce", Status: domain.FindingStatusVerified,
+		CWEIDsJSON: "[]", CVEIDsJSON: "[]", AttackTechniqueIDsJSON: "[]",
+		AffectedAssetIDsJSON: `["asset-out"]`, Summary: "s", Impact: "i", Remediation: "r",
+		VerificationPolicy:     domain.VerificationPolicyStandard,
+		VerificationRecordJSON: "{}", MetadataJSON: "{}",
+		CreatedAt: env.now, UpdatedAt: env.now,
+	}))
+	require.NoError(t, env.st.CreateEvidence(env.ctx, domain.Evidence{
+		ID: "ev-out", EngagementID: engID, FindingID: "finding-out", Kind: domain.EvidenceKindArtifact,
+		Title: "ev", ArtifactID: "art-out", Trust: domain.EvidenceTrustDerived,
+		ProvenanceJSON: "{}", CreatedAt: env.now,
+	}))
+
+	resp, out := env.getMap(engID)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+
+	inNode, ok := findMapNodeByLabel(out.Data.Nodes, "in-host")
+	require.True(t, ok, "in-scope asset node present")
+	require.Empty(t, inNode.Scope, "in-scope asset omits scope")
+	require.False(t, inNode.Honeypot)
+
+	outNode, ok := findMapNodeByLabel(out.Data.Nodes, "out-host")
+	require.True(t, ok, "out-of-scope asset node present (shown, not dropped)")
+	require.Equal(t, "out", outNode.Scope, "denied asset flagged out")
+
+	unknownNode, ok := findMapNodeByLabel(out.Data.Nodes, "unknown-host")
+	require.True(t, ok, "hostless asset node present")
+	require.Equal(t, "unknown", unknownNode.Scope, "asset with no host is unknown, never in")
+
+	honeyNode, ok := findMapNodeByLabel(out.Data.Nodes, "honey-host")
+	require.True(t, ok, "honeypot asset node present")
+	require.True(t, honeyNode.Honeypot, "honeypot endpoint flags its asset node")
+	require.Empty(t, honeyNode.Scope, "honeypot host is in scope")
+
+	// Review focus: the verified finding on the out-of-scope asset keeps its
+	// severity + lifecycle (scope never strips finding state).
+	findingNode, ok := findMapNode(out.Data.Nodes, "finding")
+	require.True(t, ok, "finding on out-of-scope asset still present")
+	require.Equal(t, "high", findingNode.Severity)
+	require.Equal(t, "verified", findingNode.Lifecycle)
+	require.True(t, findingNode.Active)
+	require.Empty(t, findingNode.Scope, "finding nodes carry no scope overlay")
+}
 
 func TestActiveSeverityOf(t *testing.T) {
 	view := chaingraph.GraphView{Nodes: []chaingraph.ImpactNode{

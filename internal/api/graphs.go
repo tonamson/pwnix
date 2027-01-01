@@ -163,6 +163,11 @@ type mapNode struct {
 	Lifecycle string   `json:"lifecycle,omitempty"`
 	Active    bool     `json:"active"`
 	Badges    []string `json:"badges,omitempty"`
+	// Honeypot (Task 6) flags a recon node on a honeypot target. Scope is the
+	// per-asset scope overlay: "out"|"unknown", omitted when in-scope ("in").
+	// Both additive so Lát 1/2 consumers are unaffected.
+	Honeypot bool   `json:"honeypot,omitempty"`
+	Scope    string `json:"scope,omitempty"`
 }
 
 type mapEdge struct {
@@ -300,6 +305,7 @@ func (s *Server) getEngagementMap(w http.ResponseWriter, r *http.Request) {
 			ID: n.ID, Kind: string(n.Kind), Phase: phaseForKind(n.Kind),
 			Label: n.Label, Verified: n.Verified, Severity: sev,
 			Lifecycle: lifecycle, Active: n.Active, Badges: mapBadges(n.Lifecycle),
+			Honeypot: n.Honeypot, Scope: n.Scope,
 		})
 	}
 	// active_severity: active finding nodes only (fixed/absent/rejected drop out).
