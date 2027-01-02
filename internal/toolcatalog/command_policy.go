@@ -99,53 +99,28 @@ func ClassifyCommand(s string) string {
 	if len(tokens) == 0 {
 		return "remote_exec"
 	}
-	if isDestructiveTokens(tokens) || isOpaqueDangerousCommand(tokens, normalized) || matchesCustomDestructive(normalized) {
+	if _, ok := matchLocal(s); ok {
 		return "destructive"
 	}
-	if isPersistenceTokens(tokens, normalized) {
+	if _, ok := matchRules(tokens, normalized, "persistence", false); ok {
 		return "persistence"
 	}
 	return "remote_exec"
 }
 
-// isOpaqueDangerousCommand flags commands whose real effect the token classifier
-// cannot see because the payload is fetched, decoded or evaluated at runtime, or
-// executed through an interpreter primitive. These are escalated to destructive
-// (fail-closed) so an autonomous agent cannot slip a destructive action past the
-// static classifier by encoding or indirection.
-func isOpaqueDangerousCommand(tokens []string, normalized string) bool {
-	for _, tok := range tokens {
-		if commandTokenBase(tok) == "eval" {
-			return true
-		}
+// matchLocal returns the rule that makes a command destructive on our hosts.
+func matchLocal(s string) (string, bool) {
+	if p, ok := matchSQL(s); ok {
+		return p, true
 	}
-	// SQL data destruction.
-	if strings.Contains(normalized, "drop table") ||
-		strings.Contains(normalized, "drop database") ||
-		strings.Contains(normalized, "truncate table") {
-		return true
+	normalized := normalizeCommandText(s)
+	if p, ok := matchRules(commandTokens(s), normalized, "destructive", false); ok {
+		return p, true
 	}
-	// Interpreter shell-exec primitives: arbitrary command execution with a
-	// runtime-constructed, statically-opaque argument.
-	for _, p := range []string{"os.system", "subprocess", "pty.spawn", "popen(", "runtime.getruntime"} {
-		if strings.Contains(normalized, p) {
-			return true
-		}
+	if matchesCustomDestructive(normalized) {
+		return "PWNIX_EXTRA_DESTRUCTIVE_PATTERNS", true
 	}
-	// A fetched or decoded payload piped into a bare shell interpreter
-	// (curl|sh, base64 -d|bash): the content is unknowable at classify time.
-	payloadSource, bareShell := false, false
-	for i, tok := range tokens {
-		switch commandTokenBase(tok) {
-		case "curl", "wget", "fetch", "base64", "xxd", "openssl", "uudecode", "certutil":
-			payloadSource = true
-		case "sh", "bash", "zsh", "dash", "ksh":
-			if !shellHasScriptArg(tokens, i) {
-				bareShell = true
-			}
-		}
-	}
-	return payloadSource && bareShell
+	return "", false
 }
 
 // shellHasScriptArg reports whether the shell token at index i is followed by a
@@ -185,7 +160,8 @@ func normalizeCommandText(s string) string {
 }
 
 func commandTokens(s string) []string {
-	raw := strings.Fields(normalizeCommandText(s))
+	// Command substitution starts a new command.
+	raw := strings.Fields(strings.NewReplacer("$(", " ", "`", " ").Replace(normalizeCommandText(s)))
 	out := make([]string, 0, len(raw))
 	for _, tok := range raw {
 		tok = strings.Trim(tok, "\"'`()[]{}")
@@ -208,120 +184,4 @@ func commandTokenBase(tok string) string {
 	}
 	tok = strings.TrimSuffix(tok, ".exe")
 	return tok
-}
-
-func isDestructiveTokens(tokens []string) bool {
-	for i, tok := range tokens {
-		base := commandTokenBase(tok)
-		// Disk/filesystem destroyers (mkfs, mkfs.ext4, mkfs.xfs, ...).
-		if strings.HasPrefix(base, "mkfs") {
-			return true
-		}
-		switch base {
-		case "format", "format.com", "shutdown", "reboot", "reboot-computer",
-			"restart-computer", "stop-computer", "bcdedit",
-			"clear-disk", "initialize-disk",
-			// Disk/filesystem/data destroyers.
-			"dd", "shred", "wipefs", "sgdisk", "sfdisk", "fdisk", "parted",
-			"truncate", "mkfs":
-			return true
-		case "rm":
-			seenR, seenF := false, false
-			for j := i + 1; j < len(tokens); j++ {
-				flag := tokens[j]
-				if !strings.HasPrefix(flag, "-") {
-					continue
-				}
-				if strings.HasPrefix(flag, "--") {
-					name := strings.TrimPrefix(flag, "--")
-					if strings.HasPrefix(name, "recursive") {
-						seenR = true
-					}
-					if strings.HasPrefix(name, "force") {
-						seenF = true
-					}
-					continue
-				}
-				flags := strings.TrimPrefix(flag, "-")
-				if strings.Contains(flags, "r") {
-					seenR = true
-				}
-				if strings.Contains(flags, "f") {
-					seenF = true
-				}
-			}
-			if seenR && seenF {
-				return true
-			}
-		case "remove-item":
-			for j := i + 1; j < len(tokens); j++ {
-				t := strings.TrimPrefix(tokens[j], "-")
-				t = strings.TrimPrefix(t, "--")
-				if strings.HasPrefix(t, "recurse") || t == "r" || t == "rf" {
-					return true
-				}
-			}
-		case "del", "erase":
-			for j := i + 1; j < len(tokens); j++ {
-				if strings.HasPrefix(tokens[j], "/") {
-					return true
-				}
-			}
-		case "reg":
-			if i+1 < len(tokens) && commandTokenBase(tokens[i+1]) == "delete" {
-				return true
-			}
-		case "vssadmin":
-			for j := i + 1; j < len(tokens) && j <= i+2; j++ {
-				if commandTokenBase(tokens[j]) == "delete" {
-					return true
-				}
-			}
-		case "cipher":
-			for j := i + 1; j < len(tokens); j++ {
-				if strings.HasPrefix(tokens[j], "/w") {
-					return true
-				}
-			}
-		}
-	}
-	return false
-}
-
-func isPersistenceTokens(tokens []string, normalized string) bool {
-	if strings.Contains(normalized, "authorized_keys") {
-		return true
-	}
-	for i, tok := range tokens {
-		base := commandTokenBase(tok)
-		switch {
-		case base == "schtasks":
-			for j := i + 1; j < len(tokens); j++ {
-				t := commandTokenBase(tokens[j])
-				if t == "/create" || t == "-create" {
-					return true
-				}
-			}
-		case base == "sc":
-			if i+1 < len(tokens) && commandTokenBase(tokens[i+1]) == "create" {
-				return true
-			}
-		case base == "reg":
-			if i+1 < len(tokens) && commandTokenBase(tokens[i+1]) == "add" {
-				for j := i + 2; j < len(tokens); j++ {
-					t := tokens[j]
-					if strings.Contains(t, "\\run") || strings.HasSuffix(t, "\\run") {
-						return true
-					}
-				}
-			}
-		case base == "crontab":
-			return true
-		case base == "new-scheduledtask" || strings.HasPrefix(base, "new-scheduledtask"):
-			return true
-		case base == "new-localuser" || base == "add-localgroupmember":
-			return true
-		}
-	}
-	return false
 }

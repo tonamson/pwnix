@@ -455,7 +455,12 @@ func New(deps Deps) *Server {
 			pr.Get("/", s.getRetentionSettings)
 			pr.Put("/", s.updateRetentionSettings)
 		})
-		pr.Get("/api/v1/settings/command-guard", s.getCommandGuard)
+		pr.Route("/api/v1/settings/command-guard", func(pr chi.Router) {
+			pr.Get("/", s.getCommandGuard)
+			pr.Post("/", s.createCommandRule)
+			pr.Put("/{id}", s.updateCommandRule)
+			pr.Delete("/{id}", s.deleteCommandRule)
+		})
 		pr.Route("/api/v1/settings/llm-prompt", func(pr chi.Router) {
 			pr.Get("/", s.getLLMPromptSettings)
 			pr.Put("/", s.updateLLMPromptSettings)

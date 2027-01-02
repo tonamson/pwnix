@@ -32,6 +32,7 @@ import (
 	"pwnix/internal/campaign"
 	cloudpkg "pwnix/internal/cloud"
 	"pwnix/internal/cloudbroker"
+	"pwnix/internal/cmdrules"
 	"pwnix/internal/config"
 	"pwnix/internal/credinject"
 	"pwnix/internal/cryptoproof"
@@ -437,6 +438,7 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	logger.Info("rtw starting", "worker_id", cfg.WorkerID, "data_dir", cfg.DataDir, "log_dir", cfg.LogDir, "log_level", cfg.LogLevel)
+	toolcatalog.LoadEnvOverrides(logger)
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		logger.Error("create data dir", "error", err)
 		return err
@@ -447,6 +449,10 @@ func run() error {
 		return err
 	}
 	defer st.Close()
+	if err := cmdrules.Watch(ctx, st, logger); err != nil {
+		logger.Error("command rules", "error", err)
+		return err
+	}
 	st.TextSanitizer = ipRedactor.Redact
 	if err := platformtools.RegisterAll(); err != nil {
 		logger.Error("register M10 platform tools", "error", err)

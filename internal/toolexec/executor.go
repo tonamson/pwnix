@@ -420,6 +420,9 @@ func (e *Executor) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResu
 	if !ok {
 		return ExecuteResult{}, fmt.Errorf("%w: unknown tool %q", ErrDenied, req.ToolName)
 	}
+	if err := damagingPayload(manifest, req); err != nil {
+		return ExecuteResult{}, err
+	}
 	if isCloudToolManifest(manifest) {
 		return e.executeCloud(ctx, req, manifest, now)
 	}

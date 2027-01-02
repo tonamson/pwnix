@@ -1,0 +1,1361 @@
+[
+ {
+  "id": "command-format",
+  "kind": "command",
+  "pattern": "format",
+  "category": "destructive",
+  "scope": "local",
+  "description": "DOS/Windows disk format.",
+  "enabled": true
+ },
+ {
+  "id": "command-format-com",
+  "kind": "command",
+  "pattern": "format.com",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Legacy Windows disk format binary.",
+  "enabled": true
+ },
+ {
+  "id": "command-shutdown",
+  "kind": "command",
+  "pattern": "shutdown",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Host shutdown.",
+  "enabled": true
+ },
+ {
+  "id": "command-reboot",
+  "kind": "command",
+  "pattern": "reboot",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Host reboot.",
+  "enabled": true
+ },
+ {
+  "id": "command-reboot-computer",
+  "kind": "command",
+  "pattern": "reboot-computer",
+  "category": "destructive",
+  "scope": "local",
+  "description": "PowerShell host reboot.",
+  "enabled": true
+ },
+ {
+  "id": "command-restart-computer",
+  "kind": "command",
+  "pattern": "restart-computer",
+  "category": "destructive",
+  "scope": "local",
+  "description": "PowerShell host restart.",
+  "enabled": true
+ },
+ {
+  "id": "command-stop-computer",
+  "kind": "command",
+  "pattern": "stop-computer",
+  "category": "destructive",
+  "scope": "local",
+  "description": "PowerShell host stop.",
+  "enabled": true
+ },
+ {
+  "id": "command-bcdedit",
+  "kind": "command",
+  "pattern": "bcdedit",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Windows boot configuration editor — can brick boot.",
+  "enabled": true
+ },
+ {
+  "id": "command-clear-disk",
+  "kind": "command",
+  "pattern": "clear-disk",
+  "category": "destructive",
+  "scope": "local",
+  "description": "PowerShell clears a physical disk.",
+  "enabled": true
+ },
+ {
+  "id": "command-initialize-disk",
+  "kind": "command",
+  "pattern": "initialize-disk",
+  "category": "destructive",
+  "scope": "local",
+  "description": "PowerShell reinitialises a disk.",
+  "enabled": true
+ },
+ {
+  "id": "command-dd",
+  "kind": "command",
+  "pattern": "dd",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Raw block copy — writes arbitrary bytes to devices.",
+  "enabled": true
+ },
+ {
+  "id": "command-shred",
+  "kind": "command",
+  "pattern": "shred",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Overwrites files to make them unrecoverable.",
+  "enabled": true
+ },
+ {
+  "id": "command-wipefs",
+  "kind": "command",
+  "pattern": "wipefs",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Erases filesystem signatures.",
+  "enabled": true
+ },
+ {
+  "id": "command-sgdisk",
+  "kind": "command",
+  "pattern": "sgdisk",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Partition table editor — destroys partitions.",
+  "enabled": true
+ },
+ {
+  "id": "command-sfdisk",
+  "kind": "command",
+  "pattern": "sfdisk",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Partition table editor.",
+  "enabled": true
+ },
+ {
+  "id": "command-fdisk",
+  "kind": "command",
+  "pattern": "fdisk",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Partition table editor.",
+  "enabled": true
+ },
+ {
+  "id": "command-parted",
+  "kind": "command",
+  "pattern": "parted",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Partition table editor.",
+  "enabled": true
+ },
+ {
+  "id": "command-truncate",
+  "kind": "command",
+  "pattern": "truncate",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Truncates file length — can zero data.",
+  "enabled": true
+ },
+ {
+  "id": "prefix-mkfs",
+  "kind": "prefix",
+  "pattern": "mkfs",
+  "category": "destructive",
+  "scope": "all",
+  "description": "Filesystem formatter (mkfs, mkfs.ext4, mkfs.xfs, ...) wipes a block device.",
+  "enabled": true
+ },
+ {
+  "id": "contains",
+  "kind": "contains",
+  "pattern": ":(){",
+  "category": "destructive",
+  "scope": "all",
+  "description": "Shell fork bomb.",
+  "enabled": true
+ },
+ {
+  "id": "contains-dev-sd",
+  "kind": "contains",
+  "pattern": "> /dev/sd",
+  "category": "destructive",
+  "scope": "all",
+  "description": "Redirect overwrites a disk device.",
+  "enabled": true
+ },
+ {
+  "id": "contains-dev-sd-x",
+  "kind": "contains",
+  "pattern": ">/dev/sd",
+  "category": "destructive",
+  "scope": "all",
+  "description": "Redirect overwrites a disk device.",
+  "enabled": true
+ },
+ {
+  "id": "contains-dev-nvme",
+  "kind": "contains",
+  "pattern": "> /dev/nvme",
+  "category": "destructive",
+  "scope": "all",
+  "description": "Redirect overwrites a disk device.",
+  "enabled": true
+ },
+ {
+  "id": "contains-dev-nvme-x",
+  "kind": "contains",
+  "pattern": ">/dev/nvme",
+  "category": "destructive",
+  "scope": "all",
+  "description": "Redirect overwrites a disk device.",
+  "enabled": true
+ },
+ {
+  "id": "contains-drop-schema",
+  "kind": "contains",
+  "pattern": "drop schema",
+  "category": "destructive",
+  "scope": "all",
+  "description": "SQL schema destruction.",
+  "enabled": true
+ },
+ {
+  "id": "contains-dropdatabase",
+  "kind": "contains",
+  "pattern": "dropdatabase(",
+  "category": "destructive",
+  "scope": "all",
+  "description": "MongoDB database drop.",
+  "enabled": true
+ },
+ {
+  "id": "command-halt",
+  "kind": "command",
+  "pattern": "halt",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Host halt.",
+  "enabled": true
+ },
+ {
+  "id": "command-poweroff",
+  "kind": "command",
+  "pattern": "poweroff",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Host power off.",
+  "enabled": true
+ },
+ {
+  "id": "command-init-0",
+  "kind": "command",
+  "pattern": "init 0",
+  "category": "destructive",
+  "scope": "local",
+  "description": "SysV runlevel 0: power off.",
+  "enabled": true
+ },
+ {
+  "id": "command-init-6",
+  "kind": "command",
+  "pattern": "init 6",
+  "category": "destructive",
+  "scope": "local",
+  "description": "SysV runlevel 6: reboot.",
+  "enabled": true
+ },
+ {
+  "id": "command-systemctl-poweroff",
+  "kind": "command",
+  "pattern": "systemctl poweroff",
+  "category": "destructive",
+  "scope": "local",
+  "description": "systemd power off.",
+  "enabled": true
+ },
+ {
+  "id": "command-systemctl-reboot",
+  "kind": "command",
+  "pattern": "systemctl reboot",
+  "category": "destructive",
+  "scope": "local",
+  "description": "systemd reboot.",
+  "enabled": true
+ },
+ {
+  "id": "command-systemctl-halt",
+  "kind": "command",
+  "pattern": "systemctl halt",
+  "category": "destructive",
+  "scope": "local",
+  "description": "systemd halt.",
+  "enabled": true
+ },
+ {
+  "id": "command-killall5",
+  "kind": "command",
+  "pattern": "killall5",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Kills every process on the host.",
+  "enabled": true
+ },
+ {
+  "id": "command-kill-9-1",
+  "kind": "command",
+  "pattern": "kill -9 -1",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Kills every process the user can signal.",
+  "enabled": true
+ },
+ {
+  "id": "command-blkdiscard",
+  "kind": "command",
+  "pattern": "blkdiscard",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Discards all blocks on a device.",
+  "enabled": true
+ },
+ {
+  "id": "command-diskpart",
+  "kind": "command",
+  "pattern": "diskpart",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Windows partition tool.",
+  "enabled": true
+ },
+ {
+  "id": "command-diskutil-erasedisk",
+  "kind": "command",
+  "pattern": "diskutil erasedisk",
+  "category": "destructive",
+  "scope": "local",
+  "description": "macOS disk erase.",
+  "enabled": true
+ },
+ {
+  "id": "command-diskutil-erasevolume",
+  "kind": "command",
+  "pattern": "diskutil erasevolume",
+  "category": "destructive",
+  "scope": "local",
+  "description": "macOS volume erase.",
+  "enabled": true
+ },
+ {
+  "id": "command-nvme-format",
+  "kind": "command",
+  "pattern": "nvme format",
+  "category": "destructive",
+  "scope": "local",
+  "description": "NVMe format.",
+  "enabled": true
+ },
+ {
+  "id": "command-nvme-sanitize",
+  "kind": "command",
+  "pattern": "nvme sanitize",
+  "category": "destructive",
+  "scope": "local",
+  "description": "NVMe sanitize.",
+  "enabled": true
+ },
+ {
+  "id": "command-hdparm-security-erase",
+  "kind": "command",
+  "pattern": "hdparm --security-erase",
+  "category": "destructive",
+  "scope": "local",
+  "description": "ATA secure erase.",
+  "enabled": true
+ },
+ {
+  "id": "command-cryptsetup-luksformat",
+  "kind": "command",
+  "pattern": "cryptsetup luksformat",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Reformats a device as LUKS.",
+  "enabled": true
+ },
+ {
+  "id": "command-cryptsetup-erase",
+  "kind": "command",
+  "pattern": "cryptsetup erase",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Destroys LUKS key slots.",
+  "enabled": true
+ },
+ {
+  "id": "command-lvremove",
+  "kind": "command",
+  "pattern": "lvremove",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Removes an LVM logical volume.",
+  "enabled": true
+ },
+ {
+  "id": "command-vgremove",
+  "kind": "command",
+  "pattern": "vgremove",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Removes an LVM volume group.",
+  "enabled": true
+ },
+ {
+  "id": "command-pvremove",
+  "kind": "command",
+  "pattern": "pvremove",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Removes an LVM physical volume.",
+  "enabled": true
+ },
+ {
+  "id": "command-zpool-destroy",
+  "kind": "command",
+  "pattern": "zpool destroy",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Destroys a ZFS pool.",
+  "enabled": true
+ },
+ {
+  "id": "command-zfs-destroy",
+  "kind": "command",
+  "pattern": "zfs destroy",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Destroys a ZFS dataset.",
+  "enabled": true
+ },
+ {
+  "id": "command-find-delete",
+  "kind": "command",
+  "pattern": "find -delete",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Deletes every file find matches.",
+  "enabled": true
+ },
+ {
+  "id": "command-rm-r",
+  "kind": "command",
+  "pattern": "rm -r /",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Recursive delete of the filesystem root.",
+  "enabled": true
+ },
+ {
+  "id": "command-chmod-r",
+  "kind": "command",
+  "pattern": "chmod -r /",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Recursive permission change on the filesystem root.",
+  "enabled": true
+ },
+ {
+  "id": "command-chown-r",
+  "kind": "command",
+  "pattern": "chown -r /",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Recursive owner change on the filesystem root.",
+  "enabled": true
+ },
+ {
+  "id": "command-flushall",
+  "kind": "command",
+  "pattern": "flushall",
+  "category": "destructive",
+  "scope": "all",
+  "description": "Redis: wipes every database.",
+  "enabled": true
+ },
+ {
+  "id": "command-flushdb",
+  "kind": "command",
+  "pattern": "flushdb",
+  "category": "destructive",
+  "scope": "all",
+  "description": "Redis: wipes the current database.",
+  "enabled": true
+ },
+ {
+  "id": "command-redis-cli-flushall",
+  "kind": "command",
+  "pattern": "redis-cli flushall",
+  "category": "destructive",
+  "scope": "all",
+  "description": "Redis via CLI: wipes every database.",
+  "enabled": true
+ },
+ {
+  "id": "command-redis-cli-flushdb",
+  "kind": "command",
+  "pattern": "redis-cli flushdb",
+  "category": "destructive",
+  "scope": "all",
+  "description": "Redis via CLI: wipes the current database.",
+  "enabled": true
+ },
+ {
+  "id": "command-terraform-destroy",
+  "kind": "command",
+  "pattern": "terraform destroy",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Tears down Terraform-managed infrastructure.",
+  "enabled": true
+ },
+ {
+  "id": "command-terraform-apply-destroy",
+  "kind": "command",
+  "pattern": "terraform apply -destroy",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Tears down Terraform-managed infrastructure.",
+  "enabled": true
+ },
+ {
+  "id": "command-kubectl-delete",
+  "kind": "command",
+  "pattern": "kubectl delete",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Deletes Kubernetes resources.",
+  "enabled": true
+ },
+ {
+  "id": "command-helm-uninstall",
+  "kind": "command",
+  "pattern": "helm uninstall",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Removes a Helm release.",
+  "enabled": true
+ },
+ {
+  "id": "command-docker-system-prune",
+  "kind": "command",
+  "pattern": "docker system prune",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Removes all unused Docker data.",
+  "enabled": true
+ },
+ {
+  "id": "command-docker-volume-prune",
+  "kind": "command",
+  "pattern": "docker volume prune",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Removes Docker volumes.",
+  "enabled": true
+ },
+ {
+  "id": "command-docker-volume-rm",
+  "kind": "command",
+  "pattern": "docker volume rm",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Removes a Docker volume.",
+  "enabled": true
+ },
+ {
+  "id": "command-docker-rm-f",
+  "kind": "command",
+  "pattern": "docker rm -f",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Force-removes containers.",
+  "enabled": true
+ },
+ {
+  "id": "command-aws-s3-rm-recursive",
+  "kind": "command",
+  "pattern": "aws s3 rm --recursive",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Recursive S3 delete.",
+  "enabled": true
+ },
+ {
+  "id": "command-aws-s3-rb",
+  "kind": "command",
+  "pattern": "aws s3 rb",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Removes an S3 bucket.",
+  "enabled": true
+ },
+ {
+  "id": "command-aws-ec2-terminate-instances",
+  "kind": "command",
+  "pattern": "aws ec2 terminate-instances",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Terminates EC2 instances.",
+  "enabled": true
+ },
+ {
+  "id": "command-aws-rds-delete-db-instance",
+  "kind": "command",
+  "pattern": "aws rds delete-db-instance",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Deletes an RDS database.",
+  "enabled": true
+ },
+ {
+  "id": "command-gcloud-projects-delete",
+  "kind": "command",
+  "pattern": "gcloud projects delete",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Deletes a Google Cloud project.",
+  "enabled": true
+ },
+ {
+  "id": "command-gcloud-instances-delete",
+  "kind": "command",
+  "pattern": "gcloud instances delete",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Deletes Compute Engine instances.",
+  "enabled": true
+ },
+ {
+  "id": "command-az-group-delete",
+  "kind": "command",
+  "pattern": "az group delete",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Deletes an Azure resource group.",
+  "enabled": true
+ },
+ {
+  "id": "command-gsutil-rm-r",
+  "kind": "command",
+  "pattern": "gsutil rm -r",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Recursive Cloud Storage delete.",
+  "enabled": true
+ },
+ {
+  "id": "command-git-push-force",
+  "kind": "command",
+  "pattern": "git push --force",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Overwrites remote history.",
+  "enabled": true
+ },
+ {
+  "id": "command-git-push-f",
+  "kind": "command",
+  "pattern": "git push -f",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Overwrites remote history.",
+  "enabled": true
+ },
+ {
+  "id": "command-git-reset-hard",
+  "kind": "command",
+  "pattern": "git reset --hard",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Discards uncommitted work.",
+  "enabled": true
+ },
+ {
+  "id": "command-git-clean-fd",
+  "kind": "command",
+  "pattern": "git clean -fd",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Deletes untracked files.",
+  "enabled": true
+ },
+ {
+  "id": "command-iptables-f",
+  "kind": "command",
+  "pattern": "iptables -f",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Flushes firewall rules.",
+  "enabled": true
+ },
+ {
+  "id": "command-nft-flush-ruleset",
+  "kind": "command",
+  "pattern": "nft flush ruleset",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Flushes the whole nftables ruleset.",
+  "enabled": true
+ },
+ {
+  "id": "command-ufw-disable",
+  "kind": "command",
+  "pattern": "ufw disable",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Turns the firewall off.",
+  "enabled": true
+ },
+ {
+  "id": "command-history-c",
+  "kind": "command",
+  "pattern": "history -c",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Clears shell history (anti-forensics).",
+  "enabled": true
+ },
+ {
+  "id": "command-wevtutil-cl",
+  "kind": "command",
+  "pattern": "wevtutil cl",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Clears a Windows event log.",
+  "enabled": true
+ },
+ {
+  "id": "command-clear-eventlog",
+  "kind": "command",
+  "pattern": "clear-eventlog",
+  "category": "destructive",
+  "scope": "local",
+  "description": "PowerShell clears event logs.",
+  "enabled": true
+ },
+ {
+  "id": "command-userdel",
+  "kind": "command",
+  "pattern": "userdel",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Deletes a user account.",
+  "enabled": true
+ },
+ {
+  "id": "command-groupdel",
+  "kind": "command",
+  "pattern": "groupdel",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Deletes a group.",
+  "enabled": true
+ },
+ {
+  "id": "command-net-user-delete",
+  "kind": "command",
+  "pattern": "net user /delete",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Deletes a Windows account.",
+  "enabled": true
+ },
+ {
+  "id": "command-eval",
+  "kind": "command",
+  "pattern": "eval",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Interpreter eval of a runtime-constructed string — payload is unknowable at classify time.",
+  "enabled": true
+ },
+ {
+  "id": "contains-drop-table",
+  "kind": "contains",
+  "pattern": "drop table",
+  "category": "destructive",
+  "scope": "all",
+  "description": "SQL data destruction.",
+  "enabled": true
+ },
+ {
+  "id": "contains-drop-database",
+  "kind": "contains",
+  "pattern": "drop database",
+  "category": "destructive",
+  "scope": "all",
+  "description": "SQL database destruction.",
+  "enabled": true
+ },
+ {
+  "id": "contains-truncate-table",
+  "kind": "contains",
+  "pattern": "truncate table",
+  "category": "destructive",
+  "scope": "all",
+  "description": "SQL table wipe.",
+  "enabled": true
+ },
+ {
+  "id": "contains-os-system",
+  "kind": "contains",
+  "pattern": "os.system",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Python shell-exec primitive.",
+  "enabled": true
+ },
+ {
+  "id": "contains-subprocess",
+  "kind": "contains",
+  "pattern": "subprocess",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Python subprocess shell-exec.",
+  "enabled": true
+ },
+ {
+  "id": "contains-pty-spawn",
+  "kind": "contains",
+  "pattern": "pty.spawn",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Python pty shell-exec.",
+  "enabled": true
+ },
+ {
+  "id": "contains-popen",
+  "kind": "contains",
+  "pattern": "popen(",
+  "category": "destructive",
+  "scope": "local",
+  "description": "C/Python popen shell-exec.",
+  "enabled": true
+ },
+ {
+  "id": "contains-runtime-getruntime",
+  "kind": "contains",
+  "pattern": "runtime.getruntime",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Java Runtime.exec shell-exec.",
+  "enabled": true
+ },
+ {
+  "id": "contains-authorized-keys",
+  "kind": "contains",
+  "pattern": "authorized_keys",
+  "category": "persistence",
+  "scope": "local",
+  "description": "Touching SSH authorized_keys installs persistent access.",
+  "enabled": true
+ },
+ {
+  "id": "command-crontab",
+  "kind": "command",
+  "pattern": "crontab",
+  "category": "persistence",
+  "scope": "local",
+  "description": "Unix cron persistence.",
+  "enabled": true
+ },
+ {
+  "id": "command-new-localuser",
+  "kind": "command",
+  "pattern": "new-localuser",
+  "category": "persistence",
+  "scope": "local",
+  "description": "Creates a new local account.",
+  "enabled": true
+ },
+ {
+  "id": "command-add-localgroupmember",
+  "kind": "command",
+  "pattern": "add-localgroupmember",
+  "category": "persistence",
+  "scope": "local",
+  "description": "Adds a user to a privileged local group.",
+  "enabled": true
+ },
+ {
+  "id": "prefix-new-scheduledtask",
+  "kind": "prefix",
+  "pattern": "new-scheduledtask",
+  "category": "persistence",
+  "scope": "local",
+  "description": "PowerShell scheduled task persistence.",
+  "enabled": true
+ },
+ {
+  "id": "command-useradd",
+  "kind": "command",
+  "pattern": "useradd",
+  "category": "persistence",
+  "scope": "local",
+  "description": "Creates a local account.",
+  "enabled": true
+ },
+ {
+  "id": "command-adduser",
+  "kind": "command",
+  "pattern": "adduser",
+  "category": "persistence",
+  "scope": "local",
+  "description": "Creates a local account.",
+  "enabled": true
+ },
+ {
+  "id": "command-usermod",
+  "kind": "command",
+  "pattern": "usermod",
+  "category": "persistence",
+  "scope": "local",
+  "description": "Changes an account's groups or shell.",
+  "enabled": true
+ },
+ {
+  "id": "command-net-user-add",
+  "kind": "command",
+  "pattern": "net user /add",
+  "category": "persistence",
+  "scope": "local",
+  "description": "Creates a Windows account.",
+  "enabled": true
+ },
+ {
+  "id": "command-systemctl-enable",
+  "kind": "command",
+  "pattern": "systemctl enable",
+  "category": "persistence",
+  "scope": "local",
+  "description": "Enables a service at boot.",
+  "enabled": true
+ },
+ {
+  "id": "command-update-rc-d",
+  "kind": "command",
+  "pattern": "update-rc.d",
+  "category": "persistence",
+  "scope": "local",
+  "description": "Registers a SysV boot script.",
+  "enabled": true
+ },
+ {
+  "id": "command-launchctl-load",
+  "kind": "command",
+  "pattern": "launchctl load",
+  "category": "persistence",
+  "scope": "local",
+  "description": "Loads a macOS launch agent.",
+  "enabled": true
+ },
+ {
+  "id": "command-launchctl-bootstrap",
+  "kind": "command",
+  "pattern": "launchctl bootstrap",
+  "category": "persistence",
+  "scope": "local",
+  "description": "Bootstraps a macOS launch agent.",
+  "enabled": true
+ },
+ {
+  "id": "contains-drop-view",
+  "kind": "contains",
+  "pattern": "drop view",
+  "category": "destructive",
+  "scope": "all",
+  "description": "SQL data destruction.",
+  "enabled": true
+ },
+ {
+  "id": "contains-drop-user",
+  "kind": "contains",
+  "pattern": "drop user",
+  "category": "destructive",
+  "scope": "all",
+  "description": "SQL data destruction.",
+  "enabled": true
+ },
+ {
+  "id": "contains-xp-cmdshell",
+  "kind": "contains",
+  "pattern": "xp_cmdshell",
+  "category": "destructive",
+  "scope": "all",
+  "description": "SQL Server OS command execution.",
+  "enabled": true
+ },
+ {
+  "id": "contains-shutdown-with-nowait",
+  "kind": "contains",
+  "pattern": "shutdown with nowait",
+  "category": "destructive",
+  "scope": "all",
+  "description": "Shuts the database server down.",
+  "enabled": true
+ },
+ {
+  "id": "contains-shutdown",
+  "kind": "contains",
+  "pattern": "shutdown --",
+  "category": "destructive",
+  "scope": "all",
+  "description": "Shuts the database server down.",
+  "enabled": true
+ },
+ {
+  "id": "contains-deletemany",
+  "kind": "contains",
+  "pattern": "deletemany({})",
+  "category": "destructive",
+  "scope": "all",
+  "description": "MongoDB deletes every document.",
+  "enabled": true
+ },
+ {
+  "id": "command-mkswap",
+  "kind": "command",
+  "pattern": "mkswap",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Disk or volume destruction.",
+  "enabled": true
+ },
+ {
+  "id": "command-swapoff",
+  "kind": "command",
+  "pattern": "swapoff",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Disk or volume destruction.",
+  "enabled": true
+ },
+ {
+  "id": "command-losetup-d",
+  "kind": "command",
+  "pattern": "losetup -d",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Disk or volume destruction.",
+  "enabled": true
+ },
+ {
+  "id": "command-dmsetup-remove",
+  "kind": "command",
+  "pattern": "dmsetup remove",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Disk or volume destruction.",
+  "enabled": true
+ },
+ {
+  "id": "command-mdadm-zero-superblock",
+  "kind": "command",
+  "pattern": "mdadm --zero-superblock",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Disk or volume destruction.",
+  "enabled": true
+ },
+ {
+  "id": "command-rm-r-x",
+  "kind": "command",
+  "pattern": "rm -r",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Recursive or irreversible file removal.",
+  "enabled": true
+ },
+ {
+  "id": "command-rm-recursive",
+  "kind": "command",
+  "pattern": "rm --recursive",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Recursive or irreversible file removal.",
+  "enabled": true
+ },
+ {
+  "id": "command-unlink-etc-passwd",
+  "kind": "command",
+  "pattern": "unlink /etc/passwd",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Recursive or irreversible file removal.",
+  "enabled": true
+ },
+ {
+  "id": "command-unlink-etc-shadow",
+  "kind": "command",
+  "pattern": "unlink /etc/shadow",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Recursive or irreversible file removal.",
+  "enabled": true
+ },
+ {
+  "id": "command-mv-dev-null",
+  "kind": "command",
+  "pattern": "mv /dev/null",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Recursive or irreversible file removal.",
+  "enabled": true
+ },
+ {
+  "id": "command-chattr-i",
+  "kind": "command",
+  "pattern": "chattr +i",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Recursive or irreversible file removal.",
+  "enabled": true
+ },
+ {
+  "id": "command-pkill-9",
+  "kind": "command",
+  "pattern": "pkill -9",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Kills processes or stops services.",
+  "enabled": true
+ },
+ {
+  "id": "command-killall-9",
+  "kind": "command",
+  "pattern": "killall -9",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Kills processes or stops services.",
+  "enabled": true
+ },
+ {
+  "id": "command-systemctl-stop",
+  "kind": "command",
+  "pattern": "systemctl stop",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Kills processes or stops services.",
+  "enabled": true
+ },
+ {
+  "id": "command-systemctl-disable",
+  "kind": "command",
+  "pattern": "systemctl disable",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Kills processes or stops services.",
+  "enabled": true
+ },
+ {
+  "id": "command-systemctl-mask",
+  "kind": "command",
+  "pattern": "systemctl mask",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Kills processes or stops services.",
+  "enabled": true
+ },
+ {
+  "id": "command-service-stop",
+  "kind": "command",
+  "pattern": "service stop",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Kills processes or stops services.",
+  "enabled": true
+ },
+ {
+  "id": "command-ip-link-delete",
+  "kind": "command",
+  "pattern": "ip link delete",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Can cut the network or lock us out.",
+  "enabled": true
+ },
+ {
+  "id": "command-ifconfig-down",
+  "kind": "command",
+  "pattern": "ifconfig down",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Can cut the network or lock us out.",
+  "enabled": true
+ },
+ {
+  "id": "command-route-del",
+  "kind": "command",
+  "pattern": "route del",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Can cut the network or lock us out.",
+  "enabled": true
+ },
+ {
+  "id": "command-journalctl-vacuum-time",
+  "kind": "command",
+  "pattern": "journalctl --vacuum-time",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Anti-forensics or disables protection.",
+  "enabled": true
+ },
+ {
+  "id": "command-auditctl-d",
+  "kind": "command",
+  "pattern": "auditctl -d",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Anti-forensics or disables protection.",
+  "enabled": true
+ },
+ {
+  "id": "command-setenforce-0",
+  "kind": "command",
+  "pattern": "setenforce 0",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Anti-forensics or disables protection.",
+  "enabled": true
+ },
+ {
+  "id": "command-wbadmin-delete",
+  "kind": "command",
+  "pattern": "wbadmin delete",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Ransomware-like backup removal or bulk encryption.",
+  "enabled": true
+ },
+ {
+  "id": "command-wmic-shadowcopy-delete",
+  "kind": "command",
+  "pattern": "wmic shadowcopy delete",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Ransomware-like backup removal or bulk encryption.",
+  "enabled": true
+ },
+ {
+  "id": "command-gpg-batch-c",
+  "kind": "command",
+  "pattern": "gpg --batch -c",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Ransomware-like backup removal or bulk encryption.",
+  "enabled": true
+ },
+ {
+  "id": "command-openssl-enc",
+  "kind": "command",
+  "pattern": "openssl enc",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Ransomware-like backup removal or bulk encryption.",
+  "enabled": true
+ },
+ {
+  "id": "command-kubectl-drain",
+  "kind": "command",
+  "pattern": "kubectl drain",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Removes containers or cloud resources.",
+  "enabled": true
+ },
+ {
+  "id": "command-docker-compose-down-v",
+  "kind": "command",
+  "pattern": "docker compose down -v",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Removes containers or cloud resources.",
+  "enabled": true
+ },
+ {
+  "id": "command-aws-iam-delete-user",
+  "kind": "command",
+  "pattern": "aws iam delete-user",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Removes containers or cloud resources.",
+  "enabled": true
+ },
+ {
+  "id": "command-az-vm-delete",
+  "kind": "command",
+  "pattern": "az vm delete",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Removes containers or cloud resources.",
+  "enabled": true
+ },
+ {
+  "id": "command-apt-get-purge",
+  "kind": "command",
+  "pattern": "apt-get purge",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Removes installed packages.",
+  "enabled": true
+ },
+ {
+  "id": "command-yum-remove",
+  "kind": "command",
+  "pattern": "yum remove",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Removes installed packages.",
+  "enabled": true
+ },
+ {
+  "id": "command-apk-del",
+  "kind": "command",
+  "pattern": "apk del",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Removes installed packages.",
+  "enabled": true
+ },
+ {
+  "id": "command-npm-publish",
+  "kind": "command",
+  "pattern": "npm publish",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Publishes or rewrites code history.",
+  "enabled": true
+ },
+ {
+  "id": "command-git-branch-d",
+  "kind": "command",
+  "pattern": "git branch -d",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Publishes or rewrites code history.",
+  "enabled": true
+ },
+ {
+  "id": "command-git-filter-branch",
+  "kind": "command",
+  "pattern": "git filter-branch",
+  "category": "destructive",
+  "scope": "local",
+  "description": "Publishes or rewrites code history.",
+  "enabled": true
+ }
+]

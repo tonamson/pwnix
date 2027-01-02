@@ -313,6 +313,10 @@ PUT /api/v1/settings/rate-limits/rules/{id}
 DELETE /api/v1/settings/rate-limits/rules/{id}
 GET /api/v1/settings/retention
 PUT /api/v1/settings/retention
+GET /api/v1/settings/command-guard
+POST /api/v1/settings/command-guard
+PUT /api/v1/settings/command-guard/{id}
+DELETE /api/v1/settings/command-guard/{id}
 GET /api/v1/settings/llm-prompt
 PUT /api/v1/settings/llm-prompt
 DELETE /api/v1/settings/llm-prompt
