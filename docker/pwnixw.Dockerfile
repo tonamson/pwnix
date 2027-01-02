@@ -27,7 +27,8 @@ COPY . .
 ARG PWNIX_VERSION=dev
 ARG PWNIX_COMMIT=unknown
 ARG PWNIX_DATE=unknown
-RUN LDFLAGS="-buildid= -X pwnix/internal/buildinfo.Version=${PWNIX_VERSION} -X pwnix/internal/buildinfo.Commit=${PWNIX_COMMIT} -X pwnix/internal/buildinfo.Date=${PWNIX_DATE}" && \
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    LDFLAGS="-buildid= -X pwnix/internal/buildinfo.Version=${PWNIX_VERSION} -X pwnix/internal/buildinfo.Commit=${PWNIX_COMMIT} -X pwnix/internal/buildinfo.Date=${PWNIX_DATE}" && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="$LDFLAGS" -o /out/pwnixw ./cmd/pwnixw && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnixguard ./cmd/pwnixguard && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnix-fetch ./cmd/pwnix-fetch && \

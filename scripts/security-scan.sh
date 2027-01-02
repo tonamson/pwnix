@@ -31,7 +31,7 @@ Default offline inventory (no network required):
          remote module metadata lookups)
       docker run --rm --network none -v '<repo>/web:/src/web:ro' -w /src/web \
         -e HOME=/tmp -e npm_config_cache=/tmp/npm-cache \
-        node:26-alpine@sha256:01355dab29982267565decbea1a3aa4a033dc5ab3452ad4df1fe412562b4bbbf \
+        node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 \
         sh -c 'npm ls --all --json --package-lock-only'
         (lockfile-only dependency tree; mounts only <repo>/web read-only,
          requires no node_modules volume and no network; clean checkouts work)
@@ -86,8 +86,8 @@ mkdir -p "$REPORT_DIR"
 chmod 700 "$REPORT_DIR"
 
 # The node image is pinned in compose.yaml and verified in internal/hardening
-# (node:26-alpine@sha256:0135...). It is used only for offline lockfile inventory.
-NODE_IMAGE_REF="node:26-alpine@sha256:01355dab29982267565decbea1a3aa4a033dc5ab3452ad4df1fe412562b4bbbf"
+# (node:26-alpine@sha256:5f34...). It is used only for offline lockfile inventory.
+NODE_IMAGE_REF="node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33"
 GO_METHOD="go list -m -e all (GOPROXY=off; offline module cache)"
 WEB_METHOD="npm ls --all --json --package-lock-only (lockfile-only; read-only web mount; --network none)"
 IMAGE_METHOD="offline repo pinned-image reference scan"

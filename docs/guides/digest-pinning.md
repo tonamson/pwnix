@@ -50,7 +50,7 @@ a new architecture or platform.
 |---|---|---|---|
 | `alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f` | 2026-12-23 | registry manifest digest (re-inspect for platform list) | `docker buildx imagetools inspect` |
 | `golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe` | 2026-12-23 | registry manifest digest (re-inspect for platform list) | `docker buildx imagetools inspect` |
-| `node:26-alpine@sha256:01355dab29982267565decbea1a3aa4a033dc5ab3452ad4df1fe412562b4bbbf` | 2027-01-01 | registry manifest digest (re-inspect for platform list) | `docker buildx imagetools inspect` |
+| `node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33` | 2027-01-02 | registry manifest digest (re-inspect for platform list) | `docker buildx imagetools inspect` |
 | `docker:29-dind@sha256:2e5afaf0dca61bfd7da2939d4d446772b9fdcd2f9da0d18a4613d4a454dfb30c` | 2026-12-23 | registry manifest digest (re-inspect for platform list) | `docker buildx imagetools inspect` |
 | `debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c` | 2026-12-23 | registry manifest digest (re-inspect for platform list) | `docker buildx imagetools inspect` |
 | `node:24.22.1-bookworm-slim@sha256:be8204d4bd327363357f532187b752ff62759c31bedf98e9e18fc08c9cbd605c` | 2026-12-23 | registry manifest digest (re-inspect for platform list) | `docker buildx imagetools inspect` |

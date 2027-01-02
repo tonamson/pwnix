@@ -67,11 +67,11 @@ fi
 # Reclaim Docker disk before building (the build fails with "no space left on
 # device" when /var/lib/docker fills). NEVER prune volumes — they hold lab/VM
 # state and the data dir's neighbours. By default: stopped containers, dangling
-# images, and ALL build cache; --clean also drops every unused image (re-pulled
-# on next use).
+# images, and build cache above 15GB (the rest is what makes rebuilds fast);
+# --clean also drops every unused image (re-pulled on next use).
 echo "==> Reclaiming Docker disk (volumes are never touched)"
 docker container prune -f >/dev/null 2>&1 || true
-docker builder prune -af >/dev/null 2>&1 || true
+docker builder prune -f --max-used-space 15GB >/dev/null 2>&1 || true
 if [ "$DEEP_CLEAN" -eq 1 ]; then
   docker image prune -af >/dev/null 2>&1 || true
 else

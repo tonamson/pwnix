@@ -1,9 +1,9 @@
-FROM node:26-alpine@sha256:01355dab29982267565decbea1a3aa4a033dc5ab3452ad4df1fe412562b4bbbf AS web-build
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS web-build
 WORKDIR /web
 COPY web/package*.json ./
 RUN npm ci
 COPY web/ ./
-RUN npm run build
+RUN --mount=type=cache,target=/web/.next/cache npm run build
 
 FROM golang:1.26-alpine@sha256:4d2cf55d41880773be5cf6ad35fbdd53d3555d44e476a7892594482eac973bbe AS go-build
 WORKDIR /src
@@ -14,7 +14,8 @@ COPY --from=web-build /web/out ./cmd/pwnixd/webdist
 ARG PWNIX_VERSION=dev
 ARG PWNIX_COMMIT=unknown
 ARG PWNIX_DATE=unknown
-RUN LDFLAGS="-buildid= -X pwnix/internal/buildinfo.Version=${PWNIX_VERSION} -X pwnix/internal/buildinfo.Commit=${PWNIX_COMMIT} -X pwnix/internal/buildinfo.Date=${PWNIX_DATE}" && \
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    LDFLAGS="-buildid= -X pwnix/internal/buildinfo.Version=${PWNIX_VERSION} -X pwnix/internal/buildinfo.Commit=${PWNIX_COMMIT} -X pwnix/internal/buildinfo.Date=${PWNIX_DATE}" && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="$LDFLAGS" -o /out/pwnixd ./cmd/pwnixd && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/rtbackup ./cmd/pwnixbackup && \
     CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-buildid=" -o /out/pwnixops ./cmd/pwnixops && \
