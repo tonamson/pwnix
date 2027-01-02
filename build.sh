@@ -16,19 +16,24 @@
 # compose.dev.yaml.
 #
 # Usage:
-#   ./build.sh               # DEV: rtd+rtw+dind+web, all watching, then tail logs
+#   ./build.sh               # default: everything on :8787 — web static export
+#                            #   baked into the rtd image, UI + API one port, no
+#                            #   separate next-dev container. Update flow:
+#                            #   git pull && ./build.sh
 #   ./build.sh lab dvwa      # also bring up extra services (labs/db) by name
 #   ./build.sh --no-logs     # don't tail docker logs at the end
-#   ./build.sh --prod        # PROD: bake the web static export into the rtd
-#                            #   image (no next dev); UI + API served on :8787.
-#                            #   Update flow: git pull && ./build.sh --prod
+#   ./build.sh --dev         # hot-reload loop: next dev on :3100 + air, for
+#                            #   editing web/Go without a rebuild each change.
+#   ./build.sh --prod        # explicit alias for the default (:8787) build.
 #
 # Ctrl-C only detaches the log tail; containers keep running.
 # Stop everything: docker compose -f compose.yaml -f compose.dev.yaml --profile dev down
 set -euo pipefail
 cd "$(dirname "$0")"
 
-PROD=0
+# Default to the single-port :8787 baked build; --dev opts into the hot-reload
+# split (next dev :3100 + air). --prod stays as an explicit alias of the default.
+PROD=1
 FOLLOW_LOGS=1
 DEEP_CLEAN=0
 EXTRA_SERVICES=()
@@ -36,6 +41,7 @@ EXTRA_SERVICES=()
 for arg in "$@"; do
   case "$arg" in
     --prod) PROD=1 ;;
+    --dev) PROD=0 ;;
     --no-logs) FOLLOW_LOGS=0 ;;
     --clean) DEEP_CLEAN=1 ;;
     --*) echo "unknown flag: $arg" >&2; exit 2 ;;
