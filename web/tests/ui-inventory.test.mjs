@@ -40,6 +40,6 @@ test('inventory is deterministic and records control verdict families', async ()
   assert.ok(verdicts.some((n) => n > 0), 'at least one control is classified');
   assert.ok(a.totals.controls > 50, 'inventory scans interactive controls');
   assert.ok(a.pages.some((p) => p.route === '/settings/general'));
-  assert.ok(a.navHrefs.includes('/'));
+  assert.ok(a.navHrefs.includes('/engagements'));
   assert.ok(a.settingsTabs.includes('general'));
 });

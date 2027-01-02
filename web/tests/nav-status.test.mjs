@@ -67,6 +67,8 @@ test('every required non-settings route is reachable from navigation or settings
   const {sections} = parseSettingsSections();
   const tabRoutes = new Set(sections.flatMap((s) => s.tabs.map((t) => `/settings/${t}`)));
   for (const route of REQUIRED_ROUTES) {
+    // `/` (new project) is opened from the project list and the logo.
+    if (route === '/') continue;
     if (route.startsWith('/settings')) {
       assert.ok(navHrefs.has('/settings/general') || tabRoutes.has(route), `settings route ${route} reachable`);
       if (route !== '/settings' && route !== '/settings/general') {

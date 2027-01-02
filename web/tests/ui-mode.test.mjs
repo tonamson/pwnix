@@ -13,7 +13,7 @@ const read = (rel) => readFileSync(new URL(rel, import.meta.url), 'utf8');
 const en = JSON.parse(read('../messages/en.json'));
 const vi = JSON.parse(read('../messages/vi.json'));
 
-const CORE_ROUTES = ['/', '/engagements', '/approvals', '/settings/general'];
+const CORE_ROUTES = ['/engagements', '/approvals', '/settings/general'];
 
 test('defaults to the simple view so end-users get the clean UI first', () => {
   assert.equal(DEFAULT_UI_MODE, 'advanced');
@@ -54,7 +54,7 @@ test('partitionNav shows only core items and collects the rest in simple mode', 
   assert.deepEqual(result.advanced.map((i) => i.href), ['/x', '/y', '/z']);
 });
 
-test('Sidebar marks exactly the four daily pages as core, each with a plain label and description', () => {
+test('Sidebar marks exactly the three daily pages as core, each with a plain label and description', () => {
   const src = read('../components/Sidebar.tsx');
   assert.ok(src.includes("from '@/lib/ui-mode.mjs'"), 'Sidebar imports the ui-mode helper');
   assert.ok(src.includes('partitionNav'), 'Sidebar uses partitionNav');
@@ -65,11 +65,11 @@ test('Sidebar marks exactly the four daily pages as core, each with a plain labe
     const block = src.slice(at, at + 240);
     assert.ok(block.includes("tier: 'core'"), `core route ${route} is tagged tier:'core'`);
   }
-  // Four core items (chat-first nav: Chat, Projects, Approvals, Settings); the
+  // Three core items (Projects, Approvals, Settings); the
   // rest moved to Advanced. Each core item has a plain label and a description.
-  assert.equal((src.match(/tier: 'core'/g) || []).length, 4, 'exactly four core items');
-  assert.equal((src.match(/simpleLabelKey:/g) || []).length, 4, 'each core item has a plain label');
-  assert.equal((src.match(/descKey:/g) || []).length, 4, 'each core item has a description');
+  assert.equal((src.match(/tier: 'core'/g) || []).length, 3, 'exactly three core items');
+  assert.equal((src.match(/simpleLabelKey:/g) || []).length, 3, 'each core item has a plain label');
+  assert.equal((src.match(/descKey:/g) || []).length, 3, 'each core item has a description');
 });
 
 test('Topbar shows the Simple/Advanced toggle', () => {

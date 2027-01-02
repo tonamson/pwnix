@@ -8,7 +8,6 @@ import {partitionNav} from '@/lib/ui-mode.mjs';
 import {useUiMode} from './use-ui-mode';
 
 export type NavIconName =
-  | 'dashboard'
   | 'engagements'
   | 'campaigns'
   | 'runs'
@@ -60,23 +59,13 @@ export const NAV_GROUPS: NavGroup[] = [
     key: 'overview',
     items: [
       {
-        href: '/',
-        labelKey: 'dashboard',
-        icon: 'dashboard',
-        exact: true,
-        tier: 'core',
-        simpleLabelKey: 'simpleDashboard',
-        descKey: 'descDashboard',
-        coreOrder: 1,
-      },
-      {
         href: '/engagements',
         labelKey: 'engagements',
         icon: 'engagements',
         tier: 'core',
         simpleLabelKey: 'simpleEngagements',
         descKey: 'descEngagements',
-        coreOrder: 2,
+        coreOrder: 1,
       },
       {
         href: '/approvals',
@@ -85,7 +74,7 @@ export const NAV_GROUPS: NavGroup[] = [
         tier: 'core',
         simpleLabelKey: 'simpleApprovals',
         descKey: 'descApprovals',
-        coreOrder: 3,
+        coreOrder: 2,
       },
     ],
   },
@@ -123,7 +112,7 @@ export const NAV_GROUPS: NavGroup[] = [
         tier: 'core',
         simpleLabelKey: 'simpleSettings',
         descKey: 'descSettings',
-        coreOrder: 4,
+        coreOrder: 3,
       },
     ],
   },
@@ -131,6 +120,8 @@ export const NAV_GROUPS: NavGroup[] = [
 
 export function isNavItemActive(pathname: string, item: NavItem): boolean {
   const normalized = pathname || '/';
+  // `/` is the new-project composer, opened from the project list.
+  if (normalized === '/' && item.href === '/engagements') return true;
   if (item.exact) return normalized === item.href;
   const base = item.matchPrefix ?? item.href;
   if (base === '/') return normalized === '/';
@@ -187,15 +178,6 @@ function NavIcon({name}: {name: NavIconName}) {
     'aria-hidden': true,
   };
   switch (name) {
-    case 'dashboard':
-      return (
-        <svg {...common}>
-          <rect x="3" y="3" width="7" height="7" rx="1.5" />
-          <rect x="14" y="3" width="7" height="7" rx="1.5" />
-          <rect x="3" y="14" width="7" height="7" rx="1.5" />
-          <rect x="14" y="14" width="7" height="7" rx="1.5" />
-        </svg>
-      );
     case 'campaigns':
       return (
         <svg {...common}>
@@ -365,7 +347,6 @@ const CORE_ITEMS = NAV_GROUPS.flatMap((group) => group.items)
   .filter((item) => item.tier === 'core')
   .sort((a, b) => (a.coreOrder ?? 99) - (b.coreOrder ?? 99));
 const SHORT_LABELS: Record<string, string> = {
-  dashboard: 'overviewShort',
   engagements: 'engagementsShort',
 };
 
