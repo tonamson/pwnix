@@ -9,7 +9,13 @@ export type MarkdownBlock =
   | {type: 'heading'; level: 1 | 2 | 3 | 4 | 5 | 6; children: MarkdownInline[]}
   | {type: 'paragraph'; children: MarkdownInline[]}
   | {type: 'code'; language: string | null; code: string}
-  | {type: 'list'; ordered: boolean; start: number; items: MarkdownInline[][]};
+  | {type: 'list'; ordered: boolean; start: number; items: MarkdownInline[][]}
+  | {
+      type: 'table';
+      header: MarkdownInline[][];
+      align: ('left' | 'center' | 'right' | null)[];
+      rows: MarkdownInline[][][];
+    };
 
 export function parseMarkdown(source: string): MarkdownBlock[];
 export function parseInline(source: string, allowLinks?: boolean): MarkdownInline[];

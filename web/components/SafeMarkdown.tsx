@@ -119,6 +119,51 @@ function renderBlock(block: MarkdownBlock, index: number, headingLevel?: number)
         </ListTag>
       );
     }
+    case 'table': {
+      const alignClass = (a: 'left' | 'center' | 'right' | null) =>
+        a === 'center' ? 'text-center' : a === 'right' ? 'text-right' : 'text-left';
+      return (
+        <div
+          key={index}
+          className="my-3 overflow-x-auto rounded-none border border-border"
+        >
+          <table className="w-full border-collapse text-sm">
+            <thead className="bg-surface-2">
+              <tr>
+                {block.header.map((cell, cellIndex) => (
+                  <th
+                    key={cellIndex}
+                    className={cn(
+                      'border border-border px-3 py-1.5 font-semibold text-text',
+                      alignClass(block.align[cellIndex] ?? null),
+                    )}
+                  >
+                    {renderInline(cell)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, rowIndex) => (
+                <tr key={rowIndex}>
+                  {row.map((cell, cellIndex) => (
+                    <td
+                      key={cellIndex}
+                      className={cn(
+                        'border border-border px-3 py-1.5 text-text',
+                        alignClass(block.align[cellIndex] ?? null),
+                      )}
+                    >
+                      {renderInline(cell)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+    }
     default:
       return null;
   }

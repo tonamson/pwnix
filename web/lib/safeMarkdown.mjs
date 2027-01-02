@@ -233,6 +233,56 @@ const FENCE_CLOSE_RE = /^\s{0,3}```\s*$/;
 const HEADING_RE = /^(#{1,6})[ \t]+(.*)$/;
 const BULLET_RE = /^[ \t]*[-*+][ \t]+(.*)$/;
 const ORDERED_RE = /^[ \t]*(\d{1,9})[.)][ \t]+(.*)$/;
+// GFM table delimiter row: pipes, dashes, optional alignment colons only, with
+// at least one dash per column. Used to confirm the line above is a table head.
+const TABLE_DELIM_RE = /^\s*\|?\s*:?-{1,}:?\s*(\|\s*:?-{1,}:?\s*)*\|?\s*$/;
+
+// Split one table row into trimmed cell strings. A backslash-escaped pipe
+// (\|) is a literal `|` inside a cell, not a column separator. Leading and
+// trailing empty cells from border pipes are dropped.
+function splitTableRow(line) {
+  const cells = [];
+  let cur = '';
+  for (let k = 0; k < line.length; k++) {
+    const ch = line[k];
+    if (ch === '\\' && line[k + 1] === '|') {
+      cur += '|';
+      k++;
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(cur);
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  cells.push(cur);
+  if (cells.length > 1 && cells[0].trim() === '') cells.shift();
+  if (cells.length > 1 && cells[cells.length - 1].trim() === '') cells.pop();
+  return cells.map((c) => c.trim());
+}
+
+function columnAlign(cell) {
+  const s = cell.trim();
+  const left = s.startsWith(':');
+  const right = s.endsWith(':');
+  if (left && right) return 'center';
+  if (right) return 'right';
+  if (left) return 'left';
+  return null;
+}
+
+// A table head is a line containing a pipe immediately followed by a
+// delimiter row. `lines[i]` is the candidate head.
+function isTableHead(lines, i) {
+  return (
+    typeof lines[i] === 'string' &&
+    lines[i].includes('|') &&
+    i + 1 < lines.length &&
+    TABLE_DELIM_RE.test(lines[i + 1])
+  );
+}
 
 function sanitizeLanguage(info) {
   if (!info) return null;
@@ -310,6 +360,35 @@ export function parseMarkdown(source) {
       continue;
     }
 
+    if (isTableHead(lines, i)) {
+      const header = splitTableRow(line);
+      const align = splitTableRow(lines[i + 1]).map(columnAlign);
+      i += 2;
+      const rows = [];
+      while (
+        i < lines.length &&
+        !/^\s*$/.test(lines[i]) &&
+        lines[i].includes('|') &&
+        !FENCE_RE.test(lines[i]) &&
+        !HEADING_RE.test(lines[i])
+      ) {
+        const cells = splitTableRow(lines[i]);
+        while (cells.length < header.length) cells.push('');
+        cells.length = header.length;
+        rows.push(cells.map((c) => parseInline(c)));
+        i++;
+      }
+      while (align.length < header.length) align.push(null);
+      align.length = header.length;
+      blocks.push({
+        type: 'table',
+        header: header.map((c) => parseInline(c)),
+        align,
+        rows,
+      });
+      continue;
+    }
+
     // Paragraph: accumulate consecutive plain lines. Any block-starting line
     // or blank line ends the paragraph.
     const paraLines = [];
@@ -320,6 +399,7 @@ export function parseMarkdown(source) {
       if (HEADING_RE.test(current)) break;
       if (BULLET_RE.test(current)) break;
       if (ORDERED_RE.test(current)) break;
+      if (isTableHead(lines, i)) break;
       paraLines.push(current.trim());
       i++;
     }

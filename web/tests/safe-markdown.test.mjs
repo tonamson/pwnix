@@ -9,7 +9,7 @@ import {
   parseMarkdown,
 } from '../lib/safeMarkdown.mjs';
 
-const ALLOWED_BLOCK_TYPES = new Set(['heading', 'paragraph', 'code', 'list']);
+const ALLOWED_BLOCK_TYPES = new Set(['heading', 'paragraph', 'code', 'list', 'table']);
 const ALLOWED_INLINE_TYPES = new Set(['text', 'strong', 'em', 'inlineCode', 'link']);
 
 function walkInline(nodes, visitor) {
@@ -48,6 +48,13 @@ function assertOnlyAllowedNodes(blocks) {
         });
       }
     }
+    if (block.type === 'table') {
+      for (const cell of [block.header, ...block.rows].flat()) {
+        walkInline(cell, (node) => {
+          assert.ok(ALLOWED_INLINE_TYPES.has(node.type), `unexpected inline type: ${node.type}`);
+        });
+      }
+    }
   }
 }
 
@@ -63,6 +70,7 @@ function plainText(blocks) {
     if (block.type === 'heading' || block.type === 'paragraph') inline(block.children);
     if (block.type === 'code') out += block.code;
     if (block.type === 'list') for (const item of block.items) inline(item);
+    if (block.type === 'table') for (const cell of [block.header, ...block.rows].flat()) inline(cell);
   }
   return out;
 }
@@ -234,4 +242,36 @@ test('report previews pass headingBase=3 and SafeMarkdown defaults to base 1', (
   assert.ok(reports.includes('<SafeMarkdown markdown={reportContent.markdown} headingBase={3} />'));
   const runView = readFileSync(new URL('../components/RunView.tsx', import.meta.url), 'utf8');
   assert.ok(runView.includes('<SafeMarkdown markdown={reportContent.markdown} headingBase={3} />'));
+});
+
+test('parseMarkdown: GFM table parses to a table block', () => {
+  const [block] = parseMarkdown('| A | B |\n|---|---|\n| 1 | 2 |');
+  assert.equal(block.type, 'table');
+  assert.equal(block.header.length, 2);
+  assert.equal(block.rows.length, 1);
+  assert.equal(block.rows[0].length, 2);
+  assertOnlyAllowedNodes([block]);
+});
+
+test('parseMarkdown: table alignment row', () => {
+  const [block] = parseMarkdown('| A | B | C |\n|:--|:-:|--:|\n| 1 | 2 | 3 |');
+  assert.deepEqual(block.align, ['left', 'center', 'right']);
+});
+
+test('parseMarkdown: escaped pipe stays literal in a cell', () => {
+  const [block] = parseMarkdown('| A | B |\n|---|---|\n| a \\| b | c |');
+  const text = block.rows[0][0].map((n) => n.value ?? '').join('');
+  assert.ok(text.includes('|'));
+  assert.equal(block.rows[0].length, 2);
+});
+
+test('parseMarkdown: pipes without a delimiter row are a paragraph', () => {
+  const [block] = parseMarkdown('| A | B |\njust text');
+  assert.equal(block.type, 'paragraph');
+});
+
+test('parseMarkdown: ragged body row pads to header width', () => {
+  const [block] = parseMarkdown('| A | B |\n|---|---|\n| 1 |');
+  assert.equal(block.type, 'table');
+  assert.equal(block.rows[0].length, 2);
 });
