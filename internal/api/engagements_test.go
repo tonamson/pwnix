@@ -391,6 +391,7 @@ func TestEngagementPolicyDefaultsAndUpsert(t *testing.T) {
 		"l3_max_connections_per_minute", "l3_max_connection_burst", "l3_max_concurrent",
 		"l3_dns_queries_per_minute", "l3_dns_burst",
 		"cloud_enabled", "phase3_enabled", "lab_profiles",
+		"per_role_budget_tokens",
 		"campaign_rules_json", "caps_json", "step_up_classes_json", "allowed_capabilities_json",
 		"updated_at",
 	}, mapKeys(policy))
@@ -474,6 +475,30 @@ func TestEngagementPolicyDefaultsAndUpsert(t *testing.T) {
 	require.Empty(t, cleared["allowed_packs_tools"])
 	require.Equal(t, float64(0), cleared["max_rate_per_min"])
 	require.Equal(t, false, cleared["auto_web_research"])
+
+	// per_role_budget_tokens round-trips and omitted preserves the stored value.
+	resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/engagements/"+engID+"/policy", token, map[string]any{
+		"approval_mode":          "risk_based",
+		"per_role_budget_tokens": 20_000_000,
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	withPerRole := decodeObject(t, data)
+	require.Equal(t, float64(20_000_000), withPerRole["per_role_budget_tokens"])
+	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/engagements/"+engID+"/policy", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, float64(20_000_000), decodeObject(t, data)["per_role_budget_tokens"])
+	// Omitting the field on a later PUT preserves the stored value.
+	resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/engagements/"+engID+"/policy", token, map[string]any{
+		"approval_mode": "risk_based",
+	})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, float64(20_000_000), decodeObject(t, data)["per_role_budget_tokens"])
+	// Negative is rejected.
+	resp, data = doJSON(t, http.MethodPut, ts.URL+"/api/v1/engagements/"+engID+"/policy", token, map[string]any{
+		"approval_mode":          "risk_based",
+		"per_role_budget_tokens": -1,
+	})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
 }
 
 func TestEngagementPolicyM7OptInFieldsAndAudit(t *testing.T) {

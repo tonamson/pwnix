@@ -115,6 +115,28 @@ func (s *Store) SumUsageTokensByRun(ctx context.Context, runID string) (int64, e
 	return total, nil
 }
 
+// SumUsageTokensByRunGroupedByRole returns the summed total_tokens of every
+// usage record attributed to runID, grouped by agent_role. Rows with an empty
+// agent_role are collapsed under the "" key. Returns an empty map when the
+// run has no usage records.
+func (s *Store) SumUsageTokensByRunGroupedByRole(ctx context.Context, runID string) (map[string]int64, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT COALESCE(agent_role,''), COALESCE(SUM(total_tokens),0) FROM usage_records WHERE run_id=? GROUP BY agent_role`, runID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var role string
+		var total int64
+		if err := rows.Scan(&role, &total); err != nil {
+			return nil, err
+		}
+		out[role] = total
+	}
+	return out, rows.Err()
+}
+
 // SumUsageTokensByAgentRole returns the summed total_tokens of all usage
 // records attributed to agentRole.
 func (s *Store) SumUsageTokensByAgentRole(ctx context.Context, agentRole string) (int64, error) {
