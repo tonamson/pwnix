@@ -466,6 +466,7 @@
     "environmentLab": "Lab",
     "environmentProduction": "Production",
     "environmentHint": "Mục tiêu lab (localhost / mạng nội bộ) chạy trực tiếp; production đi qua Tor và bị chặn nếu chưa có Tor profile.",
+    "environmentPrivateWarning": "Mục tiêu này ở địa chỉ nội bộ/loopback — giống lab. Production đi qua Tor và sẽ bị chặn nếu chưa có Tor profile. Dùng Lab?",
     "blackbox": "Hộp đen (blackbox)",
     "blackboxHint": "Test từ ngoài: chỉ có URL/host mục tiêu.",
     "whitebox": "Hộp trắng (whitebox)",

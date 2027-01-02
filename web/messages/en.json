@@ -466,6 +466,7 @@
     "environmentLab": "Lab",
     "environmentProduction": "Production",
     "environmentHint": "Lab targets (localhost / private network) run direct; production egresses through Tor and is blocked without a Tor profile.",
+    "environmentPrivateWarning": "This target is on a private/loopback address — it looks like a lab. Production egresses through Tor and will be blocked without a Tor profile. Use Lab?",
     "blackbox": "Black box",
     "blackboxHint": "Test from outside: only the target URL/host.",
     "whitebox": "White box",

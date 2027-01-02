@@ -5,6 +5,7 @@ import {useTranslations} from 'next-intl';
 import {Button, Input, Modal, Textarea} from '@/components/ui';
 import {useUiMode} from '@/components/use-ui-mode';
 import type {Engagement, EngagementInput} from '@/lib/types';
+import {isPrivateHost} from '@/lib/netScope.mjs';
 
 type TestType = 'blackbox' | 'whitebox';
 type EnvironmentChoice = 'lab' | 'production';
@@ -267,6 +268,14 @@ export default function EngagementFormModal({
             {envButton('production', t('environmentProduction'))}
           </div>
           <p className="text-xs text-muted">{t('environmentHint')}</p>
+          {form.environment === 'production' && isPrivateHost(form.target) ? (
+            <p
+              role="status"
+              className="rounded-none border border-warning/40 bg-warning/10 px-2 py-1 text-xs"
+            >
+              {t('environmentPrivateWarning')}
+            </p>
+          ) : null}
         </fieldset>
 
         {mode === 'create' || isWhitebox ? (
