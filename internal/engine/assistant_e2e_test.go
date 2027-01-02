@@ -613,7 +613,7 @@ func TestAssistantE2EExpiredInactiveProposalAndCrashRecovery(t *testing.T) {
 			domain.AssistantActionSucceeded, `{"engagement_id":"eng-tray"}`, "", "", now))
 	}
 	pendingAction := e.e2eActionSeedAt(threadID, "tray-pending", domain.AssistantActionEngagementCreate,
-		domain.AssistantEngagementCreatePayload{Name: "Tray Pending"}, now.Add(-30*time.Second))
+		domain.AssistantEngagementCreatePayload{Name: "Tray Pending", Environment: domain.EnvironmentLab}, now.Add(-30*time.Second))
 	listed := e.actions(threadID, "")
 	require.Len(t, listed, 26)
 	require.Equal(t, pendingAction.ID, listed[0].ID)

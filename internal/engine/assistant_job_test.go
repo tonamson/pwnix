@@ -231,7 +231,7 @@ func TestAssistantTurnCompletionIsAtomicOnEventFailure(t *testing.T) {
 	h.gw.script = func(req gateway.CallRequest, idx int) (gateway.CallResult, error) {
 		if idx%2 == 0 {
 			return gateway.CallResult{
-				ToolCalls:     []providers.ToolCall{{ID: fmt.Sprintf("propose-%d", idx), Name: "propose_create_engagement", Arguments: `{"name":"Atomic Campaign"}`}},
+				ToolCalls:     []providers.ToolCall{{ID: fmt.Sprintf("propose-%d", idx), Name: "propose_create_engagement", Arguments: `{"name":"Atomic Campaign","environment":"lab"}`}},
 				UsageRecordID: int64(60 + idx), StopReason: "tool_calls", Attempts: 1,
 			}, nil
 		}
@@ -403,7 +403,7 @@ func TestAssistantTurnProposalStaysPendingAndToolOutputIsUntrusted(t *testing.T)
 			return gateway.CallResult{
 				ToolCalls: []providers.ToolCall{
 					{ID: "read-1", Name: "get_site_overview", Arguments: `{}`},
-					{ID: "propose-1", Name: "propose_create_engagement", Arguments: `{"name":"New Campaign","client":"Acme"}`},
+					{ID: "propose-1", Name: "propose_create_engagement", Arguments: `{"name":"New Campaign","client":"Acme","environment":"lab"}`},
 				},
 				UsageRecordID: 41, StopReason: "tool_calls", Attempts: 1,
 			}, nil
@@ -461,7 +461,7 @@ func TestAssistantTurnModelFailureKeepsProposalPendingAndNoReply(t *testing.T) {
 		switch idx {
 		case 0:
 			return gateway.CallResult{
-				ToolCalls:     []providers.ToolCall{{ID: "propose-1", Name: "propose_create_engagement", Arguments: `{"name":"Failed Campaign"}`}},
+				ToolCalls:     []providers.ToolCall{{ID: "propose-1", Name: "propose_create_engagement", Arguments: `{"name":"Failed Campaign","environment":"lab"}`}},
 				UsageRecordID: 51, StopReason: "tool_calls", Attempts: 1,
 			}, nil
 		default:
