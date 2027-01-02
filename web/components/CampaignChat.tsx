@@ -517,6 +517,7 @@ export default function CampaignChat({
     engagementActive: detail?.engagement_status === 'active',
     briefApproved: latestBrief?.status === 'approved',
     campaignState: detail?.state ?? '',
+    planKind: latestPlan?.kind ?? 'initial',
   });
   const scopeProposals = detail?.scope_proposals ?? [];
   const pendingScopeProposals = scopeProposals.filter((proposal) => proposal.status === 'proposed');
