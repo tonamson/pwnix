@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -1531,7 +1532,68 @@ func (e *Engine) checkRunCapsBoundary(ctx context.Context, run *domain.Run, node
 			})
 		}
 	}
-	return nil
+	return e.checkPerRoleTokenCap(ctx, run, nodeID)
+}
+
+// checkPerRoleTokenCap enforces the engagement's per_role_budget_tokens cap
+// by summing usage_records.total_tokens for each agent_role of runID. Zero or
+// missing policy disables the guard (backwards compatible). The first role
+// whose usage reaches the cap pauses the run with reason
+// role_cap_reached:<role> and the payload names the role and current value.
+func (e *Engine) checkPerRoleTokenCap(ctx context.Context, run *domain.Run, nodeID string) error {
+	if e == nil || run == nil || e.Store == nil {
+		return nil
+	}
+	pol, err := e.Store.GetEngagementPolicy(ctx, run.EngagementID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return e.handleCapCounterError(ctx, run, nodeID, "per_role_tokens", fmt.Errorf("load policy: %w", err))
+	}
+	cap := pol.PerRoleBudgetTokens
+	if cap <= 0 {
+		return nil
+	}
+	byRole, err := e.Store.SumUsageTokensByRunGroupedByRole(ctx, run.ID)
+	if err != nil {
+		return e.handleCapCounterError(ctx, run, nodeID, "per_role_tokens", fmt.Errorf("sum run usage by role: %w", err))
+	}
+	// Deterministic role ordering so a run that exceeds two roles at once
+	// always reports the same first offender.
+	roles := make([]string, 0, len(byRole))
+	for role, used := range byRole {
+		if role == "" || used < int64(cap) {
+			continue
+		}
+		roles = append(roles, role)
+	}
+	sort.Strings(roles)
+	if len(roles) == 0 {
+		return nil
+	}
+	role := roles[0]
+	used := byRole[role]
+	payload := map[string]any{
+		"engagement_id": run.EngagementID,
+		"run_id":        run.ID,
+		"node_id":       nodeID,
+		"metric":        "per_role_tokens",
+		"role":          role,
+		"limit":         cap,
+		"value":         used,
+	}
+	reason := "role_cap_reached:" + role
+	if err := e.appendEvent(ctx, &run.ID, nodeID, "role_cap_reached", domain.EventActorSystem, "", payload); err != nil {
+		return fmt.Errorf("engine: append role_cap_reached event: %w", err)
+	}
+	if isParallelNodeContext(ctx) {
+		return &parallelPauseSignal{reason: reason}
+	}
+	if err := e.markPaused(ctx, run, reason); err != nil {
+		return err
+	}
+	return errPaused
 }
 
 // checkToolCaps increments the run's actions counter before each tool attempt

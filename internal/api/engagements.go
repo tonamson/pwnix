@@ -767,6 +767,9 @@ type policyRequest struct {
 	CloudEnabled              bool                `json:"cloud_enabled"`
 	Phase3Enabled             bool                `json:"phase3_enabled"`
 	LabProfiles               []string            `json:"lab_profiles"`
+	// PerRoleBudgetTokens is optional on input: omitted (nil) preserves the
+	// stored value so legacy callers cannot reset it. Zero disables the guard.
+	PerRoleBudgetTokens *int `json:"per_role_budget_tokens,omitempty"`
 	// V2 campaign/step-up/caps fields are optional on input: omitted fields
 	// preserve the stored value so legacy callers cannot reset V2 policy.
 	CampaignRulesJSON       *string `json:"campaign_rules_json"`
@@ -797,6 +800,7 @@ type policyResponse struct {
 	CloudEnabled              bool                `json:"cloud_enabled"`
 	Phase3Enabled             bool                `json:"phase3_enabled"`
 	LabProfiles               []string            `json:"lab_profiles"`
+	PerRoleBudgetTokens       int                 `json:"per_role_budget_tokens"`
 	CampaignRulesJSON         string              `json:"campaign_rules_json"`
 	CapsJSON                  string              `json:"caps_json"`
 	StepUpClassesJSON         string              `json:"step_up_classes_json"`
@@ -910,6 +914,7 @@ func policyResponseFrom(p domain.EngagementPolicy) policyResponse {
 		CloudEnabled:              p.CloudEnabled,
 		Phase3Enabled:             p.Phase3Enabled,
 		LabProfiles:               normalizeStringList(p.LabProfiles),
+		PerRoleBudgetTokens:       p.PerRoleBudgetTokens,
 		CampaignRulesJSON:         policyV2FieldOrDefault(p.CampaignRulesJSON, defaultCampaignRulesJSON),
 		CapsJSON:                  policyV2FieldOrDefault(p.CapsJSON, defaultCapsJSON),
 		StepUpClassesJSON:         policyV2FieldOrDefault(p.StepUpClassesJSON, defaultStepUpClassesJSON),
@@ -1000,6 +1005,9 @@ func (s *Server) applyPolicyUpdateFromCurrent(ctx context.Context, id string, re
 	if req.DefaultBudgetTokens < 0 {
 		return nil, badRequestErr("default_budget_tokens must not be negative")
 	}
+	if req.PerRoleBudgetTokens != nil && *req.PerRoleBudgetTokens < 0 {
+		return nil, badRequestErr("per_role_budget_tokens must not be negative")
+	}
 	labProfiles := normalizeStringList(req.LabProfiles)
 	if err := domain.ValidateLabProfiles(req.LabProfiles); err != nil {
 		return nil, badRequestErr(err.Error())
@@ -1045,6 +1053,10 @@ func (s *Server) applyPolicyUpdateFromCurrent(ctx context.Context, id string, re
 	if req.AllowedCapabilitiesJSON != nil {
 		allowedCapabilitiesJSON = *req.AllowedCapabilitiesJSON
 	}
+	perRoleBudgetTokens := existingPolicy.PerRoleBudgetTokens
+	if req.PerRoleBudgetTokens != nil {
+		perRoleBudgetTokens = *req.PerRoleBudgetTokens
+	}
 	now := s.deps.Now().UTC()
 	p := domain.EngagementPolicy{
 		EngagementID:              id,
@@ -1068,6 +1080,7 @@ func (s *Server) applyPolicyUpdateFromCurrent(ctx context.Context, id string, re
 		CloudEnabled:              req.CloudEnabled,
 		Phase3Enabled:             req.Phase3Enabled,
 		LabProfiles:               labProfiles,
+		PerRoleBudgetTokens:       perRoleBudgetTokens,
 		CampaignRulesJSON:         campaignRulesJSON,
 		CapsJSON:                  capsJSON,
 		StepUpClassesJSON:         stepUpClassesJSON,

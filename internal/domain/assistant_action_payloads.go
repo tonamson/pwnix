@@ -84,6 +84,7 @@ type AssistantPolicyUpdatePayload struct {
 	CloudEnabled              *bool         `json:"cloud_enabled,omitempty"`
 	Phase3Enabled             *bool         `json:"phase3_enabled,omitempty"`
 	LabProfiles               *[]string     `json:"lab_profiles,omitempty"`
+	PerRoleBudgetTokens       *int          `json:"per_role_budget_tokens,omitempty"`
 	CampaignRulesJSON         *string       `json:"campaign_rules_json,omitempty"`
 	CapsJSON                  *string       `json:"caps_json,omitempty"`
 	StepUpClassesJSON         *string       `json:"step_up_classes_json,omitempty"`

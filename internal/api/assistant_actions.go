@@ -874,6 +874,9 @@ func (s *Server) applyAssistantPolicyUpdate(ctx context.Context, engagementID st
 	if payload.LabProfiles != nil {
 		req.LabProfiles = *payload.LabProfiles
 	}
+	if payload.PerRoleBudgetTokens != nil {
+		req.PerRoleBudgetTokens = payload.PerRoleBudgetTokens
+	}
 	if payload.CampaignRulesJSON != nil {
 		req.CampaignRulesJSON = payload.CampaignRulesJSON
 	}

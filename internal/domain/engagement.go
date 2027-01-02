@@ -187,6 +187,10 @@ type EngagementPolicy struct {
 	AutoApproveHTTPFetch      bool
 	CVEWatchEnabled           bool
 	DefaultBudgetTokens       int
+	// PerRoleBudgetTokens caps the summed LLM total_tokens per agent role per
+	// run. When a role's usage reaches the cap the scheduler pauses the run
+	// with reason role_cap_reached:<role>. Zero disables the guard.
+	PerRoleBudgetTokens       int
 	L3GatewayEnabled          bool
 	L3MaxPacketsPerSecond     int
 	L3MaxPacketBurst          int
