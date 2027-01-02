@@ -25,7 +25,7 @@ import {
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
 import {pageWindow} from '@/lib/pageWindow.mjs';
-import {approveApproval, denyApproval, listApprovals} from '@/lib/api';
+import {approveApproval, clearApprovals, denyApproval, listApprovals} from '@/lib/api';
 import {parseApprovalProposalAction} from '@/lib/m6Ui.mjs';
 import {
   formatDateTimeLocal,
@@ -143,6 +143,8 @@ export default function ApprovalsClient({
 
   const [activeTab, setActiveTab] = useState<ApprovalStatus>('pending');
   const [page, setPage] = useState(1);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearBusy, setClearBusy] = useState(false);
   const [queryEngagementId, setQueryEngagementId] = useState('');
   const effectiveEngagementId = engagementId.trim() || queryEngagementId.trim();
   const [dataScope, setDataScope] = useState(effectiveEngagementId);
@@ -373,6 +375,28 @@ export default function ApprovalsClient({
     return next;
   }, [byStatus, scopeMatches]);
 
+  async function handleClear() {
+    if (clearBusy || activeTab === 'pending') return;
+    const scope = effectiveEngagementId;
+    setClearBusy(true);
+    try {
+      const {deleted} = await clearApprovals(activeTab, scope);
+      if (scopeRef.current !== scope) return;
+      toast({title: t('clearDone', {count: deleted}), tone: 'success'});
+      setSelectedId(null);
+      updateQueryParam('id', null);
+      setPage(1);
+      void load(true);
+    } catch (err) {
+      if (scopeRef.current === scope) {
+        toast({title: t('clearError'), description: errorMessage(err), tone: 'danger'});
+      }
+    } finally {
+      setClearBusy(false);
+      setConfirmClear(false);
+    }
+  }
+
   async function decide(action: DecisionAction) {
     if (!scopeMatches || !selected || pendingAction !== null) return;
     if (
@@ -560,11 +584,23 @@ export default function ApprovalsClient({
                     </TabsTrigger>
                   ))}
                 </TabsList>
-                {refreshing ? (
-                  <span role="status" className="text-xs text-muted">
-                    {t('loading')}
-                  </span>
-                ) : null}
+                <div className="flex items-center gap-2">
+                  {refreshing ? (
+                    <span role="status" className="text-xs text-muted">
+                      {t('loading')}
+                    </span>
+                  ) : null}
+                  {loaded && activeTab !== 'pending' && counts[activeTab] > 0 ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => setConfirmClear(true)}
+                      disabled={clearBusy}
+                    >
+                      {t('clearAll')}
+                    </Button>
+                  ) : null}
+                </div>
               </div>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -975,6 +1011,23 @@ export default function ApprovalsClient({
         }}
         onCancel={() => {
           if (pendingAction === null) setConfirmAction(null);
+        }}
+      />
+
+      <ConfirmDialog
+        open={confirmClear}
+        title={t('confirmClearTitle')}
+        description={t('confirmClear', {
+          count: counts[activeTab],
+          status: statusText(activeTab),
+        })}
+        confirmLabel={t('clearAll')}
+        cancelLabel={t('cancel')}
+        tone="danger"
+        loading={clearBusy}
+        onConfirm={() => void handleClear()}
+        onCancel={() => {
+          if (!clearBusy) setConfirmClear(false);
         }}
       />
     </div>

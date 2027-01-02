@@ -280,3 +280,48 @@ func TestExpiredApprovalsSweep(t *testing.T) {
 func listReasonBody(reason string) map[string]any {
 	return map[string]any{"reason": reason}
 }
+
+func TestClearApprovalsDecidedOnly(t *testing.T) {
+	ts, st, token, _ := newM2Env(t)
+	ctx := context.Background()
+
+	pending := seedTestApproval(t, st, func(a *domain.Approval) { a.Description = "keep me" })
+	seedTestApproval(t, st, func(a *domain.Approval) {
+		a.Status = domain.ApprovalApproved
+		a.DecidedAt = time.Now().UTC()
+	})
+	seedTestApproval(t, st, func(a *domain.Approval) {
+		a.Status = domain.ApprovalApproved
+		a.DecidedAt = time.Now().UTC()
+	})
+
+	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/approvals/clear", token, map[string]any{"status": "approved"})
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	var out struct {
+		Deleted int64 `json:"deleted"`
+	}
+	require.NoError(t, json.Unmarshal(data, &out))
+	require.EqualValues(t, 2, out.Deleted)
+
+	approved, err := st.ListApprovalsByStatus(ctx, domain.ApprovalApproved)
+	require.NoError(t, err)
+	require.Empty(t, approved)
+
+	got, err := st.GetApproval(ctx, pending.ID)
+	require.NoError(t, err)
+	require.Equal(t, domain.ApprovalPending, got.Status)
+
+	// Pending is never clearable.
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/approvals/clear", token, map[string]any{"status": "pending"})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+
+	// Missing status is rejected, never a silent wipe-all.
+	resp, _ = doJSON(t, http.MethodPost, ts.URL+"/api/v1/approvals/clear", token, map[string]any{})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode)
+}
+
+func TestClearApprovalsRequiresAuth(t *testing.T) {
+	ts, _, _, _ := newM2Env(t)
+	resp, _ := doJSON(t, http.MethodPost, ts.URL+"/api/v1/approvals/clear", "", map[string]any{"status": "approved"})
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode)
+}

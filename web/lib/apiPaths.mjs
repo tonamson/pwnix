@@ -165,6 +165,7 @@ export const apiPaths = {
     `/api/v1/approvals${queryString({status: params.status, engagement_id: params.engagement_id})}`,
   approvalDecision: (id, action) =>
     `/api/v1/approvals/${encodeId(id)}/${encodeId(action)}`,
+  approvalsClear: () => `/api/v1/approvals/clear`,
 
   // V2 findings and evidence.
   runFindings: (runId) => `/api/v1/runs/${encodeId(runId)}/findings`,

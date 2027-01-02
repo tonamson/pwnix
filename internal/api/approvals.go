@@ -179,6 +179,44 @@ func (s *Server) listApprovals(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"data": out})
 }
 
+type approvalClearRequest struct {
+	Status       string `json:"status"`
+	EngagementID string `json:"engagement_id"`
+}
+
+// clearApprovals hard-deletes decided approvals of one status (approved, denied
+// or expired), optionally scoped to an engagement. Pending is refused so an
+// in-flight gate is never silently dropped, and a missing status is rejected so
+// a clear is never a wipe-all.
+func (s *Server) clearApprovals(w http.ResponseWriter, r *http.Request) {
+	var req approvalClearRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
+		writeError(w, http.StatusBadRequest, "bad_request", "invalid JSON body")
+		return
+	}
+	raw := strings.ToLower(strings.TrimSpace(req.Status))
+	status := domain.ApprovalStatus(raw)
+	if raw == "" || !status.Valid() {
+		writeError(w, http.StatusBadRequest, "bad_request", "status must be approved, denied, or expired")
+		return
+	}
+	if status == domain.ApprovalPending {
+		writeError(w, http.StatusBadRequest, "bad_request", "pending approvals cannot be cleared")
+		return
+	}
+	svc := s.approvalsService()
+	if svc == nil || svc.Store == nil {
+		writeError(w, http.StatusServiceUnavailable, "unavailable", "approval store is not configured")
+		return
+	}
+	deleted, err := svc.Store.DeleteApprovalsByStatus(r.Context(), status, strings.TrimSpace(req.EngagementID))
+	if err != nil {
+		writeStoreErr(w, err, "failed to clear approvals")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted})
+}
+
 type approvalDecisionRequest struct {
 	Reason string `json:"reason"`
 }

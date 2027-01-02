@@ -1004,6 +1004,18 @@ export function denyApproval(id: string, reason = ''): Promise<Approval> {
   return decideApproval(id, 'deny', reason);
 }
 
+// Hard-deletes decided approvals (approved/denied/expired) of one status,
+// optionally scoped to an engagement. The backend refuses pending.
+export function clearApprovals(
+  status: string,
+  engagementId?: string,
+): Promise<{deleted: number}> {
+  const body: {status: string; engagement_id?: string} = {status};
+  const scope = engagementId?.trim();
+  if (scope) body.engagement_id = scope;
+  return apiFetch<{deleted: number}>(apiPaths.approvalsClear(), jsonInit('POST', body));
+}
+
 // ---------------------------------------------------------------------------
 // V2 U1: topology/assets, vault credentials/loot, campaign policy, findings
 // ---------------------------------------------------------------------------

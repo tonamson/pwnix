@@ -676,6 +676,7 @@ func New(deps Deps) *Server {
 		pr.Route("/api/v1/approvals", func(pr chi.Router) {
 			pr.Get("/", s.listApprovals)
 			pr.Post("/", s.createApproval)
+			pr.Post("/clear", s.clearApprovals)
 			pr.Post("/{id}/approve", s.approveApproval)
 			pr.Post("/{id}/deny", s.denyApproval)
 		})
