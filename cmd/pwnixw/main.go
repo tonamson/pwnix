@@ -375,6 +375,27 @@ func (a engineSessionOpAdapter) EnqueueSessionOp(ctx context.Context, op partner
 	})
 }
 
+// labEnvRoleContextProvider grants HasLabContext=true for env=lab engagements,
+// so lab_replay specialist nodes do not fail closed with lab_context_required
+// on a GUI-only declared-lab run. Production and unknown environments keep the
+// fail-closed zero value.
+type labEnvRoleContextProvider struct {
+	store interface {
+		GetEngagement(ctx context.Context, id string) (*domain.Engagement, error)
+	}
+}
+
+func (p *labEnvRoleContextProvider) RoleCapabilityContext(ctx context.Context, run *domain.Run, _ *domain.Node) engine.WorkerRoleContext {
+	if p == nil || p.store == nil || run == nil || strings.TrimSpace(run.EngagementID) == "" {
+		return engine.WorkerRoleContext{}
+	}
+	eng, err := p.store.GetEngagement(ctx, run.EngagementID)
+	if err != nil || eng == nil {
+		return engine.WorkerRoleContext{}
+	}
+	return engine.WorkerRoleContext{HasLabContext: eng.Environment == domain.EnvironmentLab}
+}
+
 type partnerOperationStarter struct{ svc *partner.OperationService }
 
 func (p partnerOperationStarter) StartPartnerOperation(ctx context.Context, req engine.PartnerOperationRequest) (engine.PartnerOperationResult, error) {
@@ -855,6 +876,13 @@ func run() error {
 	if eng != nil {
 		eng.IntegrityDataDir = cfg.DataDir
 		eng.IntegritySealer = sealer
+		// Declared-lab engagements are their own isolated lab context for the
+		// specialist gate: the onboarding plan (docs/superpowers/plans/2027-01-02-lab-gui-complete-onboarding.md)
+		// auto-verifies the lab target as a topology asset, so lab_replay nodes
+		// must not fail with lab_context_required on a GUI-only lab run. For
+		// env=production we keep HasLabContext=false so the fail-closed gate
+		// still refuses lab_replay without a real replica.
+		eng.WorkerRoleContexts = &labEnvRoleContextProvider{store: st}
 	}
 	atomicRunner, err := buildAtomicRunner(
 		st, attackRecorder, &engine.AtomicSessionExecutor{Engine: eng},
