@@ -11,5 +11,10 @@ data
 *.db
 *.env
 .env*
+# Dev env files live under web/ too (build.sh writes web/.env with
+# PWNIX_API_PROXY). They must never enter an image build: next.config then
+# takes the dev rewrites branch instead of output:export and no web/out is
+# produced. Match .env at any depth, not just the context root.
+**/.env*
 master.key
 auth.token
