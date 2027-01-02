@@ -11,10 +11,9 @@ import {
   Button,
   Card,
   CardContent,
-  CardHeader,
-  CardTitle,
   EmptyState,
   ErrorState,
+  PageHeader,
   Skeleton,
 } from '@/components/ui';
 
@@ -62,20 +61,23 @@ export default function CampaignSkillsPanel() {
   }, [ready, load, tick]);
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle as="h3">{t('skillsTitle')}</CardTitle>
-        <p className="text-xs text-muted">{t('skillsHint')}</p>
-        <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted">
-          <Badge tone="info">{t('skillsReadOnly')}</Badge>
-          {promptVersion ? (
-            <span className="font-mono">
-              {t('skillsPromptVersion')}: {promptVersion}
-            </span>
-          ) : null}
-        </div>
-      </CardHeader>
-      <CardContent className="space-y-2">
+    <div className="space-y-6">
+      <PageHeader
+        title={t('skillsTitle')}
+        purpose={t('skillsHint')}
+        meta={
+          <>
+            <Badge tone="info">{t('skillsReadOnly')}</Badge>
+            {promptVersion ? (
+              <span className="font-mono">
+                {t('skillsPromptVersion')}: {promptVersion}
+              </span>
+            ) : null}
+          </>
+        }
+      />
+      <Card>
+      <CardContent className="space-y-2 pt-4">
         {error && skills.length === 0 ? (
           <ErrorState title={t('skillsLoadError')} message={error} onRetry={() => setTick((value) => value + 1)} />
         ) : loading && skills.length === 0 ? (
@@ -126,6 +128,7 @@ export default function CampaignSkillsPanel() {
           </ul>
         )}
       </CardContent>
-    </Card>
+      </Card>
+    </div>
   );
 }

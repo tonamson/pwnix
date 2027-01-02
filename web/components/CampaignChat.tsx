@@ -61,7 +61,6 @@ import {
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
 import CampaignResultSummary from '@/components/CampaignResultSummary';
-import CampaignSkillsPanel from '@/components/CampaignSkillsPanel';
 import {useUiMode} from '@/components/use-ui-mode';
 import CoveragePanel from '@/components/CoveragePanel';
 import LiveProgressPanel from '@/components/LiveProgressPanel';
@@ -1303,8 +1302,6 @@ export default function CampaignChat({
               </details>
             </CardContent>
           </Card>
-
-          <CampaignSkillsPanel />
               </>
             );
             return uiMode === 'advanced' ? (

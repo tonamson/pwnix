@@ -40,6 +40,7 @@ import {
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
 import {useUiMode} from '@/components/use-ui-mode';
+import SeverityStats, {type SeverityPick} from '@/components/SeverityStats';
 import EngagementFormModal from '@/components/EngagementFormModal';
 
 function readIdFromLocation(): string | null {
@@ -89,6 +90,7 @@ export default function EngagementsClient() {
   const {token, ready} = useToken();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [severityPick, setSeverityPick] = useState<SeverityPick>(null);
 
   // ponytail: the workflow page (`/?engagement_id=...`) is the single project
   // surface. When this route carries an `?id=...` (e.g. row click from the
@@ -403,6 +405,8 @@ export default function EngagementsClient() {
           }
         />
       ) : (
+        <>
+        <SeverityStats engagements={engagements} pick={severityPick} onPick={setSeverityPick} />
         <Card>
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -468,10 +472,16 @@ export default function EngagementsClient() {
                             {SEVERITY_BUCKETS.map(([bucket, tone]) => {
                               const count = engagement.active_severity![bucket];
                               return (
-                                <span key={bucket} className={count > 0 ? `font-semibold ${tone}` : 'text-muted'}>
+                                <button
+                                  key={bucket}
+                                  type="button"
+                                  disabled={count === 0}
+                                  onClick={() => setSeverityPick({bucket, engagementId: engagement.id})}
+                                  className={count > 0 ? `font-semibold hover:underline ${tone}` : 'text-muted'}
+                                >
                                   {bucket.toUpperCase()}
                                   {count}
-                                </span>
+                                </button>
                               );
                             })}
                           </div>
@@ -557,6 +567,7 @@ export default function EngagementsClient() {
             ) : null}
           </CardContent>
         </Card>
+        </>
       )}
 
       <EngagementFormModal

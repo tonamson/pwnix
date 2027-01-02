@@ -326,7 +326,8 @@
     "knowledge": "Knowledge",
     "newCampaign": "New project",
     "partner": "Partner",
-    "attackCoverage": "Attack coverage"
+    "attackCoverage": "Attack coverage",
+    "skills": "Skills"
   },
   "Shell": {
     "modeSimple": "Simple",
@@ -740,7 +741,10 @@
     "runStatusCompleted": "Completed",
     "runStatusRunning": "In progress",
     "runStatusFailed": "Failed",
-    "runStatusStopped": "Stopped"
+    "runStatusStopped": "Stopped",
+    "severityListTitle": "{level} findings",
+    "severityListEmpty": "No findings at this level.",
+    "severityListError": "Could not load findings"
   },
   "CveResearch": {
     "title": "CVE research",
@@ -1579,7 +1583,33 @@
     "workersFieldCleanup": "Cleanup",
     "workersFieldEvidence": "Evidence",
     "workersFieldHypotheses": "Hypotheses",
-    "workersFieldPlan": "Plan"
+    "workersFieldPlan": "Plan",
+    "loadMore": "Load more",
+    "nodeRecords": "What this task recorded",
+    "nodeNoRecords": "Nothing recorded yet.",
+    "summaryTitle": "Summary",
+    "summaryQueued": "The test is waiting to start.",
+    "summaryRunning": "The test is running.",
+    "summaryPaused": "The test is paused.",
+    "summaryBudget": "The test stopped because it used up its AI budget ({tokens} tokens).",
+    "summaryStopped": "The test was stopped.",
+    "summaryCompleted": "The test is finished.",
+    "summaryFailed": "The test failed with an error.",
+    "summaryProgress": "Done {done} of {total} tasks",
+    "summaryFound": "Security problems found: {count} ({verified} confirmed)",
+    "summarySuspected": "Suspected problems: {count}, none confirmed yet",
+    "summaryNothing": "No problems found so far.",
+    "sevCritical": "Critical",
+    "sevHigh": "High",
+    "sevMedium": "Medium",
+    "sevLow": "Low",
+    "sevInfo": "Info",
+    "nextTitle": "What to do next",
+    "nextBudget": "Pressing Resume will stop again right away. Start a new run with a higher token budget.",
+    "nextPaused": "Press Resume to continue.",
+    "nextFailed": "Read the error below, fix it, then start a new run.",
+    "nextReview": "Review the problems in the Findings tab and the report.",
+    "nextWait": "Nothing to do; this page updates by itself."
   },
   "Dashboard": {
     "title": "Dashboard",

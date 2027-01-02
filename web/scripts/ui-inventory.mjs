@@ -38,6 +38,7 @@ export const REQUIRED_ROUTES = [
   '/runs',
   '/sessions',
   '/settings',
+  '/skills',
   '/settings/general',
   '/topology',
 ];

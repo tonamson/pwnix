@@ -326,7 +326,8 @@
     "knowledge": "Tri thức",
     "newCampaign": "Dự án mới",
     "partner": "Đối tác",
-    "attackCoverage": "Độ phủ tấn công"
+    "attackCoverage": "Độ phủ tấn công",
+    "skills": "Kỹ năng"
   },
   "Shell": {
     "modeSimple": "Đơn giản",
@@ -740,7 +741,10 @@
     "runStatusCompleted": "Hoàn tất",
     "runStatusRunning": "Đang chạy",
     "runStatusFailed": "Thất bại",
-    "runStatusStopped": "Đã dừng"
+    "runStatusStopped": "Đã dừng",
+    "severityListTitle": "Lỗ hổng mức {level}",
+    "severityListEmpty": "Không có lỗ hổng ở mức này.",
+    "severityListError": "Không tải được danh sách lỗ hổng"
   },
   "CveResearch": {
     "title": "Nghiên cứu CVE tự động",
@@ -1579,7 +1583,33 @@
     "workersFieldCleanup": "Dọn dẹp",
     "workersFieldEvidence": "Bằng chứng",
     "workersFieldHypotheses": "Giả thuyết",
-    "workersFieldPlan": "Kế hoạch"
+    "workersFieldPlan": "Kế hoạch",
+    "loadMore": "Xem thêm",
+    "nodeRecords": "Tác vụ này ghi nhận được",
+    "nodeNoRecords": "Chưa ghi nhận gì.",
+    "summaryTitle": "Tóm tắt",
+    "summaryQueued": "Bài kiểm tra đang chờ bắt đầu.",
+    "summaryRunning": "Bài kiểm tra đang chạy.",
+    "summaryPaused": "Bài kiểm tra đang tạm dừng.",
+    "summaryBudget": "Bài kiểm tra dừng vì đã dùng hết hạn mức AI ({tokens} token).",
+    "summaryStopped": "Bài kiểm tra đã bị dừng.",
+    "summaryCompleted": "Bài kiểm tra đã hoàn tất.",
+    "summaryFailed": "Bài kiểm tra bị lỗi và không hoàn tất.",
+    "summaryProgress": "Đã xong {done}/{total} công việc",
+    "summaryFound": "Phát hiện {count} lỗ hổng bảo mật ({verified} đã xác minh)",
+    "summarySuspected": "Có {count} nghi vấn, chưa cái nào được xác minh",
+    "summaryNothing": "Chưa phát hiện vấn đề nào.",
+    "sevCritical": "Nghiêm trọng",
+    "sevHigh": "Cao",
+    "sevMedium": "Trung bình",
+    "sevLow": "Thấp",
+    "sevInfo": "Thông tin",
+    "nextTitle": "Việc cần làm tiếp",
+    "nextBudget": "Bấm Tiếp tục sẽ dừng lại ngay. Cần tạo lượt chạy mới với hạn mức token cao hơn.",
+    "nextPaused": "Bấm Tiếp tục để chạy tiếp.",
+    "nextFailed": "Xem lỗi bên dưới, khắc phục rồi tạo lượt chạy mới.",
+    "nextReview": "Xem các lỗ hổng ở tab Phát hiện và tab Báo cáo.",
+    "nextWait": "Chưa cần làm gì, trang tự cập nhật."
   },
   "Dashboard": {
     "title": "Bảng điều khiển",

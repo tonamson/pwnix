@@ -7,6 +7,8 @@ import AttackTimeline from '@/components/AttackTimeline';
 import ChainGraph from '@/components/ChainGraph';
 import ChainList from '@/components/ChainList';
 import GraphView from '@/components/GraphView';
+import LazyList from '@/components/LazyList';
+import RunSummary from '@/components/RunSummary';
 import RunWorkersPanel from '@/components/RunWorkersPanel';
 import SafeMarkdown from '@/components/SafeMarkdown';
 import {Link} from '@/i18n/navigation';
@@ -20,6 +22,7 @@ import {
   ConfirmDialog,
   EmptyState,
   ErrorState,
+  Modal,
   Select,
   Skeleton,
   useToast,
@@ -308,6 +311,7 @@ export default function RunView({runId}: RunViewProps) {
     const sync = () => {
       const fromQuery = queryParam('chain').trim();
       setSelectedChainId(fromQuery === '' ? null : fromQuery);
+      if (fromQuery) setRunTab('findings');
     };
     sync();
     window.addEventListener('popstate', sync);
@@ -590,16 +594,7 @@ export default function RunView({runId}: RunViewProps) {
             aria-selected={runTab === key}
             aria-controls={`run-tab-${key}`}
             data-testid={`run-tab-${key}`}
-            onClick={() => {
-              setRunTab(key);
-              window.setTimeout(() => {
-                const panel = document.getElementById(`run-tab-${key}`);
-                if (panel) {
-                  panel.scrollIntoView?.({block: 'start'});
-                  panel.focus?.();
-                }
-              }, 0);
-            }}
+            onClick={() => setRunTab(key)}
             className={
               runTab === key
                 ? 'border-b-2 border-primary px-3 py-2 text-sm font-medium text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
@@ -610,6 +605,17 @@ export default function RunView({runId}: RunViewProps) {
           </button>
         ))}
       </div>
+
+      {runTab === 'overview' ? (
+      <>
+      <RunSummary
+        run={run}
+        nodes={nodes}
+        findings={runFindings}
+        caseItems={caseItems}
+        events={events}
+        tokens={formatTokens(run.budget_tokens, locale)}
+      />
 
       <Card id="run-tab-overview" tabIndex={-1} data-run-panel="overview">
         <CardHeader>
@@ -766,98 +772,27 @@ export default function RunView({runId}: RunViewProps) {
       </Card>
 
       <RunWorkersPanel runId={runId} active={!isTerminal} />
+      </>
+      ) : null}
 
+      {runTab === 'graph' ? (
+      <>
       <Card id="run-tab-graph" tabIndex={-1} data-run-panel="graph">
         <CardHeader>
           <CardTitle>{t('graphTitle')}</CardTitle>
         </CardHeader>
         <CardContent>
-          <div
-            className={
-              selectedNode
-                ? 'grid gap-4 xl:grid-cols-[minmax(0,1fr)_22rem] xl:items-start'
-                : undefined
-            }
-          >
-            <p role="status" className="sr-only">
-              {selectedNode
-                ? t('nodeInspectorAnnouncement', {
-                    title: selectedNode.title || t('nodeUntitled'),
-                  })
-                : ''}
-            </p>
-            <GraphView
-              nodes={nodes}
-              edges={edges}
-              selectedNodeId={selectedNodeId}
-              onSelectNode={(nodeId) => setSelectedNodeId(nodeId)}
-            />
-            {selectedNode ? (
-              <aside
-                aria-label={t('nodeInspector')}
-                className="min-w-0 space-y-3 rounded-none border border-border bg-surface-2/60 p-4"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
-                      {t('nodeInspector')}
-                    </h3>
-                    <p className="mt-1 break-words text-sm font-semibold text-text">
-                      {selectedNode.title || t('nodeUntitled')}
-                    </p>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setSelectedNodeId(null)}
-                    aria-label={t('close')}
-                  >
-                    {t('close')}
-                  </Button>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge tone={statusTone(selectedNode.status)}>
-                    {nodeStatusText(selectedNode.status)}
-                  </Badge>
-                  <Badge tone="neutral">{nodeTypeText(selectedNode.type)}</Badge>
-                </div>
-                <dl className="grid gap-x-4 gap-y-2 text-xs sm:grid-cols-2">
-                  <div className="min-w-0">
-                    <dt className="font-medium uppercase tracking-wide text-muted">
-                      {t('nodeRole')}
-                    </dt>
-                    <dd className="break-words text-text">
-                      {selectedNode.agent_role ? roleText(selectedNode.agent_role) : '—'}
-                    </dd>
-                  </div>
-                  <div className="min-w-0">
-                    <dt className="font-medium uppercase tracking-wide text-muted">
-                      {t('nodeAttempts')}
-                    </dt>
-                    <dd className="text-text">{selectedNode.attempts}</dd>
-                  </div>
-                  <div className="min-w-0">
-                    <dt className="font-medium uppercase tracking-wide text-muted">
-                      {t('nodeUpdated')}
-                    </dt>
-                    <dd className="break-words text-text">{dateText(selectedNode.updated_at)}</dd>
-                  </div>
-                  <div className="min-w-0">
-                    <dt className="font-medium uppercase tracking-wide text-muted">
-                      {t('nodeCreated')}
-                    </dt>
-                    <dd className="break-words text-text">{dateText(selectedNode.created_at)}</dd>
-                  </div>
-                  <div className="min-w-0 sm:col-span-2">
-                    <dt className="font-medium uppercase tracking-wide text-muted">{t('nodeId')}</dt>
-                    <dd className="break-all font-mono text-text">{selectedNode.id}</dd>
-                  </div>
-                </dl>
-                {/* Raw node input/output JSON is process detail — kept server-side
-                    for training, never rendered in the UI. */}
-              </aside>
-            ) : null}
-          </div>
+          <p role="status" className="sr-only">
+            {selectedNode
+              ? t('nodeInspectorAnnouncement', {title: selectedNode.title || t('nodeUntitled')})
+              : ''}
+          </p>
+          <GraphView
+            nodes={nodes}
+            edges={edges}
+            selectedNodeId={selectedNodeId}
+            onSelectNode={(nodeId) => setSelectedNodeId(nodeId)}
+          />
         </CardContent>
       </Card>
 
@@ -937,7 +872,11 @@ export default function RunView({runId}: RunViewProps) {
           )}
         </CardContent>
       </Card>
+      </>
+      ) : null}
 
+      {runTab === 'activity' ? (
+      <>
       <Card id="run-tab-activity" tabIndex={-1} data-run-panel="activity">
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -979,9 +918,9 @@ export default function RunView({runId}: RunViewProps) {
               {filteredEvents.length === 0 ? (
                 <EmptyState title={t('timelineEmpty')} className="py-6" />
               ) : (
-                <ul className="space-y-2">
-                  {[...filteredEvents].reverse().map((event) => (
-                    <li
+                <LazyList key={eventKindFilter} items={[...filteredEvents].reverse()} moreLabel={t('loadMore')}>
+                  {(event) => (
+                    <div
                       key={event.seq}
                       className="rounded-none border border-border bg-surface p-3"
                     >
@@ -999,15 +938,19 @@ export default function RunView({runId}: RunViewProps) {
                         ) : null}
                         <span className="text-muted">{dateText(event.ts)}</span>
                       </div>
-                    </li>
-                  ))}
-                </ul>
+                    </div>
+                  )}
+                </LazyList>
               )}
             </>
           )}
         </CardContent>
       </Card>
+      </>
+      ) : null}
 
+      {runTab === 'findings' ? (
+      <>
       <Card id="run-tab-findings" tabIndex={-1} data-run-panel="findings">
         <CardHeader>
           <CardTitle>{t('caseTitle')}</CardTitle>
@@ -1024,8 +967,8 @@ export default function RunView({runId}: RunViewProps) {
                   </Badge>
                   <span className="text-xs text-muted">{group.items.length}</span>
                 </div>
-                <div className="space-y-2">
-                  {group.items.map((item) => (
+                <LazyList items={group.items} moreLabel={t('loadMore')}>
+                  {(item) => (
                     <article
                       key={item.id}
                       className="space-y-2 rounded-none border border-border bg-surface p-3 shadow-none"
@@ -1037,9 +980,11 @@ export default function RunView({runId}: RunViewProps) {
                           {item.title || '—'}
                         </strong>
                       </div>
-                      <p className="whitespace-pre-wrap break-words text-sm text-text">
-                        {textValue(item.content_json, 600) || '—'}
-                      </p>
+                      {textValue(item.content_json, 600) !== item.title ? (
+                        <p className="whitespace-pre-wrap break-words text-sm text-text">
+                          {textValue(item.content_json, 600) || '—'}
+                        </p>
+                      ) : null}
                       <p className="text-xs text-muted">
                         {t('caseProvenance')}: {item.provenance_agent || '—'} ·{' '}
                         {item.provenance_node || '—'} · {item.provenance_source || '—'}
@@ -1048,14 +993,48 @@ export default function RunView({runId}: RunViewProps) {
                         {t('caseUpdated')}: {dateText(item.updated_at)}
                       </p>
                     </article>
-                  ))}
-                </div>
+                  )}
+                </LazyList>
               </section>
             ))
           )}
         </CardContent>
       </Card>
 
+      {safeChains.length > 0 ? (
+        <Card data-testid="run-chains-card">
+          <CardHeader>
+            <CardTitle>{tChains('title')}</CardTitle>
+            <p className="text-sm text-muted">{tChains('subtitle')}</p>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <ChainList
+              chains={safeChains}
+              findings={runFindings}
+              engagementId={run.engagement_id}
+              runId={runId}
+              selectedChainId={selectedChain?.id ?? null}
+              onSelectChain={(chainId) => {
+                selectChain(chainId === selectedChainId ? null : chainId);
+              }}
+              onChanged={() => loadAll(false)}
+            />
+            {selectedChain ? (
+              <ChainGraph
+                chain={selectedChain}
+                findings={runFindings}
+                engagementId={run.engagement_id}
+                runId={runId}
+              />
+            ) : null}
+          </CardContent>
+        </Card>
+      ) : null}
+      </>
+      ) : null}
+
+      {runTab === 'approvals' ? (
+      <>
       <Card id="run-tab-approvals" tabIndex={-1} data-run-panel="approvals">
         <CardHeader>
           <CardTitle>{t('approvalsTitle')}</CardTitle>
@@ -1078,7 +1057,11 @@ export default function RunView({runId}: RunViewProps) {
           </Link>
         </CardContent>
       </Card>
+      </>
+      ) : null}
 
+      {runTab === 'report' ? (
+      <>
       <Card id="run-tab-report" tabIndex={-1} data-run-panel="report">
         <CardHeader>
           <CardTitle>{t('reportTitle')}</CardTitle>
@@ -1160,37 +1143,11 @@ export default function RunView({runId}: RunViewProps) {
           )}
         </CardContent>
       </Card>
-
-      {safeChains.length > 0 ? (
-        <Card data-testid="run-chains-card">
-          <CardHeader>
-            <CardTitle>{tChains('title')}</CardTitle>
-            <p className="text-sm text-muted">{tChains('subtitle')}</p>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <ChainList
-              chains={safeChains}
-              findings={runFindings}
-              engagementId={run.engagement_id}
-              runId={runId}
-              selectedChainId={selectedChain?.id ?? null}
-              onSelectChain={(chainId) => {
-                selectChain(chainId === selectedChainId ? null : chainId);
-              }}
-              onChanged={() => loadAll(false)}
-            />
-            {selectedChain ? (
-              <ChainGraph
-                chain={selectedChain}
-                findings={runFindings}
-                engagementId={run.engagement_id}
-                runId={runId}
-              />
-            ) : null}
-          </CardContent>
-        </Card>
+      </>
       ) : null}
 
+      {runTab === 'report' ? (
+      <>
       <Card>
         <CardHeader>
           <CardTitle>{t('snapshotsTitle')}</CardTitle>
@@ -1260,6 +1217,52 @@ export default function RunView({runId}: RunViewProps) {
           )}
         </CardContent>
       </Card>
+      </>
+      ) : null}
+
+      <Modal
+        open={selectedNode !== null}
+        onClose={() => setSelectedNodeId(null)}
+        title={selectedNode?.title || t('nodeUntitled')}
+        closeLabel={t('close')}
+        size="lg"
+      >
+        {selectedNode ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <Badge tone={statusTone(selectedNode.status)}>{nodeStatusText(selectedNode.status)}</Badge>
+              <Badge tone="neutral">{nodeTypeText(selectedNode.type)}</Badge>
+            </div>
+            <dl className="grid gap-3 sm:grid-cols-2">
+              <DetailItem label={t('nodeRole')}>
+                {selectedNode.agent_role ? roleText(selectedNode.agent_role) : '—'}
+              </DetailItem>
+              <DetailItem label={t('nodeAttempts')}>{selectedNode.attempts}</DetailItem>
+              <DetailItem label={t('nodeCreated')}>{dateText(selectedNode.created_at)}</DetailItem>
+              <DetailItem label={t('nodeUpdated')}>{dateText(selectedNode.updated_at)}</DetailItem>
+              <DetailItem label={t('nodeId')}>
+                <span className="break-all font-mono text-xs">{selectedNode.id}</span>
+              </DetailItem>
+            </dl>
+            {/* Raw node input/output JSON is process detail — kept server-side
+                for training, never rendered in the UI. */}
+            <h3 className="text-xs font-medium uppercase tracking-wide text-muted">
+              {t('nodeRecords')}
+            </h3>
+            {caseItems.some((item) => item.provenance_node === selectedNode.id) ? (
+              <ul className="list-disc space-y-1 pl-5">
+                {caseItems
+                  .filter((item) => item.provenance_node === selectedNode.id)
+                  .map((item) => (
+                    <li key={item.id} className="break-words">{item.title || kindText(item.kind)}</li>
+                  ))}
+              </ul>
+            ) : (
+              <p className="text-muted">{t('nodeNoRecords')}</p>
+            )}
+          </div>
+        ) : null}
+      </Modal>
 
       <ConfirmDialog
         open={confirmStopOpen}

@@ -109,6 +109,7 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       {href: '/topology', labelKey: 'topology', icon: 'topology'},
       {href: '/providers', labelKey: 'providers', icon: 'providers'},
+      {href: '/skills', labelKey: 'skills', icon: 'curator'},
     ],
   },
   {
