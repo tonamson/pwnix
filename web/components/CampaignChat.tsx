@@ -18,6 +18,7 @@ import {
   waiveCampaignReport,
 } from '@/lib/api';
 import {formatDateTimeUTC, humanizeEnum, statusTone} from '@/lib/format';
+import {planConfirmGate} from '@/lib/campaignGate.mjs';
 import {
   briefField,
   convergenceSummary,
@@ -405,7 +406,17 @@ export default function CampaignChat({
 
   function conflictAwareError(err: unknown): string {
     if (err instanceof ApiError && err.status === 409) {
-      return t('conflict', {message: err.message});
+      const message = err.message ?? '';
+      // Map the backend's precondition conflicts to the same actionable hints
+      // the disabled-button gate shows, so a stale click still explains itself.
+      if (/approved brief/i.test(message)) return t('needsApprovedBrief');
+      if (/planned campaign state|initial plan requires planned/i.test(message)) {
+        return t('needsPlannedState');
+      }
+      if (/active authorized engagement|outside its authorized/i.test(message)) {
+        return t('needsActiveEngagement');
+      }
+      return t('conflict', {message});
     }
     return errorMessage(err);
   }
@@ -499,6 +510,14 @@ export default function CampaignChat({
 
   const latestBrief = detail?.latest_brief ?? detail?.approved_brief ?? null;
   const latestPlan = detail?.latest_plan ?? detail?.approved_plan ?? null;
+  // Gate the plan Approve button by the same preconditions the backend
+  // enforces (engagement active → brief approved → campaign state planned), so
+  // the operator is told the missing step instead of hitting a silent 409.
+  const planGate = planConfirmGate({
+    engagementActive: detail?.engagement_status === 'active',
+    briefApproved: latestBrief?.status === 'approved',
+    campaignState: detail?.state ?? '',
+  });
   const scopeProposals = detail?.scope_proposals ?? [];
   const pendingScopeProposals = scopeProposals.filter((proposal) => proposal.status === 'proposed');
   const convergence = convergenceSummary(detail?.convergence);
@@ -1096,10 +1115,13 @@ export default function CampaignChat({
                         disabled={actionBusy !== ''}
                       />
                     </label>
+                    {!planGate.enabled && planGate.reasonKey ? (
+                      <p className="text-[11px] text-warning">{t(planGate.reasonKey)}</p>
+                    ) : null}
                     <Button
                       size="sm"
                       loading={actionBusy === `plan:${latestPlan.id}`}
-                      disabled={!token || actionBusy !== ''}
+                      disabled={!planGate.enabled || !token || actionBusy !== ''}
                       onClick={() => void handleConfirmPlan(latestPlan)}
                     >
                       {t('approve')}
