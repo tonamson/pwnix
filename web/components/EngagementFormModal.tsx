@@ -12,7 +12,7 @@ type EnvironmentChoice = 'lab' | 'production';
 
 type EngagementFormValues = {
   testType: TestType;
-  environment: EnvironmentChoice;
+  environment: EnvironmentChoice | '';
   target: string;
   name: string;
   client: string;
@@ -27,7 +27,9 @@ type FieldErrors = Partial<Record<keyof EngagementFormValues, string>>;
 
 const EMPTY_FORM: EngagementFormValues = {
   testType: 'blackbox',
-  environment: 'lab',
+  // Unselected: the operator must declare lab or production. Defaulting to
+  // either side is unsafe — lab skips Tor, production forces it.
+  environment: '',
   target: '',
   name: '',
   client: '',
@@ -144,6 +146,7 @@ export default function EngagementFormModal({
     // In edit mode the blackbox target lives in scope rules (edited in the
     // Scope tab); only create (or whitebox source) requires a target here.
     if ((!isEdit || isWhitebox) && target === '') nextErrors.target = t('targetRequired');
+    if (form.environment === '') nextErrors.environment = t('environmentRequired');
     if (validFrom !== '' && !isValidRFC3339(validFrom)) {
       nextErrors.valid_from = t('validFromInvalid');
     }
@@ -267,6 +270,7 @@ export default function EngagementFormModal({
             {envButton('lab', t('environmentLab'))}
             {envButton('production', t('environmentProduction'))}
           </div>
+          {fieldError('environment')}
           <p className="text-xs text-muted">{t('environmentHint')}</p>
           {form.environment === 'production' && isPrivateHost(form.target) ? (
             <p

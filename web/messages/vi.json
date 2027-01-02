@@ -463,6 +463,7 @@
     "createTitle": "Tạo dự án",
     "testType": "Kiểu kiểm thử",
     "environmentLabel": "Môi trường",
+    "environmentRequired": "Chọn lab hoặc production",
     "environmentLab": "Lab",
     "environmentProduction": "Production",
     "environmentHint": "Mục tiêu lab (localhost / mạng nội bộ) chạy trực tiếp; production đi qua Tor và bị chặn nếu chưa có Tor profile.",

@@ -37,6 +37,18 @@ test('submit carries test_type + source_ref, and a blackbox scope target', () =>
   assert.match(modal, /mode === 'create' && !isWhitebox \? target : undefined/);
 });
 
+test('environment must be explicitly declared, not pre-defaulted to a side', () => {
+  // No pre-picked side: the selector starts unselected so the operator must
+  // choose lab or production (defaulting to either one is unsafe — lab skips
+  // Tor, production forces it).
+  assert.match(modal, /environment: '',/);
+  // Submit is blocked until an environment is chosen.
+  assert.match(modal, /environmentRequired/);
+  assert.match(modal, /nextErrors\.environment/);
+  // The chosen value is still what gets submitted.
+  assert.match(modal, /environment: form\.environment/);
+});
+
 test('blackbox target is seeded as a scope rule on create', () => {
   assert.match(client, /function scopeTypeFor/);
   assert.match(client, /createScopeRule\(created\.id, \{type: scopeTypeFor\(target\), value: target\}\)/);

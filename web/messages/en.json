@@ -463,6 +463,7 @@
     "createTitle": "Create project",
     "testType": "Test type",
     "environmentLabel": "Environment",
+    "environmentRequired": "Choose lab or production",
     "environmentLab": "Lab",
     "environmentProduction": "Production",
     "environmentHint": "Lab targets (localhost / private network) run direct; production egresses through Tor and is blocked without a Tor profile.",
