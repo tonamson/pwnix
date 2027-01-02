@@ -262,6 +262,7 @@ export type ApiPaths = {
   engagements: (params?: {q?: string; limit?: number; offset?: number}) => string;
   engagement: (id: string) => string;
   engagementActivate: (id: string) => string;
+  engagementVerifyLabTargets: (id: string) => string;
   engagementArchive: (id: string) => string;
   engagementScopeRules: (id: string) => string;
   engagementScopeRule: (id: string, ruleId: string) => string;

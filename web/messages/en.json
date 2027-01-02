@@ -500,6 +500,8 @@
     "statusDraft": "Draft",
     "statusActive": "Active",
     "statusArchived": "Archived",
+    "draftOverviewTitle": "This project is still a draft",
+    "draftOverviewBody": "No run has started yet, so there are no findings, no topology and no report to show. Confirm the brief with Supervisor, set scope, then activate to begin.",
     "editTitle": "Edit project",
     "save": "Save",
     "saved": "Saved",

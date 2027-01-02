@@ -500,6 +500,8 @@
     "statusDraft": "Nháp",
     "statusActive": "Đang hoạt động",
     "statusArchived": "Đã lưu trữ",
+    "draftOverviewTitle": "Dự án vẫn còn là bản nháp",
+    "draftOverviewBody": "Chưa có lượt chạy nào nên chưa có phát hiện, bản đồ mạng hay báo cáo. Xác nhận bản tóm tắt với Supervisor, thiết lập phạm vi rồi bấm Kích hoạt để bắt đầu.",
     "editTitle": "Sửa dự án",
     "save": "Lưu",
     "saved": "Đã lưu",
