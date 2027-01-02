@@ -193,6 +193,20 @@ export type ProviderProbeResponse = {
   warnings: string[];
 };
 
+export type ProviderCyberProbeStatus =
+  | 'allowed'
+  | 'soft_refused'
+  | 'hard_refused'
+  | 'error';
+
+export type ProviderCyberProbeResponse = {
+  status: ProviderCyberProbeStatus;
+  model: string;
+  reply_excerpt: string;
+  latency_ms: number;
+  error?: string;
+};
+
 export type RunStatus =
   | 'queued'
   | 'running'

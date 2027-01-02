@@ -181,6 +181,7 @@ PUT /api/v1/providers/{id}
 DELETE /api/v1/providers/{id}
 POST /api/v1/providers/{id}/test
 POST /api/v1/providers/{id}/probe
+POST /api/v1/providers/{id}/probe-cyber
 GET /api/v1/stats/usage
 GET /api/v1/stats/overview
 GET /api/v1/metrics/operational

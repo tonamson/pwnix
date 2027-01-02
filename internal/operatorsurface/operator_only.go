@@ -126,6 +126,7 @@ var operatorOnlyMatrix = []OperatorOnlySurface{
 	{Action: "delete_provider", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator deletes a provider profile", Method: "DELETE", Path: "/api/v1/providers/{id}"},
 	{Action: "test_provider", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator tests provider credentials", Method: "POST", Path: "/api/v1/providers/{id}/test"},
 	{Action: "probe_provider", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator probes provider connectivity", Method: "POST", Path: "/api/v1/providers/{id}/probe"},
+	{Action: "probe_provider_cyber", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator audits whether a provider/model will answer offensive-security prompts", Method: "POST", Path: "/api/v1/providers/{id}/probe-cyber"},
 	{Action: "create_credential", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator creates an engagement credential", Method: "POST", Path: "/api/v1/engagements/{id}/credentials"},
 	{Action: "revoke_credential", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator revokes an engagement credential", Method: "POST", Path: "/api/v1/credentials/{id}/revoke"},
 	{Action: "create_cloud_account", Category: OperatorOnlyCategoryProviderAuthSettings, Summary: "Operator registers a cloud account", Method: "POST", Path: "/api/v1/engagements/{id}/cloud/accounts"},

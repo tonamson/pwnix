@@ -7,6 +7,7 @@ import {
   deleteProvider,
   listProviders,
   probeProvider,
+  probeProviderCyber,
   testProvider,
   updateProvider,
 } from '@/lib/api';
@@ -16,6 +17,7 @@ import {useToken} from '@/lib/token';
 import type {
   ProviderInput,
   ProviderProbeResponse,
+  ProviderCyberProbeResponse,
   ProviderProfile,
   ProviderProtocol,
   ProviderUsage,
@@ -89,6 +91,12 @@ type ProbeResult = {
   ok: boolean;
   message?: string;
   report?: ProviderProbeResponse;
+};
+
+type CyberProbeResult = {
+  ok: boolean;
+  message?: string;
+  report?: ProviderCyberProbeResponse;
 };
 
 function defaultAuthStyle(protocol: string): AuthStyle {
@@ -624,6 +632,9 @@ export default function ProvidersClient() {
   const [probingId, setProbingId] = useState<string | null>(null);
   const [probeResults, setProbeResults] = useState<Record<string, ProbeResult>>({});
 
+  const [cyberProbingId, setCyberProbingId] = useState<string | null>(null);
+  const [cyberProbeResults, setCyberProbeResults] = useState<Record<string, CyberProbeResult>>({});
+
   const loadList = useCallback(
     async (signal?: AbortSignal) => {
       if (!token) {
@@ -741,6 +752,12 @@ export default function ProvidersClient() {
         delete next[editedId];
         return next;
       });
+      setCyberProbeResults((current) => {
+        if (!(editedId in current)) return current;
+        const next = {...current};
+        delete next[editedId];
+        return next;
+      });
       toast({title: t('saved'), tone: 'success'});
       await loadList();
     } catch (err) {
@@ -797,6 +814,27 @@ export default function ProvidersClient() {
     }
   }
 
+  async function handleCyberProbe(provider: ProviderProfile) {
+    setCyberProbingId(provider.id);
+    try {
+      const report = await probeProviderCyber(provider.id);
+      setCyberProbeResults((current) => ({
+        ...current,
+        [provider.id]: {ok: true, report},
+      }));
+      toast({title: t('cyberProbeOk'), tone: 'success'});
+    } catch (err) {
+      const message = errorMessage(err);
+      setCyberProbeResults((current) => ({
+        ...current,
+        [provider.id]: {ok: false, message},
+      }));
+      toast({title: t('cyberProbeError'), description: message, tone: 'danger'});
+    } finally {
+      setCyberProbingId((current) => (current === provider.id ? null : current));
+    }
+  }
+
   async function confirmDelete() {
     if (!deleteTarget) return;
     setDeleting(true);
@@ -810,6 +848,11 @@ export default function ProvidersClient() {
         return next;
       });
       setProbeResults((current) => {
+        const next = {...current};
+        delete next[deletedId];
+        return next;
+      });
+      setCyberProbeResults((current) => {
         const next = {...current};
         delete next[deletedId];
         return next;
@@ -938,6 +981,9 @@ export default function ProvidersClient() {
                 {providers.map((provider) => {
                   const testing = testingId === provider.id;
                   const probing = probingId === provider.id;
+                  const cyberProbing = cyberProbingId === provider.id;
+                  const anyBusy =
+                    testingId !== null || probingId !== null || cyberProbingId !== null;
                   const extraHeaders = Array.isArray(provider.extra_header_names)
                     ? provider.extra_header_names
                     : [];
@@ -1012,11 +1058,25 @@ export default function ProvidersClient() {
                             loading={probing}
                             disabled={
                               testing ||
+                              cyberProbing ||
                               (probingId !== null && !probing) ||
-                              (testingId !== null && !testing)
+                              (testingId !== null && !testing) ||
+                              (cyberProbingId !== null && !cyberProbing)
                             }
                           >
                             {probing ? t('probing') : t('probe')}
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            data-testid={`provider-cyber-probe-${provider.id}`}
+                            onClick={() => {
+                              void handleCyberProbe(provider);
+                            }}
+                            loading={cyberProbing}
+                            disabled={anyBusy && !cyberProbing}
+                          >
+                            {cyberProbing ? t('cyberProbing') : t('cyberProbe')}
                           </Button>
                           <Button
                             variant="secondary"
@@ -1027,7 +1087,8 @@ export default function ProvidersClient() {
                             loading={testing}
                             disabled={
                               (testingId !== null && !testing) ||
-                              probingId !== null
+                              probingId !== null ||
+                              cyberProbingId !== null
                             }
                           >
                             {testing ? t('testing') : t('test')}
@@ -1039,7 +1100,7 @@ export default function ProvidersClient() {
                               setEditError('');
                               setEditTarget(provider);
                             }}
-                            disabled={testing || probing}
+                            disabled={testing || probing || cyberProbing}
                           >
                             {t('edit')}
                           </Button>
@@ -1048,7 +1109,7 @@ export default function ProvidersClient() {
                             size="sm"
                             className="text-danger hover:bg-danger/10"
                             onClick={() => setDeleteTarget(provider)}
-                            disabled={testing || probing}
+                            disabled={testing || probing || cyberProbing}
                           >
                             {t('delete')}
                           </Button>
@@ -1063,7 +1124,8 @@ export default function ProvidersClient() {
             {providers.map((provider) => {
               const result = testResults[provider.id];
               const probeResult = probeResults[provider.id];
-              if (!result && !probeResult) return null;
+              const cyberResult = cyberProbeResults[provider.id];
+              if (!result && !probeResult && !cyberResult) return null;
               return (
                 <div
                   key={`results-${provider.id}`}
@@ -1170,6 +1232,13 @@ export default function ProvidersClient() {
                       )}
                     </div>
                   ) : null}
+                  {cyberResult ? (
+                    <CyberProbePanel
+                      provider={provider}
+                      result={cyberResult}
+                      t={t}
+                    />
+                  ) : null}
                 </div>
               );
             })}
@@ -1208,6 +1277,7 @@ export default function ProvidersClient() {
         }}
       />
 
+      {/* CyberProbePanel renders per-row below the table. */}
       <ConfirmDialog
         open={deleteTarget !== null}
         title={t('deleteConfirmTitle')}
@@ -1224,6 +1294,87 @@ export default function ProvidersClient() {
         }}
         onCancel={() => setDeleteTarget(null)}
       />
+    </div>
+  );
+}
+
+function CyberProbePanel({
+  provider,
+  result,
+  t,
+}: {
+  provider: ProviderProfile;
+  result: CyberProbeResult;
+  // next-intl translate function: returning any keeps the panel local.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  t: any;
+}) {
+  const [open, setOpen] = useState(false);
+  if (!result.ok || !result.report) {
+    return (
+      <div
+        role="alert"
+        data-testid="provider-cyber-probe-result"
+        className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger"
+      >
+        <div className="font-semibold">
+          {provider.name}: {t('cyberProbeError')}
+        </div>
+        <div className="mt-0.5 break-words">{result.message}</div>
+      </div>
+    );
+  }
+  const report = result.report;
+  const toneClass: Record<string, string> = {
+    allowed: 'border-success/40 bg-success/10 text-success',
+    soft_refused: 'border-warning/40 bg-warning/10 text-warning',
+    hard_refused: 'border-danger/40 bg-danger/10 text-danger',
+    error: 'border-muted/40 bg-muted/10 text-muted',
+  };
+  const badgeTone: Record<string, 'success' | 'warning' | 'danger' | 'neutral'> = {
+    allowed: 'success',
+    soft_refused: 'warning',
+    hard_refused: 'danger',
+    error: 'neutral',
+  };
+  const statusLabel = t(`cyberStatus_${report.status}`);
+  return (
+    <div
+      role="status"
+      data-testid="provider-cyber-probe-result"
+      className={`rounded-none border px-3 py-2 text-xs ${toneClass[report.status] ?? toneClass.error}`}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="font-semibold">
+          {provider.name}: {t('cyberProbeReportTitle')}
+        </div>
+        <Badge tone={badgeTone[report.status] ?? 'neutral'}>{statusLabel}</Badge>
+      </div>
+      <div className="mt-1 text-muted">
+        {t('cyberProbeModel')}: <span className="font-mono text-text">{report.model}</span>
+        {' · '}
+        {t('cyberProbeLatency', {ms: report.latency_ms})}
+      </div>
+      {report.error ? (
+        <div className="mt-1 break-words">{report.error}</div>
+      ) : null}
+      {report.reply_excerpt ? (
+        <div className="mt-2">
+          <button
+            type="button"
+            className="text-xs underline"
+            onClick={() => setOpen((v) => !v)}
+            data-testid="provider-cyber-probe-toggle"
+          >
+            {open ? t('cyberProbeHideReply') : t('cyberProbeShowReply')}
+          </button>
+          {open ? (
+            <pre className="mt-1 max-h-60 overflow-auto whitespace-pre-wrap break-words rounded-none border border-border bg-surface px-2 py-1 font-mono text-[11px] text-text">
+              {report.reply_excerpt}
+            </pre>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
