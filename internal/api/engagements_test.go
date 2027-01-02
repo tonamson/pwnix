@@ -881,3 +881,32 @@ func TestListEngagementsTarget(t *testing.T) {
 	}
 	require.Equal(t, map[string]string{"eng-black": "shop.example.com", "eng-none": "", "eng-white": "/src/app"}, targets)
 }
+
+func TestActivateSetsRunnableRateDefault(t *testing.T) {
+	ts, _, token, _ := newM2Env(t)
+	id := createTestEngagement(t, ts, token, map[string]any{"name": "Rate default"})
+	policyURL := ts.URL + "/api/v1/engagements/" + id + "/policy"
+
+	// A fresh engagement has no policy row: rate defaults to 0, which denies
+	// every worker probe even after the brief/plan are confirmed.
+	resp, data := doJSON(t, http.MethodGet, policyURL, token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, float64(0), decodeObject(t, data)["max_rate_per_min"])
+
+	// Activation sets a non-zero rate so runs are not dead on arrival.
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/activate", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	require.Equal(t, "active", decodeObject(t, data)["status"])
+
+	resp, data = doJSON(t, http.MethodGet, policyURL, token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	rate1, ok := decodeObject(t, data)["max_rate_per_min"].(float64)
+	require.True(t, ok)
+	require.Greater(t, rate1, float64(0))
+
+	// Re-activating is idempotent: the rate is not stacked or reset.
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/activate", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	resp, data = doJSON(t, http.MethodGet, policyURL, token, nil)
+	require.Equal(t, float64(rate1), decodeObject(t, data)["max_rate_per_min"])
+}

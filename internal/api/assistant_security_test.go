@@ -256,8 +256,13 @@ func TestAssistantSecurityNoScopePolicyOrAuthzBypass(t *testing.T) {
 	rules, err = st.ListScopeRules(ctx, engagementID)
 	require.NoError(t, err)
 	require.Empty(t, rules)
-	_, err = st.GetEngagementPolicy(ctx, engagementID)
-	require.ErrorIs(t, err, store.ErrNotFound)
+	// Activation seeds a conservative non-zero worker-probe rate cap so the
+	// engagement is runnable. That is a rate restriction, not an authz or scope
+	// expansion: scope rules stay empty (asserted above) and no other policy
+	// field is granted.
+	pol, err := st.GetEngagementPolicy(ctx, engagementID)
+	require.NoError(t, err)
+	require.Equal(t, defaultActivationRatePerMin, pol.MaxRatePerMin)
 }
 
 func TestAssistantActionCapsAndApprovalsNoAutoApproval(t *testing.T) {
