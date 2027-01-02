@@ -940,6 +940,28 @@ func TestCreateScopeRuleRejectsUncompilableRule(t *testing.T) {
 	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
 }
 
+func TestCreateEngagementSeedsCampaignState(t *testing.T) {
+	ts, _, token, _ := newM2Env(t)
+	id := createTestEngagement(t, ts, token, map[string]any{"name": "Seed", "environment": "lab"})
+
+	// The campaign tools fail with campaign_state_required unless a row exists.
+	// A brand-new project must be usable through Supervisor immediately, so the
+	// read endpoint must surface a campaign_state record without any extra step.
+	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/campaigns?engagement_id="+id, token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	obj := decodeObject(t, data)
+	list, _ := obj["data"].([]any)
+	var found bool
+	for _, row := range list {
+		m, _ := row.(map[string]any)
+		if m["engagement_id"] == id {
+			found = true
+			break
+		}
+	}
+	require.True(t, found, "campaign state must be seeded for a new engagement: "+string(data))
+}
+
 func TestVerifyLabTargetsEndpointReonboards(t *testing.T) {
 	ts, _, token, _ := newM2Env(t)
 	id := createTestEngagement(t, ts, token, map[string]any{"name": "Relab", "environment": "lab"})

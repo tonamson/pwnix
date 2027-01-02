@@ -313,6 +313,24 @@ func (s *Server) createEngagementRecord(ctx context.Context, req engagementReque
 	if err := s.deps.Store.CreateEngagement(ctx, e); err != nil {
 		return nil, err
 	}
+	// Seed a draft campaign state so the supervisor's campaign tools
+	// (update_campaign_brief, propose_campaign_plan, review_campaign_progress)
+	// can run. Without this, engagements created through this REST path leave
+	// the supervisor failing every campaign tool call with campaign_state_required.
+	// The chat-first path (campaign.Service.CreateDraft) already seeds one; this
+	// brings the two creation paths into step.
+	campaignState := domain.CampaignState{
+		EngagementID:    e.ID,
+		State:           domain.CampaignDraft,
+		ConvergenceJSON: "{}",
+		WaiverJSON:      "{}",
+		UpdatedAt:       now,
+	}
+	if err := s.deps.Store.CreateCampaignState(ctx, campaignState); err != nil {
+		// Never fail engagement creation: the state can be added later, but
+		// operators would see a half-created project with no UI path to fix it.
+		slog.WarnContext(ctx, "seed campaign state for new engagement failed", "engagement", e.ID, "err", err)
+	}
 	if mode != domain.TraceCaptureOff {
 		s.appendTraceCaptureAuditContext(ctx, e.ID, domain.TraceCaptureOff, mode, now, actionID...)
 	}
