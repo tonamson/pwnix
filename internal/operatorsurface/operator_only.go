@@ -40,6 +40,7 @@ type OperatorOnlySurface struct {
 var operatorOnlyMatrix = []OperatorOnlySurface{
 	// --- approvals / decisions / confirmations -----------------------------
 	{Action: "create_approval", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator creates or requests a shared approval record", Method: "POST", Path: "/api/v1/approvals"},
+	{Action: "clear_approvals", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator bulk-clears decided approval records", Method: "POST", Path: "/api/v1/approvals/clear"},
 	{Action: "approve_approval", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator approves a shared approval record", Method: "POST", Path: "/api/v1/approvals/{id}/approve", Aliases: []string{"approve_action", "confirm_approval", "confirm_action"}},
 	{Action: "deny_approval", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator denies a shared approval record", Method: "POST", Path: "/api/v1/approvals/{id}/deny", Aliases: []string{"deny_action"}},
 	{Action: "confirm_assistant_action", Category: OperatorOnlyCategoryApprovalDecision, Summary: "Operator confirms a pending assistant proposal action", Method: "POST", Path: "/api/v1/assistant/actions/{id}/confirm", Aliases: []string{"confirm_assistant_proposal"}},

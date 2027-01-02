@@ -447,6 +447,7 @@ GET /api/v1/kb/{cve_id}
 DELETE /api/v1/kb/{cve_id}
 GET /api/v1/approvals
 POST /api/v1/approvals
+POST /api/v1/approvals/clear
 POST /api/v1/approvals/{id}/approve
 POST /api/v1/approvals/{id}/deny
 GET /api/v1/impact-campaigns/{id}
