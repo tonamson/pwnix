@@ -274,6 +274,12 @@ func (s *Server) createEngagementRecord(ctx context.Context, req engagementReque
 	if err != nil {
 		return nil, badRequestErr(err.Error())
 	}
+	// Create requires an explicit lab/production declaration; it decides whether
+	// tool runs egress through Tor. Never silently default (unlike the read path,
+	// where Effective() still normalizes legacy empty rows to production).
+	if strings.TrimSpace(string(req.Environment)) == "" {
+		return nil, badRequestErr(`environment required: declare "lab" or "production"`)
+	}
 	profile, env, err := validateEngagementProfileEnvironment(req.Profile, req.Environment)
 	if err != nil {
 		return nil, badRequestErr(err.Error())

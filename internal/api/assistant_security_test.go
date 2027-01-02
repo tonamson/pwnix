@@ -406,7 +406,7 @@ func TestAssistantActionPendingFirstTrayAndSSESafePayloads(t *testing.T) {
 	}
 	pendingCreated := now.Add(-30 * time.Second)
 	pending := seedTypedAssistantActionAt(t, st, threadID, domain.AssistantActionEngagementCreate,
-		"engagement:new:tray-pending", domain.AssistantEngagementCreatePayload{Name: "Tray Pending"},
+		"engagement:new:tray-pending", domain.AssistantEngagementCreatePayload{Name: "Tray Pending", Environment: domain.EnvironmentLab},
 		pendingCreated, pendingCreated.Add(domain.AssistantActionTTL))
 
 	resp, data := doJSON(t, http.MethodGet,

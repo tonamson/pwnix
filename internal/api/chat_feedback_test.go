@@ -178,7 +178,7 @@ func TestChatRewardsFromAssistantActionOutcomes(t *testing.T) {
 	trID := seedChatTrajectoryRow(t, st, eng.ID, threadID)
 
 	confirmed := seedTypedAssistantAction(t, st, threadID, domain.AssistantActionEngagementCreate,
-		"engagement:new:a", domain.AssistantEngagementCreatePayload{Name: "Reward draft A"})
+		"engagement:new:a", domain.AssistantEngagementCreatePayload{Name: "Reward draft A", Environment: domain.EnvironmentLab})
 	resp, data := confirmActionAPI(t, ts, token, confirmed.ID, threadID, confirmed.PayloadHash)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 	require.Equal(t, map[string]float64{"action_confirmed": 0.5}, chatRewardMetrics(t, st, trID))
@@ -214,7 +214,7 @@ func TestChatRewardWriteFailureNeverFailsOperatorAction(t *testing.T) {
 	require.Equal(t, 1, ratings[reply], "rating is durable even when reward derivation fails")
 
 	confirmed := seedTypedAssistantAction(t, st, threadID, domain.AssistantActionEngagementCreate,
-		"engagement:new:x", domain.AssistantEngagementCreatePayload{Name: "Broken reward draft"})
+		"engagement:new:x", domain.AssistantEngagementCreatePayload{Name: "Broken reward draft", Environment: domain.EnvironmentLab})
 	resp, data = confirmActionAPI(t, ts, token, confirmed.ID, threadID, confirmed.PayloadHash)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 	require.Equal(t, domain.AssistantActionSucceeded, storedAction(t, st, confirmed.ID).Status)

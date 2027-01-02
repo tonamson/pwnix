@@ -189,11 +189,11 @@ func TestV2APIValidationMaskingAuthAndLoot(t *testing.T) {
 	createdEng := decodeObject(t, data)
 	require.Equal(t, "apt_internal", createdEng["profile"])
 	require.Equal(t, "lab", createdEng["environment"])
-	resp, data = env.do(http.MethodPost, "/api/v1/engagements", map[string]any{"name": "Defaults"})
+	resp, data = env.do(http.MethodPost, "/api/v1/engagements", map[string]any{"name": "Defaults", "environment": "lab"})
 	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
 	defaultEng := decodeObject(t, data)
 	require.Equal(t, "web", defaultEng["profile"])
-	require.Equal(t, "production", defaultEng["environment"])
+	require.Equal(t, "lab", defaultEng["environment"])
 
 	// Topology CRUD + hosts cap + cap_reached event.
 	engID := seedV2APIEngagement(t, env.st, *env.now, domain.EngagementProfileAPTInternal, domain.EnvironmentLab)

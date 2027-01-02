@@ -203,7 +203,7 @@ func newAssistantActionServer(t *testing.T, st *store.Store, token string, eng R
 func TestAssistantActionConfirmAuthValidationAndStaleHash(t *testing.T) {
 	ts, st, token := newM3Env(t, &fakeRunController{})
 	threadID, action := newAssistantAction(t, st, domain.AssistantActionEngagementCreate,
-		domain.AssistantEngagementCreatePayload{Name: "Acme Q1"}, "engagement:new:acme-q1")
+		domain.AssistantEngagementCreatePayload{Name: "Acme Q1", Environment: domain.EnvironmentLab}, "engagement:new:acme-q1")
 	otherThread := assistantTestThread(t, st)
 
 	resp, data := confirmActionAPI(t, ts, "", action.ID, threadID, action.PayloadHash)
@@ -775,7 +775,7 @@ func TestAssistantActionNoEngineAndAdvisoryOnly(t *testing.T) {
 	require.Equal(t, "action_expired", errorCode(t, data))
 
 	engThread, engAction := newAssistantAction(t, st, domain.AssistantActionEngagementCreate,
-		domain.AssistantEngagementCreatePayload{Name: "No engine draft"}, "engagement:new:no-engine")
+		domain.AssistantEngagementCreatePayload{Name: "No engine draft", Environment: domain.EnvironmentLab}, "engagement:new:no-engine")
 	resp, data = confirmActionAPI(t, ts, token, engAction.ID, engThread, engAction.PayloadHash)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
 
@@ -845,7 +845,7 @@ func TestAssistantActionEventMetadataAndSanitizedFailure(t *testing.T) {
 
 	// A successful engagement creation audit contains IDs only, never notes.
 	createThread, createAction := newAssistantAction(t, st, domain.AssistantActionEngagementCreate,
-		domain.AssistantEngagementCreatePayload{Name: "Audit draft", Notes: "notes must not be logged"},
+		domain.AssistantEngagementCreatePayload{Name: "Audit draft", Notes: "notes must not be logged", Environment: domain.EnvironmentLab},
 		"engagement:new:audit-draft")
 	resp, data = confirmActionAPI(t, ts, token, createAction.ID, createThread, createAction.PayloadHash)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
@@ -862,7 +862,7 @@ func TestAssistantActionEventMetadataAndSanitizedFailure(t *testing.T) {
 func TestAssistantActionSSEStatusEvent(t *testing.T) {
 	ts, st, token := newM3Env(t, &fakeRunController{})
 	threadID, action := newAssistantAction(t, st, domain.AssistantActionEngagementCreate,
-		domain.AssistantEngagementCreatePayload{Name: "SSE draft"}, "engagement:new:sse")
+		domain.AssistantEngagementCreatePayload{Name: "SSE draft", Environment: domain.EnvironmentLab}, "engagement:new:sse")
 
 	events, err := st.ListEvents(context.Background(), nil, 0, 1)
 	require.NoError(t, err)
@@ -1110,7 +1110,7 @@ func TestAssistantActionConfirmEnqueuesContinuation(t *testing.T) {
 	fake := &fakeRunController{}
 	ts, st, token := newM3Env(t, fake)
 	threadID, action := newAssistantAction(t, st, domain.AssistantActionEngagementCreate,
-		domain.AssistantEngagementCreatePayload{Name: "Acme Q1"}, "engagement:new:acme-q1")
+		domain.AssistantEngagementCreatePayload{Name: "Acme Q1", Environment: domain.EnvironmentLab}, "engagement:new:acme-q1")
 
 	resp, data := confirmActionAPI(t, ts, token, action.ID, threadID, action.PayloadHash)
 	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))

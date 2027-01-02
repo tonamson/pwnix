@@ -83,6 +83,13 @@ func errorCode(t *testing.T, data []byte) string {
 
 func createTestEngagement(t *testing.T, ts *httptest.Server, token string, body map[string]any) string {
 	t.Helper()
+	// Create now requires a declared environment; default fixtures to lab unless
+	// the test sets one explicitly.
+	if body != nil {
+		if _, ok := body["environment"]; !ok {
+			body["environment"] = "lab"
+		}
+	}
 	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements", token, body)
 	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
 	obj := decodeObject(t, data)
@@ -149,6 +156,7 @@ func TestEngagementCRUDAndValidation(t *testing.T) {
 		"valid_from":    "2026-12-17T00:00:00Z",
 		"valid_to":      "2026-12-31T23:59:59Z",
 		"notes":         "signed",
+		"environment":   "lab",
 	})
 	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
 	created := decodeObject(t, data)
@@ -175,7 +183,7 @@ func TestEngagementCRUDAndValidation(t *testing.T) {
 	id := created["id"].(string)
 
 	// Create without dates -> zero time values.
-	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements", token, map[string]any{"name": "Minimal"})
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements", token, map[string]any{"name": "Minimal", "environment": "lab"})
 	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
 	minimal := decodeObject(t, data)
 	require.Equal(t, "draft", minimal["status"])
@@ -880,4 +888,37 @@ func TestListEngagementsTarget(t *testing.T) {
 		targets[row.ID] = row.Target
 	}
 	require.Equal(t, map[string]string{"eng-black": "shop.example.com", "eng-none": "", "eng-white": "/src/app"}, targets)
+}
+
+func TestCreateEngagementRequiresDeclaredEnvironment(t *testing.T) {
+	ctx := context.Background()
+	st, err := store.Open(ctx, filepath.Join(t.TempDir(), "rt.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = st.Close() })
+	srv := New(Deps{Store: st, Auth: NewAuth("test-token"), Now: fixedTestNow})
+
+	// Unset environment is rejected on create (no silent production default).
+	_, err = srv.createEngagementRecord(ctx, engagementRequest{Name: "x", Environment: ""})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "environment")
+
+	// Whitespace-only is treated as unset and rejected.
+	_, err = srv.createEngagementRecord(ctx, engagementRequest{Name: "x", Environment: " "})
+	require.Error(t, err)
+
+	// Invalid value is rejected, never coerced.
+	_, err = srv.createEngagementRecord(ctx, engagementRequest{Name: "x", Environment: "staging"})
+	require.Error(t, err)
+
+	// An explicit lab declaration succeeds and is preserved.
+	got, err := srv.createEngagementRecord(ctx, engagementRequest{Name: "x", Environment: domain.EnvironmentLab})
+	require.NoError(t, err)
+	require.Equal(t, domain.EnvironmentLab, got.Environment)
+
+	// No-regression: a stored row with empty environment still normalizes to
+	// production on read (the create-only guard never touches the read path).
+	require.NoError(t, st.CreateEngagement(ctx, domain.Engagement{ID: "legacy", Name: "L", Status: domain.EngagementDraft, CreatedAt: fixedTestNow(), UpdatedAt: fixedTestNow()}))
+	leg, err := st.GetEngagement(ctx, "legacy")
+	require.NoError(t, err)
+	require.Equal(t, domain.EnvironmentProduction, leg.Environment.Effective())
 }

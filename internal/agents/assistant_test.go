@@ -198,15 +198,22 @@ func TestAssistantSchemasAreStrict(t *testing.T) {
 		"name":          "Renamed",
 	}))
 	require.NoError(t, schemas["propose_create_engagement"].Validate(map[string]any{
-		"name":       "Acme Q1",
-		"valid_from": "",
-		"valid_to":   "2026-12-31T00:00:00Z",
+		"name":        "Acme Q1",
+		"environment": "production",
+		"valid_from":  "",
+		"valid_to":    "2026-12-31T00:00:00Z",
 	}))
 	// Testing style: blackbox/whitebox + source for whitebox.
 	require.NoError(t, schemas["propose_create_engagement"].Validate(map[string]any{
-		"name":       "White",
-		"test_type":  "whitebox",
-		"source_ref": "https://github.com/acme/app",
+		"name":        "White",
+		"environment": "lab",
+		"test_type":   "whitebox",
+		"source_ref":  "https://github.com/acme/app",
+	}))
+	// Environment must be declared (lab or production) on create — it decides
+	// whether tool runs egress through Tor, so it is never left to a default.
+	require.Error(t, schemas["propose_create_engagement"].Validate(map[string]any{
+		"name": "NoEnv",
 	}))
 	require.Error(t, schemas["propose_create_engagement"].Validate(map[string]any{
 		"name":      "Bad",
