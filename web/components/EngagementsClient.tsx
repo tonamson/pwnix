@@ -6,8 +6,6 @@ import {Link, useRouter} from '@/i18n/navigation';
 import {
   activateEngagement,
   archiveEngagement,
-  createEngagement,
-  createScopeRule,
   deleteEngagement,
   listEngagementPage,
   updateEngagement,
@@ -40,7 +38,6 @@ import {
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
 import {useUiMode} from '@/components/use-ui-mode';
-import SeverityStats, {type SeverityPick} from '@/components/SeverityStats';
 import EngagementFormModal from '@/components/EngagementFormModal';
 
 function readIdFromLocation(): string | null {
@@ -51,15 +48,6 @@ function readIdFromLocation(): string | null {
   } catch {
     return null;
   }
-}
-
-// scopeTypeFor picks the scope-rule type for a seeded blackbox target.
-function scopeTypeFor(target: string): string {
-  const v = target.trim();
-  if (/^https?:\/\//i.test(v)) return 'url';
-  if (/\/\d{1,3}$/.test(v) && /^\d{1,3}(\.\d{1,3}){3}\/\d{1,3}$/.test(v)) return 'cidr';
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(v)) return 'ip';
-  return 'domain';
 }
 
 const PAGE_SIZE = 50;
@@ -90,7 +78,6 @@ export default function EngagementsClient() {
   const {token, ready} = useToken();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [severityPick, setSeverityPick] = useState<SeverityPick>(null);
 
   // ponytail: the workflow page (`/?engagement_id=...`) is the single project
   // surface. When this route carries an `?id=...` (e.g. row click from the
@@ -111,10 +98,6 @@ export default function EngagementsClient() {
   const [total, setTotal] = useState(0);
   // Live refetches carry no abort signal, so only the latest request may apply.
   const requestRef = useRef(0);
-
-  const [createOpen, setCreateOpen] = useState(false);
-  const [creating, setCreating] = useState(false);
-  const [createError, setCreateError] = useState('');
 
   const [editTarget, setEditTarget] = useState<Engagement | null>(null);
   const [savingEdit, setSavingEdit] = useState(false);
@@ -221,35 +204,6 @@ export default function EngagementsClient() {
     navigateId(id);
   }
 
-  async function handleCreate(
-    input: Parameters<typeof createEngagement>[0],
-    scopeTarget?: string,
-  ) {
-    setCreating(true);
-    setCreateError('');
-    try {
-      const created = await createEngagement(input);
-      // Blackbox target: seed the first scope rule so the operator does not have
-      // to re-enter it. Best-effort — a bad target must not lose the engagement.
-      const target = scopeTarget?.trim();
-      if (target) {
-        try {
-          await createScopeRule(created.id, {type: scopeTypeFor(target), value: target});
-        } catch (scopeErr) {
-          toast({title: t('scopeSeedFailed'), description: errorMessage(scopeErr), tone: 'warning'});
-        }
-      }
-      setCreateOpen(false);
-      toast({title: t('created'), tone: 'success'});
-      await reload();
-      navigateId(created.id);
-    } catch (err) {
-      setCreateError(errorMessage(err));
-    } finally {
-      setCreating(false);
-    }
-  }
-
   async function handleEdit(input: Parameters<typeof updateEngagement>[1]) {
     if (!editTarget) return;
     setSavingEdit(true);
@@ -312,10 +266,7 @@ export default function EngagementsClient() {
       </div>
       <div className="shrink-0">
         <Button
-          onClick={() => {
-            setCreateError('');
-            setCreateOpen(true);
-          }}
+          onClick={() => router.push('/')}
           disabled={!token}
         >
           {mode === 'advanced' ? t('newEngagement') : t('simpleNewEngagement')}
@@ -395,18 +346,13 @@ export default function EngagementsClient() {
           title={t('empty')}
           action={
             <Button
-              onClick={() => {
-                setCreateError('');
-                setCreateOpen(true);
-              }}
+              onClick={() => router.push('/')}
             >
               {mode === 'advanced' ? t('newEngagement') : t('simpleNewEngagement')}
             </Button>
           }
         />
       ) : (
-        <>
-        <SeverityStats engagements={engagements} pick={severityPick} onPick={setSeverityPick} />
         <Card>
           <CardHeader>
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -472,16 +418,10 @@ export default function EngagementsClient() {
                             {SEVERITY_BUCKETS.map(([bucket, tone]) => {
                               const count = engagement.active_severity![bucket];
                               return (
-                                <button
-                                  key={bucket}
-                                  type="button"
-                                  disabled={count === 0}
-                                  onClick={() => setSeverityPick({bucket, engagementId: engagement.id})}
-                                  className={count > 0 ? `font-semibold hover:underline ${tone}` : 'text-muted'}
-                                >
+                                <span key={bucket} className={count > 0 ? `font-semibold ${tone}` : 'text-muted'}>
                                   {bucket.toUpperCase()}
                                   {count}
-                                </button>
+                                </span>
                               );
                             })}
                           </div>
@@ -567,23 +507,7 @@ export default function EngagementsClient() {
             ) : null}
           </CardContent>
         </Card>
-        </>
       )}
-
-      <EngagementFormModal
-        open={createOpen}
-        mode="create"
-        submitting={creating}
-        serverError={createError}
-        onClose={() => {
-          if (creating) return;
-          setCreateOpen(false);
-          setCreateError('');
-        }}
-        onSubmit={(input, scopeTarget) => {
-          void handleCreate(input, scopeTarget);
-        }}
-      />
 
       <EngagementFormModal
         open={editTarget !== null}

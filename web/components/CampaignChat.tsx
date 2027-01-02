@@ -62,6 +62,7 @@ import {
 import ApiUnavailable from '@/components/ApiUnavailable';
 import CampaignResultSummary from '@/components/CampaignResultSummary';
 import {useUiMode} from '@/components/use-ui-mode';
+import SeverityStats from '@/components/SeverityStats';
 import CoveragePanel from '@/components/CoveragePanel';
 import LiveProgressPanel from '@/components/LiveProgressPanel';
 import EngagementAttackGraph from '@/components/EngagementAttackGraph';
@@ -825,6 +826,8 @@ export default function CampaignChat({
               ⬇ {t('exportReport')}
             </Button>
           </div>
+
+          {selectedId ? <SeverityStats engagementId={selectedId} tick={detail} /> : null}
 
           <div className="grid items-start gap-4 lg:grid-cols-2">
           <Card data-testid="campaign-supervisor-chat">

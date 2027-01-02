@@ -7,113 +7,85 @@ import LazyList from '@/components/LazyList';
 import {Card, CardContent, CardHeader, CardTitle, EmptyState, ErrorState, Skeleton, StatCard} from '@/components/ui';
 import {listEngagementFindings} from '@/lib/api';
 import {errorMessage} from '@/lib/run';
-import type {Engagement, EngagementFinding} from '@/lib/types';
+import type {EngagementFinding} from '@/lib/types';
 
 const LEVELS = [
-  {severity: 'critical', bucket: 'c', label: 'sevCritical', tone: 'danger'},
-  {severity: 'high', bucket: 'h', label: 'sevHigh', tone: 'danger'},
-  {severity: 'medium', bucket: 'm', label: 'sevMedium', tone: 'warning'},
-  {severity: 'low', bucket: 'l', label: 'sevLow', tone: 'neutral'},
+  {severity: 'critical', label: 'sevCritical', tone: 'danger'},
+  {severity: 'high', label: 'sevHigh', tone: 'danger'},
+  {severity: 'medium', label: 'sevMedium', tone: 'warning'},
+  {severity: 'low', label: 'sevLow', tone: 'neutral'},
 ] as const;
 
-export type SeverityBucket = (typeof LEVELS)[number]['bucket'];
-export type SeverityPick = {bucket: SeverityBucket; engagementId?: string} | null;
-
-type Row = {finding: EngagementFinding; project: string};
-
-// Active-finding totals for the listed projects; picking a level lists them.
-export default function SeverityStats({
-  engagements,
-  pick,
-  onPick,
-}: {
-  engagements: Engagement[];
-  pick: SeverityPick;
-  onPick: (pick: SeverityPick) => void;
-}) {
+// Active findings of one project by severity; picking a level lists them.
+export default function SeverityStats({engagementId, tick}: {engagementId: string; tick: unknown}) {
   const t = useTranslations('Runs');
   const tList = useTranslations('Engagements');
-  const [rows, setRows] = useState<Row[] | null>(null);
+  const [findings, setFindings] = useState<EngagementFinding[] | null>(null);
   const [error, setError] = useState('');
-  const level = LEVELS.find((item) => item.bucket === pick?.bucket);
+  const [picked, setPicked] = useState<(typeof LEVELS)[number] | null>(null);
 
   useEffect(() => {
-    setRows(null);
-    setError('');
-    if (!level) return;
+    setFindings(null);
+    setPicked(null);
+  }, [engagementId]);
+
+  useEffect(() => {
     const controller = new AbortController();
     const {signal} = controller;
-    const targets = engagements.filter(
-      (item) =>
-        (item.active_severity?.[level.bucket] ?? 0) > 0 &&
-        (!pick?.engagementId || item.id === pick.engagementId),
-    );
-    Promise.all(
-      targets.map(async (item) =>
-        (await listEngagementFindings(item.id, {signal}))
-          .filter((finding) => finding.active && finding.severity === level.severity)
-          .map((finding) => ({finding, project: item.name})),
-      ),
-    )
-      .then((lists) => {
-        if (!signal.aborted) setRows(lists.flat());
+    listEngagementFindings(engagementId, {signal})
+      .then((list) => {
+        if (signal.aborted) return;
+        setFindings(list.filter((finding) => finding.active));
+        setError('');
       })
       .catch((err) => {
         if (!signal.aborted) setError(errorMessage(err));
       });
     return () => controller.abort();
-  }, [engagements, level, pick?.engagementId]);
+  }, [engagementId, tick]);
+
+  if (error && !findings) return <ErrorState title={tList('severityListError')} message={error} />;
+  if (!findings) return <Skeleton className="h-24" />;
+
+  const rows = findings.filter((finding) => finding.severity === picked?.severity);
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3" data-testid="severity-stats">
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {LEVELS.map((item) => {
-          const total = engagements.reduce((sum, e) => sum + (e.active_severity?.[item.bucket] ?? 0), 0);
-          const selected = pick?.bucket === item.bucket && !pick.engagementId;
+        {LEVELS.map((level) => {
+          const total = findings.filter((finding) => finding.severity === level.severity).length;
+          const selected = picked?.severity === level.severity;
           return (
             <button
-              key={item.bucket}
+              key={level.severity}
               type="button"
               aria-pressed={selected}
-              onClick={() => onPick(selected ? null : {bucket: item.bucket})}
+              onClick={() => setPicked(selected ? null : level)}
               className="text-left aria-pressed:outline aria-pressed:outline-2 aria-pressed:outline-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring"
             >
-              <StatCard label={t(item.label)} value={total} tone={total > 0 ? item.tone : 'neutral'} />
+              <StatCard label={t(level.label)} value={total} tone={total > 0 ? level.tone : 'neutral'} />
             </button>
           );
         })}
       </div>
 
-      {level ? (
+      {picked ? (
         <Card>
           <CardHeader>
-            <CardTitle>
-              {tList('severityListTitle', {level: t(level.label)})}
-              {pick?.engagementId
-                ? ` · ${engagements.find((item) => item.id === pick.engagementId)?.name ?? ''}`
-                : ''}
-            </CardTitle>
+            <CardTitle as="h3">{tList('severityListTitle', {level: t(picked.label)})}</CardTitle>
           </CardHeader>
           <CardContent>
-            {error ? (
-              <ErrorState title={tList('severityListError')} message={error} />
-            ) : rows === null ? (
-              <Skeleton className="h-24" />
-            ) : rows.length === 0 ? (
+            {rows.length === 0 ? (
               <EmptyState title={tList('severityListEmpty')} className="py-6" />
             ) : (
-              <LazyList key={`${pick?.bucket}-${pick?.engagementId}`} items={rows} moreLabel={t('loadMore')}>
-                {({finding, project}) => (
+              <LazyList key={picked.severity} items={rows} moreLabel={t('loadMore')}>
+                {(finding) => (
                   <Link
                     key={finding.id}
-                    href={{
-                      pathname: '/findings',
-                      query: {engagement_id: finding.engagement_id, finding_id: finding.id},
-                    }}
-                    className="block border border-border bg-surface p-3 hover:bg-surface-2"
+                    href={{pathname: '/findings', query: {engagement_id: engagementId, finding_id: finding.id}}}
+                    className="block break-words border border-border bg-surface p-3 text-sm text-text hover:bg-surface-2"
                   >
-                    <span className="block break-words text-sm text-text">{finding.title}</span>
-                    <span className="block text-xs text-muted">{project}</span>
+                    {finding.title}
                   </Link>
                 )}
               </LazyList>

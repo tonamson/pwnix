@@ -106,7 +106,7 @@ test('legacy campaign routes redirect into engagements without a dynamic id segm
   const page = read('../app/[locale]/campaigns/page.tsx');
   const newPage = read('../app/[locale]/campaigns/new/page.tsx');
   assert.ok(page.includes('router.replace(') && page.includes("'/engagements'"), 'campaigns list redirects to engagements');
-  assert.ok(newPage.includes('router.replace(') && newPage.includes("'/engagements'"), 'new campaign redirects to engagements');
+  assert.ok(newPage.includes('router.replace(') && newPage.includes("router.replace('/')"), 'new campaign redirects to the new-pentest page');
   assert.ok(!page.includes('CampaignChat'), 'campaigns list no longer renders the concierge directly');
   assert.ok(!exists('../app/[locale]/campaigns/[id]/page.tsx'), 'no dynamic [id] campaign route');
 });

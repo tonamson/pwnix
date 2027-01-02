@@ -49,9 +49,7 @@ test('environment must be explicitly declared, not pre-defaulted to a side', () 
   assert.match(modal, /environment: form\.environment/);
 });
 
-test('blackbox target is seeded as a scope rule on create', () => {
-  assert.match(client, /function scopeTypeFor/);
-  assert.match(client, /createScopeRule\(created\.id, \{type: scopeTypeFor\(target\), value: target\}\)/);
-  // Scope seeding is best-effort — failure must not lose the engagement.
-  assert.match(client, /scopeSeedFailed/);
+test('projects are created from the new-pentest page only', () => {
+  assert.match(client, /router\.push\('\/'\)/);
+  assert.ok(!client.includes('createEngagement'));
 });
