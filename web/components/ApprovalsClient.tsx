@@ -15,6 +15,7 @@ import {
   EmptyState,
   ErrorState,
   Input,
+  Pagination,
   Skeleton,
   Tabs,
   TabsContent,
@@ -23,6 +24,7 @@ import {
   useToast,
 } from '@/components/ui';
 import ApiUnavailable from '@/components/ApiUnavailable';
+import {pageWindow} from '@/lib/pageWindow.mjs';
 import {approveApproval, denyApproval, listApprovals} from '@/lib/api';
 import {parseApprovalProposalAction} from '@/lib/m6Ui.mjs';
 import {
@@ -38,6 +40,7 @@ import type {Approval, ApprovalStatus} from '@/lib/types';
 
 const STATUSES: ApprovalStatus[] = ['pending', 'approved', 'denied', 'expired'];
 const POLL_INTERVAL_MS = 12000;
+const APPROVALS_PAGE_SIZE = 25;
 
 type ApprovalsByStatus = Record<ApprovalStatus, Approval[]>;
 type DecisionAction = 'approve' | 'deny';
@@ -139,6 +142,7 @@ export default function ApprovalsClient({
   const [mode] = useUiMode();
 
   const [activeTab, setActiveTab] = useState<ApprovalStatus>('pending');
+  const [page, setPage] = useState(1);
   const [queryEngagementId, setQueryEngagementId] = useState('');
   const effectiveEngagementId = engagementId.trim() || queryEngagementId.trim();
   const [dataScope, setDataScope] = useState(effectiveEngagementId);
@@ -296,6 +300,12 @@ export default function ApprovalsClient({
     }, POLL_INTERVAL_MS);
     return () => clearInterval(id);
   }, [ready, token, load]);
+
+  // Reset to the first page when the tab or engagement scope changes; the render
+  // clamps the page if the active list shrinks after an approval is decided.
+  useEffect(() => {
+    setPage(1);
+  }, [activeTab, effectiveEngagementId]);
 
   const scopeMatches = dataScope === effectiveEngagementId;
   const loaded = rawLoaded && scopeMatches;
@@ -507,6 +517,8 @@ export default function ApprovalsClient({
   }
 
   const activeList = scopeMatches ? byStatus[activeTab] : [];
+  const pageState = pageWindow(activeList.length, page, APPROVALS_PAGE_SIZE);
+  const pagedList = activeList.slice(pageState.start, pageState.end);
   const remainingMs = selected ? Date.parse(selected.expires_at) - now : 0;
   const hasDecided = selected
     ? !!selected.decided_at && !selected.decided_at.startsWith('0001-01-01')
@@ -581,8 +593,9 @@ export default function ApprovalsClient({
                     className="py-8"
                   />
                 ) : (
+                  <>
                   <ApprovalList
-                    approvals={activeList}
+                    approvals={pagedList}
                     selectable
                     selectedId={selectedId}
                     onSelect={(approval) => {
@@ -603,6 +616,16 @@ export default function ApprovalsClient({
                     }}
                     showRunLink
                   />
+                  {activeList.length > APPROVALS_PAGE_SIZE ? (
+                    <Pagination
+                      page={pageState.page}
+                      pageSize={APPROVALS_PAGE_SIZE}
+                      total={activeList.length}
+                      onPageChange={setPage}
+                      className="pt-2"
+                    />
+                  ) : null}
+                  </>
                 )}
               </TabsContent>
             </CardContent>
