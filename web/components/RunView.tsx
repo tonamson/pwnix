@@ -39,6 +39,7 @@ import {
   pauseRun,
   resumeRun,
   stopRun,
+  verifyLabTargets,
 } from '@/lib/api';
 import {safeChainsForScope} from '@/lib/chainsUi.mjs';
 import {formatDateTimeLocal, formatTokens, humanizeEnum, statusTone} from '@/lib/format';
@@ -153,6 +154,7 @@ export default function RunView({runId}: RunViewProps) {
   const [controlAction, setControlAction] = useState<'pause' | 'resume' | 'stop' | null>(null);
   const [runTab, setRunTab] = useState('overview');
   const [confirmStopOpen, setConfirmStopOpen] = useState(false);
+  const [verifyState, setVerifyState] = useState<'idle' | 'pending' | 'done'>('idle');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [eventKindFilter, setEventKindFilter] = useState('all');
   const lastSeqRef = useRef(0);
@@ -676,15 +678,69 @@ export default function RunView({runId}: RunViewProps) {
           </div>
         </CardHeader>
         <CardContent className="space-y-4">
-          {run.error ? (
-            <p
-              role="alert"
-              className="rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
-            >
-              <span className="font-medium">{t('runErrorLabel')}: </span>
-              <span className="break-words">{run.error}</span>
-            </p>
-          ) : null}
+          {run.error ? (() => {
+            // Summary-first: when the gate blocked on an unverified target, show
+            // a plain-language reason + one-click lab verify. The raw Go error
+            // stays behind a <details> collapse for operators who want it.
+            const isTargetUnverified =
+              run.error.includes('not verified in engagement topology') ||
+              run.error.includes("verified Network map");
+            const engagementId = run.engagement_id ?? '';
+            return (
+              <div
+                role="alert"
+                className="space-y-2 rounded-none border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+              >
+                <p>
+                  <span className="font-medium">{t('runErrorLabel')}: </span>
+                  <span className="break-words">
+                    {isTargetUnverified ? t('runBlockedTargetUnverified') : run.error}
+                  </span>
+                </p>
+                {isTargetUnverified && engagementId ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={verifyState === 'pending'}
+                      onClick={async () => {
+                        setVerifyState('pending');
+                        try {
+                          await verifyLabTargets(engagementId);
+                          setVerifyState('done');
+                          toast({
+                            title: t('runBlockedVerifyDone'),
+                            tone: 'success',
+                          });
+                        } catch (err) {
+                          setVerifyState('idle');
+                          toast({
+                            title: t('actionError'),
+                            description: errorMessage(err),
+                            tone: 'danger',
+                          });
+                        }
+                      }}
+                    >
+                      {verifyState === 'pending'
+                        ? t('runBlockedVerifyInFlight')
+                        : verifyState === 'done'
+                        ? t('runBlockedVerifyDone')
+                        : t('runBlockedVerifyAction')}
+                    </Button>
+                  </div>
+                ) : null}
+                {isTargetUnverified ? (
+                  <details className="text-xs">
+                    <summary className="cursor-pointer text-muted">
+                      {t('runBlockedRawDetails')}
+                    </summary>
+                    <p className="mt-1 break-words font-mono">{run.error}</p>
+                  </details>
+                ) : null}
+              </div>
+            );
+          })() : null}
           <dl className="grid gap-x-6 gap-y-4 sm:grid-cols-2 xl:grid-cols-3">
             <DetailItem label={t('engagementId')}>
               {run.engagement_id ? (

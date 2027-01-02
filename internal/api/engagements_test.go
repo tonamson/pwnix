@@ -940,6 +940,42 @@ func TestCreateScopeRuleRejectsUncompilableRule(t *testing.T) {
 	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
 }
 
+func TestVerifyLabTargetsEndpointReonboards(t *testing.T) {
+	ts, _, token, _ := newM2Env(t)
+	id := createTestEngagement(t, ts, token, map[string]any{"name": "Relab", "environment": "lab"})
+
+	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/scope-rules", token,
+		map[string]any{"type": "url", "value": "http://10.0.0.6:8080"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/activate", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+
+	// Re-run onboard after activation: must succeed and stay idempotent.
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/verify-lab-targets", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+
+	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/engagements/"+id+"/assets", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	obj := decodeObject(t, data)
+	assets, _ := obj["data"].([]any)
+	var count int
+	for _, a := range assets {
+		m, _ := a.(map[string]any)
+		if m["ip"] == "10.0.0.6" {
+			count++
+		}
+	}
+	require.Equal(t, 1, count, "re-onboard must not duplicate the verified asset: "+string(data))
+}
+
+func TestVerifyLabTargetsEndpointRejectsNonLab(t *testing.T) {
+	ts, _, token, _ := newM2Env(t)
+	id := createTestEngagement(t, ts, token, map[string]any{"name": "ProdOnly", "environment": "production"})
+	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/verify-lab-targets", token, nil)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+}
+
 func TestActivateLabEngagementAutoVerifiesTarget(t *testing.T) {
 	ts, _, token, _ := newM2Env(t)
 	id := createTestEngagement(t, ts, token, map[string]any{"name": "Lab Onboard", "environment": "lab"})

@@ -513,6 +513,10 @@ export function activateEngagement(id: string): Promise<Engagement> {
   return apiFetch<Engagement>(apiPaths.engagementActivate(id), {method: 'POST'});
 }
 
+export function verifyLabTargets(id: string): Promise<{status: string}> {
+  return apiFetch<{status: string}>(apiPaths.engagementVerifyLabTargets(id), {method: 'POST'});
+}
+
 export function archiveEngagement(id: string): Promise<Engagement> {
   return apiFetch<Engagement>(apiPaths.engagementArchive(id), {method: 'POST'});
 }

@@ -551,6 +551,33 @@ func (s *Server) ensureLabTargetsVerified(ctx context.Context, eng domain.Engage
 	}
 }
 
+// verifyLabTargets re-runs lab target onboarding for a declared-lab engagement.
+// It is the "Verify lab target" one-click resolve surfaced by the blocked-run
+// view. Idempotent: existing verified assets are left alone.
+func (s *Server) verifyLabTargets(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	eng, err := s.deps.Store.GetEngagement(ctx, chi.URLParam(r, "id"))
+	if err != nil {
+		writeStoreErr(w, err, "engagement not found")
+		return
+	}
+	if eng.Environment != domain.EnvironmentLab {
+		writeError(w, http.StatusBadRequest, "bad_request", "verify-lab-targets is only available for lab engagements")
+		return
+	}
+	deps := labonboard.Deps{
+		LookupIP: labonboard.NewResolverLookup(net.DefaultResolver),
+		NewID:    uuid.NewString,
+		Now:      s.deps.Now,
+	}
+	if err := labonboard.EnsureLabTargetsVerified(ctx, s.deps.Store, deps, *eng); err != nil {
+		slog.WarnContext(ctx, "verify-lab-targets failed", "engagement", eng.ID, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal", "lab target onboarding failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
 func (s *Server) archiveEngagement(w http.ResponseWriter, r *http.Request) {
 	e, err := s.archiveEngagementRecord(r.Context(), chi.URLParam(r, "id"))
 	if err != nil {

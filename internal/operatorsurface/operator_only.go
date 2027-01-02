@@ -66,6 +66,7 @@ var operatorOnlyMatrix = []OperatorOnlySurface{
 	{Action: "delete_engagement", Category: OperatorOnlyCategoryEngagementControl, Summary: "Operator deletes an engagement", Method: "DELETE", Path: "/api/v1/engagements/{id}"},
 	{Action: "activate_engagement", Category: OperatorOnlyCategoryEngagementConfirmation, Summary: "Operator activates an engagement", Method: "POST", Path: "/api/v1/engagements/{id}/activate", Aliases: []string{"confirm_engagement_activation"}},
 	{Action: "archive_engagement", Category: OperatorOnlyCategoryEngagementConfirmation, Summary: "Operator archives an engagement", Method: "POST", Path: "/api/v1/engagements/{id}/archive"},
+	{Action: "verify_lab_targets", Category: OperatorOnlyCategoryEngagementConfirmation, Summary: "Operator re-runs lab target onboarding for a declared-lab engagement", Method: "POST", Path: "/api/v1/engagements/{id}/verify-lab-targets"},
 	{Action: "create_scope_rule", Category: OperatorOnlyCategoryScopeControl, Summary: "Operator creates a scope rule", Method: "POST", Path: "/api/v1/engagements/{id}/scope-rules", Aliases: []string{"apply_scope"}},
 	{Action: "delete_scope_rule", Category: OperatorOnlyCategoryScopeControl, Summary: "Operator deletes a scope rule", Method: "DELETE", Path: "/api/v1/engagements/{id}/scope-rules/{ruleID}"},
 	{Action: "map_merge_nodes", Category: OperatorOnlyCategoryOperatorAction, Summary: "Operator merges two map nodes into one identity", Method: "POST", Path: "/api/v1/engagements/{id}/map/merge"},
