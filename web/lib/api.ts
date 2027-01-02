@@ -211,6 +211,7 @@ import type {
   PostSupervisorMessageResponse,
   ProviderInput,
   ProviderProbeResponse,
+  ProviderCyberProbeResponse,
   ProviderProfile,
   ProviderTestResponse,
   RateLimitRule,
@@ -472,6 +473,16 @@ export function testProvider(id: string): Promise<ProviderTestResponse> {
 
 export function probeProvider(id: string): Promise<ProviderProbeResponse> {
   return apiFetch<ProviderProbeResponse>(apiPaths.providerProbe(id), {method: 'POST'});
+}
+
+export function probeProviderCyber(
+  id: string,
+  model?: string,
+): Promise<ProviderCyberProbeResponse> {
+  const init = model
+    ? jsonInit('POST', {model})
+    : {method: 'POST'};
+  return apiFetch<ProviderCyberProbeResponse>(apiPaths.providerProbeCyber(id), init);
 }
 
 // ---------------------------------------------------------------------------
