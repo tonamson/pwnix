@@ -192,6 +192,7 @@ PUT /api/v1/engagements/{id}
 DELETE /api/v1/engagements/{id}
 POST /api/v1/engagements/{id}/activate
 POST /api/v1/engagements/{id}/archive
+POST /api/v1/engagements/{id}/verify-lab-targets
 GET /api/v1/engagements/{id}/scope-rules
 POST /api/v1/engagements/{id}/scope-rules
 DELETE /api/v1/engagements/{id}/scope-rules/{ruleID}

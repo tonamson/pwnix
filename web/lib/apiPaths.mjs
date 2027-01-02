@@ -33,6 +33,8 @@ export const apiPaths = {
     `/api/v1/engagements${queryString({q: params.q, limit: params.limit, offset: params.offset})}`,
   engagement: (id) => `/api/v1/engagements/${encodeId(id)}`,
   engagementActivate: (id) => `/api/v1/engagements/${encodeId(id)}/activate`,
+  engagementVerifyLabTargets: (id) =>
+    `/api/v1/engagements/${encodeId(id)}/verify-lab-targets`,
   engagementArchive: (id) => `/api/v1/engagements/${encodeId(id)}/archive`,
   engagementScopeRules: (id) => `/api/v1/engagements/${encodeId(id)}/scope-rules`,
   engagementScopeRule: (id, ruleId) =>

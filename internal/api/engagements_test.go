@@ -922,3 +922,107 @@ func TestCreateEngagementRequiresDeclaredEnvironment(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, domain.EnvironmentProduction, leg.Environment.Effective())
 }
+
+func TestCreateScopeRuleRejectsUncompilableRule(t *testing.T) {
+	ts, _, token, _ := newM2Env(t)
+	id := createTestEngagement(t, ts, token, map[string]any{"name": "Scope Validate", "environment": "lab"})
+
+	// A url rule without a scheme does not compile; rejected at creation so it
+	// cannot poison the whole scope matcher (which fails closed on any bad rule).
+	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/scope-rules", token,
+		map[string]any{"type": "url", "value": "172.31.240.10"})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	require.Contains(t, string(data), "scheme", string(data))
+
+	// A valid url rule still succeeds.
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/scope-rules", token,
+		map[string]any{"type": "url", "value": "http://lab:3000"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+}
+
+func TestCreateEngagementSeedsCampaignState(t *testing.T) {
+	ts, _, token, _ := newM2Env(t)
+	id := createTestEngagement(t, ts, token, map[string]any{"name": "Seed", "environment": "lab"})
+
+	// The campaign tools fail with campaign_state_required unless a row exists.
+	// A brand-new project must be usable through Supervisor immediately, so the
+	// read endpoint must surface a campaign_state record without any extra step.
+	resp, data := doJSON(t, http.MethodGet, ts.URL+"/api/v1/campaigns?engagement_id="+id, token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	obj := decodeObject(t, data)
+	list, _ := obj["data"].([]any)
+	var found bool
+	for _, row := range list {
+		m, _ := row.(map[string]any)
+		if m["engagement_id"] == id {
+			found = true
+			break
+		}
+	}
+	require.True(t, found, "campaign state must be seeded for a new engagement: "+string(data))
+}
+
+func TestVerifyLabTargetsEndpointReonboards(t *testing.T) {
+	ts, _, token, _ := newM2Env(t)
+	id := createTestEngagement(t, ts, token, map[string]any{"name": "Relab", "environment": "lab"})
+
+	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/scope-rules", token,
+		map[string]any{"type": "url", "value": "http://10.0.0.6:8080"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/activate", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+
+	// Re-run onboard after activation: must succeed and stay idempotent.
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/verify-lab-targets", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+
+	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/engagements/"+id+"/assets", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	obj := decodeObject(t, data)
+	assets, _ := obj["data"].([]any)
+	var count int
+	for _, a := range assets {
+		m, _ := a.(map[string]any)
+		if m["ip"] == "10.0.0.6" {
+			count++
+		}
+	}
+	require.Equal(t, 1, count, "re-onboard must not duplicate the verified asset: "+string(data))
+}
+
+func TestVerifyLabTargetsEndpointRejectsNonLab(t *testing.T) {
+	ts, _, token, _ := newM2Env(t)
+	id := createTestEngagement(t, ts, token, map[string]any{"name": "ProdOnly", "environment": "production"})
+	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/verify-lab-targets", token, nil)
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+}
+
+func TestActivateLabEngagementAutoVerifiesTarget(t *testing.T) {
+	ts, _, token, _ := newM2Env(t)
+	id := createTestEngagement(t, ts, token, map[string]any{"name": "Lab Onboard", "environment": "lab"})
+
+	// A private-IP target needs no resolver: it is onboarded directly.
+	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/scope-rules", token,
+		map[string]any{"type": "url", "value": "http://10.0.0.5:8080"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+
+	// Activating a declared-lab engagement auto-verifies its in-scope target,
+	// so a GUI-only user never adds a topology asset by hand.
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/activate", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+
+	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/engagements/"+id+"/assets", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	obj := decodeObject(t, data)
+	assets, _ := obj["data"].([]any)
+	require.NotEmpty(t, assets, "activation must auto-verify the lab target as an asset")
+	found := false
+	for _, a := range assets {
+		m, _ := a.(map[string]any)
+		if m["ip"] == "10.0.0.5" && m["status"] == "verified" {
+			found = true
+		}
+	}
+	require.True(t, found, "expected a verified asset for 10.0.0.5: "+string(data))
+}

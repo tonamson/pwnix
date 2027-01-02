@@ -279,6 +279,7 @@ func New(deps Deps) *Server {
 			pr.Put("/{id}", s.updateEngagement)
 			pr.Delete("/{id}", s.deleteEngagement)
 			pr.Post("/{id}/activate", s.activateEngagement)
+			pr.Post("/{id}/verify-lab-targets", s.verifyLabTargets)
 			pr.Post("/{id}/archive", s.archiveEngagement)
 			pr.Get("/{id}/scope-rules", s.listScopeRules)
 			pr.Post("/{id}/scope-rules", s.createScopeRule)

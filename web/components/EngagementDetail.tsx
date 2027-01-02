@@ -47,6 +47,7 @@ import CampaignChat from '@/components/CampaignChat';
 import EngagementFormModal from '@/components/EngagementFormModal';
 import EngagementWorkersCard from '@/components/EngagementWorkersCard';
 import EngagementInsights from '@/components/EngagementInsights';
+import {useUiMode} from '@/components/use-ui-mode';
 import EngagementNetworkPanel from '@/components/EngagementNetworkPanel';
 import EvidenceViewer from '@/components/EvidenceViewer';
 import IAPLedgerPanel from '@/components/IAPLedgerPanel';
@@ -398,6 +399,7 @@ export default function EngagementDetail({
   const [error, setError] = useState('');
   const [retryTick, setRetryTick] = useState(0);
   const [activeTab, setActiveTab] = useState('overview');
+  const [uiMode] = useUiMode();
   const [actionBusy, setActionBusy] = useState<'activate' | 'archive' | null>(null);
   const [editOpen, setEditOpen] = useState(false);
   const [editError, setEditError] = useState('');
@@ -604,17 +606,25 @@ export default function EngagementDetail({
         </div>
       </header>
 
+      {/* Simple mode keeps the four tabs an operator actually uses before and
+          during a run (Overview, Scope & Policy, Supervisor, Runs). The rest
+          (Network map, Graph, Evidence, Platforms, Workflow) are power-user
+          surfaces and only show in Advanced. */}
       <Tabs value={activeTab} onValueChange={setActiveTab}>
         <TabsList>
           <TabsTrigger value="overview">{t('tabOverview')}</TabsTrigger>
           <TabsTrigger value="scope">{t('tabScopePolicy')}</TabsTrigger>
           <TabsTrigger value="supervisor">{t('tabSupervisor')}</TabsTrigger>
           <TabsTrigger value="runs">{t('tabRuns')}</TabsTrigger>
-          <TabsTrigger value="network">{t('tabNetwork')}</TabsTrigger>
-          <TabsTrigger value="graph">{t('tabGraph')}</TabsTrigger>
-          <TabsTrigger value="evidence">{t('tabEvidence')}</TabsTrigger>
-          <TabsTrigger value="platforms">{t('tabPlatforms')}</TabsTrigger>
-          <TabsTrigger value="campaign">{t('tabCampaign')}</TabsTrigger>
+          {uiMode === 'advanced' ? (
+            <>
+              <TabsTrigger value="network">{t('tabNetwork')}</TabsTrigger>
+              <TabsTrigger value="graph">{t('tabGraph')}</TabsTrigger>
+              <TabsTrigger value="evidence">{t('tabEvidence')}</TabsTrigger>
+              <TabsTrigger value="platforms">{t('tabPlatforms')}</TabsTrigger>
+              <TabsTrigger value="campaign">{t('tabCampaign')}</TabsTrigger>
+            </>
+          ) : null}
         </TabsList>
 
         <TabsContent value="overview">
@@ -659,7 +669,22 @@ export default function EngagementDetail({
               {/* The card itself renders a compact one-line-per-worker summary
                   in simple mode and the full live panel in Advanced. */}
               <EngagementWorkersCard engagementId={engagement.id} />
-              <EngagementInsights engagementId={engagement.id} />
+              {/* A draft project has never run, so the insights card would
+                  render "Runs: 0 / Findings: none / No tool executions / ..."
+                  across every section — pure noise. Replace it with a single
+                  hint until activation. */}
+              {engagement.status === 'draft' ? (
+                <Card>
+                  <CardHeader>
+                    <CardTitle>{t('draftOverviewTitle')}</CardTitle>
+                  </CardHeader>
+                  <CardContent>
+                    <p className="text-sm text-muted">{t('draftOverviewBody')}</p>
+                  </CardContent>
+                </Card>
+              ) : (
+                <EngagementInsights engagementId={engagement.id} />
+              )}
             </div>
 
             <aside className="space-y-6">

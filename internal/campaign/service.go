@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"sort"
 	"strings"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"pwnix/internal/domain"
+	"pwnix/internal/labonboard"
 	"pwnix/internal/policy"
 	"pwnix/internal/store"
 	"pwnix/internal/vault"
@@ -462,8 +464,26 @@ func (s *Service) ConfirmBrief(ctx context.Context, engagementID string, version
 	})
 	if err == nil {
 		syncCampaignChatRewards(ctx, st, engagementID)
+		s.ensureLabTargetsVerified(ctx, st, engagementID)
 	}
 	return brief, err
+}
+
+// ensureLabTargetsVerified auto-verifies a declared-lab engagement's in-scope
+// targets as topology assets after brief confirmation activates it, so a
+// GUI-only user's lab run probes without any manual backend step. Best-effort:
+// confirmation is already committed, so errors are swallowed.
+func (s *Service) ensureLabTargetsVerified(ctx context.Context, st *store.Store, engagementID string) {
+	eng, err := st.GetEngagement(ctx, strings.TrimSpace(engagementID))
+	if err != nil {
+		return
+	}
+	deps := labonboard.Deps{
+		LookupIP: labonboard.NewResolverLookup(net.DefaultResolver),
+		NewID:    s.newIDFn(),
+		Now:      s.now,
+	}
+	_ = labonboard.EnsureLabTargetsVerified(ctx, st, deps, *eng)
 }
 
 // syncCampaignChatRewards refreshes supervisor chat trajectory rewards after

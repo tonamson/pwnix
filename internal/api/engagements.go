@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -15,8 +16,10 @@ import (
 	"pwnix/internal/chaingraph"
 	"pwnix/internal/domain"
 	"pwnix/internal/l3policy"
+	"pwnix/internal/labonboard"
 	"pwnix/internal/labrunner"
 	"pwnix/internal/policy"
+	"pwnix/internal/scope"
 	"pwnix/internal/store"
 )
 
@@ -310,6 +313,24 @@ func (s *Server) createEngagementRecord(ctx context.Context, req engagementReque
 	if err := s.deps.Store.CreateEngagement(ctx, e); err != nil {
 		return nil, err
 	}
+	// Seed a draft campaign state so the supervisor's campaign tools
+	// (update_campaign_brief, propose_campaign_plan, review_campaign_progress)
+	// can run. Without this, engagements created through this REST path leave
+	// the supervisor failing every campaign tool call with campaign_state_required.
+	// The chat-first path (campaign.Service.CreateDraft) already seeds one; this
+	// brings the two creation paths into step.
+	campaignState := domain.CampaignState{
+		EngagementID:    e.ID,
+		State:           domain.CampaignDraft,
+		ConvergenceJSON: "{}",
+		WaiverJSON:      "{}",
+		UpdatedAt:       now,
+	}
+	if err := s.deps.Store.CreateCampaignState(ctx, campaignState); err != nil {
+		// Never fail engagement creation: the state can be added later, but
+		// operators would see a half-created project with no UI path to fix it.
+		slog.WarnContext(ctx, "seed campaign state for new engagement failed", "engagement", e.ID, "err", err)
+	}
 	if mode != domain.TraceCaptureOff {
 		s.appendTraceCaptureAuditContext(ctx, e.ID, domain.TraceCaptureOff, mode, now, actionID...)
 	}
@@ -526,7 +547,53 @@ func (s *Server) activateEngagementRecord(ctx context.Context, id string) (*doma
 	if err := s.deps.Store.UpdateEngagement(ctx, *e); err != nil {
 		return nil, err
 	}
+	s.ensureLabTargetsVerified(ctx, *e)
 	return e, nil
+}
+
+// ensureLabTargetsVerified auto-verifies a declared-lab engagement's in-scope
+// targets as topology assets so the engine's target-verification gate passes
+// without any manual operator step. It never fails activation: a resolver or
+// store error is logged and swallowed.
+func (s *Server) ensureLabTargetsVerified(ctx context.Context, eng domain.Engagement) {
+	if s.deps.Store == nil {
+		return
+	}
+	deps := labonboard.Deps{
+		LookupIP: labonboard.NewResolverLookup(net.DefaultResolver),
+		NewID:    uuid.NewString,
+		Now:      s.deps.Now,
+	}
+	if err := labonboard.EnsureLabTargetsVerified(ctx, s.deps.Store, deps, eng); err != nil {
+		slog.WarnContext(ctx, "lab target auto-verify failed", "engagement", eng.ID, "err", err)
+	}
+}
+
+// verifyLabTargets re-runs lab target onboarding for a declared-lab engagement.
+// It is the "Verify lab target" one-click resolve surfaced by the blocked-run
+// view. Idempotent: existing verified assets are left alone.
+func (s *Server) verifyLabTargets(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	eng, err := s.deps.Store.GetEngagement(ctx, chi.URLParam(r, "id"))
+	if err != nil {
+		writeStoreErr(w, err, "engagement not found")
+		return
+	}
+	if eng.Environment != domain.EnvironmentLab {
+		writeError(w, http.StatusBadRequest, "bad_request", "verify-lab-targets is only available for lab engagements")
+		return
+	}
+	deps := labonboard.Deps{
+		LookupIP: labonboard.NewResolverLookup(net.DefaultResolver),
+		NewID:    uuid.NewString,
+		Now:      s.deps.Now,
+	}
+	if err := labonboard.EnsureLabTargetsVerified(ctx, s.deps.Store, deps, *eng); err != nil {
+		slog.WarnContext(ctx, "verify-lab-targets failed", "engagement", eng.ID, "err", err)
+		writeError(w, http.StatusInternalServerError, "internal", "lab target onboarding failed")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (s *Server) archiveEngagement(w http.ResponseWriter, r *http.Request) {
@@ -637,6 +704,13 @@ func (s *Server) addScopeRuleRecord(ctx context.Context, engagementID string, re
 		Ports:        strings.TrimSpace(req.Ports),
 		Note:         strings.TrimSpace(req.Note),
 		CreatedAt:    s.deps.Now().UTC(),
+	}
+	// Reject a rule that does not compile, at creation. scope.Compile fails the
+	// whole matcher closed on any bad rule, so a silently-persisted malformed
+	// rule (e.g. a url value with no scheme) disables all scope later with an
+	// opaque "empty scope" error the operator cannot act on.
+	if _, err := scope.Compile([]domain.ScopeRule{rule}); err != nil {
+		return nil, badRequestErr("scope rule invalid: " + err.Error())
 	}
 	if err := s.deps.Store.AddScopeRule(ctx, rule); err != nil {
 		return nil, err
