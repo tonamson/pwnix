@@ -922,3 +922,20 @@ func TestCreateEngagementRequiresDeclaredEnvironment(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, domain.EnvironmentProduction, leg.Environment.Effective())
 }
+
+func TestCreateScopeRuleRejectsUncompilableRule(t *testing.T) {
+	ts, _, token, _ := newM2Env(t)
+	id := createTestEngagement(t, ts, token, map[string]any{"name": "Scope Validate", "environment": "lab"})
+
+	// A url rule without a scheme does not compile; rejected at creation so it
+	// cannot poison the whole scope matcher (which fails closed on any bad rule).
+	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/scope-rules", token,
+		map[string]any{"type": "url", "value": "172.31.240.10"})
+	require.Equal(t, http.StatusBadRequest, resp.StatusCode, string(data))
+	require.Contains(t, string(data), "scheme", string(data))
+
+	// A valid url rule still succeeds.
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/scope-rules", token,
+		map[string]any{"type": "url", "value": "http://lab:3000"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+}

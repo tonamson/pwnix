@@ -17,6 +17,7 @@ import (
 	"pwnix/internal/l3policy"
 	"pwnix/internal/labrunner"
 	"pwnix/internal/policy"
+	"pwnix/internal/scope"
 	"pwnix/internal/store"
 )
 
@@ -637,6 +638,13 @@ func (s *Server) addScopeRuleRecord(ctx context.Context, engagementID string, re
 		Ports:        strings.TrimSpace(req.Ports),
 		Note:         strings.TrimSpace(req.Note),
 		CreatedAt:    s.deps.Now().UTC(),
+	}
+	// Reject a rule that does not compile, at creation. scope.Compile fails the
+	// whole matcher closed on any bad rule, so a silently-persisted malformed
+	// rule (e.g. a url value with no scheme) disables all scope later with an
+	// opaque "empty scope" error the operator cannot act on.
+	if _, err := scope.Compile([]domain.ScopeRule{rule}); err != nil {
+		return nil, badRequestErr("scope rule invalid: " + err.Error())
 	}
 	if err := s.deps.Store.AddScopeRule(ctx, rule); err != nil {
 		return nil, err
