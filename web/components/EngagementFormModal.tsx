@@ -7,9 +7,11 @@ import {useUiMode} from '@/components/use-ui-mode';
 import type {Engagement, EngagementInput} from '@/lib/types';
 
 type TestType = 'blackbox' | 'whitebox';
+type EnvironmentChoice = 'lab' | 'production';
 
 type EngagementFormValues = {
   testType: TestType;
+  environment: EnvironmentChoice;
   target: string;
   name: string;
   client: string;
@@ -24,6 +26,7 @@ type FieldErrors = Partial<Record<keyof EngagementFormValues, string>>;
 
 const EMPTY_FORM: EngagementFormValues = {
   testType: 'blackbox',
+  environment: 'lab',
   target: '',
   name: '',
   client: '',
@@ -45,6 +48,7 @@ function engagementToForm(engagement: Engagement): EngagementFormValues {
   const testType: TestType = engagement.test_type === 'whitebox' ? 'whitebox' : 'blackbox';
   return {
     testType,
+    environment: engagement.environment === 'production' ? 'production' : 'lab',
     // In edit mode the blackbox target lives in scope rules (edited elsewhere),
     // so only whitebox shows its source here.
     target: testType === 'whitebox' ? engagement.source_ref ?? '' : '',
@@ -164,6 +168,7 @@ export default function EngagementFormModal({
         valid_to: validTo,
         notes: form.notes.trim(),
         test_type: form.testType,
+        environment: form.environment,
         source_ref: isWhitebox ? target : '',
       },
       // Blackbox target becomes a scope rule on create; whitebox stores source only.
@@ -197,6 +202,23 @@ export default function EngagementFormModal({
       >
         <span className="block text-sm font-medium">{label}</span>
         <span className="block text-xs text-muted">{hint}</span>
+      </button>
+    );
+  };
+  const envButton = (choice: EnvironmentChoice, label: string) => {
+    const active = form.environment === choice;
+    return (
+      <button
+        type="button"
+        aria-pressed={active}
+        onClick={() => update('environment', choice)}
+        className={`flex-1 rounded-none border px-3 py-2 text-center text-sm font-medium transition ${
+          active
+            ? 'border-primary bg-primary/10 text-fg'
+            : 'border-border bg-surface text-muted hover:border-primary/50'
+        }`}
+      >
+        {label}
       </button>
     );
   };
@@ -236,6 +258,15 @@ export default function EngagementFormModal({
             {typeButton('blackbox', t('blackbox'), t('blackboxHint'))}
             {typeButton('whitebox', t('whitebox'), t('whiteboxHint'))}
           </div>
+        </fieldset>
+
+        <fieldset className="space-y-1">
+          <legend className="text-xs font-medium text-muted">{t('environmentLabel')}</legend>
+          <div className="flex gap-2">
+            {envButton('lab', t('environmentLab'))}
+            {envButton('production', t('environmentProduction'))}
+          </div>
+          <p className="text-xs text-muted">{t('environmentHint')}</p>
         </fieldset>
 
         {mode === 'create' || isWhitebox ? (

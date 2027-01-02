@@ -47,6 +47,7 @@ export type EngagementInput = {
   notes?: string;
   test_type?: string;
   source_ref?: string;
+  environment?: string;
 };
 
 export type ScopeRule = {
