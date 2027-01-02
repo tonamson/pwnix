@@ -267,6 +267,34 @@ func (s *Store) ListApprovals(ctx context.Context, status domain.ApprovalStatus,
 	return out, rows.Err()
 }
 
+// DeleteApprovalsByStatus permanently removes decided approvals matching the
+// status, optionally scoped to an engagement (matched the same way as
+// ListApprovals). It refuses to delete pending approvals — they gate in-flight
+// runs — returning ErrConflict, and an empty/invalid status returns
+// ErrApprovalInvalid so a clear is never a silent wipe-all. Returns the number
+// of rows deleted.
+func (s *Store) DeleteApprovalsByStatus(ctx context.Context, status domain.ApprovalStatus, engagementID string) (int64, error) {
+	if !status.Valid() {
+		return 0, fmt.Errorf("%w: invalid approval status %q", ErrApprovalInvalid, status)
+	}
+	if status == domain.ApprovalPending {
+		return 0, fmt.Errorf("%w: pending approvals cannot be cleared", ErrConflict)
+	}
+	q := `DELETE FROM approvals WHERE status=?`
+	args := []any{string(status)}
+	if engagementID != "" {
+		q += ` AND (engagement_id=?
+			OR EXISTS (SELECT 1 FROM runs r WHERE r.id=approvals.run_id AND approvals.run_id!='' AND r.engagement_id=?)
+			OR EXISTS (SELECT 1 FROM sessions s WHERE s.id=approvals.session_id AND approvals.session_id!='' AND s.engagement_id=?))`
+		args = append(args, engagementID, engagementID, engagementID)
+	}
+	res, err := s.db.ExecContext(ctx, q, args...)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // ExpireApprovals marks every pending approval whose expires_at is at or
 // before now as expired, recording now as decided_at. Approvals with an empty
 // or zero expires_at never expire. Already-decided or already-expired rows are
