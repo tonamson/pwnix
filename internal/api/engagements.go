@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"pwnix/internal/chaingraph"
 	"pwnix/internal/domain"
 	"pwnix/internal/l3policy"
+	"pwnix/internal/labonboard"
 	"pwnix/internal/labrunner"
 	"pwnix/internal/policy"
 	"pwnix/internal/scope"
@@ -527,7 +529,26 @@ func (s *Server) activateEngagementRecord(ctx context.Context, id string) (*doma
 	if err := s.deps.Store.UpdateEngagement(ctx, *e); err != nil {
 		return nil, err
 	}
+	s.ensureLabTargetsVerified(ctx, *e)
 	return e, nil
+}
+
+// ensureLabTargetsVerified auto-verifies a declared-lab engagement's in-scope
+// targets as topology assets so the engine's target-verification gate passes
+// without any manual operator step. It never fails activation: a resolver or
+// store error is logged and swallowed.
+func (s *Server) ensureLabTargetsVerified(ctx context.Context, eng domain.Engagement) {
+	if s.deps.Store == nil {
+		return
+	}
+	deps := labonboard.Deps{
+		LookupIP: labonboard.NewResolverLookup(net.DefaultResolver),
+		NewID:    uuid.NewString,
+		Now:      s.deps.Now,
+	}
+	if err := labonboard.EnsureLabTargetsVerified(ctx, s.deps.Store, deps, eng); err != nil {
+		slog.WarnContext(ctx, "lab target auto-verify failed", "engagement", eng.ID, "err", err)
+	}
 }
 
 func (s *Server) archiveEngagement(w http.ResponseWriter, r *http.Request) {

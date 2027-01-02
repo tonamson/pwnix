@@ -939,3 +939,32 @@ func TestCreateScopeRuleRejectsUncompilableRule(t *testing.T) {
 		map[string]any{"type": "url", "value": "http://lab:3000"})
 	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
 }
+
+func TestActivateLabEngagementAutoVerifiesTarget(t *testing.T) {
+	ts, _, token, _ := newM2Env(t)
+	id := createTestEngagement(t, ts, token, map[string]any{"name": "Lab Onboard", "environment": "lab"})
+
+	// A private-IP target needs no resolver: it is onboarded directly.
+	resp, data := doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/scope-rules", token,
+		map[string]any{"type": "url", "value": "http://10.0.0.5:8080"})
+	require.Equal(t, http.StatusCreated, resp.StatusCode, string(data))
+
+	// Activating a declared-lab engagement auto-verifies its in-scope target,
+	// so a GUI-only user never adds a topology asset by hand.
+	resp, data = doJSON(t, http.MethodPost, ts.URL+"/api/v1/engagements/"+id+"/activate", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+
+	resp, data = doJSON(t, http.MethodGet, ts.URL+"/api/v1/engagements/"+id+"/assets", token, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(data))
+	obj := decodeObject(t, data)
+	assets, _ := obj["data"].([]any)
+	require.NotEmpty(t, assets, "activation must auto-verify the lab target as an asset")
+	found := false
+	for _, a := range assets {
+		m, _ := a.(map[string]any)
+		if m["ip"] == "10.0.0.5" && m["status"] == "verified" {
+			found = true
+		}
+	}
+	require.True(t, found, "expected a verified asset for 10.0.0.5: "+string(data))
+}
