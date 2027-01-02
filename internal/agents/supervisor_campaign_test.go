@@ -137,6 +137,12 @@ func TestSupervisorCampaignToolSpecsOnlyOrchestration(t *testing.T) {
 	assert.NotContains(t, strings.ToLower(prompt), "allowed to call sandbox tools")
 }
 
+func TestSupervisorPromptLeadsWithShortSummary(t *testing.T) {
+	prompt := supervisorSystemPrompt()
+	assert.Contains(t, prompt, "Lead replies with a short summary",
+		"supervisor skill must instruct a summary-first reply style")
+}
+
 func TestSupervisorCampaignToolDispatchAndStrictArgs(t *testing.T) {
 	req := SupervisorRequest{Engagement: domain.Engagement{ID: "eng-1"}}
 	ctx := context.Background()
