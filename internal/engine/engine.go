@@ -1282,7 +1282,13 @@ func (e *Engine) checkStallBoundary(ctx context.Context, run *domain.Run, parall
 		return nil
 	}
 	threshold := stallNoProgressToolCalls
-	if pol, perr := e.loadPolicy(ctx, run.EngagementID); perr == nil && pol.AutoApproveHTTPFetch {
+	// A declared lab engagement gets the lab threshold regardless of the
+	// auto-approve flag: lab recon is probe-heavy before the first finding and
+	// the production threshold paused a live Juice Shop run at 68 tool calls
+	// with approvals still manual.
+	if eng, eerr := e.Store.GetEngagement(ctx, run.EngagementID); eerr == nil && eng.Environment.Effective() == domain.EnvironmentLab {
+		threshold = stallNoProgressToolCallsLab
+	} else if pol, perr := e.loadPolicy(ctx, run.EngagementID); perr == nil && pol.AutoApproveHTTPFetch {
 		threshold = stallNoProgressToolCallsLab
 	}
 	findings, err := e.Store.ListFindingsByRun(ctx, run.ID)
@@ -1302,6 +1308,18 @@ func (e *Engine) checkStallBoundary(ctx context.Context, run *domain.Run, parall
 			since = f.UpdatedAt
 		}
 	}
+	// An operator resume starts a fresh no-progress window. Without this the
+	// watchdog re-fires on the very next tool call using the pre-pause history,
+	// so a paused run could never make progress again.
+	if resumes, rerr := e.Store.ListEventsFiltered(ctx, store.EventFilter{
+		RunID: run.ID, Kind: "run_resume_requested", Limit: 200,
+	}); rerr == nil {
+		for _, ev := range resumes {
+			if ev.Ts.After(since) {
+				since = ev.Ts
+			}
+		}
+	}
 	// ponytail: loads all invocations each boundary check; runs are iteration-
 	// bounded so the list stays small. Swap for a COUNT(...) query if it matters.
 	invs, err := e.Store.ListToolInvocationsByRun(ctx, run.ID)
@@ -1318,6 +1336,25 @@ func (e *Engine) checkStallBoundary(ctx context.Context, run *domain.Run, parall
 	if noProgress < threshold {
 		return nil
 	}
+	// A pause here strands any live work the scheduler would otherwise
+	// run next: a ready or running node the agent already built, or a
+	// waiting_approval node whose approval was decided but never consumed.
+	// Resume is a no-op in that shape (scheduler.go:320-351), so pausing
+	// here wedges the run until an operator restarts it. Keep the guard
+	// against honeypot loops, but only fire when the run really has no
+	// live work left — the probe-only tail of an otherwise-idle run.
+	if nodes, nerr := e.Store.ListNodesByRun(ctx, run.ID); nerr == nil {
+		for _, n := range nodes {
+			switch n.Status {
+			case domain.NodeReady, domain.NodeRunning:
+				return nil
+			case domain.NodeWaitingApproval:
+				if hasDecidedApproval(ctx, e.Store, n) {
+					return nil
+				}
+			}
+		}
+	}
 	if parallel {
 		return &parallelPauseSignal{reason: "no_progress_watchdog"}
 	}
@@ -1325,6 +1362,40 @@ func (e *Engine) checkStallBoundary(ctx context.Context, run *domain.Run, parall
 		return err
 	}
 	return fmt.Errorf("%w: no_progress_watchdog", errPaused)
+}
+
+// hasDecidedApproval reports whether a waiting_approval node points at an
+// approval the owner (or an auto-approval) has already decided and that
+// the worker has not yet consumed. When true the scheduler can drive the
+// node forward on its next pass; pausing the run here would strand it.
+// Falls safely to false on any load error so the watchdog can still bound
+// a genuinely idle run.
+func hasDecidedApproval(ctx context.Context, st nodeApprovalStore, n domain.Node) bool {
+	if st == nil {
+		return false
+	}
+	var state struct {
+		Phase      string `json:"phase"`
+		ApprovalID string `json:"approval_id"`
+	}
+	if err := json.Unmarshal([]byte(n.OutputJSON), &state); err != nil {
+		return false
+	}
+	if state.ApprovalID == "" {
+		return false
+	}
+	appr, err := st.GetApproval(ctx, state.ApprovalID)
+	if err != nil || appr == nil {
+		return false
+	}
+	return appr.Status != domain.ApprovalPending && appr.ConsumedAt.IsZero()
+}
+
+// nodeApprovalStore is the subset of *store.Store that hasDecidedApproval
+// needs; declared here so the watchdog stays unit-testable against a fake
+// store without pulling the whole store package surface into the guard.
+type nodeApprovalStore interface {
+	GetApproval(ctx context.Context, id string) (*domain.Approval, error)
 }
 
 // effectiveApprovals returns the shared approval service used by the engine.

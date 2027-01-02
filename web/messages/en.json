@@ -1839,6 +1839,7 @@
     "subtitle": "Defaults, rate limits and the tool list.",
     "tabsLabel": "Settings sections",
     "tabGeneral": "General",
+    "tabCommandGuard": "Command guard",
     "tabRateLimits": "Rate limits",
     "tabCveResearch": "CVE Research",
     "tabTools": "Tools",
@@ -1853,6 +1854,16 @@
     "sectionConnection": "Connection",
     "sectionCapabilities": "Capabilities",
     "sectionSecurity": "Security"
+  },
+  "SettingsCommandGuard": {
+    "title": "Command guard",
+    "subtitle": "Destructive and opaque-dangerous commands the harness blocks the AI agent from running. Read-only view of the classifier the engine enforces.",
+    "searchPlaceholder": "Search pattern, category or description",
+    "tableCaption": "Blocked and escalated commands",
+    "colPattern": "Pattern",
+    "colCategory": "Category",
+    "colRisk": "Risk",
+    "colDescription": "Why it is gated"
   },
   "SettingsGeneral": {
     "title": "General",
@@ -3787,6 +3798,7 @@
     "needsApprovedBrief": "Approve the brief first, then the plan.",
     "needsPlannedState": "Approve the brief to move the campaign to planned, then confirm the plan.",
     "needsIteratingState": "Confirm the initial plan and start its run first; follow-up or update plans confirm once the campaign is iterating.",
+    "needsCurrentBriefPlan": "This plan was written for an older brief. Ask the Supervisor for a fresh plan for the approved brief, then approve it.",
     "approved": "Approved",
     "approvedBy": "Approved by",
     "targetSnapshotHash": "Target snapshot hash",

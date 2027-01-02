@@ -263,6 +263,12 @@ func TestStallWatchdogPausesNoProgressRun(t *testing.T) {
 	nodes, err := h.st.ListNodesByRun(h.ctx, run.ID)
 	require.NoError(t, err)
 	nodeID := nodes[0].ID
+	// Retire the starter so the scenario is a genuine probe-only tail
+	// with no live work left; the watchdog's new live-work exemption
+	// would otherwise exempt a ready starter (see
+	// TestStallBoundaryDoesNotPauseWhileReadyNodeExists in
+	// watchdog_approved_nodes_test.go).
+	require.NoError(t, h.st.UpdateNodeStatus(h.ctx, nodeID, domain.NodeDone, "{}", "{}", 1))
 
 	mkInv := func(prefix string, runID, node string, i int) {
 		require.NoError(t, h.st.CreateToolInvocation(h.ctx, domain.ToolInvocation{

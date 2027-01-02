@@ -330,7 +330,7 @@ done
 cmd=("${argv[@]:$i}")
 exec env -i \
   PATH="$PATH" HOME="$HOME" TMPDIR="${TMPDIR:-/tmp}" \
-  GOCACHE="${GOCACHE:-/tmp/go-build}" GOPATH="${GOPATH:-/go}" GOMODCACHE="${GOMODCACHE:-/go/pkg/mod}" \
+  GOCACHE="${GOCACHE:-/tmp/go-build}" GOPATH="${GOPATH:-$HOME/go}" GOMODCACHE="${GOMODCACHE:-$HOME/go/pkg/mod}" \
   "${envs[@]}" "${cmd[@]}"
 `
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755))

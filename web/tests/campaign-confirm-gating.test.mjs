@@ -58,3 +58,36 @@ test('update plan enabled in iterating state, disabled in planned', () => {
   assert.equal(bad.enabled, false);
   assert.equal(bad.reasonKey, 'needsIteratingState');
 });
+
+// Repro of the lab-project dead end: Supervisor proposed plans against brief
+// v1, then proposed and the operator approved brief v2. The plan card kept an
+// enabled Approve button whose click returned 409 ("plan brief is not the
+// latest approved brief"). The gate must name the missing step instead.
+test('plan disabled when its brief is not the latest approved brief', () => {
+  const g = planConfirmGate({
+    engagementActive: true,
+    briefApproved: true,
+    campaignState: 'planned',
+    planKind: 'initial',
+    planBriefCurrent: false,
+  });
+  assert.equal(g.enabled, false);
+  assert.equal(g.reasonKey, 'needsCurrentBriefPlan');
+});
+
+test('plan enabled only when its brief matches the latest approved brief', () => {
+  const g = planConfirmGate({
+    engagementActive: true,
+    briefApproved: true,
+    campaignState: 'planned',
+    planKind: 'initial',
+    planBriefCurrent: true,
+  });
+  assert.equal(g.enabled, true);
+  assert.equal(g.reasonKey, null);
+});
+
+test('planBriefCurrent defaults to true so existing callers keep working', () => {
+  const g = planConfirmGate({engagementActive: true, briefApproved: true, campaignState: 'planned'});
+  assert.equal(g.enabled, true);
+});

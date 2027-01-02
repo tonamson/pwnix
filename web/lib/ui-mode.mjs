@@ -5,7 +5,7 @@
 
 export const UI_MODE_STORAGE_KEY = 'rt_ui_mode';
 export const UI_MODE_EVENT = 'rt-ui-mode-changed';
-export const DEFAULT_UI_MODE = 'simple';
+export const DEFAULT_UI_MODE = 'advanced';
 
 export function isUiMode(value) {
   return value === 'simple' || value === 'advanced';

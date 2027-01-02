@@ -77,8 +77,23 @@ func TestListHumanAndJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &m); err != nil {
 		t.Fatalf("list JSON invalid: %v", err)
 	}
-	if len(m.Top10) != 10 || len(m.Apps) != 3 || len(m.Chains) == 0 {
+	if len(m.Top10) != 10 || len(m.Chains) == 0 {
 		t.Fatalf("unexpected map shape: top10=%d apps=%d chains=%d", len(m.Top10), len(m.Apps), len(m.Chains))
+	}
+	// The map carries every benchmarked lab (the three OWASP labs plus the
+	// opt-in lab-bench targets), so assert the required three are present
+	// instead of pinning the app count to the original trio.
+	apps := map[string]bool{}
+	for _, a := range m.Apps {
+		apps[a.Name] = true
+	}
+	for _, want := range []string{"juice-shop", "webgoat", "wrongsecrets"} {
+		if !apps[want] {
+			t.Errorf("map missing app %q (have %v)", want, apps)
+		}
+	}
+	if len(m.Apps) < 3 {
+		t.Fatalf("map must carry at least the three OWASP labs, got %d", len(m.Apps))
 	}
 	code2, out2, err2 := runCLI("--json", "list")
 	if code2 != 0 || out2 != out {

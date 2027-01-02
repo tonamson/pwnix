@@ -537,6 +537,16 @@ func (fe *fakeEngine) handle(w http.ResponseWriter, r *http.Request) {
 		})
 		if streamErr == "" && tag != fe.dropBuiltTag {
 			fe.images[tag] = true
+			// Real Docker records the Dockerfile's LABEL lines on the built
+			// image. Only fill in when the test has not set labels itself.
+			if _, preset := fe.imageLabels[tag]; !preset {
+				if labels := dockerfileLabels(fe.t, body); len(labels) > 0 {
+					if fe.imageLabels == nil {
+						fe.imageLabels = map[string]map[string]string{}
+					}
+					fe.imageLabels[tag] = labels
+				}
+			}
 		}
 		fe.mu.Unlock()
 		if streamErr != "" {
@@ -2560,4 +2570,75 @@ func TestRunToolErrorPaths(t *testing.T) {
 		require.Contains(t, err.Error(), "remove tool container")
 		require.Len(t, fe.requestsFor("container-remove"), 1)
 	})
+}
+
+// TestEnsureImagesRebuildsStaleSandboxImage reproduces the live defect where
+// every exploit-corridor wrapper (http_request → pwnix-request, jwt_tamper →
+// pwnix-jwt, race_send → pwnix-race) failed with
+//   runc create: exec "/usr/local/bin/pwnix-request": no such file or directory
+// because EnsureImages treated an already-present sandbox image as usable even
+// though it had been built before those wrappers were added to the Dockerfile.
+// The image must carry a digest label over the assets baked into it; a missing
+// or mismatching label forces a rebuild.
+func TestEnsureImagesRebuildsStaleSandboxImage(t *testing.T) {
+	fe := newFakeEngine(t)
+	dir := t.TempDir()
+	writeAsset(t, dir, "pwnixguard", []byte("guard-binary-content"))
+	writeAsset(t, dir, "pwnix-fetch", []byte("fetch-binary-content"))
+	writeAsset(t, dir, "pwnix-argv-runner", []byte("argv-runner-binary-content"))
+	writeAsset(t, dir, "pwnix-request", []byte("request-binary-content"))
+	writeAsset(t, dir, "pwnix-jwt", []byte("jwt-binary-content"))
+	writeAsset(t, dir, "pwnix-race", []byte("race-binary-content"))
+
+	// Guard + sandbox images both exist, but the sandbox image predates the
+	// wrapper binaries: it has no assets digest label.
+	fe.markImage("rtguard:local")
+	fe.markImage("pwnix-sandbox-web:local")
+
+	m := NewManager(fe.client(t), dir)
+	require.NoError(t, m.EnsureImages(context.Background()))
+
+	builds := fe.buildCalls()
+	require.Len(t, builds, 1, "stale sandbox image must be rebuilt")
+	require.Equal(t, "pwnix-sandbox-web:local", builds[0].Tag)
+
+	entries := tarEntriesMap(t, builds[0].Tar)
+	require.Contains(t, string(entries["Dockerfile"].Data), sandboxAssetsLabel,
+		"sandbox Dockerfile must stamp the assets digest label")
+
+	// A second call is a no-op: the fake engine records the LABEL the build
+	// produced, so the digest now matches.
+	require.NoError(t, m.EnsureImages(context.Background()))
+	require.Len(t, fe.buildCalls(), 1, "an up-to-date sandbox image must not be rebuilt")
+
+	// Changing a baked asset invalidates the label and forces another rebuild.
+	writeAsset(t, dir, "pwnix-request", []byte("request-binary-content-v2"))
+	require.NoError(t, m.EnsureImages(context.Background()))
+	require.Len(t, fe.buildCalls(), 2, "changed wrappers must rebuild the sandbox image")
+}
+
+// dockerfileLabels parses `LABEL key="value"` lines out of the Dockerfile in a
+// build context tar, the way real Docker records them on the built image.
+func dockerfileLabels(t *testing.T, contextTar []byte) map[string]string {
+	t.Helper()
+	entries := tarEntriesMap(t, contextTar)
+	df, ok := entries["Dockerfile"]
+	if !ok {
+		return nil
+	}
+	labels := map[string]string{}
+	for _, line := range strings.Split(string(df.Data), "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, "LABEL ") {
+			continue
+		}
+		for _, pair := range strings.Fields(strings.TrimPrefix(line, "LABEL ")) {
+			key, value, found := strings.Cut(pair, "=")
+			if !found {
+				continue
+			}
+			labels[key] = strings.Trim(value, `"`)
+		}
+	}
+	return labels
 }

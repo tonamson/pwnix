@@ -732,6 +732,16 @@ func (s *Store) ConfirmCampaignBrief(ctx context.Context, in CampaignBriefConfir
 			in.EngagementID, latest.Version); err != nil {
 			return mapConstraintErr(err)
 		}
+		// Retire plan proposals bound to any earlier brief. ConfirmCampaignPlan
+		// requires the plan's brief to be the latest approved brief, so a plan
+		// proposed against a superseded brief can never be confirmed; leaving it
+		// `proposed` keeps an Approve button on screen that always returns 409.
+		if _, err := conn.ExecContext(ctx,
+			`UPDATE campaign_plans SET status='superseded'
+			 WHERE engagement_id=? AND status='proposed' AND kind IN ('initial','followup') AND brief_id <> ?`,
+			in.EngagementID, latest.ID); err != nil {
+			return mapConstraintErr(err)
+		}
 
 		eng.Status = domain.EngagementActive
 		eng.ContractRef = "campaign:" + eng.ID

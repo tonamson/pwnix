@@ -414,8 +414,14 @@ func TestRunnerCwdAndStdinDevNull(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("code=%d stderr=%q", code, stderr)
 	}
-	if strings.TrimSpace(stdout) != opts.WorkDir {
-		t.Fatalf("cwd=%q want %q", strings.TrimSpace(stdout), opts.WorkDir)
+	// macOS puts the temp dir under /var, which is a symlink to /private/var,
+	// so the child's getcwd() reports the resolved path. Compare resolved forms.
+	wantCwd := opts.WorkDir
+	if resolved, err := filepath.EvalSymlinks(wantCwd); err == nil {
+		wantCwd = resolved
+	}
+	if strings.TrimSpace(stdout) != wantCwd {
+		t.Fatalf("cwd=%q want %q", strings.TrimSpace(stdout), wantCwd)
 	}
 	p = simplePlan(t, binDir, opts.WorkDir, "fakecmd", "cat")
 	code, stdout, stderr = runPlan(t, p, opts)

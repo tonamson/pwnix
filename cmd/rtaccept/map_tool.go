@@ -76,7 +76,10 @@ func (r *Runner) CheckChainMapTool(ctx context.Context, eng EngagementEvidence) 
 		return c
 	}
 	summary, ok := summaryAny.(owasplab.ListSummary)
-	if !ok || len(summary.Top10) != 10 || len(summary.Apps) != 3 || len(summary.Chains) != len(owasplab.Chains()) {
+	// The embedded map carries every benchmarked lab (the three OWASP labs plus
+	// the opt-in lab-bench targets), so compare against the map itself rather
+	// than a hardcoded trio.
+	if !ok || len(summary.Top10) != len(owasplab.Categories()) || len(summary.Apps) != len(owasplab.Apps()) || len(summary.Chains) != len(owasplab.Chains()) {
 		c.Status = CheckFail
 		c.Detail = "list summary is incomplete"
 		return c

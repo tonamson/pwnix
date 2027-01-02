@@ -170,11 +170,16 @@ func TestToolCallUnverifiedHostTargetCannotReachPolicyAutoAllow(t *testing.T) {
 	require.Equal(t, policy.DecisionAutoAllow, decision.Decision)
 
 	run, node := newInternalRunNode(h, agents.RoleRecon)
-	_, err = h.eng.executeToolCall(h.ctx, run, node, providers.ToolCall{
+	// The refusal is surfaced as a denied tool outcome (not a hard error) so
+	// the worker LLM can retarget instead of the node dying; the security
+	// invariant is unchanged — the call never reaches the tool runner.
+	outcome, err := h.eng.executeToolCall(h.ctx, run, node, providers.ToolCall{
 		ID: "call-unverified", Name: "http_fetch", Arguments: `{"target":"10.99.0.5"}`,
 	}, "nonce", "")
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "not verified")
+	require.NoError(t, err, "out-of-scope target must not bubble a hard error")
+	require.Equal(t, agents.ToolStatusDenied, outcome.Status)
+	require.Equal(t, "target_not_in_scope", outcome.ErrorCode)
+	require.Contains(t, outcome.Error, "not verified")
 	require.Empty(t, h.tools.snapshot(), "unverified host target must not reach the tool runner")
 }
 
@@ -244,11 +249,15 @@ func TestApprovedToolCallTopologyErrorDoesNotConsumeApproval(t *testing.T) {
 	require.NoError(t, h.st.DecideApproval(h.ctx, apr.ID, domain.ApprovalApproved, "ok", *h.now))
 	require.NoError(t, h.st.DeleteAsset(h.ctx, lateAsset.ID))
 
-	// Topology resolution fails before approval consumption; the approval stays
-	// approved and unconsumed for a retry once topology is corrected.
-	_, err = h.eng.executeApprovedToolCall(h.ctx, run, node, call, apr.ID)
-	require.Error(t, err)
-	require.Contains(t, err.Error(), "not verified")
+	// Topology resolution fails before approval consumption; the refusal
+	// surfaces as a denied outcome (the worker loop decides what to do with
+	// it) and the approval stays approved and unconsumed for a retry once
+	// topology is corrected.
+	denied, err := h.eng.executeApprovedToolCall(h.ctx, run, node, call, apr.ID)
+	require.NoError(t, err)
+	require.Equal(t, agents.ToolStatusDenied, denied.Status)
+	require.Equal(t, "target_not_in_scope", denied.ErrorCode)
+	require.Contains(t, denied.Error, "not verified")
 	require.Zero(t, toolCalls)
 	stored, err := h.st.GetApproval(h.ctx, apr.ID)
 	require.NoError(t, err)

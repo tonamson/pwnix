@@ -3,11 +3,13 @@ export type PlanConfirmGateInput = {
   briefApproved: boolean;
   campaignState: string;
   planKind?: string;
+  planBriefCurrent?: boolean;
 };
 
 export type PlanConfirmGateReason =
   | 'needsActiveEngagement'
   | 'needsApprovedBrief'
+  | 'needsCurrentBriefPlan'
   | 'needsPlannedState'
   | 'needsIteratingState';
 

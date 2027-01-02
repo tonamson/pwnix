@@ -358,9 +358,7 @@ function NavIcon({name}: {name: NavIconName}) {
   }
 }
 
-const SHORTCUTS = ['dashboard', 'engagements', 'runs', 'findings', 'approvals', 'reports', 'settings'];
-const RAIL_ITEMS = NAV_GROUPS.flatMap((group) => group.items)
-  .filter((item) => SHORTCUTS.includes(item.labelKey));
+const RAIL_ITEMS = NAV_GROUPS.flatMap((group) => group.items);
 // The Simple view rail is exactly the core items, in nav order.
 const CORE_ITEMS = NAV_GROUPS.flatMap((group) => group.items)
   .filter((item) => item.tier === 'core')

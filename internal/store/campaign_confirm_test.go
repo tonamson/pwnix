@@ -930,3 +930,54 @@ func TestCampaignPlanUpdateAcceptsResearchRolesAndRejectsUnknown(t *testing.T) {
 		require.Error(t, ValidateCampaignPlanUpdateJSON(raw, nil), role)
 	}
 }
+
+// TestConfirmBriefSupersedesPlansBoundToOlderBrief guards the dead end an
+// operator hit on a lab project: the Supervisor proposed plans against brief
+// v1, then proposed brief v2 and the operator approved it. The plans bound to
+// v1 stayed `proposed`, so the workflow card kept offering an Approve button
+// that ConfirmCampaignPlan rejects forever ("campaign plan brief <v1> is not
+// the latest approved brief <v2>"). Confirming a brief must retire those
+// unreachable proposals instead of leaving a confirm button that always 409s.
+func TestConfirmBriefSupersedesPlansBoundToOlderBrief(t *testing.T) {
+	ctx := context.Background()
+	st := newTestStore(t)
+	now := confirmStoreNow()
+	eng := seedConfirmEngagement(t, st, "eng-stale-plan", domain.EngagementDraft, now)
+	seedConfirmState(t, st, eng.ID, domain.CampaignDraft, "", "", now)
+
+	briefV1 := confirmStoreBrief(eng.ID, "brief-stale-1", 1, domain.CampaignBriefProposed, now)
+	require.NoError(t, st.CreateCampaignBrief(ctx, briefV1))
+	require.NoError(t, st.CreateCampaignPlanProposal(ctx,
+		confirmStorePlan(eng.ID, briefV1.ID, "plan-stale-1", 1, domain.CampaignPlanInitial, domain.CampaignPlanProposed, "", `{"steps":["recon"]}`, now),
+		"supervisor"))
+
+	briefV2 := confirmStoreBrief(eng.ID, "brief-stale-2", 2, domain.CampaignBriefProposed, now.Add(time.Minute))
+	require.NoError(t, st.CreateCampaignBrief(ctx, briefV2))
+	require.NoError(t, st.CreateCampaignPlanProposal(ctx,
+		confirmStorePlan(eng.ID, briefV2.ID, "plan-fresh-1", 2, domain.CampaignPlanInitial, domain.CampaignPlanProposed, "", `{"steps":["recon","exploit"]}`, now.Add(time.Minute)),
+		"supervisor"))
+
+	_, err := st.ConfirmCampaignBrief(ctx, CampaignBriefConfirmInput{
+		EngagementID:       eng.ID,
+		Version:            2,
+		ConfirmationText:   "Confirmed lab test",
+		TargetSnapshotHash: campaignTestHashB,
+		Now:                now.Add(5 * time.Minute),
+		NewID:              func() string { return "rule-stale-1" },
+	})
+	require.NoError(t, err)
+
+	stale, err := st.GetCampaignPlan(ctx, "plan-stale-1")
+	require.NoError(t, err)
+	require.Equal(t, domain.CampaignPlanSuperseded, stale.Status, "plan bound to the superseded brief must be retired")
+
+	fresh, err := st.GetCampaignPlan(ctx, "plan-fresh-1")
+	require.NoError(t, err)
+	require.Equal(t, domain.CampaignPlanProposed, fresh.Status, "plan bound to the approved brief must stay confirmable")
+
+	// The campaign's latest plan must be the confirmable one, so the UI does
+	// not render an Approve button for a retired proposal.
+	latest, err := st.GetLatestCampaignPlan(ctx, eng.ID)
+	require.NoError(t, err)
+	require.Equal(t, "plan-fresh-1", latest.ID)
+}

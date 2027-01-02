@@ -1839,6 +1839,7 @@
     "subtitle": "Thiết lập mặc định, giới hạn tốc độ và danh sách công cụ.",
     "tabsLabel": "Các mục cài đặt",
     "tabGeneral": "Chung",
+    "tabCommandGuard": "Chặn lệnh nguy hiểm",
     "tabRateLimits": "Giới hạn tốc độ",
     "tabCveResearch": "Nghiên cứu CVE",
     "tabTools": "Công cụ",
@@ -1853,6 +1854,16 @@
     "sectionConnection": "Kết nối",
     "sectionCapabilities": "Năng lực",
     "sectionSecurity": "Bảo mật"
+  },
+  "SettingsCommandGuard": {
+    "title": "Chặn lệnh nguy hiểm",
+    "subtitle": "Danh sách các lệnh huỷ hoại và lệnh nguy hiểm dạng mờ mà harness chặn AI Agent chạy. Chỉ xem, đồng bộ với bộ phân loại engine đang áp dụng.",
+    "searchPlaceholder": "Tìm theo mẫu, nhóm hoặc mô tả",
+    "tableCaption": "Các lệnh bị chặn và bị nâng mức phê duyệt",
+    "colPattern": "Mẫu lệnh",
+    "colCategory": "Nhóm",
+    "colRisk": "Mức rủi ro",
+    "colDescription": "Lý do bị chặn"
   },
   "SettingsGeneral": {
     "title": "Chung",
@@ -3787,6 +3798,7 @@
     "needsApprovedBrief": "Duyệt brief trước, rồi mới duyệt plan.",
     "needsPlannedState": "Duyệt brief để campaign chuyển sang planned, rồi mới xác nhận plan.",
     "needsIteratingState": "Xác nhận plan đầu và chạy run trước; plan follow-up/update duyệt được khi campaign đang iterating.",
+    "needsCurrentBriefPlan": "Plan này viết cho brief cũ hơn. Hãy nhờ Supervisor lập plan mới theo brief đã duyệt rồi duyệt plan.",
     "approved": "Đã phê duyệt",
     "approvedBy": "Người phê duyệt",
     "targetSnapshotHash": "Mã băm ảnh chụp mục tiêu",

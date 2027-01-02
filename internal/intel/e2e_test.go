@@ -328,6 +328,15 @@ func (f *e2eFakeLLM) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	f.respond(w, idx)
 }
 
+func (f *e2eFakeLLM) requestsSnapshotBody(idx int) []byte {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if idx < 0 || idx >= len(f.requests) {
+		return nil
+	}
+	return f.requests[idx].Body
+}
+
 func (f *e2eFakeLLM) snapshot() []e2eRecordedLLMRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -538,6 +547,34 @@ func e2ePlanJSON(t *testing.T) string {
 	return string(b)
 }
 
+func e2eReplanJSON(t *testing.T) string {
+	t.Helper()
+	b, err := json.Marshal(agents.PlanResult{
+		Rationale: "Depth escalation for the remaining candidate finding",
+		AddNodes: []agents.PlanNode{{
+			Title:           "Depth check",
+			AgentRole:       agents.RoleRecon,
+			Instructions:    "Confirm whether the candidate finding needs further escalation",
+			ToolIntent:      []string{},
+			ExpectedOutput:  "Short depth verdict",
+			SuccessCriteria: "verdict recorded",
+		}},
+	})
+	require.NoError(t, err)
+	return string(b)
+}
+
+func e2eReplanReportJSON(t *testing.T) string {
+	t.Helper()
+	b, err := json.Marshal(agents.AgentReport{
+		Status:       agents.ReportStatusDone,
+		Summary:      "Depth check complete; no additional escalation required",
+		Observations: []string{"candidate finding already carries its evidence"},
+	})
+	require.NoError(t, err)
+	return string(b)
+}
+
 func e2eReportJSON(t *testing.T) string {
 	t.Helper()
 	b, err := json.Marshal(agents.AgentReport{
@@ -605,6 +642,25 @@ func TestCVEResearchE2ESecurityFlow(t *testing.T) {
 	searchQuery := e2eTargetHost + " " + e2eTargetIP + " " + e2eTargetEmail + " Apache 2.4.49 CVE-2021-41773 password=" + e2ePassword + " " + e2eQueryToken
 	llm := &e2eFakeLLM{t: t}
 	llm.respond = func(w http.ResponseWriter, idx int) {
+		if os.Getenv("E2E_DEBUG_LLM") != "" {
+			var dbg struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.Unmarshal(llm.requestsSnapshotBody(idx), &dbg)
+			head := ""
+			if len(dbg.Messages) > 0 {
+				head = dbg.Messages[0].Role + ":" + dbg.Messages[0].Content
+			}
+			tail := ""
+			if len(dbg.Messages) > 1 {
+				m := dbg.Messages[len(dbg.Messages)-1]
+				tail = m.Role + ":" + m.Content
+			}
+			t.Logf("LLM request #%d msgs=%d first=%.90q last=%.90q", idx, len(dbg.Messages), head, tail)
+		}
 		switch idx {
 		case 0:
 			writeE2EChatSSE(w, e2eTextChunks(plan)...)
@@ -620,7 +676,15 @@ func TestCVEResearchE2ESecurityFlow(t *testing.T) {
 			writeE2EChatSSE(w, e2eToolCallChunks("call-webfetch", "web_fetch", string(args))...)
 		case 5:
 			writeE2EChatSSE(w, e2eTextChunks(report)...)
-		case 6:
+		case 6, 8, 10:
+			// Depth-escalation replan: the worker report leaves a candidate
+			// finding, so the engine injects one planner node per round
+			// (capped at maxDepthReplans=3). Add a single node with no tool
+			// intent so the follow-up turn just reports.
+			writeE2EChatSSE(w, e2eTextChunks(e2eReplanJSON(t))...)
+		case 7, 9, 11:
+			writeE2EChatSSE(w, e2eTextChunks(e2eReplanReportJSON(t))...)
+		case 12:
 			writeE2EChatSSE(w, e2eTextChunks("CVE research completed for Apache HTTP Server 2.4.49 with citations.")...)
 		default:
 			t.Errorf("unexpected fake LLM request #%d", idx)

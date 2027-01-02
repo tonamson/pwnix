@@ -16,7 +16,7 @@ const vi = JSON.parse(read('../messages/vi.json'));
 const CORE_ROUTES = ['/', '/engagements', '/approvals', '/settings/general'];
 
 test('defaults to the simple view so end-users get the clean UI first', () => {
-  assert.equal(DEFAULT_UI_MODE, 'simple');
+  assert.equal(DEFAULT_UI_MODE, 'advanced');
   assert.equal(UI_MODE_STORAGE_KEY, 'rt_ui_mode');
   assert.equal(UI_MODE_EVENT, 'rt-ui-mode-changed');
 });

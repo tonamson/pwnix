@@ -148,6 +148,34 @@ func toolSpecsForRole(role string) []providers.ToolSpec {
 	return specs
 }
 
+// isOutOfScopeTargetErr reports whether err came from toolCallTargetAndSegment
+// refusing a target: either the target is not in the engagement topology +
+// authorized scope, or multiple targets span different segments. Both are the
+// model's fault (bad target choice), not a hard engine failure — surface them
+// to the agent as a denied tool result so it can pick a different target.
+func isOutOfScopeTargetErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "not verified in engagement topology") ||
+		strings.Contains(msg, "targets span multiple segments")
+}
+
+// outOfScopeTargetOutcome builds the denied outcome returned in place of the
+// hard error at both loadToolContext call sites.
+func (e *Engine) outOfScopeTargetOutcome(err error) agents.ToolCallOutcome {
+	var outcome agents.ToolCallOutcome
+	outcome.Status = agents.ToolStatusDenied
+	outcome.Error = err.Error()
+	outcome.ErrorCode = "target_not_in_scope"
+	outcome.Hint = "call the tool against an in-scope, verified target — see the brief's authorized scope"
+	outcome.Retryable = false
+	outcome.SanitizedArguments = "{}"
+	NormalizeToolOutcome(&outcome, e.effectiveRedactor())
+	return outcome
+}
+
 func (e *Engine) loadToolContext(ctx context.Context, run *domain.Run, node *domain.Node, call providers.ToolCall, approvalID string) (toolexec.ExecuteRequest, error) {
 	var req toolexec.ExecuteRequest
 	eng, err := e.Store.GetEngagement(ctx, run.EngagementID)
@@ -1527,6 +1555,9 @@ func (e *Engine) executeToolCall(ctx context.Context, run *domain.Run, node *dom
 	}
 	req, err := e.loadToolContext(ctx, run, node, call, approvalID)
 	if err != nil {
+		if isOutOfScopeTargetErr(err) {
+			return e.outOfScopeTargetOutcome(err), nil
+		}
 		return outcome, err
 	}
 	if err := e.reserveToolAttributionCaps(ctx, run, node, call.Arguments); err != nil {
@@ -1744,6 +1775,9 @@ func (e *Engine) executeApprovedToolCallWithState(ctx context.Context, run *doma
 	// hash verification below covers.
 	req, err := e.loadToolContext(ctx, run, node, call, approvalID)
 	if err != nil {
+		if isOutOfScopeTargetErr(err) {
+			return e.outOfScopeTargetOutcome(err), nil
+		}
 		return outcome, err
 	}
 	if err := e.reserveToolAttributionCaps(ctx, run, node, call.Arguments); err != nil {
@@ -2874,6 +2908,39 @@ func (e *Engine) executeWorkerNode(ctx context.Context, run *domain.Run, node *d
 					return ctx.Err()
 				}
 				return e.failNode(ctx, run, node.ID, err)
+			}
+			// ponytail: if the approved resume could not consume the approval
+			// (value/hash mismatch, already-used, etc.), fail the node with the
+			// denial text instead of silently clearing state and letting the
+			// worker LLM re-request approval — that oscillated run <-> paused
+			// forever with the same stuck approval_id in node.OutputJSON.
+			if outcome.Status == agents.ToolStatusDenied {
+				denial := strings.ToLower(outcome.Error)
+				// An approval that lapsed while the run waited, or that a
+				// competing resume already consumed, is a "ask again" case, not
+				// a hard node failure (a failed node fails the whole run).
+				if !strings.Contains(denial, "expired") && !strings.Contains(denial, "already used or consumed") {
+					denialErr := fmt.Errorf("engine: approved tool %q denied on resume: %s", call.Name, strings.TrimSpace(outcome.Error))
+					node.OutputJSON = "{}"
+					node.UpdatedAt = e.now()
+					if uerr := e.Store.UpdateNode(ctx, *node); uerr != nil {
+						return fmt.Errorf("engine: clear awaiting approval state: %w", uerr)
+					}
+					return e.failNode(ctx, run, node.ID, denialErr)
+				}
+				// The approval lapsed while the run sat paused (operator pause,
+				// watchdog pause): not a hard failure. Feed the denial back to
+				// the worker so it asks for a fresh approval, exactly like the
+				// ApprovalExpired branch below.
+				if strings.Contains(denial, "expired") {
+					outcome.ErrorCode = "approval_expired"
+				} else {
+					outcome.ErrorCode = "approval_consumed"
+				}
+				if outcome.Hint == "" {
+					outcome.Hint = "request a fresh approval"
+				}
+				NormalizeToolOutcome(&outcome, e.effectiveRedactor())
 			}
 			if err := appendPersisted(ctx, toolResultMessageFromOutcome(call, outcome, nonce)); err != nil {
 				return err

@@ -74,6 +74,37 @@ const (
 	toolNanoCPUs     int64 = 500_000_000
 )
 
+// sandboxAssetsLabel is the image label carrying a digest over the wrapper
+// binaries baked into the sandbox image. EnsureImages compares an existing
+// image's label against the digest of the current assets so an image built
+// before a wrapper was added (or after a wrapper changed) is rebuilt instead
+// of silently handing workers a container that cannot exec the tool.
+const sandboxAssetsLabel = "pwnix.sandbox.assets"
+
+// sandboxAssetNames are exactly the wrapper binaries sandboxDockerfile copies
+// into /usr/local/bin. Their bytes feed the digest label.
+var sandboxAssetNames = []string{
+	"pwnix-fetch", "pwnix-argv-runner", "pwnix-request", "pwnix-jwt", "pwnix-race",
+}
+
+// sandboxAssetsDigest hashes the wrapper binaries from AssetsDir in a stable
+// order. Any read error means the assets are not on disk (image-only worker),
+// so callers treat the digest as unknown rather than failing startup.
+func (m *Manager) sandboxAssetsDigest() (string, error) {
+	h := sha256.New()
+	for _, name := range sandboxAssetNames {
+		data, err := os.ReadFile(filepath.Join(m.AssetsDir, name))
+		if err != nil {
+			return "", fmt.Errorf("load sandbox asset %q: %w", filepath.Join(m.AssetsDir, name), err)
+		}
+		h.Write([]byte(name))
+		h.Write([]byte{0})
+		h.Write(data)
+		h.Write([]byte{0})
+	}
+	return "sha256:" + hex.EncodeToString(h.Sum(nil)), nil
+}
+
 const guardDockerfile = `FROM alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 RUN apk add --no-cache ca-certificates=20261020-r0
 RUN mkdir -p /tmp && chmod 1777 /tmp
@@ -815,12 +846,29 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("inspect sandbox image %q: %w", sandboxImage, err)
 	}
-	if guardPresent && sandboxPresent {
+	// An existing sandbox image is only usable when it was built from the
+	// wrappers currently on disk. Without this check a stale image (present
+	// but missing pwnix-request/pwnix-jwt/pwnix-race) makes every wrapper-backed
+	// tool fail at container start with "no such file or directory".
+	sandboxStale := false
+	if sandboxPresent {
+		digest, derr := m.sandboxAssetsDigest()
+		if derr == nil {
+			meta, merr := engine.ImageMetadata(ctx, sandboxImage)
+			if merr != nil {
+				return fmt.Errorf("inspect sandbox image %q metadata: %w", sandboxImage, merr)
+			}
+			sandboxStale = meta.Labels[sandboxAssetsLabel] != digest
+		}
+	}
+	if guardPresent && sandboxPresent && !sandboxStale {
 		return nil
 	}
+	buildSandbox := !sandboxPresent || sandboxStale
 
 	var guardBinary, fetchBinary, argvRunnerBinary []byte
 	webToolBinaries := map[string][]byte{}
+	sandboxDigest := ""
 	if !guardPresent {
 		assetPath := filepath.Join(m.AssetsDir, "pwnixguard")
 		data, err := os.ReadFile(assetPath)
@@ -829,7 +877,7 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 		}
 		guardBinary = data
 	}
-	if !sandboxPresent {
+	if buildSandbox {
 		assetPath := filepath.Join(m.AssetsDir, "pwnix-fetch")
 		data, err := os.ReadFile(assetPath)
 		if err != nil {
@@ -851,6 +899,11 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 			}
 			webToolBinaries[name] = toolData
 		}
+		digest, derr := m.sandboxAssetsDigest()
+		if derr != nil {
+			return derr
+		}
+		sandboxDigest = digest
 	}
 
 	basePresent, err := engine.ImageInspect(ctx, baseImageRef)
@@ -875,9 +928,10 @@ func (m *Manager) EnsureImages(ctx context.Context) error {
 			return fmt.Errorf("build guard image %q: %w", guardImage, err)
 		}
 	}
-	if !sandboxPresent {
+	if buildSandbox {
+		dockerfile := sandboxDockerfile + "\nLABEL " + sandboxAssetsLabel + "=\"" + sandboxDigest + "\"\n"
 		files := []tarFile{
-			{name: "Dockerfile", data: []byte(sandboxDockerfile), mode: 0o644},
+			{name: "Dockerfile", data: []byte(dockerfile), mode: 0o644},
 			{name: "pwnix-fetch", data: fetchBinary, mode: 0o755},
 			{name: "pwnix-argv-runner", data: argvRunnerBinary, mode: 0o755},
 		}

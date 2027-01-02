@@ -518,6 +518,13 @@ func TestHarnessGenerateJavaCompileGated(t *testing.T) {
 	if err != nil {
 		t.Skip("javac is not available in this container: gated Java harness compile check skipped")
 	}
+	// macOS ships a /usr/bin/javac stub that exits 1 with "Unable to locate a
+	// Java Runtime" when no JDK is installed, so LookPath alone is not proof
+	// that javac can run. Probe it and skip when the toolchain is absent.
+	if out, verr := exec.Command(javac, "-version").CombinedOutput(); verr != nil {
+		t.Skipf("javac is present but not runnable (%v: %s): gated Java harness compile check skipped",
+			verr, strings.TrimSpace(string(out)))
+	}
 	env := newFuzzTestEnv(t)
 	fixture := "public class Fixture {\n    public static void entry(byte[] data) {}\n}\n"
 	asset := env.seedFuzzAsset("harness-java-compile", "Fixture.java", fixture)

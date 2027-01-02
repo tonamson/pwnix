@@ -1815,3 +1815,46 @@ func TestProxyCloudPrincipalValidation(t *testing.T) {
 	_ = closeResp(t, resp)
 	require.Equal(t, http.StatusProxyAuthRequired, resp.StatusCode)
 }
+
+// TestProxyAllowsIPLiteralURLScope reproduces the lab blocker seen in the Juice
+// Shop run 70976731: the engagement scope is a single URL rule on an IP-literal
+// host (http://172.31.240.10:3000), CheckURL allows the request, but the IP
+// check (selectValidatedIP on the IP-only matcher) finds no matching rule and
+// the proxy answers 403 {"error":"target IP is not allowed"} — so no request
+// ever reaches the target.
+func TestProxyAllowsIPLiteralURLScope(t *testing.T) {
+	var hits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, "juice-shop-body")
+	}))
+	defer upstream.Close()
+
+	_, _, portStr := splitHostPort(t, upstream.Listener.Addr().String())
+	targetURL := "http://127.0.0.1:" + portStr
+	resolver := &testResolver{}
+	_, proxy, admin := startServers(t, rtguard.Config{AdminToken: "secret-admin", Resolver: resolver})
+
+	snapshot := rtguard.PolicySnapshot{
+		Version: 1,
+		Engagements: map[string]rtguard.EngagementGuard{
+			"eng-url-ip": {
+				ProxySecret:  "proxy-secret-1",
+				ScopeRules:   []rtguard.ScopeRule{{Type: "url", Value: targetURL}},
+				RateSettings: permissiveSettings(),
+			},
+		},
+	}
+	status, _, raw := pushPolicy(t, admin.URL, "secret-admin", snapshot)
+	require.Equal(t, http.StatusOK, status, raw)
+
+	client := proxyClient(t, proxy.URL, "eng-url-ip", "proxy-secret-1")
+	resp, err := client.Get(targetURL + "/rest/products/search?q=apple")
+	require.NoError(t, err)
+	body := closeResp(t, resp)
+	require.Equal(t, http.StatusOK, resp.StatusCode,
+		"a url scope rule on an IP-literal host must authorize the egress IP check: body=%s", body)
+	require.Equal(t, "juice-shop-body", body)
+	require.EqualValues(t, 1, hits.Load())
+}

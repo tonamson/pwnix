@@ -182,6 +182,34 @@ func (t *e2eTools) callCount() int {
 	return len(t.calls)
 }
 
+func e2eReplanJSON(t *testing.T) string {
+	t.Helper()
+	b, err := json.Marshal(agents.PlanResult{
+		Rationale: "Depth escalation for the remaining candidate finding",
+		AddNodes: []agents.PlanNode{{
+			Title:           "Depth check",
+			AgentRole:       agents.RoleRecon,
+			Instructions:    "Confirm whether the candidate finding needs further escalation",
+			ToolIntent:      []string{},
+			ExpectedOutput:  "Short depth verdict",
+			SuccessCriteria: "verdict recorded",
+		}},
+	})
+	require.NoError(t, err)
+	return string(b)
+}
+
+func e2eReplanReportJSON(t *testing.T) string {
+	t.Helper()
+	b, err := json.Marshal(agents.AgentReport{
+		Status:       agents.ReportStatusDone,
+		Summary:      "Depth check complete; no additional escalation required",
+		Observations: []string{"candidate finding already carries its evidence"},
+	})
+	require.NoError(t, err)
+	return string(b)
+}
+
 func e2ePlanJSON(t *testing.T) string {
 	t.Helper()
 	b, err := json.Marshal(agents.PlanResult{
@@ -291,7 +319,14 @@ func TestCaptureE2E(t *testing.T) {
 			writeE2ESSE(w, e2eToolCallChunks("call-e2e-1", "http_fetch", `{"url":"http://example.com"}`, "worker reasoning "+e2eKnownSecret, 120, 12)...)
 		case 2:
 			writeE2ESSE(w, e2eTextChunks(workerReport, "worker report reasoning "+e2eKnownSecret, 130, 30, 7)...)
-		case 3:
+		case 3, 5, 7:
+			// Depth-escalation replan rounds (capped at maxDepthReplans=3): the
+			// worker report leaves a candidate finding, so the engine injects a
+			// planner node; add one no-tool node per round.
+			writeE2ESSE(w, e2eTextChunks(e2eReplanJSON(t), "replan reasoning "+e2eKnownSecret, 140, 20, 4)...)
+		case 4, 6, 8:
+			writeE2ESSE(w, e2eTextChunks(e2eReplanReportJSON(t), "replan report reasoning "+e2eKnownSecret, 150, 20, 4)...)
+		case 9:
 			writeE2ESSE(w, e2eTextChunks(reporterNarrative, "reporter reasoning "+e2eKnownSecret, 200, 40, 9)...)
 		default:
 			t.Errorf("unexpected fake LLM request #%d", idx)
@@ -333,7 +368,9 @@ func TestCaptureE2E(t *testing.T) {
 	finalRun, err := st.GetRun(ctx, run.ID)
 	require.NoError(t, err)
 	require.Equal(t, domain.RunCompleted, finalRun.Status, "run error: %s", finalRun.Error)
-	require.Equal(t, 4, llm.requestCount(), "planner, worker tool call, worker final report, reporter calls")
+	// planner + worker tool call + worker report + 3 depth-replan rounds
+	// (planner + worker each) + reporter = 10 LLM calls.
+	require.Equal(t, 10, llm.requestCount(), "planner, worker, depth replans and reporter calls")
 	require.Equal(t, 1, tools.callCount())
 	require.Equal(t, "Bearer "+e2eAPIKey, llm.requests[0].Auth)
 
@@ -348,7 +385,7 @@ func TestCaptureE2E(t *testing.T) {
 
 	calls, err := st.ListLLMCallsByTrajectory(ctx, tr.ID)
 	require.NoError(t, err)
-	require.Len(t, calls, 4)
+	require.Len(t, calls, 10)
 	roles := map[string]int{}
 	stopReasons := map[string]int{}
 	reasoningBlobIDs := map[string]bool{}
@@ -385,9 +422,9 @@ func TestCaptureE2E(t *testing.T) {
 			require.NotContains(t, string(raw), e2eAPIKey)
 		}
 	}
-	require.Equal(t, map[string]int{"planner": 1, "recon": 2, "reporter": 1}, roles)
+	require.Equal(t, map[string]int{"planner": 4, "recon": 5, "reporter": 1}, roles)
 	require.Equal(t, 1, stopReasons["tool_calls"])
-	require.Equal(t, 3, stopReasons["stop"])
+	require.Equal(t, 9, stopReasons["stop"])
 	info, err := os.Stat(filepath.Join(blobsDir, "objects"))
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o700), info.Mode().Perm())

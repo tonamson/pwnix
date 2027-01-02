@@ -4,6 +4,7 @@ import {useEffect, useRef, useState} from 'react';
 
 import {subscribeSSE} from '@/lib/sse';
 import {debounceSignal, livenessLabel} from '@/lib/liveRefetch.mjs';
+import {useToken} from '@/lib/token';
 
 export {livenessLabel};
 
@@ -28,8 +29,15 @@ export function useLiveRefetch(
 
   const debounceMs = opts.debounceMs ?? 600;
 
+  // The SSE stream is a fetch with an Authorization header, so it must not be
+  // opened before the operator token is bootstrapped: on a cold load of a
+  // project URL the request went out empty, the server answered 401 and the
+  // stream never reconnected (401 is not a retryable status) — live progress
+  // stayed dead until a manual refresh. Wait for the token instead.
+  const {token, ready} = useToken();
+
   useEffect(() => {
-    if (!path) {
+    if (!path || !ready || !token) {
       setConnected(false);
       return;
     }
@@ -46,7 +54,7 @@ export function useLiveRefetch(
       deb.cancel();
       sub.close();
     };
-  }, [path, debounceMs]);
+  }, [path, debounceMs, ready, token]);
 
   return {lastEventAt, connected};
 }

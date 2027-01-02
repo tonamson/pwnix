@@ -450,6 +450,22 @@ func compileScopeMatchers(rules []ScopeRule, engagementID string) (*scope.Matche
 		switch rule.Type {
 		case domain.ScopeIP, domain.ScopeCIDR, domain.ScopePort, domain.ScopeExclude:
 			ipRules = append(ipRules, rule)
+		case domain.ScopeURL:
+			// A URL allow rule whose host is an IP literal (e.g. the lab scope
+			// http://172.31.240.10:3000) authorizes that IP on the rule's port.
+			// Without the synthesized IP rule the IP-only matcher used by
+			// selectValidatedIP has no allow rule to match and the proxy
+			// answers 403 "target IP is not allowed" for a target CheckURL
+			// already allowed — no request ever reaches the target.
+			target, terr := scope.ParseTarget(strings.TrimSpace(rule.Value))
+			if terr != nil || net.ParseIP(target.Host) == nil {
+				continue
+			}
+			ipRule := domain.ScopeRule{ID: rule.ID, Type: domain.ScopeIP, Value: target.Host}
+			if target.Port > 0 {
+				ipRule.Ports = strconv.Itoa(target.Port)
+			}
+			ipRules = append(ipRules, ipRule)
 		}
 	}
 	ipMatcher, err := scope.Compile(ipRules)

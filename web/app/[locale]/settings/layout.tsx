@@ -28,10 +28,19 @@ const TABS: SettingsTab[] = [
       pathname === '/settings/general' ||
       pathname.startsWith('/settings/general/'),
   },
+  {
+    key: 'command-guard',
+    href: '/settings/command-guard',
+    labelKey: 'tabCommandGuard',
+    matches: (pathname) =>
+      pathname === '/settings/command-guard' ||
+      pathname.startsWith('/settings/command-guard/'),
+  },
 ];
 
 const SETTINGS_SECTIONS: SettingsSection[] = [
   {key: 'connection', labelKey: 'sectionConnection', tabs: ['general']},
+  {key: 'security', labelKey: 'sectionSecurity', tabs: ['command-guard']},
 ];
 
 const TAB_BY_KEY = new Map(TABS.map((tab) => [tab.key, tab]));

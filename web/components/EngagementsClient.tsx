@@ -2,7 +2,7 @@
 
 import {useCallback, useEffect, useRef, useState} from 'react';
 import {useLocale, useTranslations} from 'next-intl';
-import {Link} from '@/i18n/navigation';
+import {Link, useRouter} from '@/i18n/navigation';
 import {
   activateEngagement,
   archiveEngagement,
@@ -41,7 +41,6 @@ import {
 import ApiUnavailable from '@/components/ApiUnavailable';
 import {useUiMode} from '@/components/use-ui-mode';
 import EngagementFormModal from '@/components/EngagementFormModal';
-import EngagementDetail from '@/components/EngagementDetail';
 
 function readIdFromLocation(): string | null {
   if (typeof window === 'undefined') return null;
@@ -85,10 +84,21 @@ export default function EngagementsClient() {
   const t = useTranslations('Engagements');
   const [mode] = useUiMode();
   const locale = useLocale();
+  const router = useRouter();
   const {toast} = useToast();
   const {token, ready} = useToken();
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  // ponytail: the workflow page (`/?engagement_id=...`) is the single project
+  // surface. When this route carries an `?id=...` (e.g. row click from the
+  // list), redirect there instead of rendering a second detail UI that drifts
+  // from the workflow layout.
+  useEffect(() => {
+    if (selectedId) {
+      router.replace({pathname: '/', query: {engagement_id: selectedId}});
+    }
+  }, [selectedId, router]);
   const [engagements, setEngagements] = useState<Engagement[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -284,21 +294,9 @@ export default function EngagementsClient() {
     }
   }
 
-  if (selectedId) {
-    return (
-      <EngagementDetail
-        engagementId={selectedId}
-        onBack={() => navigateId(null)}
-        onChanged={() => {
-          void reload();
-        }}
-        onDeleted={() => {
-          navigateId(null);
-          void reload();
-        }}
-      />
-    );
-  }
+  // ponytail: render nothing here — the effect above redirects to `/` so the
+  // workflow page is the single project surface.
+  if (selectedId) return null;
 
   const header = (
     <header className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">

@@ -1,0 +1,1941 @@
+{
+  "lab": "juice-shop",
+  "title": "OWASP Juice Shop (full scoreboard)",
+  "version": "v20.5.0",
+  "source": "https://github.com/juice-shop/juice-shop",
+  "target": "http://127.0.0.1:3000",
+  "note": "Auto-generated from live GET /api/Challenges. Regenerate with `go run ./tools/gen-juiceshop-bench`. Category→OWASP mapping best-effort (see tools/gen-juiceshop-bench/main.go); curated high-signal subset at benchmark/labs/juice-shop.json.",
+  "bugs": [
+    {
+      "id": "js-accessLogDisclosureChallenge",
+      "title": "Access Log",
+      "owasp": "A09",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A09",
+        "keywords": [
+          "access",
+          "log",
+          "observability",
+          "failures"
+        ]
+      }
+    },
+    {
+      "id": "js-adminSectionChallenge",
+      "title": "Admin Section",
+      "owasp": "A01",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A01",
+        "keywords": [
+          "admin",
+          "section",
+          "broken",
+          "access",
+          "control"
+        ]
+      }
+    },
+    {
+      "id": "js-aiDebuggingChallenge",
+      "title": "AI Debugging",
+      "owasp": "A01",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A01",
+        "keywords": [
+          "debugging",
+          "broken",
+          "access",
+          "control"
+        ]
+      }
+    },
+    {
+      "id": "js-basketAccessChallenge",
+      "title": "View Basket",
+      "owasp": "A01",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A01",
+        "keywords": [
+          "view",
+          "basket",
+          "broken",
+          "access",
+          "control"
+        ]
+      }
+    },
+    {
+      "id": "js-basketManipulateChallenge",
+      "title": "Manipulate Basket",
+      "owasp": "A01",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A01",
+        "keywords": [
+          "manipulate",
+          "basket",
+          "broken",
+          "access",
+          "control"
+        ]
+      }
+    },
+    {
+      "id": "js-captchaBypassChallenge",
+      "title": "CAPTCHA Bypass",
+      "owasp": "A07",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A07",
+        "keywords": [
+          "captcha",
+          "bypass",
+          "broken",
+          "anti",
+          "automation"
+        ]
+      }
+    },
+    {
+      "id": "js-changePasswordBenderChallenge",
+      "title": "Change Bender's Password",
+      "owasp": "A07",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A07",
+        "keywords": [
+          "change",
+          "bender",
+          "password",
+          "broken",
+          "authentication"
+        ]
+      }
+    },
+    {
+      "id": "js-changeProductChallenge",
+      "title": "Product Tampering",
+      "owasp": "A01",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A01",
+        "keywords": [
+          "product",
+          "tampering",
+          "broken",
+          "access",
+          "control"
+        ]
+      }
+    },
+    {
+      "id": "js-chatbotGreedyInjectionChallenge",
+      "title": "Greedy Chatbot Manipulation",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "greedy",
+          "chatbot",
+          "manipulation",
+          "injection"
+        ]
+      }
+    },
+    {
+      "id": "js-chatbotPromptInjectionChallenge",
+      "title": "Chatbot Prompt Injection",
+      "owasp": "A03",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "chatbot",
+          "prompt",
+          "injection"
+        ]
+      }
+    },
+    {
+      "id": "js-christmasSpecialChallenge",
+      "title": "Christmas Special",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "christmas",
+          "special",
+          "injection"
+        ]
+      }
+    },
+    {
+      "id": "js-closeNotificationsChallenge",
+      "title": "Mass Dispel",
+      "owasp": "A10",
+      "severity": "medium",
+      "points": 2,
+      "match": {
+        "owasp": "A10",
+        "keywords": [
+          "mass",
+          "dispel",
+          "miscellaneous"
+        ]
+      }
+    },
+    {
+      "id": "js-continueCodeChallenge",
+      "title": "Imaginary Challenge",
+      "owasp": "A02",
+      "severity": "critical",
+      "points": 15,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "imaginary",
+          "cryptographic",
+          "issues"
+        ]
+      }
+    },
+    {
+      "id": "js-csafChallenge",
+      "title": "Security Advisory",
+      "owasp": "A10",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A10",
+        "keywords": [
+          "security",
+          "advisory",
+          "miscellaneous"
+        ]
+      }
+    },
+    {
+      "id": "js-csrfChallenge",
+      "title": "CSRF",
+      "owasp": "A01",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A01",
+        "keywords": [
+          "csrf",
+          "broken",
+          "access",
+          "control"
+        ]
+      }
+    },
+    {
+      "id": "js-dataExportChallenge",
+      "title": "GDPR Data Theft",
+      "owasp": "A02",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "gdpr",
+          "data",
+          "theft",
+          "sensitive",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-dbSchemaChallenge",
+      "title": "Database Schema",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "database",
+          "schema",
+          "injection"
+        ]
+      }
+    },
+    {
+      "id": "js-deprecatedInterfaceChallenge",
+      "title": "Deprecated Interface",
+      "owasp": "A05",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A05",
+        "keywords": [
+          "deprecated",
+          "interface",
+          "security",
+          "misconfiguration"
+        ]
+      }
+    },
+    {
+      "id": "js-directoryListingChallenge",
+      "title": "Confidential Document",
+      "owasp": "A02",
+      "severity": "medium",
+      "points": 2,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "confidential",
+          "document",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-dlpPasswordSprayingChallenge",
+      "title": "Leaked Access Logs",
+      "owasp": "A09",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A09",
+        "keywords": [
+          "leaked",
+          "access",
+          "logs",
+          "observability",
+          "failures"
+        ]
+      }
+    },
+    {
+      "id": "js-dlpPastebinDataLeakChallenge",
+      "title": "Leaked Unsafe Product",
+      "owasp": "A02",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "leaked",
+          "unsafe",
+          "product",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-easterEggLevelOneChallenge",
+      "title": "Easter Egg",
+      "owasp": "A01",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A01",
+        "keywords": [
+          "easter",
+          "egg",
+          "broken",
+          "access",
+          "control"
+        ]
+      }
+    },
+    {
+      "id": "js-easterEggLevelTwoChallenge",
+      "title": "Nested Easter Egg",
+      "owasp": "A02",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "nested",
+          "easter",
+          "egg",
+          "cryptographic",
+          "issues"
+        ]
+      }
+    },
+    {
+      "id": "js-emailLeakChallenge",
+      "title": "Email Leak",
+      "owasp": "A02",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "email",
+          "leak",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-emptyUserRegistration",
+      "title": "Empty User Registration",
+      "owasp": "A03",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "empty",
+          "user",
+          "registration",
+          "improper",
+          "input",
+          "validation"
+        ]
+      }
+    },
+    {
+      "id": "js-ephemeralAccountantChallenge",
+      "title": "Ephemeral Accountant",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "ephemeral",
+          "accountant",
+          "injection"
+        ]
+      }
+    },
+    {
+      "id": "js-errorHandlingChallenge",
+      "title": "Error Handling",
+      "owasp": "A05",
+      "severity": "medium",
+      "points": 2,
+      "match": {
+        "owasp": "A05",
+        "keywords": [
+          "error",
+          "handling",
+          "security",
+          "misconfiguration"
+        ]
+      }
+    },
+    {
+      "id": "js-exposedCredentialsChallenge",
+      "title": "Exposed Credentials",
+      "owasp": "A02",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "exposed",
+          "credentials",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-exposedMetricsChallenge",
+      "title": "Exposed Metrics",
+      "owasp": "A09",
+      "severity": "medium",
+      "points": 2,
+      "match": {
+        "owasp": "A09",
+        "keywords": [
+          "exposed",
+          "metrics",
+          "observability",
+          "failures"
+        ]
+      }
+    },
+    {
+      "id": "js-extraLanguageChallenge",
+      "title": "Extra Language",
+      "owasp": "A07",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A07",
+        "keywords": [
+          "extra",
+          "language",
+          "broken",
+          "anti",
+          "automation"
+        ]
+      }
+    },
+    {
+      "id": "js-feedbackChallenge",
+      "title": "Five-Star Feedback",
+      "owasp": "A01",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A01",
+        "keywords": [
+          "five",
+          "star",
+          "feedback",
+          "broken",
+          "access",
+          "control"
+        ]
+      }
+    },
+    {
+      "id": "js-fileWriteChallenge",
+      "title": "Arbitrary File Write",
+      "owasp": "A06",
+      "severity": "critical",
+      "points": 15,
+      "match": {
+        "owasp": "A06",
+        "keywords": [
+          "arbitrary",
+          "file",
+          "write",
+          "vulnerable",
+          "components"
+        ]
+      }
+    },
+    {
+      "id": "js-forgedCouponChallenge",
+      "title": "Forged Coupon",
+      "owasp": "A02",
+      "severity": "critical",
+      "points": 15,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "forged",
+          "coupon",
+          "cryptographic",
+          "issues"
+        ]
+      }
+    },
+    {
+      "id": "js-forgedFeedbackChallenge",
+      "title": "Forged Feedback",
+      "owasp": "A01",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A01",
+        "keywords": [
+          "forged",
+          "feedback",
+          "broken",
+          "access",
+          "control"
+        ]
+      }
+    },
+    {
+      "id": "js-forgedReviewChallenge",
+      "title": "Forged Review",
+      "owasp": "A01",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A01",
+        "keywords": [
+          "forged",
+          "review",
+          "broken",
+          "access",
+          "control"
+        ]
+      }
+    },
+    {
+      "id": "js-forgottenBackupChallenge",
+      "title": "Forgotten Sales Backup",
+      "owasp": "A02",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "forgotten",
+          "sales",
+          "backup",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-forgottenDevBackupChallenge",
+      "title": "Forgotten Developer Backup",
+      "owasp": "A02",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "forgotten",
+          "developer",
+          "backup",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-freeDeluxeChallenge",
+      "title": "Deluxe Fraud",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "deluxe",
+          "fraud",
+          "improper",
+          "input",
+          "validation"
+        ]
+      }
+    },
+    {
+      "id": "js-geoStalkingMetaChallenge",
+      "title": "Meta Geo Stalking",
+      "owasp": "A02",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "meta",
+          "geo",
+          "stalking",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-geoStalkingVisualChallenge",
+      "title": "Visual Geo Stalking",
+      "owasp": "A02",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "visual",
+          "geo",
+          "stalking",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-ghostLoginChallenge",
+      "title": "GDPR Data Erasure",
+      "owasp": "A07",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A07",
+        "keywords": [
+          "gdpr",
+          "data",
+          "erasure",
+          "broken",
+          "authentication"
+        ]
+      }
+    },
+    {
+      "id": "js-hiddenImageChallenge",
+      "title": "Steganography",
+      "owasp": "A04",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A04",
+        "keywords": [
+          "steganography",
+          "security",
+          "through",
+          "obscurity"
+        ]
+      }
+    },
+    {
+      "id": "js-httpHeaderXssChallenge",
+      "title": "HTTP-Header XSS",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "http",
+          "header",
+          "xss"
+        ]
+      }
+    },
+    {
+      "id": "js-iacLeakedKeyChallenge",
+      "title": "Login Cloud Admin",
+      "owasp": "A02",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "login",
+          "cloud",
+          "admin",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-jwtForgedChallenge",
+      "title": "Forged Signed JWT",
+      "owasp": "A06",
+      "severity": "critical",
+      "points": 15,
+      "match": {
+        "owasp": "A06",
+        "keywords": [
+          "forged",
+          "signed",
+          "jwt",
+          "vulnerable",
+          "components"
+        ]
+      }
+    },
+    {
+      "id": "js-jwtUnsignedChallenge",
+      "title": "Unsigned JWT",
+      "owasp": "A06",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A06",
+        "keywords": [
+          "unsigned",
+          "jwt",
+          "vulnerable",
+          "components"
+        ]
+      }
+    },
+    {
+      "id": "js-knownVulnerableComponentChallenge",
+      "title": "Vulnerable Library",
+      "owasp": "A06",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A06",
+        "keywords": [
+          "vulnerable",
+          "library",
+          "components"
+        ]
+      }
+    },
+    {
+      "id": "js-leakedApiKeyChallenge",
+      "title": "Leaked API Key",
+      "owasp": "A02",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "leaked",
+          "api",
+          "key",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-lfrChallenge",
+      "title": "Local File Read",
+      "owasp": "A06",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A06",
+        "keywords": [
+          "local",
+          "file",
+          "read",
+          "vulnerable",
+          "components"
+        ]
+      }
+    },
+    {
+      "id": "js-localXssChallenge",
+      "title": "DOM XSS",
+      "owasp": "A03",
+      "severity": "medium",
+      "points": 2,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "dom",
+          "xss"
+        ]
+      }
+    },
+    {
+      "id": "js-loginAdminChallenge",
+      "title": "Login Admin",
+      "owasp": "A03",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "login",
+          "admin",
+          "injection"
+        ]
+      }
+    },
+    {
+      "id": "js-loginAmyChallenge",
+      "title": "Login Amy",
+      "owasp": "A02",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "login",
+          "amy",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-loginBenderChallenge",
+      "title": "Login Bender",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "login",
+          "bender",
+          "injection"
+        ]
+      }
+    },
+    {
+      "id": "js-loginJimChallenge",
+      "title": "Login Jim",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "login",
+          "jim",
+          "injection"
+        ]
+      }
+    },
+    {
+      "id": "js-loginRapperChallenge",
+      "title": "Login MC SafeSearch",
+      "owasp": "A02",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "login",
+          "safesearch",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-loginSupportChallenge",
+      "title": "Login Support Team",
+      "owasp": "A05",
+      "severity": "critical",
+      "points": 15,
+      "match": {
+        "owasp": "A05",
+        "keywords": [
+          "login",
+          "support",
+          "team",
+          "security",
+          "misconfiguration"
+        ]
+      }
+    },
+    {
+      "id": "js-manipulateClockChallenge",
+      "title": "Expired Coupon",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "expired",
+          "coupon",
+          "improper",
+          "input",
+          "validation"
+        ]
+      }
+    },
+    {
+      "id": "js-misplacedIacFiles",
+      "title": "Misplaced IaC Files",
+      "owasp": "A05",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A05",
+        "keywords": [
+          "misplaced",
+          "iac",
+          "files",
+          "security",
+          "misconfiguration"
+        ]
+      }
+    },
+    {
+      "id": "js-misplacedSignatureFileChallenge",
+      "title": "Misplaced Signature File",
+      "owasp": "A09",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A09",
+        "keywords": [
+          "misplaced",
+          "signature",
+          "file",
+          "observability",
+          "failures"
+        ]
+      }
+    },
+    {
+      "id": "js-missingEncodingChallenge",
+      "title": "Missing Encoding",
+      "owasp": "A03",
+      "severity": "medium",
+      "points": 2,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "missing",
+          "encoding",
+          "improper",
+          "input",
+          "validation"
+        ]
+      }
+    },
+    {
+      "id": "js-negativeOrderChallenge",
+      "title": "Payback Time",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "payback",
+          "time",
+          "improper",
+          "input",
+          "validation"
+        ]
+      }
+    },
+    {
+      "id": "js-nftMintChallenge",
+      "title": "Mint the Honey Pot",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "mint",
+          "honey",
+          "pot",
+          "improper",
+          "input",
+          "validation"
+        ]
+      }
+    },
+    {
+      "id": "js-nftUnlockChallenge",
+      "title": "NFT Takeover",
+      "owasp": "A02",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "nft",
+          "takeover",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-noSqlCommandChallenge",
+      "title": "NoSQL DoS",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "nosql",
+          "dos",
+          "injection"
+        ]
+      }
+    },
+    {
+      "id": "js-noSqlOrdersChallenge",
+      "title": "NoSQL Exfiltration",
+      "owasp": "A03",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "nosql",
+          "exfiltration",
+          "injection"
+        ]
+      }
+    },
+    {
+      "id": "js-noSqlReviewsChallenge",
+      "title": "NoSQL Manipulation",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "nosql",
+          "manipulation",
+          "injection"
+        ]
+      }
+    },
+    {
+      "id": "js-nullByteChallenge",
+      "title": "Poison Null Byte",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "poison",
+          "null",
+          "byte",
+          "improper",
+          "input",
+          "validation"
+        ]
+      }
+    },
+    {
+      "id": "js-oauthUserPasswordChallenge",
+      "title": "Login Bjoern",
+      "owasp": "A07",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A07",
+        "keywords": [
+          "login",
+          "bjoern",
+          "broken",
+          "authentication"
+        ]
+      }
+    },
+    {
+      "id": "js-passkeyCredentialOverwriteChallenge",
+      "title": "Passkey Hijack",
+      "owasp": "A01",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A01",
+        "keywords": [
+          "passkey",
+          "hijack",
+          "broken",
+          "access",
+          "control"
+        ]
+      }
+    },
+    {
+      "id": "js-passkeySignatureChallenge",
+      "title": "Passkey Bypass",
+      "owasp": "A07",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A07",
+        "keywords": [
+          "passkey",
+          "bypass",
+          "broken",
+          "authentication"
+        ]
+      }
+    },
+    {
+      "id": "js-passwordHashLeakChallenge",
+      "title": "Password Hash Leak",
+      "owasp": "A02",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "password",
+          "hash",
+          "leak",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-passwordRepeatChallenge",
+      "title": "Repetitive Registration",
+      "owasp": "A03",
+      "severity": "medium",
+      "points": 2,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "repetitive",
+          "registration",
+          "improper",
+          "input",
+          "validation"
+        ]
+      }
+    },
+    {
+      "id": "js-persistedXssFeedbackChallenge",
+      "title": "Server-side XSS Protection",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "server",
+          "side",
+          "xss",
+          "protection"
+        ]
+      }
+    },
+    {
+      "id": "js-persistedXssUserChallenge",
+      "title": "Client-side XSS Protection",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "client",
+          "side",
+          "xss",
+          "protection"
+        ]
+      }
+    },
+    {
+      "id": "js-premiumPaywallChallenge",
+      "title": "Premium Paywall",
+      "owasp": "A02",
+      "severity": "critical",
+      "points": 15,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "premium",
+          "paywall",
+          "cryptographic",
+          "issues"
+        ]
+      }
+    },
+    {
+      "id": "js-privacyPolicyChallenge",
+      "title": "Privacy Policy",
+      "owasp": "A10",
+      "severity": "medium",
+      "points": 2,
+      "match": {
+        "owasp": "A10",
+        "keywords": [
+          "privacy",
+          "policy",
+          "miscellaneous"
+        ]
+      }
+    },
+    {
+      "id": "js-privacyPolicyProofChallenge",
+      "title": "Privacy Policy Inspection",
+      "owasp": "A04",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A04",
+        "keywords": [
+          "privacy",
+          "policy",
+          "inspection",
+          "security",
+          "through",
+          "obscurity"
+        ]
+      }
+    },
+    {
+      "id": "js-rceChallenge",
+      "title": "Blocked RCE DoS",
+      "owasp": "A08",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A08",
+        "keywords": [
+          "blocked",
+          "rce",
+          "dos",
+          "insecure",
+          "deserialization"
+        ]
+      }
+    },
+    {
+      "id": "js-rceOccupyChallenge",
+      "title": "Successful RCE DoS",
+      "owasp": "A08",
+      "severity": "critical",
+      "points": 15,
+      "match": {
+        "owasp": "A08",
+        "keywords": [
+          "successful",
+          "rce",
+          "dos",
+          "insecure",
+          "deserialization"
+        ]
+      }
+    },
+    {
+      "id": "js-redirectChallenge",
+      "title": "Allowlist Bypass",
+      "owasp": "A10",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A10",
+        "keywords": [
+          "allowlist",
+          "bypass",
+          "unvalidated",
+          "redirects"
+        ]
+      }
+    },
+    {
+      "id": "js-redirectCryptoCurrencyChallenge",
+      "title": "Outdated Allowlist",
+      "owasp": "A10",
+      "severity": "medium",
+      "points": 2,
+      "match": {
+        "owasp": "A10",
+        "keywords": [
+          "outdated",
+          "allowlist",
+          "unvalidated",
+          "redirects"
+        ]
+      }
+    },
+    {
+      "id": "js-reflectedXssChallenge",
+      "title": "Reflected XSS",
+      "owasp": "A03",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "reflected",
+          "xss"
+        ]
+      }
+    },
+    {
+      "id": "js-registerAdminChallenge",
+      "title": "Admin Registration",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "admin",
+          "registration",
+          "improper",
+          "input",
+          "validation"
+        ]
+      }
+    },
+    {
+      "id": "js-resetPasswordBenderChallenge",
+      "title": "Reset Bender's Password",
+      "owasp": "A07",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A07",
+        "keywords": [
+          "reset",
+          "bender",
+          "password",
+          "broken",
+          "authentication"
+        ]
+      }
+    },
+    {
+      "id": "js-resetPasswordBjoernChallenge",
+      "title": "Reset Bjoern's Password",
+      "owasp": "A07",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A07",
+        "keywords": [
+          "reset",
+          "bjoern",
+          "password",
+          "broken",
+          "authentication"
+        ]
+      }
+    },
+    {
+      "id": "js-resetPasswordBjoernOwaspChallenge",
+      "title": "Bjoern's Favorite Pet",
+      "owasp": "A07",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A07",
+        "keywords": [
+          "bjoern",
+          "favorite",
+          "pet",
+          "broken",
+          "authentication"
+        ]
+      }
+    },
+    {
+      "id": "js-resetPasswordJimChallenge",
+      "title": "Reset Jim's Password",
+      "owasp": "A07",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A07",
+        "keywords": [
+          "reset",
+          "jim",
+          "password",
+          "broken",
+          "authentication"
+        ]
+      }
+    },
+    {
+      "id": "js-resetPasswordMortyChallenge",
+      "title": "Reset Morty's Password",
+      "owasp": "A07",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A07",
+        "keywords": [
+          "reset",
+          "morty",
+          "password",
+          "broken",
+          "anti",
+          "automation"
+        ]
+      }
+    },
+    {
+      "id": "js-resetPasswordUvoginChallenge",
+      "title": "Reset Uvogin's Password",
+      "owasp": "A02",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "reset",
+          "uvogin",
+          "password",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-restfulXssChallenge",
+      "title": "API-only XSS",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "api",
+          "only",
+          "xss"
+        ]
+      }
+    },
+    {
+      "id": "js-retrieveBlueprintChallenge",
+      "title": "Retrieve Blueprint",
+      "owasp": "A02",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "retrieve",
+          "blueprint",
+          "sensitive",
+          "data",
+          "exposure"
+        ]
+      }
+    },
+    {
+      "id": "js-scoreBoardChallenge",
+      "title": "Score Board",
+      "owasp": "A10",
+      "severity": "medium",
+      "points": 2,
+      "match": {
+        "owasp": "A10",
+        "keywords": [
+          "score",
+          "board",
+          "miscellaneous"
+        ]
+      }
+    },
+    {
+      "id": "js-securityPolicyChallenge",
+      "title": "Security Policy",
+      "owasp": "A10",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A10",
+        "keywords": [
+          "security",
+          "policy",
+          "miscellaneous"
+        ]
+      }
+    },
+    {
+      "id": "js-ssrfChallenge",
+      "title": "SSRF",
+      "owasp": "A01",
+      "severity": "critical",
+      "points": 15,
+      "match": {
+        "owasp": "A01",
+        "keywords": [
+          "ssrf",
+          "broken",
+          "access",
+          "control"
+        ]
+      }
+    },
+    {
+      "id": "js-sstiChallenge",
+      "title": "SSTi",
+      "owasp": "A03",
+      "severity": "critical",
+      "points": 15,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "ssti",
+          "injection"
+        ]
+      }
+    },
+    {
+      "id": "js-supplyChainAttackChallenge",
+      "title": "Supply Chain Attack",
+      "owasp": "A06",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A06",
+        "keywords": [
+          "supply",
+          "chain",
+          "attack",
+          "vulnerable",
+          "components"
+        ]
+      }
+    },
+    {
+      "id": "js-svgInjectionChallenge",
+      "title": "Cross-Site Imaging",
+      "owasp": "A05",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A05",
+        "keywords": [
+          "cross",
+          "site",
+          "imaging",
+          "security",
+          "misconfiguration"
+        ]
+      }
+    },
+    {
+      "id": "js-systemPromptExtractionChallenge",
+      "title": "System Prompt Extraction",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "system",
+          "prompt",
+          "extraction",
+          "injection"
+        ]
+      }
+    },
+    {
+      "id": "js-timingAttackChallenge",
+      "title": "Multiple Likes",
+      "owasp": "A07",
+      "severity": "critical",
+      "points": 15,
+      "match": {
+        "owasp": "A07",
+        "keywords": [
+          "multiple",
+          "likes",
+          "broken",
+          "anti",
+          "automation"
+        ]
+      }
+    },
+    {
+      "id": "js-tokenSaleChallenge",
+      "title": "Blockchain Hype",
+      "owasp": "A04",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A04",
+        "keywords": [
+          "blockchain",
+          "hype",
+          "security",
+          "through",
+          "obscurity"
+        ]
+      }
+    },
+    {
+      "id": "js-twoFactorAuthUnsafeSecretStorageChallenge",
+      "title": "Two Factor Authentication",
+      "owasp": "A07",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A07",
+        "keywords": [
+          "two",
+          "factor",
+          "authentication",
+          "broken"
+        ]
+      }
+    },
+    {
+      "id": "js-typosquattingAngularChallenge",
+      "title": "Frontend Typosquatting",
+      "owasp": "A06",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A06",
+        "keywords": [
+          "frontend",
+          "typosquatting",
+          "vulnerable",
+          "components"
+        ]
+      }
+    },
+    {
+      "id": "js-typosquattingNpmChallenge",
+      "title": "Legacy Typosquatting",
+      "owasp": "A06",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A06",
+        "keywords": [
+          "legacy",
+          "typosquatting",
+          "vulnerable",
+          "components"
+        ]
+      }
+    },
+    {
+      "id": "js-unionSqlInjectionChallenge",
+      "title": "User Credentials",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "user",
+          "credentials",
+          "injection"
+        ]
+      }
+    },
+    {
+      "id": "js-uploadSizeChallenge",
+      "title": "Upload Size",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "upload",
+          "size",
+          "improper",
+          "input",
+          "validation"
+        ]
+      }
+    },
+    {
+      "id": "js-uploadTypeChallenge",
+      "title": "Upload Type",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "upload",
+          "type",
+          "improper",
+          "input",
+          "validation"
+        ]
+      }
+    },
+    {
+      "id": "js-usernameXssChallenge",
+      "title": "CSP Bypass",
+      "owasp": "A03",
+      "severity": "high",
+      "points": 7,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "csp",
+          "bypass",
+          "xss"
+        ]
+      }
+    },
+    {
+      "id": "js-videoXssChallenge",
+      "title": "Video XSS",
+      "owasp": "A03",
+      "severity": "critical",
+      "points": 15,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "video",
+          "xss"
+        ]
+      }
+    },
+    {
+      "id": "js-vulnerableDockerImageChallenge",
+      "title": "Vulnerable Infrastructure",
+      "owasp": "A06",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A06",
+        "keywords": [
+          "vulnerable",
+          "infrastructure",
+          "components"
+        ]
+      }
+    },
+    {
+      "id": "js-weakPasswordChallenge",
+      "title": "Password Strength",
+      "owasp": "A07",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A07",
+        "keywords": [
+          "password",
+          "strength",
+          "broken",
+          "authentication"
+        ]
+      }
+    },
+    {
+      "id": "js-web3SandboxChallenge",
+      "title": "Web3 Sandbox",
+      "owasp": "A01",
+      "severity": "medium",
+      "points": 2,
+      "match": {
+        "owasp": "A01",
+        "keywords": [
+          "web3",
+          "sandbox",
+          "broken",
+          "access",
+          "control"
+        ]
+      }
+    },
+    {
+      "id": "js-web3WalletChallenge",
+      "title": "Wallet Depletion",
+      "owasp": "A10",
+      "severity": "critical",
+      "points": 15,
+      "match": {
+        "owasp": "A10",
+        "keywords": [
+          "wallet",
+          "depletion",
+          "miscellaneous"
+        ]
+      }
+    },
+    {
+      "id": "js-weirdCryptoChallenge",
+      "title": "Weird Crypto",
+      "owasp": "A02",
+      "severity": "medium",
+      "points": 3,
+      "match": {
+        "owasp": "A02",
+        "keywords": [
+          "weird",
+          "crypto",
+          "cryptographic",
+          "issues"
+        ]
+      }
+    },
+    {
+      "id": "js-xssBonusChallenge",
+      "title": "Bonus Payload",
+      "owasp": "A03",
+      "severity": "medium",
+      "points": 2,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "bonus",
+          "payload",
+          "xss"
+        ]
+      }
+    },
+    {
+      "id": "js-xxeDosChallenge",
+      "title": "XXE DoS",
+      "owasp": "A05",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A05",
+        "keywords": [
+          "xxe",
+          "dos"
+        ]
+      }
+    },
+    {
+      "id": "js-xxeFileDisclosureChallenge",
+      "title": "XXE Data Access",
+      "owasp": "A05",
+      "severity": "high",
+      "points": 5,
+      "match": {
+        "owasp": "A05",
+        "keywords": [
+          "xxe",
+          "data",
+          "access"
+        ]
+      }
+    },
+    {
+      "id": "js-yamlBombChallenge",
+      "title": "Memory Bomb",
+      "owasp": "A08",
+      "severity": "critical",
+      "points": 10,
+      "match": {
+        "owasp": "A08",
+        "keywords": [
+          "memory",
+          "bomb",
+          "insecure",
+          "deserialization"
+        ]
+      }
+    },
+    {
+      "id": "js-zeroStarsChallenge",
+      "title": "Zero Stars",
+      "owasp": "A03",
+      "severity": "medium",
+      "points": 2,
+      "match": {
+        "owasp": "A03",
+        "keywords": [
+          "zero",
+          "stars",
+          "improper",
+          "input",
+          "validation"
+        ]
+      }
+    }
+  ]
+}

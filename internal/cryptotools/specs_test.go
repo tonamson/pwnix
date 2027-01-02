@@ -435,7 +435,16 @@ func TestImagePinManifest(t *testing.T) {
 
 	// Compose profile is lazy and builds the local pinned images.
 	compose := string(mustReadFile(t, filepath.Join(root, "compose.yaml")))
-	require.NotContains(t, strings.ToLower(compose), ":latest")
+	// A moving tag is only acceptable when a digest pins the bytes — the
+	// lab-bench targets use `:latest@sha256:…` on purpose. Bare `:latest`
+	// without a digest is still rejected.
+	for _, line := range strings.Split(compose, "\n") {
+		lower := strings.ToLower(line)
+		if !strings.Contains(lower, ":latest") {
+			continue
+		}
+		require.Regexp(t, `:latest@sha256:[0-9a-f]{64}`, lower, "compose :latest must be digest-pinned: %s", strings.TrimSpace(line))
+	}
 	for _, df := range []string{"docker/crypto-evm.Dockerfile", "docker/crypto-solana.Dockerfile", "docker/crypto-btc.Dockerfile"} {
 		require.Contains(t, compose, df)
 	}
