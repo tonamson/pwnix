@@ -520,40 +520,7 @@ func (s *Server) activateEngagementRecord(ctx context.Context, id string) (*doma
 	if err := s.deps.Store.UpdateEngagement(ctx, *e); err != nil {
 		return nil, err
 	}
-	if err := s.ensureRunnableRate(ctx, e.ID); err != nil {
-		return nil, err
-	}
 	return e, nil
-}
-
-// defaultActivationRatePerMin is the worker-probe rate cap applied when an
-// engagement is activated without one. A fresh engagement has no policy row,
-// so max_rate_per_min is 0 — which denies every probe even after the brief and
-// plan are confirmed, and the operator has no UI to set it. A conservative
-// non-zero default makes an activated engagement actually runnable.
-const defaultActivationRatePerMin = 60
-
-// ensureRunnableRate gives a just-activated engagement a non-zero
-// max_rate_per_min when it has none (no policy row) or it is still 0. It never
-// lowers a rate the operator already set, and re-activation is a no-op once a
-// non-zero rate exists.
-func (s *Server) ensureRunnableRate(ctx context.Context, engagementID string) error {
-	pol, err := s.deps.Store.GetEngagementPolicy(ctx, engagementID)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		p := defaultPolicy(engagementID)
-		p.MaxRatePerMin = defaultActivationRatePerMin
-		p.UpdatedAt = s.deps.Now().UTC()
-		return s.deps.Store.UpsertEngagementPolicy(ctx, p)
-	case err != nil:
-		return err
-	case pol.MaxRatePerMin == 0:
-		pol.MaxRatePerMin = defaultActivationRatePerMin
-		pol.UpdatedAt = s.deps.Now().UTC()
-		return s.deps.Store.UpsertEngagementPolicy(ctx, *pol)
-	default:
-		return nil
-	}
 }
 
 func (s *Server) archiveEngagement(w http.ResponseWriter, r *http.Request) {
